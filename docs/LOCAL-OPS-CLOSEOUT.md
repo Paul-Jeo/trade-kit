@@ -43,7 +43,7 @@
 
 本次中文字体取自本机已有的 `NotoSansCJKsc-Regular.otf`、`NotoSansCJKsc-Bold.otf`；拉丁字体取自现有运行库的 `NotoSans-Regular.ttf`、`NotoSans-Bold.ttf`。字体二进制未加入源码或镜像。回执记录四个文件哈希、内置版权和 OFL 来源。[Noto 官方许可](https://github.com/notofonts/noto-cjk/blob/main/Sans/LICENSE)支持字体许可来源核对。字形检查器本身不核实许可证。
 
-镜像 ID：`sha256:d26acf55bda138bc7de08b574f7f0284bb7d8cb1ec4d72eb3747afdd029a3230`。源码一致性检查时点：`2026-10-13T15:54:29.033Z`，UTC。`server/`、`src/`、运行时 `ops/` 和 package 文件与工作区逐文件 SHA-256 一致。清单：`ops/_checks/container-source-manifest.json`。Compose、Dockerfile 和示例配置哈希也写入容器回执。本次使用主会话冻结后的运行源码，只做了一次最终增量构建与复验。镜像包含 `quote_heads`、元数据列和 `Store.state()` 改造，演练结束时源码仍与工作区一致。后续修改运行源码时，应重新验证对应镜像。
+最终镜像 ID：`sha256:1c22599c8ebbed5b56a60dc979c3816f458fd8dc84592269cbe390d3dcb92a15`。源码一致性检查时点：`2026-10-13T16:01:36.551Z`，UTC。`server/`、`src/`、运行时 `ops/` 和 package 的 119 个文件与工作区逐文件 SHA-256 一致。最终清单：`ops/_checks/container-source-manifest.json`。实际运维演练使用镜像 `sha256:d26acf55bda138bc7de08b574f7f0284bb7d8cb1ec4d72eb3747afdd029a3230`，演练回执保持原镜像 ID。主审随后仅删除 `server/quote-validation.ts` 的一个 EOF 空行（4761 字节变为 4760 字节）。已从实测旧镜像读取该文件，核对 `trimEnd()` 后与最终源码完全相同；其余 118 个文件哈希不变。随后只增量重建镜像并核对源码，本次没有重跑功能或容器演练。镜像包含 `quote_heads`、元数据列和 `Store.state()` 改造。
 
 `git diff --check`：通过。Hai 技能机械检查：`docs/OPERATIONS.md` 为 0 hard、0 soft；检查脚本不代替内容审查。
 
@@ -63,6 +63,6 @@
 
 ## 最终冻结镜像复验
 
-主会话确认应用运行源码冻结后，第 2 组只执行了一次最终镜像增量构建。构建 exit 0，隔离容器演练 1 项通过。运维与备份恢复测试 15 项通过。字体未通过和容器 PDF 未验收结论保持不变。
+主会话确认应用运行源码冻结后，第 2 组完成一轮镜像构建和运维实测。隔离容器演练 1 项通过，运维与备份恢复测试 15 项通过。提交前清理 EOF 空行后，仅增量重建一次并核对源码，构建 exit 0，不重复功能或容器演练。字体未通过和容器 PDF 未验收结论保持不变。
 
-镜像源码清单文件 SHA-256：`027565b985e0e172aaa46704c99d2cce42b4481af7e0128bbef38b5d347e5ae0`。运行代码逐文件清单为 `ops/_checks/container-source-manifest.json`；最终容器回执为 `ops/_checks/container-rehearsal.json`。第 2 组交付文件哈希保存在 `ops/_checks/ops-freeze-manifest.json`。完成本记录后，第 2 组停止修改交付文件。
+最终镜像源码清单文件 SHA-256：`7c3a22756c7653994eb9f192e6dbb8cfbcde61eae2f0d6f8f0b2bba86f25671b`。最终逐文件清单为 `ops/_checks/container-source-manifest.json`；实测时清单另存为 `ops/_checks/container-tested-source-manifest.json`，SHA-256 为 `027565b985e0e172aaa46704c99d2cce42b4481af7e0128bbef38b5d347e5ae0`。原运维回执为 `ops/_checks/container-rehearsal.json`，EOF 差异核对为 `ops/_checks/eof-normalization-verification.json`，最终重建记录为 `ops/_checks/final-image-rebuild.json`。第 2 组交付文件哈希保存在 `ops/_checks/ops-freeze-manifest.json`。本轮只修改两份运维文档，完成本记录后重新冻结交付文件。

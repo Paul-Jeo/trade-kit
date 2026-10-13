@@ -279,3 +279,10 @@ node --env-file-if-exists=.env ops/backup.mjs backup \
 ```
 
 如需后续调度，操作者可把以上命令写入自己的调度脚本。脚本应使用明确的工作目录、独立凭据文件和新备份目录；检查退出码 2 表示汇总告警，不能当成备份失败。调度启用、保留期、加密和恢复切换均延期。
+
+
+## 提交前 EOF 空白同步（2026-10-13）
+
+最终镜像 ID 为 `sha256:1c22599c8ebbed5b56a60dc979c3816f458fd8dc84592269cbe390d3dcb92a15`。主审删除 `server/quote-validation.ts` 的一个 EOF 空行后，第 2 组仅增量重建镜像并核对源码，没有重跑功能或容器演练。最终运行源码的 119 个文件与工作区逐文件哈希一致。
+
+实际运维演练使用镜像 `sha256:d26acf55bda138bc7de08b574f7f0284bb7d8cb1ec4d72eb3747afdd029a3230`。该镜像与最终镜像的运行源码唯一差异为上述文件的 EOF 空白；其余 118 个文件哈希不变。最终重建回执为 `ops/_checks/final-image-rebuild.json`，原演练回执仍为 `ops/_checks/container-rehearsal.json`。源码清单和两轮证据的对应关系见 `docs/LOCAL-OPS-CLOSEOUT.md`。中文字体检查失败，完整容器 PDF 未验收的结论保持不变。
