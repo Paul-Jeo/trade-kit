@@ -1,4 +1,4 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {Link} from 'react-router-dom';
 import type {Quote} from './domain';
 import type {Localization} from './localization';
@@ -16,6 +16,14 @@ async function request(url:string,method='GET',body?:unknown){
 }
 export function TranslationPreview({quote}:{quote:Quote}){
  const [loc,setLoc]=useState<Localization|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[editing,setEditing]=useState(false),[edits,setEdits]=useState<Record<string,string>>({}),[showPdf,setShowPdf]=useState(false);
+ const pdfRegion=useRef<HTMLElement|null>(null);
+ const [previewRequest,setPreviewRequest]=useState(0);
+ useEffect(()=>{
+  if(!previewRequest||!pdfRegion.current)return;
+  pdfRegion.current.focus({preventScroll:true});
+  pdfRegion.current.scrollIntoView({block:'start'});
+ },[previewRequest]);
+ function openPdf(){setEditing(false);setShowPdf(true);setPreviewRequest(value=>value+1);}
  const base=`/api/quotes/${encodeURIComponent(quote.id)}/localization`;
  const [budget,setBudget]=useState<BudgetStatus|null>(null),[budgetError,setBudgetError]=useState('');
  useEffect(()=>{let active=true;request('/api/translation-usage').then(d=>{if(active){setBudget(d);setBudgetError('');}}).catch(e=>{if(active)setBudgetError(e.message);});return()=>{active=false;};},[base,quote.revision,loc?.status]);
@@ -32,10 +40,10 @@ export function TranslationPreview({quote}:{quote:Quote}){
   <section className="panel"><div className="translation-heading"><div><h2>越南语报价</h2><p>公司名称和地址使用已确认的固定越南语内容。其他文字由 Gemini 翻译，条款保留分点，数字、金额和型号沿用原报价。客户名称保留原文，可按需修改。</p></div><Link to="/settings" className="btn">翻译设置</Link></div>
   {(error||loc?.error)&&<div role="alert" className="validation">{error||loc?.error}</div>}
   {budget&&<BudgetHint budget={budget}/>} {budgetError&&<p role="status">用量读取失败：{budgetError}</p>}
-  {working?<p role="status">{loading?'正在读取已保存译文…':loc?.status==='running'?'正在翻译新增内容…':'正在准备翻译…'}</p>:loc?.status==='succeeded'?<div className="row-actions"><span>译文已保存 · 可预览</span><button className="btn" onClick={()=>{setEditing(!editing);setShowPdf(false);}}>中越对照与修改</button><button className="btn primary" disabled={Object.keys(edits).length>0} onClick={()=>setShowPdf(true)}>生成越南语 PDF 预览</button></div>:<button className="btn primary" onClick={()=>void generate()}>{loc?.status==='failed'?'重试翻译':'生成越南语译文'}</button>}
+  {working?<p role="status">{loading?'正在读取已保存译文…':loc?.status==='running'?'正在翻译新增内容…':'正在准备翻译…'}</p>:loc?.status==='succeeded'?<div className="row-actions"><span>译文已保存 · 可预览</span><button className="btn" onClick={()=>{setEditing(!editing);setShowPdf(false);}}>中越对照与修改</button><button className="btn primary" disabled={Object.keys(edits).length>0} onClick={openPdf}>生成越南语 PDF 预览</button></div>:<button className="btn primary" onClick={()=>void generate()}>{loc?.status==='failed'?'重试翻译':'生成越南语译文'}</button>}
   {loc?.status==='succeeded'&&editing&&<><div className="translation-fields">{loc.entries.map(e=><label className="translation-field" key={e.id}><div><small>{e.context} · {e.origin==='manual'?'已人工修改':e.origin==='gemini'?'Gemini':e.origin==='fixed'?'固定译文':'原文保留'}</small><p>{e.source}</p></div><textarea readOnly={e.id.startsWith('company/')&&!!e.fixed} aria-label={`译文：${e.source}`} value={edits[e.id]??e.text} onChange={event=>setEdits({...edits,[e.id]:event.target.value})} /></label>)}</div><div className="row-actions"><button className="btn primary" disabled={busy||!Object.keys(edits).length} onClick={()=>void save()}>保存译文</button><button className="btn" onClick={()=>{setEdits({});setEditing(false);}}>取消修改</button></div></>}
   </section>
-  {loc?.status==='succeeded'&&showPdf&&!Object.keys(edits).length&&<PdfPreview key={`${loc.id}:${loc.version}`} quote={quote} localization={{id:loc.id,version:loc.version}} onGenerated={()=>{}}/>}
+  {loc?.status==='succeeded'&&showPdf&&!Object.keys(edits).length&&<section ref={pdfRegion} tabIndex={-1} aria-label="越南语 PDF 预览" style={{scrollMarginTop:24}}><PdfPreview key={`${loc.id}:${loc.version}`} quote={quote} localization={{id:loc.id,version:loc.version}} onGenerated={()=>{}}/></section>}
  </div>;
 }
 export function TranslationSettings(){
