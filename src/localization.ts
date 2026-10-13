@@ -1,0 +1,57 @@
+import { columnsFor, type Quote, type Extra } from './domain.ts';
+import {fixedCompanyText} from './company-vietnamese.ts';
+export const translationStrategy = 'gemini-vi-v1';
+export type TranslationField = { id: string; path: (string | number)[]; source: string; context: string; mode: 'translate' | 'preserve'; fixed?: string; line?: number };
+export type TranslationEntry = TranslationField & { text: string; origin: 'fixed' | 'preserved' | 'gemini' | 'manual' };
+export type Localization = { id: string; quoteId: string; revision: number; version: number; status: 'queued' | 'running' | 'succeeded' | 'failed'; entries: TranslationEntry[]; error?: string; usage?: { input: number; output: number; requests: number; elapsedMs: number; reused: number }; model: string };
+const fixed: Record<string,string> = {
+ '序号':'STT','产品名称':'Tên sản phẩm','产品图片':'Hình ảnh','产品型号':'Mã sản phẩm','型号':'Mã sản phẩm','规格与配件':'Quy cách và phụ kiện','数量':'Số lượng','单价':'Đơn giá','金额':'Thành tiền','单位':'Đơn vị',
+ '瓶':'chai','个':'cái','只':'cái','套':'bộ','箱':'thùng','件':'cái','杯':'cốc','包装':'Đóng gói','材质':'Chất liệu','颜色':'Màu sắc','容量':'Dung tích','交期':'Thời gian xuất hàng','付款方式':'Phương thức thanh toán','备注':'Ghi chú','模具费':'Phí khuôn','打样费':'Phí làm mẫu','运费':'Phí vận chuyển',
+};
+// IDs follow entities rather than array positions. Paths are rebuilt from each revision.
+export function translationFields(q: Quote): TranslationField[] {
+ const fields:TranslationField[]=[];
+ const add=(id:string,path:(string|number)[],source:string,context:string,mode:TranslationField['mode']='translate')=>{
+  if(!source.trim())return;
+  fields.push({id,path,source,context,mode,...(mode==='translate' && fixed[source.trim()] ? {fixed:fixed[source.trim()]} : {})});
+ };
+ const extras=(fs:Extra[],path:(string|number)[],prefix:string)=>fs.forEach((f,i)=>{
+  if(f.showInPdf===false || !f.value.trim())return;
+  add(`${prefix}/${f.id}/label`,[...path,i,'label'],f.label,'字段标签');
+  if(f.type==='text')add(`${prefix}/${f.id}/value`,[...path,i,'value'],f.value,`字段：${f.label}`);
+  if(f.type==='select'){const oi=f.options?.findIndex(o=>o.code===f.value)??-1;if(oi>=0)add(`${prefix}/${f.id}/option/${f.value}`,[...path,i,'options',oi,'label'],f.options![oi].label,`选项：${f.label}`);}
+ });
+ // Legal names/contact identities are preserved, editable without being sent to Gemini.
+ for(const k of ['name','partner','contact','address','partnerAddress'] as const){
+  const source=q.company[k];if(!source.trim())continue;
+  const value=fixedCompanyText(k,source);
+  fields.push({id:`company/${k}`,path:['company',k],source,context:k.includes('Address')||k==='address'?'地址':'正式名称或联系人',mode:value?'preserve':k==='address'||k==='partnerAddress'?'translate':'preserve',...(value?{fixed:value}:{})});
+ }
+ for(const k of ['customer','customerContact'] as const)add(k,[k],q[k],'客户名称或联系人','preserve');
+ extras(q.extras,['extras'],'quote');
+ q.schemes.forEach((s,si)=>{
+  const root=['schemes',si];const prefix=`scheme/${s.id}`;
+  for(const k of ['name','condition','trade'] as const)add(`${prefix}/${k}`,[...root,k],s[k],k==='condition'?'报价条件':k==='trade'?'贸易术语':'方案名称');
+  // Each source point is an independent field, so models cannot merge list items.
+  s.terms.split('\n').forEach((source,line)=>{if(source.trim())fields.push({id:`${prefix}/terms/line/${line}`,path:[...root,'terms'],source,context:'报价条款',mode:'translate',line});});
+  columnsFor(s).forEach((c,ci)=>add(`${prefix}/column/${c.key}`,[...root,'productColumns',ci,'label'],c.label,'字段标签'));
+  extras(s.extras,[...root,'extras'],prefix);
+  s.fees.forEach((f,fi)=>add(`${prefix}/fee/${f.id}`,[...root,'fees',fi,'name'],f.name,'附加费用名称'));
+  s.products.forEach((p,pi)=>{
+   const pp=[...root,'products',pi];const id=`${prefix}/product/${p.id}`;
+   add(`${id}/name`,[...pp,'name'],p.name,'产品名称');
+   add(`${id}/spec`,[...pp,'spec'],p.spec,`产品规格：${p.name}`);
+   add(`${id}/unit`,[...pp,'unit'],p.unit,'计量单位');
+   extras(p.extras,[...pp,'extras'],id);
+  });
+ });return fields;
+}
+export function sameField(a:TranslationField,b:TranslationField){return a.source===b.source&&a.context===b.context&&a.mode===b.mode&&a.fixed===b.fixed&&a.line===b.line;}
+export function entriesMatch(q:Quote,entries:TranslationEntry[]){const fields=translationFields(q);return fields.length===entries.length&&fields.every(f=>entries.some(e=>e.id===f.id&&sameField(f,e)&&!!e.text.trim()&&(!f.id.startsWith('company/')||!f.fixed||e.text===f.fixed)));}
+export function applyTranslations(q:Quote,entries:TranslationEntry[]):Quote {
+ const result=structuredClone(q);result.schemes.forEach(s=>{s.productColumns=structuredClone(columnsFor(s));});
+ const current=translationFields(q);const map=new Map(entries.map(e=>[e.id,e]));
+ if(map.size!==entries.length || map.size!==current.length)throw new Error('译文字段不完整，请重新生成');
+ for(const field of current){const entry=map.get(field.id);if(!entry||!sameField(field,entry)||!entry.text.trim())throw new Error('译文与当前报价不一致，请重新生成');let target:any=result;for(const part of field.path.slice(0,-1))target=target[part];const key=field.path.at(-1)!;const text=field.id.startsWith('company/')&&field.fixed?field.fixed:entry.text;if(field.line!==undefined){const lines=target[key].split('\n');lines[field.line]=text.replace(/\s*\n\s*/g,' ');target[key]=lines.join('\n');}else target[key]=text;}
+ return result;
+}

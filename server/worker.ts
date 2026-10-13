@@ -41,6 +41,7 @@ while (!stopped) {
         j.renderer_hash,
         { id: j.id, token: j.token },
         controller.signal,
+        j.localization,
       );
     } catch (e) {
       if (!stopped)

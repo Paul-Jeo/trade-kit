@@ -1,3 +1,4 @@
+import { localizationMiddleware } from "./localization-api.ts";
 import { assetsMiddleware } from "./assets-api.ts";
 import Fastify from "fastify";
 import middie from "@fastify/middie";
@@ -15,6 +16,7 @@ export async function createApi() {
   for (const middleware of [
     authMiddleware(),
     assetsMiddleware(),
+    localizationMiddleware(),
     jobsMiddleware(),
     stateMiddleware(),
     pdfMiddleware(),

@@ -1,0 +1,81 @@
+import { store, workspaceId, type Store } from './store.ts';
+import { ApiError } from './validation.ts';
+
+export type TranslationLimits = { daily: number; monthly: number };
+export type TranslationBudgetStatus = {
+ daily: { used: number; limit: number; resetsAt: string };
+ monthly: { used: number; limit: number; resetsAt: string };
+ blocked: boolean;
+ retryAt: string | null;
+};
+
+// Zero explicitly disables external requests. Invalid values never disable the limit.
+export function translationLimits(env: NodeJS.ProcessEnv = process.env): TranslationLimits {
+ const read = (name: string, fallback: number) => {
+  const raw = env[name];
+  if (raw === undefined) return fallback;
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw)))
+   throw new ApiError(503, `${name} 配置无效，应为非负安全整数；Gemini 外发已停止`);
+  return Number(raw);
+ };
+ return { daily: read('QUOTE_GEMINI_DAILY_LIMIT', 20), monthly: read('QUOTE_GEMINI_MONTHLY_LIMIT', 200) };
+}
+
+export function utcPeriods(now: Date) {
+ if (!Number.isFinite(now.getTime())) throw new Error('Invalid budget clock');
+ const day = now.toISOString().slice(0, 10);
+ const month = day.slice(0, 7) + '-01';
+ return {
+  day, month,
+  dayReset: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)).toISOString(),
+  monthReset: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString(),
+ };
+}
+
+type BudgetStore = Pick<Store, 'migrate' | 'transaction'>;
+export class TranslationBudget {
+ private db: BudgetStore;
+ private workspace: string;
+ private clock?: () => Date;
+ constructor(db: BudgetStore = store, workspace = workspaceId, clock?: () => Date) {
+  this.db = db; this.workspace = workspace; this.clock = clock;
+ }
+ private async access(reserve: boolean): Promise<TranslationBudgetStatus> {
+  const limits = translationLimits();
+  await this.db.migrate();
+  return this.db.transaction(async c => {
+   await c.query('INSERT INTO translation_budgets(workspace_id) VALUES($1) ON CONFLICT DO NOTHING', [this.workspace]);
+   const row = (await c.query('SELECT day_start::text,month_start::text,day_used,month_used FROM translation_budgets WHERE workspace_id=$1 FOR UPDATE', [this.workspace])).rows[0];
+   // Read database time after acquiring the lock, including after a UTC boundary wait.
+   const now = this.clock ? this.clock() : (await c.query('SELECT clock_timestamp() AS now')).rows[0].now;
+   const period = utcPeriods(now);
+   let dayUsed = row.day_start === period.day ? Number(row.day_used) : 0;
+   let monthUsed = row.month_start === period.month ? Number(row.month_used) : 0;
+   const status = (): TranslationBudgetStatus => {
+    const blocked = dayUsed >= limits.daily || monthUsed >= limits.monthly;
+    const resets = [dayUsed >= limits.daily ? period.dayReset : null, monthUsed >= limits.monthly ? period.monthReset : null].filter((x): x is string => !!x);
+    return {
+     daily: { used: dayUsed, limit: limits.daily, resetsAt: period.dayReset },
+     monthly: { used: monthUsed, limit: limits.monthly, resetsAt: period.monthReset },
+     blocked, retryAt: blocked && limits.daily > 0 && limits.monthly > 0 ? resets.sort().at(-1)! : null,
+    };
+   };
+   if (reserve) {
+    const before = status();
+    if (before.blocked) {
+     const reason = limits.daily === 0 || limits.monthly === 0
+      ? '工作空间已停用 Gemini 外发，请联系管理员修改服务端次数上限'
+      : `工作空间 Gemini ${monthUsed >= limits.monthly ? '月' : '日'}次数已达上限；${before.retryAt}（UTC）后可重试`;
+     throw new ApiError(429, `${reason}；中文报价和已完成译文已保留`);
+    }
+    dayUsed++; monthUsed++;
+    await c.query('UPDATE translation_budgets SET day_start=$2,month_start=$3,day_used=$4,month_used=$5 WHERE workspace_id=$1', [this.workspace, period.day, period.month, dayUsed, monthUsed]);
+   }
+   return status();
+  });
+ }
+ read() { return this.access(false); }
+ reserve() { return this.access(true); }
+}
+
+export const translationBudget = new TranslationBudget();

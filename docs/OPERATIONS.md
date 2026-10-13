@@ -1,8 +1,8 @@
 # 中文报价系统本地运行与容器准备
 
-日期：2026-10-12。本文对应当前持久化、团队与 PDF 任务接口。公开地址、域名、HTTPS、云资源和部署凭据尚未提供。本文没有执行云部署。
+更新：2026-10-13。本文对应持久化、团队、翻译与 PDF 任务接口。公开地址、域名、HTTPS、云资源和部署凭据尚未提供。本文没有执行云部署。
 
-当前已有 `server/api.ts` 的 Fastify 入口，并与 Vite 共用业务 middleware。`npm start` 同时启动正式 API、dist 静态站与独立 Worker。此入口已从代码核实；本任务没有启动或验收完整生产服务。Vite dev 和 Vite preview 仍是开发工具，不作为生产服务。
+当前已有 `server/api.ts` 的 Fastify 入口，并与 Vite 共用业务 middleware。`npm start` 同时启动正式 API、dist 静态站、PDF Worker 和翻译 Worker。完整生产服务尚未验收。Vite dev 和 Vite preview 仍是开发工具，不作为生产服务。
 
 ## 本机启动
 
@@ -35,7 +35,7 @@ npm run build
 npm start
 ```
 
-正式入口默认监听 `127.0.0.1:3000`。分别运行时使用 `npm run api` 和 `npm run worker`；只启动 API 不会消费 PDF 队列。`npm start` 同时启动两者，不要再重复启动同一套 Worker。
+正式入口默认监听 `127.0.0.1:3000`。分别运行时使用 `npm run api`、`npm run worker` 和 `npm run translation:worker`。只启动 API 不会消费 PDF 队列或翻译队列。`npm start` 同时启动三者，不要重复启动 Worker。
 
 ## 配置责任与边界
 
@@ -53,9 +53,13 @@ npm start
 | `QUOTE_RENDERER_DEPENDENCY_ID` | 部署环境变更标记。API 与 Worker 应一致。 |
 | `PORT`、`QUOTE_API_HOST` | 正式 API 监听。容器内部为 `0.0.0.0:3000`，主机发布仍限制为回环地址。 |
 | `QUOTE_SECURE_COOKIE` | 本机 HTTP 为 `0`；HTTPS 代理与浏览器认证验收后设为 `1`。 |
+| `GEMINI_API_KEY` | 非空时由服务端管理密钥，界面不能修改。容器环境变量可见于 Docker 元数据，宜使用受限共享配置或 secret 文件。 |
+| `GEMINI_API_KEY_FILE` | 仅容器入口读取。适用于操作者自定义的只读 secret 挂载；文件非空时注入 `GEMINI_API_KEY`。 |
+| `QUOTE_GEMINI_CONFIG` | 本机默认 `.local/gemini-config.json`。容器固定 `/app/config/gemini-config.json`，由 API 与翻译 Worker 共享持久卷。 |
+| `QUOTE_GEMINI_DAILY_LIMIT`、`QUOTE_GEMINI_MONTHLY_LIMIT` | 工作空间每天/月外发批次数上限，默认 20/200。UTC 自然日/月；0 停止外发。空字符串、负数及非数字不能静默替换为默认值。 |
 | `QUOTE_OPS_BACKLOG_SECONDS` | 只读队列检查的积压阈值，默认 300 秒，不是性能承诺。 |
 
-连接串、密码、会话及备份不能写入源码或镜像。本机 `.env` 和容器 secret 文件由操作者单独管理。修改变量后应同时重启 API 和 Worker。
+连接串、密码、会话及备份不能写入源码或镜像。本机 `.env` 和容器 secret 文件由操作者单独管理。修改变量后应同时重启 API、PDF Worker 和翻译 Worker。
 
 ## 只读运行检查
 
@@ -69,7 +73,11 @@ node --env-file-if-exists=.env ops/check.mjs --http-only --url http://127.0.0.1:
 
 数据库检查直接创建 `pg.Client`，使用 `BEGIN READ ONLY` 与 5 秒语句超时。检查器不导入会迁移的 Store，不创建表、不领取任务、不重试、不读取或输出客户字段、任务原文、失败详情及密码。
 
-数据库结果包括实际只读事务状态、服务器版本和两个基础表是否存在。检查器还输出当前工作空间是否有状态，以及 queued、running、failed、succeeded 数量。队列汇总包括过期租约、超阈值排队数和最老排队秒数。
+数据库结果包括只读事务状态、服务器版本和基础表是否存在。检查器分别汇总当前工作空间的 PDF 队列和翻译队列：queued、running、failed、succeeded、过期租约、超阈值排队数和最老排队秒数。翻译告警使用 `TRANSLATION_` 前缀。
+
+`translationBudget` 直接读取持久额度表，不调用会创建额度记录的应用接口。已跨 UTC 日/月的历史计数在输出中按 0 展示，原记录不变。达到上限或上限为 0 时输出 `TRANSLATION_BUDGET_BLOCKED`。`localizations.usage` 汇总只代表已记录请求和 token；失败或结果不确定的请求可能仅出现在额度计数中。两者不能相互替代，也不代表 Google 账单。
+
+`storage` 汇总当前工作空间的原图、预览和 PDF 文件字节。`stored_payload_bytes` 汇总翻译任务的报价快照、译文和用量字段存储大小。以上指标不包含索引、数据库空闲空间、其他工作空间或磁盘 PDF 缓存，不代表整盘容量。
 
 | 退出码 | 含义 |
 | --- | --- |
@@ -112,10 +120,12 @@ node --env-file-if-exists=.env ops/backup.mjs restore \
 
 5. 保留源库及原服务配置，给新库配置单独的运行端口、`DATABASE_URL` 和空的 `QUOTE_PDF_ROOT`。
 6. 如果存在旧磁盘导出，把 `legacy-pdf` 复制到新服务的空 PDF 目录。不要覆盖源服务目录。
-7. 先不启动 Worker，核对草稿、方案字段、图片、成员角色、模板版本、历史修订和历史下载。
-8. 比较源库与新库的记录数量，并对代表性历史 PDF 比较下载字节 SHA-256。仅数量相同不能证明内容相同。
-9. 在隔离的新库中启动 Worker，核对过期 running 任务恢复、成功历史不被覆盖、失败任务仍可查看。
-10. 记录检查结果后，再由操作者决定是否切换应用连接。脚本不会自动切换，不会删除源库。
+7. 先不启动任何 Worker，核对草稿、方案字段、图片、成员角色、模板版本、历史修订和历史下载。
+8. 核对 `localizations` 的译文、人工修改、版本、状态、租约和用量，以及 `translation_budgets` 的日期和计数。数据库归档包含这两张表，但不包含 Gemini 密钥配置卷。
+9. 核对 `quote_heads` 与所指的 `quote_revisions` 一致。使用新库的 `Store.state()` 或状态 API 验证当前修订；`workspace_state.data` 可保留旧报价快照，不能仅用该 JSON 判断最新版本。同时核对 `quote_heads.metadata` 中的 `updated` 和 `previewRevision`；修订历史可保留旧元数据。重新迁移后，已有指针和已更新元数据不应回退。
+10. 比较源库与新库的记录数量，并对代表性历史 PDF 比较下载字节 SHA-256。仅数量相同不能证明内容相同。
+11. 在隔离新库中启动 PDF Worker 和翻译 Worker。禁止真实 Gemini 外发。核对 PDF 任务恢复，以及翻译过期 running 转 failed 后保留已有译文；翻译任务不能因重启静默重发。
+12. 记录检查结果后，再由操作者决定是否切换应用连接。脚本不会自动切换，不会删除源库。
 
 新库恢复会复制会话。隔离演练地址不应向真实用户开放。本任务已在动态端口的独立临时集群中，用合成数据完成 ops 脚本备份和新库恢复。当前业务库没有执行备份或恢复；合成演练不能替代真实业务的恢复验收。
 
@@ -123,11 +133,11 @@ node --env-file-if-exists=.env ops/backup.mjs restore \
 
 `Dockerfile` 构建 dist，运行镜像安装 Node.js 24、Python 虚拟环境、PostgreSQL 17 客户端和现有 PDF 依赖。客户端通过 PostgreSQL 官方 Debian 仓库安装，避免默认客户端低于服务器版本。[PostgreSQL Debian 安装文档](https://www.postgresql.org/download/linux/debian/)
 
-API 运行 `server/api.ts`，Worker 运行 `server/worker.ts`。镜像不包含 macOS 系统字体、业务数据库、PDF、`.env` 或 secret。
+API 运行 `server/api.ts`，PDF Worker 运行 `server/worker.ts`，翻译 Worker 运行 `server/translation-worker.ts`。镜像不包含 macOS 系统字体、业务数据库、PDF、`.env` 或 secret。
 
 运行镜像复制完整 `src`，保留共享报价校验的相邻模块导入。API 只公开 dist，源码不映射为静态下载。新增运行时依赖后，仍应重新核对依赖安装与导入闭包，并实际构建容器。
 
-`compose.yaml` 声明 API、Worker、PostgreSQL、数据库持久卷和 PDF 持久卷。API 只发布到主机 `127.0.0.1:3000`；数据库和 Worker 不发布主机端口。API 与 Worker 共用镜像、字体路径、渲染环境标记和 PDF 卷。512 MiB/1 GiB 限额是初始演练配置，未经容量测试。
+`compose.yaml` 声明 API、PDF Worker、翻译 Worker、PostgreSQL，以及数据库、PDF 和 Gemini 配置持久卷。API 只发布到主机 `127.0.0.1:3000`；数据库和 Worker 不发布主机端口。API 与 PDF Worker 共用镜像、字体路径、渲染环境标记和 PDF 卷。翻译 Worker 使用独立命令，不发布主机端口。512 MiB/1 GiB 限额是初始演练配置，未经容量测试。
 
 PostgreSQL 管理员密码与应用密码分别提供。空卷初始化时，`ops/init-app-role.sql` 创建 `trade_kit` 应用角色；该角色不是 superuser，不能创建数据库或角色。已存在的数据卷不会重新执行初始化脚本，也不会因修改 secret 自动轮换密码。
 
@@ -190,7 +200,9 @@ console.log("管理员已创建，请在浏览器登录。");
 
 迁移后的环境应重新运行现有 PDF 8 组专项检查，并逐页查看中文、标点、型号、Latin Bold 总额、图片、长字段和条款分页。若字体家族改变，Latin Bold 检查的家族识别可能需补充实际字体证据，不能直接删除断言。越南语及业务双语复核仍是后续缺口。
 
-## 本任务验证记录与外部阻塞
+## 2026-10-12 历史验证记录与外部阻塞
+
+下述内容保留历史时点。2026-10-13 的补测结果见 [本地运维收尾记录](LOCAL-OPS-CLOSEOUT.md)；Colima 已启动，容器进程及共享配置已实测。容器 PDF 字体仍未通过。
 
 已验证：11 项运维安全测试和 1 项实际备份恢复集成测试通过；帮助命令不启动服务；HTTP-only 仅发 HEAD；数据库只读事务成功；备份拒绝覆盖；恢复拒绝非法目标和校验损坏归档；失败工具输出不泄漏测试密码或客户文本。测试没有创建或恢复业务数据库。
 
@@ -225,3 +237,45 @@ node --test ops/backup-restore.test.mjs
 | 清理 | 临时集群已停止，临时目录及备份已删除；只保留安全回执 |
 
 该测试没有连接默认 `trade_kit/local`，没有创建应用管理员。没有实际验证容器 secret、字体、角色初始化或浏览器历史下载；这些项目仍需对应验收。
+
+
+## Gemini 配置与只读根目录
+
+容器根目录保持只读。`gemini_config` 持久卷挂载到 `/app/config`。镜像内目录属于 `node`，权限为 `0700`；管理员配置文件权限为 `0600`。入口设置 `umask 077`。API 写入的密钥文件由翻译 Worker 读取；两者重启后继续使用该文件。已有卷的权限不会随重建镜像自动修复，应先检查已有卷。
+
+默认 `GEMINI_API_KEY` 为空，管理员可在基础设置配置密钥。服务端环境变量非空时，系统拒绝界面修改。操作者可以用下列覆盖文件传入只读 secret；密钥内容应保存在源码目录外，不能写入 YAML。
+
+```yaml
+services:
+  api:
+    secrets:
+      - database_url
+      - gemini_api_key
+    environment:
+      GEMINI_API_KEY_FILE: /run/secrets/gemini_api_key
+  translation-worker:
+    secrets:
+      - database_url
+      - gemini_api_key
+    environment:
+      GEMINI_API_KEY_FILE: /run/secrets/gemini_api_key
+secrets:
+  gemini_api_key:
+    file: ${QUOTE_SECRETS_DIR}/gemini-api-key
+```
+
+`GEMINI_API_KEY_FILE` 仅由容器入口解释。本机业务进程不直接读取该变量。操作者应检查容器内 `node` 用户能否读取文件。配置可用 `docker compose config --quiet` 检查；完整配置输出和 `docker inspect` 可能显示环境密钥，不应写入公开日志。
+
+数据库备份不包含 Gemini 文件、环境变量或 secret。操作者应单独保存密钥配置或重建所需凭据，限制读取权限并加密归档。恢复演练宜把外发上限设为 0，并使用内部网络；不应从业务配置自动接入真实 Gemini。
+
+## 手动运维与调度示例
+
+本轮没有安装或启用定时任务。操作者确认备份位置和凭据后，可手动执行下列命令。备份目录应不存在，且应位于源码目录外。
+
+```sh
+node --env-file-if-exists=.env ops/check.mjs --db-only
+node --env-file-if-exists=.env ops/backup.mjs backup \
+  --out /absolute/private/backups/trade-kit-UNIQUE-TIMESTAMP
+```
+
+如需后续调度，操作者可把以上命令写入自己的调度脚本。脚本应使用明确的工作目录、独立凭据文件和新备份目录；检查退出码 2 表示汇总告警，不能当成备份失败。调度启用、保留期、加密和恢复切换均延期。

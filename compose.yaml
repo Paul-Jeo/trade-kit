@@ -13,6 +13,8 @@ x-app: &app
   environment: &app-environment
     QUOTE_DATABASE_URL_FILE: /run/secrets/database_url
     QUOTE_WORKSPACE_ID: ${QUOTE_WORKSPACE_ID:-local}
+    QUOTE_GEMINI_DAILY_LIMIT: ${QUOTE_GEMINI_DAILY_LIMIT-20}
+    QUOTE_GEMINI_MONTHLY_LIMIT: ${QUOTE_GEMINI_MONTHLY_LIMIT-200}
     QUOTE_PYTHON: /opt/quote-python/bin/python3
     QUOTE_PDF_ROOT: /app/output/pdf/generated
     QUOTE_FONT_ZH: /fonts/zh.ttf
@@ -22,7 +24,8 @@ x-app: &app
     QUOTE_RENDERER_DEPENDENCY_ID: ${QUOTE_RENDERER_DEPENDENCY_ID:-container-rehearsal-1}
   volumes:
     - pdf_data:/app/output/pdf/generated
-    - type: bind
+    - &font-mount
+      type: bind
       source: ${QUOTE_FONT_DIR:?Set QUOTE_FONT_DIR to a directory containing explicitly licensed fonts}
       target: /fonts
       read_only: true
@@ -41,6 +44,11 @@ x-app: &app
       max-size: 10m
       max-file: "3"
   stop_grace_period: 30s
+
+x-gemini-environment: &gemini-environment
+  # Empty env selects the admin-managed file; nonempty env disables UI key changes.
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  QUOTE_GEMINI_CONFIG: /app/config/gemini-config.json
 
 services:
   postgres:
@@ -77,11 +85,15 @@ services:
     <<: *app
     command: ["api"]
     environment:
-      <<: *app-environment
+      <<: [*app-environment, *gemini-environment]
       QUOTE_API_HOST: 0.0.0.0
       PORT: "3000"
       # Local HTTP only. Enable 1 after an HTTPS proxy is configured and independently verified.
       QUOTE_SECURE_COOKIE: ${QUOTE_SECURE_COOKIE:-0}
+    volumes:
+      - pdf_data:/app/output/pdf/generated
+      - gemini_config:/app/config
+      - *font-mount
     ports:
       - "127.0.0.1:${QUOTE_HTTP_PORT:-3000}:3000"
     healthcheck:
@@ -98,9 +110,20 @@ services:
     mem_limit: 1g
     # Queue checks measure backlog/leases; they are not a heartbeat for an idle worker.
 
+  translation-worker:
+    <<: *app
+    command: ["translation-worker"]
+    environment:
+      <<: [*app-environment, *gemini-environment]
+    volumes:
+      - gemini_config:/app/config
+    mem_limit: 512m
+    # Consumes localizations, independently of the PDF queue. No host port.
+
 volumes:
   postgres_data:
   pdf_data:
+  gemini_config:
 
 secrets:
   database_admin_password:

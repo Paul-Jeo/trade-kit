@@ -1,3 +1,4 @@
+import { applyTranslations, type Localization } from "../src/localization.ts";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile, mkdir, writeFile, rm } from "node:fs/promises";
@@ -53,13 +54,14 @@ export async function rendererFingerprint() {
     python,
   });
 }
-export const cacheKey = (q: Quote, fingerprint: string) =>
+export const cacheKey = (q: Quote, fingerprint: string, localization?: Localization) =>
   hash({
     workspaceId,
     quoteId: q.id,
     revision: q.revision,
     contentHash: quoteHash(q),
-    language: "zh",
+    language: localization ? "vi" : "zh",
+    ...(localization ? {localizationHash:hash(localization)} : {}),
     template: q.template,
     rendererHash: fingerprint,
   });
@@ -69,6 +71,7 @@ export async function render(
   fingerprint: string,
   job: { id: string; token: string },
   signal: AbortSignal,
+  localization?: Localization,
 ) {
   if ((await rendererFingerprint()) !== fingerprint)
     throw new ApiError(409, "渲染环境已更新，请重新生成");
@@ -106,7 +109,8 @@ export async function render(
           : fail(new Error(stderr.trim() || "PDF 生成失败"));
       });
       child.stdin.on("error", () => {});
-      child.stdin.end(JSON.stringify(q));
+      const input = localization ? {...applyTranslations(q, localization.entries), _language: "vi"} : q;
+      child.stdin.end(JSON.stringify(input));
     });
     if (signal.aborted) throw new Error("Worker 已停止");
     if ((await rendererFingerprint()) !== fingerprint)
@@ -115,7 +119,9 @@ export async function render(
     const manifest = {
       ...result,
       id,
-      filename: chinesePdfFilename(q.number),
+      language: localization ? "vi" : "zh",
+      ...(localization ? {localizationId:localization.id,localizationVersion:localization.version} : {}),
+      filename: localization ? `报价单_${q.number.trim()}_越南语版.pdf` : chinesePdfFilename(q.number),
       url: `/api/pdf/${id}/quote.pdf`,
       downloadUrl: `/api/pdf/${id}/quote.pdf?download=1`,
       pages: result.pages.map((p: { file: string }) => ({

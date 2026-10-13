@@ -27,7 +27,9 @@ COPY server ./server
 # Preserve the runtime import closure if quote/asset validation gains adjacent shared TS helpers.
 COPY src ./src
 COPY ops ./ops
-RUN mkdir -p /app/output/pdf/generated && chown -R node:node /app/output
+RUN mkdir -p /app/output/pdf/generated /app/config \
+    && chmod 700 /app/config \
+    && chown -R node:node /app/output /app/config
 ENV NODE_ENV=production QUOTE_PYTHON=/opt/quote-python/bin/python3 QUOTE_PDF_ROOT=/app/output/pdf/generated QUOTE_PG_BIN=/usr/lib/postgresql/17/bin
 USER node
 EXPOSE 3000

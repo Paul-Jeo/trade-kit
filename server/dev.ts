@@ -8,6 +8,7 @@ const worker = spawn(
   ["--experimental-strip-types", "server/worker.ts"],
   { stdio: "inherit" },
 );
+const translationWorker = spawn(process.execPath, ["--experimental-strip-types", "server/translation-worker.ts"], { stdio: "inherit" });
 const vite = spawn(
   process.execPath,
   production
@@ -26,6 +27,7 @@ const stop = () => {
   if (stopping) return;
   stopping = true;
   worker.kill("SIGTERM");
+  translationWorker.kill("SIGTERM");
   vite.kill("SIGTERM");
 };
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, stop);
@@ -35,3 +37,4 @@ worker.on("exit", (code) => {
   stop();
 });
 vite.on("exit", stop);
+translationWorker.on("exit", stop);

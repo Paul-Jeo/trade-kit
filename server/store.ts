@@ -26,6 +26,7 @@ export const quoteHash = (q: Quote) => {
   const { updated: _u, previewRevision: _p, ...content } = q;
   return hash(content);
 };
+const quoteMetadata = (q: Quote) => ({ updated: q.updated, previewRevision: q.previewRevision });
 export class Store {
   pool: pg.Pool;
   ready?: Promise<void>;
@@ -70,8 +71,16 @@ export class Store {
   }
   async state() {
     await this.migrate();
+    // One statement gives metadata and current quote revisions the same MVCC snapshot.
     const r = await this.pool.query(
-      "SELECT revision,data FROM workspace_state WHERE workspace_id=$1",
+      `SELECT w.revision, CASE WHEN w.data IS NULL THEN NULL ELSE
+         jsonb_set(w.data, '{quotes}', COALESCE((
+           SELECT jsonb_agg(COALESCE((r.data-'updated'-'previewRevision')||h.metadata,item.value) ORDER BY item.ordinality)
+           FROM jsonb_array_elements(w.data->'quotes') WITH ORDINALITY item(value,ordinality)
+           LEFT JOIN quote_heads h ON h.workspace_id=w.workspace_id AND h.quote_id=item.value->>'id'
+           LEFT JOIN quote_revisions r ON r.workspace_id=h.workspace_id AND r.quote_id=h.quote_id AND r.revision=h.revision
+         ),'[]'::jsonb)) END AS data
+       FROM workspace_state w WHERE w.workspace_id=$1`,
       [workspaceId],
     );
     return r.rows.length
@@ -169,7 +178,13 @@ export class Store {
         )
           throw new ApiError(409, "模板已停用，请选择可用模板");
         await this.freeze(c, q, role);
+        await c.query(
+          `INSERT INTO quote_heads(workspace_id,quote_id,revision,metadata) VALUES($1,$2,$3,$4)
+           ON CONFLICT(workspace_id,quote_id) DO UPDATE SET revision=excluded.revision,metadata=excluded.metadata`,
+          [workspaceId, q.id, q.revision, quoteMetadata(q)],
+        );
       }
+      await c.query("DELETE FROM quote_heads WHERE workspace_id=$1 AND NOT (quote_id=ANY($2::text[]))", [workspaceId, data.quotes.map(q => q.id)]);
       await this.images(c, data);
       await c.query(
         "UPDATE workspace_state SET revision=$2,data=$3 WHERE workspace_id=$1",
@@ -179,20 +194,38 @@ export class Store {
     });
   }
   async quote(id: string) {
-    const state = await this.state();
-    const quote = state.data?.quotes.find((q: Quote) => q.id === id);
-    if (!quote) throw new ApiError(404, "报价不存在");
-    return { quote, workspaceRevision: state.revision };
+    await this.migrate();
+    // Return only this quote, not every quote and embedded image in the workspace.
+    const result = await this.pool.query(
+      `SELECT w.revision, (r.data-'updated'-'previewRevision')||h.metadata AS quote
+       FROM quote_heads h
+       JOIN quote_revisions r ON r.workspace_id=h.workspace_id AND r.quote_id=h.quote_id AND r.revision=h.revision
+       JOIN workspace_state w ON w.workspace_id=h.workspace_id
+       WHERE h.workspace_id=$1 AND h.quote_id=$2`,
+      [workspaceId, id],
+    );
+    if (!result.rowCount) throw new ApiError(404, "报价不存在");
+    return { quote: result.rows[0].quote as Quote, workspaceRevision: Number(result.rows[0].revision) };
   }
   async patchQuote(id: string, base: number, q: Quote, role: string) {
+    // A quote-only update cannot change workspace settings or other quotes.
+    // Validate its payload before taking the shared workspace write lock.
+    validateData({ version: 1, company: q.company, templates: [], quotes: [q] });
     await this.migrate();
     return this.transaction(async (c) => {
       const r = await c.query(
-        "SELECT revision,data FROM workspace_state WHERE workspace_id=$1 FOR UPDATE",
+        "SELECT revision FROM workspace_state WHERE workspace_id=$1 FOR UPDATE",
         [workspaceId],
       );
       const state = r.rows[0];
-      const old = state?.data?.quotes.find((x: Quote) => x.id === id);
+      if (!state) throw new ApiError(404, "报价不存在");
+      const selected = await c.query(
+        `SELECT (r.data-'updated'-'previewRevision')||h.metadata AS quote FROM quote_heads h
+         JOIN quote_revisions r ON r.workspace_id=h.workspace_id AND r.quote_id=h.quote_id AND r.revision=h.revision
+         WHERE h.workspace_id=$1 AND h.quote_id=$2`,
+        [workspaceId, id],
+      );
+      const old = selected.rows[0]?.quote as Quote | undefined;
       if (!old) throw new ApiError(404, "报价不存在");
       if (old.revision !== base)
         throw new ApiError(409, "报价已被修改，请读取最新修订");
@@ -202,15 +235,13 @@ export class Store {
         (quoteHash(q) !== quoteHash(old) && q.revision === base)
       )
         throw new ApiError(400, "报价身份或新修订无效");
-      const data = structuredClone(state.data);
-      data.quotes = data.quotes.map((x: Quote) => (x.id === id ? q : x));
-      validateData(data);
       await this.freeze(c, q, role);
       await this.images(c, q);
+      await c.query("UPDATE quote_heads SET revision=$3,metadata=$4 WHERE workspace_id=$1 AND quote_id=$2", [workspaceId, id, q.revision, quoteMetadata(q)]);
       const revision = Number(state.revision) + 1;
       await c.query(
-        "UPDATE workspace_state SET revision=$2,data=$3 WHERE workspace_id=$1",
-        [workspaceId, revision, data],
+        "UPDATE workspace_state SET revision=$2 WHERE workspace_id=$1",
+        [workspaceId, revision],
       );
       return { quote: q, workspaceRevision: revision };
     });

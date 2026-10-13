@@ -54,6 +54,12 @@ test('unreachable DB returns a redacted failure without exposing the URL', async
   assert.equal(JSON.parse(result.stdout).database.error, 'DATABASE_CHECK_FAILED');
   assert.doesNotMatch(result.stdout+result.stderr, /PRIVATE-PASSWORD|postgresql:\/\//);
 });
+test('invalid translation limits are rejected before database access', async () => {
+  for (const raw of ['', '-1', 'bad', '9007199254740992']) {
+    const result = await run('check.mjs', ['--db-only'], { DATABASE_URL: 'invalid', QUOTE_GEMINI_DAILY_LIMIT: raw });
+    assert.equal(result.code, 3); assert.match(result.stderr, /Invalid translation limit/);
+  }
+});
 test('backup refuses any existing directory without touching old content', async () => {
   const root = await mkdtemp(join(tmpdir(), 'trade-kit-ops-test-'));
   try {
@@ -91,4 +97,32 @@ test('failed pg_dump retains incomplete output and suppresses subprocess secrets
 test('container refuses absent secret rather than falling back to development DB', async () => {
   const result = await run('container-entry.mjs', ['api'], { QUOTE_DATABASE_URL_FILE: '/does-not-exist', DATABASE_URL: 'postgresql://fake:PRIVATE-PASSWORD@localhost/fake' });
   assert.equal(result.code, 1); assert.match(result.stderr, /secret is missing/); assert.doesNotMatch(result.stderr, /PRIVATE-PASSWORD/);
+});
+test('container rejects wrong worker mode and missing Gemini file without exposing credentials', async () => {
+  const mode = await run('container-entry.mjs', ['translation']);
+  assert.equal(mode.code, 3);
+  const root = await mkdtemp(join(tmpdir(), 'trade-kit-entry-test-'));
+  try {
+    const secret = join(root, 'db'); await writeFile(secret, 'postgresql://fake:PRIVATE-PASSWORD@localhost/fake');
+    const result = await run('container-entry.mjs', ['translation-worker'], { QUOTE_DATABASE_URL_FILE: secret, GEMINI_API_KEY_FILE: '/does-not-exist', GEMINI_API_KEY: 'PRIVATE-GEMINI-KEY' });
+    assert.equal(result.code, 1); assert.match(result.stderr, /Gemini secret is missing/);
+    assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE-PASSWORD|PRIVATE-GEMINI-KEY/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+test('translation entry selects translation script, reads key file, and applies private umask without requiring renderer fonts', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'trade-kit-entry-test-'));
+  try {
+    await mkdir(join(root, 'server'));
+    const db = join(root, 'db'), key = join(root, 'key');
+    await writeFile(db, 'postgresql://fake:PRIVATE-PASSWORD@localhost/fake'); await writeFile(key, 'PRIVATE-GEMINI-KEY\n');
+    await writeFile(join(root, 'server/translation-worker.ts'), 'console.log(JSON.stringify({script:"translation-worker", keyLoaded:process.env.GEMINI_API_KEY==="PRIVATE-GEMINI-KEY",privateUmask:process.umask()===0o077}));');
+    const entry = join(process.cwd(), 'ops/container-entry.mjs');
+    const result = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [entry, 'translation-worker'], { cwd: root, env: { ...process.env, QUOTE_DATABASE_URL_FILE: db, GEMINI_API_KEY_FILE: key }, stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '', stderr = ''; child.stdout.on('data', v => stdout += v); child.stderr.on('data', v => stderr += v);
+      child.on('error', reject); child.on('exit', code => resolve({ code, stdout, stderr }));
+    });
+    assert.equal(result.code, 0); assert.deepEqual(JSON.parse(result.stdout), { script: 'translation-worker', keyLoaded: true, privateUmask: true });
+    assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE-PASSWORD|PRIVATE-GEMINI-KEY/);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
