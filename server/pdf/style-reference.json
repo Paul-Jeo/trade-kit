@@ -1,0 +1,240 @@
+{
+  "version": "dongming-blue-1.2.0",
+  "page": {
+    "width": 595.2755905511812,
+    "height": 841.8897637795277,
+    "margin": 26,
+    "top": 24,
+    "bottom": 55
+  },
+  "colors": {
+    "ink": "#102F5B",
+    "blue": "#194D85",
+    "pale": "#EAF4FE",
+    "line": "#A8C8E7",
+    "red": "#E1251B",
+    "white": "#FFFFFF"
+  },
+  "fonts": {
+    "zh": {
+      "path": "/System/Library/Fonts/STHeiti Light.ttc",
+      "pdf": "STHeitiTC-Light-0"
+    },
+    "zh_bold": {
+      "path": "/System/Library/Fonts/STHeiti Medium.ttc",
+      "pdf": "STHeitiTC-Medium-0"
+    },
+    "latin": {
+      "path": "/System/Library/Fonts/Supplemental/Arial.ttf",
+      "pdf": "ArialMT"
+    },
+    "latin_bold": {
+      "path": "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+      "pdf": "Arial-BoldMT"
+    }
+  },
+  "roles": {
+    "company": {
+      "zh": [
+        "zh_bold",
+        16.1
+      ],
+      "vi": [
+        "latin_bold",
+        12.7
+      ]
+    },
+    "contact": {
+      "zh": [
+        "zh",
+        8.3
+      ],
+      "vi": [
+        "latin",
+        8.3
+      ]
+    },
+    "contact_bold": {
+      "zh": [
+        "zh_bold",
+        8.3
+      ],
+      "vi": [
+        "latin_bold",
+        8.3
+      ]
+    },
+    "partner_role": {
+      "zh": [
+        "zh_bold",
+        8.5
+      ],
+      "vi": [
+        "latin_bold",
+        8.5
+      ]
+    },
+    "partner_name": {
+      "zh": [
+        "zh_bold",
+        8.4
+      ],
+      "vi": [
+        "latin_bold",
+        8.4
+      ]
+    },
+    "partner_address": {
+      "zh": [
+        "zh",
+        8.1
+      ],
+      "vi": [
+        "latin",
+        8.1
+      ]
+    },
+    "title": {
+      "zh": [
+        "zh_bold",
+        27
+      ],
+      "vi": [
+        "latin_bold",
+        27
+      ]
+    },
+    "subtitle": {
+      "zh": [
+        "latin",
+        8.5
+      ],
+      "vi": [
+        "latin",
+        8.5
+      ]
+    },
+    "section": {
+      "zh": [
+        "zh_bold",
+        10
+      ],
+      "vi": [
+        "latin_bold",
+        10
+      ]
+    },
+    "body": {
+      "zh": [
+        "zh",
+        8.8
+      ],
+      "vi": [
+        "latin",
+        8.8
+      ]
+    },
+    "header": {
+      "zh": [
+        "zh_bold",
+        8.3
+      ],
+      "vi": [
+        "latin_bold",
+        8.3
+      ]
+    },
+    "product": {
+      "zh": [
+        "zh_bold",
+        9.3
+      ],
+      "vi": [
+        "latin_bold",
+        8.8
+      ]
+    },
+    "spec": {
+      "zh": [
+        "zh",
+        9.3
+      ],
+      "vi": [
+        "latin",
+        9.3
+      ]
+    },
+    "number": {
+      "zh": [
+        "latin",
+        10
+      ],
+      "vi": [
+        "latin",
+        10
+      ]
+    },
+    "amount": {
+      "zh": [
+        "latin_bold",
+        10
+      ],
+      "vi": [
+        "latin_bold",
+        10
+      ]
+    },
+    "total": {
+      "zh": [
+        "latin_bold",
+        14.3
+      ],
+      "vi": [
+        "latin_bold",
+        14.3
+      ]
+    },
+    "footer": {
+      "zh": [
+        "zh",
+        8
+      ],
+      "vi": [
+        "latin",
+        8
+      ]
+    }
+  },
+  "layout": {
+    "leading": 1.35,
+    "section_height": 21,
+    "scheme_height": 19,
+    "header_height": 29,
+    "total_height": 27,
+    "row_no_image_min": 42,
+    "row_image_min": 104,
+    "row_padding": 6,
+    "row_growth_step": 6,
+    "cell_padding": 8,
+    "column_image": [
+      0.065,
+      0.13,
+      0.22,
+      0.14,
+      0.13,
+      0.145,
+      0.17
+    ],
+    "column_no_image": [
+      0.065,
+      0.24,
+      0.25,
+      0.13,
+      0.145,
+      0.17
+    ],
+    "scheme_gap": 9,
+    "section_gap": 12,
+    "border_width": 0.45
+  }
+}

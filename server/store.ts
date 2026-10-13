@@ -1,0 +1,313 @@
+import pg from "pg";
+import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import type { Data, Quote } from "../src/domain.ts";
+import { collectImages } from "./images.ts";
+import { persistImage } from "./asset-store.ts";
+import { ApiError, validateData } from "./validation.ts";
+export const workspaceId = process.env.QUOTE_WORKSPACE_ID || "local";
+export const hash = (value: unknown) =>
+  createHash("sha256")
+    .update(
+      typeof value === "string" ? value : JSON.stringify(canonical(value)),
+    )
+    .digest("hex");
+function canonical(v: any): any {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (v && typeof v === "object")
+    return Object.fromEntries(
+      Object.keys(v)
+        .sort()
+        .map((k) => [k, canonical(v[k])]),
+    );
+  return v;
+}
+export const quoteHash = (q: Quote) => {
+  const { updated: _u, previewRevision: _p, ...content } = q;
+  return hash(content);
+};
+export class Store {
+  pool: pg.Pool;
+  ready?: Promise<void>;
+  constructor(
+    url = process.env.DATABASE_URL || "postgresql://localhost:55432/trade_kit",
+  ) {
+    this.pool = new pg.Pool({
+      connectionString: url,
+      connectionTimeoutMillis: 3000,
+      max: 5,
+    });
+    this.pool.on("error", () => {
+      /* A disconnected idle client is evicted; the next request reconnects. */
+    });
+  }
+  async migrate() {
+    if (!this.ready)
+      this.ready = this.transaction(async (c) => {
+        await c.query("SELECT pg_advisory_xact_lock(74319321)");
+        await c.query(
+          await readFile(new URL("./migrations.sql", import.meta.url), "utf8"),
+        );
+      }).catch((e) => {
+        this.ready = undefined;
+        throw e;
+      });
+    await this.ready;
+  }
+  async transaction<T>(fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+    const c = await this.pool.connect();
+    try {
+      await c.query("BEGIN");
+      const result = await fn(c);
+      await c.query("COMMIT");
+      return result;
+    } catch (e) {
+      await c.query("ROLLBACK");
+      throw e;
+    } finally {
+      c.release();
+    }
+  }
+  async state() {
+    await this.migrate();
+    const r = await this.pool.query(
+      "SELECT revision,data FROM workspace_state WHERE workspace_id=$1",
+      [workspaceId],
+    );
+    return r.rows.length
+      ? { revision: Number(r.rows[0].revision), data: r.rows[0].data }
+      : { revision: 0, data: null };
+  }
+  async template(c: pg.PoolClient, t: any, role = "admin") {
+    const { status: _s, ...content } = t;
+    const h = hash(content);
+    const r = await c.query(
+      "SELECT content_hash FROM template_versions WHERE workspace_id=$1 AND template_id=$2 AND version=$3",
+      [workspaceId, t.id, t.version],
+    );
+    if (r.rowCount) {
+      if (r.rows[0].content_hash !== h)
+        throw new ApiError(409, "发布模板版本已有不同内容，请建立新版本");
+      return;
+    }
+    if (role !== "admin") throw new ApiError(403, "成员不能发布新模板");
+    await c.query(
+      "INSERT INTO template_versions(workspace_id,template_id,version,content_hash,data) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+      [workspaceId, t.id, t.version, h, t],
+    );
+    const check = await c.query(
+      "SELECT content_hash FROM template_versions WHERE workspace_id=$1 AND template_id=$2 AND version=$3",
+      [workspaceId, t.id, t.version],
+    );
+    if (check.rows[0].content_hash !== h)
+      throw new ApiError(409, "发布模板版本冲突");
+  }
+  async freeze(c: pg.PoolClient, q: Quote, role = "admin") {
+    if (!["published", "inactive"].includes(q.template.status))
+      throw new ApiError(400, "报价应引用已发布模板");
+    await this.template(c, q.template, role);
+    const h = quoteHash(q);
+    await c.query(
+      "INSERT INTO quote_revisions(workspace_id,quote_id,revision,content_hash,data) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+      [workspaceId, q.id, q.revision, h, q],
+    );
+    const r = await c.query(
+      "SELECT content_hash FROM quote_revisions WHERE workspace_id=$1 AND quote_id=$2 AND revision=$3",
+      [workspaceId, q.id, q.revision],
+    );
+    if (r.rows[0].content_hash !== h)
+      throw new ApiError(409, "报价修订已有不同内容，请增加报价修订后保存");
+    return h;
+  }
+  async save(baseRevision: number, data: Data, role = "admin") {
+    await this.migrate();
+    return this.transaction(async (c) => {
+      await c.query(
+        "INSERT INTO workspace_state(workspace_id) VALUES($1) ON CONFLICT DO NOTHING",
+        [workspaceId],
+      );
+      const r = await c.query(
+        "SELECT revision,data FROM workspace_state WHERE workspace_id=$1 FOR UPDATE",
+        [workspaceId],
+      );
+      const revision = Number(r.rows[0].revision);
+      if (revision !== baseRevision) {
+        const e = new ApiError(409, "工作区已被修改，请读取最新版本后合并");
+        Object.assign(e, { revision });
+        throw e;
+      }
+      const current = r.rows[0].data;
+      const extended = data as any;
+      if (role !== "admin") {
+        if (
+          !current ||
+          [
+            "company",
+            "templates",
+            "templateVersions",
+            "templateDrafts",
+            "commonTerms",
+          ].some(
+            (k) =>
+              hash(extended[k] ?? (k === "commonTerms" ? [] : null)) !==
+              hash(current[k] ?? (k === "commonTerms" ? [] : null)),
+          )
+        )
+          throw new ApiError(403, "成员不能修改公司设置或模板");
+      }
+      for (const t of [...data.templates, ...(extended.templateVersions || [])])
+        if (["published", "inactive"].includes(t.status))
+          await this.template(c, t, role);
+      for (const q of data.quotes) {
+        if (
+          current &&
+          !current.quotes.some((old: Quote) => old.id === q.id) &&
+          data.templates.some(
+            (t) =>
+              t.id === q.template.id && (t.status as string) === "inactive",
+          )
+        )
+          throw new ApiError(409, "模板已停用，请选择可用模板");
+        await this.freeze(c, q, role);
+      }
+      await this.images(c, data);
+      await c.query(
+        "UPDATE workspace_state SET revision=$2,data=$3 WHERE workspace_id=$1",
+        [workspaceId, revision + 1, data],
+      );
+      return { revision: revision + 1, data };
+    });
+  }
+  async quote(id: string) {
+    const state = await this.state();
+    const quote = state.data?.quotes.find((q: Quote) => q.id === id);
+    if (!quote) throw new ApiError(404, "报价不存在");
+    return { quote, workspaceRevision: state.revision };
+  }
+  async patchQuote(id: string, base: number, q: Quote, role: string) {
+    await this.migrate();
+    return this.transaction(async (c) => {
+      const r = await c.query(
+        "SELECT revision,data FROM workspace_state WHERE workspace_id=$1 FOR UPDATE",
+        [workspaceId],
+      );
+      const state = r.rows[0];
+      const old = state?.data?.quotes.find((x: Quote) => x.id === id);
+      if (!old) throw new ApiError(404, "报价不存在");
+      if (old.revision !== base)
+        throw new ApiError(409, "报价已被修改，请读取最新修订");
+      if (
+        q.id !== id ||
+        q.revision < base ||
+        (quoteHash(q) !== quoteHash(old) && q.revision === base)
+      )
+        throw new ApiError(400, "报价身份或新修订无效");
+      const data = structuredClone(state.data);
+      data.quotes = data.quotes.map((x: Quote) => (x.id === id ? q : x));
+      validateData(data);
+      await this.freeze(c, q, role);
+      await this.images(c, q);
+      const revision = Number(state.revision) + 1;
+      await c.query(
+        "UPDATE workspace_state SET revision=$2,data=$3 WHERE workspace_id=$1",
+        [workspaceId, revision, data],
+      );
+      return { quote: q, workspaceRevision: revision };
+    });
+  }
+  async images(c: pg.PoolClient, data: unknown) {
+    for (const image of collectImages(data))
+      await persistImage(c, workspaceId, image);
+  }
+  async cached(key: string) {
+    await this.migrate();
+    const r = await this.pool.query(
+      "SELECT manifest FROM pdf_exports WHERE workspace_id=$1 AND cache_key=$2",
+      [workspaceId, key],
+    );
+    return r.rows[0]?.manifest;
+  }
+  async register(
+    key: string,
+    q: Quote,
+    manifest: any,
+    files: Record<string, Buffer>,
+    role = "admin",
+    job?: { id: string; token: string },
+  ) {
+    await this.migrate();
+    return this.transaction(async (c) => {
+      if (job) {
+        const owned = await c.query(
+          "SELECT id FROM pdf_jobs WHERE id=$1 AND workspace_id=$2 AND lease_token=$3 AND status='running' AND lease_until>now() FOR UPDATE",
+          [job.id, workspaceId, job.token],
+        );
+        if (!owned.rowCount) throw new ApiError(409, "任务租约已失效");
+      }
+      await this.freeze(c, q, role);
+      await this.images(c, q);
+      const r = await c.query(
+        "INSERT INTO pdf_exports(workspace_id,cache_key,id,quote_id,revision,manifest) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING id",
+        [workspaceId, key, manifest.id, q.id, q.revision, manifest],
+      );
+      if (r.rowCount)
+        for (const [name, bytes] of Object.entries(files))
+          await c.query("INSERT INTO pdf_files VALUES($1,$2,$3)", [
+            manifest.id,
+            name,
+            bytes,
+          ]);
+      const result = await c.query(
+        "SELECT manifest FROM pdf_exports WHERE workspace_id=$1 AND cache_key=$2",
+        [workspaceId, key],
+      );
+      if (job)
+        await c.query(
+          "INSERT INTO pdf_job_events(job_id,event,detail) VALUES($1,'succeeded','export committed')",
+          [job.id],
+        );
+      if (job)
+        await c.query(
+          "UPDATE pdf_jobs SET status='succeeded',result=$2,error=NULL,lease_token=NULL,lease_until=NULL,updated_at=now() WHERE id=$1",
+          [job.id, result.rows[0].manifest],
+        );
+      return result.rows[0].manifest;
+    });
+  }
+  async exports(id: string) {
+    await this.migrate();
+    const r = await this.pool.query(
+      "SELECT manifest FROM pdf_exports WHERE workspace_id=$1 AND quote_id=$2 ORDER BY created_at DESC",
+      [workspaceId, id],
+    );
+    return r.rows.map((r) => r.manifest);
+  }
+  async revisions(id: string) {
+    await this.migrate();
+    const r = await this.pool.query(
+      'SELECT revision,content_hash AS "contentHash",created_at AS "createdAt" FROM quote_revisions WHERE workspace_id=$1 AND quote_id=$2 ORDER BY revision DESC',
+      [workspaceId, id],
+    );
+    return r.rows.map((r) => ({ ...r, revision: Number(r.revision) }));
+  }
+  async exportById(id: string) {
+    await this.migrate();
+    const r = await this.pool.query(
+      "SELECT manifest FROM pdf_exports WHERE workspace_id=$1 AND id=$2",
+      [workspaceId, id],
+    );
+    return r.rows[0]?.manifest;
+  }
+  async file(id: string, name: string) {
+    await this.migrate();
+    const r = await this.pool.query(
+      "SELECT f.bytes FROM pdf_files f JOIN pdf_exports e ON e.id=f.export_id WHERE e.workspace_id=$1 AND e.id=$2 AND f.name=$3",
+      [workspaceId, id, name],
+    );
+    return r.rows[0]?.bytes as Buffer | undefined;
+  }
+  async close() {
+    await this.pool.end();
+  }
+}
+export const store = new Store();

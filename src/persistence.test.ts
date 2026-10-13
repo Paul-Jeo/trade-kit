@@ -1,0 +1,71 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {Persistence, BACKUP_KEY, LEGACY_KEY, mergeDrafts, parseData} from './persistence.ts';
+import {seed} from './domain.ts';
+const memory = () => {const m=new Map<string,string>();return {getItem:(k:string)=>m.get(k)??null,setItem:(k:string,v:string)=>{m.set(k,v);},removeItem:(k:string)=>{m.delete(k);}};};
+const response = (value: unknown, status=200) => new Response(JSON.stringify(value),{status});
+test('empty server loads without seeding or writing; legacy stays intact',async()=>{
+ const storage=memory(); const draft=JSON.stringify(seed());storage.setItem(LEGACY_KEY,draft);let puts=0;
+ const p=new Persistence(storage,()=>{},async(_url,opts)=>{if(opts)puts++;return response({revision:0,data:null});});
+ await p.load();assert.equal(p.phase,'empty');assert.equal(p.state.data,null);assert.equal(puts,0);assert.equal(storage.getItem(LEGACY_KEY),draft);
+});
+test('serialized quote saves capture latest input and never replace it with an older response',async()=>{
+ const storage=memory();let complete!:(r:Response)=>void;let calls=0;const bodies:any[]=[];let remote={revision:3,data:seed()};
+ const p=new Persistence(storage,()=>{},async(_url,opts)=>{if(!opts)return response(remote);bodies.push(JSON.parse(opts.body as string));calls++;if(calls===1)return new Promise<Response>(r=>complete=r);remote={revision:5,data:{...remote.data,quotes:[bodies[1].quote]}};return response({workspaceRevision:5,quote:bodies[1].quote});});
+ await p.load();const first=structuredClone(p.state.data!);first.quotes[0].customer='first';first.quotes[0].revision++;p.edit(first);const saving=p.flush();assert.equal(p.flush(),saving);
+ const latest=structuredClone(first);latest.quotes[0].customer='latest';latest.quotes[0].revision++;p.edit(latest);assert.equal(calls,1);remote={revision:4,data:first};complete(response({workspaceRevision:4,quote:first.quotes[0]}));assert.equal(await saving,true);
+ assert.equal(calls,2);assert.equal(bodies[1].baseRevision,first.quotes[0].revision);assert.equal(p.state.data!.quotes[0].customer,'latest');assert.equal(p.phase,'saved');assert.equal(storage.getItem(BACKUP_KEY),null);
+});
+test('network failure retains pending backup and refresh restores it',async()=>{
+ const storage=memory();const saved=seed();const p=new Persistence(storage,()=>{},async(_url,opts)=>{if(opts)throw new Error('offline');return response({revision:2,data:saved});});await p.load();const draft=structuredClone(saved);draft.quotes[0].number='';draft.quotes[0].schemes[0].products[0].image='data:image/png;base64,image';p.edit(draft);
+ assert.equal(await p.flush(),false);assert.equal(p.phase,'failed');const restored=new Persistence(storage,()=>{},async()=>response({revision:2,data:saved}));await restored.load();assert.equal(restored.phase,'pending');assert.deepEqual(restored.state.data,draft);
+});
+test('409 pauses future saves; explicit recovery preserves different drafts as copies',async()=>{
+ const storage=memory();const saved=seed();let puts=0;let remote=saved;let rev=1;
+ const p=new Persistence(storage,()=>{},async(_url,opts)=>{if(!opts)return response({revision:rev,data:remote});puts++;if(puts===1)return response({error:'conflict'},409);const body=JSON.parse(opts.body as string);remote=body.data;rev++;return response({revision:rev,data:remote});});await p.load();const draft=structuredClone(saved);draft.quotes[0].customer='local';p.edit(draft);rev=2;
+ assert.equal(await p.flush(),false);assert.equal(p.phase,'conflict');p.edit({...draft});assert.equal(await p.flush(),false);assert.equal(puts,1);assert.ok(storage.getItem(BACKUP_KEY));assert.equal(await p.resolveConflict(true),true);assert.equal(p.state.data!.quotes.length,2);assert.equal(p.state.data!.quotes[0].customer,saved.quotes[0].customer);assert.equal(p.state.data!.quotes[1].customer,'local');
+});
+test('migration keeps images, custom columns and incomplete drafts; repeated import remains idempotent',()=>{
+ const remote=seed();const local=structuredClone(remote);const q=local.quotes[0];q.number='';q.schemes[0].products[0].quantity='';q.schemes[0].products[0].image='data:image/png;base64,original';q.extras.push({id:'pic',label:'图片',type:'image',value:'data:image/png;base64,extra'});
+ const migrated=mergeDrafts(remote,parseData(JSON.stringify(local)));assert.equal(migrated.quotes.length,2);assert.deepEqual({...migrated.quotes[1],id:q.id},q);assert.deepEqual(mergeDrafts(migrated,local),migrated);
+ migrated.quotes[1].customer='edited after import';assert.equal(mergeDrafts(migrated,local).quotes.length,2);assert.equal(migrated.company.name,remote.company.name);
+});
+test('backup from an older server revision restores locally and requires conflict decision',async()=>{
+ const storage=memory();const data=seed();storage.setItem(BACKUP_KEY,JSON.stringify({revision:1,data}));const p=new Persistence(storage,()=>{},async()=>response({revision:2,data:seed()}));await p.load();assert.equal(p.phase,'conflict');assert.deepEqual(p.state.data,data);assert.equal(await p.flush(),false);
+});
+test('initial read failure never writes or substitutes example data',async()=>{let puts=0;const p=new Persistence(memory(),()=>{},async(_url,opts)=>{if(opts)puts++;throw new Error('offline');});await p.load();assert.equal(p.phase,'load-failed');assert.equal(p.state.data,null);assert.equal(await p.flush(),false);assert.equal(puts,0);});
+test('repeated mount shares initial read',async()=>{let calls=0;let complete!:(r:Response)=>void;const p=new Persistence(memory(),()=>{},async()=>{calls++;return new Promise<Response>(r=>complete=r);});const a=p.load(),b=p.load();assert.equal(a,b);complete(response({revision:0,data:null}));await a;assert.equal(calls,1);});
+
+test('different stable IDs preserve two otherwise identical blank drafts',()=>{
+ const remote=seed();remote.quotes[0].number='';remote.quotes[0].customer='';const local=structuredClone(remote);local.quotes.push({...structuredClone(local.quotes[0]),id:'another-blank'});
+ const merged=mergeDrafts(remote,local);assert.equal(merged.quotes.length,2);assert.equal(merged.quotes[1].id,'another-blank');assert.equal(mergeDrafts(merged,local).quotes.length,2);
+});
+
+test('migration rejects malformed nested fields without rejecting incomplete business input',()=>{
+ const d=seed();d.quotes[0].number='';d.quotes[0].schemes[0].products[0].price='';assert.deepEqual(parseData(JSON.stringify(d)),d);
+ for(const path of ['extras','products','fees']) {const broken=structuredClone(d);if(path==='extras')(broken.quotes[0].schemes[0].products[0] as any).extras=null;else(broken.quotes[0].schemes[0] as any)[path]=null;assert.throws(()=>parseData(JSON.stringify(broken)),/结构不完整/);}
+});
+test('template migration forks conflicting versions and keeps quote snapshot in the same mapping',()=>{
+ const remote=seed();const local=structuredClone(remote);local.templates[0].accent='#123456';local.quotes[0].template.accent='#123456';local.quotes[0].customer='local';
+ const result=mergeDrafts(remote,local);const t=result.templates.find(t=>t.accent==='#123456')!;const q=result.quotes.find(q=>q.customer==='local')!;assert.notEqual(t.id,remote.templates[0].id);assert.equal(q.template.id,t.id);assert.equal(q.template.accent,'#123456');assert.deepEqual(mergeDrafts(result,local),result);
+});
+test('explicit recovery gives removed historical quotes a stable new identity',()=>{
+ const local=seed();const remote={...structuredClone(local),quotes:[]};const restored=mergeDrafts(remote,local,true);assert.notEqual(restored.quotes[0].id,local.quotes[0].id);assert.equal(mergeDrafts(restored,local,true).quotes.length,1);assert.deepEqual(restored.quotes[0].template,local.quotes[0].template);
+});
+test('two editors save different quotes with quote-level bases and stale PUT cannot overwrite peers',async()=>{
+ const d=seed();d.quotes.push({...structuredClone(d.quotes[0]),id:'second'});let remote={revision:1,data:d};const methods:string[]=[];
+ const request:typeof fetch=async(url,options)=>{
+  if(!options)return response(structuredClone(remote));methods.push(options.method!);const body=JSON.parse(options.body as string);
+  if(options.method==='PATCH'){const old=remote.data.quotes.find(q=>q.id===body.quote.id)!;if(old.revision!==body.baseRevision)return response({error:'conflict'},409);remote={revision:remote.revision+1,data:{...remote.data,quotes:remote.data.quotes.map(q=>q.id===body.quote.id?body.quote:q)}};return response({quote:body.quote,workspaceRevision:remote.revision});}
+  if(body.baseRevision!==remote.revision)return response({error:'workspace conflict'},409);remote={revision:remote.revision+1,data:body.data};return response(remote);
+ };
+ const a=new Persistence(memory(),()=>{},request),b=new Persistence(memory(),()=>{},request);await a.load();await b.load();
+ const x=structuredClone(a.state.data!);x.quotes[0].customer='editor A';x.quotes[0].revision++;a.edit(x);const y=structuredClone(b.state.data!);y.quotes[1].customer='editor B';y.quotes[1].revision++;b.edit(y);
+ assert.equal(await a.flush(),true);assert.equal(await b.flush(),true);assert.equal(remote.data.quotes[0].customer,'editor A');assert.equal(remote.data.quotes[1].customer,'editor B');assert.deepEqual(methods,['PATCH','PATCH']);
+ const next=structuredClone(a.state.data!);next.company.contact='local config';a.edit(next);assert.equal(await a.flush(),false);assert.equal(a.phase,'conflict');assert.equal(remote.data.quotes[1].customer,'editor B');
+});
+test('same quote old base conflicts and preserves the losing local draft',async()=>{
+ const original=seed();let remote={revision:1,data:original};const request:typeof fetch=async(_u,o)=>{if(!o)return response(structuredClone(remote));const body=JSON.parse(o.body as string);if(body.baseRevision!==remote.data.quotes[0].revision)return response({error:'conflict'},409);remote={revision:remote.revision+1,data:{...remote.data,quotes:[body.quote]}};return response({quote:body.quote,workspaceRevision:remote.revision});};
+ const a=new Persistence(memory(),()=>{},request),b=new Persistence(memory(),()=>{},request);await a.load();await b.load();for(const [p,name]of [[a,'A'],[b,'B']] as const){const d=structuredClone(p.state.data!);d.quotes[0].customer=name;d.quotes[0].revision++;p.edit(d);}
+ assert.equal(await a.flush(),true);assert.equal(await b.flush(),false);assert.equal(b.phase,'conflict');assert.equal(b.state.data!.quotes[0].customer,'B');assert.equal(remote.data.quotes[0].customer,'A');
+});

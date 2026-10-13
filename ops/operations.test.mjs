@@ -1,0 +1,94 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { mkdtemp, mkdir, writeFile, readFile, access, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { pgEnvironment, queueWarnings } from './common.mjs';
+
+async function run(file, args = [], env = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [`ops/${file}`, ...args], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', data => { stdout += data; }); child.stderr.on('data', data => { stderr += data; });
+    child.on('error', reject); child.on('exit', code => resolve({ code, stdout, stderr }));
+  });
+}
+test('help never starts DB/app or performs a backup', async () => {
+  for (const file of ['check.mjs', 'backup.mjs', 'local.mjs']) {
+    const result = await run(file, ['--help'], { DATABASE_URL: 'invalid' });
+    assert.equal(result.code, 0); assert.match(result.stdout, /Usage:/);
+  }
+});
+test('DB connection options stay in environment, not logs', () => {
+  const env = pgEnvironment('postgresql://reader:p%40ss@127.0.0.1:55432/trade_kit?sslmode=disable');
+  assert.equal(env.PGPASSWORD, 'p@ss'); assert.equal(env.PGDATABASE, 'trade_kit'); assert.equal(env.PGSSLMODE, 'disable');
+  assert.equal(env.DATABASE_URL, undefined);
+  assert.throws(() => pgEnvironment('postgresql://host/db?unknown=bad'));
+});
+test('failed jobs, stale queue and expired lease have distinct warning codes', () => {
+  assert.deepEqual(queueWarnings({ failed: 0, stale_queued: 0, expired_running: 0 }), []);
+  assert.deepEqual(queueWarnings({ failed: 1, stale_queued: 2, expired_running: 3 }), ['FAILED_JOBS_PRESENT', 'QUEUE_BACKLOG', 'EXPIRED_JOB_LEASE']);
+});
+test('HTTP-only check uses HEAD, sends no cookies, and never connects to DB', async () => {
+  let request;
+  const server = createServer((req, res) => { request = req; res.writeHead(200); res.end(); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const result = await run('check.mjs', ['--http-only', '--url', `http://127.0.0.1:${server.address().port}`], { DATABASE_URL: 'invalid' });
+    assert.equal(result.code, 0); assert.equal(request.method, 'HEAD'); assert.equal(request.headers.cookie, undefined);
+    const report = JSON.parse(result.stdout); assert.equal(report.database.skipped, true);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+test('unreachable HTTP and credential-bearing origin fail without leaking secrets', async () => {
+  const unavailable = await run('check.mjs', ['--http-only', '--url', 'http://127.0.0.1:1']);
+  assert.equal(unavailable.code, 1); assert.equal(JSON.parse(unavailable.stdout).http.error, 'HTTP_UNAVAILABLE');
+  const secret = await run('check.mjs', ['--http-only', '--url', 'http://alice:PRIVATE-PASSWORD@localhost']);
+  assert.equal(secret.code, 3); assert.doesNotMatch(secret.stdout+secret.stderr, /PRIVATE-PASSWORD/);
+});
+test('unreachable DB returns a redacted failure without exposing the URL', async () => {
+  const result = await run('check.mjs', ['--db-only'], { DATABASE_URL: 'postgresql://fake:PRIVATE-PASSWORD@127.0.0.1:1/fake', QUOTE_DATABASE_URL_FILE: '' });
+  assert.equal(result.code, 1);
+  assert.equal(JSON.parse(result.stdout).database.error, 'DATABASE_CHECK_FAILED');
+  assert.doesNotMatch(result.stdout+result.stderr, /PRIVATE-PASSWORD|postgresql:\/\//);
+});
+test('backup refuses any existing directory without touching old content', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'trade-kit-ops-test-'));
+  try {
+    await writeFile(join(root, 'sentinel'), 'old backup');
+    const result = await run('backup.mjs', ['backup', '--out', root]);
+    assert.equal(result.code, 1); assert.match(result.stderr, /overwrite refused/);
+    assert.equal(await readFile(join(root, 'sentinel'), 'utf8'), 'old backup');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+test('restore rejects source-like target names before file/DB access', async () => {
+  const result = await run('backup.mjs', ['restore', '--from', '/does-not-exist', '--database', 'trade_kit'], { DATABASE_URL: 'invalid' });
+  assert.equal(result.code, 1); assert.match(result.stderr, /new trade_kit_restore_/);
+});
+test('restore rejects tampered backup before any DB connection', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'trade-kit-ops-test-'));
+  try {
+    const original = Buffer.from('PGDMP-original-fictitious-dump');
+    await writeFile(join(root, 'manifest.json'), JSON.stringify({ format: 1, dump: 'database.dump', sha256: createHash('sha256').update(original).digest('hex') }));
+    await writeFile(join(root, 'COMPLETE'), 'complete'); await writeFile(join(root, 'database.dump'), 'PGDMP-tampered');
+    const result = await run('backup.mjs', ['restore', '--from', root, '--database', 'trade_kit_restore_test'], { DATABASE_URL: 'invalid' });
+    assert.equal(result.code, 1); assert.match(result.stderr, /checksum or format mismatch/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+test('failed pg_dump retains incomplete output and suppresses subprocess secrets', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'trade-kit-ops-test-'));
+  try {
+    const bin = join(root, 'bin'); await mkdir(bin);
+    await writeFile(join(bin, 'pg_dump'), '#!/bin/sh\necho "PRIVATE-PASSWORD CUSTOMER-CONTENT" >&2\nexit 9\n', { mode: 0o700 });
+    const out = join(root, 'new-backup');
+    const result = await run('backup.mjs', ['backup', '--out', out], { QUOTE_PG_BIN: bin, DATABASE_URL: 'postgresql://fake:PRIVATE-PASSWORD@127.0.0.1:1/fake', QUOTE_DATABASE_URL_FILE: '' });
+    assert.equal(result.code, 1); assert.doesNotMatch(result.stdout+result.stderr, /PRIVATE-PASSWORD|CUSTOMER-CONTENT/);
+    await assert.rejects(access(join(out, 'COMPLETE')));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+test('container refuses absent secret rather than falling back to development DB', async () => {
+  const result = await run('container-entry.mjs', ['api'], { QUOTE_DATABASE_URL_FILE: '/does-not-exist', DATABASE_URL: 'postgresql://fake:PRIVATE-PASSWORD@localhost/fake' });
+  assert.equal(result.code, 1); assert.match(result.stderr, /secret is missing/); assert.doesNotMatch(result.stderr, /PRIVATE-PASSWORD/);
+});

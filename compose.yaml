@@ -1,0 +1,111 @@
+# Local container rehearsal. This file does not publish a cloud deployment.
+name: trade-kit
+x-app: &app
+  image: trade-kit:local
+  build: .
+  init: true
+  restart: unless-stopped
+  depends_on:
+    postgres:
+      condition: service_healthy
+  secrets:
+    - database_url
+  environment: &app-environment
+    QUOTE_DATABASE_URL_FILE: /run/secrets/database_url
+    QUOTE_WORKSPACE_ID: ${QUOTE_WORKSPACE_ID:-local}
+    QUOTE_PYTHON: /opt/quote-python/bin/python3
+    QUOTE_PDF_ROOT: /app/output/pdf/generated
+    QUOTE_FONT_ZH: /fonts/zh.ttf
+    QUOTE_FONT_ZH_BOLD: /fonts/zh-bold.ttf
+    QUOTE_FONT_LATIN: /fonts/latin.ttf
+    QUOTE_FONT_LATIN_BOLD: /fonts/latin-bold.ttf
+    QUOTE_RENDERER_DEPENDENCY_ID: ${QUOTE_RENDERER_DEPENDENCY_ID:-container-rehearsal-1}
+  volumes:
+    - pdf_data:/app/output/pdf/generated
+    - type: bind
+      source: ${QUOTE_FONT_DIR:?Set QUOTE_FONT_DIR to a directory containing explicitly licensed fonts}
+      target: /fonts
+      read_only: true
+      bind:
+        create_host_path: false
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,size=256m
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+  stop_grace_period: 30s
+
+services:
+  postgres:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: trade_kit
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/database_admin_password
+    secrets:
+      - database_password
+      - database_admin_password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - type: bind
+        source: ./ops/init-app-role.sql
+        target: /docker-entrypoint-initdb.d/10-app-role.sql
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d trade_kit"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    mem_limit: 1g
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  api:
+    <<: *app
+    command: ["api"]
+    environment:
+      <<: *app-environment
+      QUOTE_API_HOST: 0.0.0.0
+      PORT: "3000"
+      # Local HTTP only. Enable 1 after an HTTPS proxy is configured and independently verified.
+      QUOTE_SECURE_COOKIE: ${QUOTE_SECURE_COOKIE:-0}
+    ports:
+      - "127.0.0.1:${QUOTE_HTTP_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "node", "ops/check.mjs", "--http-only", "--url", "http://127.0.0.1:3000"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    mem_limit: 512m
+
+  worker:
+    <<: *app
+    command: ["worker"]
+    mem_limit: 1g
+    # Queue checks measure backlog/leases; they are not a heartbeat for an idle worker.
+
+volumes:
+  postgres_data:
+  pdf_data:
+
+secrets:
+  database_admin_password:
+    file: ${QUOTE_SECRETS_DIR:?Set QUOTE_SECRETS_DIR outside the source checkout}/database-admin-password
+  database_password:
+    file: ${QUOTE_SECRETS_DIR:?Set QUOTE_SECRETS_DIR outside the source checkout}/database-password
+  database_url:
+    file: ${QUOTE_SECRETS_DIR:?Set QUOTE_SECRETS_DIR outside the source checkout}/database-url

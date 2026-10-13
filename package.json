@@ -1,0 +1,38 @@
+{
+  "name": "trade-kit-prototype",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --experimental-strip-types server/dev.ts",
+    "build": "tsc -b && tsc -p server/tsconfig.json && vite build",
+    "preview": "node --env-file-if-exists=.env --experimental-strip-types server/dev.ts --preview",
+    "test": "node --experimental-strip-types --test src/*.test.ts server/*.test.ts",
+    "db:start": "sh server/scripts/db.sh start",
+    "db:stop": "sh server/scripts/db.sh stop",
+    "worker": "node --env-file-if-exists=.env --experimental-strip-types server/worker.ts",
+    "start": "node --env-file-if-exists=.env --experimental-strip-types server/dev.ts --production",
+    "api": "node --env-file-if-exists=.env --experimental-strip-types server/api.ts"
+  },
+  "dependencies": {
+    "@fastify/middie": "^9.3.5",
+    "@fastify/static": "^10.1.6",
+    "@phosphor-icons/react": "^2.1.10",
+    "decimal.js": "^10.6.0",
+    "fastify": "^5.12.5",
+    "pg": "^8.23.1",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
+    "react-router-dom": "^7.18.4",
+    "sharp": "^0.35.5"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.2",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.4"
+  }
+}

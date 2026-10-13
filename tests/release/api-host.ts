@@ -1,0 +1,16 @@
+import {createApi} from '../../server/api.ts';
+import {verifyDatabase} from '../persistence/isolation.mjs';
+import pg from 'pg';
+import assert from 'node:assert/strict';
+const metadata=await verifyDatabase();
+const app=await createApi();
+let identity:any;
+app.get('/__independent_test_identity',async()=>identity);
+const address=await app.listen({host:'127.0.0.1',port:0});
+const db=new pg.Client({connectionString:process.env.DATABASE_URL});await db.connect();
+const row=(await db.query('SELECT current_database() AS database,inet_server_port() AS "dbPort"')).rows[0];await db.end();
+assert.equal(row.database,metadata.dbName);assert.equal(row.dbPort,Number(new URL(process.env.DATABASE_URL!).port));
+identity={nonce:metadata.nonce,database:row.database,workspace:process.env.QUOTE_WORKSPACE_ID,pid:process.pid,port:Number(new URL(address).port)};
+assert.ok(![5173,4173,5197,5199,55432].includes(identity.port));
+process.send?.({type:'independent-ready',identity,origin:address});
+for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>{void app.close().then(()=>process.exit(0));});

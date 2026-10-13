@@ -1,0 +1,193 @@
+import type { Data } from './domain';
+export const LEGACY_KEY = 'trade-kit-flow-prototype-v1';
+export const BACKUP_KEY = 'trade-kit-pending-v1';
+export type State = { revision: number; data: Data | null };
+export type Backup = State & { data: Data };
+export type Phase = 'loading' | 'empty' | 'saved' | 'saving' | 'pending' | 'failed' | 'conflict' | 'load-failed';
+export const phaseLabel: Record<Phase, string> = { loading: '读取中…', empty: '尚未开始', saved: '已保存', saving: '保存中…', pending: '等待保存', failed: '保存失败', conflict: '保存已暂停', 'load-failed': '读取失败' };
+export function parseData(raw: string): Data {
+  const d = JSON.parse(raw);
+  const fail = (): never => { throw new Error('草稿结构不完整或字段格式错误，原草稿仍保留'); };
+  const object = (v: any) => { if (!v || typeof v !== 'object' || Array.isArray(v)) fail(); return v; };
+  const text = (v: any) => { if (typeof v !== 'string') fail(); };
+  const array = (v: any): any[] => { if (!Array.isArray(v)) fail(); return v; };
+  const ids = (xs: any[]) => { const seen = new Set<string>(); for (const x of xs) { object(x); text(x.id); if (!x.id || seen.has(x.id)) fail(); seen.add(x.id); } };
+  const fields = (v: any) => { const xs = array(v); ids(xs); for (const f of xs) { text(f.label); text(f.value); if (!['text','number','date','image','select'].includes(f.type)) fail(); if (f.required !== undefined && typeof f.required !== 'boolean') fail(); if(f.showInPdf!==undefined && typeof f.showInPdf!=='boolean')fail(); if (f.columnKey !== undefined) text(f.columnKey); if(f.options!==undefined){const options=array(f.options);for(const o of options){object(o);text(o.code);text(o.label);}if(new Set(options.map(o=>o.code)).size!==options.length)fail();} } };
+  const company = (v: any) => { object(v); for (const k of ['name','address','contact','phone','zalo','email','partner','partnerAddress']) text(v[k]); };
+  const template = (v: any) => { object(v); text(v.id); for (const k of ['name','description','accent']) text(v[k]); if (!['draft','published','inactive'].includes(v.status) || !['portrait','landscape'].includes(v.paper) || !Number.isSafeInteger(v.version) || v.version < 0) fail(); fields(v.fields); array(v.sections).forEach(text); };
+  object(d); if(d.commonTerms!==undefined){ids(array(d.commonTerms));for(const t of d.commonTerms){text(t.name);text(t.text);}} if (d.version !== 1) fail(); company(d.company); ids(array(d.templates)); d.templates.forEach(template); if(d.templateVersions!==undefined){const versions=array(d.templateVersions);versions.forEach(template);if(new Set(versions.map(t=>`${t.id}:${t.version}`)).size!==versions.length)fail();} if(d.templateDrafts!==undefined){ids(array(d.templateDrafts));d.templateDrafts.forEach(template);} ids(array(d.quotes));
+  for (const q of d.quotes) {
+    for (const k of ['number','title','date','customer','customerContact','phone','currency','updated']) text(q[k]);
+    if (!['order','unit'].includes(q.mode) || !Number.isSafeInteger(q.revision) || q.revision < 1 || !Number.isSafeInteger(q.previewRevision) || q.previewRevision < 0 || typeof q.demo !== 'boolean') fail();
+    company(q.company); template(q.template); fields(q.extras); ids(array(q.schemes)); if (!q.schemes.length) fail();
+    for (const s of q.schemes) {
+      for (const k of ['name','condition','trade','terms','discount']) text(s[k]); fields(s.extras); ids(array(s.products)); ids(array(s.fees));
+      for (const fee of s.fees) {text(fee.name);text(fee.amount);}
+      if (s.productColumns !== undefined) for (const c of array(s.productColumns)) {object(c);text(c.key);text(c.label);if(c.type !== undefined && !['text','number','date','image','select'].includes(c.type))fail();if(c.options!==undefined){const options=array(c.options);for(const o of options){object(o);text(o.code);text(o.label);}if(new Set(options.map(o=>o.code)).size!==options.length)fail();}}
+      for (const p of s.products) { for (const k of ['name','model','spec','quantity','unit','price','image']) text(p[k]); fields(p.extras); }
+    }
+  }
+  return d;
+}
+const canonical = (x: unknown): string => JSON.stringify(x, (_k, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v);
+function importId(value: unknown) {
+  const text = canonical(value); let a = 2166136261, b = 2246822519;
+  for (let i=0;i<text.length;i++) { a=Math.imul(a^text.charCodeAt(i),16777619); b=Math.imul(b^text.charCodeAt(i),3266489917); }
+  return `import-${(a>>>0).toString(16)}-${(b>>>0).toString(16)}`;
+}
+export function mergeDrafts(remote: Data, local: Data, recovery = false): Data {
+  const next = structuredClone(remote);
+  const templateBody = (t: Data['templates'][number]) => {const {status:_status,...body}=t;return canonical(body);};
+  const versions = new Map<string,Data['templates'][number]>();
+  for (const t of [...(remote.templateVersions??[]),...remote.templates.filter(t=>t.status!=='draft'),...remote.quotes.map(q=>q.template)]) versions.set(`${t.id}:${t.version}`,t);
+  const knownVersions = new Map(versions);
+  const remap = (source: Data['templates'][number]) => {
+    const t=structuredClone(source); const prior=knownVersions.get(`${t.id}:${t.version}`);
+    if((prior && templateBody(prior)!==templateBody(t)) || (recovery && !prior)) t.id=importId({...t,status:'published'});
+    if(t.status!=='draft') versions.set(`${t.id}:${t.version}`,t);
+    return t;
+  };
+  for(const t of [...(local.templateVersions??[]),...local.templates.filter(t=>t.status!=='draft')]) remap(t);
+  for(const source of local.templates) {
+    const t=remap(source);const existing=next.templates.find(x=>x.id===t.id);
+    if(!existing)next.templates.push(t);
+    else if(t.status==='draft' && canonical(t)!==canonical(existing)) {
+      const copy={...t,id:importId(t)};if(!next.templates.some(x=>x.id===copy.id))next.templates.push(copy);
+    }
+  }
+  for(const original of local.quotes) {
+    if(next.quotes.some(x=>x.id===original.id && canonical(x)===canonical(original)))continue;
+    const migratedId=importId(original);if(next.quotes.some(x=>x.id===migratedId))continue;
+    const copy=structuredClone(original);copy.template=remap(original.template);
+    if(recovery || next.quotes.some(x=>x.id===copy.id))copy.id=migratedId;
+    next.quotes.push(copy);
+  }
+  if(remote.templateVersions!==undefined || local.templateVersions!==undefined || [...versions.values()].some(t=>!remote.templates.some(x=>x.id===t.id && x.version===t.version))) next.templateVersions=[...versions.values()].filter(t=>t.status!=='draft');
+  if(local.templateDrafts) {
+    next.templateDrafts=structuredClone(remote.templateDrafts??[]);
+    for(const original of local.templateDrafts) {const t=remap(original);const existing=next.templateDrafts.find(x=>x.id===t.id);if(existing && canonical(existing)!==canonical(t))t.id=importId(t);if(!next.templateDrafts.some(x=>x.id===t.id))next.templateDrafts.push(t);}
+  }
+  if(local.commonTerms){next.commonTerms=structuredClone(remote.commonTerms??[]);for(const term of local.commonTerms){const prior=next.commonTerms.find(t=>t.id===term.id);if(prior && canonical(prior)===canonical(term))continue;const copy=structuredClone(term);if(prior)copy.id=importId(term);if(!next.commonTerms.some(t=>t.id===copy.id))next.commonTerms.push(copy);}}
+  return next;
+}
+const same = (a:unknown,b:unknown) => canonical(a)===canonical(b);
+const config = (d:Data) => {const {quotes:_quotes,...rest}=d;return rest;};
+function overlayChanges(remote:Data,base:Data,local:Data,submitted:Data['quotes'][number]):Data {
+ const localConfigChanged=!same(config(base),config(local));
+ if(localConfigChanged && !same(config(remote),config(base)))throw new Error('配置有更新，保存已暂停');
+ const next=structuredClone(localConfigChanged?local:remote);next.quotes=structuredClone(remote.quotes);
+ for(const old of base.quotes) {
+  const current=local.quotes.find(q=>q.id===old.id);const server=remote.quotes.find(q=>q.id===old.id);const expected=old.id===submitted.id?submitted:old;
+  if(current && same(current,expected))continue;
+  if(!current || !same(current,old)) {
+   if(!same(server,expected))throw new Error('本页另一份报价也有更新，保存已暂停');
+   next.quotes=next.quotes.filter(q=>q.id!==old.id);if(current)next.quotes.push(structuredClone(current));
+  }
+ }
+ for(const q of local.quotes)if(!base.quotes.some(x=>x.id===q.id)){if(next.quotes.some(x=>x.id===q.id))throw new Error('新增报价身份有冲突，保存已暂停');next.quotes.push(structuredClone(q));}
+ // Preserve local order for known rows; include newly discovered remote rows.
+ if(!same(local.quotes.map(q=>q.id),base.quotes.map(q=>q.id))){const order=new Map(local.quotes.map((q,i)=>[q.id,i]));next.quotes.sort((a,b)=>(order.get(a.id)??Infinity)-(order.get(b.id)??Infinity));}
+ return next;
+}
+export class Persistence {
+  state: State = {revision: 0, data: null};
+  quotesOnly = false;
+  phase: Phase = 'loading'; error = ''; backupError = ''; dirty = false;
+  private running: Promise<boolean> | null = null;
+  private generation = 0;
+  private baseline: State = {revision:0,data:null};
+  private loading: Promise<void> | null = null;
+  private recovering = false;
+  private storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+  private changed: () => void;
+  private request: typeof fetch;
+  constructor(storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>, changed: () => void, request: typeof fetch = fetch) { this.storage=storage; this.changed=changed; this.request=(...args) => request(...args); }
+  private emit() { this.changed(); }
+  private backup() {
+    try { this.storage.setItem(BACKUP_KEY, JSON.stringify(this.state)); this.backupError = ''; }
+    catch { this.backupError = '浏览器无法保留副本。请下载备份，并保持本页打开。'; }
+  }
+  load(): Promise<void> {
+    if (this.loading) return this.loading;
+    this.loading = this.loadOnce().finally(() => {this.loading = null;}); return this.loading;
+  }
+  private async loadOnce() {
+    if (this.running) await this.running;
+    this.phase = 'loading'; this.emit();
+    try {
+      const r = await this.request('/api/state'); if(r.status===401 && typeof window!=='undefined')window.dispatchEvent(new Event('trade-kit-session-expired')); if (!r.ok) throw new Error('无法读取已保存的报价，请重试');
+      const remote = await r.json() as State;
+      if (!Number.isInteger(remote.revision) || remote.revision < 0) throw new Error('保存服务返回的数据无法识别');
+      if (remote.data) parseData(JSON.stringify(remote.data));
+      const raw = this.storage.getItem(BACKUP_KEY);
+      let pending: Backup | null = null;
+      if (raw) { const value = JSON.parse(raw); parseData(JSON.stringify(value.data)); pending = value; }
+      this.baseline = structuredClone(remote);
+      this.state = pending ? {revision: pending.revision, data: pending.data} : remote;
+      this.dirty = !!pending; this.generation++;
+      this.phase = pending ? pending.revision === remote.revision ? 'pending' : 'conflict' : remote.data ? 'saved' : 'empty';
+      this.error = pending && pending.revision !== remote.revision ? '已保存内容有更新。本页已恢复待保存副本，请选择恢复方式。' : '';
+    } catch(e) { this.phase = 'load-failed'; this.error = e instanceof Error ? e.message : '读取失败，请重试'; }
+    this.emit();
+  }
+  edit(data: Data) {
+    if (this.phase === 'loading' || this.phase === 'load-failed') return;
+    this.state = {...this.state, data}; this.generation++; this.dirty = true; this.backup();
+    if (this.phase !== 'conflict') this.phase = 'pending'; this.emit();
+  }
+  flush(): Promise<boolean> {
+    if (this.running) return this.running;
+    if (this.phase === 'conflict' || this.phase === 'loading' || this.phase === 'load-failed') return Promise.resolve(false);
+    this.running = this.saveLoop().finally(() => { this.running = null; });
+    return this.running;
+  }
+  private async saveLoop() {
+    while (this.dirty && this.state.data) {
+      const version = this.generation; const snapshot = structuredClone(this.state);
+      this.phase = 'saving'; this.emit();
+      try {
+        const baseline=structuredClone(this.baseline);
+        const local=snapshot.data!;
+        const patchable=baseline.data && same(config(baseline.data),config(local)) && same(baseline.data.quotes.map(q=>q.id),local.quotes.map(q=>q.id));
+        const quote=patchable?local.quotes.find(q=>!same(q,baseline.data!.quotes.find(x=>x.id===q.id))):undefined;
+        const previous=quote?baseline.data!.quotes.find(q=>q.id===quote.id)!:undefined;
+        const r=await this.request(quote?`/api/quotes/${encodeURIComponent(quote.id)}`:'/api/state',{method:quote?'PATCH':'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(quote?{baseRevision:previous!.revision,quote}:{baseRevision:snapshot.revision,data:local})});
+        if(r.status===401 && typeof window!=='undefined')window.dispatchEvent(new Event('trade-kit-session-expired'));
+        if(r.status===409){this.phase='conflict';this.error='其他页面已保存更新。本页内容仍保留，未覆盖已保存内容。';this.backup();this.emit();return false;}
+        if(!r.ok){let detail='';try{detail=(await r.json()).error;}catch{}throw new Error(detail||'无法保存，请检查连接后重试');}
+        if(quote) {
+          const saved=await r.json();if(saved.quote?.id!==quote.id || !Number.isSafeInteger(saved.workspaceRevision))throw new Error('报价保存结果无法确认');
+          const fresh=await this.request('/api/state');if(!fresh.ok)throw new Error('报价已提交，但无法读取最新工作台。请保留本页内容并重试。');
+          const remote=await fresh.json() as State;if(!remote.data || !Number.isSafeInteger(remote.revision))throw new Error('工作台保存结果无法确认');parseData(JSON.stringify(remote.data));
+          try {const merged=overlayChanges(remote.data,baseline.data!,this.state.data!,quote);this.baseline=structuredClone(remote);this.state={revision:remote.revision,data:merged};this.dirty=!same(merged,remote.data);}
+          catch(e){this.phase='conflict';this.error=e instanceof Error?e.message:'内容有更新';this.backup();this.emit();return false;}
+        } else {
+          const result=await r.json() as State;if(!Number.isSafeInteger(result.revision)||result.revision<=snapshot.revision||!result.data)throw new Error('保存结果无法确认，请重试');
+          this.baseline=structuredClone(result);this.state={revision:result.revision,data:version===this.generation?result.data:this.state.data};this.dirty=version!==this.generation;
+        }
+        if (this.dirty) this.backup();
+        else { try { this.storage.removeItem(BACKUP_KEY); } catch { /* A stale backup triggers safe recovery on reload. */ } }
+      } catch(e) { this.phase = 'failed'; this.error = e instanceof Error ? e.message : '保存失败'; this.backup(); this.emit(); return false; }
+    }
+    this.phase = this.state.data ? 'saved' : 'empty'; this.error = ''; this.backupError = ''; this.emit(); return true;
+  }
+  async resolveConflict(keepCopies: boolean) {
+    if (this.recovering || this.running) return false;
+    this.recovering = true;
+    try {
+      const r = await this.request('/api/state'); if(r.status===401 && typeof window!=='undefined')window.dispatchEvent(new Event('trade-kit-session-expired')); if (!r.ok) throw new Error('无法读取最新内容，请重试');
+      const remote = await r.json() as State; if (remote.data) parseData(JSON.stringify(remote.data));
+      if (!Number.isSafeInteger(remote.revision) || remote.revision < 0) throw new Error("无法确认最新保存内容");
+      const local = this.state.data;
+      // Archive the local copy before any explicit replacement.
+      if (local) this.storage.setItem(`${BACKUP_KEY}-recovered-${Date.now()}`, JSON.stringify(this.state));
+      this.storage.removeItem(BACKUP_KEY);
+      this.baseline = structuredClone(remote); this.state = remote; this.generation++; this.dirty = false; this.phase = remote.data ? 'saved' : 'empty'; this.error = ''; this.backupError = '';
+      if (keepCopies && local) { this.edit(remote.data ? mergeDrafts(remote.data, this.quotesOnly ? {...remote.data,quotes:local.quotes} : local, true) : mergeDrafts({...local,quotes:[],templates:[],templateVersions:[],templateDrafts:[]}, local, true)); return await this.flush(); }
+      this.emit(); return true;
+    } catch(e) { this.error = e instanceof Error ? e.message : '恢复失败'; this.emit(); return false; }
+    finally { this.recovering = false; }
+  }
+}
+
+export function parseImportBackup(raw:string):Data {const value=JSON.parse(raw);return parseData(JSON.stringify(value?.version===1?value:value?.data));}

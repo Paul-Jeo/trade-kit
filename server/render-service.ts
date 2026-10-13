@@ -1,0 +1,153 @@
+import { spawn, execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { readFile, mkdir, writeFile, rm } from "node:fs/promises";
+import { resolve, join } from "node:path";
+import { homedir } from "node:os";
+import { randomUUID } from "node:crypto";
+import { store, hash, quoteHash, workspaceId } from "./store.ts";
+import { ApiError } from "./validation.ts";
+import type { Quote } from "../src/domain.ts";
+export const pdfRoot = resolve(
+  process.env.QUOTE_PDF_ROOT || "output/pdf/generated",
+);
+export const python =
+  process.env.QUOTE_PYTHON ||
+  join(
+    homedir(),
+    ".cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+  );
+export const chinesePdfFilename = (number: string) =>
+  `报价单_${number.trim()}_中文版.pdf`;
+const exec = promisify(execFile);
+export async function rendererFingerprint() {
+  const renderer = await readFile(resolve("server/pdf/render.py"));
+  const style = await readFile(resolve("server/pdf/style-reference.json"));
+  const config = JSON.parse(style.toString());
+  const fonts: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(
+    config.fonts as Record<string, { path: string }>,
+  )) {
+    const path = process.env["QUOTE_FONT_" + key.toUpperCase()] || entry.path;
+    fonts[key] = {
+      path,
+      hash: hash((await readFile(path)).toString("base64")),
+    };
+  }
+  const versions = await exec(
+    python,
+    [
+      "-c",
+      "import sys, json, importlib.metadata as m; print(json.dumps({'python':sys.version,'deps':{p:m.version(p) for p in ['reportlab','Pillow','pypdf','pypdfium2']}},sort_keys=True))",
+    ],
+    { timeout: 10000, maxBuffer: 1024 * 1024 },
+  );
+  return hash({
+    renderer: hash(renderer.toString("base64")),
+    style: hash(style.toString("base64")),
+    requirements: hash(
+      (await readFile(resolve("server/pdf/requirements.txt"))).toString(),
+    ),
+    fonts,
+    versions: versions.stdout.trim(),
+    environment: process.env.QUOTE_RENDERER_DEPENDENCY_ID || "",
+    python,
+  });
+}
+export const cacheKey = (q: Quote, fingerprint: string) =>
+  hash({
+    workspaceId,
+    quoteId: q.id,
+    revision: q.revision,
+    contentHash: quoteHash(q),
+    language: "zh",
+    template: q.template,
+    rendererHash: fingerprint,
+  });
+export async function render(
+  q: Quote,
+  key: string,
+  fingerprint: string,
+  job: { id: string; token: string },
+  signal: AbortSignal,
+) {
+  if ((await rendererFingerprint()) !== fingerprint)
+    throw new ApiError(409, "渲染环境已更新，请重新生成");
+  const id = randomUUID();
+  const dir = join(pdfRoot, id);
+  await mkdir(dir, { recursive: true });
+  try {
+    const output = await new Promise<string>((ok, fail) => {
+      const child = spawn(
+        python,
+        [resolve("server/pdf/render.py"), join(dir, "quote.pdf")],
+        { stdio: ["pipe", "pipe", "pipe"], signal },
+      );
+      let stdout = "",
+        stderr = "";
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        fail(new Error("生成超过60秒，请拆分报价后重试"));
+      }, 60000);
+      child.stdout.on("data", (b) => {
+        stdout += b;
+        if (stdout.length > 1024 * 1024) child.kill("SIGKILL");
+      });
+      child.stderr.on("data", (b) => {
+        stderr = (stderr + b).slice(-30000);
+      });
+      child.on("error", (e) => {
+        clearTimeout(timer);
+        fail(e);
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        code === 0
+          ? ok(stdout)
+          : fail(new Error(stderr.trim() || "PDF 生成失败"));
+      });
+      child.stdin.on("error", () => {});
+      child.stdin.end(JSON.stringify(q));
+    });
+    if (signal.aborted) throw new Error("Worker 已停止");
+    if ((await rendererFingerprint()) !== fingerprint)
+      throw new ApiError(409, "渲染环境已更新，请重新生成");
+    const result = JSON.parse(output);
+    const manifest = {
+      ...result,
+      id,
+      filename: chinesePdfFilename(q.number),
+      url: `/api/pdf/${id}/quote.pdf`,
+      downloadUrl: `/api/pdf/${id}/quote.pdf?download=1`,
+      pages: result.pages.map((p: { file: string }) => ({
+        ...p,
+        url: `/api/pdf/${id}/${p.file}`,
+      })),
+      createdAt: new Date().toISOString(),
+      quoteId: q.id,
+      workspaceId,
+      contentHash: quoteHash(q),
+      templateVersion: q.template.version,
+      rendererHash: fingerprint,
+    };
+    await writeFile(
+      join(dir, "manifest.json"),
+      JSON.stringify(manifest, null, 2),
+    );
+    const files: Record<string, Buffer> = {};
+    for (const name of [
+      "quote.pdf",
+      "manifest.json",
+      ...result.pages.map((p: { file: string }) => p.file),
+    ]) {
+      if (!/^(quote\.pdf|manifest\.json|page-[1-9]\d*\.png)$/.test(name))
+        throw new Error("渲染器文件名无效");
+      files[name] = await readFile(join(dir, name));
+    }
+    const saved = await store.register(key, q, manifest, files, "worker", job);
+    if (saved.id !== id) await rm(dir, { recursive: true, force: true });
+    return saved;
+  } catch (e) {
+    await rm(dir, { recursive: true, force: true });
+    throw e;
+  }
+}

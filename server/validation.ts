@@ -1,0 +1,315 @@
+import { parseImage } from "./images.ts";
+import { validateTemplateConfig } from "./template-validation.ts";
+import type { Data } from "../src/domain.ts";
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+export function validateData(value: unknown): Data {
+  const fail = (message: string): never => {
+    throw new ApiError(400, message);
+  };
+  const obj = (v: any) => {
+    if (!v || typeof v !== "object" || Array.isArray(v)) fail("对象格式错误");
+    return v;
+  };
+  const keys = (v: any, allowed: string[]) => {
+    obj(v);
+    if (Object.keys(v).some((k) => !allowed.includes(k)))
+      fail("对象包含未知字段");
+  };
+  const text = (v: any) => {
+    if (typeof v !== "string" || v.length > 30000)
+      fail("文字字段格式错误或超过30000字");
+  };
+  const id = (v: any) => {
+    text(v);
+    if (!v.trim() || v.length > 200) fail("ID 无效");
+  };
+  const arr = (v: any, max: number) => {
+    if (!Array.isArray(v) || v.length > max) fail("列表格式错误或内容过多");
+    return v as any[];
+  };
+  const unique = (xs: any[], key = "id") => {
+    const keys = xs.map((x) => {
+      obj(x);
+      id(x[key]);
+      return x[key];
+    });
+    if (new Set(keys).size !== keys.length) fail("ID 重复");
+  };
+  const bool = (v: any) => {
+    if (typeof v !== "boolean") fail("布尔字段格式错误");
+  };
+  const integer = (v: any, min: number) => {
+    if (!Number.isSafeInteger(v) || v < min) fail("修订或版本无效");
+  };
+  const image = (v: any) => {
+    if (v !== "") parseImage(v);
+  };
+  const options = (v: any) => {
+    const values = arr(v, 100);
+    unique(values, "code");
+    values.forEach((o) => {
+      keys(o, ["code", "label"]);
+      text(o.label);
+    });
+  };
+  const extras = (v: any) => {
+    const xs = arr(v, 100);
+    unique(xs);
+    xs.forEach((f) => {
+      keys(f, [
+        "id",
+        "label",
+        "type",
+        "value",
+        "required",
+        "columnKey",
+        "showInPdf",
+        "options",
+      ]);
+      text(f.label);
+      if (!["text", "number", "date", "image", "select"].includes(f.type))
+        fail("字段类型无效");
+      f.type === "image" ? image(f.value) : text(f.value);
+      if (f.required !== undefined) bool(f.required);
+      if (f.showInPdf !== undefined) bool(f.showInPdf);
+      if (f.columnKey !== undefined) id(f.columnKey);
+      if (f.type === "select") options(f.options);
+      else if (f.options !== undefined) fail("非下拉字段不能包含选项");
+    });
+  };
+  const company = (v: any) => {
+    keys(v, [
+      "name",
+      "address",
+      "contact",
+      "phone",
+      "zalo",
+      "email",
+      "partner",
+      "partnerAddress",
+    ]);
+    [
+      "name",
+      "address",
+      "contact",
+      "phone",
+      "zalo",
+      "email",
+      "partner",
+      "partnerAddress",
+    ].forEach((k) => text(v[k]));
+  };
+  const template = (v: any) => {
+    keys(v, [
+      "id",
+      "name",
+      "description",
+      "accent",
+      "status",
+      "version",
+      "fields",
+      "sections",
+      "paper",
+      "layout",
+      "layoutOptions",
+    ]);
+    id(v.id);
+    ["name", "description", "accent"].forEach((k) => text(v[k]));
+    if (
+      !/^#[0-9a-f]{6}$/i.test(v.accent) ||
+      !["draft", "published", "inactive"].includes(v.status) ||
+      !["portrait", "landscape"].includes(v.paper)
+    )
+      fail("模板配置无效");
+    integer(v.version, 1);
+    extras(v.fields);
+    arr(v.sections, 30).forEach(text);
+    validateTemplateConfig(v);
+    if (v.status !== "draft")
+      for (const f of v.fields) {
+        if (
+          f.type === "select" &&
+          (!f.options.length ||
+            f.options.some((o: any) => !o.label.trim()) ||
+            (f.value && !f.options.some((o: any) => o.code === f.value)))
+        )
+          fail("发布模板下拉选项或默认代码无效");
+      }
+  };
+  const d = obj(value);
+  if (
+    Object.keys(d).some(
+      (k) =>
+        ![
+          "version",
+          "company",
+          "templates",
+          "quotes",
+          "templateVersions",
+          "templateDrafts",
+          "commonTerms",
+        ].includes(k),
+    )
+  )
+    fail("工作区字段无效");
+  if (d.version !== 1) fail("数据版本无效");
+  company(d.company);
+  unique(arr(d.templates, 200));
+  d.templates.forEach(template);
+  if (d.templateDrafts !== undefined) {
+    unique(arr(d.templateDrafts, 200));
+    d.templateDrafts.forEach(template);
+    if (d.templateDrafts.some((t: any) => t.status !== "draft"))
+      fail("模板草稿状态无效");
+  }
+  if (d.templateVersions !== undefined) {
+    const versions = arr(d.templateVersions, 2000);
+    versions.forEach(template);
+    if (
+      versions.some((t: any) => !["published", "inactive"].includes(t.status))
+    )
+      fail("发布版本状态无效");
+    if (
+      new Set(versions.map((t: any) => JSON.stringify([t.id, t.version])))
+        .size !== versions.length
+    )
+      fail("模板版本重复");
+  }
+  if (d.commonTerms !== undefined) {
+    const terms = arr(d.commonTerms, 500);
+    unique(terms);
+    terms.forEach((t) => {
+      keys(t, ["id", "name", "text"]);
+      text(t.name);
+      text(t.text);
+    });
+  }
+  unique(arr(d.quotes, 1000));
+  d.quotes.forEach((q: any) => {
+    keys(q, [
+      "id",
+      "number",
+      "title",
+      "date",
+      "customer",
+      "customerContact",
+      "phone",
+      "currency",
+      "mode",
+      "company",
+      "template",
+      "schemes",
+      "extras",
+      "revision",
+      "previewRevision",
+      "updated",
+      "demo",
+    ]);
+    [
+      "number",
+      "title",
+      "date",
+      "customer",
+      "customerContact",
+      "phone",
+      "updated",
+    ].forEach((k) => text(q[k]));
+    integer(q.revision, 1);
+    integer(q.previewRevision ?? 0, 0);
+    bool(q.demo);
+    if (
+      !["USD", "CNY", "EUR", "VND"].includes(q.currency) ||
+      !["order", "unit"].includes(q.mode)
+    )
+      fail("币种或模式无效");
+    company(q.company);
+    template(q.template);
+    extras(q.extras);
+    unique(arr(q.schemes, 30));
+    q.schemes.forEach((s: any) => {
+      keys(s, [
+        "id",
+        "name",
+        "condition",
+        "trade",
+        "terms",
+        "products",
+        "fees",
+        "discount",
+        "extras",
+        "productColumns",
+      ]);
+      ["name", "condition", "trade", "terms", "discount"].forEach((k) =>
+        text(s[k]),
+      );
+      extras(s.extras);
+      unique(arr(s.products, 500));
+      unique(arr(s.fees, 100));
+      s.fees.forEach((f: any) => {
+        keys(f, ["id", "name", "amount"]);
+        text(f.name);
+        text(f.amount);
+      });
+      if (s.productColumns !== undefined) {
+        const cols = arr(s.productColumns, 60);
+        unique(cols, "key");
+        cols.forEach((c) => {
+          keys(c, ["key", "label", "type", "options"]);
+          text(c.label);
+          if (c.type === "select") options(c.options);
+          else if (c.options !== undefined) fail("非下拉列不能包含选项");
+          if (
+            c.type !== undefined &&
+            !["text", "number", "date", "image", "select"].includes(c.type)
+          )
+            fail("列类型无效");
+        });
+      }
+      s.products.forEach((p: any) => {
+        keys(p, [
+          "id",
+          "name",
+          "model",
+          "spec",
+          "quantity",
+          "unit",
+          "price",
+          "image",
+          "extras",
+        ]);
+        ["name", "model", "spec", "quantity", "unit", "price"].forEach((k) =>
+          text(p[k]),
+        );
+        image(p.image);
+        extras(p.extras);
+        p.extras.forEach((f: any) => {
+          if (
+            f.columnKey &&
+            !s.productColumns?.some((c: any) => c.key === f.columnKey)
+          )
+            fail("产品字段没有对应列配置");
+        });
+      });
+    });
+  });
+  // Reject unknown payload containers and unbounded nested values too.
+  let nodes = 0;
+  const walk = (v: any, depth: number) => {
+    if (++nodes > 200000 || depth > 15) fail("数据结构过大");
+    if (typeof v === "string" && v.length > 14 * 1024 * 1024) fail("字段过大");
+    if (v && typeof v === "object")
+      Object.entries(v).forEach(([k, x]) => {
+        if (["__proto__", "constructor", "prototype"].includes(k))
+          fail("非法字段");
+        walk(x, depth + 1);
+      });
+  };
+  walk(d, 0);
+  return d as Data;
+}

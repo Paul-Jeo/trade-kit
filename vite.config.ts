@@ -1,0 +1,13 @@
+import { assetsApi } from "./server/assets-api.ts";
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+import { jobsApi } from "./server/jobs-api.ts";
+import { authApi } from "./server/auth.ts";
+import { stateApi } from "./server/state-api.ts";
+import { pdfApi } from "./server/pdf-api.ts";
+
+export default defineConfig({
+  server: { host: "127.0.0.1" },
+  preview: { host: "127.0.0.1" },
+  plugins: [react(), authApi(), assetsApi(), jobsApi(), stateApi(), pdfApi()],
+});

@@ -1,0 +1,480 @@
+#!/usr/bin/env python3
+"""Chinese application renderer, adapted from dongming-blue-1.2.0 visual contract.
+Input: current app quote JSON on stdin. No currency conversion or translation.
+"""
+import base64, hashlib, io, json, os, re, sys
+from pathlib import Path
+from decimal import Decimal, ROUND_HALF_UP
+from xml.sax.saxutils import escape
+from PIL import Image as PILImage, ImageOps
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.lib.colors import HexColor, white
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.enums import TA_LEFT, TA_RIGHT, TA_CENTER
+from reportlab.platypus import BaseDocTemplate, Frame, PageTemplate, Paragraph, Table, TableStyle, Spacer, Image, Flowable
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.pdfgen.canvas import Canvas
+from pypdf import PdfReader
+import pypdfium2 as pdfium
+
+STYLE = json.loads(Path(__file__).with_name('style-reference.json').read_text())
+for key, f in STYLE['fonts'].items():
+    path = os.environ.get('QUOTE_FONT_' + key.upper(), f['path'])
+    if not Path(path).is_file(): raise ValueError('缺少报价字体，请配置 QUOTE_FONT_' + key.upper())
+    pdfmetrics.registerFont(TTFont(key, path))
+INK, BLUE, PALE, LINE, RED = [HexColor(STYLE['colors'][k]) for k in ('ink','blue','pale','line','red')]
+DEFAULT_COLUMNS = [dict(key=k,label=v) for k,v in [('index','序号'),('name','产品名称'),('image','产品图片'),('model','产品型号'),('spec','规格与配件'),('quantity','数量'),('price','单价'),('amount','金额')]]
+IMAGE_CACHE = {}
+MODULES=['公司抬头','客户与报价信息','产品报价方案','条款与说明','页脚']
+FONT_SCALE=IMAGE_SCALE=1
+LAYOUT='dongming'
+HEADER_TEXT=white
+HEADER_FILL=BLUE
+
+def visible(field):return field.get('showInPdf') is not False
+
+def field_text(field):
+    value=field['value']
+    if field['type']!='select' or not value.strip():return value
+    options=field.get('options')
+    if not isinstance(options,list) or not options:raise ValueError('下拉字段缺少选项快照：'+field['label'])
+    labels={}
+    for option in options:
+        if not isinstance(option,dict) or not isinstance(option.get('code'),str) or not option['code'].strip() or not isinstance(option.get('label'),str) or not option['label'].strip():raise ValueError('下拉选项快照无效：'+field['label'])
+        if option['code'] in labels:raise ValueError('下拉选项 code 重复：'+field['label'])
+        labels[option['code']]=option['label']
+    if value not in labels:raise ValueError('下拉字段的值不在选项快照中：'+field['label'])
+    return labels[value]
+
+def validate_select_fields(quote):
+    fields=list(quote['extras'])
+    for scheme in quote['schemes']:
+        fields.extend(scheme['extras'])
+        columns={c['key']:c for c in scheme.get('productColumns',[])}
+        for product in scheme['products']:
+            fields.extend(product['extras'])
+            for field in product['extras']:
+                column=columns.get(field.get('columnKey'))
+                if column and column.get('type')=='select' and field['value'].strip() and field['type']!='select':raise ValueError('下拉产品字段类型与列不一致：'+field['label'])
+    for field in fields:
+        if field['type']=='select':field_text(field)
+
+def layout_settings(template,schemes):
+    layout=template.get('layout','dongming')
+    if layout not in ('dongming','standard'):raise ValueError('不支持的模板布局')
+    options=template.get('layoutOptions',{})
+    if not isinstance(options,dict) or set(options)-{'fontSize','margin','imageSize','columnWidths'}:raise ValueError('模板版式选项无效')
+    choices={'fontSize':('compact','standard','large'),'margin':('compact','standard','wide'),'imageSize':('small','medium')}
+    defaults={'fontSize':'standard','margin':'standard','imageSize':'medium'}
+    for key,values in choices.items():
+        if options.get(key,defaults[key]) not in values:raise ValueError('模板选项 '+key+' 无效')
+    weights=options.get('columnWidths',{})
+    keys={c['key'] for s in schemes for c in (s.get('productColumns') or DEFAULT_COLUMNS)}|{'model'}
+    if not isinstance(weights,dict) or len(weights)>60:raise ValueError('列宽权重无效')
+    for key,value in weights.items():
+        if key not in keys or isinstance(value,bool) or not isinstance(value,(int,float)) or not .25<=value<=8:raise ValueError('列宽权重应为现有列的 0.25 到 8 的有限数值')
+    sections=template.get('sections',MODULES)
+    if not isinstance(sections,list) or len(sections)!=5 or any(not isinstance(x,str) for x in sections) or set(sections)!=set(MODULES):raise ValueError('模板模块应各出现一次')
+    return layout,options,sections
+
+def column_widths(columns,width,nominal,weights,minimum=None):
+    if weights is None:return [width*nominal(c)/sum(nominal(x) for x in columns) for c in columns]
+    floors=[(minimum or readable_width)(c) for c in columns]
+    if sum(floors)>width+.01:raise ValueError('当前纸张无法容纳可读列宽')
+    factors=[weights.get(c['key'],nominal(c)/75) for c in columns]
+    spare=width-sum(floors)
+    return [minimum+spare*factor/sum(factors) for minimum,factor in zip(floors,factors)]
+
+def readable_width(column):
+    return {'index':30,'name':55,'model':44,'image':48,'spec':60,'quantity':44,'price':62,'amount':65}.get(column['key'],64)*max(1,FONT_SCALE)
+
+def paragraph(value, size=8.8, bold=False, color=INK, align=TA_LEFT, latin=False):
+    size=max(8,size*FONT_SCALE)
+    text=escape(str(value))
+    if latin:
+        # Latin numbers use Arial; Chinese units retain the Chinese font.
+        font='latin_bold' if bold else 'latin'
+        text=re.sub(r'[\x20-\x7e]+',lambda m:f'<font name="{font}">{m.group()}</font>',text)
+    return Paragraph(text.replace('\n','<br/>'), ParagraphStyle('q',fontName='zh_bold' if bold else 'zh',fontSize=size,leading=size*1.35,textColor=color,wordWrap='CJK',alignment=align,splitLongWords=True,rightIndent=1.5))
+
+def model_paragraph(value, width, latin=False):
+    # Preserve model codes and prefer their separators over arbitrary CJK breaks.
+    size=max(8,9.3*FONT_SCALE)
+    measure=lambda text:sum(pdfmetrics.stringWidth(c,'latin' if latin and ' '<=c<='~' else 'zh',size) for c in text)
+    lines=[]
+    for source in value.split('\n'):
+        while source and measure(source)>width:
+            count=0
+            while count<len(source) and measure(source[:count+1])<=width:count+=1
+            count=max(1,count)
+            boundaries=[m.end() for m in re.finditer(r'[-_/ .]',source[:count])]
+            split=boundaries[-1] if boundaries else count
+            # A code without usable separators still must not strand one character.
+            if len(source)-split==1 and split>1:split-=1
+            lines.append(source[:split]);source=source[split:]
+        lines.append(source)
+    return paragraph('\n'.join(lines),9.3,latin=latin)
+
+def image(value, width=68, height=88):
+    if not value: return ''
+    if value not in IMAGE_CACHE:
+        header, encoded = value.split(',',1)
+        if header not in ['data:image/png;base64','data:image/jpeg;base64','data:image/webp;base64']: raise ValueError('不支持的图片格式')
+        raw=base64.b64decode(encoded,validate=True)
+        if len(raw)>10*1024*1024: raise ValueError('单张图片超过10MB')
+        im=PILImage.open(io.BytesIO(raw)); im.load();im=ImageOps.exif_transpose(im)
+        im.thumbnail((1600,1600)); im=im.convert('RGB')
+        dest=io.BytesIO(); im.save(dest,format='PNG'); IMAGE_CACHE[value]=(dest.getvalue(),im.size)
+    raw,(w,h)=IMAGE_CACHE[value]; scale=min(width*IMAGE_SCALE/w,height*IMAGE_SCALE/h)
+    return Image(io.BytesIO(raw),width=w*scale,height=h*scale)
+
+def money(v, currency):
+    d=Decimal(str(v or '0')); places=Decimal('1') if currency=='VND' else Decimal('.01')
+    if not d.is_finite() or d<0: raise ValueError('金额应为非负有限数值')
+    return d.quantize(places,rounding=ROUND_HALF_UP)
+
+def fmt(v,currency): return f'{v:,.0f}' if currency=='VND' else f'{v:,.2f}'
+
+def table(rows,widths,header_rows=0,style=None,grid=True):
+    t=Table(rows,colWidths=widths,repeatRows=header_rows,splitByRow=1,splitInRow=1,hAlign='LEFT')
+    t.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('LEFTPADDING',(0,0),(-1,-1),8),('RIGHTPADDING',(0,0),(-1,-1),8),('TOPPADDING',(0,0),(-1,-1),4),('BOTTOMPADDING',(0,0),(-1,-1),4)]+([('GRID',(0,0),(-1,-1),.45,LINE)] if grid else [])+(style or [])))
+    return t
+
+def cell_chunks(value,width,limit=280):
+    pending=list(value) if isinstance(value,list) else [value]
+    chunks=[]; current=[]; used=0
+    while pending:
+        item=pending.pop(0)
+        if isinstance(item,str):item=paragraph(item)
+        _,height=item.wrap(width,100000)
+        if height<=limit-used:
+            current.append(item);used+=height;continue
+        parts=item.split(width,limit-used)
+        if parts:
+            current.append(parts[0]);pending=parts[1:]+pending;chunks.append(current);current=[];used=0
+        elif current:
+            chunks.append(current);current=[];used=0;pending.insert(0,item)
+        else:raise ValueError('单个图片或字段无法放入纸张，请减少图片尺寸或拆分内容')
+    if current:chunks.append(current)
+    return chunks or [['']]
+
+def row_chunks(row,widths,anchor_columns=None):
+    chunks=[cell_chunks(v,w-16) for v,w in zip(row,widths)]; count=max(map(len,chunks));result=[]
+    for i in range(count):
+        r=[]
+        for j,parts in enumerate(chunks):
+            if i<len(parts):r.append(parts[i])
+            elif anchor_columns and j in anchor_columns:r.append(row[j])
+            else:r.append('')
+        if i and anchor_columns:
+            # A visible product identity accompanies every continued fragment.
+            name_col=anchor_columns[-1]; original=row[name_col]
+            r[name_col]=[original,paragraph('（本产品明细续）',8.8)]
+        result.append(r)
+    return result
+
+def image_field(label,value,width):
+    # The final label fragment and image form one unsplittable field.
+    # Oversized labels can still continue before that final fragment.
+    labels=cell_chunks(paragraph(label),width,180)
+    pair=Table([[labels[-1]],[image(value,min(100,width),90)]],colWidths=[width],splitByRow=0,splitInRow=0,hAlign='LEFT')
+    pair.setStyle(TableStyle([('LEFTPADDING',(0,0),(-1,-1),0),('RIGHTPADDING',(0,0),(-1,-1),0),('TOPPADDING',(0,0),(-1,-1),0),('BOTTOMPADDING',(0,0),(-1,-1),0),('VALIGN',(0,0),(-1,-1),'TOP')]))
+    return [item for chunk in labels[:-1] for item in chunk]+[pair]
+
+def section(text,w):
+    styles=[('BACKGROUND',(0,0),(-1,-1),BLUE)] if LAYOUT=='dongming' else [('LINEBELOW',(0,0),(-1,-1),.8,BLUE)]
+    t=table([[paragraph(text,10,True,white if LAYOUT=='dongming' else BLUE)]],[w],style=styles+[('TOPPADDING',(0,0),(-1,-1),4),('BOTTOMPADDING',(0,0),(-1,-1),4)],grid=LAYOUT=='dongming')
+    t.keepWithNext=True; return t
+
+def extras_rows(fields,w):
+    result=[]
+    for f in fields:
+        if not visible(f) or not f['value'].strip(): continue
+        if f['type']=='image': cell=[paragraph(f['label']+'：'),image(f['value'],100,90)]
+        else: cell=paragraph(f['label']+'：'+field_text(f))
+        result.append([cell])
+    return table(result,[w]) if result else None
+
+def scheme_title(s, index):
+    return s['name'].strip() or f'报价方案 {index+1}'
+
+def terms_blocks(schemes):
+    """Group only identical complete blocks, including trade and line order."""
+    blocks=[]
+    for i,s in enumerate(schemes):
+        lines=([('贸易条款：'+s['trade'])] if s['trade'].strip() else [])
+        lines += [line for line in s['terms'].split('\n') if line.strip()]
+        if not lines:continue
+        key=tuple(lines)
+        existing=next((block for block in blocks if block[0]==key),None)
+        if existing:existing[1].append(scheme_title(s,i))
+        else:blocks.append((key,[scheme_title(s,i)]))
+    return blocks
+
+class TitleRule(Flowable):
+    def __init__(self,width):
+        super().__init__();self.width=width;self.height=27*FONT_SCALE*1.35
+    def draw(self):
+        self.canv.setStrokeColor(LINE);self.canv.setLineWidth(.5)
+        self.canv.line(0,self.height/2,self.width,self.height/2)
+
+class NumberedCanvas(Canvas):
+    def __init__(self,*a,quote=None,margin=26,**kw):
+        kw['invariant']=1; super().__init__(*a,**kw); self.saved=[]; self.quote=quote;self.margin=margin
+    def showPage(self):
+        self.saved.append(dict(self.__dict__)); self._startPage()
+    def save(self):
+        count=len(self.saved)
+        for state in self.saved:
+            self.__dict__.update(state); w,h=self._pagesize
+            self.setStrokeColor(BLUE); self.setLineWidth(.5); self.line(self.margin,37,w-self.margin,37)
+            self.setFillColor(INK); self.setFont('zh',8)
+            self.drawString(self.margin,24,f"{self.quote['number']} | {self.quote['currency']} | 修订 {self.quote['revision']}")
+            self.drawRightString(w-self.margin,24,f'第 {self._pageNumber} / {count} 页')
+            Canvas.showPage(self)
+        Canvas.save(self)
+
+def render(q,target):
+    global BLUE,FONT_SCALE,IMAGE_SCALE,LAYOUT,HEADER_TEXT,HEADER_FILL
+    if not q.get('schemes'): raise ValueError('请至少添加一个报价方案')
+    validate_select_fields(q)
+    LAYOUT,options,sections=layout_settings(q['template'],q['schemes'])
+    FONT_SCALE={'compact':.96,'standard':1,'large':1.12}[options.get('fontSize','standard')]
+    IMAGE_SCALE=.75 if options.get('imageSize','medium')=='small' else 1
+    margin,top,bottom={'compact':(20,20,52),'standard':(26,24,52),'wide':(40,32,60)}[options.get('margin','standard')]
+    weights=options.get('columnWidths',{})
+    configured_widths=bool(weights) or FONT_SCALE!=1 or margin!=26
+    color=q['template']['accent']; BLUE=HexColor('#194D85' if color=='#245897' else color)
+    HEADER_TEXT=white if LAYOUT=='dongming' else INK
+    HEADER_FILL=BLUE if LAYOUT=='dongming' else PALE
+    names={'客户与报价信息':'客户与贸易信息','产品报价方案':'产品报价明细','条款与说明':'条款与说明'}
+    headings={key:'一二三'[i]+'、'+names[key] for i,key in enumerate(x for x in sections if x in names)}
+    pagesize=landscape(A4) if q['template']['paper']=='landscape' else A4
+    w=pagesize[0]-2*margin; currency=q['currency']; order=q['mode']=='order'; multiple=len(q['schemes'])>1
+    doc=BaseDocTemplate(str(target),pagesize=pagesize,leftMargin=margin,rightMargin=margin,topMargin=top,bottomMargin=bottom,title=q['number']+' 中文报价单',author=q['company']['name'],allowSplitting=True)
+    doc.addPageTemplates(PageTemplate(id='quote',frames=[Frame(doc.leftMargin,doc.bottomMargin,doc.width,doc.height,leftPadding=0,rightPadding=0,topPadding=0,bottomPadding=0)]))
+    story=[]; warnings=[];modules={}
+    company=q['company']; left=[paragraph(company['name'],16.1,True)]
+    for v in [('地址：'+company['address']) if company['address'] else '', ' ｜ '.join(x for x in [('联系人：'+company['contact']) if company['contact'] else '',('Zalo：'+company['zalo']) if company['zalo'] else '',('电话：'+company['phone']) if company['phone'] else ''] if x),('电子邮箱：'+company['email']) if company['email'] else '']:
+        if v:left.extend([Spacer(1,3),paragraph(v,8.3)])
+    right=[paragraph('越南业务联系方',8.5,True),Spacer(1,4),paragraph(company['partner'],8.4,True),Spacer(1,4),paragraph(company['partnerAddress'],8.1)] if company['partner'] or company['partnerAddress'] else []
+    head=Table([[left,right]],colWidths=[w*.60,w*.40]);head.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('LINEBEFORE',(1,0),(1,0),.5,LINE),('LINEBELOW',(0,0),(-1,0),.7,BLUE),('LEFTPADDING',(0,0),(0,0),0),('LEFTPADDING',(1,0),(1,0),10),('BOTTOMPADDING',(0,0),(-1,-1),10)]))
+    title=Table([[TitleRule(w*.32-12),paragraph('报 价 单',27,True,align=TA_CENTER),TitleRule(w*.32-12)]],colWidths=[w*.32,w*.36,w*.32])
+    title.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'MIDDLE'),('TOPPADDING',(0,0),(-1,-1),0),('BOTTOMPADDING',(0,0),(-1,-1),0)]))
+    if LAYOUT=='standard':
+        company_rows=row_chunks([left+([Spacer(1,6)]+right if right else [])],[w])
+        story.extend([paragraph('报价单 / QUOTATION',24,True,latin=True),Spacer(1,10),table(company_rows,[w],grid=False),Spacer(1,10)])
+    else:
+        head.wrap(w,100000)
+        if head._height>280:
+            head=table(row_chunks([left,right],[w*.60,w*.40]),[w*.60,w*.40],grid=False)
+        story.extend([head,Spacer(1,12),title,paragraph('Q U O T A T I O N',8.5,align=TA_CENTER,latin=True),Spacer(1,10)])
+    modules['公司抬头']=story;story=[]
+    story.append(section(headings['客户与报价信息'],w)); story.append(Spacer(1,4))
+    info=[(label,q[k]) for k,label in [('customer','客户'),('customerContact','联系人'),('phone','客户联系电话')] if q[k].strip()]
+    trades={s['trade'].strip() for s in q['schemes']}; common=next(iter(trades)) if len(trades)==1 else ''
+    if common and not any(visible(f) and f['label'].strip() in ('报价方式','贸易条款') and field_text(f).strip().upper()==common.upper() for f in q['extras']):info.append(('报价方式',common))
+    customer_cells=[paragraph(a+'：'+b) for a,b in info]
+    for f in q['extras']:
+        if not visible(f) or not f['value'].strip():continue
+        customer_cells.append(image_field(f['label']+'：',f['value'],w/2-16) if f['type']=='image' else paragraph(f['label']+'：'+field_text(f)))
+    document_cells=[paragraph(a+'：'+b) for a,b in [('报价编号',q['number']),('报价日期',q['date']),('币种',currency)] if b.strip()]
+    cells=[customer_cells,document_cells] if customer_cells and document_cells else [customer_cells or document_cells]
+    widths=[w/len(cells)]*len(cells)
+    # Row-wise flow allows either semantic column to continue across pages.
+    info_rows=[]
+    for i in range(max(map(len,cells))):
+        row=[column[i] if i<len(column) else '' for column in cells]
+        info_rows.extend(row_chunks(row,widths))
+    if info_rows:
+        info_table=table(info_rows,widths,style=[('BOX',(0,0),(-1,-1),.45,LINE),('TOPPADDING',(0,0),(-1,-1),4),('BOTTOMPADDING',(0,0),(-1,-1),4)]+([('LINEBEFORE',(1,0),(1,-1),.45,LINE)] if len(cells)==2 else []),grid=False)
+        story.append(info_table)
+    modules['客户与报价信息']=story;story=[]
+    story.extend([Spacer(1,12),section(headings['产品报价方案'],w),Spacer(1,4)])
+    for si,s in enumerate(q['schemes']):
+        name=s['name'].strip() or (f'报价方案 {si+1}' if multiple else '')
+        columns=list(s.get('productColumns') or DEFAULT_COLUMNS)
+        if not any(c['key']=='model' for c in columns):
+            position=next((i for i,c in enumerate(columns) if c['key']=='spec'),0)
+            columns.insert(position,dict(key='model',label='产品型号'))
+        values=lambda p,c: next((field_text(f) for f in p['extras'] if visible(f) and f.get('columnKey')==c['key']),'')
+        columns=[c for c in columns if not(c['key']=='amount' and not order) and (not c.get('type') or any(values(p,c).strip() for p in s['products'])) and (c['key']!='model' or any(p['model'].strip() for p in s['products'])) and (c['key']!='spec' or any(p['spec'].strip() or any(visible(f) and not f.get('columnKey') and f['value'].strip() for f in p['extras']) for p in s['products']))]
+        # One continuous scheme table retains product order, including units
+        # and rows without an image when other products do have images.
+        units={p['unit'].strip() for p in s['products']}
+        mixed_units=len(units)>1
+        unit=next(iter(units)) if not mixed_units else '单位'
+        groups=[((any(p['image'] for p in s['products']),unit),list(enumerate(s['products'])))]
+        subtotal=Decimal(0)
+        for p in s['products']:
+            price=Decimal(p['price'])
+            if not price.is_finite() or price<0:raise ValueError('单价无效')
+            if order:
+                qty=Decimal(p['quantity'])
+                if not qty.is_finite() or qty<=0:raise ValueError('数量应大于0')
+                subtotal+=money(qty*price,currency)
+        fixed=sum((money(f['amount'],currency) for f in s['fees']),Decimal(0)); discount=money(s['discount'],currency); total=subtotal-discount+fixed
+        minwidth=lambda c: {'index':36,'name':75,'model':62,'image':65,'spec':92,'quantity':56,'price':78,'amount':79}.get(c['key'],86)
+        def adaptive_minimum(c):
+            key=c['key']
+            if key in ('index','model'):return {'index':35,'model':64}[key]*max(1,FONT_SCALE)
+            if mixed_units and key in ('quantity','price'):return {'quantity':60,'price':64}[key]*max(1,FONT_SCALE)
+            if c.get('type'):return (52 if c['type']=='number' else 64 if c['type']=='image' else 56)*max(1,FONT_SCALE)
+            return readable_width(c)
+        for gi,((has_image,unit),products) in enumerate(groups):
+            cs=[c for c in columns if c['key']!='image' or has_image]
+            inline=list(cs);overflow=[]
+            if sum(adaptive_minimum(c) for c in inline)>w:
+                inline=[c for c in cs if not c.get('type')]
+                if sum(adaptive_minimum(c) for c in inline)>w:
+                    inline=[c for c in cs if c['key'] in ('index','name','quantity','price','amount')]
+                for c in cs:
+                    if c in inline:continue
+                    if sum(adaptive_minimum(x) for x in inline)+adaptive_minimum(c)<=w:inline.append(c)
+                    else:overflow.append(c)
+                inline=[c for c in cs if c in inline]
+                warnings.append('字段较多，超出可读列宽的内容已放在所属产品下方。')
+            active_bands=[(inline,products)]
+            for bi,(cols,band_products) in enumerate(active_bands):
+                adaptive=bool(overflow) or mixed_units or any(c.get('type') for c in cols)
+                widths=column_widths(cols,w,minwidth,weights if configured_widths or adaptive else None,adaptive_minimum if adaptive else None)
+                caption=' · '.join(x for x in [name, s['condition'].strip()] if x)
+                header=[paragraph(c['label']+({'quantity':f'\n（{unit}）','price':f'\n（{currency}/{unit}）','amount':f'\n（{currency}）'}.get(c['key'],'')),8.3,True,HEADER_TEXT,TA_CENTER,latin=True) for c in cols]
+                rows=[]; commands=[]
+                if caption:
+                    rows.append([paragraph(caption,10,True)]+['']*(len(cols)-1));commands.extend([('SPAN',(0,0),(-1,0)),('BACKGROUND',(0,0),(-1,0),PALE)])
+                header_idx=len(rows);rows.append(header); repeats=len(rows)
+                commands.extend([('BACKGROUND',(0,header_idx),(-1,header_idx),HEADER_FILL),('VALIGN',(0,repeats),(-1,-1),'MIDDLE'),('ALIGN',(0,repeats),(-1,-1),'CENTER')])
+                for pi,p in band_products:
+                    row=[];long_details=[]
+                    for c,cw in zip(cols,widths):
+                        k=c['key']; numeric=k in ('quantity','price','amount') or c.get('type')=='number'
+                        if c.get('type'):
+                            v=values(p,c); cell=image(v,min(cw-16,78),90) if c['type']=='image' and v else paragraph(v,9.3,align=TA_RIGHT if numeric else TA_LEFT,latin=numeric)
+                            if c['type']!='image' and len(v)>400:
+                                long_details.append((c['label'],[paragraph(v,9.3)]));cell=paragraph('详见本产品下方明细',8.8)
+                        elif k=='image':cell=image(p['image'],cw-16,104) if p['image'] else paragraph('—',8.8,align=TA_CENTER)
+                        elif k=='spec':
+                            parts=[paragraph(v,9.3) for v in [p['spec']] if v.strip()]
+                            for f in p['extras']:
+                                if not visible(f) or f.get('columnKey') or not f['value'].strip():continue
+                                parts.append(paragraph(f['label']+'：'+('' if f['type']=='image' else field_text(f)),9.3))
+                                if f['type']=='image':parts.append(image(f['value'],cw-16,90))
+                            cell=parts
+                            if len(p['spec'])+sum(len(field_text(f)) for f in p['extras'] if visible(f) and not f.get('columnKey') and f['type']!='image')>400:
+                                long_details.append(('规格与配件',parts));cell=paragraph('详见本产品下方明细',8.8)
+                        else:
+                            v={'index':f'{pi+1:02d}','name':p['name'],'model':p['model'],'quantity':format(Decimal(p['quantity']),',f') if p['quantity'] else '—','price':p['price'],'amount':fmt(money(Decimal(p['quantity'] or '0')*Decimal(p['price']),currency),currency)}.get(k,'')
+                            if mixed_units and k=='quantity' and p['quantity']:v+=' '+p['unit'].strip()
+                            if mixed_units and k=='price':v+='/'+p['unit'].strip()
+                            cell=paragraph(v,10 if numeric else 9.3,bold=k in ('name','amount'),align=TA_RIGHT if numeric else TA_CENTER if k=='index' else TA_LEFT,latin=numeric or k=='index' or (adaptive and k=='model'))
+                            if k=='model':cell=model_paragraph(v,cw-17.5,latin=adaptive)
+                        row.append(cell)
+                    anchors=[j for j,c in enumerate(cols) if c['key'] in ('index','name')]
+                    rows.extend(row_chunks(row,widths,anchors))
+                    supplemental=[]
+                    for c in overflow:
+                        if c.get('type'):
+                            value=values(p,c)
+                            if not value.strip():continue
+                            if c['type']=='image':supplemental.extend(image_field(c['label']+'：',value,w-16))
+                            else:supplemental.append(paragraph(c['label']+'：'+value,9.3,latin=c['type']=='number'))
+                        elif c['key']=='image' and p['image']:supplemental.extend(image_field(c['label']+'：',p['image'],w-16))
+                        elif c['key']=='model' and p['model']:supplemental.append(paragraph(c['label']+'：'+p['model'],9.3))
+                        elif c['key']=='spec':
+                            if p['spec'].strip():supplemental.append(paragraph(c['label']+'：'+p['spec'],9.3))
+                            for f in p['extras']:
+                                if not visible(f) or f.get('columnKey') or not f['value'].strip():continue
+                                if f['type']=='image':supplemental.extend(image_field(f['label']+'：',f['value'],w-16))
+                                else:supplemental.append(paragraph(f['label']+'：'+field_text(f),9.3))
+                    if supplemental:long_details.append(('补充信息',supplemental))
+                    for label,content in long_details:
+                        for ci,chunk in enumerate(cell_chunks(content,w-16,300)):
+                            title=f'产品 {pi+1:02d} · {p["name"]} · {label}'+('（续）' if ci else '')
+                            rows.append([[paragraph(title,9.3,True),Spacer(1,4)]+chunk]+['']*(len(cols)-1))
+                            commands.append(('SPAN',(0,len(rows)-1),(-1,len(rows)-1)))
+                final=(gi==len(groups)-1 and bi==len(active_bands)-1)
+                if final:
+                    fields=[f for f in s['extras'] if visible(f) and f['value'].strip()]
+                    if fields:
+                        for f in fields:
+                            label=(name or '本方案')+'｜'+f['label']+'：'
+                            content=image_field(label,f['value'],w-16) if f['type']=='image' else [paragraph(label+field_text(f))]
+                            for chunk in cell_chunks(content,w-16):
+                                rows.append([chunk]+['']*(len(cols)-1));commands.append(('SPAN',(0,len(rows)-1),(-1,len(rows)-1)))
+                    charge_start=len(rows)
+                    for f in s['fees']:
+                        # Keep the supplied name verbatim. An existing literal
+                        # charge marker does not need a second generated marker.
+                        label='固定费用：' if '另收' in f['name'] else '固定费用（另收）：'
+                        fee_row=[paragraph(label+f['name']),paragraph(fmt(money(f['amount'],currency),currency)+' '+currency,9.3,align=TA_RIGHT,latin=True)]
+                        for chunk in row_chunks(fee_row,[sum(widths[:-1]),widths[-1]]):
+                            rows.append([chunk[0]]+['']*(len(cols)-2)+[chunk[1]]);commands.append(('SPAN',(0,len(rows)-1),(-2,len(rows)-1)))
+                    if s['discount']:
+                        rows.append([paragraph('折扣金额')]+['']*(len(cols)-2)+[paragraph('- '+fmt(discount,currency)+' '+currency,9.3,align=TA_RIGHT,latin=True)]);commands.append(('SPAN',(0,len(rows)-1),(-2,len(rows)-1)))
+                    if order:
+                        rows.append([paragraph(('本方案合计' if multiple else '报价合计'),10,True)]+['']*(len(cols)-3)+[paragraph(fmt(total,currency)+' '+currency,14.3,True,RED,TA_RIGHT,latin=True),''])
+                        commands.extend([('SPAN',(0,len(rows)-1),(-3,len(rows)-1)),('SPAN',(-2,len(rows)-1),(-1,len(rows)-1)),('BACKGROUND',(0,len(rows)-1),(-1,len(rows)-1),PALE)])
+                        # Keep normal charges with the preceding detail. For long
+                        # fee text, protect only the suffix that fits one page.
+                        measured=table(rows,widths,repeats,commands)
+                        measured.wrap(w,100000)
+                        heights=measured._rowHeights
+                        protected=max(repeats,charge_start-1)
+                        available=doc.height-sum(heights[:repeats])
+                        while protected<len(rows)-2 and sum(heights[protected:])>available:
+                            protected+=1
+                        commands.append(('NOSPLIT',(0,protected),(-1,len(rows)-1)))
+                t=table(rows,widths,repeats,commands);t.splitInRow=0;story.append(t);story.append(Spacer(1,7))
+    modules['产品报价方案']=story;story=[Spacer(1,5)]
+    blocks=terms_blocks(q['schemes'])
+    for block_index,(lines,names) in enumerate(blocks):
+        single_scope=q['schemes'][0]['name'].strip() if not multiple else ''
+        chapter_rows=1 if block_index==0 else 0
+        terms=[[paragraph(headings['条款与说明']+(' · '+single_scope if single_scope else ''),10,True,HEADER_TEXT)]] if chapter_rows else []
+        term_styles=[('BACKGROUND',(0,0),(-1,0),HEADER_FILL)] if chapter_rows else []
+        repeats=chapter_rows
+        if multiple:
+            title=('共同条款（适用于：'+'、'.join(names)+'）') if len(names)>1 else names[0]
+            title_rows=row_chunks([paragraph(title,9.3,True)],[w])
+            terms.extend(title_rows)
+            term_styles.extend([('BACKGROUND',(0,chapter_rows),(0,len(terms)-1),PALE),('NOSPLIT',(0,len(terms)-1),(0,len(terms)))])
+            # Ordinary scope captions repeat with this block's table on each
+            # continuation page. Very long captions use a short unique index.
+            if len(title_rows)==1:repeats=chapter_rows+1
+            else:
+                indexes=[]
+                for i,s in enumerate(q['schemes']):
+                    original=([('贸易条款：'+s['trade'])] if s['trade'].strip() else [])+[line for line in s['terms'].split('\n') if line.strip()]
+                    if tuple(original)==lines:indexes.append(str(i+1))
+                scope='适用于第 '+'、'.join(indexes)+' 个报价方案（名称见本块标题）'
+                terms.insert(chapter_rows,[paragraph(scope,8.8,True)])
+                repeats=chapter_rows+1
+                term_styles=([('BACKGROUND',(0,0),(-1,0),HEADER_FILL)] if chapter_rows else [])+[('BACKGROUND',(0,chapter_rows),(0,len(title_rows)+chapter_rows),PALE)]
+        for n,line in enumerate(lines):terms.extend(row_chunks([paragraph(f'{n+1}. '+line)],[w]))
+        story.append(table(terms,[w],repeats,term_styles))
+    if not blocks:story.extend([section(headings['条款与说明'],w),paragraph('—')])
+    modules['条款与说明']=story
+    story=[]
+    for key in sections:
+        if key=='页脚':continue
+        if key=='客户与报价信息' and story and sections!=MODULES:story.append(Spacer(1,12))
+        story.extend(modules[key])
+    # A last-module spacer must not create a page containing only a footer.
+    while story and isinstance(story[-1],Spacer):story.pop()
+    doc.build(story,canvasmaker=lambda *a,**kw:NumberedCanvas(*a,quote=q,margin=margin,**kw))
+    reader=PdfReader(str(target)); page_count=len(reader.pages)
+    if page_count>100:raise ValueError('报价超过100页，请拆分后生成')
+    pdf=pdfium.PdfDocument(str(target)); pages=[]
+    for i in range(len(pdf)):
+        dest=target.parent/f'page-{i+1}.png'; pg=pdf[i]; bitmap=pg.render(scale=1.5); im=bitmap.to_pil(); im.save(dest);pages.append({'file':dest.name,'width':im.width,'height':im.height}); bitmap.close();pg.close()
+    pdf.close()
+    return {'pageCount':page_count,'pages':pages,'warnings':list(dict.fromkeys(warnings)),'sha256':hashlib.sha256(target.read_bytes()).hexdigest(),'rendererVersion':'trade-kit-zh-1.5.1','revision':q['revision'],'templateVersion':q['template']['version']}
+
+if __name__=='__main__':
+    try:
+        q=json.load(sys.stdin); dest=Path(sys.argv[1]); dest.parent.mkdir(parents=True,exist_ok=True)
+        result=render(q,dest);print(json.dumps(result,ensure_ascii=False))
+    except Exception as e:
+        print(str(e),file=sys.stderr);sys.exit(1)

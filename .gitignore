@@ -1,9 +1,29 @@
-.env
-.env.*
-!.env.example
 node_modules/
 dist/
-coverage/
-*.log
+*.tsbuildinfo
 .DS_Store
-Thumbs.db
+prototype-checks/*.png
+prototype-checks/*.jpg
+
+output/
+tmp/
+__pycache__/
+
+.local/
+.env
+*.dump
+
+# Local acceptance evidence; retained on disk, not source artifacts.
+tests/release/artifacts/
+src/test-artifacts/
+
+# Private environment variants and local test execution records.
+.env.*
+!.env.example
+tests/persistence/artifacts/
+ops/*.log
+ops/*-check.json
+ops/*-acceptance.json
+ops/acceptance.json
+ops/private/
+ops/_checks/
