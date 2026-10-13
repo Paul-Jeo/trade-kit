@@ -20,8 +20,9 @@ async function main() {
   const seconds = Number(process.env.QUOTE_OPS_BACKLOG_SECONDS || 300);
   if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 86400) { console.error('Invalid backlog threshold.'); return 3; }
   const limits = {};
-  for (const [period, fallback] of [['daily', 20], ['monthly', 200]]) {
-    const raw = process.env[`QUOTE_GEMINI_${period.toUpperCase()}_LIMIT`] ?? String(fallback);
+  for (const period of ['daily', 'monthly']) {
+    const raw = process.env[`QUOTE_GEMINI_${period.toUpperCase()}_LIMIT`] ?? 'unlimited';
+    if (raw === 'unlimited') { limits[period] = null; continue; }
     if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) { console.error('Invalid translation limit.'); return 3; }
     limits[period] = Number(raw);
   }
@@ -94,7 +95,7 @@ async function main() {
           CASE WHEN month_start=date_trunc('month',now() AT TIME ZONE 'UTC')::date THEN month_used ELSE 0 END AS month_used
           FROM translation_budgets WHERE workspace_id=$1`, [workspace])).rows[0];
         const dayUsed = Number(budget?.day_used || 0), monthUsed = Number(budget?.month_used || 0);
-        report.database.translationBudget = { rowPresent: Boolean(budget), dailyUsed: dayUsed, monthlyUsed: monthUsed, dailyLimit: limits.daily, monthlyLimit: limits.monthly, blocked: dayUsed >= limits.daily || monthUsed >= limits.monthly, periodTimezone: 'UTC' };
+        report.database.translationBudget = { rowPresent: Boolean(budget), dailyUsed: dayUsed, monthlyUsed: monthUsed, dailyLimit: limits.daily, monthlyLimit: limits.monthly, blocked: (limits.daily !== null && dayUsed >= limits.daily) || (limits.monthly !== null && monthUsed >= limits.monthly), periodTimezone: 'UTC' };
         if (report.database.translationBudget.blocked) report.warnings.push('TRANSLATION_BUDGET_BLOCKED');
       }
       await client.query('ROLLBACK');

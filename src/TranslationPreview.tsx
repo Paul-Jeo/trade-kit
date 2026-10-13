@@ -3,11 +3,12 @@ import {Link} from 'react-router-dom';
 import type {Quote} from './domain';
 import type {Localization} from './localization';
 import {PdfPreview} from './PdfPreview';
-type BudgetStatus={daily:{used:number;limit:number;resetsAt:string};monthly:{used:number;limit:number;resetsAt:string};blocked:boolean;retryAt:string|null};
+type BudgetStatus={daily:{used:number;limit:number|null;resetsAt:string};monthly:{used:number;limit:number|null;resetsAt:string};blocked:boolean;retryAt:string|null};
 const utcTime=(value:string)=>value.replace('T',' ').replace('.000Z',' UTC');
 function BudgetHint({budget,details=false}:{budget:BudgetStatus;details?:boolean}){
  const disabled=budget.daily.limit===0||budget.monthly.limit===0;
- return <p role="status">工作空间 Gemini 外发：今日 {budget.daily.used}/{budget.daily.limit} 次，本月 {budget.monthly.used}/{budget.monthly.limit} 次。{disabled?'管理员已停用外发；如需恢复，请联系系统维护者。':budget.blocked&&budget.retryAt?`已达上限，${utcTime(budget.retryAt)} 后可重试。`:''}{details&&!disabled?`日计数于 ${utcTime(budget.daily.resetsAt)} 重置；月计数于 ${utcTime(budget.monthly.resetsAt)} 重置。`:''}{details?'缓存不消耗次数；失败或中断请求仍计数。':''}</p>;
+ const count=(period:BudgetStatus['daily'])=>period.limit===null?`${period.used} 次（不限次数）`:`${period.used}/${period.limit} 次`;
+ return <p role="status">工作空间 Gemini 外发：今日 {count(budget.daily)}，本月 {count(budget.monthly)}。{disabled?'管理员已停用外发；如需恢复，请联系系统维护者。':budget.blocked&&budget.retryAt?`已达上限，${utcTime(budget.retryAt)} 后可重试。`:''}{details&&!disabled?`日计数于 ${utcTime(budget.daily.resetsAt)} 重置；月计数于 ${utcTime(budget.monthly.resetsAt)} 重置。`:''}{details?'缓存不消耗次数；失败或中断请求仍计数。Google 自身额度仍然适用。':''}</p>;
 }
 async function request(url:string,method='GET',body?:unknown){
  const r=await fetch(url,{method,...(body?{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});

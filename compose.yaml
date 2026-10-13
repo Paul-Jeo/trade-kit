@@ -13,8 +13,8 @@ x-app: &app
   environment: &app-environment
     QUOTE_DATABASE_URL_FILE: /run/secrets/database_url
     QUOTE_WORKSPACE_ID: ${QUOTE_WORKSPACE_ID:-local}
-    QUOTE_GEMINI_DAILY_LIMIT: ${QUOTE_GEMINI_DAILY_LIMIT-20}
-    QUOTE_GEMINI_MONTHLY_LIMIT: ${QUOTE_GEMINI_MONTHLY_LIMIT-200}
+    QUOTE_GEMINI_DAILY_LIMIT: ${QUOTE_GEMINI_DAILY_LIMIT-unlimited}
+    QUOTE_GEMINI_MONTHLY_LIMIT: ${QUOTE_GEMINI_MONTHLY_LIMIT-unlimited}
     QUOTE_PYTHON: /opt/quote-python/bin/python3
     QUOTE_PDF_ROOT: /app/output/pdf/generated
     QUOTE_FONT_ZH: /fonts/zh.ttf

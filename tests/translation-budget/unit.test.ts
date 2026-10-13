@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { translationLimits, utcPeriods } from '../../server/translation-budget.ts';
 
-test('limits default to 20/day and 200/month; zero is explicit stop', () => {
- assert.deepEqual(translationLimits({}), {daily:20,monthly:200});
+test('limits default to unlimited; zero is explicit stop', () => {
+ assert.deepEqual(translationLimits({}), {daily:null,monthly:null});
+ assert.deepEqual(translationLimits({QUOTE_GEMINI_DAILY_LIMIT:'unlimited',QUOTE_GEMINI_MONTHLY_LIMIT:'unlimited'}), {daily:null,monthly:null});
  assert.deepEqual(translationLimits({QUOTE_GEMINI_DAILY_LIMIT:'0',QUOTE_GEMINI_MONTHLY_LIMIT:'35'}), {daily:0,monthly:35});
  for (const value of ['', ' ', '-1', '1.5', 'NaN', 'Infinity', '2e2', '20x', '9007199254740992']) {
   for (const name of ['QUOTE_GEMINI_DAILY_LIMIT','QUOTE_GEMINI_MONTHLY_LIMIT'])

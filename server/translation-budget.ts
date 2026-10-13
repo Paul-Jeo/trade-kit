@@ -1,24 +1,24 @@
 import { store, workspaceId, type Store } from './store.ts';
 import { ApiError } from './validation.ts';
 
-export type TranslationLimits = { daily: number; monthly: number };
+export type TranslationLimits = { daily: number|null; monthly: number|null };
 export type TranslationBudgetStatus = {
- daily: { used: number; limit: number; resetsAt: string };
- monthly: { used: number; limit: number; resetsAt: string };
+ daily: { used: number; limit: number|null; resetsAt: string };
+ monthly: { used: number; limit: number|null; resetsAt: string };
  blocked: boolean;
  retryAt: string | null;
 };
 
 // Zero explicitly disables external requests. Invalid values never disable the limit.
 export function translationLimits(env: NodeJS.ProcessEnv = process.env): TranslationLimits {
- const read = (name: string, fallback: number) => {
+ const read = (name: string) => {
   const raw = env[name];
-  if (raw === undefined) return fallback;
+  if (raw === undefined || raw === 'unlimited') return null;
   if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw)))
    throw new ApiError(503, `${name} 配置无效，应为非负安全整数；Gemini 外发已停止`);
   return Number(raw);
  };
- return { daily: read('QUOTE_GEMINI_DAILY_LIMIT', 20), monthly: read('QUOTE_GEMINI_MONTHLY_LIMIT', 200) };
+ return { daily: read('QUOTE_GEMINI_DAILY_LIMIT'), monthly: read('QUOTE_GEMINI_MONTHLY_LIMIT') };
 }
 
 export function utcPeriods(now: Date) {
@@ -52,12 +52,14 @@ export class TranslationBudget {
    let dayUsed = row.day_start === period.day ? Number(row.day_used) : 0;
    let monthUsed = row.month_start === period.month ? Number(row.month_used) : 0;
    const status = (): TranslationBudgetStatus => {
-    const blocked = dayUsed >= limits.daily || monthUsed >= limits.monthly;
-    const resets = [dayUsed >= limits.daily ? period.dayReset : null, monthUsed >= limits.monthly ? period.monthReset : null].filter((x): x is string => !!x);
+    const dayBlocked = limits.daily !== null && dayUsed >= limits.daily;
+    const monthBlocked = limits.monthly !== null && monthUsed >= limits.monthly;
+    const blocked = dayBlocked || monthBlocked;
+    const resets = [dayBlocked ? period.dayReset : null, monthBlocked ? period.monthReset : null].filter((x): x is string => !!x);
     return {
      daily: { used: dayUsed, limit: limits.daily, resetsAt: period.dayReset },
      monthly: { used: monthUsed, limit: limits.monthly, resetsAt: period.monthReset },
-     blocked, retryAt: blocked && limits.daily > 0 && limits.monthly > 0 ? resets.sort().at(-1)! : null,
+     blocked, retryAt: blocked && limits.daily !== 0 && limits.monthly !== 0 ? resets.sort().at(-1)! : null,
     };
    };
    if (reserve) {
@@ -65,7 +67,7 @@ export class TranslationBudget {
     if (before.blocked) {
      const reason = limits.daily === 0 || limits.monthly === 0
       ? '工作空间已停用 Gemini 外发，请联系管理员修改服务端次数上限'
-      : `工作空间 Gemini ${monthUsed >= limits.monthly ? '月' : '日'}次数已达上限；${before.retryAt}（UTC）后可重试`;
+      : `工作空间 Gemini ${limits.monthly !== null && monthUsed >= limits.monthly ? '月' : '日'}次数已达上限；${before.retryAt}（UTC）后可重试`;
      throw new ApiError(429, `${reason}；中文报价和已完成译文已保留`);
     }
     dayUsed++; monthUsed++;

@@ -30,7 +30,7 @@ npm run build
 
 管理员在“基础设置 → 越南语翻译”保存 Gemini API 密钥，或在服务端设置 `GEMINI_API_KEY`。随后在报价预览选择越南语，点击生成译文，按需修改并生成 PDF。中文导出不调用模型。`npm run dev` / `npm start` 同时启动独立翻译与 PDF Worker。
 
-默认按工作空间限制每天20次、每月200次外发，按UTC自然日/月计数，可由服务端调整。缓存不消耗次数，失败或结果不确定请求仍计数；上限不是Google免费额度或费用保证。
+默认不限制系统每日、每月调用次数，按UTC自然日/月保留用量统计。服务端可配置可选上限，Google自身额度仍然适用。缓存不消耗次数，失败或结果不确定请求仍计数；上限不是Google免费额度或费用保证。
 
 [翻译配置与验收](docs/GEMINI-TRANSLATION.md)、[用量上限](docs/TRANSLATION-BUDGET.md)。
 

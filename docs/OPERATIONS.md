@@ -56,7 +56,7 @@ npm start
 | `GEMINI_API_KEY` | 非空时由服务端管理密钥，界面不能修改。容器环境变量可见于 Docker 元数据，宜使用受限共享配置或 secret 文件。 |
 | `GEMINI_API_KEY_FILE` | 仅容器入口读取。适用于操作者自定义的只读 secret 挂载；文件非空时注入 `GEMINI_API_KEY`。 |
 | `QUOTE_GEMINI_CONFIG` | 本机默认 `.local/gemini-config.json`。容器固定 `/app/config/gemini-config.json`，由 API 与翻译 Worker 共享持久卷。 |
-| `QUOTE_GEMINI_DAILY_LIMIT`、`QUOTE_GEMINI_MONTHLY_LIMIT` | 工作空间每天/月外发批次数上限，默认 20/200。UTC 自然日/月；0 停止外发。空字符串、负数及非数字不能静默替换为默认值。 |
+| `QUOTE_GEMINI_DAILY_LIMIT`、`QUOTE_GEMINI_MONTHLY_LIMIT` | 工作空间每天/月外发批次数上限，默认 unlimited，不设系统上限。UTC 自然日/月；0 停止外发。空字符串、负数及非数字不能静默替换为默认值。 |
 | `QUOTE_OPS_BACKLOG_SECONDS` | 只读队列检查的积压阈值，默认 300 秒，不是性能承诺。 |
 
 连接串、密码、会话及备份不能写入源码或镜像。本机 `.env` 和容器 secret 文件由操作者单独管理。修改变量后应同时重启 API、PDF Worker 和翻译 Worker。
