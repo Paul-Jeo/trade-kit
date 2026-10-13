@@ -25,6 +25,13 @@ for i in range(20):
     for pi,p in enumerate(s['products']):p['extras'].append({'id':f'extra-{pi}-{i}','columnKey':column['key'],'label':column['label'],'type':'text','value':f'产品{pi+1}扩展值{i+1}：按当前报价逐项保留。'})
 s['products'][0]['spec']='\n'.join(f'水瓶规格{i+1:03d}：容量500毫升，全部长文本按原顺序保留。' for i in range(65));s['products'][1]['extras'][-1]['value']='\n'.join(f'储物罐长字段{i+1:03d}：容量1000毫升，包装按确认内容执行。' for i in range(65));cases['many-long']=q
 q=copy.deepcopy(base);bottle='data:image/jpeg;base64,'+__import__('base64').b64encode((repo/'tests/pdf/assets/qa-reference-bottle.jpg').read_bytes()).decode();q['schemes'][0]['products'][0]['image']=bottle;q['schemes'][0]['products'][1]['model']='QA-GJ-1000';cases['mixed-images']=q
+q=copy.deepcopy(q);q['_language']='vi';s=q['schemes'][0]
+labels=['STT','Tên sản phẩm','Hình ảnh','Mã sản phẩm','Quy cách và phụ kiện','Số lượng','Đơn giá','Thành tiền','Số lượng mỗi thùng','Phương thức đóng gói']
+for c,label in zip(s['productColumns'],labels):c['label']=label
+for p,name,unit in zip(s['products'],['Chai nước thủy tinh','Hũ đựng thủy tinh'],['chai','cái']):
+    p.update(name=name,unit=unit,spec='500 ml; thủy tinh trong suốt; nắp nhôm màu bạc; bao gồm vòng đệm; đóng gói túi khí đơn lẻ, không bao gồm nhãn.')
+    p['extras'][1]['value']='Thùng carton có vách ngăn'
+cases['vi-mixed-images']=q
 q=copy.deepcopy(base);q['schemes'][0]['name']='第一独立方案';second=copy.deepcopy(q['schemes'][0]);second.update(id='second-scheme',name='第二独立方案');second['products'][0]['price']='0.40';q['schemes'].append(second);cases['independent-schemes']=q
 compact=lambda value:re.sub(r'\s+','',value)
 results=[]
@@ -40,7 +47,7 @@ for name,q in cases.items():
         for i,page in enumerate(pdf.pages):
             margin=40 if q['template'].get('layoutOptions',{}).get('margin')=='wide' else 26
             text=page.extract_text() or '';body.append(page.crop((margin,15,page.width-margin,page.height-50)).extract_text() or '')
-            require(f'第 {i+1} / {len(pdf.pages)} 页' in text,f'page {i+1}: actual footer')
+            require((f'Trang {i+1} / {len(pdf.pages)}' if q.get('_language')=='vi' else f'第 {i+1} / {len(pdf.pages)} 页') in text,f'page {i+1}: actual footer')
             require(all(c['x0']>=margin-1 and c['x1']<=page.width-margin+1 and c['top']>=15 and c['bottom']<=page.height-15 for c in page.chars),f'page {i+1}: text outside margins')
             image_count+=len(page.images)
             for table in page.find_tables():
@@ -56,8 +63,11 @@ for name,q in cases.items():
         if name=='same-nine':
             require('数量（瓶）' in content and '5,000' in joined and '2,400' in joined,'single-unit quantity semantics')
             require('USD/瓶' in content and '0.35/瓶' not in joined,'single-unit header/body semantics')
+        elif q.get('_language')=='vi':
+            require('5,000chai' in content and '2,400cái' in content,'Vietnamese mixed-unit quantity semantics')
+            require('0.35/chai' in joined and '0.80/cái' in joined,'Vietnamese mixed-unit price semantics')
         else:require('5,000瓶' in joined and '2,400个' in joined,'mixed-unit quantity semantics')
-        if name!='same-nine':require('USD/单位' in content and '0.35/瓶' in joined and '0.80/个' in joined,'mixed-unit price semantics')
+        if name!='same-nine' and q.get('_language')!='vi':require('USD/单位' in content and '0.35/瓶' in joined and '0.80/个' in joined,'mixed-unit price semantics')
         if name in ('mixed-nine','same-nine','wide-nine'):
             headers=[row for row in rows if row and row[0] and compact(row[0])=='序号' and any(cell and '每箱数量' in compact(cell) for cell in row)]
             require(len(headers)==1 and len(headers[0])==9,'common nine columns were not one table')
@@ -74,8 +84,15 @@ for name,q in cases.items():
             second=next((i for i,row in enumerate(rows) if row and row[0] and compact(row[0])=='02'),-1)
             last_a=max((i for i,row in enumerate(rows) if '产品1扩展值20' in compact(''.join(cell or '' for cell in row))),default=-1)
             require(first>=0 and last_a>=first and second>last_a,'supplemental values not adjacent to first product')
-        if name=='mixed-images':
+        if name in ('mixed-images','vi-mixed-images'):
             require(image_count>=1 and '—' in joined,'mixed image/empty row is not retained in one scheme table')
+            require(not manifest['warnings'] and '补充信息' not in joined and 'Thôngtinbổsung' not in joined,'ordinary ten-column fields moved below products')
+            headers=[row for row in rows if row and row[0] and compact(row[0]) in ('序号','STT')]
+            require(headers and all(len(row)==10 for row in headers),'ten configured columns not retained')
+            indices=[i for i,row in enumerate(rows) if row and row[0] and compact(row[0]) in ('01','02')]
+            require(len(indices)==2 and indices[1]==indices[0]+1,'normal products separated by inserted rows')
+            for i in indices:
+                require(len(rows[i])==10 and rows[i][-1] and rows[i][-2],'packaging or carton quantity missing from product row')
             models=[cell for cell in cells if compact(cell)=='QA-GJ-1000']
             require(bool(models) and all('1000' in cell.splitlines()[-1] and all(len(line)>1 for line in cell.splitlines()) for cell in models),'hyphenated model leaves a lone trailing character')
     require(before==digest(source),'input JSON modified')

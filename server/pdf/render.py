@@ -179,8 +179,8 @@ def cell_chunks(value,width,limit=280):
     if current:chunks.append(current)
     return chunks or [['']]
 
-def row_chunks(row,widths,anchor_columns=None):
-    chunks=[cell_chunks(v,w-16) for v,w in zip(row,widths)]; count=max(map(len,chunks));result=[]
+def row_chunks(row,widths,anchor_columns=None,padding=8):
+    chunks=[cell_chunks(v,w-2*padding) for v,w in zip(row,widths)]; count=max(map(len,chunks));result=[]
     for i in range(count):
         r=[]
         for j,parts in enumerate(chunks):
@@ -349,27 +349,32 @@ def render(q,target):
             return readable_width(c)
         for gi,((has_image,unit),products) in enumerate(groups):
             cs=[c for c in columns if c['key']!='image' or has_image]
-            # Dense Vietnamese tables need whole-word wrapping. Put long specs
-            # below their product instead of stretching a narrow cell for ten lines.
-            detail_spec=LANGUAGE=='vi' and len(cs)>=9 and any(len(p['spec'])>90 for _,p in products)
-            overflow=[c for c in cs if detail_spec and c['key']=='spec']
-            candidates=[c for c in cs if c not in overflow]
+            # Prefer the editor's continuous product table. Narrow cell padding
+            # before moving fields out of their configured columns.
+            def compact_minimum(c):
+                if c.get('type'):return (38 if c['type']=='number' else 42 if c['type']=='image' else 50 if LANGUAGE=='zh' else 56)*max(1,FONT_SCALE)
+                return {'index':24,'name':50 if LANGUAGE=='zh' else 60,'model':54,'image':42,'spec':64,'quantity':48,'price':55,'amount':55}.get(c['key'],50)*max(1,FONT_SCALE)
+            compact_table=sum(adaptive_minimum(c) for c in cs)>w and sum(compact_minimum(c) for c in cs)<=w
+            minimum=compact_minimum if compact_table else adaptive_minimum
+            cell_padding=3 if compact_table else 4 if LANGUAGE=='vi' else 8
+            overflow=[]
+            candidates=list(cs)
             inline=list(candidates)
-            if sum(adaptive_minimum(c) for c in inline)>w:
+            if sum(minimum(c) for c in inline)>w:
                 inline=[c for c in candidates if not c.get('type')]
-                if sum(adaptive_minimum(c) for c in inline)>w:
+                if sum(minimum(c) for c in inline)>w:
                     inline=[c for c in cs if c['key'] in ('index','name','quantity','price','amount')]
                 for c in candidates:
                     if c in inline:continue
-                    if sum(adaptive_minimum(x) for x in inline)+adaptive_minimum(c)<=w:inline.append(c)
+                    if sum(minimum(x) for x in inline)+minimum(c)<=w:inline.append(c)
                     else:overflow.append(c)
                 inline=[c for c in candidates if c in inline]
             if overflow:
                 warnings.append('字段较多，超出可读列宽的内容已放在所属产品下方。')
             active_bands=[(inline,products)]
             for bi,(cols,band_products) in enumerate(active_bands):
-                adaptive=LANGUAGE=='vi' or bool(overflow) or mixed_units or any(c.get('type') for c in cols)
-                widths=column_widths(cols,w,minwidth,weights if configured_widths or adaptive else None,adaptive_minimum if adaptive else None)
+                adaptive=LANGUAGE=='vi' or compact_table or bool(overflow) or mixed_units or any(c.get('type') for c in cols)
+                widths=column_widths(cols,w,minwidth,weights if configured_widths or adaptive else None,minimum if adaptive else None)
                 caption=' · '.join(x for x in [name, s['condition'].strip()] if x)
                 units_label={'quantity':f'\n（{unit}）','price':f'\n（{currency}/{unit}）','amount':f'\n（{currency}）'}
                 if LANGUAGE=='vi' and mixed_units:units_label={'price':f'\n({currency})','amount':f'\n({currency})'}
@@ -380,22 +385,23 @@ def render(q,target):
                 header_idx=len(rows);rows.append(header); repeats=len(rows)
                 commands.extend([('BACKGROUND',(0,header_idx),(-1,header_idx),HEADER_FILL),('VALIGN',(0,repeats),(-1,-1),'MIDDLE'),('ALIGN',(0,repeats),(-1,-1),'CENTER')])
                 if LANGUAGE=='vi':commands.extend([('VALIGN',(0,header_idx),(-1,header_idx),'MIDDLE'),('LEFTPADDING',(0,0),(-1,-1),4),('RIGHTPADDING',(0,0),(-1,-1),4),('TOPPADDING',(0,header_idx),(-1,-1),6),('BOTTOMPADDING',(0,header_idx),(-1,-1),6)])
+                if compact_table:commands.extend([('LEFTPADDING',(0,0),(-1,-1),cell_padding),('RIGHTPADDING',(0,0),(-1,-1),cell_padding),('VALIGN',(0,header_idx),(-1,header_idx),'MIDDLE')])
                 for pi,p in band_products:
                     product_start=len(rows)
                     row=[];long_details=[]
                     for c,cw in zip(cols,widths):
                         k=c['key']; numeric=k in ('quantity','price','amount') or c.get('type')=='number'
                         if c.get('type'):
-                            v=values(p,c); cell=image(v,min(cw-16,78),90) if c['type']=='image' and v else paragraph(v,9.3,align=TA_RIGHT if numeric else TA_LEFT,latin=numeric)
+                            v=values(p,c); cell=image(v,min(cw-2*cell_padding,78),90) if c['type']=='image' and v else paragraph(v,9.3,align=TA_RIGHT if numeric else TA_LEFT,latin=numeric)
                             if c['type']!='image' and len(v)>400:
                                 long_details.append((c['label'],[paragraph(v,9.3)]));cell=paragraph('详见本产品下方明细',8.8)
-                        elif k=='image':cell=image(p['image'],cw-16,104) if p['image'] else paragraph('—',8.8,align=TA_CENTER)
+                        elif k=='image':cell=image(p['image'],cw-2*cell_padding,104) if p['image'] else paragraph('—',8.8,align=TA_CENTER)
                         elif k=='spec':
                             parts=[paragraph(v,9.3) for v in [p['spec']] if v.strip()]
                             for f in p['extras']:
                                 if not visible(f) or f.get('columnKey') or not f['value'].strip():continue
                                 parts.append(paragraph(f['label']+'：'+('' if f['type']=='image' else field_text(f)),9.3))
-                                if f['type']=='image':parts.append(image(f['value'],cw-16,90))
+                                if f['type']=='image':parts.append(image(f['value'],cw-2*cell_padding,90))
                             cell=parts
                             if len(p['spec'])+sum(len(field_text(f)) for f in p['extras'] if visible(f) and not f.get('columnKey') and f['type']!='image')>400:
                                 long_details.append(('规格与配件',parts));cell=paragraph('详见本产品下方明细',8.8)
@@ -404,10 +410,10 @@ def render(q,target):
                             if mixed_units and k=='quantity' and p['quantity']:v+=('\n' if LANGUAGE=='vi' else ' ')+p['unit'].strip()
                             if mixed_units and k=='price':v+='/'+p['unit'].strip()
                             cell=paragraph(v,10 if numeric else 8.8 if LANGUAGE=='vi' and k=='name' else 9.3,bold=k in ('name','amount'),align=TA_RIGHT if numeric else TA_CENTER if k=='index' else TA_LEFT,latin=numeric or k=='index' or (adaptive and k=='model'))
-                            if k=='model':cell=model_paragraph(v,cw-17.5,latin=adaptive)
+                            if k=='model':cell=model_paragraph(v,cw-2*cell_padding-1.5,latin=adaptive)
                         row.append(cell)
                     anchors=[j for j,c in enumerate(cols) if c['key'] in ('index','name')]
-                    rows.extend(row_chunks(row,widths,anchors))
+                    rows.extend(row_chunks(row,widths,anchors,padding=cell_padding))
                     supplemental=[]
                     for c in overflow:
                         if c.get('type'):
