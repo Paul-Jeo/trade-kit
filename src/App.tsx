@@ -196,11 +196,15 @@ function QuotePaper({ q, compact = false, schemeOffset = 0, multiple = q.schemes
 }
 
 function PreviewRoute() {
-  const { id } = useParams(); const { data, setData } = useStore(); const q = data.quotes.find(x => x.id === id); const navigate = useNavigate(); const [language, setLanguage] = useState('zh');
-
+  const { id } = useParams(); const { data, setData } = useStore(); const q = data.quotes.find(x => x.id === id);
   if (!q) return <NotFound />;
+  return <QuotePreview key={`${q.id}:${q.revision}`} quote={q} onGenerated={revision => setData(d => ({ ...d, quotes: d.quotes.map(x => x.id === q.id && x.revision === revision ? { ...x, previewRevision: revision } : x) }))} />;
+}
+
+function QuotePreview({quote: q, onGenerated}: {quote: Quote; onGenerated: (revision: number) => void}) {
+  const navigate = useNavigate(); const [language, setLanguage] = useState('zh'); const [visitedVietnamese, setVisitedVietnamese] = useState(false);
   const errors = quoteErrors(q);
-  return <div className="page preview-page"><div className="page-heading"><div><Link className="back-link" to={`/quotes/${q.id}/edit`}><ArrowLeft />返回填写</Link><h1>确认报价预览</h1><p>{q.number} <span className="separator">/</span> {q.schemes.length} 套方案 · {q.currency}</p></div><Btn onClick={() => navigate(`/quotes/${q.id}/edit`)}><NotePencil size={17} />继续修改</Btn></div><div className="preview-toolbar"><div className="tabs"><button className={language === 'zh' ? 'active' : ''} onClick={() => setLanguage('zh')}>中文版</button><button className={language === 'vi' ? 'active' : ''} onClick={() => setLanguage('vi')}>越南语版</button></div><span>实际 PDF 预览与下载</span></div>{errors.length ? <div className="validation"><strong>当前内容需要补充后才能预览</strong><ul>{errors.map(e => <li key={e}>{e}</li>)}</ul><Btn primary onClick={() => navigate(`/quotes/${q.id}/edit`)}>返回补充</Btn></div> : language === 'zh' ? <SavedPdf quote={q} onGenerated={revision => setData(d => ({ ...d, quotes: d.quotes.map(x => x.id === q.id && x.revision === revision ? { ...x, previewRevision: revision } : x) }))} /> : <TranslationPreview key={`${q.id}:${q.revision}`} quote={q} />}</div>;
+  return <div className="page preview-page"><div className="page-heading"><div><Link className="back-link" to={`/quotes/${q.id}/edit`}><ArrowLeft />返回填写</Link><h1>确认报价预览</h1><p>{q.number} <span className="separator">/</span> {q.schemes.length} 套方案 · {q.currency}</p></div><Btn onClick={() => navigate(`/quotes/${q.id}/edit`)}><NotePencil size={17} />继续修改</Btn></div><div className="preview-toolbar"><div className="tabs"><button className={language === 'zh' ? 'active' : ''} onClick={() => setLanguage('zh')}>中文版</button><button className={language === 'vi' ? 'active' : ''} onClick={() => {setVisitedVietnamese(true);setLanguage('vi');}}>越南语版</button></div><span>实际 PDF 预览与下载</span></div>{errors.length ? <div className="validation"><strong>当前内容需要补充后才能预览</strong><ul>{errors.map(e => <li key={e}>{e}</li>)}</ul><Btn primary onClick={() => navigate(`/quotes/${q.id}/edit`)}>返回补充</Btn></div> : <><div hidden={language !== 'zh'}><SavedPdf quote={q} onGenerated={onGenerated} /></div>{visitedVietnamese && <div hidden={language !== 'vi'}><TranslationPreview quote={q} /></div>}</>}</div>;
 }
 
 function TemplateEditorRoute() {
