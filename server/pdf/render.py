@@ -177,7 +177,9 @@ def cell_chunks(value,width,limit=280):
             chunks.append(current);current=[];used=0;pending.insert(0,item)
         else:raise ValueError('单个图片或字段无法放入纸张，请减少图片尺寸或拆分内容')
     if current:chunks.append(current)
-    return chunks or [['']]
+    # A cell's flowable list must stay empty when it has no content.
+    # A raw string inside that list is not a Flowable and has no wrapOn().
+    return chunks or [[]]
 
 def row_chunks(row,widths,anchor_columns=None,padding=8):
     chunks=[cell_chunks(v,w-2*padding) for v,w in zip(row,widths)]; count=max(map(len,chunks));result=[]

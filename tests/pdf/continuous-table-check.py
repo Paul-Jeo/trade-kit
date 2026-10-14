@@ -32,6 +32,14 @@ for p,name,unit in zip(s['products'],['Chai nước thủy tinh','Hũ đựng th
     p.update(name=name,unit=unit,spec='500 ml; thủy tinh trong suốt; nắp nhôm màu bạc; bao gồm vòng đệm; đóng gói túi khí đơn lẻ, không bao gồm nhãn.')
     p['extras'][1]['value']='Thùng carton có vách ngăn'
 cases['vi-mixed-images']=q
+# A retained spec column can be blank for one product. It must stay a blank
+# table cell rather than becoming a string inside a Flowable list.
+for language,source in [('zh',base),('vi',cases['vi-mixed-images'])]:
+    for layout in ['dongming','standard']:
+        q=copy.deepcopy(source);q['template']['layout']=layout
+        blank=0 if layout=='standard' else 1
+        q['schemes'][0]['products'][blank]['spec']=''
+        cases[f'empty-spec-{language}-{layout}']=q
 q=copy.deepcopy(base);q['schemes'][0]['name']='第一独立方案';second=copy.deepcopy(q['schemes'][0]);second.update(id='second-scheme',name='第二独立方案');second['products'][0]['price']='0.40';q['schemes'].append(second);cases['independent-schemes']=q
 compact=lambda value:re.sub(r'\s+','',value)
 results=[]
@@ -95,6 +103,16 @@ for name,q in cases.items():
                 require(len(rows[i])==10 and rows[i][-1] and rows[i][-2],'packaging or carton quantity missing from product row')
             models=[cell for cell in cells if compact(cell)=='QA-GJ-1000']
             require(bool(models) and all('1000' in cell.splitlines()[-1] and all(len(line)>1 for line in cell.splitlines()) for cell in models),'hyphenated model leaves a lone trailing character')
+        if name.startswith('empty-spec-'):
+            headers=[row for row in rows if row and row[0] and compact(row[0]) in ('序号','STT')]
+            label='Quycáchvàphụkiện' if q.get('_language')=='vi' else '规格与配件'
+            spec_index=next((i for row in headers for i,cell in enumerate(row) if cell and compact(cell)==label),None)
+            require(spec_index is not None,'spec column disappeared despite another product having content')
+            blank_id='01' if q['template']['layout']=='standard' else '02'
+            product_rows=[row for row in rows if row and row[0] and compact(row[0]) in ('01','02')]
+            require(len(product_rows)==2,'empty spec removed a product row')
+            if spec_index is not None:
+                require(any(compact(row[0])==blank_id and not (row[spec_index] or '').strip() for row in product_rows),'empty spec gained content or shifted columns')
     require(before==digest(source),'input JSON modified')
     results.append({'name':name,**manifest,'errors':errors,'passed':not errors});print(name,'PASS' if not errors else 'FAIL',errors,flush=True)
     tiles=[]
