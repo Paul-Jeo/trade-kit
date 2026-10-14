@@ -8,7 +8,12 @@ import { stateApi } from "./server/state-api.ts";
 import { pdfApi } from "./server/pdf-api.ts";
 
 export default defineConfig({
-  server: { host: "127.0.0.1" },
+  server: {
+    host: "127.0.0.1",
+    fs: {
+      deny: [".env", ".env.*", "*.{crt,pem,key,p12,pfx,cer,der}", ".npmrc", ".yarnrc.yml", "**/.git/**", "**/server/private/**", "**/.local/**"],
+    },
+  },
   preview: { host: "127.0.0.1" },
   plugins: [react(), authApi(), assetsApi(), localizationApi(), jobsApi(), stateApi(), pdfApi()],
 });

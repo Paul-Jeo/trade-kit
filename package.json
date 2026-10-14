@@ -10,7 +10,7 @@
     "test": "node --experimental-strip-types --test src/*.test.ts server/*.test.ts tests/translation-budget/unit.test.ts",
     "test:translation-budget": "node --experimental-strip-types tests/translation-budget/run.ts",
     "test:closeout": "node tests/closeout/run.mjs",
-    "test:ops": "node --test ops/operations.test.mjs ops/backup-restore.test.mjs ops/install-gemini-config.test.mjs",
+    "test:ops": "node --test ops/operations.test.mjs ops/backup-restore.test.mjs ops/repository-config.test.mjs",
     "db:start": "sh server/scripts/db.sh start",
     "db:stop": "sh server/scripts/db.sh stop",
     "worker": "node --env-file-if-exists=.env --experimental-strip-types server/worker.ts",

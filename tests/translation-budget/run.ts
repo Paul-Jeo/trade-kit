@@ -157,6 +157,14 @@ try {
  assert.equal((await request('/api/translation-usage')).status,200);
  await request('/api/members','POST',{name:'Budget Member',password:'Synthetic-Member-2026',role:'member'});
  const member=(await request('/api/login','POST',{name:'Budget Member',password:'Synthetic-Member-2026'},'')).cookie!;
+ // Production HTTP must not serve backend files, even to workspace admins.
+ for(const auth of ['',cookie,member]){
+  for(const path of ['/server/private/gemini-config.json','/server/private/gemini-config.json?raw','/@fs/server/private/gemini-config.json','/.local/gemini-config.json']){
+   const response=await originalFetch(origin+path,{headers:{Cookie:auth}});
+   assert.equal(response.status,404);assert.ok(!(await response.text()).includes('apiKey'));
+  }
+ }
+
  assert.equal((await request('/api/translation-status','GET',undefined,member)).data.available,true);
  assert.equal((await request('/api/translation-config','GET',undefined,member)).status,404);
  assert.equal((await request('/api/translation-config','PUT',{apiKey:'synthetic-budget-key'},member)).status,404);

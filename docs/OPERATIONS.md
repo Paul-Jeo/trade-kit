@@ -55,7 +55,7 @@ npm start
 | `QUOTE_SECURE_COOKIE` | 本机 HTTP 为 `0`；HTTPS 代理与浏览器认证验收后设为 `1`。 |
 | `GEMINI_API_KEY` | 非空时优先于配置文件。密钥始终由平台运维管理，网页不能读取或修改。容器环境变量可见于 Docker 元数据，宜使用受限共享配置或 secret 文件。 |
 | `GEMINI_API_KEY_FILE` | 仅容器入口读取。适用于操作者自定义的只读 secret 挂载；文件非空时注入 `GEMINI_API_KEY`。 |
-| `QUOTE_GEMINI_CONFIG` | 本机默认 `.local/gemini-config.json`。容器固定 `/app/config/gemini-config.json`，由 API 与翻译 Worker 共享持久卷。 |
+| `QUOTE_GEMINI_CONFIG` | 本机默认 `server/private/gemini-config.json`。镜像携带仓库配置时，容器入口将该变量设为 `/app/server/private/gemini-config.json`；旧 Compose 配置卷保留但不作为默认密钥来源。 |
 | `QUOTE_GEMINI_DAILY_LIMIT`、`QUOTE_GEMINI_MONTHLY_LIMIT` | 工作空间每天/月外发批次数上限，默认 unlimited，不设系统上限。UTC 自然日/月；0 停止外发。空字符串、负数及非数字不能静默替换为默认值。 |
 | `QUOTE_OPS_BACKLOG_SECONDS` | 只读队列检查的积压阈值，默认 300 秒，不是性能承诺。 |
 
@@ -243,7 +243,7 @@ node --test ops/backup-restore.test.mjs
 
 容器根目录保持只读。`gemini_config` 持久卷挂载到 `/app/config`。镜像内目录属于 `node`，权限为 `0700`；管理员配置文件权限为 `0600`。入口设置 `umask 077`。API 写入的密钥文件由翻译 Worker 读取；两者重启后继续使用该文件。已有卷的权限不会随重建镜像自动修复，应先检查已有卷。
 
-默认 `GEMINI_API_KEY` 为空，平台运维通过标准输入将配置导入容器共享卷，操作见 [平台密钥运维](PLATFORM-TRANSLATION.md)。网页不再提供密钥读写入口。操作者可以用下列覆盖文件传入只读 secret；密钥内容应保存在源码目录外，不能写入 YAML。
+默认 `GEMINI_API_KEY` 为空，容器读取镜像内的仓库配置文件，方式见 [平台密钥配置](PLATFORM-TRANSLATION.md)。网页不提供密钥读写入口。操作者可以用下列覆盖文件传入只读 secret；密钥内容应保存在源码目录外，不能写入 YAML。
 
 ```yaml
 services:

@@ -4,7 +4,7 @@ import type { TranslationField } from '../src/localization.ts';
 import { ApiError } from './validation.ts';
 import { translationBudget } from './translation-budget.ts';
 export const model = 'gemini-3.1-flash-lite';
-const configPath=resolve(process.env.QUOTE_GEMINI_CONFIG || '.local/gemini-config.json');
+const configPath=resolve(process.env.QUOTE_GEMINI_CONFIG || 'server/private/gemini-config.json');
 export async function apiKey(){
  if(process.env.GEMINI_API_KEY?.trim())return process.env.GEMINI_API_KEY.trim();
  try{return String(JSON.parse(await readFile(configPath,'utf8')).apiKey||'').trim();}catch{return '';}
