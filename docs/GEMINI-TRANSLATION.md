@@ -1,10 +1,10 @@
 # Gemini 越南语翻译
 
-2026-10-13。用户已选 Gemini 3.1 Flash-Lite，要求简单、低成本、可用。本轮接入应用，不继续模型选拔或反复润色评分。服务器部署不在本轮范围。
+当前使用方式更新于 2026-10-14。平台统一提供 Gemini 3.1 Flash-Lite 翻译服务。文末验证记录保留各次执行时的范围和结果。
 
 ## 使用
 
-1. 管理员打开“基础设置 → 越南语翻译”，保存自己的 Gemini API 密钥。密钥仅存在本机 `.local/gemini-config.json`，权限0600，文件已被Git忽略；浏览器不持久保存也不回显。服务端 `GEMINI_API_KEY` 优先于该文件。免费额度及付费状态由 Google 项目控制，应用不修改计费设置。
+1. 平台运维通过服务器内部配置文件管理密钥，文件权限为 `0600`。网页不提供密钥输入、读取或修改接口，普通用户无需配置。服务端 `GEMINI_API_KEY` 优先于 `QUOTE_GEMINI_CONFIG` 指定的文件；本机默认路径为 `.local/gemini-config.json`，容器路径为 `/app/config/gemini-config.json`。密钥不得提交到 Git。导入方式见 [平台密钥运维](PLATFORM-TRANSLATION.md)。
 2. 填写并保存中文报价。在预览选择“越南语版”，点击“生成越南语译文”。切换标签本身不调用模型。
 3. 可以查看“中越对照与修改”，保存译文，再生成和下载越南语 PDF。东明与华旺两家公司的名称、地址使用已确认的固定越南语内容，不调用模型，不在逐单译文页修改。其他公司或客户名称保留原文，可在对照页填写正式越文名称。
 4. 未配置固定译文的地址、产品描述、规格、条款、可见补充文字及下拉项按需翻译。条款按原文每个非空行独立关联、翻译并重组，PDF按点展示。图片不发送，联系方式和单独型号、数值不发送。固定标签及常见单位复用词典。
@@ -24,11 +24,12 @@
 
 ## 实施与配置
 
-`npm run dev`、`npm start` 启动 API、PDF Worker 与 Translation Worker。仅运行 `npm run api` 时需另起 `npm run worker` 和 `npm run translation:worker`。当前仍是单企业本机部署；不要把此版的本机密钥设置入口用于未隔离的多租户托管服务。
+`npm run dev`、`npm start` 启动 API、PDF Worker 与 Translation Worker。仅运行 `npm run api` 时需另起 `npm run worker` 和 `npm run translation:worker`。当前数据和用量仍按工作空间管理；本次改动不新增租户隔离、按用户计费或用量分摊。
 
 API：
 
-- 管理员 `GET/PUT /api/translation-config`：只返回是否已配置、模型和配置来源，不返回密钥。
+- 已登录用户 `GET /api/translation-status`：仅返回 `available` 和工作空间 `budget`，不返回密钥、模型或配置路径。写入返回 `405`。
+- 旧 `/api/translation-config` 接口对已登录用户统一返回 `404`，包括工作空间管理员。匿名请求返回 `401`。
 - `GET/POST /api/quotes/:id/localization`：读取或显式生成当前报价的译文，POST携带报价revision。
 - `GET/PATCH /api/localizations/:id`：读取或保存修改；PATCH携带version及字段id/text。
 - `POST /api/pdf`：中文保持原协议；越南语携带quote、language=vi、localizationId、localizationVersion。

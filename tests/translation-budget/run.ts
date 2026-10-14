@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:net';
@@ -107,7 +107,7 @@ try {
  process.env.QUOTE_GEMINI_DAILY_LIMIT='0';await assert.rejects(translateBatch(fields),/停用/);assert.equal(modelCalls,beforeInvalid);
  process.env.QUOTE_GEMINI_DAILY_LIMIT='100';
  const beforeNoKey=(await translationBudget.read()).daily.used;delete process.env.GEMINI_API_KEY;
- await assert.rejects(translateBatch(fields),/配置.*密钥/);assert.equal((await translationBudget.read()).daily.used,beforeNoKey);
+ await assert.rejects(translateBatch(fields),/平台翻译服务暂不可用/);assert.equal((await translationBudget.read()).daily.used,beforeNoKey);
  process.env.GEMINI_API_KEY='synthetic-budget-key';
  const beforeCrash=(await translationBudget.read()).daily.used;
  execFileSync(process.execPath,['--experimental-strip-types','tests/translation-budget/probe.ts','interrupt'],{env:process.env,stdio:'pipe'});
@@ -153,22 +153,40 @@ try {
   return {status:r.status,data:await r.json(),cookie:r.headers.get('set-cookie')?.split(';')[0]};
  }
  const setup=await request('/api/setup','POST',{name:'Budget Admin',password:'Synthetic-Budget-2026'},'');assert.equal(setup.status,200);cookie=setup.cookie!;
- let response=await request('/api/translation-config');assert.equal(response.status,200);assert.equal(response.data.budget.daily.used,3);assert.equal(response.data.managedByEnvironment,true);assert.ok(!JSON.stringify(response.data).includes(process.env.GEMINI_API_KEY!));
+ let response=await request('/api/translation-status');assert.equal(response.status,200);assert.equal(response.data.budget.daily.used,3);assert.equal(response.data.available,true);assert.deepEqual(Object.keys(response.data).sort(),['available','budget']);assert.ok(!JSON.stringify(response.data).includes(process.env.GEMINI_API_KEY!));
  assert.equal((await request('/api/translation-usage')).status,200);
  await request('/api/members','POST',{name:'Budget Member',password:'Synthetic-Member-2026',role:'member'});
  const member=(await request('/api/login','POST',{name:'Budget Member',password:'Synthetic-Member-2026'},'')).cookie!;
- assert.equal((await request('/api/translation-config','GET',undefined,member)).status,403);
- assert.equal((await request('/api/translation-config','PUT',{apiKey:'synthetic-budget-key'},member)).status,403);
+ assert.equal((await request('/api/translation-status','GET',undefined,member)).data.available,true);
+ assert.equal((await request('/api/translation-config','GET',undefined,member)).status,404);
+ assert.equal((await request('/api/translation-config','PUT',{apiKey:'synthetic-budget-key'},member)).status,404);
  assert.equal((await request('/api/translation-usage','GET',undefined,member)).data.daily.used,3);
  assert.equal((await request('/api/translation-usage','POST',{},member)).status,405);
- for(const path of ['/api/translation-config','/api/translation-usage'])assert.equal((await request(path,'GET',undefined,'')).status,401);
- assert.equal((await request('/api/translation-config','PUT',{daily:30})).status,400);
+ for(const path of ['/api/translation-config','/api/translation-status','/api/translation-usage'])assert.equal((await request(path,'GET',undefined,'')).status,401);
+ assert.equal((await request('/api/translation-config','PUT',{daily:30})).status,404);
+ for(const method of ['POST','PUT','PATCH','DELETE'])assert.equal((await request('/api/translation-status',method,{apiKey:'synthetic-budget-key'})).status,405);
  process.env.QUOTE_GEMINI_DAILY_LIMIT='invalid';response=await request('/api/translation-usage');assert.equal(response.status,503);assert.match(response.data.error,/配置无效/);
  process.env.QUOTE_GEMINI_DAILY_LIMIT='3';
- // Local synthetic config writes return the same budget shape as reads.
+ // Only an operator file write can change credentials, including for workspace admins.
  delete process.env.GEMINI_API_KEY;
- response=await request('/api/translation-config','PUT',{apiKey:'synthetic-config-key-not-real'});assert.equal(response.status,200);assert.equal(response.data.budget.daily.used,3);assert.equal(response.data.managedByEnvironment,false);
+ response=await request('/api/translation-status');assert.equal(response.data.available,false);
+ await writeFile(process.env.QUOTE_GEMINI_CONFIG!,JSON.stringify({apiKey:'synthetic-config-key-not-real'}),{mode:0o600});
+ const privateConfig=await readFile(process.env.QUOTE_GEMINI_CONFIG!,'utf8');
+ for(const auth of [cookie,member]){
+  for(const method of ['GET','POST','PUT','PATCH','DELETE'])assert.equal((await request('/api/translation-config',method,method==='GET'?undefined:{apiKey:'synthetic-replacement-key'},auth)).status,404);
+  response=await request('/api/translation-status','GET',undefined,auth);assert.equal(response.status,200);assert.equal(response.data.available,true);
+  assert.ok(!JSON.stringify(response.data).includes('synthetic-config-key-not-real'));
+ }
+ assert.equal(await readFile(process.env.QUOTE_GEMINI_CONFIG!,'utf8'),privateConfig);
  process.env.GEMINI_API_KEY='synthetic-budget-key';
+ // A member uses the platform key without any credential configuration.
+ process.env.QUOTE_GEMINI_DAILY_LIMIT='4';
+ response=await request(`/api/quotes/${q.id}/localization`,'POST',{revision:3},member);assert.equal(response.status,200);
+ job=await service.claimLocalization();assert.ok(job);await service.runLocalization(job,new AbortController().signal);
+ assert.equal((await service.localization(response.data.id)).status,'succeeded');
+ process.env.QUOTE_GEMINI_DAILY_LIMIT='3';
+ // Keep the remaining UI/limit scenarios at their original synthetic count.
+ await store.pool.query('UPDATE translation_budgets SET day_used=3,month_used=3 WHERE workspace_id=$1',[loaded.workspaceId]);
  // Exhausted request limits do not block rendering or downloading a cached translation.
  const exportBefore=modelCalls,exportUsage=(await translationBudget.read()).daily.used;
  const jobs=await import('../../server/jobs.ts'),renderer=await import('../../server/render-service.ts');
@@ -182,16 +200,18 @@ try {
  const repeated=await request('/api/pdf','POST',{quote:revised,language:'vi',localizationId:cachedLoc.id,localizationVersion:cachedLoc.version});assert.equal(repeated.status,200);
  assert.equal(modelCalls,exportBefore);assert.equal((await translationBudget.read()).daily.used,exportUsage);
  results.push('at exhausted request limit: cached Vietnamese translation renders, downloads a real PDF and repeats via PDF cache with zero Gemini calls/consumption');
- results.push('admin reads config/usage; member reads counts only, config 403; anonymous 401; usage writes 405; config accepts only key; invalid config 503; synthetic key write preserves response shape');
+ results.push('admin/member can read platform status but cannot write credentials; removed config endpoint 404; status mutations 405; anonymous 401; private operator file remains unchanged; member translates with platform credentials');
  const {chromium}=await import('/Users/yuri/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs');
  browser=await chromium.launch({headless:true});const context=await browser.newContext({viewport:{width:1400,height:1000},reducedMotion:'reduce'});
  const [cookieName,cookieValue]=cookie.split('=');await context.addCookies([{name:cookieName,value:cookieValue,domain:'127.0.0.1',path:'/'}]);
  const page=await context.newPage();const pageErrors:string[]=[];page.on('pageerror',(e:Error)=>pageErrors.push(e.message));
- await page.goto(origin+'/settings');await page.getByText('工作空间 Gemini 外发：',{exact:false}).waitFor();
+ await page.goto(origin+'/settings');await page.getByText('工作空间翻译用量：',{exact:false}).waitFor();
  assert.match(await page.locator('.settings-translation').innerText(),/今日 3\/3 次/);
+ assert.equal(await page.locator('.settings-translation input').count(),0);
+ assert.ok(!/Gemini|API|密钥/.test(await page.locator('.settings-translation').innerText()));
  await page.screenshot({path:join(evidence,'settings-budget.png'),fullPage:true,animations:'disabled'});
  await page.goto(`${origin}/quotes/${q.id}/preview`);await page.getByRole('button',{name:'越南语版',exact:true}).click();
- await page.getByText('工作空间 Gemini 外发：',{exact:false}).waitFor();
+ await page.getByText('工作空间翻译用量：',{exact:false}).waitFor();
  assert.match(await page.locator('.translation-workspace').innerText(),/次数.*上限|已达上限/);
  const languageTabs=await page.locator('.preview-toolbar .tabs > button').evaluateAll((buttons:HTMLElement[])=>buttons.map(button=>({
   text:button.textContent?.trim(),active:button.classList.contains('active'),color:getComputedStyle(button).color,borderColor:getComputedStyle(button).borderBottomColor,
@@ -201,10 +221,11 @@ try {
  await writeFile(join(evidence,'language-tabs.json'),JSON.stringify({reducedMotion:true,screenshotAnimations:'disabled',tabs:languageTabs},null,2));
  await page.screenshot({path:join(evidence,'preview-budget.png'),fullPage:true,animations:'disabled'});assert.deepEqual(pageErrors,[]);
  process.env.QUOTE_GEMINI_DAILY_LIMIT='4';await page.reload();await page.getByRole('button',{name:'越南语版',exact:true}).click();
- await page.getByText('工作空间 Gemini 外发：',{exact:false}).waitFor();
- const hint=await page.getByText('工作空间 Gemini 外发：',{exact:false}).innerText();assert.match(hint,/今日 3\/4 次/);assert.ok(!/UTC|重置|环境变量/.test(hint));
- process.env.QUOTE_GEMINI_DAILY_LIMIT='0';await page.goto(origin+'/settings');await page.getByText('管理员已停用外发',{exact:false}).waitFor();
- const disabled=await page.getByText('工作空间 Gemini 外发：',{exact:false}).innerText();assert.ok(!/重置|后可重试/.test(disabled));
+ await page.getByText('工作空间翻译用量：',{exact:false}).waitFor();
+ assert.equal(await page.getByRole('link',{name:'翻译设置'}).count(),0);
+ const hint=await page.getByText('工作空间翻译用量：',{exact:false}).innerText();assert.match(hint,/今日 3\/4 次/);assert.ok(!/UTC|重置|环境变量/.test(hint));
+ process.env.QUOTE_GEMINI_DAILY_LIMIT='0';await page.goto(origin+'/settings');await page.getByText('平台翻译服务已暂停',{exact:false}).waitFor();
+ const disabled=await page.getByText('工作空间翻译用量：',{exact:false}).innerText();assert.ok(!/重置|后可重试/.test(disabled));
  await page.screenshot({path:join(evidence,'disabled-budget.png'),fullPage:true,animations:'disabled'});assert.deepEqual(pageErrors,[]);
  results.push('real isolated browser shows settings and preview counts/reset/limit guidance; Vietnamese tab active and Chinese tab inactive in DOM; screenshots disable motion; normal preview is concise; zero limit shows long-term stop without reset recovery; no page errors');
  await writeFile(join(evidence,'report.json'),JSON.stringify({date:new Date().toISOString(),isolation:{database,port,workspace:loaded.workspaceId},liveGemini:false,results,modelCalls},null,2));

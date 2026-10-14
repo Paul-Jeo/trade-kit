@@ -1,4 +1,4 @@
-import { readFile, mkdir, writeFile, chmod } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { TranslationField } from '../src/localization.ts';
 import { ApiError } from './validation.ts';
@@ -8,13 +8,6 @@ const configPath=resolve(process.env.QUOTE_GEMINI_CONFIG || '.local/gemini-confi
 export async function apiKey(){
  if(process.env.GEMINI_API_KEY?.trim())return process.env.GEMINI_API_KEY.trim();
  try{return String(JSON.parse(await readFile(configPath,'utf8')).apiKey||'').trim();}catch{return '';}
-}
-export async function configureKey(key:unknown){
- if(process.env.GEMINI_API_KEY)throw new ApiError(409,'当前密钥由服务端环境变量管理，请在服务端修改');
- if(typeof key!=='string'||key.length<20||key.length>300||/\s/.test(key))throw new ApiError(400,'密钥格式无效');
- await mkdir(resolve(configPath,'..'),{recursive:true});
- await writeFile(configPath,JSON.stringify({apiKey:key}),{mode:0o600});
- await chmod(configPath,0o600);
 }
 // Literal values are protected locally and restored only after exact placeholder checks.
 const literals=/\b[A-Za-z]+[A-Za-z0-9]*(?:[-_/][A-Za-z0-9]+)+\b|\b(?:USD|CNY|VND|EUR|FOB|CIF|EXW|T\/T|[A-Z]{2,})\b|\d+(?:[.,]\d+)*(?:\s*(?:ml|mm|cm|kg|g|m|%|°C|±|×))?/g;
@@ -33,7 +26,7 @@ export function restoreText(text:unknown,source:string,values:string[]){
  return restored;
 }
 export async function translateBatch(fields:TranslationField[],signal?:AbortSignal){
- const key=await apiKey();if(!key)throw new ApiError(503,'请管理员先在基础设置中配置 Gemini API 密钥');
+ const key=await apiKey();if(!key)throw new ApiError(503,'平台翻译服务暂不可用，请联系平台管理员');
  const protectedFields=fields.map(f=>({...f,...protectedText(f.source)}));
  const started=Date.now();
  const url=`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
@@ -48,7 +41,7 @@ export async function translateBatch(fields:TranslationField[],signal?:AbortSign
  try {
  let response:Response;
  try{response=await fetch(url,options);}catch{throw new ApiError(503,'Gemini 连接失败或超时，请稍后重试；原报价已保留');}
- if(!response.ok){const status=response.status;throw new ApiError(status===429?429:502,status===429?'Gemini 额度不足或请求过多，请稍后重试':`Gemini 请求失败（${status}），请检查密钥或稍后重试`);}
+ if(!response.ok){const status=response.status;throw new ApiError(status===429?429:502,status===429?'平台翻译服务繁忙，请稍后重试':`平台翻译请求失败（${status}），请稍后重试或联系平台管理员`);}
  let body:any;try{body=await response.json();}catch{throw new ApiError(502,'Gemini 返回内容无法读取');}
  usage.input=body.usageMetadata?.promptTokenCount??0;usage.output=body.usageMetadata?.candidatesTokenCount??0;usage.elapsedMs=Date.now()-started;
  if(body.candidates?.[0]?.finishReason!=='STOP')throw new ApiError(502,'Gemini 未返回完整译文，请缩短内容后重试');

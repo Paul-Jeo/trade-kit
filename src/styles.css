@@ -643,5 +643,4 @@ nav > a .nav-count { margin-left: auto; font-size: 10px; color: #7291c8; backgro
 .translation-field small { color:#6c7c90; }
 .translation-field p { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.7; }
 .translation-field textarea { min-height:85px; width:100%; font:inherit; line-height:1.7; padding:10px; border:1px solid #ccd7e4; border-radius:6px; resize:vertical; }
-.settings-translation input { display:block; width:100%; margin:10px 0; padding:10px; border:1px solid #ccd7e4; border-radius:6px; }
 @media(max-width:760px){.translation-field{grid-template-columns:1fr;gap:8px}.translation-heading{flex-direction:column}}
