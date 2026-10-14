@@ -1,0 +1,12 @@
+[Unit]
+Description=Check Trade Kit GitHub updates every two minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=2min
+RandomizedDelaySec=10s
+Persistent=true
+Unit=trade-kit-update.service
+
+[Install]
+WantedBy=timers.target
