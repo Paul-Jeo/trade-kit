@@ -29,7 +29,7 @@ def inspect(q,expected,path):
             words.extend(page.extract_words(extra_attrs=['fontname','size']))
             images.extend(page.images)
             require(f'第 {i+1} / {len(pdf.pages)} 页' in text,f'page {i+1}: incorrect footer')
-            require(compact(q['number'])+'|'+q['currency']+'|修订'+str(q['revision']) in compact(text),f'page {i+1}: missing footer identity')
+            require(compact(q['number'])+'|'+q['currency'] in compact(text),f'page {i+1}: missing footer identity')
             require(bool((page.crop((margin-1,14,page.width-margin+1,page.height-50)).extract_text() or '').strip()) or bool(page.images),f'page {i+1}: blank body with only a footer')
             footer=[word for word in page.extract_words() if word['text']==q['number'] and word['top']>page.height-40]
             require(footer and abs(footer[0]['x0']-margin)<.1,f'page {i+1}: margin setting did not reach footer')

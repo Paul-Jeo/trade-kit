@@ -252,7 +252,7 @@ class NumberedCanvas(Canvas):
             self.__dict__.update(state); w,h=self._pagesize
             self.setStrokeColor(BLUE); self.setLineWidth(.5); self.line(self.margin,37,w-self.margin,37)
             self.setFillColor(INK); self.setFont('latin' if LANGUAGE=='vi' else 'zh',8)
-            self.drawString(self.margin,24,f"{self.quote['number']} | {self.quote['currency']} | {'Bản' if LANGUAGE=='vi' else '修订'} {self.quote['revision']}")
+            self.drawString(self.margin,24,f"{self.quote['number']} | {self.quote['currency']}")
             self.drawRightString(w-self.margin,24,f'Trang {self._pageNumber} / {count}' if LANGUAGE=='vi' else f'第 {self._pageNumber} / {count} 页')
             Canvas.showPage(self)
         Canvas.save(self)
