@@ -1,6 +1,7 @@
 import { columnsFor, type Quote, type Extra } from './domain.ts';
 import {fixedCompanyText} from './company-vietnamese.ts';
-export const translationStrategy = 'gemini-vi-v1';
+import {structuredVietnamese} from './translation-numbers.ts';
+export const translationStrategy = 'gemini-vi-v2';
 export type TranslationField = { id: string; path: (string | number)[]; source: string; context: string; mode: 'translate' | 'preserve'; fixed?: string; line?: number };
 export type TranslationEntry = TranslationField & { text: string; origin: 'fixed' | 'preserved' | 'gemini' | 'manual' };
 export type Localization = { id: string; quoteId: string; revision: number; version: number; status: 'queued' | 'running' | 'succeeded' | 'failed'; entries: TranslationEntry[]; error?: string; usage?: { input: number; output: number; requests: number; elapsedMs: number; reused: number }; model: string };
@@ -13,7 +14,7 @@ export function translationFields(q: Quote): TranslationField[] {
  const fields:TranslationField[]=[];
  const add=(id:string,path:(string|number)[],source:string,context:string,mode:TranslationField['mode']='translate')=>{
   if(!source.trim())return;
-  fields.push({id,path,source,context,mode,...(mode==='translate' && fixed[source.trim()] ? {fixed:fixed[source.trim()]} : {})});
+  fields.push({id,path,source,context,mode,...(mode==='translate' && (fixed[source.trim()] || structuredVietnamese(source)) ? {fixed:fixed[source.trim()] || structuredVietnamese(source)} : {})});
  };
  const extras=(fs:Extra[],path:(string|number)[],prefix:string)=>fs.forEach((f,i)=>{
   if(f.showInPdf===false || !f.value.trim())return;
@@ -31,6 +32,7 @@ export function translationFields(q: Quote): TranslationField[] {
  extras(q.extras,['extras'],'quote');
  q.schemes.forEach((s,si)=>{
   const root=['schemes',si];const prefix=`scheme/${s.id}`;
+  if(s.totalLabel)add(`${prefix}/totalLabel`,[...root,'totalLabel'],s.totalLabel,'合计名称');
   for(const k of ['name','condition','trade'] as const)add(`${prefix}/${k}`,[...root,k],s[k],k==='condition'?'报价条件':k==='trade'?'贸易术语':'方案名称');
   // Each source point is an independent field, so models cannot merge list items.
   s.terms.split('\n').forEach((source,line)=>{if(source.trim())fields.push({id:`${prefix}/terms/line/${line}`,path:[...root,'terms'],source,context:'报价条款',mode:'translate',line});});
@@ -40,7 +42,7 @@ export function translationFields(q: Quote): TranslationField[] {
   s.products.forEach((p,pi)=>{
    const pp=[...root,'products',pi];const id=`${prefix}/product/${p.id}`;
    add(`${id}/name`,[...pp,'name'],p.name,'产品名称');
-   add(`${id}/spec`,[...pp,'spec'],p.spec,`产品规格：${p.name}`);
+   p.spec.split('\n').forEach((source,line)=>{if(source.trim())fields.push({id:`${id}/spec/line/${line}`,path:[...pp,'spec'],source,context:'产品规格',mode:'translate',line});});
    add(`${id}/unit`,[...pp,'unit'],p.unit,'计量单位');
    extras(p.extras,[...pp,'extras'],id);
   });

@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import type {Quote} from './domain';
-import type {Localization} from './localization';
+import {translationFields,sameField,type Localization} from './localization';
 import {PdfPreview} from './PdfPreview';
 type BudgetStatus={daily:{used:number;limit:number|null;resetsAt:string};monthly:{used:number;limit:number|null;resetsAt:string};blocked:boolean;retryAt:string|null};
 const utcTime=(value:string)=>value.replace('T',' ').replace('.000Z',' UTC');
@@ -30,18 +30,20 @@ export function TranslationPreview({quote}:{quote:Quote}){
  useEffect(()=>{let active=true;setLoading(true);setLoc(null);setShowPdf(false);setEdits({});setError('');request(base).then(d=>{if(active)setLoc(d.localization);}).catch(e=>{if(active)setError(e.message);}).finally(()=>{if(active)setLoading(false);});return()=>{active=false;};},[base,quote.revision]);
  useEffect(()=>{
   if(!loc||!['queued','running'].includes(loc.status))return;
-  let active=true;const timer=setInterval(()=>{request(`/api/localizations/${loc.id}`).then(d=>{if(active)setLoc(d);}).catch(e=>{if(active){setError(e.message);clearInterval(timer);}});},1000);
-  return()=>{active=false;clearInterval(timer);};
+  let active=true;let timer:ReturnType<typeof setTimeout>;const poll=async()=>{try{const d=await request(`/api/localizations/${loc.id}`);if(active){setLoc(d);if(['queued','running'].includes(d.status))timer=setTimeout(poll,1500);}}catch(e){if(active)setError((e as Error).message);}};timer=setTimeout(poll,1000);
+  return()=>{active=false;clearTimeout(timer);};
  },[loc?.id,loc?.status]);
+ const fields=loc?translationFields(quote).map(f=>loc.entries.find(e=>e.id===f.id&&sameField(e,f))??{...f,text:f.fixed||(f.mode==='preserve'||!/[\u3400-\u9fff]/.test(f.source)?f.source:''),origin:'preserved'}):[];
  const working=busy||loading||loc?.status==='queued'||loc?.status==='running';
  async function generate(){setBusy(true);setError('');setShowPdf(false);try{setLoc(await request(base,'POST',{revision:quote.revision}));}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  async function save(){if(!loc)return;setBusy(true);setError('');try{const next=await request(`/api/localizations/${loc.id}`,'PATCH',{version:loc.version,edits:Object.entries(edits).map(([id,text])=>({id,text}))});setLoc(next);setEdits({});setEditing(false);setShowPdf(false);}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  return <div className="translation-workspace">
-  <section className="panel"><div className="translation-heading"><div><h2>越南语报价</h2><p>公司名称和地址使用已确认的固定越南语内容。其他文字由平台翻译服务翻译，条款保留分点，数字、金额和型号沿用原报价。客户名称保留原文，可按需修改。</p></div></div>
-  {(error||loc?.error)&&<div role="alert" className="validation">{error||loc?.error}</div>}
+  <section className="panel"><div className="translation-heading"><div><h2>越南语报价</h2><p>公司名称和地址使用已确认的固定越南语内容。其他文字由平台翻译服务翻译，条款保留分点，数字、金额和型号沿用原报价。客户名称保留原文，可按需修改。请核对数量关系和条款含义后导出。服务暂不可用时最多自动重试 1 次，每次请求均计入用量。</p></div></div>
+  {(error||loc?.error)&&<div role="alert" className="validation">{error||loc?.error}{loc&&<small> 翻译任务：{loc.id} · 修订 {loc.revision}</small>}</div>}
   {budget&&<BudgetHint budget={budget}/>} {budgetError&&<p role="status">用量读取失败：{budgetError}</p>}
   {working?<p role="status">{loading?'正在读取已保存译文…':loc?.status==='running'?'正在翻译新增内容…':'正在准备翻译…'}</p>:loc?.status==='succeeded'?<div className="row-actions"><span>译文已保存 · 可预览</span><button className="btn" onClick={()=>{setEditing(!editing);setShowPdf(false);}}>中越对照与修改</button><button className="btn primary" disabled={Object.keys(edits).length>0} onClick={openPdf}>生成越南语 PDF 预览</button></div>:<button className="btn primary" onClick={()=>void generate()}>{loc?.status==='failed'?'重试翻译':'生成越南语译文'}</button>}
-  {loc?.status==='succeeded'&&editing&&<><div className="translation-fields">{loc.entries.map(e=><label className="translation-field" key={e.id}><div><small>{e.context} · {e.origin==='manual'?'已人工修改':e.origin==='gemini'?'平台翻译':e.origin==='fixed'?'固定译文':'原文保留'}</small><p>{e.source}</p></div><textarea readOnly={e.id.startsWith('company/')&&!!e.fixed} aria-label={`译文：${e.source}`} value={edits[e.id]??e.text} onChange={event=>setEdits({...edits,[e.id]:event.target.value})} /></label>)}</div><div className="row-actions"><button className="btn primary" disabled={busy||!Object.keys(edits).length} onClick={()=>void save()}>保存译文</button><button className="btn" onClick={()=>{setEdits({});setEditing(false);}}>取消修改</button></div></>}
+  {loc?.status==='failed'&&!working&&<button className="btn" onClick={()=>setEditing(!editing)}>手动补全译文</button>}
+  {loc&&['succeeded','failed'].includes(loc.status)&&editing&&<><div className="translation-fields">{fields.map(e=><label className="translation-field" key={e.id}><div><small>{e.context} · {e.origin==='manual'?'已人工修改':e.origin==='gemini'?'平台翻译':e.origin==='fixed'?'固定译文':'原文保留'}</small><p>{e.source}</p></div><textarea readOnly={e.id.startsWith('company/')&&!!e.fixed} aria-label={`译文：${e.source}`} value={edits[e.id]??e.text} onChange={event=>setEdits({...edits,[e.id]:event.target.value})} /></label>)}</div><div className="row-actions"><button className="btn primary" disabled={busy||!Object.keys(edits).length} onClick={()=>void save()}>保存译文</button><button className="btn" onClick={()=>{setEdits({});setEditing(false);}}>取消修改</button></div></>}
   </section>
   {loc?.status==='succeeded'&&showPdf&&!Object.keys(edits).length&&<section ref={pdfRegion} tabIndex={-1} aria-label="越南语 PDF 预览" style={{scrollMarginTop:24}}><PdfPreview key={`${loc.id}:${loc.version}`} quote={quote} localization={{id:loc.id,version:loc.version}} onGenerated={()=>{}}/></section>}
  </div>;

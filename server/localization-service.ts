@@ -1,3 +1,4 @@
+import {numericIdentity} from '../src/translation-numbers.ts';
 import { randomUUID } from 'node:crypto';
 import { store, workspaceId, quoteHash, hash } from './store.ts';
 import { ApiError } from './validation.ts';
@@ -33,18 +34,17 @@ export async function editLocalization(id:string,version:number,edits:unknown){
  return store.transaction(async c=>{
   const r=await c.query('SELECT * FROM localizations WHERE workspace_id=$1 AND id=$2 FOR UPDATE',[workspaceId,id]);const row=r.rows[0];
   if(!row)throw new ApiError(404,'译文不存在');
-  if(row.version!==version||row.status!=='succeeded')throw new ApiError(409,'译文已更新或尚未完成，请重新载入');
+  if(row.version!==version||!['succeeded','failed'].includes(row.status))throw new ApiError(409,'译文已更新或尚未完成，请重新载入');
   const {quote}=await store.quote(row.quote_id);if(quote.revision!==Number(row.revision))throw new ApiError(409,'中文报价已修改，请返回最新修订');
-  const entries:TranslationEntry[]=row.entries;
+  const entries:TranslationEntry[]=translationFields(row.quote).map(f=>row.entries.find((e:TranslationEntry)=>e.id===f.id&&sameField(e,f))??{...f,text:f.fixed||(f.mode==='preserve'||!/[\u3400-\u9fff]/.test(f.source)?f.source:''),origin:f.fixed?'fixed':'preserved'});
   for(const edit of edits){const e=entries.find(x=>x.id===edit.id);if(!e)throw new ApiError(400,'译文字段不存在');
    if(e.id.startsWith('company/')&&e.fixed)throw new ApiError(400,'公司名称和地址使用已确认的固定译文');
    // Manual edits may choose official foreign names; numeric identity still must remain unchanged.
-   const nums=(s:string)=>(s.match(/\d+(?:[.,]\d+)*/g)||[]).sort().join('|');
-   if(nums(e.source)!==nums(edit.text))throw new ApiError(400,'修改译文时不能改变数字，请在中文报价中修改');
+   if(numericIdentity(e.source)!==numericIdentity(edit.text))throw new ApiError(400,'修改译文时不能改变数字，请在中文报价中修改');
    e.text=edit.text.trim().normalize('NFC');e.origin='manual';
   }
-  applyTranslations(row.quote,entries);
-  const saved=await c.query('UPDATE localizations SET entries=$3,version=version+1,updated_at=now() WHERE workspace_id=$1 AND id=$2 RETURNING *',[workspaceId,id,JSON.stringify(entries)]);return publicRow(saved.rows[0]);
+  const complete=entriesMatch(row.quote,entries);if(complete)applyTranslations(row.quote,entries);
+  const saved=await c.query('UPDATE localizations SET entries=$3,version=version+1,status=$4,error=$5,updated_at=now() WHERE workspace_id=$1 AND id=$2 RETURNING *',[workspaceId,id,JSON.stringify(entries),complete?'succeeded':'failed',complete?null:'请补全空白译文后保存']);return publicRow(saved.rows[0]);
  });
 }
 export async function localizationForPdf(id:string,version:number,q:Quote){

@@ -1,4 +1,5 @@
 import type { Data } from './domain';
+import {encodeBackup, decodeBackup} from './backup-codec.ts';
 export const LEGACY_KEY = 'trade-kit-flow-prototype-v1';
 export const BACKUP_KEY = 'trade-kit-pending-v1';
 export type State = { revision: number; data: Data | null };
@@ -21,6 +22,10 @@ export function parseData(raw: string): Data {
     if (!['order','unit'].includes(q.mode) || !Number.isSafeInteger(q.revision) || q.revision < 1 || !Number.isSafeInteger(q.previewRevision) || q.previewRevision < 0 || typeof q.demo !== 'boolean') fail();
     company(q.company); template(q.template); fields(q.extras); ids(array(q.schemes)); if (!q.schemes.length) fail();
     for (const s of q.schemes) {
+      if(s.kind!==undefined && s.kind!=='product')fail();
+      if(s.image!==undefined)text(s.image);if(s.totalLabel!==undefined)text(s.totalLabel);
+      if(s.showQuantityTotal!==undefined && typeof s.showQuantityTotal!=='boolean')fail();
+      if(s.aggregateTiers!==undefined && typeof s.aggregateTiers!=='boolean')fail();
       for (const k of ['name','condition','trade','terms','discount']) text(s[k]); fields(s.extras); ids(array(s.products)); ids(array(s.fees));
       for (const fee of s.fees) {text(fee.name);text(fee.amount);}
       if (s.productColumns !== undefined) for (const c of array(s.productColumns)) {object(c);text(c.key);text(c.label);if(c.type !== undefined && !['text','number','date','image','select'].includes(c.type))fail();if(c.options!==undefined){const options=array(c.options);for(const o of options){object(o);text(o.code);text(o.label);}if(new Set(options.map(o=>o.code)).size!==options.length)fail();}}
@@ -72,27 +77,14 @@ export function mergeDrafts(remote: Data, local: Data, recovery = false): Data {
 }
 const same = (a:unknown,b:unknown) => canonical(a)===canonical(b);
 const config = (d:Data) => {const {quotes:_quotes,...rest}=d;return rest;};
-function overlayChanges(remote:Data,base:Data,local:Data,submitted:Data['quotes'][number]):Data {
- const localConfigChanged=!same(config(base),config(local));
- if(localConfigChanged && !same(config(remote),config(base)))throw new Error('配置有更新，保存已暂停');
- const next=structuredClone(localConfigChanged?local:remote);next.quotes=structuredClone(remote.quotes);
- for(const old of base.quotes) {
-  const current=local.quotes.find(q=>q.id===old.id);const server=remote.quotes.find(q=>q.id===old.id);const expected=old.id===submitted.id?submitted:old;
-  if(current && same(current,expected))continue;
-  if(!current || !same(current,old)) {
-   if(!same(server,expected))throw new Error('本页另一份报价也有更新，保存已暂停');
-   next.quotes=next.quotes.filter(q=>q.id!==old.id);if(current)next.quotes.push(structuredClone(current));
-  }
- }
- for(const q of local.quotes)if(!base.quotes.some(x=>x.id===q.id)){if(next.quotes.some(x=>x.id===q.id))throw new Error('新增报价身份有冲突，保存已暂停');next.quotes.push(structuredClone(q));}
- // Preserve local order for known rows; include newly discovered remote rows.
- if(!same(local.quotes.map(q=>q.id),base.quotes.map(q=>q.id))){const order=new Map(local.quotes.map((q,i)=>[q.id,i]));next.quotes.sort((a,b)=>(order.get(a.id)??Infinity)-(order.get(b.id)??Infinity));}
- return next;
-}
 export class Persistence {
   state: State = {revision: 0, data: null};
   quotesOnly = false;
   phase: Phase = 'loading'; error = ''; backupError = ''; dirty = false;
+  recoveryBackup: State | null = null;
+  recoveryInMemory = false;
+  private legacyRaw: string | null = null;
+  private legacyStorage?: Pick<Storage, 'getItem' | 'removeItem'>;
   private running: Promise<boolean> | null = null;
   private generation = 0;
   private baseline: State = {revision:0,data:null};
@@ -101,10 +93,10 @@ export class Persistence {
   private storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
   private changed: () => void;
   private request: typeof fetch;
-  constructor(storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>, changed: () => void, request: typeof fetch = fetch) { this.storage=storage; this.changed=changed; this.request=(...args) => request(...args); }
+  constructor(storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>, changed: () => void, request: typeof fetch = fetch, legacyStorage?: Pick<Storage, 'getItem' | 'removeItem'>) { this.legacyStorage=legacyStorage; this.storage=storage; this.changed=changed; this.request=(...args) => request(...args); }
   private emit() { this.changed(); }
   private backup() {
-    try { this.storage.setItem(BACKUP_KEY, JSON.stringify(this.state)); this.backupError = ''; }
+    try { this.storage.setItem(BACKUP_KEY, encodeBackup(this.state)); this.backupError = ''; }
     catch { this.backupError = '浏览器无法保留副本。请下载备份，并保持本页打开。'; }
   }
   load(): Promise<void> {
@@ -119,9 +111,11 @@ export class Persistence {
       const remote = await r.json() as State;
       if (!Number.isInteger(remote.revision) || remote.revision < 0) throw new Error('保存服务返回的数据无法识别');
       if (remote.data) parseData(JSON.stringify(remote.data));
-      const raw = this.storage.getItem(BACKUP_KEY);
+      this.legacyRaw = this.legacyStorage?.getItem(BACKUP_KEY) ?? null;
+      const raw = this.storage.getItem(BACKUP_KEY) || this.legacyRaw;
       let pending: Backup | null = null;
-      if (raw) { const value = JSON.parse(raw); parseData(JSON.stringify(value.data)); pending = value; }
+      if (raw) { const value = decodeBackup(raw); parseData(JSON.stringify(value.data)); pending = value; }
+      if (pending && same(pending.data, remote.data)) pending = null;
       this.baseline = structuredClone(remote);
       this.state = pending ? {revision: pending.revision, data: pending.data} : remote;
       this.dirty = !!pending; this.generation++;
@@ -132,6 +126,7 @@ export class Persistence {
   }
   edit(data: Data) {
     if (this.phase === 'loading' || this.phase === 'load-failed') return;
+    if (same(data, this.state.data)) return;
     this.state = {...this.state, data}; this.generation++; this.dirty = true; this.backup();
     if (this.phase !== 'conflict') this.phase = 'pending'; this.emit();
   }
@@ -148,6 +143,7 @@ export class Persistence {
       try {
         const baseline=structuredClone(this.baseline);
         const local=snapshot.data!;
+        if (baseline.data && same(local, baseline.data)) { this.dirty=false; try {this.storage.removeItem(BACKUP_KEY);if(this.legacyRaw && this.legacyStorage?.getItem(BACKUP_KEY)===this.legacyRaw)this.legacyStorage.removeItem(BACKUP_KEY);this.legacyRaw=null;} catch {} break; }
         const patchable=baseline.data && same(config(baseline.data),config(local)) && same(baseline.data.quotes.map(q=>q.id),local.quotes.map(q=>q.id));
         const quote=patchable?local.quotes.find(q=>!same(q,baseline.data!.quotes.find(x=>x.id===q.id))):undefined;
         const previous=quote?baseline.data!.quotes.find(q=>q.id===quote.id)!:undefined;
@@ -157,16 +153,22 @@ export class Persistence {
         if(!r.ok){let detail='';try{detail=(await r.json()).error;}catch{}throw new Error(detail||'无法保存，请检查连接后重试');}
         if(quote) {
           const saved=await r.json();if(saved.quote?.id!==quote.id || !Number.isSafeInteger(saved.workspaceRevision))throw new Error('报价保存结果无法确认');
-          const fresh=await this.request('/api/state');if(!fresh.ok)throw new Error('报价已提交，但无法读取最新工作台。请保留本页内容并重试。');
-          const remote=await fresh.json() as State;if(!remote.data || !Number.isSafeInteger(remote.revision))throw new Error('工作台保存结果无法确认');parseData(JSON.stringify(remote.data));
-          try {const merged=overlayChanges(remote.data,baseline.data!,this.state.data!,quote);this.baseline=structuredClone(remote);this.state={revision:remote.revision,data:merged};this.dirty=!same(merged,remote.data);}
-          catch(e){this.phase='conflict';this.error=e instanceof Error?e.message:'内容有更新';this.backup();this.emit();return false;}
+          // PATCH already returns the saved quote. Do not download every quote/image again.
+          const nextBase=structuredClone(baseline);
+          nextBase.data!.quotes=nextBase.data!.quotes.map(q=>q.id===quote.id?saved.quote:q);
+          // If another editor changed the workspace, retain the old global base so a
+          // later settings/create/delete PUT cannot overwrite unseen peer changes.
+          if(saved.workspaceRevision===baseline.revision+1)nextBase.revision=saved.workspaceRevision;
+          this.baseline=nextBase;
+          const next=structuredClone(this.state.data!);
+          next.quotes=next.quotes.map(q=>q.id===quote.id && same(q,quote)?saved.quote:q);
+          this.state={revision:nextBase.revision,data:next};this.dirty=!same(next,nextBase.data);
         } else {
           const result=await r.json() as State;if(!Number.isSafeInteger(result.revision)||result.revision<=snapshot.revision||!result.data)throw new Error('保存结果无法确认，请重试');
           this.baseline=structuredClone(result);this.state={revision:result.revision,data:version===this.generation?result.data:this.state.data};this.dirty=version!==this.generation;
         }
         if (this.dirty) this.backup();
-        else { try { this.storage.removeItem(BACKUP_KEY); } catch { /* A stale backup triggers safe recovery on reload. */ } }
+        else { try { this.storage.removeItem(BACKUP_KEY); if(this.legacyRaw && this.legacyStorage?.getItem(BACKUP_KEY)===this.legacyRaw)this.legacyStorage.removeItem(BACKUP_KEY); this.legacyRaw=null; } catch { /* A stale backup triggers safe recovery on reload. */ } }
       } catch(e) { this.phase = 'failed'; this.error = e instanceof Error ? e.message : '保存失败'; this.backup(); this.emit(); return false; }
     }
     this.phase = this.state.data ? 'saved' : 'empty'; this.error = ''; this.backupError = ''; this.emit(); return true;
@@ -180,8 +182,12 @@ export class Persistence {
       if (!Number.isSafeInteger(remote.revision) || remote.revision < 0) throw new Error("无法确认最新保存内容");
       const local = this.state.data;
       // Archive the local copy before any explicit replacement.
-      if (local) this.storage.setItem(`${BACKUP_KEY}-recovered-${Date.now()}`, JSON.stringify(this.state));
-      this.storage.removeItem(BACKUP_KEY);
+      if (local) {
+        this.recoveryBackup=structuredClone(this.state);
+        try { this.storage.setItem(`${BACKUP_KEY}-recovered`,encodeBackup(this.state)); this.recoveryInMemory=false; }
+        catch { this.recoveryInMemory=true; }
+      }
+      try {this.storage.removeItem(BACKUP_KEY);if(this.legacyRaw && this.legacyStorage?.getItem(BACKUP_KEY)===this.legacyRaw)this.legacyStorage.removeItem(BACKUP_KEY);this.legacyRaw=null;} catch {}
       this.baseline = structuredClone(remote); this.state = remote; this.generation++; this.dirty = false; this.phase = remote.data ? 'saved' : 'empty'; this.error = ''; this.backupError = '';
       if (keepCopies && local) { this.edit(remote.data ? mergeDrafts(remote.data, this.quotesOnly ? {...remote.data,quotes:local.quotes} : local, true) : mergeDrafts({...local,quotes:[],templates:[],templateVersions:[],templateDrafts:[]}, local, true)); return await this.flush(); }
       this.emit(); return true;
@@ -190,4 +196,4 @@ export class Persistence {
   }
 }
 
-export function parseImportBackup(raw:string):Data {const value=JSON.parse(raw);return parseData(JSON.stringify(value?.version===1?value:value?.data));}
+export function parseImportBackup(raw:string):Data {const value=decodeBackup(raw);return parseData(JSON.stringify(value?.version===1?value:value?.data));}

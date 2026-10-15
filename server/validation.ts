@@ -243,13 +243,19 @@ export function validateData(value: unknown): Data {
         "fees",
         "discount",
         "extras",
-        "productColumns",
+        "productColumns", "kind", "image", "totalLabel", "showQuantityTotal", "aggregateTiers",
       ]);
       ["name", "condition", "trade", "terms", "discount"].forEach((k) =>
         text(s[k]),
       );
+      if(s.kind!==undefined && s.kind!=='product')fail('产品分组类型无效');
+      if(s.image!==undefined)image(s.image);
+      if(s.totalLabel!==undefined)text(s.totalLabel);
+      if(s.showQuantityTotal!==undefined)bool(s.showQuantityTotal);
+      if(s.aggregateTiers!==undefined)bool(s.aggregateTiers);
       extras(s.extras);
       unique(arr(s.products, 500));
+      if(s.kind==='product' && (s.products.some((p:any)=>p.image) || new Set(s.products.map((p:any)=>p.name)).size>1))fail('一款产品的名称和图片应共用，请拆分不同产品');
       unique(arr(s.fees, 100));
       s.fees.forEach((f: any) => {
         keys(f, ["id", "name", "amount"]);

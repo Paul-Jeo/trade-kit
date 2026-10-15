@@ -8,7 +8,7 @@ export type Company = { name: string; address: string; contact: string; phone: s
 export type Product = { id: string; name: string; model: string; spec: string; quantity: string; unit: string; price: string; image: string; extras: Extra[] };
 export type Fee = { id: string; name: string; amount: string };
 export type ProductColumn = { options?: FieldOption[]; key: string; label: string; type?: FieldType };
-export type Scheme = { productColumns?: ProductColumn[]; id: string; name: string; condition: string; trade: string; terms: string; products: Product[]; fees: Fee[]; discount: string; extras: Extra[] };
+export type Scheme = { kind?: 'product'; image?: string; totalLabel?: string; showQuantityTotal?: boolean; aggregateTiers?: boolean; productColumns?: ProductColumn[]; id: string; name: string; condition: string; trade: string; terms: string; products: Product[]; fees: Fee[]; discount: string; extras: Extra[] };
 export type LayoutOptions = { fontSize?: 'compact' | 'standard' | 'large'; margin?: 'compact' | 'standard' | 'wide'; imageSize?: 'small' | 'medium'; columnWidths?: Record<string, number> };
 export type Template = { layout?: 'dongming' | 'standard'; layoutOptions?: LayoutOptions; id: string; name: string; description: string; accent: string; status: 'published' | 'draft' | 'inactive'; version: number; fields: Extra[]; sections: string[]; paper: 'portrait' | 'landscape' };
 export type Quote = { id: string; number: string; title: string; date: string; customer: string; customerContact: string; phone: string; currency: string; mode: 'order' | 'unit'; company: Company; template: Template; schemes: Scheme[]; extras: Extra[]; revision: number; previewRevision: number; updated: string; demo: boolean };
@@ -144,3 +144,24 @@ export function applyCommonTerm(current:string,text:string,mode:'append'|'replac
 }
 
 export function initialWorkspace():Data {const {quotes:_quotes,...data}=seed();return {...data,templates:data.templates.filter(t=>t.id==='dongming'),quotes:[]};}
+
+export function setProductGrouping(s: Scheme, enabled: boolean) {
+  if(enabled){
+    const images=[...new Set(s.products.map(p=>p.image).filter(Boolean))];
+    const names=[...new Set(s.products.map(p=>p.name.trim()).filter(Boolean))];
+    if(images.length>1 || names.length>1)throw new Error('本组包含不同产品，请先拆分为独立产品组。');
+    s.kind='product';s.image=s.image||images[0]||'';
+    s.products.forEach(p=>{p.image='';p.name=names[0]||'';});
+    s.aggregateTiers ??= true;
+  }else{
+    if(s.image)s.products.forEach(p=>{if(!p.image)p.image=s.image!;});
+    delete s.kind;delete s.image;
+  }
+}
+export function schemeTotalLabel(s: Scheme, multiple=true): string {
+  const label=s.totalLabel?.trim() || (s.kind==='product'?'本款合计':multiple?'本方案合计':'报价合计');
+  const units=new Set(s.products.map(p=>p.unit));
+  if(!s.showQuantityTotal || units.size!==1 || s.products.some(p=>!validDecimal(p.quantity,true)))return label;
+  const qty=s.products.reduce((n,p)=>n.plus(p.quantity),new Decimal(0)).toFixed().replace(/\B(?=(\d{3})+(?!\d))/g,',');
+  return `${label}（${qty} ${s.products[0].unit}）`;
+}

@@ -69,3 +69,28 @@ test('same quote old base conflicts and preserves the losing local draft',async(
  const a=new Persistence(memory(),()=>{},request),b=new Persistence(memory(),()=>{},request);await a.load();await b.load();for(const [p,name]of [[a,'A'],[b,'B']] as const){const d=structuredClone(p.state.data!);d.quotes[0].customer=name;d.quotes[0].revision++;p.edit(d);}
  assert.equal(await a.flush(),true);assert.equal(await b.flush(),false);assert.equal(b.phase,'conflict');assert.equal(b.state.data!.quotes[0].customer,'B');assert.equal(remote.data.quotes[0].customer,'A');
 });
+
+test('quota exhaustion cannot prevent explicit remote recovery; local copy stays downloadable',async()=>{
+ const data=seed();const storage=memory();let full=false;
+ const bounded={...storage,setItem:(k:string,v:string)=>{if(full)throw new DOMException('full','QuotaExceededError');storage.setItem(k,v);}};
+ const p=new Persistence(bounded,()=>{},async()=>response({revision:2,data}));await p.load();
+ const local=structuredClone(data);local.quotes[0].customer='must survive';p.edit(local);full=true;
+ assert.equal(await p.resolveConflict(false),true);assert.equal(p.phase,'saved');
+ assert.equal(p.state.data!.quotes[0].customer,data.quotes[0].customer);
+ assert.equal(p.recoveryBackup!.data!.quotes[0].customer,'must survive');assert.equal(p.recoveryInMemory,true);
+});
+test('identical preview metadata is a no-op and never writes a stale whole workspace',async()=>{
+ const data=seed();let writes=0;const p=new Persistence(memory(),()=>{},async(_u,o)=>{if(o)writes++;return response({revision:8,data});});
+ await p.load();p.edit(structuredClone(data));assert.equal(p.dirty,false);assert.equal(await p.flush(),true);assert.equal(writes,0);
+});
+test('saving a quote does not reread the full workspace after PATCH',async()=>{
+ const data=seed();let reads=0;const p=new Persistence(memory(),()=>{},async(_u,o)=>{
+  if(!o){reads++;return response({revision:1,data});}const body=JSON.parse(o.body as string);return response({workspaceRevision:2,quote:body.quote});
+ });await p.load();const local=structuredClone(data);local.quotes[0].revision++;local.quotes[0].phone='123';p.edit(local);assert.equal(await p.flush(),true);assert.equal(reads,1);
+});
+
+test('accepted legacy recovery does not reopen the same conflict on reload',async()=>{
+ const data=seed(),local=structuredClone(data),legacy=memory(),tab=memory();local.quotes[0].customer='legacy edit';legacy.setItem(BACKUP_KEY,JSON.stringify({revision:1,data:local}));
+ const request:typeof fetch=async()=>response({revision:2,data});const p=new Persistence(tab,()=>{},request,legacy);await p.load();assert.equal(p.phase,'conflict');assert.equal(await p.resolveConflict(false),true);assert.equal(legacy.getItem(BACKUP_KEY),null);assert.equal(p.recoveryBackup!.data!.quotes[0].customer,'legacy edit');
+ const reload=new Persistence(tab,()=>{},request,legacy);await reload.load();assert.equal(reload.phase,'saved');assert.deepEqual(reload.state.data,data);
+});

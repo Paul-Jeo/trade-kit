@@ -24,3 +24,14 @@ test('Gemini adapter maps IDs independent of order, reports usage and rejects tr
  globalThis.fetch=async(_url,options)=>{calls++;const body=JSON.parse(options!.body as string);assert.ok(body.systemInstruction);assert.ok(!JSON.stringify(body).includes(process.env.GEMINI_API_KEY!));return new Response(JSON.stringify({candidates:[{finishReason:reason,content:{parts:[{text:JSON.stringify([{id:'1',text:'Phí khuôn __K0__ __K1__'},{id:'0',text:'Trong suốt __K0__'}])}]}}],usageMetadata:{promptTokenCount:120,candidatesTokenCount:30}}));};
  try{const r=await translateBatch(fields);assert.deepEqual(r.translations,['Trong suốt 500 ml','Phí khuôn USD 50']);assert.equal(r.usage.input,120);reason='MAX_TOKENS';await assert.rejects(translateBatch(fields),(e:any)=>e.usage.input===120&&/完整/.test(e.message));assert.equal(calls,2);assert.equal(reservations,2);assert.equal(queryGuard.mock.callCount(),0);assert.equal(connectGuard.mock.callCount(),0);}finally{globalThis.fetch=original;if(old===undefined)delete process.env.GEMINI_API_KEY;else process.env.GEMINI_API_KEY=old;}
 });
+test('Chinese counts and ordinals preserve numeric identity, changed amounts still fail',()=>{
+ for(const [source,result] of [['报价一：采购 5,000 个','Báo giá __K0__: __K1__ cái'],['第三款：350 ml','Mẫu __K0__: __K1__'],['十二个，二十天','__K0__ cái, __K1__ ngày']]){
+  const p=protectedText(source);assert.doesNotThrow(()=>restoreText(result,source,p.values));assert.throws(()=>restoreText(result+' 99',source,p.values),/数字/);
+ }
+});
+test('temporary upstream 503 gets one bounded retry, accounting for both calls',async(t)=>{
+ const previous=process.env.GEMINI_API_KEY;process.env.GEMINI_API_KEY='unit-test-key';let calls=0,reservations=0;
+ t.mock.method(translationBudget,'reserve',async()=>{reservations++;return {} as any;});
+ t.mock.method(globalThis,'fetch',async()=>{calls++;if(calls===1)return new Response('{}',{status:503});return new Response(JSON.stringify({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify([{id:'0',text:'__K0__ chai'}])}]}}]}));});
+ try{const result=await translateBatch([{id:'count',path:[],source:'三瓶',context:'数量',mode:'translate'}]);assert.equal(result.translations[0],'3 chai');assert.equal(result.usage.requests,2);assert.equal(reservations,2);assert.equal(calls,2);}finally{if(previous===undefined)delete process.env.GEMINI_API_KEY;else process.env.GEMINI_API_KEY=previous;}
+});

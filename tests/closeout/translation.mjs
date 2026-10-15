@@ -30,6 +30,13 @@ try{
  const response=await fetch(process.env.PERSISTENCE_TEST_OTHER_ORIGIN+'/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'Foreign Admin',password:'Acceptance-Foreign-2026'})});assert.equal(response.status,200);const foreignCookie=response.headers.get('set-cookie').split(';')[0];
  assert.equal((await api('/api/localizations/'+id,'GET',undefined,foreignCookie,process.env.PERSISTENCE_TEST_OTHER_ORIGIN)).status,404);
  assert.equal((await api('/api/localizations/'+id,'PATCH',{version:completed.version,edits:[]},foreignCookie,process.env.PERSISTENCE_TEST_OTHER_ORIGIN)).status,404);results.push({name:'anonymous and foreign localization denied',status:'passed'});
+ // A failed job can be completed manually without another external request.
+ const missing=completed.entries.find(e=>e.mode==='translate'&&!e.fixed);assert.ok(missing);
+ await db.query("UPDATE localizations SET status='failed',entries=$2,error='controlled failure' WHERE id=$1",[id,JSON.stringify(completed.entries.filter(e=>e.id!==missing.id))]);
+ const beforeManual=(await calls()).length;
+ const repaired=await api('/api/localizations/'+id,'PATCH',{version:completed.version,edits:[{id:missing.id,text:missing.text}]});
+ assert.equal(repaired.status,200);assert.equal(repaired.data.status,'succeeded');assert.equal((await calls()).length,beforeManual);
+ results.push({name:'failed translation accepts manual completion without billing another request',status:'passed'});
  let revised=structuredClone(q);revised.revision=2;revised.schemes[0].products[0].name='新的受控产品';assert.equal((await api(`/api/quotes/${q.id}`,'PATCH',{baseRevision:1,quote:revised})).status,200);await control('fail');const retry=(await api(`/api/quotes/${q.id}/localization`,'POST',{revision:2})).data;await wait(retry.id,'failed');const failCount=(await calls()).length;await new Promise(r=>setTimeout(r,650));assert.equal((await calls()).length,failCount);assert.deepEqual((await api(`/api/quotes/${q.id}`)).data.quote,revised);
  await control('ok');assert.equal((await api(`/api/quotes/${q.id}/localization`,'POST',{revision:2})).status,200);await wait(retry.id,'succeeded');results.push({name:'503 stops automatic retry and preserves source; explicit retry recovers',status:'passed'});
  await stop();start();const afterRestart=(await calls()).length;assert.equal((await api(`/api/quotes/${q.id}/localization`,'POST',{revision:2})).data.id,retry.id);await new Promise(r=>setTimeout(r,650));assert.equal((await calls()).length,afterRestart);results.push({name:'cache persists across translation worker restart',status:'passed'});

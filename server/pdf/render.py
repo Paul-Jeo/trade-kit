@@ -40,7 +40,7 @@ VI_LABELS={
  '贸易条款：':'Điều kiện thương mại: ','报价方案':'Phương án báo giá','单位':'Đơn vị','产品型号':'Mã sản phẩm',
  '详见本产品下方明细':'Xem chi tiết bên dưới sản phẩm','规格与配件':'Quy cách và phụ kiện','补充信息':'Thông tin bổ sung',
  '产品':'Sản phẩm','（续）':' (tiếp)','（本产品明细续）':'(Chi tiết sản phẩm tiếp theo)','本方案':'Phương án này',
- '固定费用：':'Phí cố định: ','固定费用（另收）：':'Phí cố định (tính riêng): ','折扣金额':'Giảm giá','本方案合计':'Tổng phương án','报价合计':'Tổng báo giá',
+ '固定费用：':'Phí cố định: ','固定费用（另收）：':'Phí cố định (tính riêng): ','本款合计':'Tổng mẫu','共同条款':'Điều khoản chung','折扣金额':'Giảm giá','本方案合计':'Tổng phương án','报价合计':'Tổng báo giá',
  '共同条款（适用于：':'Điều khoản chung (áp dụng cho: ',' 个报价方案（名称见本块标题）':' (tên xem tại tiêu đề)', '适用于第 ':'Áp dụng cho phương án ',
 }
 def localized_label(text):return VI_LABELS.get(text,text) if LANGUAGE=='vi' else text
@@ -221,11 +221,11 @@ def extras_rows(fields,w):
 def scheme_title(s, index):
     return s['name'].strip() or f"{localized_label('报价方案')} {index+1}"
 
-def terms_blocks(schemes):
+def terms_blocks(schemes, include_trade=True):
     """Group only identical complete blocks, including trade and line order."""
     blocks=[]
     for i,s in enumerate(schemes):
-        lines=([(localized_label('贸易条款：')+s['trade'])] if s['trade'].strip() else [])
+        lines=([(localized_label('贸易条款：')+s['trade'])] if include_trade and s['trade'].strip() else [])
         lines += [line for line in s['terms'].split('\n') if line.strip()]
         if not lines:continue
         key=tuple(lines)
@@ -317,6 +317,7 @@ def render(q,target):
     modules['客户与报价信息']=story;story=[]
     story.extend([Spacer(1,12),section(headings['产品报价方案'],w),Spacer(1,4)])
     for si,s in enumerate(q['schemes']):
+        grouped=s.get('kind')=='product'
         name=s['name'].strip() or (f"{localized_label('报价方案')} {si+1}" if multiple else '')
         columns=list(s.get('productColumns') or DEFAULT_COLUMNS)
         if not any(c['key']=='model' for c in columns):
@@ -329,7 +330,7 @@ def render(q,target):
         units={p['unit'].strip() for p in s['products']}
         mixed_units=len(units)>1
         unit=next(iter(units)) if not mixed_units else localized_label('单位')
-        groups=[((any(p['image'] for p in s['products']),unit),list(enumerate(s['products'])))]
+        groups=[((bool(s.get('image')) if grouped else any(p['image'] for p in s['products']),unit),list(enumerate(s['products'])))]
         subtotal=Decimal(0)
         for p in s['products']:
             price=Decimal(p['price'])
@@ -397,7 +398,9 @@ def render(q,target):
                             v=values(p,c); cell=image(v,min(cw-2*cell_padding,78),90) if c['type']=='image' and v else paragraph(v,9.3,align=TA_RIGHT if numeric else TA_LEFT,latin=numeric)
                             if c['type']!='image' and len(v)>400:
                                 long_details.append((c['label'],[paragraph(v,9.3)]));cell=paragraph('详见本产品下方明细',8.8)
-                        elif k=='image':cell=image(p['image'],cw-2*cell_padding,104) if p['image'] else paragraph('—',8.8,align=TA_CENTER)
+                        elif k=='image':
+                            value=(s.get('image','') if pi==0 else '') if grouped else p['image']
+                            cell=image(value,cw-2*cell_padding,64 if sum(len(sc['products']) for sc in q['schemes'])<=2 else 88) if value else paragraph('' if grouped else '—',8.8,align=TA_CENTER)
                         elif k=='spec':
                             parts=[paragraph(v,9.3) for v in [p['spec']] if v.strip()]
                             for f in p['extras']:
@@ -423,7 +426,7 @@ def render(q,target):
                             if not value.strip():continue
                             if c['type']=='image':supplemental.extend(image_field(c['label']+'：',value,w-16))
                             else:supplemental.append(paragraph(c['label']+'：'+value,9.3,latin=c['type']=='number'))
-                        elif c['key']=='image' and p['image']:supplemental.extend(image_field(c['label']+'：',p['image'],w-16))
+                        elif c['key']=='image' and (p['image'] or (grouped and pi==0 and s.get('image'))):supplemental.extend(image_field(c['label']+'：',s.get('image') if grouped else p['image'],w-16))
                         elif c['key']=='model' and p['model']:supplemental.append(paragraph(c['label']+'：'+p['model'],9.3))
                         elif c['key']=='spec':
                             if p['spec'].strip():supplemental.append(paragraph(c['label']+'：'+p['spec'],9.3))
@@ -438,6 +441,9 @@ def render(q,target):
                             rows.append([[paragraph(title,9.3,True),Spacer(1,4)]+chunk]+['']*(len(cols)-1))
                             commands.append(('SPAN',(0,len(rows)-1),(-1,len(rows)-1)))
                     product_groups.append((product_start,len(rows)-1))
+                if grouped and s.get('image') and not overflow and all(not p['extras'] for _,p in band_products):
+                    image_col=next((i for i,c in enumerate(cols) if c['key']=='image'),None)
+                    if image_col is not None and len(rows)>repeats+1:commands.append(('SPAN',(image_col,repeats),(image_col,len(rows)-1)))
                 final=(gi==len(groups)-1 and bi==len(active_bands)-1)
                 if final:
                     fields=[f for f in s['extras'] if visible(f) and f['value'].strip()]
@@ -459,8 +465,12 @@ def render(q,target):
                             rows.append([chunk[0]]+['']*(len(cols)-3)+[chunk[1],'']);commands.extend([('SPAN',(0,len(rows)-1),(-3,len(rows)-1)),('SPAN',(-2,len(rows)-1),(-1,len(rows)-1))])
                     if s['discount']:
                         rows.append([paragraph('折扣金额')]+['']*(len(cols)-3)+[paragraph('- '+fmt(discount,currency)+' '+currency,9.3,align=TA_RIGHT,latin=True),'']);commands.extend([('SPAN',(0,len(rows)-1),(-3,len(rows)-1)),('SPAN',(-2,len(rows)-1),(-1,len(rows)-1))])
-                    if order:
-                        rows.append([paragraph(('本方案合计' if multiple else '报价合计'),10,True)]+['']*(len(cols)-3)+[paragraph(fmt(total,currency)+' '+currency,14.3,True,RED,TA_RIGHT,latin=True),''])
+                    if order and s.get('aggregateTiers') is not False:
+                        total_label=s.get('totalLabel','').strip() or localized_label('本款合计' if grouped else '本方案合计' if multiple else '报价合计')
+                        if s.get('showQuantityTotal') and not mixed_units:
+                            count=sum((Decimal(p['quantity']) for p in s['products']),Decimal(0))
+                            total_label+=f' ({count:,f} {unit})'
+                        rows.append([paragraph(total_label,10,True)]+['']*(len(cols)-3)+[paragraph(fmt(total,currency)+' '+currency,14.3,True,RED,TA_RIGHT,latin=True),''])
                         commands.extend([('SPAN',(0,len(rows)-1),(-3,len(rows)-1)),('SPAN',(-2,len(rows)-1),(-1,len(rows)-1)),('BACKGROUND',(0,len(rows)-1),(-1,len(rows)-1),PALE)])
                         # Keep normal charges with the preceding detail. For long
                         # fee text, protect only the suffix that fits one page.
@@ -481,9 +491,11 @@ def render(q,target):
                     start=product_groups[-1][0]
                     if sum(measured._rowHeights[start:])<=available:
                         commands.append(('NOSPLIT',(0,start),(-1,len(rows)-1)))
+                if grouped and measured._height<=doc.height:commands.append(('NOSPLIT',(0,0),(-1,-1)))
                 t=table(rows,widths,repeats,commands);t.splitInRow=0;story.append(t);story.append(Spacer(1,7))
     modules['产品报价方案']=story;story=[Spacer(1,5)]
-    blocks=terms_blocks(q['schemes'])
+    include_trade=not(common and '客户与报价信息' in sections)
+    blocks=terms_blocks(q['schemes'],include_trade)
     for block_index,(lines,names) in enumerate(blocks):
         single_scope=q['schemes'][0]['name'].strip() if not multiple else ''
         chapter_rows=1 if block_index==0 else 0
@@ -491,7 +503,7 @@ def render(q,target):
         term_styles=[('BACKGROUND',(0,0),(-1,0),HEADER_FILL)] if chapter_rows else []
         repeats=chapter_rows
         if multiple:
-            title=(localized_label('共同条款（适用于：')+'、'.join(names)+'）') if len(names)>1 else names[0]
+            title=localized_label('共同条款') if len(names)==len(q['schemes']) else (localized_label('共同条款（适用于：')+'、'.join(names)+'）') if len(names)>1 else names[0]
             title_rows=row_chunks([paragraph(title,9.3,True)],[w])
             terms.extend(title_rows)
             term_styles.extend([('BACKGROUND',(0,chapter_rows),(0,len(terms)-1),PALE),('NOSPLIT',(0,len(terms)-1),(0,len(terms)))])

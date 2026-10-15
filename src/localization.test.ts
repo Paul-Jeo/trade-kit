@@ -21,9 +21,9 @@ test('approved company fields are fixed and terms keep their source line boundar
  const q=seed().quotes[0];q.schemes[0].terms='含瓶盖。\n\n不含杯子。\n预付款30%。';
  const fs=translationFields(q);const company=fs.filter(f=>f.id.startsWith('company/')&&f.fixed);assert.equal(company.length,4);
  assert.ok(company.every(f=>f.mode==='preserve'&&!/[\u3400-\u9fff]/.test(f.fixed!)));
- const terms=fs.filter(f=>f.line!==undefined);assert.equal(terms.length,3);
+ const terms=fs.filter(f=>f.context==='报价条款');assert.equal(terms.length,3);
  const vi=['Bao gồm nắp.','Không bao gồm cốc.','Thanh toán trước 30%.'];
- const entries=fs.map(f=>({...f,text:f.fixed??(f.line!==undefined?vi[terms.indexOf(f)]:f.source),origin:'fixed' as const}));
+ const entries=fs.map(f=>({...f,text:f.fixed??(f.context==='报价条款'?vi[terms.indexOf(f)]:f.source),origin:'fixed' as const}));
  const output=applyTranslations(q,entries);assert.equal(output.company.name,company.find(f=>f.id==='company/name')!.fixed);assert.equal(output.schemes[0].terms,vi[0]+'\n\n'+vi[1]+'\n'+vi[2]);
  assert.ok(entriesMatch(q,entries));
  const legacy=entries.filter(f=>f.line===undefined);legacy.push({id:`scheme/${q.schemes[0].id}/terms`,path:['schemes',0,'terms'],source:q.schemes[0].terms,context:'报价条款',mode:'translate',text:vi.join(' '),origin:'fixed'});assert.equal(entriesMatch(q,legacy),false);
