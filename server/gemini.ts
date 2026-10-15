@@ -25,6 +25,11 @@ export function restoreText(text:unknown,source:string,values:string[]){
  if(numericIdentity(source)!==numericIdentity(restored))throw new ApiError(502,'译文中的数字与原文不一致，请重试');
  return restored;
 }
+export function stripContextEcho(text:string,source:string,context:string):string {
+ if(context==='产品名称' && !/^产品名称\s*[:：]/.test(source))return text.replace(/^Tên sản phẩm\s*[:：]\s*/iu,'').trim();
+ if(context==='产品规格' && !/^(产品规格|产品参数|规格)\s*[:：]/.test(source))return text.replace(/^(Thông số sản phẩm|Quy cách sản phẩm)\s*[:：]\s*/iu,'').trim();
+ return text;
+}
 export async function translateBatch(fields:TranslationField[],signal?:AbortSignal){
  const key=await apiKey();if(!key)throw new ApiError(503,'平台翻译服务暂不可用，请联系平台管理员');
  const protectedFields=fields.map(f=>({...f,...protectedText(f.source)}));
@@ -47,7 +52,7 @@ export async function translateBatch(fields:TranslationField[],signal?:AbortSign
  if(body.candidates?.[0]?.finishReason!=='STOP')throw new ApiError(502,'Gemini 未返回完整译文，请缩短内容后重试');
  let items:any;try{items=JSON.parse(body.candidates[0].content.parts.map((p:any)=>p.text||'').join(''));}catch{throw new ApiError(502,'Gemini 译文格式无效，请重试');}
  if(!Array.isArray(items)||items.length!==fields.length||new Set(items.map((x:any)=>x?.id)).size!==fields.length)throw new ApiError(502,'Gemini 返回字段不完整，请重试');
- const translations=protectedFields.map((f,i)=>{try{return restoreText(items.find((x:any)=>x.id===String(i))?.text,f.source,f.values);}catch(e){throw new ApiError(502,`${f.context}「${f.source.slice(0,80)}」：${e instanceof Error?e.message:'译文校验失败'}`);}});
+ const translations=protectedFields.map((f,i)=>{try{const text=stripContextEcho(restoreText(items.find((x:any)=>x.id===String(i))?.text,f.source,f.values),f.source,f.context);if(!text)throw new Error('译文只有字段标题，请补全内容');return text;}catch(e){throw new ApiError(502,`${f.context}「${f.source.slice(0,80)}」：${e instanceof Error?e.message:'译文校验失败'}`);}});
  return {translations,usage};
  }catch(error){usage.elapsedMs=Date.now()-started;if(error instanceof Error)Object.assign(error,{usage});throw error;}
 }

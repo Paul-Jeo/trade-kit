@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {protectedText,restoreText,translateBatch} from './gemini.ts';
+import {protectedText,restoreText,translateBatch,stripContextEcho} from './gemini.ts';
 import {translationBudget} from './translation-budget.ts';
 import {store} from './store.ts';
 test('literal guards reject missing, duplicated, changed tokens and untranslated Chinese',()=>{
@@ -34,4 +34,13 @@ test('temporary upstream 503 gets one bounded retry, accounting for both calls',
  t.mock.method(translationBudget,'reserve',async()=>{reservations++;return {} as any;});
  t.mock.method(globalThis,'fetch',async()=>{calls++;if(calls===1)return new Response('{}',{status:503});return new Response(JSON.stringify({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify([{id:'0',text:'__K0__ chai'}])}]}}]}));});
  try{const result=await translateBatch([{id:'count',path:[],source:'三瓶',context:'数量',mode:'translate'}]);assert.equal(result.translations[0],'3 chai');assert.equal(result.usage.requests,2);assert.equal(reservations,2);assert.equal(calls,2);}finally{if(previous===undefined)delete process.env.GEMINI_API_KEY;else process.env.GEMINI_API_KEY=previous;}
+});
+
+test('remove only model-added field context prefixes and keep source-authored labels',()=>{
+ assert.equal(stripContextEcho('Tên sản phẩm: Hũ đựng ớt','装辣椒的食品储存罐','产品名称'),'Hũ đựng ớt');
+ assert.equal(stripContextEcho('Thông số sản phẩm: Chiều cao:','高度：','产品规格'),'Chiều cao:');
+ assert.equal(stripContextEcho('Quy cách sản phẩm: 500 ml','500 ml','产品规格'),'500 ml');
+ assert.equal(stripContextEcho('Tên sản phẩm: Hũ','产品名称：罐','产品名称'),'Tên sản phẩm: Hũ');
+ assert.equal(stripContextEcho('Thông số sản phẩm: 500 ml','产品规格：500 ml','产品规格'),'Thông số sản phẩm: 500 ml');
+ assert.equal(stripContextEcho('Tên sản phẩm: Hũ','名称说明','报价条款'),'Tên sản phẩm: Hũ');
 });

@@ -1,7 +1,7 @@
 import { columnsFor, type Quote, type Extra } from './domain.ts';
 import {fixedCompanyText} from './company-vietnamese.ts';
 import {structuredVietnamese} from './translation-numbers.ts';
-export const translationStrategy = 'gemini-vi-v2';
+export const translationStrategy = 'gemini-vi-v3';
 export type TranslationField = { id: string; path: (string | number)[]; source: string; context: string; mode: 'translate' | 'preserve'; fixed?: string; line?: number };
 export type TranslationEntry = TranslationField & { text: string; origin: 'fixed' | 'preserved' | 'gemini' | 'manual' };
 export type Localization = { id: string; quoteId: string; revision: number; version: number; status: 'queued' | 'running' | 'succeeded' | 'failed'; entries: TranslationEntry[]; error?: string; usage?: { input: number; output: number; requests: number; elapsedMs: number; reused: number }; model: string };
