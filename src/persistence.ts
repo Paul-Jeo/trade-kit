@@ -20,6 +20,7 @@ export function parseData(raw: string): Data {
   for (const q of d.quotes) {
     for (const k of ['number','title','date','customer','customerContact','phone','currency','updated']) text(q[k]);
     if (!['order','unit'].includes(q.mode) || !Number.isSafeInteger(q.revision) || q.revision < 1 || !Number.isSafeInteger(q.previewRevision) || q.previewRevision < 0 || typeof q.demo !== 'boolean') fail();
+    if(q.sharedTerms!==undefined){ids(array(q.sharedTerms));for(const t of q.sharedTerms)text(t.text);}
     company(q.company); template(q.template); fields(q.extras); ids(array(q.schemes)); if (!q.schemes.length) fail();
     for (const s of q.schemes) {
       if(s.kind!==undefined && s.kind!=='product')fail();

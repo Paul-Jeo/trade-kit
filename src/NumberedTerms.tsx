@@ -1,0 +1,32 @@
+import {useRef, type KeyboardEvent} from 'react';
+import {uid, type TermItem} from './domain';
+import {splitNumberedPaste} from './terms-input';
+
+/** Each point has a stable identity; numbering is presentation, never stored text. */
+export function NumberedTerms({items,onChange}:{items:TermItem[];onChange:(items:TermItem[])=>void}) {
+  const host=useRef<HTMLDivElement>(null);
+  const focus=(id:string,position=0)=>requestAnimationFrame(()=>{const input=host.current?.querySelector<HTMLTextAreaElement>(`[data-term-id="${id}"]`);input?.focus();input?.setSelectionRange(position,position);});
+  const add=()=>{const next={id:uid(),text:''};onChange([...items,next]);focus(next.id);};
+  function key(e:KeyboardEvent<HTMLTextAreaElement>,i:number){
+    if(e.nativeEvent.isComposing)return;
+    const field=e.currentTarget,start=field.selectionStart,end=field.selectionEnd;
+    if(e.key==='Enter'&&!e.shiftKey){
+      e.preventDefault();const next={id:uid(),text:items[i].text.slice(end)};
+      onChange([...items.slice(0,i),{...items[i],text:items[i].text.slice(0,start)},next,...items.slice(i+1)]);focus(next.id);
+    }
+    if(e.key==='Backspace'&&!field.value&&items.length>1){e.preventDefault();onChange(items.filter((_,n)=>n!==i));const target=items[i?i-1:1];focus(target.id,target.text.length);}
+  }
+  return <div className="numbered-terms" ref={host}>
+    <ol>{items.map((item,i)=><li key={item.id}><textarea data-term-id={item.id} aria-label={`第 ${i+1} 条条款`} rows={2} value={item.text} placeholder="填写条款内容" onKeyDown={e=>key(e,i)} onChange={e=>onChange(items.map(t=>t.id===item.id?{...t,text:e.target.value}:t))} onPaste={e=>{
+      const lines=splitNumberedPaste(e.clipboardData.getData('text'));
+      if(!lines)return;
+      e.preventDefault();const field=e.currentTarget;
+      const next=lines.map((text,n)=>({id:n===0?item.id:uid(),text}));
+      next[0].text=item.text.slice(0,field.selectionStart)+next[0].text;
+      next[next.length-1].text+=item.text.slice(field.selectionEnd);
+      onChange([...items.slice(0,i),...next,...items.slice(i+1)]);focus(next.at(-1)!.id,next.at(-1)!.text.length);
+    }}/><button type="button" className="icon-btn" aria-label={`删除第 ${i+1} 条条款`} onClick={()=>{onChange(items.filter(t=>t.id!==item.id));const next=items[i+1]||items[i-1];if(next)focus(next.id);}}>×</button></li>)}</ol>
+    <button type="button" className="text-add" onClick={add}>＋ 添加条款</button>
+    <p className="region-help">Enter 新增一条，Shift + Enter 在本条内换行。内容直接用于 PDF。</p>
+  </div>;
+}

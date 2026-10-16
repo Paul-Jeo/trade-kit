@@ -209,7 +209,7 @@ export function validateData(value: unknown): Data {
       "revision",
       "previewRevision",
       "updated",
-      "demo",
+      "demo", "sharedTerms",
     ]);
     [
       "number",
@@ -220,6 +220,10 @@ export function validateData(value: unknown): Data {
       "phone",
       "updated",
     ].forEach((k) => text(q[k]));
+    if(q.sharedTerms !== undefined){
+      unique(arr(q.sharedTerms, 100));
+      q.sharedTerms.forEach((t:any)=>{keys(t,["id","text"]);text(t.text);});
+    }
     integer(q.revision, 1);
     integer(q.previewRevision ?? 0, 0);
     bool(q.demo);

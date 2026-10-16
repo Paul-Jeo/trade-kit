@@ -20,10 +20,10 @@ test("draft validation permits incomplete fields but rejects corrupt structure a
     () => validateData({ ...data, quotes: [data.quotes[0], data.quotes[0]] }),
     /重复/,
   );
-  data.quotes[0].schemes[0].products[0].image = "data:image/png;base64,YWJj";
+  data.quotes[0].schemes[0].image = "data:image/png;base64,YWJj";
   assert.throws(() => validateData(data), /不一致/);
   assert.throws(() => validateData({ ...data, quotes: null }), /列表/);
-  data.quotes[0].schemes[0].products[0].image = "";
+  data.quotes[0].schemes[0].image = "";
   data.quotes[0].extras = [
     {
       id: "visible",

@@ -64,7 +64,8 @@ try{
  rejectRegeneration=false;
  await page.getByRole('button',{name:'继续修改',exact:true}).click();
  await page.getByLabel('客户公司',{exact:true}).fill('Updated Synthetic Customer');
- await page.getByRole('button',{name:/预览/}).last().click();
+ // The editor now updates the real PDF automatically after saving.
+ await page.getByRole('link',{name:'下载中文 PDF',exact:true}).waitFor();
  await page.getByRole('img',{name:'中文报价 PDF 第 1 页',exact:true}).waitFor();
  assert.equal(counts.zh,2);assert.equal(counts.vi,1);
  assert.ok(state.data.quotes[0].revision>1);

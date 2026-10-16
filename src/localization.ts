@@ -1,11 +1,13 @@
 import { columnsFor, type Quote, type Extra } from './domain.ts';
 import {fixedCompanyText} from './company-vietnamese.ts';
 import {structuredVietnamese} from './translation-numbers.ts';
+import {isRedundantTradeLine} from './quote-regions.ts';
 export const translationStrategy = 'gemini-vi-v3';
 export type TranslationField = { id: string; path: (string | number)[]; source: string; context: string; mode: 'translate' | 'preserve'; fixed?: string; line?: number };
 export type TranslationEntry = TranslationField & { text: string; origin: 'fixed' | 'preserved' | 'gemini' | 'manual' };
 export type Localization = { id: string; quoteId: string; revision: number; version: number; status: 'queued' | 'running' | 'succeeded' | 'failed'; entries: TranslationEntry[]; error?: string; usage?: { input: number; output: number; requests: number; elapsedMs: number; reused: number }; model: string };
 const fixed: Record<string,string> = {
+ '香氛瓶':'Chai đựng hương thơm',
  '序号':'STT','产品名称':'Tên sản phẩm','产品图片':'Hình ảnh','产品型号':'Mã sản phẩm','型号':'Mã sản phẩm','规格与配件':'Quy cách và phụ kiện','数量':'Số lượng','单价':'Đơn giá','金额':'Thành tiền','单位':'Đơn vị',
  '瓶':'chai','个':'cái','只':'cái','套':'bộ','箱':'thùng','件':'cái','杯':'cốc','包装':'Đóng gói','材质':'Chất liệu','颜色':'Màu sắc','容量':'Dung tích','交期':'Thời gian xuất hàng','付款方式':'Phương thức thanh toán','备注':'Ghi chú','模具费':'Phí khuôn','打样费':'Phí làm mẫu','运费':'Phí vận chuyển',
 };
@@ -30,12 +32,16 @@ export function translationFields(q: Quote): TranslationField[] {
  }
  for(const k of ['customer','customerContact'] as const)add(k,[k],q[k],'客户名称或联系人','preserve');
  extras(q.extras,['extras'],'quote');
+ q.sharedTerms?.forEach((term,i)=>add(`term/${term.id}`,['sharedTerms',i,'text'],term.text,'整单共用报价条款，保留段内换行'));
  q.schemes.forEach((s,si)=>{
   const root=['schemes',si];const prefix=`scheme/${s.id}`;
   if(s.totalLabel)add(`${prefix}/totalLabel`,[...root,'totalLabel'],s.totalLabel,'合计名称');
-  for(const k of ['name','condition','trade'] as const)add(`${prefix}/${k}`,[...root,k],s[k],k==='condition'?'报价条件':k==='trade'?'贸易术语':'方案名称');
+  for(const k of (q.sharedTerms===undefined?['name','condition','trade']:['name','condition']) as ('name'|'condition'|'trade')[])add(`${prefix}/${k}`,[...root,k],s[k],k==='condition'?'报价条件':k==='trade'?'贸易术语':'方案名称');
   // Each source point is an independent field, so models cannot merge list items.
-  s.terms.split('\n').forEach((source,line)=>{if(source.trim())fields.push({id:`${prefix}/terms/line/${line}`,path:[...root,'terms'],source,context:'报价条款',mode:'translate',line});});
+  if(q.sharedTerms===undefined)s.terms.split('\n').forEach((source,line)=>{if(source.trim())fields.push({id:`${prefix}/terms/line/${line}`,path:[...root,'terms'],source,context:'报价条款',mode:'translate',line,
+   // Translate a redundant legacy clause identically to the renderer's fixed
+   // clause, so numbering or model paraphrases cannot defeat PDF deduplication.
+   ...(isRedundantTradeLine(s.trade,source)?{fixed:`Điều kiện thương mại: ${s.trade.trim()}. Giá của tất cả sản phẩm trên được báo theo điều kiện ${s.trade.trim()}.`}:{})});});
   columnsFor(s).forEach((c,ci)=>add(`${prefix}/column/${c.key}`,[...root,'productColumns',ci,'label'],c.label,'字段标签'));
   extras(s.extras,[...root,'extras'],prefix);
   s.fees.forEach((f,fi)=>add(`${prefix}/fee/${f.id}`,[...root,'fees',fi,'name'],f.name,'附加费用名称'));

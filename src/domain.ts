@@ -11,7 +11,8 @@ export type ProductColumn = { options?: FieldOption[]; key: string; label: strin
 export type Scheme = { kind?: 'product'; image?: string; totalLabel?: string; showQuantityTotal?: boolean; aggregateTiers?: boolean; productColumns?: ProductColumn[]; id: string; name: string; condition: string; trade: string; terms: string; products: Product[]; fees: Fee[]; discount: string; extras: Extra[] };
 export type LayoutOptions = { fontSize?: 'compact' | 'standard' | 'large'; margin?: 'compact' | 'standard' | 'wide'; imageSize?: 'small' | 'medium'; columnWidths?: Record<string, number> };
 export type Template = { layout?: 'dongming' | 'standard'; layoutOptions?: LayoutOptions; id: string; name: string; description: string; accent: string; status: 'published' | 'draft' | 'inactive'; version: number; fields: Extra[]; sections: string[]; paper: 'portrait' | 'landscape' };
-export type Quote = { id: string; number: string; title: string; date: string; customer: string; customerContact: string; phone: string; currency: string; mode: 'order' | 'unit'; company: Company; template: Template; schemes: Scheme[]; extras: Extra[]; revision: number; previewRevision: number; updated: string; demo: boolean };
+export type TermItem = { id: string; text: string };
+export type Quote = { sharedTerms?: TermItem[]; id: string; number: string; title: string; date: string; customer: string; customerContact: string; phone: string; currency: string; mode: 'order' | 'unit'; company: Company; template: Template; schemes: Scheme[]; extras: Extra[]; revision: number; previewRevision: number; updated: string; demo: boolean };
 export type Data = { commonTerms?: CommonTerm[]; version: 1; company: Company; templates: Template[]; templateVersions?: Template[]; templateDrafts?: Template[]; quotes: Quote[] };
 
 export const uid = () => crypto.randomUUID();
@@ -49,42 +50,53 @@ export function copyScheme(source: Scheme): Scheme {
   return s;
 }
 export function createQuote(template: Template, profile: Company, existing: Quote[]): Quote {
-  return { id: uid(), number: '', title: '', date: today(), customer: '', customerContact: '', phone: '', currency: 'USD', mode: 'order', company: structuredClone(profile), template: structuredClone(template), schemes: [scheme()], extras: template.fields.map(f => ({ ...structuredClone(f), id: uid() })), revision: 1, previewRevision: 0, updated: new Date().toISOString(), demo: false };
+  const date = today(); const prefix = date.replaceAll('-', '');
+  let serial = 1; while (existing.some(q => q.number === `${prefix}${String(serial).padStart(2,'0')}`)) serial++;
+  return { sharedTerms: [{id:uid(),text:'贸易条款：FOB。以上产品价格均按 FOB 条款报价。'},{id:uid(),text:'有效期：自报价日期起 7 天内有效（含报价当日）。'}], id: uid(), number: `${prefix}${String(serial).padStart(2,'0')}`, title: '', date, customer: '', customerContact: '', phone: '', currency: 'USD', mode: 'order', company: structuredClone(profile), template: structuredClone(template), schemes: [{...scheme(),kind:'product',trade:'',aggregateTiers:true}], extras: template.fields.map(f => ({ ...structuredClone(f), id: uid() })), revision: 1, previewRevision: 0, updated: new Date().toISOString(), demo: false };
 }
-export function quoteErrors(q: Quote): string[] {
-  const errors: string[] = [];
-  if (!q.number.trim()) errors.push('请填写报价编号');
-  else if (q.number.trim().length > 80 || /[\\/:*?"<>|\x00-\x1f]/.test(q.number)) errors.push('报价编号限 80 字，不可包含斜杠、冒号等文件名特殊字符');
-  if (!q.date) errors.push('请选择报价日期');
-  if (!q.company.name.trim()) errors.push('请填写本单报价公司名称');
-  const extras = (fs: Extra[], location: string) => fs.forEach(f => { if (f.required && !f.value.trim()) errors.push(`${location}：请填写${f.label}`); if(f.type==='select' && f.value && !f.options?.some(o=>o.code===f.value))errors.push(`${location}：请重新选择${f.label}`); });
-  extras(q.extras, '报价信息');
-  q.schemes.forEach((s, si) => {
-    const name = `方案 ${si + 1}`;
-    if (!s.products.length) errors.push(`${name}：至少添加一个产品`);
-    extras(s.extras, name);
-    s.products.forEach((p, pi) => {
-      const loc = `${name} / 产品 ${pi + 1}`;
-      if (!p.name.trim()) errors.push(`${loc}：请填写产品名称`);
-      if (!p.unit.trim()) errors.push(`${loc}：请填写单位`);
-      if (q.mode === 'order' && !validDecimal(p.quantity, true)) errors.push(`${loc}：请填写大于 0 的数量`);
-      if (p.quantity.includes('.') && p.quantity.split('.')[1].length > 4) errors.push(`${loc}：数量最多 4 位小数`);
-      if (!validDecimal(p.price)) errors.push(`${loc}：请填写有效单价（可以为 0）`);
-      if (p.price.includes('.') && p.price.split('.')[1].length > 6) errors.push(`${loc}：单价最多 6 位小数`);
-      extras(p.extras, loc);
-    });
-    if (s.discount !== '' && !validDecimal(s.discount)) errors.push(`${name}：折扣应为非负金额`);
-    s.fees.forEach((f, fi) => { if (!f.name.trim() || !validDecimal(f.amount)) errors.push(`${name} / 费用 ${fi + 1}：请填写费用名称与金额`); });
+export type QuoteIssue={message:string;groupId?:string;rowId?:string;field?:string;quoteField?:string};
+export function quoteIssues(q:Quote):QuoteIssue[] {
+  const issues:QuoteIssue[]=[];
+  const add=(message:string,target:Omit<QuoteIssue,'message'>={})=>issues.push({message,...target});
+  if(!q.number.trim())add('请填写报价编号',{quoteField:'报价编号'});
+  else if(q.number.trim().length>80 || /[\\/:*?"<>|\x00-\x1f]/.test(q.number))add('报价编号限 80 字，不可包含斜杠、冒号等文件名特殊字符',{quoteField:'报价编号'});
+  if(!q.date)add('请选择报价日期',{quoteField:'报价日期'});
+  if(!q.company.name.trim())add('模板缺少报价公司名称，请到模板管理补齐公司资料');
+  const extras=(fs:Extra[],location:string,target:Omit<QuoteIssue,'message'>={})=>fs.forEach(f=>{
+    const dest={...target,field:f.columnKey||f.label};
+    if(f.required&&!f.value.trim())add(`${location}：请填写${f.label}`,dest);
+    if(f.type==='number'&&f.value&&!/^-?\d+(\.\d+)?$/.test(f.value))add(`${location}：${f.label}应填写有效数字`,dest);
+    if(f.type==='select'&&f.value&&!f.options?.some(o=>o.code===f.value))add(`${location}：请重新选择${f.label}`,dest);
   });
-  return errors;
+  extras(q.extras,'客户与贸易信息');
+  q.schemes.forEach((s,si)=>{
+    const name=s.products[0]?.name.trim()||s.name.trim()||`第 ${si+1} 款产品`;
+    const group={groupId:s.id};
+    if(!s.products.length)add(`${name}：至少添加一行报价`,group);
+    extras(s.extras,name,group);
+    s.products.forEach((p,pi)=>{
+      const loc=`${name} / 第 ${pi+1} 行`,target={...group,rowId:p.id};
+      if(!p.name.trim())add(`${loc}：请填写产品名称`,{...target,field:'name'});
+      if(!p.unit.trim())add(`${loc}：请填写单位`,{...target,field:'unit'});
+      if(q.mode==='order'&&!validDecimal(p.quantity,true))add(`${loc}：请填写大于 0 的数量`,{...target,field:'quantity'});
+      if(p.quantity.includes('.')&&p.quantity.split('.')[1].length>4)add(`${loc}：数量最多 4 位小数`,{...target,field:'quantity'});
+      if(!validDecimal(p.price))add(`${loc}：请填写有效单价（可以为 0）`,{...target,field:'price'});
+      if(p.price.includes('.')&&p.price.split('.')[1].length>6)add(`${loc}：单价最多 6 位小数`,{...target,field:'price'});
+      extras(p.extras,loc,target);
+    });
+    if(s.discount!==''&&!validDecimal(s.discount))add(`${name}：折扣应为非负金额`,{...group,field:'折扣金额'});
+    s.fees.forEach((f,i)=>{if(!f.name.trim()||!validDecimal(f.amount))add(`${name} / 费用 ${i+1}：请填写费用名称与金额`,{...group,field:`费用 ${i+1}`});});
+  });
+  return issues;
 }
+export function quoteErrors(q:Quote):string[]{return quoteIssues(q).map(e=>e.message);}
 export function seed(): Data {
   const templates: Template[] = [
     { id: 'dongming', name: '东明玻璃 · 产品报价', description: '公司双栏抬头 · 图文产品明细 · 多套方案', accent: '#194D85', status: 'published', version: 1, fields: [], sections: ['公司抬头', '客户与报价信息', '产品报价方案', '条款与说明', '页脚'], paper: 'portrait' },
     { id: 'standard', layout: 'standard', name: '标准商务报价', description: '简洁抬头 · 无图明细 · 通用业务字段', accent: '#384b5d', status: 'published', version: 1, fields: [], sections: ['公司抬头', '客户与报价信息', '产品报价方案', '条款与说明', '页脚'], paper: 'portrait' },
   ];
   const q = createQuote(templates[0], company, []);
-  q.id = 'demo'; q.title = '玻璃水瓶 · 越南渠道报价'; q.number = 'QT-DEMO-001'; q.date = '2026-10-12'; q.customer = '越南渠道客户（示例）'; q.customerContact = '采购负责人（示例）'; q.demo = true;
+  delete q.sharedTerms; q.id = 'demo'; q.title = '玻璃水瓶 · 越南渠道报价'; q.number = 'QT-DEMO-001'; q.date = '2026-10-12'; q.customer = '越南渠道客户（示例）'; q.customerContact = '采购负责人（示例）'; q.demo = true;
   q.schemes = [{ ...scheme(), name: '标准瓶型方案', condition: '5,000 瓶采购方案（演示数据）', terms: '包装：常规出口纸箱。\n配件：含银色铝盖。\n交期、付款条件以业务人员填写内容为准。', products: [{ ...product(), name: '透明玻璃水瓶', model: 'WB-500', spec: '500 ml · 透明玻璃 · 银色铝盖', quantity: '5000', price: '0.35' }], discount: '50', fees: [{ id: uid(), name: '模具费（另收一次）', amount: '100' }] }];
   return { version: 1, company: structuredClone(company), templates, quotes: [q] };
 }
@@ -164,4 +176,12 @@ export function schemeTotalLabel(s: Scheme, multiple=true): string {
   if(!s.showQuantityTotal || units.size!==1 || s.products.some(p=>!validDecimal(p.quantity,true)))return label;
   const qty=s.products.reduce((n,p)=>n.plus(p.quantity),new Decimal(0)).toFixed().replace(/\B(?=(\d{3})+(?!\d))/g,',');
   return `${label}（${qty} ${s.products[0].unit}）`;
+}
+
+// Normalize only on blur: an incomplete decimal remains untouched while typing.
+export function normalizeNumericInput(value:string):string {
+  const text=value.trim();
+  if(text.startsWith('-')){const value=normalizeNumericInput(text.slice(1));return /^\d+(\.\d+)?$/.test(value)?`-${value}`:text;}
+  const plain=/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(text)?text:/^\d{1,3}(?:,\d{3})+(?:\.\d*)?$/.test(text)?text.replaceAll(',',''):value;
+  return /^\.\d+$/.test(plain)?`0${plain}`:/^\d+\.$/.test(plain)?plain.slice(0,-1):plain;
 }

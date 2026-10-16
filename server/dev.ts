@@ -3,12 +3,18 @@ const args = process.argv.slice(2);
 const preview = args[0] === "--preview";
 const production = args[0] === "--production";
 if (preview || production) args.shift();
+// Vite reloads API modules, but standalone workers must reload their imports too.
+// Keep production processes stable; development workers restart on source changes.
+const workerArgs = (file: string) => [
+  ...(!preview && !production ? ["--watch", "--watch-preserve-output"] : []),
+  "--experimental-strip-types", file,
+];
 const worker = spawn(
   process.execPath,
-  ["--experimental-strip-types", "server/worker.ts"],
+  workerArgs("server/worker.ts"),
   { stdio: "inherit" },
 );
-const translationWorker = spawn(process.execPath, ["--experimental-strip-types", "server/translation-worker.ts"], { stdio: "inherit" });
+const translationWorker = spawn(process.execPath, workerArgs("server/translation-worker.ts"), { stdio: "inherit" });
 const vite = spawn(
   process.execPath,
   production

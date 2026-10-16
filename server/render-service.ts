@@ -20,6 +20,13 @@ export const python =
 export const chinesePdfFilename = (number: string) =>
   `报价单_${number.trim()}_中文版.pdf`;
 const exec = promisify(execFile);
+// Capture the code this process loaded, not just the Python files read at render
+// time. An old worker must not claim it renders with a newly loaded API pipeline.
+const pipeline = await Promise.all([
+  "server/render-service.ts", "src/localization.ts", "src/domain.ts",
+  "src/company-vietnamese.ts", "src/translation-numbers.ts",
+  "src/quote-regions.ts",
+].map(async path => [path, hash(await readFile(resolve(path), "utf8"))]));
 export async function rendererFingerprint() {
   const renderer = await readFile(resolve("server/pdf/render.py"));
   const style = await readFile(resolve("server/pdf/style-reference.json"));
@@ -43,6 +50,7 @@ export async function rendererFingerprint() {
     { timeout: 10000, maxBuffer: 1024 * 1024 },
   );
   return hash({
+    pipeline,
     renderer: hash(renderer.toString("base64")),
     style: hash(style.toString("base64")),
     requirements: hash(
@@ -75,6 +83,9 @@ export async function render(
 ) {
   if ((await rendererFingerprint()) !== fingerprint)
     throw new ApiError(409, "渲染环境已更新，请重新生成");
+  // Validate translation before spawning Python; invalid input must not leave a
+  // subprocess waiting for stdin until the render timeout.
+  const input = localization ? {...applyTranslations(q, localization.entries), _language: "vi"} : q;
   const id = randomUUID();
   const dir = join(pdfRoot, id);
   await mkdir(dir, { recursive: true });
@@ -109,7 +120,6 @@ export async function render(
           : fail(new Error(stderr.trim() || "PDF 生成失败"));
       });
       child.stdin.on("error", () => {});
-      const input = localization ? {...applyTranslations(q, localization.entries), _language: "vi"} : q;
       child.stdin.end(JSON.stringify(input));
     });
     if (signal.aborted) throw new Error("Worker 已停止");

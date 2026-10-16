@@ -2,6 +2,16 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {seed,columnsFor} from './domain.ts';
 import {translationFields,applyTranslations,sameField,entriesMatch} from './localization.ts';
+test('fragrance containers use container wording and numbered legacy FOB clauses use the canonical translation',()=>{
+ const q=seed().quotes[0];delete q.sharedTerms;
+ q.schemes=q.schemes.slice(0,1);const s=q.schemes[0];s.trade='FOB';
+ s.products[0].name='香氛瓶';s.terms='1. 贸易条款：FOB。以上产品价格均按 FOB 条款报价。\n2. FOB 深圳港，运费另计。';
+ const fields=translationFields(q);
+ assert.equal(fields.find(f=>f.context==='产品名称')?.fixed,'Chai đựng hương thơm');
+ const terms=fields.filter(f=>f.context==='报价条款');
+ assert.equal(terms[0].fixed,'Điều kiện thương mại: FOB. Giá của tất cả sản phẩm trên được báo theo điều kiện FOB.');
+ assert.equal(terms[1].fixed,undefined);
+});
 test('localization includes visible custom labels and selected values without translating numeric or identity fields',()=>{
  const q=seed().quotes[0];q.extras=[{id:'hidden',label:'秘密',type:'text',value:'不发送',showInPdf:false},{id:'option',type:'select',label:'颜色',value:'clear',options:[{code:'clear',label:'透明'},{code:'red',label:'红色'}]}];
  const fs=translationFields(q);assert.ok(fs.some(f=>f.source==='透明'));assert.ok(!fs.some(f=>['红色','秘密','不发送',q.phone,q.schemes[0].products[0].price].includes(f.source)&&f.source));
