@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {seed, product, quoteIssues, company} from './domain.ts';
-import {createDocument, defaultDocumentSettings, nextDocumentNumber, packingProduct, packingRow, packingSummary, formatMeasure} from './documents.ts';
+import {seed, product, quoteIssues, company, createQuote, scheme, addProductColumn, setProductField} from './domain.ts';
+import {createDocument, defaultDocumentSettings, generateDocument, generateDocuments, nextDocumentNumber, packingProduct, packingRow, packingSummary, formatMeasure} from './documents.ts';
 import {translationFields} from './localization.ts';
 import {companyVietnamese} from './company-vietnamese.ts';
 import {validateData} from '../server/validation.ts';
@@ -115,4 +115,47 @@ test('server validation accepts contracts and rejects product rows or bad defaul
  const {d,q}=contract();q.customer='B';assert.doesNotThrow(()=>validateData(d));
  const rows=structuredClone(d);rows.quotes[0].schemes[0].products=[product()];assert.throws(()=>validateData(rows),/不包含产品/);
  const bad=structuredClone(d);(bad.documentSettings!.contract as any).place='河北';assert.throws(()=>validateData(bad),/对象格式错误/);
+});
+
+test('a multi-scheme quote generates a PI from the chosen rows, merged into one order',()=>{
+ const d=seed();const quote=createQuote(d.templates[0],d.company,[]);quote.customer='客户';quote.phone='1';
+ const a={...scheme(),kind:'product' as const,image:'data:image/png;base64,AAAA',products:[{...product(),name:'瓶',quantity:'100',price:'1'},{...product(),name:'瓶',quantity:'500',price:'0.9'}]};
+ const b={...scheme(),products:[{...product(),name:'杯',quantity:'10',price:'2'}]};
+ const color=addProductColumn(b,'颜色','text');setProductField(b.products[0],color,'红');
+ quote.schemes=[a,b];
+ const pi=generateDocument(quote,'proforma',d.templates[0],d,[a.products[1].id,b.products[0].id]);
+ assert.equal(pi.customer,'客户');assert.equal(pi.schemes.length,1);
+ assert.deepEqual(pi.schemes[0].products.map(p=>[p.name,p.quantity]),[['瓶','500'],['杯','10']]);
+ assert.equal(pi.schemes[0].products[0].image,a.image,'grouped scheme image moves onto the row');
+ assert.ok(pi.schemes[0].productColumns!.some(c=>c.key===color.key));assert.equal(pi.schemes[0].products[1].extras[0].value,'红');
+ assert.notEqual(pi.schemes[0].products[0].id,a.products[1].id);assert.deepEqual(pi.sharedTerms,[],'quote terms stay with the quote');
+ pi.schemes[0].products[0].image='';const data={...d,quotes:[pi]};assert.doesNotThrow(()=>validateData(data));
+});
+test('PI to CI keeps the whole order, charges and trade terms; CI to packing keeps goods and shipping',()=>{
+ const {d,q:pi}=pi_();
+ const ci=generateDocument(pi,'commercial',d.templates[0],d);
+ assert.equal(ci.doc!.incoterm,'FOB 天津');assert.equal(ci.schemes[0].discount,'5');assert.equal(ci.schemes[0].fees[0].name,'模具费');assert.equal(ci.doc!.buyerAddress,'河内');
+ assert.equal(ci.doc!.reference,'','source numbers are not recorded');assert.equal(ci.sharedTerms![0].text,'备注');
+ Object.assign(ci.doc!,{transport:'陆运',marks:'M'});
+ const pl=generateDocument(ci,'packing',d.templates[0],d);
+ assert.equal(pl.doc!.transport,'陆运');assert.equal(pl.doc!.marks,'M');assert.equal(pl.doc!.incoterm,undefined);
+ assert.equal(pl.schemes[0].products[0].packing!.packing,'纸箱');assert.equal(pl.schemes[0].products[0].price,'');
+ assert.doesNotThrow(()=>validateData({...d,quotes:[ci,pl]}));
+ const back=generateDocument(pl,'proforma',d.templates[0],d);assert.equal(back.schemes[0].products[0].packing,undefined);
+ const sc=generateDocument(ci,'contract',d.templates[0],d);assert.equal(sc.customer,'Buyer');assert.deepEqual(sc.schemes[0].products,[]);
+ assert.doesNotThrow(()=>validateData({...d,quotes:[back,sc]}));
+});
+function pi_(){const {d,q}=pi();q.customer='Buyer';Object.assign(q.doc!,{incoterm:'FOB 天津',buyerAddress:'河内'});q.schemes[0].products=[{...product(),name:'瓶',quantity:'10',price:'1'}];q.schemes[0].discount='5';q.schemes[0].fees=[{id:'f',name:'模具费',amount:'1'}];q.sharedTerms=[{id:'t',text:'备注'}];return {d,q};}
+
+test('one click makes several documents with their own numbers; the packing list follows the new CI',()=>{
+ const {d,q:pi}=pi_();Object.assign(pi.doc!,{incoterm:'FOB 天津'});
+ const docs=generateDocuments(pi,['packing','contract','commercial'],d.templates[0],{...d,quotes:[pi]});
+ assert.deepEqual(docs.map(x=>x.docType),['contract','commercial','packing']);
+ assert.equal(new Set(docs.map(x=>x.number)).size,3);assert.ok(docs.every(x=>x.customer==='Buyer'));
+ assert.equal(docs[2].schemes[0].products[0].name,'瓶');assert.ok(docs[2].schemes[0].products[0].packing);
+ const two=generateDocuments(pi,['commercial','commercial' as const],d.templates[0],{...d,quotes:[pi]});assert.equal(two.length,1);
+ const quote=createQuote(d.templates[0],d.company,[]);quote.schemes[0].products=[{...product(),name:'A',quantity:'1',price:'1'},{...product(),name:'B',quantity:'2',price:'1'}];
+ const fromQuote=generateDocuments(quote,['proforma','packing'],d.templates[0],d,[quote.schemes[0].products[1].id]);
+ assert.deepEqual(fromQuote.map(x=>x.schemes[0].products.map(p=>p.name)),[['B'],['B']]);
+ assert.notEqual(fromQuote[0].number.slice(0,3),fromQuote[1].number.slice(0,3));
 });

@@ -1,5 +1,5 @@
 import Decimal from 'decimal.js';
-import {createQuote, product, scheme, today, validDecimal, type PackingInfo, type Product, type TradeDocument, type ContractDefaults, type BankInfo, type Company, type Data, type DocType, type DocumentSettings, type Quote, type SellerKey, type SellerProfile, type Template} from './domain.ts';
+import {columnsFor, createQuote, defaultProductColumns, product, scheme, today, uid, validDecimal, type ProductColumn, type PackingInfo, type Product, type TradeDocument, type ContractDefaults, type BankInfo, type Company, type Data, type DocType, type DocumentSettings, type Quote, type SellerKey, type SellerProfile, type Template} from './domain.ts';
 
 export const docPrefixes: Record<DocType, string> = { proforma: 'PI-', commercial: 'CI-', packing: 'PL-', contract: 'SC-' };
 export const docTypes: DocType[] = ['proforma', 'contract', 'commercial', 'packing'];
@@ -89,4 +89,50 @@ export function packingSummary(q: Quote) {
   const quantity = units.size === 1 && products.every(p => validDecimal(p.quantity, true)) ? products.reduce((n, p) => n.plus(p.quantity), new Decimal(0)).toFixed().replace(/^\d+/, n => n.replace(/\B(?=(\d{3})+$)/g, ',')) + ' ' + [...units][0] : '';
   const fmt = (r: Record<Measure, Decimal | null>) => ({ cartons: formatMeasure(r.cartons, 'cartons'), netWeight: formatMeasure(r.netWeight, 'netWeight'), grossWeight: formatMeasure(r.grossWeight, 'grossWeight'), volume: formatMeasure(r.volume, 'volume') });
   return { rows: rows.map(fmt), totals: { ...fmt({ cartons: sum('cartons'), netWeight: sum('netWeight'), grossWeight: sum('grossWeight'), volume: sum('volume') }), quantity } };
+}
+
+// Copy what the target type can hold from any quote or document. A quote may
+// contribute selected rows from several schemes, merged into one order.
+const shippingFields = ['transport', 'loadingPlace', 'destination', 'vehicle', 'shipDate', 'marks'] as const;
+export function generateDocument(source: Quote, type: DocType, template: Template, data: Data, rowIds?: string[]): Quote {
+  const q = createDocument(type, template, data);
+  q.customer = source.customer; q.customerContact = source.customerContact; q.phone = source.phone; q.currency = source.currency;
+  const from = source.doc, to = q.doc!;
+  if (from) { to.buyerAddress = from.buyerAddress; to.buyerRegistration = from.buyerRegistration; }
+  if (type === 'contract') return q;
+  for (const key of ['incoterm', 'payment', 'showImages', ...shippingFields] as const)
+    if (from?.[key] !== undefined && to[key] !== undefined) (to as Record<string, unknown>)[key] = from[key];
+  if (source.docType && source.docType !== 'contract' && type !== 'packing' && source.docType !== 'packing') {
+    // Priced document to priced document: the whole order with its charges.
+    const s = structuredClone(source.schemes[0]); s.id = q.schemes[0].id;
+    s.products.forEach(p => { p.id = uid(); p.extras.forEach(f => f.id = uid()); delete p.packing; });
+    s.fees.forEach(f => f.id = uid()); s.extras.forEach(f => f.id = uid());
+    q.schemes = [s];
+  } else {
+    const rows = source.schemes.flatMap(s => s.products.filter(p => !rowIds || rowIds.includes(p.id)).map(p => ({ s, p })));
+    const columns = new Map<string, ProductColumn>();
+    for (const { s } of rows) for (const c of columnsFor(s)) if (c.type) columns.set(c.key, structuredClone(c));
+    const target = q.schemes[0];
+    if (type !== 'packing' && columns.size) target.productColumns = [...defaultProductColumns, ...columns.values()];
+    target.products = rows.map(({ s, p }) => {
+      const copy: Product = { ...structuredClone(p), id: uid(), image: p.image || (s.kind === 'product' ? s.image ?? '' : ''), extras: type === 'packing' ? [] : p.extras.filter(f => !f.columnKey || columns.has(f.columnKey)).map(f => ({ ...structuredClone(f), id: uid() })) };
+      if (type === 'packing') { copy.image = ''; copy.price = ''; copy.packing = source.docType === 'packing' && p.packing ? structuredClone(p.packing) : emptyPacking(); }
+      else delete copy.packing;
+      return copy;
+    });
+    if (!target.products.length) target.products = [type === 'packing' ? packingProduct() : product()];
+  }
+  if (source.docType && source.sharedTerms?.length) q.sharedTerms = source.sharedTerms.map(t => ({ ...t, id: uid() }));
+  return q;
+}
+
+// Several documents from one source in a single step. Numbers continue across the
+// batch, and a packing list made together with a CI starts from that CI.
+export function generateDocuments(source: Quote, types: DocType[], template: Template, data: Data, rowIds?: string[]): Quote[] {
+  const made: Quote[] = [];
+  for (const type of docTypes.filter(t => types.includes(t))) {
+    const ci = type === 'packing' ? made.find(d => d.docType === 'commercial') : undefined;
+    made.push(generateDocument(ci ?? source, type, template, { ...data, quotes: [...made, ...data.quotes] }, ci ? undefined : rowIds));
+  }
+  return made;
 }

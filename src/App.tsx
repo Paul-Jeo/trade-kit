@@ -5,7 +5,7 @@ import {termLines, termGroups, quoteRegions} from './quote-regions';
 import {useConfirmDiscard,useHasUnsavedChanges} from './UnsavedChanges';
 import {CompanyDefaultsEditor} from './CompanyDefaultsEditor';
 import {DocumentSettingsEditor} from './DocumentSettings';
-import {createDocument, docTypeFromPath, documentPath, documentSettings, emptyPacking, formatMeasure, isQuotation, packingProduct, packingRow, packingSummary} from './documents';
+import {createDocument, docTypeFromPath, docTypes, documentPath, documentSettings, emptyPacking, generateDocuments, formatMeasure, isQuotation, packingProduct, packingRow, packingSummary} from './documents';
 import {LiveQuotePreview, SplitWorkspace, type ReadyPdf} from './LiveQuotePreview';
 import {schemeTotalLabel} from './domain';
 import { TranslationPreview, TranslationSettings } from "./TranslationPreview";
@@ -124,7 +124,7 @@ function QuoteEditor({ q }: { q: Quote }) {
   function focusProduct(id:string){requestAnimationFrame(()=>document.getElementById(`product-${id}`)?.querySelector<HTMLElement>('[data-field="name"] textarea')?.focus());}
   function addGroup(){const next=scheme();next.kind='product';next.trade='';next.aggregateTiers=true;edit(x=>x.schemes.push(next));focusProduct(next.id);}
   return <div className="quote-workbench">
-    <header className="workbench-heading"><div className="workbench-title"><Link to="/quotes" aria-label="返回报价记录"><ArrowLeft size={20}/></Link><h1>{q.number||'新建报价'}</h1><Badge>{q.demo?'示例':q.previewRevision===q.revision?'已预览':'草稿'}</Badge><span className={saveState==='已保存'?'saved-label':'pending-label'} role="status">{saveState}</span></div><div className="row-actions"><Link className="btn quiet" to={`/quotes/${q.id}/history`}>历史 PDF</Link>{current?<a className="btn primary" href={current.pdf.downloadUrl} download={current.pdf.filename}>下载{current.language==='vi'?'越南语':'中文'} PDF</a>:<button className="btn primary" disabled title="等待当前内容保存并完成预览">下载 PDF</button>}</div></header>
+    <header className="workbench-heading"><div className="workbench-title"><Link to="/quotes" aria-label="返回报价记录"><ArrowLeft size={20}/></Link><h1>{q.number||'新建报价'}</h1><Badge>{q.demo?'示例':q.previewRevision===q.revision?'已预览':'草稿'}</Badge><span className={saveState==='已保存'?'saved-label':'pending-label'} role="status">{saveState}</span></div><div className="row-actions"><GenerateButton q={q}/><Link className="btn quiet" to={`/quotes/${q.id}/history`}>历史 PDF</Link>{current?<a className="btn primary" href={current.pdf.downloadUrl} download={current.pdf.filename}>下载{current.language==='vi'?'越南语':'中文'} PDF</a>:<button className="btn primary" disabled title="等待当前内容保存并完成预览">下载 PDF</button>}</div></header>
     <SplitWorkspace editor={<>{translationDirty&&<p className="translation-edit-notice" role="status">右侧有未保存的译文，请先保存或取消修改，再编辑中文报价。</p>}<fieldset className="quote-edit-fields" disabled={translationDirty}>
       <nav className="quote-region-nav" aria-label="报价填写区域">{regions.filter(r=>r.key!=='页脚').map(r=><button key={r.key} onClick={()=>document.getElementById(`quote-region-${r.key}`)?.scrollIntoView({behavior:'smooth',block:'start'})}>{r.title}</button>)}</nav>
       {regions.map(region=><section key={region.key} id={`quote-region-${region.key}`} className={`quote-region ${region.key==='客户与报价信息'?'workbench-info':''}`} aria-label={region.title}>
@@ -357,7 +357,7 @@ function DocumentEditor({q}:{q:Quote}) {
   const docInput=(label:string,key:'validUntil'|'incoterm'|'payment'|'leadTime'|'reference'|'origin'|'transport'|'loadingPlace'|'destination'|'vehicle'|'shipDate',extra:{type?:string;placeholder?:string}={})=>d[key]!==undefined&&<Input label={label} type={extra.type} placeholder={extra.placeholder} value={d[key]!} onChange={v=>editDoc(x=>{x[key]=v;})}/>;
   const current=ready?.revision===q.revision&&saveState==='已保存'?ready:null;
   return <div className="quote-workbench">
-    <header className="workbench-heading"><div className="workbench-title"><Link to={`/documents/${type}`} aria-label={`返回${name}列表`}><ArrowLeft size={20}/></Link><h1>{q.number||`新建${name}`}</h1><Badge>{q.previewRevision===q.revision?'已预览':'草稿'}</Badge><span className={saveState==='已保存'?'saved-label':'pending-label'} role="status">{saveState}</span></div><div className="row-actions"><Link className="btn quiet" to={`${documentPath(q)}/history`}>历史 PDF</Link>{current?<a className="btn primary" href={current.pdf.downloadUrl} download={current.pdf.filename}>下载{type==='contract'?'中越对照':current.language==='vi'?'越南语':'中文'} PDF</a>:<button className="btn primary" disabled title="等待当前内容保存并完成预览">下载 PDF</button>}</div></header>
+    <header className="workbench-heading"><div className="workbench-title"><Link to={`/documents/${type}`} aria-label={`返回${name}列表`}><ArrowLeft size={20}/></Link><h1>{q.number||`新建${name}`}</h1><Badge>{q.previewRevision===q.revision?'已预览':'草稿'}</Badge><span className={saveState==='已保存'?'saved-label':'pending-label'} role="status">{saveState}</span></div><div className="row-actions"><GenerateButton q={q}/><Link className="btn quiet" to={`${documentPath(q)}/history`}>历史 PDF</Link>{current?<a className="btn primary" href={current.pdf.downloadUrl} download={current.pdf.filename}>下载{type==='contract'?'中越对照':current.language==='vi'?'越南语':'中文'} PDF</a>:<button className="btn primary" disabled title="等待当前内容保存并完成预览">下载 PDF</button>}</div></header>
     <SplitWorkspace editor={<>{translationDirty&&<p className="translation-edit-notice" role="status">右侧有未保存的译文，请先保存或取消修改。</p>}<fieldset className="quote-edit-fields" disabled={translationDirty}>{type==='contract'?<ContractFields q={q} edit={edit}/>:<>
       <section id="quote-region-客户与报价信息" className="quote-region workbench-info" aria-label={titles[0]}>
         <h2 className="quote-region-title">一、{titles[0]}</h2>
@@ -466,4 +466,31 @@ function ContractFields({q,edit}:{q:Quote;edit:(fn:(q:Quote)=>void)=>void}) {
       <p className="contract-note"><b>签署提示：</b>{contractTip}</p>
     </section>
   </>;
+}
+
+// Any quote or document can start another document; quotes choose which rows become the order.
+function GenerateButton({q}:{q:Quote}) {
+  const {data,setData}=useStore();
+  const [open,setOpen]=useState(false);
+  const targets=docTypes.filter(t=>t!==q.docType);
+  const [selected,setSelected]=useState<DocType[]>(targets);
+  const [made,setMade]=useState<Quote[]>([]);
+  const rowsSelectable=!q.docType&&selected.some(t=>t!=='contract');
+  // Quantity tiers are alternatives, so only a single-row quote is preselected.
+  const defaultRows=()=>{const all=q.schemes.flatMap(sc=>sc.products.map(p=>p.id));return all.length===1?all:[];};
+  const [rows,setRows]=useState<string[]>(defaultRows);
+  const template=data.templates.find(t=>t.id==='dongming'&&t.status==='published')??data.templates.find(t=>t.status==='published');
+  const toggle=(ids:string[],on:boolean)=>setRows(r=>on?[...new Set([...r,...ids])]:r.filter(id=>!ids.includes(id)));
+  function generate(){if(!template)return;const docs=generateDocuments(q,selected,template,data,rowsSelectable?rows:undefined);setData(d=>({...d,quotes:[...docs,...d.quotes]}));setMade(docs);}
+  return <><Btn quiet onClick={()=>{setRows(defaultRows());setSelected(targets);setMade([]);setOpen(true);}}>生成单证</Btn>{open&&<Modal title="生成单证" subtitle={made.length?'已生成以下单证，可以直接打开核对。':'勾选要生成的单证，可以多选。客户、币种和产品等内容会复制过去，之后各自修改。'} onClose={()=>setOpen(false)} wide={rowsSelectable&&!made.length}>
+    {made.length?<><ul className="generated-list">{made.map(d=><li key={d.id}><Link to={`${documentPath(d)}/edit`} onClick={()=>setOpen(false)}>{docTypeNames[d.docType!]} · {d.number}</Link></li>)}</ul>
+      <div className="modal-actions"><Btn primary onClick={()=>setOpen(false)}>完成</Btn></div></>:<>
+    <div className="choice-row" role="group" aria-label="生成类型">{targets.map(t=><label key={t}><input type="checkbox" checked={selected.includes(t)} onChange={e=>setSelected(s=>e.target.checked?[...s,t]:s.filter(x=>x!==t))}/>{docTypeNames[t]}</label>)}</div>
+    {rowsSelectable&&<div className="generate-rows"><p className="region-help">勾选要放进单证的产品行，多个方案的行会合并成一张订单。合同不含产品，不受影响。</p>
+      {q.schemes.map((sc,si)=>{const ids=sc.products.map(p=>p.id);return <fieldset key={sc.id}><legend><label><input type="checkbox" checked={ids.every(id=>rows.includes(id))} onChange={e=>toggle(ids,e.target.checked)}/>{sc.name.trim()||sc.products[0]?.name.trim()||`第 ${si+1} 款产品`}</label></legend>
+        {sc.products.map((p,pi)=><label key={p.id} className="check-field"><input type="checkbox" checked={rows.includes(p.id)} onChange={e=>toggle([p.id],e.target.checked)}/>{`${pi+1}. ${p.name||'未填写产品'}${p.spec?` · ${p.spec.split('\n')[0]}`:''}${p.quantity?` · ${p.quantity} ${p.unit}`:''}${p.price?` · ${p.price} ${q.currency}`:''}`}</label>)}
+      </fieldset>;})}</div>}
+    {!template&&<p className="validation">还没有可用模板，无法生成。</p>}
+    <div className="modal-actions"><Btn onClick={()=>setOpen(false)}>取消</Btn><Btn primary disabled={!template||!selected.length||(rowsSelectable&&!rows.length)} onClick={generate}>{selected.length?`生成 ${selected.length} 份单证`:'请选择单证'}</Btn></div></>}
+  </Modal>}</>;
 }

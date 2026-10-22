@@ -381,8 +381,9 @@
 .check-field {display:flex;align-items:center;gap:8px;font-size:13px;margin:0 0 10px;}
 .check-field input {width:16px;height:16px;margin:0;flex:none;}
 .document-bank {margin-bottom:18px;}
-.document-settings .seller-choice {display:flex;gap:18px;margin:8px 0 18px;}
-.document-settings .seller-choice label {display:flex;align-items:center;gap:6px;font-size:13px;}
+.choice-row {display:flex;flex-wrap:wrap;gap:18px;margin:8px 0 16px;}
+.choice-row label {display:flex;align-items:center;gap:6px;font-size:13px;}
+.choice-row input {width:16px;height:16px;margin:0;flex:none;}
 .document-settings h3 {font-size:14px;margin:18px 0 8px;}
 .document-subtitle {font-size:13px;margin:16px 0 8px;color:#333;}
 .packing-entry input {width:100%;min-width:56px;}
@@ -390,3 +391,9 @@
 .packing-entry input::placeholder {color:#555;}
 .known-vi {display:block;margin:-6px 0 10px;font-size:12px;color:#39775b;}
 .contract-note {margin-top:14px;padding:10px 12px;background:#fff8e6;border:1px solid #f0dca8;font-size:12px;line-height:1.7;color:#5c4a1a;}
+.generate-rows {max-height:50vh;overflow:auto;margin:6px 0 12px;}
+.generate-rows fieldset {border:1px solid var(--border);padding:8px 12px;margin:0 0 10px;}
+.generate-rows legend label {display:flex;align-items:center;gap:8px;font-weight:600;font-size:13px;}
+.generate-rows legend input {width:16px;height:16px;margin:0;}
+.generated-list {margin:4px 0 16px;padding-left:18px;line-height:2;}
+.generated-list a {text-decoration:underline;}
