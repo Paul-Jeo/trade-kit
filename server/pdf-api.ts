@@ -123,6 +123,7 @@ export function pdfMiddleware(): Connect.NextHandleFunction {
       const quote = validateQuote(body.quote ?? body);
       const translated = body.language === "vi" ? await localizationForPdf(body.localizationId, body.localizationVersion, quote) : undefined;
       if (body.language && body.language !== "vi") throw new ApiError(400,"目标语言无效");
+      if (quote.docType === "contract" && body.language !== "vi") throw new ApiError(400,"合同为中越对照，请先生成越南文后预览");
       const queued = await enqueue(quote, requestUser(req)!.role, translated);
       return "result" in queued
         ? reply(200, queued.result)

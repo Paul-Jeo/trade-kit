@@ -38,6 +38,12 @@ export function translationFields(q: Quote): TranslationField[] {
   for(const [k,context] of [['incoterm','贸易术语及指定地点'],['payment','付款方式'],['leadTime','交货期'],['transport','运输方式'],['loadingPlace','起运地'],['destination','目的地'],['origin','原产地']] as const)add(`doc/${k}`,['doc',k],doc[k]??'',context);
   // Identifiers and shipping marks must match the goods and other papers exactly.
   for(const [k,context] of [['reference','合同号或单据号'],['vehicle','车牌号或船名航次'],['marks','唛头']] as const)add(`doc/${k}`,['doc',k],doc[k]??'',context,'preserve');
+  // Contract blanks: defaults confirmed in settings keep their Vietnamese; new wording is translated.
+  for(const [k,context] of [['place','合同签订地点'],['latePolicy','合同条款：逾期付款、逾期交货的处理方式'],['law','合同条款：适用法律'],['forum','合同条款：争议提交的仲裁机构或法院']] as const){
+   const source=doc[k]??'';if(!source.trim())continue;const known=doc.knownVi?.find(t=>t.zh===source.trim());
+   fields.push({id:`doc/${k}`,path:['doc',k],source,context,mode:'translate',...(known?{fixed:known.vi}:{})});
+  }
+  (doc.supplement??'').split('\n').forEach((source,line)=>{if(source.trim())fields.push({id:`doc/supplement/line/${line}`,path:['doc','supplement'],source,context:'合同补充条款',mode:'translate',line});});
   if(doc.bank){
    add('doc/bank/bank',['doc','bank','bank'],doc.bank.bank,'开户银行名称','preserve');
    add('doc/bank/bankAddress',['doc','bank','bankAddress'],doc.bank.bankAddress,'银行地址','preserve');
@@ -46,7 +52,7 @@ export function translationFields(q: Quote): TranslationField[] {
  }
  extras(q.extras,['extras'],'quote');
  q.sharedTerms?.forEach((term,i)=>add(`term/${term.id}`,['sharedTerms',i,'text'],term.text,'整单共用报价条款，保留段内换行'));
- q.schemes.forEach((s,si)=>{
+ if(q.docType!=='contract')q.schemes.forEach((s,si)=>{
   const root=['schemes',si];const prefix=`scheme/${s.id}`;
   if(s.totalLabel)add(`${prefix}/totalLabel`,[...root,'totalLabel'],s.totalLabel,'合计名称');
   for(const k of (q.sharedTerms===undefined?['name','condition','trade']:['name','condition']) as ('name'|'condition'|'trade')[])add(`${prefix}/${k}`,[...root,k],s[k],k==='condition'?'报价条件':k==='trade'?'贸易术语':'方案名称');

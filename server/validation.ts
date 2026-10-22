@@ -113,8 +113,18 @@ export function validateData(value: unknown): Data {
   const seller = (v: any) => {
     if (!["dongming", "huawang"].includes(v)) fail("单证卖方无效");
   };
+  const fixedText = (v: any) => {
+    keys(v, ["zh", "vi"]);
+    text(v.zh);
+    text(v.vi);
+  };
   const documentSettings = (v: any) => {
-    keys(v, ["seller", "profiles"]);
+    keys(v, ["seller", "profiles", "contract"]);
+    if (v.contract !== undefined) {
+      keys(v.contract, ["place", "latePolicy", "law", "forum", "prepayment", "balance", "inspectionDays"]);
+      ["place", "latePolicy", "law", "forum"].forEach((k) => fixedText(v.contract[k]));
+      ["prepayment", "balance", "inspectionDays"].forEach((k) => text(v.contract[k]));
+    }
     seller(v.seller);
     keys(v.profiles, ["dongming", "huawang"]);
     for (const key of ["dongming", "huawang"]) {
@@ -135,9 +145,11 @@ export function validateData(value: unknown): Data {
       if (!(k in v)) fail("单证字段缺失");
       if (k === "bank") bank(v.bank);
       else if (k === "showImages") bool(v.showImages);
+      else if (k === "knownVi") arr(v.knownVi, 20).forEach(fixedText);
       else text(v[k]);
     }
     if (q.mode !== "order" || q.schemes.length !== 1 || q.schemes[0].kind !== undefined) fail("单证应只有一组按数量计价的产品");
+    if (q.docType === "contract" && q.schemes[0].products.length) fail("合同不包含产品明细");
   };
   const packing = (v: any) => {
     const ks = ["packing", "perCarton", "netPerCarton", "grossPerCarton", "length", "width", "height", "cartons", "netWeight", "grossWeight", "volume"];

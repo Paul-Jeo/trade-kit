@@ -14,19 +14,23 @@ export type Template = { layout?: 'dongming' | 'standard'; layoutOptions?: Layou
 export type TermItem = { id: string; text: string };
 // Trade documents reuse the quote record, revisions, PDF jobs and translation.
 // A missing docType is an ordinary quotation.
-export type DocType = 'proforma' | 'commercial' | 'packing';
+export type DocType = 'proforma' | 'commercial' | 'packing' | 'contract';
 export type SellerKey = 'dongming' | 'huawang';
 export type BankInfo = { beneficiary: string; account: string; bank: string; swift: string; bankAddress: string };
 export type SellerProfile = { name: string; address: string; contact: string; phone: string; email: string; registration: string; bank: BankInfo };
-export type DocumentSettings = { seller: SellerKey; profiles: Record<SellerKey, SellerProfile> };
+// A contract default is a Chinese value with its confirmed Vietnamese text.
+export type FixedText = { zh: string; vi: string };
+export type ContractDefaults = { place: FixedText; latePolicy: FixedText; law: FixedText; forum: FixedText; prepayment: string; balance: string; inspectionDays: string };
+export type DocumentSettings = { seller: SellerKey; profiles: Record<SellerKey, SellerProfile>; contract?: ContractDefaults };
 // Fields present depend on docType; see docFields in documents.ts.
 export type TradeDocument = { seller: SellerKey; sellerRegistration: string; buyerAddress: string; buyerRegistration: string;
   bank?: BankInfo; validUntil?: string; incoterm?: string; payment?: string; leadTime?: string; showImages?: boolean;
-  reference?: string; transport?: string; loadingPlace?: string; destination?: string; vehicle?: string; shipDate?: string; origin?: string; marks?: string };
+  reference?: string; transport?: string; loadingPlace?: string; destination?: string; vehicle?: string; shipDate?: string; origin?: string; marks?: string;
+  place?: string; prepayment?: string; balance?: string; inspectionDays?: string; latePolicy?: string; law?: string; forum?: string; supplement?: string; knownVi?: FixedText[] };
 // Per-carton inputs; the four totals are manual overrides, empty means calculated.
 export type PackingInfo = { packing: string; perCarton: string; netPerCarton: string; grossPerCarton: string; length: string; width: string; height: string; cartons: string; netWeight: string; grossWeight: string; volume: string };
-export const docTypeNames: Record<DocType, string> = { proforma: '形式发票', commercial: '商业发票', packing: '装箱单' };
-export const docNumberLabels: Record<DocType, string> = { proforma: 'PI 编号', commercial: '发票号', packing: '装箱单号' };
+export const docTypeNames: Record<DocType, string> = { proforma: '形式发票', commercial: '商业发票', packing: '装箱单', contract: '销售合同' };
+export const docNumberLabels: Record<DocType, string> = { proforma: 'PI 编号', commercial: '发票号', packing: '装箱单号', contract: '合同编号' };
 export type Quote = { docType?: DocType; doc?: TradeDocument; sharedTerms?: TermItem[]; id: string; number: string; title: string; date: string; customer: string; customerContact: string; phone: string; currency: string; mode: 'order' | 'unit'; company: Company; template: Template; schemes: Scheme[]; extras: Extra[]; revision: number; previewRevision: number; updated: string; demo: boolean };
 export type Data = { documentSettings?: DocumentSettings; commonTerms?: CommonTerm[]; version: 1; company: Company; templates: Template[]; templateVersions?: Template[]; templateDrafts?: Template[]; quotes: Quote[] };
 
@@ -76,7 +80,22 @@ export function quoteIssues(q:Quote):QuoteIssue[] {
   const numberLabel=q.docType?docNumberLabels[q.docType]:'报价编号';
   if(!q.number.trim())add(`请填写${numberLabel}`,{quoteField:numberLabel});
   else if(q.number.trim().length>80 || /[\\/:*?"<>|\x00-\x1f]/.test(q.number))add(`${numberLabel}限 80 字，不可包含斜杠、冒号等文件名特殊字符`,{quoteField:numberLabel});
-  if(!q.date)add(q.docType?'请选择单据日期':'请选择报价日期',{quoteField:q.docType?'单据日期':'报价日期'});
+  const dateLabel=q.docType==='contract'?'签订日期':q.docType?'单据日期':'报价日期';
+  if(!q.date)add(`请选择${dateLabel}`,{quoteField:dateLabel});
+  if(q.docType==='contract'){
+    // Contracts carry no product rows; every template blank must be filled.
+    const d=q.doc!;
+    if(!q.company.name.trim())add('甲方名称为空，请到基础设置 · 单证资料补齐');
+    if(!q.customer.trim())add('请填写乙方名称',{quoteField:'乙方名称'});
+    const text:[keyof TradeDocument,string][]=[['place','签订地点'],['latePolicy','逾期付款、逾期交货的处理方式'],['law','适用法律'],['forum','争议处理机构 / 法院']];
+    for(const [k,label] of text)if(!String(d[k]??'').trim())add(`请填写${label}`,{quoteField:label});
+    const percent=(v:string|undefined)=>validDecimal(v??'')&&new Decimal(v!).lte(100);
+    if(!percent(d.prepayment))add('请填写 0–100 的预付款比例',{quoteField:'预付款比例 %'});
+    if(!percent(d.balance))add('请填写 0–100 的余款比例',{quoteField:'余款比例 %'});
+    if(percent(d.prepayment)&&percent(d.balance)&&!new Decimal(d.prepayment!).plus(d.balance!).eq(100))add('预付款与余款比例合计应为 100%',{quoteField:'余款比例 %'});
+    if(!/^[1-9]\d{0,2}$/.test(d.inspectionDays??''))add('请填写验收工作日（1–999 的整数）',{quoteField:'验收工作日'});
+    return issues;
+  }
   if(q.docType){
     if(!q.company.name.trim())add('卖方名称为空，请到基础设置 · 单证资料补齐');
     if(!q.customer.trim())add(q.docType==='proforma'?'请填写买方名称':'请填写收货人名称',{quoteField:q.docType==='proforma'?'买方名称':'收货人名称'});

@@ -84,3 +84,35 @@ test('shipping marks and vehicle numbers stay verbatim; places and packing kinds
  assert.equal(fields['doc/marks'].mode,'preserve');assert.equal(fields['doc/vehicle'].mode,'preserve');assert.equal(fields['doc/loadingPlace'].mode,'translate');assert.equal(fields['doc/transport'].mode,'translate');
  assert.ok(Object.keys(fields).some(id=>id.endsWith('/packing')));
 });
+
+function contract() {
+ const d=seed();d.documentSettings=defaultDocumentSettings(d.company);
+ d.documentSettings.contract={place:{zh:'河北邢台',vi:'Hình Đài, Hà Bắc'},latePolicy:{zh:'按日万分之五',vi:''},law:{zh:'',vi:''},forum:{zh:'',vi:''},prepayment:'30',balance:'70',inspectionDays:'7'};
+ const q=createDocument('contract',d.templates[0],d);d.quotes.unshift(q);return {d,q};
+}
+test('a contract takes the defaults and snapshots only confirmed Vietnamese',()=>{
+ const {d,q}=contract();
+ assert.match(q.number,/^SC-/);assert.deepEqual(q.schemes[0].products,[]);
+ assert.equal(q.doc!.place,'河北邢台');assert.equal(q.doc!.prepayment,'30');assert.equal(q.doc!.law,'');
+ assert.deepEqual(q.doc!.knownVi,[{zh:'河北邢台',vi:'Hình Đài, Hà Bắc'}]);
+ d.documentSettings!.contract!.place.vi='changed';assert.equal(q.doc!.knownVi![0].vi,'Hình Đài, Hà Bắc');
+});
+test('contract issues require every blank and a 100% payment split',()=>{
+ const {q}=contract();
+ const messages=()=>quoteIssues(q).map(i=>i.message);
+ assert.ok(messages().includes('请填写乙方名称'));assert.ok(messages().includes('请填写适用法律'));assert.ok(!messages().some(m=>m.includes('产品')));
+ Object.assign(q.doc!,{law:'中国法律',forum:'贸仲'});q.customer='B';assert.deepEqual(messages(),[]);
+ q.doc!.balance='60';assert.ok(messages().includes('预付款与余款比例合计应为 100%'));
+ q.doc!.balance='70';q.doc!.inspectionDays='0';assert.ok(messages().some(m=>m.startsWith('请填写验收工作日')));
+});
+test('contract translation uses confirmed defaults and skips product columns',()=>{
+ const {q}=contract();Object.assign(q.doc!,{law:'中国法律',supplement:'一式两份。\n各执一份。'});
+ const fields=translationFields(q);const byId=Object.fromEntries(fields.map(f=>[f.id,f]));
+ assert.equal(byId['doc/place'].fixed,'Hình Đài, Hà Bắc');assert.equal(byId['doc/law'].fixed,undefined);
+ assert.ok(byId['doc/supplement/line/1']);assert.ok(!fields.some(f=>f.id.includes('/column/')));
+});
+test('server validation accepts contracts and rejects product rows or bad defaults',()=>{
+ const {d,q}=contract();q.customer='B';assert.doesNotThrow(()=>validateData(d));
+ const rows=structuredClone(d);rows.quotes[0].schemes[0].products=[product()];assert.throws(()=>validateData(rows),/不包含产品/);
+ const bad=structuredClone(d);(bad.documentSettings!.contract as any).place='河北';assert.throws(()=>validateData(bad),/对象格式错误/);
+});

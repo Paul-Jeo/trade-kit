@@ -1,20 +1,23 @@
 import Decimal from 'decimal.js';
-import {createQuote, product, scheme, today, validDecimal, type PackingInfo, type Product, type TradeDocument, type BankInfo, type Company, type Data, type DocType, type DocumentSettings, type Quote, type SellerKey, type SellerProfile, type Template} from './domain.ts';
+import {createQuote, product, scheme, today, validDecimal, type PackingInfo, type Product, type TradeDocument, type ContractDefaults, type BankInfo, type Company, type Data, type DocType, type DocumentSettings, type Quote, type SellerKey, type SellerProfile, type Template} from './domain.ts';
 
-export const docPrefixes: Record<DocType, string> = { proforma: 'PI-', commercial: 'CI-', packing: 'PL-' };
-export const docTypes: DocType[] = ['proforma', 'commercial', 'packing'];
+export const docPrefixes: Record<DocType, string> = { proforma: 'PI-', commercial: 'CI-', packing: 'PL-', contract: 'SC-' };
+export const docTypes: DocType[] = ['proforma', 'contract', 'commercial', 'packing'];
 const shipping = ['reference', 'transport', 'loadingPlace', 'destination', 'vehicle', 'shipDate'] as const;
 // Fields each document type stores in addition to seller and buyer identity.
 export const docFields: Record<DocType, readonly (keyof TradeDocument)[]> = {
   proforma: ['bank', 'validUntil', 'incoterm', 'payment', 'leadTime', 'showImages'],
   commercial: ['bank', 'incoterm', 'payment', 'showImages', ...shipping, 'origin', 'marks'],
   packing: [...shipping, 'marks'],
+  contract: ['place', 'prepayment', 'balance', 'inspectionDays', 'latePolicy', 'law', 'forum', 'supplement', 'knownVi'],
 };
 export const sellerNames: Record<SellerKey, string> = { dongming: '东明', huawang: '华旺' };
 export const docTypeFromPath = (value: string | undefined): DocType | undefined => docTypes.find(t => t === value);
 export const isQuotation = (q: Quote) => !q.docType;
 export const documentPath = (q: Quote) => q.docType ? `/documents/${q.docType}/${q.id}` : `/quotes/${q.id}`;
 
+const fixed = () => ({ zh: '', vi: '' });
+export const emptyContractDefaults = (): ContractDefaults => ({ place: fixed(), latePolicy: fixed(), law: fixed(), forum: fixed(), prepayment: '', balance: '', inspectionDays: '' });
 export const emptyBank = (): BankInfo => ({ beneficiary: '', account: '', bank: '', swift: '', bankAddress: '' });
 
 // The quote company keeps both firms: name/address is Dongming, partner is Huawang.
@@ -46,6 +49,13 @@ export function createDocument(type: DocType, template: Template, data: Data): Q
   if (type === 'packing') q.schemes[0].products = [packingProduct()];
   const doc: TradeDocument = { seller: settings.seller, sellerRegistration: profile.registration, buyerAddress: '', buyerRegistration: '' };
   for (const key of docFields[type]) (doc as Record<string, unknown>)[key] = key === 'bank' ? structuredClone(profile.bank) : key === 'showImages' ? true : key === 'origin' ? '中国' : '';
+  if (type === 'contract') {
+    q.schemes[0].products = [];
+    const c = settings.contract ?? emptyContractDefaults();
+    Object.assign(doc, { place: c.place.zh, latePolicy: c.latePolicy.zh, law: c.law.zh, forum: c.forum.zh, prepayment: c.prepayment, balance: c.balance, inspectionDays: c.inspectionDays });
+    // Confirmed Vietnamese for defaults travels with the contract, so later setting edits do not change it.
+    doc.knownVi = [c.place, c.latePolicy, c.law, c.forum].filter(t => t.zh.trim() && t.vi.trim()).map(t => ({ zh: t.zh.trim(), vi: t.vi.trim() }));
+  }
   q.doc = doc;
   return q;
 }

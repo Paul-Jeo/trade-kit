@@ -86,7 +86,10 @@ export async function render(
     throw new ApiError(409, "渲染环境已更新，请重新生成");
   // Validate translation before spawning Python; invalid input must not leave a
   // subprocess waiting for stdin until the render timeout.
-  const translated = localization ? {...applyTranslations(q, localization.entries), _language: "vi"} : q;
+  if (q.docType === "contract" && !localization)
+    throw new ApiError(400, "合同为中越对照，请先生成越南文后预览");
+  // A contract prints Chinese and Vietnamese side by side, so it keeps both versions.
+  const translated = q.docType === "contract" ? {...q, _vi: applyTranslations(q, localization!.entries)} : localization ? {...applyTranslations(q, localization.entries), _language: "vi"} : q;
   // Packing totals are calculated once in TypeScript so the editor and PDF agree.
   const input = q.docType === "packing" ? {...translated, _packing: packingSummary(translated)} : translated;
   const id = randomUUID();
@@ -135,7 +138,7 @@ export async function render(
       id,
       language: localization ? "vi" : "zh",
       ...(localization ? {localizationId:localization.id,localizationVersion:localization.version} : {}),
-      filename: localization ? `${docName}_${q.number.trim()}_越南语版.pdf` : chinesePdfFilename(q.number, docName),
+      filename: q.docType === "contract" ? `${docName}_${q.number.trim()}_中越对照.pdf` : localization ? `${docName}_${q.number.trim()}_越南语版.pdf` : chinesePdfFilename(q.number, docName),
       url: `/api/pdf/${id}/quote.pdf`,
       downloadUrl: `/api/pdf/${id}/quote.pdf?download=1`,
       pages: result.pages.map((p: { file: string }) => ({

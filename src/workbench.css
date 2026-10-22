@@ -388,3 +388,5 @@
 .packing-entry input {width:100%;min-width:56px;}
 .packing-entry td[data-field="name"] input {min-width:110px;}
 .packing-entry input::placeholder {color:#555;}
+.known-vi {display:block;margin:-6px 0 10px;font-size:12px;color:#39775b;}
+.contract-note {margin-top:14px;padding:10px 12px;background:#fff8e6;border:1px solid #f0dca8;font-size:12px;line-height:1.7;color:#5c4a1a;}

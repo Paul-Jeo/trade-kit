@@ -60,6 +60,9 @@ VI_LABELS={
  '固定费用：':'Phí cố định: ','固定费用（另收）：':'Phí cố định (tính riêng): ','本款合计':'Tổng cộng','共同条款':'Điều khoản chung','折扣金额':'Giảm giá','本方案合计':'Tổng phương án','报价合计':'Tổng báo giá',
  '共同条款（适用于：':'Điều khoản chung (áp dụng cho: ',' 个报价方案（名称见本块标题）':' (tên xem tại tiêu đề)', '适用于第 ':'Áp dụng cho phương án ',
 }
+# A Latin phrase (letters, digits, spaces, light punctuation and escaped entities) with at least one Vietnamese letter.
+_LATIN_RUN=r'[A-Za-z0-9\u00c0-\u024f\u1e00-\u1eff .,()/&;\-]*'
+VIETNAMESE_WORD=re.compile(_LATIN_RUN+r'[\u00c0-\u024f\u1e00-\u1eff]'+_LATIN_RUN)
 def localized_label(text):return VI_LABELS.get(text,text) if LANGUAGE=='vi' else text
 
 def visible(field):return field.get('showInPdf') is not False
@@ -133,6 +136,10 @@ def paragraph(value, size=8.8, bold=False, color=INK, align=TA_LEFT, latin=False
         # Latin numbers use Arial; Chinese units retain the Chinese font.
         font='latin_bold' if bold else 'latin'
         text=re.sub(r'[\x20-\x7e]+',lambda m:f'<font name="{font}">{m.group()}</font>',text)
+    else:
+        # The Chinese font lacks many Vietnamese letters; whole Vietnamese phrases use Arial.
+        font='latin_bold' if bold else 'latin'
+        text=VIETNAMESE_WORD.sub(lambda m:f'<font name="{font}">{m.group()}</font>',text)
     return Paragraph(text.replace('\n','<br/>'), ParagraphStyle('q',fontName=('latin_bold' if bold else 'latin') if LANGUAGE=='vi' else ('zh_bold' if bold else 'zh'),fontSize=size,leading=size*1.35,textColor=color,wordWrap=None if LANGUAGE=='vi' else 'CJK',alignment=align,splitLongWords=True,rightIndent=1.5))
 
 def model_paragraph(value, width, latin=False):
@@ -283,8 +290,9 @@ class NumberedCanvas(Canvas):
             self.__dict__.update(state); w,h=self._pagesize
             self.setStrokeColor(BLUE); self.setLineWidth(.5); self.line(self.margin,37,w-self.margin,37)
             self.setFillColor(INK); self.setFont('latin' if LANGUAGE=='vi' else 'zh',8)
-            self.drawString(self.margin,24,self.quote['number'] if self.quote.get('docType')=='packing' else f"{self.quote['number']} | {self.quote['currency']}")
-            self.drawRightString(w-self.margin,24,f'Trang {self._pageNumber} / {count}' if LANGUAGE=='vi' else f'第 {self._pageNumber} / {count} 页')
+            self.drawString(self.margin,24,self.quote['number'] if self.quote.get('docType') in ('packing','contract') else f"{self.quote['number']} | {self.quote['currency']}")
+            if self.quote.get('docType')=='contract':self.setFont('zh',8);self.drawRightString(w-self.margin,24,f'第 {self._pageNumber} / {count} 页 · Trang {self._pageNumber} / {count}')
+            else:self.drawRightString(w-self.margin,24,f'Trang {self._pageNumber} / {count}' if LANGUAGE=='vi' else f'第 {self._pageNumber} / {count} 页')
             Canvas.showPage(self)
         Canvas.save(self)
 
@@ -350,10 +358,83 @@ def document_closing(q,heading,w):
     else:story.append(block)
     return story
 
+BLANK='________________'
+def render_contract(q,target):
+    """Bilingual sales contract following the user's 玻璃器皿购销合同（简版）; clause text is fixed."""
+    global LANGUAGE
+    if '_vi' not in q:raise ValueError('合同为中越对照，请先生成越南文后预览')
+    z,v=q,q['_vi'];zd,vd=z['doc'],v['doc']
+    margin=40
+    def zh(text,size=9.5,bold=False,align=TA_LEFT):
+        global LANGUAGE
+        LANGUAGE='zh';return paragraph(text,size,bold,align=align)
+    def vi(text,size=9.3,bold=False,align=TA_LEFT,color=INK):
+        global LANGUAGE
+        LANGUAGE='vi';result=paragraph(text,size,bold,color,align);LANGUAGE='zh';return result
+    fill=lambda x:x.strip() or BLANK
+    pair=lambda a,b:a if a.strip()==b.strip() else f'{a} / {b}'
+    contact=lambda r:' / '.join(x for x in [r['customerContact'],r['phone']] if x.strip())
+    seller_contact=lambda r:' / '.join(x for x in [r['company']['contact'],r['company']['phone']] if x.strip())
+    reg=REGISTRATION_LABELS[zd['seller']].rstrip('：')
+    cur=z['currency'];known=('CNY','VND','USD')
+    box=lambda code:'■' if cur==code else '□'
+    other=cur if cur not in known else ''
+    currency_zh=' '.join(f'{box(c)} {c}' for c in known)+f" {'■' if other else '□'} 其他：{other or '________'}"
+    currency_vi=' '.join(f'{box(c)} {c}' for c in known)+f" {'■' if other else '□'} Khác: {other or '________'}"
+    sections=[
+     ('一、合同双方','1. Thông tin các bên',
+      [f"甲方（卖方）：{fill(z['company']['name'])}   注册地址：{fill(z['company']['address'])}",f"{reg}：{fill(zd['sellerRegistration'])}   联系人/电话：{fill(seller_contact(z))}",
+       f"乙方（买方）：{fill(z['customer'])}   注册地址：{fill(zd['buyerAddress'])}",f"企业注册号/税号：{fill(zd['buyerRegistration'])}   联系人/电话：{fill(contact(z))}"],
+      [f"Bên A (Bên bán): {fill(v['company']['name'])}   Địa chỉ: {fill(v['company']['address'])}",f"Mã đăng ký doanh nghiệp: {fill(vd['sellerRegistration'])}   Người liên hệ/Điện thoại: {fill(seller_contact(v))}",
+       f"Bên B (Bên mua): {fill(v['customer'])}   Địa chỉ: {fill(vd['buyerAddress'])}",f"Mã đăng ký doanh nghiệp/Mã số thuế: {fill(vd['buyerRegistration'])}   Người liên hệ/Điện thoại: {fill(contact(v))}"]),
+     ('二、产品、数量及价格','2. Sản phẩm, số lượng và giá',
+      ['产品名称、型号、规格、数量、单价及总金额以双方确认的订单/报价单为准。订单及确认的产品图纸、样品可作为本合同附件。结算币种：'+currency_zh],
+      ['Tên sản phẩm, mã hàng, quy cách, số lượng, đơn giá và tổng giá trị căn cứ vào đơn đặt hàng/báo giá được hai bên xác nhận. Đơn hàng, bản vẽ và mẫu đã xác nhận có thể là phụ lục hợp đồng. Đồng tiền thanh toán: '+currency_vi]),
+     ('三、付款方式','3. Phương thức thanh toán',
+      [f"乙方支付订单总金额的{fill(zd['prepayment'])}%作为预付款；余款{fill(zd['balance'])}%应在发货前付清。甲方在收到约定款项后按订单安排备货或发货。收款账户以甲方书面提供的信息为准。"],
+      [f"Bên B thanh toán trước {fill(zd['prepayment'])}% tổng giá trị đơn hàng; {fill(zd['balance'])}% còn lại phải được thanh toán đầy đủ trước khi giao hàng. Bên A chuẩn bị hoặc giao hàng theo đơn sau khi nhận đủ khoản tiền đến hạn. Tài khoản nhận tiền theo thông tin Bên A cung cấp bằng văn bản."]),
+     ('四、交货方式及费用','4. Giao hàng và chi phí',
+      ['每笔订单应明确交货模式、地点、预计交期及运输费用承担方。可选择中国发货至越南或越南本地供货。出口/进口清关、税费、运输及保险责任按订单约定执行。采用贸易术语时，应注明指定地点及适用版本。'],
+      ['Mỗi đơn hàng phải ghi rõ phương thức, địa điểm, thời hạn giao hàng dự kiến và bên chịu chi phí vận chuyển. Có thể giao từ Trung Quốc sang Việt Nam hoặc cung cấp hàng tại Việt Nam. Trách nhiệm thông quan xuất/nhập khẩu, thuế phí, vận chuyển và bảo hiểm theo thỏa thuận trong đơn hàng. Nếu sử dụng điều kiện thương mại, phải ghi rõ địa điểm và phiên bản áp dụng.']),
+     ('五、质量及验收','5. Chất lượng và nghiệm thu',
+      [f"产品应符合双方确认的规格、样品及质量要求。乙方应在收货后{fill(zd['inspectionDays'])}个工作日内检查数量、型号、包装及明显外观问题；隐蔽质量问题应在发现后及时书面通知并提供合理证据。经确认属于责任方的问题，双方协商补发、更换、折价或退款等处理方式。"],
+      [f"Sản phẩm phải phù hợp với quy cách, mẫu và yêu cầu chất lượng đã được hai bên xác nhận. Trong vòng {fill(zd['inspectionDays'])} ngày làm việc kể từ khi nhận hàng, Bên B kiểm tra số lượng, mã hàng, bao bì và lỗi ngoại quan rõ ràng; lỗi tiềm ẩn phải được thông báo bằng văn bản ngay sau khi phát hiện kèm bằng chứng hợp lý. Đối với vấn đề được xác nhận thuộc trách nhiệm của một bên, hai bên thương lượng việc giao bù, đổi hàng, giảm giá hoặc hoàn tiền."]),
+     ('六、违约及不可抗力','6. Vi phạm và bất khả kháng',
+      [f"任何一方违约并造成损失的，应依本合同及适用法律承担相应责任。逾期付款、逾期交货的处理方式：{fill(zd['latePolicy'])}。因适用法律认可的不可抗力导致无法履约的，受影响方应及时通知另一方并提供合理证明，双方协商处理。"],
+      [f"Bên vi phạm hợp đồng gây thiệt hại phải chịu trách nhiệm theo hợp đồng và pháp luật áp dụng. Cách xử lý chậm thanh toán/chậm giao hàng: {fill(vd['latePolicy'])}. Nếu sự kiện bất khả kháng được pháp luật áp dụng công nhận khiến một bên không thể thực hiện nghĩa vụ, bên bị ảnh hưởng phải thông báo kịp thời và cung cấp bằng chứng hợp lý; hai bên thương lượng giải quyết."]),
+     ('七、适用法律及争议解决','7. Luật áp dụng và giải quyết tranh chấp',
+      [f"适用法律：{fill(zd['law'])}。争议应先友好协商；协商不成，提交以下机构/法院处理：{fill(zd['forum'])}。签署前应确认该约定有效且适用于跨境交易。"],
+      [f"Luật áp dụng: {fill(vd['law'])}. Tranh chấp trước hết được giải quyết bằng thương lượng; nếu không thành, đưa đến cơ quan trọng tài/tòa án sau: {fill(vd['forum'])}. Trước khi ký, cần xác nhận thỏa thuận này có hiệu lực và phù hợp với giao dịch xuyên biên giới."]),
+     ('八、合同生效及语言','8. Hiệu lực và ngôn ngữ',
+      ['本合同自双方授权代表签字并按约定盖章（如适用）之日起生效。中文与越南文文本并列，双方约定中文为优先解释文本；其法律效力应经专业人士核实。本合同未约定事项由双方书面协商确认。'],
+      ['Hợp đồng có hiệu lực kể từ ngày đại diện được ủy quyền của hai bên ký và đóng dấu theo thỏa thuận (nếu có). Hợp đồng được lập bằng tiếng Trung và tiếng Việt; hai bên thỏa thuận bản tiếng Trung được ưu tiên giải thích, nhưng hiệu lực pháp lý cần được chuyên gia kiểm tra. Các vấn đề chưa quy định sẽ được hai bên thống nhất bằng văn bản.']),
+    ]
+    if zd['supplement'].strip():
+        sections.append(('九、补充条款','9. Điều khoản bổ sung',[x for x in zd['supplement'].split('\n') if x.strip()],[x for x in vd['supplement'].split('\n') if x.strip()]))
+    doc=BaseDocTemplate(str(target),pagesize=A4,leftMargin=margin,rightMargin=margin,topMargin=36,bottomMargin=52,title=z['number']+' 销售合同',author=z['company']['name'],allowSplitting=True)
+    w=doc.width
+    doc.addPageTemplates(PageTemplate(id='contract',frames=[Frame(doc.leftMargin,doc.bottomMargin,doc.width,doc.height,leftPadding=0,rightPadding=0,topPadding=0,bottomPadding=0)]))
+    story=[zh('玻璃器皿购销合同（简版）',17,True,TA_CENTER),Spacer(1,4),vi('HỢP ĐỒNG MUA BÁN SẢN PHẨM THỦY TINH',12.5,True,TA_CENTER,BLUE),Spacer(1,14),
+        zh(f"合同编号 / Số hợp đồng：{fill(z['number'])}\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0签订日期 / Ngày ký：{fill(z['date'])}"),Spacer(1,3),
+        zh('签订地点 / Địa điểm ký：'+fill(pair(zd['place'],vd['place']))),Spacer(1,10)]
+    for heading_zh,heading_vi,zh_lines,vi_lines in sections:
+        block=[zh(heading_zh+' / '+heading_vi,10.3,True),Spacer(1,4)]+[x for line in zh_lines for x in (zh(line),Spacer(1,2))]+[Spacer(1,2)]+[x for line in vi_lines for x in (vi(line,color=HexColor('#3d4a5c')),Spacer(1,2))]
+        rule=Table([[block]],colWidths=[w]);rule.setStyle(TableStyle([('LINEABOVE',(0,0),(-1,0),.5,LINE),('LEFTPADDING',(0,0),(-1,-1),0),('RIGHTPADDING',(0,0),(-1,-1),0),('TOPPADDING',(0,0),(-1,-1),7),('BOTTOMPADDING',(0,0),(-1,-1),7)]))
+        story.append(rule)
+    def party(title_zh,title_vi,name):
+        return [zh(f'{title_zh} / {title_vi}',9.5,True),Spacer(1,6),zh('公司名称：'+name,9.2),Spacer(1,18),zh('授权代表签字：',9.2),Spacer(1,22),zh('盖章（如适用）：',9.2),Spacer(1,22),zh('日期：',9.2)]
+    sign=Table([[party('甲方（卖方）','BÊN A (BÊN BÁN)',z['company']['name']),party('乙方（买方）','BÊN B (BÊN MUA)',z['customer'])]],colWidths=[w/2,w/2])
+    sign.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('BOX',(0,0),(-1,-1),.5,LINE),('LINEBEFORE',(1,0),(1,0),.5,LINE),('LEFTPADDING',(0,0),(-1,-1),10),('TOPPADDING',(0,0),(-1,-1),10),('BOTTOMPADDING',(0,0),(-1,-1),14)]))
+    story.append(KeepTogether([Spacer(1,8),zh('签署页 / Trang ký',10.3,True),Spacer(1,6),sign]))
+    LANGUAGE='zh'
+    doc.build(story,canvasmaker=lambda *a,**kw:NumberedCanvas(*a,quote=q,margin=margin,**kw))
+    return finish(q,target,[])
+
 def render(q,target):
     global BLUE,FONT_SCALE,IMAGE_SCALE,LAYOUT,HEADER_TEXT,HEADER_FILL,LANGUAGE,DOC
     LANGUAGE=q.get('_language','zh')
     DOC=q.get('docType')
+    if DOC=='contract':return render_contract(q,target)
     if DOC is not None and DOC not in DOC_TITLES:raise ValueError('不支持的单证类型')
     if LANGUAGE not in ('zh','vi'):raise ValueError('不支持的语言')
     if not q.get('schemes'): raise ValueError('请至少添加一个报价方案')
@@ -656,6 +737,9 @@ def render(q,target):
     # A last-module spacer must not create a page containing only a footer.
     while story and isinstance(story[-1],Spacer):story.pop()
     doc.build(story,canvasmaker=lambda *a,**kw:NumberedCanvas(*a,quote=q,margin=margin,**kw))
+    return finish(q,target,warnings)
+
+def finish(q,target,warnings):
     reader=PdfReader(str(target)); page_count=len(reader.pages)
     if page_count>100:raise ValueError('报价超过100页，请拆分后生成')
     pdf=pdfium.PdfDocument(str(target)); pages=[]

@@ -61,15 +61,16 @@ export function LivePdf({quote, enabled, localization, onReady, cache, disabledR
   </div>;
 }
 
-export function LiveQuotePreview({quote,saved,onReady,onLocate,title='报价预览'}: {quote:Quote;saved:boolean;title?:string;onLocate?:(issue:QuoteIssue)=>void;onReady:(ready:ReadyPdf|null)=>void}) {
-  const [language,setLanguage]=useState('zh');
+export function LiveQuotePreview({quote,saved,onReady,onLocate,title='报价预览',bilingual=false}: {quote:Quote;saved:boolean;title?:string;bilingual?:boolean;onLocate?:(issue:QuoteIssue)=>void;onReady:(ready:ReadyPdf|null)=>void}) {
+  // A bilingual document has one PDF that always needs the Vietnamese text.
+  const [language,setLanguage]=useState(bilingual?'vi':'zh');
   const confirmDiscard=useConfirmDiscard();
   const cache=useRef(new Map<string,PdfResult>());
   const errors=quoteIssues(quote);
   const ready=saved&&!errors.length;
   const chooseLanguage=async(value:string)=>{if(value!==language&&await confirmDiscard()){onReady(null);setLanguage(value);}};
   return <aside className="live-preview" aria-label="常驻报价预览">
-    <div className="live-preview-heading"><h2>{title}</h2><div className="language-tabs" role="group" aria-label="预览语言"><button aria-pressed={language==='zh'} onClick={()=>chooseLanguage('zh')}>中文</button><button aria-pressed={language==='vi'} onClick={()=>chooseLanguage('vi')}>越南语</button></div></div>
+    <div className="live-preview-heading"><h2>{title}</h2>{bilingual?<span className="badge">中越对照</span>:<div className="language-tabs" role="group" aria-label="预览语言"><button aria-pressed={language==='zh'} onClick={()=>chooseLanguage('zh')}>中文</button><button aria-pressed={language==='vi'} onClick={()=>chooseLanguage('vi')}>越南语</button></div>}</div>
     {language==='zh'?<LivePdf cache={cache} quote={quote} enabled={ready} disabledReason={!saved?'等待保存当前内容':`已保存，${errors.length} 项内容待补齐`} onReady={onReady}/>:ready?<div className="live-translation"><TranslationPreview quote={quote} embedded onInvalidate={()=>onReady(null)} renderPdf={(localization)=><LivePdf cache={cache} quote={quote} enabled={ready} localization={localization} onReady={onReady}/>}/></div>:<div className="preview-placeholder"><strong>先完成当前报价</strong><p>内容保存后可读取译文。修改中文内容后，需要核对对应的越南语版本。</p></div>}
     {!!errors.length&&<details className="preview-validation"><summary>还有 {errors.length} 项待填写</summary><ul>{errors.map((e,i)=><li key={i}><button onClick={()=>onLocate?.(e)}>{e.message} →</button></li>)}</ul></details>}
   </aside>;
