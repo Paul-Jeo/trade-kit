@@ -1,6 +1,7 @@
 import { parseImage } from "./images.ts";
 import { validateTemplateConfig } from "./template-validation.ts";
 import type { Data } from "../src/domain.ts";
+import { docFields } from "../src/documents.ts";
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -124,14 +125,24 @@ export function validateData(value: unknown): Data {
     }
   };
   const tradeDocument = (q: any) => {
-    if (q.docType !== "proforma") fail("单证类型无效");
+    const fields = (docFields as Record<string, readonly string[]>)[q.docType];
+    if (!fields) fail("单证类型无效");
     const v = q.doc;
-    keys(v, ["seller", "sellerRegistration", "bank", "buyerAddress", "buyerRegistration", "validUntil", "incoterm", "payment", "leadTime", "showImages"]);
+    keys(v, ["seller", "sellerRegistration", "buyerAddress", "buyerRegistration", ...fields]);
     seller(v.seller);
-    ["sellerRegistration", "buyerAddress", "buyerRegistration", "validUntil", "incoterm", "payment", "leadTime"].forEach((k) => text(v[k]));
-    bank(v.bank);
-    bool(v.showImages);
+    ["sellerRegistration", "buyerAddress", "buyerRegistration"].forEach((k) => text(v[k]));
+    for (const k of fields) {
+      if (!(k in v)) fail("单证字段缺失");
+      if (k === "bank") bank(v.bank);
+      else if (k === "showImages") bool(v.showImages);
+      else text(v[k]);
+    }
     if (q.mode !== "order" || q.schemes.length !== 1 || q.schemes[0].kind !== undefined) fail("单证应只有一组按数量计价的产品");
+  };
+  const packing = (v: any) => {
+    const ks = ["packing", "perCarton", "netPerCarton", "grossPerCarton", "length", "width", "height", "cartons", "netWeight", "grossWeight", "volume"];
+    keys(v, ks);
+    ks.forEach((k) => text(v[k]));
   };
   const template = (v: any) => {
     keys(v, [
@@ -314,6 +325,7 @@ export function validateData(value: unknown): Data {
       }
       s.products.forEach((p: any) => {
         keys(p, [
+          "packing",
           "id",
           "name",
           "model",
@@ -329,6 +341,10 @@ export function validateData(value: unknown): Data {
         );
         image(p.image);
         extras(p.extras);
+        if (p.packing !== undefined) {
+          if (q.docType !== "packing") fail("只有装箱单可以包含包装数据");
+          packing(p.packing);
+        }
         p.extras.forEach((f: any) => {
           if (
             f.columnKey &&

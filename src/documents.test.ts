@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {seed, product, quoteIssues, company} from './domain.ts';
-import {createDocument, defaultDocumentSettings, nextDocumentNumber} from './documents.ts';
+import {createDocument, defaultDocumentSettings, nextDocumentNumber, packingProduct, packingRow, packingSummary, formatMeasure} from './documents.ts';
 import {translationFields} from './localization.ts';
 import {companyVietnamese} from './company-vietnamese.ts';
 import {validateData} from '../server/validation.ts';
@@ -15,8 +15,8 @@ test('a new PI snapshots the configured seller and bank, with one order-priced p
  assert.equal(q.docType,'proforma');assert.match(q.number,/^PI-\d{10}$/);assert.equal(q.mode,'order');
  assert.equal(q.schemes.length,1);assert.equal(q.schemes[0].kind,undefined);assert.deepEqual(q.sharedTerms,[]);
  assert.equal(q.company.name,d.company.name);assert.equal(q.company.partner,'');
- assert.equal(q.doc!.sellerRegistration,'91130582TEST');assert.equal(q.doc!.bank.account,'6222');
- d.documentSettings!.profiles.dongming.bank.account='changed';assert.equal(q.doc!.bank.account,'6222');
+ assert.equal(q.doc!.sellerRegistration,'91130582TEST');assert.equal(q.doc!.bank!.account,'6222');
+ d.documentSettings!.profiles.dongming.bank.account='changed';assert.equal(q.doc!.bank!.account,'6222');
 });
 test('switching the seller setting makes new documents use Huawang',()=>{
  const d=seed();d.documentSettings=defaultDocumentSettings(d.company);d.documentSettings.seller='huawang';
@@ -42,8 +42,45 @@ test('server validation accepts PI documents and settings and rejects malformed 
  const orphan=structuredClone(d);delete orphan.quotes[0].docType;assert.throws(()=>validateData(orphan),/单证类型/);
 });
 test('PI translation covers buyer address and trade terms; names and bank stay preserved',()=>{
- const {q}=pi();Object.assign(q.doc!,{buyerAddress:'河内市',incoterm:'FOB 天津',payment:'T/T',leadTime:'25 天'});q.doc!.bank.bank='中国银行';q.customer='越南客户';
+ const {q}=pi();Object.assign(q.doc!,{buyerAddress:'河内市',incoterm:'FOB 天津',payment:'T/T',leadTime:'25 天'});q.doc!.bank!.bank='中国银行';q.customer='越南客户';
  const fields=Object.fromEntries(translationFields(q).map(f=>[f.id,f]));
  assert.equal(fields['doc/buyerAddress'].mode,'translate');assert.equal(fields['doc/incoterm'].mode,'translate');assert.equal(fields['doc/leadTime'].mode,'translate');
  assert.equal(fields['doc/bank/bank'].mode,'preserve');assert.equal(fields['customer'].mode,'preserve');
+});
+
+const make=(type:'commercial'|'packing')=>{const d=seed();const q=createDocument(type,d.templates[0],d);d.quotes.unshift(q);return {d,q};};
+test('CI and packing list carry only their own fields and default values',()=>{
+ const ci=make('commercial').q;assert.match(ci.number,/^CI-/);assert.equal(ci.doc!.origin,'中国');assert.ok(ci.doc!.bank);assert.equal(ci.doc!.validUntil,undefined);assert.equal(ci.doc!.marks,'');
+ const pl=make('packing').q;assert.match(pl.number,/^PL-/);assert.equal(pl.doc!.bank,undefined);assert.equal(pl.doc!.incoterm,undefined);assert.equal(pl.schemes[0].products[0].packing!.packing,'纸箱');
+});
+test('packing rows round cartons up and derive weight and volume; overrides win',()=>{
+ const p={...packingProduct(),quantity:'5001',packing:{...packingProduct().packing!,perCarton:'200',netPerCarton:'9.5',grossPerCarton:'11',length:'52',width:'42',height:'30'}};
+ let r=packingRow(p);assert.equal(formatMeasure(r.value.cartons,'cartons'),'26');assert.equal(formatMeasure(r.value.netWeight,'netWeight'),'247.00');assert.equal(formatMeasure(r.value.grossWeight,'grossWeight'),'286.00');assert.equal(formatMeasure(r.value.volume,'volume'),'1.704');
+ p.packing.cartons='25';r=packingRow(p);assert.equal(formatMeasure(r.auto.cartons,'cartons'),'26');assert.equal(formatMeasure(r.value.netWeight,'netWeight'),'237.50');
+ p.packing.grossWeight='300';assert.equal(formatMeasure(packingRow(p).value.grossWeight,'grossWeight'),'300.00');
+ const empty=packingRow(packingProduct());assert.equal(empty.value.cartons,null);assert.equal(empty.value.volume,null);
+});
+test('packing totals sum rows and show quantity only for one unit',()=>{
+ const {q}=make('packing');const base=packingProduct().packing!;
+ q.schemes[0].products=[{...packingProduct(),name:'A',quantity:'1000',unit:'瓶',packing:{...base,perCarton:'100',netPerCarton:'5'}},{...packingProduct(),name:'B',quantity:'500',unit:'瓶',packing:{...base,perCarton:'100',netPerCarton:'5'}}];
+ let t=packingSummary(q).totals;assert.equal(t.cartons,'15');assert.equal(t.netWeight,'75.00');assert.equal(t.quantity,'1,500 瓶');
+ q.schemes[0].products[1].unit='个';t=packingSummary(q).totals;assert.equal(t.quantity,'');
+});
+test('packing lists skip price checks but reject unreadable packing numbers',()=>{
+ const {q}=make('packing');q.customer='C';Object.assign(q.schemes[0].products[0],{name:'A',quantity:'10'});
+ assert.deepEqual(quoteIssues(q),[]);
+ q.schemes[0].products[0].packing!.perCarton='abc';assert.ok(quoteIssues(q).some(i=>i.message.includes('每箱数量应填写有效数字')));
+});
+test('server validation keeps packing data on packing lists and rejects fields of other types',()=>{
+ const {d,q}=make('packing');q.customer='C';Object.assign(q.schemes[0].products[0],{name:'A',quantity:'10'});
+ assert.doesNotThrow(()=>validateData(d));
+ const wrong=structuredClone(d);(wrong.quotes[0].doc as any).incoterm='FOB';assert.throws(()=>validateData(wrong),/未知字段/);
+ const ci=make('commercial');ci.q.customer='C';ci.q.schemes[0].products=[{...product(),name:'A',quantity:'1',price:'1',packing:packingProduct().packing}];assert.throws(()=>validateData(ci.d),/只有装箱单/);
+ const missing=make('commercial');delete missing.q.doc!.marks;assert.throws(()=>validateData(missing.d),/缺失/);
+});
+test('shipping marks and vehicle numbers stay verbatim; places and packing kinds are translated',()=>{
+ const {q}=make('packing');Object.assign(q.doc!,{marks:'唛头 A',vehicle:'冀E12345',loadingPlace:'河北邢台',transport:'陆运'});
+ const fields=Object.fromEntries(translationFields(q).map(f=>[f.id,f]));
+ assert.equal(fields['doc/marks'].mode,'preserve');assert.equal(fields['doc/vehicle'].mode,'preserve');assert.equal(fields['doc/loadingPlace'].mode,'translate');assert.equal(fields['doc/transport'].mode,'translate');
+ assert.ok(Object.keys(fields).some(id=>id.endsWith('/packing')));
 });

@@ -8,6 +8,7 @@ export type TranslationEntry = TranslationField & { text: string; origin: 'fixed
 export type Localization = { id: string; quoteId: string; revision: number; version: number; status: 'queued' | 'running' | 'succeeded' | 'failed'; entries: TranslationEntry[]; error?: string; usage?: { input: number; output: number; requests: number; elapsedMs: number; reused: number }; model: string };
 const fixed: Record<string,string> = {
  '香氛瓶':'Chai đựng hương thơm',
+ '纸箱':'Thùng carton','木箱':'Thùng gỗ','托盘':'Pallet',
  '序号':'STT','产品名称':'Tên sản phẩm','产品图片':'Hình ảnh','产品型号':'Mã sản phẩm','型号':'Mã sản phẩm','规格与配件':'Quy cách và phụ kiện','数量':'Số lượng','单价':'Đơn giá','金额':'Thành tiền','单位':'Đơn vị',
  '瓶':'chai','个':'cái','只':'cái','套':'bộ','箱':'thùng','件':'cái','杯':'cốc','包装':'Đóng gói','材质':'Chất liệu','颜色':'Màu sắc','容量':'Dung tích','交期':'Thời gian xuất hàng','付款方式':'Phương thức thanh toán','备注':'Ghi chú','模具费':'Phí khuôn','打样费':'Phí làm mẫu','运费':'Phí vận chuyển',
 };
@@ -32,11 +33,16 @@ export function translationFields(q: Quote): TranslationField[] {
  }
  for(const k of ['customer','customerContact'] as const)add(k,[k],q[k],'客户名称或联系人','preserve');
  if(q.doc){
-  add('doc/buyerAddress',['doc','buyerAddress'],q.doc.buyerAddress,'买方地址');
-  for(const [k,context] of [['incoterm','贸易术语及指定地点'],['payment','付款方式'],['leadTime','交货期']] as const)add(`doc/${k}`,['doc',k],q.doc[k],context);
-  add('doc/bank/bank',['doc','bank','bank'],q.doc.bank.bank,'开户银行名称','preserve');
-  add('doc/bank/bankAddress',['doc','bank','bankAddress'],q.doc.bank.bankAddress,'银行地址','preserve');
-  add('doc/bank/beneficiary',['doc','bank','beneficiary'],q.doc.bank.beneficiary,'收款人户名','preserve');
+  const doc=q.doc;
+  add('doc/buyerAddress',['doc','buyerAddress'],doc.buyerAddress,'买方地址');
+  for(const [k,context] of [['incoterm','贸易术语及指定地点'],['payment','付款方式'],['leadTime','交货期'],['transport','运输方式'],['loadingPlace','起运地'],['destination','目的地'],['origin','原产地']] as const)add(`doc/${k}`,['doc',k],doc[k]??'',context);
+  // Identifiers and shipping marks must match the goods and other papers exactly.
+  for(const [k,context] of [['reference','合同号或单据号'],['vehicle','车牌号或船名航次'],['marks','唛头']] as const)add(`doc/${k}`,['doc',k],doc[k]??'',context,'preserve');
+  if(doc.bank){
+   add('doc/bank/bank',['doc','bank','bank'],doc.bank.bank,'开户银行名称','preserve');
+   add('doc/bank/bankAddress',['doc','bank','bankAddress'],doc.bank.bankAddress,'银行地址','preserve');
+   add('doc/bank/beneficiary',['doc','bank','beneficiary'],doc.bank.beneficiary,'收款人户名','preserve');
+  }
  }
  extras(q.extras,['extras'],'quote');
  q.sharedTerms?.forEach((term,i)=>add(`term/${term.id}`,['sharedTerms',i,'text'],term.text,'整单共用报价条款，保留段内换行'));
@@ -57,6 +63,7 @@ export function translationFields(q: Quote): TranslationField[] {
    add(`${id}/name`,[...pp,'name'],p.name,'产品名称');
    p.spec.split('\n').forEach((source,line)=>{if(source.trim())fields.push({id:`${id}/spec/line/${line}`,path:[...pp,'spec'],source,context:'产品规格',mode:'translate',line});});
    add(`${id}/unit`,[...pp,'unit'],p.unit,'计量单位');
+   if(p.packing)add(`${id}/packing`,[...pp,'packing','packing'],p.packing.packing,'包装方式');
    extras(p.extras,[...pp,'extras'],id);
   });
  });return fields;

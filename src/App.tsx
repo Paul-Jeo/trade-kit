@@ -5,7 +5,7 @@ import {termLines, termGroups, quoteRegions} from './quote-regions';
 import {useConfirmDiscard,useHasUnsavedChanges} from './UnsavedChanges';
 import {CompanyDefaultsEditor} from './CompanyDefaultsEditor';
 import {DocumentSettingsEditor} from './DocumentSettings';
-import {createDocument, docTypeFromPath, documentPath, documentSettings, isQuotation} from './documents';
+import {createDocument, docTypeFromPath, documentPath, documentSettings, emptyPacking, formatMeasure, isQuotation, packingProduct, packingRow, packingSummary} from './documents';
 import {LiveQuotePreview, SplitWorkspace, type ReadyPdf} from './LiveQuotePreview';
 import {schemeTotalLabel} from './domain';
 import { TranslationPreview, TranslationSettings } from "./TranslationPreview";
@@ -20,8 +20,8 @@ import { PdfHistory } from './PdfHistory';
 import { PdfPreview } from './PdfPreview';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useNavigate, useParams, useLocation } from 'react-router-dom';
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowSquareOut, ArrowUp, Buildings, CaretDown, CaretRight, Check, CheckCircle, Copy, FileText, FloppyDisk, GearSix, GlobeHemisphereEast, ImageSquare, Info, MagnifyingGlass, NotePencil, Plus, Receipt, SquaresFour, Trash, Translate, UploadSimple, WarningCircle, X } from '@phosphor-icons/react';
-import { fieldDisplayValue, validDecimal, validOptions, type FieldOption, columnsFor, addProductColumn, moveColumn, reorderColumn, removeProductColumn, setProductField, type ProductColumn, company as initialCompany, copyScheme, createQuote, currencyNames, digits, lineAmount, money, product, quoteErrors, scheme, seed, totals, uid, type Company, type Data, type Extra, type FieldType, type Product, type Quote, type Scheme, type Template, type DocType, type TradeDocument, type BankInfo, docTypeNames, docNumberLabels } from './domain';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowSquareOut, ArrowUp, Buildings, CaretDown, CaretRight, Check, CheckCircle, Copy, FileText, FloppyDisk, GearSix, GlobeHemisphereEast, ImageSquare, Info, MagnifyingGlass, NotePencil, Package, Plus, Receipt, SquaresFour, Trash, Translate, UploadSimple, WarningCircle, X } from '@phosphor-icons/react';
+import { fieldDisplayValue, validDecimal, validOptions, type FieldOption, columnsFor, addProductColumn, moveColumn, reorderColumn, removeProductColumn, setProductField, type ProductColumn, company as initialCompany, copyScheme, createQuote, currencyNames, digits, lineAmount, money, product, quoteErrors, scheme, seed, totals, uid, type Company, type Data, type Extra, type FieldType, type Product, type Quote, type Scheme, type Template, type DocType, type TradeDocument, type BankInfo, type PackingInfo, docTypeNames, docNumberLabels } from './domain';
 
 type Context = { data: Data; setData: (fn: (d: Data) => Data) => void; updateQuote: (id: string, fn: (q: Quote) => void) => void; saveState: string; flush: () => Promise<boolean>; notify: (message: string) => void };
 const Store = createContext<Context>(null!);
@@ -73,7 +73,7 @@ function WorkspaceApp() {
   const [toast, setToast] = useState('');
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 4200); return () => clearTimeout(t); }, [toast]);
   const updateQuote = (id: string, fn: (q: Quote) => void) => setData(d => { const next = structuredClone(d); const q = next.quotes.find(x => x.id === id); if (q) { fn(q); q.revision++; q.updated = new Date().toISOString(); } return next; });
-  return <Store.Provider value={{ data, setData, updateQuote, saveState, flush, notify: setToast }}><ScrollReset /><div className="app-shell workbench-shell"><a className="skip-link" href="#main-content">跳到主要内容</a><aside className="app-sidebar"><Link className="app-wordmark" to="/quotes">Trade Kit</Link><nav aria-label="主导航"><NavLink to="/quotes"><FileText size={18}/>报价单</NavLink><NavLink to="/documents/proforma"><Receipt size={18}/>形式发票</NavLink>{user.role === 'admin' && <><NavLink to="/templates"><SquaresFour size={18}/>模板管理</NavLink><NavLink to="/settings"><GearSix size={18}/>基础设置</NavLink></>}</nav><div className="account-menu"><span>{user.name}</span><button className="btn quiet" onClick={async()=>{if(!(await confirmDiscard()))return;if(await flush()){try{await logout();}catch(e){setToast(readableError(e instanceof Error?e.message:'','退出失败，请重试。'));}}else setToast('请先完成保存或恢复，再退出登录');}}>退出</button></div></aside><main className="main-shell" id="main-content"><PersistenceUI store={store} canImport={user.role === "admin"} />{savedData && !['loading', 'load-failed'].includes(store.phase) && <Routes><Route path="/quotes" element={<QuoteList />} /><Route path="/quotes/new" element={<NewQuoteRoute />} /><Route path="/quotes/:id/edit" element={<EditorRoute />} /><Route path="/quotes/:id/history" element={<HistoryRoute />} /><Route path="/quotes/:id/preview" element={<PreviewRoute />} /><Route path="/documents/:type" element={<DocumentList />} /><Route path="/documents/:type/new" element={<NewDocumentRoute />} /><Route path="/documents/:type/:id/edit" element={<DocumentEditorRoute />} /><Route path="/documents/:type/:id/history" element={<HistoryRoute />} /><Route path="/templates" element={user.role === "admin" ? <TemplateList /> : <Navigate to="/quotes" replace/>} /><Route path="/templates/:id/edit" element={user.role === "admin" ? <TemplateEditorRoute /> : <Navigate to="/quotes" replace/>} /><Route path="/settings" element={user.role === "admin" ? <Settings /> : <Navigate to="/quotes" replace/>} /><Route path="*" element={<Navigate to="/quotes" replace />} /></Routes>}</main>{toast && <div role="status" className="toast"><CheckCircle size={19} weight="fill" />{toast}</div>}</div></Store.Provider>;
+  return <Store.Provider value={{ data, setData, updateQuote, saveState, flush, notify: setToast }}><ScrollReset /><div className="app-shell workbench-shell"><a className="skip-link" href="#main-content">跳到主要内容</a><aside className="app-sidebar"><Link className="app-wordmark" to="/quotes">Trade Kit</Link><nav aria-label="主导航"><NavLink to="/quotes"><FileText size={18}/>报价单</NavLink><NavLink to="/documents/proforma"><Receipt size={18}/>形式发票</NavLink><NavLink to="/documents/commercial"><Receipt size={18}/>商业发票</NavLink><NavLink to="/documents/packing"><Package size={18}/>装箱单</NavLink>{user.role === 'admin' && <><NavLink to="/templates"><SquaresFour size={18}/>模板管理</NavLink><NavLink to="/settings"><GearSix size={18}/>基础设置</NavLink></>}</nav><div className="account-menu"><span>{user.name}</span><button className="btn quiet" onClick={async()=>{if(!(await confirmDiscard()))return;if(await flush()){try{await logout();}catch(e){setToast(readableError(e instanceof Error?e.message:'','退出失败，请重试。'));}}else setToast('请先完成保存或恢复，再退出登录');}}>退出</button></div></aside><main className="main-shell" id="main-content"><PersistenceUI store={store} canImport={user.role === "admin"} />{savedData && !['loading', 'load-failed'].includes(store.phase) && <Routes><Route path="/quotes" element={<QuoteList />} /><Route path="/quotes/new" element={<NewQuoteRoute />} /><Route path="/quotes/:id/edit" element={<EditorRoute />} /><Route path="/quotes/:id/history" element={<HistoryRoute />} /><Route path="/quotes/:id/preview" element={<PreviewRoute />} /><Route path="/documents/:type" element={<DocumentList />} /><Route path="/documents/:type/new" element={<NewDocumentRoute />} /><Route path="/documents/:type/:id/edit" element={<DocumentEditorRoute />} /><Route path="/documents/:type/:id/history" element={<HistoryRoute />} /><Route path="/templates" element={user.role === "admin" ? <TemplateList /> : <Navigate to="/quotes" replace/>} /><Route path="/templates/:id/edit" element={user.role === "admin" ? <TemplateEditorRoute /> : <Navigate to="/quotes" replace/>} /><Route path="/settings" element={user.role === "admin" ? <Settings /> : <Navigate to="/quotes" replace/>} /><Route path="*" element={<Navigate to="/quotes" replace />} /></Routes>}</main>{toast && <div role="status" className="toast"><CheckCircle size={19} weight="fill" />{toast}</div>}</div></Store.Provider>;
 }
 
 function QuoteList() {
@@ -329,7 +329,7 @@ function DocumentList() {
   const {type:raw}=useParams();const type=docTypeFromPath(raw);const {data}=useStore();const navigate=useNavigate();const [search,setSearch]=useState('');
   if(!type)return <NotFound/>;
   const docs=data.quotes.filter(q=>q.docType===type).filter(q=>`${q.number} ${q.customer} ${q.schemes.flatMap(s=>s.products.map(p=>p.name)).join(' ')}`.toLowerCase().includes(search.toLowerCase()));
-  return <div className="page"><div className="page-heading"><div><h1>{docTypeNames[type]}</h1></div><Btn primary onClick={()=>navigate(`/documents/${type}/new`)}><Plus size={18}/>新建{docTypeNames[type]}</Btn></div><section className="record-panel"><div className="table-toolbar"><span/><label className="search"><MagnifyingGlass size={18}/><input aria-label={`搜索${docTypeNames[type]}`} value={search} onChange={e=>setSearch(e.target.value)} placeholder="搜索编号、买方或产品"/></label></div><div className="table-overflow"><table className="records"><thead><tr><th>{docNumberLabels[type]}</th><th>买方 / 产品</th><th>金额</th><th>状态</th><th>日期</th><th>操作</th></tr></thead><tbody>{docs.map(q=>{const t=totals(q.schemes[0],q.currency);return <tr key={q.id}><td><Link className="quote-title" to={`${documentPath(q)}/edit`}><span className="file-icon"><Receipt size={22}/></span><span><strong>{q.number||'未填写编号'}</strong></span></Link></td><td><strong>{q.customer||'未填写买方'}</strong><div className="muted">{[...new Set(q.schemes[0].products.map(p=>p.name).filter(Boolean))].join('、')}</div></td><td className="mono">{t.invalid?'—':`${money(t.total,q.currency)} ${q.currency}`}</td><td><Badge color={q.previewRevision===q.revision?'green':''}>{q.previewRevision===q.revision?'已预览':'草稿'}</Badge></td><td className="mono">{q.date}</td><td><div className="row-actions"><Btn quiet onClick={()=>navigate(`${documentPath(q)}/edit`)}>继续编辑</Btn><Btn quiet onClick={()=>navigate(`${documentPath(q)}/history`)}>历史 PDF</Btn></div></td></tr>;})}</tbody></table></div>{!docs.length&&<Empty title={search?'没有找到记录':`还没有${docTypeNames[type]}`}/>}<div className="table-footer">共 {docs.length} 份</div></section></div>;
+  return <div className="page"><div className="page-heading"><div><h1>{docTypeNames[type]}</h1></div><Btn primary onClick={()=>navigate(`/documents/${type}/new`)}><Plus size={18}/>新建{docTypeNames[type]}</Btn></div><section className="record-panel"><div className="table-toolbar"><span/><label className="search"><MagnifyingGlass size={18}/><input aria-label={`搜索${docTypeNames[type]}`} value={search} onChange={e=>setSearch(e.target.value)} placeholder="搜索编号、客户或产品"/></label></div><div className="table-overflow"><table className="records"><thead><tr><th>{docNumberLabels[type]}</th><th>{type==='proforma'?'买方':'收货人'} / 产品</th><th>{type==='packing'?'箱数':'金额'}</th><th>状态</th><th>日期</th><th>操作</th></tr></thead><tbody>{docs.map(q=>{const t=totals(q.schemes[0],q.currency);return <tr key={q.id}><td><Link className="quote-title" to={`${documentPath(q)}/edit`}><span className="file-icon"><Receipt size={22}/></span><span><strong>{q.number||'未填写编号'}</strong></span></Link></td><td><strong>{q.customer||'未填写'}</strong><div className="muted">{[...new Set(q.schemes[0].products.map(p=>p.name).filter(Boolean))].join('、')}</div></td><td className="mono">{type==='packing'?`${packingSummary(q).totals.cartons} 箱`:t.invalid?'—':`${money(t.total,q.currency)} ${q.currency}`}</td><td><Badge color={q.previewRevision===q.revision?'green':''}>{q.previewRevision===q.revision?'已预览':'草稿'}</Badge></td><td className="mono">{q.date}</td><td><div className="row-actions"><Btn quiet onClick={()=>navigate(`${documentPath(q)}/edit`)}>继续编辑</Btn><Btn quiet onClick={()=>navigate(`${documentPath(q)}/history`)}>历史 PDF</Btn></div></td></tr>;})}</tbody></table></div>{!docs.length&&<Empty title={search?'没有找到记录':`还没有${docTypeNames[type]}`}/>}<div className="table-footer">共 {docs.length} 份</div></section></div>;
 }
 
 function NewDocumentRoute() {
@@ -343,47 +343,82 @@ function NewDocumentRoute() {
 function DocumentEditorRoute() { const {type,id}=useParams();const {data}=useStore();const q=data.quotes.find(x=>x.id===id&&x.docType===docTypeFromPath(type));return q&&q.doc?<DocumentEditor key={q.id} q={q}/>:<NotFound/>; }
 
 const bankLabels:Record<keyof BankInfo,string>={beneficiary:'收款人户名',account:'银行账号',bank:'开户银行',swift:'SWIFT',bankAddress:'银行地址'};
+const sectionTitles:Record<DocType,[string,string,string]>={proforma:['买方与交易信息','产品明细','付款与备注'],commercial:['收货人与发票信息','产品明细','付款与备注'],packing:['收货人与装运信息','装箱明细','备注']};
 function DocumentEditor({q}:{q:Quote}) {
   const {setData,updateQuote,saveState}=useStore();
   const [ready,setReady]=useState<ReadyPdf|null>(null);
   const translationDirty=useHasUnsavedChanges();
   useEffect(()=>{if(ready?.revision===q.revision&&q.previewRevision!==q.revision)setData(d=>({...d,quotes:d.quotes.map(x=>x.id===q.id&&x.revision===ready.revision?{...x,previewRevision:x.revision}:x)}));},[ready?.revision,q.previewRevision,q.revision]);
-  const type=q.docType!;const d=q.doc!;const s=q.schemes[0];const name=docTypeNames[type];
+  const type=q.docType!;const d=q.doc!;const s=q.schemes[0];const name=docTypeNames[type];const titles=sectionTitles[type];
+  const party=type==='proforma'?'买方':'收货人';
   const edit=(fn:(q:Quote)=>void)=>updateQuote(q.id,fn);
   const editDoc=(fn:(d:TradeDocument)=>void)=>edit(x=>fn(x.doc!));
+  const docInput=(label:string,key:'validUntil'|'incoterm'|'payment'|'leadTime'|'reference'|'origin'|'transport'|'loadingPlace'|'destination'|'vehicle'|'shipDate',extra:{type?:string;placeholder?:string}={})=>d[key]!==undefined&&<Input label={label} type={extra.type} placeholder={extra.placeholder} value={d[key]!} onChange={v=>editDoc(x=>{x[key]=v;})}/>;
   const current=ready?.revision===q.revision&&saveState==='已保存'?ready:null;
   return <div className="quote-workbench">
     <header className="workbench-heading"><div className="workbench-title"><Link to={`/documents/${type}`} aria-label={`返回${name}列表`}><ArrowLeft size={20}/></Link><h1>{q.number||`新建${name}`}</h1><Badge>{q.previewRevision===q.revision?'已预览':'草稿'}</Badge><span className={saveState==='已保存'?'saved-label':'pending-label'} role="status">{saveState}</span></div><div className="row-actions"><Link className="btn quiet" to={`${documentPath(q)}/history`}>历史 PDF</Link>{current?<a className="btn primary" href={current.pdf.downloadUrl} download={current.pdf.filename}>下载{current.language==='vi'?'越南语':'中文'} PDF</a>:<button className="btn primary" disabled title="等待当前内容保存并完成预览">下载 PDF</button>}</div></header>
     <SplitWorkspace editor={<>{translationDirty&&<p className="translation-edit-notice" role="status">右侧有未保存的译文，请先保存或取消修改。</p>}<fieldset className="quote-edit-fields" disabled={translationDirty}>
-      <section id="quote-region-客户与报价信息" className="quote-region workbench-info" aria-label="买方与交易信息">
-        <h2 className="quote-region-title">一、买方与交易信息</h2>
+      <section id="quote-region-客户与报价信息" className="quote-region workbench-info" aria-label={titles[0]}>
+        <h2 className="quote-region-title">一、{titles[0]}</h2>
         <div className="quote-info-columns"><div>
-          <Input label="买方名称" value={q.customer} onChange={v=>edit(x=>x.customer=v)} required/>
-          <Input label="买方地址" value={d.buyerAddress} onChange={v=>editDoc(x=>x.buyerAddress=v)}/>
+          <Input label={`${party}名称`} value={q.customer} onChange={v=>edit(x=>x.customer=v)} required/>
+          <Input label={`${party}地址`} value={d.buyerAddress} onChange={v=>editDoc(x=>x.buyerAddress=v)}/>
           <Input label="联系人" value={q.customerContact} onChange={v=>edit(x=>x.customerContact=v)}/>
           <Input label="电话" value={q.phone} onChange={v=>edit(x=>x.phone=v)}/>
           <Input label="税号 / 注册号" value={d.buyerRegistration} onChange={v=>editDoc(x=>x.buyerRegistration=v)}/>
         </div><div>
           <Input label={docNumberLabels[type]} value={q.number} onChange={v=>edit(x=>x.number=v)} required/>
           <Input label="单据日期" type="date" value={q.date} onChange={v=>edit(x=>x.date=v)} required/>
-          <Input label="有效期至" type="date" value={d.validUntil} onChange={v=>editDoc(x=>x.validUntil=v)}/>
-          <Select label="币种" value={q.currency} onChange={v=>edit(x=>x.currency=v)}>{Object.entries(currencyNames).map(([code,label])=><option key={code} value={code}>{label}</option>)}</Select>
-          <Input label="贸易术语" value={d.incoterm} onChange={v=>editDoc(x=>x.incoterm=v)} placeholder="如 FOB 天津"/>
-          <Input label="付款方式" value={d.payment} onChange={v=>editDoc(x=>x.payment=v)}/>
-          <Input label="交货期" value={d.leadTime} onChange={v=>editDoc(x=>x.leadTime=v)}/>
+          {docInput(type==='packing'?'发票号':'合同号 / PI 号','reference')}
+          {docInput('有效期至','validUntil',{type:'date'})}
+          {type!=='packing'&&<Select label="币种" value={q.currency} onChange={v=>edit(x=>x.currency=v)}>{Object.entries(currencyNames).map(([code,label])=><option key={code} value={code}>{label}</option>)}</Select>}
+          {docInput('贸易术语','incoterm',{placeholder:'如 FOB 天津'})}
+          {docInput('付款方式','payment')}
+          {docInput('交货期','leadTime')}
+          {docInput('原产地','origin')}
         </div></div>
-        <p className="document-seller">卖方：{q.company.name||'未设置'}（在基础设置 · 单证资料中修改，只影响新建单证）</p>
+        {d.transport!==undefined&&<><h3 className="document-subtitle">运输信息</h3><div className="form-grid two">
+          {docInput('运输方式','transport')}{docInput('起运地','loadingPlace')}{docInput('目的地','destination')}{docInput('车牌号 / 船名航次','vehicle')}{docInput('发货日期','shipDate',{type:'date'})}
+        </div><Textarea label="唛头" value={d.marks??''} onChange={v=>editDoc(x=>x.marks=v)} rows={3}/></>}
+        <p className="document-seller">{type==='packing'?'发货人':'卖方'}：{q.company.name||'未设置'}（在基础设置 · 单证资料中修改，只影响新建单证）</p>
       </section>
-      <section id="quote-region-产品报价方案" className="quote-region" aria-label="产品明细">
-        <h2 className="quote-region-title">二、产品明细</h2>
-        <label className="check-field"><input type="checkbox" checked={d.showImages} onChange={e=>editDoc(x=>x.showImages=e.target.checked)}/>PDF 显示产品图片</label>
-        <WorkbenchGroup s={s} q={q} index={0} addLabel="添加产品" onEdit={fn=>edit(x=>fn(x.schemes[0]))}/>
+      <section id="quote-region-产品报价方案" className="quote-region" aria-label={titles[1]}>
+        <h2 className="quote-region-title">二、{titles[1]}</h2>
+        {type==='packing'?<PackingTable q={q} onEdit={fn=>edit(x=>fn(x.schemes[0]))}/>:<>
+          <label className="check-field"><input type="checkbox" checked={!!d.showImages} onChange={e=>editDoc(x=>x.showImages=e.target.checked)}/>PDF 显示产品图片</label>
+          <WorkbenchGroup s={s} q={q} index={0} addLabel="添加产品" onEdit={fn=>edit(x=>fn(x.schemes[0]))}/>
+        </>}
       </section>
-      <section className="quote-region" aria-label="付款与备注">
-        <h2 className="quote-region-title">三、付款与备注</h2>
-        <div className="form-grid two document-bank">{(Object.keys(bankLabels) as (keyof BankInfo)[]).map(k=><Input key={k} label={bankLabels[k]} value={d.bank[k]} onChange={v=>editDoc(x=>x.bank[k]=v)}/>)}</div>
+      <section className="quote-region" aria-label={titles[2]}>
+        <h2 className="quote-region-title">三、{titles[2]}</h2>
+        {d.bank&&<div className="form-grid two document-bank">{(Object.keys(bankLabels) as (keyof BankInfo)[]).map(k=><Input key={k} label={bankLabels[k]} value={d.bank![k]} onChange={v=>editDoc(x=>x.bank![k]=v)}/>)}</div>}
         <NumberedTerms items={q.sharedTerms??[]} onChange={items=>edit(x=>x.sharedTerms=items)}/>
       </section>
     </fieldset></>} preview={<LiveQuotePreview title={`${name}预览`} quote={q} saved={saveState==='已保存'} onReady={setReady} onLocate={locateIssue}/>}/>
+  </div>;
+}
+
+const packingInputs:[keyof PackingInfo,string][]=[['packing','包装'],['perCarton','每箱数量'],['netPerCarton','每箱净重 KG'],['grossPerCarton','每箱毛重 KG'],['length','长 cm'],['width','宽 cm'],['height','高 cm']];
+const packingTotals:[ 'cartons'|'netWeight'|'grossWeight'|'volume',string][]=[['cartons','箱数'],['netWeight','净重 KG'],['grossWeight','毛重 KG'],['volume','体积 CBM']];
+function PackingTable({q,onEdit}:{q:Quote;onEdit:(fn:(s:Scheme)=>void)=>void}) {
+  const s=q.schemes[0];const summary=packingSummary(q);
+  const editRow=(id:string,fn:(p:Product)=>void)=>onEdit(sc=>{const p=sc.products.find(p=>p.id===id);if(p){p.packing??=emptyPacking();fn(p);}});
+  const numeric=(value:string,set:(v:string)=>void)=>({inputMode:'decimal' as const,value,onChange:(e:React.ChangeEvent<HTMLInputElement>)=>set(e.target.value),onBlur:(e:React.FocusEvent<HTMLInputElement>)=>{const v=normalizeNumericInput(e.target.value);if(v!==value)set(v);}});
+  return <div className="document-entry">
+    <p className="table-order-hint">箱数、重量和体积按每箱数据自动计算；需要时直接填写覆盖，清空恢复自动计算。</p>
+    <div className="workbench-table-scroll"><table className="entry-table packing-entry"><thead><tr><th>品名</th><th>型号</th><th>规格</th><th className="numeric">数量</th><th>单位</th>{packingInputs.map(([k,l])=><th key={k} className={k==='packing'?'':'numeric'}>{l}</th>)}{packingTotals.map(([k,l])=><th key={k} className="numeric">{l}</th>)}<th/></tr></thead><tbody>
+      {s.products.map((p,i)=>{const k=p.packing??emptyPacking();const row=packingRow(p);const label=(l:string)=>`第 ${i+1} 行${l}`;return <tr key={p.id} data-row-id={p.id}>
+        <td data-field="name"><input aria-label={label('品名')} value={p.name} onChange={e=>editRow(p.id,x=>x.name=e.target.value)}/></td>
+        <td data-field="model"><input aria-label={label('型号')} value={p.model} onChange={e=>editRow(p.id,x=>x.model=e.target.value)}/></td>
+        <td data-field="spec"><input aria-label={label('规格')} value={p.spec} onChange={e=>editRow(p.id,x=>x.spec=e.target.value)}/></td>
+        <td data-field="quantity" className="numeric"><input aria-label={label('数量')} {...numeric(p.quantity,v=>editRow(p.id,x=>x.quantity=v))}/></td>
+        <td data-field="unit"><input aria-label={label('单位')} value={p.unit} onChange={e=>editRow(p.id,x=>x.unit=e.target.value)}/></td>
+        {packingInputs.map(([key,l])=><td key={key} data-field={key} className={key==='packing'?'':'numeric'}>{key==='packing'?<input aria-label={label(l)} list="packing-kinds" value={k.packing} onChange={e=>editRow(p.id,x=>x.packing!.packing=e.target.value)}/>:<input aria-label={label(l)} {...numeric(k[key],v=>editRow(p.id,x=>x.packing![key]=v))}/>}</td>)}
+        {packingTotals.map(([key,l])=><td key={key} data-field={key} className="numeric"><input aria-label={label(l)} placeholder={formatMeasure(row.auto[key],key)||'—'} {...numeric(k[key],v=>editRow(p.id,x=>x.packing![key]=v))}/></td>)}
+        <td className="entry-row-actions"><div className="row-actions"><IconBtn label={`复制第 ${i+1} 行`} onClick={()=>onEdit(sc=>sc.products.splice(i+1,0,{...structuredClone(p),id:uid()}))}><Copy size={14}/></IconBtn><IconBtn label={`移除第 ${i+1} 行`} disabled={s.products.length===1} onClick={()=>onEdit(sc=>sc.products=sc.products.filter(x=>x.id!==p.id))}><Trash size={14}/></IconBtn></div></td>
+      </tr>;})}
+    </tbody><tfoot><tr><td colSpan={3}><b>合计</b></td><td className="numeric" colSpan={2}>{summary.totals.quantity||'—'}</td><td colSpan={packingInputs.length}/>{packingTotals.map(([key])=><td key={key} className="numeric"><strong>{summary.totals[key]}</strong></td>)}<td/></tr></tfoot></table></div>
+    <datalist id="packing-kinds"><option value="纸箱"/><option value="木箱"/><option value="托盘"/></datalist>
+    <div className="entry-table-bottom"><Btn quiet onClick={()=>onEdit(sc=>sc.products.push(packingProduct()))}><Plus size={16}/>添加产品</Btn></div>
   </div>;
 }

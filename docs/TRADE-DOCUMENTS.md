@@ -38,7 +38,7 @@ PI、CI 的产品表沿用报价单（只有一组，不分方案，图片列可
 ## 进度
 
 1. 侧边栏、共用结构、单证资料设置、PI（中越 PDF）—— 已完成，用户已确认样张与越南文。
-2. CI、装箱单。
+2. CI、装箱单 —— 已完成，用户已确认样张与越南文。装箱合计在 TypeScript 中计算一次，编辑器与 PDF 共用；箱数向上取整，净重/毛重 = 箱数 × 每箱重量，体积 = 箱数 × 长×宽×高(cm) / 1,000,000。
 3. 合同。
 4. 单证互相生成与整体回归。
 
@@ -74,3 +74,38 @@ PI、CI 的产品表沿用报价单（只有一组，不分方案，图片列可
 | 备注 | Ghi chú |
 | 卖方签章 | Bên bán ký tên, đóng dấu |
 | 日期 | Ngày |
+
+### CI、装箱单固定越南文（2026-10-22 用户已确认）
+
+常用包装方式使用固定译文：纸箱 Thùng carton、木箱 Thùng gỗ、托盘 Pallet；其他包装方式交给 Gemini。唛头、车牌号或船名、合同号保持原文。
+
+| 中文 | 越南文初稿 |
+| --- | --- |
+| 商业发票 | HÓA ĐƠN THƯƠNG MẠI |
+| 装箱单 | PHIẾU ĐÓNG GÓI |
+| 收货人与发票信息 | Thông tin người nhận hàng và hóa đơn |
+| 收货人与装运信息 | Thông tin người nhận hàng và vận chuyển |
+| 装箱明细 | Chi tiết đóng gói |
+| 收货人 / 收货人地址 | Người nhận hàng / Địa chỉ người nhận hàng |
+| 发票号 | Số hóa đơn |
+| 合同号/PI 号 | Số hợp đồng / PI |
+| 原产地 | Xuất xứ |
+| 装箱单号 | Số phiếu đóng gói |
+| 运输信息 | Thông tin vận chuyển |
+| 运输方式 | Phương thức vận chuyển |
+| 起运地 / 目的地 | Nơi đi / Nơi đến |
+| 车牌号/船名航次 | Biển số xe / Tên tàu, chuyến |
+| 发货日期 | Ngày giao hàng |
+| 唛头 | Ký mã hiệu |
+| 序号 | STT |
+| 品名 | Tên hàng |
+| 型号/规格 | Mã hàng / Quy cách |
+| 包装 | Đóng gói |
+| 每箱数量 | Số lượng mỗi thùng |
+| 箱数 | Số thùng |
+| 数量 | Số lượng |
+| 净重(KG) | Trọng lượng tịnh (KG) |
+| 毛重(KG) | Tổng trọng lượng (KG) |
+| 体积(CBM) | Thể tích (CBM) |
+| 合计 | Tổng cộng |
+| 发货人签章 | Người gửi hàng ký tên, đóng dấu |

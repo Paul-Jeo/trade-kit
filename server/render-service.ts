@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { store, hash, quoteHash, workspaceId } from "./store.ts";
 import { ApiError } from "./validation.ts";
 import { docTypeNames, type Quote } from "../src/domain.ts";
+import { packingSummary } from "../src/documents.ts";
 export const pdfRoot = resolve(
   process.env.QUOTE_PDF_ROOT || "output/pdf/generated",
 );
@@ -85,7 +86,9 @@ export async function render(
     throw new ApiError(409, "渲染环境已更新，请重新生成");
   // Validate translation before spawning Python; invalid input must not leave a
   // subprocess waiting for stdin until the render timeout.
-  const input = localization ? {...applyTranslations(q, localization.entries), _language: "vi"} : q;
+  const translated = localization ? {...applyTranslations(q, localization.entries), _language: "vi"} : q;
+  // Packing totals are calculated once in TypeScript so the editor and PDF agree.
+  const input = q.docType === "packing" ? {...translated, _packing: packingSummary(translated)} : translated;
   const id = randomUUID();
   const dir = join(pdfRoot, id);
   await mkdir(dir, { recursive: true });

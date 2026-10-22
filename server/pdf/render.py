@@ -34,7 +34,10 @@ HEADER_FILL=BLUE
 LANGUAGE='zh'
 DOC=None
 # Trade documents reuse the quotation layout; only these blocks differ.
-DOC_TITLES={'proforma':('形 式 发 票','P R O F O R M A\u00a0\u00a0\u00a0I N V O I C E','Hóa đơn chiếu lệ')}
+DOC_TITLES={'proforma':('形 式 发 票','P R O F O R M A\u00a0\u00a0\u00a0I N V O I C E','Hóa đơn chiếu lệ'),
+ 'commercial':('商 业 发 票','C O M M E R C I A L\u00a0\u00a0\u00a0I N V O I C E','Hóa đơn thương mại'),
+ 'packing':('装 箱 单','P A C K I N G\u00a0\u00a0\u00a0L I S T','Phiếu đóng gói')}
+DOC_HEADINGS={'proforma':('买方与交易信息','产品明细','付款与备注'),'commercial':('收货人与发票信息','产品明细','付款与备注'),'packing':('收货人与装运信息','装箱明细','备注')}
 REGISTRATION_LABELS={'dongming':'统一社会信用代码：','huawang':'企业注册号：'}
 VI_LABELS={
  '形 式 发 票':'HÓA ĐƠN CHIẾU LỆ','买方与交易信息':'Thông tin bên mua và giao dịch','产品明细':'Chi tiết sản phẩm','付款与备注':'Thanh toán và ghi chú',
@@ -43,6 +46,10 @@ VI_LABELS={
  '收款银行信息':'Thông tin tài khoản nhận tiền','收款人':'Người thụ hưởng','银行账号':'Số tài khoản','开户银行':'Ngân hàng','银行地址':'Địa chỉ ngân hàng',
  '备注':'Ghi chú','卖方签章':'Bên bán ký tên, đóng dấu','日期：':'Ngày: ',
  '电话':'Điện thoại','付款方式':'Phương thức thanh toán',
+ '商 业 发 票':'HÓA ĐƠN THƯƠNG MẠI','装 箱 单':'PHIẾU ĐÓNG GÓI','收货人与发票信息':'Thông tin người nhận hàng và hóa đơn','收货人与装运信息':'Thông tin người nhận hàng và vận chuyển','装箱明细':'Chi tiết đóng gói',
+ '收货人':'Người nhận hàng','收货人地址':'Địa chỉ người nhận hàng','发票号':'Số hóa đơn','合同号/PI 号':'Số hợp đồng / PI','原产地':'Xuất xứ','装箱单号':'Số phiếu đóng gói',
+ '运输信息':'Thông tin vận chuyển','运输方式':'Phương thức vận chuyển','起运地':'Nơi đi','目的地':'Nơi đến','车牌号/船名航次':'Biển số xe / Tên tàu, chuyến','发货日期':'Ngày giao hàng','唛头':'Ký mã hiệu',
+ '序号':'STT','数量':'Số lượng','品名':'Tên hàng','型号/规格':'Mã hàng / Quy cách','包装':'Đóng gói','每箱数量':'Số lượng mỗi thùng','箱数':'Số thùng','净重(KG)':'Trọng lượng tịnh (KG)','毛重(KG)':'Tổng trọng lượng (KG)','体积(CBM)':'Thể tích (CBM)','合计':'Tổng cộng','发货人签章':'Người gửi hàng ký tên, đóng dấu',
  '报 价 单':'BẢNG BÁO GIÁ','报价单 / QUOTATION':'BẢNG BÁO GIÁ / QUOTATION','越南业务联系方':'Đầu mối liên hệ tại Việt Nam',
  '客户与贸易信息':'Thông tin khách hàng và thương mại','产品报价明细':'Chi tiết báo giá','条款与说明':'Điều khoản và ghi chú',
  '地址：':'Địa chỉ: ','联系人：':'Liên hệ: ','电话：':'Điện thoại: ','电子邮箱：':'Email: ',
@@ -116,7 +123,7 @@ def paragraph(value, size=8.8, bold=False, color=INK, align=TA_LEFT, latin=False
     size=max(8,size*FONT_SCALE)
     value=localized_label(str(value))
     if LANGUAGE=='vi':value=value.translate(str.maketrans({'：':': ', '（':'(', '）':')', '｜':' | ', '、':', '}))
-    if LANGUAGE=='vi' and value in ('BẢNG BÁO GIÁ','HÓA ĐƠN CHIẾU LỆ'):size=17*FONT_SCALE
+    if LANGUAGE=='vi' and value in ('BẢNG BÁO GIÁ','HÓA ĐƠN CHIẾU LỆ','HÓA ĐƠN THƯƠNG MẠI','PHIẾU ĐÓNG GÓI'):size=17*FONT_SCALE
     text=escape(str(value))
     if LANGUAGE=='vi':
         font='latin_bold' if bold else 'latin'
@@ -276,16 +283,51 @@ class NumberedCanvas(Canvas):
             self.__dict__.update(state); w,h=self._pagesize
             self.setStrokeColor(BLUE); self.setLineWidth(.5); self.line(self.margin,37,w-self.margin,37)
             self.setFillColor(INK); self.setFont('latin' if LANGUAGE=='vi' else 'zh',8)
-            self.drawString(self.margin,24,f"{self.quote['number']} | {self.quote['currency']}")
+            self.drawString(self.margin,24,self.quote['number'] if self.quote.get('docType')=='packing' else f"{self.quote['number']} | {self.quote['currency']}")
             self.drawRightString(w-self.margin,24,f'Trang {self._pageNumber} / {count}' if LANGUAGE=='vi' else f'第 {self._pageNumber} / {count} 页')
             Canvas.showPage(self)
         Canvas.save(self)
 
+def shipping_box(d,w):
+    colon='：' if LANGUAGE=='zh' else ': '
+    cells=[paragraph(localized_label(label)+colon+d[key]) for label,key in [('运输方式','transport'),('起运地','loadingPlace'),('目的地','destination'),('车牌号/船名航次','vehicle'),('发货日期','shipDate')] if d[key].strip()]
+    marks=d['marks'].strip()
+    if not cells and not marks:return []
+    half=(len(cells)+1)//2
+    columns=[cells[:half],cells[half:]]+([[paragraph(localized_label('唛头'),8.8,True),paragraph(marks,latin=True)]] if marks else [])
+    widths=[w*.36,w*.32,w*.32] if marks else [w/2,w/2]
+    rows=[[paragraph(localized_label('运输信息'),9.3,True)]+['']*(len(widths)-1)]
+    rows+=[[column[i] if i<len(column) else '' for column in columns] for i in range(max(len(c) for c in columns))]
+    style=[('SPAN',(0,0),(-1,0)),('BACKGROUND',(0,0),(-1,0),PALE),('BOX',(0,0),(-1,-1),.45,LINE),('LINEBEFORE',(1,1),(-1,-1),.45,LINE),('VALIGN',(0,1),(-1,-1),'TOP'),('TOPPADDING',(0,0),(-1,-1),3),('BOTTOMPADDING',(0,0),(-1,-1),3)]
+    if marks:style.append(('SPAN',(2,2),(2,len(rows)-1))) if len(rows)>3 else None
+    return [Spacer(1,6),table(rows,widths,style=style,grid=False)]
+
+def packing_table(q,w):
+    """Packing rows use totals calculated by the application (_packing)."""
+    summary=q.get('_packing')
+    products=q['schemes'][0]['products']
+    if not summary or len(summary['rows'])!=len(products):raise ValueError('缺少装箱计算结果')
+    labels=['序号','品名','型号/规格','包装','每箱数量','箱数','数量','净重(KG)','毛重(KG)','体积(CBM)']
+    weights=[.5,1.45,1.5,.72,.8,.62,.95,.9,.9,.9]
+    widths=[w*x/sum(weights) for x in weights]
+    numeric=set(range(4,10))
+    rows=[[paragraph(localized_label(l),8,True,HEADER_TEXT,TA_CENTER) for l in labels]]
+    for i,(p,r) in enumerate(zip(products,summary['rows'])):
+        k=p['packing']
+        spec='\n'.join(x for x in [p['model'],p['spec']] if x.strip())
+        qty=(format(Decimal(p['quantity']),',f')+' '+p['unit'].strip()) if p['quantity'] else ''
+        values=[f'{i+1:02d}',p['name'],spec,k['packing'],k['perCarton'],r['cartons'],qty,r['netWeight'],r['grossWeight'],r['volume']]
+        rows.append([paragraph(v,8.8,bold=j==1,align=TA_RIGHT if j in numeric else TA_CENTER if j==0 else TA_LEFT,latin=j in numeric or j==0) for j,v in enumerate(values)])
+    t=summary['totals']
+    rows.append([paragraph(localized_label('合计'),9.3,True)]+['']*4+[paragraph(v,9.3,True,align=TA_RIGHT,latin=True) for v in [t['cartons'],t['quantity'],t['netWeight'],t['grossWeight'],t['volume']]])
+    style=[('BACKGROUND',(0,0),(-1,0),HEADER_FILL),('VALIGN',(0,0),(-1,-1),'MIDDLE'),('SPAN',(0,len(rows)-1),(4,len(rows)-1)),('BACKGROUND',(0,len(rows)-1),(-1,len(rows)-1),PALE),('LEFTPADDING',(0,0),(-1,-1),4),('RIGHTPADDING',(0,0),(-1,-1),4)]
+    return [table(rows,widths,1,style)]
+
 def document_closing(q,heading,w):
     """Bank account, numbered remarks and the seller signature of a trade document."""
     colon='：' if LANGUAGE=='zh' else ': '
-    story=[Spacer(1,12),section(heading,w),Spacer(1,4)]
-    bank=q['doc']['bank']
+    story=[Spacer(1,12)]+([section(heading,w),Spacer(1,4)] if DOC!='packing' or any(t['text'].strip() for t in q['sharedTerms']) else [])
+    bank=q['doc'].get('bank') or dict(beneficiary='',account='',bank='',swift='',bankAddress='')
     cells=[paragraph(localized_label(label)+colon+value,latin=True) for label,value in [('收款人',bank['beneficiary']),('银行账号',bank['account']),('开户银行',bank['bank']),('SWIFT',bank['swift']),('银行地址',bank['bankAddress'])] if value.strip()]
     if cells:
         half=(len(cells)+1)//2
@@ -298,7 +340,7 @@ def document_closing(q,heading,w):
         rows=[[paragraph(localized_label('备注'),9.3,True)]]+[r for n,line in enumerate(lines) for r in row_chunks([paragraph(f'{n+1}. '+line)],[w])]
         terms=table(rows,[w],1,[('BACKGROUND',(0,0),(-1,0),PALE)])
     # Space above the rule is left for a handwritten signature and stamp.
-    block=Table([['',paragraph(localized_label('卖方签章')+colon+q['company']['name'],8.8),paragraph(localized_label('日期：'),8.8)]],colWidths=[w*.30,w*.48,w*.22])
+    block=Table([['',paragraph(localized_label('发货人签章' if DOC=='packing' else '卖方签章')+colon+q['company']['name'],8.8),paragraph(localized_label('日期：'),8.8)]],colWidths=[w*.30,w*.48,w*.22])
     block.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'BOTTOM'),('TOPPADDING',(0,0),(-1,-1),30),('BOTTOMPADDING',(0,0),(-1,-1),3),('LINEBELOW',(1,0),(-1,0),.5,LINE)]))
     # A short remark list stays with the signature instead of leaving it alone on a page.
     if terms is not None:
@@ -325,7 +367,7 @@ def render(q,target):
     color=q['template']['accent']; BLUE=HexColor('#194D85' if color=='#245897' else color)
     HEADER_TEXT=white if LAYOUT=='dongming' else INK
     HEADER_FILL=BLUE if LAYOUT=='dongming' else PALE
-    names={'客户与报价信息':'买方与交易信息','产品报价方案':'产品明细','条款与说明':'付款与备注'} if DOC else {'客户与报价信息':'客户与贸易信息','产品报价方案':'产品报价明细','条款与说明':'条款与说明'}
+    names=dict(zip(['客户与报价信息','产品报价方案','条款与说明'],DOC_HEADINGS[DOC])) if DOC else {'客户与报价信息':'客户与贸易信息','产品报价方案':'产品报价明细','条款与说明':'条款与说明'}
     if DOC:sections=MODULES
     headings={key:(str(i+1)+'. '+localized_label(names[key]) if LANGUAGE=='vi' else '一二三'[i]+'、'+names[key]) for i,key in enumerate(x for x in sections if x in names)}
     pagesize=landscape(A4) if q['template']['paper']=='landscape' else A4
@@ -343,7 +385,8 @@ def render(q,target):
     if DOC:
         head=Table([[left]],colWidths=[w]);head.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('LINEBELOW',(0,0),(-1,0),.7,BLUE),('LEFTPADDING',(0,0),(0,0),0),('BOTTOMPADDING',(0,0),(-1,-1),10)]))
     title_text,title_latin=DOC_TITLES[DOC][:2] if DOC else ('报 价 单','Q U O T A T I O N')
-    title=Table([[TitleRule(w*.32-12),paragraph(title_text,27,True,align=TA_CENTER),TitleRule(w*.32-12)]],colWidths=[w*.32,w*.36,w*.32])
+    side=.22 if DOC and LANGUAGE=='vi' else .32
+    title=Table([[TitleRule(w*side-12),paragraph(title_text,27,True,align=TA_CENTER),TitleRule(w*side-12)]],colWidths=[w*side,w*(1-2*side),w*side])
     title.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'MIDDLE'),('TOPPADDING',(0,0),(-1,-1),0),('BOTTOMPADDING',(0,0),(-1,-1),0)]))
     if LAYOUT=='standard':
         company_rows=row_chunks([left+([Spacer(1,6)]+right if right else [])],[w])
@@ -357,13 +400,18 @@ def render(q,target):
     story.append(section(headings['客户与报价信息'],w)); story.append(Spacer(1,4))
     if DOC:
         d=q['doc']
-        info=[(label,v) for label,v in [('买方',q['customer']),('买方地址',d['buyerAddress']),('联系人',q['customerContact']),('电话',q['phone']),('税号/注册号',d['buyerRegistration'])] if v.strip()]
+        party=('买方','买方地址') if DOC=='proforma' else ('收货人','收货人地址')
+        info=[(label,v) for label,v in [(party[0],q['customer']),(party[1],d['buyerAddress']),('联系人',q['customerContact']),('电话',q['phone']),('税号/注册号',d['buyerRegistration'])] if v.strip()]
     else:info=[(label,q[k]) for k,label in [('customer','客户'),('customerContact','联系人'),('phone','客户联系电话')] if q[k].strip()]
     customer_cells=[paragraph(localized_label(a)+('：' if LANGUAGE=='zh' else ': ')+b) for a,b in info]
     for f in q['extras']:
         if not visible(f) or not f['value'].strip():continue
         customer_cells.append(image_field(f['label']+'：',f['value'],w/2-16) if f['type']=='image' else paragraph(f['label']+'：'+field_text(f)))
-    document_rows=[('PI 编号',q['number']),('单据日期',q['date']),('有效期至',q['doc']['validUntil']),('币种',currency),('贸易术语',q['doc']['incoterm']),('付款方式',q['doc']['payment']),('交货期',q['doc']['leadTime'])] if DOC else [('报价编号',q['number']),('报价日期',q['date']),('币种',currency)]
+    d=q.get('doc',{})
+    document_rows={'proforma':lambda:[('PI 编号',q['number']),('单据日期',q['date']),('有效期至',d['validUntil']),('币种',currency),('贸易术语',d['incoterm']),('付款方式',d['payment']),('交货期',d['leadTime'])],
+        'commercial':lambda:[('发票号',q['number']),('单据日期',q['date']),('合同号/PI 号',d['reference']),('币种',currency),('贸易术语',d['incoterm']),('付款方式',d['payment']),('原产地',d['origin'])],
+        'packing':lambda:[('装箱单号',q['number']),('单据日期',q['date']),('发票号',d['reference'])],
+        None:lambda:[('报价编号',q['number']),('报价日期',q['date']),('币种',currency)]}[DOC]()
     document_cells=[paragraph(localized_label(a)+('：' if LANGUAGE=='zh' else ': ')+b) for a,b in document_rows if b.strip()]
     cells=[customer_cells,document_cells] if customer_cells and document_cells else [customer_cells or document_cells]
     widths=[w/len(cells)]*len(cells)
@@ -375,9 +423,11 @@ def render(q,target):
     if info_rows:
         info_table=table(info_rows,widths,style=[('BOX',(0,0),(-1,-1),.45,LINE),('TOPPADDING',(0,0),(-1,-1),4),('BOTTOMPADDING',(0,0),(-1,-1),4)]+([('LINEBEFORE',(1,0),(1,-1),.45,LINE)] if len(cells)==2 else []),grid=False)
         story.append(info_table)
+    if DOC in ('commercial','packing'):story.extend(shipping_box(d,w))
     modules['客户与报价信息']=story;story=[]
     story.extend([Spacer(1,12),section(headings['产品报价方案'],w),Spacer(1,4)])
-    for si,s in enumerate(q['schemes']):
+    if DOC=='packing':story.extend(packing_table(q,w))
+    for si,s in enumerate([] if DOC=='packing' else q['schemes']):
         grouped=s.get('kind')=='product'
         name=s['name'].strip() or (f"{localized_label('报价方案')} {si+1}" if multiple else '')
         columns=list(s.get('productColumns') or DEFAULT_COLUMNS)

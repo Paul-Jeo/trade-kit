@@ -384,3 +384,7 @@
 .document-settings .seller-choice {display:flex;gap:18px;margin:8px 0 18px;}
 .document-settings .seller-choice label {display:flex;align-items:center;gap:6px;font-size:13px;}
 .document-settings h3 {font-size:14px;margin:18px 0 8px;}
+.document-subtitle {font-size:13px;margin:16px 0 8px;color:#333;}
+.packing-entry input {width:100%;min-width:56px;}
+.packing-entry td[data-field="name"] input {min-width:110px;}
+.packing-entry input::placeholder {color:#555;}
