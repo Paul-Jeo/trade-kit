@@ -12,7 +12,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.lib.colors import HexColor, white
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.enums import TA_LEFT, TA_RIGHT, TA_CENTER
-from reportlab.platypus import BaseDocTemplate, Frame, PageTemplate, Paragraph, Table, TableStyle, Spacer, Image, Flowable
+from reportlab.platypus import BaseDocTemplate, Frame, PageTemplate, Paragraph, Table, TableStyle, Spacer, Image, Flowable, KeepTogether
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.pdfgen.canvas import Canvas
 from pypdf import PdfReader
@@ -32,7 +32,17 @@ LAYOUT='dongming'
 HEADER_TEXT=white
 HEADER_FILL=BLUE
 LANGUAGE='zh'
+DOC=None
+# Trade documents reuse the quotation layout; only these blocks differ.
+DOC_TITLES={'proforma':('形 式 发 票','P R O F O R M A\u00a0\u00a0\u00a0I N V O I C E','Hóa đơn chiếu lệ')}
+REGISTRATION_LABELS={'dongming':'统一社会信用代码：','huawang':'企业注册号：'}
 VI_LABELS={
+ '形 式 发 票':'HÓA ĐƠN CHIẾU LỆ','买方与交易信息':'Thông tin bên mua và giao dịch','产品明细':'Chi tiết sản phẩm','付款与备注':'Thanh toán và ghi chú',
+ '统一社会信用代码：':'Mã số doanh nghiệp: ','企业注册号：':'Mã số doanh nghiệp: ','买方':'Bên mua','买方地址':'Địa chỉ bên mua','税号/注册号':'Mã số thuế / Mã số doanh nghiệp',
+ 'PI 编号':'Số PI','单据日期':'Ngày lập','有效期至':'Hiệu lực đến','贸易术语':'Điều kiện thương mại','交货期':'Thời gian giao hàng','订单合计':'Tổng cộng',
+ '收款银行信息':'Thông tin tài khoản nhận tiền','收款人':'Người thụ hưởng','银行账号':'Số tài khoản','开户银行':'Ngân hàng','银行地址':'Địa chỉ ngân hàng',
+ '备注':'Ghi chú','卖方签章':'Bên bán ký tên, đóng dấu','日期：':'Ngày: ',
+ '电话':'Điện thoại','付款方式':'Phương thức thanh toán',
  '报 价 单':'BẢNG BÁO GIÁ','报价单 / QUOTATION':'BẢNG BÁO GIÁ / QUOTATION','越南业务联系方':'Đầu mối liên hệ tại Việt Nam',
  '客户与贸易信息':'Thông tin khách hàng và thương mại','产品报价明细':'Chi tiết báo giá','条款与说明':'Điều khoản và ghi chú',
  '地址：':'Địa chỉ: ','联系人：':'Liên hệ: ','电话：':'Điện thoại: ','电子邮箱：':'Email: ',
@@ -106,7 +116,7 @@ def paragraph(value, size=8.8, bold=False, color=INK, align=TA_LEFT, latin=False
     size=max(8,size*FONT_SCALE)
     value=localized_label(str(value))
     if LANGUAGE=='vi':value=value.translate(str.maketrans({'：':': ', '（':'(', '）':')', '｜':' | ', '、':', '}))
-    if LANGUAGE=='vi' and value=='BẢNG BÁO GIÁ':size=17*FONT_SCALE
+    if LANGUAGE=='vi' and value in ('BẢNG BÁO GIÁ','HÓA ĐƠN CHIẾU LỆ'):size=17*FONT_SCALE
     text=escape(str(value))
     if LANGUAGE=='vi':
         font='latin_bold' if bold else 'latin'
@@ -271,9 +281,38 @@ class NumberedCanvas(Canvas):
             Canvas.showPage(self)
         Canvas.save(self)
 
+def document_closing(q,heading,w):
+    """Bank account, numbered remarks and the seller signature of a trade document."""
+    colon='：' if LANGUAGE=='zh' else ': '
+    story=[Spacer(1,12),section(heading,w),Spacer(1,4)]
+    bank=q['doc']['bank']
+    cells=[paragraph(localized_label(label)+colon+value,latin=True) for label,value in [('收款人',bank['beneficiary']),('银行账号',bank['account']),('开户银行',bank['bank']),('SWIFT',bank['swift']),('银行地址',bank['bankAddress'])] if value.strip()]
+    if cells:
+        half=(len(cells)+1)//2
+        rows=[[cells[i],cells[half+i] if half+i<len(cells) else ''] for i in range(half)]
+        bank_table=table([[paragraph(localized_label('收款银行信息'),9.3,True),'']]+rows,[w/2,w/2],style=[('SPAN',(0,0),(-1,0)),('BACKGROUND',(0,0),(-1,0),PALE),('BOX',(0,0),(-1,-1),.45,LINE),('LINEBEFORE',(1,1),(1,-1),.45,LINE),('TOPPADDING',(0,0),(-1,-1),3),('BOTTOMPADDING',(0,0),(-1,-1),3)],grid=False);bank_table.splitByRow=0
+        story.extend([bank_table,Spacer(1,8)])
+    lines=[t['text'].strip() for t in q['sharedTerms'] if t['text'].strip()]
+    terms=None
+    if lines:
+        rows=[[paragraph(localized_label('备注'),9.3,True)]]+[r for n,line in enumerate(lines) for r in row_chunks([paragraph(f'{n+1}. '+line)],[w])]
+        terms=table(rows,[w],1,[('BACKGROUND',(0,0),(-1,0),PALE)])
+    # Space above the rule is left for a handwritten signature and stamp.
+    block=Table([['',paragraph(localized_label('卖方签章')+colon+q['company']['name'],8.8),paragraph(localized_label('日期：'),8.8)]],colWidths=[w*.30,w*.48,w*.22])
+    block.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'BOTTOM'),('TOPPADDING',(0,0),(-1,-1),30),('BOTTOMPADDING',(0,0),(-1,-1),3),('LINEBELOW',(1,0),(-1,0),.5,LINE)]))
+    # A short remark list stays with the signature instead of leaving it alone on a page.
+    if terms is not None:
+        terms.wrap(w,100000)
+        story.append(KeepTogether([terms,block]) if terms._height<=200 else terms)
+        if terms._height>200:story.append(block)
+    else:story.append(block)
+    return story
+
 def render(q,target):
-    global BLUE,FONT_SCALE,IMAGE_SCALE,LAYOUT,HEADER_TEXT,HEADER_FILL,LANGUAGE
+    global BLUE,FONT_SCALE,IMAGE_SCALE,LAYOUT,HEADER_TEXT,HEADER_FILL,LANGUAGE,DOC
     LANGUAGE=q.get('_language','zh')
+    DOC=q.get('docType')
+    if DOC is not None and DOC not in DOC_TITLES:raise ValueError('不支持的单证类型')
     if LANGUAGE not in ('zh','vi'):raise ValueError('不支持的语言')
     if not q.get('schemes'): raise ValueError('请至少添加一个报价方案')
     validate_select_fields(q)
@@ -286,19 +325,25 @@ def render(q,target):
     color=q['template']['accent']; BLUE=HexColor('#194D85' if color=='#245897' else color)
     HEADER_TEXT=white if LAYOUT=='dongming' else INK
     HEADER_FILL=BLUE if LAYOUT=='dongming' else PALE
-    names={'客户与报价信息':'客户与贸易信息','产品报价方案':'产品报价明细','条款与说明':'条款与说明'}
+    names={'客户与报价信息':'买方与交易信息','产品报价方案':'产品明细','条款与说明':'付款与备注'} if DOC else {'客户与报价信息':'客户与贸易信息','产品报价方案':'产品报价明细','条款与说明':'条款与说明'}
+    if DOC:sections=MODULES
     headings={key:(str(i+1)+'. '+localized_label(names[key]) if LANGUAGE=='vi' else '一二三'[i]+'、'+names[key]) for i,key in enumerate(x for x in sections if x in names)}
     pagesize=landscape(A4) if q['template']['paper']=='landscape' else A4
     w=pagesize[0]-2*margin; currency=q['currency']; order=q['mode']=='order'; multiple=len(q['schemes'])>1
-    doc=BaseDocTemplate(str(target),pagesize=pagesize,leftMargin=margin,rightMargin=margin,topMargin=top,bottomMargin=bottom,title=q['number']+(' Bảng báo giá' if LANGUAGE=='vi' else ' 中文报价单'),author=q['company']['name'],allowSplitting=True)
+    doc_title=(' '+DOC_TITLES[DOC][2] if LANGUAGE=='vi' else ' '+DOC_TITLES[DOC][0].replace(' ','')) if DOC else (' Bảng báo giá' if LANGUAGE=='vi' else ' 中文报价单')
+    doc=BaseDocTemplate(str(target),pagesize=pagesize,leftMargin=margin,rightMargin=margin,topMargin=top,bottomMargin=bottom,title=q['number']+doc_title,author=q['company']['name'],allowSplitting=True)
     doc.addPageTemplates(PageTemplate(id='quote',frames=[Frame(doc.leftMargin,doc.bottomMargin,doc.width,doc.height,leftPadding=0,rightPadding=0,topPadding=0,bottomPadding=0)]))
     story=[]; warnings=[];modules={}
     company=q['company']; left=[paragraph(company['name'],12.7 if LANGUAGE=='vi' else 16.1,True)]
     for v in [(localized_label('地址：')+company['address']) if company['address'] else '', ' ｜ '.join(x for x in [(localized_label('联系人：')+company['contact']) if company['contact'] else '',('Zalo：'+company['zalo']) if company['zalo'] else '',(localized_label('电话：')+company['phone']) if company['phone'] else ''] if x),(localized_label('电子邮箱：')+company['email']) if company['email'] else '']:
         if v:left.extend([Spacer(1,3),paragraph(v,8.3)])
+    if DOC and q['doc']['sellerRegistration'].strip():left.extend([Spacer(1,3),paragraph(localized_label(REGISTRATION_LABELS[q['doc']['seller']])+q['doc']['sellerRegistration'],8.3)])
     right=[paragraph('越南业务联系方',8.5,True),Spacer(1,4),paragraph(company['partner'],8.4,True),Spacer(1,4),paragraph(company['partnerAddress'],8.1)] if company['partner'] or company['partnerAddress'] else []
     head=Table([[left,right]],colWidths=[w*.60,w*.40]);head.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('LINEBEFORE',(1,0),(1,0),.5,LINE),('LINEBELOW',(0,0),(-1,0),.7,BLUE),('LEFTPADDING',(0,0),(0,0),0),('LEFTPADDING',(1,0),(1,0),10),('BOTTOMPADDING',(0,0),(-1,-1),10)]))
-    title=Table([[TitleRule(w*.32-12),paragraph('报 价 单',27,True,align=TA_CENTER),TitleRule(w*.32-12)]],colWidths=[w*.32,w*.36,w*.32])
+    if DOC:
+        head=Table([[left]],colWidths=[w]);head.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('LINEBELOW',(0,0),(-1,0),.7,BLUE),('LEFTPADDING',(0,0),(0,0),0),('BOTTOMPADDING',(0,0),(-1,-1),10)]))
+    title_text,title_latin=DOC_TITLES[DOC][:2] if DOC else ('报 价 单','Q U O T A T I O N')
+    title=Table([[TitleRule(w*.32-12),paragraph(title_text,27,True,align=TA_CENTER),TitleRule(w*.32-12)]],colWidths=[w*.32,w*.36,w*.32])
     title.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'MIDDLE'),('TOPPADDING',(0,0),(-1,-1),0),('BOTTOMPADDING',(0,0),(-1,-1),0)]))
     if LAYOUT=='standard':
         company_rows=row_chunks([left+([Spacer(1,6)]+right if right else [])],[w])
@@ -306,16 +351,20 @@ def render(q,target):
     else:
         head.wrap(w,100000)
         if head._height>280:
-            head=table(row_chunks([left,right],[w*.60,w*.40]),[w*.60,w*.40],grid=False)
-        story.extend([head,Spacer(1,12),title,paragraph('Q U O T A T I O N',8.5,align=TA_CENTER,latin=True),Spacer(1,10)])
+            head=table(row_chunks([left],[w]),[w],grid=False) if DOC else table(row_chunks([left,right],[w*.60,w*.40]),[w*.60,w*.40],grid=False)
+        story.extend([head,Spacer(1,12),title,paragraph(title_latin,8.5,align=TA_CENTER,latin=True),Spacer(1,10)])
     modules['公司抬头']=story;story=[]
     story.append(section(headings['客户与报价信息'],w)); story.append(Spacer(1,4))
-    info=[(label,q[k]) for k,label in [('customer','客户'),('customerContact','联系人'),('phone','客户联系电话')] if q[k].strip()]
+    if DOC:
+        d=q['doc']
+        info=[(label,v) for label,v in [('买方',q['customer']),('买方地址',d['buyerAddress']),('联系人',q['customerContact']),('电话',q['phone']),('税号/注册号',d['buyerRegistration'])] if v.strip()]
+    else:info=[(label,q[k]) for k,label in [('customer','客户'),('customerContact','联系人'),('phone','客户联系电话')] if q[k].strip()]
     customer_cells=[paragraph(localized_label(a)+('：' if LANGUAGE=='zh' else ': ')+b) for a,b in info]
     for f in q['extras']:
         if not visible(f) or not f['value'].strip():continue
         customer_cells.append(image_field(f['label']+'：',f['value'],w/2-16) if f['type']=='image' else paragraph(f['label']+'：'+field_text(f)))
-    document_cells=[paragraph(localized_label(a)+('：' if LANGUAGE=='zh' else ': ')+b) for a,b in [('报价编号',q['number']),('报价日期',q['date']),('币种',currency)] if b.strip()]
+    document_rows=[('PI 编号',q['number']),('单据日期',q['date']),('有效期至',q['doc']['validUntil']),('币种',currency),('贸易术语',q['doc']['incoterm']),('付款方式',q['doc']['payment']),('交货期',q['doc']['leadTime'])] if DOC else [('报价编号',q['number']),('报价日期',q['date']),('币种',currency)]
+    document_cells=[paragraph(localized_label(a)+('：' if LANGUAGE=='zh' else ': ')+b) for a,b in document_rows if b.strip()]
     cells=[customer_cells,document_cells] if customer_cells and document_cells else [customer_cells or document_cells]
     widths=[w/len(cells)]*len(cells)
     # Row-wise flow allows either semantic column to continue across pages.
@@ -336,6 +385,7 @@ def render(q,target):
             position=next((i for i,c in enumerate(columns) if c['key']=='spec'),0)
             columns.insert(position,dict(key='model',label='产品型号'))
         values=lambda p,c: next((field_text(f) for f in p['extras'] if visible(f) and f.get('columnKey')==c['key']),'')
+        if DOC and not (q['doc']['showImages'] and any(p['image'] for p in s['products'])):columns=[c for c in columns if c['key']!='image']
         columns=[c for c in columns if not(c['key']=='amount' and not order) and ('sharedTerms' in q or not c.get('type') or any(values(p,c).strip() for p in s['products'])) and (c['key']!='model' or any(p['model'].strip() for p in s['products'])) and ('sharedTerms' in q or c['key']!='spec' or any(p['spec'].strip() or any(visible(f) and not f.get('columnKey') and f['value'].strip() for f in p['extras']) for p in s['products']))]
         # One continuous scheme table retains product order, including units
         # and rows without an image when other products do have images.
@@ -487,7 +537,7 @@ def render(q,target):
                     if s['discount']:
                         summary_row(localized_label('折扣金额'),'- '+fmt(discount,currency)+' '+currency)
                     if order and s.get('aggregateTiers') is not False:
-                        total_label=s.get('totalLabel','').strip() or localized_label('本款合计' if grouped else '本方案合计' if multiple else '报价合计')
+                        total_label=s.get('totalLabel','').strip() or localized_label('订单合计' if DOC else '本款合计' if grouped else '本方案合计' if multiple else '报价合计')
                         if s.get('showQuantityTotal') and not mixed_units:
                             count=sum((Decimal(p['quantity']) for p in s['products']),Decimal(0))
                             total_label+=f' ({count:,f} {unit})'
@@ -547,7 +597,7 @@ def render(q,target):
             term_table.splitByRow=0;term_table.splitInRow=0
         story.append(term_table)
     if not blocks:story.extend([section(headings['条款与说明'],w),paragraph('—')])
-    modules['条款与说明']=story
+    modules['条款与说明']=document_closing(q,headings['条款与说明'],w) if DOC else story
     story=[]
     for key in sections:
         if key=='页脚':continue

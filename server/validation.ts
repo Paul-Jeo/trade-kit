@@ -105,6 +105,34 @@ export function validateData(value: unknown): Data {
       "partnerAddress",
     ].forEach((k) => text(v[k]));
   };
+  const bank = (v: any) => {
+    keys(v, ["beneficiary", "account", "bank", "swift", "bankAddress"]);
+    ["beneficiary", "account", "bank", "swift", "bankAddress"].forEach((k) => text(v[k]));
+  };
+  const seller = (v: any) => {
+    if (!["dongming", "huawang"].includes(v)) fail("单证卖方无效");
+  };
+  const documentSettings = (v: any) => {
+    keys(v, ["seller", "profiles"]);
+    seller(v.seller);
+    keys(v.profiles, ["dongming", "huawang"]);
+    for (const key of ["dongming", "huawang"]) {
+      const p = v.profiles[key];
+      keys(p, ["name", "address", "contact", "phone", "email", "registration", "bank"]);
+      ["name", "address", "contact", "phone", "email", "registration"].forEach((k) => text(p[k]));
+      bank(p.bank);
+    }
+  };
+  const tradeDocument = (q: any) => {
+    if (q.docType !== "proforma") fail("单证类型无效");
+    const v = q.doc;
+    keys(v, ["seller", "sellerRegistration", "bank", "buyerAddress", "buyerRegistration", "validUntil", "incoterm", "payment", "leadTime", "showImages"]);
+    seller(v.seller);
+    ["sellerRegistration", "buyerAddress", "buyerRegistration", "validUntil", "incoterm", "payment", "leadTime"].forEach((k) => text(v[k]));
+    bank(v.bank);
+    bool(v.showImages);
+    if (q.mode !== "order" || q.schemes.length !== 1 || q.schemes[0].kind !== undefined) fail("单证应只有一组按数量计价的产品");
+  };
   const template = (v: any) => {
     keys(v, [
       "id",
@@ -154,6 +182,7 @@ export function validateData(value: unknown): Data {
           "templateVersions",
           "templateDrafts",
           "commonTerms",
+          "documentSettings",
         ].includes(k),
     )
   )
@@ -190,6 +219,7 @@ export function validateData(value: unknown): Data {
       text(t.text);
     });
   }
+  if (d.documentSettings !== undefined) documentSettings(d.documentSettings);
   unique(arr(d.quotes, 1000));
   d.quotes.forEach((q: any) => {
     keys(q, [
@@ -209,7 +239,7 @@ export function validateData(value: unknown): Data {
       "revision",
       "previewRevision",
       "updated",
-      "demo", "sharedTerms",
+      "demo", "sharedTerms", "docType", "doc",
     ]);
     [
       "number",
@@ -236,6 +266,7 @@ export function validateData(value: unknown): Data {
     template(q.template);
     extras(q.extras);
     unique(arr(q.schemes, 30));
+    if (q.docType !== undefined || q.doc !== undefined) tradeDocument(q);
     q.schemes.forEach((s: any) => {
       keys(s, [
         "id",

@@ -12,8 +12,18 @@ export type Scheme = { kind?: 'product'; image?: string; totalLabel?: string; sh
 export type LayoutOptions = { fontSize?: 'compact' | 'standard' | 'large'; margin?: 'compact' | 'standard' | 'wide'; imageSize?: 'small' | 'medium'; columnWidths?: Record<string, number> };
 export type Template = { layout?: 'dongming' | 'standard'; layoutOptions?: LayoutOptions; id: string; name: string; description: string; accent: string; status: 'published' | 'draft' | 'inactive'; version: number; fields: Extra[]; sections: string[]; paper: 'portrait' | 'landscape' };
 export type TermItem = { id: string; text: string };
-export type Quote = { sharedTerms?: TermItem[]; id: string; number: string; title: string; date: string; customer: string; customerContact: string; phone: string; currency: string; mode: 'order' | 'unit'; company: Company; template: Template; schemes: Scheme[]; extras: Extra[]; revision: number; previewRevision: number; updated: string; demo: boolean };
-export type Data = { commonTerms?: CommonTerm[]; version: 1; company: Company; templates: Template[]; templateVersions?: Template[]; templateDrafts?: Template[]; quotes: Quote[] };
+// Trade documents reuse the quote record, revisions, PDF jobs and translation.
+// A missing docType is an ordinary quotation.
+export type DocType = 'proforma';
+export type SellerKey = 'dongming' | 'huawang';
+export type BankInfo = { beneficiary: string; account: string; bank: string; swift: string; bankAddress: string };
+export type SellerProfile = { name: string; address: string; contact: string; phone: string; email: string; registration: string; bank: BankInfo };
+export type DocumentSettings = { seller: SellerKey; profiles: Record<SellerKey, SellerProfile> };
+export type TradeDocument = { seller: SellerKey; sellerRegistration: string; bank: BankInfo; buyerAddress: string; buyerRegistration: string; validUntil: string; incoterm: string; payment: string; leadTime: string; showImages: boolean };
+export const docTypeNames: Record<DocType, string> = { proforma: '形式发票' };
+export const docNumberLabels: Record<DocType, string> = { proforma: 'PI 编号' };
+export type Quote = { docType?: DocType; doc?: TradeDocument; sharedTerms?: TermItem[]; id: string; number: string; title: string; date: string; customer: string; customerContact: string; phone: string; currency: string; mode: 'order' | 'unit'; company: Company; template: Template; schemes: Scheme[]; extras: Extra[]; revision: number; previewRevision: number; updated: string; demo: boolean };
+export type Data = { documentSettings?: DocumentSettings; commonTerms?: CommonTerm[]; version: 1; company: Company; templates: Template[]; templateVersions?: Template[]; templateDrafts?: Template[]; quotes: Quote[] };
 
 export const uid = () => crypto.randomUUID();
 export const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
@@ -58,10 +68,15 @@ export type QuoteIssue={message:string;groupId?:string;rowId?:string;field?:stri
 export function quoteIssues(q:Quote):QuoteIssue[] {
   const issues:QuoteIssue[]=[];
   const add=(message:string,target:Omit<QuoteIssue,'message'>={})=>issues.push({message,...target});
-  if(!q.number.trim())add('请填写报价编号',{quoteField:'报价编号'});
-  else if(q.number.trim().length>80 || /[\\/:*?"<>|\x00-\x1f]/.test(q.number))add('报价编号限 80 字，不可包含斜杠、冒号等文件名特殊字符',{quoteField:'报价编号'});
-  if(!q.date)add('请选择报价日期',{quoteField:'报价日期'});
-  if(!q.company.name.trim())add('模板缺少报价公司名称，请到模板管理补齐公司资料');
+  const numberLabel=q.docType?docNumberLabels[q.docType]:'报价编号';
+  if(!q.number.trim())add(`请填写${numberLabel}`,{quoteField:numberLabel});
+  else if(q.number.trim().length>80 || /[\\/:*?"<>|\x00-\x1f]/.test(q.number))add(`${numberLabel}限 80 字，不可包含斜杠、冒号等文件名特殊字符`,{quoteField:numberLabel});
+  if(!q.date)add(q.docType?'请选择单据日期':'请选择报价日期',{quoteField:q.docType?'单据日期':'报价日期'});
+  if(q.docType){
+    if(!q.company.name.trim())add('卖方名称为空，请到基础设置 · 单证资料补齐');
+    if(!q.customer.trim())add('请填写买方名称',{quoteField:'买方名称'});
+  }
+  else if(!q.company.name.trim())add('模板缺少报价公司名称，请到模板管理补齐公司资料');
   const extras=(fs:Extra[],location:string,target:Omit<QuoteIssue,'message'>={})=>fs.forEach(f=>{
     const dest={...target,field:f.columnKey||f.label};
     if(f.required&&!f.value.trim())add(`${location}：请填写${f.label}`,dest);
@@ -70,7 +85,7 @@ export function quoteIssues(q:Quote):QuoteIssue[] {
   });
   extras(q.extras,'客户与贸易信息');
   q.schemes.forEach((s,si)=>{
-    const name=s.products[0]?.name.trim()||s.name.trim()||`第 ${si+1} 款产品`;
+    const name=q.docType?'产品明细':s.products[0]?.name.trim()||s.name.trim()||`第 ${si+1} 款产品`;
     const group={groupId:s.id};
     if(!s.products.length)add(`${name}：至少添加一行报价`,group);
     extras(s.extras,name,group);

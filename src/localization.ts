@@ -31,6 +31,13 @@ export function translationFields(q: Quote): TranslationField[] {
   fields.push({id:`company/${k}`,path:['company',k],source,context:k.includes('Address')||k==='address'?'地址':'正式名称或联系人',mode:value?'preserve':k==='address'||k==='partnerAddress'?'translate':'preserve',...(value?{fixed:value}:{})});
  }
  for(const k of ['customer','customerContact'] as const)add(k,[k],q[k],'客户名称或联系人','preserve');
+ if(q.doc){
+  add('doc/buyerAddress',['doc','buyerAddress'],q.doc.buyerAddress,'买方地址');
+  for(const [k,context] of [['incoterm','贸易术语及指定地点'],['payment','付款方式'],['leadTime','交货期']] as const)add(`doc/${k}`,['doc',k],q.doc[k],context);
+  add('doc/bank/bank',['doc','bank','bank'],q.doc.bank.bank,'开户银行名称','preserve');
+  add('doc/bank/bankAddress',['doc','bank','bankAddress'],q.doc.bank.bankAddress,'银行地址','preserve');
+  add('doc/bank/beneficiary',['doc','bank','beneficiary'],q.doc.bank.beneficiary,'收款人户名','preserve');
+ }
  extras(q.extras,['extras'],'quote');
  q.sharedTerms?.forEach((term,i)=>add(`term/${term.id}`,['sharedTerms',i,'text'],term.text,'整单共用报价条款，保留段内换行'));
  q.schemes.forEach((s,si)=>{

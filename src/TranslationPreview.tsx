@@ -1,7 +1,7 @@
 import {readableError} from './ui-errors';
 import {useUnsavedChanges} from './UnsavedChanges';
 import {useEffect,useRef,useState,type ReactNode} from 'react';
-import type {Quote} from './domain';
+import {docTypeNames, type Quote} from './domain';
 import {translationFields,sameField,type Localization} from './localization';
 import {PdfPreview} from './PdfPreview';
 type BudgetStatus={daily:{used:number;limit:number|null;resetsAt:string};monthly:{used:number;limit:number|null;resetsAt:string};blocked:boolean;retryAt:string|null};
@@ -43,7 +43,7 @@ export function TranslationPreview({quote,embedded=false,renderPdf,onInvalidate}
  async function generate(){setBusy(true);setError('');setShowPdf(false);try{const next=await request(base,'POST',{revision:quote.revision});setLoc(next);setShowPdf(embedded&&next.status==='succeeded');}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  async function save(){if(!loc)return;setBusy(true);setError('');try{const next=await request(`/api/localizations/${loc.id}`,'PATCH',{version:loc.version,edits:Object.entries(edits).map(([id,text])=>({id,text}))});setLoc(next);setEdits({});setEditing(false);setShowPdf(embedded);}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  return <div className={`translation-workspace ${embedded?'embedded':''}`}>
-  <section className="panel"><div className="translation-heading"><div><h2>越南语报价</h2><p>{embedded?'核对中越对照后下载。修改中文内容后，译文会重新核对。':'公司名称和地址使用固定越南语内容。其他文字由平台翻译服务翻译，条款保留分点，数字、金额和型号沿用原报价。请核对数量关系和条款含义后导出。'}</p></div></div>
+  <section className="panel"><div className="translation-heading"><div><h2>{quote.docType?`越南语${docTypeNames[quote.docType]}`:"越南语报价"}</h2><p>{embedded?'核对中越对照后下载。修改中文内容后，译文会重新核对。':'公司名称和地址使用固定越南语内容。其他文字由平台翻译服务翻译，条款保留分点，数字、金额和型号沿用原报价。请核对数量关系和条款含义后导出。'}</p></div></div>
   {(error||loc?.error)&&<div role="alert" className="validation">{readableError(error||loc?.error,'翻译未完成，请重试或手动补全译文。')}</div>}
   {budget&&(embedded?<details className="translation-usage"><summary>翻译用量与说明</summary><BudgetHint budget={budget}/><p>仅生成新译文时计次数；翻译失败或中断仍计次数。</p></details>:<BudgetHint budget={budget}/>)} {budgetError&&<p role="status">用量读取失败：{readableError(budgetError,'暂时无法读取翻译次数，请稍后再试。')}</p>}
   {working?<p role="status">{loading?'正在读取已保存译文…':loc?.status==='running'?'正在翻译新增内容…':'正在准备翻译…'}</p>:loc?.status==='succeeded'?<div className="row-actions"><span>译文已保存 · 可预览</span><button className="btn" onClick={()=>{setEditing(!editing);if(editing)setEdits({});setShowPdf(embedded&&editing);}}>{editing?'取消修改':'中越对照与修改'}</button>{!embedded&&<button className="btn primary" disabled={Object.keys(edits).length>0} onClick={openPdf}>生成越南语 PDF 预览</button>}</div>:<button className="btn primary" onClick={()=>void generate()}>{loc?.status==='failed'?'重试翻译':'生成越南语译文'}</button>}

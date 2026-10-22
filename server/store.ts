@@ -156,6 +156,7 @@ export class Store {
             "templateVersions",
             "templateDrafts",
             "commonTerms",
+            "documentSettings",
           ].some(
             (k) =>
               hash(extended[k] ?? (k === "commonTerms" ? [] : null)) !==

@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { store, hash, quoteHash, workspaceId } from "./store.ts";
 import { ApiError } from "./validation.ts";
-import type { Quote } from "../src/domain.ts";
+import { docTypeNames, type Quote } from "../src/domain.ts";
 export const pdfRoot = resolve(
   process.env.QUOTE_PDF_ROOT || "output/pdf/generated",
 );
@@ -17,15 +17,15 @@ export const python =
     homedir(),
     ".cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3",
   );
-export const chinesePdfFilename = (number: string) =>
-  `报价单_${number.trim()}_中文版.pdf`;
+export const chinesePdfFilename = (number: string, docName = "报价单") =>
+  `${docName}_${number.trim()}_中文版.pdf`;
 const exec = promisify(execFile);
 // Capture the code this process loaded, not just the Python files read at render
 // time. An old worker must not claim it renders with a newly loaded API pipeline.
 const pipeline = await Promise.all([
   "server/render-service.ts", "src/localization.ts", "src/domain.ts",
   "src/company-vietnamese.ts", "src/translation-numbers.ts",
-  "src/quote-regions.ts",
+  "src/quote-regions.ts", "src/documents.ts",
 ].map(async path => [path, hash(await readFile(resolve(path), "utf8"))]));
 export async function rendererFingerprint() {
   const renderer = await readFile(resolve("server/pdf/render.py"));
@@ -126,12 +126,13 @@ export async function render(
     if ((await rendererFingerprint()) !== fingerprint)
       throw new ApiError(409, "渲染环境已更新，请重新生成");
     const result = JSON.parse(output);
+    const docName = q.docType ? docTypeNames[q.docType] : "报价单";
     const manifest = {
       ...result,
       id,
       language: localization ? "vi" : "zh",
       ...(localization ? {localizationId:localization.id,localizationVersion:localization.version} : {}),
-      filename: localization ? `报价单_${q.number.trim()}_越南语版.pdf` : chinesePdfFilename(q.number),
+      filename: localization ? `${docName}_${q.number.trim()}_越南语版.pdf` : chinesePdfFilename(q.number, docName),
       url: `/api/pdf/${id}/quote.pdf`,
       downloadUrl: `/api/pdf/${id}/quote.pdf?download=1`,
       pages: result.pages.map((p: { file: string }) => ({
