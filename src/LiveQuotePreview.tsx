@@ -1,3 +1,4 @@
+import {previewWidth} from './preview-size';
 import {useConfirmDiscard} from './UnsavedChanges';
 import {readableError} from './ui-errors';
 import {useEffect, useRef, useState, type ReactNode, type RefObject} from 'react';
@@ -18,8 +19,14 @@ export function LivePdf({quote, enabled, localization, onReady, cache, disabledR
   const name=view?docTypeNames[view]:'报价单';
   const [result,setResult]=useState<{pdf:PdfResult;key:string}|null>(()=>{const pdf=cache?.current.get(key);return pdf?{pdf,key}:null;});
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[retry,setRetry]=useState(0);
-  const [page,setPage]=useState(0),[zoom,setZoom]=useState(100);
+  const [page,setPage]=useState(0),[zoom,setZoom]=useState<number | null>(null);
   const paperScroll=useRef<HTMLDivElement>(null);
+  const [space,setSpace]=useState({width:0,height:0});
+  useEffect(()=>{
+    const el=paperScroll.current;if(!el)return;
+    const measure=()=>{const style=getComputedStyle(el);setSpace({width:el.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight),height:el.clientHeight-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom)});};
+    const observer=new ResizeObserver(measure);observer.observe(el);measure();return()=>observer.disconnect();
+  },[]);
   useEffect(()=>{paperScroll.current?.scrollTo({top:0,left:0});},[page]);
   const running=useRef(false), mounted=useRef(true), failedJob=useRef<{key:string;id:string}|null>(null), failedKey=useRef('');
   const callback=useRef(onReady);callback.current=onReady;
@@ -49,14 +56,16 @@ export function LivePdf({quote, enabled, localization, onReady, cache, disabledR
   const stale=result?.key!==key||!enabled;
   const currentError=failedKey.current===key?error:'';
   const currentPage=result?.pdf.pages[Math.min(page,result.pdf.pageCount-1)];
+  const width=currentPage?previewWidth(space,currentPage,zoom):0;
+  const percent=space.width?width/space.width*100:100;
   return <div className="live-pdf">
     <div className="live-pdf-status" role="status">{currentError?'预览更新失败':!enabled?(disabledReason||'等待保存当前内容'):busy?'正在更新 PDF 预览…':stale?'等待更新预览…':'预览已更新 · 与下载文件一致'}
-      <div className="preview-zoom"><button aria-label="缩小预览" disabled={zoom<=60} onClick={()=>setZoom(z=>Math.max(60,z-10))}><Minus/></button><button onClick={()=>setZoom(100)} title="适合宽度">{zoom===100?'适合宽度':`${zoom}%`}</button><button aria-label="放大预览" disabled={zoom>=180} onClick={()=>setZoom(z=>Math.min(180,z+10))}><Plus/></button>{result&&!stale&&<a href={result.pdf.url} target="_blank" rel="noreferrer" aria-label="打开 PDF 原文件"><ArrowsOutSimple/></a>}</div>
+      <div className="preview-zoom"><button onClick={()=>setZoom(null)} aria-pressed={zoom===null}>整页</button><button aria-label="缩小预览" disabled={percent<=10} onClick={()=>setZoom(Math.max(10,percent-10))}><Minus/></button><button onClick={()=>setZoom(100)} title="适合宽度">适合宽度</button><button aria-label="放大预览" disabled={percent>=180} onClick={()=>setZoom(Math.min(180,percent+10))}><Plus/></button>{result&&!stale&&<a href={result.pdf.url} target="_blank" rel="noreferrer" aria-label="打开 PDF 原文件"><ArrowsOutSimple/></a>}</div>
     </div>
     {currentError&&<div className="live-preview-error" role="alert">{currentError}<button className="btn" onClick={()=>{failedKey.current='';setError('');setRetry(n=>n+1);}}>重试预览</button></div>}
     {result&&stale&&<div className="preview-stale">以下为上次预览，尚未包含当前修改。更新后才可下载。</div>}
     <div className="live-paper-scroll" ref={paperScroll}>
-      {currentPage?<figure style={{width:`${zoom}%`}} className={stale?'is-stale':''}><img src={currentPage.url} width={currentPage.width} height={currentPage.height} alt={`${localization?'越南语':'中文'}${name} PDF 第 ${page+1} 页`}/></figure>:<div className="preview-placeholder"><strong>{busy?`正在排版${name}`:`${name}预览`}</strong><p>{enabled?`${name}生成后会显示在这里。`:`把必填内容填完后，${name}预览会自动显示。`}</p><div className="paper-skeleton" aria-hidden="true"><i/><i/><i/><i/><i/></div></div>}
+      {currentPage?<figure style={{width:width||'100%'}} className={stale?'is-stale':''}><img src={currentPage.url} width={currentPage.width} height={currentPage.height} alt={`${localization?'越南语':'中文'}${name} PDF 第 ${page+1} 页`}/></figure>:<div className="preview-placeholder"><strong>{busy?`正在排版${name}`:`${name}预览`}</strong><p>{enabled?`${name}生成后会显示在这里。`:`把必填内容填完后，${name}预览会自动显示。`}</p><div className="paper-skeleton" aria-hidden="true"><i/><i/><i/><i/><i/></div></div>}
     </div>
     {result&&<div className="live-pagination"><button aria-label="上一页" disabled={page===0} onClick={()=>setPage(p=>p-1)}><CaretLeft/></button><select aria-label="选择 PDF 页码" value={page} onChange={e=>setPage(Number(e.target.value))}>{result.pdf.pages.map((_,index)=><option key={index} value={index}>第 {index+1} 页 / 共 {result.pdf.pageCount} 页</option>)}</select><button aria-label="下一页" disabled={page>=result.pdf.pageCount-1} onClick={()=>setPage(p=>p+1)}><CaretRight/></button>{result.pdf.pageCount>1&&<span className="pagination-hint">请核对全部页面</span>}</div>}
     {result?.pdf.warnings.map(w=><p className="pdf-notice" key={w}>{w}</p>)}

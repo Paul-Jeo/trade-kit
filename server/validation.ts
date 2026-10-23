@@ -119,7 +119,9 @@ export function validateData(value: unknown): Data {
     text(v.vi);
   };
   const documentSettings = (v: any) => {
-    keys(v, ["seller", "profiles", "partner", "contract"]);
+    keys(v, ["seller", "profiles", "partner", "contract", "layout", "accent"]);
+    if (v.layout !== undefined && !["formal", "dongming"].includes(v.layout)) fail("单证模板无效");
+    if (v.accent !== undefined && (typeof v.accent !== "string" || !/^#[0-9a-f]{6}$/i.test(v.accent))) fail("单证颜色无效");
     if (v.partner !== undefined) {
       keys(v.partner, ["name", "address"]);
       text(v.partner.name);
@@ -143,7 +145,12 @@ export function validateData(value: unknown): Data {
   const order = (q: any) => {
     if (q.docType !== "order") fail("单据类型无效");
     const v = q.doc;
-    keys(v, ["seller", "bank", "showImages", "knownVi", "docs", ...orderTexts]);
+    keys(v, ["seller", "bank", "showImages", "knownVi", "docs", "label", "copiedFrom", ...orderTexts]);
+    if (v.label !== undefined) { text(v.label); if (v.label.length > 200) fail("备注名最多200字"); }
+    if (v.copiedFrom !== undefined) {
+      keys(v.copiedFrom, ["id", "number"]); id(v.copiedFrom.id); text(v.copiedFrom.number);
+      if (!v.copiedFrom.number.trim() || v.copiedFrom.number.length > 200) fail("来源编号无效");
+    }
     seller(v.seller);
     orderTexts.forEach((k) => text(v[k]));
     bank(v.bank);

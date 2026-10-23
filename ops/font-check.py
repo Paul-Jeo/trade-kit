@@ -20,12 +20,18 @@ results = []
 for key, config in style['fonts'].items():
     env_key = 'QUOTE_FONT_' + key.upper()
     record = {'role': key, 'explicitPath': bool(os.environ.get(env_key)), 'passed': False}
-    if args.require_env and not record['explicitPath']:
+    if args.require_env and not record['explicitPath'] and not config.get('fallback'):
         record['error'] = 'EXPLICIT_FONT_PATH_REQUIRED'
     else:
         try:
             path = Path(os.environ.get(env_key) or config['path'])
-            font = TTFont('ops_' + key, str(path))
+            index = config.get('subfontIndex', 0)
+            if not path.is_file() and config.get('fallback'):
+                fallback = config['fallback']
+                path = Path(os.environ.get('QUOTE_FONT_' + fallback.upper()) or style['fonts'][fallback]['path'])
+                index = style['fonts'][fallback].get('subfontIndex', 0)
+                record['fallback'] = fallback
+            font = TTFont('ops_' + key, str(path), subfontIndex=index)
             sample = '报价单客户联系人贸易玻璃数量单价金额元瓶每箱条款折扣银色铝盖（）：' if key.startswith('zh') else '0123456789.,-USD EUR VND Công ty TNHH Sản phẩm Thủy tinh Đông Minh, Thành Sa, Tỉnh Hà Bắc Thôn Tây Phùng, Thành Sa, Thành phố Hình Đài, Tỉnh Hà Bắc Công ty TNHH Thương mại Quốc tế Hoa Vượng Việt Nam Số 110A ngõ 565 Đường Bát Khối, Phường Long Biên, TP Hà Nội khoản thanh toán trước xuất hàng hàng đến đường nối khuôn vết mẻ vết nứt ẮẰẲẴẶẤẦẨẪẬẾỀỂỄỆỐỒỔỖỘỚỜỞỠỢỨỪỬỮỰỲỶỸỴ ắằẳẵặấầẩẫậếềểễệốồổỗộớờởỡợứừửữựỳỷỹỵ'
             missing = sorted(set(char for char in sample if ord(char) not in font.face.charToGlyph))
             record.update({'sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'missingSampleGlyphs': missing, 'passed': not missing})

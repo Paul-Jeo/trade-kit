@@ -11,7 +11,7 @@ export type ProductColumn = { options?: FieldOption[]; key: string; label: strin
 export type Scheme = { kind?: 'product'; image?: string; totalLabel?: string; showQuantityTotal?: boolean; aggregateTiers?: boolean; productColumns?: ProductColumn[]; id: string; name: string; condition: string; trade: string; terms: string; products: Product[]; fees: Fee[]; discount: string; extras: Extra[] };
 export type LayoutOptions = { fontSize?: 'compact' | 'standard' | 'large'; margin?: 'compact' | 'standard' | 'wide'; imageSize?: 'small' | 'medium'; columnWidths?: Record<string, number> };
 // logo, note and packingColumns are read by the modern layout; the template editor sets them later.
-export type Template = { logo?: string; note?: { zh: string; vi: string; image: string }; packingColumns?: boolean; layout?: 'dongming' | 'standard' | 'modern'; layoutOptions?: LayoutOptions; id: string; name: string; description: string; accent: string; status: 'published' | 'draft' | 'inactive'; version: number; fields: Extra[]; sections: string[]; paper: 'portrait' | 'landscape' };
+export type Template = { logo?: string; note?: { zh: string; vi: string; image: string }; packingColumns?: boolean; layout?: 'dongming' | 'standard' | 'modern' | 'formal'; layoutOptions?: LayoutOptions; id: string; name: string; description: string; accent: string; status: 'published' | 'draft' | 'inactive'; version: number; fields: Extra[]; sections: string[]; paper: 'portrait' | 'landscape' };
 export type TermItem = { id: string; text: string };
 // An order is stored as a quote record (docType 'order') so it reuses revisions,
 // PDF jobs and translation. Its five documents are views built for rendering.
@@ -24,9 +24,9 @@ export type SellerProfile = { name: string; address: string; contact: string; ph
 // A contract default is a Chinese value with its confirmed Vietnamese text.
 export type FixedText = { zh: string; vi: string };
 export type ContractDefaults = { place: FixedText; latePolicy: FixedText; law: FixedText; forum: FixedText; prepayment: string; inspectionDays: string };
-export type DocumentSettings = { seller: SellerKey; profiles: Record<SellerKey, SellerProfile>; partner?: { name: string; address: string }; contract?: ContractDefaults };
+export type DocumentSettings = { layout?: 'formal' | 'dongming'; accent?: string; seller: SellerKey; profiles: Record<SellerKey, SellerProfile>; partner?: { name: string; address: string }; contract?: ContractDefaults };
 // The order record holds every field; a document view keeps the ones it prints.
-export type TradeDocument = { docs?: Record<DocType, DocEntry>; refs?: { pi: string; sc: string; ci: string }; seller: SellerKey; sellerRegistration: string; buyerAddress: string; buyerRegistration: string;
+export type TradeDocument = { label?: string; copiedFrom?: {id: string; number: string}; docs?: Record<DocType, DocEntry>; refs?: { pi: string; sc: string; ci: string }; seller: SellerKey; sellerRegistration: string; buyerAddress: string; buyerRegistration: string;
   bank?: BankInfo; validUntil?: string; incoterm?: string; payment?: string; leadTime?: string; showImages?: boolean;
   reference?: string; transport?: string; loadingPlace?: string; destination?: string; vehicle?: string; shipDate?: string; origin?: string; marks?: string;
   place?: string; prepayment?: string; balance?: string; inspectionDays?: string; latePolicy?: string; law?: string; forum?: string; supplement?: string; knownVi?: FixedText[] };
@@ -51,8 +51,9 @@ export function lineAmount(p: Product, currency: string) {
   return decimal(p.quantity).mul(p.price).toDecimalPlaces(digits(currency), Decimal.ROUND_HALF_UP);
 }
 export function totals(s: Scheme, currency: string) {
-  const lines = s.products.map(p => lineAmount(p, currency));
-  const invalid = !s.products.length || lines.some(x => x === null) || (s.discount !== '' && !validDecimal(s.discount)) || s.fees.some(f => !validDecimal(f.amount));
+  const products = s.products.filter(p => !p.quoteOnly);
+  const lines = products.map(p => lineAmount(p, currency));
+  const invalid = !products.length || lines.some(x => x === null) || (s.discount !== '' && !validDecimal(s.discount)) || s.fees.some(f => !validDecimal(f.amount));
   const subtotal = lines.reduce<Decimal>((sum, v) => sum.plus(v || 0), new Decimal(0));
   const discount = validDecimal(s.discount) ? decimal(s.discount).toDecimalPlaces(digits(currency), Decimal.ROUND_HALF_UP) : new Decimal(0);
   const fees = s.fees.reduce((sum, f) => sum.plus(validDecimal(f.amount) ? decimal(f.amount).toDecimalPlaces(digits(currency), Decimal.ROUND_HALF_UP) : 0), new Decimal(0));
@@ -222,10 +223,11 @@ export function setProductGrouping(s: Scheme, enabled: boolean) {
 }
 export function schemeTotalLabel(s: Scheme, multiple=true): string {
   const label=s.totalLabel?.trim() || (s.kind==='product'?'本款合计':multiple?'本方案合计':'报价合计');
-  const units=new Set(s.products.map(p=>p.unit));
-  if(!s.showQuantityTotal || units.size!==1 || s.products.some(p=>!validDecimal(p.quantity,true)))return label;
-  const qty=s.products.reduce((n,p)=>n.plus(p.quantity),new Decimal(0)).toFixed().replace(/\B(?=(\d{3})+(?!\d))/g,',');
-  return `${label}（${qty} ${s.products[0].unit}）`;
+  const products=s.products.filter(p=>!p.quoteOnly);
+  const units=new Set(products.map(p=>p.unit));
+  if(!s.showQuantityTotal || units.size!==1 || products.some(p=>!validDecimal(p.quantity,true)))return label;
+  const qty=products.reduce((n,p)=>n.plus(p.quantity),new Decimal(0)).toFixed().replace(/\B(?=(\d{3})+(?!\d))/g,',');
+  return `${label}（${qty} ${products[0].unit}）`;
 }
 
 // Normalize only on blur: an incomplete decimal remains untouched while typing.

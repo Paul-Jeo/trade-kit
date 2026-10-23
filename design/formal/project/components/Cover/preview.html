@@ -1,0 +1,38 @@
+<!-- @dsCard height=300 -->
+<!doctype html>
+<html lang="zh">
+<head><meta charset="utf-8"><title>Cover</title>
+<style>
+  html, body { margin: 0; background: var(--paper); }
+  .cv { position: relative; width: 960px; height: 300px; background: var(--paper); overflow: hidden; font-family: var(--font-sans); }
+  .cv svg { position: absolute; inset: 0; }
+  .slab { fill: var(--navy-deep); } .qt { fill: var(--doc-qt); } .pi { fill: var(--doc-pi); } .ci { fill: var(--doc-ci); } .tint { fill: var(--paper-tint); }
+  .r1 { stroke: var(--gold); stroke-width: var(--stroke-rule); } .r2 { stroke: var(--gold); stroke-width: var(--stroke-hair); }
+  .txt { position: absolute; left: 48px; bottom: 40px; max-width: 420px; }
+  .name { font-family: var(--font-serif); font-weight: 700; font-size: 72px; line-height: .95; letter-spacing: 0; color: var(--ink); margin: 0; }
+  .tag { margin: 16px 0 0; font-size: 13px; line-height: 18px; color: var(--ink-muted); }
+</style></head>
+<body>
+<div class="cv">
+  <svg viewBox="0 0 960 300" width="960" height="300" aria-hidden="true">
+    <!-- blocks: navy-deep slab 160×300, doc-qt 120×180, doc-pi 160×120, doc-ci 96×96, paper-tint 280×120 — square, radius-none
+         arrangement: a flush modular grid bleeding off top, bottom and right, like a stack of filed documents seen edge-on
+         pattern: editorial "borders not shadows" row — two gold double rules (stroke-rule + stroke-hair) echoing the header's accounting double rule
+         scales: rule gap 5px ≈ the header double rule; blocks on 20px multiples of space-4; corners radius-none -->
+    <rect class="slab" x="520" y="0" width="160" height="300"/>
+    <rect class="qt" x="680" y="0" width="120" height="180"/>
+    <rect class="pi" x="800" y="0" width="160" height="120"/>
+    <rect class="ci" x="800" y="120" width="96" height="96"/>
+    <rect class="tint" x="680" y="180" width="280" height="120"/>
+    <line class="r1" x1="480" y1="232" x2="960" y2="232"/>
+    <line class="r2" x1="480" y1="237" x2="960" y2="237"/>
+    <line class="r1" x1="520" y1="60" x2="800" y2="60"/>
+    <line class="r2" x1="520" y1="65" x2="800" y2="65"/>
+  </svg>
+  <div class="txt">
+    <h1 class="name">东明外贸单据</h1>
+    <p class="tag">报价单 · 形式发票 · 商业发票——正式、可核对的单据规范</p>
+  </div>
+</div>
+</body>
+</html>

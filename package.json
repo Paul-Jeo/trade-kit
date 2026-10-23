@@ -26,6 +26,7 @@
     "@phosphor-icons/react": "^2.1.10",
     "decimal.js": "^10.6.0",
     "fastify": "^5.12.5",
+    "fflate": "^0.8.3",
     "pg": "^8.23.1",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",

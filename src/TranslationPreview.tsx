@@ -1,3 +1,4 @@
+import {translationRequest as request, generateTranslation} from './translation-client';
 import {readableError} from './ui-errors';
 import {useUnsavedChanges} from './UnsavedChanges';
 import {useEffect,useRef,useState,type ReactNode} from 'react';
@@ -10,11 +11,6 @@ function BudgetHint({budget,details=false}:{budget:BudgetStatus;details?:boolean
  const disabled=budget.daily.limit===0||budget.monthly.limit===0;
  const count=(period:BudgetStatus['daily'])=>period.limit===null?`${period.used} 次（不限次数）`:`${period.used}/${period.limit} 次`;
  return <p role="status">翻译次数：今日 {count(budget.daily)}，本月 {count(budget.monthly)}。{disabled?'平台翻译服务已暂停；如需恢复，请联系平台管理员。':budget.blocked&&budget.retryAt?`已达上限，${localTime(budget.retryAt)} 后可重试。`:''}{details&&!disabled&&budget.daily.limit!==null?`今日次数将于 ${localTime(budget.daily.resetsAt)} 重新计算。`:''}{details&&!disabled&&budget.monthly.limit!==null?`本月次数将于 ${localTime(budget.monthly.resetsAt)} 重新计算。`:''}{details?'已完成的译文再次使用不计次数；翻译失败或中断仍计次数。':''}</p>;
-}
-async function request(url:string,method='GET',body?:unknown){
- const r=await fetch(url,{method,...(body?{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});
- if(r.status===401)window.dispatchEvent(new Event('trade-kit-session-expired'));
- const data=await r.json();if(!r.ok)throw new Error(data.error||'翻译服务暂不可用');return data;
 }
 export function TranslationPreview({quote,embedded=false,renderPdf,onInvalidate}:{quote:Quote;embedded?:boolean;onInvalidate?:()=>void;renderPdf?:(localization:{id:string;version:number})=>ReactNode}){
  const [loc,setLoc]=useState<Localization|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[editing,setEditing]=useState(false),[edits,setEdits]=useState<Record<string,string>>({}),[showPdf,setShowPdf]=useState(false);
@@ -40,7 +36,7 @@ export function TranslationPreview({quote,embedded=false,renderPdf,onInvalidate}
  },[loc?.id,loc?.status]);
  const fields=loc?translationFields(quote).map(f=>loc.entries.find(e=>e.id===f.id&&sameField(e,f))??{...f,text:f.fixed||(f.mode==='preserve'||!/[\u3400-\u9fff]/.test(f.source)?f.source:''),origin:'preserved'}):[];
  const working=busy||loading||loc?.status==='queued'||loc?.status==='running';
- async function generate(){setBusy(true);setError('');setShowPdf(false);try{const next=await request(base,'POST',{revision:quote.revision});setLoc(next);setShowPdf(embedded&&next.status==='succeeded');}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
+ async function generate(){setBusy(true);setError('');setShowPdf(false);try{const next=await generateTranslation(quote);setLoc(next);setShowPdf(embedded&&next.status==='succeeded');}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  async function save(){if(!loc)return;setBusy(true);setError('');try{const next=await request(`/api/localizations/${loc.id}`,'PATCH',{version:loc.version,edits:Object.entries(edits).map(([id,text])=>({id,text}))});setLoc(next);setEdits({});setEditing(false);setShowPdf(embedded);}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  return <div className={`translation-workspace ${embedded?'embedded':''}`}>
   <section className="panel"><div className="translation-heading"><div><h2>{quote.docType==='order'?'越南文':quote.docType?`越南语${docTypeNames[quote.docType]}`:"越南语报价"}</h2><p>{embedded?(quote.docType==='order'?'一次翻译整张订单，五份单据共用。改了中文后，只需重新翻译改动的部分。':'核对中越对照后下载。修改中文内容后，译文会重新核对。'):'公司名称和地址使用固定越南语内容。其他文字由平台翻译服务翻译，条款保留分点，数字、金额和型号沿用原报价。请核对数量关系和条款含义后导出。'}</p></div></div>

@@ -30,12 +30,9 @@ export function nextOrderSerial(existing: Quote[], date = today()) {
   return `${day}${String(serial).padStart(2, '0')}`;
 }
 
-// Quick fills on the seller page. Huawang's contact details are entered by hand.
-export function sellerPreset(key: SellerKey, company: Company): Pick<TradeDocument, 'seller' | 'sellerRegistration'> & { company: Company } {
-  const vietnam = { partner: company.partner, partnerAddress: company.partnerAddress };
-  return key === 'dongming'
-    ? { seller: key, sellerRegistration: '', company: { name: company.name, address: company.address, contact: company.contact, phone: company.phone, zalo: '', email: company.email, ...vietnam } }
-    : { seller: key, sellerRegistration: '', company: { name: company.partner, address: company.partnerAddress, contact: '', phone: '', zalo: '', email: '', ...vietnam } };
+// Quick fill for Dongming, retaining the Vietnamese contact.
+export function sellerPreset(company: Company): Pick<TradeDocument, 'seller' | 'sellerRegistration'> & { company: Company } {
+  return { seller: 'dongming', sellerRegistration: '', company: { ...company, zalo: '' } };
 }
 
 // Seller details live on the order. A new order reuses the latest order's seller,
@@ -43,16 +40,20 @@ export function sellerPreset(key: SellerKey, company: Company): Pick<TradeDocume
 export function createOrder(template: Template, data: Data): Quote {
   const settings = documentSettings(data);
   const previous = data.quotes.find(isOrder);
-  const seller = previous ? { seller: previous.doc!.seller, sellerRegistration: previous.doc!.sellerRegistration, company: structuredClone(previous.company) } : sellerPreset('dongming', data.company);
-  const q = createQuote(template, data.company, []);
+  const seller = previous ? { seller: previous.doc!.seller, sellerRegistration: previous.doc!.sellerRegistration, company: structuredClone(previous.company) } : sellerPreset(data.company);
+  const q = createQuote({ ...template, layout: settings.layout ?? 'formal', accent: settings.accent ?? template.accent }, data.company, []);
   const serial = nextOrderSerial(data.quotes, q.date);
   q.docType = 'order'; q.number = `OR-${serial}`; q.mode = 'order'; q.extras = []; delete q.sharedTerms;
   q.company = seller.company;
   q.schemes = [{ ...scheme(), trade: '', aggregateTiers: true, products: [orderProduct()] }];
   const c = settings.contract ?? emptyContractDefaults();
-  const entry = (type: DocType): DocEntry => ({ number: `${docPrefixes[type]}${serial}`, date: q.date, ...(type === 'quotation' || type === 'proforma' ? { validUntil: '' } : {}), terms: [] });
+  const terms: Partial<Record<DocType, string[]>> = {
+    quotation: ['贸易条款：FOB 天津。以上价格均按 FOB 条款报价，不含海运费和保险费。', '有效期：自报价日期起 7 天内有效（含报价当日）。', '付款方式：T/T，下单预付 30%，余款 70% 发货前付清。'],
+    proforma: ['请在付款时注明 PI 编号。', '银行手续费由汇款方承担。', '本形式发票经买方签字确认后生效。'],
+  };
+  const entry = (type: DocType): DocEntry => ({ number: `${docPrefixes[type]}${serial}`, date: q.date, ...(type === 'quotation' || type === 'proforma' ? { validUntil: '' } : {}), terms: (terms[type] ?? []).map(text => ({id: uid(), text})) });
   q.doc = { seller: seller.seller, sellerRegistration: seller.sellerRegistration, bank: previous?.doc?.bank ? structuredClone(previous.doc.bank) : emptyBank(), buyerAddress: '', buyerRegistration: '',
-    incoterm: '', payment: '', leadTime: '', showImages: true, origin: '中国', transport: '', loadingPlace: '', destination: '', vehicle: '', shipDate: '', marks: '',
+    incoterm: 'FOB 天津', payment: 'T/T，下单预付 30%，余款 70% 发货前付清', leadTime: '收到预付款后 25 天内发货', showImages: true, origin: '中国', transport: '', loadingPlace: '', destination: '', vehicle: '', shipDate: '', marks: '',
     place: c.place.zh, prepayment: c.prepayment, inspectionDays: c.inspectionDays, latePolicy: c.latePolicy.zh, law: c.law.zh, forum: c.forum.zh, supplement: '',
     // Confirmed Vietnamese for defaults travels with the order, so later setting edits do not change it.
     knownVi: [c.place, c.latePolicy, c.law, c.forum].filter(t => t.zh.trim() && t.vi.trim()).map(t => ({ zh: t.zh.trim(), vi: t.vi.trim() })),
@@ -65,6 +66,7 @@ export const orderProduct = (): Product => ({ ...product(), unit: '个', hsCode:
 export function copyOrder(source: Quote, data: Data): Quote {
   const q = structuredClone(source); const serial = nextOrderSerial(data.quotes); const date = today();
   q.id = uid(); q.number = `OR-${serial}`; q.date = date; q.revision = 1; q.previewRevision = 0; q.updated = new Date().toISOString();
+  q.doc!.copiedFrom = {id: source.id, number: source.number}; delete q.doc!.label;
   q.schemes[0].products.forEach(p => { p.id = uid(); p.extras.forEach(f => f.id = uid()); }); q.schemes[0].fees.forEach(f => f.id = uid());
   for (const t of docTypes) { const e = q.doc!.docs![t]; e.number = `${docPrefixes[t]}${serial}`; e.date = date; e.terms = e.terms.map(x => ({ ...x, id: uid() })); }
   return q;
@@ -125,4 +127,16 @@ export function packingSummary(q: Quote) {
   const quantity = units.size === 1 && products.every(p => validDecimal(p.quantity, true)) ? products.reduce((n, p) => n.plus(p.quantity), new Decimal(0)).toFixed().replace(/^\d+/, n => n.replace(/\B(?=(\d{3})+$)/g, ',')) + ' ' + [...units][0] : '';
   const fmt = (r: Record<Measure, Decimal | null>) => ({ cartons: formatMeasure(r.cartons, 'cartons'), netWeight: formatMeasure(r.netWeight, 'netWeight'), grossWeight: formatMeasure(r.grossWeight, 'grossWeight'), volume: formatMeasure(r.volume, 'volume') });
   return { rows: rows.map(fmt), totals: { ...fmt({ cartons: sum('cartons'), netWeight: sum('netWeight'), grossWeight: sum('grossWeight'), volume: sum('volume') }), quantity } };
+}
+
+export function orderProducts(q: Quote) {
+  return documentView(q, 'proforma').schemes[0].products.filter(p => p.name.trim() || p.quantity.trim()).map(p => {
+    const quantity = validDecimal(p.quantity, true) ? new Decimal(p.quantity).toFixed().replace(/^\d+/, n => n.replace(/\B(?=(\d{3})+$)/g, ',')) : p.quantity;
+    return [p.name.trim(), quantity.trim(), quantity.trim() ? p.unit.trim() : ''].filter(Boolean).join(' ');
+  }).join('、');
+}
+
+// Only orders inherit workspace appearance; legacy multi-option quotes keep their template.
+export function orderLayout(q: Quote, settings?: DocumentSettings): Template['layout'] {
+  return q.docType === 'order' ? q.template.layout ?? settings?.layout ?? 'formal' : q.template.layout;
 }

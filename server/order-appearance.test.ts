@@ -1,0 +1,49 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {Store,quoteHash} from './store.ts';
+import {seed} from '../src/domain.ts';
+import {createOrder} from '../src/documents.ts';
+
+test('order appearance can differ from published template without changing its version',async()=>{
+ const data=seed(), q=createOrder(data.templates[0],data);
+ q.template.accent='#6B2737';
+ const client={query:async(sql:string)=>{
+  if(sql.startsWith('SELECT data FROM template_versions'))return {rowCount:1,rows:[{data:data.templates[0]}]};
+  if(sql.startsWith('SELECT content_hash'))return {rows:[{content_hash:quoteHash(q)}]};
+  if(sql.startsWith('INSERT INTO quote_revisions'))return {rows:[]};
+  throw new Error(sql);
+ }};
+ const store=Object.create(Store.prototype) as Store;
+ await store.freeze(client as any,q,'admin');
+ q.template.name='unexpected change';
+ await assert.rejects(store.freeze(client as any,q,'admin'),/模板内容/);
+});
+test('members can save existing order appearance but cannot recolor it',async()=>{
+ const data=seed(),q=createOrder(data.templates[0],data),old=structuredClone(q);
+ const client={query:async(sql:string)=>{
+  if(sql.startsWith('SELECT data FROM template_versions'))return {rowCount:1,rows:[{data:data.templates[0]}]};
+  if(sql.startsWith('SELECT r.data'))return {rows:[{data:old}]};
+  if(sql.startsWith('SELECT content_hash'))return {rows:[{content_hash:quoteHash(q)}]};
+  if(sql.startsWith('INSERT INTO quote_revisions'))return {rows:[]};
+  throw new Error(sql);
+ }};
+ const store=Object.create(Store.prototype) as Store;
+ await store.freeze(client as any,q,'member');
+ q.template.accent='#6B2737';await assert.rejects(store.freeze(client as any,q,'member'),/只有管理员/);
+ q.template.accent=old.template.accent;q.template.layout='dongming';await assert.rejects(store.freeze(client as any,q,'member'),/只有管理员/);
+});
+test('member new orders use workspace defaults and cannot choose another color',async()=>{
+ const data=seed();data.documentSettings={seller:'dongming',profiles:{} as any,layout:'dongming',accent:'#6B2737'};
+ const q=createOrder(data.templates[0],data);
+ const client={query:async(sql:string)=>{
+  if(sql.startsWith('SELECT data FROM template_versions'))return {rowCount:1,rows:[{data:data.templates[0]}]};
+  if(sql.startsWith('SELECT r.data'))return {rows:[]};
+  if(sql.startsWith('SELECT data FROM workspace_state'))return {rows:[{data}]};
+  if(sql.startsWith('SELECT content_hash'))return {rows:[{content_hash:quoteHash(q)}]};
+  if(sql.startsWith('INSERT INTO quote_revisions'))return {rows:[]};
+  throw new Error(sql);
+ }};
+ const store=Object.create(Store.prototype) as Store;
+ await store.freeze(client as any,q,'member');
+ q.template.accent='#194D85';await assert.rejects(store.freeze(client as any,q,'member'),/默认模板和颜色/);
+});

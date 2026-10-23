@@ -20,7 +20,7 @@ export const heartbeatMs = Math.max(
   ),
 );
 export async function enqueue(q: Quote, role: string, localization?: Localization, view?: DocType) {
-  const fingerprint = await rendererFingerprint();
+  const fingerprint = await rendererFingerprint(q);
   const key = cacheKey(q, fingerprint, localization, view);
   await store.migrate();
   return store.transaction(async (c) => {
@@ -121,7 +121,7 @@ export async function retryJob(id: string, role: string) {
     "SELECT quote,renderer_hash,localization,view FROM pdf_jobs WHERE id=$1 AND workspace_id=$2",
     [id, workspaceId],
   );
-  const fingerprint = await rendererFingerprint();
+  const fingerprint = await rendererFingerprint(row.rows[0].quote);
   if (fingerprint !== row.rows[0].renderer_hash)
     return enqueue(row.rows[0].quote, role, row.rows[0].localization, row.rows[0].view || undefined);
   return store.transaction(async (c) => {

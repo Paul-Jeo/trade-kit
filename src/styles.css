@@ -537,14 +537,13 @@ nav > a .nav-count { margin-left: auto; font-size: 10px; color: #7291c8; backgro
 .persistence-panel p { color: #596778; line-height: 1.7; }
 .persistence-panel.conflict { background: #fff9ed; border-color: #e9cc92; }
 .persistence-panel small { display: block; margin-top: 14px; color: #596778; }
-.draft-import-bar { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin: 12px 32px; font-size: 13px; color: #596778; }
 .pdf-history { margin-top: 24px; padding: 24px; background: #fff; border: 1px solid #dce3eb; border-radius: 12px; }
 .pdf-history h2 { font-size: 18px; }
 .pdf-history > p { color: #596778; font-size: 14px; }
 .history-row { display: flex; gap: 20px; align-items: center; justify-content: space-between; border-top: 1px solid #e5eaf0; padding: 16px 0; }
 .history-row small { display: block; margin-top: 7px; color: #6d7885; overflow-wrap: anywhere; }
 .history-row.selected { background: #f0f6fc; }
-@media(max-width: 760px) { .history-row, .draft-import-bar { flex-direction: column; align-items: stretch; } .persistence-panel { margin: 16px; } }
+@media(max-width: 760px) { .history-row { flex-direction: column; align-items: stretch; } .persistence-panel { margin: 16px; } }
 .template-config-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(270px, 1fr); gap: 24px; align-items: start; }
 .template-config h2 { font-size: 18px; }
 .template-config .panel > p { color: #657386; line-height: 1.6; font-size: 13px; }
@@ -590,9 +589,6 @@ nav > a .nav-count { margin-left: auto; font-size: 10px; color: #7291c8; backgro
 .common-term-edit {padding:18px 0;border-top:1px solid #e3e8ef;}
 .common-term-edit .form-field {margin-bottom:12px;}
 .common-terms-settings h2 {font-size:18px;}
-.backup-tools {margin-top:18px;}
-.backup-tools summary {font-size:13px;color:#657386;cursor:pointer;}
-.backup-tools .row-actions {margin-top:12px;}
 /* Keep photo controls outside the thumbnail so they never cover the product. */
 .image-picker .image-upload {width:100%;}
 .image-picker .image-upload.has-image {height:148px;min-height:148px;background:#f4f7fb;}

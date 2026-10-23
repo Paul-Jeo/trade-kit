@@ -57,7 +57,7 @@ export async function claimLocalization(){
   // A lost worker never silently repeats a potentially billed request.
   await c.query("UPDATE localizations SET status='failed',error='翻译进程中断，请点击重试；已完成的译文保留',lease_token=NULL,lease_until=NULL WHERE workspace_id=$1 AND status='running' AND lease_until<now()",[workspaceId]);
   const r=await c.query("SELECT * FROM localizations WHERE workspace_id=$1 AND status='queued' ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1",[workspaceId]);if(!r.rowCount)return null;
-  const token=randomUUID();await c.query("UPDATE localizations SET status='running',lease_token=$2,lease_until=now()+interval '120 seconds' WHERE id=$1",[r.rows[0].id,token]);return {...r.rows[0],token};
+  const token=randomUUID();await c.query("UPDATE localizations SET status='running',lease_token=$2,lease_until=now()+interval '420 seconds' WHERE id=$1",[r.rows[0].id,token]);return {...r.rows[0],token};
  });
 }
 export async function runLocalization(job:any,signal:AbortSignal){
@@ -67,14 +67,14 @@ export async function runLocalization(job:any,signal:AbortSignal){
  const usage={input:0,output:0,requests:0,elapsedMs:0,reused:0,...job.usage};
  const cacheKey=(f:typeof fields[number])=>hash([f.source,f.context,f.mode]);
  for(const f of fields){
-  const old=known.find(e=>e.id===f.id&&sameField(e,f));
+  const old=known.find(e=>e.id===f.id&&sameField(e,f)&&e.text.trim());
   if(f.fixed&&f.id.startsWith('company/'))entries.push({...f,text:f.fixed,origin:'fixed'});
   else if(old){entries.push({...f,text:old.text,origin:old.origin});usage.reused++;}
   else if(f.fixed)entries.push({...f,text:f.fixed,origin:'fixed'});
   else if(f.mode==='preserve'||!/[\u3400-\u9fff]/.test(f.source))entries.push({...f,text:f.source,origin:'preserved'});
  }
  const persist=async(status:string)=>{
-  const r=await store.pool.query("UPDATE localizations SET entries=$3,usage=$4,status=$5,lease_until=now()+interval '120 seconds',updated_at=now() WHERE workspace_id=$1 AND id=$2 AND lease_token=$6 AND status='running' AND lease_until>now()",[workspaceId,job.id,JSON.stringify(entries),usage,status,job.token]);if(!r.rowCount)throw new ApiError(409,'翻译任务已失效');
+  const r=await store.pool.query("UPDATE localizations SET entries=$3,usage=$4,status=$5,lease_until=now()+interval '420 seconds',updated_at=now() WHERE workspace_id=$1 AND id=$2 AND lease_token=$6 AND status='running' AND lease_until>now()",[workspaceId,job.id,JSON.stringify(entries),usage,status,job.token]);if(!r.rowCount)throw new ApiError(409,'翻译任务已失效');
  };
  const remaining=fields.filter(f=>!entries.some(e=>e.id===f.id));
  // Save reused/fixed entries before an external request can fail or reach its limit.

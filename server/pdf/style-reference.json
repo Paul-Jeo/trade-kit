@@ -31,6 +31,17 @@
     "latin_bold": {
       "path": "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
       "pdf": "Arial-BoldMT"
+    },
+    "zh_serif": {
+      "path": "/System/Library/Fonts/Supplemental/Songti.ttc",
+      "pdf": "STSongti-SC-Bold",
+      "subfontIndex": 1,
+      "fallback": "zh_bold"
+    },
+    "latin_serif": {
+      "path": "/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf",
+      "pdf": "TimesNewRomanPS-BoldMT",
+      "fallback": "latin_bold"
     }
   },
   "roles": {
@@ -236,5 +247,26 @@
     "scheme_gap": 9,
     "section_gap": 12,
     "border_width": 0.45
+  },
+  "formal": {
+    "colors": {
+      "paper": "#ffffff",
+      "paper-tint": "#f6f4ef",
+      "ink": "#14213d",
+      "ink-muted": "#5b6472",
+      "navy": "#194d85",
+      "navy-deep": "#0f2e52",
+      "on-navy": "#ffffff",
+      "rule": "#c9d3df",
+      "rule-strong": "#14213d",
+      "gold": "#9a7b3f",
+      "gold-ink": "#7e6129",
+      "seal-red": "#b4231b",
+      "doc-qt": "#194d85",
+      "doc-pi": "#1e5d57",
+      "doc-ci": "#6b2737",
+      "doc-pl": "#3d4a5c",
+      "doc-sc": "#5c4a1f"
+    }
   }
 }

@@ -17,7 +17,7 @@ export function validateTemplateConfig(t: any) {
       sections.includes(s as string),
     ), "模板模块必须各出现一次");
   require(t.layout === undefined ||
-    ["dongming", "standard", "modern"].includes(t.layout), "模板版式无效");
+    ["dongming", "standard", "modern", "formal"].includes(t.layout), "模板版式无效");
   if (t.layoutOptions !== undefined) {
     const o = t.layoutOptions;
     require(o &&

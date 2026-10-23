@@ -1,9 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {seed, product, quoteIssues, company, quoteErrors} from './domain.ts';
-import {copyOrder, createOrder, defaultDocumentSettings, sellerPreset, documentView, emptyPacking, formatMeasure, orderProduct, packingRow, packingSummary} from './documents.ts';
+import {totals, schemeTotalLabel, seed, product, quoteIssues, company, quoteErrors} from './domain.ts';
+import {copyOrder, createOrder, defaultDocumentSettings, orderProducts, documentView, emptyPacking, formatMeasure, orderProduct, packingRow, packingSummary, orderLayout} from './documents.ts';
 import {translationFields, applyTranslations} from './localization.ts';
-import {companyVietnamese} from './company-vietnamese.ts';
 import {validateData} from '../server/validation.ts';
 
 function order() {
@@ -29,11 +28,6 @@ test('the first order uses Dongming; later orders reuse the latest seller, bank 
  assert.equal(next.number.slice(-2),'02','the serial continues per day');
  assert.equal(next.doc!.sellerRegistration,'91130582TEST');assert.equal(next.doc!.bank!.account,'6222');assert.equal(next.company.phone,'+86 1');
  next.doc!.bank!.account='changed';assert.equal(q.doc!.bank!.account,'6222','orders do not share objects');
-});
-test('the Huawang quick fill puts Huawang in the seller fields with its confirmed Vietnamese name',()=>{
- const {d,q}=order();const p=sellerPreset('huawang',d.company);Object.assign(q.doc!,{seller:p.seller,sellerRegistration:p.sellerRegistration});q.company=p.company;
- assert.equal(q.company.name,company.partner);assert.equal(q.company.partner,company.partner);
- const name=translationFields(q).find(f=>f.id==='company/name');assert.equal(name?.fixed,companyVietnamese.partner);
 });
 test('document views share the order data; quote-only rows stay on the quotation',()=>{
  const {q}=filled();
@@ -76,9 +70,82 @@ test('order translation covers remarks of every document and keeps identifiers v
  assert.equal(documentView(applyTranslations(q,entries),'proforma').sharedTerms![0].text,'VI');
 });
 test('copying an order gives new numbers and identities but keeps the content',()=>{
- const {d,q}=filled();const c=copyOrder(q,d);
+ const {d,q}=filled();q.doc!.label='河内张总·春节补货';const c=copyOrder(q,d);
+ assert.deepEqual(c.doc!.copiedFrom,{id:q.id,number:q.number});assert.equal(c.doc!.label,undefined);
+ assert.equal(q.doc!.label,'河内张总·春节补货');
  assert.notEqual(c.id,q.id);assert.notEqual(c.number,q.number);assert.equal(c.doc!.docs!.proforma.number.slice(3),c.number.slice(3));
  assert.equal(c.schemes[0].products[0].name,'瓶');assert.notEqual(c.schemes[0].products[0].id,q.schemes[0].products[0].id);
  assert.doesNotThrow(()=>validateData({...d,quotes:[c,...d.quotes]}));
  assert.equal(product().hsCode,undefined,'legacy quote rows carry no order fields');
+});
+
+test('private order metadata is validated and excluded from translations and document views',()=>{
+ const {d,q}=filled();q.doc!.label='河内张总';q.doc!.copiedFrom={id:'source',number:'OR-123'};
+ assert.doesNotThrow(()=>validateData(d));
+ assert.ok(!translationFields(q).some(f=>f.path.includes('label')||f.path.includes('copiedFrom')));
+ for(const view of ['quotation','proforma','contract','commercial','packing'] as const){
+  assert.equal(documentView(q,view).doc!.label,undefined);assert.equal(documentView(q,view).doc!.copiedFrom,undefined);
+ }
+ for(const value of [123,null,{},'x'.repeat(201)]){const bad=structuredClone(d);(bad.quotes[0].doc as any).label=value;assert.throws(()=>validateData(bad));}
+ for(const value of ['source',null,{}, {id:1,number:'OR'}, {id:'id',number:1}, {id:'id',number:'x'.repeat(201)}, {id:'x'.repeat(201),number:'OR'}]){
+  const bad=structuredClone(d);(bad.quotes[0].doc as any).copiedFrom=value;assert.throws(()=>validateData(bad));
+ }
+ const legacy=structuredClone(d);legacy.quotes[1].doc=q.doc;assert.throws(()=>validateData(legacy));
+});
+test('record product summary includes PI quantities and omits quote-only rows',()=>{
+ const {q}=filled();q.schemes[0].products[0].quantity='5000';
+ assert.equal(orderProducts(q),'瓶 5,000 个');
+});
+test('record summary omits empty products and units without quantities',()=>{
+ const {q}=filled();const p=q.schemes[0].products[0];
+ p.name='';p.quantity='';assert.equal(orderProducts(q),'');
+ p.name='透明玻璃水瓶';assert.equal(orderProducts(q),'透明玻璃水瓶');
+ p.quantity='5000';p.unit='';assert.equal(orderProducts(q),'透明玻璃水瓶 5,000');
+ p.name='';p.unit='瓶';assert.equal(orderProducts(q),'5,000 瓶');
+});
+
+test('quotation totals exclude tiers and match PI including fees and discount',()=>{
+ const {q}=filled();q.schemes[0].fees=[{id:'fee',name:'运费',amount:'30'}];q.schemes[0].discount='10';
+ const qt=documentView(q,'quotation').schemes[0],pi=documentView(q,'proforma').schemes[0];
+ assert.equal(totals(qt,q.currency).total.toString(),'120');
+ assert.deepEqual(totals(qt,q.currency),totals(pi,q.currency));
+ qt.showQuantityTotal=pi.showQuantityTotal=true;
+ assert.equal(schemeTotalLabel(qt,false),schemeTotalLabel(pi,false));
+ assert.equal(qt.products.length,2);
+});
+test('workspace appearance defaults affect new orders only and validate strictly',()=>{
+ const {d,q}=order();const original=structuredClone(q.template);
+ d.documentSettings={...d.documentSettings!,layout:'dongming',accent:'#6B2737'};
+ validateData(d);const next=createOrder(d.templates[0],d);
+ assert.equal(next.template.layout,'dongming');assert.equal(next.template.accent,'#6B2737');assert.deepEqual(q.template,original);
+ for(const bad of [{layout:'unknown'},{accent:'red'},{accent:123}]) {
+  assert.throws(()=>validateData({...d,documentSettings:{...d.documentSettings,...bad}}));
+ }
+});
+
+test('new order defaults remain editable and copies retain original terms',()=>{
+ const {d,q}=filled();
+ assert.equal(q.doc!.incoterm,'FOB 天津');
+ assert.equal(q.doc!.payment,'T/T，下单预付 30%，余款 70% 发货前付清');
+ assert.equal(q.doc!.leadTime,'收到预付款后 25 天内发货');
+ assert.deepEqual(q.doc!.docs!.quotation.terms.map(t=>t.text),[
+  '贸易条款：FOB 天津。以上价格均按 FOB 条款报价，不含海运费和保险费。',
+  '有效期：自报价日期起 7 天内有效（含报价当日）。',
+  '付款方式：T/T，下单预付 30%，余款 70% 发货前付清。',
+ ]);
+ assert.deepEqual(q.doc!.docs!.proforma.terms.map(t=>t.text),['请在付款时注明 PI 编号。','银行手续费由汇款方承担。','本形式发票经买方签字确认后生效。']);
+ const sources=translationFields(q).map(f=>f.source);
+ for(const type of ['quotation','proforma'] as const)for(const term of q.doc!.docs![type].terms)assert.ok(sources.includes(term.text));
+ assert.deepEqual(q.doc!.docs!.commercial.terms,[]);assert.deepEqual(q.doc!.docs!.packing.terms,[]);
+ q.doc!.payment='';q.doc!.incoterm='EXW';q.doc!.docs!.quotation.terms=[];
+ const copy=copyOrder(q,d);assert.equal(copy.doc!.payment,'');assert.equal(copy.doc!.incoterm,'EXW');assert.deepEqual(copy.doc!.docs!.quotation.terms,[]);
+ assert.deepEqual(copy.doc!.docs!.proforma.terms.map(t=>t.text),q.doc!.docs!.proforma.terms.map(t=>t.text));
+});
+
+test('orders without an explicit layout inherit the workspace default; legacy quotes do not',()=>{
+ const {q,d}=order();delete q.template.layout;
+ assert.equal(orderLayout(q,d.documentSettings),'formal');
+ d.documentSettings!.layout='dongming';assert.equal(orderLayout(q,d.documentSettings),'dongming');
+ q.template.layout='formal';assert.equal(orderLayout(q,d.documentSettings),'formal');
+ delete q.docType;delete q.template.layout;assert.equal(orderLayout(q,d.documentSettings),undefined);
 });

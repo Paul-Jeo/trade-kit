@@ -27,3 +27,8 @@ ops/*-acceptance.json
 ops/acceptance.json
 ops/private/
 ops/_checks/
+
+# Generated PDF samples and byte-comparison baselines
+design/formal/out/
+design/formal/baseline/
+design/formal/task-tests.log

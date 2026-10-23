@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { store, hash, quoteHash, workspaceId } from "./store.ts";
 import { ApiError } from "./validation.ts";
 import { docTypeNames, type DocType, type Quote } from "../src/domain.ts";
-import { documentView, packingSummary } from "../src/documents.ts";
+import { documentView, packingSummary, orderLayout } from "../src/documents.ts";
 export const pdfRoot = resolve(
   process.env.QUOTE_PDF_ROOT || "output/pdf/generated",
 );
@@ -28,18 +28,21 @@ const pipeline = await Promise.all([
   "src/company-vietnamese.ts", "src/translation-numbers.ts",
   "src/quote-regions.ts", "src/documents.ts",
 ].map(async path => [path, hash(await readFile(resolve(path), "utf8"))]));
-export async function rendererFingerprint() {
+export async function rendererFingerprint(q?: Quote) {
   const renderer = await readFile(resolve("server/pdf/render.py"));
   const style = await readFile(resolve("server/pdf/style-reference.json"));
   const config = JSON.parse(style.toString());
   const fonts: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(
-    config.fonts as Record<string, { path: string }>,
+    config.fonts as Record<string, { path: string; fallback?: string }>,
   )) {
     const path = process.env["QUOTE_FONT_" + key.toUpperCase()] || entry.path;
     fonts[key] = {
       path,
-      hash: hash((await readFile(path)).toString("base64")),
+      hash: await readFile(path).then(bytes => hash(bytes.toString("base64"))).catch(error => {
+        if (entry.fallback && error.code === "ENOENT") return { fallback: entry.fallback };
+        throw error;
+      }),
     };
   }
   const versions = await exec(
@@ -52,6 +55,7 @@ export async function rendererFingerprint() {
   );
   return hash({
     pipeline,
+    orderLayout: q?.docType === "order" ? await resolvedLayout(q) : undefined,
     renderer: hash(renderer.toString("base64")),
     style: hash(style.toString("base64")),
     requirements: hash(
@@ -84,19 +88,22 @@ export async function render(
   localization?: Localization,
   view?: DocType,
 ) {
-  if ((await rendererFingerprint()) !== fingerprint)
+  if ((await rendererFingerprint(q)) !== fingerprint)
     throw new ApiError(409, "渲染环境已更新，请重新生成");
   // Validate translation before spawning Python; invalid input must not leave a
   // subprocess waiting for stdin until the render timeout.
   if (view === "contract" && !localization)
     throw new ApiError(400, "合同是中越对照的，请先生成越南文再预览");
   // An order renders one document view; translations apply to the order first.
+  const layout = await resolvedLayout(q);
   const source = localization ? applyTranslations(q, localization.entries) : q;
   const shown: Quote = view ? documentView(source, view) : source;
+  if (q.docType === "order") shown.template = {...shown.template, layout};
   // A contract prints Chinese and Vietnamese side by side, so it keeps both versions.
-  const translated = view === "contract" ? {...documentView(q, "contract"), _vi: shown} : localization ? {...shown, _language: "vi"} : shown;
+  const translated = view === "contract" ? {...documentView(q, "contract"), template: shown.template, _vi: shown} : localization ? {...shown, _language: "vi"} : shown;
   // Packing totals are calculated once in TypeScript so the editor and PDF agree.
-  const input = view === "packing" || (view && view !== "contract" && shown.template.packingColumns) ? {...translated, _packing: packingSummary(shown)} : translated;
+  const formalInput = localization && shown.template.layout === "formal" ? {...translated, _companyZh: q.company} : translated;
+  const input = view === "packing" || (view && view !== "contract" && shown.template.packingColumns) ? {...formalInput, _packing: packingSummary(shown)} : formalInput;
   const id = randomUUID();
   const dir = join(pdfRoot, id);
   await mkdir(dir, { recursive: true });
@@ -105,7 +112,7 @@ export async function render(
       const child = spawn(
         python,
         [resolve("server/pdf/render.py"), join(dir, "quote.pdf")],
-        { stdio: ["pipe", "pipe", "pipe"], signal },
+        { stdio: ["pipe", "pipe", "pipe"], signal, env: {...process.env, QUOTE_PREVIEW_SCALE: "3"} },
       );
       let stdout = "",
         stderr = "";
@@ -134,7 +141,7 @@ export async function render(
       child.stdin.end(JSON.stringify(input));
     });
     if (signal.aborted) throw new Error("Worker 已停止");
-    if ((await rendererFingerprint()) !== fingerprint)
+    if ((await rendererFingerprint(q)) !== fingerprint)
       throw new ApiError(409, "渲染环境已更新，请重新生成");
     const result = JSON.parse(output);
     const docName = view ? docTypeNames[view] : "报价单";
@@ -180,4 +187,10 @@ export async function render(
     await rm(dir, { recursive: true, force: true });
     throw e;
   }
+}
+
+async function resolvedLayout(q: Quote) {
+  if (q.docType !== "order" || q.template.layout) return q.template.layout;
+  const state = await store.pool.query("SELECT data FROM workspace_state WHERE workspace_id=$1", [workspaceId]);
+  return orderLayout(q, state.rows[0]?.data?.documentSettings);
 }

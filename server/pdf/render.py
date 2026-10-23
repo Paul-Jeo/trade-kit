@@ -21,8 +21,11 @@ import pypdfium2 as pdfium
 STYLE = json.loads(Path(__file__).with_name('style-reference.json').read_text())
 for key, f in STYLE['fonts'].items():
     path = os.environ.get('QUOTE_FONT_' + key.upper(), f['path'])
-    if not Path(path).is_file(): raise ValueError('缺少报价字体，请配置 QUOTE_FONT_' + key.upper())
-    pdfmetrics.registerFont(TTFont(key, path))
+    if not Path(path).is_file():
+        if not f.get('fallback'):raise ValueError('缺少报价字体，请配置 QUOTE_FONT_' + key.upper())
+        fallback=f['fallback'];path=os.environ.get('QUOTE_FONT_'+fallback.upper(),STYLE['fonts'][fallback]['path'])
+        pdfmetrics.registerFont(TTFont(key,path))
+    else:pdfmetrics.registerFont(TTFont(key,path,subfontIndex=f.get('subfontIndex',0)))
 INK, BLUE, PALE, LINE, RED = [HexColor(STYLE['colors'][k]) for k in ('ink','blue','pale','line','red')]
 DEFAULT_COLUMNS = [dict(key=k,label=v) for k,v in [('index','序号'),('name','产品名称'),('image','产品图片'),('model','产品型号'),('spec','规格与配件'),('quantity','数量'),('price','单价'),('amount','金额')]]
 IMAGE_CACHE = {}
@@ -147,6 +150,16 @@ def paragraph(value, size=8.8, bold=False, color=INK, align=TA_LEFT, latin=False
         # The Chinese font draws a full-width middle dot; order documents use the Latin one.
         if MODERN or DOC:text=text.replace('·',f'<font name="{font}">·</font>')
     return Paragraph(text.replace('\n','<br/>'), ParagraphStyle('q',fontName=('latin_bold' if bold else 'latin') if LANGUAGE=='vi' else ('zh_bold' if bold else 'zh'),fontSize=size,leading=size*1.35,textColor=color,wordWrap=None if LANGUAGE=='vi' else 'CJK',alignment=align,splitLongWords=True,rightIndent=1.5))
+
+def fit_quantity(cell, number, width):
+    # Only shrink overflowing order quantities; untouched cells retain their exact metrics.
+    measured=pdfmetrics.stringWidth(number,'latin',cell.style.fontSize)
+    if measured>width:
+        ratio=max(.1,width-.1)/measured
+        cell.style.fontSize*=ratio;cell.style.leading*=ratio
+        for frag in cell.frags:
+            if hasattr(frag,'fontSize'):frag.fontSize*=ratio
+    return cell
 
 def model_paragraph(value, width, latin=False):
     # Preserve model codes and prefer their separators over arbitrary CJK breaks.
@@ -531,6 +544,490 @@ def render_modern(q,target):
     doc.build(story,canvasmaker=lambda *a,**kw:NumberedCanvas(*a,quote=q,margin=margin,**kw))
     return finish(q,target,[])
 
+# Formal layouts are isolated from the original renderer and its font metrics.
+FORMAL_VI={
+ '货物明细':'Chi tiết hàng hóa','大写金额':'Số tiền bằng chữ','盖章处':'Đóng dấu',
+ '签字':'Chữ ký','港口':'Cảng','起运与目的地':'Tuyến vận chuyển',
+ '原产地声明':'Tuyên bố xuất xứ','邮箱':'Email',
+ '统一社会信用代码':'Mã số doanh nghiệp','企业注册号':'Mã số doanh nghiệp',
+ '货值':'Giá trị hàng hóa','发票总额':'Tổng giá trị hóa đơn','报价合计':'Tổng báo giá',
+}
+FORMAL_EN={'编号':'NO.','日期':'DATE','有效期至':'VALID UNTIL','PI 编号':'PI NO.','合同号':'S/C NO.','发票号':'INVOICE NO.',
+ '地址':'ADDRESS','电话':'TEL','联系人':'CONTACT','邮箱':'EMAIL','税号/注册号':'TAX ID',
+ '卖方':'SELLER','买方':'BUYER','客户':'TO','收货人':'CONSIGNEE','发货人':'SHIPPER',
+ '交易条件':'TERMS','币种':'CURRENCY','贸易术语':'INCOTERM','付款方式':'PAYMENT','交货期':'LEAD TIME',
+ '运输信息':'SHIPMENT','运输方式':'VIA','车牌号/船名航次':'VEHICLE / VESSEL','发货日期':'SHIP DATE',
+ '港口':'PORTS','起运与目的地':'ROUTE','起运地':'FROM','目的地':'TO','唛头':'SHIPPING MARKS',
+ '原产地':'ORIGIN','货物明细':'DESCRIPTION OF GOODS','装箱明细':'PACKING DETAILS',
+ '序号':'NO.','图片':'PHOTO','品名':'DESCRIPTION','规格与配件':'SPECIFICATION','HS 编码':'HS CODE',
+ '数量':'QTY','单价':'UNIT PRICE','金额':'AMOUNT','包装':'PACKAGE','纸箱尺寸':'CTN SIZE CM',
+ '箱数':'CTNS','净重':'N.W. KG','毛重':'G.W. KG','体积':'CBM','合计':'TOTAL','小计':'SUBTOTAL','折扣':'DISCOUNT',
+ '大写金额':'AMOUNT IN WORDS','收款银行信息':'BENEFICIARY BANK','收款人':'BENEFICIARY','银行账号':'A/C NO.',
+ '开户银行':'BANK','银行地址':'BANK ADDRESS','SWIFT':'SWIFT','备注':'REMARKS','条款与说明':'TERMS & CONDITIONS',
+ '买方确认':'ACCEPTED BY','签字':'SIGNATURE','盖章处':'COMPANY SEAL','原产地声明':'DECLARATION OF ORIGIN',
+ '越南业务联系方':'VIETNAM CONTACT','统一社会信用代码':'REGISTRATION NO.','企业注册号':'REGISTRATION NO.'}
+
+def amount_in_words(value,currency):
+    names={'USD':'US DOLLARS','CNY':'CHINESE YUAN','EUR':'EUROS','VND':'VIETNAMESE DONG'}
+    if currency not in names:raise ValueError('不支持的大写金额币种')
+    small='ZERO ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE TEN ELEVEN TWELVE THIRTEEN FOURTEEN FIFTEEN SIXTEEN SEVENTEEN EIGHTEEN NINETEEN'.split()
+    tens='ZERO TEN TWENTY THIRTY FORTY FIFTY SIXTY SEVENTY EIGHTY NINETY'.split()
+    def words(n):
+        if n<20:return small[n]
+        if n<100:return tens[n//10]+(' '+small[n%10] if n%10 else '')
+        if n<1000:return small[n//100]+' HUNDRED'+(' AND '+words(n%100) if n%100 else '')
+        for scale,name in [(10**15,'QUADRILLION'),(10**12,'TRILLION'),(10**9,'BILLION'),(10**6,'MILLION'),(1000,'THOUSAND')]:
+            if n>=scale:return words(n//scale)+' '+name+((' AND ' if n%scale<100 else ' ')+words(n%scale) if n%scale else '')
+    value=money(value,currency);integer=int(value);cents=int((value-integer)*100)
+    return 'SAY '+names[currency]+' '+words(integer)+(' AND CENTS '+words(cents) if cents else '')+' ONLY.'
+
+def formal_colors(q):
+    colors={k:HexColor(v) for k,v in STYLE['formal']['colors'].items()}
+    if q['template'].get('accent'):colors['navy']=colors['doc-qt']=HexColor(q['template']['accent'])
+    return colors
+
+# Text runs retain script-specific fonts, tracking and Chinese line-break rules.
+FORMAL_NO_START=set('，。、；：？！）］｝〉》」』】〕〗〙〛’”％‰…,.!?;:%)]}')
+FORMAL_NO_END=set('（［｛〈《「『【〔〖〘〚‘“([{')
+FORMAL_CJK=re.compile(r'[\u2e80-\u9fff\uff00-\uffef■□]')
+
+def formal_runs(value,size=8.25,bold=False,serif=False,color=None,tracking=0):
+    zh='zh_serif' if serif else ('zh_bold' if bold else 'zh')
+    latin='latin_serif' if serif else ('latin_bold' if bold else 'latin')
+    color=color or HexColor(STYLE['formal']['colors']['ink'])
+    return [(text,zh if FORMAL_CJK.search(text) else latin,size,color,tracking)
+            for text in re.findall(r'[\u2e80-\u9fff\uff00-\uffef■□]+|[^\u2e80-\u9fff\uff00-\uffef■□]+',str(value))]
+
+class FormalText(Flowable):
+    def __init__(self,runs,leading,align=TA_LEFT):
+        super().__init__();self.runs=runs;self.leading=leading
+        self.style=ParagraphStyle('formal',alignment=align)
+        self.text=''.join(r[0] for r in runs);self.lines=[]
+    def glyphs(self):
+        return [(ch,*run[1:]) for run in self.runs for ch in run[0]]
+    @staticmethod
+    def measure(chars):
+        return sum(pdfmetrics.stringWidth(ch,font,size)+tracking for ch,font,size,color,tracking in chars)-(chars[-1][4] if chars else 0)
+    @staticmethod
+    def boundary(left,right):
+        if right[0] in FORMAL_NO_START or left[0] in FORMAL_NO_END:return False
+        return left[0].isspace() or right[0].isspace() or bool(FORMAL_CJK.search(left[0]+right[0])) or left[0] in '-/×'
+    def wrap(self,width,height):
+        self.width=width;self.lines=[];source=self.glyphs();start=0
+        while start<len(source):
+            if source[start][0]=='\n':self.lines.append([]);start+=1;continue
+            end=start;used=0
+            while end<len(source) and source[end][0]!='\n':
+                ch,font,size,color,tracking=source[end]
+                advance=pdfmetrics.stringWidth(ch,font,size)+tracking
+                if used+advance-tracking>width+.001 and end>start:break
+                used+=advance;end+=1
+            stop=end
+            if end<len(source) and source[end][0]!='\n':
+                candidates=[j for j in range(start+1,end+1) if self.boundary(source[j-1],source[j])]
+                if candidates:stop=candidates[-1]
+                else:
+                    # A long identifier may break, but closing punctuation stays with its predecessor.
+                    while stop>start+1 and (source[stop][0] in FORMAL_NO_START or source[stop-1][0] in FORMAL_NO_END):stop-=1
+            line=source[start:stop]
+            while line and line[-1][0].isspace():line.pop()
+            self.lines.append(line);start=stop
+            if start<len(source) and source[start][0]=='\n':start+=1
+            else:
+                while start<len(source) and source[start][0]==' ':start+=1
+        self.height=max(1,len(self.lines))*self.leading
+        return width,self.height
+    def split(self,width,height):
+        self.wrap(width,height);count=int(height//self.leading)
+        if count<1 or count>=len(self.lines):return []
+        def fragment(lines):
+            runs=[]
+            for i,line in enumerate(lines):
+                if i:runs.append(('\n','latin',8.25,HexColor('#14213d'),0))
+                runs.extend(line)
+            return FormalText(runs,self.leading,self.style.alignment)
+        return [fragment(self.lines[:count]),fragment(self.lines[count:])]
+    def minWidth(self):return max((pdfmetrics.stringWidth(ch,font,size) for ch,font,size,_,_ in self.glyphs()),default=0)
+    def draw(self):
+        c=self.canv
+        for index,line in enumerate(self.lines):
+            width=self.measure(line);x=0 if self.style.alignment==TA_LEFT else (self.width-width)/2 if self.style.alignment==TA_CENTER else self.width-width
+            y=self.height-(index+1)*self.leading+(self.leading-max((r[2] for r in line),default=8.25))*.5
+            groups=[]
+            for ch,font,size,color,tracking in line:
+                if groups and groups[-1][1:]==(font,size,color,tracking):groups[-1]=(groups[-1][0]+ch,font,size,color,tracking)
+                else:groups.append((ch,font,size,color,tracking))
+            for text,font,size,color,tracking in groups:
+                obj=c.beginText(x,y);obj.setFont(font,size);obj.setFillColor(color);obj.setCharSpace(tracking);obj.textOut(text);c.drawText(obj)
+                x+=pdfmetrics.stringWidth(text,font,size)+len(text)*tracking
+
+def formal_p(value,size=8.25,bold=False,serif=False,color=None,align=TA_LEFT,tracking=0,leading=None):
+    return FormalText(formal_runs(value,size,bold,serif,color,tracking),leading or size*16/11,align)
+
+def formal_local(label):return FORMAL_VI.get(label,VI_LABELS.get(label,label)) if LANGUAGE=='vi' else label
+
+def formal_label(label,color=None,stack=False,english=None,width=None):
+    local=formal_local(label);en=english if english is not None else FORMAL_EN.get(label,'')
+    size=6.75 if stack else 6.375;en_size=5.625 if stack else 6.375
+    runs=formal_runs(local,size,True,color=color,tracking=size*.04)
+    runs+=formal_runs('\n' if stack else '  ',size)
+    runs+=formal_runs(en.upper(),en_size,True,color=color or HexColor(STYLE['formal']['colors']['ink-muted']),tracking=en_size*.12)
+    if stack and width is not None:
+        fitted=[]
+        for text,font,size,ink,tracking in runs:
+            if text!='\n':
+                natural=pdfmetrics.stringWidth(text,font,size)
+                tracking=min(tracking,max(0,(width-natural)/max(1,len(text)-1)))
+                if natural>width:size*=width/natural
+            fitted.append((text,font,size,ink,tracking))
+        runs=fitted
+    return FormalText(runs,9)
+
+def formal_title_vi(text,width,color):
+    title=formal_p(text,16.5,serif=True,color=color,align=TA_RIGHT,tracking=.66,leading=27)
+    natural=FormalText.measure(title.glyphs())
+    size=max(15,min(16.5,16.5*(width-.1)/natural))
+    title=formal_p(text,size,serif=True,color=color,align=TA_RIGHT,tracking=size*.04,leading=27)
+    return title,max(width,FormalText.measure(title.glyphs())+.1)
+
+def formal_mixed(label,en,size=7.5,color=None):
+    return formal_p(formal_local(label)+' '+en,size,color=color or HexColor(STYLE['formal']['colors']['ink-muted']),leading=11.25)
+
+class FormalSection(Flowable):
+    def __init__(self,n,label,translation,width,colors,code):
+        super().__init__();self.width=width;self.colors=colors;self.keepWithNext=True
+        self.parts=[formal_p(f'{n:02d}',9,serif=True,color=colors['doc-'+code],leading=12),
+                    formal_p(formal_local(label),8.25,True,tracking=8.25*.06,leading=12),
+                    formal_p(translation.upper(),6.375,True,color=colors['ink-muted'],tracking=6.375*.14,leading=12)]
+    def wrap(self,width,height):
+        self.width=width;self.widths=[]
+        for part in self.parts[:2]:self.widths.append(FormalText.measure(part.glyphs()))
+        self.widths.append(min(FormalText.measure(self.parts[2].glyphs()),max(36,width-sum(self.widths)-30)))
+        self.height=max(part.wrap(w,height)[1] for part,w in zip(self.parts,self.widths))+4.5
+        return width,self.height
+    def draw(self):
+        x=0
+        for part,w in zip(self.parts,self.widths):part.drawOn(self.canv,x,self.height-part.height);x+=w+6
+        if x<self.width:
+            self.canv.setStrokeColor(self.colors['rule']);self.canv.setLineWidth(.5);self.canv.line(x,self.height-7.5,self.width,self.height-7.5)
+
+def formal_table(rows,widths,style=None,repeat=0,pad=6):
+    t=Table(rows,colWidths=widths,repeatRows=repeat,splitByRow=1,splitInRow=0,hAlign='LEFT')
+    t.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('LEFTPADDING',(0,0),(-1,-1),pad),('RIGHTPADDING',(0,0),(-1,-1),pad),('TOPPADDING',(0,0),(-1,-1),3),('BOTTOMPADDING',(0,0),(-1,-1),3)]+(style or [])))
+    return t
+
+class FormalRule(Flowable):
+    def __init__(self,width,color,double=False,hair=False):
+        super().__init__();self.width=width;self.height=0 if hair else 3;self.color=color;self.double=double;self.hair=hair
+    def draw(self):
+        c=self.canv;c.setStrokeColor(self.color);c.setLineWidth(.5 if self.hair else 1);c.line(0,self.height,self.width,self.height)
+        if self.double:c.setLineWidth(.5);c.line(0,0,self.width,0)
+
+class FormalTitleRule(Flowable):
+    def __init__(self,color,center=False):
+        super().__init__();self.color=color;self.center=center;self.height=0
+    def wrap(self,width,height):self.width=width;return width,0
+    def draw(self):
+        x=(self.width-27)/2 if self.center else self.width-27
+        self.canv.setStrokeColor(self.color);self.canv.setLineWidth(1.5);self.canv.line(x,0,x+27,0)
+
+class FormalSeal(Flowable):
+    def __init__(self,colors,contract=False):
+        super().__init__();self.width=self.height=66;self.colors=colors;self.contract=contract
+    def draw(self):
+        c=self.canv;c.saveState();c.setStrokeColor(self.colors['seal-red']);c.setLineWidth(.75);c.setDash(2,2);c.circle(33,33,32);c.restoreState()
+        text='盖章处\nĐóng dấu' if self.contract else (FORMAL_VI['盖章处'] if LANGUAGE=='vi' else '盖章处')+'\nCOMPANY\nSEAL'
+        p=formal_p(text,6.375,color=self.colors['seal-red'],align=TA_CENTER);_,h=p.wrap(58,66);p.drawOn(c,4,(66-h)/2)
+
+class FormalThumbnail(Flowable):
+    def __init__(self,value,colors):
+        super().__init__();self.width=self.height=30;self.picture=image(value,28,28);self.colors=colors
+    def draw(self):
+        c=self.canv;c.setFillColor(self.colors['paper-tint']);c.setStrokeColor(self.colors['rule']);c.setLineWidth(.5);c.rect(0,0,30,30,stroke=1,fill=1)
+        self.picture.drawOn(c,(30-self.picture.drawWidth)/2,(30-self.picture.drawHeight)/2)
+
+class FormalCanvas(NumberedCanvas):
+    def save(self):
+        count=len(self.saved);q=self.quote;colors=formal_colors(q);code={'quotation':'qt','proforma':'pi','commercial':'ci','packing':'pl','contract':'sc'}[q['docType']]
+        for state in self.saved:
+            self.__dict__.update(state);w,h=self._pagesize
+            self.setFillColor(colors['doc-'+code]);self.rect(0,h-4.5,w,4.5,stroke=0,fill=1)
+            self.setStrokeColor(colors['rule']);self.setLineWidth(.5);self.line(36,32,w-36,32)
+            text=q['number'];p=formal_p(text,6.375,color=colors['doc-'+code]);p.wrap(w/3,20);p.drawOn(self,36,19)
+            if code not in ('pl','sc'):
+                x=36+pdfmetrics.stringWidth(text,'latin',6.375)+4
+                p=formal_p('· '+q['currency'],6.375,color=colors['ink-muted']);p.wrap(70,20);p.drawOn(self,x,19)
+            if code=='ci':
+                p=formal_p('ORIGINAL 正本',6.375,True,color=colors['gold-ink'],align=TA_CENTER);p.wrap(110,20);p.drawOn(self,(w-110)/2,19)
+            n=self._pageNumber
+            page=f'第 {n} / {count} 页 · Trang {n} / {count}' if code=='sc' else (f'Trang {n} / {count}' if LANGUAGE=='vi' else f'第 {n} / {count} 页')+f' · Page {n} of {count}'
+            p=formal_p(page,6.375,color=colors['ink-muted'],align=TA_RIGHT);p.wrap(190,20);p.drawOn(self,w-36-190,19)
+            Canvas.showPage(self)
+        Canvas.save(self)
+
+FORMAL_FLAT=[('TOPPADDING',(0,0),(-1,-1),0),('BOTTOMPADDING',(0,0),(-1,-1),0)]
+FORMAL_COMPANIES={
+ '河北沙河市东明玻璃制品有限公司':'Công ty TNHH Sản phẩm Thủy tinh Đông Minh, Thành Sa, Tỉnh Hà Bắc',
+ '越南华旺国际贸易有限责任公司':'Công ty TNHH Thương mại Quốc tế Hoa Vượng Việt Nam',
+}
+def formal_company_names(q):
+    name=q.get('_companyZh',q['company'])['name'];translated=q.get('_vi',{}).get('company',{}).get('name','')
+    for zh,vi in FORMAL_COMPANIES.items():
+        if name in (zh,vi):return zh,vi
+    if LANGUAGE=='vi':translated=q['company']['name']
+    return name,translated if translated!=name else ''
+
+class FormalPanelHeading(Flowable):
+    def __init__(self,label,color):super().__init__();self.label=label;self.color=color
+    def wrap(self,width,height):
+        self.width=width;self.height=self.label.wrap(width,height)[1]+7.5;return width,self.height
+    def draw(self):
+        self.label.drawOn(self.canv,0,7.5);self.canv.setStrokeColor(self.color);self.canv.setLineWidth(.5);self.canv.line(0,4.5,self.width,4.5)
+
+class FormalKV(Flowable):
+    def __init__(self,label,value):super().__init__();self.label=label;self.value=value
+    def wrap(self,width,height):
+        labelwidth=min(FormalText.measure(self.label.glyphs()),width*.58)
+        self.table=formal_table([[self.label,self.value]],[labelwidth+6,width-labelwidth-6],FORMAL_FLAT,pad=0)
+        self.width,self.height=self.table.wrap(width,height);self.height+=2.25
+        return self.width,self.height
+    def draw(self):self.table.drawOn(self.canv,0,2.25)
+
+class FormalCaps(Flowable):
+    def __init__(self,left,right,color):
+        super().__init__();self.left=formal_p(left,6.375,color=color,tracking=.255,leading=9);self.right=formal_p(right,6.375,color=color,tracking=.255,leading=9,align=TA_RIGHT)
+    def wrap(self,width,height):
+        self.width=width;lw=FormalText.measure(self.left.glyphs());rw=FormalText.measure(self.right.glyphs())
+        self.lw=width*lw/(lw+rw+6);self.rw=width-self.lw-6
+        self.height=max(self.left.wrap(self.lw,height)[1],self.right.wrap(self.rw,height)[1]);return width,self.height
+    def draw(self):self.left.drawOn(self.canv,0,0);self.right.drawOn(self.canv,self.width-self.rw,0)
+
+class FormalLayout:
+    def __init__(self,q,target):
+        self.q=q;self.c=formal_colors(q);self.w=A4[0]-72
+        self.code={'quotation':'qt','proforma':'pi','commercial':'ci','packing':'pl','contract':'sc'}[q['docType']]
+        self.doc=BaseDocTemplate(str(target),pagesize=A4,leftMargin=36,rightMargin=36,topMargin=36,bottomMargin=54,title=q['number'],author=q['company']['name'])
+        self.doc.addPageTemplates(PageTemplate(id='formal',frames=[Frame(36,54,self.w,A4[1]-90,leftPadding=0,rightPadding=0,topPadding=0,bottomPadding=0)]))
+    def section(self,n,zh,en=None):
+        return FormalSection(n,zh,en if en is not None else FORMAL_EN.get(zh,''),self.w,self.c,self.code)
+    def kv(self,label,value):
+        if not str(value or '').strip():return []
+        return [FormalKV(formal_mixed(label,FORMAL_EN.get(label,'').capitalize()),formal_p(value,7.5,align=TA_RIGHT,leading=11.25))]
+    def panels(self,columns,width=None,separate=False,weights=None):
+        columns=[x for x in columns if x]
+        if not columns:return []
+        width=width or self.w;gap=9 if separate else 0
+        weights=weights if weights and len(weights)==len(columns) else [1]*len(columns)
+        widths=[(width-gap*(len(columns)-1))*x/sum(weights) for x in weights]
+        if not separate:
+            return [formal_table([columns],widths,[('BOX',(0,0),(-1,-1),.5,self.c['rule']),('INNERGRID',(0,0),(-1,-1),.5,self.c['rule']),('TOPPADDING',(0,0),(-1,-1),9),('BOTTOMPADDING',(0,0),(-1,-1),9)],pad=9)]
+        cells=[];cw=[];style=[('TOPPADDING',(0,0),(-1,-1),6),('BOTTOMPADDING',(0,0),(-1,-1),9)]
+        for column,w in zip(columns,widths):
+            if cells:cells.append('');cw.append(gap)
+            col=len(cells);cells.append([FormalPanelHeading(column[0],self.c['rule'])]+column[1:]);cw.append(w)
+            style.append(('BOX',(col,0),(col,0),.5,self.c['rule']))
+        return [formal_table([cells],cw,style,pad=9)]
+    def header(self,contract=False):
+        q=self.q;company=q['company'];d=q['doc'];right=195
+        if not contract and LANGUAGE=='vi':vi_title,right=formal_title_vi(MODERN_TITLES[q['docType']][2],right,self.c['navy'])
+        left=self.w-right-15
+        name,vi_name=formal_company_names(q)
+        brand=[formal_p(name,14.25,serif=True,leading=19.5)] if name.strip() else []
+        if vi_name:brand.extend([Spacer(1,.75),formal_p(vi_name.upper(),6.375,True,color=self.c['ink-muted'],tracking=6.375*.14,leading=9)])
+        contacts=[]
+        for label,key in [('地址','address'),('电话','phone'),('联系人','contact'),('邮箱','email')]:
+            if company.get(key):
+                labeltext=label if contract else formal_local(label)
+                runs=formal_runs(labeltext+' ',7.125,color=self.c['ink-muted'])+formal_runs(company[key],7.125,color=self.c['ink'])
+                contacts.append(FormalText(runs,10.5))
+            else:contacts.append('')
+        reg=REGISTRATION_LABELS[d['seller']].rstrip('：')
+        if d.get('sellerRegistration'):contacts.extend([formal_p((reg if contract else formal_local(reg))+' '+d['sellerRegistration'],7.125,color=self.c['ink-muted']), ''])
+        rows=[[contacts[i],'',contacts[i+1]] for i in range(0,len(contacts),2) if contacts[i] or contacts[i+1]]
+        if rows:brand.extend([Spacer(1,6),formal_table(rows,[(left-15)*.55,15,(left-15)*.45],FORMAL_FLAT,pad=0)])
+        tag=formal_table([[formal_p(self.code.upper(),6.375,True,color=self.c['on-navy'],align=TA_CENTER,tracking=6.375*.16,leading=9)]],[25],[('BACKGROUND',(0,0),(-1,-1),self.c['doc-'+self.code]),('TOPPADDING',(0,0),(-1,-1),1.5),('BOTTOMPADDING',(0,0),(-1,-1),1.5)],pad=4.5)
+        title=[formal_table([['',tag]],[right-25,25],FORMAL_FLAT,pad=0),Spacer(1,4.5)]
+        if not contract:
+            zh,en,vi=MODERN_TITLES[q['docType']];is_vi=LANGUAGE=='vi';size=16.5 if is_vi else 22.5
+            title.extend([vi_title if is_vi else formal_p(zh,size,serif=True,color=self.c['navy'],align=TA_RIGHT,tracking=size*.18,leading=27),formal_p(en,7.5,True,color=self.c['ink-muted'],align=TA_RIGHT,tracking=2.4,leading=10.5),Spacer(1,6)])
+            title.extend([FormalTitleRule(self.c['gold']),Spacer(1,6)])
+        metas=[('编号',q['number']),('日期',q['date'])]
+        if contract:
+            places=[d.get('place',''),q['_vi']['doc'].get('place','')]
+            metas.append(('签订地点',' / '.join(dict.fromkeys(x for x in places if x.strip()))))
+        else:metas.extend([('PI 编号',d.get('refs',{}).get('pi','') if self.code=='ci' else ''),('合同号',d.get('refs',{}).get('sc','')),('发票号',d.get('refs',{}).get('ci','') if self.code=='pl' else ''),('有效期至',d.get('validUntil',''))])
+        rows=[]
+        for label,value in metas:
+            if not value and not contract:continue
+            labelp=formal_label({'编号':'合同编号','日期':'签订日期','签订地点':'签订地点'}[label],english={'编号':'Số hợp đồng','日期':'Ngày ký','签订地点':'Địa điểm ký'}[label]) if contract else formal_label(label)
+            rows.append([labelp,formal_p(value or BLANK,8.25,True,align=TA_RIGHT,leading=12)])
+        label_width=min(105,max(FormalText.measure(row[0].glyphs())+12 for row in rows))
+        title.append(formal_table(rows,[label_width,right-label_width],[('BACKGROUND',(0,0),(-1,-1),self.c['paper-tint']),('LINEBELOW',(0,0),(-1,-1),.5,self.c['paper']),('TOPPADDING',(0,0),(-1,-1),1.5),('BOTTOMPADDING',(0,0),(-1,-1),1.5)],pad=6))
+        if self.code=='qt' and (company.get('partner') or company.get('partnerAddress')):
+            title.extend([Spacer(1,6),formal_label('越南业务联系方')]+[formal_p(company[k],7.125,leading=10.5) for k in ['partner','partnerAddress'] if company.get(k)])
+        if q['template'].get('logo'):brand=[formal_table([[image(q['template']['logo'],39,39),brand]],[48,left-48],FORMAL_FLAT,pad=0)]
+        h=formal_table([[brand,'',title]],[left,15,right],FORMAL_FLAT,pad=0)
+        return [h,Spacer(1,6),FormalRule(self.w,self.c['rule-strong'],True),Spacer(1,15)]
+    def signatures(self,contract=False):
+        q=self.q;half=(self.w-24)/2;has_seal=self.code not in ('qt','pi');who=half-75 if has_seal else half
+        def cell(label,name,vi_name='',translation=None):
+            names=[formal_label(label,english=translation),Spacer(1,3),formal_p(name or BLANK,7.875,True,leading=11.25)]
+            if contract:names.append(formal_p(vi_name if vi_name!=name else ' ',7.125,color=self.c['ink-muted'],leading=10.5))
+            lines=[Spacer(1,30),FormalRule(who,self.c['rule-strong'],hair=True),Spacer(1,3)]
+            if contract:
+                lines += [formal_p('授权代表签字 / Đại diện được ủy quyền ký',6.375,color=self.c['ink-muted'],leading=9),Spacer(1,21),FormalRule(who,self.c['rule-strong'],hair=True),Spacer(1,3),formal_p('日期 / Ngày',6.375,color=self.c['ink-muted'],leading=9)]
+            else:
+                cap=FormalCaps(formal_local('签字')+' Signature',formal_local('日期')+' Date',self.c['ink-muted'])
+                lines.append(cap)
+            seal=[FormalSeal(self.c,contract)]
+            if contract:seal.extend([Spacer(1,3),formal_p('盖章（如适用）',6,color=self.c['ink-muted'],align=TA_CENTER,leading=9)])
+            return names,lines,seal
+        seller=cell('甲方（卖方）' if contract else ('发货人' if self.code=='pl' else '卖方'),q['company']['name'],q.get('_vi',{}).get('company',{}).get('name',''),'BÊN A (BÊN BÁN)' if contract else None)
+        buyer=cell('乙方（买方）' if contract else '买方确认',q['customer'],q.get('_vi',{}).get('customer',''),'BÊN B (BÊN MUA)' if contract else None) if self.code in ('qt','pi','sc') else None
+        cells=[seller,buyer] if contract else [buyer,seller]
+        rows=[[],[]];widths=[who,9,66,24,who,9,66] if has_seal else [half,24,half];style=list(FORMAL_FLAT)
+        for i,cell in enumerate(cells):
+            if i:
+                for row in rows:row.append('')
+            names,lines,seal=cell if cell else ('','','')
+            if has_seal:
+                rows[0].extend([names,'',seal]);rows[1].extend([lines,'',''])
+                col=i*4+2;style += [('SPAN',(col,0),(col,1)),('VALIGN',(col,0),(col,1),'BOTTOM')]
+            else:
+                rows[0].append(names);rows[1].append(lines)
+        return [Spacer(1,24 if buyer else 15),formal_table(rows,widths,style,pad=0)]
+    def build(self,story):
+        self.doc.build(story,canvasmaker=lambda *a,**kw:FormalCanvas(*a,quote=self.q,margin=36,**kw))
+
+def render_formal(q,target):
+    if LANGUAGE not in ('zh','vi'):raise ValueError('不支持的语言')
+    validate_select_fields(q)
+    layout=FormalLayout(q,target);w=layout.w;c=layout.c;d=q['doc'];co=q['company'];cur=q['currency'];packing=DOC=='packing'
+    story=layout.header()
+    def party(label,name,address,contact='',phone='',registration=''):
+        content=[]
+        if name.strip():content.extend([formal_p(name,8.25,True,leading=12),Spacer(1,1.5)])
+        if address.strip():content.append(formal_p(address,7.5,color=c['ink-muted'],leading=11.25))
+        attn=' · '.join(x for x in (contact,phone) if x.strip())
+        if attn:content.append(formal_p(('Attn. ' if contact.strip() else '')+attn,7.5,color=c['ink-muted'],leading=11.25))
+        if registration.strip():content.append(formal_p('Tax ID '+registration,7.5,color=c['ink-muted'],leading=11.25))
+        return [formal_label(label),Spacer(1,4.5)]+content if content else []
+    seller=party('发货人' if packing else '卖方',co['name'],co['address'])
+    buyer=party('收货人' if DOC in ('commercial','packing') else '买方',q['customer'],d.get('buyerAddress',''),q['customerContact'],q['phone'],d.get('buyerRegistration',''))
+    terms=[item for label,value in [('币种',cur),('贸易术语',d.get('incoterm','')),('付款方式',d.get('payment','')),('交货期',d.get('leadTime','')),('原产地',d.get('origin',''))] for item in layout.kv(label,value)] if not packing else []
+    story+=layout.panels([seller,buyer,[formal_label('交易条件'),Spacer(1,4.5)]+terms if terms else []],weights=[1.15,1.15,1] if terms else None)+[Spacer(1,15)]
+    if DOC in ('commercial','packing'):
+        columns=[]
+        for label,fields in [('运输信息',[('运输方式','transport'),('车牌号/船名航次','vehicle'),('发货日期','shipDate')]),('港口' if not packing else '起运与目的地',[('起运地','loadingPlace'),('目的地','destination')]),('唛头',[('唛头','marks')])]:
+            content=([formal_p(d['marks'],7.125)] if label=='唛头' and d.get('marks') else [item for text,key in fields for item in layout.kv(text,d.get(key,''))])
+            if content:columns.append([formal_label(label)]+content)
+        story+=layout.panels(columns,separate=True,weights=[1.3,1,1])+([Spacer(1,15)] if columns else [])
+    story.append(layout.section(1,'装箱明细' if packing else '货物明细'))
+    products=q['schemes'][0]['products'];s=q['schemes'][0];summary=q.get('_packing')
+    if packing and (not summary or len(summary['rows'])!=len(products)):raise ValueError('缺少装箱计算结果')
+    has_image=d.get('showImages',True) and any(p.get('image') for p in products)
+    cols=[('index','序号',28)]+([('image','图片',40)] if has_image else [])+[('name','品名',105)]
+    if packing:cols += [('pack','包装',42),('quantity','数量',54),('size','纸箱尺寸',58),('cartons','箱数',36),('volume','体积',46),('grossWeight','毛重',49),('netWeight','净重',49)]
+    else:
+        cols += [('spec','规格与配件',85)]
+        if any(p.get('hsCode') for p in products):cols += [('hs','HS 编码',65)]
+        cols += [('quantity','数量',60),('price','单价',62),('amount','金额',72)]
+    widths=[w*weight/sum(x[2] for x in cols) for _,_,weight in cols]
+    rows=[[formal_label(label,c['on-navy'],True,FORMAL_EN[label]+(' '+cur if key in ('price','amount') else ''),width=cw-9) for (key,label,_),cw in zip(cols,widths)]]
+    for cell,(key,_,_) in zip(rows[0],cols):
+        if key in ('quantity','price','amount','cartons','volume','grossWeight','netWeight'):cell.style.alignment=TA_RIGHT
+    subtotal=Decimal(0);quantity={}
+    for i,p in enumerate(products):
+        qty=Decimal(p['quantity'] or 0)
+        tier=DOC=='quotation' and p.get('quoteOnly')
+        if not tier:quantity[p['unit']]=quantity.get(p['unit'],Decimal(0))+qty
+        amount=Decimal(0) if packing else money(qty*Decimal(p['price'] or '0'),cur)
+        if not tier:subtotal+=amount
+        values={'index':f'{i+1:02d}','name':p['name'],'spec':p['spec'],'hs':p.get('hsCode',''),'quantity':(f'{qty:,f} '+p['unit']) if p['quantity'] else '', 'price':fmt(money(p['price'],cur),cur) if p['price'] and not packing else '', 'amount':fmt(amount,cur) if p['price'] and p['quantity'] else ''}
+        if packing:
+            k=p['packing'];values.update(summary['rows'][i]);values['pack']=k.get('packing','');values['size']='×'.join(k[x] for x in ('length','width','height')) if all(k.get(x) for x in ('length','width','height')) else ''
+        row=[]
+        for key,_,_ in cols:
+            if key=='image':row.append(FormalThumbnail(p['image'],c) if p.get('image') else '');continue
+            if key=='name':row.append([formal_p(p['name'],8.25,True)]+[formal_p(v,7.125,color=c['ink-muted']) for v in [('Giá theo bậc · không cộng vào tổng' if LANGUAGE=='vi' else '阶梯价 · 不计入合计') if tier else '',p['model'],p['spec'] if packing else ''] if v]);continue
+            numeric=key in ('quantity','price','amount','cartons','volume','grossWeight','netWeight')
+            value=values.get(key,'')
+            if key in ('cartons','volume','grossWeight','netWeight') and value:value=format(Decimal(value),',f')
+            row.append(formal_p(value,8.25,bold=key=='amount',align=TA_RIGHT if numeric else TA_LEFT))
+        rows.append(row)
+    totals={'index':'','name':localized_label('合计'),'quantity':summary['totals']['quantity'] if packing else ' / '.join(f'{v:,f} {u}' for u,v in quantity.items()),'amount':fmt(subtotal,cur)}
+    if packing:totals.update(summary['totals'])
+    rows.append([formal_p(totals.get(key,''),7.125,True,align=TA_LEFT if key=='name' else TA_RIGHT) for key,_,_ in cols])
+    itemtable=formal_table(rows,widths,[('BACKGROUND',(0,0),(-1,0),c['navy-deep']),('LINEBELOW',(0,1),(-1,-1),.5,c['rule']),('BACKGROUND',(0,-1),(-1,-1),c['paper-tint']),('LINEABOVE',(0,-1),(-1,-1),1,c['rule-strong'])],repeat=1,pad=4.5)
+    story.extend([itemtable,Spacer(1,9)])
+    closing=[]
+    if not packing:
+        fees=[(f['name'],money(f['amount'],cur)) for f in s['fees'] if str(f['amount']).strip()];discount=money(s.get('discount'),cur);grand=subtotal+sum((v for _,v in fees),Decimal(0))-discount
+        lines=[(formal_mixed('小计' if DOC=='quotation' else '货值','Subtotal' if DOC=='quotation' else 'Goods value',7.875),fmt(subtotal,cur))]+[(formal_p(name,7.875,color=c['ink-muted']),fmt(v,cur)) for name,v in fees]+([(formal_mixed('折扣','Discount',7.875),'− '+fmt(discount,cur))] if discount else [])
+        tr=[[a,formal_p(b,7.875,align=TA_RIGHT)] for a,b in lines]+[[formal_p(formal_local('报价合计' if DOC=='quotation' else '发票总额')+' Total',8.25,True,color=c['ink']),formal_p(cur+' '+fmt(grand,cur),12.75,serif=True,color=c['navy'],align=TA_RIGHT,leading=16.5)]]
+        total=formal_table(tr,[87,108],[('LINEABOVE',(0,-1),(-1,-1),1,c['rule-strong']),('TOPPADDING',(0,-1),(-1,-1),6)],pad=0)
+        total=[total,Spacer(1,2.25),FormalRule(195,c['rule-strong'],hair=True)]
+        words=[formal_label('大写金额'),Spacer(1,3),formal_p(amount_in_words(grand,cur),7.125,True)] if DOC in ('proforma','commercial') else []
+        box=layout.panels([words],w-210)[0] if words else ''
+        story.append(formal_table([[box,'',total]],[w-210,15,195],pad=0))
+    else:
+        tt=summary['totals'];stats=[]
+        for label,key,unit in [('箱数','cartons','CTNS'),('净重','netWeight','KG'),('毛重','grossWeight','KG'),('体积','volume','CBM')]:
+            if tt.get(key):stats.append([formal_label(label),formal_p(format(Decimal(tt[key]),',f')+' '+unit,9.75,True,align=TA_RIGHT)])
+        closing+=layout.panels(stats)
+    remarks=[t['text'].strip() for t in q.get('sharedTerms',[]) if t['text'].strip()]
+    if DOC=='quotation':
+        remarks+=term_lines(s)
+        if remarks:
+            closing.extend([Spacer(1,15),layout.section(2,'条款与说明')]);half=(len(remarks)+1)//2
+            cells=[[formal_p(f'{i+1:02d}',6.75,color=c['doc-qt']),formal_p(text,7.125)] for i,text in enumerate(remarks)]
+            left=formal_table(cells[:half],[18,w/2-25],pad=0);right=formal_table(cells[half:],[18,w/2-25],pad=0) if cells[half:] else ''
+            closing.append(formal_table([[left,right]],[w/2,w/2],pad=0))
+    else:
+        bank=d.get('bank') or {};bank_content=[item for label,key in [('收款人','beneficiary'),('银行账号','account'),('开户银行','bank'),('SWIFT','swift'),('银行地址','bankAddress')] for item in layout.kv(label,bank.get(key,''))]
+        panels=layout.panels([[formal_label('收款银行信息')]+bank_content if bank_content else [],[formal_label('备注')]+[formal_p(f'{i+1}. '+text,7.125) for i,text in enumerate(remarks)] if remarks else []],separate=True)
+        if panels:closing += [Spacer(1,15)]+panels
+    if DOC=='commercial':
+        origin=d.get('origin','').strip()
+        if origin:
+            en={'中国':'China','Trung Quốc':'China','越南':'Vietnam','Việt Nam':'Vietnam'}.get(origin,origin)
+            local=(f'Chúng tôi xác nhận hàng hóa nêu trên có xuất xứ từ {origin} và nội dung hóa đơn là đúng sự thật.' if LANGUAGE=='vi' else f'兹证明上述货物原产于{origin}，发票内容真实无误。')
+            closing += [Spacer(1,9),formal_table([[formal_label('原产地声明'),formal_p(local+'\nWe hereby certify that the goods described above originate in '+en+' and that this invoice is true and correct.',7.125)]],[100,w-100],[('BACKGROUND',(0,0),(-1,-1),c['paper-tint'])],pad=9)]
+    closing+=layout.signatures();story.append(KeepTogether(closing));layout.build(story)
+    return finish(q,target,[])
+
+def render_formal_contract(q,target,sections):
+    layout=FormalLayout(q,target);w=layout.w;c=layout.c
+    title_rule=FormalTitleRule(c['gold'],center=True)
+    story=layout.header(True)+[formal_p('玻璃器皿购销合同（简版）',19.5,serif=True,color=c['navy'],align=TA_CENTER,tracking=19.5*.12,leading=25.5),formal_p('HỢP ĐỒNG MUA BÁN SẢN PHẨM THỦY TINH',7.5,True,color=c['ink-muted'],align=TA_CENTER,tracking=7.5*.24,leading=10.5),Spacer(1,6),title_rule,Spacer(1,15)]
+    for i,(zh,vi,zlines,vlines) in enumerate(sections):
+        heading=layout.section(i+1,zh.split('、',1)[-1],re.sub(r'^\d+\.\s*','',vi))
+        if i==0:
+            columns=[];half=(w-9)/2;inner=half-18
+            for seller in (True,False):
+                z,v=q,q['_vi'];zd,vd=z['doc'],v['doc']
+                label='甲方（卖方）' if seller else '乙方（买方）'
+                reg=REGISTRATION_LABELS[zd['seller']].rstrip('：') if seller else '企业注册号/税号'
+                values=[('名称 Tên',z['company']['name'] if seller else z['customer'],v['company']['name'] if seller else v['customer']),
+                        ('注册地址 Địa chỉ',z['company']['address'] if seller else zd['buyerAddress'],v['company']['address'] if seller else vd['buyerAddress']),
+                        (reg,zd['sellerRegistration'] if seller else zd['buyerRegistration'],vd['sellerRegistration'] if seller else vd['buyerRegistration']),
+                        ('联系人/电话',' / '.join(x for x in ((z['company']['contact'],z['company']['phone']) if seller else (z['customerContact'],z['phone'])) if x.strip()),' / '.join(x for x in ((v['company']['contact'],v['company']['phone']) if seller else (v['customerContact'],v['phone'])) if x.strip()))]
+                rows=[]
+                for text,first,second in values:
+                    value=[formal_p(first.strip() or BLANK,7.5,leading=11.25)]
+                    if second.strip() and second.strip()!=first.strip():value.append(formal_p(second,7.125,color=c['ink-muted'],leading=10.5))
+                    rows.append([formal_p(text,7.5,color=c['ink-muted'],leading=11.25),value])
+                body=formal_table(rows,[inner*.3,inner*.7],[('TOPPADDING',(0,0),(-1,-1),1.125),('BOTTOMPADDING',(0,0),(-1,-1),1.125)],pad=0)
+                columns.append([formal_label(label,english='BÊN A (BÊN BÁN)' if seller else 'BÊN B (BÊN MUA)'),body])
+            content=layout.panels(columns,separate=True)[0]
+        else:
+            content=formal_table([[[formal_p(line,7.5,leading=11.25) for line in zlines],[formal_p(line,7.5,color=c['ink-muted'],leading=11.25) for line in vlines]]],[w*.46,w*.54],FORMAL_FLAT+[('LINEBEFORE',(1,0),(1,0),.5,c['rule']),('LEFTPADDING',(0,0),(0,0),0),('RIGHTPADDING',(0,0),(0,0),10.5),('LEFTPADDING',(1,0),(1,0),10.5),('RIGHTPADDING',(1,0),(1,0),0)],pad=0)
+        block=[heading,content,Spacer(1,15)]
+        if i==len(sections)-1:block += [formal_p('签署页 / Trang ký',8.25,True)]+layout.signatures(True)
+        story.append(KeepTogether(block))
+    layout.build(story);return finish(q,target,[])
+
+
 BLANK='________________'
 def render_contract(q,target):
     """Bilingual sales contract following the user's 玻璃器皿购销合同（简版）; clause text is fixed."""
@@ -585,6 +1082,7 @@ def render_contract(q,target):
     ]
     if zd['supplement'].strip():
         sections.append(('九、补充条款','9. Điều khoản bổ sung',[x for x in zd['supplement'].split('\n') if x.strip()],[x for x in vd['supplement'].split('\n') if x.strip()]))
+    if q['template'].get('layout')=='formal':return render_formal_contract(q,target,sections)
     doc=BaseDocTemplate(str(target),pagesize=A4,leftMargin=margin,rightMargin=margin,topMargin=36,bottomMargin=52,title=z['number']+' 销售合同',author=z['company']['name'],allowSplitting=True)
     w=doc.width
     doc.addPageTemplates(PageTemplate(id='contract',frames=[Frame(doc.leftMargin,doc.bottomMargin,doc.width,doc.height,leftPadding=0,rightPadding=0,topPadding=0,bottomPadding=0)]))
@@ -614,6 +1112,7 @@ def render(q,target):
     LANGUAGE=q.get('_language','zh')
     DOC=q.get('docType')
     if DOC=='contract':return render_contract(q,target)
+    if DOC in DOC_TITLES and q['template'].get('layout')=='formal':return render_formal(q,target)
     if DOC in MODERN_TITLES and q['template'].get('layout')=='modern':return render_modern(q,target)
     if DOC is not None and DOC not in DOC_TITLES:raise ValueError('不支持的单证类型')
     if LANGUAGE not in ('zh','vi'):raise ValueError('不支持的语言')
@@ -716,7 +1215,7 @@ def render(q,target):
             if order:
                 qty=Decimal(p['quantity'])
                 if not qty.is_finite() or qty<=0:raise ValueError('数量应大于0')
-                subtotal+=money(qty*price,currency)
+                if not (DOC=='quotation' and p.get('quoteOnly')):subtotal+=money(qty*price,currency)
         fixed=sum((money(f['amount'],currency) for f in s['fees']),Decimal(0)); discount=money(s['discount'],currency); total=subtotal-discount+fixed
         minwidth=lambda c: {'index':36,'name':75,'model':62,'image':65,'spec':92,'quantity':56,'price':78,'amount':92 if DOC else 79}.get(c['key'],86)
         def adaptive_minimum(c):
@@ -793,6 +1292,8 @@ def render(q,target):
                             if mixed_units and k=='quantity' and p['quantity']:v+=('\n' if LANGUAGE=='vi' else ' ')+p['unit'].strip()
                             if mixed_units and k=='price':v+='/'+p['unit'].strip()
                             cell=paragraph(v,10 if numeric else 8.8 if LANGUAGE=='vi' and k=='name' else 9.3,bold=k in ('name','amount'),align=TA_RIGHT if numeric else TA_CENTER if k=='index' else TA_LEFT,latin=numeric or k in ('index','hs') or (adaptive and k=='model'))
+                            if k=='quantity' and DOC and LAYOUT=='dongming' and p['quantity']:cell=fit_quantity(cell,format(Decimal(p['quantity']),',f'),cw-2*cell_padding-cell.style.rightIndent)
+                            if k=='name' and DOC=='quotation' and p.get('quoteOnly'):cell=[cell,paragraph('Giá theo bậc · không cộng vào tổng' if LANGUAGE=='vi' else '阶梯价 · 不计入合计',7.5)]
                             if k=='model':cell=model_paragraph(v,cw-2*cell_padding-1.5,latin=adaptive)
                         row.append(cell)
                     anchors=[j for j,c in enumerate(cols) if c['key'] in ('index','name')]
@@ -855,7 +1356,7 @@ def render(q,target):
                     if order and s.get('aggregateTiers') is not False:
                         total_label=s.get('totalLabel','').strip() or localized_label('报价合计' if DOC=='quotation' else '订单合计' if DOC else '本款合计' if grouped else '本方案合计' if multiple else '报价合计')
                         if s.get('showQuantityTotal') and not mixed_units:
-                            count=sum((Decimal(p['quantity']) for p in s['products']),Decimal(0))
+                            count=sum((Decimal(p['quantity']) for p in s['products'] if not (DOC=='quotation' and p.get('quoteOnly'))),Decimal(0))
                             total_label+=f' ({count:,f} {unit})'
                         summary_row(total_label,fmt(total,currency)+' '+currency,True)
                         commands.append(('BACKGROUND',(0,len(rows)-1),(-1,len(rows)-1),PALE))
@@ -929,7 +1430,7 @@ def finish(q,target,warnings):
     if page_count>100:raise ValueError('报价超过100页，请拆分后生成')
     pdf=pdfium.PdfDocument(str(target)); pages=[]
     for i in range(len(pdf)):
-        dest=target.parent/f'page-{i+1}.png'; pg=pdf[i]; bitmap=pg.render(scale=1.5); im=bitmap.to_pil(); im.save(dest);pages.append({'file':dest.name,'width':im.width,'height':im.height}); bitmap.close();pg.close()
+        dest=target.parent/f'page-{i+1}.png'; pg=pdf[i]; bitmap=pg.render(scale=float(os.environ.get('QUOTE_PREVIEW_SCALE','1.5'))); im=bitmap.to_pil(); im.save(dest);pages.append({'file':dest.name,'width':im.width,'height':im.height}); bitmap.close();pg.close()
     pdf.close()
     return {'pageCount':page_count,'pages':pages,'warnings':list(dict.fromkeys(warnings)),'sha256':hashlib.sha256(target.read_bytes()).hexdigest(),'language':LANGUAGE,'rendererVersion':'trade-kit-bilingual-1.6.1','revision':q['revision'],'templateVersion':q['template']['version']}
 

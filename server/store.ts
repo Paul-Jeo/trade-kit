@@ -114,7 +114,32 @@ export class Store {
   async freeze(c: pg.PoolClient, q: Quote, role = "admin") {
     if (!["published", "inactive"].includes(q.template.status))
       throw new ApiError(400, "报价应引用已发布模板");
-    await this.template(c, q.template, role);
+    if (q.docType === "order") {
+      // Layout and accent are order snapshots; published template versions stay immutable.
+      const base = await c.query("SELECT data FROM template_versions WHERE workspace_id=$1 AND template_id=$2 AND version=$3", [workspaceId, q.template.id, q.template.version]);
+      if (!base.rowCount) await this.template(c, q.template, role);
+      else {
+        const { status: _s, layout: _l, accent: _a, ...content } = q.template;
+        const { status: _bs, layout: _bl, accent: _ba, ...original } = base.rows[0].data;
+        if (hash(content) !== hash(original)) throw new ApiError(409, "订单模板内容与已发布模板不一致");
+      }
+      if (role !== "admin") {
+        const previous = await c.query("SELECT r.data FROM quote_heads h JOIN quote_revisions r ON r.workspace_id=h.workspace_id AND r.quote_id=h.quote_id AND r.revision=h.revision WHERE h.workspace_id=$1 AND h.quote_id=$2", [workspaceId, q.id]);
+        const old = previous.rows[0]?.data;
+        if (old && (old.template.accent !== q.template.accent || old.template.layout !== q.template.layout)) throw new ApiError(403, "只有管理员可以更换单据模板和颜色");
+        if (!old) {
+          const state = await c.query("SELECT data FROM workspace_state WHERE workspace_id=$1", [workspaceId]);
+          const data = state.rows[0]?.data;
+          const source = q.doc?.copiedFrom?.id;
+          const copied = source ? await c.query("SELECT r.data FROM quote_heads h JOIN quote_revisions r ON r.workspace_id=h.workspace_id AND r.quote_id=h.quote_id AND r.revision=h.revision WHERE h.workspace_id=$1 AND h.quote_id=$2", [workspaceId, source]) : null;
+          const original = copied?.rows[0]?.data;
+          const base = data?.templates.find((t: any) => t.id === q.template.id && t.version === q.template.version);
+          const layout = original?.template.layout ?? data?.documentSettings?.layout ?? "formal";
+          const accent = original?.template.accent ?? data?.documentSettings?.accent ?? base?.accent;
+          if (q.template.layout !== layout || q.template.accent !== accent) throw new ApiError(403, "新订单应使用默认模板和颜色");
+        }
+      }
+    } else await this.template(c, q.template, role);
     const h = quoteHash(q);
     await c.query(
       "INSERT INTO quote_revisions(workspace_id,quote_id,revision,content_hash,data) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",

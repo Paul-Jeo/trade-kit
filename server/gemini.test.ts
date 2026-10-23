@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {protectedText,restoreText,translateBatch,stripContextEcho} from './gemini.ts';
+import {protectedText,restoreText,translateBatch,stripContextEcho,translationRetry,translationBusy} from './gemini.ts';
 import {translationBudget} from './translation-budget.ts';
 import {store} from './store.ts';
 test('literal guards reject missing, duplicated, changed tokens and untranslated Chinese',()=>{
@@ -29,7 +29,8 @@ test('Chinese counts and ordinals preserve numeric identity, changed amounts sti
   const p=protectedText(source);assert.doesNotThrow(()=>restoreText(result,source,p.values));assert.throws(()=>restoreText(result+' 99',source,p.values),/数字/);
  }
 });
-test('temporary upstream 503 gets one bounded retry, accounting for both calls',async(t)=>{
+test('temporary upstream 503 retries the failed batch and accounts for calls',async(t)=>{
+ t.mock.method(translationRetry,'wait',async()=>{});
  const previous=process.env.GEMINI_API_KEY;process.env.GEMINI_API_KEY='unit-test-key';let calls=0,reservations=0;
  t.mock.method(translationBudget,'reserve',async()=>{reservations++;return {} as any;});
  t.mock.method(globalThis,'fetch',async()=>{calls++;if(calls===1)return new Response('{}',{status:503});return new Response(JSON.stringify({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify([{id:'0',text:'__K0__ chai'}])}]}}]}));});
@@ -43,4 +44,23 @@ test('remove only model-added field context prefixes and keep source-authored la
  assert.equal(stripContextEcho('Tên sản phẩm: Hũ','产品名称：罐','产品名称'),'Tên sản phẩm: Hũ');
  assert.equal(stripContextEcho('Thông số sản phẩm: 500 ml','产品规格：500 ml','产品规格'),'Thông số sản phẩm: 500 ml');
  assert.equal(stripContextEcho('Tên sản phẩm: Hũ','名称说明','报价条款'),'Tên sản phẩm: Hũ');
+});
+
+test('temporary failures use five backoffs, fresh timeouts, and a plain failure message',async(t)=>{
+ const previous=process.env.GEMINI_API_KEY;process.env.GEMINI_API_KEY='unit-test-key';
+ const delays:number[]=[];const signals:unknown[]=[];let reservations=0;
+ t.mock.method(translationRetry,'wait',async(ms:number)=>{delays.push(ms);});
+ t.mock.method(translationBudget,'reserve',async()=>{reservations++;return {} as any;});
+ t.mock.method(globalThis,'fetch',async(_url:unknown,options:any)=>{signals.push(options.signal);return new Response('{}',{status:503});});
+ const fields=[{id:'a',path:[],source:'瓶',context:'产品',mode:'translate' as const}];
+ try{
+  await assert.rejects(translateBatch(fields),(e:any)=>e.message===translationBusy&&e.usage.requests===6);
+  assert.equal(reservations,6);assert.equal(new Set(signals).size,6);
+  [2000,4000,8000,16000,30000].forEach((base,i)=>assert.ok(delays[i]>=base&&delays[i]<base+300));
+  assert.equal(delays.length,5);
+  for(const status of [429,504,'timeout']){
+   let count=0;t.mock.method(globalThis,'fetch',async()=>{if(++count===1){if(status==='timeout')throw new DOMException('timeout','TimeoutError');return new Response('{}',{status:status as number});}return new Response(JSON.stringify({candidates:[{finishReason:'STOP',content:{parts:[{text:'[{"id":"0","text":"chai"}]'}]}}]}));});
+   assert.deepEqual((await translateBatch(fields)).translations,['chai']);assert.equal(count,2);
+  }
+ }finally{if(previous===undefined)delete process.env.GEMINI_API_KEY;else process.env.GEMINI_API_KEY=previous;}
 });

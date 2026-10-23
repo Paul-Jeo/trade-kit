@@ -34,6 +34,7 @@ export function translationFields(q: Quote): TranslationField[] {
  for(const k of ['customer','customerContact'] as const)add(k,[k],q[k],'客户名称或联系人','preserve');
  if(q.doc){
   const doc=q.doc;
+  // label and copiedFrom are private order metadata, never translation fields.
   add('doc/buyerAddress',['doc','buyerAddress'],doc.buyerAddress,'买方地址');
   for(const [k,context] of [['incoterm','贸易术语及指定地点'],['payment','付款方式'],['leadTime','交货期'],['transport','运输方式'],['loadingPlace','起运地'],['destination','目的地'],['origin','原产地']] as const)add(`doc/${k}`,['doc',k],doc[k]??'',context);
   // Identifiers and shipping marks must match the goods and other papers exactly.
