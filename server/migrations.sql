@@ -64,6 +64,8 @@ CREATE TABLE IF NOT EXISTS localizations (
 );
 CREATE INDEX IF NOT EXISTS localization_claim ON localizations(workspace_id,status,created_at);
 ALTER TABLE pdf_jobs ADD COLUMN IF NOT EXISTS localization jsonb;
+-- Which of an order's documents a job renders; NULL for a legacy quotation.
+ALTER TABLE pdf_jobs ADD COLUMN IF NOT EXISTS view text;
 CREATE TABLE IF NOT EXISTS translation_budgets (
  workspace_id text PRIMARY KEY,
  day_start date NOT NULL DEFAULT ((now() AT TIME ZONE 'UTC')::date),

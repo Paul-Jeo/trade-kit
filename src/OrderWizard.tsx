@@ -1,0 +1,308 @@
+import {useEffect, useRef, useState, type ReactNode} from 'react';
+import {Link, Navigate, useNavigate, useParams, useSearchParams} from 'react-router-dom';
+import {ArrowLeft, Copy, ImageSquare, MagnifyingGlass, Plus, Receipt, Trash} from '@phosphor-icons/react';
+import {currencyNames, docNumberLabels, type Company, type SellerKey, docTypeNames, lineAmount, money, normalizeNumericInput, quoteIssues, totals, uid, validDecimal, type BankInfo, type DocType, type PackingInfo, type Product, type Quote, type QuoteIssue, type TradeDocument} from './domain';
+import {copyOrder, createOrder, docTypes, documentView, emptyPacking, formatMeasure, orderPath, orderProduct, packingRow, packingSummary, sellerPreset} from './documents';
+import {Badge, Btn, Empty, IconBtn, Input, Modal, Select, Textarea} from './ui';
+import {useStore} from './store-context';
+import {NumberedTerms} from './NumberedTerms';
+import {ImagePicker} from './ImagePicker';
+import {LiveQuotePreview, SplitWorkspace, type ReadyPdf} from './LiveQuotePreview';
+
+// Linked steps fill the shared order data; each document page edits what only that document prints.
+export type Section = 'seller' | 'buyer' | 'products' | 'terms' | 'preview' | 'proforma' | 'contract' | 'commercial' | 'packing';
+export const linkedSections: [Section, string][] = [['seller', '卖方信息'], ['buyer', '买方信息'], ['products', '产品明细'], ['terms', '条款与费用'], ['preview', '预览与导出']];
+export const documentSections: [Section, string][] = [['proforma', '形式发票'], ['contract', '销售合同'], ['commercial', '商业发票'], ['packing', '装箱单']];
+const sections = [...linkedSections, ...documentSections].map(([key]) => key);
+const orderTotal = (q: Quote) => { const t = totals(documentView(q, 'proforma').schemes[0], q.currency); return t.invalid ? '—' : `${money(t.total, q.currency)} ${q.currency}`; };
+
+// The page where a problem is fixed, so "去填写" lands on the right form.
+function sectionOf(issue: QuoteIssue, kind: DocType): Section {
+  if (issue.rowId || issue.quoteField === '产品') return 'products';
+  if (issue.quoteField === '买方名称' || issue.quoteField === '乙方名称') return 'buyer';
+  if (!issue.quoteField) return 'seller';
+  return kind === 'quotation' ? 'terms' : kind;
+}
+export function orderProblems(q: Quote) {
+  const found = new Map<Section, Set<string>>();
+  for (const t of docTypes) for (const issue of quoteIssues(documentView(q, t))) { const s = sectionOf(issue, t); found.set(s, (found.get(s) ?? new Set()).add(issue.message)); }
+  return new Map([...found].map(([k, v]) => [k, v.size]));
+}
+
+const CURRENT = 'trade-kit-current-order';
+export function currentOrderId(quotes: Quote[]) {
+  let saved = ''; try { saved = localStorage.getItem(CURRENT) ?? ''; } catch { /* storage may be blocked */ }
+  return quotes.find(q => q.id === saved && q.docType === 'order')?.id ?? quotes.find(q => q.docType === 'order')?.id ?? '';
+}
+const rememberOrder = (id: string) => { try { localStorage.setItem(CURRENT, id); } catch { /* storage may be blocked */ } };
+
+// Opening the app lands on the order being worked on, like a desk with the file still open.
+export function CurrentOrderRoute() {
+  const {data} = useStore(); const id = currentOrderId(data.quotes);
+  return <Navigate to={id ? `/orders/${id}/seller` : '/orders/new'} replace/>;
+}
+
+export function NewOrderRoute() {
+  const {data, setData} = useStore(); const navigate = useNavigate();
+  // A ref, not state: the effect may run twice in development and must create one order only.
+  const started = useRef(false);
+  const template = data.templates.find(t => t.id === 'dongming' && t.status === 'published') ?? data.templates.find(t => t.status === 'published');
+  useEffect(() => { if (started.current || !template) return; started.current = true; const q = createOrder(template, data); setData(d => ({...d, quotes: [q, ...d.quotes]})); rememberOrder(q.id); navigate(`${orderPath(q)}/seller`, {replace: true}); }, [template]);
+  return template ? <div className="page" role="status">正在新建订单…</div> : <div className="page"><Empty title="暂时不能新建订单"><p>单据版式还没有准备好，请联系管理员。</p></Empty></div>;
+}
+
+export function OrderRoute() {
+  const {id, section: raw} = useParams(); const {data} = useStore();
+  const q = data.quotes.find(x => x.id === id && x.docType === 'order');
+  const section = sections.find(s => s === raw) ?? 'seller';
+  useEffect(() => { if (q) rememberOrder(q.id); }, [q?.id]);
+  if (!q) return <div className="page"><Empty title="没有找到这张订单"><Link className="btn primary" to="/records">打开订单记录</Link></Empty></div>;
+  return documentSections.some(([key]) => key === section) ? <DocumentPage key={`${q.id}:${section}`} q={q} doc={section as DocType}/> : <OrderWorkspace key={q.id} q={q} section={section}/>;
+}
+
+function useOrderActions(q: Quote) {
+  const {data, setData, updateQuote, notify} = useStore(); const navigate = useNavigate();
+  return {
+    edit: (fn: (q: Quote) => void) => updateQuote(q.id, fn),
+    editDoc: (fn: (d: TradeDocument) => void) => updateQuote(q.id, x => fn(x.doc!)),
+    reorder: () => { const next = copyOrder(q, data); setData(d => ({...d, quotes: [next, ...d.quotes]})); rememberOrder(next.id); notify('已再次下单，请核对客户、数量和单价'); navigate(`${orderPath(next)}/buyer`); },
+    locate: (issue: QuoteIssue, kind: DocType) => {
+      navigate(`${orderPath(q)}/${sectionOf(issue, kind)}`);
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const cell = issue.rowId ? document.querySelector(`[data-row-id="${issue.rowId}"] [data-field="${issue.field}"]`) : null;
+        const label = cell ? null : [...document.querySelectorAll('.order-body label, .workbench-form label')].find(l => l.textContent?.includes(issue.quoteField || issue.field || ''));
+        const target = (cell ?? label)?.querySelector<HTMLElement>('input,textarea,select');
+        if (target) { target.scrollIntoView({block: 'center'}); target.focus(); }
+      }));
+    },
+  };
+}
+
+function OrderHeader({q, children}: {q: Quote; children?: ReactNode}) {
+  const {saveState} = useStore(); const navigate = useNavigate(); const {reorder} = useOrderActions(q);
+  return <div className="order-heading"><div className="workbench-title"><h1>{q.number}</h1>{q.customer && <span className="order-customer">{q.customer}</span>}<span className={saveState === '已保存' ? 'saved-label' : 'pending-label'} role="status">{saveState}</span></div>
+    <div className="row-actions">{children}<Btn quiet onClick={reorder}><Copy size={16}/>再次下单</Btn><Link className="btn quiet" to={`${orderPath(q)}/history`}>历史 PDF</Link></div></div>;
+}
+
+function OrderWorkspace({q, section}: {q: Quote; section: Section}) {
+  const {setData, saveState} = useStore(); const navigate = useNavigate(); const [params, setParams] = useSearchParams();
+  const {edit, editDoc, locate} = useOrderActions(q);
+  const doc = docTypes.find(t => t === params.get('doc')) ?? 'quotation';
+  const [ready, setReady] = useState<ReadyPdf | null>(null);
+  useEffect(() => { if (ready?.revision === q.revision && q.previewRevision !== q.revision) setData(d => ({...d, quotes: d.quotes.map(x => x.id === q.id && x.revision === ready.revision ? {...x, previewRevision: x.revision} : x)})); }, [ready?.revision, q.previewRevision, q.revision]);
+  useEffect(() => { window.scrollTo(0, 0); }, [section]);
+  const index = linkedSections.findIndex(([key]) => key === section);
+  const go = (i: number) => navigate(`${orderPath(q)}/${linkedSections[i][0]}`);
+  return <div className="page order-page">
+    <OrderHeader q={q}/>
+    <h2 className="order-section-title"><span className="step-number">{index + 1}</span>{linkedSections[index][1]}</h2>
+    <div className="order-body">
+      {section === 'seller' && <SellerStep q={q} edit={edit} editDoc={editDoc}/>}
+      {section === 'buyer' && <BuyerStep q={q} edit={edit} editDoc={editDoc}/>}
+      {section === 'products' && <ProductStep q={q} edit={edit} editDoc={editDoc}/>}
+      {section === 'terms' && <TermsStep q={q} edit={edit} editDoc={editDoc}/>}
+      {section === 'preview' && <PreviewStep q={q} doc={doc} pick={kind => { setReady(null); setParams({doc: kind}, {replace: true}); }} saved={saveState === '已保存'} ready={ready} onReady={setReady} onLocate={locate}/>}
+    </div>
+    <div className="order-footer">{index > 0 ? <Btn onClick={() => go(index - 1)}>上一步：{linkedSections[index - 1][1]}</Btn> : <span/>}{index < linkedSections.length - 1 && <Btn primary onClick={() => go(index + 1)}>下一步：{linkedSections[index + 1][1]}</Btn>}</div>
+  </div>;
+}
+
+// A single document: its own fields on the left, its live preview on the right.
+function DocumentPage({q, doc}: {q: Quote; doc: DocType}) {
+  const {setData, saveState} = useStore(); const {edit, editDoc, locate} = useOrderActions(q);
+  const [ready, setReady] = useState<ReadyPdf | null>(null);
+  useEffect(() => { if (ready?.revision === q.revision && q.previewRevision !== q.revision) setData(d => ({...d, quotes: d.quotes.map(x => x.id === q.id && x.revision === ready.revision ? {...x, previewRevision: x.revision} : x)})); }, [ready?.revision, q.previewRevision, q.revision]);
+  const current = ready?.revision === q.revision && saveState === '已保存' ? ready : null;
+  return <div className="quote-workbench order-document">
+    <div className="workbench-heading"><OrderHeader q={q}>{current ? <a className="btn primary" href={current.pdf.downloadUrl} download={current.pdf.filename}>下载{doc === 'contract' ? '中越对照' : current.language === 'vi' ? '越南语' : '中文'} PDF</a> : <button className="btn primary" disabled title="预览生成后可以下载">下载 PDF</button>}</OrderHeader></div>
+    <SplitWorkspace editor={<div className="order-body"><h2 className="order-section-title">{docTypeNames[doc]}</h2><DocumentFields q={q} doc={doc} edit={edit} editDoc={editDoc}/></div>}
+      preview={<LiveQuotePreview key={doc} quote={q} view={doc} title={`${docTypeNames[doc]}预览`} bilingual={doc === 'contract'} saved={saveState === '已保存'} onReady={setReady} onLocate={issue => locate(issue, doc)}/>}/>
+  </div>;
+}
+
+export function RecordsPage() {
+  const {data, setData, notify} = useStore(); const navigate = useNavigate(); const [search, setSearch] = useState(''); const [removing, setRemoving] = useState<Quote | null>(null);
+  const orders = data.quotes.filter(q => q.docType === 'order').filter(q => `${q.number} ${q.customer} ${q.schemes[0].products.map(p => p.name).join(' ')}`.toLowerCase().includes(search.toLowerCase()));
+  function reorder(q: Quote) { const next = copyOrder(q, data); setData(d => ({...d, quotes: [next, ...d.quotes]})); rememberOrder(next.id); notify('已再次下单，请核对客户、数量和单价'); navigate(`${orderPath(next)}/buyer`); }
+  function remove(q: Quote) { setData(d => ({...d, quotes: d.quotes.filter(x => x.id !== q.id)})); setRemoving(null); notify(`已删除订单 ${q.number}`); }
+  return <div className="page"><div className="page-heading"><div><h1>订单记录</h1></div></div>
+    <section className="record-panel"><div className="table-toolbar"><span/><label className="search"><MagnifyingGlass size={18}/><input aria-label="搜索订单" value={search} onChange={e => setSearch(e.target.value)} placeholder="搜索订单号、客户或产品"/></label></div>
+      <ul className="order-records">{orders.map(q => <li key={q.id}>
+        <Link className="order-record-title" to={`${orderPath(q)}/seller`}><span className="file-icon"><Receipt size={22}/></span><span><strong>{q.number}</strong>
+          <small>{[q.customer || '未填写客户', orderTotal(q), q.date].join(' · ')}</small>
+          <small className="muted">{[...new Set(q.schemes[0].products.map(p => p.name).filter(Boolean))].join('、')}</small></span></Link>
+        <div className="row-actions"><Btn onClick={() => navigate(`${orderPath(q)}/seller`)}>打开</Btn><Btn quiet onClick={() => reorder(q)}>再次下单</Btn><IconBtn label={`删除订单 ${q.number}`} onClick={() => setRemoving(q)}><Trash size={17}/></IconBtn></div>
+      </li>)}</ul>
+      {!orders.length && <Empty title={search ? '没有找到订单' : '还没有订单'}>{!search && <Btn primary onClick={() => navigate('/orders/new')}><Plus size={18}/>新建订单</Btn>}</Empty>}
+      <div className="table-footer">共 {orders.length} 张订单 · "再次下单"会复制产品和资料，生成新的编号</div></section>
+    {removing && <Modal title={`删除订单 ${removing.number}？`} subtitle="删除后这张订单和它的五份单据都不能再打开。已经下载的 PDF 文件不受影响。" onClose={() => setRemoving(null)}><div className="modal-actions"><Btn onClick={() => setRemoving(null)}>取消</Btn><Btn danger onClick={() => remove(removing)}>删除</Btn></div></Modal>}
+  </div>;
+}
+
+type StepProps = {q: Quote; edit: (fn: (q: Quote) => void) => void; editDoc: (fn: (d: TradeDocument) => void) => void};
+
+function Panel({title, children, note}: {title: string; children: ReactNode; note?: ReactNode}) {
+  return <section className="panel order-panel"><h2>{title}</h2>{note && <p className="order-note">{note}</p>}{children}</section>;
+}
+
+const sellerLabels: [keyof Pick<Company, 'name' | 'address' | 'contact' | 'phone' | 'email'>, string][] = [['name', '公司名称'], ['address', '地址'], ['contact', '联系人'], ['phone', '电话'], ['email', '电子邮箱']];
+function SellerStep({q, edit, editDoc}: StepProps) {
+  const {data} = useStore(); const d = q.doc!;
+  const fill = (key: SellerKey) => edit(x => { const p = sellerPreset(key, data.company); x.company = p.company; x.doc!.seller = p.seller; x.doc!.sellerRegistration = p.sellerRegistration; });
+  return <>
+    <Panel title="卖方" note="只改这张订单。新建订单会沿用上一张订单的卖方资料，所以在这里补全一次就行。">
+      <div className="row-actions seller-presets"><Btn quiet onClick={() => fill('dongming')}>填入东明资料</Btn><Btn quiet onClick={() => fill('huawang')}>填入华旺资料</Btn></div>
+      <div className="form-grid two">{sellerLabels.map(([k, label]) => <Input key={k} label={label} required={k === 'name'} value={q.company[k]} onChange={v => edit(x => { x.company[k] = v; })}/>)}
+        <Input label={d.seller === 'huawang' ? '企业注册号' : '统一社会信用代码'} value={d.sellerRegistration} onChange={v => editDoc(x => x.sellerRegistration = v)}/></div>
+    </Panel>
+    <Panel title="收款银行" note="印在形式发票和商业发票上。"><div className="form-grid two">{(Object.keys(bankLabels) as (keyof BankInfo)[]).map(k => <Input key={k} label={bankLabels[k]} value={d.bank?.[k] ?? ''} onChange={v => editDoc(x => { x.bank![k] = v; })}/>)}</div></Panel>
+    <Panel title="越南联系方" note="只印在报价单抬头。"><div className="form-grid two"><Input label="公司名称" value={q.company.partner} onChange={v => edit(x => { x.company.partner = v; })}/><Input label="地址" value={q.company.partnerAddress} onChange={v => edit(x => { x.company.partnerAddress = v; })}/></div></Panel>
+  </>;
+}
+
+function BuyerStep({q, edit, editDoc}: StepProps) {
+  const d = q.doc!;
+  return <>
+    <Panel title="买方">
+      <div className="form-grid two">
+        <Input label="买方名称" required value={q.customer} onChange={v => edit(x => x.customer = v)}/>
+        <Input label="地址" value={d.buyerAddress} onChange={v => editDoc(x => x.buyerAddress = v)}/>
+        <Input label="联系人" value={q.customerContact} onChange={v => edit(x => x.customerContact = v)}/>
+        <Input label="电话" value={q.phone} onChange={v => edit(x => x.phone = v)}/>
+        <Input label="税号 / 注册号" value={d.buyerRegistration} onChange={v => editDoc(x => x.buyerRegistration = v)}/>
+      </div>
+    </Panel>
+    <Panel title="订单"><div className="form-grid two"><Input label="订单编号" value={q.number} onChange={v => edit(x => x.number = v)}/><Input label="订单日期" type="date" value={q.date} onChange={v => edit(x => x.date = v)}/></div></Panel>
+  </>;
+}
+
+function ImageCell({label, value, onChange}: {label: string; value: string; onChange: (v: string) => void}) {
+  const {notify} = useStore(); const [open, setOpen] = useState(false);
+  return <><button type="button" className="entry-image" aria-label={label} onClick={() => setOpen(true)}>{value ? <img src={value} alt={label}/> : <><ImageSquare size={22}/><span>添加图片</span></>}</button>
+    {open && <Modal title={label} onClose={() => setOpen(false)}><ImagePicker label={label} value={value} onChange={onChange} notify={notify}/><div className="modal-actions"><Btn primary onClick={() => setOpen(false)}>完成</Btn></div></Modal>}</>;
+}
+
+const decimalInput = (value: string, set: (v: string) => void) => ({inputMode: 'decimal' as const, value, onChange: (e: React.ChangeEvent<HTMLInputElement>) => set(e.target.value), onBlur: (e: React.FocusEvent<HTMLInputElement>) => { const v = normalizeNumericInput(e.target.value); if (v !== value) set(v); }});
+
+function ProductStep({q, edit, editDoc}: StepProps) {
+  const s = q.schemes[0]; const summary = packingSummary(documentView(q, 'packing')); const priced = totals(documentView(q, 'proforma').schemes[0], q.currency);
+  const editRow = (id: string, fn: (p: Product) => void) => edit(x => { const p = x.schemes[0].products.find(p => p.id === id); if (p) { p.packing ??= emptyPacking(); fn(p); } });
+  return <>
+    <p className="order-note">每个产品一张卡片：上面填价格，下面填装箱数据，系统自动算出箱数、重量和体积。勾选"仅报价"的产品只出现在报价单里，比如阶梯价的其他档位；客户选定后取消勾选。</p>
+    <label className="check-field"><input type="checkbox" checked={!!q.doc!.showImages} onChange={e => editDoc(x => x.showImages = e.target.checked)}/>单据中显示产品图片</label>
+    {s.products.map((p, i) => <ProductCard key={p.id} q={q} p={p} index={i} editRow={editRow}
+      onCopy={() => edit(x => x.schemes[0].products.splice(i + 1, 0, {...structuredClone(p), id: uid()}))}
+      onRemove={s.products.length > 1 ? () => edit(x => { x.schemes[0].products = x.schemes[0].products.filter(r => r.id !== p.id); }) : undefined}/>)}
+    <Btn onClick={() => edit(x => x.schemes[0].products.push(orderProduct()))}><Plus size={16}/>添加产品</Btn>
+    <section className="panel order-panel order-summary"><h2>合计（不含仅报价的产品）</h2>
+      <dl className="order-facts"><dt>金额</dt><dd>{priced.invalid ? '数量或单价还没填完' : `${money(priced.total, q.currency)} ${q.currency}`}</dd>
+        <dt>数量</dt><dd>{summary.totals.quantity || '—'}</dd><dt>箱数</dt><dd>{summary.totals.cartons}</dd>
+        <dt>毛重 / 净重</dt><dd>{summary.totals.grossWeight} KG / {summary.totals.netWeight} KG</dd><dt>体积</dt><dd>{summary.totals.volume} CBM</dd></dl></section>
+    <datalist id="packing-kinds"><option value="纸箱"/><option value="木箱"/><option value="托盘"/></datalist>
+  </>;
+}
+
+const perCarton: [keyof PackingInfo, string][] = [['perCarton', '每箱数量'], ['netPerCarton', '每箱净重 KG'], ['grossPerCarton', '每箱毛重 KG']];
+const measures: ['cartons' | 'netWeight' | 'grossWeight' | 'volume', string][] = [['cartons', '箱数'], ['netWeight', '总净重 KG'], ['grossWeight', '总毛重 KG'], ['volume', '体积 CBM']];
+function Field({label, field, children, wide}: {label: string; field: string; children: ReactNode; wide?: boolean}) {
+  return <label className={`form-field${wide ? ' wide' : ''}`} data-field={field}><span>{label}</span>{children}</label>;
+}
+function ProductCard({q, p, index, editRow, onCopy, onRemove}: {q: Quote; p: Product; index: number; editRow: (id: string, fn: (p: Product) => void) => void; onCopy: () => void; onRemove?: () => void}) {
+  const k = p.packing ?? emptyPacking(); const row = packingRow(p); const n = String(index + 1).padStart(2, '0');
+  const label = (l: string) => `第 ${index + 1} 个产品${l}`;
+  const resultText: Record<typeof measures[number][0], (v: string) => string> = {cartons: v => `${v} 箱`, netWeight: v => `净重 ${v} KG`, grossWeight: v => `毛重 ${v} KG`, volume: v => `体积 ${v} CBM`};
+  const results = measures.map(([key]) => formatMeasure(row.value[key], key) && resultText[key](formatMeasure(row.value[key], key))).filter(Boolean);
+  return <section className={`product-card${p.quoteOnly ? ' quote-only' : ''}`} data-row-id={p.id} aria-label={`产品 ${n}`}>
+    <div className="product-card-head"><strong>产品 {n}</strong>{p.quoteOnly && <Badge>仅报价</Badge>}
+      <label className="check-field inline"><input type="checkbox" checked={!!p.quoteOnly} onChange={e => editRow(p.id, x => x.quoteOnly = e.target.checked)}/>仅报价</label>
+      <div className="row-actions"><Btn quiet onClick={onCopy}><Copy size={15}/>复制</Btn>{onRemove && <IconBtn label={`删除产品 ${n}`} onClick={onRemove}><Trash size={15}/></IconBtn>}</div></div>
+    <div className="product-card-body">
+      <div data-field="image"><ImageCell label={label('图片')} value={p.image} onChange={v => editRow(p.id, x => x.image = v)}/></div>
+      <div className="product-grid">
+        <Field label="品名" field="name"><input aria-label={label('品名')} value={p.name} onChange={e => editRow(p.id, x => x.name = e.target.value)}/></Field>
+        <Field label="型号" field="model"><input aria-label={label('型号')} value={p.model} onChange={e => editRow(p.id, x => x.model = e.target.value)}/></Field>
+        <Field label="HS 编码" field="hsCode"><input aria-label={label('HS 编码')} value={p.hsCode ?? ''} onChange={e => editRow(p.id, x => x.hsCode = e.target.value)}/></Field>
+        <Field label="规格 / 参数" field="spec" wide><textarea aria-label={label('规格')} rows={2} value={p.spec} onChange={e => editRow(p.id, x => x.spec = e.target.value)}/></Field>
+        <Field label="数量" field="quantity"><input aria-label={label('数量')} aria-invalid={!!p.quantity && !validDecimal(p.quantity, true)} {...decimalInput(p.quantity, v => editRow(p.id, x => x.quantity = v))}/></Field>
+        <Field label="单位" field="unit"><input aria-label={label('单位')} value={p.unit} onChange={e => editRow(p.id, x => x.unit = e.target.value)}/></Field>
+        <Field label={`单价（${q.currency}）`} field="price"><input aria-label={label('单价')} aria-invalid={!!p.price && !validDecimal(p.price)} {...decimalInput(p.price, v => editRow(p.id, x => x.price = v))}/></Field>
+        <div className="form-field"><span>金额</span><output>{money(lineAmount(p, q.currency), q.currency)}</output></div>
+      </div>
+    </div>
+    {!p.quoteOnly && <div className="product-packing"><div className="product-grid">
+      <Field label="包装" field="packing"><input aria-label={label('包装')} list="packing-kinds" value={k.packing} onChange={e => editRow(p.id, x => x.packing!.packing = e.target.value)}/></Field>
+      {perCarton.map(([key, l]) => <Field key={key} label={l} field={key}><input aria-label={label(l)} {...decimalInput(k[key], v => editRow(p.id, x => x.packing![key] = v))}/></Field>)}
+      <Field label="纸箱尺寸 cm（长 × 宽 × 高）" field="size" wide><div className="size-inputs">{(['length', 'width', 'height'] as const).map((key, i) => <input key={key} aria-label={label(['长', '宽', '高'][i])} {...decimalInput(k[key], v => editRow(p.id, x => x.packing![key] = v))}/>)}</div></Field>
+    </div>
+      <p className="packing-result">{results.length ? results.join(' · ') : '填写每箱数量、重量和纸箱尺寸后，自动算出箱数、重量和体积。'}</p>
+      <details className="packing-override"><summary>手动调整箱数、重量或体积</summary><div className="product-grid">
+        {measures.map(([key, l]) => <Field key={key} label={l} field={key}><input aria-label={label(l)} placeholder={formatMeasure(row.auto[key], key) || '自动计算'} {...decimalInput(k[key], v => editRow(p.id, x => x.packing![key] = v))}/></Field>)}
+      </div><small>留空就按自动计算的结果。</small></details>
+    </div>}
+  </section>;
+}
+
+const bankLabels: Record<keyof BankInfo, string> = {beneficiary: '收款人户名', account: '银行账号', bank: '开户银行', swift: 'SWIFT', bankAddress: '银行地址'};
+function TermsStep({q, edit, editDoc}: StepProps) {
+  const d = q.doc!; const s = q.schemes[0];
+  return <>
+    <Panel title="交易条件"><div className="form-grid two">
+      <Select label="币种" value={q.currency} onChange={v => edit(x => x.currency = v)}>{Object.entries(currencyNames).map(([code, label]) => <option key={code} value={code}>{label}</option>)}</Select>
+      <Input label="贸易术语" placeholder="例如 FOB 天津" value={d.incoterm ?? ''} onChange={v => editDoc(x => x.incoterm = v)}/>
+      <Input label="付款方式" placeholder="例如 T/T，30% 预付" value={d.payment ?? ''} onChange={v => editDoc(x => x.payment = v)}/>
+      <Input label="交货期" placeholder="例如 收到预付款后 25 天" value={d.leadTime ?? ''} onChange={v => editDoc(x => x.leadTime = v)}/>
+    </div></Panel>
+    <Panel title="折扣与另收费用"><div className="form-grid two"><Input label={`折扣金额（${q.currency}）`} value={s.discount} onChange={v => edit(x => x.schemes[0].discount = v)}/></div>
+      {s.fees.map((f, i) => <div className="fee-row" key={f.id}><Input label={`费用 ${i + 1} 名称`} placeholder="例如 国内物流费" value={f.name} onChange={v => edit(x => x.schemes[0].fees[i].name = v)}/><Input label={`费用 ${i + 1} 金额`} value={f.amount} onChange={v => edit(x => x.schemes[0].fees[i].amount = v)}/><IconBtn label={`删除费用 ${i + 1}`} onClick={() => edit(x => x.schemes[0].fees.splice(i, 1))}><Trash/></IconBtn></div>)}
+      <Btn quiet onClick={() => edit(x => x.schemes[0].fees.push({id: uid(), name: '', amount: ''}))}><Plus size={16}/>添加费用</Btn></Panel>
+    <Panel title="报价单" note="报价编号、日期和备注只印在报价单上；其他单据在左侧“其他单证”里分别填写。"><DocumentFields q={q} doc="quotation" edit={edit} editDoc={editDoc} bare/></Panel>
+  </>;
+}
+
+function DocTabs({doc, pick}: {doc: DocType; pick: (kind: DocType) => void}) {
+  return <div className="order-doc-tabs" role="tablist">{docTypes.map(t => <button key={t} role="tab" aria-selected={doc === t} className={doc === t ? 'active' : ''} onClick={() => pick(t)}>{docTypeNames[t]}</button>)}</div>;
+}
+
+const contractTip = '请填写所有空白项，并由中越贸易律师核实中国出口与越南本地供货涉及的主体资格、税费、适用法律及争议解决条款。此模板为商务草案，不替代法律意见。';
+function DocumentFields({q, doc, edit, editDoc, bare}: StepProps & {doc: DocType; bare?: boolean}) {
+  const d = q.doc!; const e = d.docs![doc];
+  const editEntry = (fn: (e: typeof d.docs extends infer R ? R extends Record<DocType, infer E> ? E : never : never) => void) => editDoc(x => fn(x.docs![doc]));
+  const text = (label: string, key: 'origin' | 'transport' | 'loadingPlace' | 'destination' | 'vehicle' | 'shipDate' | 'place' | 'inspectionDays' | 'law' | 'forum', extra: {type?: string; placeholder?: string; required?: boolean} = {}) =>
+    <Input label={label} type={extra.type} placeholder={extra.placeholder} required={extra.required} value={d[key] ?? ''} onChange={v => editDoc(x => { x[key] = v; })}/>;
+  const known = (key: 'place' | 'latePolicy' | 'law' | 'forum') => { const k = d.knownVi?.find(t => t.zh === (d[key] ?? '').trim()); return k ? <small className="known-vi">越南文（已确认）：{k.vi}</small> : null; };
+  const prepayment = d.prepayment ?? ''; const balance = validDecimal(prepayment) && Number(prepayment) <= 100 ? `${100 - Number(prepayment)}%` : '—';
+  const shipping = <Panel title="运输信息与唛头" note="商业发票和装箱单共用这部分内容，在其中一处填写即可。">
+    <div className="form-grid two">{text('运输方式', 'transport', {placeholder: '例如 陆运'})}{text('起运地', 'loadingPlace')}{text('目的地', 'destination')}{text('车牌号 / 船名航次', 'vehicle')}{text('发货日期', 'shipDate', {type: 'date'})}</div>
+    <Textarea label="唛头" rows={3} value={d.marks ?? ''} onChange={v => editDoc(x => x.marks = v)}/>
+  </Panel>;
+  const header = <div className="form-grid two">
+      <Input label={docNumberLabels[doc]} required value={e.number} onChange={v => editEntry(x => x.number = v)}/>
+      <Input label={doc === 'contract' ? '签订日期' : '单据日期'} type="date" required value={e.date} onChange={v => editEntry(x => x.date = v)}/>
+      {e.validUntil !== undefined && <Input label="有效期至" type="date" value={e.validUntil} onChange={v => editEntry(x => x.validUntil = v)}/>}
+      {doc === 'commercial' && text('原产地', 'origin')}
+    </div>;
+  const terms = <NumberedTerms items={e.terms} onChange={items => editEntry(x => x.terms = items)}/>;
+  if (bare) return <>{header}<h3 className="document-subtitle">报价备注</h3>{terms}</>;
+  return <>
+    <Panel title="单据编号与日期">{header}</Panel>
+    {(doc === 'commercial' || doc === 'packing') && shipping}
+    {doc === 'contract' ? <Panel title="合同空白项" note="条款正文按合同模板固定，这里只填空白处。">
+      <div className="form-grid two"><div>{text('签订地点', 'place', {required: true})}{known('place')}</div>
+        <div><Input label="预付款比例 %" required value={prepayment} onChange={v => editDoc(x => x.prepayment = v)}/><small className="known-vi">余款比例：{balance}（自动计算）</small></div>
+        {text('验收工作日', 'inspectionDays', {required: true})}</div>
+      <Textarea label="逾期付款、逾期交货的处理方式" rows={2} value={d.latePolicy ?? ''} onChange={v => editDoc(x => x.latePolicy = v)}/>{known('latePolicy')}
+      <div className="form-grid two"><div>{text('适用法律', 'law', {required: true})}{known('law')}</div><div>{text('争议处理机构 / 法院', 'forum', {required: true})}{known('forum')}</div></div>
+      <Textarea label="补充条款（选填）" rows={3} value={d.supplement ?? ''} onChange={v => editDoc(x => x.supplement = v)}/>
+      <p className="contract-note"><b>签署提示：</b>{contractTip}</p>
+    </Panel> : <Panel title="备注条款" note={`只印在${docTypeNames[doc]}上。`}>{terms}</Panel>}
+  </>;
+}
+
+function PreviewStep({q, doc, pick, saved, ready, onReady, onLocate}: {q: Quote; doc: DocType; pick: (kind: DocType) => void; saved: boolean; ready: ReadyPdf | null; onReady: (r: ReadyPdf | null) => void; onLocate: (issue: QuoteIssue, kind: DocType) => void}) {
+  const current = ready?.revision === q.revision && saved ? ready : null;
+  return <>
+    <div className="order-preview-bar"><DocTabs doc={doc} pick={pick}/>{current ? <a className="btn primary" href={current.pdf.downloadUrl} download={current.pdf.filename}>下载{doc === 'contract' ? '中越对照' : current.language === 'vi' ? '越南语' : '中文'} PDF</a> : <button className="btn primary" disabled title="预览生成后可以下载">下载 PDF</button>}</div>
+    {doc === 'contract' && <p className="order-note">销售合同是中越对照的一份文件，先生成越南文才能预览和下载。</p>}
+    <div className="order-preview"><LiveQuotePreview key={doc} quote={q} view={doc} title={`${docTypeNames[doc]}预览`} bilingual={doc === 'contract'} saved={saved} onReady={onReady} onLocate={issue => onLocate(issue, doc)}/></div>
+  </>;
+}

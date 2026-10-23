@@ -10,6 +10,8 @@ import { enqueue } from "./jobs.ts";
 import { chinesePdfFilename, pdfRoot } from "./render-service.ts";
 export { chinesePdfFilename };
 import { validateQuote } from "./quote-validation.ts";
+import { docTypes, documentView } from "../src/documents.ts";
+import { quoteErrors } from "../src/domain.ts";
 export { validateQuote } from "./quote-validation.ts";
 
 const ROOT = pdfRoot;
@@ -121,10 +123,18 @@ export function pdfMiddleware(): Connect.NextHandleFunction {
       }
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       const quote = validateQuote(body.quote ?? body);
-      const translated = body.language === "vi" ? await localizationForPdf(body.localizationId, body.localizationVersion, quote) : undefined;
       if (body.language && body.language !== "vi") throw new ApiError(400,"目标语言无效");
-      if (quote.docType === "contract" && body.language !== "vi") throw new ApiError(400,"合同为中越对照，请先生成越南文后预览");
-      const queued = await enqueue(quote, requestUser(req)!.role, translated);
+      // An order names which of its documents to render; a legacy quotation names none.
+      const view = quote.docType === "order" ? docTypes.find((t) => t === body.view) : undefined;
+      if (quote.docType === "order" && !view) throw new ApiError(400, "请选择要预览的单据");
+      if (body.view !== undefined && quote.docType !== "order") throw new ApiError(400, "请选择要预览的单据");
+      if (view) {
+        const problems = quoteErrors(documentView(quote, view));
+        if (problems.length) throw new ApiError(400, problems.join("；"));
+      }
+      if (view === "contract" && body.language !== "vi") throw new ApiError(400,"合同是中越对照的，请先生成越南文再预览");
+      const translated = body.language === "vi" ? await localizationForPdf(body.localizationId, body.localizationVersion, quote) : undefined;
+      const queued = await enqueue(quote, requestUser(req)!.role, translated, view);
       return "result" in queued
         ? reply(200, queued.result)
         : reply(202, queued);

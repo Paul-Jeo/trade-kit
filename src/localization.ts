@@ -52,16 +52,19 @@ export function translationFields(q: Quote): TranslationField[] {
  }
  extras(q.extras,['extras'],'quote');
  q.sharedTerms?.forEach((term,i)=>add(`term/${term.id}`,['sharedTerms',i,'text'],term.text,'整单共用报价条款，保留段内换行'));
+ // Each order document keeps its own remarks.
+ for(const [kind,entry] of Object.entries(q.doc?.docs??{}))entry.terms.forEach((term,i)=>add(`doc/docs/${kind}/term/${term.id}`,['doc','docs',kind,'terms',i,'text'],term.text,'单证备注条款，保留段内换行'));
+ const order=q.docType==='order';
  if(q.docType!=='contract')q.schemes.forEach((s,si)=>{
   const root=['schemes',si];const prefix=`scheme/${s.id}`;
   if(s.totalLabel)add(`${prefix}/totalLabel`,[...root,'totalLabel'],s.totalLabel,'合计名称');
-  for(const k of (q.sharedTerms===undefined?['name','condition','trade']:['name','condition']) as ('name'|'condition'|'trade')[])add(`${prefix}/${k}`,[...root,k],s[k],k==='condition'?'报价条件':k==='trade'?'贸易术语':'方案名称');
+  if(!order)for(const k of (q.sharedTerms===undefined?['name','condition','trade']:['name','condition']) as ('name'|'condition'|'trade')[])add(`${prefix}/${k}`,[...root,k],s[k],k==='condition'?'报价条件':k==='trade'?'贸易术语':'方案名称');
   // Each source point is an independent field, so models cannot merge list items.
   if(q.sharedTerms===undefined)s.terms.split('\n').forEach((source,line)=>{if(source.trim())fields.push({id:`${prefix}/terms/line/${line}`,path:[...root,'terms'],source,context:'报价条款',mode:'translate',line,
    // Translate a redundant legacy clause identically to the renderer's fixed
    // clause, so numbering or model paraphrases cannot defeat PDF deduplication.
    ...(isRedundantTradeLine(s.trade,source)?{fixed:`Điều kiện thương mại: ${s.trade.trim()}. Giá của tất cả sản phẩm trên được báo theo điều kiện ${s.trade.trim()}.`}:{})});});
-  columnsFor(s).forEach((c,ci)=>add(`${prefix}/column/${c.key}`,[...root,'productColumns',ci,'label'],c.label,'字段标签'));
+  if(!order)columnsFor(s).forEach((c,ci)=>add(`${prefix}/column/${c.key}`,[...root,'productColumns',ci,'label'],c.label,'字段标签'));
   extras(s.extras,[...root,'extras'],prefix);
   s.fees.forEach((f,fi)=>add(`${prefix}/fee/${f.id}`,[...root,'fees',fi,'name'],f.name,'附加费用名称'));
   s.products.forEach((p,pi)=>{

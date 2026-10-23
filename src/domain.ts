@@ -5,33 +5,36 @@ export type FieldOption = { code: string; label: string };
 export type CommonTerm = { id: string; name: string; text: string };
 export type Extra = { options?: FieldOption[]; id: string; label: string; type: FieldType; value: string; required?: boolean; showInPdf?: boolean; columnKey?: string };
 export type Company = { name: string; address: string; contact: string; phone: string; zalo: string; email: string; partner: string; partnerAddress: string };
-export type Product = { packing?: PackingInfo; id: string; name: string; model: string; spec: string; quantity: string; unit: string; price: string; image: string; extras: Extra[] };
+export type Product = { hsCode?: string; quoteOnly?: boolean; packing?: PackingInfo; id: string; name: string; model: string; spec: string; quantity: string; unit: string; price: string; image: string; extras: Extra[] };
 export type Fee = { id: string; name: string; amount: string };
 export type ProductColumn = { options?: FieldOption[]; key: string; label: string; type?: FieldType };
 export type Scheme = { kind?: 'product'; image?: string; totalLabel?: string; showQuantityTotal?: boolean; aggregateTiers?: boolean; productColumns?: ProductColumn[]; id: string; name: string; condition: string; trade: string; terms: string; products: Product[]; fees: Fee[]; discount: string; extras: Extra[] };
 export type LayoutOptions = { fontSize?: 'compact' | 'standard' | 'large'; margin?: 'compact' | 'standard' | 'wide'; imageSize?: 'small' | 'medium'; columnWidths?: Record<string, number> };
-export type Template = { layout?: 'dongming' | 'standard'; layoutOptions?: LayoutOptions; id: string; name: string; description: string; accent: string; status: 'published' | 'draft' | 'inactive'; version: number; fields: Extra[]; sections: string[]; paper: 'portrait' | 'landscape' };
+// logo, note and packingColumns are read by the modern layout; the template editor sets them later.
+export type Template = { logo?: string; note?: { zh: string; vi: string; image: string }; packingColumns?: boolean; layout?: 'dongming' | 'standard' | 'modern'; layoutOptions?: LayoutOptions; id: string; name: string; description: string; accent: string; status: 'published' | 'draft' | 'inactive'; version: number; fields: Extra[]; sections: string[]; paper: 'portrait' | 'landscape' };
 export type TermItem = { id: string; text: string };
-// Trade documents reuse the quote record, revisions, PDF jobs and translation.
-// A missing docType is an ordinary quotation.
-export type DocType = 'proforma' | 'commercial' | 'packing' | 'contract';
+// An order is stored as a quote record (docType 'order') so it reuses revisions,
+// PDF jobs and translation. Its five documents are views built for rendering.
+// A record without docType is a legacy multi-scheme quotation.
+export type DocType = 'quotation' | 'proforma' | 'contract' | 'commercial' | 'packing';
+export type DocEntry = { number: string; date: string; validUntil?: string; terms: TermItem[] };
 export type SellerKey = 'dongming' | 'huawang';
 export type BankInfo = { beneficiary: string; account: string; bank: string; swift: string; bankAddress: string };
 export type SellerProfile = { name: string; address: string; contact: string; phone: string; email: string; registration: string; bank: BankInfo };
 // A contract default is a Chinese value with its confirmed Vietnamese text.
 export type FixedText = { zh: string; vi: string };
-export type ContractDefaults = { place: FixedText; latePolicy: FixedText; law: FixedText; forum: FixedText; prepayment: string; balance: string; inspectionDays: string };
-export type DocumentSettings = { seller: SellerKey; profiles: Record<SellerKey, SellerProfile>; contract?: ContractDefaults };
-// Fields present depend on docType; see docFields in documents.ts.
-export type TradeDocument = { seller: SellerKey; sellerRegistration: string; buyerAddress: string; buyerRegistration: string;
+export type ContractDefaults = { place: FixedText; latePolicy: FixedText; law: FixedText; forum: FixedText; prepayment: string; inspectionDays: string };
+export type DocumentSettings = { seller: SellerKey; profiles: Record<SellerKey, SellerProfile>; partner?: { name: string; address: string }; contract?: ContractDefaults };
+// The order record holds every field; a document view keeps the ones it prints.
+export type TradeDocument = { docs?: Record<DocType, DocEntry>; refs?: { pi: string; sc: string; ci: string }; seller: SellerKey; sellerRegistration: string; buyerAddress: string; buyerRegistration: string;
   bank?: BankInfo; validUntil?: string; incoterm?: string; payment?: string; leadTime?: string; showImages?: boolean;
   reference?: string; transport?: string; loadingPlace?: string; destination?: string; vehicle?: string; shipDate?: string; origin?: string; marks?: string;
   place?: string; prepayment?: string; balance?: string; inspectionDays?: string; latePolicy?: string; law?: string; forum?: string; supplement?: string; knownVi?: FixedText[] };
 // Per-carton inputs; the four totals are manual overrides, empty means calculated.
 export type PackingInfo = { packing: string; perCarton: string; netPerCarton: string; grossPerCarton: string; length: string; width: string; height: string; cartons: string; netWeight: string; grossWeight: string; volume: string };
-export const docTypeNames: Record<DocType, string> = { proforma: '形式发票', commercial: '商业发票', packing: '装箱单', contract: '销售合同' };
-export const docNumberLabels: Record<DocType, string> = { proforma: 'PI 编号', commercial: '发票号', packing: '装箱单号', contract: '合同编号' };
-export type Quote = { docType?: DocType; doc?: TradeDocument; sharedTerms?: TermItem[]; id: string; number: string; title: string; date: string; customer: string; customerContact: string; phone: string; currency: string; mode: 'order' | 'unit'; company: Company; template: Template; schemes: Scheme[]; extras: Extra[]; revision: number; previewRevision: number; updated: string; demo: boolean };
+export const docTypeNames: Record<DocType, string> = { quotation: '报价单', proforma: '形式发票', contract: '销售合同', commercial: '商业发票', packing: '装箱单' };
+export const docNumberLabels: Record<DocType, string> = { quotation: '报价编号', proforma: 'PI 编号', contract: '合同编号', commercial: '发票号', packing: '装箱单号' };
+export type Quote = { docType?: DocType | 'order'; doc?: TradeDocument; sharedTerms?: TermItem[]; id: string; number: string; title: string; date: string; customer: string; customerContact: string; phone: string; currency: string; mode: 'order' | 'unit'; company: Company; template: Template; schemes: Scheme[]; extras: Extra[]; revision: number; previewRevision: number; updated: string; demo: boolean };
 export type Data = { documentSettings?: DocumentSettings; commonTerms?: CommonTerm[]; version: 1; company: Company; templates: Template[]; templateVersions?: Template[]; templateDrafts?: Template[]; quotes: Quote[] };
 
 export const uid = () => crypto.randomUUID();
@@ -77,7 +80,7 @@ export type QuoteIssue={message:string;groupId?:string;rowId?:string;field?:stri
 export function quoteIssues(q:Quote):QuoteIssue[] {
   const issues:QuoteIssue[]=[];
   const add=(message:string,target:Omit<QuoteIssue,'message'>={})=>issues.push({message,...target});
-  const numberLabel=q.docType?docNumberLabels[q.docType]:'报价编号';
+  const numberLabel=q.docType==='order'?'订单编号':q.docType?docNumberLabels[q.docType]:'报价编号';
   if(!q.number.trim())add(`请填写${numberLabel}`,{quoteField:numberLabel});
   else if(q.number.trim().length>80 || /[\\/:*?"<>|\x00-\x1f]/.test(q.number))add(`${numberLabel}限 80 字，不可包含斜杠、冒号等文件名特殊字符`,{quoteField:numberLabel});
   const dateLabel=q.docType==='contract'?'签订日期':q.docType?'单据日期':'报价日期';
@@ -89,16 +92,17 @@ export function quoteIssues(q:Quote):QuoteIssue[] {
     if(!q.customer.trim())add('请填写乙方名称',{quoteField:'乙方名称'});
     const text:[keyof TradeDocument,string][]=[['place','签订地点'],['latePolicy','逾期付款、逾期交货的处理方式'],['law','适用法律'],['forum','争议处理机构 / 法院']];
     for(const [k,label] of text)if(!String(d[k]??'').trim())add(`请填写${label}`,{quoteField:label});
-    const percent=(v:string|undefined)=>validDecimal(v??'')&&new Decimal(v!).lte(100);
-    if(!percent(d.prepayment))add('请填写 0–100 的预付款比例',{quoteField:'预付款比例 %'});
-    if(!percent(d.balance))add('请填写 0–100 的余款比例',{quoteField:'余款比例 %'});
-    if(percent(d.prepayment)&&percent(d.balance)&&!new Decimal(d.prepayment!).plus(d.balance!).eq(100))add('预付款与余款比例合计应为 100%',{quoteField:'余款比例 %'});
+    // The balance is always the rest of 100%, so only the prepayment is entered.
+    if(!(validDecimal(d.prepayment??'')&&new Decimal(d.prepayment!).lte(100)))add('请填写 0–100 之间的预付款比例',{quoteField:'预付款比例 %'});
     if(!/^[1-9]\d{0,2}$/.test(d.inspectionDays??''))add('请填写验收工作日（1–999 的整数）',{quoteField:'验收工作日'});
     return issues;
   }
-  if(q.docType){
+  // An order checks only its header here; each document view checks what it prints.
+  if(q.docType==='order')return issues;
+  else if(q.docType){
     if(!q.company.name.trim())add('卖方名称为空，请到基础设置 · 单证资料补齐');
-    if(!q.customer.trim())add(q.docType==='proforma'?'请填写买方名称':'请填写收货人名称',{quoteField:q.docType==='proforma'?'买方名称':'收货人名称'});
+    if(!q.customer.trim())add('请填写买方名称',{quoteField:'买方名称'});
+    if(!q.schemes[0]?.products.length)add('请至少添加一个产品',{quoteField:'产品'});
   }
   else if(!q.company.name.trim())add('模板缺少报价公司名称，请到模板管理补齐公司资料');
   const extras=(fs:Extra[],location:string,target:Omit<QuoteIssue,'message'>={})=>fs.forEach(f=>{
@@ -109,9 +113,9 @@ export function quoteIssues(q:Quote):QuoteIssue[] {
   });
   extras(q.extras,'客户与贸易信息');
   q.schemes.forEach((s,si)=>{
-    const name=q.docType==='packing'?'装箱明细':q.docType?'产品明细':s.products[0]?.name.trim()||s.name.trim()||`第 ${si+1} 款产品`;
+    const name=q.docType==='packing'?'装箱明细':q.docType?'产品':s.products[0]?.name.trim()||s.name.trim()||`第 ${si+1} 款产品`;
     const group={groupId:s.id};
-    if(!s.products.length)add(`${name}：至少添加一行报价`,group);
+    if(!s.products.length&&!q.docType)add(`${name}：至少添加一行报价`,group);
     extras(s.extras,name,group);
     s.products.forEach((p,pi)=>{
       const loc=`${name} / 第 ${pi+1} 行`,target={...group,rowId:p.id};
@@ -119,11 +123,12 @@ export function quoteIssues(q:Quote):QuoteIssue[] {
       if(!p.unit.trim())add(`${loc}：请填写单位`,{...target,field:'unit'});
       if(q.mode==='order'&&!validDecimal(p.quantity,true))add(`${loc}：请填写大于 0 的数量`,{...target,field:'quantity'});
       if(p.quantity.includes('.')&&p.quantity.split('.')[1].length>4)add(`${loc}：数量最多 4 位小数`,{...target,field:'quantity'});
-      if(q.docType==='packing'){
+      if(p.packing){
         // Packing lists carry no prices; their optional numbers must still be readable.
         const labels:Record<string,string>={perCarton:'每箱数量',netPerCarton:'每箱净重',grossPerCarton:'每箱毛重',length:'纸箱长',width:'纸箱宽',height:'纸箱高',cartons:'箱数',netWeight:'净重',grossWeight:'毛重',volume:'体积'};
         for(const [k,label] of Object.entries(labels)){const v=(p.packing as Record<string,string>|undefined)?.[k]??'';if(v&&!validDecimal(v))add(`${loc}：${label}应填写有效数字`,{...target,field:k});}
-      }else{
+      }
+      if(q.docType!=='packing'){
       if(!validDecimal(p.price))add(`${loc}：请填写有效单价（可以为 0）`,{...target,field:'price'});
       if(p.price.includes('.')&&p.price.split('.')[1].length>6)add(`${loc}：单价最多 6 位小数`,{...target,field:'price'});
       }

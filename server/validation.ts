@@ -1,7 +1,7 @@
 import { parseImage } from "./images.ts";
 import { validateTemplateConfig } from "./template-validation.ts";
 import type { Data } from "../src/domain.ts";
-import { docFields } from "../src/documents.ts";
+import { docTypes } from "../src/documents.ts";
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -119,11 +119,16 @@ export function validateData(value: unknown): Data {
     text(v.vi);
   };
   const documentSettings = (v: any) => {
-    keys(v, ["seller", "profiles", "contract"]);
+    keys(v, ["seller", "profiles", "partner", "contract"]);
+    if (v.partner !== undefined) {
+      keys(v.partner, ["name", "address"]);
+      text(v.partner.name);
+      text(v.partner.address);
+    }
     if (v.contract !== undefined) {
-      keys(v.contract, ["place", "latePolicy", "law", "forum", "prepayment", "balance", "inspectionDays"]);
+      keys(v.contract, ["place", "latePolicy", "law", "forum", "prepayment", "inspectionDays"]);
       ["place", "latePolicy", "law", "forum"].forEach((k) => fixedText(v.contract[k]));
-      ["prepayment", "balance", "inspectionDays"].forEach((k) => text(v.contract[k]));
+      ["prepayment", "inspectionDays"].forEach((k) => text(v.contract[k]));
     }
     seller(v.seller);
     keys(v.profiles, ["dongming", "huawang"]);
@@ -134,22 +139,27 @@ export function validateData(value: unknown): Data {
       bank(p.bank);
     }
   };
-  const tradeDocument = (q: any) => {
-    const fields = (docFields as Record<string, readonly string[]>)[q.docType];
-    if (!fields) fail("单证类型无效");
+  const orderTexts = ["sellerRegistration", "buyerAddress", "buyerRegistration", "incoterm", "payment", "leadTime", "origin", "transport", "loadingPlace", "destination", "vehicle", "shipDate", "marks", "place", "prepayment", "inspectionDays", "latePolicy", "law", "forum", "supplement"];
+  const order = (q: any) => {
+    if (q.docType !== "order") fail("单据类型无效");
     const v = q.doc;
-    keys(v, ["seller", "sellerRegistration", "buyerAddress", "buyerRegistration", ...fields]);
+    keys(v, ["seller", "bank", "showImages", "knownVi", "docs", ...orderTexts]);
     seller(v.seller);
-    ["sellerRegistration", "buyerAddress", "buyerRegistration"].forEach((k) => text(v[k]));
-    for (const k of fields) {
-      if (!(k in v)) fail("单证字段缺失");
-      if (k === "bank") bank(v.bank);
-      else if (k === "showImages") bool(v.showImages);
-      else if (k === "knownVi") arr(v.knownVi, 20).forEach(fixedText);
-      else text(v[k]);
+    orderTexts.forEach((k) => text(v[k]));
+    bank(v.bank);
+    bool(v.showImages);
+    arr(v.knownVi, 20).forEach(fixedText);
+    keys(v.docs, docTypes);
+    for (const type of docTypes) {
+      const e = v.docs[type];
+      keys(e, ["number", "date", "validUntil", "terms"]);
+      text(e.number);
+      text(e.date);
+      if (e.validUntil !== undefined) text(e.validUntil);
+      unique(arr(e.terms, 100));
+      e.terms.forEach((t: any) => { keys(t, ["id", "text"]); text(t.text); });
     }
-    if (q.mode !== "order" || q.schemes.length !== 1 || q.schemes[0].kind !== undefined) fail("单证应只有一组按数量计价的产品");
-    if (q.docType === "contract" && q.schemes[0].products.length) fail("合同不包含产品明细");
+    if (q.mode !== "order" || q.schemes.length !== 1 || q.schemes[0].kind !== undefined) fail("订单应只有一组按数量计价的产品");
   };
   const packing = (v: any) => {
     const ks = ["packing", "perCarton", "netPerCarton", "grossPerCarton", "length", "width", "height", "cartons", "netWeight", "grossWeight", "volume"];
@@ -289,7 +299,7 @@ export function validateData(value: unknown): Data {
     template(q.template);
     extras(q.extras);
     unique(arr(q.schemes, 30));
-    if (q.docType !== undefined || q.doc !== undefined) tradeDocument(q);
+    if (q.docType !== undefined || q.doc !== undefined) order(q);
     q.schemes.forEach((s: any) => {
       keys(s, [
         "id",
@@ -338,6 +348,8 @@ export function validateData(value: unknown): Data {
       s.products.forEach((p: any) => {
         keys(p, [
           "packing",
+          "hsCode",
+          "quoteOnly",
           "id",
           "name",
           "model",
@@ -353,10 +365,10 @@ export function validateData(value: unknown): Data {
         );
         image(p.image);
         extras(p.extras);
-        if (p.packing !== undefined) {
-          if (q.docType !== "packing") fail("只有装箱单可以包含包装数据");
-          packing(p.packing);
-        }
+        if (p.hsCode !== undefined) text(p.hsCode);
+        if (p.quoteOnly !== undefined) bool(p.quoteOnly);
+        if ((p.packing !== undefined || p.hsCode !== undefined || p.quoteOnly !== undefined) && q.docType !== "order") fail("只有订单可以包含装箱数据、HS 编码和仅报价标记");
+        if (p.packing !== undefined) packing(p.packing);
         p.extras.forEach((f: any) => {
           if (
             f.columnKey &&

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { store, workspaceId } from "./store.ts";
 import { ApiError } from "./validation.ts";
 import { cacheKey, rendererFingerprint } from "./render-service.ts";
-import type { Quote } from "../src/domain.ts";
+import type { DocType, Quote } from "../src/domain.ts";
 const configuredLease = Number(process.env.QUOTE_JOB_LEASE_SECONDS);
 export const leaseSeconds =
   Number.isFinite(configuredLease) && configuredLease > 0
@@ -19,9 +19,9 @@ export const heartbeatMs = Math.max(
     (leaseSeconds * 1000) / 3,
   ),
 );
-export async function enqueue(q: Quote, role: string, localization?: Localization) {
+export async function enqueue(q: Quote, role: string, localization?: Localization, view?: DocType) {
   const fingerprint = await rendererFingerprint();
-  const key = cacheKey(q, fingerprint, localization);
+  const key = cacheKey(q, fingerprint, localization, view);
   await store.migrate();
   return store.transaction(async (c) => {
     await store.freeze(c, q, role);
@@ -31,8 +31,8 @@ export async function enqueue(q: Quote, role: string, localization?: Localizatio
     );
     if (cached.rowCount) return { result: cached.rows[0].manifest };
     await c.query(
-      "INSERT INTO pdf_jobs(id,workspace_id,cache_key,quote_id,revision,quote,renderer_hash,status,localization) VALUES($1,$2,$3,$4,$5,$6,$7,'queued',$8) ON CONFLICT DO NOTHING",
-      [randomUUID(), workspaceId, key, q.id, q.revision, q, fingerprint, localization || null],
+      "INSERT INTO pdf_jobs(id,workspace_id,cache_key,quote_id,revision,quote,renderer_hash,status,localization,view) VALUES($1,$2,$3,$4,$5,$6,$7,'queued',$8,$9) ON CONFLICT DO NOTHING",
+      [randomUUID(), workspaceId, key, q.id, q.revision, q, fingerprint, localization || null, view || null],
     );
     const r = await c.query(
       "SELECT id,status,attempts,cycle_attempts FROM pdf_jobs WHERE workspace_id=$1 AND cache_key=$2 FOR UPDATE",
@@ -118,12 +118,12 @@ export async function retryJob(id: string, role: string) {
   const j = await jobState(id);
   if (j.status === "succeeded") return { result: j.result };
   const row = await store.pool.query(
-    "SELECT quote,renderer_hash,localization FROM pdf_jobs WHERE id=$1 AND workspace_id=$2",
+    "SELECT quote,renderer_hash,localization,view FROM pdf_jobs WHERE id=$1 AND workspace_id=$2",
     [id, workspaceId],
   );
   const fingerprint = await rendererFingerprint();
   if (fingerprint !== row.rows[0].renderer_hash)
-    return enqueue(row.rows[0].quote, role, row.rows[0].localization);
+    return enqueue(row.rows[0].quote, role, row.rows[0].localization, row.rows[0].view || undefined);
   return store.transaction(async (c) => {
     const locked = await c.query(
       "SELECT status,result FROM pdf_jobs WHERE id=$1 AND workspace_id=$2 FOR UPDATE",

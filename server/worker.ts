@@ -42,6 +42,7 @@ while (!stopped) {
         { id: j.id, token: j.token },
         controller.signal,
         j.localization,
+        j.view || undefined,
       );
     } catch (e) {
       if (!stopped)

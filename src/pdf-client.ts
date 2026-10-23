@@ -1,4 +1,4 @@
-import type { Quote } from './domain';
+import type { DocType, Quote } from './domain';
 export type PdfResult = { language?: "zh" | "vi"; localizationId?: string; localizationVersion?: number; createdAt?: string; id: string; filename: string; url: string; downloadUrl: string; pageCount: number; pages: {url: string; width: number; height: number}[]; warnings: string[]; revision: number; sha256: string; rendererVersion: string };
 export type PdfProgress = 'queued' | 'running';
 type Job = {jobId:string;status:PdfProgress|'succeeded'|'failed';result?:PdfResult;error?:string};
@@ -31,8 +31,8 @@ async function pollJob(jobId:string,report:(s:PdfProgress)=>void):Promise<PdfRes
 }
 // Pending rendering is shared across remounts. A successful result is shown only
 // after the durable job reports success; a 202 response is never a PDF result.
-export function generatePdf(quote:Quote,onProgress?:(s:PdfProgress)=>void,localization?:{id:string;version:number}):Promise<PdfResult> {
- const {previewRevision:_previewRevision,...snapshot}=quote;const body=JSON.stringify(localization?{quote:snapshot,language:"vi",localizationId:localization.id,localizationVersion:localization.version}:snapshot);
+export function generatePdf(quote:Quote,onProgress?:(s:PdfProgress)=>void,localization?:{id:string;version:number},view?:DocType):Promise<PdfResult> {
+ const {previewRevision:_previewRevision,...snapshot}=quote;const body=JSON.stringify({quote:snapshot,...(view?{view}:{}),...(localization?{language:"vi",localizationId:localization.id,localizationVersion:localization.version}:{})});
  return shared(body,onProgress,async report=>{
   const response=await fetch('/api/pdf',{method:'POST',headers:{'Content-Type':'application/json'},body});const data=await jsonResponse(response);
   if(response.status!==202)return data as PdfResult;

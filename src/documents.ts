@@ -1,67 +1,103 @@
 import Decimal from 'decimal.js';
-import {columnsFor, createQuote, defaultProductColumns, product, scheme, today, uid, validDecimal, type ProductColumn, type PackingInfo, type Product, type TradeDocument, type ContractDefaults, type BankInfo, type Company, type Data, type DocType, type DocumentSettings, type Quote, type SellerKey, type SellerProfile, type Template} from './domain.ts';
+import {createQuote, product, scheme, today, uid, validDecimal, type BankInfo, type Company, type ContractDefaults, type Data, type DocEntry, type DocType, type DocumentSettings, type PackingInfo, type Product, type Quote, type SellerKey, type SellerProfile, type Template, type TradeDocument} from './domain.ts';
 
-export const docPrefixes: Record<DocType, string> = { proforma: 'PI-', commercial: 'CI-', packing: 'PL-', contract: 'SC-' };
-export const docTypes: DocType[] = ['proforma', 'contract', 'commercial', 'packing'];
-const shipping = ['reference', 'transport', 'loadingPlace', 'destination', 'vehicle', 'shipDate'] as const;
-// Fields each document type stores in addition to seller and buyer identity.
-export const docFields: Record<DocType, readonly (keyof TradeDocument)[]> = {
-  proforma: ['bank', 'validUntil', 'incoterm', 'payment', 'leadTime', 'showImages'],
-  commercial: ['bank', 'incoterm', 'payment', 'showImages', ...shipping, 'origin', 'marks'],
-  packing: [...shipping, 'marks'],
-  contract: ['place', 'prepayment', 'balance', 'inspectionDays', 'latePolicy', 'law', 'forum', 'supplement', 'knownVi'],
-};
+export const docTypes: DocType[] = ['quotation', 'proforma', 'contract', 'commercial', 'packing'];
+export const docPrefixes: Record<DocType, string> = { quotation: 'QT-', proforma: 'PI-', contract: 'SC-', commercial: 'CI-', packing: 'PL-' };
 export const sellerNames: Record<SellerKey, string> = { dongming: '东明', huawang: '华旺' };
-export const docTypeFromPath = (value: string | undefined): DocType | undefined => docTypes.find(t => t === value);
 export const isQuotation = (q: Quote) => !q.docType;
-export const documentPath = (q: Quote) => q.docType ? `/documents/${q.docType}/${q.id}` : `/quotes/${q.id}`;
+export const isOrder = (q: Quote) => q.docType === 'order';
 
 const fixed = () => ({ zh: '', vi: '' });
-export const emptyContractDefaults = (): ContractDefaults => ({ place: fixed(), latePolicy: fixed(), law: fixed(), forum: fixed(), prepayment: '', balance: '', inspectionDays: '' });
+export const emptyContractDefaults = (): ContractDefaults => ({ place: fixed(), latePolicy: fixed(), law: fixed(), forum: fixed(), prepayment: '', inspectionDays: '' });
 export const emptyBank = (): BankInfo => ({ beneficiary: '', account: '', bank: '', swift: '', bankAddress: '' });
 
 // The quote company keeps both firms: name/address is Dongming, partner is Huawang.
 export function defaultDocumentSettings(company: Company): DocumentSettings {
-  return { seller: 'dongming', profiles: {
+  return { seller: 'dongming', partner: { name: company.partner, address: company.partnerAddress }, profiles: {
     dongming: { name: company.name, address: company.address, contact: company.contact, phone: company.phone, email: company.email, registration: '', bank: emptyBank() },
     huawang: { name: company.partner, address: company.partnerAddress, contact: '', phone: '', email: '', registration: '', bank: emptyBank() },
   } };
 }
-export const documentSettings = (d: Data) => d.documentSettings ?? defaultDocumentSettings(d.company);
+// Settings saved before the Vietnamese contact existed take it from the company profile.
+export const documentSettings = (d: Data): DocumentSettings => d.documentSettings
+  ? { ...d.documentSettings, partner: d.documentSettings.partner ?? { name: d.company.partner, address: d.company.partnerAddress } }
+  : defaultDocumentSettings(d.company);
 
-export function sellerCompany(p: SellerProfile): Company {
-  return { name: p.name, address: p.address, contact: p.contact, phone: p.phone, zalo: '', email: p.email, partner: '', partnerAddress: '' };
+// One date serial shared by the order and its documents: OR-2026102301, PI-2026102301 ...
+export function nextOrderSerial(existing: Quote[], date = today()) {
+  const day = date.replaceAll('-', '');
+  let serial = 1; while (existing.some(q => q.number === `OR-${day}${String(serial).padStart(2, '0')}`)) serial++;
+  return `${day}${String(serial).padStart(2, '0')}`;
 }
 
-export function nextDocumentNumber(type: DocType, existing: Quote[], date = today()) {
-  const prefix = `${docPrefixes[type]}${date.replaceAll('-', '')}`;
-  let serial = 1; while (existing.some(q => q.number === `${prefix}${String(serial).padStart(2, '0')}`)) serial++;
-  return `${prefix}${String(serial).padStart(2, '0')}`;
+// Quick fills on the seller page. Huawang's contact details are entered by hand.
+export function sellerPreset(key: SellerKey, company: Company): Pick<TradeDocument, 'seller' | 'sellerRegistration'> & { company: Company } {
+  const vietnam = { partner: company.partner, partnerAddress: company.partnerAddress };
+  return key === 'dongming'
+    ? { seller: key, sellerRegistration: '', company: { name: company.name, address: company.address, contact: company.contact, phone: company.phone, zalo: '', email: company.email, ...vietnam } }
+    : { seller: key, sellerRegistration: '', company: { name: company.partner, address: company.partnerAddress, contact: '', phone: '', zalo: '', email: '', ...vietnam } };
 }
 
-// New documents snapshot the configured seller; later setting changes leave them unchanged.
-export function createDocument(type: DocType, template: Template, data: Data): Quote {
-  const settings = documentSettings(data); const profile = settings.profiles[settings.seller];
-  const q = createQuote(template, data.company, data.quotes);
-  q.docType = type; q.number = nextDocumentNumber(type, data.quotes, q.date);
-  q.company = sellerCompany(profile); q.extras = []; q.sharedTerms = []; q.mode = 'order';
-  q.schemes = [{ ...scheme(), trade: '', aggregateTiers: true }];
-  if (type === 'packing') q.schemes[0].products = [packingProduct()];
-  const doc: TradeDocument = { seller: settings.seller, sellerRegistration: profile.registration, buyerAddress: '', buyerRegistration: '' };
-  for (const key of docFields[type]) (doc as Record<string, unknown>)[key] = key === 'bank' ? structuredClone(profile.bank) : key === 'showImages' ? true : key === 'origin' ? '中国' : '';
-  if (type === 'contract') {
-    q.schemes[0].products = [];
-    const c = settings.contract ?? emptyContractDefaults();
-    Object.assign(doc, { place: c.place.zh, latePolicy: c.latePolicy.zh, law: c.law.zh, forum: c.forum.zh, prepayment: c.prepayment, balance: c.balance, inspectionDays: c.inspectionDays });
-    // Confirmed Vietnamese for defaults travels with the contract, so later setting edits do not change it.
-    doc.knownVi = [c.place, c.latePolicy, c.law, c.forum].filter(t => t.zh.trim() && t.vi.trim()).map(t => ({ zh: t.zh.trim(), vi: t.vi.trim() }));
-  }
-  q.doc = doc;
+// Seller details live on the order. A new order reuses the latest order's seller,
+// bank and Vietnamese contact, so a fix made once carries forward; the first order uses Dongming.
+export function createOrder(template: Template, data: Data): Quote {
+  const settings = documentSettings(data);
+  const previous = data.quotes.find(isOrder);
+  const seller = previous ? { seller: previous.doc!.seller, sellerRegistration: previous.doc!.sellerRegistration, company: structuredClone(previous.company) } : sellerPreset('dongming', data.company);
+  const q = createQuote(template, data.company, []);
+  const serial = nextOrderSerial(data.quotes, q.date);
+  q.docType = 'order'; q.number = `OR-${serial}`; q.mode = 'order'; q.extras = []; delete q.sharedTerms;
+  q.company = seller.company;
+  q.schemes = [{ ...scheme(), trade: '', aggregateTiers: true, products: [orderProduct()] }];
+  const c = settings.contract ?? emptyContractDefaults();
+  const entry = (type: DocType): DocEntry => ({ number: `${docPrefixes[type]}${serial}`, date: q.date, ...(type === 'quotation' || type === 'proforma' ? { validUntil: '' } : {}), terms: [] });
+  q.doc = { seller: seller.seller, sellerRegistration: seller.sellerRegistration, bank: previous?.doc?.bank ? structuredClone(previous.doc.bank) : emptyBank(), buyerAddress: '', buyerRegistration: '',
+    incoterm: '', payment: '', leadTime: '', showImages: true, origin: '中国', transport: '', loadingPlace: '', destination: '', vehicle: '', shipDate: '', marks: '',
+    place: c.place.zh, prepayment: c.prepayment, inspectionDays: c.inspectionDays, latePolicy: c.latePolicy.zh, law: c.law.zh, forum: c.forum.zh, supplement: '',
+    // Confirmed Vietnamese for defaults travels with the order, so later setting edits do not change it.
+    knownVi: [c.place, c.latePolicy, c.law, c.forum].filter(t => t.zh.trim() && t.vi.trim()).map(t => ({ zh: t.zh.trim(), vi: t.vi.trim() })),
+    docs: Object.fromEntries(docTypes.map(t => [t, entry(t)])) as Record<DocType, DocEntry> };
+  return q;
+}
+export const orderProduct = (): Product => ({ ...product(), unit: '个', hsCode: '', packing: emptyPacking() });
+
+// Copy an order for a different shipment or customer; numbers continue the serial.
+export function copyOrder(source: Quote, data: Data): Quote {
+  const q = structuredClone(source); const serial = nextOrderSerial(data.quotes); const date = today();
+  q.id = uid(); q.number = `OR-${serial}`; q.date = date; q.revision = 1; q.previewRevision = 0; q.updated = new Date().toISOString();
+  q.schemes[0].products.forEach(p => { p.id = uid(); p.extras.forEach(f => f.id = uid()); }); q.schemes[0].fees.forEach(f => f.id = uid());
+  for (const t of docTypes) { const e = q.doc!.docs![t]; e.number = `${docPrefixes[t]}${serial}`; e.date = date; e.terms = e.terms.map(x => ({ ...x, id: uid() })); }
   return q;
 }
 
+const pick = <K extends keyof TradeDocument>(d: TradeDocument, keys: K[]) => Object.fromEntries(keys.map(k => [k, d[k]])) as Pick<TradeDocument, K>;
+const shipping = ['transport', 'loadingPlace', 'destination', 'vehicle', 'shipDate', 'marks'] as const;
+// What one document prints: its own number, date and remarks over the shared order data.
+export function documentView(order: Quote, type: DocType): Quote {
+  const v = structuredClone(order); const d = order.doc!; const e = d.docs![type];
+  v.docType = type; v.number = e.number; v.date = e.date; v.sharedTerms = structuredClone(e.terms);
+  const s = v.schemes[0];
+  s.products = type === 'contract' ? [] : type === 'quotation' ? s.products : s.products.filter(p => !p.quoteOnly);
+  if (type !== 'quotation') v.company = { ...v.company, partner: '', partnerAddress: '' };
+  const base = { seller: d.seller, sellerRegistration: d.sellerRegistration, buyerAddress: d.buyerAddress, buyerRegistration: d.buyerRegistration,
+    refs: { pi: d.docs!.proforma.number, sc: d.docs!.contract.number, ci: d.docs!.commercial.number } };
+  const view: Record<DocType, () => TradeDocument> = {
+    quotation: () => ({ ...base, ...pick(d, ['incoterm', 'payment', 'leadTime', 'showImages']), validUntil: e.validUntil ?? '' }),
+    proforma: () => ({ ...base, ...pick(d, ['bank', 'incoterm', 'payment', 'leadTime', 'showImages']), validUntil: e.validUntil ?? '' }),
+    commercial: () => ({ ...base, ...pick(d, ['bank', 'incoterm', 'payment', 'showImages', 'origin', ...shipping]) }),
+    packing: () => ({ ...base, ...pick(d, [...shipping]) }),
+    contract: () => {
+      const prepayment = d.prepayment ?? '';
+      const balance = validDecimal(prepayment) && new Decimal(prepayment).lte(100) ? new Decimal(100).minus(prepayment).toFixed() : '';
+      return { ...base, ...pick(d, ['place', 'inspectionDays', 'latePolicy', 'law', 'forum', 'supplement', 'knownVi']), prepayment, balance };
+    },
+  };
+  v.doc = view[type]();
+  return v;
+}
+export const orderPath = (q: Quote) => `/orders/${q.id}`;
+
 export const emptyPacking = (): PackingInfo => ({ packing: '纸箱', perCarton: '', netPerCarton: '', grossPerCarton: '', length: '', width: '', height: '', cartons: '', netWeight: '', grossWeight: '', volume: '' });
-export const packingProduct = (): Product => ({ ...product(), unit: '个', packing: emptyPacking() });
 
 type Measure = 'cartons' | 'netWeight' | 'grossWeight' | 'volume';
 export const packingPlaces: Record<Measure, number> = { cartons: 0, netWeight: 2, grossWeight: 2, volume: 3 };
@@ -89,50 +125,4 @@ export function packingSummary(q: Quote) {
   const quantity = units.size === 1 && products.every(p => validDecimal(p.quantity, true)) ? products.reduce((n, p) => n.plus(p.quantity), new Decimal(0)).toFixed().replace(/^\d+/, n => n.replace(/\B(?=(\d{3})+$)/g, ',')) + ' ' + [...units][0] : '';
   const fmt = (r: Record<Measure, Decimal | null>) => ({ cartons: formatMeasure(r.cartons, 'cartons'), netWeight: formatMeasure(r.netWeight, 'netWeight'), grossWeight: formatMeasure(r.grossWeight, 'grossWeight'), volume: formatMeasure(r.volume, 'volume') });
   return { rows: rows.map(fmt), totals: { ...fmt({ cartons: sum('cartons'), netWeight: sum('netWeight'), grossWeight: sum('grossWeight'), volume: sum('volume') }), quantity } };
-}
-
-// Copy what the target type can hold from any quote or document. A quote may
-// contribute selected rows from several schemes, merged into one order.
-const shippingFields = ['transport', 'loadingPlace', 'destination', 'vehicle', 'shipDate', 'marks'] as const;
-export function generateDocument(source: Quote, type: DocType, template: Template, data: Data, rowIds?: string[]): Quote {
-  const q = createDocument(type, template, data);
-  q.customer = source.customer; q.customerContact = source.customerContact; q.phone = source.phone; q.currency = source.currency;
-  const from = source.doc, to = q.doc!;
-  if (from) { to.buyerAddress = from.buyerAddress; to.buyerRegistration = from.buyerRegistration; }
-  if (type === 'contract') return q;
-  for (const key of ['incoterm', 'payment', 'showImages', ...shippingFields] as const)
-    if (from?.[key] !== undefined && to[key] !== undefined) (to as Record<string, unknown>)[key] = from[key];
-  if (source.docType && source.docType !== 'contract' && type !== 'packing' && source.docType !== 'packing') {
-    // Priced document to priced document: the whole order with its charges.
-    const s = structuredClone(source.schemes[0]); s.id = q.schemes[0].id;
-    s.products.forEach(p => { p.id = uid(); p.extras.forEach(f => f.id = uid()); delete p.packing; });
-    s.fees.forEach(f => f.id = uid()); s.extras.forEach(f => f.id = uid());
-    q.schemes = [s];
-  } else {
-    const rows = source.schemes.flatMap(s => s.products.filter(p => !rowIds || rowIds.includes(p.id)).map(p => ({ s, p })));
-    const columns = new Map<string, ProductColumn>();
-    for (const { s } of rows) for (const c of columnsFor(s)) if (c.type) columns.set(c.key, structuredClone(c));
-    const target = q.schemes[0];
-    if (type !== 'packing' && columns.size) target.productColumns = [...defaultProductColumns, ...columns.values()];
-    target.products = rows.map(({ s, p }) => {
-      const copy: Product = { ...structuredClone(p), id: uid(), image: p.image || (s.kind === 'product' ? s.image ?? '' : ''), extras: type === 'packing' ? [] : p.extras.filter(f => !f.columnKey || columns.has(f.columnKey)).map(f => ({ ...structuredClone(f), id: uid() })) };
-      if (type === 'packing') { copy.image = ''; copy.price = ''; copy.packing = source.docType === 'packing' && p.packing ? structuredClone(p.packing) : emptyPacking(); }
-      else delete copy.packing;
-      return copy;
-    });
-    if (!target.products.length) target.products = [type === 'packing' ? packingProduct() : product()];
-  }
-  if (source.docType && source.sharedTerms?.length) q.sharedTerms = source.sharedTerms.map(t => ({ ...t, id: uid() }));
-  return q;
-}
-
-// Several documents from one source in a single step. Numbers continue across the
-// batch, and a packing list made together with a CI starts from that CI.
-export function generateDocuments(source: Quote, types: DocType[], template: Template, data: Data, rowIds?: string[]): Quote[] {
-  const made: Quote[] = [];
-  for (const type of docTypes.filter(t => types.includes(t))) {
-    const ci = type === 'packing' ? made.find(d => d.docType === 'commercial') : undefined;
-    made.push(generateDocument(ci ?? source, type, template, { ...data, quotes: [...made, ...data.quotes] }, ci ? undefined : rowIds));
-  }
-  return made;
 }

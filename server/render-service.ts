@@ -7,8 +7,8 @@ import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { store, hash, quoteHash, workspaceId } from "./store.ts";
 import { ApiError } from "./validation.ts";
-import { docTypeNames, type Quote } from "../src/domain.ts";
-import { packingSummary } from "../src/documents.ts";
+import { docTypeNames, type DocType, type Quote } from "../src/domain.ts";
+import { documentView, packingSummary } from "../src/documents.ts";
 export const pdfRoot = resolve(
   process.env.QUOTE_PDF_ROOT || "output/pdf/generated",
 );
@@ -63,8 +63,9 @@ export async function rendererFingerprint() {
     python,
   });
 }
-export const cacheKey = (q: Quote, fingerprint: string, localization?: Localization) =>
+export const cacheKey = (q: Quote, fingerprint: string, localization?: Localization, view?: DocType) =>
   hash({
+    ...(view ? { view } : {}),
     workspaceId,
     quoteId: q.id,
     revision: q.revision,
@@ -81,17 +82,21 @@ export async function render(
   job: { id: string; token: string },
   signal: AbortSignal,
   localization?: Localization,
+  view?: DocType,
 ) {
   if ((await rendererFingerprint()) !== fingerprint)
     throw new ApiError(409, "渲染环境已更新，请重新生成");
   // Validate translation before spawning Python; invalid input must not leave a
   // subprocess waiting for stdin until the render timeout.
-  if (q.docType === "contract" && !localization)
-    throw new ApiError(400, "合同为中越对照，请先生成越南文后预览");
+  if (view === "contract" && !localization)
+    throw new ApiError(400, "合同是中越对照的，请先生成越南文再预览");
+  // An order renders one document view; translations apply to the order first.
+  const source = localization ? applyTranslations(q, localization.entries) : q;
+  const shown: Quote = view ? documentView(source, view) : source;
   // A contract prints Chinese and Vietnamese side by side, so it keeps both versions.
-  const translated = q.docType === "contract" ? {...q, _vi: applyTranslations(q, localization!.entries)} : localization ? {...applyTranslations(q, localization.entries), _language: "vi"} : q;
+  const translated = view === "contract" ? {...documentView(q, "contract"), _vi: shown} : localization ? {...shown, _language: "vi"} : shown;
   // Packing totals are calculated once in TypeScript so the editor and PDF agree.
-  const input = q.docType === "packing" ? {...translated, _packing: packingSummary(translated)} : translated;
+  const input = view === "packing" || (view && view !== "contract" && shown.template.packingColumns) ? {...translated, _packing: packingSummary(shown)} : translated;
   const id = randomUUID();
   const dir = join(pdfRoot, id);
   await mkdir(dir, { recursive: true });
@@ -132,13 +137,15 @@ export async function render(
     if ((await rendererFingerprint()) !== fingerprint)
       throw new ApiError(409, "渲染环境已更新，请重新生成");
     const result = JSON.parse(output);
-    const docName = q.docType ? docTypeNames[q.docType] : "报价单";
+    const docName = view ? docTypeNames[view] : "报价单";
+    const number = view ? q.doc!.docs![view].number : q.number;
     const manifest = {
       ...result,
       id,
       language: localization ? "vi" : "zh",
       ...(localization ? {localizationId:localization.id,localizationVersion:localization.version} : {}),
-      filename: q.docType === "contract" ? `${docName}_${q.number.trim()}_中越对照.pdf` : localization ? `${docName}_${q.number.trim()}_越南语版.pdf` : chinesePdfFilename(q.number, docName),
+      filename: view === "contract" ? `${docName}_${number.trim()}_中越对照.pdf` : localization ? `${docName}_${number.trim()}_越南语版.pdf` : chinesePdfFilename(number, docName),
+      ...(view ? { view, number } : {}),
       url: `/api/pdf/${id}/quote.pdf`,
       downloadUrl: `/api/pdf/${id}/quote.pdf?download=1`,
       pages: result.pages.map((p: { file: string }) => ({
