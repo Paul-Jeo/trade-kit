@@ -1,0 +1,100 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {tmpdir, homedir} from 'node:os';
+import {join, resolve} from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {seed, orderProductColumns, defaultProductColumns, addProductColumn, setProductField, quoteErrors} from '../src/domain.ts';
+import {createOrder, documentView, docTypes, orderLayout} from '../src/documents.ts';
+import {translationFields, type Localization} from '../src/localization.ts';
+import {validateQuote} from './quote-validation.ts';
+import {validateData} from './validation.ts';
+import {buildRenderInput} from './render-input.ts';
+
+function fixture() {
+  const data = seed(), q = createOrder(data.templates[0], data);
+  q.customer = 'Buyer';
+  Object.assign(q.doc!, {place: '邢台', latePolicy: '按约定处理', law: '中国法律', forum: '仲裁机构', prepayment: '30', inspectionDays: '7'});
+  const s = q.schemes[0];
+  s.productColumns = structuredClone(orderProductColumns);
+  Object.assign(s.products[0], {name: '玻璃瓶', quantity: '100', price: '1.50', hsCode: '7013370000'});
+  const column = addProductColumn(s, '颜色', 'select', [{code: 'clear', label: '透明'}]);
+  setProductField(s.products[0], column, 'clear');
+  return {data, q, column};
+}
+function translated(q: ReturnType<typeof fixture>['q']): Localization {
+  return {id: 'test', quoteId: q.id, revision: q.revision, version: 1, status: 'succeeded', model: 'test', entries: translationFields(q).map(f => ({...f, text: f.fixed ?? (f.source === '颜色' ? 'Color' : f.source === '透明' ? 'Clear' : f.source), origin: 'manual'}))};
+}
+
+test('PDF request validates the order and all five views with default columns including hs and a custom column', () => {
+  const {q, column} = fixture(), before = structuredClone(q), localization = translated(q);
+  assert.ok(q.schemes[0].productColumns!.some(c => c.key === 'hs'));
+  // Match /api/pdf: validate the stored order, then business-check each derived view.
+  assert.equal(validateQuote(q), q);
+  for (const view of docTypes) {
+    assert.deepEqual(quoteErrors(documentView(q, view)), [], view);
+    for (const language of ['zh', 'vi']) {
+      const input = buildRenderInput(q, 'formal', language === 'vi' || view === 'contract' ? localization : undefined, view);
+      const encoded = JSON.parse(JSON.stringify(input));
+      assert.equal(encoded.docType, view);
+      assert.deepEqual(encoded.schemes[0].productColumns.map((c: {key: string}) => c.key), [...orderProductColumns.map(c => c.key), column.key]);
+      if (view !== 'contract') {
+        assert.equal(encoded.schemes[0].products[0].hsCode, '7013370000');
+        assert.equal(encoded.schemes[0].products[0].extras[0].value, 'clear');
+        if (language === 'vi') {
+          assert.equal(encoded.schemes[0].productColumns.at(-1).label, 'Màu sắc');
+          assert.equal(encoded.schemes[0].products[0].extras[0].options[0].label, 'Clear');
+        }
+      }
+      if (view === 'packing') assert.ok(encoded._packing);
+      if (view === 'contract') assert.equal(encoded._vi.docType, 'contract');
+    }
+  }
+  assert.deepEqual(q, before);
+  assert.ok(!translationFields(q).some(f => f.path.includes('hsCode')));
+});
+
+test('saving and PDF validation agree on builtins, reject unknown keys and keep hs exclusive to orders', () => {
+  const {data, q} = fixture();
+  const checkBoth = (quote: typeof q, valid: boolean) => {
+    for (const run of [() => validateQuote(quote), () => validateData({...data, quotes: [quote]})]) {
+      if (valid) assert.doesNotThrow(run); else assert.throws(run, /产品字段无效/);
+    }
+  };
+  checkBoth(q, true);
+  const legacy = seed().quotes[0]; legacy.schemes[0].productColumns = structuredClone(defaultProductColumns);
+  checkBoth(legacy, true);
+  legacy.schemes[0].productColumns.push({key: 'hs', label: 'HS 编码'}); checkBoth(legacy, false);
+  for (const column of [{key: 'unknown', label: '未知'}, {key: 'custom-no-type', label: '无类型'}, {key: 'name', label: '冒充内置', type: 'text' as const}]) {
+    const invalid = structuredClone(q);
+    invalid.schemes[0].productColumns = invalid.schemes[0].productColumns!.filter(c => c.key !== column.key);
+    invalid.schemes[0].productColumns.push(column); checkBoth(invalid, false);
+  }
+});
+
+test('all five validated order views produce real PDFs without a database', () => {
+  const {q} = fixture(), localization = translated(q);
+  validateQuote(q);
+  const dir = mkdtempSync(join(tmpdir(), 'order-pdf-'));
+  try {
+    for (const layout of ['formal', 'dongming'] as const) for (const view of docTypes) {
+      assert.deepEqual(quoteErrors(documentView(q, view)), []);
+      const input = buildRenderInput(q, layout, view === 'contract' ? localization : undefined, view);
+      const dest = join(dir, layout, view, 'quote.pdf');
+      const result = spawnSync(process.env.QUOTE_PYTHON || join(homedir(), '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3'), [resolve('server/pdf/render.py'), dest], {input: JSON.stringify(input), encoding: 'utf8', timeout: 60000});
+      assert.equal(result.status, 0, `${view}: ${result.error ?? result.stderr}`);
+      assert.ok(JSON.parse(result.stdout).pageCount > 0, view);
+      assert.equal(readFileSync(dest).subarray(0, 5).toString(), '%PDF-', view);
+    }
+  } finally { rmSync(dir, {recursive: true, force: true}); }
+});
+
+
+test('global layout overrides stored formal layout for every existing order view',()=>{
+ const {data,q}=fixture();q.template.layout='formal';
+ for(const layout of ['formal','dongming'] as const) {
+  const settings={...data.documentSettings!,layout};
+  for(const view of docTypes)assert.equal(buildRenderInput(q,orderLayout(q,settings),view==='contract'?translated(q):undefined,view).template.layout,layout);
+ }
+ assert.equal(q.template.layout,'formal');
+});

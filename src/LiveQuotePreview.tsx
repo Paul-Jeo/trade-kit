@@ -1,25 +1,28 @@
-import {previewWidth} from './preview-size';
+import {createPortal} from 'react-dom';
+import type {Localization} from './localization';
+import {previewWidth,readPreviewZoom,savePreviewZoom} from './preview-size';
 import {useConfirmDiscard} from './UnsavedChanges';
 import {readableError} from './ui-errors';
 import {useEffect, useRef, useState, type ReactNode, type RefObject} from 'react';
 import {CaretLeft, CaretRight, Minus, Plus, ArrowsOutSimple} from '@phosphor-icons/react';
 import {docTypeNames, quoteIssues, type DocType, type Quote, type QuoteIssue} from './domain';
 import {documentView} from './documents';
-import {generatePdf, retryPdfJob, PdfJobError, type PdfResult} from './pdf-client';
+import {generatePdf, retryPdfJob, PdfJobError, cachedPdf, previousPdf, pdfKey, type PdfResult} from './pdf-client';
 import {TranslationPreview} from './TranslationPreview';
 
 export type ReadyPdf = {pdf: PdfResult; revision: number; language: string};
 
 // One render at a time. Edits made during rendering are coalesced into the
 // latest saved revision; an obsolete result never becomes downloadable.
-export function LivePdf({quote, enabled, localization, onReady, cache, disabledReason, view}: {
-  quote: Quote; enabled: boolean; disabledReason?:string; localization?: {id:string;version:number}; onReady: (ready: ReadyPdf | null) => void; cache?:RefObject<Map<string,PdfResult>>; view?: DocType;
+export function LivePdf({quote, enabled, localization, onReady, cache, disabledReason, view, prepared}: {
+  quote: Quote; enabled: boolean; disabledReason?:string; localization?: {id:string;version:number}; onReady: (ready: ReadyPdf | null) => void; cache?:RefObject<Map<string,PdfResult>>; view?: DocType; prepared?:{version:number;error:boolean;retry:()=>void};
 }) {
-  const key=JSON.stringify([quote.id,quote.revision,view,localization?.id,localization?.version]);
+  const key=pdfKey(quote,localization,view);
   const name=view?docTypeNames[view]:'报价单';
-  const [result,setResult]=useState<{pdf:PdfResult;key:string}|null>(()=>{const pdf=cache?.current.get(key);return pdf?{pdf,key}:null;});
+  const [result,setResult]=useState<{pdf:PdfResult;key:string}|null>(()=>{const pdf=cachedPdf(quote,localization,view)??cache?.current.get(key);const old=prepared?previousPdf(quote,localization,view):undefined;return pdf?{pdf,key}:old?{pdf:old,key:''}:null;});
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[retry,setRetry]=useState(0);
-  const [page,setPage]=useState(0),[zoom,setZoom]=useState<number | null>(null);
+  const [page,setPage]=useState(0),[zoom,setZoom]=useState<number | null | undefined>(readPreviewZoom);
+  const chooseZoom=(value:number|null)=>{setZoom(value);savePreviewZoom(value);};
   const paperScroll=useRef<HTMLDivElement>(null);
   const [space,setSpace]=useState({width:0,height:0});
   useEffect(()=>{
@@ -33,11 +36,13 @@ export function LivePdf({quote, enabled, localization, onReady, cache, disabledR
   const latest=useRef(key);latest.current=enabled?key:'';
   const [settled,setSettled]=useState(0);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;callback.current(null);};},[]);
-  useEffect(()=>{callback.current(enabled&&result?.key===key?{pdf:result.pdf,revision:quote.revision,language:localization?'vi':'zh'}:null);},[key,enabled,result]);
+  useEffect(()=>{callback.current(enabled&&result?.key===key?{pdf:result.pdf,revision:quote.revision,language:localization?'vi':'zh'}:null);},[key,enabled,result,quote.revision]);
   useEffect(()=>{
+    const cached=cachedPdf(quote,localization,view)??cache?.current.get(key);
+    if(enabled&&cached){setResult({pdf:cached,key});setPage(p=>Math.min(p,cached.pageCount-1));return;}
+    if(prepared)return;
     if(!enabled||running.current||result?.key===key||failedKey.current===key)return;
     setError('');
-    const cached=cache?.current.get(key);if(cached){setResult({pdf:cached,key});return;}
     const timer=setTimeout(async()=>{
       if(running.current)return;
       running.current=true;setBusy(true);
@@ -48,21 +53,21 @@ export function LivePdf({quote, enabled, localization, onReady, cache, disabledR
       } catch(e) {
         if(mounted.current&&latest.current===key){failedKey.current=key;setError(e instanceof Error?readableError(e.message,'PDF 预览未能更新，请重试。'):'无法更新预览');if(e instanceof PdfJobError)failedJob.current={key,id:e.jobId};}
       } finally {running.current=false;if(mounted.current){setBusy(false);setSettled(n=>n+1);}}
-    },1200);
+    },2000);
     return()=>clearTimeout(timer);
     // settled intentionally wakes the latest revision only after a prior job.
-  },[key,enabled,retry,settled]);
+  },[key,enabled,retry,settled,prepared?.version]);
   // A failed revision waits for explicit retry rather than repeatedly creating jobs.
   const stale=result?.key!==key||!enabled;
-  const currentError=failedKey.current===key?error:'';
+  const currentError=prepared?.error?'预览未能更新，请重试。':failedKey.current===key?error:'';
   const currentPage=result?.pdf.pages[Math.min(page,result.pdf.pageCount-1)];
   const width=currentPage?previewWidth(space,currentPage,zoom):0;
   const percent=space.width?width/space.width*100:100;
   return <div className="live-pdf">
-    <div className="live-pdf-status" role="status">{currentError?'预览更新失败':!enabled?(disabledReason||'等待保存当前内容'):busy?'正在更新 PDF 预览…':stale?'等待更新预览…':'预览已更新 · 与下载文件一致'}
-      <div className="preview-zoom"><button onClick={()=>setZoom(null)} aria-pressed={zoom===null}>整页</button><button aria-label="缩小预览" disabled={percent<=10} onClick={()=>setZoom(Math.max(10,percent-10))}><Minus/></button><button onClick={()=>setZoom(100)} title="适合宽度">适合宽度</button><button aria-label="放大预览" disabled={percent>=180} onClick={()=>setZoom(Math.min(180,percent+10))}><Plus/></button>{result&&!stale&&<a href={result.pdf.url} target="_blank" rel="noreferrer" aria-label="打开 PDF 原文件"><ArrowsOutSimple/></a>}</div>
+    <div className="live-pdf-status" role="status">{currentError?'预览更新失败':!enabled?(disabledReason||'等待保存当前内容'):busy||prepared&&stale?'正在准备…':stale?'等待更新预览…':'预览已更新 · 与下载文件一致'}
+      <div className="preview-zoom"><button onClick={()=>chooseZoom(null)} aria-pressed={zoom===null}>整页</button><button aria-label="缩小预览" disabled={percent<=10} onClick={()=>chooseZoom(Math.max(10,percent-10))}><Minus/></button><button onClick={()=>chooseZoom(100)} aria-pressed={zoom===100} title="适合宽度">适合宽度</button><button aria-label="放大预览" disabled={percent>=180} onClick={()=>chooseZoom(Math.min(180,percent+10))}><Plus/></button>{result&&!stale&&<a href={result.pdf.url} target="_blank" rel="noreferrer" aria-label="打开 PDF 原文件"><ArrowsOutSimple/></a>}</div>
     </div>
-    {currentError&&<div className="live-preview-error" role="alert">{currentError}<button className="btn" onClick={()=>{failedKey.current='';setError('');setRetry(n=>n+1);}}>重试预览</button></div>}
+    {currentError&&<div className="live-preview-error" role="alert">{currentError}<button className="btn" onClick={()=>{if(prepared){prepared.retry();return;}failedKey.current='';setError('');setRetry(n=>n+1);}}>重试预览</button></div>}
     {result&&stale&&<div className="preview-stale">以下为上次预览，尚未包含当前修改。更新后才可下载。</div>}
     <div className="live-paper-scroll" ref={paperScroll}>
       {currentPage?<figure style={{width:width||'100%'}} className={stale?'is-stale':''}><img src={currentPage.url} width={currentPage.width} height={currentPage.height} alt={`${localization?'越南语':'中文'}${name} PDF 第 ${page+1} 页`}/></figure>:<div className="preview-placeholder"><strong>{busy?`正在排版${name}`:`${name}预览`}</strong><p>{enabled?`${name}生成后会显示在这里。`:`把必填内容填完后，${name}预览会自动显示。`}</p><div className="paper-skeleton" aria-hidden="true"><i/><i/><i/><i/><i/></div></div>}
@@ -70,6 +75,28 @@ export function LivePdf({quote, enabled, localization, onReady, cache, disabledR
     {result&&<div className="live-pagination"><button aria-label="上一页" disabled={page===0} onClick={()=>setPage(p=>p-1)}><CaretLeft/></button><select aria-label="选择 PDF 页码" value={page} onChange={e=>setPage(Number(e.target.value))}>{result.pdf.pages.map((_,index)=><option key={index} value={index}>第 {index+1} 页 / 共 {result.pdf.pageCount} 页</option>)}</select><button aria-label="下一页" disabled={page>=result.pdf.pageCount-1} onClick={()=>setPage(p=>p+1)}><CaretRight/></button>{result.pdf.pageCount>1&&<span className="pagination-hint">请核对全部页面</span>}</div>}
     {result?.pdf.warnings.map(w=><p className="pdf-notice" key={w}>{w}</p>)}
   </div>;
+}
+
+export function PreparedOrderPreview({quote,view,saved,localization,version,error,retry,onReady,onLocate,onLocalization}: {onLocalization:(loc:Localization|null)=>void;quote:Quote;view:DocType;saved:boolean;localization?:{id:string;version:number};version:number;error:(language:string)=>boolean;retry:()=>void;onReady:(ready:ReadyPdf|null)=>void;onLocate:(issue:QuoteIssue)=>void}) {
+ const [language,setLanguage]=useState('zh');
+ const [translationTarget,setTranslationTarget]=useState<HTMLDivElement|null>(null);
+ const [available,setAvailable]=useState<boolean|null>(null);
+ const chosen=view==='contract'?'vi':language;
+ const errors=quoteIssues(documentView(quote,view));
+ const translated=chosen==='vi';
+ const lastLocalization=useRef(localization);if(localization)lastLocalization.current=localization;
+ const displayLocalization=localization??lastLocalization.current;
+ return <aside className="live-preview">
+  <div className="live-preview-heading"><h2>{docTypeNames[view]}预览</h2><div className="preview-language"><select aria-label="预览语言" value={view==='contract'?'bilingual':language} onChange={e=>{onReady(null);setLanguage(e.target.value);}}>{view==='contract'?<option value="bilingual">中越对照</option>:<><option value="zh">中文</option><option value="vi">越南文</option></>}</select>
+   <TranslationPreview quote={quote} saved={saved} compact embedded autoStart={view!=='contract'&&language==='vi'} onLocalization={onLocalization} onTranslationAvailable={setAvailable} renderGenerate={button=>view==='contract'&&translationTarget?createPortal(button,translationTarget):null}/>
+  </div></div>
+  <div className="order-preview-notices">
+  {!!errors.length&&<div className="preview-validation"><strong>还有 {errors.length} 项需要填写</strong><ul>{errors.map((issue,i)=><li key={i}><span>{issue.message}</span> <button onClick={()=>onLocate(issue)}>去填写</button></li>)}</ul></div>}
+  {translated&&available===false&&<p role="status">{view==='contract'?'销售合同是中越对照，需要先翻译成越南文':'需要先生成最新越南文'}</p>}
+  <div className="order-preview-translate-action" ref={setTranslationTarget}/>
+  </div>
+  {!errors.length&&(!translated||displayLocalization)&&<LivePdf key={`${view}:${chosen}`} quote={quote} view={view} localization={translated?displayLocalization:undefined} enabled={saved&&(!translated||!!localization)} disabledReason={translated&&!localization?'等待最新越南文':'正在保存…'} onReady={onReady} prepared={{version,error:error(chosen),retry}}/>}
+ </aside>;
 }
 
 export function LiveQuotePreview({quote,saved,onReady,onLocate,title='报价预览',bilingual=false,view}: {quote:Quote;saved:boolean;title?:string;bilingual?:boolean;view?:DocType;onLocate?:(issue:QuoteIssue)=>void;onReady:(ready:ReadyPdf|null)=>void}) {

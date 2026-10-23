@@ -4,6 +4,37 @@ from pathlib import Path
 from pypdf import PdfReader
 spec=importlib.util.spec_from_file_location('renderer','server/pdf/render.py');r=importlib.util.module_from_spec(spec);spec.loader.exec_module(r)
 class FormalTests(unittest.TestCase):
+    def test_zalo_in_all_five_documents_for_both_layouts(self):
+        for layout in ('formal','dongming'):
+            for kind in ('quotation','proforma','contract','commercial','packing'):
+                q=self.fixture(kind);q['template']['layout']=layout
+                q['company']['zalo']='+84 14783184703'
+                text=''.join(self.render(q))
+                self.assertIn('Zalo',text);self.assertIn('+84 14783184703',text)
+                q['company']['zalo']=''
+                self.assertNotIn('Zalo',''.join(self.render(q)))
+
+    def test_dongming_product_columns_and_charges(self):
+        for kind in ('quotation','proforma','commercial'):
+            q=self.fixture(kind);q['template']['layout']='dongming';s=q['schemes'][0]
+            s.update(freight='300.00',insurance='20.00')
+            s['productColumns']=[{'key':k,'label':k} for k in ('index','name','model','quantity','price','amount')]+[{'key':'custom-color','label':'COLOR','type':'select','options':[{'code':'clear','label':'Transparent'}]}]
+            for p in s['products']:p['extras']=[{'id':'color','columnKey':'custom-color','label':'COLOR','type':'select','value':'clear','options':[{'code':'clear','label':'Transparent'}]}]
+            text=''.join(self.render(q))
+            for value in ('300.00','20.00','4,030.00','COLOR','Transparent','WB-500'):
+                self.assertIn(value,text)
+
+    def test_formal_widths_fit_short_specs_and_keep_compact_columns_narrow(self):
+        q=self.fixture('proforma');s=q['schemes'][0]
+        cols=[('index','序号',28),('image','图片',40),('name','品名',90),('model','型号',60),('spec','规格与配件',85),('hs','HS 编码',65),('quantity','数量',60),('price','单价',62),('amount','金额',72)]
+        widths=r.formal_product_widths(cols,s['products'],{},lambda p,k:'',q['currency'],523)
+        sizes=dict(zip([c[0] for c in cols],widths))
+        self.assertAlmostEqual(sum(widths),523)
+        needed=r.FormalText.measure(r.formal_p('500 ml · 银色铝盖',8.25).glyphs())+9
+        self.assertGreaterEqual(sizes['spec'],needed)
+        self.assertGreater(sizes['spec'],sizes['hs'])
+        self.assertLess(sizes['price'],65)
+
     def test_tier_totals_and_labels_in_both_layouts(self):
         for layout in ('formal','dongming'):
             for language in ('zh','vi'):
@@ -45,6 +76,37 @@ class FormalTests(unittest.TestCase):
             self.assertEqual(outputs[0][0],outputs[1][0])
             self.assertEqual(outputs[1][1]['width'],1786)
             self.assertEqual(outputs[0][1]['width'],893)
+
+    def test_order_columns_charges_and_quotation_parties(self):
+        for kind in ('quotation','proforma','commercial'):
+            for language in ('zh','vi'):
+                q=self.fixture(kind);q['_language']=language;q['company']['zalo']='+84 14783184703'
+                s=q['schemes'][0];s.update(freight='300.00',insurance='20.00')
+                s['productColumns']=[{'key':k,'label':k} for k in ('index','name','model','quantity','price','amount')]+[{'key':'custom-color','label':'COLOR','type':'select','options':[{'code':'clear','label':'Transparent'}]},{'key':'custom-empty','label':'EMPTY','type':'text'}]
+                for p in s['products']:p['extras']=[{'id':'color','columnKey':'custom-color','label':'COLOR','type':'select','value':'clear','options':[{'code':'clear','label':'Transparent'}]}]
+                text=''.join(self.render(q))
+                for value in ('300.00','20.00','4,030.00','Zalo','+84 14783184703','COLOR','Transparent'):self.assertIn(value,text)
+                self.assertNotIn('EMPTY',text)
+                if kind=='quotation':
+                    self.assertNotIn('交易条件',text);self.assertNotIn('Điều kiện giao dịch',text);self.assertNotIn('TRANSACTION TERMS',text);self.assertNotIn('Signature',text);self.assertNotIn('签字',text)
+                    self.assertIn('VIETNAM CONTACT',text)
+                else:self.assertNotIn('VIETNAM CONTACT',text)
+
+    def test_custom_types_order_empty_columns_and_optional_charges(self):
+        q=self.fixture('proforma');s=q['schemes'][0]
+        cols=[{'key':'index','label':'序号'},{'key':'name','label':'品名'},{'key':'model','label':'型号'}]
+        for key,kind,value in [('note','text','NOTE-VALUE'),('count','number','42'),('date','date','2026-10-23'),('photo','image',s['products'][0]['image'])]:
+            cols.append({'key':key,'label':key.upper(),'type':kind})
+            for p in s['products']:p['extras'].append({'id':key,'columnKey':key,'label':key.upper(),'type':kind,'value':value})
+        s['productColumns']=cols;s.update(freight='',insurance='0')
+        text=''.join(self.render(q))
+        self.assertLess(text.index('NOTE'),text.index('COUNT'));self.assertLess(text.index('COUNT'),text.index('DATE',text.index('COUNT')))
+        for value in ('NOTE-VALUE','42','2026-10-23','PHOTO','Insurance'):self.assertIn(value,text)
+        self.assertNotIn('Freight',text)
+        for p in s['products']:
+            for f in p['extras']:f['value']=''
+        text=''.join(self.render(q))
+        for value in ('NOTE','COUNT','PHOTO'):self.assertNotIn(value,text)
 
     def test_words(self):
         cases=[('1750','USD','SAY US DOLLARS ONE THOUSAND SEVEN HUNDRED AND FIFTY ONLY.'),('0','CNY','SAY CHINESE YUAN ZERO ONLY.'),('1.05','EUR','SAY EUROS ONE AND CENTS FIVE ONLY.'),('12.5','VND','SAY VIETNAMESE DONG THIRTEEN ONLY.'),('999.995','USD','SAY US DOLLARS ONE THOUSAND ONLY.'),('1000001','USD','SAY US DOLLARS ONE MILLION AND ONE ONLY.')]
@@ -119,7 +181,7 @@ class FormalTests(unittest.TestCase):
             text=''.join(self.render(self.fixture(kind)))
             if kind in ('quotation','proforma'):
                 self.assertNotIn('COMPANY',text)
-                self.assertIn('Signature',text)
+                (self.assertNotIn if kind=='quotation' else self.assertIn)('Signature',text)
             else:self.assertIn('盖章处',text)
 
     def test_contract_clauses_unchanged(self):

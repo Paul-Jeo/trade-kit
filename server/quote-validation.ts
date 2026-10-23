@@ -1,3 +1,4 @@
+import { validProductColumn } from './product-column-validation.ts';
 import { validateTemplateConfig } from "./template-validation.ts";
 import { ApiError, validateData } from "./validation.ts";
 import { quoteErrors, type Quote } from "../src/domain.ts";
@@ -111,19 +112,7 @@ export function validateQuote(value: unknown): Quote {
         text(c.key);
         text(c.label);
         requireValue(
-          c.type
-            ? ["text", "number", "date", "image", "select"].includes(c.type) &&
-                c.key.startsWith("custom-")
-            : [
-                "index",
-                "name",
-                "image",
-                "model",
-                "spec",
-                "quantity",
-                "price",
-                "amount",
-              ].includes(c.key),
+          validProductColumn(c, q.docType),
           "产品字段无效",
         );
       });

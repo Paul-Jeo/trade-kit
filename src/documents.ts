@@ -1,5 +1,5 @@
 import Decimal from 'decimal.js';
-import {createQuote, product, scheme, today, uid, validDecimal, type BankInfo, type Company, type ContractDefaults, type Data, type DocEntry, type DocType, type DocumentSettings, type PackingInfo, type Product, type Quote, type SellerKey, type SellerProfile, type Template, type TradeDocument} from './domain.ts';
+import {createQuote, orderProductColumns, product, scheme, today, uid, validDecimal, type BankInfo, type Company, type ContractDefaults, type Data, type DocEntry, type DocType, type DocumentSettings, type PackingInfo, type Product, type Quote, type SellerKey, type SellerProfile, type Template, type TradeDocument} from './domain.ts';
 
 export const docTypes: DocType[] = ['quotation', 'proforma', 'contract', 'commercial', 'packing'];
 export const docPrefixes: Record<DocType, string> = { quotation: 'QT-', proforma: 'PI-', contract: 'SC-', commercial: 'CI-', packing: 'PL-' };
@@ -32,7 +32,7 @@ export function nextOrderSerial(existing: Quote[], date = today()) {
 
 // Quick fill for Dongming, retaining the Vietnamese contact.
 export function sellerPreset(company: Company): Pick<TradeDocument, 'seller' | 'sellerRegistration'> & { company: Company } {
-  return { seller: 'dongming', sellerRegistration: '', company: { ...company, zalo: '' } };
+  return { seller: 'dongming', sellerRegistration: '', company: { ...company } };
 }
 
 // Seller details live on the order. A new order reuses the latest order's seller,
@@ -41,11 +41,12 @@ export function createOrder(template: Template, data: Data): Quote {
   const settings = documentSettings(data);
   const previous = data.quotes.find(isOrder);
   const seller = previous ? { seller: previous.doc!.seller, sellerRegistration: previous.doc!.sellerRegistration, company: structuredClone(previous.company) } : sellerPreset(data.company);
-  const q = createQuote({ ...template, layout: settings.layout ?? 'formal', accent: settings.accent ?? template.accent }, data.company, []);
+  const q = createQuote({ ...template, layout: undefined, accent: settings.accent ?? template.accent }, data.company, []);
   const serial = nextOrderSerial(data.quotes, q.date);
   q.docType = 'order'; q.number = `OR-${serial}`; q.mode = 'order'; q.extras = []; delete q.sharedTerms;
   q.company = seller.company;
-  q.schemes = [{ ...scheme(), trade: '', aggregateTiers: true, products: [orderProduct()] }];
+  fillOrderZalo(q, data.company);
+  q.schemes = [{ ...scheme(), productColumns: structuredClone(orderProductColumns), trade: '', aggregateTiers: true, products: [orderProduct()] }];
   const c = settings.contract ?? emptyContractDefaults();
   const terms: Partial<Record<DocType, string[]>> = {
     quotation: ['贸易条款：FOB 天津。以上价格均按 FOB 条款报价，不含海运费和保险费。', '有效期：自报价日期起 7 天内有效（含报价当日）。', '付款方式：T/T，下单预付 30%，余款 70% 发货前付清。'],
@@ -138,5 +139,10 @@ export function orderProducts(q: Quote) {
 
 // Only orders inherit workspace appearance; legacy multi-option quotes keep their template.
 export function orderLayout(q: Quote, settings?: DocumentSettings): Template['layout'] {
-  return q.docType === 'order' ? q.template.layout ?? settings?.layout ?? 'formal' : q.template.layout;
+  return q.docType === 'order' ? settings?.layout ?? 'formal' : q.template.layout;
+}
+
+// Older orders cannot distinguish an omitted Zalo from a deliberately cleared value.
+export function fillOrderZalo(q: Quote, company: Company) {
+  if (q.docType === 'order' && !q.company.zalo.trim()) q.company.zalo = company.zalo;
 }

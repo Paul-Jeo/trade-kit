@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {totals, schemeTotalLabel, seed, product, quoteIssues, company, quoteErrors} from './domain.ts';
-import {copyOrder, createOrder, defaultDocumentSettings, orderProducts, documentView, emptyPacking, formatMeasure, orderProduct, packingRow, packingSummary, orderLayout} from './documents.ts';
+import {columnsFor, addProductColumn, setProductField, moveColumn, reorderColumn, removeProductColumn, totals, schemeTotalLabel, seed, product, quoteIssues, company, quoteErrors} from './domain.ts';
+import {copyOrder, createOrder, defaultDocumentSettings, orderProducts, documentView, emptyPacking, formatMeasure, orderProduct, packingRow, packingSummary, orderLayout, fillOrderZalo} from './documents.ts';
 import {translationFields, applyTranslations} from './localization.ts';
 import {validateData} from '../server/validation.ts';
 
@@ -113,11 +113,11 @@ test('quotation totals exclude tiers and match PI including fees and discount',(
  assert.equal(schemeTotalLabel(qt,false),schemeTotalLabel(pi,false));
  assert.equal(qt.products.length,2);
 });
-test('workspace appearance defaults affect new orders only and validate strictly',()=>{
+test('workspace accent defaults affect new orders and validate strictly',()=>{
  const {d,q}=order();const original=structuredClone(q.template);
  d.documentSettings={...d.documentSettings!,layout:'dongming',accent:'#6B2737'};
  validateData(d);const next=createOrder(d.templates[0],d);
- assert.equal(next.template.layout,'dongming');assert.equal(next.template.accent,'#6B2737');assert.deepEqual(q.template,original);
+ assert.equal(next.template.layout,undefined);assert.equal(next.template.accent,'#6B2737');assert.deepEqual(q.template,original);
  for(const bad of [{layout:'unknown'},{accent:'red'},{accent:123}]) {
   assert.throws(()=>validateData({...d,documentSettings:{...d.documentSettings,...bad}}));
  }
@@ -142,10 +142,45 @@ test('new order defaults remain editable and copies retain original terms',()=>{
  assert.deepEqual(copy.doc!.docs!.proforma.terms.map(t=>t.text),q.doc!.docs!.proforma.terms.map(t=>t.text));
 });
 
-test('orders without an explicit layout inherit the workspace default; legacy quotes do not',()=>{
+test('all orders inherit the workspace layout; legacy quotes do not',()=>{
  const {q,d}=order();delete q.template.layout;
  assert.equal(orderLayout(q,d.documentSettings),'formal');
  d.documentSettings!.layout='dongming';assert.equal(orderLayout(q,d.documentSettings),'dongming');
- q.template.layout='formal';assert.equal(orderLayout(q,d.documentSettings),'formal');
+ q.template.layout='formal';assert.equal(orderLayout(q,d.documentSettings),'dongming');
  delete q.docType;delete q.template.layout;assert.equal(orderLayout(q,d.documentSettings),undefined);
+});
+
+test('orders retain Zalo and include freight and insurance without counting tiers',()=>{
+ const {d,q}=filled();const s=q.schemes[0];
+ assert.equal(q.company.zalo,company.zalo);
+ q.company.zalo='+84 123';assert.equal(createOrder(d.templates[0],d).company.zalo,'+84 123');
+ s.freight='300.00';s.insurance='20.00';s.discount='10';s.fees=[{id:'fee',name:'包装',amount:'5'}];
+ assert.equal(totals(s,'USD').total.toFixed(2),'415.00');
+ for(const type of ['quotation','proforma','commercial'] as const)assert.equal(totals(documentView(q,type).schemes[0],'USD').total.toFixed(2),'415.00');
+ assert.doesNotThrow(()=>validateData(d));
+ for(const value of ['-1','NaN','Infinity','1e3',' ']){s.freight=value;assert.throws(()=>validateData(d));}
+ s.freight='';s.insurance='';assert.equal(totals(s,'USD').total.toFixed(2),'95.00');
+ const legacy=d.quotes.find(x=>!x.docType)!;legacy.schemes[0].freight='1';assert.throws(()=>validateData(d));
+});
+
+test('order columns support every custom type, ordering and removal',()=>{
+ const {d,q}=filled();const s=q.schemes[0];
+ assert.deepEqual(columnsFor(s).map(c=>c.key),['index','image','name','model','spec','hs','quantity','price','amount']);
+ for(const type of ['text','number','date','select','image'] as const){
+  const col=addProductColumn(s,'自定义',type,type==='select'?[{code:'red',label:'红色'}]:undefined);
+  setProductField(s.products[0],col,type==='select'?'red':type==='number'?'42':type==='date'?'2026-10-23':'');
+  moveColumn(s,columnsFor(s).length-1,-1);reorderColumn(s,col.key,'name');
+  assert.equal(columnsFor(s)[2].key,col.key);assert.doesNotThrow(()=>validateData(d));
+  removeProductColumn(s,col.key);assert.ok(!s.products[0].extras.some(f=>f.columnKey===col.key));
+ }
+});
+
+
+test('missing order Zalo inherits the company number, while existing values and legacy quotes stay intact',()=>{
+ const {d,q}=order();d.company.zalo='+84 14783184703';q.company.zalo='';d.quotes=[q];
+ assert.equal(createOrder(d.templates[0],d).company.zalo,d.company.zalo);
+ fillOrderZalo(q,d.company);assert.equal(q.company.zalo,d.company.zalo);
+ q.company.zalo='custom';fillOrderZalo(q,d.company);assert.equal(q.company.zalo,'custom');
+ assert.equal(createOrder(d.templates[0],d).company.zalo,'custom');
+ delete q.docType;q.company.zalo='';fillOrderZalo(q,d.company);assert.equal(q.company.zalo,'');
 });

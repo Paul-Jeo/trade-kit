@@ -9,13 +9,15 @@ import {createServer} from 'node:net';
 import pg from 'pg';
 import {seed,copyScheme,columnsFor} from '../../src/domain.ts';
 const dir=await mkdtemp(join(tmpdir(),'trade-kit-gemini-isolated-'));
+process.env.QUOTE_GEMINI_CONFIG=join(dir,'gemini.json');
+process.env.QUOTE_DEEPSEEK_CONFIG=join(dir,'deepseek.json');
 const evidence=resolve('.local/gemini-integration-check');await mkdir(evidence,{recursive:true});
 const bin=process.env.QUOTE_PG_BIN||'/opt/homebrew/opt/postgresql@17/bin';const cluster=join(dir,'cluster');
 const socket=createServer();await new Promise<void>(r=>socket.listen(0,'127.0.0.1',r));const port=(socket.address() as any).port;await new Promise<void>(r=>socket.close(()=>r()));assert.notEqual(port,55432);
 execFileSync(join(bin,'initdb'),['-D',cluster,'--auth-local=trust','--auth-host=trust'],{stdio:'ignore'});
 execFileSync(join(bin,'pg_ctl'),['-D',cluster,'-l',join(dir,'postgres.log'),'-o',`-h 127.0.0.1 -p ${port}`,'-w','start'],{stdio:'ignore'});
 const database='frontend_'+randomUUID().replaceAll('-','');const admin=new pg.Pool({connectionString:`postgresql://127.0.0.1:${port}/postgres`});
-let app:any,store:any,browser:any,workTimer:any;const originalFetch=globalThis.fetch;let calls=0,failNext=false,working=false;const results:string[]=[];
+let app:any,store:any,browser:any,workTimer:any;const originalFetch=globalThis.fetch;let unexpectedFetches=0;let calls=0,failNext=false,working=false;const results:string[]=[];
 const dictionary:Record<string,string>={
  '透明玻璃水瓶':'Chai thủy tinh trong suốt','玻璃茶壶':'Ấm trà thủy tinh','标准方案':'Phương án tiêu chuẩn','纸箱包装':'Đóng gói thùng carton','透明':'Trong suốt','蓝色':'Màu xanh',
  '__K0__ · 透明玻璃 · 银色铝盖':'__K0__ · thủy tinh trong suốt · nắp nhôm màu bạc',
@@ -32,7 +34,7 @@ try{
    assert.equal(options.headers['x-goog-api-key'],'controlled-test-not-a-real-key');const body=JSON.parse(options.body);const fields=JSON.parse(body.contents[0].parts[0].text);
    const rows=fields.map((f:any)=>{const text=dictionary[f.text];assert.ok(text,`Missing test translation: ${f.text}`);return {id:f.id,text};}).reverse();
    return new Response(JSON.stringify({modelVersion:'gemini-3.1-flash-lite',candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify(rows)}]}}],usageMetadata:{promptTokenCount:150,candidatesTokenCount:60}}));
-  }return originalFetch(input,options);
+  }unexpectedFetches++;throw new Error('Unmocked external fetch in translation integration test');
  };
  app=await (await import('../../server/api.ts')).createApi();const nonce=randomBytes(32).toString('hex');app.get('/__translation_test_identity',async()=>({nonce,database,workspace:loaded.workspaceId,pid:process.pid}));const origin=await app.listen({host:'127.0.0.1',port:0});assert.ok(![5173,4173,55432].includes(Number(new URL(origin).port)));let cookie='';
  async function verify(){const r=await originalFetch(origin+'/__translation_test_identity');assert.deepEqual(await r.json(),{nonce,database,workspace:loaded.workspaceId,pid:process.pid});}
@@ -76,4 +78,4 @@ try{
  await page.goto(`${origin}/settings`);await page.getByRole('heading',{name:'越南语翻译',exact:true}).waitFor();await page.screenshot({path:join(evidence,'settings.png'),fullPage:true});assert.deepEqual(pageErrors,[]);results.push('real browser: Vietnamese tab, edit/save, rendered preview/download, settings; no page errors');
  await writeFile(join(evidence,'report.json'),JSON.stringify({isolation:{database,port,workspace:loaded.workspaceId},liveGemini:false,modelCalls:calls,results,pdfs:snapshots.map(x=>({number:x.quote.number,...x.pdf}))},null,2));console.log(JSON.stringify({evidence,results,pages:snapshots.map(x=>x.pdf.pageCount),liveGemini:false},null,2));
 }catch(e){console.error(e);process.exitCode=1;}
-finally{clearInterval(workTimer);await browser?.close();while(working)await new Promise(r=>setTimeout(r,50));globalThis.fetch=originalFetch;await app?.close();if(!app)await store?.close();await admin.end();execFileSync(join(bin,'pg_ctl'),['-D',cluster,'-m','fast','-w','stop'],{stdio:'ignore'});}
+finally{clearInterval(workTimer);await browser?.close();while(working)await new Promise(r=>setTimeout(r,50));globalThis.fetch=originalFetch;await app?.close();if(!app)await store?.close();await admin.end();execFileSync(join(bin,'pg_ctl'),['-D',cluster,'-m','fast','-w','stop'],{stdio:'ignore'});assert.equal(unexpectedFetches,0,'Unmocked external fetch in translation integration test');}

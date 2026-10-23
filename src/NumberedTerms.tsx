@@ -1,3 +1,4 @@
+import {AutoTextarea} from './ui';
 import {useRef, type KeyboardEvent} from 'react';
 import {uid, type TermItem} from './domain';
 import {splitNumberedPaste} from './terms-input';
@@ -17,7 +18,7 @@ export function NumberedTerms({items,onChange}:{items:TermItem[];onChange:(items
     if(e.key==='Backspace'&&!field.value&&items.length>1){e.preventDefault();onChange(items.filter((_,n)=>n!==i));const target=items[i?i-1:1];focus(target.id,target.text.length);}
   }
   return <div className="numbered-terms" ref={host}>
-    <ol>{items.map((item,i)=><li key={item.id}><textarea data-term-id={item.id} aria-label={`第 ${i+1} 条条款`} rows={2} value={item.text} placeholder="填写条款内容" onKeyDown={e=>key(e,i)} onChange={e=>onChange(items.map(t=>t.id===item.id?{...t,text:e.target.value}:t))} onPaste={e=>{
+    <ol>{items.map((item,i)=><li key={item.id}><AutoTextarea data-term-id={item.id} aria-label={`第 ${i+1} 条条款`} rows={2} value={item.text} placeholder="填写条款内容" onKeyDown={e=>key(e,i)} onChange={e=>onChange(items.map(t=>t.id===item.id?{...t,text:e.target.value}:t))} onPaste={e=>{
       const lines=splitNumberedPaste(e.clipboardData.getData('text'));
       if(!lines)return;
       e.preventDefault();const field=e.currentTarget;

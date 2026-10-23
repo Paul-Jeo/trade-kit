@@ -32,3 +32,7 @@ ops/_checks/
 design/formal/out/
 design/formal/baseline/
 design/formal/task-tests.log
+
+# Backup translation key saved from Settings; never commit it
+server/private/deepseek-config.json
+design/formal/verification/

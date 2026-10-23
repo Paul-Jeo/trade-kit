@@ -1,4 +1,6 @@
+import {AutoTextarea, Modal} from './ui';
 import {translationRequest as request, generateTranslation} from './translation-client';
+import {useSession} from './Accounts';
 import {readableError} from './ui-errors';
 import {useUnsavedChanges} from './UnsavedChanges';
 import {useEffect,useRef,useState,type ReactNode} from 'react';
@@ -12,11 +14,15 @@ function BudgetHint({budget,details=false}:{budget:BudgetStatus;details?:boolean
  const count=(period:BudgetStatus['daily'])=>period.limit===null?`${period.used} 次（不限次数）`:`${period.used}/${period.limit} 次`;
  return <p role="status">翻译次数：今日 {count(budget.daily)}，本月 {count(budget.monthly)}。{disabled?'平台翻译服务已暂停；如需恢复，请联系平台管理员。':budget.blocked&&budget.retryAt?`已达上限，${localTime(budget.retryAt)} 后可重试。`:''}{details&&!disabled&&budget.daily.limit!==null?`今日次数将于 ${localTime(budget.daily.resetsAt)} 重新计算。`:''}{details&&!disabled&&budget.monthly.limit!==null?`本月次数将于 ${localTime(budget.monthly.resetsAt)} 重新计算。`:''}{details?'已完成的译文再次使用不计次数；翻译失败或中断仍计次数。':''}</p>;
 }
-export function TranslationPreview({quote,embedded=false,renderPdf,onInvalidate}:{quote:Quote;embedded?:boolean;onInvalidate?:()=>void;renderPdf?:(localization:{id:string;version:number})=>ReactNode}){
+export function TranslationPreview({quote,embedded=false,renderPdf,onInvalidate,onLocalization,onTranslationAvailable,renderGenerate,saved=true,compact=false,autoStart=false}:{quote:Quote;compact?:boolean;autoStart?:boolean;embedded?:boolean;saved?:boolean;onTranslationAvailable?:(available:boolean|null)=>void;renderGenerate?:(button:ReactNode)=>ReactNode;onLocalization?:(loc:Localization|null)=>void;onInvalidate?:()=>void;renderPdf?:(localization:{id:string;version:number})=>ReactNode}){
  const [loc,setLoc]=useState<Localization|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[editing,setEditing]=useState(false),[edits,setEdits]=useState<Record<string,string>>({}),[showPdf,setShowPdf]=useState(false);
  useUnsavedChanges(Object.keys(edits).length>0);
  const invalidate=useRef(onInvalidate);invalidate.current=onInvalidate;
  useEffect(()=>{invalidate.current?.();},[editing,busy,loc?.id,loc?.version]);
+ const localizationCallback=useRef(onLocalization);localizationCallback.current=onLocalization;
+ useEffect(()=>{localizationCallback.current?.(!loading&&!busy&&!editing&&loc?.revision===quote.revision?loc:null);},[loc,loading,busy,editing,quote.revision]);
+ const availabilityCallback=useRef(onTranslationAvailable);availabilityCallback.current=onTranslationAvailable;
+ useEffect(()=>{availabilityCallback.current?.(loading?null:loc?.status==='succeeded'&&loc.revision===quote.revision);},[loading,loc,quote.revision]);
  const pdfRegion=useRef<HTMLElement|null>(null);
  const [previewRequest,setPreviewRequest]=useState(0);
  useEffect(()=>{
@@ -27,8 +33,8 @@ export function TranslationPreview({quote,embedded=false,renderPdf,onInvalidate}
  function openPdf(){setEditing(false);setShowPdf(true);setPreviewRequest(value=>value+1);}
  const base=`/api/quotes/${encodeURIComponent(quote.id)}/localization`;
  const [budget,setBudget]=useState<BudgetStatus|null>(null),[budgetError,setBudgetError]=useState('');
- useEffect(()=>{let active=true;request('/api/translation-usage').then(d=>{if(active){setBudget(d);setBudgetError('');}}).catch(e=>{if(active)setBudgetError(e.message);});return()=>{active=false;};},[base,quote.revision,loc?.status]);
- useEffect(()=>{let active=true;setLoading(true);setLoc(null);setShowPdf(false);setEdits({});setError('');request(base).then(d=>{if(active){setLoc(d.localization);if(embedded&&d.localization?.status==='succeeded')setShowPdf(true);}}).catch(e=>{if(active)setError(e.message);}).finally(()=>{if(active)setLoading(false);});return()=>{active=false;};},[base,quote.revision]);
+ useEffect(()=>{if(compact||quote.docType==='order')return;let active=true;request('/api/translation-usage').then(d=>{if(active){setBudget(d);setBudgetError('');}}).catch(e=>{if(active)setBudgetError(e.message);});return()=>{active=false;};},[base,quote.revision,loc?.status]);
+ useEffect(()=>{let active=true;setLoading(true);setLoc(null);setShowPdf(false);setEdits({});setError('');if(!saved)return;request(base).then(d=>{if(active){setLoc(onLocalization&&d.localization?.revision!==quote.revision?null:d.localization);if(embedded&&d.localization?.status==='succeeded')setShowPdf(true);}}).catch(e=>{if(active)setError(e.message);}).finally(()=>{if(active)setLoading(false);});return()=>{active=false;};},[base,quote.revision,saved]);
  useEffect(()=>{
   if(!loc||!['queued','running'].includes(loc.status))return;
   let active=true;let timer:ReturnType<typeof setTimeout>;const poll=async()=>{try{const d=await request(`/api/localizations/${loc.id}`);if(active){setLoc(d);if(embedded&&d.status==='succeeded')setShowPdf(true);if(['queued','running'].includes(d.status))timer=setTimeout(poll,1500);}}catch(e){if(active)setError((e as Error).message);}};timer=setTimeout(poll,1000);
@@ -36,21 +42,47 @@ export function TranslationPreview({quote,embedded=false,renderPdf,onInvalidate}
  },[loc?.id,loc?.status]);
  const fields=loc?translationFields(quote).map(f=>loc.entries.find(e=>e.id===f.id&&sameField(e,f))??{...f,text:f.fixed||(f.mode==='preserve'||!/[\u3400-\u9fff]/.test(f.source)?f.source:''),origin:'preserved'}):[];
  const working=busy||loading||loc?.status==='queued'||loc?.status==='running';
- async function generate(){setBusy(true);setError('');setShowPdf(false);try{const next=await generateTranslation(quote);setLoc(next);setShowPdf(embedded&&next.status==='succeeded');}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
+ const latest = useRef(''); latest.current = `${quote.id}:${quote.revision}:${saved}`;
+ async function generate(){const identity = latest.current; setBusy(true);setError('');setShowPdf(false);try{const next=await generateTranslation(quote);if(identity !== latest.current)return;setLoc(next);setShowPdf(embedded&&next.status==='succeeded');}catch(e){if(identity === latest.current)setError((e as Error).message);}finally{setBusy(false);}}
  async function save(){if(!loc)return;setBusy(true);setError('');try{const next=await request(`/api/localizations/${loc.id}`,'PATCH',{version:loc.version,edits:Object.entries(edits).map(([id,text])=>({id,text}))});setLoc(next);setEdits({});setEditing(false);setShowPdf(embedded);}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
+ const autoAttempt = useRef('');
+ useEffect(() => {
+  const key = `${quote.id}:${quote.revision}`;
+  if (!compact || !autoStart || !saved || working || editing || error || loc?.status === 'failed' || loc?.status === 'succeeded' && loc.revision === quote.revision || autoAttempt.current === key) return;
+  autoAttempt.current = key; void generate();
+ }, [compact, autoStart, saved, working, editing, error, loc, quote.id, quote.revision]);
+ if (compact) {
+  const close = () => { if (Object.keys(edits).length && !window.confirm('放弃尚未保存的越南文修改？')) return; setEdits({}); setEditing(false); };
+  const failed = !!error || loc?.status === 'failed';
+  const button = <button className="btn quiet" disabled={working || !saved} onClick={()=>void generate()}>{failed ? '重试' : '翻译'}</button>;
+  return <span className="translation-compact">
+   {working && <small role="status">正在翻译…</small>}
+   {failed && <small role="alert">翻译未完成，请重试。{button}</small>}
+   {!working && !failed && (!loc || loc.revision !== quote.revision) && renderGenerate?.(button)}
+   {loc && ['succeeded','failed'].includes(loc.status) && <button className="text-add" disabled={working} onClick={()=>setEditing(true)}>修改越南文</button>}
+   {editing && loc && <Modal title="修改越南文" onClose={close} wide><div className="translation-fields">{fields.map(e=><label className="translation-field" key={e.id}><div><p>{e.source}</p></div><AutoTextarea readOnly={e.id.startsWith('company/')&&!!e.fixed} aria-label={`译文：${e.source}`} value={edits[e.id]??e.text} onChange={event=>setEdits({...edits,[e.id]:event.target.value})}/></label>)}</div>{error && <p role="alert">译文未能保存，请重试。</p>}<div className="modal-actions"><button className="btn" disabled={busy} onClick={close}>取消</button><button className="btn primary" disabled={busy||!Object.keys(edits).length} onClick={()=>void save()}>保存译文</button></div></Modal>}
+  </span>;
+ }
+ const generateButton=<button className="btn primary" onClick={()=>void generate()}>{loc?.status==='failed'?'重试翻译':'生成越南文'}</button>;
  return <div className={`translation-workspace ${embedded?'embedded':''}`}>
   <section className="panel"><div className="translation-heading"><div><h2>{quote.docType==='order'?'越南文':quote.docType?`越南语${docTypeNames[quote.docType]}`:"越南语报价"}</h2><p>{embedded?(quote.docType==='order'?'一次翻译整张订单，五份单据共用。改了中文后，只需重新翻译改动的部分。':'核对中越对照后下载。修改中文内容后，译文会重新核对。'):'公司名称和地址使用固定越南语内容。其他文字由平台翻译服务翻译，条款保留分点，数字、金额和型号沿用原报价。请核对数量关系和条款含义后导出。'}</p></div></div>
   {(error||loc?.error)&&<div role="alert" className="validation">{readableError(error||loc?.error,'翻译未完成，请重试或手动补全译文。')}</div>}
   {budget&&(embedded?<details className="translation-usage"><summary>翻译用量与说明</summary><BudgetHint budget={budget}/><p>仅生成新译文时计次数；翻译失败或中断仍计次数。</p></details>:<BudgetHint budget={budget}/>)} {budgetError&&<p role="status">用量读取失败：{readableError(budgetError,'暂时无法读取翻译次数，请稍后再试。')}</p>}
-  {working?<p role="status">{loading?'正在读取已保存译文…':loc?.status==='running'?'正在翻译新增内容…':'正在准备翻译…'}</p>:loc?.status==='succeeded'?<div className="row-actions"><span>译文已保存 · 可预览</span><button className="btn" onClick={()=>{setEditing(!editing);if(editing)setEdits({});setShowPdf(embedded&&editing);}}>{editing?'取消修改':'中越对照与修改'}</button>{!embedded&&<button className="btn primary" disabled={Object.keys(edits).length>0} onClick={openPdf}>生成越南语 PDF 预览</button>}</div>:<button className="btn primary" onClick={()=>void generate()}>{loc?.status==='failed'?'重试翻译':'生成越南文'}</button>}
+  {working?<p role="status">{loading?'正在读取已保存译文…':loc?.status==='running'?'正在翻译新增内容…':'正在准备翻译…'}</p>:loc?.status==='succeeded'?<div className="row-actions"><span>译文已保存 · 可预览</span><button className="btn" onClick={()=>{setEditing(!editing);if(editing)setEdits({});setShowPdf(embedded&&editing);}}>{editing?'取消修改':'中越对照与修改'}</button>{!embedded&&<button className="btn primary" disabled={Object.keys(edits).length>0} onClick={openPdf}>生成越南语 PDF 预览</button>}</div>:(renderGenerate?renderGenerate(generateButton):generateButton)}
   {loc?.status==='failed'&&!working&&<button className="btn" onClick={()=>setEditing(!editing)}>手动补全译文</button>}
-  {loc&&['succeeded','failed'].includes(loc.status)&&editing&&<><div className="translation-fields">{fields.map(e=><label className="translation-field" key={e.id}><div><small>{e.context.endsWith('保留段内换行')?'备注条款':e.context==='字段标签'?'栏目名称':e.context} · {e.origin==='manual'?'已人工修改':e.origin==='gemini'?'自动翻译':e.origin==='fixed'?'固定译文':'原文保留'}</small><p>{e.source}</p></div><textarea readOnly={e.id.startsWith('company/')&&!!e.fixed} aria-label={`译文：${e.source}`} value={edits[e.id]??e.text} onChange={event=>setEdits({...edits,[e.id]:event.target.value})} /></label>)}</div><div className="row-actions"><button className="btn primary" disabled={busy||!Object.keys(edits).length} onClick={()=>void save()}>保存译文</button><button className="btn" onClick={()=>{setEdits({});setEditing(false);setShowPdf(embedded&&loc?.status==='succeeded');}}>取消修改</button></div></>}
+  {loc&&['succeeded','failed'].includes(loc.status)&&editing&&<><div className="translation-fields">{fields.map(e=><label className="translation-field" key={e.id}><div><small>{e.context.endsWith('保留段内换行')?'备注条款':e.context==='字段标签'?'栏目名称':e.context} · {e.origin==='manual'?'已人工修改':(e.origin==='gemini'||e.origin==='deepseek')?'自动翻译':e.origin==='fixed'?'固定译文':'原文保留'}</small><p>{e.source}</p></div><textarea readOnly={e.id.startsWith('company/')&&!!e.fixed} aria-label={`译文：${e.source}`} value={edits[e.id]??e.text} onChange={event=>setEdits({...edits,[e.id]:event.target.value})} /></label>)}</div><div className="row-actions"><button className="btn primary" disabled={busy||!Object.keys(edits).length} onClick={()=>void save()}>保存译文</button><button className="btn" onClick={()=>{setEdits({});setEditing(false);setShowPdf(embedded&&loc?.status==='succeeded');}}>取消修改</button></div></>}
   </section>
   {loc?.status==='succeeded'&&showPdf&&!Object.keys(edits).length&&<section ref={pdfRegion} tabIndex={-1} aria-label="越南语 PDF 预览" style={{scrollMarginTop:24}}>{renderPdf?renderPdf({id:loc.id,version:loc.version}):<PdfPreview key={`${loc.id}:${loc.version}`} quote={quote} localization={{id:loc.id,version:loc.version}} onGenerated={()=>{}}/>}</section>}
  </div>;
 }
 export function TranslationSettings(){
+ const {user}=useSession();
+ const [backup,setBackup]=useState<{configured:boolean;model:string}|null>(null),[key,setKey]=useState(''),[backupModel,setBackupModel]=useState('deepseek-flash'),[saving,setSaving]=useState(false);
+ useUnsavedChanges(!!key||!!backup&&backupModel!==backup.model);
+ useEffect(()=>{if(user.role!=='admin')return;let active=true;request('/api/deepseek-config').then(d=>{if(active){setBackup(d);setBackupModel(d.model);}}).catch(()=>{if(active)setMessage('备用翻译设置暂时无法读取，请稍后再试。');});return()=>{active=false;};},[user.role]);
+ async function saveBackup(){setSaving(true);setMessage('');try{const next=await request('/api/deepseek-config','PUT',{...(key.trim()?{apiKey:key.trim()}:{}),model:backupModel});setBackup(next);setKey('');setMessage('备用翻译设置已保存。');}catch{setMessage('备用翻译设置未能保存，请稍后再试。');}finally{setSaving(false);}}
+
  const [status,setStatus]=useState<{available:boolean;budget:BudgetStatus}|null>(null),[message,setMessage]=useState('');
  useEffect(()=>{let active=true;request('/api/translation-status').then(d=>{if(active)setStatus(d);}).catch(e=>{if(active)setMessage(e.message);});return()=>{active=false;};},[]);
- return <section className="panel settings-translation"><h2>越南语翻译</h2><p>越南语翻译由平台统一提供，无需个人配置。在报价预览中选择“越南语”，即可生成译文。</p><p>{status?(status.available?'自动翻译可用': '服务暂不可用，请联系平台管理员'):'正在检查翻译是否可用…'}</p>{status?.budget&&<BudgetHint budget={status.budget} details/>}{message&&<p role="status">{readableError(message,'暂时无法读取翻译状态，请稍后再试。')}</p>}</section>;
+ return <section className="panel settings-translation"><h2>越南语翻译</h2><p>越南语翻译由平台统一提供，无需个人配置。在报价预览中选择“越南语”，即可生成译文。</p><p>{status?(status.available?'自动翻译可用': '服务暂不可用，请联系平台管理员'):'正在检查翻译是否可用…'}</p>{status?.budget&&<BudgetHint budget={status.budget} details/>}{user.role==='admin'&&<div><h3>DeepSeek 备用翻译</h3><p>谷歌翻译暂时无法完成时，自动使用备用翻译。已完成的译文会保留。</p><p>密钥：{backup?(backup.configured?'已设置':'未设置'):'正在读取…'}</p><label>DeepSeek API 密钥<input type="password" autoComplete="new-password" value={key} onChange={e=>setKey(e.target.value)} placeholder="留空保留现有密钥" /></label><label>模型名称<input value={backupModel} onChange={e=>setBackupModel(e.target.value)} /></label><button className="btn" disabled={saving||!backup||!backupModel.trim()} onClick={()=>void saveBackup()}>{saving?'正在保存…':'保存备用翻译设置'}</button></div>}{message&&<p role="status">{readableError(message,'暂时无法读取翻译状态，请稍后再试。')}</p>}</section>;
 }

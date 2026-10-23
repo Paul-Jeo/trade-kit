@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { createOrder } from '../src/documents.ts';
+import { createOrder, orderLayout } from '../src/documents.ts';
 import { validateTemplateConfig } from './template-validation.ts';
 import { readFileSync } from 'node:fs';
 
@@ -16,7 +16,8 @@ test('formal templates are accepted and new orders default to formal', () => {
   validateTemplateConfig({ ...fixture.template, layout: 'formal' });
   const data = { company: fixture.company, quotes: [], documentSettings: undefined } as any;
   const order = createOrder(fixture.template, data);
-  assert.equal(order.template.layout, 'formal');
+  assert.equal(order.template.layout, undefined);
+  assert.equal(orderLayout(order), 'formal');
   assert.equal(fixture.template.layout, undefined);
-  assert.equal(createOrder({ ...fixture.template, layout: 'dongming' }, data).template.layout, 'formal');
+  assert.equal(orderLayout(createOrder({ ...fixture.template, layout: 'dongming' }, data)), 'formal');
 });

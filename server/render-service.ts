@@ -1,4 +1,5 @@
-import { applyTranslations, type Localization } from "../src/localization.ts";
+import { buildRenderInput } from './render-input.ts';
+import type { Localization } from "../src/localization.ts";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile, mkdir, writeFile, rm } from "node:fs/promises";
@@ -8,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { store, hash, quoteHash, workspaceId } from "./store.ts";
 import { ApiError } from "./validation.ts";
 import { docTypeNames, type DocType, type Quote } from "../src/domain.ts";
-import { documentView, packingSummary, orderLayout } from "../src/documents.ts";
+import { orderLayout } from "../src/documents.ts";
 export const pdfRoot = resolve(
   process.env.QUOTE_PDF_ROOT || "output/pdf/generated",
 );
@@ -24,7 +25,7 @@ const exec = promisify(execFile);
 // Capture the code this process loaded, not just the Python files read at render
 // time. An old worker must not claim it renders with a newly loaded API pipeline.
 const pipeline = await Promise.all([
-  "server/render-service.ts", "src/localization.ts", "src/domain.ts",
+  "server/render-service.ts", "server/render-input.ts", "src/localization.ts", "src/domain.ts",
   "src/company-vietnamese.ts", "src/translation-numbers.ts",
   "src/quote-regions.ts", "src/documents.ts",
 ].map(async path => [path, hash(await readFile(resolve(path), "utf8"))]));
@@ -96,14 +97,7 @@ export async function render(
     throw new ApiError(400, "合同是中越对照的，请先生成越南文再预览");
   // An order renders one document view; translations apply to the order first.
   const layout = await resolvedLayout(q);
-  const source = localization ? applyTranslations(q, localization.entries) : q;
-  const shown: Quote = view ? documentView(source, view) : source;
-  if (q.docType === "order") shown.template = {...shown.template, layout};
-  // A contract prints Chinese and Vietnamese side by side, so it keeps both versions.
-  const translated = view === "contract" ? {...documentView(q, "contract"), template: shown.template, _vi: shown} : localization ? {...shown, _language: "vi"} : shown;
-  // Packing totals are calculated once in TypeScript so the editor and PDF agree.
-  const formalInput = localization && shown.template.layout === "formal" ? {...translated, _companyZh: q.company} : translated;
-  const input = view === "packing" || (view && view !== "contract" && shown.template.packingColumns) ? {...formalInput, _packing: packingSummary(shown)} : formalInput;
+  const input = buildRenderInput(q, layout, localization, view);
   const id = randomUUID();
   const dir = join(pdfRoot, id);
   await mkdir(dir, { recursive: true });
@@ -190,7 +184,7 @@ export async function render(
 }
 
 async function resolvedLayout(q: Quote) {
-  if (q.docType !== "order" || q.template.layout) return q.template.layout;
+  if (q.docType !== "order") return q.template.layout;
   const state = await store.pool.query("SELECT data FROM workspace_state WHERE workspace_id=$1", [workspaceId]);
   return orderLayout(q, state.rows[0]?.data?.documentSettings);
 }

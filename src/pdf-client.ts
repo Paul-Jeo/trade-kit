@@ -1,10 +1,43 @@
 import type { DocType, Quote } from './domain';
+import {documentView} from './documents.ts';
 export type PdfResult = { language?: "zh" | "vi"; localizationId?: string; localizationVersion?: number; createdAt?: string; id: string; filename: string; url: string; downloadUrl: string; pageCount: number; pages: {url: string; width: number; height: number}[]; warnings: string[]; revision: number; sha256: string; rendererVersion: string };
 export type PdfProgress = 'queued' | 'running';
 type Job = {jobId:string;status:PdfProgress|'succeeded'|'failed';result?:PdfResult;error?:string};
 export class PdfJobError extends Error {jobId:string;constructor(message:string,jobId:string){super(message);this.jobId=jobId;}}
 type Pending = {promise:Promise<PdfResult>;listeners:Set<(status:PdfProgress)=>void>;status?:PdfProgress};
 const pending=new Map<string,Pending>();
+const completed=new Map<string,PdfResult>();
+const failedJobs=new Map<string,string>();
+const previous=new Map<string,PdfResult>();
+let active=0;
+const queue:(()=>void)[]=[];
+async function limited<T>(run:()=>Promise<T>):Promise<T> {
+ if(active>=3)await new Promise<void>(resolve=>queue.push(resolve));
+ else active++;
+ try{return await run();}finally{const next=queue.shift();if(next)next();else active--;}
+}
+let workspaceLayout: 'formal' | 'dongming' = 'formal';
+export function setPdfLayout(layout: 'formal' | 'dongming' = 'formal') { workspaceLayout = layout; }
+export function pdfKey(quote:Quote,localization?:{id:string;version:number},view?:DocType) {
+ const snapshot=quote.docType==='order'&&view?documentView(quote,view):{...quote};
+ if(quote.docType==='order')snapshot.template={...snapshot.template,layout:workspaceLayout};
+ delete (snapshot as Partial<Quote>).previewRevision;
+ if(quote.docType==='order'){delete (snapshot as Partial<Quote>).revision;delete (snapshot as Partial<Quote>).updated;}
+ return JSON.stringify([snapshot,view,localization?.id,localization?.version]);
+}
+const slot=(quote:Quote,localization:unknown,view?:DocType)=>JSON.stringify([quote.id,view,localization?'vi':'zh']);
+export const cachedPdf=(quote:Quote,localization?:{id:string;version:number},view?:DocType)=>completed.get(pdfKey(quote,localization,view));
+export const previousPdf=(quote:Quote,localization?:{id:string;version:number},view?:DocType)=>previous.get(slot(quote,localization,view));
+async function preload(pdf:PdfResult){
+ if(typeof Image==='undefined')return;
+ await Promise.all(pdf.pages.map(page=>new Promise<void>((resolve,reject)=>{
+  const img=new Image();img.onload=()=>resolve();img.onerror=()=>reject(new Error('预览图片未能加载，请重试。'));img.src=page.url;
+ })));
+}
+function remember(quote:Quote,localization:{id:string;version:number}|undefined,view:DocType|undefined,pdf:PdfResult){
+ completed.set(pdfKey(quote,localization,view),pdf);previous.set(slot(quote,localization,view),pdf);
+ for(const cache of [completed,previous])if(cache.size>100)cache.delete(cache.keys().next().value!);
+}
 async function jsonResponse(response:Response) {
  if(response.status===401 && typeof window!=='undefined')window.dispatchEvent(new Event('trade-kit-session-expired'));
  const data=await response.json();if(!response.ok)throw new Error(data.error||'生成失败，请重试');return data;
@@ -33,12 +66,18 @@ async function pollJob(jobId:string,report:(s:PdfProgress)=>void):Promise<PdfRes
 // after the durable job reports success; a 202 response is never a PDF result.
 export function generatePdf(quote:Quote,onProgress?:(s:PdfProgress)=>void,localization?:{id:string;version:number},view?:DocType):Promise<PdfResult> {
  const {previewRevision:_previewRevision,...snapshot}=quote;const body=JSON.stringify({quote:snapshot,...(view?{view}:{}),...(localization?{language:"vi",localizationId:localization.id,localizationVersion:localization.version}:{})});
- return shared(body,onProgress,async report=>{
+ const key=pdfKey(quote,localization,view);
+ const cached=completed.get(key);if(cached)return Promise.resolve(cached);
+ return shared(key,onProgress,report=>limited(async()=>{
+  try{
+  const failed=failedJobs.get(key);
+  if(failed){const pdf=await retryPdfJob(failed,report);await preload(pdf);remember(quote,localization,view,pdf);failedJobs.delete(key);return pdf;}
   const response=await fetch('/api/pdf',{method:'POST',headers:{'Content-Type':'application/json'},body});const data=await jsonResponse(response);
-  if(response.status!==202)return data as PdfResult;
+  if(response.status!==202){await preload(data);remember(quote,localization,view,data);return data as PdfResult;}
   if(typeof data.jobId!=='string'||!['queued','running'].includes(data.status))throw new Error('生成任务无法确认，请重试');
-  report(data.status);return pollJob(data.jobId,report);
- });
+  report(data.status);const pdf=await pollJob(data.jobId,report);await preload(pdf);remember(quote,localization,view,pdf);return pdf;
+  }catch(error){if(error instanceof PdfJobError)failedJobs.set(key,error.jobId);throw error;}
+ }));
 }
 export function retryPdfJob(jobId:string,onProgress?:(s:PdfProgress)=>void):Promise<PdfResult> {
  return shared(`job:${jobId}`,onProgress,async report=>{

@@ -1,4 +1,5 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import {RequiredControl, useRequirement} from './RequiredFields';
+import { useEffect, useRef, useLayoutEffect, type TextareaHTMLAttributes, type ReactNode } from 'react';
 import { FileText, X } from '@phosphor-icons/react';
 
 export function Btn({ children, onClick, primary = false, quiet = false, danger = false, disabled = false, className = '', type = 'button', title }: { children: ReactNode; onClick?: () => void; primary?: boolean; quiet?: boolean; danger?: boolean; disabled?: boolean; className?: string; type?: 'button' | 'submit'; title?: string }) {
@@ -6,10 +7,25 @@ export function Btn({ children, onClick, primary = false, quiet = false, danger 
 }
 export function IconBtn({ label, children, onClick, disabled }: { label: string; children: ReactNode; onClick: () => void; disabled?: boolean }) { return <button type="button" className="icon-btn" aria-label={label} title={label} onClick={onClick} disabled={disabled}>{children}</button>; }
 export function Input({ label, value, onChange, type = 'text', placeholder = '', required, hint, className = '', step }: { label: string; value: string; onChange: (v: string) => void; type?: string; placeholder?: string; required?: boolean; hint?: string; className?: string; step?: string }) {
+  const rule = useRequirement(label);
+  if (rule.active) return <RequiredControl label={label} docs={rule.docs} className={className}><input type={type} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} step={step}/>{hint && <small>{hint}</small>}</RequiredControl>;
   return <label className={`form-field ${className}`}><span>{label}{required && <b className="required"> *</b>}</span><input type={type} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} step={step} />{hint && <small>{hint}</small>}</label>;
 }
 export function Select({ label, value, onChange, children }: { label: string; value: string; onChange: (v: string) => void; children: ReactNode }) { return <label className="form-field"><span>{label}</span><select aria-label={label} value={value} onChange={e => onChange(e.target.value)}>{children}</select></label>; }
-export function Textarea({ label, value, onChange, placeholder, rows = 3 }: { label: string; value: string; onChange: (v: string) => void; placeholder?: string; rows?: number }) { return <label className="form-field"><span>{label}</span><textarea rows={rows} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} /></label>; }
+export function AutoTextarea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current; if (!el) return;
+    const resize = () => { el.style.height = '0px'; el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`; };
+    resize(); const observer = new ResizeObserver(() => { if (el.clientWidth !== width) { width = el.clientWidth; resize(); } });
+    let width = el.clientWidth; observer.observe(el); return () => observer.disconnect();
+  }, [props.value]);
+  return <textarea {...props} ref={ref} rows={1} className={`auto-textarea ${props.className ?? ''}`}/>;
+}
+export function Textarea({label, value, onChange, placeholder}: {label: string; value: string; onChange: (v: string) => void; placeholder?: string; rows?: number}) {
+  const rule = useRequirement(label);
+  return <RequiredControl label={label} docs={rule.docs}><AutoTextarea value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder}/></RequiredControl>;
+}
 export function Modal({ title, subtitle, children, onClose, wide = false }: { title: string; subtitle?: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {

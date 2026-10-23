@@ -19,12 +19,14 @@ execFileSync(join(bin,'pg_ctl'),['-D',cluster,'-l',join(dir,'postgres.log'),'-o'
 const database='budget_'+randomUUID().replaceAll('-','');
 const admin=new pg.Pool({connectionString:`postgresql://127.0.0.1:${port}/postgres`});
 let app:any,store:any,browser:any;const originalFetch=globalThis.fetch;const results:string[]=[];
-const savedEnv={...process.env};let modelCalls=0;
+const savedEnv={...process.env};let modelCalls=0,unexpectedFetches=0;
 try {
  await admin.query(`CREATE DATABASE ${database}`);
  process.env.DATABASE_URL=`postgresql://127.0.0.1:${port}/${database}`;
  process.env.QUOTE_WORKSPACE_ID='budget-integration';process.env.GEMINI_API_KEY='synthetic-budget-key';
  process.env.QUOTE_GEMINI_CONFIG=join(dir,'synthetic-config.json');
+ process.env.QUOTE_DEEPSEEK_CONFIG=join(dir,'deepseek.json');
+ globalThis.fetch=async()=>{unexpectedFetches++;throw new Error('Unmocked fetch in translation budget test');};
  process.env.QUOTE_PDF_ROOT=join(evidence,'pdf');
  process.env.QUOTE_GEMINI_DAILY_LIMIT='20';process.env.QUOTE_GEMINI_MONTHLY_LIMIT='200';
  const loaded=await import('../../server/store.ts');store=loaded.store;await store.migrate();
@@ -242,7 +244,8 @@ try {
 finally {
  globalThis.fetch=originalFetch;await browser?.close();await app?.close();if(!app)await store?.close();await admin.end();
  execFileSync(join(bin,'pg_ctl'),['-D',cluster,'-m','fast','-w','stop'],{stdio:'ignore'});
- for(const name of ['DATABASE_URL','QUOTE_WORKSPACE_ID','QUOTE_PDF_ROOT','GEMINI_API_KEY','QUOTE_GEMINI_CONFIG','QUOTE_GEMINI_DAILY_LIMIT','QUOTE_GEMINI_MONTHLY_LIMIT']){
+ for(const name of ['DATABASE_URL','QUOTE_WORKSPACE_ID','QUOTE_PDF_ROOT','GEMINI_API_KEY','QUOTE_GEMINI_CONFIG','QUOTE_DEEPSEEK_CONFIG','QUOTE_GEMINI_DAILY_LIMIT','QUOTE_GEMINI_MONTHLY_LIMIT']){
   if(savedEnv[name]===undefined)delete process.env[name];else process.env[name]=savedEnv[name];
  }
+ assert.equal(unexpectedFetches,0,'Unmocked fetch in translation budget test');
 }

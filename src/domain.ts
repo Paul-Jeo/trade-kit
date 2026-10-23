@@ -8,7 +8,7 @@ export type Company = { name: string; address: string; contact: string; phone: s
 export type Product = { hsCode?: string; quoteOnly?: boolean; packing?: PackingInfo; id: string; name: string; model: string; spec: string; quantity: string; unit: string; price: string; image: string; extras: Extra[] };
 export type Fee = { id: string; name: string; amount: string };
 export type ProductColumn = { options?: FieldOption[]; key: string; label: string; type?: FieldType };
-export type Scheme = { kind?: 'product'; image?: string; totalLabel?: string; showQuantityTotal?: boolean; aggregateTiers?: boolean; productColumns?: ProductColumn[]; id: string; name: string; condition: string; trade: string; terms: string; products: Product[]; fees: Fee[]; discount: string; extras: Extra[] };
+export type Scheme = { freight?: string; insurance?: string; kind?: 'product'; image?: string; totalLabel?: string; showQuantityTotal?: boolean; aggregateTiers?: boolean; productColumns?: ProductColumn[]; id: string; name: string; condition: string; trade: string; terms: string; products: Product[]; fees: Fee[]; discount: string; extras: Extra[] };
 export type LayoutOptions = { fontSize?: 'compact' | 'standard' | 'large'; margin?: 'compact' | 'standard' | 'wide'; imageSize?: 'small' | 'medium'; columnWidths?: Record<string, number> };
 // logo, note and packingColumns are read by the modern layout; the template editor sets them later.
 export type Template = { logo?: string; note?: { zh: string; vi: string; image: string }; packingColumns?: boolean; layout?: 'dongming' | 'standard' | 'modern' | 'formal'; layoutOptions?: LayoutOptions; id: string; name: string; description: string; accent: string; status: 'published' | 'draft' | 'inactive'; version: number; fields: Extra[]; sections: string[]; paper: 'portrait' | 'landscape' };
@@ -53,11 +53,13 @@ export function lineAmount(p: Product, currency: string) {
 export function totals(s: Scheme, currency: string) {
   const products = s.products.filter(p => !p.quoteOnly);
   const lines = products.map(p => lineAmount(p, currency));
-  const invalid = !products.length || lines.some(x => x === null) || (s.discount !== '' && !validDecimal(s.discount)) || s.fees.some(f => !validDecimal(f.amount));
+  const invalid = !products.length || lines.some(x => x === null) || (s.discount !== '' && !validDecimal(s.discount)) || s.fees.some(f => !validDecimal(f.amount)) || [s.freight, s.insurance].some(v => !!v && !validDecimal(v));
   const subtotal = lines.reduce<Decimal>((sum, v) => sum.plus(v || 0), new Decimal(0));
   const discount = validDecimal(s.discount) ? decimal(s.discount).toDecimalPlaces(digits(currency), Decimal.ROUND_HALF_UP) : new Decimal(0);
   const fees = s.fees.reduce((sum, f) => sum.plus(validDecimal(f.amount) ? decimal(f.amount).toDecimalPlaces(digits(currency), Decimal.ROUND_HALF_UP) : 0), new Decimal(0));
-  return { subtotal, discount, fees, total: subtotal.minus(discount).plus(fees), invalid };
+  const charge = (v?: string) => v && validDecimal(v) ? decimal(v).toDecimalPlaces(digits(currency), Decimal.ROUND_HALF_UP) : new Decimal(0);
+  const freight = charge(s.freight), insurance = charge(s.insurance);
+  return { subtotal, discount, fees, freight, insurance, total: subtotal.minus(discount).plus(fees).plus(freight).plus(insurance), invalid };
 }
 export function money(value: Decimal | string | number | null, currency: string) {
   if (value === null) return '—';
@@ -158,8 +160,13 @@ export const defaultProductColumns: ProductColumn[] = [
   { key: 'image', label: '产品图片' }, { key: 'model', label: '产品型号' }, { key: 'spec', label: '规格与配件' },
   { key: 'quantity', label: '数量' }, { key: 'price', label: '单价' }, { key: 'amount', label: '金额' },
 ];
+export const orderProductColumns: ProductColumn[] = [
+  { key: 'index', label: '序号' }, { key: 'image', label: '图片' }, { key: 'name', label: '品名' },
+  { key: 'model', label: '型号' }, { key: 'spec', label: '规格与配件' }, { key: 'hs', label: 'HS 编码' },
+  { key: 'quantity', label: '数量' }, { key: 'price', label: '单价' }, { key: 'amount', label: '金额' },
+];
 export const columnsFor = (s: Scheme): ProductColumn[] => {
-  const columns = s.productColumns ?? defaultProductColumns;
+  const columns = s.productColumns ?? (s.products.some(p => p.hsCode !== undefined || p.packing !== undefined) ? orderProductColumns : defaultProductColumns);
   if (columns.some(c => c.key === 'model')) return columns;
   const upgraded = [...columns];
   upgraded.splice(Math.max(0, upgraded.findIndex(c => c.key === 'spec')), 0, {key:'model',label:'产品型号'});

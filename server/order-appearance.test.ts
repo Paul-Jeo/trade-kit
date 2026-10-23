@@ -30,7 +30,7 @@ test('members can save existing order appearance but cannot recolor it',async()=
  const store=Object.create(Store.prototype) as Store;
  await store.freeze(client as any,q,'member');
  q.template.accent='#6B2737';await assert.rejects(store.freeze(client as any,q,'member'),/只有管理员/);
- q.template.accent=old.template.accent;q.template.layout='dongming';await assert.rejects(store.freeze(client as any,q,'member'),/只有管理员/);
+ q.template.accent=old.template.accent;q.template.layout='dongming';await store.freeze(client as any,q,'member'); // Stored layout no longer controls appearance.
 });
 test('member new orders use workspace defaults and cannot choose another color',async()=>{
  const data=seed();data.documentSettings={seller:'dongming',profiles:{} as any,layout:'dongming',accent:'#6B2737'};
@@ -46,4 +46,18 @@ test('member new orders use workspace defaults and cannot choose another color',
  const store=Object.create(Store.prototype) as Store;
  await store.freeze(client as any,q,'member');
  q.template.accent='#194D85';await assert.rejects(store.freeze(client as any,q,'member'),/默认模板和颜色/);
+});
+
+
+test('members cannot change the global layout even through a direct state save',async()=>{
+ const current=seed();const next=structuredClone(current);
+ next.documentSettings={seller:'dongming',profiles:{} as any,layout:'dongming'};
+ const store=Object.create(Store.prototype) as Store;
+ store.migrate=async()=>{};
+ store.transaction=async fn=>fn({query:async(sql:string)=>{
+  if(sql.startsWith('INSERT INTO workspace_state'))return {rows:[]};
+  if(sql.startsWith('SELECT revision,data'))return {rows:[{revision:1,data:current}]};
+  throw new Error('Unexpected write: '+sql);
+ }} as any);
+ await assert.rejects(store.save(1,next,'member'),{status:403});
 });

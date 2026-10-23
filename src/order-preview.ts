@@ -1,0 +1,27 @@
+import {quoteIssues, type Quote, type DocType} from './domain.ts';
+import {docTypes, documentView} from './documents.ts';
+import type {Localization} from './localization.ts';
+import {cachedPdf, generatePdf, pdfKey} from './pdf-client.ts';
+
+export const documentIssues=(q:Quote,type:DocType)=>quoteIssues(documentView(q,type));
+export function previewJobs(q:Quote,loc:Localization|null){
+ const localization=loc?.status==='succeeded'&&loc.revision===q.revision?{id:loc.id,version:loc.version}:undefined;
+ return docTypes.flatMap(view=>{
+  if(documentIssues(q,view).length)return [];
+  const versions:(typeof localization)[]=view==='contract'?[]:[undefined];
+  if(localization)versions.push(localization);
+  return versions.map(localization=>({view,localization,key:pdfKey(q,localization,view)}));
+ });
+}
+// Workers stop taking queued work after the saved order changes.
+export async function preparePreviews(q:Quote,jobs:ReturnType<typeof previewJobs>,current:()=>boolean,changed:(key:string,error?:boolean)=>void){
+ let index=0;
+ await Promise.all(Array.from({length:Math.min(3,jobs.length)},async()=>{
+  while(current()&&index<jobs.length){
+   const job=jobs[index++];
+   if(cachedPdf(q,job.localization,job.view))continue;
+   try{await generatePdf(q,undefined,job.localization,job.view);if(current())changed(job.key);}
+   catch{if(current())changed(job.key,true);}
+  }
+ }));
+}

@@ -1,3 +1,4 @@
+import '../tests/translation/unit-isolation.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {protectedText,restoreText,translateBatch,stripContextEcho,translationRetry,translationBusy} from './gemini.ts';

@@ -16,13 +16,18 @@ translations={'FOB 天津':'FOB Thiên Tân','收到预付款后 25 天':'25 ng�
 def translate(q):
     q=copy.deepcopy(q);q['_companyZh']=copy.deepcopy(q['company']);q['_language']='vi'
     for key,value in vi['company'].items():
-        if q['company'].get(key):q['company'][key]=translations.get(q['company'][key],value)
+        if key in ('name','address','partner','partnerAddress') and q['company'].get(key):q['company'][key]=translations.get(q['company'][key],value)
     for key,value in vi['doc'].items():
-        if isinstance(value,str) and q['doc'].get(key):q['doc'][key]=value
+        if isinstance(value,str) and q['doc'].get(key):q['doc'][key]='T/T, đặt cọc 30%, thanh toán 70% còn lại trước khi giao hàng' if key=='payment' else value
     for key,value in q['doc'].items():
         if isinstance(value,str):q['doc'][key]=translations.get(value,value)
+    if q['doc'].get('payment'):q['doc']['payment']='T/T, đặt cọc 30%, thanh toán 70% còn lại trước khi giao hàng'
     by_model={p['model']:p for p in vi['schemes'][0]['products']}
+    for col in q['schemes'][0].get('productColumns',[]):
+        if col.get('type')=='select':col.update(label='Màu sắc',options=[{'code':'clear','label':'Trong suốt'}])
     for p in q['schemes'][0]['products']:
+        for f in p['extras']:
+            if f.get('columnKey')=='custom-color':f.update(label='Màu sắc',options=[{'code':'clear','label':'Trong suốt'}])
         v=by_model[p['model']]
         for key in ['name','spec','unit']:p[key]=v[key]
         if p.get('packing'):p['packing']['packing']=v['packing']['packing']
@@ -30,8 +35,18 @@ def translate(q):
     for t in q.get('sharedTerms',[]):t['text']=translations.get(t['text'],t['text'])
     if q['docType']=='packing':q['_packing']=vi['_packing']
     return q
+def enrich(q):
+    q['company']['zalo']='+84 14783184703'
+    s=q['schemes'][0]
+    s.update(freight='300.00',insurance='20.00')
+    if q['docType'] in ('proforma','commercial'):q['doc']['payment']='T/T，下单预付 30%，余款 70% 发货前付清'
+    s['productColumns']=[{'key':key,'label':label} for key,label in [('index','序号'),('image','图片'),('name','品名'),('model','型号'),('spec','规格与配件'),('hs','HS 编码'),('quantity','数量'),('price','单价'),('amount','金额')]]
+    col={'key':'custom-color','label':'颜色','type':'select','options':[{'code':'clear','label':'透明'}]}
+    s['productColumns'].insert(5,col)
+    for i,p in enumerate(s['products']):p['extras'].append(dict(col,id='color-'+str(i),columnKey=col['key'],value='clear'))
+    return q
 for name in ['quotation','proforma','commercial','packing','contract']:
-    q=json.loads((source/(name+'.json')).read_text());q['template']['layout']='formal'
+    q=enrich(json.loads((source/(name+'.json')).read_text()));q['template']['layout']='formal'
     for lang in (['bilingual'] if name=='contract' else ['zh','vi']):
         data=translate(q) if lang=='vi' else q;dest=out/(name+'-'+lang);dest.mkdir(exist_ok=True)
         for old in dest.glob('page-*.png'):old.unlink()
@@ -46,7 +61,7 @@ for name in ['quotation','proforma','commercial','packing','contract']:
 # Extra quotation samples reuse the source row flags without changing tier membership.
 for layout in ['formal','dongming']:
     for variant in ['burgundy','tiers']:
-        q=json.loads((source/'quotation.json').read_text());q['template']['layout']=layout
+        q=enrich(json.loads((source/'quotation.json').read_text()));q['template']['layout']=layout
         if variant=='burgundy':q['template']['accent']='#6B2737'
         else:q['schemes'][0]['showQuantityTotal']=True
         dest=out/f'quotation-{layout}-{variant}'
@@ -55,3 +70,23 @@ for layout in ['formal','dongming']:
         pdf=pdfium.PdfDocument(str(dest.with_suffix('.pdf')));page=pdf[0];bitmap=page.render(scale=1000/page.get_width())
         bitmap.to_pil().save(dest.with_suffix('.png'));bitmap.close();page.close();pdf.close()
         print(layout,variant)
+
+# Both complete template galleries use the same enriched fixtures.
+from PIL import Image
+public=ROOT/'public/templates';public.mkdir(exist_ok=True)
+for layout in ['formal','dongming']:
+    for name in ['quotation','proforma','contract','commercial','packing']:
+        q=enrich(json.loads((source/(name+'.json')).read_text()));q['template']['layout']=layout
+        dest=out/f'{layout}-{name}';dest.mkdir(exist_ok=True)
+        (dest/'input.json').write_text(json.dumps(q,ensure_ascii=False,indent=2))
+        subprocess.run([PYTHON,str(ROOT/'server/pdf/render.py'),str(dest/'quote.pdf')],input=json.dumps(q),text=True,capture_output=True,check=True)
+        pdf=pdfium.PdfDocument(str(dest/'quote.pdf'));pages=[]
+        for i in range(len(pdf)):
+            page=pdf[i];bitmap=page.render(scale=1240/page.get_width());im=bitmap.to_pil().copy();pages.append(im)
+            im.save(dest/f'page-{i+1}.png');bitmap.close();page.close()
+        pdf.close()
+        thumb=pages[0].copy();thumb.thumbnail((320,453));thumb.save(public/f'{layout}-{name}.png')
+        full=Image.new('RGB',(1240,sum(im.height for im in pages)+20*(len(pages)-1)),'#dddddd');y=0
+        for im in pages:full.paste(im,(0,y));y+=im.height+20
+        full.save(public/f'{layout}-{name}-large.png')
+        print(layout,name,len(pages))

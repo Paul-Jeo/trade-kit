@@ -664,7 +664,7 @@ class FormalText(Flowable):
 def formal_p(value,size=8.25,bold=False,serif=False,color=None,align=TA_LEFT,tracking=0,leading=None):
     return FormalText(formal_runs(value,size,bold,serif,color,tracking),leading or size*16/11,align)
 
-def formal_local(label):return FORMAL_VI.get(label,VI_LABELS.get(label,label)) if LANGUAGE=='vi' else label
+def formal_local(label):return {'运费':'Cước vận chuyển','保险费':'Phí bảo hiểm'}.get(label,FORMAL_VI.get(label,VI_LABELS.get(label,label))) if LANGUAGE=='vi' else label
 
 def formal_label(label,color=None,stack=False,english=None,width=None):
     local=formal_local(label);en=english if english is not None else FORMAL_EN.get(label,'')
@@ -787,7 +787,7 @@ class FormalPanelHeading(Flowable):
 class FormalKV(Flowable):
     def __init__(self,label,value):super().__init__();self.label=label;self.value=value
     def wrap(self,width,height):
-        labelwidth=min(FormalText.measure(self.label.glyphs()),width*.58)
+        labelwidth=min(90,width*.42)
         self.table=formal_table([[self.label,self.value]],[labelwidth+6,width-labelwidth-6],FORMAL_FLAT,pad=0)
         self.width,self.height=self.table.wrap(width,height);self.height+=2.25
         return self.width,self.height
@@ -812,7 +812,7 @@ class FormalLayout:
         return FormalSection(n,zh,en if en is not None else FORMAL_EN.get(zh,''),self.w,self.c,self.code)
     def kv(self,label,value):
         if not str(value or '').strip():return []
-        return [FormalKV(formal_mixed(label,FORMAL_EN.get(label,'').capitalize()),formal_p(value,7.5,align=TA_RIGHT,leading=11.25))]
+        return [FormalKV(formal_mixed(label,FORMAL_EN.get(label,'').capitalize()),formal_p(value,7.5,leading=11.25))]
     def panels(self,columns,width=None,separate=False,weights=None):
         columns=[x for x in columns if x]
         if not columns:return []
@@ -835,7 +835,7 @@ class FormalLayout:
         brand=[formal_p(name,14.25,serif=True,leading=19.5)] if name.strip() else []
         if vi_name:brand.extend([Spacer(1,.75),formal_p(vi_name.upper(),6.375,True,color=self.c['ink-muted'],tracking=6.375*.14,leading=9)])
         contacts=[]
-        for label,key in [('地址','address'),('电话','phone'),('联系人','contact'),('邮箱','email')]:
+        for label,key in [('地址','address'),('联系人','contact'),('电话','phone'),('Zalo','zalo'),('邮箱','email')]:
             if company.get(key):
                 labeltext=label if contract else formal_local(label)
                 runs=formal_runs(labeltext+' ',7.125,color=self.c['ink-muted'])+formal_runs(company[key],7.125,color=self.c['ink'])
@@ -843,6 +843,7 @@ class FormalLayout:
             else:contacts.append('')
         reg=REGISTRATION_LABELS[d['seller']].rstrip('：')
         if d.get('sellerRegistration'):contacts.extend([formal_p((reg if contract else formal_local(reg))+' '+d['sellerRegistration'],7.125,color=self.c['ink-muted']), ''])
+        if len(contacts)%2:contacts.append('')
         rows=[[contacts[i],'',contacts[i+1]] for i in range(0,len(contacts),2) if contacts[i] or contacts[i+1]]
         if rows:brand.extend([Spacer(1,6),formal_table(rows,[(left-15)*.55,15,(left-15)*.45],FORMAL_FLAT,pad=0)])
         tag=formal_table([[formal_p(self.code.upper(),6.375,True,color=self.c['on-navy'],align=TA_CENTER,tracking=6.375*.16,leading=9)]],[25],[('BACKGROUND',(0,0),(-1,-1),self.c['doc-'+self.code]),('TOPPADDING',(0,0),(-1,-1),1.5),('BOTTOMPADDING',(0,0),(-1,-1),1.5)],pad=4.5)
@@ -863,8 +864,6 @@ class FormalLayout:
             rows.append([labelp,formal_p(value or BLANK,8.25,True,align=TA_RIGHT,leading=12)])
         label_width=min(105,max(FormalText.measure(row[0].glyphs())+12 for row in rows))
         title.append(formal_table(rows,[label_width,right-label_width],[('BACKGROUND',(0,0),(-1,-1),self.c['paper-tint']),('LINEBELOW',(0,0),(-1,-1),.5,self.c['paper']),('TOPPADDING',(0,0),(-1,-1),1.5),('BOTTOMPADDING',(0,0),(-1,-1),1.5)],pad=6))
-        if self.code=='qt' and (company.get('partner') or company.get('partnerAddress')):
-            title.extend([Spacer(1,6),formal_label('越南业务联系方')]+[formal_p(company[k],7.125,leading=10.5) for k in ['partner','partnerAddress'] if company.get(k)])
         if q['template'].get('logo'):brand=[formal_table([[image(q['template']['logo'],39,39),brand]],[48,left-48],FORMAL_FLAT,pad=0)]
         h=formal_table([[brand,'',title]],[left,15,right],FORMAL_FLAT,pad=0)
         return [h,Spacer(1,6),FormalRule(self.w,self.c['rule-strong'],True),Spacer(1,15)]
@@ -899,6 +898,45 @@ class FormalLayout:
     def build(self,story):
         self.doc.build(story,canvasmaker=lambda *a,**kw:FormalCanvas(*a,quote=self.q,margin=36,**kw))
 
+def formal_product_widths(cols,products,custom,custom_value,cur,width):
+    # Fit compact columns to their printed values; give spare space to descriptions.
+    compact={'index','hs','quantity','price','amount'}
+    natural=[];minimum=[];flex=[]
+    for key,label,_ in cols:
+        is_image=key=='image' or custom.get(key,{}).get('type')=='image'
+        values=[]
+        for i,p in enumerate(products):
+            qty=Decimal(p['quantity'] or 0)
+            value=custom_value(p,key) if key in custom else {
+                'index':f'{i+1:02d}','hs':p.get('hsCode',''),
+                'quantity':f'{qty:,f} '+p['unit'] if p['quantity'] else '',
+                'price':fmt(money(p['price'],cur),cur) if p['price'] else '',
+                'amount':fmt(money(qty*Decimal(p['price'] or 0),cur),cur) if p['price'] and p['quantity'] else '',
+            }.get(key,p.get(key,''))
+            if not is_image:values.extend(str(value).splitlines())
+        header=FormalText.measure(formal_p(formal_local(label),6.75,True).glyphs())+10
+        content=max([0]+[FormalText.measure(formal_p(v,8.25,bold=key in ('name','amount')).glyphs())+10 for v in values])
+        english=FORMAL_EN.get(label,'')+(' '+cur if key in ('price','amount') else '')
+        english_width=FormalText.measure(formal_p(english.upper(),5.625,True).glyphs())+10
+        low=40 if is_image else max(24,min(header,52),min(english_width,65))
+        desired=40 if is_image else max(low,min(content,100 if key in compact else 185))
+        natural.append(desired);minimum.append(desired if key in compact or is_image else min(low,30));flex.append(not is_image and key not in compact)
+    total=sum(natural)
+    if total<=width:
+        weights=[max(1,n) if f else 0 for n,f in zip(natural,flex)]
+        if not sum(weights):weights=natural
+        return [n+(width-total)*weight/sum(weights) for n,weight in zip(natural,weights)]
+    # Preserve compact values first, then proportionally wrap text when space is tight.
+    result=list(natural);excess=total-width
+    for indices in ([i for i,f in enumerate(flex) if f],list(range(len(cols)))):
+        capacity=sum(result[i]-minimum[i] for i in indices)
+        if capacity<=0:continue
+        take=min(excess,capacity)
+        for i in indices:result[i]-=take*(result[i]-minimum[i])/capacity
+        excess-=take
+        if excess<.001:return result
+    return [v*width/sum(result) for v in result]
+
 def render_formal(q,target):
     if LANGUAGE not in ('zh','vi'):raise ValueError('不支持的语言')
     validate_select_fields(q)
@@ -912,10 +950,10 @@ def render_formal(q,target):
         if attn:content.append(formal_p(('Attn. ' if contact.strip() else '')+attn,7.5,color=c['ink-muted'],leading=11.25))
         if registration.strip():content.append(formal_p('Tax ID '+registration,7.5,color=c['ink-muted'],leading=11.25))
         return [formal_label(label),Spacer(1,4.5)]+content if content else []
-    seller=party('发货人' if packing else '卖方',co['name'],co['address'])
+    contact=party('越南业务联系方',co.get('partner',''),co.get('partnerAddress',''))
     buyer=party('收货人' if DOC in ('commercial','packing') else '买方',q['customer'],d.get('buyerAddress',''),q['customerContact'],q['phone'],d.get('buyerRegistration',''))
-    terms=[item for label,value in [('币种',cur),('贸易术语',d.get('incoterm','')),('付款方式',d.get('payment','')),('交货期',d.get('leadTime','')),('原产地',d.get('origin',''))] for item in layout.kv(label,value)] if not packing else []
-    story+=layout.panels([seller,buyer,[formal_label('交易条件'),Spacer(1,4.5)]+terms if terms else []],weights=[1.15,1.15,1] if terms else None)+[Spacer(1,15)]
+    terms=[item for label,value in [('币种',cur),('贸易术语',d.get('incoterm','')),('付款方式',d.get('payment','')),('交货期',d.get('leadTime','')),('原产地',d.get('origin',''))] for item in layout.kv(label,value)] if DOC not in ('quotation','packing') else []
+    story+=layout.panels([contact,buyer] if DOC=='quotation' else [buyer,[formal_label('交易条件'),Spacer(1,4.5)]+terms if terms else []])+[Spacer(1,15)]
     if DOC in ('commercial','packing'):
         columns=[]
         for label,fields in [('运输信息',[('运输方式','transport'),('车牌号/船名航次','vehicle'),('发货日期','shipDate')]),('港口' if not packing else '起运与目的地',[('起运地','loadingPlace'),('目的地','destination')]),('唛头',[('唛头','marks')])]:
@@ -926,14 +964,25 @@ def render_formal(q,target):
     products=q['schemes'][0]['products'];s=q['schemes'][0];summary=q.get('_packing')
     if packing and (not summary or len(summary['rows'])!=len(products)):raise ValueError('缺少装箱计算结果')
     has_image=d.get('showImages',True) and any(p.get('image') for p in products)
-    cols=[('index','序号',28)]+([('image','图片',40)] if has_image else [])+[('name','品名',105)]
-    if packing:cols += [('pack','包装',42),('quantity','数量',54),('size','纸箱尺寸',58),('cartons','箱数',36),('volume','体积',46),('grossWeight','毛重',49),('netWeight','净重',49)]
+    defaults=[('index','序号',28),('image','图片',40),('name','品名',90),('model','型号',60),('spec','规格与配件',85),('hs','HS 编码',65),('quantity','数量',60),('price','单价',62),('amount','金额',72)]
+    custom={col['key']:col for col in s.get('productColumns',[]) if col.get('type')}
+    def custom_value(p,key):
+        return next((field_text(f) for f in p['extras'] if visible(f) and f.get('columnKey')==key),'')
+    if packing:
+        cols=[('index','序号',28),('name','品名',90),('model','型号',60),('pack','包装',42),('quantity','数量',54),('size','纸箱尺寸',58),('cartons','箱数',36),('volume','体积',46),('grossWeight','毛重',49),('netWeight','净重',49)]
     else:
-        cols += [('spec','规格与配件',85)]
-        if any(p.get('hsCode') for p in products):cols += [('hs','HS 编码',65)]
-        cols += [('quantity','数量',60),('price','单价',62),('amount','金额',72)]
-    widths=[w*weight/sum(x[2] for x in cols) for _,_,weight in cols]
-    rows=[[formal_label(label,c['on-navy'],True,FORMAL_EN[label]+(' '+cur if key in ('price','amount') else ''),width=cw-9) for (key,label,_),cw in zip(cols,widths)]]
+        builtin={key:(key,label,weight) for key,label,weight in defaults}
+        configured=s.get('productColumns')
+        cols=[(col['key'],col['label'],65) if col.get('type') else builtin[col['key']] for col in configured if col.get('type') or col['key'] in builtin] if configured else defaults
+        def populated(key):
+            if key=='index':return bool(products)
+            if key=='amount':return any(p['quantity'] and p['price'] for p in products)
+            if key=='image':return has_image
+            return any((custom_value(p,key) if key in custom else p.get('hsCode' if key=='hs' else key,'' )).strip() for p in products)
+        cols=[col for col in cols if populated(col[0])]
+        if not cols:cols=[defaults[0]]
+    widths=[w*weight/sum(x[2] for x in cols) for _,_,weight in cols] if packing else formal_product_widths(cols,products,custom,custom_value,cur,w)
+    rows=[[formal_label(label,c['on-navy'],True,FORMAL_EN.get(label,'')+(' '+cur if key in ('price','amount') else ''),width=cw-9) for (key,label,_),cw in zip(cols,widths)]]
     for cell,(key,_,_) in zip(rows[0],cols):
         if key in ('quantity','price','amount','cartons','volume','grossWeight','netWeight'):cell.style.alignment=TA_RIGHT
     subtotal=Decimal(0);quantity={}
@@ -943,17 +992,23 @@ def render_formal(q,target):
         if not tier:quantity[p['unit']]=quantity.get(p['unit'],Decimal(0))+qty
         amount=Decimal(0) if packing else money(qty*Decimal(p['price'] or '0'),cur)
         if not tier:subtotal+=amount
-        values={'index':f'{i+1:02d}','name':p['name'],'spec':p['spec'],'hs':p.get('hsCode',''),'quantity':(f'{qty:,f} '+p['unit']) if p['quantity'] else '', 'price':fmt(money(p['price'],cur),cur) if p['price'] and not packing else '', 'amount':fmt(amount,cur) if p['price'] and p['quantity'] else ''}
+        values={'index':f'{i+1:02d}','name':p['name'],'model':p['model'],'spec':p['spec'],'hs':p.get('hsCode',''),'quantity':(f'{qty:,f} '+p['unit']) if p['quantity'] else '', 'price':fmt(money(p['price'],cur),cur) if p['price'] and not packing else '', 'amount':fmt(amount,cur) if p['price'] and p['quantity'] else ''}
         if packing:
             k=p['packing'];values.update(summary['rows'][i]);values['pack']=k.get('packing','');values['size']='×'.join(k[x] for x in ('length','width','height')) if all(k.get(x) for x in ('length','width','height')) else ''
         row=[]
         for key,_,_ in cols:
             if key=='image':row.append(FormalThumbnail(p['image'],c) if p.get('image') else '');continue
-            if key=='name':row.append([formal_p(p['name'],8.25,True)]+[formal_p(v,7.125,color=c['ink-muted']) for v in [('Giá theo bậc · không cộng vào tổng' if LANGUAGE=='vi' else '阶梯价 · 不计入合计') if tier else '',p['model'],p['spec'] if packing else ''] if v]);continue
+            if key=='name':row.append([formal_p(p['name'],8.25,True)]+[formal_p(v,7.125,color=c['ink-muted']) for v in [('Giá theo bậc · không cộng vào tổng' if LANGUAGE=='vi' else '阶梯价 · 不计入合计') if tier else '',p['spec'] if packing else ''] if v]);continue
             numeric=key in ('quantity','price','amount','cartons','volume','grossWeight','netWeight')
-            value=values.get(key,'')
+            value=custom_value(p,key) if key in custom else values.get(key,'')
+            if key in custom and custom[key]['type']=='image':
+                row.append(image(value,max(12,widths[len(row)]-9),36) if value else '');continue
             if key in ('cartons','volume','grossWeight','netWeight') and value:value=format(Decimal(value),',f')
-            row.append(formal_p(value,8.25,bold=key=='amount',align=TA_RIGHT if numeric else TA_LEFT))
+            cell=formal_p(value,8.25,bold=key=='amount',align=TA_RIGHT if numeric else TA_LEFT)
+            if key in ('hs','model') and value:
+                size=min(8.25,8.25*(widths[len(row)]-9)/max(1,FormalText.measure(cell.glyphs())))
+                cell=formal_p(value,max(6,size))
+            row.append(cell)
         rows.append(row)
     totals={'index':'','name':localized_label('合计'),'quantity':summary['totals']['quantity'] if packing else ' / '.join(f'{v:,f} {u}' for u,v in quantity.items()),'amount':fmt(subtotal,cur)}
     if packing:totals.update(summary['totals'])
@@ -962,8 +1017,9 @@ def render_formal(q,target):
     story.extend([itemtable,Spacer(1,9)])
     closing=[]
     if not packing:
-        fees=[(f['name'],money(f['amount'],cur)) for f in s['fees'] if str(f['amount']).strip()];discount=money(s.get('discount'),cur);grand=subtotal+sum((v for _,v in fees),Decimal(0))-discount
+        fees=[(f['name'],money(f['amount'],cur)) for f in s['fees'] if str(f['amount']).strip()];discount=money(s.get('discount'),cur);charges=[(label,en,money(s[key],cur)) for key,label,en in [('freight','运费','Freight'),('insurance','保险费','Insurance')] if s.get(key,'').strip()];grand=subtotal+sum((v for _,v in fees),Decimal(0))-discount+sum((v for _,_,v in charges),Decimal(0))
         lines=[(formal_mixed('小计' if DOC=='quotation' else '货值','Subtotal' if DOC=='quotation' else 'Goods value',7.875),fmt(subtotal,cur))]+[(formal_p(name,7.875,color=c['ink-muted']),fmt(v,cur)) for name,v in fees]+([(formal_mixed('折扣','Discount',7.875),'− '+fmt(discount,cur))] if discount else [])
+        lines += [(formal_mixed(label,en,7.875),fmt(v,cur)) for label,en,v in charges]
         tr=[[a,formal_p(b,7.875,align=TA_RIGHT)] for a,b in lines]+[[formal_p(formal_local('报价合计' if DOC=='quotation' else '发票总额')+' Total',8.25,True,color=c['ink']),formal_p(cur+' '+fmt(grand,cur),12.75,serif=True,color=c['navy'],align=TA_RIGHT,leading=16.5)]]
         total=formal_table(tr,[87,108],[('LINEABOVE',(0,-1),(-1,-1),1,c['rule-strong']),('TOPPADDING',(0,-1),(-1,-1),6)],pad=0)
         total=[total,Spacer(1,2.25),FormalRule(195,c['rule-strong'],hair=True)]
@@ -979,13 +1035,13 @@ def render_formal(q,target):
     if DOC=='quotation':
         remarks+=term_lines(s)
         if remarks:
-            closing.extend([Spacer(1,15),layout.section(2,'条款与说明')]);half=(len(remarks)+1)//2
+            closing.extend([Spacer(1,15),layout.section(2,'条款与说明')])
             cells=[[formal_p(f'{i+1:02d}',6.75,color=c['doc-qt']),formal_p(text,7.125)] for i,text in enumerate(remarks)]
-            left=formal_table(cells[:half],[18,w/2-25],pad=0);right=formal_table(cells[half:],[18,w/2-25],pad=0) if cells[half:] else ''
-            closing.append(formal_table([[left,right]],[w/2,w/2],pad=0))
+            closing.append(formal_table(cells,[18,w-18],pad=0))
     else:
         bank=d.get('bank') or {};bank_content=[item for label,key in [('收款人','beneficiary'),('银行账号','account'),('开户银行','bank'),('SWIFT','swift'),('银行地址','bankAddress')] for item in layout.kv(label,bank.get(key,''))]
-        panels=layout.panels([[formal_label('收款银行信息')]+bank_content if bank_content else [],[formal_label('备注')]+[formal_p(f'{i+1}. '+text,7.125) for i,text in enumerate(remarks)] if remarks else []],separate=True)
+        panels=layout.panels([[formal_label('收款银行信息')]+bank_content] if bank_content else [],separate=True)
+        if remarks:panels+=([Spacer(1,9)] if panels else [])+layout.panels([[formal_label('备注')]+[formal_p(f'{i+1}. '+text,7.125) for i,text in enumerate(remarks)]],separate=True)
         if panels:closing += [Spacer(1,15)]+panels
     if DOC=='commercial':
         origin=d.get('origin','').strip()
@@ -993,7 +1049,8 @@ def render_formal(q,target):
             en={'中国':'China','Trung Quốc':'China','越南':'Vietnam','Việt Nam':'Vietnam'}.get(origin,origin)
             local=(f'Chúng tôi xác nhận hàng hóa nêu trên có xuất xứ từ {origin} và nội dung hóa đơn là đúng sự thật.' if LANGUAGE=='vi' else f'兹证明上述货物原产于{origin}，发票内容真实无误。')
             closing += [Spacer(1,9),formal_table([[formal_label('原产地声明'),formal_p(local+'\nWe hereby certify that the goods described above originate in '+en+' and that this invoice is true and correct.',7.125)]],[100,w-100],[('BACKGROUND',(0,0),(-1,-1),c['paper-tint'])],pad=9)]
-    closing+=layout.signatures();story.append(KeepTogether(closing));layout.build(story)
+    if DOC!='quotation':closing+=layout.signatures()
+    story.append(KeepTogether(closing));layout.build(story)
     return finish(q,target,[])
 
 def render_formal_contract(q,target,sections):
@@ -1092,6 +1149,9 @@ def render_contract(q,target):
     story=[title,Spacer(1,4),vi('HỢP ĐỒNG MUA BÁN SẢN PHẨM THỦY TINH',11,True,TA_CENTER,BLUE),Spacer(1,14),
         zh(f"合同编号 / Số hợp đồng：{fill(z['number'])}\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0签订日期 / Ngày ký：{fill(z['date'])}"),Spacer(1,3),
         zh('签订地点 / Địa điểm ký：'+fill(pair(zd['place'],vd['place']))),Spacer(1,10)]
+    if z['company'].get('zalo','').strip():
+        story.insert(0,zh('Zalo: '+z['company']['zalo'],9,align=TA_CENTER))
+        story.insert(1,Spacer(1,6))
     for heading_zh,heading_vi,zh_lines,vi_lines in sections:
         # Blue section bar as on the quotation; Chinese first, Vietnamese below in grey.
         bar=Table([[zh(heading_zh+' / '+heading_vi,10,True,color=white)]],colWidths=[w]);bar.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,-1),BLUE),('LEFTPADDING',(0,0),(-1,-1),8),('TOPPADDING',(0,0),(-1,-1),4),('BOTTOMPADDING',(0,0),(-1,-1),4)]))
@@ -1199,7 +1259,7 @@ def render(q,target):
             columns.insert(position,dict(key='model',label='产品型号'))
         values=lambda p,c: next((field_text(f) for f in p['extras'] if visible(f) and f.get('columnKey')==c['key']),'')
         if DOC and not (q['doc']['showImages'] and any(p['image'] for p in s['products'])):columns=[c for c in columns if c['key']!='image']
-        if DOC and any(p.get('hsCode','').strip() for p in s['products']):
+        if DOC and not any(c['key']=='hs' for c in columns) and any(p.get('hsCode','').strip() for p in s['products']):
             columns.insert(next((i for i,c in enumerate(columns) if c['key']=='model'),len(columns)),dict(key='hs',label='HS 编码'))
         columns=[c for c in columns if not(c['key']=='amount' and not order) and ('sharedTerms' in q or not c.get('type') or any(values(p,c).strip() for p in s['products'])) and (c['key']!='model' or any(p['model'].strip() for p in s['products'])) and ('sharedTerms' in q or c['key']!='spec' or any(p['spec'].strip() or any(visible(f) and not f.get('columnKey') and f['value'].strip() for f in p['extras']) for p in s['products']))]
         # One continuous scheme table retains product order, including units
@@ -1217,6 +1277,7 @@ def render(q,target):
                 if not qty.is_finite() or qty<=0:raise ValueError('数量应大于0')
                 if not (DOC=='quotation' and p.get('quoteOnly')):subtotal+=money(qty*price,currency)
         fixed=sum((money(f['amount'],currency) for f in s['fees']),Decimal(0)); discount=money(s['discount'],currency); total=subtotal-discount+fixed
+        if DOC:total+=sum((money(s.get(key),currency) for key in ('freight','insurance')),Decimal(0))
         minwidth=lambda c: {'index':36,'name':75,'model':62,'image':65,'spec':92,'quantity':56,'price':78,'amount':92 if DOC else 79}.get(c['key'],86)
         def adaptive_minimum(c):
             key=c['key']
@@ -1351,6 +1412,9 @@ def render(q,target):
                     for f in s['fees']:
                         label=localized_label('固定费用：') if '另收' in f['name'] else localized_label('固定费用（另收）：')
                         summary_row(label+f['name'],fmt(money(f['amount'],currency),currency)+' '+currency)
+                    if DOC:
+                        for key,zh,vi in [('freight','运费 Freight','Cước vận chuyển Freight'),('insurance','保险费 Insurance','Phí bảo hiểm Insurance')]:
+                            if s.get(key,'').strip():summary_row(vi if LANGUAGE=='vi' else zh,fmt(money(s[key],currency),currency)+' '+currency)
                     if s['discount']:
                         summary_row(localized_label('折扣金额'),'- '+fmt(discount,currency)+' '+currency)
                     if order and s.get('aggregateTiers') is not False:

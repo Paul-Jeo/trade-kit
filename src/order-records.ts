@@ -1,0 +1,28 @@
+import type {Quote} from './domain.ts';
+export type DateFilter = {period: 'today' | 'week' | 'month' | 'all' | 'range'; from: string; to: string};
+export const defaultDateFilter: DateFilter = {period: 'today', from: '', to: ''};
+const key = 'trade-kit-record-dates';
+export function readDateFilter(): DateFilter {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) ?? 'null');
+    if (v && ['today', 'week', 'month', 'all', 'range'].includes(v.period) && typeof v.from === 'string' && typeof v.to === 'string' && [v.from, v.to].every(d => !d || /^\d{4}-\d{2}-\d{2}$/.test(d))) return v;
+  } catch { /* storage may be blocked */ }
+  return {...defaultDateFilter};
+}
+export function saveDateFilter(value: DateFilter) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage may be blocked */ } }
+const dateText = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+export function dateRange(filter: DateFilter, now = new Date()): [string, string] {
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()), end = new Date(start);
+  if (filter.period === 'all') return ['', ''];
+  if (filter.period === 'range') return [filter.from, filter.to];
+  if (filter.period === 'week') { start.setDate(start.getDate() - (start.getDay() + 6) % 7); end.setTime(start.getTime()); end.setDate(end.getDate() + 6); }
+  if (filter.period === 'month') { start.setDate(1); end.setMonth(end.getMonth() + 1, 0); }
+  return [dateText(start), dateText(end)];
+}
+export function filterOrders(quotes: Quote[], filter: DateFilter, search: string, oldest = false, now = new Date()) {
+  const query = search.trim().toLowerCase(), [from, to] = dateRange(filter, now);
+  return quotes.filter(q => q.docType === 'order').filter(q => query
+    ? `${q.number} ${q.customer} ${q.doc?.label ?? ''} ${q.schemes[0].products.map(p => p.name).join(' ')}`.toLowerCase().includes(query)
+    : (!from || q.date >= from) && (!to || q.date <= to))
+    .sort((a, b) => (a.date.localeCompare(b.date) || a.number.localeCompare(b.number)) * (oldest ? 1 : -1));
+}

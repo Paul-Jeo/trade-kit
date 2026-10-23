@@ -57,7 +57,7 @@ export async function claimLocalization(){
   // A lost worker never silently repeats a potentially billed request.
   await c.query("UPDATE localizations SET status='failed',error='翻译进程中断，请点击重试；已完成的译文保留',lease_token=NULL,lease_until=NULL WHERE workspace_id=$1 AND status='running' AND lease_until<now()",[workspaceId]);
   const r=await c.query("SELECT * FROM localizations WHERE workspace_id=$1 AND status='queued' ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1",[workspaceId]);if(!r.rowCount)return null;
-  const token=randomUUID();await c.query("UPDATE localizations SET status='running',lease_token=$2,lease_until=now()+interval '420 seconds' WHERE id=$1",[r.rows[0].id,token]);return {...r.rows[0],token};
+  const token=randomUUID();await c.query("UPDATE localizations SET status='running',lease_token=$2,lease_until=now()+interval '660 seconds' WHERE id=$1",[r.rows[0].id,token]);return {...r.rows[0],token};
  });
 }
 export async function runLocalization(job:any,signal:AbortSignal){
@@ -74,7 +74,7 @@ export async function runLocalization(job:any,signal:AbortSignal){
   else if(f.mode==='preserve'||!/[\u3400-\u9fff]/.test(f.source))entries.push({...f,text:f.source,origin:'preserved'});
  }
  const persist=async(status:string)=>{
-  const r=await store.pool.query("UPDATE localizations SET entries=$3,usage=$4,status=$5,lease_until=now()+interval '420 seconds',updated_at=now() WHERE workspace_id=$1 AND id=$2 AND lease_token=$6 AND status='running' AND lease_until>now()",[workspaceId,job.id,JSON.stringify(entries),usage,status,job.token]);if(!r.rowCount)throw new ApiError(409,'翻译任务已失效');
+  const r=await store.pool.query("UPDATE localizations SET entries=$3,usage=$4,status=$5,lease_until=now()+interval '660 seconds',updated_at=now() WHERE workspace_id=$1 AND id=$2 AND lease_token=$6 AND status='running' AND lease_until>now()",[workspaceId,job.id,JSON.stringify(entries),usage,status,job.token]);if(!r.rowCount)throw new ApiError(409,'翻译任务已失效');
  };
  const remaining=fields.filter(f=>!entries.some(e=>e.id===f.id));
  // Save reused/fixed entries before an external request can fail or reach its limit.
@@ -84,7 +84,7 @@ export async function runLocalization(job:any,signal:AbortSignal){
   while(remaining.length&&batch.length<40&&chars+remaining[0].source.length<=16000){const f=remaining.shift()!;chars+=f.source.length;if(!batch.some(b=>cacheKey(b)===cacheKey(f)))batch.push(f);}
   if(!batch.length)throw new ApiError(413,'单个文字字段超过16000字，请拆分内容');
   let result;try{result=await translateBatch(batch,signal);}catch(error){const consumed=(error as any)?.usage;if(consumed){for(const key of ['input','output','requests','elapsedMs'] as const)usage[key]+=consumed[key]||0;await persist('running');}throw error;}for(const key of ['input','output','requests','elapsedMs'] as const)usage[key]+=result.usage[key];
-  batch.forEach((f,i)=>{for(const match of fields.filter(x=>cacheKey(x)===cacheKey(f)&&!entries.some(e=>e.id===x.id)))entries.push({...match,text:result.translations[i],origin:'gemini'});});
+  batch.forEach((f,i)=>{for(const match of fields.filter(x=>cacheKey(x)===cacheKey(f)&&!entries.some(e=>e.id===x.id)))entries.push({...match,text:result.translations[i],origin:result.provider});});
   for(let i=remaining.length-1;i>=0;i--)if(entries.some(e=>e.id===remaining[i].id))remaining.splice(i,1);
   await persist('running');
  }

@@ -115,7 +115,7 @@ export class Store {
     if (!["published", "inactive"].includes(q.template.status))
       throw new ApiError(400, "报价应引用已发布模板");
     if (q.docType === "order") {
-      // Layout and accent are order snapshots; published template versions stay immutable.
+      // Accent is an order snapshot; layout is resolved from workspace settings.
       const base = await c.query("SELECT data FROM template_versions WHERE workspace_id=$1 AND template_id=$2 AND version=$3", [workspaceId, q.template.id, q.template.version]);
       if (!base.rowCount) await this.template(c, q.template, role);
       else {
@@ -126,7 +126,7 @@ export class Store {
       if (role !== "admin") {
         const previous = await c.query("SELECT r.data FROM quote_heads h JOIN quote_revisions r ON r.workspace_id=h.workspace_id AND r.quote_id=h.quote_id AND r.revision=h.revision WHERE h.workspace_id=$1 AND h.quote_id=$2", [workspaceId, q.id]);
         const old = previous.rows[0]?.data;
-        if (old && (old.template.accent !== q.template.accent || old.template.layout !== q.template.layout)) throw new ApiError(403, "只有管理员可以更换单据模板和颜色");
+        if (old && old.template.accent !== q.template.accent) throw new ApiError(403, "只有管理员可以更换单据模板和颜色");
         if (!old) {
           const state = await c.query("SELECT data FROM workspace_state WHERE workspace_id=$1", [workspaceId]);
           const data = state.rows[0]?.data;
@@ -134,9 +134,8 @@ export class Store {
           const copied = source ? await c.query("SELECT r.data FROM quote_heads h JOIN quote_revisions r ON r.workspace_id=h.workspace_id AND r.quote_id=h.quote_id AND r.revision=h.revision WHERE h.workspace_id=$1 AND h.quote_id=$2", [workspaceId, source]) : null;
           const original = copied?.rows[0]?.data;
           const base = data?.templates.find((t: any) => t.id === q.template.id && t.version === q.template.version);
-          const layout = original?.template.layout ?? data?.documentSettings?.layout ?? "formal";
           const accent = original?.template.accent ?? data?.documentSettings?.accent ?? base?.accent;
-          if (q.template.layout !== layout || q.template.accent !== accent) throw new ApiError(403, "新订单应使用默认模板和颜色");
+          if (q.template.accent !== accent) throw new ApiError(403, "新订单应使用默认模板和颜色");
         }
       }
     } else await this.template(c, q.template, role);

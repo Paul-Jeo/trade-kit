@@ -4,7 +4,7 @@ import {structuredVietnamese} from './translation-numbers.ts';
 import {isRedundantTradeLine} from './quote-regions.ts';
 export const translationStrategy = 'gemini-vi-v3';
 export type TranslationField = { id: string; path: (string | number)[]; source: string; context: string; mode: 'translate' | 'preserve'; fixed?: string; line?: number };
-export type TranslationEntry = TranslationField & { text: string; origin: 'fixed' | 'preserved' | 'gemini' | 'manual' };
+export type TranslationEntry = TranslationField & { text: string; origin: 'fixed' | 'preserved' | 'gemini' | 'deepseek' | 'manual' };
 export type Localization = { id: string; quoteId: string; revision: number; version: number; status: 'queued' | 'running' | 'succeeded' | 'failed'; entries: TranslationEntry[]; error?: string; usage?: { input: number; output: number; requests: number; elapsedMs: number; reused: number }; model: string };
 const fixed: Record<string,string> = {
  '香氛瓶':'Chai đựng hương thơm',
@@ -65,7 +65,7 @@ export function translationFields(q: Quote): TranslationField[] {
    // Translate a redundant legacy clause identically to the renderer's fixed
    // clause, so numbering or model paraphrases cannot defeat PDF deduplication.
    ...(isRedundantTradeLine(s.trade,source)?{fixed:`Điều kiện thương mại: ${s.trade.trim()}. Giá của tất cả sản phẩm trên được báo theo điều kiện ${s.trade.trim()}.`}:{})});});
-  if(!order)columnsFor(s).forEach((c,ci)=>add(`${prefix}/column/${c.key}`,[...root,'productColumns',ci,'label'],c.label,'字段标签'));
+  columnsFor(s).forEach((c,ci)=>{if(!order || c.type)add(`${prefix}/column/${c.key}`,[...root,'productColumns',ci,'label'],c.label,'字段标签');});
   extras(s.extras,[...root,'extras'],prefix);
   s.fees.forEach((f,fi)=>add(`${prefix}/fee/${f.id}`,[...root,'fees',fi,'name'],f.name,'附加费用名称'));
   s.products.forEach((p,pi)=>{

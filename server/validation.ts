@@ -1,3 +1,4 @@
+import { validProductColumn } from './product-column-validation.ts';
 import { parseImage } from "./images.ts";
 import { validateTemplateConfig } from "./template-validation.ts";
 import type { Data } from "../src/domain.ts";
@@ -318,11 +319,18 @@ export function validateData(value: unknown): Data {
         "fees",
         "discount",
         "extras",
-        "productColumns", "kind", "image", "totalLabel", "showQuantityTotal", "aggregateTiers",
+        "freight", "insurance", "productColumns", "kind", "image", "totalLabel", "showQuantityTotal", "aggregateTiers",
       ]);
       ["name", "condition", "trade", "terms", "discount"].forEach((k) =>
         text(s[k]),
       );
+      for (const key of ['freight', 'insurance']) {
+        if (s[key] !== undefined) {
+          if (q.docType !== 'order') fail('只有订单可以包含运费和保险费');
+          text(s[key]);
+          if (s[key] !== '' && !/^\d+(\.\d+)?$/.test(s[key])) fail('运费和保险费须为有效金额');
+        }
+      }
       if(s.kind!==undefined && s.kind!=='product')fail('产品分组类型无效');
       if(s.image!==undefined)image(s.image);
       if(s.totalLabel!==undefined)text(s.totalLabel);
@@ -343,6 +351,7 @@ export function validateData(value: unknown): Data {
         cols.forEach((c) => {
           keys(c, ["key", "label", "type", "options"]);
           text(c.label);
+          if (!validProductColumn(c, q.docType)) fail("产品字段无效");
           if (c.type === "select") options(c.options);
           else if (c.options !== undefined) fail("非下拉列不能包含选项");
           if (
