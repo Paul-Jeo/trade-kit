@@ -1,0 +1,25 @@
+# Trade Kit · 外贸单证 — 给代码代理的说明
+
+本项目由 Claude 协调和验收，代码代理（Codex 等）按任务说明写代码。只做任务说明里的事，不顺手改别的。
+
+## 项目
+
+- 前端：React + TypeScript + Vite，代码在 `src/`。主界面是 `src/OrderWizard.tsx`（订单向导、订单记录），外壳和路由在 `src/App.tsx`，通用组件在 `src/ui.tsx`，样式主要在 `src/workbench.css`。
+- 后端：Node（`server/`），PostgreSQL 保存数据；PDF 由 `server/pdf/render.py`（Python ReportLab）生成，PDF 任务由 worker 处理。
+- 业务模型：一张订单（`Quote`，`docType: 'order'`）驱动五份单据：报价单、形式发票 PI、销售合同、商业发票 CI、装箱单。`src/documents.ts` 的 `documentView(order, type)` 生成每份单据的视图。需求和已确认的决定见 `docs/TRADE-DOCUMENTS.md`。
+
+## 命令
+
+- 测试：`LC_ALL=en_US.UTF-8 npm test`（必须带 `LC_ALL`，否则测试里的 PostgreSQL 启动失败）。
+- 构建与类型检查：`npm run build`。
+- 渲染单个 PDF：`python3 server/pdf/render.py out.pdf < data.json`。
+- 如果沙箱不允许启动数据库或端口，测试跑不了就如实说明，不要改测试去绕过。
+
+## 规矩
+
+1. 界面文字给不懂技术的外贸业务员看：用短句白话。不要出现"接口、请求、同步、副本、修订、字段、校验、JSON"等技术词，也不要显示原始错误信息。
+2. 旧的多方案报价单（`docType` 为空）的 PDF 输出必须逐字节不变。改 `render.py` 时，只在订单单据的分支里改。
+3. 沿用周围代码的写法：命名、缩写风格、注释密度与现有文件一致。不引入新依赖，除非任务说明允许。
+4. 新功能要配测试（`src/*.test.ts` 或 `server/*.test.ts`），改动不能让现有测试失败。
+5. 不要提交（git commit）、不要推送、不要切换分支，不要删除任务说明以外的文件。
+6. 完成后用中文简要汇报：改了哪些文件、做了什么、测试和构建结果、还有什么没做或不确定。
