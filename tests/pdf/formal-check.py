@@ -23,7 +23,7 @@ class FormalTests(unittest.TestCase):
             text=''.join(self.render(q))
             for value in ('300.00','20.00','4,030.00','COLOR','Transparent','WB-500'):
                 # Font metrics can wrap a cell's word; preserve the full text check.
-                self.assertIn(value,text.replace('\n',''))
+                self.assertIn(value,''.join(text.splitlines()))
 
     def test_formal_widths_fit_short_specs_and_keep_compact_columns_narrow(self):
         q=self.fixture('proforma');s=q['schemes'][0]
