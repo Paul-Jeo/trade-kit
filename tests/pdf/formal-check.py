@@ -22,7 +22,8 @@ class FormalTests(unittest.TestCase):
             for p in s['products']:p['extras']=[{'id':'color','columnKey':'custom-color','label':'COLOR','type':'select','value':'clear','options':[{'code':'clear','label':'Transparent'}]}]
             text=''.join(self.render(q))
             for value in ('300.00','20.00','7,230.00' if kind=='quotation' else '4,030.00','COLOR','Transparent','WB-500'):
-                self.assertIn(value,text)
+                # Font metrics can wrap a cell's word; preserve the full text check.
+                self.assertIn(value,''.join(text.splitlines()))
 
     def test_formal_widths_fit_short_specs_and_keep_compact_columns_narrow(self):
         q=self.fixture('proforma');s=q['schemes'][0]
