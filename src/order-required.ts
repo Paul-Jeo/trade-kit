@@ -1,9 +1,9 @@
 import {quoteIssues, type Quote, type DocType} from './domain.ts';
-import {docTypes, documentView} from './documents.ts';
+import {orderDocumentTypes, documentView} from './documents.ts';
 // Ask the same document checks with empty values. Optional fields stay optional.
 export function orderRequirements(order: Quote, only?: DocType) {
   const result: Record<string, DocType[]> = {};
-  for (const type of only ? [only] : docTypes) {
+  for (const type of orderDocumentTypes(order).filter(type => !only || type === only)) {
     const view = documentView(order, type);
     view.number = ''; view.date = ''; view.customer = ''; view.company.name = '';
     if (view.doc) for (const [key, value] of Object.entries(view.doc)) if (typeof value === 'string') (view.doc as Record<string, unknown>)[key] = '';

@@ -65,3 +65,10 @@ test('switching the company template invalidates all preview keys without modify
  assert.equal(JSON.stringify(q),before);assert.equal(body.quote.template.layout,'formal');
  setPdfLayout();
 });
+
+test('quote-only orders prepare only quotations and have no missing items for other documents',()=>{
+ const q=order();q.schemes[0].products[0].quoteOnly=true;q.doc!.law='';
+ assert.deepEqual(previewJobs(q,null).map(j=>j.view),['quotation']);
+ assert.equal(previewJobs(q,loc(q.revision)).length,2);
+ for(const type of ['proforma','commercial','packing','contract'] as const)assert.deepEqual(documentIssues(q,type),[]);
+});

@@ -51,7 +51,7 @@ export function lineAmount(p: Product, currency: string) {
   return decimal(p.quantity).mul(p.price).toDecimalPlaces(digits(currency), Decimal.ROUND_HALF_UP);
 }
 export function totals(s: Scheme, currency: string) {
-  const products = s.products.filter(p => !p.quoteOnly);
+  const products = s.products;
   const lines = products.map(p => lineAmount(p, currency));
   const invalid = !products.length || lines.some(x => x === null) || (s.discount !== '' && !validDecimal(s.discount)) || s.fees.some(f => !validDecimal(f.amount)) || [s.freight, s.insurance].some(v => !!v && !validDecimal(v));
   const subtotal = lines.reduce<Decimal>((sum, v) => sum.plus(v || 0), new Decimal(0));
@@ -230,7 +230,7 @@ export function setProductGrouping(s: Scheme, enabled: boolean) {
 }
 export function schemeTotalLabel(s: Scheme, multiple=true): string {
   const label=s.totalLabel?.trim() || (s.kind==='product'?'本款合计':multiple?'本方案合计':'报价合计');
-  const products=s.products.filter(p=>!p.quoteOnly);
+  const products=s.products;
   const units=new Set(products.map(p=>p.unit));
   if(!s.showQuantityTotal || units.size!==1 || products.some(p=>!validDecimal(p.quantity,true)))return label;
   const qty=products.reduce((n,p)=>n.plus(p.quantity),new Decimal(0)).toFixed().replace(/\B(?=(\d{3})+(?!\d))/g,',');

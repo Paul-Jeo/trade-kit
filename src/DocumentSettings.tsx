@@ -14,7 +14,7 @@ export function DocumentSettingsEditor({settings,onSave}:{settings:DocumentSetti
  async function save(){setError('');setNotice('');setBusy(true);try{if(await onSave(structuredClone(draft))){baseline.current=JSON.stringify(draft);setNotice('合同默认值已保存，之后新建的订单会用到。');}else setError('还没有保存成功，请先处理页面上方的提示。');}catch(e){setError(e instanceof Error?e.message:'保存失败');}finally{setBusy(false);}}
  return <section className="panel document-settings"><div className="section-heading"><h2>合同默认值</h2></div>
   <p>新建订单时自动带入销售合同，可以逐单修改。填了越南文的常用值会直接使用，不再另外翻译。余款比例按 100% 减预付款自动计算。</p>
-  <p className="order-note">卖方、银行和越南联系方在每张订单的"卖方信息"里填写；新订单会沿用上一张订单的卖方资料。</p>
+  <p className="order-note">卖方、银行和越南联系方在每张订单的“买方信息”页顶部展开“卖方”填写；新订单会沿用上一张订单的卖方资料。</p>
   {contractTexts.map(([k,label])=><div className="form-grid two" key={k}><label className="form-field"><span>{label}</span><input aria-label={`默认${label}`} value={contract[k].zh} onChange={e=>editContract(c=>{c[k].zh=e.target.value;})}/></label><label className="form-field"><span>{label}（越南文）</span><input aria-label={`默认${label}越南文`} value={contract[k].vi} onChange={e=>editContract(c=>{c[k].vi=e.target.value;})}/></label></div>)}
   <div className="form-grid two">{contractNumbers.map(([k,label])=><label className="form-field" key={k}><span>{label}</span><input aria-label={`默认${label}`} inputMode="decimal" value={contract[k]} onChange={e=>editContract(c=>{c[k]=e.target.value;})}/></label>)}</div>
   {error&&<div className="validation" role="alert">{readableError(error,'还没有保存成功，请重试。')}</div>}{notice&&<p role="status">{notice}</p>}

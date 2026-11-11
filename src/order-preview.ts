@@ -1,12 +1,12 @@
 import {quoteIssues, type Quote, type DocType} from './domain.ts';
-import {docTypes, documentView} from './documents.ts';
+import {orderDocumentTypes, documentView} from './documents.ts';
 import type {Localization} from './localization.ts';
 import {cachedPdf, generatePdf, pdfKey} from './pdf-client.ts';
 
-export const documentIssues=(q:Quote,type:DocType)=>quoteIssues(documentView(q,type));
+export const documentIssues=(q:Quote,type:DocType)=>orderDocumentTypes(q).includes(type)?quoteIssues(documentView(q,type)):[];
 export function previewJobs(q:Quote,loc:Localization|null){
  const localization=loc?.status==='succeeded'&&loc.revision===q.revision?{id:loc.id,version:loc.version}:undefined;
- return docTypes.flatMap(view=>{
+ return orderDocumentTypes(q).flatMap(view=>{
   if(documentIssues(q,view).length)return [];
   const versions:(typeof localization)[]=view==='contract'?[]:[undefined];
   if(localization)versions.push(localization);

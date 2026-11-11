@@ -2,6 +2,7 @@ import Decimal from 'decimal.js';
 import {createQuote, orderProductColumns, product, scheme, today, uid, validDecimal, type BankInfo, type Company, type ContractDefaults, type Data, type DocEntry, type DocType, type DocumentSettings, type PackingInfo, type Product, type Quote, type SellerKey, type SellerProfile, type Template, type TradeDocument} from './domain.ts';
 
 export const docTypes: DocType[] = ['quotation', 'proforma', 'contract', 'commercial', 'packing'];
+export const orderDocumentTypes = (q: Quote): DocType[] => q.schemes[0].products.length > 0 && q.schemes[0].products.every(p => p.quoteOnly) ? ['quotation'] : docTypes;
 export const docPrefixes: Record<DocType, string> = { quotation: 'QT-', proforma: 'PI-', contract: 'SC-', commercial: 'CI-', packing: 'PL-' };
 export const sellerNames: Record<SellerKey, string> = { dongming: '东明', huawang: '华旺' };
 export const isQuotation = (q: Quote) => !q.docType;
@@ -61,7 +62,7 @@ export function createOrder(template: Template, data: Data): Quote {
     docs: Object.fromEntries(docTypes.map(t => [t, entry(t)])) as Record<DocType, DocEntry> };
   return q;
 }
-export const orderProduct = (): Product => ({ ...product(), unit: '个', hsCode: '', packing: emptyPacking() });
+export const orderProduct = (): Product => ({ ...product(), hsCode: '', packing: emptyPacking() });
 
 // Copy an order for a different shipment or customer; numbers continue the serial.
 export function copyOrder(source: Quote, data: Data): Quote {
@@ -130,8 +131,10 @@ export function packingSummary(q: Quote) {
   return { rows: rows.map(fmt), totals: { ...fmt({ cartons: sum('cartons'), netWeight: sum('netWeight'), grossWeight: sum('grossWeight'), volume: sum('volume') }), quantity } };
 }
 
+export const orderRecordView = (q: Quote) => documentView(q, orderDocumentTypes(q).length === 1 ? 'quotation' : 'proforma');
+
 export function orderProducts(q: Quote) {
-  return documentView(q, 'proforma').schemes[0].products.filter(p => p.name.trim() || p.quantity.trim()).map(p => {
+  return orderRecordView(q).schemes[0].products.filter(p => p.name.trim() || p.quantity.trim()).map(p => {
     const quantity = validDecimal(p.quantity, true) ? new Decimal(p.quantity).toFixed().replace(/^\d+/, n => n.replace(/\B(?=(\d{3})+$)/g, ',')) : p.quantity;
     return [p.name.trim(), quantity.trim(), quantity.trim() ? p.unit.trim() : ''].filter(Boolean).join(' ');
   }).join('、');

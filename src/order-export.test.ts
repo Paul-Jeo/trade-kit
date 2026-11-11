@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {unzipSync, strFromU8} from 'fflate';
 import {seed} from './domain.ts';
 import {createOrder, orderProduct} from './documents.ts';
-import {allDocumentIssues, buildOrderArchive} from './order-export.ts';
+import {allDocumentIssues, buildOrderArchive, orderExportDocuments} from './order-export.ts';
 import {ensureTranslation} from './translation-client.ts';
 import {PdfJobError, type PdfResult} from './pdf-client.ts';
 import type {Localization} from './localization.ts';
@@ -98,4 +98,25 @@ test('default archive download calls browser fetch with the global receiver',asy
   const files=unzipSync(await buildOrderArchive(q,()=>{}));
   assert.equal(downloads,9);assert.equal(Object.keys(files).length,9);
  } finally {globalThis.fetch=original;}
+});
+
+test('all quote-only products export only two quotations and ignore other document requirements',async()=>{
+ const q=order();q.schemes[0].products[0].quoteOnly=true;
+ q.doc!.law='';q.doc!.place='';q.doc!.prepayment='';
+ const {deps,calls}=dependencies(q),progress:number[]=[];
+ assert.deepEqual(allDocumentIssues(q),[]);
+ assert.equal(orderExportDocuments(q).length,2);
+ const files=unzipSync(await buildOrderArchive(q,n=>progress.push(n),deps));
+ assert.deepEqual(Object.keys(files).sort(),['quotation_vi.pdf','quotation_zh.pdf']);
+ assert.deepEqual(progress,[1,2]);assert.ok(calls.every(c=>c.view==='quotation'));
+ q.schemes[0].products[0].price='';
+ assert.ok(allDocumentIssues(q).length>0);
+ assert.ok(allDocumentIssues(q).every(i=>i.view==='quotation'));
+});
+test('mixed products still export nine documents and enforce contract requirements',async()=>{
+ const q=order();q.schemes[0].products.push({...q.schemes[0].products[0],id:'quote-only',quoteOnly:true});
+ const {deps}=dependencies(q);
+ assert.equal(orderExportDocuments(q).length,9);
+ assert.equal(Object.keys(unzipSync(await buildOrderArchive(q,()=>{},deps))).length,9);
+ q.doc!.law='';assert.ok(allDocumentIssues(q).some(i=>i.view==='contract'));
 });

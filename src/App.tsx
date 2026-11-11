@@ -65,7 +65,7 @@ function OrderSidebar({children}: {children: ReactNode}) {
       <NavLink to="/records"><Receipt size={16}/>订单记录</NavLink>
       {current && <><div className="sidebar-order"><small>当前订单</small><strong>{current.number}</strong>{current.customer && <span>{current.customer}</span>}</div>
       <div className="nav-group">订单联动</div>
-      {linkedSections.map(([key, label], i) => <NavLink key={key} to={link(key)}><span className="nav-step">{i + 1}</span>{label}{count(key)}</NavLink>)}
+      {linkedSections.map(([key, label], i) => <NavLink key={key} to={link(key)} className={key === 'buyer' && location.pathname.endsWith('/seller') ? 'active' : undefined}><span className="nav-step">{i + 1}</span>{label}{count(key)}</NavLink>)}
       <div className="nav-group">其他单证</div>
       {documentSections.map(([key, label]) => <NavLink key={key} to={link(key)}><FileText size={16}/>{label}{count(key)}</NavLink>)}</>}
       <NavLink className="nav-settings" to="/settings"><GearSix size={16}/>设置</NavLink>

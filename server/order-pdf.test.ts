@@ -98,3 +98,19 @@ test('global layout overrides stored formal layout for every existing order view
  }
  assert.equal(q.template.layout,'formal');
 });
+
+test('quote-only rows affect quotation render input but leave PI, CI, packing and contract unchanged',()=>{
+ const {q}=fixture();
+ q.schemes[0].products.push({...structuredClone(q.schemes[0].products[0]),id:'quote-only',quoteOnly:true,quantity:'500',price:'0.90'});
+ for(const layout of ['formal','dongming'] as const) {
+  for(const view of ['proforma','commercial','packing','contract'] as const) {
+   const before=buildRenderInput(q,layout,undefined,view);
+   const changed=structuredClone(q);changed.schemes[0].products[1].quantity='10000';changed.schemes[0].products[1].price='9';
+   assert.deepEqual(buildRenderInput(changed,layout,undefined,view),before);
+  }
+  assert.equal(buildRenderInput(q,layout,undefined,'quotation').schemes[0].products.length,2);
+ }
+ q.schemes[0].products[0].quoteOnly=true;
+ const quotation=buildRenderInput(q,'formal',undefined,'quotation');
+ assert.deepEqual(quoteErrors(quotation),[]);assert.equal(quotation.schemes[0].products.length,2);
+});

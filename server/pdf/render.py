@@ -988,17 +988,16 @@ def render_formal(q,target):
     subtotal=Decimal(0);quantity={}
     for i,p in enumerate(products):
         qty=Decimal(p['quantity'] or 0)
-        tier=DOC=='quotation' and p.get('quoteOnly')
-        if not tier:quantity[p['unit']]=quantity.get(p['unit'],Decimal(0))+qty
+        quantity[p['unit']]=quantity.get(p['unit'],Decimal(0))+qty
         amount=Decimal(0) if packing else money(qty*Decimal(p['price'] or '0'),cur)
-        if not tier:subtotal+=amount
+        subtotal+=amount
         values={'index':f'{i+1:02d}','name':p['name'],'model':p['model'],'spec':p['spec'],'hs':p.get('hsCode',''),'quantity':(f'{qty:,f} '+p['unit']) if p['quantity'] else '', 'price':fmt(money(p['price'],cur),cur) if p['price'] and not packing else '', 'amount':fmt(amount,cur) if p['price'] and p['quantity'] else ''}
         if packing:
             k=p['packing'];values.update(summary['rows'][i]);values['pack']=k.get('packing','');values['size']='×'.join(k[x] for x in ('length','width','height')) if all(k.get(x) for x in ('length','width','height')) else ''
         row=[]
         for key,_,_ in cols:
             if key=='image':row.append(FormalThumbnail(p['image'],c) if p.get('image') else '');continue
-            if key=='name':row.append([formal_p(p['name'],8.25,True)]+[formal_p(v,7.125,color=c['ink-muted']) for v in [('Giá theo bậc · không cộng vào tổng' if LANGUAGE=='vi' else '阶梯价 · 不计入合计') if tier else '',p['spec'] if packing else ''] if v]);continue
+            if key=='name':row.append([formal_p(p['name'],8.25,True)]+[formal_p(v,7.125,color=c['ink-muted']) for v in [p['spec'] if packing else ''] if v]);continue
             numeric=key in ('quantity','price','amount','cartons','volume','grossWeight','netWeight')
             value=custom_value(p,key) if key in custom else values.get(key,'')
             if key in custom and custom[key]['type']=='image':
@@ -1275,7 +1274,7 @@ def render(q,target):
             if order:
                 qty=Decimal(p['quantity'])
                 if not qty.is_finite() or qty<=0:raise ValueError('数量应大于0')
-                if not (DOC=='quotation' and p.get('quoteOnly')):subtotal+=money(qty*price,currency)
+                subtotal+=money(qty*price,currency)
         fixed=sum((money(f['amount'],currency) for f in s['fees']),Decimal(0)); discount=money(s['discount'],currency); total=subtotal-discount+fixed
         if DOC:total+=sum((money(s.get(key),currency) for key in ('freight','insurance')),Decimal(0))
         minwidth=lambda c: {'index':36,'name':75,'model':62,'image':65,'spec':92,'quantity':56,'price':78,'amount':92 if DOC else 79}.get(c['key'],86)
@@ -1354,7 +1353,6 @@ def render(q,target):
                             if mixed_units and k=='price':v+='/'+p['unit'].strip()
                             cell=paragraph(v,10 if numeric else 8.8 if LANGUAGE=='vi' and k=='name' else 9.3,bold=k in ('name','amount'),align=TA_RIGHT if numeric else TA_CENTER if k=='index' else TA_LEFT,latin=numeric or k in ('index','hs') or (adaptive and k=='model'))
                             if k=='quantity' and DOC and LAYOUT=='dongming' and p['quantity']:cell=fit_quantity(cell,format(Decimal(p['quantity']),',f'),cw-2*cell_padding-cell.style.rightIndent)
-                            if k=='name' and DOC=='quotation' and p.get('quoteOnly'):cell=[cell,paragraph('Giá theo bậc · không cộng vào tổng' if LANGUAGE=='vi' else '阶梯价 · 不计入合计',7.5)]
                             if k=='model':cell=model_paragraph(v,cw-2*cell_padding-1.5,latin=adaptive)
                         row.append(cell)
                     anchors=[j for j,c in enumerate(cols) if c['key'] in ('index','name')]
@@ -1420,7 +1418,7 @@ def render(q,target):
                     if order and s.get('aggregateTiers') is not False:
                         total_label=s.get('totalLabel','').strip() or localized_label('报价合计' if DOC=='quotation' else '订单合计' if DOC else '本款合计' if grouped else '本方案合计' if multiple else '报价合计')
                         if s.get('showQuantityTotal') and not mixed_units:
-                            count=sum((Decimal(p['quantity']) for p in s['products'] if not (DOC=='quotation' and p.get('quoteOnly'))),Decimal(0))
+                            count=sum((Decimal(p['quantity']) for p in s['products']),Decimal(0))
                             total_label+=f' ({count:,f} {unit})'
                         summary_row(total_label,fmt(total,currency)+' '+currency,True)
                         commands.append(('BACKGROUND',(0,len(rows)-1),(-1,len(rows)-1),PALE))

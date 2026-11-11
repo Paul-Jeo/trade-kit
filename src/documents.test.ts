@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {columnsFor, addProductColumn, setProductField, moveColumn, reorderColumn, removeProductColumn, totals, schemeTotalLabel, seed, product, quoteIssues, company, quoteErrors} from './domain.ts';
-import {copyOrder, createOrder, defaultDocumentSettings, orderProducts, documentView, emptyPacking, formatMeasure, orderProduct, packingRow, packingSummary, orderLayout, fillOrderZalo} from './documents.ts';
+import {copyOrder, createOrder, defaultDocumentSettings, orderProducts, orderRecordView, documentView, emptyPacking, formatMeasure, orderProduct, packingRow, packingSummary, orderLayout, fillOrderZalo} from './documents.ts';
 import {translationFields, applyTranslations} from './localization.ts';
 import {validateData} from '../server/validation.ts';
 
@@ -17,6 +17,11 @@ function filled() {
  return {d,q};
 }
 
+test('new orders and added order products default to bottles',()=>{
+ const {q}=order();
+ assert.equal(q.schemes[0].products[0].unit,'瓶');
+ assert.equal(orderProduct().unit,'瓶');
+});
 test('the first order uses Dongming; later orders reuse the latest seller, bank and Vietnamese contact',()=>{
  const {d,q}=order();
  assert.equal(q.docType,'order');assert.match(q.number,/^OR-\d{10}$/);const serial=q.number.slice(3);
@@ -52,7 +57,7 @@ test('packing rows round cartons up and derive weight and volume; overrides win'
  let r=packingRow(p);assert.equal(formatMeasure(r.value.cartons,'cartons'),'26');assert.equal(formatMeasure(r.value.netWeight,'netWeight'),'247.00');assert.equal(formatMeasure(r.value.volume,'volume'),'1.704');
  p.packing.cartons='25';r=packingRow(p);assert.equal(formatMeasure(r.auto.cartons,'cartons'),'26');assert.equal(formatMeasure(r.value.netWeight,'netWeight'),'237.50');
  const {q}=filled();q.schemes[0].products[0].packing={...emptyPacking(),perCarton:'50',netPerCarton:'5'};
- const t=packingSummary(documentView(q,'packing')).totals;assert.equal(t.cartons,'2');assert.equal(t.netWeight,'10.00');assert.equal(t.quantity,'100 个','quote-only rows are not packed');
+ const t=packingSummary(documentView(q,'packing')).totals;assert.equal(t.cartons,'2');assert.equal(t.netWeight,'10.00');assert.equal(t.quantity,'100 瓶','quote-only rows are not packed');
 });
 test('server validation accepts orders and rejects malformed ones',()=>{
  const {d}=filled();assert.doesNotThrow(()=>validateData(d));
@@ -94,7 +99,23 @@ test('private order metadata is validated and excluded from translations and doc
 });
 test('record product summary includes PI quantities and omits quote-only rows',()=>{
  const {q}=filled();q.schemes[0].products[0].quantity='5000';
- assert.equal(orderProducts(q),'瓶 5,000 个');
+ assert.equal(orderProducts(q),'瓶 5,000 瓶');
+ assert.equal(orderRecordView(q).docType,'proforma');
+ assert.equal(totals(orderRecordView(q).schemes[0],q.currency).total.toString(),'5000');
+});
+test('quotation-only order records include all products and quotation totals',()=>{
+ const {q}=filled();const s=q.schemes[0];s.products.forEach(p=>p.quoteOnly=true);
+ s.fees=[{id:'fee',name:'运费',amount:'30'}];s.discount='10';
+ assert.equal(orderProducts(q),'瓶 100 瓶、瓶 500 瓶');
+ const view=orderRecordView(q);
+ assert.deepEqual(view,documentView(q,'quotation'));
+ assert.equal(totals(view.schemes[0],q.currency).total.toString(),'570');
+});
+test('order records without quote-only products keep the PI view',()=>{
+ const {q}=filled();q.schemes[0].products.forEach(p=>p.quoteOnly=false);
+ assert.deepEqual(orderRecordView(q),documentView(q,'proforma'));
+ assert.equal(orderProducts(q),'瓶 100 瓶、瓶 500 瓶');
+ assert.equal(totals(orderRecordView(q).schemes[0],q.currency).total.toString(),'550');
 });
 test('record summary omits empty products and units without quantities',()=>{
  const {q}=filled();const p=q.schemes[0].products[0];
@@ -104,13 +125,15 @@ test('record summary omits empty products and units without quantities',()=>{
  p.name='';p.unit='瓶';assert.equal(orderProducts(q),'5,000 瓶');
 });
 
-test('quotation totals exclude tiers and match PI including fees and discount',()=>{
+test('quotation totals include every product while PI keeps only ordered products',()=>{
  const {q}=filled();q.schemes[0].fees=[{id:'fee',name:'运费',amount:'30'}];q.schemes[0].discount='10';
  const qt=documentView(q,'quotation').schemes[0],pi=documentView(q,'proforma').schemes[0];
- assert.equal(totals(qt,q.currency).total.toString(),'120');
- assert.deepEqual(totals(qt,q.currency),totals(pi,q.currency));
+ assert.equal(totals(qt,q.currency).subtotal.toString(),'550');
+ assert.equal(totals(qt,q.currency).total.toString(),'570');
+ assert.equal(totals(pi,q.currency).total.toString(),'120');
  qt.showQuantityTotal=pi.showQuantityTotal=true;
- assert.equal(schemeTotalLabel(qt,false),schemeTotalLabel(pi,false));
+ assert.equal(schemeTotalLabel(qt,false),'报价合计（600 瓶）');
+ assert.equal(schemeTotalLabel(pi,false),'报价合计（100 瓶）');
  assert.equal(qt.products.length,2);
 });
 test('workspace accent defaults affect new orders and validate strictly',()=>{
@@ -150,16 +173,16 @@ test('all orders inherit the workspace layout; legacy quotes do not',()=>{
  delete q.docType;delete q.template.layout;assert.equal(orderLayout(q,d.documentSettings),undefined);
 });
 
-test('orders retain Zalo and include freight and insurance without counting tiers',()=>{
+test('orders retain Zalo and include freight and insurance for each document',()=>{
  const {d,q}=filled();const s=q.schemes[0];
  assert.equal(q.company.zalo,company.zalo);
  q.company.zalo='+84 123';assert.equal(createOrder(d.templates[0],d).company.zalo,'+84 123');
  s.freight='300.00';s.insurance='20.00';s.discount='10';s.fees=[{id:'fee',name:'包装',amount:'5'}];
- assert.equal(totals(s,'USD').total.toFixed(2),'415.00');
- for(const type of ['quotation','proforma','commercial'] as const)assert.equal(totals(documentView(q,type).schemes[0],'USD').total.toFixed(2),'415.00');
+ assert.equal(totals(s,'USD').total.toFixed(2),'865.00');
+ for(const type of ['proforma','commercial'] as const)assert.equal(totals(documentView(q,type).schemes[0],'USD').total.toFixed(2),'415.00');
  assert.doesNotThrow(()=>validateData(d));
  for(const value of ['-1','NaN','Infinity','1e3',' ']){s.freight=value;assert.throws(()=>validateData(d));}
- s.freight='';s.insurance='';assert.equal(totals(s,'USD').total.toFixed(2),'95.00');
+ s.freight='';s.insurance='';assert.equal(totals(s,'USD').total.toFixed(2),'545.00');
  const legacy=d.quotes.find(x=>!x.docType)!;legacy.schemes[0].freight='1';assert.throws(()=>validateData(d));
 });
 
@@ -183,4 +206,14 @@ test('missing order Zalo inherits the company number, while existing values and 
  q.company.zalo='custom';fillOrderZalo(q,d.company);assert.equal(q.company.zalo,'custom');
  assert.equal(createOrder(d.templates[0],d).company.zalo,'custom');
  delete q.docType;q.company.zalo='';fillOrderZalo(q,d.company);assert.equal(q.company.zalo,'');
+});
+
+test('all quote-only products remain valid and counted in the quotation',()=>{
+ const {q}=filled();q.schemes[0].products.forEach(p=>p.quoteOnly=true);
+ const qt=documentView(q,'quotation');qt.schemes[0].showQuantityTotal=true;
+ assert.deepEqual(quoteIssues(qt),[]);
+ assert.equal(totals(qt.schemes[0],q.currency).total.toString(),'550');
+ assert.equal(totals(qt.schemes[0],q.currency).invalid,false);
+ assert.equal(schemeTotalLabel(qt.schemes[0],false),'报价合计（600 瓶）');
+ for(const type of ['proforma','commercial','packing','contract'] as const)assert.equal(documentView(q,type).schemes[0].products.length,0);
 });

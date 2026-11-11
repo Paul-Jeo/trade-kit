@@ -21,7 +21,7 @@ class FormalTests(unittest.TestCase):
             s['productColumns']=[{'key':k,'label':k} for k in ('index','name','model','quantity','price','amount')]+[{'key':'custom-color','label':'COLOR','type':'select','options':[{'code':'clear','label':'Transparent'}]}]
             for p in s['products']:p['extras']=[{'id':'color','columnKey':'custom-color','label':'COLOR','type':'select','value':'clear','options':[{'code':'clear','label':'Transparent'}]}]
             text=''.join(self.render(q))
-            for value in ('300.00','20.00','4,030.00','COLOR','Transparent','WB-500'):
+            for value in ('300.00','20.00','7,230.00' if kind=='quotation' else '4,030.00','COLOR','Transparent','WB-500'):
                 self.assertIn(value,text)
 
     def test_formal_widths_fit_short_specs_and_keep_compact_columns_narrow(self):
@@ -35,7 +35,7 @@ class FormalTests(unittest.TestCase):
         self.assertGreater(sizes['spec'],sizes['hs'])
         self.assertLess(sizes['price'],65)
 
-    def test_tier_totals_and_labels_in_both_layouts(self):
+    def test_quote_only_totals_and_labels_in_both_layouts(self):
         for layout in ('formal','dongming'):
             for language in ('zh','vi'):
                 q=self.fixture('quotation');q['template']['layout']=layout;q['_language']=language
@@ -43,17 +43,18 @@ class FormalTests(unittest.TestCase):
                 tier=copy.deepcopy(p);tier.update(quantity='10000',price='0.32',quoteOnly=True)
                 s.update(products=[p,tier],fees=[],discount='',showQuantityTotal=True)
                 text=''.join(self.render(q))
-                self.assertIn('3,200.00',text);self.assertIn('1,750.00',text);self.assertNotIn('4,950.00',text);self.assertNotIn('15,000',text)
-                self.assertIn('Giá theo bậc' if language=='vi' else '阶梯价',text)
-    def test_quotation_source_has_one_tier_and_correct_formal_totals(self):
+                self.assertIn('3,200.00',text);self.assertIn('1,750.00',text);self.assertIn('4,950.00',text);self.assertIn('15,000',text)
+                self.assertNotIn('Giá theo bậc',text);self.assertNotIn('阶梯价',text)
+                for product in s['products']:product['quoteOnly']=True
+                self.assertEqual(''.join(self.render(q)),text)
+    def test_quotation_source_includes_all_products_in_formal_totals(self):
         q=self.fixture('quotation')
         text=''.join(self.render(q))
-        self.assertEqual(text.count('阶梯价'),1)
+        self.assertNotIn('阶梯价',text)
         self.assertNotIn('Tier price',text)
-        for value in ('8,000','3,610.00','100.00','3,710.00'):self.assertIn(value,text)
+        for value in ('18,000','6,810.00','100.00','6,910.00'):self.assertIn(value,text)
         self.assertNotIn('1,960.00',text)
-        self.assertLess(text.index('1,750.00'),text.index('阶梯价'))
-        self.assertLess(text.index('阶梯价'),text.index('3,200.00'))
+        self.assertLess(text.index('1,750.00'),text.index('3,200.00'))
     def test_dongming_quantity_digits_stay_together(self):
         q=self.fixture('quotation');q['template']['layout']='dongming'
         text=''.join(self.render(q));self.assertIn('10,000',text);self.assertNotIn('10,00\n0',text)
@@ -85,7 +86,7 @@ class FormalTests(unittest.TestCase):
                 s['productColumns']=[{'key':k,'label':k} for k in ('index','name','model','quantity','price','amount')]+[{'key':'custom-color','label':'COLOR','type':'select','options':[{'code':'clear','label':'Transparent'}]},{'key':'custom-empty','label':'EMPTY','type':'text'}]
                 for p in s['products']:p['extras']=[{'id':'color','columnKey':'custom-color','label':'COLOR','type':'select','value':'clear','options':[{'code':'clear','label':'Transparent'}]}]
                 text=''.join(self.render(q))
-                for value in ('300.00','20.00','4,030.00','Zalo','+84 14783184703','COLOR','Transparent'):self.assertIn(value,text)
+                for value in ('300.00','20.00','7,230.00' if kind=='quotation' else '4,030.00','Zalo','+84 14783184703','COLOR','Transparent'):self.assertIn(value,text)
                 self.assertNotIn('EMPTY',text)
                 if kind=='quotation':
                     self.assertNotIn('交易条件',text);self.assertNotIn('Điều kiện giao dịch',text);self.assertNotIn('TRANSACTION TERMS',text);self.assertNotIn('Signature',text);self.assertNotIn('签字',text)
