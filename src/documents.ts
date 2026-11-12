@@ -50,12 +50,12 @@ export function createOrder(template: Template, data: Data): Quote {
   q.schemes = [{ ...scheme(), productColumns: structuredClone(orderProductColumns), trade: '', aggregateTiers: true, products: [orderProduct()] }];
   const c = settings.contract ?? emptyContractDefaults();
   const terms: Partial<Record<DocType, string[]>> = {
-    quotation: ['贸易条款：FOB 天津。以上价格均按 FOB 条款报价，不含海运费和保险费。', '有效期：自报价日期起 7 天内有效（含报价当日）。', '付款方式：T/T，下单预付 30%，余款 70% 发货前付清。'],
+    quotation: ['贸易条款：FOB。以上价格均按 FOB 条款报价，不含海运费和保险费。', '有效期：自报价日期起 7 天内有效（含报价当日）。', '付款方式：T/T，下单预付 50%，余款 50% 发货前付清。'],
     proforma: ['请在付款时注明 PI 编号。', '银行手续费由汇款方承担。', '本形式发票经买方签字确认后生效。'],
   };
   const entry = (type: DocType): DocEntry => ({ number: `${docPrefixes[type]}${serial}`, date: q.date, ...(type === 'quotation' || type === 'proforma' ? { validUntil: '' } : {}), terms: (terms[type] ?? []).map(text => ({id: uid(), text})) });
   q.doc = { seller: seller.seller, sellerRegistration: seller.sellerRegistration, bank: previous?.doc?.bank ? structuredClone(previous.doc.bank) : emptyBank(), buyerAddress: '', buyerRegistration: '',
-    incoterm: 'FOB 天津', payment: 'T/T，下单预付 30%，余款 70% 发货前付清', leadTime: '收到预付款后 25 天内发货', showImages: true, origin: '中国', transport: '', loadingPlace: '', destination: '', vehicle: '', shipDate: '', marks: '',
+    incoterm: 'FOB', payment: 'T/T，下单预付 50%，余款 50% 发货前付清', leadTime: '收到预付款后 25 天内发货', showImages: true, origin: '中国', transport: '', loadingPlace: '', destination: '', vehicle: '', shipDate: '', marks: '',
     place: c.place.zh, prepayment: c.prepayment, inspectionDays: c.inspectionDays, latePolicy: c.latePolicy.zh, law: c.law.zh, forum: c.forum.zh, supplement: '',
     // Confirmed Vietnamese for defaults travels with the order, so later setting edits do not change it.
     knownVi: [c.place, c.latePolicy, c.law, c.forum].filter(t => t.zh.trim() && t.vi.trim()).map(t => ({ zh: t.zh.trim(), vi: t.vi.trim() })),

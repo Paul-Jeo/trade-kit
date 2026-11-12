@@ -148,13 +148,13 @@ test('workspace accent defaults affect new orders and validate strictly',()=>{
 
 test('new order defaults remain editable and copies retain original terms',()=>{
  const {d,q}=filled();
- assert.equal(q.doc!.incoterm,'FOB 天津');
- assert.equal(q.doc!.payment,'T/T，下单预付 30%，余款 70% 发货前付清');
+ assert.equal(q.doc!.incoterm,'FOB');
+ assert.equal(q.doc!.payment,'T/T，下单预付 50%，余款 50% 发货前付清');
  assert.equal(q.doc!.leadTime,'收到预付款后 25 天内发货');
  assert.deepEqual(q.doc!.docs!.quotation.terms.map(t=>t.text),[
-  '贸易条款：FOB 天津。以上价格均按 FOB 条款报价，不含海运费和保险费。',
+  '贸易条款：FOB。以上价格均按 FOB 条款报价，不含海运费和保险费。',
   '有效期：自报价日期起 7 天内有效（含报价当日）。',
-  '付款方式：T/T，下单预付 30%，余款 70% 发货前付清。',
+  '付款方式：T/T，下单预付 50%，余款 50% 发货前付清。',
  ]);
  assert.deepEqual(q.doc!.docs!.proforma.terms.map(t=>t.text),['请在付款时注明 PI 编号。','银行手续费由汇款方承担。','本形式发票经买方签字确认后生效。']);
  const sources=translationFields(q).map(f=>f.source);
@@ -163,6 +163,26 @@ test('new order defaults remain editable and copies retain original terms',()=>{
  q.doc!.payment='';q.doc!.incoterm='EXW';q.doc!.docs!.quotation.terms=[];
  const copy=copyOrder(q,d);assert.equal(copy.doc!.payment,'');assert.equal(copy.doc!.incoterm,'EXW');assert.deepEqual(copy.doc!.docs!.quotation.terms,[]);
  assert.deepEqual(copy.doc!.docs!.proforma.terms.map(t=>t.text),q.doc!.docs!.proforma.terms.map(t=>t.text));
+});
+
+test('new order defaults leave contract percentages blank and preserve saved settings',()=>{
+ const d=seed();
+ const q=createOrder(d.templates[0],d);
+ assert.equal(q.doc!.prepayment,'');assert.equal(documentView(q,'contract').doc!.balance,'');
+ const configured=order();
+ assert.equal(configured.q.doc!.prepayment,'30');assert.equal(documentView(configured.q,'contract').doc!.balance,'70');
+});
+
+test('new order defaults do not rewrite old orders or their copies',()=>{
+ const {d,q}=order();
+ q.doc!.incoterm='FOB 天津';q.doc!.payment='T/T，下单预付 30%，余款 70% 发货前付清';
+ q.doc!.docs!.quotation.terms[0].text='贸易条款：FOB 天津。以上价格均按 FOB 条款报价，不含海运费和保险费。';
+ q.doc!.docs!.quotation.terms[2].text='付款方式：T/T，下单预付 30%，余款 70% 发货前付清。';
+ const before=structuredClone(d);const next=createOrder(d.templates[0],d);const copy=copyOrder(q,d);
+ assert.deepEqual(d,before);
+ assert.equal(next.doc!.incoterm,'FOB');assert.equal(next.doc!.payment,'T/T，下单预付 50%，余款 50% 发货前付清');
+ assert.equal(copy.doc!.incoterm,q.doc!.incoterm);assert.equal(copy.doc!.payment,q.doc!.payment);
+ assert.deepEqual(copy.doc!.docs!.quotation.terms.map(t=>t.text),q.doc!.docs!.quotation.terms.map(t=>t.text));
 });
 
 test('all orders inherit the workspace layout; legacy quotes do not',()=>{

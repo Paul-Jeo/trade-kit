@@ -13,7 +13,7 @@ test('old trade text retains Chinese and Vietnamese places, unknown text stays c
 });
 test('system trade clause follows each term and place; PDF view keeps a single string', () => {
  const q = order(); const d = q.doc!;
- assert.equal(d.incoterm, 'FOB 天津');
+ assert.equal(d.incoterm, 'FOB');
  for (const code of tradeCodes) {
   changeTrade(d, `${code} 海防`);
   assert.equal(d.docs!.quotation.terms[0].text, tradeTerm(`${code} 海防`));
