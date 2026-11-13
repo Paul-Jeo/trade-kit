@@ -38,6 +38,85 @@ cat /etc/trade-kit/deployed.sha
 
 手动立即检查使用 `systemctl start trade-kit-update.service`。暂停自动更新使用 `systemctl stop trade-kit-update.timer`。这些命令不会删除持久卷。不要执行 `docker compose down -v`。
 
+## 定时备份
+
+状态：脚本已写好并在本机用测试库演练通过，**还没有装到服务器上**。装好以前，线上仍然只有“每次更新前备份一次”。
+
+### 做什么
+
+- 每天服务器时间 03:30 左右（最多晚 10 分钟）备份一次数据库，存在 `/var/backups/trade-kit/daily/`，每份是一个带日期的文件夹，例如 `scheduled-20261114T033012Z`（时间是世界标准时间）。里面有数据库备份文件、校验值和“已完成”标记，和 `ops/backup.mjs` 手动备份的格式一样。
+- 备份成功后，删除超过 14 天的定时备份；但无论多旧，最新的 3 份完整备份一定保留。
+- 只删它自己生成的 `scheduled-日期` 文件夹。更新前备份（`/var/backups/trade-kit/pre-deploy-*.dump`）、数据库、持久卷都不动。
+- 备份失败时：不删任何旧备份，任务标记为失败，日志里写 `Trade Kit scheduled backup FAILED` 和原因。日志不写数据库密码。
+- 如果正好在自动更新，备份会等更新做完再开始；自动更新碰到正在备份，会等下一次检查（约 2 分钟后）再更新。
+- 备份时会临时起一个应用容器去读数据库，做完自动删掉，不影响正在运行的网站，也不改数据。
+- 保留天数、最少保留份数、存放位置写在 `/etc/trade-kit/backup.env`（样例：`ops/deploy/backup.env.example`），改了下次备份就生效，不用重新安装。备份时间写在 `trade-kit-backup.timer` 的 `OnCalendar=` 一行。
+
+### 怎么装到服务器上
+
+先确认这些文件已经在服务器的 `/root/repo/trade-kit/ops/deploy/` 里（推送到发布分支并自动更新后就有；也可以单独拷过去）。然后用 root 依次执行：
+
+```sh
+cd /root/repo/trade-kit
+install -m 755 ops/deploy/backup.sh /usr/local/sbin/trade-kit-backup
+install -m 644 ops/deploy/trade-kit-backup.service ops/deploy/trade-kit-backup.timer /etc/systemd/system/
+test -e /etc/trade-kit/backup.env || install -m 600 ops/deploy/backup.env.example /etc/trade-kit/backup.env
+systemctl daemon-reload
+systemctl start trade-kit-backup.service
+ls -l /var/backups/trade-kit/daily/
+systemctl enable --now trade-kit-backup.timer
+```
+
+每条做什么：
+
+1. 进入服务器上的代码目录。不改数据。
+2. 把备份脚本装成 `/usr/local/sbin/trade-kit-backup`。只复制文件，不改数据。
+3. 把“备份任务”和“每天定时”两个系统设置文件放进系统目录。只复制文件，不改数据。
+4. 如果还没有设置文件，就放一份默认设置（14 天、至少 3 份）；已有就不覆盖。不改数据。
+5. 让系统读到新加的设置。不改数据。
+6. 立刻手动备份一次，确认能跑通。只读数据库，在 `/var/backups/trade-kit/daily/` 里新增一个备份文件夹，不改数据库。第一次大概要几秒到几分钟。
+7. 看看备份文件夹在不在，里面应有 `database.dump`、`manifest.json`、`COMPLETE`。不改数据。
+8. 打开每天定时，并设置成开机自动生效。不改数据。
+
+服务器上的脚本不会随仓库自动更新；以后改了 `ops/deploy/backup.sh` 或这两个系统设置文件，要重新执行第 2、3、5 条才生效。
+
+### 怎么看是否在跑
+
+```sh
+systemctl list-timers trade-kit-backup.timer
+systemctl status trade-kit-backup.service
+journalctl -u trade-kit-backup.service -n 50 --no-pager
+tail -n 20 /var/backups/trade-kit/daily/backup.log
+ls -l /var/backups/trade-kit/daily/
+du -sh /var/backups/trade-kit/daily/
+```
+
+依次是：下次什么时候备份；上一次成功还是失败；系统日志里的最近记录；备份文件夹里自带的记录（每次开始、完成、删了哪份、失败原因）；现有哪些备份；一共占多少磁盘。这些命令都只看不改。日志里出现 `FAILED` 就是那次没备份成功，旧备份都还在。
+
+暂停定时备份用 `systemctl disable --now trade-kit-backup.timer`，不会删已有备份。
+
+### 怎么手动恢复
+
+恢复只恢复到一个**新的空数据库**里，正在用的 `trade_kit` 不动。确认新库没问题后，要不要让网站换用它，交给维护人员另外处理。
+
+```sh
+d=/var/backups/trade-kit/daily/scheduled-20261114T033012Z
+sha256sum "$d/database.dump"; grep sha256 "$d/manifest.json"
+/usr/local/bin/trade-kit-compose exec -T postgres createdb -U postgres --owner=trade_kit trade_kit_restore_20261114
+/usr/local/bin/trade-kit-compose exec -T postgres pg_restore -U postgres --no-owner --no-acl --role=trade_kit --exit-on-error --single-transaction -d trade_kit_restore_20261114 < "$d/database.dump"
+/usr/local/bin/trade-kit-compose exec -T postgres psql -U postgres -d trade_kit_restore_20261114 -c 'SELECT count(*) FROM quote_heads'
+```
+
+每条做什么：
+
+1. 选要恢复的那份备份（把文件夹名换成 `ls` 看到的实际名字）。不改数据。
+2. 算一遍备份文件的校验值，再显示备份时记下的校验值，两串一样才继续。不改数据。
+3. 新建一个空数据库 `trade_kit_restore_20261114`（名字自己定，必须是没用过的；同名已存在会直接报错，不会覆盖）。只新增一个库，不碰 `trade_kit`。
+4. 把备份内容放进这个新库，出错就整个撤回。只写新库。
+5. 数一下新库里有多少张订单，和网站上大致对得上就说明恢复成功。不改数据。
+
+也可以用 [运维说明](OPERATIONS.md) 里的 `ops/backup.mjs restore`，备份格式相同。演练用的新库用完后请维护人员删除；不要执行 `docker compose down -v`。
+
 ## 账号和翻译
 
 首次管理员通过容器内部回环接口初始化，网站外部的 `/api/setup` 已在 Nginx 禁止访问。管理员初始凭据保存在服务器 `/etc/trade-kit/admin-login.json`，该文件仅 root 可读；凭据内容不进入 Git。应用会话 Cookie 使用 Secure、HttpOnly 和 SameSite。
@@ -53,4 +132,4 @@ cat /etc/trade-kit/deployed.sha
 - 合成越南语数据完成实际 PDF 渲染和页面检查；该项不包含真实模型调用。
 - 公网 HTTPS 返回 Trade Kit 页面，浏览器会话可进入工作台。
 
-发布后应继续用真实业务样例核对专业译文与复杂排版。初始资源限额是3核4GB服务器上的部署配置，不是容量承诺。更新前备份保存在 `/var/backups/trade-kit`，备份含业务数据，应保持私有；尚未设置自动删除历史备份和旧镜像。
+发布后应继续用真实业务样例核对专业译文与复杂排版。初始资源限额是3核4GB服务器上的部署配置，不是容量承诺。更新前备份保存在 `/var/backups/trade-kit`，备份含业务数据，应保持私有；更新前备份和旧镜像仍不会自动删除。每天的定时备份和清理见上文“定时备份”（尚未安装）。

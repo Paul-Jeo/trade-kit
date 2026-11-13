@@ -1,0 +1,12 @@
+[Unit]
+Description=Back up the Trade Kit database once a day
+
+[Timer]
+# Server local time. Change the time here, then reinstall this file.
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=10min
+Persistent=true
+Unit=trade-kit-backup.service
+
+[Install]
+WantedBy=timers.target
