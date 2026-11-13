@@ -22,7 +22,7 @@
 | 本机并发 | 原负载下120个请求全部成功，总体p95 387.643ms；40次并发保存保留内容，同单竞争200/409 |
 | 版本与内容核对 | 主审核对独立性能批次的store.ts、migrations.sql哈希与最终运行源码一致；最终待提交内容经过差异与秘密模式检查 |
 
-主审日志位于 `.local/release-closeout/final-tests.log`、`final-build.log`、`final-budget.log`、`final-translation.log`、`final-ops.log` 和 `pdf-regression.log`。新增集成使用模拟模型响应，未再次请求真实Gemini。此前已完成的真实Gemini试译保留在 [翻译记录](GEMINI-TRANSLATION.md) 和 [新报价验收](QA-20261013-002.md)，不重复算作本次实测。
+主审日志位于 `.local/release-closeout/final-tests.log`、`final-build.log`、`final-budget.log`、`final-translation.log`、`final-ops.log` 和 `pdf-regression.log`。新增集成使用模拟模型响应，未再次请求真实Gemini。此前已完成的真实Gemini试译保留在 [翻译记录](../../GEMINI-TRANSLATION.md) 和 [新报价验收](../验收/QA-20261013-002.md)，不重复算作本次实测。
 
 独立性能条件：Apple M4 Pro、14逻辑CPU、48GiB内存；20个会话各处理50产品报价，两轮读取/保存/历史接口，共120样本；每产品复用同一张标准化JPEG。背景进程未停止，计时包含客户端读取JSON。结果仅为本机合成基准，不能推断生产20人容量。5份50产品PDF的领取到完成为937–1801ms，样本不足以估计生产总体分位数。原始证据根为临时目录 `trade-kit-independent-closeout-xyUvpB`，完整路径见独立报告。
 
@@ -34,8 +34,8 @@
 
 ## 交付限制与后续部署
 
-- 容器镜像、独立进程、只读根目录、密钥共享和任务恢复的结果见 [运维收尾](LOCAL-OPS-CLOSEOUT.md)。完整容器中越PDF仍未验收：现有OFL中文字体采用ReportLab不支持的CFF，需要部署时准备兼容TrueType字体并复验；没有重新分发macOS字体。
-- 当前报价指针属于数据库升级。代码旧标签不能直接读取所有最新PATCH结果；回退必须配套数据备份或迁移，见 [持久化契约](PERSISTENCE-API.md)。本轮不自动回退业务库。
+- 容器镜像、独立进程、只读根目录、密钥共享和任务恢复的结果见 [运维收尾](../../LOCAL-OPS-CLOSEOUT.md)。完整容器中越PDF仍未验收：现有OFL中文字体采用ReportLab不支持的CFF，需要部署时准备兼容TrueType字体并复验；没有重新分发macOS字体。
+- 当前报价指针属于数据库升级。代码旧标签不能直接读取所有最新PATCH结果；回退必须配套数据备份或迁移，见 [持久化契约](../../PERSISTENCE-API.md)。本轮不自动回退业务库。
 - 实际云部署、运行告警接入、自动备份调度和真实业务恢复在部署阶段落实。本轮未启用本机定时任务或开机自启。
 - 真人5分钟制单未测。固定译文管理界面、未来扩展模块由用户确认延期。
 - 模型请求次数与token不是Google账单；本系统不能保证供应商免费额度。

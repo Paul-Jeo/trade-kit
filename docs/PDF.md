@@ -64,4 +64,4 @@ node --experimental-strip-types tests/pdf/fixtures.ts
 - 数字使用 Arial，合计 Arial Bold 14.3 pt；表头居中、数字右对齐；标题两侧细线恢复。普通表格行上下留白从 6 pt 调整为 4 pt，字号不缩小。
 - 浏览器原 demo 修订 12 从两页变为一页，输入未修改，合计仍为 1,800.00 / 6,450.00 USD。代码版本不改变旧 PDF 文件。
 
-专项验证命令及结果见 [独立验收记录](PDF-REVIEW-ACCEPTANCE.md)。本轮修改对象为实际 PDF 渲染器，填单侧的小幅 HTML 排版参考仍不承诺与实际 PDF 像素一致。
+专项验证命令及结果见 [独立验收记录](history/验收/PDF-REVIEW-ACCEPTANCE.md)。本轮修改对象为实际 PDF 渲染器，填单侧的小幅 HTML 排版参考仍不承诺与实际 PDF 像素一致。

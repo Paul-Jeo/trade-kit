@@ -1,12 +1,10 @@
 # Trade Kit
 
-面向外贸业务的工具套件。首期为可配置模板的多语言报价系统：管理员维护模板，业务人员选模板、填写中文资料与图片，再生成中文或越南语 PDF。固定资料自动带入，仅动态越南语翻译调用 API，日常没有 AI 审核流程。
+面向外贸业务的工具套件。现在是“一张订单出五份单据”的外贸单证系统：填一张订单，生成报价单、形式发票 PI、销售合同、商业发票 CI、装箱单，各有中文和越南语 PDF（合同为中越对照一份）。固定资料自动带入，仅动态越南语翻译调用 API，日常没有 AI 审核流程。
 
 ## 项目状态
 
-截至 2026-10-13，已实现中文填单、PostgreSQL 保存、账号权限、模板版本、历史 PDF、独立 PDF/翻译任务和 Gemini 越南语导出。公司越南语名称与地址使用确认后的固定译文，条款保留分点，译文可修改和复用。第一版只用固定计价，不开放自定义公式。
-
-本地报价版已完成核心功能与整合验收，版本与推送状态见当前状态；实际部署以后进行。固定译文管理界面与未来工具扩展验证已确认延期。详见 [当前状态](docs/STATUS.md)、[执行单](docs/LOCAL-RELEASE-PLAN.md) 和 [独立验收](docs/LOCAL-RELEASE-ACCEPTANCE.md)。已有真实 Gemini 合成报价联调和中越 PDF 目检记录，不能等同于全部真实订单业务验收。
+2026-10-14 已部署到服务器（见 [服务器部署](docs/SERVER-DEPLOYMENT.md)）。之后完成了五份单证、订单联动和四步订单向导，它们是否已在线上运行待核实。最新情况见 [项目状态](docs/STATUS.md)，还没做和没定的事见 [待定事项清单](docs/待定事项清单.md)。已有的验收以合成数据为主，不能等同于全部真实订单业务验收。
 
 ## 本地试用
 
@@ -24,7 +22,7 @@ npm test
 npm run build
 ```
 
-正式入口可在构建后使用 `npm start`，默认地址为本机 3000 端口；它同时运行 Fastify API、PDF Worker 和翻译 Worker。容器验证与限制以运行说明和本轮验收为准，不代表已经上线。
+正式入口可在构建后使用 `npm start`，默认地址为本机 3000 端口；它同时运行 Fastify API、PDF Worker 和翻译 Worker。容器验证与限制以运行说明为准；服务器上的运行方式见服务器部署说明。
 
 ## 越南语翻译
 
@@ -36,16 +34,14 @@ npm run build
 
 ## 文档
 
-- [业务人员使用说明](docs/USER-GUIDE.md)
+全部文档按“现在还算数”和“历史记录”分好类，见 [文档目录](docs/README.md)。常用的几份：
+
+- [项目状态](docs/STATUS.md)
+- [单证功能拓展（需求与已确认的决定）](docs/TRADE-DOCUMENTS.md)
 - [本地运行、备份与恢复](docs/OPERATIONS.md)
-
-- [多语言报价系统 PRD 与整体设计方案（当前执行依据，v0.4）](docs/PRD.md)
+- [服务器部署与自动更新](docs/SERVER-DEPLOYMENT.md)
 - [原始可编辑文档](https://chatgpt.com/space/page_f75e3e55b44481919f731db3d141581b)（需要相应访问权限）
-- [原型范围、页面结构与试用清单](docs/PROTOTYPE.md)
-- [项目状态与下一步](docs/STATUS.md)
-- [中文 PDF 运行与布局说明](docs/PDF.md)
-- [PDF 开发验收记录](docs/PDF-VALIDATION.md)
 
-PRD 保留模板管理与填单结构，并明确多套报价独立填写、业务人员新增普通字段、每单单一币种且不自动换汇、每方案固定金额折扣与附加费用，以及公司资料仅修改本单的行为。前端采用 React、TypeScript 和 Vite；当前服务端采用 Fastify、PostgreSQL、独立 Worker 与 Python ReportLab。实际实现与原 PRD 建议有差异，以已验证代码和运行说明为准。
+[PRD](docs/PRD.md) 是报价单一期的需求，保留模板管理与填单结构，并明确多套报价独立填写、业务人员新增普通字段、每单单一币种且不自动换汇、每方案固定金额折扣与附加费用，以及公司资料仅修改本单的行为。前端采用 React、TypeScript 和 Vite；当前服务端采用 Fastify、PostgreSQL、独立 Worker 与 Python ReportLab。实际实现与原 PRD 建议有差异，以已验证代码和运行说明为准。
 
-后续 Kit 功能保持未定，首期以报价闭环为范围。
+单证部分的需求见 `docs/TRADE-DOCUMENTS.md`；2026-11-13 起新需求用 Spec Kit 写在 `specs/`。
