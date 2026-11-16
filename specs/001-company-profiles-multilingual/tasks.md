@@ -18,8 +18,8 @@
 
 **目的**：记下改动前的基线，核实一处事实
 
-- [ ] T001 在改任何代码前跑 `LC_ALL=en_US.UTF-8 npm test` 和 `npm run build`，把通过数记进 `specs/001-company-profiles-multilingual/验收记录.md`（新建），作为基线
-- [ ] T002 [P] 只读复核：审查方已确认主用和备用翻译服务的外发请求都走 `server/translation-budget.ts` 的用量预留；对一遍 `server/gemini.ts`、`server/deepseek.ts`、`server/localization-service.ts`，和这个结论不一致就停下来报告主会话
+- [x] T001 在改任何代码前跑 `LC_ALL=en_US.UTF-8 npm test` 和 `npm run build`，把通过数记进 `specs/001-company-profiles-multilingual/验收记录.md`（新建），作为基线
+- [x] T002 [P] 只读复核：审查方已确认主用和备用翻译服务的外发请求都走 `server/translation-budget.ts` 的用量预留；对一遍 `server/gemini.ts`、`server/deepseek.ts`、`server/localization-service.ts`，和这个结论不一致就停下来报告主会话
 
 ---
 
@@ -29,11 +29,11 @@
 
 **⚠️ 关键**：这一阶段完成并锁住前，不开始任何用户故事
 
-- [ ] T003 验收测试并锁住：旧的多方案报价单（没有 `docType`）在中文和越南文下生成的 PDF，改动前后逐字节相同。用改动前的代码先生成基准文件的校验值，写进 `server/legacy-pdf-freeze.test.ts`（宪法第三条、FR-013、SC-006）
-- [ ] T004 验收测试并锁住：一张“正式”版式和一张“东明经典”版式的订单，越南语的报价单、形式发票、商业发票、装箱单和中越对照合同，改动前后提取出的文字和页数相同。写进 `server/vietnamese-freeze.test.ts`（FR-013、SC-006、验收场景 2-5）
-- [ ] T005 验收测试并锁住：旧数据升级。准备一份改动前结构的工作空间数据（两家卖方、`documentSettings.seller`、若干订单含旧多方案报价单、`doc.seller` 为 `dongming` 和 `huawang` 的订单各有），断言升级后：`Data.companies` 有编号 `dongming`、`huawang` 两份公司资料；越南文名称地址与 `src/company-vietnamese.ts` 的固定译文逐字相同；英文名称地址为空；每张订单的归属正确（有 `companyId` 用它，否则用 `doc.seller`，旧多方案报价单归 `dongming`）；订单数不变；旧字段没有被删；升级跑两遍结果相同。写进 `src/company-upgrade.test.ts`，此时测试应当失败（FR-006、SC-007、data-model.md“和旧数据的关系”）
-- [ ] T006 验收测试并锁住：开放访问（改的是权限规则，按高风险先写测试）。写进 `server/open-access.test.ts`，断言：`QUOTE_OPEN_ACCESS` 不设或为 `1` 时，不带任何登录凭证的请求能读写工作空间数据、能生成 PDF；`GET /api/session` 返回“已配置”、内置用户和开放访问标记；`POST /api/login`、`POST /api/setup`、新增成员的请求不创建账号、不创建会话（查数据库确认 `members`、`sessions` 行数不变）；来自别的网站的写操作仍被 `checkWrite` 拒绝；`QUOTE_OPEN_ACCESS=0` 时不登录的请求被拒绝、登录后可用，行为和改动前一样。此时开放访问部分的断言应当失败（FR-001、contracts/后端接口约定.md“开放访问”）
-- [ ] T007 把 T003–T006 的测试文件提交一次（本机提交），之后实现任务不许修改这四个文件里的断言；确有必要改时停下来报告主会话
+- [x] T003 验收测试并锁住：旧的多方案报价单（没有 `docType`）在中文和越南文下生成的 PDF，改动前后逐字节相同。用改动前的代码先生成基准文件的校验值，写进 `server/legacy-pdf-freeze.test.ts`（宪法第三条、FR-013、SC-006）
+- [x] T004 验收测试并锁住：一张“正式”版式和一张“东明经典”版式的订单，越南语的报价单、形式发票、商业发票、装箱单和中越对照合同，改动前后提取出的文字和页数相同。写进 `server/vietnamese-freeze.test.ts`（FR-013、SC-006、验收场景 2-5）
+- [x] T005 验收测试并锁住：旧数据升级。准备一份改动前结构的工作空间数据（两家卖方、`documentSettings.seller`、若干订单含旧多方案报价单、`doc.seller` 为 `dongming` 和 `huawang` 的订单各有），断言升级后：`Data.companies` 有编号 `dongming`、`huawang` 两份公司资料；越南文名称地址与 `src/company-vietnamese.ts` 的固定译文逐字相同；英文名称地址为空；每张订单的归属正确（有 `companyId` 用它，否则用 `doc.seller`，旧多方案报价单归 `dongming`）；订单数不变；旧字段没有被删；升级跑两遍结果相同。写进 `src/company-upgrade.test.ts`，此时测试应当失败（FR-006、SC-007、data-model.md“和旧数据的关系”）
+- [x] T006 验收测试并锁住：开放访问（改的是权限规则，按高风险先写测试）。写进 `server/open-access.test.ts`，断言：`QUOTE_OPEN_ACCESS` 不设或为 `1` 时，不带任何登录凭证的请求能读写工作空间数据、能生成 PDF；`GET /api/session` 返回“已配置”、内置用户和开放访问标记；`POST /api/login`、`POST /api/setup`、新增成员的请求不创建账号、不创建会话（查数据库确认 `members`、`sessions` 行数不变）；来自别的网站的写操作仍被 `checkWrite` 拒绝；`QUOTE_OPEN_ACCESS=0` 时不登录的请求被拒绝、登录后可用，行为和改动前一样。此时开放访问部分的断言应当失败（FR-001、contracts/后端接口约定.md“开放访问”）
+- [x] T007 把 T003–T006 的测试文件提交一次（本机提交），之后实现任务不许修改这四个文件里的断言；确有必要改时停下来报告主会话
 
 **检查点**：四组保护测试已锁住，T003、T004 通过，T005、T006 按预期失败
 
