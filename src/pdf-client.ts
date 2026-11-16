@@ -16,11 +16,13 @@ async function limited<T>(run:()=>Promise<T>):Promise<T> {
  else active++;
  try{return await run();}finally{const next=queue.shift();if(next)next();else active--;}
 }
-let workspaceLayout: 'formal' | 'dongming' = 'formal';
-export function setPdfLayout(layout: 'formal' | 'dongming' = 'formal') { workspaceLayout = layout; }
+type OrderLayout = 'formal' | 'dongming';
+// Each order prints in its company's layout; the app passes the lookup.
+let layoutOf: (quote: Quote) => OrderLayout = () => 'formal';
+export function setPdfLayout(layout: OrderLayout | ((quote: Quote) => OrderLayout | undefined) = 'formal') { layoutOf = typeof layout === 'function' ? q => layout(q) ?? 'formal' : () => layout; }
 export function pdfKey(quote:Quote,localization?:{id:string;version:number},view?:DocType) {
  const snapshot=quote.docType==='order'&&view?documentView(quote,view):{...quote};
- if(quote.docType==='order')snapshot.template={...snapshot.template,layout:workspaceLayout};
+ if(quote.docType==='order')snapshot.template={...snapshot.template,layout:layoutOf(quote)};
  delete (snapshot as Partial<Quote>).previewRevision;
  if(quote.docType==='order'){delete (snapshot as Partial<Quote>).revision;delete (snapshot as Partial<Quote>).updated;}
  return JSON.stringify([snapshot,view,localization?.id,localization?.version]);

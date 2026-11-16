@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { store, hash, quoteHash, workspaceId } from "./store.ts";
 import { ApiError } from "./validation.ts";
 import { docTypeNames, type DocType, type Quote } from "../src/domain.ts";
-import { orderLayout } from "../src/documents.ts";
+import { orderLayout, orderLayoutIn } from "../src/documents.ts";
 export const pdfRoot = resolve(
   process.env.QUOTE_PDF_ROOT || "output/pdf/generated",
 );
@@ -26,7 +26,7 @@ const exec = promisify(execFile);
 // time. An old worker must not claim it renders with a newly loaded API pipeline.
 const pipeline = await Promise.all([
   "server/render-service.ts", "server/render-input.ts", "src/localization.ts", "src/domain.ts",
-  "src/company-vietnamese.ts", "src/translation-numbers.ts",
+  "src/company-vietnamese.ts", "src/companies.ts", "src/translation-numbers.ts",
   "src/quote-regions.ts", "src/documents.ts",
 ].map(async path => [path, hash(await readFile(resolve(path), "utf8"))]));
 export async function rendererFingerprint(q?: Quote) {
@@ -186,5 +186,6 @@ export async function render(
 async function resolvedLayout(q: Quote) {
   if (q.docType !== "order") return q.template.layout;
   const state = await store.pool.query("SELECT data FROM workspace_state WHERE workspace_id=$1", [workspaceId]);
-  return orderLayout(q, state.rows[0]?.data?.documentSettings);
+  const data = state.rows[0]?.data;
+  return data ? orderLayoutIn(data, q) : orderLayout(q);
 }

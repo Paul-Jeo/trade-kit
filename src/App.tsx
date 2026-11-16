@@ -1,9 +1,12 @@
 import {setPdfLayout} from './pdf-client';
 import {TemplateSettings} from './TemplateSettings';
 import {readableError} from './ui-errors';
-import {useConfirmDiscard} from './UnsavedChanges';
+import {useConfirmDiscard, useHasUnsavedChanges} from './UnsavedChanges';
 import {DocumentSettingsEditor} from './DocumentSettings';
-import {documentSettings, orderPath} from './documents';
+import {documentSettings, orderLayoutIn, orderPath} from './documents';
+import {CompanyContext, readCurrentCompany, resolveCurrentCompany, saveCurrentCompany, useCompany} from './current-company';
+import {CompanyPicker, CompanySettings} from './CompanySettings';
+import {companyOrders} from './order-records';
 import {CurrentOrderRoute, NewOrderRoute, OrderRoute, RecordsPage, currentOrderId, documentSections, linkedSections, orderProblems} from './OrderWizard';
 import {TranslationSettings} from './TranslationPreview';
 import {AccountGate, Members, useSession} from './Accounts';
@@ -12,7 +15,7 @@ import {Store, useStore} from './store-context';
 import {PersistenceUI, usePersistence} from './PersistenceUI';
 import {PdfHistory} from './PdfHistory';
 import {useEffect, useState, type ReactNode} from 'react';
-import {Link, NavLink, Navigate, Route, Routes, useParams, useLocation} from 'react-router-dom';
+import {Link, NavLink, Navigate, Route, Routes, useNavigate, useParams, useLocation} from 'react-router-dom';
 import {ArrowLeft, CheckCircle, FileText, GearSix, Plus, Receipt} from '@phosphor-icons/react';
 import {company as initialCompany, type Quote} from './domain';
 
@@ -26,22 +29,38 @@ function WorkspaceApp() {
   const { store, data: savedData, setData, saveState, flush } = usePersistence();
   store.quotesOnly = user.role === "member";
   const data = savedData || { version: 1 as const, company: initialCompany, templates: [], quotes: [] };
-  setPdfLayout(data.documentSettings?.layout);
+  setPdfLayout(q => orderLayoutIn(data, q) === 'dongming' ? 'dongming' : 'formal');
+  const navigate = useNavigate();
+  // The company in use is remembered in this browser; a disabled or missing one asks again.
+  const [companyId, setCompanyId] = useState(readCurrentCompany), [picking, setPicking] = useState(false);
+  const {company, notice} = resolveCurrentCompany(data, companyId);
+  const ready = !!savedData && !['loading', 'load-failed'].includes(store.phase);
+  // Go home only once a just-saved company form has cleared its unsaved mark. The leave
+  // guard updates in its own (outer) effect, so navigate after this round of effects.
+  const [goHome, setGoHome] = useState(false); const hasUnsaved = useHasUnsavedChanges();
+  useEffect(() => { if (!goHome || hasUnsaved) return; const t = setTimeout(() => { setGoHome(false); navigate('/'); }, 0); return () => clearTimeout(t); }, [goHome, hasUnsaved]);
+  const choose = (id: string) => { saveCurrentCompany(id); setCompanyId(id); setPicking(false); setGoHome(true); };
+  const switchCompany = async () => { if (await confirmDiscard()) setPicking(true); };
   const [toast, setToast] = useState('');
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 4200); return () => clearTimeout(t); }, [toast]);
   const updateQuote = (id: string, fn: (q: Quote) => void) => setData(d => { const next = structuredClone(d); const q = next.quotes.find(x => x.id === id); if (q) { fn(q); q.revision++; q.updated = new Date().toISOString(); } return next; });
-  return <Store.Provider value={{ data, setData, updateQuote, saveState, flush, notify: setToast }}><ScrollReset /><div className="app-shell workbench-shell"><a className="skip-link" href="#main-content">跳到主要内容</a><OrderSidebar>{!openAccess && <div className="account-menu"><span>{user.name}</span><button className="btn quiet" onClick={async()=>{if(!(await confirmDiscard()))return;if(await flush()){try{await logout();}catch(e){setToast(readableError(e instanceof Error?e.message:'','退出失败，请重试。'));}}else setToast('请先保存订单，再退出登录');}}>退出</button></div>}</OrderSidebar><main className="main-shell" id="main-content"><PersistenceUI store={store} canInitialize={user.role === "admin"} />{savedData && !['loading', 'load-failed'].includes(store.phase) && <Routes><Route path="/" element={<CurrentOrderRoute />} /><Route path="/records" element={<RecordsPage />} /><Route path="/quotes" element={<Navigate to="/records" replace />} /><Route path="/quotes/*" element={<Navigate to="/records" replace />} /><Route path="/orders" element={<Navigate to="/records" replace />} /><Route path="/orders/new" element={<NewOrderRoute />} /><Route path="/orders/:id/history" element={<HistoryRoute />} /><Route path="/orders/:id/:section" element={<OrderRoute />} /><Route path="/orders/:id" element={<OrderRoute />} /><Route path="/settings" element={<Settings />} /><Route path="*" element={<Navigate to="/" replace />} /></Routes>}</main>{toast && <div role="status" className="toast"><CheckCircle size={19} weight="fill" />{toast}</div>}</div></Store.Provider>;
+  const toastNode = toast && <div role="status" className="toast"><CheckCircle size={19} weight="fill" />{toast}</div>;
+  const value = { data, setData, updateQuote, saveState, flush, notify: setToast };
+  if (ready && (picking || !company)) return <Store.Provider value={value}><PersistenceUI store={store} canInitialize={user.role === "admin"} /><CompanyPicker notice={picking ? '' : notice} onChoose={choose} onCancel={picking && company ? () => setPicking(false) : undefined}/>{toastNode}</Store.Provider>;
+  const accountMenu = !openAccess && <div className="account-menu"><span>{user.name}</span><button className="btn quiet" onClick={async()=>{if(!(await confirmDiscard()))return;if(await flush()){try{await logout();}catch(e){setToast(readableError(e instanceof Error?e.message:'','退出失败，请重试。'));}}else setToast('请先保存订单，再退出登录');}}>退出</button></div>;
+  return <Store.Provider value={value}><ScrollReset /><div className="app-shell workbench-shell"><a className="skip-link" href="#main-content">跳到主要内容</a>{company ? <CompanyContext.Provider value={{company, switchCompany: () => void switchCompany()}}><OrderSidebar>{accountMenu}</OrderSidebar><main className="main-shell" id="main-content"><PersistenceUI store={store} canInitialize={user.role === "admin"} />{ready && <Routes><Route path="/" element={<CurrentOrderRoute />} /><Route path="/records" element={<RecordsPage />} /><Route path="/quotes" element={<Navigate to="/records" replace />} /><Route path="/quotes/*" element={<Navigate to="/records" replace />} /><Route path="/orders" element={<Navigate to="/records" replace />} /><Route path="/orders/new" element={<NewOrderRoute />} /><Route path="/orders/:id/history" element={<HistoryRoute />} /><Route path="/orders/:id/:section" element={<OrderRoute />} /><Route path="/orders/:id" element={<OrderRoute />} /><Route path="/settings" element={<Settings />} /><Route path="*" element={<Navigate to="/" replace />} /></Routes>}</main></CompanyContext.Provider> : <main className="main-shell" id="main-content"><PersistenceUI store={store} canInitialize={user.role === "admin"} />{accountMenu}</main>}{toastNode}</div></Store.Provider>;
 }
 
 function NotFound() { return <div className="page"><Empty title="没有找到这份记录"><Link className="btn primary" to="/records">返回订单记录</Link></Empty></div>; }
 
 function Settings() {
   const {data,setData,flush}=useStore();
-  const [section,setSection]=useState('templates');
-  const {user,openAccess}=useSession();
+  const [section,setSection]=useState('companies');
+  const {user,openAccess}=useSession();const {company}=useCompany();
   if(user.role !== 'admin') return <div className="page settings-page"><h1>设置</h1><TemplateSettings/></div>;
-  const sections=[['templates','模板管理'],['documents','合同默认值'],...(openAccess?[]:[['members','成员']]),['translation','翻译服务']];
+  const sections=[['companies','公司资料'],['templates','模板管理'],['documents','合同默认值'],...(openAccess?[]:[['members','成员']]),['translation','翻译服务']];
   return <div className="page settings-page"><div className="page-heading"><h1>设置</h1></div><div className="settings-layout"><nav className="settings-nav" aria-label="设置分类">{sections.map(([id,label])=><button key={id} aria-pressed={section===id} onClick={()=>setSection(id)}>{label}</button>)}</nav><div className="settings-section">
+    <div hidden={section!=='companies'}><CompanySettings currentId={company.id}/></div>
     <div hidden={section!=='templates'}><TemplateSettings/></div>
     <div hidden={section!=='documents'}><DocumentSettingsEditor settings={documentSettings(data)} onSave={async settings=>{setData(d=>({...d,documentSettings:{...documentSettings(d),contract:settings.contract}}));return await flush();}}/></div>
     {!openAccess && <div hidden={section!=='members'}><Members/></div>}<div hidden={section!=='translation'}><TranslationSettings/></div>
@@ -52,14 +71,15 @@ function HistoryRoute() { const { id } = useParams(); const { data } = useStore(
 
 // New order and records come first; the current order's steps follow; settings sit at the bottom.
 function OrderSidebar({children}: {children: ReactNode}) {
-  const {data} = useStore(); const location = useLocation();
+  const {data} = useStore(); const location = useLocation(); const {company, switchCompany} = useCompany();
   const match = location.pathname.match(/^\/orders\/([^/]+)/);
-  const id = match && match[1] !== 'new' ? match[1] : currentOrderId(data.quotes);
+  const id = match && match[1] !== 'new' ? match[1] : currentOrderId(companyOrders(data.quotes, company.id));
   const current = data.quotes.find(q => q.id === id && q.docType === 'order');
   const problems = current ? orderProblems(current) : new Map();
   const link = (section: string) => current ? `/orders/${current.id}/${section}` : '/orders/new';
   const count = (section: string) => { const n = problems.get(section as never) ?? 0; return n > 0 && section !== 'preview' ? <span className="nav-count" title={`还有 ${n} 项要填`}>{n}</span> : null; };
   return <aside className="app-sidebar"><Link className="app-wordmark" to="/">Trade Kit</Link>
+    <div className="sidebar-company"><small>当前公司</small><strong title={company.name}>{company.name}</strong><button type="button" className="btn quiet" onClick={switchCompany}>切换</button></div>
     <Link className="btn primary sidebar-new" to="/orders/new"><Plus size={16}/>新建订单</Link>
     <nav aria-label="主导航">
       <NavLink to="/records"><Receipt size={16}/>订单记录</NavLink>

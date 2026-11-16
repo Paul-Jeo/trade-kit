@@ -1,4 +1,5 @@
 import type {Quote} from './domain.ts';
+import {orderCompanyId} from './companies.ts';
 export type DateFilter = {period: 'today' | 'week' | 'month' | 'all' | 'range'; from: string; to: string};
 export const defaultDateFilter: DateFilter = {period: 'today', from: '', to: ''};
 const key = 'trade-kit-record-dates';
@@ -26,3 +27,5 @@ export function filterOrders(quotes: Quote[], filter: DateFilter, search: string
     : (!from || q.date >= from) && (!to || q.date <= to))
     .sort((a, b) => (a.date.localeCompare(b.date) || a.number.localeCompare(b.number)) * (oldest ? 1 : -1));
 }
+// Records show only the current company's orders.
+export const companyOrders = (quotes: Quote[], companyId: string) => quotes.filter(q => q.docType === 'order' && orderCompanyId(q) === companyId);

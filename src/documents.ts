@@ -1,5 +1,6 @@
 import Decimal from 'decimal.js';
-import {createQuote, orderProductColumns, product, scheme, today, uid, validDecimal, type BankInfo, type Company, type ContractDefaults, type Data, type DocEntry, type DocType, type DocumentSettings, type PackingInfo, type Product, type Quote, type SellerKey, type SellerProfile, type Template, type TradeDocument} from './domain.ts';
+import {companiesOf, companySnapshot, findCompany, orderCompany, orderCompanyId} from './companies.ts';
+import {createQuote, orderProductColumns, product, scheme, today, uid, validDecimal, type BankInfo, type Company, type CompanyProfile, type ContractDefaults, type Data, type DocEntry, type DocType, type DocumentSettings, type PackingInfo, type Product, type Quote, type SellerKey, type SellerProfile, type Template, type TradeDocument} from './domain.ts';
 
 export const docTypes: DocType[] = ['quotation', 'proforma', 'contract', 'commercial', 'packing'];
 export const orderDocumentTypes = (q: Quote): DocType[] => q.schemes[0].products.length > 0 && q.schemes[0].products.every(p => p.quoteOnly) ? ['quotation'] : docTypes;
@@ -31,35 +32,36 @@ export function nextOrderSerial(existing: Quote[], date = today()) {
   return `${day}${String(serial).padStart(2, '0')}`;
 }
 
-// Quick fill for Dongming, retaining the Vietnamese contact.
-export function sellerPreset(company: Company): Pick<TradeDocument, 'seller' | 'sellerRegistration'> & { company: Company } {
-  return { seller: 'dongming', sellerRegistration: '', company: { ...company } };
+// Refill an order's seller from its company profile (the order keeps its own copy).
+export function fillSeller(q: Quote, p: CompanyProfile) {
+  q.company = companySnapshot(p); q.doc!.seller = p.id; q.doc!.sellerRegistration = p.registration; q.doc!.bank = structuredClone(p.bank);
 }
 
-// Seller details live on the order. A new order reuses the latest order's seller,
-// bank and Vietnamese contact, so a fix made once carries forward; the first order uses Dongming.
-export function createOrder(template: Template, data: Data): Quote {
+// Seller details, terms, colour and logo come from the company profile and are copied
+// into the order, so later profile edits leave it alone. Without a company the order
+// goes to the latest order's company, else the first original seller.
+export function createOrder(template: Template, data: Data, companyId?: string): Quote {
   const settings = documentSettings(data);
   const previous = data.quotes.find(isOrder);
-  const seller = previous ? { seller: previous.doc!.seller, sellerRegistration: previous.doc!.sellerRegistration, company: structuredClone(previous.company) } : sellerPreset(data.company);
-  const q = createQuote({ ...template, layout: undefined, accent: settings.accent ?? template.accent }, data.company, []);
+  const profile = findCompany(data, companyId ?? (previous ? orderCompanyId(previous) : 'dongming')) ?? companiesOf(data)[0];
+  const q = createQuote({ ...template, layout: undefined, accent: profile.accent, ...(profile.logo ? { logo: profile.logo } : {}) }, data.company, []);
   const serial = nextOrderSerial(data.quotes, q.date);
   q.docType = 'order'; q.number = `OR-${serial}`; q.mode = 'order'; q.extras = []; delete q.sharedTerms;
-  q.company = seller.company;
-  fillOrderZalo(q, data.company);
+  q.companyId = profile.id;
   q.schemes = [{ ...scheme(), productColumns: structuredClone(orderProductColumns), trade: '', aggregateTiers: true, products: [orderProduct()] }];
   const c = settings.contract ?? emptyContractDefaults();
   const terms: Partial<Record<DocType, string[]>> = {
-    quotation: ['贸易条款：FOB。以上价格均按 FOB 条款报价，不含海运费和保险费。', '有效期：自报价日期起 7 天内有效（含报价当日）。', '付款方式：T/T，下单预付 50%，余款 50% 发货前付清。'],
+    quotation: profile.defaults.quotationTerms,
     proforma: ['请在付款时注明 PI 编号。', '银行手续费由汇款方承担。', '本形式发票经买方签字确认后生效。'],
   };
-  const entry = (type: DocType): DocEntry => ({ number: `${docPrefixes[type]}${serial}`, date: q.date, ...(type === 'quotation' || type === 'proforma' ? { validUntil: '' } : {}), terms: (terms[type] ?? []).map(text => ({id: uid(), text})) });
-  q.doc = { seller: seller.seller, sellerRegistration: seller.sellerRegistration, bank: previous?.doc?.bank ? structuredClone(previous.doc.bank) : emptyBank(), buyerAddress: '', buyerRegistration: '',
-    incoterm: 'FOB', payment: 'T/T，下单预付 50%，余款 50% 发货前付清', leadTime: '收到预付款后 25 天内发货', showImages: true, origin: '中国', transport: '', loadingPlace: '', destination: '', vehicle: '', shipDate: '', marks: '',
+  const entry = (type: DocType): DocEntry => ({ number: `${docPrefixes[type]}${serial}`, date: q.date, ...(type === 'quotation' || type === 'proforma' ? { validUntil: '' } : {}), terms: (terms[type] ?? []).filter(text => text.trim()).map(text => ({id: uid(), text})) });
+  q.doc = { seller: profile.id, sellerRegistration: '', buyerAddress: '', buyerRegistration: '',
+    incoterm: profile.defaults.incoterm, payment: profile.defaults.payment, leadTime: profile.defaults.leadTime, showImages: true, origin: '中国', transport: '', loadingPlace: '', destination: '', vehicle: '', shipDate: '', marks: '',
     place: c.place.zh, prepayment: c.prepayment, inspectionDays: c.inspectionDays, latePolicy: c.latePolicy.zh, law: c.law.zh, forum: c.forum.zh, supplement: '',
     // Confirmed Vietnamese for defaults travels with the order, so later setting edits do not change it.
     knownVi: [c.place, c.latePolicy, c.law, c.forum].filter(t => t.zh.trim() && t.vi.trim()).map(t => ({ zh: t.zh.trim(), vi: t.vi.trim() })),
     docs: Object.fromEntries(docTypes.map(t => [t, entry(t)])) as Record<DocType, DocEntry> };
+  fillSeller(q, profile);
   return q;
 }
 export const orderProduct = (): Product => ({ ...product(), hsCode: '', packing: emptyPacking() });
@@ -140,12 +142,14 @@ export function orderProducts(q: Quote) {
   }).join('、');
 }
 
-// Only orders inherit workspace appearance; legacy multi-option quotes keep their template.
-export function orderLayout(q: Quote, settings?: DocumentSettings): Template['layout'] {
-  return q.docType === 'order' ? settings?.layout ?? 'formal' : q.template.layout;
+// Orders use their company's layout; legacy multi-option quotes keep their template.
+export function orderLayout(q: Quote, settings?: DocumentSettings, company?: CompanyProfile): Template['layout'] {
+  return q.docType === 'order' ? company?.layout ?? settings?.layout ?? 'formal' : q.template.layout;
 }
+export const orderLayoutIn = (data: Data, q: Quote) => orderLayout(q, data.documentSettings, orderCompany(data, q));
 
 // Older orders cannot distinguish an omitted Zalo from a deliberately cleared value.
+// Orders made from a company profile already carry that company's Zalo.
 export function fillOrderZalo(q: Quote, company: Company) {
-  if (q.docType === 'order' && !q.company.zalo.trim()) q.company.zalo = company.zalo;
+  if (q.docType === 'order' && !q.companyId && !q.company.zalo.trim()) q.company.zalo = company.zalo;
 }

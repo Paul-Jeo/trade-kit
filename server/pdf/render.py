@@ -43,6 +43,8 @@ DOC_TITLES={'quotation':('报 价 单','Q U O T A T I O N','Bảng báo giá'),'
  'packing':('装 箱 单','P A C K I N G\u00a0\u00a0\u00a0L I S T','Phiếu đóng gói')}
 DOC_HEADINGS={'quotation':('客户与贸易信息','产品报价明细','条款与说明'),'proforma':('买方与交易信息','产品明细','付款与备注'),'commercial':('收货人与发票信息','产品明细','付款与备注'),'packing':('收货人与装运信息','装箱明细','备注')}
 REGISTRATION_LABELS={'dongming':'统一社会信用代码：','huawang':'企业注册号：'}
+# Sellers added as company profiles use the mainland registration label.
+def registration_label(seller):return REGISTRATION_LABELS.get(seller,'统一社会信用代码：')
 VI_LABELS={
  '形 式 发 票':'HÓA ĐƠN CHIẾU LỆ','买方与交易信息':'Thông tin bên mua và giao dịch','产品明细':'Chi tiết sản phẩm','付款与备注':'Thanh toán và ghi chú',
  '统一社会信用代码：':'Mã số doanh nghiệp: ','企业注册号：':'Mã số doanh nghiệp: ','买方':'Bên mua','买方地址':'Địa chỉ bên mua','税号/注册号':'Mã số thuế / Mã số doanh nghiệp',
@@ -409,7 +411,7 @@ def render_modern(q,target):
     # Header
     c=q['company'];lines=[paragraph(c['name'],11.5,True)]
     contact=' | '.join(x for x in [(L('联系人：')+c['contact']) if c['contact'] else '',(L('电话：')+c['phone']) if c['phone'] else ''] if x)
-    for v in [(L('地址：')+c['address']) if c['address'] else '',contact,(L('电子邮箱：')+c['email']) if c['email'] else '',(L(REGISTRATION_LABELS[d['seller']])+d['sellerRegistration']) if d['sellerRegistration'].strip() else '']:
+    for v in [(L('地址：')+c['address']) if c['address'] else '',contact,(L('电子邮箱：')+c['email']) if c['email'] else '',(L(registration_label(d['seller']))+d['sellerRegistration']) if d['sellerRegistration'].strip() else '']:
         if v:lines.extend([Spacer(1,2),paragraph(v,8,color=MUTED)])
     logo=image(t.get('logo',''),50,50)
     # A quotation also names the Vietnamese contact under the seller.
@@ -841,7 +843,7 @@ class FormalLayout:
                 runs=formal_runs(labeltext+' ',7.125,color=self.c['ink-muted'])+formal_runs(company[key],7.125,color=self.c['ink'])
                 contacts.append(FormalText(runs,10.5))
             else:contacts.append('')
-        reg=REGISTRATION_LABELS[d['seller']].rstrip('：')
+        reg=registration_label(d['seller']).rstrip('：')
         if d.get('sellerRegistration'):contacts.extend([formal_p((reg if contract else formal_local(reg))+' '+d['sellerRegistration'],7.125,color=self.c['ink-muted']), ''])
         if len(contacts)%2:contacts.append('')
         rows=[[contacts[i],'',contacts[i+1]] for i in range(0,len(contacts),2) if contacts[i] or contacts[i+1]]
@@ -1063,7 +1065,7 @@ def render_formal_contract(q,target,sections):
             for seller in (True,False):
                 z,v=q,q['_vi'];zd,vd=z['doc'],v['doc']
                 label='甲方（卖方）' if seller else '乙方（买方）'
-                reg=REGISTRATION_LABELS[zd['seller']].rstrip('：') if seller else '企业注册号/税号'
+                reg=registration_label(zd['seller']).rstrip('：') if seller else '企业注册号/税号'
                 values=[('名称 Tên',z['company']['name'] if seller else z['customer'],v['company']['name'] if seller else v['customer']),
                         ('注册地址 Địa chỉ',z['company']['address'] if seller else zd['buyerAddress'],v['company']['address'] if seller else vd['buyerAddress']),
                         (reg,zd['sellerRegistration'] if seller else zd['buyerRegistration'],vd['sellerRegistration'] if seller else vd['buyerRegistration']),
@@ -1102,7 +1104,7 @@ def render_contract(q,target):
     pair=lambda a,b:a if a.strip()==b.strip() else f'{a} / {b}'
     contact=lambda r:' / '.join(x for x in [r['customerContact'],r['phone']] if x.strip())
     seller_contact=lambda r:' / '.join(x for x in [r['company']['contact'],r['company']['phone']] if x.strip())
-    reg=REGISTRATION_LABELS[zd['seller']].rstrip('：')
+    reg=registration_label(zd['seller']).rstrip('：')
     cur=z['currency'];known=('CNY','VND','USD')
     box=lambda code:'■' if cur==code else '□'
     other=cur if cur not in known else ''
@@ -1198,7 +1200,7 @@ def render(q,target):
     company=q['company']; left=[paragraph(company['name'],12.7 if LANGUAGE=='vi' else 16.1,True)]
     for v in [(localized_label('地址：')+company['address']) if company['address'] else '', ' ｜ '.join(x for x in [(localized_label('联系人：')+company['contact']) if company['contact'] else '',('Zalo：'+company['zalo']) if company['zalo'] else '',(localized_label('电话：')+company['phone']) if company['phone'] else ''] if x),(localized_label('电子邮箱：')+company['email']) if company['email'] else '']:
         if v:left.extend([Spacer(1,3),paragraph(v,8.3)])
-    if DOC and q['doc']['sellerRegistration'].strip():left.extend([Spacer(1,3),paragraph(localized_label(REGISTRATION_LABELS[q['doc']['seller']])+q['doc']['sellerRegistration'],8.3)])
+    if DOC and q['doc']['sellerRegistration'].strip():left.extend([Spacer(1,3),paragraph(localized_label(registration_label(q['doc']['seller']))+q['doc']['sellerRegistration'],8.3)])
     right=[paragraph('越南业务联系方',8.5,True),Spacer(1,4),paragraph(company['partner'],8.4,True),Spacer(1,4),paragraph(company['partnerAddress'],8.1)] if company['partner'] or company['partnerAddress'] else []
     head=Table([[left,right]],colWidths=[w*.60,w*.40]);head.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('LINEBEFORE',(1,0),(1,0),.5,LINE),('LINEBELOW',(0,0),(-1,0),.7,BLUE),('LEFTPADDING',(0,0),(0,0),0),('LEFTPADDING',(1,0),(1,0),10),('BOTTOMPADDING',(0,0),(-1,-1),10)]))
     # Only the quotation of an order names the Vietnamese contact on the right.

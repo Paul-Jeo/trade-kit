@@ -602,3 +602,21 @@
   .product-card-disclosure > summary > .row-actions { margin-left: auto; }
   .disclosure-summary-text { flex-basis: 100%; }
 }
+/* Company in use, the company picker and settings · company profiles. */
+.sidebar-company {margin:0 0 10px;padding:8px 10px;border:1px solid var(--border);border-radius:6px;display:grid;grid-template-columns:1fr auto;align-items:center;gap:0 6px;font-size:12px;}
+.sidebar-company small {grid-column:1/-1;color:#8a8a8a;font-size:11px;}
+.sidebar-company strong {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.sidebar-company .btn {height:28px;padding:0 8px;font-size:12px;}
+.company-choices {list-style:none;margin:16px 0;padding:0;display:flex;flex-direction:column;gap:8px;}
+.company-choices .btn {height:auto;min-height:44px;padding:8px 12px;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;}
+.company-choices small {color:#666;font-weight:400;}
+.company-picker .btn.full-width {margin-top:8px;}
+.company-list {list-style:none;margin:12px 0;padding:0;}
+.company-list li {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid var(--border);}
+.company-list li>div:first-child {display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0;}
+.company-list li small {flex-basis:100%;color:#777;}
+.company-list li.disabled strong {color:#888;}
+.company-editor h3 {margin:20px 0 6px;font-size:14px;}
+.company-editor textarea {width:100%;font:inherit;}
+.company-picker-page {margin-left:0 !important;}
+@media (max-width:760px){.sidebar-company{width:100%;margin:8px 0;}.company-list li{flex-direction:column;align-items:flex-start;}}

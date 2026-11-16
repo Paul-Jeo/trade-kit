@@ -1,7 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {columnsFor, addProductColumn, setProductField, moveColumn, reorderColumn, removeProductColumn, totals, schemeTotalLabel, seed, product, quoteIssues, company, quoteErrors} from './domain.ts';
-import {copyOrder, createOrder, defaultDocumentSettings, orderProducts, orderRecordView, documentView, emptyPacking, formatMeasure, orderProduct, packingRow, packingSummary, orderLayout, fillOrderZalo} from './documents.ts';
+import {copyOrder, createOrder, defaultDocumentSettings, orderProducts, orderRecordView, documentView, emptyPacking, formatMeasure, orderProduct, packingRow, packingSummary, orderLayout, orderLayoutIn, fillOrderZalo, fillSeller} from './documents.ts';
+import {companiesOf, findCompany, newCompany, saveCompany, updateCompany} from './companies.ts';
+import {companyVietnamese} from './company-vietnamese.ts';
 import {translationFields, applyTranslations} from './localization.ts';
 import {validateData} from '../server/validation.ts';
 
@@ -22,17 +24,39 @@ test('new orders and added order products default to bottles',()=>{
  assert.equal(q.schemes[0].products[0].unit,'瓶');
  assert.equal(orderProduct().unit,'瓶');
 });
-test('the first order uses Dongming; later orders reuse the latest seller, bank and Vietnamese contact',()=>{
+test('a new order copies its company profile; editing the order or the profile later keeps them apart',()=>{
  const {d,q}=order();
  assert.equal(q.docType,'order');assert.match(q.number,/^OR-\d{10}$/);const serial=q.number.slice(3);
  assert.deepEqual(Object.values(q.doc!.docs!).map(e=>e.number),['QT-','PI-','SC-','CI-','PL-'].map(p=>p+serial));
- assert.equal(q.company.name,company.name);assert.equal(q.company.partner,company.partner);assert.equal(q.doc!.seller,'dongming');
+ assert.equal(q.companyId,'dongming');assert.equal(q.doc!.seller,'dongming');
+ assert.equal(q.company.name,company.name);assert.equal(q.company.partner,company.partner);assert.equal(q.company.nameVi,companyVietnamese.name);assert.equal(q.company.nameEn,'');
+ assert.equal(q.doc!.sellerRegistration,'91130582TEST');assert.equal(q.doc!.bank!.account,'6222');
  assert.deepEqual(q.doc!.knownVi,[{zh:'河北邢台',vi:'Hình Đài, Hà Bắc'}]);
- q.doc!.sellerRegistration='91130582TEST';q.doc!.bank!.account='6222';q.company.phone='+86 1';
+ q.doc!.bank!.account='only this order';q.company.phone='+86 1';
  const next=createOrder(d.templates[0],d);
  assert.equal(next.number.slice(-2),'02','the serial continues per day');
- assert.equal(next.doc!.sellerRegistration,'91130582TEST');assert.equal(next.doc!.bank!.account,'6222');assert.equal(next.company.phone,'+86 1');
- next.doc!.bank!.account='changed';assert.equal(q.doc!.bank!.account,'6222','orders do not share objects');
+ assert.equal(next.doc!.bank!.account,'6222','the profile, not the previous order, fills new orders');assert.equal(next.company.phone,company.phone);
+ next.doc!.bank!.account='changed';assert.equal(findCompany(d,'dongming')!.bank.account,'6222','orders do not share objects with the profile');
+ const before=structuredClone(q);const edited=updateCompany(d,'dongming',p=>{p.bank.account='new account';p.name='改名公司';});
+ assert.deepEqual(q,before,'profile edits leave saved orders alone');assert.deepEqual(edited.quotes,d.quotes);
+ assert.equal(createOrder(d.templates[0],edited).doc!.bank!.account,'new account');
+});
+test('a new order belongs to the chosen company and takes its terms, colour, logo and foreign names',()=>{
+ const {d,q}=order();const logo='data:image/png;base64,iVBORw0KGgo=';
+ const fresh={...newCompany(),name:'虚构机械有限公司',address:'虚构省虚构市 1 号',nameEn:'Example Machinery Co., Ltd.',addressEn:'1 Example Road',registration:'EX-001',accent:'#24513D',logo,
+  bank:{beneficiary:'EXAMPLE MACHINERY',account:'1234',bank:'EXAMPLE BANK',swift:'EXAMPLEX',bankAddress:''},defaults:{quotationTerms:['付款方式：T/T 全款。',''],incoterm:'CIF',payment:'T/T 全款',leadTime:'30 天'}};
+ const data=saveCompany(d,fresh);const next=createOrder(d.templates[0],data,fresh.id);
+ assert.equal(next.companyId,fresh.id);assert.equal(next.doc!.seller,fresh.id);
+ assert.deepEqual([next.company.name,next.company.nameEn,next.company.addressEn,next.company.zalo,next.company.partner],[fresh.name,fresh.nameEn,fresh.addressEn,'','']);
+ assert.equal(next.doc!.sellerRegistration,'EX-001');assert.deepEqual(next.doc!.bank,fresh.bank);
+ assert.equal(next.template.accent,'#24513D');assert.equal(next.template.logo,logo);assert.equal(q.template.logo,undefined);
+ assert.deepEqual(next.doc!.docs!.quotation.terms.map(t=>t.text),['付款方式：T/T 全款。']);
+ assert.deepEqual([next.doc!.incoterm,next.doc!.payment,next.doc!.leadTime],['CIF','T/T 全款','30 天']);
+ data.quotes.unshift(next);assert.doesNotThrow(()=>validateData(data));
+ assert.equal(createOrder(d.templates[0],data).companyId,fresh.id,'without a choice the latest order\'s company is used');
+ // Refilling the seller copies the profile again, bank included.
+ next.company.name='手改';next.doc!.bank!.account='x';fillSeller(next,fresh);assert.equal(next.company.name,fresh.name);assert.equal(next.doc!.bank!.account,'1234');
+ assert.equal(companiesOf(data).length,3);
 });
 test('document views share the order data; quote-only rows stay on the quotation',()=>{
  const {q}=filled();
@@ -185,6 +209,13 @@ test('new order defaults do not rewrite old orders or their copies',()=>{
  assert.deepEqual(copy.doc!.docs!.quotation.terms.map(t=>t.text),q.doc!.docs!.quotation.terms.map(t=>t.text));
 });
 
+test('orders use their company layout; legacy quotes keep their template',()=>{
+ const {d,q}=order();delete q.template.layout;
+ assert.equal(orderLayoutIn(d,q),'formal');
+ const data=updateCompany(d,'huawang',p=>{p.layout='dongming';});
+ assert.equal(orderLayoutIn(data,q),'formal');q.companyId='huawang';assert.equal(orderLayoutIn(data,q),'dongming');
+ delete q.docType;q.template.layout='standard';assert.equal(orderLayoutIn(data,q),'standard');
+});
 test('all orders inherit the workspace layout; legacy quotes do not',()=>{
  const {q,d}=order();delete q.template.layout;
  assert.equal(orderLayout(q,d.documentSettings),'formal');
@@ -196,7 +227,7 @@ test('all orders inherit the workspace layout; legacy quotes do not',()=>{
 test('orders retain Zalo and include freight and insurance for each document',()=>{
  const {d,q}=filled();const s=q.schemes[0];
  assert.equal(q.company.zalo,company.zalo);
- q.company.zalo='+84 123';assert.equal(createOrder(d.templates[0],d).company.zalo,'+84 123');
+ q.company.zalo='+84 123';assert.equal(createOrder(d.templates[0],d).company.zalo,company.zalo,'new orders take the company Zalo');
  s.freight='300.00';s.insurance='20.00';s.discount='10';s.fees=[{id:'fee',name:'包装',amount:'5'}];
  assert.equal(totals(s,'USD').total.toFixed(2),'865.00');
  for(const type of ['proforma','commercial'] as const)assert.equal(totals(documentView(q,type).schemes[0],'USD').total.toFixed(2),'415.00');
@@ -219,12 +250,12 @@ test('order columns support every custom type, ordering and removal',()=>{
 });
 
 
-test('missing order Zalo inherits the company number, while existing values and legacy quotes stay intact',()=>{
+test('missing Zalo on orders saved before company profiles inherits the company number; other orders stay intact',()=>{
  const {d,q}=order();d.company.zalo='+84 14783184703';q.company.zalo='';d.quotes=[q];
  assert.equal(createOrder(d.templates[0],d).company.zalo,d.company.zalo);
- fillOrderZalo(q,d.company);assert.equal(q.company.zalo,d.company.zalo);
+ fillOrderZalo(q,d.company);assert.equal(q.company.zalo,'','an order made from a company profile keeps its own Zalo');
+ delete q.companyId;fillOrderZalo(q,d.company);assert.equal(q.company.zalo,d.company.zalo);
  q.company.zalo='custom';fillOrderZalo(q,d.company);assert.equal(q.company.zalo,'custom');
- assert.equal(createOrder(d.templates[0],d).company.zalo,'custom');
  delete q.docType;q.company.zalo='';fillOrderZalo(q,d.company);assert.equal(q.company.zalo,'');
 });
 

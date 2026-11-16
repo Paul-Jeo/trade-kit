@@ -47,17 +47,17 @@
 
 ### 开放访问
 
-- [ ] T008 [US1] 后端开放访问开关，在 `server/auth.ts`：环境变量 `QUOTE_OPEN_ACCESS` 不设或为 `1` 时，`session()` 对所有请求返回同一个内置管理员；`GET /api/session` 返回“已配置”、这个用户和开放访问标记；`POST /api/login`、`POST /api/setup`、成员管理接口返回“当前不需要登录”，不建账号和会话；写操作来源检查 `checkWrite` 照常生效；设为 `0` 时行为和改动前完全一样。让 T006 的测试通过，不改它的断言；并让原有登录相关测试在 `QUOTE_OPEN_ACCESS=0` 下全部通过（FR-001、contracts/后端接口约定.md“开放访问”、research.md R1）
-- [ ] T009 [US1] 前端去掉登录把关，在 `src/Accounts.tsx`、`src/App.tsx`、`src/TemplateSettings.tsx`、`src/TranslationPreview.tsx`：开放访问时不显示登录界面、侧栏账号名和“退出”、设置里的“成员”；原来只有管理员能看到的设置全部显示（FR-001、contracts/界面约定.md）
+- [x] T008 [US1] 后端开放访问开关，在 `server/auth.ts`：环境变量 `QUOTE_OPEN_ACCESS` 不设或为 `1` 时，`session()` 对所有请求返回同一个内置管理员；`GET /api/session` 返回“已配置”、这个用户和开放访问标记；`POST /api/login`、`POST /api/setup`、成员管理接口返回“当前不需要登录”，不建账号和会话；写操作来源检查 `checkWrite` 照常生效；设为 `0` 时行为和改动前完全一样。让 T006 的测试通过，不改它的断言；并让原有登录相关测试在 `QUOTE_OPEN_ACCESS=0` 下全部通过（FR-001、contracts/后端接口约定.md“开放访问”、research.md R1）
+- [x] T009 [US1] 前端去掉登录把关，在 `src/Accounts.tsx`、`src/App.tsx`、`src/TemplateSettings.tsx`、`src/TranslationPreview.tsx`：开放访问时不显示登录界面、侧栏账号名和“退出”、设置里的“成员”；原来只有管理员能看到的设置全部显示（FR-001、contracts/界面约定.md）
 
 ### 公司资料
 
-- [ ] T010 [US1] 公司资料的类型、旧数据升级和订单归属规则，在 `src/domain.ts`：新增 `CompanyProfile`（字段和能不能空照 data-model.md 的表：`id` 不能空、`name` 不能空、`nameEn`/`addressEn`/`nameVi`/`addressVi` 能空、`layout` 为 `formal` 或 `dongming`、`language` 为 `zh`/`vi`/`en`/`es`/`de`/`fr` 之一、`disabled` 默认否）、`Data.companies`、`Quote.companyId`；升级函数按 data-model.md“和旧数据的关系”实现，只加不删、可重复执行；归属规则只写在一个函数里。让 T005 的测试通过，不改它的断言（FR-002、FR-006）
-- [ ] T011 [US1] 后端校验，在 `server/validation.ts`、`server/quote-validation.ts`：公司编号不重复、中文名称不为空、版式是 `dongming` 时默认语言只能是 `zh` 或 `vi`；去掉“卖方只能是 `dongming` 或 `huawang`”的限制，改成“卖方对应的公司存在”。配测试写在 `server/` 现有的校验测试文件里（FR-002、contracts/后端接口约定.md“工作空间数据”）
-- [ ] T012 [US1] 设置里的“公司资料”，在 `src/TemplateSettings.tsx`（必要时新建 `src/CompanySettings.tsx`）和 `src/App.tsx` 的设置页：新建、修改、停用、恢复，没有删除；可填中文和英文两套名称地址、联系方式、证照号、收款账号、当地联系方、默认条款、标志、默认版式颜色、默认语言；修改时显示“修改后只影响以后新建的订单，已有订单不变。”；两个人同时改时沿用现有的保存冲突提示（FR-002、FR-005）
-- [ ] T013 [US1] 选择公司和当前公司，在 `src/App.tsx`、`src/OrderWizard.tsx`：浏览器本地记住当前公司；没选过、已停用或找不到时显示“选择公司”页（含“新建公司资料”）；侧栏顶部显示当前公司名和“切换”（FR-003、research.md R3、contracts/界面约定.md“打开网址”“侧栏”）
-- [ ] T014 [US1] 订单按公司显示和新订单带默认值，在 `src/OrderWizard.tsx`、`src/order-records.ts`、`src/documents.ts`、`src/domain.ts` 的 `createQuote`：订单记录只列当前公司的订单；新建订单写入 `companyId`，抬头、中英文名称地址、联系方式、收款账号、证照号、默认条款、标志、版式颜色、默认语言从公司资料带入并作为快照保存；原“越南业务联系方”改成可空的“当地联系方”，没填不显示。配测试写在 `src/order-records.test.ts`、`src/documents.test.ts`。注意 `src/order-records.ts`、`src/order-records.test.ts`、`src/domain.ts` 里有别的会话没提交的改动，先看清再改，不要丢掉它们（FR-004、验收场景 1-3、1-4、1-5）
-- [ ] T015 [US1] 跑全部测试和构建；T003、T004、T005 必须通过；按 quickstart.md 第 2 节 2.1–2.5 在本机隔离数据库上实测，把结果和截图路径记进 `specs/001-company-profiles-multilingual/验收记录.md`
+- [x] T010 [US1] 公司资料的类型、旧数据升级和订单归属规则，在 `src/domain.ts`：新增 `CompanyProfile`（字段和能不能空照 data-model.md 的表：`id` 不能空、`name` 不能空、`nameEn`/`addressEn`/`nameVi`/`addressVi` 能空、`layout` 为 `formal` 或 `dongming`、`language` 为 `zh`/`vi`/`en`/`es`/`de`/`fr` 之一、`disabled` 默认否）、`Data.companies`、`Quote.companyId`；升级函数按 data-model.md“和旧数据的关系”实现，只加不删、可重复执行；归属规则只写在一个函数里。让 T005 的测试通过，不改它的断言（FR-002、FR-006）
+- [x] T011 [US1] 后端校验，在 `server/validation.ts`、`server/quote-validation.ts`：公司编号不重复、中文名称不为空、版式是 `dongming` 时默认语言只能是 `zh` 或 `vi`；去掉“卖方只能是 `dongming` 或 `huawang`”的限制，改成“卖方对应的公司存在”。配测试写在 `server/` 现有的校验测试文件里（FR-002、contracts/后端接口约定.md“工作空间数据”）
+- [x] T012 [US1] 设置里的“公司资料”，在 `src/TemplateSettings.tsx`（必要时新建 `src/CompanySettings.tsx`）和 `src/App.tsx` 的设置页：新建、修改、停用、恢复，没有删除；可填中文和英文两套名称地址、联系方式、证照号、收款账号、当地联系方、默认条款、标志、默认版式颜色、默认语言；修改时显示“修改后只影响以后新建的订单，已有订单不变。”；两个人同时改时沿用现有的保存冲突提示（FR-002、FR-005）
+- [x] T013 [US1] 选择公司和当前公司，在 `src/App.tsx`、`src/OrderWizard.tsx`：浏览器本地记住当前公司；没选过、已停用或找不到时显示“选择公司”页（含“新建公司资料”）；侧栏顶部显示当前公司名和“切换”（FR-003、research.md R3、contracts/界面约定.md“打开网址”“侧栏”）
+- [x] T014 [US1] 订单按公司显示和新订单带默认值，在 `src/OrderWizard.tsx`、`src/order-records.ts`、`src/documents.ts`、`src/domain.ts` 的 `createQuote`：订单记录只列当前公司的订单；新建订单写入 `companyId`，抬头、中英文名称地址、联系方式、收款账号、证照号、默认条款、标志、版式颜色、默认语言从公司资料带入并作为快照保存；原“越南业务联系方”改成可空的“当地联系方”，没填不显示。配测试写在 `src/order-records.test.ts`、`src/documents.test.ts`。注意 `src/order-records.ts`、`src/order-records.test.ts`、`src/domain.ts` 里有别的会话没提交的改动，先看清再改，不要丢掉它们（FR-004、验收场景 1-3、1-4、1-5）
+- [x] T015 [US1] 跑全部测试和构建；T003、T004、T005 必须通过；按 quickstart.md 第 2 节 2.1–2.5 在本机隔离数据库上实测，把结果和截图路径记进 `specs/001-company-profiles-multilingual/验收记录.md`
 
 **检查点**：用户故事 1 单独可用。此时停一下，通知主会话派 astra 审查这一段改动
 

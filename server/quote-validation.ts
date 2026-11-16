@@ -9,7 +9,7 @@ const requireValue = (ok: unknown, message: string) => {
 export function validateQuote(value: unknown): Quote {
   requireValue(value && typeof value === "object", "报价数据格式错误");
   const q = value as Quote;
-  validateData({ version: 1, company: q.company, templates: [], quotes: [q] });
+  validateData({ version: 1, company: q.company, templates: [], quotes: [q] }, false);
   const text = (v: unknown) => {
     requireValue(
       typeof v === "string" && v.length <= 30000,

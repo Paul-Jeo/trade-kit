@@ -10,7 +10,9 @@ export class ApiError extends Error {
     this.status = status;
   }
 }
-export function validateData(value: unknown): Data {
+// checkCompanies: a whole workspace must name existing seller companies; a single quote
+// sent for saving or PDF is checked without the workspace, so it skips that check.
+export function validateData(value: unknown, checkCompanies = true): Data {
   const fail = (message: string): never => {
     throw new ApiError(400, message);
   };
@@ -95,7 +97,14 @@ export function validateData(value: unknown): Data {
       "email",
       "partner",
       "partnerAddress",
+      "nameEn",
+      "addressEn",
+      "nameVi",
+      "addressVi",
     ]);
+    ["nameEn", "addressEn", "nameVi", "addressVi"].forEach((k) => {
+      if (v[k] !== undefined) text(v[k]);
+    });
     [
       "name",
       "address",
@@ -113,6 +122,24 @@ export function validateData(value: unknown): Data {
   };
   const seller = (v: any) => {
     if (!["dongming", "huawang"].includes(v)) fail("单证卖方无效");
+  };
+  const languages = ["zh", "vi", "en", "es", "de", "fr"];
+  const profile = (v: any) => {
+    const texts = ["name", "address", "nameEn", "addressEn", "nameVi", "addressVi", "contact", "phone", "zalo", "email", "registration", "partner", "partnerAddress"];
+    keys(v, ["id", "bank", "defaults", "logo", "layout", "accent", "language", "disabled", ...texts]);
+    id(v.id);
+    texts.forEach((k) => text(v[k]));
+    if (!v.name.trim()) fail("公司中文名称不能为空");
+    bank(v.bank);
+    keys(v.defaults, ["quotationTerms", "incoterm", "payment", "leadTime"]);
+    arr(v.defaults.quotationTerms, 100).forEach(text);
+    ["incoterm", "payment", "leadTime"].forEach((k) => text(v.defaults[k]));
+    image(v.logo);
+    if (!["formal", "dongming"].includes(v.layout)) fail("公司默认版式无效");
+    if (typeof v.accent !== "string" || !/^#[0-9a-f]{6}$/i.test(v.accent)) fail("公司默认颜色无效");
+    if (!languages.includes(v.language)) fail("公司默认语言无效");
+    if (v.layout === "dongming" && !["zh", "vi"].includes(v.language)) fail("东明经典版式只有中文和越南文");
+    bool(v.disabled);
   };
   const fixedText = (v: any) => {
     keys(v, ["zh", "vi"]);
@@ -152,7 +179,7 @@ export function validateData(value: unknown): Data {
       keys(v.copiedFrom, ["id", "number"]); id(v.copiedFrom.id); text(v.copiedFrom.number);
       if (!v.copiedFrom.number.trim() || v.copiedFrom.number.length > 200) fail("来源编号无效");
     }
-    seller(v.seller);
+    id(v.seller);
     orderTexts.forEach((k) => text(v[k]));
     bank(v.bank);
     bool(v.showImages);
@@ -187,8 +214,10 @@ export function validateData(value: unknown): Data {
       "paper",
       "layout",
       "layoutOptions",
+      "logo",
     ]);
     id(v.id);
+    if (v.logo !== undefined) image(v.logo);
     ["name", "description", "accent"].forEach((k) => text(v[k]));
     if (
       !/^#[0-9a-f]{6}$/i.test(v.accent) ||
@@ -224,6 +253,7 @@ export function validateData(value: unknown): Data {
           "templateDrafts",
           "commonTerms",
           "documentSettings",
+          "companies",
         ].includes(k),
     )
   )
@@ -261,6 +291,12 @@ export function validateData(value: unknown): Data {
     });
   }
   if (d.documentSettings !== undefined) documentSettings(d.documentSettings);
+  if (d.companies !== undefined) {
+    unique(arr(d.companies, 200));
+    d.companies.forEach(profile);
+  }
+  // Without saved profiles the two original sellers are the companies.
+  const companyIds: string[] = d.companies?.map((c: any) => c.id) ?? ["dongming", "huawang"];
   unique(arr(d.quotes, 1000));
   d.quotes.forEach((q: any) => {
     keys(q, [
@@ -280,7 +316,7 @@ export function validateData(value: unknown): Data {
       "revision",
       "previewRevision",
       "updated",
-      "demo", "sharedTerms", "docType", "doc",
+      "demo", "sharedTerms", "docType", "doc", "companyId",
     ]);
     [
       "number",
@@ -308,6 +344,11 @@ export function validateData(value: unknown): Data {
     extras(q.extras);
     unique(arr(q.schemes, 30));
     if (q.docType !== undefined || q.doc !== undefined) order(q);
+    if (q.companyId !== undefined) id(q.companyId);
+    if (checkCompanies) {
+      if (q.doc && !companyIds.includes(q.doc.seller)) fail("卖方对应的公司资料不存在");
+      if (q.companyId !== undefined && !companyIds.includes(q.companyId)) fail("订单所属的公司资料不存在");
+    }
     q.schemes.forEach((s: any) => {
       keys(s, [
         "id",

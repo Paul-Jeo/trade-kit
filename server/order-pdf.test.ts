@@ -114,3 +114,18 @@ test('quote-only rows affect quotation render input but leave PI, CI, packing an
  const quotation=buildRenderInput(q,'formal',undefined,'quotation');
  assert.deepEqual(quoteErrors(quotation),[]);assert.equal(quotation.schemes[0].products.length,2);
 });
+
+test('orders of a newly added company render with the mainland registration label in both layouts',async()=>{
+ const {upgradeCompanies,newCompany,saveCompany}=await import('../src/companies.ts');
+ const base=fixture();const data=saveCompany(upgradeCompanies(base.data),{...newCompany(),id:'company-new',name:'虚构机械有限公司',registration:'EX-REG-001'});
+ const q=createOrder(data.templates[0],data,'company-new');q.customer='Buyer';Object.assign(q.schemes[0].products[0],{name:'液压接头',quantity:'10',price:'2'});
+ validateQuote(q);
+ const dir=mkdtempSync(join(tmpdir(),'order-company-'));
+ try{
+  for(const layout of ['formal','dongming'] as const)for(const view of ['quotation','proforma'] as const){
+   const dest=join(dir,layout,view,'quote.pdf');
+   const result=spawnSync(process.env.QUOTE_PYTHON||join(homedir(),'.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3'),[resolve('server/pdf/render.py'),dest],{input:JSON.stringify(buildRenderInput(q,layout,undefined,view)),encoding:'utf8',timeout:60000});
+   assert.equal(result.status,0,`${layout} ${view}: ${result.stderr}`);
+  }
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});

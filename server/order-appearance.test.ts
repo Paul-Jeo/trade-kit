@@ -61,3 +61,13 @@ test('members cannot change the global layout even through a direct state save',
  }} as any);
  await assert.rejects(store.save(1,next,'member'),{status:403});
 });
+
+test('saving one order of a newly added company passes the payload check without the workspace list',async()=>{
+ const {upgradeCompanies,newCompany,saveCompany}=await import('../src/companies.ts');
+ const data=saveCompany(upgradeCompanies(seed()),{...newCompany(),id:'company-new',name:'虚构机械有限公司'});
+ const q=createOrder(data.templates[0],data,'company-new');
+ const store=Object.create(Store.prototype) as Store;
+ store.migrate=async()=>{};
+ store.transaction=async()=>{throw new Error('reached the database step');};
+ await assert.rejects(store.patchQuote(q.id,1,q,'admin'),/reached the database step/);
+});

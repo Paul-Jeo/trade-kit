@@ -8,7 +8,9 @@ import {documentIssues,previewJobs,preparePreviews} from './order-preview';
 import {cachedPdf,pdfKey} from './pdf-client';
 import {AddFieldModal} from './AddFieldModal';
 import {OrderProductFields} from './OrderProductFields';
-import {filterOrders, readDateFilter, saveDateFilter, type DateFilter} from './order-records';
+import {companyOrders, filterOrders, readDateFilter, saveDateFilter, type DateFilter} from './order-records';
+import {orderCompany} from './companies';
+import {useCompany} from './current-company';
 import {addProductColumn, removeProductColumn, type ProductColumn, type Scheme} from './domain';
 import {OrderColors} from './TemplateSettings';
 import {allDocumentIssues, buildOrderArchive, orderExportDocuments} from './order-export';
@@ -17,7 +19,7 @@ import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {Link, Navigate, useNavigate, useParams, useSearchParams, useLocation} from 'react-router-dom';
 import {ArrowLeft, Copy, ImageSquare, MagnifyingGlass, Plus, Receipt, Trash} from '@phosphor-icons/react';
 import {currencyNames, docNumberLabels, type Company, docTypeNames, lineAmount, money, normalizeNumericInput, totals, uid, validDecimal, type BankInfo, type DocType, type PackingInfo, type Product, type Quote, type QuoteIssue, type TradeDocument} from './domain';
-import {copyOrder, createOrder, fillOrderZalo, docTypes, orderDocumentTypes, documentView, emptyPacking, formatMeasure, orderPath, orderProducts, orderRecordView, orderProduct, packingRow, packingSummary, sellerPreset} from './documents';
+import {copyOrder, createOrder, fillOrderZalo, fillSeller, docTypes, orderDocumentTypes, documentView, emptyPacking, formatMeasure, orderPath, orderProducts, orderRecordView, orderProduct, packingRow, packingSummary} from './documents';
 import {AutoTextarea, Badge, Btn, Empty, IconBtn, Input, Modal, Select, Textarea} from './ui';
 import {useStore} from './store-context';
 import {NumberedTerms} from './NumberedTerms';
@@ -36,18 +38,19 @@ export function currentOrderId(quotes: Quote[]) {
 }
 const rememberOrder = (id: string) => { try { localStorage.setItem(CURRENT, id); } catch { /* storage may be blocked */ } };
 
-// Opening the app lands on the order being worked on, like a desk with the file still open.
+// Opening the app lands on the company's order being worked on, like a desk with the file
+// still open; a company without orders opens its empty records instead of a blank order.
 export function CurrentOrderRoute() {
-  const {data} = useStore(); const id = currentOrderId(data.quotes);
-  return <Navigate to={id ? `/orders/${id}/buyer` : '/orders/new'} replace/>;
+  const {data} = useStore(); const {company} = useCompany(); const id = currentOrderId(companyOrders(data.quotes, company.id));
+  return <Navigate to={id ? `/orders/${id}/buyer` : '/records'} replace/>;
 }
 
 export function NewOrderRoute() {
-  const {data, setData} = useStore(); const navigate = useNavigate();
+  const {data, setData} = useStore(); const navigate = useNavigate(); const {company} = useCompany();
   // A ref, not state: the effect may run twice in development and must create one order only.
   const started = useRef(false);
   const template = data.templates.find(t => t.id === 'dongming' && t.status === 'published') ?? data.templates.find(t => t.status === 'published');
-  useEffect(() => { if (started.current || !template) return; started.current = true; const q = createOrder(template, data); setData(d => ({...d, quotes: [q, ...d.quotes]})); rememberOrder(q.id); navigate(`${orderPath(q)}/buyer`, {replace: true}); }, [template]);
+  useEffect(() => { if (started.current || !template) return; started.current = true; const q = createOrder(template, data, company.id); setData(d => ({...d, quotes: [q, ...d.quotes]})); rememberOrder(q.id); navigate(`${orderPath(q)}/buyer`, {replace: true}); }, [template]);
   return template ? <div className="page" role="status">正在新建订单…</div> : <div className="page"><Empty title="暂时不能新建订单"><p>单据版式还没有准备好，请联系管理员。</p></Empty></div>;
 }
 
@@ -132,10 +135,10 @@ function DocumentPage({q, doc}: {q: Quote; doc: DocType}) {
 }
 
 export function RecordsPage() {
-  const {data, setData, notify} = useStore(); const navigate = useNavigate(); const [search, setSearch] = useState(''); const [removing, setRemoving] = useState<Quote | null>(null);
+  const {data, setData, notify} = useStore(); const {company} = useCompany(); const navigate = useNavigate(); const [search, setSearch] = useState(''); const [removing, setRemoving] = useState<Quote | null>(null);
   const [dates, setDates] = useState(readDateFilter), [oldest, setOldest] = useState(false);
   const searching = !!search.trim();
-  const orders = filterOrders(data.quotes, dates, search, oldest);
+  const orders = filterOrders(companyOrders(data.quotes, company.id), dates, search, oldest);
   const changeDates = (next: DateFilter) => { setDates(next); saveDateFilter(next); };
   const periods = {today: '今天', week: '本周', month: '本月', all: '全部'} as const;
   function reorder(q: Quote) { const next = copyOrder(q, data); setData(d => ({...d, quotes: [next, ...d.quotes]})); rememberOrder(next.id); notify('已再次下单，请核对客户、数量和单价'); navigate(`${orderPath(next)}/buyer`); }
@@ -174,17 +177,19 @@ function OrderDisclosure({summary, children, defaultOpen = false, forceOpen = fa
 }
 
 const sellerLabels: [keyof Pick<Company, 'name' | 'address' | 'contact' | 'phone' | 'zalo' | 'email'>, string][] = [['name', '公司名称'], ['address', '地址'], ['contact', '联系人'], ['phone', '电话'], ['zalo', 'Zalo'], ['email', '电子邮箱']];
+const foreignLabels: [keyof Pick<Company, 'nameEn' | 'addressEn'>, string][] = [['nameEn', '英文名称'], ['addressEn', '英文地址']];
 function SellerStep({q, edit, editDoc}: StepProps) {
-  const {data} = useStore(); const d = q.doc!;
-  const fill = () => edit(x => { const p = sellerPreset(data.company); x.company = p.company; x.doc!.seller = p.seller; x.doc!.sellerRegistration = p.sellerRegistration; });
+  const {data} = useStore(); const d = q.doc!; const profile = orderCompany(data, q);
+  const fill = () => { if (profile) edit(x => fillSeller(x, profile)); };
   return <>
-    <Panel title="卖方" note="只改这张订单。新建订单会沿用上一张订单的卖方资料，所以在这里补全一次就行。">
-      <div className="row-actions seller-presets"><Btn quiet onClick={fill}>填入东明资料</Btn></div>
+    <Panel title="卖方" note="只改这张订单。新建订单从“设置 · 公司资料”带入卖方资料，要长期修改请到那里改。">
+      {profile && <div className="row-actions seller-presets"><Btn quiet onClick={fill}>重新填入公司资料</Btn></div>}
       <div className="form-grid two">{sellerLabels.map(([k, label]) => <Input key={k} label={label} required={k === 'name'} value={q.company[k]} onChange={v => edit(x => { x.company[k] = v; })}/>)}
+        {foreignLabels.map(([k, label]) => <Input key={k} label={label} value={q.company[k] ?? ''} onChange={v => edit(x => { x.company[k] = v; })}/>)}
         <Input label={d.seller === 'huawang' ? '企业注册号' : '统一社会信用代码'} value={d.sellerRegistration} onChange={v => editDoc(x => x.sellerRegistration = v)}/></div>
     </Panel>
     <Panel title="收款银行" note="印在形式发票和商业发票上。"><div className="form-grid two">{(Object.keys(bankLabels) as (keyof BankInfo)[]).map(k => <Input key={k} label={bankLabels[k]} value={d.bank?.[k] ?? ''} onChange={v => editDoc(x => { x.bank![k] = v; })}/>)}</div></Panel>
-    <RequiredFields.Provider value={{}}><Panel title="越南联系方" note="只印在报价单抬头。"><div className="form-grid two"><Input label="公司名称" value={q.company.partner} onChange={v => edit(x => { x.company.partner = v; })}/><Input label="地址" value={q.company.partnerAddress} onChange={v => edit(x => { x.company.partnerAddress = v; })}/></div></Panel></RequiredFields.Provider>
+    <RequiredFields.Provider value={{}}><Panel title="当地联系方" note="只印在报价单抬头，没填就不印。"><div className="form-grid two"><Input label="公司名称" value={q.company.partner} onChange={v => edit(x => { x.company.partner = v; })}/><Input label="地址" value={q.company.partnerAddress} onChange={v => edit(x => { x.company.partnerAddress = v; })}/></div></Panel></RequiredFields.Provider>
   </>;
 }
 

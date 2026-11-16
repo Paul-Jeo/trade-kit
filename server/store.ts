@@ -119,8 +119,9 @@ export class Store {
       const base = await c.query("SELECT data FROM template_versions WHERE workspace_id=$1 AND template_id=$2 AND version=$3", [workspaceId, q.template.id, q.template.version]);
       if (!base.rowCount) await this.template(c, q.template, role);
       else {
-        const { status: _s, layout: _l, accent: _a, ...content } = q.template;
-        const { status: _bs, layout: _bl, accent: _ba, ...original } = base.rows[0].data;
+        // The company logo is copied into the order like the accent.
+        const { status: _s, layout: _l, accent: _a, logo: _g, ...content } = q.template;
+        const { status: _bs, layout: _bl, accent: _ba, logo: _bg, ...original } = base.rows[0].data;
         if (hash(content) !== hash(original)) throw new ApiError(409, "订单模板内容与已发布模板不一致");
       }
       if (role !== "admin") {
@@ -134,7 +135,8 @@ export class Store {
           const copied = source ? await c.query("SELECT r.data FROM quote_heads h JOIN quote_revisions r ON r.workspace_id=h.workspace_id AND r.quote_id=h.quote_id AND r.revision=h.revision WHERE h.workspace_id=$1 AND h.quote_id=$2", [workspaceId, source]) : null;
           const original = copied?.rows[0]?.data;
           const base = data?.templates.find((t: any) => t.id === q.template.id && t.version === q.template.version);
-          const accent = original?.template.accent ?? data?.documentSettings?.accent ?? base?.accent;
+          const owner = data?.companies?.find((x: any) => x.id === (q.companyId || q.doc?.seller));
+          const accent = original?.template.accent ?? owner?.accent ?? data?.documentSettings?.accent ?? base?.accent;
           if (q.template.accent !== accent) throw new ApiError(403, "新订单应使用默认模板和颜色");
         }
       }
@@ -181,6 +183,7 @@ export class Store {
             "templateDrafts",
             "commonTerms",
             "documentSettings",
+            "companies",
           ].some(
             (k) =>
               hash(extended[k] ?? (k === "commonTerms" ? [] : null)) !==
@@ -235,7 +238,7 @@ export class Store {
   async patchQuote(id: string, base: number, q: Quote, role: string) {
     // A quote-only update cannot change workspace settings or other quotes.
     // Validate its payload before taking the shared workspace write lock.
-    validateData({ version: 1, company: q.company, templates: [], quotes: [q] });
+    validateData({ version: 1, company: q.company, templates: [], quotes: [q] }, false);
     await this.migrate();
     return this.transaction(async (c) => {
       const r = await c.query(
