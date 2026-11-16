@@ -11,6 +11,8 @@ import { createServer as netServer } from "node:net";
 import { request as httpRequest } from "node:http";
 import { seed, createQuote } from "../src/domain.ts";
 import { validateData } from "./validation.ts";
+// These tests cover the account login, so they run with open access turned off.
+process.env.QUOTE_OPEN_ACCESS = "0";
 
 test("draft validation permits incomplete fields but rejects corrupt structure and image bytes", () => {
   const data = seed();

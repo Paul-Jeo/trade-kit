@@ -10,6 +10,8 @@ import sharp from "sharp";
 import pg from "pg";
 import { byteHash, imageId, PREVIEW_VERSION } from "./images.ts";
 import { seed } from "../src/domain.ts";
+// These tests cover the account login, so they run with open access turned off.
+process.env.QUOTE_OPEN_ACCESS = "0";
 
 test("authenticated asset HTTP preserves originals, upgrades legacy images and restores both variants", async () => {
   const tmp = await mkdtemp(join(tmpdir(), "trade-kit-assets-"));

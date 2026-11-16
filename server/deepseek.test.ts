@@ -16,6 +16,8 @@ import {store} from './store.ts';
 import {ApiError} from './validation.ts';
 import {authMiddleware} from './auth.ts';
 import {localizationMiddleware} from './localization-api.ts';
+// The settings middleware test covers account roles, so open access is turned off.
+process.env.QUOTE_OPEN_ACCESS='0';
 const fields=[{id:'a',path:[],source:'透明500 ml',context:'规格',mode:'translate' as const}];
 const items=[{id:'0',text:'Trong suốt __K0__'}];
 const gemini=()=>new Response(JSON.stringify({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify(items)}]}}]}));

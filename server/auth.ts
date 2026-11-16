@@ -38,7 +38,14 @@ function readToken(req: IncomingMessage) {
       ?.slice(cookieName.length + 1) || ""
   );
 }
+// Open access is the default: every request acts as one built-in administrator and no
+// account is checked. QUOTE_OPEN_ACCESS=0 (any value except "1") restores accounts.
+export const openAccess = () =>
+  [undefined, "", "1"].includes(process.env.QUOTE_OPEN_ACCESS);
+export const openUser: User = { id: "open-access", name: "Trade Kit", role: "admin" };
+export const noLoginNeeded = "当前不需要登录，打开网址就能直接使用。";
 export async function session(req: IncomingMessage) {
+  if (openAccess()) return openUser;
   await store.migrate();
   const token = readToken(req);
   if (!/^[a-f0-9]{64}$/.test(token)) return null;
@@ -122,6 +129,16 @@ export function authMiddleware(): Connect.NextHandleFunction {
       await store.migrate();
       const user = await session(req);
       if (user) users.set(req, user);
+      if (openAccess()) {
+        if (url.pathname === "/api/session" && req.method === "GET")
+          return reply(200, { configured: true, user, openAccess: true });
+        // Account endpoints create neither accounts nor sessions.
+        if (["/api/setup", "/api/login", "/api/logout", "/api/members"].includes(url.pathname)) {
+          if (req.method !== "GET") checkWrite(req);
+          throw new ApiError(409, noLoginNeeded);
+        }
+        return next();
+      }
       if (url.pathname === "/api/session" && req.method === "GET") {
         const r = await store.pool.query(
           "SELECT EXISTS(SELECT 1 FROM members WHERE workspace_id=$1) AS configured",
