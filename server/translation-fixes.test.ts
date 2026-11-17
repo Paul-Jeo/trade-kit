@@ -22,20 +22,45 @@ test('one line with a wrong number is left out; the others are kept; only a whol
  assert.throws(() => validateTranslations([{id: '0', text: 'oops'}, {id: '1', text: 'Sea 1'}], fields, 'de'), /数字|不完整/);
 });
 
-test('a leading column name is dropped for the new languages only, never with a number or when the source has one', () => {
- assert.equal(stripLabelPrefix('Country of Origin: China', '中国'), 'China');
- assert.equal(stripLabelPrefix('Port of Loading: Tianjin Port', '天津港'), 'Tianjin Port');
- assert.equal(stripLabelPrefix('Trade Terms: FOB.', '贸易条款：FOB。'), 'Trade Terms: FOB.', 'the source has its own label');
- assert.equal(stripLabelPrefix('Box 3: 2 cartons', '两箱'), 'Box 3: 2 cartons', 'a prefix with a number is never dropped');
- assert.equal(stripLabelPrefix('Pack: 2 cartons', '三箱'), 'Pack: 2 cartons', 'nor when the rest no longer matches the numbers');
- assert.equal(stripLabelPrefix('This is a long sentence that happens to have: a colon', '句子'), 'This is a long sentence that happens to have: a colon');
- const china = [field('中国')];
- assert.deepEqual(validateTranslations([{id: '0', text: 'Country of Origin: China'}], china, 'en').translations, ['China']);
- assert.deepEqual(validateTranslations([{id: '0', text: 'Xuất xứ: Trung Quốc'}], china, 'vi').translations, ['Xuất xứ: Trung Quốc'], 'Vietnamese is left as before');
+test('only the exact column name of that field is dropped; words of the text are never lost (F6)', () => {
+ assert.equal(stripLabelPrefix('Country of Origin: China', '中国', '原产地', 'en'), 'China');
+ assert.equal(stripLabelPrefix('País de origen: China', '中国', '原产地', 'es'), 'China');
+ assert.equal(stripLabelPrefix('Port of Loading: Tianjin Port', '天津港', '起运地', 'en'), 'Tianjin Port');
+ assert.equal(stripLabelPrefix('Xuất xứ: Trung Quốc', '中国', '原产地', 'vi'), 'Trung Quốc', 'Vietnamese too (Yuri 2026-11-17)');
+ // Text that merely contains a colon stays whole.
+ const remark = '单证备注条款，保留段内换行';
+ assert.equal(stripLabelPrefix('Do not stack: fragile glass', '易碎玻璃禁止堆叠', remark, 'en'), 'Do not stack: fragile glass');
+ assert.equal(stripLabelPrefix('Cấm xếp chồng: thủy tinh dễ vỡ', '易碎玻璃禁止堆叠', remark, 'vi'), 'Cấm xếp chồng: thủy tinh dễ vỡ');
+ assert.equal(stripLabelPrefix('Kit: jar and lid', '储物罐套装', '产品名称', 'en'), 'Kit: jar and lid', 'a product name with a colon');
+ assert.equal(stripLabelPrefix('Lid: bamboo, ring: silicone', '竹盖，硅胶圈', '产品规格', 'de'), 'Lid: bamboo, ring: silicone', 'a specification with colons');
+ assert.equal(stripLabelPrefix('Origin: China', '中国', '运输方式', 'en'), 'Origin: China', 'a column name of another field stays');
+ assert.equal(stripLabelPrefix('Trade Terms: FOB.', '贸易条款：FOB。', '贸易术语及指定地点', 'en'), 'Trade Terms: FOB.', 'the source has its own label');
+ assert.equal(stripLabelPrefix('Origin: 2 China', '中国', '原产地', 'en'), 'Origin: 2 China', 'never when the numbers would change');
+ const stack = [field('易碎玻璃禁止堆叠', remark)];
+ assert.deepEqual(validateTranslations([{id: '0', text: 'Do not stack: fragile glass'}], stack, 'en').translations, ['Do not stack: fragile glass']);
+ assert.deepEqual(validateTranslations([{id: '0', text: 'Country of Origin: China'}], [field('中国')], 'en').translations, ['China']);
 });
 
-test('the four new prompts ask for ± and forbid column names; the Vietnamese prompt is unchanged', () => {
- assert.equal(createHash('sha256').update(translationPrompt).digest('hex'), 'c18705f534c037d0967d990d1fd960e455a44d296dc2f701defb91410cd2522c');
+test('Vietnamese results are the same as before the change except the exact column names', () => {
+ // Each line: context, source, model answer, result before phase 001 (stripContextEcho only).
+ const cases: [string, string, string, string][] = [
+  ['产品名称', '装辣椒的食品储存罐', 'Tên sản phẩm: Hũ đựng ớt', 'Hũ đựng ớt'],
+  ['产品规格', '高度：', 'Thông số sản phẩm: Chiều cao:', 'Chiều cao:'],
+  ['产品规格', '500 ml', 'Quy cách sản phẩm: 500 ml', '500 ml'],
+  ['单证备注条款，保留段内换行', '易碎玻璃禁止堆叠', 'Cấm xếp chồng: thủy tinh dễ vỡ', 'Cấm xếp chồng: thủy tinh dễ vỡ'],
+  ['付款方式', 'T/T，下单预付 50%', 'T/T, thanh toán trước 50%', 'T/T, thanh toán trước 50%'],
+  ['运输方式', '海运', 'Vận chuyển đường biển', 'Vận chuyển đường biển'],
+  ['产品名称', '双层玻璃咖啡杯', 'Cốc cà phê thủy tinh hai lớp', 'Cốc cà phê thủy tinh hai lớp'],
+ ];
+ const fields = cases.map(([context, source]) => field(source, context));
+ const answer = cases.map(([, , text], i) => ({id: String(i), text: protectedText(cases[i][1]).values.reduce((t, v, k) => t.replace(v, `__K${k}__`), text)}));
+ assert.deepEqual(validateTranslations(answer, fields, 'vi').translations, cases.map(c => c[3]));
+ // The one intended change: an exact column name in front of the origin.
+ assert.deepEqual(validateTranslations([{id: '0', text: 'Xuất xứ: Trung Quốc'}], [field('中国')], 'vi').translations, ['Trung Quốc']);
+});
+
+test('the four new prompts ask for ± and forbid column names; the Vietnamese prompt only gains the column-name sentence', () => {
+ assert.equal(createHash('sha256').update(translationPrompt).digest('hex'), 'cb3be1b6d73b1ddaba43438c0501c04e449db783ad1821e02b56209aeedb0305');
  for (const language of ['en', 'es', 'de', 'fr'] as const) {
   const prompt = translationPromptFor(language);
   assert.ok(prompt.includes('“上下 X%”“正负 X%”“±X%”要译成表示正负的写法（如 ±10%），不能只写 X%'), language);

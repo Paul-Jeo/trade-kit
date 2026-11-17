@@ -5,10 +5,12 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {translationPrompt, translationPromptFor} from './gemini.ts';
 
-// Checksum of the Vietnamese prompt at 9f87b6c, before phase 001.
-const VIETNAMESE_PROMPT_SHA256 = 'c18705f534c037d0967d990d1fd960e455a44d296dc2f701defb91410cd2522c';
+// Checksum of the Vietnamese prompt: the one at 9f87b6c plus one sentence asking not to write the
+// column name into the text (Yuri 2026-11-17: fix the column-name problem in Vietnamese too).
+const VIETNAMESE_PROMPT_SHA256 = 'cb3be1b6d73b1ddaba43438c0501c04e449db783ad1821e02b56209aeedb0305';
 
-test('the Vietnamese prompt is exactly the one used before phase 001', () => {
+test('the Vietnamese prompt is the one used before phase 001 plus the column-name sentence', () => {
+ assert.ok(translationPrompt.startsWith('你是中文到越南语的报价翻译器。') && translationPrompt.endsWith('text 里不要再写栏目名，也不要写成“栏目名: 内容”。返回每项的 id 和 text。'));
  assert.equal(createHash('sha256').update(translationPrompt).digest('hex'), VIETNAMESE_PROMPT_SHA256);
  assert.equal(translationPromptFor('vi'), translationPrompt);
  assert.equal(translationPromptFor(), translationPrompt);
