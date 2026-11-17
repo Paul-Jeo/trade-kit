@@ -64,8 +64,9 @@ export function translationFields(q: Quote, language: TranslationLanguage = 'vi'
  });
  // Legal names/contact identities are preserved, editable without being sent to Gemini.
  for(const k of ['name','partner','contact','address','partnerAddress'] as const){
-  const source=q.company[k];if(!source.trim())continue;
-  const value=companyText(q.company,k,language);
+  const source=q.company[k];const value=companyText(q.company,k,language);
+  // English, Spanish, German and French print the English name and address even when the Chinese is empty.
+  if(!source.trim()&&(vi||!value))continue;
   fields.push({id:`company/${k}`,path:['company',k],source,context:k.includes('Address')||k==='address'?'地址':'正式名称或联系人',mode:value?'preserve':k==='address'||k==='partnerAddress'?'translate':'preserve',...(value?{fixed:value}:{})});
  }
  for(const k of ['customer','customerContact'] as const)add(k,[k],q[k],'客户名称或联系人','preserve');

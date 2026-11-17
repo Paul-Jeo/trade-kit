@@ -98,7 +98,7 @@ export function PreparedOrderPreview({quote,view,saved,localization,version,erro
  const displayLocalization=localization??((lastLocalization.current?.language??'vi')===chosen?lastLocalization.current:undefined);
  return <aside className="live-preview">
   <div className="live-preview-heading"><h2>{docTypeNames[view]}预览</h2><div className="preview-language"><select aria-label="预览语言" value={view==='contract'?'bilingual':language} onChange={e=>{onReady(null);onLanguage(e.target.value as Language);}}>{view==='contract'?<option value="bilingual">中越对照</option>:languages.map(l=><option key={l} value={l}>{languageNames[l]}</option>)}</select>
-   {english==='none'&&<TranslationPreview key={chosen==='zh'?'vi':chosen} quote={quote} language={chosen==='zh'?'vi':chosen} saved={saved} compact embedded autoStart={view!=='contract'&&translated} onLocalization={onLocalization} onTranslationAvailable={setAvailable} renderGenerate={button=>view==='contract'&&translationTarget?createPortal(button,translationTarget):null}/>}
+   {english==='none'&&<TranslationPreview key={chosen==='zh'?'vi':chosen} quote={quote} language={chosen==='zh'?'vi':chosen} saved={saved} compact embedded onLocalization={onLocalization} onTranslationAvailable={setAvailable} renderGenerate={button=>translated&&translationTarget?createPortal(button,translationTarget):null}/>}
   </div></div>
   <div className="order-preview-notices">
   {view==='contract'&&usesEnglishIdentity(language)&&<p role="status">合同目前只有中文越南文对照版。其他单据可以出{languageNames[language]}，一键下载全部单据时不含合同。</p>}
@@ -106,7 +106,7 @@ export function PreparedOrderPreview({quote,view,saved,localization,version,erro
   {english==='profile'&&<p role="alert">请先在公司资料里填英文名称和地址，{name}单据要用到。<Link className="btn quiet" to="/settings">去填写</Link></p>}
   {english==='fill'&&<p role="alert">这张订单还没有英文名称和地址。<button className="btn" onClick={()=>{if(profile)updateQuote(quote.id,q=>fillEnglishIdentity(q,profile));}}>用公司资料里的英文名称和地址</button></p>}
   {!!errors.length&&<div className="preview-validation"><strong>还有 {errors.length} 项需要填写</strong><ul>{errors.map((issue,i)=><li key={i}><span>{issue.message}</span> <button onClick={()=>onLocate(issue)}>去填写</button></li>)}</ul></div>}
-  {english==='none'&&translated&&available===false&&<p role="status">{view==='contract'?'销售合同是中越对照，需要先翻译成越南文':`需要先生成最新${name}`}</p>}
+  {english==='none'&&translated&&available===false&&<p role="status">{view==='contract'?'销售合同是中越对照，需要先翻译成越南文。':`这张订单还没有最新的${name}，点下面的按钮开始翻译（会用掉翻译次数）。`}</p>}
   <div className="order-preview-translate-action" ref={setTranslationTarget}/>
   </div>
   {english==='none'&&!errors.length&&(!translated||displayLocalization)&&<LivePdf key={`${view}:${chosen}`} quote={quote} view={view} localization={translated?displayLocalization:undefined} enabled={saved&&(!translated||!!localization)} disabledReason={translated&&!localization?`等待最新${name}`:'正在保存…'} onReady={onReady} prepared={{version,error:error(chosen),retry}}/>}

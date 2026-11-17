@@ -1,4 +1,4 @@
-import {applyTranslations, type Localization} from '../src/localization.ts';
+import {applyTranslations, usesEnglishIdentity, type Localization} from '../src/localization.ts';
 import type {DocType, Quote} from '../src/domain.ts';
 import {documentView, packingSummary} from '../src/documents.ts';
 
@@ -7,6 +7,8 @@ import {documentView, packingSummary} from '../src/documents.ts';
 export function buildRenderInput(q: Quote, layout: Quote['template']['layout'], localization?: Localization, view?: DocType) {
   const language = localization?.language ?? "vi";
   const source = localization ? applyTranslations(q, localization.entries, language) : q;
+  // English, Spanish, German and French print the snapshot's English name and address as saved.
+  if (localization && usesEnglishIdentity(language)) source.company = {...source.company, name: q.company.nameEn ?? "", address: q.company.addressEn ?? ""};
   const shown: Quote = view ? documentView(source, view) : source;
   if (q.docType === "order") shown.template = {...shown.template, layout};
   // A contract prints Chinese and Vietnamese side by side, so it keeps both versions.

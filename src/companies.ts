@@ -38,11 +38,12 @@ export function upgradeCompanies(data: Data): Data {
     // short name the screens used, so saving any profile is never blocked by it.
     if (!p.name.trim() && !orders(id).length) return undefined;
     const name = p.name.trim() ? p.name : sellerNames[id];
-    // An empty bank account or registration number in settings takes the value printed on
-    // this seller's most recently saved order; values in settings are kept as they are.
-    const latest = orders(id).filter(q => q.doc).sort((a, b) => b.updated.localeCompare(a.updated))[0]?.doc;
-    const registration = p.registration.trim() || !latest ? p.registration : latest.sellerRegistration;
-    const account = Object.values(p.bank).some(v => v.trim()) || !latest?.bank ? p.bank : latest.bank;
+    // An empty bank account or registration number in settings takes the value of this seller's
+    // most recently saved order that has one; each looks back on its own. Values in settings stay.
+    const saved = orders(id).flatMap(q => q.doc ? [{updated: q.updated, doc: q.doc}] : []).sort((a, b) => b.updated.localeCompare(a.updated)).map(x => x.doc);
+    const filled = (b?: BankInfo) => !!b && Object.values(b).some(v => v.trim());
+    const registration = p.registration.trim() ? p.registration : saved.find(d => d.sellerRegistration?.trim())?.sellerRegistration ?? p.registration;
+    const account = filled(p.bank) ? p.bank : saved.find(d => filled(d.bank))?.bank ?? p.bank;
     return {id, name, address: p.address, nameEn: '', addressEn: '',
       // Confirmed Vietnamese only when the stored name and address are the confirmed ones.
       nameVi: fixedCompanyText('name', p.name) ?? '', addressVi: fixedCompanyText('address', p.address) ?? '',

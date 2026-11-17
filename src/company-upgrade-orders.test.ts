@@ -1,5 +1,6 @@
-// Decision of 2026-11-16 (main session): when the old settings hold no bank account or
-// registration number for a seller, the upgrade takes them from that seller's latest order.
+// Decision of 2026-11-16 (main session), corrected after the second review: when the old settings
+// hold no bank account or registration number for a seller, the upgrade takes each from that
+// seller's latest order that has one.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {seed, type BankInfo, type Data} from './domain.ts';
@@ -20,7 +21,7 @@ function oldData(): Data {
 }
 const company = (d: Data, id: string) => upgradeCompanies(d).companies!.find(c => c.id === id)!;
 
-test('empty settings take the bank account and registration of the latest order', () => {
+test('empty settings take the bank account and registration of the latest order that has them', () => {
  const d = oldData(); const original = structuredClone(d);
  const dongming = company(d, 'dongming');
  assert.equal(dongming.registration, 'REG-3');
@@ -43,4 +44,16 @@ test('a seller without any order keeps them empty', () => {
  assert.equal(huawang.registration, '');
  assert.deepEqual(huawang.bank, {beneficiary: '', account: '', bank: '', swift: '', bankAddress: ''});
  assert.deepEqual(upgradeCompanies(upgradeCompanies(d)), upgradeCompanies(d), 'running it again changes nothing');
+});
+
+test('an empty latest order is skipped; bank account and registration each look further back on their own', () => {
+ const d = oldData();
+ const newest = d.quotes.find(q => q.updated.startsWith('2026-11-03'))!;
+ newest.doc!.sellerRegistration = ' ';
+ newest.doc!.bank = {beneficiary: '', account: '', bank: '', swift: '', bankAddress: ''};
+ const middle = d.quotes.find(q => q.updated.startsWith('2026-11-02'))!;
+ middle.doc!.sellerRegistration = '';
+ const dongming = company(d, 'dongming');
+ assert.deepEqual(dongming.bank, account('2'), 'the account comes from the newest order that has one');
+ assert.equal(dongming.registration, 'REG-1', 'the registration looks further back on its own');
 });
