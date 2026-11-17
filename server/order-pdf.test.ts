@@ -90,8 +90,8 @@ test('all five validated order views produce real PDFs without a database', () =
 });
 
 
-test('global layout overrides stored formal layout for every existing order view',()=>{
- const {data,q}=fixture();q.template.layout='formal';
+test('global layout overrides stored formal layout for every order saved before company profiles',()=>{
+ const {data,q}=fixture();delete q.companyId;q.template.layout='formal';
  for(const layout of ['formal','dongming'] as const) {
   const settings={...data.documentSettings!,layout};
   for(const view of docTypes)assert.equal(buildRenderInput(q,orderLayout(q,settings),view==='contract'?translated(q):undefined,view).template.layout,layout);

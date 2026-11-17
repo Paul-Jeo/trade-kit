@@ -164,7 +164,7 @@ test('workspace accent defaults affect new orders and validate strictly',()=>{
  const {d,q}=order();const original=structuredClone(q.template);
  d.documentSettings={...d.documentSettings!,layout:'dongming',accent:'#6B2737'};
  validateData(d);const next=createOrder(d.templates[0],d);
- assert.equal(next.template.layout,undefined);assert.equal(next.template.accent,'#6B2737');assert.deepEqual(q.template,original);
+ assert.equal(next.template.layout,'dongming');assert.equal(next.template.accent,'#6B2737');assert.deepEqual(q.template,original);
  for(const bad of [{layout:'unknown'},{accent:'red'},{accent:123}]) {
   assert.throws(()=>validateData({...d,documentSettings:{...d.documentSettings,...bad}}));
  }
@@ -209,19 +209,20 @@ test('new order defaults do not rewrite old orders or their copies',()=>{
  assert.deepEqual(copy.doc!.docs!.quotation.terms.map(t=>t.text),q.doc!.docs!.quotation.terms.map(t=>t.text));
 });
 
-test('orders use their company layout; legacy quotes keep their template',()=>{
- const {d,q}=order();delete q.template.layout;
- assert.equal(orderLayoutIn(d,q),'formal');
- const data=updateCompany(d,'huawang',p=>{p.layout='dongming';});
- assert.equal(orderLayoutIn(data,q),'formal');q.companyId='huawang';assert.equal(orderLayoutIn(data,q),'dongming');
+test('orders keep the layout of their company when created; legacy quotes keep their template',()=>{
+ const {d,q}=order();
+ assert.equal(q.template.layout,'formal');assert.equal(orderLayoutIn(d,q),'formal');
+ const data=updateCompany(d,q.companyId!,p=>{p.layout='dongming';});
+ assert.equal(orderLayoutIn(data,q),'formal','a saved order keeps its layout');
+ assert.equal(createOrder(data.templates[0],data,q.companyId).template.layout,'dongming','new orders take the new layout');
  delete q.docType;q.template.layout='standard';assert.equal(orderLayoutIn(data,q),'standard');
 });
-test('all orders inherit the workspace layout; legacy quotes do not',()=>{
- const {q,d}=order();delete q.template.layout;
+test('orders saved before company profiles follow the old workspace layout; legacy quotes do not',()=>{
+ const {q,d}=order();delete q.companyId;q.template.layout='formal';
  assert.equal(orderLayout(q,d.documentSettings),'formal');
  d.documentSettings!.layout='dongming';assert.equal(orderLayout(q,d.documentSettings),'dongming');
- q.template.layout='formal';assert.equal(orderLayout(q,d.documentSettings),'dongming');
- delete q.docType;delete q.template.layout;assert.equal(orderLayout(q,d.documentSettings),undefined);
+ delete q.template.layout;assert.equal(orderLayout(q,d.documentSettings),'dongming');
+ delete q.docType;assert.equal(orderLayout(q,d.documentSettings),undefined);
 });
 
 test('orders retain Zalo and include freight and insurance for each document',()=>{

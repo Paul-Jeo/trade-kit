@@ -1,11 +1,11 @@
 import Decimal from 'decimal.js';
-import {companiesOf, companySnapshot, findCompany, orderCompany, orderCompanyId} from './companies.ts';
+import {companiesOf, companySnapshot, findCompany, orderCompanyId} from './companies.ts';
 import {createQuote, orderProductColumns, product, scheme, today, uid, validDecimal, type BankInfo, type Company, type CompanyProfile, type ContractDefaults, type Data, type DocEntry, type DocType, type DocumentSettings, type PackingInfo, type Product, type Quote, type SellerKey, type SellerProfile, type Template, type TradeDocument} from './domain.ts';
 
 export const docTypes: DocType[] = ['quotation', 'proforma', 'contract', 'commercial', 'packing'];
 export const orderDocumentTypes = (q: Quote): DocType[] => q.schemes[0].products.length > 0 && q.schemes[0].products.every(p => p.quoteOnly) ? ['quotation'] : docTypes;
 export const docPrefixes: Record<DocType, string> = { quotation: 'QT-', proforma: 'PI-', contract: 'SC-', commercial: 'CI-', packing: 'PL-' };
-export const sellerNames: Record<SellerKey, string> = { dongming: '东明', huawang: '华旺' };
+export {sellerNames} from './companies.ts';
 export const isQuotation = (q: Quote) => !q.docType;
 export const isOrder = (q: Quote) => q.docType === 'order';
 
@@ -44,7 +44,7 @@ export function createOrder(template: Template, data: Data, companyId?: string):
   const settings = documentSettings(data);
   const previous = data.quotes.find(isOrder);
   const profile = findCompany(data, companyId ?? (previous ? orderCompanyId(previous) : 'dongming')) ?? companiesOf(data)[0];
-  const q = createQuote({ ...template, layout: undefined, accent: profile.accent, ...(profile.logo ? { logo: profile.logo } : {}) }, data.company, []);
+  const q = createQuote({ ...template, layout: profile.layout, accent: profile.accent, ...(profile.logo ? { logo: profile.logo } : {}) }, data.company, []);
   const serial = nextOrderSerial(data.quotes, q.date);
   q.docType = 'order'; q.number = `OR-${serial}`; q.mode = 'order'; q.extras = []; delete q.sharedTerms;
   q.companyId = profile.id;
@@ -142,11 +142,15 @@ export function orderProducts(q: Quote) {
   }).join('、');
 }
 
-// Orders use their company's layout; legacy multi-option quotes keep their template.
-export function orderLayout(q: Quote, settings?: DocumentSettings, company?: CompanyProfile): Template['layout'] {
-  return q.docType === 'order' ? company?.layout ?? settings?.layout ?? 'formal' : q.template.layout;
+// An order made from a company profile keeps the layout it was created with. Orders saved
+// before company profiles existed follow the workspace layout chosen back then; that old
+// setting is no longer edited, so later profile changes leave both kinds alone.
+// Legacy multi-option quotes keep their template.
+export function orderLayout(q: Quote, settings?: DocumentSettings): Template['layout'] {
+  if (q.docType !== 'order') return q.template.layout;
+  return q.companyId && q.template.layout ? q.template.layout : settings?.layout ?? 'formal';
 }
-export const orderLayoutIn = (data: Data, q: Quote) => orderLayout(q, data.documentSettings, orderCompany(data, q));
+export const orderLayoutIn = (data: Data, q: Quote) => orderLayout(q, data.documentSettings);
 
 // Older orders cannot distinguish an omitted Zalo from a deliberately cleared value.
 // Orders made from a company profile already carry that company's Zalo.

@@ -10,8 +10,16 @@ export class ApiError extends Error {
     this.status = status;
   }
 }
-// checkCompanies: a whole workspace must name existing seller companies; a single quote
-// sent for saving or PDF is checked without the workspace, so it skips that check.
+// Without saved profiles the two original sellers are the companies.
+export const workspaceCompanyIds = (companies?: { id: string }[] | null): string[] =>
+  companies?.map((c) => c.id) ?? ["dongming", "huawang"];
+// An order must name a seller and an owner that exist among the workspace companies.
+export function checkQuoteCompanies(q: any, companyIds: string[]) {
+  if (q.doc && !companyIds.includes(q.doc.seller)) throw new ApiError(400, "卖方对应的公司资料不存在");
+  if (q.companyId !== undefined && !companyIds.includes(q.companyId)) throw new ApiError(400, "订单所属的公司资料不存在");
+}
+// checkCompanies: a whole workspace must name existing seller companies. A single quote
+// is checked here without the workspace; saving one checks companies in its transaction.
 export function validateData(value: unknown, checkCompanies = true): Data {
   const fail = (message: string): never => {
     throw new ApiError(400, message);
@@ -295,8 +303,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
     unique(arr(d.companies, 200));
     d.companies.forEach(profile);
   }
-  // Without saved profiles the two original sellers are the companies.
-  const companyIds: string[] = d.companies?.map((c: any) => c.id) ?? ["dongming", "huawang"];
+  const companyIds = workspaceCompanyIds(d.companies);
   unique(arr(d.quotes, 1000));
   d.quotes.forEach((q: any) => {
     keys(q, [
@@ -345,10 +352,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
     unique(arr(q.schemes, 30));
     if (q.docType !== undefined || q.doc !== undefined) order(q);
     if (q.companyId !== undefined) id(q.companyId);
-    if (checkCompanies) {
-      if (q.doc && !companyIds.includes(q.doc.seller)) fail("卖方对应的公司资料不存在");
-      if (q.companyId !== undefined && !companyIds.includes(q.companyId)) fail("订单所属的公司资料不存在");
-    }
+    if (checkCompanies) checkQuoteCompanies(q, companyIds);
     q.schemes.forEach((s: any) => {
       keys(s, [
         "id",

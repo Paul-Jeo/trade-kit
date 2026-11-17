@@ -16,7 +16,7 @@ test('formal templates are accepted and new orders default to formal', () => {
   validateTemplateConfig({ ...fixture.template, layout: 'formal' });
   const data = { company: fixture.company, quotes: [], documentSettings: undefined } as any;
   const order = createOrder(fixture.template, data);
-  assert.equal(order.template.layout, undefined);
+  assert.equal(order.template.layout, 'formal');
   assert.equal(orderLayout(order), 'formal');
   assert.equal(fixture.template.layout, undefined);
   assert.equal(orderLayout(createOrder({ ...fixture.template, layout: 'dongming' }, data)), 'formal');

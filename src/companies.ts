@@ -18,6 +18,8 @@ export function newCompany(): CompanyProfile {
 
 // The one place that decides which company an order belongs to.
 export const orderCompanyId = (q: Quote): string => q.companyId || q.doc?.seller || 'dongming';
+// What the screens called the two original sellers before company profiles existed.
+export const sellerNames: Record<SellerKey, string> = { dongming: '东明', huawang: '华旺' };
 
 // Workspaces saved before company profiles existed get the two original sellers.
 // Only adds `companies`; running it again returns the same data.
@@ -29,9 +31,14 @@ export function upgradeCompanies(data: Data): Data {
     huawang: {name: c.partner, address: c.partnerAddress, contact: '', phone: '', email: '', registration: '', bank: bank()},
   };
   const partner = settings?.partner ?? {name: c.partner, address: c.partnerAddress};
-  const make = (id: SellerKey): CompanyProfile => {
+  const orders = (id: SellerKey) => data.quotes.filter(q => orderCompanyId(q) === id);
+  const make = (id: SellerKey): CompanyProfile | undefined => {
     const p = settings?.profiles?.[id] ?? fallback[id];
-    return {id, name: p.name, address: p.address, nameEn: '', addressEn: '',
+    // A seller saved without a name is left out unless orders use it; then it keeps the
+    // short name the screens used, so saving any profile is never blocked by it.
+    if (!p.name.trim() && !orders(id).length) return undefined;
+    const name = p.name.trim() ? p.name : sellerNames[id];
+    return {id, name, address: p.address, nameEn: '', addressEn: '',
       // Confirmed Vietnamese only when the stored name and address are the confirmed ones.
       nameVi: fixedCompanyText('name', p.name) ?? '', addressVi: fixedCompanyText('address', p.address) ?? '',
       // Orders of either seller used to carry the workspace contact details.
@@ -39,7 +46,7 @@ export function upgradeCompanies(data: Data): Data {
       partner: partner.name, partnerAddress: partner.address, defaults: defaultCompanyDefaults(), logo: '',
       layout: settings?.layout ?? 'formal', accent: settings?.accent ?? '#194D85', language: 'vi', disabled: false};
   };
-  return {...data, companies: [make('dongming'), make('huawang')]};
+  return {...data, companies: [make('dongming'), make('huawang')].filter((x): x is CompanyProfile => !!x)};
 }
 export const companiesOf = (data: Data): CompanyProfile[] => upgradeCompanies(data).companies!;
 export const findCompany = (data: Data, id: string) => companiesOf(data).find(c => c.id === id);

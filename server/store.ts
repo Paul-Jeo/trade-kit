@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import type { Data, Quote } from "../src/domain.ts";
 import { collectImages } from "./images.ts";
 import { persistImage } from "./asset-store.ts";
-import { ApiError, validateData } from "./validation.ts";
+import { ApiError, checkQuoteCompanies, validateData, workspaceCompanyIds } from "./validation.ts";
 export const workspaceId = process.env.QUOTE_WORKSPACE_ID || "local";
 export const hash = (value: unknown) =>
   createHash("sha256")
@@ -115,7 +115,7 @@ export class Store {
     if (!["published", "inactive"].includes(q.template.status))
       throw new ApiError(400, "报价应引用已发布模板");
     if (q.docType === "order") {
-      // Accent is an order snapshot; layout is resolved from workspace settings.
+      // Accent and layout are order snapshots; the template version is checked without them.
       const base = await c.query("SELECT data FROM template_versions WHERE workspace_id=$1 AND template_id=$2 AND version=$3", [workspaceId, q.template.id, q.template.version]);
       if (!base.rowCount) await this.template(c, q.template, role);
       else {
@@ -242,11 +242,13 @@ export class Store {
     await this.migrate();
     return this.transaction(async (c) => {
       const r = await c.query(
-        "SELECT revision FROM workspace_state WHERE workspace_id=$1 FOR UPDATE",
+        "SELECT revision,data->'companies' AS companies FROM workspace_state WHERE workspace_id=$1 FOR UPDATE",
         [workspaceId],
       );
       const state = r.rows[0];
       if (!state) throw new ApiError(404, "报价不存在");
+      // The seller and owner must exist; the lock keeps the company list from changing meanwhile.
+      checkQuoteCompanies(q, workspaceCompanyIds(state.companies));
       const selected = await c.query(
         `SELECT (r.data-'updated'-'previewRevision')||h.metadata AS quote FROM quote_heads h
          JOIN quote_revisions r ON r.workspace_id=h.workspace_id AND r.quote_id=h.quote_id AND r.revision=h.revision
