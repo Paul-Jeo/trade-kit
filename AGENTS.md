@@ -15,6 +15,16 @@
 - 渲染单个 PDF：`python3 server/pdf/render.py out.pdf < data.json`。
 - 如果沙箱不允许启动数据库或端口，测试跑不了就如实说明，不要改测试去绕过。
 
+## 一期踩过的坑（2026-11-17）
+
+- 先 `npm run build` 再跑测试：有一条测试检查构建出来的页面，没有 `dist/` 时会失败。
+- 一期的四组保护测试（`server/legacy-pdf-freeze.test.ts`、`server/vietnamese-freeze.test.ts`、`src/company-upgrade.test.ts`、`server/open-access.test.ts`）和 `tests/freeze/` 的基准文件不许改断言；越南语单据文字比对依赖字体，换了字体的电脑会显示“跳过”。
+- 本机起测试数据库时，PostgreSQL 的套接字路径不能超过 103 个字符；临时目录很深时用 `-k ''` 只开端口。端口先查有没有被占。
+- 界面实测要连自己起的数据库和端口；不想花翻译次数时，翻译进程用 `node --import <假响应脚本>` 拦下对外请求，不要连真实翻译服务。
+- 本机的 Playwright 没装自带浏览器，用 `chromium.launch({channel: 'chrome'})` 调本机 Chrome。
+- 订单的版式是订单快照（`template.layout`，有 `companyId` 的订单才算）；一期之前的旧订单按 `documentSettings.layout` 解析，这个旧设置不要再改。
+- 越南语的译文策略名 `gemini-vi-v3`、提示词和固定译文一字不改；新语言各用自己的策略名，查译文时一定带上语言。
+
 ## 规矩
 
 1. 界面文字给不懂技术的外贸业务员看：用短句白话。不要出现"接口、请求、同步、副本、修订、字段、校验、JSON"等技术词，也不要显示原始错误信息。

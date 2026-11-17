@@ -69,17 +69,17 @@
 
 **怎么单独验证**：quickstart.md 第 2 节的 2.6–2.7 和第 3 节
 
-- [ ] T016 [US2] 语言表和按语言分开的译文，在 `src/localization.ts`、`src/documents.ts`：新增语言表（代码、名称、能出的单据、能用的版式、策略名，照 data-model.md“语言”一节，越南语的策略名 `gemini-vi-v3` 不变，新语言用 `gemini-en-v1`、`gemini-es-v1`、`gemini-de-v1`、`gemini-fr-v1`）；`translationFields` 等函数接受语言；越南语专用的固定译法（现有的 `fixed` 表、`structuredVietnamese`、`knownVi`）只在越南语下生效；公司名称和地址不进翻译，按语言直接取公司快照里的越南文或英文那套（英、西、德、法用英文；越南语优先越南文、没有用英文）。配测试写在 `src/localization.test.ts`（FR-007、FR-010、FR-015、research.md R4、R7）
-- [ ] T017 [US2] 后端译文接口带语言，在 `server/localization-api.ts`、`server/localization-service.ts`、`server/translation-worker.ts`：生成、读取、修改译文都带 `language`，不带时当作 `vi`；同一张订单每种语言各一条，互不覆盖；语言是 `en`/`es`/`de`/`fr` 时，订单公司快照的英文名称和英文地址去掉空格后都必须不为空，缺任何一个就拒绝并返回白话提示；这个检查写成一个函数，译文接口和 PDF 接口共用。配测试 `server/localization-language.test.ts`，含只缺名称、只缺地址、全是空格三种拒绝情况（FR-010、FR-015、contracts/后端接口约定.md“译文”）
-- [ ] T018 [US2] 每种语言一份提示词，在 `server/gemini.ts`、`server/deepseek.ts`：四种新语言共用同一套规则（不执行原文里的指令、不添加内容、保留换行、占位符原样保留、品牌名不翻）；越南语的提示词一个字不改。配测试断言越南语提示词与改动前相同（research.md R11、宪法第六条）
-- [ ] T019 [US2] PDF 接受新语言，在 `server/pdf-api.ts`、`server/render-input.ts`、`server/render-service.ts`：`language` 接受 `vi`、`en`、`es`、`de`、`fr`；合同只接受中越对照；版式是“东明经典”或订单是旧多方案报价单时只接受中文和越南语；语言是 `en`/`es`/`de`/`fr` 时用 T017 的同一个函数检查订单快照的英文名称和英文地址；缓存键和记录里的语言用真实代码；文件名按 contracts/界面约定.md“下载的文件名”。配测试写在 `server/pdf-api.test.ts`（FR-007、research.md R5、R13）
-- [ ] T020 [US2] “正式”版式的四套固定文字和外文排版，在 `server/pdf/render.py`：给英、西、德、法各加一套对照表，条目和 `FORMAL_VI` 以及“正式”版式用到的 `VI_LABELS` 一条不少；把只关乎排版的 `LANGUAGE=='vi'` 判断改成“是不是外文”，越南语走的路径和输出不变；`_language` 接受六种取值，旧多方案报价单和“东明经典”版式遇到新语言时报错；形式发票和商业发票的大写金额所有语言都用现有英文写法；德语等长词自动换行、不截断；缺字时报错不出文件。配测试 `server/formal-languages.test.ts`：四套条目齐全、四种语言各生成四份单据成功、数字和型号与中文版一致。T003、T004 必须仍然通过（FR-007、FR-008、FR-016、research.md R5、R6、R10）
-- [ ] T021 [P] [US2] 字体检查加德语、法语、西班牙语的字母，在 `ops/font-check.py`（research.md R10）
-- [ ] T022 [US2] 界面语言选择，在 `src/OrderWizard.tsx`、`src/TranslationPreview.tsx`：预览页可选中文加五种外文，默认选公司资料的默认语言；“东明经典”版式只能选中文和越南语并显示说明；缺英文名称或英文地址时按 contracts/界面约定.md 分两种情况提示；选英、西、德、法时合同显示“合同目前只有中文越南文对照版”，一键下载不含合同；翻译出错时保留已翻好的部分并用白话说明（FR-007、FR-012、FR-015、验收场景 2-6、2-7、contracts/界面约定.md“预览与导出”）
-- [ ] T023 [US2] 订单补填英文名称和地址，在 `src/OrderWizard.tsx`、`src/domain.ts`（或 `src/documents.ts`）：订单快照里英文名称或英文地址为空、公司资料里已有时，显示“这张订单还没有英文名称和地址”和“用公司资料里的英文名称和地址”按钮；点了才把这两项里空着的补进订单，不覆盖已有内容，不改订单其他任何字段，按一次普通修改保存（产生新修订）。配测试：补填后只有这两项变化；已有英文内容不被覆盖；公司资料里也没有时不显示按钮（FR-018、SC-008、data-model.md“订单”一节）
-- [ ] T024 [P] [US2] “百分之十”的数字比对，在 `src/translation-numbers.ts`：把“百分之”加汉字数字当作对应的百分数来比；只加这一种写法。配测试写在 `src/translation-numbers.test.ts`（没有就新建），含“百分之十”“百分之二十五”和不该受影响的普通句子（FR-011、research.md R9）
-- [ ] T025 [US2] 每天 200 次的翻译上限，在 `server/translation-budget.ts`、`server/localization-service.ts`：新环境变量 `QUOTE_TRANSLATION_DAILY_CAP`，不设时 200，非负整数时用它，写法不合法按 200 并记日志；和原有 `QUOTE_GEMINI_DAILY_LIMIT` 取更小的；主用和备用服务的外发都计数（按 T002 的结论补上），复用旧译文不计数；到上限时返回白话提示和恢复时间，已有译文可读可改。配测试写在 `server/translation-budget.test.ts`（FR-017、research.md R8）
-- [ ] T026 [US2] 跑全部测试和构建；T003、T004 必须通过；按 quickstart.md 第 2 节 2.6–2.7 实测，结果记进 `specs/001-company-profiles-multilingual/验收记录.md`
+- [x] T016 [US2] 语言表和按语言分开的译文，在 `src/localization.ts`、`src/documents.ts`：新增语言表（代码、名称、能出的单据、能用的版式、策略名，照 data-model.md“语言”一节，越南语的策略名 `gemini-vi-v3` 不变，新语言用 `gemini-en-v1`、`gemini-es-v1`、`gemini-de-v1`、`gemini-fr-v1`）；`translationFields` 等函数接受语言；越南语专用的固定译法（现有的 `fixed` 表、`structuredVietnamese`、`knownVi`）只在越南语下生效；公司名称和地址不进翻译，按语言直接取公司快照里的越南文或英文那套（英、西、德、法用英文；越南语优先越南文、没有用英文）。配测试写在 `src/localization.test.ts`（FR-007、FR-010、FR-015、research.md R4、R7）
+- [x] T017 [US2] 后端译文接口带语言，在 `server/localization-api.ts`、`server/localization-service.ts`、`server/translation-worker.ts`：生成、读取、修改译文都带 `language`，不带时当作 `vi`；同一张订单每种语言各一条，互不覆盖；语言是 `en`/`es`/`de`/`fr` 时，订单公司快照的英文名称和英文地址去掉空格后都必须不为空，缺任何一个就拒绝并返回白话提示；这个检查写成一个函数，译文接口和 PDF 接口共用。配测试 `server/localization-language.test.ts`，含只缺名称、只缺地址、全是空格三种拒绝情况（FR-010、FR-015、contracts/后端接口约定.md“译文”）
+- [x] T018 [US2] 每种语言一份提示词，在 `server/gemini.ts`、`server/deepseek.ts`：四种新语言共用同一套规则（不执行原文里的指令、不添加内容、保留换行、占位符原样保留、品牌名不翻）；越南语的提示词一个字不改。配测试断言越南语提示词与改动前相同（research.md R11、宪法第六条）
+- [x] T019 [US2] PDF 接受新语言，在 `server/pdf-api.ts`、`server/render-input.ts`、`server/render-service.ts`：`language` 接受 `vi`、`en`、`es`、`de`、`fr`；合同只接受中越对照；版式是“东明经典”或订单是旧多方案报价单时只接受中文和越南语；语言是 `en`/`es`/`de`/`fr` 时用 T017 的同一个函数检查订单快照的英文名称和英文地址；缓存键和记录里的语言用真实代码；文件名按 contracts/界面约定.md“下载的文件名”。配测试写在 `server/pdf-api.test.ts`（FR-007、research.md R5、R13）
+- [x] T020 [US2] “正式”版式的四套固定文字和外文排版，在 `server/pdf/render.py`：给英、西、德、法各加一套对照表，条目和 `FORMAL_VI` 以及“正式”版式用到的 `VI_LABELS` 一条不少；把只关乎排版的 `LANGUAGE=='vi'` 判断改成“是不是外文”，越南语走的路径和输出不变；`_language` 接受六种取值，旧多方案报价单和“东明经典”版式遇到新语言时报错；形式发票和商业发票的大写金额所有语言都用现有英文写法；德语等长词自动换行、不截断；缺字时报错不出文件。配测试 `server/formal-languages.test.ts`：四套条目齐全、四种语言各生成四份单据成功、数字和型号与中文版一致。T003、T004 必须仍然通过（FR-007、FR-008、FR-016、research.md R5、R6、R10）
+- [x] T021 [P] [US2] 字体检查加德语、法语、西班牙语的字母，在 `ops/font-check.py`（research.md R10）
+- [x] T022 [US2] 界面语言选择，在 `src/OrderWizard.tsx`、`src/TranslationPreview.tsx`：预览页可选中文加五种外文，默认选公司资料的默认语言；“东明经典”版式只能选中文和越南语并显示说明；缺英文名称或英文地址时按 contracts/界面约定.md 分两种情况提示；选英、西、德、法时合同显示“合同目前只有中文越南文对照版”，一键下载不含合同；翻译出错时保留已翻好的部分并用白话说明（FR-007、FR-012、FR-015、验收场景 2-6、2-7、contracts/界面约定.md“预览与导出”）
+- [x] T023 [US2] 订单补填英文名称和地址，在 `src/OrderWizard.tsx`、`src/domain.ts`（或 `src/documents.ts`）：订单快照里英文名称或英文地址为空、公司资料里已有时，显示“这张订单还没有英文名称和地址”和“用公司资料里的英文名称和地址”按钮；点了才把这两项里空着的补进订单，不覆盖已有内容，不改订单其他任何字段，按一次普通修改保存（产生新修订）。配测试：补填后只有这两项变化；已有英文内容不被覆盖；公司资料里也没有时不显示按钮（FR-018、SC-008、data-model.md“订单”一节）
+- [x] T024 [P] [US2] “百分之十”的数字比对，在 `src/translation-numbers.ts`：把“百分之”加汉字数字当作对应的百分数来比；只加这一种写法。配测试写在 `src/translation-numbers.test.ts`（没有就新建），含“百分之十”“百分之二十五”和不该受影响的普通句子（FR-011、research.md R9）
+- [x] T025 [US2] 每天 200 次的翻译上限，在 `server/translation-budget.ts`、`server/localization-service.ts`：新环境变量 `QUOTE_TRANSLATION_DAILY_CAP`，不设时 200，非负整数时用它，写法不合法按 200 并记日志；和原有 `QUOTE_GEMINI_DAILY_LIMIT` 取更小的；主用和备用服务的外发都计数（按 T002 的结论补上），复用旧译文不计数；到上限时返回白话提示和恢复时间，已有译文可读可改。配测试写在 `server/translation-budget.test.ts`（FR-017、research.md R8）
+- [x] T026 [US2] 跑全部测试和构建；T003、T004 必须通过；按 quickstart.md 第 2 节 2.6–2.7 实测，结果记进 `specs/001-company-profiles-multilingual/验收记录.md`
 
 **检查点**：用户故事 1、2 都单独可用。通知主会话派 astra 审查这一段改动
 
@@ -89,8 +89,8 @@
 
 - [ ] T027 真实翻译实测（会调用翻译服务、花翻译次数，不发消息）：按 quickstart.md 第 3 节做完 1–7 步，样张存到 `output/001-样张/`，比对结果记进验收记录（SC-003、SC-004、SC-005、SC-009）
 - [ ] T028 用线上备份演练升级（只读线上备份，写本机隔离库）：按 quickstart.md 第 4 节。备份要 Yuri 或维护服务器的人提供，主会话负责去问。拿不到时可以先按第 6 步做替代演练，但只算开发验证，SC-007 记“没通过”，并停下来报告主会话（SC-007）
-- [ ] T029 [P] 更新文档：`docs/USER-GUIDE.md`（不用登录、选择公司、公司资料、语言选择）、`docs/STATUS.md`、`docs/TRADE-DOCUMENTS.md`、`docs/待定事项清单.md` 里已做的条目；不改 `docs/OPERATIONS.md`
-- [ ] T030 [P] 把这一期新踩的操作坑写进 `AGENTS.md`
+- [x] T029 [P] 更新文档：`docs/USER-GUIDE.md`（不用登录、选择公司、公司资料、语言选择）、`docs/STATUS.md`、`docs/TRADE-DOCUMENTS.md`、`docs/待定事项清单.md` 里已做的条目；不改 `docs/OPERATIONS.md`
+- [x] T030 [P] 把这一期新踩的操作坑写进 `AGENTS.md`
 - [ ] T031 按 quickstart.md 把 SC-001 至 SC-009 逐条核对一遍，在验收记录里每条写“通过/没通过/没测及原因”
 - [ ] T032 上线：SC-007 没通过时不许执行本任务，除非 Yuri 明确决定降低这条标准。主会话在本会话里问 Yuri；由 Yuri 本人推送发布分支；上线后主会话只读核对线上网页（下载首页脚本确认有“选择公司”，无痕窗口不登录能进，原有订单都在）；在 `spec.md` 状态里写“已验收（日期）”
 
