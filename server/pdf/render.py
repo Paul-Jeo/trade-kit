@@ -45,6 +45,8 @@ DOC_HEADINGS={'quotation':('客户与贸易信息','产品报价明细','条款�
 REGISTRATION_LABELS={'dongming':'统一社会信用代码：','huawang':'企业注册号：'}
 # Sellers added as company profiles use the mainland registration label.
 def registration_label(seller):return REGISTRATION_LABELS.get(seller,'统一社会信用代码：')
+# The two original sellers keep the Vietnamese contact title; other companies name a local contact.
+def partner_label(seller):return '越南业务联系方' if seller in REGISTRATION_LABELS else '当地联系方'
 VI_LABELS={
  '形 式 发 票':'HÓA ĐƠN CHIẾU LỆ','买方与交易信息':'Thông tin bên mua và giao dịch','产品明细':'Chi tiết sản phẩm','付款与备注':'Thanh toán và ghi chú',
  '统一社会信用代码：':'Mã số doanh nghiệp: ','企业注册号：':'Mã số doanh nghiệp: ','买方':'Bên mua','买方地址':'Địa chỉ bên mua','税号/注册号':'Mã số thuế / Mã số doanh nghiệp',
@@ -59,7 +61,7 @@ VI_LABELS={
  '收货人':'Người nhận hàng','收货人地址':'Địa chỉ người nhận hàng','发票号':'Số hóa đơn','合同号/PI 号':'Số hợp đồng / PI','原产地':'Xuất xứ','装箱单号':'Số phiếu đóng gói',
  '运输信息':'Thông tin vận chuyển','运输方式':'Phương thức vận chuyển','起运地':'Nơi đi','目的地':'Nơi đến','车牌号/船名航次':'Biển số xe / Tên tàu, chuyến','发货日期':'Ngày giao hàng','唛头':'Ký mã hiệu',
  '序号':'STT','数量':'Số lượng','品名':'Tên hàng','型号/规格':'Mã hàng / Quy cách','包装':'Đóng gói','每箱数量':'Số lượng mỗi thùng','箱数':'Số thùng','净重(KG)':'Trọng lượng tịnh (KG)','毛重(KG)':'Tổng trọng lượng (KG)','体积(CBM)':'Thể tích (CBM)','合计':'Tổng cộng','发货人签章':'Người gửi hàng ký tên, đóng dấu',
- '报 价 单':'BẢNG BÁO GIÁ','报价单 / QUOTATION':'BẢNG BÁO GIÁ / QUOTATION','越南业务联系方':'Đầu mối liên hệ tại Việt Nam',
+ '报 价 单':'BẢNG BÁO GIÁ','报价单 / QUOTATION':'BẢNG BÁO GIÁ / QUOTATION','越南业务联系方':'Đầu mối liên hệ tại Việt Nam','当地联系方':'Đầu mối liên hệ tại địa phương',
  '客户与贸易信息':'Thông tin khách hàng và thương mại','产品报价明细':'Chi tiết báo giá','条款与说明':'Điều khoản và ghi chú',
  '地址：':'Địa chỉ: ','联系人：':'Liên hệ: ','电话：':'Điện thoại: ','电子邮箱：':'Email: ',
  '客户':'Khách hàng','联系人':'Liên hệ','客户联系电话':'Điện thoại khách hàng','报价方式':'Điều kiện thương mại','报价编号':'Số báo giá','报价日期':'Ngày báo giá','币种':'Tiền tệ',
@@ -273,6 +275,7 @@ def scheme_title(s, index):
 def trade_sentence(value):
     trade=value.strip()
     if not trade:return ''
+    if LANGUAGE in FORMAL_FOREIGN:return f'Incoterm: {trade}. All prices above are quoted on {trade} terms.'
     return (f'Điều kiện thương mại: {trade}. Giá của tất cả sản phẩm trên được báo theo điều kiện {trade}.' if LANGUAGE=='vi'
             else f'贸易条款：{trade}。以上产品价格均按 {trade} 条款报价。')
 
@@ -390,6 +393,7 @@ MUTED=HexColor('#5d6876')
 def render_modern(q,target):
     """商务简约: company and logo top left, title and numbers top right, hairline tables."""
     global BLUE,MODERN
+    if LANGUAGE not in ('zh','vi'):raise ValueError('这种版式只有中文和越南文，换成正式版式可以出其他语言')
     MODERN=True
     t=q['template'];d=q['doc'];s=q['schemes'][0];currency=q['currency'];vi=LANGUAGE=='vi'
     BLUE=HexColor(t['accent']);L=localized_label;colon=': ' if vi else '：'
@@ -416,7 +420,7 @@ def render_modern(q,target):
     logo=image(t.get('logo',''),50,50)
     # A quotation also names the Vietnamese contact under the seller.
     if DOC=='quotation' and c.get('partner','').strip():
-        lines.extend([Spacer(1,4),paragraph(L('越南业务联系方')+colon+c['partner']+((' · '+c['partnerAddress']) if c.get('partnerAddress','').strip() else ''),8,color=MUTED)])
+        lines.extend([Spacer(1,4),paragraph(L(partner_label(d['seller']))+colon+c['partner']+((' · '+c['partnerAddress']) if c.get('partnerAddress','').strip() else ''),8,color=MUTED)])
     left=Table([[logo,lines]],colWidths=[60,w*.6-60]) if logo else Table([[lines]],colWidths=[w*.6])
     left.setStyle(TableStyle(plain()))
     number_label={'quotation':'报价编号','proforma':'PI 编号','commercial':'发票号','packing':'装箱单号'}[DOC]
@@ -553,6 +557,7 @@ FORMAL_VI={
  '原产地声明':'Tuyên bố xuất xứ','邮箱':'Email',
  '统一社会信用代码':'Mã số doanh nghiệp','企业注册号':'Mã số doanh nghiệp',
  '货值':'Giá trị hàng hóa','发票总额':'Tổng giá trị hóa đơn','报价合计':'Tổng báo giá',
+ '当地联系方':'Đầu mối liên hệ tại địa phương',
 }
 FORMAL_EN={'编号':'NO.','日期':'DATE','有效期至':'VALID UNTIL','PI 编号':'PI NO.','合同号':'S/C NO.','发票号':'INVOICE NO.',
  '地址':'ADDRESS','电话':'TEL','联系人':'CONTACT','邮箱':'EMAIL','税号/注册号':'TAX ID',
@@ -567,7 +572,49 @@ FORMAL_EN={'编号':'NO.','日期':'DATE','有效期至':'VALID UNTIL','PI 编�
  '大写金额':'AMOUNT IN WORDS','收款银行信息':'BENEFICIARY BANK','收款人':'BENEFICIARY','银行账号':'A/C NO.',
  '开户银行':'BANK','银行地址':'BANK ADDRESS','SWIFT':'SWIFT','备注':'REMARKS','条款与说明':'TERMS & CONDITIONS',
  '买方确认':'ACCEPTED BY','签字':'SIGNATURE','盖章处':'COMPANY SEAL','原产地声明':'DECLARATION OF ORIGIN',
- '越南业务联系方':'VIETNAM CONTACT','统一社会信用代码':'REGISTRATION NO.','企业注册号':'REGISTRATION NO.'}
+ '越南业务联系方':'VIETNAM CONTACT','当地联系方':'LOCAL CONTACT','统一社会信用代码':'REGISTRATION NO.','企业注册号':'REGISTRATION NO.'}
+# English, Spanish, German and French print only in the formal layout of the four order documents.
+# Every label the formal layout prints has an entry in each language (checked by tests).
+FORMAL_KEYS=('地址','联系人','电话','Zalo','邮箱','统一社会信用代码','企业注册号','编号','日期','PI 编号','合同号','发票号','有效期至',
+ '卖方','发货人','买方确认','签字','盖章处','越南业务联系方','当地联系方','收货人','买方','币种','贸易术语','付款方式','交货期','原产地','交易条件',
+ '运输信息','运输方式','车牌号/船名航次','发货日期','港口','起运与目的地','起运地','目的地','唛头','装箱明细','货物明细','条款与说明',
+ '序号','图片','品名','型号','规格与配件','HS 编码','数量','单价','金额','包装','纸箱尺寸','箱数','体积','毛重','净重',
+ '合计','小计','货值','折扣','运费','保险费','报价合计','发票总额','大写金额','收款银行信息','收款人','银行账号','开户银行','SWIFT','银行地址','备注','原产地声明')
+def formal_table_of(*values):return dict(zip(FORMAL_KEYS,values))
+FORMAL_FOREIGN={
+ 'en':formal_table_of('Address','Contact','Tel','Zalo','Email','Registration No.','Registration No.','No.','Date','PI No.','S/C No.','Invoice No.','Valid until',
+  'Seller','Shipper','Accepted by buyer','Signature','Company seal','Vietnam contact','Local contact','Consignee','Buyer','Currency','Incoterm','Payment terms','Lead time','Origin','Terms of sale',
+  'Shipment','Transport','Vehicle / vessel','Ship date','Ports','Route','From','To','Shipping marks','Packing details','Description of goods','Terms & conditions',
+  'No.','Photo','Description','Model','Specification','HS code','Qty','Unit price','Amount','Package','Carton size (cm)','Cartons','Volume (CBM)','G.W. (kg)','N.W. (kg)',
+  'Total','Subtotal','Goods value','Discount','Freight','Insurance','Quotation total','Invoice total','Amount in words','Beneficiary bank','Beneficiary','Account no.','Bank','SWIFT','Bank address','Remarks','Declaration of origin'),
+ 'es':formal_table_of('Dirección','Contacto','Teléfono','Zalo','Correo electrónico','N.º de registro','N.º de registro','Número','Fecha','N.º de PI','N.º de contrato','N.º de factura','Válido hasta',
+  'Vendedor','Expedidor','Aceptado por el comprador','Firma','Sello de la empresa','Contacto en Vietnam','Contacto local','Destinatario','Comprador','Moneda','Incoterm','Forma de pago','Plazo de entrega','Origen','Condiciones de venta',
+  'Envío','Medio de transporte','Matrícula / buque y viaje','Fecha de envío','Puertos','Ruta','Lugar de salida','Destino','Marcas de envío','Detalle de embalaje','Descripción de la mercancía','Términos y condiciones',
+  'N.º','Foto','Descripción','Modelo','Especificaciones','Código HS','Cantidad','Precio unitario','Importe','Embalaje','Medidas de la caja','Cajas','Volumen','Peso bruto','Peso neto',
+  'Total','Subtotal','Valor de la mercancía','Descuento','Flete','Seguro','Total de la cotización','Total de la factura','Importe en letras','Datos bancarios','Beneficiario','N.º de cuenta','Banco','SWIFT','Dirección del banco','Observaciones','Declaración de origen'),
+ 'de':formal_table_of('Adresse','Ansprechpartner','Telefon','Zalo','E-Mail','Registernummer','Registernummer','Nummer','Datum','PI-Nr.','Vertrags-Nr.','Rechnungs-Nr.','Gültig bis',
+  'Verkäufer','Versender','Bestätigt vom Käufer','Unterschrift','Firmenstempel','Ansprechpartner in Vietnam','Ansprechpartner vor Ort','Empfänger','Käufer','Währung','Incoterm','Zahlungsbedingungen','Lieferzeit','Ursprungsland','Verkaufsbedingungen',
+  'Versand','Versandart','Kennzeichen / Schiff und Reise','Versanddatum','Häfen','Route','Versandort','Bestimmungsort','Versandmarkierung','Verpackungsdetails','Warenbeschreibung','Bedingungen und Hinweise',
+  'Pos.','Bild','Bezeichnung','Modell','Spezifikation','HS-Code','Menge','Einzelpreis','Betrag','Verpackung','Kartonmaße','Kartons','Volumen','Bruttogewicht','Nettogewicht',
+  'Summe','Zwischensumme','Warenwert','Rabatt','Fracht','Versicherung','Angebotssumme','Rechnungsbetrag','Betrag in Worten','Bankverbindung','Begünstigter','Kontonummer','Bank','SWIFT','Bankadresse','Bemerkungen','Ursprungserklärung'),
+ 'fr':formal_table_of('Adresse','Contact','Téléphone','Zalo','E-mail',"N° d'immatriculation","N° d'immatriculation",'Numéro','Date','N° de PI','N° de contrat','N° de facture',"Valable jusqu'au",
+  'Vendeur','Expéditeur',"Bon pour accord de l'acheteur",'Signature',"Cachet de l'entreprise",'Contact au Vietnam','Contact local','Destinataire','Acheteur','Devise','Incoterm','Conditions de paiement','Délai de livraison','Origine','Conditions de vente',
+  'Expédition','Mode de transport','Immatriculation / navire et voyage',"Date d'expédition",'Ports','Itinéraire','Lieu de départ','Destination',"Marques d'expédition",'Détail du colisage','Désignation des marchandises','Conditions et remarques',
+  'N°','Photo','Désignation','Modèle','Spécifications','Code SH','Quantité','Prix unitaire','Montant','Emballage','Dimensions du carton','Cartons','Volume','Poids brut','Poids net',
+  'Total','Sous-total','Valeur des marchandises','Remise','Fret','Assurance','Total du devis','Total de la facture','Montant en lettres','Coordonnées bancaires','Bénéficiaire','N° de compte','Banque','SWIFT','Adresse de la banque','Remarques',"Déclaration d'origine"),
+}
+FORMAL_TITLES={'en':{'quotation':'QUOTATION','proforma':'PROFORMA INVOICE','commercial':'COMMERCIAL INVOICE','packing':'PACKING LIST'},
+ 'es':{'quotation':'COTIZACIÓN','proforma':'FACTURA PROFORMA','commercial':'FACTURA COMERCIAL','packing':'LISTA DE EMPAQUE'},
+ 'de':{'quotation':'ANGEBOT','proforma':'PROFORMARECHNUNG','commercial':'HANDELSRECHNUNG','packing':'PACKLISTE'},
+ 'fr':{'quotation':'DEVIS','proforma':'FACTURE PRO FORMA','commercial':'FACTURE COMMERCIALE','packing':'LISTE DE COLISAGE'}}
+FORMAL_PAGES={'en':'Page {n} of {count}','es':'Página {n} de {count} · Page {n} of {count}','de':'Seite {n} von {count} · Page {n} of {count}','fr':'Page {n} sur {count} · Page {n} of {count}'}
+# The English sentence follows on its own line; English documents print only that one.
+FORMAL_ORIGIN={'en':'','es':'Certificamos que la mercancía arriba descrita es originaria de {origin} y que esta factura es veraz y correcta.',
+ 'de':'Wir bestätigen, dass die oben beschriebenen Waren ihren Ursprung in {origin} haben und diese Rechnung wahr und richtig ist.',
+ 'fr':'Nous certifions que les marchandises décrites ci-dessus sont originaires de {origin} et que la présente facture est sincère et exacte.'}
+def foreign():return LANGUAGE in FORMAL_FOREIGN
+# English documents drop the small English caption that would repeat the label.
+def english_caption(text):return '' if LANGUAGE=='en' else text
 
 def amount_in_words(value,currency):
     names={'USD':'US DOLLARS','CNY':'CHINESE YUAN','EUR':'EUROS','VND':'VIETNAMESE DONG'}
@@ -666,14 +713,17 @@ class FormalText(Flowable):
 def formal_p(value,size=8.25,bold=False,serif=False,color=None,align=TA_LEFT,tracking=0,leading=None):
     return FormalText(formal_runs(value,size,bold,serif,color,tracking),leading or size*16/11,align)
 
-def formal_local(label):return {'运费':'Cước vận chuyển','保险费':'Phí bảo hiểm'}.get(label,FORMAL_VI.get(label,VI_LABELS.get(label,label))) if LANGUAGE=='vi' else label
+def formal_local(label):
+    if foreign():return FORMAL_FOREIGN[LANGUAGE].get(label,label)
+    return {'运费':'Cước vận chuyển','保险费':'Phí bảo hiểm'}.get(label,FORMAL_VI.get(label,VI_LABELS.get(label,label))) if LANGUAGE=='vi' else label
 
 def formal_label(label,color=None,stack=False,english=None,width=None):
-    local=formal_local(label);en=english if english is not None else FORMAL_EN.get(label,'')
+    local=formal_local(label);en=english if english is not None else english_caption(FORMAL_EN.get(label,''))
     size=6.75 if stack else 6.375;en_size=5.625 if stack else 6.375
     runs=formal_runs(local,size,True,color=color,tracking=size*.04)
-    runs+=formal_runs('\n' if stack else '  ',size)
-    runs+=formal_runs(en.upper(),en_size,True,color=color or HexColor(STYLE['formal']['colors']['ink-muted']),tracking=en_size*.12)
+    if en or LANGUAGE!='en':
+        runs+=formal_runs('\n' if stack else '  ',size)
+        runs+=formal_runs(en.upper(),en_size,True,color=color or HexColor(STYLE['formal']['colors']['ink-muted']),tracking=en_size*.12)
     if stack and width is not None:
         fitted=[]
         for text,font,size,ink,tracking in runs:
@@ -693,6 +743,7 @@ def formal_title_vi(text,width,color):
     return title,max(width,FormalText.measure(title.glyphs())+.1)
 
 def formal_mixed(label,en,size=7.5,color=None):
+    if LANGUAGE=='en':return formal_p(formal_local(label),size,color=color or HexColor(STYLE['formal']['colors']['ink-muted']),leading=11.25)
     return formal_p(formal_local(label)+' '+en,size,color=color or HexColor(STYLE['formal']['colors']['ink-muted']),leading=11.25)
 
 class FormalSection(Flowable):
@@ -738,7 +789,7 @@ class FormalSeal(Flowable):
         super().__init__();self.width=self.height=66;self.colors=colors;self.contract=contract
     def draw(self):
         c=self.canv;c.saveState();c.setStrokeColor(self.colors['seal-red']);c.setLineWidth(.75);c.setDash(2,2);c.circle(33,33,32);c.restoreState()
-        text='盖章处\nĐóng dấu' if self.contract else (FORMAL_VI['盖章处'] if LANGUAGE=='vi' else '盖章处')+'\nCOMPANY\nSEAL'
+        text='盖章处\nĐóng dấu' if self.contract else ('' if LANGUAGE=='en' else formal_local('盖章处')+'\n')+'COMPANY\nSEAL' if foreign() else (FORMAL_VI['盖章处'] if LANGUAGE=='vi' else '盖章处')+'\nCOMPANY\nSEAL'
         p=formal_p(text,6.375,color=self.colors['seal-red'],align=TA_CENTER);_,h=p.wrap(58,66);p.drawOn(c,4,(66-h)/2)
 
 class FormalThumbnail(Flowable):
@@ -760,9 +811,9 @@ class FormalCanvas(NumberedCanvas):
                 x=36+pdfmetrics.stringWidth(text,'latin',6.375)+4
                 p=formal_p('· '+q['currency'],6.375,color=colors['ink-muted']);p.wrap(70,20);p.drawOn(self,x,19)
             if code=='ci':
-                p=formal_p('ORIGINAL 正本',6.375,True,color=colors['gold-ink'],align=TA_CENTER);p.wrap(110,20);p.drawOn(self,(w-110)/2,19)
+                p=formal_p('ORIGINAL' if foreign() else 'ORIGINAL 正本',6.375,True,color=colors['gold-ink'],align=TA_CENTER);p.wrap(110,20);p.drawOn(self,(w-110)/2,19)
             n=self._pageNumber
-            page=f'第 {n} / {count} 页 · Trang {n} / {count}' if code=='sc' else (f'Trang {n} / {count}' if LANGUAGE=='vi' else f'第 {n} / {count} 页')+f' · Page {n} of {count}'
+            page=f'第 {n} / {count} 页 · Trang {n} / {count}' if code=='sc' else FORMAL_PAGES[LANGUAGE].format(n=n,count=count) if foreign() else (f'Trang {n} / {count}' if LANGUAGE=='vi' else f'第 {n} / {count} 页')+f' · Page {n} of {count}'
             p=formal_p(page,6.375,color=colors['ink-muted'],align=TA_RIGHT);p.wrap(190,20);p.drawOn(self,w-36-190,19)
             Canvas.showPage(self)
         Canvas.save(self)
@@ -774,6 +825,8 @@ FORMAL_COMPANIES={
 }
 def formal_company_names(q):
     name=q.get('_companyZh',q['company'])['name'];translated=q.get('_vi',{}).get('company',{}).get('name','')
+    # The English name leads; the Chinese name follows in small type.
+    if foreign():return q['company']['name'],name if name!=q['company']['name'] else ''
     for zh,vi in FORMAL_COMPANIES.items():
         if name in (zh,vi):return zh,vi
     if LANGUAGE=='vi':translated=q['company']['name']
@@ -831,7 +884,7 @@ class FormalLayout:
         return [formal_table([cells],cw,style,pad=9)]
     def header(self,contract=False):
         q=self.q;company=q['company'];d=q['doc'];right=195
-        if not contract and LANGUAGE=='vi':vi_title,right=formal_title_vi(MODERN_TITLES[q['docType']][2],right,self.c['navy'])
+        if not contract and LANGUAGE!='zh':vi_title,right=formal_title_vi(FORMAL_TITLES[LANGUAGE][q['docType']] if foreign() else MODERN_TITLES[q['docType']][2],right,self.c['navy'])
         left=self.w-right-15
         name,vi_name=formal_company_names(q)
         brand=[formal_p(name,14.25,serif=True,leading=19.5)] if name.strip() else []
@@ -851,7 +904,7 @@ class FormalLayout:
         tag=formal_table([[formal_p(self.code.upper(),6.375,True,color=self.c['on-navy'],align=TA_CENTER,tracking=6.375*.16,leading=9)]],[25],[('BACKGROUND',(0,0),(-1,-1),self.c['doc-'+self.code]),('TOPPADDING',(0,0),(-1,-1),1.5),('BOTTOMPADDING',(0,0),(-1,-1),1.5)],pad=4.5)
         title=[formal_table([['',tag]],[right-25,25],FORMAL_FLAT,pad=0),Spacer(1,4.5)]
         if not contract:
-            zh,en,vi=MODERN_TITLES[q['docType']];is_vi=LANGUAGE=='vi';size=16.5 if is_vi else 22.5
+            zh,en,vi=MODERN_TITLES[q['docType']];is_vi=LANGUAGE!='zh';size=16.5 if is_vi else 22.5;en=english_caption(en)
             title.extend([vi_title if is_vi else formal_p(zh,size,serif=True,color=self.c['navy'],align=TA_RIGHT,tracking=size*.18,leading=27),formal_p(en,7.5,True,color=self.c['ink-muted'],align=TA_RIGHT,tracking=2.4,leading=10.5),Spacer(1,6)])
             title.extend([FormalTitleRule(self.c['gold']),Spacer(1,6)])
         metas=[('编号',q['number']),('日期',q['date'])]
@@ -878,7 +931,7 @@ class FormalLayout:
             if contract:
                 lines += [formal_p('授权代表签字 / Đại diện được ủy quyền ký',6.375,color=self.c['ink-muted'],leading=9),Spacer(1,21),FormalRule(who,self.c['rule-strong'],hair=True),Spacer(1,3),formal_p('日期 / Ngày',6.375,color=self.c['ink-muted'],leading=9)]
             else:
-                cap=FormalCaps(formal_local('签字')+' Signature',formal_local('日期')+' Date',self.c['ink-muted'])
+                cap=FormalCaps(formal_local('签字')+english_caption(' Signature'),formal_local('日期')+english_caption(' Date'),self.c['ink-muted'])
                 lines.append(cap)
             seal=[FormalSeal(self.c,contract)]
             if contract:seal.extend([Spacer(1,3),formal_p('盖章（如适用）',6,color=self.c['ink-muted'],align=TA_CENTER,leading=9)])
@@ -939,8 +992,24 @@ def formal_product_widths(cols,products,custom,custom_value,cur,width):
         if excess<.001:return result
     return [v*width/sum(result) for v in result]
 
+def check_glyphs(q):
+    """A foreign document never prints a missing letter: the Latin fonts must hold every letter used."""
+    texts=[]
+    def walk(v,key=''):
+        if isinstance(v,str):
+            if key not in ('image','logo','value') or not v.startswith('data:'):texts.append(v)
+        elif isinstance(v,dict):
+            for k,x in v.items():walk(x,k)
+        elif isinstance(v,list):
+            for x in v:walk(x,key)
+    walk(q);texts.extend(FORMAL_FOREIGN[LANGUAGE].values());texts.extend(FORMAL_TITLES[LANGUAGE].values());texts.append(FORMAL_PAGES[LANGUAGE]+FORMAL_ORIGIN[LANGUAGE])
+    faces=[pdfmetrics.getFont(name).face.charToGlyph for name in ('latin','latin_bold','latin_serif')]
+    missing=sorted({ch for text in texts for ch in text if not ch.isspace() and ord(ch)>=32 and not FORMAL_CJK.search(ch) and any(ord(ch) not in face for face in faces)})
+    if missing:raise ValueError('字体里缺少这些字母：'+' '.join(missing)+'。请联系管理员更换字体后再生成。')
+
 def render_formal(q,target):
-    if LANGUAGE not in ('zh','vi'):raise ValueError('不支持的语言')
+    if LANGUAGE not in ('zh','vi') and not foreign():raise ValueError('不支持的语言')
+    if foreign():check_glyphs(q)
     validate_select_fields(q)
     layout=FormalLayout(q,target);w=layout.w;c=layout.c;d=q['doc'];co=q['company'];cur=q['currency'];packing=DOC=='packing'
     story=layout.header()
@@ -952,7 +1021,7 @@ def render_formal(q,target):
         if attn:content.append(formal_p(('Attn. ' if contact.strip() else '')+attn,7.5,color=c['ink-muted'],leading=11.25))
         if registration.strip():content.append(formal_p('Tax ID '+registration,7.5,color=c['ink-muted'],leading=11.25))
         return [formal_label(label),Spacer(1,4.5)]+content if content else []
-    contact=party('越南业务联系方',co.get('partner',''),co.get('partnerAddress',''))
+    contact=party(partner_label(d['seller']),co.get('partner',''),co.get('partnerAddress',''))
     buyer=party('收货人' if DOC in ('commercial','packing') else '买方',q['customer'],d.get('buyerAddress',''),q['customerContact'],q['phone'],d.get('buyerRegistration',''))
     terms=[item for label,value in [('币种',cur),('贸易术语',d.get('incoterm','')),('付款方式',d.get('payment','')),('交货期',d.get('leadTime','')),('原产地',d.get('origin',''))] for item in layout.kv(label,value)] if DOC not in ('quotation','packing') else []
     story+=layout.panels([contact,buyer] if DOC=='quotation' else [buyer,[formal_label('交易条件'),Spacer(1,4.5)]+terms if terms else []])+[Spacer(1,15)]
@@ -984,7 +1053,8 @@ def render_formal(q,target):
         cols=[col for col in cols if populated(col[0])]
         if not cols:cols=[defaults[0]]
     widths=[w*weight/sum(x[2] for x in cols) for _,_,weight in cols] if packing else formal_product_widths(cols,products,custom,custom_value,cur,w)
-    rows=[[formal_label(label,c['on-navy'],True,FORMAL_EN.get(label,'')+(' '+cur if key in ('price','amount') else ''),width=cw-9) for (key,label,_),cw in zip(cols,widths)]]
+    caption=lambda key,label:(english_caption(FORMAL_EN.get(label,''))+(' '+cur if key in ('price','amount') else '')).strip() if LANGUAGE=='en' else FORMAL_EN.get(label,'')+(' '+cur if key in ('price','amount') else '')
+    rows=[[formal_label(label,c['on-navy'],True,caption(key,label),width=cw-9) for (key,label,_),cw in zip(cols,widths)]]
     for cell,(key,_,_) in zip(rows[0],cols):
         if key in ('quantity','price','amount','cartons','volume','grossWeight','netWeight'):cell.style.alignment=TA_RIGHT
     subtotal=Decimal(0);quantity={}
@@ -1011,7 +1081,7 @@ def render_formal(q,target):
                 cell=formal_p(value,max(6,size))
             row.append(cell)
         rows.append(row)
-    totals={'index':'','name':localized_label('合计'),'quantity':summary['totals']['quantity'] if packing else ' / '.join(f'{v:,f} {u}' for u,v in quantity.items()),'amount':fmt(subtotal,cur)}
+    totals={'index':'','name':formal_local('合计'),'quantity':summary['totals']['quantity'] if packing else ' / '.join(f'{v:,f} {u}' for u,v in quantity.items()),'amount':fmt(subtotal,cur)}
     if packing:totals.update(summary['totals'])
     rows.append([formal_p(totals.get(key,''),7.125,True,align=TA_LEFT if key=='name' else TA_RIGHT) for key,_,_ in cols])
     itemtable=formal_table(rows,widths,[('BACKGROUND',(0,0),(-1,0),c['navy-deep']),('LINEBELOW',(0,1),(-1,-1),.5,c['rule']),('BACKGROUND',(0,-1),(-1,-1),c['paper-tint']),('LINEABOVE',(0,-1),(-1,-1),1,c['rule-strong'])],repeat=1,pad=4.5)
@@ -1021,7 +1091,7 @@ def render_formal(q,target):
         fees=[(f['name'],money(f['amount'],cur)) for f in s['fees'] if str(f['amount']).strip()];discount=money(s.get('discount'),cur);charges=[(label,en,money(s[key],cur)) for key,label,en in [('freight','运费','Freight'),('insurance','保险费','Insurance')] if s.get(key,'').strip()];grand=subtotal+sum((v for _,v in fees),Decimal(0))-discount+sum((v for _,_,v in charges),Decimal(0))
         lines=[(formal_mixed('小计' if DOC=='quotation' else '货值','Subtotal' if DOC=='quotation' else 'Goods value',7.875),fmt(subtotal,cur))]+[(formal_p(name,7.875,color=c['ink-muted']),fmt(v,cur)) for name,v in fees]+([(formal_mixed('折扣','Discount',7.875),'− '+fmt(discount,cur))] if discount else [])
         lines += [(formal_mixed(label,en,7.875),fmt(v,cur)) for label,en,v in charges]
-        tr=[[a,formal_p(b,7.875,align=TA_RIGHT)] for a,b in lines]+[[formal_p(formal_local('报价合计' if DOC=='quotation' else '发票总额')+' Total',8.25,True,color=c['ink']),formal_p(cur+' '+fmt(grand,cur),12.75,serif=True,color=c['navy'],align=TA_RIGHT,leading=16.5)]]
+        tr=[[a,formal_p(b,7.875,align=TA_RIGHT)] for a,b in lines]+[[formal_p(formal_local('报价合计' if DOC=='quotation' else '发票总额')+english_caption(' Total'),8.25,True,color=c['ink']),formal_p(cur+' '+fmt(grand,cur),12.75,serif=True,color=c['navy'],align=TA_RIGHT,leading=16.5)]]
         total=formal_table(tr,[87,108],[('LINEABOVE',(0,-1),(-1,-1),1,c['rule-strong']),('TOPPADDING',(0,-1),(-1,-1),6)],pad=0)
         total=[total,Spacer(1,2.25),FormalRule(195,c['rule-strong'],hair=True)]
         words=[formal_label('大写金额'),Spacer(1,3),formal_p(amount_in_words(grand,cur),7.125,True)] if DOC in ('proforma','commercial') else []
@@ -1048,8 +1118,8 @@ def render_formal(q,target):
         origin=d.get('origin','').strip()
         if origin:
             en={'中国':'China','Trung Quốc':'China','越南':'Vietnam','Việt Nam':'Vietnam'}.get(origin,origin)
-            local=(f'Chúng tôi xác nhận hàng hóa nêu trên có xuất xứ từ {origin} và nội dung hóa đơn là đúng sự thật.' if LANGUAGE=='vi' else f'兹证明上述货物原产于{origin}，发票内容真实无误。')
-            closing += [Spacer(1,9),formal_table([[formal_label('原产地声明'),formal_p(local+'\nWe hereby certify that the goods described above originate in '+en+' and that this invoice is true and correct.',7.125)]],[100,w-100],[('BACKGROUND',(0,0),(-1,-1),c['paper-tint'])],pad=9)]
+            local=FORMAL_ORIGIN[LANGUAGE].format(origin=origin) if foreign() else (f'Chúng tôi xác nhận hàng hóa nêu trên có xuất xứ từ {origin} và nội dung hóa đơn là đúng sự thật.' if LANGUAGE=='vi' else f'兹证明上述货物原产于{origin}，发票内容真实无误。')
+            closing += [Spacer(1,9),formal_table([[formal_label('原产地声明'),formal_p((local+'\n' if local else '')+'We hereby certify that the goods described above originate in '+en+' and that this invoice is true and correct.',7.125)]],[100,w-100],[('BACKGROUND',(0,0),(-1,-1),c['paper-tint'])],pad=9)]
     if DOC!='quotation':closing+=layout.signatures()
     story.append(KeepTogether(closing));layout.build(story)
     return finish(q,target,[])
@@ -1176,7 +1246,7 @@ def render(q,target):
     if DOC in DOC_TITLES and q['template'].get('layout')=='formal':return render_formal(q,target)
     if DOC in MODERN_TITLES and q['template'].get('layout')=='modern':return render_modern(q,target)
     if DOC is not None and DOC not in DOC_TITLES:raise ValueError('不支持的单证类型')
-    if LANGUAGE not in ('zh','vi'):raise ValueError('不支持的语言')
+    if LANGUAGE not in ('zh','vi'):raise ValueError('这种版式只有中文和越南文，换成正式版式可以出其他语言' if LANGUAGE in FORMAL_FOREIGN else '不支持的语言')
     if not q.get('schemes'): raise ValueError('请至少添加一个报价方案')
     validate_select_fields(q)
     LAYOUT,options,sections=layout_settings(q['template'],q['schemes'])
@@ -1201,7 +1271,7 @@ def render(q,target):
     for v in [(localized_label('地址：')+company['address']) if company['address'] else '', ' ｜ '.join(x for x in [(localized_label('联系人：')+company['contact']) if company['contact'] else '',('Zalo：'+company['zalo']) if company['zalo'] else '',(localized_label('电话：')+company['phone']) if company['phone'] else ''] if x),(localized_label('电子邮箱：')+company['email']) if company['email'] else '']:
         if v:left.extend([Spacer(1,3),paragraph(v,8.3)])
     if DOC and q['doc']['sellerRegistration'].strip():left.extend([Spacer(1,3),paragraph(localized_label(registration_label(q['doc']['seller']))+q['doc']['sellerRegistration'],8.3)])
-    right=[paragraph('越南业务联系方',8.5,True),Spacer(1,4),paragraph(company['partner'],8.4,True),Spacer(1,4),paragraph(company['partnerAddress'],8.1)] if company['partner'] or company['partnerAddress'] else []
+    right=[paragraph(partner_label(q['doc']['seller']) if DOC else '越南业务联系方',8.5,True),Spacer(1,4),paragraph(company['partner'],8.4,True),Spacer(1,4),paragraph(company['partnerAddress'],8.1)] if company['partner'] or company['partnerAddress'] else []
     head=Table([[left,right]],colWidths=[w*.60,w*.40]);head.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('LINEBEFORE',(1,0),(1,0),.5,LINE),('LINEBELOW',(0,0),(-1,0),.7,BLUE),('LEFTPADDING',(0,0),(0,0),0),('LEFTPADDING',(1,0),(1,0),10),('BOTTOMPADDING',(0,0),(-1,-1),10)]))
     # Only the quotation of an order names the Vietnamese contact on the right.
     if DOC and not right:

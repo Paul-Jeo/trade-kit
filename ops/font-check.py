@@ -16,6 +16,8 @@ try:
 except Exception:
     print('Font check prerequisites unavailable.', file=sys.stderr)
     sys.exit(1)
+# German, French and Spanish order documents (phase 001), plus the degree sign used in "N°".
+LATIN_EXTRA = ' ÄÖÜäöüß ÀÂÆÇÈÉÊËÎÏÔŒÙÛÜŸàâæçèéêëîïôœùûüÿ«» ÁÉÍÑÓÚÜáéíñóúü¿¡ °'
 results = []
 for key, config in style['fonts'].items():
     env_key = 'QUOTE_FONT_' + key.upper()
@@ -32,7 +34,7 @@ for key, config in style['fonts'].items():
                 index = style['fonts'][fallback].get('subfontIndex', 0)
                 record['fallback'] = fallback
             font = TTFont('ops_' + key, str(path), subfontIndex=index)
-            sample = '报价单客户联系人贸易玻璃数量单价金额元瓶每箱条款折扣银色铝盖（）：' if key.startswith('zh') else '0123456789.,-USD EUR VND Công ty TNHH Sản phẩm Thủy tinh Đông Minh, Thành Sa, Tỉnh Hà Bắc Thôn Tây Phùng, Thành Sa, Thành phố Hình Đài, Tỉnh Hà Bắc Công ty TNHH Thương mại Quốc tế Hoa Vượng Việt Nam Số 110A ngõ 565 Đường Bát Khối, Phường Long Biên, TP Hà Nội khoản thanh toán trước xuất hàng hàng đến đường nối khuôn vết mẻ vết nứt ẮẰẲẴẶẤẦẨẪẬẾỀỂỄỆỐỒỔỖỘỚỜỞỠỢỨỪỬỮỰỲỶỸỴ ắằẳẵặấầẩẫậếềểễệốồổỗộớờởỡợứừửữựỳỷỹỵ'
+            sample = '报价单客户联系人贸易玻璃数量单价金额元瓶每箱条款折扣银色铝盖（）：' if key.startswith('zh') else '0123456789.,-USD EUR VND Công ty TNHH Sản phẩm Thủy tinh Đông Minh, Thành Sa, Tỉnh Hà Bắc Thôn Tây Phùng, Thành Sa, Thành phố Hình Đài, Tỉnh Hà Bắc Công ty TNHH Thương mại Quốc tế Hoa Vượng Việt Nam Số 110A ngõ 565 Đường Bát Khối, Phường Long Biên, TP Hà Nội khoản thanh toán trước xuất hàng hàng đến đường nối khuôn vết mẻ vết nứt ẮẰẲẴẶẤẦẨẪẬẾỀỂỄỆỐỒỔỖỘỚỜỞỠỢỨỪỬỮỰỲỶỸỴ ắằẳẵặấầẩẫậếềểễệốồổỗộớờởỡợứừửữựỳỷỹỵ' + LATIN_EXTRA
             missing = sorted(set(char for char in sample if ord(char) not in font.face.charToGlyph))
             record.update({'sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'missingSampleGlyphs': missing, 'passed': not missing})
         except Exception:
