@@ -13,3 +13,13 @@ test('percentages written in Chinese numerals compare with the translated percen
  assert.notEqual(numericIdentity('上下百分之十的浮动'),numericIdentity('a tolerance of 15%'),'a changed percentage still fails');
  for(const plain of ['百分百满意','一百分','十分感谢','三通阀','百分之','百分比另议'])assert.equal(normalizeNumbers(plain),plain,plain);
 });
+// T027 finding 1: 万分之五 and 千分之三 compare with 0.05% and 0.3%.
+test('per-mille and per-ten-thousand written in Chinese numerals compare with the translated percentage',()=>{
+ assert.equal(normalizeNumbers('每日按金额的万分之五支付违约金'),'每日按金额的0.05%支付违约金');
+ assert.equal(normalizeNumbers('破损率不超过千分之三'),'破损率不超过0.3%');
+ assert.equal(numericIdentity('每日按金额的万分之五支付违约金'),numericIdentity('a penalty of 0.05% per day'));
+ assert.equal(numericIdentity('不超过千分之三'),numericIdentity('no more than 0.3%'));
+ assert.equal(normalizeNumbers('万分之十五'),'0.15%');assert.equal(normalizeNumbers('千分之二十五'),'2.5%');
+ assert.notEqual(numericIdentity('万分之五'),numericIdentity('5%'),'a different number still fails');
+ for(const plain of ['万分感谢','千分之','十万分'])assert.equal(normalizeNumbers(plain),plain,plain);
+});

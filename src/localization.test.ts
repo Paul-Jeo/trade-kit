@@ -65,7 +65,7 @@ test('company name and address come from the order snapshot per language and nev
  q.company.nameVi='Công ty Ví dụ';assert.equal(company('vi','name').fixed,'Công ty Ví dụ');assert.equal(company('de','name').fixed,'Example Machinery Co., Ltd.');
  const de=translationFields(q,'de'),vi=translationFields(q);
  assert.equal(vi.find(f=>f.source==='香氛瓶')!.fixed,'Chai đựng hương thơm');assert.equal(de.find(f=>f.source==='香氛瓶')!.fixed,undefined,'the Vietnamese wording table is Vietnamese only');
- assert.equal(vi.find(f=>f.id==='doc/place')!.fixed,'Hình Đài, Hà Bắc');assert.equal(de.find(f=>f.id==='doc/place')!.fixed,undefined);
+ assert.equal(vi.find(f=>f.id==='doc/place')!.fixed,'Hình Đài, Hà Bắc');assert.equal(de.find(f=>f.id==='doc/place'),undefined,'German has no contract to translate');
  const entries=de.map(f=>({...f,text:f.fixed??'Text',origin:'manual' as const}));
  const out=applyTranslations(q,entries,'de');assert.equal(out.company.name,'Example Machinery Co., Ltd.');assert.equal(out.company.address,'1 Industry Road');
  assert.ok(entriesMatch(q,entries,'de'));assert.equal(entriesMatch(q,entries),false,'German entries do not count as Vietnamese');
@@ -79,4 +79,23 @@ test('the English name and address check names what is missing, spaces count as 
  assert.equal(englishIdentityProblem({...q,company:{...q.company,addressEn:''}},'fr'),'这张订单还没有英文地址，请先补上，再出法语单据。');
  assert.equal(englishIdentityProblem({...q,company:{...q.company,nameEn:'  ',addressEn:' \n'}},'en'),'这张订单还没有英文名称和地址，请先补上，再出英语单据。');
  for(const language of ['zh','vi'] as const)assert.equal(englishIdentityProblem({...q,company:{...q.company,nameEn:'',addressEn:''}},language),undefined);
+});
+
+// T027 findings 2 and 3: languages without a contract do not translate it; units follow the quantity.
+test('English, Spanish, German and French leave out contract text; units are asked for in the plural',async()=>{
+ const {createOrder}=await import('./documents.ts');
+ const data=seed();const q=createOrder(data.templates[0],data);
+ Object.assign(q.doc!,{place:'河北邢台',latePolicy:'每日按万分之五支付违约金',law:'中国法律',forum:'仲裁委员会',supplement:'补充一\n补充二'});
+ q.doc!.docs!.contract.terms=[{id:'c1',text:'合同备注'}];
+ q.schemes[0].products=[{...q.schemes[0].products[0],id:'p1',unit:'只',quantity:'1200'},{...q.schemes[0].products[0],id:'p2',unit:'只',quantity:'1'}];
+ const contract=(fs:ReturnType<typeof translationFields>)=>fs.filter(f=>/^doc\/(place|latePolicy|law|forum|supplement)|docs\/contract\//.test(f.id));
+ for(const language of ['en','es','de','fr'] as const){
+  const fs=translationFields(q,language);
+  assert.deepEqual(contract(fs),[],language);
+  assert.equal(fs.find(f=>f.id.endsWith('p1/unit'))!.context,'计量单位（数量不是 1，用复数）');
+  assert.equal(fs.find(f=>f.id.endsWith('p2/unit'))!.context,'计量单位（数量是 1，用单数）');
+ }
+ const vi=translationFields(q);
+ assert.equal(contract(vi).length,7,'Vietnamese still translates the contract');
+ assert.ok(vi.filter(f=>f.id.endsWith('/unit')).every(f=>f.context==='计量单位'),'Vietnamese units unchanged');
 });

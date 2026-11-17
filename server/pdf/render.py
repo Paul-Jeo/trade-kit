@@ -613,8 +613,10 @@ FORMAL_ORIGIN={'en':'','es':'Certificamos que la mercancía arriba descrita es o
  'de':'Wir bestätigen, dass die oben beschriebenen Waren ihren Ursprung in {origin} haben und diese Rechnung wahr und richtig ist.',
  'fr':'Nous certifions que les marchandises décrites ci-dessus sont originaires de {origin} et que la présente facture est sincère et exacte.'}
 def foreign():return LANGUAGE in FORMAL_FOREIGN
-# English documents drop the small English caption that would repeat the label.
-def english_caption(text):return '' if LANGUAGE=='en' else text
+# English documents drop the small English caption that would repeat the label; in the other
+# new languages it is dropped when the local word is the same ("Signature", "Subtotal").
+def same_words(a,b):return re.sub(r'[^\w]','',a.casefold())==re.sub(r'[^\w]','',b.casefold())
+def english_caption(text,local=''):return '' if LANGUAGE=='en' or (local and foreign() and same_words(text,local)) else text
 
 def amount_in_words(value,currency):
     names={'USD':'US DOLLARS','CNY':'CHINESE YUAN','EUR':'EUROS','VND':'VIETNAMESE DONG'}
@@ -719,9 +721,10 @@ def formal_local(label):
 
 def formal_label(label,color=None,stack=False,english=None,width=None):
     local=formal_local(label);en=english if english is not None else english_caption(FORMAL_EN.get(label,''))
+    if foreign() and en and same_words(en,local):en=''
     size=6.75 if stack else 6.375;en_size=5.625 if stack else 6.375
     runs=formal_runs(local,size,True,color=color,tracking=size*.04)
-    if en or LANGUAGE!='en':
+    if en or not foreign():
         runs+=formal_runs('\n' if stack else '  ',size)
         runs+=formal_runs(en.upper(),en_size,True,color=color or HexColor(STYLE['formal']['colors']['ink-muted']),tracking=en_size*.12)
     if stack and width is not None:
@@ -743,7 +746,7 @@ def formal_title_vi(text,width,color):
     return title,max(width,FormalText.measure(title.glyphs())+.1)
 
 def formal_mixed(label,en,size=7.5,color=None):
-    if LANGUAGE=='en':return formal_p(formal_local(label),size,color=color or HexColor(STYLE['formal']['colors']['ink-muted']),leading=11.25)
+    if LANGUAGE=='en' or (foreign() and same_words(formal_local(label),en)):return formal_p(formal_local(label),size,color=color or HexColor(STYLE['formal']['colors']['ink-muted']),leading=11.25)
     return formal_p(formal_local(label)+' '+en,size,color=color or HexColor(STYLE['formal']['colors']['ink-muted']),leading=11.25)
 
 class FormalSection(Flowable):
@@ -931,7 +934,7 @@ class FormalLayout:
             if contract:
                 lines += [formal_p('授权代表签字 / Đại diện được ủy quyền ký',6.375,color=self.c['ink-muted'],leading=9),Spacer(1,21),FormalRule(who,self.c['rule-strong'],hair=True),Spacer(1,3),formal_p('日期 / Ngày',6.375,color=self.c['ink-muted'],leading=9)]
             else:
-                cap=FormalCaps(formal_local('签字')+english_caption(' Signature'),formal_local('日期')+english_caption(' Date'),self.c['ink-muted'])
+                cap=FormalCaps(formal_local('签字')+english_caption(' Signature',formal_local('签字')),formal_local('日期')+english_caption(' Date',formal_local('日期')),self.c['ink-muted'])
                 lines.append(cap)
             seal=[FormalSeal(self.c,contract)]
             if contract:seal.extend([Spacer(1,3),formal_p('盖章（如适用）',6,color=self.c['ink-muted'],align=TA_CENTER,leading=9)])

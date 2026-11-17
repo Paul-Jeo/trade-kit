@@ -54,8 +54,8 @@ export async function translateDeepSeekBatch(fields:TranslationField[],config:{a
    usage.input=body?.usage?.prompt_tokens??0;usage.output=body?.usage?.completion_tokens??0;
    if(body?.choices?.[0]?.finish_reason!=='stop')throw new ApiError(502,'备用翻译未返回完整译文，请重试。');
    let items:any;try{items=JSON.parse(body.choices[0].message.content).translations;}catch{throw new ApiError(502,'备用翻译结果未能读取，请重试。');}
-   const translations=validateTranslations(items,protectedFields);usage.elapsedMs=Date.now()-started;
-   return {translations,usage};
+   const {translations,failed}=validateTranslations(items,protectedFields,language);usage.elapsedMs=Date.now()-started;
+   return {translations,failed,usage};
   }
  }catch(error){usage.elapsedMs=Date.now()-started;if(error instanceof Error)Object.assign(error,{usage});throw error;}
 }

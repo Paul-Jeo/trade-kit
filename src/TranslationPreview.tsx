@@ -53,14 +53,14 @@ export function TranslationPreview({quote,language='vi',embedded=false,renderPdf
   const close = () => { if (Object.keys(edits).length && !window.confirm(`放弃尚未保存的${name}修改？`)) return; setEdits({}); setEditing(false); };
   const failed = !!error || loc?.status === 'failed';
   // The daily limit says when translating starts again; other failures keep the finished part.
-  const reason = /翻译次数用完/.test(error || loc?.error || '') ? readableError(error || loc?.error) : `${name}没有全部翻完，已翻好的部分保留了。可以点“重试”，也可以点“修改${name}”自己补上。`;
+  const reason = /翻译次数用完|对不上/.test(error || loc?.error || '') ? readableError(error || loc?.error) : `${name}没有全部翻完，已翻好的部分保留了。可以点“重试”，也可以点“修改${name}”自己补上。`;
   const button = <button className="btn quiet" disabled={working || !saved} onClick={()=>void generate()}>{failed ? '重试' : `翻译成${name}`}</button>;
   return <span className="translation-compact">
    {working && <small role="status">正在翻译…</small>}
    {failed && <small role="alert">{reason}{button}</small>}
    {!working && !failed && (!loc || loc.revision !== quote.revision) && renderGenerate?.(button)}
    {loc && ['succeeded','failed'].includes(loc.status) && <button className="text-add" disabled={working} onClick={()=>setEditing(true)}>修改{name}</button>}
-   {editing && loc && <Modal title={`修改${name}`} onClose={close} wide><div className="translation-fields">{fields.map(e=><label className="translation-field" key={e.id}><div><p>{e.source}</p></div><AutoTextarea readOnly={e.id.startsWith('company/')&&!!e.fixed} aria-label={`译文：${e.source}`} value={edits[e.id]??e.text} onChange={event=>setEdits({...edits,[e.id]:event.target.value})}/></label>)}</div>{error && <p role="alert">译文未能保存，请重试。</p>}<div className="modal-actions"><button className="btn" disabled={busy} onClick={close}>取消</button><button className="btn primary" disabled={busy||!Object.keys(edits).length} onClick={()=>void save()}>保存译文</button></div></Modal>}
+   {editing && loc && <Modal title={`修改${name}`} onClose={close} wide><div className="translation-fields">{fields.map(e=><label className="translation-field" key={e.id}><div><p>{e.source}</p>{!loc.entries.some(x=>x.id===e.id)&&!e.text&&<small className="validation">这一条没翻好，请在右边填上，或关掉后点“重试”。</small>}</div><AutoTextarea readOnly={e.id.startsWith('company/')&&!!e.fixed} aria-label={`译文：${e.source}`} value={edits[e.id]??e.text} onChange={event=>setEdits({...edits,[e.id]:event.target.value})}/></label>)}</div>{error && <p role="alert">译文未能保存，请重试。</p>}<div className="modal-actions"><button className="btn" disabled={busy} onClick={close}>取消</button><button className="btn primary" disabled={busy||!Object.keys(edits).length} onClick={()=>void save()}>保存译文</button></div></Modal>}
   </span>;
  }
  const generateButton=<button className="btn primary" onClick={()=>void generate()}>{loc?.status==='failed'?'重试翻译':'生成越南文'}</button>;

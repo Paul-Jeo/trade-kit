@@ -6,6 +6,7 @@ import { validateQuote } from './quote-validation.ts';
 import { translationFields, sameField, entriesMatch, applyTranslations, strategyOf, languageOfStrategy, englishIdentityProblem, type TranslationEntry, type TranslationLanguage, type Localization } from '../src/localization.ts';
 import { model, translateBatch } from './gemini.ts';
 import type { Quote } from '../src/domain.ts';
+import { languageNames } from '../src/companies.ts';
 // Each language is one row per order revision, told apart by its strategy.
 const rowLanguage=(r:any):TranslationLanguage=>languageOfStrategy(r.strategy)??'vi';
 const publicRow=(r:any):Localization=>({id:r.id,quoteId:r.quote_id,revision:Number(r.revision),version:r.version,status:r.status,entries:r.entries,error:r.error,usage:r.usage,model:r.model,language:rowLanguage(r)});
@@ -89,6 +90,8 @@ export async function runLocalization(job:any,signal:AbortSignal){
   const r=await store.pool.query("UPDATE localizations SET entries=$3,usage=$4,status=$5,lease_until=now()+interval '660 seconds',updated_at=now() WHERE workspace_id=$1 AND id=$2 AND lease_token=$6 AND status='running' AND lease_until>now()",[workspaceId,job.id,JSON.stringify(entries),usage,status,job.token]);if(!r.rowCount)throw new ApiError(409,'翻译任务已失效');
  };
  const remaining=fields.filter(f=>!entries.some(e=>e.id===f.id));
+ // Lines the service got wrong are left empty for a manual fix or a retry; the rest is kept.
+ const failed:typeof fields=[];
  // Save reused/fixed entries before an external request can fail or reach its limit.
  await persist('running');
  while(remaining.length){
@@ -96,9 +99,13 @@ export async function runLocalization(job:any,signal:AbortSignal){
   while(remaining.length&&batch.length<40&&chars+remaining[0].source.length<=16000){const f=remaining.shift()!;chars+=f.source.length;if(!batch.some(b=>cacheKey(b)===cacheKey(f)))batch.push(f);}
   if(!batch.length)throw new ApiError(413,'单个文字字段超过16000字，请拆分内容');
   let result;try{result=await translateBatch(batch,signal,language);}catch(error){const consumed=(error as any)?.usage;if(consumed){for(const key of ['input','output','requests','elapsedMs'] as const)usage[key]+=consumed[key]||0;await persist('running');}throw error;}for(const key of ['input','output','requests','elapsedMs'] as const)usage[key]+=result.usage[key];
-  batch.forEach((f,i)=>{for(const match of fields.filter(x=>cacheKey(x)===cacheKey(f)&&!entries.some(e=>e.id===x.id)))entries.push({...match,text:result.translations[i],origin:result.provider});});
+  batch.forEach((f,i)=>{const text=result.translations[i];for(const match of fields.filter(x=>cacheKey(x)===cacheKey(f)&&!entries.some(e=>e.id===x.id)))if(text===null)failed.push(match);else entries.push({...match,text,origin:result.provider});});
   for(let i=remaining.length-1;i>=0;i--)if(entries.some(e=>e.id===remaining[i].id))remaining.splice(i,1);
   await persist('running');
+ }
+ if(failed.length){
+  const name=language==='vi'?'越南文':languageNames[language];
+  throw new ApiError(502,`有 ${failed.length} 条译文里的数字和原文对不上，这几条空着，其他译文已保存。请点“修改${name}”补上，或点“重试”只重新翻译这几条。`);
  }
  applyTranslations(job.quote,entries,language);await persist('succeeded');
 }

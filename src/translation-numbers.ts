@@ -9,9 +9,13 @@ function chineseInteger(s: string): string {
   return String(total+section+n);
 }
 // Normalize count/ordinal contexts only; names and ordinary prose stay untouched.
-// 百分之十 is the percentage 10%, so it compares with a translated "10%".
+// 百分之十 is the percentage 10%, so it compares with a translated "10%"; likewise
+// 千分之三 is 0.3% and 万分之五 is 0.05%.
+const fraction = (n: string, divisor: number) => `${Number(chineseInteger(n)) / divisor}%`;
 export function normalizeNumbers(text: string): string {
-  return text.replace(/百分之([零〇一二两三四五六七八九十百千]+)/g, (_m, n) => `${chineseInteger(n)}%`)
+  return text.replace(/万分之([零〇一二两三四五六七八九十百千]+)/g, (_m, n) => fraction(n, 100))
+    .replace(/千分之([零〇一二两三四五六七八九十百]+)/g, (_m, n) => fraction(n, 10))
+    .replace(/百分之([零〇一二两三四五六七八九十百千]+)/g, (_m, n) => `${chineseInteger(n)}%`)
     .replace(/([零〇一二两三四五六七八九十百千万]+)(?=\s*(?:款|种|个|瓶|只|套|箱|件|天|日|周|年|次|毫升))/g, chineseInteger)
     .replace(/(报价|方案)([一二三四五六七八九十百]+)(?=\s*[:：、（(]|$)/g, (_m,p,n)=>p+chineseInteger(n));
 }

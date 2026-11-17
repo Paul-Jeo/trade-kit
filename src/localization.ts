@@ -78,11 +78,12 @@ export function translationFields(q: Quote, language: TranslationLanguage = 'vi'
   // Identifiers and shipping marks must match the goods and other papers exactly.
   for(const [k,context] of [['reference','合同号或单据号'],['vehicle','车牌号或船名航次'],['marks','唛头']] as const)add(`doc/${k}`,['doc',k],doc[k]??'',context,'preserve');
   // Contract blanks: defaults confirmed in settings keep their Vietnamese; new wording is translated.
-  for(const [k,context] of [['place','合同签订地点'],['latePolicy','合同条款：逾期付款、逾期交货的处理方式'],['law','合同条款：适用法律'],['forum','合同条款：争议提交的仲裁机构或法院']] as const){
+  // English, Spanish, German and French print no contract, so its text is not sent for them.
+  if(vi)for(const [k,context] of [['place','合同签订地点'],['latePolicy','合同条款：逾期付款、逾期交货的处理方式'],['law','合同条款：适用法律'],['forum','合同条款：争议提交的仲裁机构或法院']] as const){
    const source=doc[k]??'';if(!source.trim())continue;const known=vi?doc.knownVi?.find(t=>t.zh===source.trim()):undefined;
    fields.push({id:`doc/${k}`,path:['doc',k],source,context,mode:'translate',...(known?{fixed:known.vi}:{})});
   }
-  (doc.supplement??'').split('\n').forEach((source,line)=>{if(source.trim())fields.push({id:`doc/supplement/line/${line}`,path:['doc','supplement'],source,context:'合同补充条款',mode:'translate',line});});
+  if(vi)(doc.supplement??'').split('\n').forEach((source,line)=>{if(source.trim())fields.push({id:`doc/supplement/line/${line}`,path:['doc','supplement'],source,context:'合同补充条款',mode:'translate',line});});
   if(doc.bank){
    add('doc/bank/bank',['doc','bank','bank'],doc.bank.bank,'开户银行名称','preserve');
    add('doc/bank/bankAddress',['doc','bank','bankAddress'],doc.bank.bankAddress,'银行地址','preserve');
@@ -92,7 +93,7 @@ export function translationFields(q: Quote, language: TranslationLanguage = 'vi'
  extras(q.extras,['extras'],'quote');
  q.sharedTerms?.forEach((term,i)=>add(`term/${term.id}`,['sharedTerms',i,'text'],term.text,'整单共用报价条款，保留段内换行'));
  // Each order document keeps its own remarks.
- for(const [kind,entry] of Object.entries(q.doc?.docs??{}))entry.terms.forEach((term,i)=>add(`doc/docs/${kind}/term/${term.id}`,['doc','docs',kind,'terms',i,'text'],term.text,'单证备注条款，保留段内换行'));
+ for(const [kind,entry] of Object.entries(q.doc?.docs??{}))if(vi||kind!=='contract')entry.terms.forEach((term,i)=>add(`doc/docs/${kind}/term/${term.id}`,['doc','docs',kind,'terms',i,'text'],term.text,'单证备注条款，保留段内换行'));
  const order=q.docType==='order';
  if(q.docType!=='contract')q.schemes.forEach((s,si)=>{
   const root=['schemes',si];const prefix=`scheme/${s.id}`;
@@ -110,7 +111,8 @@ export function translationFields(q: Quote, language: TranslationLanguage = 'vi'
    const pp=[...root,'products',pi];const id=`${prefix}/product/${p.id}`;
    add(`${id}/name`,[...pp,'name'],p.name,'产品名称');
    p.spec.split('\n').forEach((source,line)=>{if(source.trim())fields.push({id:`${id}/spec/line/${line}`,path:[...pp,'spec'],source,context:'产品规格',mode:'translate',line});});
-   add(`${id}/unit`,[...pp,'unit'],p.unit,'计量单位');
+   // Other languages need the plural after any quantity but one ("1,200 Pieces").
+   add(`${id}/unit`,[...pp,'unit'],p.unit,vi?'计量单位':Number(p.quantity)===1?'计量单位（数量是 1，用单数）':'计量单位（数量不是 1，用复数）');
    if(p.packing)add(`${id}/packing`,[...pp,'packing','packing'],p.packing.packing,'包装方式');
    extras(p.extras,[...pp,'extras'],id);
   });
