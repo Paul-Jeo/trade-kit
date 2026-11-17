@@ -21,8 +21,8 @@ export const orderCompanyId = (q: Quote): string => q.companyId || q.doc?.seller
 // What the screens called the two original sellers before company profiles existed.
 export const sellerNames: Record<SellerKey, string> = { dongming: '东明', huawang: '华旺' };
 
-// Workspaces saved before company profiles existed get the two original sellers.
-// Only adds `companies`; running it again returns the same data.
+// Workspaces saved before company profiles existed get the two original sellers, whose
+// default language is Vietnamese. Only adds `companies`; running it again returns the same data.
 export function upgradeCompanies(data: Data): Data {
   if (data.companies) return data;
   const c = data.company, settings = data.documentSettings;
@@ -38,11 +38,16 @@ export function upgradeCompanies(data: Data): Data {
     // short name the screens used, so saving any profile is never blocked by it.
     if (!p.name.trim() && !orders(id).length) return undefined;
     const name = p.name.trim() ? p.name : sellerNames[id];
+    // An empty bank account or registration number in settings takes the value printed on
+    // this seller's most recently saved order; values in settings are kept as they are.
+    const latest = orders(id).filter(q => q.doc).sort((a, b) => b.updated.localeCompare(a.updated))[0]?.doc;
+    const registration = p.registration.trim() || !latest ? p.registration : latest.sellerRegistration;
+    const account = Object.values(p.bank).some(v => v.trim()) || !latest?.bank ? p.bank : latest.bank;
     return {id, name, address: p.address, nameEn: '', addressEn: '',
       // Confirmed Vietnamese only when the stored name and address are the confirmed ones.
       nameVi: fixedCompanyText('name', p.name) ?? '', addressVi: fixedCompanyText('address', p.address) ?? '',
       // Orders of either seller used to carry the workspace contact details.
-      contact: p.contact || c.contact, phone: p.phone || c.phone, zalo: c.zalo, email: p.email || c.email, registration: p.registration, bank: bank(p.bank),
+      contact: p.contact || c.contact, phone: p.phone || c.phone, zalo: c.zalo, email: p.email || c.email, registration, bank: bank(account),
       partner: partner.name, partnerAddress: partner.address, defaults: defaultCompanyDefaults(), logo: '',
       layout: settings?.layout ?? 'formal', accent: settings?.accent ?? '#194D85', language: 'vi', disabled: false};
   };
