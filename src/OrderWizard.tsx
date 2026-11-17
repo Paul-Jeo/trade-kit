@@ -3,13 +3,13 @@ export {linkedSections, orderProblems, type Section} from './order-disclosure';
 import {orderRequirements} from './order-required';
 import {RequiredFields, RequiredControl, RequiredHint, useRequirement} from './RequiredFields';
 import {tradeCodes, parseTrade, switchTrade, tradeTerm, changeTrade, updateTradeTerm} from './order-trade';
-import type {Localization} from './localization';
+import {englishIdentityProblem, usesEnglishIdentity, type Localization, type TranslationLanguage} from './localization';
 import {documentIssues,previewJobs,preparePreviews} from './order-preview';
 import {cachedPdf,pdfKey} from './pdf-client';
 import {AddFieldModal} from './AddFieldModal';
 import {OrderProductFields} from './OrderProductFields';
 import {companyOrders, filterOrders, readDateFilter, saveDateFilter, type DateFilter} from './order-records';
-import {orderCompany} from './companies';
+import {languageNames, layoutLanguages, orderCompany} from './companies';
 import {useCompany} from './current-company';
 import {addProductColumn, removeProductColumn, type ProductColumn, type Scheme} from './domain';
 import {OrderColors} from './TemplateSettings';
@@ -18,8 +18,8 @@ import {useHasUnsavedChanges} from './UnsavedChanges';
 import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {Link, Navigate, useNavigate, useParams, useSearchParams, useLocation} from 'react-router-dom';
 import {ArrowLeft, Copy, ImageSquare, MagnifyingGlass, Plus, Receipt, Trash} from '@phosphor-icons/react';
-import {currencyNames, docNumberLabels, type Company, docTypeNames, lineAmount, money, normalizeNumericInput, totals, uid, validDecimal, type BankInfo, type DocType, type PackingInfo, type Product, type Quote, type QuoteIssue, type TradeDocument} from './domain';
-import {copyOrder, createOrder, fillOrderZalo, fillSeller, docTypes, orderDocumentTypes, documentView, emptyPacking, formatMeasure, orderPath, orderProducts, orderRecordView, orderProduct, packingRow, packingSummary} from './documents';
+import {currencyNames, docNumberLabels, type Company, type Language, docTypeNames, lineAmount, money, normalizeNumericInput, totals, uid, validDecimal, type BankInfo, type DocType, type PackingInfo, type Product, type Quote, type QuoteIssue, type TradeDocument} from './domain';
+import {copyOrder, createOrder, fillOrderZalo, fillSeller, docTypes, orderDocumentTypes, documentView, emptyPacking, formatMeasure, orderLayoutIn, orderPath, orderProducts, orderRecordView, orderProduct, packingRow, packingSummary} from './documents';
 import {AutoTextarea, Badge, Btn, Empty, IconBtn, Input, Modal, Select, Textarea} from './ui';
 import {useStore} from './store-context';
 import {NumberedTerms} from './NumberedTerms';
@@ -128,7 +128,7 @@ function DocumentPage({q, doc}: {q: Quote; doc: DocType}) {
   useEffect(() => { if (ready?.revision === q.revision && q.previewRevision !== q.revision) setData(d => ({...d, quotes: d.quotes.map(x => x.id === q.id && x.revision === ready.revision ? {...x, previewRevision: x.revision} : x)})); }, [ready?.revision, q.previewRevision, q.revision]);
   const current = ready?.revision === q.revision && saveState === '已保存' ? ready : null;
   return <div className="quote-workbench order-document">
-    <div className="workbench-heading"><OrderHeader q={q}>{current ? <a className="btn primary" href={current.pdf.downloadUrl} download={current.pdf.filename}>下载{doc === 'contract' ? '中越对照' : current.language === 'vi' ? '越南语' : '中文'} PDF</a> : <button className="btn primary" disabled title="预览生成后可以下载">下载 PDF</button>}</OrderHeader></div>
+    <div className="workbench-heading"><OrderHeader q={q}>{current ? <a className="btn primary" href={current.pdf.downloadUrl} download={current.pdf.filename}>下载{doc === 'contract' ? '中越对照' : languageNames[current.language as Language] ?? '中文'} PDF</a> : <button className="btn primary" disabled title="预览生成后可以下载">下载 PDF</button>}</OrderHeader></div>
     <SplitWorkspace editor={<div className="order-body"><h2 className="order-section-title">{docTypeNames[doc]}</h2><RequiredFields.Provider value={orderRequirements(q, doc)}><RequiredHint/><DocumentFields q={q} doc={doc} edit={edit} editDoc={editDoc}/></RequiredFields.Provider></div>}
       preview={<div className="order-document-preview"><PreviewStep q={q} doc={doc} pick={() => {}} saved={saveState === '已保存'} ready={ready} onReady={setReady} onLocate={locate} single/></div>}/>
   </div>;
@@ -368,12 +368,22 @@ function DocumentFields({q, doc, edit, editDoc, bare, tradeChanged=false}: StepP
   </>;
 }
 
+// One preview language for the order: Chinese or a translation. It starts at the company's
+// default language; the classic layout offers Chinese and Vietnamese only.
 function PreviewStep({q, doc, pick, saved, ready, onReady, onLocate, single=false}: {single?: boolean; q: Quote; doc: DocType; pick: (kind: DocType) => void; saved: boolean; ready: ReadyPdf | null; onReady: (r: ReadyPdf | null) => void; onLocate: (issue: QuoteIssue, kind: DocType) => void}) {
-  const [loc,setLoc]=useState<Localization|null>(null),[version,setVersion]=useState(0),[attempt,setAttempt]=useState(0);
+  const {data} = useStore();
+  const languages = layoutLanguages(orderLayoutIn(data, q) === 'dongming' ? 'dongming' : 'formal');
+  const [picked, setPicked] = useState<Language>(() => orderCompany(data, q)?.language ?? 'zh');
+  const language: Language = languages.includes(picked) ? picked : 'zh';
+  // The contract is Chinese–Vietnamese; downloads pair Chinese with the chosen translation.
+  const translating: TranslationLanguage = doc === 'contract' || language === 'zh' ? 'vi' : language;
+  const exportLanguage: TranslationLanguage = usesEnglishIdentity(language) ? language as TranslationLanguage : 'vi';
+  const [found,setLoc]=useState<Localization|null>(null),[version,setVersion]=useState(0),[attempt,setAttempt]=useState(0);
+  const loc=found&&(found.language??'vi')===translating?found:null;
   const [failed,setFailed]=useState<Set<string>>(new Set());
   const jobs=previewJobs(q,loc);
   const jobKeys=JSON.stringify(jobs.map(j=>j.key));
-  const localization=loc?.revision===q.revision&&loc.status==='succeeded'?{id:loc.id,version:loc.version}:undefined;
+  const localization=loc?.revision===q.revision&&loc.status==='succeeded'?{id:loc.id,version:loc.version,language:translating}:undefined;
   useEffect(()=>{
     if(!saved)return;
     let active=true;
@@ -391,33 +401,34 @@ function PreviewStep({q, doc, pick, saved, ready, onReady, onLocate, single=fals
   const running = useRef(false), latest = useRef(q), mounted = useRef(true);
   latest.current = q;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const issues = allDocumentIssues(q);
+  const issues = allDocumentIssues(q, exportLanguage);
   async function downloadAll() {
     if (running.current) return;
     running.current = true;
     try {
-      if (hasUnsaved) { setError('请先保存或取消正在修改的越南文，再重试。'); return; }
+      if (hasUnsaved) { setError('请先保存或取消正在修改的译文，再重试。'); return; }
       setError(''); setShowIssues(true);
       if (issues.length) return;
+      const missing = englishIdentityProblem(q, exportLanguage); if (missing) { setError(missing); return; }
       setBusy(true); setDone(0);
       if (!(await flush())) { setError('请先完成订单保存，再重试下载。'); return; }
       const snapshot = structuredClone(latest.current);
-      const bytes = await buildOrderArchive(snapshot, n => { if (mounted.current) setDone(n); });
+      const bytes = await buildOrderArchive(snapshot, n => { if (mounted.current) setDone(n); }, undefined, exportLanguage);
       if (!mounted.current) return;
       if (latest.current.id !== snapshot.id || latest.current.revision !== snapshot.revision) { setError('订单内容已改变，请重试下载。'); return; }
       const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], {type: 'application/zip'}));
       const a = document.createElement('a'); a.href = url; a.download = `${snapshot.number}_全部单据.zip`; a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch { if (mounted.current) setError('单据没有全部准备好，请检查网络和翻译服务后重试。'); }
+    } catch (e) { if (mounted.current) setError(e instanceof Error && /翻译次数用完/.test(e.message) ? e.message : '单据没有全部准备好，请检查网络和翻译服务后重试。'); }
     finally { running.current = false; if (mounted.current) setBusy(false); }
   }
 
   return <>
-    <div className="order-preview-bar">{!single && <DocTabs doc={doc} pick={pick} q={q} preparing={preparing}/>}<div className="row-actions order-download-actions">{current ? <a className="btn primary" href={current.pdf.downloadUrl} download={current.pdf.filename}>下载{doc === 'contract' ? '中越对照' : current.language === 'vi' ? '越南语' : '中文'} PDF</a> : <button className="btn primary" disabled title="预览生成后可以下载">下载 PDF</button>}<Btn disabled={busy} onClick={() => void downloadAll()}>{busy ? `正在准备 ${done}/${orderExportDocuments(q).length}…` : orderDocumentTypes(q).length === 1 ? '下载报价单（中越两份）' : '下载全部单据'}</Btn></div></div>
+    <div className="order-preview-bar">{!single && <DocTabs doc={doc} pick={pick} q={q} preparing={preparing}/>}<div className="row-actions order-download-actions">{current ? <a className="btn primary" href={current.pdf.downloadUrl} download={current.pdf.filename}>下载{doc === 'contract' ? '中越对照' : languageNames[current.language as Language] ?? '中文'} PDF</a> : <button className="btn primary" disabled title="预览生成后可以下载">下载 PDF</button>}<Btn disabled={busy} onClick={() => void downloadAll()}>{busy ? `正在准备 ${done}/${orderExportDocuments(q, exportLanguage).length}…` : orderDocumentTypes(q).length === 1 ? (exportLanguage === 'vi' ? '下载报价单（中越两份）' : `下载报价单（中文和${languageNames[exportLanguage]}两份）`) : '下载全部单据'}</Btn></div></div>
     {error && <p role="alert">{error}<Btn disabled={busy} onClick={() => void downloadAll()}>重试</Btn></p>}
     {showIssues && !!issues.length && <ul className="preview-validation">{issues.map(({view, issue}, i) => <li key={i}><button onClick={() => onLocate(issue, view)}>{docTypeNames[view]}：{issue.message} → 去填写</button></li>)}</ul>}
     <OrderColors q={q}/>
-    <div className="order-preview">{!orderDocumentTypes(q).includes(doc) ? <Empty title="这张订单只出报价单"><p>全部产品都勾选了“仅报价”。</p></Empty> : <PreparedOrderPreview onLocalization={setLoc} quote={q} view={doc} saved={saved} localization={localization} version={version} error={language=>failed.has(pdfKey(q,language==='vi'?localization:undefined,doc))} retry={()=>setAttempt(n=>n+1)} onReady={onReady} onLocate={issue=>onLocate(issue,doc)}/>}</div>
+    <div className="order-preview">{!orderDocumentTypes(q).includes(doc) ? <Empty title="这张订单只出报价单"><p>全部产品都勾选了“仅报价”。</p></Empty> : <PreparedOrderPreview onLocalization={setLoc} quote={q} view={doc} saved={saved} localization={localization} version={version} error={shown=>failed.has(pdfKey(q,shown!=='zh'?localization:undefined,doc))} retry={()=>setAttempt(n=>n+1)} onReady={onReady} onLocate={issue=>onLocate(issue,doc)} language={language} languages={languages} onLanguage={setPicked}/>}</div>
 
   </>;
 }

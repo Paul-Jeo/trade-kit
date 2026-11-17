@@ -4,12 +4,14 @@ import type {Localization} from './localization.ts';
 import {cachedPdf, generatePdf, pdfKey} from './pdf-client.ts';
 
 export const documentIssues=(q:Quote,type:DocType)=>orderDocumentTypes(q).includes(type)?quoteIssues(documentView(q,type)):[];
+// Chinese plus the translated language in use; the contract needs the Vietnamese one.
 export function previewJobs(q:Quote,loc:Localization|null){
- const localization=loc?.status==='succeeded'&&loc.revision===q.revision?{id:loc.id,version:loc.version}:undefined;
+ const language=loc?.language??'vi';
+ const localization=loc?.status==='succeeded'&&loc.revision===q.revision?{id:loc.id,version:loc.version,...(loc.language?{language:loc.language}:{})}:undefined;
  return orderDocumentTypes(q).flatMap(view=>{
   if(documentIssues(q,view).length)return [];
   const versions:(typeof localization)[]=view==='contract'?[]:[undefined];
-  if(localization)versions.push(localization);
+  if(localization&&(view!=='contract'||language==='vi'))versions.push(localization);
   return versions.map(localization=>({view,localization,key:pdfKey(q,localization,view)}));
  });
 }

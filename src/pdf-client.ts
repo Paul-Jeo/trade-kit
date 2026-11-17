@@ -1,6 +1,9 @@
 import type { DocType, Quote } from './domain';
 import {documentView} from './documents.ts';
-export type PdfResult = { language?: "zh" | "vi"; localizationId?: string; localizationVersion?: number; createdAt?: string; id: string; filename: string; url: string; downloadUrl: string; pageCount: number; pages: {url: string; width: number; height: number}[]; warnings: string[]; revision: number; sha256: string; rendererVersion: string };
+import type {TranslationLanguage} from './localization.ts';
+// A translated PDF names its localization; the language travels with it (Vietnamese when absent).
+export type PdfLocalization = {id:string;version:number;language?:TranslationLanguage};
+export type PdfResult = { language?: "zh" | TranslationLanguage; localizationId?: string; localizationVersion?: number; createdAt?: string; id: string; filename: string; url: string; downloadUrl: string; pageCount: number; pages: {url: string; width: number; height: number}[]; warnings: string[]; revision: number; sha256: string; rendererVersion: string };
 export type PdfProgress = 'queued' | 'running';
 type Job = {jobId:string;status:PdfProgress|'succeeded'|'failed';result?:PdfResult;error?:string};
 export class PdfJobError extends Error {jobId:string;constructor(message:string,jobId:string){super(message);this.jobId=jobId;}}
@@ -20,23 +23,23 @@ type OrderLayout = 'formal' | 'dongming';
 // Each order prints in its company's layout; the app passes the lookup.
 let layoutOf: (quote: Quote) => OrderLayout = () => 'formal';
 export function setPdfLayout(layout: OrderLayout | ((quote: Quote) => OrderLayout | undefined) = 'formal') { layoutOf = typeof layout === 'function' ? q => layout(q) ?? 'formal' : () => layout; }
-export function pdfKey(quote:Quote,localization?:{id:string;version:number},view?:DocType) {
+export function pdfKey(quote:Quote,localization?:PdfLocalization,view?:DocType) {
  const snapshot=quote.docType==='order'&&view?documentView(quote,view):{...quote};
  if(quote.docType==='order')snapshot.template={...snapshot.template,layout:layoutOf(quote)};
  delete (snapshot as Partial<Quote>).previewRevision;
  if(quote.docType==='order'){delete (snapshot as Partial<Quote>).revision;delete (snapshot as Partial<Quote>).updated;}
  return JSON.stringify([snapshot,view,localization?.id,localization?.version]);
 }
-const slot=(quote:Quote,localization:unknown,view?:DocType)=>JSON.stringify([quote.id,view,localization?'vi':'zh']);
-export const cachedPdf=(quote:Quote,localization?:{id:string;version:number},view?:DocType)=>completed.get(pdfKey(quote,localization,view));
-export const previousPdf=(quote:Quote,localization?:{id:string;version:number},view?:DocType)=>previous.get(slot(quote,localization,view));
+const slot=(quote:Quote,localization:PdfLocalization|undefined,view?:DocType)=>JSON.stringify([quote.id,view,localization?localization.language??'vi':'zh']);
+export const cachedPdf=(quote:Quote,localization?:PdfLocalization,view?:DocType)=>completed.get(pdfKey(quote,localization,view));
+export const previousPdf=(quote:Quote,localization?:PdfLocalization,view?:DocType)=>previous.get(slot(quote,localization,view));
 async function preload(pdf:PdfResult){
  if(typeof Image==='undefined')return;
  await Promise.all(pdf.pages.map(page=>new Promise<void>((resolve,reject)=>{
   const img=new Image();img.onload=()=>resolve();img.onerror=()=>reject(new Error('预览图片未能加载，请重试。'));img.src=page.url;
  })));
 }
-function remember(quote:Quote,localization:{id:string;version:number}|undefined,view:DocType|undefined,pdf:PdfResult){
+function remember(quote:Quote,localization:PdfLocalization|undefined,view:DocType|undefined,pdf:PdfResult){
  completed.set(pdfKey(quote,localization,view),pdf);previous.set(slot(quote,localization,view),pdf);
  for(const cache of [completed,previous])if(cache.size>100)cache.delete(cache.keys().next().value!);
 }
@@ -66,8 +69,8 @@ async function pollJob(jobId:string,report:(s:PdfProgress)=>void):Promise<PdfRes
 }
 // Pending rendering is shared across remounts. A successful result is shown only
 // after the durable job reports success; a 202 response is never a PDF result.
-export function generatePdf(quote:Quote,onProgress?:(s:PdfProgress)=>void,localization?:{id:string;version:number},view?:DocType):Promise<PdfResult> {
- const {previewRevision:_previewRevision,...snapshot}=quote;const body=JSON.stringify({quote:snapshot,...(view?{view}:{}),...(localization?{language:"vi",localizationId:localization.id,localizationVersion:localization.version}:{})});
+export function generatePdf(quote:Quote,onProgress?:(s:PdfProgress)=>void,localization?:PdfLocalization,view?:DocType):Promise<PdfResult> {
+ const {previewRevision:_previewRevision,...snapshot}=quote;const body=JSON.stringify({quote:snapshot,...(view?{view}:{}),...(localization?{language:localization.language??"vi",localizationId:localization.id,localizationVersion:localization.version}:{})});
  const key=pdfKey(quote,localization,view);
  const cached=completed.get(key);if(cached)return Promise.resolve(cached);
  return shared(key,onProgress,report=>limited(async()=>{

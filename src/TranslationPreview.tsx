@@ -5,7 +5,8 @@ import {readableError} from './ui-errors';
 import {useUnsavedChanges} from './UnsavedChanges';
 import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {docTypeNames, type Quote} from './domain';
-import {translationFields,sameField,type Localization} from './localization';
+import {translationFields,sameField,type Localization,type TranslationLanguage} from './localization';
+import {languageNames} from './companies';
 import {PdfPreview} from './PdfPreview';
 type BudgetStatus={daily:{used:number;limit:number|null;resetsAt:string};monthly:{used:number;limit:number|null;resetsAt:string};blocked:boolean;retryAt:string|null};
 const localTime=(value:string)=>new Date(value).toLocaleString('zh-CN',{hour12:false});
@@ -14,7 +15,8 @@ function BudgetHint({budget,details=false}:{budget:BudgetStatus;details?:boolean
  const count=(period:BudgetStatus['daily'])=>period.limit===null?`${period.used} 次（不限次数）`:`${period.used}/${period.limit} 次`;
  return <p role="status">翻译次数：今日 {count(budget.daily)}，本月 {count(budget.monthly)}。{disabled?'平台翻译服务已暂停；如需恢复，请联系平台管理员。':budget.blocked&&budget.retryAt?`已达上限，${localTime(budget.retryAt)} 后可重试。`:''}{details&&!disabled&&budget.daily.limit!==null?`今日次数将于 ${localTime(budget.daily.resetsAt)} 重新计算。`:''}{details&&!disabled&&budget.monthly.limit!==null?`本月次数将于 ${localTime(budget.monthly.resetsAt)} 重新计算。`:''}{details?'已完成的译文再次使用不计次数；翻译失败或中断仍计次数。':''}</p>;
 }
-export function TranslationPreview({quote,embedded=false,renderPdf,onInvalidate,onLocalization,onTranslationAvailable,renderGenerate,saved=true,compact=false,autoStart=false}:{quote:Quote;compact?:boolean;autoStart?:boolean;embedded?:boolean;saved?:boolean;onTranslationAvailable?:(available:boolean|null)=>void;renderGenerate?:(button:ReactNode)=>ReactNode;onLocalization?:(loc:Localization|null)=>void;onInvalidate?:()=>void;renderPdf?:(localization:{id:string;version:number})=>ReactNode}){
+// One language at a time; orders may use any of the five, legacy quotations Vietnamese only.
+export function TranslationPreview({quote,language='vi',embedded=false,renderPdf,onInvalidate,onLocalization,onTranslationAvailable,renderGenerate,saved=true,compact=false,autoStart=false}:{quote:Quote;language?:TranslationLanguage;compact?:boolean;autoStart?:boolean;embedded?:boolean;saved?:boolean;onTranslationAvailable?:(available:boolean|null)=>void;renderGenerate?:(button:ReactNode)=>ReactNode;onLocalization?:(loc:Localization|null)=>void;onInvalidate?:()=>void;renderPdf?:(localization:{id:string;version:number})=>ReactNode}){
  const [loc,setLoc]=useState<Localization|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[editing,setEditing]=useState(false),[edits,setEdits]=useState<Record<string,string>>({}),[showPdf,setShowPdf]=useState(false);
  useUnsavedChanges(Object.keys(edits).length>0);
  const invalidate=useRef(onInvalidate);invalidate.current=onInvalidate;
@@ -31,7 +33,8 @@ export function TranslationPreview({quote,embedded=false,renderPdf,onInvalidate,
   pdfRegion.current.scrollIntoView({block:'start'});
  },[previewRequest]);
  function openPdf(){setEditing(false);setShowPdf(true);setPreviewRequest(value=>value+1);}
- const base=`/api/quotes/${encodeURIComponent(quote.id)}/localization`;
+ const base=`/api/quotes/${encodeURIComponent(quote.id)}/localization${language==='vi'?'':`?language=${language}`}`;
+ const name=language==='vi'?'越南文':languageNames[language];
  const [budget,setBudget]=useState<BudgetStatus|null>(null),[budgetError,setBudgetError]=useState('');
  useEffect(()=>{if(compact||quote.docType==='order')return;let active=true;request('/api/translation-usage').then(d=>{if(active){setBudget(d);setBudgetError('');}}).catch(e=>{if(active)setBudgetError(e.message);});return()=>{active=false;};},[base,quote.revision,loc?.status]);
  useEffect(()=>{let active=true;setLoading(true);setLoc(null);setShowPdf(false);setEdits({});setError('');if(!saved)return;request(base).then(d=>{if(active){setLoc(onLocalization&&d.localization?.revision!==quote.revision?null:d.localization);if(embedded&&d.localization?.status==='succeeded')setShowPdf(true);}}).catch(e=>{if(active)setError(e.message);}).finally(()=>{if(active)setLoading(false);});return()=>{active=false;};},[base,quote.revision,saved]);
@@ -40,27 +43,29 @@ export function TranslationPreview({quote,embedded=false,renderPdf,onInvalidate,
   let active=true;let timer:ReturnType<typeof setTimeout>;const poll=async()=>{try{const d=await request(`/api/localizations/${loc.id}`);if(active){setLoc(d);if(embedded&&d.status==='succeeded')setShowPdf(true);if(['queued','running'].includes(d.status))timer=setTimeout(poll,1500);}}catch(e){if(active)setError((e as Error).message);}};timer=setTimeout(poll,1000);
   return()=>{active=false;clearTimeout(timer);};
  },[loc?.id,loc?.status]);
- const fields=loc?translationFields(quote).map(f=>loc.entries.find(e=>e.id===f.id&&sameField(e,f))??{...f,text:f.fixed||(f.mode==='preserve'||!/[\u3400-\u9fff]/.test(f.source)?f.source:''),origin:'preserved'}):[];
+ const fields=loc?translationFields(quote,language).map(f=>loc.entries.find(e=>e.id===f.id&&sameField(e,f))??{...f,text:f.fixed||(f.mode==='preserve'||!/[\u3400-\u9fff]/.test(f.source)?f.source:''),origin:'preserved'}):[];
  const working=busy||loading||loc?.status==='queued'||loc?.status==='running';
  const latest = useRef(''); latest.current = `${quote.id}:${quote.revision}:${saved}`;
- async function generate(){const identity = latest.current; setBusy(true);setError('');setShowPdf(false);try{const next=await generateTranslation(quote);if(identity !== latest.current)return;setLoc(next);setShowPdf(embedded&&next.status==='succeeded');}catch(e){if(identity === latest.current)setError((e as Error).message);}finally{setBusy(false);}}
+ async function generate(){const identity = latest.current; setBusy(true);setError('');setShowPdf(false);try{const next=await generateTranslation(quote,language);if(identity !== latest.current)return;setLoc(next);setShowPdf(embedded&&next.status==='succeeded');}catch(e){if(identity === latest.current)setError((e as Error).message);}finally{setBusy(false);}}
  async function save(){if(!loc)return;setBusy(true);setError('');try{const next=await request(`/api/localizations/${loc.id}`,'PATCH',{version:loc.version,edits:Object.entries(edits).map(([id,text])=>({id,text}))});setLoc(next);setEdits({});setEditing(false);setShowPdf(embedded);}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  const autoAttempt = useRef('');
  useEffect(() => {
-  const key = `${quote.id}:${quote.revision}`;
+  const key = `${quote.id}:${quote.revision}:${language}`;
   if (!compact || !autoStart || !saved || working || editing || error || loc?.status === 'failed' || loc?.status === 'succeeded' && loc.revision === quote.revision || autoAttempt.current === key) return;
   autoAttempt.current = key; void generate();
  }, [compact, autoStart, saved, working, editing, error, loc, quote.id, quote.revision]);
  if (compact) {
-  const close = () => { if (Object.keys(edits).length && !window.confirm('放弃尚未保存的越南文修改？')) return; setEdits({}); setEditing(false); };
+  const close = () => { if (Object.keys(edits).length && !window.confirm(`放弃尚未保存的${name}修改？`)) return; setEdits({}); setEditing(false); };
   const failed = !!error || loc?.status === 'failed';
+  // The daily limit says when translating starts again; other failures keep the finished part.
+  const reason = /翻译次数用完/.test(error || loc?.error || '') ? readableError(error || loc?.error) : `${name}没有全部翻完，已翻好的部分保留了。可以点“重试”，也可以点“修改${name}”自己补上。`;
   const button = <button className="btn quiet" disabled={working || !saved} onClick={()=>void generate()}>{failed ? '重试' : '翻译'}</button>;
   return <span className="translation-compact">
    {working && <small role="status">正在翻译…</small>}
-   {failed && <small role="alert">翻译未完成，请重试。{button}</small>}
+   {failed && <small role="alert">{reason}{button}</small>}
    {!working && !failed && (!loc || loc.revision !== quote.revision) && renderGenerate?.(button)}
-   {loc && ['succeeded','failed'].includes(loc.status) && <button className="text-add" disabled={working} onClick={()=>setEditing(true)}>修改越南文</button>}
-   {editing && loc && <Modal title="修改越南文" onClose={close} wide><div className="translation-fields">{fields.map(e=><label className="translation-field" key={e.id}><div><p>{e.source}</p></div><AutoTextarea readOnly={e.id.startsWith('company/')&&!!e.fixed} aria-label={`译文：${e.source}`} value={edits[e.id]??e.text} onChange={event=>setEdits({...edits,[e.id]:event.target.value})}/></label>)}</div>{error && <p role="alert">译文未能保存，请重试。</p>}<div className="modal-actions"><button className="btn" disabled={busy} onClick={close}>取消</button><button className="btn primary" disabled={busy||!Object.keys(edits).length} onClick={()=>void save()}>保存译文</button></div></Modal>}
+   {loc && ['succeeded','failed'].includes(loc.status) && <button className="text-add" disabled={working} onClick={()=>setEditing(true)}>修改{name}</button>}
+   {editing && loc && <Modal title={`修改${name}`} onClose={close} wide><div className="translation-fields">{fields.map(e=><label className="translation-field" key={e.id}><div><p>{e.source}</p></div><AutoTextarea readOnly={e.id.startsWith('company/')&&!!e.fixed} aria-label={`译文：${e.source}`} value={edits[e.id]??e.text} onChange={event=>setEdits({...edits,[e.id]:event.target.value})}/></label>)}</div>{error && <p role="alert">译文未能保存，请重试。</p>}<div className="modal-actions"><button className="btn" disabled={busy} onClick={close}>取消</button><button className="btn primary" disabled={busy||!Object.keys(edits).length} onClick={()=>void save()}>保存译文</button></div></Modal>}
   </span>;
  }
  const generateButton=<button className="btn primary" onClick={()=>void generate()}>{loc?.status==='failed'?'重试翻译':'生成越南文'}</button>;
@@ -84,5 +89,5 @@ export function TranslationSettings(){
 
  const [status,setStatus]=useState<{available:boolean;budget:BudgetStatus}|null>(null),[message,setMessage]=useState('');
  useEffect(()=>{let active=true;request('/api/translation-status').then(d=>{if(active)setStatus(d);}).catch(e=>{if(active)setMessage(e.message);});return()=>{active=false;};},[]);
- return <section className="panel settings-translation"><h2>越南语翻译</h2><p>越南语翻译由平台统一提供，无需个人配置。在报价预览中选择“越南语”，即可生成译文。</p><p>{status?(status.available?'自动翻译可用': '服务暂不可用，请联系平台管理员'):'正在检查翻译是否可用…'}</p>{status?.budget&&<BudgetHint budget={status.budget} details/>}{user.role==='admin'&&<div><h3>DeepSeek 备用翻译</h3><p>谷歌翻译暂时无法完成时，自动使用备用翻译。已完成的译文会保留。</p><p>密钥：{backup?(backup.configured?'已设置':'未设置'):'正在读取…'}</p><label>DeepSeek API 密钥<input type="password" autoComplete="new-password" value={key} onChange={e=>setKey(e.target.value)} placeholder="留空保留现有密钥" /></label><label>模型名称<input value={backupModel} onChange={e=>setBackupModel(e.target.value)} /></label><button className="btn" disabled={saving||!backup||!backupModel.trim()} onClick={()=>void saveBackup()}>{saving?'正在保存…':'保存备用翻译设置'}</button></div>}{message&&<p role="status">{readableError(message,'暂时无法读取翻译状态，请稍后再试。')}</p>}</section>;
+ return <section className="panel settings-translation"><h2>翻译</h2><p>翻译由平台统一提供，无需个人配置。在单据预览里选择客户的语言（越南语、英语、西班牙语、德语、法语），就能生成译文。每天最多翻译 200 次，已翻好的内容再次使用不算次数。</p><p>{status?(status.available?'自动翻译可用': '服务暂不可用，请联系平台管理员'):'正在检查翻译是否可用…'}</p>{status?.budget&&<BudgetHint budget={status.budget} details/>}{user.role==='admin'&&<div><h3>DeepSeek 备用翻译</h3><p>谷歌翻译暂时无法完成时，自动使用备用翻译。已完成的译文会保留。</p><p>密钥：{backup?(backup.configured?'已设置':'未设置'):'正在读取…'}</p><label>DeepSeek API 密钥<input type="password" autoComplete="new-password" value={key} onChange={e=>setKey(e.target.value)} placeholder="留空保留现有密钥" /></label><label>模型名称<input value={backupModel} onChange={e=>setBackupModel(e.target.value)} /></label><button className="btn" disabled={saving||!backup||!backupModel.trim()} onClick={()=>void saveBackup()}>{saving?'正在保存…':'保存备用翻译设置'}</button></div>}{message&&<p role="status">{readableError(message,'暂时无法读取翻译状态，请稍后再试。')}</p>}</section>;
 }

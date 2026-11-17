@@ -152,6 +152,18 @@ export function orderLayout(q: Quote, settings?: DocumentSettings): Template['la
 }
 export const orderLayoutIn = (data: Data, q: Quote) => orderLayout(q, data.documentSettings);
 
+// English, Spanish, German and French documents need the order's English name and address.
+// 'fill' when the company profile holds every missing part, else 'profile' (fill the profile first).
+export function englishIdentityAction(q: Quote, profile?: CompanyProfile): 'none' | 'fill' | 'profile' {
+  const missing = (['nameEn', 'addressEn'] as const).filter(k => !q.company[k]?.trim());
+  if (!missing.length) return 'none';
+  return profile && missing.every(k => profile[k].trim()) ? 'fill' : 'profile';
+}
+// Copies only the missing English name and address from the profile; nothing else changes.
+export function fillEnglishIdentity(q: Quote, profile: CompanyProfile) {
+  for (const k of ['nameEn', 'addressEn'] as const) if (!q.company[k]?.trim() && profile[k].trim()) q.company[k] = profile[k];
+}
+
 // Older orders cannot distinguish an omitted Zalo from a deliberately cleared value.
 // Orders made from a company profile already carry that company's Zalo.
 export function fillOrderZalo(q: Quote, company: Company) {

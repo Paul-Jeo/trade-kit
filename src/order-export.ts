@@ -2,27 +2,34 @@ import {quoteIssues, type DocType, type Quote} from './domain.ts';
 import {docTypes, documentView, orderDocumentTypes} from './documents.ts';
 import {generatePdf, retryPdfJob, PdfJobError} from './pdf-client.ts';
 import {ensureTranslation} from './translation-client.ts';
+import {englishIdentityProblem, type TranslationLanguage} from './localization.ts';
 
-export const allDocumentIssues = (q: Quote) => orderDocumentTypes(q).flatMap(view => quoteIssues(documentView(q, view)).map(issue => ({view, issue})));
+// Only documents that go into the download count; without Vietnamese the contract stays out.
+export const allDocumentIssues = (q: Quote, language: TranslationLanguage = 'vi') => orderDocumentTypes(q).filter(view => language === 'vi' || view !== 'contract').flatMap(view => quoteIssues(documentView(q, view)).map(issue => ({view, issue})));
 export const exportDocuments = docTypes.flatMap(view => (view === 'contract' ? ['vi'] : ['zh', 'vi']).map(language => ({view, language})));
-
-export const orderExportDocuments = (q: Quote) => exportDocuments.filter(({view}) => orderDocumentTypes(q).includes(view));
+// Chinese and Vietnamese by default. With English, Spanish, German or French the archive holds
+// Chinese and that language, without the contract (it exists only as Chinese–Vietnamese).
+export const orderExportDocuments = (q: Quote, language: TranslationLanguage = 'vi') => (language === 'vi' ? exportDocuments
+  : docTypes.filter(view => view !== 'contract').flatMap(view => ['zh', language].map(l => ({view, language: l}))))
+  .filter(({view}) => orderDocumentTypes(q).includes(view));
 
 const failedJobs = new Map<string, string>();
 
-export async function buildOrderArchive(q: Quote, progress: (done: number) => void, deps = {generatePdf, retryPdfJob, ensureTranslation, fetch: (url: string) => globalThis.fetch(url)}) {
-  if (allDocumentIssues(q).length) throw new Error('请先填写单据中缺少的内容。');
-  const loc = await deps.ensureTranslation(q);
-  const documents = orderExportDocuments(q);
+export async function buildOrderArchive(q: Quote, progress: (done: number) => void, deps = {generatePdf, retryPdfJob, ensureTranslation, fetch: (url: string) => globalThis.fetch(url)}, language: TranslationLanguage = 'vi') {
+  if (allDocumentIssues(q, language).length) throw new Error('请先填写单据中缺少的内容。');
+  const problem = englishIdentityProblem(q, language); if (problem) throw new Error(problem);
+  const loc = await deps.ensureTranslation(q, language);
+  const translated = {id: loc.id, version: loc.version, ...(language === 'vi' ? {} : {language})};
+  const documents = orderExportDocuments(q, language);
   const files: Record<string, Uint8Array> = {};
   let next = 0, done = 0, failure: unknown;
   async function worker() {
     while (!failure && next < documents.length) {
       const {view, language} = documents[next++];
-      const key = JSON.stringify([q.id, q.revision, view, language, language === 'vi' ? [loc.id, loc.version] : null]);
+      const key = JSON.stringify([q.id, q.revision, view, language, language !== 'zh' ? [loc.id, loc.version] : null]);
       try {
         const job = failedJobs.get(key);
-        const pdf = job ? await deps.retryPdfJob(job) : await deps.generatePdf(q, undefined, language === 'vi' ? {id: loc.id, version: loc.version} : undefined, view as DocType);
+        const pdf = job ? await deps.retryPdfJob(job) : await deps.generatePdf(q, undefined, language !== 'zh' ? translated : undefined, view as DocType);
         failedJobs.delete(key);
         const response = await deps.fetch(pdf.downloadUrl);
         if (!response.ok) throw new Error('单据下载没有完成，请重试。');
