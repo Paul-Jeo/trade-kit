@@ -39,3 +39,44 @@ test('approved company fields are fixed and terms keep their source line boundar
  const legacy=entries.filter(f=>f.line===undefined);legacy.push({id:`scheme/${q.schemes[0].id}/terms`,path:['schemes',0,'terms'],source:q.schemes[0].terms,context:'报价条款',mode:'translate',text:vi.join(' '),origin:'fixed'});assert.equal(entriesMatch(q,legacy),false);
  q.company.name='Another company';q.company.address='Different address';const changed=translationFields(q);assert.ok(!changed.find(f=>f.id==='company/name')!.fixed);assert.ok(!changed.find(f=>f.id==='company/address')!.fixed);
 });
+
+// Phase 001 (T016): one table of languages; Vietnamese keeps its strategy and wording.
+test('language table: Vietnamese keeps its strategy, new languages print four documents in the formal layout',async()=>{
+ const {languageTable,strategyOf,languageOfStrategy,translationStrategy}=await import('./localization.ts');
+ assert.equal(translationStrategy,'gemini-vi-v3');assert.equal(strategyOf('vi'),'gemini-vi-v3');
+ assert.deepEqual(languageTable.map(l=>l.code),['zh','vi','en','es','de','fr']);
+ for(const code of ['en','es','de','fr'] as const){
+  const l=languageTable.find(x=>x.code===code)!;
+  assert.equal(l.strategy,`gemini-${code}-v1`);assert.equal(languageOfStrategy(l.strategy),code);
+  assert.deepEqual(l.documents,['quotation','proforma','commercial','packing']);assert.deepEqual(l.layouts,['formal']);
+ }
+ assert.equal(languageOfStrategy(undefined),undefined);assert.equal(languageOfStrategy('other'),undefined);
+});
+test('company name and address come from the order snapshot per language and never go to translation',async()=>{
+ const {createOrder}=await import('./documents.ts');const {newCompany,saveCompany,upgradeCompanies}=await import('./companies.ts');
+ const data=saveCompany(upgradeCompanies(seed()),{...newCompany(),id:'company-x',name:'虚构机械有限公司',address:'虚构市工业路 1 号',nameEn:'Example Machinery Co., Ltd.',addressEn:'1 Industry Road'});
+ const q=createOrder(data.templates[0],data,'company-x');q.schemes[0].products[0].name='香氛瓶';
+ Object.assign(q.doc!,{place:'河北邢台'});q.doc!.knownVi=[{zh:'河北邢台',vi:'Hình Đài, Hà Bắc'}];
+ const company=(language:'vi'|'de',k:string)=>translationFields(q,language).find(f=>f.id===`company/${k}`)!;
+ for(const language of ['de','vi'] as const){
+  assert.equal(company(language,'name').fixed,'Example Machinery Co., Ltd.',`${language}: English when there is no Vietnamese`);
+  assert.equal(company(language,'address').fixed,'1 Industry Road');assert.equal(company(language,'name').mode,'preserve');
+ }
+ q.company.nameVi='Công ty Ví dụ';assert.equal(company('vi','name').fixed,'Công ty Ví dụ');assert.equal(company('de','name').fixed,'Example Machinery Co., Ltd.');
+ const de=translationFields(q,'de'),vi=translationFields(q);
+ assert.equal(vi.find(f=>f.source==='香氛瓶')!.fixed,'Chai đựng hương thơm');assert.equal(de.find(f=>f.source==='香氛瓶')!.fixed,undefined,'the Vietnamese wording table is Vietnamese only');
+ assert.equal(vi.find(f=>f.id==='doc/place')!.fixed,'Hình Đài, Hà Bắc');assert.equal(de.find(f=>f.id==='doc/place')!.fixed,undefined);
+ const entries=de.map(f=>({...f,text:f.fixed??'Text',origin:'manual' as const}));
+ const out=applyTranslations(q,entries,'de');assert.equal(out.company.name,'Example Machinery Co., Ltd.');assert.equal(out.company.address,'1 Industry Road');
+ assert.ok(entriesMatch(q,entries,'de'));assert.equal(entriesMatch(q,entries),false,'German entries do not count as Vietnamese');
+});
+test('the English name and address check names what is missing, spaces count as missing',async()=>{
+ const {englishIdentityProblem}=await import('./localization.ts');const {createOrder}=await import('./documents.ts');
+ const data=seed();const q=createOrder(data.templates[0],data);
+ Object.assign(q.company,{nameEn:'Example Co.',addressEn:'1 Road'});
+ for(const language of ['en','es','de','fr'] as const)assert.equal(englishIdentityProblem(q,language),undefined);
+ assert.equal(englishIdentityProblem({...q,company:{...q.company,nameEn:''}},'de'),'这张订单还没有英文名称，请先补上，再出德语单据。');
+ assert.equal(englishIdentityProblem({...q,company:{...q.company,addressEn:''}},'fr'),'这张订单还没有英文地址，请先补上，再出法语单据。');
+ assert.equal(englishIdentityProblem({...q,company:{...q.company,nameEn:'  ',addressEn:' \n'}},'en'),'这张订单还没有英文名称和地址，请先补上，再出英语单据。');
+ for(const language of ['zh','vi'] as const)assert.equal(englishIdentityProblem({...q,company:{...q.company,nameEn:'',addressEn:''}},language),undefined);
+});

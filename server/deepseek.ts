@@ -1,9 +1,9 @@
 import {readFile,mkdir,writeFile,rename,rm} from 'node:fs/promises';
 import {resolve,dirname} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import type {TranslationField} from '../src/localization.ts';
+import type {TranslationField,TranslationLanguage} from '../src/localization.ts';
 import {ApiError} from './validation.ts';
-import {protectedText,translationPrompt,validateTranslations,translationRetry} from './gemini.ts';
+import {protectedText,translationPromptFor,validateTranslations,translationRetry} from './gemini.ts';
 import {translationBudget} from './translation-budget.ts';
 export const deepseekConfigPath=()=>resolve(process.env.QUOTE_DEEPSEEK_CONFIG||resolve(dirname(process.env.QUOTE_GEMINI_CONFIG||'server/private/gemini-config.json'),'deepseek-config.json'));
 export async function deepseekConfig(){
@@ -23,13 +23,13 @@ export async function saveDeepseekConfig(body:unknown){
  try{await writeFile(temp,JSON.stringify(config)+'\n',{mode:0o600,flag:'wx'});await rename(temp,path);}finally{await rm(temp,{force:true});}
  return {configured:!!config.apiKey,model:config.model};
 }
-export async function translateDeepSeekBatch(fields:TranslationField[],config:{apiKey:string;model:string},signal?:AbortSignal){
+export async function translateDeepSeekBatch(fields:TranslationField[],config:{apiKey:string;model:string},signal?:AbortSignal,language:TranslationLanguage='vi'){
  const protectedFields=fields.map(f=>({...f,...protectedText(f.source)}));
  const started=Date.now(),usage={input:0,output:0,requests:0,elapsedMs:0};
  const delays=[2000,4000,8000];
  const options={method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${config.apiKey}`},body:JSON.stringify({
   model:config.model,temperature:0,max_tokens:12000,response_format:{type:'json_object'},
-  messages:[{role:'system',content:translationPrompt+' 输出 JSON 对象，格式为 {"translations":[{"id":"0","text":"译文"}]}。'},
+  messages:[{role:'system',content:translationPromptFor(language)+' 输出 JSON 对象，格式为 {"translations":[{"id":"0","text":"译文"}]}。'},
    {role:'user',content:JSON.stringify(protectedFields.map((f,i)=>({id:String(i),context:f.context,text:f.text})))}],
  })};
  try{

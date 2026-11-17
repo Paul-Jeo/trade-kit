@@ -21,6 +21,11 @@ export const python =
   );
 export const chinesePdfFilename = (number: string, docName = "报价单") =>
   `${docName}_${number.trim()}_中文版.pdf`;
+// Foreign customers get English file names: Proforma_Invoice_PI-2026111301_DE.pdf.
+const englishDocNames: Record<DocType, string> = { quotation: "Quotation", proforma: "Proforma_Invoice", contract: "Sales_Contract", commercial: "Commercial_Invoice", packing: "Packing_List" };
+export const foreignPdfFilename = (view: DocType, number: string, language: string) =>
+  `${englishDocNames[view]}_${number.trim()}_${language.toUpperCase()}.pdf`;
+const languageOf = (localization?: Localization) => localization ? localization.language ?? "vi" : "zh";
 const exec = promisify(execFile);
 // Capture the code this process loaded, not just the Python files read at render
 // time. An old worker must not claim it renders with a newly loaded API pipeline.
@@ -68,18 +73,21 @@ export async function rendererFingerprint(q?: Quote) {
     python,
   });
 }
-export const cacheKey = (q: Quote, fingerprint: string, localization?: Localization, view?: DocType) =>
-  hash({
+export const cacheKey = (q: Quote, fingerprint: string, localization?: Localization, view?: DocType) => {
+  // The language is keyed on its own; Vietnamese keys stay as they were before languages were added.
+  const { language: _language, ...translation } = localization ?? ({} as Localization);
+  return hash({
     ...(view ? { view } : {}),
     workspaceId,
     quoteId: q.id,
     revision: q.revision,
     contentHash: quoteHash(q),
-    language: localization ? "vi" : "zh",
-    ...(localization ? {localizationHash:hash(localization)} : {}),
+    language: languageOf(localization),
+    ...(localization ? {localizationHash:hash(translation)} : {}),
     template: q.template,
     rendererHash: fingerprint,
   });
+};
 export async function render(
   q: Quote,
   key: string,
@@ -140,12 +148,13 @@ export async function render(
     const result = JSON.parse(output);
     const docName = view ? docTypeNames[view] : "报价单";
     const number = view ? q.doc!.docs![view].number : q.number;
+    const language = languageOf(localization);
     const manifest = {
       ...result,
       id,
-      language: localization ? "vi" : "zh",
+      language,
       ...(localization ? {localizationId:localization.id,localizationVersion:localization.version} : {}),
-      filename: view === "contract" ? `${docName}_${number.trim()}_中越对照.pdf` : localization ? `${docName}_${number.trim()}_越南语版.pdf` : chinesePdfFilename(number, docName),
+      filename: view === "contract" ? `${docName}_${number.trim()}_中越对照.pdf` : language === "vi" ? `${docName}_${number.trim()}_越南语版.pdf` : language === "zh" ? chinesePdfFilename(number, docName) : foreignPdfFilename(view!, number, language),
       ...(view ? { view, number } : {}),
       url: `/api/pdf/${id}/quote.pdf`,
       downloadUrl: `/api/pdf/${id}/quote.pdf?download=1`,
@@ -183,8 +192,10 @@ export async function render(
   }
 }
 
-async function resolvedLayout(q: Quote) {
+// Orders saved with a layout need no workspace lookup; older ones read the old setting.
+export async function resolvedLayout(q: Quote) {
   if (q.docType !== "order") return q.template.layout;
+  if (q.companyId && q.template.layout) return orderLayout(q);
   const state = await store.pool.query("SELECT data FROM workspace_state WHERE workspace_id=$1", [workspaceId]);
   const data = state.rows[0]?.data;
   return data ? orderLayoutIn(data, q) : orderLayout(q);
