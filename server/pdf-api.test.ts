@@ -73,10 +73,10 @@ test("PDF languages: Vietnamese everywhere, the four new languages only for form
   for (const language of ["en", "es", "de", "fr"]) assert.equal(await checkPdfLanguage(order, "packing", language), language);
   await assert.rejects(checkPdfLanguage(order, "contract", "de"), /合同目前只有中文越南文对照版/);
   await assert.rejects(checkPdfLanguage(data.quotes[0], undefined, "en"), /旧报价单只有中文和越南文/);
-  await assert.rejects(checkPdfLanguage({ ...order, template: { ...order.template, layout: "dongming" } }, "proforma", "fr"), /只有中文和越南文，换成正式版式/);
+  await assert.rejects(checkPdfLanguage({ ...order, companyTemplate: undefined, template: { ...order.template, layout: "dongming" } }, "proforma", "fr"), /只有中文和越南文，换成正式版式/);
   await assert.rejects(checkPdfLanguage({ ...order, company: { ...order.company, addressEn: " " } }, "proforma", "es"), /还没有英文地址/);
   // Orders saved before company profiles follow the old workspace layout.
-  const old = { ...order, companyId: undefined };
+  const old = { ...order, companyId: undefined, companyTemplate: undefined };
   t.mock.method(store.pool, "query", async () => ({ rows: [{ data: { ...data, documentSettings: { layout: "dongming" } } }] }));
   await assert.rejects(checkPdfLanguage(old, "proforma", "de"), /只有中文和越南文/);
 });

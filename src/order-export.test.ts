@@ -120,3 +120,27 @@ test('mixed products still export nine documents and enforce contract requiremen
  assert.equal(Object.keys(unzipSync(await buildOrderArchive(q,()=>{},deps))).length,9);
  q.doc!.law='';assert.ok(allDocumentIssues(q).some(i=>i.view==='contract'));
 });
+
+test('a mixed-layout archive uses Vietnamese for classic documents and the requested language for formal documents', async () => {
+ const {copyCompanyTemplate, presetCompanyTemplates} = await import('./company-templates.ts');
+ const q = order();
+ Object.assign(q.company,{nameEn:'Example Seller',addressEn:'1 Industry Road'});
+ q.doc!.templates = {packing:copyCompanyTemplate(presetCompanyTemplates()[1],q.companyId!,'装箱模板')};
+ const requested: string[] = [];
+ const bytes = await buildOrderArchive(q,()=>{},{
+   ensureTranslation: async (_q,language = 'vi') => {
+     requested.push(language);
+     return {...loc(q.revision), id:language, language};
+   },
+   generatePdf: async (_q,_progress,localization,view) => ({
+     filename:`${view}_${localization?.id ?? 'zh'}.pdf`,downloadUrl:'/pdf',
+   }) as PdfResult,
+   retryPdfJob: async () => { throw new Error('no PDF job failed'); },
+   fetch: async () => new Response('%PDF-test'),
+ }, 'de');
+ assert.deepEqual(requested,['de','vi']);
+ assert.deepEqual(Object.keys(unzipSync(bytes)).sort(),[
+   'commercial_de.pdf','commercial_zh.pdf','packing_vi.pdf','packing_zh.pdf',
+   'proforma_de.pdf','proforma_zh.pdf','quotation_de.pdf','quotation_zh.pdf',
+ ]);
+});

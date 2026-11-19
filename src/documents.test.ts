@@ -54,8 +54,8 @@ test('a new order belongs to the chosen company and takes its terms, colour, log
  assert.deepEqual([next.doc!.incoterm,next.doc!.payment,next.doc!.leadTime],['CIF','T/T 全款','30 天']);
  data.quotes.unshift(next);assert.doesNotThrow(()=>validateData(data));
  assert.equal(createOrder(d.templates[0],data).companyId,fresh.id,'without a choice the latest order\'s company is used');
- // Refilling the seller copies the profile again, bank included.
- next.company.name='手改';next.doc!.bank!.account='x';fillSeller(next,fresh);assert.equal(next.company.name,fresh.name);assert.equal(next.doc!.bank!.account,'1234');
+ // Refilling the seller details keeps the template order’s own account.
+ next.company.name='手改';next.doc!.bank!.account='x';fillSeller(next,fresh);assert.equal(next.company.name,fresh.name);assert.equal(next.doc!.bank!.account,'x');
  assert.equal(companiesOf(data).length,2);
 });
 test('document views share the order data; quote-only rows stay on the quotation',()=>{
@@ -218,7 +218,7 @@ test('orders keep the layout of their company when created; legacy quotes keep t
  delete q.docType;q.template.layout='standard';assert.equal(orderLayoutIn(data,q),'standard');
 });
 test('orders saved before company profiles follow the old workspace layout; legacy quotes do not',()=>{
- const {q,d}=order();delete q.companyId;q.template.layout='formal';
+ const {q,d}=order();delete q.companyId;delete q.companyTemplate;q.template.layout='formal';
  assert.equal(orderLayout(q,d.documentSettings),'formal');
  d.documentSettings!.layout='dongming';assert.equal(orderLayout(q,d.documentSettings),'dongming');
  delete q.template.layout;assert.equal(orderLayout(q,d.documentSettings),'dongming');
@@ -268,4 +268,73 @@ test('all quote-only products remain valid and counted in the quotation',()=>{
  assert.equal(totals(qt.schemes[0],q.currency).invalid,false);
  assert.equal(schemeTotalLabel(qt.schemes[0],false),'报价合计（600 瓶）');
  for(const type of ['proforma','commercial','packing','contract'] as const)assert.equal(documentView(q,type).schemes[0].products.length,0);
+});
+
+test('an order snapshots the selected template, terms and bank and applies its document appearance', async () => {
+ const {upgradeCompanyWorkspace} = await import('./companies.ts');
+ const {newCompanyTemplate, saveCompanyTemplate} = await import('./company-templates.ts');
+ let data = upgradeCompanyWorkspace(seed());
+ const profile = data.companies![0];
+ profile.banks![0].account = 'EX-001';
+ const template = newCompanyTemplate(profile.id, '专用');
+ Object.assign(template, {bankId: profile.banks![0].id, accent:'#223344', paper:'landscape', layoutOptions:{fontSize:'large'}});
+ template.trade.incoterm = 'CIF';
+ template.contract.prepayment = '30';
+ template.docs.proforma = {title:'预付款发票', columns:[{key:'spec', label:'参数', visible:true},{key:'price', label:'单价', visible:false}], terms:['先付预付款']};
+ template.labels['参数'] = {en:{text:'Parameters', manual:true}};
+ data = saveCompanyTemplate(data, template);
+ const q = createOrder(data.templates[0], data, profile.id, template.id);
+ const pi = documentView(q, 'proforma');
+ assert.equal(q.template.paper, data.templates[0].paper);
+ assert.deepEqual(q.template.layoutOptions, data.templates[0].layoutOptions);
+ assert.equal(pi.template.paper, 'landscape');
+ assert.equal(pi.template.layoutOptions!.fontSize, 'large');
+ assert.equal(pi.template.accent, '#223344');
+ assert.equal(pi._companyTemplate, true);
+ assert.equal(pi.doc!.title, '预付款发票');
+ assert.deepEqual(pi.schemes[0].productColumns, [{key:'spec', label:'参数'}]);
+ assert.deepEqual(pi._labels, template.labels);
+ assert.equal(pi.sharedTerms![0].text, '先付预付款');
+ assert.equal(pi.doc!.incoterm, 'CIF');
+ assert.equal(pi.doc!.bank!.account, 'EX-001');
+ assert.equal(q.doc!.prepayment, '30');
+ data.companyTemplates!.at(-1)!.docs.proforma.title = '已改标题';
+ profile.banks![0].disabled = true;
+ assert.deepEqual(documentView(q, 'proforma'), pi);
+ const next = createOrder(data.templates[0], data, profile.id, template.id);
+ assert.equal(next.doc!.bank, undefined);
+ assert.ok(quoteIssues(documentView(next, 'proforma')).some(i => i.message === '请选择一个可用的收款账号'));
+ data.quotes.push(next);
+ assert.doesNotThrow(() => validateData(data));
+});
+
+test('a document template override isolates the affected PDF and resolves both layout directions', async () => {
+ const {copyCompanyTemplate, presetCompanyTemplates} = await import('./company-templates.ts');
+ const {checkPdfLanguage} = await import('../server/pdf-api.ts');
+ const {buildRenderInput} = await import('../server/render-input.ts');
+ const {pdfKey} = await import('./pdf-client.ts');
+ const {orderExportDocuments} = await import('./order-export.ts');
+ const {q,d} = order();
+ Object.assign(q.company, {nameEn:'Example Seller', addressEn:'1 Industry Road'});
+ const [formal, classic] = presetCompanyTemplates().map(t => copyCompanyTemplate(t, q.companyId!, t.name));
+ const before = pdfKey(q, undefined, 'proforma');
+ q.doc!.templates = {packing: classic};
+ assert.equal(pdfKey(q, undefined, 'proforma'), before);
+ assert.equal(orderLayoutIn(d, q, 'packing'), 'dongming');
+ assert.equal(buildRenderInput(q, 'formal', undefined, 'packing').template.layout, 'dongming');
+ await assert.rejects(checkPdfLanguage(q, 'packing', 'en'), /只有中文和越南文/);
+ assert.deepEqual(orderExportDocuments(q,'en').filter(x => x.view === 'packing').map(x => x.language), ['zh','vi']);
+ const savedBank = q.doc!.bank;
+ q.companyTemplate = classic;
+ q.doc!.templates = {proforma: formal};
+ assert.equal(orderLayoutIn(d, q, 'proforma'), 'formal');
+ assert.equal(buildRenderInput(q, 'dongming', undefined, 'proforma').template.layout, 'formal');
+ assert.equal(await checkPdfLanguage(q, 'proforma', 'en'), 'en');
+ assert.deepEqual(documentView(q, 'proforma').doc!.bank, savedBank);
+ delete q.companyTemplate;
+ delete q.doc!.templates;
+ const old = documentView(q, 'proforma');
+ assert.equal(old._companyTemplate, undefined);
+ assert.equal(old.doc!.title, undefined);
+ assert.deepEqual(old.schemes[0].productColumns, q.schemes[0].productColumns);
 });

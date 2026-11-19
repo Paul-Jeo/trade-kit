@@ -1,3 +1,4 @@
+import {applyLegacyContractDefaults, upgradeCompanyWorkspace} from './companies';
 import {setPdfLayout} from './pdf-client';
 import {TemplateSettings} from './TemplateSettings';
 import {readableError} from './ui-errors';
@@ -26,10 +27,11 @@ export default function App() { return <AccountGate><WorkspaceApp /></AccountGat
 function WorkspaceApp() {
   const {user,openAccess,logout}=useSession();
   const confirmDiscard=useConfirmDiscard();
-  const { store, data: savedData, setData, saveState, flush } = usePersistence();
+  const { store, data: savedData, setData: editData, saveState, flush } = usePersistence();
   store.quotesOnly = user.role === "member";
-  const data = savedData || { version: 1 as const, company: initialCompany, templates: [], quotes: [] };
-  setPdfLayout(q => orderLayoutIn(data, q) === 'dongming' ? 'dongming' : 'formal');
+  const data = (savedData && upgradeCompanyWorkspace(savedData)) || { version: 1 as const, company: initialCompany, templates: [], quotes: [] };
+  const setData: typeof editData = fn => editData(d => fn(user.role === 'admin' ? upgradeCompanyWorkspace(d) : d));
+  setPdfLayout((q, view) => orderLayoutIn(data, q, view) === 'dongming' ? 'dongming' : 'formal');
   const navigate = useNavigate();
   // The company in use is remembered in this browser; a disabled or missing one asks again.
   const [companyId, setCompanyId] = useState(readCurrentCompany), [picking, setPicking] = useState(false);
@@ -62,7 +64,7 @@ function Settings() {
   return <div className="page settings-page"><div className="page-heading"><h1>设置</h1></div><div className="settings-layout"><nav className="settings-nav" aria-label="设置分类">{sections.map(([id,label])=><button key={id} aria-pressed={section===id} onClick={()=>setSection(id)}>{label}</button>)}</nav><div className="settings-section">
     <div hidden={section!=='companies'}><CompanySettings currentId={company.id}/></div>
     <div hidden={section!=='templates'}><TemplateSettings/></div>
-    <div hidden={section!=='documents'}><DocumentSettingsEditor settings={documentSettings(data)} onSave={async settings=>{setData(d=>({...d,documentSettings:{...documentSettings(d),contract:settings.contract}}));return await flush();}}/></div>
+    <div hidden={section!=='documents'}><DocumentSettingsEditor settings={documentSettings(data)} onSave={async settings=>{setData(d=>({...applyLegacyContractDefaults(d, settings.contract),documentSettings:{...documentSettings(d),contract:settings.contract}}));return await flush();}}/></div>
     {!openAccess && <div hidden={section!=='members'}><Members/></div>}<div hidden={section!=='translation'}><TranslationSettings/></div>
   </div></div></div>;
 }

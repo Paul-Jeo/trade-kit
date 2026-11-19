@@ -1,9 +1,9 @@
 import { validProductColumn } from './product-column-validation.ts';
 import { parseImage } from "./images.ts";
-import { validateTemplateConfig } from "./template-validation.ts";
+import { validateLayoutOptions, validateTemplateConfig } from "./template-validation.ts";
 import { normalizeCompanyId } from "../src/companies.ts";
 import type { Data } from "../src/domain.ts";
-import { docTypes } from "../src/documents.ts";
+import { companyTemplateProblems, docTypes, validTemplateColumn } from "../src/company-templates.ts";
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -135,7 +135,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
   const languages = ["zh", "vi", "en", "es", "de", "fr"];
   const profile = (v: any) => {
     const texts = ["name", "address", "nameEn", "addressEn", "nameVi", "addressVi", "contact", "phone", "zalo", "email", "registration", "partner", "partnerAddress"];
-    keys(v, ["id", "bank", "defaults", "logo", "layout", "accent", "language", "disabled", ...texts]);
+    keys(v, ["id", "bank", "defaults", "logo", "layout", "accent", "language", "disabled", "banks", "defaultTemplateId", ...texts]);
     id(v.id);
     texts.forEach((k) => text(v[k]));
     if (!v.name.trim()) fail("公司中文名称不能为空");
@@ -149,11 +149,76 @@ export function validateData(value: unknown, checkCompanies = true): Data {
     if (!languages.includes(v.language)) fail("公司默认语言无效");
     if (v.layout === "dongming" && !["zh", "vi"].includes(v.language)) fail("东明经典版式只有中文和越南文");
     bool(v.disabled);
+    if (v.defaultTemplateId !== undefined) id(v.defaultTemplateId);
+    if (v.banks !== undefined) {
+      const accounts = arr(v.banks, 100);
+      unique(accounts);
+      for (const account of accounts) {
+        const {id: _id, name, disabled, ...details} = account;
+        bank(details);
+        text(name);
+        if (!name.trim()) fail("请填写收款账号名称");
+        bool(disabled);
+      }
+    }
   };
   const fixedText = (v: any) => {
     keys(v, ["zh", "vi"]);
     text(v.zh);
     text(v.vi);
+  };
+  const contractDefaults = (v: any) => {
+    keys(v, ["place", "latePolicy", "law", "forum", "prepayment", "inspectionDays"]);
+    ["place", "latePolicy", "law", "forum"].forEach(k => fixedText(v[k]));
+    ["prepayment", "inspectionDays"].forEach(k => text(v[k]));
+  };
+  const templateColumns = (value: any, type: typeof docTypes[number]) => {
+    const columns = arr(value, 60);
+    unique(columns, "key");
+    for (const column of columns) {
+      keys(column, ["key", "label", "visible"]);
+      text(column.label);
+      bool(column.visible);
+      if (!column.label.trim() || !validTemplateColumn(type, column.key)) fail("请检查单据栏目");
+    }
+  };
+  const companyTemplate = (t: any) => {
+    keys(t, ["id", "companyId", "name", "revision", "disabled", "layout", "accent", "logo", "layoutOptions", "paper", "language", "bankId", "trade", "contract", "docs", "labels"]);
+    id(t.id);
+    id(t.companyId);
+    text(t.name);
+    integer(t.revision, 1);
+    bool(t.disabled);
+    if (!["formal", "dongming"].includes(t.layout) || !languages.includes(t.language)) fail("模板版式或语言无效");
+    if (typeof t.accent !== "string" || !/^#[0-9a-f]{6}$/i.test(t.accent)) fail("模板颜色无效");
+    image(t.logo);
+    if (!["portrait", "landscape"].includes(t.paper)) fail("纸张方向无效");
+    validateLayoutOptions(obj(t.layoutOptions));
+    text(t.bankId);
+    if (t.bankId !== "") id(t.bankId);
+    keys(t.trade, ["incoterm", "payment", "leadTime"]);
+    [t.trade.incoterm, t.trade.payment, t.trade.leadTime].forEach(text);
+    contractDefaults(t.contract);
+    keys(t.docs, docTypes);
+    for (const type of docTypes) {
+      const doc = t.docs[type];
+      keys(doc, ["title", "columns", "terms"]);
+      text(doc.title);
+      templateColumns(doc.columns, type);
+      arr(doc.terms, 100).forEach(text);
+    }
+    for (const [label, entries] of Object.entries(obj(t.labels))) {
+      text(label);
+      if (!label.trim()) fail("请填写中文名称");
+      keys(entries, languages.slice(1));
+      for (const translation of Object.values(entries as object)) {
+        keys(translation, ["text", "manual"]);
+        text(translation.text);
+        bool(translation.manual);
+      }
+    }
+    const problem = companyTemplateProblems(t)[0];
+    if (problem) fail(problem);
   };
   const documentSettings = (v: any) => {
     keys(v, ["seller", "profiles", "partner", "contract", "layout", "accent"]);
@@ -164,11 +229,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
       text(v.partner.name);
       text(v.partner.address);
     }
-    if (v.contract !== undefined) {
-      keys(v.contract, ["place", "latePolicy", "law", "forum", "prepayment", "inspectionDays"]);
-      ["place", "latePolicy", "law", "forum"].forEach((k) => fixedText(v.contract[k]));
-      ["prepayment", "inspectionDays"].forEach((k) => text(v.contract[k]));
-    }
+    if (v.contract !== undefined) contractDefaults(v.contract);
     seller(v.seller);
     keys(v.profiles, ["dongming", "huawang"]);
     for (const key of ["dongming", "huawang"]) {
@@ -182,7 +243,18 @@ export function validateData(value: unknown, checkCompanies = true): Data {
   const order = (q: any) => {
     if (q.docType !== "order") fail("单据类型无效");
     const v = q.doc;
-    keys(v, ["seller", "bank", "showImages", "knownVi", "docs", "label", "copiedFrom", ...orderTexts]);
+    keys(v, ["seller", "bank", "showImages", "knownVi", "docs", "label", "copiedFrom", "templates", "title", "packingColumns", ...orderTexts]);
+    if (v.title !== undefined) text(v.title);
+    if (v.packingColumns !== undefined) templateColumns(v.packingColumns, "packing");
+    const snapshots = q.companyTemplate === undefined ? [] : [q.companyTemplate];
+    if (v.templates !== undefined) {
+      keys(v.templates, docTypes);
+      snapshots.push(...Object.values(v.templates));
+    }
+    for (const snapshot of snapshots) {
+      companyTemplate(snapshot);
+      if (snapshot.companyId !== normalizeCompanyId(q.companyId ?? v.seller)) fail("模板不属于订单的公司");
+    }
     if (v.label !== undefined) { text(v.label); if (v.label.length > 200) fail("备注名最多200字"); }
     if (v.copiedFrom !== undefined) {
       keys(v.copiedFrom, ["id", "number"]); id(v.copiedFrom.id); text(v.copiedFrom.number);
@@ -190,7 +262,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
     }
     id(v.seller);
     orderTexts.forEach((k) => text(v[k]));
-    bank(v.bank);
+    if (v.bank !== undefined || !q.companyTemplate?.bankId) bank(v.bank);
     bool(v.showImages);
     arr(v.knownVi, 20).forEach(fixedText);
     keys(v.docs, docTypes);
@@ -263,6 +335,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
           "commonTerms",
           "documentSettings",
           "companies",
+          "companyTemplates",
         ].includes(k),
     )
   )
@@ -304,6 +377,22 @@ export function validateData(value: unknown, checkCompanies = true): Data {
     unique(arr(d.companies, 200));
     d.companies.forEach(profile);
   }
+  if (d.companyTemplates !== undefined) {
+    const templates = arr(d.companyTemplates, 2000);
+    unique(templates);
+    for (const t of templates) {
+      companyTemplate(t);
+      const owner = d.companies?.find((c: any) => c.id === t.companyId);
+      if (!owner) fail("模板所属的公司不存在");
+      const problem = companyTemplateProblems(t, owner, templates)[0];
+      if (problem) fail(problem);
+    }
+    for (const c of d.companies ?? []) {
+      if (!templates.some(t => t.id === c.defaultTemplateId && t.companyId === c.id && !t.disabled)) fail("每家公司都需要一份可用的默认模板");
+    }
+  } else if (d.companies?.some((c: any) => c.defaultTemplateId !== undefined)) {
+    fail("每家公司都需要一份可用的默认模板");
+  }
   const companyIds = workspaceCompanyIds(d.companies);
   unique(arr(d.quotes, 1000));
   d.quotes.forEach((q: any) => {
@@ -324,7 +413,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
       "revision",
       "previewRevision",
       "updated",
-      "demo", "sharedTerms", "docType", "doc", "companyId",
+      "demo", "sharedTerms", "docType", "doc", "companyId", "companyTemplate",
     ]);
     [
       "number",
@@ -352,6 +441,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
     extras(q.extras);
     unique(arr(q.schemes, 30));
     if (q.docType !== undefined || q.doc !== undefined) order(q);
+    if (q.companyTemplate !== undefined && q.docType !== "order") fail("只有订单可以使用公司模板");
     if (q.companyId !== undefined) id(q.companyId);
     if (checkCompanies) checkQuoteCompanies(q, companyIds);
     q.schemes.forEach((s: any) => {

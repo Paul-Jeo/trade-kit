@@ -1,5 +1,5 @@
 import {quoteIssues, type Quote, type DocType} from './domain.ts';
-import {orderDocumentTypes, documentView} from './documents.ts';
+import {orderDocumentTypes, documentTemplate, documentView} from './documents.ts';
 import type {Localization} from './localization.ts';
 import {cachedPdf, generatePdf, pdfKey} from './pdf-client.ts';
 
@@ -11,7 +11,7 @@ export function previewJobs(q:Quote,loc:Localization|null){
  return orderDocumentTypes(q).flatMap(view=>{
   if(documentIssues(q,view).length)return [];
   const versions:(typeof localization)[]=view==='contract'?[]:[undefined];
-  if(localization&&(view!=='contract'||language==='vi'))versions.push(localization);
+  if(localization&&(language==='vi'||(view!=='contract'&&documentTemplate(q,view)?.layout!=='dongming')))versions.push(localization);
   return versions.map(localization=>({view,localization,key:pdfKey(q,localization,view)}));
  });
 }

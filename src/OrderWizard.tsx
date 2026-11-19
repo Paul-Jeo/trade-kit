@@ -19,7 +19,7 @@ import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {Link, Navigate, useNavigate, useParams, useSearchParams, useLocation} from 'react-router-dom';
 import {ArrowLeft, Copy, ImageSquare, MagnifyingGlass, Plus, Receipt, Trash} from '@phosphor-icons/react';
 import {currencyNames, docNumberLabels, type Company, type Language, docTypeNames, lineAmount, money, normalizeNumericInput, totals, uid, validDecimal, type BankInfo, type DocType, type PackingInfo, type Product, type Quote, type QuoteIssue, type TradeDocument} from './domain';
-import {copyOrder, createOrder, fillOrderZalo, fillSeller, docTypes, orderDocumentTypes, documentView, emptyPacking, formatMeasure, orderLayoutIn, orderPath, orderProducts, orderRecordView, orderProduct, packingRow, packingSummary} from './documents';
+import {copyOrder, createOrder, fillOrderZalo, fillSeller, docTypes, orderDocumentTypes, documentView, emptyBank, emptyPacking, formatMeasure, orderLayoutIn, orderPath, orderProducts, orderRecordView, orderProduct, packingRow, packingSummary} from './documents';
 import {AutoTextarea, Badge, Btn, Empty, IconBtn, Input, Modal, Select, Textarea} from './ui';
 import {useStore} from './store-context';
 import {NumberedTerms} from './NumberedTerms';
@@ -188,7 +188,7 @@ function SellerStep({q, edit, editDoc}: StepProps) {
         {foreignLabels.map(([k, label]) => <Input key={k} label={label} value={q.company[k] ?? ''} onChange={v => edit(x => { x.company[k] = v; })}/>)}
         <Input label={d.seller === 'huawang' ? '企业注册号' : '统一社会信用代码'} value={d.sellerRegistration} onChange={v => editDoc(x => x.sellerRegistration = v)}/></div>
     </Panel>
-    <Panel title="收款银行" note="印在形式发票和商业发票上。"><div className="form-grid two">{(Object.keys(bankLabels) as (keyof BankInfo)[]).map(k => <Input key={k} label={bankLabels[k]} value={d.bank?.[k] ?? ''} onChange={v => editDoc(x => { x.bank![k] = v; })}/>)}</div></Panel>
+    <Panel title="收款银行" note="印在形式发票和商业发票上。"><div className="form-grid two">{(Object.keys(bankLabels) as (keyof BankInfo)[]).map(k => <Input key={k} label={bankLabels[k]} value={d.bank?.[k] ?? ''} onChange={v => editDoc(x => { (x.bank ??= emptyBank())[k] = v; })}/>)}</div></Panel>
     <RequiredFields.Provider value={{}}><Panel title="当地联系方" note="只印在报价单抬头，没填就不印。"><div className="form-grid two"><Input label="公司名称" value={q.company.partner} onChange={v => edit(x => { x.company.partner = v; })}/><Input label="地址" value={q.company.partnerAddress} onChange={v => edit(x => { x.company.partnerAddress = v; })}/></div></Panel></RequiredFields.Provider>
   </>;
 }
@@ -372,7 +372,7 @@ function DocumentFields({q, doc, edit, editDoc, bare, tradeChanged=false}: StepP
 // default language; the classic layout offers Chinese and Vietnamese only.
 function PreviewStep({q, doc, pick, saved, ready, onReady, onLocate, single=false}: {single?: boolean; q: Quote; doc: DocType; pick: (kind: DocType) => void; saved: boolean; ready: ReadyPdf | null; onReady: (r: ReadyPdf | null) => void; onLocate: (issue: QuoteIssue, kind: DocType) => void}) {
   const {data} = useStore();
-  const languages = layoutLanguages(orderLayoutIn(data, q) === 'dongming' ? 'dongming' : 'formal');
+  const languages = layoutLanguages(orderLayoutIn(data, q, doc) === 'dongming' ? 'dongming' : 'formal');
   const [picked, setPicked] = useState<Language>(() => orderCompany(data, q)?.language ?? 'zh');
   const language: Language = languages.includes(picked) ? picked : 'zh';
   // The contract is Chinese–Vietnamese; downloads pair Chinese with the chosen translation.

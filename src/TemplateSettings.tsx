@@ -45,7 +45,7 @@ export function OrderColors({q}: {q: Quote}) {
   const {setData,updateQuote} = useStore();
   if (user.role !== 'admin') return null;
   function choose(accent: string) {
-    updateQuote(q.id, order => { order.template.accent = accent; });
+    updateQuote(q.id, order => { order.template.accent = accent; if (order.companyTemplate) order.companyTemplate.accent = accent; });
     setData(d => updateCompany(d, orderCompanyId(q), p => { p.accent = accent; }));
   }
   return <details className="order-disclosure order-color-disclosure"><summary>单据颜色<span className="order-color-dot" style={{backgroundColor:q.template.accent}}/></summary><div className="order-colors"><div role="group" aria-label="单据颜色">{colors.map(([color,name]) => <button key={color} type="button" title={name} aria-label={name} aria-pressed={q.template.accent.toUpperCase() === color} style={{backgroundColor:color}} onClick={() => choose(color)}/>)}</div><small>换颜色只影响这张订单和以后新建的订单。</small></div></details>;

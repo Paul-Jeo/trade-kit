@@ -1,5 +1,5 @@
 import type { DocType, Quote } from './domain';
-import {documentView} from './documents.ts';
+import {documentTemplate, documentView} from './documents.ts';
 import type {TranslationLanguage} from './localization.ts';
 // A translated PDF names its localization; the language travels with it (Vietnamese when absent).
 export type PdfLocalization = {id:string;version:number;language?:TranslationLanguage};
@@ -21,11 +21,11 @@ async function limited<T>(run:()=>Promise<T>):Promise<T> {
 }
 type OrderLayout = 'formal' | 'dongming';
 // Each order prints in its company's layout; the app passes the lookup.
-let layoutOf: (quote: Quote) => OrderLayout = () => 'formal';
-export function setPdfLayout(layout: OrderLayout | ((quote: Quote) => OrderLayout | undefined) = 'formal') { layoutOf = typeof layout === 'function' ? q => layout(q) ?? 'formal' : () => layout; }
+let layoutOf: (quote: Quote, view?: DocType) => OrderLayout = () => 'formal';
+export function setPdfLayout(layout: OrderLayout | ((quote: Quote, view?: DocType) => OrderLayout | undefined) = 'formal') { layoutOf = typeof layout === 'function' ? (q, view) => layout(q, view) ?? 'formal' : () => layout; }
 export function pdfKey(quote:Quote,localization?:PdfLocalization,view?:DocType) {
  const snapshot=quote.docType==='order'&&view?documentView(quote,view):{...quote};
- if(quote.docType==='order')snapshot.template={...snapshot.template,layout:layoutOf(quote)};
+ if(quote.docType==='order')snapshot.template={...snapshot.template,layout:documentTemplate(quote,view)?.layout ?? layoutOf(quote,view)};
  delete (snapshot as Partial<Quote>).previewRevision;
  if(quote.docType==='order'){delete (snapshot as Partial<Quote>).revision;delete (snapshot as Partial<Quote>).updated;}
  return JSON.stringify([snapshot,view,localization?.id,localization?.version]);

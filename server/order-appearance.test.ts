@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {Store,quoteHash} from './store.ts';
+import {Store,hash,quoteHash} from './store.ts';
 import {seed} from '../src/domain.ts';
 import {createOrder} from '../src/documents.ts';
 
@@ -31,6 +31,7 @@ test('members can save existing order appearance but cannot recolor it',async()=
  await store.freeze(client as any,q,'member');
  q.template.accent='#6B2737';await assert.rejects(store.freeze(client as any,q,'member'),/只有管理员/);
  q.template.accent=old.template.accent;q.template.layout='dongming';await store.freeze(client as any,q,'member'); // Stored layout no longer controls appearance.
+ q.companyTemplate!.accent='#6B2737';await assert.rejects(store.freeze(client as any,q,'member'),/只有管理员/);
 });
 test('member new orders use workspace defaults and cannot choose another color',async()=>{
  const data=seed();data.documentSettings={seller:'dongming',profiles:{} as any,layout:'dongming',accent:'#6B2737'};
@@ -70,4 +71,31 @@ test('saving one order of a newly added company passes the payload check without
  store.migrate=async()=>{};
  store.transaction=async()=>{throw new Error('reached the database step');};
  await assert.rejects(store.patchQuote(q.id,1,q,'admin'),/reached the database step/);
+});
+
+test('landscape and large text stay outside the published template check when saving an order', async () => {
+ const {upgradeCompanyWorkspace} = await import('../src/companies.ts');
+ const seedData = seed();
+ seedData.templates = seedData.templates.slice(0,1);
+ seedData.quotes = [];
+ const data = upgradeCompanyWorkspace(seedData);
+ const {status: _status, ...published} = data.templates[0];
+ const template = data.companyTemplates![0];
+ template.paper = 'landscape';
+ template.layoutOptions = {fontSize:'large', margin:'wide'};
+ const q = createOrder(data.templates[0], data);
+ data.quotes.push(q);
+ const db = Object.create(Store.prototype) as Store;
+ db.migrate = async () => {};
+ db.transaction = async fn => fn({query: async (sql: string) => {
+  if(sql.startsWith('SELECT revision,data')) return {rows:[{revision:1,data}]};
+  if(sql.startsWith('SELECT data FROM template_versions')) return {rowCount:1,rows:[{data:data.templates[0]}]};
+  if(sql.startsWith('SELECT content_hash FROM template_versions')) return {rowCount:1,rows:[{content_hash:hash(published)}]};
+  if(sql.startsWith('SELECT content_hash')) return {rows:[{content_hash:quoteHash(q)}]};
+  return {rows:[]};
+ }} as any);
+ const saved = await db.save(1,data);
+ assert.equal(saved.revision,2);
+ assert.equal(saved.data.quotes[0].companyTemplate!.paper,'landscape');
+ assert.equal(saved.data.quotes[0].template.paper,'portrait');
 });

@@ -1,6 +1,8 @@
 import pg from "pg";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
+import { findCompany, upgradeCompanyWorkspace } from "../src/companies.ts";
+import { defaultCompanyTemplate } from "../src/company-templates.ts";
 import type { Data, Quote } from "../src/domain.ts";
 import { collectImages } from "./images.ts";
 import { persistImage } from "./asset-store.ts";
@@ -26,6 +28,8 @@ export const quoteHash = (q: Quote) => {
   const { updated: _u, previewRevision: _p, ...content } = q;
   return hash(content);
 };
+// Members can save an approved appearance with an order, as with the old accent.
+const companyAppearance = (q?: Quote) => hash([q?.companyTemplate ?? null, q?.doc?.templates ?? {}]);
 const quoteMetadata = (q: Quote) => ({ updated: q.updated, previewRevision: q.previewRevision });
 export class Store {
   pool: pg.Pool;
@@ -127,7 +131,7 @@ export class Store {
       if (role !== "admin") {
         const previous = await c.query("SELECT r.data FROM quote_heads h JOIN quote_revisions r ON r.workspace_id=h.workspace_id AND r.quote_id=h.quote_id AND r.revision=h.revision WHERE h.workspace_id=$1 AND h.quote_id=$2", [workspaceId, q.id]);
         const old = previous.rows[0]?.data;
-        if (old && old.template.accent !== q.template.accent) throw new ApiError(403, "只有管理员可以更换单据模板和颜色");
+        if (old && (old.template.accent !== q.template.accent || companyAppearance(old) !== companyAppearance(q))) throw new ApiError(403, "只有管理员可以更换单据模板和颜色");
         if (!old) {
           const state = await c.query("SELECT data FROM workspace_state WHERE workspace_id=$1", [workspaceId]);
           const data = state.rows[0]?.data;
@@ -136,8 +140,13 @@ export class Store {
           const original = copied?.rows[0]?.data;
           const base = data?.templates.find((t: any) => t.id === q.template.id && t.version === q.template.version);
           const owner = data?.companies?.find((x: any) => x.id === (q.companyId || q.doc?.seller));
-          const accent = original?.template.accent ?? owner?.accent ?? data?.documentSettings?.accent ?? base?.accent;
-          if (q.template.accent !== accent) throw new ApiError(403, "新订单应使用默认模板和颜色");
+          // A member on a workspace that has not yet saved the upgrade sees the same derived default.
+          const upgraded = q.companyTemplate && data && !original ? upgradeCompanyWorkspace(data) : undefined;
+          const profile = upgraded && findCompany(upgraded, q.companyId ?? q.doc!.seller);
+          const approved = upgraded && profile ? defaultCompanyTemplate(upgraded, profile) : undefined;
+          const accent = original?.template.accent ?? approved?.accent ?? owner?.accent ?? data?.documentSettings?.accent ?? base?.accent;
+          const appearance = original ? companyAppearance(original) : hash([approved ?? null, {}]);
+          if (q.template.accent !== accent || companyAppearance(q) !== appearance) throw new ApiError(403, "新订单应使用默认模板和颜色");
         }
       }
     } else await this.template(c, q.template, role);
@@ -184,6 +193,7 @@ export class Store {
             "commonTerms",
             "documentSettings",
             "companies",
+            "companyTemplates",
           ].some(
             (k) =>
               hash(extended[k] ?? (k === "commonTerms" ? [] : null)) !==

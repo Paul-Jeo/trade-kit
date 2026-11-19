@@ -37,6 +37,7 @@ test('date preference persists and blocked or malformed storage falls back to to
 });
 test('shared product columns support upward/downward moves, typed additions and deletion across products and PDF views', () => {
   const q = order('2026-10-23', 'OR-01'), s = q.schemes[0]; s.products = [orderProduct(), orderProduct()];
+  delete q.companyTemplate; // Shared column order on existing orders without a company template.
   reorderColumn(s, 'spec', 'image'); assert.equal(columnsFor(s)[1].key, 'spec');
   reorderColumn(s, 'spec', 'price'); assert.equal(columnsFor(s)[7].key, 'spec');
   const before = structuredClone(columnsFor(s)); reorderColumn(s, 'missing', 'image'); assert.deepEqual(columnsFor(s), before);

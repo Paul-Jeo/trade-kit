@@ -76,6 +76,31 @@ _LATIN_RUN=r'[A-Za-z0-9\u00c0-\u024f\u1e00-\u1eff .,()/&;\-]*'
 VIETNAMESE_WORD=re.compile(_LATIN_RUN+r'[\u00c0-\u024f\u1e00-\u1eff]'+_LATIN_RUN)
 def localized_label(text):return VI_LABELS.get(text,text) if LANGUAGE=='vi' else text
 
+def company_label(q,text,language):
+    if q.get('_companyTemplate') and language!='zh':
+        return q.get('_labels',{}).get(text,{}).get(language,{}).get('text','').strip()
+    return ''
+
+def company_title(q,default,language):
+    title=q['doc'].get('title','').strip() if q.get('_companyTemplate') else ''
+    return (title if language=='zh' else company_label(q,title,language)) or default
+
+def company_column_label(q,label,original,localize):
+    if LANGUAGE=='zh':return label
+    return company_label(q,label,LANGUAGE) or localize(original or label)
+
+def company_page(q,left,top,bottom):
+    size=A4
+    if q.get('_companyTemplate'):
+        if q['template']['paper']=='landscape':size=landscape(A4)
+        left,top,bottom={'compact':(20,20,52),'wide':(40,40,60)}.get(q['template'].get('layoutOptions',{}).get('margin'),(left,top,bottom))
+    return size,left,top,bottom
+
+def company_font_scale(q):
+    options=q['template'].get('layoutOptions',{}) if q.get('_companyTemplate') else {}
+    return {'compact':.96,'large':1.12}.get(options.get('fontSize'),1)
+
+
 def visible(field):return field.get('showInPdf') is not False
 
 def field_text(field):
@@ -345,6 +370,12 @@ def packing_table(q,w):
     if not summary or len(summary['rows'])!=len(products):raise ValueError('缺少装箱计算结果')
     labels=['序号','品名','型号/规格','包装','每箱数量','箱数','数量','净重(KG)','毛重(KG)','体积(CBM)']
     weights=[.5,1.45,1.5,.72,.8,.62,.95,.9,.9,.9]
+    configured=q['doc'].get('packingColumns') if q.get('_companyTemplate') else None
+    if configured is not None:
+        keys=['index','name','model','pack','perCarton','cartons','quantity','netWeight','grossWeight','volume']
+        standard=[dict(key=k,label=l,visible=True) for k,l in zip(keys,labels)]
+        if configured!=standard or any(company_label(q,label,LANGUAGE) for label in labels):
+            return configured_packing_table(q,w,products,summary,configured,keys,labels,weights)
     widths=[w*x/sum(weights) for x in weights]
     numeric=set(range(4,10))
     rows=[[paragraph(localized_label(l),8,True,HEADER_TEXT,TA_CENTER) for l in labels]]
@@ -358,6 +389,24 @@ def packing_table(q,w):
     rows.append([paragraph(localized_label('合计'),9.3,True)]+['']*4+[paragraph(v,9.3,True,align=TA_RIGHT,latin=True) for v in [t['cartons'],t['quantity'],t['netWeight'],t['grossWeight'],t['volume']]])
     style=[('BACKGROUND',(0,0),(-1,0),HEADER_FILL),('VALIGN',(0,0),(-1,-1),'MIDDLE'),('SPAN',(0,len(rows)-1),(4,len(rows)-1)),('BACKGROUND',(0,len(rows)-1),(-1,len(rows)-1),PALE),('LEFTPADDING',(0,0),(-1,-1),4),('RIGHTPADDING',(0,0),(-1,-1),4)]
     return [table(rows,widths,1,style)]
+
+def configured_packing_table(q,w,products,summary,configured,keys,labels,weights):
+    defaults=dict(zip(keys,zip(labels,weights)))
+    defaults['size']=('纸箱尺寸',1)
+    cols=[c for c in configured if c['visible']]
+    if not cols:return []
+    factors=[defaults[c['key']][1] for c in cols]
+    widths=[w*x/sum(factors) for x in factors]
+    rows=[[paragraph(company_column_label(q,c['label'],defaults[c['key']][0],localized_label),8,True,HEADER_TEXT,TA_CENTER) for c in cols]]
+    for i,(p,r) in enumerate(zip(products,summary['rows'])):
+        k=p['packing']
+        values={**r,'index':f'{i+1:02d}','name':p['name'],'model':'\n'.join(x for x in [p['model'],p['spec']] if x.strip()),
+                'pack':k['packing'],'perCarton':k['perCarton'],'size':'×'.join(k[x] for x in ('length','width','height')) if all(k.get(x) for x in ('length','width','height')) else '',
+                'quantity':(format(Decimal(p['quantity']),',f')+' '+p['unit'].strip()) if p['quantity'] else ''}
+        rows.append([paragraph(values[c['key']],8.8,bold=c['key']=='name',align=TA_LEFT if c['key'] in ('name','model','pack') else TA_RIGHT,latin=c['key'] not in ('name','model','pack')) for c in cols])
+    totals={**summary['totals'],'name':localized_label('合计')}
+    rows.append([paragraph(totals.get(c['key'],''),9.3,True,align=TA_LEFT if c['key']=='name' else TA_RIGHT,latin=True) for c in cols])
+    return [table(rows,widths,1,[('BACKGROUND',(0,0),(-1,0),HEADER_FILL),('VALIGN',(0,0),(-1,-1),'MIDDLE'),('BACKGROUND',(0,-1),(-1,-1),PALE),('LEFTPADDING',(0,0),(-1,-1),4),('RIGHTPADDING',(0,0),(-1,-1),4)])]
 
 def document_closing(q,heading,w):
     """Bank account, numbered remarks and the seller signature of a trade document."""
@@ -652,6 +701,9 @@ def formal_runs(value,size=8.25,bold=False,serif=False,color=None,tracking=0):
 class FormalText(Flowable):
     def __init__(self,runs,leading,align=TA_LEFT):
         super().__init__();self.runs=runs;self.leading=leading
+        if FONT_SCALE!=1:
+            self.runs=[(text,font,size*FONT_SCALE,color,tracking*FONT_SCALE) for text,font,size,color,tracking in runs]
+            self.leading*=FONT_SCALE
         self.style=ParagraphStyle('formal',alignment=align)
         self.text=''.join(r[0] for r in runs);self.lines=[]
     def glyphs(self):
@@ -719,8 +771,8 @@ def formal_local(label):
     if foreign():return FORMAL_FOREIGN[LANGUAGE].get(label,label)
     return {'运费':'Cước vận chuyển','保险费':'Phí bảo hiểm'}.get(label,FORMAL_VI.get(label,VI_LABELS.get(label,label))) if LANGUAGE=='vi' else label
 
-def formal_label(label,color=None,stack=False,english=None,width=None):
-    local=formal_local(label);en=english if english is not None else english_caption(FORMAL_EN.get(label,''))
+def formal_label(label,color=None,stack=False,english=None,width=None,local=None):
+    local=formal_local(label) if local is None else local;en=english if english is not None else english_caption(FORMAL_EN.get(label,''))
     if foreign() and en and same_words(en,local):en=''
     size=6.75 if stack else 6.375;en_size=5.625 if stack else 6.375
     runs=formal_runs(local,size,True,color=color,tracking=size*.04)
@@ -738,12 +790,13 @@ def formal_label(label,color=None,stack=False,english=None,width=None):
         runs=fitted
     return FormalText(runs,9)
 
-def formal_title_vi(text,width,color):
+def formal_title_vi(text,width,color,max_width=None):
     title=formal_p(text,16.5,serif=True,color=color,align=TA_RIGHT,tracking=.66,leading=27)
     natural=FormalText.measure(title.glyphs())
-    size=max(15,min(16.5,16.5*(width-.1)/natural))
+    size=max(15,min(16.5,16.5*(width-.1)/max(1,natural)))
     title=formal_p(text,size,serif=True,color=color,align=TA_RIGHT,tracking=size*.04,leading=27)
-    return title,max(width,FormalText.measure(title.glyphs())+.1)
+    measured=max(width,FormalText.measure(title.glyphs())+.1)
+    return title,min(measured,max_width) if max_width else measured
 
 def formal_mixed(label,en,size=7.5,color=None):
     if LANGUAGE=='en' or (foreign() and same_words(formal_local(label),en)):return formal_p(formal_local(label),size,color=color or HexColor(STYLE['formal']['colors']['ink-muted']),leading=11.25)
@@ -808,16 +861,16 @@ class FormalCanvas(NumberedCanvas):
         for state in self.saved:
             self.__dict__.update(state);w,h=self._pagesize
             self.setFillColor(colors['doc-'+code]);self.rect(0,h-4.5,w,4.5,stroke=0,fill=1)
-            self.setStrokeColor(colors['rule']);self.setLineWidth(.5);self.line(36,32,w-36,32)
-            text=q['number'];p=formal_p(text,6.375,color=colors['doc-'+code]);p.wrap(w/3,20);p.drawOn(self,36,19)
+            self.setStrokeColor(colors['rule']);self.setLineWidth(.5);self.line(self.margin,32,w-self.margin,32)
+            text=q['number'];p=formal_p(text,6.375,color=colors['doc-'+code]);p.wrap(w/3,20);p.drawOn(self,self.margin,19)
             if code not in ('pl','sc'):
-                x=36+pdfmetrics.stringWidth(text,'latin',6.375)+4
+                x=self.margin+pdfmetrics.stringWidth(text,'latin',6.375*FONT_SCALE)+4
                 p=formal_p('· '+q['currency'],6.375,color=colors['ink-muted']);p.wrap(70,20);p.drawOn(self,x,19)
             if code=='ci':
                 p=formal_p('ORIGINAL' if foreign() else 'ORIGINAL 正本',6.375,True,color=colors['gold-ink'],align=TA_CENTER);p.wrap(110,20);p.drawOn(self,(w-110)/2,19)
             n=self._pageNumber
             page=f'第 {n} / {count} 页 · Trang {n} / {count}' if code=='sc' else FORMAL_PAGES[LANGUAGE].format(n=n,count=count) if foreign() else (f'Trang {n} / {count}' if LANGUAGE=='vi' else f'第 {n} / {count} 页')+f' · Page {n} of {count}'
-            p=formal_p(page,6.375,color=colors['ink-muted'],align=TA_RIGHT);p.wrap(190,20);p.drawOn(self,w-36-190,19)
+            p=formal_p(page,6.375,color=colors['ink-muted'],align=TA_RIGHT);p.wrap(190,20);p.drawOn(self,w-self.margin-190,19)
             Canvas.showPage(self)
         Canvas.save(self)
 
@@ -862,10 +915,12 @@ class FormalCaps(Flowable):
 
 class FormalLayout:
     def __init__(self,q,target):
-        self.q=q;self.c=formal_colors(q);self.w=A4[0]-72
+        self.q=q;self.c=formal_colors(q)
+        pagesize,margin,top,bottom=company_page(q,36,36,54)
+        self.w=pagesize[0]-2*margin
         self.code={'quotation':'qt','proforma':'pi','commercial':'ci','packing':'pl','contract':'sc'}[q['docType']]
-        self.doc=BaseDocTemplate(str(target),pagesize=A4,leftMargin=36,rightMargin=36,topMargin=36,bottomMargin=54,title=q['number'],author=q['company']['name'])
-        self.doc.addPageTemplates(PageTemplate(id='formal',frames=[Frame(36,54,self.w,A4[1]-90,leftPadding=0,rightPadding=0,topPadding=0,bottomPadding=0)]))
+        self.doc=BaseDocTemplate(str(target),pagesize=pagesize,leftMargin=margin,rightMargin=margin,topMargin=top,bottomMargin=bottom,title=q['number'],author=q['company']['name'])
+        self.doc.addPageTemplates(PageTemplate(id='formal',frames=[Frame(margin,bottom,self.w,pagesize[1]-top-bottom,leftPadding=0,rightPadding=0,topPadding=0,bottomPadding=0)]))
     def section(self,n,zh,en=None):
         return FormalSection(n,zh,en if en is not None else FORMAL_EN.get(zh,''),self.w,self.c,self.code)
     def kv(self,label,value):
@@ -887,7 +942,9 @@ class FormalLayout:
         return [formal_table([cells],cw,style,pad=9)]
     def header(self,contract=False):
         q=self.q;company=q['company'];d=q['doc'];right=195
-        if not contract and LANGUAGE!='zh':vi_title,right=formal_title_vi(FORMAL_TITLES[LANGUAGE][q['docType']] if foreign() else MODERN_TITLES[q['docType']][2],right,self.c['navy'])
+        if not contract and LANGUAGE!='zh':
+            original=FORMAL_TITLES[LANGUAGE][q['docType']] if foreign() else MODERN_TITLES[q['docType']][2]
+            vi_title,right=formal_title_vi(company_title(q,original,LANGUAGE),right,self.c['navy'],self.w*.55 if q.get('_companyTemplate') else None)
         left=self.w-right-15
         name,vi_name=formal_company_names(q)
         brand=[formal_p(name,14.25,serif=True,leading=19.5)] if name.strip() else []
@@ -908,7 +965,7 @@ class FormalLayout:
         title=[formal_table([['',tag]],[right-25,25],FORMAL_FLAT,pad=0),Spacer(1,4.5)]
         if not contract:
             zh,en,vi=MODERN_TITLES[q['docType']];is_vi=LANGUAGE!='zh';size=16.5 if is_vi else 22.5;en=english_caption(en)
-            title.extend([vi_title if is_vi else formal_p(zh,size,serif=True,color=self.c['navy'],align=TA_RIGHT,tracking=size*.18,leading=27),formal_p(en,7.5,True,color=self.c['ink-muted'],align=TA_RIGHT,tracking=2.4,leading=10.5),Spacer(1,6)])
+            title.extend([vi_title if is_vi else formal_p(company_title(q,zh,'zh'),size,serif=True,color=self.c['navy'],align=TA_RIGHT,tracking=size*.18,leading=27),formal_p(en,7.5,True,color=self.c['ink-muted'],align=TA_RIGHT,tracking=2.4,leading=10.5),Spacer(1,6)])
             title.extend([FormalTitleRule(self.c['gold']),Spacer(1,6)])
         metas=[('编号',q['number']),('日期',q['date'])]
         if contract:
@@ -954,7 +1011,7 @@ class FormalLayout:
                 rows[0].append(names);rows[1].append(lines)
         return [Spacer(1,24 if buyer else 15),formal_table(rows,widths,style,pad=0)]
     def build(self,story):
-        self.doc.build(story,canvasmaker=lambda *a,**kw:FormalCanvas(*a,quote=self.q,margin=36,**kw))
+        self.doc.build(story,canvasmaker=lambda *a,**kw:FormalCanvas(*a,quote=self.q,margin=self.doc.leftMargin,**kw))
 
 def formal_product_widths(cols,products,custom,custom_value,cur,width):
     # Fit compact columns to their printed values; give spare space to descriptions.
@@ -1005,7 +1062,13 @@ def check_glyphs(q):
             for k,x in v.items():walk(x,k)
         elif isinstance(v,list):
             for x in v:walk(x,key)
-    walk(q);texts.extend(FORMAL_FOREIGN[LANGUAGE].values());texts.extend(FORMAL_TITLES[LANGUAGE].values());texts.append(FORMAL_PAGES[LANGUAGE]+FORMAL_ORIGIN[LANGUAGE])
+    if q.get('_companyTemplate'):
+        walk({k:v for k,v in q.items() if k!='_labels'})
+        labels=[q['doc'].get('title','')]+[c['label'] for s in q['schemes'] for c in s.get('productColumns',[])]
+        labels.extend(c['label'] for c in q['doc'].get('packingColumns',[]) if c['visible'])
+        texts.extend(company_label(q,label,LANGUAGE) for label in labels)
+    else:walk(q)
+    texts.extend(FORMAL_FOREIGN[LANGUAGE].values());texts.extend(FORMAL_TITLES[LANGUAGE].values());texts.append(FORMAL_PAGES[LANGUAGE]+FORMAL_ORIGIN[LANGUAGE])
     faces=[pdfmetrics.getFont(name).face.charToGlyph for name in ('latin','latin_bold','latin_serif')]
     missing=sorted({ch for text in texts for ch in text if not ch.isspace() and ord(ch)>=32 and not FORMAL_CJK.search(ch) and any(ord(ch) not in face for face in faces)})
     if missing:raise ValueError('字体里缺少这些字母：'+' '.join(missing)+'。请联系管理员更换字体后再生成。')
@@ -1042,22 +1105,35 @@ def render_formal(q,target):
     custom={col['key']:col for col in s.get('productColumns',[]) if col.get('type')}
     def custom_value(p,key):
         return next((field_text(f) for f in p['extras'] if visible(f) and f.get('columnKey')==key),'')
+    packing_columns=d.get('packingColumns') if q.get('_companyTemplate') else None
     if packing:
         cols=[('index','序号',28),('name','品名',90),('model','型号',60),('pack','包装',42),('quantity','数量',54),('size','纸箱尺寸',58),('cartons','箱数',36),('volume','体积',46),('grossWeight','毛重',49),('netWeight','净重',49)]
+        if packing_columns is not None:
+            # Templates can mix the columns found in both packing layouts.
+            originals={key:(label,weight) for key,label,weight in cols}
+            originals['perCarton']=('每箱数量',48)
+            cols=[(col['key'],col['label'],originals[col['key']][1]) for col in packing_columns if col['visible']]
     else:
         builtin={key:(key,label,weight) for key,label,weight in defaults}
         configured=s.get('productColumns')
-        cols=[(col['key'],col['label'],65) if col.get('type') else builtin[col['key']] for col in configured if col.get('type') or col['key'] in builtin] if configured else defaults
+        if q.get('_companyTemplate'):
+            cols=[(col['key'],col['label'],builtin.get(col['key'],('', '',65))[2]) for col in configured or []]
+        else:
+            cols=[(col['key'],col['label'],65) if col.get('type') else builtin[col['key']] for col in configured if col.get('type') or col['key'] in builtin] if configured else defaults
         def populated(key):
             if key=='index':return bool(products)
             if key=='amount':return any(p['quantity'] and p['price'] for p in products)
             if key=='image':return has_image
             return any((custom_value(p,key) if key in custom else p.get('hsCode' if key=='hs' else key,'' )).strip() for p in products)
         cols=[col for col in cols if populated(col[0])]
-        if not cols:cols=[defaults[0]]
-    widths=[w*weight/sum(x[2] for x in cols) for _,_,weight in cols] if packing else formal_product_widths(cols,products,custom,custom_value,cur,w)
+        if not cols and not q.get('_companyTemplate'):cols=[defaults[0]]
+    widths=([w*weight/sum(x[2] for x in cols) for _,_,weight in cols] if packing else formal_product_widths(cols,products,custom,custom_value,cur,w)) if cols else []
     caption=lambda key,label:(english_caption(FORMAL_EN.get(label,''))+(' '+cur if key in ('price','amount') else '')).strip() if LANGUAGE=='en' else FORMAL_EN.get(label,'')+(' '+cur if key in ('price','amount') else '')
-    rows=[[formal_label(label,c['on-navy'],True,caption(key,label),width=cw-9) for (key,label,_),cw in zip(cols,widths)]]
+    def heading(key,label,width):
+        if not q.get('_companyTemplate'):return formal_label(label,c['on-navy'],True,caption(key,label),width=width)
+        original=(originals.get(key,('',0))[0] if packing_columns is not None else label) if packing else builtin.get(key,('','',0))[1]
+        return formal_label(label,c['on-navy'],True,caption(key,original or label),width=width,local=company_column_label(q,label,original,formal_local))
+    rows=[[heading(key,label,cw-9) for (key,label,_),cw in zip(cols,widths)]]
     for cell,(key,_,_) in zip(rows[0],cols):
         if key in ('quantity','price','amount','cartons','volume','grossWeight','netWeight'):cell.style.alignment=TA_RIGHT
     subtotal=Decimal(0);quantity={}
@@ -1068,7 +1144,7 @@ def render_formal(q,target):
         subtotal+=amount
         values={'index':f'{i+1:02d}','name':p['name'],'model':p['model'],'spec':p['spec'],'hs':p.get('hsCode',''),'quantity':(f'{qty:,f} '+p['unit']) if p['quantity'] else '', 'price':fmt(money(p['price'],cur),cur) if p['price'] and not packing else '', 'amount':fmt(amount,cur) if p['price'] and p['quantity'] else ''}
         if packing:
-            k=p['packing'];values.update(summary['rows'][i]);values['pack']=k.get('packing','');values['size']='×'.join(k[x] for x in ('length','width','height')) if all(k.get(x) for x in ('length','width','height')) else ''
+            k=p['packing'];values.update(summary['rows'][i]);values['pack']=k.get('packing','');values['perCarton']=k.get('perCarton','');values['size']='×'.join(k[x] for x in ('length','width','height')) if all(k.get(x) for x in ('length','width','height')) else ''
         row=[]
         for key,_,_ in cols:
             if key=='image':row.append(FormalThumbnail(p['image'],c) if p.get('image') else '');continue
@@ -1087,8 +1163,9 @@ def render_formal(q,target):
     totals={'index':'','name':formal_local('合计'),'quantity':summary['totals']['quantity'] if packing else ' / '.join(f'{v:,f} {u}' for u,v in quantity.items()),'amount':fmt(subtotal,cur)}
     if packing:totals.update(summary['totals'])
     rows.append([formal_p(totals.get(key,''),7.125,True,align=TA_LEFT if key=='name' else TA_RIGHT) for key,_,_ in cols])
-    itemtable=formal_table(rows,widths,[('BACKGROUND',(0,0),(-1,0),c['navy-deep']),('LINEBELOW',(0,1),(-1,-1),.5,c['rule']),('BACKGROUND',(0,-1),(-1,-1),c['paper-tint']),('LINEABOVE',(0,-1),(-1,-1),1,c['rule-strong'])],repeat=1,pad=4.5)
-    story.extend([itemtable,Spacer(1,9)])
+    if cols:
+        itemtable=formal_table(rows,widths,[('BACKGROUND',(0,0),(-1,0),c['navy-deep']),('LINEBELOW',(0,1),(-1,-1),.5,c['rule']),('BACKGROUND',(0,-1),(-1,-1),c['paper-tint']),('LINEABOVE',(0,-1),(-1,-1),1,c['rule-strong'])],repeat=1,pad=4.5)
+        story.extend([itemtable,Spacer(1,9)])
     closing=[]
     if not packing:
         fees=[(f['name'],money(f['amount'],cur)) for f in s['fees'] if str(f['amount']).strip()];discount=money(s.get('discount'),cur);charges=[(label,en,money(s[key],cur)) for key,label,en in [('freight','运费','Freight'),('insurance','保险费','Insurance')] if s.get(key,'').strip()];grand=subtotal+sum((v for _,v in fees),Decimal(0))-discount+sum((v for _,_,v in charges),Decimal(0))
@@ -1130,7 +1207,7 @@ def render_formal(q,target):
 def render_formal_contract(q,target,sections):
     layout=FormalLayout(q,target);w=layout.w;c=layout.c
     title_rule=FormalTitleRule(c['gold'],center=True)
-    story=layout.header(True)+[formal_p('玻璃器皿购销合同（简版）',19.5,serif=True,color=c['navy'],align=TA_CENTER,tracking=19.5*.12,leading=25.5),formal_p('HỢP ĐỒNG MUA BÁN SẢN PHẨM THỦY TINH',7.5,True,color=c['ink-muted'],align=TA_CENTER,tracking=7.5*.24,leading=10.5),Spacer(1,6),title_rule,Spacer(1,15)]
+    story=layout.header(True)+[formal_p(company_title(q,'玻璃器皿购销合同（简版）','zh'),19.5,serif=True,color=c['navy'],align=TA_CENTER,tracking=19.5*.12,leading=25.5),formal_p(company_title(q,'HỢP ĐỒNG MUA BÁN SẢN PHẨM THỦY TINH','vi'),7.5,True,color=c['ink-muted'],align=TA_CENTER,tracking=7.5*.24,leading=10.5),Spacer(1,6),title_rule,Spacer(1,15)]
     for i,(zh,vi,zlines,vlines) in enumerate(sections):
         heading=layout.section(i+1,zh.split('、',1)[-1],re.sub(r'^\d+\.\s*','',vi))
         if i==0:
@@ -1213,14 +1290,17 @@ def render_contract(q,target):
     ]
     if zd['supplement'].strip():
         sections.append(('九、补充条款','9. Điều khoản bổ sung',[x for x in zd['supplement'].split('\n') if x.strip()],[x for x in vd['supplement'].split('\n') if x.strip()]))
+    if q.get('_companyTemplate') and q.get('sharedTerms'):
+        sections.append(('备注','Ghi chú',[term['text'] for term in q['sharedTerms']],[term['text'] for term in v['sharedTerms']]))
     if q['template'].get('layout')=='formal':return render_formal_contract(q,target,sections)
-    doc=BaseDocTemplate(str(target),pagesize=A4,leftMargin=margin,rightMargin=margin,topMargin=36,bottomMargin=52,title=z['number']+' 销售合同',author=z['company']['name'],allowSplitting=True)
+    pagesize,margin,top,bottom=company_page(q,margin,36,52)
+    doc=BaseDocTemplate(str(target),pagesize=pagesize,leftMargin=margin,rightMargin=margin,topMargin=top,bottomMargin=bottom,title=z['number']+' 销售合同',author=z['company']['name'],allowSplitting=True)
     w=doc.width
     doc.addPageTemplates(PageTemplate(id='contract',frames=[Frame(doc.leftMargin,doc.bottomMargin,doc.width,doc.height,leftPadding=0,rightPadding=0,topPadding=0,bottomPadding=0)]))
     # Same title treatment as the other documents: rules either side, Vietnamese title below.
-    title=Table([[TitleRule(w*.2-12),zh('玻璃器皿购销合同（简版）',19,True,TA_CENTER),TitleRule(w*.2-12)]],colWidths=[w*.2,w*.6,w*.2])
+    title=Table([[TitleRule(w*.2-12),zh(company_title(q,'玻璃器皿购销合同（简版）','zh'),19,True,TA_CENTER),TitleRule(w*.2-12)]],colWidths=[w*.2,w*.6,w*.2])
     title.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'MIDDLE'),('TOPPADDING',(0,0),(-1,-1),0),('BOTTOMPADDING',(0,0),(-1,-1),0)]))
-    story=[title,Spacer(1,4),vi('HỢP ĐỒNG MUA BÁN SẢN PHẨM THỦY TINH',11,True,TA_CENTER,BLUE),Spacer(1,14),
+    story=[title,Spacer(1,4),vi(company_title(q,'HỢP ĐỒNG MUA BÁN SẢN PHẨM THỦY TINH','vi'),11,True,TA_CENTER,BLUE),Spacer(1,14),
         zh(f"合同编号 / Số hợp đồng：{fill(z['number'])}\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0签订日期 / Ngày ký：{fill(z['date'])}"),Spacer(1,3),
         zh('签订地点 / Địa điểm ký：'+fill(pair(zd['place'],vd['place']))),Spacer(1,10)]
     if z['company'].get('zalo','').strip():
@@ -1245,6 +1325,7 @@ def render(q,target):
     global BLUE,FONT_SCALE,IMAGE_SCALE,LAYOUT,HEADER_TEXT,HEADER_FILL,LANGUAGE,DOC
     LANGUAGE=q.get('_language','zh')
     DOC=q.get('docType')
+    FONT_SCALE=company_font_scale(q)
     if DOC=='contract':return render_contract(q,target)
     if DOC in DOC_TITLES and q['template'].get('layout')=='formal':return render_formal(q,target)
     if DOC in MODERN_TITLES and q['template'].get('layout')=='modern':return render_modern(q,target)
@@ -1271,6 +1352,7 @@ def render(q,target):
     doc.addPageTemplates(PageTemplate(id='quote',frames=[Frame(doc.leftMargin,doc.bottomMargin,doc.width,doc.height,leftPadding=0,rightPadding=0,topPadding=0,bottomPadding=0)]))
     story=[]; warnings=[];modules={}
     company=q['company']; left=[paragraph(company['name'],12.7 if LANGUAGE=='vi' else 16.1,True)]
+    if q.get('_companyTemplate') and q['template'].get('logo'):left.insert(0,image(q['template']['logo'],39,39))
     for v in [(localized_label('地址：')+company['address']) if company['address'] else '', ' ｜ '.join(x for x in [(localized_label('联系人：')+company['contact']) if company['contact'] else '',('Zalo：'+company['zalo']) if company['zalo'] else '',(localized_label('电话：')+company['phone']) if company['phone'] else ''] if x),(localized_label('电子邮箱：')+company['email']) if company['email'] else '']:
         if v:left.extend([Spacer(1,3),paragraph(v,8.3)])
     if DOC and q['doc']['sellerRegistration'].strip():left.extend([Spacer(1,3),paragraph(localized_label(registration_label(q['doc']['seller']))+q['doc']['sellerRegistration'],8.3)])
@@ -1280,6 +1362,7 @@ def render(q,target):
     if DOC and not right:
         head=Table([[left]],colWidths=[w]);head.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('LINEBELOW',(0,0),(-1,0),.7,BLUE),('LEFTPADDING',(0,0),(0,0),0),('BOTTOMPADDING',(0,0),(-1,-1),10)]))
     title_text,title_latin=DOC_TITLES[DOC][:2] if DOC else ('报 价 单','Q U O T A T I O N')
+    if DOC:title_text=company_title(q,title_text,LANGUAGE)
     side=.22 if DOC and LANGUAGE=='vi' else .32
     title=Table([[TitleRule(w*side-12),paragraph(title_text,27,True,align=TA_CENTER),TitleRule(w*side-12)]],colWidths=[w*side,w*(1-2*side),w*side])
     title.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'MIDDLE'),('TOPPADDING',(0,0),(-1,-1),0),('BOTTOMPADDING',(0,0),(-1,-1),0)]))
@@ -1327,15 +1410,21 @@ def render(q,target):
     for si,s in enumerate([] if DOC=='packing' else q['schemes']):
         grouped=s.get('kind')=='product'
         name=s['name'].strip() or (f"{localized_label('报价方案')} {si+1}" if multiple else '')
-        columns=list(s.get('productColumns') or DEFAULT_COLUMNS)
-        if not any(c['key']=='model' for c in columns):
+        company_template=bool(q.get('_companyTemplate'))
+        columns=list(s.get('productColumns',[]) if company_template else s.get('productColumns') or DEFAULT_COLUMNS)
+        if not company_template and not any(c['key']=='model' for c in columns):
             position=next((i for i,c in enumerate(columns) if c['key']=='spec'),0)
             columns.insert(position,dict(key='model',label='产品型号'))
         values=lambda p,c: next((field_text(f) for f in p['extras'] if visible(f) and f.get('columnKey')==c['key']),'')
         if DOC and not (q['doc']['showImages'] and any(p['image'] for p in s['products'])):columns=[c for c in columns if c['key']!='image']
-        if DOC and not any(c['key']=='hs' for c in columns) and any(p.get('hsCode','').strip() for p in s['products']):
+        if DOC and not company_template and not any(c['key']=='hs' for c in columns) and any(p.get('hsCode','').strip() for p in s['products']):
             columns.insert(next((i for i,c in enumerate(columns) if c['key']=='model'),len(columns)),dict(key='hs',label='HS 编码'))
         columns=[c for c in columns if not(c['key']=='amount' and not order) and ('sharedTerms' in q or not c.get('type') or any(values(p,c).strip() for p in s['products'])) and (c['key']!='model' or any(p['model'].strip() for p in s['products'])) and ('sharedTerms' in q or c['key']!='spec' or any(p['spec'].strip() or any(visible(f) and not f.get('columnKey') and f['value'].strip() for f in p['extras']) for p in s['products']))]
+        if company_template:
+            original_labels={'image':'图片','name':'品名','model':'型号','hs':'HS 编码',**{c['key']:c['label'] for c in DEFAULT_COLUMNS if c['key'] not in ('image','name','model')}}
+            columns=[{**col,'label':company_column_label(q,col['label'],original_labels.get(col['key']),localized_label)}
+                     for col in columns if col['key']!='hs' or any(p.get('hsCode','').strip() for p in s['products'])]
+            if not columns:continue
         # One continuous scheme table retains product order, including units
         # and rows without an image when other products do have images.
         units={p['unit'].strip() for p in s['products']}
@@ -1477,6 +1566,9 @@ def render(q,target):
                     label_end=amount_index-1 if amount_index>=2 else len(cols)-1
                     def summary_row(label,value,bold=False):
                         cells=[paragraph(label,9.3,bold),paragraph(value,10.5 if bold else 9.3,bold,RED if bold else BLUE,TA_RIGHT,latin=True)]
+                        if company_template and len(cols)==1:
+                            for chunk in cell_chunks(cells,widths[0],180):rows.append([chunk])
+                            return
                         for chunk in row_chunks(cells,[sum(widths[label_index:label_end+1]),widths[amount_index]]):
                             row=['']*len(cols)
                             row[label_index],row[amount_index]=chunk

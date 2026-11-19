@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-2026-11-19 · 规格、计划、任务已写；一致性检查 8 条（F1–F8）已修订进文档。下一步：派 Codex 从 T001 开始。等 Yuri 的事：无（推送上线时再问）。
+2026-11-19 · T001–T006 已执行。数据库测试待沙箱外复跑，结果见 [验收记录](验收记录.md)。下一项为 T007。
 
 **输入**：`specs/004-company-templates/` 下的 spec.md、plan.md、quickstart.md
 
@@ -14,15 +14,15 @@
 
 ## 第 1 阶段：准备
 
-- [ ] T001 基线：先 `npm run build`，再沙箱外 `LC_ALL=en_US.UTF-8 npm test`，通过数记进 `specs/004-company-templates/验收记录.md`（新建）
+- [x] T001 基线：先 `npm run build`，再沙箱外 `LC_ALL=en_US.UTF-8 npm test`，通过数记进 `specs/004-company-templates/验收记录.md`（新建）
 
 ## 第 2 阶段：基础（数据、升级、出单路径）
 
-- [ ] T002 类型和预置模板，在 `src/domain.ts`、`src/company-templates.ts`（新）：`CompanyTemplate`、`DocTemplate`、`BankAccount`、`Data.companyTemplates`、`CompanyProfile.banks`/`defaultTemplateId`、`Quote.companyTemplate`、`TradeDocument.templates`/`title`/`packingColumns`（字段照 plan.md“数据结构”）；两份预置模板写在代码里，外观等于现有“正式”“东明经典”；新建、复制、改名、设默认、停用、恢复的纯函数；模板校验规则（plan.md“接口”）。配测试 `src/company-templates.test.ts`（FR-001–FR-005、FR-011）
-- [ ] T003 升级，在 `src/company-templates.ts`、`src/companies.ts`：按 plan.md“升级”1–3 实现，只加不删、可重复；新建公司自动带默认模板。配测试：升级后模板内容等于原公司资料和合同默认值；跑两遍不变；原字段都在（FR-009、FR-012）
-- [ ] T004 后端校验和白名单，在 `server/validation.ts`、`server/store.ts`：加 `companyTemplates`、`banks`、`defaultTemplateId`、订单的 `companyTemplate` 和 `doc.templates`；规则同 T002。配测试写在现有校验测试文件里
-- [ ] T005 出单路径，在 `src/documents.ts`：`createOrder` 用模板（plan.md“出单”第 1 条，`q.template` 只写 layout、accent、logo，F1；停用账号不拷，F8）；新增 `documentTemplate(order, type)`，并让 `server/render-input.ts`、`server/pdf-api.ts`、`src/pdf-client.ts` 缓存键、预览页语言选项、批量下载都改读它（F2）；`documentView` 按单据种类盖模板；没有公司模板的订单输出和现在完全相同。配测试 `src/documents.test.ts`：模板外观、标题、栏目、条款、账号进了单据数据；单独换装箱单只影响装箱单；跨版式单换两个方向都对；横向大字号模板的订单能保存（不报 409）；旧订单的单据数据不变（FR-006、FR-007）
-- [ ] T006 PDF 改动，在 `server/pdf/render.py`：只在单据带 `_companyTemplate` 标记时生效——“正式”版式的纸张方向、页边距、字号；内置栏目改名；自定义标题；`_labels` 查名称；装箱单栏目可配（plan.md“出单”第 3 条，F3）。配测试 `server/company-template-pdf.test.ts`：横向大字号的页面尺寸对；“规格与配件”改名“参数”后提取文字是“参数”；自定义标题和栏目在中、越、英、德出对；装箱单少栏目时正常；`server/legacy-pdf-freeze.test.ts`、`server/vietnamese-freeze.test.ts` 不改、仍通过（FR-014）
+- [x] T002 类型和预置模板，在 `src/domain.ts`、`src/company-templates.ts`（新）：`CompanyTemplate`、`DocTemplate`、`BankAccount`、`Data.companyTemplates`、`CompanyProfile.banks`/`defaultTemplateId`、`Quote.companyTemplate`、`TradeDocument.templates`/`title`/`packingColumns`（字段照 plan.md“数据结构”）；两份预置模板写在代码里，外观等于现有“正式”“东明经典”；新建、复制、改名、设默认、停用、恢复的纯函数；模板校验规则（plan.md“接口”）。配测试 `src/company-templates.test.ts`（FR-001–FR-005、FR-011）
+- [x] T003 升级，在 `src/company-templates.ts`、`src/companies.ts`：按 plan.md“升级”1–3 实现，只加不删、可重复；新建公司自动带默认模板。配测试：升级后模板内容等于原公司资料和合同默认值；跑两遍不变；原字段都在（FR-009、FR-012）
+- [x] T004 后端校验和白名单，在 `server/validation.ts`、`server/store.ts`：加 `companyTemplates`、`banks`、`defaultTemplateId`、订单的 `companyTemplate` 和 `doc.templates`；规则同 T002。配测试写在现有校验测试文件里
+- [x] T005 出单路径，在 `src/documents.ts`：`createOrder` 用模板（plan.md“出单”第 1 条，`q.template` 只写 layout、accent、logo，F1；停用账号不拷，F8）；新增 `documentTemplate(order, type)`，并让 `server/render-input.ts`、`server/pdf-api.ts`、`src/pdf-client.ts` 缓存键、预览页语言选项、批量下载都改读它（F2）；`documentView` 按单据种类盖模板；没有公司模板的订单输出和现在完全相同。配测试 `src/documents.test.ts`：模板外观、标题、栏目、条款、账号进了单据数据；单独换装箱单只影响装箱单；跨版式单换两个方向都对；横向大字号模板的订单能保存（不报 409）；旧订单的单据数据不变（FR-006、FR-007）
+- [x] T006 PDF 改动，在 `server/pdf/render.py`：只在单据带 `_companyTemplate` 标记时生效——“正式”版式的纸张方向、页边距、字号；内置栏目改名；自定义标题；`_labels` 查名称；装箱单栏目可配（plan.md“出单”第 3 条，F3）。配测试 `server/company-template-pdf.test.ts`：横向大字号的页面尺寸对；“规格与配件”改名“参数”后提取文字是“参数”；自定义标题和栏目在中、越、英、德出对；装箱单少栏目时正常；`server/legacy-pdf-freeze.test.ts`、`server/vietnamese-freeze.test.ts` 不改、仍通过（FR-014）
 
 **检查点**：数据、升级、出单都能用代码测到；界面还没改
 

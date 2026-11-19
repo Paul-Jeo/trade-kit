@@ -25,17 +25,28 @@ export type Language = 'zh' | 'vi' | 'en' | 'es' | 'de' | 'fr';
 export type CompanyDefaults = { quotationTerms: string[]; incoterm: string; payment: string; leadTime: string };
 // A seller company kept in the workspace. The two original sellers keep their old codes as ids.
 // Profiles are never deleted, only disabled; orders keep a snapshot of the profile they used.
-export type CompanyProfile = { id: string; name: string; address: string; nameEn: string; addressEn: string; nameVi: string; addressVi: string;
+export type CompanyProfile = { banks?: BankAccount[]; defaultTemplateId?: string; id: string; name: string; address: string; nameEn: string; addressEn: string; nameVi: string; addressVi: string;
   contact: string; phone: string; zalo: string; email: string; registration: string; bank: BankInfo; partner: string; partnerAddress: string;
   defaults: CompanyDefaults; logo: string; layout: 'formal' | 'dongming'; accent: string; language: Language; disabled: boolean };
 export type BankInfo = { beneficiary: string; account: string; bank: string; swift: string; bankAddress: string };
+export type BankAccount = BankInfo & { id: string; name: string; disabled: boolean };
 export type SellerProfile = { name: string; address: string; contact: string; phone: string; email: string; registration: string; bank: BankInfo };
 // A contract default is a Chinese value with its confirmed Vietnamese text.
 export type FixedText = { zh: string; vi: string };
 export type ContractDefaults = { place: FixedText; latePolicy: FixedText; law: FixedText; forum: FixedText; prepayment: string; inspectionDays: string };
+export type TemplateColumn = { key: string; label: string; visible: boolean };
+export type DocTemplate = { title: string; columns: TemplateColumn[]; terms: string[] };
+export type TemplateLabels = Record<string, Partial<Record<Exclude<Language, 'zh'>, { text: string; manual: boolean }>>>;
+export type CompanyTemplate = {
+  id: string; companyId: string; name: string; revision: number; disabled: boolean;
+  layout: CompanyProfile['layout']; accent: string; logo: string; layoutOptions: LayoutOptions;
+  paper: Template['paper']; language: Language; bankId: string;
+  trade: Omit<CompanyDefaults, 'quotationTerms'>; contract: ContractDefaults;
+  docs: Record<DocType, DocTemplate>; labels: TemplateLabels;
+};
 export type DocumentSettings = { layout?: 'formal' | 'dongming'; accent?: string; seller: SellerKey; profiles: Record<SellerKey, SellerProfile>; partner?: { name: string; address: string }; contract?: ContractDefaults };
 // The order record holds every field; a document view keeps the ones it prints.
-export type TradeDocument = { label?: string; copiedFrom?: {id: string; number: string}; docs?: Record<DocType, DocEntry>; refs?: { pi: string; sc: string; ci: string }; seller: string; sellerRegistration: string; buyerAddress: string; buyerRegistration: string;
+export type TradeDocument = { templates?: Partial<Record<DocType, CompanyTemplate>>; title?: string; packingColumns?: TemplateColumn[]; label?: string; copiedFrom?: {id: string; number: string}; docs?: Record<DocType, DocEntry>; refs?: { pi: string; sc: string; ci: string }; seller: string; sellerRegistration: string; buyerAddress: string; buyerRegistration: string;
   bank?: BankInfo; validUntil?: string; incoterm?: string; payment?: string; leadTime?: string; showImages?: boolean;
   reference?: string; transport?: string; loadingPlace?: string; destination?: string; vehicle?: string; shipDate?: string; origin?: string; marks?: string;
   place?: string; prepayment?: string; balance?: string; inspectionDays?: string; latePolicy?: string; law?: string; forum?: string; supplement?: string; knownVi?: FixedText[] };
@@ -43,8 +54,8 @@ export type TradeDocument = { label?: string; copiedFrom?: {id: string; number: 
 export type PackingInfo = { packing: string; perCarton: string; netPerCarton: string; grossPerCarton: string; length: string; width: string; height: string; cartons: string; netWeight: string; grossWeight: string; volume: string };
 export const docTypeNames: Record<DocType, string> = { quotation: '报价单', proforma: '形式发票', contract: '销售合同', commercial: '商业发票', packing: '装箱单' };
 export const docNumberLabels: Record<DocType, string> = { quotation: '报价编号', proforma: 'PI 编号', contract: '合同编号', commercial: '发票号', packing: '装箱单号' };
-export type Quote = { companyId?: string; docType?: DocType | 'order'; doc?: TradeDocument; sharedTerms?: TermItem[]; id: string; number: string; title: string; date: string; customer: string; customerContact: string; phone: string; currency: string; mode: 'order' | 'unit'; company: Company; template: Template; schemes: Scheme[]; extras: Extra[]; revision: number; previewRevision: number; updated: string; demo: boolean };
-export type Data = { companies?: CompanyProfile[]; documentSettings?: DocumentSettings; commonTerms?: CommonTerm[]; version: 1; company: Company; templates: Template[]; templateVersions?: Template[]; templateDrafts?: Template[]; quotes: Quote[] };
+export type Quote = { companyTemplate?: CompanyTemplate; companyId?: string; docType?: DocType | 'order'; doc?: TradeDocument; sharedTerms?: TermItem[]; id: string; number: string; title: string; date: string; customer: string; customerContact: string; phone: string; currency: string; mode: 'order' | 'unit'; company: Company; template: Template; schemes: Scheme[]; extras: Extra[]; revision: number; previewRevision: number; updated: string; demo: boolean };
+export type Data = { companyTemplates?: CompanyTemplate[]; companies?: CompanyProfile[]; documentSettings?: DocumentSettings; commonTerms?: CommonTerm[]; version: 1; company: Company; templates: Template[]; templateVersions?: Template[]; templateDrafts?: Template[]; quotes: Quote[] };
 
 export const uid = () => crypto.randomUUID();
 export const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
@@ -114,6 +125,7 @@ export function quoteIssues(q:Quote):QuoteIssue[] {
   else if(q.docType){
     if(!q.company.name.trim())add('卖方名称为空，请到基础设置 · 单证资料补齐');
     if(!q.customer.trim())add('请填写买方名称',{quoteField:'买方名称'});
+    if((q.docType==='proforma'||q.docType==='commercial') && q.doc && !q.doc.bank && '_companyTemplate' in q) add('请选择一个可用的收款账号',{quoteField:'银行账号'});
     if(!q.schemes[0]?.products.length)add('请至少添加一个产品',{quoteField:'产品'});
   }
   else if(!q.company.name.trim())add('模板缺少报价公司名称，请到模板管理补齐公司资料');

@@ -46,6 +46,7 @@ test("company profiles are validated and orders must name an existing seller com
   const { validateQuote } = await import("./quote-validation.ts");
   const data = upgradeCompanies(seed());
   const order = createOrder(data.templates[0], data);
+  delete order.companyTemplate; // Cover orders saved before company templates.
   data.quotes.push(order);
   assert.equal(validateData(data), data);
   const fresh = { ...newCompany(), name: "虚构机械有限公司", nameEn: "Example Machinery Co., Ltd." };

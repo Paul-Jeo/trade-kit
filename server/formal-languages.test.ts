@@ -80,7 +80,9 @@ test('the classic layout and legacy quotations refuse new languages; a missing l
  const q = order(); const dir = mkdtempSync(join(tmpdir(), 'formal-languages-'));
  const fails = (input: unknown) => { const r = spawnSync(python, [currentRenderer, join(dir, 'out.pdf')], {input: JSON.stringify(input), encoding: 'utf8', timeout: 60000}); return r.status !== 0 ? r.stderr : ''; };
  try {
-  assert.match(fails(buildRenderInput(q, 'dongming', localization(q, 'de'), 'proforma')), /只有中文和越南文/);
+  const classic = structuredClone(q);
+  delete classic.companyTemplate;
+  assert.match(fails(buildRenderInput(classic, 'dongming', localization(classic, 'de'), 'proforma')), /只有中文和越南文/);
   const legacy = seed().quotes[0];
   assert.match(fails({...legacy, _language: 'fr'}), /只有中文和越南文/);
   const odd = structuredClone(q); odd.schemes[0].products[0].model = 'GJ-500☃';

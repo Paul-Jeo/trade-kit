@@ -1,4 +1,5 @@
-import {uid, type BankInfo, type Company, type CompanyDefaults, type CompanyProfile, type Data, type Language, type Quote, type SellerKey} from './domain.ts';
+import {uid, type BankInfo, type Company, type CompanyProfile, type ContractDefaults, type Data, type Language, type Quote, type SellerKey} from './domain.ts';
+import {defaultCompanyDefaults, defaultCompanyTemplate, emptyContractDefaults, presetCompanyTemplates, upgradeCompanyTemplates} from './company-templates.ts';
 import {fixedCompanyText} from './company-vietnamese.ts';
 
 // Kept apart from domain.ts: company-vietnamese.ts reads domain.ts while it loads.
@@ -7,10 +8,6 @@ export const languageNames: Record<Language, string> = {zh: '中文', vi: '越�
 // The classic Dongming layout prints Chinese and Vietnamese only.
 export const layoutLanguages = (layout: CompanyProfile['layout']): Language[] => layout === 'dongming' ? ['zh', 'vi'] : languages;
 const bank = (b?: BankInfo): BankInfo => ({beneficiary: b?.beneficiary ?? '', account: b?.account ?? '', bank: b?.bank ?? '', swift: b?.swift ?? '', bankAddress: b?.bankAddress ?? ''});
-export const defaultCompanyDefaults = (): CompanyDefaults => ({
-  quotationTerms: ['贸易条款：FOB。以上价格均按 FOB 条款报价，不含海运费和保险费。', '有效期：自报价日期起 7 天内有效（含报价当日）。', '付款方式：T/T，下单预付 50%，余款 50% 发货前付清。'],
-  incoterm: 'FOB', payment: 'T/T，下单预付 50%，余款 50% 发货前付清', leadTime: '收到预付款后 25 天内发货',
-});
 export function newCompany(): CompanyProfile {
   return {id: `company-${uid()}`, name: '', address: '', nameEn: '', addressEn: '', nameVi: '', addressVi: '', contact: '', phone: '', zalo: '', email: '', registration: '',
     bank: bank(), partner: '', partnerAddress: '', defaults: defaultCompanyDefaults(), logo: '', layout: 'formal', accent: '#194D85', language: 'zh', disabled: false};
@@ -79,10 +76,57 @@ export function companyProblems(p: CompanyProfile, all: CompanyProfile[]): strin
 }
 // Adds or replaces one profile; workspaces saved before profiles existed are upgraded first.
 export function saveCompany(data: Data, p: CompanyProfile): Data {
-  const list = companiesOf(data), copy = structuredClone(p);
-  return {...data, companies: list.some(c => c.id === p.id) ? list.map(c => c.id === p.id ? copy : c) : [...list, copy]};
+  const workspace = upgradeCompanies(data), list = workspace.companies!, copy = structuredClone(p);
+  const previous = list.find(c => c.id === p.id);
+  const next = {...workspace, companies: previous ? list.map(c => c.id === p.id ? copy : c) : [...list, copy]};
+  const upgraded = upgradeCompanyTemplates(next, previous ? undefined : copy.id);
+  // The existing company form still edits these settings until template management is available.
+  if (!previous?.defaultTemplateId) return upgraded;
+  const template = defaultCompanyTemplate(upgraded, copy);
+  if (!template) return upgraded;
+  const changed = structuredClone(template);
+  for (const key of ['layout', 'language', 'accent', 'logo'] as const) {
+    if (copy[key] !== previous[key]) Object.assign(changed, {[key]: copy[key]});
+  }
+  for (const key of ['incoterm', 'payment', 'leadTime'] as const) {
+    if (copy.defaults[key] !== previous.defaults[key]) changed.trade[key] = copy.defaults[key];
+  }
+  if (changed.layout !== template.layout) {
+    const oldPacking = presetCompanyTemplates().find(t => t.layout === template.layout)!.docs.packing.columns;
+    if (JSON.stringify(changed.docs.packing.columns) === JSON.stringify(oldPacking))
+      changed.docs.packing.columns = presetCompanyTemplates().find(t => t.layout === changed.layout)!.docs.packing.columns;
+    if (!layoutLanguages(changed.layout).includes(changed.language)) changed.language = copy.language;
+  }
+  if (JSON.stringify(copy.defaults.quotationTerms) !== JSON.stringify(previous.defaults.quotationTerms)) changed.docs.quotation.terms = copy.defaults.quotationTerms;
+  if (JSON.stringify(copy.bank) !== JSON.stringify(previous.bank)) {
+    const profile = upgraded.companies!.find(c => c.id === copy.id)!;
+    const legacy = profile.banks?.find(b => b.id === 'legacy-bank');
+    if (legacy) {
+      Object.assign(legacy, copy.bank);
+      changed.bankId ||= legacy.id;
+    }
+  }
+  if (JSON.stringify(changed) !== JSON.stringify(template)) {
+    changed.revision++;
+    return {...upgraded, companyTemplates: upgraded.companyTemplates!.map(t => t.id === changed.id ? changed : t)};
+  }
+  return upgraded;
 }
 export function updateCompany(data: Data, id: string, fn: (p: CompanyProfile) => void): Data {
   const p = findCompany(data, id); if (!p) return data;
   const next = structuredClone(p); fn(next); return saveCompany(data, next);
+}
+
+
+// Apply the template upgrade after the earlier company-profile upgrade.
+export const upgradeCompanyWorkspace = (data: Data) => upgradeCompanyTemplates(upgradeCompanies(data));
+
+// While the old contract settings page is still in use, carry its changes forward
+// only for templates that still use the migrated contract defaults.
+export function applyLegacyContractDefaults(data: Data, contract?: ContractDefaults): Data {
+  const previous = data.documentSettings?.contract ?? emptyContractDefaults();
+  return {...data, companyTemplates: data.companyTemplates?.map(t =>
+    t.id === `standard/${t.companyId}` && JSON.stringify(t.contract) === JSON.stringify(previous)
+      ? {...t, revision:t.revision + 1, contract:structuredClone(contract ?? emptyContractDefaults())}
+      : t)};
 }

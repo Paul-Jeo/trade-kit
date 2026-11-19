@@ -24,7 +24,7 @@ test('batch prepares all versions, shares results, limits concurrent jobs and on
  assert.equal(pdfKey(next,undefined,'quotation'),pdfKey(q,undefined,'quotation'));
  assert.notEqual(pdfKey(next,loc(next.revision),'contract'),pdfKey(q,loc(q.revision),'contract'));
  await preparePreviews(next,previewJobs(next,null),()=>true,()=>{});assert.equal(calls,9);
- next.template.accent='#123456';await preparePreviews(next,previewJobs(next,null),()=>true,()=>{});assert.equal(calls,13);
+ next.companyTemplate!.accent='#123456';await preparePreviews(next,previewJobs(next,null),()=>true,()=>{});assert.equal(calls,13);
  assert.notEqual(pdfKey(q,{id:'a',version:1},'quotation'),pdfKey(q,{id:'a',version:2},'quotation'));
 });
 test('cancelled batches stop taking work and failed documents can retry',async t=>{
@@ -46,7 +46,7 @@ test('retry resumes a failed job and preserves the previous preview until replac
   return fail?new Response(JSON.stringify({jobId:'failed-preview',status:'queued'}),{status:202}):new Response(JSON.stringify({id:'previous',pages:[],pageCount:1}));
  });
  await generatePdf(q,undefined,undefined,'quotation');
- q.template.accent='#abcdef';q.revision++;fail=true;
+ q.companyTemplate!.accent='#abcdef';q.revision++;fail=true;
  await assert.rejects(generatePdf(q,undefined,undefined,'quotation'));
  assert.equal(previousPdf(q,undefined,'quotation')?.id,'previous');
  assert.equal(cachedPdf(q,undefined,'quotation'),undefined);
@@ -55,8 +55,8 @@ test('retry resumes a failed job and preserves the previous preview until replac
 });
 
 
-test('switching the company template invalidates all preview keys without modifying saved orders',async t=>{
- const q=order();q.template.layout='formal';const before=JSON.stringify(q);let body:any;
+test('switching the fallback layout invalidates all preview keys without modifying saved orders',async t=>{
+ const q=order();delete q.companyTemplate;q.template.layout='formal';const before=JSON.stringify(q);let body:any;
  t.mock.method(globalThis,'fetch',async(_url: string | URL | Request,init?: RequestInit)=>{body=JSON.parse(init!.body as string);return new Response(JSON.stringify({id:'switched',pages:[],pageCount:1}));});
  setPdfLayout('formal');const first=previewJobs(q,loc(q.revision));
  setPdfLayout('dongming');const second=previewJobs(q,loc(q.revision));

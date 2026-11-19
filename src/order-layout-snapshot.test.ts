@@ -31,7 +31,7 @@ test('a saved order keeps its layout after the company default changes', () => {
 
 test('orders saved before company profiles keep the old workspace layout whatever the profiles say', () => {
  const data = workspace(); data.documentSettings!.layout = 'dongming';
- const old = createOrder(data.templates[0], data, 'dongming'); delete old.companyId; old.template.layout = 'formal';
+ const old = createOrder(data.templates[0], data, 'dongming'); delete old.companyId; delete old.companyTemplate; old.template.layout = 'formal';
  data.quotes.unshift(old);
  assert.equal(orderLayoutIn(data, old), 'dongming', 'the stored formal value of an old order is not a snapshot');
  const before = previewKey(data, old);

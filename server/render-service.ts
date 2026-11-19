@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { store, hash, quoteHash, workspaceId } from "./store.ts";
 import { ApiError } from "./validation.ts";
 import { docTypeNames, type DocType, type Quote } from "../src/domain.ts";
-import { orderLayout, orderLayoutIn } from "../src/documents.ts";
+import { documentTemplate, orderLayout, orderLayoutIn } from "../src/documents.ts";
 export const pdfRoot = resolve(
   process.env.QUOTE_PDF_ROOT || "output/pdf/generated",
 );
@@ -32,9 +32,9 @@ const exec = promisify(execFile);
 const pipeline = await Promise.all([
   "server/render-service.ts", "server/render-input.ts", "src/localization.ts", "src/domain.ts",
   "src/company-vietnamese.ts", "src/companies.ts", "src/translation-numbers.ts",
-  "src/quote-regions.ts", "src/documents.ts",
+  "src/quote-regions.ts", "src/documents.ts", "src/company-templates.ts",
 ].map(async path => [path, hash(await readFile(resolve(path), "utf8"))]));
-export async function rendererFingerprint(q?: Quote) {
+export async function rendererFingerprint(q?: Quote, view?: DocType) {
   const renderer = await readFile(resolve("server/pdf/render.py"));
   const style = await readFile(resolve("server/pdf/style-reference.json"));
   const config = JSON.parse(style.toString());
@@ -61,7 +61,7 @@ export async function rendererFingerprint(q?: Quote) {
   );
   return hash({
     pipeline,
-    orderLayout: q?.docType === "order" ? await resolvedLayout(q) : undefined,
+    orderLayout: q?.docType === "order" ? await resolvedLayout(q, view) : undefined,
     renderer: hash(renderer.toString("base64")),
     style: hash(style.toString("base64")),
     requirements: hash(
@@ -97,14 +97,14 @@ export async function render(
   localization?: Localization,
   view?: DocType,
 ) {
-  if ((await rendererFingerprint(q)) !== fingerprint)
+  if ((await rendererFingerprint(q, view)) !== fingerprint)
     throw new ApiError(409, "渲染环境已更新，请重新生成");
   // Validate translation before spawning Python; invalid input must not leave a
   // subprocess waiting for stdin until the render timeout.
   if (view === "contract" && !localization)
     throw new ApiError(400, "合同是中越对照的，请先生成越南文再预览");
   // An order renders one document view; translations apply to the order first.
-  const layout = await resolvedLayout(q);
+  const layout = await resolvedLayout(q, view);
   const input = buildRenderInput(q, layout, localization, view);
   const id = randomUUID();
   const dir = join(pdfRoot, id);
@@ -143,7 +143,7 @@ export async function render(
       child.stdin.end(JSON.stringify(input));
     });
     if (signal.aborted) throw new Error("Worker 已停止");
-    if ((await rendererFingerprint(q)) !== fingerprint)
+    if ((await rendererFingerprint(q, view)) !== fingerprint)
       throw new ApiError(409, "渲染环境已更新，请重新生成");
     const result = JSON.parse(output);
     const docName = view ? docTypeNames[view] : "报价单";
@@ -193,10 +193,10 @@ export async function render(
 }
 
 // Orders saved with a layout need no workspace lookup; older ones read the old setting.
-export async function resolvedLayout(q: Quote) {
+export async function resolvedLayout(q: Quote, view?: DocType) {
   if (q.docType !== "order") return q.template.layout;
-  if (q.companyId && q.template.layout) return orderLayout(q);
+  if (documentTemplate(q, view) || (q.companyId && q.template.layout)) return orderLayout(q, undefined, view);
   const state = await store.pool.query("SELECT data FROM workspace_state WHERE workspace_id=$1", [workspaceId]);
   const data = state.rows[0]?.data;
-  return data ? orderLayoutIn(data, q) : orderLayout(q);
+  return data ? orderLayoutIn(data, q, view) : orderLayout(q, undefined, view);
 }

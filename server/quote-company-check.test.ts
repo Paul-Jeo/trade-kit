@@ -28,6 +28,7 @@ function edited(q: Quote, change: (x: Quote) => void) { const next = structuredC
 test('one order cannot be saved with a seller or owner that is not a saved company', async () => {
  const data = saveCompany(upgradeCompanies(seed()), {...newCompany(), id: 'company-new', name: '虚构机械有限公司'});
  const q = createOrder(data.templates[0], data, 'company-new');
+ delete q.companyTemplate; // Check the legacy order path before snapshot ownership validation.
  for (const change of [(x: Quote) => { x.doc!.seller = 'company-missing'; }, (x: Quote) => { x.companyId = 'company-missing'; }]) {
   const next = edited(q, change); const {store, writes} = database(q, data.companies);
   await assert.rejects(store.patchQuote(q.id, q.revision, next, 'admin'), {status: 400, message: /公司资料不存在/});

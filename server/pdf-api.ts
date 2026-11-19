@@ -26,7 +26,7 @@ export async function checkPdfLanguage(quote: Quote, view: DocType | undefined, 
   if (language === "vi") return language;
   if (quote.docType !== "order") throw new ApiError(400, "旧报价单只有中文和越南文");
   if (view === "contract") throw new ApiError(400, "合同目前只有中文越南文对照版");
-  if ((await resolvedLayout(quote)) === "dongming") throw new ApiError(400, "这种版式只有中文和越南文，换成正式版式可以出其他语言");
+  if ((await resolvedLayout(quote, view)) === "dongming") throw new ApiError(400, "这种版式只有中文和越南文，换成正式版式可以出其他语言");
   checkTargetLanguage(quote, language);
   return language;
 }

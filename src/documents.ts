@@ -1,16 +1,15 @@
 import Decimal from 'decimal.js';
-import {companiesOf, companySnapshot, findCompany, orderCompanyId} from './companies.ts';
-import {createQuote, orderProductColumns, product, scheme, today, uid, validDecimal, type BankInfo, type Company, type CompanyProfile, type ContractDefaults, type Data, type DocEntry, type DocType, type DocumentSettings, type PackingInfo, type Product, type Quote, type SellerKey, type SellerProfile, type Template, type TradeDocument} from './domain.ts';
+import {companiesOf, companySnapshot, findCompany, orderCompanyId, upgradeCompanyWorkspace} from './companies.ts';
+import {createQuote, orderProductColumns, product, scheme, today, uid, validDecimal, type BankInfo, type Company, type CompanyProfile, type CompanyTemplate, type Data, type DocEntry, type DocType, type DocumentSettings, type PackingInfo, type Product, type Quote, type SellerKey, type SellerProfile, type Template, type TemplateLabels, type TradeDocument} from './domain.ts';
 
-export const docTypes: DocType[] = ['quotation', 'proforma', 'contract', 'commercial', 'packing'];
+import {companyTemplatesFor, defaultCompanyTemplate, docTypes, emptyContractDefaults} from './company-templates.ts';
+export {docTypes, emptyContractDefaults};
 export const orderDocumentTypes = (q: Quote): DocType[] => q.schemes[0].products.length > 0 && q.schemes[0].products.every(p => p.quoteOnly) ? ['quotation'] : docTypes;
 export const docPrefixes: Record<DocType, string> = { quotation: 'QT-', proforma: 'PI-', contract: 'SC-', commercial: 'CI-', packing: 'PL-' };
 export {sellerNames} from './companies.ts';
 export const isQuotation = (q: Quote) => !q.docType;
 export const isOrder = (q: Quote) => q.docType === 'order';
 
-const fixed = () => ({ zh: '', vi: '' });
-export const emptyContractDefaults = (): ContractDefaults => ({ place: fixed(), latePolicy: fixed(), law: fixed(), forum: fixed(), prepayment: '', inspectionDays: '' });
 export const emptyBank = (): BankInfo => ({ beneficiary: '', account: '', bank: '', swift: '', bankAddress: '' });
 
 // The quote company keeps both firms: name/address is Dongming, partner is Huawang.
@@ -34,34 +33,39 @@ export function nextOrderSerial(existing: Quote[], date = today()) {
 
 // Refill an order's seller from its company profile (the order keeps its own copy).
 export function fillSeller(q: Quote, p: CompanyProfile) {
-  q.company = companySnapshot(p); q.doc!.seller = p.id; q.doc!.sellerRegistration = p.registration; q.doc!.bank = structuredClone(p.bank);
+  q.company = companySnapshot(p); q.doc!.seller = p.id; q.doc!.sellerRegistration = p.registration;
+  if (!q.companyTemplate) q.doc!.bank = structuredClone(p.bank);
 }
 
-// Seller details, terms, colour and logo come from the company profile and are copied
-// into the order, so later profile edits leave it alone. Without a company the order
-// goes to the latest order's company, else the first original seller.
-export function createOrder(template: Template, data: Data, companyId?: string): Quote {
-  const settings = documentSettings(data);
+// Seller details and the chosen template travel with the order.
+export function createOrder(template: Template, data: Data, companyId?: string, companyTemplateId?: string): Quote {
+  const workspace = upgradeCompanyWorkspace(data);
   const previous = data.quotes.find(isOrder);
-  const profile = findCompany(data, companyId ?? (previous ? orderCompanyId(previous) : 'dongming')) ?? companiesOf(data)[0];
-  const q = createQuote({ ...template, layout: profile.layout, accent: profile.accent, ...(profile.logo ? { logo: profile.logo } : {}) }, data.company, []);
+  const profile = findCompany(workspace, companyId ?? (previous ? orderCompanyId(previous) : 'dongming')) ?? companiesOf(workspace)[0];
+  const chosen = companyTemplateId === undefined ? defaultCompanyTemplate(workspace, profile)
+    : companyTemplatesFor(workspace, profile.id).find(t => t.id === companyTemplateId && !t.disabled);
+  if (!chosen) throw new Error('请选择本公司可用的模板');
+  const q = createQuote({ ...template, layout: chosen.layout, accent: chosen.accent, ...(chosen.logo ? { logo: chosen.logo } : {}) }, data.company, []);
+  q.companyTemplate = structuredClone(chosen);
   const serial = nextOrderSerial(data.quotes, q.date);
   q.docType = 'order'; q.number = `OR-${serial}`; q.mode = 'order'; q.extras = []; delete q.sharedTerms;
   q.companyId = profile.id;
   q.schemes = [{ ...scheme(), productColumns: structuredClone(orderProductColumns), trade: '', aggregateTiers: true, products: [orderProduct()] }];
-  const c = settings.contract ?? emptyContractDefaults();
-  const terms: Partial<Record<DocType, string[]>> = {
-    quotation: profile.defaults.quotationTerms,
-    proforma: ['请在付款时注明 PI 编号。', '银行手续费由汇款方承担。', '本形式发票经买方签字确认后生效。'],
-  };
-  const entry = (type: DocType): DocEntry => ({ number: `${docPrefixes[type]}${serial}`, date: q.date, ...(type === 'quotation' || type === 'proforma' ? { validUntil: '' } : {}), terms: (terms[type] ?? []).filter(text => text.trim()).map(text => ({id: uid(), text})) });
+  const c = chosen.contract;
+  const entry = (type: DocType): DocEntry => ({ number: `${docPrefixes[type]}${serial}`, date: q.date, ...(type === 'quotation' || type === 'proforma' ? { validUntil: '' } : {}), terms: chosen.docs[type].terms.filter(text => text.trim()).map(text => ({id: uid(), text})) });
   q.doc = { seller: profile.id, sellerRegistration: '', buyerAddress: '', buyerRegistration: '',
-    incoterm: profile.defaults.incoterm, payment: profile.defaults.payment, leadTime: profile.defaults.leadTime, showImages: true, origin: '中国', transport: '', loadingPlace: '', destination: '', vehicle: '', shipDate: '', marks: '',
+    incoterm: chosen.trade.incoterm, payment: chosen.trade.payment, leadTime: chosen.trade.leadTime, showImages: true, origin: '中国', transport: '', loadingPlace: '', destination: '', vehicle: '', shipDate: '', marks: '',
     place: c.place.zh, prepayment: c.prepayment, inspectionDays: c.inspectionDays, latePolicy: c.latePolicy.zh, law: c.law.zh, forum: c.forum.zh, supplement: '',
     // Confirmed Vietnamese for defaults travels with the order, so later setting edits do not change it.
     knownVi: [c.place, c.latePolicy, c.law, c.forum].filter(t => t.zh.trim() && t.vi.trim()).map(t => ({ zh: t.zh.trim(), vi: t.vi.trim() })),
     docs: Object.fromEntries(docTypes.map(t => [t, entry(t)])) as Record<DocType, DocEntry> };
   fillSeller(q, profile);
+  const account = profile.banks?.find(b => b.id === chosen.bankId);
+  if (account?.disabled) delete q.doc.bank;
+  else {
+    const {id: _id, name: _name, disabled: _disabled, ...details} = account ?? {...emptyBank(), id: '', name: '', disabled: false};
+    q.doc.bank = details;
+  }
   return q;
 }
 export const orderProduct = (): Product => ({ ...product(), hsCode: '', packing: emptyPacking() });
@@ -78,9 +82,13 @@ export function copyOrder(source: Quote, data: Data): Quote {
 
 const pick = <K extends keyof TradeDocument>(d: TradeDocument, keys: K[]) => Object.fromEntries(keys.map(k => [k, d[k]])) as Pick<TradeDocument, K>;
 const shipping = ['transport', 'loadingPlace', 'destination', 'vehicle', 'shipDate', 'marks'] as const;
+export const documentTemplate = (order: Quote, type?: DocType) =>
+  (type ? order.doc?.templates?.[type] : undefined) ?? order.companyTemplate;
+export type DocumentView = Quote & {_companyTemplate?: true; _labels?: TemplateLabels};
+
 // What one document prints: its own number, date and remarks over the shared order data.
-export function documentView(order: Quote, type: DocType): Quote {
-  const v = structuredClone(order); const d = order.doc!; const e = d.docs![type];
+export function documentView(order: Quote, type: DocType): DocumentView {
+  const v: DocumentView = structuredClone(order); const d = order.doc!; const e = d.docs![type];
   v.docType = type; v.number = e.number; v.date = e.date; v.sharedTerms = structuredClone(e.terms);
   const s = v.schemes[0];
   s.products = type === 'contract' ? [] : type === 'quotation' ? s.products : s.products.filter(p => !p.quoteOnly);
@@ -99,6 +107,25 @@ export function documentView(order: Quote, type: DocType): Quote {
     },
   };
   v.doc = view[type]();
+  const template: CompanyTemplate | undefined = documentTemplate(order, type);
+  if (template) {
+    delete v.companyTemplate;
+    const {layout, accent, logo, paper, layoutOptions} = template;
+    v.template = {...v.template, layout, accent, logo, paper, layoutOptions: structuredClone(layoutOptions)};
+    v._companyTemplate = true;
+    v._labels = structuredClone(template.labels);
+    const {title, columns} = template.docs[type];
+    v.doc.title = title;
+    if (type === 'packing') v.doc.packingColumns = structuredClone(columns);
+    else if (type !== 'contract') {
+      const existing = s.productColumns ?? [];
+      const configured = columns.filter(c => c.visible).flatMap(({key, label}) => {
+        const column = existing.find(c => c.key === key);
+        return column || !key.startsWith('custom-') ? [{...column, key, label}] : [];
+      });
+      s.productColumns = [...configured, ...existing.filter(c => c.type && !columns.some(col => col.key === c.key))];
+    }
+  }
   return v;
 }
 export const orderPath = (q: Quote) => `/orders/${q.id}`;
@@ -146,11 +173,11 @@ export function orderProducts(q: Quote) {
 // before company profiles existed follow the workspace layout chosen back then; that old
 // setting is no longer edited, so later profile changes leave both kinds alone.
 // Legacy multi-option quotes keep their template.
-export function orderLayout(q: Quote, settings?: DocumentSettings): Template['layout'] {
+export function orderLayout(q: Quote, settings?: DocumentSettings, type?: DocType): Template['layout'] {
   if (q.docType !== 'order') return q.template.layout;
-  return q.companyId && q.template.layout ? q.template.layout : settings?.layout ?? 'formal';
+  return documentTemplate(q, type)?.layout ?? (q.companyId && q.template.layout ? q.template.layout : settings?.layout ?? 'formal');
 }
-export const orderLayoutIn = (data: Data, q: Quote) => orderLayout(q, data.documentSettings);
+export const orderLayoutIn = (data: Data, q: Quote, type?: DocType) => orderLayout(q, data.documentSettings, type);
 
 // English, Spanish, German and French documents need the order's English name and address.
 // 'fill' when the company profile holds every missing part, else 'profile' (fill the profile first).

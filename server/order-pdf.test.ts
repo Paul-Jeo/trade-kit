@@ -79,7 +79,7 @@ test('all five validated order views produce real PDFs without a database', () =
   try {
     for (const layout of ['formal', 'dongming'] as const) for (const view of docTypes) {
       assert.deepEqual(quoteErrors(documentView(q, view)), []);
-      const input = buildRenderInput(q, layout, view === 'contract' ? localization : undefined, view);
+      const input = buildRenderInput({...q, companyTemplate: undefined}, layout, view === 'contract' ? localization : undefined, view);
       const dest = join(dir, layout, view, 'quote.pdf');
       const result = spawnSync(process.env.QUOTE_PYTHON || join(homedir(), '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3'), [resolve('server/pdf/render.py'), dest], {input: JSON.stringify(input), encoding: 'utf8', timeout: 60000});
       assert.equal(result.status, 0, `${view}: ${result.error ?? result.stderr}`);
@@ -91,7 +91,7 @@ test('all five validated order views produce real PDFs without a database', () =
 
 
 test('global layout overrides stored formal layout for every order saved before company profiles',()=>{
- const {data,q}=fixture();delete q.companyId;q.template.layout='formal';
+ const {data,q}=fixture();delete q.companyId;delete q.companyTemplate;q.template.layout='formal';
  for(const layout of ['formal','dongming'] as const) {
   const settings={...data.documentSettings!,layout};
   for(const view of docTypes)assert.equal(buildRenderInput(q,orderLayout(q,settings),view==='contract'?translated(q):undefined,view).template.layout,layout);
@@ -128,4 +128,37 @@ test('orders of a newly added company render with the mainland registration labe
    assert.equal(result.status,0,`${layout} ${view}: ${result.stderr}`);
   }
  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('workspace validates company template ownership, defaults, document columns, and order snapshots', async () => {
+  const {upgradeCompanyWorkspace} = await import('../src/companies.ts');
+  const data = upgradeCompanyWorkspace(seed());
+  const [company] = data.companies!;
+  const q = createOrder(data.templates[0], data, company.id);
+  data.quotes.push(q);
+  const [template] = data.companyTemplates!;
+  q.doc!.templates = {packing: structuredClone(template)};
+  q.doc!.title = '测试单据';
+  q.doc!.packingColumns = [{key:'name', label:'品名', visible:true}];
+  assert.doesNotThrow(() => validateData(data));
+  assert.doesNotThrow(() => validateQuote(q));
+  const rejects = (change: (d: typeof data) => void, reason: RegExp) => {
+    const invalid = structuredClone(data); change(invalid);
+    assert.throws(() => validateData(invalid), reason);
+  };
+  rejects(d => { d.companyTemplates![0].companyId = 'unknown'; }, /所属的公司不存在/);
+  rejects(d => { d.companyTemplates![0].name = ' '; }, /填写模板名称/);
+  rejects(d => { d.companyTemplates!.push({...template, id: 'duplicate-name'}); }, /同名/);
+  rejects(d => { d.companyTemplates![0].id = 'preset-formal'; }, /只能复制/);
+  rejects(d => { d.companyTemplates![0].disabled = true; }, /先换/);
+  rejects(d => { d.companies![0].defaultTemplateId = 'unknown'; }, /默认模板/);
+  rejects(d => { d.companyTemplates![0].bankId = 'unknown'; }, /本公司的收款账号/);
+  rejects(d => { Object.assign(d.companyTemplates![0], {layout:'dongming', language:'en'}); }, /只有中文和越南文/);
+  rejects(d => { Reflect.deleteProperty(d.companyTemplates![0].docs, 'contract'); }, /对象格式/);
+  rejects(d => { d.companyTemplates![0].docs.packing.columns[0].key = 'price'; }, /单据栏目/);
+  rejects(d => { d.quotes.at(-1)!.companyTemplate!.revision = 0; }, /修订/);
+  rejects(d => { d.quotes.at(-1)!.doc!.templates!.packing!.companyId = 'other'; }, /不属于订单的公司/);
+  assert.doesNotThrow(() => validateData({
+    ...data, companyTemplates: undefined, companies: undefined, quotes: seed().quotes,
+  }), 'previous workspaces still save');
 });
