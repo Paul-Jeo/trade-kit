@@ -7,7 +7,7 @@ import {useEffect, useRef, useState, type ReactNode, type RefObject} from 'react
 import {CaretLeft, CaretRight, Minus, Plus, ArrowsOutSimple} from '@phosphor-icons/react';
 import {Link} from 'react-router-dom';
 import {docTypeNames, quoteIssues, type DocType, type Language, type Quote, type QuoteIssue} from './domain';
-import {documentView, englishIdentityAction, fillEnglishIdentity} from './documents';
+import {documentTemplate, documentView, englishIdentityAction, fillEnglishIdentity} from './documents';
 import {languageNames, orderCompany} from './companies';
 import {usesEnglishIdentity} from './localization';
 import {useStore} from './store-context';
@@ -82,14 +82,20 @@ export function LivePdf({quote, enabled, localization, onReady, cache, disabledR
   </div>;
 }
 
-// The language is chosen once for the whole order (see PreviewStep); the contract is always
-// Chinese–Vietnamese. English, Spanish, German and French need the order's English name and address.
+// The contract is always Chinese–Vietnamese. Other foreign documents use the appropriate seller name and address.
 export function PreparedOrderPreview({quote,view,saved,localization,version,error,retry,onReady,onLocate,onLocalization,language,languages,onLanguage}: {onLocalization:(loc:Localization|null)=>void;quote:Quote;view:DocType;saved:boolean;localization?:PdfLocalization;version:number;error:(language:string)=>boolean;retry:()=>void;onReady:(ready:ReadyPdf|null)=>void;onLocate:(issue:QuoteIssue)=>void;language:Language;languages:Language[];onLanguage:(language:Language)=>void}) {
  const {data,updateQuote}=useStore();
  const [translationTarget,setTranslationTarget]=useState<HTMLDivElement|null>(null);
  const [available,setAvailable]=useState<boolean|null>(null);
  const chosen:Language=view==='contract'?'vi':language;
- const errors=quoteIssues(documentView(quote,view));
+ const shown=documentView(quote,view);
+ const errors=quoteIssues(shown);
+ const template=documentTemplate(quote,view);
+ const untranslatedColumns=template&&chosen!=='zh'&&view!=='packing'&&view!=='contract'
+   ? (shown.schemes[0].productColumns??[]).filter(c=>c.type &&
+     !(Object.hasOwn(template.labels,c.label)&&template.labels[c.label][chosen]?.text.trim()) &&
+     shown.schemes[0].products.some(p=>p.extras.some(f=>f.columnKey===c.key&&f.showInPdf!==false&&f.value.trim())))
+   : [];
  const translated=chosen!=='zh';
  const name=chosen==='vi'?'越南文':languageNames[chosen];
  const profile=orderCompany(data,quote);
@@ -105,6 +111,7 @@ export function PreparedOrderPreview({quote,view,saved,localization,version,erro
   {view!=='contract'&&!languages.some(usesEnglishIdentity)&&<p className="order-note">这种版式只有中文和越南文，换成正式版式可以出其他语言。</p>}
   {english==='profile'&&<p role="alert">请先在公司资料里填英文名称和地址，{name}单据要用到。<Link className="btn quiet" to="/settings">去填写</Link></p>}
   {english==='fill'&&<p role="alert">这张订单还没有英文名称和地址。<button className="btn" onClick={()=>{if(profile)updateQuote(quote.id,q=>fillEnglishIdentity(q,profile));}}>用公司资料里的英文名称和地址</button></p>}
+  {!!untranslatedColumns.length&&<p className="order-note" role="status">这些栏目还没翻译，会先用中文：{untranslatedColumns.map(c=>c.label).join('、')}。</p>}
   {!!errors.length&&<div className="preview-validation"><strong>还有 {errors.length} 项需要填写</strong><ul>{errors.map((issue,i)=><li key={i}><span>{issue.message}</span> <button onClick={()=>onLocate(issue)}>去填写</button></li>)}</ul></div>}
   {english==='none'&&translated&&available===false&&<p role="status">{view==='contract'?'销售合同是中越对照，需要先翻译成越南文。':`这张订单还没有最新的${name}，点下面的按钮开始翻译（会用掉翻译次数）。`}</p>}
   <div className="order-preview-translate-action" ref={setTranslationTarget}/>

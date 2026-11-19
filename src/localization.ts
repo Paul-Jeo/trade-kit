@@ -51,6 +51,8 @@ const fixed: Record<string,string> = {
 // The Vietnamese wording table and confirmed Vietnamese apply to Vietnamese only.
 export function translationFields(q: Quote, language: TranslationLanguage = 'vi'): TranslationField[] {
  const fields:TranslationField[]=[];const vi=language==='vi';
+ const order=q.docType==='order';
+ const companyTemplate=order&&q.companyTemplate;
  const add=(id:string,path:(string|number)[],source:string,context:string,mode:TranslationField['mode']='translate')=>{
   if(!source.trim())return;
   const known=vi&&mode==='translate'?fixed[source.trim()] || structuredVietnamese(source):undefined;
@@ -58,9 +60,10 @@ export function translationFields(q: Quote, language: TranslationLanguage = 'vi'
  };
  const extras=(fs:Extra[],path:(string|number)[],prefix:string)=>fs.forEach((f,i)=>{
   if(f.showInPdf===false || !f.value.trim())return;
-  add(`${prefix}/${f.id}/label`,[...path,i,'label'],f.label,'字段标签');
-  if(f.type==='text')add(`${prefix}/${f.id}/value`,[...path,i,'value'],f.value,`字段：${f.label}`);
-  if(f.type==='select'){const oi=f.options?.findIndex(o=>o.code===f.value)??-1;if(oi>=0)add(`${prefix}/${f.id}/option/${f.value}`,[...path,i,'options',oi,'label'],f.options![oi].label,`选项：${f.label}`);}
+  const templateColumn=companyTemplate&&f.columnKey;
+  if(!templateColumn)add(`${prefix}/${f.id}/label`,[...path,i,'label'],f.label,'字段标签');
+  if(f.type==='text')add(`${prefix}/${f.id}/value`,[...path,i,'value'],f.value,templateColumn?'产品栏目内容':`字段：${f.label}`);
+  if(f.type==='select'){const oi=f.options?.findIndex(o=>o.code===f.value)??-1;if(oi>=0)add(`${prefix}/${f.id}/option/${f.value}`,[...path,i,'options',oi,'label'],f.options![oi].label,templateColumn?'产品栏目选项':`选项：${f.label}`);}
  });
  // Legal names/contact identities are preserved, editable without being sent to Gemini.
  for(const k of ['name','partner','contact','address','partnerAddress'] as const){
@@ -94,7 +97,6 @@ export function translationFields(q: Quote, language: TranslationLanguage = 'vi'
  q.sharedTerms?.forEach((term,i)=>add(`term/${term.id}`,['sharedTerms',i,'text'],term.text,'整单共用报价条款，保留段内换行'));
  // Each order document keeps its own remarks.
  for(const [kind,entry] of Object.entries(q.doc?.docs??{}))if(vi||kind!=='contract')entry.terms.forEach((term,i)=>add(`doc/docs/${kind}/term/${term.id}`,['doc','docs',kind,'terms',i,'text'],term.text,'单证备注条款，保留段内换行'));
- const order=q.docType==='order';
  if(q.docType!=='contract')q.schemes.forEach((s,si)=>{
   const root=['schemes',si];const prefix=`scheme/${s.id}`;
   if(s.totalLabel)add(`${prefix}/totalLabel`,[...root,'totalLabel'],s.totalLabel,'合计名称');
@@ -104,7 +106,7 @@ export function translationFields(q: Quote, language: TranslationLanguage = 'vi'
    // Translate a redundant legacy clause identically to the renderer's fixed
    // clause, so numbering or model paraphrases cannot defeat PDF deduplication.
    ...(vi&&isRedundantTradeLine(s.trade,source)?{fixed:`Điều kiện thương mại: ${s.trade.trim()}. Giá của tất cả sản phẩm trên được báo theo điều kiện ${s.trade.trim()}.`}:{})});});
-  columnsFor(s).forEach((c,ci)=>{if(!order || c.type)add(`${prefix}/column/${c.key}`,[...root,'productColumns',ci,'label'],c.label,'字段标签');});
+  columnsFor(s).forEach((c,ci)=>{if(!order || (c.type && !companyTemplate))add(`${prefix}/column/${c.key}`,[...root,'productColumns',ci,'label'],c.label,'字段标签');});
   extras(s.extras,[...root,'extras'],prefix);
   s.fees.forEach((f,fi)=>add(`${prefix}/fee/${f.id}`,[...root,'fees',fi,'name'],f.name,'附加费用名称'));
   s.products.forEach((p,pi)=>{

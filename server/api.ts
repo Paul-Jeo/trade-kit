@@ -1,3 +1,5 @@
+import { templateLabelsMiddleware } from "./template-labels-api.ts";
+import { templatePreviewMiddleware } from "./template-preview-api.ts";
 import { localizationMiddleware } from "./localization-api.ts";
 import { assetsMiddleware } from "./assets-api.ts";
 import Fastify from "fastify";
@@ -17,6 +19,8 @@ export async function createApi() {
     authMiddleware(),
     assetsMiddleware(),
     localizationMiddleware(),
+    templateLabelsMiddleware(),
+    templatePreviewMiddleware(),
     jobsMiddleware(),
     stateMiddleware(),
     pdfMiddleware(),

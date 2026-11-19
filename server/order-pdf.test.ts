@@ -27,7 +27,9 @@ function translated(q: ReturnType<typeof fixture>['q']): Localization {
 }
 
 test('PDF request validates the order and all five views with default columns including hs and a custom column', () => {
-  const {q, column} = fixture(), before = structuredClone(q), localization = translated(q);
+  const {q, column} = fixture();
+  q.companyTemplate!.labels = {'颜色': {vi: {text: 'Màu sắc', manual: true}}};
+  const before = structuredClone(q), localization = translated(q);
   assert.ok(q.schemes[0].productColumns!.some(c => c.key === 'hs'));
   // Match /api/pdf: validate the stored order, then business-check each derived view.
   assert.equal(validateQuote(q), q);
@@ -42,7 +44,8 @@ test('PDF request validates the order and all five views with default columns in
         assert.equal(encoded.schemes[0].products[0].hsCode, '7013370000');
         assert.equal(encoded.schemes[0].products[0].extras[0].value, 'clear');
         if (language === 'vi') {
-          assert.equal(encoded.schemes[0].productColumns.at(-1).label, 'Màu sắc');
+          assert.equal(encoded.schemes[0].productColumns.at(-1).label, '颜色');
+          assert.equal(encoded._labels['颜色'].vi.text, 'Màu sắc');
           assert.equal(encoded.schemes[0].products[0].extras[0].options[0].label, 'Clear');
         }
       }
@@ -73,13 +76,15 @@ test('saving and PDF validation agree on builtins, reject unknown keys and keep 
 });
 
 test('all five validated order views produce real PDFs without a database', () => {
-  const {q} = fixture(), localization = translated(q);
+  const {q} = fixture();
+  delete q.companyTemplate;
+  const localization = translated(q);
   validateQuote(q);
   const dir = mkdtempSync(join(tmpdir(), 'order-pdf-'));
   try {
     for (const layout of ['formal', 'dongming'] as const) for (const view of docTypes) {
       assert.deepEqual(quoteErrors(documentView(q, view)), []);
-      const input = buildRenderInput({...q, companyTemplate: undefined}, layout, view === 'contract' ? localization : undefined, view);
+      const input = buildRenderInput(q, layout, view === 'contract' ? localization : undefined, view);
       const dest = join(dir, layout, view, 'quote.pdf');
       const result = spawnSync(process.env.QUOTE_PYTHON || join(homedir(), '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3'), [resolve('server/pdf/render.py'), dest], {input: JSON.stringify(input), encoding: 'utf8', timeout: 60000});
       assert.equal(result.status, 0, `${view}: ${result.error ?? result.stderr}`);

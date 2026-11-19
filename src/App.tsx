@@ -1,10 +1,9 @@
-import {applyLegacyContractDefaults, upgradeCompanyWorkspace} from './companies';
+import {upgradeCompanyWorkspace} from './companies';
 import {setPdfLayout} from './pdf-client';
 import {TemplateSettings} from './TemplateSettings';
 import {readableError} from './ui-errors';
 import {useConfirmDiscard, useHasUnsavedChanges} from './UnsavedChanges';
-import {DocumentSettingsEditor} from './DocumentSettings';
-import {documentSettings, orderLayoutIn, orderPath} from './documents';
+import {orderLayoutIn, orderPath} from './documents';
 import {CompanyContext, readCurrentCompany, resolveCurrentCompany, saveCurrentCompany, useCompany} from './current-company';
 import {CompanyPicker, CompanySettings} from './CompanySettings';
 import {companyOrders} from './order-records';
@@ -56,15 +55,13 @@ function WorkspaceApp() {
 function NotFound() { return <div className="page"><Empty title="没有找到这份记录"><Link className="btn primary" to="/records">返回订单记录</Link></Empty></div>; }
 
 function Settings() {
-  const {data,setData,flush}=useStore();
   const [section,setSection]=useState('companies');
   const {user,openAccess}=useSession();const {company}=useCompany();
-  if(user.role !== 'admin') return <div className="page settings-page"><h1>设置</h1><TemplateSettings/></div>;
-  const sections=[['companies','公司资料'],['templates','模板管理'],['documents','合同默认值'],...(openAccess?[]:[['members','成员']]),['translation','翻译服务']];
+  if(user.role !== 'admin') return <div className="page settings-page"><h1>设置</h1><TemplateSettings key={company.id}/></div>;
+  const sections=[['companies','公司资料'],['templates','模板管理'],...(openAccess?[]:[['members','成员']]),['translation','翻译服务']];
   return <div className="page settings-page"><div className="page-heading"><h1>设置</h1></div><div className="settings-layout"><nav className="settings-nav" aria-label="设置分类">{sections.map(([id,label])=><button key={id} aria-pressed={section===id} onClick={()=>setSection(id)}>{label}</button>)}</nav><div className="settings-section">
     <div hidden={section!=='companies'}><CompanySettings currentId={company.id}/></div>
-    <div hidden={section!=='templates'}><TemplateSettings/></div>
-    <div hidden={section!=='documents'}><DocumentSettingsEditor settings={documentSettings(data)} onSave={async settings=>{setData(d=>({...applyLegacyContractDefaults(d, settings.contract),documentSettings:{...documentSettings(d),contract:settings.contract}}));return await flush();}}/></div>
+    <div hidden={section!=='templates'}><TemplateSettings key={company.id}/></div>
     {!openAccess && <div hidden={section!=='members'}><Members/></div>}<div hidden={section!=='translation'}><TranslationSettings/></div>
   </div></div></div>;
 }

@@ -1,3 +1,4 @@
+import { numericIdentity } from "../src/translation-numbers.ts";
 import { validProductColumn } from './product-column-validation.ts';
 import { parseImage } from "./images.ts";
 import { validateLayoutOptions, validateTemplateConfig } from "./template-validation.ts";
@@ -215,6 +216,8 @@ export function validateData(value: unknown, checkCompanies = true): Data {
         keys(translation, ["text", "manual"]);
         text(translation.text);
         bool(translation.manual);
+        if (translation.manual && numericIdentity(label) !== numericIdentity(translation.text))
+          fail("外文名称里的数字和中文不一样，请先改中文原文");
       }
     }
     const problem = companyTemplateProblems(t)[0];
@@ -262,7 +265,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
     }
     id(v.seller);
     orderTexts.forEach((k) => text(v[k]));
-    if (v.bank !== undefined || !q.companyTemplate?.bankId) bank(v.bank);
+    if (v.bank !== undefined || !q.companyTemplate) bank(v.bank);
     bool(v.showImages);
     arr(v.knownVi, 20).forEach(fixedText);
     keys(v.docs, docTypes);

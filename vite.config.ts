@@ -1,3 +1,5 @@
+import { templateLabelsApi } from "./server/template-labels-api.ts";
+import { templatePreviewApi } from "./server/template-preview-api.ts";
 import { localizationApi } from "./server/localization-api.ts";
 import { assetsApi } from "./server/assets-api.ts";
 import { defineConfig } from "vite";
@@ -15,5 +17,5 @@ export default defineConfig({
     },
   },
   preview: { host: "127.0.0.1" },
-  plugins: [react(), authApi(), assetsApi(), localizationApi(), jobsApi(), stateApi(), pdfApi()],
+  plugins: [react(), authApi(), assetsApi(), localizationApi(), templateLabelsApi(), templatePreviewApi(), jobsApi(), stateApi(), pdfApi()],
 });

@@ -88,6 +88,38 @@ export const cacheKey = (q: Quote, fingerprint: string, localization?: Localizat
     rendererHash: fingerprint,
   });
 };
+export async function runPdfRenderer(input: unknown, target: string, signal: AbortSignal, scale = "3") {
+  return new Promise<string>((ok, fail) => {
+    const child = spawn(
+      python,
+      [resolve("server/pdf/render.py"), target],
+      { stdio: ["pipe", "pipe", "pipe"], signal, env: {...process.env, QUOTE_PREVIEW_SCALE: scale} },
+    );
+    let stdout = "",
+      stderr = "";
+    let failure: Error | undefined;
+    const timer = setTimeout(() => {
+      failure = new Error("生成超过60秒，请拆分报价后重试");
+      child.kill("SIGKILL");
+    }, 60000);
+    child.stdout.on("data", (b) => {
+      stdout += b;
+      if (stdout.length > 1024 * 1024) child.kill("SIGKILL");
+    });
+    child.stderr.on("data", (b) => {
+      stderr = (stderr + b).slice(-30000);
+    });
+    child.on("error", (e) => { failure ??= e; });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (failure) fail(failure);
+      else if (code === 0) ok(stdout);
+      else fail(new Error(stderr.trim() || "PDF 生成失败"));
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.end(JSON.stringify(input));
+  });
+}
 export async function render(
   q: Quote,
   key: string,
@@ -110,38 +142,7 @@ export async function render(
   const dir = join(pdfRoot, id);
   await mkdir(dir, { recursive: true });
   try {
-    const output = await new Promise<string>((ok, fail) => {
-      const child = spawn(
-        python,
-        [resolve("server/pdf/render.py"), join(dir, "quote.pdf")],
-        { stdio: ["pipe", "pipe", "pipe"], signal, env: {...process.env, QUOTE_PREVIEW_SCALE: "3"} },
-      );
-      let stdout = "",
-        stderr = "";
-      const timer = setTimeout(() => {
-        child.kill("SIGKILL");
-        fail(new Error("生成超过60秒，请拆分报价后重试"));
-      }, 60000);
-      child.stdout.on("data", (b) => {
-        stdout += b;
-        if (stdout.length > 1024 * 1024) child.kill("SIGKILL");
-      });
-      child.stderr.on("data", (b) => {
-        stderr = (stderr + b).slice(-30000);
-      });
-      child.on("error", (e) => {
-        clearTimeout(timer);
-        fail(e);
-      });
-      child.on("close", (code) => {
-        clearTimeout(timer);
-        code === 0
-          ? ok(stdout)
-          : fail(new Error(stderr.trim() || "PDF 生成失败"));
-      });
-      child.stdin.on("error", () => {});
-      child.stdin.end(JSON.stringify(input));
-    });
+    const output = await runPdfRenderer(input, join(dir, "quote.pdf"), signal);
     if (signal.aborted) throw new Error("Worker 已停止");
     if ((await rendererFingerprint(q, view)) !== fingerprint)
       throw new ApiError(409, "渲染环境已更新，请重新生成");

@@ -1,0 +1,92 @@
+import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {docTypes} from '../src/company-templates.ts';
+import {layoutLanguages, newCompany} from '../src/companies.ts';
+import {docPrefixes, createOrder} from '../src/documents.ts';
+import {initialWorkspace, type CompanyTemplate, type DocType, type Language} from '../src/domain.ts';
+import {translationFields, type Localization} from '../src/localization.ts';
+import {buildRenderInput} from './render-input.ts';
+import {pdfRoot, runPdfRenderer} from './render-service.ts';
+import {templateApi, templatePost} from './template-api.ts';
+import {ApiError, validateData} from './validation.ts';
+
+const invalidTemplate = '请检查模板里的栏目名称、颜色和标志图片，再试一次。';
+const failedPreview = '示例预览没有生成，请重试。';
+const previewBank = {
+  id: 'example-bank', name: '示例收款账号', disabled: false, beneficiary: 'Sample Trading Ltd.',
+  account: '0000000000', bank: 'Example Bank', swift: 'EXAMPLE0', bankAddress: '1 Example Road',
+};
+
+const exampleBottle = () => readFile(new URL('./pdf/template-preview-bottle.png', import.meta.url))
+  .then(content => 'data:image/png;base64,' + content.toString('base64'));
+
+async function sampleOrder(draft: CompanyTemplate) {
+  const data = initialWorkspace();
+  const profile = {...newCompany(), id: 'example', name: '示例贸易有限公司', address: '示例路 1 号',
+    nameEn: 'Sample Trading Ltd.', addressEn: '1 Example Road', nameVi: 'Công ty Thương mại Mẫu',
+    addressVi: 'Số 1 đường Mẫu', contact: '示例联系人', phone: '0000-0000',
+    defaultTemplateId: 'example-template', banks: [previewBank]};
+  const template = {...draft, id: profile.defaultTemplateId, companyId: profile.id, name: '示例模板',
+    disabled: false, bankId: draft.bankId ? previewBank.id : ''};
+  try { validateData({...data, companies: [profile], companyTemplates: [template]}); }
+  catch { throw new ApiError(400, invalidTemplate); }
+  const q = createOrder(data.templates[0], {...data, companies: [profile], companyTemplates: [template]}, profile.id);
+  q.customer = '示例采购有限公司';
+  q.customerContact = '示例采购员';
+  q.demo = true;
+  q.date = '2026-01-15';
+  for (const type of docTypes) {
+    const doc = q.doc!.docs![type];
+    doc.number = docPrefixes[type] + 'EXAMPLE';
+    doc.date = q.date;
+  }
+  Object.assign(q.doc!, {
+    buyerAddress: '示例大道 2 号', prepayment: q.doc!.prepayment || '50', inspectionDays: q.doc!.inspectionDays || '7',
+    loadingPlace: '示例港', destination: '示例仓库', marks: 'EXAMPLE',
+  });
+  const fixed = {
+    place: ['示例市', 'Thành phố Mẫu'],
+    latePolicy: ['双方协商解决。', 'Hai bên giải quyết thông qua thương lượng.'],
+    law: ['适用示例合同所列法律。', 'Áp dụng pháp luật nêu trong hợp đồng mẫu.'],
+    forum: ['提交示例仲裁机构。', 'Đưa ra cơ quan trọng tài mẫu.'],
+  } as const;
+  q.doc!.knownVi = [];
+  for (const key of ['place', 'latePolicy', 'law', 'forum'] as const) {
+    const saved = template.contract[key];
+    const zh = saved.zh.trim() || fixed[key][0];
+    const vi = saved.zh.trim() ? saved.vi.trim() || zh : fixed[key][1];
+    q.doc![key] = zh;
+    q.doc!.knownVi.push({zh, vi});
+  }
+  const product = q.schemes[0].products[0];
+  Object.assign(product, {name: '示例玻璃瓶', spec: '透明玻璃 · 500 mL', model: 'EX-500', hsCode: '701090',
+    quantity: '120', unit: '个', price: '2.50', image: await exampleBottle()});
+  Object.assign(product.packing!, {perCarton: '12', length: '40', width: '30', height: '25',
+    netPerCarton: '3', grossPerCarton: '4'});
+  return q;
+}
+
+export async function previewCompanyTemplate(body: unknown, signal: AbortSignal) {
+  const {template, docType, language} = (body ?? {}) as {template?: CompanyTemplate; docType?: DocType; language?: Language};
+  if (!template || typeof template !== 'object' || !docType || !docTypes.includes(docType) ||
+    !language || !layoutLanguages(template.layout).includes(language)) {
+    throw new ApiError(400, '请选择这份单据可用的预览语言。');
+  }
+  const q = await sampleOrder(template);
+  const target = docType === 'contract' ? 'vi' : language;
+  const localization: Localization | undefined = target === 'zh' ? undefined : {
+    id: 'example', quoteId: q.id, revision: q.revision, version: 1, status: 'succeeded', model: 'example', language: target,
+    entries: translationFields(q, target).map(field => ({...field, text: field.fixed || field.source, origin: 'fixed'})),
+  };
+  const input = buildRenderInput(q, template.layout, localization, docType);
+  await mkdir(pdfRoot, {recursive: true});
+  const dir = await mkdtemp(join(pdfRoot, 'template-preview-'));
+  try {
+    const file = join(dir, 'preview.pdf');
+    await runPdfRenderer(input, file, signal, '1');
+    return await readFile(file);
+  } finally { await rm(dir, {recursive: true, force: true}); }
+}
+
+export const templatePreviewMiddleware = () => templatePost('/api/template-preview', 16 * 1024 * 1024, failedPreview, previewCompanyTemplate);
+export const templatePreviewApi = () => templateApi('template-preview-api', templatePreviewMiddleware);

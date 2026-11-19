@@ -12,14 +12,15 @@ import {companyOrders, filterOrders, readDateFilter, saveDateFilter, type DateFi
 import {languageNames, layoutLanguages, orderCompany} from './companies';
 import {useCompany} from './current-company';
 import {addProductColumn, removeProductColumn, type ProductColumn, type Scheme} from './domain';
-import {OrderColors} from './TemplateSettings';
+import {useSession} from './Accounts';
+import {companyTemplatesFor, defaultCompanyTemplate} from './company-templates';
 import {allDocumentIssues, buildOrderArchive, orderExportDocuments} from './order-export';
 import {useHasUnsavedChanges} from './UnsavedChanges';
 import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {Link, Navigate, useNavigate, useParams, useSearchParams, useLocation} from 'react-router-dom';
 import {ArrowLeft, Copy, ImageSquare, MagnifyingGlass, Plus, Receipt, Trash} from '@phosphor-icons/react';
 import {currencyNames, docNumberLabels, type Company, type Language, docTypeNames, lineAmount, money, normalizeNumericInput, totals, uid, validDecimal, type BankInfo, type DocType, type PackingInfo, type Product, type Quote, type QuoteIssue, type TradeDocument} from './domain';
-import {copyOrder, createOrder, fillOrderZalo, fillSeller, docTypes, orderDocumentTypes, documentView, emptyBank, emptyPacking, formatMeasure, orderLayoutIn, orderPath, orderProducts, orderRecordView, orderProduct, packingRow, packingSummary} from './documents';
+import {copyOrder, createOrder, documentTemplate, fillOrderZalo, fillSeller, docTypes, orderDocumentTypes, documentView, emptyBank, emptyPacking, formatMeasure, orderLayoutIn, orderPath, orderProducts, orderRecordView, orderProduct, packingRow, packingSummary, refreshOrderTemplates, setOrderTemplate} from './documents';
 import {AutoTextarea, Badge, Btn, Empty, IconBtn, Input, Modal, Select, Textarea} from './ui';
 import {useStore} from './store-context';
 import {NumberedTerms} from './NumberedTerms';
@@ -47,11 +48,27 @@ export function CurrentOrderRoute() {
 
 export function NewOrderRoute() {
   const {data, setData} = useStore(); const navigate = useNavigate(); const {company} = useCompany();
-  // A ref, not state: the effect may run twice in development and must create one order only.
   const started = useRef(false);
+  const {user} = useSession();
   const template = data.templates.find(t => t.id === 'dongming' && t.status === 'published') ?? data.templates.find(t => t.status === 'published');
-  useEffect(() => { if (started.current || !template) return; started.current = true; const q = createOrder(template, data, company.id); setData(d => ({...d, quotes: [q, ...d.quotes]})); rememberOrder(q.id); navigate(`${orderPath(q)}/buyer`, {replace: true}); }, [template]);
-  return template ? <div className="page" role="status">正在新建订单…</div> : <div className="page"><Empty title="暂时不能新建订单"><p>单据版式还没有准备好，请联系管理员。</p></Empty></div>;
+  const templates = companyTemplatesFor(data, company.id).filter(t => !t.disabled && (user.role === 'admin' || t.id === company.defaultTemplateId));
+  const [picked, setPicked] = useState('');
+  const selected = templates.find(t => t.id === picked) ?? defaultCompanyTemplate(data, company);
+  function start() {
+    if (started.current || !template || !selected) return;
+    started.current = true;
+    const q = createOrder(template, data, company.id, selected.id);
+    setData(d => ({...d, quotes: [q, ...d.quotes]}));
+    rememberOrder(q.id);
+    navigate(`${orderPath(q)}/buyer`, {replace: true});
+  }
+  if (!template || !selected) return <div className="page"><Empty title="暂时不能新建订单"><p>单据模板还没有准备好，请联系管理员。</p></Empty></div>;
+  return <div className="page"><section className="panel"><h1>新建订单</h1>
+    <Select label="订单模板" value={selected.id} onChange={setPicked}>
+      {templates.map(t => <option key={t.id} value={t.id}>{t.name}{t.id === company.defaultTemplateId ? '（默认）' : ''}</option>)}
+    </Select>
+    <Btn primary onClick={start}>开始填写订单</Btn>
+  </section></div>;
 }
 
 export function OrderRoute() {
@@ -99,6 +116,53 @@ function OrderHeader({q, children}: {q: Quote; children?: ReactNode}) {
     <div className="row-actions">{children}<Btn quiet onClick={reorder}><Copy size={16}/>再次下单</Btn><Link className="btn quiet" to={`${orderPath(q)}/history`}>历史 PDF</Link></div></div>;
 }
 
+function OrderTemplatePicker({q, doc}: {q: Quote; doc?: DocType}) {
+  const {data, updateQuote, notify} = useStore();
+  const {user} = useSession();
+  const company = orderCompany(data, q);
+  const active = company ? companyTemplatesFor(data, company.id).filter(t => !t.disabled) : [];
+  const saved = documentTemplate(q, doc);
+  const override = doc ? q.doc?.templates?.[doc] : undefined;
+  const hasOverrides = !!Object.keys(q.doc?.templates ?? {}).length;
+  const [pending, setPending] = useState('');
+  const latest = (t: typeof saved) => t && active.find(x => x.id === t.id && x.revision > t.revision);
+  const canRefresh = doc ? !!latest(saved) : [saved, ...Object.values(q.doc?.templates ?? {})].some(latest);
+  const label = doc ? '单独换这份单据的样子' : '这张订单用的模板';
+  function choose(id: string) {
+    if (doc && !id) {
+      updateQuote(q.id, order => {delete order.doc!.templates?.[doc];});
+      return;
+    }
+    const next = active.find(t => t.id === id);
+    if (!next) return;
+    if (!doc && hasOverrides && pending !== id) {setPending(id); return;}
+    updateQuote(q.id, order => setOrderTemplate(order, next, doc));
+    if (!doc && hasOverrides) notify('已换整套模板，单独换过的单据也一起换回整套。');
+  }
+  if (user.role !== 'admin') return <p className="order-note">这张订单用的模板：{saved?.name ?? '原来的样子'}</p>;
+  return <div className="order-template-picker">
+    <Select label={label} value={(doc ? override : saved)?.id ?? ''} onChange={choose}>
+      {doc ? <option value="">沿用整套{saved && !override ? `（${saved.name}）` : ''}</option> :
+        !saved && <option value="" disabled>原来的样子</option>}
+      {(doc ? override : saved) && !active.some(t => t.id === (doc ? override : saved)?.id) &&
+        <option value={(doc ? override : saved)!.id} disabled>{(doc ? override : saved)!.name}（已停用）</option>}
+      {active.map(t => <option key={t.id} value={t.id}>{(doc ? override : saved)?.id === t.id ? saved!.name : t.name}</option>)}
+    </Select>
+    {canRefresh && <div className="row-actions"><Badge>模板有更新</Badge><Btn quiet onClick={() => {
+      const next = latest(saved);
+      updateQuote(q.id, order => {
+        if (doc && next) setOrderTemplate(order, next, doc);
+        else refreshOrderTemplates(order, active);
+      });
+      notify('已换成最新的样子。');
+    }}>换成最新</Btn></div>}
+    {pending && <Modal title="换整套模板" onClose={() => setPending('')}>
+      <p>换整套模板时，单独换过的单据也会一起换回整套。</p>
+      <div className="row-actions"><Btn onClick={() => setPending('')}>取消</Btn><Btn primary onClick={() => {choose(pending); setPending('');}}>换整套模板</Btn></div>
+    </Modal>}
+  </div>;
+}
+
 function OrderWorkspace({q, section, legacySeller}: {q: Quote; section: Section; legacySeller: boolean}) {
   const {setData, saveState} = useStore(); const navigate = useNavigate(); const [params, setParams] = useSearchParams();
   const {edit, editDoc, locate} = useOrderActions(q);
@@ -110,6 +174,7 @@ function OrderWorkspace({q, section, legacySeller}: {q: Quote; section: Section;
   const go = (i: number) => navigate(`${orderPath(q)}/${linkedSections[i][0]}`);
   return <div className="page order-page">
     <OrderHeader q={q}/>
+    <OrderTemplatePicker q={q}/>
     <h2 className="order-section-title"><span className="step-number">{index + 1}</span>{linkedSections[index][1]}</h2>
     <div className="order-body"><RequiredFields.Provider value={orderRequirements(q)}>{section !== 'preview' && <RequiredHint/>}
       {section === 'buyer' && <><OrderDisclosure summary={<>卖方 {q.company.name || '未填写公司名称'}<span className="disclosure-edit"/><span className="sr-only">卖方资料</span></>} defaultOpen={sellerDefaultOpen(q, legacySeller)} forceOpen={legacySeller} area="seller"><SellerStep q={q} edit={edit} editDoc={editDoc}/></OrderDisclosure><div data-order-area="buyer"><BuyerStep q={q} edit={edit} editDoc={editDoc}/></div></>}
@@ -129,7 +194,7 @@ function DocumentPage({q, doc}: {q: Quote; doc: DocType}) {
   const current = ready?.revision === q.revision && saveState === '已保存' ? ready : null;
   return <div className="quote-workbench order-document">
     <div className="workbench-heading"><OrderHeader q={q}>{current ? <a className="btn primary" href={current.pdf.downloadUrl} download={current.pdf.filename}>下载{doc === 'contract' ? '中越对照' : languageNames[current.language as Language] ?? '中文'} PDF</a> : <button className="btn primary" disabled title="预览生成后可以下载">下载 PDF</button>}</OrderHeader></div>
-    <SplitWorkspace editor={<div className="order-body"><h2 className="order-section-title">{docTypeNames[doc]}</h2><RequiredFields.Provider value={orderRequirements(q, doc)}><RequiredHint/><DocumentFields q={q} doc={doc} edit={edit} editDoc={editDoc}/></RequiredFields.Provider></div>}
+    <SplitWorkspace editor={<div className="order-body"><h2 className="order-section-title">{docTypeNames[doc]}</h2><OrderTemplatePicker q={q} doc={doc}/><RequiredFields.Provider value={orderRequirements(q, doc)}><RequiredHint/><DocumentFields q={q} doc={doc} edit={edit} editDoc={editDoc}/></RequiredFields.Provider></div>}
       preview={<div className="order-document-preview"><PreviewStep q={q} doc={doc} pick={() => {}} saved={saveState === '已保存'} ready={ready} onReady={setReady} onLocate={locate} single/></div>}/>
   </div>;
 }
@@ -188,7 +253,15 @@ function SellerStep({q, edit, editDoc}: StepProps) {
         {foreignLabels.map(([k, label]) => <Input key={k} label={label} value={q.company[k] ?? ''} onChange={v => edit(x => { x.company[k] = v; })}/>)}
         <Input label={d.seller === 'huawang' ? '企业注册号' : '统一社会信用代码'} value={d.sellerRegistration} onChange={v => editDoc(x => x.sellerRegistration = v)}/></div>
     </Panel>
-    <Panel title="收款银行" note="印在形式发票和商业发票上。"><div className="form-grid two">{(Object.keys(bankLabels) as (keyof BankInfo)[]).map(k => <Input key={k} label={bankLabels[k]} value={d.bank?.[k] ?? ''} onChange={v => editDoc(x => { (x.bank ??= emptyBank())[k] = v; })}/>)}</div></Panel>
+    <Panel title="收款银行" note="印在形式发票和商业发票上。">
+      {q.companyTemplate && !d.bank && <p className="validation" role="alert">请选择一个可用的收款账号。</p>}
+      {q.companyTemplate && !!profile?.banks?.some(b => !b.disabled) && <Select label="选用公司收款账号" value="" onChange={id => {
+        const selected = profile.banks?.find(b => b.id === id && !b.disabled);
+        if (selected) editDoc(x => {x.bank = {...emptyBank()}; for (const key of Object.keys(x.bank) as (keyof BankInfo)[]) x.bank[key] = selected[key];});
+      }}><option value="">选择账号</option>{profile.banks.filter(b => !b.disabled).map(b => <option key={b.id} value={b.id}>{b.name}</option>)}</Select>}
+      <div className="form-grid two">{(Object.keys(bankLabels) as (keyof BankInfo)[]).map(k => <Input key={k} label={bankLabels[k]} value={d.bank?.[k] ?? ''} onChange={v => editDoc(x => {
+        if (x.bank || v.trim()) (x.bank ??= emptyBank())[k] = v;
+      })}/>)}</div></Panel>
     <RequiredFields.Provider value={{}}><Panel title="当地联系方" note="只印在报价单抬头，没填就不印。"><div className="form-grid two"><Input label="公司名称" value={q.company.partner} onChange={v => edit(x => { x.company.partner = v; })}/><Input label="地址" value={q.company.partnerAddress} onChange={v => edit(x => { x.company.partnerAddress = v; })}/></div></Panel></RequiredFields.Provider>
   </>;
 }
@@ -368,13 +441,16 @@ function DocumentFields({q, doc, edit, editDoc, bare, tradeChanged=false}: StepP
   </>;
 }
 
-// One preview language for the order: Chinese or a translation. It starts at the company's
-// default language; the classic layout offers Chinese and Vietnamese only.
+// The document's effective template chooses the starting language and available languages.
 function PreviewStep({q, doc, pick, saved, ready, onReady, onLocate, single=false}: {single?: boolean; q: Quote; doc: DocType; pick: (kind: DocType) => void; saved: boolean; ready: ReadyPdf | null; onReady: (r: ReadyPdf | null) => void; onLocate: (issue: QuoteIssue, kind: DocType) => void}) {
   const {data} = useStore();
   const languages = layoutLanguages(orderLayoutIn(data, q, doc) === 'dongming' ? 'dongming' : 'formal');
-  const [picked, setPicked] = useState<Language>(() => orderCompany(data, q)?.language ?? 'zh');
+  const template = documentTemplate(q, doc);
+  const languageKey = `${doc}:${template?.id}:${template?.revision}`;
+  const [selected, setSelected] = useState<{key: string; language: Language}>();
+  const picked = selected?.key === languageKey ? selected.language : template?.language ?? orderCompany(data, q)?.language ?? 'zh';
   const language: Language = languages.includes(picked) ? picked : 'zh';
+  const setPicked = (language: Language) => setSelected({key: languageKey, language});
   // The contract is Chinese–Vietnamese; downloads pair Chinese with the chosen translation.
   const translating: TranslationLanguage = doc === 'contract' || language === 'zh' ? 'vi' : language;
   const exportLanguage: TranslationLanguage = usesEnglishIdentity(language) ? language as TranslationLanguage : 'vi';
@@ -427,7 +503,6 @@ function PreviewStep({q, doc, pick, saved, ready, onReady, onLocate, single=fals
     <div className="order-preview-bar">{!single && <DocTabs doc={doc} pick={pick} q={q} preparing={preparing}/>}<div className="row-actions order-download-actions">{current ? <a className="btn primary" href={current.pdf.downloadUrl} download={current.pdf.filename}>下载{doc === 'contract' ? '中越对照' : languageNames[current.language as Language] ?? '中文'} PDF</a> : <button className="btn primary" disabled title="预览生成后可以下载">下载 PDF</button>}<Btn disabled={busy} onClick={() => void downloadAll()}>{busy ? `正在准备 ${done}/${orderExportDocuments(q, exportLanguage).length}…` : orderDocumentTypes(q).length === 1 ? (exportLanguage === 'vi' ? '下载报价单（中越两份）' : `下载报价单（中文和${languageNames[exportLanguage]}两份）`) : '下载全部单据'}</Btn></div></div>
     {error && <p role="alert">{error}<Btn disabled={busy} onClick={() => void downloadAll()}>重试</Btn></p>}
     {showIssues && !!issues.length && <ul className="preview-validation">{issues.map(({view, issue}, i) => <li key={i}><button onClick={() => onLocate(issue, view)}>{docTypeNames[view]}：{issue.message} → 去填写</button></li>)}</ul>}
-    <OrderColors q={q}/>
     <div className="order-preview">{!orderDocumentTypes(q).includes(doc) ? <Empty title="这张订单只出报价单"><p>全部产品都勾选了“仅报价”。</p></Empty> : <PreparedOrderPreview onLocalization={setLoc} quote={q} view={doc} saved={saved} localization={localization} version={version} error={shown=>failed.has(pdfKey(q,shown!=='zh'?localization:undefined,doc))} retry={()=>setAttempt(n=>n+1)} onReady={onReady} onLocate={issue=>onLocate(issue,doc)} language={language} languages={languages} onLanguage={setPicked}/>}</div>
 
   </>;

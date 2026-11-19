@@ -71,3 +71,15 @@ test('saving a new company adds a default copy of the formal preset', () => {
   assert.equal(companyId, profile.id);
   assert.notEqual(id, _id);
 });
+
+test('company bank accounts can be added and disabled without changing a template or legacy details', () => {
+  const data = upgradeCompanyWorkspace(seed());
+  const initial = data.companies![0];
+  const account = {...initial.banks![0], id: 'euro-bank', name: '欧元账户', account: 'EX-EUR'};
+  const added = saveCompany(data, {...initial, banks: [...initial.banks!, account]});
+  const profile = added.companies![0];
+  const disabled = saveCompany(added, {...profile, banks: profile.banks!.map(b => b.id === account.id ? {...b, disabled: true} : b)});
+  assert.equal(disabled.companies![0].banks!.find(b => b.id === account.id)?.disabled, true);
+  assert.deepEqual(disabled.companies![0].bank, initial.bank);
+  assert.deepEqual(disabled.companyTemplates, data.companyTemplates);
+});

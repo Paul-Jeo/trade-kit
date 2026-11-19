@@ -96,7 +96,7 @@ test("select options and common term structures remain strict while incomplete s
   assert.throws(() => validateData(data), /重复/);
 });
 
-test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery and dump restore", async () => {
+test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery and dump restore", async (t) => {
   const tmp = await mkdtemp(join(tmpdir(), "trade-kit-backup-"));
   const bin = process.env.QUOTE_PG_BIN || "/opt/homebrew/opt/postgresql@17/bin";
   const cluster = join(tmp, "cluster");
@@ -187,9 +187,11 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
     const { pdfApi } = await import("./pdf-api.ts");
     const { authApi } = await import("./auth.ts");
     const { jobsApi } = await import("./jobs-api.ts");
+    const { templatePreviewApi } = await import("./template-preview-api.ts");
+    const { presetCompanyTemplates } = await import("../src/company-templates.ts");
     server = await createServer({
       configFile: false,
-      plugins: [authApi(), jobsApi(), stateApi(), pdfApi()],
+      plugins: [authApi(), jobsApi(), stateApi(), pdfApi(), templatePreviewApi()],
       server: { host: "127.0.0.1", port: 0 },
       logLevel: "error",
     });
@@ -258,6 +260,25 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
         ...options,
         headers: { Cookie: cookie, ...options.headers },
       });
+    await t.test("template preview leaves order history, PDF jobs and exports unchanged", async () => {
+      const counts = async () => (await store.pool.query(
+        "SELECT (SELECT count(*) FROM quote_revisions) AS history, " +
+        "(SELECT count(*) FROM pdf_jobs) AS jobs, (SELECT count(*) FROM pdf_exports) AS exports",
+      )).rows[0];
+      const before = await counts();
+      const request = {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({template: presetCompanyTemplates()[0], docType: "contract", language: "vi"}),
+      };
+      assert.equal((await fetch(base + "/api/template-preview", {
+        ...request, headers: {...request.headers, Origin: "https://foreign.example"},
+      })).status, 403);
+      const preview = await fetch(base + "/api/template-preview", request);
+      assert.equal(preview.status, 200);
+      assert.equal(preview.headers.get("content-type"), "application/pdf");
+      assert.equal(Buffer.from(await preview.arrayBuffer()).subarray(0, 5).toString(), "%PDF-");
+      assert.deepEqual(await counts(), before);
+    });
     const startWorker = () => {
       const worker = spawn(
         process.execPath,

@@ -338,3 +338,32 @@ test('a document template override isolates the affected PDF and resolves both l
  assert.equal(old.doc!.title, undefined);
  assert.deepEqual(old.schemes[0].productColumns, q.schemes[0].productColumns);
 });
+
+test('switching and refreshing order templates preserves order terms and bank details', async () => {
+ const {documentTemplate, refreshOrderTemplates, setOrderTemplate} = await import('./documents.ts');
+ const {copyCompanyTemplate,presetCompanyTemplates} = await import('./company-templates.ts');
+ const {upgradeCompanyWorkspace} = await import('./companies.ts');
+ const {q,d} = order();
+ const original = structuredClone(q.companyTemplate!);
+ const classic = copyCompanyTemplate(presetCompanyTemplates()[1], q.companyId!, '简洁装箱单');
+ const formal = copyCompanyTemplate(presetCompanyTemplates()[0], q.companyId!, '正式发票');
+ const termsAndBank = () => JSON.stringify({docs:q.doc!.docs, bank:q.doc!.bank, payment:q.doc!.payment});
+ const before = termsAndBank();
+ setOrderTemplate(q, classic, 'packing');
+ assert.equal(documentTemplate(q, 'packing')?.id, classic.id);
+ assert.deepEqual(documentTemplate(q, 'proforma'), original);
+ const newer = {...original, revision: original.revision + 1, accent: '#AA3311', bankId: '', trade: {...original.trade, payment: '新付款方式'}};
+ const newerClassic = {...classic, revision: classic.revision + 1, docs: {...classic.docs, packing: {...classic.docs.packing, title: '装货清单'}}};
+ refreshOrderTemplates(q, [newer, newerClassic]);
+ assert.equal(documentView(q, 'proforma').template.accent, '#AA3311');
+ assert.equal(documentView(q, 'packing').doc!.title, '装货清单');
+ assert.equal(termsAndBank(), before);
+ setOrderTemplate(q, formal);
+ assert.equal(q.doc!.templates, undefined);
+ assert.equal(documentTemplate(q, 'packing')?.id, formal.id);
+ assert.equal(termsAndBank(), before);
+ // A bank missing at creation needs to be selected even if a later appearance has no bank set.
+ delete q.doc!.bank;
+ assert.ok(quoteIssues(documentView(q, 'proforma')).some(i => i.message === '请选择一个可用的收款账号'));
+ assert.doesNotThrow(() => validateData({...upgradeCompanyWorkspace(d), quotes: [q]}));
+});

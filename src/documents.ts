@@ -84,6 +84,23 @@ const pick = <K extends keyof TradeDocument>(d: TradeDocument, keys: K[]) => Obj
 const shipping = ['transport', 'loadingPlace', 'destination', 'vehicle', 'shipDate', 'marks'] as const;
 export const documentTemplate = (order: Quote, type?: DocType) =>
   (type ? order.doc?.templates?.[type] : undefined) ?? order.companyTemplate;
+export function setOrderTemplate(order: Quote, template: CompanyTemplate, type?: DocType) {
+  if (type) (order.doc!.templates ??= {})[type] = structuredClone(template);
+  else {
+    order.companyTemplate = structuredClone(template);
+    delete order.doc!.templates;
+  }
+}
+
+export function refreshOrderTemplates(order: Quote, active: CompanyTemplate[]) {
+  const latest = (saved: CompanyTemplate) => active.find(t => !t.disabled && t.id === saved.id && t.companyId === saved.companyId && t.revision > saved.revision);
+  if (order.companyTemplate) order.companyTemplate = structuredClone(latest(order.companyTemplate) ?? order.companyTemplate);
+  for (const type of docTypes) {
+    const saved = order.doc?.templates?.[type];
+    if (saved) order.doc!.templates![type] = structuredClone(latest(saved) ?? saved);
+  }
+}
+
 export type DocumentView = Quote & {_companyTemplate?: true; _labels?: TemplateLabels};
 
 // What one document prints: its own number, date and remarks over the shared order data.
@@ -116,12 +133,12 @@ export function documentView(order: Quote, type: DocType): DocumentView {
     v._labels = structuredClone(template.labels);
     const {title, columns} = template.docs[type];
     v.doc.title = title;
-    if (type === 'packing') v.doc.packingColumns = structuredClone(columns);
+    if (type === 'packing') v.doc.packingColumns = columns.map(c => ({...c, label: c.label.trim()}));
     else if (type !== 'contract') {
       const existing = s.productColumns ?? [];
       const configured = columns.filter(c => c.visible).flatMap(({key, label}) => {
         const column = existing.find(c => c.key === key);
-        return column || !key.startsWith('custom-') ? [{...column, key, label}] : [];
+        return column || !key.startsWith('custom-') ? [{...column, key, label: label.trim()}] : [];
       });
       s.productColumns = [...configured, ...existing.filter(c => c.type && !columns.some(col => col.key === c.key))];
     }

@@ -1,6 +1,7 @@
+import {createOrder, documentView} from './documents.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {seed,columnsFor} from './domain.ts';
+import {seed,columnsFor,addProductColumn,setProductField} from './domain.ts';
 import {translationFields,applyTranslations,sameField,entriesMatch} from './localization.ts';
 test('fragrance containers use container wording and numbered legacy FOB clauses use the canonical translation',()=>{
  const q=seed().quotes[0];delete q.sharedTerms;
@@ -98,4 +99,23 @@ test('English, Spanish, German and French leave out contract text; units are ask
  const vi=translationFields(q);
  assert.equal(contract(vi).length,7,'Vietnamese still translates the contract');
  assert.ok(vi.filter(f=>f.id.endsWith('/unit')).every(f=>f.context==='计量单位'),'Vietnamese units unchanged');
+});
+
+test('company template orders reuse saved labels while legacy orders still translate columns', () => {
+ const data=seed();const q=createOrder(data.templates[0],data);
+ const s=q.schemes[0];
+ const column=addProductColumn(s,'自定义名称','text');
+ setProductField(s.products[0],column,'示例参数值');
+ q.companyTemplate!.docs.proforma.columns.find(c=>c.key==='spec')!.label='参数';
+ q.companyTemplate!.labels={'参数':{en:{text:'Parameters',manual:true}}};
+ s.products[0].name='示例玻璃瓶';
+ const fields=translationFields(q,'en');
+ assert.ok(fields.some(f=>f.source==='示例玻璃瓶'));
+ assert.ok(fields.some(f=>f.source==='示例参数值'));
+ assert.ok(!fields.some(f=>f.id.includes('/column/')||['参数','自定义名称'].includes(f.source)||f.context.includes('自定义名称')));
+ const entries=fields.map(f=>({...f,text:f.fixed??f.source,origin:'manual' as const}));
+ const view=documentView(applyTranslations(q,entries,'en'),'proforma');
+ assert.equal(view._labels?.['参数'].en?.text,'Parameters');
+ delete q.companyTemplate;
+ assert.ok(translationFields(q,'en').some(f=>f.id.includes('/column/')&&f.source==='自定义名称'));
 });
