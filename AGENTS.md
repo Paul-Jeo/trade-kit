@@ -25,6 +25,11 @@
 - 订单的版式是订单快照（`template.layout`，有 `companyId` 的订单才算）；一期之前的旧订单按 `documentSettings.layout` 解析，这个旧设置不要再改。
 - 越南语的译文策略名 `gemini-vi-v3`、提示词和固定译文一字不改；新语言各用自己的策略名，查译文时一定带上语言。
 
+## 模板管理一期踩过的坑（2026-11-19）
+
+- 本机测试启动 PostgreSQL 时，如果报 `could not create shared memory segment: No space left on device`，先检查中断测试留下的共享内存段。本机遇到过残段占满系统上限（`kern.sysv.shmmni=32`）。用 `ipcs -m` 查看共享内存段。确认段属于自己、`NATTCH` 为 0 且来自已停止的测试数据库后，用 `ipcrm -m <段 ID>` 逐个清理，再重跑测试。
+- 上线脚本拉取 `codex/bilingual-local-v1`（见 [ops/deploy/update.sh 第 8 行](ops/deploy/update.sh#L8)）。只推送 `feature/trade-documents` 不会触发上线。
+
 ## 规矩
 
 1. 界面文字给不懂技术的外贸业务员看：用短句白话。不要出现"接口、请求、同步、副本、修订、字段、校验、JSON"等技术词，也不要显示原始错误信息。
