@@ -1,6 +1,7 @@
 import { validProductColumn } from './product-column-validation.ts';
 import { parseImage } from "./images.ts";
 import { validateTemplateConfig } from "./template-validation.ts";
+import { normalizeCompanyId } from "../src/companies.ts";
 import type { Data } from "../src/domain.ts";
 import { docTypes } from "../src/documents.ts";
 export class ApiError extends Error {
@@ -10,13 +11,13 @@ export class ApiError extends Error {
     this.status = status;
   }
 }
-// Without saved profiles the two original sellers are the companies.
+// Legacy Huawang owners belong to Dongming.
 export const workspaceCompanyIds = (companies?: { id: string }[] | null): string[] =>
-  companies?.map((c) => c.id) ?? ["dongming", "huawang"];
-// An order must name a seller and an owner that exist among the workspace companies.
+  companies?.map((c) => normalizeCompanyId(c.id)) ?? ["dongming"];
+// Orders can still carry the legacy Huawang seller snapshot.
 export function checkQuoteCompanies(q: any, companyIds: string[]) {
-  if (q.doc && !companyIds.includes(q.doc.seller)) throw new ApiError(400, "卖方对应的公司资料不存在");
-  if (q.companyId !== undefined && !companyIds.includes(q.companyId)) throw new ApiError(400, "订单所属的公司资料不存在");
+  if (q.doc && q.doc.seller !== "huawang" && !companyIds.includes(q.doc.seller)) throw new ApiError(400, "卖方对应的公司资料不存在");
+  if (q.companyId !== undefined && !companyIds.includes(normalizeCompanyId(q.companyId))) throw new ApiError(400, "订单所属的公司资料不存在");
 }
 // checkCompanies: a whole workspace must name existing seller companies. A single quote
 // is checked here without the workspace; saving one checks companies in its transaction.

@@ -53,10 +53,10 @@ test("company profiles are validated and orders must name an existing seller com
   assert.equal(validateData(withNew), withNew);
   const broken = (change: (d: any) => void) => { const d = structuredClone(withNew); change(d); return d; };
   assert.throws(() => validateData(broken((d) => d.companies.push(structuredClone(d.companies[0])))), /重复/);
-  assert.throws(() => validateData(broken((d) => (d.companies[2].name = "  "))), /中文名称/);
-  assert.throws(() => validateData(broken((d) => Object.assign(d.companies[2], { layout: "dongming", language: "de" }))), /东明经典/);
-  assert.throws(() => validateData(broken((d) => (d.companies[2].language = "it"))), /默认语言/);
-  assert.throws(() => validateData(broken((d) => (d.companies[2].extra = ""))), /未知字段/);
+  assert.throws(() => validateData(broken((d) => (d.companies[1].name = "  "))), /中文名称/);
+  assert.throws(() => validateData(broken((d) => Object.assign(d.companies[1], { layout: "dongming", language: "de" }))), /东明经典/);
+  assert.throws(() => validateData(broken((d) => (d.companies[1].language = "it"))), /默认语言/);
+  assert.throws(() => validateData(broken((d) => (d.companies[1].extra = ""))), /未知字段/);
   // A seller is any existing company, not only the two original codes.
   const sold = broken((d) => { d.quotes.at(-1).doc.seller = fresh.id; d.quotes.at(-1).companyId = fresh.id; });
   assert.equal(validateData(sold), sold);

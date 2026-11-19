@@ -5,7 +5,10 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {seed, type Data, type Quote} from './domain.ts';
 import {companyVietnamese} from './company-vietnamese.ts';
-import {upgradeCompanies, orderCompanyId} from './companies.ts';
+import {createOrder} from './documents.ts';
+import {translationFields} from './localization.ts';
+import {validateData} from '../server/validation.ts';
+import {newCompany, upgradeCompanies, orderCompanyId} from './companies.ts';
 
 // An order exactly as saved before phase 001 (no companyId, seller dongming).
 const storedOrder = (): Quote => JSON.parse(readFileSync(new URL('../tests/freeze/vietnamese-order.json', import.meta.url), 'utf8')).order;
@@ -31,37 +34,40 @@ function oldWorkspace(): Data {
   return data;
 }
 
-test('old workspace data gains two company profiles keyed by the old seller codes', () => {
-  const data = oldWorkspace(); const original = structuredClone(data);
+test('old workspace data gains one Dongming profile with the local contact', () => {
+  const data = oldWorkspace();
+  data.company.partner = '旧公司联系方'; data.company.partnerAddress = '旧公司联系方地址';
+  const original = structuredClone(data);
   const upgraded = upgradeCompanies(data);
   assert.deepEqual(data, original, 'the input is not modified');
-  assert.deepEqual(upgraded.companies!.map(c => c.id), ['dongming', 'huawang']);
-  const [dongming, huawang] = upgraded.companies!;
+  assert.deepEqual(upgraded.companies!.map(c => c.id), ['dongming']);
+  const [dongming] = upgraded.companies!;
   const profiles = original.documentSettings!.profiles;
-  for (const [company, profile] of [[dongming, profiles.dongming], [huawang, profiles.huawang]] as const) {
-    assert.equal(company.name, profile.name);
-    assert.equal(company.address, profile.address);
-    assert.equal(company.registration, profile.registration);
-    assert.deepEqual(company.bank, profile.bank);
-    assert.equal(company.nameEn, '');
-    assert.equal(company.addressEn, '');
-    assert.equal(company.disabled, false);
-    assert.equal(company.layout, 'dongming');
-    assert.equal(company.accent, '#1E5D57');
-    assert.equal(company.zalo, original.company.zalo);
-    assert.equal(company.partner, original.documentSettings!.partner!.name);
-    assert.equal(company.partnerAddress, original.documentSettings!.partner!.address);
-    assert.ok(['zh', 'vi', 'en', 'es', 'de', 'fr'].includes(company.language));
-    assert.ok(company.defaults);
-  }
+  const profile = profiles.dongming;
+  assert.equal(dongming.name, profile.name);
+  assert.equal(dongming.address, profile.address);
+  assert.equal(dongming.registration, profile.registration);
+  assert.deepEqual(dongming.bank, profile.bank);
+  assert.equal(dongming.nameEn, '');
+  assert.equal(dongming.addressEn, '');
+  assert.equal(dongming.disabled, false);
+  assert.equal(dongming.layout, 'dongming');
+  assert.equal(dongming.accent, '#1E5D57');
+  assert.equal(dongming.zalo, original.company.zalo);
+  assert.equal(dongming.partner, original.documentSettings!.partner!.name);
+  assert.equal(dongming.partnerAddress, original.documentSettings!.partner!.address);
+  assert.ok(['zh', 'vi', 'en', 'es', 'de', 'fr'].includes(dongming.language));
+  assert.ok(dongming.defaults);
   assert.equal(dongming.contact, profiles.dongming.contact);
   assert.equal(dongming.phone, profiles.dongming.phone);
   assert.equal(dongming.email, profiles.dongming.email);
   // Confirmed Vietnamese names and addresses are copied verbatim.
   assert.equal(dongming.nameVi, companyVietnamese.name);
   assert.equal(dongming.addressVi, companyVietnamese.address);
-  assert.equal(huawang.nameVi, companyVietnamese.partner);
-  assert.equal(huawang.addressVi, companyVietnamese.partnerAddress);
+  const order = createOrder(upgraded.templates[0], upgraded, 'dongming');
+  const fields = translationFields(order, 'vi');
+  assert.equal(fields.find(f => f.id === 'company/partner')?.fixed, companyVietnamese.partner);
+  assert.equal(fields.find(f => f.id === 'company/partnerAddress')?.fixed, companyVietnamese.partnerAddress);
 });
 
 test('upgrade keeps every old field and every order, and running it twice changes nothing', () => {
@@ -77,8 +83,9 @@ test('upgrade keeps every old field and every order, and running it twice change
 test('each order belongs to its company id, else its old seller, and legacy quotes belong to dongming', () => {
   const upgraded = upgradeCompanies(oldWorkspace());
   const owner = Object.fromEntries(upgraded.quotes.map(q => [q.id, orderCompanyId(q)]));
-  assert.deepEqual(owner, {'legacy-quote': 'dongming', 'order-freeze': 'dongming', 'order-huawang': 'huawang'});
+  assert.deepEqual(owner, {'legacy-quote': 'dongming', 'order-freeze': 'dongming', 'order-huawang': 'dongming'});
   const assigned = {...storedOrder(), companyId: 'company-new'};
+  assigned.doc!.seller = 'huawang';
   assert.equal(orderCompanyId(assigned), 'company-new');
   const legacy = seed().quotes[0];
   assert.equal(orderCompanyId(legacy), 'dongming');
@@ -87,11 +94,11 @@ test('each order belongs to its company id, else its old seller, and legacy quot
 test('workspace data saved before seller profiles existed still upgrades from the company', () => {
   const data = oldWorkspace(); delete data.documentSettings;
   const upgraded = upgradeCompanies(data);
-  assert.deepEqual(upgraded.companies!.map(c => c.id), ['dongming', 'huawang']);
+  assert.deepEqual(upgraded.companies!.map(c => c.id), ['dongming']);
   assert.equal(upgraded.companies![0].name, data.company.name);
-  assert.equal(upgraded.companies![1].name, data.company.partner);
+  assert.equal(upgraded.companies![0].partner, data.company.partner);
+  assert.equal(upgraded.companies![0].partnerAddress, data.company.partnerAddress);
   assert.equal(upgraded.companies![0].nameVi, companyVietnamese.name);
-  assert.equal(upgraded.companies![1].nameVi, companyVietnamese.partner);
   assert.equal(upgraded.documentSettings, undefined);
   assert.deepEqual(upgradeCompanies(upgraded), upgraded);
 });
@@ -101,4 +108,54 @@ test('company profiles that already exist are left alone', () => {
   upgraded.companies!.push({...structuredClone(upgraded.companies![0]), id: 'company-new', name: '虚构机械有限公司', nameVi: '', addressVi: ''});
   upgraded.companies![0].disabled = true;
   assert.deepEqual(upgradeCompanies(upgraded), upgraded);
+});
+
+function splitWorkspace(): Data {
+  const data = oldWorkspace();
+  const [dongming] = upgradeCompanies(data).companies!;
+  const huawang = {...newCompany(), id: 'huawang', name: data.company.partner, address: data.company.partnerAddress,
+    registration: 'VN-TEST-0001', bank: data.documentSettings!.profiles.huawang.bank};
+  data.companies = [{...dongming, partner: '  ', partnerAddress: ''}, huawang,
+    {...newCompany(), id: 'company-new', name: '虚构机械有限公司'}];
+  data.quotes.find(q => q.doc?.seller === 'huawang')!.companyId = 'huawang';
+  return data;
+}
+
+test('split profiles merge only their local contact details and leave the workspace snapshots untouched', () => {
+  const data = splitWorkspace();
+  const original = structuredClone(data);
+  const [dongming, huawang, unrelated] = original.companies!;
+  const merged = upgradeCompanies(data);
+  assert.deepEqual(data, original);
+  assert.deepEqual(merged, {...original, companies: [
+    {...dongming, partner: huawang.name, partnerAddress: huawang.address},
+    unrelated,
+  ]});
+  assert.ok(merged.quotes.every(q => orderCompanyId(q) === 'dongming'));
+  assert.equal(upgradeCompanies(merged), merged);
+  assert.doesNotThrow(() => validateData(data), 'a cached page may still save two profiles');
+  assert.doesNotThrow(() => validateData(merged), 'legacy seller snapshots and owners still save');
+  const invalid = structuredClone(merged);
+  invalid.quotes.find(q => q.doc?.seller === 'huawang')!.doc!.seller = 'company-missing';
+  assert.throws(() => validateData(invalid), /卖方对应的公司资料不存在/);
+});
+
+test('a local contact name and address are filled independently and existing values are preserved', () => {
+  const data = splitWorkspace();
+  const [dongming, huawang] = data.companies!;
+  dongming.partner = ' 已填联系方 ';
+  assert.deepEqual(upgradeCompanies(data).companies![0], {...dongming, partnerAddress: huawang.address});
+  dongming.partnerAddress = ' 已填地址 ';
+  assert.deepEqual(upgradeCompanies(data).companies![0], dongming);
+  dongming.partner = '';
+  assert.deepEqual(upgradeCompanies(data).companies![0], {...dongming, partner: huawang.name});
+});
+
+test('a lone Huawang profile keeps all its data under the Dongming id', () => {
+  const data = splitWorkspace();
+  const [, huawang] = data.companies!;
+  data.companies = [huawang];
+  const merged = upgradeCompanies(data);
+  assert.deepEqual(merged, {...data, companies: [{...huawang, id: 'dongming'}]});
+  assert.equal(upgradeCompanies(merged), merged);
 });

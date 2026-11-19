@@ -1,5 +1,9 @@
 # 任务清单：一期 · 公司资料和多语种翻译
 
+## 当前状态
+
+2026-11-19 · T033、T034 已通过（主会话在沙箱外复跑全部测试 250/250）。T035 已做单据比对，订单记录界面的实测还没做。
+
 **输入**：`/specs/001-company-profiles-multilingual/` 下的设计文档
 
 **前提**：plan.md、spec.md、research.md、data-model.md、contracts/、quickstart.md
@@ -98,8 +102,8 @@
 
 ## 第 6 阶段：上线后修订——东明和华旺合成一份（2026-11-19，FR-006 修订、FR-019）
 
-- [ ] T033 改保护测试（Yuri 2026-11-19 定，允许改 T005 锁住的断言）：`src/company-upgrade.test.ts`、`src/company-upgrade-orders.test.ts`、`src/company-upgrade-names.test.ts` 改成“升级只生成一份 `dongming`，华旺是它的当地联系方，所有旧订单归 `dongming`”；新增“已拆成两份的数据自动合并”的测试（含：订单改归、当地联系方补齐、已有当地联系方不覆盖、跑两遍不变、`documentSettings` 不变）。T003、T004 的文件和基准不许动
-- [ ] T034 实现：`src/companies.ts`（升级、合并、归属函数）、`src/current-company.ts`（记住的 `huawang` 当作 `dongming`）、`server/validation.ts`（订单的 `doc.seller` 继续接受旧值 `huawang`，即使公司列表里已没有它），以及别处用到两家的地方；跑全部测试和构建
+- [x] T033 改保护测试（Yuri 2026-11-19 定，允许改 T005 锁住的断言）：`src/company-upgrade.test.ts`、`src/company-upgrade-orders.test.ts`、`src/company-upgrade-names.test.ts` 改成“升级只生成一份 `dongming`，华旺是它的当地联系方，所有旧订单归 `dongming`”；新增“已拆成两份的数据自动合并”的测试（含：订单改归、当地联系方补齐、已有当地联系方不覆盖、跑两遍不变、`documentSettings` 不变）。T003、T004 的文件和基准不许动
+- [x] T034 实现：`src/companies.ts`（升级、合并、归属函数）、`src/current-company.ts`（记住的 `huawang` 当作 `dongming`）、`server/validation.ts`（订单的 `doc.seller` 继续接受旧值 `huawang`，即使公司列表里已没有它），以及别处用到两家的地方；跑全部测试和构建
 - [ ] T035 本机实测：用一份按旧规则拆成两份的数据启动，打开网址只看到一家“我们”的公司资料，原来华旺名下的订单都在这一家里，越南语单据和合并前逐字相同；写进验收记录
 
 ---

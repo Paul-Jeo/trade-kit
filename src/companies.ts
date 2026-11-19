@@ -1,4 +1,4 @@
-import {uid, type BankInfo, type Company, type CompanyDefaults, type CompanyProfile, type Data, type Language, type Quote, type SellerKey, type SellerProfile} from './domain.ts';
+import {uid, type BankInfo, type Company, type CompanyDefaults, type CompanyProfile, type Data, type Language, type Quote, type SellerKey} from './domain.ts';
 import {fixedCompanyText} from './company-vietnamese.ts';
 
 // Kept apart from domain.ts: company-vietnamese.ts reads domain.ts while it loads.
@@ -16,46 +16,50 @@ export function newCompany(): CompanyProfile {
     bank: bank(), partner: '', partnerAddress: '', defaults: defaultCompanyDefaults(), logo: '', layout: 'formal', accent: '#194D85', language: 'zh', disabled: false};
 }
 
+export const normalizeCompanyId = (id: string): string => id === 'huawang' ? 'dongming' : id;
+const savedOrderCompanyId = (q: Quote): string => q.companyId || q.doc?.seller || 'dongming';
 // The one place that decides which company an order belongs to.
-export const orderCompanyId = (q: Quote): string => q.companyId || q.doc?.seller || 'dongming';
+export const orderCompanyId = (q: Quote): string => normalizeCompanyId(savedOrderCompanyId(q));
 // What the screens called the two original sellers before company profiles existed.
 export const sellerNames: Record<SellerKey, string> = { dongming: '东明', huawang: '华旺' };
 
-// Workspaces saved before company profiles existed get the two original sellers, whose
-// default language is Vietnamese. Only adds `companies`; running it again returns the same data.
+// Upgrade company profiles without changing legacy settings or order snapshots.
 export function upgradeCompanies(data: Data): Data {
-  if (data.companies) return data;
+  const companies = data.companies;
+  if (companies) {
+    const huawang = companies.find(c => c.id === 'huawang');
+    if (!huawang) return data;
+    const dongming = companies.find(c => c.id === 'dongming');
+    if (!dongming) {
+      return {...data, companies: companies.map(c => c === huawang ? {...c, id: 'dongming'} : c)};
+    }
+    return {...data, companies: companies.filter(c => c !== huawang).map(c => c === dongming ? {
+      ...c, partner: c.partner.trim() ? c.partner : huawang.name,
+      partnerAddress: c.partnerAddress.trim() ? c.partnerAddress : huawang.address,
+    } : c)};
+  }
+
   const c = data.company, settings = data.documentSettings;
-  const fallback: Record<SellerKey, SellerProfile> = {
-    dongming: {name: c.name, address: c.address, contact: c.contact, phone: c.phone, email: c.email, registration: '', bank: bank()},
-    huawang: {name: c.partner, address: c.partnerAddress, contact: '', phone: '', email: '', registration: '', bank: bank()},
+  const p = settings?.profiles?.dongming ?? {
+    name: c.name, address: c.address, contact: c.contact, phone: c.phone, email: c.email, registration: '', bank: bank(),
   };
   const partner = settings?.partner ?? {name: c.partner, address: c.partnerAddress};
-  const orders = (id: SellerKey) => data.quotes.filter(q => orderCompanyId(q) === id);
-  const make = (id: SellerKey): CompanyProfile | undefined => {
-    const p = settings?.profiles?.[id] ?? fallback[id];
-    // A seller saved without a name is left out unless orders use it; then it keeps the
-    // short name the screens used, so saving any profile is never blocked by it.
-    if (!p.name.trim() && !orders(id).length) return undefined;
-    const name = p.name.trim() ? p.name : sellerNames[id];
-    // An empty bank account or registration number in settings takes the value of this seller's
-    // most recently saved order that has one; each looks back on its own. Values in settings stay.
-    const saved = orders(id).flatMap(q => q.doc ? [{updated: q.updated, doc: q.doc}] : []).sort((a, b) => b.updated.localeCompare(a.updated)).map(x => x.doc);
-    const filled = (b?: BankInfo) => !!b && Object.values(b).some(v => v.trim());
-    const registration = p.registration.trim() ? p.registration : saved.find(d => d.sellerRegistration?.trim())?.sellerRegistration ?? p.registration;
-    const account = filled(p.bank) ? p.bank : saved.find(d => filled(d.bank))?.bank ?? p.bank;
-    return {id, name, address: p.address, nameEn: '', addressEn: '',
-      // Confirmed Vietnamese only when the stored name and address are the confirmed ones.
-      nameVi: fixedCompanyText('name', p.name) ?? '', addressVi: fixedCompanyText('address', p.address) ?? '',
-      // Orders of either seller used to carry the workspace contact details.
-      contact: p.contact || c.contact, phone: p.phone || c.phone, zalo: c.zalo, email: p.email || c.email, registration, bank: bank(account),
-      partner: partner.name, partnerAddress: partner.address, defaults: defaultCompanyDefaults(), logo: '',
-      layout: settings?.layout ?? 'formal', accent: settings?.accent ?? '#194D85', language: 'vi', disabled: false};
-  };
-  return {...data, companies: [make('dongming'), make('huawang')].filter((x): x is CompanyProfile => !!x)};
+  // Look up Dongming's bank and registration in its own old orders.
+  const saved = data.quotes.filter(q => savedOrderCompanyId(q) === 'dongming')
+    .flatMap(q => q.doc ? [{updated: q.updated, doc: q.doc}] : []).sort((a, b) => b.updated.localeCompare(a.updated)).map(x => x.doc);
+  const filled = (b?: BankInfo) => !!b && Object.values(b).some(v => v.trim());
+  const registration = p.registration.trim() ? p.registration : saved.find(d => d.sellerRegistration?.trim())?.sellerRegistration ?? p.registration;
+  const account = filled(p.bank) ? p.bank : saved.find(d => filled(d.bank))?.bank ?? p.bank;
+  return {...data, companies: [{
+    id: 'dongming', name: p.name.trim() ? p.name : sellerNames.dongming, address: p.address, nameEn: '', addressEn: '',
+    nameVi: fixedCompanyText('name', p.name) ?? '', addressVi: fixedCompanyText('address', p.address) ?? '',
+    contact: p.contact || c.contact, phone: p.phone || c.phone, zalo: c.zalo, email: p.email || c.email, registration, bank: bank(account),
+    partner: partner.name, partnerAddress: partner.address, defaults: defaultCompanyDefaults(), logo: '',
+    layout: settings?.layout ?? 'formal', accent: settings?.accent ?? '#194D85', language: 'vi', disabled: false,
+  }]};
 }
 export const companiesOf = (data: Data): CompanyProfile[] => upgradeCompanies(data).companies!;
-export const findCompany = (data: Data, id: string) => companiesOf(data).find(c => c.id === id);
+export const findCompany = (data: Data, id: string) => companiesOf(data).find(c => c.id === normalizeCompanyId(id));
 export const activeCompanies = (data: Data) => companiesOf(data).filter(c => !c.disabled);
 export const orderCompany = (data: Data, q: Quote) => findCompany(data, orderCompanyId(q));
 

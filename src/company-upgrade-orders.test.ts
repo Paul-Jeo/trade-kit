@@ -1,6 +1,6 @@
 // Decision of 2026-11-16 (main session), corrected after the second review: when the old settings
-// hold no bank account or registration number for a seller, the upgrade takes each from that
-// seller's latest order that has one.
+// hold no bank account or registration number for a Dongming, the upgrade takes each from its
+// latest order that has one.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {seed, type BankInfo, type Data} from './domain.ts';
@@ -16,7 +16,7 @@ function oldData(): Data {
   q.doc!.seller = seller; q.doc!.sellerRegistration = `REG-${n}`; q.doc!.bank = account(n); q.updated = updated;
   return q;
  };
- d.quotes = [order('dongming', '2', '2026-11-02T00:00:00.000Z'), order('dongming', '3', '2026-11-03T00:00:00.000Z'), order('dongming', '1', '2026-11-01T00:00:00.000Z')];
+ d.quotes = [order('dongming', '2', '2026-11-02T00:00:00.000Z'), order('dongming', '3', '2026-11-03T00:00:00.000Z'), order('dongming', '1', '2026-11-01T00:00:00.000Z'), order('huawang', '4', '2026-11-04T00:00:00.000Z')];
  return d;
 }
 const company = (d: Data, id: string) => upgradeCompanies(d).companies!.find(c => c.id === id)!;
@@ -38,12 +38,14 @@ test('values already in settings are kept', () => {
  assert.deepEqual(dongming.bank, {...account('9'), beneficiary: '', swift: ''}, 'a partly filled account is not mixed with an order');
 });
 
-test('a seller without any order keeps them empty', () => {
- const d = oldData(); d.documentSettings!.profiles.huawang.name = '虚构越南贸易公司';
- const huawang = company(d, 'huawang');
- assert.equal(huawang.registration, '');
- assert.deepEqual(huawang.bank, {beneficiary: '', account: '', bank: '', swift: '', bankAddress: ''});
- assert.deepEqual(upgradeCompanies(upgradeCompanies(d)), upgradeCompanies(d), 'running it again changes nothing');
+test('Huawang orders and settings do not fill an empty Dongming bank account or registration', () => {
+ const d = oldData();
+ d.quotes = d.quotes.filter(q => q.doc!.seller === 'huawang');
+ d.documentSettings!.profiles.huawang.bank = account('5');
+ d.documentSettings!.profiles.huawang.registration = 'REG-5';
+ const dongming = company(d, 'dongming');
+ assert.equal(dongming.registration, '');
+ assert.deepEqual(dongming.bank, {beneficiary: '', account: '', bank: '', swift: '', bankAddress: ''});
 });
 
 test('an empty latest order is skipped; bank account and registration each look further back on their own', () => {

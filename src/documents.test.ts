@@ -56,7 +56,7 @@ test('a new order belongs to the chosen company and takes its terms, colour, log
  assert.equal(createOrder(d.templates[0],data).companyId,fresh.id,'without a choice the latest order\'s company is used');
  // Refilling the seller copies the profile again, bank included.
  next.company.name='手改';next.doc!.bank!.account='x';fillSeller(next,fresh);assert.equal(next.company.name,fresh.name);assert.equal(next.doc!.bank!.account,'1234');
- assert.equal(companiesOf(data).length,3);
+ assert.equal(companiesOf(data).length,2);
 });
 test('document views share the order data; quote-only rows stay on the quotation',()=>{
  const {q}=filled();

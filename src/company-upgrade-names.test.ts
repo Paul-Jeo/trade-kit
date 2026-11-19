@@ -19,7 +19,7 @@ function oldData(withHuawangOrder: boolean): Data {
  return d;
 }
 
-test('an unnamed seller without orders gets no profile; the old data is left as it was', () => {
+test('an unnamed Huawang gets no separate profile; the old data is left as it was', () => {
  const d = oldData(false); const original = structuredClone(d);
  const upgraded = upgradeCompanies(d);
  assert.deepEqual(upgraded.companies!.map(c => c.id), ['dongming']);
@@ -28,14 +28,13 @@ test('an unnamed seller without orders gets no profile; the old data is left as 
  assert.deepEqual(upgradeCompanies(upgraded), upgraded);
 });
 
-test('an unnamed seller with orders keeps the name the screens used', () => {
- const upgraded = upgradeCompanies(oldData(true));
- const huawang = upgraded.companies!.find(c => c.id === 'huawang')!;
- assert.equal(huawang.name, '华旺');
- assert.equal(upgraded.documentSettings!.profiles.huawang.name, '  ');
- const dongming = oldData(false); dongming.quotes.push(oldOrder(dongming, 'dongming'));
- dongming.documentSettings!.profiles.dongming.name = '';
- assert.equal(companiesOf(dongming).find(c => c.id === 'dongming')!.name, '东明');
+test('Dongming uses its short name when the old name is empty, even without orders', () => {
+ for (const withOrder of [false, true]) {
+  const data = oldData(withOrder);
+  data.documentSettings!.profiles.dongming.name = ' ';
+  assert.deepEqual(companiesOf(data).map(c => [c.id, c.name]), [['dongming', '东明']]);
+  assert.equal(upgradeCompanies(data).documentSettings!.profiles.dongming.name, ' ');
+ }
 });
 
 test('saving any one company is not blocked by another unnamed old seller', () => {

@@ -35,7 +35,7 @@ test('one order cannot be saved with a seller or owner that is not a saved compa
  }
 });
 
-test('a real new company saves; data without saved companies accepts only the two original sellers', async () => {
+test('a real new company saves; a legacy Huawang order saves before and after merging company profiles', async () => {
  const data = saveCompany(upgradeCompanies(seed()), {...newCompany(), id: 'company-new', name: '虚构机械有限公司'});
  const q = createOrder(data.templates[0], data, 'company-new');
  const next = edited(q, x => { x.customer = '虚构买方'; });
@@ -43,11 +43,14 @@ test('a real new company saves; data without saved companies accepts only the tw
  assert.deepEqual((await db.store.patchQuote(q.id, q.revision, next, 'admin')).quote, next);
  assert.deepEqual(db.writes, ['revision', 'quote_heads', 'workspace_state']);
 
- // Older workspace data: no `companies` yet, so the original two sellers are the companies.
- const old = createOrder(data.templates[0], data, 'huawang'); delete old.companyId;
+ // The old seller snapshot and saved owner both survive the merge.
+ const old = createOrder(data.templates[0], data, 'dongming');
+ old.companyId = 'huawang'; old.doc!.seller = 'huawang';
  const oldNext = edited(old, x => { x.customer = '虚构买方'; });
- const legacy = database(old, null); (legacy.client as any).hash = quoteHash(oldNext);
- await legacy.store.patchQuote(old.id, old.revision, oldNext, 'admin');
+ for (const companies of [null, data.companies]) {
+  const legacy = database(old, companies); (legacy.client as any).hash = quoteHash(oldNext);
+  assert.deepEqual((await legacy.store.patchQuote(old.id, old.revision, oldNext, 'admin')).quote, oldNext);
+ }
  const moved = edited(old, x => { x.doc!.seller = 'company-new'; });
  await assert.rejects(database(old, null).store.patchQuote(old.id, old.revision, moved, 'admin'), /卖方对应的公司资料不存在/);
 });

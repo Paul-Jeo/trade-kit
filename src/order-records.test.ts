@@ -53,21 +53,21 @@ test('records list only the current company\'s orders; old orders follow their s
   const {companyOrders} = await import('./order-records.ts');
   const {upgradeCompanies, newCompany, saveCompany} = await import('./companies.ts');
   const data = saveCompany(upgradeCompanies(seed()), {...newCompany(), id: 'company-x', name: '虚构机械有限公司'});
-  const glass = createOrder(data.templates[0], data, 'dongming'), trading = createOrder(data.templates[0], data, 'huawang'), machine = createOrder(data.templates[0], data, 'company-x');
+  const glass = createOrder(data.templates[0], data, 'dongming'), trading = createOrder(data.templates[0], data, 'dongming'), machine = createOrder(data.templates[0], data, 'company-x');
+  trading.companyId = 'huawang'; trading.doc!.seller = 'huawang';
   const old = createOrder(data.templates[0], data, 'dongming'); delete old.companyId; old.doc!.seller = 'huawang';
   const quotes = [glass, trading, machine, old, ...data.quotes];
-  assert.deepEqual(companyOrders(quotes, 'dongming').map(q => q.id), [glass.id], 'legacy quotations are not orders');
-  assert.deepEqual(companyOrders(quotes, 'huawang').map(q => q.id), [trading.id, old.id]);
+  assert.deepEqual(companyOrders(quotes, 'dongming').map(q => q.id), [glass.id, trading.id, old.id], 'legacy quotations are not orders');
   assert.deepEqual(companyOrders(quotes, 'company-x').map(q => q.id), [machine.id]);
 });
 test('the remembered company is used unless it was disabled or removed', async () => {
   const {resolveCurrentCompany} = await import('./current-company.ts');
   const {upgradeCompanies, updateCompany} = await import('./companies.ts');
   const data = upgradeCompanies(seed());
-  assert.equal(resolveCurrentCompany(data, 'huawang').company?.id, 'huawang');
+  assert.equal(resolveCurrentCompany(data, 'huawang').company?.id, 'dongming');
   assert.deepEqual(resolveCurrentCompany(data, ''), {notice: ''});
   assert.deepEqual(resolveCurrentCompany(data, 'missing'), {notice: '上次用的公司已停用，请重新选择'});
-  const disabled = updateCompany(data, 'huawang', p => { p.disabled = true; });
+  const disabled = updateCompany(data, 'dongming', p => { p.disabled = true; });
   assert.equal(resolveCurrentCompany(disabled, 'huawang').company, undefined);
   assert.equal(resolveCurrentCompany(disabled, 'huawang').notice, '上次用的公司已停用，请重新选择');
 });
