@@ -82,9 +82,10 @@
 
 ### 出单
 
-- `createOrder`：取当前公司默认模板（或用户选的），拷进 `q.companyTemplate`；交易默认值、条款、合同默认值、收款账号拷进订单（之后每单能改）；`q.template` 的 `layout`、`accent`、`logo`、`layoutOptions`、`paper` 由模板算出。
+- `createOrder`：取当前公司默认模板（或用户选的），拷进 `q.companyTemplate`；交易默认值、条款、合同默认值、收款账号拷进订单（之后每单能改）。`q.template` 只照现在的做法写 `layout`、`accent`、`logo` 三项（后端 `Store.freeze` 只放过这三项，见 `server/store.ts:114–125`），**不写** `layoutOptions`、`paper` 等版面设置，否则保存会报“订单模板内容与已发布模板不一致”（一致性检查 F1）。所选收款账号已停用时，不拷账号，订单上提示“请选一个可用的收款账号”（F8）。
+- **每份单据用哪份模板、哪种版式，只在一个函数里算**：`documentTemplate(order, type)` 返回 `doc.templates[type] ?? companyTemplate`（没有就是 `undefined`，走旧路径）。PDF 生成（`server/render-input.ts`、`server/pdf-api.ts`）、前端缓存键（`src/pdf-client.ts`）、语言选项（`src/OrderWizard.tsx` 预览页、`layoutLanguages`）、批量下载都读它，不再各自用整张订单的版式（F2）。测试两个方向：整单“正式”、装箱单单换“东明经典”；整单“东明经典”、形式发票单换“正式”后能出英文。
 - `documentView(order, type)`：这一种单据用的模板 = `doc.templates[type] ?? companyTemplate`；没有就走原路径（旧订单）。把模板的整套外观盖到 `v.template` 上，把 `docs[type].title` 放进 `v.doc.title`，把 `docs[type].columns` 放进产品表栏目（装箱单放 `v.doc.packingColumns`），把 `labels` 放进 `v._labels`。
-- PDF 程序（`render.py`）只加三处：`doc.title` 有值时用它（外文从 `_labels` 取，没有就退回系统原标题）；栏目名查表前先查 `_labels`；装箱单栏目按 `doc.packingColumns` 显示和排序（没有就按现在写死的）。没有这些值时输出和现在完全一样。
+- PDF 程序（`render.py`）的改动只在“这份单据带公司模板”（单据数据里有 `_companyTemplate` 标记）时生效：①“正式”版式按模板的纸张方向、页边距、字号出（现在“正式”分支写死 A4 和固定边距，`render.py:863–868、1244–1267`）；②内置栏目（如“规格与配件”）改名后用新名字，外文从 `_labels` 取（现在内置栏目取的是内置名，`render.py:1041–1060`）；③以下三处——`doc.title` 有值时用它（外文从 `_labels` 取，没有就退回系统原标题）；栏目名查表前先查 `_labels`；装箱单栏目按 `doc.packingColumns` 显示和排序（没有就按现在写死的）。没有 `_companyTemplate` 标记时输出和现在完全一样（F3）。
 - 订单页：“这张订单用的模板”可换（整套换时，单独换过的一起换回）；每份单据页有“单独换这份单据的样子”；模板修订号比订单里的新时显示“模板有更新”和“换成最新”（只换外观）。
 
 ### 自定义名称的翻译
@@ -94,15 +95,23 @@
 ### 界面
 
 - 设置里的“模板管理”页改成：预置模板（只读、可复制）+ 本公司模板列表（复制、改名、设为默认、停用、恢复）。
-- 模板编辑页：上面整套设置，下面五个标签页（报价单、形式发票、销售合同、商业发票、装箱单）各自的标题、栏目、条款；右边用虚构示例订单的 PDF 预览（沿用现有 PDF 预览组件，示例订单在代码里，不存数据库）；外文名称一栏可展开查看和修改。
+- 模板编辑页：上面整套设置，下面五个标签页（报价单、形式发票、销售合同、商业发票、装箱单）各自的标题、栏目、条款；右边用虚构示例订单的 PDF 预览；外文名称一栏可展开查看和修改；所选收款账号已停用时标“已停用”（F8）。
+- **预览不走正式出单流程**（F4）：现有出单流程会写订单历史、PDF 任务和导出记录（`server/jobs.ts:22–35`、`server/store.ts:144–148、308–318`）。新增只预览的入口，直接把示例订单和模板交给 PDF 程序，结果只返回给浏览器，不写数据库；只沿用现有的 PDF 展示组件。示例合同用写死的中越对照文字，不走翻译流程。
 - 公司资料页：去掉版式、颜色、标志、默认语言、默认条款；收款账号改成可加多个。
 - 订单页的“单据颜色”去掉（颜色在模板里）。
 
 ### 接口
 
 - 工作空间数据：白名单加 `companyTemplates`；后端校验模板（名称不空、同公司不重名、每家公司有且只有一份默认且未停用、`bankId` 指向本公司账号、`dongming` 版式语言只能 `zh`/`vi`、`docs` 五种齐全、栏目键合法）。
+- 新增 `POST /api/template-preview`：入参 `{template, docType, language}`（示例订单在后端代码里），返回 PDF；不写数据库、不登记任务和导出记录；同样过工作空间写操作的来源检查。
+- 保存模板时后端检查人工改过的外文名称：数字要和中文原文一致，复用 `src/translation-numbers.ts:22` 的 `numericIdentity`；不一致返回“外文名称里的数字和中文不一样，请先改中文原文”（F7，宪法第五条）。
 - 新增 `POST /api/template-labels`：入参 `{texts: string[], language}`，出参 `{items: [{text, translation}]}` 或白话错误；走 `translateBatch` 和每天上限；不存库（前端存进模板）。
 - 订单校验：`companyTemplate`、`doc.templates` 按模板规则校验。
+
+## 上线和回退（F5）
+
+- **上线分支**：服务器每 2 分钟拉取的是 `codex/bilingual-local-v1`（`ops/deploy/update.sh:8`，宪法“平台和外部系统约束”）。上线 = Yuri 把本分支推到 `origin/codex/bilingual-local-v1`；同时推 `origin/feature/trade-documents` 只为保存进度，不会上线。
+- **回退**：新版本写入的模板和订单带新字段，旧版本的后端白名单会拒绝保存（`server/validation.ts:252–269`）。所以回退 = 旧代码 + 上线前的数据库备份，不是只切代码。上线前在本机隔离库演练一遍：备份 → 升级 → 新建模板和订单 → 用旧代码加备份恢复 → 确认旧版能保存、能出单。新版本期间新增的数据在恢复前另存一份 JSON 导出，不丢。
 
 ## 风险和取舍
 
