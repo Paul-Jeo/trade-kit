@@ -47,7 +47,8 @@
 
 打开旧数据时自动升级，升级只加内容、不删旧字段：
 
-- `Data.companies` 不存在时，由 `Data.documentSettings.profiles` 的两家卖方加上 `Data.company` 的联系方式、`documentSettings.partner`、`documentSettings.layout` 和 `accent` 生成两份公司资料，编号 `dongming`、`huawang`。
+- `Data.companies` 不存在时，由 `Data.documentSettings.profiles.dongming` 加上 `Data.company` 的联系方式、`documentSettings.partner`、`documentSettings.layout` 和 `accent` 生成**一份**公司资料，编号 `dongming`；华旺是它的当地联系方，不单独成一份（2026-11-19 修订，FR-006）。
+- `Data.companies` 已经存在、里面有编号 `huawang` 的（按旧规则拆过的数据）：去掉这一份，订单改归 `dongming`，`dongming` 的当地联系方为空时用 `huawang` 的中文名称和地址补上（FR-019）。
 - 越南文名称和地址从 `src/company-vietnamese.ts` 的固定译文取。
 - 英文名称和地址留空，由用户自己填。
 - 设置里这家卖方的收款账号或证照号是空的，就按最后保存时间从新到旧，取这家最近一张**有值**的订单快照里的值（最近那张是空的就继续往前找；收款账号和证照号各自独立往前找）；设置里有值的不动（收款账号只要有一项填了就算有值，不和订单拼在一起）；找不到有值的订单就留空。（实现中的决定，2026-11-16 主会话定；2026-11-17 第二轮审查后按主会话要求改为“最近一张有值的”）
@@ -63,7 +64,7 @@
 | 所属公司 | `companyId` | 文字 | 旧订单为空 | 新建订单时写入当前公司的编号 |
 | 公司资料快照 | 现有的 `company`、`doc.bank`、`doc.sellerRegistration`、`template` | — | — | 沿用现有快照做法，新增的英文名称地址也拍进快照 |
 
-**一张订单属于哪家公司**：有 `companyId` 就用它；没有就用 `doc.seller`（`dongming` 或 `huawang`）；旧的多方案报价单归 `dongming`。这条规则只在一个函数里写一次，订单列表和新建订单都用它。
+**一张订单属于哪家公司**：有 `companyId` 就用它（`huawang` 当作 `dongming`）；没有就看 `doc.seller`，`dongming` 和 `huawang` 都归 `dongming`；旧的多方案报价单归 `dongming`。订单里的 `doc.seller` 是卖方快照，值为 `huawang` 的保持不变，校验仍然接受（2026-11-19 修订）。这条规则只在一个函数里写一次，订单列表和新建订单都用它。
 
 **校验规则**：订单保存后，修改或停用公司资料不影响它（宪法第四条、验收场景 1-5）。唯一的例外是补填：订单快照里英文名称或英文地址为空、公司资料里已有时，业务员点“用公司资料里的英文名称和地址”，把这两项里空着的补进订单，产生一次新修订；已有内容不覆盖，其他字段不动（FR-018）。
 
