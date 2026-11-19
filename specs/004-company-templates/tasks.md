@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-2026-11-19 · T001–T011 已实现，沙箱外全量测试 269 项通过。T012 本机实测第 1–13 步通过，见 [验收记录](验收记录.md)。T013 文档已完成。待 T014 计时实测和 T015 上线前演练，再由 Yuri 上线。
+2026-11-19 · T001–T013、T015 演练完成：自动测试 269/269，本机界面实测第 1–13 步通过，升级和回退演练通过（验收记录.md）。等 Yuri 的事：① T014 照机械客户甲样本计时配模板；② 上线——推到 `origin/codex/bilingual-local-v1`。
 
 **输入**：`specs/004-company-templates/` 下的 spec.md、plan.md、quickstart.md
 
@@ -39,7 +39,7 @@
 
 - [x] T013 [P] 文档：`docs/USER-GUIDE.md`（模板管理、出单选模板、单独换、换成最新、收款账号）、`docs/STATUS.md`、`docs/TRADE-DOCUMENTS.md`；新踩的操作坑写进 `AGENTS.md`
 - [ ] T014 SC-004 计时实测（照机械客户甲样本配模板），由主会话和 Yuri 做
-- [ ] T015 上线前用本机数据备份演练升级和回退（quickstart.md 第 3 节、plan.md“上线和回退”）；上线由 Yuri 本人推到 `origin/codex/bilingual-local-v1`
+- [x] T015 上线前用本机数据备份演练升级和回退（quickstart.md 第 3 节、plan.md“上线和回退”）；上线由 Yuri 本人推到 `origin/codex/bilingual-local-v1`
 
 ## 先后关系
 
