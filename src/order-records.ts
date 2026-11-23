@@ -1,4 +1,4 @@
-import type {Quote} from './domain.ts';
+import {today, type Quote} from './domain.ts';
 import {orderCompanyId} from './companies.ts';
 export type DateFilter = {period: 'today' | 'week' | 'month' | 'all' | 'range'; from: string; to: string};
 export const defaultDateFilter: DateFilter = {period: 'today', from: '', to: ''};
@@ -11,13 +11,17 @@ export function readDateFilter(): DateFilter {
   return {...defaultDateFilter};
 }
 export function saveDateFilter(value: DateFilter) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage may be blocked */ } }
-const dateText = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const dateText = (d: Date) => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
 export function dateRange(filter: DateFilter, now = new Date()): [string, string] {
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()), end = new Date(start);
   if (filter.period === 'all') return ['', ''];
   if (filter.period === 'range') return [filter.from, filter.to];
-  if (filter.period === 'week') { start.setDate(start.getDate() - (start.getDay() + 6) % 7); end.setTime(start.getTime()); end.setDate(end.getDate() + 6); }
-  if (filter.period === 'month') { start.setDate(1); end.setMonth(end.getMonth() + 1, 0); }
+  const start = new Date(`${today(now)}T00:00:00Z`), end = new Date(start);
+  if (filter.period === 'week') {
+    start.setUTCDate(start.getUTCDate() - (start.getUTCDay() + 6) % 7);
+    end.setTime(start.getTime());
+    end.setUTCDate(end.getUTCDate() + 6);
+  }
+  if (filter.period === 'month') { start.setUTCDate(1); end.setUTCMonth(end.getUTCMonth() + 1, 0); }
   return [dateText(start), dateText(end)];
 }
 export function filterOrders(quotes: Quote[], filter: DateFilter, search: string, oldest = false, now = new Date()) {

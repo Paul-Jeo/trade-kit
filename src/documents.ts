@@ -72,7 +72,7 @@ export const orderProduct = (): Product => ({ ...product(), hsCode: '', packing:
 
 // Copy an order for a different shipment or customer; numbers continue the serial.
 export function copyOrder(source: Quote, data: Data): Quote {
-  const q = structuredClone(source); const serial = nextOrderSerial(data.quotes); const date = today();
+  const q = structuredClone(source); const date = today(); const serial = nextOrderSerial(data.quotes, date);
   q.id = uid(); q.number = `OR-${serial}`; q.date = date; q.revision = 1; q.previewRevision = 0; q.updated = new Date().toISOString();
   q.doc!.copiedFrom = {id: source.id, number: source.number}; delete q.doc!.label;
   q.schemes[0].products.forEach(p => { p.id = uid(); p.extras.forEach(f => f.id = uid()); }); q.schemes[0].fees.forEach(f => f.id = uid());

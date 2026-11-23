@@ -2,7 +2,13 @@
 
 ## 当前状态
 
+2026-11-23 · **已上线**：124cdb3 经 Yuri 同意推到 `origin/codex/bilingual-local-v1`（沙箱外 269/269、构建通过），线上页面已换成新构建。之后修正：订单日期统一按北京时间（Asia/Shanghai），合入主文件夹遗留的时区修复和 db.sh 小修，270/270 通过，只在本机提交、未推送。还剩：T014 照机械客户甲样本计时配模板（等 Yuri）。
+
+<details><summary>上一条状态</summary>
+
 2026-11-19 · T001–T013、T015 演练完成：自动测试 269/269，本机界面实测第 1–13 步通过，升级和回退演练通过（验收记录.md）。等 Yuri 的事：① T014 照机械客户甲样本计时配模板；② 上线——推到 `origin/codex/bilingual-local-v1`。
+
+</details>
 
 **输入**：`specs/004-company-templates/` 下的 spec.md、plan.md、quickstart.md
 

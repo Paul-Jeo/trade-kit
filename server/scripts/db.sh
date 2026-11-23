@@ -9,7 +9,7 @@ case "${1:-start}" in
   mkdir -p "$PWD/.local"
   if [ ! -f "$DB_DIR/PG_VERSION" ]; then "$PG_BIN/initdb" -D "$DB_DIR" --auth-local=trust --auth-host=trust >/dev/null; fi
   if ! "$PG_BIN/pg_ctl" -D "$DB_DIR" status >/dev/null 2>&1; then "$PG_BIN/pg_ctl" -D "$DB_DIR" -l "$PWD/.local/postgres.log" -o "-h 127.0.0.1 -p 55432" -w start; fi
-  "$PG_BIN/psql" -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='trade_kit'" | rg -q 1 || "$PG_BIN/createdb" trade_kit
+  "$PG_BIN/psql" -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='trade_kit'" | grep -qx 1 || "$PG_BIN/createdb" trade_kit
   ;;
  stop) "$PG_BIN/pg_ctl" -D "$DB_DIR" -w stop ;;
  backup) [ -n "${2:-}" ]; "$PG_BIN/pg_dump" -Fc "${DATABASE_URL:-postgresql://localhost:55432/trade_kit}" -f "$2" ;;

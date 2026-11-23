@@ -58,7 +58,7 @@ export type Quote = { companyTemplate?: CompanyTemplate; companyId?: string; doc
 export type Data = { companyTemplates?: CompanyTemplate[]; companies?: CompanyProfile[]; documentSettings?: DocumentSettings; commonTerms?: CommonTerm[]; version: 1; company: Company; templates: Template[]; templateVersions?: Template[]; templateDrafts?: Template[]; quotes: Quote[] };
 
 export const uid = () => crypto.randomUUID();
-export const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+export const today = (now = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
 export const company: Company = {
   name: '河北沙河市东明玻璃制品有限公司', address: '中国河北省邢台市沙河市西冯村', contact: 'Gene', phone: '+84 0343230724', zalo: '+84 14783184703', email: '3494690535@qq.com', partner: '越南华旺国际贸易有限责任公司', partnerAddress: '越南河内市龙边坊八块路565巷110A号',
 };
