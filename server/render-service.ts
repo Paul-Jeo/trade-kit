@@ -1,4 +1,5 @@
-import { buildRenderInput } from './render-input.ts';
+import { buildRenderInput, loadParamSheetImages } from './render-input.ts';
+import { readImageAssets } from './asset-store.ts';
 import type { Localization } from "../src/localization.ts";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -38,7 +39,7 @@ const exec = promisify(execFile);
 // Capture the code this process loaded, not just the Python files read at render
 // time. An old worker must not claim it renders with a newly loaded API pipeline.
 const pipeline = await Promise.all([
-  "server/render-service.ts", "server/render-input.ts", "src/localization.ts", "src/domain.ts",
+  "server/render-service.ts", "server/render-input.ts", "server/asset-store.ts", "src/localization.ts", "src/domain.ts",
   "src/company-vietnamese.ts", "src/companies.ts", "src/translation-numbers.ts",
   "src/quote-regions.ts", "src/documents.ts", "src/company-templates.ts",
 ].map(async path => [path, hash(await readFile(resolve(path), "utf8"))]));
@@ -147,7 +148,10 @@ export async function render(
     throw new ApiError(400, "合同是中越对照的，请先生成越南文再预览");
   // An order renders one document view; translations apply to the order first.
   const layout = await resolvedLayout(q, view);
-  const input = buildRenderInput(q, layout, localization, view);
+  const images = layout === 'paramSheet' && view === 'quotation'
+    ? await loadParamSheetImages(q, ids => readImageAssets(store.pool, workspaceId, ids))
+    : undefined;
+  const input = buildRenderInput(q, layout, localization, view, images);
   const id = randomUUID();
   const dir = join(pdfRoot, id);
   await mkdir(dir, { recursive: true });

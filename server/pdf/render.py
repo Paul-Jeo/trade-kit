@@ -4,6 +4,7 @@ Input: current app quote JSON on stdin. No currency conversion or translation.
 """
 import base64, hashlib, io, json, os, re, sys
 from pathlib import Path
+from itertools import groupby
 from decimal import Decimal, ROUND_HALF_UP
 from xml.sax.saxutils import escape
 from PIL import Image as PILImage, ImageOps
@@ -1069,7 +1070,7 @@ def check_glyphs(q):
     texts=[]
     def walk(v,key=''):
         if isinstance(v,str):
-            if key not in ('image','logo','value') or not v.startswith('data:'):texts.append(v)
+            if key not in ('image','logo','value','printImages') or not v.startswith('data:'):texts.append(v)
         elif isinstance(v,dict):
             for k,x in v.items():walk(x,k)
         elif isinstance(v,list):
@@ -1085,7 +1086,7 @@ def check_glyphs(q):
     missing=sorted({ch for text in texts for ch in text if not ch.isspace() and ord(ch)>=32 and not FORMAL_CJK.search(ch) and any(ord(ch) not in face for face in faces)})
     if missing:raise ValueError('字体里缺少这些字母：'+' '.join(missing)+'。请联系管理员更换字体后再生成。')
 
-def render_formal(q,target):
+def check_formal_input(q):
     if LANGUAGE not in ('zh','vi') and not foreign():raise ValueError('不支持的语言')
     if LANGUAGE=='fr':
         # Older Latin fonts lack U+202F. Use their space glyph with a narrow advance and keep U+202F in the PDF text.
@@ -1097,7 +1098,9 @@ def render_formal(q,target):
                 face.charWidths[code]=min(200,face.getCharWidth(32))
     if foreign():check_glyphs(q)
     validate_select_fields(q)
-    layout=FormalLayout(q,target);w=layout.w;c=layout.c;d=q['doc'];co=q['company'];cur=q['currency'];packing=DOC=='packing'
+
+def formal_intro(layout):
+    q=layout.q;c=layout.c;d=q['doc'];co=q['company'];cur=q['currency']
     story=layout.header()
     def party(label,name,address,contact='',phone='',registration=''):
         content=[]
@@ -1111,6 +1114,35 @@ def render_formal(q,target):
     buyer=party('收货人' if DOC in ('commercial','packing') else '买方',q['customer'],d.get('buyerAddress',''),q['customerContact'],q['phone'],d.get('buyerRegistration',''))
     terms=[item for label,value in [('币种',cur),('贸易术语',d.get('incoterm','')),('付款方式',d.get('payment','')),('交货期',d.get('leadTime','')),('原产地',d.get('origin',''))] for item in layout.kv(label,value)] if DOC not in ('quotation','packing') else []
     story+=layout.panels([contact,buyer] if DOC=='quotation' else [buyer,[formal_label('交易条件'),Spacer(1,4.5)]+terms if terms else []])+[Spacer(1,15)]
+    return story
+
+def formal_totals(layout,subtotal):
+    q=layout.q;w=layout.w;c=layout.c;cur=q['currency'];s=q['schemes'][0]
+    fees=[(f['name'],money(f['amount'],cur)) for f in s['fees'] if str(f['amount']).strip()];discount=money(s.get('discount'),cur);charges=[(label,en,money(s[key],cur)) for key,label,en in [('freight','运费','Freight'),('insurance','保险费','Insurance')] if s.get(key,'').strip()];grand=subtotal+sum((v for _,v in fees),Decimal(0))-discount+sum((v for _,_,v in charges),Decimal(0))
+    lines=[(formal_mixed('小计' if DOC=='quotation' else '货值','Subtotal' if DOC=='quotation' else 'Goods value',7.875),formal_money(subtotal,cur))]+[(formal_p(name,7.875,color=c['ink-muted']),formal_money(v,cur)) for name,v in fees]+([(formal_mixed('折扣','Discount',7.875),'− '+formal_money(discount,cur))] if discount else [])
+    lines += [(formal_mixed(label,en,7.875),formal_money(v,cur)) for label,en,v in charges]
+    tr=[[a,formal_p(b,7.875,align=TA_RIGHT)] for a,b in lines]+[[formal_p(formal_local('报价合计' if DOC=='quotation' else '发票总额')+english_caption(' Total'),8.25,True,color=c['ink']),formal_p(cur+' '+formal_money(grand,cur),12.75,serif=True,color=c['navy'],align=TA_RIGHT,leading=16.5)]]
+    total=formal_table(tr,[87,108],[('LINEABOVE',(0,-1),(-1,-1),1,c['rule-strong']),('TOPPADDING',(0,-1),(-1,-1),6)],pad=0)
+    total=[total,Spacer(1,2.25),FormalRule(195,c['rule-strong'],hair=True)]
+    words=[formal_label('大写金额'),Spacer(1,3),formal_p(amount_in_words(grand,cur),7.125,True)] if DOC in ('proforma','commercial') else []
+    box=layout.panels([words],w-210)[0] if words else ''
+    return formal_table([[box,'',total]],[w-210,15,195],pad=0)
+
+def formal_quotation_terms(layout,remarks,details=()):
+    q=layout.q;w=layout.w;c=layout.c
+    remarks=remarks+term_lines(q['schemes'][0])
+    if not remarks and not details:return []
+    closing=[Spacer(1,15),layout.section(2,'条款与说明')]
+    closing.extend(details)
+    if remarks:
+        cells=[[formal_p(f'{i+1:02d}',6.75,color=c['doc-qt']),formal_p(text,7.125)] for i,text in enumerate(remarks)]
+        closing.append(formal_table(cells,[18,w-18],pad=0))
+    return closing
+
+def render_formal(q,target):
+    check_formal_input(q)
+    layout=FormalLayout(q,target);w=layout.w;c=layout.c;d=q['doc'];cur=q['currency'];packing=DOC=='packing'
+    story=formal_intro(layout)
     if DOC in ('commercial','packing'):
         columns=[]
         for label,fields in [('运输信息',[('运输方式','transport'),('车牌号/船名航次','vehicle'),('发货日期','shipDate')]),('港口' if not packing else '起运与目的地',[('起运地','loadingPlace'),('目的地','destination')]),('唛头',[('唛头','marks')])]:
@@ -1198,15 +1230,7 @@ def render_formal(q,target):
         story.extend([itemtable,Spacer(1,9)])
     closing=[]
     if not packing:
-        fees=[(f['name'],money(f['amount'],cur)) for f in s['fees'] if str(f['amount']).strip()];discount=money(s.get('discount'),cur);charges=[(label,en,money(s[key],cur)) for key,label,en in [('freight','运费','Freight'),('insurance','保险费','Insurance')] if s.get(key,'').strip()];grand=subtotal+sum((v for _,v in fees),Decimal(0))-discount+sum((v for _,_,v in charges),Decimal(0))
-        lines=[(formal_mixed('小计' if DOC=='quotation' else '货值','Subtotal' if DOC=='quotation' else 'Goods value',7.875),formal_money(subtotal,cur))]+[(formal_p(name,7.875,color=c['ink-muted']),formal_money(v,cur)) for name,v in fees]+([(formal_mixed('折扣','Discount',7.875),'− '+formal_money(discount,cur))] if discount else [])
-        lines += [(formal_mixed(label,en,7.875),formal_money(v,cur)) for label,en,v in charges]
-        tr=[[a,formal_p(b,7.875,align=TA_RIGHT)] for a,b in lines]+[[formal_p(formal_local('报价合计' if DOC=='quotation' else '发票总额')+english_caption(' Total'),8.25,True,color=c['ink']),formal_p(cur+' '+formal_money(grand,cur),12.75,serif=True,color=c['navy'],align=TA_RIGHT,leading=16.5)]]
-        total=formal_table(tr,[87,108],[('LINEABOVE',(0,-1),(-1,-1),1,c['rule-strong']),('TOPPADDING',(0,-1),(-1,-1),6)],pad=0)
-        total=[total,Spacer(1,2.25),FormalRule(195,c['rule-strong'],hair=True)]
-        words=[formal_label('大写金额'),Spacer(1,3),formal_p(amount_in_words(grand,cur),7.125,True)] if DOC in ('proforma','commercial') else []
-        box=layout.panels([words],w-210)[0] if words else ''
-        story.append(formal_table([[box,'',total]],[w-210,15,195],pad=0))
+        story.append(formal_totals(layout,subtotal))
     else:
         tt=summary['totals'];stats=[]
         for label,key,unit in [('箱数','cartons','CTNS'),('净重','netWeight','KG'),('毛重','grossWeight','KG'),('体积','volume','CBM')]:
@@ -1214,11 +1238,7 @@ def render_formal(q,target):
         closing+=layout.panels(stats)
     remarks=[t['text'].strip() for t in q.get('sharedTerms',[]) if t['text'].strip()]
     if DOC=='quotation':
-        remarks+=term_lines(s)
-        if remarks:
-            closing.extend([Spacer(1,15),layout.section(2,'条款与说明')])
-            cells=[[formal_p(f'{i+1:02d}',6.75,color=c['doc-qt']),formal_p(text,7.125)] for i,text in enumerate(remarks)]
-            closing.append(formal_table(cells,[18,w-18],pad=0))
+        closing+=formal_quotation_terms(layout,remarks)
     else:
         bank=d.get('bank') or {};bank_content=[item for label,key in [('收款人','beneficiary'),('银行账号','account'),('开户银行','bank'),('SWIFT','swift'),('银行地址','bankAddress')] for item in layout.kv(label,bank.get(key,''))]
         panels=layout.panels([[formal_label('收款银行信息')]+bank_content] if bank_content else [],separate=True)
@@ -1233,6 +1253,155 @@ def render_formal(q,target):
     if DOC!='quotation':closing+=layout.signatures()
     story.append(KeepTogether(closing));layout.build(story)
     return finish(q,target,[])
+
+PARAM_SHEET_HEADERS={
+ 'zh':('参数名','数值'),'vi':('Thông số','Giá trị'),'en':('Parameter','Value'),
+ 'es':('Parámetro','Valor'),'de':('Parameter','Wert'),'fr':('Paramètre','Valeur'),
+}
+PARAM_SHEET_IMAGE_WARNING='有些产品图片无法显示，已跳过。'
+
+class ParamSheetBlock(Flowable):
+    def __init__(self,tables,photos,photo_width,page_height,rule):
+        super().__init__()
+        self.tables=tables;self.photos=photos;self.photo_width=photo_width
+        self.page_height=page_height;self.rule=rule
+        self.photo_height=sum(photo.drawHeight+4 for photo in photos)+4 if photos else 0
+        self.spaceBefore=8
+
+    def wrap(self,width,height):
+        self.width=width
+        self.table_heights=[table.wrapOn(self.canv,width-self.photo_width,float('inf'))[1] for table in self.tables]
+        self.height=max(self.photo_height,sum(self.table_heights))
+        return width,self.height
+
+    def split(self,width,height):
+        # Move a block to a fresh page if it fits there as a whole.
+        if self.height<=self.page_height or self.photo_height>height:return []
+        head=[];tail=[];remaining=height
+        for i,(table,table_height) in enumerate(zip(self.tables,self.table_heights)):
+            if table_height<=remaining:
+                head.append(table);remaining-=table_height
+                continue
+            parts=table.splitOn(self.canv,width-self.photo_width,remaining)
+            head.extend(parts[:1])
+            tail=parts[1:]+self.tables[i+1:] if parts else self.tables[i:]
+            break
+        if not head:return []
+        return [ParamSheetBlock(head,self.photos,self.photo_width,self.page_height,self.rule),
+                ParamSheetBlock(tail,[],self.photo_width,self.page_height,self.rule)]
+
+    def draw(self):
+        c=self.canv
+        c.setStrokeColor(self.rule);c.setLineWidth(.5)
+        c.rect(0,0,self.width,self.height)
+        c.line(self.photo_width,0,self.photo_width,self.height)
+        y=self.height-4
+        for photo in self.photos:
+            y-=photo.drawHeight
+            photo.drawOn(c,(self.photo_width-photo.drawWidth)/2,y)
+            y-=4
+        y=self.height
+        for table,height in zip(self.tables,self.table_heights):
+            y-=height
+            table.drawOn(c,self.photo_width,y)
+
+def param_sheet_price(row,currency):
+    qty=Decimal(row['quantity'] or '0')
+    rate=Decimal(row['price'] or '0')
+    amount=money(qty*rate,currency)
+    price=formal_money(money(rate,currency),currency) if row['price'] else ''
+    if price and row['quantity'] and qty!=1:
+        price=f'{price} × {num(qty)} = {formal_money(amount,currency)}'
+    return price,amount
+
+def param_sheet_row_parts(cells,widths,pad,max_height):
+    # Split a cell across pages only when its row cannot fit below the repeated headers.
+    for cell,width in zip(cells,widths):
+        cell.wrap(width-2*pad,max_height)
+    if max(cell.height for cell in cells)<=max_height:return [cells]
+    counts=[max(1,int(max_height//cell.leading)) for cell in cells]
+    parts=[]
+    for i in range(max((len(cell.lines)+count-1)//count for cell,count in zip(cells,counts))):
+        row=[]
+        for cell,count in zip(cells,counts):
+            fragment=FormalText([],1,cell.style.alignment)
+            fragment.leading=cell.leading
+            for j,line in enumerate(cell.lines[i*count:(i+1)*count]):
+                if j:fragment.runs.append(('\n','latin',8.25,INK,0))
+                fragment.runs.extend(line)
+            row.append(fragment)
+        parts.append(row)
+    return parts
+
+def param_sheet_table(products,width,page_height,colors,currency):
+    parallel=len(products)>1
+    first=products[0]
+    title=' · '.join(filter(None,(first['name'],'' if parallel else first['spec'])))
+    params=[{p['id']:p for p in row.get('params',[])} for row in products]
+    names={}
+    for column in params:
+        for key,param in column.items():
+            names.setdefault(key,param['name'])
+    prices,amounts=zip(*(param_sheet_price(row,currency) for row in products))
+    count=len(products)
+    widths=[width*.36]+[width*.64/count]*count
+    pad=min(5,widths[-1]*.15)
+    rows=[[formal_p(title,9,True,color=colors['navy'])]+['']*count]
+    style=[('SPAN',(0,0),(-1,0)),('BACKGROUND',(0,0),(-1,0),colors['paper-tint']),
+           ('LINEBELOW',(0,0),(-1,-1),.5,colors['rule'])]
+    if names or parallel:
+        name_heading,value_heading=PARAM_SHEET_HEADERS[LANGUAGE]
+        headings=[name_heading]+([p['spec'] or p['model'] or p['name'] for p in products] if parallel else [value_heading])
+        rows.append([formal_p(text,7.125,True,color=colors['ink-muted']) for text in headings])
+    repeat=len(rows)
+    header_height=formal_table(rows,widths,style[:2],pad=pad).wrap(width,page_height)[1]
+    for key,name in names.items():
+        values=[name]+[column.get(key,{}).get('value','') for column in params]
+        rows.extend(param_sheet_row_parts([formal_p(value) for value in values],widths,pad,page_height-header_height-6))
+    price_label='单价' if all(Decimal(row['quantity'] or '0')==1 for row in products) else '金额'
+    rows.append([formal_p(formal_local(price_label)+' ('+currency+')',7.125,True)]+
+                [formal_p(price,8.25,True,color=colors['navy']) for price in prices])
+    style.extend([('LINEBEFORE',(1,1),(-1,-1),.5,colors['rule']),
+                  ('BACKGROUND',(0,-1),(-1,-1),colors['paper-tint'])])
+    return formal_table(rows,widths,style,repeat=repeat,pad=pad),sum(amounts)
+
+def render_param_sheet(q,target):
+    check_formal_input(q)
+    layout=FormalLayout(q,target)
+    w=layout.w;c=layout.c;d=q['doc'];cur=q['currency']
+    page_height=layout.doc.height
+    story=formal_intro(layout)
+    story.append(layout.section(1,'货物明细'))
+    warnings=[PARAM_SHEET_IMAGE_WARNING] if q.get('_missingPrintImages') else []
+    subtotal=Decimal(0)
+    products=q['schemes'][0]['products']
+    for _,rows in groupby(products,lambda row: ('block',row['block']['id']) if row.get('block') else ('row',row['id'])):
+        block=list(rows)
+        photo_width=w*.29
+        photos=[]
+        if d.get('showImages',True):
+            first=block[0]
+            selected=first.get('printImages',[first['image']] if first.get('image') else [])
+            scale=.75 if q['template'].get('layoutOptions',{}).get('imageSize')=='small' else 1
+            for data in selected[:3]:
+                try:
+                    photo=image(data,(photo_width-8)*scale,82*scale)
+                    if photo:photos.append(photo)
+                except (OSError,ValueError,PILImage.DecompressionBombError):
+                    warnings.append(PARAM_SHEET_IMAGE_WARNING)
+        if not photos:photo_width=9
+        tables=[]
+        for _,variants in groupby(block,lambda row: ('variant',row['variantOf']) if row.get('variantOf') else ('row',row['id'])):
+            table,amount=param_sheet_table(list(variants),w-photo_width,page_height,c,cur)
+            tables.append(table);subtotal+=amount
+        story.append(ParamSheetBlock(tables,photos,photo_width,page_height,c['rule']))
+    story.extend([Spacer(1,9),formal_totals(layout,subtotal)])
+    details=[item for label,key in [('贸易术语','incoterm'),('交货期','leadTime'),('付款方式','payment')]
+             for item in layout.kv(label,d.get(key,''))]
+    remarks=[t['text'].strip() for t in q.get('sharedTerms',[]) if t['text'].strip()]
+    story.append(KeepTogether(formal_quotation_terms(layout,remarks,details)))
+    layout.build(story)
+    return finish(q,target,warnings)
 
 def render_formal_contract(q,target,sections):
     layout=FormalLayout(q,target);w=layout.w;c=layout.c
@@ -1357,6 +1526,7 @@ def render(q,target):
     DOC=q.get('docType')
     FONT_SCALE=company_font_scale(q)
     if DOC=='contract':return render_contract(q,target)
+    if DOC=='quotation' and q['template'].get('layout')=='paramSheet':return render_param_sheet(q,target)
     if DOC in DOC_TITLES and q['template'].get('layout')=='formal':return render_formal(q,target)
     if DOC in MODERN_TITLES and q['template'].get('layout')=='modern':return render_modern(q,target)
     if DOC is not None and DOC not in DOC_TITLES:raise ValueError('不支持的单证类型')

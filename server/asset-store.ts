@@ -6,6 +6,14 @@ import {
   PREVIEW_VERSION,
 } from "./images.ts";
 import { ApiError } from "./validation.ts";
+
+export async function readImageAssets(db: Pick<pg.Pool, 'query'>, workspaceId: string, ids: string[]) {
+  const { rows } = await db.query<{ hash: string; mime: string; bytes: Buffer }>(
+    "SELECT hash,mime,bytes FROM assets WHERE workspace_id=$1 AND hash=ANY($2::text[])",
+    [workspaceId, ids],
+  );
+  return new Map(rows.map(({ hash, mime, bytes }) => [hash, `data:${mime};base64,${bytes.toString("base64")}`]));
+}
 export function assetMetadata(id: string, metadata: any) {
   return {
     id,

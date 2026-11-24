@@ -52,6 +52,9 @@ export function companyTemplateProblems(template: CompanyTemplate, company?: Com
   if (company?.defaultTemplateId === template.id && template.disabled) problems.push('请先换一份默认模板');
   if (template.layout === 'dongming' && !['zh', 'vi'].includes(template.language)) problems.push('东明经典版式只有中文和越南文');
   for (const type of docTypes) {
+    const doc = template.docs[type];
+    if (doc && 'layout' in doc && (type !== 'quotation' || (doc.layout !== undefined && doc.layout !== 'paramSheet')))
+      problems.push('只有报价单可以选参数表版式');
     const cols = template.docs[type]?.columns;
     if (!cols || new Set(cols.map(c => c.key)).size !== cols.length || cols.some(c => !validTemplateColumn(type, c.key) || !c.label.trim())) {
       problems.push('请检查每份单据的栏目');

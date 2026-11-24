@@ -84,6 +84,8 @@ const pick = <K extends keyof TradeDocument>(d: TradeDocument, keys: K[]) => Obj
 const shipping = ['transport', 'loadingPlace', 'destination', 'vehicle', 'shipDate', 'marks'] as const;
 export const documentTemplate = (order: Quote, type?: DocType) =>
   (type ? order.doc?.templates?.[type] : undefined) ?? order.companyTemplate;
+export const companyDocumentLayout = (template: CompanyTemplate, type?: DocType) =>
+  (type === 'quotation' ? template.docs?.quotation?.layout : undefined) ?? template.layout;
 export function setOrderTemplate(order: Quote, template: CompanyTemplate, type?: DocType) {
   if (type) (order.doc!.templates ??= {})[type] = structuredClone(template);
   else {
@@ -127,7 +129,8 @@ export function documentView(order: Quote, type: DocType): DocumentView {
   const template: CompanyTemplate | undefined = documentTemplate(order, type);
   if (template) {
     delete v.companyTemplate;
-    const {layout, accent, logo, paper, layoutOptions} = template;
+    const {accent, logo, paper, layoutOptions} = template;
+    const layout = companyDocumentLayout(template, type);
     v.template = {...v.template, layout, accent, logo, paper, layoutOptions: structuredClone(layoutOptions)};
     v._companyTemplate = true;
     v._labels = structuredClone(template.labels);
@@ -192,7 +195,9 @@ export function orderProducts(q: Quote) {
 // Legacy multi-option quotes keep their template.
 export function orderLayout(q: Quote, settings?: DocumentSettings, type?: DocType): Template['layout'] {
   if (q.docType !== 'order') return q.template.layout;
-  return documentTemplate(q, type)?.layout ?? (q.companyId && q.template.layout ? q.template.layout : settings?.layout ?? 'formal');
+  const template = documentTemplate(q, type);
+  if (template) return companyDocumentLayout(template, type);
+  return q.companyId && q.template.layout ? q.template.layout : settings?.layout ?? 'formal';
 }
 export const orderLayoutIn = (data: Data, q: Quote, type?: DocType) => orderLayout(q, data.documentSettings, type);
 

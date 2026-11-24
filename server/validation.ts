@@ -300,7 +300,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
     keys(t.docs, docTypes);
     for (const type of docTypes) {
       const doc = t.docs[type];
-      keys(doc, ["title", "columns", "terms"]);
+      keys(doc, ["title", "columns", "terms", ...(type === "quotation" ? ["layout"] : [])]);
       text(doc.title);
       templateColumns(doc.columns, type);
       arr(doc.terms, 100).forEach(text);

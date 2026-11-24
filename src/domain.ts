@@ -30,7 +30,7 @@ export type ProductColumn = { options?: FieldOption[]; key: string; label: strin
 export type Scheme = { freight?: string; insurance?: string; kind?: 'product'; image?: string; totalLabel?: string; showQuantityTotal?: boolean; aggregateTiers?: boolean; productColumns?: ProductColumn[]; id: string; name: string; condition: string; trade: string; terms: string; products: Product[]; fees: Fee[]; discount: string; extras: Extra[] };
 export type LayoutOptions = { fontSize?: 'compact' | 'standard' | 'large'; margin?: 'compact' | 'standard' | 'wide'; imageSize?: 'small' | 'medium'; columnWidths?: Record<string, number> };
 // logo, note and packingColumns are read by the modern layout; the template editor sets them later.
-export type Template = { logo?: string; note?: { zh: string; vi: string; image: string }; packingColumns?: boolean; layout?: 'dongming' | 'standard' | 'modern' | 'formal'; layoutOptions?: LayoutOptions; id: string; name: string; description: string; accent: string; status: 'published' | 'draft' | 'inactive'; version: number; fields: Extra[]; sections: string[]; paper: 'portrait' | 'landscape' };
+export type Template = { logo?: string; note?: { zh: string; vi: string; image: string }; packingColumns?: boolean; layout?: 'dongming' | 'standard' | 'modern' | 'formal' | 'paramSheet'; layoutOptions?: LayoutOptions; id: string; name: string; description: string; accent: string; status: 'published' | 'draft' | 'inactive'; version: number; fields: Extra[]; sections: string[]; paper: 'portrait' | 'landscape' };
 export type TermItem = { id: string; text: string };
 // An order is stored as a quote record (docType 'order') so it reuses revisions,
 // PDF jobs and translation. Its five documents are views built for rendering.
@@ -59,7 +59,7 @@ export type CompanyTemplate = {
   layout: CompanyProfile['layout']; accent: string; logo: string; layoutOptions: LayoutOptions;
   paper: Template['paper']; language: Language; bankId: string;
   trade: Omit<CompanyDefaults, 'quotationTerms'>; contract: ContractDefaults;
-  docs: Record<DocType, DocTemplate>; labels: TemplateLabels;
+  docs: Record<DocType, DocTemplate> & {quotation: DocTemplate & {layout?: 'paramSheet'}}; labels: TemplateLabels;
 };
 export type DocumentSettings = { layout?: 'formal' | 'dongming'; accent?: string; seller: SellerKey; profiles: Record<SellerKey, SellerProfile>; partner?: { name: string; address: string }; contract?: ContractDefaults };
 // The order record holds every field; a document view keeps the ones it prints.

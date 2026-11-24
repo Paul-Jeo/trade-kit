@@ -2,7 +2,7 @@ import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {docTypes} from '../src/company-templates.ts';
 import {layoutLanguages, newCompany} from '../src/companies.ts';
-import {docPrefixes, createOrder} from '../src/documents.ts';
+import {companyDocumentLayout, docPrefixes, createOrder} from '../src/documents.ts';
 import {initialWorkspace, type CompanyTemplate, type DocType, type Language} from '../src/domain.ts';
 import {translationFields, type Localization} from '../src/localization.ts';
 import {buildRenderInput} from './render-input.ts';
@@ -61,6 +61,8 @@ async function sampleOrder(draft: CompanyTemplate) {
   const product = q.schemes[0].products[0];
   Object.assign(product, {name: '示例玻璃瓶', spec: '透明玻璃 · 500 mL', model: 'EX-500', hsCode: '701090',
     quantity: '120', unit: '个', price: '2.50', image: await exampleBottle()});
+  if (template.docs.quotation.layout === 'paramSheet')
+    product.params = [{id: 'model', name: '型号', value: product.model}, {id: 'capacity', name: '容量', value: '500 mL'}];
   Object.assign(product.packing!, {perCarton: '12', length: '40', width: '30', height: '25',
     netPerCarton: '3', grossPerCarton: '4'});
   return q;
@@ -69,7 +71,7 @@ async function sampleOrder(draft: CompanyTemplate) {
 export async function previewCompanyTemplate(body: unknown, signal: AbortSignal) {
   const {template, docType, language} = (body ?? {}) as {template?: CompanyTemplate; docType?: DocType; language?: Language};
   if (!template || typeof template !== 'object' || !docType || !docTypes.includes(docType) ||
-    !language || !layoutLanguages(template.layout).includes(language)) {
+    !language || !layoutLanguages(companyDocumentLayout(template, docType) === 'dongming' ? 'dongming' : 'formal').includes(language)) {
     throw new ApiError(400, '请选择这份单据可用的预览语言。');
   }
   const q = await sampleOrder(template);

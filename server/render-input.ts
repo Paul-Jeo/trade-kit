@@ -1,16 +1,44 @@
 import {applyTranslations, usesEnglishIdentity, type Localization} from '../src/localization.ts';
-import type {DocType, Quote} from '../src/domain.ts';
-import {documentTemplate, documentView, packingSummary} from '../src/documents.ts';
+import type {DocType, Product, Quote} from '../src/domain.ts';
+import {companyDocumentLayout, documentTemplate, documentView, packingSummary} from '../src/documents.ts';
+
+const sharesPreviousBlock = (row: Product, previous?: Product) =>
+  row.block && previous?.block?.id === row.block.id;
+
+function selectedImages(q: Quote) {
+  if (q.doc?.showImages === false) return [];
+  const rows = q.schemes[0].products;
+  return rows.flatMap((row, i) =>
+    sharesPreviousBlock(row, rows[i - 1]) ? [] : row.printImages?.slice(0, 3) ?? []);
+}
+
+export async function loadParamSheetImages(q: Quote, read: (ids: string[]) => Promise<ReadonlyMap<string, string>>) {
+  const ids = [...new Set(selectedImages(q))];
+  return ids.length ? read(ids) : new Map<string, string>();
+}
 
 // Shared by the worker and database-free pipeline tests.
 // A localization without a language is Vietnamese, as saved before other languages existed.
-export function buildRenderInput(q: Quote, layout: Quote['template']['layout'], localization?: Localization, view?: DocType) {
+export function buildRenderInput(q: Quote, layout: Quote['template']['layout'], localization?: Localization, view?: DocType, images: ReadonlyMap<string, string> = new Map()) {
   const language = localization?.language ?? "vi";
   const source = localization ? applyTranslations(q, localization.entries, language) : q;
   // English, Spanish, German and French print the snapshot's English name and address as saved.
   if (localization && usesEnglishIdentity(language)) source.company = {...source.company, name: q.company.nameEn ?? "", address: q.company.addressEn ?? ""};
   const shown: Quote = view ? documentView(source, view) : source;
-  if (q.docType === "order") shown.template = {...shown.template, layout: documentTemplate(q, view)?.layout ?? layout};
+  if (q.docType === "order") {
+    const template = documentTemplate(q, view);
+    shown.template = {...shown.template, layout: template ? companyDocumentLayout(template, view) : layout};
+  }
+  if (view === 'quotation' && shown.template.layout === 'paramSheet') {
+    const rows = shown.schemes[0].products;
+    const missing = selectedImages(shown).some(id => !images.has(id));
+    shown.schemes[0].products = rows.map((row, i) => row.printImages === undefined ? row : {
+      ...row,
+      printImages: shown.doc?.showImages === false || sharesPreviousBlock(row, rows[i - 1])
+        ? [] : row.printImages.slice(0, 3).flatMap(id => images.get(id) ?? []),
+    });
+    return {...shown, ...(localization ? {_language: language, _companyZh: q.company} : {}), _missingPrintImages: missing};
+  }
   // A contract prints Chinese and Vietnamese side by side, so it keeps both versions.
   const translated = view === "contract" ? {...documentView(q, "contract"), template: shown.template, _vi: shown} : localization ? {...shown, _language: language} : shown;
   // Packing totals are calculated once in TypeScript so the editor and PDF agree.
