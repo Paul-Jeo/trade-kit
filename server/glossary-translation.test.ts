@@ -139,6 +139,19 @@ test('a second Spanish order reuses product memory with zero provider requests a
  assert.ok(parameterEntries(b).every(e=>e.origin==='glossary'&&e.glossaryId&&e.glossaryRevision===1));
 });
 
+test('a library product name and spec are remembered with its parameters',async t=>{
+ const f=fixture(t);
+ const named=()=>{const q=f.order([param('表面','磨砂')]);Object.assign(q.schemes[0].products[0],{name:'刮刀钻头',spec:'三翼'});return q;};
+ const pick=(loc:Localization)=>loc.entries.filter(e=>/\/(name|spec\/line\/0)$/.test(e.id)&&e.id.includes('/product/')).map(e=>e.text);
+ const a=await f.translate(named());
+ assert.equal(f.requests.length,1);
+ const q=named();q.schemes[0].products[0].id='other-row';
+ const b=await f.translate(q);
+ assert.equal(f.requests.length,1);
+ assert.deepEqual(pick(b),pick(a));
+ assert.equal(pick(b).length,2);
+});
+
 test('650 parameter fields above the raw character limit can all resolve from memory',async t=>{
  const f=fixture(t);
  const params=Array.from({length:325},(_,i)=>param('特'.repeat(100)+i,'值'.repeat(100)+i,`param-${i}`));

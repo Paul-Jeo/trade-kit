@@ -111,11 +111,12 @@ export function translationFields(q: Quote, language: TranslationLanguage = 'vi'
   s.fees.forEach((f,fi)=>add(`${prefix}/fee/${f.id}`,[...root,'fees',fi,'name'],f.name,'附加费用名称'));
   s.products.forEach((p,pi)=>{
    const pp=[...root,'products',pi];const id=`${prefix}/product/${p.id}`;
-   add(`${id}/name`,[...pp,'name'],p.name,'产品名称');
-   p.spec.split('\n').forEach((source,line)=>{if(source.trim())fields.push({id:`${id}/spec/line/${line}`,path:[...pp,'spec'],source,context:'产品规格',mode:'translate',line});});
+   // A library product's name and spec are remembered with its parameters, so every order words it the same.
+   const libraryId=order?p.libraryId??p.picked?.libraryId:undefined;
+   add(`${id}/name`,[...pp,'name'],p.name,'产品名称','translate',libraryId);
+   p.spec.split('\n').forEach((source,line)=>{if(source.trim())fields.push({id:`${id}/spec/line/${line}`,path:[...pp,'spec'],source,context:'产品规格',mode:'translate',line,...(libraryId?{libraryId}:{})});});
    if(order)p.params?.forEach((param,i)=>{
     const prefix=`product/${p.id}/param/${param.id}`;
-    const libraryId=p.libraryId??p.picked?.libraryId;
     add(`${prefix}/name`,[...pp,'params',i,'name'],param.name,'参数名称','translate',libraryId);
     add(`${prefix}/value`,[...pp,'params',i,'value'],param.value,`参数值：${param.name}`,'translate',libraryId);
    });
