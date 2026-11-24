@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-2026-11-25 · 澄清完成（第 1 轮 5 题，都按推荐）；宪法分期表已改；计划、验收步骤、任务清单已写。一致性检查（run 624）8 条全部采纳，已改进计划、任务、验收步骤。下一步：派 T001–T002。等 Yuri 的事：上线（全部做完后）。
+2026-11-25 · T001–T002 已实现。4 组老订单保护测试在实现前通过，10 项阶段测试通过。类型检查和构建通过。全量测试有 3 项受沙箱限制，PostgreSQL 无法启动。T001 待补验开放访问冻结测试。下一步由 Claude 审查并接入界面（T003–T006）。上线待 Yuri 确认。
 
 **输入**：`specs/005-order-stages/` 下的 spec.md、plan.md、quickstart.md
 
@@ -18,7 +18,7 @@
 
 ## 第 2 阶段：阶段模块（Codex）
 
-- [ ] T002 `src/order-stage.ts`（plan.md 第 1 节全部函数，含 `stageNewRow`、`setBought`）；`createOrder` 写 `stage:'quote'`；`copyOrder` 按开关回到报价；`server/validation.ts` 校验 `doc.stage`；配 `src/order-stage.test.ts`（含 F-02 计数、F-04 模板和客户、F-05 全仅报价、F-06 三条新增入口、F-08 开关关时复制不变）
+- [x] T002 `src/order-stage.ts`（plan.md 第 1 节全部函数，含 `stageNewRow`、`setBought`）；`createOrder` 写 `stage:'quote'`；`copyOrder` 按开关回到报价；`server/validation.ts` 校验 `doc.stage`；配 `src/order-stage.test.ts`（含 F-02 计数、F-04 模板和客户、F-05 全仅报价、F-06 三条新增入口、F-08 开关关时复制不变）
 
 ## 第 3 阶段：界面（Claude 写）
 

@@ -1,5 +1,5 @@
 import Decimal from 'decimal.js';
-import {phase2} from './features.ts';
+import {phase2, phase4} from './features.ts';
 import {companiesOf, companySnapshot, findCompany, orderCompanyId, upgradeCompanyWorkspace} from './companies.ts';
 import {createQuote, orderProductColumns, product, scheme, today, uid, validDecimal, type BankInfo, type Company, type CompanyProfile, type CompanyTemplate, type Data, type DocEntry, type DocType, type DocumentSettings, type PackingInfo, type Product, type Quote, type SellerKey, type SellerProfile, type Template, type TemplateLabels, type TradeDocument} from './domain.ts';
 
@@ -55,6 +55,7 @@ export function createOrder(template: Template, data: Data, companyId?: string, 
   const c = chosen.contract;
   const entry = (type: DocType): DocEntry => ({ number: `${docPrefixes[type]}${serial}`, date: q.date, ...(type === 'quotation' || type === 'proforma' ? { validUntil: '' } : {}), terms: chosen.docs[type].terms.filter(text => text.trim()).map(text => ({id: uid(), text})) });
   q.doc = { seller: profile.id, sellerRegistration: '', buyerAddress: '', buyerRegistration: '',
+    ...(phase4.enabled ? {stage: 'quote'} : {}),
     incoterm: chosen.trade.incoterm, payment: chosen.trade.payment, leadTime: chosen.trade.leadTime, showImages: true, origin: '中国', transport: '', loadingPlace: '', destination: '', vehicle: '', shipDate: '', marks: '',
     place: c.place.zh, prepayment: c.prepayment, inspectionDays: c.inspectionDays, latePolicy: c.latePolicy.zh, law: c.law.zh, forum: c.forum.zh, supplement: '',
     // Confirmed Vietnamese for defaults travels with the order, so later setting edits do not change it.
@@ -76,6 +77,10 @@ export function copyOrder(source: Quote, data: Data): Quote {
   const q = structuredClone(source); const date = today(); const serial = nextOrderSerial(data.quotes, date);
   q.id = uid(); q.number = `OR-${serial}`; q.date = date; q.revision = 1; q.previewRevision = 0; q.updated = new Date().toISOString();
   q.doc!.copiedFrom = {id: source.id, number: source.number}; delete q.doc!.label;
+  if (phase4.enabled) {
+    q.doc!.stage = 'quote';
+    q.schemes[0].products.forEach(p => { delete p.quoteOnly; });
+  }
   q.schemes[0].products.forEach(p => { p.id = uid(); p.extras.forEach(f => f.id = uid()); }); q.schemes[0].fees.forEach(f => f.id = uid());
   for (const t of docTypes) { const e = q.doc!.docs![t]; e.number = `${docPrefixes[t]}${serial}`; e.date = date; e.terms = e.terms.map(x => ({ ...x, id: uid() })); }
   return q;

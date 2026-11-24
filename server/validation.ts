@@ -360,8 +360,9 @@ export function validateData(value: unknown, checkCompanies = true): Data {
   const order = (q: any) => {
     if (q.docType !== "order") fail("单据类型无效");
     const v = q.doc;
-    keys(v, ["seller", "bank", "showImages", "knownVi", "docs", "label", "copiedFrom", "templates", "title", "packingColumns", "customerPick", "language", ...orderTexts]);
+    keys(v, ["seller", "bank", "showImages", "knownVi", "docs", "label", "copiedFrom", "templates", "title", "packingColumns", "customerPick", "language", "stage", ...orderTexts]);
     if (v.language !== undefined && !languages.includes(v.language)) fail("订单默认语言无效");
+    if (v.stage !== undefined && !["quote", "deal", "shipping"].includes(v.stage)) fail("订单阶段无效");
     if (v.customerPick !== undefined) {
       const pick = v.customerPick;
       keys(pick, ["customerId", "version", "fields"]);

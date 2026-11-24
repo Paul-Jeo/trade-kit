@@ -1,11 +1,14 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {columnsFor, addProductColumn, setProductField, moveColumn, reorderColumn, removeProductColumn, totals, schemeTotalLabel, seed, product, quoteIssues, company, quoteErrors} from './domain.ts';
-import {copyOrder, createOrder, defaultDocumentSettings, orderProducts, orderRecordView, documentView, emptyPacking, formatMeasure, orderProduct, packingRow, packingSummary, orderLayout, orderLayoutIn, fillOrderZalo, fillSeller} from './documents.ts';
+import {copyOrder, createOrder, docTypes, defaultDocumentSettings, orderProducts, orderRecordView, documentView, emptyPacking, formatMeasure, orderProduct, packingRow, packingSummary, orderLayout, orderLayoutIn, fillOrderZalo, fillSeller} from './documents.ts';
 import {companiesOf, findCompany, newCompany, saveCompany, updateCompany} from './companies.ts';
 import {companyVietnamese} from './company-vietnamese.ts';
 import {translationFields, applyTranslations} from './localization.ts';
 import {validateData} from '../server/validation.ts';
+import {legacyStageBaseline} from '../tests/fixtures/order-stage-legacy.ts';
+import {orderRequirements} from './order-required.ts';
+import {orderProblems} from './order-disclosure.ts';
 
 function order() {
  const d=seed();d.documentSettings=defaultDocumentSettings(d.company);
@@ -17,6 +20,24 @@ function filled() {
  const {d,q}=order();q.customer='Buyer';Object.assign(q.doc!,{law:'中国法律',forum:'贸仲'});
  q.schemes[0].products=[{...orderProduct(),name:'瓶',quantity:'100',price:'1'},{...orderProduct(),name:'瓶',quantity:'500',price:'0.9',quoteOnly:true}];
  return {d,q};
+}
+
+const legacyCases=['blank','mixed','allQuoteOnly','packed'] as const;
+
+function legacyStageFixture(kind: typeof legacyCases[number]) {
+ const {q}=kind==='blank' ? order() : filled();
+ Reflect.deleteProperty(q.doc!, 'stage');
+ q.id='order';q.number='OR-2026112501';q.date='2026-11-25';q.updated='2026-11-25T00:00:00.000Z';
+ q.company={name:'Seller',address:'Example Road',contact:'',phone:'',email:'',zalo:'',partner:'Partner',partnerAddress:'Example Street'};
+ for(const entry of Object.values(q.doc!.docs!)){
+  entry.number=entry.number.replace(/\d+$/, '2026112501');entry.date=q.date;
+  entry.terms.forEach((term,i)=>{term.id=`term-${i+1}`;});
+ }
+ const s=q.schemes[0];s.id='scheme';
+ s.products.forEach((p,i)=>{p.id=`row-${i+1}`;});
+ if(kind==='allQuoteOnly')s.products.forEach(p=>{p.quoteOnly=true;});
+ if(kind==='packed')s.products[0].packing={...emptyPacking(),perCarton:'50',grossPerCarton:'5'};
+ return q;
 }
 
 test('new orders and added order products default to bottles',()=>{
@@ -367,3 +388,16 @@ test('switching and refreshing order templates preserves order terms and bank de
  assert.ok(quoteIssues(documentView(q, 'proforma')).some(i => i.message === '请选择一个可用的收款账号'));
  assert.doesNotThrow(() => validateData({...upgradeCompanyWorkspace(d), quotes: [q]}));
 });
+
+for(const kind of legacyCases){
+ test(`pre-stage order preserves all document views, requirements and problems (${kind})`,()=>{
+  const q=legacyStageFixture(kind), expected=legacyStageBaseline[kind];
+  assert.equal(Object.hasOwn(q.doc!, 'stage'),false);
+  for(const [i,type] of docTypes.entries()){
+   assert.deepEqual(documentView(q,type),expected.views[i],type);
+   assert.deepEqual(orderRequirements(q,type),expected.requirements[i+1],type);
+  }
+  assert.deepEqual(orderRequirements(q),expected.requirements[0]);
+  assert.deepEqual(orderProblems(q),new Map(expected.problems as [string,number][]));
+ });
+}
