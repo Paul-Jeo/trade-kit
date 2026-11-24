@@ -114,6 +114,7 @@ test('worker fallback only sends unfinished text and persists provider while pre
  const fields=translationFields(quote),pending=fields.find(f=>f.source==='待翻译特殊玻璃瓶')!;
  let saved:TranslationEntry[]=fields.filter(f=>f.id!==pending.id).map(f=>({...f,text:f.fixed||f.source,origin:'manual'}));
  const existing=structuredClone(saved);let usage:any,status='';
+ t.mock.method(store, 'glossary', async () => ({}));
  t.mock.method(store.pool,'query',async(sql:string,args:any[])=>{
   if(sql.startsWith('SELECT entries'))return {rows:[{entries:saved}]};
   if(sql.startsWith('UPDATE localizations SET entries')){saved=JSON.parse(args[2]);usage=args[3];status=args[4];return {rowCount:1};}

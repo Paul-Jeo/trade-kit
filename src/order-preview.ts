@@ -21,7 +21,8 @@ export async function preparePreviews(q:Quote,jobs:ReturnType<typeof previewJobs
  await Promise.all(Array.from({length:Math.min(3,jobs.length)},async()=>{
   while(current()&&index<jobs.length){
    const job=jobs[index++];
-   if(cachedPdf(q,job.localization,job.view))continue;
+   const cached=cachedPdf(q,job.localization,job.view);
+   if(cached&&!cached.usesGlossary)continue;
    try{await generatePdf(q,undefined,job.localization,job.view);if(current())changed(job.key);}
    catch{if(current())changed(job.key,true);}
   }

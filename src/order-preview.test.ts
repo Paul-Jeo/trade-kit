@@ -37,6 +37,24 @@ test('cancelled batches stop taking work and failed documents can retry',async t
  assert.equal(failures,4);
 });
 
+test('preparing a translated PDF with glossary references checks for a new server result',async t=>{
+ const q=order();q.schemes[0].products[0].quoteOnly=true;
+ let version=1;const posts:string[]=[];
+ t.mock.method(globalThis,'fetch',async(_url:string,init:RequestInit)=>{
+  const {localizationId}=JSON.parse(init.body as string);
+  const language=localizationId?'vi':'zh';posts.push(language);
+  return new Response(JSON.stringify({id:`${language}-${version}`,pages:[],pageCount:1,...(localizationId?{usesGlossary:true}:{})}));
+ });
+ const jobs=previewJobs(q,loc(q.revision));
+ await preparePreviews(q,jobs,()=>true,()=>{});
+ const old=cachedPdf(q,jobs[1].localization,'quotation');
+ version=2;
+ await preparePreviews(q,jobs,()=>true,()=>{});
+ assert.deepEqual(posts,['zh','vi','vi']);
+ assert.equal(old?.id,'vi-1');
+ assert.equal(cachedPdf(q,jobs[1].localization,'quotation')?.id,'vi-2');
+});
+
 test('retry resumes a failed job and preserves the previous preview until replacement succeeds',async t=>{
  const {previousPdf}=await import('./pdf-client.ts');
  const q=order();let fail=false,retried=false;

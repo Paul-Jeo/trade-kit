@@ -16,6 +16,7 @@ test('worker saves completed translations during 503 failures and retries only u
  const fields=translationFields(quote),pending=fields.find(f=>f.source==='待翻译特殊玻璃瓶')!;
  let saved:TranslationEntry[]=fields.filter(f=>f.id!==pending.id).map(f=>({...f,text:f.fixed||f.source,origin:'manual'}));
  let calls=0,fail=true;const statuses:string[]=[];
+ t.mock.method(store, 'glossary', async () => ({}));
  t.mock.method(store.pool,'query',async(sql:string,args:any[])=>{
   if(sql.startsWith('SELECT entries'))return {rows:[{entries:saved}]};
   if(sql.startsWith('UPDATE localizations SET entries')){saved=JSON.parse(args[2]);statuses.push(args[4]);return {rowCount:1};}

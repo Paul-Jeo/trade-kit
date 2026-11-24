@@ -74,6 +74,7 @@ test('the worker keeps the good lines of a batch, leaves the wrong one empty, an
  Object.assign(q.company, {nameEn: 'Example Co.', addressEn: '1 Road'});
  q.schemes[0].products[0].name = '特殊玻璃瓶'; q.doc!.docs!.proforma.terms[0].text = '数量会有上下百分之十的浮动';
  let saved: TranslationEntry[] = []; const statuses: string[] = []; const sent: string[][] = [];
+ t.mock.method(store, 'glossary', async () => ({}));
  t.mock.method(store.pool, 'query', async (sql: string, args: any[]) => {
   if (sql.startsWith('SELECT entries')) return {rows: [{entries: saved}]};
   if (sql.startsWith('UPDATE localizations SET entries')) { saved = JSON.parse(args[2]); statuses.push(args[4]); return {rowCount: 1}; }

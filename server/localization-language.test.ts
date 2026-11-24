@@ -43,6 +43,7 @@ test('each language reads and reuses only its own translation', async t => {
 
 test('a German job sends the German prompt, keeps the English seller name and stores German entries', async t => {
  const q = order(); let saved: any[] = []; const prior: unknown[] = []; let prompt = '';
+ t.mock.method(store, 'glossary', async () => ({}));
  t.mock.method(store.pool, 'query', async (sql: string, args: any[]) => {
   if (sql.startsWith('SELECT entries')) { prior.push(args[2]); return {rows: []}; }
   if (sql.startsWith('UPDATE localizations SET entries')) { saved = JSON.parse(args[2]); return {rowCount: 1}; }

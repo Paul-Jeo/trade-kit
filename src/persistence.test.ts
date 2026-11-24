@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Persistence, BACKUP_KEY, LEGACY_KEY, mergeDrafts, parseData} from './persistence.ts';
 import {seed} from './domain.ts';
+import {upsert} from './glossary.ts';
 const memory = () => {const m=new Map<string,string>();return {getItem:(k:string)=>m.get(k)??null,setItem:(k:string,v:string)=>{m.set(k,v);},removeItem:(k:string)=>{m.delete(k);}};};
 const response = (value: unknown, status=200) => new Response(JSON.stringify(value),{status});
 test('empty server loads without seeding or writing; legacy stays intact',async()=>{
@@ -68,6 +69,28 @@ test('same quote old base conflicts and preserves the losing local draft',async(
  const original=seed();let remote={revision:1,data:original};const request:typeof fetch=async(_u,o)=>{if(!o)return response(structuredClone(remote));const body=JSON.parse(o.body as string);if(body.baseRevision!==remote.data.quotes[0].revision)return response({error:'conflict'},409);remote={revision:remote.revision+1,data:{...remote.data,quotes:[body.quote]}};return response({quote:body.quote,workspaceRevision:remote.revision});};
  const a=new Persistence(memory(),()=>{},request),b=new Persistence(memory(),()=>{},request);await a.load();await b.load();for(const [p,name]of [[a,'A'],[b,'B']] as const){const d=structuredClone(p.state.data!);d.quotes[0].customer=name;d.quotes[0].revision++;p.edit(d);}
  assert.equal(await a.flush(),true);assert.equal(await b.flush(),false);assert.equal(b.phase,'conflict');assert.equal(b.state.data!.quotes[0].customer,'B');assert.equal(remote.data.quotes[0].customer,'A');
+});
+
+test('a new order saves after a background glossary update without overwriting it',async()=>{
+ const original=seed();let remote={revision:1,data:original};
+ const bases:number[]=[];
+ const p=new Persistence(memory(),()=>{},async(_url,opts)=>{
+  if(!opts)return response(remote);
+  const body=JSON.parse(opts.body as string);
+  bases.push(body.baseRevision);
+  if(body.baseRevision!==remote.revision)return response({error:'conflict'},409);
+  remote={revision:remote.revision+1,data:body.data};return response(remote);
+ });
+ await p.load();
+ const local=structuredClone(original);
+ local.quotes.push({...local.quotes[0],id:'new-order'});
+ p.edit(local);
+ const remembered=upsert(original,{source:'材质',language:'es',text:'Material',scope:'product',productId:'product',origin:'gemini'});
+ remote={revision:2,data:remembered};
+ assert.equal(await p.flush(),true);
+ assert.deepEqual(bases,[1,2]);
+ assert.deepEqual(remote.data.glossary,remembered.glossary);
+ assert.equal(remote.data.quotes.at(-1)?.id,'new-order');
 });
 
 test('quota exhaustion cannot prevent explicit remote recovery; local copy stays downloadable',async()=>{

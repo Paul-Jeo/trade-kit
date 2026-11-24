@@ -26,6 +26,14 @@ const englishDocNames: Record<DocType, string> = { quotation: "Quotation", profo
 export const foreignPdfFilename = (view: DocType, number: string, language: string) =>
   `${englishDocNames[view]}_${number.trim()}_${language.toUpperCase()}.pdf`;
 const languageOf = (localization?: Localization) => localization ? localization.language ?? "vi" : "zh";
+const glossaryRevisionsOf = (localization?: Localization) => {
+  const revisions = new Map<string, number>();
+  for (const e of localization?.entries ?? []) {
+    if (e.origin !== "manual" && e.glossaryId && e.glossaryRevision !== undefined)
+      revisions.set(e.glossaryId, e.glossaryRevision);
+  }
+  return revisions;
+};
 const exec = promisify(execFile);
 // Capture the code this process loaded, not just the Python files read at render
 // time. An old worker must not claim it renders with a newly loaded API pipeline.
@@ -76,6 +84,7 @@ export async function rendererFingerprint(q?: Quote, view?: DocType) {
 export const cacheKey = (q: Quote, fingerprint: string, localization?: Localization, view?: DocType) => {
   // The language is keyed on its own; Vietnamese keys stay as they were before languages were added.
   const { language: _language, ...translation } = localization ?? ({} as Localization);
+  const glossaryRevisions = glossaryRevisionsOf(localization);
   return hash({
     ...(view ? { view } : {}),
     workspaceId,
@@ -84,6 +93,7 @@ export const cacheKey = (q: Quote, fingerprint: string, localization?: Localizat
     contentHash: quoteHash(q),
     language: languageOf(localization),
     ...(localization ? {localizationHash:hash(translation)} : {}),
+    ...(glossaryRevisions.size ? {glossaryHash:hash([...glossaryRevisions].sort(([a], [b]) => a.localeCompare(b)))} : {}),
     template: q.template,
     rendererHash: fingerprint,
   });
@@ -155,6 +165,7 @@ export async function render(
       id,
       language,
       ...(localization ? {localizationId:localization.id,localizationVersion:localization.version} : {}),
+      ...(glossaryRevisionsOf(localization).size ? {usesGlossary: true} : {}),
       filename: view === "contract" ? `${docName}_${number.trim()}_中越对照.pdf` : language === "vi" ? `${docName}_${number.trim()}_越南语版.pdf` : language === "zh" ? chinesePdfFilename(number, docName) : foreignPdfFilename(view!, number, language),
       ...(view ? { view, number } : {}),
       url: `/api/pdf/${id}/quote.pdf`,

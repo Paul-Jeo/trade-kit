@@ -78,6 +78,7 @@ export function mergeDrafts(remote: Data, local: Data, recovery = false): Data {
 }
 const same = (a:unknown,b:unknown) => canonical(a)===canonical(b);
 const config = (d:Data) => {const {quotes:_quotes,...rest}=d;return rest;};
+const splitGlossary = ({glossary,glossaryRevision,...rest}:Data) => ({glossary:{glossary,glossaryRevision},rest});
 export class Persistence {
   state: State = {revision: 0, data: null};
   quotesOnly = false;
@@ -138,6 +139,7 @@ export class Persistence {
     return this.running;
   }
   private async saveLoop() {
+    let glossaryRetried = false;
     while (this.dirty && this.state.data) {
       const version = this.generation; const snapshot = structuredClone(this.state);
       this.phase = 'saving'; this.emit();
@@ -150,7 +152,13 @@ export class Persistence {
         const previous=quote?baseline.data!.quotes.find(q=>q.id===quote.id)!:undefined;
         const r=await this.request(quote?`/api/quotes/${encodeURIComponent(quote.id)}`:'/api/state',{method:quote?'PATCH':'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(quote?{baseRevision:previous!.revision,quote}:{baseRevision:snapshot.revision,data:local})});
         if(r.status===401 && typeof window!=='undefined')window.dispatchEvent(new Event('trade-kit-session-expired'));
-        if(r.status===409){this.phase='conflict';this.error='其他页面已保存更新。本页内容仍保留，未覆盖已保存内容。';this.backup();this.emit();return false;}
+        if(r.status===409){
+          if(!quote && !glossaryRetried && await this.rebaseGlossary()) {
+            glossaryRetried=true;
+            continue;
+          }
+          this.phase='conflict';this.error='其他页面已保存更新。本页内容仍保留，未覆盖已保存内容。';this.backup();this.emit();return false;
+        }
         if(!r.ok){let detail='';try{detail=(await r.json()).error;}catch{}throw new Error(detail||'无法保存，请检查连接后重试');}
         if(quote) {
           const saved=await r.json();if(saved.quote?.id!==quote.id || !Number.isSafeInteger(saved.workspaceRevision))throw new Error('报价保存结果无法确认');
@@ -173,6 +181,21 @@ export class Persistence {
       } catch(e) { this.phase = 'failed'; this.error = e instanceof Error ? e.message : '保存失败'; this.backup(); this.emit(); return false; }
     }
     this.phase = this.state.data ? 'saved' : 'empty'; this.error = ''; this.backupError = ''; this.emit(); return true;
+  }
+  private async rebaseGlossary() {
+    if(!this.baseline.data || !this.state.data) return false;
+    const response=await this.request('/api/state');
+    if(!response.ok) return false;
+    const remote=await response.json() as State;
+    if(!remote.data || !Number.isSafeInteger(remote.revision) || remote.revision<=this.baseline.revision) return false;
+    const base=splitGlossary(this.baseline.data), latest=splitGlossary(remote.data);
+    const local=this.state.data;
+    // A background translation may advance the revision while this page is editing.
+    if(!same(base.rest,latest.rest) || same(base.glossary,latest.glossary) || !same(base.glossary,splitGlossary(local).glossary)) return false;
+    this.baseline=structuredClone(remote);
+    this.state={revision:remote.revision,data:{...local,...latest.glossary}};
+    this.backup();
+    return true;
   }
   async resolveConflict(keepCopies: boolean) {
     if (this.recovering || this.running) return false;

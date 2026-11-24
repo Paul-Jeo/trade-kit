@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { findCompany, upgradeCompanyWorkspace } from "../src/companies.ts";
 import { defaultCompanyTemplate } from "../src/company-templates.ts";
 import type { Data, Quote } from "../src/domain.ts";
+import type { GlossaryData } from "../src/glossary.ts";
 import { collectImages } from "./images.ts";
 import { persistImage } from "./asset-store.ts";
 import { ApiError, checkQuoteCompanies, validateData, workspaceCompanyIds } from "./validation.ts";
@@ -31,6 +32,7 @@ export const quoteHash = (q: Quote) => {
 // Members can save an approved appearance with an order, as with the old accent.
 const companyAppearance = (q?: Quote) => hash([q?.companyTemplate ?? null, q?.doc?.templates ?? {}]);
 const quoteMetadata = (q: Quote) => ({ updated: q.updated, previewRevision: q.previewRevision });
+const selectGlossary = "SELECT data->'glossary' AS glossary,data->'glossaryRevision' AS \"glossaryRevision\" FROM workspace_state WHERE workspace_id=$1";
 export class Store {
   pool: pg.Pool;
   ready?: Promise<void>;
@@ -90,6 +92,21 @@ export class Store {
     return r.rows.length
       ? { revision: Number(r.rows[0].revision), data: r.rows[0].data }
       : { revision: 0, data: null };
+  }
+  async glossary(db: Pick<pg.PoolClient, "query"> = this.pool): Promise<GlossaryData> {
+    const {rows} = await db.query(selectGlossary, [workspaceId]);
+    return rows[0] ?? {};
+  }
+  async updateGlossary(c: pg.PoolClient, update: (current: GlossaryData) => GlossaryData) {
+    // Read after taking the same lock as workspace saves, then write only the changed glossary.
+    const {rows} = await c.query(selectGlossary + " FOR UPDATE", [workspaceId]);
+    if (!rows.length) throw new ApiError(409, "工作区尚未保存，请刷新后重试");
+    const current = rows[0];
+    const next = update(current);
+    if (next !== current) await c.query(
+      "UPDATE workspace_state SET revision=revision+1,data=data||$2::jsonb WHERE workspace_id=$1",
+      [workspaceId, next],
+    );
   }
   async template(c: pg.PoolClient, t: any, role = "admin") {
     const { status: _s, ...content } = t;
@@ -237,10 +254,10 @@ export class Store {
       return { revision: revision + 1, data };
     });
   }
-  async quote(id: string) {
-    await this.migrate();
+  async quote(id: string, c?: pg.PoolClient) {
+    if (!c) await this.migrate();
     // Return only this quote, not every quote and embedded image in the workspace.
-    const result = await this.pool.query(
+    const result = await (c ?? this.pool).query(
       `SELECT w.revision, (r.data-'updated'-'previewRevision')||h.metadata AS quote
        FROM quote_heads h
        JOIN quote_revisions r ON r.workspace_id=h.workspace_id AND r.quote_id=h.quote_id AND r.revision=h.revision

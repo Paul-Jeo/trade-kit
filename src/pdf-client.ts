@@ -3,7 +3,7 @@ import {documentTemplate, documentView} from './documents.ts';
 import type {TranslationLanguage} from './localization.ts';
 // A translated PDF names its localization; the language travels with it (Vietnamese when absent).
 export type PdfLocalization = {id:string;version:number;language?:TranslationLanguage};
-export type PdfResult = { language?: "zh" | TranslationLanguage; localizationId?: string; localizationVersion?: number; createdAt?: string; id: string; filename: string; url: string; downloadUrl: string; pageCount: number; pages: {url: string; width: number; height: number}[]; warnings: string[]; revision: number; sha256: string; rendererVersion: string };
+export type PdfResult = { language?: "zh" | TranslationLanguage; localizationId?: string; localizationVersion?: number; usesGlossary?: boolean; createdAt?: string; id: string; filename: string; url: string; downloadUrl: string; pageCount: number; pages: {url: string; width: number; height: number}[]; warnings: string[]; revision: number; sha256: string; rendererVersion: string };
 export type PdfProgress = 'queued' | 'running';
 type Job = {jobId:string;status:PdfProgress|'succeeded'|'failed';result?:PdfResult;error?:string};
 export class PdfJobError extends Error {jobId:string;constructor(message:string,jobId:string){super(message);this.jobId=jobId;}}
@@ -72,7 +72,8 @@ async function pollJob(jobId:string,report:(s:PdfProgress)=>void):Promise<PdfRes
 export function generatePdf(quote:Quote,onProgress?:(s:PdfProgress)=>void,localization?:PdfLocalization,view?:DocType):Promise<PdfResult> {
  const {previewRevision:_previewRevision,...snapshot}=quote;const body=JSON.stringify({quote:snapshot,...(view?{view}:{}),...(localization?{language:localization.language??"vi",localizationId:localization.id,localizationVersion:localization.version}:{})});
  const key=pdfKey(quote,localization,view);
- const cached=completed.get(key);if(cached)return Promise.resolve(cached);
+ // The server checks referenced glossary revisions before reusing these PDFs.
+ const cached=completed.get(key);if(cached&&!cached.usesGlossary)return Promise.resolve(cached);
  return shared(key,onProgress,report=>limited(async()=>{
   try{
   const failed=failedJobs.get(key);

@@ -7,8 +7,9 @@ export type GlossaryEntry = {
   productId?: string; origin: Origin; updated: string; revision: number; history: HistoryEntry[];
 };
 type GlossaryInput = Omit<GlossaryEntry, 'id' | 'updated' | 'revision' | 'history'>;
+export type GlossaryData = Pick<Data, 'glossary' | 'glossaryRevision'>;
 
-export function lookup(data: Data, source: string, language: Language, productId?: string): GlossaryEntry | undefined {
+export function lookup(data: GlossaryData, source: string, language: Language, productId?: string): GlossaryEntry | undefined {
   const entries = data.glossary ?? [];
   const matches = (entry: GlossaryEntry) => entry.source === source && entry.language === language;
   return (productId === undefined ? undefined : entries.find(entry =>
@@ -16,7 +17,7 @@ export function lookup(data: Data, source: string, language: Language, productId
     ?? entries.find(entry => entry.scope === 'term' && matches(entry));
 }
 
-function save(data: Data, value: GlossaryInput, at: string, previous?: GlossaryEntry): Data {
+function save<T extends GlossaryData>(data: T, value: GlossaryInput, at: string, previous?: GlossaryEntry): T {
   const entries = data.glossary ?? [];
   const entry: GlossaryEntry = {...value, id: previous?.id ?? uid(), updated: at,
     revision: (previous?.revision ?? 0) + 1,
@@ -26,7 +27,7 @@ function save(data: Data, value: GlossaryInput, at: string, previous?: GlossaryE
     glossary: previous ? entries.map(item => item.id === previous.id ? entry : item) : [...entries, entry]};
 }
 
-export function upsert(data: Data, value: GlossaryInput, at = new Date().toISOString()): Data {
+export function upsert<T extends GlossaryData>(data: T, value: GlossaryInput, at = new Date().toISOString()): T {
   const productId = value.scope === 'product' ? value.productId : undefined;
   if (value.scope === 'product' && !productId?.trim()) throw new Error('请选择库产品');
   const previous = data.glossary?.find(entry => entry.scope === value.scope &&

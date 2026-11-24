@@ -29,8 +29,8 @@ export function englishIdentityProblem(q: Quote, language: Language): string | u
  if (!missing.length) return undefined;
  return `这张订单还没有英文${missing.length === 2 ? '名称和地址' : missing[0] === 'name' ? '名称' : '地址'}，请先补上，再出${languageNames[language]}单据。`;
 }
-export type TranslationField = { id: string; path: (string | number)[]; source: string; context: string; mode: 'translate' | 'preserve'; fixed?: string; line?: number };
-export type TranslationEntry = TranslationField & { text: string; origin: 'fixed' | 'preserved' | 'gemini' | 'deepseek' | 'manual' };
+export type TranslationField = { id: string; path: (string | number)[]; source: string; context: string; mode: 'translate' | 'preserve'; fixed?: string; line?: number; libraryId?: string };
+export type TranslationEntry = TranslationField & { text: string; origin: 'fixed' | 'preserved' | 'gemini' | 'deepseek' | 'manual' | 'glossary'; glossaryId?: string; glossaryRevision?: number };
 export type Localization = { id: string; quoteId: string; revision: number; version: number; status: 'queued' | 'running' | 'succeeded' | 'failed'; entries: TranslationEntry[]; error?: string; usage?: { input: number; output: number; requests: number; elapsedMs: number; reused: number }; model: string; language?: TranslationLanguage };
 // The seller name and address never go to the translation service. Vietnamese prefers the
 // order's Vietnamese, then the confirmed text of the original sellers, then English;
@@ -53,10 +53,10 @@ export function translationFields(q: Quote, language: TranslationLanguage = 'vi'
  const fields:TranslationField[]=[];const vi=language==='vi';
  const order=q.docType==='order';
  const companyTemplate=order&&q.companyTemplate;
- const add=(id:string,path:(string|number)[],source:string,context:string,mode:TranslationField['mode']='translate')=>{
+ const add=(id:string,path:(string|number)[],source:string,context:string,mode:TranslationField['mode']='translate',libraryId?:string)=>{
   if(!source.trim())return;
   const known=vi&&mode==='translate'?fixed[source.trim()] || structuredVietnamese(source):undefined;
-  fields.push({id,path,source,context,mode,...(known ? {fixed:known} : {})});
+  fields.push({id,path,source,context,mode,...(known ? {fixed:known} : {}),...(libraryId ? {libraryId} : {})});
  };
  const extras=(fs:Extra[],path:(string|number)[],prefix:string)=>fs.forEach((f,i)=>{
   if(f.showInPdf===false || !f.value.trim())return;
@@ -113,6 +113,12 @@ export function translationFields(q: Quote, language: TranslationLanguage = 'vi'
    const pp=[...root,'products',pi];const id=`${prefix}/product/${p.id}`;
    add(`${id}/name`,[...pp,'name'],p.name,'产品名称');
    p.spec.split('\n').forEach((source,line)=>{if(source.trim())fields.push({id:`${id}/spec/line/${line}`,path:[...pp,'spec'],source,context:'产品规格',mode:'translate',line});});
+   if(order)p.params?.forEach((param,i)=>{
+    const prefix=`product/${p.id}/param/${param.id}`;
+    const libraryId=p.libraryId??p.picked?.libraryId;
+    add(`${prefix}/name`,[...pp,'params',i,'name'],param.name,'参数名称','translate',libraryId);
+    add(`${prefix}/value`,[...pp,'params',i,'value'],param.value,`参数值：${param.name}`,'translate',libraryId);
+   });
    // Other languages need the plural after any quantity but one ("1,200 Pieces").
    add(`${id}/unit`,[...pp,'unit'],p.unit,vi?'计量单位':Number(p.quantity)===1?'计量单位（数量是 1，用单数）':'计量单位（数量不是 1，用复数）');
    if(p.packing)add(`${id}/packing`,[...pp,'packing','packing'],p.packing.packing,'包装方式');
@@ -120,8 +126,13 @@ export function translationFields(q: Quote, language: TranslationLanguage = 'vi'
   });
  });return fields;
 }
-export function sameField(a:TranslationField,b:TranslationField){return a.source===b.source&&a.context===b.context&&a.mode===b.mode&&a.fixed===b.fixed&&a.line===b.line;}
-export function entriesMatch(q:Quote,entries:TranslationEntry[],language:TranslationLanguage='vi'){const fields=translationFields(q,language);return fields.length===entries.length&&fields.every(f=>entries.some(e=>e.id===f.id&&sameField(f,e)&&!!e.text.trim()&&(!f.id.startsWith('company/')||!f.fixed||e.text===f.fixed)));}
+export function sameField(a:TranslationField,b:TranslationField){return a.source===b.source&&a.context===b.context&&a.mode===b.mode&&a.fixed===b.fixed&&a.line===b.line&&a.libraryId===b.libraryId;}
+export function entriesMatch(q:Quote,entries:TranslationEntry[],language:TranslationLanguage='vi'){
+ const fields=translationFields(q,language);const byId=new Map(entries.map(e=>[e.id,e]));
+ return fields.length===entries.length&&byId.size===entries.length&&fields.every(f=>{
+  const e=byId.get(f.id);return e&&sameField(f,e)&&!!e.text.trim()&&(!f.id.startsWith('company/')||!f.fixed||e.text===f.fixed);
+ });
+}
 export function applyTranslations(q:Quote,entries:TranslationEntry[],language:TranslationLanguage='vi'):Quote {
  const result=structuredClone(q);result.schemes.forEach(s=>{s.productColumns=structuredClone(columnsFor(s));});
  const current=translationFields(q,language);const map=new Map(entries.map(e=>[e.id,e]));
