@@ -16,10 +16,11 @@ import {PersistenceUI, usePersistence} from './PersistenceUI';
 import {PdfHistory} from './PdfHistory';
 import {useEffect, useState, type ReactNode} from 'react';
 import {Link, NavLink, Navigate, Route, Routes, useNavigate, useParams, useLocation} from 'react-router-dom';
-import {ArrowLeft, Books, CheckCircle, FileText, GearSix, Plus, Receipt, Translate} from '@phosphor-icons/react';
+import {AddressBook, ArrowLeft, Books, CheckCircle, FileText, GearSix, Plus, Receipt, Translate} from '@phosphor-icons/react';
 import {ProductLibraryPage} from './ProductLibrary';
 import {GlossaryPage} from './GlossaryPage';
-import {phase2} from './features';
+import {phase2, phase3} from './features';
+import {CustomerLibraryPage} from './CustomerLibrary';
 import './library.css';
 import {company as initialCompany, type Quote} from './domain';
 
@@ -53,7 +54,7 @@ function WorkspaceApp() {
   const value = { data, setData, updateQuote, saveState, flush, notify: setToast };
   if (ready && (picking || !company)) return <Store.Provider value={value}><PersistenceUI store={store} canInitialize={user.role === "admin"} /><CompanyPicker notice={picking ? '' : notice} onChoose={choose} onCancel={picking && company ? () => setPicking(false) : undefined}/>{toastNode}</Store.Provider>;
   const accountMenu = !openAccess && <div className="account-menu"><span>{user.name}</span><button className="btn quiet" onClick={async()=>{if(!(await confirmDiscard()))return;if(await flush()){try{await logout();}catch(e){setToast(readableError(e instanceof Error?e.message:'','退出失败，请重试。'));}}else setToast('请先保存订单，再退出登录');}}>退出</button></div>;
-  return <Store.Provider value={value}><ScrollReset /><div className="app-shell workbench-shell"><a className="skip-link" href="#main-content">跳到主要内容</a>{company ? <CompanyContext.Provider value={{company, switchCompany: () => void switchCompany()}}><OrderSidebar>{accountMenu}</OrderSidebar><main className="main-shell" id="main-content"><PersistenceUI store={store} canInitialize={user.role === "admin"} />{ready && <Routes><Route path="/" element={<CurrentOrderRoute />} /><Route path="/records" element={<RecordsPage />} />{phase2.enabled && <><Route path="/library" element={<ProductLibraryPage />} /><Route path="/glossary" element={<GlossaryPage />} /></>}<Route path="/quotes" element={<Navigate to="/records" replace />} /><Route path="/quotes/*" element={<Navigate to="/records" replace />} /><Route path="/orders" element={<Navigate to="/records" replace />} /><Route path="/orders/new" element={<NewOrderRoute />} /><Route path="/orders/:id/history" element={<HistoryRoute />} /><Route path="/orders/:id/:section" element={<OrderRoute />} /><Route path="/orders/:id" element={<OrderRoute />} /><Route path="/settings" element={<Settings />} /><Route path="*" element={<Navigate to="/" replace />} /></Routes>}</main></CompanyContext.Provider> : <main className="main-shell" id="main-content"><PersistenceUI store={store} canInitialize={user.role === "admin"} />{accountMenu}</main>}{toastNode}</div></Store.Provider>;
+  return <Store.Provider value={value}><ScrollReset /><div className="app-shell workbench-shell"><a className="skip-link" href="#main-content">跳到主要内容</a>{company ? <CompanyContext.Provider value={{company, switchCompany: () => void switchCompany()}}><OrderSidebar>{accountMenu}</OrderSidebar><main className="main-shell" id="main-content"><PersistenceUI store={store} canInitialize={user.role === "admin"} />{ready && <Routes><Route path="/" element={<CurrentOrderRoute />} /><Route path="/records" element={<RecordsPage />} />{phase2.enabled && <><Route path="/library" element={<ProductLibraryPage />} /><Route path="/glossary" element={<GlossaryPage />} /></>}{phase3.enabled && <Route path="/customers" element={<CustomerLibraryPage />} />}<Route path="/quotes" element={<Navigate to="/records" replace />} /><Route path="/quotes/*" element={<Navigate to="/records" replace />} /><Route path="/orders" element={<Navigate to="/records" replace />} /><Route path="/orders/new" element={<NewOrderRoute />} /><Route path="/orders/:id/history" element={<HistoryRoute />} /><Route path="/orders/:id/:section" element={<OrderRoute />} /><Route path="/orders/:id" element={<OrderRoute />} /><Route path="/settings" element={<Settings />} /><Route path="*" element={<Navigate to="/" replace />} /></Routes>}</main></CompanyContext.Provider> : <main className="main-shell" id="main-content"><PersistenceUI store={store} canInitialize={user.role === "admin"} />{accountMenu}</main>}{toastNode}</div></Store.Provider>;
 }
 
 function NotFound() { return <div className="page"><Empty title="没有找到这份记录"><Link className="btn primary" to="/records">返回订单记录</Link></Empty></div>; }
@@ -88,6 +89,7 @@ function OrderSidebar({children}: {children: ReactNode}) {
       <NavLink to="/records"><Receipt size={16}/>订单记录</NavLink>
       {phase2.enabled && <><NavLink to="/library"><Books size={16}/>产品库</NavLink>
       <NavLink to="/glossary"><Translate size={16}/>术语和译法</NavLink></>}
+      {phase3.enabled && <NavLink to="/customers"><AddressBook size={16}/>客户</NavLink>}
       {current && <><div className="sidebar-order"><small>当前订单</small><strong>{current.number}</strong>{current.customer && <span>{current.customer}</span>}</div>
       <div className="nav-group">订单联动</div>
       {linkedSections.map(([key, label], i) => <NavLink key={key} to={link(key)} className={key === 'buyer' && location.pathname.endsWith('/seller') ? 'active' : undefined}><span className="nav-step">{i + 1}</span>{label}{count(key)}</NavLink>)}

@@ -9,7 +9,8 @@ import {cachedPdf,pdfKey} from './pdf-client';
 import {AddFieldModal} from './AddFieldModal';
 import {OrderProductFields} from './OrderProductFields';
 import {LibraryPickerButton, LibraryRowExtras} from './OrderLibrary';
-import {phase2} from './features';
+import {phase2, phase3} from './features';
+import {OrderCustomerBar} from './OrderCustomer';
 import {companyOrders, filterOrders, readDateFilter, saveDateFilter, type DateFilter} from './order-records';
 import {languageNames, layoutLanguages, orderCompany} from './companies';
 import {useCompany} from './current-company';
@@ -272,6 +273,7 @@ function BuyerStep({q, edit, editDoc}: StepProps) {
   const d = q.doc!;
   return <>
     <Panel title="买方">
+      {phase3.enabled && <OrderCustomerBar q={q} edit={edit}/>}
       <div className="form-grid two">
         <Input label="买方名称" required value={q.customer} onChange={v => edit(x => x.customer = v)}/>
         <Input label="地址" value={d.buyerAddress} onChange={v => editDoc(x => x.buyerAddress = v)}/>
@@ -451,7 +453,7 @@ function PreviewStep({q, doc, pick, saved, ready, onReady, onLocate, single=fals
   const template = documentTemplate(q, doc);
   const languageKey = `${doc}:${template?.id}:${template?.revision}`;
   const [selected, setSelected] = useState<{key: string; language: Language}>();
-  const language = previewLanguage(languages, selected?.key === languageKey ? selected.language : undefined, template?.language, orderCompany(data, q)?.language);
+  const language = previewLanguage(languages, selected?.key === languageKey ? selected.language : undefined, template?.language, orderCompany(data, q)?.language, phase3.enabled ? q.doc?.language : undefined);
   const setPicked = (language: Language) => setSelected({key: languageKey, language});
   // The contract is Chinese–Vietnamese; downloads pair Chinese with the chosen translation.
   const translating: TranslationLanguage = doc === 'contract' || language === 'zh' ? 'vi' : language;

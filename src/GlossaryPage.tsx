@@ -4,6 +4,7 @@ import type {Language} from './domain';
 import {edit, historyPage, restore, upsert, type GlossaryEntry} from './glossary';
 import {languageNames} from './companies';
 import {useStore} from './store-context';
+import {phase3} from './features';
 import {Badge, Btn, Empty, Modal} from './ui';
 
 const languages = ['en', 'es', 'de', 'fr', 'vi'] as const satisfies readonly Language[];
@@ -13,7 +14,8 @@ const PAGE = 50;
 
 export function GlossaryPage() {
   const {data, setData, notify} = useStore();
-  const entries = data.glossary ?? [];
+  const entries = (data.glossary ?? []).filter(e => phase3.enabled || e.scope !== 'customer');
+  const customers = new Map((data.customers ?? []).map(c => [c.id, c.name || '未命名客户']));
   const products = new Map((data.productLibrary ?? []).map(p => [p.id, p.name || '未命名产品']));
   const [language, setLanguage] = useState<string>('all'), [scope, setScope] = useState<string>('all'), [query, setQuery] = useState('');
   const [page, setPage] = useState(1), [editing, setEditing] = useState<{id: string; text: string} | null>(null);
@@ -21,7 +23,7 @@ export function GlossaryPage() {
   const filtered = useMemo(() => {
     const words = query.trim().toLowerCase();
     return entries.filter(e => (language === 'all' || e.language === language)
-      && (scope === 'all' || (scope === 'term' ? e.scope === 'term' : e.productId === scope))
+      && (scope === 'all' || (scope === 'term' ? e.scope === 'term' : scope === 'customer' ? e.scope === 'customer' : e.productId === scope))
       && (!words || `${e.source} ${e.text}`.toLowerCase().includes(words)))
       .sort((a, b) => b.updated.localeCompare(a.updated));
   }, [entries, language, scope, query]);
@@ -30,6 +32,8 @@ export function GlossaryPage() {
     if (!editing) return;
     const text = editing.text.trim();
     if (!text) { notify('译文不能为空'); return; }
+    // Validate on the current data first: a customer address must keep its numbers.
+    try { edit(data, editing.id, text); } catch (e) { notify(e instanceof Error ? e.message : '没能保存这个译法'); return; }
     setData(d => edit(d, editing.id, text)); setEditing(null); notify('已改好：以后出单都用这个译法，已下载的 PDF 不变');
   };
   const usedProducts = [...new Set(entries.flatMap(e => e.productId ? [e.productId] : []))];
@@ -42,7 +46,7 @@ export function GlossaryPage() {
     <div className="glossary-filters">
       <label className="library-search"><MagnifyingGlass size={16} aria-hidden/><input type="search" placeholder="搜中文或外文" value={query} onChange={e => { setQuery(e.target.value); setPage(1); }} aria-label="搜索术语"/></label>
       <label className="form-field inline"><span>语言</span><select value={language} onChange={e => { setLanguage(e.target.value); setPage(1); }}><option value="all">全部语言</option>{languages.map(l => <option key={l} value={l}>{languageNames[l]}</option>)}</select></label>
-      <label className="form-field inline"><span>范围</span><select value={scope} onChange={e => { setScope(e.target.value); setPage(1); }}><option value="all">全部</option><option value="term">通用术语</option>{usedProducts.map(id => <option key={id} value={id}>产品：{products.get(id) ?? '已不在产品库'}</option>)}</select></label>
+      <label className="form-field inline"><span>范围</span><select value={scope} onChange={e => { setScope(e.target.value); setPage(1); }}><option value="all">全部</option><option value="term">通用术语</option>{phase3.enabled && entries.some(e => e.scope === 'customer') && <option value="customer">客户地址</option>}{usedProducts.map(id => <option key={id} value={id}>产品：{products.get(id) ?? '已不在产品库'}</option>)}</select></label>
       <span className="glossary-count">{filtered.length} 条</span>
     </div>
     {!entries.length ? <Empty title="还没有记住的译法"><p>出单翻译产品参数后会自动记在这里；也可以先手动加常用术语。</p></Empty>
@@ -58,14 +62,14 @@ export function GlossaryPage() {
                 <span className="row-actions"><Btn onClick={() => setEditing(null)}>取消</Btn><Btn primary type="submit">保存</Btn></span>
               </form>
             : <button type="button" className="glossary-text-button" onClick={() => setEditing({id: e.id, text: e.text})} title="点一下修改">{e.text}</button>}</td>
-          <td>{e.scope === 'term' ? '通用' : products.get(e.productId!) ?? '已不在产品库'}</td>
+          <td>{e.scope === 'term' ? '通用' : e.scope === 'customer' ? `客户：${customers.get(e.customerId!) ?? '已不在客户资料'}` : products.get(e.productId!) ?? '已不在产品库'}</td>
           <td><Badge color={e.origin === 'manual' ? 'green' : ''}>{originNames[e.origin]}</Badge></td>
           <td className="glossary-time">{time(e.updated)}</td>
           <td><Btn quiet onClick={() => setHistory(e.id)} disabled={!e.history.length}><ClockCounterClockwise size={15}/>{e.history.length ? `记录 ${e.history.length}` : '无记录'}</Btn></td>
         </tr>)}</tbody>
       </table></div>}
     {pages > 1 && <nav className="pager" aria-label="翻页"><Btn disabled={page <= 1} onClick={() => setPage(p => p - 1)}>上一页</Btn><span>第 {Math.min(page, pages)} / {pages} 页</span><Btn disabled={page >= pages} onClick={() => setPage(p => p + 1)}>下一页</Btn></nav>}
-    {history && <HistoryModal entry={entries.find(e => e.id === history)!} onClose={() => setHistory(null)} onRestore={index => { setData(d => restore(d, history, index)); notify('已恢复这个译法'); setHistory(null); }}/>}
+    {history && <HistoryModal entry={entries.find(e => e.id === history)!} onClose={() => setHistory(null)} onRestore={index => { try { restore(data, history, index); } catch (e) { notify(e instanceof Error ? e.message : '没能恢复'); return; } setData(d => restore(d, history, index)); notify('已恢复这个译法'); setHistory(null); }}/>}
     {adding && <AddTerm onClose={() => setAdding(false)} onAdd={(source, lang, text) => {
       if (entries.some(e => e.scope === 'term' && e.language === lang && e.source === source)) { notify('这个术语已经有了，请在列表里修改'); return; }
       setData(d => upsert(d, {source, language: lang, text, scope: 'term', origin: 'manual'})); setAdding(false); notify('术语已加上');
