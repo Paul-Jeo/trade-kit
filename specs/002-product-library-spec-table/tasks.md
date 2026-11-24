@@ -28,7 +28,7 @@
 
 - [ ] T004 [US2] 类型：`src/domain.ts` 加 `LibraryProduct`、`ParamRow`、`Data.productLibrary`、`Product.libraryId/params/images/printImages`；`src/product-library.ts`（新）及 `Variant`、`Product.block/variantOf/picked`；纯函数：新建、复制、停用、恢复（每次保存 version+1）、选入订单（深复制，带规格的插入几行同组）、合块拆块、存回产品库（只写相对 picked.snapshot 改过的字段，库已改的同字段列为冲突、默认保留库值）、选印图（最多 3 张，默认第一张）；配测试 `src/product-library.test.ts`（含 51 张图入库印 3 张、选入后库价改 1600 再存回参数不会把价改回 1500）
 - [ ] T005 [US2] 后端：`server/validation.ts`、`server/store.ts` 白名单和校验加 `productLibrary` 及订单新字段（上限见 plan.md；图片张数不设上限）；配测试写进现有校验测试
-- [ ] T006 [US3] 数据：`Data.glossary`、`GlossaryEntry` 及、`glossaryRevision` 及纯函数（查、写、改、历史全部保留、分页读、恢复任一条）放 `src/glossary.ts`（新），配测试
+- [ ] T006 [US3] 数据：`Data.glossary`、`GlossaryEntry`、`glossaryRevision` 及纯函数（查、写、改、历史全部保留、分页读、恢复任一条）放 `src/glossary.ts`（新），配测试
 - [ ] T007 [US3] 翻译接入：`server/localization-service.ts`、`src/localization.ts` 里参数名和值进翻译字段；先查产品记忆、再查通用术语、查到的不调用翻译不计次；翻完和手改的写回记忆；越南语 `fixed` 优先级不变；入口顺序按 plan.md 第 3 节（fixed → 产品记忆 → 术语 → 剩余才计 600 项和每日额度，超 600 分批）；订单译文记下所用术语 revision，出 PDF 前刷新变过的术语，`glossaryRevision` 进 PDF 缓存键（`server/render-service.ts`）；配测试：第二张订单同产品同语言翻译调用为零；参数超 600 项全部命中记忆能出单；改术语后同一订单重出用新译法、手改过的不被覆盖
 
 ## 第 5 阶段：参数表版式（US4，Codex）
