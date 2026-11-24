@@ -11,7 +11,8 @@ export const stageDocs: Record<Stage, DocType[]> = {
 };
 
 const shippingFields = ['transport', 'loadingPlace', 'destination', 'vehicle', 'shipDate', 'marks'] as const;
-const dealFields = ['buyerRegistration', 'place', 'prepayment', 'balance', 'inspectionDays', 'latePolicy', 'law', 'forum', 'supplement'] as const;
+// The tax number is left out: picking a saved customer fills it before any deal.
+const dealFields = ['place', 'prepayment', 'balance', 'inspectionDays', 'latePolicy', 'law', 'forum', 'supplement'] as const;
 
 export function inferStage(q: Quote): Stage {
   const products = q.schemes[0].products;

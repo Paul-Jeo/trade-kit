@@ -41,12 +41,14 @@ test('legacy inference uses each deal field and ignores quote defaults and the b
   const q = legacyOrder();
   Object.assign(q.doc!, {incoterm: 'FOB', payment: 'T/T', leadTime: '30 天', bank: {...q.doc!.bank, account: '1234'}});
   assert.equal(inferStage(q), 'quote');
-  for (const key of ['buyerRegistration', 'place', 'prepayment', 'balance', 'inspectionDays', 'latePolicy', 'law', 'forum', 'supplement'] as const) {
+  // A tax number arrives with a saved customer during the quote, so it says nothing about a deal.
+  assert.equal(inferStage({...q, doc: {...q.doc!, buyerRegistration: 'TAX-01'}}), 'quote');
+  for (const key of ['place', 'prepayment', 'balance', 'inspectionDays', 'latePolicy', 'law', 'forum', 'supplement'] as const) {
     assert.equal(inferStage({...q, doc: {...q.doc!, [key]: '填写'}}), 'deal', key);
     assert.equal(inferStage({...q, doc: {...q.doc!, [key]: '  '}}), 'quote', key);
   }
   q.schemes[0].products.length = 0;
-  q.doc!.buyerRegistration = 'TEST';
+  q.doc!.place = 'TEST';
   assert.equal(inferStage(q), 'deal', 'an empty product list is not all quote-only');
 });
 
@@ -75,7 +77,8 @@ test('new orders stay in quote with template contract defaults and a customer ta
   const customer = createCustomer({name: 'Buyer', address: '', contact: '', phone: '', registration: 'TAX-01', email: '', note: ''});
   const picked = pickCustomer(order(), customer).order;
   assert.equal(picked.doc!.buyerRegistration, 'TAX-01');
-  assert.equal(inferStage(picked), 'deal');
+  // Even without a saved stage, a customer's tax number alone keeps the order in quote.
+  assert.equal(inferStage(picked), 'quote');
   assert.equal(orderStage(picked), 'quote');
 });
 

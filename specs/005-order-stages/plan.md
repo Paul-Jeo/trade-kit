@@ -27,8 +27,8 @@
 - `inferStage(q)`（老订单，FR-007）：
   - 任一产品 `packing` 里除 `packing`（包装方式）外有值，或 `transport`/`loadingPlace`/`destination`/`vehicle`/`shipDate`/`marks` 有值 → `shipping`；
   - 否则全部产品都是 `quoteOnly`（老系统里只能出报价单）→ `quote`（F-05）；
-  - 否则任一产品 `quoteOnly` 为真，或 `buyerRegistration`、`place`、`prepayment`、`balance`、`inspectionDays`、`latePolicy`、`law`、`forum`、`supplement` 有值 → `deal`；
-  - 否则 `quote`。（`bank` 由模板带入，不算依据；`leadTime`、`incoterm`、`payment` 报价也用，不算依据。）
+  - 否则任一产品 `quoteOnly` 为真，或 `place`、`prepayment`、`balance`、`inspectionDays`、`latePolicy`、`law`、`forum`、`supplement` 有值 → `deal`；
+  - 否则 `quote`。（`bank` 由模板带入、`buyerRegistration` 由客户资料带入（T008 实测发现），都不算依据；`leadTime`、`incoterm`、`payment` 报价也用，不算依据。）
 - `orderStage(q)` = `q.doc.stage ?? inferStage(q)`；非订单（旧报价单）返回 `undefined`。
 - 新建订单（`createOrder`）明确写 `stage: 'quote'`，不走推断——模板预填的合同默认值、客户的税号都不会让新订单跳到成交（F-04）。
 - 成交、发货阶段新增产品（手填、复制一行、从产品库带入）默认 `quoteOnly=true`，卡片上可切“客户也买了”；`setBought(q, ids)` 供成交阶段重新调整买了哪几款（F-06）。新增入口：`src/OrderWizard.tsx` 的 `addRow`、复制行，`src/product-library.ts` 的 `pickIntoOrder` 调用处——统一走 `stageNewRow(q, row)`。
