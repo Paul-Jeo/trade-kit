@@ -232,6 +232,17 @@ def money(v, currency):
 
 def fmt(v,currency): return f'{v:,.0f}' if currency=='VND' else f'{v:,.2f}'
 
+NARROW_NBSP='\u202f'
+NUMBER_SEPARATORS={'de':str.maketrans(',.','.,'),'es':str.maketrans(',.','.,'),'fr':str.maketrans(',.',NARROW_NBSP+',')}
+
+def num(value, places=None):
+    value=Decimal(value)
+    text=format(value,',f' if places is None else f',.{places}f')
+    return text.translate(NUMBER_SEPARATORS.get(LANGUAGE,{}))
+
+def formal_money(value,currency):
+    return num(value,0 if currency=='VND' else 2)
+
 def table(rows,widths,header_rows=0,style=None,grid=True):
     t=Table(rows,colWidths=widths,repeatRows=header_rows,splitByRow=1,splitInRow=1,hAlign='LEFT')
     t.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('LEFTPADDING',(0,0),(-1,-1),8),('RIGHTPADDING',(0,0),(-1,-1),8),('TOPPADDING',(0,0),(-1,-1),4),('BOTTOMPADDING',(0,0),(-1,-1),4)]+([('GRID',(0,0),(-1,-1),.45,LINE)] if grid else [])+(style or [])))
@@ -713,6 +724,7 @@ class FormalText(Flowable):
         return sum(pdfmetrics.stringWidth(ch,font,size)+tracking for ch,font,size,color,tracking in chars)-(chars[-1][4] if chars else 0)
     @staticmethod
     def boundary(left,right):
+        if LANGUAGE=='fr' and NARROW_NBSP in (left[0],right[0]):return False
         if right[0] in FORMAL_NO_START or left[0] in FORMAL_NO_END:return False
         return left[0].isspace() or right[0].isspace() or bool(FORMAL_CJK.search(left[0]+right[0])) or left[0] in '-/×'
     def wrap(self,width,height):
@@ -733,7 +745,7 @@ class FormalText(Flowable):
                     # A long identifier may break, but closing punctuation stays with its predecessor.
                     while stop>start+1 and (source[stop][0] in FORMAL_NO_START or source[stop-1][0] in FORMAL_NO_END):stop-=1
             line=source[start:stop]
-            while line and line[-1][0].isspace():line.pop()
+            while line and line[-1][0].isspace() and not (LANGUAGE=='fr' and line[-1][0]==NARROW_NBSP):line.pop()
             self.lines.append(line);start=stop
             if start<len(source) and source[start][0]=='\n':start+=1
             else:
@@ -1024,9 +1036,9 @@ def formal_product_widths(cols,products,custom,custom_value,cur,width):
             qty=Decimal(p['quantity'] or 0)
             value=custom_value(p,key) if key in custom else {
                 'index':f'{i+1:02d}','hs':p.get('hsCode',''),
-                'quantity':f'{qty:,f} '+p['unit'] if p['quantity'] else '',
-                'price':fmt(money(p['price'],cur),cur) if p['price'] else '',
-                'amount':fmt(money(qty*Decimal(p['price'] or 0),cur),cur) if p['price'] and p['quantity'] else '',
+                'quantity':num(qty)+' '+p['unit'] if p['quantity'] else '',
+                'price':formal_money(money(p['price'],cur),cur) if p['price'] else '',
+                'amount':formal_money(money(qty*Decimal(p['price'] or 0),cur),cur) if p['price'] and p['quantity'] else '',
             }.get(key,p.get(key,''))
             if not is_image:values.extend(str(value).splitlines())
         header=FormalText.measure(formal_p(formal_local(label),6.75,True).glyphs())+10
@@ -1075,6 +1087,14 @@ def check_glyphs(q):
 
 def render_formal(q,target):
     if LANGUAGE not in ('zh','vi') and not foreign():raise ValueError('不支持的语言')
+    if LANGUAGE=='fr':
+        # Older Latin fonts lack U+202F. Use their space glyph with a narrow advance and keep U+202F in the PDF text.
+        code=ord(NARROW_NBSP)
+        for name in ('latin','latin_bold','latin_serif'):
+            face=pdfmetrics.getFont(name).face
+            if code not in face.charToGlyph:
+                face.charToGlyph[code]=face.charToGlyph[32]
+                face.charWidths[code]=min(200,face.getCharWidth(32))
     if foreign():check_glyphs(q)
     validate_select_fields(q)
     layout=FormalLayout(q,target);w=layout.w;c=layout.c;d=q['doc'];co=q['company'];cur=q['currency'];packing=DOC=='packing'
@@ -1136,13 +1156,14 @@ def render_formal(q,target):
     rows=[[heading(key,label,cw-9) for (key,label,_),cw in zip(cols,widths)]]
     for cell,(key,_,_) in zip(rows[0],cols):
         if key in ('quantity','price','amount','cartons','volume','grossWeight','netWeight'):cell.style.alignment=TA_RIGHT
+    packing_measures=('cartons','volume','grossWeight','netWeight')
     subtotal=Decimal(0);quantity={}
     for i,p in enumerate(products):
         qty=Decimal(p['quantity'] or 0)
         quantity[p['unit']]=quantity.get(p['unit'],Decimal(0))+qty
         amount=Decimal(0) if packing else money(qty*Decimal(p['price'] or '0'),cur)
         subtotal+=amount
-        values={'index':f'{i+1:02d}','name':p['name'],'model':p['model'],'spec':p['spec'],'hs':p.get('hsCode',''),'quantity':(f'{qty:,f} '+p['unit']) if p['quantity'] else '', 'price':fmt(money(p['price'],cur),cur) if p['price'] and not packing else '', 'amount':fmt(amount,cur) if p['price'] and p['quantity'] else ''}
+        values={'index':f'{i+1:02d}','name':p['name'],'model':p['model'],'spec':p['spec'],'hs':p.get('hsCode',''),'quantity':(num(qty)+' '+p['unit']) if p['quantity'] else '', 'price':formal_money(money(p['price'],cur),cur) if p['price'] and not packing else '', 'amount':formal_money(amount,cur) if p['price'] and p['quantity'] else ''}
         if packing:
             k=p['packing'];values.update(summary['rows'][i]);values['pack']=k.get('packing','');values['perCarton']=k.get('perCarton','');values['size']='×'.join(k[x] for x in ('length','width','height')) if all(k.get(x) for x in ('length','width','height')) else ''
         row=[]
@@ -1153,15 +1174,24 @@ def render_formal(q,target):
             value=custom_value(p,key) if key in custom else values.get(key,'')
             if key in custom and custom[key]['type']=='image':
                 row.append(image(value,max(12,widths[len(row)]-9),36) if value else '');continue
-            if key in ('cartons','volume','grossWeight','netWeight') and value:value=format(Decimal(value),',f')
+            if key in packing_measures and value:value=num(value)
+            if key=='perCarton' and foreign() and re.fullmatch(r'[0-9]+(?:\.[0-9]+)?',value):value=num(value)
             cell=formal_p(value,8.25,bold=key=='amount',align=TA_RIGHT if numeric else TA_LEFT)
             if key in ('hs','model') and value:
                 size=min(8.25,8.25*(widths[len(row)]-9)/max(1,FormalText.measure(cell.glyphs())))
                 cell=formal_p(value,max(6,size))
             row.append(cell)
         rows.append(row)
-    totals={'index':'','name':formal_local('合计'),'quantity':summary['totals']['quantity'] if packing else ' / '.join(f'{v:,f} {u}' for u,v in quantity.items()),'amount':fmt(subtotal,cur)}
-    if packing:totals.update(summary['totals'])
+    totals={'index':'','name':formal_local('合计'),'quantity':' / '.join(num(v)+' '+u for u,v in quantity.items()),'amount':formal_money(subtotal,cur)}
+    if packing:
+        totals.update(summary['totals'])
+        if foreign():
+            for key in packing_measures:
+                if totals[key]:totals[key]=num(totals[key])
+            if totals['quantity']:
+                # The packing summary supplies an English-formatted count followed by the unit.
+                count,separator,unit=totals['quantity'].partition(' ')
+                totals['quantity']=num(count.replace(',',''))+separator+unit
     rows.append([formal_p(totals.get(key,''),7.125,True,align=TA_LEFT if key=='name' else TA_RIGHT) for key,_,_ in cols])
     if cols:
         itemtable=formal_table(rows,widths,[('BACKGROUND',(0,0),(-1,0),c['navy-deep']),('LINEBELOW',(0,1),(-1,-1),.5,c['rule']),('BACKGROUND',(0,-1),(-1,-1),c['paper-tint']),('LINEABOVE',(0,-1),(-1,-1),1,c['rule-strong'])],repeat=1,pad=4.5)
@@ -1169,9 +1199,9 @@ def render_formal(q,target):
     closing=[]
     if not packing:
         fees=[(f['name'],money(f['amount'],cur)) for f in s['fees'] if str(f['amount']).strip()];discount=money(s.get('discount'),cur);charges=[(label,en,money(s[key],cur)) for key,label,en in [('freight','运费','Freight'),('insurance','保险费','Insurance')] if s.get(key,'').strip()];grand=subtotal+sum((v for _,v in fees),Decimal(0))-discount+sum((v for _,_,v in charges),Decimal(0))
-        lines=[(formal_mixed('小计' if DOC=='quotation' else '货值','Subtotal' if DOC=='quotation' else 'Goods value',7.875),fmt(subtotal,cur))]+[(formal_p(name,7.875,color=c['ink-muted']),fmt(v,cur)) for name,v in fees]+([(formal_mixed('折扣','Discount',7.875),'− '+fmt(discount,cur))] if discount else [])
-        lines += [(formal_mixed(label,en,7.875),fmt(v,cur)) for label,en,v in charges]
-        tr=[[a,formal_p(b,7.875,align=TA_RIGHT)] for a,b in lines]+[[formal_p(formal_local('报价合计' if DOC=='quotation' else '发票总额')+english_caption(' Total'),8.25,True,color=c['ink']),formal_p(cur+' '+fmt(grand,cur),12.75,serif=True,color=c['navy'],align=TA_RIGHT,leading=16.5)]]
+        lines=[(formal_mixed('小计' if DOC=='quotation' else '货值','Subtotal' if DOC=='quotation' else 'Goods value',7.875),formal_money(subtotal,cur))]+[(formal_p(name,7.875,color=c['ink-muted']),formal_money(v,cur)) for name,v in fees]+([(formal_mixed('折扣','Discount',7.875),'− '+formal_money(discount,cur))] if discount else [])
+        lines += [(formal_mixed(label,en,7.875),formal_money(v,cur)) for label,en,v in charges]
+        tr=[[a,formal_p(b,7.875,align=TA_RIGHT)] for a,b in lines]+[[formal_p(formal_local('报价合计' if DOC=='quotation' else '发票总额')+english_caption(' Total'),8.25,True,color=c['ink']),formal_p(cur+' '+formal_money(grand,cur),12.75,serif=True,color=c['navy'],align=TA_RIGHT,leading=16.5)]]
         total=formal_table(tr,[87,108],[('LINEABOVE',(0,-1),(-1,-1),1,c['rule-strong']),('TOPPADDING',(0,-1),(-1,-1),6)],pad=0)
         total=[total,Spacer(1,2.25),FormalRule(195,c['rule-strong'],hair=True)]
         words=[formal_label('大写金额'),Spacer(1,3),formal_p(amount_in_words(grand,cur),7.125,True)] if DOC in ('proforma','commercial') else []
@@ -1180,7 +1210,7 @@ def render_formal(q,target):
     else:
         tt=summary['totals'];stats=[]
         for label,key,unit in [('箱数','cartons','CTNS'),('净重','netWeight','KG'),('毛重','grossWeight','KG'),('体积','volume','CBM')]:
-            if tt.get(key):stats.append([formal_label(label),formal_p(format(Decimal(tt[key]),',f')+' '+unit,9.75,True,align=TA_RIGHT)])
+            if tt.get(key):stats.append([formal_label(label),formal_p(num(tt[key])+' '+unit,9.75,True,align=TA_RIGHT)])
         closing+=layout.panels(stats)
     remarks=[t['text'].strip() for t in q.get('sharedTerms',[]) if t['text'].strip()]
     if DOC=='quotation':

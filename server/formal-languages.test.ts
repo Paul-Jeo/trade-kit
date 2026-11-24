@@ -1,5 +1,5 @@
 // Phase 001 (T020): English, Spanish, German and French print in the formal layout of the
-// quotation, PI, CI and packing list, with complete fixed labels and unchanged numbers.
+// quotation, PI, CI and packing list, with complete fixed labels and locale-specific numbers.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
@@ -35,6 +35,17 @@ function localization(q: Quote, language: TranslationLanguage): Localization {
  return {id: `test-${language}`, quoteId: q.id, revision: q.revision, version: 1, status: 'succeeded', model: 'test', entries, language};
 }
 const flat = (pages: string[]) => pages.join('\n').replace(/\s+/g, '');
+const printedNumbers = {
+ zh: {quantity: '1,200', price: '1.25', amount: '1,500.00'},
+ en: {quantity: '1,200', price: '1.25', amount: '1,500.00'},
+ es: {quantity: '1.200', price: '1,25', amount: '1.500,00'},
+ de: {quantity: '1.200', price: '1,25', amount: '1.500,00'},
+ fr: {quantity: '1200', price: '1,25', amount: '1500,00'},
+};
+function printedValues(view: DocType, language: keyof typeof printedNumbers) {
+ const {quantity, price, amount} = printedNumbers[language];
+ return ['GJ-500/A', quantity, ...(view === 'packing' ? ['50', 'EXAMPLE/2026'] : [price, amount]), ...(view === 'commercial' ? ['EXAMPLE/2026'] : [])];
+}
 
 test('each new language has every fixed label of the formal layout and no Chinese in it', () => {
  const code = `import importlib.util,json,sys
@@ -54,19 +65,19 @@ print(json.dumps({'keys':list(m.FORMAL_KEYS),'vi':list(m.FORMAL_VI),'viUsed':use
  }
 });
 
-test('four languages print four documents with the same numbers and models as Chinese', () => {
+test('four languages print four documents with localized numbers and the same models as Chinese', () => {
  const q = order(); const dir = mkdtempSync(join(tmpdir(), 'formal-languages-'));
  try {
   for (const view of views) {
    render(currentRenderer, buildRenderInput(q, 'formal', undefined, view), dir, `zh-${view}`);
    const zh = flat(pdfText(join(dir, `zh-${view}`, 'quote.pdf')));
-   const values = ['GJ-500/A', '1,200', ...(view === 'packing' ? ['50', 'EXAMPLE/2026'] : ['1.25', '1,500.00']), ...(view === 'commercial' ? ['EXAMPLE/2026'] : [])];
-   for (const value of values) assert.ok(zh.includes(value.replace(/\s+/g, '')), `zh ${view}: ${value}`);
+   for (const value of printedValues(view, 'zh')) assert.ok(zh.includes(value), `zh ${view}: ${value}`);
    for (const language of languages) {
     const name = `${language}-${view}`;
     render(currentRenderer, buildRenderInput(q, 'formal', localization(q, language), view), dir, name);
     const text = flat(pdfText(join(dir, name, 'quote.pdf')));
-    for (const value of values) assert.ok(text.includes(value.replace(/\s+/g, '')), `${name}: ${value}`);
+    for (const value of printedValues(view, language)) assert.ok(text.includes(value), `${name}: ${value}`);
+    if (view === 'packing') assert.equal(text.split(printedNumbers[language].quantity+'pcs').length - 1, 2, `${name}: row and total quantities`);
     assert.ok(text.includes('ExampleMachineryCo.,Ltd.'), `${name}: English seller name`);
     if (view !== 'packing') assert.ok(text.includes(longWord), `${name}: a long word wraps without being cut`);
     if (view === 'proforma' || view === 'commercial') assert.ok(text.includes('SAYUSDOLLARSONETHOUSANDFIVEHUNDREDONLY.'), `${name}: English amount in words`);

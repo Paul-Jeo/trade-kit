@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-2026-11-24 · 规格澄清完成（两轮 11 题）；一致性检查（run 606）8 条问题已改进计划和任务：图片不设上限、共图分组和并排规格、超长块续页、术语历史全留、存回只写改动并查冲突、术语变更刷新旧单、记忆先于 600 项上限、向前回退。下一步：T001 起派 Codex。等 Yuri 的事：上线（全部做完后）。
+2026-11-24 · 规格澄清完成（两轮 11 题）；一致性检查（run 606）8 条问题已改进计划和任务：图片不设上限、共图分组和并排规格、超长块续页、术语历史全留、存回只写改动并查冲突、术语变更刷新旧单、记忆先于 600 项上限、向前回退。T001–T003 完成（数字按语言书写，沙箱外 279/279）。下一步：T004–T006。等 Yuri 的事：上线（全部做完后）。
 
 **输入**：`specs/002-product-library-spec-table/` 下的 spec.md、plan.md、quickstart.md
 
@@ -14,15 +14,15 @@
 
 ## 第 1 阶段：准备
 
-- [ ] T001 基线：`npm run build`，沙箱外 `LC_ALL=en_US.UTF-8 npm test`，通过数记进 `specs/002-product-library-spec-table/验收记录.md`（新建）
+- [x] T001 基线：`npm run build`，沙箱外 `LC_ALL=en_US.UTF-8 npm test`，通过数记进 `specs/002-product-library-spec-table/验收记录.md`（新建）
 
 ## 第 2 阶段：先锁住不能变的
 
-- [ ] T002 [US1] 保护测试：现有订单的中文、越南语五份单据 PDF 文字和页数在本期前后一致（新测试文件 `server/phase2-guard.test.ts`，用 `tests/freeze/` 现有样本订单）；旧报价单、越南语冻结测试不改
+- [x] T002 [US1] 保护测试：现有订单的中文、越南语五份单据 PDF 文字和页数在本期前后一致（新测试文件 `server/phase2-guard.test.ts`，用 `tests/freeze/` 现有样本订单）；旧报价单、越南语冻结测试不改
 
 ## 第 3 阶段：数字按语言书写（US1，Codex）
 
-- [ ] T003 [US1] `server/pdf/render.py` 加 `num()`，正式版式里所有金额、数量、合计、箱数体积重量改走它（plan.md 第 1 节列的行号，以及同类写法全部搜出来）；配测试 `server/number-format.test.ts`：英、德、西、法四种的单价、合计、费用、装箱单数量字符串；VND 无小数
+- [x] T003 [US1] `server/pdf/render.py` 加 `num()`，正式版式里所有金额、数量、合计、箱数体积重量改走它（plan.md 第 1 节列的行号，以及同类写法全部搜出来）；配测试 `server/number-format.test.ts`：英、德、西、法四种的单价、合计、费用、装箱单数量字符串；VND 无小数
 
 ## 第 4 阶段：数据和后端（US2、US3，Codex）
 
