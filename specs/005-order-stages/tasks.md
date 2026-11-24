@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-2026-11-25 · T001–T002 已实现。4 组老订单保护测试在实现前通过，10 项阶段测试通过。类型检查和构建通过。全量测试有 3 项受沙箱限制，PostgreSQL 无法启动。T001 待补验开放访问冻结测试。下一步由 Claude 审查并接入界面（T003–T006）。上线待 Yuri 确认。
+2026-11-25 · 澄清完成（5 题都按推荐）；一致性检查（run 624）8 条全部采纳。T001–T002 完成（阶段模块、老订单保护测试；沙箱外 341/341，计数改为按内容去重）。下一步：界面 T003–T006。等 Yuri 的事：上线（全部做完后）。
 
 **输入**：`specs/005-order-stages/` 下的 spec.md、plan.md、quickstart.md
 
@@ -14,7 +14,7 @@
 
 ## 第 1 阶段：先锁住不能变的
 
-- [ ] T001 保护测试：没有 `doc.stage` 的老订单五份单据视图（`documentView`）、`orderRequirements`、`orderProblems` 和现在逐项相同；冻结测试全过
+- [x] T001 保护测试：没有 `doc.stage` 的老订单五份单据视图（`documentView`）、`orderRequirements`、`orderProblems` 和现在逐项相同；冻结测试全过
 
 ## 第 2 阶段：阶段模块（Codex）
 
