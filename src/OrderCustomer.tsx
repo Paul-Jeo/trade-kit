@@ -17,11 +17,15 @@ export function OrderCustomerBar({q, edit}: {q: Quote; edit: (fn: (x: Quote) => 
   const linked = pick ? customers.find(c => c.id === pick.customerId) : undefined;
   const changes = changedFields(q);
   const [picking, setPicking] = useState(false), [twin, setTwin] = useState<Customer | null>(null), [writing, setWriting] = useState(false);
-  const replaceOrder = (next: Quote) => edit(x => { Object.assign(x, next); });
 
   function choose(customer: Customer) {
-    const {order, currencyKept} = pickIntoOrder(q, customer);
-    replaceOrder(order); setPicking(false); setTwin(null);
+    // Apply to the latest stored order, never a copy of the rendered one: revision and other fields stay current.
+    const {currencyKept} = pickIntoOrder(q, customer);
+    edit(x => {
+      const {order} = pickIntoOrder(x, customer);
+      Object.assign(x, {customer: order.customer, customerContact: order.customerContact, phone: order.phone, currency: order.currency, doc: order.doc});
+    });
+    setPicking(false); setTwin(null);
     notify(currencyKept && customer.currency !== q.currency
       ? `已填入“${customer.name}”。这张订单已有价格，币种仍用 ${q.currency}（客户常用 ${customer.currency}）`
       : `已填入“${customer.name}”，在这里改不影响客户资料`);
@@ -47,7 +51,7 @@ export function OrderCustomerBar({q, edit}: {q: Quote; edit: (fn: (x: Quote) => 
       <span className="row-actions">
         {linked && changes.length > 0 && <Btn quiet onClick={() => setWriting(true)}><BookmarkSimple size={15}/>存回客户资料</Btn>}
         <Btn quiet onClick={() => setPicking(true)}>换客户</Btn>
-        <Btn quiet onClick={() => { replaceOrder(unlink(q)); notify('已解除关联，买方信息保留在这张订单里'); }}><LinkBreak size={15}/>解除关联</Btn>
+        <Btn quiet onClick={() => { edit(x => { if (x.doc) x.doc = unlink(x).doc; }); notify('已解除关联，买方信息保留在这张订单里'); }}><LinkBreak size={15}/>解除关联</Btn>
       </span>
       {changes.includes('name') && <p className="order-customer-hint"><Warning size={14} aria-hidden/>买方名称和关联客户不同。如果这是另一个客户，请先解除关联，再选客户或存为客户。</p>}
     </> : <>
@@ -68,7 +72,8 @@ export function OrderCustomerBar({q, edit}: {q: Quote; edit: (fn: (x: Quote) => 
       const result = writeBack(linked, q, fields, overwrite);
       if (result.conflicts.length) { notify('客户资料刚被改过，请重新确认'); return; }
       setData(d => ({...d, customers: (d.customers ?? []).map(c => c.id === result.customer.id ? result.customer : c)}));
-      replaceOrder(result.order); setWriting(false);
+      const pickAfter = result.order.doc!.customerPick;
+      edit(x => { if (x.doc) x.doc.customerPick = pickAfter; }); setWriting(false);
       notify('已存回客户资料；以后选这个客户会用新的内容，已有订单不变');
     }}/>}
   </div>;

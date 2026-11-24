@@ -73,8 +73,8 @@
 .glossary-table {width:100%;}
 .workbench-shell .glossary-table td,.workbench-shell .glossary-table th {padding:10px 14px;vertical-align:middle;}
 .workbench-shell .glossary-table td:last-child {text-align:right;width:1%;white-space:nowrap;}
-.glossary-source {font-weight:500;max-width:28ch;}
-.glossary-text {min-width:30ch;}
+.glossary-source {font-weight:500;max-width:28ch;white-space:normal;overflow-wrap:anywhere;line-height:1.5;}
+.glossary-text {min-width:30ch;white-space:normal;overflow-wrap:anywhere;}
 .glossary-text-button {all:unset;cursor:text;display:block;padding:4px 6px;margin:-4px -6px;border-radius:3px;line-height:1.5;}
 .glossary-text-button:hover {background:#f4f4f4;}
 .glossary-text-button:focus-visible {outline:2px solid #383838;outline-offset:1px;}
