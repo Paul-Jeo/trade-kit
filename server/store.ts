@@ -198,8 +198,8 @@ export class Store {
         throw e;
       }
       const current = r.rows[0].data;
-      // Older workspace payloads may omit the shared library and glossary.
-      const sharedKeys = ["productLibrary", "glossary", "glossaryRevision"] as const;
+      // Older workspace payloads may omit shared data.
+      const sharedKeys = ["productLibrary", "glossary", "glossaryRevision", "customers"] as const;
       if (current && sharedKeys.some(key => data[key] === undefined && current[key] !== undefined)) {
         const omitted = sharedKeys.filter(key => data[key] === undefined && current[key] !== undefined);
         data = {...data, ...Object.fromEntries(omitted.map(key => [key, current[key]]))};

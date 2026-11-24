@@ -4,7 +4,7 @@ import {orderRequirements} from './order-required';
 import {RequiredFields, RequiredControl, RequiredHint, useRequirement} from './RequiredFields';
 import {tradeCodes, parseTrade, switchTrade, tradeTerm, changeTrade, updateTradeTerm} from './order-trade';
 import {englishIdentityProblem, usesEnglishIdentity, type Localization, type TranslationLanguage} from './localization';
-import {documentIssues,previewJobs,preparePreviews} from './order-preview';
+import {documentIssues,previewJobs,preparePreviews,previewLanguage} from './order-preview';
 import {cachedPdf,pdfKey} from './pdf-client';
 import {AddFieldModal} from './AddFieldModal';
 import {OrderProductFields} from './OrderProductFields';
@@ -451,8 +451,7 @@ function PreviewStep({q, doc, pick, saved, ready, onReady, onLocate, single=fals
   const template = documentTemplate(q, doc);
   const languageKey = `${doc}:${template?.id}:${template?.revision}`;
   const [selected, setSelected] = useState<{key: string; language: Language}>();
-  const picked = selected?.key === languageKey ? selected.language : template?.language ?? orderCompany(data, q)?.language ?? 'zh';
-  const language: Language = languages.includes(picked) ? picked : 'zh';
+  const language = previewLanguage(languages, selected?.key === languageKey ? selected.language : undefined, template?.language, orderCompany(data, q)?.language);
   const setPicked = (language: Language) => setSelected({key: languageKey, language});
   // The contract is Chinese–Vietnamese; downloads pair Chinese with the chosen translation.
   const translating: TranslationLanguage = doc === 'contract' || language === 'zh' ? 'vi' : language;

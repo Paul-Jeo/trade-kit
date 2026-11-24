@@ -3,7 +3,7 @@ import { validProductColumn } from './product-column-validation.ts';
 import { parseImage } from "./images.ts";
 import { validateLayoutOptions, validateTemplateConfig } from "./template-validation.ts";
 import { normalizeCompanyId } from "../src/companies.ts";
-import type { Data } from "../src/domain.ts";
+import { currencyNames, type Data } from "../src/domain.ts";
 import { companyTemplateProblems, docTypes, validTemplateColumn } from "../src/company-templates.ts";
 export class ApiError extends Error {
   status: number;
@@ -203,6 +203,20 @@ export function validateData(value: unknown, checkCompanies = true): Data {
     if (!["dongming", "huawang"].includes(v)) fail("单证卖方无效");
   };
   const languages = ["zh", "vi", "en", "es", "de", "fr"];
+  const customerFieldKeys = ["name", "address", "contact", "phone", "registration"];
+  const customerFields = (value: any) => {
+    customerFieldKeys.forEach(key => text(value[key]));
+    if (!value.name.trim()) fail("请填写客户名称");
+  };
+  const customer = (value: any) => {
+    keys(value, ["id", "email", "note", "language", "currency", "disabled", "version", "updated", ...customerFieldKeys]);
+    customerFields(value);
+    ["email", "note", "updated"].forEach(key => text(value[key]));
+    bool(value.disabled);
+    integer(value.version, 1);
+    if (value.language !== undefined && !languages.includes(value.language)) fail("客户常用语言无效");
+    if (value.currency !== undefined && (typeof value.currency !== "string" || !Object.hasOwn(currencyNames, value.currency))) fail("客户常用币种无效");
+  };
   const glossary = (value: any) => {
     const entries = arr(value);
     unique(entries);
@@ -211,16 +225,19 @@ export function validateData(value: unknown, checkCompanies = true): Data {
       if (!["gemini", "deepseek", "manual"].includes(v)) fail("译法来源无效");
     };
     for (const entry of entries) {
-      keys(entry, ["id", "source", "language", "text", "scope", "productId", "origin", "updated", "revision", "history"]);
+      keys(entry, ["id", "source", "language", "text", "scope", "productId", "customerId", "origin", "updated", "revision", "history"]);
       text(entry.source);
       text(entry.text);
       text(entry.updated);
       integer(entry.revision, 1);
       origin(entry.origin);
       if (!languages.includes(entry.language)) fail("术语语言无效");
+      if ((entry.scope !== "product" && entry.productId !== undefined) ||
+        (entry.scope !== "customer" && entry.customerId !== undefined)) fail("术语范围无效");
       if (entry.scope === "product") id(entry.productId);
-      else if (entry.scope !== "term" || entry.productId !== undefined) fail("术语范围无效");
-      const identity = JSON.stringify([entry.scope, entry.productId, entry.language, entry.source]);
+      else if (entry.scope === "customer") id(entry.customerId);
+      else if (entry.scope !== "term") fail("术语范围无效");
+      const identity = JSON.stringify([entry.scope, entry.productId ?? entry.customerId, entry.language, entry.source]);
       if (identities.has(identity)) fail("术语重复");
       identities.add(identity);
       for (const revision of arr(entry.history)) {
@@ -343,7 +360,16 @@ export function validateData(value: unknown, checkCompanies = true): Data {
   const order = (q: any) => {
     if (q.docType !== "order") fail("单据类型无效");
     const v = q.doc;
-    keys(v, ["seller", "bank", "showImages", "knownVi", "docs", "label", "copiedFrom", "templates", "title", "packingColumns", ...orderTexts]);
+    keys(v, ["seller", "bank", "showImages", "knownVi", "docs", "label", "copiedFrom", "templates", "title", "packingColumns", "customerPick", "language", ...orderTexts]);
+    if (v.language !== undefined && !languages.includes(v.language)) fail("订单默认语言无效");
+    if (v.customerPick !== undefined) {
+      const pick = v.customerPick;
+      keys(pick, ["customerId", "version", "fields"]);
+      id(pick.customerId);
+      integer(pick.version, 1);
+      keys(pick.fields, customerFieldKeys);
+      customerFields(pick.fields);
+    }
     if (v.title !== undefined) text(v.title);
     if (v.packingColumns !== undefined) templateColumns(v.packingColumns, "packing");
     const snapshots = q.companyTemplate === undefined ? [] : [q.companyTemplate];
@@ -437,6 +463,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
           "companies",
           "companyTemplates",
           "productLibrary",
+          "customers",
           "glossary",
           "glossaryRevision",
         ].includes(k),
@@ -500,6 +527,11 @@ export function validateData(value: unknown, checkCompanies = true): Data {
     const products = arr(d.productLibrary);
     unique(products);
     products.forEach(libraryProduct);
+  }
+  if (d.customers !== undefined) {
+    const customers = arr(d.customers);
+    unique(customers);
+    customers.forEach(customer);
   }
   if (d.glossary !== undefined) glossary(d.glossary);
   if (d.glossaryRevision !== undefined) integer(d.glossaryRevision, 0);

@@ -3,13 +3,15 @@ import {test, type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {seed, type ParamRow, type Quote} from '../src/domain.ts';
 import {createOrder} from '../src/documents.ts';
-import {edit, lookup, upsert} from '../src/glossary.ts';
-import type {Localization, TranslationLanguage} from '../src/localization.ts';
+import {edit, lookup, restore, upsert} from '../src/glossary.ts';
+import {sameField, translationFields, type Localization, type TranslationLanguage} from '../src/localization.ts';
+import {create, pickIntoOrder, unlink} from '../src/customers.ts';
 import {claimLocalization, editLocalization, enqueueLocalization, localization, localizationForPdf, runLocalization} from './localization-service.ts';
 import {buildRenderInput} from './render-input.ts';
 import {cacheKey} from './render-service.ts';
 import {store} from './store.ts';
 import {TranslationBudget} from './translation-budget.ts';
+import {validateData} from './validation.ts';
 
 const libraryId='test-library';
 const param=(name:string,value:string,id='parameter'):ParamRow=>({id,name,value});
@@ -258,4 +260,108 @@ test('writeback reads the latest workspace and preserves a newer manual translat
  assert.equal(parameterEntries(loc).find(e=>e.source==='表面')?.text,'Superficie');
  assert.equal(lookup(f.data,'磨砂','es',libraryId)?.origin,'gemini');
  assert.equal(f.data.glossaryRevision,2);
+});
+
+const address = '买方路 12 号';
+const providerAddress = '买方路 __K0__ 号';
+const buyer = () => create({name:'Example Buyer', address, contact:'', phone:'', registration:'', email:'', note:''});
+const buyerAddress = (loc:Localization) => loc.entries.find(e=>e.id==='doc/buyerAddress')!;
+function customerOrder(f:ReturnType<typeof fixture>, customer=buyer()) {
+ const source=f.order();
+ const {order}=pickIntoOrder(source,customer);
+ Object.assign(source,order);
+ return source;
+}
+
+test('a second order for the same customer and address reuses Spanish with zero requests or budget use',async t=>{
+ const f=fixture(t),customer=buyer();
+ const a=await f.translate(customerOrder(f,customer));
+ assert.deepEqual(f.requests,[[providerAddress]]);
+ assert.equal(buyerAddress(a).customerId,customer.id);
+ const memory=lookup(f.data,address,'es',undefined,customer.id)!;
+ assert.equal(memory.scope,'customer');
+ assert.equal(memory.origin,'gemini');
+ const before=(await f.budget.read()).daily.used;
+ const q=customerOrder(f,customer);
+ const b=await f.translate(q);
+ assert.equal(b.usage?.requests,0);
+ assert.equal(f.requests.length,1);
+ assert.equal((await f.budget.read()).daily.used,before);
+ assert.deepEqual([buyerAddress(b).text,buyerAddress(b).origin,buyerAddress(b).glossaryId],[buyerAddress(a).text,'glossary',memory.id]);
+ assert.equal(lookup(f.data,address,'es',undefined,buyer().id),undefined);
+ assert.equal(lookup(f.data,address,'de',undefined,customer.id),undefined);
+ const field=(order:Quote)=>translationFields(order,'es').find(e=>e.id==='doc/buyerAddress')!;
+ assert.equal(sameField(field(q),field(unlink(q))),false);
+ assert.equal(sameField(field(q),field(pickIntoOrder(q,buyer()).order)),false);
+});
+
+test('a manual customer address edit becomes the next order’s translation and glossary edits refresh old PDFs',async t=>{
+ const f=fixture(t),customer=buyer();
+ const term=upsert(f.data,{scope:'term',source:address,language:'es',text:'Calle de muestra 12',origin:'manual'});
+ f.setData(term);
+ const q=customerOrder(f,customer);
+ const a=await f.translate(q);
+ assert.equal(buyerAddress(a).text,'Calle de muestra 12');
+ const manual=await editLocalization(a.id,a.version,[{id:buyerAddress(a).id,text:'Calle del cliente 12'}]);
+ const memory=lookup(f.data,address,'es',undefined,customer.id)!;
+ assert.deepEqual([memory.origin,memory.text],['manual','Calle del cliente 12']);
+ const b=await f.translate(customerOrder(f,customer));
+ assert.deepEqual([buyerAddress(b).text,buyerAddress(b).glossaryId],[memory.text,memory.id]);
+ assert.equal(f.requests.length,0);
+ const before=await localizationForPdf(manual.id,manual.version,q,'es');
+ f.setData(edit(f.data,memory.id,'Avenida del cliente 12'));
+ const after=await localizationForPdf(manual.id,manual.version,q,'es');
+ assert.equal(pdfData(q,after).doc?.buyerAddress,'Avenida del cliente 12');
+ assert.notEqual(cacheKey(q,'renderer',after,'quotation'),cacheKey(q,'renderer',before,'quotation'));
+});
+
+test('unlinked orders never read or write customer address memory, even after a manual edit',async t=>{
+ const f=fixture(t),customer=buyer();
+ f.setData(upsert(f.data,{scope:'customer',customerId:customer.id,source:address,language:'es',text:'Calle privada 12',origin:'manual'}));
+ const unlinked=()=>{const q=f.order();q.doc!.buyerAddress=address;return q;};
+ const a=await f.translate(unlinked());
+ assert.equal(Object.hasOwn(buyerAddress(a),'customerId'),false);
+ assert.equal(buyerAddress(a).origin,'gemini');
+ const glossary=f.data.glossary;
+ await editLocalization(a.id,a.version,[{id:buyerAddress(a).id,text:'Calle manual 12'}]);
+ const b=await f.translate(unlinked());
+ assert.equal(buyerAddress(b).text,buyerAddress(a).text);
+ assert.deepEqual(f.requests,[[providerAddress],[providerAddress]]);
+ assert.equal(f.data.glossary,glossary);
+});
+
+test('customer memory rejects changed address numbers in writes and ignores invalid stored translations',async t=>{
+ const f=fixture(t),customer=buyer();
+ const input={scope:'customer',customerId:customer.id,source:address,language:'es',text:'Calle 12',origin:'manual'} as const;
+ const valid=upsert(f.data,input);
+ const entry=valid.glossary![0];
+ assert.throws(()=>upsert(f.data,{...input,text:'Calle 13'}),/数字/);
+ assert.throws(()=>edit(valid,entry.id,'Calle 13'),/数字/);
+ const bad={...entry,text:'Calle 13',history:[{text:'Calle 14',origin:'manual' as const,at:entry.updated}]};
+ const invalid={...valid,glossary:[bad]};
+ assert.throws(()=>restore(invalid,entry.id,0),/数字/);
+ assert.equal(lookup(invalid,address,'es',undefined,customer.id),undefined);
+ assert.equal(lookup(upsert(invalid,{...input,scope:'term',text:'Term 12'}),address,'es',undefined,customer.id)?.scope,'term');
+ f.setData(invalid);
+ const q=customerOrder(f,customer);
+ const loc=await f.translate(q);
+ assert.deepEqual(f.requests,[[providerAddress]]);
+ assert.equal(buyerAddress(loc).origin,'gemini');
+ assert.notEqual(buyerAddress(loc).text,bad.text);
+ await assert.rejects(editLocalization(loc.id,loc.version,[{id:buyerAddress(loc).id,text:'Calle 99'}]),{status:400,message:/数字/});
+ const saved=lookup(f.data,address,'es',undefined,customer.id)!;
+ f.setData({...f.data,glossary:[{...saved,text:'Calle 13',revision:saved.revision+1}]});
+ assert.equal(buyerAddress(await localizationForPdf(loc.id,loc.version,q,'es')).text,buyerAddress(loc).text);
+});
+
+test('workspace validation distinguishes customer glossary scope and rejects duplicate identities',()=>{
+ const customer=buyer();
+ const term={source:address,language:'es',text:'Calle 12',origin:'manual'} as const;
+ const data=upsert(upsert(seed(),{...term,scope:'term'}),{...term,scope:'customer',customerId:customer.id});
+ assert.equal(validateData(data),data);
+ const entry=lookup(data,address,'es',undefined,customer.id)!;
+ for(const patch of [{customerId:undefined},{customerId:''},{scope:'term'},{productId:'p'}]){
+  assert.throws(()=>validateData({...data,glossary:[{...entry,...patch}]}),{status:400});
+ }
+ assert.throws(()=>validateData({...data,glossary:[entry,{...entry,id:'other'}]}),/术语重复/);
 });

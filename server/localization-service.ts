@@ -28,8 +28,12 @@ export async function currentLocalization(q:Quote,language:TranslationLanguage='
 const needsTranslation=(f:TranslationField)=>f.mode==='translate'&&/[\u3400-\u9fff]/.test(f.source);
 const glossaryReference=(entry:GlossaryEntry)=>({glossaryId:entry.id,glossaryRevision:entry.revision});
 function glossaryMatch(data:GlossaryData,f:TranslationField,language:TranslationLanguage){
- const match=lookup(data,f.source,language,f.libraryId);
+ const match=lookup(data,f.source,language,f.libraryId,f.customerId);
  return match?.scope==='product'&&!match.text.trim()?lookup(data,f.source,language):match;
+}
+function rememberTranslation(data:GlossaryData,e:TranslationEntry,language:TranslationLanguage,origin:GlossaryEntry['origin']){
+ const scope=e.customerId?{scope:'customer' as const,customerId:e.customerId}:{scope:'product' as const,productId:e.libraryId};
+ return upsert(data,{source:e.source,language,text:e.text,origin,...scope});
 }
 async function priorEntries(id:string,revision:number,language:TranslationLanguage,db:Pick<PoolClient,'query'>=store.pool):Promise<TranslationEntry[]>{
  const prior=await db.query("SELECT entries FROM localizations WHERE workspace_id=$1 AND quote_id=$2 AND strategy=$3 AND revision<=$4 AND status IN ('succeeded','queued','running','failed') ORDER BY revision DESC,updated_at DESC",[workspaceId,id,strategyOf(language),revision]);
@@ -46,6 +50,10 @@ function prepareTranslations(q:Quote,language:TranslationLanguage,known:Translat
  let reused=0;
  for(const f of translationFields(q,language)){
   const old=byId.get(f.id)?.find(e=>sameField(e,f));
+  const customerMatch=f.customerId&&glossaryMatch(glossary,f,language);
+  if(customerMatch&&customerMatch.scope==='customer'){
+   entries.push({...f,text:customerMatch.text,origin:'glossary',...glossaryReference(customerMatch)});reused++;continue;
+  }
   if(f.fixed&&(f.id.startsWith('company/')||(q.docType==='order'&&old?.origin!=='manual'))){
    entries.push({...f,text:f.fixed,origin:'fixed'});continue;
   }
@@ -99,14 +107,14 @@ export async function editLocalization(id:string,version:number,edits:unknown){
    if(numericIdentity(e.source)!==numericIdentity(edit.text))throw new ApiError(400,'修改译文时不能改变数字，请在中文报价中修改');
    e.text=edit.text.trim().normalize('NFC');e.origin='manual';
    delete e.glossaryId;delete e.glossaryRevision;
-   if(e.libraryId){
-    if(e.text.length>30000)throw new ApiError(400,'参数译文不能超过30000字');
+   if(e.libraryId||e.customerId){
+    if(e.text.length>30000)throw new ApiError(400,e.customerId?'地址译文不能超过30000字':'参数译文不能超过30000字');
     remember.push(e);
    }
   }
   const complete=entriesMatch(row.quote,entries,language);if(complete)applyTranslations(row.quote,entries,language);
   if(remember.length)await store.updateGlossary(c,data=>remember.reduce((current,e)=>
-   upsert(current,{source:e.source,language,text:e.text,scope:'product',productId:e.libraryId,origin:'manual'}),data));
+   rememberTranslation(current,e,language,'manual'),data));
   const saved=await c.query('UPDATE localizations SET entries=$3,version=version+1,status=$4,error=$5,updated_at=now() WHERE workspace_id=$1 AND id=$2 RETURNING *',[workspaceId,id,JSON.stringify(entries),complete?'succeeded':'failed',complete?null:'请补全空白译文后保存']);return publicRow(saved.rows[0]);
  });
 }
@@ -114,12 +122,15 @@ export async function localizationForPdf(id:string,version:number,q:Quote,langua
  const row=await readLocalization(id);
  if(row.status!=='succeeded'||row.version!==version||row.quote_id!==q.id||Number(row.revision)!==q.revision||rowLanguage(row)!==language||quoteHash(row.quote)!==quoteHash(q)||!entriesMatch(q,row.entries,language))throw new ApiError(409,'译文与报价版本不一致，请刷新预览并生成译文');
  const result=publicRow(row);
- if(result.entries.some(e=>e.origin!=='manual'&&e.glossaryId)){
+ if(result.entries.some(e=>e.customerId||(e.origin!=='manual'&&e.glossaryId))){
   const glossary=await store.glossary();
   const byId=new Map(glossary.glossary?.map(entry=>[entry.id,entry]));
   result.entries=result.entries.map(e=>{
+   const customerMatch=e.customerId&&glossaryMatch(glossary,e,language);
+   if(customerMatch&&customerMatch.scope==='customer')
+    return {...e,text:customerMatch.text,origin:'glossary',...glossaryReference(customerMatch)};
    const latest=e.origin!=='manual'&&e.glossaryId?byId.get(e.glossaryId):undefined;
-   return latest&&latest.revision!==e.glossaryRevision&&latest.text.trim()
+   return latest&&latest.scope!=='customer'&&latest.revision!==e.glossaryRevision&&latest.text.trim()
     ?{...e,text:latest.text,...glossaryReference(latest)}:e;
   });
  }
@@ -168,9 +179,9 @@ export async function runLocalization(job:any,signal:AbortSignal){
    const text=result.translations[i];
    for(const f of group){
     if(text===null){failed++;continue;}
-    if(f.libraryId&&text.length>30000){tooLong++;continue;}
+    if((f.libraryId||f.customerId)&&text.length>30000){tooLong++;continue;}
     const entry={...f,text,origin:result.provider};entries.push(entry);
-    if(f.libraryId)remember.push(entry);
+    if(f.libraryId||f.customerId)remember.push(entry);
    }
   });
   if(!remember.length)await persist('running');
@@ -183,8 +194,8 @@ export async function runLocalization(job:any,signal:AbortSignal){
      const existing=glossaryMatch(current,e,language);
      if(existing?.text.trim())Object.assign(e,{text:existing.text,origin:'glossary',...glossaryReference(existing)});
      else{
-      current=upsert(current,{source:e.source,language,text:e.text,scope:'product',productId:e.libraryId,origin:result.provider});
-      Object.assign(e,glossaryReference(lookup(current,e.source,language,e.libraryId)!));
+      current=rememberTranslation(current,e,language,result.provider);
+      Object.assign(e,glossaryReference(lookup(current,e.source,language,e.libraryId,e.customerId)!));
      }
     }
     return current;

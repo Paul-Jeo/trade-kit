@@ -29,7 +29,7 @@ export function englishIdentityProblem(q: Quote, language: Language): string | u
  if (!missing.length) return undefined;
  return `这张订单还没有英文${missing.length === 2 ? '名称和地址' : missing[0] === 'name' ? '名称' : '地址'}，请先补上，再出${languageNames[language]}单据。`;
 }
-export type TranslationField = { id: string; path: (string | number)[]; source: string; context: string; mode: 'translate' | 'preserve'; fixed?: string; line?: number; libraryId?: string };
+export type TranslationField = { id: string; path: (string | number)[]; source: string; context: string; mode: 'translate' | 'preserve'; fixed?: string; line?: number; libraryId?: string; customerId?: string };
 export type TranslationEntry = TranslationField & { text: string; origin: 'fixed' | 'preserved' | 'gemini' | 'deepseek' | 'manual' | 'glossary'; glossaryId?: string; glossaryRevision?: number };
 export type Localization = { id: string; quoteId: string; revision: number; version: number; status: 'queued' | 'running' | 'succeeded' | 'failed'; entries: TranslationEntry[]; error?: string; usage?: { input: number; output: number; requests: number; elapsedMs: number; reused: number }; model: string; language?: TranslationLanguage };
 // The seller name and address never go to the translation service. Vietnamese prefers the
@@ -53,10 +53,10 @@ export function translationFields(q: Quote, language: TranslationLanguage = 'vi'
  const fields:TranslationField[]=[];const vi=language==='vi';
  const order=q.docType==='order';
  const companyTemplate=order&&q.companyTemplate;
- const add=(id:string,path:(string|number)[],source:string,context:string,mode:TranslationField['mode']='translate',libraryId?:string)=>{
+ const add=(id:string,path:(string|number)[],source:string,context:string,mode:TranslationField['mode']='translate',libraryId?:string,customerId?:string)=>{
   if(!source.trim())return;
   const known=vi&&mode==='translate'?fixed[source.trim()] || structuredVietnamese(source):undefined;
-  fields.push({id,path,source,context,mode,...(known ? {fixed:known} : {}),...(libraryId ? {libraryId} : {})});
+  fields.push({id,path,source,context,mode,...(known ? {fixed:known} : {}),...(libraryId ? {libraryId} : {}),...(customerId ? {customerId} : {})});
  };
  const extras=(fs:Extra[],path:(string|number)[],prefix:string)=>fs.forEach((f,i)=>{
   if(f.showInPdf===false || !f.value.trim())return;
@@ -76,7 +76,7 @@ export function translationFields(q: Quote, language: TranslationLanguage = 'vi'
  if(q.doc){
   const doc=q.doc;
   // label and copiedFrom are private order metadata, never translation fields.
-  add('doc/buyerAddress',['doc','buyerAddress'],doc.buyerAddress,'买方地址');
+  add('doc/buyerAddress',['doc','buyerAddress'],doc.buyerAddress,'买方地址','translate',undefined,doc.customerPick?.customerId);
   for(const [k,context] of [['incoterm','贸易术语及指定地点'],['payment','付款方式'],['leadTime','交货期'],['transport','运输方式'],['loadingPlace','起运地'],['destination','目的地'],['origin','原产地']] as const)add(`doc/${k}`,['doc',k],doc[k]??'',context);
   // Identifiers and shipping marks must match the goods and other papers exactly.
   for(const [k,context] of [['reference','合同号或单据号'],['vehicle','车牌号或船名航次'],['marks','唛头']] as const)add(`doc/${k}`,['doc',k],doc[k]??'',context,'preserve');
@@ -127,7 +127,7 @@ export function translationFields(q: Quote, language: TranslationLanguage = 'vi'
   });
  });return fields;
 }
-export function sameField(a:TranslationField,b:TranslationField){return a.source===b.source&&a.context===b.context&&a.mode===b.mode&&a.fixed===b.fixed&&a.line===b.line&&a.libraryId===b.libraryId;}
+export function sameField(a:TranslationField,b:TranslationField){return a.source===b.source&&a.context===b.context&&a.mode===b.mode&&a.fixed===b.fixed&&a.line===b.line&&a.libraryId===b.libraryId&&a.customerId===b.customerId;}
 export function entriesMatch(q:Quote,entries:TranslationEntry[],language:TranslationLanguage='vi'){
  const fields=translationFields(q,language);const byId=new Map(entries.map(e=>[e.id,e]));
  return fields.length===entries.length&&byId.size===entries.length&&fields.every(f=>{

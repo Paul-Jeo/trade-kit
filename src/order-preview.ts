@@ -1,7 +1,13 @@
-import {quoteIssues, type Quote, type DocType} from './domain.ts';
+import {quoteIssues, type Quote, type DocType, type Language} from './domain.ts';
 import {orderDocumentTypes, documentTemplate, documentView} from './documents.ts';
 import type {Localization} from './localization.ts';
 import {cachedPdf, generatePdf, pdfKey} from './pdf-client.ts';
+
+export function previewLanguage(languages: readonly Language[], selected?: Language, template?: Language, company?: Language, preferred?: Language): Language {
+ if (selected === undefined && preferred !== undefined && languages.includes(preferred)) return preferred;
+ const picked = selected ?? template ?? company ?? 'zh';
+ return languages.includes(picked) ? picked : 'zh';
+}
 
 export const documentIssues=(q:Quote,type:DocType)=>orderDocumentTypes(q).includes(type)?quoteIssues(documentView(q,type)):[];
 // Chinese plus the translated language in use; the contract needs the Vietnamese one.
