@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-2026-11-24 · 澄清完成（第 1 轮 5 题，都按推荐）；计划、验收步骤、任务清单已写。下一步：一致性检查（plan-review），然后派 T001–T004。等 Yuri 的事：上线（全部做完后）。
+2026-11-24 · 澄清完成（第 1 轮 5 题，都按推荐）；计划、验收步骤、任务清单已写。一致性检查（run 619）8 条：采纳 F02、F04、F06、F07、F08 改进计划和任务；F01、F05 按二期已定规则；F03 不成立（提交由 Claude 做是 Yuri 定的规矩）。下一步：派 T001–T004。等 Yuri 的事：上线（全部做完后）。
 
 **输入**：`specs/003-customer-library/` 下的 spec.md、plan.md、quickstart.md
 
@@ -19,15 +19,15 @@
 ## 第 2 阶段：数据和后端（Codex）
 
 - [ ] T002 [US1] `src/domain.ts` 加 `Customer`、`Data.customers`、`TradeDocument.customerPick`、`TradeDocument.language`；新文件 `src/customers.ts`（plan.md 第 1 节全部函数）配 `src/customers.test.ts`：同名判断、选进订单、改动项、存回只写勾选项、冲突识别、停用恢复、按客户找订单
-- [ ] T003 [US1] `server/validation.ts`：客户、`customerPick`、`doc.language` 校验，配测试（坏数据被拒、旧数据通过）
-- [ ] T004 [US2] 地址外文记忆（plan.md 第 2 节）：术语 scope `customer`；`src/localization.ts` 买方地址带 `customerId`；`server/localization-service.ts` 命中不计次、翻完和手改写回；配测试在 `server/glossary-translation.test.ts`：同一客户第二张订单地址零请求、手改成为下次译文、没选客户的订单不记忆
+- [ ] T003 [US1] `server/validation.ts`：客户、`customerPick`、`doc.language` 校验，配测试（坏数据被拒、旧数据通过）；`server/store.ts` 整份保存省略 `customers` 时保留已有客户，配测试（先存客户，再用当前版本号保存不带 `customers` 的工作区，客户仍在）
+- [ ] T004 [US2] 地址外文记忆（plan.md 第 2 节）：术语 scope `customer`；`src/localization.ts` 买方地址带 `customerId`；`server/localization-service.ts` 命中不计次、翻完和手改写回；配测试在 `server/glossary-translation.test.ts`：同一客户第二张订单地址零请求、手改成为下次译文、没选客户的订单不记忆；术语页修改、恢复客户地址译法做数字检查（`src/glossary.ts` 的 `edit`/`restore` 对 customer 条目调用 `numericIdentity`，数字不一致抛错），读到数字不一致的条目不复用
 
 ## 第 3 阶段：前端（Claude 写）
 
 - [ ] T005 [US3] 客户页面：列表、搜索、新建（同名提示）、修改、停用恢复、详情里的订单列表
-- [ ] T006 [US1] 订单买方步骤：从客户资料选、存为客户、存回客户资料（逐项、冲突）；预览默认语言取 `doc.language`
+- [ ] T006 [US1] 订单买方步骤：从客户资料选、存为客户、存回客户资料（逐项、冲突）；关联客户显示和换客户、解除关联；有金额时不改币种；预览默认语言取 `doc.language`
 - [ ] T007 [US2] 术语页范围筛选加“客户”
-- [ ] T008 `src/features.ts` 加 `phase3` 开关，接到导航、路由和买方步骤按钮；配测试
+- [ ] T008 `src/features.ts` 加 `phase3` 开关，接到导航、路由、买方步骤按钮和术语页客户条目；配测试
 
 ## 第 4 阶段：验收和收尾
 

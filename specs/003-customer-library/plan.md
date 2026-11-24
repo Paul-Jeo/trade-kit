@@ -29,9 +29,13 @@
   - 订单记来源：`TradeDocument.customerPick?: { customerId: string; version: number; fields: {name,address,contact,phone,registration} }`——选客户时存下当时的值，用来判断“订单里改了哪些”和“客户资料后来被别人改过”（和产品库 `picked` 同理）。
   - 订单预览默认语言：`TradeDocument.language?: Language`；选客户时设成客户的常用语言。预览默认语言改为 `q.doc.language ?? template.language ?? 公司语言 ?? 'zh'`（仍要在该版式可用语言里，不在就退回原来的规则）。
 - `src/customers.ts`（新）：`create`、`update`、`disable`、`restore`、`findSameName`（去首尾空格、忽略大小写和全半角空格比较）、`pickIntoOrder(q, customer)`（复制五项、币种、语言，写 `customerPick`）、`changedFields(q)`（订单里和 `customerPick.fields` 不同的项）、`writeBack(customer, q, fields, overwrite)`（只写勾选的项；客户 `version` 已比 `customerPick.version` 新且该项在客户那边也变了 → 冲突，由界面逐项选）、`ordersOf(data, customerId)`（按 `customerPick.customerId` 找订单）。
+- `server/store.ts:183-205,248-254`：整份工作区保存时，请求省略 `customers` 要保留服务端已有的客户（和产品库、术语同一份保留名单），否则旧页面一次保存会清空客户库（一致性检查 F04）。
 - `server/validation.ts`：`customers` 校验（id 唯一、名称不空、语言在支持范围、币种在 `currencyNames` 里、字段长度上限照产品库），`customerPick`、`doc.language` 校验；旧数据没有这些字段照常通过。
 
 ## 2. 地址外文记忆（FR-003a、SC-007）
+
+- 改译法后旧订单重出 PDF 用新译法，和二期术语规则一致（二期 FR-007、plan.md 第 3 节）；SC-003 只管客户资料里的中文各项（一致性检查 F01，按二期已定规则）。
+- 术语页修改和恢复客户地址译法时，做和订单译文相同的数字检查（`numericIdentity`），数字不一致不让保存；读到数字不一致的旧条目不复用（F02）。
 
 - 术语条目 scope 加 `customer`，带 `customerId`（`src/glossary.ts` 类型、`lookup`、`upsert`；`server/validation.ts:214-223`）。`lookup(data, source, language, productId?, customerId?)`：客户记忆 → 通用术语。
 - `src/localization.ts:79` 的买方地址字段带上 `customerId`（取 `doc.customerPick?.customerId`）；`TranslationField` 加 `customerId?`，`sameField` 一起比。
@@ -44,14 +48,17 @@
 - 左侧导航加【客户】（在【产品库】下面），路由 `/customers`。页面：列表（名称、联系人、电话、常用语言、订单数）、搜索、新建、修改、停用/恢复；点开一个客户看详情和“下过的订单”列表，点订单进订单。
 - 订单买方步骤 `BuyerStep`：
   - 顶部【从客户资料选】：弹窗搜索、选一个（停用的不列）→ 填好买方并提示“已填入客户资料，在这里改不影响客户资料”。已经填过买方时先确认覆盖。
+  - 币种：订单还没填任何单价、费用、折扣时才带入客户币种；已有金额时保留当前币种，在确认框里写明“客户常用币种是 EUR，这张订单仍用 USD”（F07）。
+  - 已关联客户时买方区顶部显示“关联客户：甲”和【换客户】【解除关联】；“再次下单”复制的订单沿用原关联，业务员改了买方名称时提示“名称和关联客户不同”，并给【解除关联】（F06）。
   - 没选过客户、填了买方名称时显示【存为客户】：有同名客户 → 提示“已有同名客户”，选【用已有的】（等于选它）或【仍然新建】。
   - 选过客户且有改动时显示【存回客户资料】：列出改过的项逐项勾选；客户那边也被改过的项标“客户资料已被改过”，让业务员选用哪个。
 - 术语页范围筛选加“客户”。
+- 并发：两人同时改同一客户，沿用现有“内容已被别人改过”提示，和二期产品库同样接受（F05）。
 - 动手前用 impeccable 定方向，写完自审；界面文字不出现技术词。
 
 ## 4. 回退（FR-007）
 
-- `src/features.ts` 加 `phase3 = {enabled: true}`；关掉后：导航和路由的【客户】、买方步骤里的三个按钮都不显示；数据校验和读写照旧。演练同二期。
+- `src/features.ts` 加 `phase3 = {enabled: true}`；关掉后：导航和路由的【客户】、买方步骤里的按钮、术语页的“客户”筛选和客户条目都不显示；数据校验和读写照旧（F08）。演练从已有客户译法的数据开始。
 
 ## 上线
 
