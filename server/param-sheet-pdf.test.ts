@@ -15,6 +15,8 @@ import {imageId} from './images.ts';
 import {buildRenderInput, loadParamSheetImages} from './render-input.ts';
 import {previewCompanyTemplate} from './template-preview-api.ts';
 import {validateData} from './validation.ts';
+import {phase2} from '../src/features.ts';
+import {upsert} from '../src/glossary.ts';
 
 function fixture() {
   const company = {...newCompany(), id: 'seller-a', name: '供应商甲', nameEn: 'Seller A', nameVi: 'Bên bán A',
@@ -94,6 +96,23 @@ test('only quotation may override the company layout, including saved order snap
   assert.throws(() => validateData(invalid), {status: 400});
   Object.assign(template, {layout: 'paramSheet'});
   assert.throws(() => validateData(data), {status: 400});
+});
+
+test('rollback switch: with phase 2 off the quotation falls back to the base layout and phase 2 data stays valid', t => {
+  const {data, q} = fixture();
+  q.schemes[0].products = [row('Rig A', '15300', {params: [param('depth', 'Depth', '200 m')], libraryId: 'lib-a'})];
+  const withData = {...upsert(data, {source: '钻孔深度', language: 'es', text: 'Profundidad de perforación', scope: 'term', origin: 'manual'}),
+    productLibrary: []};
+  assert.equal(orderLayout(q, undefined, 'quotation'), 'paramSheet');
+  phase2.enabled = false;
+  t.after(() => { phase2.enabled = true; });
+  assert.equal(orderLayout(q, undefined, 'quotation'), 'formal');
+  assert.equal(documentView(q, 'quotation').template.layout, 'formal');
+  assert.equal(validateData(withData), withData);
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? '/tmp', 'phase2-off-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  render(currentRenderer, buildRenderInput(q, 'formal', undefined, 'quotation'), dir, 'zh');
+  assert.match(pdfText(join(dir, 'zh', 'quote.pdf')).join('\n'), /Rig A/);
 });
 
 test('template preview renders the parameter table in English with a classic base template', async () => {

@@ -1,0 +1,4 @@
+// Phase 2 (product library, glossary page, parameter-sheet quotation) behind one switch.
+// To roll back after release, push a commit setting `enabled` to false: the pages and the
+// parameter-sheet layout disappear, while saved library and glossary data stay valid and untouched.
+export const phase2 = {enabled: true};

@@ -2,6 +2,7 @@ import {useEffect, useState} from 'react';
 import {docTypes, presetCompanyTemplates} from './company-templates';
 import {languageNames, layoutLanguages} from './companies';
 import {companyDocumentLayout} from './documents';
+import {phase2} from './features';
 import {docTypeNames, type CompanyProfile, type CompanyTemplate, type DocType, type Language} from './domain';
 import {ImagePicker} from './ImagePicker';
 import {PdfPreview} from './PdfPreview';
@@ -73,7 +74,7 @@ export function TemplateEditor({initial, company, locked, isNew, validate, onSav
   useUnsavedChanges(!locked && dirty);
   const names = customTemplateLabels(draft);
   const entry = draft.docs[doc];
-  const paramSheet = doc === 'quotation' && draft.docs.quotation.layout === 'paramSheet';
+  const paramSheet = phase2.enabled && doc === 'quotation' && draft.docs.quotation.layout === 'paramSheet';
   const edit = (change: (t: CompanyTemplate) => void) => {
     setDraft(previous => { const next = structuredClone(previous); change(next); return next; });
     setError('');
@@ -155,7 +156,7 @@ export function TemplateEditor({initial, company, locked, isNew, validate, onSav
         </div>
         <fieldset className="template-fields" disabled={locked || busy}>
           <Input label="单据标题" placeholder={templateDefaultTitles[doc]} value={entry.title} onChange={v => editDoc(d => {d.title = v;})}/>
-          {doc === 'quotation' && <Select label="报价单版式" value={paramSheet ? 'paramSheet' : ''} onChange={v => edit(t => {
+          {doc === 'quotation' && phase2.enabled && <Select label="报价单版式" value={paramSheet ? 'paramSheet' : ''} onChange={v => edit(t => {
             if (v === 'paramSheet') t.docs.quotation.layout = 'paramSheet'; else delete t.docs.quotation.layout;
           })}>
             <option value="">产品表（和整套单据一样）</option>

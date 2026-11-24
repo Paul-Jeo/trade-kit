@@ -41,7 +41,7 @@ const exec = promisify(execFile);
 const pipeline = await Promise.all([
   "server/render-service.ts", "server/render-input.ts", "server/asset-store.ts", "src/localization.ts", "src/domain.ts",
   "src/company-vietnamese.ts", "src/companies.ts", "src/translation-numbers.ts",
-  "src/quote-regions.ts", "src/documents.ts", "src/company-templates.ts",
+  "src/quote-regions.ts", "src/documents.ts", "src/features.ts", "src/company-templates.ts",
 ].map(async path => [path, hash(await readFile(resolve(path), "utf8"))]));
 export async function rendererFingerprint(q?: Quote, view?: DocType) {
   const renderer = await readFile(resolve("server/pdf/render.py"));
