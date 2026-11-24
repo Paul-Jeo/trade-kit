@@ -1,0 +1,38 @@
+# 任务清单：四期 · 订单分“报价、成交、发货”三个阶段
+
+## 当前状态
+
+2026-11-25 · 澄清完成（第 1 轮 5 题，都按推荐）；宪法分期表已改；计划、验收步骤、任务清单已写。下一步：一致性检查（plan-review），然后派 T001–T002。等 Yuri 的事：上线（全部做完后）。
+
+**输入**：`specs/005-order-stages/` 下的 spec.md、plan.md、quickstart.md
+
+**硬约束**：不改 `server/migrations.sql`、`compose.yaml`、`ops/init-app-role.sql`；不改冻结测试；不改 PDF 和翻译；前端页面由 Claude 写，Codex 只写数据、逻辑和测试。
+
+## 格式：`[编号] [P?] [故事] 描述`
+
+- 编号格式 `T001` 和勾选框 `- [ ]` 是 Spec Kit 命令识别用的，不要改
+
+## 第 1 阶段：先锁住不能变的
+
+- [ ] T001 保护测试：没有 `doc.stage` 的老订单五份单据视图（`documentView`）、`orderRequirements`、`orderProblems` 和现在逐项相同；冻结测试全过
+
+## 第 2 阶段：阶段模块（Codex）
+
+- [ ] T002 `src/order-stage.ts`（plan.md 第 1 节全部函数）、`copyOrder` 回到报价、`server/validation.ts` 校验 `doc.stage`；配 `src/order-stage.test.ts`
+
+## 第 3 阶段：界面（Claude 写）
+
+- [ ] T003 侧栏按三段分组、阶段条、待填数字按阶段
+- [ ] T004 买方、产品、条款三步按阶段收起（折叠而非删除），去掉“仅报价”勾选，没买的产品淡显
+- [ ] T005 推进和退回：【客户下单了】勾选弹窗、【准备发货】、退回；打开后面阶段单据的提示
+- [ ] T006 `src/features.ts` 加 `phase4` 开关，接到侧栏、各步和推进按钮
+
+## 第 4 阶段：验收和收尾
+
+- [ ] T007 全量测试和构建；`git diff --stat` 确认没碰禁改文件
+- [ ] T008 本机实测（quickstart.md 两段式，第 1 轮）+ 回退演练
+- [ ] T009 更新 `docs/STATUS.md`、`docs/USER-GUIDE.md`；spec 验收表
+
+## 先后关系
+
+T001 → T002 → T003–T006 → T007 → T008 → T009
