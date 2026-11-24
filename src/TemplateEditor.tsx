@@ -1,6 +1,7 @@
 import {useEffect, useState} from 'react';
 import {docTypes, presetCompanyTemplates} from './company-templates';
 import {languageNames, layoutLanguages} from './companies';
+import {companyDocumentLayout} from './documents';
 import {docTypeNames, type CompanyProfile, type CompanyTemplate, type DocType, type Language} from './domain';
 import {ImagePicker} from './ImagePicker';
 import {PdfPreview} from './PdfPreview';
@@ -20,7 +21,7 @@ function SamplePreview({template, docType}: {template: CompanyTemplate; docType:
   const [picked, setPicked] = useState<Language | null>(null);
   const [result, setResult] = useState<{input: string; url: string}>(), [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
-  const languages = layoutLanguages(template.layout);
+  const languages = layoutLanguages(companyDocumentLayout(template, docType) === 'dongming' ? 'dongming' : 'formal');
   const language = docType === 'contract' ? 'vi' : picked && languages.includes(picked) ? picked : template.language;
   const input = JSON.stringify({template, docType, language});
   useEffect(() => {
@@ -72,6 +73,7 @@ export function TemplateEditor({initial, company, locked, isNew, validate, onSav
   useUnsavedChanges(!locked && dirty);
   const names = customTemplateLabels(draft);
   const entry = draft.docs[doc];
+  const paramSheet = doc === 'quotation' && draft.docs.quotation.layout === 'paramSheet';
   const edit = (change: (t: CompanyTemplate) => void) => {
     setDraft(previous => { const next = structuredClone(previous); change(next); return next; });
     setError('');
@@ -153,7 +155,14 @@ export function TemplateEditor({initial, company, locked, isNew, validate, onSav
         </div>
         <fieldset className="template-fields" disabled={locked || busy}>
           <Input label="单据标题" placeholder={templateDefaultTitles[doc]} value={entry.title} onChange={v => editDoc(d => {d.title = v;})}/>
-          {!!entry.columns.length && <><h4>产品表栏目</h4><ul className="template-columns">
+          {doc === 'quotation' && <Select label="报价单版式" value={paramSheet ? 'paramSheet' : ''} onChange={v => edit(t => {
+            if (v === 'paramSheet') t.docs.quotation.layout = 'paramSheet'; else delete t.docs.quotation.layout;
+          })}>
+            <option value="">产品表（和整套单据一样）</option>
+            <option value="paramSheet">参数表（每个产品一块：图片、参数、价格）</option>
+          </Select>}
+          {paramSheet && <p className="order-note">参数表版式按产品分块排版，不用下面的栏目设置；形式发票等其他单据仍用整套单据的版式。</p>}
+          {!paramSheet && !!entry.columns.length && <><h4>产品表栏目</h4><ul className="template-columns">
             {entry.columns.map((column, i) => <li key={column.key}>
               <label><input type="checkbox" aria-label={`显示 ${column.label}`} checked={column.visible} onChange={e => {const value = e.target.checked; editDoc(d => {d.columns[i].visible = value;});}}/> 显示</label>
               <Input label={`栏目名称 ${i + 1}`} value={column.label} onChange={v => editDoc(d => {d.columns[i].label = v;})}/>
