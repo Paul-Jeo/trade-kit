@@ -8,6 +8,7 @@ import {documentIssues,previewJobs,preparePreviews} from './order-preview';
 import {cachedPdf,pdfKey} from './pdf-client';
 import {AddFieldModal} from './AddFieldModal';
 import {OrderProductFields} from './OrderProductFields';
+import {LibraryPickerButton, LibraryRowExtras} from './OrderLibrary';
 import {companyOrders, filterOrders, readDateFilter, saveDateFilter, type DateFilter} from './order-records';
 import {languageNames, layoutLanguages, orderCompany} from './companies';
 import {useCompany} from './current-company';
@@ -310,7 +311,7 @@ function ProductStep({q, edit, editDoc}: StepProps) {
     {s.products.map((p, i) => <ProductCard key={p.id} q={q} p={p} index={i} issues={issues} added={added.has(p.id)} editRow={editRow} editScheme={fn => edit(x => fn(x.schemes[0]))} onRemoveField={setRemoving}
       onCopy={() => addRow({...structuredClone(p), id: uid()}, i + 1)}
       onRemove={s.products.length > 1 ? () => edit(x => { x.schemes[0].products = x.schemes[0].products.filter(r => r.id !== p.id); }) : undefined}/>)}
-    <Btn onClick={() => addRow(orderProduct(), s.products.length)}><Plus size={16}/>添加产品</Btn>
+    <div className="product-add-actions"><Btn onClick={() => addRow(orderProduct(), s.products.length)}><Plus size={16}/>添加产品</Btn><LibraryPickerButton onInsert={rows => { setAdded(previous => new Set([...previous, ...rows.map(r => r.id)])); edit(x => { x.schemes[0].products.push(...rows); }); }}/></div>
     <section className="panel order-panel order-summary"><h2>报价单合计</h2>
       <dl className="order-facts"><dt>金额</dt><dd>{amount(priced)}</dd>
         <dt>数量</dt><dd>{quantity || '—'}</dd>
@@ -351,6 +352,7 @@ function ProductCard({q, p, index, issues, added, editRow, editScheme, onRemoveF
         }}/>
       <div className="product-amount"><span>金额（{q.currency}）</span><output>{money(lineAmount(p, q.currency), q.currency)}</output></div>
     </div>
+    <LibraryRowExtras p={p} scheme={q.schemes[0]} editRow={fn => editRow(p.id, fn)} editScheme={editScheme}/>
     {!p.quoteOnly && <OrderDisclosure className="product-packing" summary="装箱数据" defaultOpen={packingDefaultOpen(p, issues)}><div className="product-grid">
       <Field label="包装" field="packing"><input aria-label={label('包装')} list="packing-kinds" value={k.packing} onChange={e => editRow(p.id, x => x.packing!.packing = e.target.value)}/></Field>
       {perCarton.map(([key, l]) => <Field key={key} label={l} field={key}><input aria-label={label(l)} {...decimalInput(k[key], v => editRow(p.id, x => x.packing![key] = v))}/></Field>)}
