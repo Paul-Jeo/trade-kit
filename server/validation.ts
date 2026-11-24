@@ -43,7 +43,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
     text(v);
     if (!v.trim() || v.length > 200) fail("ID 无效");
   };
-  const arr = (v: any, max: number) => {
+  const arr = (v: any, max = Infinity) => {
     if (!Array.isArray(v) || v.length > max) fail("列表格式错误或内容过多");
     return v as any[];
   };
@@ -63,6 +63,75 @@ export function validateData(value: unknown, checkCompanies = true): Data {
   };
   const image = (v: any) => {
     if (v !== "") parseImage(v);
+  };
+  const imageHash = (v: any) => {
+    if (typeof v !== "string" || v.length !== 64 || !/^[a-f0-9]{64}$/.test(v)) fail("图片编号无效");
+  };
+  const paramRows = (value: any) => {
+    const rows = arr(value, 200);
+    unique(rows);
+    for (const row of rows) {
+      keys(row, ["id", "name", "value"]);
+      text(row.name);
+      text(row.value);
+    }
+    return rows;
+  };
+  const libraryFieldKeys = ["name", "model", "unit", "price", "images", "params", "hsCode"];
+  const libraryFields = (v: any) => {
+    ["name", "model", "unit", "price"].forEach(k => text(v[k]));
+    if (v.hsCode !== undefined) text(v.hsCode);
+    arr(v.images).forEach(imageHash);
+    return paramRows(v.params);
+  };
+  const libraryProduct = (v: any) => {
+    keys(v, ["id", "version", "owner", "variants", "disabled", "updated", ...libraryFieldKeys]);
+    integer(v.version, 1);
+    if (v.owner !== undefined) id(v.owner);
+    bool(v.disabled);
+    text(v.updated);
+    const base = libraryFields(v);
+    if (v.variants === undefined) return;
+    const variants = arr(v.variants, 20);
+    unique(variants);
+    for (const variant of variants) {
+      keys(variant, ["id", "label", "price", "params"]);
+      text(variant.label);
+      text(variant.price);
+      if (variant.params !== undefined) {
+        const overrides = paramRows(variant.params);
+        if (new Set([...base, ...overrides].map(row => row.id)).size > 200) fail("参数最多200行");
+      }
+    }
+  };
+  const orderProductKeys = ["libraryId", "params", "images", "printImages", "block", "variantOf", "picked"];
+  const orderProduct = (p: any) => {
+    if (p.libraryId !== undefined) id(p.libraryId);
+    if (p.params !== undefined) paramRows(p.params);
+    if (p.images !== undefined) arr(p.images).forEach(imageHash);
+    if (p.printImages !== undefined) arr(p.printImages, 3).forEach(imageHash);
+    if (p.block !== undefined) {
+      keys(p.block, ["id", "title"]);
+      id(p.block.id);
+      if (p.block.title !== undefined) text(p.block.title);
+    }
+    if (p.variantOf !== undefined) id(p.variantOf);
+    if (p.picked !== undefined) {
+      keys(p.picked, ["libraryId", "version", "snapshot"]);
+      id(p.picked.libraryId);
+      integer(p.picked.version, 1);
+      if (p.libraryId !== undefined && p.libraryId !== p.picked.libraryId) fail("库产品编号不一致");
+      const snapshot = p.picked.snapshot;
+      keys(snapshot, ["variantId", "label", "library", ...libraryFieldKeys]);
+      if (snapshot.variantId !== undefined) id(snapshot.variantId);
+      if (snapshot.label !== undefined) text(snapshot.label);
+      libraryFields(snapshot);
+      if (snapshot.library !== undefined) {
+        keys(snapshot.library, ["label", ...libraryFieldKeys]);
+        if (snapshot.library.label !== undefined) text(snapshot.library.label);
+        libraryFields(snapshot.library);
+      }
+    }
   };
   const options = (v: any) => {
     const values = arr(v, 100);
@@ -134,6 +203,34 @@ export function validateData(value: unknown, checkCompanies = true): Data {
     if (!["dongming", "huawang"].includes(v)) fail("单证卖方无效");
   };
   const languages = ["zh", "vi", "en", "es", "de", "fr"];
+  const glossary = (value: any) => {
+    const entries = arr(value);
+    unique(entries);
+    const identities = new Set();
+    const origin = (v: any) => {
+      if (!["gemini", "deepseek", "manual"].includes(v)) fail("译法来源无效");
+    };
+    for (const entry of entries) {
+      keys(entry, ["id", "source", "language", "text", "scope", "productId", "origin", "updated", "revision", "history"]);
+      text(entry.source);
+      text(entry.text);
+      text(entry.updated);
+      integer(entry.revision, 1);
+      origin(entry.origin);
+      if (!languages.includes(entry.language)) fail("术语语言无效");
+      if (entry.scope === "product") id(entry.productId);
+      else if (entry.scope !== "term" || entry.productId !== undefined) fail("术语范围无效");
+      const identity = JSON.stringify([entry.scope, entry.productId, entry.language, entry.source]);
+      if (identities.has(identity)) fail("术语重复");
+      identities.add(identity);
+      for (const revision of arr(entry.history)) {
+        keys(revision, ["text", "origin", "at"]);
+        text(revision.text);
+        text(revision.at);
+        origin(revision.origin);
+      }
+    }
+  };
   const profile = (v: any) => {
     const texts = ["name", "address", "nameEn", "addressEn", "nameVi", "addressVi", "contact", "phone", "zalo", "email", "registration", "partner", "partnerAddress"];
     keys(v, ["id", "bank", "defaults", "logo", "layout", "accent", "language", "disabled", "banks", "defaultTemplateId", ...texts]);
@@ -339,6 +436,9 @@ export function validateData(value: unknown, checkCompanies = true): Data {
           "documentSettings",
           "companies",
           "companyTemplates",
+          "productLibrary",
+          "glossary",
+          "glossaryRevision",
         ].includes(k),
     )
   )
@@ -396,6 +496,13 @@ export function validateData(value: unknown, checkCompanies = true): Data {
   } else if (d.companies?.some((c: any) => c.defaultTemplateId !== undefined)) {
     fail("每家公司都需要一份可用的默认模板");
   }
+  if (d.productLibrary !== undefined) {
+    const products = arr(d.productLibrary);
+    unique(products);
+    products.forEach(libraryProduct);
+  }
+  if (d.glossary !== undefined) glossary(d.glossary);
+  if (d.glossaryRevision !== undefined) integer(d.glossaryRevision, 0);
   const companyIds = workspaceCompanyIds(d.companies);
   unique(arr(d.quotes, 1000));
   d.quotes.forEach((q: any) => {
@@ -514,6 +621,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
           "price",
           "image",
           "extras",
+          ...(q.docType === "order" ? orderProductKeys : []),
         ]);
         ["name", "model", "spec", "quantity", "unit", "price"].forEach((k) =>
           text(p[k]),
@@ -524,6 +632,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
         if (p.quoteOnly !== undefined) bool(p.quoteOnly);
         if ((p.packing !== undefined || p.hsCode !== undefined || p.quoteOnly !== undefined) && q.docType !== "order") fail("只有订单可以包含装箱数据、HS 编码和仅报价标记");
         if (p.packing !== undefined) packing(p.packing);
+        if (q.docType === "order") orderProduct(p);
         p.extras.forEach((f: any) => {
           if (
             f.columnKey &&

@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {presetCompanyTemplates} from '../src/company-templates.ts';
 import {upgradeCompanyWorkspace} from '../src/companies.ts';
 import {seed} from '../src/domain.ts';
+import {createOrder} from '../src/documents.ts';
+import {create, pickIntoOrder} from '../src/product-library.ts';
+import {edit, upsert} from '../src/glossary.ts';
 import {translateTemplateLabels} from './template-labels-api.ts';
 import {previewCompanyTemplate} from './template-preview-api.ts';
 import {translationBudget} from './translation-budget.ts';
@@ -59,4 +62,91 @@ test('workspace rejects a manual template label with different numbers', () => {
   assert.throws(() => validateData(data), {status: 400, message: '外文名称里的数字和中文不一样，请先改中文原文'});
   data.companyTemplates![0].labels['500 mL 容量'].en!.text = '500 mL Capacity';
   assert.equal(validateData(data), data);
+});
+
+function productLibraryWorkspace() {
+  const data = upgradeCompanyWorkspace(seed());
+  const library = create({
+    name: '钻机', model: 'A1', unit: '台', price: '1500',
+    images: Array.from({length: 51}, (_, i) => i.toString(16).padStart(64, '0')),
+    params: Array.from({length: 200}, (_, i) => ({id: `p${i}`, name: '深度', value: '200m'})),
+    variants: Array.from({length: 20}, (_, i) => ({id: `v${i}`, label: String(i), price: '1500'})),
+  });
+  const order = createOrder(data.templates[0], data);
+  const [row] = pickIntoOrder(library);
+  row.printImages = row.images!.slice(0, 3);
+  order.schemes[0].products = [row];
+  data.productLibrary = [library];
+  data.quotes.push(order);
+  return {data, library, row};
+}
+
+test('workspace and single order accept 51 image hashes with three print selections and optional legacy fields', () => {
+  const old = upgradeCompanyWorkspace(seed());
+  assert.equal(validateData(old), old);
+  const {data} = productLibraryWorkspace();
+  assert.equal(validateData(data), data);
+  const order = data.quotes.at(-1)!;
+  assert.equal(validateData({...old, quotes: [order]}, false).quotes[0], order);
+});
+
+test('workspace validates library, variant, order and picked snapshot limits and hashes', () => {
+  const reject = (change: (fixture: ReturnType<typeof productLibraryWorkspace>) => void) => {
+    const fixture = productLibraryWorkspace();
+    change(fixture);
+    assert.throws(() => validateData(fixture.data), {status: 400});
+  };
+  const param = {id: 'extra', name: 'extra', value: ''};
+  reject(({library}) => library.params.push(param));
+  reject(({library}) => library.variants!.push({id: 'extra', label: '', price: ''}));
+  reject(({library}) => { library.variants![0].params = [param]; });
+  reject(({library}) => { library.params[0].value = 'x'.repeat(30001); });
+  reject(({library}) => { library.images[0] = 'a'.repeat(63); });
+  reject(({row}) => row.params!.push(param));
+  reject(({row}) => { row.images![0] = 'g'.repeat(64); });
+  reject(({row}) => row.printImages!.push(row.images![3]));
+  reject(({row}) => { row.printImages![0] = 'bad hash'; });
+  reject(({row}) => { row.picked!.version = 0; });
+  reject(({row}) => { row.picked!.snapshot.images[0] = 'bad hash'; });
+  reject(({row}) => { Object.assign(row.block!, {extra: ''}); });
+});
+
+test('workspace accepts complete glossary history and rejects invalid glossary data', () => {
+  let data = upsert(seed(), {source: '参数', language: 'en', text: 'Parameter', scope: 'term', origin: 'gemini'});
+  for (let i = 0; i < 21; i++) data = edit(data, data.glossary![0].id, `Parameter ${i}`);
+  assert.equal(validateData(data).glossary![0].history.length, 21);
+  const reject = (change: (draft: typeof data) => void) => {
+    const draft = structuredClone(data);
+    change(draft);
+    assert.throws(() => validateData(draft), {status: 400});
+  };
+  reject(draft => { draft.glossaryRevision = -1; });
+  reject(draft => { draft.glossary![0].scope = 'product'; });
+  reject(draft => { draft.glossary![0].revision = 0; });
+  reject(draft => { Object.assign(draft.glossary![0], {language: 'bad'}); });
+  reject(draft => { Object.assign(draft.glossary![0].history[0], {origin: 'bad'}); });
+  reject(draft => { Object.assign(draft.glossary![0].history[0], {extra: ''}); });
+  reject(draft => { draft.glossary!.push({...draft.glossary![0], id: 'duplicate'}); });
+});
+
+test('workspace store preserves shared data on old saves and allows members to update it', async t => {
+  const old = {...seed(), quotes: [], templates: []};
+  let saved = old;
+  let revision = 1;
+  t.mock.method(store, 'migrate', async () => {});
+  t.mock.method(store, 'transaction', async fn => fn({query: async (sql: string, values: unknown[]) => {
+    if (sql.startsWith('SELECT revision,data')) return {rows: [{revision, data: saved}]};
+    if (sql.startsWith('UPDATE workspace_state')) {
+      revision = values[1] as number;
+      saved = values[2] as typeof old;
+    }
+    return {rows: []};
+  }}));
+  t.mock.method(store.pool, 'query', async () => ({rows: [{revision, data: saved}]}));
+  assert.deepEqual(await store.save(1, old, 'member'), {revision: 2, data: old});
+  const shared = upsert({...old, productLibrary: [productLibraryWorkspace().library]},
+    {source: '参数', language: 'en', text: 'Parameter', scope: 'term', origin: 'manual'});
+  assert.deepEqual(await store.save(2, shared, 'member'), {revision: 3, data: shared});
+  assert.deepEqual(await store.save(3, old, 'member'), {revision: 4, data: shared});
+  assert.deepEqual(await store.state(), {revision: 4, data: shared});
 });

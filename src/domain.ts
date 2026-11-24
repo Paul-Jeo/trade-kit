@@ -1,4 +1,5 @@
 import Decimal from 'decimal.js';
+import type { GlossaryEntry } from './glossary.ts';
 
 export type FieldType = 'text' | 'number' | 'date' | 'image' | 'select';
 export type FieldOption = { code: string; label: string };
@@ -7,7 +8,23 @@ export type Extra = { options?: FieldOption[]; id: string; label: string; type: 
 // An order's seller snapshot. The foreign names come from its company profile; orders saved
 // before company profiles existed have none.
 export type Company = { name: string; address: string; contact: string; phone: string; zalo: string; email: string; partner: string; partnerAddress: string; nameEn?: string; addressEn?: string; nameVi?: string; addressVi?: string };
-export type Product = { hsCode?: string; quoteOnly?: boolean; packing?: PackingInfo; id: string; name: string; model: string; spec: string; quantity: string; unit: string; price: string; image: string; extras: Extra[] };
+export type ParamRow = { id: string; name: string; value: string };
+export type Variant = { id: string; label: string; price: string; params?: ParamRow[] };
+export type LibraryProductFields = {
+  name: string; model: string; unit: string; price: string; images: string[]; params: ParamRow[]; hsCode?: string;
+};
+export type LibraryProduct = LibraryProductFields & {
+  id: string; version: number; owner?: string; variants?: Variant[]; disabled: boolean; updated: string;
+};
+export type PickedProductFields = LibraryProductFields & { label?: string };
+export type ProductPick = {
+  libraryId: string; version: number;
+  snapshot: PickedProductFields & { variantId?: string; library?: PickedProductFields };
+};
+export type Product = {
+  hsCode?: string; quoteOnly?: boolean; packing?: PackingInfo; id: string; name: string; model: string; spec: string; quantity: string; unit: string; price: string; image: string; extras: Extra[];
+  libraryId?: string; params?: ParamRow[]; images?: string[]; printImages?: string[]; block?: { id: string; title?: string }; variantOf?: string; picked?: ProductPick;
+};
 export type Fee = { id: string; name: string; amount: string };
 export type ProductColumn = { options?: FieldOption[]; key: string; label: string; type?: FieldType };
 export type Scheme = { freight?: string; insurance?: string; kind?: 'product'; image?: string; totalLabel?: string; showQuantityTotal?: boolean; aggregateTiers?: boolean; productColumns?: ProductColumn[]; id: string; name: string; condition: string; trade: string; terms: string; products: Product[]; fees: Fee[]; discount: string; extras: Extra[] };
@@ -55,7 +72,7 @@ export type PackingInfo = { packing: string; perCarton: string; netPerCarton: st
 export const docTypeNames: Record<DocType, string> = { quotation: '报价单', proforma: '形式发票', contract: '销售合同', commercial: '商业发票', packing: '装箱单' };
 export const docNumberLabels: Record<DocType, string> = { quotation: '报价编号', proforma: 'PI 编号', contract: '合同编号', commercial: '发票号', packing: '装箱单号' };
 export type Quote = { companyTemplate?: CompanyTemplate; companyId?: string; docType?: DocType | 'order'; doc?: TradeDocument; sharedTerms?: TermItem[]; id: string; number: string; title: string; date: string; customer: string; customerContact: string; phone: string; currency: string; mode: 'order' | 'unit'; company: Company; template: Template; schemes: Scheme[]; extras: Extra[]; revision: number; previewRevision: number; updated: string; demo: boolean };
-export type Data = { companyTemplates?: CompanyTemplate[]; companies?: CompanyProfile[]; documentSettings?: DocumentSettings; commonTerms?: CommonTerm[]; version: 1; company: Company; templates: Template[]; templateVersions?: Template[]; templateDrafts?: Template[]; quotes: Quote[] };
+export type Data = { productLibrary?: LibraryProduct[]; glossary?: GlossaryEntry[]; glossaryRevision?: number; companyTemplates?: CompanyTemplate[]; companies?: CompanyProfile[]; documentSettings?: DocumentSettings; commonTerms?: CommonTerm[]; version: 1; company: Company; templates: Template[]; templateVersions?: Template[]; templateDrafts?: Template[]; quotes: Quote[] };
 
 export const uid = () => crypto.randomUUID();
 export const today = (now = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
