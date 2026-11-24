@@ -14,12 +14,14 @@ import {Empty} from './ui';
 import {Store, useStore} from './store-context';
 import {PersistenceUI, usePersistence} from './PersistenceUI';
 import {PdfHistory} from './PdfHistory';
-import {useEffect, useState, type ReactNode} from 'react';
+import {Fragment, useEffect, useState, type ReactNode} from 'react';
 import {Link, NavLink, Navigate, Route, Routes, useNavigate, useParams, useLocation} from 'react-router-dom';
 import {AddressBook, ArrowLeft, Books, CheckCircle, FileText, GearSix, Plus, Receipt, Translate} from '@phosphor-icons/react';
 import {ProductLibraryPage} from './ProductLibrary';
 import {GlossaryPage} from './GlossaryPage';
-import {phase2, phase3} from './features';
+import {phase2, phase3, phase4} from './features';
+import {orderStage, stageDocs, stageProblems, type Stage} from './order-stage';
+import {stageNames} from './OrderStage';
 import {CustomerLibraryPage} from './CustomerLibrary';
 import './library.css';
 import {company as initialCompany, type Quote} from './domain';
@@ -79,9 +81,12 @@ function OrderSidebar({children}: {children: ReactNode}) {
   const match = location.pathname.match(/^\/orders\/([^/]+)/);
   const id = match && match[1] !== 'new' ? match[1] : currentOrderId(companyOrders(data.quotes, company.id));
   const current = data.quotes.find(q => q.id === id && q.docType === 'order');
-  const problems = current ? orderProblems(current) : new Map();
+  // With order stages, red counts cover only the current stage's documents.
+  const stage = phase4.enabled && current ? orderStage(current) : undefined;
+  const problems = current ? stage ? stageProblems(current) : orderProblems(current) : new Map();
   const link = (section: string) => current ? `/orders/${current.id}/${section}` : '/orders/new';
-  const count = (section: string) => { const n = problems.get(section as never) ?? 0; return n > 0 && section !== 'preview' ? <span className="nav-count" title={`还有 ${n} 项要填`}>{n}</span> : null; };
+  const count = (section: string) => { const n = problems.get(section as never) ?? 0; const later = stage && documentSections.some(([key]) => key === section) && !stageDocs[stage].includes(section as never); return n > 0 && section !== 'preview' && !later ? <span className="nav-count" title={`还有 ${n} 项要填`}>{n}</span> : null; };
+  const docLink = ([key, label]: (typeof documentSections)[number]) => <NavLink key={key} to={link(key)}><FileText size={16}/>{label}{count(key)}</NavLink>;
   return <aside className="app-sidebar"><Link className="app-wordmark" to="/">Trade Kit</Link>
     <div className="sidebar-company"><small>当前公司</small><strong title={company.name}>{company.name}</strong><button type="button" className="btn quiet" onClick={switchCompany}>切换</button></div>
     <Link className="btn primary sidebar-new" to="/orders/new"><Plus size={16}/>新建订单</Link>
@@ -93,8 +98,10 @@ function OrderSidebar({children}: {children: ReactNode}) {
       {current && <><div className="sidebar-order"><small>当前订单</small><strong>{current.number}</strong>{current.customer && <span>{current.customer}</span>}</div>
       <div className="nav-group">订单联动</div>
       {linkedSections.map(([key, label], i) => <NavLink key={key} to={link(key)} className={key === 'buyer' && location.pathname.endsWith('/seller') ? 'active' : undefined}><span className="nav-step">{i + 1}</span>{label}{count(key)}</NavLink>)}
-      <div className="nav-group">其他单证</div>
-      {documentSections.map(([key, label]) => <NavLink key={key} to={link(key)}><FileText size={16}/>{label}{count(key)}</NavLink>)}</>}
+      {stage ? (['quote', 'deal', 'shipping'] as Stage[]).map(s => <Fragment key={s}>
+        <div className={`nav-group${s === stage ? ' is-current' : ' is-later'}`}>{stageNames[s]}{s === stage && <span className="nav-stage-now">当前</span>}</div>
+        {documentSections.filter(([key]) => stageDocs[s].includes(key as never)).map(docLink)}
+      </Fragment>) : <><div className="nav-group">其他单证</div>{documentSections.map(docLink)}</>}</>}
       <NavLink className="nav-settings" to="/settings"><GearSix size={16}/>设置</NavLink>
     </nav>
     {children}</aside>;

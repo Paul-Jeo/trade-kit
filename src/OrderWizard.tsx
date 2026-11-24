@@ -9,7 +9,9 @@ import {cachedPdf,pdfKey} from './pdf-client';
 import {AddFieldModal} from './AddFieldModal';
 import {OrderProductFields} from './OrderProductFields';
 import {LibraryPickerButton, LibraryRowExtras} from './OrderLibrary';
-import {phase2, phase3} from './features';
+import {phase2, phase3, phase4} from './features';
+import {OrderStageBar, StageDocHint, stageIndex, stageNames} from './OrderStage';
+import {orderStage, stageNewRow} from './order-stage';
 import {OrderCustomerBar} from './OrderCustomer';
 import {companyOrders, filterOrders, readDateFilter, saveDateFilter, type DateFilter} from './order-records';
 import {languageNames, layoutLanguages, orderCompany} from './companies';
@@ -177,6 +179,7 @@ function OrderWorkspace({q, section, legacySeller}: {q: Quote; section: Section;
   const go = (i: number) => navigate(`${orderPath(q)}/${linkedSections[i][0]}`);
   return <div className="page order-page">
     <OrderHeader q={q}/>
+    {phase4.enabled && <OrderStageBar q={q}/>}
     <OrderTemplatePicker q={q}/>
     <h2 className="order-section-title"><span className="step-number">{index + 1}</span>{linkedSections[index][1]}</h2>
     <div className="order-body"><RequiredFields.Provider value={orderRequirements(q)}>{section !== 'preview' && <RequiredHint/>}
@@ -197,7 +200,7 @@ function DocumentPage({q, doc}: {q: Quote; doc: DocType}) {
   const current = ready?.revision === q.revision && saveState === '已保存' ? ready : null;
   return <div className="quote-workbench order-document">
     <div className="workbench-heading"><OrderHeader q={q}>{current ? <a className="btn primary" href={current.pdf.downloadUrl} download={current.pdf.filename}>下载{doc === 'contract' ? '中越对照' : languageNames[current.language as Language] ?? '中文'} PDF</a> : <button className="btn primary" disabled title="预览生成后可以下载">下载 PDF</button>}</OrderHeader></div>
-    <SplitWorkspace editor={<div className="order-body"><h2 className="order-section-title">{docTypeNames[doc]}</h2><OrderTemplatePicker q={q} doc={doc}/><RequiredFields.Provider value={orderRequirements(q, doc)}><RequiredHint/><DocumentFields q={q} doc={doc} edit={edit} editDoc={editDoc}/></RequiredFields.Provider></div>}
+    <SplitWorkspace editor={<div className="order-body">{phase4.enabled && <OrderStageBar q={q}/>}<h2 className="order-section-title">{docTypeNames[doc]}</h2>{phase4.enabled && <StageDocHint q={q} doc={doc}/>}<OrderTemplatePicker q={q} doc={doc}/><RequiredFields.Provider value={orderRequirements(q, doc)}><RequiredHint/><DocumentFields q={q} doc={doc} edit={edit} editDoc={editDoc}/></RequiredFields.Provider></div>}
       preview={<div className="order-document-preview"><PreviewStep q={q} doc={doc} pick={() => {}} saved={saveState === '已保存'} ready={ready} onReady={setReady} onLocate={locate} single/></div>}/>
   </div>;
 }
@@ -246,6 +249,13 @@ function OrderDisclosure({summary, children, defaultOpen = false, forceOpen = fa
 
 const sellerLabels: [keyof Pick<Company, 'name' | 'address' | 'contact' | 'phone' | 'zalo' | 'email'>, string][] = [['name', '公司名称'], ['address', '地址'], ['contact', '联系人'], ['phone', '电话'], ['zalo', 'Zalo'], ['email', '电子邮箱']];
 const foreignLabels: [keyof Pick<Company, 'nameEn' | 'addressEn'>, string][] = [['nameEn', '英文名称'], ['addressEn', '英文地址']];
+// Fields a later stage needs: folded while the order is earlier, shown plainly once it gets there.
+function StageLater({q, stage, what, open = false, children}: {q: Quote; stage: 'deal' | 'shipping'; what: string; open?: boolean; children: ReactNode}) {
+  const current = phase4.enabled ? orderStage(q) : undefined;
+  if (!current || stageIndex(current) >= stageIndex(stage)) return <>{children}</>;
+  return <OrderDisclosure className="stage-later" defaultOpen={open} summary={<>{what}<span className="disclosure-summary-text">{stageNames[stage]}时再填</span></>}>{children}</OrderDisclosure>;
+}
+
 function SellerStep({q, edit, editDoc}: StepProps) {
   const {data} = useStore(); const d = q.doc!; const profile = orderCompany(data, q);
   const fill = () => { if (profile) edit(x => fillSeller(x, profile)); };
@@ -256,7 +266,7 @@ function SellerStep({q, edit, editDoc}: StepProps) {
         {foreignLabels.map(([k, label]) => <Input key={k} label={label} value={q.company[k] ?? ''} onChange={v => edit(x => { x.company[k] = v; })}/>)}
         <Input label={d.seller === 'huawang' ? '企业注册号' : '统一社会信用代码'} value={d.sellerRegistration} onChange={v => editDoc(x => x.sellerRegistration = v)}/></div>
     </Panel>
-    <Panel title="收款银行" note="印在形式发票和商业发票上。">
+    <StageLater q={q} stage="deal" what="收款银行" open={!!q.companyTemplate && !d.bank}><Panel title="收款银行" note="印在形式发票和商业发票上。">
       {q.companyTemplate && !d.bank && <p className="validation" role="alert">请选择一个可用的收款账号。</p>}
       {q.companyTemplate && !!profile?.banks?.some(b => !b.disabled) && <Select label="选用公司收款账号" value="" onChange={id => {
         const selected = profile.banks?.find(b => b.id === id && !b.disabled);
@@ -264,23 +274,28 @@ function SellerStep({q, edit, editDoc}: StepProps) {
       }}><option value="">选择账号</option>{profile.banks.filter(b => !b.disabled).map(b => <option key={b.id} value={b.id}>{b.name}</option>)}</Select>}
       <div className="form-grid two">{(Object.keys(bankLabels) as (keyof BankInfo)[]).map(k => <Input key={k} label={bankLabels[k]} value={d.bank?.[k] ?? ''} onChange={v => editDoc(x => {
         if (x.bank || v.trim()) (x.bank ??= emptyBank())[k] = v;
-      })}/>)}</div></Panel>
+      })}/>)}</div></Panel></StageLater>
     <RequiredFields.Provider value={{}}><Panel title="当地联系方" note="只印在报价单抬头，没填就不印。"><div className="form-grid two"><Input label="公司名称" value={q.company.partner} onChange={v => edit(x => { x.company.partner = v; })}/><Input label="地址" value={q.company.partnerAddress} onChange={v => edit(x => { x.company.partnerAddress = v; })}/></div></Panel></RequiredFields.Provider>
   </>;
 }
 
 function BuyerStep({q, edit, editDoc}: StepProps) {
   const d = q.doc!;
+  // During the quote, address and tax number wait in a folded block; they stay findable for any document.
+  const later = phase4.enabled && orderStage(q) === 'quote';
+  const address = <Input label="地址" value={d.buyerAddress} onChange={v => editDoc(x => x.buyerAddress = v)}/>;
+  const registration = <Input label="税号 / 注册号" value={d.buyerRegistration} onChange={v => editDoc(x => x.buyerRegistration = v)}/>;
   return <>
     <Panel title="买方">
       {phase3.enabled && <OrderCustomerBar q={q} edit={edit}/>}
       <div className="form-grid two">
         <Input label="买方名称" required value={q.customer} onChange={v => edit(x => x.customer = v)}/>
-        <Input label="地址" value={d.buyerAddress} onChange={v => editDoc(x => x.buyerAddress = v)}/>
+        {!later && address}
         <Input label="联系人" value={q.customerContact} onChange={v => edit(x => x.customerContact = v)}/>
         <Input label="电话" value={q.phone} onChange={v => edit(x => x.phone = v)}/>
-        <Input label="税号 / 注册号" value={d.buyerRegistration} onChange={v => editDoc(x => x.buyerRegistration = v)}/>
+        {!later && registration}
       </div>
+      {later && <StageLater q={q} stage="deal" what="地址、税号" open={!!(d.buyerAddress.trim() || d.buyerRegistration.trim())}><div className="form-grid two">{address}{registration}</div></StageLater>}
     </Panel>
     <Panel title="订单"><div className="form-grid two"><Input label="订单编号" value={q.number} onChange={v => edit(x => x.number = v)}/><Input label="订单日期" type="date" value={q.date} onChange={v => edit(x => x.date = v)}/></div></Panel>
   </>;
@@ -298,7 +313,9 @@ function ProductStep({q, edit, editDoc}: StepProps) {
   const [adding, setAdding] = useState(false), [removing, setRemoving] = useState<ProductColumn | null>(null);
   const [added, setAdded] = useState<Set<string>>(new Set());
   const issues = allDocumentIssues(q).map(({issue}) => issue);
-  const addRow = (p: Product, index: number) => { setAdded(previous => new Set(previous).add(p.id)); edit(x => x.schemes[0].products.splice(index, 0, p)); };
+  // After the deal, a new row stays on the quotation until marked as bought.
+  const addRow = (p: Product, index: number) => { setAdded(previous => new Set(previous).add(p.id)); edit(x => x.schemes[0].products.splice(index, 0, phase4.enabled ? stageNewRow(x, p) : p)); };
+  const stage = phase4.enabled ? orderStage(q) : undefined;
   const s = q.schemes[0]; const summary = packingSummary(documentView(q, 'packing')); const priced = totals(s, q.currency);
   const other = totals(documentView(q, 'proforma').schemes[0], q.currency);
   const quantity = packingSummary(q).totals.quantity;
@@ -306,7 +323,8 @@ function ProductStep({q, edit, editDoc}: StepProps) {
   const amount = (t: ReturnType<typeof totals>, products = s.products) => products.some(p => lineAmount(p, q.currency) === null) && t.invalid ? '数量或单价还没填完' : t.invalid ? '费用还没填完' : `${money(t.total, q.currency)} ${q.currency}`;
   const editRow = (id: string, fn: (p: Product) => void) => edit(x => { const p = x.schemes[0].products.find(p => p.id === id); if (p) { p.packing ??= emptyPacking(); fn(p); } });
   return <>
-    <p className="order-note">每个产品一张卡片：上面填价格，下面填装箱数据，系统自动算出箱数、重量和体积。勾选"仅报价"的产品只出现在报价单里，数量和金额仍计入报价单合计。</p>
+    {stage ? <p className="order-note">每个产品一张卡片：上面填价格；装箱数据到发货时再填，系统自动算出箱数、重量和体积。{stage !== 'quote' && '没勾“客户买了”的产品只留在报价单上。'}</p>
+      : <p className="order-note">每个产品一张卡片：上面填价格，下面填装箱数据，系统自动算出箱数、重量和体积。勾选"仅报价"的产品只出现在报价单里，数量和金额仍计入报价单合计。</p>}
     <label className="check-field"><input type="checkbox" checked={!!q.doc!.showImages} onChange={e => editDoc(x => x.showImages = e.target.checked)}/>单据中显示产品图片</label>
     <Btn quiet onClick={() => setAdding(true)}><Plus size={16}/>添加内容</Btn>
     {adding && <AddFieldModal onClose={() => setAdding(false)} onAdd={f => { edit(x => addProductColumn(x.schemes[0], f.label, f.type, f.options)); setAdding(false); }}/>}
@@ -314,12 +332,12 @@ function ProductStep({q, edit, editDoc}: StepProps) {
     {s.products.map((p, i) => <ProductCard key={p.id} q={q} p={p} index={i} issues={issues} added={added.has(p.id)} editRow={editRow} editScheme={fn => edit(x => fn(x.schemes[0]))} onRemoveField={setRemoving}
       onCopy={() => addRow({...structuredClone(p), id: uid()}, i + 1)}
       onRemove={s.products.length > 1 ? () => edit(x => { x.schemes[0].products = x.schemes[0].products.filter(r => r.id !== p.id); }) : undefined}/>)}
-    <div className="product-add-actions"><Btn onClick={() => addRow(orderProduct(), s.products.length)}><Plus size={16}/>添加产品</Btn>{phase2.enabled && <LibraryPickerButton onInsert={rows => { setAdded(previous => new Set([...previous, ...rows.map(r => r.id)])); edit(x => { x.schemes[0].products.push(...rows); }); }}/>}</div>
+    <div className="product-add-actions"><Btn onClick={() => addRow(orderProduct(), s.products.length)}><Plus size={16}/>添加产品</Btn>{phase2.enabled && <LibraryPickerButton onInsert={rows => { setAdded(previous => new Set([...previous, ...rows.map(r => r.id)])); edit(x => { x.schemes[0].products.push(...rows.map(r => phase4.enabled ? stageNewRow(x, r) : r)); }); }}/>}</div>
     <section className="panel order-panel order-summary"><h2>报价单合计</h2>
       <dl className="order-facts"><dt>金额</dt><dd>{amount(priced)}</dd>
         <dt>数量</dt><dd>{quantity || '—'}</dd>
         {mixed && <><dt>其他单据合计</dt><dd>{amount(other, s.products.filter(p => !p.quoteOnly))} · {summary.totals.quantity || '—'}</dd></>}<dt>箱数</dt><dd>{summary.totals.cartons}</dd>
-        <dt>毛重 / 净重</dt><dd>{summary.totals.grossWeight} KG / {summary.totals.netWeight} KG</dd><dt>体积</dt><dd>{summary.totals.volume} CBM</dd></dl><p className="order-note">报价单金额和数量包含全部产品。箱数、重量和体积只计算未勾选“仅报价”的产品。</p></section>
+        <dt>毛重 / 净重</dt><dd>{summary.totals.grossWeight} KG / {summary.totals.netWeight} KG</dd><dt>体积</dt><dd>{summary.totals.volume} CBM</dd></dl><p className="order-note">{stage ? '报价单金额和数量包含全部产品。箱数、重量和体积只计算客户买了的产品。' : '报价单金额和数量包含全部产品。箱数、重量和体积只计算未勾选“仅报价”的产品。'}</p></section>
     <datalist id="packing-kinds"><option value="纸箱"/><option value="木箱"/><option value="托盘"/></datalist>
   </>;
 }
@@ -339,10 +357,11 @@ function ProductCard({q, p, index, issues, added, editRow, editScheme, onRemoveF
   const results = measures.map(([key]) => formatMeasure(row.value[key], key) && resultText[key](formatMeasure(row.value[key], key))).filter(Boolean);
   return <section className={`product-card${p.quoteOnly ? ' quote-only' : ''}`} data-row-id={p.id} aria-label={`产品 ${n}`}>
     <OrderDisclosure className="product-card-disclosure" defaultOpen={productDefaultOpen(p, issues, added)} summary={<>
-      <span className="product-card-summary"><strong>{n}</strong>{p.image ? <img src={p.image} alt=""/> : <ImageSquare size={24}/>}<span className="product-summary-name">{[p.name, p.model].filter(Boolean).join(' ') || '未填写品名'}</span><span>{productQuantity(p.quantity)} {p.unit}</span><span>单价 {validDecimal(p.price) ? p.price : '—'} {q.currency}</span><strong>金额 {money(lineAmount(p, q.currency), q.currency)} {q.currency}</strong>{p.quoteOnly && <Badge>仅报价</Badge>}</span>
+      <span className="product-card-summary"><strong>{n}</strong>{p.image ? <img src={p.image} alt=""/> : <ImageSquare size={24}/>}<span className="product-summary-name">{[p.name, p.model].filter(Boolean).join(' ') || '未填写品名'}</span><span>{productQuantity(p.quantity)} {p.unit}</span><span>单价 {validDecimal(p.price) ? p.price : '—'} {q.currency}</span><strong>金额 {money(lineAmount(p, q.currency), q.currency)} {q.currency}</strong>{p.quoteOnly && <Badge>{phase4.enabled ? "只在报价单" : "仅报价"}</Badge>}</span>
       <span className="row-actions"><Btn quiet onClick={onCopy}><Copy size={15}/>复制</Btn>{onRemove && <IconBtn label={`删除产品 ${n}`} onClick={onRemove}><Trash size={15}/></IconBtn>}</span>
     </>}>
-    <label className="check-field inline"><input type="checkbox" checked={!!p.quoteOnly} onChange={e => editRow(p.id, x => x.quoteOnly = e.target.checked)}/>仅报价</label>
+    {!phase4.enabled ? <label className="check-field inline"><input type="checkbox" checked={!!p.quoteOnly} onChange={e => editRow(p.id, x => x.quoteOnly = e.target.checked)}/>仅报价</label>
+      : orderStage(q) !== 'quote' && <label className="check-field inline bought-toggle"><input type="checkbox" checked={!p.quoteOnly} onChange={e => editRow(p.id, x => x.quoteOnly = !e.target.checked)}/>客户买了{p.quoteOnly && <span className="bought-off">（只在报价单上）</span>}</label>}
     <div className="product-card-body product-card-rows">
       <OrderProductFields scheme={q.schemes[0]} product={p} edit={editScheme} editRow={fn => editRow(p.id, fn)} onRemove={onRemoveField}
         renderFields={fields => <>{fields.filter(({column}) => !moreColumn(column)).map(({node}) => node)}<OrderDisclosure summary="更多内容" defaultOpen={productMoreDefaultOpen(p, issues)}>{fields.filter(({column}) => moreColumn(column)).map(({node}) => node)}</OrderDisclosure></>}
@@ -356,7 +375,7 @@ function ProductCard({q, p, index, issues, added, editRow, editScheme, onRemoveF
       <div className="product-amount"><span>金额（{q.currency}）</span><output>{money(lineAmount(p, q.currency), q.currency)}</output></div>
     </div>
     {phase2.enabled && <LibraryRowExtras p={p} scheme={q.schemes[0]} editRow={fn => editRow(p.id, fn)} editScheme={editScheme}/>}
-    {!p.quoteOnly && <OrderDisclosure className="product-packing" summary="装箱数据" defaultOpen={packingDefaultOpen(p, issues)}><div className="product-grid">
+    {(phase4.enabled || !p.quoteOnly) && <OrderDisclosure className="product-packing" summary={phase4.enabled && orderStage(q) !== 'shipping' ? '装箱数据（发货时再填）' : '装箱数据'} defaultOpen={packingDefaultOpen(p, issues)}><div className="product-grid">
       <Field label="包装" field="packing"><input aria-label={label('包装')} list="packing-kinds" value={k.packing} onChange={e => editRow(p.id, x => x.packing!.packing = e.target.value)}/></Field>
       {perCarton.map(([key, l]) => <Field key={key} label={l} field={key}><input aria-label={label(l)} {...decimalInput(k[key], v => editRow(p.id, x => x.packing![key] = v))}/></Field>)}
       <Field label="纸箱尺寸 cm（长 × 宽 × 高）" field="size" wide><div className="size-inputs">{(['length', 'width', 'height'] as const).map((key, i) => <input key={key} data-field={key} aria-label={label(['长', '宽', '高'][i])} {...decimalInput(k[key], v => editRow(p.id, x => x.packing![key] = v))}/>)}</div></Field>

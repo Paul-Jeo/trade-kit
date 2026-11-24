@@ -641,3 +641,31 @@
 .order-template-picker .row-actions { align-self: center; }
 
 @media (max-width: 760px) { .workbench-shell .settings-layout:has(.company-template-editor) { grid-template-columns: 1fr; } }
+
+/* Order stages (phase 4): quote → deal → shipping. */
+.order-stage-bar {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 20px;padding:12px 14px;margin:0 0 16px;background:#fff;border:1px solid var(--border);border-radius:4px;}
+.order-stages {display:flex;list-style:none;margin:0;padding:0;gap:0;flex:1 1 420px;min-width:0;}
+.order-stages li {display:grid;grid-template-columns:auto 1fr;grid-template-rows:auto auto;column-gap:8px;align-items:center;padding:4px 18px 4px 0;margin-right:18px;border-right:1px solid var(--border);color:#8a8a8a;min-width:0;}
+.order-stages li:last-child {border-right:0;margin-right:0;padding-right:0;}
+.order-stage-mark {grid-row:1 / span 2;display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:#f0f0f0;color:#8a8a8a;}
+.order-stage-name {font-size:13px;font-weight:600;}
+.order-stages small {font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.order-stages li.is-done {color:#555;}
+.order-stages li.is-done .order-stage-mark {background:#e8efe9;color:#2f6b3a;}
+.order-stages li.is-current {color:var(--ink);}
+.order-stages li.is-current .order-stage-mark {background:var(--ink);color:#fff;}
+.order-stage-actions {flex:none;}
+.stage-later {margin:12px 0 0;}
+.stage-later > summary .disclosure-summary-text {margin-left:8px;}
+.stage-doc-hint {margin:0 0 12px;padding:8px 10px;background:#fafafa;border:1px solid var(--border);border-radius:4px;}
+.bought-toggle {font-weight:500;}
+.bought-off {color:#8a8a8a;font-weight:400;margin-left:4px;}
+.bought-list label {display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;}
+.bought-amount {font-size:13px;font-variant-numeric:tabular-nums;color:var(--ink);white-space:nowrap;}
+.nav-stage-now {margin-left:6px;padding:1px 6px;border-radius:999px;background:var(--ink);color:#fff;font-size:10px;letter-spacing:0;}
+.nav-group.is-later {color:#a0a0a0;}
+@media (max-width:720px) {
+  .order-stages {flex-direction:column;gap:6px;}
+  .order-stages li {border-right:0;margin-right:0;padding-right:0;}
+  .order-stage-actions {width:100%;}
+}
