@@ -9,7 +9,7 @@ npm run build && LC_ALL=en_US.UTF-8 npm test   # 沙箱外跑
 npm run dev                                     # http://127.0.0.1:5173/
 ```
 
-验收用独立的库（F-03）：先备份开发库 `sh server/scripts/db.sh backup .local/backups/before-phase4-<时间>.dump`，再恢复成新库 `sh server/scripts/db.sh restore .local/backups/before-phase4-<时间>.dump trade_kit_phase4`，用 `DATABASE_URL=postgresql://localhost:55432/trade_kit_phase4 npm run dev -- --port 5174` 起验收服务，全部实测在 http://127.0.0.1:5174/ 上做。
+验收用独立的库（F-03）：先备份开发库 `sh server/scripts/db.sh backup .local/backups/before-phase4-<时间>.dump`，再恢复成新库 `sh server/scripts/db.sh restore .local/backups/before-phase4-<时间>.dump trade_kit_restore_phase4`，用 `DATABASE_URL=postgresql://localhost:55432/trade_kit_restore_phase4 npm run dev -- --port 5174` 起验收服务，全部实测在 http://127.0.0.1:5174/ 上做。
 
 ## 验收（两段式）
 
