@@ -1,0 +1,45 @@
+# 任务清单：三期 · 客户资料库
+
+## 当前状态
+
+2026-11-24 · 澄清完成（第 1 轮 5 题，都按推荐）；计划、验收步骤、任务清单已写。下一步：一致性检查（plan-review），然后派 T001–T004。等 Yuri 的事：上线（全部做完后）。
+
+**输入**：`specs/003-customer-library/` 下的 spec.md、plan.md、quickstart.md
+
+**硬约束**：不改 `server/migrations.sql`、`compose.yaml`、`ops/init-app-role.sql`；不改冻结测试；前端页面由 Claude 写，Codex 只写数据、后端和测试。
+
+## 格式：`[编号] [P?] [故事] 描述`
+
+- 编号格式 `T001` 和勾选框 `- [ ]` 是 Spec Kit 命令识别用的，不要改
+
+## 第 1 阶段：先锁住不能变的
+
+- [ ] T001 保护测试：没有 `customers`、`customerPick`、`doc.language` 的旧工作区照常校验通过；没选客户的订单翻译字段和 PDF 输入不变（买方地址不带 `customerId`）；预览默认语言在没有 `doc.language` 时和现在一样
+
+## 第 2 阶段：数据和后端（Codex）
+
+- [ ] T002 [US1] `src/domain.ts` 加 `Customer`、`Data.customers`、`TradeDocument.customerPick`、`TradeDocument.language`；新文件 `src/customers.ts`（plan.md 第 1 节全部函数）配 `src/customers.test.ts`：同名判断、选进订单、改动项、存回只写勾选项、冲突识别、停用恢复、按客户找订单
+- [ ] T003 [US1] `server/validation.ts`：客户、`customerPick`、`doc.language` 校验，配测试（坏数据被拒、旧数据通过）
+- [ ] T004 [US2] 地址外文记忆（plan.md 第 2 节）：术语 scope `customer`；`src/localization.ts` 买方地址带 `customerId`；`server/localization-service.ts` 命中不计次、翻完和手改写回；配测试在 `server/glossary-translation.test.ts`：同一客户第二张订单地址零请求、手改成为下次译文、没选客户的订单不记忆
+
+## 第 3 阶段：前端（Claude 写）
+
+- [ ] T005 [US3] 客户页面：列表、搜索、新建（同名提示）、修改、停用恢复、详情里的订单列表
+- [ ] T006 [US1] 订单买方步骤：从客户资料选、存为客户、存回客户资料（逐项、冲突）；预览默认语言取 `doc.language`
+- [ ] T007 [US2] 术语页范围筛选加“客户”
+- [ ] T008 `src/features.ts` 加 `phase3` 开关，接到导航、路由和买方步骤按钮；配测试
+
+## 第 4 阶段：验收和收尾
+
+- [ ] T009 全量测试和构建；`git diff --stat` 确认没碰禁改文件
+- [ ] T010 本机实测（quickstart.md 两段式，第 1 轮）
+- [ ] T011 更新 `docs/STATUS.md`、`docs/USER-GUIDE.md`；spec 验收表状态更新
+
+## 先后关系
+
+- T001 → T002 → T003 → T004；T005–T008 在 T002 之后（T007 在 T004 之后）；T009 在全部实现之后；T010 在 T009 之后
+
+## 派活说明
+
+- 一条写入线：Codex 按顺序做 T001–T004；Claude 读 diff、沙箱外跑测试、提交。
+- 写代码的一方不推送、不切换分支。
