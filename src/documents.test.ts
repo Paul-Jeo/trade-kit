@@ -6,7 +6,7 @@ import {companiesOf, findCompany, newCompany, saveCompany, updateCompany} from '
 import {companyVietnamese} from './company-vietnamese.ts';
 import {translationFields, applyTranslations} from './localization.ts';
 import {validateData} from '../server/validation.ts';
-import {legacyStageBaseline} from '../tests/fixtures/order-stage-legacy.ts';
+import {legacyStageBaseline} from './order-stage-legacy.fixture.ts';
 import {orderRequirements} from './order-required.ts';
 import {orderProblems} from './order-disclosure.ts';
 

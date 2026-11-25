@@ -30,6 +30,10 @@
 - 本机测试启动 PostgreSQL 时，如果报 `could not create shared memory segment: No space left on device`，先检查中断测试留下的共享内存段。本机遇到过残段占满系统上限（`kern.sysv.shmmni=32`）。用 `ipcs -m` 查看共享内存段。确认段属于自己、`NATTCH` 为 0 且来自已停止的测试数据库后，用 `ipcrm -m <段 ID>` 逐个清理，再重跑测试。
 - 上线脚本拉取 `codex/bilingual-local-v1`（见 [ops/deploy/update.sh 第 8 行](ops/deploy/update.sh#L8)）。只推送 `feature/trade-documents` 不会触发上线。
 
+## 四期踩过的坑（2026-11-25）
+
+- `src/` 里的任何文件（包括 `*.test.ts`）都不能引用 `tests/` 下的文件：`tsconfig.json` 会类型检查整个 `src/`，而 `.dockerignore` 排除了 `tests/`，服务器构建镜像时 `npm run build` 会失败，自动更新保留旧版本、不报警。测试数据放在 `src/*.fixture.ts`。推送前可以按镜像条件自查：只拷 `package*.json index.html tsconfig.json vite.config.ts public src server` 到临时目录再 `npm run build`。
+
 ## 规矩
 
 1. 界面文字给不懂技术的外贸业务员看：用短句白话。不要出现"接口、请求、同步、副本、修订、字段、校验、JSON"等技术词，也不要显示原始错误信息。
