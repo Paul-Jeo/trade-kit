@@ -76,6 +76,5 @@ Trade Kit 是“一张订单出五份单据”的外贸单证系统。打开网�
 完整清单见 [待定事项清单](待定事项清单.md)。最主要的几项：
 
 - **定时备份没装到服务器**：脚本和测试已写好（`ops/deploy/` 下），要能登录服务器的人按 [服务器部署](SERVER-DEPLOYMENT.md)“定时备份”一节安装。装好前，线上只有每次更新前的那一份备份。
-- **主文件夹没跟上**：本机主文件夹 `自动报价系统` 的 `feature/trade-documents` 还停在 9f87b6c。那里有几处别的会话没提交的改动（`server/scripts/db.sh`、`src/domain.ts`、`src/order-records.ts`、`src/order-records.test.ts`、`promo/`），和一期改的文件冲突，要先决定保留还是丢弃，再 `git pull`。一期的代码在工作副本 `.claude/worktrees/great-pasteur-2f006e`（分支 `claude/great-pasteur-2f006e`）。
-- 运行告警和监控：没做。
+- **监控**：没有任何告警。2026-11-25 四期第一次推送时服务器构建失败，线上悄悄停在旧版本十几分钟，是主动去看才发现的。
 - 合同空白项的默认值：不排期，由 Yuri 有数值时自己在设置里填。
