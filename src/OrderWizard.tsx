@@ -5,11 +5,12 @@ import {RequiredFields, RequiredControl, RequiredHint, useRequirement} from './R
 import {tradeCodes, parseTrade, switchTrade, tradeTerm, changeTrade, updateTradeTerm} from './order-trade';
 import {englishIdentityProblem, usesEnglishIdentity, type Localization, type TranslationLanguage} from './localization';
 import {contractLanguage,contractLanguageName,documentIssues,previewJobs,preparePreviews,previewLanguage} from './order-preview';
-import {cachedPdf,pdfKey} from './pdf-client';
+import {cachedPdf,pdfKey,downloadPdf,sealChangedMessage} from './pdf-client';
+import {sealNote, useSealHash} from './SealPicker';
 import {AddFieldModal} from './AddFieldModal';
 import {OrderProductFields} from './OrderProductFields';
 import {LibraryPickerButton, LibraryRowExtras} from './OrderLibrary';
-import {phase2, phase3, phase4} from './features';
+import {phase2, phase3, phase4, phase6} from './features';
 import {OrderStageBar, StageDocHint, stageIndex, stageNames} from './OrderStage';
 import {orderStage, stageNewRow} from './order-stage';
 import {OrderCustomerBar} from './OrderCustomer';
@@ -192,6 +193,28 @@ function OrderWorkspace({q, section, legacySeller}: {q: Quote; section: Section;
   </div>;
 }
 
+// Downloading always asks the server, so a page opened before the seal changed cannot hand out the old seal.
+function DownloadPdfButton({q, doc, current}: {q: Quote; doc: DocType; current: ReadyPdf | null}) {
+  const sealHash = useSealHash(q);
+  const [fetching, setFetching] = useState(false), [error, setError] = useState('');
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  if (!current) return <button className="btn primary" disabled title="预览生成后可以下载">下载 PDF</button>;
+  const label = doc === 'contract' ? contractLanguageName((current.language === 'zh' ? 'vi' : current.language) as TranslationLanguage) : languageNames[current.language as Language] ?? '中文';
+  async function download() {
+    if (!current || fetching || sealHash === undefined) return;
+    setFetching(true); setError('');
+    try {
+      const {localizationId: id, localizationVersion: version, language} = current.pdf;
+      const localization = id && version !== undefined ? {id, version, ...(language && language !== 'zh' && language !== 'vi' ? {language} : {})} : undefined;
+      const pdf = await downloadPdf(q, undefined, localization, doc, sealHash);
+      const a = document.createElement('a'); a.href = pdf.downloadUrl; a.download = pdf.filename; a.click();
+    } catch (e) { if (mounted.current) setError(e instanceof Error && e.message === sealChangedMessage ? e.message : '下载没有完成，请重试。'); }
+    finally { if (mounted.current) setFetching(false); }
+  }
+  return <><button type="button" className="btn primary" disabled={fetching || sealHash === undefined} onClick={() => void download()}>{fetching ? '正在准备…' : `下载${label} PDF`}</button>{error && <span className="download-error" role="alert">{error}</span>}</>;
+}
+
 // A single document: its own fields on the left, its live preview on the right.
 function DocumentPage({q, doc}: {q: Quote; doc: DocType}) {
   const {setData, saveState} = useStore(); const {edit, editDoc, locate} = useOrderActions(q);
@@ -199,7 +222,7 @@ function DocumentPage({q, doc}: {q: Quote; doc: DocType}) {
   useEffect(() => { if (ready?.revision === q.revision && q.previewRevision !== q.revision) setData(d => ({...d, quotes: d.quotes.map(x => x.id === q.id && x.revision === ready.revision ? {...x, previewRevision: x.revision} : x)})); }, [ready?.revision, q.previewRevision, q.revision]);
   const current = ready?.revision === q.revision && saveState === '已保存' ? ready : null;
   return <div className="quote-workbench order-document">
-    <div className="workbench-heading"><OrderHeader q={q}>{current ? <a className="btn primary" href={current.pdf.downloadUrl} download={current.pdf.filename}>下载{doc === 'contract' ? contractLanguageName((current.language === 'zh' ? 'vi' : current.language) as TranslationLanguage) : languageNames[current.language as Language] ?? '中文'} PDF</a> : <button className="btn primary" disabled title="预览生成后可以下载">下载 PDF</button>}</OrderHeader></div>
+    <div className="workbench-heading"><OrderHeader q={q}><DownloadPdfButton q={q} doc={doc} current={current}/></OrderHeader></div>
     <SplitWorkspace editor={<div className="order-body">{phase4.enabled && <OrderStageBar q={q}/>}<h2 className="order-section-title">{docTypeNames[doc]}</h2>{phase4.enabled && <StageDocHint q={q} doc={doc}/>}<OrderTemplatePicker q={q} doc={doc}/><RequiredFields.Provider value={orderRequirements(q, doc)}><RequiredHint/><DocumentFields q={q} doc={doc} edit={edit} editDoc={editDoc}/></RequiredFields.Provider></div>}
       preview={<div className="order-document-preview"><PreviewStep q={q} doc={doc} pick={() => {}} saved={saveState === '已保存'} ready={ready} onReady={setReady} onLocate={locate} single/></div>}/>
   </div>;
@@ -467,7 +490,8 @@ function DocumentFields({q, doc, edit, editDoc, bare, tradeChanged=false}: StepP
 
 // The document's effective template chooses the starting language and available languages.
 function PreviewStep({q, doc, pick, saved, ready, onReady, onLocate, single=false}: {single?: boolean; q: Quote; doc: DocType; pick: (kind: DocType) => void; saved: boolean; ready: ReadyPdf | null; onReady: (r: ReadyPdf | null) => void; onLocate: (issue: QuoteIssue, kind: DocType) => void}) {
-  const {data} = useStore();
+  const {data, updateQuote} = useStore();
+  const sealHash = useSealHash(q);
   const languages = layoutLanguages(orderLayoutIn(data, q, doc) === 'dongming' ? 'dongming' : 'formal');
   const template = documentTemplate(q, doc);
   const languageKey = `${doc}:${template?.id}:${template?.revision}`;
@@ -480,7 +504,7 @@ function PreviewStep({q, doc, pick, saved, ready, onReady, onLocate, single=fals
   const [found,setLoc]=useState<Localization|null>(null),[version,setVersion]=useState(0),[attempt,setAttempt]=useState(0);
   const loc=found&&(found.language??'vi')===translating?found:null;
   const [failed,setFailed]=useState<Set<string>>(new Set());
-  const jobs=previewJobs(q,loc);
+  const jobs=sealHash===undefined?[]:previewJobs(q,loc,sealHash);
   const jobKeys=JSON.stringify(jobs.map(j=>j.key));
   const localization=loc?.revision===q.revision&&loc.status==='succeeded'?{id:loc.id,version:loc.version,language:translating}:undefined;
   useEffect(()=>{
@@ -493,7 +517,9 @@ function PreviewStep({q, doc, pick, saved, ready, onReady, onLocate, single=fals
     }),2000);
     return()=>{active=false;clearTimeout(timer);};
   },[q.id,q.revision,saved,jobKeys,attempt]);
-  const preparing=new Set(jobs.filter(j=>!cachedPdf(q,j.localization,j.view)&&!failed.has(j.key)).map(j=>j.view));
+  const stampable = phase6.enabled && orderDocumentTypes(q).some(t => t !== 'quotation');
+  const sealState = stampable ? sealNote(q, data.companies ?? []) : 'mismatch';
+  const preparing=new Set(jobs.filter(j=>!cachedPdf(q,j.localization,j.view,j.sealHash)&&!failed.has(j.key)).map(j=>j.view));
   const current = ready?.revision === q.revision && saved ? ready : null;
   const {flush} = useStore(); const hasUnsaved = useHasUnsavedChanges();
   const [busy, setBusy] = useState(false), [done, setDone] = useState(0), [error, setError] = useState(''), [showIssues, setShowIssues] = useState(false);
@@ -512,21 +538,23 @@ function PreviewStep({q, doc, pick, saved, ready, onReady, onLocate, single=fals
       setBusy(true); setDone(0);
       if (!(await flush())) { setError('请先完成订单保存，再重试下载。'); return; }
       const snapshot = structuredClone(latest.current);
-      const bytes = await buildOrderArchive(snapshot, n => { if (mounted.current) setDone(n); }, undefined, exportLanguage);
+      const bytes = await buildOrderArchive(snapshot, n => { if (mounted.current) setDone(n); }, undefined, exportLanguage, sealHash ?? '');
       if (!mounted.current) return;
       if (latest.current.id !== snapshot.id || latest.current.revision !== snapshot.revision) { setError('订单内容已改变，请重试下载。'); return; }
       const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], {type: 'application/zip'}));
       const a = document.createElement('a'); a.href = url; a.download = `${snapshot.number}_全部单据.zip`; a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (e) { if (mounted.current) setError(e instanceof Error && /翻译次数用完/.test(e.message) ? e.message : '单据没有全部准备好，请检查网络和翻译服务后重试。'); }
+    } catch (e) { if (mounted.current) setError(e instanceof Error && (/翻译次数用完/.test(e.message) || e.message === sealChangedMessage) ? e.message : '单据没有全部准备好，请检查网络和翻译服务后重试。'); }
     finally { running.current = false; if (mounted.current) setBusy(false); }
   }
 
   return <>
-    <div className="order-preview-bar">{!single && <DocTabs doc={doc} pick={pick} q={q} preparing={preparing}/>}<div className="row-actions order-download-actions">{current ? <a className="btn primary" href={current.pdf.downloadUrl} download={current.pdf.filename}>下载{doc === 'contract' ? contractLanguageName((current.language === 'zh' ? 'vi' : current.language) as TranslationLanguage) : languageNames[current.language as Language] ?? '中文'} PDF</a> : <button className="btn primary" disabled title="预览生成后可以下载">下载 PDF</button>}<Btn disabled={busy} onClick={() => void downloadAll()}>{busy ? `正在准备 ${done}/${orderExportDocuments(q, exportLanguage).length}…` : orderDocumentTypes(q).length === 1 ? (exportLanguage === 'vi' ? '下载报价单（中越两份）' : `下载报价单（中文和${languageNames[exportLanguage]}两份）`) : '下载全部单据'}</Btn></div></div>
+    <div className="order-preview-bar">{!single && <DocTabs doc={doc} pick={pick} q={q} preparing={preparing}/>}<div className="row-actions order-download-actions">{stampable && sealState === '' && <label className="check-field inline order-seal"><input type="checkbox" checked={q.doc?.stamp !== false} onChange={e => { const on = e.target.checked; updateQuote(q.id, x => { if (on) delete x.doc!.stamp; else x.doc!.stamp = false; }); }}/>盖章</label>}<DownloadPdfButton q={q} doc={doc} current={current}/><Btn disabled={busy} onClick={() => void downloadAll()}>{busy ? `正在准备 ${done}/${orderExportDocuments(q, exportLanguage).length}…` : orderDocumentTypes(q).length === 1 ? (exportLanguage === 'vi' ? '下载报价单（中越两份）' : `下载报价单（中文和${languageNames[exportLanguage]}两份）`) : '下载全部单据'}</Btn></div></div>
+    {stampable && sealState === 'none' && <p className="order-seal-note">公司资料里还没有印章，单据不盖章。<Link to="/settings">去上传</Link></p>}
+    {stampable && sealState === 'mismatch' && <p className="order-seal-note">这张订单的卖方和公司资料对不上，不盖章。</p>}
     {error && <p role="alert">{error}<Btn disabled={busy} onClick={() => void downloadAll()}>重试</Btn></p>}
     {showIssues && !!issues.length && <ul className="preview-validation">{issues.map(({view, issue}, i) => <li key={i}><button onClick={() => onLocate(issue, view)}>{docTypeNames[view]}：{issue.message} → 去填写</button></li>)}</ul>}
-    <div className="order-preview">{!orderDocumentTypes(q).includes(doc) ? <Empty title="这张订单只出报价单"><p>全部产品都勾选了“仅报价”。</p></Empty> : <PreparedOrderPreview onLocalization={setLoc} quote={q} view={doc} saved={saved} localization={localization} version={version} error={shown=>failed.has(pdfKey(q,shown!=='zh'?localization:undefined,doc))} retry={()=>setAttempt(n=>n+1)} onReady={onReady} onLocate={issue=>onLocate(issue,doc)} language={language} languages={languages} onLanguage={setPicked}/>}</div>
+    <div className="order-preview">{!orderDocumentTypes(q).includes(doc) ? <Empty title="这张订单只出报价单"><p>全部产品都勾选了“仅报价”。</p></Empty> : <PreparedOrderPreview onLocalization={setLoc} quote={q} view={doc} saved={saved} localization={localization} version={version} error={shown=>failed.has(pdfKey(q,shown!=='zh'?localization:undefined,doc,sealHash))} sealHash={sealHash} retry={()=>setAttempt(n=>n+1)} onReady={onReady} onLocate={issue=>onLocate(issue,doc)} language={language} languages={languages} onLanguage={setPicked}/>}</div>
 
   </>;
 }

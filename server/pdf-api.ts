@@ -155,7 +155,7 @@ export function pdfMiddleware(): Connect.NextHandleFunction {
       }
       const language = await checkPdfLanguage(quote, view, body.language);
       const translated = language ? await localizationForPdf(body.localizationId, body.localizationVersion, quote, language, view) : undefined;
-      const queued = await enqueue(quote, requestUser(req)!.role, translated, view);
+      const queued = await enqueue(quote, requestUser(req)!.role, translated, view, body.sealHash);
       return "result" in queued
         ? reply(200, queued.result)
         : reply(202, queued);

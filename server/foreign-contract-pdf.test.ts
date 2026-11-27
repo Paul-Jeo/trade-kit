@@ -183,6 +183,7 @@ test('PDF POST queues each foreign contract and the phase switch blocks new jobs
   throw new Error(sql);
  });
  t.mock.method(store, 'transaction', async (run: Function) => run({query: async (sql: string, args: unknown[]) => {
+  if(sql.startsWith("SELECT data->'companies'")) return {rowCount:0, rows:[]};
   if(sql.startsWith('SELECT manifest')) return {rowCount:0};
   if(sql.startsWith('INSERT INTO pdf_jobs')) {queued.push((args[7] as Localization).language!); return {};}
   if(sql.startsWith('SELECT id,status,attempts')) return {rows:[{id:jobId,status:'queued'}]};

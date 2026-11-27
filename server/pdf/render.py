@@ -15,6 +15,8 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.enums import TA_LEFT, TA_RIGHT, TA_CENTER
 from reportlab.platypus import BaseDocTemplate, Frame, PageTemplate, Paragraph, Table, TableStyle, Spacer, Image, Flowable, KeepTogether
 from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.units import mm
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen.canvas import Canvas
 from pypdf import PdfReader
 import pypdfium2 as pdfium
@@ -226,6 +228,33 @@ def image(value, width=68, height=88):
     raw,(w,h)=IMAGE_CACHE[value]; scale=min(width*IMAGE_SCALE/w,height*IMAGE_SCALE/h)
     return Image(io.BytesIO(raw),width=w*scale,height=h*scale)
 
+def seal_image(value,size):
+    header,encoded=value.split(',',1)
+    if header!='data:image/png;base64':raise ValueError('公司印章必须是 PNG 图片')
+    raw=base64.b64decode(encoded,validate=True)
+    with PILImage.open(io.BytesIO(raw),formats=['PNG']) as image:
+        ink=ImageReader(image.convert('RGBA'))
+    w,h=ink.getSize()
+    scale=size/max(w,h)
+    return ink,w*scale,h*scale
+
+class SealOverlay(Flowable):
+    _ZEROSIZE=True
+    def __init__(self,value,size,dx,dy):
+        super().__init__();self.width=self.height=0
+        self.value=value;self.size=size;self.dx=dx;self.dy=dy
+    def draw(self):
+        ink,w,h=seal_image(self.value,self.size)
+        x,y=self.dx-w/2,self.dy-h/2
+        _,bottom=self.canv.absolutePosition(x,y)
+        y+=max(0,self.canv.footer_line+4-bottom)
+        self.canv.drawImage(ink,x,y,w,h,mask='auto')
+
+def seller_seal(value,width,center,dy=0):
+    size=min(38*mm,width-6)
+    half=size/2+3
+    return SealOverlay(value,size,min(width-half,max(half,center)),dy)
+
 def money(v, currency):
     d=Decimal(str(v or '0')); places=Decimal('1') if currency=='VND' else Decimal('.01')
     if not d.is_finite() or d<0: raise ValueError('金额应为非负有限数值')
@@ -345,6 +374,7 @@ class TitleRule(Flowable):
         self.canv.line(0,self.height/2,self.width,self.height/2)
 
 class NumberedCanvas(Canvas):
+    footer_line=37
     def __init__(self,*a,quote=None,margin=26,**kw):
         kw['invariant']=1; super().__init__(*a,**kw); self.saved=[]; self.quote=quote;self.margin=margin
     def showPage(self):
@@ -353,7 +383,7 @@ class NumberedCanvas(Canvas):
         count=len(self.saved)
         for state in self.saved:
             self.__dict__.update(state); w,h=self._pagesize
-            self.setStrokeColor(BLUE); self.setLineWidth(.5); self.line(self.margin,37,w-self.margin,37)
+            self.setStrokeColor(BLUE); self.setLineWidth(.5); self.line(self.margin,self.footer_line,w-self.margin,self.footer_line)
             self.setFillColor(INK); self.setFont('latin' if LANGUAGE=='vi' else 'zh',8)
             self.drawString(self.margin,24,self.quote['number'] if self.quote.get('docType') in ('packing','contract') else f"{self.quote['number']} | {self.quote['currency']}")
             if self.quote.get('docType')=='contract':self.setFont('zh',8);self.drawRightString(w-self.margin,24,f'第 {self._pageNumber} / {count} 页 · Trang {self._pageNumber} / {count}')
@@ -441,12 +471,17 @@ def document_closing(q,heading,w):
     # Space above the rule is left for a handwritten signature and stamp.
     block=Table([['',paragraph(localized_label('发货人签章' if DOC=='packing' else '卖方签章')+colon+q['company']['name'],8.8),paragraph(localized_label('日期：'),8.8)]],colWidths=[w*.30,w*.48,w*.22])
     block.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'BOTTOM'),('TOPPADDING',(0,0),(-1,-1),30),('BOTTOMPADDING',(0,0),(-1,-1),3),('LINEBELOW',(1,0),(-1,0),.5,LINE)]))
+    signature=[block]
+    if DOC!='quotation' and q.get('seal'):
+        overlay=seller_seal(q['seal'],w*.48,w*.24)
+        overlay.dx+=w*.30
+        signature.append(overlay)
     # A short remark list stays with the signature instead of leaving it alone on a page.
     if terms is not None:
         terms.wrap(w,100000)
-        story.append(KeepTogether([terms,block]) if terms._height<=200 else terms)
-        if terms._height>200:story.append(block)
-    else:story.append(block)
+        story.append(KeepTogether([terms]+signature) if terms._height<=200 else terms)
+        if terms._height>200:story.extend(signature)
+    else:story.extend(signature)
     return story
 
 MODERN_TITLES={'quotation':('报价单','QUOTATION','BẢNG BÁO GIÁ'),'proforma':('形式发票','PROFORMA INVOICE','HÓA ĐƠN CHIẾU LỆ'),'commercial':('商业发票','COMMERCIAL INVOICE','HÓA ĐƠN THƯƠNG MẠI'),'packing':('装箱单','PACKING LIST','PHIẾU ĐÓNG GÓI')}
@@ -607,6 +642,10 @@ def render_modern(q,target):
     sign=Table([cells],colWidths=[w*.5,w*.5]);sign.setStyle(TableStyle(plain()+[('LINEBELOW',(0,0),(0,0),.5,LINE) if DOC=='proforma' else ('LINEBELOW',(1,0),(1,0),0,white),('LINEBELOW',(1,0),(1,0),.5,LINE),('RIGHTPADDING',(0,0),(0,0),24),('LEFTPADDING',(1,0),(1,0),24),('VALIGN',(0,0),(-1,-1),'BOTTOM')]))
     # Remarks, bank and signatures move to a new page together rather than leaving the signatures alone.
     closing.append(sign)
+    if DOC!='quotation' and q.get('seal'):
+        overlay=seller_seal(q['seal'],w/2,w/4)
+        overlay.dx+=w/2
+        closing.append(overlay)
     story.append(KeepTogether(closing))
     doc.build(story,canvasmaker=lambda *a,**kw:NumberedCanvas(*a,quote=q,margin=margin,**kw))
     return finish(q,target,[])
@@ -870,6 +909,7 @@ class FormalThumbnail(Flowable):
         self.picture.drawOn(c,(30-self.picture.drawWidth)/2,(30-self.picture.drawHeight)/2)
 
 class FormalCanvas(NumberedCanvas):
+    footer_line=32
     def __init__(self,*args,contract_labels=None,**kwargs):
         super().__init__(*args,**kwargs);self.contract_labels=contract_labels
 
@@ -878,7 +918,7 @@ class FormalCanvas(NumberedCanvas):
         for state in self.saved:
             self.__dict__.update(state);w,h=self._pagesize
             self.setFillColor(colors['doc-'+code]);self.rect(0,h-4.5,w,4.5,stroke=0,fill=1)
-            self.setStrokeColor(colors['rule']);self.setLineWidth(.5);self.line(self.margin,32,w-self.margin,32)
+            self.setStrokeColor(colors['rule']);self.setLineWidth(.5);self.line(self.margin,self.footer_line,w-self.margin,self.footer_line)
             text=q['number']
             if self.contract_labels:text=' / '.join(labels['number'] for labels in self.contract_labels)+'  '+(text or BLANK)
             p=formal_p(text,6.375,color=colors['doc-'+code]);p.wrap(w/3,20);p.drawOn(self,self.margin,19)
@@ -1038,6 +1078,8 @@ class FormalLayout:
             if i:
                 for row in rows:row.append('')
             names,lines,seal=cell if cell else ('','','')
+            if cell is seller and self.code!='qt' and q.get('seal'):
+                lines.insert(2,seller_seal(q['seal'],half,who/2))
             if has_seal:
                 rows[0].extend([names,'',seal]);rows[1].extend([lines,'',''])
                 col=i*4+2;style += [('SPAN',(col,0),(col,1)),('VALIGN',(col,0),(col,1),'BOTTOM')]
@@ -1620,9 +1662,13 @@ def render_contract(q,target):
         body=[x for line in zh_lines for x in (zh(line),Spacer(1,2))]+[Spacer(1,2)]+[x for line in vi_lines for x in (vi(line,color=HexColor('#3d4a5c')),Spacer(1,2))]
         content=Table([[body]],colWidths=[w]);content.setStyle(TableStyle([('BOX',(0,0),(-1,-1),.45,LINE),('LEFTPADDING',(0,0),(-1,-1),8),('RIGHTPADDING',(0,0),(-1,-1),8),('TOPPADDING',(0,0),(-1,-1),6),('BOTTOMPADDING',(0,0),(-1,-1),6)]))
         story.append(KeepTogether([bar,content,Spacer(1,8)]))
-    def party(title_zh,title_vi,name):
-        return [zh(f'{title_zh} / {title_vi}',9.5,True),Spacer(1,6),zh('公司名称：'+name,9.2),Spacer(1,18),zh('授权代表签字：',9.2),Spacer(1,22),zh('盖章（如适用）：',9.2),Spacer(1,22),zh('日期：',9.2)]
-    sign=Table([[party('甲方（卖方）','BÊN A (BÊN BÁN)',z['company']['name']),party('乙方（买方）','BÊN B (BÊN MUA)',z['customer'])]],colWidths=[w/2,w/2])
+    def party(title_zh,title_vi,name,value=''):
+        stamp=zh('盖章（如适用）：',9.2)
+        parts=[zh(f'{title_zh} / {title_vi}',9.5,True),Spacer(1,6),zh('公司名称：'+name,9.2),Spacer(1,18),zh('授权代表签字：',9.2),Spacer(1,22),stamp]
+        if value:
+            parts.append(seller_seal(value,w/2-16,(w/2-16)/2,stamp.style.leading/2))
+        return parts+[Spacer(1,22),zh('日期：',9.2)]
+    sign=Table([[party('甲方（卖方）','BÊN A (BÊN BÁN)',z['company']['name'],q.get('seal','')),party('乙方（买方）','BÊN B (BÊN MUA)',z['customer'])]],colWidths=[w/2,w/2])
     sign.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('BOX',(0,0),(-1,-1),.5,LINE),('LINEBEFORE',(1,0),(1,0),.5,LINE),('LEFTPADDING',(0,0),(-1,-1),10),('TOPPADDING',(0,0),(-1,-1),10),('BOTTOMPADDING',(0,0),(-1,-1),14)]))
     story.append(KeepTogether([Spacer(1,8),zh('签署页 / Trang ký',10.3,True),Spacer(1,6),sign]))
     LANGUAGE='zh'

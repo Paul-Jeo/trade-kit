@@ -76,7 +76,7 @@ export const orderProduct = (): Product => ({ ...product(), hsCode: '', packing:
 export function copyOrder(source: Quote, data: Data): Quote {
   const q = structuredClone(source); const date = today(); const serial = nextOrderSerial(data.quotes, date);
   q.id = uid(); q.number = `OR-${serial}`; q.date = date; q.revision = 1; q.previewRevision = 0; q.updated = new Date().toISOString();
-  q.doc!.copiedFrom = {id: source.id, number: source.number}; delete q.doc!.label;
+  q.doc!.copiedFrom = {id: source.id, number: source.number}; delete q.doc!.label; delete q.doc!.stamp;
   if (phase4.enabled) {
     q.doc!.stage = 'quote';
     q.schemes[0].products.forEach(p => { delete p.quoteOnly; });

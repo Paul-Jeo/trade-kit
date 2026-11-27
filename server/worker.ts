@@ -43,6 +43,7 @@ while (!stopped) {
         controller.signal,
         j.localization,
         j.view || undefined,
+        j.sealHash,
       );
     } catch (e) {
       if (!stopped)

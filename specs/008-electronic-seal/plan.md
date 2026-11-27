@@ -81,8 +81,7 @@ PDF 请求发的是**原订单**（`src/pdf-client.ts` 第 82–84 行），服�
 | 公司 logo 存在公司资料、复制进模板、再进订单 | `src/companies.ts` 88、`src/company-templates.ts` 101、`src/documents.ts` 138–140 |
 | 公司资料校验字段白名单 | `server/validation.ts` 第 253 行 |
 | 上传图片只收 png/jpeg/webp，≤10MB | `src/image-client.ts` 第 1–2 行 |
-
-| ReportLab 保留 RGBA 透明像素 | 一致性检查 run 644 内存 PDF 试验；T001 再在镜像条件下确认签字线没被挡 |
+| ReportLab 保留 RGBA 透明像素 | `fixtures/check-reportlab-alpha.py` 使用 ReportLab 4.4.9 和 PyMuPDF 2.2 在本机验证。`mask='auto'` 下，透明半边的签字线像素为 RGB (0, 0, 0)，不透明半边为 RGB (255, 0, 0)。ReportLab 和 Pillow 版本符合镜像依赖范围。Docker 服务未运行。 |
 | PDF 请求发原订单，服务端生成视图；同版本改内容 409 | `src/pdf-client.ts` 82–84、`server/store.ts` 170–180（run 644 探针确认） |
 | 旧草稿不经升级直接提交 | `src/persistence.ts` 115–124、143–153；`server/state-api.ts` 92–99 |
 | 复制订单整份克隆 doc | `src/documents.ts` 75–86 |

@@ -8,3 +8,5 @@ export const phase3 = {enabled: true};
 export const phase4 = {enabled: true};
 // Phase 5 (English, Spanish, German and French contracts). Same rollback rule: set `enabled` to false, data stays.
 export const phase5 = {enabled: true};
+// Phase 6 (company seal). Same rollback rule: set `enabled` to false, data stays.
+export const phase6 = {enabled: true};

@@ -22,6 +22,14 @@ export function assetMetadata(id: string, metadata: any) {
     preview: { ...metadata.preview, url: `/api/assets/${id}/preview` },
   };
 }
+export async function persistSeal(c: pg.PoolClient, workspaceId: string, id: string, dataUrl: string) {
+  const {mime, bytes} = parseImage(dataUrl);
+  await c.query(
+    "INSERT INTO assets(workspace_id,hash,mime,bytes) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+    [workspaceId, id, mime, bytes],
+  );
+}
+
 export async function persistImage(
   c: pg.PoolClient,
   workspaceId: string,

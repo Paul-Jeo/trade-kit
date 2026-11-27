@@ -26,14 +26,14 @@ const contractShort:Record<TranslationLanguage,string>={vi:'越',en:'英',es:'�
 export const contractLanguageName=(language:TranslationLanguage)=>`中${contractShort[language]}对照`;
 
 // Other documents have a Chinese PDF and a translated PDF. A contract is bilingual.
-export function previewJobs(q:Quote,loc:Localization|null){
+export function previewJobs(q:Quote,loc:Localization|null,sealHash?:string){
  const language=loc?.language??'vi';
  const localization=loc?.status==='succeeded'&&loc.revision===q.revision?{id:loc.id,version:loc.version,...(loc.language?{language:loc.language}:{})}:undefined;
  return orderDocumentTypes(q).flatMap(view=>{
   if(documentIssues(q,view).length)return [];
   const versions:(typeof localization)[]=view==='contract'?[]:[undefined];
   if(localization&&supportsDocumentTranslation(q,view,language))versions.push(localization);
-  return versions.map(localization=>({view,localization,key:pdfKey(q,localization,view)}));
+  return versions.map(localization=>({view,localization,sealHash,key:pdfKey(q,localization,view,sealHash)}));
  });
 }
 // Workers stop taking queued work after the saved order changes.
@@ -42,9 +42,9 @@ export async function preparePreviews(q:Quote,jobs:ReturnType<typeof previewJobs
  await Promise.all(Array.from({length:Math.min(3,jobs.length)},async()=>{
   while(current()&&index<jobs.length){
    const job=jobs[index++];
-   const cached=cachedPdf(q,job.localization,job.view);
+   const cached=cachedPdf(q,job.localization,job.view,job.sealHash);
    if(cached&&!cached.usesGlossary)continue;
-   try{await generatePdf(q,undefined,job.localization,job.view);if(current())changed(job.key);}
+   try{await generatePdf(q,undefined,job.localization,job.view,{sealHash:job.sealHash});if(current())changed(job.key);}
    catch{if(current())changed(job.key,true);}
   }
  }));

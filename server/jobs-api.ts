@@ -30,11 +30,18 @@ export function jobsMiddleware(): Connect.NextHandleFunction {
           throw new ApiError(429, "重试过多，请一分钟后再试");
         retries.set(user.id, window);
         let size = 0;
+        const chunks: Buffer[] = [];
         for await (const chunk of req) {
           size += Buffer.byteLength(chunk);
           if (size > 8192) throw new ApiError(413, "重试请求超过8KiB");
+          chunks.push(Buffer.from(chunk));
         }
-        const result = await retryJob(match[1], user.role);
+        let body;
+        try { body = size ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {}; }
+        catch { throw new ApiError(400, "重试内容无法读取"); }
+        if (!body || typeof body !== "object" || Array.isArray(body))
+          throw new ApiError(400, "重试内容无法读取");
+        const result = await retryJob(match[1], user.role, body.sealHash);
         return "result" in result
           ? reply(200, result.result)
           : reply(202, result);

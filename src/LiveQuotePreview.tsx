@@ -21,12 +21,12 @@ export type ReadyPdf = {pdf: PdfResult; revision: number; language: string};
 
 // One render at a time. Edits made during rendering are coalesced into the
 // latest saved revision; an obsolete result never becomes downloadable.
-export function LivePdf({quote, enabled, localization, onReady, cache, disabledReason, view, prepared}: {
-  quote: Quote; enabled: boolean; disabledReason?:string; localization?: PdfLocalization; onReady: (ready: ReadyPdf | null) => void; cache?:RefObject<Map<string,PdfResult>>; view?: DocType; prepared?:{version:number;error:boolean;retry:()=>void};
+export function LivePdf({quote, enabled, localization, onReady, cache, disabledReason, view, prepared, sealHash}: {
+  quote: Quote; enabled: boolean; sealHash?: string; disabledReason?:string; localization?: PdfLocalization; onReady: (ready: ReadyPdf | null) => void; cache?:RefObject<Map<string,PdfResult>>; view?: DocType; prepared?:{version:number;error:boolean;retry:()=>void};
 }) {
-  const key=pdfKey(quote,localization,view);
+  const key=pdfKey(quote,localization,view,sealHash);
   const name=view?docTypeNames[view]:'报价单';
-  const [result,setResult]=useState<{pdf:PdfResult;key:string}|null>(()=>{const pdf=cachedPdf(quote,localization,view)??cache?.current.get(key);const old=prepared?previousPdf(quote,localization,view):undefined;return pdf?{pdf,key}:old?{pdf:old,key:''}:null;});
+  const [result,setResult]=useState<{pdf:PdfResult;key:string}|null>(()=>{const pdf=cachedPdf(quote,localization,view,sealHash)??cache?.current.get(key);const old=prepared?previousPdf(quote,localization,view,sealHash):undefined;return pdf?{pdf,key}:old?{pdf:old,key:''}:null;});
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[retry,setRetry]=useState(0);
   const [page,setPage]=useState(0),[zoom,setZoom]=useState<number | null | undefined>(readPreviewZoom);
   const chooseZoom=(value:number|null)=>{setZoom(value);savePreviewZoom(value);};
@@ -46,7 +46,7 @@ export function LivePdf({quote, enabled, localization, onReady, cache, disabledR
   const language=localization?localization.language??'vi':'zh';
   useEffect(()=>{callback.current(enabled&&result?.key===key?{pdf:result.pdf,revision:quote.revision,language}:null);},[key,enabled,result,quote.revision]);
   useEffect(()=>{
-    const cached=cachedPdf(quote,localization,view)??cache?.current.get(key);
+    const cached=cachedPdf(quote,localization,view,sealHash)??cache?.current.get(key);
     if(enabled&&cached){setResult({pdf:cached,key});setPage(p=>Math.min(p,cached.pageCount-1));return;}
     if(prepared)return;
     if(!enabled||running.current||result?.key===key||failedKey.current===key)return;
@@ -56,7 +56,7 @@ export function LivePdf({quote, enabled, localization, onReady, cache, disabledR
       running.current=true;setBusy(true);
       try {
         const job=failedJob.current?.key===key?failedJob.current.id:'';
-        const pdf=await (job?retryPdfJob(job):generatePdf(quote,undefined,localization,view));
+        const pdf=await (job?retryPdfJob(job,undefined,sealHash):generatePdf(quote,undefined,localization,view,sealHash===undefined?{}:{sealHash}));
         if(mounted.current&&latest.current===key){if(cache){cache.current.set(key,pdf);if(cache.current.size>6)cache.current.delete(cache.current.keys().next().value!);}setResult({pdf,key});setPage(p=>Math.min(p,pdf.pageCount-1));failedJob.current=null;}
       } catch(e) {
         if(mounted.current&&latest.current===key){failedKey.current=key;setError(e instanceof Error?readableError(e.message,'PDF 预览未能更新，请重试。'):'无法更新预览');if(e instanceof PdfJobError)failedJob.current={key,id:e.jobId};}
@@ -86,7 +86,7 @@ export function LivePdf({quote, enabled, localization, onReady, cache, disabledR
 }
 
 // The contract pairs Chinese with one foreign language. Other foreign documents use the appropriate seller name and address.
-export function PreparedOrderPreview({quote,view,saved,localization,version,error,retry,onReady,onLocate,onLocalization,language,languages,onLanguage}: {onLocalization:(loc:Localization|null)=>void;quote:Quote;view:DocType;saved:boolean;localization?:PdfLocalization;version:number;error:(language:string)=>boolean;retry:()=>void;onReady:(ready:ReadyPdf|null)=>void;onLocate:(issue:QuoteIssue)=>void;language:Language;languages:Language[];onLanguage:(language:Language)=>void}) {
+export function PreparedOrderPreview({quote,view,saved,localization,version,error,retry,onReady,onLocate,onLocalization,language,languages,onLanguage,sealHash}: {sealHash?:string;onLocalization:(loc:Localization|null)=>void;quote:Quote;view:DocType;saved:boolean;localization?:PdfLocalization;version:number;error:(language:string)=>boolean;retry:()=>void;onReady:(ready:ReadyPdf|null)=>void;onLocate:(issue:QuoteIssue)=>void;language:Language;languages:Language[];onLanguage:(language:Language)=>void}) {
  const {data,updateQuote}=useStore();
  const [translationTarget,setTranslationTarget]=useState<HTMLDivElement|null>(null);
  const [available,setAvailable]=useState<boolean|null>(null);
@@ -133,7 +133,7 @@ export function PreparedOrderPreview({quote,view,saved,localization,version,erro
   {fillError&&<p role="alert">{fillError}</p>}
   <div className="order-preview-translate-action" ref={setTranslationTarget}/>
   </div>
-  {english==='none'&&!errors.length&&(!translated||displayLocalization)&&<LivePdf key={`${view}:${chosen}`} quote={quote} view={view} localization={translated?displayLocalization:undefined} enabled={saved&&(!translated||!!localization)&&!contractGap} disabledReason={contractGap?`等合同补翻${name}`:translated&&!localization?`等待最新${name}`:'正在保存…'} onReady={onReady} prepared={{version,error:error(chosen),retry}}/>}
+  {english==='none'&&!errors.length&&(!translated||displayLocalization)&&<LivePdf key={`${view}:${chosen}`} quote={quote} view={view} localization={translated?displayLocalization:undefined} sealHash={sealHash} enabled={saved&&sealHash!==undefined&&(!translated||!!localization)&&!contractGap} disabledReason={contractGap?`等合同补翻${name}`:translated&&!localization?`等待最新${name}`:'正在保存…'} onReady={onReady} prepared={{version,error:error(chosen),retry}}/>}
  </aside>;
 }
 

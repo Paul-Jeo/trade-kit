@@ -1,4 +1,5 @@
 import { buildRenderInput, loadParamSheetImages } from './render-input.ts';
+import { canStampDocument } from "../src/companies.ts";
 import { readImageAssets } from './asset-store.ts';
 import type { Localization } from "../src/localization.ts";
 import { spawn, execFile } from "node:child_process";
@@ -85,7 +86,7 @@ export async function rendererFingerprint(q?: Quote, view?: DocType) {
     python,
   });
 }
-export const cacheKey = (q: Quote, fingerprint: string, localization?: Localization, view?: DocType) => {
+export const cacheKey = (q: Quote, fingerprint: string, localization?: Localization, view?: DocType, sealHash = "") => {
   // The language is keyed on its own; Vietnamese keys stay as they were before languages were added.
   const { language: _language, ...translation } = localization ?? ({} as Localization);
   const glossaryRevisions = glossaryRevisionsOf(localization);
@@ -100,6 +101,7 @@ export const cacheKey = (q: Quote, fingerprint: string, localization?: Localizat
     ...(glossaryRevisions.size ? {glossaryHash:hash([...glossaryRevisions].sort(([a], [b]) => a.localeCompare(b)))} : {}),
     template: q.template,
     rendererHash: fingerprint,
+    ...(sealHash ? {sealHash} : {}),
   });
 };
 export async function runPdfRenderer(input: unknown, target: string, signal: AbortSignal, scale = "3") {
@@ -142,6 +144,7 @@ export async function render(
   signal: AbortSignal,
   localization?: Localization,
   view?: DocType,
+  sealHash = "",
 ) {
   if ((await rendererFingerprint(q, view)) !== fingerprint)
     throw new ApiError(409, "渲染环境已更新，请重新生成");
@@ -154,7 +157,11 @@ export async function render(
   const images = layout === 'paramSheet' && view === 'quotation'
     ? await loadParamSheetImages(q, ids => readImageAssets(store.pool, workspaceId, ids))
     : undefined;
-  const input = buildRenderInput(q, layout, localization, view, images);
+  const effectiveSealHash = canStampDocument(q, view) ? sealHash : "";
+  const seals = effectiveSealHash ? await readImageAssets(store.pool, workspaceId, [effectiveSealHash]) : undefined;
+  const seal = seals?.get(effectiveSealHash) ?? "";
+  if (effectiveSealHash && !seal) throw new Error("印章图片未找到，请刷新页面后再下载");
+  const input = {...buildRenderInput(q, layout, localization, view, images), seal};
   const id = randomUUID();
   const dir = join(pdfRoot, id);
   await mkdir(dir, { recursive: true });
@@ -171,6 +178,7 @@ export async function render(
       ...result,
       id,
       language,
+      sealHash: effectiveSealHash,
       ...(localization ? {localizationId:localization.id,localizationVersion:localization.version} : {}),
       ...(glossaryRevisionsOf(localization).size ? {usesGlossary: true} : {}),
       filename: view === "contract" ? `${docName}_${number.trim()}_中${contractShort[language === "zh" ? "vi" : language]}对照.pdf` : language === "vi" ? `${docName}_${number.trim()}_越南语版.pdf` : language === "zh" ? chinesePdfFilename(number, docName) : foreignPdfFilename(view!, number, language),

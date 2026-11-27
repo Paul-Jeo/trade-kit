@@ -44,7 +44,7 @@ export type CompanyDefaults = { quotationTerms: string[]; incoterm: string; paym
 // Profiles are never deleted, only disabled; orders keep a snapshot of the profile they used.
 export type CompanyProfile = { banks?: BankAccount[]; defaultTemplateId?: string; id: string; name: string; address: string; nameEn: string; addressEn: string; nameVi: string; addressVi: string;
   contact: string; phone: string; zalo: string; email: string; registration: string; bank: BankInfo; partner: string; partnerAddress: string;
-  defaults: CompanyDefaults; logo: string; layout: 'formal' | 'dongming'; accent: string; language: Language; disabled: boolean };
+  defaults: CompanyDefaults; logo: string; seal?: string; layout: 'formal' | 'dongming'; accent: string; language: Language; disabled: boolean };
 export type BankInfo = { beneficiary: string; account: string; bank: string; swift: string; bankAddress: string };
 export type BankAccount = BankInfo & { id: string; name: string; disabled: boolean };
 export type SellerProfile = { name: string; address: string; contact: string; phone: string; email: string; registration: string; bank: BankInfo };
@@ -67,7 +67,7 @@ export type CustomerFields = {name: string; address: string; contact: string; ph
 export type Customer = CustomerFields & {id: string; email: string; note: string; language?: Language; currency?: string; disabled: boolean; version: number; updated: string};
 export type TradeDocument = { customerPick?: {customerId: string; version: number; fields: CustomerFields}; language?: Language; templates?: Partial<Record<DocType, CompanyTemplate>>; title?: string; packingColumns?: TemplateColumn[]; label?: string; copiedFrom?: {id: string; number: string}; docs?: Record<DocType, DocEntry>; refs?: { pi: string; sc: string; ci: string }; seller: string; sellerRegistration: string; buyerAddress: string; buyerRegistration: string;
   bank?: BankInfo; validUntil?: string; incoterm?: string; payment?: string; leadTime?: string; showImages?: boolean;
-  stage?: 'quote' | 'deal' | 'shipping';
+  stage?: 'quote' | 'deal' | 'shipping'; stamp?: boolean;
   reference?: string; transport?: string; loadingPlace?: string; destination?: string; vehicle?: string; shipDate?: string; origin?: string; marks?: string;
   place?: string; prepayment?: string; balance?: string; inspectionDays?: string; latePolicy?: string; law?: string; forum?: string; supplement?: string; knownVi?: FixedText[] };
 // Per-carton inputs; the four totals are manual overrides, empty means calculated.

@@ -6,6 +6,8 @@ import {emptyBank} from './documents';
 import {useUnsavedChanges} from './UnsavedChanges';
 import {useStore} from './store-context';
 import {Badge, Btn, Input} from './ui';
+import {SealPicker} from './SealPicker';
+import {phase6} from './features';
 
 type TextKey = 'name' | 'address' | 'nameEn' | 'addressEn' | 'nameVi' | 'addressVi' | 'contact' | 'phone' | 'zalo' | 'email' | 'registration' | 'partner' | 'partnerAddress';
 const names: [TextKey, string, boolean?][] = [['name', '中文名称', true], ['address', '中文地址'], ['nameEn', '英文名称'], ['addressEn', '英文地址'], ['nameVi', '越南文名称'], ['addressVi', '越南文地址']];
@@ -49,6 +51,11 @@ export function CompanyEditor({initial, onSave, onCancel, title}: {initial: Comp
     </section>)}
     <h3>当地联系方</h3><p className="order-note">只印在报价单抬头，没填就不印。</p>
     <div className="form-grid two">{text(['partner', '公司名称'])}{text(['partnerAddress', '地址'])}</div>
+    {phase6.enabled && <>
+      <h3>公司印章</h3><p className="order-note">盖在形式发票、商业发票、装箱单和销售合同的卖方落款处，报价单不盖。换章后，已有订单重新下载就用新章。</p>
+      <div className="seal-field"><SealPicker value={draft.seal ?? ''} onChange={v => edit(p => { p.seal = v; })}/>
+        <ul className="seal-cautions"><li>这只是一张印章图片，不是法律意义上的电子签名。</li><li>网站不用登录，拿到网址的人都能下载盖了章的单据。</li></ul></div>
+    </>}
     {error && <div className="validation" role="alert">{error}</div>}
     <div className="settings-save"><span>{dirty ? '有未保存的修改' : ''}</span><div className="row-actions"><Btn onClick={onCancel}>{dirty ? '放弃修改' : '返回'}</Btn><Btn primary disabled={busy || !dirty} onClick={() => void save()}>{busy ? '正在保存…' : '保存公司资料'}</Btn></div></div>
   </section>;

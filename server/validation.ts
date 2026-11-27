@@ -250,7 +250,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
   };
   const profile = (v: any) => {
     const texts = ["name", "address", "nameEn", "addressEn", "nameVi", "addressVi", "contact", "phone", "zalo", "email", "registration", "partner", "partnerAddress"];
-    keys(v, ["id", "bank", "defaults", "logo", "layout", "accent", "language", "disabled", "banks", "defaultTemplateId", ...texts]);
+    keys(v, ["id", "bank", "defaults", "logo", "seal", "layout", "accent", "language", "disabled", "banks", "defaultTemplateId", ...texts]);
     id(v.id);
     texts.forEach((k) => text(v[k]));
     if (!v.name.trim()) fail("公司中文名称不能为空");
@@ -259,6 +259,11 @@ export function validateData(value: unknown, checkCompanies = true): Data {
     arr(v.defaults.quotationTerms, 100).forEach(text);
     ["incoterm", "payment", "leadTime"].forEach((k) => text(v.defaults[k]));
     image(v.logo);
+    const seal = v.seal === undefined ? "" : v.seal;
+    if (seal !== "") {
+      if (typeof seal !== "string" || !seal.startsWith("data:image/png;base64,")) fail("公司印章必须是 PNG 图片");
+      parseImage(seal);
+    }
     if (!["formal", "dongming"].includes(v.layout)) fail("公司默认版式无效");
     if (typeof v.accent !== "string" || !/^#[0-9a-f]{6}$/i.test(v.accent)) fail("公司默认颜色无效");
     if (!languages.includes(v.language)) fail("公司默认语言无效");
@@ -360,8 +365,9 @@ export function validateData(value: unknown, checkCompanies = true): Data {
   const order = (q: any) => {
     if (q.docType !== "order") fail("单据类型无效");
     const v = q.doc;
-    keys(v, ["seller", "bank", "showImages", "knownVi", "docs", "label", "copiedFrom", "templates", "title", "packingColumns", "customerPick", "language", "stage", ...orderTexts]);
+    keys(v, ["seller", "bank", "showImages", "knownVi", "docs", "label", "copiedFrom", "templates", "title", "packingColumns", "customerPick", "language", "stage", "stamp", ...orderTexts]);
     if (v.language !== undefined && !languages.includes(v.language)) fail("订单默认语言无效");
+    if (v.stamp !== undefined) bool(v.stamp);
     if (v.stage !== undefined && !["quote", "deal", "shipping"].includes(v.stage)) fail("订单阶段无效");
     if (v.customerPick !== undefined) {
       const pick = v.customerPick;

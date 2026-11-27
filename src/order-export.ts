@@ -1,6 +1,6 @@
 import {quoteIssues, type Quote} from './domain.ts';
 import {docTypes, documentView, orderDocumentTypes} from './documents.ts';
-import {generatePdf, retryPdfJob, PdfJobError} from './pdf-client.ts';
+import {checkPdfSeal, effectivePdfSealHash, generatePdf, retryPdfJob, PdfJobError, sealChangedMessage} from './pdf-client.ts';
 import {ensureTranslation} from './translation-client.ts';
 import {englishIdentityProblem, type TranslationLanguage} from './localization.ts';
 import {supportsDocumentTranslation} from './order-preview.ts';
@@ -21,7 +21,7 @@ export const allDocumentIssues = (q: Quote, language: TranslationLanguage = 'vi'
 
 const failedJobs = new Map<string, string>();
 
-export async function buildOrderArchive(q: Quote, progress: (done: number) => void, deps = {generatePdf, retryPdfJob, ensureTranslation, fetch: (url: string) => globalThis.fetch(url)}, language: TranslationLanguage = 'vi') {
+export async function buildOrderArchive(q: Quote, progress: (done: number) => void, deps = {generatePdf, retryPdfJob, ensureTranslation, fetch: (url: string) => globalThis.fetch(url, {cache:'no-store'})}, language: TranslationLanguage = 'vi', sealHash = '') {
   if (allDocumentIssues(q, language).length) throw new Error('请先填写单据中缺少的内容。');
   const documents = orderExportDocuments(q, language);
   const translations = new Map<TranslationLanguage, Awaited<ReturnType<typeof ensureTranslation>>>();
@@ -38,16 +38,25 @@ export async function buildOrderArchive(q: Quote, progress: (done: number) => vo
       const {view, language} = documents[next++];
       const loc = language === 'zh' ? undefined : translations.get(language);
       const translated = loc && {id: loc.id, version: loc.version, ...(language === 'zh' || language === 'vi' ? {} : {language})};
-      const key = JSON.stringify([q.id, q.revision, view, language, translated]);
+      const effectiveHash = effectivePdfSealHash(q, view, sealHash);
+      const key = JSON.stringify([q.id, q.revision, view, language, translated, effectiveHash]);
       try {
         const job = failedJobs.get(key);
-        const pdf = job ? await deps.retryPdfJob(job) : await deps.generatePdf(q, undefined, translated, view);
+        const pdf = job ? await deps.retryPdfJob(job, undefined, effectiveHash)
+          : await deps.generatePdf(q, undefined, translated, view, {download:true, sealHash:effectiveHash});
+        checkPdfSeal(pdf, effectiveHash);
         failedJobs.delete(key);
+        if (failure) return;
         const response = await deps.fetch(pdf.downloadUrl);
         if (!response.ok) throw new Error('单据下载没有完成，请重试。');
-        files[pdf.filename] = new Uint8Array(await response.arrayBuffer());
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (failure) return;
+        files[pdf.filename] = bytes;
         progress(++done);
-      } catch (e) { if (e instanceof PdfJobError) failedJobs.set(key, e.jobId); failure = e; }
+      } catch (e) {
+        if (e instanceof PdfJobError) failedJobs.set(key, e.jobId);
+        if (!failure || (e instanceof Error && e.message === sealChangedMessage)) failure = e;
+      }
     }
   }
   await Promise.all(Array.from({length: 3}, worker));

@@ -1,6 +1,7 @@
-import {uid, type BankInfo, type Company, type CompanyProfile, type ContractDefaults, type Data, type Language, type Quote, type SellerKey} from './domain.ts';
+import {uid, type BankInfo, type Company, type CompanyProfile, type ContractDefaults, type Data, type DocType, type Language, type Quote, type SellerKey} from './domain.ts';
 import {defaultCompanyDefaults, defaultCompanyTemplate, emptyContractDefaults, presetCompanyTemplates, upgradeCompanyTemplates} from './company-templates.ts';
 import {fixedCompanyText} from './company-vietnamese.ts';
+import {phase6} from './features.ts';
 
 // Kept apart from domain.ts: company-vietnamese.ts reads domain.ts while it loads.
 export const languages: Language[] = ['zh', 'vi', 'en', 'es', 'de', 'fr'];
@@ -10,7 +11,7 @@ export const layoutLanguages = (layout: CompanyProfile['layout']): Language[] =>
 const bank = (b?: BankInfo): BankInfo => ({beneficiary: b?.beneficiary ?? '', account: b?.account ?? '', bank: b?.bank ?? '', swift: b?.swift ?? '', bankAddress: b?.bankAddress ?? ''});
 export function newCompany(): CompanyProfile {
   return {id: `company-${uid()}`, name: '', address: '', nameEn: '', addressEn: '', nameVi: '', addressVi: '', contact: '', phone: '', zalo: '', email: '', registration: '',
-    bank: bank(), partner: '', partnerAddress: '', defaults: defaultCompanyDefaults(), logo: '', layout: 'formal', accent: '#194D85', language: 'zh', disabled: false};
+    bank: bank(), partner: '', partnerAddress: '', defaults: defaultCompanyDefaults(), logo: '', seal: '', layout: 'formal', accent: '#194D85', language: 'zh', disabled: false};
 }
 
 export const normalizeCompanyId = (id: string): string => id === 'huawang' ? 'dongming' : id;
@@ -51,7 +52,7 @@ export function upgradeCompanies(data: Data): Data {
     id: 'dongming', name: p.name.trim() ? p.name : sellerNames.dongming, address: p.address, nameEn: '', addressEn: '',
     nameVi: fixedCompanyText('name', p.name) ?? '', addressVi: fixedCompanyText('address', p.address) ?? '',
     contact: p.contact || c.contact, phone: p.phone || c.phone, zalo: c.zalo, email: p.email || c.email, registration, bank: bank(account),
-    partner: partner.name, partnerAddress: partner.address, defaults: defaultCompanyDefaults(), logo: '',
+    partner: partner.name, partnerAddress: partner.address, defaults: defaultCompanyDefaults(), logo: '', seal: '',
     layout: settings?.layout ?? 'formal', accent: settings?.accent ?? '#194D85', language: 'vi', disabled: false,
   }]};
 }
@@ -59,6 +60,23 @@ export const companiesOf = (data: Data): CompanyProfile[] => upgradeCompanies(da
 export const findCompany = (data: Data, id: string) => companiesOf(data).find(c => c.id === normalizeCompanyId(id));
 export const activeCompanies = (data: Data) => companiesOf(data).filter(c => !c.disabled);
 export const orderCompany = (data: Data, q: Quote) => findCompany(data, orderCompanyId(q));
+
+// The seal belongs to the seller printed on the order, including orders without a company id.
+export function sealCompanyId(q: Quote, companies: readonly CompanyProfile[]): string {
+  const seller = q.doc?.seller;
+  if (!seller || (q.companyId !== undefined && q.companyId !== seller)) return '';
+  const profile = companies.find(c => c.id === seller);
+  return profile && q.company.name.trim() === profile.name.trim() ? seller : '';
+}
+
+export const canStampDocument = (q: Quote, view?: DocType) =>
+  phase6.enabled && q.docType === 'order' && view !== undefined && view !== 'quotation' && q.doc?.stamp !== false;
+
+export function sealForDocument(q: Quote, companies: readonly CompanyProfile[], view?: DocType): string {
+  if (!canStampDocument(q, view)) return '';
+  const id = sealCompanyId(q, companies);
+  return id ? companies.find(c => c.id === id)?.seal ?? '' : '';
+}
 
 // What a new order copies from its company; later profile edits leave the order alone.
 export function companySnapshot(p: CompanyProfile): Company {

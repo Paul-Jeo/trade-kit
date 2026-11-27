@@ -144,3 +144,107 @@ test('a mixed-layout archive uses Vietnamese for classic documents and the reque
    'proforma_de.pdf','proforma_zh.pdf','quotation_de.pdf','quotation_zh.pdf',
  ]);
 });
+
+test('single downloads and archives check the current seal even with a cached preview for the same order version', async t => {
+ const {cachedPdf, downloadPdf, generatePdf, previousPdf, sealHashForDocument} = await import('./pdf-client.ts');
+ const {newCompany} = await import('./companies.ts');
+ const q=order();
+ const seller={...newCompany(),id:q.doc!.seller,name:q.company.name,seal:''};
+ const hash = () => sealHashForDocument(q,[seller]);
+ const staleMessage='印章刚改过，请刷新页面后再下载';
+ let current = await hash(), posts = 0;
+ const requested: {view:string;sealHash:string}[] = [];
+ t.mock.method(globalThis,'fetch',async (url: string, options?:RequestInit) => {
+  if(url.endsWith('/localization'))return Response.json({localization:loc(q.revision)});
+  if(url.startsWith('/file/'))return new Response(url.slice('/file/'.length));
+  assert.equal(url,'/api/pdf'); posts++;
+  const body=JSON.parse(options!.body as string);
+  assert.equal(body.quote.revision,q.revision);assert.equal(body.quote.seal,undefined);
+  const effective=body.view==='quotation'?'':current;
+  requested.push({view:body.view,sealHash:body.sealHash});
+  if(body.sealHash!==effective)return Response.json({error:staleMessage},{status:409});
+  const filename=`${body.view}_${body.language??'zh'}.pdf`;
+  return Response.json({id:`pdf-${effective}`,filename,downloadUrl:'/file/'+(effective||'no-seal'),sealHash:effective});
+ });
+ const noSeal = current;
+ assert.equal((await generatePdf(q,undefined,undefined,'proforma',{sealHash:noSeal})).sealHash,'');
+ for (const value of ['test-seal-A','test-seal-B','']) {
+  seller.seal=value;
+  current=await hash();
+  assert.equal((await sealHashForDocument(q,[seller],'quotation')),'');
+  const before=posts;
+  const single=await downloadPdf(q,undefined,undefined,'proforma',current);
+  assert.equal(single.sealHash,current);
+  assert.equal(posts,before+1);
+  const offset=requested.length;
+  const files=unzipSync(await buildOrderArchive(q,()=>{},undefined,'vi',current));
+  assert.equal(Object.keys(files).length,9);
+  for (const [name, bytes] of Object.entries(files))
+   assert.equal(strFromU8(bytes),name.startsWith('quotation')?'no-seal':current||'no-seal');
+  assert.equal(requested.slice(offset).length,9);
+  for (const request of requested.slice(offset)) assert.equal(request.sealHash,request.view==='quotation'?'':current);
+  if (current) {
+   assert.equal(cachedPdf(q,undefined,'proforma',current),undefined);
+   assert.equal(previousPdf(q,undefined,'proforma',current),undefined);
+   await assert.rejects(downloadPdf(q,undefined,undefined,'proforma',noSeal), /刷新页面后再下载/);
+  }
+ }
+ assert.equal(cachedPdf(q,undefined,'proforma',noSeal)?.sealHash,'');
+});
+
+test('archive cancels on a seal conflict or a result stamped with a different hash', async () => {
+ const sealA='a'.repeat(64),sealB='b'.repeat(64);
+ for (const conflict of [true,false]) {
+  const q=order(),{deps}=dependencies(q);
+  let starts=0;
+  const generate = deps.generatePdf;
+  deps.generatePdf=async(...args)=>{
+   const index=++starts, view=args[3], options=args[4];
+   const expected=view==='quotation'?'':sealA;
+   assert.deepEqual(options,{download:true,sealHash:expected});
+   const pdf=await generate(...args);
+   if(view!=='quotation' && index>=4) {
+    if(conflict)throw new Error('印章刚改过，请刷新页面后再下载');
+    return {...pdf,sealHash:sealB};
+   }
+   return {...pdf,sealHash:expected};
+  };
+  await assert.rejects(buildOrderArchive(q,()=>{},deps,'vi',sealA),/刷新页面后再下载/);
+  assert.ok(starts < 9, 'stops starting new work when a conflict is found');
+ }
+});
+
+test('archive retries only jobs for the same seal and sends each document hash on retry', async () => {
+ const q=order(),{deps}=dependencies(q),sealA='a'.repeat(64),sealB='b'.repeat(64);
+ const generate=deps.generatePdf;
+ let fail=true;
+ deps.generatePdf=async(...args)=>{
+  const view=args[3], expected=args[4]?.sealHash;
+  if(view==='proforma' && !args[2] && fail){fail=false;throw new PdfJobError('test failure','proforma-A');}
+  return {...await generate(...args),sealHash:expected};
+ };
+ const retries: [string,string|undefined][]=[];
+ const dependenciesWithRetry={
+  ...deps,
+  retryPdfJob:async(job:string,_progress?:unknown,sealHash?:string)=>{
+   retries.push([job,sealHash]);
+   return {filename:'proforma_zh.pdf',downloadUrl:'/pdf',sealHash} as PdfResult;
+  },
+ };
+ await assert.rejects(buildOrderArchive(q,()=>{},dependenciesWithRetry,'vi',sealA),/test failure/);
+ assert.equal(Object.keys(unzipSync(await buildOrderArchive(q,()=>{},dependenciesWithRetry,'vi',sealB))).length,9);
+ assert.deepEqual(retries,[]);
+ assert.equal(Object.keys(unzipSync(await buildOrderArchive(q,()=>{},dependenciesWithRetry,'vi',sealA))).length,9);
+ assert.deepEqual(retries,[['proforma-A',sealA]]);
+});
+
+test('explicit PDF retry posts the expected seal before it can use a completed job', async t => {
+ const {retryPdfJob}=await import('./pdf-client.ts');
+ const sealA='a'.repeat(64);
+ t.mock.method(globalThis,'fetch',async (url:string, options:RequestInit)=>{
+  assert.equal(url,'/api/jobs/retry-seal-A/retry');assert.equal(options.method,'POST');
+  assert.deepEqual(JSON.parse(options.body as string),{sealHash:sealA});
+  return Response.json({error:'印章刚改过，请刷新页面后再下载'},{status:409});
+ });
+ await assert.rejects(retryPdfJob('retry-seal-A',undefined,sealA),/刷新页面后再下载/);
+});
