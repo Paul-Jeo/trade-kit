@@ -43,6 +43,8 @@ const pipeline = await Promise.all([
   "src/company-vietnamese.ts", "src/companies.ts", "src/translation-numbers.ts",
   "src/quote-regions.ts", "src/documents.ts", "src/features.ts", "src/company-templates.ts",
 ].map(async path => [path, hash(await readFile(resolve(path), "utf8"))]));
+// A contract file is named after its pair of languages: 中越对照, 中英对照 and so on.
+const contractShort = {vi: "越", en: "英", es: "西", de: "德", fr: "法"} as const;
 export async function rendererFingerprint(q?: Quote, view?: DocType) {
   const renderer = await readFile(resolve("server/pdf/render.py"));
   const style = await readFile(resolve("server/pdf/style-reference.json"));
@@ -146,7 +148,7 @@ export async function render(
   // Validate translation before spawning Python; invalid input must not leave a
   // subprocess waiting for stdin until the render timeout.
   if (view === "contract" && !localization)
-    throw new ApiError(400, "合同是中越对照的，请先生成越南文再预览");
+    throw new ApiError(400, "合同是中文和外文对照，请先生成译文再预览");
   // An order renders one document view; translations apply to the order first.
   const layout = await resolvedLayout(q, view);
   const images = layout === 'paramSheet' && view === 'quotation'
@@ -171,7 +173,7 @@ export async function render(
       language,
       ...(localization ? {localizationId:localization.id,localizationVersion:localization.version} : {}),
       ...(glossaryRevisionsOf(localization).size ? {usesGlossary: true} : {}),
-      filename: view === "contract" ? `${docName}_${number.trim()}_中越对照.pdf` : language === "vi" ? `${docName}_${number.trim()}_越南语版.pdf` : language === "zh" ? chinesePdfFilename(number, docName) : foreignPdfFilename(view!, number, language),
+      filename: view === "contract" ? `${docName}_${number.trim()}_中${contractShort[language === "zh" ? "vi" : language]}对照.pdf` : language === "vi" ? `${docName}_${number.trim()}_越南语版.pdf` : language === "zh" ? chinesePdfFilename(number, docName) : foreignPdfFilename(view!, number, language),
       ...(view ? { view, number } : {}),
       url: `/api/pdf/${id}/quote.pdf`,
       downloadUrl: `/api/pdf/${id}/quote.pdf?download=1`,
