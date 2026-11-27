@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-2026-11-27 · T001–T005 完成（6f8d769，353/353，按镜像条件构建通过）。一致性检查 run 639 的 8 条已改进计划；Codex run 640 写渲染和逻辑，Claude 审 diff 后改了一处（东明经典合同不进外语打包，不再额外要越南文译文）并写完界面。T006 本机实测第 1 轮进行中（run 642，验收库 trade_kit_restore_phase5，站点 5174；开发库备份 .local/backups/before-phase5-20261127-1044.dump）。
+2026-11-27 · T001–T006 完成，T007 文档已更新（宪法分期表等 Yuri 同意）。本机实测 2 轮（证据 ~/agent-tasks/T20261127-01/evidence/round1.md、round2.md）：第 1 轮因验收库公司资料没有英文名称地址受阻（环境问题）；第 2 轮四种语言合同、改译文、下载全部都过，发现外语合同文件名一律写成“中越对照”，已修（0bafe75）并用接口复核为“中英对照”。回退演练（Claude 本人用接口做）：关 phase5 后新建外语合同被拒，开回后恢复。353/353。下一步：Yuri 同意后上线。
 
 **输入**：`specs/007-foreign-contracts/` 下的 spec.md、plan.md、quickstart.md、contract-clauses.md
 
@@ -28,7 +28,7 @@
 ## 第 4 阶段：验收和收尾
 
 - [x] T005 全量测试和镜像条件构建；`git diff --stat` 确认没碰禁改文件
-- [ ] T006 本机实测（quickstart.md 两段式，第 1 轮）+ 回退演练
+- [x] T006 本机实测（quickstart.md 两段式，第 1 轮）+ 回退演练
 - [ ] T007 更新 `docs/STATUS.md`、`docs/USER-GUIDE.md`、宪法分期表（问 Yuri）；spec 验收表
 
 ## 先后关系
