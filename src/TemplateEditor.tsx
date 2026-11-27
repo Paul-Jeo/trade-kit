@@ -2,7 +2,7 @@ import {useEffect, useState} from 'react';
 import {docTypes, presetCompanyTemplates} from './company-templates';
 import {languageNames, layoutLanguages} from './companies';
 import {companyDocumentLayout} from './documents';
-import {phase2} from './features';
+import {phase2, phase5} from './features';
 import {docTypeNames, type CompanyProfile, type CompanyTemplate, type DocType, type Language} from './domain';
 import {ImagePicker} from './ImagePicker';
 import {PdfPreview} from './PdfPreview';
@@ -52,7 +52,7 @@ function SamplePreview({template, docType}: {template: CompanyTemplate; docType:
 
   return <aside className="template-example">
     <div className="section-heading"><h3>示例预览</h3>
-      {docType === 'contract' ? <Badge>中越对照</Badge> :
+      {docType === 'contract' ? <Badge>{phase5.enabled ? '中文和外文对照' : '中越对照'}</Badge> :
         <Select label="预览语言" value={language} onChange={v => setPicked(v as Language)}>
           {languages.map(l => <option key={l} value={l}>{languageNames[l]}</option>)}
         </Select>}

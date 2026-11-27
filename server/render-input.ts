@@ -21,7 +21,7 @@ export async function loadParamSheetImages(q: Quote, read: (ids: string[]) => Pr
 // A localization without a language is Vietnamese, as saved before other languages existed.
 export function buildRenderInput(q: Quote, layout: Quote['template']['layout'], localization?: Localization, view?: DocType, images: ReadonlyMap<string, string> = new Map()) {
   const language = localization?.language ?? "vi";
-  const source = localization ? applyTranslations(q, localization.entries, language) : q;
+  const source = localization ? applyTranslations(q, localization.entries, language, view) : q;
   // English, Spanish, German and French print the snapshot's English name and address as saved.
   if (localization && usesEnglishIdentity(language)) source.company = {...source.company, name: q.company.nameEn ?? "", address: q.company.addressEn ?? ""};
   const shown: Quote = view ? documentView(source, view) : source;
@@ -39,7 +39,10 @@ export function buildRenderInput(q: Quote, layout: Quote['template']['layout'], 
     });
     return {...shown, ...(localization ? {_language: language, _companyZh: q.company} : {}), _missingPrintImages: missing};
   }
-  // A contract prints Chinese and Vietnamese side by side, so it keeps both versions.
+  if (view === "contract" && usesEnglishIdentity(language)) {
+    return {...documentView(q, "contract"), template: shown.template, _foreign: shown, _language: language, _companyZh: q.company};
+  }
+  // A Vietnamese contract prints both versions side by side.
   const translated = view === "contract" ? {...documentView(q, "contract"), template: shown.template, _vi: shown} : localization ? {...shown, _language: language} : shown;
   // Packing totals are calculated once in TypeScript so the editor and PDF agree.
   const formalInput = localization && shown.template.layout === "formal" ? {...translated, _companyZh: q.company} : translated;

@@ -74,7 +74,7 @@ test('retry resumes a failed job and preserves the previous preview until replac
 
 
 test('switching the fallback layout invalidates all preview keys without modifying saved orders',async t=>{
- const q=order();delete q.companyTemplate;q.template.layout='formal';const before=JSON.stringify(q);let body:any;
+ const q=order();delete q.companyTemplate;delete q.companyId;q.template.layout='formal';const before=JSON.stringify(q);let body:any;
  t.mock.method(globalThis,'fetch',async(_url: string | URL | Request,init?: RequestInit)=>{body=JSON.parse(init!.body as string);return new Response(JSON.stringify({id:'switched',pages:[],pageCount:1}));});
  setPdfLayout('formal');const first=previewJobs(q,loc(q.revision));
  setPdfLayout('dongming');const second=previewJobs(q,loc(q.revision));

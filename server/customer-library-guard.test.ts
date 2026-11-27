@@ -65,11 +65,11 @@ test('a workspace save omitting customers preserves the saved library', async t 
   assert.deepEqual(cleared.data.customers, []);
 });
 
-test('unlinked orders keep every translation field and PDF input from before the customer library', () => {
+test('unlinked orders keep the original translation fields and PDF inputs from before the customer library', () => {
   const {order, vi} = readJson('vietnamese-order.json') as {order: Quote; vi: Record<string, string>};
   // Hash the ordered fields and PDF inputs recorded before adding customer metadata.
   for (const language of translationLanguages) {
-    const fields = translationFields(order, language);
+    const fields = translationFields(order, language).filter(f => !f.contractOnly);
     assert.deepEqual(fields.find(field => field.id === 'doc/buyerAddress'), {
       id: 'doc/buyerAddress', path: ['doc', 'buyerAddress'], source: '虚构国虚构市第一大街 1 号',
       context: '买方地址', mode: 'translate',

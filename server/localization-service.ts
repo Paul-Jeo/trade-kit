@@ -3,10 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { store, workspaceId, quoteHash, hash } from './store.ts';
 import { ApiError } from './validation.ts';
 import { validateQuote } from './quote-validation.ts';
-import { translationFields, sameField, entriesMatch, applyTranslations, strategyOf, languageOfStrategy, englishIdentityProblem, type TranslationEntry, type TranslationField, type TranslationLanguage, type Localization } from '../src/localization.ts';
+import { translationFields, sameField, entriesForDocument, entriesMatch, applyTranslations, needsContractTranslation, contractTranslationMessage, strategyOf, languageOfStrategy, englishIdentityProblem, type TranslationEntry, type TranslationField, type TranslationLanguage, type Localization } from '../src/localization.ts';
 import { lookup, upsert, type GlossaryData, type GlossaryEntry } from '../src/glossary.ts';
 import { model, translateBatch } from './gemini.ts';
-import type { Quote } from '../src/domain.ts';
+import type { DocType, Quote } from '../src/domain.ts';
 import { languageNames } from '../src/companies.ts';
 import type { PoolClient } from 'pg';
 // Each language is one row per order revision, told apart by its strategy.
@@ -23,7 +23,7 @@ export async function readLocalization(id:string){
 }
 export async function localization(id:string){return publicRow(await readLocalization(id));}
 export async function currentLocalization(q:Quote,language:TranslationLanguage='vi'){
- await store.migrate();const r=await store.pool.query('SELECT * FROM localizations WHERE workspace_id=$1 AND quote_id=$2 AND revision=$3 AND strategy=$4',[workspaceId,q.id,q.revision,strategyOf(language)]);return r.rowCount && (r.rows[0].status!=='succeeded'||entriesMatch(q,r.rows[0].entries,language))?publicRow(r.rows[0]):null;
+ await store.migrate();const r=await store.pool.query('SELECT * FROM localizations WHERE workspace_id=$1 AND quote_id=$2 AND revision=$3 AND strategy=$4',[workspaceId,q.id,q.revision,strategyOf(language)]);return r.rowCount && (r.rows[0].status!=='succeeded'||entriesMatch(q,r.rows[0].entries,language,'quotation'))?publicRow(r.rows[0]):null;
 }
 const needsTranslation=(f:TranslationField)=>f.mode==='translate'&&/[\u3400-\u9fff]/.test(f.source);
 const glossaryReference=(entry:GlossaryEntry)=>({glossaryId:entry.id,glossaryRevision:entry.revision});
@@ -118,10 +118,19 @@ export async function editLocalization(id:string,version:number,edits:unknown){
   const saved=await c.query('UPDATE localizations SET entries=$3,version=version+1,status=$4,error=$5,updated_at=now() WHERE workspace_id=$1 AND id=$2 RETURNING *',[workspaceId,id,JSON.stringify(entries),complete?'succeeded':'failed',complete?null:'请补全空白译文后保存']);return publicRow(saved.rows[0]);
  });
 }
-export async function localizationForPdf(id:string,version:number,q:Quote,language:TranslationLanguage='vi'){
+export class MissingContractTranslation extends ApiError {
+ constructor(){super(409,contractTranslationMessage);}
+}
+export async function localizationForPdf(id:string,version:number,q:Quote,language:TranslationLanguage='vi',view?:DocType){
  const row=await readLocalization(id);
- if(row.status!=='succeeded'||row.version!==version||row.quote_id!==q.id||Number(row.revision)!==q.revision||rowLanguage(row)!==language||quoteHash(row.quote)!==quoteHash(q)||!entriesMatch(q,row.entries,language))throw new ApiError(409,'译文与报价版本不一致，请刷新预览并生成译文');
+ const stale=()=>new ApiError(409,'译文与报价版本不一致，请刷新预览并生成译文');
+ if(row.status!=='succeeded'||row.version!==version||row.quote_id!==q.id||Number(row.revision)!==q.revision||rowLanguage(row)!==language||quoteHash(row.quote)!==quoteHash(q))throw stale();
+ if(!entriesMatch(q,row.entries,language,view)){
+  if(view==='contract'&&needsContractTranslation(q,row.entries,language))throw new MissingContractTranslation();
+  throw stale();
+ }
  const result=publicRow(row);
+ result.entries=entriesForDocument(result.entries,language,view);
  if(result.entries.some(e=>e.customerId||(e.origin!=='manual'&&e.glossaryId))){
   const glossary=await store.glossary();
   const byId=new Map(glossary.glossary?.map(entry=>[entry.id,entry]));
@@ -134,7 +143,7 @@ export async function localizationForPdf(id:string,version:number,q:Quote,langua
     ?{...e,text:latest.text,...glossaryReference(latest)}:e;
   });
  }
- applyTranslations(q,result.entries,language);return result;
+ applyTranslations(q,result.entries,language,view);return result;
 }
 export async function claimLocalization(){
  await store.migrate();return store.transaction(async c=>{

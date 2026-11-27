@@ -2,7 +2,7 @@ import {createOrder, documentView} from './documents.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {seed,columnsFor,addProductColumn,setProductField} from './domain.ts';
-import {translationFields,applyTranslations,sameField,entriesMatch} from './localization.ts';
+import {translationFields,applyTranslations,sameField,entriesMatch,needsContractTranslation} from './localization.ts';
 test('fragrance containers use container wording and numbered legacy FOB clauses use the canonical translation',()=>{
  const q=seed().quotes[0];delete q.sharedTerms;
  q.schemes=q.schemes.slice(0,1);const s=q.schemes[0];s.trade='FOB';
@@ -42,14 +42,14 @@ test('approved company fields are fixed and terms keep their source line boundar
 });
 
 // Phase 001 (T016): one table of languages; Vietnamese keeps its strategy and wording.
-test('language table: Vietnamese keeps its strategy, new languages print four documents in the formal layout',async()=>{
+test('language table keeps the Vietnamese strategy and adds formal foreign contracts',async()=>{
  const {languageTable,strategyOf,languageOfStrategy,translationStrategy}=await import('./localization.ts');
  assert.equal(translationStrategy,'gemini-vi-v3');assert.equal(strategyOf('vi'),'gemini-vi-v3');
  assert.deepEqual(languageTable.map(l=>l.code),['zh','vi','en','es','de','fr']);
  for(const code of ['en','es','de','fr'] as const){
   const l=languageTable.find(x=>x.code===code)!;
   assert.equal(l.strategy,`gemini-${code}-v1`);assert.equal(languageOfStrategy(l.strategy),code);
-  assert.deepEqual(l.documents,['quotation','proforma','commercial','packing']);assert.deepEqual(l.layouts,['formal']);
+  assert.deepEqual(l.documents,['quotation','proforma','contract','commercial','packing']);assert.deepEqual(l.layouts,['formal']);
  }
  assert.equal(languageOfStrategy(undefined),undefined);assert.equal(languageOfStrategy('other'),undefined);
 });
@@ -66,7 +66,8 @@ test('company name and address come from the order snapshot per language and nev
  q.company.nameVi='Công ty Ví dụ';assert.equal(company('vi','name').fixed,'Công ty Ví dụ');assert.equal(company('de','name').fixed,'Example Machinery Co., Ltd.');
  const de=translationFields(q,'de'),vi=translationFields(q);
  assert.equal(vi.find(f=>f.source==='香氛瓶')!.fixed,'Chai đựng hương thơm');assert.equal(de.find(f=>f.source==='香氛瓶')!.fixed,undefined,'the Vietnamese wording table is Vietnamese only');
- assert.equal(vi.find(f=>f.id==='doc/place')!.fixed,'Hình Đài, Hà Bắc');assert.equal(de.find(f=>f.id==='doc/place'),undefined,'German has no contract to translate');
+ assert.equal(vi.find(f=>f.id==='doc/place')!.fixed,'Hình Đài, Hà Bắc');
+ assert.equal(de.find(f=>f.id==='doc/place')!.fixed,undefined,'German does not use a saved Vietnamese default');
  const entries=de.map(f=>({...f,text:f.fixed??'Text',origin:'manual' as const}));
  const out=applyTranslations(q,entries,'de');assert.equal(out.company.name,'Example Machinery Co., Ltd.');assert.equal(out.company.address,'1 Industry Road');
  assert.ok(entriesMatch(q,entries,'de'));assert.equal(entriesMatch(q,entries),false,'German entries do not count as Vietnamese');
@@ -82,8 +83,7 @@ test('the English name and address check names what is missing, spaces count as 
  for(const language of ['zh','vi'] as const)assert.equal(englishIdentityProblem({...q,company:{...q.company,nameEn:'',addressEn:''}},language),undefined);
 });
 
-// T027 findings 2 and 3: languages without a contract do not translate it; units follow the quantity.
-test('English, Spanish, German and French leave out contract text; units are asked for in the plural',async()=>{
+test('four foreign languages mark contract text separately and keep quantity-dependent units',async()=>{
  const {createOrder}=await import('./documents.ts');
  const data=seed();const q=createOrder(data.templates[0],data);
  Object.assign(q.doc!,{place:'河北邢台',latePolicy:'每日按万分之五支付违约金',law:'中国法律',forum:'仲裁委员会',supplement:'补充一\n补充二'});
@@ -92,12 +92,25 @@ test('English, Spanish, German and French leave out contract text; units are ask
  const contract=(fs:ReturnType<typeof translationFields>)=>fs.filter(f=>/^doc\/(place|latePolicy|law|forum|supplement)|docs\/contract\//.test(f.id));
  for(const language of ['en','es','de','fr'] as const){
   const fs=translationFields(q,language);
-  assert.deepEqual(contract(fs),[],language);
+  assert.equal(contract(fs).length,7,language);
+  assert.deepEqual(fs.filter(f=>f.contractOnly),contract(fs));
+  assert.ok(contract(fs).every(f=>!f.fixed),'Vietnamese defaults are not reused for other languages');
+  const full=fs.map(f=>({...f,text:f.fixed??f.source,origin:'manual' as const}));
+  const old=full.filter(e=>!e.contractOnly);
+  assert.ok(needsContractTranslation(q,old,language));
+  assert.ok(!needsContractTranslation(q,full,language));
+  assert.throws(()=>applyTranslations(q,old,language,'contract'),/请补翻/);
+  for(const view of ['quotation','proforma','commercial','packing'] as const){
+   assert.ok(entriesMatch(q,old,language,view));
+   assert.ok(entriesMatch(q,full,language,view));
+   assert.deepEqual(applyTranslations(q,old,language,view),applyTranslations(q,full,language,view));
+  }
   assert.equal(fs.find(f=>f.id.endsWith('p1/unit'))!.context,'计量单位（数量不是 1，用复数）');
   assert.equal(fs.find(f=>f.id.endsWith('p2/unit'))!.context,'计量单位（数量是 1，用单数）');
  }
  const vi=translationFields(q);
  assert.equal(contract(vi).length,7,'Vietnamese still translates the contract');
+ assert.ok(vi.every(f=>!f.contractOnly),'saved Vietnamese entries keep their original shape');
  assert.ok(vi.filter(f=>f.id.endsWith('/unit')).every(f=>f.context==='计量单位'),'Vietnamese units unchanged');
 });
 

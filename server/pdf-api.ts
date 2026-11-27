@@ -1,5 +1,6 @@
-import { checkTargetLanguage, localizationForPdf } from "./localization-service.ts";
-import { isTranslationLanguage, type TranslationLanguage } from "../src/localization.ts";
+import { checkTargetLanguage, localizationForPdf, MissingContractTranslation } from "./localization-service.ts";
+import { contractTranslationCode, isTranslationLanguage, type TranslationLanguage } from "../src/localization.ts";
+import { phase5 } from "../src/features.ts";
 import type { DocType, Quote } from "../src/domain.ts";
 import type { Plugin, Connect } from "vite";
 import { existsSync, createReadStream } from "node:fs";
@@ -18,15 +19,21 @@ export { validateQuote } from "./quote-validation.ts";
 
 const ROOT = pdfRoot;
 // Which languages a document can print in. No language means Chinese. English, Spanish,
-// German and French exist only for the four formal order documents, and need the
-// order's English name and address (the same check as translating).
+// German and French need the order's English name and address.
 export async function checkPdfLanguage(quote: Quote, view: DocType | undefined, language: unknown): Promise<TranslationLanguage | undefined> {
-  if (language === undefined || language === null || language === "") return undefined;
+  if (language === undefined || language === null || language === "") {
+    if (view === "contract") throw new ApiError(400, phase5.enabled
+      ? "合同是中文和外文对照，请先选一种外语"
+      : "合同是中越对照的，请先生成越南文再预览");
+    return undefined;
+  }
   if (!isTranslationLanguage(language)) throw new ApiError(400, "目标语言无效");
   if (language === "vi") return language;
   if (quote.docType !== "order") throw new ApiError(400, "旧报价单只有中文和越南文");
-  if (view === "contract") throw new ApiError(400, "合同目前只有中文越南文对照版");
-  if ((await resolvedLayout(quote, view)) === "dongming") throw new ApiError(400, "这种版式只有中文和越南文，换成正式版式可以出其他语言");
+  if (view === "contract" && !phase5.enabled) throw new ApiError(400, "合同目前只有中文越南文对照版");
+  const layout = await resolvedLayout(quote, view);
+  if (layout === "dongming" || (view === "contract" && layout !== "formal"))
+    throw new ApiError(400, "这种版式只有中文和越南文，换成正式版式可以出其他语言");
   checkTargetLanguage(quote, language);
   return language;
 }
@@ -147,8 +154,7 @@ export function pdfMiddleware(): Connect.NextHandleFunction {
         if (problems.length) throw new ApiError(400, problems.join("；"));
       }
       const language = await checkPdfLanguage(quote, view, body.language);
-      if (view === "contract" && language !== "vi") throw new ApiError(400,"合同是中越对照的，请先生成越南文再预览");
-      const translated = language ? await localizationForPdf(body.localizationId, body.localizationVersion, quote, language) : undefined;
+      const translated = language ? await localizationForPdf(body.localizationId, body.localizationVersion, quote, language, view) : undefined;
       const queued = await enqueue(quote, requestUser(req)!.role, translated, view);
       return "result" in queued
         ? reply(200, queued.result)
@@ -168,6 +174,7 @@ export function pdfMiddleware(): Connect.NextHandleFunction {
       reply(
         e instanceof ApiError ? e.status : e instanceof SyntaxError ? 400 : 503,
         {
+          ...(e instanceof MissingContractTranslation ? {code: contractTranslationCode} : {}),
           error:
             e instanceof ApiError
               ? e.message

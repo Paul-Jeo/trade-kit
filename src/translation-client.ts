@@ -1,5 +1,5 @@
 import type {Quote} from './domain.ts';
-import type {Localization, TranslationLanguage} from './localization.ts';
+import {needsContractTranslation, type Localization, type TranslationLanguage} from './localization.ts';
 import {languageNames} from './companies.ts';
 // Each language has its own translation; requests without one are Vietnamese.
 const localizationUrl=(quote:Quote,language:TranslationLanguage)=>`/api/quotes/${encodeURIComponent(quote.id)}/localization${language==='vi'?'':`?language=${language}`}`;
@@ -16,9 +16,12 @@ export const readTranslation = async (quote: Quote, language: TranslationLanguag
 export const generateTranslation = (quote: Quote, language: TranslationLanguage = 'vi'): Promise<Localization> =>
   translationRequest(localizationUrl(quote, 'vi'), 'POST', {revision: quote.revision, ...(language === 'vi' ? {} : {language})});
 
-export async function ensureTranslation(quote: Quote, language: TranslationLanguage = 'vi'): Promise<Localization> {
+export async function ensureTranslation(quote: Quote, language: TranslationLanguage = 'vi', includeContract = false): Promise<Localization> {
   let loc: Localization | null = (await translationRequest(localizationUrl(quote, language))).localization;
-  if (!loc || loc.revision !== quote.revision || loc.status === 'failed') loc = await generateTranslation(quote, language);
+  if (!loc || loc.revision !== quote.revision || loc.status === 'failed' ||
+    (includeContract && loc.status === 'succeeded' && needsContractTranslation(quote, loc.entries, language))) {
+    loc = await generateTranslation(quote, language);
+  }
   while (loc && (loc.status === 'queued' || loc.status === 'running')) {
     await new Promise(resolve => setTimeout(resolve, 1500));
     loc = await translationRequest(`/api/localizations/${encodeURIComponent(loc.id)}`);

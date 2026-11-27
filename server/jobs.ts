@@ -1,4 +1,5 @@
 import type { Localization } from "../src/localization.ts";
+import { phase5 } from "../src/features.ts";
 import { randomUUID } from "node:crypto";
 import { store, workspaceId } from "./store.ts";
 import { ApiError } from "./validation.ts";
@@ -121,6 +122,8 @@ export async function retryJob(id: string, role: string) {
     "SELECT quote,renderer_hash,localization,view FROM pdf_jobs WHERE id=$1 AND workspace_id=$2",
     [id, workspaceId],
   );
+  if (!phase5.enabled && row.rows[0].view === "contract" && (row.rows[0].localization?.language ?? "vi") !== "vi")
+    throw new ApiError(400, "合同目前只有中文越南文对照版");
   const fingerprint = await rendererFingerprint(row.rows[0].quote, row.rows[0].view || undefined);
   if (fingerprint !== row.rows[0].renderer_hash)
     return enqueue(row.rows[0].quote, role, row.rows[0].localization, row.rows[0].view || undefined);

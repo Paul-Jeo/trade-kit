@@ -1,7 +1,8 @@
 import {quoteIssues, type Quote, type DocType, type Language} from './domain.ts';
-import {orderDocumentTypes, documentTemplate, documentView} from './documents.ts';
-import type {Localization} from './localization.ts';
-import {cachedPdf, generatePdf, pdfKey} from './pdf-client.ts';
+import {orderDocumentTypes, documentView} from './documents.ts';
+import type {Localization, TranslationLanguage} from './localization.ts';
+import {phase5} from './features.ts';
+import {cachedPdf, effectivePdfLayout, generatePdf, pdfKey} from './pdf-client.ts';
 
 export function previewLanguage(languages: readonly Language[], selected?: Language, template?: Language, company?: Language, preferred?: Language): Language {
  if (selected === undefined && preferred !== undefined && languages.includes(preferred)) return preferred;
@@ -10,14 +11,28 @@ export function previewLanguage(languages: readonly Language[], selected?: Langu
 }
 
 export const documentIssues=(q:Quote,type:DocType)=>orderDocumentTypes(q).includes(type)?quoteIssues(documentView(q,type)):[];
-// Chinese plus the translated language in use; the contract needs the Vietnamese one.
+export function supportsDocumentTranslation(q:Quote,view:DocType,language:TranslationLanguage){
+ if(language==='vi')return true;
+ const layout=effectivePdfLayout(q,view);
+ return view==='contract'?phase5.enabled&&layout==='formal':layout!=='dongming';
+}
+
+// A contract prints Chinese beside one foreign language: the chosen one when the contract
+// can pair with it, otherwise Vietnamese (classic layout, or phase 5 switched off).
+export function contractLanguage(q:Quote,language:Language):TranslationLanguage{
+ return language!=='zh'&&language!=='vi'&&supportsDocumentTranslation(q,'contract',language)?language:'vi';
+}
+const contractShort:Record<TranslationLanguage,string>={vi:'越',en:'英',es:'西',de:'德',fr:'法'};
+export const contractLanguageName=(language:TranslationLanguage)=>`中${contractShort[language]}对照`;
+
+// Other documents have a Chinese PDF and a translated PDF. A contract is bilingual.
 export function previewJobs(q:Quote,loc:Localization|null){
  const language=loc?.language??'vi';
  const localization=loc?.status==='succeeded'&&loc.revision===q.revision?{id:loc.id,version:loc.version,...(loc.language?{language:loc.language}:{})}:undefined;
  return orderDocumentTypes(q).flatMap(view=>{
   if(documentIssues(q,view).length)return [];
   const versions:(typeof localization)[]=view==='contract'?[]:[undefined];
-  if(localization&&(language==='vi'||(view!=='contract'&&documentTemplate(q,view)?.layout!=='dongming')))versions.push(localization);
+  if(localization&&supportsDocumentTranslation(q,view,language))versions.push(localization);
   return versions.map(localization=>({view,localization,key:pdfKey(q,localization,view)}));
  });
 }

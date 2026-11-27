@@ -3,6 +3,7 @@ import {fixedCompanyText} from './company-vietnamese.ts';
 import {languageNames} from './companies.ts';
 import {structuredVietnamese} from './translation-numbers.ts';
 import {isRedundantTradeLine} from './quote-regions.ts';
+import {phase5} from './features.ts';
 // The languages a document can be translated into. Vietnamese keeps its original strategy,
 // so translations saved before other languages existed remain valid.
 export type TranslationLanguage = Exclude<Language, 'zh'>;
@@ -12,7 +13,10 @@ const foreignDocuments: DocType[] = ['quotation', 'proforma', 'commercial', 'pac
 export const languageTable: LanguageInfo[] = [
  { code: 'zh', name: languageNames.zh, documents: allDocuments, layouts: ['formal', 'dongming'] },
  { code: 'vi', name: languageNames.vi, documents: allDocuments, layouts: ['formal', 'dongming'], strategy: 'gemini-vi-v3' },
- ...(['en', 'es', 'de', 'fr'] as const).map((code): LanguageInfo => ({ code, name: languageNames[code], documents: foreignDocuments, layouts: ['formal'], strategy: `gemini-${code}-v1` })),
+ ...(['en', 'es', 'de', 'fr'] as const).map((code): LanguageInfo => ({
+  code, name: languageNames[code], get documents() { return phase5.enabled ? allDocuments : foreignDocuments; },
+  layouts: ['formal'], strategy: `gemini-${code}-v1`,
+ })),
 ];
 export const translationLanguages = languageTable.filter(l => l.strategy).map(l => l.code as TranslationLanguage);
 export const isTranslationLanguage = (value: unknown): value is TranslationLanguage => translationLanguages.includes(value as TranslationLanguage);
@@ -29,7 +33,7 @@ export function englishIdentityProblem(q: Quote, language: Language): string | u
  if (!missing.length) return undefined;
  return `这张订单还没有英文${missing.length === 2 ? '名称和地址' : missing[0] === 'name' ? '名称' : '地址'}，请先补上，再出${languageNames[language]}单据。`;
 }
-export type TranslationField = { id: string; path: (string | number)[]; source: string; context: string; mode: 'translate' | 'preserve'; fixed?: string; line?: number; libraryId?: string; customerId?: string };
+export type TranslationField = { id: string; path: (string | number)[]; source: string; context: string; mode: 'translate' | 'preserve'; fixed?: string; line?: number; libraryId?: string; customerId?: string; contractOnly?: true };
 export type TranslationEntry = TranslationField & { text: string; origin: 'fixed' | 'preserved' | 'gemini' | 'deepseek' | 'manual' | 'glossary'; glossaryId?: string; glossaryRevision?: number };
 export type Localization = { id: string; quoteId: string; revision: number; version: number; status: 'queued' | 'running' | 'succeeded' | 'failed'; entries: TranslationEntry[]; error?: string; usage?: { input: number; output: number; requests: number; elapsedMs: number; reused: number }; model: string; language?: TranslationLanguage };
 // The seller name and address never go to the translation service. Vietnamese prefers the
@@ -52,11 +56,13 @@ const fixed: Record<string,string> = {
 export function translationFields(q: Quote, language: TranslationLanguage = 'vi'): TranslationField[] {
  const fields:TranslationField[]=[];const vi=language==='vi';
  const order=q.docType==='order';
+ const foreignContract=phase5.enabled&&order&&!vi;
+ const contractScope=foreignContract?{contractOnly:true as const}:{};
  const companyTemplate=order&&q.companyTemplate;
- const add=(id:string,path:(string|number)[],source:string,context:string,mode:TranslationField['mode']='translate',libraryId?:string,customerId?:string)=>{
+ const add=(id:string,path:(string|number)[],source:string,context:string,mode:TranslationField['mode']='translate',libraryId?:string,customerId?:string,scope:Pick<TranslationField,'contractOnly'>={})=>{
   if(!source.trim())return;
   const known=vi&&mode==='translate'?fixed[source.trim()] || structuredVietnamese(source):undefined;
-  fields.push({id,path,source,context,mode,...(known ? {fixed:known} : {}),...(libraryId ? {libraryId} : {}),...(customerId ? {customerId} : {})});
+  fields.push({id,path,source,context,mode,...(known ? {fixed:known} : {}),...(libraryId ? {libraryId} : {}),...(customerId ? {customerId} : {}),...scope});
  };
  const extras=(fs:Extra[],path:(string|number)[],prefix:string)=>fs.forEach((f,i)=>{
   if(f.showInPdf===false || !f.value.trim())return;
@@ -81,12 +87,11 @@ export function translationFields(q: Quote, language: TranslationLanguage = 'vi'
   // Identifiers and shipping marks must match the goods and other papers exactly.
   for(const [k,context] of [['reference','合同号或单据号'],['vehicle','车牌号或船名航次'],['marks','唛头']] as const)add(`doc/${k}`,['doc',k],doc[k]??'',context,'preserve');
   // Contract blanks: defaults confirmed in settings keep their Vietnamese; new wording is translated.
-  // English, Spanish, German and French print no contract, so its text is not sent for them.
-  if(vi)for(const [k,context] of [['place','合同签订地点'],['latePolicy','合同条款：逾期付款、逾期交货的处理方式'],['law','合同条款：适用法律'],['forum','合同条款：争议提交的仲裁机构或法院']] as const){
+  if(vi||foreignContract)for(const [k,context] of [['place','合同签订地点'],['latePolicy','合同条款：逾期付款、逾期交货的处理方式'],['law','合同条款：适用法律'],['forum','合同条款：争议提交的仲裁机构或法院']] as const){
    const source=doc[k]??'';if(!source.trim())continue;const known=vi?doc.knownVi?.find(t=>t.zh===source.trim()):undefined;
-   fields.push({id:`doc/${k}`,path:['doc',k],source,context,mode:'translate',...(known?{fixed:known.vi}:{})});
+   fields.push({id:`doc/${k}`,path:['doc',k],source,context,mode:'translate',...(known?{fixed:known.vi}:{}),...contractScope});
   }
-  if(vi)(doc.supplement??'').split('\n').forEach((source,line)=>{if(source.trim())fields.push({id:`doc/supplement/line/${line}`,path:['doc','supplement'],source,context:'合同补充条款',mode:'translate',line});});
+  if(vi||foreignContract)(doc.supplement??'').split('\n').forEach((source,line)=>{if(source.trim())fields.push({id:`doc/supplement/line/${line}`,path:['doc','supplement'],source,context:'合同补充条款',mode:'translate',line,...contractScope});});
   if(doc.bank){
    add('doc/bank/bank',['doc','bank','bank'],doc.bank.bank,'开户银行名称','preserve');
    add('doc/bank/bankAddress',['doc','bank','bankAddress'],doc.bank.bankAddress,'银行地址','preserve');
@@ -96,7 +101,7 @@ export function translationFields(q: Quote, language: TranslationLanguage = 'vi'
  extras(q.extras,['extras'],'quote');
  q.sharedTerms?.forEach((term,i)=>add(`term/${term.id}`,['sharedTerms',i,'text'],term.text,'整单共用报价条款，保留段内换行'));
  // Each order document keeps its own remarks.
- for(const [kind,entry] of Object.entries(q.doc?.docs??{}))if(vi||kind!=='contract')entry.terms.forEach((term,i)=>add(`doc/docs/${kind}/term/${term.id}`,['doc','docs',kind,'terms',i,'text'],term.text,'单证备注条款，保留段内换行'));
+ for(const [kind,entry] of Object.entries(q.doc?.docs??{}))if(vi||foreignContract||kind!=='contract')entry.terms.forEach((term,i)=>add(`doc/docs/${kind}/term/${term.id}`,['doc','docs',kind,'terms',i,'text'],term.text,'单证备注条款，保留段内换行','translate',undefined,undefined,kind==='contract'?contractScope:{}));
  if(q.docType!=='contract')q.schemes.forEach((s,si)=>{
   const root=['schemes',si];const prefix=`scheme/${s.id}`;
   if(s.totalLabel)add(`${prefix}/totalLabel`,[...root,'totalLabel'],s.totalLabel,'合计名称');
@@ -127,17 +132,30 @@ export function translationFields(q: Quote, language: TranslationLanguage = 'vi'
   });
  });return fields;
 }
-export function sameField(a:TranslationField,b:TranslationField){return a.source===b.source&&a.context===b.context&&a.mode===b.mode&&a.fixed===b.fixed&&a.line===b.line&&a.libraryId===b.libraryId&&a.customerId===b.customerId;}
-export function entriesMatch(q:Quote,entries:TranslationEntry[],language:TranslationLanguage='vi'){
- const fields=translationFields(q,language);const byId=new Map(entries.map(e=>[e.id,e]));
- return fields.length===entries.length&&byId.size===entries.length&&fields.every(f=>{
+export function sameField(a:TranslationField,b:TranslationField){return a.source===b.source&&a.context===b.context&&a.mode===b.mode&&a.fixed===b.fixed&&a.line===b.line&&a.libraryId===b.libraryId&&a.customerId===b.customerId&&a.contractOnly===b.contractOnly;}
+// The saved translation is shared across the order. Only a contract needs the added terms.
+export function entriesForDocument<T extends TranslationField>(entries:T[],language:TranslationLanguage,view?:DocType){
+ return language!=='vi'&&(!phase5.enabled||(view!==undefined&&view!=='contract'))?entries.filter(e=>!e.contractOnly):entries;
+}
+export function entriesMatch(q:Quote,entries:TranslationEntry[],language:TranslationLanguage='vi',view?:DocType){
+ const fields=entriesForDocument(translationFields(q,language),language,view);
+ const selected=entriesForDocument(entries,language,view);const byId=new Map(selected.map(e=>[e.id,e]));
+ return fields.length===selected.length&&byId.size===selected.length&&fields.every(f=>{
   const e=byId.get(f.id);return e&&sameField(f,e)&&!!e.text.trim()&&(!f.id.startsWith('company/')||!f.fixed||e.text===f.fixed);
  });
 }
-export function applyTranslations(q:Quote,entries:TranslationEntry[],language:TranslationLanguage='vi'):Quote {
+export const contractTranslationCode='CONTRACT_TRANSLATION_MISSING';
+export const contractTranslationMessage='合同还有内容没有翻译，请补翻后再生成。';
+export function needsContractTranslation(q:Quote,entries:TranslationEntry[],language:TranslationLanguage){
+ return phase5.enabled&&language!=='vi'&&q.docType==='order'
+  &&entriesMatch(q,entries,language,'quotation')&&!entriesMatch(q,entries,language,'contract');
+}
+export function applyTranslations(q:Quote,entries:TranslationEntry[],language:TranslationLanguage='vi',view?:DocType):Quote {
+ if(view==='contract'&&needsContractTranslation(q,entries,language))throw new Error(contractTranslationMessage);
  const result=structuredClone(q);result.schemes.forEach(s=>{s.productColumns=structuredClone(columnsFor(s));});
- const current=translationFields(q,language);const map=new Map(entries.map(e=>[e.id,e]));
- if(map.size!==entries.length || map.size!==current.length)throw new Error('译文字段不完整，请重新生成');
+ const current=entriesForDocument(translationFields(q,language),language,view);
+ const selected=entriesForDocument(entries,language,view);const map=new Map(selected.map(e=>[e.id,e]));
+ if(map.size!==selected.length || map.size!==current.length)throw new Error('译文字段不完整，请重新生成');
  for(const field of current){const entry=map.get(field.id);if(!entry||!sameField(field,entry)||!entry.text.trim())throw new Error('译文与当前报价不一致，请重新生成');let target:any=result;for(const part of field.path.slice(0,-1))target=target[part];const key=field.path.at(-1)!;const text=field.id.startsWith('company/')&&field.fixed?field.fixed:entry.text;if(field.line!==undefined){const lines=target[key].split('\n');lines[field.line]=text.replace(/\s*\n\s*/g,' ');target[key]=lines.join('\n');}else target[key]=text;}
  return result;
 }

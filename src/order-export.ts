@@ -1,17 +1,23 @@
 import {quoteIssues, type Quote} from './domain.ts';
-import {docTypes, documentTemplate, documentView, orderDocumentTypes} from './documents.ts';
+import {docTypes, documentView, orderDocumentTypes} from './documents.ts';
 import {generatePdf, retryPdfJob, PdfJobError} from './pdf-client.ts';
 import {ensureTranslation} from './translation-client.ts';
 import {englishIdentityProblem, type TranslationLanguage} from './localization.ts';
+import {supportsDocumentTranslation} from './order-preview.ts';
 
-// Only documents that go into the download count; without Vietnamese the contract stays out.
-export const allDocumentIssues = (q: Quote, language: TranslationLanguage = 'vi') => orderDocumentTypes(q).filter(view => language === 'vi' || view !== 'contract').flatMap(view => quoteIssues(documentView(q, view)).map(issue => ({view, issue})));
 export const exportDocuments = docTypes.flatMap(view => (view === 'contract' ? ['vi'] : ['zh', 'vi']).map(language => ({view, language})));
 // Export Chinese and the requested language. Classic documents use Vietnamese when
-// the requested translation is unavailable. A contract is included for Vietnamese exports.
-export const orderExportDocuments = (q: Quote, language: TranslationLanguage = 'vi') => exportDocuments
-  .filter(({view}) => orderDocumentTypes(q).includes(view) && (language === 'vi' || view !== 'contract'))
-  .map(({view, language: base}) => ({view, language: base === 'zh' ? 'zh' : documentTemplate(q, view)?.layout === 'dongming' ? 'vi' : language} as const));
+// the requested translation is unavailable. A contract only needs one bilingual PDF, and
+// is left out when it cannot pair Chinese with the requested language (a classic contract).
+export function orderExportDocuments(q: Quote, language: TranslationLanguage = 'vi') {
+  const views = orderDocumentTypes(q);
+  return exportDocuments
+    .filter(({view}) => views.includes(view) && (language === 'vi' || view !== 'contract' || supportsDocumentTranslation(q, view, language)))
+    .map(({view, language: base}) => ({view, language: base === 'zh' ? 'zh' : supportsDocumentTranslation(q, view, language) ? language : 'vi'} as const));
+}
+export const allDocumentIssues = (q: Quote, language: TranslationLanguage = 'vi') =>
+  [...new Set(orderExportDocuments(q, language).map(d => d.view))]
+    .flatMap(view => quoteIssues(documentView(q, view)).map(issue => ({view, issue})));
 
 const failedJobs = new Map<string, string>();
 
@@ -22,7 +28,8 @@ export async function buildOrderArchive(q: Quote, progress: (done: number) => vo
   const languages = new Set(documents.flatMap(d => d.language === 'zh' ? [] : [d.language]));
   for (const target of languages) {
     const problem = englishIdentityProblem(q, target); if (problem) throw new Error(problem);
-    translations.set(target, await deps.ensureTranslation(q, target));
+    const includesContract = documents.some(d => d.language === target && d.view === 'contract');
+    translations.set(target, await deps.ensureTranslation(q, target, includesContract));
   }
   const files: Record<string, Uint8Array> = {};
   let next = 0, done = 0, failure: unknown;

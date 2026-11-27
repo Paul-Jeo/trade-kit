@@ -4,7 +4,7 @@ Input: current app quote JSON on stdin. No currency conversion or translation.
 """
 import base64, hashlib, io, json, os, re, sys
 from pathlib import Path
-from itertools import groupby
+from itertools import groupby, zip_longest
 from decimal import Decimal, ROUND_HALF_UP
 from xml.sax.saxutils import escape
 from PIL import Image as PILImage, ImageOps
@@ -816,10 +816,10 @@ def formal_mixed(label,en,size=7.5,color=None):
     return formal_p(formal_local(label)+' '+en,size,color=color or HexColor(STYLE['formal']['colors']['ink-muted']),leading=11.25)
 
 class FormalSection(Flowable):
-    def __init__(self,n,label,translation,width,colors,code):
+    def __init__(self,n,label,translation,width,colors,code,bilingual=False):
         super().__init__();self.width=width;self.colors=colors;self.keepWithNext=True
         self.parts=[formal_p(f'{n:02d}',9,serif=True,color=colors['doc-'+code],leading=12),
-                    formal_p(formal_local(label),8.25,True,tracking=8.25*.06,leading=12),
+                    formal_p(label if bilingual else formal_local(label),8.25,True,tracking=8.25*.06,leading=12),
                     formal_p(translation.upper(),6.375,True,color=colors['ink-muted'],tracking=6.375*.14,leading=12)]
     def wrap(self,width,height):
         self.width=width;self.widths=[]
@@ -854,11 +854,12 @@ class FormalTitleRule(Flowable):
         self.canv.setStrokeColor(self.color);self.canv.setLineWidth(1.5);self.canv.line(x,0,x+27,0)
 
 class FormalSeal(Flowable):
-    def __init__(self,colors,contract=False):
-        super().__init__();self.width=self.height=66;self.colors=colors;self.contract=contract
+    def __init__(self,colors,contract=False,labels=None):
+        super().__init__();self.width=self.height=66;self.colors=colors;self.contract=contract;self.labels=labels
     def draw(self):
         c=self.canv;c.saveState();c.setStrokeColor(self.colors['seal-red']);c.setLineWidth(.75);c.setDash(2,2);c.circle(33,33,32);c.restoreState()
         text='盖章处\nĐóng dấu' if self.contract else ('' if LANGUAGE=='en' else formal_local('盖章处')+'\n')+'COMPANY\nSEAL' if foreign() else (FORMAL_VI['盖章处'] if LANGUAGE=='vi' else '盖章处')+'\nCOMPANY\nSEAL'
+        if self.labels:text='\n'.join(labels['seal'] for labels in self.labels)
         p=formal_p(text,6.375,color=self.colors['seal-red'],align=TA_CENTER);_,h=p.wrap(58,66);p.drawOn(c,4,(66-h)/2)
 
 class FormalThumbnail(Flowable):
@@ -869,13 +870,18 @@ class FormalThumbnail(Flowable):
         self.picture.drawOn(c,(30-self.picture.drawWidth)/2,(30-self.picture.drawHeight)/2)
 
 class FormalCanvas(NumberedCanvas):
+    def __init__(self,*args,contract_labels=None,**kwargs):
+        super().__init__(*args,**kwargs);self.contract_labels=contract_labels
+
     def save(self):
         count=len(self.saved);q=self.quote;colors=formal_colors(q);code={'quotation':'qt','proforma':'pi','commercial':'ci','packing':'pl','contract':'sc'}[q['docType']]
         for state in self.saved:
             self.__dict__.update(state);w,h=self._pagesize
             self.setFillColor(colors['doc-'+code]);self.rect(0,h-4.5,w,4.5,stroke=0,fill=1)
             self.setStrokeColor(colors['rule']);self.setLineWidth(.5);self.line(self.margin,32,w-self.margin,32)
-            text=q['number'];p=formal_p(text,6.375,color=colors['doc-'+code]);p.wrap(w/3,20);p.drawOn(self,self.margin,19)
+            text=q['number']
+            if self.contract_labels:text=' / '.join(labels['number'] for labels in self.contract_labels)+'  '+(text or BLANK)
+            p=formal_p(text,6.375,color=colors['doc-'+code]);p.wrap(w/3,20);p.drawOn(self,self.margin,19)
             if code not in ('pl','sc'):
                 x=self.margin+pdfmetrics.stringWidth(text,'latin',6.375*FONT_SCALE)+4
                 p=formal_p('· '+q['currency'],6.375,color=colors['ink-muted']);p.wrap(70,20);p.drawOn(self,x,19)
@@ -883,6 +889,7 @@ class FormalCanvas(NumberedCanvas):
                 p=formal_p('ORIGINAL' if foreign() else 'ORIGINAL 正本',6.375,True,color=colors['gold-ink'],align=TA_CENTER);p.wrap(110,20);p.drawOn(self,(w-110)/2,19)
             n=self._pageNumber
             page=f'第 {n} / {count} 页 · Trang {n} / {count}' if code=='sc' else FORMAL_PAGES[LANGUAGE].format(n=n,count=count) if foreign() else (f'Trang {n} / {count}' if LANGUAGE=='vi' else f'第 {n} / {count} 页')+f' · Page {n} of {count}'
+            if self.contract_labels:page=f'第 {n} / {count} 页 · '+FORMAL_PAGES[LANGUAGE].split(' · ')[0].format(n=n,count=count)
             p=formal_p(page,6.375,color=colors['ink-muted'],align=TA_RIGHT);p.wrap(190,20);p.drawOn(self,w-self.margin-190,19)
             Canvas.showPage(self)
         Canvas.save(self)
@@ -927,15 +934,15 @@ class FormalCaps(Flowable):
     def draw(self):self.left.drawOn(self.canv,0,0);self.right.drawOn(self.canv,self.width-self.rw,0)
 
 class FormalLayout:
-    def __init__(self,q,target):
-        self.q=q;self.c=formal_colors(q)
+    def __init__(self,q,target,contract_labels=None):
+        self.q=q;self.c=formal_colors(q);self.contract_labels=contract_labels
         pagesize,margin,top,bottom=company_page(q,36,36,54)
         self.w=pagesize[0]-2*margin
         self.code={'quotation':'qt','proforma':'pi','commercial':'ci','packing':'pl','contract':'sc'}[q['docType']]
         self.doc=BaseDocTemplate(str(target),pagesize=pagesize,leftMargin=margin,rightMargin=margin,topMargin=top,bottomMargin=bottom,title=q['number'],author=q['company']['name'])
         self.doc.addPageTemplates(PageTemplate(id='formal',frames=[Frame(margin,bottom,self.w,pagesize[1]-top-bottom,leftPadding=0,rightPadding=0,topPadding=0,bottomPadding=0)]))
     def section(self,n,zh,en=None):
-        return FormalSection(n,zh,en if en is not None else FORMAL_EN.get(zh,''),self.w,self.c,self.code)
+        return FormalSection(n,zh,en if en is not None else FORMAL_EN.get(zh,''),self.w,self.c,self.code,bilingual=self.contract_labels is not None)
     def kv(self,label,value):
         if not str(value or '').strip():return []
         return [FormalKV(formal_mixed(label,FORMAL_EN.get(label,'').capitalize()),formal_p(value,7.5,leading=11.25))]
@@ -954,23 +961,26 @@ class FormalLayout:
             style.append(('BOX',(col,0),(col,0),.5,self.c['rule']))
         return [formal_table([cells],cw,style,pad=9)]
     def header(self,contract=False):
-        q=self.q;company=q['company'];d=q['doc'];right=195
+        q=self.q;company=q['company'];d=q['doc'];right=195;labels=self.contract_labels
+        if labels:company=q['_foreign']['company']
         if not contract and LANGUAGE!='zh':
             original=FORMAL_TITLES[LANGUAGE][q['docType']] if foreign() else MODERN_TITLES[q['docType']][2]
             vi_title,right=formal_title_vi(company_title(q,original,LANGUAGE),right,self.c['navy'],self.w*.55 if q.get('_companyTemplate') else None)
         left=self.w-right-15
-        name,vi_name=formal_company_names(q)
+        name,vi_name=(company['name'],q['company']['name']) if labels else formal_company_names(q)
+        if labels and vi_name==name:vi_name=''
         brand=[formal_p(name,14.25,serif=True,leading=19.5)] if name.strip() else []
         if vi_name:brand.extend([Spacer(1,.75),formal_p(vi_name.upper(),6.375,True,color=self.c['ink-muted'],tracking=6.375*.14,leading=9)])
         contacts=[]
         for label,key in [('地址','address'),('联系人','contact'),('电话','phone'),('Zalo','zalo'),('邮箱','email')]:
             if company.get(key):
-                labeltext=label if contract else formal_local(label)
+                labeltext=label if contract and not labels else formal_local(label)
+                if labels and key=='address':labeltext=labels[1]['address']
                 runs=formal_runs(labeltext+' ',7.125,color=self.c['ink-muted'])+formal_runs(company[key],7.125,color=self.c['ink'])
                 contacts.append(FormalText(runs,10.5))
             else:contacts.append('')
         reg=registration_label(d['seller']).rstrip('：')
-        if d.get('sellerRegistration'):contacts.extend([formal_p((reg if contract else formal_local(reg))+' '+d['sellerRegistration'],7.125,color=self.c['ink-muted']), ''])
+        if d.get('sellerRegistration'):contacts.extend([formal_p((reg if contract and not labels else formal_local(reg))+' '+d['sellerRegistration'],7.125,color=self.c['ink-muted']), ''])
         if len(contacts)%2:contacts.append('')
         rows=[[contacts[i],'',contacts[i+1]] for i in range(0,len(contacts),2) if contacts[i] or contacts[i+1]]
         if rows:brand.extend([Spacer(1,6),formal_table(rows,[(left-15)*.55,15,(left-15)*.45],FORMAL_FLAT,pad=0)])
@@ -981,14 +991,18 @@ class FormalLayout:
             title.extend([vi_title if is_vi else formal_p(company_title(q,zh,'zh'),size,serif=True,color=self.c['navy'],align=TA_RIGHT,tracking=size*.18,leading=27),formal_p(en,7.5,True,color=self.c['ink-muted'],align=TA_RIGHT,tracking=2.4,leading=10.5),Spacer(1,6)])
             title.extend([FormalTitleRule(self.c['gold']),Spacer(1,6)])
         metas=[('编号',q['number']),('日期',q['date'])]
-        if contract:
+        if labels:
+            places=[d.get('place') or '',q['_foreign']['doc'].get('place') or '']
+            metas=[('number',q['number']),('date',q['date']),('place',' / '.join(dict.fromkeys(x.strip() for x in places if x.strip())))]
+        elif contract:
             places=[d.get('place',''),q['_vi']['doc'].get('place','')]
             metas.append(('签订地点',' / '.join(dict.fromkeys(x for x in places if x.strip()))))
         else:metas.extend([('PI 编号',d.get('refs',{}).get('pi','') if self.code=='ci' else ''),('合同号',d.get('refs',{}).get('sc','')),('发票号',d.get('refs',{}).get('ci','') if self.code=='pl' else ''),('有效期至',d.get('validUntil',''))])
         rows=[]
         for label,value in metas:
             if not value and not contract:continue
-            labelp=formal_label({'编号':'合同编号','日期':'签订日期','签订地点':'签订地点'}[label],english={'编号':'Số hợp đồng','日期':'Ngày ký','签订地点':'Địa điểm ký'}[label]) if contract else formal_label(label)
+            if labels:labelp=formal_label(labels[0][label],local=labels[0][label],english=labels[1][label])
+            else:labelp=formal_label({'编号':'合同编号','日期':'签订日期','签订地点':'签订地点'}[label],english={'编号':'Số hợp đồng','日期':'Ngày ký','签订地点':'Địa điểm ký'}[label]) if contract else formal_label(label)
             rows.append([labelp,formal_p(value or BLANK,8.25,True,align=TA_RIGHT,leading=12)])
         label_width=min(105,max(FormalText.measure(row[0].glyphs())+12 for row in rows))
         title.append(formal_table(rows,[label_width,right-label_width],[('BACKGROUND',(0,0),(-1,-1),self.c['paper-tint']),('LINEBELOW',(0,0),(-1,-1),.5,self.c['paper']),('TOPPADDING',(0,0),(-1,-1),1.5),('BOTTOMPADDING',(0,0),(-1,-1),1.5)],pad=6))
@@ -996,21 +1010,28 @@ class FormalLayout:
         h=formal_table([[brand,'',title]],[left,15,right],FORMAL_FLAT,pad=0)
         return [h,Spacer(1,6),FormalRule(self.w,self.c['rule-strong'],True),Spacer(1,15)]
     def signatures(self,contract=False):
-        q=self.q;half=(self.w-24)/2;has_seal=self.code not in ('qt','pi');who=half-75 if has_seal else half
+        q=self.q;labels=self.contract_labels;half=(self.w-24)/2;has_seal=self.code not in ('qt','pi');who=half-75 if has_seal else half
         def cell(label,name,vi_name='',translation=None):
             names=[formal_label(label,english=translation),Spacer(1,3),formal_p(name or BLANK,7.875,True,leading=11.25)]
             if contract:names.append(formal_p(vi_name if vi_name!=name else ' ',7.125,color=self.c['ink-muted'],leading=10.5))
             lines=[Spacer(1,30),FormalRule(who,self.c['rule-strong'],hair=True),Spacer(1,3)]
-            if contract:
+            if labels:
+                lines += [formal_p('授权代表签字 / '+formal_local('签字'),6.375,color=self.c['ink-muted'],leading=9),Spacer(1,21),FormalRule(who,self.c['rule-strong'],hair=True),Spacer(1,3),formal_p(labels[0]['date']+' / '+labels[1]['date'],6.375,color=self.c['ink-muted'],leading=9)]
+            elif contract:
                 lines += [formal_p('授权代表签字 / Đại diện được ủy quyền ký',6.375,color=self.c['ink-muted'],leading=9),Spacer(1,21),FormalRule(who,self.c['rule-strong'],hair=True),Spacer(1,3),formal_p('日期 / Ngày',6.375,color=self.c['ink-muted'],leading=9)]
             else:
                 cap=FormalCaps(formal_local('签字')+english_caption(' Signature',formal_local('签字')),formal_local('日期')+english_caption(' Date',formal_local('日期')),self.c['ink-muted'])
                 lines.append(cap)
-            seal=[FormalSeal(self.c,contract)]
-            if contract:seal.extend([Spacer(1,3),formal_p('盖章（如适用）',6,color=self.c['ink-muted'],align=TA_CENTER,leading=9)])
+            seal=[FormalSeal(self.c,contract,labels)]
+            if contract and not labels:seal.extend([Spacer(1,3),formal_p('盖章（如适用）',6,color=self.c['ink-muted'],align=TA_CENTER,leading=9)])
             return names,lines,seal
-        seller=cell('甲方（卖方）' if contract else ('发货人' if self.code=='pl' else '卖方'),q['company']['name'],q.get('_vi',{}).get('company',{}).get('name',''),'BÊN A (BÊN BÁN)' if contract else None)
-        buyer=cell('乙方（买方）' if contract else '买方确认',q['customer'],q.get('_vi',{}).get('customer',''),'BÊN B (BÊN MUA)' if contract else None) if self.code in ('qt','pi','sc') else None
+        if labels:
+            v=q['_foreign']
+            seller=cell(labels[0]['seller'],q['company']['name'],v['company']['name'] or BLANK,labels[1]['seller'])
+            buyer=cell(labels[0]['buyer'],q['customer'],v['customer'] or BLANK,labels[1]['buyer'])
+        else:
+            seller=cell('甲方（卖方）' if contract else ('发货人' if self.code=='pl' else '卖方'),q['company']['name'],q.get('_vi',{}).get('company',{}).get('name',''),'BÊN A (BÊN BÁN)' if contract else None)
+            buyer=cell('乙方（买方）' if contract else '买方确认',q['customer'],q.get('_vi',{}).get('customer',''),'BÊN B (BÊN MUA)' if contract else None) if self.code in ('qt','pi','sc') else None
         cells=[seller,buyer] if contract else [buyer,seller]
         rows=[[],[]];widths=[who,9,66,24,who,9,66] if has_seal else [half,24,half];style=list(FORMAL_FLAT)
         for i,cell in enumerate(cells):
@@ -1024,7 +1045,7 @@ class FormalLayout:
                 rows[0].append(names);rows[1].append(lines)
         return [Spacer(1,24 if buyer else 15),formal_table(rows,widths,style,pad=0)]
     def build(self,story):
-        self.doc.build(story,canvasmaker=lambda *a,**kw:FormalCanvas(*a,quote=self.q,margin=self.doc.leftMargin,**kw))
+        self.doc.build(story,canvasmaker=lambda *a,**kw:FormalCanvas(*a,quote=self.q,margin=self.doc.leftMargin,contract_labels=self.contract_labels,**kw))
 
 def formal_product_widths(cols,products,custom,custom_value,cur,width):
     # Fit compact columns to their printed values; give spare space to descriptions.
@@ -1436,9 +1457,97 @@ def render_formal_contract(q,target,sections):
 
 
 BLANK='________________'
+
+def render_foreign_contract(q,target):
+    if q['template'].get('layout')!='formal':
+        raise ValueError('这种版式只有中文和越南文，换成正式版式可以出其他语言')
+    clauses=json.loads(Path(__file__).with_name('contract-clauses.json').read_text(encoding='utf-8'))
+    zh,translated=clauses['zh'],clauses[LANGUAGE]
+    zlabels,flabels=zh['labels'],translated['labels']
+    v=q['_foreign'];zd,vd=q['doc'],v['doc']
+    check_formal_input({**q,'_contractClauses':translated})
+    layout=FormalLayout(q,target,(zlabels,flabels));w=layout.w;c=layout.c
+    fill=lambda value:(value or '').strip() or BLANK
+
+    def party(seller):
+        key='seller' if seller else 'buyer'
+        reg_label=registration_label(zd['seller']).rstrip('：') if seller else zlabels['buyerRegistration']
+        foreign_reg=formal_local(reg_label) if seller else flabels['buyerRegistration']
+        reg=zd['sellerRegistration'] if seller else zd['buyerRegistration']
+        name=lambda r:r['company']['name'] if seller else r['customer']
+        address=lambda r:r['company']['address'] if seller else r['doc']['buyerAddress']
+        def contact(r):
+            values=(r['company']['contact'],r['company']['phone']) if seller else (r['customerContact'],r['phone'])
+            return ' / '.join(x for x in values if x.strip())
+        heading=formal_label(zlabels[key],local=zlabels[key],english=flabels[key])
+        rows=[[formal_p(fill(name(q)),7.5,True),formal_p(fill(name(v)),7.5,True,color=c['ink-muted'])]]
+        for zl,fl,zvalue,fvalue in [
+            (zlabels['address'],flabels['address'],address(q),address(v)),
+            (reg_label,foreign_reg,reg,reg),
+            (zlabels['contact'],flabels['contact'],contact(q),contact(v)),
+        ]:
+            rows.append([formal_p(zl+'\n'+fill(zvalue),7.125),formal_p(fl+'\n'+fill(fvalue),7.125,color=c['ink-muted'])])
+        half=(w-9)/2
+        return [heading,formal_table(rows,[(half-24)/2]*2,pad=3)]
+
+    def currency(labels):
+        codes=zh['currencies'];cur=q['currency']
+        boxes=[('■' if code==cur else '□')+' '+code for code in codes]
+        other=cur not in codes
+        return ' '.join(boxes+[('■' if other else '□')+' '+labels['other']+' '+(fill(cur) if other else BLANK)])
+
+    def values(doc,labels,localized=False):
+        numbers={k:fill(zd.get(k)) for k in ('prepayment','balance','inspectionDays')}
+        if localized:numbers={k:num(value) if value!=BLANK else BLANK for k,value in numbers.items()}
+        return {**numbers,**{k:fill(doc.get(k)) for k in ('latePolicy','law','forum')},
+                'currency':currency(labels),'languageName':zh['languageName'][LANGUAGE]}
+
+    def text_columns(zlines,flines):
+        widths=[w*.46,w*.54]
+        def paragraphs(text,width,color=None):
+            paragraph=formal_p(fill(text),7.5,color=color,leading=11.25)
+            paragraph.wrap(width,layout.doc.height)
+            max_lines=int(layout.doc.height/2/paragraph.leading)
+            if len(paragraph.lines)<=max_lines:return [paragraph]
+            # Bound each row so one long note can continue on subsequent pages.
+            lines=[''.join(glyph[0] for glyph in line) for line in paragraph.lines]
+            return [formal_p('\n'.join(lines[i:i+max_lines]),7.5,color=color,leading=11.25)
+                    for i in range(0,len(lines),max_lines)]
+        rows=[row for zl,fl in zip(zlines,flines) for row in zip_longest(
+            paragraphs(zl,widths[0]-10.5),paragraphs(fl,widths[1]-10.5,c['ink-muted']),fillvalue='')]
+        return formal_table(rows,widths,FORMAL_FLAT+[
+            ('LINEBEFORE',(1,0),(1,-1),.5,c['rule']),('RIGHTPADDING',(0,0),(0,-1),10.5),
+            ('LEFTPADDING',(1,0),(1,-1),10.5)],pad=0)
+
+    story=layout.header(True)+[
+        formal_p(company_title(q,zh['title'],'zh'),19.5,serif=True,color=c['navy'],align=TA_CENTER,tracking=19.5*.12,leading=25.5),
+        formal_p(company_title(q,translated['title'],LANGUAGE),7.5,True,color=c['ink-muted'],align=TA_CENTER,tracking=7.5*.24,leading=10.5),
+        Spacer(1,6),FormalTitleRule(c['gold'],center=True),Spacer(1,15)]
+    zvalues,fvalues=values(zd,zlabels),values(vd,flabels,localized=True)
+    for i,(zs,fs) in enumerate(zip(zh['sections'],translated['sections']),1):
+        heading=layout.section(i,zs['heading'].split('、',1)[-1],re.sub(r'^\d+\.\s*','',fs['heading']))
+        if i==1:content=layout.panels([party(True),party(False)],separate=True)[0]
+        else:content=text_columns([line.format_map(zvalues) for line in zs['lines']],
+                                  [line.format_map(fvalues) for line in fs['lines']])
+        story.extend([heading,content,Spacer(1,9)])
+    if (zd.get('supplement') or '').strip():
+        zlines=zd['supplement'].split('\n');flines=(vd.get('supplement') or '').split('\n')
+        pairs=[(line,flines[i] if i<len(flines) else '') for i,line in enumerate(zlines) if line.strip()]
+        story.extend([layout.section(9,zh['supplement'].split('、',1)[-1],re.sub(r'^\d+\.\s*','',translated['supplement'])),
+                      text_columns(*zip(*pairs)),Spacer(1,9)])
+    foreign_notes={term['id']:term['text'] for term in v.get('sharedTerms',[])}
+    notes=[(term['text'],foreign_notes.get(term['id'],'')) for term in q.get('sharedTerms',[]) if term['text'].strip()]
+    if notes:
+        story.extend([formal_label(zh['notes'],local=zh['notes'],english=translated['notes']),
+                      text_columns(*zip(*notes)),Spacer(1,9)])
+    story.append(KeepTogether([formal_p(zlabels['signaturePage']+' / '+flabels['signaturePage'],8.25,True)]+layout.signatures(True)))
+    layout.build(story)
+    return finish(q,target,[])
+
 def render_contract(q,target):
     """Bilingual sales contract following the user's 玻璃器皿购销合同（简版）; clause text is fixed."""
     global LANGUAGE,BLUE
+    if q.get('_language') in FORMAL_FOREIGN:return render_foreign_contract(q,target)
     if '_vi' not in q:raise ValueError('合同为中越对照，请先生成越南文后预览')
     color=q['template']['accent'];BLUE=HexColor('#194D85' if color=='#245897' else color)
     z,v=q,q['_vi'];zd,vd=z['doc'],v['doc']

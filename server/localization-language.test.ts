@@ -64,3 +64,35 @@ test('a German job sends the German prompt, keeps the English seller name and st
  assert.equal(saved.length, translationFields(q, 'de').length);
  assert.ok(!saved.some(e => /[㐀-鿿]/.test(e.text) && e.mode === 'translate'));
 });
+
+test('English backfill sends only missing contract text and keeps saved manual edits', async t => {
+ const q = order();
+ q.customer = 'Example Buyer';
+ Object.assign(q.doc!, {place:'合同地点', law:'适用法律', supplement:'补充内容'});
+ q.doc!.docs!.contract.terms = [{id:'contract',text:'合同说明'}];
+ const fields = translationFields(q,'en');
+ const old = fields.filter(f=>!f.contractOnly).map(f=>({...f,text:f.fixed??f.source,origin:'manual'}));
+ old.find(e=>e.id==='customer')!.text='Edited Buyer';
+ const sent: string[] = [];
+ let saved: typeof old = [];
+ t.mock.method(store,'glossary',async()=>({}));
+ t.mock.method(store.pool,'query',async(sql:string,args:any[])=>{
+  if(sql.startsWith('SELECT entries'))return {rows:[{entries:old}]};
+  if(sql.startsWith('UPDATE localizations SET entries')){saved=JSON.parse(args[2]);return {rowCount:1};}
+  throw new Error(sql);
+ });
+ t.mock.method(translationBudget,'reserve',async()=>({} as any));
+ t.mock.method(globalThis,'fetch',async(_url:unknown,options:any)=>{
+  const batch=JSON.parse(JSON.parse(options.body).contents[0].parts[0].text);
+  sent.push(...batch.map((x:any)=>x.text));
+  return new Response(JSON.stringify({candidates:[{finishReason:'STOP',content:{parts:[
+   {text:JSON.stringify(batch.map((x:any)=>({id:x.id,text:'Example text'})))},
+  ]}}]}));
+ });
+ await runLocalization({id:'job',quote_id:q.id,revision:q.revision,quote:q,strategy:'gemini-en-v1',token:'token'},new AbortController().signal);
+ const missing = fields.filter(f=>f.contractOnly&&/[㐀-鿿]/.test(f.source));
+ assert.ok(missing.length>=4);
+ assert.deepEqual(sent.sort(),missing.map(f=>f.source).sort());
+ assert.equal(saved.find(e=>e.id==='customer')?.text,'Edited Buyer');
+ assert.equal(saved.length,fields.length);
+});

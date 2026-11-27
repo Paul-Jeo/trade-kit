@@ -1,0 +1,512 @@
+{
+  "formal": {
+    "id": "order-freeze",
+    "number": "SC-2026111601",
+    "title": "",
+    "date": "2026-11-02",
+    "customer": "虚构进口贸易有限公司",
+    "customerContact": "采购部 王先生",
+    "phone": "+00 2222 3333",
+    "currency": "USD",
+    "mode": "order",
+    "company": {
+      "name": "河北沙河市东明玻璃制品有限公司",
+      "address": "中国河北省邢台市沙河市西冯村",
+      "contact": "测试联系人",
+      "phone": "+00 0000 0000",
+      "zalo": "+00 1111 1111",
+      "email": "sales@example.test",
+      "partner": "",
+      "partnerAddress": ""
+    },
+    "template": {
+      "id": "dongming",
+      "name": "东明玻璃 · 产品报价",
+      "description": "公司双栏抬头 · 图文产品明细 · 多套方案",
+      "accent": "#194D85",
+      "status": "published",
+      "version": 1,
+      "fields": [],
+      "sections": [
+        "公司抬头",
+        "客户与报价信息",
+        "产品报价方案",
+        "条款与说明",
+        "页脚"
+      ],
+      "paper": "portrait",
+      "layout": "formal"
+    },
+    "schemes": [
+      {
+        "id": "id-1",
+        "name": "",
+        "condition": "",
+        "trade": "",
+        "terms": "",
+        "products": [],
+        "fees": [
+          {
+            "id": "fee",
+            "name": "模具费",
+            "amount": "150"
+          }
+        ],
+        "discount": "20",
+        "extras": [],
+        "productColumns": [
+          {
+            "key": "index",
+            "label": "序号"
+          },
+          {
+            "key": "image",
+            "label": "图片"
+          },
+          {
+            "key": "name",
+            "label": "品名"
+          },
+          {
+            "key": "model",
+            "label": "型号"
+          },
+          {
+            "key": "spec",
+            "label": "规格与配件"
+          },
+          {
+            "key": "hs",
+            "label": "HS 编码"
+          },
+          {
+            "key": "quantity",
+            "label": "数量"
+          },
+          {
+            "key": "price",
+            "label": "单价"
+          },
+          {
+            "key": "amount",
+            "label": "金额"
+          }
+        ],
+        "aggregateTiers": true,
+        "freight": "80"
+      }
+    ],
+    "extras": [],
+    "revision": 1,
+    "previewRevision": 0,
+    "updated": "2026-11-02T00:00:00.000Z",
+    "demo": false,
+    "docType": "contract",
+    "doc": {
+      "seller": "dongming",
+      "sellerRegistration": "91000000TEST00001X",
+      "buyerAddress": "虚构国虚构市第一大街 1 号",
+      "buyerRegistration": "TAX-000-111",
+      "refs": {
+        "pi": "PI-2026111601",
+        "sc": "SC-2026111601",
+        "ci": "CI-2026111601"
+      },
+      "place": "邢台",
+      "inspectionDays": "7",
+      "latePolicy": "按约定处理",
+      "law": "中国法律",
+      "forum": "仲裁机构",
+      "supplement": "其他事项双方另行协商。",
+      "knownVi": [],
+      "prepayment": "30",
+      "balance": "70"
+    },
+    "sharedTerms": [],
+    "_vi": {
+      "id": "order-freeze",
+      "number": "SC-2026111601",
+      "title": "",
+      "date": "2026-11-02",
+      "customer": "虚构进口贸易有限公司",
+      "customerContact": "采购部 王先生",
+      "phone": "+00 2222 3333",
+      "currency": "USD",
+      "mode": "order",
+      "company": {
+        "name": "Công ty TNHH Sản phẩm Thủy tinh Đông Minh, Thành Sa, Tỉnh Hà Bắc",
+        "address": "Thôn Tây Phùng, Thành Sa, Thành phố Hình Đài, Tỉnh Hà Bắc",
+        "contact": "测试联系人",
+        "phone": "+00 0000 0000",
+        "zalo": "+00 1111 1111",
+        "email": "sales@example.test",
+        "partner": "",
+        "partnerAddress": ""
+      },
+      "template": {
+        "id": "dongming",
+        "name": "东明玻璃 · 产品报价",
+        "description": "公司双栏抬头 · 图文产品明细 · 多套方案",
+        "accent": "#194D85",
+        "status": "published",
+        "version": 1,
+        "fields": [],
+        "sections": [
+          "公司抬头",
+          "客户与报价信息",
+          "产品报价方案",
+          "条款与说明",
+          "页脚"
+        ],
+        "paper": "portrait",
+        "layout": "formal"
+      },
+      "schemes": [
+        {
+          "id": "id-1",
+          "name": "",
+          "condition": "",
+          "trade": "",
+          "terms": "",
+          "products": [],
+          "fees": [
+            {
+              "id": "fee",
+              "name": "Phí khuôn",
+              "amount": "150"
+            }
+          ],
+          "discount": "20",
+          "extras": [],
+          "productColumns": [
+            {
+              "key": "index",
+              "label": "序号"
+            },
+            {
+              "key": "image",
+              "label": "图片"
+            },
+            {
+              "key": "name",
+              "label": "品名"
+            },
+            {
+              "key": "model",
+              "label": "型号"
+            },
+            {
+              "key": "spec",
+              "label": "规格与配件"
+            },
+            {
+              "key": "hs",
+              "label": "HS 编码"
+            },
+            {
+              "key": "quantity",
+              "label": "数量"
+            },
+            {
+              "key": "price",
+              "label": "单价"
+            },
+            {
+              "key": "amount",
+              "label": "金额"
+            }
+          ],
+          "aggregateTiers": true,
+          "freight": "80"
+        }
+      ],
+      "extras": [],
+      "revision": 1,
+      "previewRevision": 0,
+      "updated": "2026-11-02T00:00:00.000Z",
+      "demo": false,
+      "docType": "contract",
+      "doc": {
+        "seller": "dongming",
+        "sellerRegistration": "91000000TEST00001X",
+        "buyerAddress": "Nội dung thử nghiệm số 23",
+        "buyerRegistration": "TAX-000-111",
+        "refs": {
+          "pi": "PI-2026111601",
+          "sc": "SC-2026111601",
+          "ci": "CI-2026111601"
+        },
+        "place": "Nội dung thử nghiệm số 30",
+        "inspectionDays": "7",
+        "latePolicy": "Nội dung thử nghiệm số 31",
+        "law": "Nội dung thử nghiệm số 32",
+        "forum": "Nội dung thử nghiệm số 33",
+        "supplement": "Nội dung thử nghiệm số 34",
+        "knownVi": [],
+        "prepayment": "30",
+        "balance": "70"
+      },
+      "sharedTerms": []
+    },
+    "_companyZh": {
+      "name": "河北沙河市东明玻璃制品有限公司",
+      "address": "中国河北省邢台市沙河市西冯村",
+      "contact": "测试联系人",
+      "phone": "+00 0000 0000",
+      "zalo": "+00 1111 1111",
+      "email": "sales@example.test",
+      "partner": "越南华旺国际贸易有限责任公司",
+      "partnerAddress": "越南河内市龙边坊八块路565巷110A号"
+    }
+  },
+  "dongming": {
+    "id": "order-freeze",
+    "number": "SC-2026111601",
+    "title": "",
+    "date": "2026-11-02",
+    "customer": "虚构进口贸易有限公司",
+    "customerContact": "采购部 王先生",
+    "phone": "+00 2222 3333",
+    "currency": "USD",
+    "mode": "order",
+    "company": {
+      "name": "河北沙河市东明玻璃制品有限公司",
+      "address": "中国河北省邢台市沙河市西冯村",
+      "contact": "测试联系人",
+      "phone": "+00 0000 0000",
+      "zalo": "+00 1111 1111",
+      "email": "sales@example.test",
+      "partner": "",
+      "partnerAddress": ""
+    },
+    "template": {
+      "id": "dongming",
+      "name": "东明玻璃 · 产品报价",
+      "description": "公司双栏抬头 · 图文产品明细 · 多套方案",
+      "accent": "#194D85",
+      "status": "published",
+      "version": 1,
+      "fields": [],
+      "sections": [
+        "公司抬头",
+        "客户与报价信息",
+        "产品报价方案",
+        "条款与说明",
+        "页脚"
+      ],
+      "paper": "portrait",
+      "layout": "dongming"
+    },
+    "schemes": [
+      {
+        "id": "id-1",
+        "name": "",
+        "condition": "",
+        "trade": "",
+        "terms": "",
+        "products": [],
+        "fees": [
+          {
+            "id": "fee",
+            "name": "模具费",
+            "amount": "150"
+          }
+        ],
+        "discount": "20",
+        "extras": [],
+        "productColumns": [
+          {
+            "key": "index",
+            "label": "序号"
+          },
+          {
+            "key": "image",
+            "label": "图片"
+          },
+          {
+            "key": "name",
+            "label": "品名"
+          },
+          {
+            "key": "model",
+            "label": "型号"
+          },
+          {
+            "key": "spec",
+            "label": "规格与配件"
+          },
+          {
+            "key": "hs",
+            "label": "HS 编码"
+          },
+          {
+            "key": "quantity",
+            "label": "数量"
+          },
+          {
+            "key": "price",
+            "label": "单价"
+          },
+          {
+            "key": "amount",
+            "label": "金额"
+          }
+        ],
+        "aggregateTiers": true,
+        "freight": "80"
+      }
+    ],
+    "extras": [],
+    "revision": 1,
+    "previewRevision": 0,
+    "updated": "2026-11-02T00:00:00.000Z",
+    "demo": false,
+    "docType": "contract",
+    "doc": {
+      "seller": "dongming",
+      "sellerRegistration": "91000000TEST00001X",
+      "buyerAddress": "虚构国虚构市第一大街 1 号",
+      "buyerRegistration": "TAX-000-111",
+      "refs": {
+        "pi": "PI-2026111601",
+        "sc": "SC-2026111601",
+        "ci": "CI-2026111601"
+      },
+      "place": "邢台",
+      "inspectionDays": "7",
+      "latePolicy": "按约定处理",
+      "law": "中国法律",
+      "forum": "仲裁机构",
+      "supplement": "其他事项双方另行协商。",
+      "knownVi": [],
+      "prepayment": "30",
+      "balance": "70"
+    },
+    "sharedTerms": [],
+    "_vi": {
+      "id": "order-freeze",
+      "number": "SC-2026111601",
+      "title": "",
+      "date": "2026-11-02",
+      "customer": "虚构进口贸易有限公司",
+      "customerContact": "采购部 王先生",
+      "phone": "+00 2222 3333",
+      "currency": "USD",
+      "mode": "order",
+      "company": {
+        "name": "Công ty TNHH Sản phẩm Thủy tinh Đông Minh, Thành Sa, Tỉnh Hà Bắc",
+        "address": "Thôn Tây Phùng, Thành Sa, Thành phố Hình Đài, Tỉnh Hà Bắc",
+        "contact": "测试联系人",
+        "phone": "+00 0000 0000",
+        "zalo": "+00 1111 1111",
+        "email": "sales@example.test",
+        "partner": "",
+        "partnerAddress": ""
+      },
+      "template": {
+        "id": "dongming",
+        "name": "东明玻璃 · 产品报价",
+        "description": "公司双栏抬头 · 图文产品明细 · 多套方案",
+        "accent": "#194D85",
+        "status": "published",
+        "version": 1,
+        "fields": [],
+        "sections": [
+          "公司抬头",
+          "客户与报价信息",
+          "产品报价方案",
+          "条款与说明",
+          "页脚"
+        ],
+        "paper": "portrait",
+        "layout": "dongming"
+      },
+      "schemes": [
+        {
+          "id": "id-1",
+          "name": "",
+          "condition": "",
+          "trade": "",
+          "terms": "",
+          "products": [],
+          "fees": [
+            {
+              "id": "fee",
+              "name": "Phí khuôn",
+              "amount": "150"
+            }
+          ],
+          "discount": "20",
+          "extras": [],
+          "productColumns": [
+            {
+              "key": "index",
+              "label": "序号"
+            },
+            {
+              "key": "image",
+              "label": "图片"
+            },
+            {
+              "key": "name",
+              "label": "品名"
+            },
+            {
+              "key": "model",
+              "label": "型号"
+            },
+            {
+              "key": "spec",
+              "label": "规格与配件"
+            },
+            {
+              "key": "hs",
+              "label": "HS 编码"
+            },
+            {
+              "key": "quantity",
+              "label": "数量"
+            },
+            {
+              "key": "price",
+              "label": "单价"
+            },
+            {
+              "key": "amount",
+              "label": "金额"
+            }
+          ],
+          "aggregateTiers": true,
+          "freight": "80"
+        }
+      ],
+      "extras": [],
+      "revision": 1,
+      "previewRevision": 0,
+      "updated": "2026-11-02T00:00:00.000Z",
+      "demo": false,
+      "docType": "contract",
+      "doc": {
+        "seller": "dongming",
+        "sellerRegistration": "91000000TEST00001X",
+        "buyerAddress": "Nội dung thử nghiệm số 23",
+        "buyerRegistration": "TAX-000-111",
+        "refs": {
+          "pi": "PI-2026111601",
+          "sc": "SC-2026111601",
+          "ci": "CI-2026111601"
+        },
+        "place": "Nội dung thử nghiệm số 30",
+        "inspectionDays": "7",
+        "latePolicy": "Nội dung thử nghiệm số 31",
+        "law": "Nội dung thử nghiệm số 32",
+        "forum": "Nội dung thử nghiệm số 33",
+        "supplement": "Nội dung thử nghiệm số 34",
+        "knownVi": [],
+        "prepayment": "30",
+        "balance": "70"
+      },
+      "sharedTerms": []
+    }
+  }
+}

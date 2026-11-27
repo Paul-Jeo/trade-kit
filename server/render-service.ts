@@ -73,6 +73,7 @@ export async function rendererFingerprint(q?: Quote, view?: DocType) {
     orderLayout: q?.docType === "order" ? await resolvedLayout(q, view) : undefined,
     renderer: hash(renderer.toString("base64")),
     style: hash(style.toString("base64")),
+    ...(view === "contract" ? {contractClauses: hash((await readFile(resolve("server/pdf/contract-clauses.json"))).toString("base64"))} : {}),
     requirements: hash(
       (await readFile(resolve("server/pdf/requirements.txt"))).toString(),
     ),

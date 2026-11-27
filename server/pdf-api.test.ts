@@ -71,7 +71,7 @@ test("PDF languages: Vietnamese everywhere, the four new languages only for form
   await assert.rejects(checkPdfLanguage(order, "proforma", "it"), /目标语言无效/);
   assert.equal(await checkPdfLanguage(order, "contract", "vi"), "vi");
   for (const language of ["en", "es", "de", "fr"]) assert.equal(await checkPdfLanguage(order, "packing", language), language);
-  await assert.rejects(checkPdfLanguage(order, "contract", "de"), /合同目前只有中文越南文对照版/);
+  assert.equal(await checkPdfLanguage(order, "contract", "de"), "de");
   await assert.rejects(checkPdfLanguage(data.quotes[0], undefined, "en"), /旧报价单只有中文和越南文/);
   await assert.rejects(checkPdfLanguage({ ...order, companyTemplate: undefined, template: { ...order.template, layout: "dongming" } }, "proforma", "fr"), /只有中文和越南文，换成正式版式/);
   await assert.rejects(checkPdfLanguage({ ...order, company: { ...order.company, addressEn: " " } }, "proforma", "es"), /还没有英文地址/);
@@ -79,6 +79,7 @@ test("PDF languages: Vietnamese everywhere, the four new languages only for form
   const old = { ...order, companyId: undefined, companyTemplate: undefined };
   t.mock.method(store.pool, "query", async () => ({ rows: [{ data: { ...data, documentSettings: { layout: "dongming" } } }] }));
   await assert.rejects(checkPdfLanguage(old, "proforma", "de"), /只有中文和越南文/);
+  await assert.rejects(checkPdfLanguage(old, "contract", "de"), /只有中文和越南文/);
 });
 test("foreign PDF file names are English and cache keys keep languages apart", async () => {
   const { foreignPdfFilename, cacheKey } = await import("./render-service.ts");

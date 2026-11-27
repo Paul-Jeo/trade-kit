@@ -199,7 +199,7 @@ export function orderProducts(q: Quote) {
 // before company profiles existed follow the workspace layout chosen back then; that old
 // setting is no longer edited, so later profile changes leave both kinds alone.
 // Legacy multi-option quotes keep their template.
-export function orderLayout(q: Quote, settings?: DocumentSettings, type?: DocType): Template['layout'] {
+export function orderLayout(q: Quote, settings?: Pick<DocumentSettings, 'layout'>, type?: DocType): Template['layout'] {
   if (q.docType !== 'order') return q.template.layout;
   const template = documentTemplate(q, type);
   if (template) return companyDocumentLayout(template, type);

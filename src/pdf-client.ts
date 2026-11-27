@@ -1,6 +1,6 @@
 import type { DocType, Quote } from './domain';
-import {documentTemplate, documentView} from './documents.ts';
-import type {TranslationLanguage} from './localization.ts';
+import {documentTemplate, documentView, orderLayout} from './documents.ts';
+import {contractTranslationCode, type TranslationLanguage} from './localization.ts';
 // A translated PDF names its localization; the language travels with it (Vietnamese when absent).
 export type PdfLocalization = {id:string;version:number;language?:TranslationLanguage};
 export type PdfResult = { language?: "zh" | TranslationLanguage; localizationId?: string; localizationVersion?: number; usesGlossary?: boolean; createdAt?: string; id: string; filename: string; url: string; downloadUrl: string; pageCount: number; pages: {url: string; width: number; height: number}[]; warnings: string[]; revision: number; sha256: string; rendererVersion: string };
@@ -20,12 +20,16 @@ async function limited<T>(run:()=>Promise<T>):Promise<T> {
  try{return await run();}finally{const next=queue.shift();if(next)next();else active--;}
 }
 type OrderLayout = 'formal' | 'dongming';
-// Each order prints in its company's layout; the app passes the lookup.
-let layoutOf: (quote: Quote, view?: DocType) => OrderLayout = () => 'formal';
-export function setPdfLayout(layout: OrderLayout | ((quote: Quote, view?: DocType) => OrderLayout | undefined) = 'formal') { layoutOf = typeof layout === 'function' ? (q, view) => layout(q, view) ?? 'formal' : () => layout; }
+// The workspace supplies the layout for orders saved before company profiles.
+let legacyLayout: (quote: Quote, view?: DocType) => OrderLayout | undefined = () => undefined;
+export function setPdfLayout(layout?: OrderLayout | typeof legacyLayout) { legacyLayout = typeof layout === 'function' ? layout : () => layout; }
+export function effectivePdfLayout(quote: Quote, view?: DocType) {
+ const fallback = !documentTemplate(quote, view) && !(quote.companyId && quote.template.layout) ? legacyLayout(quote, view) : undefined;
+ return orderLayout(quote, fallback ? {layout: fallback} : undefined, view);
+}
 export function pdfKey(quote:Quote,localization?:PdfLocalization,view?:DocType) {
  const snapshot=quote.docType==='order'&&view?documentView(quote,view):{...quote};
- if(quote.docType==='order')snapshot.template={...snapshot.template,layout:documentTemplate(quote,view)?.layout ?? layoutOf(quote,view)};
+ if(quote.docType==='order')snapshot.template={...snapshot.template,layout:effectivePdfLayout(quote,view)};
  delete (snapshot as Partial<Quote>).previewRevision;
  if(quote.docType==='order'){delete (snapshot as Partial<Quote>).revision;delete (snapshot as Partial<Quote>).updated;}
  return JSON.stringify([snapshot,view,localization?.id,localization?.version]);
@@ -45,7 +49,13 @@ function remember(quote:Quote,localization:PdfLocalization|undefined,view:DocTyp
 }
 async function jsonResponse(response:Response) {
  if(response.status===401 && typeof window!=='undefined')window.dispatchEvent(new Event('trade-kit-session-expired'));
- const data=await response.json();if(!response.ok)throw new Error(data.error||'生成失败，请重试');return data;
+ const data=await response.json();
+ if(!response.ok){
+  const error=new Error(data.error||'生成失败，请重试');
+  if(data.code===contractTranslationCode)Object.assign(error,{code:contractTranslationCode});
+  throw error;
+ }
+ return data;
 }
 function shared(key:string,onProgress:((s:PdfProgress)=>void)|undefined,run:(report:(s:PdfProgress)=>void)=>Promise<PdfResult>) {
  const existing=pending.get(key);if(existing){if(onProgress){existing.listeners.add(onProgress);if(existing.status)onProgress(existing.status);}return existing.promise;}

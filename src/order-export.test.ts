@@ -140,7 +140,7 @@ test('a mixed-layout archive uses Vietnamese for classic documents and the reque
  }, 'de');
  assert.deepEqual(requested,['de','vi']);
  assert.deepEqual(Object.keys(unzipSync(bytes)).sort(),[
-   'commercial_de.pdf','commercial_zh.pdf','packing_vi.pdf','packing_zh.pdf',
+   'commercial_de.pdf','commercial_zh.pdf','contract_de.pdf','packing_vi.pdf','packing_zh.pdf',
    'proforma_de.pdf','proforma_zh.pdf','quotation_de.pdf','quotation_zh.pdf',
  ]);
 });
