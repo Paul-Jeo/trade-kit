@@ -1,0 +1,85 @@
+{
+  "_note": "英西德法销售合同的固定条款（五期，2026-11-27 Claude 查证后写定，出处见 specs/007-foreign-contracts/contract-clauses.md）。不经过翻译服务。占位符：{prepayment} {balance} {inspectionDays} {latePolicy} {law} {forum} {currency}。中越合同不用这份文件。",
+  "zh": {
+    "title": "购销合同",
+    "languageName": {"en": "英文", "es": "西班牙文", "de": "德文", "fr": "法文"},
+    "sections": [
+      {"heading": "一、合同双方", "lines": []},
+      {"heading": "二、产品、数量及价格", "lines": ["产品名称、型号、规格、数量、单价及总金额以双方确认的订单/报价单为准。订单及确认的产品图纸、样品可作为本合同附件。结算币种：{currency}"]},
+      {"heading": "三、付款方式", "lines": ["乙方支付订单总金额的{prepayment}%作为预付款；余款{balance}%应在发货前付清。甲方在收到约定款项后按订单安排备货或发货。收款账户以甲方书面提供的信息为准。"]},
+      {"heading": "四、交货方式及费用", "lines": ["每笔订单应明确贸易术语（注明指定地点及 Incoterms® 版本）、预计交期及运输费用承担方。出口/进口清关、税费、运输及保险责任按所选贸易术语和订单约定执行。"]},
+      {"heading": "五、质量及验收", "lines": ["产品应符合双方确认的规格、样品及质量要求。乙方应在收货后{inspectionDays}个工作日内检查数量、型号、包装及明显外观问题；隐蔽质量问题应在发现后及时书面通知并提供合理证据。经确认属于责任方的问题，双方协商补发、更换、折价或退款等处理方式。"]},
+      {"heading": "六、违约及不可抗力", "lines": ["任何一方违约并造成损失的，应依本合同及适用法律承担相应责任。逾期付款、逾期交货的处理方式：{latePolicy}。因适用法律认可的不可抗力导致无法履约的，受影响方应及时通知另一方并提供合理证明，双方协商处理。"]},
+      {"heading": "七、适用法律及争议解决", "lines": ["适用法律：{law}。争议应先友好协商；协商不成，提交以下机构/法院处理：{forum}。签署前应确认该约定有效且适用于跨境交易。"]},
+      {"heading": "八、合同生效及语言", "lines": ["本合同自双方授权代表签字并按约定盖章（如适用）之日起生效。本合同以中文和{languageName}书就，两种文本如有不一致，以中文文本为准；其法律效力应经专业人士核实。本合同未约定事项由双方书面协商确认。"]}
+    ],
+    "supplement": "九、补充条款",
+    "notes": "备注",
+    "labels": {"seller": "甲方（卖方）", "buyer": "乙方（买方）", "address": "注册地址", "buyerRegistration": "企业注册号/税号", "contact": "联系人/电话", "number": "合同编号", "date": "签订日期", "place": "签订地点", "signaturePage": "签署页", "seal": "盖章（如适用）", "other": "其他"},
+    "currencies": ["CNY", "USD", "EUR"]
+  },
+  "en": {
+    "title": "SALES CONTRACT",
+    "sections": [
+      {"heading": "1. Parties", "lines": []},
+      {"heading": "2. Products, Quantity and Price", "lines": ["Product names, models, specifications, quantities, unit prices and the total amount shall be as set out in the order/quotation confirmed by both parties. The order and any confirmed product drawings and samples may form annexes to this Contract. Currency of payment: {currency}"]},
+      {"heading": "3. Payment", "lines": ["Party B shall pay {prepayment}% of the total order amount as an advance payment; the balance of {balance}% shall be paid in full before shipment. Party A shall prepare or ship the goods according to the order after receiving the amounts due. Payment shall be made to the account designated by Party A in writing."]},
+      {"heading": "4. Delivery and Costs", "lines": ["Each order shall specify the trade term (with the named place and the Incoterms® version), the estimated delivery date and the party bearing the freight costs. Responsibility for export and import customs clearance, duties and taxes, transport and insurance shall follow the chosen trade term and the order."]},
+      {"heading": "5. Quality and Inspection", "lines": ["The goods shall conform to the specifications, samples and quality requirements confirmed by both parties. Party B shall inspect the quantity, models, packaging and any obvious visible defects within {inspectionDays} working days after receipt; latent defects shall be notified in writing promptly after discovery, together with reasonable evidence. For any issue confirmed to be the responsibility of a party, the parties shall agree on re-delivery, replacement, a price reduction, a refund or another remedy."]},
+      {"heading": "6. Breach and Force Majeure", "lines": ["A party in breach of this Contract that causes loss shall be liable in accordance with this Contract and the applicable law. Late payment and late delivery: {latePolicy}. If a force majeure event recognised by the applicable law prevents a party from performing, the affected party shall promptly notify the other party and provide reasonable evidence, and the parties shall consult on how to proceed."]},
+      {"heading": "7. Governing Law and Dispute Resolution", "lines": ["Governing law: {law}. Any dispute shall first be settled through amicable negotiation; failing that, it shall be submitted to the following institution/court: {forum}. Before signing, the parties should confirm that this arrangement is valid and suitable for a cross-border transaction."]},
+      {"heading": "8. Entry into Force and Language", "lines": ["This Contract shall enter into force on the date on which it is signed by the authorised representatives of both parties and sealed as agreed (if applicable). This Contract is made in Chinese and English; in case of any discrepancy, the Chinese text shall prevail. Its legal effect should be verified by a qualified professional. Matters not covered by this Contract shall be agreed by the parties in writing."]}
+    ],
+    "supplement": "9. Supplementary Terms",
+    "notes": "Notes",
+    "labels": {"seller": "PARTY A (SELLER)", "buyer": "PARTY B (BUYER)", "address": "Registered address", "buyerRegistration": "Company registration No./Tax ID", "contact": "Contact/Tel.", "number": "Contract No.", "date": "Date of signing", "place": "Place of signing", "signaturePage": "Signature page", "seal": "Seal (if applicable)", "other": "Other"}
+  },
+  "es": {
+    "title": "CONTRATO DE COMPRAVENTA",
+    "sections": [
+      {"heading": "1. Partes", "lines": []},
+      {"heading": "2. Productos, cantidad y precio", "lines": ["Los nombres, modelos, especificaciones, cantidades, precios unitarios e importe total de los productos serán los indicados en el pedido o la cotización confirmados por ambas partes. El pedido y los planos y muestras de producto confirmados podrán incorporarse al presente Contrato como anexos. Moneda de pago: {currency}"]},
+      {"heading": "3. Forma de pago", "lines": ["La Parte B pagará el {prepayment} % del importe total del pedido como anticipo; el saldo del {balance} % deberá abonarse íntegramente antes del envío. La Parte A preparará o enviará la mercancía según el pedido tras recibir los importes vencidos. El pago se realizará en la cuenta que la Parte A indique por escrito."]},
+      {"heading": "4. Entrega y gastos", "lines": ["Cada pedido indicará el término comercial (con el lugar designado y la versión de Incoterms®), la fecha estimada de entrega y la parte que asume los gastos de transporte. La responsabilidad del despacho aduanero de exportación e importación, los derechos e impuestos, el transporte y el seguro se regirá por el término comercial elegido y por el pedido."]},
+      {"heading": "5. Calidad e inspección", "lines": ["La mercancía deberá ajustarse a las especificaciones, muestras y requisitos de calidad confirmados por ambas partes. La Parte B inspeccionará la cantidad, los modelos, el embalaje y los defectos visibles evidentes dentro de los {inspectionDays} días hábiles siguientes a la recepción; los defectos ocultos deberán notificarse por escrito sin demora tras su descubrimiento, aportando pruebas razonables. Para los problemas que se confirmen como responsabilidad de una de las partes, estas acordarán una nueva entrega, la sustitución, una reducción del precio, el reembolso u otra solución."]},
+      {"heading": "6. Incumplimiento y fuerza mayor", "lines": ["La parte que incumpla el presente Contrato y cause daños responderá conforme al presente Contrato y a la ley aplicable. Pago tardío y entrega tardía: {latePolicy}. Si un caso de fuerza mayor reconocido por la ley aplicable impide a una parte cumplir sus obligaciones, la parte afectada lo notificará sin demora a la otra parte y aportará pruebas razonables, y ambas partes negociarán una solución."]},
+      {"heading": "7. Ley aplicable y resolución de controversias", "lines": ["Ley aplicable: {law}. Las controversias se resolverán en primer lugar mediante negociación amistosa; de no alcanzarse un acuerdo, se someterán a la siguiente institución o tribunal: {forum}. Antes de la firma, las partes deberán confirmar que este acuerdo es válido y adecuado para una operación transfronteriza."]},
+      {"heading": "8. Entrada en vigor e idioma", "lines": ["El presente Contrato entrará en vigor en la fecha en que sea firmado por los representantes autorizados de ambas partes y sellado según lo acordado (si procede). El presente Contrato se redacta en chino y en español; en caso de discrepancia, prevalecerá la versión en chino. Su validez jurídica deberá ser verificada por un profesional cualificado. Las cuestiones no previstas en el presente Contrato serán acordadas por escrito entre las partes."]}
+    ],
+    "supplement": "9. Cláusulas adicionales",
+    "notes": "Observaciones",
+    "labels": {"seller": "PARTE A (VENDEDOR)", "buyer": "PARTE B (COMPRADOR)", "address": "Domicilio social", "buyerRegistration": "N.º de registro / identificación fiscal", "contact": "Contacto/Teléfono", "number": "N.º de contrato", "date": "Fecha de firma", "place": "Lugar de firma", "signaturePage": "Página de firmas", "seal": "Sello (si procede)", "other": "Otra"}
+  },
+  "de": {
+    "title": "KAUFVERTRAG",
+    "sections": [
+      {"heading": "1. Vertragsparteien", "lines": []},
+      {"heading": "2. Produkte, Menge und Preis", "lines": ["Produktbezeichnungen, Modelle, Spezifikationen, Mengen, Einzelpreise und Gesamtbetrag richten sich nach der von beiden Parteien bestätigten Bestellung bzw. dem bestätigten Angebot. Die Bestellung sowie bestätigte Produktzeichnungen und Muster können Anlagen zu diesem Vertrag sein. Zahlungswährung: {currency}"]},
+      {"heading": "3. Zahlungsbedingungen", "lines": ["Partei B zahlt {prepayment} % des Gesamtbestellwerts als Anzahlung; der Restbetrag von {balance} % ist vor dem Versand vollständig zu begleichen. Nach Eingang der fälligen Beträge bereitet Partei A die Ware gemäß der Bestellung vor bzw. versendet sie. Zahlungen erfolgen auf das von Partei A schriftlich angegebene Konto."]},
+      {"heading": "4. Lieferung und Kosten", "lines": ["In jeder Bestellung sind die Handelsklausel (mit benanntem Ort und Incoterms®-Version), der voraussichtliche Liefertermin und die Partei, die die Frachtkosten trägt, anzugeben. Die Verantwortung für Aus- und Einfuhrabfertigung, Zölle und Steuern, Transport und Versicherung richtet sich nach der gewählten Handelsklausel und der Bestellung."]},
+      {"heading": "5. Qualität und Prüfung", "lines": ["Die Ware muss den von beiden Parteien bestätigten Spezifikationen, Mustern und Qualitätsanforderungen entsprechen. Partei B prüft Menge, Modelle, Verpackung und offensichtliche äußere Mängel innerhalb von {inspectionDays} Werktagen nach Erhalt; versteckte Mängel sind unverzüglich nach ihrer Entdeckung schriftlich unter Vorlage angemessener Nachweise anzuzeigen. Bei Mängeln, die nachweislich in den Verantwortungsbereich einer Partei fallen, vereinbaren die Parteien Nachlieferung, Ersatz, Preisminderung, Erstattung oder eine andere Lösung."]},
+      {"heading": "6. Vertragsverletzung und höhere Gewalt", "lines": ["Die Partei, die diesen Vertrag verletzt und dadurch einen Schaden verursacht, haftet nach diesem Vertrag und dem anwendbaren Recht. Zahlungs- und Lieferverzug: {latePolicy}. Hindert ein nach dem anwendbaren Recht anerkanntes Ereignis höherer Gewalt eine Partei an der Erfüllung, so hat die betroffene Partei die andere Partei unverzüglich zu benachrichtigen und angemessene Nachweise vorzulegen; die Parteien verständigen sich über das weitere Vorgehen."]},
+      {"heading": "7. Anwendbares Recht und Streitbeilegung", "lines": ["Anwendbares Recht: {law}. Streitigkeiten werden zunächst durch gütliche Verhandlungen beigelegt; gelingt dies nicht, werden sie folgender Stelle bzw. folgendem Gericht vorgelegt: {forum}. Vor der Unterzeichnung ist zu prüfen, ob diese Vereinbarung wirksam und für ein grenzüberschreitendes Geschäft geeignet ist."]},
+      {"heading": "8. Inkrafttreten und Sprache", "lines": ["Dieser Vertrag tritt an dem Tag in Kraft, an dem er von den bevollmächtigten Vertretern beider Parteien unterzeichnet und, sofern vereinbart, gesiegelt wird. Dieser Vertrag ist in chinesischer und deutscher Sprache abgefasst; bei Abweichungen ist die chinesische Fassung maßgeblich. Seine Rechtswirksamkeit sollte von einer fachkundigen Person geprüft werden. In diesem Vertrag nicht geregelte Angelegenheiten vereinbaren die Parteien schriftlich."]}
+    ],
+    "supplement": "9. Zusätzliche Bestimmungen",
+    "notes": "Anmerkungen",
+    "labels": {"seller": "PARTEI A (VERKÄUFER)", "buyer": "PARTEI B (KÄUFER)", "address": "Geschäftsanschrift", "buyerRegistration": "Handelsregister-Nr./Steuernummer", "contact": "Ansprechpartner/Telefon", "number": "Vertragsnummer", "date": "Datum der Unterzeichnung", "place": "Ort der Unterzeichnung", "signaturePage": "Unterschriftenseite", "seal": "Siegel (falls zutreffend)", "other": "Sonstige"}
+  },
+  "fr": {
+    "title": "CONTRAT DE VENTE",
+    "sections": [
+      {"heading": "1. Parties", "lines": []},
+      {"heading": "2. Produits, quantités et prix", "lines": ["Les désignations, modèles, spécifications, quantités, prix unitaires et montant total des produits sont ceux figurant dans la commande ou le devis confirmés par les deux parties. La commande ainsi que les plans et échantillons de produits confirmés peuvent être annexés au présent Contrat. Devise de paiement : {currency}"]},
+      {"heading": "3. Modalités de paiement", "lines": ["La Partie B verse un acompte de {prepayment} % du montant total de la commande ; le solde de {balance} % doit être intégralement réglé avant l'expédition. La Partie A prépare ou expédie les marchandises conformément à la commande après réception des sommes exigibles. Le paiement est effectué sur le compte indiqué par écrit par la Partie A."]},
+      {"heading": "4. Livraison et frais", "lines": ["Chaque commande précise la règle commerciale (avec le lieu convenu et la version des Incoterms®), la date de livraison prévue et la partie qui supporte les frais de transport. Les responsabilités en matière de dédouanement à l'export et à l'import, de droits et taxes, de transport et d'assurance suivent la règle commerciale retenue et la commande."]},
+      {"heading": "5. Qualité et réception", "lines": ["Les marchandises doivent être conformes aux spécifications, échantillons et exigences de qualité confirmés par les deux parties. La Partie B vérifie la quantité, les modèles, l'emballage et les défauts apparents dans un délai de {inspectionDays} jours ouvrés à compter de la réception ; les vices cachés doivent être notifiés par écrit dans les meilleurs délais après leur découverte, accompagnés de preuves raisonnables. Pour tout problème dont la responsabilité est établie, les parties conviennent d'une nouvelle livraison, d'un remplacement, d'une réduction de prix, d'un remboursement ou d'une autre solution."]},
+      {"heading": "6. Inexécution et force majeure", "lines": ["La partie qui manque à ses obligations au titre du présent Contrat et cause un préjudice en répond conformément au présent Contrat et au droit applicable. Retard de paiement et retard de livraison : {latePolicy}. Si un événement de force majeure reconnu par le droit applicable empêche une partie d'exécuter ses obligations, la partie concernée en informe sans délai l'autre partie et fournit des preuves raisonnables ; les parties se concertent sur la suite à donner."]},
+      {"heading": "7. Droit applicable et règlement des litiges", "lines": ["Droit applicable : {law}. Tout litige est d'abord réglé à l'amiable ; à défaut, il est soumis à l'institution ou à la juridiction suivante : {forum}. Avant la signature, il convient de vérifier que cette stipulation est valable et adaptée à une opération transfrontalière."]},
+      {"heading": "8. Entrée en vigueur et langue", "lines": ["Le présent Contrat entre en vigueur à la date de sa signature par les représentants dûment habilités des deux parties et de l'apposition du cachet convenu (le cas échéant). Il est rédigé en chinois et en français ; en cas de divergence, la version chinoise prévaut. Sa validité juridique doit être vérifiée par un professionnel qualifié. Les points non prévus par le présent Contrat sont convenus par écrit entre les parties."]}
+    ],
+    "supplement": "9. Clauses complémentaires",
+    "notes": "Remarques",
+    "labels": {"seller": "PARTIE A (VENDEUR)", "buyer": "PARTIE B (ACHETEUR)", "address": "Siège social", "buyerRegistration": "N° d'immatriculation / N° fiscal", "contact": "Contact / Téléphone", "number": "N° de contrat", "date": "Date de signature", "place": "Lieu de signature", "signaturePage": "Page de signature", "seal": "Cachet (le cas échéant)", "other": "Autre"}
+  }
+}
