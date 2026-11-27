@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-2026-11-27 · T001–T005 完成（Codex run 647 写 T001–T004，Claude 审 diff、改服务端缓存键只在有章时带 sealHash；Claude 写 T005 界面）。374/374，镜像条件构建通过。本机验收库 trade_kit_restore_phase6（5174）冒烟：上传偏黄底样张去底正常、正式版形式发票卖方签字处盖章、取消勾选后不盖。下一步 T006–T007 本机实测。
+2026-11-27 · T001–T007 完成。374/374，镜像条件构建通过。本机实测（证据 ~/agent-tasks/T20261127-02/evidence/round1、round2）：第 1 轮因指令把合同语言写成“中文”（合同只有中外对照）卡住，Claude 本人补看中英合同盖章正确；第 2 轮 P1–P3、S1–S6 全过。回退由自动测试覆盖（phase6 关时不盖）。T008 文档已更新，宪法改动（分期表加六期、“以后再说”去掉电子印章）和上线等 Yuri 同意。
 
 **输入**：`specs/008-electronic-seal/` 下的 spec.md、plan.md、quickstart.md
 
@@ -26,8 +26,8 @@
 
 ## 第 4 阶段：验收和收尾
 
-- [ ] T006 全量测试和镜像条件构建；`git diff --stat` 确认没碰禁改文件
-- [ ] T007 本机实测（quickstart.md 两段式，第 1 轮）+ 回退演练（关 phase6）
+- [x] T006 全量测试和镜像条件构建；`git diff --stat` 确认没碰禁改文件
+- [x] T007 本机实测（quickstart.md 两段式，第 1 轮）+ 回退演练（关 phase6）
 - [ ] T008 更新 `docs/STATUS.md`、`docs/USER-GUIDE.md`、宪法分期表加六期（问 Yuri）、“以后再说”去掉电子印章；spec 验收表
 
 ## 先后关系
