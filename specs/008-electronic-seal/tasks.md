@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-2026-11-27 · 规格澄清完，计划写好，等一致性检查。
+2026-11-27 · 规格澄清完；一致性检查第 1 轮 7 条全采纳并改进计划，第 2 轮复查中。
 
 **输入**：`specs/008-electronic-seal/` 下的 spec.md、plan.md、quickstart.md
 
@@ -16,9 +16,9 @@
 
 ## 第 2 阶段：逻辑和渲染（Codex）
 
-- [ ] T002 `src/seal-image.ts` 去白底纯函数 + `processSealFile`；样张放 `specs/008-electronic-seal/fixtures/`；单测覆盖白底、偏灰、偏黄、已透明、浅红边保留
-- [ ] T003 数据：`CompanyProfile.seal`、订单 `stamp`，默认值、旧数据升级、服务端校验（seal 只收 PNG）；`src/features.ts` 加 `phase6`；配测试
-- [ ] T004 渲染：`render.py` 的 `seal_image`、`SealOverlay`，按 plan.md 第 3 节表格盖章；`documents.ts`、`render-input.ts`、`pdf-api.ts` 传 `seal`，服务端报价单强制不盖；PDF 缓存随印章和勾选变化；配 `server/seal-pdf.test.ts`（有章：四份单据各版式含印章图像、页数不变、报价单无图；无章：T001 基准不变；phase6 关：不盖）
+- [ ] T002 `src/seal-image.ts` 去白底（plan.md 第 2 节：已透明不动、颜色转透明、估纸色）+ `processSealFile`；样张放 `specs/008-electronic-seal/fixtures/`；单测覆盖白底、偏灰、偏黄、已透明（浅红半透明边不变）
+- [ ] T003 数据：`CompanyProfile.seal`、订单 `doc.stamp`，默认值、服务端校验（缺失视同空串，非空只收 PNG；旧草稿保存不 400）、复制订单清掉 `stamp`；`sealCompanyId` 匹配规则（plan.md 1.1）；`src/features.ts` 加 `phase6`；配测试
+- [ ] T004 渲染和传递：`render.py` 的 `seal_image`、`SealOverlay`，按 plan.md 第 3 节锚在卖方签字线；服务端建任务时解析印章、任务存 `sealHash`、服务端缓存键带它（plan.md 第 4 节）；浏览器 `pdfKey` 和下载全部重试键带印章标识；配 `server/seal-pdf.test.ts`（有章：四份单据各版式含印章图像、坐标在卖方栏内、页数不变、报价单无图；无章：T001 基准不变；phase6 关：不盖；同版本加章/换章/删章不 409、译文不变）和 `src/order-export.test.ts` 换章重试用例
 
 ## 第 3 阶段：界面（Claude 写）
 
