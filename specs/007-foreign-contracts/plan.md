@@ -54,3 +54,18 @@
 ## 不碰
 
 `server/migrations.sql`、`compose.yaml`、`ops/init-app-role.sql`；冻结测试；中越合同的任何文字；其他四份单据。
+
+## 一致性检查修订（run 639，2026-11-27，8 条全部采纳）
+
+| # | 问题 | 改法 |
+|---|---|---|
+| F01 | `checkPdfLanguage` 第 28 行已先拦掉合同的外语 | 合同语言、`phase5`、有效版式都集中在 `checkPdfLanguage` 判断；四种语言各走一次真实 PDF 入口测试 |
+| F02 | `OrderWizard.tsx:478–485` 翻译目标把合同固定成越南语 | 合同语言是一个状态：下拉、翻译目标、预生成任务、下载按钮共用（T004，Claude） |
+| F03 | 中文第 8 条的 `{languageName}` 没说怎么填 | 用 `zh.languageName[language]`；JSON 自检按每条模板实际用到的占位符核对，四种语言各完整渲染一次 |
+| F04 | 把合同项加进四语整单译文，会让已存的英西德法译文对其余四份单据失效（`entriesMatch` 要求条目完全一致） | 合同项单独标记；其余四份单据只核对它们用到的条目，多出的合同条目不算不一致；合同缺合同项时提示补翻、只翻缺的几条。回归测试：用改动前格式保存的英语译文出其余四份单据照常成功 |
+| F05 | 关掉 `phase5` 后，旧页面或重试入口仍能让后端出四语合同 | 新建（`pdf-api`）和重试（`jobs.ts:117` `retryJob`）都看 `phase5`；回退演练两条都验 |
+| F06 | 沿用 `_companyTemplate` 条件会漏印没有公司模板快照的旧订单备注（已有问题） | 新四语合同按 `sharedTerms` 有没有内容决定打印；中越合同不改 |
+| F07 | 归档判断只看公司模板，认不出订单快照或旧设置决定的东明经典合同（已有问题） | 预览、归档清单、归档前检查共用 `orderLayout`/`resolvedLayout` 同一套有效版式判断；补正式单据 + 经典合同混用的整包测试 |
+| F08 | 条款 JSON 不在 PDF 缓存指纹里 | `render-service.ts` 的 `rendererFingerprint` 把 `server/pdf/contract-clauses.json` 加进去；测试只改条款文字会生成新 PDF |
+
+条款外文的法律用语这轮没有复核（审查方说明未查外部来源），留给本机验收时我再逐条对照一遍。
