@@ -9,6 +9,8 @@ export async function translationRequest(url:string,method='GET',body?:unknown){
  const data=await r.json();if(!r.ok)throw new Error(data.error||'翻译服务暂不可用');return data;
 }
 
+export const clearSavedDraft = (current: string, submitted: string) => current === submitted ? '' : current;
+
 // Opening a preview only reads the saved translation of that language; it never starts one.
 export const readTranslation = async (quote: Quote, language: TranslationLanguage = 'vi'): Promise<Localization | null> =>
   (await translationRequest(localizationUrl(quote, language))).localization;

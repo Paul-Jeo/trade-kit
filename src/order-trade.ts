@@ -11,6 +11,10 @@ export function switchTrade(value: string, code: string) {
   const clearPlace = !!group(previous.code) && !!group(code) && group(previous.code) !== group(code);
   return {value: code === '其他' ? '' : [code, clearPlace ? '' : previous.place].filter(Boolean).join(' ').trim(), clearPlace};
 }
+export function suggestedTradeCode(code: string, freight?: string, insurance?: string) {
+  if (code !== 'EXW' && code !== 'FOB') return undefined;
+  return insurance?.trim() ? 'CIF' : freight?.trim() ? 'CFR' : undefined;
+}
 export function tradeTerm(value: string) {
   const {code, place} = parseTrade(value);
   const descriptions: Record<string, string> = {
@@ -24,14 +28,20 @@ export function tradeTerm(value: string) {
 }
 export function changeTrade(d: TradeDocument, value: string) {
   const previous = tradeTerm(d.incoterm ?? '');
-  const first = d.docs?.quotation.terms[0];
+  const clause = previous && d.docs?.quotation.terms.find(term => term.text === previous);
   d.incoterm = value;
   const next = tradeTerm(value);
-  if (next && first && first.text === previous) first.text = next;
+  if (next && clause) clause.text = next;
 }
 export function updateTradeTerm(d: TradeDocument) {
   const text = tradeTerm(d.incoterm ?? '');
   if (!text || !d.docs) return;
-  if (d.docs.quotation.terms[0]) d.docs.quotation.terms[0].text = text;
-  else d.docs.quotation.terms.push({id: uid(), text});
+  const terms = d.docs.quotation.terms;
+  if (terms.some(term => term.text === text)) return;
+  const clause = terms.find(term => {
+    const match = term.text.match(/^贸易条款：(.+)。[^。]+。$/);
+    return match && tradeTerm(match[1]) === term.text;
+  });
+  if (clause) clause.text = text;
+  else terms.push({id: uid(), text});
 }

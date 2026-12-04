@@ -1,7 +1,7 @@
 import Decimal from 'decimal.js';
 import {phase2, phase4} from './features.ts';
 import {companiesOf, companySnapshot, findCompany, orderCompanyId, upgradeCompanyWorkspace} from './companies.ts';
-import {createQuote, orderProductColumns, product, scheme, today, uid, validDecimal, type BankInfo, type Company, type CompanyProfile, type CompanyTemplate, type Data, type DocEntry, type DocType, type DocumentSettings, type PackingInfo, type Product, type Quote, type SellerKey, type SellerProfile, type Template, type TemplateLabels, type TradeDocument} from './domain.ts';
+import {createQuote, orderProductColumns, product, scheme, today, uid, validDecimal, type BankAccount, type BankInfo, type Company, type CompanyProfile, type CompanyTemplate, type Data, type DocEntry, type DocType, type DocumentSettings, type PackingInfo, type Product, type Quote, type SellerKey, type SellerProfile, type Template, type TemplateLabels, type TradeDocument} from './domain.ts';
 
 import {companyTemplatesFor, defaultCompanyTemplate, docTypes, emptyContractDefaults} from './company-templates.ts';
 export {docTypes, emptyContractDefaults};
@@ -12,6 +12,21 @@ export const isQuotation = (q: Quote) => !q.docType;
 export const isOrder = (q: Quote) => q.docType === 'order';
 
 export const emptyBank = (): BankInfo => ({ beneficiary: '', account: '', bank: '', swift: '', bankAddress: '' });
+
+export function bankDetails({beneficiary, account, bank, swift, bankAddress}: BankAccount): BankInfo {
+  return {beneficiary, account, bank, swift, bankAddress};
+}
+
+function hasBankDetails(bank?: BankInfo) {
+  return !!bank && Object.values(bank).some(value => value?.trim());
+}
+
+export function automaticBank(accounts: BankAccount[] = [], current?: BankInfo) {
+  const active = accounts.filter(account => !account.disabled);
+  if (hasBankDetails(current) || active.length !== 1) return undefined;
+  const bank = bankDetails(active[0]);
+  return bank.account.trim() ? bank : undefined;
+}
 
 // The quote company keeps both firms: name/address is Dongming, partner is Huawang.
 export function defaultDocumentSettings(company: Company): DocumentSettings {
@@ -62,11 +77,11 @@ export function createOrder(template: Template, data: Data, companyId?: string, 
     knownVi: [c.place, c.latePolicy, c.law, c.forum].filter(t => t.zh.trim() && t.vi.trim()).map(t => ({ zh: t.zh.trim(), vi: t.vi.trim() })),
     docs: Object.fromEntries(docTypes.map(t => [t, entry(t)])) as Record<DocType, DocEntry> };
   fillSeller(q, profile);
-  const account = profile.banks?.find(b => b.id === chosen.bankId);
-  if (account?.disabled) delete q.doc.bank;
-  else {
-    const {id: _id, name: _name, disabled: _disabled, ...details} = account ?? {...emptyBank(), id: '', name: '', disabled: false};
-    q.doc.bank = details;
+  const account = chosen.bankId ? profile.banks?.find(b => b.id === chosen.bankId) : undefined;
+  if (chosen.bankId) {
+    if (account && !account.disabled) q.doc.bank = bankDetails(account);
+  } else {
+    q.doc.bank = automaticBank(profile.banks) ?? emptyBank();
   }
   return q;
 }

@@ -433,7 +433,7 @@ nav > a .nav-count { margin-left: auto; font-size: 10px; color: #7291c8; backgro
   .quote-paper { padding: 14px; }
   .paper-total strong { font-size: 14px; }
 }
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; } }
+/* prefers-reduced-motion is handled in calm-theme.css to keep opacity state feedback. */
 
 /* Detail field order is shared between form and preview. */
 .column-manager { list-style: none; padding: 0; margin: 0; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }

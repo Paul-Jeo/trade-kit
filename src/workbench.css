@@ -123,7 +123,7 @@
  .workbench-shell .page {padding:24px 16px;}.workbench-shell .page-heading {align-items:flex-start;}
  .workbench-shell .table-toolbar {flex-direction:column;padding-bottom:12px;}.workbench-shell .search {min-width:0;width:100%;}
 }
-@media (prefers-reduced-motion:reduce) {.workbench-shell *, .workbench-shell *::before, .workbench-shell *::after {scroll-behavior:auto!important;transition:none!important;animation:none!important;}}
+/* prefers-reduced-motion is handled in calm-theme.css to keep opacity state feedback. */
 
 /* Shared flat controls; document paper keeps its own design. */
 .workbench-shell {color:#202020;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue','PingFang SC','Microsoft YaHei',sans-serif;}
@@ -227,7 +227,8 @@
 .mobile-table-hint {display:none;}
 .unsaved-dialog {background:#fff;color:#202020;}
 .unsaved-dialog p {margin-top:12px;line-height:1.7;}
-.unsaved-dialog .btn.primary {background:#d92b21;border-color:#d92b21;}
+.unsaved-dialog .btn.danger {background:transparent;color:#a62f2f;border-color:#c44444;}
+.unsaved-dialog .btn.danger:hover {background:#fff0f0;}
 @media(max-width:760px){
  .mobile-table-hint {display:block;color:#606060;font-size:12px;padding:8px 12px;background:#f1f1f1;}
  .workbench-shell .template-config .page-heading {position:static;}
@@ -679,3 +680,16 @@
 .order-seal-note a {margin-left:6px;}
 @media (max-width:640px){.seal-field{flex-direction:column;gap:12px;}.seal-field .seal-picker{width:100%;max-width:280px;}}
 .download-error {color:#9b4f1d;font-size:12px;align-self:center;}
+
+.toast > span {display:flex;align-items:center;gap:9px;}
+.toast[data-kind="error"] {color:#a62f2f;border-color:#edcdcd;}
+.toast[data-kind="info"] {color:#34536c;}
+.mobile-menu-trigger.btn, .sidebar-scrim {display:none;}
+@media (max-width:760px) {
+  .mobile-menu-trigger.btn {display:inline-flex;margin:8px 12px;}
+  .app-sidebar {display:none;}
+  .app-sidebar.is-open {position:fixed;display:flex;flex-flow:column nowrap;align-items:stretch;width:min(280px, 86vw);overflow-y:auto;}
+  .app-sidebar.is-open nav {order:0;flex-flow:column nowrap;}
+  .app-sidebar.is-open nav > a {justify-content:flex-start;}
+  .sidebar-scrim {display:block;position:fixed;inset:0;z-index:29;background:#20304b4d;}
+}

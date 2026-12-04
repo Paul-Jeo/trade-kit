@@ -5,7 +5,8 @@ import {currencyNames, type Customer, type Language} from './domain';
 import {create, disable, findSameName, ordersOf, restore, update} from './customers';
 import {languageNames} from './companies';
 import {useStore} from './store-context';
-import {Badge, Btn, Empty, Modal} from './ui';
+import {useConfirmDiscard, useUnsavedChanges} from './UnsavedChanges';
+import {Badge, Btn, Empty, Modal, preventImeSubmit} from './ui';
 
 type Draft = Omit<Customer, 'id' | 'version' | 'updated' | 'disabled'>;
 const emptyDraft = (): Draft => ({name: '', address: '', contact: '', phone: '', registration: '', email: '', note: ''});
@@ -19,19 +20,20 @@ export function CustomerLibraryPage() {
   const [query, setQuery] = useState(''), [showDisabled, setShowDisabled] = useState(false);
   const [selected, setSelected] = useState<string | 'new' | null>(customers.find(c => !c.disabled)?.id ?? null);
   const [draft, setDraft] = useState<Draft | null>(() => { const first = customers.find(c => !c.disabled); return first ? toDraft(first) : null; });
-  const [leaving, setLeaving] = useState<string | 'new' | null>(null);
   const [duplicate, setDuplicate] = useState<Customer | null>(null);
   const current = selected && selected !== 'new' ? customers.find(c => c.id === selected) : undefined;
-  const dirty = !!draft && (selected === 'new' ? !same(draft, emptyDraft()) : !!current && !same(draft, toDraft(current)));
+  const dirty = !!draft && (selected === 'new' ? !same(draft, emptyDraft()) : (!current || !same(draft, toDraft(current))));
+  useUnsavedChanges(dirty);
+  const confirmDiscard = useConfirmDiscard();
   const counts = useMemo(() => new Map(customers.map(c => [c.id, ordersOf(data, c.id).length])), [customers, data]);
   const list = useMemo(() => {
     const words = query.trim().toLowerCase();
     return customers.filter(c => (showDisabled || !c.disabled) && (!words || [c.name, c.contact, c.phone, c.email].join(' ').toLowerCase().includes(words)));
   }, [customers, query, showDisabled]);
 
-  const open = (id: string | 'new') => {
-    if (dirty && id !== selected) { setLeaving(id); return; }
-    setSelected(id); setLeaving(null);
+  const open = async (id: string) => {
+    if (id === selected || (dirty && !(await confirmDiscard()))) return;
+    setSelected(id);
     setDraft(id === 'new' ? emptyDraft() : toDraft(customers.find(c => c.id === id)!));
   };
   const write = (fn: (items: Customer[]) => Customer[]) => setData(d => ({...d, customers: fn(d.customers ?? [])}));
@@ -48,12 +50,13 @@ export function CustomerLibraryPage() {
   };
   const save = () => {
     if (!draft) return;
-    if (!draft.name.trim()) { notify('请先填写客户名称'); return; }
+    if (!draft.name.trim()) { notify({text: '请先填写客户名称', kind: 'error'}); return; }
     const value = clean(draft);
     const twin = findSameName(customers.filter(c => c.id !== current?.id), value.name);
     if (twin) { setDuplicate(twin); return; }
     if (selected === 'new') saveNew(value);
     else if (current) { const saved = update(current, value); write(items => items.map(c => c.id === saved.id ? saved : c)); setDraft(toDraft(saved)); notify('客户资料已保存；已有订单不受影响'); }
+    else notify({text: '这个客户已不在列表，请新建客户后保存。', kind: 'error'});
   };
 
   return <div className="page library-page customer-page">
@@ -65,7 +68,9 @@ export function CustomerLibraryPage() {
       <aside className="library-list" aria-label="客户列表">
         <label className="library-search"><MagnifyingGlass size={16} aria-hidden/><input type="search" placeholder="搜名称、联系人、电话" value={query} onChange={e => setQuery(e.target.value)} aria-label="搜索客户"/></label>
         <label className="check-field library-toggle"><input type="checkbox" checked={showDisabled} onChange={e => setShowDisabled(e.target.checked)}/>显示已停用</label>
-        {!list.length ? <p className="library-empty">{customers.length ? '没有符合的客户' : '还没有客户。点右上角“新建客户”，或在订单里填好买方后点“存为客户”。'}</p> :
+        {!list.length ? <div className="library-empty"><p>{customers.length ? '没有符合条件的客户' : '还没有客户'}</p>{customers.length > 0 && query.trim()
+          ? <Btn onClick={() => setQuery('')}>清除搜索</Btn>
+          : <Btn primary onClick={() => void open('new')}>新建客户</Btn>}</div> :
           <ul>{list.map(c => <li key={c.id}><button type="button" aria-current={selected === c.id ? 'true' : undefined} className={c.disabled ? 'is-disabled' : ''} onClick={() => open(c.id)}>
             <span className="library-item-text"><strong>{c.name || '未命名客户'}</strong><small>{[c.contact, c.phone, counts.get(c.id) ? `${counts.get(c.id)} 张订单` : ''].filter(Boolean).join(' · ') || '—'}</small></span>
             {c.disabled && <Badge>已停用</Badge>}
@@ -77,9 +82,6 @@ export function CustomerLibraryPage() {
           onToggle={current ? () => { const next = current.disabled ? restore(current) : disable(current); write(items => items.map(c => c.id === next.id ? next : c)); notify(current.disabled ? '已恢复，新建订单时可以选' : '已停用：新订单里选不到，已有订单照常出单'); } : undefined}/>}
       </section>
     </div>
-    {leaving && <Modal title="这个客户还没保存" subtitle="离开会丢掉刚才的修改。" onClose={() => setLeaving(null)}>
-      <div className="modal-actions"><Btn onClick={() => setLeaving(null)}>继续编辑</Btn><Btn danger onClick={() => { const id = leaving; setLeaving(null); setSelected(id); setDraft(id === 'new' ? emptyDraft() : toDraft(customers.find(c => c.id === id)!)); }}>不保存，离开</Btn></div>
-    </Modal>}
     {duplicate && draft && <Modal title="已有同名客户" subtitle={`客户资料里已经有“${duplicate.name}”${duplicate.disabled ? '（已停用）' : ''}。同一个客户存两份，以后选的时候容易选错。`} onClose={() => setDuplicate(null)}>
       <div className="modal-actions">
         <Btn onClick={() => { const id = duplicate.id; setDuplicate(null); if (selected === 'new') { setSelected(id); setDraft(toDraft(duplicate)); } }}>{selected === 'new' ? '打开已有的' : '返回修改'}</Btn>
@@ -99,7 +101,7 @@ function CustomerEditor({draft, setDraft, isNew, customer, dirty, onSave, onReve
   const set = (patch: Partial<Draft>) => setDraft({...draft, ...patch});
   const orders = customer ? ordersOf(data, customer.id).sort((a, b) => b.date.localeCompare(a.date)) : [];
   const companyName = (id?: string) => data.companies?.find(c => c.id === id)?.name;
-  return <form className="library-form" onSubmit={e => { e.preventDefault(); onSave(); }}>
+  return <form className="library-form" onKeyDown={preventImeSubmit} onSubmit={e => { e.preventDefault(); onSave(); }}>
     <header className="library-form-head">
       <div><h2>{isNew ? '新建客户' : draft.name || '未命名客户'}</h2>{customer && <small>{customer.disabled ? '已停用 · ' : ''}最后保存 {new Date(customer.updated).toLocaleString('zh-CN', {hour12: false})}</small>}</div>
       <div className="row-actions">

@@ -3,8 +3,9 @@ import {ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ClipboardText, Copy, Magnifyi
 import {uid, type LibraryProduct, type ParamRow, type Variant} from './domain';
 import {create, disable, duplicate, restore, update} from './product-library';
 import {useStore} from './store-context';
+import {useConfirmDiscard, useUnsavedChanges} from './UnsavedChanges';
 import {AssetThumb, UploadImages} from './library-images';
-import {Badge, Btn, Empty, IconBtn, Modal} from './ui';
+import {Badge, Btn, Empty, IconBtn, Modal, preventImeSubmit} from './ui';
 
 type Draft = Omit<LibraryProduct, 'id' | 'version' | 'updated' | 'disabled'>;
 const emptyDraft = (): Draft => ({name: '', model: '', unit: '台', price: '', images: [], params: [], variants: []});
@@ -26,23 +27,24 @@ export function ProductLibraryPage() {
   const [query, setQuery] = useState(''), [showDisabled, setShowDisabled] = useState(false);
   const [selected, setSelected] = useState<string | 'new' | null>(library.find(p => !p.disabled)?.id ?? null);
   const [draft, setDraft] = useState<Draft | null>(() => { const first = library.find(p => !p.disabled); return first ? toDraft(first) : null; });
-  const [leaving, setLeaving] = useState<string | 'new' | null>(null);
   const current = selected && selected !== 'new' ? library.find(p => p.id === selected) : undefined;
-  const dirty = !!draft && (selected === 'new' ? !same(draft, emptyDraft()) : !!current && !same(draft, toDraft(current)));
+  const dirty = !!draft && (selected === 'new' ? !same(draft, emptyDraft()) : (!current || !same(draft, toDraft(current))));
+  useUnsavedChanges(dirty);
+  const confirmDiscard = useConfirmDiscard();
   const list = useMemo(() => {
     const words = query.trim().toLowerCase();
     return library.filter(p => (showDisabled || !p.disabled) && (!words || [p.name, p.model, ...p.params.map(r => r.value)].join(' ').toLowerCase().includes(words)));
   }, [library, query, showDisabled]);
 
-  const open = (id: string | 'new') => {
-    if (dirty && id !== selected) { setLeaving(id); return; }
-    setSelected(id); setLeaving(null);
+  const open = async (id: string) => {
+    if (id === selected || (dirty && !(await confirmDiscard()))) return;
+    setSelected(id);
     setDraft(id === 'new' ? emptyDraft() : toDraft(library.find(p => p.id === id)!));
   };
   const writeLibrary = (fn: (items: LibraryProduct[]) => LibraryProduct[]) => setData(d => ({...d, productLibrary: fn(d.productLibrary ?? [])}));
   const save = () => {
     if (!draft) return;
-    if (!draft.name.trim()) { notify('请先填写品名'); return; }
+    if (!draft.name.trim()) { notify({text: '请先填写品名', kind: 'error'}); return; }
     const clean: Draft = {...draft, params: draft.params.filter(r => r.name.trim() || r.value.trim()), variants: draft.variants?.filter(v => v.label.trim() || v.price.trim())};
     if (!clean.variants?.length) delete clean.variants;
     if (selected === 'new') {
@@ -51,7 +53,7 @@ export function ProductLibraryPage() {
     } else if (current) {
       const saved = update(current, clean);
       writeLibrary(items => items.map(p => p.id === saved.id ? saved : p)); setDraft(toDraft(saved));
-    }
+    } else { notify({text: '这个产品已不在产品库，请新建产品后保存。', kind: 'error'}); return; }
     notify('产品已保存到产品库');
   };
   const replace = (next: LibraryProduct) => writeLibrary(items => items.map(p => p.id === next.id ? next : p));
@@ -65,7 +67,9 @@ export function ProductLibraryPage() {
       <aside className="library-list" aria-label="产品列表">
         <label className="library-search"><MagnifyingGlass size={16} aria-hidden/><input type="search" placeholder="搜品名、型号、参数" value={query} onChange={e => setQuery(e.target.value)} aria-label="搜索产品"/></label>
         <label className="check-field library-toggle"><input type="checkbox" checked={showDisabled} onChange={e => setShowDisabled(e.target.checked)}/>显示已停用</label>
-        {!list.length ? <p className="library-empty">{library.length ? '没有符合的产品' : '还没有产品。点右上角“新建产品”开始。'}</p> :
+        {!list.length ? <div className="library-empty"><p>{library.length ? '没有符合条件的产品' : '还没有产品'}</p>{library.length > 0 && query.trim()
+          ? <Btn onClick={() => setQuery('')}>清除搜索</Btn>
+          : <Btn primary onClick={() => void open('new')}>新建产品</Btn>}</div> :
           <ul>{list.map(p => <li key={p.id}><button type="button" aria-current={selected === p.id ? 'true' : undefined} className={p.disabled ? 'is-disabled' : ''} onClick={() => open(p.id)}>
             <AssetThumb id={p.images[0]} alt="" size={40}/>
             <span className="library-item-text"><strong>{p.name || '未命名产品'}</strong><small>{[p.model, p.params.length ? `${p.params.length} 项参数` : '', p.variants?.length ? `${p.variants.length} 个规格` : ''].filter(Boolean).join(' · ') || '—'}</small></span>
@@ -75,13 +79,10 @@ export function ProductLibraryPage() {
       <section className="library-editor">
         {!draft ? <Empty title="选一个产品，或新建一个"/> : <ProductEditor key={selected ?? ''} draft={draft} setDraft={setDraft} isNew={selected === 'new'} product={current} dirty={dirty}
           onSave={save} onRevert={() => setDraft(current ? toDraft(current) : emptyDraft())}
-          onDuplicate={current ? () => { const copy = duplicate(current, `${current.name}（副本）`); writeLibrary(items => [copy, ...items]); setSelected(copy.id); setDraft(toDraft(copy)); notify('已复制一份，可以接着改'); } : undefined}
+          onDuplicate={current ? async () => { if (dirty && !(await confirmDiscard())) return; const copy = duplicate(current, `${current.name}（副本）`); writeLibrary(items => [copy, ...items]); setSelected(copy.id); setDraft(toDraft(copy)); notify('已复制一份，可以接着改'); } : undefined}
           onToggle={current ? () => { replace(current.disabled ? restore(current) : disable(current)); notify(current.disabled ? '已恢复，可以在出单时选择' : '已停用：出单时不再出现，已有订单不受影响'); } : undefined}/>}
       </section>
     </div>
-    {leaving && <Modal title="这个产品还没保存" subtitle="离开会丢掉刚才的修改。" onClose={() => setLeaving(null)}>
-      <div className="modal-actions"><Btn onClick={() => setLeaving(null)}>继续编辑</Btn><Btn danger onClick={() => { const id = leaving; setLeaving(null); setSelected(id); setDraft(id === 'new' ? emptyDraft() : toDraft(library.find(p => p.id === id)!)); }}>不保存，离开</Btn></div>
-    </Modal>}
   </div>;
 }
 
@@ -94,7 +95,7 @@ function ProductEditor({draft, setDraft, isNew, product, dirty, onSave, onRevert
   const setParam = (i: number, patch: Partial<ParamRow>) => set({params: draft.params.map((r, j) => j === i ? {...r, ...patch} : r)});
   const variants = draft.variants ?? [];
   const setVariant = (i: number, fn: (v: Variant) => Variant) => set({variants: variants.map((v, j) => j === i ? fn(v) : v)});
-  return <form className="library-form" onSubmit={e => { e.preventDefault(); onSave(); }}>
+  return <form className="library-form" onKeyDown={preventImeSubmit} onSubmit={e => { e.preventDefault(); onSave(); }}>
     <header className="library-form-head">
       <div><h2>{isNew ? '新建产品' : draft.name || '未命名产品'}</h2>{product && <small>{product.disabled ? '已停用 · ' : ''}最后保存 {new Date(product.updated).toLocaleString('zh-CN', {hour12: false})}</small>}</div>
       <div className="row-actions">

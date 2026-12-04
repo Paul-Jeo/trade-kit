@@ -24,7 +24,7 @@ export function TemplateSettings() {
     try {
       setData(change);
       const ok = await flush();
-      notify(ok ? message : '还没有保存成功，请先查看页面上方的提示。');
+      notify(ok ? message : {text: '还没有保存成功，请先查看页面上方的提示。', kind: 'error'});
       return ok;
     } finally { setBusy(false); }
   }

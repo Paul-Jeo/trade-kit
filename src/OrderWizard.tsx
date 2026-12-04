@@ -2,7 +2,7 @@ import {linkedSections, sectionOf, orderSection, sellerDefaultOpen, tradeDefault
 export {linkedSections, orderProblems, type Section} from './order-disclosure';
 import {orderRequirements} from './order-required';
 import {RequiredFields, RequiredControl, RequiredHint, useRequirement} from './RequiredFields';
-import {tradeCodes, parseTrade, switchTrade, tradeTerm, changeTrade, updateTradeTerm} from './order-trade';
+import {tradeCodes, parseTrade, switchTrade, suggestedTradeCode, tradeTerm, changeTrade, updateTradeTerm} from './order-trade';
 import {englishIdentityProblem, usesEnglishIdentity, type Localization, type TranslationLanguage} from './localization';
 import {contractLanguage,contractLanguageName,documentIssues,previewJobs,preparePreviews,previewLanguage} from './order-preview';
 import {cachedPdf,pdfKey,downloadPdf,sealChangedMessage} from './pdf-client';
@@ -19,14 +19,15 @@ import {languageNames, layoutLanguages, orderCompany} from './companies';
 import {useCompany} from './current-company';
 import {addProductColumn, removeProductColumn, type ProductColumn, type Scheme} from './domain';
 import {useSession} from './Accounts';
-import {companyTemplatesFor, defaultCompanyTemplate} from './company-templates';
+import {companyTemplatesFor} from './company-templates';
+import {availableOrderTemplates, restoreAt, undoSellerFill} from './order-interactions';
 import {allDocumentIssues, buildOrderArchive, orderExportDocuments} from './order-export';
 import {useHasUnsavedChanges} from './UnsavedChanges';
 import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {Link, Navigate, useNavigate, useParams, useSearchParams, useLocation} from 'react-router-dom';
 import {ArrowLeft, Copy, ImageSquare, MagnifyingGlass, Plus, Receipt, Trash} from '@phosphor-icons/react';
 import {currencyNames, docNumberLabels, type Company, type Language, docTypeNames, lineAmount, money, normalizeNumericInput, totals, uid, validDecimal, type BankInfo, type DocType, type PackingInfo, type Product, type Quote, type QuoteIssue, type TradeDocument} from './domain';
-import {copyOrder, createOrder, documentTemplate, fillOrderZalo, fillSeller, docTypes, orderDocumentTypes, documentView, emptyBank, emptyPacking, formatMeasure, orderLayoutIn, orderPath, orderProducts, orderRecordView, orderProduct, packingRow, packingSummary, refreshOrderTemplates, setOrderTemplate} from './documents';
+import {bankDetails, copyOrder, createOrder, documentTemplate, fillOrderZalo, fillSeller, docTypes, orderDocumentTypes, documentView, emptyBank, emptyPacking, formatMeasure, orderLayoutIn, orderPath, orderProducts, orderRecordView, orderProduct, packingRow, packingSummary, refreshOrderTemplates, setOrderTemplate} from './documents';
 import {AutoTextarea, Badge, Btn, Empty, IconBtn, Input, Modal, Select, Textarea} from './ui';
 import {useStore} from './store-context';
 import {NumberedTerms} from './NumberedTerms';
@@ -55,20 +56,27 @@ export function CurrentOrderRoute() {
 export function NewOrderRoute() {
   const {data, setData} = useStore(); const navigate = useNavigate(); const {company} = useCompany();
   const started = useRef(false);
+  const hasUnsaved = useHasUnsavedChanges();
   const {user} = useSession();
   const template = data.templates.find(t => t.id === 'dongming' && t.status === 'published') ?? data.templates.find(t => t.status === 'published');
-  const templates = companyTemplatesFor(data, company.id).filter(t => !t.disabled && (user.role === 'admin' || t.id === company.defaultTemplateId));
+  const templates = availableOrderTemplates(data, company, user.role);
   const [picked, setPicked] = useState('');
-  const selected = templates.find(t => t.id === picked) ?? defaultCompanyTemplate(data, company);
+  const selected = templates.find(t => t.id === picked) ?? templates.find(t => t.id === company.defaultTemplateId) ?? templates[0];
   function start() {
-    if (started.current || !template || !selected) return;
+    if (started.current || hasUnsaved || !template || !selected) return;
     started.current = true;
     const q = createOrder(template, data, company.id, selected.id);
     setData(d => ({...d, quotes: [q, ...d.quotes]}));
     rememberOrder(q.id);
     navigate(`${orderPath(q)}/buyer`, {replace: true});
   }
+  useEffect(() => {
+    if (templates.length !== 1 || hasUnsaved) return;
+    const timer = setTimeout(start, 0);
+    return () => clearTimeout(timer);
+  }, [templates.length, template, selected, hasUnsaved]);
   if (!template || !selected) return <div className="page"><Empty title="暂时不能新建订单"><p>单据模板还没有准备好，请联系管理员。</p></Empty></div>;
+  if (templates.length === 1) return <div className="page" role="status">正在新建订单…</div>;
   return <div className="page"><section className="panel"><h1>新建订单</h1>
     <Select label="订单模板" value={selected.id} onChange={setPicked}>
       {templates.map(t => <option key={t.id} value={t.id}>{t.name}{t.id === company.defaultTemplateId ? '（默认）' : ''}</option>)}
@@ -94,7 +102,7 @@ export function OrderRoute() {
       const target = findOrderControl(document.querySelector('.order-body') ?? document, issue);
       if (!target) return;
       revealOrderControl(target);
-      focusFrame = requestAnimationFrame(() => { target.scrollIntoView({block: 'center'}); target.focus(); });
+      focusFrame = requestAnimationFrame(() => { target.scrollIntoView({block: 'center'}); target.focus({preventScroll: true}); });
     });
     return () => { cancelAnimationFrame(frame); cancelAnimationFrame(focusFrame); };
   }, [location.key]);
@@ -146,14 +154,22 @@ function OrderTemplatePicker({q, doc}: {q: Quote; doc?: DocType}) {
     if (!doc && hasOverrides) notify('已换整套模板，单独换过的单据也一起换回整套。');
   }
   if (user.role !== 'admin') return <p className="order-note">这张订单用的模板：{saved?.name ?? '原来的样子'}</p>;
+  const onlyTemplate = active[0];
+  // With one template, turning off an override or switching an old snapshot needs only a button.
+  const showSelector = active.length !== 1 || canRefresh;
+  const canSwitch = !showSelector && saved?.id !== onlyTemplate.id;
+  const canClearOverride = !showSelector && !!override;
+  if (!showSelector && !canSwitch && !canClearOverride && !pending) return null;
   return <div className="order-template-picker">
-    <Select label={label} value={(doc ? override : saved)?.id ?? ''} onChange={choose}>
+    {canSwitch && <Btn quiet onClick={() => choose(onlyTemplate.id)}>使用{onlyTemplate.name}模板</Btn>}
+    {canClearOverride && <Btn quiet onClick={() => choose('')}>沿用整套模板</Btn>}
+    {showSelector && <Select label={label} value={(doc ? override : saved)?.id ?? ''} onChange={choose}>
       {doc ? <option value="">沿用整套{saved && !override ? `（${saved.name}）` : ''}</option> :
         !saved && <option value="" disabled>原来的样子</option>}
       {(doc ? override : saved) && !active.some(t => t.id === (doc ? override : saved)?.id) &&
         <option value={(doc ? override : saved)!.id} disabled>{(doc ? override : saved)!.name}（已停用）</option>}
       {active.map(t => <option key={t.id} value={t.id}>{(doc ? override : saved)?.id === t.id ? saved!.name : t.name}</option>)}
-    </Select>
+    </Select>}
     {canRefresh && <div className="row-actions"><Badge>模板有更新</Badge><Btn quiet onClick={() => {
       const next = latest(saved);
       updateQuote(q.id, order => {
@@ -175,7 +191,7 @@ function OrderWorkspace({q, section, legacySeller}: {q: Quote; section: Section;
   const doc = docTypes.find(t => t === params.get('doc')) ?? 'quotation';
   const [ready, setReady] = useState<ReadyPdf | null>(null);
   useEffect(() => { if (ready?.revision === q.revision && q.previewRevision !== q.revision) setData(d => ({...d, quotes: d.quotes.map(x => x.id === q.id && x.revision === ready.revision ? {...x, previewRevision: x.revision} : x)})); }, [ready?.revision, q.previewRevision, q.revision]);
-  useEffect(() => { window.scrollTo(0, 0); }, [section]);
+
   const index = linkedSections.findIndex(([key]) => key === section);
   const go = (i: number) => navigate(`${orderPath(q)}/${linkedSections[i][0]}`);
   return <div className="page order-page">
@@ -199,7 +215,7 @@ function DownloadPdfButton({q, doc, current}: {q: Quote; doc: DocType; current: 
   const [fetching, setFetching] = useState(false), [error, setError] = useState('');
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  if (!current) return <button className="btn primary" disabled title="预览生成后可以下载">下载 PDF</button>;
+  if (!current) return <button type="button" className="btn primary" disabled>正在准备预览…</button>;
   const label = doc === 'contract' ? contractLanguageName((current.language === 'zh' ? 'vi' : current.language) as TranslationLanguage) : languageNames[current.language as Language] ?? '中文';
   async function download() {
     if (!current || fetching || sealHash === undefined) return;
@@ -252,7 +268,7 @@ export function RecordsPage() {
         <strong className="order-record-amount">{orderTotal(q)}</strong>
         <div className="row-actions"><Btn onClick={() => navigate(`${orderPath(q)}/buyer`)}>打开</Btn><Btn quiet onClick={() => reorder(q)}>再次下单</Btn><IconBtn label={`删除订单 ${q.number}`} onClick={() => setRemoving(q)}><Trash size={17}/></IconBtn></div>
       </li>)}</ul>
-      {!orders.length && <Empty title={searching ? '没有找到订单' : dates.period === 'range' ? '这段时间没有订单' : dates.period === 'all' ? '还没有订单' : `${periods[dates.period]}还没有订单`}><div className="row-actions"><Btn primary onClick={() => navigate('/orders/new')}><Plus size={18}/>新建订单</Btn><Btn onClick={() => { setSearch(''); changeDates({...dates, period: 'all'}); }}>查看全部</Btn></div></Empty>}
+      {!orders.length && <Empty title={searching ? '没有找到订单' : dates.period === 'range' ? '这段时间没有订单' : dates.period === 'all' ? '还没有订单' : `${periods[dates.period]}还没有订单`}><div className="row-actions"><Btn primary onClick={() => navigate('/orders/new')}><Plus size={18}/>新建订单</Btn>{(searching || dates.period !== 'all') && <Btn onClick={() => { setSearch(''); changeDates({...dates, period: 'all'}); }}>查看全部</Btn>}</div></Empty>}
       <div className="table-footer">共 {orders.length} 张订单 · "再次下单"会复制产品和资料，生成新的编号</div></section>
     {removing && <Modal title={`删除订单 ${removing.number}？`} subtitle="删除后这张订单和它的五份单据都不能再打开。已经下载的 PDF 文件不受影响。" onClose={() => setRemoving(null)}><div className="modal-actions"><Btn onClick={() => setRemoving(null)}>取消</Btn><Btn danger onClick={() => remove(removing)}>删除</Btn></div></Modal>}
   </div>;
@@ -280,8 +296,18 @@ function StageLater({q, stage, what, open = false, children}: {q: Quote; stage: 
 }
 
 function SellerStep({q, edit, editDoc}: StepProps) {
-  const {data} = useStore(); const d = q.doc!; const profile = orderCompany(data, q);
-  const fill = () => { if (profile) edit(x => fillSeller(x, profile)); };
+  const {data, notify} = useStore(); const d = q.doc!; const profile = orderCompany(data, q);
+  const fill = () => {
+    if (!profile) return;
+    const filled = structuredClone(q);
+    fillSeller(filled, profile);
+    edit(order => fillSeller(order, profile));
+    notify({text: '已重新填入公司资料', actionLabel: '撤销', onAction: () => {
+      let bankEdited = false;
+      edit(order => {bankEdited = undoSellerFill(order, q, filled);});
+      if (bankEdited) notify('已撤销重填。已保留您修改过的收款资料。');
+    }});
+  };
   return <>
     <Panel title="卖方" note="只改这张订单。新建订单从“设置 · 公司资料”带入卖方资料，要长期修改请到那里改。">
       {profile && <div className="row-actions seller-presets"><Btn quiet onClick={fill}>重新填入公司资料</Btn></div>}
@@ -293,7 +319,7 @@ function SellerStep({q, edit, editDoc}: StepProps) {
       {q.companyTemplate && !d.bank && <p className="validation" role="alert">请选择一个可用的收款账号。</p>}
       {q.companyTemplate && !!profile?.banks?.some(b => !b.disabled) && <Select label="选用公司收款账号" value="" onChange={id => {
         const selected = profile.banks?.find(b => b.id === id && !b.disabled);
-        if (selected) editDoc(x => {x.bank = {...emptyBank()}; for (const key of Object.keys(x.bank) as (keyof BankInfo)[]) x.bank[key] = selected[key];});
+        if (selected) editDoc(x => { x.bank = bankDetails(selected); });
       }}><option value="">选择账号</option>{profile.banks.filter(b => !b.disabled).map(b => <option key={b.id} value={b.id}>{b.name}</option>)}</Select>}
       <div className="form-grid two">{(Object.keys(bankLabels) as (keyof BankInfo)[]).map(k => <Input key={k} label={bankLabels[k]} value={d.bank?.[k] ?? ''} onChange={v => editDoc(x => {
         if (x.bank || v.trim()) (x.bank ??= emptyBank())[k] = v;
@@ -333,6 +359,7 @@ function ImageCell({label, value, onChange}: {label: string; value: string; onCh
 const decimalInput = (value: string, set: (v: string) => void) => ({inputMode: 'decimal' as const, value, onChange: (e: React.ChangeEvent<HTMLInputElement>) => set(e.target.value), onBlur: (e: React.FocusEvent<HTMLInputElement>) => { const v = normalizeNumericInput(e.target.value); if (v !== value) set(v); }});
 
 function ProductStep({q, edit, editDoc}: StepProps) {
+  const {notify} = useStore();
   const [adding, setAdding] = useState(false), [removing, setRemoving] = useState<ProductColumn | null>(null);
   const [added, setAdded] = useState<Set<string>>(new Set());
   const issues = allDocumentIssues(q).map(({issue}) => issue);
@@ -354,7 +381,10 @@ function ProductStep({q, edit, editDoc}: StepProps) {
     {removing && <Modal title={`删除${removing.label}？`} subtitle="删除后所有产品的这一项内容都会清空" onClose={() => setRemoving(null)}><div className="modal-actions"><Btn onClick={() => setRemoving(null)}>取消</Btn><Btn danger onClick={() => { edit(x => removeProductColumn(x.schemes[0], removing.key)); setRemoving(null); }}>删除</Btn></div></Modal>}
     {s.products.map((p, i) => <ProductCard key={p.id} q={q} p={p} index={i} issues={issues} added={added.has(p.id)} editRow={editRow} editScheme={fn => edit(x => fn(x.schemes[0]))} onRemoveField={setRemoving}
       onCopy={() => addRow({...structuredClone(p), id: uid()}, i + 1)}
-      onRemove={s.products.length > 1 ? () => edit(x => { x.schemes[0].products = x.schemes[0].products.filter(r => r.id !== p.id); }) : undefined}/>)}
+      onRemove={s.products.length > 1 ? () => {
+        edit(x => { x.schemes[0].products = x.schemes[0].products.filter(row => row.id !== p.id); });
+        notify({text: '已移除产品', actionLabel: '撤销', onAction: () => edit(x => restoreAt(x.schemes[0].products, p, i))});
+      } : undefined}/>)}
     <div className="product-add-actions"><Btn onClick={() => addRow(orderProduct(), s.products.length)}><Plus size={16}/>添加产品</Btn>{phase2.enabled && <LibraryPickerButton onInsert={rows => { setAdded(previous => new Set([...previous, ...rows.map(r => r.id)])); edit(x => { x.schemes[0].products.push(...rows.map(r => phase4.enabled ? stageNewRow(x, r) : r)); }); }}/>}</div>
     <section className="panel order-panel order-summary"><h2>报价单合计</h2>
       <dl className="order-facts"><dt>金额</dt><dd>{amount(priced)}</dd>
@@ -381,7 +411,7 @@ function ProductCard({q, p, index, issues, added, editRow, editScheme, onRemoveF
   return <section className={`product-card${p.quoteOnly ? ' quote-only' : ''}`} data-row-id={p.id} aria-label={`产品 ${n}`}>
     <OrderDisclosure className="product-card-disclosure" defaultOpen={productDefaultOpen(p, issues, added)} summary={<>
       <span className="product-card-summary"><strong>{n}</strong>{p.image ? <img src={p.image} alt=""/> : <ImageSquare size={24}/>}<span className="product-summary-name">{[p.name, p.model].filter(Boolean).join(' ') || '未填写品名'}</span><span>{productQuantity(p.quantity)} {p.unit}</span><span>单价 {validDecimal(p.price) ? p.price : '—'} {q.currency}</span><strong>金额 {money(lineAmount(p, q.currency), q.currency)} {q.currency}</strong>{p.quoteOnly && <Badge>{phase4.enabled ? "只在报价单" : "仅报价"}</Badge>}</span>
-      <span className="row-actions"><Btn quiet onClick={onCopy}><Copy size={15}/>复制</Btn>{onRemove && <IconBtn label={`删除产品 ${n}`} onClick={onRemove}><Trash size={15}/></IconBtn>}</span>
+      <span className="row-actions"><Btn quiet onClick={e => { e.stopPropagation(); e.preventDefault(); onCopy(); }}><Copy size={15}/>复制</Btn>{onRemove && <IconBtn label={`删除产品 ${n}`} onClick={e => { e.stopPropagation(); e.preventDefault(); onRemove(); }}><Trash size={15}/></IconBtn>}</span>
     </>}>
     {!phase4.enabled ? <label className="check-field inline"><input type="checkbox" checked={!!p.quoteOnly} onChange={e => editRow(p.id, x => x.quoteOnly = e.target.checked)}/>仅报价</label>
       : orderStage(q) !== 'quote' && <label className="check-field inline bought-toggle"><input type="checkbox" checked={!p.quoteOnly} onChange={e => editRow(p.id, x => x.quoteOnly = !e.target.checked)}/>客户买了{p.quoteOnly && <span className="bought-off">（只在报价单上）</span>}</label>}
@@ -414,16 +444,29 @@ function ProductCard({q, p, index, issues, added, editRow, editScheme, onRemoveF
 
 const bankLabels: Record<keyof BankInfo, string> = {beneficiary: '收款人户名', account: '银行账号', bank: '开户银行', swift: 'SWIFT', bankAddress: '银行地址'};
 function TermsStep({q, edit, editDoc}: StepProps) {
+  const {notify} = useStore();
   const d = q.doc!; const s = q.schemes[0];
   const trade = parseTrade(d.incoterm ?? '');
+  const suggestedTrade = suggestedTradeCode(trade.code, s.freight, s.insurance);
   const [tradeChanged, setTradeChanged] = useState(false);
   const [charges, setCharges] = useState<Set<string>>(() => new Set(['discount', 'freight', 'insurance'].filter(key => feeVisible(s[key as 'discount' | 'freight' | 'insurance']))));
   const placeField = useRef<HTMLDivElement>(null);
   const setTrade = (value: string) => { setTradeChanged(true); editDoc(x => changeTrade(x, value)); };
+  const chooseTrade = (code: string) => {
+    const next = switchTrade(d.incoterm ?? '', code);
+    setTrade(next.value);
+    if (!next.clearPlace) return;
+    requestAnimationFrame(() => {
+      const field = placeField.current;
+      const details = field?.closest('details');
+      if (details) details.open = true;
+      field?.querySelector('input')?.focus();
+    });
+  };
   return <>
     <OrderDisclosure className="panel order-panel" area="trade" defaultOpen={tradeDefaultOpen(q)} summary={<><strong>交易条件</strong><span className="disclosure-summary-text">{[q.currency, d.incoterm, d.payment, d.leadTime].filter(Boolean).join(' · ')}</span><span className="disclosure-edit"/></>}><p className="order-note">形式发票、商业发票、合同用；报价单请在下方条款里写。</p><div className="form-grid two">
       <Select label="币种" value={q.currency} onChange={v => edit(x => x.currency = v)}>{Object.entries(currencyNames).map(([code, label]) => <option key={code} value={code}>{label}</option>)}</Select>
-      <Select label="贸易术语" value={trade.code} onChange={v => { const next = switchTrade(d.incoterm ?? '', v); setTrade(next.value); if (next.clearPlace) requestAnimationFrame(() => placeField.current?.querySelector('input')?.focus()); }}>{[...tradeCodes, '其他'].map(code => <option key={code}>{code}</option>)}</Select>
+      <Select label="贸易术语" value={trade.code} onChange={chooseTrade}>{[...tradeCodes, '其他'].map(code => <option key={code}>{code}</option>)}</Select>
       {trade.code === '其他' ? <Input label="自填贸易术语与地点" value={trade.custom} onChange={v => setTrade(v)}/> : <div ref={placeField}><Input label="地点" placeholder={['EXW', 'FOB'].includes(trade.code) ? '起运港或交货地，如 天津' : ['CFR', 'CIF'].includes(trade.code) ? '目的港，如 海防' : '目的地，如 河内'} value={trade.place} onChange={v => setTrade(`${trade.code} ${v}`)}/></div>}
       <Input label="付款方式" placeholder="例如 T/T，30% 预付" value={d.payment ?? ''} onChange={v => editDoc(x => x.payment = v)}/>
       <Input label="交货期" placeholder="例如 收到预付款后 25 天" value={d.leadTime ?? ''} onChange={v => editDoc(x => x.leadTime = v)}/>
@@ -431,18 +474,36 @@ function TermsStep({q, edit, editDoc}: StepProps) {
     <Panel title="折扣与另收费用"><div className="form-grid two">
       {(['discount', 'freight', 'insurance'] as const).map(key => {
         const title = {discount: '折扣', freight: '运费', insurance: '保险费'}[key];
-        return feeVisible(s[key], charges.has(key)) ? <div key={key} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget) && !feeBlurValue(s[key] ?? '')) {
-          if (s[key]) edit(x => x.schemes[0][key] = '');
-          setCharges(previous => { const next = new Set(previous); next.delete(key); return next; });
-        } }}><Input label={`${title}${key === 'discount' ? '金额' : ''}（${q.currency}）`} hint={key === 'discount' ? undefined : '不填就不印'} value={s[key] ?? ''} onChange={v => edit(x => x.schemes[0][key] = v)}/></div> : null;
+        return feeVisible(s[key], charges.has(key)) ? <div key={key} onBlur={e => {
+          const value = s[key] ?? '';
+          if (!e.currentTarget.contains(e.relatedTarget) && value !== feeBlurValue(value)) {
+            setCharges(previous => new Set(previous).add(key));
+            edit(x => { x.schemes[0][key] = feeBlurValue(x.schemes[0][key] ?? ''); });
+          }
+        }}>
+          <Input label={`${title}${key === 'discount' ? '金额' : ''}（${q.currency}）`} hint={key === 'discount' ? undefined : '不填就不印'} value={s[key] ?? ''} onChange={v => {
+            if (!charges.has(key)) setCharges(previous => new Set(previous).add(key));
+            edit(x => x.schemes[0][key] = v);
+          }}/>
+          <Btn quiet onClick={() => {
+            edit(x => x.schemes[0][key] = '');
+            setCharges(previous => { const next = new Set(previous); next.delete(key); return next; });
+          }}>清除{title}</Btn>
+        </div> : null;
       })}</div>
-      {(s.freight?.trim() || s.insurance?.trim()) && ['EXW', 'FOB'].includes(trade.code) && <p className="order-note">填了运费，贸易术语可能应改为 CFR 或 CIF。</p>}
+      {suggestedTrade && <div className="row-actions"><p className="order-note">已填{[s.freight?.trim() && '运费', s.insurance?.trim() && '保险费'].filter(Boolean).join('和')}，请核对贸易术语和目的港。</p><Btn quiet onClick={() => {
+        chooseTrade(suggestedTrade);
+        notify({text: `贸易术语已改为 ${suggestedTrade}，请填写目的港`, kind: 'info'});
+      }}>改为 {suggestedTrade}</Btn></div>}
       {s.fees.map((f, i) => <div className="fee-row" key={f.id} onBlur={e => {
         if (!e.currentTarget.contains(e.relatedTarget) && (f.name !== feeBlurValue(f.name) || f.amount !== feeBlurValue(f.amount))) edit(x => {
           const fee = x.schemes[0].fees.find(fee => fee.id === f.id);
           if (fee) { fee.name = feeBlurValue(fee.name); fee.amount = feeBlurValue(fee.amount); }
         });
-      }}><Input label={`费用 ${i + 1} 名称`} placeholder="例如 国内物流费" value={f.name} onChange={v => edit(x => x.schemes[0].fees[i].name = v)}/><Input label={`费用 ${i + 1} 金额`} value={f.amount} onChange={v => edit(x => x.schemes[0].fees[i].amount = v)}/><IconBtn label={`删除费用 ${i + 1}`} onClick={() => edit(x => x.schemes[0].fees.splice(i, 1))}><Trash/></IconBtn></div>)}
+      }}><Input label={`费用 ${i + 1} 名称`} placeholder="例如 国内物流费" value={f.name} onChange={v => edit(x => x.schemes[0].fees[i].name = v)}/><Input label={`费用 ${i + 1} 金额`} value={f.amount} onChange={v => edit(x => x.schemes[0].fees[i].amount = v)}/><IconBtn label={`删除费用 ${i + 1}`} onClick={() => {
+        edit(x => { x.schemes[0].fees = x.schemes[0].fees.filter(fee => fee.id !== f.id); });
+        notify({text: '已移除费用', actionLabel: '撤销', onAction: () => edit(x => restoreAt(x.schemes[0].fees, f, i))});
+      }}><Trash/></IconBtn></div>)}
       <div className="order-fee-actions">{(['discount', 'freight', 'insurance'] as const).filter(key => !feeVisible(s[key], charges.has(key))).map(key => <Btn key={key} quiet onClick={() => setCharges(previous => new Set(previous).add(key))}>+ {{discount: '折扣', freight: '运费', insurance: '保险费'}[key]}</Btn>)}
       <Btn quiet onClick={() => edit(x => x.schemes[0].fees.push({id: uid(), name: '', amount: ''}))}>+ 其他费用</Btn></div></Panel>
     <Panel title="报价单" note="报价编号、日期和备注只印在报价单上；其他单据在左侧“其他单证”里分别填写。"><DocumentFields q={q} doc="quotation" edit={edit} editDoc={editDoc} bare tradeChanged={tradeChanged}/></Panel>
@@ -455,6 +516,7 @@ function DocTabs({doc, pick, q, preparing}: {doc: DocType; pick: (kind: DocType)
 
 const contractTip = '请填写所有空白项，并由中越贸易律师核实中国出口与越南本地供货涉及的主体资格、税费、适用法律及争议解决条款。此模板为商务草案，不替代法律意见。';
 function DocumentFields({q, doc, edit, editDoc, bare, tradeChanged=false}: StepProps & {doc: DocType; bare?: boolean; tradeChanged?: boolean}) {
+  const {notify} = useStore();
   const d = q.doc!; const e = d.docs![doc];
   const editEntry = (fn: (e: typeof d.docs extends infer R ? R extends Record<DocType, infer E> ? E : never : never) => void) => editDoc(x => fn(x.docs![doc]));
   const text = (label: string, key: 'origin' | 'transport' | 'loadingPlace' | 'destination' | 'vehicle' | 'shipDate' | 'place' | 'inspectionDays' | 'law' | 'forum', extra: {type?: string; placeholder?: string; required?: boolean} = {}) =>
@@ -471,7 +533,11 @@ function DocumentFields({q, doc, edit, editDoc, bare, tradeChanged=false}: StepP
       {e.validUntil !== undefined && <Input label="有效期至" type="date" value={e.validUntil} onChange={v => editEntry(x => x.validUntil = v)}/>}
       {doc === 'commercial' && text('原产地', 'origin')}
     </div></RequiredFields.Provider>;
-  const terms = <>{doc === 'quotation' && tradeChanged && tradeTerm(d.incoterm ?? '') && e.terms[0]?.text !== tradeTerm(d.incoterm ?? '') && <p className="order-note">贸易术语已改为 {parseTrade(d.incoterm ?? '').code}，要同步更新报价条款吗？<Btn quiet onClick={() => editDoc(updateTradeTerm)}>更新</Btn></p>}<NumberedTerms items={e.terms} onChange={items => editEntry(x => x.terms = items)}/></>;
+  const currentTradeTerm = tradeTerm(d.incoterm ?? '');
+  const terms = <>{doc === 'quotation' && tradeChanged && currentTradeTerm && !e.terms.some(term => term.text === currentTradeTerm) && <p className="order-note">贸易术语已改为 {parseTrade(d.incoterm ?? '').code}，要更新报价备注里的贸易条款吗？<Btn quiet onClick={() => editDoc(updateTradeTerm)}>更新</Btn></p>}<NumberedTerms items={e.terms} onChange={items => editEntry(x => x.terms = items)} onRemove={(item, index) => {
+    editEntry(x => { x.terms = x.terms.filter(term => term.id !== item.id); });
+    notify({text: '已移除条款', actionLabel: '撤销', onAction: () => editEntry(x => restoreAt(x.terms, item, index))});
+  }}/></>;
   if (bare) return <>{header}<h3 className="document-subtitle">报价备注</h3>{terms}</>;
   return <>
     <Panel title="单据编号与日期">{header}</Panel>
