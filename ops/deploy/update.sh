@@ -5,10 +5,10 @@ unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy || true
 exec 9>/run/lock/trade-kit-update.lock
 flock -n 9 || exit 0
 repo=/root/repo/trade-kit
-branch=codex/bilingual-local-v1
+branch=main
 base=/var/lib/trade-kit
 install -d -m 700 "$base/releases" /var/backups/trade-kit
-git -C "$repo" fetch origin "$branch"
+git -C "$repo" fetch origin "$branch:refs/remotes/origin/$branch"
 target=$(git -C "$repo" rev-parse "origin/$branch")
 current=$(cat /etc/trade-kit/deployed.sha 2>/dev/null || true)
 if test "$target" = "$current"; then echo "Trade Kit is current: $target"; exit 0; fi

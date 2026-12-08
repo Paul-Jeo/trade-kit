@@ -28,7 +28,7 @@
 ## 模板管理一期踩过的坑（2026-11-19）
 
 - 本机测试启动 PostgreSQL 时，如果报 `could not create shared memory segment: No space left on device`，先检查中断测试留下的共享内存段。本机遇到过残段占满系统上限（`kern.sysv.shmmni=32`）。用 `ipcs -m` 查看共享内存段。确认段属于自己、`NATTCH` 为 0 且来自已停止的测试数据库后，用 `ipcrm -m <段 ID>` 逐个清理，再重跑测试。
-- 上线脚本拉取 `codex/bilingual-local-v1`（见 [ops/deploy/update.sh 第 8 行](ops/deploy/update.sh#L8)）。只推送 `feature/trade-documents` 不会触发上线。
+- 自 2026-12-08 起，上线脚本拉取 `main`（见 [ops/deploy/update.sh 第 8 行](ops/deploy/update.sh#L8)）。功能分支完成后合入 `main` 才会触发上线；只推送 `feature/trade-documents` 或原 `codex/bilingual-local-v1` 不会触发上线。
 
 ## 四期踩过的坑（2026-11-25）
 

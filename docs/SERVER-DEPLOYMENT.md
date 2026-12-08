@@ -7,7 +7,7 @@
 - 正式入口：https://paulzhou.xyz/ 。沿用现有 Cloudflare Tunnel 与 HTTPS 入口。
 - SSH 配置名称：`paulzhou-us`。
 - GitHub 仓库：`Paul-Jeo/trade-kit`。
-- 当前发布分支：`codex/bilingual-local-v1`。`main` 仍只有早期 PRD，不作为本次部署源。
+- 当前发布分支：`main`。2026-12-08 已将原 `codex/bilingual-local-v1` 的完整线上版本快进合入主分支，保留全部提交历史；服务器自动更新跟随 `main`。
 - 服务器源码：`/root/repo/trade-kit`。
 - 版本目录：`/var/lib/trade-kit/releases/<commit>`，`current` 指向已运行版本。
 - 外部配置：`/etc/trade-kit`；数据库连接文件在其 `secrets` 子目录。
@@ -26,6 +26,8 @@
 为避免无人值守变更数据库结构，`server/migrations.sql`、`compose.yaml` 或 `ops/init-app-role.sql` 变化时暂停自动部署，保持正在运行的版本。此类更新需先进行迁移或容器配置评审，再由维护人员更新。非快进历史和服务端工作区修改也会拒绝自动覆盖。
 
 源文件位于 `ops/deploy/`；服务器安装的是已审阅副本，修改运维脚本后需要显式重新安装，不会自动执行仓库中的新运维脚本。
+
+日常发布流程为：功能分支开发并验证 → 合入 `main` → 服务器定时检查并部署。原 `codex/bilingual-local-v1` 保留作为历史分支，不再作为发布入口。更新脚本使用明确的远端引用拉取 `main`，也适用于最初仅拉取旧发布分支的服务器仓库。
 
 ```sh
 systemctl status trade-kit-update.timer
