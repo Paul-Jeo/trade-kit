@@ -654,13 +654,13 @@ def render_modern(q,target):
 FORMAL_VI={
  '货物明细':'Chi tiết hàng hóa','大写金额':'Số tiền bằng chữ','盖章处':'Đóng dấu',
  '签字':'Chữ ký','港口':'Cảng','起运与目的地':'Tuyến vận chuyển',
- '原产地声明':'Tuyên bố xuất xứ','邮箱':'Email',
+ '原产地声明':'Tuyên bố xuất xứ','邮箱':'Email','WhatsApp':'WhatsApp',
  '统一社会信用代码':'Mã số doanh nghiệp','企业注册号':'Mã số doanh nghiệp',
  '货值':'Giá trị hàng hóa','发票总额':'Tổng giá trị hóa đơn','报价合计':'Tổng báo giá',
  '当地联系方':'Đầu mối liên hệ tại địa phương',
 }
 FORMAL_EN={'编号':'NO.','日期':'DATE','有效期至':'VALID UNTIL','PI 编号':'PI NO.','合同号':'S/C NO.','发票号':'INVOICE NO.',
- '地址':'ADDRESS','电话':'TEL','联系人':'CONTACT','邮箱':'EMAIL','税号/注册号':'TAX ID',
+ '地址':'ADDRESS','电话':'TEL','联系人':'CONTACT','邮箱':'EMAIL','WhatsApp':'WhatsApp','税号/注册号':'TAX ID',
  '卖方':'SELLER','买方':'BUYER','客户':'TO','收货人':'CONSIGNEE','发货人':'SHIPPER',
  '交易条件':'TERMS','币种':'CURRENCY','贸易术语':'INCOTERM','付款方式':'PAYMENT','交货期':'LEAD TIME',
  '运输信息':'SHIPMENT','运输方式':'VIA','车牌号/船名航次':'VEHICLE / VESSEL','发货日期':'SHIP DATE',
@@ -675,29 +675,29 @@ FORMAL_EN={'编号':'NO.','日期':'DATE','有效期至':'VALID UNTIL','PI 编�
  '越南业务联系方':'VIETNAM CONTACT','当地联系方':'LOCAL CONTACT','统一社会信用代码':'REGISTRATION NO.','企业注册号':'REGISTRATION NO.'}
 # English, Spanish, German and French print only in the formal layout of the four order documents.
 # Every label the formal layout prints has an entry in each language (checked by tests).
-FORMAL_KEYS=('地址','联系人','电话','Zalo','邮箱','统一社会信用代码','企业注册号','编号','日期','PI 编号','合同号','发票号','有效期至',
+FORMAL_KEYS=('地址','联系人','电话','Zalo','WhatsApp','邮箱','统一社会信用代码','企业注册号','编号','日期','PI 编号','合同号','发票号','有效期至',
  '卖方','发货人','买方确认','签字','盖章处','越南业务联系方','当地联系方','收货人','买方','币种','贸易术语','付款方式','交货期','原产地','交易条件',
  '运输信息','运输方式','车牌号/船名航次','发货日期','港口','起运与目的地','起运地','目的地','唛头','装箱明细','货物明细','条款与说明',
  '序号','图片','品名','型号','规格与配件','HS 编码','数量','单价','金额','包装','纸箱尺寸','箱数','体积','毛重','净重',
  '合计','小计','货值','折扣','运费','保险费','报价合计','发票总额','大写金额','收款银行信息','收款人','银行账号','开户银行','SWIFT','银行地址','备注','原产地声明')
 def formal_table_of(*values):return dict(zip(FORMAL_KEYS,values))
 FORMAL_FOREIGN={
- 'en':formal_table_of('Address','Contact','Tel','Zalo','Email','Registration No.','Registration No.','No.','Date','PI No.','S/C No.','Invoice No.','Valid until',
+ 'en':formal_table_of('Address','Contact','Tel','Zalo','WhatsApp','Email','Registration No.','Registration No.','No.','Date','PI No.','S/C No.','Invoice No.','Valid until',
   'Seller','Shipper','Accepted by buyer','Signature','Company seal','Vietnam contact','Local contact','Consignee','Buyer','Currency','Incoterm','Payment terms','Lead time','Origin','Terms of sale',
   'Shipment','Transport','Vehicle / vessel','Ship date','Ports','Route','From','To','Shipping marks','Packing details','Description of goods','Terms & conditions',
   'No.','Photo','Description','Model','Specification','HS code','Qty','Unit price','Amount','Package','Carton size (cm)','Cartons','Volume (CBM)','G.W. (kg)','N.W. (kg)',
   'Total','Subtotal','Goods value','Discount','Freight','Insurance','Quotation total','Invoice total','Amount in words','Beneficiary bank','Beneficiary','Account no.','Bank','SWIFT','Bank address','Remarks','Declaration of origin'),
- 'es':formal_table_of('Dirección','Contacto','Teléfono','Zalo','Correo electrónico','N.º de registro','N.º de registro','Número','Fecha','N.º de PI','N.º de contrato','N.º de factura','Válido hasta',
+ 'es':formal_table_of('Dirección','Contacto','Teléfono','Zalo','WhatsApp','Correo electrónico','N.º de registro','N.º de registro','Número','Fecha','N.º de PI','N.º de contrato','N.º de factura','Válido hasta',
   'Vendedor','Expedidor','Aceptado por el comprador','Firma','Sello de la empresa','Contacto en Vietnam','Contacto local','Destinatario','Comprador','Moneda','Incoterm','Forma de pago','Plazo de entrega','Origen','Condiciones de venta',
   'Envío','Medio de transporte','Matrícula / buque y viaje','Fecha de envío','Puertos','Ruta','Lugar de salida','Destino','Marcas de envío','Detalle de embalaje','Descripción de la mercancía','Términos y condiciones',
   'N.º','Foto','Descripción','Modelo','Especificaciones','Código HS','Cantidad','Precio unitario','Importe','Embalaje','Medidas de la caja','Cajas','Volumen','Peso bruto','Peso neto',
   'Total','Subtotal','Valor de la mercancía','Descuento','Flete','Seguro','Total de la cotización','Total de la factura','Importe en letras','Datos bancarios','Beneficiario','N.º de cuenta','Banco','SWIFT','Dirección del banco','Observaciones','Declaración de origen'),
- 'de':formal_table_of('Adresse','Ansprechpartner','Telefon','Zalo','E-Mail','Registernummer','Registernummer','Nummer','Datum','PI-Nr.','Vertrags-Nr.','Rechnungs-Nr.','Gültig bis',
+ 'de':formal_table_of('Adresse','Ansprechpartner','Telefon','Zalo','WhatsApp','E-Mail','Registernummer','Registernummer','Nummer','Datum','PI-Nr.','Vertrags-Nr.','Rechnungs-Nr.','Gültig bis',
   'Verkäufer','Versender','Bestätigt vom Käufer','Unterschrift','Firmenstempel','Ansprechpartner in Vietnam','Ansprechpartner vor Ort','Empfänger','Käufer','Währung','Incoterm','Zahlungsbedingungen','Lieferzeit','Ursprungsland','Verkaufsbedingungen',
   'Versand','Versandart','Kennzeichen / Schiff und Reise','Versanddatum','Häfen','Route','Versandort','Bestimmungsort','Versandmarkierung','Verpackungsdetails','Warenbeschreibung','Bedingungen und Hinweise',
   'Pos.','Bild','Bezeichnung','Modell','Spezifikation','HS-Code','Menge','Einzelpreis','Betrag','Verpackung','Kartonmaße','Kartons','Volumen','Bruttogewicht','Nettogewicht',
   'Summe','Zwischensumme','Warenwert','Rabatt','Fracht','Versicherung','Angebotssumme','Rechnungsbetrag','Betrag in Worten','Bankverbindung','Begünstigter','Kontonummer','Bank','SWIFT','Bankadresse','Bemerkungen','Ursprungserklärung'),
- 'fr':formal_table_of('Adresse','Contact','Téléphone','Zalo','E-mail',"N° d'immatriculation","N° d'immatriculation",'Numéro','Date','N° de PI','N° de contrat','N° de facture',"Valable jusqu'au",
+ 'fr':formal_table_of('Adresse','Contact','Téléphone','Zalo','WhatsApp','E-mail',"N° d'immatriculation","N° d'immatriculation",'Numéro','Date','N° de PI','N° de contrat','N° de facture',"Valable jusqu'au",
   'Vendeur','Expéditeur',"Bon pour accord de l'acheteur",'Signature',"Cachet de l'entreprise",'Contact au Vietnam','Contact local','Destinataire','Acheteur','Devise','Incoterm','Conditions de paiement','Délai de livraison','Origine','Conditions de vente',
   'Expédition','Mode de transport','Immatriculation / navire et voyage',"Date d'expédition",'Ports','Itinéraire','Lieu de départ','Destination',"Marques d'expédition",'Détail du colisage','Désignation des marchandises','Conditions et remarques',
   'N°','Photo','Désignation','Modèle','Spécifications','Code SH','Quantité','Prix unitaire','Montant','Emballage','Dimensions du carton','Cartons','Volume','Poids brut','Poids net',
@@ -1012,7 +1012,9 @@ class FormalLayout:
         brand=[formal_p(name,14.25,serif=True,leading=19.5)] if name.strip() else []
         if vi_name:brand.extend([Spacer(1,.75),formal_p(vi_name.upper(),6.375,True,color=self.c['ink-muted'],tracking=6.375*.14,leading=9)])
         contacts=[]
-        for label,key in [('地址','address'),('联系人','contact'),('电话','phone'),('Zalo','zalo'),('邮箱','email')]:
+        contact_fields=[('地址','address'),('联系人','contact'),('电话','phone'),('Zalo','zalo'),('邮箱','email')]
+        if (company.get('whatsapp') or '').strip():contact_fields.insert(4,('WhatsApp','whatsapp'))
+        for label,key in contact_fields:
             if company.get(key):
                 labeltext=label if contract and not labels else formal_local(label)
                 if labels and key=='address':labeltext=labels[1]['address']
@@ -1165,15 +1167,21 @@ def check_formal_input(q):
 def formal_intro(layout):
     q=layout.q;c=layout.c;d=q['doc'];co=q['company'];cur=q['currency']
     story=layout.header()
-    def party(label,name,address,contact='',phone='',registration=''):
+    def party(label,name,address,contact='',phone='',registration='',note=''):
         content=[]
         if name.strip():content.extend([formal_p(name,8.25,True,leading=12),Spacer(1,1.5)])
         if address.strip():content.append(formal_p(address,7.5,color=c['ink-muted'],leading=11.25))
         attn=' · '.join(x for x in (contact,phone) if x.strip())
         if attn:content.append(formal_p(('Attn. ' if contact.strip() else '')+attn,7.5,color=c['ink-muted'],leading=11.25))
         if registration.strip():content.append(formal_p('Tax ID '+registration,7.5,color=c['ink-muted'],leading=11.25))
+        if note.strip():content.append(formal_p(note,7.5,color=c['ink-muted'],leading=11.25))
         return [formal_label(label),Spacer(1,4.5)]+content if content else []
     contact=party(partner_label(d['seller']),co.get('partner',''),co.get('partnerAddress',''))
+    if DOC=='quotation' and not contact:
+        loading=d.get('loadingPlace','').strip()
+        port_sep='：' if LANGUAGE=='zh' else ': '
+        port_note=(formal_local('起运地')+port_sep+loading) if loading else ''
+        contact=party('卖方',co.get('name',''),co.get('address',''),note=port_note)
     buyer=party('收货人' if DOC in ('commercial','packing') else '买方',q['customer'],d.get('buyerAddress',''),q['customerContact'],q['phone'],d.get('buyerRegistration',''))
     terms=[item for label,value in [('币种',cur),('贸易术语',d.get('incoterm','')),('付款方式',d.get('payment','')),('交货期',d.get('leadTime','')),('原产地',d.get('origin',''))] for item in layout.kv(label,value)] if DOC not in ('quotation','packing') else []
     story+=layout.panels([contact,buyer] if DOC=='quotation' else [buyer,[formal_label('交易条件'),Spacer(1,4.5)]+terms if terms else []])+[Spacer(1,15)]
@@ -1214,6 +1222,7 @@ def render_formal(q,target):
         story+=layout.panels(columns,separate=True,weights=[1.3,1,1])+([Spacer(1,15)] if columns else [])
     story.append(layout.section(1,'装箱明细' if packing else '货物明细'))
     products=q['schemes'][0]['products'];s=q['schemes'][0];summary=q.get('_packing')
+    hide_total=DOC=='quotation' and s.get('hideTotal')
     if packing and (not summary or len(summary['rows'])!=len(products)):raise ValueError('缺少装箱计算结果')
     has_image=d.get('showImages',True) and any(p.get('image') for p in products)
     defaults=[('index','序号',28),('image','图片',40),('name','品名',90),('model','型号',60),('spec','规格与配件',85),('hs','HS 编码',65),('quantity','数量',60),('price','单价',62),('amount','金额',72)]
@@ -1277,23 +1286,26 @@ def render_formal(q,target):
                 cell=formal_p(value,max(6,size))
             row.append(cell)
         rows.append(row)
-    totals={'index':'','name':formal_local('合计'),'quantity':' / '.join(num(v)+' '+u for u,v in quantity.items()),'amount':formal_money(subtotal,cur)}
-    if packing:
-        totals.update(summary['totals'])
-        if foreign():
-            for key in packing_measures:
-                if totals[key]:totals[key]=num(totals[key])
-            if totals['quantity']:
-                # The packing summary supplies an English-formatted count followed by the unit.
-                count,separator,unit=totals['quantity'].partition(' ')
-                totals['quantity']=num(count.replace(',',''))+separator+unit
-    rows.append([formal_p(totals.get(key,''),7.125,True,align=TA_LEFT if key=='name' else TA_RIGHT) for key,_,_ in cols])
+    item_style=[('BACKGROUND',(0,0),(-1,0),c['navy-deep']),('LINEBELOW',(0,1),(-1,-1),.5,c['rule'])]
+    if not hide_total:
+        totals={'index':'','name':formal_local('合计'),'quantity':' / '.join(num(v)+' '+u for u,v in quantity.items()),'amount':formal_money(subtotal,cur)}
+        if packing:
+            totals.update(summary['totals'])
+            if foreign():
+                for key in packing_measures:
+                    if totals[key]:totals[key]=num(totals[key])
+                if totals['quantity']:
+                    # The packing summary supplies an English-formatted count followed by the unit.
+                    count,separator,unit=totals['quantity'].partition(' ')
+                    totals['quantity']=num(count.replace(',',''))+separator+unit
+        rows.append([formal_p(totals.get(key,''),7.125,True,align=TA_LEFT if key=='name' else TA_RIGHT) for key,_,_ in cols])
+        item_style.extend([('BACKGROUND',(0,-1),(-1,-1),c['paper-tint']),('LINEABOVE',(0,-1),(-1,-1),1,c['rule-strong'])])
     if cols:
-        itemtable=formal_table(rows,widths,[('BACKGROUND',(0,0),(-1,0),c['navy-deep']),('LINEBELOW',(0,1),(-1,-1),.5,c['rule']),('BACKGROUND',(0,-1),(-1,-1),c['paper-tint']),('LINEABOVE',(0,-1),(-1,-1),1,c['rule-strong'])],repeat=1,pad=4.5)
+        itemtable=formal_table(rows,widths,item_style,repeat=1,pad=4.5)
         story.extend([itemtable,Spacer(1,9)])
     closing=[]
     if not packing:
-        story.append(formal_totals(layout,subtotal))
+        if not hide_total:story.append(formal_totals(layout,subtotal))
     else:
         tt=summary['totals'];stats=[]
         for label,key,unit in [('箱数','cartons','CTNS'),('净重','netWeight','KG'),('毛重','grossWeight','KG'),('体积','volume','CBM')]:

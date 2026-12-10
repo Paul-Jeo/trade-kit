@@ -1,5 +1,6 @@
 """Database-free formal PDF regression tests."""
 import copy,importlib.util,json,os,subprocess,sys,tempfile,unittest
+from io import BytesIO
 from pathlib import Path
 from pypdf import PdfReader
 spec=importlib.util.spec_from_file_location('renderer','server/pdf/render.py');r=importlib.util.module_from_spec(spec);spec.loader.exec_module(r)
@@ -13,6 +14,55 @@ class FormalTests(unittest.TestCase):
                 self.assertIn('Zalo',text);self.assertIn('+84 14783184703',text)
                 q['company']['zalo']=''
                 self.assertNotIn('Zalo',''.join(self.render(q)))
+
+    def test_whatsapp_is_optional_in_all_formal_languages(self):
+        for language in ('zh','vi','en','es','de','fr'):
+            with self.subTest(language=language):
+                q=self.fixture('quotation');q['_language']=language
+                q['company']['zalo']='+84 14783184703'
+                default=self.render_pdf(q)
+                self.assertNotIn('WhatsApp',''.join(self.pdf_text(default)))
+                q['company']['whatsapp']=''
+                self.assertEqual(self.render_pdf(q),default)
+                q['company']['whatsapp']='+86 181 2785 8418'
+                text=' '.join(''.join(self.render(q)).split())
+                self.assertIn('WhatsApp +86 181 2785 8418',text)
+                self.assertIn('Zalo +84 14783184703',text)
+
+    def test_hide_total_only_affects_formal_quotation(self):
+        q=self.fixture('quotation');q['_language']='en'
+        s=q['schemes'][0]
+        default=self.render_pdf(q)
+        text=''.join(self.pdf_text(default))
+        for label in ('Total 18,000','Subtotal 6,810.00','Quotation total USD 6,910.00'):
+            self.assertIn(label,text)
+        s['hideTotal']=False
+        self.assertEqual(self.render_pdf(q),default)
+        s['hideTotal']=True
+        text=''.join(self.render(q))
+        for value in ('1,750.00','3,200.00'):
+            self.assertIn(value,text)
+        for value in ('Total','Subtotal','Quotation total','18,000','6,810.00','6,910.00'):
+            self.assertNotIn(value,text)
+
+        for kind,layout in (('proforma','formal'),('quotation','dongming')):
+            with self.subTest(kind=kind,layout=layout):
+                other=self.fixture(kind);other['template']['layout']=layout
+                default=self.render_pdf(other)
+                other['schemes'][0]['hideTotal']=True
+                self.assertEqual(self.render_pdf(other),default)
+
+    def test_english_pv_quotation_is_one_page(self):
+        q=json.loads(Path('design/formal/quotation-pv-en.json').read_text())
+        pages=self.render(q)
+        self.assertEqual(len(pages),1)
+        text=''.join(pages[0].split())
+        for value in ('WhatsApp+8618127858418','JAM66D50-645/GB','LR8-66HGD-620M','1,008pcs','1,044pcs',
+                      '56.76','55.18','57,214.08','57,607.92','Packing','Power','UnitPrice/W'):
+            self.assertIn(value,text)
+        for term in q['sharedTerms']:
+            self.assertIn(''.join(term['text'].split()),text)
+        self.assertNotIn('114,822.00',text)
 
     def test_dongming_product_columns_and_charges(self):
         for kind in ('quotation','proforma','commercial'):
@@ -117,11 +167,15 @@ class FormalTests(unittest.TestCase):
             with self.assertRaises(ValueError):r.amount_in_words(amount,'USD')
     def fixture(self,name):
         q=json.loads(Path('design/formal/'+name+'.json').read_text());q['template']['layout']='formal';return q
-    def render(self,q,env=None):
+    def render_pdf(self,q,env=None):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/'quote.pdf'
             subprocess.run([sys.executable,'server/pdf/render.py',str(p)],input=json.dumps(q),text=True,capture_output=True,check=True,env=env)
-            return [page.extract_text() for page in PdfReader(p).pages]
+            return p.read_bytes()
+    def pdf_text(self,pdf):
+        return [page.extract_text() for page in PdfReader(BytesIO(pdf)).pages]
+    def render(self,q,env=None):
+        return self.pdf_text(self.render_pdf(q,env))
     def test_packing_uses_supplied_totals_and_no_money(self):
         q=self.fixture('packing');q['_packing']['totals']['cartons']='12345'
         text=''.join(self.render(q));self.assertIn('12,345',text)
@@ -185,6 +239,16 @@ class FormalTests(unittest.TestCase):
                 self.assertNotIn('COMPANY',text)
                 (self.assertNotIn if kind=='quotation' else self.assertIn)('Signature',text)
             else:self.assertIn('盖章处',text)
+
+    def test_quotation_falls_back_to_seller_panel_when_partner_empty(self):
+        for language,seller_marker,port_marker in (('zh','卖方','起运地：上海港'),('en','Seller','From: Shanghai')):
+            q=self.fixture('quotation');q['_language']=language
+            q['company']['partner']='';q['company']['partnerAddress']=''
+            q['doc']['loadingPlace']='上海港' if language=='zh' else 'Shanghai'
+            text=''.join(self.render(q))
+            self.assertIn(seller_marker,text)
+            self.assertIn(port_marker,text)
+            self.assertNotIn('VIETNAM CONTACT',text)
 
     def test_contract_clauses_unchanged(self):
         q=self.fixture('contract');formal=''.join(self.render(q));q['template'].pop('layout');old=''.join(self.render(q))

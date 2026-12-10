@@ -1,0 +1,110 @@
+{
+  "id": "quotation-pv-en",
+  "number": "QT-PV-001",
+  "title": "",
+  "date": "2026-12-08",
+  "_language": "en",
+  "docType": "quotation",
+  "customer": "Example Solar Projects Ltd.",
+  "customerContact": "",
+  "phone": "",
+  "currency": "USD",
+  "mode": "order",
+  "company": {
+    "name": "Example Solar Trading Co., Ltd.",
+    "address": "Qingdao, China",
+    "contact": "Sales Team",
+    "phone": "",
+    "zalo": "",
+    "whatsapp": "+86 181 2785 8418",
+    "email": "sales@example.test",
+    "partner": "",
+    "partnerAddress": ""
+  },
+  "template": {
+    "id": "formal-pv-en",
+    "name": "Formal Solar Module Quotation",
+    "description": "",
+    "layout": "formal",
+    "accent": "#194D85",
+    "status": "published",
+    "version": 1,
+    "fields": [],
+    "sections": [],
+    "paper": "portrait"
+  },
+  "schemes": [
+    {
+      "id": "pv-options",
+      "name": "",
+      "condition": "",
+      "trade": "",
+      "terms": "",
+      "hideTotal": true,
+      "productColumns": [
+        {"key": "index", "label": "No."},
+        {"key": "name", "label": "Description"},
+        {"key": "model", "label": "Model"},
+        {"key": "pv-packing", "label": "Packing", "type": "text"},
+        {"key": "pv-power", "label": "Power", "type": "text"},
+        {"key": "quantity", "label": "Qty"},
+        {"key": "pv-price-w", "label": "Unit Price/W", "type": "text"},
+        {"key": "price", "label": "Unit Price USD"},
+        {"key": "amount", "label": "Amount USD"}
+      ],
+      "products": [
+        {
+          "id": "ja-solar",
+          "name": "JA Solar",
+          "model": "JAM66D50-645/GB",
+          "spec": "",
+          "quantity": "1008",
+          "unit": "pcs",
+          "price": "56.76",
+          "image": "",
+          "extras": [
+            {"id": "ja-packing", "columnKey": "pv-packing", "label": "Packing", "type": "text", "value": "Palletized"},
+            {"id": "ja-power", "columnKey": "pv-power", "label": "Power", "type": "text", "value": "645 W"},
+            {"id": "ja-price-w", "columnKey": "pv-price-w", "label": "Unit Price/W", "type": "text", "value": "0.088 USD/W"}
+          ]
+        },
+        {
+          "id": "longi",
+          "name": "LONGi",
+          "model": "LR8-66HGD-620M",
+          "spec": "",
+          "quantity": "1044",
+          "unit": "pcs",
+          "price": "55.18",
+          "image": "",
+          "extras": [
+            {"id": "longi-packing", "columnKey": "pv-packing", "label": "Packing", "type": "text", "value": "Palletized"},
+            {"id": "longi-power", "columnKey": "pv-power", "label": "Power", "type": "text", "value": "620 W"},
+            {"id": "longi-price-w", "columnKey": "pv-price-w", "label": "Unit Price/W", "type": "text", "value": "0.089 USD/W"}
+          ]
+        }
+      ],
+      "fees": [],
+      "discount": "",
+      "extras": []
+    }
+  ],
+  "sharedTerms": [
+    {"id": "delivery-terms", "text": "Price basis: USD, FOB Qingdao (Incoterms 2020). Each line is a separate offer."},
+    {"id": "payment-terms", "text": "Payment: 30% deposit by bank transfer, with the 70% balance due before shipment."},
+    {"id": "lead-time", "text": "Lead time: 15 to 20 days after receipt of the deposit."},
+    {"id": "validity", "text": "Validity: 7 days from the quotation date."}
+  ],
+  "extras": [],
+  "revision": 1,
+  "previewRevision": 0,
+  "updated": "2026-12-08T00:00:00.000Z",
+  "demo": false,
+  "doc": {
+    "seller": "example-solar",
+    "sellerRegistration": "",
+    "buyerAddress": "",
+    "buyerRegistration": "",
+    "validUntil": "2026-12-15"
+  }
+}
