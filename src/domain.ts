@@ -63,6 +63,7 @@ export type CustomTemplateConfig = {
   html?: string;
   xlsxBase64?: string;
   xlsxAssetId?: string;
+  coverImageId?: string;
   fieldMappings?: TemplateFieldMapping[];
   builtinId?: string;
   bilingualLabels?: boolean;

@@ -1,5 +1,5 @@
 import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
-import {join} from 'node:path';
+import {join, resolve} from 'node:path';
 import {customTemplateFor, docTypes} from '../src/company-templates.ts';
 import {layoutLanguages, newCompany} from '../src/companies.ts';
 import {companyDocumentLayout, docPrefixes, createOrder} from '../src/documents.ts';
@@ -113,10 +113,19 @@ export async function renderTemplateExample(body: unknown, signal: AbortSignal, 
   const dir = await mkdtemp(join(pdfRoot, 'template-preview-'));
   try {
     const file = join(dir, 'preview.pdf');
-    const rendered = custom ? await renderCustomTemplate(input, docType, template, file, signal, '1.25', xlsx) : undefined;
+    const rendered = custom ? await renderCustomTemplate(input, docType, template, file, signal, '1.6', xlsx) : undefined;
     if (verifyVisual) await checkVisualPreview(file, buildCustomTemplateContext(input, docType, template), signal);
-    if (format === 'images' && rendered) {
-      return await Promise.all(rendered.pages.slice(0, 4).map(async page => ({
+    if (format === 'images') {
+      if (rendered) {
+        return await Promise.all(rendered.pages.slice(0, 4).map(async page => ({
+          width: page.width, height: page.height, src: 'data:image/png;base64,' + (await readFile(join(dir, page.file))).toString('base64'),
+        })));
+      }
+      await runPdfRenderer(input, file, signal, '1');
+      const pngMeta = JSON.parse(await runTemplateProgram(templatePython, [resolve('server/pdf/pdf_to_png.py'), file, '1.6'], signal)) as {
+        pages: {file: string; width: number; height: number}[];
+      };
+      return await Promise.all(pngMeta.pages.slice(0, 4).map(async page => ({
         width: page.width, height: page.height, src: 'data:image/png;base64,' + (await readFile(join(dir, page.file))).toString('base64'),
       })));
     }
@@ -131,5 +140,18 @@ export async function previewCompanyTemplate(body: unknown, signal: AbortSignal)
   return pdf;
 }
 
-export const templatePreviewMiddleware = () => templatePost('/api/template-preview', 16 * 1024 * 1024, failedPreview, previewCompanyTemplate);
+export async function previewCompanyTemplateRequest(body: unknown, signal: AbortSignal) {
+  const format = body && typeof body === 'object' ? (body as {format?: unknown}).format : undefined;
+  if (format !== undefined && format !== 'pdf' && format !== 'images') {
+    throw new ApiError(400, '请选择有效的预览格式。');
+  }
+  if (format === 'images') {
+    const pages = await renderTemplateExample(body, signal, 'images');
+    if (Buffer.isBuffer(pages)) throw new Error(failedPreview);
+    return {pages};
+  }
+  return previewCompanyTemplate(body, signal);
+}
+
+export const templatePreviewMiddleware = () => templatePost('/api/template-preview', 16 * 1024 * 1024, failedPreview, previewCompanyTemplateRequest);
 export const templatePreviewApi = () => templateApi('template-preview-api', templatePreviewMiddleware);

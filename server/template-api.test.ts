@@ -7,7 +7,8 @@ import {createOrder} from '../src/documents.ts';
 import {create, pickIntoOrder} from '../src/product-library.ts';
 import {edit, upsert} from '../src/glossary.ts';
 import {translateTemplateLabels} from './template-labels-api.ts';
-import {previewCompanyTemplate} from './template-preview-api.ts';
+import {previewCompanyTemplate, previewCompanyTemplateRequest} from './template-preview-api.ts';
+import {validCustomTemplate} from './custom-template-validation.ts';
 import {translationBudget} from './translation-budget.ts';
 import {store} from './store.ts';
 import {ApiError, validateData} from './validation.ts';
@@ -52,6 +53,22 @@ test('example PDFs render directly without reading or writing workspace tables',
     const pdf = await previewCompanyTemplate({template, docType, language}, new AbortController().signal);
     assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
   }
+  // Image preview format works for both standard formal and factory builtin templates
+  for (const [template, docType, language] of [
+    [presetCompanyTemplates()[0], 'quotation', 'zh'],
+    [presetCompanyTemplates().find(item => item.id === 'preset-factory-grid')!, 'proforma', 'en'],
+  ] as const) {
+    const res = await previewCompanyTemplateRequest({template, docType, language, format: 'images'}, new AbortController().signal);
+    assert.ok(!Buffer.isBuffer(res) && Array.isArray(res.pages) && res.pages.length >= 1);
+    assert.match(res.pages[0].src, /^data:image\/png;base64,/);
+    assert.ok(res.pages[0].width > 100 && res.pages[0].height > 100);
+  }
+  await assert.rejects(
+    previewCompanyTemplateRequest({template: presetCompanyTemplates()[0], docType: 'quotation', language: 'zh', format: 'svg'}, new AbortController().signal),
+    {status: 400},
+  );
+  assert.equal(validCustomTemplate({engine: 'html', sourceKind: 'builtin', builtinId: 'factory-grid', coverImageId: 'a'.repeat(64)}), true);
+  assert.equal(validCustomTemplate({engine: 'html', sourceKind: 'builtin', builtinId: 'factory-grid', coverImageId: 'bad-id'}), false);
   assert.equal(query.mock.callCount(), 0);
   assert.equal(migrate.mock.callCount(), 0);
 });

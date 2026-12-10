@@ -15,7 +15,7 @@ import {mapWorkbook, templateMappingLabel, workbookMappingPrompt, type WorkbookI
 import {renderTemplateExample} from './template-preview-api.ts';
 import {translationBudget} from './translation-budget.ts';
 import {ApiError} from './validation.ts';
-import {persistTemplateXlsx, templateXlsxMime} from './asset-store.ts';
+import {persistImage, persistTemplateXlsx, templateXlsxMime} from './asset-store.ts';
 import {store, workspaceId, type Store} from './store.ts';
 
 const failure = '这份文件还没转成模板。请检查文件能否打开，再试一次。';
@@ -248,13 +248,36 @@ export async function importCompanyTemplate(body: unknown, signal: AbortSignal, 
     previewPages = await preview();
   }
   if (Buffer.isBuffer(previewPages)) throw new Error(failure);
-  if (db && template.customTemplate?.xlsxBase64) {
-    const {xlsxBase64, ...customTemplate} = template.customTemplate;
-    const bytes = decodeTemplateBase64(xlsxBase64, customXlsxLimit);
-    await db.migrate();
-    signal.throwIfAborted();
-    const xlsxAssetId = await db.transaction(c => persistTemplateXlsx(c, workspaceId, bytes));
-    template = {...template, customTemplate: {...customTemplate, xlsxAssetId}};
+  if (db && template.customTemplate) {
+    const xlsxBytes = template.customTemplate.xlsxBase64
+      ? decodeTemplateBase64(template.customTemplate.xlsxBase64, customXlsxLimit)
+      : undefined;
+    const coverSrc = previewPages[0]?.src;
+    if (xlsxBytes || coverSrc) {
+      await db.migrate();
+      signal.throwIfAborted();
+      const xlsxAssetId = xlsxBytes
+        ? await db.transaction(c => persistTemplateXlsx(c, workspaceId, xlsxBytes))
+        : undefined;
+      let coverImageId: string | undefined;
+      if (coverSrc) {
+        try {
+          signal.throwIfAborted();
+          coverImageId = (await db.transaction(c => persistImage(c, workspaceId, coverSrc))).id;
+        } catch {
+          // Cover persistence is best-effort; never fail template import or poison xlsx transaction.
+        }
+      }
+      const {xlsxBase64: _dropped, ...restCustom} = template.customTemplate;
+      template = {
+        ...template,
+        customTemplate: {
+          ...restCustom,
+          ...(xlsxAssetId ? {xlsxAssetId} : {}),
+          ...(coverImageId ? {coverImageId} : {}),
+        },
+      };
+    }
   }
   return {template, fieldMappings, previewPages, warnings};
 }
