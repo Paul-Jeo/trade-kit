@@ -1,5 +1,5 @@
 /* Quotation workspace: scoped so the existing document/template styles stay intact. */
-.workbench-shell { --blue:#d92b21; --ink:#202020; --muted:#666666; --border:#e2e2e2; background:#f5f5f5; overflow-x:clip; }
+.workbench-shell { --blue:var(--brand, #1d4ed8); --ink:var(--ink, #0d253d); --muted:var(--muted, #5c687a); --border:var(--border, #e3e8ee); background:var(--bg, #f6f8fb); overflow-x:clip; }
 .workbench-shell .main-shell {margin-left:188px; min-height:100dvh;}
 .app-sidebar {position:fixed;top:0;left:0;bottom:0;width:188px;z-index:30;display:flex;flex-direction:column;background:#fff;border-right:1px solid var(--border);padding:18px 12px;}
 .app-wordmark {font-size:18px;font-weight:650;color:#202020;letter-spacing:.3px;white-space:nowrap;padding:0 10px 20px;}
@@ -13,7 +13,7 @@
 .workbench-shell .page-heading h1 {font-size:24px;}
 .workbench-shell .records td {padding:18px 20px;font-size:13px;}
 .workbench-shell .records th {font-size:12px;}
-.workbench-shell .btn.primary:hover {background:#bc241c;border-color:#bc241c;}
+.workbench-shell .btn.primary:hover {background:var(--brand-hover, #1e40af);border-color:var(--brand-hover, #1e40af);}
 .workbench-heading {display:flex;align-items:center;justify-content:space-between;gap:20px;padding:14px 24px;background:#fff;border-bottom:1px solid var(--border);min-height:68px;}
 .workbench-title {display:flex;align-items:center;gap:14px;min-width:0;}
 .workbench-title h1 {font-size:20px;letter-spacing:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
@@ -148,7 +148,7 @@
 .workbench-shell .group-collapse {border:0;background:transparent;display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left;padding:0;min-width:0;flex:1;}
 .group-collapse strong {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .group-collapse small {font-size:11px;color:#666;font-weight:400;white-space:nowrap;}
-.group-collapse svg {transition:transform .15s;}
+.group-collapse svg {transition:transform var(--t-quick, 160ms) var(--e-move, cubic-bezier(.32, .72, 0, 1));}
 .group-collapse[aria-expanded=true] svg {transform:rotate(180deg);}
 .workbench-group-heading .group-name {flex:1;}
 .workbench-group-heading .group-name label>span {position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden;}
@@ -243,7 +243,7 @@
 .live-translation .live-paper-scroll {overflow:auto;}
 @media(max-width:760px){.live-translation .live-pdf{min-height:0;}}
 /* Authentication belongs to Trade Kit, with the same restrained application palette. */
-.account-screen {--blue:#d92b21;--ink:#202020;--muted:#606060;--border:#dedede;background:#f5f5f5;color:#202020;}
+.account-screen {--blue:var(--brand, #1d4ed8);--ink:var(--ink, #0d253d);--muted:var(--muted, #5c687a);--border:var(--border, #e3e8ee);background:var(--bg, #f6f8fb);color:var(--ink, #0d253d);}
 .account-screen .account-card {border:0;border-radius:4px;box-shadow:none;}
 .account-screen .account-brand {color:#202020;}
 .account-screen .account-brand span,.account-screen .account-card>p {color:#606060;}

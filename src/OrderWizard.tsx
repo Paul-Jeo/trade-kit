@@ -23,9 +23,10 @@ import {companyTemplatesFor} from './company-templates';
 import {availableOrderTemplates, restoreAt, undoSellerFill} from './order-interactions';
 import {allDocumentIssues, buildOrderArchive, orderExportDocuments} from './order-export';
 import {useHasUnsavedChanges} from './UnsavedChanges';
+import {pickIntoOrder} from './customers';
 import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {Link, Navigate, useNavigate, useParams, useSearchParams, useLocation} from 'react-router-dom';
-import {ArrowLeft, Copy, ImageSquare, MagnifyingGlass, Plus, Receipt, Trash} from '@phosphor-icons/react';
+import {ArrowLeft, Copy, ImageSquare, LinkSimple, MagnifyingGlass, Plus, Receipt, Trash} from '@phosphor-icons/react';
 import {currencyNames, docNumberLabels, type Company, type Language, docTypeNames, lineAmount, money, normalizeNumericInput, totals, uid, validDecimal, type BankInfo, type DocType, type PackingInfo, type Product, type Quote, type QuoteIssue, type TradeDocument} from './domain';
 import {bankDetails, copyOrder, createOrder, documentTemplate, fillOrderZalo, fillSeller, docTypes, orderDocumentTypes, documentView, emptyBank, emptyPacking, formatMeasure, orderLayoutIn, orderPath, orderProducts, orderRecordView, orderProduct, packingRow, packingSummary, refreshOrderTemplates, setOrderTemplate} from './documents';
 import {AutoTextarea, Badge, Btn, Empty, IconBtn, Input, Modal, Select, Textarea} from './ui';
@@ -33,6 +34,8 @@ import {useStore} from './store-context';
 import {NumberedTerms} from './NumberedTerms';
 import {ImagePicker} from './ImagePicker';
 import {PreparedOrderPreview, SplitWorkspace, type ReadyPdf} from './LiveQuotePreview';
+import {usePresentationMode} from './presentation-mode';
+import {publicShareIssues} from './share-view';
 
 // Linked steps fill the shared order data; each document page edits what only that document prints.
 export const documentSections: [Section, string][] = [['quotation', '报价单'], ['proforma', '形式发票'], ['contract', '销售合同'], ['commercial', '商业发票'], ['packing', '装箱单']];
@@ -55,6 +58,9 @@ export function CurrentOrderRoute() {
 
 export function NewOrderRoute() {
   const {data, setData} = useStore(); const navigate = useNavigate(); const {company} = useCompany();
+  const [searchParams] = useSearchParams();
+  const presetCustomerId = searchParams.get('customerId') || '';
+  const presetCustomer = presetCustomerId ? (data.customers ?? []).find(c => c.id === presetCustomerId && !c.disabled) : undefined;
   const started = useRef(false);
   const hasUnsaved = useHasUnsavedChanges();
   const {user} = useSession();
@@ -65,7 +71,8 @@ export function NewOrderRoute() {
   function start() {
     if (started.current || hasUnsaved || !template || !selected) return;
     started.current = true;
-    const q = createOrder(template, data, company.id, selected.id);
+    let q = createOrder(template, data, company.id, selected.id);
+    if (presetCustomer) q = pickIntoOrder(q, presetCustomer).order;
     setData(d => ({...d, quotes: [q, ...d.quotes]}));
     rememberOrder(q.id);
     navigate(`${orderPath(q)}/buyer`, {replace: true});
@@ -123,11 +130,105 @@ function useOrderActions(q: Quote) {
   };
 }
 
+let shareClipboardChain: Promise<void> = Promise.resolve();
+let latestShareOp = 0;
+
 function OrderHeader({q, children}: {q: Quote; children?: ReactNode}) {
-  const {saveState} = useStore(); const navigate = useNavigate(); const {reorder, editDoc} = useOrderActions(q);
+  const {saveState, flush, notify} = useStore(); const {reorder, editDoc, locate} = useOrderActions(q);
+  const {clientMode} = usePresentationMode();
+  const [sharing, setSharing] = useState(false);
+  const activeOrderIdRef = useRef(q.id);
+  const shareSeqRef = useRef(0);
+  const shareAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    activeOrderIdRef.current = q.id;
+    shareSeqRef.current++;
+    shareAbortRef.current?.abort();
+    shareAbortRef.current = null;
+    setSharing(false);
+    return () => {
+      shareSeqRef.current++;
+      shareAbortRef.current?.abort();
+      shareAbortRef.current = null;
+    };
+  }, [q.id]);
+
+  async function sharePublicLink() {
+    if (sharing) return;
+    const issues = publicShareIssues(q, 'quotation');
+    if (issues.length > 0) {
+      const preview = issues.slice(0, 2).map(i => i.message).join('；');
+      notify({
+        text: `还有 ${issues.length} 项必填内容未补全，补齐后才能分享给客户：${preview}`,
+        kind: 'error',
+        actionLabel: '去补填',
+        onAction: () => locate(issues[0], 'quotation'),
+      });
+      return;
+    }
+    const orderId = q.id;
+    const expectedRevision = q.revision;
+    const seq = ++shareSeqRef.current;
+    const opId = ++latestShareOp;
+    shareAbortRef.current?.abort();
+    const ac = new AbortController();
+    shareAbortRef.current = ac;
+    const isStale = () => ac.signal.aborted || shareSeqRef.current !== seq || activeOrderIdRef.current !== orderId || latestShareOp !== opId;
+
+    setSharing(true);
+    try {
+      const saved = await flush();
+      if (isStale()) return;
+      if (!saved) {
+        notify({text: '当前订单还未保存成功，请先保存后再生成分享链接，避免发给客户旧价格', kind: 'error'});
+        return;
+      }
+      const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/share`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({docType: 'quotation', expectedRevision}),
+        signal: ac.signal,
+      });
+      const body = await res.json().catch(() => ({}));
+      if (isStale()) return;
+      if (!res.ok || !body?.path) throw new Error(body?.error || '生成分享链接失败');
+      const fullUrl = `${window.location.origin}${body.path}`;
+      let copied = false;
+      const writeJob = shareClipboardChain.then(async () => {
+        if (isStale()) return;
+        try {
+          await navigator.clipboard.writeText(fullUrl);
+          copied = true;
+        } catch {
+          copied = false;
+        }
+      });
+      shareClipboardChain = writeJob.catch(() => {});
+      await writeJob;
+      if (isStale()) return;
+      const warnSuffix = body.openAccessWarning
+        ? '（当前为免登录模式，公网发客户前请设 QUOTE_OPEN_ACCESS=0）'
+        : '（已隐藏内部备注）';
+      notify({
+        text: copied
+          ? `已生成并复制客户只读报价链接${warnSuffix}`
+          : `链接已生成，但浏览器未允许自动复制，请点右侧打开后手动复制：${fullUrl}`,
+        kind: copied ? 'success' : 'info',
+        actionLabel: '新窗口打开',
+        onAction: () => window.open(fullUrl, '_blank', 'noopener,noreferrer'),
+      });
+    } catch (e) {
+      if (isStale() || (e instanceof DOMException && e.name === 'AbortError')) return;
+      notify({text: e instanceof Error ? e.message : '暂时无法生成分享链接', kind: 'error'});
+    } finally {
+      if (shareSeqRef.current === seq) setSharing(false);
+    }
+  }
+
   return <div className="order-heading"><div className="order-heading-info"><div className="workbench-title"><h1>{q.number}</h1>{q.customer && <span className="order-customer" title={q.customer}>{q.customer}</span>}<span className={saveState === '已保存' ? 'saved-label' : 'pending-label'} role="status">{saveState}</span></div>
-    <input className="order-label" aria-label="订单备注名" placeholder="添加备注名，只自己看" maxLength={200} value={q.doc?.label ?? ''} onChange={e => editDoc(d => { d.label = e.target.value; })}/></div>
-    <div className="row-actions">{children}<Btn quiet onClick={reorder}><Copy size={16}/>再次下单</Btn><Link className="btn quiet" to={`${orderPath(q)}/history`}>历史 PDF</Link></div></div>;
+    {!clientMode && <input className="order-label internal-only" aria-label="订单备注名" placeholder="添加备注名，只自己看" maxLength={200} value={q.doc?.label ?? ''} onChange={e => editDoc(d => { d.label = e.target.value; })}/>}</div>
+    <div className="row-actions">{children}<Btn quiet disabled={sharing} onClick={() => void sharePublicLink()}><LinkSimple size={16}/>{sharing ? '生成中…' : '分享给客户'}</Btn><Btn quiet onClick={reorder}><Copy size={16}/>再次下单</Btn><Link className="btn quiet" to={`${orderPath(q)}/history`}>历史 PDF</Link></div></div>;
 }
 
 function OrderTemplatePicker({q, doc}: {q: Quote; doc?: DocType}) {
@@ -249,6 +350,7 @@ export function RecordsPage() {
   const [dates, setDates] = useState(readDateFilter), [oldest, setOldest] = useState(false);
   const searching = !!search.trim();
   const orders = filterOrders(companyOrders(data.quotes, company.id), dates, search, oldest);
+  const {clientMode} = usePresentationMode();
   const changeDates = (next: DateFilter) => { setDates(next); saveDateFilter(next); };
   const periods = {today: '今天', week: '本周', month: '本月', all: '全部'} as const;
   function reorder(q: Quote) { const next = copyOrder(q, data); setData(d => ({...d, quotes: [next, ...d.quotes]})); rememberOrder(next.id); notify('已再次下单，请核对客户、数量和单价'); navigate(`${orderPath(next)}/buyer`); }
@@ -260,7 +362,7 @@ export function RecordsPage() {
       <div className="table-toolbar"><Btn quiet onClick={() => setOldest(!oldest)}>{oldest ? '旧的在前' : '新的在前'} ↕</Btn><label className="search"><MagnifyingGlass size={18}/><input aria-label="搜索订单" value={search} onChange={e => setSearch(e.target.value)} placeholder="搜索订单号、客户、产品或备注名"/></label></div>
       {searching && <p className="order-note" role="status">正在搜索全部日期</p>}<ul className="order-records">{orders.map(q => <li key={q.id}>
         <div className="order-record-content"><Link className="order-record-title" to={`${orderPath(q)}/buyer`}><span className="file-icon"><Receipt size={22}/></span><span>
-          <span className="order-record-line"><strong>{q.number}</strong>{q.doc?.label && <span className="record-label" title={q.doc.label}>{q.doc.label}</span>}</span>
+          <span className="order-record-line"><strong>{q.number}</strong>{!clientMode && q.doc?.label && <span className="record-label internal-only" title={q.doc.label}>{q.doc.label}</span>}</span>
           <small className="order-record-buyer"><span title={q.customer || '未填写客户'}>{q.customer || '未填写客户'}</span><time dateTime={q.date}>· {q.date}</time></small>
           {orderProducts(q) && <small className="muted" title={orderProducts(q)}>{orderProducts(q)}</small>}</span></Link>
           {q.doc?.copiedFrom && <small className="order-source">{data.quotes.some(x => x.docType === 'order' && x.id === q.doc!.copiedFrom!.id) ? <Link to={`/orders/${q.doc.copiedFrom.id}/buyer`}>复制自 {q.doc.copiedFrom.number}</Link> : <>复制自 {q.doc.copiedFrom.number}</>}</small>}
@@ -481,7 +583,7 @@ function TermsStep({q, edit, editDoc}: StepProps) {
             edit(x => { x.schemes[0][key] = feeBlurValue(x.schemes[0][key] ?? ''); });
           }
         }}>
-          <Input label={`${title}${key === 'discount' ? '金额' : ''}（${q.currency}）`} hint={key === 'discount' ? undefined : '不填就不印'} value={s[key] ?? ''} onChange={v => {
+          <Input label={`${title}${key === 'discount' ? '金额' : ''}（${q.currency}）`} inputMode="decimal" hint={key === 'discount' ? undefined : '不填就不印'} value={s[key] ?? ''} onChange={v => {
             if (!charges.has(key)) setCharges(previous => new Set(previous).add(key));
             edit(x => x.schemes[0][key] = v);
           }}/>
@@ -500,7 +602,7 @@ function TermsStep({q, edit, editDoc}: StepProps) {
           const fee = x.schemes[0].fees.find(fee => fee.id === f.id);
           if (fee) { fee.name = feeBlurValue(fee.name); fee.amount = feeBlurValue(fee.amount); }
         });
-      }}><Input label={`费用 ${i + 1} 名称`} placeholder="例如 国内物流费" value={f.name} onChange={v => edit(x => x.schemes[0].fees[i].name = v)}/><Input label={`费用 ${i + 1} 金额`} value={f.amount} onChange={v => edit(x => x.schemes[0].fees[i].amount = v)}/><IconBtn label={`删除费用 ${i + 1}`} onClick={() => {
+      }}><Input label={`费用 ${i + 1} 名称`} placeholder="例如 国内物流费" value={f.name} onChange={v => edit(x => x.schemes[0].fees[i].name = v)}/><Input label={`费用 ${i + 1} 金额`} inputMode="decimal" value={f.amount} onChange={v => edit(x => x.schemes[0].fees[i].amount = v)}/><IconBtn label={`删除费用 ${i + 1}`} onClick={() => {
         edit(x => { x.schemes[0].fees = x.schemes[0].fees.filter(fee => fee.id !== f.id); });
         notify({text: '已移除费用', actionLabel: '撤销', onAction: () => edit(x => restoreAt(x.schemes[0].fees, f, i))});
       }}><Trash/></IconBtn></div>)}

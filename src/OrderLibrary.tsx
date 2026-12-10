@@ -2,6 +2,7 @@ import {useMemo, useState} from 'react';
 import {ArrowsInLineVertical, ArrowsOutLineVertical, BookmarkSimple, Books, MagnifyingGlass, Plus, Trash, Warning} from '@phosphor-icons/react';
 import {uid, type LibraryProduct, type ParamRow, type Product, type Scheme} from './domain';
 import {applyWriteBack, choosePrintImages, diffForWriteBack, mergeBlock, pickIntoOrder, splitBlock} from './product-library';
+import {restoreAt} from './order-interactions';
 import {useStore} from './store-context';
 import {readableError} from './ui-errors';
 import {AssetThumb, assetDataUrl} from './library-images';
@@ -72,7 +73,10 @@ export function LibraryRowExtras({p, scheme, editRow, editScheme}: {p: Product; 
         <tbody>{params.map((r, i) => <tr key={r.id}>
           <td><input aria-label={`参数 ${i + 1} 名称`} value={r.name} onChange={e => setParam(i, {name: e.target.value})}/></td>
           <td><input aria-label={`参数 ${i + 1} 数值`} value={r.value} onChange={e => setParam(i, {value: e.target.value})}/></td>
-          <td><IconBtn label={`删除参数 ${i + 1}`} onClick={() => editRow(x => { x.params = (x.params ?? []).filter((_, j) => j !== i); })}><Trash size={14}/></IconBtn></td>
+          <td><IconBtn label={`删除参数 ${i + 1}`} onClick={() => {
+            editRow(x => { x.params = (x.params ?? []).filter((_, j) => j !== i); });
+            notify({text: '已移除参数', actionLabel: '撤销', onAction: () => editRow(x => { x.params ??= []; restoreAt(x.params, r, i); })});
+          }}><Trash size={14}/></IconBtn></td>
         </tr>)}</tbody></table>
       <button type="button" className="text-add" onClick={() => editRow(x => { x.params = [...(x.params ?? []), {id: uid(), name: '', value: ''}]; })}><Plus size={14}/>加一行参数</button>
     </details>}

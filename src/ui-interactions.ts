@@ -19,3 +19,18 @@ export function isImeComposing(e: {nativeEvent?: {isComposing?: boolean}; keyCod
 export function hasScrollTarget({hash, state}: {hash: string; state?: {focusField?: unknown; orderIssue?: unknown} | null}) {
   return !!(hash || state?.focusField || state?.orderIssue);
 }
+
+export function isEditableTarget(target: EventTarget | null) {
+  const el = target as {tagName?: string; isContentEditable?: boolean} | null;
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  const tag = (el.tagName ?? '').toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+export function shouldTriggerUndoShortcut(e: {key: string; metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean; isComposing?: boolean; keyCode?: number; defaultPrevented?: boolean; target: EventTarget | null}) {
+  if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return false;
+  if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return false;
+  if (e.key.toLowerCase() !== 'z') return false;
+  return !isEditableTarget(e.target);
+}

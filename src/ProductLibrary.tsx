@@ -1,11 +1,14 @@
-import {useMemo, useState} from 'react';
+import {useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction} from 'react';
 import {ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ClipboardText, Copy, MagnifyingGlass, Plus, Trash} from '@phosphor-icons/react';
 import {uid, type LibraryProduct, type ParamRow, type Variant} from './domain';
 import {create, disable, duplicate, restore, update} from './product-library';
+import {restoreAt} from './order-interactions';
 import {useStore} from './store-context';
 import {useConfirmDiscard, useUnsavedChanges} from './UnsavedChanges';
 import {AssetThumb, UploadImages} from './library-images';
 import {Badge, Btn, Empty, IconBtn, Modal, preventImeSubmit} from './ui';
+import {calculatePvPricing, DEFAULT_PV_FX_RATE} from './pv-pricing';
+import {usePresentationMode} from './presentation-mode';
 
 type Draft = Omit<LibraryProduct, 'id' | 'version' | 'updated' | 'disabled'>;
 const emptyDraft = (): Draft => ({name: '', model: '', unit: '台', price: '', images: [], params: [], variants: []});
@@ -23,7 +26,16 @@ export function parseParams(text: string): ParamRow[] {
 
 export function ProductLibraryPage() {
   const {data, setData, notify} = useStore();
+  const {clientMode} = usePresentationMode();
   const library = data.productLibrary ?? [];
+  const [calcRmb, setCalcRmb] = useState('0.52');
+  const [calcMargin, setCalcMargin] = useState('5');
+  const [calcFx, setCalcFx] = useState(DEFAULT_PV_FX_RATE);
+  const [calcWatts, setCalcWatts] = useState('715');
+  const pvCalc = useMemo(
+    () => calculatePvPricing({rmbPerW: calcRmb, marginPct: calcMargin, fxRate: calcFx, watts: calcWatts}),
+    [calcRmb, calcMargin, calcFx, calcWatts],
+  );
   const [query, setQuery] = useState(''), [showDisabled, setShowDisabled] = useState(false);
   const [selected, setSelected] = useState<string | 'new' | null>(library.find(p => !p.disabled)?.id ?? null);
   const [draft, setDraft] = useState<Draft | null>(() => { const first = library.find(p => !p.disabled); return first ? toDraft(first) : null; });
@@ -63,6 +75,49 @@ export function ProductLibraryPage() {
       <div><h1>产品库</h1><p>常卖的产品存一次：图片、参数、单价。出单时在“产品明细”里直接选，所有公司共用。</p></div>
       <Btn primary onClick={() => open('new')}><Plus size={16}/>新建产品</Btn>
     </div>
+    {!clientMode && (
+      <section className="pv-calc-strip internal-only" aria-label="光伏底价与红线速算">
+        <div className="pv-calc-title">
+          <h2>光伏 FOB 底价与 $0.090/W 红线速算</h2>
+          <span>含税 ¥/W × (1 + 利润率) ÷ 汇率</span>
+        </div>
+        <div className="pv-calc-inputs">
+          <label><span>含税成本 ¥/W</span><input inputMode="decimal" value={calcRmb} onChange={e => setCalcRmb(e.target.value)} /></label>
+          <label><span>利润率 %</span><input inputMode="decimal" value={calcMargin} onChange={e => setCalcMargin(e.target.value)} /></label>
+          <label><span>汇率</span><input inputMode="decimal" value={calcFx} onChange={e => setCalcFx(e.target.value)} /></label>
+          <label><span>单板瓦数 W</span><input inputMode="numeric" value={calcWatts} onChange={e => setCalcWatts(e.target.value)} /></label>
+        </div>
+        <div className="pv-calc-result">
+          <div>
+            <small>FOB 对客价</small>
+            <strong className={pvCalc.overRedline ? 'is-danger' : 'is-ok'}>
+              {pvCalc.valid ? `$${pvCalc.usdPerW}/W` : '—'}
+            </strong>
+          </div>
+          <div>
+            <small>单块美金价</small>
+            <strong>{pvCalc.valid ? `$${pvCalc.usdPerPanel}` : '—'}</strong>
+          </div>
+          <div>
+            <small>守住 $0.090 最高利润</small>
+            <strong>{pvCalc.maxSafeMarginPct}</strong>
+          </div>
+          {pvCalc.panelValid && (
+            <Btn quiet onClick={async () => {
+              const txt = `USD ${pvCalc.usdPerPanel}`;
+              try {
+                await navigator.clipboard.writeText(txt);
+                notify(`已复制美元参考价 ${txt}（填入订单前请核对订单币种为 USD）`);
+              } catch {
+                notify({text: `美元参考价为 ${txt}，请手动记录（浏览器未允许自动复制）`, kind: 'info'});
+              }
+            }}>
+              复制 USD 参考价
+            </Btn>
+          )}
+        </div>
+      </section>
+    )}
     <div className="library-layout">
       <aside className="library-list" aria-label="产品列表">
         <label className="library-search"><MagnifyingGlass size={16} aria-hidden/><input type="search" placeholder="搜品名、型号、参数" value={query} onChange={e => setQuery(e.target.value)} aria-label="搜索产品"/></label>
@@ -87,10 +142,13 @@ export function ProductLibraryPage() {
 }
 
 function ProductEditor({draft, setDraft, isNew, product, dirty, onSave, onRevert, onDuplicate, onToggle}: {
-  draft: Draft; setDraft: (d: Draft) => void; isNew: boolean; product?: LibraryProduct; dirty: boolean;
+  draft: Draft; setDraft: Dispatch<SetStateAction<Draft | null>>; isNew: boolean; product?: LibraryProduct; dirty: boolean;
   onSave: () => void; onRevert: () => void; onDuplicate?: () => void; onToggle?: () => void;
 }) {
-  const set = (patch: Partial<Draft>) => setDraft({...draft, ...patch});
+  const {notify} = useStore();
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const set = (patch: Partial<Draft>) => setDraft(prev => prev ? {...prev, ...patch} : prev);
   const [pasting, setPasting] = useState(false), [pasted, setPasted] = useState('');
   const setParam = (i: number, patch: Partial<ParamRow>) => set({params: draft.params.map((r, j) => j === i ? {...r, ...patch} : r)});
   const variants = draft.variants ?? [];
@@ -144,7 +202,13 @@ function ProductEditor({draft, setDraft, isNew, product, dirty, onSave, onRevert
           <td><span className="row-actions">
             <IconBtn label={`第 ${i + 1} 项上移`} onClick={() => set({params: move(draft.params, i, i - 1)})} disabled={i === 0}><ArrowUp size={14}/></IconBtn>
             <IconBtn label={`第 ${i + 1} 项下移`} onClick={() => set({params: move(draft.params, i, i + 1)})} disabled={i === draft.params.length - 1}><ArrowDown size={14}/></IconBtn>
-            <IconBtn label={`删除第 ${i + 1} 项`} onClick={() => set({params: draft.params.filter((_, j) => j !== i)})}><Trash size={14}/></IconBtn>
+            <IconBtn label={`删除第 ${i + 1} 项`} onClick={() => {
+              set({params: draft.params.filter((_, j) => j !== i)});
+              notify({text: '已移除参数', actionLabel: '撤销', onAction: () => {
+                if (!mounted.current) return;
+                setDraft(prev => { if (!prev) return prev; const params = [...prev.params]; restoreAt(params, r, i); return {...prev, params}; });
+              }});
+            }}><Trash size={14}/></IconBtn>
           </span></td>
         </tr>)}</tbody>
       </table></div>
@@ -156,7 +220,13 @@ function ProductEditor({draft, setDraft, isNew, product, dirty, onSave, onRevert
       {variants.length > 0 && <div className="workbench-table-scroll"><table className="entry-table variant-table">
         <thead><tr><th scope="col">参数</th>{variants.map((v, i) => <th key={v.id} scope="col">
           <span className="variant-head"><input aria-label={`规格 ${i + 1} 名称`} placeholder={`规格 ${i + 1}`} value={v.label} onChange={e => setVariant(i, x => ({...x, label: e.target.value}))}/>
-            <IconBtn label={`删除规格 ${i + 1}`} onClick={() => set({variants: variants.filter((_, j) => j !== i)})}><Trash size={14}/></IconBtn></span></th>)}</tr></thead>
+            <IconBtn label={`删除规格 ${i + 1}`} onClick={() => {
+              set({variants: variants.filter((_, j) => j !== i)});
+              notify({text: '已移除规格', actionLabel: '撤销', onAction: () => {
+                if (!mounted.current) return;
+                setDraft(prev => { if (!prev) return prev; const next = [...(prev.variants ?? [])]; restoreAt(next, v, i); return {...prev, variants: next}; });
+              }});
+            }}><Trash size={14}/></IconBtn></span></th>)}</tr></thead>
         <tbody>
           <tr className="variant-price"><th scope="row">单价</th>{variants.map((v, i) => <td key={v.id}><input inputMode="decimal" aria-label={`规格 ${i + 1} 单价`} value={v.price} onChange={e => setVariant(i, x => ({...x, price: e.target.value}))}/></td>)}</tr>
           {draft.params.filter(r => r.name.trim()).map(r => <tr key={r.id}><th scope="row">{r.name}</th>{variants.map((v, i) => {

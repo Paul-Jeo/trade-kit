@@ -173,6 +173,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
       "contact",
       "phone",
       "zalo",
+      "whatsapp",
       "email",
       "partner",
       "partnerAddress",
@@ -181,7 +182,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
       "nameVi",
       "addressVi",
     ]);
-    ["nameEn", "addressEn", "nameVi", "addressVi"].forEach((k) => {
+    ["nameEn", "addressEn", "nameVi", "addressVi", "whatsapp"].forEach((k) => {
       if (v[k] !== undefined) text(v[k]);
     });
     [
@@ -208,14 +209,57 @@ export function validateData(value: unknown, checkCompanies = true): Data {
     customerFieldKeys.forEach(key => text(value[key]));
     if (!value.name.trim()) fail("请填写客户名称");
   };
+  const crmTiers = ["A", "B", "C", "D"];
+  const crmStages = [
+    "① 新线索/未破冰",
+    "② 需求摸底",
+    "③ 已报价/方案",
+    "④ 议价/核运费",
+    "⑤ 逼单待定金",
+    "⑥ 已成交",
+    "⑦ 沉默待激活",
+  ];
+  const customerCrm = (value: any) => {
+    const c = obj(value);
+    keys(c, [
+      "recordId", "tier", "archivedPrevTier", "stage", "todoStatus", "lastSpeaker",
+      "owner", "silentDays", "nextFollowup", "lastInteraction", "cityPort", "volume",
+      "brands", "cycle", "role", "needs", "latestSummary", "nextAction", "historyLog",
+      "whatsapp", "whatsappUrl", "metaUrl", "feishuSnapshotHash", "localCrmEdited", "pendingSyncFields",
+    ]);
+    if (c.tier !== undefined && !crmTiers.includes(c.tier)) fail("客户档位无效");
+    if (c.archivedPrevTier !== undefined && !["A", "B", "C"].includes(c.archivedPrevTier)) fail("原归档档位无效");
+    if (c.stage !== undefined && !crmStages.includes(c.stage)) fail("销售阶段无效");
+    if (c.silentDays !== undefined && (typeof c.silentDays !== "number" || !Number.isFinite(c.silentDays) || c.silentDays < 0)) fail("静默天数无效");
+    if (c.localCrmEdited !== undefined) bool(c.localCrmEdited);
+    if (c.pendingSyncFields !== undefined) arr(c.pendingSyncFields, 30).forEach(text);
+    for (const k of [
+      "recordId", "todoStatus", "lastSpeaker", "owner", "nextFollowup", "lastInteraction",
+      "cityPort", "volume", "brands", "cycle", "role", "needs", "latestSummary",
+      "nextAction", "historyLog", "whatsapp", "whatsappUrl", "metaUrl", "feishuSnapshotHash",
+    ]) {
+      if (c[k] !== undefined) text(c[k]);
+    }
+  };
   const customer = (value: any) => {
-    keys(value, ["id", "email", "note", "language", "currency", "disabled", "version", "updated", ...customerFieldKeys]);
+    keys(value, ["id", "email", "note", "language", "currency", "disabled", "version", "updated", "crm", ...customerFieldKeys]);
     customerFields(value);
     ["email", "note", "updated"].forEach(key => text(value[key]));
     bool(value.disabled);
     integer(value.version, 1);
     if (value.language !== undefined && !languages.includes(value.language)) fail("客户常用语言无效");
     if (value.currency !== undefined && (typeof value.currency !== "string" || !Object.hasOwn(currencyNames, value.currency))) fail("客户常用币种无效");
+    if (value.crm !== undefined) customerCrm(value.crm);
+  };
+  const crmLogs = (value: any) => {
+    const list = arr(value, 5000);
+    unique(list);
+    for (const item of list) {
+      keys(item, ["id", "time", "customerId", "customerName", "channel", "actionType", "summary", "detail", "owner"]);
+      ["time", "customerName", "channel", "actionType", "summary", "owner"].forEach(k => text(item[k]));
+      text(item.detail);
+      if (item.customerId !== undefined) id(item.customerId);
+    }
   };
   const glossary = (value: any) => {
     const entries = arr(value);
@@ -250,9 +294,10 @@ export function validateData(value: unknown, checkCompanies = true): Data {
   };
   const profile = (v: any) => {
     const texts = ["name", "address", "nameEn", "addressEn", "nameVi", "addressVi", "contact", "phone", "zalo", "email", "registration", "partner", "partnerAddress"];
-    keys(v, ["id", "bank", "defaults", "logo", "seal", "layout", "accent", "language", "disabled", "banks", "defaultTemplateId", ...texts]);
+    keys(v, ["id", "bank", "defaults", "logo", "seal", "layout", "accent", "language", "disabled", "banks", "defaultTemplateId", "whatsapp", ...texts]);
     id(v.id);
     texts.forEach((k) => text(v[k]));
+    if (v.whatsapp !== undefined) text(v.whatsapp);
     if (!v.name.trim()) fail("公司中文名称不能为空");
     bank(v.bank);
     keys(v.defaults, ["quotationTerms", "incoterm", "payment", "leadTime"]);
@@ -471,6 +516,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
           "companyTemplates",
           "productLibrary",
           "customers",
+          "crmLogs",
           "glossary",
           "glossaryRevision",
         ].includes(k),
@@ -536,10 +582,11 @@ export function validateData(value: unknown, checkCompanies = true): Data {
     products.forEach(libraryProduct);
   }
   if (d.customers !== undefined) {
-    const customers = arr(d.customers);
+    const customers = arr(d.customers, 5000);
     unique(customers);
     customers.forEach(customer);
   }
+  if (d.crmLogs !== undefined) crmLogs(d.crmLogs);
   if (d.glossary !== undefined) glossary(d.glossary);
   if (d.glossaryRevision !== undefined) integer(d.glossaryRevision, 0);
   const companyIds = workspaceCompanyIds(d.companies);
@@ -604,7 +651,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
         "fees",
         "discount",
         "extras",
-        "freight", "insurance", "productColumns", "kind", "image", "totalLabel", "showQuantityTotal", "aggregateTiers",
+        "freight", "insurance", "productColumns", "kind", "image", "totalLabel", "showQuantityTotal", "aggregateTiers", "hideTotal",
       ]);
       ["name", "condition", "trade", "terms", "discount"].forEach((k) =>
         text(s[k]),
@@ -621,6 +668,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
       if(s.totalLabel!==undefined)text(s.totalLabel);
       if(s.showQuantityTotal!==undefined)bool(s.showQuantityTotal);
       if(s.aggregateTiers!==undefined)bool(s.aggregateTiers);
+      if(s.hideTotal!==undefined)bool(s.hideTotal);
       extras(s.extras);
       unique(arr(s.products, 500));
       if(s.kind==='product' && (s.products.some((p:any)=>p.image) || new Set(s.products.map((p:any)=>p.name)).size>1))fail('一款产品的名称和图片应共用，请拆分不同产品');

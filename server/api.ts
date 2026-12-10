@@ -9,6 +9,8 @@ import { resolve } from "node:path";
 import { existsSync } from "node:fs";
 import { authMiddleware } from "./auth.ts";
 import { stateMiddleware } from "./state-api.ts";
+import { shareMiddleware } from "./share-api.ts";
+import { crmSyncMiddleware } from "./crm-sync-api.ts";
 import { jobsMiddleware } from "./jobs-api.ts";
 import { pdfMiddleware } from "./pdf-api.ts";
 import { store } from "./store.ts";
@@ -23,6 +25,8 @@ export async function createApi() {
     templatePreviewMiddleware(),
     jobsMiddleware(),
     stateMiddleware(),
+    shareMiddleware(),
+    crmSyncMiddleware(),
     pdfMiddleware(),
   ])
     app.use(middleware);

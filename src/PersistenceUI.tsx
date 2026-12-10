@@ -11,8 +11,13 @@ export function usePersistence() {
     const timer = setTimeout(() => { void store.flush(); }, 350); return () => clearTimeout(timer);
   }, [store, store.phase, store.state.data]);
   useEffect(() => {
-    const leave = (e: BeforeUnloadEvent) => { if (store.dirty) { e.preventDefault(); e.returnValue = ''; } };
-    window.addEventListener('beforeunload', leave); return () => window.removeEventListener('beforeunload', leave);
+    const leave = (e: BeforeUnloadEvent) => {
+      if (store.dirty) { store.backupForUnload(); e.preventDefault(); e.returnValue = ''; }
+    };
+    const hide = () => { store.backupForUnload(); };
+    window.addEventListener('beforeunload', leave);
+    window.addEventListener('pagehide', hide);
+    return () => { window.removeEventListener('beforeunload', leave); window.removeEventListener('pagehide', hide); };
   }, [store]);
   return {store, data: store.state.data, saveState: phaseLabel[store.phase], setData: (fn: (data: Data) => Data) => { if (store.state.data) store.edit(fn(store.state.data)); }, flush: () => store.flush()};
 }

@@ -92,3 +92,11 @@ INSERT INTO quote_heads(workspace_id,quote_id,revision,metadata)
  ON CONFLICT DO NOTHING;
 UPDATE quote_heads h SET metadata=jsonb_strip_nulls(jsonb_build_object('updated',r.data->'updated','previewRevision',r.data->'previewRevision'))
  FROM quote_revisions r WHERE h.metadata='{}'::jsonb AND r.workspace_id=h.workspace_id AND r.quote_id=h.quote_id AND r.revision=h.revision;
+CREATE TABLE IF NOT EXISTS public_shares (
+ token text PRIMARY KEY,
+ workspace_id text NOT NULL,
+ quote_id text NOT NULL,
+ doc_type text NOT NULL,
+ payload jsonb NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now()
+);

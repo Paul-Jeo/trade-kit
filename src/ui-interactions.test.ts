@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {hasScrollTarget, isImeComposing, notification} from './ui-interactions.ts';
+import {hasScrollTarget, isImeComposing, notification, shouldTriggerUndoShortcut} from './ui-interactions.ts';
 
 test('notifications preserve legacy success and distinguish errors and informational messages', () => {
   assert.deepEqual(notification('已保存'), {text: '已保存', kind: 'success', action: undefined, duration: 4200});
@@ -33,4 +33,18 @@ test('scroll reset yields to hash, focus field, and order issue navigation', () 
   assert.ok(hasScrollTarget({hash: '', state: {focusField: 'name'}}));
   assert.ok(hasScrollTarget({hash: '', state: {orderIssue: {field: 'price'}}}));
   assert.equal(hasScrollTarget({hash: '', state: null}), false);
+});
+
+test('undo shortcut triggers outside editable controls and never hijacks text input undo', () => {
+  const button = {tagName: 'BUTTON'} as unknown as EventTarget;
+  const input = {tagName: 'INPUT'} as unknown as EventTarget;
+  const textarea = {tagName: 'TEXTAREA'} as unknown as EventTarget;
+  const editable = {tagName: 'DIV', isContentEditable: true} as unknown as EventTarget;
+  assert.equal(shouldTriggerUndoShortcut({key: 'z', metaKey: true, target: button}), true);
+  assert.equal(shouldTriggerUndoShortcut({key: 'Z', ctrlKey: true, target: button}), true);
+  assert.equal(shouldTriggerUndoShortcut({key: 'z', metaKey: true, shiftKey: true, target: button}), false);
+  assert.equal(shouldTriggerUndoShortcut({key: 'z', metaKey: true, isComposing: true, target: button}), false);
+  assert.equal(shouldTriggerUndoShortcut({key: 'z', metaKey: true, target: input}), false);
+  assert.equal(shouldTriggerUndoShortcut({key: 'z', metaKey: true, target: textarea}), false);
+  assert.equal(shouldTriggerUndoShortcut({key: 'z', metaKey: true, target: editable}), false);
 });
