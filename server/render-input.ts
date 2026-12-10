@@ -19,7 +19,7 @@ export async function loadParamSheetImages(q: Quote, read: (ids: string[]) => Pr
 
 // Shared by the worker and database-free pipeline tests.
 // A localization without a language is Vietnamese, as saved before other languages existed.
-export function buildRenderInput(q: Quote, layout: Quote['template']['layout'], localization?: Localization, view?: DocType, images: ReadonlyMap<string, string> = new Map()) {
+export function buildRenderInput(q: Quote, layout: Quote['template']['layout'], localization?: Localization, view?: DocType, images: ReadonlyMap<string, string> = new Map(), custom = false) {
   const language = localization?.language ?? "vi";
   const source = localization ? applyTranslations(q, localization.entries, language, view) : q;
   // English, Spanish, German and French print the snapshot's English name and address as saved.
@@ -28,6 +28,15 @@ export function buildRenderInput(q: Quote, layout: Quote['template']['layout'], 
   if (q.docType === "order") {
     const template = documentTemplate(q, view);
     shown.template = {...shown.template, layout: template ? companyDocumentLayout(template, view) : layout};
+  }
+  if (custom && source.doc && shown.doc) {
+    const {origin, loadingPlace, destination, transport, vehicle, shipDate, marks, showImages, leadTime, incoterm, payment, reference, stamp} = source.doc;
+    shown.doc = {origin, loadingPlace, destination, transport, vehicle, shipDate, marks, showImages, leadTime, incoterm, payment, reference, stamp, ...shown.doc};
+    shown.schemes[0].products = shown.schemes[0].products.map((row, i, rows) => ({
+      ...row, printImages: showImages === false || sharesPreviousBlock(row, rows[i - 1])
+        ? [] : row.printImages?.slice(0, 3).flatMap(id => images.get(id) ?? []),
+    }));
+    return {...shown, ...(localization ? {_language: language, _companyZh: q.company} : {})};
   }
   if (view === 'quotation' && shown.template.layout === 'paramSheet') {
     const rows = shown.schemes[0].products;

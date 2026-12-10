@@ -54,12 +54,26 @@ export type ContractDefaults = { place: FixedText; latePolicy: FixedText; law: F
 export type TemplateColumn = { key: string; label: string; visible: boolean };
 export type DocTemplate = { title: string; columns: TemplateColumn[]; terms: string[] };
 export type TemplateLabels = Record<string, Partial<Record<Exclude<Language, 'zh'>, { text: string; manual: boolean }>>>;
+export type TemplateFieldMapping = { originalText: string; placeholder: string; label: string; location?: string };
+export type CustomTemplateConfig = {
+  engine: 'html' | 'xlsx';
+  sourceKind: 'builtin' | 'imported-xlsx' | 'imported-docx' | 'imported-pdf' | 'imported-image';
+  sourceFilename?: string;
+  docTypes?: DocType[];
+  html?: string;
+  xlsxBase64?: string;
+  xlsxAssetId?: string;
+  fieldMappings?: TemplateFieldMapping[];
+  builtinId?: string;
+  bilingualLabels?: boolean;
+};
 export type CompanyTemplate = {
   id: string; companyId: string; name: string; revision: number; disabled: boolean;
   layout: CompanyProfile['layout']; accent: string; logo: string; layoutOptions: LayoutOptions;
   paper: Template['paper']; language: Language; bankId: string;
   trade: Omit<CompanyDefaults, 'quotationTerms'>; contract: ContractDefaults;
   docs: Record<DocType, DocTemplate> & {quotation: DocTemplate & {layout?: 'paramSheet'}}; labels: TemplateLabels;
+  customTemplate?: CustomTemplateConfig;
 };
 export type DocumentSettings = { layout?: 'formal' | 'dongming'; accent?: string; seller: SellerKey; profiles: Record<SellerKey, SellerProfile>; partner?: { name: string; address: string }; contract?: ContractDefaults };
 // The order record holds every field; a document view keeps the ones it prints.

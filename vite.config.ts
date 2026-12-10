@@ -1,3 +1,4 @@
+import { templateImportApi } from './server/template-import-api.ts';
 import { templateLabelsApi } from "./server/template-labels-api.ts";
 import { templatePreviewApi } from "./server/template-preview-api.ts";
 import { localizationApi } from "./server/localization-api.ts";
@@ -19,5 +20,5 @@ export default defineConfig({
     },
   },
   preview: { host: "127.0.0.1" },
-  plugins: [react(), authApi(), assetsApi(), localizationApi(), templateLabelsApi(), templatePreviewApi(), jobsApi(), stateApi(), shareApi(), crmSyncApi(), pdfApi()],
+  plugins: [react(), authApi(), assetsApi(), localizationApi(), templateLabelsApi(), templatePreviewApi(), templateImportApi(), jobsApi(), stateApi(), shareApi(), crmSyncApi(), pdfApi()],
 });
