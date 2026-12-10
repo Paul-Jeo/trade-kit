@@ -7,7 +7,7 @@ export type CommonTerm = { id: string; name: string; text: string };
 export type Extra = { options?: FieldOption[]; id: string; label: string; type: FieldType; value: string; required?: boolean; showInPdf?: boolean; columnKey?: string };
 // An order's seller snapshot. The foreign names come from its company profile; orders saved
 // before company profiles existed have none.
-export type Company = { name: string; address: string; contact: string; phone: string; zalo: string; email: string; partner: string; partnerAddress: string; nameEn?: string; addressEn?: string; nameVi?: string; addressVi?: string };
+export type Company = { name: string; address: string; contact: string; phone: string; zalo: string; whatsapp?: string; email: string; partner: string; partnerAddress: string; nameEn?: string; addressEn?: string; nameVi?: string; addressVi?: string };
 export type ParamRow = { id: string; name: string; value: string };
 export type Variant = { id: string; label: string; price: string; params?: ParamRow[] };
 export type LibraryProductFields = {
@@ -27,7 +27,7 @@ export type Product = {
 };
 export type Fee = { id: string; name: string; amount: string };
 export type ProductColumn = { options?: FieldOption[]; key: string; label: string; type?: FieldType };
-export type Scheme = { freight?: string; insurance?: string; kind?: 'product'; image?: string; totalLabel?: string; showQuantityTotal?: boolean; aggregateTiers?: boolean; productColumns?: ProductColumn[]; id: string; name: string; condition: string; trade: string; terms: string; products: Product[]; fees: Fee[]; discount: string; extras: Extra[] };
+export type Scheme = { freight?: string; insurance?: string; kind?: 'product'; image?: string; totalLabel?: string; showQuantityTotal?: boolean; aggregateTiers?: boolean; hideTotal?: boolean; productColumns?: ProductColumn[]; id: string; name: string; condition: string; trade: string; terms: string; products: Product[]; fees: Fee[]; discount: string; extras: Extra[] };
 export type LayoutOptions = { fontSize?: 'compact' | 'standard' | 'large'; margin?: 'compact' | 'standard' | 'wide'; imageSize?: 'small' | 'medium'; columnWidths?: Record<string, number> };
 // logo, note and packingColumns are read by the modern layout; the template editor sets them later.
 export type Template = { logo?: string; note?: { zh: string; vi: string; image: string }; packingColumns?: boolean; layout?: 'dongming' | 'standard' | 'modern' | 'formal' | 'paramSheet'; layoutOptions?: LayoutOptions; id: string; name: string; description: string; accent: string; status: 'published' | 'draft' | 'inactive'; version: number; fields: Extra[]; sections: string[]; paper: 'portrait' | 'landscape' };
@@ -43,7 +43,7 @@ export type CompanyDefaults = { quotationTerms: string[]; incoterm: string; paym
 // A seller company kept in the workspace. The two original sellers keep their old codes as ids.
 // Profiles are never deleted, only disabled; orders keep a snapshot of the profile they used.
 export type CompanyProfile = { banks?: BankAccount[]; defaultTemplateId?: string; id: string; name: string; address: string; nameEn: string; addressEn: string; nameVi: string; addressVi: string;
-  contact: string; phone: string; zalo: string; email: string; registration: string; bank: BankInfo; partner: string; partnerAddress: string;
+  contact: string; phone: string; zalo: string; whatsapp?: string; email: string; registration: string; bank: BankInfo; partner: string; partnerAddress: string;
   defaults: CompanyDefaults; logo: string; seal?: string; layout: 'formal' | 'dongming'; accent: string; language: Language; disabled: boolean };
 export type BankInfo = { beneficiary: string; account: string; bank: string; swift: string; bankAddress: string };
 export type BankAccount = BankInfo & { id: string; name: string; disabled: boolean };
@@ -54,17 +54,78 @@ export type ContractDefaults = { place: FixedText; latePolicy: FixedText; law: F
 export type TemplateColumn = { key: string; label: string; visible: boolean };
 export type DocTemplate = { title: string; columns: TemplateColumn[]; terms: string[] };
 export type TemplateLabels = Record<string, Partial<Record<Exclude<Language, 'zh'>, { text: string; manual: boolean }>>>;
+export type TemplateFieldMapping = { originalText: string; placeholder: string; label: string; location?: string };
+export type CustomTemplateConfig = {
+  engine: 'html' | 'xlsx';
+  sourceKind: 'builtin' | 'imported-xlsx' | 'imported-docx' | 'imported-pdf' | 'imported-image';
+  sourceFilename?: string;
+  docTypes?: DocType[];
+  html?: string;
+  xlsxBase64?: string;
+  xlsxAssetId?: string;
+  fieldMappings?: TemplateFieldMapping[];
+  builtinId?: string;
+  bilingualLabels?: boolean;
+};
 export type CompanyTemplate = {
   id: string; companyId: string; name: string; revision: number; disabled: boolean;
   layout: CompanyProfile['layout']; accent: string; logo: string; layoutOptions: LayoutOptions;
   paper: Template['paper']; language: Language; bankId: string;
   trade: Omit<CompanyDefaults, 'quotationTerms'>; contract: ContractDefaults;
   docs: Record<DocType, DocTemplate> & {quotation: DocTemplate & {layout?: 'paramSheet'}}; labels: TemplateLabels;
+  customTemplate?: CustomTemplateConfig;
 };
 export type DocumentSettings = { layout?: 'formal' | 'dongming'; accent?: string; seller: SellerKey; profiles: Record<SellerKey, SellerProfile>; partner?: { name: string; address: string }; contract?: ContractDefaults };
 // The order record holds every field; a document view keeps the ones it prints.
+export type CrmTier = 'A' | 'B' | 'C' | 'D';
+export type CrmStage =
+  | '① 新线索/未破冰'
+  | '② 需求摸底'
+  | '③ 已报价/方案'
+  | '④ 议价/核运费'
+  | '⑤ 逼单待定金'
+  | '⑥ 已成交'
+  | '⑦ 沉默待激活';
+export type CustomerCrm = {
+  recordId?: string;
+  tier?: CrmTier;
+  archivedPrevTier?: 'A' | 'B' | 'C';
+  stage?: CrmStage;
+  todoStatus?: string;
+  lastSpeaker?: string;
+  owner?: string;
+  silentDays?: number;
+  nextFollowup?: string;
+  lastInteraction?: string;
+  cityPort?: string;
+  volume?: string;
+  brands?: string;
+  cycle?: string;
+  role?: string;
+  needs?: string;
+  latestSummary?: string;
+  nextAction?: string;
+  historyLog?: string;
+  whatsapp?: string;
+  whatsappUrl?: string;
+  metaUrl?: string;
+  feishuSnapshotHash?: string;
+  localCrmEdited?: boolean;
+  pendingSyncFields?: string[];
+};
+export type CrmFollowupLog = {
+  id: string;
+  time: string;
+  customerId?: string;
+  customerName: string;
+  channel: string;
+  actionType: string;
+  summary: string;
+  detail: string;
+  owner: string;
+};
 export type CustomerFields = {name: string; address: string; contact: string; phone: string; registration: string};
-export type Customer = CustomerFields & {id: string; email: string; note: string; language?: Language; currency?: string; disabled: boolean; version: number; updated: string};
+export type Customer = CustomerFields & {id: string; email: string; note: string; language?: Language; currency?: string; disabled: boolean; version: number; updated: string; crm?: CustomerCrm};
 export type TradeDocument = { customerPick?: {customerId: string; version: number; fields: CustomerFields}; language?: Language; templates?: Partial<Record<DocType, CompanyTemplate>>; title?: string; packingColumns?: TemplateColumn[]; label?: string; copiedFrom?: {id: string; number: string}; docs?: Record<DocType, DocEntry>; refs?: { pi: string; sc: string; ci: string }; seller: string; sellerRegistration: string; buyerAddress: string; buyerRegistration: string;
   bank?: BankInfo; validUntil?: string; incoterm?: string; payment?: string; leadTime?: string; showImages?: boolean;
   stage?: 'quote' | 'deal' | 'shipping'; stamp?: boolean;
@@ -75,7 +136,7 @@ export type PackingInfo = { packing: string; perCarton: string; netPerCarton: st
 export const docTypeNames: Record<DocType, string> = { quotation: '报价单', proforma: '形式发票', contract: '销售合同', commercial: '商业发票', packing: '装箱单' };
 export const docNumberLabels: Record<DocType, string> = { quotation: '报价编号', proforma: 'PI 编号', contract: '合同编号', commercial: '发票号', packing: '装箱单号' };
 export type Quote = { companyTemplate?: CompanyTemplate; companyId?: string; docType?: DocType | 'order'; doc?: TradeDocument; sharedTerms?: TermItem[]; id: string; number: string; title: string; date: string; customer: string; customerContact: string; phone: string; currency: string; mode: 'order' | 'unit'; company: Company; template: Template; schemes: Scheme[]; extras: Extra[]; revision: number; previewRevision: number; updated: string; demo: boolean };
-export type Data = { customers?: Customer[]; productLibrary?: LibraryProduct[]; glossary?: GlossaryEntry[]; glossaryRevision?: number; companyTemplates?: CompanyTemplate[]; companies?: CompanyProfile[]; documentSettings?: DocumentSettings; commonTerms?: CommonTerm[]; version: 1; company: Company; templates: Template[]; templateVersions?: Template[]; templateDrafts?: Template[]; quotes: Quote[] };
+export type Data = { customers?: Customer[]; crmLogs?: CrmFollowupLog[]; productLibrary?: LibraryProduct[]; glossary?: GlossaryEntry[]; glossaryRevision?: number; companyTemplates?: CompanyTemplate[]; companies?: CompanyProfile[]; documentSettings?: DocumentSettings; commonTerms?: CommonTerm[]; version: 1; company: Company; templates: Template[]; templateVersions?: Template[]; templateDrafts?: Template[]; quotes: Quote[] };
 
 export const uid = () => crypto.randomUUID();
 export const today = (now = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);

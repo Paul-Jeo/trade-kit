@@ -52,6 +52,7 @@ export function upgradeCompanies(data: Data): Data {
     id: 'dongming', name: p.name.trim() ? p.name : sellerNames.dongming, address: p.address, nameEn: '', addressEn: '',
     nameVi: fixedCompanyText('name', p.name) ?? '', addressVi: fixedCompanyText('address', p.address) ?? '',
     contact: p.contact || c.contact, phone: p.phone || c.phone, zalo: c.zalo, email: p.email || c.email, registration, bank: bank(account),
+    ...(c.whatsapp !== undefined ? {whatsapp: c.whatsapp} : {}),
     partner: partner.name, partnerAddress: partner.address, defaults: defaultCompanyDefaults(), logo: '', seal: '',
     layout: settings?.layout ?? 'formal', accent: settings?.accent ?? '#194D85', language: 'vi', disabled: false,
   }]};
@@ -81,6 +82,7 @@ export function sealForDocument(q: Quote, companies: readonly CompanyProfile[], 
 // What a new order copies from its company; later profile edits leave the order alone.
 export function companySnapshot(p: CompanyProfile): Company {
   return {name: p.name, address: p.address, contact: p.contact, phone: p.phone, zalo: p.zalo, email: p.email, partner: p.partner, partnerAddress: p.partnerAddress,
+    ...(p.whatsapp !== undefined ? {whatsapp: p.whatsapp} : {}),
     nameEn: p.nameEn, addressEn: p.addressEn, nameVi: p.nameVi, addressVi: p.addressVi};
 }
 

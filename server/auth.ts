@@ -127,6 +127,9 @@ export function authMiddleware(): Connect.NextHandleFunction {
     };
     try {
       await store.migrate();
+      if (req.method === "GET" && /^\/api\/share\/[a-f0-9]{48}$/.test(url.pathname)) {
+        return next();
+      }
       const user = await session(req);
       if (user) users.set(req, user);
       if (openAccess()) {

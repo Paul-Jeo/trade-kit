@@ -86,7 +86,7 @@ export class Persistence {
   recoveryBackup: State | null = null;
   recoveryInMemory = false;
   private legacyRaw: string | null = null;
-  private legacyStorage?: Pick<Storage, 'getItem' | 'removeItem'>;
+  private legacyStorage?: Pick<Storage, 'getItem' | 'removeItem'> & Partial<Pick<Storage, 'setItem'>>;
   private running: Promise<boolean> | null = null;
   private generation = 0;
   private baseline: State = {revision:0,data:null};
@@ -95,11 +95,19 @@ export class Persistence {
   private storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
   private changed: () => void;
   private request: typeof fetch;
-  constructor(storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>, changed: () => void, request: typeof fetch = fetch, legacyStorage?: Pick<Storage, 'getItem' | 'removeItem'>) { this.legacyStorage=legacyStorage; this.storage=storage; this.changed=changed; this.request=(...args) => request(...args); }
+  constructor(storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>, changed: () => void, request: typeof fetch = fetch, legacyStorage?: Pick<Storage, 'getItem' | 'removeItem'> & Partial<Pick<Storage, 'setItem'>>) { this.legacyStorage=legacyStorage; this.storage=storage; this.changed=changed; this.request=(...args) => request(...args); }
   private emit() { this.changed(); }
   private backup() {
     try { this.storage.setItem(BACKUP_KEY, encodeBackup(this.state)); this.backupError = ''; }
     catch { this.backupError = '浏览器无法保留副本。请下载备份，并保持本页打开。'; }
+  }
+  backupForUnload() {
+    if (!this.dirty || !this.state.data || !this.legacyStorage?.setItem) return;
+    try {
+      const encoded = encodeBackup(this.state);
+      this.legacyStorage.setItem(BACKUP_KEY, encoded);
+      this.legacyRaw = encoded;
+    } catch { /* Quota full: session backup and beforeunload warning remain active. */ }
   }
   load(): Promise<void> {
     if (this.loading) return this.loading;
@@ -117,7 +125,14 @@ export class Persistence {
       const raw = this.storage.getItem(BACKUP_KEY) || this.legacyRaw;
       let pending: Backup | null = null;
       if (raw) { const value = decodeBackup(raw); parseData(JSON.stringify(value.data)); pending = value; }
-      if (pending && same(pending.data, remote.data)) pending = null;
+      if (pending && same(pending.data, remote.data)) {
+        pending = null;
+        try {
+          this.storage.removeItem(BACKUP_KEY);
+          if (this.legacyRaw && this.legacyStorage?.getItem(BACKUP_KEY) === this.legacyRaw) this.legacyStorage.removeItem(BACKUP_KEY);
+          this.legacyRaw = null;
+        } catch {}
+      }
       this.baseline = structuredClone(remote);
       this.state = pending ? {revision: pending.revision, data: pending.data} : remote;
       this.dirty = !!pending; this.generation++;

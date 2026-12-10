@@ -117,3 +117,30 @@ test('accepted legacy recovery does not reopen the same conflict on reload',asyn
  const request:typeof fetch=async()=>response({revision:2,data});const p=new Persistence(tab,()=>{},request,legacy);await p.load();assert.equal(p.phase,'conflict');assert.equal(await p.resolveConflict(false),true);assert.equal(legacy.getItem(BACKUP_KEY),null);assert.equal(p.recoveryBackup!.data!.quotes[0].customer,'legacy edit');
  const reload=new Persistence(tab,()=>{},request,legacy);await reload.load();assert.equal(reload.phase,'saved');assert.deepEqual(reload.state.data,data);
 });
+
+test('unload fallback saves dirty drafts to durable storage without disturbing clean multi-tab sessions',async()=>{
+ const saved=seed(),durable=memory(),tab1=memory();let online=false;
+ const request:typeof fetch=async(_u,o)=>{
+  if(!o)return response({revision:2,data:saved});
+  if(!online)throw new Error('offline');
+  const body=JSON.parse(o.body as string);
+  return response({workspaceRevision:3,quote:body.quote});
+ };
+ const p1=new Persistence(tab1,()=>{},request,durable);await p1.load();
+ p1.backupForUnload();assert.equal(durable.getItem(BACKUP_KEY),null);
+ const draft=structuredClone(saved);draft.quotes[0].customer='offline edit';draft.quotes[0].revision++;p1.edit(draft);
+ assert.equal(await p1.flush(),false);assert.equal(p1.phase,'failed');
+ p1.backupForUnload();assert.ok(durable.getItem(BACKUP_KEY));
+ // Closing the tab wipes sessionStorage; reopening in a new tab recovers from durable storage and clears it after saving.
+ const tab2=memory();online=true;
+ const p2=new Persistence(tab2,()=>{},request,durable);await p2.load();
+ assert.equal(p2.phase,'pending');assert.equal(p2.state.data!.quotes[0].customer,'offline edit');
+ assert.equal(await p2.flush(),true);assert.equal(p2.phase,'saved');assert.equal(durable.getItem(BACKUP_KEY),null);
+});
+
+test('load clears stale unload fallback when server already has the same data',async()=>{
+ const saved=seed(),durable=memory(),tab=memory();
+ durable.setItem(BACKUP_KEY,JSON.stringify({revision:2,data:saved}));
+ const p=new Persistence(tab,()=>{},async()=>response({revision:2,data:saved}),durable);
+ await p.load();assert.equal(p.phase,'saved');assert.equal(durable.getItem(BACKUP_KEY),null);
+});

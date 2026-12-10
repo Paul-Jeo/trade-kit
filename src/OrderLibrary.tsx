@@ -2,7 +2,9 @@ import {useMemo, useState} from 'react';
 import {ArrowsInLineVertical, ArrowsOutLineVertical, BookmarkSimple, Books, MagnifyingGlass, Plus, Trash, Warning} from '@phosphor-icons/react';
 import {uid, type LibraryProduct, type ParamRow, type Product, type Scheme} from './domain';
 import {applyWriteBack, choosePrintImages, diffForWriteBack, mergeBlock, pickIntoOrder, splitBlock} from './product-library';
+import {restoreAt} from './order-interactions';
 import {useStore} from './store-context';
+import {readableError} from './ui-errors';
 import {AssetThumb, assetDataUrl} from './library-images';
 import {Badge, Btn, IconBtn, Modal} from './ui';
 
@@ -26,7 +28,7 @@ function LibraryPicker({products, onClose, onInsert}: {products: LibraryProduct[
     const rows = chosen.flatMap(id => pickIntoOrder(products.find(p => p.id === id)!));
     // The classic and formal layouts still print a row's single embedded picture.
     await Promise.all(rows.map(async row => { const first = row.printImages?.[0]; if (first) row.image = await assetDataUrl(first).catch(() => ''); }));
-    if (rows.some(r => r.printImages?.length && !r.image)) notify('有图片暂时读不到，参数表报价单仍会按产品库的图片出');
+    if (rows.some(r => r.printImages?.length && !r.image)) notify({text: '有图片暂时读不到，参数表报价单仍会按产品库的图片出', kind: 'error'});
     onInsert(rows); setBusy(false);
   }
   return <Modal title="从产品库选" subtitle="选中的产品会复制进这张订单；在订单里改不会影响产品库。" onClose={onClose} wide>
@@ -59,7 +61,7 @@ export function LibraryRowExtras({p, scheme, editRow, editScheme}: {p: Product; 
   const joinPrevious = () => {
     try { const ids = previous.block ? rows.filter(r => r.block?.id === previous.block!.id).map(r => r.id).concat(p.id) : [previous.id, p.id];
       editScheme(s => { s.products = mergeBlock(s.products, ids); }); notify('已和上一个产品合成一块，共用第一块的图片'); }
-    catch (e) { notify(e instanceof Error ? e.message : '没能合成一块'); }
+    catch (e) { notify({text: readableError(e instanceof Error ? e.message : '', '没能合成一块'), kind: 'error'}); }
   };
   const fromLibrary = (r?: Product) => !!r && !!(r.picked || r.params?.length || r.images?.length);
   // Ordinary hand-typed rows keep the card exactly as before.
@@ -71,7 +73,10 @@ export function LibraryRowExtras({p, scheme, editRow, editScheme}: {p: Product; 
         <tbody>{params.map((r, i) => <tr key={r.id}>
           <td><input aria-label={`参数 ${i + 1} 名称`} value={r.name} onChange={e => setParam(i, {name: e.target.value})}/></td>
           <td><input aria-label={`参数 ${i + 1} 数值`} value={r.value} onChange={e => setParam(i, {value: e.target.value})}/></td>
-          <td><IconBtn label={`删除参数 ${i + 1}`} onClick={() => editRow(x => { x.params = (x.params ?? []).filter((_, j) => j !== i); })}><Trash size={14}/></IconBtn></td>
+          <td><IconBtn label={`删除参数 ${i + 1}`} onClick={() => {
+            editRow(x => { x.params = (x.params ?? []).filter((_, j) => j !== i); });
+            notify({text: '已移除参数', actionLabel: '撤销', onAction: () => editRow(x => { x.params ??= []; restoreAt(x.params, r, i); })});
+          }}><Trash size={14}/></IconBtn></td>
         </tr>)}</tbody></table>
       <button type="button" className="text-add" onClick={() => editRow(x => { x.params = [...(x.params ?? []), {id: uid(), name: '', value: ''}]; })}><Plus size={14}/>加一行参数</button>
     </details>}

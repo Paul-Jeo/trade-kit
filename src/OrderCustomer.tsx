@@ -70,7 +70,7 @@ export function OrderCustomerBar({q, edit}: {q: Quote; edit: (fn: (x: Quote) => 
     </Modal>}
     {writing && linked && <CustomerWriteBack q={q} customer={linked} onClose={() => setWriting(false)} onSave={(fields, overwrite) => {
       const result = writeBack(linked, q, fields, overwrite);
-      if (result.conflicts.length) { notify('客户资料刚被改过，请重新确认'); return; }
+      if (result.conflicts.length) { notify({text: '客户资料刚被改过，请重新确认', kind: 'error'}); return; }
       setData(d => ({...d, customers: (d.customers ?? []).map(c => c.id === result.customer.id ? result.customer : c)}));
       const pickAfter = result.order.doc!.customerPick;
       edit(x => { if (x.doc) x.doc.customerPick = pickAfter; }); setWriting(false);

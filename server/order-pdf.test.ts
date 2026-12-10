@@ -75,6 +75,19 @@ test('saving and PDF validation agree on builtins, reject unknown keys and keep 
   }
 });
 
+test('formal quotation options reach the PDF input from a saved order', () => {
+  const {data} = fixture();
+  data.company.whatsapp = '+1 202 555 0100';
+  const q = createOrder(data.templates[0], data);
+  q.schemes[0].hideTotal = true;
+  const saved = validateData({...data, quotes: [q]}).quotes[0];
+  const input = buildRenderInput(validateQuote(saved), 'formal', undefined, 'quotation');
+  assert.equal(input.company.whatsapp, data.company.whatsapp);
+  assert.equal(input.schemes[0].hideTotal, true);
+  assert.throws(() => validateQuote({...q, company: {...q.company, whatsapp: 123}}), {status: 400});
+  assert.throws(() => validateQuote({...q, schemes: [{...q.schemes[0], hideTotal: 'true'}]}), {status: 400});
+});
+
 test('all five validated order views produce real PDFs without a database', () => {
   const {q} = fixture();
   delete q.companyTemplate;

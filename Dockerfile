@@ -11,6 +11,7 @@ RUN npm run build
 
 FROM node:24-bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv curl ca-certificates \
+    chromium fonts-noto-cjk libreoffice-calc libreoffice-writer \
     && install -d /usr/share/postgresql-common/pgdg \
     && curl --fail --silent --show-error https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
     && printf '%s\n' 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main' > /etc/apt/sources.list.d/pgdg.list \
@@ -33,7 +34,7 @@ RUN mkdir -p /app/output/pdf/generated /app/config \
     && chown -R node:node /app/output /app/config /app/server/private \
     && chmod 700 /app/server/private \
     && chmod 600 /app/server/private/gemini-config.json
-ENV NODE_ENV=production QUOTE_PYTHON=/opt/quote-python/bin/python3 QUOTE_PDF_ROOT=/app/output/pdf/generated QUOTE_PG_BIN=/usr/lib/postgresql/17/bin
+ENV NODE_ENV=production QUOTE_PYTHON=/opt/quote-python/bin/python3 QUOTE_PDF_ROOT=/app/output/pdf/generated QUOTE_PG_BIN=/usr/lib/postgresql/17/bin QUOTE_CHROME_NO_SANDBOX=1
 USER node
 EXPOSE 3000
 ENTRYPOINT ["node", "ops/container-entry.mjs"]

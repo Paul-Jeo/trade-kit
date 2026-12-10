@@ -90,6 +90,14 @@ services:
       PORT: "3000"
       # Local HTTP only. Enable 1 after an HTTPS proxy is configured and independently verified.
       QUOTE_SECURE_COOKIE: ${QUOTE_SECURE_COOKIE:-0}
+      # Set QUOTE_OPEN_ACCESS=0 in production deployments when exposing /share/:token or Feishu CRM.
+      QUOTE_OPEN_ACCESS: ${QUOTE_OPEN_ACCESS:-1}
+      # Optional live Feishu Base bidirectional CRM sync (OpenAPI mode on public servers).
+      FEISHU_APP_ID: ${FEISHU_APP_ID:-}
+      FEISHU_APP_SECRET: ${FEISHU_APP_SECRET:-}
+      FEISHU_CRM_BASE_TOKEN: ${FEISHU_CRM_BASE_TOKEN:-}
+      FEISHU_CRM_TABLE_ID: ${FEISHU_CRM_TABLE_ID:-}
+      FEISHU_CRM_LOG_TABLE_ID: ${FEISHU_CRM_LOG_TABLE_ID:-}
     volumes:
       - pdf_data:/app/output/pdf/generated
       - gemini_config:/app/config

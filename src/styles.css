@@ -4,7 +4,7 @@ body { margin: 0; font-size: 13px; line-height: 1.6; }
 button, input, select, textarea { font: inherit; }
 button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
 button { cursor: pointer; color: inherit; }
-button, input, select, textarea { transition: border-color .15s, background .15s, color .15s; }
+button, input, select, textarea { transition: border-color var(--t-press, 90ms) linear, background-color var(--t-press, 90ms) linear, color var(--t-press, 90ms) linear; }
 button:disabled { cursor: not-allowed; opacity: .48; }
 button:focus-visible, a:focus-visible { outline: 3px solid #9ebcf2; outline-offset: 3px; }
 a { color: inherit; text-decoration: none; }
@@ -117,7 +117,7 @@ nav > a .nav-count { margin-left: auto; font-size: 10px; color: #7291c8; backgro
 .soft-note { display: flex; align-items: start; gap: 8px; font-size: 11px; color: #8b97a5; line-height: 1.8; margin-top: 21px; }
 .soft-note svg { margin-top: 2px; }
 .template-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
-.template-card { background: #fff; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; transition: border-color .2s; }
+.template-card { background: #fff; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; transition: border-color var(--t-quick, 160ms) linear; }
 .template-card:hover { border-color: #b6c8e5; }
 .template-card-preview { height: 255px; background: #edf0f5; display: flex; align-items: start; justify-content: center; padding: 28px 40px 0; position: relative; overflow: hidden; }
 .template-card-preview > .badge { position: absolute; right: 15px; top: 15px; }
@@ -433,7 +433,7 @@ nav > a .nav-count { margin-left: auto; font-size: 10px; color: #7291c8; backgro
   .quote-paper { padding: 14px; }
   .paper-total strong { font-size: 14px; }
 }
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; } }
+/* prefers-reduced-motion is handled in calm-theme.css to keep opacity state feedback. */
 
 /* Detail field order is shared between form and preview. */
 .column-manager { list-style: none; padding: 0; margin: 0; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
@@ -498,9 +498,9 @@ nav > a .nav-count { margin-left: auto; font-size: 10px; color: #7291c8; backgro
 .product-card > .text-add { margin-top: 18px; padding-top: 12px; border-top: 1px solid #edf0f5; width: 100%; }
 .column-list-caption { display: flex; justify-content: space-between; gap: 12px; font-size: 11px; color: #8794a8; margin-bottom: 9px; }
 .column-manager { overflow: visible; }
-.column-manager li { position: relative; background: #fff; min-height: 46px; transition: background .15s; }
+.column-manager li { position: relative; background: #fff; min-height: 46px; transition: background-color var(--t-press, 90ms) linear; }
 .column-manager li.is-dragging { background: #eff4ff; }
-.column-manager li.drop-target { background: #e9f1ff; box-shadow: inset 0 3px 0 #315dc7; }
+.column-manager li.drop-target { background: var(--brand-soft, #e9f1ff); outline: 2px solid var(--brand, #1d4ed8); outline-offset: -2px; }
 .drag-handle { cursor: grab; touch-action: none; user-select: none; border: 0; background: transparent; color: #91a0b6; width: 28px; height: 30px; font-size: 24px; line-height: 1; flex-shrink: 0; padding: 0; }
 .drag-handle:active { cursor: grabbing; color: #315dc7; }
 .drag-handle:focus-visible { outline: 2px solid #315dc7; border-radius: 4px; }

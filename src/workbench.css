@@ -1,5 +1,5 @@
 /* Quotation workspace: scoped so the existing document/template styles stay intact. */
-.workbench-shell { --blue:#d92b21; --ink:#202020; --muted:#666666; --border:#e2e2e2; background:#f5f5f5; overflow-x:clip; }
+.workbench-shell { --blue:var(--brand, #1d4ed8); --ink:var(--ink, #0d253d); --muted:var(--muted, #5c687a); --border:var(--border, #e3e8ee); background:var(--bg, #f6f8fb); overflow-x:clip; }
 .workbench-shell .main-shell {margin-left:188px; min-height:100dvh;}
 .app-sidebar {position:fixed;top:0;left:0;bottom:0;width:188px;z-index:30;display:flex;flex-direction:column;background:#fff;border-right:1px solid var(--border);padding:18px 12px;}
 .app-wordmark {font-size:18px;font-weight:650;color:#202020;letter-spacing:.3px;white-space:nowrap;padding:0 10px 20px;}
@@ -13,7 +13,7 @@
 .workbench-shell .page-heading h1 {font-size:24px;}
 .workbench-shell .records td {padding:18px 20px;font-size:13px;}
 .workbench-shell .records th {font-size:12px;}
-.workbench-shell .btn.primary:hover {background:#bc241c;border-color:#bc241c;}
+.workbench-shell .btn.primary:hover {background:var(--brand-hover, #1e40af);border-color:var(--brand-hover, #1e40af);}
 .workbench-heading {display:flex;align-items:center;justify-content:space-between;gap:20px;padding:14px 24px;background:#fff;border-bottom:1px solid var(--border);min-height:68px;}
 .workbench-title {display:flex;align-items:center;gap:14px;min-width:0;}
 .workbench-title h1 {font-size:20px;letter-spacing:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
@@ -123,7 +123,7 @@
  .workbench-shell .page {padding:24px 16px;}.workbench-shell .page-heading {align-items:flex-start;}
  .workbench-shell .table-toolbar {flex-direction:column;padding-bottom:12px;}.workbench-shell .search {min-width:0;width:100%;}
 }
-@media (prefers-reduced-motion:reduce) {.workbench-shell *, .workbench-shell *::before, .workbench-shell *::after {scroll-behavior:auto!important;transition:none!important;animation:none!important;}}
+/* prefers-reduced-motion is handled in calm-theme.css to keep opacity state feedback. */
 
 /* Shared flat controls; document paper keeps its own design. */
 .workbench-shell {color:#202020;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue','PingFang SC','Microsoft YaHei',sans-serif;}
@@ -148,7 +148,7 @@
 .workbench-shell .group-collapse {border:0;background:transparent;display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left;padding:0;min-width:0;flex:1;}
 .group-collapse strong {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .group-collapse small {font-size:11px;color:#666;font-weight:400;white-space:nowrap;}
-.group-collapse svg {transition:transform .15s;}
+.group-collapse svg {transition:transform var(--t-quick, 160ms) var(--e-move, cubic-bezier(.32, .72, 0, 1));}
 .group-collapse[aria-expanded=true] svg {transform:rotate(180deg);}
 .workbench-group-heading .group-name {flex:1;}
 .workbench-group-heading .group-name label>span {position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden;}
@@ -227,7 +227,8 @@
 .mobile-table-hint {display:none;}
 .unsaved-dialog {background:#fff;color:#202020;}
 .unsaved-dialog p {margin-top:12px;line-height:1.7;}
-.unsaved-dialog .btn.primary {background:#d92b21;border-color:#d92b21;}
+.unsaved-dialog .btn.danger {background:transparent;color:#a62f2f;border-color:#c44444;}
+.unsaved-dialog .btn.danger:hover {background:#fff0f0;}
 @media(max-width:760px){
  .mobile-table-hint {display:block;color:#606060;font-size:12px;padding:8px 12px;background:#f1f1f1;}
  .workbench-shell .template-config .page-heading {position:static;}
@@ -242,7 +243,7 @@
 .live-translation .live-paper-scroll {overflow:auto;}
 @media(max-width:760px){.live-translation .live-pdf{min-height:0;}}
 /* Authentication belongs to Trade Kit, with the same restrained application palette. */
-.account-screen {--blue:#d92b21;--ink:#202020;--muted:#606060;--border:#dedede;background:#f5f5f5;color:#202020;}
+.account-screen {--blue:var(--brand, #1d4ed8);--ink:var(--ink, #0d253d);--muted:var(--muted, #5c687a);--border:var(--border, #e3e8ee);background:var(--bg, #f6f8fb);color:var(--ink, #0d253d);}
 .account-screen .account-card {border:0;border-radius:4px;box-shadow:none;}
 .account-screen .account-brand {color:#202020;}
 .account-screen .account-brand span,.account-screen .account-card>p {color:#606060;}
@@ -679,3 +680,41 @@
 .order-seal-note a {margin-left:6px;}
 @media (max-width:640px){.seal-field{flex-direction:column;gap:12px;}.seal-field .seal-picker{width:100%;max-width:280px;}}
 .download-error {color:#9b4f1d;font-size:12px;align-self:center;}
+
+.toast > span {display:flex;align-items:center;gap:9px;}
+.toast[data-kind="error"] {color:#a62f2f;border-color:#edcdcd;}
+.toast[data-kind="info"] {color:#34536c;}
+.mobile-menu-trigger.btn, .sidebar-scrim {display:none;}
+@media (max-width:760px) {
+  .mobile-menu-trigger.btn {display:inline-flex;margin:8px 12px;}
+  .app-sidebar {display:none;}
+  .app-sidebar.is-open {position:fixed;display:flex;flex-flow:column nowrap;align-items:stretch;width:min(280px, 86vw);overflow-y:auto;}
+  .app-sidebar.is-open nav {order:0;flex-flow:column nowrap;}
+  .app-sidebar.is-open nav > a {justify-content:flex-start;}
+  .sidebar-scrim {display:block;position:fixed;inset:0;z-index:29;background:#20304b4d;}
+}
+
+.template-management .section-heading { flex-wrap: wrap; gap: 12px; }
+.template-preset-description { margin: 5px 0 3px; }
+.template-presets li > div:first-child { min-width: 0; }
+.template-import-modal.wide { width: min(100%, 620px); }
+.template-import-modal.has-preview.wide { width: min(100%, 940px); }
+.template-drop { display: grid; justify-items: center; gap: 9px; padding: 20px 14px; border: 1px dashed var(--border); border-radius: 12px; background: var(--surface-2); }
+.template-drop.active { border-color: currentColor; background: var(--surface-muted); }
+.template-drop p { margin: 0; font-size: .9em; }
+.template-filename { max-width: 100%; overflow-wrap: anywhere; text-align: center; }
+.template-import-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin: 14px 0 3px; }
+.template-import-fields .form-field, .template-import-review .form-field { margin: 0; }
+.template-import-review { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: start; gap: 20px; }
+.template-import-review h3 { font-size: 1rem; }
+.template-import-mappings { list-style: none; padding: 0; margin: 0; max-height: 280px; overflow-y: auto; }
+.template-import-mappings li { display: grid; gap: 3px; padding: 8px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.template-old-value { font-size: .85em; }
+.template-import-warnings { padding-inline-start: 18px; font-size: .9em; }
+.template-import-preview .section-heading { gap: 8px; flex-wrap: wrap; }
+.template-import-preview img { display: block; width: 100%; height: auto; border: 1px solid var(--border); background: white; }
+.template-import-actions { position: sticky; bottom: 0; gap: 8px; flex-wrap: wrap; padding-top: 12px; background: var(--surface); }
+@media (max-width: 650px) {
+  .template-import-review, .template-import-fields { grid-template-columns: minmax(0, 1fr); }
+  .template-import-modal input, .template-import-modal select { font-size: 16px; }
+}

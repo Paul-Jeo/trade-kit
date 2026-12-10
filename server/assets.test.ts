@@ -8,12 +8,15 @@ import { createServer as netServer } from "node:net";
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 import pg from "pg";
+import { unzipSync, zipSync } from "fflate";
 import { byteHash, imageId, PREVIEW_VERSION } from "./images.ts";
-import { seed } from "../src/domain.ts";
+import { seed, type CompanyTemplate, type Data, type Quote } from "../src/domain.ts";
+import { upgradeCompanyWorkspace } from "../src/companies.ts";
+import { createOrder, setOrderTemplate } from "../src/documents.ts";
 // These tests cover the account login, so they run with open access turned off.
 process.env.QUOTE_OPEN_ACCESS = "0";
 
-test("authenticated asset HTTP preserves originals, upgrades legacy images and restores both variants", async () => {
+test("authenticated asset HTTP preserves originals, upgrades legacy images and restores both variants", async t => {
   const tmp = await mkdtemp(join(tmpdir(), "trade-kit-assets-"));
   const bin = process.env.QUOTE_PG_BIN || "/opt/homebrew/opt/postgresql@17/bin";
   const cluster = join(tmp, "cluster");
@@ -408,6 +411,101 @@ test("authenticated asset HTTP preserves originals, upgrades legacy images and r
       if (priorFont === undefined) delete process.env.QUOTE_FONT_ZH;
       else process.env.QUOTE_FONT_ZH = priorFont;
     }
+    await t.test("F8: import, save and render 15 orders with one immutable Excel workbook", async t => {
+      const {readTemplateXlsx, templateXlsxMime} = await import("./asset-store.ts");
+      const {runTemplateProgram} = await import("./custom-template-engine.ts");
+      const {python, render} = await import("./render-service.ts");
+      const {claim} = await import("./jobs.ts");
+      const signal = new AbortController().signal;
+      const current = await store.state();
+      const workspace: Data = upgradeCompanyWorkspace(current.data);
+      const companyId = workspace.companies![0].id;
+      const source = join(tmp, "excel-source.xlsx");
+      await runTemplateProgram(python, ["-c", `
+from openpyxl import Workbook
+import sys
+book = Workbook()
+sheet = book.active
+sheet.column_dimensions['A'].width = 25
+sheet.append(['Quotation'])
+sheet.append(['Product', 'Quantity', 'Unit Price', 'Amount'])
+sheet.append(['Old model', 2, 5, 10])
+sheet.append(['Total', 2, None, 10])
+book.save(sys.argv[1])
+`, source], signal);
+      const post = (path: string, body: unknown) => request(path, {
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
+      });
+      const importedResponse = await post("/api/template-import", {filename: "fixture.xlsx", mimeType: templateXlsxMime,
+        companyId, docType: "quotation", dataBase64: (await readFile(source)).toString("base64")});
+      assert.equal(importedResponse.status, 200);
+      const {template: imported} = await importedResponse.json() as {template: CompanyTemplate};
+      const ref = imported.customTemplate!;
+      assert.match(ref.xlsxAssetId!, /^[a-f0-9]{64}$/);
+      assert.equal(ref.xlsxBase64, undefined);
+      const bytes = await readTemplateXlsx(store.pool, module.workspaceId, ref.xlsxAssetId!);
+      assert.equal(ref.xlsxAssetId, byteHash(bytes));
+      await assert.rejects(readTemplateXlsx(store.pool, "another-workspace", ref.xlsxAssetId!), /找不到/);
+
+      const legacyBytes = Buffer.from(zipSync({...unzipSync(bytes), "test-padding.bin": new Uint8Array(4_300_000)}, {level: 0}));
+      const id = byteHash(legacyBytes);
+      const {xlsxAssetId: _, ...config} = ref;
+      const legacy = {...imported, customTemplate: {...config, xlsxBase64: legacyBytes.toString("base64")}};
+      workspace.companyTemplates!.push(legacy);
+      const orders: Quote[] = Array.from({length: 15}, (_, i) => {
+        const order = createOrder(workspace.templates[0], workspace, companyId);
+        setOrderTemplate(order, legacy);
+        setOrderTemplate(order, legacy, "quotation");
+        order.customer = "Test buyer";
+        Object.assign(order.schemes[0].products[0], {name: "Export model " + (i + 1), quantity: "2", unit: "PCS", price: "17.50"});
+        return order;
+      });
+      workspace.quotes.push(...orders);
+      const oldSize = Buffer.byteLength(JSON.stringify({baseRevision: current.revision, data: workspace}));
+      assert.ok(oldSize > 80 * 1024 * 1024);
+
+      const saved = await store.save(current.revision, workspace);
+      const compact: Data = (await store.state()).data;
+      const assertReference = (template: CompanyTemplate) => {
+        assert.equal(template.customTemplate?.xlsxAssetId, id);
+        assert.equal(template.customTemplate?.xlsxBase64, undefined);
+      };
+      assertReference(compact.companyTemplates!.find(template => template.id === legacy.id)!);
+      for (const order of compact.quotes.slice(-15)) {
+        assertReference(order.companyTemplate!);
+        assertReference(order.doc!.templates!.quotation!);
+      }
+      const requestBody = JSON.stringify({baseRevision: saved.revision, data: compact});
+      assert.ok(Buffer.byteLength(requestBody) < 1024 * 1024);
+      t.diagnostic(`15 orders: ${oldSize} bytes with inline Excel; ${Buffer.byteLength(requestBody)} bytes with references`);
+      const {rows: assets} = await store.pool.query("SELECT hash FROM assets WHERE workspace_id=$1 AND mime=$2 ORDER BY hash",
+        [module.workspaceId, templateXlsxMime]);
+      assert.deepEqual(assets.map((asset: {hash: string}) => asset.hash), [id, ref.xlsxAssetId].sort());
+
+      const first = orders[0];
+      const {updated: _updated, previewRevision: _preview, ...oldContent} = first;
+      await store.pool.query("UPDATE quote_revisions SET content_hash=$1,data=$2 WHERE workspace_id=$3 AND quote_id=$4 AND revision=$5",
+        [module.hash(oldContent), first, module.workspaceId, first.id, first.revision]);
+      const migrated = await request("/api/state", {method: "PUT", headers: {"Content-Type": "application/json"}, body: requestBody});
+      assert.equal(migrated.status, 200);
+      const {quote: savedOrder} = await store.quote(first.id);
+      assertReference(savedOrder.companyTemplate!);
+      assertReference(savedOrder.doc.templates.quotation);
+      const preview = await post("/api/template-preview", {template: savedOrder.companyTemplate, docType: "quotation", language: "zh"});
+      assert.equal(preview.status, 200);
+      assert.equal(Buffer.from(await preview.arrayBuffer()).subarray(0, 5).toString(), "%PDF-");
+
+      const queued = await post("/api/pdf", {quote: savedOrder, view: "quotation"});
+      assert.equal(queued.status, 202, await queued.clone().text());
+      const job = await claim();
+      assert.equal(job?.id, (await queued.json()).jobId);
+      const manifest = await render(job!.quote, job!.cache_key, job!.renderer_hash, {id: job!.id, token: job!.token},
+        signal, undefined, "quotation");
+      const renderedText = await runTemplateProgram(python, ["-c", "import sys; from pypdf import PdfReader; print(PdfReader(sys.argv[1]).pages[0].extract_text())",
+        join(tmp, "pdf", manifest.id, "quote.pdf")], signal);
+      assert.match(renderedText, /Export model 1/);
+      assert.match(renderedText, /35\.00/);
+    });
   } finally {
     if (
       foreignApi &&

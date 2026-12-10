@@ -22,16 +22,37 @@ test('system trade clause follows each term and place; PDF view keeps a single s
  changeTrade(d, 'DDP 河内');
  assert.equal(d.docs!.quotation.terms[0].text, tradeTerm('DDP 河内'));
 });
-test('manual clause is preserved until explicit update; custom trade generates nothing', () => {
+test('explicit update appends a missing trade clause and preserves custom notes', () => {
  const d = order().doc!;
- d.docs!.quotation.terms[0].text = '双方另行约定';
+ const terms = d.docs!.quotation.terms;
+ terms[0].text = '定金不退';
+ terms.push({id: 'manual-trade', text: '贸易条款：FOB 天津。运费由双方另行约定。'});
+ const before = structuredClone(terms);
  changeTrade(d, 'CIF 海防');
- assert.equal(d.docs!.quotation.terms[0].text, '双方另行约定');
+ assert.deepEqual(terms, before);
  updateTradeTerm(d);
- assert.equal(d.docs!.quotation.terms[0].text, tradeTerm('CIF 海防'));
+ assert.deepEqual(terms.slice(0, -1), before);
+ assert.equal(terms.at(-1)!.text, tradeTerm('CIF 海防'));
+ updateTradeTerm(d);
+ assert.equal(terms.length, before.length + 1);
  changeTrade(d, '另议');
- assert.equal(d.docs!.quotation.terms[0].text, tradeTerm('CIF 海防'));
+ updateTradeTerm(d);
+ assert.equal(terms.at(-1)!.text, tradeTerm('CIF 海防'));
  assert.equal(tradeTerm('另议'), '');
+});
+
+test('explicit update replaces a stale system clause after a manual first note', () => {
+ const d = order().doc!;
+ const terms = d.docs!.quotation.terms;
+ const system = terms[0];
+ terms.unshift({id: 'deposit', text: '定金不退'});
+ d.incoterm = 'CIF 海防';
+ updateTradeTerm(d);
+ assert.deepEqual(terms[0], {id: 'deposit', text: '定金不退'});
+ assert.equal(terms[1], system);
+ assert.equal(system.text, tradeTerm('CIF 海防'));
+ changeTrade(d, 'CFR 河内');
+ assert.equal(system.text, tradeTerm('CFR 河内'));
 });
 test('required labels derive from document checks even when fields are already filled', () => {
  const q = order(); const before = structuredClone(q); const row = q.schemes[0].products[0];

@@ -34,7 +34,22 @@ function preset(layout: CompanyTemplate['layout'], name: string): CompanyTemplat
     layout, accent: '#194D85', logo: '', layoutOptions: {}, paper: 'portrait', language: layout === 'formal' ? 'zh' : 'vi',
     bankId: '', trade, contract: emptyContractDefaults(), docs: defaultDocs(layout, quotationTerms), labels: {}};
 }
-const presets = [preset('formal', '正式'), preset('dongming', '东明经典')];
+export const factoryTemplates = {
+  'factory-grid': {name: '工厂全网格标准版', description: '全网格排版，适合报价、收款和出货', docTypes: ['quotation', 'proforma', 'commercial', 'packing']},
+  'factory-pi': {name: '工厂实战简洁版', description: '突出公司抬头、价格、折扣和收款信息', docTypes: ['quotation', 'proforma', 'commercial', 'packing']},
+  'factory-spec': {name: '机械图文参数报价版', description: '产品照片和参数并排，适合机械与成套设备报价', docTypes: ['quotation']},
+} satisfies Record<string, {name: string; description: string; docTypes: DocType[]}>;
+
+const presets = [preset('formal', '正式'), preset('dongming', '东明经典'),
+  ...Object.entries(factoryTemplates).map(([builtinId, {name, docTypes}]): CompanyTemplate => ({
+    ...preset('formal', name), id: `preset-${builtinId}`,
+    customTemplate: {engine: 'html', sourceKind: 'builtin', builtinId, docTypes, bilingualLabels: true},
+  })),
+];
+export const customTemplateFor = (template: CompanyTemplate | undefined, view?: DocType) => {
+  const custom = template?.customTemplate;
+  return view && view !== 'contract' && (!custom?.docTypes || custom.docTypes.includes(view)) ? custom : undefined;
+};
 export const presetCompanyTemplates = () => structuredClone(presets);
 export const isPresetTemplateId = (id: string) => presets.some(t => t.id === id);
 export const companyTemplatesFor = (data: Data, companyId: string) => (data.companyTemplates ?? []).filter(t => t.companyId === companyId);
@@ -50,7 +65,7 @@ export function companyTemplateProblems(template: CompanyTemplate, company?: Com
   if (company && template.companyId !== company.id) problems.push('模板不属于这家公司');
   if (company && template.bankId && !company.banks?.some(bank => bank.id === template.bankId)) problems.push('请选择本公司的收款账号');
   if (company?.defaultTemplateId === template.id && template.disabled) problems.push('请先换一份默认模板');
-  if (template.layout === 'dongming' && !['zh', 'vi'].includes(template.language)) problems.push('东明经典版式只有中文和越南文');
+  if (!template.customTemplate && template.layout === 'dongming' && !['zh', 'vi'].includes(template.language)) problems.push('东明经典版式只有中文和越南文');
   for (const type of docTypes) {
     const doc = template.docs[type];
     if (doc && 'layout' in doc && (type !== 'quotation' || (doc.layout !== undefined && doc.layout !== 'paramSheet')))
