@@ -1,3 +1,4 @@
+import { templateImportMiddleware } from './template-import-api.ts';
 import { templateLabelsMiddleware } from "./template-labels-api.ts";
 import { templatePreviewMiddleware } from "./template-preview-api.ts";
 import { localizationMiddleware } from "./localization-api.ts";
@@ -21,6 +22,7 @@ export async function createApi() {
     localizationMiddleware(),
     templateLabelsMiddleware(),
     templatePreviewMiddleware(),
+    templateImportMiddleware(),
     jobsMiddleware(),
     stateMiddleware(),
     pdfMiddleware(),

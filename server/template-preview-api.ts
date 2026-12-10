@@ -1,6 +1,6 @@
 import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
 import {join} from 'node:path';
-import {docTypes} from '../src/company-templates.ts';
+import {customTemplateFor, docTypes} from '../src/company-templates.ts';
 import {layoutLanguages, newCompany} from '../src/companies.ts';
 import {companyDocumentLayout, docPrefixes, createOrder} from '../src/documents.ts';
 import {initialWorkspace, type CompanyTemplate, type DocType, type Language} from '../src/domain.ts';
@@ -9,6 +9,9 @@ import {buildRenderInput} from './render-input.ts';
 import {pdfRoot, runPdfRenderer} from './render-service.ts';
 import {templateApi, templatePost} from './template-api.ts';
 import {ApiError, validateData} from './validation.ts';
+import {buildCustomTemplateContext, renderCustomTemplate, runTemplateProgram, templatePython} from './custom-template-engine.ts';
+import {readTemplateXlsx} from './asset-store.ts';
+import {store, workspaceId} from './store.ts';
 
 const invalidTemplate = '请检查模板里的栏目名称、颜色和标志图片，再试一次。';
 const failedPreview = '示例预览没有生成，请重试。';
@@ -20,11 +23,11 @@ const previewBank = {
 const exampleBottle = () => readFile(new URL('./pdf/template-preview-bottle.png', import.meta.url))
   .then(content => 'data:image/png;base64,' + content.toString('base64'));
 
-async function sampleOrder(draft: CompanyTemplate) {
+export async function sampleOrder(draft: CompanyTemplate) {
   const data = initialWorkspace();
   const profile = {...newCompany(), id: 'example', name: '示例贸易有限公司', address: '示例路 1 号',
     nameEn: 'Sample Trading Ltd.', addressEn: '1 Example Road', nameVi: 'Công ty Thương mại Mẫu',
-    addressVi: 'Số 1 đường Mẫu', contact: '示例联系人', phone: '0000-0000',
+    addressVi: 'Số 1 đường Mẫu', contact: '示例联系人', phone: '0000-0000', email: 'sales@example.invalid',
     defaultTemplateId: 'example-template', banks: [previewBank]};
   const template = {...draft, id: profile.defaultTemplateId, companyId: profile.id, name: '示例模板',
     disabled: false, bankId: draft.bankId ? previewBank.id : ''};
@@ -61,33 +64,71 @@ async function sampleOrder(draft: CompanyTemplate) {
   const product = q.schemes[0].products[0];
   Object.assign(product, {name: '示例玻璃瓶', spec: '透明玻璃 · 500 mL', model: 'EX-500', hsCode: '701090',
     quantity: '120', unit: '个', price: '2.50', image: await exampleBottle()});
-  if (template.docs.quotation.layout === 'paramSheet')
+  if (template.docs.quotation.layout === 'paramSheet' || template.customTemplate)
     product.params = [{id: 'model', name: '型号', value: product.model}, {id: 'capacity', name: '容量', value: '500 mL'}];
   Object.assign(product.packing!, {perCarton: '12', length: '40', width: '30', height: '25',
     netPerCarton: '3', grossPerCarton: '4'});
   return q;
 }
 
-export async function previewCompanyTemplate(body: unknown, signal: AbortSignal) {
+async function checkVisualPreview(file: string, context: ReturnType<typeof buildCustomTemplateContext>, signal: AbortSignal) {
+  const text = (await runTemplateProgram(templatePython, ['-c',
+    'from pypdf import PdfReader\nimport sys\nfor page in PdfReader(sys.argv[1]).pages: print(page.extract_text())',
+    file], signal)).normalize('NFKC');
+  const compact = (value: string) => value.normalize('NFKC').replace(/\s/g, '');
+  const present = (value: string) => compact(value) && compact(text).includes(compact(value));
+  const numbers = new Set(text.match(/(?<![\d.])-?\d+(?:,\d{3})*(?:\.\d+)?(?![\d.])/g));
+  const items = context.items.every(item => present(item.name) || present(item.model));
+  const priced = context.items.every(item => numbers.has(item.price) && numbers.has(item.amount)) &&
+    numbers.has(context.totals.total);
+  const packed = context.items.every(item => Object.values({
+    qty: item.quantity, cartons: item.packing.cartons, perCarton: item.packing.perCarton,
+    netWeight: item.packing.netWeight, grossWeight: item.packing.grossWeight, volume: item.packing.volume,
+  }).some(value => value && numbers.has(value)) || present(item.packing.packing ?? ''));
+  if (!present(context.doc.title) || !items || (context.doc.isPacking ? !packed : !priced)) {
+    throw new Error('预览缺少商品资料。');
+  }
+}
+
+export async function renderTemplateExample(body: unknown, signal: AbortSignal, format: 'pdf' | 'images', verifyVisual = false) {
   const {template, docType, language} = (body ?? {}) as {template?: CompanyTemplate; docType?: DocType; language?: Language};
   if (!template || typeof template !== 'object' || !docType || !docTypes.includes(docType) ||
     !language || !layoutLanguages(companyDocumentLayout(template, docType) === 'dongming' ? 'dongming' : 'formal').includes(language)) {
     throw new ApiError(400, '请选择这份单据可用的预览语言。');
   }
   const q = await sampleOrder(template);
+  if (verifyVisual && docType !== 'packing') {
+    const product = q.schemes[0].products[0];
+    q.schemes[0].products.push({...product, id: 'example-second', name: '示例玻璃罐', model: 'EX-730', quantity: '35', price: '4.81'});
+  }
   const target = docType === 'contract' ? 'vi' : language;
   const localization: Localization | undefined = target === 'zh' ? undefined : {
     id: 'example', quoteId: q.id, revision: q.revision, version: 1, status: 'succeeded', model: 'example', language: target,
     entries: translationFields(q, target).map(field => ({...field, text: field.fixed || field.source, origin: 'fixed'})),
   };
-  const input = buildRenderInput(q, template.layout, localization, docType);
+  const custom = customTemplateFor(template, docType);
+  const input = buildRenderInput(q, template.layout, localization, docType, undefined, !!custom);
+  const xlsx = custom?.xlsxAssetId ? await readTemplateXlsx(store.pool, workspaceId, custom.xlsxAssetId) : undefined;
   await mkdir(pdfRoot, {recursive: true});
   const dir = await mkdtemp(join(pdfRoot, 'template-preview-'));
   try {
     const file = join(dir, 'preview.pdf');
-    await runPdfRenderer(input, file, signal, '1');
+    const rendered = custom ? await renderCustomTemplate(input, docType, template, file, signal, '1.25', xlsx) : undefined;
+    if (verifyVisual) await checkVisualPreview(file, buildCustomTemplateContext(input, docType, template), signal);
+    if (format === 'images' && rendered) {
+      return await Promise.all(rendered.pages.slice(0, 4).map(async page => ({
+        width: page.width, height: page.height, src: 'data:image/png;base64,' + (await readFile(join(dir, page.file))).toString('base64'),
+      })));
+    }
+    if (!rendered) await runPdfRenderer(input, file, signal, '1');
     return await readFile(file);
   } finally { await rm(dir, {recursive: true, force: true}); }
+}
+
+export async function previewCompanyTemplate(body: unknown, signal: AbortSignal) {
+  const pdf = await renderTemplateExample(body, signal, 'pdf');
+  if (!Buffer.isBuffer(pdf)) throw new Error(failedPreview);
+  return pdf;
 }
 
 export const templatePreviewMiddleware = () => templatePost('/api/template-preview', 16 * 1024 * 1024, failedPreview, previewCompanyTemplate);

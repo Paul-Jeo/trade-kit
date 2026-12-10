@@ -1,4 +1,5 @@
 import type pg from "pg";
+import { createHash } from "node:crypto";
 import {
   imageId,
   parseImage,
@@ -6,6 +7,27 @@ import {
   PREVIEW_VERSION,
 } from "./images.ts";
 import { ApiError } from "./validation.ts";
+
+export const templateXlsxMime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+export const templateXlsxHash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+
+export async function persistTemplateXlsx(c: Pick<pg.PoolClient, 'query'>, workspaceId: string, bytes: Buffer) {
+  const id = templateXlsxHash(bytes);
+  await c.query(
+    "INSERT INTO assets(workspace_id,hash,mime,bytes) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+    [workspaceId, id, templateXlsxMime, bytes],
+  );
+  return id;
+}
+
+export async function readTemplateXlsx(db: Pick<pg.Pool, 'query'>, workspaceId: string, id: string) {
+  const {rows} = await db.query<{bytes: Buffer}>(
+    "SELECT bytes FROM assets WHERE workspace_id=$1 AND hash=$2 AND mime=$3",
+    [workspaceId, id, templateXlsxMime],
+  );
+  if (!rows.length) throw new ApiError(404, "这份 Excel 模板文件找不到，请重新导入。");
+  return rows[0].bytes;
+}
 
 export async function readImageAssets(db: Pick<pg.Pool, 'query'>, workspaceId: string, ids: string[]) {
   const { rows } = await db.query<{ hash: string; mime: string; bytes: Buffer }>(

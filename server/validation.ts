@@ -1,3 +1,4 @@
+import { validCustomTemplate } from './custom-template-validation.ts';
 import { numericIdentity } from "../src/translation-numbers.ts";
 import { validProductColumn } from './product-column-validation.ts';
 import { parseImage } from "./images.ts";
@@ -303,7 +304,8 @@ export function validateData(value: unknown, checkCompanies = true): Data {
     }
   };
   const companyTemplate = (t: any) => {
-    keys(t, ["id", "companyId", "name", "revision", "disabled", "layout", "accent", "logo", "layoutOptions", "paper", "language", "bankId", "trade", "contract", "docs", "labels"]);
+    keys(t, ["id", "companyId", "name", "revision", "disabled", "layout", "accent", "logo", "layoutOptions", "paper", "language", "bankId", "trade", "contract", "docs", "labels", "customTemplate"]);
+    if (t.customTemplate !== undefined && !validCustomTemplate(t.customTemplate)) fail("这份自定义模板无法使用，请重新导入。");
     id(t.id);
     id(t.companyId);
     text(t.name);

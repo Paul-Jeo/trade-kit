@@ -3,7 +3,7 @@ import {phase2, phase4} from './features.ts';
 import {companiesOf, companySnapshot, findCompany, orderCompanyId, upgradeCompanyWorkspace} from './companies.ts';
 import {createQuote, orderProductColumns, product, scheme, today, uid, validDecimal, type BankAccount, type BankInfo, type Company, type CompanyProfile, type CompanyTemplate, type Data, type DocEntry, type DocType, type DocumentSettings, type PackingInfo, type Product, type Quote, type SellerKey, type SellerProfile, type Template, type TemplateLabels, type TradeDocument} from './domain.ts';
 
-import {companyTemplatesFor, defaultCompanyTemplate, docTypes, emptyContractDefaults} from './company-templates.ts';
+import {companyTemplatesFor, customTemplateFor, defaultCompanyTemplate, docTypes, emptyContractDefaults} from './company-templates.ts';
 export {docTypes, emptyContractDefaults};
 export const orderDocumentTypes = (q: Quote): DocType[] => q.schemes[0].products.length > 0 && q.schemes[0].products.every(p => p.quoteOnly) ? ['quotation'] : docTypes;
 export const docPrefixes: Record<DocType, string> = { quotation: 'QT-', proforma: 'PI-', contract: 'SC-', commercial: 'CI-', packing: 'PL-' };
@@ -106,7 +106,8 @@ const shipping = ['transport', 'loadingPlace', 'destination', 'vehicle', 'shipDa
 export const documentTemplate = (order: Quote, type?: DocType) =>
   (type ? order.doc?.templates?.[type] : undefined) ?? order.companyTemplate;
 export const companyDocumentLayout = (template: CompanyTemplate, type?: DocType) =>
-  (type === 'quotation' && phase2.enabled ? template.docs?.quotation?.layout : undefined) ?? template.layout;
+  customTemplateFor(template, type) ? 'formal' :
+    (type === 'quotation' && phase2.enabled ? template.docs?.quotation?.layout : undefined) ?? template.layout;
 export function setOrderTemplate(order: Quote, template: CompanyTemplate, type?: DocType) {
   if (type) (order.doc!.templates ??= {})[type] = structuredClone(template);
   else {

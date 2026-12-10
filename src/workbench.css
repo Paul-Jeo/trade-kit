@@ -693,3 +693,28 @@
   .app-sidebar.is-open nav > a {justify-content:flex-start;}
   .sidebar-scrim {display:block;position:fixed;inset:0;z-index:29;background:#20304b4d;}
 }
+
+.template-management .section-heading { flex-wrap: wrap; gap: 12px; }
+.template-preset-description { margin: 5px 0 3px; }
+.template-presets li > div:first-child { min-width: 0; }
+.template-import-modal.wide { width: min(100%, 620px); }
+.template-import-modal.has-preview.wide { width: min(100%, 940px); }
+.template-drop { display: grid; justify-items: center; gap: 9px; padding: 20px 14px; border: 1px dashed var(--border); border-radius: 12px; background: var(--surface-2); }
+.template-drop.active { border-color: currentColor; background: var(--surface-muted); }
+.template-drop p { margin: 0; font-size: .9em; }
+.template-filename { max-width: 100%; overflow-wrap: anywhere; text-align: center; }
+.template-import-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin: 14px 0 3px; }
+.template-import-fields .form-field, .template-import-review .form-field { margin: 0; }
+.template-import-review { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: start; gap: 20px; }
+.template-import-review h3 { font-size: 1rem; }
+.template-import-mappings { list-style: none; padding: 0; margin: 0; max-height: 280px; overflow-y: auto; }
+.template-import-mappings li { display: grid; gap: 3px; padding: 8px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.template-old-value { font-size: .85em; }
+.template-import-warnings { padding-inline-start: 18px; font-size: .9em; }
+.template-import-preview .section-heading { gap: 8px; flex-wrap: wrap; }
+.template-import-preview img { display: block; width: 100%; height: auto; border: 1px solid var(--border); background: white; }
+.template-import-actions { position: sticky; bottom: 0; gap: 8px; flex-wrap: wrap; padding-top: 12px; background: var(--surface); }
+@media (max-width: 650px) {
+  .template-import-review, .template-import-fields { grid-template-columns: minmax(0, 1fr); }
+  .template-import-modal input, .template-import-modal select { font-size: 16px; }
+}

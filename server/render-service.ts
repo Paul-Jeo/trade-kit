@@ -1,26 +1,22 @@
 import { buildRenderInput, loadParamSheetImages } from './render-input.ts';
 import { canStampDocument } from "../src/companies.ts";
-import { readImageAssets } from './asset-store.ts';
+import { readImageAssets, readTemplateXlsx } from './asset-store.ts';
 import type { Localization } from "../src/localization.ts";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile, mkdir, writeFile, rm } from "node:fs/promises";
 import { resolve, join } from "node:path";
-import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { store, hash, quoteHash, workspaceId } from "./store.ts";
 import { ApiError } from "./validation.ts";
 import { docTypeNames, type DocType, type Quote } from "../src/domain.ts";
 import { documentTemplate, orderLayout, orderLayoutIn } from "../src/documents.ts";
+import { customTemplateFor } from "../src/company-templates.ts";
+import { renderCustomTemplate, templatePython } from "./custom-template-engine.ts";
 export const pdfRoot = resolve(
   process.env.QUOTE_PDF_ROOT || "output/pdf/generated",
 );
-export const python =
-  process.env.QUOTE_PYTHON ||
-  join(
-    homedir(),
-    ".cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3",
-  );
+export const python = templatePython;
 export const chinesePdfFilename = (number: string, docName = "报价单") =>
   `${docName}_${number.trim()}_中文版.pdf`;
 // Foreign customers get English file names: Proforma_Invoice_PI-2026111301_DE.pdf.
@@ -43,6 +39,8 @@ const pipeline = await Promise.all([
   "server/render-service.ts", "server/render-input.ts", "server/asset-store.ts", "src/localization.ts", "src/domain.ts",
   "src/company-vietnamese.ts", "src/companies.ts", "src/translation-numbers.ts",
   "src/quote-regions.ts", "src/documents.ts", "src/features.ts", "src/company-templates.ts",
+  "server/custom-template-engine.ts", "server/custom-template-builtins.ts", "server/custom-template-context.ts",
+  "server/custom-template-validation.ts",
 ].map(async path => [path, hash(await readFile(resolve(path), "utf8"))]));
 // A contract file is named after its pair of languages: 中越对照, 中英对照 and so on.
 const contractShort = {vi: "越", en: "英", es: "西", de: "德", fr: "法"} as const;
@@ -71,6 +69,9 @@ export async function rendererFingerprint(q?: Quote, view?: DocType) {
     ],
     { timeout: 10000, maxBuffer: 1024 * 1024 },
   );
+  const custom = q && customTemplateFor(documentTemplate(q, view), view);
+  const customScripts = custom ? await Promise.all(["server/pdf/xlsx_template.py", "server/pdf/pdf_to_png.py"]
+    .map(async path => [path, hash(await readFile(resolve(path), "utf8"))])) : undefined;
   return hash({
     pipeline,
     orderLayout: q?.docType === "order" ? await resolvedLayout(q, view) : undefined,
@@ -83,6 +84,7 @@ export async function rendererFingerprint(q?: Quote, view?: DocType) {
     fonts,
     versions: versions.stdout.trim(),
     environment: process.env.QUOTE_RENDERER_DEPENDENCY_ID || "",
+    ...(custom ? {customScripts, chrome: process.env.QUOTE_CHROME, office: process.env.QUOTE_SOFFICE} : {}),
     python,
   });
 }
@@ -154,23 +156,27 @@ export async function render(
     throw new ApiError(400, "合同是中文和外文对照，请先生成译文再预览");
   // An order renders one document view; translations apply to the order first.
   const layout = await resolvedLayout(q, view);
-  const images = layout === 'paramSheet' && view === 'quotation'
+  const template = documentTemplate(q, view);
+  const custom = q.docType === 'order' ? customTemplateFor(template, view) : undefined;
+  const images = custom || (layout === 'paramSheet' && view === 'quotation')
     ? await loadParamSheetImages(q, ids => readImageAssets(store.pool, workspaceId, ids))
     : undefined;
   const effectiveSealHash = canStampDocument(q, view) ? sealHash : "";
   const seals = effectiveSealHash ? await readImageAssets(store.pool, workspaceId, [effectiveSealHash]) : undefined;
   const seal = seals?.get(effectiveSealHash) ?? "";
   if (effectiveSealHash && !seal) throw new Error("印章图片未找到，请刷新页面后再下载");
-  const input = {...buildRenderInput(q, layout, localization, view, images), seal};
+  const input = {...buildRenderInput(q, layout, localization, view, images, !!custom), seal};
+  const xlsx = custom?.xlsxAssetId ? await readTemplateXlsx(store.pool, workspaceId, custom.xlsxAssetId) : undefined;
   const id = randomUUID();
   const dir = join(pdfRoot, id);
   await mkdir(dir, { recursive: true });
   try {
-    const output = await runPdfRenderer(input, join(dir, "quote.pdf"), signal);
+    const target = join(dir, "quote.pdf");
+    const result = custom ? await renderCustomTemplate(input, view!, template!, target, signal, '3', xlsx)
+      : JSON.parse(await runPdfRenderer(input, target, signal));
     if (signal.aborted) throw new Error("Worker 已停止");
     if ((await rendererFingerprint(q, view)) !== fingerprint)
       throw new ApiError(409, "渲染环境已更新，请重新生成");
-    const result = JSON.parse(output);
     const docName = view ? docTypeNames[view] : "报价单";
     const number = view ? q.doc!.docs![view].number : q.number;
     const language = languageOf(localization);

@@ -3,7 +3,8 @@ import {checkWrite, requestUser} from './auth.ts';
 import {ApiError} from './validation.ts';
 
 export function templatePost(path: string, limit: number, failure: string,
-  run: (body: any, signal: AbortSignal) => Promise<unknown>): Connect.NextHandleFunction {
+  run: (body: any, signal: AbortSignal) => Promise<unknown>,
+  options?: {adminOnly?: boolean; tooLarge?: string}): Connect.NextHandleFunction {
   return async (req, res, next) => {
     if (new URL(req.url || '/', 'http://localhost').pathname !== path) return next();
     const controller = new AbortController();
@@ -11,16 +12,19 @@ export function templatePost(path: string, limit: number, failure: string,
     res.once('close', abort);
     res.setHeader('Cache-Control', 'no-store');
     try {
-      if (!requestUser(req)) throw new ApiError(401, '请先登录');
+      const user = requestUser(req);
+      if (!user) throw new ApiError(401, '请先登录');
+      if (options?.adminOnly && user.role !== 'admin') throw new ApiError(403, '请由管理员导入模板。');
       if (req.method !== 'POST') throw new ApiError(405, '请从模板页面重试');
       try { checkWrite(req); }
       catch (e) { throw new ApiError(e instanceof ApiError ? e.status : 400, '请从模板页面重试'); }
-      if (Number(req.headers['content-length']) > limit) throw new ApiError(413, '模板内容太多，请缩短文字或换一张较小的标志图片');
+      const tooLarge = options?.tooLarge ?? '模板内容太多，请缩短文字或换一张较小的标志图片';
+      if (Number(req.headers['content-length']) > limit) throw new ApiError(413, tooLarge);
       const chunks: Buffer[] = [];
       let size = 0;
       for await (const chunk of req.iterator({destroyOnReturn: false})) {
         size += Buffer.byteLength(chunk);
-        if (size > limit) throw new ApiError(413, '模板内容太多，请缩短文字或换一张较小的标志图片');
+        if (size > limit) throw new ApiError(413, tooLarge);
         chunks.push(Buffer.from(chunk));
       }
       const result = await run(JSON.parse(Buffer.concat(chunks).toString()), controller.signal);
