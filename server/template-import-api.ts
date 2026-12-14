@@ -1,3 +1,4 @@
+import {defineApi} from './api-plugin.ts';
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
 import {newCompanyTemplate} from '../src/company-templates.ts';
@@ -10,11 +11,11 @@ import {compileCustomHtml, officePdf, runTemplateProgram, sanitizeCustomHtml, te
 import {customXlsxLimit, decodeTemplateBase64, templatePath} from './custom-template-validation.ts';
 import {apiKey} from './gemini.ts';
 import {pdfRoot} from './render-service.ts';
-import {templateApi, templatePost} from './template-api.ts';
+import {templatePost} from './template-api.ts';
 import {mapWorkbook, templateMappingLabel, workbookMappingPrompt, type WorkbookInspection} from './template-import-mapping.ts';
 import {renderTemplateExample} from './template-preview-api.ts';
 import {translationBudget} from './translation-budget.ts';
-import {ApiError} from './validation.ts';
+import {ApiError} from './api-error.ts';
 import {persistImage, persistTemplateXlsx, templateXlsxMime} from './asset-store.ts';
 import {store, workspaceId, type Store} from './store.ts';
 
@@ -285,4 +286,5 @@ export async function importCompanyTemplate(body: unknown, signal: AbortSignal, 
 export const templateImportMiddleware = () => templatePost('/api/template-import', 20 * 1024 * 1024, failure,
   (body, signal) => importCompanyTemplate(body, signal, undefined, store),
   {adminOnly: true, tooLarge: templateUploadTooLarge});
-export const templateImportApi = () => templateApi('template-import-api', templateImportMiddleware);
+
+export const templateImportApi = defineApi('template-import-api', templateImportMiddleware);

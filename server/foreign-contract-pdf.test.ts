@@ -140,7 +140,7 @@ test('changing only the clause text invalidates contract cache keys and changes 
   cpSync('server/pdf', pdfDir, {recursive:true, filter: p => !p.includes('__pycache__')});
   const script = `import {rendererFingerprint, cacheKey} from './server/render-service.ts';
   import {readFileSync, writeFileSync} from 'node:fs';
-  const [dir, path, quote] = process.argv.slice(1); const q = JSON.parse(quote);
+  const [dir, path] = process.argv.slice(1); const q = JSON.parse(readFileSync(0, 'utf8'));
   process.chdir(dir);
   const before = await rendererFingerprint(q, 'contract');
   const other = await rendererFingerprint(q, 'proforma');
@@ -151,7 +151,7 @@ test('changing only the clause text invalidates contract cache keys and changes 
   const input = buildRenderInput(q, 'formal', localization(q, 'en'), 'contract');
   const renderer = join(pdfDir, 'render.py');
   const before = render(renderer, input, dir, 'before');
-  const changed = execFileSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', script, dir, clausePath, JSON.stringify(q)], {encoding:'utf8'});
+  const changed = execFileSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', script, dir, clausePath], {input: JSON.stringify(q), encoding:'utf8'});
   assert.deepEqual(JSON.parse(changed), [true, true]);
   const after = render(renderer, input, dir, 'after');
   assert.ok(!before.equals(after));

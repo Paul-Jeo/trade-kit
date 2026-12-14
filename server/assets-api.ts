@@ -1,7 +1,8 @@
-import type { Plugin, Connect } from "vite";
+import {defineApi, jsonReply, readJson} from './api-plugin.ts';
+import type {Connect} from "vite";
 import { requestUser, checkWrite } from "./auth.ts";
 import { store, workspaceId } from "./store.ts";
-import { ApiError } from "./validation.ts";
+import { ApiError } from "./api-error.ts";
 import { persistImage, ensureAsset } from "./asset-store.ts";
 import { PREVIEW_VERSION } from "./images.ts";
 export function assetsMiddleware(): Connect.NextHandleFunction {
@@ -12,32 +13,14 @@ export function assetsMiddleware(): Connect.NextHandleFunction {
       !url.pathname.startsWith("/api/assets/")
     )
       return next();
-    const reply = (status: number, data: unknown) => {
-      res.statusCode = status;
-      res.setHeader("Content-Type", "application/json; charset=utf-8");
-      res.setHeader("Cache-Control", "no-store");
-      res.end(JSON.stringify(data));
-    };
+    const reply = jsonReply(res);
     if (!requestUser(req)) return reply(401, { error: "请先登录" });
     try {
       await store.migrate();
       if (url.pathname === "/api/assets") {
         if (req.method !== "POST") return reply(405, { error: "不支持的请求" });
         checkWrite(req);
-        const chunks: Buffer[] = [];
-        let size = 0;
-        for await (const chunk of req) {
-          size += Buffer.byteLength(chunk);
-          if (size > 14 * 1024 * 1024)
-            throw new ApiError(413, "图片上传超过14MiB");
-          chunks.push(Buffer.from(chunk));
-        }
-        let body;
-        try {
-          body = JSON.parse(Buffer.concat(chunks).toString());
-        } catch {
-          throw new ApiError(400, "JSON 格式错误");
-        }
+        const body = await readJson(req, 14 * 1024 * 1024, "图片上传超过14MiB");
         if (
           !body ||
           typeof body !== "object" ||
@@ -87,14 +70,5 @@ export function assetsMiddleware(): Connect.NextHandleFunction {
     }
   };
 }
-export function assetsApi(): Plugin {
-  return {
-    name: "assets-api",
-    configureServer(s) {
-      s.middlewares.use(assetsMiddleware());
-    },
-    configurePreviewServer(s) {
-      s.middlewares.use(assetsMiddleware());
-    },
-  };
-}
+
+export const assetsApi = defineApi('assets-api', assetsMiddleware);

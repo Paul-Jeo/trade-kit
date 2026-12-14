@@ -83,8 +83,9 @@ test('only new orders take the sole bank and opening the buyer page leaves blank
   assert.deepEqual(copyOrder(saved, data).doc!.bank, emptyBank());
   delete saved.doc!.bank;
   assert.equal(documentView(saved, 'commercial').doc!.bank, undefined);
-  const wizard = readFileSync(new URL('./OrderWizard.tsx', import.meta.url), 'utf8');
-  const seller = wizard.slice(wizard.indexOf('function SellerStep('), wizard.indexOf('function DocTabs('));
+  const seller = ['Parties', 'ProductStep', 'TermsStep']
+    .map(name => readFileSync(new URL(`./orders/${name}.tsx`, import.meta.url), 'utf8')).join('\n');
+  assert.match(seller, /function SellerStep\(/);
   assert.doesNotMatch(seller, /useEffect|automaticBank/, 'opening the seller section must not fill and save a bank');
 });
 

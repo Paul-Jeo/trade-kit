@@ -2,7 +2,7 @@ import Decimal from 'decimal.js';
 import {money, today, totals, type Data, type Quote} from './domain.ts';
 import {documentView} from './documents.ts';
 import {companyOrders} from './order-records.ts';
-import {orderStage, stageProblems, type Stage} from './order-stage.ts';
+import {orderStage, stageDocs, stageOrder, stageProblems, type Stage} from './order-stage.ts';
 
 export type CurrencyBucket = {currency: string; amount: string; raw: Decimal};
 
@@ -37,15 +37,14 @@ export type OverviewMetrics = {
   attentionList: AttentionOrder[];
 };
 
-const stageOrder: Stage[] = ['quote', 'deal', 'shipping'];
+export type CurrencyTotals = Map<string, Decimal>;
 
 /**
  * Compute an order's authoritative monetary total strictly according to its current stage:
  * - quote stage: full quotation view (all quoted items)
  * - deal / shipping stage: proforma view (purchased items only; returns null when no purchased items remain)
  */
-export function orderStageAmount(q: Quote): Decimal | null {
-  const stage: Stage = orderStage(q) ?? 'quote';
+export function orderStageAmount(q: Quote, stage = orderStage(q) ?? 'quote'): Decimal | null {
   const view = documentView(q, stage === 'quote' ? 'quotation' : 'proforma');
   const s = view.schemes?.[0];
   if (!s || !s.products.length) return null;
@@ -54,15 +53,11 @@ export function orderStageAmount(q: Quote): Decimal | null {
   return t.total;
 }
 
-function summarizeCurrencies(orders: readonly Quote[]): CurrencyBucket[] {
-  const map = new Map<string, Decimal>();
-  for (const q of orders) {
-    const cur = q.currency || 'USD';
-    const amt = orderStageAmount(q);
-    if (amt !== null) {
-      map.set(cur, (map.get(cur) ?? new Decimal(0)).plus(amt));
-    }
-  }
+export function addAmount(map: CurrencyTotals, currency: string, amount: Decimal | null) {
+  if (amount !== null) map.set(currency, (map.get(currency) ?? new Decimal(0)).plus(amount));
+}
+
+export function currencyBuckets(map: CurrencyTotals): CurrencyBucket[] {
   return [...map.entries()]
     .sort((a, b) => b[1].comparedTo(a[1]) || a[0].localeCompare(b[0]))
     .map(([currency, raw]) => ({currency, raw, amount: money(raw, currency)}));
@@ -76,18 +71,27 @@ export function formatCurrencyBuckets(buckets: readonly CurrencyBucket[]): strin
 export function computeOverviewMetrics(data: Data, companyId: string, now = new Date()): OverviewMetrics {
   const orders = companyOrders(data.quotes, companyId);
   const monthPrefix = today(now).slice(0, 7);
-  const monthList = orders.filter(q => (q.date || '').startsWith(monthPrefix));
-
-  const byStage = new Map<Stage, Quote[]>(stageOrder.map(s => [s, []]));
+  const active: CurrencyTotals = new Map(), monthly: CurrencyTotals = new Map();
+  const byStage = new Map(stageOrder.map(stage => [stage, {stage, count: 0, totals: new Map<string, Decimal>()}]));
+  let monthOrders = 0;
   const attentionCandidates: AttentionOrder[] = [];
   let pendingIssueOrders = 0;
 
   for (const q of orders) {
     const stage: Stage = orderStage(q) ?? 'quote';
-    byStage.get(stage)!.push(q);
+    const amt = orderStageAmount(q, stage);
+    const cur = q.currency || 'USD';
+    const group = byStage.get(stage)!;
+    group.count++;
+    addAmount(group.totals, cur, amt);
+    addAmount(active, cur, amt);
+    if ((q.date || '').startsWith(monthPrefix)) {
+      monthOrders++;
+      addAmount(monthly, cur, amt);
+    }
     const problems = stageProblems(q);
     let issueCount = 0;
-    let targetSection = stage === 'quote' ? 'quotation' : stage === 'deal' ? 'proforma' : 'commercial';
+    let targetSection: string = stageDocs[stage][0];
     const hasBoughtProduct = Boolean(q.schemes?.[0]?.products?.some(p => !p.quoteOnly));
     if (stage !== 'quote' && !hasBoughtProduct) {
       issueCount += 1;
@@ -100,8 +104,6 @@ export function computeOverviewMetrics(data: Data, companyId: string, now = new 
       }
     }
     if (issueCount > 0) pendingIssueOrders++;
-    const amt = orderStageAmount(q);
-    const cur = q.currency || 'USD';
     attentionCandidates.push({
       id: q.id,
       number: q.number || '未编号',
@@ -134,13 +136,10 @@ export function computeOverviewMetrics(data: Data, companyId: string, now = new 
     pendingIssueOrders,
     totalCustomers: enabledCustomers.length,
     activeCustomers,
-    monthOrders: monthList.length,
-    monthTotals: summarizeCurrencies(monthList),
-    activeTotals: summarizeCurrencies(orders),
-    stages: stageOrder.map(stage => {
-      const list = byStage.get(stage) ?? [];
-      return {stage, count: list.length, totals: summarizeCurrencies(list)};
-    }),
+    monthOrders,
+    monthTotals: currencyBuckets(monthly),
+    activeTotals: currencyBuckets(active),
+    stages: [...byStage.values()].map(({stage, count, totals}) => ({stage, count, totals: currencyBuckets(totals)})),
     attentionList: attentionCandidates.slice(0, 8),
   };
 }

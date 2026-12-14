@@ -1,102 +1,28 @@
-import {useEffect, useMemo, useRef, useState} from 'react';
+import {useMemo} from 'react';
 import {Link, useNavigate} from 'react-router-dom';
 import {ArrowRight, ArrowsClockwise, Plus} from '@phosphor-icons/react';
 import {useCompany} from './current-company';
 import {useStore} from './store-context';
 import {stageNames} from './OrderStage';
 import {computeOverviewMetrics, formatCurrencyBuckets} from './overview-metrics';
-import {computeCrmDashboard, mergeFeishuCustomers, mergeFeishuLogs} from './crm-model';
+import {computeCrmDashboard} from './crm-model';
 import {brandTone, stageTone, TONE_HEX, volumeTone} from './crm-palette';
-import {getFeishuSyncEpoch, isClientModeActive, nextCustomerOpSeq, setLatestWorkspaceCustomers} from './feishu-sync-state';
 import {usePresentationMode} from './presentation-mode';
 import {Btn, Empty} from './ui';
-
-const FEISHU_META_KEY = 'trade-kit-feishu-sync-meta';
-
-function readMeta(): {live: boolean; fetchedAt: string} | null {
-  try {
-    const raw = sessionStorage.getItem(FEISHU_META_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-function formatSyncTime(iso?: string): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
+import {formatSyncTime} from './crm/feishu-client';
+import {useFeishuSync} from './crm/useFeishuSync';
 
 export function OverviewPage() {
-  const {data, setData, flush, notify} = useStore();
+  const {data} = useStore();
   const {company} = useCompany();
   const {clientMode, setClientMode} = usePresentationMode();
   const navigate = useNavigate();
-  const [syncing, setSyncing] = useState(false);
-  const [meta, setMeta] = useState<{live: boolean; fetchedAt: string} | null>(readMeta);
-  const syncingRef = useRef(false);
-
+  const {syncing, meta, refresh} = useFeishuSync(clientMode);
   const metrics = useMemo(() => computeOverviewMetrics(data, company.id), [data, company.id]);
   const crm = useMemo(() => computeCrmDashboard(data.customers ?? []), [data.customers]);
-  setLatestWorkspaceCustomers(data.customers ?? []);
 
   const maxCrmStage = Math.max(1, ...crm.byStage.map(s => s.count));
   const maxBrand = Math.max(1, ...crm.byBrand.slice(0, 8).map(b => b.count));
-
-  async function pullLiveFeishu(force = false, silent = false) {
-    if (syncingRef.current || clientMode || isClientModeActive()) return;
-    syncingRef.current = true;
-    setSyncing(true);
-    const startEpoch = getFeishuSyncEpoch();
-    try {
-      const res = await fetch(force ? '/api/crm/feishu-records?refresh=1' : '/api/crm/feishu-records');
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok || body?.stale || getFeishuSyncEpoch() !== startEpoch || isClientModeActive()) {
-        if (!silent && !res.ok && !isClientModeActive()) notify({text: body?.error || '暂时无法刷新飞书大看板', kind: 'error'});
-        return;
-      }
-      const savedBefore = await flush();
-      if (!savedBefore || getFeishuSyncEpoch() !== startEpoch || isClientModeActive()) return;
-      const nextMeta = {live: Boolean(body?.live), fetchedAt: String(body?.fetchedAt || new Date().toISOString())};
-      setMeta(nextMeta);
-      try { sessionStorage.setItem(FEISHU_META_KEY, JSON.stringify({...nextMeta, mode: body?.mode || 'cache'})); } catch { /* ignore */ }
-      let changed = false;
-      setData(d => {
-        if (getFeishuSyncEpoch() !== startEpoch) return d;
-        const merged = mergeFeishuCustomers(
-          d.customers ?? [],
-          Array.isArray(body?.records) ? body.records : [],
-          {offlineFallback: !nextMeta.live},
-        );
-        const mergedLogs = mergeFeishuLogs(d.crmLogs ?? [], Array.isArray(body?.logs) ? body.logs : [], merged.customers);
-        if (merged.added === 0 && merged.updated === 0 && mergedLogs.added === 0) return d;
-        for (const id of merged.stageOrTierChangedIds) nextCustomerOpSeq(id);
-        setLatestWorkspaceCustomers(merged.customers);
-        changed = true;
-        return {...d, customers: merged.customers, crmLogs: mergedLogs.logs};
-      });
-      if (changed && getFeishuSyncEpoch() === startEpoch) await flush();
-      if (!silent && !isClientModeActive()) {
-        notify(nextMeta.live ? '已从飞书实时更新大看板数据' : '已读取本机飞书档案');
-      }
-    } catch {
-      if (!silent && !isClientModeActive()) notify({text: '暂时无法连接飞书刷新大看板', kind: 'error'});
-    } finally {
-      syncingRef.current = false;
-      setSyncing(false);
-    }
-  }
-
-  useEffect(() => {
-    if (clientMode) return;
-    const lastTs = meta?.fetchedAt ? Date.parse(meta.fetchedAt) : 0;
-    if (!meta?.live || !Number.isFinite(lastTs) || Date.now() - lastTs > 2 * 60 * 1000) {
-      void pullLiveFeishu(false, true);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clientMode]);
 
   if (clientMode) {
     return (
@@ -166,14 +92,14 @@ export function OverviewPage() {
               <>
                 {' · '}
                 {meta.live
-                  ? `飞书实时已连（${formatSyncTime(meta.fetchedAt)}）`
-                  : `本机飞书档案（${formatSyncTime(meta.fetchedAt) || '离线'}）`}
+                  ? `飞书实时已连（${formatSyncTime(meta.fetchedAt, '')}）`
+                  : `本机飞书档案（${formatSyncTime(meta.fetchedAt, '') || '离线'}）`}
               </>
             )}
           </p>
         </div>
         <div className="overview-head-actions">
-          <Btn quiet disabled={syncing} onClick={() => void pullLiveFeishu(true, false)}>
+          <Btn quiet disabled={syncing} onClick={() => void refresh()}>
             <ArrowsClockwise size={15} aria-hidden />
             {syncing ? '刷新中…' : '刷新飞书'}
           </Btn>

@@ -1,79 +1,23 @@
 import pg from "pg";
 import { readFile } from "node:fs/promises";
-import { createHash } from "node:crypto";
-import { findCompany, upgradeCompanyWorkspace } from "../src/companies.ts";
-import { defaultCompanyTemplate } from "../src/company-templates.ts";
-import type { CompanyTemplate, Data, Quote } from "../src/domain.ts";
+import type { Data, Quote, Template } from "../src/domain.ts";
 import type { GlossaryData } from "../src/glossary.ts";
 import { collectImages } from "./images.ts";
-import { persistImage, persistTemplateXlsx, templateXlsxHash, templateXlsxMime } from "./asset-store.ts";
-import { customXlsxLimit, decodeTemplateBase64 } from "./custom-template-validation.ts";
-import { ApiError, checkQuoteCompanies, validateData, workspaceCompanyIds } from "./validation.ts";
+import { persistImage } from "./asset-store.ts";
+import { ApiError } from "./api-error.ts";
+import { checkQuoteCompanies, validateQuoteData, workspaceCompanyIds } from "./validation.ts";
+import {
+  companyAppearance, hash, persistQuoteTemplates, persistTemplateFiles, quoteHash, quoteMetadata,
+  quoteWithTemplateRefs, templateFiles, templateWithRef,
+} from "./storage/quote-content.ts";
+import { checkNewOrderAppearance, prepareWorkspaceSave } from "./storage/workspace.ts";
+
+export { hash, quoteHash };
+
 export const workspaceId = process.env.QUOTE_WORKSPACE_ID || "local";
-export const hash = (value: unknown) =>
-  createHash("sha256")
-    .update(
-      typeof value === "string" ? value : JSON.stringify(canonical(value)),
-    )
-    .digest("hex");
-function canonical(v: any): any {
-  if (Array.isArray(v)) return v.map(canonical);
-  if (v && typeof v === "object")
-    return Object.fromEntries(
-      Object.keys(v)
-        .sort()
-        .map((k) => [k, canonical(v[k])]),
-    );
-  return v;
-}
-export const quoteHash = (q: Quote) => {
-  const { updated: _u, previewRevision: _p, ...content } = quoteWithTemplateRefs(q);
-  return hash(content);
-};
-// Members can save an approved appearance with an order, as with the old accent.
-const companyAppearance = (q?: Quote) => {
-  const order = q && quoteWithTemplateRefs(q);
-  return hash([order?.companyTemplate ?? null, order?.doc?.templates ?? {}]);
-};
-type TemplateFiles = { inline: Map<string, {bytes: Buffer; id: string}>; ids: Set<string> };
-const templateFiles = (): TemplateFiles => ({inline: new Map(), ids: new Set()});
 
-function templateWithRef(template: CompanyTemplate, files?: TemplateFiles): CompanyTemplate {
-  const config = template.customTemplate;
-  if (config?.engine !== 'xlsx') return template;
-  const {xlsxBase64, ...customTemplate} = config;
-  if (!xlsxBase64) {
-    if (customTemplate.xlsxAssetId) files?.ids.add(customTemplate.xlsxAssetId);
-    return template;
-  }
-  let asset = files?.inline.get(xlsxBase64);
-  if (!asset) {
-    const bytes = decodeTemplateBase64(xlsxBase64, customXlsxLimit);
-    asset = {bytes, id: templateXlsxHash(bytes)};
-    files?.inline.set(xlsxBase64, asset);
-  }
-  return {...template, customTemplate: {...customTemplate, xlsxAssetId: asset.id}};
-}
-
-function quoteWithTemplateRefs(q: Quote, files?: TemplateFiles): Quote {
-  const companyTemplate = q.companyTemplate && templateWithRef(q.companyTemplate, files);
-  const templates = q.doc?.templates && Object.fromEntries(Object.entries(q.doc.templates).map(
-    ([type, template]) => [type, templateWithRef(template, files)],
-  ));
-  return {...q, ...(companyTemplate ? {companyTemplate} : {}),
-    ...(templates ? {doc: {...q.doc!, templates}} : {})};
-}
-
-async function persistTemplateFiles(c: pg.PoolClient, files: TemplateFiles) {
-  for (const {bytes} of files.inline.values()) await persistTemplateXlsx(c, workspaceId, bytes);
-  if (!files.ids.size) return;
-  const found = await c.query(
-    "SELECT hash FROM assets WHERE workspace_id=$1 AND hash=ANY($2::text[]) AND mime=$3",
-    [workspaceId, [...files.ids], templateXlsxMime],
-  );
-  if (found.rows.length !== files.ids.size) throw new ApiError(400, "这份 Excel 模板文件找不到，请重新导入。");
-}
-const quoteMetadata = (q: Quote) => ({ updated: q.updated, previewRevision: q.previewRevision });
+// These values belong to the order snapshot rather than the published template.
+const orderTemplateHash = ({status, layout, accent, logo, ...content}: Template) => hash(content);
 const selectGlossary = "SELECT data->'glossary' AS glossary,data->'glossaryRevision' AS \"glossaryRevision\" FROM workspace_state WHERE workspace_id=$1";
 export class Store {
   pool: pg.Pool;
@@ -150,13 +94,14 @@ export class Store {
       [workspaceId, next],
     );
   }
-  async template(c: pg.PoolClient, t: any, role = "admin") {
+  async template(c: pg.PoolClient, t: Template, role = "admin") {
     const { status: _s, ...content } = t;
     const h = hash(content);
-    const r = await c.query(
+    const readVersion = () => c.query(
       "SELECT content_hash FROM template_versions WHERE workspace_id=$1 AND template_id=$2 AND version=$3",
       [workspaceId, t.id, t.version],
     );
+    const r = await readVersion();
     if (r.rowCount) {
       if (r.rows[0].content_hash !== h)
         throw new ApiError(409, "发布模板版本已有不同内容，请建立新版本");
@@ -167,53 +112,41 @@ export class Store {
       "INSERT INTO template_versions(workspace_id,template_id,version,content_hash,data) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
       [workspaceId, t.id, t.version, h, t],
     );
-    const check = await c.query(
-      "SELECT content_hash FROM template_versions WHERE workspace_id=$1 AND template_id=$2 AND version=$3",
-      [workspaceId, t.id, t.version],
-    );
+    const check = await readVersion();
     if (check.rows[0].content_hash !== h)
       throw new ApiError(409, "发布模板版本冲突");
   }
   async freeze(c: pg.PoolClient, q: Quote, role = "admin") {
-    const files = templateFiles();
-    q = quoteWithTemplateRefs(q, files);
-    await persistTemplateFiles(c, files);
-    return this.freezeQuote(c, q, role);
+    return this.freezeQuote(c, await persistQuoteTemplates(c, workspaceId, q), role);
+  }
+  private async checkMemberAppearance(c: pg.PoolClient, q: Quote) {
+    const savedOrder = async (id: string): Promise<Quote | undefined> => {
+      const result = await c.query(
+        "SELECT r.data FROM quote_heads h JOIN quote_revisions r ON r.workspace_id=h.workspace_id AND r.quote_id=h.quote_id AND r.revision=h.revision WHERE h.workspace_id=$1 AND h.quote_id=$2",
+        [workspaceId, id],
+      );
+      return result.rows[0]?.data;
+    };
+    const old = await savedOrder(q.id);
+    if (old) {
+      if (old.template.accent !== q.template.accent || companyAppearance(old) !== companyAppearance(q))
+        throw new ApiError(403, "只有管理员可以更换单据模板和颜色");
+      return;
+    }
+    const state = await c.query("SELECT data FROM workspace_state WHERE workspace_id=$1", [workspaceId]);
+    const source = q.doc?.copiedFrom?.id;
+    checkNewOrderAppearance(q, state.rows[0]?.data, source ? await savedOrder(source) : undefined);
   }
   private async freezeQuote(c: pg.PoolClient, q: Quote, role: string) {
     if (!["published", "inactive"].includes(q.template.status))
       throw new ApiError(400, "报价应引用已发布模板");
     if (q.docType === "order") {
-      // Accent and layout are order snapshots; the template version is checked without them.
-      const base = await c.query("SELECT data FROM template_versions WHERE workspace_id=$1 AND template_id=$2 AND version=$3", [workspaceId, q.template.id, q.template.version]);
+      const base = await c.query("SELECT data FROM template_versions WHERE workspace_id=$1 AND template_id=$2 AND version=$3",
+        [workspaceId, q.template.id, q.template.version]);
       if (!base.rowCount) await this.template(c, q.template, role);
-      else {
-        // The company logo is copied into the order like the accent.
-        const { status: _s, layout: _l, accent: _a, logo: _g, ...content } = q.template;
-        const { status: _bs, layout: _bl, accent: _ba, logo: _bg, ...original } = base.rows[0].data;
-        if (hash(content) !== hash(original)) throw new ApiError(409, "订单模板内容与已发布模板不一致");
-      }
-      if (role !== "admin") {
-        const previous = await c.query("SELECT r.data FROM quote_heads h JOIN quote_revisions r ON r.workspace_id=h.workspace_id AND r.quote_id=h.quote_id AND r.revision=h.revision WHERE h.workspace_id=$1 AND h.quote_id=$2", [workspaceId, q.id]);
-        const old = previous.rows[0]?.data;
-        if (old && (old.template.accent !== q.template.accent || companyAppearance(old) !== companyAppearance(q))) throw new ApiError(403, "只有管理员可以更换单据模板和颜色");
-        if (!old) {
-          const state = await c.query("SELECT data FROM workspace_state WHERE workspace_id=$1", [workspaceId]);
-          const data = state.rows[0]?.data;
-          const source = q.doc?.copiedFrom?.id;
-          const copied = source ? await c.query("SELECT r.data FROM quote_heads h JOIN quote_revisions r ON r.workspace_id=h.workspace_id AND r.quote_id=h.quote_id AND r.revision=h.revision WHERE h.workspace_id=$1 AND h.quote_id=$2", [workspaceId, source]) : null;
-          const original = copied?.rows[0]?.data;
-          const base = data?.templates.find((t: any) => t.id === q.template.id && t.version === q.template.version);
-          const owner = data?.companies?.find((x: any) => x.id === (q.companyId || q.doc?.seller));
-          // A member on a workspace that has not yet saved the upgrade sees the same derived default.
-          const upgraded = q.companyTemplate && data && !original ? upgradeCompanyWorkspace(data) : undefined;
-          const profile = upgraded && findCompany(upgraded, q.companyId ?? q.doc!.seller);
-          const approved = upgraded && profile ? defaultCompanyTemplate(upgraded, profile) : undefined;
-          const accent = original?.template.accent ?? approved?.accent ?? owner?.accent ?? data?.documentSettings?.accent ?? base?.accent;
-          const appearance = original ? companyAppearance(original) : hash([approved ? templateWithRef(approved) : null, {}]);
-          if (q.template.accent !== accent || companyAppearance(q) !== appearance) throw new ApiError(403, "新订单应使用默认模板和颜色");
-        }
-      }
+      else if (orderTemplateHash(q.template) !== orderTemplateHash(base.rows[0].data))
+        throw new ApiError(409, "订单模板内容与已发布模板不一致");
+      if (role !== "admin") await this.checkMemberAppearance(c, q);
     } else await this.template(c, q.template, role);
     const h = quoteHash(q);
     await c.query(
@@ -260,51 +193,19 @@ export class Store {
         Object.assign(e, { revision });
         throw e;
       }
-      const current = r.rows[0].data;
-      // Older workspace payloads may omit shared data.
-      const sharedKeys = ["productLibrary", "glossary", "glossaryRevision", "customers"] as const;
-      if (current && sharedKeys.some(key => data[key] === undefined && current[key] !== undefined)) {
-        const omitted = sharedKeys.filter(key => data[key] === undefined && current[key] !== undefined);
-        data = {...data, ...Object.fromEntries(omitted.map(key => [key, current[key]]))};
-      }
-      const extended = data as any;
-      if (role !== "admin") {
-        if (
-          !current ||
-          [
-            "company",
-            "templates",
-            "templateVersions",
-            "templateDrafts",
-            "commonTerms",
-            "documentSettings",
-            "companies",
-            "companyTemplates",
-          ].some(k => {
-            const value = (input: any) => k === "companyTemplates"
-              ? input[k]?.map((template: CompanyTemplate) => templateWithRef(template)) ?? null
-              : input[k] ?? (k === "commonTerms" ? [] : null);
-            return hash(value(extended)) !== hash(value(current));
-          })
-        )
-          throw new ApiError(403, "成员不能修改公司设置或模板");
-      }
+      const current: Data | null = r.rows[0].data;
+      data = prepareWorkspaceSave(data, current, role);
       const files = templateFiles();
       data = {...data, ...(data.companyTemplates ? {companyTemplates: data.companyTemplates.map(t => templateWithRef(t, files))} : {}),
         quotes: data.quotes.map(q => quoteWithTemplateRefs(q, files))};
-      await persistTemplateFiles(c, files);
-      for (const t of [...data.templates, ...(extended.templateVersions || [])])
+      await persistTemplateFiles(c, workspaceId, files);
+      for (const t of [...data.templates, ...(data.templateVersions || [])])
         if (["published", "inactive"].includes(t.status))
           await this.template(c, t, role);
+      const inactive = new Set(data.templates.filter(t => t.status === "inactive").map(t => t.id));
+      const existing = current && new Set(current.quotes.map(q => q.id));
       for (const q of data.quotes) {
-        if (
-          current &&
-          !current.quotes.some((old: Quote) => old.id === q.id) &&
-          data.templates.some(
-            (t) =>
-              t.id === q.template.id && (t.status as string) === "inactive",
-          )
-        )
+        if (existing && !existing.has(q.id) && inactive.has(q.template.id))
           throw new ApiError(409, "模板已停用，请选择可用模板");
         await this.freezeQuote(c, q, role);
         await c.query(
@@ -339,7 +240,7 @@ export class Store {
   async patchQuote(id: string, base: number, q: Quote, role: string) {
     // A quote-only update cannot change workspace settings or other quotes.
     // Validate its payload before taking the shared workspace write lock.
-    validateData({ version: 1, company: q.company, templates: [], quotes: [q] }, false);
+    validateQuoteData(q);
     await this.migrate();
     return this.transaction(async (c) => {
       const r = await c.query(
@@ -358,17 +259,10 @@ export class Store {
       );
       const old = selected.rows[0]?.quote as Quote | undefined;
       if (!old) throw new ApiError(404, "报价不存在");
-      if (old.revision !== base)
-        throw new ApiError(409, "报价已被修改，请读取最新修订");
-      if (
-        q.id !== id ||
-        q.revision < base ||
-        (quoteHash(q) !== quoteHash(old) && q.revision === base)
-      )
+      if (old.revision !== base) throw new ApiError(409, "报价已被修改，请读取最新修订");
+      if (q.id !== id || q.revision < base || (q.revision === base && quoteHash(q) !== quoteHash(old)))
         throw new ApiError(400, "报价身份或新修订无效");
-      const files = templateFiles();
-      q = quoteWithTemplateRefs(q, files);
-      await persistTemplateFiles(c, files);
+      q = await persistQuoteTemplates(c, workspaceId, q);
       await this.freezeQuote(c, q, role);
       await this.images(c, q);
       await c.query("UPDATE quote_heads SET revision=$3,metadata=$4 WHERE workspace_id=$1 AND quote_id=$2", [workspaceId, id, q.revision, quoteMetadata(q)]);

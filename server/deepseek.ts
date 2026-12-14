@@ -2,7 +2,7 @@ import {readFile,mkdir,writeFile,rename,rm} from 'node:fs/promises';
 import {resolve,dirname} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import type {TranslationField,TranslationLanguage} from '../src/localization.ts';
-import {ApiError} from './validation.ts';
+import {ApiError} from './api-error.ts';
 import {protectedText,translationPromptFor,validateTranslations,translationRetry} from './gemini.ts';
 import {translationBudget} from './translation-budget.ts';
 export const deepseekConfigPath=()=>resolve(process.env.QUOTE_DEEPSEEK_CONFIG||resolve(dirname(process.env.QUOTE_GEMINI_CONFIG||'server/private/gemini-config.json'),'deepseek-config.json'));

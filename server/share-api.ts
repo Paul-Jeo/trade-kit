@@ -1,26 +1,23 @@
+import {defineApi, jsonReply, readSubmission} from './api-plugin.ts';
+import {docTypes} from '../src/company-templates.ts';
 import {randomBytes} from "node:crypto";
-import type {Connect, Plugin} from "vite";
+import type {Connect} from "vite";
 import type {DocType, Quote} from "../src/domain.ts";
 import {buildPublicOrderShare, publicShareIssues} from "../src/share-view.ts";
-import {openAccess, requestUser} from "./auth.ts";
+import {openAccess, requestUser, checkOrigin} from "./auth.ts";
 import {store, workspaceId} from "./store.ts";
-import {ApiError} from "./validation.ts";
+import {ApiError} from "./api-error.ts";
 
-const VALID_DOC_TYPES = new Set<DocType>(["quotation", "proforma", "contract", "commercial", "packing"]);
+const VALID_DOC_TYPES = new Set<DocType>(docTypes);
 
 export function shareMiddleware(): Connect.NextHandleFunction {
-  const middleware: Connect.NextHandleFunction = async (req, res, next) => {
+  return async (req, res, next) => {
     const url = new URL(req.url || "/", "http://localhost");
     const createMatch = url.pathname.match(/^\/api\/orders\/([^/]+)\/share$/);
     const readMatch = url.pathname.match(/^\/api\/share\/([a-f0-9]{48})$/);
     if (!createMatch && !readMatch) return next();
 
-    const reply = (status: number, data: unknown) => {
-      res.statusCode = status;
-      res.setHeader("Content-Type", "application/json; charset=utf-8");
-      res.setHeader("Cache-Control", "no-store");
-      res.end(JSON.stringify(data));
-    };
+    const reply = jsonReply(res);
 
     try {
       if (readMatch) {
@@ -36,35 +33,10 @@ export function shareMiddleware(): Connect.NextHandleFunction {
 
       if (!requestUser(req)) return reply(401, {error: "请先登录"});
       if (req.method !== "POST") return reply(405, {error: "不支持这个操作"});
-      if (req.headers.origin) {
-        try {
-          if (new URL(req.headers.origin).host !== req.headers.host)
-            return reply(403, {error: "不允许跨站创建分享链接"});
-        } catch {
-          return reply(403, {error: "当前来源无法创建分享链接"});
-        }
-      }
-
-      const chunks: Buffer[] = [];
-      let size = 0;
-      for await (const chunk of req) {
-        size += Buffer.byteLength(chunk);
-        if (size > 64 * 1024) throw new ApiError(413, "提交的内容太多了，请精简后再试");
-        chunks.push(Buffer.from(chunk));
-      }
-      let docType: DocType = "quotation";
-      let expectedRevision: number | undefined;
-      if (chunks.length) {
-        try {
-          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-          if (parsed?.docType && VALID_DOC_TYPES.has(parsed.docType)) docType = parsed.docType;
-          if (typeof parsed?.expectedRevision === "number" && Number.isSafeInteger(parsed.expectedRevision)) {
-            expectedRevision = parsed.expectedRevision;
-          }
-        } catch {
-          throw new ApiError(400, "提交的数据格式不对，请刷新页面后再试");
-        }
-      }
+      checkOrigin(req, "不允许跨站创建分享链接", "当前来源无法创建分享链接");
+      const parsed = await readSubmission(req, 64 * 1024);
+      const docType: DocType = VALID_DOC_TYPES.has(parsed?.docType) ? parsed.docType : "quotation";
+      const expectedRevision = Number.isSafeInteger(parsed?.expectedRevision) ? parsed.expectedRevision : undefined;
 
       const orderId = decodeURIComponent(createMatch![1]);
       const current = await store.state();
@@ -101,13 +73,6 @@ export function shareMiddleware(): Connect.NextHandleFunction {
       });
     }
   };
-  return middleware;
 }
 
-export function shareApi(): Plugin {
-  return {
-    name: "share-api",
-    configureServer(s) { s.middlewares.use(shareMiddleware()); },
-    configurePreviewServer(s) { s.middlewares.use(shareMiddleware()); },
-  };
-}
+export const shareApi = defineApi('share-api', shareMiddleware);

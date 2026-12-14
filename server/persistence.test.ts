@@ -14,6 +14,28 @@ import { validateData } from "./validation.ts";
 // These tests cover the account login, so they run with open access turned off.
 process.env.QUOTE_OPEN_ACCESS = "0";
 
+// Target only this test's detached process tree. Windows has no negative process-group ids.
+function stopTestProcess(child: ReturnType<typeof spawn>, signal: "SIGKILL" | "SIGTERM") {
+  const { pid } = child;
+  if (!pid || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const exited = () => resolve();
+    child.once("exit", exited);
+    try {
+      if (process.platform === "win32")
+        execFileSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+      else process.kill(-pid, signal);
+    } catch (error) {
+      child.off("exit", exited);
+      // The OS can report a missing process before Node delivers its exit event.
+      const { status, code } = error as { status?: number; code?: string };
+      const missing = process.platform === "win32" ? status === 128 : code === "ESRCH";
+      if (missing && !child.kill(0)) resolve();
+      else reject(error);
+    }
+  });
+}
+
 test("draft validation permits incomplete fields but rejects corrupt structure and image bytes", () => {
   const data = seed();
   data.quotes = [createQuote(data.templates[0], data.company, [])];
@@ -288,6 +310,7 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
           env: { ...process.env },
           stdio: ["ignore", "ignore", "pipe"],
           detached: true,
+          windowsHide: true,
         },
       );
       workers.push(worker);
@@ -358,8 +381,7 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
       await new Promise((ok) => setTimeout(ok, 10));
     }
     assert.ok(running);
-    process.kill(-interrupted.pid!, "SIGKILL");
-    await new Promise((ok) => interrupted.once("exit", ok));
+    await stopTestProcess(interrupted, "SIGKILL");
     startWorker();
     startWorker();
     const pdf = await resultFor(
@@ -464,7 +486,7 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
     await store.save(5, changed);
     assert.equal((await store.state()).revision, 6);
     assert.equal(changed.quotes[0].template.version, 1);
-    const storedPasswords = await store.pool.query(
+    const storedPasswords: pg.QueryResult<{ password_hash: string }> = await store.pool.query(
       "SELECT password_hash FROM members",
     );
     assert.equal(storedPasswords.rowCount, 2);
@@ -620,11 +642,7 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
     }
     assert.ok(limited);
 
-    for (const w of workers)
-      if (w.exitCode === null && w.signalCode === null) {
-        process.kill(-w.pid!, "SIGTERM");
-        await new Promise((ok) => w.once("exit", ok));
-      }
+    for (const w of workers) await stopTestProcess(w, "SIGTERM");
     const queueModule = await import("./jobs.ts");
     const probe = structuredClone(changed.quotes[0]);
     probe.id = "lease-recovery-probe";
@@ -683,7 +701,7 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
     const retried = await queueModule.jobState(leased.id);
     assert.equal(retried.attempts, 4);
     assert.equal(retried.cycleAttempts, 1);
-    const events = await store.pool.query(
+    const events: pg.QueryResult<{ event: string }> = await store.pool.query(
       "SELECT event FROM pdf_job_events WHERE job_id=$1",
       [leased.id],
     );
@@ -724,6 +742,7 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
         env: { ...process.env, PORT: String(apiPort) },
         stdio: ["ignore", "pipe", "pipe"],
         detached: true,
+        windowsHide: true,
       },
     );
     workers.push(apiProcess);
@@ -792,8 +811,7 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
       401,
     );
     assert.ok(!apiLog.includes("isolated-test-password"));
-    process.kill(-apiProcess.pid!, "SIGTERM");
-    await new Promise((ok) => apiProcess.once("exit", ok));
+    await stopTestProcess(apiProcess, "SIGTERM");
     await rm(resolve("output/pdf/generated", productionResult.id), {
       recursive: true,
       force: true,
@@ -840,23 +858,15 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
       force: true,
     });
   } finally {
-    for (const w of workers)
-      if (w.exitCode === null && w.signalCode === null) {
-        try {
-          process.kill(-w.pid!, "SIGTERM");
-        } catch {}
-      }
-    await Promise.all(
-      workers
-        .filter((w) => w.exitCode === null && w.signalCode === null)
-        .map((w) => new Promise((ok) => w.once("exit", ok))),
-    );
+    const stopped = await Promise.allSettled(workers.map(w => stopTestProcess(w, "SIGTERM")));
     await server?.close();
     await store?.close();
     await restoredStore?.close();
     await admin.end().catch(() => {});
     execFileSync(join(bin, "pg_ctl"), ["-D", cluster, "-w", "stop"]);
     await rm(tmp, { recursive: true, force: true });
+    const errors = stopped.filter(result => result.status === "rejected").map(result => result.reason);
+    if (errors.length) throw new AggregateError(errors, "Failed to stop test processes");
   }
 });
 

@@ -1,9 +1,7 @@
-import Decimal from 'decimal.js';
 import {money, type Customer, type Data} from './domain.ts';
 import {orderCompanyId} from './companies.ts';
-import {ordersOf} from './customers.ts';
 import {orderStage, type Stage} from './order-stage.ts';
-import {orderStageAmount} from './overview-metrics.ts';
+import {addAmount, currencyBuckets, formatCurrencyBuckets, orderStageAmount, type CurrencyTotals} from './overview-metrics.ts';
 
 export type CustomerViewMode = 'active' | 'all' | 'prospect';
 
@@ -31,40 +29,46 @@ export function summarizeCustomers(data: Data, companyId?: string): CustomerSumm
   const customers = data.customers ?? [];
   const companyMap = new Map((data.companies ?? []).map(c => [c.id, c.name]));
 
+  // Index once for the whole library, including orders from other companies when no company is selected.
+  const byCustomer = new Map<string, Data['quotes']>();
+  for (const q of data.quotes) {
+    const id = q.doc?.customerPick?.customerId;
+    if (!id || q.docType !== 'order' || (companyId && orderCompanyId(q) !== companyId)) continue;
+    const orders = byCustomer.get(id) ?? [];
+    orders.push(q);
+    byCustomer.set(id, orders);
+  }
+
   return customers.map(customer => {
-    const rawOrders = ordersOf(data, customer.id)
-      .filter(q => !companyId || orderCompanyId(q) === companyId)
-      .sort(
-        (a, b) => (b.date || '').localeCompare(a.date || '') || (b.updated || '').localeCompare(a.updated || ''),
-      );
-    const currencySums = new Map<string, Decimal>();
+    const rawOrders = (byCustomer.get(customer.id) ?? []).sort(
+      (a, b) => (b.date || '').localeCompare(a.date || '') || (b.updated || '').localeCompare(a.updated || ''),
+    );
+    const currencySums: CurrencyTotals = new Map();
     const orders: CustomerOrderItem[] = rawOrders.map(q => {
       const cur = q.currency || 'USD';
-      const amt = orderStageAmount(q);
-      if (amt !== null) currencySums.set(cur, (currencySums.get(cur) ?? new Decimal(0)).plus(amt));
+      const stage = orderStage(q) ?? 'quote';
+      const amt = orderStageAmount(q, stage);
+      addAmount(currencySums, cur, amt);
       return {
         id: q.id,
         number: q.number || '未编号',
         date: q.date || '',
         updated: q.updated || '',
-        stage: orderStage(q) ?? 'quote',
+        stage,
         currency: cur,
         amountText: amt !== null ? `${cur} ${money(amt, cur)}` : '待填金额',
         companyName: (q.companyId && companyMap.get(q.companyId)) || q.company?.name || '',
       };
     });
 
-    const totalSummary = [...currencySums.entries()]
-      .sort((a, b) => b[1].comparedTo(a[1]) || a[0].localeCompare(b[0]))
-      .map(([cur, raw]) => `${cur} ${money(raw, cur)}`)
-      .join(' · ');
+    const totalSummary = currencySums.size ? formatCurrencyBuckets(currencyBuckets(currencySums)) : '—';
 
     return {
       customer,
       orderCount: orders.length,
       latestDate: orders[0]?.date || '',
       latestStage: orders[0]?.stage,
-      totalSummary: totalSummary || '—',
+      totalSummary,
       orders,
     };
   });

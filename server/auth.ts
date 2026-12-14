@@ -1,3 +1,4 @@
+import {defineApi, jsonReply, readJson} from './api-plugin.ts';
 import {
   randomBytes,
   randomUUID,
@@ -7,9 +8,9 @@ import {
 } from "node:crypto";
 import { promisify } from "node:util";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Connect, Plugin } from "vite";
+import type {Connect} from "vite";
 import { store, workspaceId } from "./store.ts";
-import { ApiError } from "./validation.ts";
+import { ApiError } from "./api-error.ts";
 const scrypt = promisify(scryptCallback);
 const tokenHash = (s: string) => createHash("sha256").update(s).digest("hex");
 export type User = { id: string; name: string; role: "admin" | "member" };
@@ -64,35 +65,25 @@ async function issue(res: ServerResponse, user: User) {
   res.setHeader("Set-Cookie", cookie(token, 7 * 86400));
   return user;
 }
-export function checkWrite(req: IncomingMessage) {
-  if (req.headers.origin) {
-    try {
-      if (new URL(req.headers.origin).host !== req.headers.host)
-        throw new Error();
-    } catch {
-      throw new ApiError(403, "请求来源无效");
-    }
+export function checkOrigin(req: IncomingMessage, mismatch: string, invalid = "请求来源无效") {
+  if (!req.headers.origin) return;
+  let host;
+  try {
+    host = new URL(req.headers.origin).host;
+  } catch {
+    throw new ApiError(403, invalid);
   }
-  if (!req.headers["content-type"]?.startsWith("application/json"))
-    throw new ApiError(415, "请使用 JSON 数据");
+  if (host !== req.headers.host) throw new ApiError(403, mismatch);
+}
+export function checkWrite(req: IncomingMessage, mismatch = "请求来源无效", media = "请使用 JSON 数据") {
+  checkOrigin(req, mismatch);
+  if (!req.headers["content-type"]?.startsWith("application/json")) throw new ApiError(415, media);
 }
 async function body(req: IncomingMessage) {
   checkWrite(req);
-  let size = 0;
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    size += Buffer.byteLength(chunk);
-    if (size > 8192) throw new ApiError(413, "请求超过8KiB");
-    chunks.push(Buffer.from(chunk));
-  }
-  try {
-    const value = JSON.parse(Buffer.concat(chunks).toString());
-    if (!value || typeof value !== "object" || Array.isArray(value))
-      throw new Error();
-    return value;
-  } catch {
-    throw new ApiError(400, "JSON 格式错误");
-  }
+  const value = await readJson(req, 8192, "请求超过8KiB");
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new ApiError(400, "JSON 格式错误");
+  return value;
 }
 function credentials(b: any) {
   if (
@@ -106,25 +97,22 @@ function credentials(b: any) {
     throw new ApiError(400, "名称应为1到80字，密码应为10到200字");
   return { name: b.name.trim(), password: b.password };
 }
-const attempts = new Map<string, { count: number; until: number }>();
-function limit(req: IncomingMessage) {
-  const key = req.socket.remoteAddress || "local";
-  const now = Date.now();
-  for (const [k, v] of attempts) if (v.until < now) attempts.delete(k);
-  const v = attempts.get(key) || { count: 0, until: now + 60000 };
-  if (++v.count > 15) throw new ApiError(429, "请求过多，请一分钟后重试");
-  attempts.set(key, v);
+export function perMinute(max: number, message: string) {
+  const attempts = new Map<string, { count: number; until: number }>();
+  return (key: string) => {
+    const now = Date.now();
+    for (const [k, v] of attempts) if (v.until < now) attempts.delete(k);
+    const window = attempts.get(key) ?? { count: 0, until: now + 60000 };
+    if (++window.count > max) throw new ApiError(429, message);
+    attempts.set(key, window);
+  };
 }
+const limit = perMinute(15, "请求过多，请一分钟后重试");
 export function authMiddleware(): Connect.NextHandleFunction {
-  const middleware: Connect.NextHandleFunction = async (req, res, next) => {
+  return async (req, res, next) => {
     const url = new URL(req.url || "/", "http://localhost");
     if (!url.pathname.startsWith("/api/")) return next();
-    const reply = (status: number, value: unknown) => {
-      res.statusCode = status;
-      res.setHeader("Content-Type", "application/json; charset=utf-8");
-      res.setHeader("Cache-Control", "no-store");
-      res.end(JSON.stringify(value));
-    };
+    const reply = jsonReply(res);
     try {
       await store.migrate();
       if (req.method === "GET" && /^\/api\/share\/[a-f0-9]{48}$/.test(url.pathname)) {
@@ -153,7 +141,7 @@ export function authMiddleware(): Connect.NextHandleFunction {
         ["/api/setup", "/api/login"].includes(url.pathname) &&
         req.method === "POST"
       ) {
-        limit(req);
+        limit(req.socket.remoteAddress || "local");
         const b = await body(req);
         if (Object.keys(b).some((k) => !["name", "password"].includes(k)))
           throw new ApiError(400, "账号字段无效");
@@ -269,16 +257,6 @@ export function authMiddleware(): Connect.NextHandleFunction {
       });
     }
   };
-  return middleware;
 }
-export function authApi(): Plugin {
-  return {
-    name: "auth-api",
-    configureServer(s) {
-      s.middlewares.use(authMiddleware());
-    },
-    configurePreviewServer(s) {
-      s.middlewares.use(authMiddleware());
-    },
-  };
-}
+
+export const authApi = defineApi('auth-api', authMiddleware);

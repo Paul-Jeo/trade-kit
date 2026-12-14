@@ -1,7 +1,22 @@
-import { createContext, useContext } from 'react';
-import type { Data, Quote } from './domain';
+import {createContext, useContext} from 'react';
+import type {Customer, Data, Quote} from './domain';
+import {allDocumentIssues} from './order-export';
 import type {Notify} from './ui-interactions';
 
-export type Context = { data: Data; setData: (fn: (d: Data) => Data) => void; updateQuote: (id: string, fn: (q: Quote) => void) => void; saveState: string; flush: () => Promise<boolean>; notify: Notify };
+export type Context = {
+  data: Data;
+  getCustomers: () => Customer[];
+  setData: (fn: (d: Data) => Data) => void;
+  updateQuote: (id: string, fn: (q: Quote) => void) => void;
+  orderView?: {quote?: Quote; issues: ReturnType<typeof allDocumentIssues>};
+  saveState: string;
+  flush: () => Promise<boolean>;
+  notify: Notify;
+};
+
 export const Store = createContext<Context>(null!);
 export const useStore = () => useContext(Store);
+export function useOrderIssues(q: Quote) {
+  const {orderView} = useStore();
+  return orderView?.quote === q ? orderView.issues : allDocumentIssues(q);
+}

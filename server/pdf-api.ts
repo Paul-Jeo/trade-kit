@@ -1,14 +1,15 @@
+import {defineApi, jsonReply, readJson} from './api-plugin.ts';
 import { checkTargetLanguage, localizationForPdf, MissingContractTranslation } from "./localization-service.ts";
 import { contractTranslationCode, isTranslationLanguage, type TranslationLanguage } from "../src/localization.ts";
 import { phase5 } from "../src/features.ts";
 import type { DocType, Quote } from "../src/domain.ts";
-import type { Plugin, Connect } from "vite";
+import type {Connect} from "vite";
 import { existsSync, createReadStream } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { resolve, join } from "node:path";
+import { join } from "node:path";
 import { store, workspaceId } from "./store.ts";
-import { requestUser } from "./auth.ts";
-import { ApiError } from "./validation.ts";
+import { requestUser, checkWrite } from "./auth.ts";
+import { ApiError } from "./api-error.ts";
 import { enqueue } from "./jobs.ts";
 import { chinesePdfFilename, pdfRoot, resolvedLayout } from "./render-service.ts";
 export { chinesePdfFilename };
@@ -41,60 +42,52 @@ const legacyWorkspaceId = process.env.QUOTE_LEGACY_WORKSPACE_ID || "local";
 const BODY_LIMIT = 40 * 1024 * 1024;
 
 export function pdfMiddleware(): Connect.NextHandleFunction {
-  const middleware: Connect.NextHandleFunction = async (req, res, next) => {
+  return async (req, res, next) => {
     const url = new URL(req.url || "/", "http://localhost");
     if (!url.pathname.startsWith("/api/pdf")) return next();
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
-    const reply = (status: number, data: unknown) => {
-      res.statusCode = status;
-      res.setHeader("Content-Type", "application/json; charset=utf-8");
-      res.end(JSON.stringify(data));
-    };
-    if (!requestUser(req)) return reply(401, { error: "请先登录" });
+    const reply = jsonReply(res);
+    const user = requestUser(req);
+    if (!user) return reply(401, { error: "请先登录" });
     if (req.method === "GET") {
       const match = url.pathname.match(
         /^\/api\/pdf\/([a-f0-9-]{36})\/(quote\.pdf|page-[1-9]\d*\.png)$/,
       );
       if (!match) return reply(404, { error: "文件不存在" });
       const path = join(ROOT, match[1], match[2]);
-      if (
-        !existsSync(path) ||
-        !existsSync(join(ROOT, match[1], "manifest.json"))
-      ) {
+      const manifestPath = join(ROOT, match[1], "manifest.json");
+      if (!existsSync(path) || !existsSync(manifestPath)) {
         try {
           const bytes = await store.file(match[1], match[2]);
           const manifest = await store.file(match[1], "manifest.json");
           if (bytes && manifest) {
             await mkdir(join(ROOT, match[1]), { recursive: true });
             await writeFile(path, bytes);
-            await writeFile(join(ROOT, match[1], "manifest.json"), manifest);
+            await writeFile(manifestPath, manifest);
           }
         } catch {
           return reply(503, { error: "数据库不可用，无法恢复历史文件" });
         }
       }
-      if (
-        !existsSync(path) ||
-        !existsSync(join(ROOT, match[1], "manifest.json"))
-      )
+      if (!existsSync(path) || !existsSync(manifestPath))
         return reply(404, { error: "文件不存在或生成尚未完成" });
-      let ownership;
+      let manifest;
       try {
-        ownership = JSON.parse(
-          await readFile(join(ROOT, match[1], "manifest.json"), "utf8"),
+        manifest = JSON.parse(
+          await readFile(manifestPath, "utf8"),
         );
       } catch {
         return reply(500, { error: "文件记录无法读取" });
       }
       if (
-        ownership.workspaceId
-          ? ownership.workspaceId !== workspaceId
-          : requestUser(req)?.role !== "admin" ||
+        manifest.workspaceId
+          ? manifest.workspaceId !== workspaceId
+          : user.role !== "admin" ||
             workspaceId !== legacyWorkspaceId
       )
         return reply(403, { error: "没有此文件的访问权限" });
-      if (ownership.workspaceId) {
+      if (manifest.workspaceId) {
         try {
           if (!(await store.exportById(match[1])))
             return reply(404, { error: "文件尚未完成登记" });
@@ -103,14 +96,6 @@ export function pdfMiddleware(): Connect.NextHandleFunction {
         }
       }
       if (match[2] === "quote.pdf") {
-        let manifest;
-        try {
-          manifest = JSON.parse(
-            await readFile(join(ROOT, match[1], "manifest.json"), "utf8"),
-          );
-        } catch {
-          return reply(500, { error: "文件记录无法读取，请重新生成" });
-        }
         res.setHeader("Content-Type", "application/pdf");
         res.setHeader(
           "Content-Disposition",
@@ -124,26 +109,9 @@ export function pdfMiddleware(): Connect.NextHandleFunction {
     }
     if (req.method !== "POST" || url.pathname !== "/api/pdf")
       return reply(405, { error: "不支持的请求" });
-    if (req.headers.origin) {
-      try {
-        if (new URL(req.headers.origin).host !== req.headers.host)
-          return reply(403, { error: "不允许跨站生成请求" });
-      } catch {
-        return reply(403, { error: "请求来源无效" });
-      }
-    }
-    if (!req.headers["content-type"]?.startsWith("application/json"))
-      return reply(415, { error: "请使用 JSON 报价数据" });
     try {
-      let size = 0;
-      const chunks: Buffer[] = [];
-      for await (const chunk of req) {
-        size += Buffer.byteLength(chunk);
-        if (size > BODY_LIMIT)
-          return reply(413, { error: "报价图片和内容超过40MiB" });
-        chunks.push(Buffer.from(chunk));
-      }
-      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      checkWrite(req, "不允许跨站生成请求", "请使用 JSON 报价数据");
+      const body = await readJson(req, BODY_LIMIT, "报价图片和内容超过40MiB");
       const quote = validateQuote(body.quote ?? body);
       // An order names which of its documents to render; a legacy quotation names none.
       const view = quote.docType === "order" ? docTypes.find((t) => t === body.view) : undefined;
@@ -155,7 +123,7 @@ export function pdfMiddleware(): Connect.NextHandleFunction {
       }
       const language = await checkPdfLanguage(quote, view, body.language);
       const translated = language ? await localizationForPdf(body.localizationId, body.localizationVersion, quote, language, view) : undefined;
-      const queued = await enqueue(quote, requestUser(req)!.role, translated, view, body.sealHash);
+      const queued = await enqueue(quote, user.role, translated, view, body.sealHash);
       return "result" in queued
         ? reply(200, queued.result)
         : reply(202, queued);
@@ -185,16 +153,6 @@ export function pdfMiddleware(): Connect.NextHandleFunction {
       );
     }
   };
-  return middleware;
 }
-export function pdfApi(): Plugin {
-  return {
-    name: "pdf-api",
-    configureServer(s) {
-      s.middlewares.use(pdfMiddleware());
-    },
-    configurePreviewServer(s) {
-      s.middlewares.use(pdfMiddleware());
-    },
-  };
-}
+
+export const pdfApi = defineApi('pdf-api', pdfMiddleware);

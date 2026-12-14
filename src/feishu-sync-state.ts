@@ -1,5 +1,3 @@
-import type {Customer} from './domain';
-
 /**
  * Shared client-side synchronization state between OverviewPage, CustomerLibrary,
  * and PresentationMode so cross-page Feishu pulls, writebacks, undo actions,
@@ -7,7 +5,6 @@ import type {Customer} from './domain';
  */
 let feishuSyncEpoch = 0;
 let clientModeActive = false;
-let latestWorkspaceCustomers: Customer[] = [];
 
 export const feishuPendingWrites = new Map<string, number>();
 export const customerOpSeq = new Map<string, number>();
@@ -35,14 +32,6 @@ export function bumpCustomerWriteEpoch(customerId: string): number {
 
 export function snapshotCustomerWriteEpochs(): Map<string, number> {
   return new Map(customerWriteEpoch);
-}
-
-export function getLatestWorkspaceCustomers(): Customer[] {
-  return latestWorkspaceCustomers;
-}
-
-export function setLatestWorkspaceCustomers(list: Customer[]): void {
-  latestWorkspaceCustomers = list;
 }
 
 export function enqueueFeishuWrite(task: () => Promise<void>): Promise<void> {

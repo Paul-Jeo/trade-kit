@@ -35,7 +35,7 @@ export type TermItem = { id: string; text: string };
 // An order is stored as a quote record (docType 'order') so it reuses revisions,
 // PDF jobs and translation. Its five documents are views built for rendering.
 // A record without docType is a legacy multi-scheme quotation.
-export type DocType = 'quotation' | 'proforma' | 'contract' | 'commercial' | 'packing';
+export type DocType = keyof typeof docTypeNames;
 export type DocEntry = { number: string; date: string; validUntil?: string; terms: TermItem[] };
 export type SellerKey = 'dongming' | 'huawang';
 export type Language = 'zh' | 'vi' | 'en' | 'es' | 'de' | 'fr';
@@ -77,16 +77,18 @@ export type CompanyTemplate = {
   customTemplate?: CustomTemplateConfig;
 };
 export type DocumentSettings = { layout?: 'formal' | 'dongming'; accent?: string; seller: SellerKey; profiles: Record<SellerKey, SellerProfile>; partner?: { name: string; address: string }; contract?: ContractDefaults };
-// The order record holds every field; a document view keeps the ones it prints.
-export type CrmTier = 'A' | 'B' | 'C' | 'D';
-export type CrmStage =
-  | '① 新线索/未破冰'
-  | '② 需求摸底'
-  | '③ 已报价/方案'
-  | '④ 议价/核运费'
-  | '⑤ 逼单待定金'
-  | '⑥ 已成交'
-  | '⑦ 沉默待激活';
+export const CRM_TIERS = ['A', 'B', 'C', 'D'] as const;
+export type CrmTier = (typeof CRM_TIERS)[number];
+export const CRM_STAGES = [
+  '① 新线索/未破冰',
+  '② 需求摸底',
+  '③ 已报价/方案',
+  '④ 议价/核运费',
+  '⑤ 逼单待定金',
+  '⑥ 已成交',
+  '⑦ 沉默待激活',
+] as const;
+export type CrmStage = (typeof CRM_STAGES)[number];
 export type CustomerCrm = {
   recordId?: string;
   tier?: CrmTier;
@@ -127,6 +129,7 @@ export type CrmFollowupLog = {
 };
 export type CustomerFields = {name: string; address: string; contact: string; phone: string; registration: string};
 export type Customer = CustomerFields & {id: string; email: string; note: string; language?: Language; currency?: string; disabled: boolean; version: number; updated: string; crm?: CustomerCrm};
+// An order holds every field. A document view keeps the ones it prints.
 export type TradeDocument = { customerPick?: {customerId: string; version: number; fields: CustomerFields}; language?: Language; templates?: Partial<Record<DocType, CompanyTemplate>>; title?: string; packingColumns?: TemplateColumn[]; label?: string; copiedFrom?: {id: string; number: string}; docs?: Record<DocType, DocEntry>; refs?: { pi: string; sc: string; ci: string }; seller: string; sellerRegistration: string; buyerAddress: string; buyerRegistration: string;
   bank?: BankInfo; validUntil?: string; incoterm?: string; payment?: string; leadTime?: string; showImages?: boolean;
   stage?: 'quote' | 'deal' | 'shipping'; stamp?: boolean;
@@ -134,7 +137,7 @@ export type TradeDocument = { customerPick?: {customerId: string; version: numbe
   place?: string; prepayment?: string; balance?: string; inspectionDays?: string; latePolicy?: string; law?: string; forum?: string; supplement?: string; knownVi?: FixedText[] };
 // Per-carton inputs; the four totals are manual overrides, empty means calculated.
 export type PackingInfo = { packing: string; perCarton: string; netPerCarton: string; grossPerCarton: string; length: string; width: string; height: string; cartons: string; netWeight: string; grossWeight: string; volume: string };
-export const docTypeNames: Record<DocType, string> = { quotation: '报价单', proforma: '形式发票', contract: '销售合同', commercial: '商业发票', packing: '装箱单' };
+export const docTypeNames = { quotation: '报价单', proforma: '形式发票', contract: '销售合同', commercial: '商业发票', packing: '装箱单' };
 export const docNumberLabels: Record<DocType, string> = { quotation: '报价编号', proforma: 'PI 编号', contract: '合同编号', commercial: '发票号', packing: '装箱单号' };
 export type Quote = { companyTemplate?: CompanyTemplate; companyId?: string; docType?: DocType | 'order'; doc?: TradeDocument; sharedTerms?: TermItem[]; id: string; number: string; title: string; date: string; customer: string; customerContact: string; phone: string; currency: string; mode: 'order' | 'unit'; company: Company; template: Template; schemes: Scheme[]; extras: Extra[]; revision: number; previewRevision: number; updated: string; demo: boolean };
 export type Data = { customers?: Customer[]; crmLogs?: CrmFollowupLog[]; productLibrary?: LibraryProduct[]; glossary?: GlossaryEntry[]; glossaryRevision?: number; companyTemplates?: CompanyTemplate[]; companies?: CompanyProfile[]; documentSettings?: DocumentSettings; commonTerms?: CommonTerm[]; version: 1; company: Company; templates: Template[]; templateVersions?: Template[]; templateDrafts?: Template[]; quotes: Quote[] };
@@ -146,22 +149,32 @@ export const company: Company = {
 };
 export const currencyNames: Record<string, string> = { USD: '美元 USD', CNY: '人民币 CNY', VND: '越南盾 VND', EUR: '欧元 EUR' };
 export const digits = (currency: string) => currency === 'VND' ? 0 : 2;
-const decimal = (v: string) => new Decimal(v || '0');
-export const validDecimal = (v: string, positive = false) => /^\d+(\.\d+)?$/.test(v) && decimal(v).isFinite() && (positive ? decimal(v).gt(0) : decimal(v).gte(0));
+function decimal(value: string, positive = false) {
+  if (!/^\d+(\.\d+)?$/.test(value)) return null;
+  const n = new Decimal(value);
+  return n.isFinite() && (!positive || n.gt(0)) ? n : null;
+}
+export const validDecimal = (v: string, positive = false) => decimal(v, positive) !== null;
+const rounded = (value: Decimal, currency: string) => value.toDecimalPlaces(digits(currency), Decimal.ROUND_HALF_UP);
 export function lineAmount(p: Product, currency: string) {
-  if (!validDecimal(p.quantity, true) || !validDecimal(p.price)) return null;
-  return decimal(p.quantity).mul(p.price).toDecimalPlaces(digits(currency), Decimal.ROUND_HALF_UP);
+  const quantity = decimal(p.quantity, true), price = decimal(p.price);
+  return quantity && price ? rounded(quantity.mul(price), currency) : null;
 }
 export function totals(s: Scheme, currency: string) {
-  const products = s.products;
-  const lines = products.map(p => lineAmount(p, currency));
-  const invalid = !products.length || lines.some(x => x === null) || (s.discount !== '' && !validDecimal(s.discount)) || s.fees.some(f => !validDecimal(f.amount)) || [s.freight, s.insurance].some(v => !!v && !validDecimal(v));
-  const subtotal = lines.reduce<Decimal>((sum, v) => sum.plus(v || 0), new Decimal(0));
-  const discount = validDecimal(s.discount) ? decimal(s.discount).toDecimalPlaces(digits(currency), Decimal.ROUND_HALF_UP) : new Decimal(0);
-  const fees = s.fees.reduce((sum, f) => sum.plus(validDecimal(f.amount) ? decimal(f.amount).toDecimalPlaces(digits(currency), Decimal.ROUND_HALF_UP) : 0), new Decimal(0));
-  const charge = (v?: string) => v && validDecimal(v) ? decimal(v).toDecimalPlaces(digits(currency), Decimal.ROUND_HALF_UP) : new Decimal(0);
-  const freight = charge(s.freight), insurance = charge(s.insurance);
-  return { subtotal, discount, fees, freight, insurance, total: subtotal.minus(discount).plus(fees).plus(freight).plus(insurance), invalid };
+  const lines = s.products.map(p => lineAmount(p, currency));
+  let invalid = !lines.length || lines.includes(null);
+  const subtotal = lines.reduce<Decimal>((sum, v) => sum.plus(v ?? 0), new Decimal(0));
+  const charge = (value: string) => {
+    const n = decimal(value);
+    if (n) return rounded(n, currency);
+    invalid = true;
+    return new Decimal(0);
+  };
+  const discount = charge(s.discount === '' ? '0' : s.discount);
+  const fees = s.fees.reduce((sum, fee) => sum.plus(charge(fee.amount)), new Decimal(0));
+  const freight = charge(s.freight || '0'), insurance = charge(s.insurance || '0');
+  const total = subtotal.minus(discount).plus(fees).plus(freight).plus(insurance);
+  return { subtotal, discount, fees, freight, insurance, total, invalid };
 }
 export function money(value: Decimal | string | number | null, currency: string) {
   if (value === null) return '—';
@@ -282,8 +295,9 @@ export function addProductColumn(s: Scheme, label: string, type: FieldType, opti
 }
 export function setProductField(p: Product, column: ProductColumn, value: string) {
   const existing = p.extras.find(f => f.columnKey === column.key);
-  if (existing) {existing.value = value;if(column.type==='select')existing.options=structuredClone(column.options??[]);}
-  else p.extras.push({ id: uid(), columnKey: column.key, label: column.label, type: column.type!, value, ...(column.type==='select'?{options:structuredClone(column.options??[])}:{}) });
+  const change = { value, ...(column.type === 'select' ? { options: structuredClone(column.options ?? []) } : {}) };
+  if (existing) Object.assign(existing, change);
+  else p.extras.push({ id: uid(), columnKey: column.key, label: column.label, type: column.type!, ...change });
 }
 export function moveColumn(s: Scheme, index: number, direction: -1 | 1) {
   const columns = [...columnsFor(s)]; const target = index + direction;
@@ -300,9 +314,9 @@ export function reorderColumn(s: Scheme, sourceKey: string, targetKey: string) {
   s.productColumns = columns;
 }
 export function removeProductColumn(s: Scheme, key: string) {
-  const column = columnsFor(s).find(c => c.key === key);
-  if (!column?.type) return;
-  s.productColumns = columnsFor(s).filter(c => c.key !== key);
+  const columns = columnsFor(s);
+  if (!columns.find(c => c.key === key)?.type) return;
+  s.productColumns = columns.filter(c => c.key !== key);
   s.products.forEach(p => { p.extras = p.extras.filter(f => f.columnKey !== key); });
 }
 

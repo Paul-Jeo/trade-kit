@@ -1,7 +1,7 @@
 import Decimal from 'decimal.js';
 import {phase2, phase4} from './features.ts';
 import {companiesOf, companySnapshot, findCompany, orderCompanyId, upgradeCompanyWorkspace} from './companies.ts';
-import {createQuote, orderProductColumns, product, scheme, today, uid, validDecimal, type BankAccount, type BankInfo, type Company, type CompanyProfile, type CompanyTemplate, type Data, type DocEntry, type DocType, type DocumentSettings, type PackingInfo, type Product, type Quote, type SellerKey, type SellerProfile, type Template, type TemplateLabels, type TradeDocument} from './domain.ts';
+import {createQuote, orderProductColumns, product, scheme, today, uid, validDecimal, type BankAccount, type BankInfo, type Company, type CompanyProfile, type CompanyTemplate, type Data, type DocEntry, type DocType, type DocumentSettings, type PackingInfo, type Product, type Quote, type Template, type TemplateLabels, type TradeDocument} from './domain.ts';
 
 import {companyTemplatesFor, customTemplateFor, defaultCompanyTemplate, docTypes, emptyContractDefaults} from './company-templates.ts';
 export {docTypes, emptyContractDefaults};
@@ -92,11 +92,12 @@ export function copyOrder(source: Quote, data: Data): Quote {
   const q = structuredClone(source); const date = today(); const serial = nextOrderSerial(data.quotes, date);
   q.id = uid(); q.number = `OR-${serial}`; q.date = date; q.revision = 1; q.previewRevision = 0; q.updated = new Date().toISOString();
   q.doc!.copiedFrom = {id: source.id, number: source.number}; delete q.doc!.label; delete q.doc!.stamp;
-  if (phase4.enabled) {
-    q.doc!.stage = 'quote';
-    q.schemes[0].products.forEach(p => { delete p.quoteOnly; });
+  if (phase4.enabled) q.doc!.stage = 'quote';
+  for (const p of q.schemes[0].products) {
+    if (phase4.enabled) delete p.quoteOnly;
+    p.id = uid(); p.extras.forEach(f => f.id = uid());
   }
-  q.schemes[0].products.forEach(p => { p.id = uid(); p.extras.forEach(f => f.id = uid()); }); q.schemes[0].fees.forEach(f => f.id = uid());
+  q.schemes[0].fees.forEach(f => f.id = uid());
   for (const t of docTypes) { const e = q.doc!.docs![t]; e.number = `${docPrefixes[t]}${serial}`; e.date = date; e.terms = e.terms.map(x => ({ ...x, id: uid() })); }
   return q;
 }
@@ -129,8 +130,8 @@ export type DocumentView = Quote & {_companyTemplate?: true; _labels?: TemplateL
 
 // What one document prints: its own number, date and remarks over the shared order data.
 export function documentView(order: Quote, type: DocType): DocumentView {
-  const v: DocumentView = structuredClone(order); const d = order.doc!; const e = d.docs![type];
-  v.docType = type; v.number = e.number; v.date = e.date; v.sharedTerms = structuredClone(e.terms);
+  const v: DocumentView = structuredClone(order); const d = v.doc!; const e = d.docs![type];
+  v.docType = type; v.number = e.number; v.date = e.date; v.sharedTerms = e.terms;
   const s = v.schemes[0];
   s.products = type === 'contract' ? [] : type === 'quotation' ? s.products : s.products.filter(p => !p.quoteOnly);
   if (type !== 'quotation') v.company = { ...v.company, partner: '', partnerAddress: '' };
@@ -147,15 +148,15 @@ export function documentView(order: Quote, type: DocType): DocumentView {
       return { ...base, ...pick(d, ['place', 'inspectionDays', 'latePolicy', 'law', 'forum', 'supplement', 'knownVi']), prepayment, balance };
     },
   };
+  const template = documentTemplate(v, type);
   v.doc = view[type]();
-  const template: CompanyTemplate | undefined = documentTemplate(order, type);
   if (template) {
     delete v.companyTemplate;
     const {accent, logo, paper, layoutOptions} = template;
     const layout = companyDocumentLayout(template, type);
-    v.template = {...v.template, layout, accent, logo, paper, layoutOptions: structuredClone(layoutOptions)};
+    v.template = {...v.template, layout, accent, logo, paper, layoutOptions};
     v._companyTemplate = true;
-    v._labels = structuredClone(template.labels);
+    v._labels = template.labels;
     const {title, columns} = template.docs[type];
     v.doc.title = title;
     if (type === 'packing') v.doc.packingColumns = columns.map(c => ({...c, label: c.label.trim()}));

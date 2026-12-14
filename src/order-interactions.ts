@@ -30,3 +30,16 @@ export function undoSellerFill(order: Quote, before: Quote, filled: Quote) {
   }
   return bankEdited;
 }
+
+// Only the order being edited needs an isolated snapshot. Keep other orders and libraries shared.
+export function editQuote(data: Data, id: string, edit: (quote: Quote) => void): Data {
+  const index = data.quotes.findIndex(quote => quote.id === id);
+  if (index < 0) return data;
+  const quote = structuredClone(data.quotes[index]);
+  edit(quote);
+  quote.revision++;
+  quote.updated = new Date().toISOString();
+  const quotes = [...data.quotes];
+  quotes[index] = quote;
+  return {...data, quotes};
+}

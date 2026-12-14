@@ -31,6 +31,16 @@
 | [GEMINI-TRANSLATION.md](GEMINI-TRANSLATION.md) | 越南语翻译的用法、重试和 DeepSeek 备用 | 算数（2026-10-23 更新） |
 | [TRANSLATION-BUDGET.md](TRANSLATION-BUDGET.md) | 翻译用量统计和可选上限 | 算数 |
 
+## 加功能时从哪里改
+
+| 需求 | 入口和共用规则 |
+| --- | --- |
+| 新增页面 | 在 [App.tsx](../src/App.tsx) 注册路由，在 [OrderSidebar.tsx](../src/app/OrderSidebar.tsx) 加入口。 |
+| 修改订单或单证 | [订单步骤](../src/orders/) 负责录入。[documents.ts](../src/documents.ts) 的 `documentView` 决定每份单证包含的商品，[domain.ts](../src/domain.ts) 的 `totals` 计算金额。用 [订单测试](../src/order-workspace.test.ts) 核对仅报价与已成交两种结果。 |
+| 调整模板预览 | 图库和编辑器共用 [TemplatePreview.tsx](../src/templates/TemplatePreview.tsx)。订单单证的多语言标签在 [order-labels.json](../server/pdf/order-labels.json)。 |
+| 扩展客户资料 | [客户模块](../src/crm/) 中，`records.ts` 定义飞书列映射，`merge.ts` 合并导入记录，`drafts.ts` 处理编辑冲突，`writeback.ts` 确认回写结果。 |
+| 加服务端接口 | 在 [api-registry.ts](../server/api-registry.ts) 注册一次，开发、预览和正式服务共用。检查规则按业务对象放在 [validation](../server/validation/) 里。 |
+
 ## 程序之间的约定
 
 | 文档 | 讲什么 | 现在 |

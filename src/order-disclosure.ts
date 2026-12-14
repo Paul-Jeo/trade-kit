@@ -1,4 +1,4 @@
-import {validDecimal, type DocType, type Product, type ProductColumn, type Quote, type QuoteIssue} from './domain.ts';
+import {docTypeNames, validDecimal, type DocType, type Product, type ProductColumn, type Quote, type QuoteIssue} from './domain.ts';
 import {Decimal} from 'decimal.js';
 import {allDocumentIssues} from './order-export.ts';
 import {docTypes} from './documents.ts';
@@ -18,19 +18,25 @@ export function sectionOf(issue: QuoteIssue, kind: DocType): Section {
   return kind;
 }
 
-export function orderProblems(q: Quote) {
-  const issues = allDocumentIssues(q), found = new Map<Section, Set<string>>();
+// A shared field counts once in the active steps. Document badges always show their own totals.
+export function orderProblems(q: Quote, activeDocuments: readonly DocType[] = docTypes, issues = allDocumentIssues(q)) {
+  const found = new Map<Section, Set<string>>();
+  const totals = new Map<DocType, number>(docTypes.map(type => [type, 0]));
   for (const {view, issue} of issues) {
+    totals.set(view, (totals.get(view) ?? 0) + 1);
+    if (!activeDocuments.includes(view)) continue;
     const section = sectionOf(issue, view);
     found.set(section, (found.get(section) ?? new Set()).add(issue.message));
   }
   const counts = new Map([...found].map(([key, messages]) => [key, messages.size]));
-  for (const type of docTypes) counts.set(type, issues.filter(({view}) => view === type).length);
+  for (const [type, count] of totals) counts.set(type, count);
   return counts;
 }
 
+export const documentSections: [DocType, string][] = docTypes.map(type => [type, docTypeNames[type]]);
+
 export function orderSection(raw?: string): Section {
-  return [...linkedSections.map(([key]) => key), 'quotation', 'proforma', 'contract', 'commercial', 'packing'].includes(raw ?? '') ? raw as Section : 'buyer';
+  return [...linkedSections, ...documentSections].find(([key]) => key === raw)?.[0] ?? 'buyer';
 }
 
 export function orderIssueTarget(issue: QuoteIssue) {

@@ -19,7 +19,7 @@ test('opening a German preview reads the German translation and never asks for a
 });
 
 test('no preview component starts a translation by itself', () => {
- for (const file of ['TranslationPreview.tsx', 'LiveQuotePreview.tsx', 'OrderWizard.tsx']) {
+ for (const file of ['TranslationPreview.tsx', 'LiveQuotePreview.tsx', 'OrderWizard.tsx', 'orders/PreviewStep.tsx', 'orders/OrderForm.tsx']) {
   const source = readFileSync(new URL(`./${file}`, import.meta.url), 'utf8');
   assert.ok(!/autoStart/.test(source), `${file} has no automatic start`);
  }

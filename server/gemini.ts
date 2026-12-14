@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { TranslationField, TranslationLanguage } from '../src/localization.ts';
-import { ApiError } from './validation.ts';
+import { ApiError } from './api-error.ts';
 import {normalizeNumbers,numericIdentity} from '../src/translation-numbers.ts';
 import { translationBudget } from './translation-budget.ts';
 export const translationBusy = "谷歌翻译服务这会儿太忙，已译好的部分保留了。请过一两分钟再点‘生成越南文’。";

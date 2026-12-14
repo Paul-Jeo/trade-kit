@@ -1,7 +1,8 @@
+import {defineApi} from './api-plugin.ts';
 import {isTranslationLanguage, type TranslationField} from '../src/localization.ts';
 import {translateBatch} from './gemini.ts';
-import {templateApi, templatePost} from './template-api.ts';
-import {ApiError} from './validation.ts';
+import {templatePost} from './template-api.ts';
+import {ApiError} from './api-error.ts';
 
 const unavailable = '外文名称还没翻译。可以稍后再翻一次，或手动填写。';
 export async function translateTemplateLabels(body: unknown, signal?: AbortSignal, translate = translateBatch) {
@@ -28,4 +29,5 @@ export async function translateTemplateLabels(body: unknown, signal?: AbortSigna
 }
 
 export const templateLabelsMiddleware = () => templatePost('/api/template-labels', 1024 * 1024, unavailable, translateTemplateLabels);
-export const templateLabelsApi = () => templateApi('template-labels-api', templateLabelsMiddleware);
+
+export const templateLabelsApi = defineApi('template-labels-api', templateLabelsMiddleware);

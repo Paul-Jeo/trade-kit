@@ -33,3 +33,10 @@ export function filterOrders(quotes: Quote[], filter: DateFilter, search: string
 }
 // Records show only the current company's orders.
 export const companyOrders = (quotes: Quote[], companyId: string) => quotes.filter(q => q.docType === 'order' && orderCompanyId(q) === companyId);
+
+const CURRENT = 'trade-kit-current-order';
+export function currentOrderId(quotes: Quote[]) {
+  let saved = ''; try { saved = localStorage.getItem(CURRENT) ?? ''; } catch { /* storage may be blocked */ }
+  return quotes.find(q => q.id === saved && q.docType === 'order')?.id ?? quotes.find(q => q.docType === 'order')?.id ?? '';
+}
+export const rememberOrder = (id: string) => { try { localStorage.setItem(CURRENT, id); } catch { /* storage may be blocked */ } };

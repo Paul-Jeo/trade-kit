@@ -1,3 +1,4 @@
+import {defineApi} from './api-plugin.ts';
 import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
 import {customTemplateFor, docTypes} from '../src/company-templates.ts';
@@ -7,8 +8,9 @@ import {initialWorkspace, type CompanyTemplate, type DocType, type Language} fro
 import {translationFields, type Localization} from '../src/localization.ts';
 import {buildRenderInput} from './render-input.ts';
 import {pdfRoot, runPdfRenderer} from './render-service.ts';
-import {templateApi, templatePost} from './template-api.ts';
-import {ApiError, validateData} from './validation.ts';
+import {templatePost} from './template-api.ts';
+import {ApiError} from './api-error.ts';
+import {validateData} from './validation.ts';
 import {buildCustomTemplateContext, renderCustomTemplate, runTemplateProgram, templatePython} from './custom-template-engine.ts';
 import {readTemplateXlsx} from './asset-store.ts';
 import {store, workspaceId} from './store.ts';
@@ -154,4 +156,5 @@ export async function previewCompanyTemplateRequest(body: unknown, signal: Abort
 }
 
 export const templatePreviewMiddleware = () => templatePost('/api/template-preview', 16 * 1024 * 1024, failedPreview, previewCompanyTemplateRequest);
-export const templatePreviewApi = () => templateApi('template-preview-api', templatePreviewMiddleware);
+
+export const templatePreviewApi = defineApi('template-preview-api', templatePreviewMiddleware);

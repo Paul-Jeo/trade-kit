@@ -1,6 +1,7 @@
-import type {Connect, Plugin} from 'vite';
+import {readJson, jsonReply} from './api-plugin.ts';
+import type {Connect} from 'vite';
 import {checkWrite, requestUser} from './auth.ts';
-import {ApiError} from './validation.ts';
+import {ApiError} from './api-error.ts';
 
 export function templatePost(path: string, limit: number, failure: string,
   run: (body: any, signal: AbortSignal) => Promise<unknown>,
@@ -20,26 +21,16 @@ export function templatePost(path: string, limit: number, failure: string,
       catch (e) { throw new ApiError(e instanceof ApiError ? e.status : 400, '请从模板页面重试'); }
       const tooLarge = options?.tooLarge ?? '模板内容太多，请缩短文字或换一张较小的标志图片';
       if (Number(req.headers['content-length']) > limit) throw new ApiError(413, tooLarge);
-      const chunks: Buffer[] = [];
-      let size = 0;
-      for await (const chunk of req.iterator({destroyOnReturn: false})) {
-        size += Buffer.byteLength(chunk);
-        if (size > limit) throw new ApiError(413, tooLarge);
-        chunks.push(Buffer.from(chunk));
-      }
-      const result = await run(JSON.parse(Buffer.concat(chunks).toString()), controller.signal);
+      const body = await readJson(req, limit, tooLarge, {invalid: failure});
+      const result = await run(body, controller.signal);
       if (controller.signal.aborted) return;
-      res.setHeader('Content-Type', Buffer.isBuffer(result) ? 'application/pdf' : 'application/json; charset=utf-8');
-      res.end(Buffer.isBuffer(result) ? result : JSON.stringify(result));
+      if (!Buffer.isBuffer(result)) return jsonReply(res)(200, result);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.end(result);
     } catch (e) {
       if (controller.signal.aborted) return;
-      res.statusCode = e instanceof ApiError ? e.status : e instanceof SyntaxError ? 400 : 503;
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.end(JSON.stringify({error: e instanceof ApiError ? e.message : failure}));
+      jsonReply(res)(e instanceof ApiError ? e.status : e instanceof SyntaxError ? 400 : 503,
+        {error: e instanceof ApiError ? e.message : failure});
     } finally { res.off('close', abort); }
   };
-}
-
-export function templateApi(name: string, middleware: () => Connect.NextHandleFunction): Plugin {
-  return {name, configureServer(s) { s.middlewares.use(middleware()); }, configurePreviewServer(s) { s.middlewares.use(middleware()); }};
 }

@@ -1,4 +1,4 @@
-import { ApiError } from "./validation.ts";
+import { ApiError } from "./api-error.ts";
 const require = (ok: unknown, message: string) => {
   if (!ok) throw new ApiError(400, message);
 };

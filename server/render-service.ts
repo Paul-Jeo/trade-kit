@@ -8,7 +8,7 @@ import { readFile, mkdir, writeFile, rm } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { store, hash, quoteHash, workspaceId } from "./store.ts";
-import { ApiError } from "./validation.ts";
+import { ApiError } from "./api-error.ts";
 import { docTypeNames, type DocType, type Quote } from "../src/domain.ts";
 import { documentTemplate, orderLayout, orderLayoutIn } from "../src/documents.ts";
 import { customTemplateFor } from "../src/company-templates.ts";
@@ -37,6 +37,7 @@ const exec = promisify(execFile);
 // time. An old worker must not claim it renders with a newly loaded API pipeline.
 const pipeline = await Promise.all([
   "server/render-service.ts", "server/render-input.ts", "server/asset-store.ts", "src/localization.ts", "src/domain.ts",
+  "server/storage/quote-content.ts", "server/images.ts",
   "src/company-vietnamese.ts", "src/companies.ts", "src/translation-numbers.ts",
   "src/quote-regions.ts", "src/documents.ts", "src/features.ts", "src/company-templates.ts",
   "server/custom-template-engine.ts", "server/custom-template-builtins.ts", "server/custom-template-context.ts",
@@ -76,6 +77,7 @@ export async function rendererFingerprint(q?: Quote, view?: DocType) {
     pipeline,
     orderLayout: q?.docType === "order" ? await resolvedLayout(q, view) : undefined,
     renderer: hash(renderer.toString("base64")),
+    orderLabels: hash(await readFile(resolve("server/pdf/order-labels.json"), "utf8")),
     style: hash(style.toString("base64")),
     ...(view === "contract" ? {contractClauses: hash((await readFile(resolve("server/pdf/contract-clauses.json"))).toString("base64"))} : {}),
     requirements: hash(

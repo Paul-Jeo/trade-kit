@@ -1,4 +1,4 @@
-import {quoteIssues, type Quote, type DocType, type Language} from './domain.ts';
+import {quoteIssues, type Data, type Quote, type DocType, type Language} from './domain.ts';
 import {orderDocumentTypes, documentView} from './documents.ts';
 import type {Localization, TranslationLanguage} from './localization.ts';
 import {phase5} from './features.ts';
@@ -26,11 +26,11 @@ const contractShort:Record<TranslationLanguage,string>={vi:'越',en:'英',es:'�
 export const contractLanguageName=(language:TranslationLanguage)=>`中${contractShort[language]}对照`;
 
 // Other documents have a Chinese PDF and a translated PDF. A contract is bilingual.
-export function previewJobs(q:Quote,loc:Localization|null,sealHash?:string){
+export function previewJobs(q:Quote,loc:Localization|null,sealHash?:string,issues?:readonly {view:DocType}[]){
  const language=loc?.language??'vi';
  const localization=loc?.status==='succeeded'&&loc.revision===q.revision?{id:loc.id,version:loc.version,...(loc.language?{language:loc.language}:{})}:undefined;
  return orderDocumentTypes(q).flatMap(view=>{
-  if(documentIssues(q,view).length)return [];
+  if(issues?issues.some(i=>i.view===view):documentIssues(q,view).length)return [];
   const versions:(typeof localization)[]=view==='contract'?[]:[undefined];
   if(localization&&supportsDocumentTranslation(q,view,language))versions.push(localization);
   return versions.map(localization=>({view,localization,sealHash,key:pdfKey(q,localization,view,sealHash)}));
@@ -48,4 +48,13 @@ export async function preparePreviews(q:Quote,jobs:ReturnType<typeof previewJobs
    catch{if(current())changed(job.key,true);}
   }
  }));
+}
+
+// A render can finish after the user edited the order, or even removed it.
+export function markOrderPreviewed(data: Data, id: string, revision: number): Data {
+  const index = data.quotes.findIndex(q => q.id === id && q.revision === revision);
+  if (index < 0 || data.quotes[index].previewRevision === revision) return data;
+  const quotes = [...data.quotes];
+  quotes[index] = {...quotes[index], previewRevision: revision};
+  return {...data, quotes};
 }

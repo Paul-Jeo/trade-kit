@@ -1,12 +1,11 @@
 import {useState} from 'react';
 import {ArrowCounterClockwise, Check, Handshake, Package, Receipt} from '@phosphor-icons/react';
 import {docTypeNames, lineAmount, money, type DocType, type Quote} from './domain';
-import {advanceToDeal, advanceToShipping, backTo, orderStage, setBought, stageDocs, type Stage} from './order-stage';
+import {advanceToDeal, advanceToShipping, backTo, orderStage, setBought, stageDocs, stageOrder, type Stage} from './order-stage';
 import {useStore} from './store-context';
 import {Btn, Modal} from './ui';
 
 export const stageNames: Record<Stage, string> = {quote: '报价', deal: '成交', shipping: '发货'};
-const stageOrder: Stage[] = ['quote', 'deal', 'shipping'];
 const stageIcons = {quote: Receipt, deal: Handshake, shipping: Package};
 export const stageOfDoc = (doc: DocType): Stage => stageOrder.find(s => stageDocs[s].includes(doc))!;
 export const stageIndex = (s: Stage) => stageOrder.indexOf(s);

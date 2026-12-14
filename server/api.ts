@@ -1,37 +1,16 @@
-import { templateImportMiddleware } from './template-import-api.ts';
-import { templateLabelsMiddleware } from "./template-labels-api.ts";
-import { templatePreviewMiddleware } from "./template-preview-api.ts";
-import { localizationMiddleware } from "./localization-api.ts";
-import { assetsMiddleware } from "./assets-api.ts";
 import Fastify from "fastify";
 import middie from "@fastify/middie";
 import staticFiles from "@fastify/static";
 import { resolve } from "node:path";
 import { existsSync } from "node:fs";
-import { authMiddleware } from "./auth.ts";
-import { stateMiddleware } from "./state-api.ts";
-import { shareMiddleware } from "./share-api.ts";
-import { crmSyncMiddleware } from "./crm-sync-api.ts";
-import { jobsMiddleware } from "./jobs-api.ts";
-import { pdfMiddleware } from "./pdf-api.ts";
+import { pathToFileURL } from "node:url";
+import { apiModules } from "./api-registry.ts";
 import { store } from "./store.ts";
+
 export async function createApi() {
   const app = Fastify({ logger: false, bodyLimit: 80 * 1024 * 1024 });
   await app.register(middie);
-  for (const middleware of [
-    authMiddleware(),
-    assetsMiddleware(),
-    localizationMiddleware(),
-    templateLabelsMiddleware(),
-    templatePreviewMiddleware(),
-    templateImportMiddleware(),
-    jobsMiddleware(),
-    stateMiddleware(),
-    shareMiddleware(),
-    crmSyncMiddleware(),
-    pdfMiddleware(),
-  ])
-    app.use(middleware);
+  for (const api of apiModules) app.use(api.middleware());
   app.all("/api/*", async (_req, reply) =>
     reply.code(404).send({ error: "API 不存在" }),
   );
@@ -59,7 +38,7 @@ export async function createApi() {
   });
   return app;
 }
-if (import.meta.url === new URL(process.argv[1], "file:").href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const app = await createApi();
   const address = await app.listen({
     host: process.env.QUOTE_API_HOST || "127.0.0.1",

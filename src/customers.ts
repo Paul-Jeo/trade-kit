@@ -1,6 +1,6 @@
 import {uid, type Customer, type CustomerFields, type Data, type Quote} from './domain.ts';
 
-type CustomerInput = Omit<Customer, 'id' | 'version' | 'updated' | 'disabled'>;
+export type CustomerInput = Omit<Customer, 'id' | 'version' | 'updated' | 'disabled'>;
 export type CustomerField = keyof CustomerFields;
 const buyerFields: CustomerField[] = ['name', 'address', 'contact', 'phone', 'registration'];
 

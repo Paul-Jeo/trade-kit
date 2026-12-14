@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
-import {join, resolve} from 'node:path';
+import {basename, join, resolve} from 'node:path';
 import {test, type TestContext} from 'node:test';
 import {unzipSync, zipSync} from 'fflate';
 import {presetCompanyTemplates, saveCompanyTemplate} from '../src/company-templates.ts';
@@ -492,7 +492,7 @@ c = Canvas(sys.argv[2]); c.drawString(50, 700, 'Former Exporter'); c.save()
 `, [docx, pdf]);
   for (const [file, type] of [[docx, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'], [pdf, 'application/pdf'],
     ['server/pdf/template-preview-bottle.png', 'image/png']]) {
-    const data = {filename: file.split('/').at(-1), mimeType: type, dataBase64: (await readFile(file)).toString('base64'), docType: 'quotation'};
+    const data = {filename: basename(file), mimeType: type, dataBase64: (await readFile(file)).toString('base64'), docType: 'quotation'};
     if (type === 'application/pdf') {
       const offline = await importCompanyTemplate(data, signal());
       assert.equal(offline.template.customTemplate?.builtinId, 'factory-grid');
