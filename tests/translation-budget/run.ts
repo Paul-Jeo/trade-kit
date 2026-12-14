@@ -65,11 +65,11 @@ try {
   results.push('atomic last daily/monthly allowance across two pools; 16/12 concurrent callers; workspace isolation; UTC day/month reset; post-lock clock');
  } finally {await other.close();}
 
- // Removing caps must keep statistics, including counts above the old defaults.
+ // Removing extra Gemini caps keeps statistics and still enforces the default 200/day workspace cap (Q18).
  delete process.env.QUOTE_GEMINI_DAILY_LIMIT;delete process.env.QUOTE_GEMINI_MONTHLY_LIMIT;
  const unlimited=new TranslationBudget(store,'unlimited');await unlimited.reserve();
  await store.pool.query("UPDATE translation_budgets SET day_used=25,month_used=250 WHERE workspace_id='unlimited'");
- let uncapped=await unlimited.reserve();assert.equal(uncapped.daily.limit,null);assert.equal(uncapped.monthly.limit,null);
+ let uncapped=await unlimited.reserve();assert.equal(uncapped.daily.limit,200);assert.equal(uncapped.monthly.limit,null);
  assert.equal(uncapped.daily.used,26);assert.equal(uncapped.monthly.used,251);assert.equal(uncapped.blocked,false);assert.equal(uncapped.retryAt,null);
  process.env.QUOTE_GEMINI_DAILY_LIMIT='unlimited';process.env.QUOTE_GEMINI_MONTHLY_LIMIT='252';
  uncapped=await unlimited.reserve();assert.equal(uncapped.monthly.used,252);assert.equal(uncapped.blocked,true);assert.ok(uncapped.retryAt);

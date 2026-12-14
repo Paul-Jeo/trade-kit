@@ -43,7 +43,7 @@ url.pathname=`/${dbName}`;
 const port=await freePort();
 await mkdir(join(root,'server'),{recursive:true});await cp(join(project,'server/pdf'),join(root,'server/pdf'),{recursive:true});
 const env={...process.env,DATABASE_URL:url.toString(),QUOTE_WORKSPACE_ID:'independent-acceptance',PERSISTENCE_TEST_ORIGIN:`http://127.0.0.1:${port}`,PERSISTENCE_TEST_ISOLATED:'yes',PERSISTENCE_TEST_RUN_NONCE:nonce,PERSISTENCE_TEST_EVIDENCE:root,QUOTE_PDF_ROOT:join(root,'output/pdf/generated'),PERSISTENCE_TEST_RENDERER:join(root,'server/pdf/render.py')};
-const files=['server/auth.ts','server/state-api.ts','server/store.ts','server/validation.ts','server/migrations.sql','server/pdf-api.ts','src/persistence.ts','src/PersistenceUI.tsx','src/App.tsx','server/jobs.ts','server/worker.ts','server/render-service.ts','server/pdf/render.py','server/pdf/style-reference.json'];
+const files=['server/auth.ts','server/http/guards.ts','server/state-api.ts','server/store.ts','server/storage/quotes.ts','server/storage/pdf-exports.ts','server/validation.ts','server/migrations.sql','server/pdf-api.ts','src/persistence.ts','src/app/PersistenceUI.tsx','src/App.tsx','server/jobs.ts','server/worker.ts','server/render-service.ts','server/pdf/render.py','server/pdf/style-reference.json'];
 async function hashes(){return Object.fromEntries(await Promise.all(files.map(async file=>[file,createHash('sha256').update(await readFile(join(project,file))).digest('hex')])));}
 const startHashes=await hashes();const evidence={nonce,root,dbName,port,startedAt:new Date().toISOString(),startHashes};
 await writeFile(join(root,'environment.json'),JSON.stringify(evidence,null,2));
