@@ -1,16 +1,16 @@
-import { CRM_STAGES, CRM_TIERS } from "../src/domain.ts";
-import { ApiError } from "./api-error.ts";
+import { CRM_STAGES, CRM_TIERS } from "../../src/domain.ts";
+import { ApiError } from "../api-error.ts";
 import {
   type FeishuPullResult,
   FEISHU_BATCH_LIMIT,
   SYNCABLE_CRM_KEYS,
   type FeishuRecordPatch,
   type FeishuLogCreate,
-} from "../src/crm/feishu-types.ts";
-import { readConfig } from "./feishu/config.ts";
-import { pullViaOpenApi, updateViaOpenApi, createLogViaOpenApi } from "./feishu/open-api.ts";
-import { pullViaLarkCli, updateViaLarkCli, createLogViaLarkCli } from "./feishu/lark-cli.ts";
-import { readLocalCache, writeLocalCacheBestEffort } from "./feishu/cache.ts";
+} from "../../src/crm/feishu-types.ts";
+import { readConfig } from "./config.ts";
+import { pullViaOpenApi, updateViaOpenApi, createLogViaOpenApi } from "./open-api.ts";
+import { pullViaLarkCli, updateViaLarkCli, createLogViaLarkCli } from "./lark-cli.ts";
+import { readLocalCache, writeLocalCacheBestEffort } from "./cache.ts";
 
 // A completed write invalidates both the cached result and any in-flight pull.
 const MEMORY_TTL_MS = 60_000;

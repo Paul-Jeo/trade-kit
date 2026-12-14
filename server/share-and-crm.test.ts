@@ -48,7 +48,7 @@ test('public share isolation, expectedRevision guard, CRM persistence, and Feish
     const {authApi} = await import('./auth.ts');
     const {stateApi} = await import('./state-api.ts');
     const {shareApi} = await import('./share-api.ts');
-    const {crmSyncApi} = await import('./crm-sync-api.ts');
+    const {crmSyncApi} = await import('./feishu/crm-sync-api.ts');
     server = await createServer({
       ...apiTestConfig,
       plugins: [authApi(), stateApi(), shareApi(), crmSyncApi()],

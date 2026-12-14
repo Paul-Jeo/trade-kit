@@ -11,6 +11,10 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type {Connect} from "vite";
 import { store, workspaceId } from "./store.ts";
 import { ApiError } from "./api-error.ts";
+import { checkOrigin, checkWrite, perMinute } from "./http/guards.ts";
+
+export { checkOrigin, checkWrite, perMinute };
+
 const scrypt = promisify(scryptCallback);
 const tokenHash = (s: string) => createHash("sha256").update(s).digest("hex");
 export type User = { id: string; name: string; role: "admin" | "member" };
@@ -65,20 +69,6 @@ async function issue(res: ServerResponse, user: User) {
   res.setHeader("Set-Cookie", cookie(token, 7 * 86400));
   return user;
 }
-export function checkOrigin(req: IncomingMessage, mismatch: string, invalid = "请求来源无效") {
-  if (!req.headers.origin) return;
-  let host;
-  try {
-    host = new URL(req.headers.origin).host;
-  } catch {
-    throw new ApiError(403, invalid);
-  }
-  if (host !== req.headers.host) throw new ApiError(403, mismatch);
-}
-export function checkWrite(req: IncomingMessage, mismatch = "请求来源无效", media = "请使用 JSON 数据") {
-  checkOrigin(req, mismatch);
-  if (!req.headers["content-type"]?.startsWith("application/json")) throw new ApiError(415, media);
-}
 async function body(req: IncomingMessage) {
   checkWrite(req);
   const value = await readJson(req, 8192, "请求超过8KiB");
@@ -96,16 +86,6 @@ function credentials(b: any) {
   )
     throw new ApiError(400, "名称应为1到80字，密码应为10到200字");
   return { name: b.name.trim(), password: b.password };
-}
-export function perMinute(max: number, message: string) {
-  const attempts = new Map<string, { count: number; until: number }>();
-  return (key: string) => {
-    const now = Date.now();
-    for (const [k, v] of attempts) if (v.until < now) attempts.delete(k);
-    const window = attempts.get(key) ?? { count: 0, until: now + 60000 };
-    if (++window.count > max) throw new ApiError(429, message);
-    attempts.set(key, window);
-  };
 }
 const limit = perMinute(15, "请求过多，请一分钟后重试");
 export function authMiddleware(): Connect.NextHandleFunction {

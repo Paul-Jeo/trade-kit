@@ -1,10 +1,10 @@
-import {defineApi, jsonReply, readSubmission} from './api-plugin.ts';
+import {defineApi, jsonReply, readSubmission} from '../api-plugin.ts';
 import type {Connect} from "vite";
-import {requestUser, checkOrigin} from "./auth.ts";
-import type {FeishuLogCreate, FeishuRecordPatch} from "../src/crm/feishu-types.ts";
-import {pullFeishuCrm, pushFeishuCrmUpdates, pushFeishuFollowupLog} from "./feishu-live.ts";
-import {updateTexts} from "./feishu/records.ts";
-import {ApiError} from "./api-error.ts";
+import {requestUser, checkOrigin} from "../auth.ts";
+import type {FeishuLogCreate, FeishuRecordPatch} from "../../src/crm/feishu-types.ts";
+import {pullFeishuCrm, pushFeishuCrmUpdates, pushFeishuFollowupLog} from "./live.ts";
+import {updateTexts} from "./records.ts";
+import {ApiError} from "../api-error.ts";
 
 function checkMaxLen(value: unknown, max: number, label: string): string | undefined {
   if (value === undefined) return undefined;
