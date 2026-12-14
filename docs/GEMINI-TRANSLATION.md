@@ -40,11 +40,11 @@
 - 两家服务的每次调用均使用同一每日和每月次数额度，包含失败与重试。已有 `QUOTE_GEMINI_DAILY_LIMIT`、`QUOTE_GEMINI_MONTHLY_LIMIT` 名称不变，但额度涵盖两家服务。任务用量合并保存。
 - 两家服务都失败时显示：“翻译服务这会儿都很忙，已译好的部分保留了，请过几分钟再试。”已完成批次不会重新翻译。
 
-API：
+以下访问规则与[账号模式](TEAM-API.md)一致。默认免登录，访问者使用内置管理员身份。启用账号模式后，无会话时返回 `401`。
 
-- 已登录用户 `GET /api/translation-status`：仅返回 `available` 和工作空间 `budget`，不返回密钥、模型或配置路径。写入返回 `405`。
+- `GET /api/translation-status` 仅返回 `available` 和工作空间 `budget`，不返回密钥、模型或配置路径。写入返回 `405`。
 - 管理员 `GET/PUT /api/deepseek-config`：读取设置状态或保存备用密钥和模型名。GET/PUT 均只返回 `configured` 与 `model`。PUT 省略 `apiKey` 时保留旧值，显式传空字符串可停用备用；写入遵循现有登录与同源检查。
-- 旧 `/api/translation-config` 接口对已登录用户统一返回 `404`，包括工作空间管理员。匿名请求返回 `401`。
+- 通过访问检查后，旧 `/api/translation-config` 对所有角色统一返回 `404`。
 - `GET/POST /api/quotes/:id/localization`：读取或显式生成当前报价的译文，POST携带报价revision。
 - `GET/PATCH /api/localizations/:id`：读取或保存修改；PATCH携带version及字段id/text。
 - `POST /api/pdf`：中文保持原协议；越南语携带quote、language=vi、localizationId、localizationVersion。

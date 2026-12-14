@@ -2,7 +2,11 @@
 
 Trade Kit 帮助外贸团队管理客户和产品，把一张订单生成报价单、形式发票、销售合同、商业发票和装箱单。前端使用 React、TypeScript 和 Vite，后端使用 Fastify 和 PostgreSQL，PDF 与翻译由独立进程处理。
 
-[现行需求](docs/REQUIREMENTS.md) · [使用说明](docs/USER-GUIDE.md) · [代码与文档导航](docs/README.md) · [部署与恢复](docs/SERVER-DEPLOYMENT.md)
+[一页规格](SPEC.md) · [现行需求](docs/REQUIREMENTS.md) · [使用说明](docs/USER-GUIDE.md) · [模块导航](docs/README.md) · [部署与恢复](docs/SERVER-DEPLOYMENT.md)
+
+## 开始一项改动
+
+先读根目录 [SPEC.md](SPEC.md) 锁定范围、状态归属与不变量，再按 [AGENTS.md](AGENTS.md) 与本机 `orca-flow`（小改直通 / 排障先红后绿 / 常规功能 / 架构重档）执行。过程计划与审查记录保存在本机 Run 目录。[开发手册](docs/DEVELOPMENT.md)列出存放位置、保护测试与实跑步骤。
 
 ## 本地运行
 
@@ -34,10 +38,10 @@ LC_ALL=en_US.UTF-8 npm run verify
 
 PowerShell 中先执行 `$env:LC_ALL = 'en_US.UTF-8'`，再执行 `npm run verify`。Linux 上要确保测试账号能在 PostgreSQL 套接字目录创建锁文件。
 
-运维测试单独运行 `npm run test:ops`。构建后运行 `npm run test:browser`，用本机 Chrome 和模拟数据检查单据预览、语言切换和缓存。可用 `PERSISTENCE_PLAYWRIGHT` 指向 Playwright 的入口文件。
+运维测试在 Linux 上单独运行 `npm run test:ops`，其中两项依赖 Bash 和 POSIX 权限。构建后运行 `npm run test:browser`，用本机 Chrome 和模拟数据检查单据预览、语言切换和缓存。可用 `PERSISTENCE_PLAYWRIGHT` 指向 Playwright 的入口文件。
 
 ## 代码审查与发布
 
-面向 `main` 的 PR 由 [GitHub Actions](.github/workflows/ci.yml) 验证。提交者在 [PR 模板](.github/pull_request_template.md) 写明对应需求、验证结果和跳过项。审查人按改动范围复核业务样例、旧数据兼容和失败重试，确认通过后再合入。
+[GitHub Actions](.github/workflows/ci.yml) 检查 PR、主分支推送和手动触发的运行。同一 PR 有新提交时取消旧检查。容器构建阶段独立验证打包范围。提交者在 [PR 模板](.github/pull_request_template.md) 写明对应需求、验证结果、跳过项与回退方式。
 
-服务器更新脚本跟踪 `main`。合入前先核对发布影响，涉及数据库或容器配置时按[部署说明](docs/SERVER-DEPLOYMENT.md)处理。
+服务器更新脚本跟踪 `main`。合入可能触发生产更新，须分别确认合并及上线授权。涉及数据库或容器配置时按[部署说明](docs/SERVER-DEPLOYMENT.md)处理。

@@ -15,7 +15,7 @@
 ## 验证结果
 
 - `npm run build`：通过。Vite 提示主包超过 500 kB；未改打包策略。
-- `node --experimental-strip-types --test server/formal-pdf.test.ts src/documents.test.ts src/pdf-client.test.ts`：15 项通过。其中 PDF 测试调用 6 项 Python 回归。
+- `node --experimental-strip-types --test server/formal-pdf.test.ts src/documents.test.ts src/shared/pdf-client.test.ts`：15 项通过。其中 PDF 测试调用 6 项 Python 回归。
 - 现有 `tests/pdf/terms-check.py`：6 个场景全部通过。
 - `ops/font-check.py`：6 个字体的样例字形检查通过；可选字体不存在的回退路径另有渲染测试。
 - 八份中／越单语单据均为 1 页；合同中越对照为 2 页。已逐页检查 PNG。10 页文本均在页面边界内，结果见 `out/geometry-check.json`。边界检查不代替视觉检查。

@@ -1,19 +1,20 @@
 # Trade Kit 文档导航
 
-业务规则以[现行需求](REQUIREMENTS.md)为准。业务员按[使用说明](USER-GUIDE.md)操作，开发者按下表查找实现和测试。
+[一页规格](../SPEC.md)说明范围和数据归属。[现行需求](REQUIREMENTS.md)列出业务规则及历史依据。业务员按[使用说明](USER-GUIDE.md)操作，开发者从 [AGENTS.md](../AGENTS.md) 和[文件存放与实测](DEVELOPMENT.md)开始。
 
 ## 修改功能
 
 | 工作 | 入口与职责 |
 | --- | --- |
-| 增加页面 | [应用路由](../src/App.tsx)加载业务页面，[应用外壳](../src/app/)管理侧栏和设置入口。 |
+| 增加页面或外壳 | [应用路由](../src/App.tsx)加载业务页面，[应用外壳](../src/app/)管理侧栏、设置入口与持久化状态栏，[公共层](../src/shared/)提供跨功能 UI、上下文与客户端，[样式层](../src/styles/index.css)按层组织 CSS。 |
 | 修改订单或金额 | [订单模块](../src/orders/)组织填写、阶段、预览与导出。[domain.ts](../src/domain.ts)定义类型、行金额、合计与问题列表，[documents.ts](../src/documents.ts)生成单据视图。核对[单据测试](../src/documents.test.ts)。 |
+| 概览、产品、术语、设置与分享 | 各自独立在 [src/overview/](../src/overview/)、[src/products/](../src/products/)、[src/glossary/](../src/glossary/)、[src/settings/](../src/settings/)、[src/share/](../src/share/)，仅单向依赖 `src/shared/` 与根核心域。 |
 | 增加模板 | [模板界面](../src/templates/)负责图库、编辑和样张，[公司模板](../src/company-templates.ts)管理默认值和版本，[服务端模板](../server/templates/)负责导入、预览与渲染。 |
-| 修改客户和跟进 | [客户模块](../src/crm/)管理草稿、导入和回写，[飞书适配](../server/feishu/)处理外部读写。 |
-| 增加 API | 在[注册表](../server/api-registry.ts)登记，开发、预览和正式服务共用。入库前用[对象校验](../server/validation/)检查结构，版本和快照逻辑在[存储模块](../server/storage/)。 |
+| 修改客户和跟进 | [客户模块](../src/crm/)管理草稿、导入和回写，[飞书模块](../server/feishu/)封装 OpenAPI/CLI 适配、缓存与同步路由。 |
+| 增加 API 与存储 | 在[注册表](../server/api-registry.ts)登记，公共 HTTP 防护在[guards.ts](../server/http/guards.ts)。入库前用[对象校验](../server/validation/)检查结构，事务、版本、快照与导出仓储在[存储模块](../server/storage/)并由[store.ts](../server/store.ts)统一暴露。 |
 | 修改 PDF 或译文 | [渲染输入](../server/render-input.ts)和[翻译规则](../src/localization.ts)共用单据数据。渲染依赖变动时核对[缓存指纹](../server/render-service.ts)与[多语言标签](../server/pdf/order-labels.json)。 |
 
-新增需求沿用 [Spec Kit](../specs/) 的分期结构。已批准的规则及对应规格链接收录到现行需求页。开发命令、命名和审查流程见[项目首页](../README.md)。
+已批准的业务规则和规格链接收录到现行需求页。开发命令、命名和审查流程见[项目首页](../README.md)。
 
 ## 运行与接口
 
