@@ -1,0 +1,99 @@
+/* ===== 移动端与窄窗口（≤760px）：抽屉丝滑进出 + 输入框 ≥16px 防 iOS 放大 ===== */
+@media (max-width: 760px) {
+  .workbench-shell .main-shell { margin-left: 0; }
+  .workbench-shell:has(.app-sidebar) .toast,
+  .toast { left: 50%; max-width: calc(100vw - 24px); }
+
+  /* 移动端全部输入框 ≥16px，彻底避免 iOS 自动缩放 */
+  input, select, textarea,
+  .workbench-form .form-field input,
+  .workbench-form .form-field select,
+  .entry-table input, .entry-table textarea, .entry-table select,
+  .library-search input, .library-basics input,
+  .glossary-filters select, .glossary-edit textarea,
+  .search input, .order-label, .paste-area {
+    font-size: 16px !important;
+  }
+
+  /* 移动端侧边栏改用 transform 滑入滑出，不硬闪；关掉抽屉自身模糊保 60fps 满帧 */
+  .app-sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: min(276px, 84vw);
+    display: flex;
+    flex-flow: column nowrap;
+    align-items: stretch;
+    overflow-y: auto;
+    background: var(--surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    will-change: transform;
+    transform: translateX(-104%);
+    visibility: hidden;
+    pointer-events: none;
+    box-shadow: var(--shadow-pop);
+    transition:
+      transform var(--t-panel) var(--e-move),
+      visibility 0s linear var(--t-panel);
+  }
+  .app-sidebar.is-open {
+    transform: translateX(0);
+    visibility: visible;
+    pointer-events: auto;
+    transition:
+      transform var(--t-panel) var(--e-move),
+      visibility 0s;
+  }
+  .app-sidebar nav { order: 0; flex-flow: column nowrap; width: 100%; }
+  .app-sidebar nav > a { justify-content: flex-start; height: 38px; }
+  .sidebar-scrim {
+    background: var(--scrim);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    animation: calmFadeIn var(--t-base) var(--e-in) both;
+  }
+  .mobile-menu-trigger.btn {
+    margin: 10px 14px 4px;
+    border-radius: 9px;
+  }
+  .workbench-shell .page { padding: 18px 14px 32px; max-width: 100%; overflow-x: clip; }
+  .workbench-shell .main-shell { min-width: 0; width: 100%; max-width: 100vw; overflow-x: clip; }
+  .ov-section-head, .ov-action-row, .ov-buyer-row, .ov-funnel-list { padding-inline: 14px; }
+  .workbench-form { padding: 16px 14px 32px; }
+  .fee-row { grid-template-columns: minmax(0, 1fr) 108px 30px; }
+}
+
+/* ===== 尊重系统「减少动态效果」：去掉位移/缩放和循环动画，保留透明度状态反馈 ===== */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --t-panel: 180ms;
+    --t-base: 160ms;
+  }
+  .btn:active,
+  .icon-btn:active,
+  .app-sidebar nav > a:active,
+  .modal,
+  .unsaved-dialog,
+  .order-disclosure[open] > summary::before {
+    transform: none !important;
+  }
+  .modal,
+  .unsaved-dialog {
+    animation: calmFadeIn var(--t-base) linear both;
+  }
+  .toast {
+    animation: calmFadeIn var(--t-base) linear both;
+  }
+  .paper-skeleton i,
+  .preview-preparing {
+    animation: none !important;
+  }
+  .ov-funnel-bar {
+    transition: opacity var(--t-base) linear;
+  }
+  .crm-archive-dropzone {
+    transform: translateX(-50%) !important;
+  }
+}

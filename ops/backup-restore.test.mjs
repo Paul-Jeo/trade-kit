@@ -1,4 +1,5 @@
 // Successful recovery drill against an isolated temporary cluster; never the configured business DB.
+import {pgBin as defaultPgBin} from '../tests/runtime.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -9,7 +10,7 @@ import { join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import pg from 'pg';
 
-const pgBin = process.env.QUOTE_OPS_TEST_PG_BIN || '/opt/homebrew/opt/postgresql@17/bin';
+const pgBin = process.env.QUOTE_OPS_TEST_PG_BIN || defaultPgBin;
 function execute(command, args, env = {}, timeout = 30000) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });

@@ -1,4 +1,5 @@
 // All mutations use a new PostgreSQL cluster, random ports and synthetic data.
+import {launchBrowser, pgBin as bin} from '../runtime.ts';
 import assert from 'node:assert/strict';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -11,7 +12,7 @@ import { seed } from '../../src/domain.ts';
 
 const dir=await mkdtemp(join(tmpdir(),'trade-kit-budget-'));
 const evidence=resolve('.local/translation-budget-check');await mkdir(evidence,{recursive:true});
-const bin=process.env.QUOTE_PG_BIN||'/opt/homebrew/opt/postgresql@17/bin',cluster=join(dir,'cluster');
+const cluster=join(dir,'cluster');
 const socket=createServer();await new Promise<void>(r=>socket.listen(0,'127.0.0.1',r));
 const port=(socket.address() as any).port;await new Promise<void>(r=>socket.close(()=>r()));assert.notEqual(port,55432);
 execFileSync(join(bin,'initdb'),['-D',cluster,'--auth-local=trust','--auth-host=trust'],{stdio:'ignore'});
@@ -64,11 +65,11 @@ try {
   results.push('atomic last daily/monthly allowance across two pools; 16/12 concurrent callers; workspace isolation; UTC day/month reset; post-lock clock');
  } finally {await other.close();}
 
- // Removing caps must keep statistics, including counts above the old defaults.
+ // Removing extra Gemini caps keeps statistics and still enforces the default 200/day workspace cap (Q18).
  delete process.env.QUOTE_GEMINI_DAILY_LIMIT;delete process.env.QUOTE_GEMINI_MONTHLY_LIMIT;
  const unlimited=new TranslationBudget(store,'unlimited');await unlimited.reserve();
  await store.pool.query("UPDATE translation_budgets SET day_used=25,month_used=250 WHERE workspace_id='unlimited'");
- let uncapped=await unlimited.reserve();assert.equal(uncapped.daily.limit,null);assert.equal(uncapped.monthly.limit,null);
+ let uncapped=await unlimited.reserve();assert.equal(uncapped.daily.limit,200);assert.equal(uncapped.monthly.limit,null);
  assert.equal(uncapped.daily.used,26);assert.equal(uncapped.monthly.used,251);assert.equal(uncapped.blocked,false);assert.equal(uncapped.retryAt,null);
  process.env.QUOTE_GEMINI_DAILY_LIMIT='unlimited';process.env.QUOTE_GEMINI_MONTHLY_LIMIT='252';
  uncapped=await unlimited.reserve();assert.equal(uncapped.monthly.used,252);assert.equal(uncapped.blocked,true);assert.ok(uncapped.retryAt);
@@ -211,8 +212,7 @@ try {
  assert.equal(modelCalls,exportBefore);assert.equal((await translationBudget.read()).daily.used,exportUsage);
  results.push('at exhausted request limit: cached Vietnamese translation renders, downloads a real PDF and repeats via PDF cache with zero Gemini calls/consumption');
  results.push('admin/member can read platform status but cannot write credentials; removed config endpoint 404; status mutations 405; anonymous 401; private operator file remains unchanged; member translates with platform credentials');
- const {chromium}=await import('/Users/yuri/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs');
- browser=await chromium.launch({headless:true});const context=await browser.newContext({viewport:{width:1400,height:1000},reducedMotion:'reduce'});
+ browser=await launchBrowser();const context=await browser.newContext({viewport:{width:1400,height:1000},reducedMotion:'reduce'});
  const [cookieName,cookieValue]=cookie.split('=');await context.addCookies([{name:cookieName,value:cookieValue,domain:'127.0.0.1',path:'/'}]);
  const page=await context.newPage();const pageErrors:string[]=[];page.on('pageerror',(e:Error)=>pageErrors.push(e.message));
  await page.goto(origin+'/settings');await page.getByText('工作空间翻译用量：',{exact:false}).waitFor();

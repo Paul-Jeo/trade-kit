@@ -1,3 +1,4 @@
+import {pgBin as defaultPgBin} from '../runtime.ts';
 import { mkdtemp, mkdir, writeFile, symlink, readFile, cp, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
@@ -24,7 +25,7 @@ const copied=Object.fromEntries(await Promise.all(snapshotFiles.map(async f=>[f,
 assert.deepEqual(copied,sourceBefore,'Source changed during snapshot copy; abort before database creation');project=snapshot;
 await writeFile(join(root,'source-snapshot.json'),JSON.stringify({sourceProject,snapshot,hashes:copied},null,2));
 const dbName=`acceptance_${randomUUID().replaceAll('-','')}`;
-const pgBin=process.env.PERSISTENCE_TEST_PG_BIN || '/opt/homebrew/opt/postgresql@17/bin';
+const pgBin=process.env.PERSISTENCE_TEST_PG_BIN || defaultPgBin;
 async function command(bin,args){const p=spawn(bin,args,{stdio:['ignore','pipe','pipe']});let output='';const targets=[];
 async function register(p,listenPort,extraEnv={}){const expected={origin:`http://127.0.0.1:${listenPort}`,nonce,pid:p.pid,port:listenPort,database:new URL(extraEnv.DATABASE_URL||env.DATABASE_URL).pathname.slice(1),workspace:extraEnv.QUOTE_WORKSPACE_ID||env.QUOTE_WORKSPACE_ID};targets.splice(0,targets.length,...targets.filter(t=>t.origin!==expected.origin),expected);await writeFile(join(root,'targets.json'),JSON.stringify(targets,null,2));}for(const stream of [p.stdout,p.stderr])stream.on('data',b=>output+=b);const code=await new Promise(r=>p.once('exit',r));if(code!==0)throw new Error(`${bin}: ${output}`);return output;}
 let ownedCluster=false;
@@ -42,7 +43,7 @@ url.pathname=`/${dbName}`;
 const port=await freePort();
 await mkdir(join(root,'server'),{recursive:true});await cp(join(project,'server/pdf'),join(root,'server/pdf'),{recursive:true});
 const env={...process.env,DATABASE_URL:url.toString(),QUOTE_WORKSPACE_ID:'independent-acceptance',PERSISTENCE_TEST_ORIGIN:`http://127.0.0.1:${port}`,PERSISTENCE_TEST_ISOLATED:'yes',PERSISTENCE_TEST_RUN_NONCE:nonce,PERSISTENCE_TEST_EVIDENCE:root,QUOTE_PDF_ROOT:join(root,'output/pdf/generated'),PERSISTENCE_TEST_RENDERER:join(root,'server/pdf/render.py')};
-const files=['server/auth.ts','server/state-api.ts','server/store.ts','server/validation.ts','server/migrations.sql','server/pdf-api.ts','src/persistence.ts','src/PersistenceUI.tsx','src/App.tsx','server/jobs.ts','server/worker.ts','server/render-service.ts','server/pdf/render.py','server/pdf/style-reference.json'];
+const files=['server/auth.ts','server/http/guards.ts','server/state-api.ts','server/store.ts','server/storage/quotes.ts','server/storage/pdf-exports.ts','server/validation.ts','server/migrations.sql','server/pdf-api.ts','src/persistence.ts','src/app/PersistenceUI.tsx','src/App.tsx','server/jobs.ts','server/worker.ts','server/render-service.ts','server/pdf/render.py','server/pdf/style-reference.json'];
 async function hashes(){return Object.fromEntries(await Promise.all(files.map(async file=>[file,createHash('sha256').update(await readFile(join(project,file))).digest('hex')])));}
 const startHashes=await hashes();const evidence={nonce,root,dbName,port,startedAt:new Date().toISOString(),startHashes};
 await writeFile(join(root,'environment.json'),JSON.stringify(evidence,null,2));

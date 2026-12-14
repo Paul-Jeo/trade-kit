@@ -1,3 +1,4 @@
+import {pgBin as bin} from '../tests/runtime.ts';
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, mkdir, writeFile, readFile } from "node:fs/promises";
@@ -18,7 +19,6 @@ process.env.QUOTE_OPEN_ACCESS = "0";
 
 test("authenticated asset HTTP preserves originals, upgrades legacy images and restores both variants", async t => {
   const tmp = await mkdtemp(join(tmpdir(), "trade-kit-assets-"));
-  const bin = process.env.QUOTE_PG_BIN || "/opt/homebrew/opt/postgresql@17/bin";
   const cluster = join(tmp, "cluster");
   const socket = netServer();
   await new Promise<void>((ok) => socket.listen(0, "127.0.0.1", ok));
@@ -413,7 +413,7 @@ test("authenticated asset HTTP preserves originals, upgrades legacy images and r
     }
     await t.test("F8: import, save and render 15 orders with one immutable Excel workbook", async t => {
       const {readTemplateXlsx, templateXlsxMime} = await import("./asset-store.ts");
-      const {runTemplateProgram} = await import("./custom-template-engine.ts");
+      const {runTemplateProgram} = await import("./templates/engine.ts");
       const {python, render} = await import("./render-service.ts");
       const {claim} = await import("./jobs.ts");
       const signal = new AbortController().signal;

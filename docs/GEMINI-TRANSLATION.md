@@ -1,6 +1,6 @@
 # Gemini 越南语翻译
 
-当前使用方式更新于 2026-10-23。默认使用 Gemini 3.1 Flash-Lite；管理员可配置 DeepSeek 备用翻译。文末验证记录保留各次执行时的范围和结果。
+默认使用 Gemini 3.1 Flash-Lite，支持配置 DeepSeek 备用翻译。文末验证记录只反映各次执行时的范围和结果。
 
 ## 使用
 
@@ -28,10 +28,11 @@
 
 ## DeepSeek 备用翻译
 
-管理员在“设置 → 翻译服务”填写 DeepSeek API 密钥并保存。页面仅显示“已设置”或“未设置”，不返回完整密钥。空白输入保留现有密钥。普通成员无法读取或修改备用设置。保存成功只表示配置已写入，不表示已连通服务。
+在“设置 → 翻译服务”填写 DeepSeek API 密钥并保存。免登录模式下，能访问工作台的人都能修改此设置。启用账号模式后，仅管理员可操作。页面只显示设置状态，留空会保留原密钥。保存时不会连接翻译服务。
 
-- 服务端把备用配置保存到 `server/private/deepseek-config.json`，文件权限为 `0600`；`QUOTE_DEEPSEEK_CONFIG` 可指定其他路径。文件应随私有配置部署，不能放入前端产物。
-- 默认模型为 `deepseek-chat`，管理员可修改模型名称。按本次任务保留此默认值；当前[官方文档](https://api-docs.deepseek.com/api/create-chat-completion/)列出的模型名称已有变化，未真实验证此默认名称是否仍可用。
+- `QUOTE_DEEPSEEK_CONFIG` 可指定配置文件。默认存放在 Gemini 配置文件旁，文件名为 `deepseek-config.json`，不得放入前端产物。
+- Linux 和 macOS 保存时使用 `0600` 权限。Windows 通过系统自带的 Windows PowerShell 为新文件设置仅限运行账号的访问权限。API 和翻译进程需要使用同一系统账号。
+- 默认模型为 `deepseek-flash`，可按[服务商文档](https://api-docs.deepseek.com/api/create-chat-completion/)和实际账号权限调整。
 - Gemini 遇到 429、408、5xx、超时或连接失败，按 2/4/8/16/30 秒加少量随机等待重试。用尽后，对当前未完成批次调用 DeepSeek；返回内容不完整或格式错误也可切换。未设置备用密钥时保留原行为。取消任务或次数达到上限不触发切换。
 - DeepSeek 使用 `POST https://api.deepseek.com/chat/completions` 和 `response_format: {type: "json_object"}`。对象的 `translations` 数组仍使用相同的 `id/text` 结构。两家服务共用提示词、数字与型号保护、返回结果检查。固定译文、原文保留项和已完成译文在调用前排除。
 - DeepSeek 的临时错误最多重试 3 次，等待 2/4/8 秒，每次超时 45 秒。Worker 租约延长至 660 秒，覆盖一批内容两家服务的重试时间。
@@ -39,11 +40,11 @@
 - 两家服务的每次调用均使用同一每日和每月次数额度，包含失败与重试。已有 `QUOTE_GEMINI_DAILY_LIMIT`、`QUOTE_GEMINI_MONTHLY_LIMIT` 名称不变，但额度涵盖两家服务。任务用量合并保存。
 - 两家服务都失败时显示：“翻译服务这会儿都很忙，已译好的部分保留了，请过几分钟再试。”已完成批次不会重新翻译。
 
-API：
+以下访问规则与[账号模式](TEAM-API.md)一致。默认免登录，访问者使用内置管理员身份。启用账号模式后，无会话时返回 `401`。
 
-- 已登录用户 `GET /api/translation-status`：仅返回 `available` 和工作空间 `budget`，不返回密钥、模型或配置路径。写入返回 `405`。
+- `GET /api/translation-status` 仅返回 `available` 和工作空间 `budget`，不返回密钥、模型或配置路径。写入返回 `405`。
 - 管理员 `GET/PUT /api/deepseek-config`：读取设置状态或保存备用密钥和模型名。GET/PUT 均只返回 `configured` 与 `model`。PUT 省略 `apiKey` 时保留旧值，显式传空字符串可停用备用；写入遵循现有登录与同源检查。
-- 旧 `/api/translation-config` 接口对已登录用户统一返回 `404`，包括工作空间管理员。匿名请求返回 `401`。
+- 通过访问检查后，旧 `/api/translation-config` 对所有角色统一返回 `404`。
 - `GET/POST /api/quotes/:id/localization`：读取或显式生成当前报价的译文，POST携带报价revision。
 - `GET/PATCH /api/localizations/:id`：读取或保存修改；PATCH携带version及字段id/text。
 - `POST /api/pdf`：中文保持原协议；越南语携带quote、language=vi、localizationId、localizationVersion。

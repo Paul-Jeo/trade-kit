@@ -1,6 +1,6 @@
 import sharp from "sharp";
 import { createHash } from "node:crypto";
-import { ApiError } from "./validation.ts";
+import { ApiError } from "./api-error.ts";
 export const IMAGE_LIMIT = 10 * 1024 * 1024;
 export const PREVIEW_VERSION = `png-1600-auto-orient-v1-sharp-${sharp.versions.sharp}-vips-${sharp.versions.vips}`;
 export const byteHash = (bytes: Buffer) =>

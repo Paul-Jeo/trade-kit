@@ -60,7 +60,7 @@ function fixture(t:TestContext) {
   }
   if(sql.includes('SET entries=$3,version=version+1'))return result(Object.assign(row,{entries:JSON.parse(args[2]),version:row.version+1,status:args[3],error:args[4]}));
   if(sql.startsWith("SELECT data->'glossary'")){
-   if(sql.endsWith('FOR UPDATE')){assert.ok(locks?.has('localization'));locks.add('workspace');}
+   if(sql.endsWith('FOR UPDATE')){assert.ok(locks && locks.has('localization'));locks.add('workspace');}
    return result({glossary:data.glossary,glossaryRevision:data.glossaryRevision});
   }
   if(sql.startsWith('UPDATE workspace_state')){
@@ -80,7 +80,7 @@ function fixture(t:TestContext) {
   throw new Error(sql);
  }
  t.mock.method(store.pool,'query',async(sql:string,args:any[])=>query(sql,args));
- t.mock.method(store,'transaction',async fn=>{
+ t.mock.method(store,'transaction',async (fn: Parameters<typeof store.transaction>[0])=>{
   const locks=new Set<string>();
   return fn({query:async(sql:string,args:any[])=>query(sql,args,locks)} as any);
  });

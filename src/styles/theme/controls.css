@@ -1,0 +1,156 @@
+/* ===== 统一控件：按钮、输入框、图标按钮（带苹果级按压微缩放） ===== */
+button, input, select, textarea, a {
+  transition:
+    background-color var(--t-press) linear,
+    border-color var(--t-press) linear,
+    color var(--t-press) linear,
+    box-shadow var(--t-press) linear,
+    opacity var(--t-quick) linear,
+    transform var(--t-press) var(--e-in);
+}
+
+.btn,
+.workbench-shell .btn {
+  min-height: 34px;
+  padding: 6px 13px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--sep-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: 0 1px 1px rgba(0, 0, 0, .03);
+}
+.btn:hover:not(:disabled),
+.workbench-shell .btn:hover:not(:disabled) {
+  background: var(--surface-2);
+  border-color: var(--sep-strong);
+}
+.btn:active:not(:disabled),
+.workbench-shell .btn:active:not(:disabled) {
+  transform: scale(.97);
+  transition-duration: var(--t-press);
+}
+
+.btn.primary,
+.workbench-shell .btn.primary {
+  background: var(--brand);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(198, 40, 34, .22);
+}
+.btn.primary:hover:not(:disabled),
+.workbench-shell .btn.primary:hover:not(:disabled) {
+  background: var(--brand-hover);
+  border-color: transparent;
+}
+
+.btn.quiet,
+.workbench-shell .btn.quiet,
+.workbench-shell .text-add {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-2);
+  box-shadow: none;
+}
+.btn.quiet:hover:not(:disabled),
+.workbench-shell .btn.quiet:hover:not(:disabled),
+.workbench-shell .text-add:hover:not(:disabled) {
+  background: var(--fill);
+  color: var(--ink);
+}
+
+.btn.danger,
+.workbench-shell .btn.danger {
+  background: var(--danger);
+  border-color: transparent;
+  color: #ffffff;
+}
+.btn.danger:hover:not(:disabled) {
+  filter: brightness(.94);
+}
+
+.icon-btn,
+.workbench-shell .icon-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  color: var(--muted);
+}
+.icon-btn:hover:not(:disabled),
+.workbench-shell .icon-btn:hover:not(:disabled) {
+  background: var(--fill);
+  color: var(--ink);
+}
+.icon-btn:active:not(:disabled),
+.workbench-shell .icon-btn:active:not(:disabled) {
+  transform: scale(.92);
+}
+
+/* 输入框统一质感（清透底面 + 品牌朱红柔和聚焦环） */
+input, select, textarea,
+.workbench-form .form-field input,
+.workbench-form .form-field select,
+.order-label,
+.paste-area,
+.glossary-edit textarea {
+  background: var(--surface-2);
+  color: var(--ink);
+  border: 1px solid var(--sep-strong);
+  border-radius: var(--r-sm);
+}
+input::placeholder, textarea::placeholder {
+  color: var(--muted);
+  opacity: .75;
+}
+input:hover:not(:disabled):not([readonly]),
+select:hover:not(:disabled),
+textarea:hover:not(:disabled) {
+  border-color: var(--muted);
+}
+input:focus, select:focus, textarea:focus,
+.workbench-form .form-field input:focus,
+.workbench-form .form-field select:focus,
+.order-label:focus,
+.paste-area:focus,
+.glossary-edit textarea:focus {
+  background: var(--surface);
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-ring);
+  outline: none;
+}
+.workbench-form input[readonly],
+input[readonly] {
+  background: var(--surface-muted);
+  color: var(--muted);
+  border-color: var(--sep);
+}
+
+/* 订单搜索框与资料库搜索框（修复原无焦点框问题） */
+.search,
+.library-search {
+  background: var(--surface-2);
+  border: 1px solid var(--sep-strong);
+  border-radius: var(--r-sm);
+  padding: 0 10px;
+  min-height: 34px;
+  color: var(--muted);
+}
+.search:focus-within,
+.library-search:focus-within {
+  background: var(--surface);
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-ring);
+}
+.search input,
+.library-search input {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: var(--ink);
+}
+.search input:focus,
+.library-search input:focus {
+  background: transparent;
+  box-shadow: none;
+}

@@ -1,4 +1,4 @@
-import type { Data } from './domain';
+import type { Data } from './domain.ts';
 import {encodeBackup, decodeBackup} from './backup-codec.ts';
 export const LEGACY_KEY = 'trade-kit-flow-prototype-v1';
 export const BACKUP_KEY = 'trade-kit-pending-v1';

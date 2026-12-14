@@ -1,111 +1,39 @@
-# 文档目录
+# Trade Kit 文档导航
 
-整理日期：2026-11-13。“算数”表示现在仍以它为准；“部分过时”表示能用但有段落和现状不符；“历史”只记录当时的情况，不代表现状。
+[一页规格](../SPEC.md)说明范围和数据归属。[现行需求](REQUIREMENTS.md)列出业务规则及历史依据。业务员按[使用说明](USER-GUIDE.md)操作，开发者从 [AGENTS.md](../AGENTS.md) 和[文件存放与实测](DEVELOPMENT.md)开始。
 
-先看这三份：[项目状态](STATUS.md)、[单证功能拓展](TRADE-DOCUMENTS.md)、[待定事项清单](待定事项清单.md)。
+## 修改功能
 
-## 现状与需求
-
-| 文档 | 讲什么 | 现在 |
-| --- | --- | --- |
-| [STATUS.md](STATUS.md) | 项目现在做到哪、线上运行哪一版、测试情况 | 算数（2026-11-13） |
-| [TRADE-DOCUMENTS.md](TRADE-DOCUMENTS.md) | 五份单证和订单联动的需求与已确认的决定、固定越南文 | 算数：单证部分的需求依据 |
-| [PRD.md](PRD.md) | 报价单一期的需求与整体设计（v0.4） | 部分过时：多方案报价单已被订单向导取代，单证需求不在里面 |
-| [待定事项清单.md](待定事项清单.md) | 所有文档里的延期、待定、下一步，以及现在是否已做 | 算数（2026-11-13） |
-
-## 使用说明
-
-| 文档 | 讲什么 | 现在 |
-| --- | --- | --- |
-| [USER-GUIDE.md](USER-GUIDE.md) | 业务员使用说明：登录、四步订单向导、五份单据、越南文、订单记录、设置 | 算数（2026-11-13 按现在的界面重写） |
-| [PDF.md](PDF.md) | PDF 怎么生成、文件名、字体、排版规则和开发运行 | 算数（2026-11-13 更新）；后半部分修订记录是旧报价单阶段的 |
-
-## 运行与部署
-
-| 文档 | 讲什么 | 现在 |
-| --- | --- | --- |
-| [SERVER-DEPLOYMENT.md](SERVER-DEPLOYMENT.md) | 服务器位置、自动更新、账号和翻译密钥的放法 | 算数（2026-10-14 部署时写）；线上现在运行的版本见 STATUS |
-| [OPERATIONS.md](OPERATIONS.md) | 本地运行、容器、备份与恢复命令 | 算数，但“未部署”一类说法停在 2026-10-13。有校验值记录，不要改动 |
-| [PERSISTENCE.md](PERSISTENCE.md) | 本机 PostgreSQL 启动和保存方式 | 算数（内容按批次写成，部分措辞是当时的） |
-| [PLATFORM-TRANSLATION.md](PLATFORM-TRANSLATION.md) | 翻译密钥放在私有仓库、由后端读取 | 算数 |
-| [GEMINI-TRANSLATION.md](GEMINI-TRANSLATION.md) | 越南语翻译的用法、重试和 DeepSeek 备用 | 算数（2026-10-23 更新） |
-| [TRANSLATION-BUDGET.md](TRANSLATION-BUDGET.md) | 翻译用量统计和可选上限 | 算数 |
-
-## 程序之间的约定
-
-| 文档 | 讲什么 | 现在 |
-| --- | --- | --- |
-| [PERSISTENCE-API.md](PERSISTENCE-API.md) | 保存、修订、导入的约定 | 算数（2026-10-12 写，后续单证复用同一套） |
-| [TEAM-API.md](TEAM-API.md) | 账号、成员、权限的约定 | 算数 |
-| [JOBS-API.md](JOBS-API.md) | PDF 生成任务的约定 | 算数 |
-| [ASSETS-API.md](ASSETS-API.md) | 图片原图与预览图的约定 | 算数 |
-| [TEMPLATE-RENDERER.md](TEMPLATE-RENDERER.md) | PDF 渲染器读取的模板设置 | 算数，限旧报价单；订单单据的版式见 `TRADE-DOCUMENTS.md` 和 `design/formal/` |
-
-## 留在原位的历史记录
-
-这三份是历史记录，但被测试或校验清单按路径引用，所以没有移进 `history/`。
-
-| 文档 | 讲什么 | 现在 |
-| --- | --- | --- |
-| [CHINESE-ACCEPTANCE.md](CHINESE-ACCEPTANCE.md) | 中文里程碑独立验收（2026-10-12） | 历史；`tests/jobs/ACCEPTANCE.md` 引用 |
-| [INTEGRATION-REVIEW.md](INTEGRATION-REVIEW.md) | 本机中文版本主审记录（2026-10-12） | 历史；`tests/release/` 引用 |
-| [LOCAL-OPS-CLOSEOUT.md](LOCAL-OPS-CLOSEOUT.md) | 本地运维收尾记录（2026-10-13） | 历史；`ops/_checks/ops-freeze-manifest.json` 记了校验值，不要改动 |
-
-## 历史记录（`history/`）
-
-都是当时的记录，里面的“待定”“下一步”已收进[待定事项清单](待定事项清单.md)。
-
-### 快照
-
-| 文档 | 讲什么 |
+| 工作 | 入口与职责 |
 | --- | --- |
-| [STATUS-20261013.md](history/STATUS-20261013.md) | 2026-11-13 整理前的项目状态（停在 2026-10-13） |
-| [STATUS-BEFORE-LOCAL-CLOSEOUT-20261013.md](history/STATUS-BEFORE-LOCAL-CLOSEOUT-20261013.md) | 本地收尾前的项目状态 |
-| [USER-GUIDE-20261013.md](history/USER-GUIDE-20261013.md) | 重写前的旧使用说明（旧的多方案报价单） |
+| 增加页面或外壳 | [应用路由](../src/App.tsx)加载业务页面，[应用外壳](../src/app/)管理侧栏、设置入口与持久化状态栏，[公共层](../src/shared/)提供跨功能 UI、上下文与客户端，[样式层](../src/styles/index.css)按层组织 CSS。 |
+| 修改订单或金额 | [订单模块](../src/orders/)组织填写、阶段、预览与导出。[domain.ts](../src/domain.ts)定义类型、行金额、合计与问题列表，[documents.ts](../src/documents.ts)生成单据视图。核对[单据测试](../src/documents.test.ts)。 |
+| 概览、产品、术语、设置与分享 | 各自独立在 [src/overview/](../src/overview/)、[src/products/](../src/products/)、[src/glossary/](../src/glossary/)、[src/settings/](../src/settings/)、[src/share/](../src/share/)，仅单向依赖 `src/shared/` 与根核心域。 |
+| 增加模板 | [模板界面](../src/templates/)负责图库、编辑和样张，[公司模板](../src/company-templates.ts)管理默认值和版本，[服务端模板](../server/templates/)负责导入、预览与渲染。 |
+| 修改客户和跟进 | [客户模块](../src/crm/)管理草稿、导入和回写，[飞书模块](../server/feishu/)封装 OpenAPI/CLI 适配、缓存与同步路由。 |
+| 增加 API 与存储 | 在[注册表](../server/api-registry.ts)登记，公共 HTTP 防护在[guards.ts](../server/http/guards.ts)。入库前用[对象校验](../server/validation/)检查结构，事务、版本、快照与导出仓储在[存储模块](../server/storage/)并由[store.ts](../server/store.ts)统一暴露。 |
+| 修改 PDF 或译文 | [渲染输入](../server/render-input.ts)和[翻译规则](../src/localization.ts)共用单据数据。渲染依赖变动时核对[缓存指纹](../server/render-service.ts)与[多语言标签](../server/pdf/order-labels.json)。 |
 
-### 计划（`history/计划/`）
+已批准的业务规则和规格链接收录到现行需求页。开发命令、命名和审查流程见[项目首页](../README.md)。
 
-| 文档 | 讲什么 |
+## 运行与接口
+
+- [服务器部署与备份](SERVER-DEPLOYMENT.md) · [本机数据库](PERSISTENCE.md) · [PDF 环境](PDF.md)
+- [工作区与修订](PERSISTENCE-API.md) · [图片](ASSETS-API.md) · [PDF 任务](JOBS-API.md) · [账号模式](TEAM-API.md)
+- [平台翻译配置](PLATFORM-TRANSLATION.md) · [越南语与备用翻译](GEMINI-TRANSLATION.md) · [用量统计](TRANSLATION-BUDGET.md)
+- [产品设计背景](../PRODUCT.md) · [界面设计](../DESIGN.md) · [正式单据版式](../design/formal/project/README.md) · [合同原件](templates/越南合同模板.docx)
+
+## 历史归档
+
+历史记录中的完成状态、分支和部署结论只适用于记录当日。被既有规格、验收记录或校验清单引用的材料原位归档，保留文件路径和原始证据。
+
+| 资料 | 保留原因 |
 | --- | --- |
-| [PROTOTYPE.md](history/计划/PROTOTYPE.md) | 第一版交互原型的范围和试用清单 |
-| [DELIVERY-PLAN.md](history/计划/DELIVERY-PLAN.md) | 中文版本持续交付安排（2026-10-12） |
-| [LOCAL-RELEASE-PLAN.md](history/计划/LOCAL-RELEASE-PLAN.md) | 本地报价版收尾执行单（2026-10-13） |
-| [回退与恢复.md](history/计划/回退与恢复.md) | 2026-10-16 工作台改版的回退办法 |
+| [早期报价 PRD](PRD.md) · [单证决策与固定越南文](TRADE-DOCUMENTS.md) · [原始可编辑文档](https://chatgpt.com/space/page_f75e3e55b44481919f731db3d141581b) | 追溯早期设计、旧版报价和已确认的固定用语。 |
+| [状态快照](STATUS.md) · [待定事项清单](待定事项清单.md) | 保留规格引用的日期、事项编号和出处。 |
+| [中文验收](CHINESE-ACCEPTANCE.md) · [集成评审](INTEGRATION-REVIEW.md) | 分别由[任务验收](../tests/jobs/ACCEPTANCE.md)和[发布验收](../tests/release/next/ACCEPTANCE.md)引用。 |
+| [本地运维手册](OPERATIONS.md) · [运维收尾](LOCAL-OPS-CLOSEOUT.md) · [旧报价渲染约定](TEMPLATE-RENDERER.md) | 保留当时的命令、校验值和兼容行为。当前部署按上方服务器说明执行。 |
+| [早期快照](history/) · [计划](history/计划/) · [评审](history/评审/) · [验收](history/验收/) | 按时期和用途查阅。 |
+| [旧版浏览器脚本](../tests/browser/legacy/) | 早期评审中提到的 `src/*-check.mjs` 已按原文件名移到此处，供追溯旧版页面行为。 |
 
-### 评审与实现记录（`history/评审/`）
-
-| 文档 | 讲什么 |
-| --- | --- |
-| [CHINESE-GAP-MATRIX.md](history/评审/CHINESE-GAP-MATRIX.md) | 中文版本需求逐条对照 |
-| [PDF-REVIEW-2026-10-12.md](history/评审/PDF-REVIEW-2026-10-12.md) | 实际 PDF 与参考稿对照审核 |
-| [IMAGE-UI.md](history/评审/IMAGE-UI.md) | 图片预览前端接入记录 |
-| [PERSISTENCE-UI.md](history/评审/PERSISTENCE-UI.md) | 草稿保存与历史 PDF 前端记录 |
-| [TEAM-UI.md](history/评审/TEAM-UI.md) | 账号权限前端接入记录 |
-| [TEMPLATE-UI.md](history/评审/TEMPLATE-UI.md) | 模板配置前端记录 |
-| [LOCAL-RELEASE-REVIEW.md](history/评审/LOCAL-RELEASE-REVIEW.md) | 本地中越报价版主审收尾 |
-| [视觉与交互复评.md](history/评审/视觉与交互复评.md) | 2026-10-15 视觉与交互复评 |
-
-### 验收（`history/验收/`）
-
-| 文档 | 讲什么 |
-| --- | --- |
-| [PDF-VALIDATION.md](history/验收/PDF-VALIDATION.md) | 中文 PDF 开发验收 |
-| [PDF-REVIEW-ACCEPTANCE.md](history/验收/PDF-REVIEW-ACCEPTANCE.md) | PDF 改进专项验收 |
-| [PDF-CONTINUOUS-TABLE.md](history/验收/PDF-CONTINUOUS-TABLE.md) | 连续产品表专项验收 |
-| [PERSISTENCE-ACCEPTANCE.md](history/验收/PERSISTENCE-ACCEPTANCE.md) | 保存功能独立验收 |
-| [TEAM-ACCEPTANCE.md](history/验收/TEAM-ACCEPTANCE.md) | 账号权限与模板版本验收 |
-| [LOCAL-FINAL-ACCEPTANCE.md](history/验收/LOCAL-FINAL-ACCEPTANCE.md) | 中文本地开发收尾验收 |
-| [LOCAL-FINAL-REGRESSION.md](history/验收/LOCAL-FINAL-REGRESSION.md) | 中文版本本地回归检查 |
-| [LOCAL-RELEASE-ACCEPTANCE.md](history/验收/LOCAL-RELEASE-ACCEPTANCE.md) | 本地收尾独立验收（含并发保存） |
-| [QA-20261013-002.md](history/验收/QA-20261013-002.md) | 虚构测试报价的试填与内部验收 |
-| [报价工作台改版验收.md](history/验收/报价工作台改版验收.md) | 2026-10-15 工作台改版 |
-| [完整填写界面验收.md](history/验收/完整填写界面验收.md) | 完整填写界面 |
-| [报价填写区与PDF对应验收.md](history/验收/报价填写区与PDF对应验收.md) | 填写区与 PDF 对应 |
-| [翻译与PDF修复验收.md](history/验收/翻译与PDF修复验收.md) | 自动翻译与 PDF 修复 |
-| [前端文案清理与推送验收.md](history/验收/前端文案清理与推送验收.md) | 界面文字清理 |
-
-## 其他
-
-- `templates/越南合同模板.docx`：销售合同的原始模板，合同条款逐字取自它。
-- 设计稿在仓库根目录 `design/`，不在这里。
-- 2026-11-13 起的新需求写在 `specs/`（Spec Kit 管理）。
+归档前先按文件名查找引用，范围包括隐藏的规格配置、脚本、测试和验收清单。检查相对链接、章节锚点与校验值。可移动的材料放入 `history/` 并修正链接，有路径或字节约束的材料在本页标明用途。

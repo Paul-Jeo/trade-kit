@@ -1,6 +1,6 @@
 # 本地团队 API 契约
 
-日期：2026-10-12。当前固定一个服务端工作空间。所有 `/api` 数据与文件接口要求会话，只有会话查询、首次配置及登录可匿名调用。服务仍应绑定 127.0.0.1。
+以下账号流程适用于设置 `QUOTE_OPEN_ACCESS=0` 的工作空间。默认免登录，服务端使用内置管理员身份，账号管理入口关闭。访问规则见 [auth.ts](../server/auth.ts)。
 
 - `GET /api/session` → `{configured:boolean,user:{id,name,role:'admin'|'member'}|null}`。
 - `POST /api/setup` JSON `{name,password}`：只允许空成员库、loopback socket 与本机 Host（localhost、127.0.0.1、[::1]）建立首个管理员，返回 `{user}` 并设置 cookie。

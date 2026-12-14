@@ -1,6 +1,7 @@
 """Database-free formal PDF regression tests."""
 import copy,importlib.util,json,os,subprocess,sys,tempfile,unittest
 from io import BytesIO
+from unittest.mock import patch
 from pathlib import Path
 from pypdf import PdfReader
 spec=importlib.util.spec_from_file_location('renderer','server/pdf/render.py');r=importlib.util.module_from_spec(spec);spec.loader.exec_module(r)
@@ -170,7 +171,12 @@ class FormalTests(unittest.TestCase):
     def render_pdf(self,q,env=None):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/'quote.pdf'
-            subprocess.run([sys.executable,'server/pdf/render.py',str(p)],input=json.dumps(q),text=True,capture_output=True,check=True,env=env)
+            # Reuse loaded fonts unless this case changes the renderer's environment.
+            if env is None:
+                with patch.dict(vars(r)):  # Restore the renderer's language and layout after each sample.
+                    r.render(copy.deepcopy(q),p)
+            else:
+                subprocess.run([sys.executable,'server/pdf/render.py',str(p)],input=json.dumps(q),text=True,capture_output=True,check=True,env=env)
             return p.read_bytes()
     def pdf_text(self,pdf):
         return [page.extract_text() for page in PdfReader(BytesIO(pdf)).pages]

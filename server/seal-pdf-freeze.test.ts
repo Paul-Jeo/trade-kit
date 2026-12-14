@@ -8,21 +8,31 @@ import {currentRenderer, fontFingerprint, python, render, sha256} from '../tests
 import {sealBaselineRenderer, sealPdfCases, sealPdfInput} from './seal-pdf.fixture.ts';
 
 const recorded = JSON.parse(readFileSync(new URL('./seal-pdf-baseline.json', import.meta.url), 'utf8'));
-test('unstamped PDF bytes match the pre-seal renderer across every supported layout, document and language', () => {
+test('unstamped PDF bytes match the historical layout for every supported document and language', () => {
   assert.deepEqual(Object.keys(recorded.cases).sort(), sealPdfCases.map(c => c.key).sort());
   const dir = mkdtempSync(join(tmpdir(), 'seal-freeze-'));
   const previewScale = process.env.QUOTE_PREVIEW_SCALE;
   process.env.QUOTE_PREVIEW_SCALE = '0.25';
   try {
     const before = sealBaselineRenderer(dir);
+    // 40986b5 added a seller panel to the header shared by formal and parameter quotations.
+    const sellerPanel = sealBaselineRenderer(dir, '40986b54314917ad949f4467643da201501ea440');
     const reportlab = execFileSync(python, ['-c', 'import reportlab; print(reportlab.Version)'], {encoding:'utf8'}).trim();
     const recordedEnvironment = fontFingerprint() === recorded.fonts && reportlab === recorded.reportlab;
     for (const c of sealPdfCases) {
       const input = sealPdfInput(c);
       const baseline = render(before, input, dir, c.key + '-baseline');
       const current = render(currentRenderer, input, dir, c.key);
-      assert.ok(current.equals(baseline), `${c.key}: PDF bytes changed`);
-      if (recordedEnvironment) assert.equal(sha256(current), recorded.cases[c.key], c.key);
+      if (recordedEnvironment) assert.equal(sha256(baseline), recorded.cases[c.key], c.key);
+      if (c.view === 'quotation' && (c.layout === 'formal' || c.layout === 'paramSheet')) {
+        const withSeller = render(sellerPanel, input, dir, c.key + '-seller');
+        assert.ok(current.equals(withSeller), `${c.key}: seller panel changed`);
+        const contact = {...input, company: {...input.company, partner: 'Local contact'}};
+        const oldPanel = render(before, contact, dir, c.key + '-contact-baseline');
+        assert.ok(render(currentRenderer, contact, dir, c.key + '-contact').equals(oldPanel), `${c.key}: contact panel changed`);
+      } else {
+        assert.ok(current.equals(baseline), `${c.key}: PDF bytes changed`);
+      }
     }
   } finally {
     if (previewScale === undefined) delete process.env.QUOTE_PREVIEW_SCALE;

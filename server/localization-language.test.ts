@@ -3,7 +3,7 @@
 import '../tests/translation/unit-isolation.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {seed, type Quote} from '../src/domain.ts';
+import {seed} from '../src/domain.ts';
 import {createOrder} from '../src/documents.ts';
 import {translationFields} from '../src/localization.ts';
 import {checkTargetLanguage, currentLocalization, enqueueLocalization, runLocalization} from './localization-service.ts';

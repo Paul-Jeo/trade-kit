@@ -1,6 +1,6 @@
-# 项目状态
+# 历史归档 · 2026 年 11 月 27 日项目状态
 
-更新：2026-11-27。依据：`git log`、当前代码、各期规格和验收记录、上线后对线上网页的只读核对。只写查得到依据的事；查不到的标“待核实”。
+下文的路径、功能、分支和线上状态以记录当日为准。当前请查阅[代码导航](README.md)、[现行需求](REQUIREMENTS.md)和[部署流程](SERVER-DEPLOYMENT.md)。
 
 上一版状态（2026-10-13，写着“未部署”）另存为 [历史快照](history/STATUS-20261013.md)。
 
@@ -13,22 +13,22 @@ Trade Kit 是“一张订单出五份单据”的外贸单证系统。打开网�
 | 范围 | 现状 | 依据 |
 | --- | --- | --- |
 | 不用登录 | 打开网址直接用，没有登录界面、成员管理和“退出”；所有人都能改设置。任何拿到网址的人都能看到和修改订单、客户和收款账号（Yuri 已知情并决定） | `server/auth.ts` 的开放访问开关 `QUOTE_OPEN_ACCESS`，默认打开；一期规格 FR-001 |
-| 公司资料 | 东明和华旺共用一份资料，东明为卖方，华旺为当地联系方。每家公司可保存名称、地址、联系方式、证照号和当地联系方。模板管理一期在本机加入多个收款账号，账号可停用和恢复 | `src/companies.ts`、`src/CompanySettings.tsx` |
+| 公司资料 | 东明和华旺共用一份资料，东明为卖方，华旺为当地联系方。每家公司可保存名称、地址、联系方式、证照号和当地联系方。模板管理一期在本机加入多个收款账号，账号可停用和恢复 | `src/companies.ts`、`src/settings/CompanySettings.tsx` |
 | 选择公司 | 第一次打开先选公司，浏览器记住。订单记录只列当前公司的订单。新订单保存下单时的卖方资料 | 一期规格 FR-003、FR-004 |
 | 模板管理（本机） | 每家公司可保存多份模板。新建订单时可选模板，带入外观、默认条款和收款账号。已有订单可单独换一份单据的样式，也可应用所用模板的更新 | [模板管理一期验收记录](../specs/004-company-templates/验收记录.md) |
 | 订单联动 | 一张订单保存买卖双方、产品、贸易条款、付款、运输、合同空白项；五份单据是同一张订单的不同视图，改一处五份一起变 | `src/documents.ts` 的 `documentView` |
-| 四步向导 | 买方信息 → 产品明细 → 条款与费用 → 预览与导出 | `src/OrderWizard.tsx` |
+| 四步向导 | 买方信息 → 产品明细 → 条款与费用 → 预览与导出 | `src/orders/OrderWizard.tsx` |
 | 单据语言 | 中文、越南语、英语、西班牙语、德语、法语。新四种语言只在“正式”版式里有；合同是中文 + 外文对照（中越、中英、中西、中德、中法），英西德法的固定条款写死在 `server/pdf/contract-clauses.json`、不经翻译；“东明经典”版式只有中文和越南语 | 一期规格 FR-007；[五期规格](../specs/007-foreign-contracts/spec.md)；`server/pdf/render.py` |
 | 翻译 | 填单用中文；每种语言各存一份译文，可手改，改过的会记住；进入预览不会自动翻译，点按钮才翻；数字、型号、金额不许变；“百分之十”“万分之五”能翻；一条译文没通过时其他条照常保存；每天最多向翻译服务发 200 次 | `src/localization.ts`、`server/localization-service.ts`、`server/translation-budget.ts` |
 | 公司外文名称 | 英、西、德、法单据用公司资料里的英文名称和地址，不交给翻译；没填时拦下并提示，订单早于填写时可点按钮补进来 | 一期规格 FR-015、FR-018 |
 | 新单默认条款 | 贸易条款 FOB（不带地点）、付款 T/T 下单预付 50%、余款 50% | 提交 4b5e0e8；2026-11-17 线上核对已生效 |
-| 产品库（本机） | 常卖的产品存一次（品名、型号、图片、默认单价、参数表、多个规格），所有公司共用；出单时从库里选，订单里改不影响库，可逐项存回库 | `src/ProductLibrary.tsx`、`src/OrderLibrary.tsx`；[二期规格](../specs/002-product-library-spec-table/spec.md) |
+| 产品库（本机） | 常卖的产品存一次（品名、型号、图片、默认单价、参数表、多个规格），所有公司共用；出单时从库里选，订单里改不影响库，可逐项存回库 | `src/products/ProductLibrary.tsx`、`src/orders/OrderLibrary.tsx`；[二期规格](../specs/002-product-library-spec-table/spec.md) |
 | 参数表报价单（本机） | 模板里报价单可选“参数表”版式：每个产品一块（图片、参数、价格），共图块、多规格并排、超长自动续页 | `server/pdf/render.py` 的 `render_param_sheet`；`server/param-sheet-pdf.test.ts` |
-| 术语和译法（本机） | 库产品的品名、规格、参数译文按产品记住，下一单不再花翻译次数；通用术语可查、改、恢复。钻机类四语术语清单见 `specs/002-product-library-spec-table/terms/drilling-terms.json`（上线时导入） | `src/glossary.ts`、`src/GlossaryPage.tsx`、`server/localization-service.ts` |
+| 术语和译法（本机） | 库产品的品名、规格、参数译文按产品记住，下一单不再花翻译次数；通用术语可查、改、恢复。钻机类四语术语清单见 `specs/002-product-library-spec-table/terms/drilling-terms.json`（上线时导入） | `src/glossary.ts`、`src/glossary/GlossaryPage.tsx`、`server/localization-service.ts` |
 | 外文数字（本机） | 英 1,500.00；西、德 1.500,00；法 1 500,00；中文、越南语不变 | 二期 T001–T003 |
-| 客户资料（本机） | 买方资料存一次，订单里选客户自动填买方、带入常用语言和币种（已有价格不改币种）；可存为客户、逐项存回、换客户、解除关联；客户页能看到下过的订单；买方地址外文按客户记住 | `src/customers.ts`、`src/CustomerLibrary.tsx`、`src/OrderCustomer.tsx`；[三期规格](../specs/003-customer-library/spec.md) |
-| 订单三阶段（本机） | 报价 → 成交（勾选客户买了哪几款）→ 发货；侧栏按阶段分组、只算当前阶段的待填数；后面阶段的内容折叠不删；不上锁、能退回；老订单按已填内容自动落阶段 | `src/order-stage.ts`、`src/OrderStage.tsx`；[四期规格](../specs/005-order-stages/spec.md) |
-| 公司印章 | 公司资料里上传任意图片，浏览器自动去白底（已透明的图不动）；形式发票、商业发票、装箱单、销售合同在卖方落款处盖章，报价单不盖；订单下载处有“盖章”勾选（默认勾上，复制订单时恢复默认）；印章按当前公司资料取，换章后已有订单重新下载即用新章；卖方和公司资料对不上（如旧华旺订单、改过卖方名称）时不盖 | [六期规格](../specs/008-electronic-seal/spec.md)；`src/seal-image.ts`、`server/jobs.ts`、`server/pdf/render.py` |
+| 客户资料（本机） | 买方资料存一次，订单里选客户自动填买方、带入常用语言和币种（已有价格不改币种）；可存为客户、逐项存回、换客户、解除关联；客户页能看到下过的订单；买方地址外文按客户记住 | `src/customers.ts`、`src/crm/CustomerLibrary.tsx`、`src/orders/OrderCustomer.tsx`；[三期规格](../specs/003-customer-library/spec.md) |
+| 订单三阶段（本机） | 报价 → 成交（勾选客户买了哪几款）→ 发货；侧栏按阶段分组、只算当前阶段的待填数；后面阶段的内容折叠不删；不上锁、能退回；老订单按已填内容自动落阶段 | `src/orders/stage.ts`、`src/orders/OrderStage.tsx`；[四期规格](../specs/005-order-stages/spec.md) |
+| 公司印章 | 公司资料里上传任意图片，浏览器自动去白底（已透明的图不动）；形式发票、商业发票、装箱单、销售合同在卖方落款处盖章，报价单不盖；订单下载处有“盖章”勾选（默认勾上，复制订单时恢复默认）；印章按当前公司资料取，换章后已有订单重新下载即用新章；卖方和公司资料对不上（如旧华旺订单、改过卖方名称）时不盖 | [六期规格](../specs/008-electronic-seal/spec.md)；`src/shared/seal-image.ts`、`server/jobs.ts`、`server/pdf/render.py` |
 | 六期总开关 | `src/features.ts` 的 `phase6.enabled`；回退时推一个改成 false 的提交，界面不显示印章、单据不盖章，印章数据保留 | 自动测试覆盖（`server/seal-pdf.test.ts`） |
 | 五期总开关 | `src/features.ts` 的 `phase5.enabled`；回退时推一个改成 false 的提交，合同回到只出中越对照，新建和重试外语合同都被拒绝，数据保留 | 2026-11-27 本机回退演练通过 |
 | 四期总开关 | `src/features.ts` 的 `phase4.enabled`；回退时推一个改成 false 的提交，回到四步向导和“仅报价”勾选，数据保留 | 2026-11-25 本机回退演练通过 |
@@ -64,7 +64,7 @@ Trade Kit 是“一张订单出五份单据”的外贸单证系统。打开网�
 
 ## 开发方式
 
-2026-11-13 起用 GitHub Spec Kit 管理。项目总规则在 `.specify/memory/constitution.md`，各期规格在 `specs/`。
+2026-11-13 至 2026-11-27 期间曾使用 GitHub Spec Kit 记录历史分期（只读归档于 `specs/001`–`008`）。现行工程规则与产品边界统一由根目录 `SPEC.md`、`AGENTS.md` 与 `orca-flow` 维护。
 
 | 期 | 内容 | 状态 |
 | --- | --- | --- |

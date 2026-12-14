@@ -1,7 +1,7 @@
 import {numericIdentity} from '../src/translation-numbers.ts';
 import { randomUUID } from 'node:crypto';
 import { store, workspaceId, quoteHash, hash } from './store.ts';
-import { ApiError } from './validation.ts';
+import { ApiError } from './api-error.ts';
 import { validateQuote } from './quote-validation.ts';
 import { translationFields, sameField, entriesForDocument, entriesMatch, applyTranslations, needsContractTranslation, contractTranslationMessage, strategyOf, languageOfStrategy, englishIdentityProblem, type TranslationEntry, type TranslationField, type TranslationLanguage, type Localization } from '../src/localization.ts';
 import { lookup, upsert, type GlossaryData, type GlossaryEntry } from '../src/glossary.ts';

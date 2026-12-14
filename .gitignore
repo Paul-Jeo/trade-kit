@@ -1,38 +1,75 @@
-node_modules
+# Dependencies, build products and caches
+node_modules/
 dist/
+/build/
+/out/
 *.tsbuildinfo
-.DS_Store
+__pycache__/
+*.py[cod]
+.venv/
+/coverage/
+
+# Local settings and credentials
+.env
+.env.*
+*.env
+*.env.*
+!.env.example
+!*.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.dump
+*.bak
+ops/private/
+server/private/*
+# Existing tracked file required by Dockerfile runtime stage; rotate & externalize separately.
+!server/private/gemini-config.json
+
+# AI, testing and local intermediate artifacts
+.local/
+tmp/
+.tmp/
+/notes/
+output/
+*.log
+*.log.*
+test-results/
+playwright-report/
+validation-screenshots/
+pr-evidence/
+/.seal-api-*/
+/param-sheet-test-*/
 prototype-checks/*.png
 prototype-checks/*.jpg
-
-output/
-tmp/
-__pycache__/
-
-.local/
-.env
-*.dump
-
-# Local acceptance evidence; retained on disk, not source artifacts.
 tests/release/artifacts/
-src/test-artifacts/
-
-# Private environment variants and local test execution records.
-.env.*
-!.env.example
 tests/persistence/artifacts/
-ops/*.log
+src/test-artifacts/
 ops/*-check.json
 ops/*-acceptance.json
 ops/acceptance.json
-ops/private/
 ops/_checks/
-
-# Generated PDF samples and byte-comparison baselines
 design/formal/out/
 design/formal/baseline/
-design/formal/task-tests.log
-
-# Backup translation key saved from Settings; never commit it
-server/private/deepseek-config.json
 design/formal/verification/
+
+# Local agent, editor, Spec Kit and OS configs (never commit)
+.claude/
+**/.claude/
+.agents/
+**/.agents/
+.specify/
+**/.specify/
+.orca/
+**/.orca/
+.codex/
+.cursor/
+.gemini/
+.windsurf/
+.antigravity/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

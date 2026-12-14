@@ -16,6 +16,7 @@ function reset(){
 }
 reset();
 beforeEach(t=>{
+ assert.ok('mock' in t);
  reset();rmSync(gemini,{force:true});rmSync(deepseek,{force:true});
  let unexpected=0;
  t.mock.method(globalThis,'fetch',async()=>{unexpected++;throw new Error('Unmocked fetch in translation unit test');});

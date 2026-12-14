@@ -121,7 +121,7 @@ sha256sum "$d/database.dump"; grep sha256 "$d/manifest.json"
 
 ## 账号和翻译
 
-首次管理员通过容器内部回环接口初始化，网站外部的 `/api/setup` 已在 Nginx 禁止访问。管理员初始凭据保存在服务器 `/etc/trade-kit/admin-login.json`，该文件仅 root 可读；凭据内容不进入 Git。应用会话 Cookie 使用 Secure、HttpOnly 和 SameSite。
+应用默认免登录。仅在[账号模式](TEAM-API.md)下需要通过容器内部回环接口初始化管理员，网站外部的 `/api/setup` 由 Nginx 禁止访问。首次部署时管理员初始凭据保存在服务器 `/etc/trade-kit/admin-login.json`，仅 root 可读。
 
 初次部署时未配置 Gemini API 密钥。后续版本按 [平台密钥配置](PLATFORM-TRANSLATION.md) 携带私有仓库中的配置文件，容器后端直接读取；网页不提供密钥配置入口。实际配置、代码发布和真实模型联通应分别验证。中文 PDF 不调用模型。服务器不会复用原站的模型凭据。
 

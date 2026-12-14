@@ -1,5 +1,5 @@
 import { store, workspaceId, type Store } from './store.ts';
-import { ApiError } from './validation.ts';
+import { ApiError } from './api-error.ts';
 
 export type TranslationLimits = { daily: number|null; monthly: number|null };
 export type TranslationBudgetStatus = {

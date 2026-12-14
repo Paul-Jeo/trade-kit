@@ -1,0 +1,235 @@
+/* ==========================================================================
+   飞书柔彩语义色板（仅用于 CRM 列表 / 7 阶段看板 / 生意概览大看板）
+   浅色与深色模式均保证 ≥4.5:1 可读对比度；正式报价单据保持素雅金融票据风格
+   ========================================================================== */
+:root {
+  --tone-sky-bg: #e0f2fe;     --tone-sky-ink: #0369a1;     --tone-sky-bar: #0284c7;
+  --tone-indigo-bg: #e0e7ff;  --tone-indigo-ink: #3730a3;  --tone-indigo-bar: #4f46e5;
+  --tone-amber-bg: #fef3c7;   --tone-amber-ink: #92400e;   --tone-amber-bar: #d97706;
+  --tone-orange-bg: #ffedd5;  --tone-orange-ink: #9a3412;  --tone-orange-bar: #ea580c;
+  --tone-rose-bg: #ffe4e6;    --tone-rose-ink: #be123c;    --tone-rose-bar: #e11d48;
+  --tone-emerald-bg: #d1fae5; --tone-emerald-ink: #065f46; --tone-emerald-bar: #059669;
+  --tone-violet-bg: #ede9fe;  --tone-violet-ink: #5b21b6;  --tone-violet-bar: #7c3aed;
+  --tone-teal-bg: #ccfbf1;    --tone-teal-ink: #115e59;    --tone-teal-bar: #0d9488;
+  --tone-slate-bg: #eef2f6;   --tone-slate-ink: #475569;   --tone-slate-bar: #64748b;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --tone-sky-bg: rgba(14, 165, 233, .18);     --tone-sky-ink: #7dd3fc;     --tone-sky-bar: #38bdf8;
+    --tone-indigo-bg: rgba(99, 102, 241, .2);   --tone-indigo-ink: #c7d2fe;  --tone-indigo-bar: #818cf8;
+    --tone-amber-bg: rgba(245, 158, 11, .18);   --tone-amber-ink: #fcd34d;   --tone-amber-bar: #fbbf24;
+    --tone-orange-bg: rgba(249, 115, 22, .18);  --tone-orange-ink: #fdba74;  --tone-orange-bar: #fb923c;
+    --tone-rose-bg: rgba(244, 63, 94, .2);      --tone-rose-ink: #fda4af;    --tone-rose-bar: #fb7185;
+    --tone-emerald-bg: rgba(16, 185, 129, .18); --tone-emerald-ink: #6ee7b7; --tone-emerald-bar: #34d399;
+    --tone-violet-bg: rgba(139, 92, 246, .2);   --tone-violet-ink: #ddd6fe;  --tone-violet-bar: #a78bfa;
+    --tone-teal-bg: rgba(20, 184, 166, .18);    --tone-teal-ink: #5eead4;    --tone-teal-bar: #2dd4bf;
+    --tone-slate-bg: rgba(148, 163, 184, .16);  --tone-slate-ink: #cbd5e1;   --tone-slate-bar: #94a3b8;
+  }
+}
+
+.crm-pill,
+.crm-pill-sm {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 99px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  border: 0;
+}
+.crm-pill { padding: 3px 9px; font-size: 12px; }
+.crm-pill-sm { padding: 2px 7px; font-size: 11px; }
+.crm-pill-group { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.crm-muted-dash { color: var(--muted); font-size: 12px; }
+.crm-owner-text { font-size: 12.5px; color: var(--ink-2); font-weight: 500; white-space: nowrap; }
+
+.crm-pill.is-sky, .crm-pill-sm.is-sky { background: var(--tone-sky-bg); color: var(--tone-sky-ink); }
+.crm-pill.is-indigo, .crm-pill-sm.is-indigo { background: var(--tone-indigo-bg); color: var(--tone-indigo-ink); }
+.crm-pill.is-amber, .crm-pill-sm.is-amber { background: var(--tone-amber-bg); color: var(--tone-amber-ink); }
+.crm-pill.is-orange, .crm-pill-sm.is-orange { background: var(--tone-orange-bg); color: var(--tone-orange-ink); }
+.crm-pill.is-rose, .crm-pill-sm.is-rose { background: var(--tone-rose-bg); color: var(--tone-rose-ink); }
+.crm-pill.is-emerald, .crm-pill-sm.is-emerald { background: var(--tone-emerald-bg); color: var(--tone-emerald-ink); }
+.crm-pill.is-violet, .crm-pill-sm.is-violet { background: var(--tone-violet-bg); color: var(--tone-violet-ink); }
+.crm-pill.is-teal, .crm-pill-sm.is-teal { background: var(--tone-teal-bg); color: var(--tone-teal-ink); }
+.crm-pill.is-slate, .crm-pill-sm.is-slate { background: var(--tone-slate-bg); color: var(--tone-slate-ink); }
+
+.crm-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.crm-dot.is-sky { background: var(--tone-sky-bar); }
+.crm-dot.is-indigo { background: var(--tone-indigo-bar); }
+.crm-dot.is-amber { background: var(--tone-amber-bar); }
+.crm-dot.is-orange { background: var(--tone-orange-bar); }
+.crm-dot.is-rose { background: var(--tone-rose-bar); }
+.crm-dot.is-emerald { background: var(--tone-emerald-bar); }
+.crm-dot.is-violet { background: var(--tone-violet-bar); }
+.crm-dot.is-teal { background: var(--tone-teal-bar); }
+.crm-dot.is-slate { background: var(--tone-slate-bar); }
+
+.ov-kpi-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ov-funnel-bar.is-tone-sky { background: var(--tone-sky-bar); }
+.ov-funnel-bar.is-tone-indigo { background: var(--tone-indigo-bar); }
+.ov-funnel-bar.is-tone-amber { background: var(--tone-amber-bar); }
+.ov-funnel-bar.is-tone-orange { background: var(--tone-orange-bar); }
+.ov-funnel-bar.is-tone-rose { background: var(--tone-rose-bar); }
+.ov-funnel-bar.is-tone-emerald { background: var(--tone-emerald-bar); }
+.ov-funnel-bar.is-tone-violet { background: var(--tone-violet-bar); }
+.ov-funnel-bar.is-tone-teal { background: var(--tone-teal-bar); }
+.ov-funnel-bar.is-tone-slate { background: var(--tone-slate-bar); }
+
+/* 生意概览大看板：可点击下钻行 + 体量环形图 */
+.ov-drill-row {
+  border: 0;
+  background: transparent;
+  padding: 6px 8px;
+  margin: -6px -8px;
+  border-radius: var(--r-sm);
+  text-align: left;
+  cursor: pointer;
+  width: calc(100% + 16px);
+  display: block;
+}
+.ov-drill-row:hover { background: var(--surface-2); }
+
+.ov-donut-wrap {
+  padding: 16px 18px 18px;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.ov-donut-svg-box {
+  position: relative;
+  width: 148px;
+  height: 148px;
+  flex-shrink: 0;
+}
+.ov-donut-slice {
+  cursor: pointer;
+  transition: opacity var(--t-press) linear;
+}
+.ov-donut-slice:hover { opacity: 0.82; }
+.ov-donut-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.ov-donut-center strong {
+  font-size: 22px;
+  line-height: 1.1;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.ov-donut-center span { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.ov-donut-legend {
+  flex: 1;
+  min-width: 160px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ov-donut-legend-row {
+  border: 0;
+  background: transparent;
+  padding: 5px 8px;
+  border-radius: var(--r-sm);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+.ov-donut-legend-row:hover { background: var(--surface-2); }
+.ov-donut-val {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.ov-donut-val strong { font-size: 13px; color: var(--ink); }
+.ov-donut-val small { font-size: 11.5px; color: var(--muted); }
+
+.ov-owner-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+}
+.ov-owner-link:hover { color: var(--brand); text-decoration: underline; text-underline-offset: 3px; }
+
+/* CRM 下钻激活筛选条与底部拖入归档区 */
+.crm-active-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.crm-active-label { font-size: 12px; color: var(--muted); }
+.crm-pill-removable { cursor: pointer; }
+.crm-pill-removable:hover { opacity: 0.82; }
+
+.crm-archive-dropzone {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 22px;
+  border-radius: 99px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1.5px dashed var(--sep-strong);
+  box-shadow: var(--shadow-pop);
+  font-size: 13px;
+  font-weight: 500;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-50%) translateY(18px);
+  transition: transform var(--t-base) var(--e-move), opacity var(--t-quick) linear, background-color var(--t-press) linear, border-color var(--t-press) linear, color var(--t-press) linear;
+}
+.crm-archive-dropzone.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(-50%) translateY(0);
+}
+.crm-archive-dropzone.is-over {
+  background: var(--tone-rose-bg);
+  color: var(--tone-rose-ink);
+  border-color: var(--tone-rose-bar);
+  border-style: solid;
+}
+
+@media (max-width: 760px) and (prefers-reduced-motion: reduce) {
+  .app-sidebar {
+    transform: none !important;
+    opacity: 0;
+    transition: opacity var(--t-base) linear, visibility 0s linear var(--t-base);
+  }
+  .app-sidebar.is-open {
+    opacity: 1;
+    transition: opacity var(--t-base) linear, visibility 0s;
+  }
+}

@@ -1,14 +1,14 @@
+import {launchBrowser} from '../runtime.ts';
 import {verifyTarget} from './isolation.mjs';
 import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
 import {fixture} from './fixtures.mjs';
-const {chromium}=await import(process.env.PERSISTENCE_PLAYWRIGHT || '/Users/yuri/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs');
 if(process.env.PERSISTENCE_TEST_ISOLATED!=='yes')throw new Error('Use isolated launcher');
 const origin=process.env.PERSISTENCE_TEST_ORIGIN,root=process.env.PERSISTENCE_TEST_EVIDENCE;
 const get=async()=>{await verifyTarget(origin);return await(await fetch(`${origin}/api/state`,{headers:{Cookie:process.env.PERSISTENCE_TEST_COOKIE}})).json();};
 const put=async(state)=>{await verifyTarget(origin);const r=await fetch(`${origin}/api/state`,{method:'PUT',headers:{'Content-Type':'application/json',Cookie:process.env.PERSISTENCE_TEST_COOKIE},body:JSON.stringify({baseRevision:state.revision,data:state.data})});assert.equal(r.status,200);};
 await verifyTarget(origin);
-const browser=await chromium.launch({headless:true});const results=[];
+const browser=await launchBrowser();const results=[];
 async function scenario(name,local,action){const raw=JSON.stringify(local);const context=await browser.newContext();if(process.env.PERSISTENCE_TEST_COOKIE){const [name,value]=process.env.PERSISTENCE_TEST_COOKIE.split('=');await context.addCookies([{name,value,domain:'127.0.0.1',path:'/'}]);}await context.addInitScript(raw=>{if(!sessionStorage.getItem('acceptance-initialized')){localStorage.setItem('trade-kit-flow-prototype-v1',raw);sessionStorage.setItem('acceptance-initialized','yes');}},raw);await context.route('**/api/**',async route=>{if(!['GET','HEAD'].includes(route.request().method()))await verifyTarget(origin);await route.continue();});const page=await context.newPage();page.setDefaultTimeout(5000);const errors=[];page.on('pageerror',e=>errors.push(e.message));try{await page.goto(`${origin}/quotes`);await page.getByRole('button',{name:'查看并导入',exact:true}).click();await page.getByRole('button',{name:'导入并保存',exact:true}).click();await action(page);assert.deepEqual(errors,[]);assert.equal(await page.evaluate(()=>localStorage.getItem('trade-kit-flow-prototype-v1')),raw);results.push({name,status:'passed'});}catch(e){results.push({name,status:'failed',error:e.message,pageErrors:errors});await page.screenshot({path:`${root}/${name}.png`,fullPage:true});}finally{await context.close();}}
 const local=fixture();local.quotes[0].id='blank-a';local.quotes.push({...structuredClone(local.quotes[0]),id:'blank-b'});
 await scenario('live-distinct-identical-drafts',local,async page=>{await page.waitForTimeout(700);const s=await get();assert.equal(s.data.quotes.filter(q=>['blank-a','blank-b'].includes(q.id)).length,2,'Different IDs are two legitimate quotes');await page.getByRole('button',{name:'查看并导入',exact:true}).click();await page.getByRole('button',{name:'导入并保存',exact:true}).click();await page.waitForTimeout(700);const repeated=await get();assert.equal(repeated.data.quotes.filter(q=>['blank-a','blank-b'].includes(q.id)).length,2);});

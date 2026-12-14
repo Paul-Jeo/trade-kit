@@ -10,6 +10,16 @@ Reads only HTTP HEAD / and workspace-scoped DB aggregates. Does not initialize s
 Exit: 0 checks pass; 1 unavailable/schema missing; 2 failed jobs or stale backlog; 3 configuration error.
 HTTP reachability and queue metrics do not prove authenticated API behavior or an idle worker's liveness.`;
 
+// Both worker queues report the same status and lease metrics.
+const queueColumns = `
+  count(*) FILTER (WHERE status='queued')::integer AS queued,
+  count(*) FILTER (WHERE status='running')::integer AS running,
+  count(*) FILTER (WHERE status='failed')::integer AS failed,
+  count(*) FILTER (WHERE status='succeeded')::integer AS succeeded,
+  count(*) FILTER (WHERE status='running' AND lease_until<now())::integer AS expired_running,
+  count(*) FILTER (WHERE status='queued' AND created_at<now()-($2*interval '1 second'))::integer AS stale_queued,
+  coalesce(max(extract(epoch FROM now()-created_at)) FILTER (WHERE status='queued'),0)::integer AS oldest_queued_seconds`;
+
 async function main() {
   let args;
   try {
@@ -55,26 +65,12 @@ async function main() {
         report.database.error = 'SCHEMA_NOT_INITIALIZED'; unavailable = true;
       } else {
         const workspace = process.env.QUOTE_WORKSPACE_ID || 'local';
-        const jobs = await client.query(`SELECT
-          count(*) FILTER (WHERE status='queued')::integer AS queued,
-          count(*) FILTER (WHERE status='running')::integer AS running,
-          count(*) FILTER (WHERE status='failed')::integer AS failed,
-          count(*) FILTER (WHERE status='succeeded')::integer AS succeeded,
-          count(*) FILTER (WHERE status='running' AND lease_until<now())::integer AS expired_running,
-          count(*) FILTER (WHERE status='queued' AND created_at<now()-($2*interval '1 second'))::integer AS stale_queued,
-          coalesce(max(extract(epoch FROM now()-created_at)) FILTER (WHERE status='queued'),0)::integer AS oldest_queued_seconds
+        const jobs = await client.query(`SELECT ${queueColumns}
           FROM pdf_jobs WHERE workspace_id=$1`, [workspace, seconds]);
         report.database.jobs = jobs.rows[0];
         report.database.workspaceStatePresent = (await client.query('SELECT EXISTS(SELECT 1 FROM workspace_state WHERE workspace_id=$1) AS present', [workspace])).rows[0].present;
         report.warnings.push(...queueWarnings(jobs.rows[0]));
-        const translations = await client.query(`SELECT
-          count(*) FILTER (WHERE status='queued')::integer AS queued,
-          count(*) FILTER (WHERE status='running')::integer AS running,
-          count(*) FILTER (WHERE status='failed')::integer AS failed,
-          count(*) FILTER (WHERE status='succeeded')::integer AS succeeded,
-          count(*) FILTER (WHERE status='running' AND lease_until<now())::integer AS expired_running,
-          count(*) FILTER (WHERE status='queued' AND created_at<now()-($2*interval '1 second'))::integer AS stale_queued,
-          coalesce(max(extract(epoch FROM now()-created_at)) FILTER (WHERE status='queued'),0)::integer AS oldest_queued_seconds,
+        const translations = await client.query(`SELECT ${queueColumns},
           coalesce(sum(CASE WHEN jsonb_typeof(usage->'requests')='number' THEN (usage->>'requests')::numeric ELSE 0 END),0) AS recorded_requests,
           coalesce(sum(CASE WHEN jsonb_typeof(usage->'input')='number' THEN (usage->>'input')::numeric ELSE 0 END),0) AS recorded_input_tokens,
           coalesce(sum(CASE WHEN jsonb_typeof(usage->'output')='number' THEN (usage->>'output')::numeric ELSE 0 END),0) AS recorded_output_tokens,

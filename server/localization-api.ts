@@ -1,6 +1,7 @@
-import type {Plugin,Connect} from 'vite';
+import {defineApi, jsonReply, readJson} from './api-plugin.ts';
+import type {Connect} from "vite";
 import {requestUser,checkWrite} from './auth.ts';
-import {ApiError} from './validation.ts';
+import {ApiError} from './api-error.ts';
 import {store} from './store.ts';
 import {deepseekStatus,saveDeepseekConfig} from './deepseek.ts';
 import {apiKey} from './gemini.ts';
@@ -18,7 +19,7 @@ export function localizationMiddleware():Connect.NextHandleFunction{return async
  const quote=path.match(/^\/api\/quotes\/([^/]+)\/localization$/);
  const item=path.match(/^\/api\/localizations\/([a-f0-9-]{36})$/);
  if(!backup&&!config&&!status&&!usage&&!quote&&!item)return next();
- const reply=(status:number,data:unknown)=>{res.statusCode=status;res.setHeader('Content-Type','application/json; charset=utf-8');res.setHeader('Cache-Control','no-store');res.end(JSON.stringify(data));};
+ const reply=jsonReply(res);
  const user=requestUser(req);if(!user)return reply(401,{error:'请先登录'});
  try{
   if(config)throw new ApiError(404,'接口不存在');
@@ -31,12 +32,12 @@ export function localizationMiddleware():Connect.NextHandleFunction{return async
    return reply(200,await localization(item![1]));
   }
   if((backup&&req.method!=='PUT')||usage||status||(quote&&req.method!=='POST')||(item&&req.method!=='PATCH'))throw new ApiError(405,'不支持的请求');
-  checkWrite(req);let size=0;const chunks:Buffer[]=[];
-  for await(const chunk of req){size+=Buffer.byteLength(chunk);if(size>1024*1024)throw new ApiError(413,'译文请求超过1MiB');chunks.push(Buffer.from(chunk));}
-  const body=JSON.parse(Buffer.concat(chunks).toString());
+  checkWrite(req);
+  const body=await readJson(req,1024*1024,'译文请求超过1MiB');
   if(backup)return reply(200,await saveDeepseekConfig(body));
   if(quote){if(!Number.isSafeInteger(body.revision))throw new ApiError(400,'报价修订无效');return reply(200,await enqueueLocalization(decodeURIComponent(quote[1]),body.revision,targetLanguage(body.language)));}
   return reply(200,await editLocalization(item![1],body.version,body.edits));
  }catch(e){reply(e instanceof ApiError?e.status:e instanceof SyntaxError?400:503,{error:e instanceof ApiError?e.message:e instanceof SyntaxError?'JSON 格式错误':'翻译服务暂不可用，请重试'});}
 };}
-export function localizationApi():Plugin{return {name:'localization-api',configureServer(s){s.middlewares.use(localizationMiddleware());},configurePreviewServer(s){s.middlewares.use(localizationMiddleware());}};}
+
+export const localizationApi = defineApi('localization-api', localizationMiddleware);

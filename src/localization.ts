@@ -1,19 +1,23 @@
 import { columnsFor, type Company, type DocType, type Language, type Quote, type Extra } from './domain.ts';
 import {fixedCompanyText} from './company-vietnamese.ts';
 import {languageNames} from './companies.ts';
+import {docTypes, nonContractDocTypes} from './company-templates.ts';
 import {structuredVietnamese} from './translation-numbers.ts';
 import {isRedundantTradeLine} from './quote-regions.ts';
 import {phase5} from './features.ts';
 // The languages a document can be translated into. Vietnamese keeps its original strategy,
 // so translations saved before other languages existed remain valid.
 export type TranslationLanguage = Exclude<Language, 'zh'>;
+const contractShort: Record<TranslationLanguage, string> = {vi: '越', en: '英', es: '西', de: '德', fr: '法'};
+export const contractLanguageName = (language: Language) => `中${contractShort[language === 'zh' ? 'vi' : language]}对照`;
 export type LanguageInfo = { code: Language; name: string; documents: DocType[]; layouts: ('formal' | 'dongming')[]; strategy?: string };
-const allDocuments: DocType[] = ['quotation', 'proforma', 'contract', 'commercial', 'packing'];
-const foreignDocuments: DocType[] = ['quotation', 'proforma', 'commercial', 'packing'];
+const allDocuments = [...docTypes];
+const foreignDocuments = [...nonContractDocTypes];
+const englishIdentityLanguages: Language[] = ['en', 'es', 'de', 'fr'];
 export const languageTable: LanguageInfo[] = [
  { code: 'zh', name: languageNames.zh, documents: allDocuments, layouts: ['formal', 'dongming'] },
  { code: 'vi', name: languageNames.vi, documents: allDocuments, layouts: ['formal', 'dongming'], strategy: 'gemini-vi-v3' },
- ...(['en', 'es', 'de', 'fr'] as const).map((code): LanguageInfo => ({
+ ...englishIdentityLanguages.map((code): LanguageInfo => ({
   code, name: languageNames[code], get documents() { return phase5.enabled ? allDocuments : foreignDocuments; },
   layouts: ['formal'], strategy: `gemini-${code}-v1`,
  })),
@@ -24,7 +28,7 @@ export const strategyOf = (language: TranslationLanguage) => languageTable.find(
 export const languageOfStrategy = (strategy: unknown) => languageTable.find(l => l.strategy && l.strategy === strategy)?.code as TranslationLanguage | undefined;
 export const translationStrategy = strategyOf('vi');
 // English, Spanish, German and French documents print the seller's English name and address.
-export const usesEnglishIdentity = (language: Language) => ['en', 'es', 'de', 'fr'].includes(language);
+export const usesEnglishIdentity = (language: Language) => englishIdentityLanguages.includes(language);
 export const missingEnglishIdentity = (c: Pick<Company, 'nameEn' | 'addressEn'>) => [...(!c.nameEn?.trim() ? ['name' as const] : []), ...(!c.addressEn?.trim() ? ['address' as const] : [])];
 // One check for both translating and printing: a missing English name or address stops it.
 export function englishIdentityProblem(q: Quote, language: Language): string | undefined {

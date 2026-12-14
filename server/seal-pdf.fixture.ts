@@ -8,11 +8,11 @@ import {translationFields, type Localization, type TranslationLanguage} from '..
 import {buildRenderInput} from './render-input.ts';
 
 export const baselineCommit = '50fe2166ed168650ff61865b8a19c7de78cbc006';
-export function sealBaselineRenderer(dir: string) {
-  const folder = join(dir, 'baseline-renderer');
+export function sealBaselineRenderer(dir: string, commit = baselineCommit) {
+  const folder = join(dir, commit);
   mkdirSync(folder, {recursive: true});
   for (const name of ['render.py', 'style-reference.json', 'contract-clauses.json']) {
-    writeFileSync(join(folder, name), execFileSync('git', ['show', `${baselineCommit}:server/pdf/${name}`]));
+    writeFileSync(join(folder, name), execFileSync('git', ['show', `${commit}:server/pdf/${name}`]));
   }
   return join(folder, 'render.py');
 }

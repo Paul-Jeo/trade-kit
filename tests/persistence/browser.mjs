@@ -1,12 +1,12 @@
+import {launchBrowser} from '../runtime.ts';
 import {verifyTarget} from './isolation.mjs';
 import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
 import {fixture} from './fixtures.mjs';
-const {chromium}=await import(process.env.PERSISTENCE_PLAYWRIGHT || '/Users/yuri/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs');
 const origin=process.env.PERSISTENCE_TEST_ORIGIN;
 if(process.env.PERSISTENCE_TEST_ISOLATED!=='yes')throw new Error('Use isolated launcher');
 await verifyTarget(origin);
-const browser=await chromium.launch({headless:true});const results=[];
+const browser=await launchBrowser();const results=[];
 const legacyKey='trade-kit-flow-prototype-v1';
 async function scenario(name,initial,raw,action){
  const context=await browser.newContext();if(process.env.PERSISTENCE_TEST_COOKIE){const [name,value]=process.env.PERSISTENCE_TEST_COOKIE.split('=');await context.addCookies([{name,value,domain:'127.0.0.1',path:'/'}]);}const page=await context.newPage();page.setDefaultTimeout(5000);const errors=[];page.on('pageerror',e=>errors.push(e.message));let state=structuredClone(initial);const writes=[];

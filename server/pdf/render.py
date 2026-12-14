@@ -651,67 +651,19 @@ def render_modern(q,target):
     return finish(q,target,[])
 
 # Formal layouts are isolated from the original renderer and its font metrics.
-FORMAL_VI={
- '货物明细':'Chi tiết hàng hóa','大写金额':'Số tiền bằng chữ','盖章处':'Đóng dấu',
- '签字':'Chữ ký','港口':'Cảng','起运与目的地':'Tuyến vận chuyển',
- '原产地声明':'Tuyên bố xuất xứ','邮箱':'Email','WhatsApp':'WhatsApp',
- '统一社会信用代码':'Mã số doanh nghiệp','企业注册号':'Mã số doanh nghiệp',
- '货值':'Giá trị hàng hóa','发票总额':'Tổng giá trị hóa đơn','报价合计':'Tổng báo giá',
- '当地联系方':'Đầu mối liên hệ tại địa phương',
+# Each source label owns all its translations, independent of column order.
+_order_labels = json.loads(Path(__file__).with_name('order-labels.json').read_text(encoding='utf-8'))
+FORMAL_VI = _order_labels['vietnamese']
+FORMAL_EN = _order_labels['captions']
+FORMAL_TITLES = _order_labels['titles']
+FORMAL_PAGES = _order_labels['pages']
+FORMAL_ORIGIN = _order_labels['origin']
+FORMAL_KEYS = tuple(_order_labels['labels'])
+FORMAL_FOREIGN = {
+    language: {label: values[language] for label, values in _order_labels['labels'].items()}
+    for language in FORMAL_TITLES
 }
-FORMAL_EN={'编号':'NO.','日期':'DATE','有效期至':'VALID UNTIL','PI 编号':'PI NO.','合同号':'S/C NO.','发票号':'INVOICE NO.',
- '地址':'ADDRESS','电话':'TEL','联系人':'CONTACT','邮箱':'EMAIL','WhatsApp':'WhatsApp','税号/注册号':'TAX ID',
- '卖方':'SELLER','买方':'BUYER','客户':'TO','收货人':'CONSIGNEE','发货人':'SHIPPER',
- '交易条件':'TERMS','币种':'CURRENCY','贸易术语':'INCOTERM','付款方式':'PAYMENT','交货期':'LEAD TIME',
- '运输信息':'SHIPMENT','运输方式':'VIA','车牌号/船名航次':'VEHICLE / VESSEL','发货日期':'SHIP DATE',
- '港口':'PORTS','起运与目的地':'ROUTE','起运地':'FROM','目的地':'TO','唛头':'SHIPPING MARKS',
- '原产地':'ORIGIN','货物明细':'DESCRIPTION OF GOODS','装箱明细':'PACKING DETAILS',
- '序号':'NO.','图片':'PHOTO','品名':'DESCRIPTION','规格与配件':'SPECIFICATION','HS 编码':'HS CODE',
- '数量':'QTY','单价':'UNIT PRICE','金额':'AMOUNT','包装':'PACKAGE','纸箱尺寸':'CTN SIZE CM',
- '箱数':'CTNS','净重':'N.W. KG','毛重':'G.W. KG','体积':'CBM','合计':'TOTAL','小计':'SUBTOTAL','折扣':'DISCOUNT',
- '大写金额':'AMOUNT IN WORDS','收款银行信息':'BENEFICIARY BANK','收款人':'BENEFICIARY','银行账号':'A/C NO.',
- '开户银行':'BANK','银行地址':'BANK ADDRESS','SWIFT':'SWIFT','备注':'REMARKS','条款与说明':'TERMS & CONDITIONS',
- '买方确认':'ACCEPTED BY','签字':'SIGNATURE','盖章处':'COMPANY SEAL','原产地声明':'DECLARATION OF ORIGIN',
- '越南业务联系方':'VIETNAM CONTACT','当地联系方':'LOCAL CONTACT','统一社会信用代码':'REGISTRATION NO.','企业注册号':'REGISTRATION NO.'}
-# English, Spanish, German and French print only in the formal layout of the four order documents.
-# Every label the formal layout prints has an entry in each language (checked by tests).
-FORMAL_KEYS=('地址','联系人','电话','Zalo','WhatsApp','邮箱','统一社会信用代码','企业注册号','编号','日期','PI 编号','合同号','发票号','有效期至',
- '卖方','发货人','买方确认','签字','盖章处','越南业务联系方','当地联系方','收货人','买方','币种','贸易术语','付款方式','交货期','原产地','交易条件',
- '运输信息','运输方式','车牌号/船名航次','发货日期','港口','起运与目的地','起运地','目的地','唛头','装箱明细','货物明细','条款与说明',
- '序号','图片','品名','型号','规格与配件','HS 编码','数量','单价','金额','包装','纸箱尺寸','箱数','体积','毛重','净重',
- '合计','小计','货值','折扣','运费','保险费','报价合计','发票总额','大写金额','收款银行信息','收款人','银行账号','开户银行','SWIFT','银行地址','备注','原产地声明')
-def formal_table_of(*values):return dict(zip(FORMAL_KEYS,values))
-FORMAL_FOREIGN={
- 'en':formal_table_of('Address','Contact','Tel','Zalo','WhatsApp','Email','Registration No.','Registration No.','No.','Date','PI No.','S/C No.','Invoice No.','Valid until',
-  'Seller','Shipper','Accepted by buyer','Signature','Company seal','Vietnam contact','Local contact','Consignee','Buyer','Currency','Incoterm','Payment terms','Lead time','Origin','Terms of sale',
-  'Shipment','Transport','Vehicle / vessel','Ship date','Ports','Route','From','To','Shipping marks','Packing details','Description of goods','Terms & conditions',
-  'No.','Photo','Description','Model','Specification','HS code','Qty','Unit price','Amount','Package','Carton size (cm)','Cartons','Volume (CBM)','G.W. (kg)','N.W. (kg)',
-  'Total','Subtotal','Goods value','Discount','Freight','Insurance','Quotation total','Invoice total','Amount in words','Beneficiary bank','Beneficiary','Account no.','Bank','SWIFT','Bank address','Remarks','Declaration of origin'),
- 'es':formal_table_of('Dirección','Contacto','Teléfono','Zalo','WhatsApp','Correo electrónico','N.º de registro','N.º de registro','Número','Fecha','N.º de PI','N.º de contrato','N.º de factura','Válido hasta',
-  'Vendedor','Expedidor','Aceptado por el comprador','Firma','Sello de la empresa','Contacto en Vietnam','Contacto local','Destinatario','Comprador','Moneda','Incoterm','Forma de pago','Plazo de entrega','Origen','Condiciones de venta',
-  'Envío','Medio de transporte','Matrícula / buque y viaje','Fecha de envío','Puertos','Ruta','Lugar de salida','Destino','Marcas de envío','Detalle de embalaje','Descripción de la mercancía','Términos y condiciones',
-  'N.º','Foto','Descripción','Modelo','Especificaciones','Código HS','Cantidad','Precio unitario','Importe','Embalaje','Medidas de la caja','Cajas','Volumen','Peso bruto','Peso neto',
-  'Total','Subtotal','Valor de la mercancía','Descuento','Flete','Seguro','Total de la cotización','Total de la factura','Importe en letras','Datos bancarios','Beneficiario','N.º de cuenta','Banco','SWIFT','Dirección del banco','Observaciones','Declaración de origen'),
- 'de':formal_table_of('Adresse','Ansprechpartner','Telefon','Zalo','WhatsApp','E-Mail','Registernummer','Registernummer','Nummer','Datum','PI-Nr.','Vertrags-Nr.','Rechnungs-Nr.','Gültig bis',
-  'Verkäufer','Versender','Bestätigt vom Käufer','Unterschrift','Firmenstempel','Ansprechpartner in Vietnam','Ansprechpartner vor Ort','Empfänger','Käufer','Währung','Incoterm','Zahlungsbedingungen','Lieferzeit','Ursprungsland','Verkaufsbedingungen',
-  'Versand','Versandart','Kennzeichen / Schiff und Reise','Versanddatum','Häfen','Route','Versandort','Bestimmungsort','Versandmarkierung','Verpackungsdetails','Warenbeschreibung','Bedingungen und Hinweise',
-  'Pos.','Bild','Bezeichnung','Modell','Spezifikation','HS-Code','Menge','Einzelpreis','Betrag','Verpackung','Kartonmaße','Kartons','Volumen','Bruttogewicht','Nettogewicht',
-  'Summe','Zwischensumme','Warenwert','Rabatt','Fracht','Versicherung','Angebotssumme','Rechnungsbetrag','Betrag in Worten','Bankverbindung','Begünstigter','Kontonummer','Bank','SWIFT','Bankadresse','Bemerkungen','Ursprungserklärung'),
- 'fr':formal_table_of('Adresse','Contact','Téléphone','Zalo','WhatsApp','E-mail',"N° d'immatriculation","N° d'immatriculation",'Numéro','Date','N° de PI','N° de contrat','N° de facture',"Valable jusqu'au",
-  'Vendeur','Expéditeur',"Bon pour accord de l'acheteur",'Signature',"Cachet de l'entreprise",'Contact au Vietnam','Contact local','Destinataire','Acheteur','Devise','Incoterm','Conditions de paiement','Délai de livraison','Origine','Conditions de vente',
-  'Expédition','Mode de transport','Immatriculation / navire et voyage',"Date d'expédition",'Ports','Itinéraire','Lieu de départ','Destination',"Marques d'expédition",'Détail du colisage','Désignation des marchandises','Conditions et remarques',
-  'N°','Photo','Désignation','Modèle','Spécifications','Code SH','Quantité','Prix unitaire','Montant','Emballage','Dimensions du carton','Cartons','Volume','Poids brut','Poids net',
-  'Total','Sous-total','Valeur des marchandises','Remise','Fret','Assurance','Total du devis','Total de la facture','Montant en lettres','Coordonnées bancaires','Bénéficiaire','N° de compte','Banque','SWIFT','Adresse de la banque','Remarques',"Déclaration d'origine"),
-}
-FORMAL_TITLES={'en':{'quotation':'QUOTATION','proforma':'PROFORMA INVOICE','commercial':'COMMERCIAL INVOICE','packing':'PACKING LIST'},
- 'es':{'quotation':'COTIZACIÓN','proforma':'FACTURA PROFORMA','commercial':'FACTURA COMERCIAL','packing':'LISTA DE EMPAQUE'},
- 'de':{'quotation':'ANGEBOT','proforma':'PROFORMARECHNUNG','commercial':'HANDELSRECHNUNG','packing':'PACKLISTE'},
- 'fr':{'quotation':'DEVIS','proforma':'FACTURE PRO FORMA','commercial':'FACTURE COMMERCIALE','packing':'LISTE DE COLISAGE'}}
-FORMAL_PAGES={'en':'Page {n} of {count}','es':'Página {n} de {count} · Page {n} of {count}','de':'Seite {n} von {count} · Page {n} of {count}','fr':'Page {n} sur {count} · Page {n} of {count}'}
-# The English sentence follows on its own line; English documents print only that one.
-FORMAL_ORIGIN={'en':'','es':'Certificamos que la mercancía arriba descrita es originaria de {origin} y que esta factura es veraz y correcta.',
- 'de':'Wir bestätigen, dass die oben beschriebenen Waren ihren Ursprung in {origin} haben und diese Rechnung wahr und richtig ist.',
- 'fr':'Nous certifions que les marchandises décrites ci-dessus sont originaires de {origin} et que la présente facture est sincère et exacte.'}
+
 def foreign():return LANGUAGE in FORMAL_FOREIGN
 # English documents drop the small English caption that would repeat the label; in the other
 # new languages it is dropped when the local word is the same ("Signature", "Subtotal").

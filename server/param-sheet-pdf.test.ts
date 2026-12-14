@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {copyFileSync, mkdirSync, mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 import sharp from 'sharp';
@@ -13,7 +14,7 @@ import {currentRenderer, pdfText, python, render} from '../tests/freeze/helpers.
 import {readImageAssets} from './asset-store.ts';
 import {imageId} from './images.ts';
 import {buildRenderInput, loadParamSheetImages} from './render-input.ts';
-import {previewCompanyTemplate} from './template-preview-api.ts';
+import {previewCompanyTemplate} from './templates/preview-api.ts';
 import {validateData} from './validation.ts';
 import {phase2} from '../src/features.ts';
 import {upsert} from '../src/glossary.ts';
@@ -54,8 +55,7 @@ const imageData = async (color: string) => 'data:image/png;base64,' + (await sha
 )).png().toBuffer()).toString('base64');
 
 function outputDir(t: TestContext) {
-  mkdirSync('output', {recursive: true});
-  const dir = mkdtempSync(join('output', 'param-sheet-test-'));
+  const dir = mkdtempSync(join(tmpdir(), 'param-sheet-test-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   return dir;
 }
@@ -206,7 +206,9 @@ test('missing assets warn and leave the quotation printable; hiding photos skips
   assertPrinted(pdfText(file).join(' '), ['Unit A', '1.00']);
   q.doc!.showImages = false;
   await loadParamSheetImages(q, async () => assert.fail('hidden images must not be loaded'));
-  assert.equal((buildRenderInput(q, 'paramSheet', undefined, 'quotation', images) as typeof input)._missingPrintImages, false);
+  const hidden = buildRenderInput(q, 'paramSheet', undefined, 'quotation', images);
+  assert.ok('_missingPrintImages' in hidden);
+  assert.equal(hidden._missingPrintImages, false);
 });
 
 test('a whole block moves to the next page and a 150-row product repeats headings without losing rows', t => {

@@ -1,0 +1,294 @@
+/* ===== 生意概览仪表盘 & 客户三视图（DESIGN.md 精密排版） ===== */
+.overview-page {
+  max-width: 1180px;
+  width: 100%;
+  min-width: 0;
+}
+.overview-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+  min-width: 0;
+}
+.overview-heading > div {
+  min-width: 0;
+  max-width: 100%;
+}
+.overview-heading p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.overview-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.ov-orders-section {
+  margin-top: 16px;
+}
+.ov-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--surface);
+  border: 1px solid var(--sep);
+  border-radius: var(--r-md);
+  overflow: hidden;
+  margin-bottom: 24px;
+}
+.ov-kpi-cell {
+  display: flex;
+  flex-direction: column;
+  padding: 16px 20px;
+  border-right: 1px solid var(--sep);
+  text-decoration: none;
+  color: inherit;
+  transition: background-color var(--t-press) linear;
+}
+.ov-kpi-cell:last-child { border-right: 0; }
+.ov-kpi-cell:hover { background: var(--bg); }
+.ov-kpi-label {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.ov-kpi-value {
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -.02em;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+.ov-kpi-sub {
+  font-size: 12px;
+  color: var(--ink-2);
+  margin-top: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.ov-kpi-sub.is-warn { color: var(--warn); font-weight: 500; }
+
+.ov-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+.ov-side-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.ov-section {
+  background: var(--surface);
+  border: 1px solid var(--sep);
+  border-radius: var(--r-md);
+  overflow: hidden;
+}
+.ov-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--sep);
+}
+.ov-section-head h2 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.ov-section-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+.ov-section-link {
+  font-size: 12px;
+  color: var(--brand);
+  text-decoration: none;
+  font-weight: 500;
+}
+.ov-section-link:hover { text-decoration: underline; }
+
+.ov-action-list,
+.ov-buyer-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.ov-action-list li + li,
+.ov-buyer-list li + li {
+  border-top: 1px solid var(--sep);
+}
+.ov-action-row,
+.ov-buyer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 18px;
+  text-decoration: none;
+  color: inherit;
+  transition: background-color var(--t-press) linear;
+}
+.ov-action-row:hover,
+.ov-buyer-row:hover {
+  background: var(--bg);
+}
+.ov-action-main { min-width: 0; flex: 1; }
+.ov-action-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ov-action-top strong { font-size: 13.5px; color: var(--ink); }
+.ov-order-no {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--muted);
+}
+.ov-stage-tag {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  padding: 1px 6px;
+  border: 1px solid var(--sep);
+  border-radius: 4px;
+}
+.ov-action-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.ov-amount {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--ink);
+}
+.ov-action-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--brand);
+  white-space: nowrap;
+}
+.ov-action-flag.is-warn { color: var(--warn); }
+
+.ov-funnel-list {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.ov-funnel-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
+  margin-bottom: 6px;
+}
+.ov-funnel-track {
+  height: 6px;
+  background: var(--surface-muted);
+  border-radius: 99px;
+  overflow: hidden;
+}
+.ov-funnel-bar {
+  width: 100%;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--ink);
+  transform-origin: left center;
+  transition: transform var(--t-base) var(--e-in);
+}
+.ov-funnel-bar.is-deal { background: var(--brand); }
+.ov-funnel-bar.is-shipping { background: var(--ok); }
+
+.ov-buyer-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ov-buyer-name strong { font-size: 13px; color: var(--ink); }
+.ov-buyer-name small { font-size: 12px; color: var(--muted); }
+.ov-empty-wrap { padding: 28px 18px; }
+.ov-muted-empty { margin: 0; padding: 18px; font-size: 12.5px; color: var(--muted); }
+
+/* 客户三视图切换与时间线金额对齐 */
+.cust-view-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  background: var(--surface-muted);
+  border-radius: var(--r-sm);
+  margin-bottom: 16px;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.cust-view-bar button {
+  border: 0;
+  background: transparent;
+  padding: 6px 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border-radius: 4px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.cust-view-bar button:hover { color: var(--ink); }
+.cust-view-bar button.is-active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: var(--shadow-card);
+}
+.cust-tab-count {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 融合大盘扩展（5 格 KPI + 品牌/体量/跟进人统计） */
+.ov-kpi-5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.ov-kpi-value.is-danger { color: var(--danger); }
+.ov-kpi-money { font-size: 18px; line-height: 1.45; }
+.ov-main-stack { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.ov-funnel-bar.is-muted { background: var(--muted); }
+.ov-compact-bars { gap: 10px; }
+.ov-mini-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.ov-mini-table th {
+  text-align: left;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 9px 18px;
+  border-bottom: 1px solid var(--sep);
+  background: var(--surface-2);
+}
+.ov-mini-table td {
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--sep);
+  color: var(--ink);
+}
+.ov-mini-table tr:last-child td { border-bottom: 0; }
+.ov-num { text-align: right; font-variant-numeric: tabular-nums; }
+.ov-num.is-danger { color: var(--danger); font-weight: 600; }

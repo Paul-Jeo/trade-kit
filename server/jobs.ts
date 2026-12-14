@@ -2,7 +2,7 @@ import type { Localization } from "../src/localization.ts";
 import { phase5 } from "../src/features.ts";
 import { randomUUID } from "node:crypto";
 import { store, workspaceId } from "./store.ts";
-import { ApiError } from "./validation.ts";
+import { ApiError } from "./api-error.ts";
 import { cacheKey, rendererFingerprint } from "./render-service.ts";
 import type { CompanyProfile, DocType, Quote } from "../src/domain.ts";
 import { canStampDocument, sealForDocument } from "../src/companies.ts";
