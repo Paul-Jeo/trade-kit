@@ -1,16 +1,17 @@
 import {useEffect, useRef, useState} from 'react';
 import {Link} from 'react-router-dom';
-import {PreparedOrderPreview, type ReadyPdf} from '../LiveQuotePreview';
-import {sealNote, useSealHash} from '../SealPicker';
-import {useHasUnsavedChanges} from '../UnsavedChanges';
+import {PreparedOrderPreview, type ReadyPdf} from './LiveQuotePreview';
+import {sealNote, useSealHash} from '../shared/SealPicker';
+import {useHasUnsavedChanges} from '../shared/UnsavedChanges';
 import {languageNames, layoutLanguages, orderCompany} from '../companies';
 import {docTypes, documentTemplate, orderDocumentTypes, orderLayoutIn} from '../documents';
 import {docTypeNames, type DocType, type Language, type Quote, type QuoteIssue} from '../domain';
 import {phase3, phase6} from '../features';
 import {contractLanguageName, englishIdentityProblem, usesEnglishIdentity, type Localization, type TranslationLanguage} from '../localization';
-import {cachedPdf, downloadPdf, pdfKey, sealChangedMessage} from '../pdf-client';
-import {useOrderIssues, useStore} from '../store-context';
-import {Btn, Empty} from '../ui';
+import {cachedPdf, downloadPdf, pdfKey, sealChangedMessage} from '../shared/pdf-client';
+import {useStore} from '../shared/store-context';
+import {useOrderIssues} from './useOrderIssues';
+import {Btn, Empty} from '../shared/ui';
 import {buildOrderArchive, orderExportDocuments} from './export';
 import {contractLanguage, preparePreviews, previewJobs, previewLanguage} from './preview';
 

@@ -2,8 +2,8 @@ import {useMemo, useState} from 'react';
 import {AddressBook, BookmarkSimple, LinkBreak, MagnifyingGlass, UserPlus, Warning} from '@phosphor-icons/react';
 import type {Customer, CustomerFields, Quote} from '../domain';
 import {changedFields, create, findSameName, pickIntoOrder, unlink, writeBack, type CustomerField} from '../customers';
-import {useStore} from '../store-context';
-import {Badge, Btn, Modal} from '../ui';
+import {useStore} from '../shared/store-context';
+import {Badge, Btn, Modal} from '../shared/ui';
 
 const fieldNames: Record<CustomerField, string> = {name: '买方名称', address: '地址', contact: '联系人', phone: '电话', registration: '税号 / 注册号'};
 const orderFields = (q: Quote): CustomerFields => ({name: q.customer, address: q.doc?.buyerAddress ?? '', contact: q.customerContact, phone: q.phone, registration: q.doc?.buyerRegistration ?? ''});

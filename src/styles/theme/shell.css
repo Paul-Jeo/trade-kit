@@ -1,0 +1,465 @@
+/* ===== 极简商务侧边栏（1px 细线秩序） ===== */
+.app-sidebar {
+  width: 218px;
+  background: var(--side-bg);
+  border-right: 1px solid var(--sep);
+  padding: 14px 10px 12px;
+}
+.workbench-shell .main-shell {
+  margin-left: 218px;
+  display: flow-root;
+}
+
+.app-wordmark {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--ink);
+  letter-spacing: -.015em;
+  padding: 2px 10px 12px;
+}
+.app-wordmark::after {
+  content: "外贸中枢";
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 0;
+  letter-spacing: 0;
+}
+
+.sidebar-company {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--sep);
+  box-shadow: none;
+  border-radius: var(--r-sm);
+}
+.sidebar-company small { color: var(--muted); font-size: 11px; }
+.sidebar-company strong { color: var(--ink); font-size: 12.5px; font-weight: 600; }
+
+.sidebar-new {
+  margin: 0 0 10px;
+  height: 34px;
+  border-radius: var(--r-sm);
+  font-size: 13px;
+}
+
+.app-sidebar nav { gap: 2px; }
+.app-sidebar nav > a {
+  height: 33px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.app-sidebar nav > a:hover {
+  background: var(--fill);
+  color: var(--ink);
+}
+.app-sidebar nav > a:active {
+  transform: scale(.985);
+}
+.app-sidebar nav > a.active {
+  background: var(--surface-muted);
+  color: var(--ink);
+  font-weight: 600;
+}
+.nav-step {
+  width: 18px;
+  height: 18px;
+  font-size: 11px;
+  background: var(--fill);
+  color: var(--muted);
+}
+.app-sidebar nav > a.active .nav-step {
+  background: var(--brand);
+  color: #ffffff;
+}
+.app-sidebar .nav-count {
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.nav-group {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 12px 10px 4px;
+}
+.nav-group-top { padding-top: 4px; }
+.nav-group.is-later { color: var(--muted); opacity: .7; }
+.nav-stage-now {
+  background: var(--ok-soft);
+  color: var(--ok);
+  font-size: 11px;
+  font-weight: 600;
+}
+.sidebar-order {
+  margin: 10px 0 2px;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--sep);
+  box-shadow: none;
+  border-radius: var(--r-sm);
+}
+.app-sidebar nav > a.sidebar-order-link {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  height: auto;
+  gap: 2px;
+  padding: 8px 10px;
+  text-decoration: none;
+}
+.app-sidebar nav > a.sidebar-order-link:hover {
+  border-color: var(--sep-strong);
+  background: var(--fill);
+}
+.sidebar-order small { color: var(--muted); }
+.sidebar-order strong { color: var(--ink); font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; }
+.sidebar-order span { color: var(--muted); }
+.app-sidebar nav > a.nav-settings {
+  margin-top: 4px;
+  border-top: 0;
+  border-radius: var(--r-sm);
+  height: 33px;
+}
+.sidebar-footer {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--sep);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.presentation-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--sep-strong);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+.presentation-toggle > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.presentation-toggle:hover { background: var(--fill); color: var(--ink); }
+.presentation-toggle.is-on {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-weight: 600;
+}
+.presentation-state { font-variant-numeric: tabular-nums; }
+.account-menu {
+  border-top: 1px solid var(--sep);
+  padding-top: 8px;
+  color: var(--muted);
+}
+
+/* 对外展示模式：全局隐藏内部敏感区 + 顶栏极简状态条 */
+body.client-presentation-mode .internal-only {
+  display: none !important;
+}
+.client-mode-banner {
+  background: var(--ink);
+  color: var(--surface);
+  padding: 8px 24px;
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.client-mode-banner .btn {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  border-color: transparent;
+}
+
+/* ===== 融合毛玻璃顶栏 & 阶段推进条 ===== */
+.workbench-heading {
+  background: var(--glass);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+  border-bottom: .5px solid var(--sep);
+  padding: 12px 24px;
+  min-height: 58px;
+}
+.saved-label { color: var(--ok); font-weight: 500; }
+.pending-label { color: var(--warn); font-weight: 500; }
+
+.order-stage-bar {
+  background: var(--surface);
+  border: 0;
+  box-shadow: var(--shadow-card);
+  border-radius: var(--r-md);
+  padding: 12px 16px;
+}
+.order-stages li {
+  border-right-color: var(--sep);
+  color: var(--muted);
+}
+.order-stage-mark {
+  background: var(--fill);
+  color: var(--muted);
+  transition: background var(--t-quick) linear, color var(--t-quick) linear, transform var(--t-base) var(--e-in);
+}
+.order-stages li.is-done { color: var(--ink-2); }
+.order-stages li.is-done .order-stage-mark {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.order-stages li.is-current { color: var(--ink); }
+.order-stages li.is-current .order-stage-mark {
+  background: var(--brand);
+  color: #ffffff;
+}
+
+/* ===== 精密双平面容器（1px 细线，无重阴影套娃） ===== */
+.workbench-shell .panel,
+.workbench-shell .record-panel,
+.workbench-shell .template-card,
+.workbench-shell .template-config .panel,
+.workbench-shell .settings-section .panel,
+.live-preview .embedded .panel,
+.persistence-panel,
+.product-card,
+.library-list,
+.library-form,
+.glossary-table-wrap,
+.order-customer-bar,
+.account-card,
+.company-picker,
+.numbered-terms,
+.terms-output,
+.order-steps button {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--sep);
+  box-shadow: var(--shadow-card);
+  border-radius: var(--r-md);
+}
+.persistence-panel {
+  margin: 20px 24px;
+  padding: 16px 20px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.workbench-terms-group,
+.workbench-group-heading,
+.workbench-group-footer,
+.product-table-tools,
+.workbench-info .extra-fields,
+.group-options,
+.asset-thumb,
+.asset-add,
+.template-sample {
+  background: var(--surface-2);
+  color: var(--ink);
+  border-color: var(--sep);
+}
+.template-config .page-heading,
+.quote-region-nav {
+  background: var(--bg);
+}
+.translation-edit-notice,
+.contract-note,
+.writeback-table tr.is-conflict {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border: .5px solid var(--sep);
+  border-radius: var(--r-sm);
+}
+.variant-table .variant-price th,
+.variant-table .variant-price td {
+  background: var(--brand-soft);
+}
+.variant-head input {
+  background: var(--surface);
+}
+.account-screen {
+  --blue: var(--brand);
+  --ink: var(--ink);
+  --muted: var(--muted);
+  --border: var(--border);
+  background: var(--bg);
+  color: var(--ink);
+}
+.order-customer-bar {
+  background: var(--surface);
+}
+.stage-doc-hint {
+  background: var(--surface-2);
+  border: .5px solid var(--sep);
+  border-radius: var(--r-sm);
+  color: var(--ink-2);
+}
+
+.workbench-form {
+  background: var(--bg);
+  padding: 20px 24px 40px;
+}
+.workbench-info {
+  border-bottom-color: var(--sep);
+}
+.workbench-form .form-field > span,
+.form-field > span,
+.library-basics .form-field > span,
+.glossary-filters .form-field.inline > span {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+/* 表格与行悬停 */
+.workbench-shell .records th,
+.entry-table th,
+.variant-table th[scope=row] {
+  background: var(--surface-2);
+  color: var(--muted);
+  border-color: var(--sep);
+}
+.workbench-shell .records td,
+.entry-table td,
+.order-records li,
+.company-list li,
+.history-timeline li,
+.customer-orders li + li,
+.template-label {
+  border-color: var(--sep);
+}
+.workbench-shell .records tbody tr:nth-child(even) {
+  background: var(--surface-2);
+}
+.workbench-shell .records tbody tr:hover,
+.order-records li:hover,
+.library-list li button:hover,
+.customer-orders a:hover,
+.picker-list label:hover {
+  background: var(--fill);
+}
+.library-list li button[aria-current=true],
+.picker-list label.is-chosen {
+  background: var(--brand-soft);
+  border-color: transparent;
+  color: var(--ink);
+}
+.library-form-head {
+  background: var(--glass);
+  -webkit-backdrop-filter: saturate(180%) blur(16px);
+  backdrop-filter: saturate(180%) blur(16px);
+  border-bottom: .5px solid var(--sep);
+  border-radius: var(--r-md) var(--r-md) 0 0;
+}
+.library-block {
+  border-top: .5px solid var(--sep);
+}
+
+/* 产品卡片与折叠箭头丝滑旋转 */
+.order-disclosure > summary::before {
+  content: '▸';
+  display: inline-block;
+  color: var(--muted);
+  transition: transform var(--t-quick) var(--e-move), color var(--t-press) linear;
+}
+.order-disclosure[open] > summary::before {
+  content: '▸';
+  transform: rotate(90deg);
+  color: var(--ink);
+}
+.order-disclosure > summary:hover::before { color: var(--ink); }
+.disclosure-summary-text,
+.disclosure-edit { color: var(--muted); }
+.order-product-field { border-top-color: var(--sep); }
+.order-product-field.dragging { background: var(--brand-soft); }
+.order-product-field.drop-before::before,
+.order-product-field.drop-after::after { background: var(--brand); }
+.product-amount { border-top-color: var(--sep); }
+.product-packing { border-top-color: var(--sep); }
+.packing-result { color: var(--ok); }
+
+/* 全部金额/数量/计数等宽不抖动；小数与数字输入框统一右对齐 */
+.order-record-amount,
+.product-amount output,
+.product-card-summary strong,
+.bought-amount,
+.entry-table output,
+.workbench-group-footer strong,
+.glossary-count,
+.nav-count {
+  font-variant-numeric: tabular-nums;
+}
+input[inputmode="decimal"],
+input[inputmode="numeric"] {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.fee-row {
+  grid-template-columns: minmax(0, 1fr) 150px 30px;
+}
+.size-inputs {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  min-width: 0;
+}
+.size-inputs input {
+  min-width: 0;
+  width: 100%;
+}
+
+/* 消除旧样式低对比度 (#8a8a8a / #777) 与客户页嵌套卡片 */
+.order-record-title small.muted,
+.record-label,
+.order-source,
+.panel-title-note,
+.required-doc,
+.company-list li small,
+.bought-off,
+.library-search,
+.asset-thumb,
+.field-drag,
+.split-handle {
+  color: var(--muted);
+}
+.library-form .customer-orders {
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--sep);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* 设置分类左侧导航（禁止圆角侧边条） */
+.settings-nav button {
+  border: 1px solid transparent;
+  border-left: 0;
+  border-radius: var(--r-sm);
+  color: var(--ink-2);
+}
+.settings-nav button:hover {
+  background: var(--fill);
+  color: var(--ink);
+}
+.settings-nav button[aria-pressed="true"] {
+  background: var(--brand-soft);
+  border-left: 0;
+  color: var(--brand);
+  font-weight: 600;
+}
+

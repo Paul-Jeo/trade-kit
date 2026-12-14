@@ -1,10 +1,10 @@
-import {RequiredFields} from '../RequiredFields';
+import {RequiredFields} from '../shared/RequiredFields';
 import {orderCompany} from '../companies';
 import {bankDetails, emptyBank, fillSeller} from '../documents';
 import type {BankInfo, Company} from '../domain';
 import {phase3, phase4} from '../features';
-import {useStore} from '../store-context';
-import {Btn, Input, Select} from '../ui';
+import {useStore} from '../shared/store-context';
+import {Btn, Input, Select} from '../shared/ui';
 import {OrderCustomerBar} from './OrderCustomer';
 import {Panel, StageLater, type StepProps} from './OrderForm';
 import {undoSellerFill} from './interactions';

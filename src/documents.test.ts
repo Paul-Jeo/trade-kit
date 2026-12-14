@@ -392,7 +392,7 @@ test('a document template override isolates the affected PDF and resolves both l
  const {copyCompanyTemplate, presetCompanyTemplates} = await import('./company-templates.ts');
  const {checkPdfLanguage} = await import('../server/pdf-api.ts');
  const {buildRenderInput} = await import('../server/render-input.ts');
- const {pdfKey} = await import('./pdf-client.ts');
+ const {pdfKey} = await import('./shared/pdf-client.ts');
  const {orderExportDocuments} = await import('./orders/export.ts');
  const {q,d} = order();
  Object.assign(q.company, {nameEn:'Example Seller', addressEn:'1 Industry Road'});

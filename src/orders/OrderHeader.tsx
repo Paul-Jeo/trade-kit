@@ -1,15 +1,15 @@
 import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {Link} from 'react-router-dom';
 import {Copy, LinkSimple} from '@phosphor-icons/react';
-import {useSession} from '../Accounts';
+import {useSession} from '../shared/Accounts';
 import {orderCompany} from '../companies';
 import {companyTemplatesFor} from '../company-templates';
 import {documentTemplate, orderPath, refreshOrderTemplates, setOrderTemplate} from '../documents';
 import type {DocType, Quote} from '../domain';
-import {usePresentationMode} from '../presentation-mode';
+import {usePresentationMode} from '../shared/presentation-mode';
 import {publicShareIssues} from '../share-view';
-import {useStore} from '../store-context';
-import {Badge, Btn, Modal, Select} from '../ui';
+import {useStore} from '../shared/store-context';
+import {Badge, Btn, Modal, Select} from '../shared/ui';
 import {useOrderActions} from './OrderForm';
 
 let shareClipboardChain: Promise<void> = Promise.resolve();

@@ -3,7 +3,7 @@ import {CheckCircle, CopySimple, PencilSimple} from '@phosphor-icons/react';
 import {languageNames} from '../companies';
 import {customTemplateFor, docTypes} from '../company-templates';
 import {docTypeNames, type CompanyTemplate, type DocType, type Language} from '../domain';
-import {Badge, Btn, Modal} from '../ui';
+import {Badge, Btn, Modal} from '../shared/ui';
 import {TemplatePdfButton, TemplatePreviewPages, useTemplatePreview} from './TemplatePreview';
 import {templateKindLabel, templatePrimaryDoc} from './thumbnails';
 

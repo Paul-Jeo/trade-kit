@@ -6,8 +6,8 @@ import {
   templateUploadLimit, templateUploadTooLarge, templateUploadTypes, templateUploadUnsupported,
   type TemplateImportResult,
 } from '../template-import';
-import {Btn, Input, Modal, Select} from '../ui';
-import {readableError} from '../ui-errors';
+import {Btn, Input, Modal, Select} from '../shared/ui';
+import {readableError} from '../shared/ui-errors';
 
 function readUpload(file: File, signal: AbortSignal) {
   return new Promise<string>((resolve, reject) => {

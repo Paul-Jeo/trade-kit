@@ -1,5 +1,5 @@
 import type {FeishuLogCreate, FeishuPullResult, FeishuPushItem} from './feishu-types.ts';
-import {readableError} from '../ui-errors.ts';
+import {readableError} from '../shared/ui-errors.ts';
 
 export type FeishuSyncMeta = {
   live: boolean;

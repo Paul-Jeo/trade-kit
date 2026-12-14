@@ -1,8 +1,8 @@
 import {useRef, useState, type ReactNode} from 'react';
 import {DotsSixVertical, Trash} from '@phosphor-icons/react';
 import {columnsFor, reorderColumn, setProductField, type Product, type ProductColumn, type Scheme} from '../domain';
-import {IconBtn, Input} from '../ui';
-import {OptionSelect} from '../OptionEditor';
+import {IconBtn, Input} from '../shared/ui';
+import {OptionSelect} from './OptionEditor';
 
 export function OrderProductFields({scheme, product, edit, editRow, renderBuiltin, renderImage, onRemove, renderFields}: {
   scheme: Scheme; product: Product; edit: (fn: (s: Scheme) => void) => void; editRow: (fn: (p: Product) => void) => void;

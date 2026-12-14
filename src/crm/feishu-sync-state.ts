@@ -3,8 +3,9 @@
  * and PresentationMode so cross-page Feishu pulls, writebacks, undo actions,
  * and client-presentation shields always share one consistent truth — even across route remounts.
  */
+import {isClientModeActive, setClientModeFlag} from '../shared/presentation-state.ts';
+
 let feishuSyncEpoch = 0;
-let clientModeActive = false;
 
 export const feishuPendingWrites = new Map<string, number>();
 export const customerOpSeq = new Map<string, number>();
@@ -50,10 +51,4 @@ export function getCustomerOpSeq(customerId: string): number {
   return customerOpSeq.get(customerId) ?? 0;
 }
 
-export function setClientModeFlag(on: boolean) {
-  clientModeActive = on;
-}
-
-export function isClientModeActive(): boolean {
-  return clientModeActive;
-}
+export {isClientModeActive, setClientModeFlag};

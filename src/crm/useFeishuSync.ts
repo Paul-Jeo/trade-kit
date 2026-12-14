@@ -1,10 +1,10 @@
 import {useEffect, useRef, useState} from 'react';
-import {useStore} from '../store-context.ts';
+import {useStore} from '../shared/store-context.ts';
 import {
   getCustomerWriteEpoch, getFeishuSyncEpoch, isClientModeActive, nextCustomerOpSeq, snapshotCustomerWriteEpochs,
 } from './feishu-sync-state.ts';
-import type {Notify} from '../ui-interactions.ts';
-import {readableError} from '../ui-errors.ts';
+import type {Notify} from '../shared/ui-interactions.ts';
+import {readableError} from '../shared/ui-errors.ts';
 import {readFeishuMeta, saveFeishuMeta, needsRefresh, pullFeishu, type FeishuSyncMeta} from './feishu-client.ts';
 import type {FeishuCacheRecord, FeishuLogRecord} from './feishu-types.ts';
 import {mergeSnapshot} from './merge.ts';

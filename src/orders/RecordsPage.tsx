@@ -1,12 +1,12 @@
 import {useState} from 'react';
 import {Link, useNavigate} from 'react-router-dom';
 import {MagnifyingGlass, Plus, Receipt, Trash} from '@phosphor-icons/react';
-import {useCompany} from '../current-company';
+import {useCompany} from '../shared/current-company';
 import {orderPath, orderProducts, orderRecordView} from '../documents';
 import {money, totals, type Quote} from '../domain';
-import {usePresentationMode} from '../presentation-mode';
-import {useStore} from '../store-context';
-import {Btn, Empty, IconBtn, Input, Modal} from '../ui';
+import {usePresentationMode} from '../shared/presentation-mode';
+import {useStore} from '../shared/store-context';
+import {Btn, Empty, IconBtn, Input, Modal} from '../shared/ui';
 import {useReorder} from './OrderForm';
 import {companyOrders, filterOrders, readDateFilter, saveDateFilter, type DateFilter} from './records';
 

@@ -1,7 +1,7 @@
 import {useNavigate} from 'react-router-dom';
 import {CRM_STAGES, type CrmFollowupLog, type CrmStage, type CrmTier, type Customer} from '../domain';
-import {Btn, Empty} from '../ui';
-import {usePresentationMode} from '../presentation-mode';
+import {Btn, Empty} from '../shared/ui';
+import {usePresentationMode} from '../shared/presentation-mode';
 import {CRM_STAGE_SHORT, cleanTodoLabel, isDueFollowup, isMustReply} from './model';
 import {brandTone, splitBrands, stageTone, tierTone, volumeTone} from './palette';
 import type {CustomerDraft} from './useCustomerDraft';

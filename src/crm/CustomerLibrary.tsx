@@ -1,9 +1,9 @@
 import {useRef} from 'react';
 import {Link, useNavigate} from 'react-router-dom';
 import {Plus} from '@phosphor-icons/react';
-import {useStore} from '../store-context';
-import {Btn, Empty, Modal} from '../ui';
-import {usePresentationMode} from '../presentation-mode';
+import {useStore} from '../shared/store-context';
+import {Btn, Empty, Modal} from '../shared/ui';
+import {usePresentationMode} from '../shared/presentation-mode';
 import {logsForCustomer} from './logs';
 import {formatSyncTime} from './feishu-client';
 import {useFeishuSync} from './useFeishuSync';

@@ -1,10 +1,10 @@
 import {useState} from 'react';
 import {ArrowLeft} from '@phosphor-icons/react';
-import {useUnsavedChanges} from '../UnsavedChanges';
+import {useUnsavedChanges} from '../shared/UnsavedChanges';
 import {factoryTemplates} from '../company-templates';
 import type {CompanyProfile, CompanyTemplate, DocType} from '../domain';
 import {numericIdentity} from '../translation-numbers';
-import {Badge, Btn} from '../ui';
+import {Badge, Btn} from '../shared/ui';
 import {LiveTemplateStage} from './TemplatePreview';
 import {TemplateBranding, TemplateDefaults, TemplateLayout, TemplateTranslations} from './TemplateSections';
 import {customTemplateLabels, translateMissingTemplateLabels} from './labels';

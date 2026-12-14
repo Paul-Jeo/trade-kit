@@ -1,7 +1,7 @@
 import {quoteIssues, type Quote} from '../domain.ts';
 import {docTypes, documentView, orderDocumentTypes} from '../documents.ts';
-import {checkPdfSeal, effectivePdfSealHash, generatePdf, retryPdfJob, PdfJobError, sealChangedMessage} from '../pdf-client.ts';
-import {ensureTranslation} from '../translation-client.ts';
+import {checkPdfSeal, effectivePdfSealHash, generatePdf, retryPdfJob, PdfJobError, sealChangedMessage} from '../shared/pdf-client.ts';
+import {ensureTranslation} from '../shared/translation-client.ts';
 import {englishIdentityProblem, type TranslationLanguage} from '../localization.ts';
 import {supportsDocumentTranslation} from './preview.ts';
 

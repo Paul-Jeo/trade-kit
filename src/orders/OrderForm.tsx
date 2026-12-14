@@ -1,10 +1,10 @@
 import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {useNavigate} from 'react-router-dom';
-import type {ReadyPdf} from '../LiveQuotePreview';
+import type {ReadyPdf} from './LiveQuotePreview';
 import {copyOrder, orderPath} from '../documents';
 import type {DocType, Quote, QuoteIssue, TradeDocument} from '../domain';
 import {phase4} from '../features';
-import {useStore} from '../store-context';
+import {useStore} from '../shared/store-context';
 import {stageIndex, stageNames} from './OrderStage';
 import {sectionOf} from './disclosure';
 import {markOrderPreviewed} from './preview';

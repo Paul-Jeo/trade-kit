@@ -1,10 +1,11 @@
 import {useContext, useMemo, useRef, useState} from 'react';
 import {Trash} from '@phosphor-icons/react';
-import {NumberedTerms} from '../NumberedTerms';
-import {RequiredFields} from '../RequiredFields';
+import {NumberedTerms} from './NumberedTerms';
+import {RequiredFields} from '../shared/RequiredFields';
 import {currencyNames, docNumberLabels, docTypeNames, prepaymentBalance, uid, type DocEntry, type DocType} from '../domain';
-import {useOrderIssues, useStore} from '../store-context';
-import {Btn, IconBtn, Input, Select, Textarea} from '../ui';
+import {useStore} from '../shared/store-context';
+import {useOrderIssues} from './useOrderIssues';
+import {Btn, IconBtn, Input, Select, Textarea} from '../shared/ui';
 import {OrderDisclosure, Panel, type StepProps} from './OrderForm';
 import {feeBlurValue, feeVisible, tradeDefaultOpen} from './disclosure';
 import {restoreAt} from './interactions';

@@ -2,10 +2,10 @@ import {useMemo, useState} from 'react';
 import {ArrowsInLineVertical, ArrowsOutLineVertical, BookmarkSimple, Books, MagnifyingGlass, Plus, Trash, Warning} from '@phosphor-icons/react';
 import {uid, type LibraryProduct, type ParamRow, type Product, type Scheme} from '../domain';
 import {applyWriteBack, choosePrintImages, diffForWriteBack, mergeBlock, pickIntoOrder, splitBlock} from '../product-library';
-import {useStore} from '../store-context';
-import {readableError} from '../ui-errors';
-import {AssetThumb, assetDataUrl} from '../library-images';
-import {Badge, Btn, IconBtn, Modal} from '../ui';
+import {useStore} from '../shared/store-context';
+import {readableError} from '../shared/ui-errors';
+import {AssetThumb, assetDataUrl} from '../shared/library-images';
+import {Badge, Btn, IconBtn, Modal} from '../shared/ui';
 import {restoreAt} from './interactions';
 
 // "从产品库选": insert copies of library products (one row per size) at the end of the order.

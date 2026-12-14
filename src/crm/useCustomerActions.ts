@@ -1,6 +1,6 @@
 import {CRM_STAGES, type CrmStage, type CrmTier, type Customer} from '../domain.ts';
 import {create, disable, findSameName, restore, update} from '../customers.ts';
-import {useStore} from '../store-context.ts';
+import {useStore} from '../shared/store-context.ts';
 import {CRM_STAGE_SHORT} from './model.ts';
 import {bumpCustomerWriteEpoch, getCustomerOpSeq, nextCustomerOpSeq} from './feishu-sync-state.ts';
 import {mergeDrawerDraftChanges, overlayDeferredFeishuRecord} from './drafts.ts';

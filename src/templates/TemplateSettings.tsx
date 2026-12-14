@@ -1,13 +1,13 @@
 import {useEffect, useRef, useState} from 'react';
 import {ArrowCounterClockwise, CheckCircle, CopySimple, Eye, FileArrowUp, MagnifyingGlassPlus, PencilSimple, Prohibit} from '@phosphor-icons/react';
-import {useSession} from '../Accounts';
-import {useConfirmDiscard} from '../UnsavedChanges';
+import {useSession} from '../shared/Accounts';
+import {useConfirmDiscard} from '../shared/UnsavedChanges';
 import {languageNames} from '../companies';
 import {companyTemplateProblems, companyTemplatesFor, copyCompanyTemplate, factoryTemplates, presetCompanyTemplates, saveCompanyTemplate, setCompanyTemplateDisabled, setDefaultCompanyTemplate} from '../company-templates';
-import {useCompany} from '../current-company';
+import {useCompany} from '../shared/current-company';
 import type {CompanyTemplate, Data} from '../domain';
-import {useStore} from '../store-context';
-import {Btn} from '../ui';
+import {useStore} from '../shared/store-context';
+import {Btn} from '../shared/ui';
 import {TemplateEditor} from './TemplateEditor';
 import {TemplateImportModal} from './TemplateImportModal';
 import {TemplatePreviewModal} from './TemplatePreviewModal';

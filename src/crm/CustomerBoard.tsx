@@ -2,7 +2,7 @@ import {useState, type DragEvent} from 'react';
 import {useNavigate} from 'react-router-dom';
 import {Archive} from '@phosphor-icons/react';
 import {CRM_STAGES, type CrmStage, type CrmTier, type Customer} from '../domain';
-import {usePresentationMode} from '../presentation-mode';
+import {usePresentationMode} from '../shared/presentation-mode';
 import {CRM_STAGE_SHORT, cleanTodoLabel, isDueFollowup, isMustReply} from './model';
 import {brandTone, splitBrands, stageTone, tierTone, volumeTone} from './palette';
 import type {CustomerDraft} from './useCustomerDraft';

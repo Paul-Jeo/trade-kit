@@ -1,12 +1,12 @@
 import {useState} from 'react';
 import {uid} from '../domain';
-import {useStore} from '../store-context';
-import {Btn, Modal} from '../ui';
+import {useStore} from '../shared/store-context';
+import {Btn, Modal} from '../shared/ui';
 import {createCrmLog, upsertFollowup} from './logs';
 import {patchCustomerCrm} from './writeback';
 import {bumpCustomerWriteEpoch, bumpFeishuSyncEpoch} from './feishu-sync-state';
-import type {Notify} from '../ui-interactions';
-import {readableError} from '../ui-errors';
+import type {Notify} from '../shared/ui-interactions';
+import {readableError} from '../shared/ui-errors';
 import {saveFeishuLog} from './feishu-client';
 import type {PushUpdates} from './useFeishuWrites';
 

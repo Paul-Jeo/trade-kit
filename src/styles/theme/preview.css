@@ -1,0 +1,235 @@
+/* ===== Apple Pages / Preview 风格实时预览画布 ===== */
+.split-handle {
+  background: var(--bg);
+  border-inline: .5px solid var(--sep);
+  color: var(--muted);
+  transition: background var(--t-press) linear;
+}
+.split-handle:hover,
+.split-handle:focus-visible {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+.split-handle > span {
+  background: var(--surface);
+  border: .5px solid var(--sep-strong);
+  border-radius: 6px;
+}
+
+.live-preview {
+  background: var(--paper-stage);
+}
+.live-preview-heading {
+  background: var(--glass);
+  -webkit-backdrop-filter: saturate(180%) blur(18px);
+  backdrop-filter: saturate(180%) blur(18px);
+  border-bottom: .5px solid var(--sep);
+}
+.live-pdf-status {
+  color: var(--muted);
+  padding-top: 8px;
+}
+.language-tabs {
+  background: var(--fill);
+  border: 0;
+  border-radius: 9px;
+  padding: 2px;
+  gap: 2px;
+}
+.language-tabs button {
+  background: transparent;
+  color: var(--ink-2);
+  border-radius: 7px;
+  padding: 5px 12px;
+  font-weight: 500;
+}
+.language-tabs button:hover {
+  color: var(--ink);
+}
+.language-tabs button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .1), 0 0 0 .5px var(--sep);
+}
+.preview-zoom button,
+.preview-zoom a,
+.live-pagination button {
+  background: var(--surface);
+  border: .5px solid var(--sep-strong);
+  border-radius: 7px;
+  color: var(--ink-2);
+}
+.preview-zoom button:hover:not(:disabled),
+.preview-zoom a:hover,
+.live-pagination button:hover:not(:disabled) {
+  background: var(--fill);
+  color: var(--ink);
+}
+.live-pagination {
+  background: var(--glass-pill);
+  -webkit-backdrop-filter: saturate(180%) blur(18px);
+  backdrop-filter: saturate(180%) blur(18px);
+  border-top: .5px solid var(--sep);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 纸张永远保持真实白纸与柔和投影 */
+.live-paper-scroll {
+  padding: 16px 26px 28px;
+}
+.live-paper-scroll figure {
+  background: #ffffff;
+  border: 1px solid var(--sep);
+  border-radius: 2px;
+  box-shadow: var(--shadow-paper);
+  transition: opacity var(--t-base) linear;
+}
+.live-paper-scroll figure.is-stale {
+  opacity: .56;
+}
+.paper-skeleton {
+  background: var(--surface);
+  border: 0;
+  border-radius: 6px;
+  box-shadow: var(--shadow-card);
+}
+.paper-skeleton i {
+  background: var(--fill-2);
+  border-radius: 4px;
+  animation: calmBreath 1.5s ease-in-out infinite;
+}
+.preview-preparing {
+  color: var(--warn);
+  animation: calmBreath 1.3s ease-in-out infinite;
+}
+@keyframes calmBreath {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .38; }
+}
+
+/* 提示条与校验横幅 */
+.preview-stale,
+.preview-validation,
+.validation,
+.notice {
+  background: var(--warn-soft);
+  border: .5px solid var(--sep);
+  color: var(--warn);
+  border-radius: var(--r-sm);
+}
+.live-preview-error,
+.error-banner {
+  background: var(--danger-soft);
+  border: .5px solid var(--sep);
+  color: var(--danger);
+  border-radius: var(--r-sm);
+}
+.required-error,
+.field-error { color: var(--danger); }
+
+/* ===== Modal 与 Toast 苹果级入场动画 ===== */
+@keyframes calmFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes calmModalIn {
+  from { opacity: 0; transform: translateY(10px) scale(.97); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes calmToastIn {
+  from { opacity: 0; transform: translate(-50%, 12px) scale(.96); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+
+.modal-scrim {
+  background: var(--scrim);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  animation: calmFadeIn var(--t-quick) var(--e-in) both;
+}
+.modal,
+.unsaved-dialog {
+  background: var(--surface);
+  color: var(--ink);
+  border: 0;
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-pop);
+  animation: calmModalIn var(--t-base) var(--e-in) both;
+}
+.modal-heading p { color: var(--muted); }
+.modal-actions { border-top: .5px solid var(--sep); }
+
+/* Toast：统一居中（无侧栏不偏右），深浅反色磨砂胶囊，区分 ok/error/info */
+.toast {
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  border: 0;
+  border-radius: 999px;
+  padding: 9px 16px;
+  background: var(--toast-bg);
+  color: var(--toast-ink);
+  -webkit-backdrop-filter: saturate(180%) blur(18px);
+  backdrop-filter: saturate(180%) blur(18px);
+  box-shadow: var(--shadow-pop);
+  font-size: 13px;
+  animation: calmToastIn var(--t-base) var(--e-in) both;
+}
+.workbench-shell:has(.app-sidebar) .toast {
+  left: calc(50% + 107px);
+}
+.toast[data-kind="success"] svg { color: #34c770; }
+.toast[data-kind="error"] {
+  color: var(--toast-ink);
+  border-color: transparent;
+}
+.toast[data-kind="error"] svg { color: #ff5e57; }
+.toast[data-kind="info"] { color: var(--toast-ink); }
+.toast[data-kind="info"] svg { color: #5aa3ff; }
+.toast .btn.quiet {
+  min-height: 26px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .16);
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+}
+@media (prefers-color-scheme: dark) {
+  .toast .btn.quiet { background: rgba(0, 0, 0, .14); }
+}
+
+/* 标签页与徽章 */
+.badge,
+.workbench-shell .badge {
+  background: var(--surface-muted);
+  color: var(--ink-2);
+  border-radius: 6px;
+}
+.badge.blue,
+.workbench-shell .badge.blue { background: var(--brand-soft); color: var(--brand); }
+.badge.green,
+.workbench-shell .badge.green { background: var(--ok-soft); color: var(--ok); }
+.tabs > button { color: var(--muted); }
+.workbench-shell .tabs > button.active {
+  color: var(--brand);
+  border-color: var(--brand);
+}
+.workbench-shell .tabs > button > span:not(.badge),
+.workbench-shell .currency-chip,
+.workbench-shell .file-icon {
+  background: var(--fill);
+  color: var(--ink-2);
+}
+.empty { color: var(--muted); }
+.empty h3 { color: var(--ink); }
+.empty .row-actions { justify-content: center; margin-top: 16px; }
+.table-toolbar,
+.table-footer { border-color: var(--sep); }
+
+/* 登录/选公司全屏页 */
+.account-screen { background: var(--bg); color: var(--ink); }
+.account-card { padding: 28px; }
+

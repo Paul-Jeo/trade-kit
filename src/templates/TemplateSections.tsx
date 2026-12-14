@@ -1,9 +1,9 @@
-import {ImagePicker} from '../ImagePicker';
+import {ImagePicker} from '../shared/ImagePicker';
 import {languageNames, layoutLanguages} from '../companies';
 import {customTemplateFor, docTypes, presetCompanyTemplates} from '../company-templates';
 import {docTypeNames, type CompanyProfile, type CompanyTemplate, type DocType, type Language} from '../domain';
 import {phase2} from '../features';
-import {Btn, Input, Select, Textarea} from '../ui';
+import {Btn, Input, Select, Textarea} from '../shared/ui';
 import {labelLanguages, templateDefaultTitles} from './labels';
 import {templateAccentApplicable, templateLayoutControlsApplicable} from './thumbnails';
 

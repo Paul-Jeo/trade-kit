@@ -6,7 +6,7 @@ import {createOrder} from './documents.ts';
 import {create as createCustomer, pickIntoOrder} from './customers.ts';
 import {advanceToDeal} from './orders/stage.ts';
 import {buildPublicOrderShare, publicShareIssues} from './share-view.ts';
-import {calculatePvPricing} from './pv-pricing.ts';
+import {calculatePvPricing} from './products/pv-pricing.ts';
 import {computeCrmDashboard, filterCrmCustomers} from './crm/model.ts';
 import {mergeDrawerDraftChanges, overlayDeferredFeishuRecord} from './crm/drafts.ts';
 import {createCrmLog, logsForCustomer, mergeFeishuLogs} from './crm/logs.ts';

@@ -1,7 +1,7 @@
 import {money, type Customer, type Data} from '../domain.ts';
 import {orderCompanyId} from '../companies.ts';
 import {orderStage, type Stage} from '../orders/stage.ts';
-import {addAmount, currencyBuckets, formatCurrencyBuckets, orderStageAmount, type CurrencyTotals} from '../overview-metrics.ts';
+import {addAmount, currencyBuckets, formatCurrencyBuckets, stageAmount, type CurrencyTotals} from '../shared/currency-metrics.ts';
 
 export type CustomerViewMode = 'active' | 'all' | 'prospect';
 
@@ -47,7 +47,7 @@ export function summarizeCustomers(data: Data, companyId?: string): CustomerSumm
     const orders: CustomerOrderItem[] = rawOrders.map(q => {
       const cur = q.currency || 'USD';
       const stage = orderStage(q) ?? 'quote';
-      const amt = orderStageAmount(q, stage);
+      const amt = stageAmount(q, stage);
       addAmount(currencySums, cur, amt);
       return {
         id: q.id,

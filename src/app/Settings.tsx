@@ -1,9 +1,9 @@
 import {useState} from 'react';
-import {Members, useSession} from '../Accounts';
-import {CompanySettings} from '../CompanySettings';
+import {Members, useSession} from '../shared/Accounts';
+import {CompanySettings} from '../settings/CompanySettings';
 import {TemplateSettings} from '../templates/TemplateSettings';
-import {TranslationSettings} from '../TranslationPreview';
-import {useCompany} from '../current-company';
+import {TranslationSettings} from '../orders/TranslationPreview';
+import {useCompany} from '../shared/current-company';
 
 export default function Settings() {
   const [section, setSection] = useState('companies');

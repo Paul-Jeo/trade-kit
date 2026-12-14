@@ -1,0 +1,164 @@
+/* ==========================================================================
+   Trade OS · DESIGN.md × calm-ui Design System
+   Stripe 金融票据级精密排版 + Vercel 极简中性灰体系 + 苹果级动效语言
+   ========================================================================== */
+
+:root {
+  /* 动效语言：三条曲线 × 四档时长（全项目唯一标准） */
+  --e-in: cubic-bezier(.16, 1, .3, 1);
+  --e-move: cubic-bezier(.32, .72, 0, 1);
+  --e-out: cubic-bezier(.4, 0, 1, 1);
+  --t-press: 90ms;
+  --t-quick: 160ms;
+  --t-base: 260ms;
+  --t-panel: 420ms;
+
+  /* 浅色表面与层次（Stripe × Vercel 中性白灰预算） */
+  --bg: #f6f8fb;
+  --side-bg: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #f8fafc;
+  --surface-muted: #eef2f6;
+  --paper-stage: #eef2f6;
+  --glass: rgba(255, 255, 255, .94);
+  --glass-pill: rgba(255, 255, 255, .96);
+
+  /* 深墨蓝字阶与 1px 极细线（弱文字 ≥ 5.5:1 对比度） */
+  --ink: #0d253d;
+  --ink-2: #425466;
+  --muted: #5c687a;
+  --sep: #e3e8ee;
+  --sep-strong: #c9d4e0;
+  --border: #e3e8ee;
+  --fill: #f1f5f9;
+  --fill-2: #e6ecf3;
+
+  /* 唯一主强调色（克制金融蓝） */
+  --brand: #1d4ed8;
+  --brand-hover: #1e40af;
+  --brand-soft: #eff6ff;
+  --brand-ring: rgba(29, 78, 216, .22);
+  --blue: var(--brand);
+
+  /* 语义色（仅用于真实风险与明确状态） */
+  --ok: #15803d;
+  --ok-soft: #f0fdf4;
+  --warn: #b45309;
+  --warn-soft: #fffbeb;
+  --danger: #dc2626;
+  --danger-soft: #fef2f2;
+  --info: #1d4ed8;
+  --info-soft: #eff6ff;
+
+  /* 克制圆角与极轻投影 */
+  --radius: 8px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 10px;
+  --shadow-card: 0 1px 2px rgba(13, 37, 61, .04);
+  --shadow-pop: 0 12px 32px rgba(13, 37, 61, .12), 0 2px 6px rgba(13, 37, 61, .05);
+  --shadow-paper: 0 2px 8px rgba(13, 37, 61, .06), 0 12px 28px rgba(13, 37, 61, .06);
+  --toast-bg: #0d253d;
+  --toast-ink: #ffffff;
+  --scrim: rgba(13, 37, 61, .28);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117;
+    --side-bg: #131922;
+    --surface: #161b22;
+    --surface-2: #1c222b;
+    --surface-muted: #222933;
+    --paper-stage: #0a0d12;
+    --glass: rgba(22, 27, 34, .94);
+    --glass-pill: rgba(28, 34, 43, .96);
+
+    --ink: #f1f5f9;
+    --ink-2: #b6c2d1;
+    --muted: #8b98a9;
+    --sep: #293240;
+    --sep-strong: #3a4658;
+    --border: #293240;
+    --fill: rgba(255, 255, 255, .06);
+    --fill-2: rgba(255, 255, 255, .11);
+
+    --brand: #3b82f6;
+    --brand-hover: #60a5fa;
+    --brand-soft: rgba(59, 130, 246, .16);
+    --brand-ring: rgba(59, 130, 246, .34);
+    --blue: var(--brand);
+
+    --ok: #4ade80;
+    --ok-soft: rgba(74, 222, 128, .14);
+    --warn: #fbbf24;
+    --warn-soft: rgba(251, 191, 36, .15);
+    --danger: #f87171;
+    --danger-soft: rgba(248, 113, 113, .16);
+    --info: #60a5fa;
+    --info-soft: rgba(96, 165, 250, .16);
+
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, .28);
+    --shadow-pop: 0 18px 46px rgba(0, 0, 0, .56);
+    --shadow-paper: 0 16px 40px rgba(0, 0, 0, .52);
+    --toast-bg: #f1f5f9;
+    --toast-ink: #0d1117;
+    --scrim: rgba(0, 0, 0, .56);
+    color-scheme: dark;
+  }
+}
+
+/* ===== 基础排版与全局焦点 ===== */
+html, body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+::selection {
+  background: var(--brand-soft);
+  color: var(--ink);
+}
+
+input, textarea {
+  caret-color: var(--brand);
+}
+
+.workbench-shell {
+  --blue: var(--brand);
+  --ink: var(--ink);
+  --muted: var(--muted);
+  --border: var(--border);
+  background: var(--bg);
+  color: var(--ink);
+  overflow-x: clip;
+}
+
+.workbench-shell h1,
+.workbench-shell h2,
+.workbench-shell h3,
+.workbench-shell h4,
+h1, h2, h3 {
+  color: var(--ink);
+  letter-spacing: -.015em;
+}
+
+/* 统一全站键盘焦点环（克制金融蓝柔光，覆盖 workbench.css 的低对比度 #555） */
+button:focus-visible,
+a:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible,
+.workbench-shell button:focus-visible,
+.workbench-shell a:focus-visible,
+.workbench-shell summary:focus-visible,
+.order-disclosure > summary:focus-visible,
+.field-drag:focus-visible,
+.glossary-text-button:focus-visible,
+.order-colors button:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+

@@ -2,7 +2,7 @@ import {quoteIssues, type Data, type Quote, type DocType, type Language} from '.
 import {orderDocumentTypes, documentView} from '../documents.ts';
 import type {Localization, TranslationLanguage} from '../localization.ts';
 import {phase5} from '../features.ts';
-import {cachedPdf, effectivePdfLayout, generatePdf, pdfKey} from '../pdf-client.ts';
+import {cachedPdf, effectivePdfLayout, generatePdf, pdfKey} from '../shared/pdf-client.ts';
 
 export function previewLanguage(languages: readonly Language[], selected?: Language, template?: Language, company?: Language, preferred?: Language): Language {
  if (selected === undefined && preferred !== undefined && languages.includes(preferred)) return preferred;

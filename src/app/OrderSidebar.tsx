@@ -1,15 +1,15 @@
 import {Fragment, useEffect, useRef, useState, type ReactNode} from 'react';
 import {Link, NavLink, useLocation} from 'react-router-dom';
 import {AddressBook, Books, Eye, EyeSlash, FileText, GearSix, Plus, Receipt, SquaresFour, Translate} from '@phosphor-icons/react';
-import {useCompany} from '../current-company';
+import {useCompany} from '../shared/current-company';
 import {orderPath} from '../documents';
 import {phase2, phase3, phase4} from '../features';
 import {stageNames} from '../orders/OrderStage';
 import {documentSections, linkedSections, orderProblems, type Section} from '../orders/disclosure';
 import {companyOrders, currentOrderId} from '../orders/records';
 import {orderStage, stageDocs, stageOrder, stageProblems} from '../orders/stage';
-import {usePresentationMode} from '../presentation-mode';
-import {useStore} from '../store-context';
+import {usePresentationMode} from '../shared/presentation-mode';
+import {useStore} from '../shared/store-context';
 
 export function useMobileMenu(picking: boolean) {
   const location = useLocation();

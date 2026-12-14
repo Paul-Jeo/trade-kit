@@ -2,8 +2,8 @@ import {useState} from 'react';
 import {ArrowCounterClockwise, Check, Handshake, Package, Receipt} from '@phosphor-icons/react';
 import {boughtProducts} from '../documents';
 import {docTypeNames, lineAmount, money, type DocType, type Quote} from '../domain';
-import {useStore} from '../store-context';
-import {Btn, Modal} from '../ui';
+import {useStore} from '../shared/store-context';
+import {Btn, Modal} from '../shared/ui';
 import {advanceToDeal, advanceToShipping, backTo, orderStage, setBought, stageDocs, stageOrder, type Stage} from './stage';
 
 export const stageNames: Record<Stage, string> = {quote: '报价', deal: '成交', shipping: '发货'};

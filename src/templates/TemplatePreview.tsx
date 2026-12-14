@@ -3,8 +3,8 @@ import {ArrowSquareOut, CaretLeft, CaretRight, MagnifyingGlassPlus, WarningCircl
 import {languageNames} from '../companies';
 import {docTypeNames, type CompanyTemplate, type DocType, type Language} from '../domain';
 import {phase5} from '../features';
-import {Badge, Btn, Modal} from '../ui';
-import {readableError} from '../ui-errors';
+import {Badge, Btn, Modal} from '../shared/ui';
+import {readableError} from '../shared/ui-errors';
 import {
   canUseStaticLightbox, fetchTemplatePreviewImages, fetchTemplatePreviewPdf,
   templateAvailableLanguages, templateCoverUrl, templateDefaultLanguage, type PreviewPageImage,

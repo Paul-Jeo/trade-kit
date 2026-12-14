@@ -2,7 +2,7 @@ import {Link} from 'react-router-dom';
 import {ArrowSquareOut, Receipt, X} from '@phosphor-icons/react';
 import {CRM_STAGES, CRM_TIERS, currencyNames, type CrmStage, type CrmTier, type CrmFollowupLog, type Customer, type CustomerCrm, type Language} from '../domain';
 import {languages, languageNames} from '../companies';
-import {Btn, preventImeSubmit} from '../ui';
+import {Btn, preventImeSubmit} from '../shared/ui';
 import {stageNames} from '../orders/OrderStage';
 import type {CustomerInput as Draft} from '../customers';
 import type {CustomerSummary} from './customer-views';
