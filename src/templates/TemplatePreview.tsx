@@ -3,12 +3,12 @@ import {ArrowSquareOut, CaretLeft, CaretRight, MagnifyingGlassPlus, WarningCircl
 import {languageNames} from '../companies';
 import {docTypeNames, type CompanyTemplate, type DocType, type Language} from '../domain';
 import {phase5} from '../features';
+import {Badge, Btn, Modal} from '../ui';
+import {readableError} from '../ui-errors';
 import {
   canUseStaticLightbox, fetchTemplatePreviewImages, fetchTemplatePreviewPdf,
   templateAvailableLanguages, templateCoverUrl, templateDefaultLanguage, type PreviewPageImage,
-} from '../template-thumbnails';
-import {Badge, Btn, Modal} from '../ui';
-import {readableError} from '../ui-errors';
+} from './thumbnails';
 
 // The gallery can display a static cover. The editor renders the entire unsaved draft after typing stops.
 export function useTemplatePreview(template: CompanyTemplate, docType: DocType, mode: 'editor' | 'gallery') {

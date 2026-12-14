@@ -1,5 +1,5 @@
 import {createPortal} from 'react-dom';
-import {needsContractTranslation, type Localization, type TranslationLanguage} from './localization';
+import {contractLanguageName, needsContractTranslation, usesEnglishIdentity, type Localization, type TranslationLanguage} from './localization';
 import {previewWidth,readPreviewZoom,savePreviewZoom} from './preview-size';
 import {useConfirmDiscard} from './UnsavedChanges';
 import {readableError} from './ui-errors';
@@ -9,15 +9,14 @@ import {Link} from 'react-router-dom';
 import {docTypeNames, quoteIssues, type DocType, type Language, type Quote, type QuoteIssue} from './domain';
 import {documentTemplate, documentView, englishIdentityAction, fillEnglishIdentity} from './documents';
 import {languageNames, orderCompany} from './companies';
-import {usesEnglishIdentity} from './localization';
 import {useStore} from './store-context';
 import {generatePdf, retryPdfJob, PdfJobError, cachedPdf, previousPdf, pdfKey, type PdfLocalization, type PdfResult} from './pdf-client';
 import {TranslationPreview} from './TranslationPreview';
 import {ensureTranslation} from './translation-client';
-import {contractLanguage, contractLanguageName, supportsDocumentTranslation} from './order-preview';
+import {contractLanguage, supportsDocumentTranslation} from './orders/preview';
 import {phase5} from './features';
 
-export type ReadyPdf = {pdf: PdfResult; revision: number; language: string};
+export type ReadyPdf = {pdf: PdfResult; revision: number; language: Language};
 
 // One render at a time. Edits made during rendering are coalesced into the
 // latest saved revision; an obsolete result never becomes downloadable.

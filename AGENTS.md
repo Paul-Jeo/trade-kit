@@ -4,9 +4,9 @@
 
 ## 项目
 
-- 前端：React + TypeScript + Vite，代码在 `src/`。主界面是 `src/OrderWizard.tsx`（订单向导、订单记录），外壳和路由在 `src/App.tsx`，通用组件在 `src/ui.tsx`，样式主要在 `src/workbench.css`。
+- 前端：React + TypeScript + Vite，外壳和路由在 `src/App.tsx`。订单、客户、模板分别在 `src/orders/`、`src/crm/`、`src/templates/`，通用组件在 `src/ui.tsx`，样式主要在 `src/workbench.css`。详见[模块导航](docs/README.md)。
 - 后端：Node（`server/`），PostgreSQL 保存数据；PDF 由 `server/pdf/render.py`（Python ReportLab）生成，PDF 任务由 worker 处理。
-- 业务模型：一张订单（`Quote`，`docType: 'order'`）驱动五份单据：报价单、形式发票 PI、销售合同、商业发票 CI、装箱单。`src/documents.ts` 的 `documentView(order, type)` 生成每份单据的视图。需求和已确认的决定见 `docs/TRADE-DOCUMENTS.md`。
+- 业务模型：一张订单（`Quote`，`docType: 'order'`）驱动五份单据：报价单、形式发票 PI、销售合同、商业发票 CI、装箱单。`src/documents.ts` 的 `documentView(order, type)` 生成每份单据的视图，金额共用 `src/domain.ts` 的 `totals`。需求和对应规格见[现行需求](docs/REQUIREMENTS.md)。
 
 ## 命令
 

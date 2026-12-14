@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      LC_ALL: en_US.UTF-8
+      QUOTE_PG_BIN: /usr/lib/postgresql/17/bin
+      QUOTE_GEMINI_CONFIG: ${{ github.workspace }}/.local/ci/gemini-config.json
+      FEISHU_CRM_LIVE: '0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # PDF tests compare with renderers from earlier commits.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: server/pdf/requirements.txt
+      - name: Check whitespace in the proposed changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git diff --check "$BASE_SHA" HEAD
+      - name: Install database and document tools
+        run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends acl postgresql-17 libreoffice-calc libreoffice-writer fonts-wqy-zenhei fonts-liberation
+          # Ubuntu's pg_ctl creates socket locks here, even when tests connect over loopback.
+          sudo setfacl -m "u:$(id -un):wx" /run/postgresql
+          python -m pip install -r server/pdf/requirements.txt
+          echo "QUOTE_PYTHON=$(command -v python)" >> "$GITHUB_ENV"
+          echo "QUOTE_FONT_ZH=$(fc-match -f '%{file}' 'WenQuanYi Zen Hei')" >> "$GITHUB_ENV"
+          echo "QUOTE_FONT_ZH_BOLD=$(fc-match -f '%{file}' 'WenQuanYi Zen Hei:style=Bold')" >> "$GITHUB_ENV"
+          echo "QUOTE_FONT_LATIN=$(fc-match -f '%{file}' 'Liberation Sans')" >> "$GITHUB_ENV"
+          echo "QUOTE_FONT_LATIN_BOLD=$(fc-match -f '%{file}' 'Liberation Sans:style=Bold')" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: npm run verify
+      - run: npm run test:ops
+      - name: Check document previews in Chrome
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright-core@1.62.1
+          export PERSISTENCE_PLAYWRIGHT="$RUNNER_TEMP/browser/node_modules/playwright-core/index.mjs"
+          npm run test:browser

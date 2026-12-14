@@ -2,7 +2,7 @@ import {useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction
 import {ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ClipboardText, Copy, MagnifyingGlass, Plus, Trash} from '@phosphor-icons/react';
 import {uid, type LibraryProduct, type ParamRow, type Variant} from './domain';
 import {create, disable, duplicate, restore, update} from './product-library';
-import {restoreAt} from './order-interactions';
+import {restoreAt} from './orders/interactions';
 import {useStore} from './store-context';
 import {useConfirmDiscard, useUnsavedChanges} from './UnsavedChanges';
 import {AssetThumb, UploadImages} from './library-images';

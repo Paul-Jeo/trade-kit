@@ -1,5 +1,5 @@
-import type { CompanyProfile, CompanyTemplate } from "../../src/domain.ts";
-import { validCustomTemplate } from "../custom-template-validation.ts";
+import { fieldDisplayValue, validOptions, type CompanyProfile, type CompanyTemplate, type DocType } from "../../src/domain.ts";
+import { validCustomTemplate } from "../templates/validation.ts";
 import { numericIdentity } from "../../src/translation-numbers.ts";
 import { validateLayoutOptions, validateTemplateConfig } from "../template-validation.ts";
 import { languages } from "../../src/companies.ts";
@@ -14,7 +14,7 @@ const contractDefaults = (v: any) => {
   ["prepayment", "inspectionDays"].forEach((k) => text(v[k]));
 };
 
-export const templateColumns = (value: any, type: (typeof docTypes)[number]) => {
+export const templateColumns = (value: any, type: DocType) => {
   for (const column of records(value, 60, "key")) {
     keys(column, ["key", "label", "visible"]);
     text(column.label);
@@ -23,6 +23,7 @@ export const templateColumns = (value: any, type: (typeof docTypes)[number]) => 
   }
 };
 
+const labelLanguages = languages.filter(language => language !== "zh");
 export const companyTemplate = (t: any, owner?: CompanyProfile, all?: CompanyTemplate[]) => {
   keys(t, ["id", "companyId", "name", "revision", "disabled", "layout", "accent", "logo", "layoutOptions",
     "paper", "language", "bankId", "trade", "contract", "docs", "labels", "customTemplate"]);
@@ -53,7 +54,7 @@ export const companyTemplate = (t: any, owner?: CompanyProfile, all?: CompanyTem
   for (const [label, entries] of Object.entries(obj(t.labels))) {
     text(label);
     if (!label.trim()) fail("请填写中文名称");
-    keys(entries, languages.slice(1));
+    keys(entries, labelLanguages);
     for (const translation of Object.values(entries as object)) {
       keys(translation, ["text", "manual"]);
       text(translation.text);
@@ -100,12 +101,7 @@ export const template = (v: any) => {
   validateTemplateConfig(v);
   if (v.status !== "draft")
     for (const f of v.fields) {
-      if (
-        f.type === "select" &&
-        (!f.options.length ||
-          f.options.some((o: any) => !o.label.trim()) ||
-          (f.value && !f.options.some((o: any) => o.code === f.value)))
-      )
+      if (f.type === "select" && (!validOptions(f.options) || (f.value && !fieldDisplayValue(f))))
         fail("发布模板下拉选项或默认代码无效");
     }
 };

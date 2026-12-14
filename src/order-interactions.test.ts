@@ -4,8 +4,8 @@ import test from 'node:test';
 import {upgradeCompanyWorkspace} from './companies.ts';
 import {automaticBank, copyOrder, createOrder, documentView, emptyBank, fillSeller} from './documents.ts';
 import {seed} from './domain.ts';
-import {availableOrderTemplates, restoreAt, undoSellerFill} from './order-interactions.ts';
-import {suggestedTradeCode, switchTrade} from './order-trade.ts';
+import {availableOrderTemplates, restoreAt, undoSellerFill} from './orders/interactions.ts';
+import {suggestedTradeCode, switchTrade} from './orders/trade.ts';
 
 test('new order choices use this company’s active templates and restrict members to the default', () => {
   const data = upgradeCompanyWorkspace(seed());

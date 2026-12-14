@@ -47,14 +47,15 @@ test('a workspace save omitting customers preserves the saved library', async t 
   let saved = old;
   let revision = 1;
   t.mock.method(store, 'migrate', async () => {});
-  t.mock.method(store, 'transaction', async fn => fn({query: async (sql: string, values: unknown[]) => {
+  const client = {query: async (sql: string, values: unknown[]) => {
     if (sql.startsWith('SELECT revision,data')) return {rows: [{revision, data: saved}]};
     if (sql.startsWith('UPDATE workspace_state')) {
       revision = values[1] as number;
       saved = structuredClone(values[2] as typeof old);
     }
     return {rows: []};
-  }} as never));
+  }};
+  t.mock.method(store, 'transaction', async (fn: (db: typeof client) => Promise<unknown>) => fn(client));
   t.mock.method(store.pool, 'query', async () => ({rows: [{revision, data: saved}]}));
   const withCustomer = {...old, customers: [buyer()]};
   const initial = await store.save(revision, withCustomer, 'member');

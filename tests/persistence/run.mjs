@@ -1,3 +1,4 @@
+import {pgBin as defaultPgBin} from '../runtime.ts';
 import { mkdtemp, mkdir, writeFile, symlink, readFile, cp, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
@@ -24,7 +25,7 @@ const copied=Object.fromEntries(await Promise.all(snapshotFiles.map(async f=>[f,
 assert.deepEqual(copied,sourceBefore,'Source changed during snapshot copy; abort before database creation');project=snapshot;
 await writeFile(join(root,'source-snapshot.json'),JSON.stringify({sourceProject,snapshot,hashes:copied},null,2));
 const dbName=`acceptance_${randomUUID().replaceAll('-','')}`;
-const pgBin=process.env.PERSISTENCE_TEST_PG_BIN || '/opt/homebrew/opt/postgresql@17/bin';
+const pgBin=process.env.PERSISTENCE_TEST_PG_BIN || defaultPgBin;
 async function command(bin,args){const p=spawn(bin,args,{stdio:['ignore','pipe','pipe']});let output='';const targets=[];
 async function register(p,listenPort,extraEnv={}){const expected={origin:`http://127.0.0.1:${listenPort}`,nonce,pid:p.pid,port:listenPort,database:new URL(extraEnv.DATABASE_URL||env.DATABASE_URL).pathname.slice(1),workspace:extraEnv.QUOTE_WORKSPACE_ID||env.QUOTE_WORKSPACE_ID};targets.splice(0,targets.length,...targets.filter(t=>t.origin!==expected.origin),expected);await writeFile(join(root,'targets.json'),JSON.stringify(targets,null,2));}for(const stream of [p.stdout,p.stderr])stream.on('data',b=>output+=b);const code=await new Promise(r=>p.once('exit',r));if(code!==0)throw new Error(`${bin}: ${output}`);return output;}
 let ownedCluster=false;

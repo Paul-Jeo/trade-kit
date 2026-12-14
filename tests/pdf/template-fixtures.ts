@@ -1,3 +1,4 @@
+import {templatePython as python} from '../../server/templates/engine.ts';
 import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -67,7 +68,6 @@ const longColumn=addProductColumn(q.schemes[1],'产品列长下拉','select',[{c
 for(const location of ['global','scheme','product','column','hidden']){q=variant();const bad={...select('bad-select','无匹配下拉','PRIVATE-EXPECTED','有效标签'),value:'PRIVATE-MISSING'};if(location==='global'||location==='hidden')q.extras=[{...bad,...(location==='hidden'?{showInPdf:false}:{})}];if(location==='scheme')q.schemes[0].extras.push(bad);if(location==='product')q.schemes[0].products[0].extras.push(bad);if(location==='column'){const c=addProductColumn(q.schemes[0],'无匹配下拉列','select',bad.options);setProductField(q.schemes[0].products[0],c,bad.value);}save('invalid-select-'+location,q,{reject:true});}
 for(const kind of ['duplicate','missing-options','blank-label','nonstring-label']){q=variant();const f=select('invalid-options','无效选项快照','PRIVATE-OPTIONS','有效标签');if(kind==='duplicate')f.options.push({code:f.value,label:'重复标签'});if(kind==='missing-options')delete (f as any).options;if(kind==='blank-label')f.options[0].label=' ';if(kind==='nonstring-label')(f.options[0] as any).label=7;q.extras=[f];save('invalid-select-'+kind,q,{reject:true});}
 q=variant();const mismatchColumn=addProductColumn(q.schemes[0],'类型不一致列','select',[{code:'PRIVATE-MISMATCH',label:'正确标签'}]);setProductField(q.schemes[0].products[0],mismatchColumn,'PRIVATE-MISMATCH');q.schemes[0].products[0].extras.at(-1)!.type='text';save('invalid-select-column-type',q,{reject:true});
-const python=process.env.QUOTE_PYTHON??'/Users/yuri/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3';
 const generated=spawnSync(python,['-c',`from PIL import Image,ImageDraw
 from pathlib import Path
 import sys,json,base64

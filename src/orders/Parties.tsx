@@ -1,14 +1,14 @@
-import {OrderCustomerBar} from '../OrderCustomer';
 import {RequiredFields} from '../RequiredFields';
 import {orderCompany} from '../companies';
 import {bankDetails, emptyBank, fillSeller} from '../documents';
 import type {BankInfo, Company} from '../domain';
 import {phase3, phase4} from '../features';
-import {undoSellerFill} from '../order-interactions';
-import {orderStage} from '../order-stage';
 import {useStore} from '../store-context';
 import {Btn, Input, Select} from '../ui';
+import {OrderCustomerBar} from './OrderCustomer';
 import {Panel, StageLater, type StepProps} from './OrderForm';
+import {undoSellerFill} from './interactions';
+import {orderStage} from './stage';
 
 const sellerLabels: [keyof Pick<Company, 'name' | 'address' | 'contact' | 'phone' | 'zalo' | 'email'>, string][] = [
   ['name', '公司名称'], ['address', '地址'], ['contact', '联系人'], ['phone', '电话'], ['zalo', 'Zalo'], ['email', '电子邮箱'],

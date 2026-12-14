@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {unzipSync, strFromU8} from 'fflate';
 import {seed} from './domain.ts';
 import {createOrder, orderProduct} from './documents.ts';
-import {allDocumentIssues, buildOrderArchive, orderExportDocuments} from './order-export.ts';
+import {allDocumentIssues, buildOrderArchive, orderExportDocuments} from './orders/export.ts';
 import {ensureTranslation} from './translation-client.ts';
 import {PdfJobError, type PdfResult} from './pdf-client.ts';
 import type {Localization} from './localization.ts';

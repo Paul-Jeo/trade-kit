@@ -1,15 +1,15 @@
 import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {useNavigate} from 'react-router-dom';
 import type {ReadyPdf} from '../LiveQuotePreview';
-import {stageIndex, stageNames} from '../OrderStage';
 import {copyOrder, orderPath} from '../documents';
 import type {DocType, Quote, QuoteIssue, TradeDocument} from '../domain';
 import {phase4} from '../features';
-import {sectionOf} from '../order-disclosure';
-import {markOrderPreviewed} from '../order-preview';
-import {rememberOrder} from '../order-records';
-import {orderStage} from '../order-stage';
 import {useStore} from '../store-context';
+import {stageIndex, stageNames} from './OrderStage';
+import {sectionOf} from './disclosure';
+import {markOrderPreviewed} from './preview';
+import {rememberOrder} from './records';
+import {orderStage} from './stage';
 
 export type StepProps = {q: Quote; edit: (fn: (q: Quote) => void) => void; editDoc: (fn: (d: TradeDocument) => void) => void};
 

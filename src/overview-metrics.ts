@@ -1,8 +1,8 @@
 import Decimal from 'decimal.js';
 import {money, today, totals, type Data, type Quote} from './domain.ts';
-import {documentView} from './documents.ts';
-import {companyOrders} from './order-records.ts';
-import {orderStage, stageDocs, stageOrder, stageProblems, type Stage} from './order-stage.ts';
+import {boughtProducts, documentView} from './documents.ts';
+import {companyOrders} from './orders/records.ts';
+import {orderStage, stageDocs, stageOrder, stageProblems, type Stage} from './orders/stage.ts';
 
 export type CurrencyBucket = {currency: string; amount: string; raw: Decimal};
 
@@ -92,7 +92,7 @@ export function computeOverviewMetrics(data: Data, companyId: string, now = new 
     const problems = stageProblems(q);
     let issueCount = 0;
     let targetSection: string = stageDocs[stage][0];
-    const hasBoughtProduct = Boolean(q.schemes?.[0]?.products?.some(p => !p.quoteOnly));
+    const hasBoughtProduct = boughtProducts(q.schemes?.[0]?.products ?? []).length > 0;
     if (stage !== 'quote' && !hasBoughtProduct) {
       issueCount += 1;
       targetSection = 'products';

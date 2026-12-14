@@ -1,6 +1,6 @@
-import { validProductColumn } from "../product-column-validation.ts";
+import { validProductColumn } from "./columns.ts";
 import { languages, normalizeCompanyId } from "../../src/companies.ts";
-import { validDecimal, type Quote } from "../../src/domain.ts";
+import { orderStages, validDecimal, type Quote } from "../../src/domain.ts";
 import { docTypes } from "../../src/company-templates.ts";
 import { fail, keys, text, id, arr, records, validCurrency, textFields, bool, integer, image, options, extras } from "./fields.ts";
 import { orderProductKeys, orderProduct } from "./products.ts";
@@ -24,7 +24,7 @@ const order = (q: any) => {
     "title", "packingColumns", "customerPick", "language", "stage", "stamp", ...orderTexts]);
   if (v.language !== undefined && !languages.includes(v.language)) fail("订单默认语言无效");
   if (v.stamp !== undefined) bool(v.stamp);
-  if (v.stage !== undefined && !["quote", "deal", "shipping"].includes(v.stage)) fail("订单阶段无效");
+  if (v.stage !== undefined && !orderStages.includes(v.stage)) fail("订单阶段无效");
   if (v.customerPick !== undefined) {
     const pick = v.customerPick;
     keys(pick, ["customerId", "version", "fields"]);

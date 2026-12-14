@@ -1,7 +1,8 @@
 import Decimal from 'decimal.js';
 import type { GlossaryEntry } from './glossary.ts';
 
-export type FieldType = 'text' | 'number' | 'date' | 'image' | 'select';
+export const fieldTypes = ['text', 'number', 'date', 'image', 'select'] as const;
+export type FieldType = (typeof fieldTypes)[number];
 export type FieldOption = { code: string; label: string };
 export type CommonTerm = { id: string; name: string; text: string };
 export type Extra = { options?: FieldOption[]; id: string; label: string; type: FieldType; value: string; required?: boolean; showInPdf?: boolean; columnKey?: string };
@@ -36,9 +37,12 @@ export type TermItem = { id: string; text: string };
 // PDF jobs and translation. Its five documents are views built for rendering.
 // A record without docType is a legacy multi-scheme quotation.
 export type DocType = keyof typeof docTypeNames;
+export const orderStages = ['quote', 'deal', 'shipping'] as const;
+export type OrderStage = (typeof orderStages)[number];
 export type DocEntry = { number: string; date: string; validUntil?: string; terms: TermItem[] };
 export type SellerKey = 'dongming' | 'huawang';
 export type Language = 'zh' | 'vi' | 'en' | 'es' | 'de' | 'fr';
+export const dongmingLanguages: readonly Language[] = ['zh', 'vi'];
 export type CompanyDefaults = { quotationTerms: string[]; incoterm: string; payment: string; leadTime: string };
 // A seller company kept in the workspace. The two original sellers keep their old codes as ids.
 // Profiles are never deleted, only disabled; orders keep a snapshot of the profile they used.
@@ -132,12 +136,13 @@ export type Customer = CustomerFields & {id: string; email: string; note: string
 // An order holds every field. A document view keeps the ones it prints.
 export type TradeDocument = { customerPick?: {customerId: string; version: number; fields: CustomerFields}; language?: Language; templates?: Partial<Record<DocType, CompanyTemplate>>; title?: string; packingColumns?: TemplateColumn[]; label?: string; copiedFrom?: {id: string; number: string}; docs?: Record<DocType, DocEntry>; refs?: { pi: string; sc: string; ci: string }; seller: string; sellerRegistration: string; buyerAddress: string; buyerRegistration: string;
   bank?: BankInfo; validUntil?: string; incoterm?: string; payment?: string; leadTime?: string; showImages?: boolean;
-  stage?: 'quote' | 'deal' | 'shipping'; stamp?: boolean;
+  stage?: OrderStage; stamp?: boolean;
   reference?: string; transport?: string; loadingPlace?: string; destination?: string; vehicle?: string; shipDate?: string; origin?: string; marks?: string;
   place?: string; prepayment?: string; balance?: string; inspectionDays?: string; latePolicy?: string; law?: string; forum?: string; supplement?: string; knownVi?: FixedText[] };
 // Per-carton inputs; the four totals are manual overrides, empty means calculated.
 export type PackingInfo = { packing: string; perCarton: string; netPerCarton: string; grossPerCarton: string; length: string; width: string; height: string; cartons: string; netWeight: string; grossWeight: string; volume: string };
 export const docTypeNames = { quotation: '报价单', proforma: '形式发票', contract: '销售合同', commercial: '商业发票', packing: '装箱单' };
+export const isDocType = (value: unknown): value is DocType => typeof value === 'string' && Object.hasOwn(docTypeNames, value);
 export const docNumberLabels: Record<DocType, string> = { quotation: '报价编号', proforma: 'PI 编号', contract: '合同编号', commercial: '发票号', packing: '装箱单号' };
 export type Quote = { companyTemplate?: CompanyTemplate; companyId?: string; docType?: DocType | 'order'; doc?: TradeDocument; sharedTerms?: TermItem[]; id: string; number: string; title: string; date: string; customer: string; customerContact: string; phone: string; currency: string; mode: 'order' | 'unit'; company: Company; template: Template; schemes: Scheme[]; extras: Extra[]; revision: number; previewRevision: number; updated: string; demo: boolean };
 export type Data = { customers?: Customer[]; crmLogs?: CrmFollowupLog[]; productLibrary?: LibraryProduct[]; glossary?: GlossaryEntry[]; glossaryRevision?: number; companyTemplates?: CompanyTemplate[]; companies?: CompanyProfile[]; documentSettings?: DocumentSettings; commonTerms?: CommonTerm[]; version: 1; company: Company; templates: Template[]; templateVersions?: Template[]; templateDrafts?: Template[]; quotes: Quote[] };
@@ -149,12 +154,18 @@ export const company: Company = {
 };
 export const currencyNames: Record<string, string> = { USD: '美元 USD', CNY: '人民币 CNY', VND: '越南盾 VND', EUR: '欧元 EUR' };
 export const digits = (currency: string) => currency === 'VND' ? 0 : 2;
-function decimal(value: string, positive = false) {
+export function decimal(value: string, positive = false) {
   if (!/^\d+(\.\d+)?$/.test(value)) return null;
   const n = new Decimal(value);
   return n.isFinite() && (!positive || n.gt(0)) ? n : null;
 }
 export const validDecimal = (v: string, positive = false) => decimal(v, positive) !== null;
+// A blank balance means the prepayment is missing or out of range. Full payment leaves "0".
+export function prepaymentBalance(value = ''): string {
+  const paid = decimal(value);
+  return paid?.lte(100) ? new Decimal(100).minus(paid).toFixed() : '';
+}
+export const formatQuantity = (value: Decimal) => value.toFixed().replace(/^\d+/, n => n.replace(/\B(?=(\d{3})+$)/g, ','));
 const rounded = (value: Decimal, currency: string) => value.toDecimalPlaces(digits(currency), Decimal.ROUND_HALF_UP);
 export function lineAmount(p: Product, currency: string) {
   const quantity = decimal(p.quantity, true), price = decimal(p.price);
@@ -210,8 +221,7 @@ export function quoteIssues(q:Quote):QuoteIssue[] {
     if(!q.customer.trim())add('请填写乙方名称',{quoteField:'乙方名称'});
     const text:[keyof TradeDocument,string][]=[['place','签订地点'],['latePolicy','逾期付款、逾期交货的处理方式'],['law','适用法律'],['forum','争议处理机构 / 法院']];
     for(const [k,label] of text)if(!String(d[k]??'').trim())add(`请填写${label}`,{quoteField:label});
-    // The balance is always the rest of 100%, so only the prepayment is entered.
-    if(!(validDecimal(d.prepayment??'')&&new Decimal(d.prepayment!).lte(100)))add('请填写 0–100 之间的预付款比例',{quoteField:'预付款比例 %'});
+    if(prepaymentBalance(d.prepayment)==='')add('请填写 0–100 之间的预付款比例',{quoteField:'预付款比例 %'});
     if(!/^[1-9]\d{0,2}$/.test(d.inspectionDays??''))add('请填写验收工作日（1–999 的整数）',{quoteField:'验收工作日'});
     return issues;
   }
@@ -259,10 +269,11 @@ export function quoteIssues(q:Quote):QuoteIssue[] {
   return issues;
 }
 export function quoteErrors(q:Quote):string[]{return quoteIssues(q).map(e=>e.message);}
+export const templateSections: readonly string[] = ['公司抬头', '客户与报价信息', '产品报价方案', '条款与说明', '页脚'];
 export function seed(): Data {
   const templates: Template[] = [
-    { id: 'dongming', name: '东明玻璃 · 产品报价', description: '公司双栏抬头 · 图文产品明细 · 多套方案', accent: '#194D85', status: 'published', version: 1, fields: [], sections: ['公司抬头', '客户与报价信息', '产品报价方案', '条款与说明', '页脚'], paper: 'portrait' },
-    { id: 'standard', layout: 'standard', name: '标准商务报价', description: '简洁抬头 · 无图明细 · 通用业务字段', accent: '#384b5d', status: 'published', version: 1, fields: [], sections: ['公司抬头', '客户与报价信息', '产品报价方案', '条款与说明', '页脚'], paper: 'portrait' },
+    { id: 'dongming', name: '东明玻璃 · 产品报价', description: '公司双栏抬头 · 图文产品明细 · 多套方案', accent: '#194D85', status: 'published', version: 1, fields: [], sections: [...templateSections], paper: 'portrait' },
+    { id: 'standard', layout: 'standard', name: '标准商务报价', description: '简洁抬头 · 无图明细 · 通用业务字段', accent: '#384b5d', status: 'published', version: 1, fields: [], sections: [...templateSections], paper: 'portrait' },
   ];
   const q = createQuote(templates[0], company, []);
   delete q.sharedTerms; q.id = 'demo'; q.title = '玻璃水瓶 · 越南渠道报价'; q.number = 'QT-DEMO-001'; q.date = '2026-10-12'; q.customer = '越南渠道客户（示例）'; q.customerContact = '采购负责人（示例）'; q.demo = true;
@@ -281,6 +292,7 @@ export const orderProductColumns: ProductColumn[] = [
   { key: 'model', label: '型号' }, { key: 'spec', label: '规格与配件' }, { key: 'hs', label: 'HS 编码' },
   { key: 'quantity', label: '数量' }, { key: 'price', label: '单价' }, { key: 'amount', label: '金额' },
 ];
+export const validCustomColumnKey = (key: string) => /^custom-[\w-]{1,190}$/.test(key);
 export const columnsFor = (s: Scheme): ProductColumn[] => {
   const columns = s.productColumns ?? (s.products.some(p => p.hsCode !== undefined || p.packing !== undefined) ? orderProductColumns : defaultProductColumns);
   if (columns.some(c => c.key === 'model')) return columns;

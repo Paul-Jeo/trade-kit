@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {newCompanyTemplate} from './company-templates.ts';
-import {customTemplateLabels, pendingTemplateLabels, translateMissingTemplateLabels} from './template-labels.ts';
+import {customTemplateLabels, pendingTemplateLabels, translateMissingTemplateLabels} from './templates/labels.ts';
 
 test('only custom template names without a translation are sent and manual translations survive', async t => {
   const template = newCompanyTemplate('example');

@@ -3,9 +3,9 @@ import {languageNames, layoutLanguages} from '../companies';
 import {customTemplateFor, docTypes, presetCompanyTemplates} from '../company-templates';
 import {docTypeNames, type CompanyProfile, type CompanyTemplate, type DocType, type Language} from '../domain';
 import {phase2} from '../features';
-import {labelLanguages, templateDefaultTitles} from '../template-labels';
-import {templateAccentApplicable, templateLayoutControlsApplicable} from '../template-thumbnails';
 import {Btn, Input, Select, Textarea} from '../ui';
+import {labelLanguages, templateDefaultTitles} from './labels';
+import {templateAccentApplicable, templateLayoutControlsApplicable} from './thumbnails';
 
 export type TemplateFields = {draft: CompanyTemplate; edit: (change: (template: CompanyTemplate) => void) => void; locked: boolean; busy: boolean};
 

@@ -1,47 +1,43 @@
 # Trade Kit
 
-面向外贸业务的工具套件。现在是“一张订单出五份单据”的外贸单证系统：打开网址不用登录，选自己的公司，填一张订单，生成报价单、形式发票 PI、销售合同、商业发票 CI、装箱单。单据可出中文、越南语、英语、西班牙语、德语、法语（合同只有中越对照）。固定资料自动带入，只有订单里的动态内容调用翻译服务。
+Trade Kit 帮助外贸团队管理客户和产品，把一张订单生成报价单、形式发票、销售合同、商业发票和装箱单。前端使用 React、TypeScript 和 Vite，后端使用 Fastify 和 PostgreSQL，PDF 与翻译由独立进程处理。
 
-## 项目状态
+[现行需求](docs/REQUIREMENTS.md) · [使用说明](docs/USER-GUIDE.md) · [代码与文档导航](docs/README.md) · [部署与恢复](docs/SERVER-DEPLOYMENT.md)
 
-已部署在 https://paulzhou.xyz/（见 [服务器部署](docs/SERVER-DEPLOYMENT.md)），线上只有测试数据。一期（不用登录、公司资料、多语种）2026-11-17 上线并验收；2026-11-19 起开发暂停，二期没有开工。最新情况见 [项目状态](docs/STATUS.md)，还没做和没定的事见 [待定事项清单](docs/待定事项清单.md)。已有的验收以合成数据为主，不能等同于全部真实订单业务验收。
+## 本地运行
 
-## 本地试用
-
-需要 Node.js 24、PostgreSQL 17、Python PDF 依赖与字体。完整配置见 [运行说明](docs/OPERATIONS.md) 和 [PDF 说明](docs/PDF.md)。
+准备 Node.js 24、PostgreSQL 17、Python 3 和中英文字体。模板预览还需要 Chrome 或 Chromium，处理 Excel 和 Word 需要 LibreOffice。配置见 [PDF 说明](docs/PDF.md)。
 
 ```sh
 npm ci
+python3 -m venv .local/venv
+.local/venv/bin/python -m pip install -r server/pdf/requirements.txt
+export QUOTE_PYTHON="$PWD/.local/venv/bin/python"
+export QUOTE_PG_BIN="$(pg_config --bindir)"
 node --env-file-if-exists=.env ops/local.mjs
 ```
 
-打开 http://127.0.0.1:5173/ 。首次进入由使用者建立管理员，系统没有默认密码。登录后可通过导入入口迁移原浏览器草稿；原草稿不会自动删除。填单后进入完整预览，系统自动生成实际 PDF，并保留历史文件。
+以上命令在有 POSIX shell 的环境下使用。默认数据库由本地脚本在 `127.0.0.1:55432` 启动。已有专用开发库时，设置 `DATABASE_URL` 后运行 `npm run dev`。打开终端显示的本机地址，默认是 <http://127.0.0.1:5173/>。
+
+默认免登录，首次打开先选公司。所有能访问该服务的人都能查看和修改共享工作区的资料。只有设置 `QUOTE_OPEN_ACCESS=0` 启用账号模式时，才需要在本机建立首位管理员。[账号模式说明](docs/TEAM-API.md)
+
+## 开发与检查
+
+- 组件用 `PascalCase.tsx`，Hook 用 `useXxx.ts`，其他业务模块用 `kebab-case.ts`。按业务归入对应目录，测试用 `*.test.ts`。
+- 使用 UTF-8、LF 和两空格缩进，Python 用四空格。新增 TypeScript 代码用单引号和分号。类型使用 `import type` 或内联 `type`，直接导入实现模块。Node 加载的相对路径带文件扩展名。
+- `npm run lint` 检查文档链接、导入边界和 PDF 缓存依赖。`npm run typecheck` 检查应用类型。`npm run verify` 依次检查工程规则、构建、检查测试类型并执行测试。
+- 测试自行创建临时数据库，需要完整 Git 历史、PostgreSQL 工具和上述 PDF 环境。字体不匹配时，测试报告会标明跳过的基准比对。
 
 ```sh
-npm test
-npm run build
+LC_ALL=en_US.UTF-8 npm run verify
 ```
 
-正式入口可在构建后使用 `npm start`，默认地址为本机 3000 端口；它同时运行 Fastify API、PDF Worker 和翻译 Worker。容器验证与限制以运行说明为准；服务器上的运行方式见服务器部署说明。
+PowerShell 中先执行 `$env:LC_ALL = 'en_US.UTF-8'`，再执行 `npm run verify`。Linux 上要确保测试账号能在 PostgreSQL 套接字目录创建锁文件。
 
-## 越南语翻译
+运维测试单独运行 `npm run test:ops`。构建后运行 `npm run test:browser`，用本机 Chrome 和模拟数据检查单据预览、语言切换和缓存。可用 `PERSISTENCE_PLAYWRIGHT` 指向 Playwright 的入口文件。
 
-平台密钥保存在私有仓库的 `server/private/gemini-config.json`，部署镜像携带该文件并由后端读取；网页不提供密钥读写入口。用户直接在报价预览选择越南语，点击生成译文，按需修改并生成 PDF。中文导出不调用模型。`npm run dev` / `npm start` 同时启动独立翻译与 PDF Worker。
+## 代码审查与发布
 
-默认不限制系统每日、每月调用次数，按UTC自然日/月保留用量统计。服务端可配置可选上限，Google自身额度仍然适用。缓存不消耗次数，失败或结果不确定请求仍计数；上限不是Google免费额度或费用保证。
+面向 `main` 的 PR 由 [GitHub Actions](.github/workflows/ci.yml) 验证。提交者在 [PR 模板](.github/pull_request_template.md) 写明对应需求、验证结果和跳过项。审查人按改动范围复核业务样例、旧数据兼容和失败重试，确认通过后再合入。
 
-[翻译配置与验收](docs/GEMINI-TRANSLATION.md)、[用量上限](docs/TRANSLATION-BUDGET.md)。
-
-## 文档
-
-全部文档按“现在还算数”和“历史记录”分好类，见 [文档目录](docs/README.md)。常用的几份：
-
-- [项目状态](docs/STATUS.md)
-- [单证功能拓展（需求与已确认的决定）](docs/TRADE-DOCUMENTS.md)
-- [本地运行、备份与恢复](docs/OPERATIONS.md)
-- [服务器部署与自动更新](docs/SERVER-DEPLOYMENT.md)
-- [原始可编辑文档](https://chatgpt.com/space/page_f75e3e55b44481919f731db3d141581b)（需要相应访问权限）
-
-[PRD](docs/PRD.md) 是报价单一期的需求，保留模板管理与填单结构，并明确多套报价独立填写、业务人员新增普通字段、每单单一币种且不自动换汇、每方案固定金额折扣与附加费用，以及公司资料仅修改本单的行为。前端采用 React、TypeScript 和 Vite；当前服务端采用 Fastify、PostgreSQL、独立 Worker 与 Python ReportLab。实际实现与原 PRD 建议有差异，以已验证代码和运行说明为准。
-
-单证部分的需求见 `docs/TRADE-DOCUMENTS.md`；2026-11-13 起新需求用 Spec Kit 写在 `specs/`。
+服务器更新脚本跟踪 `main`。合入前先核对发布影响，涉及数据库或容器配置时按[部署说明](docs/SERVER-DEPLOYMENT.md)处理。

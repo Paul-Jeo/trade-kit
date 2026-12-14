@@ -7,12 +7,12 @@ import {languageNames, layoutLanguages, orderCompany} from '../companies';
 import {docTypes, documentTemplate, orderDocumentTypes, orderLayoutIn} from '../documents';
 import {docTypeNames, type DocType, type Language, type Quote, type QuoteIssue} from '../domain';
 import {phase3, phase6} from '../features';
-import {englishIdentityProblem, usesEnglishIdentity, type Localization, type TranslationLanguage} from '../localization';
-import {buildOrderArchive, orderExportDocuments} from '../order-export';
-import {contractLanguage, contractLanguageName, preparePreviews, previewJobs, previewLanguage} from '../order-preview';
+import {contractLanguageName, englishIdentityProblem, usesEnglishIdentity, type Localization, type TranslationLanguage} from '../localization';
 import {cachedPdf, downloadPdf, pdfKey, sealChangedMessage} from '../pdf-client';
 import {useOrderIssues, useStore} from '../store-context';
 import {Btn, Empty} from '../ui';
+import {buildOrderArchive, orderExportDocuments} from './export';
+import {contractLanguage, preparePreviews, previewJobs, previewLanguage} from './preview';
 
 // Downloading always asks the server, so a page opened before the seal changed cannot hand out the old seal.
 export function DownloadPdfButton({q, doc, current}: {q: Quote; doc: DocType; current: ReadyPdf | null}) {
@@ -21,9 +21,7 @@ export function DownloadPdfButton({q, doc, current}: {q: Quote; doc: DocType; cu
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   if (!current) return <button type="button" className="btn primary" disabled>正在准备预览…</button>;
-  const label = doc === 'contract'
-    ? contractLanguageName((current.language === 'zh' ? 'vi' : current.language) as TranslationLanguage)
-    : (languageNames[current.language as Language] ?? '中文');
+  const label = doc === 'contract' ? contractLanguageName(current.language) : languageNames[current.language];
   async function download() {
     if (!current || fetching || sealHash === undefined) return;
     setFetching(true); setError('');

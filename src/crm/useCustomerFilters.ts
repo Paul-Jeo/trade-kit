@@ -1,8 +1,8 @@
 import {useMemo, useState} from 'react';
 import {useSearchParams} from 'react-router-dom';
-import type {Customer, Data} from '../domain';
-import {summarizeCustomers} from '../customer-views';
-import {allCrmOwners, computeCrmDashboard, filterCrmCustomers, type CrmDisplayMode, type CrmQuickFilter} from '../crm-model';
+import type {Customer, Data} from '../domain.ts';
+import {summarizeCustomers} from './customer-views.ts';
+import {allCrmOwners, computeCrmDashboard, filterCrmCustomers, type CrmDisplayMode, type CrmQuickFilter} from './model.ts';
 
 export const modes = [
   ['list', '清单筛选'], ['kanban', '7 阶段看板'], ['logs', '跟进日志'], ['archived', '已归档 D 档'],

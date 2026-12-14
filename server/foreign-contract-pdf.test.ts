@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {cpSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {join} from 'node:path';
 import {phase5} from '../src/features.ts';
@@ -59,7 +60,7 @@ test('contract clause JSON has eight sections and the expected placeholders in e
 
 test('four formal contracts print localized clauses, parties, numbers and notes within the page limit', () => {
  const q = order();
- const dir = mkdtempSync(join(process.cwd(), '.foreign-contract-'));
+ const dir = mkdtempSync(join(tmpdir(), 'foreign-contract-'));
  const precedence = ['the Chinese text shall prevail', 'prevalecerá la versión en chino', 'ist die chinesische Fassung maßgeblich', 'la version chinoise prévaut'];
  const vi = buildRenderInput(source.order, 'formal', fakeLocalization(source.order, source.vi), 'contract');
  try {
@@ -67,11 +68,12 @@ test('four formal contracts print localized clauses, parties, numbers and notes 
   const viPages = pdfText(join(dir, 'vi', 'quote.pdf')).length;
   for (const [i, language] of languages.entries()) {
    const input = buildRenderInput(q, 'formal', localization(q, language), 'contract');
+   assert.ok('_foreign' in input);
    assert.equal(input._language, language);
    assert.equal(input._foreign?.company.name, q.company.nameEn);
    assert.equal(input._foreign?.company.address, q.company.addressEn);
    assert.deepEqual(input._companyZh, q.company);
-   assert.equal(input._vi, undefined);
+   assert.ok(!('_vi' in input));
    render(currentRenderer, input, dir, language);
    const pages = pdfText(join(dir, language, 'quote.pdf'));
    assert.ok(pages.length <= viPages + 1, `${language}: ${pages.length} pages vs VI ${viPages}`);
@@ -95,7 +97,7 @@ test('four formal contracts print localized clauses, parties, numbers and notes 
 });
 
 test('foreign contract rendering fills blanks, keeps number separators and rejects Dongming', () => {
- const dir = mkdtempSync(join(process.cwd(), '.foreign-contract-'));
+ const dir = mkdtempSync(join(tmpdir(), 'foreign-contract-'));
  try {
   const q = order();
   Object.assign(q.doc!, {prepayment:'', latePolicy:'', law:'', forum:'', place:'', inspectionDays:'1500.00'});
@@ -119,7 +121,7 @@ test('foreign contracts keep customized titles and paginate long bilingual remar
  q.doc!.docs!.contract.terms[0].text = '合同备注 '.repeat(600)+'中文结束';
  const loc = localization(q,'en');
  loc.entries.find(e=>e.id==='doc/docs/contract/term/contract-note')!.text = 'Extra contract note '.repeat(400)+'End marker';
- const dir = mkdtempSync(join(process.cwd(),'.foreign-contract-'));
+ const dir = mkdtempSync(join(tmpdir(), 'foreign-contract-'));
  try {
   render(currentRenderer,buildRenderInput(q,'formal',loc,'contract'),dir,'long');
   const pages = pdfText(join(dir,'long','quote.pdf'));
@@ -134,7 +136,7 @@ test('foreign contracts keep customized titles and paginate long bilingual remar
 });
 
 test('changing only the clause text invalidates contract cache keys and changes the next PDF', () => {
- const dir = mkdtempSync(join(process.cwd(), '.contract-fingerprint-'));
+ const dir = mkdtempSync(join(tmpdir(), 'contract-fingerprint-'));
  try {
   const pdfDir = join(dir, 'server', 'pdf');
   cpSync('server/pdf', pdfDir, {recursive:true, filter: p => !p.includes('__pycache__')});
@@ -225,7 +227,7 @@ test('saved pre-phase-005 English translations still produce the other four PDFs
  t.mock.method(store,'migrate',async()=>{});
  t.mock.method(store.pool,'query',async()=>({rowCount:1,rows:[row]}));
  assert.equal((await currentLocalization(q,'en'))?.id, old.id);
- const dir = mkdtempSync(join(process.cwd(),'.foreign-contract-'));
+ const dir = mkdtempSync(join(tmpdir(), 'foreign-contract-'));
  try {
   for (const view of ['quotation','proforma','commercial','packing'] as const) {
    const loc = await localizationForPdf(old.id,old.version,q,'en',view);

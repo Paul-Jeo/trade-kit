@@ -1,15 +1,15 @@
-import {useRef, useState} from 'react';
+import {useContext, useMemo, useRef, useState} from 'react';
 import {Trash} from '@phosphor-icons/react';
 import {NumberedTerms} from '../NumberedTerms';
 import {RequiredFields} from '../RequiredFields';
-import {currencyNames, docNumberLabels, docTypeNames, uid, validDecimal, type DocEntry, type DocType} from '../domain';
-import {feeBlurValue, feeVisible, tradeDefaultOpen} from '../order-disclosure';
-import {restoreAt} from '../order-interactions';
-import {orderRequirements} from '../order-required';
-import {changeTrade, parseTrade, suggestedTradeCode, switchTrade, tradeCodes, tradeTerm, updateTradeTerm} from '../order-trade';
+import {currencyNames, docNumberLabels, docTypeNames, prepaymentBalance, uid, type DocEntry, type DocType} from '../domain';
 import {useOrderIssues, useStore} from '../store-context';
 import {Btn, IconBtn, Input, Select, Textarea} from '../ui';
 import {OrderDisclosure, Panel, type StepProps} from './OrderForm';
+import {feeBlurValue, feeVisible, tradeDefaultOpen} from './disclosure';
+import {restoreAt} from './interactions';
+import {filterOrderRequirements, orderRequirements} from './required';
+import {changeTrade, parseTrade, suggestedTradeCode, switchTrade, tradeCodes, tradeTerm, updateTradeTerm} from './trade';
 
 const chargeNames = {discount: '折扣', freight: '运费', insurance: '保险费'} as const;
 const chargeKeys = ['discount', 'freight', 'insurance'] as const;
@@ -124,16 +124,21 @@ export function DocumentFields({q, doc, editDoc, bare, tradeChanged = false}: St
     const k = d.knownVi?.find(t => t.zh === (d[key] ?? '').trim());
     return k ? <small className="known-vi">越南文（已确认）：{k.vi}</small> : null;
   };
+  const inheritedRequirements = useContext(RequiredFields);
+  const bareRequirements = useMemo(() => {
+    if (!bare) return null;
+    return inheritedRequirements ? filterOrderRequirements(inheritedRequirements, doc) : orderRequirements(q, doc);
+  }, [bare, inheritedRequirements, q, doc]);
   const prepayment = d.prepayment ?? '';
-  const balance = validDecimal(prepayment) && Number(prepayment) <= 100 ? `${100 - Number(prepayment)}%` : '—';
-  const header = <RequiredFields.Provider value={orderRequirements(q, doc)}>
-    <div className="form-grid two">
-      <Input label={docNumberLabels[doc]} required value={e.number} onChange={v => editEntry(x => (x.number = v))}/>
-      <Input label={doc === 'contract' ? '签订日期' : '单据日期'} type="date" required value={e.date} onChange={v => editEntry(x => (x.date = v))}/>
-      {e.validUntil !== undefined && <Input label="有效期至" type="date" value={e.validUntil} onChange={v => editEntry(x => (x.validUntil = v))}/>}
-      {doc === 'commercial' && text('原产地', 'origin')}
-    </div>
-  </RequiredFields.Provider>;
+  const rest = prepaymentBalance(prepayment);
+  const balance = rest ? `${rest}%` : '—';
+  const headerFields = <div className="form-grid two">
+    <Input label={docNumberLabels[doc]} required value={e.number} onChange={v => editEntry(x => (x.number = v))}/>
+    <Input label={doc === 'contract' ? '签订日期' : '单据日期'} type="date" required value={e.date} onChange={v => editEntry(x => (x.date = v))}/>
+    {e.validUntil !== undefined && <Input label="有效期至" type="date" value={e.validUntil} onChange={v => editEntry(x => (x.validUntil = v))}/>}
+    {doc === 'commercial' && text('原产地', 'origin')}
+  </div>;
+  const header = bareRequirements ? <RequiredFields.Provider value={bareRequirements}>{headerFields}</RequiredFields.Provider> : headerFields;
   const currentTradeTerm = tradeTerm(d.incoterm ?? '');
   const terms = <>
     {doc === 'quotation' && tradeChanged && currentTradeTerm && !e.terms.some(term => term.text === currentTradeTerm) && (

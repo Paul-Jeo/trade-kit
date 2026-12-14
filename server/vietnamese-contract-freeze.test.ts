@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {buildRenderInput} from './render-input.ts';
 import {currentRenderer, fakeLocalization, fontFingerprint, readJson, render} from '../tests/freeze/helpers.ts';
@@ -21,7 +22,7 @@ test('Vietnamese contract render input matches the pre-phase-005 baseline', () =
 
 test('Vietnamese formal and Dongming contract PDFs match the baseline byte for byte', t => {
   if (fontFingerprint() !== baselineFonts) return t.skip('fonts differ from the recorded PDF baseline');
-  const dir = mkdtempSync(join(process.cwd(), '.vi-contract-freeze-'));
+  const dir = mkdtempSync(join(tmpdir(), 'vi-contract-freeze-'));
   try {
     for (const layout of ['formal', 'dongming'] as const) {
       const actual = render(currentRenderer, input(layout), dir, layout);

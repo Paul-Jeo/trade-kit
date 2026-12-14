@@ -1,15 +1,14 @@
 # PDF 生成与排版说明
 
-更新：2026-11-13。
+单据范围和兼容规则见[现行需求](REQUIREMENTS.md)。本文说明如何运行渲染服务和检查版式。
 
 ## 现在怎么生成
 
-- 一张订单出五份单据：报价单、形式发票、销售合同、商业发票、装箱单。每份都在“预览与导出”或左侧“其他单证”的页面右边自动生成预览，预览图就是要下载的那份 PDF，不用另外点生成。
+- 在“预览与导出”或左侧按阶段打开单据。预览图由待下载的 PDF 生成。
 - 内容改动并保存后，预览会自动更新；更新完成前不能下载旧版。
-- 报价单、形式发票、商业发票、装箱单各有中文版和越南语版；销售合同只有中越对照一份，必须先生成越南文才能预览。
-- 文件名：`<单据名>_<单据编号>_中文版.pdf`、`<单据名>_<单据编号>_越南语版.pdf`，合同为 `销售合同_<合同编号>_中越对照.pdf`。“下载全部单据”打包成 `<订单编号>_全部单据.zip`。
+- 普通单据按语言分别生成，销售合同将中文和所选外文排在同一份 PDF 中。文件名与语言选择规则见[渲染服务](../server/render-service.ts)和[使用说明](USER-GUIDE.md)。
 - PDF 由服务器上单独的生成程序排队处理，数据保存在 PostgreSQL；每次生成的文件都留在“历史 PDF”里，改订单不会覆盖已生成的文件。任务约定见 [JOBS-API.md](JOBS-API.md)。
-- 版式有“正式”和“东明经典”两套，由管理员在“设置 → 模板管理”切换，全公司统一；单据颜色有七种可选。“正式”版式的设计规范见 `design/formal/project/README.md`。
+- 在“设置 → 模板管理”选择本公司模板。订单可指定单份单据的模板，已有订单优先使用保存时的版式。参见[正式版式设计](../design/formal/project/README.md)。
 
 ## 字体
 
@@ -39,25 +38,20 @@
 
 ## 开发运行
 
-Node.js 24+。PDF 需要 Python、ReportLab、Pillow、pypdf 和 pypdfium2。本机默认使用 Codex bundled Python；其他机器可配置自己的环境：
+使用 Node.js 24 和 [Python 依赖清单](../server/pdf/requirements.txt)。内置网页模板需要 Chrome 或 Chromium，Excel 和 Word 转换需要 LibreOffice。可以用 `QUOTE_CHROME` 和 `QUOTE_SOFFICE` 指定程序路径。
 
-```sh
-python3 -m venv .venv
-.venv/bin/pip install -r server/pdf/requirements.txt
-QUOTE_PYTHON="$PWD/.venv/bin/python" npm run dev -- --port 5173
-```
+按[本地运行](../README.md#本地运行)安装 Python 依赖并设置 `QUOTE_PYTHON`，开发服务和自动化测试共用这一环境。
 
 macOS 默认使用系统 STHeiti Light/Medium 和 Arial/Arial Bold 字体。其他环境需提供许可允许嵌入的中文与拉丁字体，通过 QUOTE_FONT_ZH、QUOTE_FONT_ZH_BOLD、QUOTE_FONT_LATIN、QUOTE_FONT_LATIN_BOLD 指定文件路径；没有字体时明确报错。
 
-`npm run preview` 也加载本机 PDF 服务。仅部署 dist 静态文件无法生成 PDF。正式运行用 `npm start` 或容器，见 [运行说明](OPERATIONS.md)。渲染单份 PDF：`python3 server/pdf/render.py out.pdf < data.json`。
+`npm run preview` 也加载本机 PDF 服务。仅部署 dist 静态文件无法生成 PDF。正式运行用 `npm start` 或容器，见[部署说明](SERVER-DEPLOYMENT.md)。可用 `"$QUOTE_PYTHON" server/pdf/render.py out.pdf < data.json` 渲染单份 PDF。
 
 ## 回归
 
 ```sh
-npm test
-npm run build
+LC_ALL=en_US.UTF-8 npm run verify
 node --experimental-strip-types tests/pdf/fixtures.ts
-"${QUOTE_PYTHON:-$HOME/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3}" tests/pdf/check.py
+"$QUOTE_PYTHON" tests/pdf/check.py
 ```
 
 测试输出在 tmp/pdfs/regression。文字检查之外必须逐页查看 page-N.png；检查产品身份、表头、图片、合计、条款与页码。测试图片 tests/pdf/assets/qa-reference-bottle.jpg 复制自技能 QA 参考素材，仅用于开发测试，不会自动加入用户报价。

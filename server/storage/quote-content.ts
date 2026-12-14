@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type pg from "pg";
 import type { CompanyTemplate, Quote } from "../../src/domain.ts";
 import { persistTemplateXlsx, templateXlsxHash, templateXlsxMime } from "../asset-store.ts";
-import { customXlsxLimit, decodeTemplateBase64 } from "../custom-template-validation.ts";
+import { customXlsxLimit, decodeTemplateBase64 } from "../templates/validation.ts";
 import { ApiError } from "../api-error.ts";
 
 export const hash = (value: unknown) =>

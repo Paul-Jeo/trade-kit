@@ -1,9 +1,10 @@
+import {apiTestConfig, pgBin as bin} from '../tests/runtime.ts';
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, readFile, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import pg from "pg";
 import sharp from "sharp";
@@ -120,8 +121,8 @@ test("select options and common term structures remain strict while incomplete s
 
 test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery and dump restore", async (t) => {
   const tmp = await mkdtemp(join(tmpdir(), "trade-kit-backup-"));
-  const bin = process.env.QUOTE_PG_BIN || "/opt/homebrew/opt/postgresql@17/bin";
   const cluster = join(tmp, "cluster");
+  const pdfRoot = join(tmp, "pdf");
   const socket = netServer();
   await new Promise<void>((ok) => socket.listen(0, "127.0.0.1", ok));
   const port = (socket.address() as { port: number }).port;
@@ -158,6 +159,7 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
   try {
     await admin.query(`CREATE DATABASE ${name}`);
     process.env.QUOTE_WORKSPACE_ID = "local";
+    process.env.QUOTE_PDF_ROOT = pdfRoot;
     process.env.DATABASE_URL = url.toString();
     process.env.QUOTE_JOB_LEASE_SECONDS = "3";
     process.env.QUOTE_JOB_HEARTBEAT_MS = "500";
@@ -209,13 +211,11 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
     const { pdfApi } = await import("./pdf-api.ts");
     const { authApi } = await import("./auth.ts");
     const { jobsApi } = await import("./jobs-api.ts");
-    const { templatePreviewApi } = await import("./template-preview-api.ts");
+    const { templatePreviewApi } = await import("./templates/preview-api.ts");
     const { presetCompanyTemplates } = await import("../src/company-templates.ts");
     server = await createServer({
-      configFile: false,
+      ...apiTestConfig,
       plugins: [authApi(), jobsApi(), stateApi(), pdfApi(), templatePreviewApi()],
-      server: { host: "127.0.0.1", port: 0 },
-      logLevel: "error",
     });
     await server.listen();
     const address = server.httpServer.address();
@@ -404,7 +404,7 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
       await (await fetch(base + pdf.url)).arrayBuffer(),
     );
     assert.ok(before.subarray(0, 4).toString() === "%PDF");
-    await rm(resolve("output/pdf/generated", pdf.id), { recursive: true });
+    await rm(join(pdfRoot, pdf.id), { recursive: true });
     assert.deepEqual(
       Buffer.from(await (await fetch(base + pdf.url)).arrayBuffer()),
       before,
@@ -494,11 +494,7 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
       storedPasswords.rows.every((r) => !r.password_hash.includes("password")),
     );
     assert.equal((await globalThis.fetch(base + pdf.url)).status, 401);
-    const manifestPath = resolve(
-      "output/pdf/generated",
-      pdf.id,
-      "manifest.json",
-    );
+    const manifestPath = join(pdfRoot, pdf.id, "manifest.json");
     const originalManifest = await readFile(manifestPath);
     await writeFile(
       manifestPath,
@@ -507,7 +503,7 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
     assert.equal((await fetch(base + pdf.url)).status, 403);
     await writeFile(manifestPath, originalManifest);
     const legacyId = randomUUID();
-    const legacyDir = resolve("output/pdf/generated", legacyId);
+    const legacyDir = join(pdfRoot, legacyId);
     await mkdir(legacyDir);
     await writeFile(join(legacyDir, "quote.pdf"), before);
     await writeFile(
@@ -714,7 +710,7 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
     });
     assert.equal(response.status, 200);
     assert.equal((await response.json()).id, retryResult.id);
-    await rm(resolve("output/pdf/generated", retryResult.id), {
+    await rm(join(pdfRoot, retryResult.id), {
       recursive: true,
       force: true,
     });
@@ -812,7 +808,7 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
     );
     assert.ok(!apiLog.includes("isolated-test-password"));
     await stopTestProcess(apiProcess, "SIGTERM");
-    await rm(resolve("output/pdf/generated", productionResult.id), {
+    await rm(join(pdfRoot, productionResult.id), {
       recursive: true,
       force: true,
     });
@@ -849,11 +845,11 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
     store = new module.Store(url.toString());
     assert.deepEqual((await store.state()).data, changed);
     assert.deepEqual(await store.file(pdf.id, "quote.pdf"), before);
-    await rm(resolve("output/pdf/generated", pdf.id), {
+    await rm(join(pdfRoot, pdf.id), {
       recursive: true,
       force: true,
     });
-    await rm(resolve("output/pdf/generated", next.id), {
+    await rm(join(pdfRoot, next.id), {
       recursive: true,
       force: true,
     });

@@ -1,9 +1,9 @@
 import {useState} from 'react';
 import {MagnifyingGlass, X} from '@phosphor-icons/react';
-import {CRM_TIERS, type CrmStage, type CrmTier} from '../domain';
+import {CRM_STAGES, CRM_TIERS, type CrmStage, type CrmTier} from '../domain';
 import {Btn} from '../ui';
-import {CRM_STAGES, CRM_TIER_LABELS} from '../crm-model';
-import {brandTone, stageTone, volumeTone} from '../crm-palette';
+import {CRM_TIER_LABELS} from './model';
+import {brandTone, stageTone, volumeTone} from './palette';
 import type {FeishuWrites} from './useFeishuWrites';
 import type {CustomerActions} from './useCustomerActions';
 import {modes, priorities, type CustomerFilters} from './useCustomerFilters';

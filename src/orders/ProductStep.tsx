@@ -2,18 +2,18 @@ import {useRef, useState, type ReactNode} from 'react';
 import {Copy, ImageSquare, Plus, Trash} from '@phosphor-icons/react';
 import {AddFieldModal} from '../AddFieldModal';
 import {ImagePicker} from '../ImagePicker';
-import {LibraryPickerButton, LibraryRowExtras} from '../OrderLibrary';
-import {OrderProductFields} from '../OrderProductFields';
 import {RequiredControl, useRequirement} from '../RequiredFields';
-import {emptyPacking, formatMeasure, orderProduct, packingRow, packingSummary} from '../documents';
+import {boughtProducts, emptyPacking, formatMeasure, orderProduct, packingRow, packingSummary} from '../documents';
 import {addProductColumn, lineAmount, money, normalizeNumericInput, removeProductColumn, totals, uid, validDecimal, type PackingInfo, type Product, type ProductColumn, type Quote, type QuoteIssue, type Scheme} from '../domain';
 import {phase2, phase4} from '../features';
-import {moreProductColumn, packingDefaultOpen, productDefaultOpen, productMoreDefaultOpen, productQuantity} from '../order-disclosure';
-import {restoreAt} from '../order-interactions';
-import {orderStage, stageNewRow} from '../order-stage';
 import {useOrderIssues, useStore} from '../store-context';
 import {AutoTextarea, Badge, Btn, IconBtn, Modal} from '../ui';
 import {OrderDisclosure, type StepProps} from './OrderForm';
+import {LibraryPickerButton, LibraryRowExtras} from './OrderLibrary';
+import {OrderProductFields} from './OrderProductFields';
+import {moreProductColumn, packingDefaultOpen, productDefaultOpen, productMoreDefaultOpen, productQuantity} from './disclosure';
+import {restoreAt} from './interactions';
+import {orderStage, stageNewRow} from './stage';
 
 function ImageCell({label, value, onChange}: {label: string; value: string; onChange: (v: string) => void}) {
   const {notify} = useStore();
@@ -47,7 +47,7 @@ export function ProductStep({q, edit, editDoc}: StepProps) {
   };
   const stage = phase4.enabled ? orderStage(q) : undefined;
   const s = q.schemes[0];
-  const bought = s.products.filter(p => !p.quoteOnly);
+  const bought = boughtProducts(s.products);
   const boughtScheme = {...s, products: bought};
   const summary = packingSummary({...q, schemes: [boughtScheme]});
   const priced = totals(s, q.currency);

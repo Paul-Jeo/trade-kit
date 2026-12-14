@@ -1,13 +1,13 @@
-import {uid, type BankInfo, type Company, type CompanyProfile, type ContractDefaults, type Data, type DocType, type Language, type Quote, type SellerKey} from './domain.ts';
+import {dongmingLanguages, uid, type BankInfo, type Company, type CompanyProfile, type ContractDefaults, type Data, type DocType, type Language, type Quote, type SellerKey} from './domain.ts';
 import {defaultCompanyDefaults, defaultCompanyTemplate, emptyContractDefaults, presetCompanyTemplates, upgradeCompanyTemplates} from './company-templates.ts';
 import {fixedCompanyText} from './company-vietnamese.ts';
 import {phase6} from './features.ts';
 
 // Kept apart from domain.ts: company-vietnamese.ts reads domain.ts while it loads.
-export const languages: Language[] = ['zh', 'vi', 'en', 'es', 'de', 'fr'];
 export const languageNames: Record<Language, string> = {zh: '中文', vi: '越南语', en: '英语', es: '西班牙语', de: '德语', fr: '法语'};
+export const languages = Object.keys(languageNames) as Language[];
 // The classic Dongming layout prints Chinese and Vietnamese only.
-export const layoutLanguages = (layout: CompanyProfile['layout']): Language[] => layout === 'dongming' ? ['zh', 'vi'] : languages;
+export const layoutLanguages = (layout: CompanyProfile['layout']): Language[] => layout === 'dongming' ? [...dongmingLanguages] : languages;
 const bank = (b?: BankInfo): BankInfo => ({beneficiary: b?.beneficiary ?? '', account: b?.account ?? '', bank: b?.bank ?? '', swift: b?.swift ?? '', bankAddress: b?.bankAddress ?? ''});
 export function newCompany(): CompanyProfile {
   return {id: `company-${uid()}`, name: '', address: '', nameEn: '', addressEn: '', nameVi: '', addressVi: '', contact: '', phone: '', zalo: '', email: '', registration: '',

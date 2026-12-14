@@ -1,4 +1,4 @@
-import type { CompanyProfile, DocType, Quote } from './domain';
+import type { CompanyProfile, DocType, Quote } from './domain.ts';
 import {documentTemplate, documentView, orderLayout} from './documents.ts';
 import {canStampDocument, sealForDocument} from './companies.ts';
 import {contractTranslationCode, type TranslationLanguage} from './localization.ts';

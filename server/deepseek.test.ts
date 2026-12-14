@@ -2,6 +2,7 @@ import '../tests/translation/unit-isolation.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,stat,rm} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {seed} from '../src/domain.ts';
@@ -87,7 +88,20 @@ test('private config uses restrictive permissions and status never returns secre
  await setup(t);assert.deepEqual(await deepseekStatus(),{configured:false,model:'deepseek-flash'});
  assert.deepEqual(await saveDeepseekConfig({apiKey:'secret-value'}),{configured:true,model:'deepseek-flash'});
  await saveDeepseekConfig({model:'other-model'});assert.equal((await deepseekConfig()).apiKey,'secret-value');
- assert.equal((await stat(process.env.QUOTE_DEEPSEEK_CONFIG!)).mode&0o777,0o600);
+ if (process.platform === 'win32') {
+   execFileSync(join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', `
+     $ErrorActionPreference = 'Stop'
+     $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+     $acl = Get-Acl -LiteralPath $env:QUOTE_DEEPSEEK_CONFIG
+     $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+     if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference -ne $user -or
+         $rules[0].AccessControlType -ne 'Allow' -or $rules[0].FileSystemRights -band [Security.AccessControl.FileSystemRights]::ExecuteFile) {
+       throw 'Config file is not private'
+     }
+   `], {windowsHide: true, timeout: 15_000});
+ } else {
+   assert.equal((await stat(process.env.QUOTE_DEEPSEEK_CONFIG!)).mode&0o777,0o600);
+ }
  assert.ok((await readFile(process.env.QUOTE_DEEPSEEK_CONFIG!,'utf8')).includes('secret-value'));
  assert.ok(!JSON.stringify(await deepseekStatus()).includes('secret-value'));
  await assert.rejects(saveDeepseekConfig({model:'bad model'}));await saveDeepseekConfig({apiKey:''});assert.equal((await deepseekStatus()).configured,false);

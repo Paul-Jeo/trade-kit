@@ -4,11 +4,15 @@ import {seed, type Quote} from './domain.ts';
 import {upgradeCompanyWorkspace} from './companies.ts';
 import {createOrder} from './documents.ts';
 import {create as createCustomer, pickIntoOrder} from './customers.ts';
-import {advanceToDeal} from './order-stage.ts';
+import {advanceToDeal} from './orders/stage.ts';
 import {buildPublicOrderShare, publicShareIssues} from './share-view.ts';
 import {calculatePvPricing} from './pv-pricing.ts';
-import {buildPendingFeishuPushItems, computeCrmDashboard, createCrmLog, filterCrmCustomers, logsForCustomer, mergeDrawerDraftChanges, mergeFeishuCustomers, mergeFeishuLogs, overlayDeferredFeishuRecord, patchCustomerCrm, reconcileQueuedFeishuItem, restoreArchivedCustomer} from './crm-model.ts';
-import {brandTone, splitBrands, stageTone, volumeTone} from './crm-palette.ts';
+import {computeCrmDashboard, filterCrmCustomers} from './crm/model.ts';
+import {mergeDrawerDraftChanges, overlayDeferredFeishuRecord} from './crm/drafts.ts';
+import {createCrmLog, logsForCustomer, mergeFeishuLogs} from './crm/logs.ts';
+import {mergeFeishuCustomers} from './crm/merge.ts';
+import {buildPendingFeishuPushItems, patchCustomerCrm, reconcileQueuedFeishuItem, restoreArchivedCustomer} from './crm/writeback.ts';
+import {brandTone, splitBrands, stageTone, volumeTone} from './crm/palette.ts';
 import {validateData} from '../server/validation.ts';
 
 test('public order share strips internal notes, respects hideTotal/hidden columns, and preserves customer terms', () => {

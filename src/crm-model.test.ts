@@ -2,14 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {seed} from './domain.ts';
 import {validateData} from '../server/validation.ts';
-import {
-  computeCrmDashboard,
-  createCrmLog,
-  feishuRecordToCustomer,
-  filterCrmCustomers,
-  patchCustomerCrm,
-  restoreArchivedCustomer,
-} from './crm-model.ts';
+import {computeCrmDashboard, filterCrmCustomers} from './crm/model.ts';
+import {createCrmLog} from './crm/logs.ts';
+import {feishuRecordToCustomer} from './crm/records.ts';
+import {patchCustomerCrm, restoreArchivedCustomer} from './crm/writeback.ts';
 
 test('CRM model preserves Feishu fields, supports D-tier archive/restore and passes server validation', () => {
   const c1 = feishuRecordToCustomer({

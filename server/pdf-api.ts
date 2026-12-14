@@ -2,7 +2,7 @@ import {defineApi, jsonReply, readJson} from './api-plugin.ts';
 import { checkTargetLanguage, localizationForPdf, MissingContractTranslation } from "./localization-service.ts";
 import { contractTranslationCode, isTranslationLanguage, type TranslationLanguage } from "../src/localization.ts";
 import { phase5 } from "../src/features.ts";
-import type { DocType, Quote } from "../src/domain.ts";
+import { isDocType, quoteErrors, type DocType, type Quote } from "../src/domain.ts";
 import type {Connect} from "vite";
 import { existsSync, createReadStream } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -14,8 +14,7 @@ import { enqueue } from "./jobs.ts";
 import { chinesePdfFilename, pdfRoot, resolvedLayout } from "./render-service.ts";
 export { chinesePdfFilename };
 import { validateQuote } from "./quote-validation.ts";
-import { docTypes, documentView } from "../src/documents.ts";
-import { quoteErrors } from "../src/domain.ts";
+import { documentView } from "../src/documents.ts";
 export { validateQuote } from "./quote-validation.ts";
 
 const ROOT = pdfRoot;
@@ -114,7 +113,7 @@ export function pdfMiddleware(): Connect.NextHandleFunction {
       const body = await readJson(req, BODY_LIMIT, "报价图片和内容超过40MiB");
       const quote = validateQuote(body.quote ?? body);
       // An order names which of its documents to render; a legacy quotation names none.
-      const view = quote.docType === "order" ? docTypes.find((t) => t === body.view) : undefined;
+      const view = quote.docType === "order" && isDocType(body.view) ? body.view : undefined;
       if (quote.docType === "order" && !view) throw new ApiError(400, "请选择要预览的单据");
       if (body.view !== undefined && quote.docType !== "order") throw new ApiError(400, "请选择要预览的单据");
       if (view) {

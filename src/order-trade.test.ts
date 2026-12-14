@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {seed} from './domain.ts';
 import {createOrder, documentView} from './documents.ts';
-import {changeTrade, switchTrade, parseTrade, tradeCodes, tradeTerm, updateTradeTerm} from './order-trade.ts';
-import {orderRequirements} from './order-required.ts';
+import {changeTrade, switchTrade, parseTrade, tradeCodes, tradeTerm, updateTradeTerm} from './orders/trade.ts';
+import {orderRequirements} from './orders/required.ts';
 const order = () => {const data = seed(); return createOrder(data.templates[0], data);};
 test('old trade text retains Chinese and Vietnamese places, unknown text stays custom', () => {
  assert.deepEqual(parseTrade('FOB 天津'), {code:'FOB', place:'天津', custom:''});

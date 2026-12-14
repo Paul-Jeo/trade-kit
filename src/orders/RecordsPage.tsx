@@ -4,11 +4,11 @@ import {MagnifyingGlass, Plus, Receipt, Trash} from '@phosphor-icons/react';
 import {useCompany} from '../current-company';
 import {orderPath, orderProducts, orderRecordView} from '../documents';
 import {money, totals, type Quote} from '../domain';
-import {companyOrders, filterOrders, readDateFilter, saveDateFilter, type DateFilter} from '../order-records';
 import {usePresentationMode} from '../presentation-mode';
 import {useStore} from '../store-context';
 import {Btn, Empty, IconBtn, Input, Modal} from '../ui';
 import {useReorder} from './OrderForm';
+import {companyOrders, filterOrders, readDateFilter, saveDateFilter, type DateFilter} from './records';
 
 const orderTotal = (q: Quote) => {
   const t = totals(orderRecordView(q).schemes[0], q.currency);

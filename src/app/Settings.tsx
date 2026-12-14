@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import {Members, useSession} from '../Accounts';
 import {CompanySettings} from '../CompanySettings';
-import {TemplateSettings} from '../TemplateSettings';
+import {TemplateSettings} from '../templates/TemplateSettings';
 import {TranslationSettings} from '../TranslationPreview';
 import {useCompany} from '../current-company';
 

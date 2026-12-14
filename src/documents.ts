@@ -1,11 +1,16 @@
 import Decimal from 'decimal.js';
 import {phase2, phase4} from './features.ts';
 import {companiesOf, companySnapshot, findCompany, orderCompanyId, upgradeCompanyWorkspace} from './companies.ts';
-import {createQuote, orderProductColumns, product, scheme, today, uid, validDecimal, type BankAccount, type BankInfo, type Company, type CompanyProfile, type CompanyTemplate, type Data, type DocEntry, type DocType, type DocumentSettings, type PackingInfo, type Product, type Quote, type Template, type TemplateLabels, type TradeDocument} from './domain.ts';
+import {createQuote, decimal, formatQuantity, orderProductColumns, prepaymentBalance, product, scheme, today, uid, validDecimal, type BankAccount, type BankInfo, type Company, type CompanyProfile, type CompanyTemplate, type Data, type DocEntry, type DocType, type DocumentSettings, type PackingInfo, type Product, type Quote, type Template, type TemplateLabels, type TradeDocument} from './domain.ts';
 
 import {companyTemplatesFor, customTemplateFor, defaultCompanyTemplate, docTypes, emptyContractDefaults} from './company-templates.ts';
 export {docTypes, emptyContractDefaults};
-export const orderDocumentTypes = (q: Quote): DocType[] => q.schemes[0].products.length > 0 && q.schemes[0].products.every(p => p.quoteOnly) ? ['quotation'] : docTypes;
+const isBought = (p: Product) => !p.quoteOnly;
+export const boughtProducts = (products: Product[]): Product[] => products.filter(isBought);
+export function orderDocumentTypes(q: Quote): DocType[] {
+  const {products} = q.schemes[0];
+  return products.length && !products.some(isBought) ? ['quotation'] : docTypes;
+}
 export const docPrefixes: Record<DocType, string> = { quotation: 'QT-', proforma: 'PI-', contract: 'SC-', commercial: 'CI-', packing: 'PL-' };
 export {sellerNames} from './companies.ts';
 export const isQuotation = (q: Quote) => !q.docType;
@@ -133,7 +138,7 @@ export function documentView(order: Quote, type: DocType): DocumentView {
   const v: DocumentView = structuredClone(order); const d = v.doc!; const e = d.docs![type];
   v.docType = type; v.number = e.number; v.date = e.date; v.sharedTerms = e.terms;
   const s = v.schemes[0];
-  s.products = type === 'contract' ? [] : type === 'quotation' ? s.products : s.products.filter(p => !p.quoteOnly);
+  s.products = type === 'contract' ? [] : type === 'quotation' ? s.products : boughtProducts(s.products);
   if (type !== 'quotation') v.company = { ...v.company, partner: '', partnerAddress: '' };
   const base = { seller: d.seller, sellerRegistration: d.sellerRegistration, buyerAddress: d.buyerAddress, buyerRegistration: d.buyerRegistration,
     refs: { pi: d.docs!.proforma.number, sc: d.docs!.contract.number, ci: d.docs!.commercial.number } };
@@ -144,7 +149,7 @@ export function documentView(order: Quote, type: DocType): DocumentView {
     packing: () => ({ ...base, ...pick(d, [...shipping]) }),
     contract: () => {
       const prepayment = d.prepayment ?? '';
-      const balance = validDecimal(prepayment) && new Decimal(prepayment).lte(100) ? new Decimal(100).minus(prepayment).toFixed() : '';
+      const balance = prepaymentBalance(prepayment);
       return { ...base, ...pick(d, ['place', 'inspectionDays', 'latePolicy', 'law', 'forum', 'supplement', 'knownVi']), prepayment, balance };
     },
   };
@@ -177,19 +182,18 @@ export const emptyPacking = (): PackingInfo => ({ packing: '纸箱', perCarton: 
 
 type Measure = 'cartons' | 'netWeight' | 'grossWeight' | 'volume';
 export const packingPlaces: Record<Measure, number> = { cartons: 0, netWeight: 2, grossWeight: 2, volume: 3 };
-const number = (v: string) => validDecimal(v) ? new Decimal(v) : null;
 // Cartons round up; weights follow cartons; volume converts carton centimetres to cubic metres.
 export function packingRow(p: Product) {
   const k = p.packing ?? emptyPacking();
-  const qty = validDecimal(p.quantity, true) ? new Decimal(p.quantity) : null, per = number(k.perCarton);
+  const qty = decimal(p.quantity, true), per = decimal(k.perCarton, true);
   const auto = {} as Record<Measure, Decimal | null>, value = {} as Record<Measure, Decimal | null>;
-  auto.cartons = qty && per?.gt(0) ? qty.div(per).ceil() : null;
-  value.cartons = k.cartons ? number(k.cartons) : auto.cartons;
-  const each = (v: string, places: number) => value.cartons && number(v) ? value.cartons.mul(v).toDecimalPlaces(places, Decimal.ROUND_HALF_UP) : null;
-  auto.netWeight = each(k.netPerCarton, 2); auto.grossWeight = each(k.grossPerCarton, 2);
-  const [l, w, h] = [k.length, k.width, k.height].map(number);
-  auto.volume = value.cartons && l && w && h ? value.cartons.mul(l).mul(w).mul(h).div(1_000_000).toDecimalPlaces(3, Decimal.ROUND_HALF_UP) : null;
-  for (const m of ['netWeight', 'grossWeight', 'volume'] as const) value[m] = k[m] ? number(k[m]) : auto[m];
+  auto.cartons = qty && per ? qty.div(per).ceil() : null;
+  value.cartons = k.cartons ? decimal(k.cartons) : auto.cartons;
+  const each = (v: string, places: number) => value.cartons && validDecimal(v) ? value.cartons.mul(v).toDecimalPlaces(places, Decimal.ROUND_HALF_UP) : null;
+  auto.netWeight = each(k.netPerCarton, packingPlaces.netWeight); auto.grossWeight = each(k.grossPerCarton, packingPlaces.grossWeight);
+  const [l, w, h] = [k.length, k.width, k.height].map(v => decimal(v));
+  auto.volume = value.cartons && l && w && h ? value.cartons.mul(l).mul(w).mul(h).div(1_000_000).toDecimalPlaces(packingPlaces.volume, Decimal.ROUND_HALF_UP) : null;
+  for (const m of ['netWeight', 'grossWeight', 'volume'] as const) value[m] = k[m] ? decimal(k[m]) : auto[m];
   return { auto, value };
 }
 export const formatMeasure = (v: Decimal | null, m: Measure) => v === null ? '' : v.toFixed(packingPlaces[m]);
@@ -198,7 +202,8 @@ export function packingSummary(q: Quote) {
   const rows = products.map(p => packingRow(p).value);
   const sum = (m: Measure) => rows.reduce((n, r) => n.plus(r[m] ?? 0), new Decimal(0));
   const units = new Set(products.map(p => p.unit.trim()));
-  const quantity = units.size === 1 && products.every(p => validDecimal(p.quantity, true)) ? products.reduce((n, p) => n.plus(p.quantity), new Decimal(0)).toFixed().replace(/^\d+/, n => n.replace(/\B(?=(\d{3})+$)/g, ',')) + ' ' + [...units][0] : '';
+  const quantity = units.size === 1 && products.every(p => validDecimal(p.quantity, true))
+    ? formatQuantity(products.reduce((n, p) => n.plus(p.quantity), new Decimal(0))) + ' ' + [...units][0] : '';
   const fmt = (r: Record<Measure, Decimal | null>) => ({ cartons: formatMeasure(r.cartons, 'cartons'), netWeight: formatMeasure(r.netWeight, 'netWeight'), grossWeight: formatMeasure(r.grossWeight, 'grossWeight'), volume: formatMeasure(r.volume, 'volume') });
   return { rows: rows.map(fmt), totals: { ...fmt({ cartons: sum('cartons'), netWeight: sum('netWeight'), grossWeight: sum('grossWeight'), volume: sum('volume') }), quantity } };
 }
@@ -207,7 +212,8 @@ export const orderRecordView = (q: Quote) => documentView(q, orderDocumentTypes(
 
 export function orderProducts(q: Quote) {
   return orderRecordView(q).schemes[0].products.filter(p => p.name.trim() || p.quantity.trim()).map(p => {
-    const quantity = validDecimal(p.quantity, true) ? new Decimal(p.quantity).toFixed().replace(/^\d+/, n => n.replace(/\B(?=(\d{3})+$)/g, ',')) : p.quantity;
+    const count = decimal(p.quantity, true);
+    const quantity = count ? formatQuantity(count) : p.quantity;
     return [p.name.trim(), quantity.trim(), quantity.trim() ? p.unit.trim() : ''].filter(Boolean).join(' ');
   }).join('、');
 }

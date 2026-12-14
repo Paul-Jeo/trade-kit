@@ -1,4 +1,7 @@
 import {readFile,mkdir,writeFile,rename,rm} from 'node:fs/promises';
+import {execFile} from 'node:child_process';
+import {pipeline} from 'node:stream/promises';
+import {promisify} from 'node:util';
 import {resolve,dirname} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import type {TranslationField,TranslationLanguage} from '../src/localization.ts';
@@ -11,6 +14,23 @@ export async function deepseekConfig(){
  catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return {apiKey:'',model:'deepseek-flash'};throw new ApiError(503,'备用翻译设置暂时无法读取，请联系管理员。');}
 }
 export async function deepseekStatus(){const config=await deepseekConfig();return {configured:!!config.apiKey,model:config.model};}
+
+async function writePrivateConfig(temp: string, contents: string) {
+  if (process.platform !== 'win32') return writeFile(temp, contents, {mode: 0o600, flag: 'wx'});
+  // Windows ignores owner-only mode bits. Set the ACL on creation, before streaming any key material.
+  const shell = resolve(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+  const job = promisify(execFile)(shell, ['-NoProfile', '-NonInteractive', '-Command', `
+    $ErrorActionPreference = 'Stop'
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl = [Security.AccessControl.FileSecurity]::new()
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'Read,Write,Delete', 'Allow'))
+    $file = [IO.FileStream]::new($env:CONFIG_TEMP, 'CreateNew', 'Write', 'None', 4096, 'None', $acl)
+    try { [Console]::OpenStandardInput().CopyTo($file) } finally { $file.Dispose() }
+  `], {windowsHide: true, timeout: 15_000, env: {SystemRoot: process.env.SystemRoot, CONFIG_TEMP: temp}});
+  await Promise.all([job, pipeline([contents], job.child.stdin!)]);
+}
+
 export async function saveDeepseekConfig(body:unknown){
  const data=body as {apiKey?:unknown;model?:unknown};
  if(!data||typeof data!=='object'||Array.isArray(data)||Object.keys(data).some(k=>!['apiKey','model'].includes(k))||
@@ -20,7 +40,7 @@ export async function saveDeepseekConfig(body:unknown){
  const config={apiKey:typeof data.apiKey==='string'?data.apiKey.trim():previous.apiKey,model:typeof data.model==='string'?data.model:previous.model};
  const path=deepseekConfigPath(),temp=`${path}.${randomUUID()}.tmp`;
  await mkdir(dirname(path),{recursive:true,mode:0o700});
- try{await writeFile(temp,JSON.stringify(config)+'\n',{mode:0o600,flag:'wx'});await rename(temp,path);}finally{await rm(temp,{force:true});}
+ try{await writePrivateConfig(temp,JSON.stringify(config)+'\n');await rename(temp,path);}finally{await rm(temp,{force:true});}
  return {configured:!!config.apiKey,model:config.model};
 }
 export async function translateDeepSeekBatch(fields:TranslationField[],config:{apiKey:string;model:string},signal?:AbortSignal,language:TranslationLanguage='vi'){

@@ -1,9 +1,9 @@
 import { authApi } from "./auth.ts";
 import { assetsApi } from "./assets-api.ts";
 import { localizationApi } from "./localization-api.ts";
-import { templateLabelsApi } from "./template-labels-api.ts";
-import { templatePreviewApi } from "./template-preview-api.ts";
-import { templateImportApi } from "./template-import-api.ts";
+import { templateLabelsApi } from "./templates/labels-api.ts";
+import { templatePreviewApi } from "./templates/preview-api.ts";
+import { templateImportApi } from "./templates/import-api.ts";
 import { jobsApi } from "./jobs-api.ts";
 import { stateApi } from "./state-api.ts";
 import { shareApi } from "./share-api.ts";

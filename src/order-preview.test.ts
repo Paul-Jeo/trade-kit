@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {seed} from './domain.ts';
 import {createOrder} from './documents.ts';
-import {documentIssues,previewJobs,preparePreviews} from './order-preview.ts';
+import {documentIssues,previewJobs,preparePreviews} from './orders/preview.ts';
 import {cachedPdf,pdfKey,generatePdf,setPdfLayout} from './pdf-client.ts';
 import type {Localization} from './localization.ts';
 function order(){const data=seed(),q=createOrder(data.templates[0],data);q.customer='Buyer';Object.assign(q.schemes[0].products[0],{name:'Bottle',quantity:'10',price:'2'});Object.assign(q.doc!,{place:'天津',latePolicy:'协商',law:'中国法律',forum:'天津法院',prepayment:'30',inspectionDays:'7'});return q;}

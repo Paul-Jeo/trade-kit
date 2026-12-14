@@ -1,9 +1,9 @@
 import {useNavigate} from 'react-router-dom';
-import type {CrmFollowupLog, CrmStage, CrmTier, Customer} from '../domain';
+import {CRM_STAGES, type CrmFollowupLog, type CrmStage, type CrmTier, type Customer} from '../domain';
 import {Btn, Empty} from '../ui';
 import {usePresentationMode} from '../presentation-mode';
-import {CRM_STAGES, CRM_STAGE_SHORT, cleanTodoLabel, isDueFollowup, isMustReply} from '../crm-model';
-import {brandTone, splitBrands, stageTone, tierTone, volumeTone} from '../crm-palette';
+import {CRM_STAGE_SHORT, cleanTodoLabel, isDueFollowup, isMustReply} from './model';
+import {brandTone, splitBrands, stageTone, tierTone, volumeTone} from './palette';
 import type {CustomerDraft} from './useCustomerDraft';
 import type {CustomerFilters} from './useCustomerFilters';
 import type {FeishuWrites} from './useFeishuWrites';

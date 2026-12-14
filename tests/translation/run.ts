@@ -1,4 +1,5 @@
 // Isolated application checks. Gemini responses are controlled fixtures, never a live-model evaluation.
+import {launchBrowser, pgBin as bin} from '../runtime.ts';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -12,7 +13,7 @@ const dir=await mkdtemp(join(tmpdir(),'trade-kit-gemini-isolated-'));
 process.env.QUOTE_GEMINI_CONFIG=join(dir,'gemini.json');
 process.env.QUOTE_DEEPSEEK_CONFIG=join(dir,'deepseek.json');
 const evidence=resolve('.local/gemini-integration-check');await mkdir(evidence,{recursive:true});
-const bin=process.env.QUOTE_PG_BIN||'/opt/homebrew/opt/postgresql@17/bin';const cluster=join(dir,'cluster');
+const cluster=join(dir,'cluster');
 const socket=createServer();await new Promise<void>(r=>socket.listen(0,'127.0.0.1',r));const port=(socket.address() as any).port;await new Promise<void>(r=>socket.close(()=>r()));assert.notEqual(port,55432);
 execFileSync(join(bin,'initdb'),['-D',cluster,'--auth-local=trust','--auth-host=trust'],{stdio:'ignore'});
 execFileSync(join(bin,'pg_ctl'),['-D',cluster,'-l',join(dir,'postgres.log'),'-o',`-h 127.0.0.1 -p ${port}`,'-w','start'],{stdio:'ignore'});
@@ -73,7 +74,7 @@ try{
  assert.equal(upgrade[0].data.version,legacyLoc.version+1);assert.equal(upgrade[1].data.version,legacyLoc.version+1);await processWork();
  assert.equal((await request(`/api/localizations/${legacyLoc.id}`)).data.status,'succeeded');assert.equal(calls,beforeUpgrade+1);results.push('legacy merged-term cache upgrades once; unchanged fields reused; concurrent upgrade shares version');
  // Real browser on owned isolated API host, same PostgreSQL and PDF renderer.
- const {chromium}=await import('/Users/yuri/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs');browser=await chromium.launch({headless:true});const context=await browser.newContext({viewport:{width:1400,height:1000}});const [cookieName,cookieValue]=cookie.split('=');await context.addCookies([{name:cookieName,value:cookieValue,domain:'127.0.0.1',path:'/'}]);await context.route('**/api/**',async(route:any)=>{await verify();await route.continue();});const page=await context.newPage();const pageErrors:string[]=[];page.on('pageerror',(e:Error)=>pageErrors.push(e.message));workTimer=setInterval(()=>void processWork(),200);
+ browser=await launchBrowser();const context=await browser.newContext({viewport:{width:1400,height:1000}});const [cookieName,cookieValue]=cookie.split('=');await context.addCookies([{name:cookieName,value:cookieValue,domain:'127.0.0.1',path:'/'}]);await context.route('**/api/**',async(route:any)=>{await verify();await route.continue();});const page=await context.newPage();const pageErrors:string[]=[];page.on('pageerror',(e:Error)=>pageErrors.push(e.message));workTimer=setInterval(()=>void processWork(),200);
  await page.goto(`${origin}/quotes/${multi.id}/preview`);await page.getByRole('button',{name:'越南语版',exact:true}).click();await page.getByRole('button',{name:'中越对照与修改'}).click();await page.locator('.translation-field textarea').first().fill('Example Glass Company');await page.getByRole('button',{name:'保存译文',exact:true}).click();await page.getByRole('button',{name:'生成越南语 PDF 预览'}).click();await page.getByRole('link',{name:'下载越南语 PDF',exact:true}).first().waitFor({timeout:30000});await page.screenshot({path:join(evidence,'vietnamese-preview.png'),fullPage:true});
  await page.goto(`${origin}/settings`);await page.getByRole('heading',{name:'越南语翻译',exact:true}).waitFor();await page.screenshot({path:join(evidence,'settings.png'),fullPage:true});assert.deepEqual(pageErrors,[]);results.push('real browser: Vietnamese tab, edit/save, rendered preview/download, settings; no page errors');
  await writeFile(join(evidence,'report.json'),JSON.stringify({isolation:{database,port,workspace:loaded.workspaceId},liveGemini:false,modelCalls:calls,results,pdfs:snapshots.map(x=>({number:x.quote.number,...x.pdf}))},null,2));console.log(JSON.stringify({evidence,results,pages:snapshots.map(x=>x.pdf.pageCount),liveGemini:false},null,2));

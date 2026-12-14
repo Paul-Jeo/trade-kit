@@ -2,16 +2,18 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {presetCompanyTemplates} from '../src/company-templates.ts';
 import {upgradeCompanyWorkspace} from '../src/companies.ts';
-import {seed} from '../src/domain.ts';
+import {defaultProductColumns, seed, type Extra} from '../src/domain.ts';
 import {createOrder} from '../src/documents.ts';
 import {create, pickIntoOrder} from '../src/product-library.ts';
 import {edit, upsert} from '../src/glossary.ts';
-import {translateTemplateLabels} from './template-labels-api.ts';
-import {previewCompanyTemplate, previewCompanyTemplateRequest} from './template-preview-api.ts';
-import {validCustomTemplate} from './custom-template-validation.ts';
+import {translateTemplateLabels} from './templates/labels-api.ts';
+import {previewCompanyTemplate, previewCompanyTemplateRequest} from './templates/preview-api.ts';
+import {validCustomTemplate} from './templates/validation.ts';
 import {translationBudget} from './translation-budget.ts';
 import {store} from './store.ts';
 import {ApiError, validateData} from './validation.ts';
+import {validateQuote} from './quote-validation.ts';
+import {validateLayoutOptions} from './template-validation.ts';
 
 test('template labels batch by language and use the existing translation budget', async t => {
   const previous = process.env.GEMINI_API_KEY;
@@ -79,6 +81,50 @@ test('workspace rejects a manual template label with different numbers', () => {
   assert.throws(() => validateData(data), {status: 400, message: '外文名称里的数字和中文不一样，请先改中文原文'});
   data.companyTemplates![0].labels['500 mL 容量'].en!.text = '500 mL Capacity';
   assert.equal(validateData(data), data);
+});
+
+test('custom templates and previews reject unknown document types before trying to render', async () => {
+  const template = presetCompanyTemplates().find(t => t.customTemplate)!;
+  for (const docType of ['order', 'constructor', '__proto__', ['quotation'], null]) {
+    assert.equal(validCustomTemplate({...template.customTemplate, docTypes: [docType]}), false);
+    await assert.rejects(previewCompanyTemplateRequest({template, docType, language: 'zh'}, new AbortController().signal),
+      {status: 400, message: '请选择这份单据可用的预览语言。'});
+  }
+});
+
+test('saved columns, layout widths and printed columns keep their different legacy limits', () => {
+  const data = seed(), quote = data.quotes[0], scheme = quote.schemes[0];
+  const columns = defaultProductColumns.filter(c => c.key !== 'model');
+  scheme.productColumns = [...columns, {key: 'custom-old key', label: 'Old', type: 'text'}];
+  assert.equal(validateQuote(quote), quote);
+  assert.doesNotThrow(() => validateLayoutOptions({columnWidths: {model: 0.25, 'custom-new': 8}}));
+  for (const key of ['custom-old key', 'hs']) {
+    assert.throws(() => validateLayoutOptions({columnWidths: {[key]: 1}}), {status: 400, message: '列宽字段无效'});
+  }
+  scheme.productColumns = columns.filter(c => c.key !== 'price');
+  assert.equal(validateData(data), data);
+  assert.throws(() => validateQuote(quote), {status: 400, message: '基础产品字段缺失'});
+  scheme.productColumns.push({key: 'hs', label: 'HS'});
+  assert.throws(() => validateQuote(quote), {status: 400, message: '产品字段无效'});
+});
+
+test('draft options can be incomplete, publishing checks all labels and printing checks the selected one first', () => {
+  const data = seed(), quote = data.quotes[0];
+  const field: Extra = {id: 'choice', label: '包装', type: 'select', value: 'box',
+    options: [{code: 'box', label: '纸箱'}, {code: 'bag', label: ' '}]};
+  data.templateDrafts = [{...data.templates[0], status: 'draft', fields: [field]}];
+  quote.extras = [field];
+  assert.equal(validateData(data), data);
+  assert.equal(validateQuote(quote), quote);
+  data.templates[0].fields = [field];
+  assert.throws(() => validateData(data), {status: 400, message: '发布模板下拉选项或默认代码无效'});
+  data.templates[0].fields = [];
+  quote.schemes[0].productColumns = [];
+  for (const code of ['bag', 'unknown']) {
+    field.value = code;
+    assert.equal(validateData(data), data);
+    assert.throws(() => validateQuote(quote), {status: 400, message: '下拉字段选项代码无效或缺少显示名称'});
+  }
 });
 
 function productLibraryWorkspace() {
@@ -151,14 +197,15 @@ test('workspace store preserves shared data on old saves and allows members to u
   let saved = old;
   let revision = 1;
   t.mock.method(store, 'migrate', async () => {});
-  t.mock.method(store, 'transaction', async fn => fn({query: async (sql: string, values: unknown[]) => {
+  const client = {query: async (sql: string, values: unknown[]) => {
     if (sql.startsWith('SELECT revision,data')) return {rows: [{revision, data: saved}]};
     if (sql.startsWith('UPDATE workspace_state')) {
       revision = values[1] as number;
       saved = values[2] as typeof old;
     }
     return {rows: []};
-  }}));
+  }};
+  t.mock.method(store, 'transaction', async (fn: (c: typeof client) => Promise<unknown>) => fn(client));
   t.mock.method(store.pool, 'query', async () => ({rows: [{revision, data: saved}]}));
   assert.deepEqual(await store.save(1, old, 'member'), {revision: 2, data: old});
   const shared = upsert({...old, productLibrary: [productLibraryWorkspace().library]},

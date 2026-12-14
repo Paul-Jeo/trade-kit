@@ -5,12 +5,17 @@ import assert from 'node:assert/strict';
 import {seed, type Quote} from './domain.ts';
 import {createOrder, englishIdentityAction, fillEnglishIdentity, setOrderTemplate} from './documents.ts';
 import {newCompany, saveCompany, upgradeCompanies, findCompany} from './companies.ts';
-import {allDocumentIssues, buildOrderArchive, orderExportDocuments} from './order-export.ts';
-import {previewJobs, supportsDocumentTranslation} from './order-preview.ts';
-import {languageTable, translationFields, entriesMatch, type Localization} from './localization.ts';
+import {allDocumentIssues, buildOrderArchive, orderExportDocuments} from './orders/export.ts';
+import {previewJobs, supportsDocumentTranslation} from './orders/preview.ts';
+import {contractLanguageName, languageTable, translationFields, entriesMatch, type Localization} from './localization.ts';
 import {phase5} from './features.ts';
 import {setPdfLayout} from './pdf-client.ts';
 import {unzipSync} from 'fflate';
+
+test('contract preview and file name describe the same language pair', () => {
+  const languages = ['zh', 'vi', 'en', 'es', 'de', 'fr'] as const;
+  assert.deepEqual(languages.map(contractLanguageName), ['中越对照', '中越对照', '中英对照', '中西对照', '中德对照', '中法对照']);
+});
 
 function workspace(english = {nameEn: 'Example Machinery Co., Ltd.', addressEn: '1 Industry Road'}) {
  const data = saveCompany(upgradeCompanies(seed()), {...newCompany(), id: 'company-x', name: '虚构机械有限公司', ...english});

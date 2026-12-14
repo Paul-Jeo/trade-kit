@@ -1,4 +1,4 @@
-import { currencyNames } from "../../src/domain.ts";
+import { currencyNames, fieldTypes } from "../../src/domain.ts";
 import { ApiError } from "../api-error.ts";
 import { parseImage } from "../images.ts";
 
@@ -62,7 +62,7 @@ export const extras = (v: any) => {
   for (const f of records(v, 100)) {
     keys(f, ["id", "label", "type", "value", "required", "columnKey", "showInPdf", "options"]);
     text(f.label);
-    if (!["text", "number", "date", "image", "select"].includes(f.type)) fail("字段类型无效");
+    if (!fieldTypes.includes(f.type)) fail("字段类型无效");
     f.type === "image" ? image(f.value) : text(f.value);
     if (f.required !== undefined) bool(f.required);
     if (f.showInPdf !== undefined) bool(f.showInPdf);

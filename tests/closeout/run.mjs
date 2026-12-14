@@ -1,4 +1,5 @@
 // Own cluster, random ports, frozen source, synthetic data. Never load .env.
+import {pgBin as defaultPgBin} from '../runtime.ts';
 import assert from 'node:assert/strict';
 import {mkdtemp, mkdir, cp, symlink, readFile, writeFile, readdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -11,7 +12,7 @@ import pg from 'pg';
 const project=fileURLToPath(new URL('../../',import.meta.url));
 const root=await mkdtemp(join(tmpdir(),'trade-kit-independent-closeout-'));
 const snapshot=join(root,'snapshot'), nonce=randomUUID(), dbName='acceptance_'+randomUUID().replaceAll('-','');
-const bin=process.env.CLOSEOUT_PG_BIN||'/opt/homebrew/opt/postgresql@17/bin';
+const bin=process.env.CLOSEOUT_PG_BIN||defaultPgBin;
 async function hashes(base){
  const result={};
  async function walk(path,relative){for(const e of await readdir(path,{withFileTypes:true})){if(['test-artifacts','artifacts','__pycache__'].includes(e.name))continue;const name=relative+'/'+e.name;if(e.isDirectory())await walk(join(path,e.name),name);else if(/\.(ts|tsx|sql|py|json|css|mjs)$/.test(e.name))result[name]=createHash('sha256').update(await readFile(join(path,e.name))).digest('hex');}}

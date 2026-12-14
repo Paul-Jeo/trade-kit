@@ -1,14 +1,14 @@
-import {CRM_STAGES, type CrmStage, type CrmTier, type Customer} from '../domain';
-import {create, disable, findSameName, restore, update} from '../customers';
-import {useStore} from '../store-context';
-import {CRM_STAGE_SHORT} from '../crm-model';
-import {bumpCustomerWriteEpoch, getCustomerOpSeq, nextCustomerOpSeq} from '../feishu-sync-state';
-import {mergeDrawerDraftChanges, overlayDeferredFeishuRecord} from './drafts';
-import {editCrm, patchCustomerCrm, pendingUpdate} from './writeback';
-import {toDraft, cleanDraft, type CustomerDraft} from './useCustomerDraft';
-import type {useFeishuSync} from './useFeishuSync';
-import type {PushUpdates} from './useFeishuWrites';
-import type {CustomerFilters} from './useCustomerFilters';
+import {CRM_STAGES, type CrmStage, type CrmTier, type Customer} from '../domain.ts';
+import {create, disable, findSameName, restore, update} from '../customers.ts';
+import {useStore} from '../store-context.ts';
+import {CRM_STAGE_SHORT} from './model.ts';
+import {bumpCustomerWriteEpoch, getCustomerOpSeq, nextCustomerOpSeq} from './feishu-sync-state.ts';
+import {mergeDrawerDraftChanges, overlayDeferredFeishuRecord} from './drafts.ts';
+import {editCrm, patchCustomerCrm, pendingUpdate} from './writeback.ts';
+import {toDraft, cleanDraft, type CustomerDraft} from './useCustomerDraft.ts';
+import type {useFeishuSync} from './useFeishuSync.ts';
+import type {PushUpdates} from './useFeishuWrites.ts';
+import type {CustomerFilters} from './useCustomerFilters.ts';
 
 type Change = {stage: CrmStage} | {tier: CrmTier};
 export type CustomerActions = ReturnType<typeof useCustomerActions>;

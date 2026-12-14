@@ -5,9 +5,9 @@ import {create as createCustomer, pickIntoOrder as pickCustomer} from './custome
 import {copyOrder, createOrder, defaultDocumentSettings, docTypes, documentView, emptyPacking, orderProduct} from './documents.ts';
 import {seed, totals, type DocType} from './domain.ts';
 import {phase4} from './features.ts';
-import {orderProblems, sectionOf} from './order-disclosure.ts';
-import {allDocumentIssues} from './order-export.ts';
-import {advanceToDeal, advanceToShipping, backTo, inferStage, orderStage, setBought, stageDocs, stageNewRow, stageProblems} from './order-stage.ts';
+import {orderProblems, sectionOf} from './orders/disclosure.ts';
+import {allDocumentIssues} from './orders/export.ts';
+import {advanceToDeal, advanceToShipping, backTo, inferStage, orderStage, setBought, stageDocs, stageNewRow, stageProblems} from './orders/stage.ts';
 import {create as createLibraryProduct, pickIntoOrder as pickProducts} from './product-library.ts';
 
 function order() {

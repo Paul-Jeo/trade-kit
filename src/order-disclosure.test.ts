@@ -2,8 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {seed, type QuoteIssue} from './domain.ts';
 import {createOrder, documentView, emptyPacking, packingSummary, docTypes} from './documents.ts';
-import {allDocumentIssues} from './order-export.ts';
-import {linkedSections, sectionOf, orderProblems, orderSection, orderIssueTarget, sellerDefaultOpen, tradeDefaultOpen, moreProductColumn, productDefaultOpen, productMoreDefaultOpen, packingDefaultOpen, productQuantity, feeVisible, feeBlurValue, findOrderControl, revealOrderControl} from './order-disclosure.ts';
+import {allDocumentIssues} from './orders/export.ts';
+import {linkedSections, sectionOf, orderProblems, orderSection, orderIssueTarget, sellerDefaultOpen, tradeDefaultOpen, moreProductColumn, productDefaultOpen, productMoreDefaultOpen, packingDefaultOpen, productQuantity, feeVisible, feeBlurValue, findOrderControl, revealOrderControl} from './orders/disclosure.ts';
 
 const order = () => { const d = seed(); return createOrder(d.templates[0], d); };
 const issue = (props: Omit<QuoteIssue, 'message'>): QuoteIssue => ({message: '请填写', ...props});

@@ -1,0 +1,4 @@
+{
+  "extends": "../tsconfig.json",
+  "include": ["../server/**/*.test.ts", "translation-budget/unit.test.ts"]
+}

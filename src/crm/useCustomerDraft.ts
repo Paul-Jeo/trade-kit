@@ -1,8 +1,8 @@
 import {useState} from 'react';
-import {CRM_STAGES, type Customer, type CustomerCrm} from '../domain';
-import type {CustomerInput as Draft} from '../customers';
-import {followLatestLog} from './drafts';
-import {useConfirmDiscard, useUnsavedChanges} from '../UnsavedChanges';
+import {CRM_STAGES, type Customer, type CustomerCrm} from '../domain.ts';
+import type {CustomerInput as Draft} from '../customers.ts';
+import {followLatestLog} from './drafts.ts';
+import {useConfirmDiscard, useUnsavedChanges} from '../UnsavedChanges.tsx';
 
 const emptyDraft = (): Draft => ({
   name: '', address: '', contact: '', phone: '', registration: '', email: '', note: '',

@@ -1,6 +1,6 @@
 # 本机 PostgreSQL 持久化
 
-当前批次保存工作区快照、不可变报价修订、图片原字节和 PDF 历史。接口见 [PERSISTENCE-API.md](PERSISTENCE-API.md)。第一批不接翻译 API。第二批增加本机会话、角色检查与模板版本约束，见 [TEAM-API.md](TEAM-API.md)。生产 Worker 尚未实现。
+PostgreSQL 保存工作区快照、不可变报价修订、图片原件和 PDF 历史。独立进程处理 PDF 和翻译任务。参见[保存约定](PERSISTENCE-API.md)、[任务约定](JOBS-API.md)和[可选账号模式](TEAM-API.md)。
 
 ## 启动
 

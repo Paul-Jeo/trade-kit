@@ -1,14 +1,16 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {columnsFor, addProductColumn, setProductField, moveColumn, reorderColumn, removeProductColumn, totals, schemeTotalLabel, seed, product, quoteIssues, company, quoteErrors} from './domain.ts';
-import {copyOrder, createOrder, docTypes, defaultDocumentSettings, orderProducts, orderRecordView, documentView, emptyPacking, formatMeasure, orderProduct, packingRow, packingSummary, orderLayout, orderLayoutIn, fillOrderZalo, fillSeller} from './documents.ts';
+import {boughtProducts, copyOrder, createOrder, docTypes, defaultDocumentSettings, orderDocumentTypes, orderProducts, orderRecordView, documentView, emptyPacking, formatMeasure, orderProduct, packingRow, packingSummary, orderLayout, orderLayoutIn, fillOrderZalo, fillSeller} from './documents.ts';
 import {companiesOf, findCompany, newCompany, saveCompany, updateCompany} from './companies.ts';
 import {companyVietnamese} from './company-vietnamese.ts';
-import {translationFields, applyTranslations} from './localization.ts';
+import {translationFields, applyTranslations, languageTable} from './localization.ts';
+import {phase4, phase5} from './features.ts';
+import {buildPublicOrderShare} from './share-view.ts';
 import {validateData} from '../server/validation.ts';
 import {legacyStageBaseline} from './order-stage-legacy.fixture.ts';
-import {orderRequirements} from './order-required.ts';
-import {orderProblems} from './order-disclosure.ts';
+import {orderRequirements} from './orders/required.ts';
+import {orderProblems} from './orders/disclosure.ts';
 
 function order() {
  const d=seed();d.documentSettings=defaultDocumentSettings(d.company);
@@ -97,6 +99,15 @@ test('each view checks only what it prints; the order header alone is checked as
  const {q:ok}=filled();for(const t of ['quotation','proforma','contract','commercial','packing'] as const)assert.deepEqual(quoteIssues(documentView(ok,t)),[],t);
  ok.doc!.prepayment='120';assert.ok(quoteIssues(documentView(ok,'contract')).some(i=>i.message.includes('预付款比例')));
 });
+test('contract validation agrees with the exact balance at both limits and for incomplete percentages', () => {
+ const {q}=filled();
+ for(const [paid,balance] of [['0','100'],['33.33','66.67'],['100','0'],['100.01',''],['-1',''],['1e1',''],['','']]){
+  q.doc!.prepayment=paid;
+  const contract=documentView(q,'contract');
+  assert.equal(contract.doc!.balance,balance,paid);
+  assert.equal(quoteIssues(contract).some(i=>i.quoteField==='预付款比例 %'),balance==='',paid);
+ }
+});
 test('packing rows round cartons up and derive weight and volume; overrides win',()=>{
  const p={...orderProduct(),quantity:'5001',packing:{...emptyPacking(),perCarton:'200',netPerCarton:'9.5',grossPerCarton:'11',length:'52',width:'42',height:'30'}};
  let r=packingRow(p);assert.equal(formatMeasure(r.value.cartons,'cartons'),'26');assert.equal(formatMeasure(r.value.netWeight,'netWeight'),'247.00');assert.equal(formatMeasure(r.value.volume,'volume'),'1.704');
@@ -180,6 +191,54 @@ test('quotation totals include every product while PI keeps only ordered product
  assert.equal(schemeTotalLabel(qt,false),'报价合计（600 瓶）');
  assert.equal(schemeTotalLabel(pi,false),'报价合计（100 瓶）');
  assert.equal(qt.products.length,2);
+});
+test('public shares keep ordered rows and apply freight and discount once with stages on or off', t=>{
+ const enabled=phase4.enabled;
+ t.after(()=>{phase4.enabled=enabled;});
+ for(const flag of [true,false]){
+  phase4.enabled=flag;
+  const {q}=filled(), s=q.schemes[0];
+  s.freight='30';s.discount='10';
+  const [first,second]=s.products;
+  assert.deepEqual(boughtProducts(s.products),[first]);
+  const share=(type:'quotation'|'proforma')=>{
+   const {lines,total}=buildPublicOrderShare(q,type);
+   return [lines.reduce((sum,line)=>sum+Number(line.quantity),0),total];
+  };
+  assert.deepEqual(share('quotation'),[600,'USD 570.00']);
+  assert.deepEqual(share('proforma'),[100,'USD 120.00']);
+  second.quoteOnly=false;
+  assert.deepEqual(share('quotation'),[600,'USD 570.00']);
+  assert.deepEqual(share('proforma'),[600,'USD 570.00']);
+  first.quoteOnly=second.quoteOnly=true;
+  assert.deepEqual(orderDocumentTypes(q),['quotation']);
+  s.products=[];
+  assert.deepEqual(orderDocumentTypes(q),docTypes);
+ }
+});
+test('public line and fee rounding follows the currency and preserves incomplete amounts',()=>{
+ const {q}=filled(), s=q.schemes[0];
+ s.products[0].quantity='1';
+ for(const [currency,price,amount,total] of [['USD','1.005','1.01','USD 2.02'],['VND','1000.5','1,001','VND 2,002']]){
+  q.currency=currency;s.products[0].price=price;s.fees=[{id:'fee',name:'Fee',amount:price}];
+  const share=buildPublicOrderShare(q,'proforma');
+  assert.deepEqual([share.lines[0].amount,share.fees[0].amount,share.total],[amount,amount,total]);
+ }
+ s.products[0].price='';s.fees[0].amount=' 1. ';
+ const incomplete=buildPublicOrderShare(q,'proforma');
+ assert.deepEqual([incomplete.lines[0].amount,incomplete.fees[0].amount,incomplete.total],['—','1.','—']);
+});
+test('foreign contract availability follows the switch without changing the saved document list', t=>{
+ const enabled=phase5.enabled;
+ t.after(()=>{phase5.enabled=enabled;});
+ for(const flag of [false,true]){
+  phase5.enabled=flag;
+  for(const language of languageTable){
+   const expected=flag || language.code==='zh' || language.code==='vi' ? docTypes : ['quotation','proforma','commercial','packing'];
+   assert.deepEqual(language.documents,expected,language.code);
+  }
+  assert.deepEqual(docTypes,['quotation','proforma','contract','commercial','packing']);
+ }
 });
 test('workspace accent defaults affect new orders and validate strictly',()=>{
  const {d,q}=order();const original=structuredClone(q.template);
@@ -334,7 +393,7 @@ test('a document template override isolates the affected PDF and resolves both l
  const {checkPdfLanguage} = await import('../server/pdf-api.ts');
  const {buildRenderInput} = await import('../server/render-input.ts');
  const {pdfKey} = await import('./pdf-client.ts');
- const {orderExportDocuments} = await import('./order-export.ts');
+ const {orderExportDocuments} = await import('./orders/export.ts');
  const {q,d} = order();
  Object.assign(q.company, {nameEn:'Example Seller', addressEn:'1 Industry Road'});
  const [formal, classic] = presetCompanyTemplates().map(t => copyCompanyTemplate(t, q.companyId!, t.name));

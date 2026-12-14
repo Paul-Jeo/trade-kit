@@ -1,7 +1,7 @@
 import { buildRenderInput, loadParamSheetImages } from './render-input.ts';
 import { canStampDocument } from "../src/companies.ts";
 import { readImageAssets, readTemplateXlsx } from './asset-store.ts';
-import type { Localization } from "../src/localization.ts";
+import { contractLanguageName, type Localization } from "../src/localization.ts";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile, mkdir, writeFile, rm } from "node:fs/promises";
@@ -12,7 +12,7 @@ import { ApiError } from "./api-error.ts";
 import { docTypeNames, type DocType, type Quote } from "../src/domain.ts";
 import { documentTemplate, orderLayout, orderLayoutIn } from "../src/documents.ts";
 import { customTemplateFor } from "../src/company-templates.ts";
-import { renderCustomTemplate, templatePython } from "./custom-template-engine.ts";
+import { renderCustomTemplate, templatePython } from "./templates/engine.ts";
 export const pdfRoot = resolve(
   process.env.QUOTE_PDF_ROOT || "output/pdf/generated",
 );
@@ -35,16 +35,15 @@ const glossaryRevisionsOf = (localization?: Localization) => {
 const exec = promisify(execFile);
 // Capture the code this process loaded, not just the Python files read at render
 // time. An old worker must not claim it renders with a newly loaded API pipeline.
-const pipeline = await Promise.all([
+export const renderSources = [
   "server/render-service.ts", "server/render-input.ts", "server/asset-store.ts", "src/localization.ts", "src/domain.ts",
   "server/storage/quote-content.ts", "server/images.ts",
   "src/company-vietnamese.ts", "src/companies.ts", "src/translation-numbers.ts",
   "src/quote-regions.ts", "src/documents.ts", "src/features.ts", "src/company-templates.ts",
-  "server/custom-template-engine.ts", "server/custom-template-builtins.ts", "server/custom-template-context.ts",
-  "server/custom-template-validation.ts",
-].map(async path => [path, hash(await readFile(resolve(path), "utf8"))]));
-// A contract file is named after its pair of languages: 中越对照, 中英对照 and so on.
-const contractShort = {vi: "越", en: "英", es: "西", de: "德", fr: "法"} as const;
+  "server/templates/engine.ts", "server/templates/builtins.ts", "server/templates/context.ts",
+  "server/templates/validation.ts",
+] as const;
+const pipeline = await Promise.all(renderSources.map(async path => [path, hash(await readFile(resolve(path), "utf8"))]));
 export async function rendererFingerprint(q?: Quote, view?: DocType) {
   const renderer = await readFile(resolve("server/pdf/render.py"));
   const style = await readFile(resolve("server/pdf/style-reference.json"));
@@ -189,7 +188,7 @@ export async function render(
       sealHash: effectiveSealHash,
       ...(localization ? {localizationId:localization.id,localizationVersion:localization.version} : {}),
       ...(glossaryRevisionsOf(localization).size ? {usesGlossary: true} : {}),
-      filename: view === "contract" ? `${docName}_${number.trim()}_中${contractShort[language === "zh" ? "vi" : language]}对照.pdf` : language === "vi" ? `${docName}_${number.trim()}_越南语版.pdf` : language === "zh" ? chinesePdfFilename(number, docName) : foreignPdfFilename(view!, number, language),
+      filename: view === "contract" ? `${docName}_${number.trim()}_${contractLanguageName(language)}.pdf` : language === "vi" ? `${docName}_${number.trim()}_越南语版.pdf` : language === "zh" ? chinesePdfFilename(number, docName) : foreignPdfFilename(view!, number, language),
       ...(view ? { view, number } : {}),
       url: `/api/pdf/${id}/quote.pdf`,
       downloadUrl: `/api/pdf/${id}/quote.pdf?download=1`,

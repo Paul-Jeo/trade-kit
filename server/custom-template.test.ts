@@ -10,15 +10,16 @@ import {upgradeCompanyWorkspace} from '../src/companies.ts';
 import {type CompanyTemplate, type DocType, initialWorkspace} from '../src/domain.ts';
 import {createOrder, setOrderTemplate} from '../src/documents.ts';
 import {authMiddleware} from './auth.ts';
-import {buildCustomTemplateContext, compileCustomHtml, customTemplateHtml, renderCustomTemplate, runTemplateProgram, sanitizeCustomHtml} from './custom-template-engine.ts';
-import {validCustomTemplate} from './custom-template-validation.ts';
+import {buildCustomTemplateContext} from './templates/context.ts';
+import {compileCustomHtml, customTemplateHtml, renderCustomTemplate, runTemplateProgram} from './templates/engine.ts';
+import {sanitizeCustomHtml, validCustomTemplate} from './templates/validation.ts';
 import {buildRenderInput} from './render-input.ts';
 import {cacheKey, pdfRoot, python, render, rendererFingerprint} from './render-service.ts';
 import {hash, quoteHash, store, Store, workspaceId} from './store.ts';
 import {templateXlsxHash, templateXlsxMime} from './asset-store.ts';
-import {importCompanyTemplate, prepareCompanyTemplateImport, templateImportMiddleware} from './template-import-api.ts';
-import {sampleOrder} from './template-preview-api.ts';
-import {mapWorkbook, type WorkbookCell} from './template-import-mapping.ts';
+import {importCompanyTemplate, prepareCompanyTemplateImport, templateImportMiddleware} from './templates/import-api.ts';
+import {sampleOrder} from './templates/preview-api.ts';
+import {mapWorkbook, type WorkbookCell} from './templates/import-mapping.ts';
 import {validateData} from './validation.ts';
 
 const signal = () => new AbortController().signal;
@@ -157,7 +158,7 @@ test('F6: all factory quotation layouts print unit totals, including quote-only 
     order.schemes[0].products[1].unit = '件';
     const mixed = context('quotation');
     assert.equal(mixed.totals.quantitySummary, '2 箱 / 3 件');
-    const {builtinHtml} = await import('./custom-template-builtins.ts');
+    const {builtinHtml} = await import('./templates/builtins.ts');
     assert.match(compileCustomHtml(builtinHtml[('factory-' + id) as keyof typeof builtinHtml])(mixed), /合计[^<]*(?:<[^>]+>[^<]*){0,5}2 箱 \/ 3 件/);
   }
 });
@@ -209,7 +210,7 @@ test('F8: workspace saves deduplicate a large legacy workbook in all 15 order sn
       return {rows: []};
     },
   };
-  t.mock.method(db, 'transaction', async action => action(client as never));
+  t.mock.method(db, 'transaction', async (action: (c: typeof client) => Promise<unknown>) => action(client));
   const saved = await db.save(0, data);
   assert.equal(inserts, 1);
   assert.equal(upgraded, 1);
@@ -246,7 +247,7 @@ test('HTML templates escape order data, restrict images and reject active or ext
     '<style>@import "https://example.invalid/a.css";</style>', '<p OnClick ="javascript:foo()">x</p>',
     '<img src="//example.invalid/a.png">', '<img src="data:image/svg+xml;base64,AA==">', '<p title="javascript:foo()">x</p>',
     '<style>p{background:image-set("https://example.invalid/a.png" 1x)}</style>']) {
-    assert.throws(() => sanitizeCustomHtml(source), undefined, source);
+    assert.throws(() => sanitizeCustomHtml(source), Error, source);
   }
   assert.doesNotThrow(() => sanitizeCustomHtml(`<style>div{background:url(${image})}</style><img src="${image}">`));
   assert.equal(validCustomTemplate({engine: 'html', sourceKind: 'imported-pdf', html: 'x'.repeat(300 * 1024 + 1)}), false);
@@ -273,7 +274,7 @@ test('the PDF worker registers the selected custom document snapshot and its pre
   setOrderTemplate(order, custom, 'proforma');
   const fingerprint = await rendererFingerprint(order, 'proforma');
   const key = cacheKey(order, fingerprint, undefined, 'proforma');
-  const register = t.mock.method(store, 'register', async (actualKey, _order, manifest, files, role) => {
+  const checkFiles: Store['register'] = async (actualKey, _order, manifest, files, role) => {
     assert.equal(actualKey, key);
     assert.equal(role, 'worker');
     assert.equal(manifest.rendererHash, fingerprint);
@@ -284,7 +285,8 @@ test('the PDF worker registers the selected custom document snapshot and its pre
     assert.equal(files['page-1.png'].subarray(1, 4).toString(), 'PNG');
     assert.ok(files['manifest.json']);
     return manifest;
-  });
+  };
+  const register = t.mock.method(store, 'register', checkFiles);
   const manifest = await render(order, key, fingerprint, {id: 'test-job', token: 'test-lease'}, signal(), undefined, 'proforma');
   t.after(() => rm(join(pdfRoot, manifest.id), {recursive: true, force: true}));
   assert.equal(register.mock.callCount(), 1);

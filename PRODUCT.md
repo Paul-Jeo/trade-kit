@@ -2,6 +2,8 @@
 
 <!-- impeccable:product-schema 1 -->
 
+Design context for the workspace. See [current product requirements](docs/REQUIREMENTS.md) for supported workflows and languages.
+
 ## Platform
 
 web
@@ -13,7 +15,7 @@ web
 
 ## Product Purpose
 
-Trade Kit (外贸全流程工作台) unifies foreign-trade CRM and the 5-in-1 export document engine into a single web workspace: from tracking leads across a 7-stage funnel, logging follow-ups, and checking PV FOB pricing redlines, to one-click order creation, multi-language translation (`zh` / `en` / `vi`), formal PDF generation, and clean external quotation sharing.
+Trade Kit (外贸全流程工作台) helps export teams track leads, log follow-ups, check PV FOB pricing, create orders, translate documents, generate PDFs and share quotations with customers.
 
 Success means:
 - One workspace replaces jumping between Feishu Base CRM and a separate quotation tool without losing a single CRM capability or document feature.
@@ -22,7 +24,7 @@ Success means:
 
 ## Positioning
 
-Purpose-built for small, high-velocity Chinese export teams doing real container-level B2B trade: combines full Feishu-grade 7-stage CRM + A/B/C/D priority tiering with multi-company bilingual/trilingual formal trade document generation and read-only customer quotation links — without SaaS bloat or local-bridge fragile inbox hacks.
+Small export teams use the workspace to track seven sales stages, prioritize customers by tier, issue multilingual documents for several companies and send read-only quotation links.
 
 ## Operating Context
 

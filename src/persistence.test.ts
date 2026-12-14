@@ -55,7 +55,7 @@ test('explicit recovery gives removed historical quotes a stable new identity',(
 });
 test('two editors save different quotes with quote-level bases and stale PUT cannot overwrite peers',async()=>{
  const d=seed();d.quotes.push({...structuredClone(d.quotes[0]),id:'second'});let remote={revision:1,data:d};const methods:string[]=[];
- const request:typeof fetch=async(url,options)=>{
+ const request:typeof fetch=async(_url,options)=>{
   if(!options)return response(structuredClone(remote));methods.push(options.method!);const body=JSON.parse(options.body as string);
   if(options.method==='PATCH'){const old=remote.data.quotes.find(q=>q.id===body.quote.id)!;if(old.revision!==body.baseRevision)return response({error:'conflict'},409);remote={revision:remote.revision+1,data:{...remote.data,quotes:remote.data.quotes.map(q=>q.id===body.quote.id?body.quote:q)}};return response({quote:body.quote,workspaceRevision:remote.revision});}
   if(body.baseRevision!==remote.revision)return response({error:'workspace conflict'},409);remote={revision:remote.revision+1,data:body.data};return response(remote);

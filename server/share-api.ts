@@ -1,14 +1,11 @@
 import {defineApi, jsonReply, readSubmission} from './api-plugin.ts';
-import {docTypes} from '../src/company-templates.ts';
 import {randomBytes} from "node:crypto";
 import type {Connect} from "vite";
-import type {DocType, Quote} from "../src/domain.ts";
+import {isDocType, type DocType, type Quote} from "../src/domain.ts";
 import {buildPublicOrderShare, publicShareIssues} from "../src/share-view.ts";
 import {openAccess, requestUser, checkOrigin} from "./auth.ts";
 import {store, workspaceId} from "./store.ts";
 import {ApiError} from "./api-error.ts";
-
-const VALID_DOC_TYPES = new Set<DocType>(docTypes);
 
 export function shareMiddleware(): Connect.NextHandleFunction {
   return async (req, res, next) => {
@@ -35,7 +32,7 @@ export function shareMiddleware(): Connect.NextHandleFunction {
       if (req.method !== "POST") return reply(405, {error: "不支持这个操作"});
       checkOrigin(req, "不允许跨站创建分享链接", "当前来源无法创建分享链接");
       const parsed = await readSubmission(req, 64 * 1024);
-      const docType: DocType = VALID_DOC_TYPES.has(parsed?.docType) ? parsed.docType : "quotation";
+      const docType: DocType = isDocType(parsed?.docType) ? parsed.docType : "quotation";
       const expectedRevision = Number.isSafeInteger(parsed?.expectedRevision) ? parsed.expectedRevision : undefined;
 
       const orderId = decodeURIComponent(createMatch![1]);

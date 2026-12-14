@@ -1,3 +1,4 @@
+import {apiTestConfig, pgBin as bin} from '../tests/runtime.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -11,11 +12,10 @@ import {seed} from '../src/domain.ts';
 import {upgradeCompanyWorkspace} from '../src/companies.ts';
 import {createOrder} from '../src/documents.ts';
 import {create as createCustomer, pickIntoOrder} from '../src/customers.ts';
-import {createCrmLog} from '../src/crm-model.ts';
+import {createCrmLog} from '../src/crm/logs.ts';
 
 test('public share isolation, expectedRevision guard, CRM persistence, and Feishu cache endpoint', async () => {
   const tmp = await mkdtemp(join(tmpdir(), 'trade-kit-share-crm-'));
-  const bin = process.env.QUOTE_PG_BIN || '/opt/homebrew/opt/postgresql@17/bin';
   const cluster = join(tmp, 'cluster');
   const socket = netServer();
   await new Promise<void>(ok => socket.listen(0, '127.0.0.1', ok));
@@ -50,10 +50,8 @@ test('public share isolation, expectedRevision guard, CRM persistence, and Feish
     const {shareApi} = await import('./share-api.ts');
     const {crmSyncApi} = await import('./crm-sync-api.ts');
     server = await createServer({
-      configFile: false,
+      ...apiTestConfig,
       plugins: [authApi(), stateApi(), shareApi(), crmSyncApi()],
-      server: {host: '127.0.0.1', port: 0},
-      logLevel: 'error',
     });
     await server.listen();
     const base = `http://127.0.0.1:${server.httpServer.address().port}`;

@@ -1,7 +1,7 @@
 import {createContext, useContext} from 'react';
-import type {Customer, Data, Quote} from './domain';
-import {allDocumentIssues} from './order-export';
-import type {Notify} from './ui-interactions';
+import type {Customer, Data, Quote} from './domain.ts';
+import {allDocumentIssues} from './orders/export.ts';
+import type {Notify} from './ui-interactions.ts';
 
 export type Context = {
   data: Data;

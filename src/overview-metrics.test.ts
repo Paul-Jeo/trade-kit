@@ -4,9 +4,9 @@ import {seed, type Quote} from './domain.ts';
 import {createOrder} from './documents.ts';
 import {upgradeCompanyWorkspace} from './companies.ts';
 import {create as createCustomer, pickIntoOrder} from './customers.ts';
-import {advanceToDeal, advanceToShipping, backTo} from './order-stage.ts';
+import {advanceToDeal, advanceToShipping, backTo} from './orders/stage.ts';
 import {computeOverviewMetrics, formatCurrencyBuckets, orderStageAmount} from './overview-metrics.ts';
-import {filterCustomerSummaries, summarizeCustomers} from './customer-views.ts';
+import {filterCustomerSummaries, summarizeCustomers} from './crm/customer-views.ts';
 
 test('overview metrics aggregate current company orders accurately by stage and month', () => {
   const data = upgradeCompanyWorkspace(seed());

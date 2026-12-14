@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {layoutLanguages} from './companies.ts';
-import {previewLanguage} from './order-preview.ts';
+import {previewLanguage} from './orders/preview.ts';
 
 test('preview keeps legacy language precedence and falls back to Chinese when unavailable', () => {
   const formal = layoutLanguages('formal');

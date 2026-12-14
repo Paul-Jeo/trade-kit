@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {currentRenderer, python, render} from '../tests/freeze/helpers.ts';
 import {sealPdfCases, sealPdfInput, sealOrder, sealLocalization} from './seal-pdf.fixture.ts';
@@ -58,7 +59,7 @@ const last = (pages: Page[]) => pages.at(-1)!;
 const near = (actual:number, expected:number) => Math.abs(actual - expected) < 0.02;
 
 test('each supported PDF keeps its page count and draws only the seller seal above its own footer', () => {
-  const dir = mkdtempSync(join(process.cwd(), '.seal-geometry-'));
+  const dir = mkdtempSync(join(tmpdir(), 'seal-geometry-'));
   const previousScale = process.env.QUOTE_PREVIEW_SCALE;
   process.env.QUOTE_PREVIEW_SCALE = '0.25';
   const cases = [
@@ -209,7 +210,7 @@ test('PDF endpoints and worker use one seal snapshot per job without invalidatin
   t.mock.method(store,'migrate',async()=>{});
   t.mock.method(store.pool,'query',query);
   t.mock.method(store,'transaction',async (run:Function)=>run({query}));
-  const dir = mkdtempSync(join(process.cwd(),'.seal-api-'));
+  const dir = mkdtempSync(join(tmpdir(), 'seal-api-'));
   const previousRoot = process.env.QUOTE_PDF_ROOT, previousAccess = process.env.QUOTE_OPEN_ACCESS;
   process.env.QUOTE_PDF_ROOT=dir;process.env.QUOTE_OPEN_ACCESS='1';
   const {createApi} = await import('./api.ts');

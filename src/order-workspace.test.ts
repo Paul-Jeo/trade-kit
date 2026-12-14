@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {initialWorkspace, totals} from './domain.ts';
-import {createOrder, docTypes, documentView, orderProduct, packingSummary} from './documents.ts';
+import {initialWorkspace, orderStages, totals} from './domain.ts';
+import {boughtProducts, createOrder, docTypes, documentView, orderProduct, packingSummary} from './documents.ts';
 import {upgradeCompanyWorkspace} from './companies.ts';
-import {editQuote} from './order-interactions.ts';
-import {markOrderPreviewed, previewJobs} from './order-preview.ts';
-import {documentSections, orderProblems, orderSection} from './order-disclosure.ts';
-import {stageDocs, stageOrder, stageProblems} from './order-stage.ts';
-import {allDocumentIssues} from './order-export.ts';
+import {editQuote} from './orders/interactions.ts';
+import {markOrderPreviewed, previewJobs} from './orders/preview.ts';
+import {documentSections, orderProblems, orderSection} from './orders/disclosure.ts';
+import {stageDocs, stageOrder, stageProblems} from './orders/stage.ts';
+import {allDocumentIssues} from './orders/export.ts';
 
 function workspace() {
   const data = upgradeCompanyWorkspace(initialWorkspace());
@@ -56,6 +56,7 @@ test('a late PDF cannot mark a newer revision or another order as previewed', ()
 test('precomputed same-render issues match fresh checks across stages and never cache stale mutations', () => {
   assert.deepEqual(documentSections.map(([type]) => orderSection(type)), docTypes);
   assert.deepEqual(stageOrder, ['quote', 'deal', 'shipping']);
+  assert.equal(stageOrder, orderStages);
   assert.deepEqual(stageOrder.flatMap(stage => stageDocs[stage]), docTypes);
   assert.equal(orderSection('seller'), 'buyer');
   const [q] = workspace().quotes;
@@ -92,7 +93,7 @@ test('mixed quote-only order totals keep quotation at 570 and PI at 120 until qu
     s.discount = '10';
   });
   const [order] = edited.quotes;
-  const boughtScheme = {...order.schemes[0], products: order.schemes[0].products.filter(p => !p.quoteOnly)};
+  const boughtScheme = {...order.schemes[0], products: boughtProducts(order.schemes[0].products)};
   assert.equal(totals(documentView(order, 'quotation').schemes[0], 'USD').total.toFixed(2), '570.00');
   assert.equal(totals(documentView(order, 'proforma').schemes[0], 'USD').total.toFixed(2), '120.00');
   assert.equal(totals(boughtScheme, 'USD').total.toFixed(2), '120.00');

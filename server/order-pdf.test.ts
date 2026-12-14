@@ -1,7 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
-import {tmpdir, homedir} from 'node:os';
+import {tmpdir} from 'node:os';
+import {templatePython as python} from './templates/engine.ts';
 import {join, resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {seed, orderProductColumns, defaultProductColumns, addProductColumn, setProductField, quoteErrors} from '../src/domain.ts';
@@ -99,7 +100,7 @@ test('all five validated order views produce real PDFs without a database', () =
       assert.deepEqual(quoteErrors(documentView(q, view)), []);
       const input = buildRenderInput(q, layout, view === 'contract' ? localization : undefined, view);
       const dest = join(dir, layout, view, 'quote.pdf');
-      const result = spawnSync(process.env.QUOTE_PYTHON || join(homedir(), '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3'), [resolve('server/pdf/render.py'), dest], {input: JSON.stringify(input), encoding: 'utf8', timeout: 60000});
+      const result = spawnSync(python, [resolve('server/pdf/render.py'), dest], {input: JSON.stringify(input), encoding: 'utf8', timeout: 60000});
       assert.equal(result.status, 0, `${view}: ${result.error ?? result.stderr}`);
       assert.ok(JSON.parse(result.stdout).pageCount > 0, view);
       assert.equal(readFileSync(dest).subarray(0, 5).toString(), '%PDF-', view);
@@ -142,7 +143,7 @@ test('orders of a newly added company render with the mainland registration labe
  try{
   for(const layout of ['formal','dongming'] as const)for(const view of ['quotation','proforma'] as const){
    const dest=join(dir,layout,view,'quote.pdf');
-   const result=spawnSync(process.env.QUOTE_PYTHON||join(homedir(),'.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3'),[resolve('server/pdf/render.py'),dest],{input:JSON.stringify(buildRenderInput(q,layout,undefined,view)),encoding:'utf8',timeout:60000});
+   const result=spawnSync(python,[resolve('server/pdf/render.py'),dest],{input:JSON.stringify(buildRenderInput(q,layout,undefined,view)),encoding:'utf8',timeout:60000});
    assert.equal(result.status,0,`${layout} ${view}: ${result.stderr}`);
   }
  }finally{rmSync(dir,{recursive:true,force:true});}

@@ -1,5 +1,5 @@
 import {createContext, useContext, useEffect, useState, type ReactNode} from 'react';
-import {setClientModeFlag} from './feishu-sync-state';
+import {setClientModeFlag} from './crm/feishu-sync-state';
 
 const STORAGE_KEY = 'trade-os-presentation-mode';
 

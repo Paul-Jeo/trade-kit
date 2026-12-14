@@ -3,13 +3,42 @@ import assert from 'node:assert/strict';
 import {copyCompanyTemplate, presetCompanyTemplates} from './company-templates.ts';
 import {
   canUseStaticLightbox,
+  fetchTemplatePreviewImages,
+  fetchTemplatePreviewPdf,
   templateAccentApplicable,
   templateCoverUrl,
   templateDocSummary,
   templateKindLabel,
   templateLayoutControlsApplicable,
   templatePrimaryDoc,
-} from './template-thumbnails.ts';
+} from './templates/thumbnails.ts';
+
+test('template images survive a failed PDF download and both formats can retry', async t => {
+  const template = presetCompanyTemplates()[0];
+  const {signal} = new AbortController();
+  const pages = [{width: 500, height: 700, src: 'sample'}];
+  const replies = [
+    Response.json({error: '模板资料不完整'}, {status: 400}), Response.json({pages}),
+    new Response('', {status: 503}), new Response('sample PDF'), Response.json({pages: []}),
+  ];
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, '/api/template-preview');
+    assert.equal(init.signal, signal);
+    const {format, language} = JSON.parse(String(init.body));
+    calls.push(`${format}-${language}`);
+    return replies.shift()!;
+  });
+  const images = () => fetchTemplatePreviewImages(template, 'quotation', 'zh', signal);
+  const pdf = () => fetchTemplatePreviewPdf(template, 'quotation', 'zh', signal);
+  await assert.rejects(images, /模板资料不完整/);
+  assert.deepEqual(await images(), pages);
+  await assert.rejects(pdf, /示例 PDF 没有生成/);
+  assert.deepEqual(await images(), pages);
+  assert.equal(await (await pdf()).text(), 'sample PDF');
+  await assert.rejects(fetchTemplatePreviewImages(template, 'quotation', 'vi', signal), /示例预览没有生成/);
+  assert.deepEqual(calls, ['images-zh', 'images-zh', 'pdf-zh', 'pdf-zh', 'images-vi']);
+});
 
 test('builtin presets resolve to static A4 thumbnails and high-res sheets', () => {
   const presets = presetCompanyTemplates();

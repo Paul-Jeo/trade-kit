@@ -2,8 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import sharp from "sharp";
 import { execFileSync } from "node:child_process";
-import { join } from "node:path";
-import { homedir } from "node:os";
+import { templatePython as python } from "./templates/engine.ts";
 import {
   normalizeImage,
   parseImage,
@@ -127,12 +126,6 @@ test("10 MiB original boundary decodes while animated WebP is rejected", async (
     (await normalizeImage("image/jpeg", boundary)).original.size,
     10 * 1024 * 1024,
   );
-  const python =
-    process.env.QUOTE_PYTHON ||
-    join(
-      homedir(),
-      ".cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3",
-    );
   const animated = execFileSync(python, [
     "-c",
     "from PIL import Image; import io,sys; b=io.BytesIO(); Image.new('RGB',(2,2),'red').save(b,format='WEBP',save_all=True,append_images=[Image.new('RGB',(2,2),'blue')],duration=100,loop=0);sys.stdout.buffer.write(b.getvalue())",

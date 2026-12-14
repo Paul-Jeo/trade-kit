@@ -4,7 +4,7 @@ import {useStore} from '../store-context';
 import {Btn, Modal} from '../ui';
 import {createCrmLog, upsertFollowup} from './logs';
 import {patchCustomerCrm} from './writeback';
-import {bumpCustomerWriteEpoch, bumpFeishuSyncEpoch} from '../feishu-sync-state';
+import {bumpCustomerWriteEpoch, bumpFeishuSyncEpoch} from './feishu-sync-state';
 import type {Notify} from '../ui-interactions';
 import {readableError} from '../ui-errors';
 import {saveFeishuLog} from './feishu-client';

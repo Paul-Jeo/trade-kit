@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {dateRange, filterOrders, defaultDateFilter, readDateFilter, saveDateFilter} from './order-records.ts';
+import {dateRange, filterOrders, defaultDateFilter, readDateFilter, saveDateFilter} from './orders/records.ts';
 import {seed, columnsFor, addProductColumn, removeProductColumn, setProductField, reorderColumn, today} from './domain.ts';
 import {createOrder, orderProduct, documentView} from './documents.ts';
 const now = new Date('2026-10-23T23:30:00+08:00');
@@ -77,7 +77,7 @@ test('shared product columns support upward/downward moves, typed additions and 
   removeProductColumn(s, 'name'); assert.ok(columnsFor(s).some(c => c.key === 'name'));
 });
 test('records list only the current company\'s orders; old orders follow their seller', async () => {
-  const {companyOrders} = await import('./order-records.ts');
+  const {companyOrders} = await import('./orders/records.ts');
   const {upgradeCompanies, newCompany, saveCompany} = await import('./companies.ts');
   const data = saveCompany(upgradeCompanies(seed()), {...newCompany(), id: 'company-x', name: '虚构机械有限公司'});
   const glass = createOrder(data.templates[0], data, 'dongming'), trading = createOrder(data.templates[0], data, 'dongming'), machine = createOrder(data.templates[0], data, 'company-x');

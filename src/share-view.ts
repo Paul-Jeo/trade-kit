@@ -1,5 +1,4 @@
-import Decimal from 'decimal.js';
-import {digits, docTypeNames, lineAmount, money, quoteIssues, totals, validDecimal, type DocType, type Quote, type QuoteIssue} from './domain.ts';
+import {docTypeNames, lineAmount, money, quoteIssues, totals, validDecimal, type DocType, type Quote, type QuoteIssue} from './domain.ts';
 import {documentView} from './documents.ts';
 
 export type PublicOrderLine = {
@@ -90,7 +89,6 @@ export function buildPublicOrderShare(q: Quote, docType: DocType = 'quotation'):
   const omitTradeSummary = docType === 'quotation' && terms.length > 0;
 
   const lines: PublicOrderLine[] = scheme.products.map((p, idx) => {
-    const amt = showAmount ? lineAmount(p, cur) : null;
     const model = p.model.trim();
     const spec = p.spec.trim();
     const quantity = p.quantity.trim();
@@ -103,21 +101,18 @@ export function buildPublicOrderShare(q: Quote, docType: DocType = 'quotation'):
       ...(showQuantity ? {quantity} : {}),
       ...(showUnit ? {unit} : {}),
       ...(showUnitPrice ? {unitPrice: p.price.trim()} : {}),
-      ...(showAmount ? {amount: amt !== null ? money(amt, cur) : '—'} : {}),
+      ...(showAmount ? {amount: money(lineAmount(p, cur), cur)} : {}),
     };
   });
 
   const fees: {name: string; amount: string}[] = [];
+  const discount = !hideTotal && computed.discount.gt(0) ? money(computed.discount, cur) : '';
   if (!hideTotal) {
-    const places = digits(cur);
     for (const f of scheme.fees) {
       if (!f.name.trim() && !f.amount.trim()) continue;
-      const rounded = validDecimal(f.amount)
-        ? new Decimal(f.amount || '0').toDecimalPlaces(places, Decimal.ROUND_HALF_UP)
-        : null;
       fees.push({
         name: f.name.trim() || 'Additional Fee',
-        amount: rounded !== null ? money(rounded, cur) : f.amount.trim(),
+        amount: validDecimal(f.amount) ? money(f.amount, cur) : f.amount.trim(),
       });
     }
     if (computed.freight.gt(0)) {
@@ -126,9 +121,7 @@ export function buildPublicOrderShare(q: Quote, docType: DocType = 'quotation'):
     if (computed.insurance.gt(0)) {
       fees.push({name: 'Insurance', amount: money(computed.insurance, cur)});
     }
-    if (computed.discount.gt(0)) {
-      fees.push({name: 'Discount', amount: `-${money(computed.discount, cur)}`});
-    }
+    if (discount) fees.push({name: 'Discount', amount: `-${discount}`});
   }
 
   return {
@@ -163,7 +156,7 @@ export function buildPublicOrderShare(q: Quote, docType: DocType = 'quotation'):
     },
     lines,
     fees,
-    discount: hideTotal || !computed.discount.gt(0) ? '' : money(computed.discount, cur),
+    discount,
     ...(hideTotal
       ? {}
       : {total: !computed.invalid && computed.total.isFinite() ? `${cur} ${money(computed.total, cur)}` : '—'}),

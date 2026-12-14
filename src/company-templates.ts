@@ -1,6 +1,7 @@
-import {docTypeNames, orderProductColumns, uid, type CompanyDefaults, type CompanyProfile, type CompanyTemplate, type ContractDefaults, type Data, type DocTemplate, type DocType} from './domain.ts';
+import {docTypeNames, dongmingLanguages, orderProductColumns, uid, validCustomColumnKey, type CompanyDefaults, type CompanyProfile, type CompanyTemplate, type ContractDefaults, type Data, type DocTemplate, type DocType} from './domain.ts';
 
 export const docTypes = Object.keys(docTypeNames) as DocType[];
+export const nonContractDocTypes = docTypes.filter(type => type !== 'contract');
 const fixed = () => ({zh: '', vi: ''});
 export const emptyContractDefaults = (): ContractDefaults => ({place: fixed(), latePolicy: fixed(), law: fixed(), forum: fixed(), prepayment: '', inspectionDays: ''});
 export const defaultCompanyDefaults = (): CompanyDefaults => ({
@@ -35,8 +36,8 @@ function preset(layout: CompanyTemplate['layout'], name: string): CompanyTemplat
     bankId: '', trade, contract: emptyContractDefaults(), docs: defaultDocs(layout, quotationTerms), labels: {}};
 }
 export const factoryTemplates = {
-  'factory-grid': {name: '工厂全网格标准版', description: '全网格排版，适合报价、收款和出货', docTypes: ['quotation', 'proforma', 'commercial', 'packing']},
-  'factory-pi': {name: '工厂实战简洁版', description: '突出公司抬头、价格、折扣和收款信息', docTypes: ['quotation', 'proforma', 'commercial', 'packing']},
+  'factory-grid': {name: '工厂全网格标准版', description: '全网格排版，适合报价、收款和出货', docTypes: [...nonContractDocTypes]},
+  'factory-pi': {name: '工厂实战简洁版', description: '突出公司抬头、价格、折扣和收款信息', docTypes: [...nonContractDocTypes]},
   'factory-spec': {name: '机械图文参数报价版', description: '产品照片和参数并排，适合机械与成套设备报价', docTypes: ['quotation']},
 } satisfies Record<string, {name: string; description: string; docTypes: DocType[]}>;
 
@@ -65,7 +66,7 @@ export function companyTemplateProblems(template: CompanyTemplate, company?: Com
   if (company && template.companyId !== company.id) problems.push('模板不属于这家公司');
   if (company && template.bankId && !company.banks?.some(bank => bank.id === template.bankId)) problems.push('请选择本公司的收款账号');
   if (company?.defaultTemplateId === template.id && template.disabled) problems.push('请先换一份默认模板');
-  if (!template.customTemplate && template.layout === 'dongming' && !['zh', 'vi'].includes(template.language)) problems.push('东明经典版式只有中文和越南文');
+  if (!template.customTemplate && template.layout === 'dongming' && !dongmingLanguages.includes(template.language)) problems.push('东明经典版式只有中文和越南文');
   for (const type of docTypes) {
     const doc = template.docs[type];
     if (doc && 'layout' in doc && (type !== 'quotation' || (doc.layout !== undefined && doc.layout !== 'paramSheet')))
@@ -81,7 +82,7 @@ export function companyTemplateProblems(template: CompanyTemplate, company?: Com
 
 export const validTemplateColumn = (type: DocType, key: string) => type === 'packing'
   ? packingColumns.some(([k]) => k === key)
-  : orderProductColumns.some(c => c.key === key) || /^custom-[\w-]{1,190}$/.test(key);
+  : orderProductColumns.some(c => c.key === key) || validCustomColumnKey(key);
 
 export function saveCompanyTemplate(data: Data, value: CompanyTemplate): Data {
   const company = data.companies?.find(c => c.id === value.companyId);

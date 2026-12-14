@@ -1,4 +1,5 @@
 // Explicit live Gemini smoke check: synthetic data in an isolated database. No automatic retries.
+import {pgBin as bin} from '../runtime.ts';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -10,7 +11,7 @@ import pg from 'pg';
 import {seed} from '../../src/domain.ts';
 const dir=await mkdtemp(join(tmpdir(),'trade-kit-gemini-isolated-'));
 const evidence=resolve('.local/gemini-live-check/'+new Date().toISOString().replaceAll(':','-'));await mkdir(evidence,{recursive:true});
-const bin=process.env.QUOTE_PG_BIN||'/opt/homebrew/opt/postgresql@17/bin';const cluster=join(dir,'cluster');
+const cluster=join(dir,'cluster');
 const socket=createServer();await new Promise<void>(r=>socket.listen(0,'127.0.0.1',r));const port=(socket.address() as any).port;await new Promise<void>(r=>socket.close(()=>r()));assert.notEqual(port,55432);
 execFileSync(join(bin,'initdb'),['-D',cluster,'--auth-local=trust','--auth-host=trust'],{stdio:'ignore'});
 execFileSync(join(bin,'pg_ctl'),['-D',cluster,'-l',join(dir,'postgres.log'),'-o',`-h 127.0.0.1 -p ${port}`,'-w','start'],{stdio:'ignore'});

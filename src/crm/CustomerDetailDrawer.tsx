@@ -1,12 +1,12 @@
 import {Link} from 'react-router-dom';
 import {ArrowSquareOut, Receipt, X} from '@phosphor-icons/react';
-import {CRM_TIERS, currencyNames, type CrmStage, type CrmTier, type CrmFollowupLog, type Customer, type CustomerCrm, type Language} from '../domain';
+import {CRM_STAGES, CRM_TIERS, currencyNames, type CrmStage, type CrmTier, type CrmFollowupLog, type Customer, type CustomerCrm, type Language} from '../domain';
 import {languages, languageNames} from '../companies';
 import {Btn, preventImeSubmit} from '../ui';
-import {stageNames} from '../OrderStage';
-import type {CustomerSummary} from '../customer-views';
-import {CRM_STAGES, CRM_TIER_LABELS, isArchivedCrm, isSafeExternalUrl} from '../crm-model';
+import {stageNames} from '../orders/OrderStage';
 import type {CustomerInput as Draft} from '../customers';
+import type {CustomerSummary} from './customer-views';
+import {CRM_TIER_LABELS, isArchivedCrm, isSafeExternalUrl} from './model';
 
 export function CustomerDetailDrawer({
   draft, setDraft, isNew, customer, summary, logs, dirty, clientMode,

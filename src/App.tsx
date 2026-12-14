@@ -12,8 +12,8 @@ import {CompanyContext, readCurrentCompany, resolveCurrentCompany, saveCurrentCo
 import {orderLayoutIn, orderPath} from './documents';
 import {company as initialCompany, type Quote} from './domain';
 import {phase2, phase3} from './features';
-import {allDocumentIssues} from './order-export';
-import {editQuote} from './order-interactions';
+import {allDocumentIssues} from './orders/export';
+import {editQuote} from './orders/interactions';
 import {setPdfLayout} from './pdf-client';
 import {PresentationModeProvider, usePresentationMode} from './presentation-mode';
 import {Store, useStore} from './store-context';
@@ -27,9 +27,9 @@ const OverviewPage = lazy(() => import('./OverviewPage').then(m => ({default: m.
 const RecordsPage = lazy(() => import('./orders/RecordsPage').then(m => ({default: m.RecordsPage})));
 const ProductLibraryPage = lazy(() => import('./ProductLibrary').then(m => ({default: m.ProductLibraryPage})));
 const GlossaryPage = lazy(() => import('./GlossaryPage').then(m => ({default: m.GlossaryPage})));
-const CustomerLibraryPage = lazy(() => import('./CustomerLibrary').then(m => ({default: m.CustomerLibraryPage})));
-const NewOrderRoute = lazy(() => import('./OrderWizard').then(m => ({default: m.NewOrderRoute})));
-const OrderRoute = lazy(() => import('./OrderWizard').then(m => ({default: m.OrderRoute})));
+const CustomerLibraryPage = lazy(() => import('./crm/CustomerLibrary').then(m => ({default: m.CustomerLibraryPage})));
+const NewOrderRoute = lazy(() => import('./orders/OrderWizard').then(m => ({default: m.NewOrderRoute})));
+const OrderRoute = lazy(() => import('./orders/OrderWizard').then(m => ({default: m.OrderRoute})));
 const Settings = lazy(() => import('./app/Settings'));
 
 function ScrollReset() {

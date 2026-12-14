@@ -1,14 +1,14 @@
 import {useMemo} from 'react';
-import type {Customer} from '../domain';
-import {useStore} from '../store-context';
+import type {Customer} from '../domain.ts';
+import {useStore} from '../store-context.ts';
 import {
   bumpCustomerWriteEpoch, bumpFeishuSyncEpoch, enqueueFeishuWrite, feishuPendingWrites,
-} from '../feishu-sync-state';
-import type {Notify} from '../ui-interactions';
-import {readableError} from '../ui-errors';
-import {FEISHU_BATCH_LIMIT, type FeishuPushItem} from './feishu-types';
-import {sendFeishuUpdates, type FeishuSyncMeta} from './feishu-client';
-import {buildPendingFeishuPushItems, confirmFeishuWrites, reconcileQueuedFeishuItem} from './writeback';
+} from './feishu-sync-state.ts';
+import type {Notify} from '../ui-interactions.ts';
+import {readableError} from '../ui-errors.ts';
+import {FEISHU_BATCH_LIMIT, type FeishuPushItem} from './feishu-types.ts';
+import {sendFeishuUpdates, type FeishuSyncMeta} from './feishu-client.ts';
+import {buildPendingFeishuPushItems, confirmFeishuWrites, reconcileQueuedFeishuItem} from './writeback.ts';
 
 export type FeishuWrites = ReturnType<typeof useFeishuWrites>;
 export type PushUpdates = FeishuWrites['pushUpdatesToFeishu'];
