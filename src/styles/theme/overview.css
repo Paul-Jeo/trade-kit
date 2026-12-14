@@ -292,4 +292,3 @@
 .ov-mini-table tr:last-child td { border-bottom: 0; }
 .ov-num { text-align: right; font-variant-numeric: tabular-nums; }
 .ov-num.is-danger { color: var(--danger); font-weight: 600; }
-
