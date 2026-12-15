@@ -24,8 +24,11 @@ function readInitialMode(): boolean {
 }
 
 export function PresentationModeProvider({children}: {children: ReactNode}) {
-  const [clientMode, setClientModeState] = useState<boolean>(readInitialMode);
-  setClientModeFlag(clientMode);
+  const [clientMode, setClientModeState] = useState<boolean>(() => {
+    const initial = readInitialMode();
+    setClientModeFlag(initial);
+    return initial;
+  });
 
   useEffect(() => {
     setClientModeFlag(clientMode);
@@ -40,8 +43,15 @@ export function PresentationModeProvider({children}: {children: ReactNode}) {
     };
   }, [clientMode]);
 
-  const setClientMode = (next: boolean) => setClientModeState(next);
-  const toggleClientMode = () => setClientModeState(v => !v);
+  const setClientMode = (next: boolean) => {
+    setClientModeFlag(next);
+    setClientModeState(next);
+  };
+  const toggleClientMode = () => setClientModeState(v => {
+    const next = !v;
+    setClientModeFlag(next);
+    return next;
+  });
 
   return (
     <PresentationContext.Provider value={{clientMode, toggleClientMode, setClientMode}}>

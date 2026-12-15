@@ -151,9 +151,10 @@ test('frontend layers stay unidirectional and runtime-acyclic (app -> features -
     ['src/shared/ui.tsx', "import '../App';"],
     ['src/shared/ui.tsx', "import '../App.js';"],
     ['src/shared/ui.tsx', "import '/src/App.tsx';"],
-    ['src/backup-codec.ts', "import './shared/presentation-state.ts';"],
+    ['src/backup-codec.ts', "import './shared/ui-errors.ts';"],
   ]) {
-    assert.ok((await inject(file, line)).violations.length > 0, `expected layer violation: ${file} + ${line}`);
+    const res = await inject(file, line);
+    assert.ok(res.violations.some(v => !v.includes('unresolved')), `expected layer violation: ${file} + ${line}`);
   }
   for (const [file, line] of [
     ['src/orders/stage.ts', "import '../crm/customer-views.js';"],

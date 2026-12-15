@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { test } from "node:test";
 import { apiModules } from "./api-registry.ts";
@@ -7,16 +6,14 @@ import { jsonReply, readJson } from "./api-plugin.ts";
 import { authApi, checkOrigin, checkWrite } from "./auth.ts";
 import { ApiError } from "./api-error.ts";
 import { validateData } from "./validation.ts";
-import { pullViaOpenApi, updateViaOpenApi } from "./feishu/open-api.ts";
-import { updateFields, logFields, FEISHU_TIERS } from "./feishu/records.ts";
 import { prepareWorkspaceSave } from "./storage/workspace.ts";
 import { hash, quoteHash } from "./storage/quote-content.ts";
-import { CRM_STAGES, initialWorkspace, seed, totals, type Data, type DocType } from "../src/domain.ts";
+import { initialWorkspace, seed, totals, type Data, type DocType } from "../src/domain.ts";
 import { create } from "../src/customers.ts";
 import { upgradeCompanyWorkspace } from "../src/companies.ts";
 import { createOrder, documentView, orderProduct } from "../src/documents.ts";
 
-test("all 11 APIs register once per server in the expected order", () => {
+test("all 10 APIs register once per server in the expected order", () => {
   assert.equal(apiModules[0], authApi);
   const names: string[] = [];
   for (const api of apiModules) {
@@ -34,23 +31,11 @@ test("all 11 APIs register once per server in the expected order", () => {
     assert.ok(instances.every(fn => typeof fn === "function"), plugin.name);
     assert.equal(new Set(instances).size, 3, plugin.name);
   }
-  assert.equal(names.length, 11);
+  assert.equal(names.length, 10);
   assert.deepEqual(names, [
     "auth-api", "assets-api", "localization-api", "template-labels-api", "template-preview-api",
-    "template-import-api", "jobs-api", "state-api", "share-api", "crm-sync-api", "pdf-api",
+    "template-import-api", "jobs-api", "state-api", "share-api", "pdf-api",
   ]);
-});
-
-test("both Feishu adapters preserve cleared text and encode choices in the required format", () => {
-  const change = { recordId: "rec1", tier: "A" as const, stage: CRM_STAGES[1], nextAction: "", cityPort: "London" };
-  const text = { 建议下一步: "", "城市/港口": "London" };
-  assert.deepEqual(updateFields(change, "openapi"), { ...text, 客户档位: FEISHU_TIERS.A, 销售阶段: CRM_STAGES[1] });
-  assert.deepEqual(updateFields(change, "lark-cli"), {
-    ...text,
-    客户档位: [FEISHU_TIERS.A],
-    销售阶段: [CRM_STAGES[1]],
-  });
-  assert.deepEqual(updateFields({ recordId: "rec1" }, "openapi"), {});
 });
 
 test("omitted libraries survive old saves, deliberate clears stay empty, and members cannot edit settings", () => {
@@ -118,44 +103,6 @@ test("JSON limits count bytes, body defaults are explicit and response headers p
   assert.throws(() => checkOrigin(req as never, "mismatch"), {status: 403, message: "mismatch"});
   req.headers.origin = "https://local";
   assert.throws(() => checkWrite(req as never), {status: 415});
-});
-
-test("Feishu reads paged customers, keeps partial linked logs and splits writes into batches of 100", async t => {
-  // The adapter caches a tenant token by app id across calls in this process.
-  const cfg = {appId: randomUUID(), appSecret: "mock", mode: "openapi" as const, baseToken: "base",
-    tableId: "customers", logTableId: "logs", cachePath: "", larkProfile: "", larkBin: "", liveDisabled: false};
-  const requests: string[] = [];
-  const batches: number[] = [];
-  t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
-    if (url.includes("tenant_access_token")) return Response.json({code: 0, tenant_access_token: "mock"});
-    if (url.endsWith("/batch_update")) {
-      const {records} = JSON.parse(String(options.body));
-      batches.push(records.length);
-      return Response.json({code: 0, data: {records}});
-    }
-    const {search} = new URL(url);
-    requests.push(search);
-    const logs = url.includes("/logs/");
-    const second = search.includes("page_token=next");
-    if (logs && second) return Response.json({code: 1}, {status: 502});
-    const item = logs ? {record_id: "log1", fields: {关联客户: ["rec2"], 跟进摘要: "Quote"}}
-      : {record_id: second ? "rec2" : "rec1", fields: {客户名: second ? "Buyer" : "Shop"}};
-    return Response.json({code: 0, data: {items: [item], has_more: logs || !second, page_token: "next"}});
-  });
-  const result = await pullViaOpenApi(cfg);
-  assert.deepEqual(requests, ["?page_size=500", "?page_size=500&page_token=next", "?page_size=200", "?page_size=200&page_token=next"]);
-  assert.equal(result.logsIncomplete, true);
-  assert.equal(result.logs[0].customer, "Buyer");
-  const updates = Array.from({length: 101}, (_, i) => ({recordId: "rec" + i, nextAction: ""}));
-  assert.deepEqual(await updateViaOpenApi(cfg, updates), updates.map(u => u.recordId));
-  assert.deepEqual(batches, [100, 1]);
-  const log = {summary: "Quote", customerRecordId: "rec2", customerName: "Buyer", owner: "A",
-    detail: "100", channel: "Email", actionType: "Reply"};
-  const api = logFields(log, "openapi"), cli = logFields(log, "lark-cli");
-  assert.deepEqual(api.关联客户, ["rec2"]);
-  assert.deepEqual(cli.关联客户, [{id: "rec2"}]);
-  assert.deepEqual(cli.沟通渠道, [api.沟通渠道]);
-  assert.equal(api.详细记录与报价, "跟进人：A\n100");
 });
 
 test("document totals apply freight and discount once and each view owns its snapshot", () => {

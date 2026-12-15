@@ -5,7 +5,7 @@
 - 规格与文档：[SPEC.md](SPEC.md) 定产品与架构边界，[现行需求](docs/REQUIREMENTS.md) 记业务规则，[开发实测](docs/DEVELOPMENT.md) 记环境与验证，[模块导航](docs/README.md) 索引全仓。
 - 同构核心域：`src/domain.ts`（`totals` 唯一金额口径）、`src/documents.ts`（`documentView` 驱动五份单据）、`src/companies.ts`、`src/company-templates.ts`、`src/localization.ts` 等共享纯 TS 模块留在 `src/` 根部供前后端与测试共用。
 - 前端分层：`src/App.tsx` 管路由，`src/app/` 放外壳，`src/shared/` 放公共 UI、上下文与客户端，`src/orders/`、`src/crm/`、`src/templates/`、`src/overview/`、`src/products/`、`src/glossary/`、`src/settings/`、`src/share/` 为独立功能域，`src/styles/` 按层管理 CSS。依赖严格单向：`app → features → shared → 根核心域`。
-- 服务端：`server/` 管 API、鉴权、PostgreSQL 存储、飞书、模板、翻译与 PDF 任务（`server/pdf/render.py`）。`src/`、`server/` 就近放单测，`tests/` 放跨模块验收，`ops/` 管运维。
+- 服务端：`server/` 管 API、鉴权、PostgreSQL 存储、模板、翻译与 PDF 任务（`server/pdf/render.py`）。`src/`、`server/` 就近放单测，`tests/` 放跨模块验收，`ops/` 管运维。
 
 ## 命令
 

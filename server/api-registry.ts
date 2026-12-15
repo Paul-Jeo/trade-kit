@@ -7,11 +7,10 @@ import { templateImportApi } from "./templates/import-api.ts";
 import { jobsApi } from "./jobs-api.ts";
 import { stateApi } from "./state-api.ts";
 import { shareApi } from "./share-api.ts";
-import { crmSyncApi } from "./feishu/crm-sync-api.ts";
 import { pdfApi } from "./pdf-api.ts";
 
 // Keep authentication first, before any handler that reads the current user.
 export const apiModules = [
   authApi, assetsApi, localizationApi, templateLabelsApi, templatePreviewApi, templateImportApi,
-  jobsApi, stateApi, shareApi, crmSyncApi, pdfApi,
+  jobsApi, stateApi, shareApi, pdfApi,
 ] as const;

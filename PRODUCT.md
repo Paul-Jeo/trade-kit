@@ -18,7 +18,7 @@ web
 Trade Kit (外贸全流程工作台) helps export teams track leads, log follow-ups, check PV FOB pricing, create orders, translate documents, generate PDFs and share quotations with customers.
 
 Success means:
-- One workspace replaces jumping between Feishu Base CRM and a separate quotation tool without losing a single CRM capability or document feature.
+- One standalone workspace unifies full CRM tracking and multilingual quotation/document workflows without relying on external CRM tools.
 - Every quotation, PI, contract, commercial invoice, and packing list stays accurate to the cent and consistent across internal records and customer-facing share links.
 - External customers never see internal notes, cost calculators, or internal CRM statuses.
 
@@ -30,7 +30,7 @@ Small export teams use the workspace to track seven sales stages, prioritize cus
 
 - **Core workflows:**
   1. Business overview dashboard (KPIs, 7-stage sales funnel, attention orders, owner workload, brand & volume breakdown).
-  2. Full CRM workspace (List + quick priority filters + batch actions, 7-stage Kanban, Follow-up Logs, Archived D-tier with restore, unified customer drawer with 1-click "create quotation", lossless Feishu customer list import).
+  2. Full CRM workspace (List + quick priority filters + batch actions, 7-stage Kanban, Follow-up Logs, Archived D-tier with restore, unified customer drawer with 1-click "create quotation").
   3. Multi-company 5-in-1 document workflow (Quotation, PI, Sales Contract, Commercial Invoice, Packing List), template/column/module ordering, bilingual/Vietnamese (`gemini-vi-v3`) translation & glossary, product library with internal PV FOB `$0.090/W` redline calculator, electronic seals, historical PDF archive, and member accounts.
   4. External sharing & client demos: read-only `/share/:token` links (sanitized snapshot, print/PDF ready) and site-wide Client Presentation Mode hiding internal notes and cost tools.
 - **Explicitly out of scope:** Live social/Meta inbox messaging and AI auto-reply remain outside this web app (intentionally cut per user decision so the site runs cleanly on any public server without local browser-bridge dependencies).
@@ -49,13 +49,13 @@ Small export teams use the workspace to track seven sales stages, prioritize cus
 
 ## Evidence on Hand
 
-- Real Feishu CRM dataset (205 Philippine PV customers) available locally at `~/Documents/外贸/pv-data/feishu_crm_cache.json` and importable via file upload.
+- Standalone PostgreSQL-backed customer profiles and follow-up logs with backward compatibility for previously migrated customer records.
 - Existing production-tested formal PDF renderers, company seals, multi-language templates, and golden freeze test fixtures in `tests/freeze/`.
 - Never fabricate customer testimonials, fake metrics, or fake certifications.
 
 ## Product Principles
 
-1. **Zero feature loss, zero clutter:** Keep 100% of Trade Kit document power and 100% of Feishu CRM workflows, organized through progressive disclosure rather than cutting functionality.
+1. **Zero feature loss, zero clutter:** Keep 100% of Trade Kit document power and 100% of standalone CRM workflows, organized through progressive disclosure rather than cutting functionality.
 2. **Complexity belongs to the system:** Automate calculations, redline checks, revision conflict guards, and customer-safe sanitization so reps never make costly mistakes.
 3. **Internal vs. external strict boundary:** Internal cost calculators, CRM notes, and unbought quotation options never leak into formal customer views or shared links.
 4. **Honest states & draft protection:** Never fake success on irreversible actions (sharing, exporting, saving); preserve user drafts on network or server errors.
