@@ -37,7 +37,7 @@ export function CustomerLibraryPage() {
         <div className="page-heading crm-heading">
           <div>
             <h1>客户 CRM（已隐藏）</h1>
-            <p>对外展示模式已开启：内部客户分级、销售阶段、内部备注与跟进记录已自动屏蔽，避免向外部客户泄露。</p>
+            <p>对外展示模式已开启，内部客户与跟进记录已隐藏。</p>
           </div>
           <div className="crm-head-actions">
             <Link className="btn" to="/records">查看订单与单证</Link>
@@ -47,7 +47,7 @@ export function CustomerLibraryPage() {
         <div className="ov-section">
           <div className="ov-empty-wrap">
             <Empty title="内部客户资料与跟进记录已保护">
-              <p>向客户展示完单据后，点击「退出对外展示模式」即可恢复全部 CRM 视图。</p>
+              <p>退出展示模式后可恢复查看。</p>
               <div className="row-actions">
                 <Link className="btn" to="/records">去查看单据</Link>
                 <Btn primary onClick={() => setClientMode(false)}>退出对外展示模式</Btn>

@@ -32,6 +32,6 @@ export function NumberedTerms({items,onChange,onRemove}:{items:TermItem[];onChan
       onChange([...items.slice(0,i),...next,...items.slice(i+1)]);focus(next.at(-1)!.id,next.at(-1)!.text.length);
     }}/><button type="button" className="icon-btn" aria-label={`删除第 ${i+1} 条条款`} onClick={()=>{remove(i);const next=items[i+1]||items[i-1];if(next)focus(next.id);}}>×</button></li>)}</ol>
     <button type="button" className="text-add" onClick={add}>＋ 添加条款</button>
-    <p className="region-help">Enter 新增一条，Shift + Enter 在本条内换行。内容直接用于 PDF。</p>
+    <p className="region-help">Enter 新增一条 · Shift+Enter 换行</p>
   </div>;
 }

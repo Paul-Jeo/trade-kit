@@ -5,7 +5,7 @@ import {uid, type BankInfo, type CompanyProfile} from '../domain';
 import {emptyBank} from '../documents';
 import {useUnsavedChanges} from '../shared/UnsavedChanges';
 import {useStore} from '../shared/store-context';
-import {Badge, Btn, Input} from '../shared/ui';
+import {Badge, Btn, HelpTip, Input} from '../shared/ui';
 import {SealPicker} from '../shared/SealPicker';
 import {phase6} from '../features';
 
@@ -33,14 +33,13 @@ export function CompanyEditor({initial, onSave, onCancel, title}: {initial: Comp
     finally { setBusy(false); }
   }
   const text = ([key, label, required]: [TextKey, string, boolean?]) => <Input key={key} label={label} required={required} value={draft[key]} onChange={v => edit(p => { p[key] = v; })}/>;
-  return <section className="panel company-editor"><h2>{title}</h2><p className="order-note">{editNotice}</p>
-    <h3>名称和地址</h3><p className="order-note">英语、西班牙语、德语、法语的单据用英文名称和地址；越南语单据用越南文，没填就用英文。</p>
+  return <section className="panel company-editor"><h2>{title}<HelpTip text={editNotice}/></h2>
+    <h3>名称和地址<HelpTip text="英语、西班牙语、德语、法语的单据用英文名称和地址；越南语单据用越南文，没填就用英文。"/></h3>
     <div className="form-grid two">{names.map(text)}</div>
     <h3>联系方式</h3><div className="form-grid two">{contacts.map(text)}</div>
-    <div className="section-heading"><h3>收款账号</h3><Btn onClick={() => edit(p => {
+    <div className="section-heading"><h3>收款账号<HelpTip text="在模板里选账号。停用后，新订单可以改用其他账号。"/></h3><Btn onClick={() => edit(p => {
       (p.banks ??= []).push({...emptyBank(), id: uid(), name: '', disabled: false});
     })}><Plus size={16}/>添加收款账号</Btn></div>
-    <p className="order-note">在模板里选账号。停用后，新订单可以改用其他账号。</p>
     {draft.banks?.map((bank, index) => <section className="template-block" key={bank.id}>
       <div className="section-heading"><h4>{bank.name || '新收款账号'} {bank.disabled && <Badge>已停用</Badge>}</h4>
         <Btn quiet onClick={() => edit(p => {p.banks![index].disabled = !bank.disabled;})}>{bank.disabled ? '恢复' : '停用'}</Btn></div>
@@ -49,10 +48,10 @@ export function CompanyEditor({initial, onSave, onCancel, title}: {initial: Comp
         {bankLabels.map(([key, label]) => <Input key={key} label={label} value={bank[key]} onChange={v => edit(p => {p.banks![index][key] = v;})}/>)}
       </div>
     </section>)}
-    <h3>当地联系方</h3><p className="order-note">只印在报价单抬头，没填就不印。</p>
+    <h3>当地联系方<HelpTip text="只印在报价单抬头，没填就不印。"/></h3>
     <div className="form-grid two">{text(['partner', '公司名称'])}{text(['partnerAddress', '地址'])}</div>
     {phase6.enabled && <>
-      <h3>公司印章</h3><p className="order-note">盖在形式发票、商业发票、装箱单和销售合同的卖方落款处，报价单不盖。换章后，已有订单重新下载就用新章。</p>
+      <h3>公司印章<HelpTip text="盖在形式发票、商业发票、装箱单和销售合同的卖方落款处，报价单不盖。换章后，已有订单重新下载就用新章。"/></h3>
       <div className="seal-field"><SealPicker value={draft.seal ?? ''} onChange={v => edit(p => { p.seal = v; })}/>
         <ul className="seal-cautions"><li>这只是一张印章图片，不是法律意义上的电子签名。</li><li>网站不用登录，拿到网址的人都能下载盖了章的单据。</li></ul></div>
     </>}
@@ -72,14 +71,12 @@ export function CompanySettings({currentId}: {currentId: string}) {
   }
   if (editing) return <CompanyEditor key={editing.id} title={companies.some(c => c.id === editing.id) ? `修改公司资料 · ${editing.name}` : '新建公司资料'} initial={editing}
     onCancel={() => setEditing(null)} onSave={async p => { const ok = await save(p, '公司资料已保存。'); if (ok) setEditing(null); return ok; }}/>;
-  return <section className="panel company-settings"><div className="section-heading"><h2>公司资料</h2><Btn primary onClick={() => setEditing(newCompany())}><Plus size={16}/>新建公司资料</Btn></div>
-    <p>每家公司各存一份抬头、联系方式和收款账号。新建订单时自动带入当前公司的资料。{editNotice}</p>
+  return <section className="panel company-settings"><div className="section-heading"><h2>公司资料<HelpTip text="每家公司独立维护抬头、联系方式与收款账号；修改资料仅影响新订单（换章后重下已有单据生效），停用后仍保留历史订单并可随时恢复。"/></h2><Btn primary onClick={() => setEditing(newCompany())}><Plus size={16}/>新建公司资料</Btn></div>
     <ul className="company-list">{companies.map(c => <li key={c.id} className={c.disabled ? 'disabled' : ''}>
       <div><strong>{c.name || '未填写名称'}</strong>{c.id === currentId && <Badge>正在使用</Badge>}{c.disabled && <Badge>已停用</Badge>}<small>{c.nameEn || '还没有填英文名称'}</small></div>
       <div className="row-actions"><Btn onClick={() => setEditing(structuredClone(c))}>修改</Btn>
         {c.disabled ? <Btn quiet onClick={() => void save({...c, disabled: false}, `已恢复 ${c.name}。`)}>恢复</Btn> : <Btn quiet onClick={() => void save({...c, disabled: true}, `已停用 ${c.name}，它的订单仍然保留。`)}>停用</Btn>}</div>
     </li>)}</ul>
-    <p className="order-note">停用的公司不出现在“选择公司”里，它的订单仍然保留，随时可以恢复。</p>
   </section>;
 }
 
@@ -91,7 +88,7 @@ export function CompanyPicker({notice, onChoose, onCancel}: {notice: string; onC
     onSave={async p => { setData(d => saveCompany(d, p)); const ok = await flush(); if (ok) onChoose(p.id); return ok; }}/></div></main>;
   const list = activeCompanies(data);
   return <main className="account-screen"><section className="account-card company-picker"><div className="account-brand">Trade Kit <span>外贸业务工作台</span></div>
-    <h1>选择公司</h1><p>选好以后，只显示这家公司的订单。下次打开会直接进入。</p>
+    <h1>选择公司</h1><p>选择要进入的公司工作区</p>
     {notice && <p className="validation" role="status">{notice}</p>}
     <ul className="company-choices">{list.map(c => <li key={c.id}><button type="button" className="btn full-width" onClick={() => onChoose(c.id)}><strong>{c.name || '未填写名称'}</strong>{c.nameEn && <small>{c.nameEn}</small>}</button></li>)}</ul>
     {!list.length && <p>还没有可用的公司，请先新建一份公司资料。</p>}

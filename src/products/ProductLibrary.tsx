@@ -72,7 +72,7 @@ export function ProductLibraryPage() {
 
   return <div className="page library-page">
     <div className="page-heading library-heading">
-      <div><h1>产品库</h1><p>常卖的产品存一次：图片、参数、单价。出单时在“产品明细”里直接选，所有公司共用。</p></div>
+      <div><h1>产品库</h1></div>
       <Btn primary onClick={() => open('new')}><Plus size={16}/>新建产品</Btn>
     </div>
     {!clientMode && (
@@ -173,7 +173,7 @@ function ProductEditor({draft, setDraft, isNew, product, dirty, onSave, onRevert
     </div>
 
     <section className="library-block" aria-labelledby="lib-images">
-      <div className="library-block-head"><h3 id="lib-images">图片</h3><p>可以存很多张；出单时每个产品最多挑 3 张印在报价单上，默认印第一张。</p></div>
+      <div className="library-block-head"><h3 id="lib-images">图片</h3></div>
       <div className="asset-strip">
         {draft.images.map((id, i) => <figure key={id} className="asset-tile">
           <AssetThumb id={id} alt={`图片 ${i + 1}`} size={112}/>
@@ -191,7 +191,7 @@ function ProductEditor({draft, setDraft, isNew, product, dirty, onSave, onRevert
     </section>
 
     <section className="library-block" aria-labelledby="lib-params">
-      <div className="library-block-head"><h3 id="lib-params">规格参数</h3><p>每行一项，按这个顺序印在“参数表”报价单上。外文翻一次就记住。</p>
+      <div className="library-block-head"><h3 id="lib-params">规格参数</h3>
         <Btn quiet onClick={() => setPasting(true)}><ClipboardText size={15}/>粘贴多行</Btn></div>
       <div className="workbench-table-scroll"><table className="entry-table param-table">
         <thead><tr><th scope="col" className="param-index">#</th><th scope="col">参数名</th><th scope="col">数值</th><th scope="col"><span className="visually-hidden">操作</span></th></tr></thead>
@@ -216,7 +216,7 @@ function ProductEditor({draft, setDraft, isNew, product, dirty, onSave, onRevert
     </section>
 
     <section className="library-block" aria-labelledby="lib-variants">
-      <div className="library-block-head"><h3 id="lib-variants">规格（可选）</h3><p>同一产品有几种尺寸、各自定价时用，比如 6″ 和 7″。出单时每个规格各占一行，在报价单上并排。</p></div>
+      <div className="library-block-head"><h3 id="lib-variants">规格（可选）</h3></div>
       {variants.length > 0 && <div className="workbench-table-scroll"><table className="entry-table variant-table">
         <thead><tr><th scope="col">参数</th>{variants.map((v, i) => <th key={v.id} scope="col">
           <span className="variant-head"><input aria-label={`规格 ${i + 1} 名称`} placeholder={`规格 ${i + 1}`} value={v.label} onChange={e => setVariant(i, x => ({...x, label: e.target.value}))}/>
@@ -237,7 +237,7 @@ function ProductEditor({draft, setDraft, isNew, product, dirty, onSave, onRevert
             })}/></td>;
           })}</tr>)}
         </tbody>
-      </table><p className="table-note">格子空着就用上面“规格参数”里的数值。</p></div>}
+      </table></div>}
       <button type="button" className="text-add" onClick={() => set({variants: [...variants, {id: uid(), label: '', price: ''}]})}><Plus size={14}/>加一个规格</button>
     </section>
 

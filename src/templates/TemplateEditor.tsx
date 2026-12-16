@@ -78,7 +78,7 @@ export function TemplateEditor({initial, company, locked, isNew, validate, onSav
         <TemplateLayout {...fields}/>
         <TemplateTranslations {...fields} names={names} onTranslate={name => void translate(false, name)}/>
         {!locked && <div className="tpl-editor-bottom-bar">
-          <span className="tpl-dirty-hint">{dirty ? '已做修改，点击右侧保存生效' : '当前内容已是最新'}</span>
+          <span className="tpl-dirty-hint">{dirty ? '有未保存修改' : '已是最新'}</span>
           <Btn primary disabled={busy || !dirty} onClick={() => void translate(true)}>{busy ? '正在保存…' : '保存模板'}</Btn>
         </div>}
       </div>

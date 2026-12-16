@@ -44,7 +44,7 @@ function TemplateCover({template, alt}: {template: CompanyTemplate; alt: string}
   const src = directUrl ?? lazyUrl;
   return <div ref={hostRef} className="tpl-cover-frame">
     {src && !failed ? <img src={src} alt={alt} loading="lazy" decoding="async" onError={() => setFailed(true)}/>
-      : failed ? <div className="tpl-cover-fallback" aria-hidden><span className="tpl-fallback-line is-title"/><span className="tpl-fallback-line"/><span className="tpl-fallback-grid"/><small>点击查看完整样张</small></div>
+      : failed ? <div className="tpl-cover-fallback" aria-hidden><span className="tpl-fallback-line is-title"/><span className="tpl-fallback-line"/><span className="tpl-fallback-grid"/><small>预览加载失败</small></div>
       : <div className="tpl-cover-skeleton" aria-hidden/>}
   </div>;
 }
@@ -181,7 +181,6 @@ export function TemplateSettings({onCompanyDetails}: {onCompanyDetails?: () => v
     <header className="tpl-header">
       <div className="tpl-header-text">
         <h2>模板管理</h2>
-        <p>{company.name} · 共 {activeTemplates.length} 套可用模板，点击任意封面即可查看高清样张与各单据排版。</p>
       </div>
       {admin && <Btn primary disabled={busy} onClick={() => setImporting(true)}><FileArrowUp size={16} aria-hidden/>导入现有文件变模板</Btn>}
     </header>
@@ -194,7 +193,7 @@ export function TemplateSettings({onCompanyDetails}: {onCompanyDetails?: () => v
       </details>}
     </div>
     <div className="tpl-section tpl-section-presets">
-      <div className="tpl-section-head"><h3>内置模板中心</h3><span className="tpl-section-count">工厂实战与经典标准 · 直接复用或复制微调</span></div>
+      <div className="tpl-section-head"><h3>内置模板中心</h3><span className="tpl-section-count">{orderedPresets.length} 套内置</span></div>
       <div className="tpl-grid">{orderedPresets.map(t => renderCard(t, true))}</div>
     </div>
     {previewing && livePreviewTemplate && <TemplatePreviewModal template={livePreviewTemplate} isPreset={previewing.preset}

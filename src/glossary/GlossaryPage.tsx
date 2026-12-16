@@ -6,7 +6,7 @@ import {languageNames} from '../companies';
 import {useStore} from '../shared/store-context';
 import {phase3} from '../features';
 import {readableError} from '../shared/ui-errors';
-import {Badge, Btn, Empty, Modal, coarsePointer, isImeComposing, preventImeSubmit} from '../shared/ui';
+import {Badge, Btn, Empty, HelpTip, Modal, coarsePointer, isImeComposing, preventImeSubmit} from '../shared/ui';
 
 const languages = ['en', 'es', 'de', 'fr', 'vi'] as const satisfies readonly Language[];
 const originNames: Record<GlossaryEntry['origin'], string> = {gemini: '自动翻译', deepseek: '自动翻译', manual: '人工修改'};
@@ -41,7 +41,7 @@ export function GlossaryPage() {
 
   return <div className="page glossary-page">
     <div className="page-heading library-heading">
-      <div><h1>术语和译法</h1><p>系统记住的外文译法。改一处，以后出单都用新的；已经下载的 PDF 不会变。每次修改都留有记录，可以恢复。</p></div>
+      <div><h1>术语和译法<HelpTip text="修改后用于后续新出单，已下载 PDF 不变；每次修改均留有历史记录可恢复。"/></h1></div>
       <Btn primary onClick={() => setAdding(true)}><Plus size={16}/>新增术语</Btn>
     </div>
     <div className="glossary-filters">
@@ -62,7 +62,7 @@ export function GlossaryPage() {
                 <textarea aria-label={`“${e.source}”的${languageNames[e.language]}译法`} value={editing.text} rows={2} autoFocus={!coarsePointer()} onChange={ev => setEditing({id: e.id, text: ev.target.value})} onKeyDown={ev => { if (ev.key === 'Escape' && !isImeComposing(ev)) setEditing(null); }}/>
                 <span className="row-actions"><Btn onClick={() => setEditing(null)}>取消</Btn><Btn primary type="submit">保存</Btn></span>
               </form>
-            : <button type="button" className="glossary-text-button" onClick={() => setEditing({id: e.id, text: e.text})} title="点一下修改">{e.text}</button>}</td>
+            : <button type="button" className="glossary-text-button" onClick={() => setEditing({id: e.id, text: e.text})} title="修改译法">{e.text}</button>}</td>
           <td>{e.scope === 'term' ? '通用' : e.scope === 'customer' ? `客户：${customers.get(e.customerId!) ?? '已不在客户资料'}` : products.get(e.productId!) ?? '已不在产品库'}</td>
           <td><Badge color={e.origin === 'manual' ? 'green' : ''}>{originNames[e.origin]}</Badge></td>
           <td className="glossary-time">{time(e.updated)}</td>

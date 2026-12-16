@@ -13,4 +13,4 @@ export function RequiredControl({label, docs, children, className = '', field}: 
   const [empty, setEmpty] = useState(false);
   return <label className={`form-field ${className}`} data-field={field} onBlur={e => {const input = e.target as unknown as HTMLInputElement; setEmpty(!input.value?.trim());}} onChange={() => setEmpty(false)}><span>{label}<RequiredMark docs={docs}/></span>{children}{empty && !!docs.length && <small className="required-error">生成{names[docs.includes('quotation') ? 'quotation' : docs[0]]}需要{label}</small>}</label>;
 }
-export function RequiredHint() { return <p className="order-note">带 * 的是生成报价单必须填的；标了“合同必填”的只在生成合同时需要。</p>; }
+export function RequiredHint() { return null; }

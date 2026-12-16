@@ -53,7 +53,7 @@ export function CustomerToolbar({filters, actions, logCount}: {
                 type="search"
                 value={query}
                 onChange={e => setQuery(e.target.value)}
-                placeholder="搜客户、城市、品牌、需求..."
+                placeholder="搜客户、城市、品牌、需求…"
                 aria-label="搜索 CRM 客户"
               />
             </label>

@@ -5,6 +5,7 @@ import {copyOrder, orderPath} from '../documents';
 import type {DocType, Quote, QuoteIssue, TradeDocument} from '../domain';
 import {phase4} from '../features';
 import {useStore} from '../shared/store-context';
+import {HelpTip} from '../shared/ui';
 import {stageIndex, stageNames} from './OrderStage';
 import {sectionOf} from './disclosure';
 import {markOrderPreviewed} from './preview';
@@ -49,8 +50,8 @@ export function useOrderPreview(q: Quote) {
   return {ready, setReady, saved, current: ready?.revision === revision && saved ? ready : null};
 }
 
-export function Panel({title, children, note}: {title: ReactNode; children: ReactNode; note?: ReactNode}) {
-  return <section className="panel order-panel"><h2>{title}</h2>{note && <p className="order-note">{note}</p>}{children}</section>;
+export function Panel({title, children, note, tip}: {title: ReactNode; children: ReactNode; note?: ReactNode; tip?: string}) {
+  return <section className="panel order-panel"><h2>{title}{tip && <HelpTip text={tip}/>}</h2>{note && <p className="order-note">{note}</p>}{children}</section>;
 }
 
 export function OrderDisclosure({summary, children, defaultOpen = false, forceOpen = false, area, className = ''}: {summary: ReactNode; children: ReactNode; defaultOpen?: boolean; forceOpen?: boolean; area?: string; className?: string}) {

@@ -90,7 +90,7 @@ export function RecordsPage() {
           {(searching || dates.period !== 'all') && <Btn onClick={() => { setSearch(''); changeDates({...dates, period: 'all'}); }}>查看全部</Btn>}
         </div>
       </Empty>}
-      <div className="table-footer">共 {orders.length} 张订单 · "再次下单"会复制产品和资料，生成新的编号</div>
+      <div className="table-footer">共 {orders.length} 张订单</div>
     </section>
     {removing && <Modal title={`删除订单 ${removing.number}？`} subtitle="删除后这张订单和它的五份单据都不能再打开。已经下载的 PDF 文件不受影响。" onClose={() => setRemoving(null)}>
       <div className="modal-actions"><Btn onClick={() => setRemoving(null)}>取消</Btn><Btn danger onClick={() => remove(removing)}>删除</Btn></div>
