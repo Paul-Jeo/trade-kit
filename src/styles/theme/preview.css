@@ -178,7 +178,7 @@
   animation: calmToastIn var(--t-base) var(--e-in) both;
 }
 .workbench-shell:has(.app-sidebar) .toast {
-  left: calc(50% + 107px);
+  left: calc(50% + var(--shell-offset, 72px) / 2);
 }
 .toast[data-kind="success"] svg { color: #34c770; }
 .toast[data-kind="error"] {

@@ -13,6 +13,23 @@
   --t-base: 260ms;
   --t-panel: 420ms;
 
+  /* 双列导航壳层与顶栏尺寸 */
+  --rail-w: 72px;
+  --subnav-w: 212px;
+  --topbar-h: 44px;
+
+  /* 一级深墨蓝窄导轨（浅色默认 #0d253d，对比度 ≥ 8:1） */
+  --rail-bg: #0d253d;
+  --rail-border: rgba(255, 255, 255, .10);
+  --rail-ink: #c8d6e5;
+  --rail-ink-active: #ffffff;
+  --rail-hover: rgba(255, 255, 255, .09);
+  --rail-active-bg: rgba(255, 255, 255, .14);
+  --rail-indicator: #60a5fa;
+  --rail-present-bg: #1d4ed8;
+  --rail-present-hover: #2563eb;
+  --subnav-active-ink: #1d4ed8;
+
   /* 浅色表面与层次（Stripe × Vercel 中性白灰预算） */
   --bg: #f6f8fb;
   --side-bg: #ffffff;
@@ -66,6 +83,17 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
+    --rail-bg: #0b121c;
+    --rail-border: #1e293b;
+    --rail-ink: #b6c4d6;
+    --rail-ink-active: #ffffff;
+    --rail-hover: rgba(255, 255, 255, .08);
+    --rail-active-bg: rgba(59, 130, 246, .20);
+    --rail-indicator: #60a5fa;
+    --rail-present-bg: #2563eb;
+    --rail-present-hover: #3b82f6;
+    --subnav-active-ink: #93c5fd;
+
     --bg: #0d1117;
     --side-bg: #131922;
     --surface: #161b22;
@@ -128,6 +156,7 @@ input, textarea {
 }
 
 .workbench-shell {
+  --shell-offset: var(--shell-offset-desktop, var(--rail-w));
   --blue: var(--brand);
   --ink: var(--ink);
   --muted: var(--muted);

@@ -48,7 +48,7 @@
 
 /* 老内页统一瘦身（设置页、模板管理、订单编辑页去冗余阴影与低对比度） */
 .settings-page { max-width: 1120px; }
-.settings-layout { gap: 24px; }
+.settings-page:has(.company-template-editor) { max-width: 1360px; }
 .settings-section .panel {
   padding: 20px 24px;
   border: 1px solid var(--sep);

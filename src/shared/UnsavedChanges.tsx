@@ -1,6 +1,7 @@
 import {createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode} from 'react';
 import {useBlocker} from 'react-router-dom';
 import {Modal} from './ui';
+import {shouldBlockUnsavedNavigation} from './ui-interactions';
 
 type Guard = {hasUnsaved:boolean; mark: (id:string, dirty:boolean)=>void; confirmDiscard:()=>Promise<boolean>};
 const Context=createContext<Guard>({hasUnsaved:false,mark:()=>{},confirmDiscard:async()=>true});
@@ -10,7 +11,7 @@ export function UnsavedChangesProvider({children}:{children:ReactNode}) {
   const [dirty,setDirty]=useState(new Set<string>());
   const [asking,setAsking]=useState(false);
   const resolver=useRef<((discard:boolean)=>void)|null>(null);
-  const blocker=useBlocker(dirty.size>0);
+  const blocker=useBlocker(({currentLocation,nextLocation})=>shouldBlockUnsavedNavigation(dirty.size>0,currentLocation.pathname,nextLocation.pathname));
   const mark=useCallback((id:string,value:boolean)=>setDirty(previous=>{
     if(previous.has(id)===value)return previous;
     const next=new Set(previous);if(value)next.add(id);else next.delete(id);return next;

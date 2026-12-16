@@ -1,12 +1,14 @@
-import {lazy, Suspense, useEffect, useState} from 'react';
+import {lazy, Suspense, useEffect, useState, type CSSProperties} from 'react';
 import {Link, Navigate, Route, Routes, useLocation, useNavigate, useParams} from 'react-router-dom';
-import {ArrowLeft, CheckCircle, Info, List, WarningCircle} from '@phosphor-icons/react';
+import {ArrowLeft, CheckCircle, Info, WarningCircle} from '@phosphor-icons/react';
 import {AccountGate, useSession} from './shared/Accounts';
 import {CompanyPicker} from './settings/CompanySettings';
 import {PdfHistory} from './orders/PdfHistory';
 import {PersistenceUI, usePersistence} from './app/PersistenceUI';
 import {useConfirmDiscard, useHasUnsavedChanges} from './shared/UnsavedChanges';
+import {AppTopbar} from './app/AppTopbar';
 import {OrderSidebar, useMobileMenu} from './app/OrderSidebar';
+import {readSubnavCollapsed, resolveSubnavKind, saveSubnavCollapsed, shellOffsetPx} from './app/navigation';
 import {upgradeCompanyWorkspace} from './companies';
 import {CompanyContext, readCurrentCompany, resolveCurrentCompany, saveCurrentCompany} from './shared/current-company';
 import {orderLayoutIn, orderPath} from './documents';
@@ -14,6 +16,7 @@ import {company as initialCompany, type Quote} from './domain';
 import {phase2, phase3} from './features';
 import {allDocumentIssues} from './orders/export';
 import {editQuote} from './orders/interactions';
+import {companyOrders, currentOrderId} from './orders/records';
 import {setPdfLayout} from './shared/pdf-client';
 import {PresentationModeProvider, usePresentationMode} from './shared/presentation-mode';
 import {Store, useStore} from './shared/store-context';
@@ -49,7 +52,7 @@ function PresentationBanner() {
   const {clientMode, setClientMode} = usePresentationMode();
   if (!clientMode) return null;
   return <div className="client-mode-banner" role="status">
-    <span>对外展示模式已开启：内部备注、客户 CRM 分级、销售阶段与跟进记录已自动隐藏，适合直接给客户看屏。</span>
+    <span>对外展示模式已开启：内部备注与客户 CRM 已隐藏</span>
     <button type="button" className="btn" onClick={() => setClientMode(false)}>退出展示模式</button>
   </div>;
 }
@@ -62,7 +65,7 @@ function HistoryRoute() {
   return <div className="page">
     <Link className="back-link" to={orderPath(q)}><ArrowLeft/>返回订单</Link>
     <h1>历史 PDF</h1>
-    <p>{q.number || '未填写编号'} · 修改订单不会改变已生成的文件。</p>
+    <p>{q.number || '未填写编号'}</p>
     <PdfHistory quoteId={q.id}/>
   </div>;
 }
@@ -106,6 +109,12 @@ function WorkspaceApp() {
     return () => { clearTimeout(timer); window.removeEventListener('keydown', onKeyDown); };
   }, [toast]);
   const {mobileMenuOpen, setMobileMenuOpen, menuTrigger} = useMobileMenu(picking);
+  const [subnavCollapsed, setSubnavCollapsed] = useState(readSubnavCollapsed);
+  const toggleSubnav = () => setSubnavCollapsed(prev => {
+    const next = !prev;
+    saveSubnavCollapsed(next);
+    return next;
+  });
   const updateQuote = (id: string, fn: (q: Quote) => void) => setData(d => editQuote(d, id, fn));
   const ToastIcon = toast?.kind === 'error' ? WarningCircle : toast?.kind === 'info' ? Info : CheckCircle;
   const toastNode = toast && <div className="toast" data-kind={toast.kind}>
@@ -121,8 +130,8 @@ function WorkspaceApp() {
     </Store.Provider>;
   }
   const accountMenu = !openAccess && <div className="account-menu">
-    <span>{user.name}</span>
-    <button className="btn quiet" onClick={async () => {
+    <span title={user.name}>{user.name}</span>
+    <button type="button" className="btn quiet" onClick={async () => {
       if (!(await confirmDiscard())) return;
       if (await flush()) {
         try { await logout(); }
@@ -130,20 +139,47 @@ function WorkspaceApp() {
       } else notify({text: '请先保存订单，再退出登录', kind: 'error'});
     }}>退出</button>
   </div>;
-  const orderId = location.pathname.match(/^\/orders\/([^/]+)/)?.[1];
-  const inOrder = ready && company && orderId && orderId !== 'new';
+  const orderId = location.pathname.match(/^\/orders\/([^/]+)/i)?.[1];
+  const inOrder = ready && company && orderId && orderId.toLowerCase() !== 'new';
   const quote = inOrder ? data.quotes.find(q => q.id === orderId && q.docType === 'order') : undefined;
   const orderView = inOrder ? {quote, issues: quote ? allDocumentIssues(quote) : []} : undefined;
+  const recentOrderId = !inOrder && company ? currentOrderId(companyOrders(data.quotes, company.id)) : '';
+  const recentOrder = recentOrderId ? data.quotes.find(q => q.id === recentOrderId && q.docType === 'order') : undefined;
+  const subnavKind = company
+    ? resolveSubnavKind(location.pathname, {hasActiveOrder: !!quote, phase2Enabled: phase2.enabled})
+    : 'none';
+  const hasSubnav = subnavKind !== 'none';
+  const shellOffset = shellOffsetPx({hasSidebar: !!company, hasSubnav, subnavCollapsed});
+
   return <Store.Provider value={{...value, orderView}}>
     <ScrollReset/>
-    <div className="app-shell workbench-shell">
+    <div
+      className="app-shell workbench-shell"
+      style={{'--shell-offset-desktop': `${shellOffset}px`} as CSSProperties}
+    >
       {!mobileMenuOpen && <a className="skip-link" href="#main-content">跳到主要内容</a>}
       {company ? <CompanyContext.Provider value={{company, switchCompany: () => void switchCompany()}}>
-        <OrderSidebar mobileOpen={mobileMenuOpen} onClose={() => setMobileMenuOpen(false)}>{accountMenu}</OrderSidebar>
+        <OrderSidebar
+          mobileOpen={mobileMenuOpen}
+          onClose={() => setMobileMenuOpen(false)}
+          subnavKind={subnavKind}
+          subnavCollapsed={subnavCollapsed}
+          onToggleSubnav={toggleSubnav}
+        />
         {mobileMenuOpen && <div className="sidebar-scrim" aria-hidden="true" onClick={() => setMobileMenuOpen(false)}/>}
         <main className="main-shell" id="main-content" inert={mobileMenuOpen}>
+          <AppTopbar
+            hasSubnav={hasSubnav}
+            subnavCollapsed={subnavCollapsed}
+            onToggleSubnav={toggleSubnav}
+            mobileMenuOpen={mobileMenuOpen}
+            onOpenMobileMenu={() => setMobileMenuOpen(true)}
+            menuTrigger={menuTrigger}
+            inOrderView={!!inOrder}
+            recentOrder={recentOrder}
+            accountMenu={accountMenu}
+          />
           <PresentationBanner/>
-          <button ref={menuTrigger} type="button" className="btn mobile-menu-trigger" aria-controls="app-sidebar" aria-expanded={mobileMenuOpen} onClick={() => setMobileMenuOpen(true)}><List size={18} aria-hidden/>菜单</button>
           <PersistenceUI store={store} canInitialize={user.role === 'admin'}/>
           {ready && <Suspense fallback={<div role="status" className="page">正在打开…</div>}><Routes>
             <Route path="/" element={<OverviewPage/>}/>

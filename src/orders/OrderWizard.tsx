@@ -88,7 +88,7 @@ export function OrderRoute() {
   if (!q) return <div className="page"><Empty title="没有找到这张订单"><Link className="btn primary" to="/records">打开订单记录</Link></Empty></div>;
   return documentSections.some(([key]) => key === section)
     ? <DocumentPage key={`${q.id}:${section}`} q={q} doc={section as DocType}/>
-    : <OrderWorkspace key={q.id} q={q} section={section} legacySeller={raw === 'seller'}/>;
+    : <OrderWorkspace key={q.id} q={q} section={section} legacySeller={raw?.toLowerCase() === 'seller'}/>;
 }
 
 function OrderWorkspace({q, section, legacySeller}: {q: Quote; section: Section; legacySeller: boolean}) {
