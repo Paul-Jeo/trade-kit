@@ -1,6 +1,6 @@
 import {useMemo} from 'react';
 import {Link, useNavigate} from 'react-router-dom';
-import {ArrowRight, ArrowsClockwise, Plus} from '@phosphor-icons/react';
+import {ArrowRight, Plus} from '@phosphor-icons/react';
 import {useCompany} from '../shared/current-company';
 import {useStore} from '../shared/store-context';
 import {stageNames} from '../orders/OrderStage';
@@ -9,15 +9,12 @@ import {computeCrmDashboard} from '../crm/model';
 import {brandTone, stageTone, TONE_HEX, volumeTone} from '../crm/palette';
 import {usePresentationMode} from '../shared/presentation-mode';
 import {Btn, Empty} from '../shared/ui';
-import {formatSyncTime} from '../crm/feishu-client';
-import {useFeishuSync} from '../crm/useFeishuSync';
 
 export function OverviewPage() {
   const {data} = useStore();
   const {company} = useCompany();
   const {clientMode, setClientMode} = usePresentationMode();
   const navigate = useNavigate();
-  const {syncing, meta, refresh} = useFeishuSync(clientMode);
   const metrics = useMemo(() => computeOverviewMetrics(data, company.id), [data, company.id]);
   const crm = useMemo(() => computeCrmDashboard(data.customers ?? []), [data.customers]);
 
@@ -88,21 +85,9 @@ export function OverviewPage() {
           <h1>生意概览 · 大看板</h1>
           <p>
             {company.name} · 活跃客户 {crm.totalActive} 位（已归档 {crm.archived} 位），在手单证 {metrics.totalOrders} 张
-            {meta && (
-              <>
-                {' · '}
-                {meta.live
-                  ? `飞书实时已连（${formatSyncTime(meta.fetchedAt, '')}）`
-                  : `本机飞书档案（${formatSyncTime(meta.fetchedAt, '') || '离线'}）`}
-              </>
-            )}
           </p>
         </div>
         <div className="overview-head-actions">
-          <Btn quiet disabled={syncing} onClick={() => void refresh()}>
-            <ArrowsClockwise size={15} aria-hidden />
-            {syncing ? '刷新中…' : '刷新飞书'}
-          </Btn>
           <Link className="btn" to="/customers?view=kanban">7 阶段看板</Link>
           <Link className="btn" to="/records">全部订单</Link>
           <Link className="btn primary" to="/orders/new"><Plus size={16} aria-hidden />新建订单</Link>

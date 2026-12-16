@@ -10,7 +10,7 @@
 | 修改订单或金额 | [订单模块](../src/orders/)组织填写、阶段、预览与导出。[domain.ts](../src/domain.ts)定义类型、行金额、合计与问题列表，[documents.ts](../src/documents.ts)生成单据视图。核对[单据测试](../src/documents.test.ts)。 |
 | 概览、产品、术语、设置与分享 | 各自独立在 [src/overview/](../src/overview/)、[src/products/](../src/products/)、[src/glossary/](../src/glossary/)、[src/settings/](../src/settings/)、[src/share/](../src/share/)，仅单向依赖 `src/shared/` 与根核心域。 |
 | 增加模板 | [模板界面](../src/templates/)负责图库、编辑和样张，[公司模板](../src/company-templates.ts)管理默认值和版本，[服务端模板](../server/templates/)负责导入、预览与渲染。 |
-| 修改客户和跟进 | [客户模块](../src/crm/)管理草稿、导入和回写，[飞书模块](../server/feishu/)封装 OpenAPI/CLI 适配、缓存与同步路由。 |
+| 修改客户和跟进 | [客户模块](../src/crm/)管理客户清单、7 阶段看板、跟进日志、归档与详情抽屉，直接持久化到工作区 PostgreSQL。 |
 | 增加 API 与存储 | 在[注册表](../server/api-registry.ts)登记，公共 HTTP 防护在[guards.ts](../server/http/guards.ts)。入库前用[对象校验](../server/validation/)检查结构，事务、版本、快照与导出仓储在[存储模块](../server/storage/)并由[store.ts](../server/store.ts)统一暴露。 |
 | 修改 PDF 或译文 | [渲染输入](../server/render-input.ts)和[翻译规则](../src/localization.ts)共用单据数据。渲染依赖变动时核对[缓存指纹](../server/render-service.ts)与[多语言标签](../server/pdf/order-labels.json)。 |
 

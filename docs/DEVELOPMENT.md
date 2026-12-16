@@ -23,7 +23,7 @@
 
 ## 本地检查
 
-1. 按[首页](../README.md)准备环境。使用完整 Git 历史、独立的临时 PostgreSQL 和空闲端口。不要继承业务库连接或真实翻译、飞书凭据。测试配置指向隔离目录，使用假响应。
+1. 按[首页](../README.md)准备环境。使用完整 Git 历史、独立的临时 PostgreSQL 和空闲端口。不要继承业务库连接或真实翻译凭据。测试配置指向隔离目录，使用假响应。
 2. 快测可运行 `node --experimental-strip-types --test src/documents.test.ts`。完整检查按以下顺序执行。失败时先看第一项错误，不能跳过失败项后宣称通过。
 
 ```sh
@@ -31,7 +31,6 @@ unset DATABASE_URL QUOTE_DATABASE_URL_FILE GEMINI_API_KEY GEMINI_API_KEY_FILE DE
 export LC_ALL=en_US.UTF-8
 export QUOTE_GEMINI_CONFIG="$PWD/.local/test/no-gemini.json"
 export QUOTE_DEEPSEEK_CONFIG="$PWD/.local/test/no-deepseek.json"
-export FEISHU_CRM_LIVE=0
 npm run verify
 npm run test:ops
 npm run test:browser

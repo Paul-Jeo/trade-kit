@@ -1,13 +1,10 @@
-import {useRef} from 'react';
 import {Link, useNavigate} from 'react-router-dom';
 import {Plus} from '@phosphor-icons/react';
 import {useStore} from '../shared/store-context';
 import {Btn, Empty, Modal} from '../shared/ui';
 import {usePresentationMode} from '../shared/presentation-mode';
+import {guardCrmNotify} from '../shared/presentation-state';
 import {logsForCustomer} from './logs';
-import {formatSyncTime} from './feishu-client';
-import {useFeishuSync} from './useFeishuSync';
-import {useFeishuWrites} from './useFeishuWrites';
 import {useCustomerDraft} from './useCustomerDraft';
 import {useCustomerActions} from './useCustomerActions';
 import {useCustomerFilters} from './useCustomerFilters';
@@ -18,12 +15,12 @@ import {CustomerList, CustomerLogs, ArchivedCustomers} from './CustomerTables';
 import {CustomerBoard} from './CustomerBoard';
 
 export function CustomerLibraryPage() {
-  const {data} = useStore();
+  const {data, notify} = useStore();
+  const crmNotify = guardCrmNotify(notify);
   const navigate = useNavigate();
   const {clientMode, setClientMode} = usePresentationMode();
   const customers = data.customers ?? [];
   const crmLogs = data.crmLogs ?? [];
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const editor = useCustomerDraft(customers);
   const {drawerId, draft, setDraft, duplicate, setDuplicate, current, dirty, openDrawer} = editor;
   const filters = useCustomerFilters(data);
@@ -31,10 +28,7 @@ export function CustomerLibraryPage() {
   const followup = useFollowupDrafts();
   const {pausedId, select: openLogComposer} = followup;
   const logOpen = followup.customerId !== null;
-  const pull = useFeishuSync(clientMode, {editingId: dirty ? drawerId : null, paused: logOpen || !!drawerId});
-  const {notify, meta: feishuMeta, syncing, refresh, importFile} = pull;
-  const sync = useFeishuWrites(customers, notify, pull.remember);
-  const actions = useCustomerActions(editor, filters, pull, sync.pushUpdatesToFeishu);
+  const actions = useCustomerActions(editor, filters);
   const {closeDrawer, saveDrawer, handleRestoreArchived} = actions;
 
   if (clientMode) {
@@ -72,28 +66,9 @@ export function CustomerLibraryPage() {
           <h1>客户 CRM</h1>
           <p>
             活跃客户 {stats.totalActive} 位 · 刚回必回 {stats.mustReply} · 今日到期 {stats.dueFollowup} · A 档重点 {stats.tierA} · 已归档 {stats.archived}
-            {feishuMeta && (
-              <>
-                {' · '}
-                {feishuMeta.live
-                  ? `飞书实时已连（${formatSyncTime(feishuMeta.fetchedAt)}）`
-                  : `本地飞书档案（${formatSyncTime(feishuMeta.fetchedAt) || '离线'}）`}
-              </>
-            )}
           </p>
         </div>
         <div className="crm-head-actions">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".json,application/json"
-            hidden
-            onChange={e => { void importFile(e.target.files?.[0]); e.target.value = ''; }}
-          />
-          <Btn quiet disabled={syncing} onClick={() => void refresh()}>
-            {syncing ? '正在连飞书…' : '更新飞书客户'}
-          </Btn>
-          <Btn quiet onClick={() => fileInputRef.current?.click()}>导入客户文件</Btn>
           <Btn onClick={() => openLogComposer(pausedId ?? current?.id ?? visibleCustomers[0]?.id ?? '')}>
             {pausedId ? '继续提交暂存跟进' : '+ 记一笔跟进'}
           </Btn>
@@ -101,8 +76,8 @@ export function CustomerLibraryPage() {
         </div>
       </div>
 
-      <CustomerToolbar filters={filters} actions={actions} sync={sync} logCount={crmLogs.length} />
-      {displayMode === 'list' && <CustomerList filters={filters} editor={editor} pendingCustomerIds={sync.pendingCustomerIds} />}
+      <CustomerToolbar filters={filters} actions={actions} logCount={crmLogs.length} />
+      {displayMode === 'list' && <CustomerList filters={filters} editor={editor} />}
       {displayMode === 'kanban' && (
         <CustomerBoard filters={filters} actions={actions} customers={customers} openDrawer={openDrawer} />
       )}
@@ -110,7 +85,7 @@ export function CustomerLibraryPage() {
         <CustomerLogs customers={customers} crmLogs={crmLogs} openDrawer={openDrawer} openLogComposer={openLogComposer} />
       )}
       {displayMode === 'archived' && (
-        <ArchivedCustomers visibleCustomers={visibleCustomers} sync={sync}
+        <ArchivedCustomers visibleCustomers={visibleCustomers}
           openDrawer={openDrawer} handleRestoreArchived={handleRestoreArchived} />
       )}
 
@@ -131,7 +106,7 @@ export function CustomerLibraryPage() {
         </div>
       )}
 
-      {logOpen && <FollowupModal form={followup} pushUpdatesToFeishu={sync.pushUpdatesToFeishu} notify={notify} />}
+      {logOpen && <FollowupModal form={followup} notify={crmNotify} />}
 
       {duplicate && draft && (
         <Modal title="已有同名客户" subtitle={`客户资料里已经有“${duplicate.name}”。同一个客户存两份容易选错。`} onClose={() => setDuplicate(null)}>

@@ -6,21 +6,10 @@ import {CRM_STAGE_SHORT, cleanTodoLabel, isDueFollowup, isMustReply} from './mod
 import {brandTone, splitBrands, stageTone, tierTone, volumeTone} from './palette';
 import type {CustomerDraft} from './useCustomerDraft';
 import type {CustomerFilters} from './useCustomerFilters';
-import type {FeishuWrites} from './useFeishuWrites';
 
-function CustomerName({customer, pending}: {customer: Customer; pending: boolean}) {
-  return (
-    <strong>
-      {customer.name}
-      {pending && <span className="crm-pill-sm is-rose crm-inline-pending">待回写飞书</span>}
-    </strong>
-  );
-}
-
-export function CustomerList({filters, editor, pendingCustomerIds}: {
+export function CustomerList({filters, editor}: {
   filters: CustomerFilters;
   editor: Pick<CustomerDraft, 'drawerId' | 'openDrawer'>;
-  pendingCustomerIds: Set<string>;
 }) {
   const navigate = useNavigate();
   const {selectedIds, toggleSelection, summaryMap, visibleCustomers, pickedIds, resetAllFilters} = filters;
@@ -77,7 +66,7 @@ export function CustomerList({filters, editor, pendingCustomerIds}: {
                     />
                   </td>
                   <td className="crm-cell-main" onClick={() => void openDrawer(c.id)}>
-                    <CustomerName customer={c} pending={pendingCustomerIds.has(c.id)} />
+                    <strong>{c.name}</strong>
                     <small>{[c.crm?.role, c.crm?.cityPort || c.address].filter(Boolean).join(' · ') || '—'}</small>
                   </td>
                   <td onClick={() => void openDrawer(c.id)}>
@@ -186,13 +175,11 @@ export function CustomerLogs({customers, crmLogs, openDrawer, openLogComposer}: 
   );
 }
 
-export function ArchivedCustomers({visibleCustomers, sync, openDrawer, handleRestoreArchived}: {
+export function ArchivedCustomers({visibleCustomers, openDrawer, handleRestoreArchived}: {
   visibleCustomers: Customer[];
-  sync: Pick<FeishuWrites, 'pendingCustomerIds' | 'retryPendingFeishu'>;
   openDrawer: (id: string) => void;
   handleRestoreArchived: (customer: Customer) => void;
 }) {
-  const {pendingCustomerIds, retryPendingFeishu} = sync;
   return (
     <div className="crm-table-shell">
       {!visibleCustomers.length ? (
@@ -215,7 +202,7 @@ export function ArchivedCustomers({visibleCustomers, sync, openDrawer, handleRes
             {visibleCustomers.map(c => (
               <tr key={c.id}>
                 <td onClick={() => void openDrawer(c.id)} className="crm-cell-main">
-                  <CustomerName customer={c} pending={pendingCustomerIds.has(c.id)} />
+                  <strong>{c.name}</strong>
                   <small>{c.crm?.cityPort || c.address || '—'}</small>
                 </td>
                 <td>{c.crm?.archivedPrevTier ? `${c.crm.archivedPrevTier} 档` : '未记录（默认恢复 B 档）'}</td>
@@ -224,9 +211,6 @@ export function ArchivedCustomers({visibleCustomers, sync, openDrawer, handleRes
                 <td><span className="crm-owner-text">{c.crm?.owner || '未分配'}</span></td>
                 <td>
                   <div className="crm-row-ops">
-                    {pendingCustomerIds.has(c.id) && (
-                      <Btn onClick={() => retryPendingFeishu([c])}>重试回写</Btn>
-                    )}
                     <Btn onClick={() => handleRestoreArchived(c)}>恢复原档位</Btn>
                     <Btn quiet onClick={() => void openDrawer(c.id)}>查看</Btn>
                   </div>
