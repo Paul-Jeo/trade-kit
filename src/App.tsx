@@ -25,6 +25,7 @@ import {hasScrollTarget, notification, shouldTriggerUndoShortcut, type Notify} f
 
 const PublicSharePage = lazy(() => import('./share/PublicSharePage').then(m => ({default: m.PublicSharePage})));
 const OverviewPage = lazy(() => import('./overview/OverviewPage').then(m => ({default: m.OverviewPage})));
+const ChatPage = lazy(() => import('./chat/ChatPage').then(m => ({default: m.ChatPage})));
 const RecordsPage = lazy(() => import('./orders/RecordsPage').then(m => ({default: m.RecordsPage})));
 const ProductLibraryPage = lazy(() => import('./products/ProductLibrary').then(m => ({default: m.ProductLibraryPage})));
 const GlossaryPage = lazy(() => import('./glossary/GlossaryPage').then(m => ({default: m.GlossaryPage})));
@@ -179,6 +180,7 @@ function WorkspaceApp() {
           {ready && <Suspense fallback={<div role="status" className="page">正在打开…</div>}><Routes>
             <Route path="/" element={<OverviewPage/>}/>
             <Route path="/overview" element={<OverviewPage/>}/>
+            <Route path="/chat" element={clientMode ? <Navigate to="/" replace/> : <ChatPage/>}/>
             <Route path="/records" element={<RecordsPage/>}/>
             {phase2.enabled && <><Route path="/library" element={<ProductLibraryPage/>}/><Route path="/glossary" element={<GlossaryPage/>}/></>}
             {phase3.enabled && <Route path="/customers" element={<CustomerLibraryPage/>}/>}

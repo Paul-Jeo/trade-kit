@@ -22,6 +22,9 @@ import {
 test('activePrimarySection maps workspace routes to top-level rail items', () => {
   assert.equal(activePrimarySection('/'), 'overview');
   assert.equal(activePrimarySection('/overview'), 'overview');
+  assert.equal(activePrimarySection('/chat'), 'chat');
+  assert.equal(activePrimarySection('/Chat'), 'chat');
+  assert.equal(activePrimarySection('/chat/thread-1'), 'chat');
   assert.equal(activePrimarySection('/records'), 'orders');
   assert.equal(activePrimarySection('/orders/new'), 'orders');
   assert.equal(activePrimarySection('/orders/ord-1/contract'), 'orders');
@@ -38,19 +41,21 @@ test('activePrimarySection maps workspace routes to top-level rail items', () =>
   assert.equal(activePrimarySection('/unknown'), 'overview');
 });
 
-test('primaryNavItems respects feature flags and hides customers in client presentation mode', () => {
+test('primaryNavItems respects feature flags and hides chat and customers in client presentation mode', () => {
   const normal = primaryNavItems({phase2Enabled: true, phase3Enabled: true, clientMode: false});
-  assert.deepEqual(normal.map(item => item.id), ['overview', 'orders', 'customers', 'library', 'settings']);
+  assert.deepEqual(normal.map(item => item.id), ['overview', 'chat', 'orders', 'customers', 'library', 'settings']);
+  assert.deepEqual(normal[1], {id: 'chat', to: '/chat', label: '聊天'});
 
   const presenting = primaryNavItems({phase2Enabled: true, phase3Enabled: true, clientMode: true});
   assert.deepEqual(presenting.map(item => item.id), ['overview', 'orders', 'library', 'settings']);
 
   const minimal = primaryNavItems({phase2Enabled: false, phase3Enabled: false, clientMode: false});
-  assert.deepEqual(minimal.map(item => item.id), ['overview', 'orders', 'settings']);
+  assert.deepEqual(minimal.map(item => item.id), ['overview', 'chat', 'orders', 'settings']);
 });
 
 test('resolveSubnavKind opens secondary panel only for order, library, and settings contexts', () => {
   assert.equal(resolveSubnavKind('/', {hasActiveOrder: false, phase2Enabled: true}), 'none');
+  assert.equal(resolveSubnavKind('/chat', {hasActiveOrder: false, phase2Enabled: true}), 'none');
   assert.equal(resolveSubnavKind('/records', {hasActiveOrder: false, phase2Enabled: true}), 'none');
   assert.equal(resolveSubnavKind('/customers', {hasActiveOrder: false, phase2Enabled: true}), 'none');
   assert.equal(resolveSubnavKind('/orders/new', {hasActiveOrder: true, phase2Enabled: true}), 'none');
