@@ -1,0 +1,14 @@
+{
+  "name": "trade-kit-desktop",
+  "productName": "TradeKitDesktop",
+  "private": true,
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "test": "node --test desktop.test.mjs",
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "45.7.0"
+  }
+}

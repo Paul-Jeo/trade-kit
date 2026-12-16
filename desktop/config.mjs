@@ -1,0 +1,35 @@
+import {existsSync, readFileSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {join} from 'node:path';
+import {normalizeCertFingerprint, isSameOriginUrl} from '../src/chat-desktop-bridge.ts';
+
+export function loadConfig(argv = process.argv, env = process.env) {
+  const file = join(env.LOCALAPPDATA || homedir(), 'TradeKitDesktop', 'config.json');
+  const saved = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+  function option(name, fallback) {
+    const key = name.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
+    const flag = argv.findIndex(arg => [name, key].some(k => arg === '--' + k || arg.startsWith('--' + k + '=')));
+    if (flag >= 0) {
+      const value = argv[flag].includes('=') ? argv[flag].slice(argv[flag].indexOf('=') + 1) : argv[flag + 1];
+      if (!value || value.startsWith('--')) throw new Error('缺少启动参数 ' + name);
+      return value;
+    }
+    return env['TRADEKIT_' + key.replaceAll('-', '_').toUpperCase()] ?? saved[name] ?? fallback;
+  }
+  function enabled(name) {
+    const value = option(name, true);
+    if ([true, 'true', '1'].includes(value)) return true;
+    if ([false, 'false', '0'].includes(value)) return false;
+    throw new Error('无效的开关 ' + name);
+  }
+  const url = new URL(option('serverUrl', 'https://paulzhou.xyz'));
+  if (!isSameOriginUrl(url.href, url.origin) || (url.protocol !== 'https:'
+    && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) throw new Error('请配置安全的 Trade Kit 地址');
+  const pin = option('pinnedCertSha256', '');
+  const pinnedCertSha256 = normalizeCertFingerprint(pin);
+  if (pin !== '' && (!pinnedCertSha256 || url.protocol !== 'https:')) throw new Error('请检查 HTTPS 证书的 SHA-256 指纹');
+  return {
+    serverUrl: url.href, tradeKitOrigin: url.origin, tradeKitHost: url.hostname, pinnedCertSha256,
+    autoTranslate: enabled('autoTranslate'), waProxyBypassTradeKit: enabled('waProxyBypassTradeKit'),
+  };
+}
