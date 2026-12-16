@@ -48,7 +48,7 @@ export function CustomerToolbar({filters, actions, logCount}: {
               </select>
             )}
             <label className="crm-search-box">
-              <MagnifyingGlass size={15} aria-hidden />
+              <MagnifyingGlass size={15} aria-hidden="true" />
               <input
                 type="search"
                 value={query}
@@ -56,6 +56,17 @@ export function CustomerToolbar({filters, actions, logCount}: {
                 placeholder="搜客户、城市、品牌、需求…"
                 aria-label="搜索 CRM 客户"
               />
+              {query && (
+                <button
+                  type="button"
+                  className="crm-search-clear"
+                  aria-label="清除搜索"
+                  title="清除搜索"
+                  onClick={() => setQuery('')}
+                >
+                  <X size={13} aria-hidden="true" />
+                </button>
+              )}
             </label>
           </div>
         )}

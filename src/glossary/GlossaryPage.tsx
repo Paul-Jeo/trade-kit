@@ -42,33 +42,39 @@ export function GlossaryPage() {
   return <div className="page glossary-page">
     <div className="page-heading library-heading">
       <div><h1>术语和译法<HelpTip text="修改后用于后续新出单，已下载 PDF 不变；每次修改均留有历史记录可恢复。"/></h1></div>
-      <Btn primary onClick={() => setAdding(true)}><Plus size={16}/>新增术语</Btn>
+      <Btn primary onClick={() => setAdding(true)}><Plus size={16} aria-hidden="true"/>新增术语</Btn>
     </div>
-    <div className="glossary-filters">
-      <label className="library-search"><MagnifyingGlass size={16} aria-hidden/><input type="search" placeholder="搜中文或外文" value={query} onChange={e => { setQuery(e.target.value); setPage(1); }} aria-label="搜索术语"/></label>
-      <label className="form-field inline"><span>语言</span><select value={language} onChange={e => { setLanguage(e.target.value); setPage(1); }}><option value="all">全部语言</option>{languages.map(l => <option key={l} value={l}>{languageNames[l]}</option>)}</select></label>
-      <label className="form-field inline"><span>范围</span><select value={scope} onChange={e => { setScope(e.target.value); setPage(1); }}><option value="all">全部</option><option value="term">通用术语</option>{phase3.enabled && entries.some(e => e.scope === 'customer') && <option value="customer">客户地址</option>}{usedProducts.map(id => <option key={id} value={id}>产品：{products.get(id) ?? '已不在产品库'}</option>)}</select></label>
-      <span className="glossary-count">{filtered.length} 条</span>
-    </div>
-    {!entries.length ? <Empty title="还没有记住的译法"><p>出单翻译产品参数后会自动记在这里；也可以先手动加常用术语。</p><Btn primary onClick={() => setAdding(true)}>新增术语</Btn></Empty>
-      : !filtered.length ? <Empty title="没有符合条件的译法"><Btn onClick={() => { setQuery(''); setLanguage('all'); setScope('all'); setPage(1); }}>重置筛选</Btn></Empty>
-      : <div className="workbench-table-scroll glossary-table-wrap"><table className="records glossary-table">
-        <thead><tr><th scope="col">中文</th><th scope="col">语言</th><th scope="col">译法</th><th scope="col">范围</th><th scope="col">来源</th><th scope="col">更新</th><th scope="col"><span className="visually-hidden">操作</span></th></tr></thead>
-        <tbody>{shown.map(e => <tr key={e.id}>
-          <td className="glossary-source">{e.source}</td>
-          <td>{languageNames[e.language]}</td>
-          <td className="glossary-text">{editing?.id === e.id
-            ? <form className="glossary-edit" onKeyDown={preventImeSubmit} onSubmit={ev => { ev.preventDefault(); saveEdit(); }}>
-                <textarea aria-label={`“${e.source}”的${languageNames[e.language]}译法`} value={editing.text} rows={2} autoFocus={!coarsePointer()} onChange={ev => setEditing({id: e.id, text: ev.target.value})} onKeyDown={ev => { if (ev.key === 'Escape' && !isImeComposing(ev)) setEditing(null); }}/>
-                <span className="row-actions"><Btn onClick={() => setEditing(null)}>取消</Btn><Btn primary type="submit">保存</Btn></span>
-              </form>
-            : <button type="button" className="glossary-text-button" onClick={() => setEditing({id: e.id, text: e.text})} title="修改译法">{e.text}</button>}</td>
-          <td>{e.scope === 'term' ? '通用' : e.scope === 'customer' ? `客户：${customers.get(e.customerId!) ?? '已不在客户资料'}` : products.get(e.productId!) ?? '已不在产品库'}</td>
-          <td><Badge color={e.origin === 'manual' ? 'green' : ''}>{originNames[e.origin]}</Badge></td>
-          <td className="glossary-time">{time(e.updated)}</td>
-          <td>{e.history.length ? <Btn quiet onClick={() => setHistory(e.id)}><ClockCounterClockwise size={15}/>记录 {e.history.length}</Btn> : '—'}</td>
-        </tr>)}</tbody>
-      </table></div>}
+    <section className="glossary-panel">
+      <div className="glossary-filters">
+        <div className="glossary-filters-left">
+          <label className="form-field inline"><span>语言</span><select value={language} onChange={e => { setLanguage(e.target.value); setPage(1); }}><option value="all">全部语言</option>{languages.map(l => <option key={l} value={l}>{languageNames[l]}</option>)}</select></label>
+          <label className="form-field inline"><span>范围</span><select value={scope} onChange={e => { setScope(e.target.value); setPage(1); }}><option value="all">全部</option><option value="term">通用术语</option>{phase3.enabled && entries.some(e => e.scope === 'customer') && <option value="customer">客户地址</option>}{usedProducts.map(id => <option key={id} value={id}>产品：{products.get(id) ?? '已不在产品库'}</option>)}</select></label>
+        </div>
+        <div className="glossary-filters-right">
+          <label className="library-search"><MagnifyingGlass size={15} aria-hidden="true"/><input type="search" placeholder="搜中文或外文…" value={query} onChange={e => { setQuery(e.target.value); setPage(1); }} aria-label="搜索术语"/></label>
+          <span className="glossary-count">{filtered.length} 条</span>
+        </div>
+      </div>
+      {!entries.length ? <Empty title="还没有记住的译法"><p>出单翻译产品参数后会自动记在这里；也可以先手动加常用术语。</p><Btn primary onClick={() => setAdding(true)}>新增术语</Btn></Empty>
+        : !filtered.length ? <Empty title="没有符合条件的译法"><Btn onClick={() => { setQuery(''); setLanguage('all'); setScope('all'); setPage(1); }}>重置筛选</Btn></Empty>
+        : <div className="workbench-table-scroll glossary-table-wrap"><table className="records glossary-table">
+          <thead><tr><th scope="col">中文</th><th scope="col">语言</th><th scope="col">译法</th><th scope="col">范围</th><th scope="col">来源</th><th scope="col">更新</th><th scope="col"><span className="visually-hidden">操作</span></th></tr></thead>
+          <tbody>{shown.map(e => <tr key={e.id}>
+            <td className="glossary-source">{e.source}</td>
+            <td>{languageNames[e.language]}</td>
+            <td className="glossary-text">{editing?.id === e.id
+              ? <form className="glossary-edit" onKeyDown={preventImeSubmit} onSubmit={ev => { ev.preventDefault(); saveEdit(); }}>
+                  <textarea aria-label={`“${e.source}”的${languageNames[e.language]}译法`} value={editing.text} rows={2} autoFocus={!coarsePointer()} onChange={ev => setEditing({id: e.id, text: ev.target.value})} onKeyDown={ev => { if (ev.key === 'Escape' && !isImeComposing(ev)) setEditing(null); }}/>
+                  <span className="row-actions"><Btn onClick={() => setEditing(null)}>取消</Btn><Btn primary type="submit">保存</Btn></span>
+                </form>
+              : <button type="button" className="glossary-text-button" onClick={() => setEditing({id: e.id, text: e.text})} title="修改译法">{e.text}</button>}</td>
+            <td>{e.scope === 'term' ? '通用' : e.scope === 'customer' ? `客户：${customers.get(e.customerId!) ?? '已不在客户资料'}` : products.get(e.productId!) ?? '已不在产品库'}</td>
+            <td><Badge color={e.origin === 'manual' ? 'green' : ''}>{originNames[e.origin]}</Badge></td>
+            <td className="glossary-time">{time(e.updated)}</td>
+            <td>{e.history.length ? <Btn quiet onClick={() => setHistory(e.id)}><ClockCounterClockwise size={15} aria-hidden="true"/>记录 {e.history.length}</Btn> : '—'}</td>
+          </tr>)}</tbody>
+        </table></div>}
+    </section>
     {pages > 1 && <nav className="pager" aria-label="翻页"><Btn disabled={page <= 1} onClick={() => setPage(p => p - 1)}>上一页</Btn><span>第 {Math.min(page, pages)} / {pages} 页</span><Btn disabled={page >= pages} onClick={() => setPage(p => p + 1)}>下一页</Btn></nav>}
     {history && <HistoryModal entry={entries.find(e => e.id === history)!} onClose={() => setHistory(null)} onRestore={index => { try { restore(data, history, index); } catch (e) { notify({text: readableError(e instanceof Error ? e.message : '', '没能恢复'), kind: 'error'}); return; } setData(d => restore(d, history, index)); notify('已恢复这个译法'); setHistory(null); }}/>}
     {adding && <AddTerm onClose={() => setAdding(false)} onAdd={(source, lang, text) => {
@@ -95,9 +101,9 @@ function AddTerm({onClose, onAdd}: {onClose: () => void; onAdd: (source: string,
   const [source, setSource] = useState(''), [language, setLanguage] = useState<Language>('en'), [text, setText] = useState('');
   return <Modal title="新增术语" subtitle="通用术语对所有产品生效；某个产品自己的译法会优先使用。" onClose={onClose}>
     <form className="add-term" onKeyDown={preventImeSubmit} onSubmit={e => { e.preventDefault(); if (source.trim() && text.trim()) onAdd(source.trim(), language, text.trim()); }}>
-      <label className="form-field"><span>中文</span><input value={source} onChange={e => setSource(e.target.value)} placeholder="如：钻孔深度"/></label>
+      <label className="form-field"><span>中文</span><input value={source} onChange={e => setSource(e.target.value)} placeholder="输入原文术语"/></label>
       <label className="form-field"><span>语言</span><select value={language} onChange={e => setLanguage(e.target.value as Language)}>{languages.map(l => <option key={l} value={l}>{languageNames[l]}</option>)}</select></label>
-      <label className="form-field"><span>译法</span><input value={text} onChange={e => setText(e.target.value)} placeholder="如：Profundidad de perforación"/></label>
+      <label className="form-field"><span>译法</span><input value={text} onChange={e => setText(e.target.value)} placeholder={`输入${languageNames[language]}译文`}/></label>
       <div className="modal-actions"><Btn onClick={onClose}>取消</Btn><Btn primary type="submit" disabled={!source.trim() || !text.trim()}>加上</Btn></div>
     </form>
   </Modal>;

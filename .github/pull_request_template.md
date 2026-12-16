@@ -8,7 +8,7 @@
 
 ## Risk & Rollback · 风险与回退
 
-说明兼容性、权限、数据与部署影响及回退步骤。合入 `main` 可能触发生产部署，合并与上线须分别确认授权。
+说明兼容性、权限、数据与部署影响及回退步骤。非 Draft 且未标 `no-auto-merge` 的 PR 在 CI 全绿后将自动合并；合入 `main` 会被 `ops/deploy/update.sh` 跟踪部署，如需暂缓请改开 Draft PR 或加 `no-auto-merge` 标签。
 
 ## Verification · 验证
 

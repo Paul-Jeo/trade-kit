@@ -16,7 +16,6 @@ import {company as initialCompany, type Quote} from './domain';
 import {phase2, phase3} from './features';
 import {allDocumentIssues} from './orders/export';
 import {editQuote} from './orders/interactions';
-import {companyOrders, currentOrderId} from './orders/records';
 import {setPdfLayout} from './shared/pdf-client';
 import {PresentationModeProvider, usePresentationMode} from './shared/presentation-mode';
 import {Store, useStore} from './shared/store-context';
@@ -52,7 +51,7 @@ function PresentationBanner() {
   const {clientMode, setClientMode} = usePresentationMode();
   if (!clientMode) return null;
   return <div className="client-mode-banner" role="status">
-    <span>对外展示模式已开启：内部备注与客户 CRM 已隐藏</span>
+    <span>对外展示模式已开启：内部备注与客户管理已隐藏</span>
     <button type="button" className="btn" onClick={() => setClientMode(false)}>退出展示模式</button>
   </div>;
 }
@@ -143,8 +142,6 @@ function WorkspaceApp() {
   const inOrder = ready && company && orderId && orderId.toLowerCase() !== 'new';
   const quote = inOrder ? data.quotes.find(q => q.id === orderId && q.docType === 'order') : undefined;
   const orderView = inOrder ? {quote, issues: quote ? allDocumentIssues(quote) : []} : undefined;
-  const recentOrderId = !inOrder && company ? currentOrderId(companyOrders(data.quotes, company.id)) : '';
-  const recentOrder = recentOrderId ? data.quotes.find(q => q.id === recentOrderId && q.docType === 'order') : undefined;
   const subnavKind = company
     ? resolveSubnavKind(location.pathname, {hasActiveOrder: !!quote, phase2Enabled: phase2.enabled})
     : 'none';
@@ -175,8 +172,6 @@ function WorkspaceApp() {
             mobileMenuOpen={mobileMenuOpen}
             onOpenMobileMenu={() => setMobileMenuOpen(true)}
             menuTrigger={menuTrigger}
-            inOrderView={!!inOrder}
-            recentOrder={recentOrder}
             accountMenu={accountMenu}
           />
           <PresentationBanner/>

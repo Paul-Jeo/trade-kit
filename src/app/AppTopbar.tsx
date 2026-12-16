@@ -1,8 +1,5 @@
 import type {ReactNode, RefObject} from 'react';
-import {Link} from 'react-router-dom';
-import {ClockCounterClockwise, List, Plus, SidebarSimple} from '@phosphor-icons/react';
-import {orderPath} from '../documents';
-import type {Quote} from '../domain';
+import {Buildings, CaretUpDown, List, SidebarSimple} from '@phosphor-icons/react';
 import {useCompany} from '../shared/current-company';
 
 export function AppTopbar({
@@ -12,8 +9,6 @@ export function AppTopbar({
   mobileMenuOpen,
   onOpenMobileMenu,
   menuTrigger,
-  inOrderView,
-  recentOrder,
   accountMenu,
 }: {
   hasSubnav: boolean;
@@ -22,12 +17,9 @@ export function AppTopbar({
   mobileMenuOpen: boolean;
   onOpenMobileMenu: () => void;
   menuTrigger: RefObject<HTMLButtonElement | null>;
-  inOrderView: boolean;
-  recentOrder?: Quote;
   accountMenu?: ReactNode;
 }) {
   const {company, switchCompany} = useCompany();
-  const recentNumber = recentOrder?.number || '未编号';
 
   return (
     <header className="app-topbar">
@@ -40,54 +32,38 @@ export function AppTopbar({
           aria-expanded={mobileMenuOpen}
           onClick={onOpenMobileMenu}
         >
-          <List size={18} aria-hidden/>
+          <List size={18} aria-hidden="true" />
           <span>菜单</span>
         </button>
 
-        {hasSubnav && (
+        {hasSubnav && subnavCollapsed && (
           <button
             type="button"
-            className="btn quiet subnav-toggle"
+            className="icon-btn subnav-expand-btn"
             aria-controls="app-sub-sidebar"
-            aria-expanded={!subnavCollapsed}
-            title={subnavCollapsed ? '展开二级菜单' : '收起二级菜单'}
-            aria-label={subnavCollapsed ? '展开二级菜单' : '收起二级菜单'}
+            aria-expanded={false}
+            title="展开二级菜单"
+            aria-label="展开二级菜单"
             onClick={onToggleSubnav}
           >
-            <SidebarSimple size={17} weight={subnavCollapsed ? 'regular' : 'fill'} aria-hidden/>
-            <span className="subnav-toggle-label">{subnavCollapsed ? '展开导航' : '收起导航'}</span>
+            <SidebarSimple size={17} aria-hidden="true" />
           </button>
         )}
 
-        <div className="topbar-company">
-          <span className="topbar-company-label">当前公司</span>
-          <strong className="topbar-company-name" title={company.name}>{company.name}</strong>
-          <button type="button" className="btn quiet topbar-switch-btn" onClick={switchCompany}>切换</button>
-        </div>
-      </div>
-
-      <div className="app-topbar-right">
-        {!inOrderView && recentOrder && (
-          <Link
-            className="topbar-recent-order"
-            to={orderPath(recentOrder)}
-            title={recentOrder.customer ? `继续最近订单：${recentNumber} · ${recentOrder.customer}` : `继续最近订单：${recentNumber}`}
-          >
-            <ClockCounterClockwise size={14} aria-hidden/>
-            <span>继续订单 · <strong className="mono">{recentNumber}</strong></span>
-          </Link>
-        )}
-
-        <Link
-          className={`btn topbar-new-order${inOrderView ? ' is-subtle' : ''}`}
-          to="/orders/new"
+        <button
+          type="button"
+          className="topbar-workspace-btn"
+          onClick={switchCompany}
+          title={`当前公司：${company.name}（点击切换）`}
+          aria-label={`当前公司 ${company.name}，点击切换`}
         >
-          <Plus size={14} aria-hidden/>
-          <span>新建订单</span>
-        </Link>
-
-        {accountMenu}
+          <Buildings size={15} className="topbar-workspace-icon" aria-hidden="true" />
+          <span className="topbar-company-name">{company.name}</span>
+          <CaretUpDown size={13} className="topbar-workspace-caret" aria-hidden="true" />
+        </button>
       </div>
+
+      {accountMenu && <div className="app-topbar-right">{accountMenu}</div>}
     </header>
   );
 }

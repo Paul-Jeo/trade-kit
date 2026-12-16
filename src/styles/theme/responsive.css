@@ -1,18 +1,8 @@
 /* ===== 中屏顶栏紧凑化（双栏展开时提前避让，防左右挤压重叠） ===== */
-@media (max-width: 1160px) {
-  .workbench-shell:has(.app-sidebar.has-subnav:not(.is-subnav-collapsed)) .topbar-recent-order {
-    display: none;
-  }
-}
 @media (max-width: 1024px) {
-  .subnav-toggle-label,
-  .topbar-company-label {
-    display: none;
-  }
-  .topbar-company-name { max-width: 180px; }
+  .topbar-workspace-btn { max-width: min(220px, 100%); }
 }
 @media (max-width: 900px) {
-  .topbar-recent-order { display: none; }
   .app-topbar .account-menu > span { max-width: 76px; }
   .workbench-shell .main-shell:has(.quote-workbench) {
     height: auto;
@@ -47,9 +37,7 @@
   .app-topbar-right {
     flex-shrink: 0;
   }
-  .app-topbar .btn.subnav-toggle,
-  .topbar-company-label,
-  .topbar-recent-order {
+  .app-topbar .icon-btn.subnav-expand-btn {
     display: none;
   }
   .app-topbar .btn.mobile-menu-trigger {
@@ -63,8 +51,10 @@
     font-size: 12.5px;
     border-radius: var(--r-sm);
   }
-  .topbar-company-name { max-width: 132px; }
-  .app-topbar .account-menu { padding-left: 8px; }
+  .topbar-workspace-btn {
+    max-width: 100%;
+    padding: 0 6px;
+  }
   .app-topbar .account-menu > span { display: none; }
 
   /* 移动端侧边栏改用 transform 滑入滑出，不硬闪；关掉抽屉自身模糊保 60fps 满帧 */
@@ -166,7 +156,7 @@
     padding: 0 6px;
     gap: 8px;
   }
-  .app-sidebar:not(.has-subnav) .rail-brand-mark { display: none; }
+  .app-sidebar:not(.has-subnav) .rail-brand-mark { width: 20px; height: 20px; }
   .app-sidebar:not(.has-subnav) .rail-brand-full {
     display: inline;
     font-size: 14px;
@@ -209,7 +199,7 @@
     backdrop-filter: none;
     animation: calmFadeIn var(--t-base) var(--e-in) both;
   }
-  .workbench-shell .page { padding: 18px 14px 32px; max-width: 100%; overflow-x: clip; }
+  .workbench-shell .page { padding: 16px 14px 28px; max-width: 100%; overflow-x: clip; }
   .workbench-shell .main-shell { min-width: 0; width: 100%; max-width: 100vw; overflow-x: clip; }
   .ov-section-head, .ov-action-row, .ov-buyer-row, .ov-funnel-list { padding-inline: 14px; }
   .workbench-form { padding: 16px 14px 32px; }

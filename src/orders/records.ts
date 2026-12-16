@@ -1,5 +1,15 @@
-import {today, type Quote} from '../domain.ts';
+import {today, totals, type Quote} from '../domain.ts';
 import {orderCompanyId} from '../companies.ts';
+import {orderRecordView} from '../documents.ts';
+import {addAmount, currencyBuckets, type CurrencyBucket, type CurrencyTotals} from '../shared/currency-metrics.ts';
+import {orderStage, type Stage} from './stage.ts';
+
+export type RecordStageFilter = 'all' | Stage;
+export type OrdersSummary = {
+  total: number;
+  byStage: Record<Stage, {count: number; pct: number}>;
+  totals: CurrencyBucket[];
+};
 export type DateFilter = {period: 'today' | 'week' | 'month' | 'all' | 'range'; from: string; to: string};
 export const defaultDateFilter: DateFilter = {period: 'today', from: '', to: ''};
 const key = 'trade-kit-record-dates';
@@ -33,6 +43,37 @@ export function filterOrders(quotes: Quote[], filter: DateFilter, search: string
 }
 // Records show only the current company's orders.
 export const companyOrders = (quotes: Quote[], companyId: string) => quotes.filter(q => q.docType === 'order' && orderCompanyId(q) === companyId);
+
+export function filterOrdersByStage(orders: readonly Quote[], stage: RecordStageFilter): Quote[] {
+  if (stage === 'all') return [...orders];
+  return orders.filter(q => (orderStage(q) ?? 'quote') === stage);
+}
+
+export function summarizeOrders(orders: readonly Quote[]): OrdersSummary {
+  const counts: Record<Stage, number> = {quote: 0, deal: 0, shipping: 0};
+  const moneyTotals: CurrencyTotals = new Map();
+  for (const q of orders) {
+    const stage = orderStage(q) ?? 'quote';
+    counts[stage] += 1;
+    const scheme = orderRecordView(q).schemes?.[0];
+    if (scheme) {
+      const currency = q.currency || 'USD';
+      const t = totals(scheme, currency);
+      if (!t.invalid && t.total.isFinite()) addAmount(moneyTotals, currency, t.total);
+    }
+  }
+  const total = orders.length;
+  const pct = (count: number) => (total > 0 ? Math.round((count / total) * 100) : 0);
+  return {
+    total,
+    byStage: {
+      quote: {count: counts.quote, pct: pct(counts.quote)},
+      deal: {count: counts.deal, pct: pct(counts.deal)},
+      shipping: {count: counts.shipping, pct: pct(counts.shipping)},
+    },
+    totals: currencyBuckets(moneyTotals),
+  };
+}
 
 const CURRENT = 'trade-kit-current-order';
 export function currentOrderId(quotes: Quote[]) {

@@ -37,6 +37,34 @@
   flex-shrink: 0;
 }
 
+/* 统一全站内容页宽度、留白与页头节奏（贴齐左侧边栏，无超宽居中空岛） */
+.workbench-shell .page {
+  max-width: none;
+  margin: 0;
+  padding: 18px 24px 32px;
+}
+.workbench-shell .order-page {
+  max-width: 1200px;
+  margin: 0;
+}
+.workbench-shell .page-heading {
+  margin-bottom: 16px;
+  gap: 16px;
+  align-items: center;
+}
+.workbench-shell .page-heading h1 {
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+.workbench-shell .page-heading p {
+  margin-top: 3px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
 /* 左列：一级深墨蓝窄导轨 */
 .rail-nav {
   width: var(--rail-w);
@@ -66,17 +94,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 44px;
-  height: 30px;
+  width: 40px;
+  height: 32px;
   border-radius: var(--r-sm);
   color: var(--rail-ink-active);
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: .06em;
   text-decoration: none;
 }
 .rail-brand:hover { background: var(--rail-hover); }
-.rail-brand-full { display: none; }
+.rail-brand-mark { display: block; flex-shrink: 0; }
+.rail-brand-full { display: none; font-weight: 700; }
 
 .app-sidebar .rail-menu {
   flex: 1;
@@ -373,126 +399,57 @@
 }
 .app-topbar-left {
   flex: 1 1 auto;
-  overflow: hidden;
 }
 .app-topbar-right {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
 }
 
-.app-topbar .btn.subnav-toggle {
+.app-topbar .icon-btn.subnav-expand-btn {
   flex-shrink: 0;
-  min-height: 28px;
+  width: 28px;
   height: 28px;
-  padding: 0 8px;
-  gap: 5px;
-  font-size: 12px;
   color: var(--ink-2);
 }
 
-.topbar-company {
-  flex: 1 1 auto;
-  display: flex;
+.topbar-workspace-btn {
+  flex: 0 1 auto;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
   min-width: 0;
-  overflow: hidden;
-  font-size: 12.5px;
+  max-width: min(320px, 100%);
 }
-.topbar-company-label {
+.topbar-workspace-btn:hover {
+  background: var(--fill);
+  border-color: var(--sep);
+}
+.topbar-workspace-icon,
+.topbar-workspace-caret {
   color: var(--muted);
-  font-size: 12px;
   flex-shrink: 0;
 }
 .topbar-company-name {
   flex: 0 1 auto;
   min-width: 0;
-  color: var(--ink);
-  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 260px;
-}
-.app-topbar .btn.topbar-switch-btn {
-  flex-shrink: 0;
-  min-height: 26px;
-  height: 26px;
-  padding: 0 7px;
-  font-size: 12px;
-  color: var(--subnav-active-ink);
-}
-
-.topbar-recent-order {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 210px;
-  overflow: hidden;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: var(--r-sm);
-  background: var(--surface-2);
-  border: 1px solid var(--sep);
-  color: var(--ink-2);
-  font-size: 12px;
-  white-space: nowrap;
-}
-.topbar-recent-order > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.topbar-recent-order:hover {
-  background: var(--fill);
-  border-color: var(--sep-strong);
-  color: var(--ink);
-}
-.topbar-recent-order strong {
-  color: var(--ink);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.app-topbar .btn.topbar-new-order {
-  flex-shrink: 0;
-  min-height: 28px;
-  height: 28px;
-  padding: 0 10px;
-  gap: 4px;
-  font-size: 12px;
-  border-color: var(--brand);
-  background: var(--brand-soft);
-  color: var(--subnav-active-ink);
-  font-weight: 600;
-  box-shadow: none;
-}
-.app-topbar .btn.topbar-new-order:hover {
-  background: var(--brand);
-  border-color: var(--brand);
-  color: #ffffff;
-}
-.app-topbar .btn.topbar-new-order.is-subtle {
-  border-color: var(--sep-strong);
-  background: var(--surface);
-  color: var(--ink-2);
-  font-weight: 500;
-}
-.app-topbar .btn.topbar-new-order.is-subtle:hover {
-  background: var(--fill);
-  border-color: var(--sep-strong);
-  color: var(--ink);
 }
 
 .app-topbar .account-menu {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
   margin: 0;
-  padding: 0 0 0 10px;
+  padding: 0;
   border-top: 0;
-  border-left: 1px solid var(--sep);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -561,12 +518,10 @@ body.client-presentation-mode .internal-only {
   border-color: transparent;
 }
 
-/* ===== 融合毛玻璃顶栏 & 阶段推进条 ===== */
+/* ===== 顶栏 & 阶段推进条 ===== */
 .workbench-heading {
-  background: var(--glass);
-  -webkit-backdrop-filter: saturate(180%) blur(20px);
-  backdrop-filter: saturate(180%) blur(20px);
-  border-bottom: .5px solid var(--sep);
+  background: var(--surface);
+  border-bottom: 1px solid var(--sep);
   padding: 12px 24px;
   min-height: 58px;
 }
@@ -575,10 +530,11 @@ body.client-presentation-mode .internal-only {
 
 .order-stage-bar {
   background: var(--surface);
-  border: 0;
-  box-shadow: var(--shadow-card);
+  border: 1px solid var(--sep);
+  box-shadow: none;
   border-radius: var(--r-md);
-  padding: 12px 16px;
+  padding: 10px 16px;
+  gap: 10px 18px;
 }
 .order-stages li {
   border-right-color: var(--sep);
@@ -612,7 +568,6 @@ body.client-presentation-mode .internal-only {
 .library-list,
 .library-form,
 .glossary-table-wrap,
-.order-customer-bar,
 .account-card,
 .company-picker,
 .numbered-terms,
@@ -673,7 +628,23 @@ body.client-presentation-mode .internal-only {
   color: var(--ink);
 }
 .order-customer-bar {
-  background: var(--surface);
+  background: var(--surface-2);
+  border: 1px solid var(--sep);
+  box-shadow: none;
+  border-radius: var(--r-sm);
+  padding: 9px 12px;
+}
+.order-heading {
+  align-items: center;
+  gap: 12px 16px;
+  margin-bottom: 14px;
+}
+.order-heading-info .order-label {
+  height: 30px;
+  padding: 0 9px;
+  margin-top: 6px;
+  background: var(--surface-2);
+  font-size: 12.5px;
 }
 .stage-doc-hint {
   background: var(--surface-2);
@@ -731,10 +702,8 @@ body.client-presentation-mode .internal-only {
   color: var(--ink);
 }
 .library-form-head {
-  background: var(--glass);
-  -webkit-backdrop-filter: saturate(180%) blur(16px);
-  backdrop-filter: saturate(180%) blur(16px);
-  border-bottom: .5px solid var(--sep);
+  background: var(--surface);
+  border-bottom: 1px solid var(--sep);
   border-radius: var(--r-md) var(--r-md) 0 0;
 }
 .library-block {

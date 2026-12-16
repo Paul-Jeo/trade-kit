@@ -52,7 +52,7 @@ export function TermsStep({q, edit, editDoc}: StepProps) {
         {trade.code === '其他'
           ? <Input label="自填贸易术语与地点" value={trade.custom} onChange={setTrade}/>
           : <div ref={placeField}>
-              <Input label="地点" placeholder={['EXW', 'FOB'].includes(trade.code) ? '起运港或交货地，如 天津' : ['CFR', 'CIF'].includes(trade.code) ? '目的港，如 海防' : '目的地，如 河内'} value={trade.place} onChange={v => setTrade(`${trade.code} ${v}`)}/>
+              <Input label="地点" placeholder={trade.code === 'EXW' ? '交货地' : trade.code === 'FOB' ? '装运港' : ['CFR', 'CIF'].includes(trade.code) ? '目的港' : '目的地'} value={trade.place} onChange={v => setTrade(`${trade.code} ${v}`)}/>
             </div>}
         <Input label="付款方式" placeholder="例如 T/T，30% 预付" value={d.payment ?? ''} onChange={v => editDoc(x => (x.payment = v))}/>
         <Input label="交货期" placeholder="例如 收到预付款后 25 天" value={d.leadTime ?? ''} onChange={v => editDoc(x => (x.leadTime = v))}/>

@@ -14,7 +14,7 @@
     "verify": "npm run lint && npm run build && npm test",
     "test:translation-budget": "node --experimental-strip-types tests/translation-budget/run.ts",
     "test:pdf-language-switch": "npm run build && node tests/pdf/language-switch.mjs",
-    "test:browser": "node tests/pdf/language-switch.mjs && node tests/pdf/order-preview.mjs",
+    "test:browser": "node tests/pdf/language-switch.mjs && node tests/pdf/order-preview.mjs && node --test tests/browser/workbench.mjs",
     "test:closeout": "node tests/closeout/run.mjs",
     "test:ops": "node --test ops/operations.test.mjs ops/backup-restore.test.mjs ops/scheduled-backup.test.mjs ops/repository-config.test.mjs",
     "db:start": "sh server/scripts/db.sh start",

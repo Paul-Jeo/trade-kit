@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
@@ -78,3 +79,32 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright-core@1.62.1
           export PERSISTENCE_PLAYWRIGHT="$RUNNER_TEMP/browser/node_modules/playwright-core/index.mjs"
           npm run test:browser
+
+  auto-merge:
+    name: Auto-merge PR when CI passes
+    needs: [container-build, verify]
+    if: >-
+      github.event_name == 'pull_request' &&
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !contains(github.event.pull_request.labels.*.name, 'no-auto-merge')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Merge pull request when still open and eligible
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          info="$(gh pr view -R "$GH_REPO" "$PR_NUMBER" --json state,isDraft,labels --jq '[.state, (.isDraft|tostring), ([.labels[].name] | index("no-auto-merge") != null | tostring)] | join(" ")')"
+          read -r state is_draft has_opt_out <<< "$info"
+          if [ "$state" != "OPEN" ] || [ "$is_draft" = "true" ] || [ "$has_opt_out" = "true" ]; then
+            echo "Skipping auto-merge for PR #$PR_NUMBER (state=$state, draft=$is_draft, no-auto-merge=$has_opt_out)."
+            exit 0
+          fi
+          gh pr merge -R "$GH_REPO" "$PR_NUMBER" --merge --match-head-commit "$HEAD_SHA"
