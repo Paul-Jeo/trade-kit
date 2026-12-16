@@ -8,6 +8,7 @@ import {
   LinkBreak,
   LinkSimple,
   MagnifyingGlass,
+  Translate,
   Users,
   X,
 } from '@phosphor-icons/react';
@@ -19,6 +20,7 @@ import {useStore} from '../shared/store-context';
 import {Btn, Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {ChatMessageItem} from './ChatMessageItem';
+import {ChatTranslateBar} from './ChatTranslateBar';
 import {CustomerLinkModal} from './CustomerLinkModal';
 import {
   MAX_CHAT_SEARCH_LENGTH,
@@ -33,6 +35,8 @@ import {
   linkThreadCustomer,
   subscribeChatWrites,
   syncChatSessionScope,
+  translateChatDraft,
+  translateChatMessage,
   updateWaAccountStatus,
 } from './chat-client';
 import {
@@ -51,10 +55,36 @@ import {
   type CommittedThreadPage,
 } from './chat-state';
 import {
+  applyDetectedLangToThread,
+  applyDetectedLangToThreads,
+  applyDraftTranslationError,
+  applyDraftTranslationResult,
+  applyMessageTranslationToList,
+  cancelDraftTranslation,
+  clearDraftText,
+  effectiveDraftTargetLang,
+  finishMessageTranslationError,
+  finishMessageTranslationSuccess,
+  getThreadDraft,
+  isPendingBarCollapsed,
+  reconcileDraftDefaultTargetLang,
+  resolveEffectiveThread,
+  shouldApplyMessageTranslation,
+  startDraftTranslation,
+  startMessageTranslation,
+  updateDraftTargetLang,
+  updateDraftText,
+  type DraftStore,
+  type MessageTranslationMap,
+} from './chat-translate-state';
+import {
+  MAX_DRAFT_CODE_POINTS,
   accountDisplayLabel,
   accountSelfReportedInfo,
   accountStatusLabel,
   accountsForMember,
+  chatLanguageLabel,
+  countCodePoints,
   formatAccountOptionLabel,
   formatFileSize,
   formatThreadTime,
@@ -64,8 +94,10 @@ import {
   mergeOlderMessages,
   messagePreviewText,
   pendingAccounts,
+  resolveDefaultTargetLang,
   threadDisplayTitle,
   threadSecondaryInfo,
+  type ChatForeignLanguage,
 } from './chat-utils';
 
 const THREAD_PAGE_SIZE = 50;
@@ -115,12 +147,24 @@ export function ChatPage() {
   const [linkingCustomer, setLinkingCustomer] = useState(false);
   const [linkError, setLinkError] = useState('');
   const [previewImage, setPreviewImage] = useState<ChatMediaItem | null>(null);
+  const [showTranslations, setShowTranslations] = useState(true);
+  const [pendingCollapsed, setPendingCollapsed] = useState(false);
+  const [messageTranslateMap, setMessageTranslateMap] = useState<MessageTranslationMap>({});
+  const [draftStore, setDraftStore] = useState<DraftStore>({});
 
   const threadsEpochRef = useRef(0);
   const messagesEpochRef = useRef(0);
   const committedThreadPageRef = useRef<CommittedThreadPage | null>(null);
   const loadMoreThreadsAbortRef = useRef<AbortController | null>(null);
   const loadOlderMessagesAbortRef = useRef<AbortController | null>(null);
+  const messageTranslateMapRef = useRef<MessageTranslationMap>({});
+  const messageTranslateAbortRef = useRef<Map<string, AbortController>>(new Map());
+  const draftStoreRef = useRef<DraftStore>({});
+  const draftAbortRef = useRef<AbortController | null>(null);
+  const activeTargetLangRef = useRef<ChatForeignLanguage>('en');
+  const activeThreadRef = useRef<ChatThread | null>(null);
+  const activeThreadDetailRef = useRef<ChatThread | null>(null);
+  const prevThreadIdForDraftRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
 
   const selectedThreadIdRef = useRef<string | null>(null);
@@ -129,15 +173,71 @@ export function ChatPage() {
   const pendingScrollRestoreRef = useRef<{prevHeight: number; prevTop: number} | null>(null);
   const scrollToBottomRef = useRef(false);
 
+  function commitMessageTranslateMap(
+    updater: (prev: MessageTranslationMap) => MessageTranslationMap,
+  ) {
+    const next = updater(messageTranslateMapRef.current);
+    messageTranslateMapRef.current = next;
+    setMessageTranslateMap(next);
+  }
+
+  function commitDraftStore(updater: (prev: DraftStore) => DraftStore) {
+    const next = updater(draftStoreRef.current);
+    draftStoreRef.current = next;
+    setDraftStore(next);
+  }
+
+  function abortAllMessageTranslations() {
+    for (const controller of messageTranslateAbortRef.current.values()) {
+      controller.abort();
+    }
+    messageTranslateAbortRef.current.clear();
+  }
+
+  function abortActiveDraftRequest() {
+    draftAbortRef.current?.abort();
+    draftAbortRef.current = null;
+  }
+
+  function syncDraftDefaultLanguageForThread(
+    thread: Pick<ChatThread, 'id' | 'detectedLang' | 'customerId'>,
+  ) {
+    const matchedCustomer = thread.customerId
+      ? getCustomers().find(customer => customer.id === thread.customerId) ?? null
+      : null;
+    const nextDefault = resolveDefaultTargetLang(thread, matchedCustomer);
+    let invalidated = false;
+    commitDraftStore(prev => {
+      const reconciled = reconcileDraftDefaultTargetLang(prev, thread.id, nextDefault);
+      invalidated = reconciled.invalidated;
+      return reconciled.store;
+    });
+    if (selectedThreadIdRef.current === thread.id) {
+      if (invalidated) abortActiveDraftRequest();
+      activeTargetLangRef.current = effectiveDraftTargetLang(
+        getThreadDraft(draftStoreRef.current, thread.id),
+        nextDefault,
+      );
+    }
+  }
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      abortAllMessageTranslations();
+      abortActiveDraftRequest();
     };
   }, []);
 
   useEffect(() => {
     syncChatSessionScope(sessionScopeKey);
+    abortAllMessageTranslations();
+    abortActiveDraftRequest();
+    messageTranslateMapRef.current = {};
+    setMessageTranslateMap({});
+    draftStoreRef.current = {};
+    setDraftStore({});
   }, [sessionScopeKey]);
 
   useEffect(() => {
@@ -149,6 +249,7 @@ export function ChatPage() {
       } else {
         setThreads(prev => prev.map(item => (item.id === event.thread.id ? event.thread : item)));
         if (selectedThreadIdRef.current === event.thread.id) {
+          activeThreadDetailRef.current = event.thread;
           setActiveThreadDetail(event.thread);
         }
         setLinkModalTarget(prev => {
@@ -162,6 +263,12 @@ export function ChatPage() {
 
   useEffect(() => {
     selectedThreadIdRef.current = selectedThreadId;
+    const prevId = prevThreadIdForDraftRef.current;
+    if (prevId && prevId !== selectedThreadId) {
+      abortActiveDraftRequest();
+      commitDraftStore(prev => cancelDraftTranslation(prev, prevId));
+    }
+    prevThreadIdForDraftRef.current = selectedThreadId;
   }, [selectedThreadId]);
 
   useEffect(() => {
@@ -223,6 +330,13 @@ export function ChatPage() {
     () => (isAdmin ? pendingAccounts(accounts) : []),
     [accounts, isAdmin],
   );
+  const isPendingCollapsed = isPendingBarCollapsed(pendingAccountList.length, pendingCollapsed);
+
+  useEffect(() => {
+    if (pendingAccountList.length <= 1) {
+      setPendingCollapsed(false);
+    }
+  }, [pendingAccountList.length]);
   const accountById = useMemo(
     () => new Map(accounts.map(account => [account.id, account])),
     [accounts],
@@ -293,6 +407,12 @@ export function ChatPage() {
           });
         }
         setSelectedThreadId(nextSelected);
+        const effectiveThread = resolveEffectiveThread(
+          nextSelected,
+          activeThreadDetailRef.current,
+          reconciled,
+        );
+        if (effectiveThread) syncDraftDefaultLanguageForThread(effectiveThread);
       })
       .catch(error => {
         if (!shouldApplyThreadPage(epoch, threadsEpochRef.current, controller.signal.aborted) || isAbortError(error)) {
@@ -316,9 +436,13 @@ export function ChatPage() {
     const epoch = ++messagesEpochRef.current;
     loadOlderMessagesAbortRef.current?.abort();
     loadOlderMessagesAbortRef.current = null;
+    abortAllMessageTranslations();
+    messageTranslateMapRef.current = {};
+    setMessageTranslateMap({});
     pendingScrollRestoreRef.current = null;
 
     if (blocked || !sessionScopeKey || !selectedThreadId) {
+      activeThreadDetailRef.current = null;
       setActiveThreadDetail(null);
       setMessages([]);
       setMessagesHasMore(false);
@@ -355,10 +479,12 @@ export function ChatPage() {
           readVersion,
           getThreadWriteRecords(sessionScopeKey),
         );
+        activeThreadDetailRef.current = reconciledThread;
         setActiveThreadDetail(reconciledThread);
         setMessages(result.messages);
         setMessagesHasMore(result.hasMore);
         setThreads(prev => prev.map(item => (item.id === reconciledThread.id ? reconciledThread : item)));
+        syncDraftDefaultLanguageForThread(reconciledThread);
       })
       .catch(error => {
         if (
@@ -392,6 +518,7 @@ export function ChatPage() {
       controller.abort();
       loadOlderMessagesAbortRef.current?.abort();
       loadOlderMessagesAbortRef.current = null;
+      abortAllMessageTranslations();
     };
   }, [blocked, sessionScopeKey, selectedThreadId, refreshTick, messagesRetryTick]);
 
@@ -418,15 +545,39 @@ export function ChatPage() {
     }
   }, [messages, messagesLoading, mobileThreadOpen]);
 
-  const activeThread = useMemo(() => {
-    if (!selectedThreadId) return null;
-    if (activeThreadDetail?.id === selectedThreadId) return activeThreadDetail;
-    return threads.find(item => item.id === selectedThreadId) ?? null;
-  }, [activeThreadDetail, selectedThreadId, threads]);
+  const activeThread = useMemo(
+    () => resolveEffectiveThread(selectedThreadId, activeThreadDetail, threads),
+    [activeThreadDetail, selectedThreadId, threads],
+  );
+  activeThreadDetailRef.current = activeThreadDetail;
 
   const activeAccount = activeThread ? accountById.get(activeThread.waAccountId) : undefined;
   const selectedAccount = selectedAccountId ? accountById.get(selectedAccountId) : undefined;
   const hasActiveFilters = Boolean(debouncedQuery || needsReplyOnly || selectedMemberId || selectedAccountId);
+  const customers = getCustomers();
+  const activeCustomer = activeThread?.customerId
+    ? customers.find(customer => customer.id === activeThread.customerId) ?? null
+    : null;
+  const activeDraft = getThreadDraft(draftStore, activeThread?.id ?? null);
+  const activeDefaultTargetLang = resolveDefaultTargetLang(activeThread, activeCustomer);
+  const activeTargetLang = effectiveDraftTargetLang(activeDraft, activeDefaultTargetLang);
+  activeThreadRef.current = activeThread;
+  activeTargetLangRef.current = activeTargetLang;
+
+  useEffect(() => {
+    if (!activeThread) return;
+    let invalidated = false;
+    commitDraftStore(prev => {
+      const reconciled = reconcileDraftDefaultTargetLang(
+        prev,
+        activeThread.id,
+        activeDefaultTargetLang,
+      );
+      invalidated = reconciled.invalidated;
+      return reconciled.store;
+    });
+    if (invalidated) abortActiveDraftRequest();
+  }, [activeThread?.id, activeDefaultTargetLang]);
 
   async function handleAccountStatus(accountId: string, status: 'active' | 'disabled') {
     if (!sessionScopeKey || busyAccountIds[accountId]) return;
@@ -551,6 +702,7 @@ export function ChatPage() {
         getThreadWriteRecords(sessionScopeKey),
       );
       pendingScrollRestoreRef.current = snapshot;
+      activeThreadDetailRef.current = reconciledThread;
       setActiveThreadDetail(reconciledThread);
       setThreads(prev => prev.map(item => (item.id === reconciledThread.id ? reconciledThread : item)));
       setMessages(prev => mergeOlderMessages(result.messages, prev));
@@ -611,6 +763,7 @@ export function ChatPage() {
       if (!mountedRef.current) return;
       setThreads(prev => prev.map(item => (item.id === updated.id ? updated : item)));
       if (selectedThreadIdRef.current === updated.id) {
+        activeThreadDetailRef.current = updated;
         setActiveThreadDetail(updated);
       }
       setLinkModalTarget(current => {
@@ -640,6 +793,165 @@ export function ChatPage() {
     setSelectedAccountId('');
   }
 
+  async function handleTranslateMessage(msg: ChatMessage, force: boolean) {
+    const threadId = selectedThreadIdRef.current;
+    if (!sessionScopeKey || !threadId || msg.threadId !== threadId) return;
+    if (messageTranslateAbortRef.current.has(msg.id)) return;
+    // Enable translation visibility synchronously on click; never override later user toggle-off on async return.
+    setShowTranslations(true);
+    const epoch = messagesEpochRef.current;
+    const controller = new AbortController();
+    messageTranslateAbortRef.current.set(msg.id, controller);
+
+    let requestVersion = 0;
+    commitMessageTranslateMap(prev => {
+      const started = startMessageTranslation(prev, msg.id, {targetLang: 'zh', force});
+      requestVersion = started.requestVersion;
+      return started.map;
+    });
+
+    try {
+      const result = await translateChatMessage(msg.id, {
+        targetLang: 'zh',
+        force,
+        signal: controller.signal,
+      });
+      if (
+        !mountedRef.current ||
+        !shouldApplyMessageTranslation({
+          requestEpoch: epoch,
+          currentEpoch: messagesEpochRef.current,
+          requestThreadId: threadId,
+          currentThreadId: selectedThreadIdRef.current,
+          requestVersion,
+          currentVersion: messageTranslateMapRef.current[msg.id]?.requestVersion,
+          aborted: controller.signal.aborted,
+        })
+      ) {
+        return;
+      }
+      setMessages(prev => applyMessageTranslationToList(prev, msg.id, result));
+      if (result.sourceLang) {
+        const baseThread = activeThreadRef.current?.id === threadId ? activeThreadRef.current : null;
+        const nextThread = baseThread ? applyDetectedLangToThread(baseThread, result.sourceLang) : null;
+        if (nextThread && activeThreadDetailRef.current?.id === threadId) {
+          activeThreadDetailRef.current = nextThread;
+        }
+        setActiveThreadDetail(prev =>
+          prev && prev.id === threadId ? applyDetectedLangToThread(prev, result.sourceLang) : prev,
+        );
+        setThreads(prev => applyDetectedLangToThreads(prev, threadId, result.sourceLang));
+        if (nextThread) {
+          syncDraftDefaultLanguageForThread(nextThread);
+        }
+      }
+      commitMessageTranslateMap(prev =>
+        finishMessageTranslationSuccess(prev, msg.id, requestVersion),
+      );
+    } catch (error) {
+      if (
+        !mountedRef.current ||
+        isAbortError(error) ||
+        !shouldApplyMessageTranslation({
+          requestEpoch: epoch,
+          currentEpoch: messagesEpochRef.current,
+          requestThreadId: threadId,
+          currentThreadId: selectedThreadIdRef.current,
+          requestVersion,
+          currentVersion: messageTranslateMapRef.current[msg.id]?.requestVersion,
+          aborted: controller.signal.aborted,
+        })
+      ) {
+        return;
+      }
+      const message = readableError(
+        error instanceof Error ? error.message : '',
+        '翻译消息失败，请稍后重试。',
+      );
+      commitMessageTranslateMap(prev =>
+        finishMessageTranslationError(prev, msg.id, requestVersion, message),
+      );
+    } finally {
+      if (messageTranslateAbortRef.current.get(msg.id) === controller) {
+        messageTranslateAbortRef.current.delete(msg.id);
+      }
+    }
+  }
+
+  function handleDraftTextChange(threadId: string, text: string) {
+    abortActiveDraftRequest();
+    commitDraftStore(prev => updateDraftText(prev, threadId, text));
+  }
+
+  function handleDraftTargetLangChange(threadId: string, targetLang: ChatForeignLanguage) {
+    abortActiveDraftRequest();
+    commitDraftStore(prev => updateDraftTargetLang(prev, threadId, targetLang));
+  }
+
+  function handleClearDraft(threadId: string) {
+    abortActiveDraftRequest();
+    commitDraftStore(prev => clearDraftText(prev, threadId));
+  }
+
+  async function handleTranslateDraft(threadId: string, targetLang: ChatForeignLanguage) {
+    if (!sessionScopeKey || selectedThreadIdRef.current !== threadId) return;
+    const currentDraft = getThreadDraft(draftStoreRef.current, threadId);
+    const text = currentDraft.text;
+    if (!text.trim() || countCodePoints(text) > MAX_DRAFT_CODE_POINTS) return;
+
+    abortActiveDraftRequest();
+    const controller = new AbortController();
+    draftAbortRef.current = controller;
+
+    let requestVersion = 0;
+    commitDraftStore(prev => {
+      const started = startDraftTranslation(prev, threadId, targetLang);
+      requestVersion = started.requestVersion;
+      return started.store;
+    });
+
+    try {
+      const response = await translateChatDraft({
+        text,
+        targetLang,
+        threadId,
+        includeBackTranslation: true,
+        signal: controller.signal,
+      });
+      if (!mountedRef.current || controller.signal.aborted) return;
+      commitDraftStore(prev =>
+        applyDraftTranslationResult(prev, {
+          threadId,
+          activeThreadId: selectedThreadIdRef.current,
+          requestVersion,
+          targetLang,
+          effectiveTargetLang: activeTargetLangRef.current,
+          response,
+        }),
+      );
+    } catch (error) {
+      if (!mountedRef.current || controller.signal.aborted || isAbortError(error)) return;
+      const message = readableError(
+        error instanceof Error ? error.message : '',
+        '翻译草稿失败，请稍后重试。',
+      );
+      commitDraftStore(prev =>
+        applyDraftTranslationError(prev, {
+          threadId,
+          activeThreadId: selectedThreadIdRef.current,
+          requestVersion,
+          targetLang,
+          effectiveTargetLang: activeTargetLangRef.current,
+          error: message,
+        }),
+      );
+    } finally {
+      if (draftAbortRef.current === controller) {
+        draftAbortRef.current = null;
+      }
+    }
+  }
+
   if (openAccess) {
     return (
       <div className="page chat-gate-page">
@@ -656,7 +968,10 @@ export function ChatPage() {
 
   if (clientMode) return null;
 
-  const customers = getCustomers();
+  const activeDetectedLangLabel = chatLanguageLabel(activeThread?.detectedLang);
+  const canFillDesktopComposer = Boolean(
+    activeAccount && activeAccount.status === 'active' && activeAccount.memberId === user.id,
+  );
 
   return (
     <section
@@ -741,6 +1056,15 @@ export function ChatPage() {
         </div>
 
         <div className="chat-toolbar-right">
+          <button
+            type="button"
+            className={`chat-filter-toggle chat-translate-toggle${showTranslations ? ' is-active' : ''}`}
+            aria-pressed={showTranslations}
+            onClick={() => setShowTranslations(prev => !prev)}
+          >
+            <Translate size={14} aria-hidden/>
+            <span>显示译文</span>
+          </button>
           <span className="chat-toolbar-count" aria-live="polite">
             {threadsLoading ? '加载中…' : `${threads.length}${threadsHasMore ? '+' : ''} 个会话`}
           </span>
@@ -766,44 +1090,66 @@ export function ChatPage() {
       )}
 
       {pendingAccountList.length > 0 && (
-        <div className="chat-pending-bar" role="region" aria-label="待审批账号">
-          <div className="chat-pending-list">
-            {pendingAccountList.map(account => {
-              const busy = !!busyAccountIds[account.id];
-              const selfInfo = accountSelfReportedInfo(account);
-              return (
-                <div key={account.id} className="chat-pending-item">
-                  <span className="chat-pending-dot" aria-hidden/>
-                  <span className="chat-tag is-warn">{accountStatusLabel(account.status)}</span>
-                  <strong className="chat-pending-member">{account.memberName}</strong>
-                  <code className="chat-pending-jid" title={account.waJid}>
-                    {account.waJid}
-                  </code>
-                  {selfInfo && (
-                    <span className="chat-pending-note" title={selfInfo}>
-                      {selfInfo}
-                    </span>
-                  )}
-                  <div className="chat-pending-actions">
-                    <Btn
-                      className="chat-pending-approve"
-                      disabled={busy}
-                      onClick={() => void handleAccountStatus(account.id, 'active')}
-                    >
-                      启用
-                    </Btn>
-                    <Btn
-                      quiet
-                      disabled={busy}
-                      onClick={() => void handleAccountStatus(account.id, 'disabled')}
-                    >
-                      停用
-                    </Btn>
+        <div
+          className={`chat-pending-bar${isPendingCollapsed ? ' is-collapsed' : ''}`}
+          role="region"
+          aria-label="待审批账号"
+        >
+          {pendingAccountList.length > 1 && (
+            <div className="chat-pending-summary">
+              <span className="chat-pending-dot" aria-hidden/>
+              <span className="chat-tag is-warn">待审批</span>
+              <span className="chat-pending-summary-text">
+                {pendingAccountList.length} 个账号待审批
+              </span>
+              <Btn
+                quiet
+                className="chat-pending-toggle"
+                onClick={() => setPendingCollapsed(prev => !prev)}
+              >
+                {isPendingCollapsed ? '展开' : '收起'}
+              </Btn>
+            </div>
+          )}
+          {!isPendingCollapsed && (
+            <div className="chat-pending-list">
+              {pendingAccountList.map(account => {
+                const busy = !!busyAccountIds[account.id];
+                const selfInfo = accountSelfReportedInfo(account);
+                return (
+                  <div key={account.id} className="chat-pending-item">
+                    <span className="chat-pending-dot" aria-hidden/>
+                    <span className="chat-tag is-warn">{accountStatusLabel(account.status)}</span>
+                    <strong className="chat-pending-member">{account.memberName}</strong>
+                    <code className="chat-pending-jid" title={account.waJid}>
+                      {account.waJid}
+                    </code>
+                    {selfInfo && (
+                      <span className="chat-pending-note" title={selfInfo}>
+                        {selfInfo}
+                      </span>
+                    )}
+                    <div className="chat-pending-actions">
+                      <Btn
+                        className="chat-pending-approve"
+                        disabled={busy}
+                        onClick={() => void handleAccountStatus(account.id, 'active')}
+                      >
+                        启用
+                      </Btn>
+                      <Btn
+                        quiet
+                        disabled={busy}
+                        onClick={() => void handleAccountStatus(account.id, 'disabled')}
+                      >
+                        停用
+                      </Btn>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
           {accountActionError && (
             <div className="chat-pending-error" role="alert">
               <span>{accountActionError.message}</span>
@@ -921,6 +1267,7 @@ export function ChatPage() {
                     </div>
                     <div className="chat-convo-sub">
                       {threadSecondaryInfo(activeThread) && <span>{threadSecondaryInfo(activeThread)}</span>}
+                      {activeDetectedLangLabel && <span>{activeDetectedLangLabel}</span>}
                       <span>
                         {activeThread.memberName}
                         {activeAccount ? ` · ${accountDisplayLabel(activeAccount)}` : ''}
@@ -1007,17 +1354,36 @@ export function ChatPage() {
                   </div>
                 ) : (
                   <ol className="chat-msg-list">
-                    {messages.map(msg => (
-                      <ChatMessageItem
-                        key={msg.id}
-                        message={msg}
-                        onPreviewImage={item => setPreviewImage(item)}
-                      />
-                    ))}
+                    {messages.map(msg => {
+                      const status = messageTranslateMap[msg.id];
+                      return (
+                        <ChatMessageItem
+                          key={msg.id}
+                          message={msg}
+                          showTranslations={showTranslations}
+                          translating={Boolean(status?.loading)}
+                          translateError={status?.error ?? ''}
+                          onTranslate={(target, force) => void handleTranslateMessage(target, force)}
+                          onPreviewImage={item => setPreviewImage(item)}
+                        />
+                      );
+                    })}
                   </ol>
                 )}
               </div>
-              {/* PR 2 / PR 3 composer & translation bar slot mounts below .chat-messages-scroll */}
+
+              <ChatTranslateBar
+                threadId={activeThread.id}
+                peerJid={activeThread.peerJid}
+                draft={activeDraft}
+                targetLang={activeTargetLang}
+                canFillDesktopComposer={canFillDesktopComposer}
+                onTextChange={text => handleDraftTextChange(activeThread.id, text)}
+                onTargetLangChange={lang => handleDraftTargetLangChange(activeThread.id, lang)}
+                onClear={() => handleClearDraft(activeThread.id)}
+                onTranslate={() => void handleTranslateDraft(activeThread.id, activeTargetLang)}
+                onNotify={notify}
+              />
             </>
           )}
         </section>
