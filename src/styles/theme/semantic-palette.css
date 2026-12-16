@@ -78,6 +78,50 @@
   gap: 6px;
 }
 
+/* 统一 36px 柔彩图标徽章（生意概览与订单记录 KPI 共享） */
+.kpi-icon-badge {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--r-md);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.kpi-icon-badge.is-brand { background: var(--brand-soft); color: var(--brand); }
+.kpi-icon-badge.is-sky { background: var(--tone-sky-bg); color: var(--tone-sky-ink); }
+.kpi-icon-badge.is-indigo { background: var(--tone-indigo-bg); color: var(--tone-indigo-ink); }
+.kpi-icon-badge.is-amber { background: var(--tone-amber-bg); color: var(--tone-amber-ink); }
+.kpi-icon-badge.is-orange { background: var(--tone-orange-bg); color: var(--tone-orange-ink); }
+.kpi-icon-badge.is-rose { background: var(--tone-rose-bg); color: var(--tone-rose-ink); }
+.kpi-icon-badge.is-emerald { background: var(--tone-emerald-bg); color: var(--tone-emerald-ink); }
+.kpi-icon-badge.is-violet { background: var(--tone-violet-bg); color: var(--tone-violet-ink); }
+
+.kpi-money-part {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 5px;
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.kpi-money-cur {
+  white-space: nowrap;
+}
+.kpi-money-amt {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.kpi-money-sep {
+  color: var(--muted);
+  font-weight: 500;
+}
+
 .ov-funnel-bar.is-tone-sky { background: var(--tone-sky-bar); }
 .ov-funnel-bar.is-tone-indigo { background: var(--tone-indigo-bar); }
 .ov-funnel-bar.is-tone-amber { background: var(--tone-amber-bar); }

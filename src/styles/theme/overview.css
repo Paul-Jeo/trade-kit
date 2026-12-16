@@ -1,16 +1,15 @@
-/* ===== 生意概览仪表盘 & 客户三视图（DESIGN.md 精密排版） ===== */
+/* ===== 生意概览仪表盘（DESIGN.md 精密排版） ===== */
 .overview-page {
-  max-width: 1180px;
   width: 100%;
   min-width: 0;
 }
 .overview-heading {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
-  margin-bottom: 20px;
+  margin-bottom: 16px;
   min-width: 0;
 }
 .overview-heading > div {
@@ -36,40 +35,58 @@
 .ov-kpi-strip {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  background: var(--surface);
-  border: 1px solid var(--sep);
-  border-radius: var(--r-md);
-  overflow: hidden;
-  margin-bottom: 24px;
+  gap: 12px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+  margin-bottom: 20px;
+  align-items: stretch;
 }
 .ov-kpi-cell {
   display: flex;
-  flex-direction: column;
-  padding: 16px 20px;
-  border-right: 1px solid var(--sep);
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  min-height: 74px;
+  background: var(--surface);
+  border: 1px solid var(--sep);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-card);
   text-decoration: none;
   color: inherit;
-  transition: background-color var(--t-press) linear;
+  min-width: 0;
+  transition: background-color var(--t-press) linear, border-color var(--t-press) linear;
 }
-.ov-kpi-cell:last-child { border-right: 0; }
-.ov-kpi-cell:hover { background: var(--bg); }
+.ov-kpi-cell:hover {
+  background: var(--surface-2);
+  border-color: var(--sep-strong);
+}
+.ov-kpi-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
 .ov-kpi-label {
   font-size: 12px;
   color: var(--muted);
-  margin-bottom: 6px;
+  line-height: 1.35;
 }
 .ov-kpi-value {
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 650;
   letter-spacing: -.02em;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
-  line-height: 1.2;
+  line-height: 1.25;
 }
 .ov-kpi-sub {
-  font-size: 12px;
-  color: var(--ink-2);
-  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 2px;
   font-variant-numeric: tabular-nums;
 }
 .ov-kpi-sub.is-warn { color: var(--warn); font-weight: 500; }
@@ -222,51 +239,22 @@
 .ov-empty-wrap { padding: 28px 18px; }
 .ov-muted-empty { margin: 0; padding: 18px; font-size: 12.5px; color: var(--muted); }
 
-/* 客户三视图切换与时间线金额对齐 */
-.cust-view-bar {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px;
-  background: var(--surface-muted);
-  border-radius: var(--r-sm);
-  margin-bottom: 16px;
-  max-width: 100%;
-  overflow-x: auto;
-}
-.cust-view-bar button {
-  border: 0;
-  background: transparent;
-  padding: 6px 12px;
-  white-space: nowrap;
-  flex-shrink: 0;
-  border-radius: 4px;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--ink-2);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.cust-view-bar button:hover { color: var(--ink); }
-.cust-view-bar button.is-active {
-  background: var(--surface);
-  color: var(--ink);
-  font-weight: 600;
-  box-shadow: var(--shadow-card);
-}
-.cust-tab-count {
-  font-size: 11.5px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
 /* 融合大盘扩展（5 格 KPI + 品牌/体量/跟进人统计） */
 .ov-kpi-5 {
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 1.45fr);
 }
 .ov-kpi-value.is-danger { color: var(--danger); }
-.ov-kpi-money { font-size: 18px; line-height: 1.45; }
+.ov-kpi-money {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  max-width: 100%;
+  min-width: 0;
+  font-size: 16.5px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
 .ov-main-stack { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
 .ov-funnel-bar.is-muted { background: var(--muted); }
 .ov-compact-bars { gap: 10px; }
@@ -283,6 +271,9 @@
   padding: 9px 18px;
   border-bottom: 1px solid var(--sep);
   background: var(--surface-2);
+}
+.ov-mini-table th.ov-num {
+  text-align: right;
 }
 .ov-mini-table td {
   padding: 10px 18px;

@@ -6,17 +6,17 @@ import {restoreAt} from '../orders/interactions';
 import {useStore} from '../shared/store-context';
 import {useConfirmDiscard, useUnsavedChanges} from '../shared/UnsavedChanges';
 import {AssetThumb, UploadImages} from '../shared/library-images';
-import {Badge, Btn, Empty, IconBtn, Modal, preventImeSubmit} from '../shared/ui';
-import {calculatePvPricing, DEFAULT_PV_FX_RATE} from './pv-pricing';
+import {Badge, Btn, Empty, HelpTip, IconBtn, Modal, preventImeSubmit} from '../shared/ui';
+import {PriceEstimator} from './PriceEstimator';
 import {usePresentationMode} from '../shared/presentation-mode';
 
 type Draft = Omit<LibraryProduct, 'id' | 'version' | 'updated' | 'disabled'>;
-const emptyDraft = (): Draft => ({name: '', model: '', unit: '台', price: '', images: [], params: [], variants: []});
+const emptyDraft = (): Draft => ({name: '', model: '', unit: '件', price: '', images: [], params: [], variants: []});
 const toDraft = ({id: _i, version: _v, updated: _u, disabled: _d, ...rest}: LibraryProduct): Draft => structuredClone({variants: [], ...rest});
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const move = <T,>(list: T[], from: number, to: number) => { const next = [...list]; const [item] = next.splice(from, 1); next.splice(to, 0, item); return next; };
 
-// "钻孔深度：200m" or "钻孔深度<Tab>200m", one per line, as copied from Excel or a chat.
+// "净重：2 kg" or "净重<Tab>2 kg", one per line, as copied from Excel or a chat.
 export function parseParams(text: string): ParamRow[] {
   return text.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
     const match = line.match(/^(.+?)\s*(?:\t|：|:)\s*(.*)$/);
@@ -28,17 +28,10 @@ export function ProductLibraryPage() {
   const {data, setData, notify} = useStore();
   const {clientMode} = usePresentationMode();
   const library = data.productLibrary ?? [];
-  const [calcRmb, setCalcRmb] = useState('0.52');
-  const [calcMargin, setCalcMargin] = useState('5');
-  const [calcFx, setCalcFx] = useState(DEFAULT_PV_FX_RATE);
-  const [calcWatts, setCalcWatts] = useState('715');
-  const pvCalc = useMemo(
-    () => calculatePvPricing({rmbPerW: calcRmb, marginPct: calcMargin, fxRate: calcFx, watts: calcWatts}),
-    [calcRmb, calcMargin, calcFx, calcWatts],
-  );
   const [query, setQuery] = useState(''), [showDisabled, setShowDisabled] = useState(false);
-  const [selected, setSelected] = useState<string | 'new' | null>(library.find(p => !p.disabled)?.id ?? null);
-  const [draft, setDraft] = useState<Draft | null>(() => { const first = library.find(p => !p.disabled); return first ? toDraft(first) : null; });
+  const first = library.find(product => !product.disabled);
+  const [selected, setSelected] = useState<string | null>(first?.id ?? (library.length ? null : 'new'));
+  const [draft, setDraft] = useState<Draft | null>(() => first ? toDraft(first) : library.length ? null : emptyDraft());
   const current = selected && selected !== 'new' ? library.find(p => p.id === selected) : undefined;
   const dirty = !!draft && (selected === 'new' ? !same(draft, emptyDraft()) : (!current || !same(draft, toDraft(current))));
   useUnsavedChanges(dirty);
@@ -73,66 +66,26 @@ export function ProductLibraryPage() {
   return <div className="page library-page">
     <div className="page-heading library-heading">
       <div><h1>产品库</h1></div>
-      <Btn primary onClick={() => open('new')}><Plus size={16}/>新建产品</Btn>
+      <div className="row-actions">
+        {!clientMode && <PriceEstimator/>}
+        {selected !== 'new' && <Btn primary onClick={() => open('new')}><Plus size={16}/>新建产品</Btn>}
+      </div>
     </div>
-    {!clientMode && (
-      <section className="pv-calc-strip internal-only" aria-label="光伏底价与红线速算">
-        <div className="pv-calc-title">
-          <h2>光伏 FOB 底价与 $0.090/W 红线速算</h2>
-          <span>含税 ¥/W × (1 + 利润率) ÷ 汇率</span>
-        </div>
-        <div className="pv-calc-inputs">
-          <label><span>含税成本 ¥/W</span><input inputMode="decimal" value={calcRmb} onChange={e => setCalcRmb(e.target.value)} /></label>
-          <label><span>利润率 %</span><input inputMode="decimal" value={calcMargin} onChange={e => setCalcMargin(e.target.value)} /></label>
-          <label><span>汇率</span><input inputMode="decimal" value={calcFx} onChange={e => setCalcFx(e.target.value)} /></label>
-          <label><span>单板瓦数 W</span><input inputMode="numeric" value={calcWatts} onChange={e => setCalcWatts(e.target.value)} /></label>
-        </div>
-        <div className="pv-calc-result">
-          <div>
-            <small>FOB 对客价</small>
-            <strong className={pvCalc.overRedline ? 'is-danger' : 'is-ok'}>
-              {pvCalc.valid ? `$${pvCalc.usdPerW}/W` : '—'}
-            </strong>
-          </div>
-          <div>
-            <small>单块美金价</small>
-            <strong>{pvCalc.valid ? `$${pvCalc.usdPerPanel}` : '—'}</strong>
-          </div>
-          <div>
-            <small>守住 $0.090 最高利润</small>
-            <strong>{pvCalc.maxSafeMarginPct}</strong>
-          </div>
-          {pvCalc.panelValid && (
-            <Btn quiet onClick={async () => {
-              const txt = `USD ${pvCalc.usdPerPanel}`;
-              try {
-                await navigator.clipboard.writeText(txt);
-                notify(`已复制美元参考价 ${txt}（填入订单前请核对订单币种为 USD）`);
-              } catch {
-                notify({text: `美元参考价为 ${txt}，请手动记录（浏览器未允许自动复制）`, kind: 'info'});
-              }
-            }}>
-              复制 USD 参考价
-            </Btn>
-          )}
-        </div>
-      </section>
-    )}
     <div className="library-layout">
-      <aside className="library-list" aria-label="产品列表">
+      {library.length > 0 && <aside className="library-list" aria-label="产品列表">
         <label className="library-search"><MagnifyingGlass size={16} aria-hidden/><input type="search" placeholder="搜品名、型号、参数" value={query} onChange={e => setQuery(e.target.value)} aria-label="搜索产品"/></label>
         <label className="check-field library-toggle"><input type="checkbox" checked={showDisabled} onChange={e => setShowDisabled(e.target.checked)}/>显示已停用</label>
-        {!list.length ? <div className="library-empty"><p>{library.length ? '没有符合条件的产品' : '还没有产品'}</p>{library.length > 0 && query.trim()
+        {!list.length ? <div className="library-empty"><p>{query.trim() ? '没有匹配的产品' : '暂无启用的产品'}</p>{query.trim()
           ? <Btn onClick={() => setQuery('')}>清除搜索</Btn>
-          : <Btn primary onClick={() => void open('new')}>新建产品</Btn>}</div> :
+          : <Btn onClick={() => setShowDisabled(true)}>查看已停用产品</Btn>}</div> :
           <ul>{list.map(p => <li key={p.id}><button type="button" aria-current={selected === p.id ? 'true' : undefined} className={p.disabled ? 'is-disabled' : ''} onClick={() => open(p.id)}>
             <AssetThumb id={p.images[0]} alt="" size={40}/>
             <span className="library-item-text"><strong>{p.name || '未命名产品'}</strong><small>{[p.model, p.params.length ? `${p.params.length} 项参数` : '', p.variants?.length ? `${p.variants.length} 个规格` : ''].filter(Boolean).join(' · ') || '—'}</small></span>
             {p.disabled && <Badge>已停用</Badge>}
           </button></li>)}</ul>}
-      </aside>
+      </aside>}
       <section className="library-editor">
-        {!draft ? <Empty title="选一个产品，或新建一个"/> : <ProductEditor key={selected ?? ''} draft={draft} setDraft={setDraft} isNew={selected === 'new'} product={current} dirty={dirty}
+        {!draft ? <Empty title="请选择或新建产品"/> : <ProductEditor key={selected ?? ''} draft={draft} setDraft={setDraft} isNew={selected === 'new'} product={current} dirty={dirty}
           onSave={save} onRevert={() => setDraft(current ? toDraft(current) : emptyDraft())}
           onDuplicate={current ? async () => { if (dirty && !(await confirmDiscard())) return; const copy = duplicate(current, `${current.name}（副本）`); writeLibrary(items => [copy, ...items]); setSelected(copy.id); setDraft(toDraft(copy)); notify('已复制一份，可以接着改'); } : undefined}
           onToggle={current ? () => { replace(current.disabled ? restore(current) : disable(current)); notify(current.disabled ? '已恢复，可以在出单时选择' : '已停用：出单时不再出现，已有订单不受影响'); } : undefined}/>}
@@ -165,10 +118,10 @@ function ProductEditor({draft, setDraft, isNew, product, dirty, onSave, onRevert
     </header>
 
     <div className="library-basics">
-      <label className="form-field wide"><span>品名 <b className="required">*</b></span><input value={draft.name} onChange={e => set({name: e.target.value})} placeholder="如：水井钻机"/></label>
+      <label className="form-field wide"><span>品名 <b className="required">*</b></span><input value={draft.name} onChange={e => set({name: e.target.value})} placeholder="输入产品名称"/></label>
       <label className="form-field"><span>型号</span><input value={draft.model} onChange={e => set({model: e.target.value})}/></label>
-      <label className="form-field"><span>单位</span><input value={draft.unit} onChange={e => set({unit: e.target.value})}/></label>
-      <label className="form-field"><span>默认单价</span><input inputMode="decimal" value={draft.price} onChange={e => set({price: e.target.value})} disabled={variants.length > 0} placeholder={variants.length ? '按规格分别定价' : ''}/></label>
+      <label className="form-field"><span>单位</span><input placeholder="件、箱、kg 等" value={draft.unit} onChange={e => set({unit: e.target.value})}/></label>
+      <div className="form-field"><span><label htmlFor="library-price">默认单价</label><HelpTip text="选入订单时沿用此数值，不自动换汇。请核对订单币种。"/></span><input id="library-price" inputMode="decimal" value={draft.price} onChange={e => set({price: e.target.value})} disabled={variants.length > 0} placeholder={variants.length ? '按规格分别定价' : ''}/></div>
       <label className="form-field"><span>HS 编码</span><input value={draft.hsCode ?? ''} onChange={e => set({hsCode: e.target.value || undefined})}/></label>
     </div>
 
@@ -242,7 +195,7 @@ function ProductEditor({draft, setDraft, isNew, product, dirty, onSave, onRevert
     </section>
 
     {pasting && <Modal title="粘贴多行参数" subtitle="每行一项，参数名和数值用冒号或 Tab 隔开。会加在现有参数后面。" onClose={() => setPasting(false)}>
-      <textarea className="paste-area" rows={10} value={pasted} onChange={e => setPasted(e.target.value)} placeholder={'钻孔深度：200m\n电机功率：Diesel, 60KW'} aria-label="要粘贴的参数"/>
+      <textarea className="paste-area" rows={10} value={pasted} onChange={e => setPasted(e.target.value)} placeholder={'材质：不锈钢\n净重：2 kg'} aria-label="要粘贴的参数"/>
       <p className="table-note">{parseParams(pasted).length ? `识别到 ${parseParams(pasted).length} 项` : '还没有内容'}</p>
       <div className="modal-actions"><Btn onClick={() => setPasting(false)}>取消</Btn><Btn primary disabled={!parseParams(pasted).length} onClick={() => { set({params: [...draft.params, ...parseParams(pasted)]}); setPasted(''); setPasting(false); }}>加进参数表</Btn></div>
     </Modal>}

@@ -24,7 +24,7 @@ export function CustomerLibraryPage() {
   const editor = useCustomerDraft(customers);
   const {drawerId, draft, setDraft, duplicate, setDuplicate, current, dirty, openDrawer} = editor;
   const filters = useCustomerFilters(data);
-  const {stats, summaryMap, visibleCustomers, displayMode} = filters;
+  const {summaryMap, visibleCustomers, displayMode} = filters;
   const followup = useFollowupDrafts();
   const {pausedId, select: openLogComposer} = followup;
   const logOpen = followup.customerId !== null;
@@ -36,7 +36,7 @@ export function CustomerLibraryPage() {
       <div className="page crm-page">
         <div className="page-heading crm-heading">
           <div>
-            <h1>客户 CRM（已隐藏）</h1>
+            <h1>客户管理（已隐藏）</h1>
             <p>对外展示模式已开启，内部客户与跟进记录已隐藏。</p>
           </div>
           <div className="crm-head-actions">
@@ -63,10 +63,7 @@ export function CustomerLibraryPage() {
     <div className="page crm-page">
       <div className="page-heading crm-heading">
         <div>
-          <h1>客户 CRM</h1>
-          <p>
-            活跃客户 {stats.totalActive} 位 · 刚回必回 {stats.mustReply} · 今日到期 {stats.dueFollowup} · A 档重点 {stats.tierA} · 已归档 {stats.archived}
-          </p>
+          <h1>客户管理</h1>
         </div>
         <div className="crm-head-actions">
           <Btn onClick={() => openLogComposer(pausedId ?? current?.id ?? visibleCustomers[0]?.id ?? '')}>

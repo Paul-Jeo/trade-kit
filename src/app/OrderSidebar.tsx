@@ -185,7 +185,37 @@ export function OrderSidebar({
       <div className="rail-nav">
         <div className="rail-head">
           <Link className="rail-brand" to="/" aria-label="Trade Kit 首页" title="Trade Kit">
-            <span className="rail-brand-mark">TK</span>
+            <svg
+              className="rail-brand-mark"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M5 4.5C5 3.67157 5.67157 3 6.5 3H14.2L19 7.8V19.5C19 20.3284 18.3284 21 17.5 21H6.5C5.67157 21 5 20.3284 5 19.5V4.5Z"
+                fill="currentColor"
+                fillOpacity="0.14"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinejoin="round"
+              />
+              <path
+                d="M14 3.2V7.5C14 8.05228 14.4477 8.5 15 8.5H18.8"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <rect x="8.5" y="7.2" width="3" height="2.4" rx="0.6" fill="currentColor" />
+              <path
+                d="M8.5 12.4H15.5M8.5 15.8H13.2"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+              />
+            </svg>
             <span className="rail-brand-full">Trade Kit</span>
           </Link>
           {mobileOpen && !hasSubnav && (

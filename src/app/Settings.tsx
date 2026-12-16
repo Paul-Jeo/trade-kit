@@ -16,7 +16,7 @@ export default function Settings() {
   if (!isAdmin) {
     return (
       <div className="page settings-page">
-        <div className="page-heading"><h1>设置</h1></div>
+        <h1 className="sr-only">设置</h1>
         <div className="settings-section">
           <TemplateSettings key={company.id}/>
         </div>
@@ -26,7 +26,7 @@ export default function Settings() {
 
   return (
     <div className="page settings-page">
-      <div className="page-heading"><h1>设置</h1></div>
+      <h1 className="sr-only">设置</h1>
       <div className="settings-section">
         <div hidden={section !== 'companies'}><CompanySettings currentId={company.id}/></div>
         <div hidden={section !== 'templates'}>

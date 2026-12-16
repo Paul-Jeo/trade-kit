@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {dateRange, filterOrders, defaultDateFilter, readDateFilter, saveDateFilter} from './records.ts';
+import {dateRange, filterOrders, filterOrdersByStage, summarizeOrders, defaultDateFilter, readDateFilter, saveDateFilter} from './records.ts';
 import {seed, columnsFor, addProductColumn, removeProductColumn, setProductField, reorderColumn, today} from '../domain.ts';
 import {createOrder, orderProduct, documentView} from '../documents.ts';
 const now = new Date('2026-10-23T23:30:00+08:00');
@@ -97,4 +97,54 @@ test('the remembered company is used unless it was disabled or removed', async (
   const disabled = updateCompany(data, 'dongming', p => { p.disabled = true; });
   assert.equal(resolveCurrentCompany(disabled, 'huawang').company, undefined);
   assert.equal(resolveCurrentCompany(disabled, 'huawang').notice, '上次用的公司已停用，请重新选择');
+});
+
+test('filterOrdersByStage and summarizeOrders compute exact stage counts, percentages and multi-currency totals', () => {
+  const empty = summarizeOrders([]);
+  assert.equal(empty.total, 0);
+  assert.deepEqual(empty.byStage, {
+    quote: {count: 0, pct: 0},
+    deal: {count: 0, pct: 0},
+    shipping: {count: 0, pct: 0},
+  });
+  assert.deepEqual(empty.totals, []);
+  assert.deepEqual(filterOrdersByStage([], 'quote'), []);
+
+  const makeOrder = (number: string, stage: 'quote' | 'deal' | 'shipping', currency: 'USD' | 'CNY', price: string, qty = '2') => {
+    const q = order('2026-10-23', number);
+    q.currency = currency;
+    q.doc!.stage = stage;
+    q.schemes[0].products = [{...orderProduct(), name: `Item ${number}`, quantity: qty, price}];
+    return q;
+  };
+
+  const q1 = makeOrder('OR-Q1', 'quote', 'USD', '100.25', '2'); // 200.50 USD
+  const q2 = makeOrder('OR-D1', 'deal', 'USD', '50.10', '3');  // 150.30 USD
+  const q3 = makeOrder('OR-S1', 'shipping', 'CNY', '300.00', '1'); // 300.00 CNY
+  const q4 = makeOrder('OR-Q2', 'quote', 'USD', 'invalid-price', '1'); // invalid total skipped safely
+
+  const list = [q1, q2, q3, q4];
+  assert.deepEqual(filterOrdersByStage(list, 'all').map(q => q.number), ['OR-Q1', 'OR-D1', 'OR-S1', 'OR-Q2']);
+  assert.deepEqual(filterOrdersByStage(list, 'quote').map(q => q.number), ['OR-Q1', 'OR-Q2']);
+  assert.deepEqual(filterOrdersByStage(list, 'deal').map(q => q.number), ['OR-D1']);
+  assert.deepEqual(filterOrdersByStage(list, 'shipping').map(q => q.number), ['OR-S1']);
+
+  const summary = summarizeOrders(list);
+  assert.equal(summary.total, 4);
+  assert.deepEqual(summary.byStage, {
+    quote: {count: 2, pct: 50},
+    deal: {count: 1, pct: 25},
+    shipping: {count: 1, pct: 25},
+  });
+  assert.deepEqual(summary.totals.map(b => ({currency: b.currency, amount: b.amount})), [
+    {currency: 'USD', amount: '350.80'},
+    {currency: 'CNY', amount: '300.00'},
+  ]);
+
+  const quoteOnly = summarizeOrders(filterOrdersByStage(list, 'quote'));
+  assert.equal(quoteOnly.total, 2);
+  assert.deepEqual(quoteOnly.byStage.quote, {count: 2, pct: 100});
+  assert.deepEqual(quoteOnly.totals.map(b => ({currency: b.currency, amount: b.amount})), [
+    {currency: 'USD', amount: '200.50'},
+  ]);
 });

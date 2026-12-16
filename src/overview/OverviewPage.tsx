@@ -1,10 +1,10 @@
 import {useMemo} from 'react';
 import {Link, useNavigate} from 'react-router-dom';
-import {ArrowRight, Plus} from '@phosphor-icons/react';
+import {ArrowRight, ChatCircleDots, ClockCountdown, CrownSimple, CurrencyDollar, MoonStars, Plus} from '@phosphor-icons/react';
 import {useCompany} from '../shared/current-company';
 import {useStore} from '../shared/store-context';
 import {stageNames} from '../orders/OrderStage';
-import {computeOverviewMetrics, formatCurrencyBuckets} from './overview-metrics';
+import {computeOverviewMetrics} from './overview-metrics';
 import {computeCrmDashboard} from '../crm/model';
 import {brandTone, stageTone, TONE_HEX, volumeTone} from '../crm/palette';
 import {usePresentationMode} from '../shared/presentation-mode';
@@ -83,9 +83,6 @@ export function OverviewPage() {
       <div className="page-heading overview-heading">
         <div>
           <h1>生意概览</h1>
-          <p>
-            活跃客户 {crm.totalActive} 位 · 已归档 {crm.archived} 位 · 订单 {metrics.totalOrders} 张
-          </p>
         </div>
         <div className="overview-head-actions">
           <Link className="btn" to="/customers?view=kanban">7 阶段看板</Link>
@@ -96,28 +93,50 @@ export function OverviewPage() {
 
       <section className="ov-kpi-strip ov-kpi-5" aria-label="核心经营指标">
         <Link className="ov-kpi-cell" to="/customers?filter=must_reply">
-          <span className="ov-kpi-label"><i className="crm-dot is-rose" aria-hidden="true" />客户刚回 · 必回</span>
-          <strong className={`ov-kpi-value${crm.mustReply > 0 ? ' is-danger' : ''}`}>{crm.mustReply}</strong>
-          <span className="ov-kpi-sub">对方最后发言 {crm.customerLast} 位</span>
+          <span className="kpi-icon-badge is-rose"><ChatCircleDots size={18} aria-hidden="true" /></span>
+          <span className="ov-kpi-body">
+            <span className="ov-kpi-label">客户刚回 · 必回</span>
+            <strong className={`ov-kpi-value${crm.mustReply > 0 ? ' is-danger' : ''}`}>{crm.mustReply}</strong>
+          </span>
         </Link>
         <Link className="ov-kpi-cell" to="/customers?filter=due_followup">
-          <span className="ov-kpi-label"><i className="crm-dot is-amber" aria-hidden="true" />今日到期 / 超期</span>
-          <strong className="ov-kpi-value">{crm.dueFollowup}</strong>
+          <span className="kpi-icon-badge is-amber"><ClockCountdown size={18} aria-hidden="true" /></span>
+          <span className="ov-kpi-body">
+            <span className="ov-kpi-label">今日到期 / 超期</span>
+            <strong className="ov-kpi-value">{crm.dueFollowup}</strong>
+          </span>
         </Link>
         <Link className="ov-kpi-cell" to="/customers?filter=tier_a">
-          <span className="ov-kpi-label"><i className="crm-dot is-orange" aria-hidden="true" />A 档重点客户</span>
-          <strong className="ov-kpi-value">{crm.tierA}</strong>
+          <span className="kpi-icon-badge is-orange"><CrownSimple size={18} aria-hidden="true" /></span>
+          <span className="ov-kpi-body">
+            <span className="ov-kpi-label">A 档重点客户</span>
+            <strong className="ov-kpi-value">{crm.tierA}</strong>
+          </span>
         </Link>
         <Link className="ov-kpi-cell" to="/customers?filter=silent_activate">
-          <span className="ov-kpi-label"><i className="crm-dot is-violet" aria-hidden="true" />静默 ≥7 天待激活</span>
-          <strong className="ov-kpi-value">{crm.silentActivate}</strong>
+          <span className="kpi-icon-badge is-violet"><MoonStars size={18} aria-hidden="true" /></span>
+          <span className="ov-kpi-body">
+            <span className="ov-kpi-label">静默 ≥7 天待激活</span>
+            <strong className="ov-kpi-value">{crm.silentActivate}</strong>
+          </span>
         </Link>
         <Link className="ov-kpi-cell" to="/records">
-          <span className="ov-kpi-label"><i className="crm-dot is-sky" aria-hidden="true" />本月单证总额</span>
-          <strong className="ov-kpi-value ov-kpi-money">
-            {metrics.monthTotals.length ? formatCurrencyBuckets(metrics.monthTotals) : '—'}
-          </strong>
-          <span className="ov-kpi-sub">本月 {metrics.monthOrders} 单 · 缺项 {metrics.pendingIssueOrders} 单</span>
+          <span className="kpi-icon-badge is-sky"><CurrencyDollar size={18} aria-hidden="true" /></span>
+          <span className="ov-kpi-body">
+            <span className="ov-kpi-label">本月单证总额</span>
+            <strong className="ov-kpi-value ov-kpi-money">
+              {metrics.monthTotals.length
+                ? metrics.monthTotals.map((b, i) => (
+                    <span key={b.currency} className="kpi-money-part">
+                      {i > 0 && <span className="kpi-money-sep" aria-hidden="true">·</span>}
+                      <span className="kpi-money-cur">{b.currency}</span>{' '}
+                      <span className="kpi-money-amt">{b.amount}</span>
+                    </span>
+                  ))
+                : '—'}
+            </strong>
+            <span className="ov-kpi-sub">本月 {metrics.monthOrders} 单 · 缺项 {metrics.pendingIssueOrders} 单</span>
+          </span>
         </Link>
       </section>
 

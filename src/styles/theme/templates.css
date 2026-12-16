@@ -3,8 +3,9 @@
    ========================================================================== */
 
 .settings-page:has(.tpl-gallery-panel),
-.settings-page:has(.tpl-editor-panel) {
-  max-width: 1280px;
+.settings-page:has(.tpl-editor-panel),
+.settings-page:has(.company-template-editor) {
+  max-width: none;
 }
 .settings-section .panel.tpl-gallery-panel,
 .settings-section .panel.tpl-editor-panel {

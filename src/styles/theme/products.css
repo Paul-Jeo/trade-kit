@@ -1,70 +1,213 @@
-/* 光伏底价与 $0.090/W 红线速算条（产品库顶部，仅内部可见） */
-.pv-calc-strip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-  padding: 14px 18px;
-  margin-bottom: 18px;
+.library-page { container: library / inline-size; }
+.library-page .library-heading { flex-flow: row wrap; align-items: center; gap: 10px; }
+.library-page .library-heading .row-actions { margin-left: auto; }
+.library-page .library-form-head { flex-wrap: wrap; gap: 10px; overflow-wrap: anywhere; }
+.library-page .library-form-head .row-actions { flex-wrap: wrap; }
+.estimate-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px;
+}
+.estimate-fields .form-field { min-width: 0; }
+.estimate-fields .form-field select { padding-block: 0; min-height: 38px; }
+.estimate-fields .estimate-rate, .estimate-fields .estimate-ceiling { grid-column: 1 / -1; }
+.library-layout .library-editor:only-child { grid-column: 1 / -1; max-width: 1040px; }
+.estimate-summary {
+  margin-top: 18px;
+  padding: 14px 16px;
+  background: var(--surface-2);
+  border-radius: var(--r-md);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  color: var(--muted);
+}
+.estimate-summary strong { display: block; color: var(--ink); font-size: 19px; margin: 4px 0; }
+.estimate-summary .over-limit { color: var(--danger); }
+.estimate-summary .estimate-limit { margin-top: 8px; }
+.estimate-limit span { display: inline-block; max-width: 100%; }
+.estimate-actions { align-items: center; flex-wrap: wrap; }
+.estimate-actions [role="status"] { margin-right: auto; overflow-wrap: anywhere; font-size: 13px; }
+@container library (max-width: 900px) {
+  .library-page .library-layout { grid-template-columns: minmax(0, 1fr); }
+  .library-page .library-list { position: static; max-height: max(190px, 32dvh); }
+  .library-page .library-form-head { position: static; }
+  .library-page .library-basics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container library (max-width: 420px) {
+  .library-page .library-form-head .row-actions:has(> :nth-child(3)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+  .library-page .library-form-head .btn:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
+@media (max-width: 480px) {
+  .estimate-actions [role="status"]:not(:empty) { flex-basis: 100%; }
+  .estimate-fields { gap: 12px 8px; }
+  .estimate-fields input, .estimate-fields select { min-width: 0; width: 100%; }
+  .library-page .library-heading .btn { padding-inline: 8px; }
+}
+@media (max-width: 400px) {
+  .estimate-fields .form-field:has(select) { grid-column: 1 / -1; }
+}
+
+/* 产品库列表滚动 */
+.library-list ul {
+  overscroll-behavior: contain;
+}
+
+/* 术语库统一卡片面板（顶部筛选条 + 紧贴表头） */
+.glossary-panel {
   background: var(--surface);
   border: 1px solid var(--sep);
   border-radius: var(--r-md);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
 }
-.pv-calc-title { display: flex; flex-direction: column; gap: 2px; min-width: 190px; }
-.pv-calc-title h2,
-.pv-calc-title strong { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--ink); }
-.pv-calc-title span { font-size: 12px; color: var(--muted); }
-.pv-calc-inputs {
+.glossary-panel .glossary-filters {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--sep);
+}
+.glossary-filters-left,
+.glossary-filters-right {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
-.pv-calc-inputs label {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--muted);
-}
-.pv-calc-inputs input {
-  width: 92px;
+.glossary-panel .glossary-filters select {
   height: 32px;
-  padding: 0 8px;
-  font-size: 13px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  background-color: var(--surface);
+  color: var(--ink);
 }
-.pv-calc-result {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  flex-wrap: wrap;
+.glossary-panel .glossary-filters .library-search {
+  min-height: 32px;
+  height: 32px;
+  width: 240px;
+  max-width: 100%;
+  background: var(--surface);
 }
-.pv-calc-result > div { display: flex; flex-direction: column; gap: 2px; }
-.pv-calc-result small { font-size: 11.5px; color: var(--muted); }
-.pv-calc-result strong { font-size: 15px; font-variant-numeric: tabular-nums; color: var(--ink); }
-.pv-calc-result strong.is-danger { color: var(--danger); }
-.pv-calc-result strong.is-ok { color: var(--ok); }
+.glossary-panel .glossary-filters .library-search input {
+  font-size: 12.5px;
+}
+.glossary-panel .glossary-count {
+  margin-left: 0;
+  padding: 3px 9px;
+  border-radius: 99px;
+  background: var(--surface-muted);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+.glossary-panel .glossary-table-wrap {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.glossary-panel .empty {
+  padding: 48px 24px;
+}
 
-/* 老内页统一瘦身（设置页、模板管理、订单编辑页去冗余阴影与低对比度） */
-.settings-page { max-width: 1120px; }
-.settings-page:has(.company-template-editor) { max-width: 1360px; }
+/* 设置页、公司列表、订单编辑页精修 */
+.settings-page {
+  max-width: none;
+  margin: 0;
+}
 .settings-section .panel {
   padding: 20px 24px;
   border: 1px solid var(--sep);
   box-shadow: var(--shadow-card);
 }
-.workbench-heading {
-  background: var(--surface);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  border-bottom: 1px solid var(--sep);
-  padding: 12px 24px;
+.settings-section .company-settings,
+.settings-section .company-editor,
+.settings-section .members-panel,
+.settings-section > div > .panel:not(.tpl-gallery-panel):not(.tpl-editor-panel):not(.company-template-editor) {
+  max-width: 1080px;
+  margin: 0;
 }
-.order-stage-bar {
-  background: var(--surface);
-  border: 1px solid var(--sep);
-  box-shadow: none;
+.company-list li {
+  padding: 14px 16px;
+  margin: 0 -16px;
+  border-radius: var(--r-sm);
+  transition: background-color var(--t-press) linear;
+}
+.company-list li:last-child {
+  border-bottom: 0;
+}
+.company-list li:hover {
+  background: var(--surface-2);
+}
+.company-list li > div.company-item-main:first-child {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+.company-item-icon {
+  width: 34px;
+  height: 34px;
   border-radius: var(--r-md);
-  padding: 12px 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--surface-muted);
+  color: var(--ink-2);
+}
+.company-item-icon.is-active {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+.company-list li.disabled .company-item-icon {
+  opacity: .6;
+}
+.company-item-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.company-item-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.company-item-title strong {
+  overflow-wrap: anywhere;
+}
+.company-list li .company-item-info small {
+  flex-basis: auto;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+@media (max-width: 760px) {
+  .glossary-panel .glossary-filters .library-search {
+    width: 100%;
+    height: 36px;
+  }
+  .glossary-panel .glossary-filters select {
+    height: 36px;
+  }
+  .company-list li {
+    margin: 0;
+    padding: 12px 8px;
+  }
 }

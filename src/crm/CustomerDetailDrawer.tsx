@@ -89,7 +89,7 @@ export function CustomerDetailDrawer({
             </label>
             <label className="form-field">
               <span>跟进人</span>
-              <input value={crm.owner ?? ''} onChange={e => setCrm({owner: e.target.value})} placeholder="例如：彭鑫宇 / Paul Zhou" />
+              <input value={crm.owner ?? ''} onChange={e => setCrm({owner: e.target.value})} placeholder="输入负责人姓名" />
             </label>
             <label className="form-field">
               <span>下次跟进日期</span>
@@ -104,15 +104,15 @@ export function CustomerDetailDrawer({
           <div className="crm-form-2">
             <label className="form-field">
               <span>城市 / 目的港</span>
-              <input maxLength={300} value={crm.cityPort ?? ''} onChange={e => setCrm({cityPort: e.target.value})} placeholder="例如：Cebu / Manila" />
+              <input maxLength={300} value={crm.cityPort ?? ''} onChange={e => setCrm({cityPort: e.target.value})} placeholder="填写城市或目的港" />
             </label>
             <label className="form-field">
               <span>客户身份</span>
-              <input value={crm.role ?? ''} onChange={e => setCrm({role: e.target.value})} placeholder="EPC/安装商、经销商" />
+              <input value={crm.role ?? ''} onChange={e => setCrm({role: e.target.value})} placeholder="例如：经销商、终端买家" />
             </label>
             <label className="form-field">
               <span>体量分级</span>
-              <input value={crm.volume ?? ''} onChange={e => setCrm({volume: e.target.value})} placeholder="例如：≥450kW 整柜大单" />
+              <input value={crm.volume ?? ''} onChange={e => setCrm({volume: e.target.value})} placeholder="例如：每月 500 件" />
             </label>
             <label className="form-field">
               <span>采购周期</span>
@@ -120,7 +120,7 @@ export function CustomerDetailDrawer({
             </label>
             <label className="form-field crm-span-2">
               <span>意向品牌</span>
-              <input value={crm.brands ?? ''} onChange={e => setCrm({brands: e.target.value})} placeholder="例如：晶澳 JA, 隆基 LONGi, 古瑞瓦特 Growatt" />
+              <input value={crm.brands ?? ''} onChange={e => setCrm({brands: e.target.value})} placeholder="多个品牌用逗号分隔" />
             </label>
             <label className="form-field crm-span-2">
               <span>核心需求与规格</span>
@@ -135,7 +135,7 @@ export function CustomerDetailDrawer({
             <div className="crm-form-2">
               <label className="form-field crm-span-2">
                 <span>建议下一步</span>
-                <input maxLength={2000} value={crm.nextAction ?? ''} onChange={e => setCrm({nextAction: e.target.value})} placeholder="例如：确认功率、首批数量和目的港" />
+                <input maxLength={2000} value={crm.nextAction ?? ''} onChange={e => setCrm({nextAction: e.target.value})} placeholder="例如：确认规格、首批数量和交货地" />
               </label>
               <label className="form-field crm-span-2">
                 <span>最新对话摘要</span>

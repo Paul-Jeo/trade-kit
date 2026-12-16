@@ -1,5 +1,5 @@
 import {useRef, useState} from 'react';
-import {Plus} from '@phosphor-icons/react';
+import {Buildings, Plus} from '@phosphor-icons/react';
 import {activeCompanies, companiesOf, companyProblems, newCompany, saveCompany} from '../companies';
 import {uid, type BankInfo, type CompanyProfile} from '../domain';
 import {emptyBank} from '../documents';
@@ -71,9 +71,21 @@ export function CompanySettings({currentId}: {currentId: string}) {
   }
   if (editing) return <CompanyEditor key={editing.id} title={companies.some(c => c.id === editing.id) ? `修改公司资料 · ${editing.name}` : '新建公司资料'} initial={editing}
     onCancel={() => setEditing(null)} onSave={async p => { const ok = await save(p, '公司资料已保存。'); if (ok) setEditing(null); return ok; }}/>;
-  return <section className="panel company-settings"><div className="section-heading"><h2>公司资料<HelpTip text="每家公司独立维护抬头、联系方式与收款账号；修改资料仅影响新订单（换章后重下已有单据生效），停用后仍保留历史订单并可随时恢复。"/></h2><Btn primary onClick={() => setEditing(newCompany())}><Plus size={16}/>新建公司资料</Btn></div>
+  return <section className="panel company-settings"><div className="section-heading"><h2>公司资料<HelpTip text="每家公司独立维护抬头、联系方式与收款账号；修改资料仅影响新订单（换章后重下已有单据生效），停用后仍保留历史订单并可随时恢复。"/></h2><Btn primary onClick={() => setEditing(newCompany())}><Plus size={16} aria-hidden="true"/>新建公司资料</Btn></div>
     <ul className="company-list">{companies.map(c => <li key={c.id} className={c.disabled ? 'disabled' : ''}>
-      <div><strong>{c.name || '未填写名称'}</strong>{c.id === currentId && <Badge>正在使用</Badge>}{c.disabled && <Badge>已停用</Badge>}<small>{c.nameEn || '还没有填英文名称'}</small></div>
+      <div className="company-item-main">
+        <span className={`company-item-icon${c.id === currentId ? ' is-active' : ''}`} aria-hidden="true">
+          <Buildings size={16}/>
+        </span>
+        <div className="company-item-info">
+          <div className="company-item-title">
+            <strong>{c.name || '未填写名称'}</strong>
+            {c.id === currentId && <Badge color="blue">正在使用</Badge>}
+            {c.disabled && <Badge>已停用</Badge>}
+          </div>
+          {c.nameEn && <small>{c.nameEn}</small>}
+        </div>
+      </div>
       <div className="row-actions"><Btn onClick={() => setEditing(structuredClone(c))}>修改</Btn>
         {c.disabled ? <Btn quiet onClick={() => void save({...c, disabled: false}, `已恢复 ${c.name}。`)}>恢复</Btn> : <Btn quiet onClick={() => void save({...c, disabled: true}, `已停用 ${c.name}，它的订单仍然保留。`)}>停用</Btn>}</div>
     </li>)}</ul>
@@ -92,7 +104,7 @@ export function CompanyPicker({notice, onChoose, onCancel}: {notice: string; onC
     {notice && <p className="validation" role="status">{notice}</p>}
     <ul className="company-choices">{list.map(c => <li key={c.id}><button type="button" className="btn full-width" onClick={() => onChoose(c.id)}><strong>{c.name || '未填写名称'}</strong>{c.nameEn && <small>{c.nameEn}</small>}</button></li>)}</ul>
     {!list.length && <p>还没有可用的公司，请先新建一份公司资料。</p>}
-    <button type="button" className="btn primary full-width" onClick={() => setCreating(newCompany())}><Plus size={16}/>新建公司资料</button>
+    <button type="button" className="btn primary full-width" onClick={() => setCreating(newCompany())}><Plus size={16} aria-hidden="true"/>新建公司资料</button>
     {onCancel && <button type="button" className="btn quiet full-width" onClick={onCancel}>返回</button>}
   </section></main>;
 }

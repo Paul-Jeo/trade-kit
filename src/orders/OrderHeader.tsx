@@ -96,8 +96,8 @@ export function OrderHeader({q, children}: {q: Quote; children?: ReactNode}) {
     </div>
     <div className="row-actions">
       {children}
-      <Btn quiet disabled={sharing} onClick={() => void sharePublicLink()}><LinkSimple size={16}/>{sharing ? '生成中…' : '分享给客户'}</Btn>
-      <Btn quiet onClick={reorder}><Copy size={16}/>再次下单</Btn>
+      <Btn quiet disabled={sharing} onClick={() => void sharePublicLink()}><LinkSimple size={16} aria-hidden="true"/>{sharing ? '生成中…' : '分享给客户'}</Btn>
+      <Btn quiet onClick={reorder}><Copy size={16} aria-hidden="true"/>再次下单</Btn>
       <Link className="btn quiet" to={`${orderPath(q)}/history`}>历史 PDF</Link>
     </div>
   </div>;

@@ -38,7 +38,7 @@ LC_ALL=en_US.UTF-8 npm run verify
 
 PowerShell 中先执行 `$env:LC_ALL = 'en_US.UTF-8'`，再执行 `npm run verify`。Linux 上要确保测试账号能在 PostgreSQL 套接字目录创建锁文件。
 
-运维测试在 Linux 上单独运行 `npm run test:ops`，其中两项依赖 Bash 和 POSIX 权限。构建后运行 `npm run test:browser`，用本机 Chrome 和模拟数据检查单据预览、语言切换和缓存。可用 `PERSISTENCE_PLAYWRIGHT` 指向 Playwright 的入口文件。
+运维测试在 Linux 上单独运行 `npm run test:ops`，其中两项依赖 Bash 和 POSIX 权限。构建后运行 `npm run test:browser`，用本机 Chrome 和模拟数据检查单据预览、语言切换、缓存、横屏产品切换、试算复制回执和跟进草稿保留。可用 `PERSISTENCE_PLAYWRIGHT` 指向 Playwright 的入口文件。
 
 ## 代码审查与发布
 

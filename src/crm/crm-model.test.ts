@@ -7,6 +7,7 @@ import {guardCrmNotify, isClientModeActive, setClientModeFlag} from '../shared/p
 import type {Notification} from '../shared/ui-interactions.ts';
 import {computeCrmDashboard, filterCrmCustomers} from './model.ts';
 import {createCrmLog, logsForCustomer, upsertFollowup} from './logs.ts';
+import {volumeTone} from './palette.ts';
 import {
   editCrm,
   followLatestLog,
@@ -235,6 +236,11 @@ test('followLatestLog updates untouched summary and preserves manual summary edi
   });
   assert.equal(kept, manual);
   assert.equal(kept.draft.crm?.latestSummary, '手工新摘要');
+});
+
+test('volume labels do not infer deal size from units or thresholds', () => {
+  assert.equal(volumeTone('450+ 件'), volumeTone('50 kg'));
+  assert.equal(volumeTone('1 MW'), volumeTone('1 箱'));
 });
 
 test('createCrmLog, upsertFollowup, and logsForCustomer handle retries and namesake isolation', () => {
