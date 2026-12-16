@@ -37,7 +37,6 @@ jobs:
       QUOTE_PG_BIN: /usr/lib/postgresql/17/bin
       QUOTE_GEMINI_CONFIG: ${{ github.workspace }}/.local/ci/gemini-config.json
       QUOTE_DEEPSEEK_CONFIG: ${{ github.workspace }}/.local/ci/deepseek-config.json
-      FEISHU_CRM_LIVE: '0'
     steps:
       - uses: actions/checkout@v6
         with:

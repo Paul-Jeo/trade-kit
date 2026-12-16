@@ -1,37 +1,43 @@
 import {CRM_STAGES, type CrmStage, type CrmTier, type Customer} from '../domain.ts';
 import {create, disable, findSameName, restore, update} from '../customers.ts';
 import {useStore} from '../shared/store-context.ts';
+import {guardCrmNotify} from '../shared/presentation-state.ts';
 import {CRM_STAGE_SHORT} from './model.ts';
-import {bumpCustomerWriteEpoch, getCustomerOpSeq, nextCustomerOpSeq} from './feishu-sync-state.ts';
-import {mergeDrawerDraftChanges, overlayDeferredFeishuRecord} from './drafts.ts';
-import {editCrm, patchCustomerCrm, pendingUpdate} from './writeback.ts';
+import {editCrm, mergeDrawerDraftChanges, patchCustomerCrm} from './drafts.ts';
 import {toDraft, cleanDraft, type CustomerDraft} from './useCustomerDraft.ts';
-import type {useFeishuSync} from './useFeishuSync.ts';
-import type {PushUpdates} from './useFeishuWrites.ts';
 import type {CustomerFilters} from './useCustomerFilters.ts';
 
 type Change = {stage: CrmStage} | {tier: CrmTier};
 export type CustomerActions = ReturnType<typeof useCustomerActions>;
 
-export function useCustomerActions(
-  editor: CustomerDraft, filters: CustomerFilters, pull: ReturnType<typeof useFeishuSync>, push: PushUpdates,
-) {
-  const {getCustomers, setData} = useStore();
+const customerOpSeq = new Map<string, number>();
+
+function nextCustomerOpSeq(customerId: string): number {
+  const next = (customerOpSeq.get(customerId) ?? 0) + 1;
+  customerOpSeq.set(customerId, next);
+  return next;
+}
+
+function getCustomerOpSeq(customerId: string): number {
+  return customerOpSeq.get(customerId) ?? 0;
+}
+
+export function useCustomerActions(editor: CustomerDraft, filters: CustomerFilters) {
+  const {getCustomers, setData, notify: rawNotify} = useStore();
+  const notify = guardCrmNotify(rawNotify);
   const {drawerId, current, draft, base, reset, setDuplicate} = editor;
   const {pickedIds, clearSelection} = filters;
-  const {notify, deferredRecords, settleDeferred} = pull;
 
   function writeCustomers(change: (items: Customer[]) => Customer[]) {
     setData(d => ({...d, customers: change(d.customers ?? [])}));
   }
 
   async function closeDrawer() {
-    if (await editor.openDrawer(null)) settleDeferred();
+    await editor.openDrawer(null);
   }
 
   function revertDrawer() {
     reset(drawerId);
-    settleDeferred();
   }
 
   function toggleDisable() {
@@ -52,8 +58,6 @@ export function useCustomerActions(
     setDuplicate(null);
     if (drawerId === 'new') {
       const made = create(value);
-      // A pull started before this customer existed must not bind it by name.
-      bumpCustomerWriteEpoch(made.id);
       writeCustomers(items => [made, ...items]);
       reset(made.id);
       return notify('客户已建档，可直接跟进或一键转报价单');
@@ -61,22 +65,22 @@ export function useCustomerActions(
 
     const target = customers.find(c => c.id === drawerId);
     if (!target || !base) return;
-    const latest = overlayDeferredFeishuRecord(target, toDraft(target), deferredRecords(target.id), customers);
-    const result = mergeDrawerDraftChanges(base, value, latest);
+    const result = mergeDrawerDraftChanges(base, value, toDraft(target));
     if (!result.ok) {
       notify({text: `「${result.conflicts.join('、')}」刚有新的修改，请点「撤销修改」查看最新内容后再决定。`, kind: 'error'});
       return;
     }
     const {merged, changedCrmKeys} = result;
     const keys = new Set(changedCrmKeys);
-    if (keys.size) merged.crm = editCrm(target.crm ?? {}, merged.crm ?? {}, keys);
+    if (keys.size || merged.crm?.pendingSyncFields !== undefined || merged.crm?.localCrmEdited !== undefined) {
+      const nextCrm = editCrm(target.crm ?? {}, merged.crm ?? {}, keys);
+      merged.crm = Object.keys(nextCrm).length ? nextCrm : undefined;
+    }
     const saved = update(target, merged);
     if (keys.has('stage') || keys.has('tier')) nextCustomerOpSeq(saved.id);
     writeCustomers(items => items.map(c => c.id === saved.id ? saved : c));
     reset(saved.id);
-    const item = pendingUpdate(saved, undefined, keys);
-    settleDeferred(!!item);
-    push(item ? [item] : [], '客户资料与 CRM 跟进信息已保存');
+    notify('客户资料与 CRM 跟进信息已保存');
   }
 
   function applyChange(ids: string[], patch: Change, message: string, undo?: () => void) {
@@ -84,10 +88,8 @@ export function useCustomerActions(
     const selected = new Set(ids);
     for (const id of selected) nextCustomerOpSeq(id);
     if (drawerId && selected.has(drawerId)) editor.applyQuickChange(drawerId, patch);
-    const updates = getCustomers().flatMap(c => selected.has(c.id) && c.crm?.recordId
-      ? [{customerId: c.id, recordId: c.crm.recordId, ...patch}] : []);
     writeCustomers(items => items.map(c => selected.has(c.id) ? patchCustomerCrm(c, patch) : c));
-    push(updates, message, undo);
+    notify(undo ? {text: message, actionLabel: '撤回', onAction: undo} : message);
   }
 
   function changeWithUndo(c: Customer, patch: Change, previous: Change, message: string, undone: string) {

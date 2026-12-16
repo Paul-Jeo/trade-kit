@@ -4,19 +4,16 @@ import {CRM_STAGES, CRM_TIERS, type CrmStage, type CrmTier} from '../domain';
 import {Btn} from '../shared/ui';
 import {CRM_TIER_LABELS} from './model';
 import {brandTone, stageTone, volumeTone} from './palette';
-import type {FeishuWrites} from './useFeishuWrites';
 import type {CustomerActions} from './useCustomerActions';
 import {modes, priorities, type CustomerFilters} from './useCustomerFilters';
 
-export function CustomerToolbar({filters, actions, sync, logCount}: {
+export function CustomerToolbar({filters, actions, logCount}: {
   filters: CustomerFilters;
   actions: Pick<CustomerActions, 'applyBatchStage' | 'applyBatchTier'>;
-  sync: Pick<FeishuWrites, 'pendingCustomerIds' | 'retryPendingFeishu'>;
   logCount: number;
 }) {
   const {displayMode, quickFilter, owner, tier, stage, brand, volume, query, setQuery, showDisabledOnly,
     stats, disabledCount, owners, pickedIds, changeDrillFilter, resetAllFilters, changeMode, clearSelection} = filters;
-  const {pendingCustomerIds, retryPendingFeishu} = sync;
   const {applyBatchStage, applyBatchTier} = actions;
   const [batchStage, setBatchStage] = useState<CrmStage>(CRM_STAGES[2]);
   const [batchTier, setBatchTier] = useState<CrmTier>('A');
@@ -107,13 +104,6 @@ export function CustomerToolbar({filters, actions, sync, logCount}: {
             </button>
           ))}
           <button type="button" className="btn quiet crm-op-btn" onClick={resetAllFilters}>清除筛选</button>
-        </div>
-      )}
-
-      {pendingCustomerIds.size > 0 && (
-        <div className="crm-pending-bar" role="status" aria-live="polite">
-          <span>有 <strong>{pendingCustomerIds.size}</strong> 位客户的修改暂未回写飞书（含已归档客户），本地修改已保留</span>
-          <Btn onClick={() => retryPendingFeishu()}>立即重试回写飞书</Btn>
         </div>
       )}
 

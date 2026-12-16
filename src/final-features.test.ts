@@ -8,10 +8,8 @@ import {advanceToDeal} from './orders/stage.ts';
 import {buildPublicOrderShare, publicShareIssues} from './share-view.ts';
 import {calculatePvPricing} from './products/pv-pricing.ts';
 import {computeCrmDashboard, filterCrmCustomers} from './crm/model.ts';
-import {mergeDrawerDraftChanges, overlayDeferredFeishuRecord} from './crm/drafts.ts';
-import {createCrmLog, logsForCustomer, mergeFeishuLogs} from './crm/logs.ts';
-import {mergeFeishuCustomers} from './crm/merge.ts';
-import {buildPendingFeishuPushItems, patchCustomerCrm, reconcileQueuedFeishuItem, restoreArchivedCustomer} from './crm/writeback.ts';
+import {mergeDrawerDraftChanges} from './crm/drafts.ts';
+import {createCrmLog, logsForCustomer} from './crm/logs.ts';
 import {brandTone, splitBrands, stageTone, volumeTone} from './crm/palette.ts';
 import {validateData} from '../server/validation.ts';
 
@@ -100,63 +98,45 @@ test('PV pricing calculator uses consistent unrounded redline boundary and guard
   assert.equal(zeroWatt.usdPerPanel, '—');
 });
 
-test('Feishu CRM merge keeps distinct recordIds with identical names separate and guarantees unique IDs', () => {
-  const existingUnbound = createCustomer({
-    name: '張承民',
-    address: 'Pasay City Full Billing Address',
-    contact: 'Chengmin Zhang',
-    phone: '+63 900 111 2222',
-    registration: 'PH-TAX-9988',
-    email: 'zhang@example.com',
-    note: '手工补充的财务备注',
+test('local CRM keeps namesake customers separate with unique IDs and isolated follow-up logs', () => {
+  const cA = createCustomer({
+    name: 'Alex Tan',
+    address: 'Davao',
+    contact: 'Alex',
+    phone: '+639111',
+    registration: 'TIN-A',
+    email: '',
+    note: '',
+    crm: {tier: 'A', stage: '③ 已报价/方案', cityPort: 'Davao'},
+  });
+  const cB = createCustomer({
+    name: 'Alex Tan',
+    address: 'Manila',
+    contact: 'Alex',
+    phone: '+639222',
+    registration: 'TIN-MNL',
+    email: '',
+    note: '',
+    crm: {tier: 'B', stage: '② 需求摸底', cityPort: 'Manila'},
   });
 
-  // First sync: binds unbound manual customer + adds rec_a Alex Tan
-  const first = mergeFeishuCustomers([existingUnbound], [
-    {record_id: 'rec_z1', customer: '張承民', tier_code: 'A', stage: '④ 议价/核运费', owner: '彭鑫宇'},
-    {record_id: 'rec_a', customer: 'Alex Tan', tier_code: 'A', stage: '③ 已报价/方案', owner: '彭鑫宇'},
-  ]);
-  assert.equal(first.updated, 1);
-  assert.equal(first.added, 1);
-  const alexA = first.customers.find(c => c.crm?.recordId === 'rec_a')!;
-  alexA.registration = 'TIN-A';
-
-  // Second sync: another distinct Feishu record rec_b also named "Alex Tan" must NOT overwrite rec_a
-  const second = mergeFeishuCustomers(first.customers, [
-    {record_id: 'rec_b', customer: 'Alex Tan', tier_code: 'B', stage: '① 新线索/未破冰', city_port: 'Davao'},
-  ]);
-  assert.equal(second.added, 1);
-  assert.equal(second.customers.filter(c => c.name === 'Alex Tan').length, 2);
-  assert.equal(second.customers.find(c => c.crm?.recordId === 'rec_a')?.registration, 'TIN-A');
-  assert.equal(second.customers.find(c => c.crm?.recordId === 'rec_b')?.registration, '');
-
-  // Third sync: rename rec_a and re-import both -> zero duplicate IDs and passes validateData
-  const renamed = mergeFeishuCustomers(second.customers, [
-    {record_id: 'rec_a', customer: 'Alex Tan Manila', tier_code: 'A', stage: '⑤ 逼单待定金'},
-    {record_id: 'rec_b', customer: 'Alex Tan', tier_code: 'B', stage: '② 需求摸底'},
-  ]);
-  const ids = renamed.customers.map(c => c.id);
-  assert.equal(new Set(ids).size, ids.length);
+  const all = [cA, cB];
+  assert.equal(new Set(all.map(c => c.id)).size, 2);
   const ws = seed();
-  ws.customers = renamed.customers;
+  ws.customers = all;
   assert.doesNotThrow(() => validateData(ws));
 
-  // Same-batch ambiguous same-name import must NOT bind arbitrarily to a single unbound local record
-  const localAlex = createCustomer({name: 'Alex Tan', address: 'Manila', contact: '', phone: '', registration: 'TIN-MNL', email: '', note: ''});
-  const batchSameName = mergeFeishuCustomers([localAlex], [
-    {record_id: 'rec_davao', customer: 'Alex Tan', city_port: 'Davao', whatsapp: '+639111'},
-    {record_id: 'rec_mnl', customer: 'Alex Tan', city_port: 'Manila', whatsapp: '+639222'},
-  ]);
-  assert.equal(batchSameName.customers.length, 3);
-  assert.equal(batchSameName.customers[0].crm?.recordId, undefined);
-  assert.equal(batchSameName.customers[0].registration, 'TIN-MNL');
-
-  // Follow-up logs with explicit customerId never leak across same-name customers
-  const cA = batchSameName.customers[1];
-  const cB = batchSameName.customers[2];
-  const logA = createCrmLog({customerId: cA.id, customerName: cA.name, channel: 'Meta', actionType: '跟进', summary: '仅属于 Davao Alex', detail: '', owner: 'Yuri'});
-  assert.equal(logsForCustomer([logA], cA, batchSameName.customers).length, 1);
-  assert.equal(logsForCustomer([logA], cB, batchSameName.customers).length, 0);
+  const logA = createCrmLog({
+    customerId: cA.id,
+    customerName: cA.name,
+    channel: 'Meta',
+    actionType: '跟进',
+    summary: '仅属于 Davao Alex',
+    detail: '',
+    owner: 'Yuri',
+  });
+  assert.equal(logsForCustomer([logA], cA, all).length, 1);
+  assert.equal(logsForCustomer([logA], cB, all).length, 0);
 });
 
 test('public share omits template-hidden model/spec, reconciles freight/insurance/discount, and blocks incomplete drafts (T04-F2/F7/F8)', () => {
@@ -211,66 +191,6 @@ test('public share omits template-hidden model/spec, reconciles freight/insuranc
   ]);
 });
 
-test('re-importing an older Feishu cache never overwrites locally edited CRM stage, tier, or summary (T04-F4)', () => {
-  const feishuV1 = [
-    {record_id: 'rec_p1', customer: 'Davao Power Co', tier_code: 'B', stage: '① 新线索/未破冰', latest_summary: '旧飞书摘要'},
-  ];
-  const initial = mergeFeishuCustomers([], feishuV1);
-  assert.equal(initial.added, 1);
-
-  // User upgrades customer inside workbench to A-tier / 已成交 with new summary
-  const edited = patchCustomerCrm(initial.customers[0], {
-    tier: 'A',
-    stage: '⑥ 已成交',
-    latestSummary: '已收 30% 定金',
-  });
-
-  // Re-importing the exact same older Feishu snapshot must NOT revert workbench edits
-  const reimportSame = mergeFeishuCustomers([edited], feishuV1);
-  assert.equal(reimportSame.unchanged, 1);
-  assert.equal(reimportSame.customers[0].crm?.tier, 'A');
-  assert.equal(reimportSame.customers[0].crm?.stage, '⑥ 已成交');
-  assert.equal(reimportSame.customers[0].crm?.latestSummary, '已收 30% 定金');
-
-  // Even a different Feishu snapshot protects locally edited AND deliberately cleared CRM fields
-  const clearedSummary = patchCustomerCrm(edited, {latestSummary: undefined});
-  const reimportOther = mergeFeishuCustomers([clearedSummary], [
-    {record_id: 'rec_p1', customer: 'Davao Power Co', tier_code: 'C', stage: '② 需求摸底', latest_summary: '另一个旧摘要', city_port: 'Davao Port'},
-  ]);
-  assert.equal(reimportOther.preservedLocal, 1);
-  assert.equal(reimportOther.customers[0].crm?.tier, 'A');
-  assert.equal(reimportOther.customers[0].crm?.stage, '⑥ 已成交');
-  assert.equal(reimportOther.customers[0].crm?.latestSummary, undefined);
-
-  // Follow-up logs from Feishu Base merge idempotently by record_id and bind to matching customerId
-  const logs1 = mergeFeishuLogs([], [
-    {record_id: 'log001', time: '2026-12-10 13:00', customer: 'Davao Power Co', customer_record_ids: ['rec_p1'], channel: 'WhatsApp', action_type: '发送报价', summary: '已发 715W FOB 报价', detail: '$0.082/W', owner: '彭鑫宇'},
-  ], reimportOther.customers);
-  assert.equal(logs1.added, 1);
-  assert.equal(logs1.logs[0].customerId, reimportOther.customers[0].id);
-  const logs2 = mergeFeishuLogs(logs1.logs, [
-    {record_id: 'log001', time: '2026-12-10 13:00', customer: 'Davao Power Co', customer_record_ids: ['rec_p1'], channel: 'WhatsApp', action_type: '发送报价', summary: '已发 715W FOB 报价', detail: '$0.082/W', owner: '彭鑫宇'},
-  ], reimportOther.customers);
-  assert.equal(logs2.added, 0);
-  assert.equal(logs2.logs.length, 1);
-
-  // Synced (non-locally-edited) customer reflects fields explicitly cleared on Feishu side (F8),
-  // even when preceded by a partial legacy cache that omitted the field.
-  const synced1 = mergeFeishuCustomers([], [
-    {record_id: 'rec_clear', customer: 'Clear Test Co', tier_code: 'B', stage: '② 需求摸底', needs: '旧规格', next_action: '旧动作'},
-  ]);
-  assert.equal(synced1.customers[0].crm?.needs, '旧规格');
-  const syncedOmitted = mergeFeishuCustomers(synced1.customers, [
-    {record_id: 'rec_clear', customer: 'Clear Test Co', tier_code: 'B', stage: '③ 已报价/方案'},
-  ]);
-  assert.equal(syncedOmitted.customers[0].crm?.needs, '旧规格');
-  const syncedCleared = mergeFeishuCustomers(syncedOmitted.customers, [
-    {record_id: 'rec_clear', customer: 'Clear Test Co', tier_code: 'B', stage: '③ 已报价/方案', needs: '', next_action: '新动作'},
-  ]);
-  assert.equal(syncedCleared.customers[0].crm?.needs, undefined);
-  assert.equal(syncedCleared.customers[0].crm?.nextAction, '新动作');
-});
-
 test('CRM drilldown filters (stage/brand/volume/unassigned owner) and pastel palette mapping work deterministically', () => {
   const c1 = createCustomer({name: 'SunGrid PH', address: '', contact: '', phone: '', registration: '', email: '', note: ''});
   c1.crm = {tier: 'A', stage: '③ 已报价/方案', brands: '晶澳 JA, 隆基 LONGi', volume: '≥450kW 整柜大单', owner: '彭鑫宇'};
@@ -301,17 +221,17 @@ test('CRM drilldown filters (stage/brand/volume/unassigned owner) and pastel pal
   assert.equal(filterCrmCustomers([c3, c4], {archived: false, quickFilter: 'all', owner: '', tier: '', brand: trinaStat!.label, query: ''}).length, 2);
 });
 
-test('F9: mergeDrawerDraftChanges merges note-only edit onto latest Feishu stage/tier without reverting, and flags true same-field conflicts', () => {
+test('mergeDrawerDraftChanges merges note-only edit onto latest stage/tier without reverting, and flags true same-field conflicts', () => {
   const base = {
     name: 'Manila Solar', address: 'Manila', contact: 'Juan', phone: '', registration: '', email: '', note: '',
     crm: {recordId: 'recF9001', tier: 'B' as const, stage: '① 新线索/未破冰' as const, needs: '100kW'},
   };
   const editedNoteOnly = {...base, note: '已确认需要英文 PDF'};
-  const latestFromFeishu = {
+  const latestSaved = {
     ...base,
     crm: {...base.crm, tier: 'A' as const, stage: '③ 已报价/方案' as const},
   };
-  const okRes = mergeDrawerDraftChanges(base, editedNoteOnly, latestFromFeishu);
+  const okRes = mergeDrawerDraftChanges(base, editedNoteOnly, latestSaved);
   assert.equal(okRes.ok, true);
   if (okRes.ok) {
     assert.equal(okRes.merged.note, '已确认需要英文 PDF');
@@ -320,99 +240,11 @@ test('F9: mergeDrawerDraftChanges merges note-only edit onto latest Feishu stage
     assert.deepEqual(okRes.changedCrmKeys, []);
   }
 
-  // Same-field conflict: user moved stage to ② while Feishu moved stage to ③
+  // Same-field conflict: drawer moved stage to ② while latest state moved stage to ③
   const editedStage = {...base, crm: {...base.crm, stage: '② 需求摸底' as const}};
-  const conflictRes = mergeDrawerDraftChanges(base, editedStage, latestFromFeishu);
+  const conflictRes = mergeDrawerDraftChanges(base, editedStage, latestSaved);
   assert.equal(conflictRes.ok, false);
   if (!conflictRes.ok) {
     assert.ok(conflictRes.conflicts.includes('销售阶段'));
-  }
-});
-
-test('F3 & F2: offline fallback never overwrites existing stage/tier, while live pull reports stageOrTierChangedIds for undo invalidation', () => {
-  const cur = createCustomer({name: 'Cebu Grid', address: '', contact: '', phone: '', registration: '', email: '', note: ''});
-  cur.crm = {recordId: 'recF3001', tier: 'A', stage: '③ 已报价/方案'};
-
-  const offlineRes = mergeFeishuCustomers(
-    [cur],
-    [{record_id: 'recF3001', customer: 'Cebu Grid', tier_code: 'B', stage: '② 需求摸底', city_port: 'Cebu'}],
-    {offlineFallback: true},
-  );
-  assert.equal(offlineRes.customers[0].crm?.stage, '③ 已报价/方案');
-  assert.equal(offlineRes.customers[0].crm?.tier, 'A');
-  assert.equal(offlineRes.customers[0].crm?.cityPort, 'Cebu');
-  assert.deepEqual(offlineRes.stageOrTierChangedIds, []);
-
-  // Live Feishu pull advancing stage to ④ reports the customer id so stale undo toasts are invalidated
-  const liveRes = mergeFeishuCustomers(
-    offlineRes.customers,
-    [{record_id: 'recF3001', customer: 'Cebu Grid', tier_code: 'A', stage: '④ 议价/核运费', city_port: 'Cebu'}],
-    {offlineFallback: false},
-  );
-  assert.equal(liveRes.customers[0].crm?.stage, '④ 议价/核运费');
-  assert.deepEqual(liveRes.stageOrTierChangedIds, [cur.id]);
-});
-
-test('F4: buildPendingFeishuPushItems retains failed/pending writebacks across both active and archived D-tier customers', () => {
-  const active = createCustomer({name: 'Active One', address: '', contact: '', phone: '', registration: '', email: '', note: ''});
-  active.crm = {recordId: 'recF4001', tier: 'A', stage: '② 需求摸底'};
-  const archived = createCustomer({name: 'Archived Fail', address: '', contact: '', phone: '', registration: '', email: '', note: ''});
-  archived.crm = {recordId: 'recF4002', tier: 'B', stage: '① 新线索/未破冰'};
-
-  const archivedPending = patchCustomerCrm(archived, {tier: 'D'});
-  const pending = buildPendingFeishuPushItems([active, archivedPending]);
-  assert.equal(pending.length, 1);
-  assert.equal(pending[0].customerId, archivedPending.id);
-  assert.equal(pending[0].recordId, 'recF4002');
-  assert.equal(pending[0].tier, 'D');
-  assert.equal(pending[0].stage, undefined);
-
-  // If the customer is restored to B before an old failed D-tier retry fires, reconcileQueuedFeishuItem drops stale D!
-  const restored = restoreArchivedCustomer(archivedPending);
-  assert.equal(reconcileQueuedFeishuItem(pending[0], restored), null);
-  const freshPending = buildPendingFeishuPushItems([restored]);
-  assert.equal(freshPending.length, 1);
-  assert.equal(freshPending[0].tier, 'B');
-  assert.deepEqual(reconcileQueuedFeishuItem(freshPending[0], restored), freshPending[0]);
-});
-
-test('F9 deferred live snapshot: drawer edits detect conflict against live Feishu pull that arrived while dirty', () => {
-  const target = createCustomer({name: 'Davao Solar', address: '', contact: '', phone: '', registration: '', email: '', note: ''});
-  target.crm = {recordId: 'recF9LIVE', tier: 'B', stage: '① 新线索/未破冰'};
-  const base = {name: target.name, address: '', contact: '', phone: '', registration: '', email: '', note: '', crm: {...target.crm}};
-  const editedStage = {...base, crm: {...base.crm, stage: '② 需求摸底' as const}};
-  const deferredRecords = [{record_id: 'recF9LIVE', customer: 'Davao Solar', tier_code: 'B', stage: '③ 已报价/方案'}];
-
-  const effectiveLatest = overlayDeferredFeishuRecord(target, base, deferredRecords);
-  assert.equal(effectiveLatest.crm?.stage, '③ 已报价/方案');
-
-  const conflictRes = mergeDrawerDraftChanges(base, editedStage, effectiveLatest);
-  assert.equal(conflictRes.ok, false);
-  if (!conflictRes.ok) {
-    assert.ok(conflictRes.conflicts.includes('销售阶段'));
-  }
-
-  // Non-conflicting note edit merges cleanly onto Feishu's live stage ③
-  const editedNote = {...base, note: '客户周一回复'};
-  const okRes = mergeDrawerDraftChanges(base, editedNote, effectiveLatest);
-  assert.equal(okRes.ok, true);
-  if (okRes.ok) {
-    assert.equal(okRes.merged.note, '客户周一回复');
-    assert.equal(okRes.merged.crm?.stage, '③ 已报价/方案');
-    assert.deepEqual(okRes.changedCrmKeys, []);
-  }
-
-  // Locally pending/unconfirmed stage ② must NOT be overwritten back to Feishu ① by deferred snapshot
-  const pendingTarget = patchCustomerCrm(target, {stage: '② 需求摸底'});
-  const pendingBase = {name: pendingTarget.name, address: '', contact: '', phone: '', registration: '', email: '', note: '', crm: {...pendingTarget.crm}};
-  const staleRemote = [{record_id: 'recF9LIVE', customer: 'Davao Solar', tier_code: 'B', stage: '① 新线索/未破冰'}];
-  const overlaidPending = overlayDeferredFeishuRecord(pendingTarget, pendingBase, staleRemote);
-  assert.equal(overlaidPending.crm?.stage, '② 需求摸底');
-  const noteOnPending = mergeDrawerDraftChanges(pendingBase, {...pendingBase, note: '仅改备注'}, overlaidPending);
-  assert.equal(noteOnPending.ok, true);
-  if (noteOnPending.ok) {
-    assert.equal(noteOnPending.merged.crm?.stage, '② 需求摸底');
-    assert.equal(noteOnPending.merged.note, '仅改备注');
-    assert.deepEqual(noteOnPending.changedCrmKeys, []);
   }
 });

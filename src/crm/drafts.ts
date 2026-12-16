@@ -1,12 +1,50 @@
 import type {Customer, CustomerCrm} from '../domain.ts';
 import type {CustomerInput} from '../customers.ts';
-import type {FeishuCacheRecord} from './feishu-types.ts';
-import {feishuRecordToCustomer, FEISHU_CRM_KEYS, applyFeishuField} from './records.ts';
-import {matchFeishuRows} from './merge.ts';
 
 export type DrawerDraftShape = CustomerInput;
 
 type DrawerEdit = {base: CustomerInput; draft: CustomerInput};
+
+export function editCrm(
+  prev: CustomerCrm,
+  value: CustomerCrm,
+  changed: ReadonlySet<keyof CustomerCrm>,
+): CustomerCrm {
+  const next: CustomerCrm = {...value};
+  delete next.pendingSyncFields;
+  delete next.localCrmEdited;
+  if (changed.has('tier')) {
+    if (next.tier === 'D' && prev.tier !== 'D') {
+      if (prev.tier) next.archivedPrevTier = prev.tier;
+      else delete next.archivedPrevTier;
+    } else if (next.tier && next.tier !== 'D') {
+      delete next.archivedPrevTier;
+    }
+  }
+  return next;
+}
+
+export function patchCustomerCrm(
+  c: Customer,
+  patch: Partial<CustomerCrm>,
+  updated = new Date().toISOString(),
+): Customer {
+  const prev = c.crm ?? {};
+  const changedKeys = new Set(Object.keys(patch) as (keyof CustomerCrm)[]);
+  const merged: CustomerCrm = {...prev};
+  for (const key of changedKeys) {
+    const value = patch[key];
+    if (value == null || value === '') delete merged[key];
+    else Object.assign(merged, {[key]: value});
+  }
+  const nextCrm = editCrm(prev, merged, changedKeys);
+  return {...c, crm: nextCrm, version: c.version + 1, updated};
+}
+
+export function restoreArchivedCustomer(c: Customer, updated = new Date().toISOString()): Customer {
+  const target: 'A' | 'B' | 'C' = c.crm?.archivedPrevTier ?? 'B';
+  return patchCustomerCrm(c, {tier: target}, updated);
+}
 
 // A new log refreshes the displayed summary without turning it into a manual edit.
 export function followLatestLog(edit: DrawerEdit, current: CustomerCrm | undefined): DrawerEdit {
@@ -47,15 +85,10 @@ const CRM_FIELD_LABELS: Partial<Record<keyof CustomerCrm, string>> = {
   metaUrl: 'Meta 链接',
   todoStatus: '今日待办状态',
   lastSpeaker: '最后发言方',
+  silentDays: '静默天数',
+  lastInteraction: '最近互动',
+  historyLog: '历史记录',
 };
-
-const INTERNAL_CRM_META_KEYS = new Set<string>([
-  'recordId',
-  'feishuSnapshotHash',
-  'localCrmEdited',
-  'pendingSyncFields',
-  'archivedPrevTier',
-]);
 
 // Only overlay intentional edits. Two different edits of the same field require a decision.
 export function mergeDrawerDraftChanges(
@@ -66,9 +99,9 @@ export function mergeDrawerDraftChanges(
   const conflicts: string[] = [];
   const merged = {...latest};
   function changed(before: unknown, after: unknown, current: unknown, label: string) {
-    const original = before ?? '', edited = after ?? '', saved = current ?? '';
-    if (original === edited) return false;
-    if (saved === original || saved === edited) return true;
+    const original = before ?? '', editedValue = after ?? '', saved = current ?? '';
+    if (original === editedValue) return false;
+    if (saved === original || saved === editedValue) return true;
     conflicts.push(label);
     return false;
   }
@@ -81,12 +114,9 @@ export function mergeDrawerDraftChanges(
 
   const changedCrmKeys: (keyof CustomerCrm)[] = [];
   const crm = {...latest.crm};
-  const keys = new Set([...Object.keys(base.crm ?? {}), ...Object.keys(edited.crm ?? {})]);
-  for (const field of keys) {
-    if (INTERNAL_CRM_META_KEYS.has(field)) continue;
-    const key = field as keyof CustomerCrm;
+  for (const key of Object.keys(CRM_FIELD_LABELS) as (keyof CustomerCrm)[]) {
     const value = edited.crm?.[key];
-    if (!changed(base.crm?.[key], value, latest.crm?.[key], CRM_FIELD_LABELS[key] ?? field)) continue;
+    if (!changed(base.crm?.[key], value, latest.crm?.[key], CRM_FIELD_LABELS[key] ?? key)) continue;
     changedCrmKeys.push(key);
     if (value == null || value === '') delete crm[key];
     else Object.assign(crm, {[key]: value});
@@ -94,35 +124,4 @@ export function mergeDrawerDraftChanges(
   if (conflicts.length) return {ok: false, conflicts};
   merged.crm = Object.keys(crm).length ? crm : undefined;
   return {ok: true, merged, changedCrmKeys};
-}
-
-export function overlayDeferredFeishuRecord(
-  target: Customer,
-  latestDraft: DrawerDraftShape,
-  deferredRecords: readonly FeishuCacheRecord[] | null | undefined,
-  customers: readonly Customer[] = [target],
-): DrawerDraftShape {
-  if (!deferredRecords?.length || target.crm?.localCrmEdited) return latestDraft;
-  const position = customers.findIndex(c => c.id === target.id);
-  const matchedRaw = matchFeishuRows(customers, deferredRecords).find(row => row.index === position)?.raw;
-  if (!matchedRaw) return latestDraft;
-  const converted = feishuRecordToCustomer(matchedRaw);
-  if (!converted?.crm) return latestDraft;
-  const pendingSet = new Set(target.crm?.pendingSyncFields ?? []);
-
-  const mergedCrm: CustomerCrm = {...(latestDraft.crm ?? {})};
-  if (converted.crm.recordId) mergedCrm.recordId = converted.crm.recordId;
-  for (const k of FEISHU_CRM_KEYS) {
-    if (pendingSet.has(k)) continue;
-    applyFeishuField(mergedCrm, converted.crm, matchedRaw, k);
-  }
-  if (converted.crm.feishuSnapshotHash) {
-    mergedCrm.feishuSnapshotHash = converted.crm.feishuSnapshotHash;
-  }
-  return {
-    ...latestDraft,
-    address: latestDraft.address || converted.address,
-    phone: latestDraft.phone || converted.phone,
-    crm: mergedCrm,
-  };
 }
