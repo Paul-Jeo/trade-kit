@@ -8,9 +8,11 @@ import { openAccess, requestUser } from "../auth.ts";
 import { checkBinaryWrite, checkWrite, perMinute } from "../http/guards.ts";
 import { mediaHash, mediaResponseHeaders, openMedia, writeMediaStream } from "./media-store.ts";
 import * as chat from "./store.ts";
+import { adoptSuggestion, customerContext, quickCustomer, suggest } from "./suggest.ts";
 import { translateDraft, translateMessage } from "./translate.ts";
 
 const limitTranslation = perMinute(60, "翻译次数过多，请一分钟后再试");
+const limitSuggestions = perMinute(30, "生成建议次数过多，请一分钟后再试");
 
 function invalid(): never {
   throw new ApiError(400, "聊天数据格式有误，请检查后重试");
@@ -57,6 +59,23 @@ function integer(value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER) {
 function flag(value: unknown) {
   if (value !== undefined && typeof value !== "boolean") invalid();
   return value;
+}
+
+function quickCustomerInput(data: Record<string, unknown>) {
+  if (Object.keys(data).some(k => !["name", "contact", "phone", "email", "language", "currency", "note"].includes(k))) invalid();
+  const name = required(data.name);
+  if ([...name].length > 120) throw new ApiError(400, "客户名称最多 120 个字");
+  const optional = (value: unknown, max = 256) => value === undefined ? undefined : text(value, max).trim();
+  return { name, contact: optional(data.contact), phone: optional(data.phone), email: optional(data.email),
+    language: optional(data.language), currency: optional(data.currency), note: optional(data.note, 4000) };
+}
+
+function suggestionInput(data: Record<string, unknown>) {
+  if (Object.keys(data).some(k => !["threadId", "userIntent", "targetLang"].includes(k))) invalid();
+  const userIntent = data.userIntent === undefined ? "" : text(data.userIntent, 16 * 1024);
+  if ([...userIntent].length > 1000) throw new ApiError(400, "回复意图最多 1000 个字");
+  return { threadId: uuid(data.threadId), userIntent,
+    targetLang: data.targetLang === undefined ? undefined : text(data.targetLang) };
 }
 
 function translation(data: Record<string, unknown>) {
@@ -155,6 +174,17 @@ export const chatApi = defineApi("chat-api", () => async (req, res, next) => {
     if (method === "POST" && path === "/sync") {
       return reply(200, await chat.sync(user, payload(await json(req, 2 * 1024 * 1024, "同步内容超过 2MiB"))));
     }
+    if (method === "POST" && path === "/suggest") {
+      const input = suggestionInput(await json(req, 16 * 1024, "回复意图最多 1000 个字"));
+      limitSuggestions(user.id);
+      return reply(200, { suggestion: await suggest(user, input) });
+    }
+    const adopt = path.match(/^\/suggestions\/([^/]+)\/adopt$/);
+    if (method === "POST" && adopt) {
+      const data = await json(req);
+      if (Object.keys(data).some(k => k !== "adoptedIndex")) invalid();
+      return reply(200, { suggestion: await adoptSuggestion(user, uuid(adopt[1]), data.adoptedIndex) });
+    }
     if (method === "POST" && path === "/translate") {
       const input = translation(await json(req, 48 * 1024, "一次最多翻译 4000 个字"));
       limitTranslation(user.id);
@@ -200,6 +230,13 @@ export const chatApi = defineApi("chat-api", () => async (req, res, next) => {
     }
     const messages = path.match(/^\/threads\/([^/]+)\/messages$/);
     if (method === "GET" && messages) return reply(200, await chat.listMessages(user, uuid(messages[1]), page(searchParams)));
+    const context = path.match(/^\/threads\/([^/]+)\/customer-context$/);
+    if (method === "GET" && context) return reply(200, await customerContext(user, uuid(context[1])));
+    const quick = path.match(/^\/threads\/([^/]+)\/quick-customer$/);
+    if (method === "POST" && quick) {
+      const input = quickCustomerInput(await json(req, 32 * 1024, "客户资料过长"));
+      return reply(200, await quickCustomer(user, uuid(quick[1]), input));
+    }
     const link = path.match(/^\/threads\/([^/]+)\/link-customer$/);
     if (method === "POST" && link) {
       const { customerId } = await json(req);

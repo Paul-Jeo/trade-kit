@@ -164,3 +164,57 @@ export type ChatTranslateResponse = {
   cached: boolean;
   provider: "gemini" | "deepseek" | "cache";
 };
+
+export type ChatOrderSummary = {
+  id: string;
+  number: string;
+  docType?: string;
+  stage: string;
+  currency: string;
+  total: string;
+  itemCount: number;
+  updated: string;
+  path: string;
+};
+
+export type ChatCustomerDetail = ChatCustomer & {
+  email: string;
+  address: string;
+  registration: string;
+  currency: string;
+  language: string;
+  note: string;
+  recentOrders: ChatOrderSummary[];
+};
+
+export type ChatCustomerContextResponse = {
+  threadId: string;
+  linkedCustomer: ChatCustomerDetail | null;
+  candidates: ChatCustomer[];
+  recentSuggestions: ChatSuggestionRecord[];
+};
+
+export type ChatSuggestionOption = { strategy: string; foreignText: string; chineseMeaning: string };
+export type ChatSuggestionRecord = {
+  id: string;
+  threadId: string;
+  triggerMessageId: string | null;
+  userIntent: string;
+  targetLang: string;
+  suggestions: ChatSuggestionOption[];
+  adoptedIndex: number | null;
+  provider: string;
+  createdAt: string;
+};
+
+export type ChatSuggestRequest = { threadId: string; userIntent?: string; targetLang?: string };
+export type ChatAdoptSuggestionRequest = { adoptedIndex: number };
+export type ChatQuickCreateCustomerRequest = {
+  name: string;
+  contact?: string;
+  phone?: string;
+  email?: string;
+  language?: string;
+  currency?: string;
+  note?: string;
+};
