@@ -12,6 +12,7 @@ export type Context = {
   orderView?: {quote?: Quote; issues: OrderDocumentIssue[]};
   saveState: string;
   flush: () => Promise<boolean>;
+  syncExternalCustomer?: () => Promise<boolean>;
   notify: Notify;
 };
 
