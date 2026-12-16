@@ -100,3 +100,121 @@ CREATE TABLE IF NOT EXISTS public_shares (
  payload jsonb NOT NULL,
  created_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS wa_accounts (
+ id uuid PRIMARY KEY,
+ workspace_id text NOT NULL,
+ member_id uuid NOT NULL REFERENCES members(id),
+ wa_jid text NOT NULL,
+ display_phone text NOT NULL DEFAULT '',
+ label text NOT NULL DEFAULT '',
+ status text NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','active','disabled')),
+ last_cursor bigint NOT NULL DEFAULT 0,
+ last_seen_at timestamptz,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(workspace_id,wa_jid)
+);
+CREATE INDEX IF NOT EXISTS wa_accounts_member_idx ON wa_accounts(workspace_id,member_id);
+
+CREATE TABLE IF NOT EXISTS chat_threads (
+ id uuid PRIMARY KEY,
+ workspace_id text NOT NULL,
+ wa_account_id uuid NOT NULL REFERENCES wa_accounts(id),
+ peer_jid text NOT NULL,
+ peer_phone text NOT NULL DEFAULT '',
+ peer_name text NOT NULL DEFAULT '',
+ is_group boolean NOT NULL DEFAULT false,
+ customer_id text,
+ detected_lang text NOT NULL DEFAULT '',
+ last_message_at timestamptz,
+ last_direction text NOT NULL DEFAULT '' CHECK(last_direction IN ('','in','out')),
+ last_preview text NOT NULL DEFAULT '',
+ needs_reply boolean NOT NULL DEFAULT false,
+ message_count integer NOT NULL DEFAULT 0 CHECK(message_count>=0),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(workspace_id,wa_account_id,peer_jid),
+ UNIQUE(id,wa_account_id)
+);
+CREATE INDEX IF NOT EXISTS chat_threads_recent_idx ON chat_threads(workspace_id,last_message_at DESC NULLS LAST);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+ id uuid PRIMARY KEY,
+ workspace_id text NOT NULL,
+ thread_id uuid NOT NULL,
+ wa_account_id uuid NOT NULL,
+ external_msg_id text,
+ canonical_key text,
+ direction text NOT NULL CHECK(direction IN ('in','out')),
+ msg_type text NOT NULL DEFAULT 'chat',
+ body_text text NOT NULL DEFAULT '',
+ translated_text text NOT NULL DEFAULT '',
+ translated_lang text NOT NULL DEFAULT '',
+ ack integer,
+ sent_at timestamptz NOT NULL,
+ first_sent_at timestamptz,
+ edited_at timestamptz,
+ deleted_at timestamptz,
+ raw_meta jsonb NOT NULL DEFAULT '{}',
+ created_at timestamptz NOT NULL DEFAULT now(),
+ FOREIGN KEY(thread_id,wa_account_id) REFERENCES chat_threads(id,wa_account_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS chat_messages_ext_uniq
+ ON chat_messages(wa_account_id,thread_id,direction,external_msg_id) WHERE external_msg_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS chat_messages_canon_uniq
+ ON chat_messages(wa_account_id,thread_id,direction,canonical_key) WHERE external_msg_id IS NULL AND canonical_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS chat_messages_thread_time_idx ON chat_messages(thread_id,sent_at DESC,created_at DESC);
+CREATE INDEX IF NOT EXISTS chat_messages_greeting_idx ON chat_messages(wa_account_id,thread_id,sent_at)
+ WHERE direction='out' AND msg_type='automated_greeting_message';
+
+CREATE TABLE IF NOT EXISTS chat_message_aliases (
+ wa_account_id uuid NOT NULL,
+ thread_id uuid NOT NULL,
+ external_msg_id text NOT NULL,
+ message_id uuid NOT NULL REFERENCES chat_messages(id),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(wa_account_id,thread_id,external_msg_id)
+);
+CREATE TABLE IF NOT EXISTS chat_message_revisions (
+ id uuid PRIMARY KEY,
+ message_id uuid NOT NULL REFERENCES chat_messages(id),
+ prev_body_text text NOT NULL,
+ new_body_text text NOT NULL,
+ edited_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS chat_message_revisions_msg_idx ON chat_message_revisions(message_id);
+
+CREATE TABLE IF NOT EXISTS chat_media (
+ id uuid PRIMARY KEY,
+ workspace_id text NOT NULL,
+ wa_account_id uuid NOT NULL REFERENCES wa_accounts(id),
+ message_id uuid NOT NULL REFERENCES chat_messages(id),
+ sha256 text CHECK(sha256 ~ '^[a-f0-9]{64}$'),
+ detected_mime text NOT NULL DEFAULT 'application/octet-stream',
+ client_mime text NOT NULL DEFAULT '',
+ filename text NOT NULL DEFAULT '',
+ size_bytes bigint NOT NULL DEFAULT 0 CHECK(size_bytes>=0),
+ status text NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','uploaded','failed','too_large')),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ CHECK(status<>'uploaded' OR sha256 IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS chat_media_msg_idx ON chat_media(message_id);
+CREATE INDEX IF NOT EXISTS chat_media_account_sha_idx ON chat_media(wa_account_id,sha256)
+ WHERE sha256 IS NOT NULL AND status='uploaded';
+
+CREATE TABLE IF NOT EXISTS chat_ai_suggestions (
+ id uuid PRIMARY KEY,
+ workspace_id text NOT NULL,
+ thread_id uuid NOT NULL,
+ wa_account_id uuid NOT NULL,
+ trigger_message_id uuid REFERENCES chat_messages(id),
+ member_id uuid NOT NULL REFERENCES members(id),
+ user_intent text NOT NULL DEFAULT '',
+ target_lang text NOT NULL DEFAULT '',
+ suggestions jsonb NOT NULL DEFAULT '[]',
+ adopted_index integer,
+ provider text NOT NULL DEFAULT '',
+ created_at timestamptz NOT NULL DEFAULT now(),
+ FOREIGN KEY(thread_id,wa_account_id) REFERENCES chat_threads(id,wa_account_id)
+);

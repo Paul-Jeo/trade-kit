@@ -1,0 +1,136 @@
+export type WaAccountStatus = "pending" | "active" | "disabled";
+
+export type WaAccount = {
+  id: string;
+  memberId: string;
+  memberName: string;
+  waJid: string;
+  displayPhone: string;
+  label: string;
+  status: WaAccountStatus;
+  lastCursor: number;
+  lastSeenAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ChatCustomer = { id: string; name: string; phone: string; contact: string };
+export type ChatDirection = "in" | "out";
+export type ChatThread = {
+  id: string;
+  waAccountId: string;
+  memberId: string;
+  memberName: string;
+  peerJid: string;
+  peerPhone: string;
+  peerName: string;
+  isGroup: boolean;
+  customerId: string | null;
+  customer: ChatCustomer | null;
+  customerCandidates: ChatCustomer[];
+  detectedLang: string;
+  lastMessageAt: string | null;
+  lastDirection: ChatDirection | "";
+  lastPreview: string;
+  needsReply: boolean;
+  messageCount: number;
+};
+
+export type ChatMediaItem = {
+  id: string;
+  messageId: string;
+  sha256: string | null;
+  detectedMime: string;
+  clientMime: string;
+  filename: string;
+  sizeBytes: number;
+  status: "pending" | "uploaded" | "failed" | "too_large";
+};
+
+export type ChatMessageRevision = {
+  id: string;
+  messageId: string;
+  prevBodyText: string;
+  newBodyText: string;
+  editedAt: string;
+};
+
+export type ChatMessage = {
+  id: string;
+  waAccountId: string;
+  threadId: string;
+  externalMsgId: string | null;
+  canonicalKey: string | null;
+  direction: ChatDirection;
+  msgType: string;
+  bodyText: string;
+  translatedText: string;
+  translatedLang: string;
+  ack: number | null;
+  sentAt: string;
+  firstSentAt: string | null;
+  editedAt: string | null;
+  deletedAt: string | null;
+  media: ChatMediaItem[];
+  revisionsCount: number;
+};
+
+export type ChatSyncMedia = {
+  filename?: string;
+  clientMime?: string;
+  sizeBytes?: number;
+  status?: "pending" | "too_large";
+};
+
+export type ChatSyncMessage = {
+  peerJid: string;
+  dir: ChatDirection;
+  msgType?: string;
+  bodyText?: string;
+  ack?: number | null;
+  sentAt: string;
+  fromHistory?: boolean;
+  editedAt?: string | null;
+  deletedAt?: string | null;
+  rawMeta?: Record<string, unknown>;
+  media?: ChatSyncMedia[];
+} & (
+  | { externalMsgId: string; canonicalKey?: null }
+  // Without a device ID the key is sentAt + ":" + a stable sequence or nonce.
+  | { externalMsgId?: null; canonicalKey: string }
+);
+
+export type ChatSyncThread = Pick<ChatThread, "peerJid"> &
+  Partial<Pick<ChatThread, "peerPhone" | "peerName" | "isGroup" | "detectedLang">>;
+
+export type ChatSyncPayload = (
+  | { waAccountId: string; waJid?: never }
+  | { waJid: string; waAccountId?: never }
+) & {
+  cursor?: number;
+  fromHistory?: boolean;
+  threads?: ChatSyncThread[];
+  messages?: ChatSyncMessage[];
+};
+
+export type ChatSyncResult = {
+  syncedThreads: number;
+  insertedMessages: number;
+  mergedGreetings: number;
+  updatedMessages: number;
+  mediaIds: string[];
+};
+export type ChatMediaCheckResult = { exists: boolean };
+
+export function normalizePhone(raw: string): string {
+  return raw.replace(/\D/g, "").replace(/^00/, "");
+}
+
+export function isAutomatedGreetingMergeable(msg: Pick<ChatSyncMessage, "dir" | "msgType" | "bodyText">): boolean {
+  const text = msg.bodyText?.trim();
+  return msg.dir === "out" && msg.msgType === "automated_greeting_message" && !!text && text !== "[自动欢迎语]";
+}
+
+export function sanitizeDownloadFilename(raw: string): string {
+  return raw.replace(/[\x00-\x1f\x7f-\x9f/\\"]/g, "").trim().replace(/^\.+$/, "") || "attachment";
+}

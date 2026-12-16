@@ -1,0 +1,317 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
+import { isAutomatedGreetingMergeable, normalizePhone, sanitizeDownloadFilename } from "../../src/chat-types.ts";
+import type {
+  ChatCustomer, ChatMediaCheckResult, ChatMediaItem, ChatMessage, ChatSyncMessage,
+  ChatSyncPayload, ChatSyncResult, ChatSyncThread, ChatThread, WaAccount,
+} from "../../src/chat-types.ts";
+import type { User } from "../auth.ts";
+import { ApiError } from "../api-error.ts";
+import { store, workspaceId } from "../store.ts";
+import { maxMediaBytes, openMedia } from "./media-store.ts";
+
+const denied = () => new ApiError(403, "请使用自己的已启用账号");
+const accountSelect = `SELECT a.id,a.member_id AS "memberId",m.name AS "memberName",a.wa_jid AS "waJid",
+  a.display_phone AS "displayPhone",a.label,a.status,a.last_cursor::float8 AS "lastCursor",
+  a.last_seen_at AS "lastSeenAt",a.created_at AS "createdAt",a.updated_at AS "updatedAt"
+  FROM wa_accounts a JOIN members m ON m.id=a.member_id AND m.workspace_id=a.workspace_id
+  WHERE a.workspace_id=$1`;
+
+export async function accounts(user: User) {
+  const { rows } = await store.pool.query<WaAccount>(accountSelect + ` AND ($2::uuid IS NULL OR a.member_id=$2)
+    ORDER BY a.created_at,a.id`, [workspaceId, user.role === "admin" ? null : user.id]);
+  return rows;
+}
+
+export async function registerAccount(user: User, waJid: string, phone: string, label: string) {
+  return store.transaction(async c => {
+    await c.query(`INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,display_phone,label,status)
+      VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace_id,wa_jid) DO NOTHING`,
+      [randomUUID(), workspaceId, user.id, waJid, phone, label, user.role === "admin" ? "active" : "pending"]);
+    const { rows } = await c.query<WaAccount>(accountSelect + " AND a.wa_jid=$2", [workspaceId, waJid]);
+    if (rows[0].memberId !== user.id) throw new ApiError(409, "该账号已被占用，请联系管理员");
+    return rows[0];
+  });
+}
+
+export async function changeStatus(user: User, id: string, status: "active" | "disabled", memberId?: string) {
+  if (user.role !== "admin") throw new ApiError(403, "只有管理员可以审批账号");
+  return store.transaction(async c => {
+    const updated = await c.query(`UPDATE wa_accounts a SET status=$3,member_id=COALESCE($4,member_id),updated_at=now()
+      WHERE workspace_id=$1 AND id=$2 AND ($4::uuid IS NULL OR EXISTS(
+        SELECT 1 FROM members WHERE workspace_id=$1 AND id=$4))`, [workspaceId, id, status, memberId]);
+    if (!updated.rowCount) throw new ApiError(404, "找不到账号或成员");
+    return (await c.query<WaAccount>(accountSelect + " AND a.id=$2", [workspaceId, id])).rows[0];
+  });
+}
+
+async function upsertThread(c: PoolClient, account: string, t: ChatSyncThread) {
+  const { rows } = await c.query<{ id: string }>(`INSERT INTO chat_threads AS t
+    (id,workspace_id,wa_account_id,peer_jid,peer_phone,peer_name,is_group,detected_lang)
+    VALUES($1,$2,$3,$4,COALESCE($5,''),COALESCE($6,''),COALESCE($7,false),COALESCE($8,''))
+    ON CONFLICT(workspace_id,wa_account_id,peer_jid) DO UPDATE SET
+      peer_phone=COALESCE($5,t.peer_phone),peer_name=COALESCE($6,t.peer_name),
+      is_group=COALESCE($7,t.is_group),detected_lang=COALESCE($8,t.detected_lang),updated_at=now()
+    RETURNING id`, [randomUUID(), workspaceId, account, t.peerJid, t.peerPhone, t.peerName, t.isGroup, t.detectedLang]);
+  return rows[0].id;
+}
+
+type StoredMessage = {
+  id: string; external_msg_id: string | null; body_text: string; msg_type: string;
+  sent_at: Date; deleted_at: Date | null; edited_at: Date | null; ack: number | null;
+};
+const messageSelect = `SELECT id,external_msg_id,body_text,msg_type,sent_at,deleted_at,edited_at,ack
+  FROM chat_messages WHERE wa_account_id=$1 AND thread_id=$2 AND direction=$3`;
+
+async function matchMessage(c: PoolClient, account: string, thread: string, msg: ChatSyncMessage) {
+  const scope = [account, thread, msg.dir];
+  const key = msg.externalMsgId ? "external_msg_id=$4" : "external_msg_id IS NULL AND canonical_key=$4";
+  const direct = await c.query<StoredMessage>(messageSelect + " AND " + key, [...scope, msg.externalMsgId ?? msg.canonicalKey]);
+  if (direct.rowCount || !msg.externalMsgId || msg.dir !== "out") return { message: direct.rows[0], merged: false };
+
+  const alias = await c.query<StoredMessage>(messageSelect + ` AND id=(
+    SELECT message_id FROM chat_message_aliases WHERE wa_account_id=$1 AND thread_id=$2 AND external_msg_id=$4)`,
+    [...scope, msg.externalMsgId]);
+  if (alias.rowCount || !isAutomatedGreetingMergeable(msg)) return { message: alias.rows[0], merged: false };
+
+  const greeting = await c.query<StoredMessage>(messageSelect + ` AND msg_type='automated_greeting_message'
+    AND sent_at>=date_trunc('second',$4::timestamptz) AND sent_at<date_trunc('second',$4::timestamptz)+interval '1 second'
+    AND body_text=$5 LIMIT 2`, [...scope, msg.sentAt, msg.bodyText]);
+  if (greeting.rowCount !== 1) return { message: undefined, merged: false };
+  const message = greeting.rows[0];
+  await c.query(`INSERT INTO chat_message_aliases(wa_account_id,thread_id,external_msg_id,message_id)
+    VALUES($1,$2,$3,$4)`, [account, thread, msg.externalMsgId, message.id]);
+  return { message, merged: true };
+}
+
+async function updateMessage(c: PoolClient, old: StoredMessage, msg: ChatSyncMessage, history: boolean) {
+  const calibrate = history && msg.dir === "out" && old.msg_type === "chat" && (msg.msgType ?? "chat") === "chat"
+    && !!msg.externalMsgId && old.external_msg_id === msg.externalMsgId && !!msg.bodyText?.trim()
+    && old.body_text === msg.bodyText && (msg.ack ?? 0) > 0 && old.sent_at.getTime() !== Date.parse(msg.sentAt);
+  let edit = !old.deleted_at && !msg.deletedAt && msg.bodyText !== undefined && msg.bodyText !== old.body_text;
+  if (edit && old.edited_at && msg.editedAt) edit = Date.parse(msg.editedAt) > old.edited_at.getTime();
+  if (edit && old.edited_at && history && !msg.editedAt) {
+    const previous = await c.query("SELECT 1 FROM chat_message_revisions WHERE message_id=$1 AND prev_body_text=$2 LIMIT 1",
+      [old.id, msg.bodyText]);
+    edit = !previous.rowCount;
+  }
+  const ackChanged = msg.ack != null && (old.ack === null || msg.ack > old.ack);
+  if (!edit && !calibrate && !ackChanged && !(msg.deletedAt && !old.deleted_at)) return false;
+  if (edit) {
+    await c.query(`INSERT INTO chat_message_revisions(id,message_id,prev_body_text,new_body_text,edited_at)
+      VALUES($1,$2,$3,$4,COALESCE($5,now()))`, [randomUUID(), old.id, old.body_text, msg.bodyText, msg.editedAt]);
+  }
+  await c.query(`UPDATE chat_messages SET ack=GREATEST(ack,$2),
+    first_sent_at=CASE WHEN $3 THEN COALESCE(first_sent_at,sent_at) ELSE first_sent_at END,
+    sent_at=CASE WHEN $3 THEN $4 ELSE sent_at END,
+    body_text=CASE WHEN $5 THEN $6 ELSE body_text END,
+    edited_at=CASE WHEN $5 THEN COALESCE($7,now()) ELSE edited_at END,
+    translated_text=CASE WHEN $5 THEN '' ELSE translated_text END,
+    translated_lang=CASE WHEN $5 THEN '' ELSE translated_lang END,
+    deleted_at=COALESCE(deleted_at,$8) WHERE id=$1`,
+    [old.id, msg.ack, calibrate, msg.sentAt, edit, msg.bodyText, msg.editedAt, msg.deletedAt]);
+  return true;
+}
+
+async function syncMessage(c: PoolClient, account: string, thread: string, msg: ChatSyncMessage,
+  history: boolean, result: ChatSyncResult) {
+  const { message, merged } = await matchMessage(c, account, thread, msg);
+  const id = message?.id ?? randomUUID();
+  if (message) {
+    if (merged) result.mergedGreetings++;
+    if (await updateMessage(c, message, msg, history)) result.updatedMessages++;
+  } else {
+    const inserted = await c.query(`INSERT INTO chat_messages
+      (id,workspace_id,wa_account_id,thread_id,external_msg_id,canonical_key,direction,msg_type,body_text,ack,
+       sent_at,edited_at,deleted_at,raw_meta,created_at)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,clock_timestamp())
+      ON CONFLICT DO NOTHING RETURNING id`, [id, workspaceId, account, thread, msg.externalMsgId, msg.canonicalKey,
+      msg.dir, msg.msgType ?? "chat", msg.bodyText ?? "", msg.ack, msg.sentAt, msg.editedAt, msg.deletedAt, msg.rawMeta ?? {}]);
+    if (!inserted.rowCount) throw new ApiError(409, "消息已变化，请重新同步");
+  }
+  for (const [index, item] of (msg.media ?? []).entries()) {
+    // The device preserves attachment order on replay, including duplicate filenames.
+    const mediaId = createHash("sha256").update(id + ":" + index).digest("hex")
+      .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, "$1-$2-$3-$4-$5");
+    const status = (item.sizeBytes ?? 0) > maxMediaBytes ? "too_large" : item.status ?? "pending";
+    await c.query(`INSERT INTO chat_media(id,workspace_id,wa_account_id,message_id,filename,client_mime,size_bytes,status)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO NOTHING`,
+      [mediaId, workspaceId, account, id, sanitizeDownloadFilename(item.filename ?? ""), item.clientMime ?? "", item.sizeBytes ?? 0, status]);
+    result.mediaIds.push(mediaId);
+  }
+  return !message;
+}
+
+async function refreshThread(c: PoolClient, id: string, inserted: number) {
+  await c.query(`UPDATE chat_threads SET message_count=message_count+$2,updated_at=now(),
+    last_message_at=GREATEST(last_message_at,latest.sent_at),last_direction=latest.direction,
+    last_preview=CASE WHEN latest.deleted_at IS NULL THEN left(latest.body_text,200) ELSE '[已撤回]' END,
+    needs_reply=COALESCE((SELECT direction='in' FROM chat_messages
+      WHERE thread_id=$1 AND msg_type<>'automated_greeting_message' AND deleted_at IS NULL
+      ORDER BY sent_at DESC,created_at DESC,id DESC LIMIT 1),false)
+    FROM (SELECT sent_at,direction,body_text,deleted_at FROM chat_messages WHERE thread_id=$1
+      ORDER BY sent_at DESC,created_at DESC,id DESC LIMIT 1) latest WHERE chat_threads.id=$1`, [id, inserted]);
+}
+
+export async function sync(user: User, payload: ChatSyncPayload): Promise<ChatSyncResult> {
+  return store.transaction(async c => {
+    // Serialize all imports for this account, including alias lookups, against ownership changes.
+    const { rows } = await c.query<{ id: string }>(`UPDATE wa_accounts SET last_seen_at=now(),updated_at=now(),
+      last_cursor=GREATEST(last_cursor,$5) WHERE workspace_id=$1 AND member_id=$2 AND status='active'
+      AND (id=$3 OR wa_jid=$4) RETURNING id`, [workspaceId, user.id, payload.waAccountId, payload.waJid, payload.cursor ?? 0]);
+    if (!rows.length) throw denied();
+    const account = rows[0].id;
+    const result: ChatSyncResult = { syncedThreads: 0, insertedMessages: 0, mergedGreetings: 0, updatedMessages: 0, mediaIds: [] };
+    const threads = new Map((payload.threads ?? []).map(t => [t.peerJid, t]));
+    for (const msg of payload.messages ?? []) {
+      if (!threads.has(msg.peerJid)) threads.set(msg.peerJid, { peerJid: msg.peerJid });
+    }
+    const saved = new Map<string, { id: string; inserted: number }>();
+    for (const t of threads.values()) {
+      saved.set(t.peerJid, { id: await upsertThread(c, account, t), inserted: 0 });
+    }
+    for (const msg of payload.messages ?? []) {
+      const thread = saved.get(msg.peerJid)!;
+      if (await syncMessage(c, account, thread.id, msg, msg.fromHistory ?? payload.fromHistory ?? false, result)) {
+        result.insertedMessages++;
+        thread.inserted++;
+      }
+    }
+    for (const { id, inserted } of saved.values()) await refreshThread(c, id, inserted);
+    result.syncedThreads = threads.size;
+    return result;
+  });
+}
+
+type Page = { limit: number; offset: number };
+type ThreadFilter = Page & { memberId?: string; accountId?: string; q: string; needsReply: boolean };
+type ThreadRow = Omit<ChatThread, "customer" | "customerCandidates">;
+
+async function customers() {
+  const { rows } = await store.pool.query<ChatCustomer>(`SELECT item->>'id' AS id,item->>'name' AS name,
+    item->>'phone' AS phone,item->>'contact' AS contact FROM workspace_state w
+    CROSS JOIN LATERAL jsonb_array_elements(w.data->'customers') item
+    WHERE w.workspace_id=$1 AND item->>'disabled' IS DISTINCT FROM 'true'`, [workspaceId]);
+  return rows;
+}
+
+function resolveCustomer(t: ThreadRow, library: ChatCustomer[]): ChatThread {
+  const customer = library.find(c => c.id === t.customerId) ?? null;
+  const phone = normalizePhone(t.peerPhone);
+  const customerCandidates = !customer && phone ? library.filter(c => normalizePhone(c.phone) === phone) : [];
+  return { ...t, customerId: customer?.id ?? null, customer, customerCandidates };
+}
+
+const threadSelect = `SELECT t.id,t.wa_account_id AS "waAccountId",a.member_id AS "memberId",m.name AS "memberName",
+  t.peer_jid AS "peerJid",t.peer_name AS "peerName",t.peer_phone AS "peerPhone",t.is_group AS "isGroup",
+  t.detected_lang AS "detectedLang",t.customer_id AS "customerId",t.last_message_at AS "lastMessageAt",
+  t.last_direction AS "lastDirection",t.last_preview AS "lastPreview",t.needs_reply AS "needsReply",t.message_count AS "messageCount"
+  FROM chat_threads t JOIN wa_accounts a ON a.id=t.wa_account_id AND a.workspace_id=t.workspace_id
+  JOIN members m ON m.id=a.member_id AND m.workspace_id=a.workspace_id
+  WHERE t.workspace_id=$1 AND ($2::uuid IS NULL OR a.member_id=$2)`;
+
+export async function listThreads(user: User, filter: ThreadFilter) {
+  const { memberId, accountId, q, needsReply, limit, offset } = filter;
+  if (user.role !== "admin") {
+    if (memberId && memberId !== user.id) throw denied();
+    if (accountId && !(await store.pool.query(
+      "SELECT 1 FROM wa_accounts WHERE workspace_id=$1 AND member_id=$2 AND id=$3",
+      [workspaceId, user.id, accountId])).rowCount) throw denied();
+  }
+  const library = await customers();
+  const matches = q ? library.filter(c => [c.name, c.phone].some(s => s.toLowerCase().includes(q.toLowerCase()))) : [];
+  const { rows } = await store.pool.query<ThreadRow>(threadSelect + ` AND ($3::uuid IS NULL OR a.id=$3)
+    AND (NOT $4 OR t.needs_reply) AND ($5='' OR t.customer_id=ANY($6::text[])
+      OR strpos(lower(t.peer_phone),lower($5))>0 OR strpos(lower(t.peer_name),lower($5))>0
+      OR strpos(lower(t.last_preview),lower($5))>0)
+    ORDER BY t.last_message_at DESC NULLS LAST,t.id LIMIT $7 OFFSET $8`,
+    [workspaceId, user.role === "admin" ? memberId : user.id, accountId, needsReply, q, matches.map(c => c.id), limit + 1, offset]);
+  return { threads: rows.slice(0, limit).map(t => resolveCustomer(t, library)), hasMore: rows.length > limit };
+}
+
+async function threadById(c: PoolClient, user: User, id: string, write = false) {
+  const { rows } = await c.query<ThreadRow>(threadSelect + " AND t.id=$3 FOR SHARE OF a" + (write ? " FOR UPDATE OF t" : ""),
+    [workspaceId, user.role === "admin" ? null : user.id, id]);
+  if (!rows.length) throw new ApiError(404, "找不到会话");
+  return rows[0];
+}
+
+export async function linkCustomer(user: User, id: string, customerId: string | null) {
+  const library = await customers();
+  return store.transaction(async c => {
+    const t = await threadById(c, user, id, true);
+    if (customerId !== null && !library.some(item => item.id === customerId)) throw new ApiError(400, "该客户不存在或已停用");
+    await c.query("UPDATE chat_threads SET customer_id=$2,updated_at=now() WHERE id=$1", [id, customerId]);
+    return resolveCustomer({ ...t, customerId }, library);
+  });
+}
+
+const mediaColumns = `f.id,f.message_id AS "messageId",f.sha256,f.detected_mime AS "detectedMime",
+  f.client_mime AS "clientMime",f.filename,f.size_bytes::float8 AS "sizeBytes",f.status`;
+
+export async function listMessages(user: User, id: string, { limit, offset }: Page) {
+  const library = await customers();
+  return store.transaction(async c => {
+    const thread = resolveCustomer(await threadById(c, user, id), library);
+    const { rows } = await c.query<ChatMessage>(`SELECT m.id,m.wa_account_id AS "waAccountId",m.thread_id AS "threadId",
+      m.external_msg_id AS "externalMsgId",m.canonical_key AS "canonicalKey",m.direction,m.msg_type AS "msgType",
+      m.body_text AS "bodyText",m.translated_text AS "translatedText",m.translated_lang AS "translatedLang",m.ack,
+      m.sent_at AS "sentAt",m.first_sent_at AS "firstSentAt",m.edited_at AS "editedAt",m.deleted_at AS "deletedAt",
+      (SELECT count(*)::int FROM chat_message_revisions WHERE message_id=m.id) AS "revisionsCount",
+      ARRAY(SELECT row_to_json(attachment) FROM (SELECT ${mediaColumns} FROM chat_media f
+        WHERE f.message_id=m.id AND f.workspace_id=m.workspace_id AND f.wa_account_id=m.wa_account_id
+        ORDER BY f.created_at,f.id) attachment) AS media
+      FROM chat_messages m WHERE m.workspace_id=$1 AND m.thread_id=$2 AND m.wa_account_id=$3
+      ORDER BY m.sent_at DESC,m.created_at DESC,m.id DESC LIMIT $4 OFFSET $5`,
+      [workspaceId, id, thread.waAccountId, limit + 1, offset]);
+    return { thread, messages: rows.slice(0, limit).reverse(), hasMore: rows.length > limit };
+  });
+}
+
+export async function checkMedia(user: User, account: string, hash: string): Promise<ChatMediaCheckResult> {
+  const { rows } = await store.pool.query<ChatMediaCheckResult>(`SELECT EXISTS(SELECT 1 FROM chat_media f
+    WHERE f.workspace_id=a.workspace_id AND f.wa_account_id=a.id AND f.status='uploaded' AND f.sha256=$4)
+    FROM wa_accounts a WHERE a.workspace_id=$1 AND a.member_id=$2 AND a.id=$3 AND a.status='active'`,
+    [workspaceId, user.id, account, hash]);
+  if (!rows.length) throw denied();
+  return rows[0];
+}
+
+export async function findMedia(user: User, id: string, write: boolean, tx?: PoolClient) {
+  const db = tx ?? store.pool;
+  const { rows } = await db.query<ChatMediaItem & { waAccountId: string }>(`SELECT ${mediaColumns},a.id AS "waAccountId"
+    FROM chat_media f JOIN chat_messages m ON m.id=f.message_id AND m.wa_account_id=f.wa_account_id AND m.workspace_id=f.workspace_id
+    JOIN chat_threads t ON t.id=m.thread_id AND t.wa_account_id=m.wa_account_id AND t.workspace_id=m.workspace_id
+    JOIN wa_accounts a ON a.id=t.wa_account_id AND a.workspace_id=t.workspace_id
+    WHERE f.workspace_id=$1 AND f.id=$2 AND ($3::uuid IS NULL OR a.member_id=$3)
+    AND (NOT $4 OR a.status='active') ${tx ? "FOR SHARE OF a FOR UPDATE OF f" : ""}`,
+    [workspaceId, id, !write && user.role === "admin" ? null : user.id, write]);
+  const media = rows[0];
+  if (!media) throw new ApiError(404, "找不到附件");
+  if (write && media.status === "too_large") throw new ApiError(413, "文件超过 50MB 限制");
+  return media;
+}
+
+export async function uploadTarget(user: User, id: string, hash: string, tx?: PoolClient) {
+  const current = await findMedia(user, id, true, tx);
+  if (current.status === "uploaded" && current.sha256 !== hash) throw new ApiError(409, "已保存的附件不能被替换");
+  return current;
+}
+
+export async function saveMedia(user: User, id: string, hash: string, upload?: { mime: string; sizeBytes: number }) {
+  return store.transaction(async c => {
+    // Uploads stream outside the transaction. Recheck ownership under lock before attaching the file.
+    const current = await uploadTarget(user, id, hash, c);
+    if (!upload) {
+      const source = await c.query(`SELECT 1 FROM chat_media WHERE workspace_id=$1 AND wa_account_id=$2
+        AND status='uploaded' AND sha256=$3 LIMIT 1`, [workspaceId, current.waAccountId, hash]);
+      if (!source.rowCount) throw new ApiError(404, "找不到可复用的附件");
+      const { file, mime, sizeBytes } = await openMedia(hash);
+      await file.close();
+      upload = { mime, sizeBytes };
+    }
+    const { rows } = await c.query<ChatMediaItem>(`UPDATE chat_media f SET sha256=$2,detected_mime=$3,
+      size_bytes=$4,status='uploaded' WHERE id=$1 RETURNING ${mediaColumns}`, [id, hash, upload.mime, upload.sizeBytes]);
+    return rows[0];
+  });
+}

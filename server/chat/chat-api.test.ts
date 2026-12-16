@@ -1,0 +1,358 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import { IncomingMessage } from "node:http";
+import { createServer, Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import { test } from "node:test";
+import type { ChatMessage, ChatThread, WaAccount } from "../../src/chat-types.ts";
+import { maxMediaBytes, mediaPath, mediaResponseHeaders, sniffMime, writeMediaStream } from "./media-store.ts";
+
+const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+const svg = Buffer.from("<svg onload=alert(1)>");
+
+test("only four exact image signatures allow inline display", () => {
+  for (const [prefix, mime] of [["\xff\xd8\xff", "image/jpeg"], ["GIF87a", "image/gif"], ["GIF89a", "image/gif"],
+    ["RIFF1234WEBP", "image/webp"], ["%PDF-", "application/pdf"], ["OggS", "audio/ogg"], ["ID3", "audio/mpeg"],
+    ["RIFF1234WAVE", "audio/wav"], ["0000ftyp", "video/mp4"], ["PK\x03\x04", "application/zip"],
+    ["PK\x03\x04[Content_Types].xmlword/document.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"]]) {
+    assert.deepEqual(sniffMime(Buffer.from(prefix, "latin1")), { mime, inlineSafe: mime.startsWith("image/") });
+  }
+  for (const bytes of [png.subarray(0, 7), svg, Buffer.from("<html>"), Buffer.from("<?xml"), Buffer.from("GIF89")]) {
+    assert.deepEqual(sniffMime(bytes), { mime: "application/octet-stream", inlineSafe: false });
+  }
+  const headers = mediaResponseHeaders("image/svg+xml", true, "发票'(*).svg\r\nInjected: x");
+  assert.equal(headers["Content-Type"], "application/octet-stream");
+  assert.match(headers["Content-Disposition"], /^attachment;.*filename\*=UTF-8''%E5.*%27%28%2A%29/);
+  assert.doesNotMatch(headers["Content-Disposition"], /[\r\n]/);
+  assert.throws(() => mediaPath("../" + "a".repeat(61)), { status: 400 });
+});
+
+async function unusedPort() {
+  const socket = createServer();
+  await new Promise<void>(resolve => socket.listen(0, "127.0.0.1", resolve));
+  const addr = socket.address();
+  assert.ok(addr && typeof addr !== "string");
+  await new Promise<void>(resolve => socket.close(() => resolve()));
+  return addr.port;
+}
+
+test("archive API with isolated PostgreSQL, sessions and media", async t => {
+  const tmp = await mkdtemp(join(tmpdir(), "trade-kit-chat-"));
+  const bin = process.env.QUOTE_PG_BIN || "/opt/homebrew/opt/postgresql@17/bin";
+  const cluster = join(tmp, "cluster");
+  const root = join(tmp, "media");
+  const port = await unusedPort();
+  const env = { ...process.env };
+  t.after(async () => {
+    for (const key of ["DATABASE_URL", "QUOTE_WORKSPACE_ID", "QUOTE_CHAT_MEDIA_ROOT", "QUOTE_OPEN_ACCESS", "QUOTE_TRUST_PROXY"]) {
+      if (env[key] === undefined) delete process.env[key];
+      else process.env[key] = env[key];
+    }
+    await rm(tmp, { recursive: true, force: true });
+  });
+  execFileSync(join(bin, "initdb"), ["-D", cluster, "-U", "chat_test", "--locale=C", "--encoding=UTF8", "-A", "trust"]);
+  const pgCtl = (...args: string[]) => execFileSync(join(bin, "pg_ctl"), ["-D", cluster, ...args], { stdio: "ignore" });
+  pgCtl("-l", join(tmp, "pg.log"), "-o", `-h 127.0.0.1 -p ${port}`, "-w", "start");
+  try {
+    process.env.DATABASE_URL = `postgresql://chat_test@127.0.0.1:${port}/postgres`;
+    process.env.QUOTE_WORKSPACE_ID = "chat-test";
+    process.env.QUOTE_CHAT_MEDIA_ROOT = root;
+    delete process.env.QUOTE_OPEN_ACCESS;
+    delete process.env.QUOTE_TRUST_PROXY;
+    const { createApi } = await import("../api.ts");
+    const { store, workspaceId } = await import("../store.ts");
+    const app = await createApi();
+    try {
+      const base = await app.listen({ host: "127.0.0.1", port: 0 });
+      const request = (path: string, cookie = "", data?: unknown, headers: Record<string, string> = {}) =>
+        fetch(base + "/api" + path, { method: data === undefined ? "GET" : "POST",
+          headers: { cookie, "content-type": "application/json", ...headers }, body: JSON.stringify(data) });
+      async function ok(path: string, cookie: string, data?: unknown) {
+        const r = await request("/chat" + path, cookie, data);
+        const value = await r.json();
+        assert.equal(r.status, 200, path + " " + JSON.stringify(value));
+        return value;
+      }
+      async function status(code: number, path: string, cookie: string, data?: unknown) {
+        const r = await request("/chat" + path, cookie, data);
+        assert.equal(r.status, code, path);
+        return r.json();
+      }
+      await t.test("default and explicit open access forbid all chat paths, team access requires a session", async () => {
+        for (const mode of [undefined, "1"]) {
+          if (mode) process.env.QUOTE_OPEN_ACCESS = mode;
+          const routes = ["", "/accounts", "/threads", "/threads/foo/messages", "/media/foo", "/unknown"];
+          for (const path of routes) assert.deepEqual(await status(403, path, ""), { error: "聊天功能需先开启团队账号登录后才能使用。" });
+          for (const path of ["/sync", "/media/check", "/accounts/register", "/accounts/foo/status", "/threads/foo/link-customer"]) {
+            await status(403, path, "", {});
+          }
+          assert.equal((await fetch(base + "/api/chat/media/foo", { method: "PUT" })).status, 403);
+        }
+        assert.equal(store.ready, undefined);
+        process.env.QUOTE_OPEN_ACCESS = "0";
+        await status(401, "/threads", "");
+      });
+
+      const password = "test-password-42";
+      async function signIn(name: string, admin = "") {
+        if (admin) assert.equal((await request("/members", admin, { name, password, role: "member" })).status, 200);
+        const r = await request(admin ? "/login" : "/setup", "", { name, password });
+        assert.equal(r.status, 200);
+        const cookie = r.headers.get("set-cookie")!.split(";")[0];
+        return { cookie, id: (await r.json()).user.id };
+      }
+      const { cookie: admin } = await signIn("supervisor");
+      const { cookie: a, id: aId } = await signIn("Alice", admin);
+      const { cookie: b, id: bId } = await signIn("Bob", admin);
+      const register = async (cookie: string, waJid: string): Promise<WaAccount> =>
+        (await ok("/accounts/register", cookie, { waJid, label: "work" })).account;
+      const account = await register(a, "a@wa");
+      const other = await register(b, "b@wa");
+      const waAccountId = account.id;
+      const approval = "/accounts/" + waAccountId + "/status";
+      const sync = (data: object) => ok("/sync", a, { waAccountId, ...data });
+      await t.test("registration cannot take over an account, and only its active owner can sync", async () => {
+        assert.equal(account.status, "pending");
+        assert.equal((await register(a, "a@wa")).id, waAccountId);
+        assert.equal((await register(admin, "supervisor@wa")).status, "active");
+        assert.deepEqual(await status(409, "/accounts/register", b, { waJid: "a@wa" }),
+          { error: "该账号已被占用，请联系管理员" });
+        await status(403, "/sync", a, { waAccountId });
+        await status(403, approval, a, { status: "active" });
+        await ok(approval, admin, { status: "active" });
+        await ok("/accounts/" + other.id + "/status", admin, { status: "active" });
+        await status(403, "/sync", admin, { waAccountId });
+        await status(403, "/sync", b, { waJid: "a@wa" });
+        await status(400, "/sync", a, { waAccountId, waJid: "b@wa" });
+        await status(413, "/sync", a, { waAccountId, large: "a".repeat(2 * 1024 * 1024) });
+        await ok("/sync", a, { waJid: account.waJid, cursor: 10 });
+        assert.equal((await ok("/accounts", a)).accounts.length, 1);
+        const all: WaAccount[] = (await ok("/accounts", admin)).accounts;
+        assert.equal(all.length, 3);
+        assert.equal(all.find(item => item.id === waAccountId)?.memberName, "Alice");
+      });
+
+      const peerJid = "buyer@wa";
+      const sentAt = "2026-03-01T10:20:30.000Z";
+      const later = "2026-03-01T10:21:30.000Z";
+      const last = "2026-03-01T10:22:30.000Z";
+      const incoming = { peerJid, sentAt, dir: "in", externalMsgId: "in1", bodyText: "price?" };
+      const greeting = { peerJid, sentAt: later, dir: "out", externalMsgId: "g1", bodyText: "Welcome",
+        msgType: "automated_greeting_message", ack: 1 };
+      const fixture = { cursor: 3, threads: [{ peerJid, peerPhone: "+86 (123)-456", peerName: "Buyer" }],
+        messages: [incoming, greeting, { ...greeting, externalMsgId: "g2", sentAt: "2026-03-01T10:21:30.999Z", ack: 3 },
+          ...[1, 2].map(n => ({ peerJid, sentAt, dir: "in", bodyText: "ok", canonicalKey: sentAt + ":" + n }))] };
+      const list = async (cookie: string, query = ""): Promise<ChatThread[]> => (await ok("/threads" + query, cookie)).threads;
+      await t.test("simultaneous replays merge only the cross-device greeting and retain both ok messages", async () => {
+        const [one, two] = await Promise.all([sync(fixture), sync(fixture)]);
+        assert.equal(one.insertedMessages + two.insertedMessages, 4);
+        assert.equal(one.mergedGreetings + two.mergedGreetings, 1);
+        assert.equal((await sync(fixture)).updatedMessages, 0);
+        assert.equal((await ok("/accounts", a)).accounts[0].lastCursor, 10);
+        const [thread] = await list(a, "?needsReply=1");
+        assert.equal(thread.messageCount, 4);
+        assert.equal(thread.lastMessageAt, later);
+        const { rows } = await store.pool.query("SELECT external_msg_id FROM chat_message_aliases");
+        assert.deepEqual(rows, [{ external_msg_id: "g2" }]);
+        await status(400, "/sync", a, { waAccountId, messages: [{ peerJid, sentAt, dir: "in", bodyText: "ok", canonicalKey: "ok" }] });
+      });
+      const [thread] = await list(a);
+      const path = "/threads/" + thread.id;
+      const messages = async (cookie = a): Promise<ChatMessage[]> => (await ok(path + "/messages", cookie)).messages;
+      await t.test("history calibration, receipts, edits, withdrawal and reply status preserve the original", async () => {
+        const original = await messages();
+        assert.equal(original.filter(m => m.bodyText === "ok").length, 2);
+        assert.equal(original.find(m => m.externalMsgId === "g1")?.ack, 3);
+        const outgoing = { peerJid, dir: "out", msgType: "chat", sentAt: later, externalMsgId: "reply", bodyText: "100" };
+        const send = (changes: object) => sync({ messages: [{ ...outgoing, ...changes }] });
+        await send({ ack: 0 });
+        assert.equal((await list(a))[0].needsReply, false);
+        const reply = async () => (await messages()).find(m => m.externalMsgId === "reply")!;
+        await send({ sentAt: last, ack: 1 });
+        assert.equal((await reply()).sentAt, later);
+        await send({ sentAt: last, fromHistory: true, ack: 0 });
+        assert.equal((await reply()).firstSentAt, null);
+        await send({ sentAt: last, fromHistory: true, ack: 2 });
+        assert.equal((await reply()).sentAt, last);
+        assert.equal((await reply()).firstSentAt, later);
+        await send({ sentAt, fromHistory: true, ack: 3, bodyText: "120", editedAt: last });
+        const edited = await reply();
+        assert.equal(edited.sentAt, last);
+        assert.equal(edited.bodyText, "120");
+        assert.equal(edited.revisionsCount, 1);
+        await send({ fromHistory: true, ack: 2 });
+        assert.equal((await reply()).bodyText, "120");
+        assert.deepEqual((await store.pool.query("SELECT prev_body_text,new_body_text FROM chat_message_revisions")).rows,
+          [{ prev_body_text: "100", new_body_text: "120" }]);
+        await send({ deletedAt: last, bodyText: "" });
+        await send({ deletedAt: later, bodyText: "lost" });
+        await send({ bodyText: "revived" });
+        assert.equal((await reply()).deletedAt, last);
+        assert.equal((await reply()).bodyText, "120");
+        assert.equal((await list(a))[0].needsReply, true);
+        assert.equal((await list(a))[0].messageCount, 5);
+        const page = await ok(path + "/messages?limit=2", a);
+        assert.equal(page.hasMore, true);
+        assert.equal(page.messages[1].id, edited.id);
+      });
+
+      await t.test("customer links resolve against current workspace state and fall back to phone candidates", async () => {
+        const customer = { id: "c1", name: "Sun Import", contact: "Tim", phone: "0086-123456", disabled: false };
+        const candidate = { ...customer, id: "c2", name: "ABC" };
+        const save = (customers: typeof customer[]) => store.pool.query(`INSERT INTO workspace_state(workspace_id,data)
+          VALUES($1,$2) ON CONFLICT(workspace_id) DO UPDATE SET data=excluded.data`, [workspaceId, { customers }]);
+        await save([customer, candidate]);
+        const link = path + "/link-customer";
+        await status(404, link, b, { customerId: "c1" });
+        await status(400, link, a, { customerId: "missing" });
+        assert.equal((await ok(link, a, { customerId: "c1" })).thread.customer.name, customer.name);
+        assert.equal((await list(a, "?q=sun"))[0].id, thread.id);
+        await save([candidate]);
+        const current = (await ok(path + "/messages", a)).thread;
+        assert.equal(current.customerId, null);
+        assert.equal(current.customerCandidates[0].id, "c2");
+        assert.equal((await ok(link, admin, { customerId: null })).thread.customer, null);
+      });
+
+      const placeholders = { messages: [{ ...incoming, externalMsgId: "files", media: [
+        { filename: "image.png" }, { filename: "发票\r\n.svg", clientMime: "image/png" }, {}, {},
+        { sizeBytes: maxMediaBytes + 1 }] }] };
+      const { mediaIds }: { mediaIds: string[] } = await sync(placeholders);
+      const [imageId, svgId, copyId, largeId, tooLargeId] = mediaIds;
+      const put = (cookie: string, id: string, bytes: Buffer, hash = digest(bytes), type = "application/octet-stream", origin?: string) =>
+        fetch(base + "/api/chat/media/" + id, { method: "PUT", body: new Uint8Array(bytes),
+          headers: { cookie, "content-type": type, "x-media-sha256": hash, ...(origin ? { origin } : {}) } });
+      const media = "/media/" + imageId;
+      const sha256 = digest(png);
+      const check = (cookie: string, id: string) => ok("/media/check", cookie, { waAccountId: id, sha256 });
+      const reuse = { sha256, reuseExisting: true };
+      await t.test("guard MIME boundaries, size, streamed digest, temp cleanup and retry", async () => {
+        for (const type of ["text/plain", "multipart/form-data", "application/octet-streaming", ""]) {
+          assert.equal((await put(a, imageId, png, sha256, type)).status, 415);
+        }
+        const noType = await fetch(base + "/api/chat" + media, { method: "PUT", headers: { cookie: a, "x-media-sha256": sha256 } });
+        assert.equal(noType.status, 415);
+        for (const type of ["application/octet-stream", "application/jsonp", "text/plain"]) {
+          assert.equal((await request("/chat/sync", a, { waAccountId }, { "content-type": type })).status, 415);
+        }
+        assert.equal((await put(a, imageId, png, sha256, "application/octet-stream", "https://other.test")).status, 403);
+        assert.equal((await put(admin, imageId, png)).status, 404);
+        assert.equal((await put(a, imageId, png, sha256.toUpperCase())).status, 400);
+        assert.equal((await put(a, imageId, png, digest(svg))).status, 400);
+        assert.equal((await put(a, tooLargeId, png)).status, 413);
+        assert.equal((await put(a, largeId, Buffer.alloc(maxMediaBytes + 1), sha256)).status, 413);
+        assert.deepEqual((await readdir(root)).filter(f => f.endsWith(".tmp")), []);
+        assert.deepEqual(await check(a, waAccountId), { exists: false });
+        assert.equal((await put(a, imageId, png, sha256, "application/octet-stream; charset=binary")).status, 200);
+        assert.equal((await put(a, svgId, svg)).status, 200);
+        assert.equal((await put(a, imageId, svg)).status, 409);
+        assert.deepEqual((await sync(placeholders)).mediaIds, mediaIds);
+        const files = (await messages()).find(m => m.externalMsgId === "files")!.media;
+        assert.equal(files.length, 5);
+        assert.equal(files.find(m => m.id === imageId)?.status, "uploaded");
+        const before = await stat(mediaPath(sha256));
+        const saved = await writeMediaStream(Readable.from([png.subarray(0, 2), png.subarray(2)]), { expectedSha256: sha256 });
+        assert.equal(saved.mime, "image/png");
+        assert.equal((await stat(mediaPath(sha256))).mtimeMs, before.mtimeMs);
+      });
+
+      await t.test("downloads sniff original bytes and enforce private, sandboxed responses", async () => {
+        for (const [id, bytes, mime, disposition] of [[imageId, png, "image/png", /^inline;/],
+          [svgId, svg, "application/octet-stream", /^attachment;.*filename\*=UTF-8''%/]] as const) {
+          const response = await request("/chat/media/" + id, a);
+          assert.equal(response.status, 200);
+          assert.equal(response.headers.get("content-type"), mime);
+          assert.match(response.headers.get("content-disposition")!, disposition);
+          assert.equal(response.headers.get("content-security-policy"), "default-src 'none'; sandbox");
+          assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+          assert.equal(response.headers.get("cache-control"), "private, no-store");
+          assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+        }
+      });
+      await t.test("member isolation, account-local reuse, admin read and ownership transfers", async () => {
+        const bSync = await ok("/sync", b, { waAccountId: other.id, ...placeholders });
+        const [bThread] = await list(b);
+        assert.equal(bThread.waAccountId, other.id);
+        await status(403, "/threads?memberId=" + aId, b);
+        await status(403, "/threads?accountId=" + waAccountId, b);
+        await status(404, path + "/messages", b);
+        await status(404, media, b);
+        assert.equal((await put(b, imageId, png)).status, 404);
+        assert.deepEqual(await check(a, waAccountId), { exists: true });
+        assert.deepEqual(await check(b, other.id), { exists: false });
+        await status(403, "/media/check", admin, { waAccountId, sha256 });
+        await status(404, "/media/" + bSync.mediaIds[0] + "/reuse", b, reuse);
+        await ok("/media/" + copyId + "/reuse", a, reuse);
+        assert.equal((await put(b, bSync.mediaIds[0], png)).status, 200);
+        assert.equal((await list(admin)).length, 2);
+        assert.equal((await list(admin, "?memberId=" + bId)).length, 1);
+        for (const [target, id] of [[thread.id, imageId], [bThread.id, bSync.mediaIds[0]]]) {
+          assert.ok((await ok("/threads/" + target + "/messages", admin)).messages.length);
+          assert.deepEqual(Buffer.from(await (await request("/chat/media/" + id, admin)).arrayBuffer()), png);
+        }
+        await ok(approval, admin, { status: "disabled" });
+        await status(403, "/sync", a, { waAccountId });
+        assert.equal((await put(a, imageId, png)).status, 404);
+        await ok(approval, admin, { status: "active", memberId: bId });
+        await status(404, path + "/messages", a);
+        await status(404, media, a);
+        assert.ok((await messages(b)).length);
+      });
+      await t.test("ambiguous and placeholder greetings stay separate, and aliases cannot cross threads", async () => {
+        const ambiguous = { ...greeting, peerJid: "other@wa", externalMsgId: null };
+        const batch = [
+          { ...ambiguous, canonicalKey: later + ":a" },
+          { ...ambiguous, canonicalKey: later + ":b" },
+          { ...ambiguous, externalMsgId: "g2" },
+          { ...ambiguous, sentAt: last, externalMsgId: "g3", bodyText: "[自动欢迎语]" },
+          { ...ambiguous, sentAt: last, externalMsgId: "g4", bodyText: "[自动欢迎语]" },
+        ];
+        const result = await ok("/sync", b, { waAccountId, messages: batch });
+        assert.equal(result.insertedMessages, 5);
+        assert.equal(result.mergedGreetings, 0);
+        assert.equal((await ok("/sync", b, { waAccountId, messages: batch })).insertedMessages, 0);
+        const [newThread] = await list(b, "?q=自动欢迎语");
+        assert.equal(newThread.messageCount, 5);
+        await assert.rejects(store.pool.query("UPDATE chat_messages SET wa_account_id=$1 WHERE thread_id=$2",
+          [other.id, newThread.id]), { code: "23503" });
+      });
+      await t.test("proxy login and setup rate keys trust only a single valid IP from loopback with opt-in", async () => {
+        const { loginRateKey } = await import("../auth.ts");
+        const key = (remoteAddress: string, ip: string | string[]) => {
+          const req = new IncomingMessage(new Socket());
+          Object.defineProperty(req.socket, "remoteAddress", { value: remoteAddress });
+          req.headers["x-real-ip"] = ip;
+          return loginRateKey(req);
+        };
+        const first = "192.0.2.50";
+        const second = "192.0.2.51";
+        assert.equal(key("127.0.0.1", first), "127.0.0.1");
+        process.env.QUOTE_TRUST_PROXY = "1";
+        assert.equal(key("192.0.2.1", first), "192.0.2.1");
+        for (const local of ["127.0.0.1", "::1", "::ffff:127.0.0.1"]) {
+          assert.equal(key(local, first), first);
+          for (const ip of ["", "invalid", first + "," + second, [first, second], "x".repeat(65), "::1%eth0"]) {
+            assert.equal(key(local, ip), local);
+          }
+        }
+        const attempt = async (ip: string, url = "/login") => (await request(url, "", {}, { "x-real-ip": ip })).status;
+        for (let i = 0; i < 15; i++) assert.equal(await attempt(first), 400);
+        assert.equal(await attempt(first, "/setup"), 429);
+        assert.equal(await attempt(second), 400);
+        delete process.env.QUOTE_TRUST_PROXY;
+        // Setup plus two successful logins already consumed three attempts on this socket address.
+        for (let i = 0; i < 12; i++) assert.equal(await attempt(first), 400);
+        assert.equal(await attempt(second), 429);
+      });
+    } finally {
+      await app.close();
+    }
+  } finally {
+    pgCtl("-m", "immediate", "stop");
+  }
+});
