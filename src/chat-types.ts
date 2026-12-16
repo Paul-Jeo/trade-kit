@@ -134,3 +134,33 @@ export function isAutomatedGreetingMergeable(msg: Pick<ChatSyncMessage, "dir" | 
 export function sanitizeDownloadFilename(raw: string): string {
   return raw.replace(/[\x00-\x1f\x7f-\x9f/\\"]/g, "").trim().replace(/^\.+$/, "") || "attachment";
 }
+
+export const CHAT_TARGET_LANGUAGES = {
+  zh: "中文", en: "英语", vi: "越南语", es: "西班牙语", de: "德语", fr: "法语", ar: "阿拉伯语",
+  pt: "葡萄牙语", ru: "俄语", ja: "日语", ko: "韩语", th: "泰语", id: "印度尼西亚语",
+} as const;
+export type ChatTargetLanguage = keyof typeof CHAT_TARGET_LANGUAGES;
+
+export type ChatTranslateInboundRequest = {
+  mode: "message";
+  messageId: string;
+  targetLang?: string;
+  force?: boolean;
+};
+
+export type ChatTranslateOutboundRequest = {
+  mode: "draft";
+  text: string;
+  targetLang: string;
+  threadId?: string;
+  includeBackTranslation?: boolean;
+};
+
+export type ChatTranslateResponse = {
+  translatedText: string;
+  targetLang: string;
+  sourceLang: string;
+  backTranslation?: string;
+  cached: boolean;
+  provider: "gemini" | "deepseek" | "cache";
+};

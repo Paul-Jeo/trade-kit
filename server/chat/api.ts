@@ -1,12 +1,16 @@
 import type { IncomingMessage } from "node:http";
 import { pipeline } from "node:stream/promises";
+import { CHAT_TARGET_LANGUAGES } from "../../src/chat-types.ts";
 import type { ChatSyncMedia, ChatSyncMessage, ChatSyncPayload, ChatSyncThread } from "../../src/chat-types.ts";
 import { ApiError } from "../api-error.ts";
 import { defineApi, jsonReply, readJson } from "../api-plugin.ts";
 import { openAccess, requestUser } from "../auth.ts";
-import { checkBinaryWrite, checkWrite } from "../http/guards.ts";
+import { checkBinaryWrite, checkWrite, perMinute } from "../http/guards.ts";
 import { mediaHash, mediaResponseHeaders, openMedia, writeMediaStream } from "./media-store.ts";
 import * as chat from "./store.ts";
+import { translateDraft, translateMessage } from "./translate.ts";
+
+const limitTranslation = perMinute(60, "翻译次数过多，请一分钟后再试");
 
 function invalid(): never {
   throw new ApiError(400, "聊天数据格式有误，请检查后重试");
@@ -16,9 +20,9 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-async function json(req: IncomingMessage, sync = false) {
+async function json(req: IncomingMessage, limit = 8192, tooLarge = "请求超过 8KiB") {
   checkWrite(req);
-  const data: unknown = await readJson(req, sync ? 2 * 1024 * 1024 : 8192, sync ? "同步内容超过 2MiB" : "请求超过 8KiB");
+  const data: unknown = await readJson(req, limit, tooLarge);
   if (!record(data)) invalid();
   return data;
 }
@@ -53,6 +57,24 @@ function integer(value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER) {
 function flag(value: unknown) {
   if (value !== undefined && typeof value !== "boolean") invalid();
   return value;
+}
+
+function translation(data: Record<string, unknown>) {
+  const { mode } = data;
+  const targetLang = mode === "message" && data.targetLang === undefined ? "zh" : data.targetLang;
+  if (typeof targetLang !== "string" || !Object.hasOwn(CHAT_TARGET_LANGUAGES, targetLang)) {
+    throw new ApiError(400, "请选择支持的目标语言");
+  }
+  if (mode === "message") {
+    if (Object.keys(data).some(key => !["mode", "messageId", "targetLang", "force"].includes(key))) invalid();
+    return { mode, messageId: uuid(data.messageId), targetLang, force: flag(data.force) } as const;
+  }
+  if (mode !== "draft" || Object.keys(data).some(key =>
+    !["mode", "text", "targetLang", "threadId", "includeBackTranslation"].includes(key))) invalid();
+  if (targetLang === "zh") throw new ApiError(400, "请选择要翻译成的外语");
+  return { mode, text: text(data.text, 48 * 1024), targetLang,
+    threadId: data.threadId === undefined ? undefined : uuid(data.threadId),
+    includeBackTranslation: flag(data.includeBackTranslation) } as const;
 }
 
 function batch<T>(value: unknown, parse: (item: Record<string, unknown>) => T): T[] {
@@ -130,7 +152,18 @@ export const chatApi = defineApi("chat-api", () => async (req, res, next) => {
       const memberId = data.memberId === undefined ? undefined : uuid(data.memberId);
       return reply(200, { account: await chat.changeStatus(user, uuid(status[1]), data.status, memberId) });
     }
-    if (method === "POST" && path === "/sync") return reply(200, await chat.sync(user, payload(await json(req, true))));
+    if (method === "POST" && path === "/sync") {
+      return reply(200, await chat.sync(user, payload(await json(req, 2 * 1024 * 1024, "同步内容超过 2MiB"))));
+    }
+    if (method === "POST" && path === "/translate") {
+      const input = translation(await json(req, 48 * 1024, "一次最多翻译 4000 个字"));
+      limitTranslation(user.id);
+      if (input.mode === "message") return reply(200, await translateMessage(user, input));
+      const controller = new AbortController();
+      res.once("close", () => controller.abort());
+      if (res.destroyed) controller.abort();
+      return reply(200, await translateDraft(user, input, controller.signal));
+    }
     if (method === "POST" && path === "/media/check") {
       const data = await json(req);
       return reply(200, await chat.checkMedia(user, uuid(data.waAccountId), mediaHash(data.sha256)));
