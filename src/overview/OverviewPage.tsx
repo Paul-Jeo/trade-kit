@@ -26,8 +26,8 @@ export function OverviewPage() {
       <div className="page overview-page">
         <div className="page-heading overview-heading">
           <div>
-            <h1>{company.name}</h1>
-            <p>对外展示视图 · 已自动隐藏内部客户分级、销售阶段、跟进记录与待回统计。</p>
+            <h1>生意概览</h1>
+            <p>对外展示模式 · 内部客户与跟进数据已隐藏</p>
           </div>
           <div className="overview-head-actions">
             <Link className="btn" to="/records">打开订单与单证</Link>
@@ -37,8 +37,8 @@ export function OverviewPage() {
         </div>
         <div className="ov-section">
           <div className="ov-empty-wrap">
-            <Empty title="当前处于对外展示模式">
-              <p>如需查看或编辑内部客户 CRM、销售漏斗与跟进记录，请先退出展示模式。</p>
+            <Empty title="对外展示模式已开启">
+              <p>内部客户分级、销售漏斗与跟进记录已隐藏。</p>
               <div className="row-actions">
                 <Link className="btn primary" to="/records">去查看单据</Link>
                 <Btn onClick={() => setClientMode(false)}>退出展示模式</Btn>
@@ -82,9 +82,9 @@ export function OverviewPage() {
     <div className="page overview-page">
       <div className="page-heading overview-heading">
         <div>
-          <h1>生意概览 · 大看板</h1>
+          <h1>生意概览</h1>
           <p>
-            {company.name} · 活跃客户 {crm.totalActive} 位（已归档 {crm.archived} 位），在手单证 {metrics.totalOrders} 张
+            活跃客户 {crm.totalActive} 位 · 已归档 {crm.archived} 位 · 订单 {metrics.totalOrders} 张
           </p>
         </div>
         <div className="overview-head-actions">
@@ -98,22 +98,19 @@ export function OverviewPage() {
         <Link className="ov-kpi-cell" to="/customers?filter=must_reply">
           <span className="ov-kpi-label"><i className="crm-dot is-rose" aria-hidden="true" />客户刚回 · 必回</span>
           <strong className={`ov-kpi-value${crm.mustReply > 0 ? ' is-danger' : ''}`}>{crm.mustReply}</strong>
-          <span className="ov-kpi-sub">共 {crm.customerLast} 位对方最后发言</span>
+          <span className="ov-kpi-sub">对方最后发言 {crm.customerLast} 位</span>
         </Link>
         <Link className="ov-kpi-cell" to="/customers?filter=due_followup">
           <span className="ov-kpi-label"><i className="crm-dot is-amber" aria-hidden="true" />今日到期 / 超期</span>
           <strong className="ov-kpi-value">{crm.dueFollowup}</strong>
-          <span className={`ov-kpi-sub${crm.dueFollowup > 0 ? ' is-warn' : ''}`}>点击直达今日待跟清单</span>
         </Link>
         <Link className="ov-kpi-cell" to="/customers?filter=tier_a">
           <span className="ov-kpi-label"><i className="crm-dot is-orange" aria-hidden="true" />A 档重点客户</span>
           <strong className="ov-kpi-value">{crm.tierA}</strong>
-          <span className="ov-kpi-sub">1–2 天高频跟进重点池</span>
         </Link>
         <Link className="ov-kpi-cell" to="/customers?filter=silent_activate">
           <span className="ov-kpi-label"><i className="crm-dot is-violet" aria-hidden="true" />静默 ≥7 天待激活</span>
           <strong className="ov-kpi-value">{crm.silentActivate}</strong>
-          <span className="ov-kpi-sub">建议轻问候二次激活</span>
         </Link>
         <Link className="ov-kpi-cell" to="/records">
           <span className="ov-kpi-label"><i className="crm-dot is-sky" aria-hidden="true" />本月单证总额</span>
@@ -129,7 +126,7 @@ export function OverviewPage() {
           <section className="ov-section" aria-labelledby="ov-crm-funnel-heading">
             <header className="ov-section-head">
               <h2 id="ov-crm-funnel-heading">7 阶段销售漏斗</h2>
-              <span className="ov-section-note">点击任意阶段直达该批客户 · <Link className="ov-section-link" to="/customers?view=kanban">打开拖拽看板</Link></span>
+              <Link className="ov-section-link" to="/customers?view=kanban">打开看板</Link>
             </header>
             <div className="ov-funnel-list">
               {crm.byStage.map(s => {
@@ -161,7 +158,6 @@ export function OverviewPage() {
           <section className="ov-section internal-only" aria-labelledby="ov-owner-heading">
             <header className="ov-section-head">
               <h2 id="ov-owner-heading">跟进人工作量与待回</h2>
-              <span className="ov-section-note">点击姓名筛选名下客户</span>
             </header>
             {!crm.byOwner.length ? (
               <p className="ov-muted-empty">暂无分配跟进人记录。</p>
@@ -202,7 +198,6 @@ export function OverviewPage() {
           <section className="ov-section" aria-labelledby="ov-volume-heading">
             <header className="ov-section-head">
               <h2 id="ov-volume-heading">客户体量分级</h2>
-              <span className="ov-section-note">点击任意分级直达名单</span>
             </header>
             {!volRows.length ? (
               <p className="ov-muted-empty">暂无客户体量数据。</p>
@@ -258,7 +253,6 @@ export function OverviewPage() {
           <section className="ov-section" aria-labelledby="ov-brand-heading">
             <header className="ov-section-head">
               <h2 id="ov-brand-heading">意向品牌分布</h2>
-              <span className="ov-section-note">点击品牌直接筛选对应询盘客户</span>
             </header>
             {!crm.byBrand.length ? (
               <p className="ov-muted-empty">客户填写意向品牌后将自动统计。</p>
@@ -293,7 +287,6 @@ export function OverviewPage() {
       <section className="ov-section ov-orders-section" aria-labelledby="ov-attention-heading">
         <header className="ov-section-head">
           <h2 id="ov-attention-heading">优先推进的订单与单证</h2>
-          <span className="ov-section-note">缺项订单置顶，点击直接进入补全</span>
         </header>
         {!metrics.attentionList.length ? (
           <div className="ov-empty-wrap">

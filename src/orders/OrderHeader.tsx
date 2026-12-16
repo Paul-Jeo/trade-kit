@@ -92,7 +92,7 @@ export function OrderHeader({q, children}: {q: Quote; children?: ReactNode}) {
         {q.customer && <span className="order-customer" title={q.customer}>{q.customer}</span>}
         <span className={saveState === '已保存' ? 'saved-label' : 'pending-label'} role="status">{saveState}</span>
       </div>
-      {!clientMode && <input className="order-label internal-only" aria-label="订单备注名" placeholder="添加备注名，只自己看" maxLength={200} value={q.doc?.label ?? ''} onChange={e => editDoc(d => { d.label = e.target.value; })}/>}
+      {!clientMode && <input className="order-label internal-only" aria-label="订单备注名" placeholder="内部备注（仅自己可见）" maxLength={200} value={q.doc?.label ?? ''} onChange={e => editDoc(d => { d.label = e.target.value; })}/>}
     </div>
     <div className="row-actions">
       {children}

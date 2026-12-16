@@ -34,3 +34,38 @@ export function shouldTriggerUndoShortcut(e: {key: string; metaKey?: boolean; ct
   if (e.key.toLowerCase() !== 'z') return false;
   return !isEditableTarget(e.target);
 }
+
+export function shouldBlockUnsavedNavigation(dirty: boolean, currentPathname: string, nextPathname: string) {
+  if (!dirty) return false;
+  const normalize = (pathname: string) => (pathname.replace(/\/+$/, '') || '/').toLowerCase();
+  return !(normalize(currentPathname) === '/settings' && normalize(nextPathname) === '/settings');
+}
+
+export type HelpTipPlacement = {top: number; left: number; side: 'top' | 'bottom'};
+
+export function isHelpTipAnchorVisible(
+  anchor: {top: number; bottom: number; left: number; right: number; width: number; height: number},
+  viewport: {width: number; height: number},
+) {
+  if (anchor.width <= 0 || anchor.height <= 0) return false;
+  return anchor.bottom > 0 && anchor.top < viewport.height && anchor.right > 0 && anchor.left < viewport.width;
+}
+
+export function computeHelpTipPosition(
+  anchor: {top: number; bottom: number; left: number; width: number},
+  tip: {width: number; height: number},
+  viewport: {width: number; height: number},
+  gap = 8,
+  margin = 12,
+): HelpTipPlacement {
+  const maxLeft = Math.max(margin, viewport.width - tip.width - margin);
+  const preferredLeft = anchor.left - 12;
+  const left = Math.round(Math.min(maxLeft, Math.max(margin, preferredLeft)));
+  const fitsBelow = anchor.bottom + gap + tip.height <= viewport.height - margin;
+  const fitsAbove = anchor.top - gap - tip.height >= margin;
+  if (fitsBelow || !fitsAbove) {
+    const maxTop = Math.max(margin, viewport.height - tip.height - margin);
+    return {top: Math.round(Math.max(margin, Math.min(maxTop, anchor.bottom + gap))), left, side: 'bottom'};
+  }
+  return {top: Math.round(Math.max(margin, anchor.top - gap - tip.height)), left, side: 'top'};
+}

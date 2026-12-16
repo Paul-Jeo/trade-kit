@@ -226,7 +226,7 @@ export function CustomerDetailDrawer({
               </ul>
             )}
             {!orders.length && !logs.length && (
-              <p className="ov-muted-empty">暂无历史单证或跟进日志，可点上方「为他新建报价单」或「+ 记跟进」。</p>
+              <p className="ov-muted-empty">暂无历史单证或跟进记录。</p>
             )}
           </section>
         )}

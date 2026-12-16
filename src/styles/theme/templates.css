@@ -22,7 +22,7 @@
   margin-bottom: 22px;
 }
 .tpl-header-text h2 {
-  margin: 0 0 4px;
+  margin: 0;
   font-size: 18px;
   font-weight: 600;
   color: var(--ink);
@@ -903,7 +903,7 @@
 /* ----- 编辑器右侧实时样张舞台 ----- */
 .tpl-editor-preview {
   position: sticky;
-  top: 16px;
+  top: calc(var(--topbar-h, 0px) + 16px);
   display: flex;
   flex-direction: column;
   border: 1px solid var(--sep);

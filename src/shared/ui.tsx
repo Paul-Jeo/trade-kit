@@ -1,7 +1,8 @@
 import {RequiredControl, useRequirement} from './RequiredFields';
-import { useEffect, useId, useRef, useLayoutEffect, type TextareaHTMLAttributes, type ReactNode, type MouseEventHandler, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { FileText, X } from '@phosphor-icons/react';
-import {isImeComposing} from './ui-interactions';
+import { useEffect, useId, useRef, useState, useLayoutEffect, type TextareaHTMLAttributes, type ReactNode, type MouseEventHandler, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { createPortal } from 'react-dom';
+import { FileText, Question, X } from '@phosphor-icons/react';
+import {computeHelpTipPosition, isHelpTipAnchorVisible, isImeComposing, type HelpTipPlacement} from './ui-interactions';
 export {isImeComposing} from './ui-interactions';
 
 export const coarsePointer = () => !!window.matchMedia?.('(pointer: coarse)').matches;
@@ -75,3 +76,108 @@ export function Modal({ title, subtitle, children, onClose, closeDisabled = fals
 }
 export function Empty({ title, children }: { title: string; children?: ReactNode }) { return <div className="empty"><FileText size={32} /><h3>{title}</h3>{children}</div>; }
 export function Badge({ children, color = '' }: { children: ReactNode; color?: string }) { return <span className={`badge ${color}`}>{children}</span>; }
+
+export function HelpTip({text, label}: {text: string; label?: string}) {
+  const [open, setOpen] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const [pos, setPos] = useState<HelpTipPlacement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLSpanElement>(null);
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const id = useId();
+
+  const clearTimer = () => { if (hoverTimer.current) { clearTimeout(hoverTimer.current); hoverTimer.current = null; } };
+  const close = () => { clearTimer(); setPinned(false); setOpen(false); };
+  const enter = () => { clearTimer(); setOpen(true); };
+  const leave = () => {
+    clearTimer();
+    if (!pinned) hoverTimer.current = setTimeout(() => setOpen(false), 120);
+  };
+
+  useEffect(() => () => clearTimer(), []);
+
+  useLayoutEffect(() => {
+    if (!open) { setPos(null); return; }
+    const update = () => {
+      const trigger = triggerRef.current, pop = popRef.current;
+      if (!trigger || !pop) return;
+      const rect = trigger.getBoundingClientRect();
+      const viewport = {width: window.innerWidth, height: window.innerHeight};
+      if (!isHelpTipAnchorVisible(rect, viewport)) {
+        close();
+        return;
+      }
+      setPos(computeHelpTipPosition(rect, {width: pop.offsetWidth, height: pop.offsetHeight}, viewport));
+    };
+    update();
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', update, true);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('scroll', update, true);
+    };
+  }, [open, text]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        close();
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (triggerRef.current?.contains(target) || popRef.current?.contains(target)) return;
+      close();
+    };
+    window.addEventListener('keydown', onKey, true);
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [open]);
+
+  return <span className="help-tip" onMouseEnter={enter} onMouseLeave={leave}>
+    <button
+      ref={triggerRef}
+      type="button"
+      className="help-tip-trigger"
+      aria-label={label ?? '查看说明'}
+      aria-expanded={open}
+      aria-describedby={open ? id : undefined}
+      onFocus={enter}
+      onBlur={e => {
+        const next = e.relatedTarget as Node | null;
+        if (popRef.current?.contains(next)) return;
+        close();
+      }}
+      onClick={e => {
+        e.stopPropagation();
+        e.preventDefault();
+        clearTimer();
+        const next = !pinned;
+        setPinned(next);
+        setOpen(next);
+      }}
+    >
+      <Question size={14} aria-hidden="true"/>
+    </button>
+    {open && createPortal(
+      <span
+        ref={popRef}
+        id={id}
+        role="tooltip"
+        className={`help-tip-popover${pos ? ' is-ready' : ''}`}
+        data-side={pos?.side ?? 'bottom'}
+        style={pos ? {top: pos.top, left: pos.left} : {top: -9999, left: -9999}}
+        onMouseEnter={enter}
+        onMouseLeave={leave}
+      >
+        {text}
+      </span>,
+      document.body,
+    )}
+  </span>;
+}

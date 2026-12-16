@@ -1,5 +1,29 @@
+/* ===== 中屏顶栏紧凑化（双栏展开时提前避让，防左右挤压重叠） ===== */
+@media (max-width: 1160px) {
+  .workbench-shell:has(.app-sidebar.has-subnav:not(.is-subnav-collapsed)) .topbar-recent-order {
+    display: none;
+  }
+}
+@media (max-width: 1024px) {
+  .subnav-toggle-label,
+  .topbar-company-label {
+    display: none;
+  }
+  .topbar-company-name { max-width: 180px; }
+}
+@media (max-width: 900px) {
+  .topbar-recent-order { display: none; }
+  .app-topbar .account-menu > span { max-width: 76px; }
+  .workbench-shell .main-shell:has(.quote-workbench) {
+    height: auto;
+    overflow: visible;
+    display: block;
+  }
+}
+
 /* ===== 移动端与窄窗口（≤760px）：抽屉丝滑进出 + 输入框 ≥16px 防 iOS 放大 ===== */
 @media (max-width: 760px) {
+  .workbench-shell { --shell-offset: 0px; }
   .workbench-shell .main-shell { margin-left: 0; }
   .workbench-shell:has(.app-sidebar) .toast,
   .toast { left: 50%; max-width: calc(100vw - 24px); }
@@ -15,18 +39,48 @@
     font-size: 16px !important;
   }
 
+  /* 移动端顶栏紧凑排版 */
+  .app-topbar {
+    padding: 0 12px;
+    gap: 8px;
+  }
+  .app-topbar-right {
+    flex-shrink: 0;
+  }
+  .app-topbar .btn.subnav-toggle,
+  .topbar-company-label,
+  .topbar-recent-order {
+    display: none;
+  }
+  .app-topbar .btn.mobile-menu-trigger {
+    flex-shrink: 0;
+    display: inline-flex;
+    margin: 0;
+    min-height: 30px;
+    height: 30px;
+    padding: 0 8px;
+    gap: 5px;
+    font-size: 12.5px;
+    border-radius: var(--r-sm);
+  }
+  .topbar-company-name { max-width: 132px; }
+  .app-topbar .account-menu { padding-left: 8px; }
+  .app-topbar .account-menu > span { display: none; }
+
   /* 移动端侧边栏改用 transform 滑入滑出，不硬闪；关掉抽屉自身模糊保 60fps 满帧 */
   .app-sidebar {
     position: fixed;
     top: 0;
     left: 0;
     bottom: 0;
-    width: min(276px, 84vw);
+    width: min(292px, 90vw);
     display: flex;
-    flex-flow: column nowrap;
+    flex-flow: row nowrap;
     align-items: stretch;
-    overflow-y: auto;
-    background: var(--surface);
+    padding: 0;
+    overflow: hidden;
+    background: var(--rail-bg);
+    border-right: 0;
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
     will-change: transform;
@@ -39,6 +93,9 @@
       visibility 0s linear var(--t-panel);
   }
   .app-sidebar.is-open {
+    width: min(292px, 90vw);
+    flex-flow: row nowrap;
+    overflow: hidden;
     transform: translateX(0);
     visibility: visible;
     pointer-events: auto;
@@ -46,17 +103,111 @@
       transform var(--t-panel) var(--e-move),
       visibility 0s;
   }
-  .app-sidebar nav { order: 0; flex-flow: column nowrap; width: 100%; }
-  .app-sidebar nav > a { justify-content: flex-start; height: 38px; }
+  /* 移动端关闭抽屉时子栏保持不可见且不接收指针；打开时忽略桌面端折叠态 */
+  .app-sidebar.has-subnav:not(.is-open) .sub-sidebar {
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .app-sidebar.is-open.has-subnav .sub-sidebar,
+  .app-sidebar.is-open.has-subnav.is-subnav-collapsed .sub-sidebar {
+    width: auto;
+    flex: 1 1 auto;
+    min-width: 0;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    border-right-width: 0;
+  }
+  .app-sidebar.has-subnav .sub-sidebar-body {
+    width: 100%;
+  }
+  /* 覆盖 legacy base.css @media(max-width:760px) 中的 nav > a / nav > a > span 隐藏规则 */
+  .app-sidebar .rail-menu > a.rail-item {
+    padding: 6px 4px;
+    margin-bottom: 0;
+  }
+  .app-sidebar .rail-menu > a.rail-item > span,
+  .app-sidebar .sub-nav > a > span {
+    display: inline;
+  }
+  .app-sidebar .sub-nav > a > .nav-step {
+    display: inline-grid;
+  }
+  .app-sidebar .sub-nav > a > .nav-count {
+    display: inline-block;
+  }
+  .app-sidebar.is-open.has-subnav .rail-menu > a.rail-item {
+    justify-content: center;
+  }
+  .app-sidebar .sub-nav > a,
+  .app-sidebar.is-open .sub-nav > a {
+    justify-content: flex-start;
+    height: 38px;
+    padding: 0 10px;
+    margin-bottom: 0;
+  }
+
+  /* 当前页无二级菜单时，移动端抽屉紧凑展示完整主导航 */
+  .app-sidebar:not(.has-subnav),
+  .app-sidebar.is-open:not(.has-subnav) {
+    width: min(244px, 78vw);
+  }
+  .app-sidebar:not(.has-subnav) .rail-nav {
+    width: 100%;
+    flex: 1 1 auto;
+    border-right: 0;
+  }
+  .app-sidebar:not(.has-subnav) .rail-head {
+    justify-content: space-between;
+    padding: 0 10px 0 16px;
+  }
+  .app-sidebar:not(.has-subnav) .rail-brand {
+    width: auto;
+    padding: 0 6px;
+    gap: 8px;
+  }
+  .app-sidebar:not(.has-subnav) .rail-brand-mark { display: none; }
+  .app-sidebar:not(.has-subnav) .rail-brand-full {
+    display: inline;
+    font-size: 14px;
+    letter-spacing: -.01em;
+  }
+  .app-sidebar:not(.has-subnav) .rail-close-btn { color: var(--rail-ink); }
+  .app-sidebar:not(.has-subnav) .rail-close-btn:hover {
+    background: var(--rail-hover);
+    color: var(--rail-ink-active);
+  }
+  .app-sidebar:not(.has-subnav) .rail-menu {
+    padding: 10px;
+  }
+  .app-sidebar:not(.has-subnav) .rail-menu > a.rail-item {
+    flex-direction: row;
+    justify-content: flex-start;
+    height: 42px;
+    padding: 0 12px;
+    gap: 10px;
+    font-size: 13.5px;
+  }
+  .app-sidebar:not(.has-subnav) .rail-menu > a.rail-item.is-active::before {
+    left: -10px;
+  }
+  .app-sidebar:not(.has-subnav) .rail-footer {
+    padding: 10px;
+  }
+  .app-sidebar:not(.has-subnav) .rail-presentation-btn {
+    flex-direction: row;
+    justify-content: flex-start;
+    height: 40px;
+    padding: 0 12px;
+    gap: 10px;
+    font-size: 13px;
+  }
+
   .sidebar-scrim {
     background: var(--scrim);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
     animation: calmFadeIn var(--t-base) var(--e-in) both;
-  }
-  .mobile-menu-trigger.btn {
-    margin: 10px 14px 4px;
-    border-radius: 9px;
   }
   .workbench-shell .page { padding: 18px 14px 32px; max-width: 100%; overflow-x: clip; }
   .workbench-shell .main-shell { min-width: 0; width: 100%; max-width: 100vw; overflow-x: clip; }
@@ -71,9 +222,14 @@
     --t-panel: 180ms;
     --t-base: 160ms;
   }
+  .workbench-shell .main-shell,
+  .sub-sidebar {
+    transition: none !important;
+  }
   .btn:active,
   .icon-btn:active,
-  .app-sidebar nav > a:active,
+  .app-sidebar .rail-menu > a.rail-item:active,
+  .app-sidebar .sub-nav > a:active,
   .modal,
   .unsaved-dialog,
   .order-disclosure[open] > summary::before {

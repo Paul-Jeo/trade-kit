@@ -35,7 +35,7 @@ export function SellerStep({q, edit, editDoc}: StepProps) {
     });
   };
   return <>
-    <Panel title="卖方" note="只改这张订单。新建订单从“设置 · 公司资料”带入卖方资料，要长期修改请到那里改。">
+    <Panel title="卖方" tip="只改这张订单。新建订单从“设置 · 公司资料”带入卖方资料，要长期修改请到那里改。">
       {profile && <div className="row-actions seller-presets"><Btn quiet onClick={fill}>重新填入公司资料</Btn></div>}
       <div className="form-grid two">
         {sellerLabels.map(([k, label]) => <Input key={k} label={label} required={k === 'name'} value={q.company[k]} onChange={v => edit(x => { x.company[k] = v; })}/>)}
@@ -44,7 +44,7 @@ export function SellerStep({q, edit, editDoc}: StepProps) {
       </div>
     </Panel>
     <StageLater q={q} stage="deal" what="收款银行" open={!!q.companyTemplate && !d.bank}>
-      <Panel title="收款银行" note="印在形式发票和商业发票上。">
+      <Panel title="收款银行" tip="印在形式发票和商业发票上。">
         {q.companyTemplate && !d.bank && <p className="validation" role="alert">请选择一个可用的收款账号。</p>}
         {q.companyTemplate && !!profile?.banks?.some(b => !b.disabled) && <Select label="选用公司收款账号" value="" onChange={id => {
           const selected = profile.banks?.find(b => b.id === id && !b.disabled);
@@ -61,7 +61,7 @@ export function SellerStep({q, edit, editDoc}: StepProps) {
       </Panel>
     </StageLater>
     <RequiredFields.Provider value={{}}>
-      <Panel title="当地联系方" note="只印在报价单抬头，没填就不印。">
+      <Panel title="当地联系方" tip="只印在报价单抬头，没填就不印。">
         <div className="form-grid two">
           <Input label="公司名称" value={q.company.partner} onChange={v => edit(x => { x.company.partner = v; })}/>
           <Input label="地址" value={q.company.partnerAddress} onChange={v => edit(x => { x.company.partnerAddress = v; })}/>

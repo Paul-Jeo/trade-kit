@@ -35,7 +35,8 @@ export function orderProblems(q: Quote, activeDocuments: readonly DocType[] = do
 export const documentSections: [DocType, string][] = docTypes.map(type => [type, docTypeNames[type]]);
 
 export function orderSection(raw?: string): Section {
-  return [...linkedSections, ...documentSections].find(([key]) => key === raw)?.[0] ?? 'buyer';
+  const normalized = raw?.toLowerCase();
+  return [...linkedSections, ...documentSections].find(([key]) => key === normalized)?.[0] ?? 'buyer';
 }
 
 export function orderIssueTarget(issue: QuoteIssue) {

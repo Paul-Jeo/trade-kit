@@ -2,7 +2,7 @@ import {useContext, useMemo, useRef, useState} from 'react';
 import {Trash} from '@phosphor-icons/react';
 import {NumberedTerms} from './NumberedTerms';
 import {RequiredFields} from '../shared/RequiredFields';
-import {currencyNames, docNumberLabels, docTypeNames, prepaymentBalance, uid, type DocEntry, type DocType} from '../domain';
+import {currencyNames, docNumberLabels, prepaymentBalance, uid, type DocEntry, type DocType} from '../domain';
 import {useStore} from '../shared/store-context';
 import {useOrderIssues} from './useOrderIssues';
 import {Btn, IconBtn, Input, Select, Textarea} from '../shared/ui';
@@ -42,7 +42,6 @@ export function TermsStep({q, edit, editDoc}: StepProps) {
       <span className="disclosure-summary-text">{[q.currency, d.incoterm, d.payment, d.leadTime].filter(Boolean).join(' · ')}</span>
       <span className="disclosure-edit"/>
     </>}>
-      <p className="order-note">形式发票、商业发票、合同用；报价单请在下方条款里写。</p>
       <div className="form-grid two">
         <Select label="币种" value={q.currency} onChange={v => edit(x => (x.currency = v))}>
           {Object.entries(currencyNames).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
@@ -108,7 +107,7 @@ export function TermsStep({q, edit, editDoc}: StepProps) {
         <Btn quiet onClick={() => edit(x => x.schemes[0].fees.push({id: uid(), name: '', amount: ''}))}>+ 其他费用</Btn>
       </div>
     </Panel>
-    <Panel title="报价单" note="报价编号、日期和备注只印在报价单上；其他单据在左侧“其他单证”里分别填写。">
+    <Panel title="报价单">
       <DocumentFields q={q} doc="quotation" edit={edit} editDoc={editDoc} bare tradeChanged={tradeChanged}/>
     </Panel>
   </>;
@@ -153,7 +152,7 @@ export function DocumentFields({q, doc, editDoc, bare, tradeChanged = false}: St
   if (bare) return <>{header}<h3 className="document-subtitle">报价备注</h3>{terms}</>;
   return <>
     <Panel title="单据编号与日期">{header}</Panel>
-    {(doc === 'commercial' || doc === 'packing') && <Panel title="运输信息与唛头" note="商业发票和装箱单共用这部分内容，在其中一处填写即可。">
+    {(doc === 'commercial' || doc === 'packing') && <Panel title="运输信息与唛头" tip="商业发票和装箱单共用这部分内容，在其中一处填写即可。">
       <div className="form-grid two">
         {text('运输方式', 'transport', {placeholder: '例如 陆运'})}
         {text('起运地', 'loadingPlace')}
@@ -163,7 +162,7 @@ export function DocumentFields({q, doc, editDoc, bare, tradeChanged = false}: St
       </div>
       <Textarea label="唛头" rows={3} value={d.marks ?? ''} onChange={v => editDoc(x => (x.marks = v))}/>
     </Panel>}
-    {doc === 'contract' ? <Panel title="合同空白项" note="条款正文按合同模板固定，这里只填空白处。">
+    {doc === 'contract' ? <Panel title="合同空白项">
       <div className="form-grid two">
         <div>{text('签订地点', 'place', {required: true})}{known('place')}</div>
         <div><Input label="预付款比例 %" required value={prepayment} onChange={v => editDoc(x => (x.prepayment = v))}/><small className="known-vi">余款比例：{balance}（自动计算）</small></div>
@@ -177,6 +176,6 @@ export function DocumentFields({q, doc, editDoc, bare, tradeChanged = false}: St
       </div>
       <Textarea label="补充条款（选填）" rows={3} value={d.supplement ?? ''} onChange={v => editDoc(x => (x.supplement = v))}/>
       <p className="contract-note"><b>签署提示：</b>{contractTip}</p>
-    </Panel> : <Panel title="备注条款" note={`只印在${docTypeNames[doc]}上。`}>{terms}</Panel>}
+    </Panel> : <Panel title="备注条款">{terms}</Panel>}
   </>;
 }

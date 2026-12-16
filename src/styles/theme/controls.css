@@ -154,3 +154,56 @@ input[readonly] {
   background: transparent;
   box-shadow: none;
 }
+
+/* 紧凑 ? 悬浮说明（Portal 定位防裁切，高对比度 ≥ 12:1，1px 轻边框） */
+.help-tip {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin-left: 5px;
+}
+.help-tip-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.help-tip-trigger:hover,
+.help-tip-trigger[aria-expanded="true"] {
+  background: var(--fill);
+  color: var(--ink);
+}
+.help-tip-popover {
+  position: fixed;
+  z-index: 120;
+  max-width: min(300px, calc(100vw - 24px));
+  padding: 8px 12px;
+  border-radius: var(--r-sm);
+  border: 0;
+  background: var(--toast-bg);
+  color: var(--toast-ink);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.55;
+  letter-spacing: 0;
+  text-align: left;
+  white-space: normal;
+  box-shadow: var(--shadow-pop);
+  opacity: 0;
+  transition: opacity var(--t-quick) linear;
+}
+.help-tip-popover.is-ready {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .help-tip-popover {
+    transition: none;
+  }
+}

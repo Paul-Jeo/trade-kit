@@ -8,7 +8,7 @@ import {addProductColumn, lineAmount, money, normalizeNumericInput, removeProduc
 import {phase2, phase4} from '../features';
 import {useStore} from '../shared/store-context';
 import {useOrderIssues} from './useOrderIssues';
-import {AutoTextarea, Badge, Btn, IconBtn, Modal} from '../shared/ui';
+import {AutoTextarea, Badge, Btn, HelpTip, IconBtn, Modal} from '../shared/ui';
 import {OrderDisclosure, type StepProps} from './OrderForm';
 import {LibraryPickerButton, LibraryRowExtras} from './OrderLibrary';
 import {OrderProductFields} from './OrderProductFields';
@@ -63,9 +63,6 @@ export function ProductStep({q, edit, editDoc}: StepProps) {
     if (p) { p.packing ??= emptyPacking(); fn(p); }
   });
   return <>
-    {stage
-      ? <p className="order-note">每个产品一张卡片：上面填价格；装箱数据到发货时再填，系统自动算出箱数、重量和体积。{stage !== 'quote' && '没勾“客户买了”的产品只留在报价单上。'}</p>
-      : <p className="order-note">每个产品一张卡片：上面填价格，下面填装箱数据，系统自动算出箱数、重量和体积。勾选"仅报价"的产品只出现在报价单里，数量和金额仍计入报价单合计。</p>}
     <label className="check-field"><input type="checkbox" checked={!!q.doc!.showImages} onChange={e => editDoc(x => (x.showImages = e.target.checked))}/>单据中显示产品图片</label>
     <Btn quiet onClick={() => setAdding(true)}><Plus size={16}/>添加内容</Btn>
     {adding && <AddFieldModal onClose={() => setAdding(false)} onAdd={f => { edit(x => addProductColumn(x.schemes[0], f.label, f.type, f.options)); setAdding(false); }}/>}
@@ -92,7 +89,7 @@ export function ProductStep({q, edit, editDoc}: StepProps) {
       }}/>}
     </div>
     <section className="panel order-panel order-summary">
-      <h2>报价单合计</h2>
+      <h2>报价单合计<HelpTip text={stage ? '报价单金额和数量包含全部产品；箱数、重量和体积只计算“客户买了”的产品。' : '报价单金额和数量包含全部产品；箱数、重量和体积只计算未勾选“仅报价”的产品。'}/></h2>
       <dl className="order-facts">
         <dt>金额</dt><dd>{amount(priced)}</dd>
         <dt>数量</dt><dd>{quantity || '—'}</dd>
@@ -101,7 +98,6 @@ export function ProductStep({q, edit, editDoc}: StepProps) {
         <dt>毛重 / 净重</dt><dd>{summary.totals.grossWeight} KG / {summary.totals.netWeight} KG</dd>
         <dt>体积</dt><dd>{summary.totals.volume} CBM</dd>
       </dl>
-      <p className="order-note">{stage ? '报价单金额和数量包含全部产品。箱数、重量和体积只计算客户买了的产品。' : '报价单金额和数量包含全部产品。箱数、重量和体积只计算未勾选“仅报价”的产品。'}</p>
     </section>
     <datalist id="packing-kinds"><option value="纸箱"/><option value="木箱"/><option value="托盘"/></datalist>
   </>;
