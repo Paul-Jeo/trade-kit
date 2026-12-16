@@ -10,6 +10,11 @@ import {
   UserPlus,
 } from '@phosphor-icons/react';
 import type {
+  DesktopActiveChat,
+  DesktopFillComposerResult,
+  DesktopSyncStatus,
+} from '../chat-desktop-bridge';
+import type {
   ChatCustomerContextResponse,
   ChatSuggestionRecord,
   ChatThread,
@@ -17,6 +22,11 @@ import type {
 import type {Language} from '../domain';
 import {phase3} from '../features';
 import {Btn, isImeComposing} from '../shared/ui';
+import {
+  desktopActiveChatDisplayTitle,
+  evaluateFillComposerResult,
+  getDesktopFillComposer,
+} from './chat-desktop-state';
 import {
   MAX_QUICK_CUSTOMER_NAME_CODE_POINTS,
   MAX_QUICK_CUSTOMER_NOTE_LENGTH,
@@ -40,24 +50,10 @@ import {
   chatLanguageLabel,
   countCodePoints,
   formatMessageTime,
+  stripJid,
   threadDisplayTitle,
   type ChatForeignLanguage,
 } from './chat-utils';
-
-type DesktopFillComposerFn = (
-  text: string,
-  context?: {threadId: string; peerJid: string; targetLang: string},
-) => void | Promise<void>;
-
-interface TradeKitDesktopBridge {
-  fillComposer?: DesktopFillComposerFn;
-}
-
-function getDesktopFillComposer(): DesktopFillComposerFn | null {
-  if (typeof window === 'undefined') return null;
-  const bridge = (window as Window & {tradeKitDesktop?: TradeKitDesktopBridge}).tradeKitDesktop;
-  return typeof bridge?.fillComposer === 'function' ? bridge.fillComposer : null;
-}
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -107,6 +103,12 @@ export function ChatRightPanel({
   targetLang,
   refreshingBinding = false,
   bindingRefreshError = '',
+  isLiveMode = false,
+  liveActiveChat = null,
+  liveSyncStatus = null,
+  refreshingLiveSync = false,
+  onRefreshLiveSync,
+  onFillDesktopComposer,
   onRetryContext,
   onRetryBindingRefresh,
   onOpenLinkModal,
@@ -136,6 +138,18 @@ export function ChatRightPanel({
   targetLang: ChatForeignLanguage;
   refreshingBinding?: boolean;
   bindingRefreshError?: string;
+  isLiveMode?: boolean;
+  liveActiveChat?: DesktopActiveChat | null;
+  liveSyncStatus?: DesktopSyncStatus | null;
+  refreshingLiveSync?: boolean;
+  onRefreshLiveSync?: () => void;
+  onFillDesktopComposer?: (params: {
+    threadId: string;
+    peerJid: string;
+    text: string;
+    targetLang: string;
+    isStillCurrent: () => boolean;
+  }) => Promise<DesktopFillComposerResult | null>;
   onRetryContext: () => void;
   onRetryBindingRefresh?: () => void;
   onOpenLinkModal: (thread: ChatThread) => void;
@@ -188,6 +202,7 @@ export function ChatRightPanel({
   latestRef.current = {threadId, suggestionId: visibleSuggestionId};
 
   const desktopFillFn = canFillDesktopComposer ? getDesktopFillComposer() : null;
+  const canShowFillAction = Boolean(canFillDesktopComposer && (onFillDesktopComposer || desktopFillFn));
   const intentCodePoints = countCodePoints(suggestionDraft.intent);
   const intentOverLimit = intentCodePoints > MAX_SUGGESTION_INTENT_CODE_POINTS;
   const intentNearLimit = !intentOverLimit && intentCodePoints >= 900;
@@ -293,7 +308,7 @@ export function ChatRightPanel({
   }
 
   async function handleFillOption(record: ChatSuggestionRecord, index: number, text: string) {
-    if (!desktopFillFn || !thread || fillingKey) return;
+    if (!canShowFillAction || !thread || fillingKey) return;
     const key = `${record.id}:${index}`;
     const fillTaskId = ++fillTaskIdRef.current;
     const token: SuggestionActionToken = {
@@ -305,14 +320,32 @@ export function ChatRightPanel({
     const isCurrent = makeActionGuard(token);
     setFillingKey(key);
     try {
-      await desktopFillFn(text, {
-        threadId: thread.id,
-        peerJid: thread.peerJid,
-        targetLang: record.targetLang,
-      });
+      const result = onFillDesktopComposer
+        ? await onFillDesktopComposer({
+            threadId: thread.id,
+            peerJid: thread.peerJid,
+            text,
+            targetLang: record.targetLang,
+            isStillCurrent: isCurrent,
+          })
+        : desktopFillFn
+          ? await desktopFillFn({
+              ...(thread.peerJid ? {peerJid: thread.peerJid} : {}),
+              text,
+              targetLang: record.targetLang,
+            })
+          : null;
+      if (result === null || !mountedRef.current) return;
+      const outcome = evaluateFillComposerResult(result);
+      if (!outcome.ok) {
+        onNotify(outcome.toast);
+        return;
+      }
       if (!isCurrent()) return;
-      onNotify({text: '已填入发送框', kind: 'success'});
-      onAdoptSuggestion(record.id, index, isCurrent);
+      onNotify(outcome.toast);
+      if (outcome.shouldAdopt) {
+        onAdoptSuggestion(record.id, index, isCurrent);
+      }
     } catch {
       if (!isCurrent()) return;
       onNotify({text: '未能填入发送框，请改用复制。', kind: 'error'});
@@ -341,6 +374,109 @@ export function ChatRightPanel({
   }
 
   if (!thread) {
+    if (isLiveMode && liveActiveChat) {
+      const peerTitle = desktopActiveChatDisplayTitle(liveActiveChat);
+      const peerPhone = liveActiveChat.peerPhone.trim() || stripJid(liveActiveChat.peerJid);
+      const statusText = liveActiveChat.isGroup
+        ? '群聊暂不关联客户档案与回复建议。'
+        : liveSyncStatus?.accountStatus === 'pending'
+          ? '等待管理员启用同步，启用后自动匹配客户档案与回复建议。'
+          : liveSyncStatus?.accountStatus === 'disabled'
+            ? '当前账号同步已停用，请联系管理员启用。'
+            : '该对话尚未入库，同步后将自动匹配客户档案与回复建议。';
+      return (
+        <aside className="chat-right-panel" aria-label="客户信息与回复建议">
+          <div className="chat-rp-narrow-head">
+            {onBackToConvo && (
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="返回实时聊天"
+                onClick={onBackToConvo}
+              >
+                <ArrowLeft size={16} aria-hidden/>
+              </button>
+            )}
+            <span className="chat-rp-narrow-title" title={peerTitle}>
+              {peerTitle}
+            </span>
+          </div>
+
+          <div className="chat-rp-scroll">
+            <section className="chat-rp-section chat-rp-live-peer" aria-label="当前对话">
+              <header className="chat-rp-section-head">
+                <h2>当前对话</h2>
+                {liveActiveChat.isGroup ? (
+                  <span className="chat-tag is-neutral">群聊</span>
+                ) : (
+                  <span className="chat-tag is-warn">待同步</span>
+                )}
+              </header>
+
+              <div className="chat-rp-linked">
+                <div className="chat-rp-customer-name-row">
+                  <strong className="chat-rp-customer-name" title={peerTitle}>
+                    {peerTitle}
+                  </strong>
+                </div>
+
+                {peerPhone && peerPhone !== peerTitle && (
+                  <dl className="chat-rp-meta-list">
+                    <div className="chat-rp-meta-row">
+                      <dt>号码</dt>
+                      <dd className="mono">{peerPhone}</dd>
+                    </div>
+                  </dl>
+                )}
+
+                <p className="chat-rp-empty-line">{statusText}</p>
+
+                {!liveActiveChat.isGroup &&
+                  liveSyncStatus?.accountStatus !== 'pending' &&
+                  liveSyncStatus?.accountStatus !== 'disabled' &&
+                  onRefreshLiveSync && (
+                    <div className="chat-rp-unlinked-actions">
+                      <Btn quiet disabled={refreshingLiveSync} onClick={onRefreshLiveSync}>
+                        {refreshingLiveSync ? '同步中…' : '立即同步'}
+                      </Btn>
+                    </div>
+                  )}
+              </div>
+            </section>
+          </div>
+        </aside>
+      );
+    }
+
+    if (isLiveMode) {
+      const emptyMessage =
+        liveSyncStatus?.waState === 'qr'
+          ? '请先在左侧扫码登录 WhatsApp'
+          : liveSyncStatus?.waState === 'loading' || liveSyncStatus?.waState === 'idle'
+            ? '正在打开 WhatsApp…'
+            : '请在左侧选择对话';
+      return (
+        <aside className="chat-right-panel" aria-label="客户信息与回复建议">
+          <div className="chat-rp-narrow-head">
+            {onBackToConvo && (
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="返回实时聊天"
+                onClick={onBackToConvo}
+              >
+                <ArrowLeft size={16} aria-hidden/>
+              </button>
+            )}
+            <span className="chat-rp-narrow-title">客户与建议</span>
+          </div>
+          <div className="chat-pane-state">
+            <p>{emptyMessage}</p>
+          </div>
+        </aside>
+      );
+    }
+
     return (
       <aside className="chat-right-panel" aria-label="客户信息与回复建议">
         <div className="chat-pane-state">
@@ -921,7 +1057,7 @@ export function ChatRightPanel({
                         </div>
 
                         <div className="chat-rp-suggestion-actions">
-                          {desktopFillFn ? (
+                          {canShowFillAction ? (
                             <>
                               <Btn
                                 quiet
