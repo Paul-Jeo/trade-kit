@@ -19,7 +19,7 @@
 1. **纯 Orca 流程**：按本机 `orca-flow` 单主控分流执行；未要求入库的计划与过程记录放 `~/.local/state/orca-flow/<RunID>/`，不写进业务仓库。
 2. **兼容保护**：旧多方案报价 PDF 逐字节不变，改 `render.py` 只动订单分支；保护四组冻结测试、`tests/freeze/`、旧单版式、`gemini-vi-v3` 策略/提示词/固定译文。
 3. **代码与交互**：新功能配测试，未经允许不加依赖；`src/`（含测试）不引 `tests/`；改渲染链路同步维护 `renderSources`；前端遵守 [DESIGN.md](DESIGN.md) 与 `calm-ui`，用白话、保草稿、失败可重试、正式导出不假成功。
-4. **Git 与上线**：未获明确授权不提交、不推送、不切分支、不合并、不上线、不碰真实数据，不删范围外文件。`ops/deploy/update.sh` 跟踪 `main`，合并与上线分别确认。
+4. **Git 与上线**：未获明确授权不提交、不推送、不切分支、不碰真实数据，不删范围外文件。非 Draft 且未标 `no-auto-merge` 的 PR 在 CI 全绿后由 GitHub Actions 自动合并；`ops/deploy/update.sh` 跟踪 `main`，需暂缓合并或上线时改开 Draft PR 或加 `no-auto-merge` 标签。
 
 ## 卫生与交付
 
