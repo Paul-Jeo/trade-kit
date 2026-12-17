@@ -403,6 +403,27 @@ export function matchesDesktopActiveChat(
   return true;
 }
 
+export function resolveLiveFillTarget(
+  chat: DesktopActiveChat | null,
+): {waJid: string; peerJid: string} | null {
+  if (!chat) return null;
+  const waJid = chat.waJid.trim();
+  const peerJid = chat.peerJid.trim();
+  if (!waJid || !peerJid) return null;
+  return {waJid, peerJid};
+}
+
+export function canApplyLiveFillTarget(
+  expected: {waJid: string; peerJid: string} | null,
+  current: DesktopActiveChat | null,
+): boolean {
+  if (!expected) return false;
+  const waJid = expected.waJid.trim();
+  const peerJid = expected.peerJid.trim();
+  if (!waJid || !peerJid) return false;
+  return matchesDesktopActiveChat(current, {waJid, peerJid});
+}
+
 export function liveDraftKeyForChat(waJid: string, peerJid: string): string {
   const cleanWa = waJid.trim();
   const cleanPeer = peerJid.trim();

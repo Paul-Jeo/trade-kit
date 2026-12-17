@@ -720,3 +720,52 @@ test('chat-client translateChatMessage deduplicates concurrent clicks, supports 
     clearChatSessionState();
   }
 });
+
+test('B3: live: temp draft reconciles default language mid-flight and ignores late success or error', () => {
+  const liveKey = 'live:8619803844898@s.whatsapp.net::639483649939@s.whatsapp.net';
+  let store: DraftStore = {};
+  store = updateDraftText(store, liveKey, '明天发最新报价');
+  const started = startDraftTranslation(store, liveKey, 'en');
+  store = started.store;
+  assert.equal(getThreadDraft(store, liveKey).translating, true);
+
+  // Switching global default send language to vi while in-flight cancels & resets translating
+  const reconciled = reconcileDraftDefaultTargetLang(store, liveKey, 'vi');
+  assert.equal(reconciled.invalidated, true);
+  store = reconciled.store;
+  const afterReset = getThreadDraft(store, liveKey);
+  assert.equal(afterReset.translating, false);
+  assert.equal(afterReset.text, '明天发最新报价');
+  assert.equal(afterReset.targetLang, null);
+  assert.equal(afterReset.result, null);
+
+  // Late success and late error for the old en request are both ignored cleanly
+  const afterLateOk = applyDraftTranslationResult(store, {
+    threadId: liveKey,
+    activeThreadId: liveKey,
+    requestVersion: started.requestVersion,
+    targetLang: 'en',
+    effectiveTargetLang: 'vi',
+    response: {
+      translatedText: 'Sending latest quote tomorrow',
+      backTranslation: '明天发最新报价',
+      targetLang: 'en',
+      sourceLang: 'zh',
+      cached: false,
+      provider: 'gemini',
+    },
+  });
+  assert.equal(getThreadDraft(afterLateOk, liveKey).result, null);
+  assert.equal(getThreadDraft(afterLateOk, liveKey).translating, false);
+
+  const afterLateErr = applyDraftTranslationError(store, {
+    threadId: liveKey,
+    activeThreadId: liveKey,
+    requestVersion: started.requestVersion,
+    targetLang: 'en',
+    effectiveTargetLang: 'vi',
+    error: '翻译超时',
+  });
+  assert.equal(getThreadDraft(afterLateErr, liveKey).error, '');
+  assert.equal(getThreadDraft(afterLateErr, liveKey).translating, false);
+});

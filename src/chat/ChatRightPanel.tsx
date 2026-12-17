@@ -3,10 +3,23 @@ import {Link} from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowSquareIn,
+  ArrowSquareOut,
+  ArrowsLeftRight,
+  ChatCenteredText,
   Check,
   Copy,
+  EnvelopeSimple,
+  Globe,
   LinkBreak,
   LinkSimple,
+  MapPin,
+  Minus,
+  Moon,
+  Phone,
+  Plus,
+  PlusCircle,
+  Sun,
+  Trash,
   UserPlus,
 } from '@phosphor-icons/react';
 import type {
@@ -24,9 +37,28 @@ import {phase3} from '../features';
 import {Btn, isImeComposing} from '../shared/ui';
 import {
   desktopActiveChatDisplayTitle,
+  desktopActiveChatKey,
   evaluateFillComposerResult,
   getDesktopFillComposer,
+  resolveLiveFillTarget,
 } from './chat-desktop-state';
+import {resolveCustomerLocalTimeForChat} from './chat-phone-tz';
+import {
+  CHAT_TRANSLATE_TONE_OPTIONS,
+  MAX_QUICK_REPLIES,
+  MAX_QUICK_REPLY_CONTENT_LENGTH,
+  MAX_QUICK_REPLY_TITLE_LENGTH,
+  addQuickReply,
+  avatarInitials,
+  avatarToneIndex,
+  formatTranslateDuration,
+  formatTranslateSettingsSummary,
+  removeQuickReply,
+  type ChatDefaultSendLang,
+  type ChatQuickReply,
+  type ChatTranslateTone,
+  type ChatWorkbenchPrefs,
+} from './chat-prefs';
 import {
   MAX_QUICK_CUSTOMER_NAME_CODE_POINTS,
   MAX_QUICK_CUSTOMER_NOTE_LENGTH,
@@ -39,7 +71,9 @@ import {
   orderTargetPath,
   resolveLinkedCustomerForThread,
   resolveVisibleSuggestion,
+  shouldApplyContactCopyOutcome,
   shouldApplySuggestionActionOutcome,
+  type ContactCopyToken,
   type QuickCustomerDraftState,
   type QuickCustomerFieldPatch,
   type SuggestionActionToken,
@@ -54,6 +88,16 @@ import {
   threadDisplayTitle,
   type ChatForeignLanguage,
 } from './chat-utils';
+
+const COPILOT_QUICK_INTENTS = [
+  '问数量与规格',
+  '报交期与付款',
+  '发样品测试',
+  '礼貌跟进',
+] as const;
+
+type InspectorTab = 'contact' | 'copilot';
+type AccordionKey = 'orders' | 'translate' | 'quickReplies' | 'session';
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -93,22 +137,32 @@ function formatSuggestionHistoryLabel(record: ChatSuggestionRecord, index: numbe
 
 export function ChatRightPanel({
   thread,
+  accountWaJid = '',
   context,
   contextLoading,
   contextError,
   linkingCustomer,
   canFillDesktopComposer,
+  hasDesktopFillTarget = false,
+  usePrimaryGenerateBtn = false,
   quickCustomerDraft,
   suggestionDraft,
   targetLang,
+  showTranslations,
+  chatPrefs,
+  lastTranslateMs = null,
+  nowMs,
   refreshingBinding = false,
   bindingRefreshError = '',
   isLiveMode = false,
   liveActiveChat = null,
   liveSyncStatus = null,
   refreshingLiveSync = false,
+  onToggleShowTranslations,
+  onUpdateChatPrefs,
   onRefreshLiveSync,
   onFillDesktopComposer,
+  onFillQuickReply,
   onRetryContext,
   onRetryBindingRefresh,
   onOpenLinkModal,
@@ -128,20 +182,32 @@ export function ChatRightPanel({
   onNotify,
 }: {
   thread: ChatThread | null;
+  accountWaJid?: string;
   context: ChatCustomerContextResponse | null;
   contextLoading: boolean;
   contextError: string;
   linkingCustomer: boolean;
   canFillDesktopComposer: boolean;
+  hasDesktopFillTarget?: boolean;
+  usePrimaryGenerateBtn?: boolean;
   quickCustomerDraft: QuickCustomerDraftState;
   suggestionDraft: SuggestionDraftState;
   targetLang: ChatForeignLanguage;
+  showTranslations: boolean;
+  chatPrefs: ChatWorkbenchPrefs;
+  lastTranslateMs?: number | null;
+  nowMs: number;
   refreshingBinding?: boolean;
   bindingRefreshError?: string;
   isLiveMode?: boolean;
   liveActiveChat?: DesktopActiveChat | null;
   liveSyncStatus?: DesktopSyncStatus | null;
   refreshingLiveSync?: boolean;
+  onToggleShowTranslations: () => void;
+  onUpdateChatPrefs: (
+    patch: Partial<ChatWorkbenchPrefs>,
+    options?: {requirePersistence?: boolean},
+  ) => boolean;
   onRefreshLiveSync?: () => void;
   onFillDesktopComposer?: (params: {
     threadId: string;
@@ -149,6 +215,10 @@ export function ChatRightPanel({
     text: string;
     targetLang: string;
     isStillCurrent: () => boolean;
+  }) => Promise<DesktopFillComposerResult | null>;
+  onFillQuickReply?: (params: {
+    peerJid: string;
+    text: string;
   }) => Promise<DesktopFillComposerResult | null>;
   onRetryContext: () => void;
   onRetryBindingRefresh?: () => void;
@@ -172,18 +242,39 @@ export function ChatRightPanel({
   onBackToConvo?: () => void;
   onNotify: (toast: {text: string; kind?: 'info' | 'success' | 'error'}) => void;
 }) {
+  const [activeTab, setActiveTab] = useState<InspectorTab>('contact');
+  const [openAccordions, setOpenAccordions] = useState<Record<AccordionKey, boolean>>({
+    orders: false,
+    translate: false,
+    quickReplies: false,
+    session: false,
+  });
   const [copiedKey, setCopiedKey] = useState('');
-  const [fillingKey, setFillingKey] = useState('');
+  const [copiedFieldKey, setCopiedFieldKey] = useState('');
+  const [activeFill, setActiveFill] = useState<{
+    kind: 'suggestion' | 'quickReply';
+    key: string;
+  } | null>(null);
   const [noteExpanded, setNoteExpanded] = useState(false);
   const [noteOverflows, setNoteOverflows] = useState(false);
+
+  const [addingReply, setAddingReply] = useState(false);
+  const [newReplyTitle, setNewReplyTitle] = useState('');
+  const [newReplyContent, setNewReplyContent] = useState('');
+  const [quickReplyError, setQuickReplyError] = useState('');
 
   const mountedRef = useRef(true);
   const opSeqRef = useRef(0);
   const fillTaskIdRef = useRef(0);
+  const activeFillRef = useRef<{kind: 'suggestion' | 'quickReply'; key: string} | null>(null);
+  const fieldCopySeqRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fieldCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const noteRef = useRef<HTMLParagraphElement | null>(null);
 
   const threadId = thread?.id ?? null;
+  const liveActiveKey = desktopActiveChatKey(liveActiveChat);
+  const liveFillTarget = resolveLiveFillTarget(liveActiveChat);
   const contextMatchesThread = Boolean(threadId && context && context.threadId === threadId);
   const effectiveContext = contextMatchesThread ? context : null;
   const isThreadLinked = Boolean(thread?.customerId);
@@ -203,6 +294,9 @@ export function ChatRightPanel({
 
   const desktopFillFn = canFillDesktopComposer ? getDesktopFillComposer() : null;
   const canShowFillAction = Boolean(canFillDesktopComposer && (onFillDesktopComposer || desktopFillFn));
+  const canFillQuickReplyTarget = Boolean(
+    canShowFillAction && (hasDesktopFillTarget || liveFillTarget),
+  );
   const intentCodePoints = countCodePoints(suggestionDraft.intent);
   const intentOverLimit = intentCodePoints > MAX_SUGGESTION_INTENT_CODE_POINTS;
   const intentNearLimit = !intentOverLimit && intentCodePoints >= 900;
@@ -218,6 +312,30 @@ export function ChatRightPanel({
   const canSubmitCreate = canSubmitQuickCustomer(quickCustomerDraft) && !linkingCustomer;
   const linkedCustomerId = linkedCustomer?.id ?? null;
   const linkedNote = linkedCustomer?.note.trim() ?? '';
+  const contactPhoneValue = thread
+    ? linkedCustomer?.phone?.trim() || thread.peerPhone.trim() || stripJid(thread.peerJid)
+    : isLiveMode && liveActiveChat
+      ? liveActiveChat.peerPhone.trim() || stripJid(liveActiveChat.peerJid)
+      : '';
+  const contactEmailValue = linkedCustomer?.email?.trim() ?? '';
+  const contactAddressValue = linkedCustomer?.address?.trim() ?? '';
+
+  const contactContextRef = useRef({
+    threadId,
+    customerId: linkedCustomerId,
+    liveKey: liveActiveKey,
+    phone: contactPhoneValue,
+    email: contactEmailValue,
+    address: contactAddressValue,
+  });
+  contactContextRef.current = {
+    threadId,
+    customerId: linkedCustomerId,
+    liveKey: liveActiveKey,
+    phone: contactPhoneValue,
+    email: contactEmailValue,
+    address: contactAddressValue,
+  };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -225,23 +343,42 @@ export function ChatRightPanel({
       mountedRef.current = false;
       opSeqRef.current += 1;
       fillTaskIdRef.current += 1;
+      activeFillRef.current = null;
+      fieldCopySeqRef.current += 1;
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
+      }
+      if (fieldCopyTimerRef.current) {
+        clearTimeout(fieldCopyTimerRef.current);
+        fieldCopyTimerRef.current = null;
       }
     };
   }, []);
 
   useEffect(() => {
     opSeqRef.current += 1;
-    fillTaskIdRef.current += 1;
     setCopiedKey('');
-    setFillingKey('');
     if (copyTimerRef.current) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
-  }, [threadId, visibleSuggestionId]);
+  }, [threadId, visibleSuggestionId, liveActiveKey]);
+
+  useEffect(() => {
+    fillTaskIdRef.current += 1;
+    activeFillRef.current = null;
+    setActiveFill(null);
+  }, [threadId, liveActiveKey]);
+
+  useEffect(() => {
+    fieldCopySeqRef.current += 1;
+    setCopiedFieldKey('');
+    if (fieldCopyTimerRef.current) {
+      clearTimeout(fieldCopyTimerRef.current);
+      fieldCopyTimerRef.current = null;
+    }
+  }, [threadId, linkedCustomerId, liveActiveKey]);
 
   useEffect(() => {
     setNoteExpanded(false);
@@ -249,12 +386,12 @@ export function ChatRightPanel({
 
   useLayoutEffect(() => {
     const el = noteRef.current;
-    if (!linkedNote || !el) {
-      setNoteOverflows(false);
+    if (!linkedNote || !el || activeTab !== 'contact' || !openAccordions.session) {
+      if (!linkedNote) setNoteOverflows(false);
       return;
     }
     const measure = () => {
-      if (!noteExpanded) {
+      if (!noteExpanded && el.clientHeight > 0) {
         setNoteOverflows(el.scrollHeight > el.clientHeight + 1);
       }
     };
@@ -263,7 +400,11 @@ export function ChatRightPanel({
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [threadId, linkedCustomerId, linkedNote, noteExpanded]);
+  }, [threadId, linkedCustomerId, linkedNote, noteExpanded, activeTab, openAccordions.session]);
+
+  function toggleAccordion(key: AccordionKey) {
+    setOpenAccordions(prev => ({...prev, [key]: !prev[key]}));
+  }
 
   function makeActionGuard(token: SuggestionActionToken) {
     return () =>
@@ -273,6 +414,73 @@ export function ChatRightPanel({
         suggestionId: latestRef.current.suggestionId,
         latestOpSeq: opSeqRef.current,
       });
+  }
+
+  function beginFillLock(kind: 'suggestion' | 'quickReply', key: string): number | null {
+    if (activeFillRef.current !== null) return null;
+    const fillTaskId = ++fillTaskIdRef.current;
+    const next = {kind, key};
+    activeFillRef.current = next;
+    setActiveFill(next);
+    return fillTaskId;
+  }
+
+  function releaseFillLock(fillTaskId: number) {
+    if (mountedRef.current && fillTaskIdRef.current === fillTaskId) {
+      activeFillRef.current = null;
+      setActiveFill(null);
+    }
+  }
+
+  async function handleCopyField(fieldKey: string, text: string, label: string) {
+    const clean = text.trim();
+    if (!clean) return;
+    if (fieldCopyTimerRef.current) {
+      clearTimeout(fieldCopyTimerRef.current);
+      fieldCopyTimerRef.current = null;
+    }
+    const token: ContactCopyToken = {
+      threadId: contactContextRef.current.threadId,
+      customerId: contactContextRef.current.customerId,
+      liveKey: contactContextRef.current.liveKey,
+      field: fieldKey,
+      value: clean,
+      seq: ++fieldCopySeqRef.current,
+    };
+    const ok = await copyTextToClipboard(clean);
+    const currentCtx = contactContextRef.current;
+    const currentValue =
+      fieldKey === 'phone'
+        ? currentCtx.phone
+        : fieldKey === 'email'
+          ? currentCtx.email
+          : fieldKey === 'address'
+            ? currentCtx.address
+            : clean;
+    if (
+      !shouldApplyContactCopyOutcome(token, {
+        mounted: mountedRef.current,
+        threadId: currentCtx.threadId,
+        customerId: currentCtx.customerId,
+        liveKey: currentCtx.liveKey,
+        value: currentValue,
+        latestSeq: fieldCopySeqRef.current,
+      })
+    ) {
+      return;
+    }
+    if (!ok) {
+      onNotify({text: '复制失败，请手动选中复制。', kind: 'error'});
+      return;
+    }
+    setCopiedFieldKey(fieldKey);
+    fieldCopyTimerRef.current = setTimeout(() => {
+      fieldCopyTimerRef.current = null;
+      if (mountedRef.current && fieldCopySeqRef.current === token.seq) {
+        setCopiedFieldKey('');
+      }
+    }, 1800);
+    onNotify({text: `已复制${label}`, kind: 'success'});
   }
 
   async function handleCopyOption(record: ChatSuggestionRecord, index: number, text: string) {
@@ -308,9 +516,15 @@ export function ChatRightPanel({
   }
 
   async function handleFillOption(record: ChatSuggestionRecord, index: number, text: string) {
-    if (!canShowFillAction || !thread || fillingKey) return;
+    if (!canShowFillAction || !thread || activeFillRef.current) return;
+    const peerJid = thread.peerJid.trim();
+    if (!peerJid) {
+      onNotify({text: '请确认当前 WhatsApp 会话', kind: 'error'});
+      return;
+    }
     const key = `${record.id}:${index}`;
-    const fillTaskId = ++fillTaskIdRef.current;
+    const fillTaskId = beginFillLock('suggestion', key);
+    if (fillTaskId === null) return;
     const token: SuggestionActionToken = {
       threadId: thread.id,
       suggestionId: record.id,
@@ -318,24 +532,23 @@ export function ChatRightPanel({
       opSeq: ++opSeqRef.current,
     };
     const isCurrent = makeActionGuard(token);
-    setFillingKey(key);
     try {
       const result = onFillDesktopComposer
         ? await onFillDesktopComposer({
             threadId: thread.id,
-            peerJid: thread.peerJid,
+            peerJid,
             text,
             targetLang: record.targetLang,
             isStillCurrent: isCurrent,
           })
         : desktopFillFn
           ? await desktopFillFn({
-              ...(thread.peerJid ? {peerJid: thread.peerJid} : {}),
+              peerJid,
               text,
               targetLang: record.targetLang,
             })
           : null;
-      if (result === null || !mountedRef.current) return;
+      if (result === null || !mountedRef.current || fillTaskIdRef.current !== fillTaskId) return;
       const outcome = evaluateFillComposerResult(result);
       if (!outcome.ok) {
         onNotify(outcome.toast);
@@ -347,13 +560,70 @@ export function ChatRightPanel({
         onAdoptSuggestion(record.id, index, isCurrent);
       }
     } catch {
-      if (!isCurrent()) return;
+      if (!mountedRef.current || fillTaskIdRef.current !== fillTaskId || !isCurrent()) return;
       onNotify({text: '未能填入发送框，请改用复制。', kind: 'error'});
     } finally {
-      if (mountedRef.current && fillTaskIdRef.current === fillTaskId) {
-        setFillingKey('');
-      }
+      releaseFillLock(fillTaskId);
     }
+  }
+
+  async function handleFillReply(reply: ChatQuickReply) {
+    if (!canFillQuickReplyTarget || activeFillRef.current) return;
+    const targetPeerJid = liveFillTarget?.peerJid ?? '';
+    if (!targetPeerJid) {
+      onNotify({text: '请先选择 WhatsApp 会话', kind: 'error'});
+      return;
+    }
+    const fillTaskId = beginFillLock('quickReply', reply.id);
+    if (fillTaskId === null) return;
+    try {
+      const result = onFillQuickReply
+        ? await onFillQuickReply({peerJid: targetPeerJid, text: reply.content})
+        : desktopFillFn
+          ? await desktopFillFn({peerJid: targetPeerJid, text: reply.content})
+          : null;
+      if (result === null || !mountedRef.current || fillTaskIdRef.current !== fillTaskId) return;
+      const outcome = evaluateFillComposerResult(result);
+      onNotify(outcome.toast);
+    } catch {
+      if (!mountedRef.current || fillTaskIdRef.current !== fillTaskId) return;
+      onNotify({text: '未能填入发送框，请改用复制。', kind: 'error'});
+    } finally {
+      releaseFillLock(fillTaskId);
+    }
+  }
+
+  function handleAddQuickReplySubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const title = newReplyTitle.trim();
+    const content = newReplyContent.trim();
+    if (!title || !content) return;
+    const next = addQuickReply(chatPrefs.quickReplies, {title, content});
+    const saved = onUpdateChatPrefs({quickReplies: next}, {requirePersistence: true});
+    if (!saved) {
+      const message = '本地存储写入失败，请清理空间后重试。';
+      setQuickReplyError(message);
+      onNotify({text: message, kind: 'error'});
+      return;
+    }
+    setQuickReplyError('');
+    setNewReplyTitle('');
+    setNewReplyContent('');
+    setAddingReply(false);
+    onNotify({text: '已保存快捷话术', kind: 'success'});
+  }
+
+  function handleDeleteQuickReply(id: string) {
+    const next = removeQuickReply(chatPrefs.quickReplies, id);
+    const saved = onUpdateChatPrefs({quickReplies: next}, {requirePersistence: true});
+    if (!saved) {
+      const message = '本地存储写入失败，未能删除话术，请重试。';
+      setQuickReplyError(message);
+      onNotify({text: message, kind: 'error'});
+      return;
+    }
+    setQuickReplyError('');
+    onNotify({text: '已删除话术', kind: 'info'});
   }
 
   function handleIntentKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
@@ -366,6 +636,17 @@ export function ChatRightPanel({
     }
   }
 
+  function handleQuickIntentPill(pill: string) {
+    if (!threadId) return;
+    const current = suggestionDraft.intent.trim();
+    if (!current) {
+      onIntentChange(threadId, pill);
+      return;
+    }
+    if (current.includes(pill)) return;
+    onIntentChange(threadId, `${current}，${pill}`);
+  }
+
   function handleQuickCreateFormSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (threadId && canSubmitCreate) {
@@ -373,169 +654,529 @@ export function ChatRightPanel({
     }
   }
 
-  if (!thread) {
-    if (isLiveMode && liveActiveChat) {
-      const peerTitle = desktopActiveChatDisplayTitle(liveActiveChat);
-      const peerPhone = liveActiveChat.peerPhone.trim() || stripJid(liveActiveChat.peerJid);
-      const statusText = liveActiveChat.isGroup
-        ? '群聊暂不关联客户档案与回复建议。'
-        : liveSyncStatus?.accountStatus === 'pending'
-          ? '等待管理员启用同步，启用后自动匹配客户档案与回复建议。'
-          : liveSyncStatus?.accountStatus === 'disabled'
-            ? '当前账号同步已停用，请联系管理员启用。'
-            : '该对话尚未入库，同步后将自动匹配客户档案与回复建议。';
-      return (
-        <aside className="chat-right-panel" aria-label="客户信息与回复建议">
-          <div className="chat-rp-narrow-head">
-            {onBackToConvo && (
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label="返回实时聊天"
-                onClick={onBackToConvo}
-              >
-                <ArrowLeft size={16} aria-hidden/>
-              </button>
-            )}
-            <span className="chat-rp-narrow-title" title={peerTitle}>
-              {peerTitle}
-            </span>
-          </div>
-
-          <div className="chat-rp-scroll">
-            <section className="chat-rp-section chat-rp-live-peer" aria-label="当前对话">
-              <header className="chat-rp-section-head">
-                <h2>当前对话</h2>
-                {liveActiveChat.isGroup ? (
-                  <span className="chat-tag is-neutral">群聊</span>
-                ) : (
-                  <span className="chat-tag is-warn">待同步</span>
-                )}
-              </header>
-
-              <div className="chat-rp-linked">
-                <div className="chat-rp-customer-name-row">
-                  <strong className="chat-rp-customer-name" title={peerTitle}>
-                    {peerTitle}
-                  </strong>
-                </div>
-
-                {peerPhone && peerPhone !== peerTitle && (
-                  <dl className="chat-rp-meta-list">
-                    <div className="chat-rp-meta-row">
-                      <dt>号码</dt>
-                      <dd className="mono">{peerPhone}</dd>
-                    </div>
-                  </dl>
-                )}
-
-                <p className="chat-rp-empty-line">{statusText}</p>
-
-                {!liveActiveChat.isGroup &&
-                  liveSyncStatus?.accountStatus !== 'pending' &&
-                  liveSyncStatus?.accountStatus !== 'disabled' &&
-                  onRefreshLiveSync && (
-                    <div className="chat-rp-unlinked-actions">
-                      <Btn quiet disabled={refreshingLiveSync} onClick={onRefreshLiveSync}>
-                        {refreshingLiveSync ? '同步中…' : '立即同步'}
-                      </Btn>
-                    </div>
-                  )}
-              </div>
-            </section>
-          </div>
-        </aside>
-      );
-    }
-
-    if (isLiveMode) {
-      const emptyMessage =
-        liveSyncStatus?.waState === 'qr'
-          ? '请先在左侧扫码登录 WhatsApp'
-          : liveSyncStatus?.waState === 'loading' || liveSyncStatus?.waState === 'idle'
-            ? '正在打开 WhatsApp…'
-            : '请在左侧选择对话';
-      return (
-        <aside className="chat-right-panel" aria-label="客户信息与回复建议">
-          <div className="chat-rp-narrow-head">
-            {onBackToConvo && (
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label="返回实时聊天"
-                onClick={onBackToConvo}
-              >
-                <ArrowLeft size={16} aria-hidden/>
-              </button>
-            )}
-            <span className="chat-rp-narrow-title">客户与建议</span>
-          </div>
-          <div className="chat-pane-state">
-            <p>{emptyMessage}</p>
-          </div>
-        </aside>
-      );
-    }
-
-    return (
-      <aside className="chat-right-panel" aria-label="客户信息与回复建议">
-        <div className="chat-pane-state">
-          <p>请选择会话</p>
-        </div>
-      </aside>
-    );
-  }
-
+  const localTime = thread
+    ? resolveCustomerLocalTimeForChat(
+        {
+          isGroup: thread.isGroup,
+          peerPhone: thread.peerPhone,
+          peerJid: thread.peerJid,
+          customerPhone: linkedCustomer?.phone,
+        },
+        new Date(nowMs),
+      )
+    : isLiveMode && liveActiveChat
+      ? resolveCustomerLocalTimeForChat(
+          {
+            isGroup: liveActiveChat.isGroup,
+            peerPhone: liveActiveChat.peerPhone,
+            peerJid: liveActiveChat.peerJid,
+          },
+          new Date(nowMs),
+        )
+      : null;
   const linkedLangLabel = linkedCustomer?.language
     ? chatLanguageLabel(linkedCustomer.language) || linkedCustomer.language
     : '';
   const linkedPreference = [linkedCustomer?.currency, linkedLangLabel].filter(Boolean).join(' · ');
   const showNoteToggle = noteOverflows || noteExpanded;
+  const effectiveWaJid = accountWaJid.trim() || liveSyncStatus?.waJid?.trim() || '';
+  const translateSummary = formatTranslateSettingsSummary(chatPrefs, showTranslations);
+  const translateDurationText = formatTranslateDuration(lastTranslateMs);
+  const ordersSummary = linkedCustomer
+    ? linkedCustomer.recentOrders.length > 0
+      ? `${linkedCustomer.recentOrders.length} 笔`
+      : '暂无'
+    : '暂无';
+  const sessionSummary = linkedNote
+    ? '有备注'
+    : thread?.memberName || (effectiveWaJid ? '已同步' : '暂无');
 
-  return (
-    <aside className="chat-right-panel" aria-label="客户信息与回复建议">
-      <div className="chat-rp-narrow-head">
-        {onBackToConvo && (
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="返回对话"
-            onClick={onBackToConvo}
-          >
-            <ArrowLeft size={16} aria-hidden/>
-          </button>
+  const profileName = linkedCustomer?.name
+    ? linkedCustomer.name
+    : thread
+      ? threadDisplayTitle(thread)
+      : liveActiveChat
+        ? desktopActiveChatDisplayTitle(liveActiveChat)
+        : '';
+
+  const profileSubtitle = linkedCustomer?.contact
+    ? linkedCustomer.contact
+    : thread?.customer?.contact
+      ? thread.customer.contact
+      : thread && thread.peerName && thread.peerName !== profileName
+        ? thread.peerName
+        : '';
+
+  const narrowTitle = profileName || '客户与助手';
+
+  const renderAccordions = () => (
+    <div className="chat-rp-accordions">
+      {/* 1. 近期订单 */}
+      <div className="chat-accordion">
+        <button
+          type="button"
+          className="chat-accordion-trigger"
+          aria-expanded={openAccordions.orders}
+          onClick={() => toggleAccordion('orders')}
+        >
+          <span className="chat-accordion-title">近期订单</span>
+          <span className="chat-accordion-summary">{ordersSummary}</span>
+          <span className="chat-accordion-icon" aria-hidden>
+            {openAccordions.orders ? <Minus size={14}/> : <Plus size={14}/>}
+          </span>
+        </button>
+        {openAccordions.orders && (
+          <div className="chat-accordion-body">
+            {linkedCustomer && linkedCustomer.recentOrders.length > 0 ? (
+              <ul className="chat-rp-order-list">
+                {linkedCustomer.recentOrders.slice(0, 3).map(order => {
+                  const stage = orderStagePresentation(order.stage);
+                  const dateText = formatOrderDate(order.updated);
+                  return (
+                    <li key={order.id} className="chat-rp-order-item">
+                      <div className="chat-rp-order-top">
+                        <Link
+                          to={orderTargetPath(order)}
+                          className="chat-rp-order-link mono"
+                          title={order.number || order.id}
+                        >
+                          {order.number || '未编号'}
+                        </Link>
+                        <span className={`crm-pill-sm is-${stage.tone}`}>{stage.label}</span>
+                      </div>
+                      <div className="chat-rp-order-bottom">
+                        <span className="chat-rp-order-meta">
+                          {dateText}
+                          {order.itemCount > 0 ? ` · ${order.itemCount} 项` : ''}
+                        </span>
+                        <span className="chat-rp-order-amount">
+                          {order.total ? `${order.currency} ${order.total}` : `${order.currency} —`}
+                        </span>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="chat-rp-empty-line">
+                {isThreadLinked ? '暂无历史订单' : '关联客户后展示近期订单'}
+              </p>
+            )}
+          </div>
         )}
-        <span className="chat-rp-narrow-title" title={threadDisplayTitle(thread)}>
-          {threadDisplayTitle(thread)}
-        </span>
       </div>
 
-      <div className="chat-rp-scroll">
-        <section className="chat-rp-section chat-rp-customer" aria-label="客户信息">
-          <header className="chat-rp-section-head">
-            <h2>客户信息</h2>
-            {isThreadLinked && (
-              <div className="chat-rp-head-actions">
-                <Btn
-                  quiet
-                  disabled={linkingCustomer}
-                  onClick={() => onOpenLinkModal(thread)}
-                >
-                  更换
-                </Btn>
-                <Btn
-                  quiet
-                  disabled={linkingCustomer}
-                  onClick={() => onUnlinkCustomer(thread.id)}
-                  title="解除客户关联"
-                >
-                  <LinkBreak size={13} aria-hidden/>
-                  解绑
-                </Btn>
+      {/* 2. 翻译设置 */}
+      <div className="chat-accordion">
+        <button
+          type="button"
+          className="chat-accordion-trigger"
+          aria-expanded={openAccordions.translate}
+          onClick={() => toggleAccordion('translate')}
+        >
+          <span className="chat-accordion-title">翻译设置</span>
+          <span className="chat-accordion-summary" title={translateSummary}>
+            {translateSummary}
+          </span>
+          <span className="chat-accordion-icon" aria-hidden>
+            {openAccordions.translate ? <Minus size={14}/> : <Plus size={14}/>}
+          </span>
+        </button>
+        {openAccordions.translate && (
+          <div className="chat-accordion-body chat-rp-pref-list">
+            <div className="chat-rp-pref-row">
+              <span className="chat-rp-pref-label">接收消息实时翻译</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={showTranslations}
+                aria-label="接收消息实时翻译"
+                className={`chat-switch${showTranslations ? ' is-on' : ''}`}
+                onClick={onToggleShowTranslations}
+              >
+                <span className="chat-switch-thumb"/>
+              </button>
+            </div>
+
+            <div className="chat-rp-pref-row">
+              <span className="chat-rp-pref-label">发送消息实时翻译（回车译发）</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={chatPrefs.sendRealtimeTranslate}
+                aria-label="发送消息实时翻译（回车译发）"
+                className={`chat-switch${chatPrefs.sendRealtimeTranslate ? ' is-on' : ''}`}
+                onClick={() =>
+                  onUpdateChatPrefs({sendRealtimeTranslate: !chatPrefs.sendRealtimeTranslate})
+                }
+              >
+                <span className="chat-switch-thumb"/>
+              </button>
+            </div>
+
+            <label className="chat-rp-pref-row">
+              <span className="chat-rp-pref-label">默认发送语种</span>
+              <select
+                className="chat-rp-pref-select"
+                value={chatPrefs.defaultSendLang}
+                onChange={e =>
+                  onUpdateChatPrefs({
+                    defaultSendLang: e.target.value as ChatDefaultSendLang,
+                  })
+                }
+              >
+                <option value="follow">跟随客户语种</option>
+                {CHAT_FOREIGN_LANGUAGE_OPTIONS.map(option => (
+                  <option key={option.code} value={option.code}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="chat-rp-pref-row">
+              <span className="chat-rp-pref-label">翻译语气</span>
+              <select
+                className="chat-rp-pref-select"
+                value={chatPrefs.translateTone}
+                onChange={e =>
+                  onUpdateChatPrefs({
+                    translateTone: e.target.value as ChatTranslateTone,
+                  })
+                }
+              >
+                {CHAT_TRANSLATE_TONE_OPTIONS.map(option => (
+                  <option key={option.code} value={option.code}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {translateDurationText && (
+              <div className="chat-rp-pref-row is-meta">
+                <span className="chat-rp-pref-label">最近翻译耗时</span>
+                <span className="chat-rp-pref-latency">{translateDurationText}</span>
               </div>
             )}
-          </header>
+          </div>
+        )}
+      </div>
 
+      {/* 3. 快捷话术 */}
+      <div className="chat-accordion">
+        <button
+          type="button"
+          className="chat-accordion-trigger"
+          aria-expanded={openAccordions.quickReplies}
+          onClick={() => toggleAccordion('quickReplies')}
+        >
+          <span className="chat-accordion-title">快捷话术</span>
+          <span className="chat-accordion-summary">{chatPrefs.quickReplies.length} 条</span>
+          <span className="chat-accordion-icon" aria-hidden>
+            {openAccordions.quickReplies ? <Minus size={14}/> : <Plus size={14}/>}
+          </span>
+        </button>
+        {openAccordions.quickReplies && (
+          <div className="chat-accordion-body chat-rp-qr-body">
+            {quickReplyError && (
+              <div className="chat-rp-alert" role="alert">
+                <span>{quickReplyError}</span>
+              </div>
+            )}
+            {chatPrefs.quickReplies.length === 0 ? (
+              <p className="chat-rp-empty-line">暂无快捷话术</p>
+            ) : (
+              <ul className="chat-rp-qr-list">
+                {chatPrefs.quickReplies.map(reply => {
+                  const copied = copiedFieldKey === `qr:${reply.id}`;
+                  const filling =
+                    activeFill?.kind === 'quickReply' && activeFill.key === reply.id;
+                  return (
+                    <li key={reply.id} className="chat-rp-qr-item">
+                      <div className="chat-rp-qr-top">
+                        <strong className="chat-rp-qr-title" title={reply.title}>
+                          {reply.title}
+                        </strong>
+                        <div className="chat-rp-qr-actions">
+                          {canShowFillAction && (
+                            <button
+                              type="button"
+                              className="chat-rp-mini-btn"
+                              disabled={Boolean(activeFill) || !canFillQuickReplyTarget}
+                              title={
+                                !canFillQuickReplyTarget
+                                  ? '请先在左侧选择 WhatsApp 对话'
+                                  : undefined
+                              }
+                              onClick={() => void handleFillReply(reply)}
+                            >
+                              {filling ? '填入中…' : '填入'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="chat-rp-mini-btn"
+                            onClick={() =>
+                              void handleCopyField(`qr:${reply.id}`, reply.content, '话术')
+                            }
+                          >
+                            {copied ? '已复制' : '复制'}
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn chat-rp-qr-del"
+                            aria-label={`删除话术 ${reply.title}`}
+                            title="删除"
+                            onClick={() => handleDeleteQuickReply(reply.id)}
+                          >
+                            <Trash size={13} aria-hidden/>
+                          </button>
+                        </div>
+                      </div>
+                      <p className="chat-rp-qr-preview">{reply.content}</p>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+
+            {addingReply ? (
+              <form className="chat-rp-qr-form" onSubmit={handleAddQuickReplySubmit}>
+                <label className="chat-rp-field">
+                  <span>标题</span>
+                  <input
+                    type="text"
+                    required
+                    maxLength={MAX_QUICK_REPLY_TITLE_LENGTH}
+                    value={newReplyTitle}
+                    onChange={e => setNewReplyTitle(e.target.value)}
+                    placeholder="如：确认付款方式"
+                    autoComplete="off"
+                  />
+                </label>
+                <label className="chat-rp-field">
+                  <span>内容</span>
+                  <textarea
+                    rows={2}
+                    required
+                    maxLength={MAX_QUICK_REPLY_CONTENT_LENGTH}
+                    value={newReplyContent}
+                    onChange={e => setNewReplyContent(e.target.value)}
+                    placeholder="输入常用回复内容…"
+                  />
+                </label>
+                <div className="chat-rp-form-actions">
+                  <Btn
+                    quiet
+                    onClick={() => {
+                      setAddingReply(false);
+                      setNewReplyTitle('');
+                      setNewReplyContent('');
+                      setQuickReplyError('');
+                    }}
+                  >
+                    取消
+                  </Btn>
+                  <Btn
+                    type="submit"
+                    className="chat-rp-outline-btn"
+                    disabled={!newReplyTitle.trim() || !newReplyContent.trim()}
+                  >
+                    保存话术
+                  </Btn>
+                </div>
+              </form>
+            ) : (
+              chatPrefs.quickReplies.length < MAX_QUICK_REPLIES && (
+                <button
+                  type="button"
+                  className="chat-rp-add-qr-btn"
+                  onClick={() => setAddingReply(true)}
+                >
+                  <Plus size={13} aria-hidden/>
+                  <span>新增话术</span>
+                </button>
+              )
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* 4. 会话与备注 */}
+      <div className="chat-accordion">
+        <button
+          type="button"
+          className="chat-accordion-trigger"
+          aria-expanded={openAccordions.session}
+          onClick={() => toggleAccordion('session')}
+        >
+          <span className="chat-accordion-title">会话与备注</span>
+          <span className="chat-accordion-summary">{sessionSummary}</span>
+          <span className="chat-accordion-icon" aria-hidden>
+            {openAccordions.session ? <Minus size={14}/> : <Plus size={14}/>}
+          </span>
+        </button>
+        {openAccordions.session && (
+          <div className="chat-accordion-body chat-rp-session-body">
+            {linkedNote && (
+              <div className="chat-rp-note">
+                <span className="chat-rp-note-label">内部备注</span>
+                <p
+                  ref={noteRef}
+                  className={`chat-rp-note-text pre-wrap${noteExpanded ? '' : ' is-clamped'}`}
+                >
+                  {linkedNote}
+                </p>
+                {showNoteToggle && (
+                  <button
+                    type="button"
+                    className="chat-rp-inline-toggle"
+                    onClick={() => setNoteExpanded(prev => !prev)}
+                  >
+                    {noteExpanded ? '收起' : '展开全部'}
+                  </button>
+                )}
+              </div>
+            )}
+
+            <dl className="chat-rp-meta-list">
+              {effectiveWaJid && (
+                <div className="chat-rp-meta-row">
+                  <dt>账号</dt>
+                  <dd className="mono chat-rp-jid-value" title={effectiveWaJid}>
+                    {effectiveWaJid}
+                  </dd>
+                </div>
+              )}
+              {thread?.memberName && (
+                <div className="chat-rp-meta-row">
+                  <dt>业务员</dt>
+                  <dd>{thread.memberName}</dd>
+                </div>
+              )}
+              {thread?.detectedLang && (
+                <div className="chat-rp-meta-row">
+                  <dt>语种</dt>
+                  <dd>{chatLanguageLabel(thread.detectedLang) || thread.detectedLang}</dd>
+                </div>
+              )}
+            </dl>
+
+            {!linkedNote && !effectiveWaJid && !thread?.memberName && (
+              <p className="chat-rp-empty-line">暂无会话详情</p>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  const renderContactTab = () => {
+    if (!thread) {
+      if (isLiveMode && liveActiveChat) {
+        const peerTitle = desktopActiveChatDisplayTitle(liveActiveChat);
+        const peerPhone = liveActiveChat.peerPhone.trim() || stripJid(liveActiveChat.peerJid);
+        const statusText = liveActiveChat.isGroup
+          ? '群聊暂不关联客户档案与回复建议。'
+          : liveSyncStatus?.accountStatus === 'pending'
+            ? '等待管理员启用同步，启用后自动匹配客户档案与回复建议。'
+            : liveSyncStatus?.accountStatus === 'disabled'
+              ? '当前账号同步已停用，请联系管理员启用。'
+              : '该对话尚未入库，同步后将自动匹配客户档案与回复建议。';
+
+        return (
+          <>
+            <section className="chat-rp-profile" aria-label="当前对话">
+              <div className="chat-rp-profile-top">
+                <span
+                  className={`chat-avatar is-lg is-tone-${avatarToneIndex(peerTitle)}`}
+                  aria-hidden
+                >
+                  {avatarInitials(peerTitle)}
+                </span>
+                <div className="chat-rp-profile-heading">
+                  <div className="chat-rp-profile-name-row">
+                    <strong className="chat-rp-customer-name" title={peerTitle}>
+                      {peerTitle}
+                    </strong>
+                    {liveActiveChat.isGroup ? (
+                      <span className="chat-tag is-neutral">群聊</span>
+                    ) : (
+                      <span className="chat-tag is-warn">待同步</span>
+                    )}
+                  </div>
+                  {localTime && (
+                    <div className="chat-tz-pill" title={`当地时区：${localTime.timeZone}`}>
+                      {localTime.isDaytime ? <Sun size={13} aria-hidden/> : <Moon size={13} aria-hidden/>}
+                      <span>{localTime.fullLabel}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {peerPhone && (
+                <div className="chat-rp-contact-rows">
+                  <div className="chat-rp-contact-row">
+                    <Phone size={14} className="chat-rp-contact-icon" aria-hidden/>
+                    <span className="chat-rp-contact-val mono">{peerPhone}</span>
+                    <button
+                      type="button"
+                      className="icon-btn chat-rp-copy-btn"
+                      aria-label="复制号码"
+                      onClick={() => void handleCopyField('phone', peerPhone, '号码')}
+                    >
+                      {copiedFieldKey === 'phone' ? (
+                        <Check size={13} aria-hidden/>
+                      ) : (
+                        <Copy size={13} aria-hidden/>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <p className="chat-rp-empty-line">{statusText}</p>
+
+              {!liveActiveChat.isGroup &&
+                liveSyncStatus?.accountStatus !== 'pending' &&
+                liveSyncStatus?.accountStatus !== 'disabled' &&
+                onRefreshLiveSync && (
+                  <div className="chat-rp-unlinked-actions">
+                    <Btn quiet disabled={refreshingLiveSync} onClick={onRefreshLiveSync}>
+                      {refreshingLiveSync ? '同步中…' : '立即同步'}
+                    </Btn>
+                  </div>
+                )}
+            </section>
+            {renderAccordions()}
+          </>
+        );
+      }
+
+      const emptyMessage = isLiveMode
+        ? liveSyncStatus?.waState === 'qr'
+          ? '请先在左侧扫码登录 WhatsApp'
+          : liveSyncStatus?.waState === 'loading' || liveSyncStatus?.waState === 'idle'
+            ? '正在打开 WhatsApp…'
+            : '请在左侧选择对话'
+        : '请选择会话';
+
+      return (
+        <>
+          <div className="chat-rp-empty-box">
+            <p className="chat-rp-empty-line">{emptyMessage}</p>
+          </div>
+          {renderAccordions()}
+        </>
+      );
+    }
+
+    const displayPhone = linkedCustomer?.phone?.trim() || thread.peerPhone.trim() || stripJid(thread.peerJid);
+
+    return (
+      <>
+        <section className="chat-rp-profile" aria-label="客户信息">
           {contextError && (
             <div className="chat-rp-alert" role="alert">
               <span>{contextError}</span>
@@ -545,541 +1186,584 @@ export function ChatRightPanel({
             </div>
           )}
 
-          {contextLoading && !linkedCustomer && (isThreadLinked || !effectiveContext) ? (
+          <div className="chat-rp-profile-top">
+            <span
+              className={`chat-avatar is-lg is-tone-${avatarToneIndex(profileName)}`}
+              aria-hidden
+            >
+              {avatarInitials(profileName)}
+            </span>
+            <div className="chat-rp-profile-heading">
+              <div className="chat-rp-profile-name-row">
+                {isThreadLinked && phase3.enabled && (linkedCustomer?.name || thread.customer?.name) ? (
+                  <Link
+                    className="chat-rp-customer-name"
+                    to="/customers"
+                    title={linkedCustomer?.name || thread.customer?.name}
+                  >
+                    {linkedCustomer?.name || thread.customer?.name}
+                  </Link>
+                ) : (
+                  <strong className="chat-rp-customer-name" title={profileName}>
+                    {profileName}
+                  </strong>
+                )}
+              </div>
+              {profileSubtitle && <span className="chat-rp-profile-sub">{profileSubtitle}</span>}
+              {localTime && (
+                <div className="chat-tz-pill" title={`当地时区：${localTime.timeZone}`}>
+                  {localTime.isDaytime ? <Sun size={13} aria-hidden/> : <Moon size={13} aria-hidden/>}
+                  <span>{localTime.fullLabel}</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {contextLoading && !linkedCustomer && (isThreadLinked || !effectiveContext) && (
             <div className="chat-rp-muted-state" role="status">
               正在读取客户信息…
             </div>
-          ) : isThreadLinked ? (
-            linkedCustomer ? (
-              <div className="chat-rp-linked">
-                <div className="chat-rp-customer-name-row">
-                  {phase3.enabled ? (
-                    <Link className="chat-rp-customer-name" to="/customers" title={linkedCustomer.name}>
-                      {linkedCustomer.name}
-                    </Link>
-                  ) : (
-                    <strong className="chat-rp-customer-name" title={linkedCustomer.name}>
-                      {linkedCustomer.name}
-                    </strong>
-                  )}
-                </div>
+          )}
 
-                {(linkedCustomer.contact ||
-                  linkedCustomer.phone ||
-                  linkedCustomer.email ||
-                  linkedCustomer.address ||
-                  linkedPreference) && (
-                  <dl className="chat-rp-meta-list">
-                    {linkedCustomer.contact && (
-                      <div className="chat-rp-meta-row">
-                        <dt>联系人</dt>
-                        <dd>{linkedCustomer.contact}</dd>
-                      </div>
-                    )}
-                    {linkedCustomer.phone && (
-                      <div className="chat-rp-meta-row">
-                        <dt>电话</dt>
-                        <dd className="mono">{linkedCustomer.phone}</dd>
-                      </div>
-                    )}
-                    {linkedCustomer.email && (
-                      <div className="chat-rp-meta-row">
-                        <dt>邮箱</dt>
-                        <dd>{linkedCustomer.email}</dd>
-                      </div>
-                    )}
-                    {linkedCustomer.address && (
-                      <div className="chat-rp-meta-row">
-                        <dt>地址</dt>
-                        <dd>{linkedCustomer.address}</dd>
-                      </div>
-                    )}
-                    {linkedPreference && (
-                      <div className="chat-rp-meta-row">
-                        <dt>偏好</dt>
-                        <dd>{linkedPreference}</dd>
-                      </div>
-                    )}
-                  </dl>
-                )}
-
-                {linkedNote && (
-                  <div className="chat-rp-note">
-                    <span className="chat-rp-note-label">内部备注</span>
-                    <p
-                      ref={noteRef}
-                      className={`chat-rp-note-text pre-wrap${noteExpanded ? '' : ' is-clamped'}`}
-                    >
-                      {linkedNote}
-                    </p>
-                    {showNoteToggle && (
-                      <button
-                        type="button"
-                        className="chat-rp-inline-toggle"
-                        onClick={() => setNoteExpanded(prev => !prev)}
-                      >
-                        {noteExpanded ? '收起' : '展开全部'}
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                <div className="chat-rp-orders">
-                  <div className="chat-rp-subhead">
-                    <span>最近订单</span>
-                    {linkedCustomer.recentOrders.length > 0 && (
-                      <span className="chat-rp-subcount">{linkedCustomer.recentOrders.length} 笔</span>
-                    )}
-                  </div>
-                  {linkedCustomer.recentOrders.length === 0 ? (
-                    <p className="chat-rp-empty-line">暂无历史订单</p>
-                  ) : (
-                    <ul className="chat-rp-order-list">
-                      {linkedCustomer.recentOrders.slice(0, 3).map(order => {
-                        const stage = orderStagePresentation(order.stage);
-                        const dateText = formatOrderDate(order.updated);
-                        return (
-                          <li key={order.id} className="chat-rp-order-item">
-                            <div className="chat-rp-order-top">
-                              <Link
-                                to={orderTargetPath(order)}
-                                className="chat-rp-order-link mono"
-                                title={order.number || order.id}
-                              >
-                                {order.number || '未编号'}
-                              </Link>
-                              <span className={`crm-pill-sm is-${stage.tone}`}>{stage.label}</span>
-                            </div>
-                            <div className="chat-rp-order-bottom">
-                              <span className="chat-rp-order-meta">
-                                {dateText}
-                                {order.itemCount > 0 ? ` · ${order.itemCount} 项` : ''}
-                              </span>
-                              <span className="chat-rp-order-amount">
-                                {order.total ? `${order.currency} ${order.total}` : `${order.currency} —`}
-                              </span>
-                            </div>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div className="chat-rp-linked">
-                {thread.customer?.name && (
-                  <div className="chat-rp-customer-name-row">
-                    {phase3.enabled ? (
-                      <Link className="chat-rp-customer-name" to="/customers" title={thread.customer.name}>
-                        {thread.customer.name}
-                      </Link>
+          {(displayPhone || linkedCustomer?.email || linkedCustomer?.address || linkedPreference) && (
+            <div className="chat-rp-contact-rows">
+              {displayPhone && (
+                <div className="chat-rp-contact-row">
+                  <Phone size={14} className="chat-rp-contact-icon" aria-hidden/>
+                  <span className="chat-rp-contact-val mono" title={displayPhone}>
+                    {displayPhone}
+                  </span>
+                  <button
+                    type="button"
+                    className="icon-btn chat-rp-copy-btn"
+                    aria-label="复制电话"
+                    onClick={() => void handleCopyField('phone', displayPhone, '电话')}
+                  >
+                    {copiedFieldKey === 'phone' ? (
+                      <Check size={13} aria-hidden/>
                     ) : (
-                      <strong className="chat-rp-customer-name" title={thread.customer.name}>
-                        {thread.customer.name}
-                      </strong>
+                      <Copy size={13} aria-hidden/>
                     )}
-                  </div>
-                )}
-                {!contextError && (
-                  <p className="chat-rp-empty-line">暂未读取到客户详情</p>
-                )}
-              </div>
-            )
-          ) : (
-            <div className="chat-rp-unlinked">
-              {candidates.length > 0 && (
-                <div className="chat-rp-candidates">
-                  <div className="chat-rp-subhead">
-                    <span>号码匹配</span>
-                    <span className="chat-rp-subcount">{candidates.length} 位</span>
-                  </div>
-                  <ul className="chat-rp-candidate-list">
-                    {candidates.map(candidate => (
-                      <li key={candidate.id} className="chat-rp-candidate-item">
-                        <div className="chat-rp-candidate-info">
-                          <strong title={candidate.name}>{candidate.name}</strong>
-                          {(candidate.contact || candidate.phone) && (
-                            <span>
-                              {[candidate.contact, candidate.phone].filter(Boolean).join(' · ')}
-                            </span>
-                          )}
-                        </div>
-                        <Btn
-                          disabled={linkingCustomer || quickCustomerDraft.submitting}
-                          onClick={() => onQuickLinkCandidate(thread.id, candidate.id)}
-                        >
-                          关联
-                        </Btn>
-                      </li>
-                    ))}
-                  </ul>
+                  </button>
                 </div>
               )}
-
-              {!quickCustomerDraft.open ? (
-                <div className="chat-rp-unlinked-actions">
-                  <Btn
-                    disabled={linkingCustomer}
-                    onClick={() => onOpenQuickCustomer(thread.id, thread.peerPhone)}
+              {linkedCustomer?.email && (
+                <div className="chat-rp-contact-row">
+                  <EnvelopeSimple size={14} className="chat-rp-contact-icon" aria-hidden/>
+                  <span className="chat-rp-contact-val" title={linkedCustomer.email}>
+                    {linkedCustomer.email}
+                  </span>
+                  <button
+                    type="button"
+                    className="icon-btn chat-rp-copy-btn"
+                    aria-label="复制邮箱"
+                    onClick={() => void handleCopyField('email', linkedCustomer.email, '邮箱')}
                   >
-                    <UserPlus size={14} aria-hidden/>
-                    一键建档
-                  </Btn>
-                  <Btn
-                    quiet
-                    disabled={linkingCustomer}
-                    onClick={() => onOpenLinkModal(thread)}
-                  >
-                    <LinkSimple size={14} aria-hidden/>
-                    关联已有客户
-                  </Btn>
+                    {copiedFieldKey === 'email' ? (
+                      <Check size={13} aria-hidden/>
+                    ) : (
+                      <Copy size={13} aria-hidden/>
+                    )}
+                  </button>
                 </div>
-              ) : (
-                <form
-                  className="chat-rp-quick-form"
-                  onSubmit={handleQuickCreateFormSubmit}
-                  aria-label="快速建档"
-                >
-                  <div className="chat-rp-subhead">
-                    <span>新建并关联客户</span>
-                    <button
-                      type="button"
-                      className="chat-rp-inline-toggle"
-                      disabled={quickCustomerDraft.submitting}
-                      onClick={() => onCloseQuickCustomer(thread.id)}
-                    >
-                      收起
-                    </button>
-                  </div>
+              )}
+              {linkedCustomer?.address && (
+                <div className="chat-rp-contact-row">
+                  <MapPin size={14} className="chat-rp-contact-icon" aria-hidden/>
+                  <span className="chat-rp-contact-val" title={linkedCustomer.address}>
+                    {linkedCustomer.address}
+                  </span>
+                  <button
+                    type="button"
+                    className="icon-btn chat-rp-copy-btn"
+                    aria-label="复制地址"
+                    onClick={() => void handleCopyField('address', linkedCustomer.address, '地址')}
+                  >
+                    {copiedFieldKey === 'address' ? (
+                      <Check size={13} aria-hidden/>
+                    ) : (
+                      <Copy size={13} aria-hidden/>
+                    )}
+                  </button>
+                </div>
+              )}
+              {linkedPreference && (
+                <div className="chat-rp-contact-row">
+                  <Globe size={14} className="chat-rp-contact-icon" aria-hidden/>
+                  <span className="chat-rp-contact-val">{linkedPreference}</span>
+                </div>
+              )}
+            </div>
+          )}
 
-                  {quickCustomerDraft.error && (
-                    <div className="chat-rp-alert" role="alert">
-                      <span>{quickCustomerDraft.error}</span>
-                      {quickCustomerDraft.duplicateConflict && (
-                        <Btn
-                          quiet
-                          disabled={linkingCustomer}
-                          onClick={() => onOpenLinkModal(thread)}
-                        >
-                          关联已有客户
-                        </Btn>
+          {/* Chatwoot 风格圆角方形快捷操作行 */}
+          <div className="chat-rp-quick-actions" role="group" aria-label="快捷操作">
+            {isThreadLinked ? (
+              <>
+                <button
+                  type="button"
+                  className="chat-rp-action-tile"
+                  disabled={linkingCustomer}
+                  onClick={() => onOpenLinkModal(thread)}
+                >
+                  <ArrowsLeftRight size={15} aria-hidden/>
+                  <span>更换客户</span>
+                </button>
+                <button
+                  type="button"
+                  className="chat-rp-action-tile is-danger"
+                  disabled={linkingCustomer}
+                  onClick={() => onUnlinkCustomer(thread.id)}
+                >
+                  <LinkBreak size={15} aria-hidden/>
+                  <span>解绑</span>
+                </button>
+                {phase3.enabled && (
+                  <Link className="chat-rp-action-tile" to="/customers">
+                    <ArrowSquareOut size={15} aria-hidden/>
+                    <span>去客户页</span>
+                  </Link>
+                )}
+                <Link className="chat-rp-action-tile" to="/orders/new">
+                  <PlusCircle size={15} aria-hidden/>
+                  <span>新建订单</span>
+                </Link>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className={`chat-rp-action-tile${quickCustomerDraft.open ? ' is-active' : ''}`}
+                  disabled={linkingCustomer}
+                  onClick={() =>
+                    quickCustomerDraft.open
+                      ? onCloseQuickCustomer(thread.id)
+                      : onOpenQuickCustomer(thread.id, thread.peerPhone)
+                  }
+                >
+                  <UserPlus size={15} aria-hidden/>
+                  <span>一键建档</span>
+                </button>
+                <button
+                  type="button"
+                  className="chat-rp-action-tile"
+                  disabled={linkingCustomer}
+                  onClick={() => onOpenLinkModal(thread)}
+                >
+                  <LinkSimple size={15} aria-hidden/>
+                  <span>关联客户</span>
+                </button>
+                <button
+                  type="button"
+                  className="chat-rp-action-tile"
+                  disabled={!displayPhone}
+                  onClick={() => void handleCopyField('phone', displayPhone, '号码')}
+                >
+                  {copiedFieldKey === 'phone' ? (
+                    <Check size={15} aria-hidden/>
+                  ) : (
+                    <Copy size={15} aria-hidden/>
+                  )}
+                  <span>复制号码</span>
+                </button>
+                <button
+                  type="button"
+                  className="chat-rp-action-tile"
+                  onClick={() => setActiveTab('copilot')}
+                >
+                  <ChatCenteredText size={15} aria-hidden/>
+                  <span>Copilot</span>
+                </button>
+              </>
+            )}
+          </div>
+
+          {!isThreadLinked && candidates.length > 0 && (
+            <div className="chat-rp-candidates">
+              <div className="chat-rp-subhead">
+                <span>号码匹配</span>
+                <span className="chat-rp-subcount">{candidates.length} 位</span>
+              </div>
+              <ul className="chat-rp-candidate-list">
+                {candidates.map(candidate => (
+                  <li key={candidate.id} className="chat-rp-candidate-item">
+                    <div className="chat-rp-candidate-info">
+                      <strong title={candidate.name}>{candidate.name}</strong>
+                      {(candidate.contact || candidate.phone) && (
+                        <span>
+                          {[candidate.contact, candidate.phone].filter(Boolean).join(' · ')}
+                        </span>
                       )}
                     </div>
-                  )}
+                    <Btn
+                      disabled={linkingCustomer || quickCustomerDraft.submitting}
+                      onClick={() => onQuickLinkCandidate(thread.id, candidate.id)}
+                    >
+                      关联
+                    </Btn>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
-                  <label className="chat-rp-field">
-                    <span>客户名称</span>
-                    <input
-                      type="text"
-                      required
-                      value={quickCustomerDraft.name}
-                      disabled={quickCustomerDraft.submitting}
-                      onChange={e =>
-                        onQuickCustomerChange(thread.id, {name: e.target.value}, thread.peerPhone)
-                      }
-                      placeholder="输入客户或公司名称"
-                      autoComplete="off"
-                    />
-                    {nameOverLimit && (
-                      <small className="chat-rp-field-error">
-                        客户名称最多 {MAX_QUICK_CUSTOMER_NAME_CODE_POINTS} 个字
-                      </small>
-                    )}
-                  </label>
+          {!isThreadLinked && quickCustomerDraft.open && (
+            <form
+              className="chat-rp-quick-form"
+              onSubmit={handleQuickCreateFormSubmit}
+              aria-label="快速建档"
+            >
+              <div className="chat-rp-subhead">
+                <span>新建并关联客户</span>
+                <button
+                  type="button"
+                  className="chat-rp-inline-toggle"
+                  disabled={quickCustomerDraft.submitting}
+                  onClick={() => onCloseQuickCustomer(thread.id)}
+                >
+                  收起
+                </button>
+              </div>
 
-                  <div className="chat-rp-field-grid">
-                    <label className="chat-rp-field">
-                      <span>联系人</span>
-                      <input
-                        type="text"
-                        value={quickCustomerDraft.contact}
-                        disabled={quickCustomerDraft.submitting}
-                        onChange={e =>
-                          onQuickCustomerChange(
-                            thread.id,
-                            {contact: e.target.value},
-                            thread.peerPhone,
-                          )
-                        }
-                        placeholder="选填"
-                        autoComplete="off"
-                      />
-                    </label>
-                    <label className="chat-rp-field">
-                      <span>电话</span>
-                      <input
-                        type="tel"
-                        value={quickCustomerDraft.phone}
-                        disabled={quickCustomerDraft.submitting}
-                        onChange={e =>
-                          onQuickCustomerChange(
-                            thread.id,
-                            {phone: e.target.value},
-                            thread.peerPhone,
-                          )
-                        }
-                        placeholder="选填"
-                        autoComplete="off"
-                      />
-                    </label>
-                  </div>
-
-                  <div className="chat-rp-field-grid">
-                    <label className="chat-rp-field">
-                      <span>常用语种</span>
-                      <select
-                        value={quickCustomerDraft.language}
-                        disabled={quickCustomerDraft.submitting}
-                        onChange={e =>
-                          onQuickCustomerChange(
-                            thread.id,
-                            {language: e.target.value as '' | Language},
-                            thread.peerPhone,
-                          )
-                        }
-                      >
-                        <option value="">不指定</option>
-                        {QUICK_CUSTOMER_LANGUAGE_OPTIONS.map(option => (
-                          <option key={option.code} value={option.code}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="chat-rp-field">
-                      <span>常用币种</span>
-                      <select
-                        value={quickCustomerDraft.currency}
-                        disabled={quickCustomerDraft.submitting}
-                        onChange={e =>
-                          onQuickCustomerChange(
-                            thread.id,
-                            {currency: e.target.value},
-                            thread.peerPhone,
-                          )
-                        }
-                      >
-                        <option value="">不指定</option>
-                        {QUICK_CUSTOMER_CURRENCY_OPTIONS.map(option => (
-                          <option key={option.code} value={option.code}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-
-                  <label className="chat-rp-field">
-                    <span>内部备注</span>
-                    <textarea
-                      rows={2}
-                      value={quickCustomerDraft.note}
-                      disabled={quickCustomerDraft.submitting}
-                      onChange={e =>
-                        onQuickCustomerChange(thread.id, {note: e.target.value}, thread.peerPhone)
-                      }
-                      placeholder="选填客户来源、偏好等"
-                    />
-                    {noteOverLimit ? (
-                      <small className="chat-rp-field-error" role="alert">
-                        备注最多 {MAX_QUICK_CUSTOMER_NOTE_LENGTH} 字，当前 {noteLength} /{' '}
-                        {MAX_QUICK_CUSTOMER_NOTE_LENGTH}（超出{' '}
-                        {noteLength - MAX_QUICK_CUSTOMER_NOTE_LENGTH}）
-                      </small>
-                    ) : noteNearLimit ? (
-                      <small className="chat-rp-field-count">
-                        {noteLength} / {MAX_QUICK_CUSTOMER_NOTE_LENGTH}
-                      </small>
-                    ) : null}
-                  </label>
-
-                  <div className="chat-rp-form-actions">
+              {quickCustomerDraft.error && (
+                <div className="chat-rp-alert" role="alert">
+                  <span>{quickCustomerDraft.error}</span>
+                  {quickCustomerDraft.duplicateConflict && (
                     <Btn
                       quiet
-                      disabled={quickCustomerDraft.submitting}
+                      disabled={linkingCustomer}
                       onClick={() => onOpenLinkModal(thread)}
                     >
                       关联已有客户
                     </Btn>
-                    <Btn
-                      type="submit"
-                      className="chat-rp-outline-btn"
-                      disabled={!canSubmitCreate}
-                    >
-                      {quickCustomerDraft.submitting ? '保存中…' : '建档并关联'}
-                    </Btn>
-                  </div>
-                </form>
+                  )}
+                </div>
               )}
-            </div>
+
+              <label className="chat-rp-field">
+                <span>客户名称</span>
+                <input
+                  type="text"
+                  required
+                  value={quickCustomerDraft.name}
+                  disabled={quickCustomerDraft.submitting}
+                  onChange={e =>
+                    onQuickCustomerChange(thread.id, {name: e.target.value}, thread.peerPhone)
+                  }
+                  placeholder="输入客户或公司名称"
+                  autoComplete="off"
+                />
+                {nameOverLimit && (
+                  <small className="chat-rp-field-error">
+                    客户名称最多 {MAX_QUICK_CUSTOMER_NAME_CODE_POINTS} 个字
+                  </small>
+                )}
+              </label>
+
+              <div className="chat-rp-field-grid">
+                <label className="chat-rp-field">
+                  <span>联系人</span>
+                  <input
+                    type="text"
+                    value={quickCustomerDraft.contact}
+                    disabled={quickCustomerDraft.submitting}
+                    onChange={e =>
+                      onQuickCustomerChange(thread.id, {contact: e.target.value}, thread.peerPhone)
+                    }
+                    placeholder="选填"
+                    autoComplete="off"
+                  />
+                </label>
+                <label className="chat-rp-field">
+                  <span>电话</span>
+                  <input
+                    type="tel"
+                    value={quickCustomerDraft.phone}
+                    disabled={quickCustomerDraft.submitting}
+                    onChange={e =>
+                      onQuickCustomerChange(thread.id, {phone: e.target.value}, thread.peerPhone)
+                    }
+                    placeholder="选填"
+                    autoComplete="off"
+                  />
+                </label>
+              </div>
+
+              <div className="chat-rp-field-grid">
+                <label className="chat-rp-field">
+                  <span>常用语种</span>
+                  <select
+                    value={quickCustomerDraft.language}
+                    disabled={quickCustomerDraft.submitting}
+                    onChange={e =>
+                      onQuickCustomerChange(
+                        thread.id,
+                        {language: e.target.value as '' | Language},
+                        thread.peerPhone,
+                      )
+                    }
+                  >
+                    <option value="">不指定</option>
+                    {QUICK_CUSTOMER_LANGUAGE_OPTIONS.map(option => (
+                      <option key={option.code} value={option.code}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="chat-rp-field">
+                  <span>常用币种</span>
+                  <select
+                    value={quickCustomerDraft.currency}
+                    disabled={quickCustomerDraft.submitting}
+                    onChange={e =>
+                      onQuickCustomerChange(thread.id, {currency: e.target.value}, thread.peerPhone)
+                    }
+                  >
+                    <option value="">不指定</option>
+                    {QUICK_CUSTOMER_CURRENCY_OPTIONS.map(option => (
+                      <option key={option.code} value={option.code}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <label className="chat-rp-field">
+                <span>内部备注</span>
+                <textarea
+                  rows={2}
+                  value={quickCustomerDraft.note}
+                  disabled={quickCustomerDraft.submitting}
+                  onChange={e =>
+                    onQuickCustomerChange(thread.id, {note: e.target.value}, thread.peerPhone)
+                  }
+                  placeholder="选填客户来源、偏好等"
+                />
+                {noteOverLimit ? (
+                  <small className="chat-rp-field-error" role="alert">
+                    备注最多 {MAX_QUICK_CUSTOMER_NOTE_LENGTH} 字，当前 {noteLength} /{' '}
+                    {MAX_QUICK_CUSTOMER_NOTE_LENGTH}（超出{' '}
+                    {noteLength - MAX_QUICK_CUSTOMER_NOTE_LENGTH}）
+                  </small>
+                ) : noteNearLimit ? (
+                  <small className="chat-rp-field-count">
+                    {noteLength} / {MAX_QUICK_CUSTOMER_NOTE_LENGTH}
+                  </small>
+                ) : null}
+              </label>
+
+              <div className="chat-rp-form-actions">
+                <Btn
+                  quiet
+                  disabled={quickCustomerDraft.submitting}
+                  onClick={() => onOpenLinkModal(thread)}
+                >
+                  关联已有客户
+                </Btn>
+                <Btn
+                  type="submit"
+                  className="chat-rp-outline-btn"
+                  disabled={!canSubmitCreate}
+                >
+                  {quickCustomerDraft.submitting ? '保存中…' : '建档并关联'}
+                </Btn>
+              </div>
+            </form>
           )}
         </section>
 
-        <section className="chat-rp-section chat-rp-suggest" aria-label="回复建议">
-          <header className="chat-rp-section-head">
-            <h2>回复建议</h2>
-            {recentSuggestions.length > 1 && visibleSuggestion && (
-              <select
-                className="chat-rp-history-select"
-                aria-label="切换历史建议"
-                value={visibleSuggestion.id}
-                onChange={e => onSelectSuggestion(thread.id, e.target.value)}
-              >
-                {recentSuggestions.map((record, index) => (
-                  <option key={record.id} value={record.id}>
-                    {formatSuggestionHistoryLabel(record, index)}
-                  </option>
-                ))}
-              </select>
-            )}
-          </header>
+        {renderAccordions()}
+      </>
+    );
+  };
 
-          <div className="chat-rp-suggest-composer">
-            <textarea
-              className="chat-rp-intent-input"
-              rows={2}
-              value={suggestionDraft.intent}
-              onChange={e => onIntentChange(thread.id, e.target.value)}
-              onKeyDown={handleIntentKeyDown}
-              placeholder="可选：说交期 12 天，问要多少数量…"
-              aria-label="回复意图"
-            />
+  const renderCopilotTab = () => {
+    if (!thread) {
+      const msg =
+        isLiveMode && liveActiveChat
+          ? liveActiveChat.isGroup
+            ? '群聊暂不提供外贸回复建议。'
+            : '当前对话尚未入库，同步完成后自动启用外贸回复建议。'
+          : '请在左侧选择会话后使用回复建议。';
+      return (
+        <div className="chat-pane-state">
+          <p>{msg}</p>
+        </div>
+      );
+    }
 
-            {intentCodePoints > 0 && (
-              <div
-                className={`chat-rp-intent-count${intentOverLimit ? ' is-over' : intentNearLimit ? ' is-near' : ''}`}
-                aria-live={intentOverLimit ? 'polite' : undefined}
-              >
-                {intentOverLimit
-                  ? `${intentCodePoints} / ${MAX_SUGGESTION_INTENT_CODE_POINTS}，已超出上限`
-                  : `${intentCodePoints} / ${MAX_SUGGESTION_INTENT_CODE_POINTS}`}
-              </div>
-            )}
+    return (
+      <section className="chat-rp-section chat-rp-copilot" aria-label="回复建议">
+        <header className="chat-rp-section-head">
+          <h2>回复建议</h2>
+          {recentSuggestions.length > 1 && visibleSuggestion && (
+            <select
+              className="chat-rp-history-select"
+              aria-label="切换历史建议"
+              value={visibleSuggestion.id}
+              onChange={e => onSelectSuggestion(thread.id, e.target.value)}
+            >
+              {recentSuggestions.map((record, index) => (
+                <option key={record.id} value={record.id}>
+                  {formatSuggestionHistoryLabel(record, index)}
+                </option>
+              ))}
+            </select>
+          )}
+        </header>
 
-            <div className="chat-rp-suggest-controls">
-              <select
-                className="chat-rp-lang-select"
-                aria-label="建议目标语种"
-                value={targetLang}
-                disabled={suggestionDraft.generating}
-                onChange={e =>
-                  onTargetLangChange(thread.id, e.target.value as ChatForeignLanguage)
-                }
-              >
-                {CHAT_FOREIGN_LANGUAGE_OPTIONS.map(option => (
-                  <option key={option.code} value={option.code}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
+        <div className="chat-rp-intent-pills" role="group" aria-label="外贸常用回复意图">
+          {COPILOT_QUICK_INTENTS.map(pill => (
+            <button
+              key={pill}
+              type="button"
+              className="chat-rp-intent-pill"
+              disabled={suggestionDraft.generating}
+              onClick={() => handleQuickIntentPill(pill)}
+            >
+              {pill}
+            </button>
+          ))}
+        </div>
 
-              <div className="chat-rp-suggest-btns">
-                {suggestionDraft.generating ? (
-                  <>
-                    <span className="chat-rp-generating-label" role="status">
-                      生成中…
-                    </span>
-                    <Btn quiet onClick={() => onCancelGenerate(thread.id)}>
-                      取消
-                    </Btn>
-                  </>
-                ) : (
-                  <Btn
-                    className="chat-rp-ink-btn"
-                    disabled={!canGenerate}
-                    onClick={() => onGenerateSuggestions(thread.id, targetLang)}
-                    title="生成建议（Ctrl+Enter）"
-                  >
-                    生成建议
-                  </Btn>
-                )}
-              </div>
+        <div className="chat-rp-suggest-composer">
+          <textarea
+            className="chat-rp-intent-input"
+            rows={2}
+            value={suggestionDraft.intent}
+            onChange={e => onIntentChange(thread.id, e.target.value)}
+            onKeyDown={handleIntentKeyDown}
+            placeholder="可选：说交期 12 天，问要多少数量…"
+            aria-label="回复意图"
+          />
+
+          {intentCodePoints > 0 && (
+            <div
+              className={`chat-rp-intent-count${intentOverLimit ? ' is-over' : intentNearLimit ? ' is-near' : ''}`}
+              aria-live={intentOverLimit ? 'polite' : undefined}
+            >
+              {intentOverLimit
+                ? `${intentCodePoints} / ${MAX_SUGGESTION_INTENT_CODE_POINTS}，已超出上限`
+                : `${intentCodePoints} / ${MAX_SUGGESTION_INTENT_CODE_POINTS}`}
             </div>
-          </div>
+          )}
 
-          {bindingRefreshError ? (
-            <div className="chat-rp-alert" role="alert">
-              <span>{bindingRefreshError}</span>
-              {onRetryBindingRefresh && (
-                <Btn quiet onClick={onRetryBindingRefresh}>
-                  重新读取
+          <div className="chat-rp-suggest-controls">
+            <select
+              className="chat-rp-lang-select"
+              aria-label="建议目标语种"
+              value={targetLang}
+              disabled={suggestionDraft.generating}
+              onChange={e =>
+                onTargetLangChange(thread.id, e.target.value as ChatForeignLanguage)
+              }
+            >
+              {CHAT_FOREIGN_LANGUAGE_OPTIONS.map(option => (
+                <option key={option.code} value={option.code}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+
+            <div className="chat-rp-suggest-btns">
+              {suggestionDraft.generating ? (
+                <>
+                  <span className="chat-rp-generating-label" role="status">
+                    生成中…
+                  </span>
+                  <Btn quiet onClick={() => onCancelGenerate(thread.id)}>
+                    取消
+                  </Btn>
+                </>
+              ) : (
+                <Btn
+                  primary={usePrimaryGenerateBtn}
+                  className={usePrimaryGenerateBtn ? undefined : 'chat-rp-ink-btn'}
+                  disabled={!canGenerate}
+                  onClick={() => onGenerateSuggestions(thread.id, targetLang)}
+                  title="生成建议（Ctrl+Enter）"
+                >
+                  生成建议
                 </Btn>
               )}
             </div>
-          ) : suggestionDraft.error ? (
-            <div className="chat-rp-alert" role="alert">
-              <span>{suggestionDraft.error}</span>
-              <Btn
-                quiet
-                disabled={!canGenerate}
-                onClick={() => onGenerateSuggestions(thread.id, targetLang)}
-              >
-                {refreshingBinding ? '同步中…' : '重试'}
+          </div>
+        </div>
+
+        {bindingRefreshError ? (
+          <div className="chat-rp-alert" role="alert">
+            <span>{bindingRefreshError}</span>
+            {onRetryBindingRefresh && (
+              <Btn quiet onClick={onRetryBindingRefresh}>
+                重新读取
               </Btn>
-            </div>
-          ) : null}
+            )}
+          </div>
+        ) : suggestionDraft.error ? (
+          <div className="chat-rp-alert" role="alert">
+            <span>{suggestionDraft.error}</span>
+            <Btn
+              quiet
+              disabled={!canGenerate}
+              onClick={() => onGenerateSuggestions(thread.id, targetLang)}
+            >
+              {refreshingBinding ? '同步中…' : '重试'}
+            </Btn>
+          </div>
+        ) : null}
 
-          {visibleSuggestion ? (
-            <div className="chat-rp-suggestions-wrap" aria-live="polite">
-              <div className="chat-rp-suggestion-record-meta">
-                <span>
-                  {chatLanguageLabel(visibleSuggestion.targetLang) || visibleSuggestion.targetLang}
-                  {visibleSuggestion.createdAt
-                    ? ` · ${formatMessageTime(visibleSuggestion.createdAt)}`
-                    : ''}
+        {visibleSuggestion ? (
+          <div className="chat-rp-suggestions-wrap" aria-live="polite">
+            <div className="chat-rp-suggestion-record-meta">
+              <span>
+                {chatLanguageLabel(visibleSuggestion.targetLang) || visibleSuggestion.targetLang}
+                {visibleSuggestion.createdAt
+                  ? ` · ${formatMessageTime(visibleSuggestion.createdAt)}`
+                  : ''}
+              </span>
+              {visibleSuggestion.userIntent.trim() && (
+                <span
+                  className="chat-rp-record-intent"
+                  title={visibleSuggestion.userIntent.trim()}
+                >
+                  意图：{visibleSuggestion.userIntent.trim()}
                 </span>
-                {visibleSuggestion.userIntent.trim() && (
-                  <span
-                    className="chat-rp-record-intent"
-                    title={visibleSuggestion.userIntent.trim()}
+              )}
+            </div>
+
+            <ol className="chat-rp-suggestion-list">
+              {visibleSuggestion.suggestions.map((option, index) => {
+                const key = `${visibleSuggestion.id}:${index}`;
+                const isAdopted = visibleSuggestion.adoptedIndex === index;
+                const isCopied = copiedKey === key;
+                const isFilling =
+                  activeFill?.kind === 'suggestion' && activeFill.key === key;
+                return (
+                  <li
+                    key={key}
+                    className={`chat-rp-suggestion-item${isAdopted ? ' is-adopted' : ''}`}
                   >
-                    意图：{visibleSuggestion.userIntent.trim()}
-                  </span>
-                )}
-              </div>
+                    <div className="chat-rp-suggestion-top">
+                      <div className="chat-rp-suggestion-tags">
+                        <span className="chat-tag is-neutral">{option.strategy}</span>
+                        {isAdopted && <span className="chat-tag is-ok">已采用</span>}
+                      </div>
 
-              <ol className="chat-rp-suggestion-list">
-                {visibleSuggestion.suggestions.map((option, index) => {
-                  const key = `${visibleSuggestion.id}:${index}`;
-                  const isAdopted = visibleSuggestion.adoptedIndex === index;
-                  const isCopied = copiedKey === key;
-                  const isFilling = fillingKey === key;
-                  return (
-                    <li
-                      key={key}
-                      className={`chat-rp-suggestion-item${isAdopted ? ' is-adopted' : ''}`}
-                    >
-                      <div className="chat-rp-suggestion-top">
-                        <div className="chat-rp-suggestion-tags">
-                          <span className="chat-tag is-neutral">{option.strategy}</span>
-                          {isAdopted && <span className="chat-tag is-ok">已采用</span>}
-                        </div>
-
-                        <div className="chat-rp-suggestion-actions">
-                          {canShowFillAction ? (
-                            <>
-                              <Btn
-                                quiet
-                                disabled={Boolean(fillingKey)}
-                                onClick={() =>
-                                  void handleFillOption(visibleSuggestion, index, option.foreignText)
-                                }
-                              >
-                                <ArrowSquareIn size={13} aria-hidden/>
-                                {isFilling ? '填入中…' : '填入发送框'}
-                              </Btn>
-                              <Btn
-                                quiet
-                                onClick={() =>
-                                  void handleCopyOption(visibleSuggestion, index, option.foreignText)
-                                }
-                              >
-                                {isCopied ? <Check size={13} aria-hidden/> : <Copy size={13} aria-hidden/>}
-                                {isCopied ? '已复制' : '复制'}
-                              </Btn>
-                            </>
-                          ) : (
+                      <div className="chat-rp-suggestion-actions">
+                        {canShowFillAction ? (
+                          <>
+                            <Btn
+                              quiet
+                              disabled={Boolean(activeFill) || !canFillQuickReplyTarget}
+                              onClick={() =>
+                                void handleFillOption(visibleSuggestion, index, option.foreignText)
+                              }
+                            >
+                              <ArrowSquareIn size={13} aria-hidden/>
+                              {isFilling ? '填入中…' : '填入发送框'}
+                            </Btn>
                             <Btn
                               quiet
                               onClick={() =>
@@ -1087,29 +1771,86 @@ export function ChatRightPanel({
                               }
                             >
                               {isCopied ? <Check size={13} aria-hidden/> : <Copy size={13} aria-hidden/>}
-                              {isCopied ? '已复制' : '复制外语'}
+                              {isCopied ? '已复制' : '复制'}
                             </Btn>
-                          )}
-                        </div>
+                          </>
+                        ) : (
+                          <Btn
+                            quiet
+                            onClick={() =>
+                              void handleCopyOption(visibleSuggestion, index, option.foreignText)
+                            }
+                          >
+                            {isCopied ? <Check size={13} aria-hidden/> : <Copy size={13} aria-hidden/>}
+                            {isCopied ? '已复制' : '复制外语'}
+                          </Btn>
+                        )}
                       </div>
+                    </div>
 
-                      <div className="chat-rp-suggestion-foreign pre-wrap">
-                        {option.foreignText}
-                      </div>
-                      <div className="chat-rp-suggestion-zh pre-wrap">
-                        {option.chineseMeaning}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ol>
-            </div>
-          ) : (
-            !suggestionDraft.generating && (
-              <p className="chat-rp-empty-line">暂无回复建议</p>
-            )
-          )}
-        </section>
+                    <div className="chat-rp-suggestion-foreign pre-wrap">
+                      {option.foreignText}
+                    </div>
+                    <div className="chat-rp-suggestion-zh pre-wrap">
+                      {option.chineseMeaning}
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+        ) : (
+          !suggestionDraft.generating && (
+            <p className="chat-rp-empty-line">暂无回复建议</p>
+          )
+        )}
+      </section>
+    );
+  };
+
+  return (
+    <aside className="chat-right-panel" aria-label="客户信息与 Copilot">
+      <div className="chat-rp-narrow-head">
+        {onBackToConvo && (
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={isLiveMode ? '返回实时聊天' : '返回对话'}
+            onClick={onBackToConvo}
+          >
+            <ArrowLeft size={16} aria-hidden/>
+          </button>
+        )}
+        <span className="chat-rp-narrow-title" title={narrowTitle}>
+          {narrowTitle}
+        </span>
+      </div>
+
+      <div className="chat-rp-tabs-bar">
+        <div className="chat-rp-segmented" role="tablist" aria-label="右侧面板视图">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'contact'}
+            className={`chat-rp-tab${activeTab === 'contact' ? ' is-active' : ''}`}
+            onClick={() => setActiveTab('contact')}
+          >
+            客户信息
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'copilot'}
+            className={`chat-rp-tab${activeTab === 'copilot' ? ' is-active' : ''}`}
+            onClick={() => setActiveTab('copilot')}
+          >
+            Copilot
+          </button>
+        </div>
+      </div>
+
+      <div className="chat-rp-scroll">
+        {activeTab === 'contact' ? renderContactTab() : renderCopilotTab()}
       </div>
     </aside>
   );

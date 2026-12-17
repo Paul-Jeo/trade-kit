@@ -1,15 +1,14 @@
 import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import {Link} from 'react-router-dom';
 import {
   ArrowClockwise,
   ArrowLeft,
   ChatCircleText,
   DownloadSimple,
-  LinkBreak,
   LinkSimple,
   MagnifyingGlass,
-  Plus,
+  Moon,
   SidebarSimple,
+  Sun,
   Translate,
   Users,
   X,
@@ -27,12 +26,12 @@ import type {
   WaAccount,
 } from '../chat-types';
 import type {Customer} from '../domain';
-import {phase3} from '../features';
 import {useSession} from '../shared/Accounts';
 import {usePresentationMode} from '../shared/presentation-mode';
 import {useStore} from '../shared/store-context';
 import {Btn, Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
+import {ChatLeftRail} from './ChatLeftRail';
 import {ChatMessageItem} from './ChatMessageItem';
 import {ChatRightPanel} from './ChatRightPanel';
 import {ChatTranslateBar} from './ChatTranslateBar';
@@ -63,21 +62,33 @@ import {
   updateWaAccountStatus,
 } from './chat-client';
 import {
+  canApplyLiveFillTarget,
   computeWhatsAppLayoutPayload,
   describeDesktopStatus,
-  formatDesktopSlotLabel,
   getDesktopBridge,
   hasBlockingOverlay,
   isSameDesktopActiveChat,
   isSameWhatsAppLayout,
   liveDraftKeyForChat,
   matchActiveChatThread,
-  matchesDesktopActiveChat,
   migrateLiveDraftToThread,
   resolveDesktopActiveThreadId,
+  resolveLiveFillTarget,
   type ChatViewMode,
   type WhatsAppLayoutPayload,
 } from './chat-desktop-state';
+import {resolveCustomerLocalTimeForChat} from './chat-phone-tz';
+import {
+  CHAT_ZOOM_OPTIONS,
+  applyDesktopWhatsAppZoom,
+  avatarInitials,
+  avatarToneIndex,
+  loadChatPrefs,
+  resolveConfiguredTargetLang,
+  saveChatPrefs,
+  type ChatWorkbenchPrefs,
+  type ChatZoomPercent,
+} from './chat-prefs';
 import {
   MAX_SUGGESTION_INTENT_CODE_POINTS,
   applyAdoptedSuggestion,
@@ -151,7 +162,6 @@ import {
 } from './chat-translate-state';
 import {
   MAX_DRAFT_CODE_POINTS,
-  accountDisplayLabel,
   accountSelfReportedInfo,
   accountStatusLabel,
   accountsForMember,
@@ -185,6 +195,11 @@ export function ChatPage() {
   const sessionScopeKey = openAccess ? '' : `${user.id}:${user.role}`;
   const hasDesktopBridge = Boolean(getDesktopBridge());
 
+  const [chatPrefs, setChatPrefs] = useState<ChatWorkbenchPrefs>(() => loadChatPrefs());
+  const [narrowRailOpen, setNarrowRailOpen] = useState(false);
+  const [translateLatencyByKey, setTranslateLatencyByKey] = useState<Record<string, number>>({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
   const [chatMode, setChatMode] = useState<ChatViewMode>(() =>
     getDesktopBridge() ? 'live' : 'archive',
   );
@@ -194,7 +209,8 @@ export function ChatPage() {
   const [desktopBusyAction, setDesktopBusyAction] = useState<'refresh' | 'slot' | 'add' | null>(null);
   const [liveMatchedThread, setLiveMatchedThread] = useState<ChatThread | null>(null);
   const [liveLookupRetryTick, setLiveLookupRetryTick] = useState(0);
-  const [translateBarCollapsed, setTranslateBarCollapsed] = useState(false);
+  // Live mode defaults to collapsed 36px trigger strip to maximize WhatsApp vertical space.
+  const [translateBarCollapsed, setTranslateBarCollapsed] = useState(true);
 
   const [accounts, setAccounts] = useState<WaAccount[]>([]);
   const [accountsError, setAccountsError] = useState('');
@@ -290,6 +306,10 @@ export function ChatPage() {
   const prevThreadIdForDraftRef = useRef<string | null>(null);
   const prevDraftKeyRef = useRef<string | null>(null);
   const activeDraftKeyRef = useRef<string | null>(null);
+  const chatPrefsRef = useRef<ChatWorkbenchPrefs>(chatPrefs);
+  chatPrefsRef.current = chatPrefs;
+  const defaultSendLangPrefRef = useRef(chatPrefs.defaultSendLang);
+  defaultSendLangPrefRef.current = chatPrefs.defaultSendLang;
   const isLiveModeRef = useRef(isLiveMode);
   isLiveModeRef.current = isLiveMode;
   const blockedRef = useRef(blocked);
@@ -327,6 +347,38 @@ export function ChatPage() {
   const pendingScrollRestoreRef = useRef<{prevHeight: number; prevTop: number} | null>(null);
   const savedConvoScrollTopRef = useRef<number | null>(null);
   const scrollToBottomRef = useRef(false);
+
+  function updateChatPrefs(
+    patch: Partial<ChatWorkbenchPrefs>,
+    options?: {requirePersistence?: boolean},
+  ): boolean {
+    const next = {...chatPrefsRef.current, ...patch};
+    const saved = saveChatPrefs(next);
+    if (!saved && options?.requirePersistence) {
+      return false;
+    }
+    chatPrefsRef.current = next;
+    setChatPrefs(next);
+    return saved;
+  }
+
+  function toggleLeftRail() {
+    if (isNarrowViewport) {
+      setNarrowRailOpen(prev => !prev);
+      return;
+    }
+    updateChatPrefs({leftRailCollapsed: !chatPrefsRef.current.leftRailCollapsed});
+  }
+
+  function resolvePreferredDefaultTargetLang(
+    thread: Pick<ChatThread, 'detectedLang'> | null | undefined,
+    customer?: Pick<Customer, 'language'> | null,
+  ): ChatForeignLanguage {
+    return resolveConfiguredTargetLang(
+      defaultSendLangPrefRef.current,
+      resolveDefaultTargetLang(thread, customer),
+    );
+  }
 
   function commitMessageTranslateMap(
     updater: (prev: MessageTranslationMap) => MessageTranslationMap,
@@ -421,7 +473,7 @@ export function ChatPage() {
         quickCreatedCustomersRef.current.find(customer => customer.id === thread.customerId) ??
         null
       : null;
-    const nextDefault = resolveDefaultTargetLang(thread, matchedCustomer);
+    const nextDefault = resolvePreferredDefaultTargetLang(thread, matchedCustomer);
     let invalidated = false;
     commitDraftStore(prev => {
       const reconciled = reconcileDraftDefaultTargetLang(prev, thread.id, nextDefault);
@@ -438,13 +490,26 @@ export function ChatPage() {
   }
 
   useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
     const media = window.matchMedia('(max-width: 1100px)');
-    const sync = () => setIsNarrowViewport(media.matches);
+    const sync = () => {
+      setIsNarrowViewport(media.matches);
+      if (!media.matches) setNarrowRailOpen(false);
+    };
     sync();
     media.addEventListener('change', sync);
     return () => media.removeEventListener('change', sync);
   }, []);
+
+  useEffect(() => {
+    if (!hasDesktopBridge || !isLiveMode || blocked) return;
+    applyDesktopWhatsAppZoom(chatPrefs.waZoom);
+  }, [hasDesktopBridge, isLiveMode, blocked, chatPrefs.waZoom]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -478,6 +543,7 @@ export function ChatPage() {
     setCustomerContextError('');
     setCustomerContextLoading(false);
     setLiveMatchedThread(null);
+    setTranslateLatencyByKey({});
     liveLookupRef.current = {
       inFlightToken: null,
       completedToken: null,
@@ -829,7 +895,10 @@ export function ChatPage() {
   ]);
 
   useEffect(() => {
-    const timer = setTimeout(() => setDebouncedQuery(searchInput.trim().slice(0, MAX_CHAT_SEARCH_LENGTH)), 240);
+    const timer = setTimeout(
+      () => setDebouncedQuery(searchInput.trim().slice(0, MAX_CHAT_SEARCH_LENGTH)),
+      240,
+    );
     return () => clearTimeout(timer);
   }, [searchInput]);
 
@@ -852,7 +921,9 @@ export function ChatPage() {
       })
       .catch(error => {
         if (controller.signal.aborted || isAbortError(error)) return;
-        setAccountsError(readableError(error instanceof Error ? error.message : '', '读取账号列表失败，请稍后重试。'));
+        setAccountsError(
+          readableError(error instanceof Error ? error.message : '', '读取账号列表失败，请稍后重试。'),
+        );
       });
     return () => controller.abort();
   }, [blocked, sessionScopeKey, refreshTick]);
@@ -958,10 +1029,15 @@ export function ChatPage() {
         });
       })
       .catch(error => {
-        if (!shouldApplyThreadPage(epoch, threadsEpochRef.current, controller.signal.aborted) || isAbortError(error)) {
+        if (
+          !shouldApplyThreadPage(epoch, threadsEpochRef.current, controller.signal.aborted) ||
+          isAbortError(error)
+        ) {
           return;
         }
-        setThreadsError(readableError(error instanceof Error ? error.message : '', '读取会话列表失败，请稍后重试。'));
+        setThreadsError(
+          readableError(error instanceof Error ? error.message : '', '读取会话列表失败，请稍后重试。'),
+        );
       })
       .finally(() => {
         if (shouldApplyThreadPage(epoch, threadsEpochRef.current, controller.signal.aborted)) {
@@ -973,7 +1049,16 @@ export function ChatPage() {
       loadMoreThreadsAbortRef.current?.abort();
       loadMoreThreadsAbortRef.current = null;
     };
-  }, [blocked, sessionScopeKey, isAdmin, selectedMemberId, selectedAccountId, debouncedQuery, needsReplyOnly, refreshTick]);
+  }, [
+    blocked,
+    sessionScopeKey,
+    isAdmin,
+    selectedMemberId,
+    selectedAccountId,
+    debouncedQuery,
+    needsReplyOnly,
+    refreshTick,
+  ]);
 
   useEffect(() => {
     const epoch = ++messagesEpochRef.current;
@@ -1046,7 +1131,9 @@ export function ChatPage() {
         ) {
           return;
         }
-        setMessagesError(readableError(error instanceof Error ? error.message : '', '读取聊天记录失败，请稍后重试。'));
+        setMessagesError(
+          readableError(error instanceof Error ? error.message : '', '读取聊天记录失败，请稍后重试。'),
+        );
         settleBindingRefreshPart(threadId, 'messages', false);
       })
       .finally(() => {
@@ -1203,7 +1290,9 @@ export function ChatPage() {
 
   const activeAccount = activeThread ? accountById.get(activeThread.waAccountId) : undefined;
   const selectedAccount = selectedAccountId ? accountById.get(selectedAccountId) : undefined;
-  const hasActiveFilters = Boolean(debouncedQuery || needsReplyOnly || selectedMemberId || selectedAccountId);
+  const hasActiveFilters = Boolean(
+    debouncedQuery || needsReplyOnly || selectedMemberId || selectedAccountId,
+  );
   const storeCustomers = getCustomers();
   const customers = useMemo(() => {
     if (!quickCreatedCustomers.length) return storeCustomers;
@@ -1221,16 +1310,15 @@ export function ChatPage() {
     liveResolvedThreadId ??
     (isLiveMode ? liveTempDraftKey || 'live:standby' : null);
   const activeDraft = getThreadDraft(draftStore, activeDraftKey);
-  const activeDefaultTargetLang = resolveDefaultTargetLang(activeThread, activeCustomer);
+  const activeDefaultTargetLang = resolvePreferredDefaultTargetLang(activeThread, activeCustomer);
   const activeTargetLang = effectiveDraftTargetLang(activeDraft, activeDefaultTargetLang);
   const activeCustomerContext =
     activeThread && customerContext?.threadId === activeThread.id ? customerContext : null;
   const activeLinkedCustomer = resolveLinkedCustomerForThread(activeCustomerContext, activeThread);
   const activeSuggestionDraft = getSuggestionDraft(suggestionDraftStore, activeThread?.id ?? null);
-  const activeSuggestionDefaultLang = resolveSuggestionDefaultTargetLang(
-    activeThread,
-    activeLinkedCustomer,
-    activeCustomer,
+  const activeSuggestionDefaultLang = resolveConfiguredTargetLang(
+    chatPrefs.defaultSendLang,
+    resolveSuggestionDefaultTargetLang(activeThread, activeLinkedCustomer, activeCustomer),
   );
   const activeSuggestionTargetLang = effectiveSuggestionTargetLang(
     activeSuggestionDraft,
@@ -1274,6 +1362,16 @@ export function ChatPage() {
     if (migrated.cancelledOldKey) {
       abortActiveDraftRequest();
     }
+    const sourceKey = liveDraftKeyForChat(liveWaJid, livePeerJid);
+    setTranslateLatencyByKey(prev => {
+      if (!sourceKey || prev[sourceKey] === undefined) return prev;
+      const next = {...prev};
+      if (next[liveResolvedThreadId] === undefined) {
+        next[liveResolvedThreadId] = next[sourceKey];
+      }
+      delete next[sourceKey];
+      return next;
+    });
     draftStoreRef.current = migrated.store;
     setDraftStore(migrated.store);
   }, [
@@ -1302,6 +1400,8 @@ export function ChatPage() {
     () => (hasDesktopBridge ? describeDesktopStatus(desktopStatus) : null),
     [hasDesktopBridge, desktopStatus],
   );
+
+  const leftRailVisible = isNarrowViewport ? narrowRailOpen : !chatPrefs.leftRailCollapsed;
 
   useEffect(() => {
     const bridge = getDesktopBridge();
@@ -1411,6 +1511,7 @@ export function ChatPage() {
     isNarrowViewport,
     narrowPanelActive,
     desktopRightOpen,
+    leftRailVisible,
     translateBarCollapsed,
     pendingAccountList.length,
     isPendingCollapsed,
@@ -1432,19 +1533,19 @@ export function ChatPage() {
   }, [activeThread?.id, activeThread?.customerId]);
 
   useEffect(() => {
-    if (!activeThread) return;
+    if (!activeDraftKey) return;
     let invalidated = false;
     commitDraftStore(prev => {
       const reconciled = reconcileDraftDefaultTargetLang(
         prev,
-        activeThread.id,
+        activeDraftKey,
         activeDefaultTargetLang,
       );
       invalidated = reconciled.invalidated;
       return reconciled.store;
     });
     if (invalidated) abortActiveDraftRequest();
-  }, [activeThread?.id, activeDefaultTargetLang]);
+  }, [activeDraftKey, activeDefaultTargetLang]);
 
   async function handleAccountStatus(accountId: string, status: 'active' | 'disabled') {
     if (!sessionScopeKey || busyAccountIds[accountId]) return;
@@ -1517,7 +1618,10 @@ export function ChatPage() {
       setThreads(prev => mergeMoreThreads(prev, reconciled));
       setThreadsHasMore(result.hasMore);
     } catch (error) {
-      if (!shouldApplyThreadPage(epoch, threadsEpochRef.current, controller.signal.aborted) || isAbortError(error)) {
+      if (
+        !shouldApplyThreadPage(epoch, threadsEpochRef.current, controller.signal.aborted) ||
+        isAbortError(error)
+      ) {
         return;
       }
       notify({
@@ -1545,7 +1649,9 @@ export function ChatPage() {
     loadOlderMessagesAbortRef.current = controller;
     setLoadingOlderMessages(true);
     const container = messageStreamRef.current;
-    const snapshot = container ? {prevHeight: container.scrollHeight, prevTop: container.scrollTop} : null;
+    const snapshot = container
+      ? {prevHeight: container.scrollHeight, prevTop: container.scrollTop}
+      : null;
     try {
       const result = await fetchThreadMessages(
         threadId,
@@ -1671,6 +1777,7 @@ export function ChatPage() {
     const epoch = messagesEpochRef.current;
     const controller = new AbortController();
     messageTranslateAbortRef.current.set(msg.id, controller);
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
     let requestVersion = 0;
     commitMessageTranslateMap(prev => {
@@ -1699,6 +1806,9 @@ export function ChatPage() {
       ) {
         return;
       }
+      const elapsed =
+        (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt;
+      setTranslateLatencyByKey(prev => ({...prev, [threadId]: Math.max(0, elapsed)}));
       setMessages(prev => applyMessageTranslationToList(prev, msg.id, result));
       if (result.sourceLang) {
         const baseThread = activeThreadRef.current?.id === threadId ? activeThreadRef.current : null;
@@ -1879,7 +1989,10 @@ export function ChatPage() {
 
   async function handleGenerateSuggestions(threadId: string, targetLang: ChatForeignLanguage) {
     if (!sessionScopeKey || selectedThreadIdRef.current !== threadId) return;
-    if (bindingRefreshTrackerRef.current?.threadId === threadId || bindingRefresh?.threadId === threadId) {
+    if (
+      bindingRefreshTrackerRef.current?.threadId === threadId ||
+      bindingRefresh?.threadId === threadId
+    ) {
       return;
     }
     const currentDraft = getSuggestionDraft(suggestionDraftStoreRef.current, threadId);
@@ -2058,6 +2171,7 @@ export function ChatPage() {
     abortActiveDraftRequest();
     const controller = new AbortController();
     draftAbortRef.current = controller;
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
     let requestVersion = 0;
     commitDraftStore(prev => {
@@ -2080,16 +2194,24 @@ export function ChatPage() {
         signal: controller.signal,
       });
       if (!mountedRef.current || controller.signal.aborted) return;
-      commitDraftStore(prev =>
-        applyDraftTranslationResult(prev, {
+      const elapsed =
+        (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt;
+      let applied = false;
+      commitDraftStore(prev => {
+        const next = applyDraftTranslationResult(prev, {
           threadId: draftKey,
           activeThreadId: activeDraftKeyRef.current,
           requestVersion,
           targetLang,
           effectiveTargetLang: activeTargetLangRef.current,
           response,
-        }),
-      );
+        });
+        applied = next !== prev;
+        return next;
+      });
+      if (applied) {
+        setTranslateLatencyByKey(prev => ({...prev, [draftKey]: Math.max(0, elapsed)}));
+      }
     } catch (error) {
       if (!mountedRef.current || controller.signal.aborted || isAbortError(error)) return;
       const message = readableError(
@@ -2130,9 +2252,9 @@ export function ChatPage() {
     if (!bridge || typeof bridge.fillComposer !== 'function' || !isLiveModeRef.current || blockedRef.current) {
       return {ok: false, reason: '请确认当前 WhatsApp 会话'};
     }
-    const initialChat = desktopActiveChatRef.current;
-    const expectedWaJid = initialChat?.waJid.trim() ?? '';
-    if (!matchesDesktopActiveChat(initialChat, {waJid: expectedWaJid, peerJid})) {
+    const expectedTarget = resolveLiveFillTarget(desktopActiveChatRef.current);
+    const trimmedPeer = peerJid.trim();
+    if (!expectedTarget || !trimmedPeer || expectedTarget.peerJid !== trimmedPeer) {
       return {ok: false, reason: '请确认当前 WhatsApp 会话'};
     }
 
@@ -2148,7 +2270,7 @@ export function ChatPage() {
       await Promise.resolve();
       if (!mountedRef.current) return null;
       if (
-        !matchesDesktopActiveChat(desktopActiveChatRef.current, {waJid: expectedWaJid, peerJid}) ||
+        !canApplyLiveFillTarget(expectedTarget, desktopActiveChatRef.current) ||
         selectedThreadIdRef.current !== threadId
       ) {
         return {ok: false, reason: '当前会话已切换，已取消填入'};
@@ -2168,9 +2290,61 @@ export function ChatPage() {
     }
 
     return bridge.fillComposer({
-      ...(peerJid ? {peerJid} : {}),
+      peerJid: expectedTarget.peerJid,
       text,
       targetLang,
+    });
+  }
+
+  async function handleFillQuickReplyComposer({
+    peerJid,
+    text,
+    targetLang,
+  }: {
+    peerJid: string;
+    text: string;
+    targetLang?: string;
+  }): Promise<DesktopFillComposerResult | null> {
+    const bridge = getDesktopBridge();
+    if (!bridge || typeof bridge.fillComposer !== 'function' || !isLiveModeRef.current || blockedRef.current) {
+      return {ok: false, reason: '请确认当前 WhatsApp 会话'};
+    }
+    const expectedTarget = resolveLiveFillTarget(desktopActiveChatRef.current);
+    const trimmedPeer = peerJid.trim();
+    if (!expectedTarget || !trimmedPeer || expectedTarget.peerJid !== trimmedPeer) {
+      return {ok: false, reason: '请先选择 WhatsApp 会话'};
+    }
+    if (
+      (isNarrowViewportRef.current && narrowPanelActiveRef.current) ||
+      lastCommittedLayoutRef.current?.visible !== true
+    ) {
+      const visibleReady = waitForVisibleWhatsAppLayout();
+      if (narrowPanelActiveRef.current) {
+        switchNarrowPanel(false);
+      }
+      const becameVisible = await visibleReady;
+      await Promise.resolve();
+      if (!mountedRef.current) return null;
+      if (!canApplyLiveFillTarget(expectedTarget, desktopActiveChatRef.current)) {
+        return {ok: false, reason: '当前会话已切换，已取消填入'};
+      }
+      if (
+        !becameVisible ||
+        !isLiveModeRef.current ||
+        blockedRef.current ||
+        hasBlockingOverlay(document, waHostRef.current) ||
+        lastCommittedLayoutRef.current?.visible !== true
+      ) {
+        return {ok: false, reason: '请确认当前 WhatsApp 会话'};
+      }
+    } else if (hasBlockingOverlay(document, waHostRef.current)) {
+      return {ok: false, reason: '请确认当前 WhatsApp 会话'};
+    }
+
+    return bridge.fillComposer({
+      peerJid: expectedTarget.peerJid,
+      text,
+      ...(targetLang ? {targetLang} : {}),
     });
   }
 
@@ -2178,6 +2352,7 @@ export function ChatPage() {
     if (!hasDesktopBridge || nextMode === chatMode) return;
     setChatMode(nextMode);
     setNarrowPanelActive(false);
+    setNarrowRailOpen(false);
     if (nextMode === 'live') {
       setMobileThreadOpen(false);
     }
@@ -2217,6 +2392,7 @@ export function ChatPage() {
         setLiveMatchedThread(null);
         liveLookupRef.current.completedToken = null;
         liveLookupRef.current.completedWithoutAccount = false;
+        setNarrowRailOpen(false);
       }
       setRefreshTick(tick => tick + 1);
     } catch (error) {
@@ -2272,627 +2448,754 @@ export function ChatPage() {
 
   const activeDetectedLangLabel = chatLanguageLabel(activeThread?.detectedLang);
   const canFillDesktopComposer = isLiveMode;
-  const activePeerJid = activeThread?.peerJid ?? desktopActiveChat?.peerJid ?? '';
+  const liveFillTarget = isLiveMode && !blocked ? resolveLiveFillTarget(desktopActiveChat) : null;
+  const activePeerJid = isLiveMode ? (liveFillTarget?.peerJid ?? '') : (activeThread?.peerJid ?? '');
   const showNarrowPanelSwitch = isLiveMode || Boolean(activeThread);
+  const threadsCountBadge = `${threads.length}${threadsHasMore ? '+' : ''}`;
+  const threadsCountText = `${threadsCountBadge} 个会话`;
+  const needsReplyCount = needsReplyOnly
+    ? threads.length
+    : threads.filter(item => item.needsReply).length;
+  const activeConvoLocalTime = activeThread
+    ? resolveCustomerLocalTimeForChat(
+        {
+          isGroup: activeThread.isGroup,
+          peerPhone: activeThread.peerPhone,
+          peerJid: activeThread.peerJid,
+          customerPhone: activeLinkedCustomer?.phone,
+        },
+        new Date(nowMs),
+      )
+    : null;
+  const activeTitle = activeThread ? threadDisplayTitle(activeThread) : '';
+  const activeTranslateMs = activeDraftKey ? (translateLatencyByKey[activeDraftKey] ?? null) : null;
 
   return (
     <section
-      className={`chat-workbench${isLiveMode ? ' is-live-mode' : ''}${!isLiveMode && mobileThreadOpen && selectedThreadId ? ' is-mobile-convo' : ''}${narrowPanelActive && showNarrowPanelSwitch ? ' is-narrow-panel' : ''}`}
+      className={`chat-workbench${isLiveMode ? ' is-live-mode' : ''}${leftRailVisible ? ' has-left-rail' : ''}${!isLiveMode && mobileThreadOpen && selectedThreadId ? ' is-mobile-convo' : ''}${narrowPanelActive && showNarrowPanelSwitch ? ' is-narrow-panel' : ''}`}
       aria-label={isLiveMode ? '实时聊天工作台' : '聊天记录'}
     >
-      <header className="chat-toolbar">
-        <div className="chat-toolbar-left">
-          {hasDesktopBridge && (
-            <div className="chat-mode-segmented" role="tablist" aria-label="聊天模式切换">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={isLiveMode}
-                className={`chat-mode-tab${isLiveMode ? ' is-active' : ''}`}
-                onClick={() => handleSwitchChatMode('live')}
-              >
-                实时聊天
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={!isLiveMode}
-                className={`chat-mode-tab${!isLiveMode ? ' is-active' : ''}`}
-                onClick={() => handleSwitchChatMode('archive')}
-              >
-                云端留存
-              </button>
-            </div>
-          )}
+      {leftRailVisible && (
+        <ChatLeftRail
+          hasDesktopBridge={hasDesktopBridge}
+          isLiveMode={isLiveMode}
+          onSwitchChatMode={handleSwitchChatMode}
+          onCollapseRail={toggleLeftRail}
+          desktopStatus={desktopStatus}
+          desktopStatusView={desktopStatusView}
+          desktopBusyAction={desktopBusyAction}
+          onSwitchSlot={slot => void handleSwitchDesktopSlot(slot)}
+          onAddSlot={() => void handleAddDesktopSlot()}
+          onRefreshLiveSync={() => void handleRefreshDesktopSync()}
+          searchInput={searchInput}
+          onSearchChange={setSearchInput}
+          onClearSearch={() => {
+            setSearchInput('');
+            setDebouncedQuery('');
+          }}
+          needsReplyOnly={needsReplyOnly}
+          onChangeNeedsReply={setNeedsReplyOnly}
+          allCountLabel={threadsCountBadge}
+          needsReplyCount={needsReplyCount}
+          isAdmin={isAdmin}
+          memberOptions={memberOptions}
+          selectedMemberId={selectedMemberId}
+          onSelectMember={setSelectedMemberId}
+          visibleAccountOptions={visibleAccountOptions}
+          selectedAccountId={selectedAccountId}
+          selectedAccount={selectedAccount}
+          onSelectAccount={setSelectedAccountId}
+          threadsLoading={threadsLoading}
+          threadsCountText={threadsCountText}
+          onRefreshArchive={() => setRefreshTick(tick => tick + 1)}
+        />
+      )}
 
-          {!isLiveMode && (
-            <>
-              <div className="chat-search">
-                <MagnifyingGlass size={15} aria-hidden/>
-                <input
-                  type="search"
-                  maxLength={MAX_CHAT_SEARCH_LENGTH}
-                  value={searchInput}
-                  onChange={e => setSearchInput(e.target.value.slice(0, MAX_CHAT_SEARCH_LENGTH))}
-                  placeholder="搜索客户名、号码或最近消息"
-                  aria-label="搜索会话"
-                  autoComplete="off"
-                />
-                {searchInput && (
-                  <button
-                    type="button"
-                    className="icon-btn chat-search-clear"
-                    aria-label="清空搜索"
-                    onClick={() => {
-                      setSearchInput('');
-                      setDebouncedQuery('');
-                    }}
-                  >
-                    <X size={14} aria-hidden/>
-                  </button>
-                )}
-              </div>
-
-              <button
-                type="button"
-                className={`chat-filter-toggle${needsReplyOnly ? ' is-active' : ''}`}
-                aria-pressed={needsReplyOnly}
-                onClick={() => setNeedsReplyOnly(prev => !prev)}
-              >
-                仅看待回复
-              </button>
-
-              {isAdmin && memberOptions.length > 0 && (
-                <select
-                  className="chat-filter-select"
-                  aria-label="按业务员筛选"
-                  value={selectedMemberId}
-                  onChange={e => setSelectedMemberId(e.target.value)}
-                >
-                  <option value="">全部业务员</option>
-                  {memberOptions.map(member => (
-                    <option key={member.id} value={member.id}>
-                      {member.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              {(isAdmin ? visibleAccountOptions.length > 0 : visibleAccountOptions.length > 1) && (
-                <>
-                  <select
-                    className="chat-filter-select chat-account-select"
-                    aria-label="按账号筛选"
-                    value={selectedAccountId}
-                    onChange={e => setSelectedAccountId(e.target.value)}
-                  >
-                    <option value="">全部账号</option>
-                    {visibleAccountOptions.map(account => (
-                      <option key={account.id} value={account.id}>
-                        {formatAccountOptionLabel(account, {includeMemberName: isAdmin && !selectedMemberId})}
-                      </option>
-                    ))}
-                  </select>
-                  {selectedAccount && (
-                    <code className="chat-selected-jid" title={selectedAccount.waJid}>
-                      {selectedAccount.waJid}
-                    </code>
-                  )}
-                </>
-              )}
-            </>
-          )}
-        </div>
-
-        <div className="chat-toolbar-right">
-          <button
-            type="button"
-            className={`chat-filter-toggle chat-translate-toggle${showTranslations ? ' is-active' : ''}`}
-            aria-pressed={showTranslations}
-            onClick={() => setShowTranslations(prev => !prev)}
-          >
-            <Translate size={14} aria-hidden/>
-            <span>显示译文</span>
-          </button>
-
-          {isNarrowViewport ? (
-            showNarrowPanelSwitch && (
-              <div className="chat-narrow-segmented" role="tablist" aria-label="视图切换">
+      <div className="chat-main-area">
+        {isLiveMode && desktopStatusView && (
+          <header className="chat-live-topbar" aria-label="实时聊天工具栏">
+            <div className="chat-live-topbar-left">
+              {!leftRailVisible && (
                 <button
                   type="button"
-                  role="tab"
-                  aria-selected={!narrowPanelActive}
-                  className={`chat-narrow-tab${!narrowPanelActive ? ' is-active' : ''}`}
-                  onClick={() => switchNarrowPanel(false)}
+                  className="icon-btn chat-rail-toggle-btn"
+                  aria-label="展开左侧栏"
+                  title="展开左侧栏"
+                  onClick={toggleLeftRail}
                 >
-                  {isLiveMode ? '实时聊天' : '对话'}
+                  <SidebarSimple size={16} aria-hidden/>
                 </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={narrowPanelActive}
-                  className={`chat-narrow-tab${narrowPanelActive ? ' is-active' : ''}`}
-                  onClick={() => switchNarrowPanel(true)}
-                >
-                  客户与建议
-                </button>
-              </div>
-            )
-          ) : (
-            <button
-              type="button"
-              className={`chat-filter-toggle chat-panel-toggle${desktopRightOpen ? ' is-active' : ''}`}
-              aria-pressed={desktopRightOpen}
-              onClick={() => setDesktopRightOpen(prev => !prev)}
-            >
-              <SidebarSimple size={14} aria-hidden/>
-              <span>客户与建议</span>
-            </button>
-          )}
+              )}
 
-          {!isLiveMode && (
-            <>
-              <span className="chat-toolbar-count" aria-live="polite">
-                {threadsLoading ? '加载中…' : `${threads.length}${threadsHasMore ? '+' : ''} 个会话`}
+              <span className={`chat-desktop-wa-state is-${desktopStatusView.waTone}`}>
+                <span className="chat-desktop-dot" aria-hidden/>
+                <span>{desktopStatusView.waLabel}</span>
               </span>
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label="刷新聊天记录"
-                title="刷新"
-                onClick={() => setRefreshTick(tick => tick + 1)}
-              >
-                <ArrowClockwise size={16} aria-hidden/>
-              </button>
-            </>
-          )}
-        </div>
-      </header>
 
-      {isLiveMode && desktopStatusView && (
-        <div className="chat-desktop-bar" role="region" aria-label="桌面同步状态">
-          <div className="chat-desktop-status-group">
-            <span className={`chat-desktop-wa-state is-${desktopStatusView.waTone}`}>
-              <span className="chat-desktop-dot" aria-hidden/>
-              <span>{desktopStatusView.waLabel}</span>
-            </span>
+              {desktopStatusView.accountLabel && desktopStatusView.accountTone && (
+                <span className={`chat-tag is-${desktopStatusView.accountTone}`}>
+                  {desktopStatusView.accountLabel}
+                </span>
+              )}
 
-            {desktopStatusView.accountLabel && desktopStatusView.accountTone && (
-              <span className={`chat-tag is-${desktopStatusView.accountTone}`}>
-                {desktopStatusView.accountLabel}
-              </span>
-            )}
+              {desktopStatusView.queueLabel && (
+                <span className="chat-desktop-queue" title={desktopStatusView.queueLabel}>
+                  {desktopStatusView.queueLabel}
+                </span>
+              )}
 
-            {desktopStatusView.queueLabel && (
-              <span className="chat-desktop-queue">{desktopStatusView.queueLabel}</span>
-            )}
-
-            {desktopStatusView.errorLabel && (
-              <span className="chat-desktop-error" role="status">
-                {desktopStatusView.errorLabel}
-              </span>
-            )}
-          </div>
-
-          <div className="chat-desktop-actions">
-            <select
-              className="chat-desktop-slot-select"
-              aria-label="切换 WhatsApp 账号"
-              value={desktopStatusView.slot}
-              disabled={desktopBusyAction !== null}
-              onChange={e => void handleSwitchDesktopSlot(e.target.value)}
-            >
-              {desktopStatusView.slots.map((slot, index) => (
-                <option key={slot} value={slot}>
-                  {formatDesktopSlotLabel(slot, index, desktopStatus)}
-                </option>
-              ))}
-            </select>
-
-            <Btn
-              quiet
-              disabled={desktopBusyAction !== null}
-              onClick={() => void handleAddDesktopSlot()}
-            >
-              <Plus size={13} aria-hidden/>
-              {desktopBusyAction === 'add' ? '新增中…' : '新增账号'}
-            </Btn>
-
-            <Btn
-              quiet
-              disabled={desktopBusyAction !== null}
-              onClick={() => void handleRefreshDesktopSync()}
-            >
-              <ArrowClockwise size={13} aria-hidden/>
-              {desktopBusyAction === 'refresh' ? '同步中…' : '立即同步'}
-            </Btn>
-          </div>
-        </div>
-      )}
-
-      {accountsError && (
-        <div className="chat-strip-alert" role="alert">
-          <span>{accountsError}</span>
-          <Btn quiet onClick={() => setRefreshTick(tick => tick + 1)}>
-            重试
-          </Btn>
-        </div>
-      )}
-
-      {pendingAccountList.length > 0 && (
-        <div
-          className={`chat-pending-bar${isPendingCollapsed ? ' is-collapsed' : ''}`}
-          role="region"
-          aria-label="待审批账号"
-        >
-          {pendingAccountList.length > 1 && (
-            <div className="chat-pending-summary">
-              <span className="chat-pending-dot" aria-hidden/>
-              <span className="chat-tag is-warn">待审批</span>
-              <span className="chat-pending-summary-text">
-                {pendingAccountList.length} 个账号待审批
-              </span>
-              <Btn
-                quiet
-                className="chat-pending-toggle"
-                onClick={() => setPendingCollapsed(prev => !prev)}
-              >
-                {isPendingCollapsed ? '展开' : '收起'}
-              </Btn>
-            </div>
-          )}
-          {!isPendingCollapsed && (
-            <div className="chat-pending-list">
-              {pendingAccountList.map(account => {
-                const busy = !!busyAccountIds[account.id];
-                const selfInfo = accountSelfReportedInfo(account);
-                return (
-                  <div key={account.id} className="chat-pending-item">
-                    <span className="chat-pending-dot" aria-hidden/>
-                    <span className="chat-tag is-warn">{accountStatusLabel(account.status)}</span>
-                    <strong className="chat-pending-member">{account.memberName}</strong>
-                    <code className="chat-pending-jid" title={account.waJid}>
-                      {account.waJid}
-                    </code>
-                    {selfInfo && (
-                      <span className="chat-pending-note" title={selfInfo}>
-                        {selfInfo}
-                      </span>
-                    )}
-                    <div className="chat-pending-actions">
-                      <Btn
-                        className="chat-pending-approve"
-                        disabled={busy}
-                        onClick={() => void handleAccountStatus(account.id, 'active')}
-                      >
-                        启用
-                      </Btn>
-                      <Btn
-                        quiet
-                        disabled={busy}
-                        onClick={() => void handleAccountStatus(account.id, 'disabled')}
-                      >
-                        停用
-                      </Btn>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-          {accountActionError && (
-            <div className="chat-pending-error" role="alert">
-              <span>{accountActionError.message}</span>
-              <Btn
-                quiet
-                onClick={() => void handleAccountStatus(accountActionError.id, accountActionError.status)}
-              >
-                重试
-              </Btn>
-            </div>
-          )}
-        </div>
-      )}
-
-      <div className={`chat-body${isLiveMode ? ' is-live-mode' : ''}${desktopRightOpen ? ' has-right-panel' : ''}`}>
-        {isLiveMode ? (
-          <section className="chat-live-pane" aria-label="WhatsApp 实时对话">
-            <div ref={waHostRef} className="chat-wa-host" aria-label="WhatsApp 原生视图区域"/>
-            {activeDraftKey && (
-              <ChatTranslateBar
-                threadId={activeDraftKey}
-                peerJid={activePeerJid}
-                draft={activeDraft}
-                targetLang={activeTargetLang}
-                canFillDesktopComposer={canFillDesktopComposer}
-                compact
-                collapsed={translateBarCollapsed}
-                onToggleCollapse={() => setTranslateBarCollapsed(prev => !prev)}
-                onTextChange={text => handleDraftTextChange(activeDraftKey, text)}
-                onTargetLangChange={lang => handleDraftTargetLangChange(activeDraftKey, lang)}
-                onClear={() => handleClearDraft(activeDraftKey)}
-                onTranslate={() => void handleTranslateDraft(activeDraftKey, activeTargetLang)}
-                onNotify={notify}
-              />
-            )}
-          </section>
-        ) : (
-          <>
-            <aside className="chat-thread-pane" aria-label="会话列表">
-          {threadsError ? (
-            <div className="chat-pane-state" role="alert">
-              <p>{threadsError}</p>
-              <Btn onClick={() => setRefreshTick(tick => tick + 1)}>重试</Btn>
-            </div>
-          ) : threadsLoading && threads.length === 0 ? (
-            <div className="chat-pane-state" role="status">
-              <p>正在读取会话…</p>
-            </div>
-          ) : threads.length === 0 ? (
-            <div className="chat-pane-state">
-              <ChatCircleText size={28} aria-hidden/>
-              <p>{hasActiveFilters ? '没有符合条件的会话' : '暂无留存会话'}</p>
-              {hasActiveFilters && <Btn onClick={clearFilters}>清除筛选</Btn>}
-            </div>
-          ) : (
-            <div className="chat-thread-scroll">
-              <ul className="chat-thread-list">
-                {threads.map(thread => {
-                  const selected = thread.id === selectedThreadId;
-                  const title = threadDisplayTitle(thread);
-                  const timeText = formatThreadTime(thread.lastMessageAt);
-                  return (
-                    <li key={thread.id}>
-                      <button
-                        type="button"
-                        className={`chat-thread-item${selected ? ' is-selected' : ''}`}
-                        aria-current={selected ? 'true' : undefined}
-                        onClick={() => {
-                          setSelectedThreadId(thread.id);
-                          setMobileThreadOpen(true);
-                          setNarrowPanelActive(false);
-                        }}
-                      >
-                        <div className="chat-thread-row-top">
-                          <span className="chat-thread-title" title={title}>
-                            {thread.isGroup && <Users size={13} className="chat-thread-group-icon" aria-hidden/>}
-                            <span>{title}</span>
-                          </span>
-                          {timeText && <time className="chat-thread-time">{timeText}</time>}
-                        </div>
-
-                        <div className="chat-thread-row-mid">
-                          <span className="chat-thread-preview">{messagePreviewText(thread)}</span>
-                          <span className="chat-thread-count">{thread.messageCount}</span>
-                        </div>
-
-                        <div className="chat-thread-row-meta">
-                          {thread.needsReply && <span className="chat-tag is-warn">待回复</span>}
-                          {!thread.customer && thread.customerCandidates.length > 0 && (
-                            <span className="chat-tag is-info">可关联</span>
-                          )}
-                          {isAdmin && <span className="chat-thread-owner">{thread.memberName}</span>}
-                          {!isAdmin && thread.customer && thread.peerPhone && (
-                            <span className="chat-thread-owner mono">{thread.peerPhone}</span>
-                          )}
-                        </div>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-              {threadsHasMore && !threadsLoading && (
-                <div className="chat-load-more">
-                  <Btn
-                    quiet
-                    disabled={loadingMoreThreads || threadsLoading}
-                    onClick={() => void handleLoadMoreThreads()}
-                  >
-                    {loadingMoreThreads ? '正在加载…' : '加载更多会话'}
-                  </Btn>
-                </div>
+              {desktopStatusView.errorLabel && (
+                <span className="chat-desktop-error" role="status" title={desktopStatusView.errorLabel}>
+                  {desktopStatusView.errorLabel}
+                </span>
               )}
             </div>
-          )}
-        </aside>
 
-        <section className="chat-convo-pane" aria-label="对话内容">
-          {!activeThread ? (
-            <div className="chat-pane-state">
-              <ChatCircleText size={32} aria-hidden/>
-              <p>{threadsLoading ? '正在读取会话…' : threads.length === 0 ? '暂无会话' : '未选择会话'}</p>
-            </div>
-          ) : (
-            <>
-              <header className="chat-convo-head">
-                <div className="chat-convo-peer">
+            <div className="chat-live-topbar-right">
+              <select
+                className="chat-zoom-select"
+                aria-label="画面缩放"
+                title="调整 WhatsApp 画面缩放比例"
+                value={chatPrefs.waZoom}
+                onChange={e =>
+                  updateChatPrefs({waZoom: Number(e.target.value) as ChatZoomPercent})
+                }
+              >
+                {CHAT_ZOOM_OPTIONS.map(percent => (
+                  <option key={percent} value={percent}>
+                    {percent}%
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                className={`chat-filter-toggle chat-translate-toggle${showTranslations ? ' is-active' : ''}`}
+                aria-pressed={showTranslations}
+                onClick={() => setShowTranslations(prev => !prev)}
+              >
+                <Translate size={14} aria-hidden/>
+                <span>显示译文</span>
+              </button>
+
+              {isNarrowViewport ? (
+                <div className="chat-narrow-segmented" role="tablist" aria-label="视图切换">
                   <button
                     type="button"
-                    className="icon-btn chat-mobile-back"
-                    aria-label="返回会话列表"
-                    onClick={() => {
-                      setMobileThreadOpen(false);
-                      setNarrowPanelActive(false);
-                    }}
+                    role="tab"
+                    aria-selected={!narrowPanelActive}
+                    className={`chat-narrow-tab${!narrowPanelActive ? ' is-active' : ''}`}
+                    onClick={() => switchNarrowPanel(false)}
                   >
-                    <ArrowLeft size={16} aria-hidden/>
+                    实时聊天
                   </button>
-                  <div className="chat-convo-peer-text">
-                    <div className="chat-convo-title-row">
-                      <h1>{threadDisplayTitle(activeThread)}</h1>
-                      {activeThread.needsReply && <span className="chat-tag is-warn">待回复</span>}
-                    </div>
-                    <div className="chat-convo-sub">
-                      {threadSecondaryInfo(activeThread) && <span>{threadSecondaryInfo(activeThread)}</span>}
-                      {activeDetectedLangLabel && <span>{activeDetectedLangLabel}</span>}
-                      <span>
-                        {activeThread.memberName}
-                        {activeAccount ? ` · ${accountDisplayLabel(activeAccount)}` : ''}
-                      </span>
-                    </div>
-                  </div>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={narrowPanelActive}
+                    className={`chat-narrow-tab${narrowPanelActive ? ' is-active' : ''}`}
+                    onClick={() => switchNarrowPanel(true)}
+                  >
+                    客户与助手
+                  </button>
                 </div>
-
-                <div className="chat-convo-customer">
-                  {activeThread.customer ? (
-                    <>
-                      {phase3.enabled ? (
-                        <Link className="chat-customer-link" to="/customers" title={activeThread.customer.name}>
-                          <LinkSimple size={14} aria-hidden/>
-                          <span>{activeThread.customer.name}</span>
-                        </Link>
-                      ) : (
-                        <span className="chat-customer-link">
-                          <LinkSimple size={14} aria-hidden/>
-                          <span>{activeThread.customer.name}</span>
-                        </span>
-                      )}
-                      <Btn
-                        quiet
-                        disabled={linkingCustomer}
-                        onClick={() => openLinkModal(activeThread)}
-                      >
-                        更换
-                      </Btn>
-                      <Btn
-                        quiet
-                        disabled={linkingCustomer}
-                        onClick={() => void handleLinkCustomer(activeThread.id, null, false)}
-                        title="解除客户关联"
-                      >
-                        <LinkBreak size={14} aria-hidden/>
-                        解绑
-                      </Btn>
-                    </>
-                  ) : (
-                    <>
-                      {activeThread.customerCandidates.length > 0 && (
-                        <span className="chat-tag is-info">
-                          匹配 {activeThread.customerCandidates.length} 位客户
-                        </span>
-                      )}
-                      <Btn
-                        disabled={linkingCustomer}
-                        onClick={() => openLinkModal(activeThread)}
-                      >
-                        <LinkSimple size={14} aria-hidden/>
-                        关联客户
-                      </Btn>
-                    </>
-                  )}
-                </div>
-              </header>
-
-              <div className="chat-messages-scroll" ref={messageStreamRef}>
-                {messagesHasMore && !messagesLoading && (
-                  <div className="chat-load-older">
-                    <Btn
-                      quiet
-                      disabled={loadingOlderMessages || messagesLoading}
-                      onClick={() => void handleLoadOlderMessages()}
-                    >
-                      {loadingOlderMessages ? '正在加载…' : '加载更早消息'}
-                    </Btn>
-                  </div>
-                )}
-
-                {messagesError ? (
-                  <div className="chat-pane-state" role="alert">
-                    <p>{messagesError}</p>
-                    <Btn onClick={() => setMessagesRetryTick(tick => tick + 1)}>重试</Btn>
-                  </div>
-                ) : messagesLoading ? (
-                  <div className="chat-pane-state" role="status">
-                    <p>正在读取聊天记录…</p>
-                  </div>
-                ) : messages.length === 0 ? (
-                  <div className="chat-pane-state">
-                    <p>暂无留存消息</p>
-                  </div>
-                ) : (
-                  <ol className="chat-msg-list">
-                    {messages.map(msg => {
-                      const status = messageTranslateMap[msg.id];
-                      return (
-                        <ChatMessageItem
-                          key={msg.id}
-                          message={msg}
-                          showTranslations={showTranslations}
-                          translating={Boolean(status?.loading)}
-                          translateError={status?.error ?? ''}
-                          onTranslate={(target, force) => void handleTranslateMessage(target, force)}
-                          onPreviewImage={item => setPreviewImage(item)}
-                        />
-                      );
-                    })}
-                  </ol>
-                )}
-              </div>
-
-              <ChatTranslateBar
-                threadId={activeThread.id}
-                peerJid={activeThread.peerJid}
-                draft={activeDraft}
-                targetLang={activeTargetLang}
-                canFillDesktopComposer={canFillDesktopComposer}
-                onTextChange={text => handleDraftTextChange(activeThread.id, text)}
-                onTargetLangChange={lang => handleDraftTargetLangChange(activeThread.id, lang)}
-                onClear={() => handleClearDraft(activeThread.id)}
-                onTranslate={() => void handleTranslateDraft(activeThread.id, activeTargetLang)}
-                onNotify={notify}
-              />
-            </>
-          )}
-        </section>
-          </>
+              ) : (
+                <button
+                  type="button"
+                  className={`chat-filter-toggle chat-panel-toggle${desktopRightOpen ? ' is-active' : ''}`}
+                  aria-pressed={desktopRightOpen}
+                  onClick={() => setDesktopRightOpen(prev => !prev)}
+                >
+                  <SidebarSimple size={14} aria-hidden/>
+                  <span>右侧面板</span>
+                </button>
+              )}
+            </div>
+          </header>
         )}
 
-        <ChatRightPanel
-          thread={activeThread}
-          context={activeCustomerContext}
-          contextLoading={customerContextLoading}
-          contextError={customerContextError}
-          linkingCustomer={linkingCustomer}
-          canFillDesktopComposer={canFillDesktopComposer}
-          quickCustomerDraft={activeQuickCustomerDraft}
-          suggestionDraft={activeSuggestionDraft}
-          targetLang={activeSuggestionTargetLang}
-          refreshingBinding={activeBindingRefresh?.status === 'loading'}
-          bindingRefreshError={
-            activeBindingRefresh?.status === 'failed' ? activeBindingRefresh.error : ''
-          }
-          isLiveMode={isLiveMode}
-          liveActiveChat={desktopActiveChat}
-          liveSyncStatus={desktopStatus}
-          refreshingLiveSync={desktopBusyAction === 'refresh'}
-          onRefreshLiveSync={hasDesktopBridge ? () => void handleRefreshDesktopSync() : undefined}
-          onFillDesktopComposer={isLiveMode ? handleFillSuggestionComposer : undefined}
-          onRetryContext={() => setCustomerContextTick(tick => tick + 1)}
-          onRetryBindingRefresh={() => {
-            if (activeThread) startBindingRefreshForThread(activeThread.id);
-          }}
-          onOpenLinkModal={openLinkModal}
-          onQuickLinkCandidate={(targetThreadId, customerId) =>
-            void handleLinkCustomer(targetThreadId, customerId, false)
-          }
-          onUnlinkCustomer={targetThreadId => void handleLinkCustomer(targetThreadId, null, false)}
-          onOpenQuickCustomer={handleOpenQuickCustomer}
-          onCloseQuickCustomer={handleCloseQuickCustomer}
-          onQuickCustomerChange={handleQuickCustomerChange}
-          onSubmitQuickCustomer={targetThreadId => void handleSubmitQuickCustomer(targetThreadId)}
-          onIntentChange={handleSuggestionIntentChange}
-          onTargetLangChange={handleSuggestionTargetLangChange}
-          onSelectSuggestion={handleSelectSuggestion}
-          onGenerateSuggestions={(targetThreadId, lang) =>
-            void handleGenerateSuggestions(targetThreadId, lang)
-          }
-          onCancelGenerate={handleCancelGenerateSuggestions}
-          onAdoptSuggestion={(suggestionId, index, isStillCurrent) =>
-            void handleAdoptSuggestion(suggestionId, index, isStillCurrent)
-          }
-          onBackToConvo={() => switchNarrowPanel(false)}
-          onNotify={notify}
-        />
+        {accountsError && (
+          <div className="chat-strip-alert" role="alert">
+            <span>{accountsError}</span>
+            <Btn quiet onClick={() => setRefreshTick(tick => tick + 1)}>
+              重试
+            </Btn>
+          </div>
+        )}
+
+        {pendingAccountList.length > 0 && (
+          <div
+            className={`chat-pending-bar${isPendingCollapsed ? ' is-collapsed' : ''}`}
+            role="region"
+            aria-label="待审批账号"
+          >
+            {pendingAccountList.length > 1 && (
+              <div className="chat-pending-summary">
+                <span className="chat-pending-dot" aria-hidden/>
+                <span className="chat-tag is-warn">待审批</span>
+                <span className="chat-pending-summary-text">
+                  {pendingAccountList.length} 个账号待审批
+                </span>
+                <Btn
+                  quiet
+                  className="chat-pending-toggle"
+                  onClick={() => setPendingCollapsed(prev => !prev)}
+                >
+                  {isPendingCollapsed ? '展开' : '收起'}
+                </Btn>
+              </div>
+            )}
+            {!isPendingCollapsed && (
+              <div className="chat-pending-list">
+                {pendingAccountList.map(account => {
+                  const busy = !!busyAccountIds[account.id];
+                  const selfInfo = accountSelfReportedInfo(account);
+                  return (
+                    <div key={account.id} className="chat-pending-item">
+                      <span className="chat-pending-dot" aria-hidden/>
+                      <span className="chat-tag is-warn">{accountStatusLabel(account.status)}</span>
+                      <strong className="chat-pending-member">{account.memberName}</strong>
+                      <code className="chat-pending-jid" title={account.waJid}>
+                        {account.waJid}
+                      </code>
+                      {selfInfo && (
+                        <span className="chat-pending-note" title={selfInfo}>
+                          {selfInfo}
+                        </span>
+                      )}
+                      <div className="chat-pending-actions">
+                        <Btn
+                          className="chat-pending-approve"
+                          disabled={busy}
+                          onClick={() => void handleAccountStatus(account.id, 'active')}
+                        >
+                          启用
+                        </Btn>
+                        <Btn
+                          quiet
+                          disabled={busy}
+                          onClick={() => void handleAccountStatus(account.id, 'disabled')}
+                        >
+                          停用
+                        </Btn>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {accountActionError && (
+              <div className="chat-pending-error" role="alert">
+                <span>{accountActionError.message}</span>
+                <Btn
+                  quiet
+                  onClick={() => void handleAccountStatus(accountActionError.id, accountActionError.status)}
+                >
+                  重试
+                </Btn>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div
+          className={`chat-body${isLiveMode ? ' is-live-mode' : ''}${desktopRightOpen ? ' has-right-panel' : ''}`}
+        >
+          {isLiveMode ? (
+            <section className="chat-live-pane" aria-label="WhatsApp 实时对话">
+              <div ref={waHostRef} className="chat-wa-host" aria-label="WhatsApp 原生视图区域"/>
+              {activeDraftKey && (
+                <ChatTranslateBar
+                  threadId={activeDraftKey}
+                  peerJid={activePeerJid}
+                  draft={activeDraft}
+                  targetLang={activeTargetLang}
+                  canFillDesktopComposer={canFillDesktopComposer}
+                  onFillDesktopComposer={isLiveMode ? handleFillQuickReplyComposer : undefined}
+                  compact
+                  collapsed={translateBarCollapsed}
+                  onToggleCollapse={() => setTranslateBarCollapsed(prev => !prev)}
+                  onTextChange={text => handleDraftTextChange(activeDraftKey, text)}
+                  onTargetLangChange={lang => handleDraftTargetLangChange(activeDraftKey, lang)}
+                  onClear={() => handleClearDraft(activeDraftKey)}
+                  onTranslate={() => void handleTranslateDraft(activeDraftKey, activeTargetLang)}
+                  onNotify={notify}
+                />
+              )}
+            </section>
+          ) : (
+            <>
+              <aside className="chat-thread-pane" aria-label="会话列表">
+                <header className="chat-thread-head">
+                  <div className="chat-thread-head-left">
+                    {!leftRailVisible && (
+                      <button
+                        type="button"
+                        className="icon-btn chat-rail-toggle-btn"
+                        aria-label="展开左侧栏"
+                        title="展开左侧栏"
+                        onClick={toggleLeftRail}
+                      >
+                        <SidebarSimple size={15} aria-hidden/>
+                      </button>
+                    )}
+                    <h2 className="chat-thread-heading">会话</h2>
+                    <span className="chat-thread-total-badge" aria-live="polite">
+                      {threadsLoading ? '…' : threadsCountBadge}
+                    </span>
+                  </div>
+                  <div className="chat-thread-head-right">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label="刷新会话列表"
+                      title="刷新"
+                      onClick={() => setRefreshTick(tick => tick + 1)}
+                    >
+                      <ArrowClockwise size={15} aria-hidden/>
+                    </button>
+                  </div>
+                </header>
+
+                <div className="chat-thread-tabs" role="tablist" aria-label="会话状态筛选">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={!needsReplyOnly}
+                    className={`chat-thread-tab${!needsReplyOnly ? ' is-active' : ''}`}
+                    onClick={() => setNeedsReplyOnly(false)}
+                  >
+                    <span>全部</span>
+                    {!needsReplyOnly && !threadsLoading && (
+                      <span className="chat-thread-tab-count">{threadsCountBadge}</span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={needsReplyOnly}
+                    className={`chat-thread-tab${needsReplyOnly ? ' is-active' : ''}`}
+                    onClick={() => setNeedsReplyOnly(true)}
+                  >
+                    <span>待回复</span>
+                    {needsReplyCount > 0 && (
+                      <span className="chat-thread-tab-count is-warn">{needsReplyCount}</span>
+                    )}
+                  </button>
+                </div>
+
+                {!leftRailVisible && (
+                  <div className="chat-thread-inline-filters">
+                    <div className="chat-search">
+                      <MagnifyingGlass size={14} aria-hidden/>
+                      <input
+                        type="search"
+                        maxLength={MAX_CHAT_SEARCH_LENGTH}
+                        value={searchInput}
+                        onChange={e => setSearchInput(e.target.value.slice(0, MAX_CHAT_SEARCH_LENGTH))}
+                        placeholder="搜索客户、号码或消息"
+                        aria-label="搜索会话"
+                        autoComplete="off"
+                      />
+                      {searchInput && (
+                        <button
+                          type="button"
+                          className="icon-btn chat-search-clear"
+                          aria-label="清空搜索"
+                          onClick={() => {
+                            setSearchInput('');
+                            setDebouncedQuery('');
+                          }}
+                        >
+                          <X size={13} aria-hidden/>
+                        </button>
+                      )}
+                    </div>
+
+                    {((isAdmin && memberOptions.length > 0) ||
+                      (isAdmin ? visibleAccountOptions.length > 0 : visibleAccountOptions.length > 1)) && (
+                      <div className="chat-thread-inline-selects">
+                        {isAdmin && memberOptions.length > 0 && (
+                          <select
+                            className="chat-filter-select"
+                            aria-label="按业务员筛选"
+                            value={selectedMemberId}
+                            onChange={e => setSelectedMemberId(e.target.value)}
+                          >
+                            <option value="">全部业务员</option>
+                            {memberOptions.map(member => (
+                              <option key={member.id} value={member.id}>
+                                {member.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        {(isAdmin ? visibleAccountOptions.length > 0 : visibleAccountOptions.length > 1) && (
+                          <select
+                            className="chat-filter-select chat-account-select"
+                            aria-label="按账号筛选"
+                            value={selectedAccountId}
+                            onChange={e => setSelectedAccountId(e.target.value)}
+                          >
+                            <option value="">全部账号</option>
+                            {visibleAccountOptions.map(account => (
+                              <option key={account.id} value={account.id}>
+                                {formatAccountOptionLabel(account, {
+                                  includeMemberName: isAdmin && !selectedMemberId,
+                                })}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                    )}
+
+                    {selectedAccount && (
+                      <code className="chat-selected-jid" title={selectedAccount.waJid}>
+                        {selectedAccount.waJid}
+                      </code>
+                    )}
+                  </div>
+                )}
+
+                {threadsError ? (
+                  <div className="chat-pane-state" role="alert">
+                    <p>{threadsError}</p>
+                    <Btn onClick={() => setRefreshTick(tick => tick + 1)}>重试</Btn>
+                  </div>
+                ) : threadsLoading && threads.length === 0 ? (
+                  <div className="chat-pane-state" role="status">
+                    <p>正在读取会话…</p>
+                  </div>
+                ) : threads.length === 0 ? (
+                  <div className="chat-pane-state">
+                    <ChatCircleText size={28} aria-hidden/>
+                    <p>{hasActiveFilters ? '没有符合条件的会话' : '暂无留存会话'}</p>
+                    {hasActiveFilters && <Btn onClick={clearFilters}>清除筛选</Btn>}
+                  </div>
+                ) : (
+                  <div className="chat-thread-scroll">
+                    <ul className="chat-thread-list">
+                      {threads.map(thread => {
+                        const selected = thread.id === selectedThreadId;
+                        const title = threadDisplayTitle(thread);
+                        const timeText = formatThreadTime(thread.lastMessageAt);
+                        return (
+                          <li key={thread.id}>
+                            <button
+                              type="button"
+                              className={`chat-thread-item${selected ? ' is-selected' : ''}`}
+                              aria-current={selected ? 'true' : undefined}
+                              onClick={() => {
+                                setSelectedThreadId(thread.id);
+                                setMobileThreadOpen(true);
+                                setNarrowPanelActive(false);
+                              }}
+                            >
+                              <span
+                                className={`chat-avatar is-tone-${avatarToneIndex(title)}`}
+                                aria-hidden
+                              >
+                                {thread.isGroup ? <Users size={15}/> : avatarInitials(title)}
+                              </span>
+
+                              <span className="chat-thread-content">
+                                <span className="chat-thread-row-top">
+                                  <span className="chat-thread-title" title={title}>
+                                    <span>{title}</span>
+                                  </span>
+                                  {timeText && <time className="chat-thread-time">{timeText}</time>}
+                                </span>
+
+                                <span className="chat-thread-row-mid">
+                                  <span className="chat-thread-preview">
+                                    {messagePreviewText(thread)}
+                                  </span>
+                                  <span className="chat-thread-count">{thread.messageCount}</span>
+                                </span>
+
+                                <span className="chat-thread-row-meta">
+                                  {thread.needsReply && <span className="chat-tag is-warn">待回复</span>}
+                                  {!thread.customer && thread.customerCandidates.length > 0 && (
+                                    <span className="chat-tag is-info">可关联</span>
+                                  )}
+                                  {isAdmin && (
+                                    <span className="chat-thread-owner">{thread.memberName}</span>
+                                  )}
+                                  {!isAdmin && thread.customer && thread.peerPhone && (
+                                    <span className="chat-thread-owner mono">{thread.peerPhone}</span>
+                                  )}
+                                </span>
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    {threadsHasMore && !threadsLoading && (
+                      <div className="chat-load-more">
+                        <Btn
+                          quiet
+                          disabled={loadingMoreThreads || threadsLoading}
+                          onClick={() => void handleLoadMoreThreads()}
+                        >
+                          {loadingMoreThreads ? '正在加载…' : '加载更多会话'}
+                        </Btn>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </aside>
+
+              <section className="chat-convo-pane" aria-label="对话内容">
+                {!activeThread ? (
+                  <div className="chat-pane-state">
+                    <ChatCircleText size={32} aria-hidden/>
+                    <p>
+                      {threadsLoading
+                        ? '正在读取会话…'
+                        : threads.length === 0
+                          ? '暂无会话'
+                          : '未选择会话'}
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <header className="chat-convo-head">
+                      <div className="chat-convo-peer">
+                        <button
+                          type="button"
+                          className="icon-btn chat-mobile-back"
+                          aria-label="返回会话列表"
+                          onClick={() => {
+                            setMobileThreadOpen(false);
+                            setNarrowPanelActive(false);
+                          }}
+                        >
+                          <ArrowLeft size={16} aria-hidden/>
+                        </button>
+                        <span
+                          className={`chat-avatar is-tone-${avatarToneIndex(activeTitle)}`}
+                          aria-hidden
+                        >
+                          {activeThread.isGroup ? <Users size={15}/> : avatarInitials(activeTitle)}
+                        </span>
+                        <div className="chat-convo-peer-text">
+                          <div className="chat-convo-title-row">
+                            <h1 title={activeTitle}>{activeTitle}</h1>
+                            {activeThread.needsReply && <span className="chat-tag is-warn">待回复</span>}
+                          </div>
+                          <div className="chat-convo-sub">
+                            {(() => {
+                              const summary = [
+                                threadSecondaryInfo(activeThread),
+                                activeDetectedLangLabel,
+                                activeThread.memberName,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ');
+                              return summary ? (
+                                <span className="chat-convo-sub-item" title={summary}>
+                                  {summary}
+                                </span>
+                              ) : null;
+                            })()}
+                            {activeConvoLocalTime && (
+                              <span
+                                className="chat-tz-pill is-compact"
+                                title={`客户当地时间：${activeConvoLocalTime.fullLabel}`}
+                              >
+                                {activeConvoLocalTime.isDaytime ? (
+                                  <Sun size={12} aria-hidden/>
+                                ) : (
+                                  <Moon size={12} aria-hidden/>
+                                )}
+                                <span>{activeConvoLocalTime.compactLabel}</span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="chat-convo-actions">
+                        <button
+                          type="button"
+                          className={`chat-filter-toggle chat-translate-toggle${showTranslations ? ' is-active' : ''}`}
+                          aria-pressed={showTranslations}
+                          onClick={() => setShowTranslations(prev => !prev)}
+                        >
+                          <Translate size={14} aria-hidden/>
+                          <span>显示译文</span>
+                        </button>
+
+                        {!activeThread.customer && (
+                          <Btn
+                            quiet
+                            disabled={linkingCustomer}
+                            onClick={() => openLinkModal(activeThread)}
+                          >
+                            <LinkSimple size={14} aria-hidden/>
+                            关联客户
+                          </Btn>
+                        )}
+
+                        {isNarrowViewport ? (
+                          <div className="chat-narrow-segmented" role="tablist" aria-label="视图切换">
+                            <button
+                              type="button"
+                              role="tab"
+                              aria-selected={!narrowPanelActive}
+                              className={`chat-narrow-tab${!narrowPanelActive ? ' is-active' : ''}`}
+                              onClick={() => switchNarrowPanel(false)}
+                            >
+                              对话
+                            </button>
+                            <button
+                              type="button"
+                              role="tab"
+                              aria-selected={narrowPanelActive}
+                              className={`chat-narrow-tab${narrowPanelActive ? ' is-active' : ''}`}
+                              onClick={() => switchNarrowPanel(true)}
+                            >
+                              客户与助手
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className={`icon-btn chat-panel-icon-btn${desktopRightOpen ? ' is-active' : ''}`}
+                            aria-pressed={desktopRightOpen}
+                            aria-label={desktopRightOpen ? '收起右侧面板' : '展开右侧面板'}
+                            title={desktopRightOpen ? '收起右侧面板' : '展开右侧面板'}
+                            onClick={() => setDesktopRightOpen(prev => !prev)}
+                          >
+                            <SidebarSimple size={16} aria-hidden/>
+                          </button>
+                        )}
+                      </div>
+                    </header>
+
+                    <div className="chat-messages-scroll" ref={messageStreamRef}>
+                      {messagesHasMore && !messagesLoading && (
+                        <div className="chat-load-older">
+                          <Btn
+                            quiet
+                            disabled={loadingOlderMessages || messagesLoading}
+                            onClick={() => void handleLoadOlderMessages()}
+                          >
+                            {loadingOlderMessages ? '正在加载…' : '加载更早消息'}
+                          </Btn>
+                        </div>
+                      )}
+
+                      {messagesError ? (
+                        <div className="chat-pane-state" role="alert">
+                          <p>{messagesError}</p>
+                          <Btn onClick={() => setMessagesRetryTick(tick => tick + 1)}>重试</Btn>
+                        </div>
+                      ) : messagesLoading ? (
+                        <div className="chat-pane-state" role="status">
+                          <p>正在读取聊天记录…</p>
+                        </div>
+                      ) : messages.length === 0 ? (
+                        <div className="chat-pane-state">
+                          <p>暂无留存消息</p>
+                        </div>
+                      ) : (
+                        <ol className="chat-msg-list">
+                          {messages.map(msg => {
+                            const status = messageTranslateMap[msg.id];
+                            return (
+                              <ChatMessageItem
+                                key={msg.id}
+                                message={msg}
+                                showTranslations={showTranslations}
+                                translating={Boolean(status?.loading)}
+                                translateError={status?.error ?? ''}
+                                onTranslate={(target, force) => void handleTranslateMessage(target, force)}
+                                onPreviewImage={item => setPreviewImage(item)}
+                              />
+                            );
+                          })}
+                        </ol>
+                      )}
+                    </div>
+
+                    <ChatTranslateBar
+                      threadId={activeThread.id}
+                      peerJid={activeThread.peerJid}
+                      draft={activeDraft}
+                      targetLang={activeTargetLang}
+                      canFillDesktopComposer={canFillDesktopComposer}
+                      onTextChange={text => handleDraftTextChange(activeThread.id, text)}
+                      onTargetLangChange={lang => handleDraftTargetLangChange(activeThread.id, lang)}
+                      onClear={() => handleClearDraft(activeThread.id)}
+                      onTranslate={() => void handleTranslateDraft(activeThread.id, activeTargetLang)}
+                      onNotify={notify}
+                    />
+                  </>
+                )}
+              </section>
+            </>
+          )}
+
+          <ChatRightPanel
+            thread={activeThread}
+            accountWaJid={activeAccount?.waJid ?? desktopStatus?.waJid ?? ''}
+            context={activeCustomerContext}
+            contextLoading={customerContextLoading}
+            contextError={customerContextError}
+            linkingCustomer={linkingCustomer}
+            canFillDesktopComposer={canFillDesktopComposer}
+            hasDesktopFillTarget={Boolean(liveFillTarget)}
+            usePrimaryGenerateBtn={isLiveMode && translateBarCollapsed}
+            quickCustomerDraft={activeQuickCustomerDraft}
+            suggestionDraft={activeSuggestionDraft}
+            targetLang={activeSuggestionTargetLang}
+            showTranslations={showTranslations}
+            chatPrefs={chatPrefs}
+            lastTranslateMs={activeTranslateMs}
+            nowMs={nowMs}
+            refreshingBinding={activeBindingRefresh?.status === 'loading'}
+            bindingRefreshError={
+              activeBindingRefresh?.status === 'failed' ? activeBindingRefresh.error : ''
+            }
+            isLiveMode={isLiveMode}
+            liveActiveChat={desktopActiveChat}
+            liveSyncStatus={desktopStatus}
+            refreshingLiveSync={desktopBusyAction === 'refresh'}
+            onToggleShowTranslations={() => setShowTranslations(prev => !prev)}
+            onUpdateChatPrefs={updateChatPrefs}
+            onRefreshLiveSync={hasDesktopBridge ? () => void handleRefreshDesktopSync() : undefined}
+            onFillDesktopComposer={isLiveMode ? handleFillSuggestionComposer : undefined}
+            onFillQuickReply={isLiveMode ? handleFillQuickReplyComposer : undefined}
+            onRetryContext={() => setCustomerContextTick(tick => tick + 1)}
+            onRetryBindingRefresh={() => {
+              if (activeThread) startBindingRefreshForThread(activeThread.id);
+            }}
+            onOpenLinkModal={openLinkModal}
+            onQuickLinkCandidate={(targetThreadId, customerId) =>
+              void handleLinkCustomer(targetThreadId, customerId, false)
+            }
+            onUnlinkCustomer={targetThreadId => void handleLinkCustomer(targetThreadId, null, false)}
+            onOpenQuickCustomer={handleOpenQuickCustomer}
+            onCloseQuickCustomer={handleCloseQuickCustomer}
+            onQuickCustomerChange={handleQuickCustomerChange}
+            onSubmitQuickCustomer={targetThreadId => void handleSubmitQuickCustomer(targetThreadId)}
+            onIntentChange={handleSuggestionIntentChange}
+            onTargetLangChange={handleSuggestionTargetLangChange}
+            onSelectSuggestion={handleSelectSuggestion}
+            onGenerateSuggestions={(targetThreadId, lang) =>
+              void handleGenerateSuggestions(targetThreadId, lang)
+            }
+            onCancelGenerate={handleCancelGenerateSuggestions}
+            onAdoptSuggestion={(suggestionId, index, isStillCurrent) =>
+              void handleAdoptSuggestion(suggestionId, index, isStillCurrent)
+            }
+            onBackToConvo={() => switchNarrowPanel(false)}
+            onNotify={notify}
+          />
+        </div>
       </div>
 
       {linkModalTarget && (
@@ -2902,7 +3205,9 @@ export function ChatPage() {
           customers={customers}
           busy={linkingCustomer}
           error={linkError}
-          onSelect={(targetThreadId, customerId) => void handleLinkCustomer(targetThreadId, customerId, true)}
+          onSelect={(targetThreadId, customerId) =>
+            void handleLinkCustomer(targetThreadId, customerId, true)
+          }
           onClose={() => {
             if (!linkingCustomer) closeLinkModal();
           }}
