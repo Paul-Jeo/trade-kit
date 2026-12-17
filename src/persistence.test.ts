@@ -144,3 +144,190 @@ test('load clears stale unload fallback when server already has the same data',a
  const p=new Persistence(tab,()=>{},async()=>response({revision:2,data:saved}),durable);
  await p.load();assert.equal(p.phase,'saved');assert.equal(durable.getItem(BACKUP_KEY),null);
 });
+
+test('B5: syncExternalCustomer on clean workspace updates revision and customers so next company edit flushes without 409',async()=>{
+ const original=seed();
+ const newCustomer={id:'cust-quick-1',name:'快速建档客户',address:'',contact:'阿明',phone:'+84 900001111',registration:'',email:'',note:'聊天新建',language:'vi' as const,currency:'USD',disabled:false,version:1,updated:'2026-12-17T03:00:00Z'};
+ let remote={revision:2,data:structuredClone(original)};
+ const putBases:number[]=[];
+ const p=new Persistence(memory(),()=>{},async(_url,opts)=>{
+  if(!opts)return response(structuredClone(remote));
+  const body=JSON.parse(opts.body as string);
+  putBases.push(body.baseRevision);
+  if(body.baseRevision!==remote.revision)return response({error:'conflict'},409);
+  remote={revision:remote.revision+1,data:body.data};
+  return response(structuredClone(remote));
+ });
+ await p.load();
+ assert.equal(p.state.revision,2);
+ assert.equal(p.state.data!.customers?.length??0,0);
+
+ // Simulate backend POST /api/chat/threads/:id/quick-customer incrementing workspace_state.revision.
+ remote={revision:3,data:{...structuredClone(remote.data),customers:[newCustomer]}};
+ assert.equal(await p.syncExternalCustomer(),true);
+ assert.equal(p.state.revision,3);
+ assert.equal(p.state.data!.customers?.length,1);
+ assert.equal(p.state.data!.customers?.[0]?.id,'cust-quick-1');
+
+ // Next same-tab company profile edit flushes in 1 PUT with baseRevision=3 (no 409).
+ const edited=structuredClone(p.state.data!);
+ edited.company.contact='Updated Owner';
+ p.edit(edited);
+ assert.equal(await p.flush(),true);
+ assert.equal(p.phase,'saved');
+ assert.deepEqual(putBases,[3]);
+ assert.equal(remote.data.company.contact,'Updated Owner');
+ assert.equal(remote.data.customers?.[0]?.id,'cust-quick-1');
+});
+
+test('B5: syncExternalCustomer preserves unsaved local edits when remote only appends customers, and protects against other remote changes',async()=>{
+ const original=seed();
+ const addedCustomer={id:'cust-quick-2',name:'新客户二号',address:'',contact:'陈总',phone:'+84 900002222',registration:'',email:'',note:'',disabled:false,version:1,updated:'2026-12-17T03:05:00Z'};
+ let remote={revision:4,data:structuredClone(original)};
+ const putBases:number[]=[];
+ const p=new Persistence(memory(),()=>{},async(_url,opts)=>{
+  if(!opts)return response(structuredClone(remote));
+  const body=JSON.parse(opts.body as string);
+  putBases.push(body.baseRevision);
+  if(body.baseRevision!==remote.revision)return response({error:'conflict'},409);
+  remote={revision:remote.revision+1,data:body.data};
+  return response(structuredClone(remote));
+ });
+ await p.load();
+
+ // Unsaved local edit on company contact.
+ const draft=structuredClone(p.state.data!);
+ draft.company.contact='Local Unsaved Draft';
+ p.edit(draft);
+ assert.equal(p.dirty,true);
+
+ // Remote appends a customer via quick-create without touching other fields.
+ remote={revision:5,data:{...structuredClone(original),customers:[addedCustomer]}};
+ assert.equal(await p.syncExternalCustomer(),true);
+ assert.equal(p.state.revision,5);
+ assert.equal(p.state.data!.company.contact,'Local Unsaved Draft');
+ assert.equal(p.state.data!.customers?.[0]?.id,'cust-quick-2');
+ assert.equal(await p.flush(),true);
+ assert.deepEqual(putBases,[5]);
+ assert.equal(remote.data.company.contact,'Local Unsaved Draft');
+ assert.equal(remote.data.customers?.[0]?.id,'cust-quick-2');
+
+ // Now another local unsaved edit + concurrent remote non-customer change must NOT overwrite remote.
+ const draft2=structuredClone(p.state.data!);
+ draft2.company.contact='Second Local Draft';
+ p.edit(draft2);
+ const remoteOther=structuredClone(remote.data);
+ remoteOther.company.phone='+86 13999999999';
+ remoteOther.customers=[...(remoteOther.customers??[]),{...addedCustomer,id:'cust-quick-3',name:'新客户三号'}];
+ remote={revision:remote.revision+1,data:remoteOther};
+
+ assert.equal(await p.syncExternalCustomer(),false);
+ assert.equal(await p.flush(),false);
+ assert.equal(p.phase,'conflict');
+ assert.equal(p.state.data!.company.contact,'Second Local Draft');
+ assert.equal(remote.data.company.phone,'+86 13999999999');
+});
+
+test('B5 R2: flush waits for in-flight slow syncExternalCustomer and saves in a single PUT with updated revision',async()=>{
+ const original=seed();
+ const addedCustomer={id:'cust-slow-1',name:'慢同步客户',address:'',contact:'林总',phone:'+84 900003333',registration:'',email:'',note:'',disabled:false,version:1,updated:'2026-12-17T03:10:00Z'};
+ let remote={revision:2,data:structuredClone(original)};
+ let holdSyncGet=false;
+ let releaseSyncGet!:()=>void;
+ const putBases:number[]=[];
+ const p=new Persistence(memory(),()=>{},async(_url,opts)=>{
+  if(!opts){
+   if(holdSyncGet){
+    holdSyncGet=false;
+    await new Promise<void>(resolve=>{releaseSyncGet=resolve;});
+   }
+   return response(structuredClone(remote));
+  }
+  const body=JSON.parse(opts.body as string);
+  putBases.push(body.baseRevision);
+  if(body.baseRevision!==remote.revision)return response({error:'conflict'},409);
+  remote={revision:remote.revision+1,data:body.data};
+  return response(structuredClone(remote));
+ });
+ await p.load();
+
+ // Quick-create advances server to rev 3 and starts a slow GET /api/state.
+ remote={revision:3,data:{...structuredClone(original),customers:[addedCustomer]}};
+ holdSyncGet=true;
+ const syncPromise=p.syncExternalCustomer();
+
+ // Before sync GET finishes, user edits company contact and triggers flush().
+ const draft=structuredClone(p.state.data!);
+ draft.company.contact='Slow Sync Edited';
+ p.edit(draft);
+ const flushPromise=p.flush();
+ await new Promise(resolve=>setTimeout(resolve,0));
+ // PUT must NOT have fired with stale baseRevision=2 while sync GET is in flight.
+ assert.deepEqual(putBases,[]);
+
+ releaseSyncGet();
+ assert.equal(await syncPromise,true);
+ assert.equal(await flushPromise,true);
+ assert.deepEqual(putBases,[3]);
+ assert.equal(remote.revision,4);
+ assert.equal(remote.data.company.contact,'Slow Sync Edited');
+ assert.equal(remote.data.customers?.[0]?.id,'cust-slow-1');
+});
+
+test('B5 R2: consecutive quick-creates during in-flight syncExternalCustomer re-read latest snapshot (rev 2 -> 3 -> 4) without dropping second customer',async()=>{
+ const original=seed();
+ const custA={id:'cust-a',name:'客户A',address:'',contact:'A',phone:'+84 1',registration:'',email:'',note:'',disabled:false,version:1,updated:'2026-12-17T01:00:00Z'};
+ const custB={id:'cust-b',name:'客户B',address:'',contact:'B',phone:'+84 2',registration:'',email:'',note:'',disabled:false,version:1,updated:'2026-12-17T02:00:00Z'};
+ const custC={id:'cust-c',name:'客户C',address:'',contact:'C',phone:'+84 3',registration:'',email:'',note:'',disabled:false,version:1,updated:'2026-12-17T03:00:00Z'};
+ let remote={revision:2,data:{...structuredClone(original),customers:[custA]}};
+ let holdFirstSync=false;
+ let releaseFirstSync!:()=>void;
+ let getCalls=0;
+ const putBases:number[]=[];
+ const p=new Persistence(memory(),()=>{},async(_url,opts)=>{
+  if(!opts){
+   getCalls++;
+   if(holdFirstSync){
+    holdFirstSync=false;
+    const snapAtStart=structuredClone(remote);
+    await new Promise<void>(resolve=>{releaseFirstSync=resolve;});
+    return response(snapAtStart);
+   }
+   return response(structuredClone(remote));
+  }
+  const body=JSON.parse(opts.body as string);
+  putBases.push(body.baseRevision);
+  if(body.baseRevision!==remote.revision)return response({error:'conflict'},409);
+  remote={revision:remote.revision+1,data:body.data};
+  return response(structuredClone(remote));
+ });
+ await p.load();
+ assert.equal(p.state.revision,2);
+
+ // Quick-create #1 -> rev 3 [A, B], slow sync GET captured rev 3.
+ remote={revision:3,data:{...structuredClone(original),customers:[custA,custB]}};
+ holdFirstSync=true;
+ const sync1=p.syncExternalCustomer();
+
+ // Quick-create #2 completes while sync1 GET is still pending -> rev 4 [A, B, C].
+ remote={revision:4,data:{...structuredClone(original),customers:[custA,custB,custC]}};
+ const sync2=p.syncExternalCustomer();
+
+ releaseFirstSync();
+ const [ok1,ok2]=await Promise.all([sync1,sync2]);
+ assert.equal(ok1,true);
+ assert.equal(ok2,true);
+ assert.equal(getCalls,3); // initial load + rev 3 + queued rev 4 re-read
+ assert.equal(p.state.revision,4);
+ assert.deepEqual(p.state.data!.customers?.map(c=>c.id),['cust-a','cust-b','cust-c']);
+
+ // Editing existing customer A and flushing now succeeds in 1 PUT with baseRevision=4 (no conflict).
+ const edited=structuredClone(p.state.data!);
+ edited.customers![0].contact='Updated A';
+ p.edit(edited);
+ assert.equal(await p.flush(),true);
+ assert.deepEqual(putBases,[4]);
+ assert.equal(remote.revision,5);
+ assert.deepEqual(remote.data.customers?.map(c=>c.id),['cust-a','cust-b','cust-c']);
+ assert.equal(remote.data.customers?.[0]?.contact,'Updated A');
+});

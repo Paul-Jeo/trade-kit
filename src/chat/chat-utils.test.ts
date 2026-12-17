@@ -4,14 +4,20 @@ import type {ChatMediaItem, ChatMessage, ChatThread, WaAccount} from '../chat-ty
 import type {Customer} from '../domain.ts';
 import {MAX_CHAT_SEARCH_LENGTH, buildThreadsQuery} from './chat-client.ts';
 import {
+  CHAT_FOREIGN_LANGUAGE_OPTIONS,
+  MAX_DRAFT_CODE_POINTS,
   accountDisplayLabel,
   accountSelfReportedInfo,
   accountStatusLabel,
   accountsForMember,
+  canTranslateMessage,
+  chatLanguageLabel,
+  countCodePoints,
   formatAccountOptionLabel,
   formatFileSize,
   formatMessageTime,
   formatThreadTime,
+  isForeignChatLanguage,
   isInlineImageMedia,
   isInlineImageMime,
   mediaDownloadUrl,
@@ -21,7 +27,9 @@ import {
   mergeOlderMessages,
   messageEditLabel,
   messagePreviewText,
+  normalizeChatLangCode,
   pendingAccounts,
+  resolveDefaultTargetLang,
   sortCustomerOptions,
   stripJid,
   threadDisplayTitle,
@@ -297,4 +305,76 @@ test('buildThreadsQuery omits empty optional parameters and clamps search length
   const longQuery = 'a'.repeat(300);
   const parsed = new URLSearchParams(buildThreadsQuery({q: longQuery}));
   assert.equal(parsed.get('q')?.length, MAX_CHAT_SEARCH_LENGTH);
+});
+
+test('target language options exclude zh and resolveDefaultTargetLang prefers thread.detectedLang -> customer.language -> en', () => {
+  assert.equal(CHAT_FOREIGN_LANGUAGE_OPTIONS.some(opt => (opt.code as string) === 'zh'), false);
+  assert.equal(CHAT_FOREIGN_LANGUAGE_OPTIONS[0].code, 'en');
+  assert.equal(CHAT_FOREIGN_LANGUAGE_OPTIONS.some(opt => opt.code === 'vi'), true);
+
+  assert.equal(normalizeChatLangCode('VI-vn'), 'vi');
+  assert.equal(normalizeChatLangCode('en_US'), 'en');
+  assert.equal(normalizeChatLangCode('  '), '');
+  assert.equal(isForeignChatLanguage('vi'), true);
+  assert.equal(isForeignChatLanguage('zh'), false);
+  assert.equal(isForeignChatLanguage('auto'), false);
+  assert.equal(chatLanguageLabel('vi'), '越南语');
+  assert.equal(chatLanguageLabel('zh'), '中文');
+  assert.equal(chatLanguageLabel('xx'), '');
+
+  // Priority 1: thread.detectedLang (non-zh supported foreign lang)
+  assert.equal(
+    resolveDefaultTargetLang(makeThread({detectedLang: 'vi'}), makeCustomer({language: 'es'})),
+    'vi',
+  );
+  assert.equal(
+    resolveDefaultTargetLang(makeThread({detectedLang: 'DE-de'}), makeCustomer({language: 'fr'})),
+    'de',
+  );
+  // Priority 2: customer.language when detectedLang is empty, zh, or unsupported
+  assert.equal(
+    resolveDefaultTargetLang(makeThread({detectedLang: ''}), makeCustomer({language: 'es'})),
+    'es',
+  );
+  assert.equal(
+    resolveDefaultTargetLang(makeThread({detectedLang: 'zh'}), makeCustomer({language: 'fr'})),
+    'fr',
+  );
+  assert.equal(
+    resolveDefaultTargetLang(makeThread({detectedLang: 'auto'}), makeCustomer({language: 'vi'})),
+    'vi',
+  );
+  // Priority 3: fallback to 'en' when neither has a supported foreign language
+  assert.equal(
+    resolveDefaultTargetLang(makeThread({detectedLang: 'zh'}), makeCustomer({language: 'zh'})),
+    'en',
+  );
+  assert.equal(resolveDefaultTargetLang(makeThread({detectedLang: ''}), null), 'en');
+  assert.equal(resolveDefaultTargetLang(null, undefined), 'en');
+});
+
+test('countCodePoints counts Unicode scalar values including surrogate pairs accurately', () => {
+  assert.equal(MAX_DRAFT_CODE_POINTS, 4000);
+  assert.equal(countCodePoints(''), 0);
+  assert.equal(countCodePoints('报价 120 USD'), 10);
+  // Surrogate pair emoji (2 UTF-16 code units) counts as 1 code point.
+  assert.equal('😀'.length, 2);
+  assert.equal(countCodePoints('😀'), 1);
+  assert.equal(countCodePoints('你好😀🚀'), 4);
+  assert.equal(countCodePoints('𠀀'.repeat(4000)), 4000);
+  assert.equal(countCodePoints('𠀀'.repeat(4001)), 4001);
+});
+
+test('canTranslateMessage requires non-empty, non-deleted, non-placeholder body text', () => {
+  assert.equal(canTranslateMessage(makeMessage({bodyText: 'Please quote 5000 pcs'})), true);
+  assert.equal(canTranslateMessage(makeMessage({bodyText: '   '})), false);
+  assert.equal(canTranslateMessage(makeMessage({bodyText: ''})), false);
+  assert.equal(
+    canTranslateMessage(makeMessage({bodyText: 'Hello', deletedAt: '2026-12-17T02:00:00Z'})),
+    false,
+  );
+  for (const placeholder of ['[图片]', '[语音]', '[自动欢迎语]', '[image]', '[PTT]', ' [文件] ']) {
+    assert.equal(canTranslateMessage(makeMessage({bodyText: placeholder})), false);
+  }
+  assert.equal(canTranslateMessage(makeMessage({bodyText: '[图片] 请看这个瓶盖样品'})), true);
 });

@@ -134,3 +134,92 @@ export function isAutomatedGreetingMergeable(msg: Pick<ChatSyncMessage, "dir" | 
 export function sanitizeDownloadFilename(raw: string): string {
   return raw.replace(/[\x00-\x1f\x7f-\x9f/\\"]/g, "").trim().replace(/^\.+$/, "") || "attachment";
 }
+
+export const CHAT_TARGET_LANGUAGES = {
+  zh: "中文", en: "英语", vi: "越南语", es: "西班牙语", de: "德语", fr: "法语", ar: "阿拉伯语",
+  pt: "葡萄牙语", ru: "俄语", ja: "日语", ko: "韩语", th: "泰语", id: "印度尼西亚语",
+} as const;
+export type ChatTargetLanguage = keyof typeof CHAT_TARGET_LANGUAGES;
+
+export const CHAT_TRANSLATE_TONES = { standard: "标准", formal: "商务正式", friendly: "友好简洁" } as const;
+export type ChatTranslateTone = keyof typeof CHAT_TRANSLATE_TONES;
+
+export type ChatTranslateInboundRequest = {
+  mode: "message";
+  messageId: string;
+  targetLang?: string;
+  force?: boolean;
+};
+
+export type ChatTranslateOutboundRequest = {
+  mode: "draft";
+  text: string;
+  targetLang: string;
+  threadId?: string;
+  includeBackTranslation?: boolean;
+  tone?: ChatTranslateTone;
+};
+
+export type ChatTranslateResponse = {
+  translatedText: string;
+  targetLang: string;
+  sourceLang: string;
+  backTranslation?: string;
+  cached: boolean;
+  provider: "qwen-mt" | "qwen" | "openai" | "gemini" | "deepseek" | "cache";
+  latencyMs?: number;
+};
+
+export type ChatOrderSummary = {
+  id: string;
+  number: string;
+  docType?: string;
+  stage: string;
+  currency: string;
+  total: string;
+  itemCount: number;
+  updated: string;
+  path: string;
+};
+
+export type ChatCustomerDetail = ChatCustomer & {
+  email: string;
+  address: string;
+  registration: string;
+  currency: string;
+  language: string;
+  note: string;
+  recentOrders: ChatOrderSummary[];
+};
+
+export type ChatCustomerContextResponse = {
+  threadId: string;
+  linkedCustomer: ChatCustomerDetail | null;
+  candidates: ChatCustomer[];
+  recentSuggestions: ChatSuggestionRecord[];
+};
+
+export type ChatSuggestionOption = { strategy: string; foreignText: string; chineseMeaning: string };
+export type ChatSuggestionRecord = {
+  id: string;
+  threadId: string;
+  triggerMessageId: string | null;
+  userIntent: string;
+  targetLang: string;
+  suggestions: ChatSuggestionOption[];
+  adoptedIndex: number | null;
+  provider: string;
+  createdAt: string;
+};
+
+export type ChatSuggestRequest = { threadId: string; userIntent?: string; targetLang?: string };
+export type ChatAdoptSuggestionRequest = { adoptedIndex: number };
+export type ChatQuickCreateCustomerRequest = {
+  name: string;
+  contact?: string;
+  phone?: string;
+  email?: string;
+  language?: string;
+  currency?: string;
+  note?: string;
+};

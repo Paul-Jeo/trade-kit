@@ -1,12 +1,28 @@
-import type {
-  ChatCustomer,
-  ChatMediaItem,
-  ChatMessage,
-  ChatThread,
-  WaAccount,
-  WaAccountStatus,
+import {
+  CHAT_TARGET_LANGUAGES,
+  type ChatCustomer,
+  type ChatMediaItem,
+  type ChatMessage,
+  type ChatTargetLanguage,
+  type ChatThread,
+  type WaAccount,
+  type WaAccountStatus,
 } from '../chat-types.ts';
 import type {Customer} from '../domain.ts';
+
+export type ChatForeignLanguage = Exclude<ChatTargetLanguage, 'zh'>;
+
+export const MAX_DRAFT_CODE_POINTS = 4000;
+
+export const CHAT_FOREIGN_LANGUAGE_OPTIONS: ReadonlyArray<{
+  code: ChatForeignLanguage;
+  label: string;
+}> = (Object.entries(CHAT_TARGET_LANGUAGES) as Array<[ChatTargetLanguage, string]>)
+  .filter(([code]) => code !== 'zh')
+  .map(([code, label]) => ({code: code as ChatForeignLanguage, label}));
+
+const NON_TRANSLATABLE_PLACEHOLDER_RE =
+  /^\[(?:图片|照片|语音|音频|视频|文件|附件|贴纸|表情|媒体|自动欢迎语|已撤回|image|audio|video|file|document|sticker|media|ptt)\]$/i;
 
 const INLINE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const SHANGHAI_TZ = 'Asia/Shanghai';
@@ -253,4 +269,64 @@ export function mergeMoreThreads(
   if (!incoming.length) return [...current];
   const seen = new Set(current.map(item => item.id));
   return [...current, ...incoming.filter(item => !seen.has(item.id))];
+}
+
+export function countCodePoints(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+export function normalizeChatLangCode(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const cleaned = raw.trim().toLowerCase().replace(/_/g, '-');
+  if (!cleaned) return '';
+  const primary = cleaned.split('-')[0];
+  return /^[a-z]{2,3}$/.test(primary) ? primary : '';
+}
+
+export function isForeignChatLanguage(lang: string | null | undefined): lang is ChatForeignLanguage {
+  const code = normalizeChatLangCode(lang);
+  return Boolean(code && code !== 'zh' && Object.hasOwn(CHAT_TARGET_LANGUAGES, code));
+}
+
+export function toForeignChatLanguage(lang: string | null | undefined): ChatForeignLanguage | null {
+  const code = normalizeChatLangCode(lang);
+  if (code && code !== 'zh' && Object.hasOwn(CHAT_TARGET_LANGUAGES, code)) {
+    return code as ChatForeignLanguage;
+  }
+  return null;
+}
+
+export function chatLanguageLabel(lang: string | null | undefined): string {
+  const code = normalizeChatLangCode(lang);
+  if (!code || !Object.hasOwn(CHAT_TARGET_LANGUAGES, code)) return '';
+  return CHAT_TARGET_LANGUAGES[code as ChatTargetLanguage];
+}
+
+export function resolveDefaultTargetLang(
+  thread: Pick<ChatThread, 'detectedLang'> | null | undefined,
+  customer?: Pick<Customer, 'language'> | null,
+): ChatForeignLanguage {
+  const detected = toForeignChatLanguage(thread?.detectedLang);
+  if (detected) return detected;
+  const customerLang = toForeignChatLanguage(customer?.language);
+  if (customerLang) return customerLang;
+  return 'en';
+}
+
+export function canTranslateMessage(
+  msg: Pick<ChatMessage, 'bodyText' | 'deletedAt'>,
+): boolean {
+  if (msg.deletedAt) return false;
+  const trimmed = msg.bodyText.trim();
+  if (!trimmed) return false;
+  return !NON_TRANSLATABLE_PLACEHOLDER_RE.test(trimmed);
 }

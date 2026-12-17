@@ -1,0 +1,515 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type {DesktopActiveChat, DesktopSyncStatus} from '../chat-desktop-bridge.ts';
+import type {ChatThread, WaAccount} from '../chat-types.ts';
+import {
+  computeHostDesktopRect,
+  computeWhatsAppLayoutPayload,
+  describeDesktopStatus,
+  desktopActiveChatDisplayTitle,
+  desktopActiveChatKey,
+  evaluateFillComposerResult,
+  formatDesktopSlotLabel,
+  getDesktopBridge,
+  getDesktopFillComposer,
+  hasBlockingOverlay,
+  hasOpenModalInDocument,
+  isSameDesktopActiveChat,
+  isSameWhatsAppLayout,
+  liveDraftConflictKey,
+  liveDraftKeyForChat,
+  matchActiveChatThread,
+  matchesDesktopActiveChat,
+  migrateLiveDraftToThread,
+  resolveDesktopActiveThreadId,
+  resolveLiveFillTarget,
+  canApplyLiveFillTarget,
+} from './chat-desktop-state.ts';
+import {
+  clearDraftText,
+  startDraftTranslation,
+  updateDraftTargetLang,
+  updateDraftText,
+  type DraftStore,
+} from './chat-translate-state.ts';
+
+function makeAccount(overrides: Partial<WaAccount> = {}): WaAccount {
+  return {
+    id: 'acc-1',
+    memberId: 'mem-1',
+    memberName: '张三',
+    waJid: '8613800000001@c.us',
+    displayPhone: '+86 13800000001',
+    label: '主力号',
+    status: 'active',
+    lastCursor: 10,
+    lastSeenAt: '2026-12-17T02:00:00Z',
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-17T02:00:00Z',
+    ...overrides,
+  };
+}
+
+function makeThread(overrides: Partial<ChatThread> = {}): ChatThread {
+  return {
+    id: 'thread-1',
+    waAccountId: 'acc-1',
+    memberId: 'mem-1',
+    memberName: '张三',
+    peerJid: '84900000001@c.us',
+    peerPhone: '84900000001',
+    peerName: 'Minh Co',
+    isGroup: false,
+    customerId: null,
+    customer: null,
+    customerCandidates: [],
+    detectedLang: 'vi',
+    lastMessageAt: '2026-12-17T02:00:00Z',
+    lastDirection: 'in',
+    lastPreview: 'Xin báo giá',
+    needsReply: true,
+    messageCount: 3,
+    ...overrides,
+  };
+}
+
+function makeStatus(overrides: Partial<DesktopSyncStatus> = {}): DesktopSyncStatus {
+  return {
+    waState: 'ready',
+    waJid: '8613800000001@c.us',
+    accountStatus: 'active',
+    pendingQueue: 0,
+    pendingMedia: 0,
+    lastSyncAt: '2026-12-17T02:00:00Z',
+    lastError: '',
+    slot: 'primary',
+    slots: ['primary'],
+    ...overrides,
+  };
+}
+
+test('computeWhatsAppLayoutPayload hides overlay across full visibility matrix', () => {
+  const validRect = {left: 72.2, top: 104.4, right: 872.8, bottom: 700.6, width: 800.6, height: 596.2};
+  const viewport = {width: 1280, height: 800};
+
+  const visiblePayload = computeWhatsAppLayoutPayload({
+    hasBridge: true,
+    blocked: false,
+    mode: 'live',
+    hasModalOpen: false,
+    pageVisible: true,
+    narrowPanelActive: false,
+    rect: validRect,
+    viewport,
+  });
+  assert.deepEqual(visiblePayload, {
+    visible: true,
+    bounds: {x: 73, y: 105, width: 799, height: 595},
+  });
+
+  // Non-live mode, modal open, hidden page, blocked, narrow right panel, missing bridge, zero rect -> all hidden
+  const hiddenCases = [
+    {mode: 'archive' as const},
+    {hasModalOpen: true},
+    {pageVisible: false},
+    {blocked: true},
+    {hasBridge: false},
+    {narrowPanelActive: true},
+    {rect: {left: 72, top: 100, width: 0, height: 500}},
+    {rect: {left: 72, top: 100, width: 500, height: 0}},
+    {rect: null},
+    {rect: {left: 1300, top: 100, width: 200, height: 300}},
+    {viewport: {width: 0, height: 800}},
+  ];
+
+  for (const patch of hiddenCases) {
+    const payload = computeWhatsAppLayoutPayload({
+      hasBridge: true,
+      blocked: false,
+      mode: 'live',
+      hasModalOpen: false,
+      pageVisible: true,
+      narrowPanelActive: false,
+      rect: validRect,
+      viewport,
+      ...patch,
+    });
+    assert.deepEqual(payload, {visible: false, bounds: null});
+  }
+});
+
+test('computeHostDesktopRect clips negative/overflowing floats to safe integer bounds', () => {
+  assert.deepEqual(
+    computeHostDesktopRect({x: -10.4, y: -5.2, width: 310.8, height: 205.9}, {width: 250, height: 180}),
+    {x: 0, y: 0, width: 250, height: 180},
+  );
+  assert.deepEqual(
+    computeHostDesktopRect({left: 100, top: 50, right: 500, bottom: 450, width: 400, height: 400}, {width: 1280, height: 800}),
+    {x: 100, y: 50, width: 400, height: 400},
+  );
+  assert.equal(computeHostDesktopRect({x: Number.NaN, y: 0, width: 100, height: 100}, {width: 1280, height: 800}), null);
+  assert.equal(computeHostDesktopRect({x: 10, y: 10, width: -10, height: 100}, {width: 1280, height: 800}), null);
+});
+
+test('isSameWhatsAppLayout compares layout payloads accurately', () => {
+  const hidden = {visible: false, bounds: null};
+  const a = {visible: true, bounds: {x: 72, y: 100, width: 800, height: 500}};
+  const b = {visible: true, bounds: {x: 72, y: 100, width: 800, height: 500}};
+  const c = {visible: true, bounds: {x: 72, y: 100, width: 801, height: 500}};
+  assert.equal(isSameWhatsAppLayout(hidden, {visible: false, bounds: null}), true);
+  assert.equal(isSameWhatsAppLayout(a, b), true);
+  assert.equal(isSameWhatsAppLayout(a, c), false);
+  assert.equal(isSameWhatsAppLayout(a, hidden), false);
+  assert.equal(isSameWhatsAppLayout(null, hidden), false);
+});
+
+test('matchActiveChatThread prioritizes threadId then waJid+peerJid without cross-account leakage', () => {
+  const acc1 = makeAccount({id: 'acc-1', waJid: '8613800000001@c.us'});
+  const acc2 = makeAccount({id: 'acc-2', waJid: '8613800000002@c.us'});
+  const t1 = makeThread({id: 'thread-1', waAccountId: 'acc-1', peerJid: '84900000001@c.us'});
+  const t2 = makeThread({id: 'thread-2', waAccountId: 'acc-2', peerJid: '84900000001@c.us'});
+  const tDetail = makeThread({id: 'thread-99', waAccountId: 'acc-1', peerJid: '84900000099@c.us'});
+
+  const byThreadId: DesktopActiveChat = {
+    waJid: '8613800000001@c.us',
+    peerJid: '84900000001@c.us',
+    peerPhone: '84900000001',
+    peerName: 'Minh Co',
+    isGroup: false,
+    threadId: 'thread-2',
+  };
+  assert.equal(matchActiveChatThread(byThreadId, [t1, t2], [acc1, acc2])?.id, 'thread-2');
+  assert.equal(resolveDesktopActiveThreadId(byThreadId, [], [acc1, acc2]), 'thread-2');
+
+  const byDetailId: DesktopActiveChat = {
+    waJid: '8613800000001@c.us',
+    peerJid: '84900000099@c.us',
+    peerPhone: '84900000099',
+    peerName: 'Detail Peer',
+    isGroup: false,
+    threadId: 'thread-99',
+  };
+  assert.equal(matchActiveChatThread(byDetailId, [t1], [acc1], tDetail)?.id, 'thread-99');
+
+  // Same peerJid on different waJid must match the corresponding waAccountId only
+  const acc2Active: DesktopActiveChat = {
+    waJid: '8613800000002@c.us',
+    peerJid: '84900000001@c.us',
+    peerPhone: '84900000001',
+    peerName: 'Minh Co',
+    isGroup: false,
+  };
+  assert.equal(matchActiveChatThread(acc2Active, [t1, t2], [acc1, acc2])?.id, 'thread-2');
+  assert.equal(resolveDesktopActiveThreadId(acc2Active, [t1, t2], [acc1, acc2]), 'thread-2');
+
+  // Unknown waJid must not match another account's thread even when peerJid matches
+  const unknownAccountActive: DesktopActiveChat = {
+    waJid: '8613999999999@c.us',
+    peerJid: '84900000001@c.us',
+    peerPhone: '84900000001',
+    peerName: 'Minh Co',
+    isGroup: false,
+  };
+  assert.equal(matchActiveChatThread(unknownAccountActive, [t1, t2], [acc1, acc2]), null);
+  assert.equal(resolveDesktopActiveThreadId(unknownAccountActive, [t1, t2], [acc1, acc2]), null);
+
+  // Stranger / unsynced peer returns null (no stale fallback)
+  const stranger: DesktopActiveChat = {
+    waJid: '8613800000001@c.us',
+    peerJid: '84900009999@c.us',
+    peerPhone: '84900009999',
+    peerName: 'New Lead',
+    isGroup: false,
+  };
+  assert.equal(matchActiveChatThread(stranger, [t1, t2], [acc1, acc2]), null);
+  assert.equal(matchActiveChatThread(null, [t1, t2], [acc1, acc2]), null);
+});
+
+test('evaluateFillComposerResult blocks false success and adoption when ok is false', () => {
+  assert.deepEqual(evaluateFillComposerResult({ok: true}), {
+    ok: true,
+    shouldAdopt: true,
+    toast: {text: '已填入发送框', kind: 'success'},
+  });
+
+  assert.deepEqual(evaluateFillComposerResult({ok: false, reason: '输入框已有草稿'}), {
+    ok: false,
+    shouldAdopt: false,
+    toast: {text: '输入框已有草稿', kind: 'error'},
+  });
+
+  assert.deepEqual(evaluateFillComposerResult({ok: false, reason: '   '}), {
+    ok: false,
+    shouldAdopt: false,
+    toast: {text: '未能填入发送框，请改用复制。', kind: 'error'},
+  });
+
+  assert.deepEqual(evaluateFillComposerResult(undefined), {
+    ok: false,
+    shouldAdopt: false,
+    toast: {text: '未能填入发送框，请改用复制。', kind: 'error'},
+  });
+});
+
+test('describeDesktopStatus covers all waState, accountStatus, queue, and error branches', () => {
+  assert.equal(describeDesktopStatus(null).waLabel, '正在连接 WhatsApp…');
+
+  const states: Array<[DesktopSyncStatus['waState'], string, string]> = [
+    ['idle', '等待连接 WhatsApp', 'neutral'],
+    ['loading', '正在打开 WhatsApp…', 'neutral'],
+    ['qr', '请扫码登录 WhatsApp', 'warn'],
+    ['ready', 'WhatsApp 已连接', 'ok'],
+    ['error', 'WhatsApp 连接中断', 'danger'],
+    ['unsupported', '当前页面暂不支持自动读取', 'warn'],
+  ];
+  for (const [waState, label, tone] of states) {
+    const result = describeDesktopStatus(makeStatus({waState}));
+    assert.equal(result.waLabel, label);
+    assert.equal(result.waTone, tone);
+  }
+
+  const pending = describeDesktopStatus(
+    makeStatus({accountStatus: 'pending', lastError: '待管理员审批'}),
+  );
+  assert.equal(pending.accountLabel, '等待管理员启用同步');
+  assert.equal(pending.accountTone, 'warn');
+  assert.equal(pending.errorLabel, '');
+
+  const active = describeDesktopStatus(makeStatus({accountStatus: 'active'}));
+  assert.equal(active.accountLabel, '已启用同步');
+  assert.equal(active.accountTone, 'ok');
+  assert.equal(active.queueLabel, '');
+
+  const disabled = describeDesktopStatus(
+    makeStatus({accountStatus: 'disabled', lastError: '账号已停用'}),
+  );
+  assert.equal(disabled.accountLabel, '同步已停用，请联系管理员');
+  assert.equal(disabled.accountTone, 'danger');
+  assert.equal(disabled.errorLabel, '');
+
+  const unregisteredReady = describeDesktopStatus(
+    makeStatus({waState: 'ready', accountStatus: 'unregistered'}),
+  );
+  assert.equal(unregisteredReady.accountLabel, '正在核对账号');
+  assert.equal(
+    describeDesktopStatus(makeStatus({waState: 'qr', accountStatus: 'unregistered'})).accountLabel,
+    '',
+  );
+
+  const unknownReady = describeDesktopStatus(
+    makeStatus({waState: 'ready', accountStatus: 'unknown'}),
+  );
+  assert.equal(unknownReady.accountLabel, '待刷新同步状态');
+  assert.equal(unknownReady.accountTone, 'warn');
+
+  assert.equal(
+    describeDesktopStatus(makeStatus({pendingQueue: 2, pendingMedia: 0})).queueLabel,
+    '待上传 2 批消息',
+  );
+  assert.equal(
+    describeDesktopStatus(makeStatus({pendingQueue: 0, pendingMedia: 3})).queueLabel,
+    '待上传 3 个附件',
+  );
+  assert.equal(
+    describeDesktopStatus(makeStatus({pendingQueue: 2, pendingMedia: 3})).queueLabel,
+    '待上传 2 批消息 · 3 个附件',
+  );
+  assert.equal(
+    describeDesktopStatus(makeStatus({lastError: 'WhatsApp 加载失败，请重试'})).errorLabel,
+    'WhatsApp 加载失败，请重试',
+  );
+});
+
+test('slot formatting, bridge detection, modal detection, and active chat display helpers work safely', () => {
+  assert.equal(
+    formatDesktopSlotLabel('primary', 0, {slot: 'primary', waJid: '8613800000001@c.us'}),
+    '主账号 (8613800000001)',
+  );
+  assert.equal(
+    formatDesktopSlotLabel('slot-uuid-2', 1, {slot: 'primary', waJid: '8613800000001@c.us'}),
+    '账号 2',
+  );
+
+  assert.equal(getDesktopBridge({}), null);
+  assert.equal(getDesktopFillComposer({}), null);
+  const mockBridge = {
+    setWhatsAppLayout: async () => {},
+    getStatus: async () => makeStatus(),
+    onStatus: () => () => {},
+    onActiveChat: () => () => {},
+    fillComposer: async () => ({ok: true}),
+  };
+  assert.ok(getDesktopBridge({tradeKitDesktop: mockBridge}));
+  assert.equal(typeof getDesktopFillComposer({tradeKitDesktop: mockBridge}), 'function');
+
+  assert.equal(hasOpenModalInDocument(null), false);
+  assert.equal(hasOpenModalInDocument({querySelector: () => null}), false);
+  assert.equal(hasOpenModalInDocument({querySelector: selector => (selector === '[aria-modal="true"]' ? {} : null)}), true);
+
+  assert.equal(
+    desktopActiveChatDisplayTitle({
+      waJid: '1@c.us',
+      peerJid: '84900000001@c.us',
+      peerPhone: '+84 900000001',
+      peerName: '',
+      isGroup: false,
+    }),
+    '+84 900000001',
+  );
+  assert.equal(
+    desktopActiveChatKey({
+      waJid: ' 1@c.us ',
+      peerJid: ' 2@c.us ',
+      peerPhone: '',
+      peerName: '',
+      isGroup: false,
+    }),
+    '1@c.us::2@c.us',
+  );
+});
+
+test('hasBlockingOverlay detects aria-modal, inert host ancestor, and mobile sidebar scrim', () => {
+  const emptyDoc = {querySelector: () => null};
+  const normalHost = {closest: () => null};
+  assert.equal(hasBlockingOverlay(emptyDoc, normalHost), false);
+  assert.equal(
+    hasBlockingOverlay(
+      {querySelector: selector => (selector === '[aria-modal="true"]' ? {} : null)},
+      normalHost,
+    ),
+    true,
+  );
+  assert.equal(
+    hasBlockingOverlay(emptyDoc, {closest: selector => (selector === '[inert]' ? {} : null)}),
+    true,
+  );
+  assert.equal(
+    hasBlockingOverlay(
+      {querySelector: selector => (selector === '.sidebar-scrim' ? {} : null)},
+      normalHost,
+    ),
+    true,
+  );
+});
+
+test('isSameDesktopActiveChat and matchesDesktopActiveChat guard replay deduplication and peer checks', () => {
+  const chatA: DesktopActiveChat = {
+    waJid: '111@c.us',
+    peerJid: '444@c.us',
+    peerPhone: '444',
+    peerName: 'Peer444',
+    isGroup: false,
+  };
+  const chatAReplay: DesktopActiveChat = {...chatA};
+  const chatAWithThread: DesktopActiveChat = {...chatA, threadId: 't444'};
+  const chatOtherAccount: DesktopActiveChat = {...chatA, waJid: '222@c.us'};
+
+  assert.equal(isSameDesktopActiveChat(null, null), true);
+  assert.equal(isSameDesktopActiveChat(chatA, chatAReplay), true);
+  assert.equal(isSameDesktopActiveChat(chatA, chatAWithThread), false);
+  assert.equal(isSameDesktopActiveChat(chatA, null), false);
+
+  assert.equal(matchesDesktopActiveChat(chatA, {waJid: '111@c.us', peerJid: '444@c.us'}), true);
+  assert.equal(matchesDesktopActiveChat(chatOtherAccount, {waJid: '111@c.us', peerJid: '444@c.us'}), false);
+  assert.equal(matchesDesktopActiveChat(chatA, {waJid: '111@c.us', peerJid: '555@c.us'}), false);
+  assert.equal(matchesDesktopActiveChat(null, {waJid: '111@c.us', peerJid: '444@c.us'}), false);
+
+  // B1: resolveLiveFillTarget & canApplyLiveFillTarget require non-empty waJid + peerJid and block chat switches
+  assert.equal(resolveLiveFillTarget(null), null);
+  assert.equal(resolveLiveFillTarget({...chatA, peerJid: '  '}), null);
+  assert.equal(resolveLiveFillTarget({...chatA, waJid: ''}), null);
+  const validTarget = resolveLiveFillTarget(chatA);
+  assert.deepEqual(validTarget, {waJid: '111@c.us', peerJid: '444@c.us'});
+  assert.equal(canApplyLiveFillTarget(null, chatA), false);
+  assert.equal(canApplyLiveFillTarget({waJid: '', peerJid: '444@c.us'}, chatA), false);
+  assert.equal(canApplyLiveFillTarget({waJid: '111@c.us', peerJid: ''}, chatA), false);
+  assert.equal(canApplyLiveFillTarget(validTarget, chatA), true);
+  assert.equal(canApplyLiveFillTarget(validTarget, {...chatA, peerJid: '555@c.us'}), false);
+  assert.equal(canApplyLiveFillTarget(validTarget, chatOtherAccount), false);
+  assert.equal(canApplyLiveFillTarget(validTarget, null), false);
+});
+
+test('migrateLiveDraftToThread preserves temp draft and manual language without overwriting existing or crossing accounts', () => {
+  const key = liveDraftKeyForChat('111@c.us', '444@c.us');
+  assert.equal(key, 'live:111@c.us::444@c.us');
+
+  let store: DraftStore = {};
+  store = updateDraftText(store, key, '新客户的报价，100美元');
+  store = updateDraftTargetLang(store, key, 'vi');
+  const started = startDraftTranslation(store, key, 'vi');
+  store = started.store;
+
+  // Cross-account must NEVER migrate
+  const crossAccount = migrateLiveDraftToThread(store, {
+    waJid: '111@c.us',
+    peerJid: '444@c.us',
+    targetThreadId: 't444-other',
+    targetThreadWaJid: '222@c.us',
+    targetThreadPeerJid: '444@c.us',
+  });
+  assert.equal(crossAccount.migrated, false);
+  assert.equal(crossAccount.store[key]?.text, '新客户的报价，100美元');
+  assert.equal(crossAccount.store['t444-other'], undefined);
+
+  // Target with existing cloud draft must NOT be overwritten and reports a conflictKey
+  const storeWithExisting = updateDraftText(store, 't444', '云端已有草稿');
+  const handledConflicts = new Set<string>();
+  const conflict = migrateLiveDraftToThread(storeWithExisting, {
+    waJid: '111@c.us',
+    peerJid: '444@c.us',
+    targetThreadId: 't444',
+    targetThreadWaJid: '111@c.us',
+    targetThreadPeerJid: '444@c.us',
+    handledConflicts,
+  });
+  assert.equal(conflict.migrated, false);
+  assert.equal(conflict.store['t444']?.text, '云端已有草稿');
+  assert.equal(conflict.conflictKey, liveDraftConflictKey(key, store[key].version, 't444'));
+  handledConflicts.add(conflict.conflictKey!);
+
+  // Clearing t444 and re-running migration must NOT refill the consumed conflict draft
+  const clearedAfterConflict = clearDraftText(conflict.store, 't444');
+  const blockedRefill = migrateLiveDraftToThread(clearedAfterConflict, {
+    waJid: '111@c.us',
+    peerJid: '444@c.us',
+    targetThreadId: 't444',
+    targetThreadWaJid: '111@c.us',
+    targetThreadPeerJid: '444@c.us',
+    handledConflicts,
+  });
+  assert.equal(blockedRefill.migrated, false);
+  assert.equal(blockedRefill.conflictKey, null);
+  assert.equal(blockedRefill.store['t444']?.text, '');
+  assert.equal(blockedRefill.store['t444']?.targetLang, null);
+
+  // Typing a genuinely NEW temp draft bumps source.version and migrates cleanly
+  const newTempDraftStore = updateDraftText(clearedAfterConflict, key, '新一轮临时草稿');
+  const freshMigration = migrateLiveDraftToThread(newTempDraftStore, {
+    waJid: '111@c.us',
+    peerJid: '444@c.us',
+    targetThreadId: 't444',
+    targetThreadWaJid: '111@c.us',
+    targetThreadPeerJid: '444@c.us',
+    handledConflicts,
+  });
+  assert.equal(freshMigration.migrated, true);
+  assert.equal(freshMigration.store[key], undefined);
+  assert.equal(freshMigration.store['t444']?.text, '新一轮临时草稿');
+
+  // Clean upgrade migrates text + manual targetLang, clears temp key, and resets in-flight request version
+  const upgraded = migrateLiveDraftToThread(store, {
+    waJid: '111@c.us',
+    peerJid: '444@c.us',
+    targetThreadId: 't444',
+    targetThreadWaJid: '111@c.us',
+    targetThreadPeerJid: '444@c.us',
+  });
+  assert.equal(upgraded.migrated, true);
+  assert.equal(upgraded.cancelledOldKey, key);
+  assert.equal(upgraded.store[key], undefined);
+  assert.equal(upgraded.store['t444']?.text, '新客户的报价，100美元');
+  assert.equal(upgraded.store['t444']?.targetLang, 'vi');
+  assert.equal(upgraded.store['t444']?.translating, false);
+  assert.equal(upgraded.store['t444']?.activeRequestVersion, null);
+  assert.ok((upgraded.store['t444']?.version ?? 0) > started.requestVersion);
+});

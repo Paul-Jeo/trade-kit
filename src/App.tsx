@@ -73,7 +73,7 @@ function HistoryRoute() {
 function WorkspaceApp() {
   const {user, openAccess, logout} = useSession();
   const confirmDiscard = useConfirmDiscard();
-  const {store, data: savedData, setData: editData, saveState, flush} = usePersistence();
+  const {store, data: savedData, setData: editData, saveState, flush, syncExternalCustomer} = usePersistence();
   store.quotesOnly = user.role === 'member';
   const data = (savedData && upgradeCompanyWorkspace(savedData)) || {version: 1 as const, company: initialCompany, templates: [], quotes: []};
   const setData: typeof editData = fn => editData(d => fn(user.role === 'admin' ? upgradeCompanyWorkspace(d) : d));
@@ -121,7 +121,7 @@ function WorkspaceApp() {
     <span role={toast.kind === 'error' ? 'alert' : 'status'}><ToastIcon size={19} weight="fill" aria-hidden/>{toast.text}</span>
     {toast.action && <button type="button" className="btn quiet" onClick={() => { setToast(null); toast.action?.run(); }}>{toast.action.label}</button>}
   </div>;
-  const value = {data, getCustomers: () => store.state.data?.customers ?? [], setData, updateQuote, saveState, flush, notify};
+  const value = {data, getCustomers: () => store.state.data?.customers ?? [], setData, updateQuote, saveState, flush, syncExternalCustomer, notify};
   if (ready && (picking || !company)) {
     return <Store.Provider value={value}>
       <PersistenceUI store={store} canInitialize={user.role === 'admin'}/>

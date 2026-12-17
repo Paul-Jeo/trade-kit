@@ -1,4 +1,16 @@
-import type {ChatMessage, ChatThread, WaAccount} from '../chat-types.ts';
+import type {
+  ChatCustomer,
+  ChatCustomerContextResponse,
+  ChatMessage,
+  ChatQuickCreateCustomerRequest,
+  ChatSuggestRequest,
+  ChatSuggestionRecord,
+  ChatThread,
+  ChatTranslateResponse,
+  ChatTranslateTone,
+  WaAccount,
+} from '../chat-types.ts';
+import type {Customer} from '../domain.ts';
 import {readableError} from '../shared/ui-errors.ts';
 import type {AccountWriteRecord, ThreadWriteRecord} from './chat-state.ts';
 
@@ -24,20 +36,74 @@ export interface ThreadMessagesResponse {
   hasMore: boolean;
 }
 
+export interface SuggestionWriteRecord {
+  version: number;
+  suggestion: ChatSuggestionRecord;
+}
+
+export interface QuickCreateCustomerResponse {
+  thread: ChatThread;
+  customer: ChatCustomer & Partial<Customer>;
+}
+
 export type ChatWriteEvent =
   | {kind: 'account'; version: number; account: WaAccount}
-  | {kind: 'thread'; version: number; thread: ChatThread};
+  | {kind: 'thread'; version: number; thread: ChatThread}
+  | {kind: 'suggestion'; version: number; suggestion: ChatSuggestionRecord};
+
+export class ChatApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'ChatApiError';
+    this.status = status;
+  }
+}
 
 interface PendingMutation {
   signature: string;
   promise: Promise<unknown>;
 }
 
+interface PendingMessageTranslation {
+  signature: string;
+  controller: AbortController;
+  waiters: number;
+  promise: Promise<ChatTranslateResponse>;
+}
+
+interface PendingSuggestionRequest {
+  signature: string;
+  controller: AbortController;
+  waiters: number;
+  promise: Promise<ChatSuggestionRecord>;
+}
+
+interface PendingAdoptWaiter {
+  seq: number;
+  resolve: (record: ChatSuggestionRecord) => void;
+  reject: (error: unknown) => void;
+}
+
+interface AdoptQueueEntry {
+  key: string;
+  store: SessionWriteStore;
+  suggestionId: string;
+  latestSeq: number;
+  activeIndex: number | null;
+  queued: {seq: number; adoptedIndex: number; signal?: AbortSignal} | null;
+  running: boolean;
+  waiters: PendingAdoptWaiter[];
+}
+
 interface SessionWriteStore {
   accountVersion: number;
   threadVersion: number;
+  suggestionVersion: number;
   accounts: Map<string, AccountWriteRecord>;
   threads: Map<string, ThreadWriteRecord>;
+  suggestions: Map<string, SuggestionWriteRecord>;
   listeners: Set<(event: ChatWriteEvent) => void>;
 }
 
@@ -45,20 +111,42 @@ function createSessionWriteStore(): SessionWriteStore {
   return {
     accountVersion: 0,
     threadVersion: 0,
+    suggestionVersion: 0,
     accounts: new Map(),
     threads: new Map(),
+    suggestions: new Map(),
     listeners: new Set(),
   };
 }
 
 const inFlightMutations = new Map<string, PendingMutation>();
+const inFlightMessageTranslations = new Map<string, PendingMessageTranslation>();
+const inFlightSuggestions = new Map<string, PendingSuggestionRequest>();
+const adoptQueues = new Map<string, AdoptQueueEntry>();
 let activeSessionScopeKey = '';
 let activeSessionStore: SessionWriteStore = createSessionWriteStore();
+
+function abortInFlightTranslations(): void {
+  for (const entry of inFlightMessageTranslations.values()) {
+    entry.controller.abort();
+  }
+  inFlightMessageTranslations.clear();
+}
+
+function abortInFlightSuggestions(): void {
+  for (const entry of inFlightSuggestions.values()) {
+    entry.controller.abort();
+  }
+  inFlightSuggestions.clear();
+}
 
 export function clearChatSessionState(): void {
   activeSessionScopeKey = '';
   activeSessionStore = createSessionWriteStore();
   inFlightMutations.clear();
+  adoptQueues.clear();
+  abortInFlightTranslations();
+  abortInFlightSuggestions();
 }
 
 function ensureSessionStore(scopeKey: string): SessionWriteStore {
@@ -67,6 +155,9 @@ function ensureSessionStore(scopeKey: string): SessionWriteStore {
     activeSessionScopeKey = normalized;
     activeSessionStore = createSessionWriteStore();
     inFlightMutations.clear();
+    adoptQueues.clear();
+    abortInFlightTranslations();
+    abortInFlightSuggestions();
   }
   return activeSessionStore;
 }
@@ -87,12 +178,22 @@ export function getThreadWriteVersion(scopeKey: string): number {
   return ensureSessionStore(scopeKey).threadVersion;
 }
 
+export function getSuggestionWriteVersion(scopeKey: string): number {
+  return ensureSessionStore(scopeKey).suggestionVersion;
+}
+
 export function getAccountWriteRecords(scopeKey: string): ReadonlyMap<string, AccountWriteRecord> {
   return ensureSessionStore(scopeKey).accounts;
 }
 
 export function getThreadWriteRecords(scopeKey: string): ReadonlyMap<string, ThreadWriteRecord> {
   return ensureSessionStore(scopeKey).threads;
+}
+
+export function getSuggestionWriteRecords(
+  scopeKey: string,
+): ReadonlyMap<string, SuggestionWriteRecord> {
+  return ensureSessionStore(scopeKey).suggestions;
 }
 
 export function subscribeChatWrites(
@@ -120,6 +221,22 @@ function recordThreadWrite(store: SessionWriteStore, thread: ChatThread): void {
   store.threads.set(thread.id, {version, thread});
   const event: ChatWriteEvent = {kind: 'thread', version, thread};
   for (const listener of store.listeners) listener(event);
+}
+
+function recordSuggestionWrite(store: SessionWriteStore, suggestion: ChatSuggestionRecord): void {
+  if (activeSessionStore !== store) return;
+  const version = ++store.suggestionVersion;
+  store.suggestions.set(suggestion.id, {version, suggestion});
+  const event: ChatWriteEvent = {kind: 'suggestion', version, suggestion};
+  for (const listener of store.listeners) listener(event);
+}
+
+export function commitSuggestionWrite(
+  suggestion: ChatSuggestionRecord,
+  scopeKey = activeSessionScopeKey || 'default',
+): void {
+  const store = ensureSessionStore(scopeKey);
+  recordSuggestionWrite(store, suggestion);
 }
 
 if (typeof window !== 'undefined') {
@@ -168,7 +285,13 @@ function runExclusiveMutation<T>(
 
 async function chatRequest<T>(
   path: string,
-  options: {method?: 'GET' | 'POST'; body?: unknown; signal?: AbortSignal; fallback: string},
+  options: {
+    method?: 'GET' | 'POST';
+    body?: unknown;
+    signal?: AbortSignal;
+    fallback: string;
+    rateLimitFallback?: string;
+  },
 ): Promise<T> {
   let response: Response;
   try {
@@ -198,7 +321,11 @@ async function chatRequest<T>(
   }
 
   if (!response.ok) {
-    throw new Error(readableError(data?.error, options.fallback));
+    const fallback =
+      response.status === 429
+        ? options.rateLimitFallback ?? '操作过于频繁，请一分钟后再试。'
+        : options.fallback;
+    throw new ChatApiError(response.status, readableError(data?.error, fallback));
   }
   if (!data) {
     throw new Error(options.fallback);
@@ -283,5 +410,372 @@ export function linkThreadCustomer(
     );
     recordThreadWrite(store, result.thread);
     return result.thread;
+  });
+}
+
+function createAbortError(): Error {
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException('Aborted', 'AbortError');
+  }
+  const error = new Error('Aborted');
+  error.name = 'AbortError';
+  return error;
+}
+
+export interface TranslateMessageOptions {
+  targetLang?: string;
+  force?: boolean;
+  signal?: AbortSignal;
+}
+
+export function translateChatMessage(
+  messageId: string,
+  options: TranslateMessageOptions = {},
+): Promise<ChatTranslateResponse> {
+  const {targetLang = 'zh', force = false, signal} = options;
+  if (signal?.aborted) return Promise.reject(createAbortError());
+
+  const scope = activeSessionScopeKey || 'default';
+  const key = `${scope}:translate-message:${messageId}`;
+  const signature = `${targetLang}:${force ? '1' : '0'}`;
+  let entry = inFlightMessageTranslations.get(key);
+
+  if (entry) {
+    if (entry.signature !== signature) {
+      return Promise.reject(new Error('该消息正在翻译中，请稍候。'));
+    }
+  } else {
+    const controller = new AbortController();
+    const body = {
+      mode: 'message' as const,
+      messageId,
+      targetLang,
+      ...(force ? {force: true} : {}),
+    };
+    const promise = chatRequest<ChatTranslateResponse>('/api/chat/translate', {
+      method: 'POST',
+      body,
+      signal: controller.signal,
+      fallback: '翻译消息失败，请稍后重试。',
+      rateLimitFallback: '翻译次数过多，请一分钟后再试。',
+    }).finally(() => {
+      if (inFlightMessageTranslations.get(key)?.promise === promise) {
+        inFlightMessageTranslations.delete(key);
+      }
+    });
+    entry = {signature, controller, waiters: 0, promise};
+    inFlightMessageTranslations.set(key, entry);
+  }
+
+  const activeEntry = entry;
+  activeEntry.waiters += 1;
+
+  if (!signal) {
+    return activeEntry.promise.finally(() => {
+      activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+    });
+  }
+
+  return new Promise<ChatTranslateResponse>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      signal.removeEventListener('abort', onAbort);
+      activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (activeEntry.waiters === 0) {
+        activeEntry.controller.abort();
+        if (inFlightMessageTranslations.get(key) === activeEntry) {
+          inFlightMessageTranslations.delete(key);
+        }
+      }
+      reject(createAbortError());
+    };
+    signal.addEventListener('abort', onAbort, {once: true});
+    activeEntry.promise.then(
+      value => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      },
+      error => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
+
+export interface TranslateDraftOptions {
+  text: string;
+  targetLang: string;
+  threadId?: string;
+  includeBackTranslation?: boolean;
+  tone?: ChatTranslateTone;
+  signal?: AbortSignal;
+}
+
+export function translateChatDraft(
+  options: TranslateDraftOptions,
+): Promise<ChatTranslateResponse> {
+  const {text, targetLang, threadId, tone, includeBackTranslation = true, signal} = options;
+  return chatRequest<ChatTranslateResponse>('/api/chat/translate', {
+    method: 'POST',
+    body: {
+      mode: 'draft' as const,
+      text,
+      targetLang,
+      ...(threadId ? {threadId} : {}),
+      ...(tone ? {tone} : {}),
+      includeBackTranslation,
+    },
+    signal,
+    fallback: '翻译草稿失败，请稍后重试。',
+    rateLimitFallback: '翻译次数过多，请一分钟后再试。',
+  });
+}
+
+export function fetchThreadCustomerContext(
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<ChatCustomerContextResponse> {
+  return chatRequest<ChatCustomerContextResponse>(
+    `/api/chat/threads/${encodeURIComponent(threadId)}/customer-context`,
+    {
+      signal,
+      fallback: '读取客户信息失败，请稍后重试。',
+    },
+  );
+}
+
+export function quickCreateThreadCustomer(
+  threadId: string,
+  input: ChatQuickCreateCustomerRequest,
+  scopeKey = activeSessionScopeKey || 'default',
+  signal?: AbortSignal,
+): Promise<QuickCreateCustomerResponse> {
+  const store = ensureSessionStore(scopeKey);
+  const body: ChatQuickCreateCustomerRequest = {
+    name: input.name.trim(),
+    ...(input.contact?.trim() ? {contact: input.contact.trim()} : {}),
+    ...(input.phone?.trim() ? {phone: input.phone.trim()} : {}),
+    ...(input.email?.trim() ? {email: input.email.trim()} : {}),
+    ...(input.language?.trim() ? {language: input.language.trim()} : {}),
+    ...(input.currency?.trim() ? {currency: input.currency.trim()} : {}),
+    ...(input.note?.trim() ? {note: input.note.trim()} : {}),
+  };
+  const signature = JSON.stringify({kind: 'quick-create', body});
+  return runExclusiveMutation(`${activeSessionScopeKey}:link-customer:${threadId}`, signature, async () => {
+    const result = await chatRequest<QuickCreateCustomerResponse>(
+      `/api/chat/threads/${encodeURIComponent(threadId)}/quick-customer`,
+      {
+        method: 'POST',
+        body,
+        signal,
+        fallback: '新建并关联客户失败，请稍后重试。',
+      },
+    );
+    recordThreadWrite(store, result.thread);
+    return result;
+  });
+}
+
+export interface GenerateSuggestionsOptions {
+  signal?: AbortSignal;
+  scopeKey?: string;
+}
+
+export function generateChatSuggestions(
+  input: ChatSuggestRequest,
+  options: GenerateSuggestionsOptions = {},
+): Promise<ChatSuggestionRecord> {
+  const {signal, scopeKey = activeSessionScopeKey || 'default'} = options;
+  if (signal?.aborted) return Promise.reject(createAbortError());
+
+  ensureSessionStore(scopeKey);
+  const key = `${activeSessionScopeKey}:suggest:${input.threadId}`;
+  const body: ChatSuggestRequest = {
+    threadId: input.threadId,
+    ...(input.userIntent !== undefined && input.userIntent.trim() ? {userIntent: input.userIntent} : {}),
+    ...(input.targetLang !== undefined ? {targetLang: input.targetLang} : {}),
+  };
+  const signature = JSON.stringify(body);
+  let entry = inFlightSuggestions.get(key);
+
+  if (entry) {
+    if (entry.signature !== signature) {
+      return Promise.reject(new Error('正在生成回复建议，请稍候或先取消当前生成。'));
+    }
+  } else {
+    const controller = new AbortController();
+    const promise = chatRequest<{suggestion: ChatSuggestionRecord}>('/api/chat/suggest', {
+      method: 'POST',
+      body,
+      signal: controller.signal,
+      fallback: '生成回复建议失败，请稍后重试。',
+      rateLimitFallback: '生成建议次数过多，请一分钟后再试。',
+    })
+      .then(result => result.suggestion)
+      .finally(() => {
+        if (inFlightSuggestions.get(key)?.promise === promise) {
+          inFlightSuggestions.delete(key);
+        }
+      });
+    entry = {signature, controller, waiters: 0, promise};
+    inFlightSuggestions.set(key, entry);
+  }
+
+  const activeEntry = entry;
+  activeEntry.waiters += 1;
+
+  if (!signal) {
+    return activeEntry.promise.finally(() => {
+      activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+    });
+  }
+
+  return new Promise<ChatSuggestionRecord>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      signal.removeEventListener('abort', onAbort);
+      activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (activeEntry.waiters === 0) {
+        activeEntry.controller.abort();
+        if (inFlightSuggestions.get(key) === activeEntry) {
+          inFlightSuggestions.delete(key);
+        }
+      }
+      reject(createAbortError());
+    };
+    signal.addEventListener('abort', onAbort, {once: true});
+    activeEntry.promise.then(
+      value => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      },
+      error => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
+
+export interface AdoptSuggestionOptions {
+  signal?: AbortSignal;
+  scopeKey?: string;
+}
+
+function drainAdoptQueue(entry: AdoptQueueEntry): void {
+  if (entry.running) return;
+  const next = entry.queued;
+  if (!next) {
+    if (adoptQueues.get(entry.key) === entry) {
+      adoptQueues.delete(entry.key);
+    }
+    return;
+  }
+  entry.queued = null;
+  entry.running = true;
+  entry.activeIndex = next.adoptedIndex;
+
+  chatRequest<{suggestion: ChatSuggestionRecord}>(
+    `/api/chat/suggestions/${encodeURIComponent(entry.suggestionId)}/adopt`,
+    {
+      method: 'POST',
+      body: {adoptedIndex: next.adoptedIndex},
+      signal: next.signal,
+      fallback: '记录采用状态失败，请稍后重试。',
+    },
+  )
+    .then(result => {
+      entry.running = false;
+      entry.activeIndex = null;
+      const isLatest = activeSessionStore === entry.store && entry.latestSeq === next.seq && !entry.queued;
+      if (isLatest) {
+        recordSuggestionWrite(entry.store, result.suggestion);
+      }
+      const settled: PendingAdoptWaiter[] = [];
+      const remaining: PendingAdoptWaiter[] = [];
+      for (const waiter of entry.waiters) {
+        if (waiter.seq <= next.seq) settled.push(waiter);
+        else remaining.push(waiter);
+      }
+      entry.waiters = remaining;
+      if (activeSessionStore === entry.store && entry.queued) {
+        drainAdoptQueue(entry);
+      } else if (!entry.running && adoptQueues.get(entry.key) === entry) {
+        adoptQueues.delete(entry.key);
+      }
+      for (const waiter of settled) waiter.resolve(result.suggestion);
+    })
+    .catch(error => {
+      entry.running = false;
+      entry.activeIndex = null;
+      const settled: PendingAdoptWaiter[] = [];
+      const remaining: PendingAdoptWaiter[] = [];
+      for (const waiter of entry.waiters) {
+        if (waiter.seq <= next.seq) settled.push(waiter);
+        else remaining.push(waiter);
+      }
+      entry.waiters = remaining;
+      if (activeSessionStore === entry.store && entry.queued) {
+        drainAdoptQueue(entry);
+      } else if (!entry.running && adoptQueues.get(entry.key) === entry) {
+        adoptQueues.delete(entry.key);
+      }
+      for (const waiter of settled) waiter.reject(error);
+    });
+}
+
+export function adoptChatSuggestion(
+  suggestionId: string,
+  adoptedIndex: number,
+  options: AdoptSuggestionOptions = {},
+): Promise<ChatSuggestionRecord> {
+  const {signal, scopeKey = activeSessionScopeKey || 'default'} = options;
+  if (signal?.aborted) return Promise.reject(createAbortError());
+
+  const store = ensureSessionStore(scopeKey);
+  const key = `${activeSessionScopeKey}:adopt:${suggestionId}`;
+  let entry = adoptQueues.get(key);
+  if (!entry || entry.store !== store) {
+    entry = {
+      key,
+      store,
+      suggestionId,
+      latestSeq: 0,
+      activeIndex: null,
+      queued: null,
+      running: false,
+      waiters: [],
+    };
+    adoptQueues.set(key, entry);
+  }
+
+  return new Promise<ChatSuggestionRecord>((resolve, reject) => {
+    if (entry.running && entry.activeIndex === adoptedIndex && !entry.queued) {
+      entry.waiters.push({seq: entry.latestSeq, resolve, reject});
+      return;
+    }
+    const seq = ++entry.latestSeq;
+    entry.queued = {seq, adoptedIndex, signal};
+    entry.waiters.push({seq, resolve, reject});
+    drainAdoptQueue(entry);
   });
 }
