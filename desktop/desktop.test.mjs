@@ -355,3 +355,83 @@ test('translation injection is text-only and composer preserves drafts, verifies
   assert.equal(box.textContent, text);
   assert.deepEqual(events, ['focus', 'input']);
 });
+
+test('inline translation matches bare WhatsApp 2026 data-id / conv-msg testid, skips quoted span and outbound bubbles', async () => {
+  const msg = {id: {remote: '85139254194298@lid', id: 'AC0088_M1', fromMe: false}, type: 'chat', body: 'Hi Paul', t: 1700000000};
+  const chat = {id: '85139254194298@lid', msgs: {_models: [msg]}};
+  const modules = {
+    WAWebUserPrefsMeUser: {getMaybeMePnUser: () => waJid},
+    WAWebChatCollection: {ChatCollection: {_models: [chat], getActive: () => chat}},
+    WAWebMsgCollection: {MsgCollection: {}},
+  };
+  const inserted = [];
+  const quoteSpan = {textContent: 'Quoted text'};
+  const quoteBox = {contains: node => node === quoteSpan};
+  const bodySpan = {textContent: 'Hi Paul', insertAdjacentElement(pos, node) { inserted.push({pos, node}); }};
+  const inboundBubble = {
+    attrs: {'data-id': 'AC0088_M1'},
+    getAttribute(name) { return this.attrs[name] ?? null; },
+    querySelector: sel => sel === '[data-testid="quoted-message"]' ? quoteBox : null,
+    querySelectorAll: sel => sel === '.tk-inline-tr' ? inserted.map(i => i.node)
+      : sel === 'span[data-testid="selectable-text"]' ? [quoteSpan, bodySpan] : [],
+    appendChild: () => assert.fail('should attach next to body text node'),
+  };
+  const duplicateTestIdNode = {
+    attrs: {'data-testid': 'conv-msg-AC0088_M1'},
+    getAttribute(name) { return this.attrs[name] ?? null; },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    appendChild: () => assert.fail('should not duplicate on conv-msg child'),
+  };
+  let outboundAppended = false;
+  const outboundBubble = {
+    attrs: {'data-id': 'true_85139254194298@lid_AC0088_M1'},
+    getAttribute(name) { return this.attrs[name] ?? null; },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    appendChild: () => { outboundAppended = true; },
+  };
+  const composeBox = {
+    textContent: '',
+    matches: sel => sel === '[contenteditable="true"]',
+    getBoundingClientRect: () => ({width: 320, height: 24}),
+    focus() {},
+    dispatchEvent() {},
+  };
+  const document = {
+    body: {classList: {contains: () => false}},
+    querySelector: sel => sel === '#pane-side' ? {}
+      : sel === '#main [data-testid="conversation-compose-box-input"]' ? composeBox : null,
+    querySelectorAll: sel => sel === '#main .tk-inline-tr' ? inserted.map(i => i.node)
+      : [inboundBubble, duplicateTestIdNode, outboundBubble],
+    createElement: tag => { assert.equal(tag, 'div'); return {style: {}}; },
+  };
+  const context = {
+    location: {origin: waOrigin},
+    window: {require: name => modules[name]},
+    document,
+    Blob,
+    InputEvent: class { constructor(type) { this.type = type; } },
+  };
+  const page = {
+    isDestroyed: () => false,
+    isLoadingMainFrame: () => false,
+    mainFrame: {url: waOrigin, executeJavaScript: script => runInNewContext(script, context)},
+  };
+  const entry = {
+    dataId: 'false_85139254194298@lid_AC0088_M1',
+    externalMsgId: 'AC0088_M1',
+    text: '你好，Paul',
+  };
+  await runWhatsApp(page, 'render', {waJid, peerJid: '85139254194298@lid', args: [[entry]]});
+  assert.equal(inserted.length, 1);
+  assert.equal(inserted[0].pos, 'afterend');
+  assert.equal(inserted[0].node.textContent, '你好，Paul');
+  assert.equal(inserted[0].node.hidden, false);
+  assert.equal(outboundAppended, false);
+  await runWhatsApp(page, 'render', {args: [[], false]});
+  assert.equal(inserted[0].node.hidden, true);
+  const fillRes = await runWhatsApp(page, 'fill', {waJid, peerJid: '85139254194298@lid', args: ['Hello!']});
+  assert.equal(fillRes.ok, true);
+  assert.equal(composeBox.textContent, 'Hello!');
+});

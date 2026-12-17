@@ -113,36 +113,147 @@ export async function readWhatsApp(source, activeOnly = false) {
 }
 
 export function renderBubbleTranslations(entries, enabled = true) {
-  const translated = new Map(entries.map(entry => [entry.dataId, entry.text]));
-  for (const bubble of document.querySelectorAll('#main [data-id]')) {
-    const text = translated.get(bubble.getAttribute('data-id'));
-    let el = bubble.querySelector(':scope > .tk-inline-tr');
-    if (!enabled || !text) {
+  const byDataId = new Map();
+  const byMsgId = new Map();
+  for (const entry of entries || []) {
+    if (!entry || typeof entry.text !== 'string' || !entry.text) continue;
+    let msgId = typeof entry.externalMsgId === 'string' && entry.externalMsgId ? entry.externalMsgId : '';
+    if (!msgId && typeof entry.dataId === 'string' && entry.dataId.startsWith('false_')) {
+      const sep = entry.dataId.indexOf('_', 6);
+      if (sep > 6) msgId = entry.dataId.slice(sep + 1);
+    }
+    const item = {key: msgId || entry.dataId, text: entry.text};
+    if (typeof entry.dataId === 'string' && entry.dataId) byDataId.set(entry.dataId, item);
+    if (msgId) byMsgId.set(msgId, item);
+  }
+  if (!enabled) {
+    for (const node of document.querySelectorAll('#main .tk-inline-tr')) {
+      if (node.className === 'tk-inline-tr') node.hidden = true;
+    }
+    for (const bubble of document.querySelectorAll('#main [data-testid^="conv-msg-"], #main [data-id]')) {
+      const el = bubble.querySelector?.(':scope > .tk-inline-tr') || bubble.querySelector?.('.tk-inline-tr');
+      if (el) el.hidden = true;
+    }
+    return;
+  }
+  const lookup = bubble => {
+    const rawId = bubble.getAttribute?.('data-id') || '';
+    if (rawId) {
+      if (byDataId.has(rawId)) return byDataId.get(rawId);
+      if (!rawId.startsWith('true_') && byMsgId.has(rawId)) return byMsgId.get(rawId);
+      if (rawId.startsWith('false_')) {
+        const sep = rawId.indexOf('_', 6);
+        if (sep > 6) {
+          const msgId = rawId.slice(sep + 1);
+          if (byMsgId.has(msgId)) return byMsgId.get(msgId);
+        }
+      }
+    }
+    const testId = bubble.getAttribute?.('data-testid') || '';
+    if (testId.startsWith('conv-msg-')) {
+      const msgId = testId.slice('conv-msg-'.length);
+      if (byMsgId.has(msgId)) return byMsgId.get(msgId);
+      if (byDataId.has(msgId)) return byDataId.get(msgId);
+    }
+    return null;
+  };
+  const dark = Boolean(document.body?.classList?.contains('dark'));
+  const color = dark ? '#b7ae9e' : '#15803d';
+  const line = dark ? 'rgba(255,255,255,.28)' : 'rgba(11,20,26,.28)';
+  const cssText = 'display:block;width:100%;box-sizing:border-box;margin-top:5px;padding-top:5px;'
+    + 'background-image:repeating-linear-gradient(to right,' + line + ' 0 8px,transparent 8px 14px);'
+    + 'background-repeat:no-repeat;background-size:100% 1px;background-position:left top;'
+    + 'color:' + color + ';font-size:13px;line-height:1.45;font-weight:400;'
+    + 'white-space:pre-wrap;overflow-wrap:anywhere';
+  const textSelectors = [
+    'span[data-testid="selectable-text"]',
+    'span.selectable-text',
+    '[data-testid="conversation-text"]',
+    '.copyable-text span',
+  ];
+  const findTextAnchor = (bubble, quoteBox) => {
+    if (typeof bubble.querySelectorAll !== 'function') return null;
+    for (const sel of textSelectors) {
+      for (const node of bubble.querySelectorAll(sel)) {
+        if (quoteBox?.contains?.(node)) continue;
+        if (String(node.textContent || '').trim()) return node;
+      }
+    }
+    return null;
+  };
+  const renderedKeys = new Set();
+  for (const bubble of document.querySelectorAll('#main [data-testid^="conv-msg-"], #main [data-id]')) {
+    const match = lookup(bubble);
+    if (match && renderedKeys.has(match.key)) continue;
+    const quoteBox = bubble.querySelector?.('[data-testid="quoted-message"]') || null;
+    let el = null;
+    if (typeof bubble.querySelectorAll === 'function') {
+      for (const existing of bubble.querySelectorAll('.tk-inline-tr')) {
+        if (quoteBox?.contains?.(existing)) continue;
+        el = existing;
+        break;
+      }
+    } else {
+      el = bubble.querySelector?.(':scope > .tk-inline-tr') || null;
+    }
+    if (!match) {
       if (el) el.hidden = true;
       continue;
     }
+    renderedKeys.add(match.key);
     if (!el) {
       el = document.createElement('div');
       el.className = 'tk-inline-tr';
       el.dir = 'auto';
-      el.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;padding:4px 8px;opacity:.85';
-      bubble.appendChild(el);
+      el.style.cssText = cssText;
+      const anchor = findTextAnchor(bubble, quoteBox);
+      if (anchor && typeof anchor.insertAdjacentElement === 'function') {
+        anchor.insertAdjacentElement('afterend', el);
+      } else {
+        bubble.appendChild(el);
+      }
+    } else if (el.style) {
+      el.style.cssText = cssText;
     }
-    el.textContent = text;
+    if (el.textContent !== match.text) el.textContent = match.text;
     el.hidden = false;
   }
 }
 
 export function fillActiveComposer(text) {
-  const box = document.querySelector('#main footer [contenteditable="true"][role="textbox"]');
+  const visible = el => {
+    if (!el) return false;
+    if (typeof el.getBoundingClientRect !== 'function') return true;
+    const rect = el.getBoundingClientRect();
+    return rect.width >= 60 && rect.height >= 16;
+  };
+  let box = null;
+  const exactHost = document.querySelector('#main [data-testid="conversation-compose-box-input"]');
+  if (exactHost) {
+    const candidate = exactHost.matches?.('[contenteditable="true"]')
+      ? exactHost : exactHost.querySelector?.('[contenteditable="true"]');
+    if (visible(candidate)) box = candidate;
+  }
+  if (!box) {
+    const candidate = document.querySelector('#main footer [contenteditable="true"][role="textbox"]');
+    if (visible(candidate)) box = candidate;
+  }
+  if (!box && typeof document.querySelectorAll === 'function') {
+    for (const candidate of document.querySelectorAll('#main footer div[contenteditable="true"]')) {
+      if (visible(candidate)) {
+        box = candidate;
+        break;
+      }
+    }
+  }
   if (!box || typeof text !== 'string' || !text.trim() || text.length > 16000) return {ok: false, reason: '请打开会话并检查文本'};
-  if (box.textContent.trim()) return {ok: false, reason: '输入框里已有草稿，请先处理'};
+  if (String(box.textContent || '').trim()) return {ok: false, reason: '输入框里已有草稿，请先处理'};
   box.focus();
   if (!document.execCommand?.('insertText', false, text)) {
     box.textContent = text;
     box.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertText', data: text}));
   }
-  return box.textContent.trim() ? {ok: true} : {ok: false, reason: '填入失败，请重试'};
+  return String(box.textContent || '').trim() ? {ok: true} : {ok: false, reason: '填入失败，请重试'};
 }
 
 export async function runWhatsApp(page, action, data) {

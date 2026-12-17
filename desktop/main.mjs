@@ -23,7 +23,8 @@ export async function translateActive(request, chat, snapshot, enabled) {
   if (!incoming.size) return [];
   const {messages} = await request('threads/' + encodeURIComponent(threadId) + '/messages?limit=60');
   const entries = [];
-  let remaining = 2;
+  let remaining = 4;
+  let lastTranslateError = null;
   for (const msg of messages.reverse()) {
     if (!enabled()) break;
     if (msg.threadId !== threadId || msg.direction !== 'in' || msg.deletedAt
@@ -32,11 +33,17 @@ export async function translateActive(request, chat, snapshot, enabled) {
     if (!text) {
       if (!remaining) continue;
       remaining--;
-      const response = await request('translate', {mode: 'message', messageId: msg.id, targetLang: 'zh'});
-      text = response.translatedText;
+      try {
+        const response = await request('translate', {mode: 'message', messageId: msg.id, targetLang: 'zh'});
+        text = response.translatedText;
+      } catch (error) {
+        lastTranslateError = error;
+        continue;
+      }
     }
-    entries.push({dataId: 'false_' + peerJid + '_' + msg.externalMsgId, text});
+    if (text) entries.push({dataId: 'false_' + peerJid + '_' + msg.externalMsgId, externalMsgId: msg.externalMsgId, text});
   }
+  if (!entries.length && lastTranslateError) throw lastTranslateError;
   return entries;
 }
 
