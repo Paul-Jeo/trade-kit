@@ -157,4 +157,3 @@ test('B4 & B5: resolveConfiguredTargetLang honors fixed send lang and saveChatPr
   assert.equal(saveChatPrefs(createDefaultChatPrefs(), failingStorage), false);
   assert.equal(saveChatPrefs(createDefaultChatPrefs(), null), false);
 });
-
