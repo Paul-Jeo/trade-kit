@@ -5,6 +5,7 @@ import {
   DEFAULT_CHAT_ZOOM,
   DEFAULT_QUICK_REPLIES,
   addQuickReply,
+  applyDesktopSendTranslateConfig,
   applyDesktopWhatsAppZoom,
   avatarInitials,
   avatarToneIndex,
@@ -35,7 +36,7 @@ test('loadChatPrefs returns safe defaults on missing, null, or corrupted storage
   assert.equal(defaults.leftRailCollapsed, false);
   assert.equal(defaults.waZoom, DEFAULT_CHAT_ZOOM);
   assert.equal(defaults.waZoom, 85);
-  assert.equal(defaults.sendRealtimeTranslate, false);
+  assert.equal(defaults.sendRealtimeTranslate, true);
   assert.equal(defaults.defaultSendLang, 'follow');
   assert.equal(defaults.translateTone, 'standard');
   assert.equal(defaults.quickReplies.length, DEFAULT_QUICK_REPLIES.length);
@@ -51,7 +52,7 @@ test('saveChatPrefs and loadChatPrefs round-trip valid settings and sanitize inv
     ...createDefaultChatPrefs(),
     leftRailCollapsed: true,
     waZoom: 90 as const,
-    sendRealtimeTranslate: true,
+    sendRealtimeTranslate: false,
     defaultSendLang: 'vi' as const,
     translateTone: 'formal' as const,
     quickReplies: [{id: 'q1', title: '跟进', content: 'Hi, checking in.'}],
@@ -74,7 +75,7 @@ test('saveChatPrefs and loadChatPrefs round-trip valid settings and sanitize inv
   });
   assert.equal(sanitized.leftRailCollapsed, false);
   assert.equal(sanitized.waZoom, 85);
-  assert.equal(sanitized.sendRealtimeTranslate, false);
+  assert.equal(sanitized.sendRealtimeTranslate, true);
   assert.equal(sanitized.defaultSendLang, 'follow');
   assert.equal(sanitized.translateTone, 'standard');
   assert.equal(sanitized.quickReplies.length, 4);
@@ -156,4 +157,18 @@ test('B4 & B5: resolveConfiguredTargetLang honors fixed send lang and saveChatPr
   };
   assert.equal(saveChatPrefs(createDefaultChatPrefs(), failingStorage), false);
   assert.equal(saveChatPrefs(createDefaultChatPrefs(), null), false);
+});
+
+test('desktop send translation settings tolerate older bridges and IPC failures', () => {
+  const config = {enabled: false, targetLang: 'vi', tone: 'formal'} as const;
+  for (const bridge of [undefined, {}, {setSendTranslateConfig: true}, {setSendTranslateConfig() { throw new Error(); }}]) {
+    assert.equal(applyDesktopSendTranslateConfig(config, {tradeKitDesktop: bridge}), false);
+  }
+  const calls: unknown[] = [];
+  const bridge = {async setSendTranslateConfig(value: unknown) {
+    calls.push(value);
+    throw new Error('offline');
+  }};
+  assert.equal(applyDesktopSendTranslateConfig(config, {tradeKitDesktop: bridge}), true);
+  assert.deepEqual(calls, [config]);
 });

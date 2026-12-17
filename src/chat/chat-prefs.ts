@@ -1,3 +1,4 @@
+import type {DesktopSendTranslateConfig} from '../chat-desktop-bridge.ts';
 import {
   chatLanguageLabel,
   toForeignChatLanguage,
@@ -74,7 +75,7 @@ export function createDefaultChatPrefs(): ChatWorkbenchPrefs {
   return {
     leftRailCollapsed: false,
     waZoom: DEFAULT_CHAT_ZOOM,
-    sendRealtimeTranslate: false,
+    sendRealtimeTranslate: true,
     defaultSendLang: 'follow',
     translateTone: 'standard',
     quickReplies: DEFAULT_QUICK_REPLIES.map(item => ({...item})),
@@ -256,6 +257,22 @@ export function applyDesktopWhatsAppZoom(
     if (result && typeof (result as Promise<unknown>).catch === 'function') {
       void (result as Promise<unknown>).catch(() => {});
     }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function applyDesktopSendTranslateConfig(
+  config: DesktopSendTranslateConfig,
+  host?: {tradeKitDesktop?: unknown} | null,
+): boolean {
+  const target = host === undefined ? (typeof window !== 'undefined' ? window : null) : host;
+  const bridge = target?.tradeKitDesktop;
+  if (!bridge || typeof bridge !== 'object' || !('setSendTranslateConfig' in bridge)
+    || typeof bridge.setSendTranslateConfig !== 'function') return false;
+  try {
+    void Promise.resolve(bridge.setSendTranslateConfig(config)).catch(() => {});
     return true;
   } catch {
     return false;

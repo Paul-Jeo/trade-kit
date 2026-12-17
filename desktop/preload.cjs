@@ -15,6 +15,8 @@ if (process.isMainFrame) {
     addSlot: () => ipcRenderer.invoke('tk:addSlot'),
     fillComposer: input => ipcRenderer.invoke('tk:fillComposer', input),
     setAutoTranslate: enabled => ipcRenderer.invoke('tk:setAutoTranslate', enabled),
+    setWhatsAppZoom: zoom => ipcRenderer.invoke('tk:setWhatsAppZoom', zoom),
+    setSendTranslateConfig: config => ipcRenderer.invoke('tk:setSendTranslateConfig', config),
     onStatus: callback => listen('tk:status', callback),
     onActiveChat: callback => listen('tk:activeChat', callback),
     onSyncNotice: callback => listen('tk:syncNotice', callback),

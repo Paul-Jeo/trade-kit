@@ -80,6 +80,7 @@ import {
 import {resolveCustomerLocalTimeForChat} from './chat-phone-tz';
 import {
   CHAT_ZOOM_OPTIONS,
+  applyDesktopSendTranslateConfig,
   applyDesktopWhatsAppZoom,
   avatarInitials,
   avatarToneIndex,
@@ -510,6 +511,15 @@ export function ChatPage() {
     if (!hasDesktopBridge || !isLiveMode || blocked) return;
     applyDesktopWhatsAppZoom(chatPrefs.waZoom);
   }, [hasDesktopBridge, isLiveMode, blocked, chatPrefs.waZoom]);
+
+  useEffect(() => {
+    if (!hasDesktopBridge || blocked) return;
+    applyDesktopSendTranslateConfig({
+      enabled: chatPrefs.sendRealtimeTranslate,
+      targetLang: chatPrefs.defaultSendLang,
+      tone: chatPrefs.translateTone,
+    });
+  }, [hasDesktopBridge, blocked, isLiveMode, chatPrefs.sendRealtimeTranslate, chatPrefs.defaultSendLang, chatPrefs.translateTone]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1808,7 +1818,8 @@ export function ChatPage() {
       }
       const elapsed =
         (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt;
-      setTranslateLatencyByKey(prev => ({...prev, [threadId]: Math.max(0, elapsed)}));
+      const latencyMs = typeof result.latencyMs === 'number' && Number.isFinite(result.latencyMs) ? result.latencyMs : elapsed;
+      setTranslateLatencyByKey(prev => ({...prev, [threadId]: Math.max(0, latencyMs)}));
       setMessages(prev => applyMessageTranslationToList(prev, msg.id, result));
       if (result.sourceLang) {
         const baseThread = activeThreadRef.current?.id === threadId ? activeThreadRef.current : null;
@@ -2190,6 +2201,7 @@ export function ChatPage() {
         text,
         targetLang,
         ...(realThreadId ? {threadId: realThreadId} : {}),
+        tone: chatPrefsRef.current.translateTone,
         includeBackTranslation: true,
         signal: controller.signal,
       });
@@ -2210,7 +2222,8 @@ export function ChatPage() {
         return next;
       });
       if (applied) {
-        setTranslateLatencyByKey(prev => ({...prev, [draftKey]: Math.max(0, elapsed)}));
+        const latencyMs = typeof response.latencyMs === 'number' && Number.isFinite(response.latencyMs) ? response.latencyMs : elapsed;
+        setTranslateLatencyByKey(prev => ({...prev, [draftKey]: Math.max(0, latencyMs)}));
       }
     } catch (error) {
       if (!mountedRef.current || controller.signal.aborted || isAbortError(error)) return;

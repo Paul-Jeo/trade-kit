@@ -7,6 +7,7 @@ import type {
   ChatSuggestionRecord,
   ChatThread,
   ChatTranslateResponse,
+  ChatTranslateTone,
   WaAccount,
 } from '../chat-types.ts';
 import type {Customer} from '../domain.ts';
@@ -516,13 +517,14 @@ export interface TranslateDraftOptions {
   targetLang: string;
   threadId?: string;
   includeBackTranslation?: boolean;
+  tone?: ChatTranslateTone;
   signal?: AbortSignal;
 }
 
 export function translateChatDraft(
   options: TranslateDraftOptions,
 ): Promise<ChatTranslateResponse> {
-  const {text, targetLang, threadId, includeBackTranslation = true, signal} = options;
+  const {text, targetLang, threadId, tone, includeBackTranslation = true, signal} = options;
   return chatRequest<ChatTranslateResponse>('/api/chat/translate', {
     method: 'POST',
     body: {
@@ -530,6 +532,7 @@ export function translateChatDraft(
       text,
       targetLang,
       ...(threadId ? {threadId} : {}),
+      ...(tone ? {tone} : {}),
       includeBackTranslation,
     },
     signal,
