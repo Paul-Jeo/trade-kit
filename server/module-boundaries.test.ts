@@ -13,7 +13,7 @@ import { create } from "../src/customers.ts";
 import { upgradeCompanyWorkspace } from "../src/companies.ts";
 import { createOrder, documentView, orderProduct } from "../src/documents.ts";
 
-test("all 10 APIs register once per server in the expected order", () => {
+test("all 11 APIs register once per server in the expected order", () => {
   assert.equal(apiModules[0], authApi);
   const names: string[] = [];
   for (const api of apiModules) {
@@ -31,9 +31,9 @@ test("all 10 APIs register once per server in the expected order", () => {
     assert.ok(instances.every(fn => typeof fn === "function"), plugin.name);
     assert.equal(new Set(instances).size, 3, plugin.name);
   }
-  assert.equal(names.length, 10);
+  assert.equal(names.length, 11);
   assert.deepEqual(names, [
-    "auth-api", "assets-api", "localization-api", "template-labels-api", "template-preview-api",
+    "auth-api", "chat-api", "assets-api", "localization-api", "template-labels-api", "template-preview-api",
     "template-import-api", "jobs-api", "state-api", "share-api", "pdf-api",
   ]);
 });

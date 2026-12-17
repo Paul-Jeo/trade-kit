@@ -1,0 +1,1069 @@
+import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {Link} from 'react-router-dom';
+import {
+  ArrowClockwise,
+  ArrowLeft,
+  ChatCircleText,
+  DownloadSimple,
+  LinkBreak,
+  LinkSimple,
+  MagnifyingGlass,
+  Users,
+  X,
+} from '@phosphor-icons/react';
+import type {ChatMediaItem, ChatMessage, ChatThread, WaAccount} from '../chat-types';
+import {phase3} from '../features';
+import {useSession} from '../shared/Accounts';
+import {usePresentationMode} from '../shared/presentation-mode';
+import {useStore} from '../shared/store-context';
+import {Btn, Modal} from '../shared/ui';
+import {readableError} from '../shared/ui-errors';
+import {ChatMessageItem} from './ChatMessageItem';
+import {CustomerLinkModal} from './CustomerLinkModal';
+import {
+  MAX_CHAT_SEARCH_LENGTH,
+  fetchChatAccounts,
+  fetchChatThreads,
+  fetchThreadMessages,
+  getAccountWriteRecords,
+  getAccountWriteVersion,
+  getThreadWriteRecords,
+  getThreadWriteVersion,
+  isAbortError,
+  linkThreadCustomer,
+  subscribeChatWrites,
+  syncChatSessionScope,
+  updateWaAccountStatus,
+} from './chat-client';
+import {
+  accountStatusToast,
+  canLoadMoreThreads,
+  canSubmitLinkModal,
+  customerLinkToast,
+  reconcileAccountsSnapshot,
+  reconcileLinkModalTarget,
+  reconcileThreadListSnapshot,
+  reconcileThreadSnapshot,
+  shouldApplyMessagesResponse,
+  shouldApplyThreadPage,
+  shouldScrollMessagesToBottom,
+  type CommittedThreadFilter,
+  type CommittedThreadPage,
+} from './chat-state';
+import {
+  accountDisplayLabel,
+  accountSelfReportedInfo,
+  accountStatusLabel,
+  accountsForMember,
+  formatAccountOptionLabel,
+  formatFileSize,
+  formatThreadTime,
+  mediaDownloadUrl,
+  memberOptionsFromAccounts,
+  mergeMoreThreads,
+  mergeOlderMessages,
+  messagePreviewText,
+  pendingAccounts,
+  threadDisplayTitle,
+  threadSecondaryInfo,
+} from './chat-utils';
+
+const THREAD_PAGE_SIZE = 50;
+const MESSAGE_PAGE_SIZE = 50;
+
+export function ChatPage() {
+  const {user, openAccess} = useSession();
+  const {clientMode} = usePresentationMode();
+  const {getCustomers, notify} = useStore();
+  const isAdmin = user.role === 'admin';
+  const blocked = openAccess || clientMode;
+  const sessionScopeKey = openAccess ? '' : `${user.id}:${user.role}`;
+
+  const [accounts, setAccounts] = useState<WaAccount[]>([]);
+  const [accountsError, setAccountsError] = useState('');
+  const [busyAccountIds, setBusyAccountIds] = useState<Record<string, boolean>>({});
+  const [accountActionError, setAccountActionError] = useState<{
+    id: string;
+    status: 'active' | 'disabled';
+    message: string;
+  } | null>(null);
+
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [needsReplyOnly, setNeedsReplyOnly] = useState(false);
+  const [selectedMemberId, setSelectedMemberId] = useState('');
+  const [selectedAccountId, setSelectedAccountId] = useState('');
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [messagesRetryTick, setMessagesRetryTick] = useState(0);
+
+  const [threads, setThreads] = useState<ChatThread[]>([]);
+  const [threadsHasMore, setThreadsHasMore] = useState(false);
+  const [threadsLoading, setThreadsLoading] = useState(false);
+  const [loadingMoreThreads, setLoadingMoreThreads] = useState(false);
+  const [threadsError, setThreadsError] = useState('');
+
+  const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
+  const [mobileThreadOpen, setMobileThreadOpen] = useState(false);
+  const [activeThreadDetail, setActiveThreadDetail] = useState<ChatThread | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messagesHasMore, setMessagesHasMore] = useState(false);
+  const [messagesLoading, setMessagesLoading] = useState(false);
+  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
+  const [messagesError, setMessagesError] = useState('');
+
+  const [linkModalTarget, setLinkModalTarget] = useState<ChatThread | null>(null);
+  const [linkingCustomer, setLinkingCustomer] = useState(false);
+  const [linkError, setLinkError] = useState('');
+  const [previewImage, setPreviewImage] = useState<ChatMediaItem | null>(null);
+
+  const threadsEpochRef = useRef(0);
+  const messagesEpochRef = useRef(0);
+  const committedThreadPageRef = useRef<CommittedThreadPage | null>(null);
+  const loadMoreThreadsAbortRef = useRef<AbortController | null>(null);
+  const loadOlderMessagesAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  const selectedThreadIdRef = useRef<string | null>(null);
+  const linkModalTargetRef = useRef<ChatThread | null>(null);
+  const messageStreamRef = useRef<HTMLDivElement>(null);
+  const pendingScrollRestoreRef = useRef<{prevHeight: number; prevTop: number} | null>(null);
+  const scrollToBottomRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    syncChatSessionScope(sessionScopeKey);
+  }, [sessionScopeKey]);
+
+  useEffect(() => {
+    if (blocked || !sessionScopeKey) return;
+    syncChatSessionScope(sessionScopeKey);
+    return subscribeChatWrites(sessionScopeKey, event => {
+      if (event.kind === 'account') {
+        setAccounts(prev => prev.map(item => (item.id === event.account.id ? event.account : item)));
+      } else {
+        setThreads(prev => prev.map(item => (item.id === event.thread.id ? event.thread : item)));
+        if (selectedThreadIdRef.current === event.thread.id) {
+          setActiveThreadDetail(event.thread);
+        }
+        setLinkModalTarget(prev => {
+          if (prev?.id !== event.thread.id) return prev;
+          linkModalTargetRef.current = event.thread;
+          return event.thread;
+        });
+      }
+    });
+  }, [blocked, sessionScopeKey]);
+
+  useEffect(() => {
+    selectedThreadIdRef.current = selectedThreadId;
+  }, [selectedThreadId]);
+
+  useEffect(() => {
+    linkModalTargetRef.current = linkModalTarget;
+  }, [linkModalTarget]);
+
+  function openLinkModal(thread: ChatThread) {
+    linkModalTargetRef.current = thread;
+    setLinkError('');
+    setLinkModalTarget(thread);
+  }
+
+  function closeLinkModal() {
+    linkModalTargetRef.current = null;
+    setLinkModalTarget(null);
+    setLinkError('');
+  }
+
+  useEffect(() => {
+    setLinkModalTarget(current => {
+      const next = reconcileLinkModalTarget(current, selectedThreadId);
+      if (current && !next) {
+        linkModalTargetRef.current = null;
+        setLinkError('');
+      }
+      return next;
+    });
+  }, [selectedThreadId]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQuery(searchInput.trim().slice(0, MAX_CHAT_SEARCH_LENGTH)), 240);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
+  useEffect(() => {
+    if (blocked || !sessionScopeKey) return;
+    const readVersion = getAccountWriteVersion(sessionScopeKey);
+    const controller = new AbortController();
+    setAccountsError('');
+    setAccountActionError(null);
+    fetchChatAccounts(controller.signal)
+      .then(list => {
+        if (controller.signal.aborted) return;
+        setAccounts(reconcileAccountsSnapshot(list, readVersion, getAccountWriteRecords(sessionScopeKey)));
+      })
+      .catch(error => {
+        if (controller.signal.aborted || isAbortError(error)) return;
+        setAccountsError(readableError(error instanceof Error ? error.message : '', '读取账号列表失败，请稍后重试。'));
+      });
+    return () => controller.abort();
+  }, [blocked, sessionScopeKey, refreshTick]);
+
+  const memberOptions = useMemo(() => memberOptionsFromAccounts(accounts), [accounts]);
+  const visibleAccountOptions = useMemo(
+    () => (isAdmin ? accountsForMember(accounts, selectedMemberId) : accounts),
+    [accounts, isAdmin, selectedMemberId],
+  );
+  const pendingAccountList = useMemo(
+    () => (isAdmin ? pendingAccounts(accounts) : []),
+    [accounts, isAdmin],
+  );
+  const accountById = useMemo(
+    () => new Map(accounts.map(account => [account.id, account])),
+    [accounts],
+  );
+
+  useEffect(() => {
+    if (selectedAccountId && !visibleAccountOptions.some(account => account.id === selectedAccountId)) {
+      setSelectedAccountId('');
+    }
+  }, [selectedAccountId, visibleAccountOptions]);
+
+  useEffect(() => {
+    if (blocked || !sessionScopeKey) return;
+    const epoch = ++threadsEpochRef.current;
+    const readVersion = getThreadWriteVersion(sessionScopeKey);
+    loadMoreThreadsAbortRef.current?.abort();
+    loadMoreThreadsAbortRef.current = null;
+    committedThreadPageRef.current = null;
+
+    const launchedFilter: CommittedThreadFilter = {
+      memberId: isAdmin ? selectedMemberId || undefined : undefined,
+      accountId: selectedAccountId || undefined,
+      q: debouncedQuery || undefined,
+      needsReply: needsReplyOnly,
+    };
+
+    const controller = new AbortController();
+    setThreadsLoading(true);
+    setThreadsHasMore(false);
+    setLoadingMoreThreads(false);
+    setThreadsError('');
+    fetchChatThreads(
+      {
+        limit: THREAD_PAGE_SIZE,
+        offset: 0,
+        ...launchedFilter,
+      },
+      controller.signal,
+    )
+      .then(result => {
+        if (!shouldApplyThreadPage(epoch, threadsEpochRef.current, controller.signal.aborted)) return;
+        const reconciled = reconcileThreadListSnapshot(
+          result.threads,
+          readVersion,
+          getThreadWriteRecords(sessionScopeKey),
+        );
+        committedThreadPageRef.current = {
+          epoch,
+          filter: launchedFilter,
+          offset: reconciled.length,
+          hasMore: result.hasMore,
+        };
+        setThreads(reconciled);
+        setThreadsHasMore(result.hasMore);
+        const currentSelected = selectedThreadIdRef.current;
+        const nextSelected = currentSelected && reconciled.some(item => item.id === currentSelected)
+          ? currentSelected
+          : reconciled[0]?.id ?? null;
+        if (nextSelected !== currentSelected) {
+          selectedThreadIdRef.current = nextSelected;
+          setLinkModalTarget(prev => {
+            const kept = reconcileLinkModalTarget(prev, nextSelected);
+            if (prev && !kept) {
+              linkModalTargetRef.current = null;
+              setLinkError('');
+            }
+            return kept;
+          });
+        }
+        setSelectedThreadId(nextSelected);
+      })
+      .catch(error => {
+        if (!shouldApplyThreadPage(epoch, threadsEpochRef.current, controller.signal.aborted) || isAbortError(error)) {
+          return;
+        }
+        setThreadsError(readableError(error instanceof Error ? error.message : '', '读取会话列表失败，请稍后重试。'));
+      })
+      .finally(() => {
+        if (shouldApplyThreadPage(epoch, threadsEpochRef.current, controller.signal.aborted)) {
+          setThreadsLoading(false);
+        }
+      });
+    return () => {
+      controller.abort();
+      loadMoreThreadsAbortRef.current?.abort();
+      loadMoreThreadsAbortRef.current = null;
+    };
+  }, [blocked, sessionScopeKey, isAdmin, selectedMemberId, selectedAccountId, debouncedQuery, needsReplyOnly, refreshTick]);
+
+  useEffect(() => {
+    const epoch = ++messagesEpochRef.current;
+    loadOlderMessagesAbortRef.current?.abort();
+    loadOlderMessagesAbortRef.current = null;
+    pendingScrollRestoreRef.current = null;
+
+    if (blocked || !sessionScopeKey || !selectedThreadId) {
+      setActiveThreadDetail(null);
+      setMessages([]);
+      setMessagesHasMore(false);
+      setMessagesError('');
+      setMessagesLoading(false);
+      setLoadingOlderMessages(false);
+      return;
+    }
+
+    const threadId = selectedThreadId;
+    const readVersion = getThreadWriteVersion(sessionScopeKey);
+    const controller = new AbortController();
+    setMessagesLoading(true);
+    setLoadingOlderMessages(false);
+    setMessagesError('');
+    setMessages([]);
+    setMessagesHasMore(false);
+    scrollToBottomRef.current = true;
+    fetchThreadMessages(threadId, {limit: MESSAGE_PAGE_SIZE, offset: 0}, controller.signal)
+      .then(result => {
+        if (
+          !shouldApplyMessagesResponse({
+            requestEpoch: epoch,
+            currentEpoch: messagesEpochRef.current,
+            requestThreadId: threadId,
+            currentThreadId: selectedThreadIdRef.current,
+            aborted: controller.signal.aborted,
+          })
+        ) {
+          return;
+        }
+        const reconciledThread = reconcileThreadSnapshot(
+          result.thread,
+          readVersion,
+          getThreadWriteRecords(sessionScopeKey),
+        );
+        setActiveThreadDetail(reconciledThread);
+        setMessages(result.messages);
+        setMessagesHasMore(result.hasMore);
+        setThreads(prev => prev.map(item => (item.id === reconciledThread.id ? reconciledThread : item)));
+      })
+      .catch(error => {
+        if (
+          !shouldApplyMessagesResponse({
+            requestEpoch: epoch,
+            currentEpoch: messagesEpochRef.current,
+            requestThreadId: threadId,
+            currentThreadId: selectedThreadIdRef.current,
+            aborted: controller.signal.aborted,
+          }) ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        setMessagesError(readableError(error instanceof Error ? error.message : '', '读取聊天记录失败，请稍后重试。'));
+      })
+      .finally(() => {
+        if (
+          shouldApplyMessagesResponse({
+            requestEpoch: epoch,
+            currentEpoch: messagesEpochRef.current,
+            requestThreadId: threadId,
+            currentThreadId: selectedThreadIdRef.current,
+            aborted: controller.signal.aborted,
+          })
+        ) {
+          setMessagesLoading(false);
+        }
+      });
+    return () => {
+      controller.abort();
+      loadOlderMessagesAbortRef.current?.abort();
+      loadOlderMessagesAbortRef.current = null;
+    };
+  }, [blocked, sessionScopeKey, selectedThreadId, refreshTick, messagesRetryTick]);
+
+  useLayoutEffect(() => {
+    const container = messageStreamRef.current;
+    if (!container) return;
+    if (pendingScrollRestoreRef.current) {
+      if (container.clientHeight > 0) {
+        const {prevHeight, prevTop} = pendingScrollRestoreRef.current;
+        pendingScrollRestoreRef.current = null;
+        container.scrollTop = container.scrollHeight - prevHeight + prevTop;
+      }
+      return;
+    }
+    if (
+      shouldScrollMessagesToBottom({
+        pendingBottomScroll: scrollToBottomRef.current,
+        messagesLoading,
+        containerClientHeight: container.clientHeight,
+      })
+    ) {
+      scrollToBottomRef.current = false;
+      container.scrollTop = container.scrollHeight;
+    }
+  }, [messages, messagesLoading, mobileThreadOpen]);
+
+  const activeThread = useMemo(() => {
+    if (!selectedThreadId) return null;
+    if (activeThreadDetail?.id === selectedThreadId) return activeThreadDetail;
+    return threads.find(item => item.id === selectedThreadId) ?? null;
+  }, [activeThreadDetail, selectedThreadId, threads]);
+
+  const activeAccount = activeThread ? accountById.get(activeThread.waAccountId) : undefined;
+  const selectedAccount = selectedAccountId ? accountById.get(selectedAccountId) : undefined;
+  const hasActiveFilters = Boolean(debouncedQuery || needsReplyOnly || selectedMemberId || selectedAccountId);
+
+  async function handleAccountStatus(accountId: string, status: 'active' | 'disabled') {
+    if (!sessionScopeKey || busyAccountIds[accountId]) return;
+    setBusyAccountIds(prev => ({...prev, [accountId]: true}));
+    setAccountActionError(null);
+    try {
+      const updated = await updateWaAccountStatus(accountId, status, undefined, sessionScopeKey);
+      notify(accountStatusToast(updated));
+      if (!mountedRef.current) return;
+      setAccounts(prev => prev.map(item => (item.id === updated.id ? updated : item)));
+      if (updated.status === 'active') setRefreshTick(tick => tick + 1);
+    } catch (error) {
+      const message = readableError(
+        error instanceof Error ? error.message : '',
+        status === 'active' ? '启用账号失败，请重试。' : '停用账号失败，请重试。',
+      );
+      if (mountedRef.current) setAccountActionError({id: accountId, status, message});
+      notify({text: message, kind: 'error'});
+    } finally {
+      if (mountedRef.current) {
+        setBusyAccountIds(prev => {
+          const next = {...prev};
+          delete next[accountId];
+          return next;
+        });
+      }
+    }
+  }
+
+  async function handleLoadMoreThreads() {
+    const committed = committedThreadPageRef.current;
+    if (
+      !sessionScopeKey ||
+      !canLoadMoreThreads({
+        threadsLoading,
+        loadingMoreThreads,
+        committedPage: committed,
+        currentEpoch: threadsEpochRef.current,
+      }) ||
+      !committed
+    ) {
+      return;
+    }
+    const epoch = committed.epoch;
+    const readVersion = getThreadWriteVersion(sessionScopeKey);
+    const controller = new AbortController();
+    loadMoreThreadsAbortRef.current?.abort();
+    loadMoreThreadsAbortRef.current = controller;
+    setLoadingMoreThreads(true);
+    try {
+      const result = await fetchChatThreads(
+        {
+          limit: THREAD_PAGE_SIZE,
+          offset: committed.offset,
+          ...committed.filter,
+        },
+        controller.signal,
+      );
+      if (!shouldApplyThreadPage(epoch, threadsEpochRef.current, controller.signal.aborted)) return;
+      const reconciled = reconcileThreadListSnapshot(
+        result.threads,
+        readVersion,
+        getThreadWriteRecords(sessionScopeKey),
+      );
+      committedThreadPageRef.current = {
+        ...committed,
+        offset: committed.offset + reconciled.length,
+        hasMore: result.hasMore,
+      };
+      setThreads(prev => mergeMoreThreads(prev, reconciled));
+      setThreadsHasMore(result.hasMore);
+    } catch (error) {
+      if (!shouldApplyThreadPage(epoch, threadsEpochRef.current, controller.signal.aborted) || isAbortError(error)) {
+        return;
+      }
+      notify({
+        text: readableError(error instanceof Error ? error.message : '', '加载更多会话失败，请重试。'),
+        kind: 'error',
+      });
+    } finally {
+      if (loadMoreThreadsAbortRef.current === controller) {
+        loadMoreThreadsAbortRef.current = null;
+      }
+      if (shouldApplyThreadPage(epoch, threadsEpochRef.current, controller.signal.aborted)) {
+        setLoadingMoreThreads(false);
+      }
+    }
+  }
+
+  async function handleLoadOlderMessages() {
+    const threadId = selectedThreadIdRef.current;
+    if (!sessionScopeKey || !threadId || messagesLoading || loadingOlderMessages || !messagesHasMore) return;
+    const epoch = messagesEpochRef.current;
+    const readVersion = getThreadWriteVersion(sessionScopeKey);
+    const offset = messages.length;
+    const controller = new AbortController();
+    loadOlderMessagesAbortRef.current?.abort();
+    loadOlderMessagesAbortRef.current = controller;
+    setLoadingOlderMessages(true);
+    const container = messageStreamRef.current;
+    const snapshot = container ? {prevHeight: container.scrollHeight, prevTop: container.scrollTop} : null;
+    try {
+      const result = await fetchThreadMessages(
+        threadId,
+        {limit: MESSAGE_PAGE_SIZE, offset},
+        controller.signal,
+      );
+      if (
+        !shouldApplyMessagesResponse({
+          requestEpoch: epoch,
+          currentEpoch: messagesEpochRef.current,
+          requestThreadId: threadId,
+          currentThreadId: selectedThreadIdRef.current,
+          aborted: controller.signal.aborted,
+        })
+      ) {
+        return;
+      }
+      const reconciledThread = reconcileThreadSnapshot(
+        result.thread,
+        readVersion,
+        getThreadWriteRecords(sessionScopeKey),
+      );
+      pendingScrollRestoreRef.current = snapshot;
+      setActiveThreadDetail(reconciledThread);
+      setThreads(prev => prev.map(item => (item.id === reconciledThread.id ? reconciledThread : item)));
+      setMessages(prev => mergeOlderMessages(result.messages, prev));
+      setMessagesHasMore(result.hasMore);
+    } catch (error) {
+      if (
+        !shouldApplyMessagesResponse({
+          requestEpoch: epoch,
+          currentEpoch: messagesEpochRef.current,
+          requestThreadId: threadId,
+          currentThreadId: selectedThreadIdRef.current,
+          aborted: controller.signal.aborted,
+        }) ||
+        isAbortError(error)
+      ) {
+        return;
+      }
+      notify({
+        text: readableError(error instanceof Error ? error.message : '', '加载更早消息失败，请重试。'),
+        kind: 'error',
+      });
+    } finally {
+      if (loadOlderMessagesAbortRef.current === controller) {
+        loadOlderMessagesAbortRef.current = null;
+      }
+      if (
+        shouldApplyMessagesResponse({
+          requestEpoch: epoch,
+          currentEpoch: messagesEpochRef.current,
+          requestThreadId: threadId,
+          currentThreadId: selectedThreadIdRef.current,
+          aborted: controller.signal.aborted,
+        })
+      ) {
+        setLoadingOlderMessages(false);
+      }
+    }
+  }
+
+  async function handleLinkCustomer(
+    targetThreadId: string,
+    customerId: string | null,
+    fromModal: boolean,
+  ) {
+    if (!sessionScopeKey || linkingCustomer) return;
+    if (
+      fromModal &&
+      !canSubmitLinkModal(linkModalTargetRef.current, targetThreadId, selectedThreadIdRef.current)
+    ) {
+      closeLinkModal();
+      return;
+    }
+    setLinkingCustomer(true);
+    setLinkError('');
+    try {
+      const updated = await linkThreadCustomer(targetThreadId, customerId, sessionScopeKey);
+      notify(customerLinkToast(updated));
+      if (!mountedRef.current) return;
+      setThreads(prev => prev.map(item => (item.id === updated.id ? updated : item)));
+      if (selectedThreadIdRef.current === updated.id) {
+        setActiveThreadDetail(updated);
+      }
+      setLinkModalTarget(current => {
+        if (current?.id === updated.id) {
+          linkModalTargetRef.current = null;
+          return null;
+        }
+        return current;
+      });
+    } catch (error) {
+      const message = readableError(
+        error instanceof Error ? error.message : '',
+        customerId ? '关联客户失败，请重试。' : '解除关联失败，请重试。',
+      );
+      if (mountedRef.current) setLinkError(message);
+      notify({text: message, kind: 'error'});
+    } finally {
+      if (mountedRef.current) setLinkingCustomer(false);
+    }
+  }
+
+  function clearFilters() {
+    setSearchInput('');
+    setDebouncedQuery('');
+    setNeedsReplyOnly(false);
+    setSelectedMemberId('');
+    setSelectedAccountId('');
+  }
+
+  if (openAccess) {
+    return (
+      <div className="page chat-gate-page">
+        <div className="page-heading">
+          <h1>聊天</h1>
+        </div>
+        <section className="panel chat-gate-panel">
+          <ChatCircleText size={32} className="chat-gate-icon" aria-hidden/>
+          <h2>聊天留存需开启账号登录后使用</h2>
+        </section>
+      </div>
+    );
+  }
+
+  if (clientMode) return null;
+
+  const customers = getCustomers();
+
+  return (
+    <section
+      className={`chat-workbench${mobileThreadOpen && selectedThreadId ? ' is-mobile-convo' : ''}`}
+      aria-label="聊天记录"
+    >
+      <header className="chat-toolbar">
+        <div className="chat-toolbar-left">
+          <div className="chat-search">
+            <MagnifyingGlass size={15} aria-hidden/>
+            <input
+              type="search"
+              maxLength={MAX_CHAT_SEARCH_LENGTH}
+              value={searchInput}
+              onChange={e => setSearchInput(e.target.value.slice(0, MAX_CHAT_SEARCH_LENGTH))}
+              placeholder="搜索客户名、号码或最近消息"
+              aria-label="搜索会话"
+              autoComplete="off"
+            />
+            {searchInput && (
+              <button
+                type="button"
+                className="icon-btn chat-search-clear"
+                aria-label="清空搜索"
+                onClick={() => {
+                  setSearchInput('');
+                  setDebouncedQuery('');
+                }}
+              >
+                <X size={14} aria-hidden/>
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className={`chat-filter-toggle${needsReplyOnly ? ' is-active' : ''}`}
+            aria-pressed={needsReplyOnly}
+            onClick={() => setNeedsReplyOnly(prev => !prev)}
+          >
+            仅看待回复
+          </button>
+
+          {isAdmin && memberOptions.length > 0 && (
+            <select
+              className="chat-filter-select"
+              aria-label="按业务员筛选"
+              value={selectedMemberId}
+              onChange={e => setSelectedMemberId(e.target.value)}
+            >
+              <option value="">全部业务员</option>
+              {memberOptions.map(member => (
+                <option key={member.id} value={member.id}>
+                  {member.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {(isAdmin ? visibleAccountOptions.length > 0 : visibleAccountOptions.length > 1) && (
+            <>
+              <select
+                className="chat-filter-select chat-account-select"
+                aria-label="按账号筛选"
+                value={selectedAccountId}
+                onChange={e => setSelectedAccountId(e.target.value)}
+              >
+                <option value="">全部账号</option>
+                {visibleAccountOptions.map(account => (
+                  <option key={account.id} value={account.id}>
+                    {formatAccountOptionLabel(account, {includeMemberName: isAdmin && !selectedMemberId})}
+                  </option>
+                ))}
+              </select>
+              {selectedAccount && (
+                <code className="chat-selected-jid" title={selectedAccount.waJid}>
+                  {selectedAccount.waJid}
+                </code>
+              )}
+            </>
+          )}
+        </div>
+
+        <div className="chat-toolbar-right">
+          <span className="chat-toolbar-count" aria-live="polite">
+            {threadsLoading ? '加载中…' : `${threads.length}${threadsHasMore ? '+' : ''} 个会话`}
+          </span>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="刷新聊天记录"
+            title="刷新"
+            onClick={() => setRefreshTick(tick => tick + 1)}
+          >
+            <ArrowClockwise size={16} aria-hidden/>
+          </button>
+        </div>
+      </header>
+
+      {accountsError && (
+        <div className="chat-strip-alert" role="alert">
+          <span>{accountsError}</span>
+          <Btn quiet onClick={() => setRefreshTick(tick => tick + 1)}>
+            重试
+          </Btn>
+        </div>
+      )}
+
+      {pendingAccountList.length > 0 && (
+        <div className="chat-pending-bar" role="region" aria-label="待审批账号">
+          <div className="chat-pending-list">
+            {pendingAccountList.map(account => {
+              const busy = !!busyAccountIds[account.id];
+              const selfInfo = accountSelfReportedInfo(account);
+              return (
+                <div key={account.id} className="chat-pending-item">
+                  <span className="chat-pending-dot" aria-hidden/>
+                  <span className="chat-tag is-warn">{accountStatusLabel(account.status)}</span>
+                  <strong className="chat-pending-member">{account.memberName}</strong>
+                  <code className="chat-pending-jid" title={account.waJid}>
+                    {account.waJid}
+                  </code>
+                  {selfInfo && (
+                    <span className="chat-pending-note" title={selfInfo}>
+                      {selfInfo}
+                    </span>
+                  )}
+                  <div className="chat-pending-actions">
+                    <Btn
+                      className="chat-pending-approve"
+                      disabled={busy}
+                      onClick={() => void handleAccountStatus(account.id, 'active')}
+                    >
+                      启用
+                    </Btn>
+                    <Btn
+                      quiet
+                      disabled={busy}
+                      onClick={() => void handleAccountStatus(account.id, 'disabled')}
+                    >
+                      停用
+                    </Btn>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          {accountActionError && (
+            <div className="chat-pending-error" role="alert">
+              <span>{accountActionError.message}</span>
+              <Btn
+                quiet
+                onClick={() => void handleAccountStatus(accountActionError.id, accountActionError.status)}
+              >
+                重试
+              </Btn>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="chat-body">
+        <aside className="chat-thread-pane" aria-label="会话列表">
+          {threadsError ? (
+            <div className="chat-pane-state" role="alert">
+              <p>{threadsError}</p>
+              <Btn onClick={() => setRefreshTick(tick => tick + 1)}>重试</Btn>
+            </div>
+          ) : threadsLoading && threads.length === 0 ? (
+            <div className="chat-pane-state" role="status">
+              <p>正在读取会话…</p>
+            </div>
+          ) : threads.length === 0 ? (
+            <div className="chat-pane-state">
+              <ChatCircleText size={28} aria-hidden/>
+              <p>{hasActiveFilters ? '没有符合条件的会话' : '暂无留存会话'}</p>
+              {hasActiveFilters && <Btn onClick={clearFilters}>清除筛选</Btn>}
+            </div>
+          ) : (
+            <div className="chat-thread-scroll">
+              <ul className="chat-thread-list">
+                {threads.map(thread => {
+                  const selected = thread.id === selectedThreadId;
+                  const title = threadDisplayTitle(thread);
+                  const timeText = formatThreadTime(thread.lastMessageAt);
+                  return (
+                    <li key={thread.id}>
+                      <button
+                        type="button"
+                        className={`chat-thread-item${selected ? ' is-selected' : ''}`}
+                        aria-current={selected ? 'true' : undefined}
+                        onClick={() => {
+                          setSelectedThreadId(thread.id);
+                          setMobileThreadOpen(true);
+                        }}
+                      >
+                        <div className="chat-thread-row-top">
+                          <span className="chat-thread-title" title={title}>
+                            {thread.isGroup && <Users size={13} className="chat-thread-group-icon" aria-hidden/>}
+                            <span>{title}</span>
+                          </span>
+                          {timeText && <time className="chat-thread-time">{timeText}</time>}
+                        </div>
+
+                        <div className="chat-thread-row-mid">
+                          <span className="chat-thread-preview">{messagePreviewText(thread)}</span>
+                          <span className="chat-thread-count">{thread.messageCount}</span>
+                        </div>
+
+                        <div className="chat-thread-row-meta">
+                          {thread.needsReply && <span className="chat-tag is-warn">待回复</span>}
+                          {!thread.customer && thread.customerCandidates.length > 0 && (
+                            <span className="chat-tag is-info">可关联</span>
+                          )}
+                          {isAdmin && <span className="chat-thread-owner">{thread.memberName}</span>}
+                          {!isAdmin && thread.customer && thread.peerPhone && (
+                            <span className="chat-thread-owner mono">{thread.peerPhone}</span>
+                          )}
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              {threadsHasMore && !threadsLoading && (
+                <div className="chat-load-more">
+                  <Btn
+                    quiet
+                    disabled={loadingMoreThreads || threadsLoading}
+                    onClick={() => void handleLoadMoreThreads()}
+                  >
+                    {loadingMoreThreads ? '正在加载…' : '加载更多会话'}
+                  </Btn>
+                </div>
+              )}
+            </div>
+          )}
+        </aside>
+
+        <section className="chat-convo-pane" aria-label="对话内容">
+          {!activeThread ? (
+            <div className="chat-pane-state">
+              <ChatCircleText size={32} aria-hidden/>
+              <p>{threadsLoading ? '正在读取会话…' : threads.length === 0 ? '暂无会话' : '未选择会话'}</p>
+            </div>
+          ) : (
+            <>
+              <header className="chat-convo-head">
+                <div className="chat-convo-peer">
+                  <button
+                    type="button"
+                    className="icon-btn chat-mobile-back"
+                    aria-label="返回会话列表"
+                    onClick={() => setMobileThreadOpen(false)}
+                  >
+                    <ArrowLeft size={16} aria-hidden/>
+                  </button>
+                  <div className="chat-convo-peer-text">
+                    <div className="chat-convo-title-row">
+                      <h1>{threadDisplayTitle(activeThread)}</h1>
+                      {activeThread.needsReply && <span className="chat-tag is-warn">待回复</span>}
+                    </div>
+                    <div className="chat-convo-sub">
+                      {threadSecondaryInfo(activeThread) && <span>{threadSecondaryInfo(activeThread)}</span>}
+                      <span>
+                        {activeThread.memberName}
+                        {activeAccount ? ` · ${accountDisplayLabel(activeAccount)}` : ''}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="chat-convo-customer">
+                  {activeThread.customer ? (
+                    <>
+                      {phase3.enabled ? (
+                        <Link className="chat-customer-link" to="/customers" title={activeThread.customer.name}>
+                          <LinkSimple size={14} aria-hidden/>
+                          <span>{activeThread.customer.name}</span>
+                        </Link>
+                      ) : (
+                        <span className="chat-customer-link">
+                          <LinkSimple size={14} aria-hidden/>
+                          <span>{activeThread.customer.name}</span>
+                        </span>
+                      )}
+                      <Btn
+                        quiet
+                        disabled={linkingCustomer}
+                        onClick={() => openLinkModal(activeThread)}
+                      >
+                        更换
+                      </Btn>
+                      <Btn
+                        quiet
+                        disabled={linkingCustomer}
+                        onClick={() => void handleLinkCustomer(activeThread.id, null, false)}
+                        title="解除客户关联"
+                      >
+                        <LinkBreak size={14} aria-hidden/>
+                        解绑
+                      </Btn>
+                    </>
+                  ) : (
+                    <>
+                      {activeThread.customerCandidates.length > 0 && (
+                        <span className="chat-tag is-info">
+                          匹配 {activeThread.customerCandidates.length} 位客户
+                        </span>
+                      )}
+                      <Btn
+                        disabled={linkingCustomer}
+                        onClick={() => openLinkModal(activeThread)}
+                      >
+                        <LinkSimple size={14} aria-hidden/>
+                        关联客户
+                      </Btn>
+                    </>
+                  )}
+                </div>
+              </header>
+
+              <div className="chat-messages-scroll" ref={messageStreamRef}>
+                {messagesHasMore && !messagesLoading && (
+                  <div className="chat-load-older">
+                    <Btn
+                      quiet
+                      disabled={loadingOlderMessages || messagesLoading}
+                      onClick={() => void handleLoadOlderMessages()}
+                    >
+                      {loadingOlderMessages ? '正在加载…' : '加载更早消息'}
+                    </Btn>
+                  </div>
+                )}
+
+                {messagesError ? (
+                  <div className="chat-pane-state" role="alert">
+                    <p>{messagesError}</p>
+                    <Btn onClick={() => setMessagesRetryTick(tick => tick + 1)}>重试</Btn>
+                  </div>
+                ) : messagesLoading ? (
+                  <div className="chat-pane-state" role="status">
+                    <p>正在读取聊天记录…</p>
+                  </div>
+                ) : messages.length === 0 ? (
+                  <div className="chat-pane-state">
+                    <p>暂无留存消息</p>
+                  </div>
+                ) : (
+                  <ol className="chat-msg-list">
+                    {messages.map(msg => (
+                      <ChatMessageItem
+                        key={msg.id}
+                        message={msg}
+                        onPreviewImage={item => setPreviewImage(item)}
+                      />
+                    ))}
+                  </ol>
+                )}
+              </div>
+              {/* PR 2 / PR 3 composer & translation bar slot mounts below .chat-messages-scroll */}
+            </>
+          )}
+        </section>
+        {/* PR 2 / PR 3 right-hand customer context & reply suggestion drawer mounts here */}
+      </div>
+
+      {linkModalTarget && (
+        <CustomerLinkModal
+          key={linkModalTarget.id}
+          thread={linkModalTarget}
+          customers={customers}
+          busy={linkingCustomer}
+          error={linkError}
+          onSelect={(targetThreadId, customerId) => void handleLinkCustomer(targetThreadId, customerId, true)}
+          onClose={() => {
+            if (!linkingCustomer) closeLinkModal();
+          }}
+        />
+      )}
+
+      {previewImage && (
+        <Modal
+          title={previewImage.filename || '图片预览'}
+          subtitle={previewImage.sizeBytes > 0 ? formatFileSize(previewImage.sizeBytes) : undefined}
+          onClose={() => setPreviewImage(null)}
+          className="image-lightbox chat-image-modal"
+        >
+          <img
+            src={mediaDownloadUrl(previewImage.id)}
+            alt={previewImage.filename || '图片预览'}
+          />
+          <div className="modal-actions">
+            <a
+              className="btn"
+              href={mediaDownloadUrl(previewImage.id)}
+              download={previewImage.filename || 'image'}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <DownloadSimple size={14} aria-hidden/>
+              下载原图
+            </a>
+            <Btn onClick={() => setPreviewImage(null)}>关闭</Btn>
+          </div>
+        </Modal>
+      )}
+    </section>
+  );
+}

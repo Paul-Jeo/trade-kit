@@ -7,6 +7,7 @@ import {
   createHash,
 } from "node:crypto";
 import { promisify } from "node:util";
+import { isIP } from "node:net";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type {Connect} from "vite";
 import { store, workspaceId } from "./store.ts";
@@ -88,10 +89,22 @@ function credentials(b: any) {
   return { name: b.name.trim(), password: b.password };
 }
 const limit = perMinute(15, "请求过多，请一分钟后重试");
+const loopback = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+
+export function loginRateKey(req: IncomingMessage) {
+  const remote = req.socket.remoteAddress || "local";
+  const ip = req.headers["x-real-ip"];
+  if (process.env.QUOTE_TRUST_PROXY === "1" && loopback.has(remote) &&
+      typeof ip === "string" && ip.length <= 64 && !ip.includes("%") && isIP(ip)) return ip;
+  return remote;
+}
+
 export function authMiddleware(): Connect.NextHandleFunction {
   return async (req, res, next) => {
     const url = new URL(req.url || "/", "http://localhost");
     if (!url.pathname.startsWith("/api/")) return next();
+    // Let chat reject open access even when the database is unavailable.
+    if (openAccess() && /^\/api\/chat(?:\/|$)/.test(url.pathname)) return next();
     const reply = jsonReply(res);
     try {
       await store.migrate();
@@ -121,7 +134,7 @@ export function authMiddleware(): Connect.NextHandleFunction {
         ["/api/setup", "/api/login"].includes(url.pathname) &&
         req.method === "POST"
       ) {
-        limit(req.socket.remoteAddress || "local");
+        limit(loginRateKey(req));
         const b = await body(req);
         if (Object.keys(b).some((k) => !["name", "password"].includes(k)))
           throw new ApiError(400, "账号字段无效");
@@ -133,11 +146,7 @@ export function authMiddleware(): Connect.NextHandleFunction {
           } catch {}
           if (!["localhost", "127.0.0.1", "[::1]"].includes(setupHost))
             throw new ApiError(403, "首次配置需要本机 Host");
-          if (
-            !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(
-              req.socket.remoteAddress || "",
-            )
-          )
+          if (!loopback.has(req.socket.remoteAddress || ""))
             throw new ApiError(403, "首次配置只允许本机访问");
           const created = await store.transaction(async (c) => {
             await c.query("SELECT pg_advisory_xact_lock(74319322)");

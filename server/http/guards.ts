@@ -14,7 +14,12 @@ export function checkOrigin(req: IncomingMessage, mismatch: string, invalid = "�
 
 export function checkWrite(req: IncomingMessage, mismatch = "请求来源无效", media = "请使用 JSON 数据") {
   checkOrigin(req, mismatch);
-  if (!req.headers["content-type"]?.startsWith("application/json")) throw new ApiError(415, media);
+  if (!/^application\/json(?:;|$)/.test(req.headers["content-type"] ?? "")) throw new ApiError(415, media);
+}
+
+export function checkBinaryWrite(req: IncomingMessage, mismatch = "请求来源无效", media = "请使用二进制文件流") {
+  checkOrigin(req, mismatch);
+  if (!/^application\/octet-stream(?:;|$)/.test(req.headers["content-type"] ?? "")) throw new ApiError(415, media);
 }
 
 export function perMinute(max: number, message: string) {

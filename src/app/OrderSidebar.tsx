@@ -6,6 +6,7 @@ import {
   Books,
   Buildings,
   CaretDoubleLeft,
+  ChatCircleText,
   Eye,
   EyeSlash,
   FileText,
@@ -104,6 +105,7 @@ export function useMobileMenu(picking: boolean) {
 function railIcon(id: PrimarySection, active: boolean) {
   const weight = active ? 'fill' : 'regular';
   if (id === 'overview') return <SquaresFour size={20} weight={weight} aria-hidden/>;
+  if (id === 'chat') return <ChatCircleText size={20} weight={weight} aria-hidden/>;
   if (id === 'orders') return <Receipt size={20} weight={weight} aria-hidden/>;
   if (id === 'customers') return <AddressBook size={20} weight={weight} aria-hidden/>;
   if (id === 'library') return <Books size={20} weight={weight} aria-hidden/>;
