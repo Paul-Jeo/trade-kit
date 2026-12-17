@@ -79,6 +79,12 @@ export function mergeDrafts(remote: Data, local: Data, recovery = false): Data {
 const same = (a:unknown,b:unknown) => canonical(a)===canonical(b);
 const config = (d:Data) => {const {quotes:_quotes,...rest}=d;return rest;};
 const splitGlossary = ({glossary,glossaryRevision,...rest}:Data) => ({glossary:{glossary,glossaryRevision},rest});
+const splitCustomers = ({customers,...rest}:Data) => ({customers:customers??[],rest});
+function hasOnlyAppendedCustomers(base:Data,remote:Data):boolean {
+  const b=splitCustomers(base),r=splitCustomers(remote);
+  if(!same(b.rest,r.rest) || r.customers.length<=b.customers.length) return false;
+  return b.customers.every((item,index)=>same(item,r.customers[index]));
+}
 export class Persistence {
   state: State = {revision: 0, data: null};
   quotesOnly = false;
@@ -91,6 +97,9 @@ export class Persistence {
   private generation = 0;
   private baseline: State = {revision:0,data:null};
   private loading: Promise<void> | null = null;
+  private syncing: Promise<boolean> | null = null;
+  private pendingExternalSync = false;
+  private savingRequestInFlight = false;
   private recovering = false;
   private storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
   private changed: () => void;
@@ -155,9 +164,13 @@ export class Persistence {
   }
   private async saveLoop() {
     let glossaryRetried = false;
+    let customersRetried = false;
     while (this.dirty && this.state.data) {
+      if (this.syncing) await this.syncing;
+      if (!this.dirty || !this.state.data) break;
       const version = this.generation; const snapshot = structuredClone(this.state);
       this.phase = 'saving'; this.emit();
+      this.savingRequestInFlight = true;
       try {
         const baseline=structuredClone(this.baseline);
         const local=snapshot.data!;
@@ -170,6 +183,10 @@ export class Persistence {
         if(r.status===409){
           if(!quote && !glossaryRetried && await this.rebaseGlossary()) {
             glossaryRetried=true;
+            continue;
+          }
+          if(!quote && !customersRetried && await this.rebaseAppendedCustomers()) {
+            customersRetried=true;
             continue;
           }
           this.phase='conflict';this.error='其他页面已保存更新。本页内容仍保留，未覆盖已保存内容。';this.backup();this.emit();return false;
@@ -194,6 +211,7 @@ export class Persistence {
         if (this.dirty) this.backup();
         else { try { this.storage.removeItem(BACKUP_KEY); if(this.legacyRaw && this.legacyStorage?.getItem(BACKUP_KEY)===this.legacyRaw)this.legacyStorage.removeItem(BACKUP_KEY); this.legacyRaw=null; } catch { /* A stale backup triggers safe recovery on reload. */ } }
       } catch(e) { this.phase = 'failed'; this.error = e instanceof Error ? e.message : '保存失败'; this.backup(); this.emit(); return false; }
+      finally { this.savingRequestInFlight = false; }
     }
     this.phase = this.state.data ? 'saved' : 'empty'; this.error = ''; this.backupError = ''; this.emit(); return true;
   }
@@ -211,6 +229,74 @@ export class Persistence {
     this.state={revision:remote.revision,data:{...local,...latest.glossary}};
     this.backup();
     return true;
+  }
+  private async rebaseAppendedCustomers() {
+    if(!this.baseline.data || !this.state.data) return false;
+    const response=await this.request('/api/state');
+    if(!response.ok) return false;
+    const remote=await response.json() as State;
+    if(!remote.data || !Number.isSafeInteger(remote.revision) || remote.revision<=this.baseline.revision) return false;
+    parseData(JSON.stringify(remote.data));
+    if(!hasOnlyAppendedCustomers(this.baseline.data,remote.data)) return false;
+    if(!same(splitCustomers(this.baseline.data).customers,splitCustomers(this.state.data).customers)) return false;
+    this.baseline=structuredClone(remote);
+    this.state={revision:remote.revision,data:{...this.state.data,customers:structuredClone(remote.data.customers??[])}};
+    this.backup();
+    return true;
+  }
+  syncExternalCustomer(): Promise<boolean> {
+    if(this.syncing) {
+      this.pendingExternalSync = true;
+      return this.syncing;
+    }
+    if(this.running) {
+      return this.running.then(() => this.syncExternalCustomer());
+    }
+    this.syncing=this.syncExternalCustomerLoop().finally(()=>{
+      this.syncing=null;
+      this.pendingExternalSync=false;
+    });
+    return this.syncing;
+  }
+  private canSyncExternal(): boolean {
+    return !this.savingRequestInFlight && !this.recovering && this.phase !== 'loading' && this.phase !== 'load-failed' && this.phase !== 'conflict';
+  }
+  private async syncExternalCustomerLoop(): Promise<boolean> {
+    let syncedAny = false;
+    do {
+      this.pendingExternalSync = false;
+      const synced = await this.syncExternalCustomerStep();
+      if(synced) syncedAny = true;
+    } while (this.pendingExternalSync && this.canSyncExternal());
+    return syncedAny;
+  }
+  private async syncExternalCustomerStep(): Promise<boolean> {
+    try {
+      if(this.loading) await this.loading;
+      if(!this.canSyncExternal()) return false;
+      const r=await this.request('/api/state');
+      if(r.status===401 && typeof window!=='undefined')window.dispatchEvent(new Event('trade-kit-session-expired'));
+      if(!r.ok) return false;
+      const remote=await r.json() as State;
+      if(!remote.data || !Number.isSafeInteger(remote.revision) || remote.revision<=this.baseline.revision) return false;
+      parseData(JSON.stringify(remote.data));
+      if(!this.canSyncExternal()) return false;
+      if(!this.dirty && this.phase==='saved') {
+        this.baseline=structuredClone(remote);
+        this.state=structuredClone(remote);
+        this.generation++;
+        this.emit();
+        return true;
+      }
+      if(this.dirty && this.baseline.data && this.state.data && hasOnlyAppendedCustomers(this.baseline.data,remote.data) && same(splitCustomers(this.baseline.data).customers,splitCustomers(this.state.data).customers)) {
+        this.baseline=structuredClone(remote);
+        this.state={revision:remote.revision,data:{...this.state.data,customers:structuredClone(remote.data.customers??[])}};
+        this.backup();
+        this.emit();
+        return true;
+      }
+      return false;
+    } catch { return false; }
   }
   async resolveConflict(keepCopies: boolean) {
     if (this.recovering || this.running) return false;

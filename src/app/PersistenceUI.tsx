@@ -19,7 +19,7 @@ export function usePersistence() {
     window.addEventListener('pagehide', hide);
     return () => { window.removeEventListener('beforeunload', leave); window.removeEventListener('pagehide', hide); };
   }, [store]);
-  return {store, data: store.state.data, saveState: phaseLabel[store.phase], setData: (fn: (data: Data) => Data) => { if (store.state.data) store.edit(fn(store.state.data)); }, flush: () => store.flush()};
+  return {store, data: store.state.data, saveState: phaseLabel[store.phase], setData: (fn: (data: Data) => Data) => { if (store.state.data) store.edit(fn(store.state.data)); }, flush: () => store.flush(), syncExternalCustomer: () => store.syncExternalCustomer()};
 }
 export function PersistenceUI({store, canInitialize=true}: {store: Persistence; canInitialize?: boolean}) {
   const [busy, setBusy] = useState(false), [refreshFailed, setRefreshFailed] = useState(false);
