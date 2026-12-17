@@ -308,13 +308,30 @@ function findComposer() {
   return box;
 }
 
-export async function fillActiveComposer(text) {
+export function prepareFillComposer(text) {
   const box = findComposer();
   if (!box || typeof text !== 'string' || !text.trim() || text.length > 16000) return {ok: false, reason: '请打开会话并检查文本'};
   const readText = () => String(box.innerText ?? box.textContent ?? '').replace(/[\u200b\ufeff]/g, '').replace(/\r\n?/g, '\n').trim();
-  const wait = () => typeof setTimeout === 'function' ? new Promise(resolve => setTimeout(resolve, 16)) : Promise.resolve();
   if (readText()) return {ok: false, reason: '输入框里已有草稿，请先处理'};
   box.focus();
+  return {ok: true};
+}
+
+export async function verifyFillComposer() {
+  const box = findComposer();
+  if (!box) return {ok: false, reason: '请打开会话并检查文本'};
+  const readText = () => String(box.innerText ?? box.textContent ?? '').replace(/[\u200b\ufeff]/g, '').replace(/\r\n?/g, '\n').trim();
+  const wait = () => typeof setTimeout === 'function' ? new Promise(resolve => setTimeout(resolve, 16)) : Promise.resolve();
+  for (let i = 0; i < 15 && !readText(); i++) await wait();
+  return readText() ? {ok: true} : {ok: false, reason: '填入失败，请重试'};
+}
+
+export async function fillActiveComposer(text) {
+  const prepared = prepareFillComposer(text);
+  if (!prepared.ok) return prepared;
+  const box = findComposer();
+  const readText = () => String(box.innerText ?? box.textContent ?? '').replace(/[\u200b\ufeff]/g, '').replace(/\r\n?/g, '\n').trim();
+  const wait = () => typeof setTimeout === 'function' ? new Promise(resolve => setTimeout(resolve, 16)) : Promise.resolve();
   if (typeof document.execCommand === 'function') {
     const inserted = document.execCommand('insertText', false, text);
     for (let i = 0; i < 15 && !readText(); i++) await wait();
@@ -339,12 +356,15 @@ function watchWhatsApp() {
       status: 'idle', waJid: '', peerJid: '', sourceText: '', translatedText: '', editedText: null,
       targetLangLabel: '英语', latencyMs: null, error: '', bypassedSourceText: '', editing: false, sendWhenReady: null,
     },
-    peek: peekWhatsApp, renderFloatingBar, requestRetranslation,
+    peek: peekWhatsApp, renderFloatingBar, requestRetranslation, prepareReplace, confirmSend, finishReplace,
   };
   const bar = state.barState;
   let element;
   let editor;
   let authorization;
+  let commitRequest = null;
+  let useNativeCommit = false;
+  let bypassReturnOnce = false;
   let replacing = false;
   let sendSeq = 0;
   const normalize = text => String(text ?? '').replace(/[\u200b\ufeff]/g, '').replace(/\r\n?/g, '\n').trim();
@@ -371,6 +391,8 @@ function watchWhatsApp() {
   function abortReplace() {
     sendSeq++;
     replacing = false;
+    commitRequest = null;
+    bypassReturnOnce = false;
   }
 
   function hide() {
@@ -428,12 +450,95 @@ function watchWhatsApp() {
     return true;
   }
 
+  function prepareReplace(input) {
+    const {waJid, peerJid, sourceText} = input || {};
+    const cur = current();
+    if (!cur.box || !waJid || !peerJid || !sourceText || state.isComposing || !state.sendConfig.enabled
+      || cur.waJid !== waJid || cur.peerJid !== peerJid || cur.sourceText !== sourceText) {
+      return {ok: false};
+    }
+    cancelSend();
+    const mySeq = ++sendSeq;
+    replacing = true;
+    hide();
+    bar.status = 'idle';
+    bar.editedText = null;
+    bar.translatedText = '';
+    bar.bypassedSourceText = '';
+    state.draftRevision++;
+    cur.box.focus();
+    const selection = window.getSelection?.();
+    if (selection && typeof document.createRange === 'function') {
+      const range = document.createRange();
+      range.selectNodeContents(cur.box);
+      selection.removeAllRanges?.();
+      selection.addRange?.(range);
+    } else {
+      selection?.selectAllChildren?.(cur.box);
+    }
+    return {ok: true, seq: mySeq, revision: state.draftRevision};
+  }
+
+  async function confirmSend(input) {
+    const {waJid, peerJid, sourceText, finalText, seq, revision} = input || {};
+    const box = findComposer();
+    const stillValid = () => {
+      const context = whatsAppContext();
+      return sendSeq === seq && state.draftRevision === revision && !state.isComposing && state.sendConfig.enabled
+        && context.waJid === waJid && context.activeChat?.peerJid === peerJid && box === findComposer();
+    };
+    if (!box || !finalText || !stillValid()) return {sent: false, readyForReturn: false};
+    for (let i = 0; i < 18; i++) {
+      if (!stillValid()) return {sent: false, readyForReturn: false};
+      const nowText = composerText(box);
+      if (nowText === finalText) break;
+      if (nowText !== sourceText && nowText !== '') return {sent: false, readyForReturn: false};
+      await pause(20);
+    }
+    if (!stillValid() || composerText(box) !== finalText) return {sent: false, readyForReturn: false};
+    let button = findSendButton();
+    for (let i = 0; i < 10 && (!button || button.disabled); i++) {
+      await pause(20);
+      if (!stillValid() || composerText(box) !== finalText) return {sent: false, readyForReturn: false};
+      button = findSendButton();
+    }
+    if (stillValid() && composerText(box) === finalText && button && !button.disabled) {
+      button.click();
+      return {sent: true, readyForReturn: false};
+    }
+    if (stillValid() && composerText(box) === finalText) {
+      box.focus();
+      bypassReturnOnce = true;
+      return {sent: false, readyForReturn: true};
+    }
+    return {sent: false, readyForReturn: false};
+  }
+
+  function finishReplace(seq) {
+    bypassReturnOnce = false;
+    if (sendSeq === seq) {
+      replacing = false;
+      bar.sourceText = composerText(findComposer());
+      state.draftRevision++;
+    }
+  }
+
   function replaceComposerAndSend(cur, text) {
     const finalText = normalize(text);
     const {box, waJid, peerJid, sourceText} = cur;
     if (!box || !waJid || !peerJid || !finalText || finalText.length > 16000 || state.isComposing
       || !state.sendConfig.enabled || !matches(cur, current()) || box !== findComposer()) return;
     cancelSend();
+    if (useNativeCommit) {
+      hide();
+      bar.status = 'idle';
+      bar.editedText = null;
+      bar.translatedText = '';
+      bar.bypassedSourceText = '';
+      commitRequest = Object.freeze({waJid, peerJid, sourceText, finalText, expiresAt: Date.now() + 5000});
+      state.revision++;
+      return;
+    }
     const mySeq = ++sendSeq;
     replacing = true;
     hide();
@@ -493,11 +598,7 @@ function watchWhatsApp() {
         }
         if (stillValid() && composerText(box) === finalText && button && !button.disabled) button.click();
       } finally {
-        if (sendSeq === mySeq) {
-          replacing = false;
-          bar.sourceText = composerText(findComposer());
-          state.draftRevision++;
-        }
+        finishReplace(mySeq);
       }
     })();
   }
@@ -517,7 +618,15 @@ function watchWhatsApp() {
     const body = 'white-space:pre-wrap;overflow-wrap:anywhere;max-height:120px;overflow-y:auto;cursor:text;font-size:14.5px;line-height:1.48;';
     const idleBorder = dark ? 'rgba(255,255,255,.12)' : 'rgba(11,20,26,.12)';
     const activeBorder = dark ? '#25d366' : '#15803d';
-    element = create('div', '', 'flex:0 0 auto;min-width:0;box-sizing:border-box;margin:4px 12px 0;padding:11px 16px 9px;'
+    const footerStyle = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(footer) : null;
+    const parentStyle = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(footer.parentNode) : null;
+    const absoluteFooter = footerStyle?.position === 'absolute' || footerStyle?.position === 'fixed';
+    const orderCss = !absoluteFooter && footerStyle?.order && footerStyle.order !== '0'
+      ? 'order:' + footerStyle.order + ';' : '';
+    const mountCss = absoluteFooter
+      ? 'position:absolute;left:12px;right:12px;bottom:calc(100% + 4px);z-index:200;'
+      : 'position:relative;z-index:200;flex:0 0 auto;min-width:0;margin:4px 12px 0;' + orderCss;
+    element = create('div', '', mountCss + 'box-sizing:border-box;padding:11px 16px 9px;'
       + 'border-radius:18px 18px 8px 8px;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;'
       + (dark
         ? 'background:#202c33;color:#e9edef;border:1px solid ' + idleBorder + ';box-shadow:0 2px 12px rgba(0,0,0,.28)'
@@ -600,7 +709,13 @@ function watchWhatsApp() {
       state.revision++;
     });
     element.appendChild(row);
-    footer.insertAdjacentElement('beforebegin', element);
+    if (absoluteFooter && typeof footer.appendChild === 'function') {
+      footer.appendChild(element);
+    } else if (!absoluteFooter && parentStyle?.flexDirection === 'column-reverse') {
+      footer.insertAdjacentElement('afterend', element);
+    } else {
+      footer.insertAdjacentElement('beforebegin', element);
+    }
   }
 
   function renderFloatingBar(payload) {
@@ -634,6 +749,10 @@ function watchWhatsApp() {
   }
 
   function onKeyDown(e) {
+    if (bypassReturnOnce && e.key === 'Enter') {
+      bypassReturnOnce = false;
+      return;
+    }
     const editing = bar.editing && editor && e.target === editor && editor.isConnected !== false;
     if (replacing && e.isTrusted === true && (editing || within(findComposer(), e.target))) {
       abortReplace();
@@ -712,10 +831,11 @@ function watchWhatsApp() {
       if (e.isComposing) state.isComposing = true;
       state.revision++;
     }, true);
-    document.addEventListener('keydown', onKeyDown, true);
+    (typeof window.addEventListener === 'function' ? window : document).addEventListener('keydown', onKeyDown, true);
   }
 
-  function peekWhatsApp(sendConfig) {
+  function peekWhatsApp(sendConfig, nativeCommit = false) {
+    if (nativeCommit) useNativeCommit = true;
     const context = whatsAppContext();
     const waState = connectionState(context);
     if (sendConfig && typeof sendConfig.enabled === 'boolean') {
@@ -728,7 +848,7 @@ function watchWhatsApp() {
       state.lastWaJid = state.lastPeerJid = '';
       state.retranslateQueue.length = 0;
       return {waState, waJid: '', activeChat: null, revision: state.revision, composerText: '', isComposing: false,
-        bypassed: false, urgentSend: false, retryNonce: state.retryNonce, retranslateRequests: []};
+        bypassed: false, urgentSend: false, retryNonce: state.retryNonce, retranslateRequests: [], commitRequest: null};
     }
     installWatcher(context);
     const cur = current(context);
@@ -738,11 +858,19 @@ function watchWhatsApp() {
     const urgentSend = pending(cur);
     if (waiting && !urgentSend && bar.status === 'loading') draw();
     if (element?.isConnected === false && bar.status !== 'idle') draw();
+    let drainedCommit = null;
+    if (commitRequest) {
+      const candidate = commitRequest;
+      commitRequest = null;
+      if (Date.now() < candidate.expiresAt && matches(candidate, cur) && !state.isComposing && state.sendConfig.enabled) {
+        drainedCommit = {waJid: candidate.waJid, peerJid: candidate.peerJid, sourceText: candidate.sourceText, finalText: candidate.finalText};
+      }
+    }
     return {
       waState, waJid: cur.waJid, activeChat: context.activeChat, revision: state.revision, draftRevision: state.draftRevision,
       composerText: tooLong(cur.sourceText) ? '' : cur.sourceText, isComposing: state.isComposing,
       bypassed: Boolean(cur.sourceText && cur.sourceText === bar.bypassedSourceText), urgentSend,
-      retryNonce: state.retryNonce, retranslateRequests: state.retranslateQueue.splice(0),
+      retryNonce: state.retryNonce, retranslateRequests: state.retranslateQueue.splice(0), commitRequest: drainedCommit,
     };
   }
   window[WATCH_KEY] = state;
@@ -758,21 +886,31 @@ export async function runWhatsApp(page, action, data) {
   let script;
   if (action === 'read' || action === 'media') {
     script = 'return (' + readWhatsApp + ')(' + argument + ')';
-  } else if (action === 'render' || action === 'fill') {
-    const apply = action === 'fill' ? fillActiveComposer : renderBubbleTranslations;
+  } else if (action === 'render' || action === 'fill' || action === 'prepareFill' || action === 'verifyFill') {
+    const apply = action === 'fill' ? fillActiveComposer
+      : action === 'prepareFill' ? prepareFillComposer
+      : action === 'verifyFill' ? verifyFillComposer
+      : renderBubbleTranslations;
     script = 'const input = ' + argument + ';' +
       'const state = await (' + readWhatsApp + ')(undefined,true);' +
       'if (input.peerJid && (state.waJid !== input.waJid || state.activeChat?.peerJid !== input.peerJid))' +
       'return {ok:false,reason:"当前会话已切换"};' +
-      'return (' + apply + ')(...input.args);';
+      'return (' + apply + ')(...(input.args || []));';
   } else if (action === 'peek') {
-    script = 'return watchWhatsApp().peek((' + argument + ')?.sendConfig);';
+    script = 'const input = ' + argument + '; return watchWhatsApp().peek(input?.sendConfig, Boolean(input?.nativeCommit));';
   } else if (action === 'floatingBar') {
     script = 'return watchWhatsApp().renderFloatingBar(' + argument + ');';
+  } else if (action === 'prepareReplace') {
+    script = 'return watchWhatsApp().prepareReplace(' + argument + ');';
+  } else if (action === 'confirmSend') {
+    script = 'return watchWhatsApp().confirmSend(' + argument + ');';
+  } else if (action === 'finishReplace') {
+    script = 'return watchWhatsApp().finishReplace(' + argument + ');';
   } else {
     throw new Error('操作无效');
   }
   const helpers = [whatsAppContext, connectionState, findComposer];
-  if (['peek', 'floatingBar', 'render'].includes(action)) helpers.push(watchWhatsApp);
+  if (action === 'fill') helpers.push(prepareFillComposer);
+  if (['peek', 'floatingBar', 'render', 'prepareReplace', 'confirmSend', 'finishReplace'].includes(action)) helpers.push(watchWhatsApp);
   return page.mainFrame.executeJavaScript(guard + ' ? (async () => {' + helpers.join('\n') + '\n' + script + '})() : null', false);
 }

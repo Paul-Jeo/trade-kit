@@ -372,11 +372,39 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     return current?.status;
   }
 
+  async function commitNativeSend(ctx, req) {
+    const {page} = ctx;
+    if (!req || current !== ctx || !ctx.visible || !sendTranslateConfig.enabled
+      || ctx.owner !== req.waJid || ctx.chat?.peerJid !== req.peerJid
+      || typeof page.insertText !== 'function' || typeof page.selectAll !== 'function') return;
+    ctx.drafts.cancel();
+    const prep = await runWhatsApp(page, 'prepareReplace', req);
+    if (!prep?.ok || current !== ctx) return;
+    try {
+      page.focus?.();
+      page.selectAll();
+      await new Promise(resolve => setTimeout(resolve, 35));
+      if (current !== ctx || !ctx.visible || !sendTranslateConfig.enabled
+        || ctx.owner !== req.waJid || ctx.chat?.peerJid !== req.peerJid) return;
+      await page.insertText(req.finalText);
+      const outcome = await runWhatsApp(page, 'confirmSend', {...req, seq: prep.seq, revision: prep.revision});
+      if (outcome?.readyForReturn && !outcome.sent && current === ctx && ctx.visible
+        && sendTranslateConfig.enabled && ctx.owner === req.waJid && ctx.chat?.peerJid === req.peerJid
+        && typeof page.sendInputEvent === 'function') {
+        page.sendInputEvent({type: 'keyDown', keyCode: 'Return'});
+        page.sendInputEvent({type: 'keyUp', keyCode: 'Return'});
+      }
+    } finally {
+      if (!page.isDestroyed()) await runWhatsApp(page, 'finishReplace', prep.seq).catch(() => {});
+    }
+  }
+
   async function heartbeat(ctx, immediate = false) {
     const config = sendTranslateConfig;
     const lang = resolveDraftTargetLang(config, ctx.chat?.detectedLang);
     const sendConfig = {...config, targetLangLabel: CHAT_TARGET_LANGUAGES[lang]};
-    const peek = await runWhatsApp(ctx.page, 'peek', {sendConfig});
+    const nativeCommit = typeof ctx.page.insertText === 'function' && typeof ctx.page.selectAll === 'function';
+    const peek = await runWhatsApp(ctx.page, 'peek', {sendConfig, nativeCommit});
     if (!peek || current !== ctx) return;
     const switched = config === sendTranslateConfig && observeChat(ctx, peek);
     let queuedRetry = false;
@@ -388,6 +416,10 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     }
     if (config !== sendTranslateConfig) {
       if (queuedRetry) void refresh();
+      return;
+    }
+    if (peek.commitRequest && !switched) {
+      await commitNativeSend(ctx, peek.commitRequest);
       return;
     }
     ctx.drafts.update(peek, config, ctx.chat, immediate);
@@ -415,7 +447,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       if (current === ctx) {
         clearTimeout(ctx.timer);
         const fast = win.isVisible() && win.isFocused() && !win.isMinimized() && ctx.visible;
-        ctx.timer = setTimeout(() => void tick(ctx), fast ? 250 : 1500);
+        ctx.timer = setTimeout(() => void tick(ctx), fast ? 150 : 1500);
       }
     }
   }
@@ -510,6 +542,13 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
         return {ok: false, reason: '请确认当前 WhatsApp 会话'};
       }
       try {
+        if (typeof page.insertText === 'function') {
+          const prepared = await runWhatsApp(page, 'prepareFill', {waJid: chat.waJid, peerJid: chat.peerJid, args: [input.text]});
+          if (!prepared?.ok) return prepared || {ok: false, reason: '无法填入，请检查当前会话'};
+          page.focus?.();
+          await page.insertText(input.text);
+          return await runWhatsApp(page, 'verifyFill', {waJid: chat.waJid, peerJid: chat.peerJid});
+        }
         return await runWhatsApp(page, 'fill', {waJid: chat.waJid, peerJid: chat.peerJid, args: [input.text]});
       } catch {
         return {ok: false, reason: '无法填入，请检查当前会话'};

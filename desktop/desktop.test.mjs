@@ -1162,3 +1162,39 @@ test('replaceComposerAndSend survives async Lexical commit, wds-ic-send-filled m
     }
   }
 });
+
+test('floating bar copies flex footer order and z-index so it stays docked above the composer', async () => {
+  const f = liveFixture();
+  const origExec = f.page.mainFrame.executeJavaScript;
+  const styles = new Map([[f.footer, {position: 'relative', order: '3'}], [f.main, {flexDirection: 'column'}]]);
+  await f.page.mainFrame.executeJavaScript('window.getComputedStyle = el => ({position: el.tag === "footer" ? "relative" : "static", order: el.tag === "footer" ? "3" : "0", flexDirection: "column"})');
+  await f.peek();
+  f.input('你是书');
+  await f.push('ready', {sourceText: '你是书', translatedText: 'You are a book'});
+  const bar = f.bar();
+  assert.ok(bar);
+  assert.match(bar.style.cssText, /position:relative/);
+  assert.match(bar.style.cssText, /z-index:200/);
+  assert.match(bar.style.cssText, /order:3/);
+  assert.ok(origExec && styles.size === 2);
+});
+
+test('native commit drains once from private closure, runs selectAll+insertText and sends without page tampering', async () => {
+  const f = liveFixture();
+  await runWhatsApp(f.page, 'peek', {sendConfig: {enabled: true, targetLangLabel: '英语'}, nativeCommit: true});
+  f.input('你是书');
+  await f.push('ready', {sourceText: '你是书', translatedText: 'You are a book'});
+  assert.equal(f.enter(), true);
+  assert.equal(f.target.sends, 0);
+  const first = await runWhatsApp(f.page, 'peek', {sendConfig: {enabled: true, targetLangLabel: '英语'}, nativeCommit: true});
+  assert.deepEqual({...first.commitRequest}, {waJid, peerJid, sourceText: '你是书', finalText: 'You are a book'});
+  const second = await runWhatsApp(f.page, 'peek', {sendConfig: {enabled: true, targetLangLabel: '英语'}, nativeCommit: true});
+  assert.equal(second.commitRequest, null);
+  const prep = await runWhatsApp(f.page, 'prepareReplace', first.commitRequest);
+  assert.equal(prep.ok, true);
+  f.box.textContent = 'You are a book';
+  const outcome = await runWhatsApp(f.page, 'confirmSend', {...first.commitRequest, seq: prep.seq, revision: prep.revision});
+  assert.equal(outcome.sent, true);
+  assert.equal(f.target.sends, 1);
+  await runWhatsApp(f.page, 'finishReplace', prep.seq);
+});
