@@ -14,8 +14,8 @@ import {
 } from './boundaries.mjs';
 import {loadConfig} from './config.mjs';
 import {chatClient, LocalQueue} from './local-queue.mjs';
-import {syncSnapshot, translateActive} from './main.mjs';
-import {readWhatsApp, runWhatsApp} from './wa-adapter.mjs';
+import {cachedBubbleEntries, DraftTranslateController, resolveDraftDebounceMs, resolveDraftTargetLang, start, syncSnapshot, translateActive} from './main.mjs';
+import {fillActiveComposer, readWhatsApp, runWhatsApp} from './wa-adapter.mjs';
 
 const origin = 'https://trade.test';
 const waJid = '123456@c.us';
@@ -37,8 +37,22 @@ test('config precedence and TLS restrictions', t => {
   const defaults = loadConfig([], env);
   assert.equal(defaults.tradeKitOrigin, 'https://paulzhou.xyz');
   assert.equal(defaults.autoTranslate, true);
+  assert.equal(defaults.waZoom, 0.85);
+  assert.equal(defaults.sendTranslate, true);
   mkdirSync(join(dir, 'TradeKitDesktop'));
-  writeFileSync(join(dir, 'TradeKitDesktop', 'config.json'), '\uFEFF' + JSON.stringify({serverUrl: origin, autoTranslate: false}));
+  writeFileSync(join(dir, 'TradeKitDesktop', 'config.json'), '\uFEFF' + JSON.stringify({
+    serverUrl: origin, autoTranslate: false, waZoom: 0.8, sendTranslate: false,
+  }));
+  assert.equal(loadConfig([], env).waZoom, 0.8);
+  assert.equal(loadConfig([], env).sendTranslate, false);
+  env.TRADEKIT_WA_ZOOM = '0.90';
+  assert.equal(loadConfig([], env).waZoom, 0.9);
+  assert.equal(loadConfig(['--wa-zoom=1.00'], env).waZoom, 1);
+  assert.equal(loadConfig(['--send-translate=0'], env).sendTranslate, false);
+  assert.throws(() => loadConfig(['--send-translate=maybe'], env));
+  for (const bad of ['', '0.69', '1.21', 'Infinity', 'NaN', '1e0', '1px', '0x1', ' 1']) {
+    assert.throws(() => loadConfig(['--wa-zoom', bad], env), /请检查 WhatsApp 缩放比例/);
+  }
   assert.equal(loadConfig([], env).tradeKitOrigin, origin);
   env.TRADEKIT_SERVER_URL = 'https://preview.test:8443';
   assert.equal(loadConfig([], env).tradeKitHost, 'preview.test');
@@ -77,7 +91,8 @@ test('security preferences, partition isolation, permissions, request and naviga
   assert.match(main, /session.fromPartition\(partitionForSlot\(slot\)\)/);
   assert.match(main, /webPreferences: \{\.\.\.securePreferences, session: tradeKitSession, preload:/);
   assert.match(main, /webPreferences: \{\.\.\.securePreferences, session: ses\}/);
-  assert.doesNotMatch(main + source('wa-adapter.mjs') + source('preload.cjs'), /\bfetch\s*\(/);
+  assert.doesNotMatch(main + source('wa-adapter.mjs') + source('preload.cjs'),
+    /\bfetch\s*\(|ignore-certificate-errors|NODE_TLS_REJECT_UNAUTHORIZED/);
   const handlers = {};
   const ses = Object.assign(new EventEmitter(), {
     setPermissionRequestHandler: fn => handlers.request = fn, setPermissionCheckHandler: fn => handlers.check = fn,
@@ -122,12 +137,15 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
   const frame = {url: origin + '/chat'};
   const shell = {mainFrame: frame, isDestroyed: () => false};
   const event = {sender: shell, senderFrame: frame};
-  const names = ['setWhatsAppLayout', 'getStatus', 'refreshSync', 'switchSlot', 'addSlot', 'fillComposer', 'setAutoTranslate'];
+  const names = ['setWhatsAppLayout', 'getStatus', 'refreshSync', 'switchSlot', 'addSlot', 'fillComposer', 'setAutoTranslate',
+    'setWhatsAppZoom', 'setSendTranslateConfig'];
   registerHandlers({handle: (key, fn) => handlers[key] = fn}, shell, origin,
     Object.fromEntries(names.map(name => [name, () => name])));
   let bridge;
   const ipcRenderer = Object.assign(new EventEmitter(), {invoke: key => handlers[key](event)});
   const contextBridge = {exposeInMainWorld(key, value) { assert.equal(key, 'tradeKitDesktop'); bridge = value; }};
+  runInNewContext(source('preload.cjs'), {process: {isMainFrame: false}, require: () => ({ipcRenderer, contextBridge})});
+  assert.equal(bridge, undefined);
   runInNewContext(source('preload.cjs'), {process: {isMainFrame: true}, require: () => ({ipcRenderer, contextBridge})});
   assert.deepEqual(Object.keys(bridge), [...names, 'onStatus', 'onActiveChat', 'onSyncNotice']);
   assert.ok(isTrustedTradeKitFrame(frame.url, origin));
@@ -337,7 +355,8 @@ test('isolated page adapter reads only direct recent messages and bounded media 
 
 test('translation injection is text-only and composer preserves drafts, verifies peer and never sends', async () => {
   const {page, element, box, events} = pageFixture();
-  assert.doesNotMatch(source('wa-adapter.mjs'), /innerHTML|outerHTML|insertAdjacentHTML|\.click\(|KeyboardEvent|sendTextMsg|Enter/);
+  assert.doesNotMatch(source('wa-adapter.mjs'), /innerHTML|outerHTML|insertAdjacentHTML|KeyboardEvent|sendTextMsg|tradeKitDesktop|tradeKitSession|\/api\/chat/);
+  assert.doesNotMatch(String(fillActiveComposer), /\.click\(|KeyboardEvent|sendTextMsg|Enter/);
   const text = '<img src=x onerror=alert(1)>';
   const entry = {dataId: 'false_' + peerJid + '_M1', text};
   await runWhatsApp(page, 'render', {waJid, peerJid, args: [[entry]]});
@@ -434,4 +453,748 @@ test('inline translation matches bare WhatsApp 2026 data-id / conv-msg testid, s
   const fillRes = await runWhatsApp(page, 'fill', {waJid, peerJid: '85139254194298@lid', args: ['Hello!']});
   assert.equal(fillRes.ok, true);
   assert.equal(composeBox.textContent, 'Hello!');
+});
+
+test('SQLite translations survive restart, isolate identities, reject empty writes and prune oldest rows', t => {
+  const root = temp(t, () => queue.close());
+  let queue = new LocalQueue(root, origin, 'primary', waJid);
+  queue.putTranslation(message, {translatedText: '旧'});
+  queue.putTranslation(message, {translatedText: '新', sourceLang: 'en'});
+  queue.putTranslation(message, {translatedText: ' '});
+  queue.close();
+  queue = new LocalQueue(root, origin, 'primary', waJid);
+  assert.deepEqual(queue.getTranslation(message), {translatedText: '新', sourceLang: 'en'});
+  for (const diff of [{bodyText: 'hi'}, {targetLang: 'vi'}, {peerJid: 'other'}, {externalMsgId: 'other'}]) {
+    assert.equal(queue.getTranslation({...message, ...diff}), null);
+  }
+  for (const args of [[origin, 'second', waJid], [origin, 'primary', 'other'], ['other', 'primary', waJid]]) {
+    const other = new LocalQueue(root, ...args);
+    assert.equal(other.getTranslation(message), null);
+    other.close();
+  }
+  queue.transaction(() => {
+    for (let i = 0; i < 10000; i++) queue.putTranslation({...message, bodyText: String(i)}, {translatedText: '缓存'});
+  });
+  assert.equal(queue.db.prepare('SELECT count(*) AS n FROM translation_cache').get().n, 8001);
+  assert.equal(queue.getTranslation(message), null);
+  assert.equal(queue.getTranslation({...message, bodyText: '9999'}).translatedText, '缓存');
+});
+
+test('local hits skip the network, force bypasses both caches and four workers overlap', async t => {
+  const root = temp(t, () => queue.close());
+  const queue = new LocalQueue(root, origin, 'primary', waJid);
+  const chat = {threadId: 'thread', peerJid};
+  queue.putTranslation(message, {translatedText: '旧', sourceLang: 'vi'});
+  const cached = cachedBubbleEntries(queue, peerJid, snapshot);
+  assert.equal(cached[0].text, '旧');
+  assert.deepEqual(await translateActive(assert.fail, chat, snapshot, () => true, {queue}), cached);
+  assert.equal(chat.detectedLang, 'vi');
+  const messages = Array.from({length: 12}, (_, i) => ({...message, externalMsgId: 'M' + (i + 1)}));
+  const calls = [];
+  let active = 0;
+  let maxInFlight = 0;
+  const request = async (path, body) => {
+    if (path !== 'translate') return {messages: messages.map((msg, i) => ({
+      ...msg, id: i, threadId: 'thread', direction: 'in',
+      ...(i < 2 ? {translatedLang: 'zh', translatedText: '服务端'} : {}),
+    }))};
+    calls.push(body);
+    maxInFlight = Math.max(maxInFlight, ++active);
+    await new Promise(resolve => setImmediate(resolve));
+    active--;
+    return {translatedText: '新' + body.messageId, sourceLang: 'fr'};
+  };
+  const entries = await translateActive(request, chat, {messages}, () => true, {queue, forceMsgIds: new Set(['M1'])});
+  assert.equal(maxInFlight, 4);
+  assert.equal(entries.length, 10);
+  assert.deepEqual(calls.map(c => c.messageId), [11, 10, 9, 8, 7, 6, 5, 4, 0]);
+  assert.equal(calls.at(-1).force, true);
+  assert.equal(queue.getTranslation(message).translatedText, '新0');
+  assert.equal(queue.getTranslation(messages[1]).translatedText, '服务端');
+  assert.equal(chat.detectedLang, 'fr');
+});
+
+test('draft debounce, urgency, cancellation, retry and target selection use separate requests', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const calls = [];
+  const pushed = [];
+  const drafts = new DraftTranslateController((path, body, signal) => new Promise(resolve => {
+    calls.push({path, body, signal, resolve});
+  }), payload => pushed.push(payload));
+  const config = {enabled: true, targetLang: 'follow', tone: 'friendly'};
+  const chat = {peerJid, threadId: 'thread', detectedLang: 'vi'};
+  const input = {waJid, activeChat: chat, composerText: '你好'};
+  assert.equal(resolveDraftTargetLang(config, 'zh'), 'en');
+  assert.equal(resolveDraftTargetLang(config, 'unknown'), 'en');
+  assert.equal(resolveDraftTargetLang({...config, targetLang: 'fr'}, 'vi'), 'fr');
+  assert.equal(resolveDraftDebounceMs('你好'), 850);
+  assert.equal(resolveDraftDebounceMs('我们周一寄样品。'), 450);
+  assert.equal(resolveDraftDebounceMs('可以报价吗？'), 450);
+  drafts.update({...input, composerText: '你'}, config, chat);
+  t.mock.timers.tick(700);
+  drafts.update(input, config, chat);
+  t.mock.timers.tick(849);
+  assert.equal(calls.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(calls[0].path, 'translate');
+  assert.equal(pushed.at(-1).status, 'loading');
+  assert.deepEqual(calls[0].body, {mode: 'draft', text: '你好', targetLang: 'vi', includeBackTranslation: false,
+    threadId: 'thread', tone: 'friendly'});
+  drafts.update({...input, composerText: '下周一寄样品。'}, config, chat);
+  assert.ok(calls[0].signal.aborted);
+  t.mock.timers.tick(449);
+  assert.equal(calls.length, 1);
+  t.mock.timers.tick(1);
+  assert.equal(calls.length, 2);
+  const next = {...input, composerText: '再见'};
+  drafts.update(next, config, chat);
+  assert.ok(calls[1].signal.aborted);
+  calls[0].resolve({translatedText: 'stale'});
+  calls[1].resolve({translatedText: 'stale2'});
+  await Promise.resolve();
+  assert.equal(pushed.length, 2);
+  drafts.update({...next, urgentSend: true}, config, chat);
+  drafts.update({...next, urgentSend: true}, config, chat);
+  assert.equal(calls.length, 3);
+  calls[2].resolve({translatedText: 'Bye', latencyMs: 900});
+  await Promise.resolve();
+  assert.equal(pushed.at(-1).latencyMs, 900);
+  drafts.update(input, config, chat);
+  drafts.update(next, config, chat);
+  assert.equal(pushed.at(-1).translatedText, 'Bye');
+  assert.equal(pushed.at(-1).latencyMs, 0);
+  drafts.update({...next, retryNonce: 1}, config, chat);
+  assert.equal(calls.length, 4);
+  drafts.update({...next, retryNonce: 1, activeChat: {peerJid: 'other'}, composerText: '新的'}, config);
+  assert.ok(calls[3].signal.aborted);
+  drafts.cancel();
+  t.mock.timers.tick(900);
+  assert.equal(calls.length, 4);
+});
+
+test('draft cache evicts the least recently used entry after 200 texts and isolates tone and owner', async () => {
+  const output = [];
+  const drafts = new DraftTranslateController(async () => ({translatedText: 'OK', latencyMs: 3}), value => output.push(value));
+  const config = {enabled: true, tone: 'standard', targetLang: 'en'};
+  const input = {waJid, activeChat: {peerJid}, urgentSend: true};
+  async function run(n, settings = config, owner = waJid) {
+    drafts.update({...input, waJid: owner, composerText: '测试' + n}, settings);
+    await Promise.resolve();
+    return output.at(-1).latencyMs;
+  }
+  for (let n = 0; n < 200; n++) await run(n);
+  assert.equal(await run(0), 0);
+  await run(200);
+  assert.equal(await run(0), 0);
+  assert.equal(await run(1), 3);
+  assert.equal(await run(0, {...config, tone: 'formal'}), 3);
+  assert.equal(await run(0, config, 'other'), 3);
+});
+
+function liveFixture() {
+  const listeners = {};
+  const target = {owner: waJid, id: peerJid, sends: 0, now: 1000};
+  const chats = Object.assign(new EventEmitter(), {getActive: () => target});
+  const all = new EventEmitter();
+  const modules = {
+    WAWebChatCollection: {ChatCollection: chats}, WAWebMsgCollection: {MsgCollection: all},
+    WAWebUserPrefsMeUser: {getMaybeMePnUser: () => target.owner},
+  };
+  class Element {
+    constructor(tag) {
+      this.tag = tag;
+      this.children = [];
+      this.style = {};
+      this.dataset = {};
+      this.text = '';
+      this.events = {};
+    }
+    set textContent(text) { this.text = text; this.children = []; }
+    get textContent() { return this.text + this.children.map(child => child.textContent).join(''); }
+    setAttribute(k, v) { this[k] = v; }
+    getAttribute(k) { return this[k]; }
+    appendChild(node) { node.parentNode = this; this.children.push(node); }
+    addEventListener(k, fn) { this.events[k] = fn; }
+    focus() { target.focus = this; }
+    dispatchEvent(e) { listeners[e.type]({...e, type: e.type, target: this}); }
+    click() { this.events.click({preventDefault() {}, stopPropagation() {}}); }
+    remove() { this.parentNode.children = this.parentNode.children.filter(node => node !== this); }
+    replaceWith(node) {
+      node.parentNode = this.parentNode;
+      this.parentNode.children[this.parentNode.children.indexOf(this)] = node;
+    }
+    find(fn) { return fn(this) ? this : this.children.map(child => child.find(fn)).find(Boolean); }
+  }
+  const main = new Element('main');
+  const box = new Element('editable');
+  const footer = new Element('footer');
+  const bubble = new Element('bubble');
+  bubble['data-id'] = 'M1';
+  bubble.querySelector = s => s.includes('tk-inline-tr') ? bubble.children[0] : null;
+  main.appendChild(bubble);
+  main.appendChild(footer);
+  footer.appendChild(box);
+  footer.insertAdjacentElement = (where, el) => {
+    assert.equal(where, 'beforebegin');
+    el.parentNode = main;
+    main.children.splice(main.children.indexOf(footer), 0, el);
+  };
+  const send = {click() { target.sends++; }};
+  const document = {
+    querySelector: sel => sel === '#pane-side' ? {} : sel === '#main footer' ? footer
+      : sel.includes('compose-btn-send') ? send : sel.includes('contenteditable') ? box : null,
+    querySelectorAll: () => [bubble],
+    createElement: tag => new Element(tag),
+    createElementNS: (_, tag) => new Element(tag),
+    addEventListener(k, fn, capture) {
+      assert.equal(capture, true);
+      assert.equal(listeners[k], undefined);
+      listeners[k] = fn;
+    },
+  };
+  const context = {location: {origin: waOrigin}, window: {require: name => modules[name]}, document,
+    Date: class extends Date { static now() { return target.now; } }, setTimeout: fn => fn(),
+    InputEvent: class { constructor(type) { this.type = type; } }};
+  const page = {isDestroyed: () => false, isLoadingMainFrame: () => false,
+    mainFrame: {url: waOrigin, executeJavaScript: script => runInNewContext(script, context)}};
+  const peek = (enabled = true) => runWhatsApp(page, 'peek', {sendConfig: {enabled, targetLangLabel: '英语'}});
+  const push = (status, fields) => runWhatsApp(page, 'floatingBar', {visible: true, status, waJid, peerJid,
+    sourceText: '你好', targetLangLabel: '英语', translatedText: 'Hello', latencyMs: 900, ...fields});
+  const input = text => { box.textContent = text; box.dispatchEvent({type: 'input'}); };
+  function enter(overrides) {
+    let prevented = false;
+    listeners.keydown({target: box, key: 'Enter', isTrusted: true, preventDefault: () => prevented = true,
+      stopImmediatePropagation() {}, ...overrides});
+    return prevented;
+  }
+  return {page, peek, push, input, enter, chats, all, main, box, target, footer, bubble,
+    state: () => context.window[Symbol.for('TradeKit.waWatch.v1')],
+    bar: () => main.find(node => node['data-tk-floating-bar'] === '1')};
+}
+
+test('watcher is idempotent and SVG retry preserves text, deduplicates and drains once', async () => {
+  const f = liveFixture();
+  const first = await f.peek();
+  await f.peek();
+  f.all.emit('add');
+  f.chats.emit('change:active');
+  assert.equal((await f.peek()).revision, first.revision + 2);
+  const entry = {externalMsgId: 'M1', text: '<img src=x onerror=alert(1)>'};
+  await runWhatsApp(f.page, 'render', {waJid, peerJid, args: [[entry]]});
+  const node = f.bubble.children[0];
+  assert.equal(node.textContent, entry.text);
+  assert.equal(node.children[0].className, 'tk-inline-tr-text');
+  const retry = node.children[1];
+  assert.equal(retry['aria-label'], '重新翻译');
+  assert.equal(retry.textContent, '');
+  assert.equal(retry.children[0].tag, 'svg');
+  retry.click();
+  retry.click();
+  const {retranslateRequests} = await f.peek();
+  assert.equal(retranslateRequests.length, 1);
+  assert.deepEqual({...retranslateRequests[0]}, {peerJid, externalMsgId: 'M1'});
+  assert.equal((await f.peek()).retranslateRequests.length, 0);
+});
+
+test('draft bar is in flow, text-only, editable and sends the edit on one real Enter', async () => {
+  const f = liveFixture();
+  await f.peek();
+  f.input('你好');
+  await f.push('ready', {translatedText: '<b>Hello</b>'});
+  assert.equal(f.main.children.at(-2), f.bar());
+  assert.equal(f.main.children.at(-1), f.footer);
+  assert.match(f.bar().textContent, /<b>Hello<\/b>英语 · 0.9秒/);
+  f.bar().children[0].click();
+  const editor = f.bar().children[0];
+  assert.equal(editor.tag, 'textarea');
+  editor.value = 'Edited';
+  assert.equal(f.enter({target: editor}), true);
+  await Promise.resolve();
+  assert.equal(f.target.sends, 1);
+  assert.equal(f.box.textContent, 'Edited');
+  assert.equal(f.bar(), undefined);
+});
+
+test('synthetic, modified, composing, disabled and non-Chinese Enter never trigger replacement or sending', async () => {
+  const f = liveFixture();
+  await f.peek();
+  f.input('你好');
+  await f.push('ready');
+  for (const flags of [{isTrusted: false}, {isComposing: true}, {keyCode: 229}, {shiftKey: true},
+    {altKey: true}, {ctrlKey: true}, {metaKey: true}, {target: f.footer}]) assert.equal(f.enter(flags), false);
+  f.box.dispatchEvent({type: 'compositionstart'});
+  assert.equal(f.enter(), false);
+  f.box.dispatchEvent({type: 'compositionend'});
+  await f.peek(false);
+  assert.equal(f.enter(), false);
+  await f.push('ready');
+  assert.equal(f.bar(), undefined);
+  assert.equal(f.box.textContent, '你好');
+  await f.peek();
+  f.input('hello');
+  assert.equal(f.enter(), false);
+  await f.push('ready', {sourceText: 'hello'});
+  assert.equal(f.bar(), undefined);
+  assert.equal(f.target.sends, 0);
+});
+
+test('trusted Enter queues once, consumes once and rechecks the replaced text and current peer before click', async () => {
+  for (const change of ['none', 'peer', 'owner', 'text']) {
+    const f = liveFixture();
+    await f.peek();
+    f.input('你好');
+    await f.push('loading');
+    assert.equal(f.enter(), true);
+    assert.equal((await f.peek()).urgentSend, true);
+    assert.match(f.bar().textContent, /翻译完成后自动发送/);
+    const result = f.push('ready');
+    if (change === 'peer') f.target.id = 'other';
+    if (change === 'owner') f.target.owner = 'other';
+    if (change === 'text') f.box.textContent = 'changed';
+    await result;
+    await f.push('ready');
+    assert.equal(f.target.sends, change === 'none' ? 1 : 0);
+    assert.equal((await f.peek()).urgentSend, false);
+  }
+});
+
+test('queued Enter is cancelled by edits, navigation, account changes, IME, timeout, disabling or original-text bypass', async () => {
+  for (const change of ['edit', 'peer', 'owner', 'composition', 'expired', 'disabled', 'bypass', 'error']) {
+    const f = liveFixture();
+    await f.peek();
+    f.input('你好');
+    assert.equal(f.enter(), true);
+    if (change === 'edit') { f.input('新文本'); f.input('你好'); }
+    if (change === 'peer') { f.target.id = 'other'; f.chats.emit('change:active'); f.target.id = peerJid; }
+    if (change === 'owner') { f.target.owner = 'other'; await f.peek(); f.target.owner = waJid; }
+    if (change === 'composition') {
+      f.box.dispatchEvent({type: 'compositionstart'});
+      f.box.dispatchEvent({type: 'compositionend'});
+    }
+    if (change === 'expired') f.target.now += 10000;
+    if (change === 'disabled') await f.peek(false);
+    if (change === 'bypass') {
+      f.bar().find(el => el.textContent === '发原文').click();
+      await f.push('idle', {visible: false});
+      assert.equal((await f.peek()).bypassed, true);
+      assert.equal(f.enter(), false);
+      assert.equal(f.bar(), undefined);
+    }
+    if (change === 'error') {
+      await f.push('error');
+      f.bar().find(el => el.textContent === '重试').click();
+      assert.equal((await f.peek()).retryNonce, 1);
+    }
+    assert.equal((await f.peek()).urgentSend, false, change);
+    await f.push('ready');
+    assert.equal(f.box.textContent, '你好', change);
+    assert.equal(f.target.sends, 0, change);
+  }
+});
+
+test('oversized Chinese never submits a truncated translation or silently sends the original', async () => {
+  const f = liveFixture();
+  await f.peek();
+  const text = '中'.repeat(4001);
+  f.input(text);
+  assert.equal((await f.peek()).composerText, '');
+  assert.equal(f.enter(), true);
+  assert.match(f.bar().textContent, /分段翻译/);
+  await f.push('ready', {sourceText: text.slice(0, 4000)});
+  assert.equal(f.box.textContent, text);
+  assert.equal(f.target.sends, 0);
+  f.bar().find(el => el.textContent === '发原文').click();
+  assert.equal(f.enter(), false);
+});
+
+test('an early retry before the first heartbeat still belongs to the displayed chat', async () => {
+  const f = liveFixture();
+  await runWhatsApp(f.page, 'render', {waJid, peerJid, args: [[{externalMsgId: 'M1', text: '你好'}]]});
+  f.bubble.find(el => el.className === 'tk-inline-tr-retry').click();
+  assert.equal((await f.peek()).retranslateRequests[0]?.externalMsgId, 'M1');
+});
+
+test('forged public state cannot authorize delivery, stale ready cannot cross settings or draft generations', async () => {
+  const f = liveFixture();
+  await f.peek();
+  f.input('你好');
+  const {draftRevision} = await f.peek();
+  f.state().barState.sendWhenReady = {waJid, peerJid, sourceText: '你好', expiresAt: 5000};
+  await f.push('ready');
+  assert.equal(f.target.sends, 0);
+  assert.equal(f.box.textContent, '你好');
+  await f.peek(false);
+  await f.peek();
+  await f.push('ready', {draftRevision});
+  assert.equal(f.bar(), undefined);
+  assert.equal(f.enter(), true);
+  await f.push('ready', {sourceText: '不匹配'});
+  assert.equal(f.target.sends, 0);
+  assert.equal(f.box.textContent, '你好');
+  f.input('不同');
+  await f.push('ready');
+  assert.equal(f.bar(), undefined);
+  assert.equal(f.target.sends, 0);
+});
+
+async function editingFixture() {
+  const f = liveFixture();
+  await f.peek();
+  f.input('你好');
+  await f.push('ready');
+  f.bar().children[0].click();
+  return {...f, editor: f.bar().children[0]};
+}
+
+test('background language changes cannot replace an active or saved edit or arm a deferred send', async () => {
+  for (const mode of ['loading', 'ready', 'blur']) {
+    const f = await editingFixture();
+    f.editor.value = ' Custom English Edit ';
+    if (mode === 'blur') f.editor.events.blur({target: f.editor});
+    const other = {translatedText: 'Xin chao', targetLangLabel: '越南语'};
+    await f.push('loading', other);
+    if (mode !== 'loading') {
+      await f.push('error', other);
+      await f.push('ready', other);
+    }
+    const {status, translatedText, targetLangLabel} = f.state().barState;
+    assert.equal(f.enter({target: mode === 'blur' ? f.box : f.editor}), true);
+    await Promise.resolve();
+    assert.equal((await f.peek()).urgentSend, false);
+    await f.push('ready', other);
+    assert.equal(f.target.sends, 1);
+    assert.equal(f.box.textContent, 'Custom English Edit');
+    assert.deepEqual([status, translatedText, targetLangLabel], ['ready', 'Hello', '英语']);
+  }
+});
+
+test('blank edit on blur restores the original translation and allows trusted Enter', async () => {
+  const f = await editingFixture();
+  f.editor.value = '   ';
+  f.editor.events.blur({target: f.editor});
+  assert.equal(f.state().barState.editedText, null);
+  assert.equal(f.bar().children[0].textContent, 'Hello');
+  assert.equal(f.enter(), true);
+  await Promise.resolve();
+  assert.equal(f.box.textContent, 'Hello');
+  assert.equal(f.target.sends, 1);
+});
+
+test('removing a composing editor or receiving a final input recovers without compositionend', async () => {
+  for (const mode of ['bypass', 'reset', 'input']) {
+    const f = await editingFixture();
+    if (mode === 'input') {
+      f.editor.events.blur({target: f.editor});
+      f.box.dispatchEvent({type: 'compositionstart'});
+      f.box.dispatchEvent({type: 'input', isComposing: false});
+    } else {
+      f.editor.dispatchEvent({type: 'compositionstart'});
+      assert.equal((await f.peek()).isComposing, true);
+      if (mode === 'bypass') f.bar().find(el => el.textContent === '发原文').click();
+      else await f.peek(false);
+    }
+    assert.equal((await f.peek()).isComposing, false, mode);
+    f.input('新的中文');
+    assert.equal((await f.peek()).isComposing, false);
+    assert.equal(f.enter(), true);
+    assert.equal((await f.peek()).urgentSend, true);
+    assert.equal(f.target.sends, 0);
+  }
+});
+
+test('a detached long-text notice remounts after the page rebuilds its conversation', async () => {
+  const f = liveFixture();
+  await f.peek();
+  f.input('中'.repeat(4001));
+  await f.peek();
+  const old = f.bar();
+  old.remove();
+  old.isConnected = false;
+  await f.peek();
+  assert.match(f.bar()?.textContent ?? '', /分段翻译/);
+  assert.notEqual(f.bar(), old);
+});
+
+test('a failed forced retry keeps both cached bubbles and the original retry control', async t => {
+  const root = temp(t, () => queue.close());
+  const queue = new LocalQueue(root, origin, 'primary', waJid);
+  const messages = [message, {...message, externalMsgId: 'M2', bodyText: 'bye'}];
+  const chat = {threadId: 'thread', peerJid};
+  const stored = {...message, threadId: chat.threadId, direction: 'in', id: 'msg-1'};
+  queue.putTranslation(message, {translatedText: '旧译文'});
+  queue.putTranslation(messages[1], {translatedText: '再见'});
+  const f = liveFixture();
+  const render = entries => runWhatsApp(f.page, 'render', {waJid, peerJid, args: [entries]});
+  await render(cachedBubbleEntries(queue, peerJid, {messages}));
+  const retry = f.bubble.find(el => el.className === 'tk-inline-tr-retry');
+  for (const failure of ['503', 'empty', 'missing']) {
+    let notices = 0;
+    const request = async path => {
+      if (path !== 'translate') return {messages: failure === 'missing' ? [] : [stored]};
+      if (failure === 'empty') return {translatedText: '  '};
+      throw Object.assign(new Error('offline'), {status: 503});
+    };
+    const result = await translateActive(request, chat, {messages}, () => true,
+      {queue, forceMsgIds: new Set(['M1']), onForceFailure: () => notices++});
+    await render(result);
+    assert.equal(f.bubble.children[0].hidden, false);
+    assert.equal(f.bubble.find(el => el.className === 'tk-inline-tr-retry'), retry);
+    assert.deepEqual(Object.fromEntries(result.map(e => [e.externalMsgId, e.text])), {M1: '旧译文', M2: '再见'});
+    assert.equal(notices, 1);
+    assert.equal(queue.getTranslation(message).translatedText, '旧译文');
+  }
+  const serverOnly = async path => {
+    if (path === 'translate') throw new Error('429');
+    return {messages: [{...stored, translatedLang: 'zh', translatedText: '服务端旧译文'}]};
+  };
+  const result = await translateActive(serverOnly, chat, snapshot, () => true, {forceMsgIds: new Set(['M1'])});
+  assert.equal(result[0].text, '服务端旧译文');
+});
+
+async function pollingFixture(t) {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 100000});
+  const f = liveFixture();
+  const calls = [];
+  const handlers = {};
+  const session = Object.assign(new EventEmitter(), {
+    setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {},
+    setDisplayMediaRequestHandler() {}, setCertificateVerifyProc() {}, setProxy() {}, getUserAgent: () => '',
+    webRequest: {onBeforeRequest() {}},
+    async fetch(url, {body}) {
+      const path = new URL(url).pathname.split('/').at(-1);
+      calls.push({path, body: body && JSON.parse(body)});
+      if (path === 'register') return f.offline ? Response.json({error: 'offline'}, {status: 503}) : Response.json({account});
+      if (path === 'sync') return Response.json({mediaIds: []});
+      if (path === 'threads') return Response.json({threads: [{id: 'thread', waAccountId: account.id, peerJid}]});
+      if (path === 'messages') return Response.json({messages: [{...message, threadId: 'thread', direction: 'in', id: 'm'}]});
+      return Response.json({translatedText: '你好'});
+    },
+  });
+  const webContents = data => Object.assign(new EventEmitter(), {session, setWindowOpenHandler() {}, isDestroyed: () => false,
+    async loadURL() {}, ...data});
+  const shell = webContents({mainFrame: {url: origin}, getZoomFactor: () => 1, send() {}});
+  const page = webContents({...f.page, isFocused: () => false, setZoomFactor() {}, close() {}});
+  const win = Object.assign(new EventEmitter(), {webContents: shell, contentView: {addChildView() {}, removeChildView() {}},
+    isDestroyed: () => false, isVisible: () => true, isFocused: () => true, isMinimized: () => false, getContentSize: () => [640, 480]});
+  const root = temp(t, () => win.emit('closed'));
+  f.target.msgs = {_models: [{id: {id: 'M1', fromMe: false, remote: peerJid}, type: 'chat', body: 'hello', t: 1700000000}]};
+  const ipc = (name, value) => handlers['tk:' + name]({sender: shell, senderFrame: shell.mainFrame}, value);
+  await start({
+    app: {async whenReady() {}, getPath: () => root, quit() {}}, session: {fromPartition: () => session},
+    BrowserWindow: function () { return win; },
+    WebContentsView: function () { return {webContents: page, setBounds() {}, setVisible() {}}; },
+    ipcMain: {handle: (name, handler) => handlers[name] = handler},
+  }, loadConfig([], {LOCALAPPDATA: root, TRADEKIT_SERVER_URL: origin}));
+  ipc('setWhatsAppLayout', {visible: true, bounds: {x: 0, y: 0, width: 400, height: 400}});
+  const advance = async ms => {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  page.emit('did-finish-load');
+  await advance(0);
+  await advance(500);
+  calls.length = 0;
+  return {f, calls, advance, ipc, retry: () => f.bubble.find(el => el.className === 'tk-inline-tr-retry').click()};
+}
+
+test('one retry under continuous registration 503 causes only one poll in 1400ms and no later forced replay', async t => {
+  const {f, calls, advance, ipc, retry} = await pollingFixture(t);
+  f.offline = true;
+  retry();
+  for (const ms of [250, 250, 250, 250, 250, 150]) await advance(ms);
+  assert.deepEqual(calls.map(call => call.path), ['register']);
+  f.offline = false;
+  await ipc('refreshSync');
+  assert.equal(calls.some(call => call.body?.force), false);
+  retry();
+  await advance(250);
+  assert.equal(calls.filter(call => call.body?.force).length, 1);
+});
+
+test('a config change does not discard retries drained by an in-flight heartbeat', async t => {
+  const {f, calls, advance, ipc, retry} = await pollingFixture(t);
+  const execute = f.page.mainFrame.executeJavaScript;
+  const paused = Promise.withResolvers();
+  f.page.mainFrame.executeJavaScript = async script => {
+    const result = await execute(script);
+    if (result?.retranslateRequests?.length) await paused.promise;
+    return result;
+  };
+  retry();
+  await advance(250);
+  await ipc('setSendTranslateConfig', {enabled: true, targetLang: 'vi', tone: 'formal'});
+  paused.resolve();
+  await advance(0);
+  assert.equal(calls.filter(call => call.body?.force).length, 1);
+});
+
+test('fillActiveComposer waits for async Lexical commit without false error or duplicate insert', async () => {
+  const {page, box} = pageFixture();
+  const chat = {id: peerJid, msgs: {_models: []}};
+  let execCalls = 0;
+  const document = {
+    querySelector: sel => sel === '#pane-side' ? {} : sel.includes('footer') ? box : null,
+    execCommand(cmd, _ui, value) {
+      if (cmd !== 'insertText') return false;
+      execCalls++;
+      setTimeout(() => { box.textContent = value + '\u200b'; }, 35);
+      return true;
+    },
+  };
+  const modules = {
+    WAWebUserPrefsMeUser: {getMaybeMePnUser: () => waJid},
+    WAWebChatCollection: {ChatCollection: {_models: [chat], getActive: () => chat}},
+    WAWebMsgCollection: {MsgCollection: {}},
+  };
+  const context = {
+    location: {origin: waOrigin}, window: {require: name => modules[name]}, document, setTimeout,
+    InputEvent: class { constructor(type) { this.type = type; } },
+  };
+  const asyncPage = {
+    isDestroyed: () => false, isLoadingMainFrame: () => false,
+    mainFrame: {url: waOrigin, executeJavaScript: script => runInNewContext(script, context)},
+  };
+  const res = await runWhatsApp(asyncPage, 'fill', {waJid, peerJid, args: ['Bạn đang làm gì vậy?']});
+  assert.deepEqual({...res}, {ok: true});
+  assert.equal(execCalls, 1);
+  assert.equal(box.textContent, 'Bạn đang làm gì vậy?\u200b');
+  assert.ok(page);
+});
+
+test('replaceComposerAndSend survives async Lexical commit, wds-ic-send-filled mount and mid-commit peek, and aborts on switch', async () => {
+  for (const mode of ['send', 'switch']) {
+    const listeners = {};
+    const target = {owner: waJid, id: peerJid, sends: 0};
+    let sendMounted = false;
+    const chats = Object.assign(new EventEmitter(), {getActive: () => target});
+    const all = new EventEmitter();
+    const modules = {
+      WAWebChatCollection: {ChatCollection: chats}, WAWebMsgCollection: {MsgCollection: all},
+      WAWebUserPrefsMeUser: {getMaybeMePnUser: () => target.owner},
+    };
+    class El {
+      constructor(tag) { this.tag = tag; this.children = []; this.style = {}; this.dataset = {}; this.text = ''; this.events = {}; }
+      set textContent(v) { this.text = v; this.children = []; }
+      get textContent() { return this.text + this.children.map(c => c.textContent).join(''); }
+      setAttribute(k, v) { this[k] = v; }
+      getAttribute(k) { return this[k]; }
+      appendChild(n) { n.parentNode = this; this.children.push(n); }
+      addEventListener(k, fn) { this.events[k] = fn; }
+      focus() {}
+      dispatchEvent(e) { listeners[e.type]?.({...e, type: e.type, target: this}); }
+      click() { this.events.click?.({preventDefault() {}, stopPropagation() {}}); }
+      remove() { this.parentNode.children = this.parentNode.children.filter(n => n !== this); }
+      replaceWith(n) { n.parentNode = this.parentNode; this.parentNode.children[this.parentNode.children.indexOf(this)] = n; }
+      find(fn) { return fn(this) ? this : this.children.map(c => c.find(fn)).find(Boolean); }
+    }
+    const main = new El('main');
+    const box = new El('editable');
+    const footer = new El('footer');
+    main.appendChild(footer);
+    footer.appendChild(box);
+    footer.insertAdjacentElement = (_where, el) => { el.parentNode = main; main.children.splice(main.children.indexOf(footer), 0, el); };
+    const sendButton = {
+      disabled: false,
+      click() {
+        target.sends++;
+        box.textContent = '';
+      },
+    };
+    const sendIcon = {closest: sel => sel === 'button' ? sendButton : null};
+    const document = {
+      querySelector: sel => sel === '#pane-side' ? {} : sel === '#main footer' ? footer
+        : sel.includes('wds-ic-send-filled') ? (sendMounted ? sendIcon : null)
+        : sel.includes('contenteditable') ? box : null,
+      querySelectorAll: () => [],
+      createElement: tag => new El(tag),
+      createRange: () => ({selectNodeContents() {}}),
+      execCommand(cmd, _ui, value) {
+        if (cmd === 'selectAll') return true;
+        if (cmd === 'insertText') {
+          setTimeout(() => {
+            box.textContent = value + '\u200b';
+            box.dispatchEvent({type: 'input', isComposing: false});
+          }, 30);
+          setTimeout(() => { sendMounted = true; }, 55);
+          return false;
+        }
+        return false;
+      },
+      addEventListener(k, fn) { listeners[k] = fn; },
+    };
+    const context = {
+      location: {origin: waOrigin},
+      window: {require: name => modules[name], getSelection: () => ({removeAllRanges() {}, addRange() {}})},
+      document, setTimeout, Date,
+      InputEvent: class { constructor(type) { this.type = type; } },
+    };
+    const page = {
+      isDestroyed: () => false, isLoadingMainFrame: () => false,
+      mainFrame: {url: waOrigin, executeJavaScript: script => runInNewContext(script, context)},
+    };
+    const peek = () => runWhatsApp(page, 'peek', {sendConfig: {enabled: true, targetLangLabel: '英语'}});
+    await peek();
+    box.textContent = '我们是这样的一个形式';
+    box.dispatchEvent({type: 'input', isComposing: false});
+    await runWhatsApp(page, 'floatingBar', {
+      visible: true, status: 'ready', waJid, peerJid,
+      sourceText: '我们是这样的一个形式', targetLangLabel: '英语', translatedText: 'This is our format.', latencyMs: 800,
+    });
+    const bar = main.find(n => n['data-tk-floating-bar'] === '1');
+    bar.children[0].click();
+    const editor = bar.children[0];
+    assert.equal(editor.tag, 'textarea');
+    editor.value = 'This is the format we use.';
+    listeners.keydown({target: editor, key: 'Enter', isTrusted: true, preventDefault() {}, stopImmediatePropagation() {}});
+    await new Promise(resolve => setTimeout(resolve, 18));
+    if (mode === 'switch') {
+      target.id = 'other@c.us';
+      chats.emit('change:active');
+    } else {
+      await peek();
+    }
+    await new Promise(resolve => setTimeout(resolve, 120));
+    if (mode === 'send') {
+      assert.equal(target.sends, 1);
+      assert.equal(box.textContent, '');
+    } else {
+      assert.equal(target.sends, 0);
+    }
+  }
+});
+
+test('floating bar copies flex footer order and z-index so it stays docked above the composer', async () => {
+  const f = liveFixture();
+  const origExec = f.page.mainFrame.executeJavaScript;
+  const styles = new Map([[f.footer, {position: 'relative', order: '3'}], [f.main, {flexDirection: 'column'}]]);
+  await f.page.mainFrame.executeJavaScript('window.getComputedStyle = el => ({position: el.tag === "footer" ? "relative" : "static", order: el.tag === "footer" ? "3" : "0", flexDirection: "column"})');
+  await f.peek();
+  f.input('你是书');
+  await f.push('ready', {sourceText: '你是书', translatedText: 'You are a book'});
+  const bar = f.bar();
+  assert.ok(bar);
+  assert.match(bar.style.cssText, /position:relative/);
+  assert.match(bar.style.cssText, /z-index:200/);
+  assert.match(bar.style.cssText, /order:3/);
+  assert.ok(origExec && styles.size === 2);
+});
+
+test('native commit drains once from private closure, runs selectAll+insertText and sends without page tampering', async () => {
+  const f = liveFixture();
+  await runWhatsApp(f.page, 'peek', {sendConfig: {enabled: true, targetLangLabel: '英语'}, nativeCommit: true});
+  f.input('你是书');
+  await f.push('ready', {sourceText: '你是书', translatedText: 'You are a book'});
+  assert.equal(f.enter(), true);
+  assert.equal(f.target.sends, 0);
+  const first = await runWhatsApp(f.page, 'peek', {sendConfig: {enabled: true, targetLangLabel: '英语'}, nativeCommit: true});
+  assert.deepEqual({...first.commitRequest}, {waJid, peerJid, sourceText: '你是书', finalText: 'You are a book'});
+  const second = await runWhatsApp(f.page, 'peek', {sendConfig: {enabled: true, targetLangLabel: '英语'}, nativeCommit: true});
+  assert.equal(second.commitRequest, null);
+  const prep = await runWhatsApp(f.page, 'prepareReplace', first.commitRequest);
+  assert.equal(prep.ok, true);
+  f.box.textContent = 'You are a book';
+  const outcome = await runWhatsApp(f.page, 'confirmSend', {...first.commitRequest, seq: prep.seq, revision: prep.revision});
+  assert.equal(outcome.sent, true);
+  assert.equal(f.target.sends, 1);
+  await runWhatsApp(f.page, 'finishReplace', prep.seq);
 });

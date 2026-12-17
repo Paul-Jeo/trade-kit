@@ -1,4 +1,29 @@
-import type {WaAccountStatus} from './chat-types.ts';
+import {CHAT_TARGET_LANGUAGES, CHAT_TRANSLATE_TONES, type ChatTranslateTone, type WaAccountStatus} from './chat-types.ts';
+
+export const DEFAULT_WHATSAPP_ZOOM = 0.85;
+export const MIN_WHATSAPP_ZOOM = 0.7;
+export const MAX_WHATSAPP_ZOOM = 1.2;
+export type DesktopSendTranslateConfig = {enabled: boolean; targetLang: string; tone: ChatTranslateTone};
+
+export function normalizeWhatsAppZoom(raw: unknown): number | null {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < MIN_WHATSAPP_ZOOM || raw > MAX_WHATSAPP_ZOOM) return null;
+  return Math.round(raw * 100) / 100;
+}
+
+function isOption<T extends object>(options: T, key: unknown): key is keyof T {
+  return typeof key === 'string' && Object.prototype.hasOwnProperty.call(options, key);
+}
+
+export function normalizeSendTranslateConfig(raw: unknown): DesktopSendTranslateConfig | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)
+    || !('enabled' in raw && 'targetLang' in raw && 'tone' in raw)
+    || !['enabled', 'targetLang', 'tone'].every(key => Object.prototype.hasOwnProperty.call(raw, key))) return null;
+  const {enabled, targetLang, tone} = raw;
+  if (typeof enabled !== 'boolean' || targetLang === 'zh'
+    || (targetLang !== 'follow' && !isOption(CHAT_TARGET_LANGUAGES, targetLang))
+    || !isOption(CHAT_TRANSLATE_TONES, tone)) return null;
+  return {enabled, targetLang, tone};
+}
 
 export type DesktopRect = {x: number; y: number; width: number; height: number};
 export type DesktopActiveChat = {
@@ -31,6 +56,8 @@ export interface TradeKitDesktopBridge {
   addSlot(): Promise<DesktopSyncStatus>;
   fillComposer(input: DesktopFillComposerInput): Promise<DesktopFillComposerResult>;
   setAutoTranslate(enabled: boolean): Promise<void>;
+  setWhatsAppZoom?(zoom: number): Promise<void>;
+  setSendTranslateConfig?(config: DesktopSendTranslateConfig): Promise<void>;
   onStatus(cb: (status: DesktopSyncStatus) => void): () => void;
   onActiveChat(cb: (chat: DesktopActiveChat | null) => void): () => void;
   onSyncNotice(cb: (message: string) => void): () => void;

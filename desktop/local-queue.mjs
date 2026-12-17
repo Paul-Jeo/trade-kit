@@ -4,6 +4,8 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 
 const hash = data => createHash('sha256').update(data).digest('hex');
+const MAX_TRANSLATION_CACHE_ROWS = 10000;
+const PRUNE_TRANSLATION_CACHE_ROWS = 2000;
 const maxBytes = 50 * 1024 * 1024;
 
 export function chatClient(tradeKitSession, origin, signal) {
@@ -40,8 +42,32 @@ export class LocalQueue {
         sha256 TEXT, filename TEXT, local_path TEXT, size_bytes INTEGER, status TEXT DEFAULT 'waiting',
         attempts INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP,
         batch_id INTEGER, position INTEGER, source_json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS translation_cache(
+        cache_key TEXT PRIMARY KEY, translated_text TEXT NOT NULL,
+        source_lang TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS idx_translation_cache_updated ON translation_cache(updated_at);
       CREATE TABLE IF NOT EXISTS seen_messages(identity TEXT PRIMARY KEY, signature TEXT NOT NULL);
     `);
+  }
+
+  translationCacheKey({peerJid, externalMsgId, bodyText, targetLang = 'zh'}) {
+    return hash(JSON.stringify([this.waJid, peerJid, externalMsgId, bodyText, targetLang]));
+  }
+
+  getTranslation(params) {
+    const row = this.db.prepare('SELECT translated_text, source_lang FROM translation_cache WHERE cache_key=?')
+      .get(this.translationCacheKey(params));
+    return row ? {translatedText: row.translated_text, sourceLang: row.source_lang} : null;
+  }
+
+  putTranslation(params, {translatedText, sourceLang = ''}) {
+    if (typeof translatedText !== 'string' || !translatedText.trim()) return;
+    this.db.prepare('INSERT OR REPLACE INTO translation_cache VALUES (?,?,?,?)')
+      .run(this.translationCacheKey(params), translatedText, sourceLang, Date.now());
+    if (this.db.prepare('SELECT count(*) AS n FROM translation_cache').get().n > MAX_TRANSLATION_CACHE_ROWS) {
+      this.db.prepare(`DELETE FROM translation_cache WHERE rowid IN
+        (SELECT rowid FROM translation_cache ORDER BY updated_at, rowid LIMIT ?)`).run(PRUNE_TRANSLATION_CACHE_ROWS);
+    }
   }
 
   counts() {

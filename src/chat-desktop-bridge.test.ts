@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
+  normalizeWhatsAppZoom, normalizeSendTranslateConfig,
   isSameOriginUrl, normalizeCertFingerprint, normalizeDesktopBounds, shouldHideNativeOverlay,
 } from './chat-desktop-bridge.ts';
 
@@ -50,5 +51,27 @@ test('desktop origin checks scheme, hostname and port and rejects opaque and nes
 test('only a visible live chat without a modal may show the native child view', () => {
   for (const inLiveChatMode of [true, false]) for (const hasModalOpen of [true, false]) for (const visible of [true, false]) {
     assert.equal(shouldHideNativeOverlay({inLiveChatMode, hasModalOpen, visible}), !(inLiveChatMode && !hasModalOpen && visible));
+  }
+});
+
+test('WhatsApp zoom validates before rounding and rejects coercion', () => {
+  for (const n of [0.7, 0.85, 1, 1.2]) assert.equal(normalizeWhatsAppZoom(n), n);
+  assert.equal(normalizeWhatsAppZoom(0.856), 0.86);
+  for (const value of [0.69, 0.6999, 1.201, 1.21, NaN, Infinity, -Infinity, '1', null, undefined, {}, true]) {
+    assert.equal(normalizeWhatsAppZoom(value), null);
+  }
+});
+
+test('desktop send settings require own properties and supported foreign languages and tones', () => {
+  const valid = {enabled: false, targetLang: 'follow', tone: 'standard'};
+  for (const config of [valid, {...valid, targetLang: 'en', tone: 'formal'}, {...valid, enabled: true, targetLang: 'vi', tone: 'friendly'}]) {
+    assert.deepEqual(normalizeSendTranslateConfig({...config, extra: 1}), config);
+  }
+  for (const bad of [null, undefined, [], {}, 1, Object.create(valid), {...valid, enabled: 1}]) {
+    assert.equal(normalizeSendTranslateConfig(bad), null);
+  }
+  for (const bad of ['__proto__', 'toString', 'constructor', 'zh', '', 'unknown', null, 1, ['en']]) {
+    assert.equal(normalizeSendTranslateConfig({...valid, targetLang: bad}), null);
+    assert.equal(normalizeSendTranslateConfig({...valid, tone: bad}), null);
   }
 });
