@@ -1,4 +1,9 @@
-import type {ChatMessage, ChatThread, WaAccount} from '../chat-types.ts';
+import type {
+  ChatMessage,
+  ChatThread,
+  ChatTranslateResponse,
+  WaAccount,
+} from '../chat-types.ts';
 import {readableError} from '../shared/ui-errors.ts';
 import type {AccountWriteRecord, ThreadWriteRecord} from './chat-state.ts';
 
@@ -33,6 +38,13 @@ interface PendingMutation {
   promise: Promise<unknown>;
 }
 
+interface PendingMessageTranslation {
+  signature: string;
+  controller: AbortController;
+  waiters: number;
+  promise: Promise<ChatTranslateResponse>;
+}
+
 interface SessionWriteStore {
   accountVersion: number;
   threadVersion: number;
@@ -52,13 +64,22 @@ function createSessionWriteStore(): SessionWriteStore {
 }
 
 const inFlightMutations = new Map<string, PendingMutation>();
+const inFlightMessageTranslations = new Map<string, PendingMessageTranslation>();
 let activeSessionScopeKey = '';
 let activeSessionStore: SessionWriteStore = createSessionWriteStore();
+
+function abortInFlightTranslations(): void {
+  for (const entry of inFlightMessageTranslations.values()) {
+    entry.controller.abort();
+  }
+  inFlightMessageTranslations.clear();
+}
 
 export function clearChatSessionState(): void {
   activeSessionScopeKey = '';
   activeSessionStore = createSessionWriteStore();
   inFlightMutations.clear();
+  abortInFlightTranslations();
 }
 
 function ensureSessionStore(scopeKey: string): SessionWriteStore {
@@ -67,6 +88,7 @@ function ensureSessionStore(scopeKey: string): SessionWriteStore {
     activeSessionScopeKey = normalized;
     activeSessionStore = createSessionWriteStore();
     inFlightMutations.clear();
+    abortInFlightTranslations();
   }
   return activeSessionStore;
 }
@@ -168,7 +190,13 @@ function runExclusiveMutation<T>(
 
 async function chatRequest<T>(
   path: string,
-  options: {method?: 'GET' | 'POST'; body?: unknown; signal?: AbortSignal; fallback: string},
+  options: {
+    method?: 'GET' | 'POST';
+    body?: unknown;
+    signal?: AbortSignal;
+    fallback: string;
+    rateLimitFallback?: string;
+  },
 ): Promise<T> {
   let response: Response;
   try {
@@ -198,7 +226,11 @@ async function chatRequest<T>(
   }
 
   if (!response.ok) {
-    throw new Error(readableError(data?.error, options.fallback));
+    const fallback =
+      response.status === 429
+        ? options.rateLimitFallback ?? '操作过于频繁，请一分钟后再试。'
+        : options.fallback;
+    throw new Error(readableError(data?.error, fallback));
   }
   if (!data) {
     throw new Error(options.fallback);
@@ -283,5 +315,131 @@ export function linkThreadCustomer(
     );
     recordThreadWrite(store, result.thread);
     return result.thread;
+  });
+}
+
+function createAbortError(): Error {
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException('Aborted', 'AbortError');
+  }
+  const error = new Error('Aborted');
+  error.name = 'AbortError';
+  return error;
+}
+
+export interface TranslateMessageOptions {
+  targetLang?: string;
+  force?: boolean;
+  signal?: AbortSignal;
+}
+
+export function translateChatMessage(
+  messageId: string,
+  options: TranslateMessageOptions = {},
+): Promise<ChatTranslateResponse> {
+  const {targetLang = 'zh', force = false, signal} = options;
+  if (signal?.aborted) return Promise.reject(createAbortError());
+
+  const scope = activeSessionScopeKey || 'default';
+  const key = `${scope}:translate-message:${messageId}`;
+  const signature = `${targetLang}:${force ? '1' : '0'}`;
+  let entry = inFlightMessageTranslations.get(key);
+
+  if (entry) {
+    if (entry.signature !== signature) {
+      return Promise.reject(new Error('该消息正在翻译中，请稍候。'));
+    }
+  } else {
+    const controller = new AbortController();
+    const body = {
+      mode: 'message' as const,
+      messageId,
+      targetLang,
+      ...(force ? {force: true} : {}),
+    };
+    const promise = chatRequest<ChatTranslateResponse>('/api/chat/translate', {
+      method: 'POST',
+      body,
+      signal: controller.signal,
+      fallback: '翻译消息失败，请稍后重试。',
+      rateLimitFallback: '翻译次数过多，请一分钟后再试。',
+    }).finally(() => {
+      if (inFlightMessageTranslations.get(key)?.promise === promise) {
+        inFlightMessageTranslations.delete(key);
+      }
+    });
+    entry = {signature, controller, waiters: 0, promise};
+    inFlightMessageTranslations.set(key, entry);
+  }
+
+  const activeEntry = entry;
+  activeEntry.waiters += 1;
+
+  if (!signal) {
+    return activeEntry.promise.finally(() => {
+      activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+    });
+  }
+
+  return new Promise<ChatTranslateResponse>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      signal.removeEventListener('abort', onAbort);
+      activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (activeEntry.waiters === 0) {
+        activeEntry.controller.abort();
+        if (inFlightMessageTranslations.get(key) === activeEntry) {
+          inFlightMessageTranslations.delete(key);
+        }
+      }
+      reject(createAbortError());
+    };
+    signal.addEventListener('abort', onAbort, {once: true});
+    activeEntry.promise.then(
+      value => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      },
+      error => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
+
+export interface TranslateDraftOptions {
+  text: string;
+  targetLang: string;
+  threadId?: string;
+  includeBackTranslation?: boolean;
+  signal?: AbortSignal;
+}
+
+export function translateChatDraft(
+  options: TranslateDraftOptions,
+): Promise<ChatTranslateResponse> {
+  const {text, targetLang, threadId, includeBackTranslation = true, signal} = options;
+  return chatRequest<ChatTranslateResponse>('/api/chat/translate', {
+    method: 'POST',
+    body: {
+      mode: 'draft' as const,
+      text,
+      targetLang,
+      ...(threadId ? {threadId} : {}),
+      includeBackTranslation,
+    },
+    signal,
+    fallback: '翻译草稿失败，请稍后重试。',
+    rateLimitFallback: '翻译次数过多，请一分钟后再试。',
   });
 }

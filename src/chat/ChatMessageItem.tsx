@@ -9,6 +9,7 @@ import {
 } from '@phosphor-icons/react';
 import type {ChatMediaItem, ChatMessage} from '../chat-types';
 import {
+  canTranslateMessage,
   formatFileSize,
   formatMessageTime,
   isInlineImageMedia,
@@ -27,9 +28,17 @@ function attachmentIcon(mime: string) {
 
 export function ChatMessageItem({
   message,
+  showTranslations,
+  translating,
+  translateError,
+  onTranslate,
   onPreviewImage,
 }: {
   message: ChatMessage;
+  showTranslations: boolean;
+  translating: boolean;
+  translateError: string;
+  onTranslate: (message: ChatMessage, force: boolean) => void;
   onPreviewImage: (item: ChatMediaItem) => void;
 }) {
   const isOut = message.direction === 'out';
@@ -38,6 +47,8 @@ export function ChatMessageItem({
   const hasBody = !!message.bodyText.trim();
   const hasTranslation = !!message.translatedText.trim();
   const hasMedia = message.media.length > 0;
+  const translatable = canTranslateMessage(message);
+  const showAction = translatable && (!hasTranslation || showTranslations);
 
   return (
     <li className={`chat-msg-row ${isOut ? 'is-out' : 'is-in'}`}>
@@ -55,7 +66,7 @@ export function ChatMessageItem({
           <div className="chat-msg-body is-empty">无文字内容</div>
         ) : null}
 
-        {hasTranslation && (
+        {hasTranslation && showTranslations && (
           <div className="chat-msg-translation pre-wrap">{message.translatedText}</div>
         )}
 
@@ -116,10 +127,37 @@ export function ChatMessageItem({
           </div>
         )}
 
+        {translateError && (
+          <div className="chat-msg-translate-error" role="alert">
+            <span>{translateError}</span>
+            <button
+              type="button"
+              className="chat-msg-action-btn is-retry"
+              disabled={translating}
+              onClick={() => onTranslate(message, hasTranslation)}
+            >
+              重试
+            </button>
+          </div>
+        )}
+
         <footer className="chat-msg-meta">
-          <time dateTime={message.sentAt}>{formatMessageTime(message.sentAt)}</time>
-          {message.msgType === 'automated_greeting_message' && <span>自动欢迎语</span>}
-          {editLabel && <span>{editLabel}</span>}
+          {showAction && (
+            <button
+              type="button"
+              className="chat-msg-action-btn"
+              disabled={translating}
+              aria-busy={translating || undefined}
+              onClick={() => onTranslate(message, hasTranslation)}
+            >
+              {translating ? '翻译中…' : hasTranslation ? '重译' : '译成中文'}
+            </button>
+          )}
+          <span className="chat-msg-meta-right">
+            <time dateTime={message.sentAt}>{formatMessageTime(message.sentAt)}</time>
+            {message.msgType === 'automated_greeting_message' && <span>自动欢迎语</span>}
+            {editLabel && <span>{editLabel}</span>}
+          </span>
         </footer>
       </article>
     </li>
