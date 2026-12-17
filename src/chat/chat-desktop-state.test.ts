@@ -22,6 +22,8 @@ import {
   matchesDesktopActiveChat,
   migrateLiveDraftToThread,
   resolveDesktopActiveThreadId,
+  resolveLiveFillTarget,
+  canApplyLiveFillTarget,
 } from './chat-desktop-state.ts';
 import {
   clearDraftText,
@@ -411,6 +413,20 @@ test('isSameDesktopActiveChat and matchesDesktopActiveChat guard replay deduplic
   assert.equal(matchesDesktopActiveChat(chatOtherAccount, {waJid: '111@c.us', peerJid: '444@c.us'}), false);
   assert.equal(matchesDesktopActiveChat(chatA, {waJid: '111@c.us', peerJid: '555@c.us'}), false);
   assert.equal(matchesDesktopActiveChat(null, {waJid: '111@c.us', peerJid: '444@c.us'}), false);
+
+  // B1: resolveLiveFillTarget & canApplyLiveFillTarget require non-empty waJid + peerJid and block chat switches
+  assert.equal(resolveLiveFillTarget(null), null);
+  assert.equal(resolveLiveFillTarget({...chatA, peerJid: '  '}), null);
+  assert.equal(resolveLiveFillTarget({...chatA, waJid: ''}), null);
+  const validTarget = resolveLiveFillTarget(chatA);
+  assert.deepEqual(validTarget, {waJid: '111@c.us', peerJid: '444@c.us'});
+  assert.equal(canApplyLiveFillTarget(null, chatA), false);
+  assert.equal(canApplyLiveFillTarget({waJid: '', peerJid: '444@c.us'}, chatA), false);
+  assert.equal(canApplyLiveFillTarget({waJid: '111@c.us', peerJid: ''}, chatA), false);
+  assert.equal(canApplyLiveFillTarget(validTarget, chatA), true);
+  assert.equal(canApplyLiveFillTarget(validTarget, {...chatA, peerJid: '555@c.us'}), false);
+  assert.equal(canApplyLiveFillTarget(validTarget, chatOtherAccount), false);
+  assert.equal(canApplyLiveFillTarget(validTarget, null), false);
 });
 
 test('migrateLiveDraftToThread preserves temp draft and manual language without overwriting existing or crossing accounts', () => {

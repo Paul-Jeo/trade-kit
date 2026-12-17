@@ -50,6 +50,7 @@ import {
   resolveSuggestionDefaultTargetLang,
   resolveVisibleSuggestion,
   selectSuggestionRecord,
+  shouldApplyContactCopyOutcome,
   shouldApplyCustomerContextResponse,
   shouldApplySuggestResponse,
   shouldApplySuggestionActionOutcome,
@@ -59,6 +60,7 @@ import {
   updateSuggestionIntent,
   updateSuggestionTargetLang,
   upsertRecentSuggestion,
+  type ContactCopyToken,
   type QuickCustomerDraftStore,
   type QuickCustomerFieldPatch,
   type SuggestionActionToken,
@@ -421,6 +423,78 @@ test('copy/fill/adopt action token rejects callbacks after thread switch, sugges
       threadId: 'thr-a',
       suggestionId: 'sug-1',
       latestOpSeq: 5,
+    }),
+    false,
+  );
+});
+
+test('B6: contact copy token rejects delayed clipboard feedback after switching thread, customer, or value', () => {
+  const token: ContactCopyToken = {
+    threadId: 'thr-ph',
+    customerId: 'cust-ph',
+    liveKey: '',
+    field: 'phone',
+    value: '+63 948 364 9939',
+    seq: 3,
+  };
+  assert.equal(
+    shouldApplyContactCopyOutcome(token, {
+      mounted: true,
+      threadId: 'thr-ph',
+      customerId: 'cust-ph',
+      liveKey: '',
+      value: '+63 948 364 9939',
+      latestSeq: 3,
+    }),
+    true,
+  );
+  // Switched thread
+  assert.equal(
+    shouldApplyContactCopyOutcome(token, {
+      mounted: true,
+      threadId: 'thr-vn',
+      customerId: null,
+      liveKey: '',
+      value: '+84 908 123 456',
+      latestSeq: 3,
+    }),
+    false,
+  );
+  // Same thread but customer relinked / email changed
+  assert.equal(
+    shouldApplyContactCopyOutcome(
+      {...token, field: 'email', value: 'a@ph.com'},
+      {
+        mounted: true,
+        threadId: 'thr-ph',
+        customerId: 'cust-other',
+        liveKey: '',
+        value: 'b@ph.com',
+        latestSeq: 3,
+      },
+    ),
+    false,
+  );
+  // Superseded sequence or unmounted
+  assert.equal(
+    shouldApplyContactCopyOutcome(token, {
+      mounted: true,
+      threadId: 'thr-ph',
+      customerId: 'cust-ph',
+      liveKey: '',
+      value: '+63 948 364 9939',
+      latestSeq: 4,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldApplyContactCopyOutcome(token, {
+      mounted: false,
+      threadId: 'thr-ph',
+      customerId: 'cust-ph',
+      liveKey: '',
+      value: '+63 948 364 9939',
+      latestSeq: 3,
     }),
     false,
   );

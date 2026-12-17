@@ -66,6 +66,15 @@ export interface SuggestionActionToken {
   opSeq: number;
 }
 
+export interface ContactCopyToken {
+  threadId: string | null;
+  customerId: string | null;
+  liveKey: string;
+  field: string;
+  value: string;
+  seq: number;
+}
+
 export interface OrderStagePresentation {
   label: string;
   tone: 'amber' | 'indigo' | 'emerald' | 'slate';
@@ -602,6 +611,29 @@ export function shouldApplySuggestionActionOutcome(
     token.threadId === current.threadId &&
     token.suggestionId === current.suggestionId
   );
+}
+
+export function shouldApplyContactCopyOutcome(
+  token: ContactCopyToken,
+  current: {
+    mounted: boolean;
+    threadId: string | null;
+    customerId: string | null;
+    liveKey: string;
+    value: string;
+    latestSeq: number;
+  },
+): boolean {
+  if (!current.mounted || token.seq !== current.latestSeq) return false;
+  if (token.field === 'phone' || token.field === 'email' || token.field === 'address') {
+    return (
+      token.threadId === current.threadId &&
+      token.customerId === current.customerId &&
+      token.liveKey === current.liveKey &&
+      token.value === current.value
+    );
+  }
+  return true;
 }
 
 export function orderStagePresentation(stage: string | null | undefined): OrderStagePresentation {

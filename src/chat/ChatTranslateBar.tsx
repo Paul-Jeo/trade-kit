@@ -1,5 +1,6 @@
 import {useEffect, useRef, useState, type KeyboardEvent} from 'react';
-import {ArrowSquareIn, CaretDown, CaretUp, Check, Copy} from '@phosphor-icons/react';
+import {ArrowSquareIn, CaretDown, CaretUp, Check, Copy, Translate} from '@phosphor-icons/react';
+import type {DesktopFillComposerResult} from '../chat-desktop-bridge';
 import {Btn, isImeComposing} from '../shared/ui';
 import {evaluateFillComposerResult, getDesktopFillComposer} from './chat-desktop-state';
 import {
@@ -51,6 +52,7 @@ export function ChatTranslateBar({
   draft,
   targetLang,
   canFillDesktopComposer,
+  onFillDesktopComposer,
   compact = false,
   collapsed = false,
   onToggleCollapse,
@@ -65,6 +67,11 @@ export function ChatTranslateBar({
   draft: ThreadDraftState;
   targetLang: ChatForeignLanguage;
   canFillDesktopComposer: boolean;
+  onFillDesktopComposer?: (params: {
+    peerJid: string;
+    text: string;
+    targetLang?: string;
+  }) => Promise<DesktopFillComposerResult | null>;
   compact?: boolean;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
@@ -88,6 +95,7 @@ export function ChatTranslateBar({
   const nearLimit = !overLimit && codePoints >= 3600;
   const canSubmit = !draft.translating && !!draft.text.trim() && !overLimit;
   const desktopFillFn = canFillDesktopComposer ? getDesktopFillComposer() : null;
+  const targetLangLabel = chatLanguageLabel(targetLang) || targetLang;
 
   const latestRef = useRef({
     threadId,
@@ -175,7 +183,12 @@ export function ChatTranslateBar({
   }
 
   async function handleFillDesktop() {
-    if (!desktopFillFn || !activeResult || filling) return;
+    const cleanPeerJid = peerJid.trim();
+    if ((!onFillDesktopComposer && !desktopFillFn) || !activeResult || filling) return;
+    if (!cleanPeerJid) {
+      onNotify({text: '请先选择 WhatsApp 会话', kind: 'error'});
+      return;
+    }
     const token: CopyActionToken = {
       threadId,
       draftVersion: draft.version,
@@ -185,12 +198,21 @@ export function ChatTranslateBar({
     };
     setFilling(true);
     try {
-      const result = await desktopFillFn({
-        ...(peerJid ? {peerJid} : {}),
-        text: token.translatedText,
-        targetLang: token.targetLang,
-      });
+      const result = onFillDesktopComposer
+        ? await onFillDesktopComposer({
+            peerJid: cleanPeerJid,
+            text: token.translatedText,
+            targetLang: token.targetLang,
+          })
+        : desktopFillFn
+          ? await desktopFillFn({
+              peerJid: cleanPeerJid,
+              text: token.translatedText,
+              targetLang: token.targetLang,
+            })
+          : null;
       if (
+        result === null ||
         !shouldApplyCopyOutcome(token, {
           mounted: mountedRef.current,
           ...latestRef.current,
@@ -223,8 +245,9 @@ export function ChatTranslateBar({
     return (
       <section className="chat-translate-bar is-compact is-collapsed" aria-label="发件翻译草稿">
         <div className="chat-translate-collapsed-strip">
+          <Translate size={14} className="chat-translate-collapsed-icon" aria-hidden/>
           <span className="chat-translate-collapsed-title">
-            中文译外语 · {chatLanguageLabel(targetLang) || targetLang}
+            中文草稿译外语 · {targetLangLabel}
           </span>
           {draft.text.trim() && (
             <span className="chat-translate-collapsed-preview">{draft.text.trim()}</span>
@@ -238,109 +261,126 @@ export function ChatTranslateBar({
     );
   }
 
+  const showPreviewBand = Boolean(activeResult || draft.translating);
+
   return (
     <section
-      className={`chat-translate-bar${compact ? ' is-compact' : ''}`}
+      className={`chat-translate-bar${compact ? ' is-compact' : ' is-card-mode'}`}
       aria-label="发件翻译草稿"
     >
-      {activeResult && (
-        <div className="chat-translate-result" aria-live="polite">
-          <div className="chat-translate-result-head">
-            <span className="chat-translate-result-label">
-              外语译文 · {chatLanguageLabel(activeResult.targetLang) || activeResult.targetLang}
-            </span>
-            <div className="chat-translate-result-actions">
-              <Btn quiet onClick={() => void handleCopy()}>
-                {copied ? <Check size={14} aria-hidden/> : <Copy size={14} aria-hidden/>}
-                {copied ? '已复制' : '复制外语'}
-              </Btn>
-              {desktopFillFn && (
-                <Btn quiet disabled={filling} onClick={() => void handleFillDesktop()}>
-                  <ArrowSquareIn size={14} aria-hidden/>
-                  {filling ? '填入中…' : '填入发送框'}
-                </Btn>
+      <div className="chat-composer-card">
+        {showPreviewBand && (
+          <div className="chat-translate-result" aria-live="polite">
+            <div className="chat-translate-result-head">
+              <span className="chat-translate-result-label">
+                {draft.translating
+                  ? `正在译为${targetLangLabel}…`
+                  : `外语译文 · ${chatLanguageLabel(activeResult?.targetLang) || targetLangLabel}`}
+              </span>
+              {activeResult && !draft.translating && (
+                <div className="chat-translate-result-actions">
+                  <Btn quiet onClick={() => void handleCopy()}>
+                    {copied ? <Check size={14} aria-hidden/> : <Copy size={14} aria-hidden/>}
+                    {copied ? '已复制' : '复制外语'}
+                  </Btn>
+                  {desktopFillFn && (
+                    <Btn
+                      quiet
+                      disabled={filling || !peerJid.trim()}
+                      onClick={() => void handleFillDesktop()}
+                    >
+                      <ArrowSquareIn size={14} aria-hidden/>
+                      {filling ? '填入中…' : '填入发送框'}
+                    </Btn>
+                  )}
+                </div>
               )}
             </div>
-          </div>
 
-          <div className="chat-translate-foreign pre-wrap">{activeResult.translatedText}</div>
-
-          {activeResult.backTranslation && (
-            <div className="chat-translate-back">
-              <span className="chat-translate-back-label">中文回译</span>
-              <div className="chat-translate-back-text pre-wrap">{activeResult.backTranslation}</div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {draft.error && (
-        <div className="chat-translate-error" role="alert">
-          <span>{draft.error}</span>
-          <Btn quiet disabled={!canSubmit} onClick={onTranslate}>
-            重试
-          </Btn>
-        </div>
-      )}
-
-      <div className="chat-translate-composer">
-        <textarea
-          className="chat-translate-input"
-          rows={compact ? 1 : 2}
-          value={draft.text}
-          onChange={e => onTextChange(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder="输入中文，译为外语…"
-          aria-label="输入中文草稿"
-        />
-
-        <div className="chat-translate-controls">
-          <div className="chat-translate-controls-left">
-            <select
-              className="chat-translate-lang-select"
-              aria-label="目标外语"
-              value={targetLang}
-              onChange={e => onTargetLangChange(e.target.value as ChatForeignLanguage)}
-            >
-              {CHAT_FOREIGN_LANGUAGE_OPTIONS.map(option => (
-                <option key={option.code} value={option.code}>
-                  译为{option.label}
-                </option>
-              ))}
-            </select>
-
-            {codePoints > 0 && (
-              <span
-                className={`chat-translate-count${overLimit ? ' is-over' : nearLimit ? ' is-near' : ''}`}
-                aria-live={overLimit ? 'polite' : undefined}
-              >
-                {overLimit
-                  ? `${codePoints} / ${MAX_DRAFT_CODE_POINTS}，已超出上限`
-                  : `${codePoints} / ${MAX_DRAFT_CODE_POINTS}`}
-              </span>
+            {activeResult && !draft.translating && (
+              <>
+                <div className="chat-translate-foreign pre-wrap">{activeResult.translatedText}</div>
+                {activeResult.backTranslation && (
+                  <div className="chat-translate-back">
+                    <span className="chat-translate-back-label">中文回译</span>
+                    <div className="chat-translate-back-text pre-wrap">
+                      {activeResult.backTranslation}
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
+        )}
 
-          <div className="chat-translate-controls-right">
-            {compact && onToggleCollapse && (
-              <Btn quiet onClick={onToggleCollapse}>
-                <CaretDown size={13} aria-hidden/>
-                收起
-              </Btn>
-            )}
-            {draft.text.length > 0 && (
-              <Btn quiet disabled={draft.translating} onClick={onClear}>
-                清空
-              </Btn>
-            )}
-            <Btn
-              primary
-              disabled={!canSubmit}
-              onClick={onTranslate}
-              title="译为外语（Ctrl+Enter）"
-            >
-              {draft.translating ? '翻译中…' : '译为外语'}
+        {draft.error && (
+          <div className="chat-translate-error" role="alert">
+            <span>{draft.error}</span>
+            <Btn quiet disabled={!canSubmit} onClick={onTranslate}>
+              重试
             </Btn>
+          </div>
+        )}
+
+        <div className="chat-translate-composer">
+          <textarea
+            className="chat-translate-input"
+            rows={compact ? 1 : 2}
+            value={draft.text}
+            onChange={e => onTextChange(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder="输入中文草稿，译为外语后发送…"
+            aria-label="输入中文草稿"
+          />
+
+          <div className="chat-translate-controls">
+            <div className="chat-translate-controls-left">
+              <select
+                className="chat-translate-lang-select"
+                aria-label="目标外语"
+                value={targetLang}
+                onChange={e => onTargetLangChange(e.target.value as ChatForeignLanguage)}
+              >
+                {CHAT_FOREIGN_LANGUAGE_OPTIONS.map(option => (
+                  <option key={option.code} value={option.code}>
+                    译为{option.label}
+                  </option>
+                ))}
+              </select>
+
+              {codePoints > 0 && (
+                <span
+                  className={`chat-translate-count${overLimit ? ' is-over' : nearLimit ? ' is-near' : ''}`}
+                  aria-live={overLimit ? 'polite' : undefined}
+                >
+                  {overLimit
+                    ? `${codePoints} / ${MAX_DRAFT_CODE_POINTS}，已超出上限`
+                    : `${codePoints} / ${MAX_DRAFT_CODE_POINTS}`}
+                </span>
+              )}
+            </div>
+
+            <div className="chat-translate-controls-right">
+              {compact && onToggleCollapse && (
+                <Btn quiet onClick={onToggleCollapse}>
+                  <CaretDown size={13} aria-hidden/>
+                  收起
+                </Btn>
+              )}
+              {draft.text.length > 0 && (
+                <Btn quiet disabled={draft.translating} onClick={onClear}>
+                  清空
+                </Btn>
+              )}
+              <Btn
+                primary
+                disabled={!canSubmit}
+                onClick={onTranslate}
+                title="译为外语（Ctrl+Enter）"
+              >
+                {draft.translating ? '翻译中…' : '译为外语'}
+              </Btn>
+            </div>
           </div>
         </div>
       </div>
