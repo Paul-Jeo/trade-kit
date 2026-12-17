@@ -264,11 +264,19 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       const before = prompts.length;
       answer = { translatedText: "你好", sourceLang: "en", backTranslation: "" };
       const other = { ...message, messageId: rows[4].id };
-      await Promise.all([translate(a, other), translate(a, other)]);
+      onCall = () => delay(80);
+      try {
+        await Promise.all([translate(a, other), translate(a, other)]);
+      } finally {
+        onCall = undefined;
+      }
       assert.equal(prompts.length, before + 1);
       onCall = async () => { await sync([{ ...input[4], bodyText: "Changed" }]); };
-      await translate(a, { ...other, force: true }, 409);
-      onCall = undefined;
+      try {
+        await translate(a, { ...other, force: true }, 409);
+      } finally {
+        onCall = undefined;
+      }
       assert.equal((await records())[4].translated_text, "");
     });
 
