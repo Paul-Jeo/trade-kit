@@ -13,7 +13,7 @@ import { getCACertificates, setDefaultCACertificates } from "node:tls";
 
 function resetOpenAI() {
   for (const key of Object.keys(process.env)) {
-    if (/^QUOTE_CHAT_(OPENAI_|MT_MODEL|SUGGEST_MODEL)/.test(key)) delete process.env[key];
+    if (/^QUOTE_CHAT_(OPENAI_|SUGGEST_MODEL)/.test(key)) delete process.env[key];
   }
 }
 
@@ -43,8 +43,6 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
   let started = false;
   const routed: { url?: string; host?: string; auth?: string; key?: string | string[]; relay?: string | string[] }[] = [];
   const prompts: { system: string; user: string; back: boolean; budget?: number }[] = [];
-  const fallback: string[] = [];
-  const fallbackModels: string[] = [];
   let status = 200;
   let answer = { translatedText: "请报价", sourceLang: " EN ", backTranslation: "" };
   let onCall: (() => Promise<void>) | undefined;
@@ -61,16 +59,6 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       ? JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(answer) }] } }] })
       : "fake-gemini-secret private-proxy-password");
   });
-  const deepseek = createServer(async (req, res) => {
-    let body = "";
-    req.setEncoding("utf8");
-    for await (const chunk of req) body += chunk;
-    const data = JSON.parse(body);
-    fallback.push(data.messages[1].content);
-    fallbackModels.push(data.model);
-    if (req.headers.authorization !== "Bearer fake-fallback" || req.url !== "/chat/completions") res.statusCode = 401;
-    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }));
-  });
   const proxy = createServer(async (req, res) => {
     routed.push({ url: req.url, host: req.headers.host, auth: req.headers["proxy-authorization"],
       key: req.headers["x-goog-api-key"], relay: req.headers["x-relay-token"] });
@@ -82,7 +70,7 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
   });
   t.after(async () => {
     process.env = env;
-    await Promise.all([gemini, deepseek, proxy].map(stop));
+    await Promise.all([gemini, proxy].map(stop));
     if (started) pgCtl("-m", "immediate", "stop");
     await rm(tmp, { recursive: true, force: true });
   });
@@ -91,14 +79,12 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
   Object.assign(process.env, {
     DATABASE_URL: `postgresql://translator@127.0.0.1:${port}/postgres`, QUOTE_WORKSPACE_ID: "translation-test",
     GEMINI_API_KEY: "fake-gemini-secret", QUOTE_GEMINI_CONFIG: join(tmp, "no-gemini.json"),
-    QUOTE_DEEPSEEK_CONFIG: join(tmp, "deepseek.json"), QUOTE_AI_PROXY_URL: proxyBase,
+    QUOTE_AI_PROXY_URL: proxyBase,
     QUOTE_CHAT_GEMINI_BASE_URL: "http://gemini.invalid///", QUOTE_CHAT_AI_RELAY_TOKEN: "local-only",
-    QUOTE_CHAT_DEEPSEEK_BASE_URL: "http://127.0.0.1:" + await listen(deepseek) + "/",
   });
-  for (const name of ["QUOTE_OPEN_ACCESS", "QUOTE_TRUST_PROXY", "QUOTE_CHAT_DEEPSEEK_FALLBACK", "QUOTE_CHAT_GEMINI_MODEL"]) {
+  for (const name of ["QUOTE_OPEN_ACCESS", "QUOTE_TRUST_PROXY", "QUOTE_CHAT_GEMINI_MODEL"]) {
     delete process.env[name];
   }
-  await writeFile(process.env.QUOTE_DEEPSEEK_CONFIG!, JSON.stringify({ apiKey: "fake-fallback" }));
   execFileSync(join(bin, "initdb"), ["-D", cluster, "-U", "translator", "--locale=C", "--encoding=UTF8", "-A", "trust"]);
   pgCtl("-l", join(tmp, "pg.log"), "-o", `-h 127.0.0.1 -p ${port}`, "-w", "start");
   started = true;
@@ -242,32 +228,18 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       }
     });
 
-    await t.test("fallback requires explicit opt-in, retryable status and credentials", async () => {
+    await t.test("upstream errors never leak secrets and return user-facing messages", async () => {
       answer = { translatedText: "Please quote for bottle caps", sourceLang: "zh", backTranslation: "请报瓶盖价格" };
       status = 503;
       const failure = await translate(a, draft, 503);
       assert.doesNotMatch(failure.error, /fake-gemini|private-proxy/);
-      assert.equal(fallback.length, 0);
-      process.env.QUOTE_CHAT_DEEPSEEK_FALLBACK = "1";
       status = 403;
       await translate(a, draft, 502);
       status = 200;
       answer.translatedText = "";
       await translate(a, draft, 502);
-      assert.equal(fallback.length, 0);
       answer.translatedText = "Please quote for bottle caps";
-      status = 503;
-      const recovered = await translate(a, draft);
-      assert.equal(recovered.provider, "deepseek");
-      assert.ok(recovered.latencyMs >= 1);
-      assert.deepEqual(fallback, [prompts.at(-1)!.user]);
-      status = 429;
-      assert.equal((await translate(a, draft)).provider, "deepseek");
-      await writeFile(process.env.QUOTE_DEEPSEEK_CONFIG!, "{}");
-      await translate(a, draft, 503);
-      assert.equal(fallback.length, 2);
       assert.equal(routed.length, prompts.length);
-      status = 200;
     });
 
     await t.test("simultaneous requests share a call and edits in flight cannot poison the cache", async () => {
@@ -356,15 +328,14 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       assert.equal((await store.pool.query("SELECT * FROM translation_budgets")).rowCount, 0);
     });
 
-    await t.test("Bailian and compatible translation routes share only validated translations", async t => {
+    await t.test("Bailian Qwen3.7 Flash routes share translations, detect scripts and fall back to Gemini", async t => {
       const configPath = join(tmp, "chat-openai-config.json");
       const calls: {
         model: string; messages: { role: string; content: string }[]; enable_thinking?: boolean;
-        translation_options?: { source_lang: string; target_lang: string; domains: string; terms?: object[] };
         response_format?: object;
       }[] = [];
-      let mtStatus = 200, generalStatus = 200;
-      let mt = "Bottle cap", general = "Cap";
+      let generalStatus = 200;
+      let general = "Bottle cap";
       let thinkingError = false;
       let during: (() => Promise<void>) | undefined;
       const server = createServer(async (req, res) => {
@@ -377,9 +348,8 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
         assert.equal(req.url, "/v1/chat/completions");
         await during?.();
         if (thinkingError && "enable_thinking" in data) return res.writeHead(400).end("Unknown enable_thinking");
-        const isMT = !!data.translation_options;
-        res.writeHead(isMT ? mtStatus : generalStatus).end(JSON.stringify({
-          choices: [{ message: { content: isMT ? mt : general } }],
+        res.writeHead(generalStatus).end(JSON.stringify({
+          choices: [{ message: { content: general } }],
         }));
       });
       const baseUrl = "http://127.0.0.1:" + await listen(server) + "/v1///";
@@ -388,7 +358,7 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
         resetOpenAI();
         await rm(configPath, { force: true });
       });
-      await writeFile(configPath, JSON.stringify({ apiKey: "file-key", baseUrl, mtModel: "qwen-mt-flash" }));
+      await writeFile(configPath, JSON.stringify({ apiKey: "file-key", baseUrl }));
       process.env.QUOTE_CHAT_OPENAI_API_KEY = "local-key";
       const preview = { ...draft, text: "瓶盖", includeBackTranslation: false };
       const updateTerms = async (text: string) => store.pool.query("UPDATE workspace_state SET data=$2 WHERE workspace_id=$1",
@@ -399,58 +369,53 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       during = () => delay(75);
       const [first, second] = await Promise.all([translate(a, preview), translate(b, preview)]);
       during = undefined;
-      assert.equal(first.provider, "qwen-mt");
+      assert.equal(first.provider, "qwen");
       assert.equal(first.sourceLang, "zh");
-      assert.equal(second.translatedText, mt);
+      assert.equal(second.translatedText, general);
       assert.equal(calls.length, 1);
-      assert.equal(calls[0].model, "qwen-mt-flash");
-      assert.deepEqual(calls[0].messages, [{ role: "user", content: "瓶盖" }]);
-      assert.equal(calls[0].translation_options?.source_lang, "auto");
-      assert.equal(calls[0].translation_options?.target_lang, "English");
-      assert.deepEqual(calls[0].translation_options?.terms, [{ source: "瓶盖", target: "bottle cap" }]);
+      assert.equal(calls[0].model, "qwen3.7-flash");
+      assert.equal(calls[0].enable_thinking, false);
+      assert.equal(calls[0].response_format, undefined);
+      assert.match(calls[0].messages[0].content, /纯译文/);
+      assert.deepEqual(JSON.parse(calls[0].messages[1].content).glossary, [{ source: "瓶盖", text: "bottle cap", language: "en" }]);
       assert.deepEqual(await translate(b, preview), { ...first, cached: true, provider: "cache", latencyMs: 0 });
       const contextual = { ...preview, threadId };
       await translate(a, contextual);
       await translate(b, contextual, 404);
       assert.equal(calls.length, 2);
-      assert.deepEqual(calls[1].messages, calls[0].messages);
       await updateTerms("closure");
-      mt = "Closure";
-      assert.equal((await translate(b, preview)).translatedText, mt);
+      general = "Closure";
+      assert.equal((await translate(b, preview)).translatedText, general);
       assert.equal(calls.length, 3);
-      mt = "Nắp chai";
+      general = "Nắp chai";
       const vi = { ...preview, tone: "formal", targetLang: "vi" };
-      assert.equal((await translate(a, vi)).provider, "qwen-mt");
-      assert.equal(calls.at(-1)?.translation_options?.target_lang, "Vietnamese");
-      assert.match(calls.at(-1)!.translation_options!.domains, /外贸 B2B.*正式/);
-      assert.deepEqual(calls.at(-1)?.translation_options?.terms, [{ source: "瓶盖", target: "nắp chai" }]);
+      assert.equal((await translate(a, vi)).provider, "qwen");
+      assert.match(calls.at(-1)!.messages[0].content, /正式/);
       const incoming = { ...message, messageId: rows[2].id };
       const changeMessage = (i: number, bodyText: string) => sync([{ ...input[i], bodyText }]);
       await changeMessage(2, "Giá nắp chai");
-      mt = "瓶盖价格";
-      assert.equal((await translate(a, incoming)).sourceLang, "vi");
-      assert.deepEqual(calls.at(-1)?.translation_options?.terms, [{ source: "nắp chai", target: "瓶盖" }]);
-      mt = "瓶盖的价格";
-      assert.equal((await translate(a, { ...incoming, force: true })).translatedText, mt);
+      general = "瓶盖价格";
+      assert.equal((await translate(a, incoming)).translatedText, general);
+      general = "瓶盖的价格";
+      assert.equal((await translate(a, { ...incoming, force: true })).translatedText, general);
       await changeMessage(4, "Giá nắp chai");
       const refreshed = await translate(a, { ...message, messageId: rows[4].id });
       assert.equal(refreshed.provider, "cache");
-      assert.equal(refreshed.translatedText, mt);
-      assert.equal((await records())[4].translated_text, mt);
+      assert.equal(refreshed.translatedText, general);
+      assert.equal((await records())[4].translated_text, general);
       await changeMessage(4, "请报价");
       const english = { ...message, messageId: rows[4].id, targetLang: "en" };
-      mt = "Please quote";
+      general = "Please quote";
       await translate(a, english);
-      mt = "Please send a quote";
-      assert.equal((await translate(a, { ...english, force: true })).translatedText, mt);
-      assert.equal((await translate(a, english)).translatedText, mt);
-      assert.equal((await translate(b, { ...preview, text: "请报价" })).translatedText, mt);
+      general = "Please send a quote";
+      assert.equal((await translate(a, { ...english, force: true })).translatedText, general);
+      assert.equal((await translate(a, english)).translatedText, general);
+      assert.equal((await translate(b, { ...preview, text: "请报价" })).translatedText, general);
       assert.equal(routed.length, before);
 
       for (const [text, sourceLang] of [["本日発送します", "ja"], ["안녕하세요", "ko"], ["مرحبا", "ar"],
-        ["Здравствуйте", "ru"], ["สวัสดี", "th"], ["Hola", "es"], ["Bonjour", "fr"], ["Danke", "de"],
-        ["Olá", "pt"], ["Berapa harga", "id"]]) {
-        mt = "Hello";
+        ["Здравствуйте", "ru"], ["สวัสดี", "th"], ["500ml FOB Qingdao", "en"]]) {
+        general = "Hello";
         assert.equal((await translate(b, { ...preview, text })).sourceLang, sourceLang);
       }
       const { translateDraft } = await import("./translate.ts");
@@ -467,38 +432,19 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
         assert.rejects(translateDraft(user, shared, controller.signal), { status: 409 }),
         translateDraft(user, shared),
       ]);
-      assert.equal(remaining.provider, "qwen-mt");
+      assert.equal(remaining.provider, "qwen");
       assert.equal(calls.length, startCalls + 1);
       during = undefined;
 
-      for (const code of [503, 429, 200]) {
-        mtStatus = code;
-        mt = "Cap 瓶盖";
-        const result = await translate(b, { ...preview, text: "瓶盖 " + code });
-        assert.equal(result.provider, "qwen");
-        assert.equal(result.translatedText, general);
-        assert.equal(calls.at(-1)?.model, "qwen3.7-flash");
-        assert.equal(calls.at(-1)?.enable_thinking, false);
-        assert.equal(calls.at(-1)?.response_format, undefined);
-        assert.match(calls.at(-1)!.messages[0].content, /纯译文/);
-      }
       generalStatus = 503;
       answer = { translatedText: "Please quote", sourceLang: "zh", backTranslation: "" };
       assert.equal((await translate(b, { ...preview, text: "请重新报价" })).provider, "gemini");
       generalStatus = 200;
-      general = mt = answer.translatedText = "明天发货";
-      assert.equal((await translate(b, { ...preview, text: mt }, 502)).error, "译文未完成或仍含中文，请重新翻译");
-      mt = "明日発送";
-      assert.equal((await translate(b, { ...preview, text: "明天发货", targetLang: "ja" })).provider, "qwen-mt");
-      mt = "500ml FOB Qingdao";
-      assert.equal((await translate(b, { ...preview, text: mt })).sourceLang, "en");
-      assert.ok(!("terms" in calls.at(-1)!.translation_options!));
       general = JSON.stringify({ translatedText: "Bottle cap", sourceLang: "zh", backTranslation: "瓶盖" });
       assert.equal((await translate(b, { ...preview, includeBackTranslation: true })).backTranslation, "瓶盖");
       assert.deepEqual(calls.at(-1)?.response_format, { type: "json_object" });
       assert.equal(calls.at(-1)?.enable_thinking, false);
 
-      process.env.QUOTE_CHAT_MT_MODEL = "off";
       process.env.QUOTE_CHAT_OPENAI_MODEL = "custom";
       thinkingError = true;
       general = "New cap";
@@ -510,7 +456,7 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       assert.deepEqual(calls.slice(start).map(c => c.enable_thinking), [false, undefined, undefined, false, undefined]);
       resetOpenAI();
       process.env.QUOTE_CHAT_OPENAI_API_KEY = "local-key";
-      mt = "Ship tomorrow";
+      general = "Ship tomorrow";
       during = async () => { await request(approval, admin, { status: "active", memberId: bId }); };
       await translate(a, { ...contextual, text: "明天出货" }, 404);
       await request(approval, admin, { status: "active", memberId: aId });
@@ -549,18 +495,13 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       assert.equal(calls, 2);
     });
 
-    await t.test("truncated MT and Qwen quotes fall through without caching fragments", async t => {
-      const calls: string[] = [];
+    await t.test("truncated Qwen responses are rejected without caching fragments", async t => {
       const full = "USD 100 per unit, freight excluded.";
       let complete = false;
       const server = createServer(async (req, res) => {
-        let body = "";
-        for await (const chunk of req) body += chunk;
-        const { model } = JSON.parse(body);
-        calls.push(model);
-        const ok = complete && model !== "qwen-mt-flash";
+        req.resume();
         res.end(JSON.stringify({ choices: [{
-          finish_reason: ok ? "stop" : "length", message: { content: ok ? full : "USD 1" },
+          finish_reason: complete ? "stop" : "length", message: { content: complete ? full : "USD 1" },
         }] }));
       });
       const key = process.env.GEMINI_API_KEY!;
@@ -568,7 +509,6 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       delete process.env.GEMINI_API_KEY;
       process.env.QUOTE_CHAT_OPENAI_API_KEY = "offline";
       process.env.QUOTE_CHAT_OPENAI_BASE_URL = "http://127.0.0.1:" + await listen(server);
-      process.env.QUOTE_CHAT_MT_MODEL = "qwen-mt-flash";
       const quote = { ...draft, text: "单价为100美元，运费另计", includeBackTranslation: false };
       await translate(b, quote, 502);
       complete = true;
@@ -576,41 +516,6 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       const cached = await translate(a, quote);
       assert.equal(cached.translatedText, full);
       assert.equal(cached.provider, "cache");
-      assert.deepEqual(calls, ["qwen-mt-flash", "qwen3.7-flash", "qwen-mt-flash", "qwen3.7-flash"]);
-    });
-
-    await t.test("changing the enabled DeepSeek backup model invalidates shared draft translations", async t => {
-      const server = createServer((req, res) => { req.resume(); res.writeHead(503).end(); });
-      const original = answer;
-      const key = process.env.GEMINI_API_KEY!;
-      t.after(async () => {
-        resetOpenAI();
-        process.env.GEMINI_API_KEY = key;
-        delete process.env.QUOTE_CHAT_DEEPSEEK_FALLBACK;
-        status = 200;
-        answer = original;
-        await stop(server);
-      });
-      process.env.QUOTE_CHAT_OPENAI_API_KEY = "offline";
-      process.env.QUOTE_CHAT_OPENAI_BASE_URL = "http://127.0.0.1:" + await listen(server);
-      process.env.QUOTE_CHAT_DEEPSEEK_FALLBACK = "1";
-      status = 503;
-      const request = { ...draft, text: "请确认数量", includeBackTranslation: false };
-      const before = fallbackModels.length;
-      for (const model of ["deepseek-a", "deepseek-b"]) {
-        await writeFile(process.env.QUOTE_DEEPSEEK_CONFIG!, JSON.stringify({ apiKey: "fake-fallback", model }));
-        answer = { translatedText: "Quantity " + model, sourceLang: "zh", backTranslation: "" };
-        assert.equal((await translate(b, request)).translatedText, answer.translatedText);
-        assert.equal((await translate(b, request)).provider, "cache");
-      }
-      assert.deepEqual(fallbackModels.slice(before), ["deepseek-a", "deepseek-b"]);
-      delete process.env.GEMINI_API_KEY;
-      const googleCalls = prompts.length;
-      assert.equal((await translate(b, { ...request, text: "请确认包装" })).provider, "deepseek");
-      assert.equal(prompts.length, googleCalls);
-      delete process.env.QUOTE_CHAT_DEEPSEEK_FALLBACK;
-      await translate(b, { ...request, text: "请确认包装" }, 503);
-      assert.equal(fallbackModels.length, before + 3);
     });
 
     await t.test("loopback bypasses proxy, direct and proxied response limits, CONNECT cancellation", async () => {
@@ -654,7 +559,7 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
   }
 });
 
-test("Qwen3.7 Flash is the default on DashScope, MT is opt-in and the compatible proxy is isolated", async t => {
+test("Qwen3.7 Flash is the default on DashScope and the compatible proxy is isolated", async t => {
   const { chatOpenAIConfig, callChatAiJson } = await import("./ai-http.ts");
   const env = { ...process.env };
   const dir = await mkdtemp(join(tmpdir(), "trade-chat-config-"));
@@ -672,16 +577,7 @@ test("Qwen3.7 Flash is the default on DashScope, MT is opt-in and the compatible
   const defaults = await chatOpenAIConfig();
   assert.equal(defaults?.model, "qwen3.7-flash");
   assert.equal(defaults?.suggestModel, "qwen3.7-flash");
-  assert.equal(defaults?.mtModel, "");
-  process.env.QUOTE_CHAT_OPENAI_BASE_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
-  assert.equal((await chatOpenAIConfig())?.mtModel, "");
-  process.env.QUOTE_CHAT_MT_MODEL = "qwen-mt-flash";
-  assert.equal((await chatOpenAIConfig())?.mtModel, "qwen-mt-flash");
-  process.env.QUOTE_CHAT_MT_MODEL = "";
-  assert.equal((await chatOpenAIConfig())?.mtModel, "");
-  delete process.env.QUOTE_CHAT_MT_MODEL;
   process.env.QUOTE_CHAT_OPENAI_BASE_URL = "http://dashscope.aliyuncs.com.invalid";
-  assert.equal((await chatOpenAIConfig())?.mtModel, "");
   process.env.QUOTE_CHAT_AI_RELAY_TOKEN = "loopback-only";
   process.env.QUOTE_AI_PROXY_URL = "invalid";
   assert.equal((await chatOpenAIConfig())?.proxyUrl, undefined);

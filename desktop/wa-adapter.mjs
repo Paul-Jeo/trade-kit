@@ -1,6 +1,6 @@
 import {isSameOriginUrl} from '../src/chat-desktop-bridge.ts';
 import {waOrigin} from './boundaries.mjs';
-import {createOutbox, quoteWarning} from './outbox.mjs';
+import {createOutbox} from './outbox.mjs';
 
 // These functions run in the page world. Only data is serialized into their arguments.
 function whatsAppContext() {
@@ -309,11 +309,14 @@ function findComposer() {
   return box;
 }
 
+function readComposerText(box) {
+  return String(box?.innerText ?? box?.textContent ?? '').replace(/[\u200b\ufeff]/g, '').replace(/\r\n?/g, '\n').trim();
+}
+
 export function prepareFillComposer(text) {
   const box = findComposer();
   if (!box || typeof text !== 'string' || !text.trim() || text.length > 16000) return {ok: false, reason: '请打开会话并检查文本'};
-  const readText = () => String(box.innerText ?? box.textContent ?? '').replace(/[\u200b\ufeff]/g, '').replace(/\r\n?/g, '\n').trim();
-  if (readText()) return {ok: false, reason: '输入框里已有草稿，请先处理'};
+  if (readComposerText(box)) return {ok: false, reason: '输入框里已有草稿，请先处理'};
   box.focus();
   return {ok: true};
 }
@@ -321,22 +324,20 @@ export function prepareFillComposer(text) {
 export async function verifyFillComposer() {
   const box = findComposer();
   if (!box) return {ok: false, reason: '请打开会话并检查文本'};
-  const readText = () => String(box.innerText ?? box.textContent ?? '').replace(/[\u200b\ufeff]/g, '').replace(/\r\n?/g, '\n').trim();
   const wait = () => typeof setTimeout === 'function' ? new Promise(resolve => setTimeout(resolve, 16)) : Promise.resolve();
-  for (let i = 0; i < 15 && !readText(); i++) await wait();
-  return readText() ? {ok: true} : {ok: false, reason: '填入失败，请重试'};
+  for (let i = 0; i < 15 && !readComposerText(box); i++) await wait();
+  return readComposerText(box) ? {ok: true} : {ok: false, reason: '填入失败，请重试'};
 }
 
 export async function fillActiveComposer(text) {
   const prepared = prepareFillComposer(text);
   if (!prepared.ok) return prepared;
   const box = findComposer();
-  const readText = () => String(box.innerText ?? box.textContent ?? '').replace(/[\u200b\ufeff]/g, '').replace(/\r\n?/g, '\n').trim();
   const wait = () => typeof setTimeout === 'function' ? new Promise(resolve => setTimeout(resolve, 16)) : Promise.resolve();
   if (typeof document.execCommand === 'function') {
     const inserted = document.execCommand('insertText', false, text);
-    for (let i = 0; i < 15 && !readText(); i++) await wait();
-    if (!readText() && !inserted) {
+    for (let i = 0; i < 15 && !readComposerText(box); i++) await wait();
+    if (!readComposerText(box) && !inserted) {
       box.textContent = text;
       box.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertText', data: text}));
     }
@@ -344,7 +345,7 @@ export async function fillActiveComposer(text) {
     box.textContent = text;
     box.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertText', data: text}));
   }
-  return readText() ? {ok: true} : {ok: false, reason: '填入失败，请重试'};
+  return readComposerText(box) ? {ok: true} : {ok: false, reason: '填入失败，请重试'};
 }
 
 function watchWhatsApp() {
@@ -355,24 +356,18 @@ function watchWhatsApp() {
     retranslateQueue: [], sendConfig: {enabled: true, targetLangLabel: '英语'}, retryNonce: 0,
     barState: {
       status: 'idle', waJid: '', peerJid: '', sourceText: '', translatedText: '', editedText: null,
-      targetLangLabel: '英语', latencyMs: null, error: '', bypassedSourceText: '', editing: false, sendWhenReady: null,
+      targetLangLabel: '英语', latencyMs: null, error: '', bypassedSourceText: '', editing: false,
     },
-    peek: peekWhatsApp, renderFloatingBar, requestRetranslation, prepareReplace, confirmSend, finishReplace,
-    prepareClear, confirmClear,
+    peek: peekWhatsApp, renderFloatingBar, requestRetranslation, prepareClear, confirmClear,
     outgoingResult: result => outbox.complete(result), hasOutgoing: () => outbox.hasWork(),
-    checkReplace: input => checkReplace(input),
   };
   const bar = state.barState;
   let element;
   let editor;
-  let authorization;
-  let commitRequest = null;
   let clearRequest = null;
   let pendingClear = null;
   let useNativeCommit = false;
-  let bypassReturnOnce = false;
-  let replacing = false;
-  let preparedBox;
+  let clearing = false;
   let lastInput = 0;
   let darkMode = Boolean(document.body?.classList?.contains('dark'));
   let sendSeq = 0;
@@ -392,19 +387,11 @@ function watchWhatsApp() {
     || document.querySelector('#main footer span[data-icon="wds-ic-send-filled"]')?.closest?.('button')
     || document.querySelector('#main footer span[data-icon="send"]')?.closest?.('button');
 
-  function cancelSend() {
-    authorization = null;
-    bar.sendWhenReady = null;
-  }
-
-  function abortReplace() {
+  function abortClear() {
     sendSeq++;
-    preparedBox = null;
-    replacing = false;
-    commitRequest = null;
+    clearing = false;
     clearRequest = null;
     pendingClear = null;
-    bypassReturnOnce = false;
   }
 
   function selectBox(box) {
@@ -431,8 +418,7 @@ function watchWhatsApp() {
   }
 
   function reset() {
-    abortReplace();
-    cancelSend();
+    abortClear();
     hide();
     bar.status = 'idle';
     bar.editedText = null;
@@ -452,7 +438,7 @@ function watchWhatsApp() {
     }
     const box = findComposer();
     const sourceText = composerText(box);
-    if (!replacing && bar.sourceText !== sourceText) reset();
+    if (!clearing && bar.sourceText !== sourceText) reset();
     Object.assign(bar, {waJid, peerJid, sourceText});
     return {waJid, peerJid, sourceText, box};
   }
@@ -466,160 +452,6 @@ function watchWhatsApp() {
     queue.push({peerJid, externalMsgId});
     state.revision++;
     return true;
-  }
-
-  function pending(cur) {
-    if (!authorization || authorization !== bar.sendWhenReady || !matches(authorization, cur)
-      || Date.now() >= authorization.expiresAt || state.isComposing || !state.sendConfig.enabled) {
-      cancelSend();
-      return false;
-    }
-    return true;
-  }
-
-  function prepareReplace(input) {
-    const {waJid, peerJid, sourceText} = input || {};
-    const cur = current();
-    if (!cur.box || !waJid || !peerJid || !sourceText || state.isComposing || !state.sendConfig.enabled
-      || cur.waJid !== waJid || cur.peerJid !== peerJid || cur.sourceText !== sourceText) {
-      return {ok: false};
-    }
-    cancelSend();
-    const mySeq = ++sendSeq;
-    replacing = true;
-    preparedBox = cur.box;
-    hide();
-    bar.status = 'idle';
-    bar.editedText = null;
-    bar.translatedText = '';
-    bar.bypassedSourceText = '';
-    state.draftRevision++;
-    selectBox(cur.box);
-    return {ok: true, seq: mySeq, revision: state.draftRevision};
-  }
-
-  function checkReplace(input) {
-    const cur = current();
-    return replacing && preparedBox === cur.box && sendSeq === input.seq && state.draftRevision === input.revision
-      && state.sendConfig.enabled && !state.isComposing && matches(cur, input)
-      && (!document.activeElement || within(cur.box, document.activeElement));
-  }
-
-  async function confirmSend(input) {
-    const {waJid, peerJid, sourceText, finalText, seq, revision} = input || {};
-    const box = findComposer();
-    const stillValid = () => {
-      const context = whatsAppContext();
-      return sendSeq === seq && state.draftRevision === revision && !state.isComposing && state.sendConfig.enabled
-        && context.waJid === waJid && context.activeChat?.peerJid === peerJid && box === findComposer();
-    };
-    if (!box || !finalText || !stillValid()) return {sent: false, readyForReturn: false};
-    for (let i = 0; i < 18; i++) {
-      if (!stillValid()) return {sent: false, readyForReturn: false};
-      const nowText = composerText(box);
-      if (nowText === finalText) break;
-      if (nowText !== sourceText && nowText !== '') return {sent: false, readyForReturn: false};
-      await pause(20);
-    }
-    if (!stillValid() || composerText(box) !== finalText) return {sent: false, readyForReturn: false};
-    let button = findSendButton();
-    for (let i = 0; i < 10 && (!button || button.disabled); i++) {
-      await pause(20);
-      if (!stillValid() || composerText(box) !== finalText) return {sent: false, readyForReturn: false};
-      button = findSendButton();
-    }
-    if (stillValid() && composerText(box) === finalText && button && !button.disabled) {
-      button.click();
-      return {sent: true, readyForReturn: false};
-    }
-    if (stillValid() && composerText(box) === finalText) {
-      box.focus();
-      bypassReturnOnce = true;
-      return {sent: false, readyForReturn: true};
-    }
-    return {sent: false, readyForReturn: false};
-  }
-
-  function finishReplace(seq) {
-    bypassReturnOnce = false;
-    if (sendSeq === seq) {
-      preparedBox = null;
-      replacing = false;
-      bar.sourceText = composerText(findComposer());
-      state.draftRevision++;
-    }
-  }
-
-  function replaceComposerAndSend(cur, text) {
-    const finalText = normalize(text);
-    const {box, waJid, peerJid, sourceText} = cur;
-    if (!box || !waJid || !peerJid || !finalText || finalText.length > 16000 || state.isComposing
-      || !state.sendConfig.enabled || !matches(cur, current()) || box !== findComposer()) return;
-    cancelSend();
-    if (useNativeCommit) {
-      hide();
-      bar.status = 'idle';
-      bar.editedText = null;
-      bar.translatedText = '';
-      bar.bypassedSourceText = '';
-      commitRequest = Object.freeze({waJid, peerJid, sourceText, finalText, expiresAt: Date.now() + 5000});
-      state.revision++;
-      return;
-    }
-    const mySeq = ++sendSeq;
-    replacing = true;
-    hide();
-    bar.status = 'idle';
-    bar.editedText = null;
-    bar.translatedText = '';
-    bar.bypassedSourceText = '';
-    state.draftRevision++;
-    const revision = state.draftRevision;
-    const stillValid = () => {
-      const context = whatsAppContext();
-      return sendSeq === mySeq && state.draftRevision === revision && !state.isComposing && state.sendConfig.enabled
-        && context.waJid === waJid && context.activeChat?.peerJid === peerJid && box === findComposer();
-    };
-    try {
-      box.focus();
-      if (!stillValid() || composerText(box) !== sourceText) {
-        replacing = false;
-        return;
-      }
-      selectBox(box);
-      document.execCommand?.('selectAll', false);
-      if (typeof document.execCommand === 'function') {
-        document.execCommand('insertText', false, finalText);
-      } else {
-        box.textContent = finalText;
-        box.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertText', data: finalText}));
-      }
-    } catch {
-      replacing = false;
-      return;
-    }
-    void (async () => {
-      try {
-        await Promise.resolve();
-        for (let i = 0; i < 16; i++) {
-          if (!stillValid()) return;
-          const nowText = composerText(box);
-          if (nowText === finalText) break;
-          if (nowText !== sourceText && nowText !== '') return;
-          await pause(20);
-        }
-        if (!stillValid() || composerText(box) !== finalText) return;
-        let button = findSendButton();
-        for (let i = 0; i < 8 && (!button || button.disabled); i++) {
-          await pause(20);
-          if (!stillValid() || composerText(box) !== finalText) return;
-          button = findSendButton();
-        }
-        if (stillValid() && composerText(box) === finalText && button && !button.disabled) button.click();
-      } finally {
-        finishReplace(mySeq);
-      }
-    })();
   }
 
   function clearSubmitted(cur, commit) {
@@ -643,10 +475,8 @@ function watchWhatsApp() {
       return true;
     }
     if (useNativeCommit && typeof commit === 'function') {
-      cancelSend();
       const mySeq = ++sendSeq;
-      replacing = true;
-      preparedBox = box;
+      clearing = true;
       hide();
       pendingClear = {waJid: cur.waJid, peerJid: cur.peerJid, sourceText: cur.sourceText, seq: mySeq,
         expiresAt: Date.now() + 3000, commit};
@@ -668,8 +498,7 @@ function watchWhatsApp() {
     const nowText = composerText(box);
     if (!nowText) return {ok: true, alreadyEmpty: true, seq: pendingTask.seq};
     if (nowText !== pendingTask.sourceText) return {ok: false};
-    replacing = true;
-    preparedBox = box;
+    clearing = true;
     hide();
     selectBox(box);
     return {ok: true, alreadyEmpty: false, seq: pendingTask.seq};
@@ -695,8 +524,7 @@ function watchWhatsApp() {
       if (!stillValid()) return {ok: false};
       if (composerText(box)) {
         pendingClear = null;
-        replacing = false;
-        preparedBox = null;
+        clearing = false;
         pendingTask.commit(false);
         return {ok: false};
       }
@@ -709,10 +537,7 @@ function watchWhatsApp() {
       return {ok: true, outgoing: outbox.peek(pendingTask.waJid)};
     } finally {
       if (pendingClear === pendingTask) pendingClear = null;
-      if (sendSeq === pendingTask.seq) {
-        preparedBox = null;
-        replacing = false;
-      }
+      if (sendSeq === pendingTask.seq) clearing = false;
     }
   }
 
@@ -778,9 +603,8 @@ function watchWhatsApp() {
       preview.setAttribute('role', 'button');
       preview.setAttribute('aria-label', '点击修改译文');
       const duration = Number.isFinite(bar.latencyMs) ? ' · ' + (bar.latencyMs / 1000).toFixed(1) + '秒' : '';
-      const warning = quoteWarning(bar.sourceText, text, state.sendConfig.resolvedLang);
-      const hintText = warning || (label + duration + ' · ' + (bar.editedText !== null ? '已修改' : '点这里可改译文') + ' · 回车发送');
-      const hint = create('span', hintText, warning ? 'color:' + (dark ? '#ffcb87' : '#92400e') : '');
+      const hintText = label + duration + ' · ' + (bar.editedText !== null ? '已修改' : '点这里可改译文') + ' · 回车发送';
+      const hint = create('span', hintText, '');
       const edit = () => {
         bar.editing = true;
         editor = create('textarea', '', body + 'width:100%;box-sizing:border-box;border:0;outline:none;padding:0;margin:0;resize:none;color:inherit;background:transparent;font:inherit');
@@ -828,11 +652,10 @@ function watchWhatsApp() {
         draw();
       });
     } else {
-      row.appendChild(create('span', bar.sendWhenReady ? '翻译完成后自动发送…' : '正在翻译为' + label + '…', ''));
+      row.appendChild(create('span', '正在翻译为' + label + '…', ''));
     }
     button('发原文', () => {
       const cur = current();
-      cancelSend();
       bar.bypassedSourceText = cur.sourceText;
       hide();
       cur.box?.focus();
@@ -844,7 +667,6 @@ function watchWhatsApp() {
 
   function renderFloatingBar(payload) {
     if (!payload.visible) {
-      cancelSend();
       const cur = current();
       const keepTooLong = state.sendConfig.enabled && cur.peerJid && tooLong(cur.sourceText)
         && hasChinese(cur.sourceText) && cur.sourceText !== bar.bypassedSourceText;
@@ -863,30 +685,18 @@ function watchWhatsApp() {
     bar.targetLangLabel = payload.targetLangLabel || state.sendConfig.targetLangLabel;
     bar.latencyMs = payload.latencyMs;
     bar.error = payload.error;
-    if (bar.status === 'error') cancelSend();
-    if (bar.status === 'ready' && pending(cur)) {
-      cancelSend();
-      if (quoteWarning(cur.sourceText, bar.translatedText, state.sendConfig.resolvedLang)) return draw();
-      replaceComposerAndSend(cur, bar.translatedText);
-      return;
-    }
     draw();
   }
 
   function onKeyDown(e, clicked = false) {
-    if (bypassReturnOnce && e.key === 'Enter') {
-      bypassReturnOnce = false;
-      return;
-    }
     const editing = bar.editing && editor && e.target === editor && editor.isConnected !== false;
-    if (replacing && e.isTrusted === true && (clicked || editing || within(findComposer(), e.target))) {
+    if (clearing && e.isTrusted === true && (clicked || editing || within(findComposer(), e.target))) {
       if (clicked || e.key === 'Enter') {
         e.preventDefault();
         e.stopImmediatePropagation();
         if (pendingClear) return;
       }
-      abortReplace();
-      cancelSend();
+      abortClear();
       return;
     }
     if (e.isTrusted !== true || state.sendConfig.enabled !== true) return;
@@ -896,7 +706,6 @@ function watchWhatsApp() {
         e.preventDefault();
         e.stopImmediatePropagation();
       }
-      if (editing || within(findComposer(), e.target)) cancelSend();
       return;
     }
     if (editing && e.key === 'Escape') {
@@ -917,36 +726,18 @@ function watchWhatsApp() {
       e.stopImmediatePropagation();
       return;
     }
+    if (!whatsAppContext().direct(cur.peerJid)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     if (e.repeat) return;
     if (tooLong(cur.sourceText)) {
-      cancelSend();
       draw();
       return;
     }
     const edited = editing ? editor.value.trim() : bar.editedText;
     if (edited === '') return;
     const text = bar.status === 'ready' && matches(bar, cur) ? edited ?? bar.translatedText : '';
-    if (text && quoteWarning(cur.sourceText, text, state.sendConfig.resolvedLang)) {
-      if (editing) editor.blur?.();
-      return;
-    }
-    if (outbox.submit(cur, text, edited != null)) return;
-    if (editing) {
-      if (matches(bar, cur)) replaceComposerAndSend(cur, editor.value.trim());
-      return;
-    }
-    if (bar.status === 'ready' && matches(bar, cur)) {
-      replaceComposerAndSend(cur, bar.editedText ?? bar.translatedText);
-    } else {
-      if (bar.status === 'error') state.retryNonce++;
-      authorization = Object.freeze({waJid: cur.waJid, peerJid: cur.peerJid, sourceText: cur.sourceText, expiresAt: Date.now() + 10000});
-      bar.sendWhenReady = authorization;
-      bar.status = 'loading';
-      state.revision++;
-      draw();
-    }
+    outbox.submit(cur, text, edited != null);
   }
 
   function installWatcher({chats, all}) {
@@ -968,8 +759,7 @@ function watchWhatsApp() {
     }
     document.addEventListener('compositionstart', e => {
       if (!within(findComposer(), e.target) && e.target !== editor) return;
-      abortReplace();
-      cancelSend();
+      abortClear();
       if (bar.status === 'loading') hide();
       state.isComposing = true;
     }, true);
@@ -978,11 +768,10 @@ function watchWhatsApp() {
       state.revision++;
     }, true);
     document.addEventListener('input', e => {
-      if (replacing || (!within(findComposer(), e.target) && e.target !== editor)) return;
+      if (clearing || (!within(findComposer(), e.target) && e.target !== editor)) return;
       if (e.isComposing === false) state.isComposing = false;
       if (e.target === editor) return;
       lastInput = Date.now();
-      cancelSend();
       outbox.clearNotice();
       current();
       if (e.isComposing) state.isComposing = true;
@@ -1010,16 +799,13 @@ function watchWhatsApp() {
       state.lastWaJid = state.lastPeerJid = '';
       state.retranslateQueue.length = 0;
       return {waState, waJid: '', activeChat: null, revision: state.revision, syncRevision: state.syncRevision, composerText: '', isComposing: false,
-        bypassed: false, urgentSend: false, retryNonce: state.retryNonce, retranslateRequests: [], commitRequest: null};
+        bypassed: false, retryNonce: state.retryNonce, retranslateRequests: [], clearRequest: null};
     }
     installWatcher(context);
     const cur = current(context);
     const outgoing = outbox.peek(cur.waJid);
     if (state.sendConfig.enabled && tooLong(cur.sourceText) && hasChinese(cur.sourceText)
       && cur.sourceText !== bar.bypassedSourceText && !element?.isConnected) draw();
-    const waiting = Boolean(bar.sendWhenReady);
-    const urgentSend = pending(cur);
-    if (waiting && !urgentSend && bar.status === 'loading') draw();
     const dark = Boolean(document.body?.classList?.contains('dark'));
     if (dark !== darkMode) {
       darkMode = dark;
@@ -1027,14 +813,6 @@ function watchWhatsApp() {
       outbox.draw();
     }
     if (element?.isConnected === false && bar.status !== 'idle') draw();
-    let drainedCommit = null;
-    if (commitRequest) {
-      const candidate = commitRequest;
-      commitRequest = null;
-      if (Date.now() < candidate.expiresAt && matches(candidate, cur) && !state.isComposing && state.sendConfig.enabled) {
-        drainedCommit = {waJid: candidate.waJid, peerJid: candidate.peerJid, sourceText: candidate.sourceText, finalText: candidate.finalText};
-      }
-    }
     let drainedClear = null;
     if (clearRequest) {
       const candidate = clearRequest;
@@ -1047,17 +825,16 @@ function watchWhatsApp() {
     if (pendingClear && Date.now() >= pendingClear.expiresAt) {
       const expired = pendingClear;
       pendingClear = null;
-      replacing = false;
-      preparedBox = null;
+      clearing = false;
       expired.commit(false);
     }
     return {
       waState, waJid: cur.waJid, activeChat: context.activeChat, revision: state.revision, syncRevision: state.syncRevision, draftRevision: state.draftRevision,
       composerText: tooLong(cur.sourceText) ? '' : cur.sourceText, isComposing: state.isComposing,
       outgoing, inputAge: lastInput ? Math.max(0, Date.now() - lastInput) : 0,
-      bypassed: Boolean(cur.sourceText && cur.sourceText === bar.bypassedSourceText), urgentSend,
+      bypassed: Boolean(cur.sourceText && cur.sourceText === bar.bypassedSourceText),
       retryNonce: state.retryNonce, retranslateRequests: state.retranslateQueue.splice(0),
-      commitRequest: drainedCommit, clearRequest: drainedClear,
+      clearRequest: drainedClear,
     };
   }
   window[WATCH_KEY] = state;
@@ -1093,8 +870,7 @@ export async function runWhatsApp(page, action, data) {
   } else if (action === 'floatingBar') {
     fastCall = 'return w.renderFloatingBar(' + argument + ');';
     script = 'return watchWhatsApp().renderFloatingBar(' + argument + ');';
-  } else if (action === 'outgoingResult' || action === 'hasOutgoing' || action === 'checkReplace'
-    || action === 'prepareReplace' || action === 'confirmSend' || action === 'finishReplace'
+  } else if (action === 'outgoingResult' || action === 'hasOutgoing'
     || action === 'prepareClear' || action === 'confirmClear') {
     fastCall = 'return w.' + action + '(' + (argument ?? '') + ');';
     script = 'return watchWhatsApp().' + action + '(' + (argument ?? '') + ');';
@@ -1108,11 +884,10 @@ export async function runWhatsApp(page, action, data) {
     if (fastResult !== WATCH_BOOT_SENTINEL) return fastResult;
     watchInstalled.delete(page.mainFrame);
   }
-  const helpers = [whatsAppContext, connectionState, findComposer];
+  const helpers = [whatsAppContext, connectionState, findComposer, readComposerText];
   if (action === 'fill') helpers.push(prepareFillComposer);
-  if (['peek', 'floatingBar', 'render', 'prepareReplace', 'confirmSend', 'finishReplace',
-    'prepareClear', 'confirmClear', 'outgoingResult', 'hasOutgoing', 'checkReplace'].includes(action)) {
-    helpers.push(quoteWarning, createOutbox, watchWhatsApp);
+  if (['peek', 'floatingBar', 'render', 'prepareClear', 'confirmClear', 'outgoingResult', 'hasOutgoing'].includes(action)) {
+    helpers.push(createOutbox, watchWhatsApp);
   }
   const result = await page.mainFrame.executeJavaScript(guard + ' ? (async () => {' + helpers.join('\n') + '\n' + script + '})() : null', false);
   if (fastCall && result !== null) watchInstalled.add(page.mainFrame);

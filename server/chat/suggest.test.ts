@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -39,7 +39,6 @@ test("chat customer context and suggestions use an isolated database and offline
   let answer: unknown = { suggestions: options };
   let onCall: (() => Promise<void>) | undefined;
   const prompts: { url?: string; system: string; user: string }[] = [];
-  const fallback: string[] = [];
   let fastStatus = 200;
   let finishReason = "stop";
   let fastReply = JSON.stringify({ suggestions: options });
@@ -53,11 +52,6 @@ test("chat customer context and suggestions use an isolated database and offline
     if (req.url === "/v1/chat/completions") {
       fast.push(data);
       res.writeHead(fastStatus).end(JSON.stringify({ choices: [{ finish_reason: finishReason, message: { content: fastReply } }] }));
-      return;
-    }
-    if (req.url === "/chat/completions") {
-      fallback.push(data.messages[1].content);
-      res.end(JSON.stringify({ choices: [{ message: { content } }] }));
       return;
     }
     prompts.push({ url: req.url, system: data.systemInstruction.parts[0].text, user: data.contents[0].parts[0].text });
@@ -75,14 +69,12 @@ test("chat customer context and suggestions use an isolated database and offline
   Object.assign(process.env, {
     DATABASE_URL: `postgresql://suggest@127.0.0.1:${port}/postgres`, QUOTE_WORKSPACE_ID: "suggest-test",
     QUOTE_GEMINI_CONFIG: join(tmp, "gemini.json"), GEMINI_API_KEY: "fake-key",
-    QUOTE_DEEPSEEK_CONFIG: join(tmp, "deepseek.json"), QUOTE_CHAT_DEEPSEEK_BASE_URL: local,
     QUOTE_CHAT_GEMINI_BASE_URL: "http://gemini.invalid", QUOTE_AI_PROXY_URL: local,
   });
-  for (const key of ["QUOTE_OPEN_ACCESS", "QUOTE_TRUST_PROXY", "QUOTE_CHAT_DEEPSEEK_FALLBACK"]) delete process.env[key];
+  for (const key of ["QUOTE_OPEN_ACCESS", "QUOTE_TRUST_PROXY"]) delete process.env[key];
   for (const key of Object.keys(process.env)) {
-    if (/^QUOTE_CHAT_(OPENAI_|MT_MODEL|SUGGEST_MODEL)/.test(key)) delete process.env[key];
+    if (/^QUOTE_CHAT_(OPENAI_|SUGGEST_MODEL)/.test(key)) delete process.env[key];
   }
-  await writeFile(process.env.QUOTE_DEEPSEEK_CONFIG!, JSON.stringify({ apiKey: "fake-fallback" }));
   execFileSync(join(bin, "initdb"), ["-D", cluster, "-U", "suggest", "--locale=C", "--encoding=UTF8", "-A", "trust"]);
   pgCtl("-l", join(tmp, "pg.log"), "-o", `-h 127.0.0.1 -p ${port}`, "-w", "start");
   started = true;
@@ -304,10 +296,9 @@ test("chat customer context and suggestions use an isolated database and offline
       }
       answer = { suggestions: options };
       assert.equal(await count(), before);
-      assert.equal(fallback.length, 0);
     });
 
-    await t.test("explicit language, customer fallback, English default and opt-in DeepSeek only", async () => {
+    await t.test("explicit language, customer fallback, English default and retryable errors", async () => {
       await chat("sync", a, { waAccountId: account.id, threads: [{ peerJid, detectedLang: "zh" }] });
       const intent = "📦".repeat(1000);
       const result = (await chat("suggest", a, { threadId, userIntent: intent })).suggestion;
@@ -320,15 +311,6 @@ test("chat customer context and suggestions use an isolated database and offline
       const before = await count();
       await chat("suggest", a, { threadId }, 503);
       assert.equal(await count(), before);
-      assert.equal(fallback.length, 0);
-      process.env.QUOTE_CHAT_DEEPSEEK_FALLBACK = "1";
-      answer = { suggestions: [...options, { strategy: "确认数量", foreignText: "Quelle quantité ?", chineseMeaning: "询问数量" }] };
-      const { suggestion } = await chat("suggest", a, { threadId, targetLang: "fr" });
-      assert.equal(suggestion.suggestions.length, 3);
-      assert.equal(suggestion.provider, "deepseek");
-      assert.equal(suggestion.targetLang, "fr");
-      assert.deepEqual(fallback, [prompts.at(-1)!.user]);
-      delete process.env.QUOTE_CHAT_DEEPSEEK_FALLBACK;
       answer = { suggestions: options };
       status = 200;
     });

@@ -1,38 +1,3 @@
-// A conservative check before forwarding automatic quotes. Only explicit commercial tokens are compared.
-export function quoteWarning(source, translation, lang) {
-  const prepare = text => text.normalize('NFKC').toUpperCase()
-    .replace(/美元|美金|US\s*\$|\$/g, ' USD ').replace(/欧元|€/g, ' EUR ')
-    .replace(/人民币|元人民币|\bRMB\b/g, ' CNY ').replace(/越南盾|₫/g, ' VND ')
-    .replace(/菲律宾比索|₱/g, ' PHP ').replace(/千瓦/g, ' KW ').replace(/瓦特?/g, ' W ');
-  const original = prepare(source);
-  const target = prepare(translation);
-  const canonical = (value, comma) => {
-    const sep = comma ? '.' : ',';
-    const parts = value.split(sep);
-    if (parts.length > 1 && parts[0] !== '0' && parts.slice(1).every(part => /^\d{3}(?:[.,]\d+)?$/.test(part))) {
-      value = parts.join('');
-    }
-    return value.replace(',', '.').replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
-  };
-  const numbers = (text, comma) => (text.match(/\d+(?:[.,]\d+)*/g) || [])
-    .map(value => canonical(value, comma)).sort().join('|');
-  const terms = text => (text.match(/(?<![A-Z])(?:USD|EUR|CNY|PHP|VND|GBP|AED|JPY|FOB|CIF|CFR|EXW|DDP|DAP|FCA|CIP|CPT|DAT|FAS|DPU)(?![A-Z])/g) || []).sort().join('|');
-  const units = (text, comma) => [...text.matchAll(/(\d+(?:[.,]\d+)*)\s*(MW|KW|W|KWH|WH|ML|KG|MM|CM|HQ|%)(?![A-Z])/g)]
-    .map(m => canonical(m[1], comma) + m[2]).sort().join('|');
-  const perUnit = text => text.match(/(?:每|\/|PER\s+)\s*(MW|KW|W|KWH|WH|KG)(?![A-Z])/i)?.[1];
-  const models = text => (text.match(/\b[A-Z]{2,}[-/]?\d+[A-Z0-9]*(?:[-/][A-Z0-9]+)*\b/g) || [])
-    .filter(value => !/^(?:USD|EUR|CNY|PHP|VND|GBP|AED|JPY)\d/.test(value));
-  if (terms(original) !== terms(target)) return '请核对币种或贸易条款';
-  if (models(original).some(model => !target.includes(model))) return '请核对产品型号';
-  const comma = ['de', 'fr', 'vi', 'id', 'pt', 'es', 'ru'].includes(lang);
-  if (units(original, false) !== units(target, comma)
-    || (perUnit(original) && perUnit(target) && perUnit(original) !== perUnit(target))) return '请核对计量单位';
-  if (numbers(original, false) !== numbers(target, comma)) {
-    return '请核对金额或数量';
-  }
-  return '';
-}
-
 // Serialized with the WhatsApp watcher. Only the trusted input listeners hold submit().
 export function createOutbox(context, settings, clear, mount) {
   const queues = new Map();
@@ -122,15 +87,7 @@ export function createOutbox(context, settings, clear, mount) {
     const ctx = context();
     if (!first(task) || !valid(task, ctx)) return finish(task, '会话已变更，未发送');
     if (!settings().enabled) return finish(task, '翻译已关闭，未发送');
-    if (!task.text || task.text.length > 16000) return finish(task, '翻译不完整，未发送');
-    if (!task.edited && !task.raw) {
-      const same = task.text.normalize().trim() === task.sourceText.normalize().trim();
-      if (same || (task.targetLang !== 'ja' && /\p{Script=Han}/u.test(task.text))) {
-        return finish(task, '翻译不完整，未发送');
-      }
-    }
-    const warning = !task.raw && quoteWarning(task.sourceText, task.text, task.targetLang);
-    if (warning) return finish(task, warning + '，未发送');
+    if (!task.text || task.text.length > 16000) return finish(task, '翻译失败，未发送');
     const send = sender(ctx);
     if (typeof send !== 'function') return finish(task, '当前无法发送');
     task.sending = true;
@@ -163,9 +120,10 @@ export function createOutbox(context, settings, clear, mount) {
   function submit(cur, text, edited, raw = false) {
     const ctx = context();
     const config = settings();
-    if (!ctx.direct(cur.peerJid) || typeof sender(ctx) !== 'function') return false;
+    if (!ctx.direct(cur.peerJid)) return false;
     if (raw && !queues.has(cur.peerJid)) return false;
     const reject = reason => { notice = reason; draw(); return true; };
+    if (typeof sender(ctx) !== 'function') return reject('当前发送通道不可用，请点击译文复制后发送');
     if (!ctx.active || ctx.waJid !== owner || owner !== cur.waJid || ctx.activeChat?.peerJid !== cur.peerJid
       || !config.enabled) return reject('会话已变化，请确认后再发');
     if (count() + failures.size >= 50) return reject('待处理的消息较多，请先处理后再发');

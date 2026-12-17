@@ -189,7 +189,7 @@ export class DraftTranslateController {
   }
 
   update(peek, config, chat, immediate = false) {
-    const {waJid, composerText: text, isComposing, bypassed, urgentSend, retryNonce = 0, draftRevision} = peek;
+    const {waJid, composerText: text, isComposing, bypassed, retryNonce = 0, draftRevision} = peek;
     const peerJid = peek.activeChat?.peerJid;
     const retry = retryNonce !== this.retryNonce;
     this.retryNonce = retryNonce;
@@ -206,7 +206,7 @@ export class DraftTranslateController {
     const {tone} = config;
     const cacheKey = draftKey(waJid, peerJid, chat?.threadId, targetLang, tone, text);
     const key = JSON.stringify([peerJid, cacheKey, draftRevision]);
-    const urgent = urgentSend || retry || immediate;
+    const urgent = retry || immediate;
     if (key === this.key && !retry && !(urgent && this.timer)) return;
     this.cancel();
     this.key = key;
@@ -493,33 +493,6 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     }
   }
 
-  async function commitNativeSend(ctx, req) {
-    const {page} = ctx;
-    if (!req || current !== ctx || !ctx.visible || !sendTranslateConfig.enabled
-      || ctx.owner !== req.waJid || ctx.chat?.peerJid !== req.peerJid
-      || typeof page.insertText !== 'function' || typeof page.selectAll !== 'function') return;
-    ctx.drafts.cancel();
-    const prep = await runWhatsApp(page, 'prepareReplace', req);
-    if (!prep?.ok || current !== ctx) return;
-    try {
-      page.focus?.();
-      page.selectAll();
-      if (!await runWhatsApp(page, 'checkReplace', {...req, ...prep})) return;
-      if (current !== ctx || !ctx.visible || !sendTranslateConfig.enabled
-        || ctx.owner !== req.waJid || ctx.chat?.peerJid !== req.peerJid) return;
-      await page.insertText(req.finalText);
-      const outcome = await runWhatsApp(page, 'confirmSend', {...req, seq: prep.seq, revision: prep.revision});
-      if (outcome?.readyForReturn && !outcome.sent && current === ctx && ctx.visible
-        && sendTranslateConfig.enabled && ctx.owner === req.waJid && ctx.chat?.peerJid === req.peerJid
-        && typeof page.sendInputEvent === 'function') {
-        page.sendInputEvent({type: 'keyDown', keyCode: 'Return'});
-        page.sendInputEvent({type: 'keyUp', keyCode: 'Return'});
-      }
-    } finally {
-      if (!page.isDestroyed()) await runWhatsApp(page, 'finishReplace', prep.seq).catch(() => {});
-    }
-  }
-
   async function translateOutgoing(ctx, job) {
     let translatedText = '';
     try {
@@ -546,7 +519,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     const lang = resolveDraftTargetLang(config, ctx.chat?.detectedLang);
     const sendConfig = {...config, targetLangLabel: CHAT_TARGET_LANGUAGES[lang], resolvedLang: lang,
       waJid: ctx.owner, peerJid: ctx.chat?.peerJid, threadId: ctx.chat?.threadId};
-    const nativeCommit = typeof ctx.page.insertText === 'function' && typeof ctx.page.selectAll === 'function';
+    const nativeCommit = typeof ctx.page.selectAll === 'function';
     const peek = await runWhatsApp(ctx.page, 'peek', {sendConfig, nativeCommit});
     if (!peek || current !== ctx) return;
     for (const job of peek.outgoing || []) {
@@ -566,10 +539,6 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     }
     if (peek.clearRequest && !switched) {
       await clearNativeAndSubmit(ctx, peek.clearRequest);
-      return;
-    }
-    if (peek.commitRequest && !switched) {
-      await commitNativeSend(ctx, peek.commitRequest);
       return;
     }
     ctx.drafts.update(peek, config, ctx.chat, immediate);
