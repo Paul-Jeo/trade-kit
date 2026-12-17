@@ -14,7 +14,7 @@ import {
 } from './boundaries.mjs';
 import {loadConfig} from './config.mjs';
 import {chatClient, LocalQueue} from './local-queue.mjs';
-import {cachedBubbleEntries, DraftTranslateController, resolveDraftTargetLang, start, syncSnapshot, translateActive} from './main.mjs';
+import {cachedBubbleEntries, DraftTranslateController, resolveDraftDebounceMs, resolveDraftTargetLang, start, syncSnapshot, translateActive} from './main.mjs';
 import {fillActiveComposer, readWhatsApp, runWhatsApp} from './wa-adapter.mjs';
 
 const origin = 'https://trade.test';
@@ -527,26 +527,36 @@ test('draft debounce, urgency, cancellation, retry and target selection use sepa
   assert.equal(resolveDraftTargetLang(config, 'zh'), 'en');
   assert.equal(resolveDraftTargetLang(config, 'unknown'), 'en');
   assert.equal(resolveDraftTargetLang({...config, targetLang: 'fr'}, 'vi'), 'fr');
+  assert.equal(resolveDraftDebounceMs('你好'), 850);
+  assert.equal(resolveDraftDebounceMs('我们周一寄样品。'), 450);
+  assert.equal(resolveDraftDebounceMs('可以报价吗？'), 450);
   drafts.update({...input, composerText: '你'}, config, chat);
-  t.mock.timers.tick(300);
+  t.mock.timers.tick(700);
   drafts.update(input, config, chat);
-  t.mock.timers.tick(349);
+  t.mock.timers.tick(849);
   assert.equal(calls.length, 0);
   t.mock.timers.tick(1);
   assert.equal(calls[0].path, 'translate');
   assert.equal(pushed.at(-1).status, 'loading');
   assert.deepEqual(calls[0].body, {mode: 'draft', text: '你好', targetLang: 'vi', includeBackTranslation: false,
     threadId: 'thread', tone: 'friendly'});
+  drafts.update({...input, composerText: '下周一寄样品。'}, config, chat);
+  assert.ok(calls[0].signal.aborted);
+  t.mock.timers.tick(449);
+  assert.equal(calls.length, 1);
+  t.mock.timers.tick(1);
+  assert.equal(calls.length, 2);
   const next = {...input, composerText: '再见'};
   drafts.update(next, config, chat);
-  assert.ok(calls[0].signal.aborted);
+  assert.ok(calls[1].signal.aborted);
   calls[0].resolve({translatedText: 'stale'});
+  calls[1].resolve({translatedText: 'stale2'});
   await Promise.resolve();
-  assert.equal(pushed.length, 1);
+  assert.equal(pushed.length, 2);
   drafts.update({...next, urgentSend: true}, config, chat);
   drafts.update({...next, urgentSend: true}, config, chat);
-  assert.equal(calls.length, 2);
-  calls[1].resolve({translatedText: 'Bye', latencyMs: 900});
+  assert.equal(calls.length, 3);
+  calls[2].resolve({translatedText: 'Bye', latencyMs: 900});
   await Promise.resolve();
   assert.equal(pushed.at(-1).latencyMs, 900);
   drafts.update(input, config, chat);
@@ -554,12 +564,12 @@ test('draft debounce, urgency, cancellation, retry and target selection use sepa
   assert.equal(pushed.at(-1).translatedText, 'Bye');
   assert.equal(pushed.at(-1).latencyMs, 0);
   drafts.update({...next, retryNonce: 1}, config, chat);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   drafts.update({...next, retryNonce: 1, activeChat: {peerJid: 'other'}, composerText: '新的'}, config);
-  assert.ok(calls[2].signal.aborted);
+  assert.ok(calls[3].signal.aborted);
   drafts.cancel();
-  t.mock.timers.tick(500);
-  assert.equal(calls.length, 3);
+  t.mock.timers.tick(900);
+  assert.equal(calls.length, 4);
 });
 
 test('draft cache evicts the least recently used entry after 200 texts and isolates tone and owner', async () => {
@@ -1016,4 +1026,139 @@ test('a config change does not discard retries drained by an in-flight heartbeat
   paused.resolve();
   await advance(0);
   assert.equal(calls.filter(call => call.body?.force).length, 1);
+});
+
+test('fillActiveComposer waits for async Lexical commit without false error or duplicate insert', async () => {
+  const {page, box} = pageFixture();
+  const chat = {id: peerJid, msgs: {_models: []}};
+  let execCalls = 0;
+  const document = {
+    querySelector: sel => sel === '#pane-side' ? {} : sel.includes('footer') ? box : null,
+    execCommand(cmd, _ui, value) {
+      if (cmd !== 'insertText') return false;
+      execCalls++;
+      setTimeout(() => { box.textContent = value + '\u200b'; }, 35);
+      return true;
+    },
+  };
+  const modules = {
+    WAWebUserPrefsMeUser: {getMaybeMePnUser: () => waJid},
+    WAWebChatCollection: {ChatCollection: {_models: [chat], getActive: () => chat}},
+    WAWebMsgCollection: {MsgCollection: {}},
+  };
+  const context = {
+    location: {origin: waOrigin}, window: {require: name => modules[name]}, document, setTimeout,
+    InputEvent: class { constructor(type) { this.type = type; } },
+  };
+  const asyncPage = {
+    isDestroyed: () => false, isLoadingMainFrame: () => false,
+    mainFrame: {url: waOrigin, executeJavaScript: script => runInNewContext(script, context)},
+  };
+  const res = await runWhatsApp(asyncPage, 'fill', {waJid, peerJid, args: ['Bạn đang làm gì vậy?']});
+  assert.deepEqual({...res}, {ok: true});
+  assert.equal(execCalls, 1);
+  assert.equal(box.textContent, 'Bạn đang làm gì vậy?\u200b');
+  assert.ok(page);
+});
+
+test('replaceComposerAndSend survives async Lexical commit, wds-ic-send-filled mount and mid-commit peek, and aborts on switch', async () => {
+  for (const mode of ['send', 'switch']) {
+    const listeners = {};
+    const target = {owner: waJid, id: peerJid, sends: 0};
+    let sendMounted = false;
+    const chats = Object.assign(new EventEmitter(), {getActive: () => target});
+    const all = new EventEmitter();
+    const modules = {
+      WAWebChatCollection: {ChatCollection: chats}, WAWebMsgCollection: {MsgCollection: all},
+      WAWebUserPrefsMeUser: {getMaybeMePnUser: () => target.owner},
+    };
+    class El {
+      constructor(tag) { this.tag = tag; this.children = []; this.style = {}; this.dataset = {}; this.text = ''; this.events = {}; }
+      set textContent(v) { this.text = v; this.children = []; }
+      get textContent() { return this.text + this.children.map(c => c.textContent).join(''); }
+      setAttribute(k, v) { this[k] = v; }
+      getAttribute(k) { return this[k]; }
+      appendChild(n) { n.parentNode = this; this.children.push(n); }
+      addEventListener(k, fn) { this.events[k] = fn; }
+      focus() {}
+      dispatchEvent(e) { listeners[e.type]?.({...e, type: e.type, target: this}); }
+      click() { this.events.click?.({preventDefault() {}, stopPropagation() {}}); }
+      remove() { this.parentNode.children = this.parentNode.children.filter(n => n !== this); }
+      replaceWith(n) { n.parentNode = this.parentNode; this.parentNode.children[this.parentNode.children.indexOf(this)] = n; }
+      find(fn) { return fn(this) ? this : this.children.map(c => c.find(fn)).find(Boolean); }
+    }
+    const main = new El('main');
+    const box = new El('editable');
+    const footer = new El('footer');
+    main.appendChild(footer);
+    footer.appendChild(box);
+    footer.insertAdjacentElement = (_where, el) => { el.parentNode = main; main.children.splice(main.children.indexOf(footer), 0, el); };
+    const sendButton = {
+      disabled: false,
+      click() {
+        target.sends++;
+        box.textContent = '';
+      },
+    };
+    const sendIcon = {closest: sel => sel === 'button' ? sendButton : null};
+    const document = {
+      querySelector: sel => sel === '#pane-side' ? {} : sel === '#main footer' ? footer
+        : sel.includes('wds-ic-send-filled') ? (sendMounted ? sendIcon : null)
+        : sel.includes('contenteditable') ? box : null,
+      querySelectorAll: () => [],
+      createElement: tag => new El(tag),
+      createRange: () => ({selectNodeContents() {}}),
+      execCommand(cmd, _ui, value) {
+        if (cmd === 'selectAll') return true;
+        if (cmd === 'insertText') {
+          setTimeout(() => {
+            box.textContent = value + '\u200b';
+            box.dispatchEvent({type: 'input', isComposing: false});
+          }, 30);
+          setTimeout(() => { sendMounted = true; }, 55);
+          return false;
+        }
+        return false;
+      },
+      addEventListener(k, fn) { listeners[k] = fn; },
+    };
+    const context = {
+      location: {origin: waOrigin},
+      window: {require: name => modules[name], getSelection: () => ({removeAllRanges() {}, addRange() {}})},
+      document, setTimeout, Date,
+      InputEvent: class { constructor(type) { this.type = type; } },
+    };
+    const page = {
+      isDestroyed: () => false, isLoadingMainFrame: () => false,
+      mainFrame: {url: waOrigin, executeJavaScript: script => runInNewContext(script, context)},
+    };
+    const peek = () => runWhatsApp(page, 'peek', {sendConfig: {enabled: true, targetLangLabel: '英语'}});
+    await peek();
+    box.textContent = '我们是这样的一个形式';
+    box.dispatchEvent({type: 'input', isComposing: false});
+    await runWhatsApp(page, 'floatingBar', {
+      visible: true, status: 'ready', waJid, peerJid,
+      sourceText: '我们是这样的一个形式', targetLangLabel: '英语', translatedText: 'This is our format.', latencyMs: 800,
+    });
+    const bar = main.find(n => n['data-tk-floating-bar'] === '1');
+    bar.children[0].click();
+    const editor = bar.children[0];
+    assert.equal(editor.tag, 'textarea');
+    editor.value = 'This is the format we use.';
+    listeners.keydown({target: editor, key: 'Enter', isTrusted: true, preventDefault() {}, stopImmediatePropagation() {}});
+    await new Promise(resolve => setTimeout(resolve, 18));
+    if (mode === 'switch') {
+      target.id = 'other@c.us';
+      chats.emit('change:active');
+    } else {
+      await peek();
+    }
+    await new Promise(resolve => setTimeout(resolve, 120));
+    if (mode === 'send') {
+      assert.equal(target.sends, 1);
+      assert.equal(box.textContent, '');
+    } else {
+      assert.equal(target.sends, 0);
+    }
+  }
 });

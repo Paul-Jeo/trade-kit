@@ -112,6 +112,10 @@ export function resolveDraftTargetLang(config, detectedLang) {
   return lang !== 'zh' && Object.hasOwn(CHAT_TARGET_LANGUAGES, lang) ? lang : 'en';
 }
 
+export function resolveDraftDebounceMs(text) {
+  return /[。？！?!]\s*$/u.test(String(text ?? '')) ? 450 : 850;
+}
+
 export class DraftTranslateController {
   constructor(request, push) {
     this.request = request;
@@ -184,7 +188,7 @@ export class DraftTranslateController {
       }
     };
     if (urgent) void run();
-    else this.timer = setTimeout(run, 350);
+    else this.timer = setTimeout(run, resolveDraftDebounceMs(text));
   }
 }
 
