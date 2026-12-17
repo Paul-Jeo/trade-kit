@@ -5,7 +5,7 @@ import {normalizeCertFingerprint, isSameOriginUrl} from '../src/chat-desktop-bri
 
 export function loadConfig(argv = process.argv, env = process.env) {
   const file = join(env.LOCALAPPDATA || homedir(), 'TradeKitDesktop', 'config.json');
-  const saved = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+  const saved = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) : {};
   function option(name, fallback) {
     const key = name.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
     const flag = argv.findIndex(arg => [name, key].some(k => arg === '--' + k || arg.startsWith('--' + k + '=')));

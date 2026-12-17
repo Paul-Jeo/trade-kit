@@ -38,7 +38,7 @@ test('config precedence and TLS restrictions', t => {
   assert.equal(defaults.tradeKitOrigin, 'https://paulzhou.xyz');
   assert.equal(defaults.autoTranslate, true);
   mkdirSync(join(dir, 'TradeKitDesktop'));
-  writeFileSync(join(dir, 'TradeKitDesktop', 'config.json'), JSON.stringify({serverUrl: origin, autoTranslate: false}));
+  writeFileSync(join(dir, 'TradeKitDesktop', 'config.json'), '\uFEFF' + JSON.stringify({serverUrl: origin, autoTranslate: false}));
   assert.equal(loadConfig([], env).tradeKitOrigin, origin);
   env.TRADEKIT_SERVER_URL = 'https://preview.test:8443';
   assert.equal(loadConfig([], env).tradeKitHost, 'preview.test');
