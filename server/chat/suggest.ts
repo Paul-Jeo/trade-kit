@@ -170,8 +170,9 @@ export async function suggest(user: User, { threadId, targetLang, userIntent = "
     && term.source.trim() && term.text.trim()
     && (search.includes(term.source.toLowerCase()) || search.includes(term.text.toLowerCase())))
     .slice(0, 40).map(({ source, text, language }) => ({ source, text, language }));
-  const { data, provider } = await callChatAiJson<{ suggestions?: unknown }>({
+  const { data, provider } = await callChatAiJson<{ suggestions: ChatSuggestionOption[] }>({
     systemPrompt, schema,
+    decode: value => ({ suggestions: checkedSuggestions(value?.suggestions) }),
     userPayload: {
       userIntent, targetLang: language, messages: messages.map(({ direction, sentAt, text }) => ({ direction, sentAt, text })),
       customer: customer ? { name: customer.name, contact: customer.contact, language: customer.language,
@@ -179,7 +180,6 @@ export async function suggest(user: User, { threadId, targetLang, userIntent = "
       recentOrders, glossary: terms,
     },
   });
-  const suggestions = checkedSuggestions(data?.suggestions);
   return store.transaction(async c => {
     const current = await lockedThread(c, user, threadId);
     if (current.waAccountId !== thread.waAccountId || current.customerId !== thread.customerId) {
@@ -189,7 +189,7 @@ export async function suggest(user: User, { threadId, targetLang, userIntent = "
       (id,workspace_id,thread_id,wa_account_id,trigger_message_id,member_id,user_intent,target_lang,suggestions,provider)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING ${suggestionFields}`,
       [randomUUID(), workspaceId, threadId, thread.waAccountId, messages.at(-1)?.id ?? null, user.id,
-        userIntent, language, JSON.stringify(suggestions), provider]);
+        userIntent, language, JSON.stringify(data.suggestions), provider]);
     return rows[0];
   });
 }

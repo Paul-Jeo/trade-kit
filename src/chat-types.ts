@@ -166,7 +166,7 @@ export type ChatTranslateResponse = {
   sourceLang: string;
   backTranslation?: string;
   cached: boolean;
-  provider: "gemini" | "deepseek" | "cache";
+  provider: "qwen-mt" | "qwen" | "openai" | "gemini" | "deepseek" | "cache";
   latencyMs?: number;
 };
 

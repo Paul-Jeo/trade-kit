@@ -10,9 +10,16 @@ import {guardPage, guardSession, partitionForSlot, registerHandlers, securePrefe
 import {LocalQueue, chatClient} from './local-queue.mjs';
 import {runWhatsApp} from './wa-adapter.mjs';
 
-async function findThread(request, accountId, peerJid) {
+async function findThread(request, accountId, peerJid, cache) {
   for (let offset = 0; ; offset += 200) {
     const {threads, hasMore} = await request('threads?accountId=' + encodeURIComponent(accountId) + '&limit=200&offset=' + offset);
+    if (cache) {
+      for (const thread of threads) {
+        if (thread.waAccountId === accountId && thread.peerJid && thread.id) {
+          cache.set(thread.peerJid, {id: thread.id, detectedLang: thread.detectedLang || ''});
+        }
+      }
+    }
     const match = threads.find(t => t.waAccountId === accountId && t.peerJid === peerJid);
     if (match || !hasMore) return match;
   }
@@ -82,6 +89,7 @@ export async function translateActive(request, chat, snapshot, enabled, options 
     }
   }
   let lastTranslateError;
+  if (work.length && entries.length && enabled()) options.onUpdate?.([...entries]);
   async function worker() {
     while (work.length && enabled()) {
       const {local, messageId, force} = work.shift();
@@ -91,6 +99,7 @@ export async function translateActive(request, chat, snapshot, enabled, options 
         queue?.putTranslation(local, result);
         add(local, result);
         if (force) pendingRetries.delete(local.externalMsgId);
+        options.onUpdate?.([...entries]);
       } catch (error) {
         lastTranslateError = error;
       }
@@ -112,8 +121,12 @@ export function resolveDraftTargetLang(config, detectedLang) {
   return lang !== 'zh' && Object.hasOwn(CHAT_TARGET_LANGUAGES, lang) ? lang : 'en';
 }
 
-export function resolveDraftDebounceMs(text) {
-  return /[。？！?!]\s*$/u.test(String(text ?? '')) ? 450 : 850;
+export function resolveDraftDebounceMs() {
+  return 200;
+}
+
+function draftKey(waJid, peerJid, threadId, targetLang, tone, text) {
+  return JSON.stringify([waJid, peerJid, threadId, targetLang, tone, text]);
 }
 
 export class DraftTranslateController {
@@ -129,7 +142,35 @@ export class DraftTranslateController {
     this.timer = null;
     this.controller?.abort();
     this.controller = null;
+    this.active = null;
     this.key = null;
+  }
+
+  takePending(job) {
+    if (this.active?.key !== draftKey(job.waJid, job.peerJid, job.threadId, job.targetLang, job.tone, job.sourceText)) return;
+    const result = this.active.result;
+    this.controller = null;
+    this.active = null;
+    this.key = null;
+    return result;
+  }
+
+  takeCached(job) {
+    const key = draftKey(job.waJid, job.peerJid, job.threadId, job.targetLang, job.tone, job.sourceText);
+    if (!this.cache.has(key)) return;
+    const translatedText = this.cache.get(key);
+    this.cache.delete(key);
+    this.cache.set(key, translatedText);
+    return {translatedText};
+  }
+
+  remember(job, translatedText) {
+    const text = typeof translatedText === 'string' ? translatedText.trim() : '';
+    if (!text || text.length > 16000) return;
+    const key = draftKey(job.waJid, job.peerJid, job.threadId, job.targetLang, job.tone, job.sourceText);
+    this.cache.delete(key);
+    this.cache.set(key, text);
+    if (this.cache.size > 200) this.cache.delete(this.cache.keys().next().value);
   }
 
   update(peek, config, chat, immediate = false) {
@@ -148,7 +189,7 @@ export class DraftTranslateController {
     }
     const targetLang = resolveDraftTargetLang(config, chat?.detectedLang);
     const {tone} = config;
-    const cacheKey = JSON.stringify([waJid, targetLang, tone, text]);
+    const cacheKey = draftKey(waJid, peerJid, chat?.threadId, targetLang, tone, text);
     const key = JSON.stringify([peerJid, cacheKey, draftRevision]);
     const urgent = urgentSend || retry || immediate;
     if (key === this.key && !retry && !(urgent && this.timer)) return;
@@ -169,11 +210,13 @@ export class DraftTranslateController {
       this.push({...base, status: 'loading'});
       const started = Date.now();
       try {
-        const result = await this.request('translate', {
+        const pending = this.request('translate', {
           mode: 'draft', text, targetLang, tone, includeBackTranslation: false,
           ...(chat?.threadId ? {threadId: chat.threadId} : {}),
         }, signal);
-        if (signal.aborted) return;
+        this.active = {key: cacheKey, result: pending};
+        const result = await pending;
+        if (signal.aborted || this.controller !== controller) return;
         const translatedText = result.translatedText?.trim();
         if (!translatedText || translatedText.length > 16000) throw new Error('译文无效');
         this.cache.delete(cacheKey);
@@ -182,32 +225,38 @@ export class DraftTranslateController {
         const latencyMs = Number.isFinite(result.latencyMs) ? result.latencyMs : Date.now() - started;
         this.push({...base, status: 'ready', translatedText, latencyMs});
       } catch {
-        if (!signal.aborted) this.push({...base, status: 'error', error: '翻译失败，请重试'});
+        if (!signal.aborted && this.controller === controller) this.push({...base, status: 'error', error: '翻译失败，请重试'});
       } finally {
-        if (!signal.aborted) this.controller = null;
+        if (this.controller === controller) {
+          this.controller = null;
+          this.active = null;
+        }
       }
     };
     if (urgent) void run();
-    else this.timer = setTimeout(run, resolveDraftDebounceMs(text));
+    else this.timer = setTimeout(run, Math.max(0, resolveDraftDebounceMs() - (peek.inputAge || 0)));
   }
 }
 
-export async function syncSnapshot(snapshot, queue, request, readMedia, update) {
+export async function syncSnapshot(snapshot, queue, request, readMedia, update, cachedAccount = null) {
   const {waJid} = snapshot;
   const displayPhone = waJid.endsWith('@lid') ? '' : waJid.split('@')[0];
-  let account;
-  try {
-    ({account} = await request('accounts/register', {waJid, displayPhone}));
-  } catch (error) {
-    if (!error.status || error.status >= 500) {
-      queue.enqueue(snapshot);
-      await queue.cacheMedia(readMedia);
+  let account = cachedAccount && cachedAccount.waJid === waJid && cachedAccount.status === 'active' && cachedAccount.id
+    ? cachedAccount : null;
+  if (!account) {
+    try {
+      ({account} = await request('accounts/register', {waJid, displayPhone}));
+    } catch (error) {
+      if (!error.status || error.status >= 500) {
+        queue.enqueue(snapshot);
+        await queue.cacheMedia(readMedia);
+      }
+      throw error;
     }
-    throw error;
+    if (account.waJid !== waJid) throw new Error('账号不匹配');
+    update(account.status);
+    if (account.status !== 'active') return;
   }
-  if (account.waJid !== waJid) throw new Error('账号不匹配');
-  update(account.status);
-  if (account.status !== 'active') return;
   queue.enqueue(snapshot);
   await queue.cacheMedia(readMedia);
   await queue.replay(account, request);
@@ -221,7 +270,7 @@ function emptyStatus(slot, slots) {
   };
 }
 
-export async function start({app, session, BrowserWindow, WebContentsView, ipcMain}, config = loadConfig()) {
+export async function start({app, session, BrowserWindow, WebContentsView, ipcMain, dialog}, config = loadConfig()) {
   await app.whenReady();
   const root = app.getPath('userData');
   const prefsFile = join(root, 'ui-prefs.json');
@@ -290,11 +339,17 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
   function observeChat(ctx, snapshot) {
     const {activeChat, waJid = ''} = snapshot;
     if (ctx.chat?.waJid === activeChat?.waJid && ctx.chat?.peerJid === activeChat?.peerJid && ctx.owner === waJid) return false;
-    if (ctx.owner !== waJid) ctx.drafts.cache.clear();
+    if (ctx.owner !== waJid) {
+      ctx.drafts.cache.clear();
+      ctx.threadsByPeer.clear();
+      ctx.account = null;
+      ctx.accountVerifiedAt = 0;
+    }
     ctx.owner = waJid;
     ctx.drafts.cancel();
     ctx.forceTranslateIds.clear();
-    setChat(ctx, activeChat ?? null);
+    const cached = activeChat && !activeChat.isGroup ? ctx.threadsByPeer.get(activeChat.peerJid) : null;
+    setChat(ctx, cached ? {...activeChat, threadId: cached.id, detectedLang: cached.detectedLang} : activeChat ?? null);
     return true;
   }
 
@@ -303,10 +358,21 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     if (!autoTranslate || !activeChat || activeChat.isGroup || ctx.queue?.waJid !== waJid) return;
     const {peerJid} = activeChat;
     const entries = cachedBubbleEntries(ctx.queue, peerJid, snapshot);
+    if (ctx.chat && !ctx.chat.detectedLang && ctx.chat.peerJid === peerJid) {
+      for (let i = snapshot.messages.length - 1; i >= 0; i--) {
+        const msg = snapshot.messages[i];
+        if (msg.peerJid !== peerJid || msg.dir !== 'in' || msg.deletedAt) continue;
+        const lang = ctx.queue.getTranslation(msg)?.sourceLang;
+        if (lang) {
+          ctx.chat.detectedLang = lang;
+          break;
+        }
+      }
+    }
     if (entries.length) await runWhatsApp(ctx.page, 'render', {waJid, peerJid, args: [entries]});
   }
 
-  async function poll(ctx) {
+  async function poll(ctx, verifyAccount = false) {
     const {page, status, request, controller, forceTranslateIds: forceMsgIds, chat: requestedChat} = ctx;
     ctx.forceTranslateIds = new Set();
     const snapshot = await runWhatsApp(page, 'read');
@@ -315,6 +381,9 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     if (waState !== 'ready' || waJid !== status.waJid) {
       ctx.queue?.close();
       ctx.queue = null;
+      ctx.account = null;
+      ctx.accountVerifiedAt = 0;
+      ctx.threadsByPeer.clear();
       update(ctx, {...emptyStatus(status.slot, slots), waState, waJid: waJid || ''});
     }
     observeChat(ctx, snapshot);
@@ -322,6 +391,9 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     ctx.queue ??= new LocalQueue(root, config.tradeKitOrigin, status.slot, waJid);
     await renderCached(ctx, snapshot);
     if (current !== ctx || ctx.owner !== waJid) return;
+    const reusableAccount = !verifyAccount && !forceMsgIds.size && ctx.account?.waJid === waJid
+      && ctx.account.status === 'active' && Date.now() - ctx.accountVerifiedAt < 10000
+      ? ctx.account : null;
     const account = await syncSnapshot(snapshot, ctx.queue, request, async source => {
       controller.signal.throwIfAborted();
       const bytes = await runWhatsApp(page, 'media', source);
@@ -330,16 +402,20 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       const lastError = accountStatus === 'pending' ? '待管理员审批' : accountStatus === 'disabled' ? '账号已停用' : '';
       if (lastError && status.accountStatus !== accountStatus) broadcast('syncNotice', lastError);
       update(ctx, {accountStatus, lastError});
-    });
+    }, reusableAccount);
     if (current !== ctx || ctx.owner !== waJid || !account) return;
+    if (!reusableAccount) {
+      ctx.account = account;
+      ctx.accountVerifiedAt = Date.now();
+    }
     update(ctx, {lastSyncAt: new Date().toISOString(), lastError: ''});
     if (!activeChat || activeChat.isGroup) return;
     const active = () => current === ctx && ctx.owner === waJid && ctx.chat?.peerJid === activeChat.peerJid;
     if (!active()) return;
     if (!ctx.chat.threadId) {
-      const thread = await findThread(request, account.id, activeChat.peerJid);
+      const thread = await findThread(request, account.id, activeChat.peerJid, ctx.threadsByPeer);
       if (!thread || !active()) return;
-      setChat(ctx, {...activeChat, threadId: thread.id, detectedLang: thread.detectedLang});
+      setChat(ctx, {...activeChat, threadId: thread.id, detectedLang: thread.detectedLang || ctx.chat.detectedLang});
     }
     if (!autoTranslate) return;
     const enabled = () => autoTranslate && active();
@@ -347,25 +423,42 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     const entries = await translateActive(request, ctx.chat, snapshot, enabled, {
       queue: ctx.queue, forceMsgIds,
       onForceFailure: () => broadcast('syncNotice', '消息重译失败，请稍后重试'),
+      onUpdate: partial => {
+        if (enabled()) void runWhatsApp(page, 'render', {waJid, peerJid: activeChat.peerJid, args: [partial]}).catch(() => {});
+      },
     });
+    if (ctx.chat?.threadId && active()) {
+      ctx.threadsByPeer.set(activeChat.peerJid, {id: ctx.chat.threadId, detectedLang: ctx.chat.detectedLang || ''});
+    }
     if (enabled()) await runWhatsApp(page, 'render', {waJid, peerJid: activeChat.peerJid, args: [entries]});
   }
 
-  async function refresh() {
+  async function refresh(verifyAccount = false) {
     const ctx = current;
     if (!ctx || ctx.page.isDestroyed() || ctx.page.isLoadingMainFrame()) return ctx?.status;
     if (ctx.running) {
       ctx.refreshPending = true;
+      if (verifyAccount) ctx.refreshVerify = true;
     } else {
       ctx.lastPoll = Date.now();
       ctx.refreshPending = false;
-      ctx.running = poll(ctx).catch(error => {
+      const shouldVerify = verifyAccount || Boolean(ctx.refreshVerify);
+      ctx.refreshVerify = false;
+      ctx.running = poll(ctx, shouldVerify).catch(error => {
         if (ctx !== current) return;
+        if (error.status) {
+          ctx.account = null;
+          ctx.accountVerifiedAt = 0;
+          if (error.status === 404 && ctx.chat?.peerJid) {
+            ctx.threadsByPeer.delete(ctx.chat.peerJid);
+            delete ctx.chat.threadId;
+          }
+        }
         if (ctx.status.lastError !== error.message) broadcast('syncNotice', error.message);
         update(ctx, {lastError: error.message, ...(error.status ? {accountStatus: 'unknown'} : {})});
       }).finally(() => {
         ctx.running = null;
-        if (current === ctx && ctx.refreshPending) void refresh();
+        if (current === ctx && ctx.refreshPending) void refresh(Boolean(ctx.refreshVerify));
       });
     }
     await ctx.running;
@@ -383,7 +476,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     try {
       page.focus?.();
       page.selectAll();
-      await new Promise(resolve => setTimeout(resolve, 35));
+      if (!await runWhatsApp(page, 'checkReplace', {...req, ...prep})) return;
       if (current !== ctx || !ctx.visible || !sendTranslateConfig.enabled
         || ctx.owner !== req.waJid || ctx.chat?.peerJid !== req.peerJid) return;
       await page.insertText(req.finalText);
@@ -399,13 +492,38 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     }
   }
 
+  async function translateOutgoing(ctx, job) {
+    let translatedText = '';
+    try {
+      if (sendTranslateConfig.enabled && typeof job.sourceText === 'string' && job.sourceText.length <= 16000
+        && Object.hasOwn(CHAT_TARGET_LANGUAGES, job.targetLang) && job.targetLang !== 'zh') {
+        const cached = ctx.drafts.takeCached(job);
+        const result = cached ?? await (ctx.drafts.takePending(job) ?? ctx.request('translate', {
+          mode: 'draft', text: job.sourceText, targetLang: job.targetLang, tone: job.tone,
+          includeBackTranslation: false, ...(job.threadId ? {threadId: job.threadId} : {}),
+        }));
+        translatedText = result.translatedText;
+        if (!cached) ctx.drafts.remember(job, translatedText);
+      }
+    } catch {
+      // The original stays on the page for an explicit retry.
+    }
+    if (current !== ctx || ctx.page.isDestroyed()) return;
+    if (!sendTranslateConfig.enabled || ctx.owner !== job.waJid) translatedText = '';
+    await runWhatsApp(ctx.page, 'outgoingResult', {id: job.id, translatedText}).catch(() => {});
+  }
+
   async function heartbeat(ctx, immediate = false) {
     const config = sendTranslateConfig;
     const lang = resolveDraftTargetLang(config, ctx.chat?.detectedLang);
-    const sendConfig = {...config, targetLangLabel: CHAT_TARGET_LANGUAGES[lang]};
+    const sendConfig = {...config, targetLangLabel: CHAT_TARGET_LANGUAGES[lang], resolvedLang: lang,
+      waJid: ctx.owner, peerJid: ctx.chat?.peerJid, threadId: ctx.chat?.threadId};
     const nativeCommit = typeof ctx.page.insertText === 'function' && typeof ctx.page.selectAll === 'function';
     const peek = await runWhatsApp(ctx.page, 'peek', {sendConfig, nativeCommit});
     if (!peek || current !== ctx) return;
+    for (const job of peek.outgoing || []) {
+      if (job.waJid === peek.waJid) void translateOutgoing(ctx, job);
+    }
     const switched = config === sendTranslateConfig && observeChat(ctx, peek);
     let queuedRetry = false;
     for (const item of peek.retranslateRequests) {
@@ -424,30 +542,52 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     }
     ctx.drafts.update(peek, config, ctx.chat, immediate);
     const elapsed = Date.now() - ctx.lastPoll;
+    const syncRev = peek.syncRevision ?? peek.revision;
     if (switched || queuedRetry || elapsed >= 10000 ||
-      ((ctx.revision !== peek.revision || ctx.waState !== peek.waState) && elapsed >= 300)) {
-      ctx.revision = peek.revision;
+      ((ctx.syncRevision !== syncRev || ctx.waState !== peek.waState) && elapsed >= 100)) {
+      ctx.syncRevision = syncRev;
       ctx.waState = peek.waState;
       if (switched && ctx.running && autoTranslate && ctx.queue?.waJid === peek.waJid) {
         const snapshot = await runWhatsApp(ctx.page, 'read');
         if (current === ctx && snapshot) await renderCached(ctx, snapshot);
       }
-      if (current === ctx) void refresh();
+      if (current === ctx) void refresh(elapsed >= 10000);
     }
   }
 
+  function wakeSoon(ctx, ms = 12) {
+    if (current !== ctx || ctx.wakeTimer) return;
+    ctx.wakeTimer = setTimeout(() => {
+      ctx.wakeTimer = null;
+      if (current === ctx && !ctx.page.isDestroyed() && !ctx.page.isLoadingMainFrame()) void tick(ctx);
+    }, ms);
+  }
+
   async function tick(ctx) {
+    if (ctx.ticking) {
+      ctx.tickPending = true;
+      return;
+    }
     clearTimeout(ctx.timer);
     ctx.timer = null;
+    ctx.ticking = true;
+    ctx.tickPending = false;
     try {
       if (!ctx.page.isLoadingMainFrame()) await heartbeat(ctx);
     } catch {
-      if (current === ctx && Date.now() - ctx.lastPoll >= 10000) void refresh();
+      if (current === ctx && Date.now() - ctx.lastPoll >= 10000) void refresh(true);
     } finally {
+      ctx.ticking = false;
       if (current === ctx) {
         clearTimeout(ctx.timer);
-        const fast = win.isVisible() && win.isFocused() && !win.isMinimized() && ctx.visible;
-        ctx.timer = setTimeout(() => void tick(ctx), fast ? 150 : 1500);
+        if (ctx.tickPending) {
+          ctx.tickPending = false;
+          ctx.timer = setTimeout(() => void tick(ctx), 10);
+        } else {
+          const shown = win.isVisible() && !win.isMinimized() && ctx.visible;
+          const delay = shown ? (win.isFocused() ? 80 : 350) : 1500;
+          ctx.timer = setTimeout(() => void tick(ctx), delay);
+        }
       }
     }
   }
@@ -457,6 +597,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     const ctx = current;
     current = null;
     clearTimeout(ctx.timer);
+    clearTimeout(ctx.wakeTimer);
     ctx.drafts.cancel();
     ctx.controller.abort();
     if (!win.isDestroyed()) win.contentView.removeChildView(ctx.view);
@@ -465,10 +606,23 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     else ctx.queue?.close();
   }
 
-  async function switchSlot(slot) {
-    if (!slots.includes(slot)) throw new Error('请选择已有账号分区');
+  async function hasOutgoing() {
+    if (!current || current.page.isDestroyed()) return false;
+    if (current.page.isLoadingMainFrame()) return true;
+    return runWhatsApp(current.page, 'hasOutgoing').catch(() => true);
+  }
+
+  async function switchSlot(slot, add = false) {
+    if (!add && !slots.includes(slot)) throw new Error('请选择已有账号分区');
     const ses = session.fromPartition(partitionForSlot(slot));
     await guardSession(ses);
+    if (await hasOutgoing()) {
+      throw new Error('还有消息待处理，请先完成发送或删除失败记录');
+    }
+    if (add) {
+      writeFileSync(slotFile, JSON.stringify([...slots, slot]));
+      slots.push(slot);
+    }
     detach();
     const view = new WebContentsView({webPreferences: {...securePreferences, session: ses}});
     view.setVisible(false);
@@ -477,6 +631,9 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     const ctx = {view, page, controller, status: emptyStatus(slot, slots), request: chatClient(tradeKitSession,
       config.tradeKitOrigin, controller.signal)};
     ctx.forceTranslateIds = new Set();
+    ctx.threadsByPeer = new Map();
+    ctx.account = null;
+    ctx.accountVerifiedAt = 0;
     ctx.lastPoll = 0;
     ctx.drafts = new DraftTranslateController(
       (path, body, signal) => chatClient(tradeKitSession, config.tradeKitOrigin, signal)(path, body),
@@ -499,11 +656,16 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     };
     page.on('render-process-gone', failed);
     page.on('dom-ready', () => applyZoom(page));
+    page.on('before-input-event', (_event, input) => {
+      if (input?.type === 'keyDown' && input.key === 'Enter' && !input.shift && !input.control && !input.alt && !input.meta) {
+        wakeSoon(ctx, 12);
+      }
+    });
     page.on('did-finish-load', () => {
       if (current !== ctx) return;
       applyZoom(page);
       ctx.drafts.cancel();
-      void refresh();
+      void refresh(true);
       void tick(ctx);
     });
     void page.loadURL(waOrigin).catch(failed);
@@ -528,13 +690,10 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       broadcast('activeChat', current.chat);
     },
     getStatus: () => current.status,
-    refreshSync: () => current.status.waState === 'error' ? switchSlot(current.status.slot) : refresh(),
+    refreshSync: () => current.status.waState === 'error' ? switchSlot(current.status.slot) : refresh(true),
     switchSlot,
     addSlot() {
-      const slot = randomUUID();
-      writeFileSync(slotFile, JSON.stringify([...slots, slot]));
-      slots.push(slot);
-      return switchSlot(slot);
+      return switchSlot(randomUUID(), true);
     },
     async fillComposer(input) {
       const {page, chat, visible} = current;
@@ -588,6 +747,28 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       }
       if (enabled) await refresh();
     },
+  });
+  let checkingClose = false;
+  let canClose = false;
+  win.on('close', async event => {
+    if (canClose) return;
+    event.preventDefault();
+    if (checkingClose) return;
+    checkingClose = true;
+    try {
+      if (await hasOutgoing()) {
+        const choice = await dialog.showMessageBox(win, {
+          type: 'warning', buttons: ['返回聊天', '仍然退出'], defaultId: 0, cancelId: 0,
+          message: '还有消息待处理', detail: '退出后，未发出的文字和失败记录不会保留。',
+        });
+        if (choice.response !== 1) return;
+      }
+      canClose = true;
+      if (!win.isDestroyed()) win.close();
+    } finally {
+      canClose = false;
+      checkingClose = false;
+    }
   });
   win.once('closed', () => {
     detach();

@@ -1,5 +1,6 @@
 import {isSameOriginUrl} from '../src/chat-desktop-bridge.ts';
 import {waOrigin} from './boundaries.mjs';
+import {createOutbox, quoteWarning} from './outbox.mjs';
 
 // These functions run in the page world. Only data is serialized into their arguments.
 function whatsAppContext() {
@@ -350,13 +351,15 @@ function watchWhatsApp() {
   const WATCH_KEY = Symbol.for('TradeKit.waWatch.v1');
   if (window[WATCH_KEY]) return window[WATCH_KEY];
   const state = {
-    revision: 1, draftRevision: 0, installed: false, isComposing: false, lastWaJid: '', lastPeerJid: '',
+    revision: 1, syncRevision: 1, draftRevision: 0, installed: false, isComposing: false, lastWaJid: '', lastPeerJid: '',
     retranslateQueue: [], sendConfig: {enabled: true, targetLangLabel: '英语'}, retryNonce: 0,
     barState: {
       status: 'idle', waJid: '', peerJid: '', sourceText: '', translatedText: '', editedText: null,
       targetLangLabel: '英语', latencyMs: null, error: '', bypassedSourceText: '', editing: false, sendWhenReady: null,
     },
     peek: peekWhatsApp, renderFloatingBar, requestRetranslation, prepareReplace, confirmSend, finishReplace,
+    outgoingResult: result => outbox.complete(result), hasOutgoing: () => outbox.hasWork(),
+    checkReplace: input => checkReplace(input),
   };
   const bar = state.barState;
   let element;
@@ -366,6 +369,9 @@ function watchWhatsApp() {
   let useNativeCommit = false;
   let bypassReturnOnce = false;
   let replacing = false;
+  let preparedBox;
+  let lastInput = 0;
+  let darkMode = Boolean(document.body?.classList?.contains('dark'));
   let sendSeq = 0;
   const normalize = text => String(text ?? '').replace(/[\u200b\ufeff]/g, '').replace(/\r\n?/g, '\n').trim();
   const composerText = box => normalize(box?.innerText ?? box?.textContent);
@@ -390,6 +396,7 @@ function watchWhatsApp() {
 
   function abortReplace() {
     sendSeq++;
+    preparedBox = null;
     replacing = false;
     commitRequest = null;
     bypassReturnOnce = false;
@@ -460,6 +467,7 @@ function watchWhatsApp() {
     cancelSend();
     const mySeq = ++sendSeq;
     replacing = true;
+    preparedBox = cur.box;
     hide();
     bar.status = 'idle';
     bar.editedText = null;
@@ -477,6 +485,13 @@ function watchWhatsApp() {
       selection?.selectAllChildren?.(cur.box);
     }
     return {ok: true, seq: mySeq, revision: state.draftRevision};
+  }
+
+  function checkReplace(input) {
+    const cur = current();
+    return replacing && preparedBox === cur.box && sendSeq === input.seq && state.draftRevision === input.revision
+      && state.sendConfig.enabled && !state.isComposing && matches(cur, input)
+      && (!document.activeElement || within(cur.box, document.activeElement));
   }
 
   async function confirmSend(input) {
@@ -517,6 +532,7 @@ function watchWhatsApp() {
   function finishReplace(seq) {
     bypassReturnOnce = false;
     if (sendSeq === seq) {
+      preparedBox = null;
       replacing = false;
       bar.sourceText = composerText(findComposer());
       state.draftRevision++;
@@ -603,38 +619,75 @@ function watchWhatsApp() {
     })();
   }
 
+  function clearSubmitted(cur) {
+    const {box} = cur;
+    box.focus();
+    if (box !== findComposer() || !matches(cur, current())) return false;
+    if (typeof document.execCommand === 'function') {
+      const selection = window.getSelection?.();
+      if (!selection || !within(box, document.activeElement)) return false;
+      selection.selectAllChildren(box);
+      document.execCommand('delete', false);
+    } else {
+      box.textContent = '';
+      box.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'deleteContentBackward'}));
+    }
+    if (composerText(box)) return false;
+    reset();
+    bar.sourceText = '';
+    state.revision++;
+    state.syncRevision++;
+    return true;
+  }
+
+  function mount(footer, node, panel = false) {
+    const style = window.getComputedStyle?.(footer);
+    const parent = window.getComputedStyle?.(footer.parentNode);
+    const absolute = style?.position === 'absolute' || style?.position === 'fixed';
+    if (absolute) {
+      let dock = footer.querySelector?.('[data-tk-dock]');
+      if (!dock) {
+        dock = document.createElement('div');
+        dock.setAttribute('data-tk-dock', '1');
+        dock.style.cssText = 'position:absolute;left:12px;right:12px;bottom:100%;z-index:200;';
+        footer.appendChild(dock);
+      }
+      if (panel) dock.prepend(node);
+      else dock.appendChild(node);
+      return;
+    }
+    node.style.cssText += ';position:relative;z-index:200;flex:0 0 auto;min-width:0;margin:4px 12px 0;'
+      + (style?.order && style.order !== '0' ? 'order:' + style.order + ';' : '');
+    const anchor = panel && element?.isConnected ? element : footer;
+    anchor.insertAdjacentElement(parent?.flexDirection === 'column-reverse' ? 'afterend' : 'beforebegin', node);
+  }
+
+  const outbox = createOutbox(whatsAppContext, () => state.sendConfig, clearSubmitted, mount);
+
   function draw() {
     const footer = document.querySelector('#main footer');
     if (!footer?.parentNode) return;
     hide();
-    const dark = document.body?.classList?.contains('dark');
+    const dark = Boolean(document.body?.classList?.contains('dark'));
     const create = (tag, text, css) => {
       const el = document.createElement(tag);
       el.textContent = text;
       el.style.cssText = css;
       return el;
     };
-    const line = 'display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;justify-content:space-between;margin-top:6px;';
-    const body = 'white-space:pre-wrap;overflow-wrap:anywhere;max-height:120px;overflow-y:auto;cursor:text;font-size:14.5px;line-height:1.48;';
+    const line = 'display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;justify-content:space-between;margin-top:4px;';
+    const body = 'white-space:pre-wrap;overflow-wrap:anywhere;max-height:120px;overflow-y:auto;cursor:text;font-size:13.5px;line-height:1.5;';
     const idleBorder = dark ? 'rgba(255,255,255,.12)' : 'rgba(11,20,26,.12)';
-    const activeBorder = dark ? '#25d366' : '#15803d';
-    const footerStyle = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(footer) : null;
-    const parentStyle = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(footer.parentNode) : null;
-    const absoluteFooter = footerStyle?.position === 'absolute' || footerStyle?.position === 'fixed';
-    const orderCss = !absoluteFooter && footerStyle?.order && footerStyle.order !== '0'
-      ? 'order:' + footerStyle.order + ';' : '';
-    const mountCss = absoluteFooter
-      ? 'position:absolute;left:12px;right:12px;bottom:calc(100% + 4px);z-index:200;'
-      : 'position:relative;z-index:200;flex:0 0 auto;min-width:0;margin:4px 12px 0;' + orderCss;
-    element = create('div', '', mountCss + 'box-sizing:border-box;padding:11px 16px 9px;'
-      + 'border-radius:18px 18px 8px 8px;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;'
+    const activeBorder = dark ? '#60a5fa' : '#1d4ed8';
+    element = create('div', '', 'box-sizing:border-box;padding:8px 16px;'
+      + 'border-radius:16px 16px 0 0;font:13.5px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;'
       + (dark
         ? 'background:#202c33;color:#e9edef;border:1px solid ' + idleBorder + ';box-shadow:0 2px 12px rgba(0,0,0,.28)'
         : 'background:#ffffff;color:#111b21;border:1px solid ' + idleBorder + ';box-shadow:0 2px 10px rgba(11,20,26,.08)'));
     element.setAttribute('data-tk-floating-bar', '1');
-    const row = create('div', '', line + 'font-size:12px;color:' + (dark ? '#8696a0' : '#667781'));
+    const row = create('div', '', line + 'font-size:12px;color:' + (dark ? '#c0ccd4' : '#52626d'));
     const button = (label, onClick) => {
-      const btn = create('button', label, 'color:inherit;background:none;border:0;padding:2px 6px;border-radius:6px;cursor:pointer;font:inherit');
+      const btn = create('button', label, 'color:inherit;background:none;border:0;padding:4px 8px;border-radius:6px;cursor:pointer;font:inherit');
       btn.type = 'button';
       btn.addEventListener('mousedown', e => e.preventDefault());
       btn.addEventListener('click', onClick);
@@ -649,8 +702,9 @@ function watchWhatsApp() {
       preview.setAttribute('role', 'button');
       preview.setAttribute('aria-label', '点击修改译文');
       const duration = Number.isFinite(bar.latencyMs) ? ' · ' + (bar.latencyMs / 1000).toFixed(1) + '秒' : '';
-      const hintText = label + duration + ' · ' + (bar.editedText !== null ? '已修改' : '点这里可改译文') + ' · 回车发送';
-      const hint = create('span', hintText, '');
+      const warning = quoteWarning(bar.sourceText, text, state.sendConfig.resolvedLang);
+      const hintText = warning || (label + duration + ' · ' + (bar.editedText !== null ? '已修改' : '点这里可改译文') + ' · 回车发送');
+      const hint = create('span', hintText, warning ? 'color:' + (dark ? '#ffcb87' : '#92400e') : '');
       const edit = () => {
         bar.editing = true;
         editor = create('textarea', '', body + 'width:100%;box-sizing:border-box;border:0;outline:none;padding:0;margin:0;resize:none;color:inherit;background:transparent;font:inherit');
@@ -709,13 +763,7 @@ function watchWhatsApp() {
       state.revision++;
     });
     element.appendChild(row);
-    if (absoluteFooter && typeof footer.appendChild === 'function') {
-      footer.appendChild(element);
-    } else if (!absoluteFooter && parentStyle?.flexDirection === 'column-reverse') {
-      footer.insertAdjacentElement('afterend', element);
-    } else {
-      footer.insertAdjacentElement('beforebegin', element);
-    }
+    mount(footer, element);
   }
 
   function renderFloatingBar(payload) {
@@ -742,25 +790,34 @@ function watchWhatsApp() {
     if (bar.status === 'error') cancelSend();
     if (bar.status === 'ready' && pending(cur)) {
       cancelSend();
+      if (quoteWarning(cur.sourceText, bar.translatedText, state.sendConfig.resolvedLang)) return draw();
       replaceComposerAndSend(cur, bar.translatedText);
       return;
     }
     draw();
   }
 
-  function onKeyDown(e) {
+  function onKeyDown(e, clicked = false) {
     if (bypassReturnOnce && e.key === 'Enter') {
       bypassReturnOnce = false;
       return;
     }
     const editing = bar.editing && editor && e.target === editor && editor.isConnected !== false;
-    if (replacing && e.isTrusted === true && (editing || within(findComposer(), e.target))) {
+    if (replacing && e.isTrusted === true && (clicked || editing || within(findComposer(), e.target))) {
+      if (clicked || e.key === 'Enter') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
       abortReplace();
       cancelSend();
       return;
     }
     if (e.isTrusted !== true || state.sendConfig.enabled !== true) return;
     if (e.isComposing || e.keyCode === 229 || state.isComposing) {
+      if (clicked) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
       if (editing || within(findComposer(), e.target)) cancelSend();
       return;
     }
@@ -771,10 +828,17 @@ function watchWhatsApp() {
       findComposer()?.focus();
       return;
     }
-    if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (!clicked && (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey)) return;
+    if (!clicked && !editing && document.querySelector('#main [role="listbox"]')) return;
     const cur = current();
-    if ((!within(cur.box, e.target) && !(editing && editor === e.target)) || !cur.peerJid || !cur.waJid
-      || !hasChinese(cur.sourceText) || bar.bypassedSourceText === cur.sourceText) return;
+    if ((!clicked && !within(cur.box, e.target) && !(editing && editor === e.target)) || !cur.box
+      || !cur.peerJid || !cur.waJid || !cur.sourceText) return;
+    if (!hasChinese(cur.sourceText) || bar.bypassedSourceText === cur.sourceText) {
+      if (e.repeat || !outbox.submit(cur, cur.sourceText, false, true)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
     e.preventDefault();
     e.stopImmediatePropagation();
     if (e.repeat) return;
@@ -783,6 +847,14 @@ function watchWhatsApp() {
       draw();
       return;
     }
+    const edited = editing ? editor.value.trim() : bar.editedText;
+    if (edited === '') return;
+    const text = bar.status === 'ready' && matches(bar, cur) ? edited ?? bar.translatedText : '';
+    if (text && quoteWarning(cur.sourceText, text, state.sendConfig.resolvedLang)) {
+      if (editing) editor.blur?.();
+      return;
+    }
+    if (outbox.submit(cur, text, edited != null)) return;
     if (editing) {
       if (matches(bar, cur)) replaceComposerAndSend(cur, editor.value.trim());
       return;
@@ -806,8 +878,12 @@ function watchWhatsApp() {
       chats.on?.('change:active', () => {
         reset();
         state.revision++;
+        state.syncRevision++;
       });
-      all.on?.('add', () => state.revision++);
+      all.on?.('add', () => {
+        state.revision++;
+        state.syncRevision++;
+      });
     } catch {
       // A periodic snapshot still runs if the page changes its event API.
     }
@@ -826,12 +902,17 @@ function watchWhatsApp() {
       if (replacing || (!within(findComposer(), e.target) && e.target !== editor)) return;
       if (e.isComposing === false) state.isComposing = false;
       if (e.target === editor) return;
+      lastInput = Date.now();
       cancelSend();
       current();
       if (e.isComposing) state.isComposing = true;
       state.revision++;
     }, true);
-    (typeof window.addEventListener === 'function' ? window : document).addEventListener('keydown', onKeyDown, true);
+    const events = typeof window.addEventListener === 'function' ? window : document;
+    events.addEventListener('keydown', onKeyDown, true);
+    events.addEventListener('click', e => {
+      if (e.isTrusted && within(findSendButton(), e.target)) onKeyDown(e, true);
+    }, true);
   }
 
   function peekWhatsApp(sendConfig, nativeCommit = false) {
@@ -842,21 +923,29 @@ function watchWhatsApp() {
       const prev = state.sendConfig;
       if (prev.enabled !== sendConfig.enabled || prev.tone !== sendConfig.tone || prev.targetLang !== sendConfig.targetLang) reset();
       state.sendConfig = {...sendConfig, targetLangLabel: sendConfig.targetLangLabel || '英语'};
+      if (prev.enabled !== sendConfig.enabled) outbox.draw();
     }
     if (waState !== 'ready') {
       reset();
       state.lastWaJid = state.lastPeerJid = '';
       state.retranslateQueue.length = 0;
-      return {waState, waJid: '', activeChat: null, revision: state.revision, composerText: '', isComposing: false,
+      return {waState, waJid: '', activeChat: null, revision: state.revision, syncRevision: state.syncRevision, composerText: '', isComposing: false,
         bypassed: false, urgentSend: false, retryNonce: state.retryNonce, retranslateRequests: [], commitRequest: null};
     }
     installWatcher(context);
     const cur = current(context);
+    const outgoing = outbox.peek(cur.waJid);
     if (state.sendConfig.enabled && tooLong(cur.sourceText) && hasChinese(cur.sourceText)
       && cur.sourceText !== bar.bypassedSourceText && !element?.isConnected) draw();
     const waiting = Boolean(bar.sendWhenReady);
     const urgentSend = pending(cur);
     if (waiting && !urgentSend && bar.status === 'loading') draw();
+    const dark = Boolean(document.body?.classList?.contains('dark'));
+    if (dark !== darkMode) {
+      darkMode = dark;
+      if (element && !bar.editing) draw();
+      outbox.draw();
+    }
     if (element?.isConnected === false && bar.status !== 'idle') draw();
     let drainedCommit = null;
     if (commitRequest) {
@@ -867,8 +956,9 @@ function watchWhatsApp() {
       }
     }
     return {
-      waState, waJid: cur.waJid, activeChat: context.activeChat, revision: state.revision, draftRevision: state.draftRevision,
+      waState, waJid: cur.waJid, activeChat: context.activeChat, revision: state.revision, syncRevision: state.syncRevision, draftRevision: state.draftRevision,
       composerText: tooLong(cur.sourceText) ? '' : cur.sourceText, isComposing: state.isComposing,
+      outgoing, inputAge: lastInput ? Math.max(0, Date.now() - lastInput) : 0,
       bypassed: Boolean(cur.sourceText && cur.sourceText === bar.bypassedSourceText), urgentSend,
       retryNonce: state.retryNonce, retranslateRequests: state.retranslateQueue.splice(0), commitRequest: drainedCommit,
     };
@@ -877,6 +967,9 @@ function watchWhatsApp() {
   return state;
 }
 
+const watchInstalled = new WeakSet();
+const WATCH_BOOT_SENTINEL = '__tk_watch_boot__';
+
 export async function runWhatsApp(page, action, data) {
   if (page.isDestroyed() || page.isLoadingMainFrame() || !isSameOriginUrl(page.mainFrame.url, waOrigin)) {
     throw new Error('WhatsApp 尚未就绪');
@@ -884,6 +977,7 @@ export async function runWhatsApp(page, action, data) {
   const argument = JSON.stringify(data);
   const guard = 'location.origin === ' + JSON.stringify(waOrigin);
   let script;
+  let fastCall = '';
   if (action === 'read' || action === 'media') {
     script = 'return (' + readWhatsApp + ')(' + argument + ')';
   } else if (action === 'render' || action === 'fill' || action === 'prepareFill' || action === 'verifyFill') {
@@ -897,20 +991,38 @@ export async function runWhatsApp(page, action, data) {
       'return {ok:false,reason:"当前会话已切换"};' +
       'return (' + apply + ')(...(input.args || []));';
   } else if (action === 'peek') {
+    fastCall = 'const input = ' + argument + '; return w.peek(input?.sendConfig, Boolean(input?.nativeCommit));';
     script = 'const input = ' + argument + '; return watchWhatsApp().peek(input?.sendConfig, Boolean(input?.nativeCommit));';
   } else if (action === 'floatingBar') {
+    fastCall = 'return w.renderFloatingBar(' + argument + ');';
     script = 'return watchWhatsApp().renderFloatingBar(' + argument + ');';
+  } else if (action === 'outgoingResult' || action === 'hasOutgoing' || action === 'checkReplace') {
+    fastCall = 'return w.' + action + '(' + (argument ?? '') + ');';
+    script = 'return watchWhatsApp().' + action + '(' + (argument ?? '') + ');';
   } else if (action === 'prepareReplace') {
+    fastCall = 'return w.prepareReplace(' + argument + ');';
     script = 'return watchWhatsApp().prepareReplace(' + argument + ');';
   } else if (action === 'confirmSend') {
+    fastCall = 'return w.confirmSend(' + argument + ');';
     script = 'return watchWhatsApp().confirmSend(' + argument + ');';
   } else if (action === 'finishReplace') {
+    fastCall = 'return w.finishReplace(' + argument + ');';
     script = 'return watchWhatsApp().finishReplace(' + argument + ');';
   } else {
     throw new Error('操作无效');
   }
+  if (fastCall && watchInstalled.has(page.mainFrame)) {
+    const fastScript = guard + ' ? (async () => { const w = window[Symbol.for("TradeKit.waWatch.v1")]; if (!w) return '
+      + JSON.stringify(WATCH_BOOT_SENTINEL) + '; ' + fastCall + ' })() : null';
+    const fastResult = await page.mainFrame.executeJavaScript(fastScript, false);
+    if (fastResult !== WATCH_BOOT_SENTINEL) return fastResult;
+    watchInstalled.delete(page.mainFrame);
+  }
   const helpers = [whatsAppContext, connectionState, findComposer];
   if (action === 'fill') helpers.push(prepareFillComposer);
-  if (['peek', 'floatingBar', 'render', 'prepareReplace', 'confirmSend', 'finishReplace'].includes(action)) helpers.push(watchWhatsApp);
-  return page.mainFrame.executeJavaScript(guard + ' ? (async () => {' + helpers.join('\n') + '\n' + script + '})() : null', false);
+  if (['peek', 'floatingBar', 'render', 'prepareReplace', 'confirmSend', 'finishReplace',
+    'outgoingResult', 'hasOutgoing', 'checkReplace'].includes(action)) helpers.push(quoteWarning, createOutbox, watchWhatsApp);
+  const result = await page.mainFrame.executeJavaScript(guard + ' ? (async () => {' + helpers.join('\n') + '\n' + script + '})() : null', false);
+  if (fastCall && result !== null) watchInstalled.add(page.mainFrame);
+  return result;
 }

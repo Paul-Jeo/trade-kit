@@ -11,6 +11,12 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 
+function resetOpenAI() {
+  for (const key of Object.keys(process.env)) {
+    if (/^QUOTE_CHAT_(OPENAI_|MT_MODEL|SUGGEST_MODEL)/.test(key)) delete process.env[key];
+  }
+}
+
 async function listen(server: Server | SecureServer) {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -27,6 +33,7 @@ async function stop(server: Server | SecureServer) {
 test("chat translation uses isolated PostgreSQL and local mock providers only", async t => {
   const tmp = await mkdtemp(join(tmpdir(), "trade-chat-translation-"));
   const env = { ...process.env };
+  resetOpenAI();
   const bin = process.env.QUOTE_PG_BIN || "/opt/homebrew/opt/postgresql@17/bin";
   const cluster = join(tmp, "db");
   const probe = createServer();
@@ -37,6 +44,7 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
   const routed: { url?: string; host?: string; auth?: string; key?: string | string[]; relay?: string | string[] }[] = [];
   const prompts: { system: string; user: string; back: boolean; budget?: number }[] = [];
   const fallback: string[] = [];
+  const fallbackModels: string[] = [];
   let status = 200;
   let answer = { translatedText: "请报价", sourceLang: " EN ", backTranslation: "" };
   let onCall: (() => Promise<void>) | undefined;
@@ -57,7 +65,9 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
     let body = "";
     req.setEncoding("utf8");
     for await (const chunk of req) body += chunk;
-    fallback.push(JSON.parse(body).messages[1].content);
+    const data = JSON.parse(body);
+    fallback.push(data.messages[1].content);
+    fallbackModels.push(data.model);
     if (req.headers.authorization !== "Bearer fake-fallback" || req.url !== "/chat/completions") res.statusCode = 401;
     res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }));
   });
@@ -346,6 +356,263 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       assert.equal((await store.pool.query("SELECT * FROM translation_budgets")).rowCount, 0);
     });
 
+    await t.test("Bailian and compatible translation routes share only validated translations", async t => {
+      const configPath = join(tmp, "chat-openai-config.json");
+      const calls: {
+        model: string; messages: { role: string; content: string }[]; enable_thinking?: boolean;
+        translation_options?: { source_lang: string; target_lang: string; domains: string; terms?: object[] };
+        response_format?: object;
+      }[] = [];
+      let mtStatus = 200, generalStatus = 200;
+      let mt = "Bottle cap", general = "Cap";
+      let thinkingError = false;
+      let during: (() => Promise<void>) | undefined;
+      const server = createServer(async (req, res) => {
+        let body = "";
+        req.setEncoding("utf8");
+        for await (const chunk of req) body += chunk;
+        const data = JSON.parse(body);
+        calls.push(data);
+        assert.equal(req.headers.authorization, "Bearer local-key");
+        assert.equal(req.url, "/v1/chat/completions");
+        await during?.();
+        if (thinkingError && "enable_thinking" in data) return res.writeHead(400).end("Unknown enable_thinking");
+        const isMT = !!data.translation_options;
+        res.writeHead(isMT ? mtStatus : generalStatus).end(JSON.stringify({
+          choices: [{ message: { content: isMT ? mt : general } }],
+        }));
+      });
+      const baseUrl = "http://127.0.0.1:" + await listen(server) + "/v1///";
+      t.after(async () => {
+        await stop(server);
+        resetOpenAI();
+        await rm(configPath, { force: true });
+      });
+      await writeFile(configPath, JSON.stringify({ apiKey: "file-key", baseUrl, mtModel: "qwen-mt-flash" }));
+      process.env.QUOTE_CHAT_OPENAI_API_KEY = "local-key";
+      const preview = { ...draft, text: "瓶盖", includeBackTranslation: false };
+      const updateTerms = async (text: string) => store.pool.query("UPDATE workspace_state SET data=$2 WHERE workspace_id=$1",
+        [workspaceId, { glossary: [{ source: "瓶盖", text, scope: "term", language: "en" },
+          { source: "瓶盖", text: "nắp chai", scope: "term", language: "vi" }] }]);
+      await updateTerms("bottle cap");
+      const before = routed.length;
+      during = () => delay(75);
+      const [first, second] = await Promise.all([translate(a, preview), translate(b, preview)]);
+      during = undefined;
+      assert.equal(first.provider, "qwen-mt");
+      assert.equal(first.sourceLang, "zh");
+      assert.equal(second.translatedText, mt);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].model, "qwen-mt-flash");
+      assert.deepEqual(calls[0].messages, [{ role: "user", content: "瓶盖" }]);
+      assert.equal(calls[0].translation_options?.source_lang, "auto");
+      assert.equal(calls[0].translation_options?.target_lang, "English");
+      assert.deepEqual(calls[0].translation_options?.terms, [{ source: "瓶盖", target: "bottle cap" }]);
+      assert.deepEqual(await translate(b, preview), { ...first, cached: true, provider: "cache", latencyMs: 0 });
+      const contextual = { ...preview, threadId };
+      await translate(a, contextual);
+      await translate(b, contextual, 404);
+      assert.equal(calls.length, 2);
+      assert.deepEqual(calls[1].messages, calls[0].messages);
+      await updateTerms("closure");
+      mt = "Closure";
+      assert.equal((await translate(b, preview)).translatedText, mt);
+      assert.equal(calls.length, 3);
+      mt = "Nắp chai";
+      const vi = { ...preview, tone: "formal", targetLang: "vi" };
+      assert.equal((await translate(a, vi)).provider, "qwen-mt");
+      assert.equal(calls.at(-1)?.translation_options?.target_lang, "Vietnamese");
+      assert.match(calls.at(-1)!.translation_options!.domains, /外贸 B2B.*正式/);
+      assert.deepEqual(calls.at(-1)?.translation_options?.terms, [{ source: "瓶盖", target: "nắp chai" }]);
+      const incoming = { ...message, messageId: rows[2].id };
+      const changeMessage = (i: number, bodyText: string) => sync([{ ...input[i], bodyText }]);
+      await changeMessage(2, "Giá nắp chai");
+      mt = "瓶盖价格";
+      assert.equal((await translate(a, incoming)).sourceLang, "vi");
+      assert.deepEqual(calls.at(-1)?.translation_options?.terms, [{ source: "nắp chai", target: "瓶盖" }]);
+      mt = "瓶盖的价格";
+      assert.equal((await translate(a, { ...incoming, force: true })).translatedText, mt);
+      await changeMessage(4, "Giá nắp chai");
+      const refreshed = await translate(a, { ...message, messageId: rows[4].id });
+      assert.equal(refreshed.provider, "cache");
+      assert.equal(refreshed.translatedText, mt);
+      assert.equal((await records())[4].translated_text, mt);
+      await changeMessage(4, "请报价");
+      const english = { ...message, messageId: rows[4].id, targetLang: "en" };
+      mt = "Please quote";
+      await translate(a, english);
+      mt = "Please send a quote";
+      assert.equal((await translate(a, { ...english, force: true })).translatedText, mt);
+      assert.equal((await translate(a, english)).translatedText, mt);
+      assert.equal((await translate(b, { ...preview, text: "请报价" })).translatedText, mt);
+      assert.equal(routed.length, before);
+
+      for (const [text, sourceLang] of [["本日発送します", "ja"], ["안녕하세요", "ko"], ["مرحبا", "ar"],
+        ["Здравствуйте", "ru"], ["สวัสดี", "th"], ["Hola", "es"], ["Bonjour", "fr"], ["Danke", "de"],
+        ["Olá", "pt"], ["Berapa harga", "id"]]) {
+        mt = "Hello";
+        assert.equal((await translate(b, { ...preview, text })).sourceLang, sourceLang);
+      }
+      const { translateDraft } = await import("./translate.ts");
+      const controller = new AbortController();
+      const shared = { mode: "draft", targetLang: "en", text: "问好", includeBackTranslation: false } as const;
+      const startCalls = calls.length;
+      during = async () => {
+        await delay(80);
+        controller.abort();
+        await delay(20);
+      };
+      const user = { id: aId, name: "Alice", role: "member" } as const;
+      const [, remaining] = await Promise.all([
+        assert.rejects(translateDraft(user, shared, controller.signal), { status: 409 }),
+        translateDraft(user, shared),
+      ]);
+      assert.equal(remaining.provider, "qwen-mt");
+      assert.equal(calls.length, startCalls + 1);
+      during = undefined;
+
+      for (const code of [503, 429, 200]) {
+        mtStatus = code;
+        mt = "Cap 瓶盖";
+        const result = await translate(b, { ...preview, text: "瓶盖 " + code });
+        assert.equal(result.provider, "qwen");
+        assert.equal(result.translatedText, general);
+        assert.equal(calls.at(-1)?.model, "qwen3.7-flash");
+        assert.equal(calls.at(-1)?.enable_thinking, false);
+        assert.equal(calls.at(-1)?.response_format, undefined);
+        assert.match(calls.at(-1)!.messages[0].content, /纯译文/);
+      }
+      generalStatus = 503;
+      answer = { translatedText: "Please quote", sourceLang: "zh", backTranslation: "" };
+      assert.equal((await translate(b, { ...preview, text: "请重新报价" })).provider, "gemini");
+      generalStatus = 200;
+      general = mt = answer.translatedText = "明天发货";
+      assert.equal((await translate(b, { ...preview, text: mt }, 502)).error, "译文未完成或仍含中文，请重新翻译");
+      mt = "明日発送";
+      assert.equal((await translate(b, { ...preview, text: "明天发货", targetLang: "ja" })).provider, "qwen-mt");
+      mt = "500ml FOB Qingdao";
+      assert.equal((await translate(b, { ...preview, text: mt })).sourceLang, "en");
+      assert.ok(!("terms" in calls.at(-1)!.translation_options!));
+      general = JSON.stringify({ translatedText: "Bottle cap", sourceLang: "zh", backTranslation: "瓶盖" });
+      assert.equal((await translate(b, { ...preview, includeBackTranslation: true })).backTranslation, "瓶盖");
+      assert.deepEqual(calls.at(-1)?.response_format, { type: "json_object" });
+      assert.equal(calls.at(-1)?.enable_thinking, false);
+
+      process.env.QUOTE_CHAT_MT_MODEL = "off";
+      process.env.QUOTE_CHAT_OPENAI_MODEL = "custom";
+      thinkingError = true;
+      general = "New cap";
+      const start = calls.length;
+      assert.equal((await translate(b, preview)).provider, "openai");
+      await translate(b, { ...preview, text: "瓶盖第二款" });
+      process.env.QUOTE_CHAT_OPENAI_MODEL = "another";
+      await translate(b, preview);
+      assert.deepEqual(calls.slice(start).map(c => c.enable_thinking), [false, undefined, undefined, false, undefined]);
+      resetOpenAI();
+      process.env.QUOTE_CHAT_OPENAI_API_KEY = "local-key";
+      mt = "Ship tomorrow";
+      during = async () => { await request(approval, admin, { status: "active", memberId: bId }); };
+      await translate(a, { ...contextual, text: "明天出货" }, 404);
+      await request(approval, admin, { status: "active", memberId: aId });
+      assert.equal((await store.pool.query("SELECT * FROM translation_budgets")).rowCount, 0);
+    });
+
+    await t.test("ordinary translation finishing after force cannot overwrite the new message or cache", async t => {
+      let release!: () => void;
+      const paused = new Promise<void>(resolve => { release = resolve; });
+      let calls = 0;
+      const server = createServer(async (req, res) => {
+        req.resume();
+        const first = ++calls === 1;
+        if (first) await paused;
+        res.end(JSON.stringify({ choices: [{ message: { content: first ? "Old quote" : "New quote" } }] }));
+      });
+      t.after(async () => { resetOpenAI(); await stop(server); });
+      process.env.QUOTE_CHAT_OPENAI_API_KEY = "offline";
+      process.env.QUOTE_CHAT_OPENAI_BASE_URL = "http://127.0.0.1:" + await listen(server);
+      const text = "请更新这份报价";
+      await sync([{ ...input[4], bodyText: text }]);
+      const incoming = { ...message, messageId: rows[4].id, targetLang: "en" };
+      const started = once(server, "request", { signal: AbortSignal.timeout(5000) });
+      const slow = translate(a, incoming);
+      try {
+        await started;
+        assert.equal((await translate(a, { ...incoming, force: true })).translatedText, "New quote");
+        assert.equal((await records())[4].translated_text, "New quote");
+      } finally {
+        release();
+      }
+      assert.equal((await slow).translatedText, "New quote");
+      assert.equal((await records())[4].translated_text, "New quote");
+      assert.equal((await translate(a, incoming)).translatedText, "New quote");
+      assert.equal((await translate(b, { ...draft, text, includeBackTranslation: false })).translatedText, "New quote");
+      assert.equal(calls, 2);
+    });
+
+    await t.test("truncated MT and Qwen quotes fall through without caching fragments", async t => {
+      const calls: string[] = [];
+      const full = "USD 100 per unit, freight excluded.";
+      let complete = false;
+      const server = createServer(async (req, res) => {
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        const { model } = JSON.parse(body);
+        calls.push(model);
+        const ok = complete && model !== "qwen-mt-flash";
+        res.end(JSON.stringify({ choices: [{
+          finish_reason: ok ? "stop" : "length", message: { content: ok ? full : "USD 1" },
+        }] }));
+      });
+      const key = process.env.GEMINI_API_KEY!;
+      t.after(async () => { resetOpenAI(); process.env.GEMINI_API_KEY = key; await stop(server); });
+      delete process.env.GEMINI_API_KEY;
+      process.env.QUOTE_CHAT_OPENAI_API_KEY = "offline";
+      process.env.QUOTE_CHAT_OPENAI_BASE_URL = "http://127.0.0.1:" + await listen(server);
+      process.env.QUOTE_CHAT_MT_MODEL = "qwen-mt-flash";
+      const quote = { ...draft, text: "单价为100美元，运费另计", includeBackTranslation: false };
+      await translate(b, quote, 502);
+      complete = true;
+      assert.equal((await translate(b, quote)).translatedText, full);
+      const cached = await translate(a, quote);
+      assert.equal(cached.translatedText, full);
+      assert.equal(cached.provider, "cache");
+      assert.deepEqual(calls, ["qwen-mt-flash", "qwen3.7-flash", "qwen-mt-flash", "qwen3.7-flash"]);
+    });
+
+    await t.test("changing the enabled DeepSeek backup model invalidates shared draft translations", async t => {
+      const server = createServer((req, res) => { req.resume(); res.writeHead(503).end(); });
+      const original = answer;
+      const key = process.env.GEMINI_API_KEY!;
+      t.after(async () => {
+        resetOpenAI();
+        process.env.GEMINI_API_KEY = key;
+        delete process.env.QUOTE_CHAT_DEEPSEEK_FALLBACK;
+        status = 200;
+        answer = original;
+        await stop(server);
+      });
+      process.env.QUOTE_CHAT_OPENAI_API_KEY = "offline";
+      process.env.QUOTE_CHAT_OPENAI_BASE_URL = "http://127.0.0.1:" + await listen(server);
+      process.env.QUOTE_CHAT_DEEPSEEK_FALLBACK = "1";
+      status = 503;
+      const request = { ...draft, text: "请确认数量", includeBackTranslation: false };
+      const before = fallbackModels.length;
+      for (const model of ["deepseek-a", "deepseek-b"]) {
+        await writeFile(process.env.QUOTE_DEEPSEEK_CONFIG!, JSON.stringify({ apiKey: "fake-fallback", model }));
+        answer = { translatedText: "Quantity " + model, sourceLang: "zh", backTranslation: "" };
+        assert.equal((await translate(b, request)).translatedText, answer.translatedText);
+        assert.equal((await translate(b, request)).provider, "cache");
+      }
+      assert.deepEqual(fallbackModels.slice(before), ["deepseek-a", "deepseek-b"]);
+      delete process.env.GEMINI_API_KEY;
+      const googleCalls = prompts.length;
+      assert.equal((await translate(b, { ...request, text: "请确认包装" })).provider, "deepseek");
+      assert.equal(prompts.length, googleCalls);
+      delete process.env.QUOTE_CHAT_DEEPSEEK_FALLBACK;
+      await translate(b, { ...request, text: "请确认包装" }, 503);
+      assert.equal(fallbackModels.length, before + 3);
+    });
+
     await t.test("loopback bypasses proxy, direct and proxied response limits, CONNECT cancellation", async () => {
       const { postJsonThroughProxy } = await import("./ai-http.ts");
       const local = createServer((_req, res) => res.end("x".repeat(1024 * 1024 + 1)));
@@ -387,6 +654,49 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
   }
 });
 
+test("Qwen3.7 Flash is the default on DashScope, MT is opt-in and the compatible proxy is isolated", async t => {
+  const { chatOpenAIConfig, callChatAiJson } = await import("./ai-http.ts");
+  const env = { ...process.env };
+  const dir = await mkdtemp(join(tmpdir(), "trade-chat-config-"));
+  const path = join(dir, "custom.json");
+  t.after(async () => {
+    process.env = env;
+    await rm(dir, { recursive: true, force: true });
+  });
+  resetOpenAI();
+  process.env.QUOTE_CHAT_OPENAI_CONFIG = path;
+  assert.equal(await chatOpenAIConfig(), null);
+  await writeFile(path, "not json");
+  await assert.rejects(chatOpenAIConfig(), { status: 503 });
+  await writeFile(path, JSON.stringify({ apiKey: "offline" }));
+  const defaults = await chatOpenAIConfig();
+  assert.equal(defaults?.model, "qwen3.7-flash");
+  assert.equal(defaults?.suggestModel, "qwen3.7-flash");
+  assert.equal(defaults?.mtModel, "");
+  process.env.QUOTE_CHAT_OPENAI_BASE_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
+  assert.equal((await chatOpenAIConfig())?.mtModel, "");
+  process.env.QUOTE_CHAT_MT_MODEL = "qwen-mt-flash";
+  assert.equal((await chatOpenAIConfig())?.mtModel, "qwen-mt-flash");
+  process.env.QUOTE_CHAT_MT_MODEL = "";
+  assert.equal((await chatOpenAIConfig())?.mtModel, "");
+  delete process.env.QUOTE_CHAT_MT_MODEL;
+  process.env.QUOTE_CHAT_OPENAI_BASE_URL = "http://dashscope.aliyuncs.com.invalid";
+  assert.equal((await chatOpenAIConfig())?.mtModel, "");
+  process.env.QUOTE_CHAT_AI_RELAY_TOKEN = "loopback-only";
+  process.env.QUOTE_AI_PROXY_URL = "invalid";
+  assert.equal((await chatOpenAIConfig())?.proxyUrl, undefined);
+  const proxy = createServer((req, res) => {
+    req.resume();
+    assert.equal(req.url, "http://dashscope.aliyuncs.com.invalid/chat/completions");
+    assert.equal(req.headers["x-relay-token"], undefined);
+    assert.equal(req.headers.authorization, "Bearer offline");
+    res.end(JSON.stringify({ choices: [{ message: { content: "{}" } }] }));
+  });
+  t.after(() => stop(proxy));
+  process.env.QUOTE_CHAT_OPENAI_PROXY_URL = "http://127.0.0.1:" + await listen(proxy);
+  assert.equal((await callChatAiJson({ systemPrompt: "test", userPayload: {} })).provider, "qwen");
+});
+
 test("loopback reuses one connection, never follows redirects and keeps relay tokens local", async t => {
   const { postJsonThroughProxy } = await import("./ai-http.ts");
   const env = { ...process.env };
@@ -414,6 +724,33 @@ test("loopback reuses one connection, never follows redirects and keeps relay to
   assert.deepEqual(tokens, ["local-only", "local-only", undefined, undefined]);
 });
 
+test("direct socket resets retry once on a new connection only before headers, never after abort", async t => {
+  const { postJsonThroughProxy } = await import("./ai-http.ts");
+  const controller = new AbortController();
+  const requests: string[] = [];
+  const sockets = new Set();
+  const server = createServer((req, res) => {
+    req.resume();
+    sockets.add(req.socket);
+    requests.push(req.url!);
+    if (req.url === "/warm" || requests.length === 3) return res.end("ok");
+    if (req.url === "/abort") controller.abort();
+    if (req.url === "/partial") return res.write("partial", () => res.destroy());
+    res.destroy();
+  });
+  const url = "http://127.0.0.1:" + await listen(server);
+  t.after(() => stop(server));
+  const send = (path: string) => postJsonThroughProxy(url + path, { body: "{}", headers: {}, signal: controller.signal });
+  await send("/warm");
+  assert.equal((await send("/recover")).body, "ok");
+  assert.equal(sockets.size, 2);
+  await assert.rejects(send("/fail"), { status: 503 });
+  await assert.rejects(send("/partial"), { status: 503 });
+  await assert.rejects(send("/abort"), { status: 409 });
+  await assert.rejects(send("/cancelled"), { status: 409 });
+  assert.deepEqual(requests, ["/warm", "/recover", "/recover", "/fail", "/fail", "/partial", "/abort"]);
+});
+
 test("direct requests can be cancelled or time out while the response body is pending", async t => {
   const { postJsonThroughProxy } = await import("./ai-http.ts");
   const controller = new AbortController();
@@ -434,6 +771,8 @@ test("Gemini retries thinking errors once, remembers only the affected model and
   const env = { ...process.env };
   t.after(() => { process.env = env; });
   const configs: ({ thinkingBudget: number } | undefined)[] = [];
+  resetOpenAI();
+  process.env.QUOTE_CHAT_OPENAI_CONFIG = join(tmpdir(), "trade-chat-no-config-" + process.pid + ".json");
   let failure = "Unknown field thinkingConfig";
   const server = createServer(async (req, res) => {
     let body = "";

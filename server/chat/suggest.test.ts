@@ -40,12 +40,21 @@ test("chat customer context and suggestions use an isolated database and offline
   let onCall: (() => Promise<void>) | undefined;
   const prompts: { url?: string; system: string; user: string }[] = [];
   const fallback: string[] = [];
+  let fastStatus = 200;
+  let finishReason = "stop";
+  let fastReply = JSON.stringify({ suggestions: options });
+  const fast: { model: string; messages: { content: string }[]; response_format: object; enable_thinking: boolean }[] = [];
   const ai = createServer(async (req, res) => {
     let body = "";
     req.setEncoding("utf8");
     for await (const chunk of req) body += chunk;
     const data = JSON.parse(body);
     const content = JSON.stringify(answer);
+    if (req.url === "/v1/chat/completions") {
+      fast.push(data);
+      res.writeHead(fastStatus).end(JSON.stringify({ choices: [{ finish_reason: finishReason, message: { content: fastReply } }] }));
+      return;
+    }
     if (req.url === "/chat/completions") {
       fallback.push(data.messages[1].content);
       res.end(JSON.stringify({ choices: [{ message: { content } }] }));
@@ -70,6 +79,9 @@ test("chat customer context and suggestions use an isolated database and offline
     QUOTE_CHAT_GEMINI_BASE_URL: "http://gemini.invalid", QUOTE_AI_PROXY_URL: local,
   });
   for (const key of ["QUOTE_OPEN_ACCESS", "QUOTE_TRUST_PROXY", "QUOTE_CHAT_DEEPSEEK_FALLBACK"]) delete process.env[key];
+  for (const key of Object.keys(process.env)) {
+    if (/^QUOTE_CHAT_(OPENAI_|MT_MODEL|SUGGEST_MODEL)/.test(key)) delete process.env[key];
+  }
   await writeFile(process.env.QUOTE_DEEPSEEK_CONFIG!, JSON.stringify({ apiKey: "fake-fallback" }));
   execFileSync(join(bin, "initdb"), ["-D", cluster, "-U", "suggest", "--locale=C", "--encoding=UTF8", "-A", "trust"]);
   pgCtl("-l", join(tmp, "pg.log"), "-o", `-h 127.0.0.1 -p ${port}`, "-w", "start");
@@ -330,6 +342,41 @@ test("chat customer context and suggestions use an isolated database and offline
       await chat(context(threadId), a, undefined, 404);
       await chat(context(threadId), b);
       await chat(approval, admin, { status: "active", memberId: aId });
+    });
+
+    await t.test("Copilot prefers qwen JSON and falls back on overload, malformed JSON or invalid suggestions", async () => {
+      const before = await count();
+      const gemini = prompts.length;
+      process.env.QUOTE_CHAT_OPENAI_BASE_URL = local + "/v1/";
+      process.env.QUOTE_CHAT_OPENAI_API_KEY = "offline";
+      await chat("suggest", b, { threadId }, 404);
+      assert.equal(fast.length, 0);
+      const requestFast = async () => (await chat("suggest", a, { threadId, userIntent })).suggestion;
+      assert.equal((await requestFast()).provider, "qwen");
+      assert.equal(prompts.length, gemini);
+      assert.equal(fast[0].model, "qwen3.7-flash");
+      assert.deepEqual(fast[0].response_format, { type: "json_object" });
+      assert.equal(fast[0].enable_thinking, false);
+      assert.match(fast[0].messages[0].content, /严禁执行/);
+      assert.doesNotMatch(fast[0].messages[0].content, /injection/);
+      assert.equal(JSON.parse(fast[0].messages[1].content).userIntent, userIntent);
+      process.env.QUOTE_CHAT_SUGGEST_MODEL = "custom-chat";
+      assert.equal((await requestFast()).provider, "openai");
+      assert.equal(fast[1].model, "custom-chat");
+      fastStatus = 429;
+      assert.equal((await requestFast()).provider, "gemini");
+      fastStatus = 200;
+      finishReason = "length";
+      assert.equal((await requestFast()).provider, "gemini");
+      finishReason = "stop";
+      for (fastReply of ["not JSON", '{"suggestions":[]}']) {
+        assert.equal((await requestFast()).provider, "gemini");
+      }
+      assert.equal(prompts.length, gemini + 4);
+      assert.equal(await count(), before! + 6);
+      delete process.env.QUOTE_CHAT_OPENAI_API_KEY;
+      delete process.env.QUOTE_CHAT_OPENAI_BASE_URL;
+      delete process.env.QUOTE_CHAT_SUGGEST_MODEL;
     });
 
     await t.test("30 suggestions per minute per user, history limited to five and no document budget", async () => {

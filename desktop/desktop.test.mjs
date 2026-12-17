@@ -16,6 +16,7 @@ import {loadConfig} from './config.mjs';
 import {chatClient, LocalQueue} from './local-queue.mjs';
 import {cachedBubbleEntries, DraftTranslateController, resolveDraftDebounceMs, resolveDraftTargetLang, start, syncSnapshot, translateActive} from './main.mjs';
 import {fillActiveComposer, readWhatsApp, runWhatsApp} from './wa-adapter.mjs';
+import {quoteWarning} from './outbox.mjs';
 
 const origin = 'https://trade.test';
 const waJid = '123456@c.us';
@@ -527,13 +528,13 @@ test('draft debounce, urgency, cancellation, retry and target selection use sepa
   assert.equal(resolveDraftTargetLang(config, 'zh'), 'en');
   assert.equal(resolveDraftTargetLang(config, 'unknown'), 'en');
   assert.equal(resolveDraftTargetLang({...config, targetLang: 'fr'}, 'vi'), 'fr');
-  assert.equal(resolveDraftDebounceMs('你好'), 850);
-  assert.equal(resolveDraftDebounceMs('我们周一寄样品。'), 450);
-  assert.equal(resolveDraftDebounceMs('可以报价吗？'), 450);
+  assert.equal(resolveDraftDebounceMs('你好'), 200);
+  assert.equal(resolveDraftDebounceMs('我们周一寄样品。'), 200);
+  assert.equal(resolveDraftDebounceMs('可以报价吗？'), 200);
   drafts.update({...input, composerText: '你'}, config, chat);
-  t.mock.timers.tick(700);
+  t.mock.timers.tick(150);
   drafts.update(input, config, chat);
-  t.mock.timers.tick(849);
+  t.mock.timers.tick(199);
   assert.equal(calls.length, 0);
   t.mock.timers.tick(1);
   assert.equal(calls[0].path, 'translate');
@@ -542,7 +543,7 @@ test('draft debounce, urgency, cancellation, retry and target selection use sepa
     threadId: 'thread', tone: 'friendly'});
   drafts.update({...input, composerText: '下周一寄样品。'}, config, chat);
   assert.ok(calls[0].signal.aborted);
-  t.mock.timers.tick(449);
+  t.mock.timers.tick(199);
   assert.equal(calls.length, 1);
   t.mock.timers.tick(1);
   assert.equal(calls.length, 2);
@@ -589,6 +590,21 @@ test('draft cache evicts the least recently used entry after 200 texts and isola
   assert.equal(await run(1), 3);
   assert.equal(await run(0, {...config, tone: 'formal'}), 3);
   assert.equal(await run(0, config, 'other'), 3);
+});
+
+test('draft cache and in-flight lookups are scoped to the customer and resolved thread', async () => {
+  const calls = [], output = [];
+  const drafts = new DraftTranslateController(async (_, body) => {
+    calls.push(body.threadId);
+    return {translatedText: body.threadId || 'No context'};
+  }, event => output.push(event));
+  for (const [id, threadId] of [[peerJid, 'sample'], ['987654@c.us'], ['987654@c.us', 'container']]) {
+    const chat = {peerJid: id, threadId};
+    drafts.update({waJid, activeChat: chat, composerText: '已经准备好了'}, {enabled: true, targetLang: 'en'}, chat, true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(output.at(-1).translatedText, threadId || 'No context');
+  }
+  assert.deepEqual(calls, ['sample', undefined, 'container']);
 });
 
 function liveFixture() {
@@ -667,10 +683,179 @@ function liveFixture() {
       stopImmediatePropagation() {}, ...overrides});
     return prevented;
   }
-  return {page, peek, push, input, enter, chats, all, main, box, target, footer, bubble,
+  return {page, peek, push, input, enter, chats, all, main, box, target, footer, bubble, modules, listeners, document, send,
     state: () => context.window[Symbol.for('TradeKit.waWatch.v1')],
     bar: () => main.find(node => node['data-tk-floating-bar'] === '1')};
 }
+
+function sendFixture(lang = 'en') {
+  const f = liveFixture();
+  const sent = [];
+  const other = {id: '998877@c.us', formattedTitle: 'Customer B'};
+  f.target.formattedTitle = 'Customer A';
+  let active = f.target;
+  f.chats.getActive = () => active;
+  f.modules.WAWebSendTextMsgChatAction = {
+    async sendTextMsgToChat(chat, text, options) { sent.push({id: chat.id, text, quote: options?.quotedMsg}); },
+  };
+  const peek = (enabled = true) => runWhatsApp(f.page, 'peek', {nativeCommit: true,
+    sendConfig: {enabled, waJid, peerJid: active.id, threadId: 'thread-' + active.id,
+      targetLang: lang, resolvedLang: lang, tone: 'standard', targetLangLabel: '英语'}});
+  const switchTo = chat => {
+    active = chat;
+    f.chats.emit('change:active');
+    f.input('');
+    return peek();
+  };
+  const complete = (job, translatedText) => runWhatsApp(f.page, 'outgoingResult', {id: job.id, translatedText});
+  const action = name => f.main.find(el => el.tag === 'button' && el.textContent === name);
+  const press = name => action(name).events.click({isTrusted: true, preventDefault() {}, stopPropagation() {}});
+  const clickSend = (trusted = true) => {
+    let prevented = false;
+    f.listeners.click({target: f.send, isTrusted: trusted, preventDefault() { prevented = true; }, stopImmediatePropagation() {}});
+    return prevented;
+  };
+  return {...f, peek, complete, sent, switchTo, other, press, action, clickSend};
+}
+
+test('open suggestions only own Enter, a trusted send click never leaks raw text during composition', async () => {
+  const f = sendFixture();
+  await f.peek();
+  f.input('现在发货');
+  const query = f.document.querySelector;
+  f.document.querySelector = sel => sel.includes('listbox') ? {} : query(sel);
+  assert.equal(f.enter(), false);
+  f.box.dispatchEvent({type: 'compositionstart'});
+  assert.equal(f.clickSend(), true);
+  assert.equal(f.box.textContent, '现在发货');
+  assert.equal((await f.peek()).outgoing.length, 0);
+  f.box.dispatchEvent({type: 'compositionend'});
+  assert.equal(f.clickSend(), true);
+  assert.equal((await f.peek()).outgoing[0].sourceText, '现在发货');
+  assert.equal(f.sent.length, 0);
+});
+
+test('Japanese allows translated kanji, but a verbatim echo requires a deliberate edit or bypass', async () => {
+  const f = sendFixture('ja');
+  await f.peek();
+  f.input('明天发货');
+  f.enter();
+  await f.complete((await f.peek()).outgoing[0], ' 明天发货 ');
+  assert.equal(f.sent.length, 0);
+  assert.match(f.main.textContent, /明天发货/);
+  f.press('重发');
+  await f.complete((await f.peek()).outgoing[0], '明日発送します');
+  assert.equal(f.sent[0].text, '明日発送します');
+});
+
+test('outbound quote checks reject changed commercial values and allow localized numbers', () => {
+  const original = 'JKM630N-66HL4M 型号 630W 每柜720块，FOB 每瓦0.096美元';
+  const ok = 'FOB USD 0.096 per W, 720 panels of JKM630N-66HL4M rated 630 W';
+  assert.equal(quoteWarning(original, ok, 'en'), '');
+  assert.equal(quoteWarning('每柜1000块，单价0.096美元', '1.000 tấm, đơn giá 0,096 USD', 'vi'), '');
+  assert.equal(quoteWarning('可以发货了', 'Ready for shipment', 'en'), '');
+  assert.ok(quoteWarning('每瓦0.096美元', '0.096 USD/kW', 'en'));
+  assert.ok(quoteWarning('630W 每柜720块', '720W, 630 units', 'en'));
+  for (const [from, to] of [['USD', 'EUR'], ['FOB', 'CIF'], ['0.096', '0.96'], ['720', '702'],
+    ['630 W', '630 kW'], ['JKM630N', 'JKM630P']]) {
+    assert.ok(quoteWarning(original, ok.replace(from, to), 'en'), from);
+  }
+});
+
+test('mismatched prices stay in the preview or a failure row, never sent automatically', async () => {
+  const f = sendFixture();
+  await f.peek();
+  const sourceText = '单价100美元';
+  f.input(sourceText);
+  await f.push('ready', {sourceText, translatedText: 'USD 10'});
+  f.enter();
+  assert.equal(f.box.textContent, sourceText);
+  assert.match(f.bar().textContent, /核对/);
+  f.input('单价100美元，运费另计');
+  f.enter();
+  const [job] = (await f.peek()).outgoing;
+  await f.complete(job, 'USD 10');
+  assert.match(f.main.textContent, /核对金额/);
+  assert.equal(f.sent.length, 0);
+});
+
+test('Enter clears immediately, queues per peer, keeps quotes and never rewrites a later draft', async () => {
+  const f = sendFixture();
+  await f.peek();
+  const quote = {id: 'q1'};
+  f.target.composeQuotedMsg = quote;
+  f.input('第一句');
+  assert.ok(f.enter());
+  assert.equal(f.box.textContent, '');
+  assert.equal(f.target.composeQuotedMsg, null);
+  f.input('第二句');
+  assert.ok(f.clickSend());
+  assert.equal(f.box.textContent, '');
+  const [one] = (await f.peek()).outgoing;
+  assert.equal(one.sourceText, '第一句');
+  assert.equal((await f.peek()).outgoing.length, 0);
+  await f.switchTo(f.other);
+  f.input('给另一位客户');
+  f.enter();
+  const [other] = (await f.peek()).outgoing;
+  assert.equal(other.threadId, 'thread-' + f.other.id);
+  f.input('另一位客户的新草稿');
+  await f.complete(other, 'B');
+  await f.complete(one, 'First');
+  await f.complete(one, 'Duplicate');
+  const [two] = (await f.peek()).outgoing;
+  assert.equal(two.sourceText, '第二句');
+  await f.complete(two, 'Second');
+  assert.deepEqual(f.sent.map(s => [s.id, s.text]), [[f.other.id, 'B'], [peerJid, 'First'], [peerJid, 'Second']]);
+  assert.equal(f.sent[1].quote, quote);
+  assert.equal(f.box.textContent, '另一位客户的新草稿');
+});
+
+test('failure panel retains the original recipient and only a real retry can resubmit', async () => {
+  const f = sendFixture();
+  await f.peek();
+  f.input('请报价');
+  f.enter();
+  const [job] = (await f.peek()).outgoing;
+  await f.complete(job, '');
+  assert.match(f.main.textContent, /请报价/);
+  f.action('重发').click();
+  assert.equal((await f.peek()).outgoing.length, 0);
+  await f.switchTo(f.other);
+  f.press('重发');
+  const [retry] = (await f.peek()).outgoing;
+  assert.equal(retry.peerJid, peerJid);
+  assert.notEqual(retry.id, job.id);
+  await f.complete(job, 'Old');
+  await f.complete(retry, 'Please quote');
+  assert.deepEqual(f.sent.map(s => s.id), [peerJid]);
+  f.input('不再发送');
+  f.enter();
+  await f.complete((await f.peek()).outgoing[0], '仍含中文');
+  assert.equal(f.sent.length, 1);
+  f.press('删除');
+  assert.equal(f.action('重发'), undefined);
+});
+
+test('queued sends reject synthetic actions, IME, changed accounts and disabled translation', async () => {
+  for (const reason of ['account', 'disabled']) {
+    const f = sendFixture();
+    await f.peek();
+    f.input('你好');
+    assert.equal(f.enter({isTrusted: false}), false);
+    assert.equal(f.enter({isComposing: true}), false);
+    assert.equal(f.clickSend(false), false);
+    assert.equal((await f.peek()).outgoing.length, 0);
+    assert.equal(f.box.textContent, '你好');
+    f.enter();
+    const [job] = (await f.peek()).outgoing;
+    if (reason === 'account') f.target.owner = '123123@c.us';
+    await f.peek(reason !== 'disabled');
+    await f.complete(job, 'Hello');
+    assert.equal(f.sent.length, 0);
+    if (reason === 'account') assert.doesNotMatch(f.main.textContent, /你好/);
+  }
+});
 
 test('watcher is idempotent and SVG retry preserves text, deduplicates and drains once', async () => {
   const f = liveFixture();
@@ -967,6 +1152,7 @@ async function pollingFixture(t) {
       if (path === 'sync') return Response.json({mediaIds: []});
       if (path === 'threads') return Response.json({threads: [{id: 'thread', waAccountId: account.id, peerJid}]});
       if (path === 'messages') return Response.json({messages: [{...message, threadId: 'thread', direction: 'in', id: 'm'}]});
+      if (path === 'translate' && calls.at(-1).body?.mode === 'draft' && f.translate) return f.translate();
       return Response.json({translatedText: '你好'});
     },
   });
@@ -977,11 +1163,15 @@ async function pollingFixture(t) {
   const win = Object.assign(new EventEmitter(), {webContents: shell, contentView: {addChildView() {}, removeChildView() {}},
     isDestroyed: () => false, isVisible: () => true, isFocused: () => true, isMinimized: () => false, getContentSize: () => [640, 480]});
   const root = temp(t, () => win.emit('closed'));
+  f.closeWindow = () => win.emit('close', {preventDefault() {}});
+  f.prompts = [];
+  win.close = () => { f.closed = true; };
   f.target.msgs = {_models: [{id: {id: 'M1', fromMe: false, remote: peerJid}, type: 'chat', body: 'hello', t: 1700000000}]};
   const ipc = (name, value) => handlers['tk:' + name]({sender: shell, senderFrame: shell.mainFrame}, value);
   await start({
     app: {async whenReady() {}, getPath: () => root, quit() {}}, session: {fromPartition: () => session},
     BrowserWindow: function () { return win; },
+    dialog: {async showMessageBox(_win, prompt) { f.prompts.push(prompt); return {response: f.exitChoice ?? 0}; }},
     WebContentsView: function () { return {webContents: page, setBounds() {}, setVisible() {}}; },
     ipcMain: {handle: (name, handler) => handlers[name] = handler},
   }, loadConfig([], {LOCALAPPDATA: root, TRADEKIT_SERVER_URL: origin}));
@@ -994,8 +1184,106 @@ async function pollingFixture(t) {
   await advance(0);
   await advance(500);
   calls.length = 0;
-  return {f, calls, advance, ipc, retry: () => f.bubble.find(el => el.className === 'tk-inline-tr-retry').click()};
+  return {f, page, calls, advance, ipc, retry: () => f.bubble.find(el => el.className === 'tk-inline-tr-retry').click()};
 }
+
+test('slot switching cannot discard the queue when the page status check fails', async t => {
+  const {f, ipc} = await pollingFixture(t);
+  f.modules.WAWebSendTextMsgChatAction = {sendTextMsgToChat() {}};
+  f.input('报价');
+  f.enter();
+  const read = f.page.mainFrame.executeJavaScript;
+  f.page.mainFrame.executeJavaScript = async () => { throw new Error('frame not ready'); };
+  await assert.rejects(ipc('switchSlot', 'primary'), /消息待处理|正在加载/);
+  f.page.mainFrame.executeJavaScript = read;
+  assert.equal(await runWhatsApp(f.page, 'hasOutgoing'), true);
+});
+
+test('the desktop heartbeat transfers the live preview to an authorized send without a second request', async t => {
+  const {f, calls, advance, ipc} = await pollingFixture(t);
+  const sent = [];
+  f.modules.WAWebSendTextMsgChatAction = {async sendTextMsgToChat(chat, text) { sent.push([chat.id, text]); }};
+  const pending = Promise.withResolvers();
+  f.translate = () => pending.promise;
+  f.input('给我报价');
+  await advance(150);
+  await advance(200);
+  assert.equal(calls.filter(c => c.body?.mode === 'draft').length, 1);
+  assert.equal(f.enter(), true);
+  assert.equal(f.box.textContent, '');
+  await advance(150);
+  await assert.rejects(ipc('switchSlot', 'primary'), /消息待处理/);
+  await assert.rejects(ipc('addSlot'), /消息待处理/);
+  assert.equal((await ipc('getStatus')).slots.length, 1);
+  f.closeWindow();
+  await advance(0);
+  assert.equal(f.prompts.length, 1);
+  assert.equal(f.closed, undefined);
+  f.input('下一句');
+  pending.resolve(Response.json({translatedText: 'Please quote'}));
+  await advance(0);
+  assert.deepEqual(sent, [[peerJid, 'Please quote']]);
+  assert.equal(f.box.textContent, '下一句');
+  assert.equal(calls.filter(c => c.body?.mode === 'draft').length, 1);
+  f.closeWindow();
+  await advance(0);
+  assert.equal(f.prompts.length, 1);
+  assert.equal(f.closed, true);
+});
+
+test('preview edit is retained, native rejection never falls through and a late result cannot be replayed', async () => {
+  const f = sendFixture();
+  await f.peek();
+  let submissions = 0;
+  f.modules.WAWebSendTextMsgChatAction.sendTextMsgToChat = async (chat, text) => {
+    submissions++;
+    assert.equal(text, 'Edited');
+    return false;
+  };
+  f.input('你好');
+  await f.push('ready');
+  f.bar().children[0].click();
+  const editor = f.bar().children[0];
+  editor.value = 'Edited';
+  f.enter({target: editor});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(submissions, 1);
+  assert.match(f.main.textContent, /发送失败/);
+  f.press('重发');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(submissions, 2);
+  assert.equal(f.target.sends, 0);
+  f.press('删除');
+  f.input('稍后回复');
+  f.enter();
+  const [job] = (await f.peek()).outgoing;
+  f.target.now += 35001;
+  await f.peek();
+  assert.match(f.main.textContent, /翻译超时/);
+  await f.complete(job, 'Late');
+  assert.equal(submissions, 2);
+});
+
+test('guard the native fallback against replacement after a peer change or further typing', async () => {
+  for (const reason of ['new input', 'switch', 'intact']) {
+    const f = liveFixture();
+    const peek = () => runWhatsApp(f.page, 'peek', {nativeCommit: true, sendConfig: {enabled: true}});
+    await peek();
+    f.input('你好');
+    await f.push('ready');
+    f.enter();
+    const req = (await peek()).commitRequest;
+    const prep = await runWhatsApp(f.page, 'prepareReplace', req);
+    assert.ok(prep.ok);
+    if (reason === 'new input') f.input('下一句');
+    if (reason === 'switch') {
+      f.target.id = '99999@c.us';
+      f.chats.emit('change:active');
+    }
+    assert.equal(await runWhatsApp(f.page, 'checkReplace', {...req, ...prep}), reason === 'intact');
+    assert.equal(f.target.sends, 0);
+  }
+});
 
 test('one retry under continuous registration 503 causes only one poll in 1400ms and no later forced replay', async t => {
   const {f, calls, advance, ipc, retry} = await pollingFixture(t);
@@ -1197,4 +1485,72 @@ test('native commit drains once from private closure, runs selectAll+insertText 
   assert.equal(outcome.sent, true);
   assert.equal(f.target.sends, 1);
   await runWhatsApp(f.page, 'finishReplace', prep.seq);
+});
+
+test('runWhatsApp uses tiny fast-path scripts after bootstrap and recovers automatically after reload', async () => {
+  const f = liveFixture();
+  const lengths = [];
+  const origExec = f.page.mainFrame.executeJavaScript;
+  f.page.mainFrame.executeJavaScript = script => {
+    lengths.push(script.length);
+    return origExec(script);
+  };
+  await f.peek();
+  await f.peek();
+  assert.ok(lengths[0] > 10000);
+  assert.ok(lengths[1] < 1000);
+  // Simulate a page reload wiping window state and DOM listeners while keeping the same mainFrame reference.
+  for (const key of Object.keys(f.listeners)) delete f.listeners[key];
+  await origExec('delete window[Symbol.for("TradeKit.waWatch.v1")]');
+  const recovered = await f.peek();
+  assert.equal(recovered.waState, 'ready');
+  assert.ok(lengths.at(-1) > 10000);
+});
+
+test('typing does not trigger poll, Enter wakes immediately and repeated sends hit draft cache', async t => {
+  const {f, page, calls, advance} = await pollingFixture(t);
+  const sent = [];
+  f.modules.WAWebSendTextMsgChatAction = {async sendTextMsgToChat(chat, text) { sent.push([chat.id, text]); }};
+  f.translate = () => Response.json({translatedText: 'Price confirmed'});
+  f.input('价格确认');
+  await advance(120);
+  assert.equal(calls.some(c => c.path === 'register' || c.path === 'sync'), false);
+  assert.equal(f.enter(), true);
+  // Simulate Electron before-input-event wakeup on Enter (12ms) without waiting for the 80ms heartbeat.
+  page.emit('before-input-event', {}, {type: 'keyDown', key: 'Enter', shift: false, control: false, alt: false, meta: false});
+  await advance(15);
+  assert.deepEqual(sent, [[peerJid, 'Price confirmed']]);
+  assert.equal(calls.filter(c => c.body?.mode === 'draft').length, 1);
+  // Sending the same phrase again hits DraftTranslateController cache with zero extra draft requests.
+  f.input('价格确认');
+  assert.equal(f.enter(), true);
+  page.emit('before-input-event', {}, {type: 'keyDown', key: 'Enter', shift: false, control: false, alt: false, meta: false});
+  await advance(15);
+  assert.deepEqual(sent, [[peerJid, 'Price confirmed'], [peerJid, 'Price confirmed']]);
+  assert.equal(calls.filter(c => c.body?.mode === 'draft').length, 1);
+});
+
+test('active account and thread caches skip redundant roundtrips and translateActive emits progressive updates', async t => {
+  const {f, calls, advance} = await pollingFixture(t);
+  // New incoming message within 10s reuses active account & threadId without re-calling register or threads.
+  f.target.msgs._models.push({id: {id: 'M2', fromMe: false, remote: peerJid}, type: 'chat', body: 'hi again', t: 1700000010});
+  f.all.emit('add');
+  await advance(120);
+  assert.equal(calls.some(c => c.path === 'register'), false);
+  assert.equal(calls.some(c => c.path === 'threads'), false);
+  // translateActive invokes onUpdate as each worker completes.
+  const updates = [];
+  const messages = [
+    {...message, externalMsgId: 'P1', bodyText: 'one'},
+    {...message, externalMsgId: 'P2', bodyText: 'two'},
+  ];
+  const req = async (path, body) => {
+    if (path !== 'translate') return {messages: messages.map((m, i) => ({...m, id: 'id-' + i, threadId: 't1', direction: 'in'}))};
+    return {translatedText: '译' + body.messageId, sourceLang: 'en'};
+  };
+  await translateActive(req, {threadId: 't1', peerJid}, {messages}, () => true, {
+    concurrency: 1,
+    onUpdate: list => updates.push(list.length),
+  });
+  assert.deepEqual(updates, [1, 2]);
 });

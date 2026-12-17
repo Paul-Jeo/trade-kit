@@ -1,5 +1,7 @@
+import { readFile } from "node:fs/promises";
 import * as http from "node:http";
 import * as https from "node:https";
+import { dirname, resolve } from "node:path";
 import { connect } from "node:tls";
 import type { Duplex } from "node:stream";
 import { ApiError } from "../api-error.ts";
@@ -10,6 +12,8 @@ const poolOptions = { keepAlive: true, keepAliveMsecs: 30_000, maxSockets: 16 };
 const httpAgent = new http.Agent(poolOptions);
 const httpsAgent = new https.Agent(poolOptions);
 const modelsWithoutThinkingConfig = new Set<string>();
+const modelsWithoutEnableThinking = new Set<string>();
+const socketErrors = new Set(["ECONNRESET", "EPIPE", "ERR_SOCKET_CLOSED", "UND_ERR_SOCKET"]);
 
 type PostOptions = {
   headers: Record<string, string>;
@@ -22,14 +26,50 @@ type Result = { status: number; body: string };
 class Unavailable extends ApiError {
   constructor() { super(503, "聊天翻译服务暂时连不上，请稍后重试"); }
 }
-const invalidResponse = () => new ApiError(502, "翻译服务返回的内容不完整，请重试");
+class InvalidResponse extends ApiError {
+  constructor(message = "翻译服务返回的内容不完整，请重试") { super(502, message); }
+}
+
+export async function chatOpenAIConfig() {
+  const env = process.env;
+  const path = env.QUOTE_CHAT_OPENAI_CONFIG || resolve(dirname(env.QUOTE_GEMINI_CONFIG || "server/private/gemini-config.json"),
+    "chat-openai-config.json");
+  const invalid = () => new ApiError(503, "聊天模型设置暂时无法读取，请联系管理员");
+  let file: Record<string, string> = {};
+  try {
+    file = JSON.parse(await readFile(path, "utf8"));
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw invalid();
+  }
+  if (!file || typeof file !== "object" || Array.isArray(file)
+    || ["apiKey", "baseUrl", "model", "mtModel", "suggestModel"].some(key => key in file && typeof file[key] !== "string")) {
+    throw invalid();
+  }
+  const key = (env.QUOTE_CHAT_OPENAI_API_KEY ?? file.apiKey)?.trim();
+  if (!key) return null;
+  const base = ((env.QUOTE_CHAT_OPENAI_BASE_URL ?? file.baseUrl)?.trim()
+    || "https://dashscope.aliyuncs.com/compatible-mode/v1").replace(/\/+$/, "");
+  endpoint(base);
+  const mt = (env.QUOTE_CHAT_MT_MODEL ?? file.mtModel ?? "").trim();
+  const model = (env.QUOTE_CHAT_OPENAI_MODEL ?? file.model)?.trim() || "qwen3.7-flash";
+  const suggestModel = (env.QUOTE_CHAT_SUGGEST_MODEL ?? file.suggestModel)?.trim() || model;
+  // Use the same backup snapshot for cache identity and inference. A broken backup must not block Qwen.
+  const backup = env.QUOTE_CHAT_DEEPSEEK_FALLBACK === "1" ? await deepseekConfig().catch(error => {
+    if (error instanceof ApiError) return error;
+    throw error;
+  }) : undefined;
+  const backupModel = backup && !(backup instanceof ApiError) && backup.apiKey ? backup.model : null;
+  return { key, base, model, mtModel: /^off$/i.test(mt) ? "" : mt, suggestModel, backup, backupModel,
+    proxyUrl: env.QUOTE_CHAT_OPENAI_PROXY_URL };
+}
+type OpenAIConfig = NonNullable<Awaited<ReturnType<typeof chatOpenAIConfig>>>;
 
 async function readBody(stream: AsyncIterable<Uint8Array>) {
   const chunks: Uint8Array[] = [];
   let size = 0;
   for await (const chunk of stream) {
     size += chunk.byteLength;
-    if (size > 1024 * 1024) throw invalidResponse();
+    if (size > 1024 * 1024) throw new InvalidResponse();
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString("utf8");
@@ -92,6 +132,7 @@ export async function postJsonThroughProxy(url: string, options: PostOptions): P
   const timeout = AbortSignal.timeout(options.timeoutMs ?? 25_000);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   try {
+    signal.throwIfAborted();
     const target = endpoint(url);
     const loopback = /^(?:localhost\.?|127\.\d+\.\d+\.\d+|\[::1\])$/.test(target.hostname);
     const headers = Object.fromEntries(Object.entries(options.headers)
@@ -102,10 +143,13 @@ export async function postJsonThroughProxy(url: string, options: PostOptions): P
     const relayToken = process.env.QUOTE_CHAT_AI_RELAY_TOKEN?.trim();
     if (loopback && relayToken) headers["x-relay-token"] = relayToken;
     const request = { method: "POST", headers, signal };
-    const client = target.protocol === "https:"
-      ? https.request(target, { ...request, agent: httpsAgent })
-      : http.request(target, { ...request, agent: httpAgent });
-    const response = await post(client, options.body);
+    const send = (fresh: boolean) => post(target.protocol === "https:"
+      ? https.request(target, { ...request, agent: fresh ? false : httpsAgent })
+      : http.request(target, { ...request, agent: fresh ? false : httpAgent }), options.body);
+    const response = await send(false).catch(error => {
+      if (signal.aborted || !(socketErrors.has(error.code) || /socket hang up/i.test(error.message))) throw error;
+      return send(true);
+    });
     return { status: response.statusCode!, body: await readBody(response) };
   } catch (error) {
     if (options.signal?.aborted) throw new ApiError(409, "已取消请求");
@@ -114,35 +158,89 @@ export async function postJsonThroughProxy(url: string, options: PostOptions): P
   }
 }
 
-function result<T>(response: Result, provider: "gemini" | "deepseek", startedAt: number) {
-  if (response.status === 429 || response.status >= 500) throw new Unavailable();
-  if (response.status < 200 || response.status >= 300) throw new ApiError(502, "翻译请求未成功，请联系管理员检查设置");
-  try {
-    const envelope = JSON.parse(response.body);
-    const content = provider === "gemini"
-      ? envelope.candidates[0].content.parts[0].text
-      : envelope.choices[0].message.content;
-    const data: T = JSON.parse(content);
-    return { data, provider, latencyMs: Math.max(1, Math.round(performance.now() - startedAt)) };
-  } catch {
-    throw invalidResponse();
-  }
-}
-
-type ChatAiRequest = {
+type ChatAiRequest<T> = {
   systemPrompt: string;
   userPayload: unknown;
   schema?: object;
   thinkingBudget?: number;
   signal?: AbortSignal;
+  decode?: (value: T) => T;
+  translation?: {
+    config: OpenAIConfig | null;
+    plain?: { prompt: string; fromText: (text: string) => T; text: string; options: object };
+  };
 };
 
-export async function callChatAiJson<T>({ systemPrompt, userPayload, schema, thinkingBudget, signal }: ChatAiRequest) {
+type Provider = "qwen-mt" | "qwen" | "openai" | "gemini" | "deepseek";
+
+function result<T>(response: Result, provider: Provider, startedAt: number,
+  decode?: (value: T) => T, fromText?: (text: string) => T) {
+  if (response.status === 429 || response.status >= 500) throw new Unavailable();
+  if (response.status < 200 || response.status >= 300) throw new ApiError(502, "翻译请求未成功，请联系管理员检查设置");
+  try {
+    const envelope = JSON.parse(response.body);
+    const gemini = provider === "gemini";
+    const choice = gemini ? envelope.candidates[0] : envelope.choices[0];
+    const finish = gemini ? choice.finishReason : choice.finish_reason;
+    if (finish !== undefined && finish !== (gemini ? "STOP" : "stop")) throw new InvalidResponse();
+    const content = gemini ? choice.content.parts[0].text : choice.message.content;
+    if (typeof content !== "string") throw new InvalidResponse();
+    const raw: T = fromText ? fromText(content) : JSON.parse(content);
+    const data = decode ? decode(raw) : raw;
+    return { data, provider, latencyMs: Math.max(1, Math.round(performance.now() - startedAt)) };
+  } catch (error) {
+    throw new InvalidResponse(error instanceof ApiError ? error.message : undefined);
+  }
+}
+
+async function openAI(config: OpenAIConfig, model: string, body: object, signal?: AbortSignal, mt = false) {
+  const id = JSON.stringify([config.base, model]);
+  const send = (thinking?: boolean) => postJsonThroughProxy(config.base + "/chat/completions", {
+    headers: { "content-type": "application/json", authorization: "Bearer " + config.key },
+    body: JSON.stringify({ model, ...body, enable_thinking: thinking }),
+    proxyUrl: config.proxyUrl, signal,
+  });
+  if (mt || modelsWithoutEnableThinking.has(id)) return send();
+  const response = await send(false);
+  if (response.status !== 400 || !/enable_thinking/i.test(response.body)) return response;
+  modelsWithoutEnableThinking.add(id);
+  return send();
+}
+
+export async function callChatAiJson<T>({ systemPrompt, userPayload, schema, thinkingBudget, signal,
+  translation, decode }: ChatAiRequest<T>) {
+  const config = translation ? translation.config : await chatOpenAIConfig();
+  const startedAt = performance.now();
+  const user = JSON.stringify(userPayload);
+  let failure: ApiError | undefined;
+  if (config) {
+    const plain = translation?.plain;
+    if (plain && config.mtModel) {
+      try {
+        const response = await openAI(config, config.mtModel, {
+          messages: [{ role: "user", content: plain.text }], translation_options: plain.options,
+        }, signal, true);
+        return result(response, "qwen-mt", startedAt, decode, plain.fromText);
+      } catch (error) {
+        if (signal?.aborted || !(error instanceof ApiError) || error.status === 409) throw error;
+      }
+    }
+    const model = translation ? config.model : config.suggestModel;
+    try {
+      const response = await openAI(config, model, {
+        messages: [{ role: "system", content: plain?.prompt ?? systemPrompt }, { role: "user", content: user }],
+        response_format: plain ? undefined : { type: "json_object" },
+      }, signal);
+      return result(response, /^qwen/i.test(model) ? "qwen" : "openai", startedAt, decode, plain?.fromText);
+    } catch (error) {
+      if (signal?.aborted || !(error instanceof Unavailable || error instanceof InvalidResponse)) throw error;
+      failure = error;
+    }
+  }
   const key = await apiKey();
-  if (!key) throw new ApiError(503, "聊天翻译尚未设置好，请联系管理员");
+  if (!key && !failure) throw new ApiError(503, "聊天翻译尚未设置好，请联系管理员");
   const model = process.env.QUOTE_CHAT_GEMINI_MODEL || "gemini-3.1-flash-lite";
   const base = (process.env.QUOTE_CHAT_GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/+$/, "");
-  const user = JSON.stringify(userPayload);
   const url = `${base}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const generate = (thinkingConfig?: { thinkingBudget: number }) => postJsonThroughProxy(url, {
     headers: { "content-type": "application/json", "x-goog-api-key": key },
@@ -153,8 +251,8 @@ export async function callChatAiJson<T>({ systemPrompt, userPayload, schema, thi
     }),
     proxyUrl: process.env.QUOTE_AI_PROXY_URL, signal,
   });
-  const startedAt = performance.now();
   try {
+    if (!key) throw failure;
     const thinkingConfig = thinkingBudget !== undefined && !modelsWithoutThinkingConfig.has(model)
       ? { thinkingBudget } : undefined;
     let response = await generate(thinkingConfig);
@@ -162,20 +260,22 @@ export async function callChatAiJson<T>({ systemPrompt, userPayload, schema, thi
       modelsWithoutThinkingConfig.add(model);
       response = await generate();
     }
-    return result<T>(response, "gemini", startedAt);
+    return result(response, "gemini", startedAt, decode);
   } catch (error) {
-    if (!(error instanceof Unavailable) || signal?.aborted || process.env.QUOTE_CHAT_DEEPSEEK_FALLBACK !== "1") throw error;
-    const config = await deepseekConfig();
-    if (!config.apiKey) throw error;
+    if (!(error instanceof Unavailable || (failure && error instanceof InvalidResponse))
+      || signal?.aborted || process.env.QUOTE_CHAT_DEEPSEEK_FALLBACK !== "1") throw error;
+    const backup = config?.backup ?? await deepseekConfig();
+    if (backup instanceof ApiError) throw backup;
+    if (!backup.apiKey) throw error;
     const fallback = (process.env.QUOTE_CHAT_DEEPSEEK_BASE_URL || "https://api.deepseek.com").replace(/\/+$/, "");
     const response = await postJsonThroughProxy(`${fallback}/chat/completions`, {
-      headers: { "content-type": "application/json", authorization: "Bearer " + config.apiKey },
+      headers: { "content-type": "application/json", authorization: "Bearer " + backup.apiKey },
       body: JSON.stringify({
-        model: config.model, response_format: { type: "json_object" },
+        model: backup.model, response_format: { type: "json_object" },
         messages: [{ role: "system", content: systemPrompt }, { role: "user", content: user }],
       }),
       signal,
     });
-    return result<T>(response, "deepseek", startedAt);
+    return result(response, "deepseek", startedAt, decode);
   }
 }
