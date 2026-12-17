@@ -6,6 +6,11 @@ import { ApiError } from "../api-error.ts";
 import { apiKey } from "../gemini.ts";
 import { deepseekConfig } from "../deepseek.ts";
 
+const poolOptions = { keepAlive: true, keepAliveMsecs: 30_000, maxSockets: 16 };
+const httpAgent = new http.Agent(poolOptions);
+const httpsAgent = new https.Agent(poolOptions);
+const modelsWithoutThinkingConfig = new Set<string>();
+
 type PostOptions = {
   headers: Record<string, string>;
   body: string;
@@ -89,11 +94,19 @@ export async function postJsonThroughProxy(url: string, options: PostOptions): P
   try {
     const target = endpoint(url);
     const loopback = /^(?:localhost\.?|127\.\d+\.\d+\.\d+|\[::1\])$/.test(target.hostname);
-    if (options.proxyUrl?.trim() && !loopback) return await viaProxy(target, endpoint(options.proxyUrl), options, signal);
-    const response = await fetch(target, {
-      method: "POST", headers: options.headers, body: options.body, redirect: "manual", signal,
-    });
-    return { status: response.status, body: response.body ? await readBody(response.body) : "" };
+    const headers = Object.fromEntries(Object.entries(options.headers)
+      .filter(([name]) => name.toLowerCase() !== "x-relay-token"));
+    if (options.proxyUrl?.trim() && !loopback) {
+      return await viaProxy(target, endpoint(options.proxyUrl), { ...options, headers }, signal);
+    }
+    const relayToken = process.env.QUOTE_CHAT_AI_RELAY_TOKEN?.trim();
+    if (loopback && relayToken) headers["x-relay-token"] = relayToken;
+    const request = { method: "POST", headers, signal };
+    const client = target.protocol === "https:"
+      ? https.request(target, { ...request, agent: httpsAgent })
+      : http.request(target, { ...request, agent: httpAgent });
+    const response = await post(client, options.body);
+    return { status: response.statusCode!, body: await readBody(response) };
   } catch (error) {
     if (options.signal?.aborted) throw new ApiError(409, "已取消请求");
     if (error instanceof ApiError) throw error;
@@ -101,7 +114,7 @@ export async function postJsonThroughProxy(url: string, options: PostOptions): P
   }
 }
 
-function result<T>(response: Result, provider: "gemini" | "deepseek") {
+function result<T>(response: Result, provider: "gemini" | "deepseek", startedAt: number) {
   if (response.status === 429 || response.status >= 500) throw new Unavailable();
   if (response.status < 200 || response.status >= 300) throw new ApiError(502, "翻译请求未成功，请联系管理员检查设置");
   try {
@@ -110,7 +123,7 @@ function result<T>(response: Result, provider: "gemini" | "deepseek") {
       ? envelope.candidates[0].content.parts[0].text
       : envelope.choices[0].message.content;
     const data: T = JSON.parse(content);
-    return { data, provider };
+    return { data, provider, latencyMs: Math.max(1, Math.round(performance.now() - startedAt)) };
   } catch {
     throw invalidResponse();
   }
@@ -120,26 +133,36 @@ type ChatAiRequest = {
   systemPrompt: string;
   userPayload: unknown;
   schema?: object;
+  thinkingBudget?: number;
   signal?: AbortSignal;
 };
 
-export async function callChatAiJson<T>({ systemPrompt, userPayload, schema, signal }: ChatAiRequest) {
+export async function callChatAiJson<T>({ systemPrompt, userPayload, schema, thinkingBudget, signal }: ChatAiRequest) {
   const key = await apiKey();
   if (!key) throw new ApiError(503, "聊天翻译尚未设置好，请联系管理员");
   const model = process.env.QUOTE_CHAT_GEMINI_MODEL || "gemini-3.1-flash-lite";
   const base = (process.env.QUOTE_CHAT_GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/+$/, "");
   const user = JSON.stringify(userPayload);
+  const url = `${base}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const generate = (thinkingConfig?: { thinkingBudget: number }) => postJsonThroughProxy(url, {
+    headers: { "content-type": "application/json", "x-goog-api-key": key },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: systemPrompt }] },
+      contents: [{ role: "user", parts: [{ text: user }] }],
+      generationConfig: { responseMimeType: "application/json", responseJsonSchema: schema, temperature: 0, thinkingConfig },
+    }),
+    proxyUrl: process.env.QUOTE_AI_PROXY_URL, signal,
+  });
+  const startedAt = performance.now();
   try {
-    const response = await postJsonThroughProxy(`${base}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-      headers: { "content-type": "application/json", "x-goog-api-key": key },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: "user", parts: [{ text: user }] }],
-        generationConfig: { responseMimeType: "application/json", responseJsonSchema: schema, temperature: 0 },
-      }),
-      proxyUrl: process.env.QUOTE_AI_PROXY_URL, signal,
-    });
-    return result<T>(response, "gemini");
+    const thinkingConfig = thinkingBudget !== undefined && !modelsWithoutThinkingConfig.has(model)
+      ? { thinkingBudget } : undefined;
+    let response = await generate(thinkingConfig);
+    if (thinkingConfig && response.status === 400 && /thinkingConfig|thinkingBudget/i.test(response.body)) {
+      modelsWithoutThinkingConfig.add(model);
+      response = await generate();
+    }
+    return result<T>(response, "gemini", startedAt);
   } catch (error) {
     if (!(error instanceof Unavailable) || signal?.aborted || process.env.QUOTE_CHAT_DEEPSEEK_FALLBACK !== "1") throw error;
     const config = await deepseekConfig();
@@ -153,6 +176,6 @@ export async function callChatAiJson<T>({ systemPrompt, userPayload, schema, sig
       }),
       signal,
     });
-    return result<T>(response, "deepseek");
+    return result<T>(response, "deepseek", startedAt);
   }
 }

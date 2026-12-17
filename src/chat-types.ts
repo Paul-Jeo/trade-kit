@@ -141,6 +141,9 @@ export const CHAT_TARGET_LANGUAGES = {
 } as const;
 export type ChatTargetLanguage = keyof typeof CHAT_TARGET_LANGUAGES;
 
+export const CHAT_TRANSLATE_TONES = { standard: "标准", formal: "商务正式", friendly: "友好简洁" } as const;
+export type ChatTranslateTone = keyof typeof CHAT_TRANSLATE_TONES;
+
 export type ChatTranslateInboundRequest = {
   mode: "message";
   messageId: string;
@@ -154,6 +157,7 @@ export type ChatTranslateOutboundRequest = {
   targetLang: string;
   threadId?: string;
   includeBackTranslation?: boolean;
+  tone?: ChatTranslateTone;
 };
 
 export type ChatTranslateResponse = {
@@ -163,6 +167,7 @@ export type ChatTranslateResponse = {
   backTranslation?: string;
   cached: boolean;
   provider: "gemini" | "deepseek" | "cache";
+  latencyMs?: number;
 };
 
 export type ChatOrderSummary = {
