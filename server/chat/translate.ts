@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import type {
-  ChatTranslateInboundRequest, ChatTranslateOutboundRequest, ChatTranslateResponse,
+  ChatTranslateInboundRequest, ChatTranslateOutboundRequest, ChatTranslateResponse, ChatTranslateTone,
 } from "../../src/chat-types.ts";
 import { ApiError } from "../api-error.ts";
 import type { User } from "../auth.ts";
@@ -18,6 +18,12 @@ const instructions = [
   "只输出 JSON，translatedText 为译文，sourceLang 为 text 的小写 ISO 639-1 源语种代码。",
 ].join("");
 
+const toneInstructions = {
+  standard: "",
+  formal: "语气正式专业商务，适合外贸函电。",
+  friendly: "语气友好自然简洁，适合即时沟通。",
+};
+
 async function glossary(text: string, targetLang: string) {
   const { glossary } = await store.glossary();
   const input = text.toLowerCase();
@@ -25,9 +31,8 @@ async function glossary(text: string, targetLang: string) {
     input.includes(term.source.toLowerCase()) || input.includes(term.text.toLowerCase());
   return (glossary ?? [])
     .filter(entry => entry.scope === "term" && validText(entry.source) && validText(entry.text)
-      && (targetLang === "zh" || entry.language === targetLang))
-    .sort((a, b) => Number(matches(b)) - Number(matches(a)))
-    .slice(0, 40).map(({ source, text, language }) => ({ source, text, language }));
+      && (targetLang === "zh" || entry.language === targetLang) && matches(entry))
+    .slice(0, 15).map(({ source, text, language }) => ({ source, text, language }));
 }
 
 function validText(value: unknown): value is string {
@@ -35,12 +40,14 @@ function validText(value: unknown): value is string {
 }
 
 async function translate(text: string, targetLang: string, context: Context, back: boolean,
-  signal?: AbortSignal): Promise<ChatTranslateResponse> {
+  tone: ChatTranslateTone = "standard", signal?: AbortSignal): Promise<ChatTranslateResponse> {
   const fields = ["translatedText", "sourceLang"];
   if (back) fields.push("backTranslation");
-  const { provider, data } = await callChatAiJson<Translation>({
-    systemPrompt: instructions + (back ? "另将译文回译成简洁中文，放入 backTranslation 供核对。" : ""),
-    userPayload: { text, targetLang, context, glossary: await glossary(text, targetLang) },
+  const terms = await glossary(text, targetLang);
+  const { provider, data, latencyMs } = await callChatAiJson<Translation>({
+    systemPrompt: instructions + toneInstructions[tone] + (back ? "另将译文回译成简洁中文，放入 backTranslation 供核对。" : ""),
+    userPayload: { text, targetLang, ...(context.length ? { context } : {}), ...(terms.length ? { glossary: terms } : {}) },
+    thinkingBudget: 0,
     schema: {
       type: "object", required: fields, additionalProperties: false,
       properties: Object.fromEntries(fields.map(field => [field, { type: "string" }])),
@@ -53,7 +60,7 @@ async function translate(text: string, targetLang: string, context: Context, bac
     throw new ApiError(502, "译文不完整，请重新翻译");
   }
   return {
-    translatedText: data.translatedText, targetLang, sourceLang, provider, cached: false,
+    translatedText: data.translatedText, targetLang, sourceLang, provider, cached: false, latencyMs,
     ...(back ? { backTranslation: data.backTranslation } : {}),
   };
 }
@@ -123,7 +130,7 @@ export async function translateMessage(user: User,
   if (!hasText(row.body_text)) throw new ApiError(400, "这条消息没有可翻译的文字");
   if (!force && row.translated_text.trim() && row.translated_lang === targetLang) {
     return { translatedText: row.translated_text, targetLang, sourceLang: row.detected_lang || "auto",
-      cached: true, provider: "cache" };
+      cached: true, provider: "cache", latencyMs: 0 };
   }
   checkLength(row.body_text);
   const key = messageId + ":" + targetLang;
@@ -150,7 +157,7 @@ export async function translateDraft(user: User, draft: ChatTranslateOutboundReq
   const history = threadId ? await listMessages(user, threadId, { offset: 0, limit: 4 }) : undefined;
   const context = (history?.messages ?? []).filter(item => !item.deletedAt && hasText(item.bodyText))
     .map(item => ({ direction: item.direction, text: firstCharacters(item.bodyText, 1000) }));
-  const result = await translate(text, targetLang, context, includeBackTranslation !== false, signal);
+  const result = await translate(text, targetLang, context, includeBackTranslation !== false, draft.tone, signal);
   if (history) await checkAccount(user, history.thread.waAccountId);
   return result;
 }

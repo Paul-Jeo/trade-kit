@@ -1,6 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import { pipeline } from "node:stream/promises";
-import { CHAT_TARGET_LANGUAGES } from "../../src/chat-types.ts";
+import { CHAT_TARGET_LANGUAGES, CHAT_TRANSLATE_TONES, type ChatTranslateTone } from "../../src/chat-types.ts";
 import type { ChatSyncMedia, ChatSyncMessage, ChatSyncPayload, ChatSyncThread } from "../../src/chat-types.ts";
 import { ApiError } from "../api-error.ts";
 import { defineApi, jsonReply, readJson } from "../api-plugin.ts";
@@ -11,7 +11,7 @@ import * as chat from "./store.ts";
 import { adoptSuggestion, customerContext, quickCustomer, suggest } from "./suggest.ts";
 import { translateDraft, translateMessage } from "./translate.ts";
 
-const limitTranslation = perMinute(60, "翻译次数过多，请一分钟后再试");
+const limitTranslation = perMinute(120, "翻译次数过多，请一分钟后再试");
 const limitSuggestions = perMinute(30, "生成建议次数过多，请一分钟后再试");
 
 function invalid(): never {
@@ -78,6 +78,10 @@ function suggestionInput(data: Record<string, unknown>) {
     targetLang: data.targetLang === undefined ? undefined : text(data.targetLang) };
 }
 
+function isTone(value: unknown): value is ChatTranslateTone {
+  return typeof value === "string" && Object.hasOwn(CHAT_TRANSLATE_TONES, value);
+}
+
 function translation(data: Record<string, unknown>) {
   const { mode } = data;
   const targetLang = mode === "message" && data.targetLang === undefined ? "zh" : data.targetLang;
@@ -89,9 +93,10 @@ function translation(data: Record<string, unknown>) {
     return { mode, messageId: uuid(data.messageId), targetLang, force: flag(data.force) } as const;
   }
   if (mode !== "draft" || Object.keys(data).some(key =>
-    !["mode", "text", "targetLang", "threadId", "includeBackTranslation"].includes(key))) invalid();
+    !["mode", "text", "targetLang", "threadId", "includeBackTranslation", "tone"].includes(key))) invalid();
+  if (data.tone !== undefined && !isTone(data.tone)) invalid();
   if (targetLang === "zh") throw new ApiError(400, "请选择要翻译成的外语");
-  return { mode, text: text(data.text, 48 * 1024), targetLang,
+  return { mode, text: text(data.text, 48 * 1024), targetLang, tone: data.tone,
     threadId: data.threadId === undefined ? undefined : uuid(data.threadId),
     includeBackTranslation: flag(data.includeBackTranslation) } as const;
 }
