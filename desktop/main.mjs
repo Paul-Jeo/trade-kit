@@ -44,6 +44,14 @@ export function cachedBubbleEntries(queue, peerJid, snapshot) {
   return entries;
 }
 
+function cachedDetectedLang(queue, peerJid, snapshot) {
+  for (const msg of incomingMessages(peerJid, snapshot).reverse()) {
+    const lang = queue.getTranslation(msg)?.sourceLang;
+    if (lang) return lang;
+  }
+  return '';
+}
+
 export async function translateActive(request, chat, snapshot, enabled, options = {}) {
   const {threadId, peerJid} = chat;
   const {queue, forceMsgIds = new Set(), concurrency = 4} = options;
@@ -155,22 +163,29 @@ export class DraftTranslateController {
     return result;
   }
 
-  takeCached(job) {
-    const key = draftKey(job.waJid, job.peerJid, job.threadId, job.targetLang, job.tone, job.sourceText);
-    if (!this.cache.has(key)) return;
+  getCache(key) {
+    if (!this.cache.has(key)) return null;
     const translatedText = this.cache.get(key);
     this.cache.delete(key);
     this.cache.set(key, translatedText);
-    return {translatedText};
+    return translatedText;
+  }
+
+  setCache(key, text) {
+    const clean = typeof text === 'string' ? text.trim() : '';
+    if (!clean || clean.length > 16000) return;
+    this.cache.delete(key);
+    this.cache.set(key, clean);
+    if (this.cache.size > 200) this.cache.delete(this.cache.keys().next().value);
+  }
+
+  takeCached(job) {
+    const translatedText = this.getCache(draftKey(job.waJid, job.peerJid, job.threadId, job.targetLang, job.tone, job.sourceText));
+    return translatedText ? {translatedText} : undefined;
   }
 
   remember(job, translatedText) {
-    const text = typeof translatedText === 'string' ? translatedText.trim() : '';
-    if (!text || text.length > 16000) return;
-    const key = draftKey(job.waJid, job.peerJid, job.threadId, job.targetLang, job.tone, job.sourceText);
-    this.cache.delete(key);
-    this.cache.set(key, text);
-    if (this.cache.size > 200) this.cache.delete(this.cache.keys().next().value);
+    this.setCache(draftKey(job.waJid, job.peerJid, job.threadId, job.targetLang, job.tone, job.sourceText), translatedText);
   }
 
   update(peek, config, chat, immediate = false) {
@@ -196,11 +211,9 @@ export class DraftTranslateController {
     this.cancel();
     this.key = key;
     const base = {visible: true, waJid, peerJid, sourceText: text, targetLangLabel: CHAT_TARGET_LANGUAGES[targetLang], draftRevision};
-    if (!retry && this.cache.has(cacheKey)) {
-      const translatedText = this.cache.get(cacheKey);
-      this.cache.delete(cacheKey);
-      this.cache.set(cacheKey, translatedText);
-      this.push({...base, status: 'ready', translatedText, latencyMs: 0});
+    const cachedText = !retry ? this.getCache(cacheKey) : null;
+    if (cachedText) {
+      this.push({...base, status: 'ready', translatedText: cachedText, latencyMs: 0});
       return;
     }
     const run = async () => {
@@ -219,9 +232,7 @@ export class DraftTranslateController {
         if (signal.aborted || this.controller !== controller) return;
         const translatedText = result.translatedText?.trim();
         if (!translatedText || translatedText.length > 16000) throw new Error('译文无效');
-        this.cache.delete(cacheKey);
-        this.cache.set(cacheKey, translatedText);
-        if (this.cache.size > 200) this.cache.delete(this.cache.keys().next().value);
+        this.setCache(cacheKey, translatedText);
         const latencyMs = Number.isFinite(result.latencyMs) ? result.latencyMs : Date.now() - started;
         this.push({...base, status: 'ready', translatedText, latencyMs});
       } catch {
@@ -359,15 +370,8 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     const {peerJid} = activeChat;
     const entries = cachedBubbleEntries(ctx.queue, peerJid, snapshot);
     if (ctx.chat && !ctx.chat.detectedLang && ctx.chat.peerJid === peerJid) {
-      for (let i = snapshot.messages.length - 1; i >= 0; i--) {
-        const msg = snapshot.messages[i];
-        if (msg.peerJid !== peerJid || msg.dir !== 'in' || msg.deletedAt) continue;
-        const lang = ctx.queue.getTranslation(msg)?.sourceLang;
-        if (lang) {
-          ctx.chat.detectedLang = lang;
-          break;
-        }
-      }
+      const lang = cachedDetectedLang(ctx.queue, peerJid, snapshot);
+      if (lang) ctx.chat.detectedLang = lang;
     }
     if (entries.length) await runWhatsApp(ctx.page, 'render', {waJid, peerJid, args: [entries]});
   }
@@ -465,6 +469,30 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     return current?.status;
   }
 
+  async function clearNativeAndSubmit(ctx, req) {
+    const {page} = ctx;
+    if (!req || current !== ctx || !ctx.visible || !sendTranslateConfig.enabled
+      || ctx.owner !== req.waJid || ctx.chat?.peerJid !== req.peerJid
+      || typeof page.selectAll !== 'function') return;
+    const prep = await runWhatsApp(page, 'prepareClear', req).catch(() => null);
+    if (!prep?.ok || current !== ctx) return;
+    if (!prep.alreadyEmpty) {
+      page.focus?.();
+      page.selectAll();
+      if (typeof page.delete === 'function') page.delete();
+      else if (typeof page.sendInputEvent === 'function') {
+        page.sendInputEvent({type: 'keyDown', keyCode: 'Backspace'});
+        page.sendInputEvent({type: 'keyUp', keyCode: 'Backspace'});
+      }
+    }
+    const outcome = await runWhatsApp(page, 'confirmClear', req).catch(() => null);
+    if (outcome?.outgoing?.length && current === ctx) {
+      for (const job of outcome.outgoing) {
+        if (job.waJid === req.waJid) void translateOutgoing(ctx, job);
+      }
+    }
+  }
+
   async function commitNativeSend(ctx, req) {
     const {page} = ctx;
     if (!req || current !== ctx || !ctx.visible || !sendTranslateConfig.enabled
@@ -534,6 +562,10 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     }
     if (config !== sendTranslateConfig) {
       if (queuedRetry) void refresh();
+      return;
+    }
+    if (peek.clearRequest && !switched) {
+      await clearNativeAndSubmit(ctx, peek.clearRequest);
       return;
     }
     if (peek.commitRequest && !switched) {

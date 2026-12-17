@@ -1554,3 +1554,65 @@ test('active account and thread caches skip redundant roundtrips and translateAc
   });
   assert.deepEqual(updates, [1, 2]);
 });
+
+test('Lexical ignored execCommand delete falls back to native selectAll+delete and submits without error', async t => {
+  const {f, page, advance} = await pollingFixture(t);
+  const sent = [];
+  f.modules.WAWebSendTextMsgChatAction = {async sendTextMsgToChat(chat, text) { sent.push([chat.id, text]); }};
+  f.translate = () => Response.json({translatedText: 'What do you mean?'});
+  // Simulate real WhatsApp Web Lexical where in-page execCommand('delete') does not clear DOM,
+  // while Electron native page.selectAll() + page.delete() clears asynchronously.
+  f.document.execCommand = () => false;
+  f.document.activeElement = f.box;
+  await f.page.mainFrame.executeJavaScript('window.getSelection = () => ({selectAllChildren() {}, removeAllRanges() {}, addRange() {}})');
+  let nativeDeleted = 0;
+  page.insertText = async () => {};
+  page.selectAll = () => {};
+  page.delete = () => {
+    nativeDeleted++;
+    queueMicrotask(() => { f.box.textContent = ''; });
+  };
+  await advance(80);
+  f.input('你是什么意思');
+  assert.equal(f.enter(), true);
+  // Not rejected with '输入框未清空'; waiting for native clear instead.
+  assert.doesNotMatch(f.main.textContent, /输入框未清空/);
+  // Duplicate Enter while pending clear is ignored cleanly without double-send.
+  assert.equal(f.enter(), true);
+  page.emit('before-input-event', {}, {type: 'keyDown', key: 'Enter', shift: false, control: false, alt: false, meta: false});
+  await advance(15);
+  await advance(0);
+  assert.equal(nativeDeleted, 1);
+  assert.equal(f.box.textContent, '');
+  assert.deepEqual(sent, [[peerJid, 'What do you mean?']]);
+  assert.doesNotMatch(f.main.textContent, /输入框未清空/);
+});
+
+test('missed Windows IME compositionend recovers on Enter with isComposing=false and never leaks raw Chinese', async () => {
+  const f = sendFixture();
+  await f.peek();
+  f.input('我们希望给你一个最优惠的报价');
+  // Simulate compositionstart whose compositionend never fired before a real Enter (isComposing: false).
+  f.box.dispatchEvent({type: 'compositionstart'});
+  assert.equal(f.enter({isComposing: false, keyCode: 13}), true);
+  const [job] = (await f.peek()).outgoing;
+  assert.equal(job.sourceText, '我们希望给你一个最优惠的报价');
+  assert.equal(f.sent.length, 0);
+  await f.complete(job, 'We hope to offer you our best quote');
+  assert.equal(f.sent[0].text, 'We hope to offer you our best quote');
+});
+
+test('stale clear-failure notice disappears when user edits the composer again', async () => {
+  const f = liveFixture();
+  f.modules.WAWebSendTextMsgChatAction = {async sendTextMsgToChat() {}};
+  f.document.execCommand = () => false;
+  f.document.activeElement = f.box;
+  await f.page.mainFrame.executeJavaScript('window.getSelection = () => ({selectAllChildren() {}})');
+  await runWhatsApp(f.page, 'peek', {nativeCommit: false,
+    sendConfig: {enabled: true, waJid, peerJid, threadId: 't1', targetLang: 'en', resolvedLang: 'en', tone: 'standard', targetLangLabel: '英语'}});
+  f.input('测试提示');
+  f.enter();
+  assert.match(f.main.textContent, /输入框未清空/);
+  f.input('重新输入');
+  assert.doesNotMatch(f.main.textContent, /输入框未清空/);
+});

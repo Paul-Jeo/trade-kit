@@ -177,17 +177,31 @@ export function createOutbox(context, settings, clear, mount) {
       name: ctx.activeChat.peerName || ctx.activeChat.peerPhone || cur.peerJid.split('@')[0],
       sourceText: cur.sourceText, threadId: same ? config.threadId : undefined,
       targetLang, tone: config.tone, text, edited, raw};
-    if (!clear(cur)) return reject('输入框未清空，消息未发送');
-    if (task.quote && chat.composeQuotedMsg === task.quote) {
-      try { chat.composeQuotedMsg = null; } catch {
-        task.error = '请先取消引用，消息未发送';
-        failures.add(task);
-        draw();
-        return true;
+    const commit = ok => {
+      if (!ok) return reject('输入框未清空，消息未发送');
+      const now = context();
+      if (!now.active || now.waJid !== owner || owner !== task.waJid || now.activeChat?.peerJid !== task.peerJid
+        || !settings().enabled) return reject('会话已变化，请确认后再发');
+      if (task.quote && chat.composeQuotedMsg === task.quote) {
+        try { chat.composeQuotedMsg = null; } catch {
+          task.error = '请先取消引用，消息未发送';
+          failures.add(task);
+          draw();
+          return true;
+        }
       }
-    }
-    enqueue(task);
-    return true;
+      enqueue(task);
+      return true;
+    };
+    const cleared = clear(cur, commit);
+    if (cleared === 'pending') return true;
+    return commit(Boolean(cleared));
+  }
+
+  function clearNotice() {
+    if (!notice) return;
+    notice = '';
+    draw();
   }
 
   function peek(waJid) {
@@ -241,5 +255,5 @@ export function createOutbox(context, settings, clear, mount) {
     event.preventDefault();
     event.returnValue = '还有消息待处理';
   });
-  return {submit, peek, complete, hasWork, draw};
+  return {submit, peek, complete, hasWork, draw, clearNotice};
 }
