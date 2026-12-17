@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState, type KeyboardEvent} from 'react';
-import {ArrowSquareIn, Check, Copy} from '@phosphor-icons/react';
+import {ArrowSquareIn, CaretDown, CaretUp, Check, Copy} from '@phosphor-icons/react';
 import {Btn, isImeComposing} from '../shared/ui';
+import {evaluateFillComposerResult, getDesktopFillComposer} from './chat-desktop-state';
 import {
   shouldApplyCopyOutcome,
   visibleDraftResult,
@@ -14,21 +15,6 @@ import {
   countCodePoints,
   type ChatForeignLanguage,
 } from './chat-utils';
-
-type DesktopFillComposerFn = (
-  text: string,
-  context?: {threadId: string; peerJid: string; targetLang: string},
-) => void | Promise<void>;
-
-interface TradeKitDesktopBridge {
-  fillComposer?: DesktopFillComposerFn;
-}
-
-function getDesktopFillComposer(): DesktopFillComposerFn | null {
-  if (typeof window === 'undefined') return null;
-  const bridge = (window as Window & {tradeKitDesktop?: TradeKitDesktopBridge}).tradeKitDesktop;
-  return typeof bridge?.fillComposer === 'function' ? bridge.fillComposer : null;
-}
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -65,6 +51,9 @@ export function ChatTranslateBar({
   draft,
   targetLang,
   canFillDesktopComposer,
+  compact = false,
+  collapsed = false,
+  onToggleCollapse,
   onTextChange,
   onTargetLangChange,
   onClear,
@@ -76,6 +65,9 @@ export function ChatTranslateBar({
   draft: ThreadDraftState;
   targetLang: ChatForeignLanguage;
   canFillDesktopComposer: boolean;
+  compact?: boolean;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
   onTextChange: (text: string) => void;
   onTargetLangChange: (lang: ChatForeignLanguage) => void;
   onClear: () => void;
@@ -193,9 +185,9 @@ export function ChatTranslateBar({
     };
     setFilling(true);
     try {
-      await desktopFillFn(token.translatedText, {
-        threadId: token.threadId,
-        peerJid,
+      const result = await desktopFillFn({
+        ...(peerJid ? {peerJid} : {}),
+        text: token.translatedText,
         targetLang: token.targetLang,
       });
       if (
@@ -207,7 +199,8 @@ export function ChatTranslateBar({
       ) {
         return;
       }
-      onNotify({text: '已填入发送框', kind: 'success'});
+      const outcome = evaluateFillComposerResult(result);
+      onNotify(outcome.toast);
     } catch {
       if (
         !shouldApplyCopyOutcome(token, {
@@ -226,8 +219,30 @@ export function ChatTranslateBar({
     }
   }
 
+  if (compact && collapsed && onToggleCollapse) {
+    return (
+      <section className="chat-translate-bar is-compact is-collapsed" aria-label="发件翻译草稿">
+        <div className="chat-translate-collapsed-strip">
+          <span className="chat-translate-collapsed-title">
+            中文译外语 · {chatLanguageLabel(targetLang) || targetLang}
+          </span>
+          {draft.text.trim() && (
+            <span className="chat-translate-collapsed-preview">{draft.text.trim()}</span>
+          )}
+          <Btn quiet className="chat-translate-collapse-btn" onClick={onToggleCollapse}>
+            <CaretUp size={13} aria-hidden/>
+            展开
+          </Btn>
+        </div>
+      </section>
+    );
+  }
+
   return (
-    <section className="chat-translate-bar" aria-label="发件翻译草稿">
+    <section
+      className={`chat-translate-bar${compact ? ' is-compact' : ''}`}
+      aria-label="发件翻译草稿"
+    >
       {activeResult && (
         <div className="chat-translate-result" aria-live="polite">
           <div className="chat-translate-result-head">
@@ -271,7 +286,7 @@ export function ChatTranslateBar({
       <div className="chat-translate-composer">
         <textarea
           className="chat-translate-input"
-          rows={2}
+          rows={compact ? 1 : 2}
           value={draft.text}
           onChange={e => onTextChange(e.target.value)}
           onKeyDown={handleKeyDown}
@@ -307,6 +322,12 @@ export function ChatTranslateBar({
           </div>
 
           <div className="chat-translate-controls-right">
+            {compact && onToggleCollapse && (
+              <Btn quiet onClick={onToggleCollapse}>
+                <CaretDown size={13} aria-hidden/>
+                收起
+              </Btn>
+            )}
             {draft.text.length > 0 && (
               <Btn quiet disabled={draft.translating} onClick={onClear}>
                 清空

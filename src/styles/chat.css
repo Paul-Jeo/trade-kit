@@ -355,6 +355,130 @@
   color: #166534;
 }
 
+.chat-tag.is-danger {
+  background: var(--danger-soft);
+  color: var(--chat-danger-ink);
+}
+
+/* 桌面端实时聊天 / 云端留存 2 态分段开关 */
+.chat-mode-segmented {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  padding: 2px;
+  border-radius: var(--r-sm);
+  background: var(--surface-muted);
+  border: 1px solid var(--sep);
+  flex-shrink: 0;
+}
+
+.chat-mode-tab {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.chat-mode-tab:hover {
+  color: var(--ink);
+}
+
+.chat-mode-tab.is-active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* 桌面端紧凑同步状态条（双平面：表面色 + 1px 细底线，无嵌套卡片） */
+.chat-desktop-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 20px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--sep);
+  flex-wrap: wrap;
+}
+
+.chat-desktop-status-group,
+.chat-desktop-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.chat-desktop-wa-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.chat-desktop-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex-shrink: 0;
+}
+
+.chat-desktop-wa-state.is-ok .chat-desktop-dot {
+  background: var(--ok);
+}
+
+.chat-desktop-wa-state.is-warn .chat-desktop-dot {
+  background: var(--warn);
+}
+
+.chat-desktop-wa-state.is-danger .chat-desktop-dot {
+  background: var(--chat-danger-ink);
+}
+
+.chat-desktop-queue {
+  font-size: 12px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.chat-desktop-error {
+  font-size: 12px;
+  color: var(--chat-danger-ink);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.chat-desktop-slot-select {
+  width: auto;
+  min-width: 112px;
+  max-width: 220px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--sep-strong);
+  border-radius: var(--r-sm);
+  background-color: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.chat-desktop-actions .btn {
+  min-height: 28px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
 .chat-narrow-segmented {
   display: inline-flex;
   align-items: center;
@@ -400,6 +524,14 @@
   grid-template-columns: 272px minmax(0, 1fr) 348px;
 }
 
+.chat-body.is-live-mode {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.chat-body.is-live-mode.has-right-panel {
+  grid-template-columns: minmax(0, 1fr) 348px;
+}
+
 .chat-body:not(.has-right-panel) .chat-right-panel {
   display: none;
 }
@@ -408,6 +540,28 @@
   .chat-body.has-right-panel {
     grid-template-columns: 300px minmax(0, 1fr) 360px;
   }
+
+  .chat-body.is-live-mode.has-right-panel {
+    grid-template-columns: minmax(0, 1fr) 360px;
+  }
+}
+
+/* 桌面端实时 WhatsApp 原生宿主区 */
+.chat-live-pane {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.chat-wa-host {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  background: var(--bg);
 }
 
 /* 左栏会话清单 */
@@ -1080,6 +1234,64 @@ a.chat-customer-link:hover {
   min-height: 32px;
   padding: 4px 12px;
   font-size: 12px;
+}
+
+/* 实时模式紧凑翻译栏（保障 WhatsApp 原生区最大可用高度） */
+.chat-translate-bar.is-compact .chat-translate-composer {
+  padding: 8px 16px;
+  gap: 8px;
+}
+
+.chat-translate-bar.is-compact .chat-translate-input {
+  min-height: 36px;
+  max-height: 80px;
+  padding: 8px 12px;
+}
+
+.chat-translate-bar.is-compact .chat-translate-result {
+  max-height: min(116px, 18dvh);
+  padding: 8px 16px;
+  gap: 4px;
+}
+
+.chat-translate-bar.is-compact .chat-translate-error {
+  padding: 8px 16px;
+}
+
+.chat-translate-collapsed-strip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 36px;
+  padding: 4px 16px;
+  background: var(--surface);
+  min-width: 0;
+}
+
+.chat-translate-collapsed-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.chat-translate-collapsed-preview {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-translate-collapse-btn {
+  margin-left: auto;
+  min-height: 28px;
+  padding: 4px 8px;
+  font-size: 12px;
+  flex-shrink: 0;
 }
 
 /* 空态 / 加载 / 报错 */
@@ -1921,12 +2133,18 @@ a.chat-rp-customer-name:hover {
     grid-template-columns: 260px minmax(0, 1fr);
   }
 
+  .chat-body.is-live-mode,
+  .chat-body.is-live-mode.has-right-panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .chat-body .chat-right-panel,
   .chat-body.has-right-panel .chat-right-panel {
     display: none;
   }
 
-  .chat-workbench.is-narrow-panel .chat-convo-pane {
+  .chat-workbench.is-narrow-panel .chat-convo-pane,
+  .chat-workbench.is-narrow-panel .chat-live-pane {
     display: none;
   }
 
@@ -1944,6 +2162,11 @@ a.chat-rp-customer-name:hover {
 @media (max-width: 900px) {
   .chat-toolbar {
     padding: 12px 16px;
+  }
+
+  .chat-desktop-bar {
+    padding: 8px 16px;
+    gap: 8px;
   }
 
   .chat-pending-bar,
@@ -1968,9 +2191,9 @@ a.chat-rp-customer-name:hover {
     border-right: 0;
   }
 
-  .chat-workbench:not(.is-mobile-convo) .chat-convo-pane,
-  .chat-workbench:not(.is-mobile-convo) .chat-right-panel,
-  .chat-workbench:not(.is-mobile-convo) .chat-narrow-segmented {
+  .chat-workbench:not(.is-live-mode):not(.is-mobile-convo) .chat-convo-pane,
+  .chat-workbench:not(.is-live-mode):not(.is-mobile-convo) .chat-right-panel,
+  .chat-workbench:not(.is-live-mode):not(.is-mobile-convo) .chat-narrow-segmented {
     display: none;
   }
 
@@ -2078,6 +2301,11 @@ a.chat-rp-customer-name:hover {
     padding: 0 8px;
   }
 
+  .chat-desktop-slot-select {
+    max-width: 100%;
+    flex: 1 1 120px;
+  }
+
   .chat-translate-controls-right {
     margin-left: auto;
     flex-shrink: 0;
@@ -2088,6 +2316,11 @@ a.chat-rp-customer-name:hover {
 @media (max-height: 760px) {
   .chat-toolbar {
     padding: 8px 16px;
+    gap: 8px;
+  }
+
+  .chat-desktop-bar {
+    padding: 4px 16px;
     gap: 8px;
   }
 
@@ -2170,6 +2403,11 @@ a.chat-rp-customer-name:hover {
   .workbench-shell .chat-workbench .chat-tag.is-ok {
     background: rgba(34, 197, 94, .22);
     color: #86efac;
+  }
+
+  .workbench-shell .chat-workbench .chat-tag.is-danger {
+    background: rgba(239, 68, 68, .22);
+    color: #fca5a5;
   }
 
   .workbench-shell .chat-workbench .btn.chat-rp-ink-btn {
