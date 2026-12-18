@@ -218,3 +218,67 @@ CREATE TABLE IF NOT EXISTS chat_ai_suggestions (
  created_at timestamptz NOT NULL DEFAULT now(),
  FOREIGN KEY(thread_id,wa_account_id) REFERENCES chat_threads(id,wa_account_id)
 );
+
+CREATE TABLE IF NOT EXISTS crm_profiles (
+ workspace_id text NOT NULL, customer_id text NOT NULL, tier text CHECK(tier IN ('A','B','C')),
+ archived_at text, do_not_contact boolean NOT NULL DEFAULT false, owner text, next_followup text, next_action text,
+ city_port text, cycle text, needs text, latest_summary text, legacy_silent_activate boolean NOT NULL DEFAULT false,
+ stage_needs_confirm boolean NOT NULL DEFAULT false, version integer NOT NULL DEFAULT 1 CHECK(version>0),
+ created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(workspace_id,customer_id)
+);
+CREATE TABLE IF NOT EXISTS crm_opportunities (
+ workspace_id text NOT NULL, id text NOT NULL, customer_id text NOT NULL, title text NOT NULL,
+ is_primary boolean NOT NULL, stage text NOT NULL CHECK(stage IN ('S1','S2','S3','S4','S5')),
+ status text NOT NULL CHECK(status IN ('open','paused','won','lost')), paused_resume_date text,
+ won_at timestamptz, won_basis text, historical_won boolean NOT NULL DEFAULT false,
+ lost_at timestamptz, lost_from_stage text, loss_reason_tag_ids text[] NOT NULL DEFAULT '{}',
+ linked_order_ids text[] NOT NULL DEFAULT '{}', next_followup text, next_action text,
+ version integer NOT NULL DEFAULT 1 CHECK(version>0), PRIMARY KEY(workspace_id,id),
+ FOREIGN KEY(workspace_id,customer_id) REFERENCES crm_profiles(workspace_id,customer_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS crm_primary_opportunity ON crm_opportunities(workspace_id,customer_id) WHERE is_primary;
+CREATE TABLE IF NOT EXISTS crm_catalog_meta (
+ workspace_id text PRIMARY KEY, version integer NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS crm_tag_catalog (
+ workspace_id text NOT NULL, id text NOT NULL, dimension text NOT NULL, label text NOT NULL,
+ aliases jsonb NOT NULL DEFAULT '[]', tone text NOT NULL, is_system boolean NOT NULL DEFAULT false,
+ disabled boolean NOT NULL DEFAULT false, PRIMARY KEY(workspace_id,id)
+);
+CREATE TABLE IF NOT EXISTS crm_tag_links (
+ workspace_id text NOT NULL, entity_type text NOT NULL CHECK(entity_type IN ('customer','opportunity')),
+ entity_id text NOT NULL, tag_id text NOT NULL, source text NOT NULL, acceptance text NOT NULL, evidence_version text NOT NULL,
+ PRIMARY KEY(workspace_id,entity_type,entity_id,tag_id),
+ FOREIGN KEY(workspace_id,tag_id) REFERENCES crm_tag_catalog(workspace_id,id)
+);
+CREATE TABLE IF NOT EXISTS crm_events (
+ workspace_id text NOT NULL, id text NOT NULL, customer_id text, opportunity_id text, kind text NOT NULL,
+ actor text NOT NULL, actor_id text, occurred_at timestamptz, recorded_at timestamptz NOT NULL DEFAULT now(),
+ op_id text NOT NULL, evidence_refs jsonb NOT NULL DEFAULT '[]',
+ visibility text NOT NULL CHECK(visibility IN ('workspace_shared','account_scoped')), account_id uuid,
+ summary text NOT NULL, detail text, channel text, raw_legacy jsonb, PRIMARY KEY(workspace_id,id),
+ CHECK(visibility='workspace_shared' OR account_id IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS crm_events_customer ON crm_events(workspace_id,customer_id,occurred_at DESC NULLS LAST,id);
+CREATE INDEX IF NOT EXISTS crm_events_recent ON crm_events(workspace_id,recorded_at DESC,id);
+CREATE TABLE IF NOT EXISTS crm_action_receipts (
+ workspace_id text NOT NULL, actor_id text NOT NULL, op_id text NOT NULL, request_hash text NOT NULL,
+ receipt jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(workspace_id,actor_id,op_id)
+);
+CREATE TABLE IF NOT EXISTS crm_reply_resolutions (
+ workspace_id text NOT NULL, thread_id uuid NOT NULL, wa_account_id uuid NOT NULL,
+ resolved_inbound_message_id uuid NOT NULL, resolved_by text NOT NULL, resolved_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(workspace_id,thread_id), FOREIGN KEY(thread_id,wa_account_id) REFERENCES chat_threads(id,wa_account_id)
+);
+CREATE TABLE IF NOT EXISTS crm_ai_suggestions (
+ workspace_id text NOT NULL, id text NOT NULL, entity_type text NOT NULL CHECK(entity_type IN ('customer','opportunity')),
+ entity_id text NOT NULL, tag_id text NOT NULL, dedupe_key text NOT NULL, evidence_version text NOT NULL,
+ status text NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','accepted','rejected','invalidated')),
+ payload jsonb NOT NULL DEFAULT '{}', evidence_refs jsonb NOT NULL DEFAULT '[]', account_id uuid,
+ created_at timestamptz NOT NULL DEFAULT now(), decided_at timestamptz, decided_by text, PRIMARY KEY(workspace_id,id)
+);
+CREATE TABLE IF NOT EXISTS crm_migration_state (
+ workspace_id text PRIMARY KEY, mapping_version text NOT NULL, migrated_at timestamptz NOT NULL DEFAULT now(),
+ summary jsonb NOT NULL, anomalies jsonb NOT NULL
+);
