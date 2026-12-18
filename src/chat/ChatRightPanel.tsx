@@ -27,10 +27,13 @@ import type {
   DesktopFillComposerResult,
   DesktopSyncStatus,
 } from '../chat-desktop-bridge';
-import type {
-  ChatCustomerContextResponse,
-  ChatSuggestionRecord,
-  ChatThread,
+import {
+  CHAT_PLATFORMS,
+  DEFAULT_CHAT_PLATFORM,
+  type ChatCustomerContextResponse,
+  type ChatPlatform,
+  type ChatSuggestionRecord,
+  type ChatThread,
 } from '../chat-types';
 import type {Language} from '../domain';
 import {phase3} from '../features';
@@ -83,6 +86,7 @@ import {
   CHAT_FOREIGN_LANGUAGE_OPTIONS,
   chatLanguageLabel,
   countCodePoints,
+  formatAccountIdentifier,
   formatMessageTime,
   stripJid,
   threadDisplayTitle,
@@ -136,6 +140,7 @@ function formatSuggestionHistoryLabel(record: ChatSuggestionRecord, index: numbe
 }
 
 export function ChatRightPanel({
+  platform = DEFAULT_CHAT_PLATFORM,
   thread,
   accountWaJid = '',
   context,
@@ -181,6 +186,7 @@ export function ChatRightPanel({
   onBackToConvo,
   onNotify,
 }: {
+  platform?: ChatPlatform;
   thread: ChatThread | null;
   accountWaJid?: string;
   context: ChatCustomerContextResponse | null;
@@ -242,6 +248,7 @@ export function ChatRightPanel({
   onBackToConvo?: () => void;
   onNotify: (toast: {text: string; kind?: 'info' | 'success' | 'error'}) => void;
 }) {
+  const platformLabel = CHAT_PLATFORMS[platform];
   const [activeTab, setActiveTab] = useState<InspectorTab>('contact');
   const [openAccordions, setOpenAccordions] = useState<Record<AccordionKey, boolean>>({
     orders: false,
@@ -519,7 +526,7 @@ export function ChatRightPanel({
     if (!canShowFillAction || !thread || activeFillRef.current) return;
     const peerJid = thread.peerJid.trim();
     if (!peerJid) {
-      onNotify({text: '请确认当前 WhatsApp 会话', kind: 'error'});
+      onNotify({text: `请确认当前 ${platformLabel} 会话`, kind: 'error'});
       return;
     }
     const key = `${record.id}:${index}`;
@@ -571,7 +578,7 @@ export function ChatRightPanel({
     if (!canFillQuickReplyTarget || activeFillRef.current) return;
     const targetPeerJid = liveFillTarget?.peerJid ?? '';
     if (!targetPeerJid) {
-      onNotify({text: '请先选择 WhatsApp 会话', kind: 'error'});
+      onNotify({text: `请先选择 ${platformLabel} 会话`, kind: 'error'});
       return;
     }
     const fillTaskId = beginFillLock('quickReply', reply.id);
@@ -679,7 +686,9 @@ export function ChatRightPanel({
     : '';
   const linkedPreference = [linkedCustomer?.currency, linkedLangLabel].filter(Boolean).join(' · ');
   const showNoteToggle = noteOverflows || noteExpanded;
-  const effectiveWaJid = accountWaJid.trim() || liveSyncStatus?.waJid?.trim() || '';
+  const rawAccountJid = accountWaJid.trim() || liveSyncStatus?.waJid?.trim() || '';
+  const effectiveAccountDisplay =
+    liveSyncStatus?.accountName?.trim() || formatAccountIdentifier(rawAccountJid);
   const translateSummary = formatTranslateSettingsSummary(chatPrefs, showTranslations);
   const translateDurationText = formatTranslateDuration(lastTranslateMs);
   const ordersSummary = linkedCustomer
@@ -689,7 +698,7 @@ export function ChatRightPanel({
     : '暂无';
   const sessionSummary = linkedNote
     ? '有备注'
-    : thread?.memberName || (effectiveWaJid ? '已同步' : '暂无');
+    : thread?.memberName || (effectiveAccountDisplay ? '已同步' : '暂无');
 
   const profileName = linkedCustomer?.name
     ? linkedCustomer.name
@@ -906,7 +915,7 @@ export function ChatRightPanel({
                               disabled={Boolean(activeFill) || !canFillQuickReplyTarget}
                               title={
                                 !canFillQuickReplyTarget
-                                  ? '请先在左侧选择 WhatsApp 对话'
+                                  ? `请先在左侧选择 ${platformLabel} 对话`
                                   : undefined
                               }
                               onClick={() => void handleFillReply(reply)}
@@ -1041,11 +1050,11 @@ export function ChatRightPanel({
             )}
 
             <dl className="chat-rp-meta-list">
-              {effectiveWaJid && (
+              {effectiveAccountDisplay && (
                 <div className="chat-rp-meta-row">
                   <dt>账号</dt>
-                  <dd className="mono chat-rp-jid-value" title={effectiveWaJid}>
-                    {effectiveWaJid}
+                  <dd className="mono chat-rp-jid-value" title={effectiveAccountDisplay}>
+                    {effectiveAccountDisplay}
                   </dd>
                 </div>
               )}
@@ -1063,7 +1072,7 @@ export function ChatRightPanel({
               )}
             </dl>
 
-            {!linkedNote && !effectiveWaJid && !thread?.memberName && (
+            {!linkedNote && !effectiveAccountDisplay && !thread?.memberName && (
               <p className="chat-rp-empty-line">暂无会话详情</p>
             )}
           </div>
@@ -1156,10 +1165,10 @@ export function ChatRightPanel({
 
       const emptyMessage = isLiveMode
         ? liveSyncStatus?.waState === 'qr'
-          ? '请先在左侧扫码登录 WhatsApp'
+          ? `请先在左侧扫码登录 ${platformLabel}`
           : liveSyncStatus?.waState === 'loading' || liveSyncStatus?.waState === 'idle'
-            ? '正在打开 WhatsApp…'
-            : '请在左侧选择对话'
+            ? `正在打开 ${platformLabel}…`
+            : `请在左侧 ${platformLabel} 中选中对话`
         : '请选择会话';
 
       return (

@@ -321,6 +321,40 @@ test("archive API with isolated PostgreSQL, sessions and media", async t => {
         await assert.rejects(store.pool.query("UPDATE chat_messages SET wa_account_id=$1 WHERE thread_id=$2",
           [other.id, newThread.id]), { code: "23503" });
       });
+      await t.test("platform filtering preserves account ownership, labels and unfiltered archives", async () => {
+        const waJid = "zalo:123456789012345678";
+        const peerJid = "zalo:9876543210123456789";
+        const add = async (label: string): Promise<WaAccount> =>
+          (await ok("/accounts/register", admin, { waJid, displayPhone: "", label })).account;
+        const empty = await add("");
+        await status(409, "/accounts/register", b, { waJid, label: "other" });
+        const zalo = await add("Minh");
+        assert.equal(zalo.id, empty.id);
+        assert.equal(zalo.label, "Minh");
+        assert.equal(zalo.displayPhone, "");
+        assert.equal((await add("changed")).label, "Minh");
+        const bodyText = "Đơn hàng của tôi";
+        const result = await ok("/sync", admin, { waJid, threads: [{ peerJid, peerPhone: "", peerName: "Lan" }],
+          messages: [{ peerJid, externalMsgId: "123", dir: "in", sentAt, bodyText }] });
+        assert.equal(result.insertedMessages, 1);
+        const accounts = async (query = ""): Promise<WaAccount[]> => (await ok("/accounts" + query, admin)).accounts;
+        assert.deepEqual((await accounts("?platform=zalo")).map(row => row.id), [zalo.id]);
+        const all = await accounts();
+        assert.ok(all.some(row => row.id === waAccountId) && all.some(row => row.id === zalo.id));
+        assert.deepEqual(await accounts("?platform=whatsapp"), all.filter(row => row.id !== zalo.id));
+        const archived = await list(admin);
+        const threads = await list(admin, "?platform=zalo");
+        assert.equal(threads.length, 1);
+        assert.equal(threads[0].peerJid, peerJid);
+        assert.equal(threads[0].lastPreview, bodyText);
+        assert.deepEqual(await list(admin, "?platform=whatsapp"), archived.filter(row => row.waAccountId !== zalo.id));
+        assert.ok(archived.some(row => row.waAccountId === waAccountId) && archived.some(row => row.waAccountId === zalo.id));
+        assert.deepEqual(await list(b, "?platform=zalo"), []);
+        assert.deepEqual(await list(admin, "?platform=whatsapp&accountId=" + zalo.id), []);
+        for (const path of ["/accounts", "/threads"]) {
+          for (const value of ["foo", "", "toString", "zalo&platform=whatsapp"]) await status(400, path + "?platform=" + value, admin);
+        }
+      });
       await t.test("proxy login and setup rate keys trust only a single valid IP from loopback with opt-in", async () => {
         const { loginRateKey } = await import("../auth.ts");
         const key = (remoteAddress: string, ip: string | string[]) => {

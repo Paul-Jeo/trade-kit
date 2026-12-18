@@ -1,4 +1,5 @@
 import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {useSearchParams} from 'react-router-dom';
 import {
   ArrowClockwise,
   ArrowLeft,
@@ -18,12 +19,15 @@ import type {
   DesktopFillComposerResult,
   DesktopSyncStatus,
 } from '../chat-desktop-bridge';
-import type {
-  ChatCustomerContextResponse,
-  ChatMediaItem,
-  ChatMessage,
-  ChatThread,
-  WaAccount,
+import {
+  CHAT_PLATFORMS,
+  normalizeChatPlatform,
+  type ChatCustomerContextResponse,
+  type ChatMediaItem,
+  type ChatMessage,
+  type ChatPlatform,
+  type ChatThread,
+  type WaAccount,
 } from '../chat-types';
 import type {Customer} from '../domain';
 import {useSession} from '../shared/Accounts';
@@ -168,6 +172,7 @@ import {
   accountsForMember,
   chatLanguageLabel,
   countCodePoints,
+  formatAccountIdentifier,
   formatAccountOptionLabel,
   formatFileSize,
   formatThreadTime,
@@ -188,6 +193,9 @@ const THREAD_PAGE_SIZE = 50;
 const MESSAGE_PAGE_SIZE = 50;
 
 export function ChatPage() {
+  const [searchParams] = useSearchParams();
+  const platform: ChatPlatform = normalizeChatPlatform(searchParams.get('platform'));
+  const platformLabel = CHAT_PLATFORMS[platform];
   const {user, openAccess} = useSession();
   const {clientMode} = usePresentationMode();
   const {getCustomers, syncExternalCustomer, notify} = useStore();
@@ -195,6 +203,7 @@ export function ChatPage() {
   const blocked = openAccess || clientMode;
   const sessionScopeKey = openAccess ? '' : `${user.id}:${user.role}`;
   const hasDesktopBridge = Boolean(getDesktopBridge());
+  const [platformUnsupportedNotice, setPlatformUnsupportedNotice] = useState('');
 
   const [chatPrefs, setChatPrefs] = useState<ChatWorkbenchPrefs>(() => loadChatPrefs());
   const [narrowRailOpen, setNarrowRailOpen] = useState(false);
@@ -313,6 +322,10 @@ export function ChatPage() {
   defaultSendLangPrefRef.current = chatPrefs.defaultSendLang;
   const isLiveModeRef = useRef(isLiveMode);
   isLiveModeRef.current = isLiveMode;
+  const platformRef = useRef<ChatPlatform>(platform);
+  platformRef.current = platform;
+  const prevPlatformRef = useRef<ChatPlatform>(platform);
+  const platformSwitchSeqRef = useRef(0);
   const blockedRef = useRef(blocked);
   blockedRef.current = blocked;
   const isNarrowViewportRef = useRef(isNarrowViewport);
@@ -508,9 +521,9 @@ export function ChatPage() {
   }, []);
 
   useEffect(() => {
-    if (!hasDesktopBridge || !isLiveMode || blocked) return;
+    if (!hasDesktopBridge || !isLiveMode || blocked || Boolean(platformUnsupportedNotice)) return;
     applyDesktopWhatsAppZoom(chatPrefs.waZoom);
-  }, [hasDesktopBridge, isLiveMode, blocked, chatPrefs.waZoom]);
+  }, [hasDesktopBridge, isLiveMode, blocked, platform, platformUnsupportedNotice, chatPrefs.waZoom]);
 
   useEffect(() => {
     if (!hasDesktopBridge || blocked) return;
@@ -596,20 +609,56 @@ export function ChatPage() {
   }
 
   useEffect(() => {
+    if (prevPlatformRef.current === platform) return;
+    prevPlatformRef.current = platform;
+    desktopActiveChatRef.current = null;
+    setDesktopActiveChat(null);
+    setLiveMatchedThread(null);
+    liveLookupRef.current = {
+      inFlightToken: null,
+      completedToken: null,
+      completedWithoutAccount: false,
+    };
+    setDesktopStatus(null);
+    setSelectedAccountId('');
+    setSelectedThreadId(null);
+    selectedThreadIdRef.current = null;
+    activeThreadDetailRef.current = null;
+    setActiveThreadDetail(null);
+    setThreads([]);
+    setThreadsHasMore(false);
+    setMessages([]);
+    setMessagesHasMore(false);
+    setCustomerContext(null);
+    setCustomerContextError('');
+    linkModalTargetRef.current = null;
+    setLinkModalTarget(null);
+    setLinkError('');
+    setPreviewImage(null);
+    accountsRef.current = [];
+    setAccounts([]);
+    setAccountsError('');
+    setAccountActionError(null);
+    setThreadsError('');
+    setMessagesError('');
+    setMobileThreadOpen(false);
+    committedThreadPageRef.current = null;
+  }, [platform]);
+
+  useEffect(() => {
     const bridge = getDesktopBridge();
     if (!bridge || blocked) return;
     let active = true;
-    void bridge
-      .getStatus()
-      .then(status => {
-        if (active && status) setDesktopStatus(status);
-      })
-      .catch(() => {});
     const offStatus = bridge.onStatus(status => {
-      if (active) setDesktopStatus(status);
+      if (!active) return;
+      if (status?.platform && status.platform !== platformRef.current) return;
+      if (platformRef.current === 'zalo' && typeof bridge.switchPlatform !== 'function') return;
+      setDesktopStatus(status);
     });
     const offActiveChat = bridge.onActiveChat(chat => {
       if (!active) return;
+      if (chat?.platform && chat.platform !== platformRef.current) return;
+      if (platformRef.current === 'zalo' && typeof bridge.switchPlatform !== 'function') return;
       if (isSameDesktopActiveChat(desktopActiveChatRef.current, chat)) return;
       desktopActiveChatRef.current = chat;
       setDesktopActiveChat(chat);
@@ -633,6 +682,72 @@ export function ChatPage() {
 
   useEffect(() => {
     const bridge = getDesktopBridge();
+    if (!bridge || blocked) {
+      setPlatformUnsupportedNotice('');
+      return;
+    }
+    const seq = ++platformSwitchSeqRef.current;
+    let active = true;
+    const supportsSwitch = typeof bridge.switchPlatform === 'function';
+    if (platform === 'zalo' && !supportsSwitch) {
+      setPlatformUnsupportedNotice('当前桌面客户端暂不支持 Zalo，请升级客户端');
+      setDesktopStatus(null);
+      return () => {
+        active = false;
+      };
+    }
+    setPlatformUnsupportedNotice('');
+    if (isLiveMode && supportsSwitch) {
+      void bridge
+        .switchPlatform!(platform)
+        .then(status => {
+          if (
+            active &&
+            platformSwitchSeqRef.current === seq &&
+            platformRef.current === platform &&
+            status
+          ) {
+            setDesktopStatus(status);
+          }
+        })
+        .catch(error => {
+          if (
+            active &&
+            platformSwitchSeqRef.current === seq &&
+            platformRef.current === platform
+          ) {
+            notify({
+              text: readableError(
+                error instanceof Error ? error.message : '',
+                `切换 ${CHAT_PLATFORMS[platform]} 失败，请稍后重试。`,
+              ),
+              kind: 'error',
+            });
+          }
+        });
+    } else {
+      void bridge
+        .getStatus()
+        .then(status => {
+          if (
+            active &&
+            platformSwitchSeqRef.current === seq &&
+            platformRef.current === platform &&
+            status &&
+            (!supportsSwitch || !status.platform || status.platform === platform)
+          ) {
+            setDesktopStatus(status);
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      active = false;
+    };
+  }, [platform, hasDesktopBridge, blocked, isLiveMode]);
+
+  useEffect(() => {
+    const bridge = getDesktopBridge();
     if (!bridge || blocked || typeof bridge.setAutoTranslate !== 'function') return;
     void bridge.setAutoTranslate(showTranslations).catch(() => {});
   }, [hasDesktopBridge, blocked, showTranslations]);
@@ -642,10 +757,11 @@ export function ChatPage() {
       const bridge = getDesktopBridge();
       if (!bridge) return;
       const epoch = ++layoutCommitEpochRef.current;
-      lastSentLayoutRef.current = {visible: false, bounds: null};
-      lastCommittedLayoutRef.current = {visible: false, bounds: null};
+      const hidden = {visible: false, bounds: null};
+      lastSentLayoutRef.current = hidden;
+      lastCommittedLayoutRef.current = hidden;
       notifyLayoutCommitWaiters({epoch, visible: false, ok: false});
-      void bridge.setWhatsAppLayout({visible: false, bounds: null}).catch(() => {});
+      void bridge.setWhatsAppLayout(hidden).catch(() => {});
     };
   }, []);
 
@@ -775,7 +891,7 @@ export function ChatPage() {
 
   useEffect(() => {
     const activeKey = liveWaJid && livePeerJid ? `${liveWaJid}::${livePeerJid}` : '';
-    const lookupToken = activeKey ? `${activeKey}|${liveSyncKey}` : '';
+    const lookupToken = activeKey ? `${platform}|${activeKey}|${liveSyncKey}` : '';
     if (
       liveLookupRef.current.completedToken &&
       liveLookupRef.current.completedToken !== lookupToken
@@ -812,8 +928,8 @@ export function ChatPage() {
       try {
         let freshAccounts = currentAccounts;
         if (!knownAccount && liveWaJid) {
-          const fetchedAccounts = await fetchChatAccounts(controller.signal);
-          if (controller.signal.aborted || !mountedRef.current) return;
+          const fetchedAccounts = await fetchChatAccounts(controller.signal, platform);
+          if (controller.signal.aborted || !mountedRef.current || platformRef.current !== platform) return;
           freshAccounts = reconcileAccountsSnapshot(
             fetchedAccounts,
             accountReadVersion,
@@ -837,12 +953,13 @@ export function ChatPage() {
           {
             limit: 30,
             offset: 0,
+            platform,
             accountId: matchedAccount?.id,
             q: lookupQuery,
           },
           controller.signal,
         );
-        if (controller.signal.aborted || !mountedRef.current) return;
+        if (controller.signal.aborted || !mountedRef.current || platformRef.current !== platform) return;
         const reconciled = reconcileThreadListSnapshot(
           result.threads,
           threadReadVersion,
@@ -892,6 +1009,7 @@ export function ChatPage() {
       }
     };
   }, [
+    platform,
     isLiveMode,
     blocked,
     sessionScopeKey,
@@ -918,9 +1036,9 @@ export function ChatPage() {
     const controller = new AbortController();
     setAccountsError('');
     setAccountActionError(null);
-    fetchChatAccounts(controller.signal)
+    fetchChatAccounts(controller.signal, platform)
       .then(list => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || platformRef.current !== platform) return;
         const reconciled = reconcileAccountsSnapshot(
           list,
           readVersion,
@@ -930,13 +1048,13 @@ export function ChatPage() {
         setAccounts(reconciled);
       })
       .catch(error => {
-        if (controller.signal.aborted || isAbortError(error)) return;
+        if (controller.signal.aborted || platformRef.current !== platform || isAbortError(error)) return;
         setAccountsError(
           readableError(error instanceof Error ? error.message : '', '读取账号列表失败，请稍后重试。'),
         );
       });
     return () => controller.abort();
-  }, [blocked, sessionScopeKey, refreshTick]);
+  }, [blocked, sessionScopeKey, platform, refreshTick]);
 
   const memberOptions = useMemo(() => memberOptionsFromAccounts(accounts), [accounts]);
   const visibleAccountOptions = useMemo(
@@ -974,6 +1092,7 @@ export function ChatPage() {
     committedThreadPageRef.current = null;
 
     const launchedFilter: CommittedThreadFilter = {
+      platform,
       memberId: isAdmin ? selectedMemberId || undefined : undefined,
       accountId: selectedAccountId || undefined,
       q: debouncedQuery || undefined,
@@ -1062,6 +1181,7 @@ export function ChatPage() {
   }, [
     blocked,
     sessionScopeKey,
+    platform,
     isAdmin,
     selectedMemberId,
     selectedAccountId,
@@ -1407,11 +1527,12 @@ export function ChatPage() {
   }, [activeDraftKey]);
 
   const desktopStatusView = useMemo(
-    () => (hasDesktopBridge ? describeDesktopStatus(desktopStatus) : null),
-    [hasDesktopBridge, desktopStatus],
+    () => (hasDesktopBridge ? describeDesktopStatus(desktopStatus, platform) : null),
+    [hasDesktopBridge, desktopStatus, platform],
   );
 
   const leftRailVisible = isNarrowViewport ? narrowRailOpen : !chatPrefs.leftRailCollapsed;
+  const platformUnsupported = Boolean(platformUnsupportedNotice);
 
   useEffect(() => {
     const bridge = getDesktopBridge();
@@ -1436,13 +1557,13 @@ export function ChatPage() {
           if (lastSentLayoutRef.current === next) {
             lastSentLayoutRef.current = null;
           }
-          lastCommittedLayoutRef.current = {visible: false, bounds: null};
+          lastCommittedLayoutRef.current = {visible: false, bounds: null, platform};
           notifyLayoutCommitWaiters({epoch: commitEpoch, visible: false, ok: false});
         });
     };
 
-    if (blocked || !isLiveMode || (isNarrowViewport && narrowPanelActive)) {
-      sendLayout({visible: false, bounds: null});
+    if (blocked || !isLiveMode || platformUnsupported || (isNarrowViewport && narrowPanelActive)) {
+      sendLayout({visible: false, bounds: null, platform});
       return;
     }
 
@@ -1462,6 +1583,7 @@ export function ChatPage() {
         hasModalOpen: hasBlockingOverlay(document, host),
         pageVisible: document.visibilityState === 'visible',
         narrowPanelActive: isNarrowViewport && narrowPanelActive,
+        platform,
         rect,
         viewport: {width: window.innerWidth, height: window.innerHeight},
       });
@@ -1490,6 +1612,12 @@ export function ChatPage() {
       resizeObserver.observe(waHostRef.current);
     }
 
+    const mainShell = waHostRef.current?.closest('.main-shell') ?? null;
+    const onShellTransitionEnd = (event: Event) => {
+      if (event.target === mainShell) scheduleSync();
+    };
+    mainShell?.addEventListener('transitionend', onShellTransitionEnd);
+
     const mutationObserver =
       typeof MutationObserver !== 'undefined' && document.body
         ? new MutationObserver(scheduleSync)
@@ -1509,6 +1637,7 @@ export function ChatPage() {
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
+      mainShell?.removeEventListener('transitionend', onShellTransitionEnd);
       mutationObserver?.disconnect();
       window.removeEventListener('resize', scheduleSync);
       document.removeEventListener('visibilitychange', syncBoundsNow);
@@ -1516,6 +1645,8 @@ export function ChatPage() {
   }, [
     hasDesktopBridge,
     blocked,
+    platform,
+    platformUnsupported,
     isLiveMode,
     chatMode,
     isNarrowViewport,
@@ -2262,13 +2393,14 @@ export function ChatPage() {
     isStillCurrent: () => boolean;
   }): Promise<DesktopFillComposerResult | null> {
     const bridge = getDesktopBridge();
+    const currentPlatformLabel = CHAT_PLATFORMS[platformRef.current];
     if (!bridge || typeof bridge.fillComposer !== 'function' || !isLiveModeRef.current || blockedRef.current) {
-      return {ok: false, reason: '请确认当前 WhatsApp 会话'};
+      return {ok: false, reason: `请确认当前 ${currentPlatformLabel} 会话`};
     }
     const expectedTarget = resolveLiveFillTarget(desktopActiveChatRef.current);
     const trimmedPeer = peerJid.trim();
     if (!expectedTarget || !trimmedPeer || expectedTarget.peerJid !== trimmedPeer) {
-      return {ok: false, reason: '请确认当前 WhatsApp 会话'};
+      return {ok: false, reason: `请确认当前 ${currentPlatformLabel} 会话`};
     }
 
     if (
@@ -2296,10 +2428,10 @@ export function ChatPage() {
         hasBlockingOverlay(document, waHostRef.current) ||
         lastCommittedLayoutRef.current?.visible !== true
       ) {
-        return {ok: false, reason: '请确认当前 WhatsApp 会话'};
+        return {ok: false, reason: `请确认当前 ${CHAT_PLATFORMS[platformRef.current]} 会话`};
       }
     } else if (hasBlockingOverlay(document, waHostRef.current)) {
-      return {ok: false, reason: '请确认当前 WhatsApp 会话'};
+      return {ok: false, reason: `请确认当前 ${currentPlatformLabel} 会话`};
     }
 
     return bridge.fillComposer({
@@ -2319,13 +2451,14 @@ export function ChatPage() {
     targetLang?: string;
   }): Promise<DesktopFillComposerResult | null> {
     const bridge = getDesktopBridge();
+    const currentPlatformLabel = CHAT_PLATFORMS[platformRef.current];
     if (!bridge || typeof bridge.fillComposer !== 'function' || !isLiveModeRef.current || blockedRef.current) {
-      return {ok: false, reason: '请确认当前 WhatsApp 会话'};
+      return {ok: false, reason: `请确认当前 ${currentPlatformLabel} 会话`};
     }
     const expectedTarget = resolveLiveFillTarget(desktopActiveChatRef.current);
     const trimmedPeer = peerJid.trim();
     if (!expectedTarget || !trimmedPeer || expectedTarget.peerJid !== trimmedPeer) {
-      return {ok: false, reason: '请先选择 WhatsApp 会话'};
+      return {ok: false, reason: `请先选择 ${currentPlatformLabel} 会话`};
     }
     if (
       (isNarrowViewportRef.current && narrowPanelActiveRef.current) ||
@@ -2348,10 +2481,10 @@ export function ChatPage() {
         hasBlockingOverlay(document, waHostRef.current) ||
         lastCommittedLayoutRef.current?.visible !== true
       ) {
-        return {ok: false, reason: '请确认当前 WhatsApp 会话'};
+        return {ok: false, reason: `请确认当前 ${CHAT_PLATFORMS[platformRef.current]} 会话`};
       }
     } else if (hasBlockingOverlay(document, waHostRef.current)) {
-      return {ok: false, reason: '请确认当前 WhatsApp 会话'};
+      return {ok: false, reason: `请确认当前 ${currentPlatformLabel} 会话`};
     }
 
     return bridge.fillComposer({
@@ -2373,11 +2506,20 @@ export function ChatPage() {
 
   async function handleRefreshDesktopSync() {
     const bridge = getDesktopBridge();
-    if (!bridge || desktopBusyAction) return;
+    if (!bridge || desktopBusyAction || platformUnsupported) return;
+    const reqPlatform = platformRef.current;
+    const reqSeq = platformSwitchSeqRef.current;
     setDesktopBusyAction('refresh');
     try {
       const nextStatus = await bridge.refreshSync();
-      if (mountedRef.current && nextStatus) setDesktopStatus(nextStatus);
+      if (
+        mountedRef.current &&
+        platformRef.current === reqPlatform &&
+        platformSwitchSeqRef.current === reqSeq &&
+        nextStatus
+      ) {
+        setDesktopStatus(nextStatus);
+      }
       liveLookupRef.current.completedToken = null;
       liveLookupRef.current.completedWithoutAccount = false;
       setLiveLookupRetryTick(tick => tick + 1);
@@ -2394,11 +2536,17 @@ export function ChatPage() {
 
   async function handleSwitchDesktopSlot(nextSlot: string) {
     const bridge = getDesktopBridge();
-    if (!bridge || desktopBusyAction || !nextSlot || nextSlot === desktopStatus?.slot) return;
+    if (!bridge || desktopBusyAction || platformUnsupported || !nextSlot || nextSlot === desktopStatus?.slot) return;
+    const reqPlatform = platformRef.current;
+    const reqSeq = platformSwitchSeqRef.current;
     setDesktopBusyAction('slot');
     try {
       const nextStatus = await bridge.switchSlot(nextSlot);
-      if (mountedRef.current) {
+      if (
+        mountedRef.current &&
+        platformRef.current === reqPlatform &&
+        platformSwitchSeqRef.current === reqSeq
+      ) {
         if (nextStatus) setDesktopStatus(nextStatus);
         desktopActiveChatRef.current = null;
         setDesktopActiveChat(null);
@@ -2406,8 +2554,8 @@ export function ChatPage() {
         liveLookupRef.current.completedToken = null;
         liveLookupRef.current.completedWithoutAccount = false;
         setNarrowRailOpen(false);
+        setRefreshTick(tick => tick + 1);
       }
-      setRefreshTick(tick => tick + 1);
     } catch (error) {
       notify({
         text: readableError(error instanceof Error ? error.message : '', '切换账号失败，请重试。'),
@@ -2420,11 +2568,17 @@ export function ChatPage() {
 
   async function handleAddDesktopSlot() {
     const bridge = getDesktopBridge();
-    if (!bridge || desktopBusyAction) return;
+    if (!bridge || desktopBusyAction || platformUnsupported) return;
+    const reqPlatform = platformRef.current;
+    const reqSeq = platformSwitchSeqRef.current;
     setDesktopBusyAction('add');
     try {
       const nextStatus = await bridge.addSlot();
-      if (mountedRef.current) {
+      if (
+        mountedRef.current &&
+        platformRef.current === reqPlatform &&
+        platformSwitchSeqRef.current === reqSeq
+      ) {
         if (nextStatus) setDesktopStatus(nextStatus);
         desktopActiveChatRef.current = null;
         setDesktopActiveChat(null);
@@ -2490,6 +2644,7 @@ export function ChatPage() {
     >
       {leftRailVisible && (
         <ChatLeftRail
+          platform={platform}
           hasDesktopBridge={hasDesktopBridge}
           isLiveMode={isLiveMode}
           onSwitchChatMode={handleSwitchChatMode}
@@ -2568,7 +2723,7 @@ export function ChatPage() {
               <select
                 className="chat-zoom-select"
                 aria-label="画面缩放"
-                title="调整 WhatsApp 画面缩放比例"
+                title={`调整 ${platformLabel} 画面缩放比例`}
                 value={chatPrefs.waZoom}
                 onChange={e =>
                   updateChatPrefs({waZoom: Number(e.target.value) as ChatZoomPercent})
@@ -2668,8 +2823,8 @@ export function ChatPage() {
                       <span className="chat-pending-dot" aria-hidden/>
                       <span className="chat-tag is-warn">{accountStatusLabel(account.status)}</span>
                       <strong className="chat-pending-member">{account.memberName}</strong>
-                      <code className="chat-pending-jid" title={account.waJid}>
-                        {account.waJid}
+                      <code className="chat-pending-jid" title={formatAccountIdentifier(account.waJid)}>
+                        {formatAccountIdentifier(account.waJid)}
                       </code>
                       {selfInfo && (
                         <span className="chat-pending-note" title={selfInfo}>
@@ -2715,10 +2870,18 @@ export function ChatPage() {
           className={`chat-body${isLiveMode ? ' is-live-mode' : ''}${desktopRightOpen ? ' has-right-panel' : ''}`}
         >
           {isLiveMode ? (
-            <section className="chat-live-pane" aria-label="WhatsApp 实时对话">
-              <div ref={waHostRef} className="chat-wa-host" aria-label="WhatsApp 原生视图区域"/>
+            <section className="chat-live-pane" aria-label={`${platformLabel} 实时对话`}>
+              <div ref={waHostRef} className="chat-wa-host" aria-label={`${platformLabel} 原生视图区域`}>
+                {platformUnsupportedNotice && (
+                  <div className="chat-pane-state" role="status">
+                    <ChatCircleText size={28} aria-hidden/>
+                    <p>{platformUnsupportedNotice}</p>
+                  </div>
+                )}
+              </div>
               {activeDraftKey && (
                 <ChatTranslateBar
+                  platform={platform}
                   threadId={activeDraftKey}
                   peerJid={activePeerJid}
                   draft={activeDraft}
@@ -2863,11 +3026,14 @@ export function ChatPage() {
                       </div>
                     )}
 
-                    {selectedAccount && (
-                      <code className="chat-selected-jid" title={selectedAccount.waJid}>
-                        {selectedAccount.waJid}
-                      </code>
-                    )}
+                    {selectedAccount && (() => {
+                      const accountIdent = formatAccountIdentifier(selectedAccount.waJid);
+                      return accountIdent ? (
+                        <code className="chat-selected-jid" title={accountIdent}>
+                          {accountIdent}
+                        </code>
+                      ) : null;
+                    })()}
                   </div>
                 )}
 
@@ -3135,6 +3301,7 @@ export function ChatPage() {
                     </div>
 
                     <ChatTranslateBar
+                      platform={platform}
                       threadId={activeThread.id}
                       peerJid={activeThread.peerJid}
                       draft={activeDraft}
@@ -3153,6 +3320,7 @@ export function ChatPage() {
           )}
 
           <ChatRightPanel
+            platform={platform}
             thread={activeThread}
             accountWaJid={activeAccount?.waJid ?? desktopStatus?.waJid ?? ''}
             context={activeCustomerContext}

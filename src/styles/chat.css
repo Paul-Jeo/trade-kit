@@ -906,7 +906,26 @@
   }
 }
 
-@media (min-width: 1440px) {
+/* 当左侧二级渠道菜单（212px）展开时，为 1101px–1599px 视口平衡多栏宽度避免主区挤压 */
+@media (max-width: 1599px) and (min-width: 1101px) {
+  .workbench-shell:has(.app-sidebar.has-subnav:not(.is-subnav-collapsed)) .chat-left-rail {
+    width: 168px;
+  }
+
+  .workbench-shell:has(.app-sidebar.has-subnav:not(.is-subnav-collapsed)) .chat-body {
+    grid-template-columns: 240px minmax(0, 1fr);
+  }
+
+  .workbench-shell:has(.app-sidebar.has-subnav:not(.is-subnav-collapsed)) .chat-body.has-right-panel {
+    grid-template-columns: 240px minmax(0, 1fr) 296px;
+  }
+
+  .workbench-shell:has(.app-sidebar.has-subnav:not(.is-subnav-collapsed)) .chat-body.is-live-mode.has-right-panel {
+    grid-template-columns: minmax(0, 1fr) 304px;
+  }
+}
+
+@media (min-width: 1600px) {
   .chat-body {
     grid-template-columns: 288px minmax(0, 1fr);
   }
@@ -935,6 +954,8 @@
   min-width: 0;
   min-height: 0;
   position: relative;
+  display: flex;
+  flex-direction: column;
   background: var(--bg);
 }
 

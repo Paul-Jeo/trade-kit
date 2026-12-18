@@ -1,3 +1,27 @@
+export const CHAT_PLATFORMS = {
+  whatsapp: "WhatsApp",
+  zalo: "Zalo",
+} as const;
+export type ChatPlatform = keyof typeof CHAT_PLATFORMS;
+export const DEFAULT_CHAT_PLATFORM: ChatPlatform = "whatsapp";
+
+export function isChatPlatform(raw: unknown): raw is ChatPlatform {
+  return typeof raw === "string" && Object.hasOwn(CHAT_PLATFORMS, raw);
+}
+
+export function normalizeChatPlatform(raw: unknown): ChatPlatform {
+  const clean = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return isChatPlatform(clean) ? clean : DEFAULT_CHAT_PLATFORM;
+}
+
+export function isZaloKey(key: string): boolean {
+  return /^zalo:[A-Za-z0-9_-]{1,64}$/.test(key.trim());
+}
+
+export function chatPlatformOfKey(key: string): ChatPlatform {
+  return isZaloKey(key) ? "zalo" : "whatsapp";
+}
+
 export type WaAccountStatus = "pending" | "active" | "disabled";
 
 export type WaAccount = {

@@ -11,6 +11,7 @@ if (process.isMainFrame) {
     setWhatsAppLayout: layout => ipcRenderer.invoke('tk:setWhatsAppLayout', layout),
     getStatus: () => ipcRenderer.invoke('tk:getStatus'),
     refreshSync: () => ipcRenderer.invoke('tk:refreshSync'),
+    switchPlatform: platform => ipcRenderer.invoke('tk:switchPlatform', platform),
     switchSlot: slot => ipcRenderer.invoke('tk:switchSlot', slot),
     addSlot: () => ipcRenderer.invoke('tk:addSlot'),
     fillComposer: input => ipcRenderer.invoke('tk:fillComposer', input),

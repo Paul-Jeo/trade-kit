@@ -2,17 +2,21 @@ import {X509Certificate} from 'node:crypto';
 import {isSameOriginUrl, normalizeCertFingerprint} from '../src/chat-desktop-bridge.ts';
 
 export const waOrigin = 'https://web.whatsapp.com';
+export const zaloOrigin = 'https://chat.zalo.me';
+export const zaloLoginOrigin = 'https://id.zalo.me';
 export const securePreferences = Object.freeze({
   sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInWorker: false,
   nodeIntegrationInSubFrames: false, webSecurity: true, webviewTag: false, allowRunningInsecureContent: false,
   devTools: false, navigateOnDragDrop: false, safeDialogs: true, spellcheck: false,
 });
 
-export function partitionForSlot(slot) {
+export function partitionForSlot(slot, platform = 'whatsapp') {
   if (typeof slot !== 'string' || !/^(primary|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})$/.test(slot)) {
     throw new Error('账号分区无效');
   }
-  return 'persist:wa-' + slot;
+  if (platform === 'whatsapp') return 'persist:wa-' + slot;
+  if (platform === 'zalo') return 'persist:zalo-' + slot;
+  throw new Error('账号分区无效');
 }
 
 export function verifyPinnedCertificate({hostname, certificate, pinnedHost, pinnedSha256}) {
@@ -43,27 +47,41 @@ export function registerHandlers(ipcMain, shell, tradeKitOrigin, methods) {
 }
 
 const mediaDomains = ['whatsapp.com', 'whatsapp.net', 'fbcdn.net', 'facebook.net'];
-export function allowedWhatsAppRequest({url, resourceType}) {
+const zaloDomains = ['zalo.me', 'zaloapp.com', 'zadn.vn', 'zdn.vn', 'zalo.vn', 'zalo.video', 'zapps.me'];
+
+function allowedRequest({url, resourceType}, origins, domains) {
   if (typeof url !== 'string') return false;
-  if (resourceType === 'mainFrame') return isSameOriginUrl(url, waOrigin);
-  if (url.startsWith('blob:')) return isSameOriginUrl(url.slice(5), waOrigin);
+  if (resourceType === 'mainFrame') return origins.some(origin => isSameOriginUrl(url, origin));
+  if (url.startsWith('blob:')) return origins.some(origin => isSameOriginUrl(url.slice(5), origin));
   if (url.startsWith('data:')) return ['image', 'media', 'font'].includes(resourceType);
   if (url === 'about:blank') return resourceType === 'subFrame';
   try {
     const u = new URL(url);
     return !u.username && !u.password && !u.port && ['https:', 'wss:'].includes(u.protocol)
-      && mediaDomains.some(domain => u.hostname === domain || u.hostname.endsWith('.' + domain));
+      && domains.some(domain => u.hostname === domain || u.hostname.endsWith('.' + domain));
   } catch {
     return false;
   }
 }
 
-export function guardSession(ses, config) {
+export function allowedWhatsAppRequest(request) {
+  return allowedRequest(request, [waOrigin], mediaDomains);
+}
+
+export function allowedZaloRequest(request) {
+  return allowedRequest(request, [zaloOrigin, zaloLoginOrigin], zaloDomains);
+}
+
+export function allowedPlatformRequest(platform, request) {
+  return platform === 'zalo' ? allowedZaloRequest(request) : platform === 'whatsapp' && allowedWhatsAppRequest(request);
+}
+
+export async function guardSession(ses, config) {
   ses.setPermissionRequestHandler((_page, _permission, answer) => answer(false));
   ses.setPermissionCheckHandler(() => false);
   ses.setDevicePermissionHandler(() => false);
   ses.setDisplayMediaRequestHandler((_request, answer) => answer({}));
-  if (config) {
+  if (config?.tradeKitHost || config?.tradeKitOrigin) {
     const {tradeKitHost, pinnedCertSha256, tradeKitOrigin} = config;
     ses.setCertificateVerifyProc(({hostname, certificate}, answer) => {
       answer(verifyPinnedCertificate({hostname, certificate, pinnedHost: tradeKitHost, pinnedSha256: pinnedCertSha256}));
@@ -75,13 +93,24 @@ export function guardSession(ses, config) {
   }
   const agent = ses.getUserAgent().match(/^(Mozilla\/5\.0 .+?\(KHTML, like Gecko\)) .*?(Chrome\/[\d.]+).*?(Safari\/[\d.]+)/);
   if (agent) ses.setUserAgent(agent.slice(1).join(' '));
-  ses.webRequest.onBeforeRequest((request, answer) => answer({cancel: !allowedWhatsAppRequest(request)}));
+  const platform = config?.platform ?? 'whatsapp';
+  ses.webRequest.onBeforeRequest((request, answer) => answer({cancel: !allowedPlatformRequest(platform, request)}));
+  if (platform === 'zalo' && ses.cookies?.set) {
+    try {
+      await ses.cookies.set({url: zaloLoginOrigin, name: '_zlang', value: 'en', domain: '.zalo.me', path: '/', secure: true});
+    } catch {
+      // The login page also sets the language after redirects.
+    }
+  }
   return ses.setProxy({mode: 'system'});
 }
 
-export function guardPage(page, origin, visible) {
+export function guardPage(page, originOrOrigins, visible, options = {}) {
+  const origins = Array.isArray(originOrOrigins) ? originOrOrigins : [originOrOrigins];
+  const platform = options.platform ?? (origins.includes(zaloOrigin) ? 'zalo' : origins.includes(waOrigin) ? 'whatsapp' : null);
+  const trusted = url => origins.some(origin => isSameOriginUrl(url, origin));
   const navigation = event => {
-    if (event.isMainFrame !== false && !isSameOriginUrl(event.url, origin)) event.preventDefault();
+    if (event.isMainFrame !== false && !trusted(event.url)) event.preventDefault();
   };
   page.on('will-navigate', navigation);
   page.on('will-redirect', navigation);
@@ -94,10 +123,10 @@ export function guardPage(page, origin, visible) {
   const download = (event, item, sender) => {
     const chain = item.getURLChain();
     const valid = url => {
-      if (url.startsWith('blob:')) return isSameOriginUrl(url.slice(5), origin);
-      return origin === waOrigin ? url.startsWith('https:') && allowedWhatsAppRequest({url}) : isSameOriginUrl(url, origin);
+      if (url.startsWith('blob:')) return trusted(url.slice(5));
+      return platform ? url.startsWith('https:') && allowedPlatformRequest(platform, {url}) : trusted(url);
     };
-    if (!visible() || sender !== page || !isSameOriginUrl(page.getURL(), origin) || !chain.length || !chain.every(valid)) {
+    if (!visible() || sender !== page || !trusted(page.getURL()) || !chain.length || !chain.every(valid)) {
       event.preventDefault();
       return;
     }

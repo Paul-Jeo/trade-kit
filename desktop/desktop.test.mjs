@@ -9,13 +9,15 @@ import {test} from 'node:test';
 import {isArrayBuffer} from 'node:util/types';
 import {runInNewContext} from 'node:vm';
 import {
-  allowedWhatsAppRequest, guardPage, guardSession, isTrustedTradeKitFrame, partitionForSlot,
+  allowedWhatsAppRequest, allowedZaloRequest, allowedPlatformRequest, guardPage, guardSession, isTrustedTradeKitFrame, partitionForSlot,
+  zaloOrigin, zaloLoginOrigin,
   registerHandlers, securePreferences, verifyPinnedCertificate, waOrigin,
 } from './boundaries.mjs';
 import {loadConfig} from './config.mjs';
 import {chatClient, LocalQueue} from './local-queue.mjs';
 import {cachedBubbleEntries, DraftTranslateController, resolveDraftDebounceMs, resolveDraftTargetLang, start, syncSnapshot, translateActive} from './main.mjs';
 import {fillActiveComposer, readWhatsApp, runWhatsApp} from './wa-adapter.mjs';
+import {runZalo} from './zalo-adapter.mjs';
 
 const origin = 'https://trade.test';
 const waJid = '123456@c.us';
@@ -137,7 +139,7 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
   const frame = {url: origin + '/chat'};
   const shell = {mainFrame: frame, isDestroyed: () => false};
   const event = {sender: shell, senderFrame: frame};
-  const names = ['setWhatsAppLayout', 'getStatus', 'refreshSync', 'switchSlot', 'addSlot', 'fillComposer', 'setAutoTranslate',
+  const names = ['setWhatsAppLayout', 'getStatus', 'refreshSync', 'switchPlatform', 'switchSlot', 'addSlot', 'fillComposer', 'setAutoTranslate',
     'setWhatsAppZoom', 'setSendTranslateConfig'];
   registerHandlers({handle: (key, fn) => handlers[key] = fn}, shell, origin,
     Object.fromEntries(names.map(name => [name, () => name])));
@@ -1052,6 +1054,717 @@ test('a failed forced retry keeps both cached bubbles and the original retry con
   };
   const result = await translateActive(serverOnly, chat, snapshot, () => true, {forceMsgIds: new Set(['M1'])});
   assert.equal(result[0].text, '服务端旧译文');
+});
+
+test('Zalo account partitions, login redirects, request origins and visible downloads stay isolated', async () => {
+  const uuid = '12345678-abcd-4321-9876-123456789abc';
+  assert.equal(partitionForSlot('primary', 'whatsapp'), 'persist:wa-primary');
+  assert.equal(partitionForSlot(uuid, 'zalo'), 'persist:zalo-' + uuid);
+  assert.throws(() => partitionForSlot('primary', 'other'), /账号分区无效/);
+  assert.throws(() => partitionForSlot('../primary', 'zalo'), /账号分区无效/);
+  const main = url => ({url, resourceType: 'mainFrame'});
+  for (const url of [zaloOrigin, zaloLoginOrigin + '/account']) {
+    assert.equal(allowedZaloRequest(main(url)), true);
+    assert.equal(allowedPlatformRequest('whatsapp', main(url)), false);
+    assert.equal(allowedZaloRequest({url: 'blob:' + url + '/id'}), true);
+  }
+  for (const domain of ['zalo.me', 'zaloapp.com', 'zadn.vn', 'zdn.vn', 'zalo.vn', 'zalo.video', 'zapps.me']) {
+    assert.ok(allowedPlatformRequest('zalo', {url: 'https://' + domain}));
+    assert.ok(allowedZaloRequest({url: 'wss://media.' + domain + '/ws'}));
+    assert.equal(allowedZaloRequest(main('https://media.' + domain)), false);
+  }
+  for (const url of ['https://zalo.me.evil', 'https://evilzalo.me', 'http://chat.zalo.me', 'https://www.google.com',
+    'https://chat.zalo.me:8443', 'https://x:y@id.zalo.me', 'blob:https://zdn.vn/abc', 'data:text/html,test', waOrigin]) {
+    assert.equal(allowedZaloRequest({url}), false);
+  }
+  assert.equal(allowedPlatformRequest('other', main(zaloOrigin)), false);
+  for (const resourceType of ['image', 'media', 'font']) assert.ok(allowedZaloRequest({url: 'data:,ok', resourceType}));
+  assert.ok(allowedZaloRequest({url: 'about:blank', resourceType: 'subFrame'}));
+  assert.equal(allowedZaloRequest(main('about:blank')), false);
+  let cookie, ua, filter, proxy;
+  const ses = Object.assign(new EventEmitter(), {
+    setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {}, setDisplayMediaRequestHandler() {},
+    setProxy: options => proxy = options, cookies: {set: async data => cookie = data},
+    getUserAgent: () => 'Mozilla/5.0 Win (KHTML, like Gecko) Electron/45 Chrome/145.0 Safari/537.36',
+    setUserAgent: agent => ua = agent, webRequest: {onBeforeRequest: fn => filter = fn},
+  });
+  await guardSession(ses, {platform: 'zalo'});
+  assert.deepEqual(cookie, {url: zaloLoginOrigin, name: '_zlang', value: 'en', domain: '.zalo.me', path: '/', secure: true});
+  assert.doesNotMatch(ua, /Electron/);
+  assert.equal(proxy.mode, 'system');
+  filter(main(zaloLoginOrigin), result => assert.equal(result.cancel, false));
+  filter(main(waOrigin), result => assert.equal(result.cancel, true));
+  let visible = true;
+  const page = Object.assign(new EventEmitter(), {session: ses, getURL: () => zaloOrigin, setWindowOpenHandler() {}});
+  guardPage(page, [zaloOrigin, zaloLoginOrigin], () => visible);
+  let blocked = 0, saved = 0;
+  const event = {preventDefault: () => blocked++};
+  page.emit('will-redirect', {...event, url: zaloLoginOrigin + '/account'});
+  page.emit('will-navigate', {...event, url: zaloOrigin});
+  assert.equal(blocked, 0);
+  page.emit('will-redirect', {...event, url: origin});
+  const download = (...chain) => ses.emit('will-download', event, {
+    getURLChain: () => chain, setSaveDialogOptions: () => saved++,
+  }, page);
+  download(zaloOrigin, 'https://pic.zdn.vn/file');
+  download('blob:' + zaloOrigin + '/abc');
+  download(zaloOrigin, origin, zaloOrigin);
+  download('wss://chat.zalo.me');
+  download('blob:' + waOrigin + '/abc');
+  visible = false;
+  download(zaloOrigin);
+  assert.equal(saved, 2);
+  assert.equal(blocked, 5);
+  page.emit('destroyed');
+  assert.equal(ses.listenerCount('will-download'), 0);
+});
+
+function zaloFixture(url = zaloOrigin) {
+  const uid = '123456789012345678', convId = '6543210987654321098', second = '5555555555555555555';
+  const group = 'g' + second, oa = '111111111111', bot = '222222222222', self = '333333333333';
+  const f = {uid, convId, second, group, oa, bot, self, waJid: 'zalo:' + uid, peerJid: 'zalo:' + convId, current: convId,
+    listeners: {}, text: '', rich: false, loading: false, now: 10000, rows: [], reads: [], calls: [], sent: [],
+    requests: [], styles: {}, bubbles: [], attachments: [], mentions: [], pushCount: 0, blur: 0, clicks: 0, scripts: []};
+  const listen = (type, fn) => {
+    assert.equal(f.listeners[type], undefined, type);
+    f.listeners[type] = fn;
+  };
+  class Element {
+    constructor(tag) {
+      this.tag = tag;
+      this.style = {};
+      this.dataset = {};
+      this.children = [];
+      this.events = {};
+      this.isConnected = true;
+    }
+    set textContent(text) { this.text = text; this.children = []; }
+    get textContent() { return this.text; }
+    getBoundingClientRect() { return {width: 200, height: 36}; }
+    setAttribute(k, value) { this[k] = value; }
+    appendChild(el) { el.parentElement = this; this.children.push(el); }
+    remove() {
+      this.isConnected = false;
+      this.parentElement.children = this.parentElement.children.filter(el => el !== this);
+    }
+    addEventListener(type, fn) { this.events[type] = fn; }
+    closest(selector) { return selector === '#chatInput .send-msg-btn' && this.tag === 'send' ? this : null; }
+    contains(target) { return this.children.includes(target); }
+    find(fn) { return fn(this) ? this : this.children.map(el => el.find(fn)).find(Boolean); }
+    click() { this.events.click({isTrusted: true, preventDefault() {}, stopPropagation() {}}); }
+  }
+  const input = f.input = new Element('input');
+  const box = f.box = new Element('richInput');
+  const send = f.send = new Element('send');
+  input.appendChild(box);
+  input.appendChild(send);
+  const scroll = f.scroll = Object.assign(new Element('scroll'), {scrollHeight: 500, scrollTop: 260, clientHeight: 200});
+  const refresh = Object.assign(new Element('refresh'), {click: () => f.clicks++});
+  const qr = Object.assign(new Element('svg'), {querySelector: s => s === 'path, rect' && f.hasQr});
+  const document = f.document = {
+    cookie: '_zlang=vn', head: {appendChild: node => f.styles[node.id] = node},
+    getElementById: id => ({chatInput: input, richInput: f.rich ? null : box, messageViewScroll: scroll})[id] ?? f.styles[id],
+    querySelector: selector => ({'#chatInput #richInput': f.rich ? null : box, '.input-v4': box,
+      '.qrcode-expired a.btn': refresh, '.qr-container svg': qr})[selector] ?? null,
+    querySelectorAll: selector => selector === '.qrs-popover' ? f.popover ? [send] : []
+      : selector.endsWith('.tk-inline-tr') ? f.bubbles.map(b => b.nextElementSibling).filter(Boolean) : f.bubbles,
+    createElement: tag => new Element(tag), addEventListener: listen,
+  };
+  f.bubble = (id, me = false) => {
+    const el = new Element('bubble');
+    el.querySelector = selector => selector === 'span[id^="mtc-"]' && {id: 'mtc-' + id};
+    el.closest = selector => selector === '.me' && me;
+    el.insertAdjacentElement = (where, node) => {
+      assert.equal(where, 'afterend');
+      el.nextElementSibling = node;
+      scroll.scrollHeight += 25;
+    };
+    f.bubbles.push(el);
+    return el;
+  };
+  const storage = () => {
+    const map = new Map();
+    return {getItem: key => map.get(key) ?? null, setItem: (k, v) => map.set(k, v), removeItem: key => map.delete(key)};
+  };
+  const localStorage = f.local = storage(), sessionStorage = f.session = storage();
+  const ref = f.ref = {
+    _getText: () => f.text, changeText(...args) { f.calls.push(args); f.text = args[2]; },
+    _callClearMessage() { f.calls.push('clear'); f.text = ''; }, _addText(text) { f.calls.push('rich'); f.text = text; },
+    moveCaretToPosition(...args) { f.calls.push(args); },
+    replaceTextWithMentions(text, mentions) { f.calls.push('mentions'); f.text = text; f.mentions = mentions; },
+  };
+  const ctrl = f.ctrl = {
+    convId, chatboxInputRef: ref, _tagNameHelper: {getRealListMention: () => f.mentions},
+    _clearBoxChatOnly() { f.text = ''; },
+    _sendMessage(...args) {
+      f.sent.push(['direct', args[0].userId, args[2]]);
+      f.sendArgs = args;
+      args[12]({code: 'MsgArrivedBeforeAPIResponse'});
+    },
+    _sendTextMessage(...args) { f.sent.push(['fallback', f.text, ...args]); f.text = ''; },
+  };
+  const services = f.services = {
+    'sidebar-controller': {getCurrMainConvId: () => f.current},
+    'popup-chatbox-manager': {getChatBoxControllerByWindowId: id => id === '1' && ctrl},
+    'conv-list-controller': {getAllConvIdsSorted: () => [oa, uid, bot, group, self, second, convId, '123']},
+    'input-preview-ui-controller': {getOrderedItems: () => f.attachments},
+    'conversation-setting-controller': {verifySetting: () => f.locked},
+    'sticker-sugesstion': {getIShow: () => f.sticker, getSelectedIndex: () => 0},
+  };
+  const config = f.config = {sendToMeId: self, online_configs: {}, limitMsgCheckThreshold: 1500};
+  const modules = f.modules = {
+    ModuleContainer: {resolveToken() {}, isRegistered: ({token}) => token in services, resolveIfExist: ({token}) => services[token]},
+    friends: {getUidMe: () => f.uid, getZaloName: () => 'Minh', getDName: id => id === uid ? 'Minh\0' : 'Lan',
+      isOA: id => id === oa, isZaloBot: id => id === bot},
+    config, group: {getAvatarGroup() {}, getDName: () => 'Group'},
+    facade: {getInstance: () => ({Core: {Message: {async getAll(range, params) {
+      f.reads.push({range, params});
+      return params.partition === convId ? f.rows : [];
+    }}}})},
+    split: {getTextToSend: text => text.slice(0, 4), getRemainText: (text, head) => text.slice(head.length)},
+    default: {EventType: {AddMessages: 'add'}, addMessages() {}, Event: {addEventListener: listen}},
+    subscribeZStorageAddDbMessagesEvent: fn => listen('storage', fn),
+    FetchActions: {UNDO: 4, UNDO_MULTI: 5},
+  };
+  const dispatcher = {subscribe: fn => listen('dispatch', fn), unsubscribe() {}, send() {}, listeners: [], eventEmitter: {}};
+  const window = f.window = {
+    webpackJsonp: {push(chunk) {
+      f.pushCount++;
+      assert.equal(chunk[2][0][0], '__tk_req__');
+      const m = {};
+      chunk[1].__tk_req__(m, {}, {c: {a: {exports: modules}, b: {exports: {default: dispatcher}}}});
+      return m.exports;
+    }},
+    addEventListener: listen, matchMedia: () => ({matches: f.dark}), getComputedStyle: node => node.style,
+    status: 'active', ifvisible: {blur: () => f.blur++},
+    fetch: async (url, opts) => { f.requests.push({url, opts}); return new Response(new Uint8Array(f.bytes || [])); },
+  };
+  window.top = window;
+  const context = {document, window, location: {origin: url}, localStorage, sessionStorage, setTimeout, clearTimeout,
+    Date: class extends Date { static now() { return f.now; } }, AbortController, URL, Blob,
+    MutationObserver: class { constructor(callback) { f.mutated = callback; } observe(el) { f.observed = el; } disconnect() {} }};
+  f.page = {isDestroyed: () => false, isLoadingMainFrame: () => f.loading,
+    mainFrame: {url, executeJavaScript: script => { f.scripts.push(script.length); return runInNewContext(script, context); }}};
+  f.run = (action, data) => runZalo(f.page, action, data);
+  f.peek = (enabled = true) => f.run('peek', {sendConfig: {enabled, targetLang: 'vi', tone: 'standard'}});
+  f.type = text => { f.text = text; f.listeners.input({target: box, type: 'input', isComposing: false}); };
+  f.event = (type, extra = {}) => {
+    let stopped = false;
+    f.listeners[type]({type, key: 'Enter', target: type === 'keydown' ? box : send, isTrusted: true, detail: 1,
+      isComposing: false, preventDefault: () => stopped = true, stopImmediatePropagation() {}, ...extra});
+    return stopped;
+  };
+  return f;
+}
+
+test('Zalo boot handles QR expiration, system defaults, stale locks, probes and background visibility', async () => {
+  const login = zaloFixture(zaloLoginOrigin);
+  login.loading = true;
+  await login.run('boot');
+  await assert.rejects(login.run('read'), /尚未就绪/);
+  login.loading = false;
+  assert.equal((await login.peek()).waState, 'loading');
+  assert.equal(login.document.cookie, '_zlang=en; domain=.zalo.me; path=/; secure');
+  assert.match(login.styles['tk-zalo-login-style'].textContent, /zalo.me\/download/);
+  login.hasQr = true;
+  assert.equal((await login.run('read')).waState, 'qr');
+  assert.equal(login.clicks, 1);
+  login.now += 5000;
+  await login.peek();
+  assert.equal(login.clicks, 2);
+  assert.equal(login.pushCount, 0);
+  const f = zaloFixture();
+  f.dark = true;
+  f.local.setItem('sh_singleton_web_app', 'stale');
+  await f.run('boot');
+  const wrapped = f.window.fetch;
+  assert.deepEqual(JSON.parse(f.local.getItem('za_theme')), {theme: 'dark', theme_setting: 2, has_used_dark_mode: true});
+  assert.equal(f.local.getItem('sh_language'), '1');
+  assert.equal(f.local.getItem('sh_singleton_web_app'), null);
+  f.local.setItem('sh_singleton_web_app', 'same');
+  f.session.setItem('backup-tab-key', 'same');
+  f.local.setItem('sh_language', '0');
+  await f.peek();
+  assert.equal(f.window.fetch, wrapped);
+  assert.equal(f.local.getItem('sh_language'), '0');
+  assert.equal(f.local.getItem('sh_singleton_web_app'), 'same');
+  assert.match(f.styles['tk-zalo-promo-style'].textContent, /system-banner__container:has\(.+STR_NOTI_DOWNLOAD_BUTTON/);
+  for (const url of ['https://www.google.com', 'https://www.apple.com/?v=1', 'https://www.microsoft.com/']) {
+    await f.window.fetch({url});
+    assert.equal(f.requests.at(-1).url, '/');
+    assert.deepEqual({...f.requests.at(-1).opts}, {method: 'HEAD', mode: 'no-cors', cache: 'no-store'});
+  }
+  await f.window.fetch('https://www.apple.com/path');
+  assert.equal(f.requests.at(-1).url, 'https://www.apple.com/path');
+  await f.run('backgroundHidden', true);
+  await f.run('backgroundHidden', false);
+  assert.equal(f.blur, 1);
+  assert.ok(f.scripts.at(-1) < 500);
+  delete f.window[Symbol.for('TradeKit.zaloAction.v1')];
+  assert.equal((await f.peek()).waState, 'ready');
+  assert.ok(f.scripts.at(-1) > 5000);
+  f.page.mainFrame.url = waOrigin;
+  await assert.rejects(f.run('boot'), /尚未就绪/);
+});
+
+test('Zalo archive selects direct conversations, filters local rows and represents images, files and revokes', async () => {
+  const f = zaloFixture();
+  const row = {msgId: '1', fromUid: f.convId, msgType: 1, serverTime: 1700000000, message: 'Đơn hàng'};
+  f.rows = [row, ...[2, 3, 4, 5, 7, 17, 18, 19, 20, 25].map(msgType => ({
+    ...row, msgId: String(msgType), msgType, message: msgType === 2 ? {title: 'pic', params: '{"hd":"https://img.zdn.vn/p"}'}
+      : msgType === 19 ? {title: 'invoice.pdf'} : {description: 'Card'},
+  })), {...row, msgId: 'ack', src: 5, status: 1, fromUid: '0'}, {...row, msgId: 'own', fromUid: f.uid},
+  ...['', '.tmp', 'a_b', 'a b', 'a'.repeat(181)].map(msgId => ({...row, msgId})),
+  ...[{msgType: -1}, {status: -1}, {src: 5}, {message: ''}, {msgType: 25, message: {action: 'show.profile'}},
+    {serverTime: Infinity}].map((extra, i) => ({...row, msgId: 'bad' + i, ...extra}))];
+  const state = await f.run('read');
+  assert.equal(state.accountName, 'Minh');
+  assert.equal(state.waJid, f.waJid);
+  assert.deepEqual({...state.activeChat}, {platform: 'zalo', waJid: f.waJid, peerJid: f.peerJid, peerPhone: '', peerName: 'Lan', isGroup: false});
+  assert.deepEqual(Array.from(state.threads, t => t.peerJid), [f.peerJid, 'zalo:' + f.second]);
+  assert.deepEqual(f.reads.map(r => r.params.limit), [60, 8]);
+  assert.equal(f.reads[0].params.index, 'userId_sendDttm_msgId');
+  assert.deepEqual(Array.from(f.reads[0].range.to), [f.convId, '9999999999999999', '9223372036854775808']);
+  assert.equal(state.messages.length, 13);
+  const byId = Object.fromEntries(state.messages.map(m => [m.externalMsgId, m]));
+  assert.equal(byId[1].sentAt, '2023-11-14T22:13:20.000Z');
+  assert.equal(byId[2].media[0].status, 'pending');
+  assert.equal(byId[2].bodyText, 'pic');
+  assert.deepEqual([3, 4, 5, 7, 17, 18, 19, 20, 25].map(id => byId[id].msgType),
+    ['audio', 'sticker', 'image', 'image', 'location', 'video', 'document', 'revoked', 'interactive']);
+  assert.equal(byId[5].bodyText, '[涂鸦]');
+  assert.equal(byId[7].bodyText, '[动图]');
+  assert.equal(byId[19].rawMeta.filename, 'invoice.pdf');
+  assert.equal(byId[20].deletedAt, byId[20].sentAt);
+  assert.equal(byId[25].bodyText, 'Card');
+  assert.equal(byId.ack.dir, 'out');
+  assert.equal(byId.own.dir, 'out');
+  f.current = f.group;
+  assert.equal((await f.peek()).activeChat.peerName, 'Group');
+  f.current = f.uid;
+  assert.equal((await f.peek()).activeChat, null);
+  f.uid = '00000000';
+  assert.equal((await f.run('read')).waState, 'loading');
+  assert.equal(f.pushCount, 1);
+});
+
+test('Zalo image fetch converts JXL URLs, omits credentials, checks bytes and refuses a changed owner', async () => {
+  const f = zaloFixture();
+  const source = {peerJid: f.peerJid, waJid: f.waJid, dir: 'in', externalMsgId: 'pic'};
+  f.rows = [{msgId: 'pic', msgType: 2, sendDttm: 1700000000000, fromUid: f.convId, message: {
+    oriUrl: 'https://img.zdn.vn/file?e2esession', hdUrl: 'https://img.zdn.vn/jxl/a.jxl?jxlstatus=1&n=2',
+  }}];
+  for (const bytes of [[255, 216, 255, 0], [137, 80, 78, 71], [71, 73, 70, 56], [...Buffer.from('RIFF1234WEBP')]]) {
+    f.bytes = bytes;
+    const result = await f.run('media', source);
+    assert.ok(isArrayBuffer(result));
+    assert.deepEqual([...new Uint8Array(result)], bytes);
+  }
+  assert.equal(f.requests[0].url, 'https://img.zdn.vn/jpg/a.jpg?n=2');
+  assert.equal(f.requests[0].opts.credentials, 'omit');
+  for (const bytes of [[255, 10], [0, 0, 0, 12, 74, 88, 76, 32], [...Buffer.from('<html>')]]) {
+    f.bytes = bytes;
+    assert.equal(await f.run('media', source), null);
+  }
+  f.rows[0].message.size = 50 * 1024 * 1024 + 1;
+  assert.equal((await f.run('read')).messages[0].media[0].status, 'too_large');
+  assert.equal(await f.run('media', source), null);
+  delete f.rows[0].message.size;
+  assert.equal(await f.run('media', {...source, dir: 'out'}), null);
+  assert.equal(await f.run('media', {...source, waJid: 'other'}), null);
+  f.window.fetch = async () => { f.uid = f.second; return new Response(new Uint8Array([255, 216, 255])); };
+  assert.equal(await f.run('media', source), null);
+});
+
+test('Zalo bubble translations preserve scroll, skip outgoing bubbles, and queue retries once', async () => {
+  const f = zaloFixture();
+  await f.peek();
+  const incoming = f.bubble('m1'), own = f.bubble('m2', true), reversed = f.bubble('m3');
+  reversed.parentElement = {style: {flexDirection: 'row-reverse'}};
+  const entries = [{externalMsgId: 'm1', text: '<img>'}, {externalMsgId: 'm2', text: 'out'}, {externalMsgId: 'm3', text: 'out'}];
+  await f.run('render', {args: [entries]});
+  assert.equal(f.scroll.scrollTop, 525);
+  const el = incoming.nextElementSibling;
+  assert.equal(el.textContent, '<img>');
+  assert.match(el.style.cssText, /#15803d/);
+  assert.equal(own.nextElementSibling, undefined);
+  assert.equal(reversed.nextElementSibling, undefined);
+  assert.equal(el.children[0].textContent, '↻');
+  el.children[0].click();
+  el.children[0].click();
+  assert.deepEqual(JSON.parse(JSON.stringify((await f.peek()).retranslateRequests)), [{peerJid: f.peerJid, externalMsgId: 'm1'}]);
+  f.scroll.scrollTop = 0;
+  f.dark = true;
+  await f.run('render', {args: [[{dataId: 'false_' + f.peerJid + '_m1', text: '新译文'}]]});
+  assert.equal(el.textContent, '新译文');
+  assert.match(el.style.cssText, /#8ce9b0/);
+  await f.run('render', {args: [[], false]});
+  assert.equal(el.hidden, true);
+  assert.equal(f.scroll.scrollTop, 0);
+});
+
+test('Zalo fill preserves existing content and refuses a mismatched window controller', async () => {
+  const f = zaloFixture();
+  const fill = text => f.run('fill', {waJid: f.waJid, peerJid: f.peerJid, args: [text]});
+  assert.equal((await fill('Hello')).ok, true);
+  assert.deepEqual(f.calls, [[0, 0, 'Hello', true], [f.convId, 5]]);
+  assert.match((await fill('Again')).reason, /已有内容/);
+  f.text = '';
+  f.rich = true;
+  assert.equal((await fill('Xin chào')).ok, true);
+  assert.deepEqual(f.calls.slice(-2), ['clear', 'rich']);
+  f.ctrl.convId = f.second;
+  f.text = '';
+  assert.equal((await fill('wrong')).ok, false);
+  assert.equal(f.text, '');
+  assert.equal(f.sent.length, 0);
+});
+
+test('Zalo watcher follows stable input, IME, candidate selection and message event revisions', async () => {
+  const f = zaloFixture();
+  const first = await f.peek();
+  assert.equal(f.observed, f.input);
+  f.listeners.add();
+  f.listeners.storage();
+  f.listeners.dispatch(4);
+  f.listeners.dispatch(5);
+  f.listeners.dispatch(6);
+  assert.equal((await f.peek()).syncRevision, first.syncRevision + 4);
+  f.text = '你好';
+  f.mutated();
+  assert.equal((await f.peek()).composerText, '你好');
+  for (const options of [{isTrusted: false}, {shiftKey: true}, {altKey: true}, {isComposing: true}, {keyCode: 229}]) {
+    assert.equal(f.event('keydown', options), false);
+  }
+  f.rich = true;
+  assert.equal(f.event('keydown', {ctrlKey: true}), false);
+  assert.equal(f.event('keydown', {metaKey: true}), false);
+  f.rich = false;
+  f.sticker = true;
+  assert.equal(f.event('keydown'), false);
+  f.sticker = false;
+  f.popover = true;
+  assert.equal(f.event('keydown'), false);
+  f.popover = false;
+  f.ctrl.chatboxCommandRef = {isActive: () => true, state: {selectedIndex: 0}};
+  assert.equal(f.event('keydown'), false);
+  f.ctrl.chatboxCommandRef = null;
+  f.ref._getLastMention = () => '@';
+  f.ctrl.tagNameController = {shouldSendOnEnter: () => false, suggestTagName: true, selectedIndex: 0};
+  assert.equal(f.event('keydown'), false);
+  f.ctrl.tagNameController = null;
+  f.listeners.compositionstart({type: 'compositionstart', target: f.box});
+  assert.equal((await f.peek()).isComposing, true);
+  assert.equal(f.event('keydown', {ctrlKey: true}), true);
+  assert.equal(f.text, '');
+  assert.equal((await f.peek()).outgoing.length, 1);
+  assert.equal(f.sent.length, 0);
+});
+
+test('Zalo direct send uses verified chunk calls, arrives-before-response success and trusted click guards', async () => {
+  const f = zaloFixture();
+  await f.peek();
+  f.config.limitMsgCheckThreshold = 4;
+  f.type('请报价');
+  for (const type of ['pointerdown', 'mousedown', 'mouseup']) {
+    assert.equal(f.event(type), true);
+    assert.equal(f.text, '请报价');
+    assert.equal(await f.run('hasOutgoing'), false);
+  }
+  assert.equal(f.event('click'), true);
+  assert.equal(f.event('click', {detail: 2, target: f.box}), true);
+  assert.equal(f.text, '');
+  const [job] = (await f.peek()).outgoing;
+  assert.equal(job.sourceText, '请报价');
+  assert.equal(await f.run('hasOutgoing'), true);
+  f.type('下一句');
+  await f.run('outgoingResult', {id: job.id, translatedText: 'ABCDEFGHI'});
+  assert.deepEqual(f.sent, ['ABCD', 'EFGH', 'I'].map(chunk => ['direct', f.convId, chunk]));
+  assert.deepEqual(structuredClone(f.sendArgs.slice(1, 11)), [1, 'I', false, [], false, false, null, true, false, false]);
+  assert.equal(f.text, '下一句');
+  assert.equal(await f.run('hasOutgoing'), false);
+  await f.run('outgoingResult', {id: job.id, translatedText: 'replay'});
+  assert.equal(f.sent.length, 3);
+});
+
+test('Zalo translated fallback preserves quotes, attachments, mentions, links and rich inputs', async () => {
+  for (const mode of ['quote', 'attachment', 'url', 'mention', 'rich', 'link', 'lock', 'command']) {
+    const f = zaloFixture();
+    await f.peek();
+    if (mode === 'quote') f.ctrl._quoteBannerData = {quote: {}};
+    if (mode === 'attachment') f.attachments.push({id: 'jpg'});
+    if (mode === 'mention') f.mentions = [{pos: 0, len: 4, uid: 'lan'}];
+    if (mode === 'rich') f.rich = true;
+    if (mode === 'link') f.ctrl.linkPreviewData = {content: 'preview'};
+    if (mode === 'lock') f.locked = true;
+    const prefix = mode === 'mention' ? '@Lan ' : mode === 'url' ? 'https://example.com ' : mode === 'command' ? '/' : '';
+    const text = prefix + '你好', translatedText = prefix + 'Xin chào';
+    f.type(text);
+    assert.equal(f.event('keydown'), true, mode);
+    assert.equal(f.text, text, mode);
+    assert.equal(f.sent.length, 0);
+    const [job] = (await f.peek()).outgoing;
+    await f.run('outgoingResult', {id: job.id, translatedText});
+    assert.deepEqual(f.sent, [['fallback', translatedText, true, null, null, undefined, undefined, f.rich]], mode);
+    if (mode === 'mention') assert.ok(f.calls.includes('mentions'));
+    assert.equal(await f.run('hasOutgoing'), false);
+  }
+});
+
+test('Zalo refuses stale or failed translations and never sends untranslated captions', async () => {
+  for (const mode of ['edit', 'switch', 'echo', 'failed', 'removed attachment', 'wrong controller']) {
+    const f = zaloFixture();
+    await f.peek();
+    f.attachments.push({});
+    f.type('中文说明');
+    f.event('keydown');
+    const [job] = (await f.peek()).outgoing;
+    if (mode === 'edit') f.type('新草稿');
+    if (mode === 'switch') f.current = f.second;
+    if (mode === 'wrong controller') f.ctrl.convId = f.second;
+    if (mode === 'removed attachment') f.attachments = [];
+    const translatedText = mode === 'failed' ? '' : mode === 'echo' ? '中文说明' : 'Caption';
+    await f.run('outgoingResult', {id: job.id, translatedText});
+    assert.equal(f.sent.length, 0, mode);
+    assert.equal(f.text, mode === 'edit' ? '新草稿' : '中文说明', mode);
+    assert.equal(await f.run('hasOutgoing'), true);
+  }
+});
+
+test('Zalo retries belong to the original customer and recheck restrictions when the translation arrives', async () => {
+  const f = zaloFixture();
+  await f.peek();
+  f.type('你好');
+  f.event('keydown');
+  const [job] = (await f.peek()).outgoing;
+  f.locked = true;
+  await f.run('outgoingResult', {id: job.id, translatedText: 'Hello'});
+  assert.equal(f.sent.length, 0);
+  const retry = () => f.input.find(node => node.textContent === '重试').click();
+  f.current = f.ctrl.convId = f.second;
+  await f.peek();
+  retry();
+  assert.equal((await f.peek()).outgoing.length, 0);
+  f.current = f.ctrl.convId = f.convId;
+  f.locked = false;
+  await f.peek();
+  retry();
+  const [resubmitted] = (await f.peek()).outgoing;
+  assert.notEqual(resubmitted.id, job.id);
+  await f.run('outgoingResult', {id: job.id, translatedText: 'stale'});
+  await f.run('outgoingResult', {id: resubmitted.id, translatedText: 'Xin chào'});
+  assert.deepEqual(f.sent, [['direct', f.convId, 'Xin chào']]);
+  assert.equal(await f.run('hasOutgoing'), false);
+});
+
+test('a rejected native Zalo send retains the translated draft and retries only after explicit confirmation', async () => {
+  const f = zaloFixture();
+  await f.peek();
+  f.ctrl._quoteBannerData = {quote: {}};
+  const native = f.ctrl._sendTextMessage;
+  f.ctrl._sendTextMessage = () => false;
+  f.type('请报价');
+  f.event('keydown');
+  const [job] = (await f.peek()).outgoing;
+  await f.run('outgoingResult', {id: job.id, translatedText: 'Please quote'});
+  assert.equal(f.text, 'Please quote');
+  assert.equal(await f.run('hasOutgoing'), true);
+  f.ctrl._sendTextMessage = native;
+  const retry = f.input.find(node => node.textContent === '重试');
+  f.window.confirm = () => false;
+  retry.click();
+  assert.equal(f.sent.length, 0);
+  f.window.confirm = () => true;
+  retry.click();
+  await f.peek();
+  assert.deepEqual(f.sent, [['fallback', 'Please quote', true, null, null, undefined, undefined, false]]);
+  assert.equal(await f.run('hasOutgoing'), false);
+});
+
+test('Zalo fallback verifies the asynchronous write and refuses later changes or a disabled setting', async () => {
+  for (const mode of ['delayed', 'switch', 'disabled']) {
+    const f = zaloFixture();
+    await f.peek();
+    f.type('报价');
+    f.ctrl._clearBoxChatOnly = () => {};
+    f.event('keydown');
+    const [job] = (await f.peek()).outgoing;
+    f.ref.changeText = (_start, _length, text) => setTimeout(() => {
+      f.text = text;
+      if (mode === 'switch') f.current = f.second;
+    }, 5);
+    if (mode === 'disabled') await f.peek(false);
+    await f.run('outgoingResult', {id: job.id, translatedText: 'Quote'});
+    assert.equal(f.sent.length, mode === 'delayed' ? 1 : 0);
+    if (mode === 'delayed') assert.equal(f.sent[0][1], 'Quote');
+    if (mode === 'disabled') assert.equal(f.text, '报价');
+  }
+});
+
+test('Zalo floating preview is pinned above the composer, used once, and removed after send', async () => {
+  const f = zaloFixture();
+  await f.peek();
+  f.type('你好');
+  const {draftRevision} = await f.peek();
+  await f.run('floatingBar', {visible: true, status: 'ready', waJid: f.waJid, peerJid: f.peerJid,
+    sourceText: '你好', translatedText: 'Xin chào', draftRevision});
+  assert.match(f.input.find(el => el['data-tk-floating-bar']).textContent, /Xin chào/);
+  assert.equal(f.scroll.style.paddingBottom, '36px');
+  assert.equal(f.event('keydown', {metaKey: true}), true);
+  await f.peek();
+  assert.deepEqual(f.sent, [['direct', f.convId, 'Xin chào']]);
+  assert.equal(f.scroll.style.paddingBottom, undefined);
+  assert.equal(await f.run('hasOutgoing'), false);
+});
+
+test('Zalo passes non-customer chats, idle foreign text and bypassed drafts through natively while ordering queued follow-ups', async () => {
+  const f = zaloFixture();
+  await f.peek();
+  for (const convId of [f.group, f.oa, f.bot, f.self]) {
+    f.current = f.ctrl.convId = convId;
+    f.type('你好');
+    assert.equal(f.event('keydown'), false, convId);
+    assert.equal(f.text, '你好', convId);
+  }
+  f.current = '';
+  f.box.textContent = 'Xin chào';
+  f.type('Xin chào');
+  assert.equal(f.event('keydown'), false);
+  f.box.textContent = '中文防泄露';
+  f.type('中文防泄露');
+  assert.equal(f.event('keydown'), true);
+  assert.equal(f.sent.length, 0);
+  f.box.textContent = '';
+  f.current = f.ctrl.convId = f.convId;
+  await f.peek();
+  f.type('Xin chào');
+  assert.equal(f.event('keydown'), false);
+  f.type('先发这句中文');
+  const {draftRevision} = await f.peek();
+  await f.run('floatingBar', {visible: true, status: 'ready', waJid: f.waJid, peerJid: f.peerJid,
+    sourceText: '先发这句中文', translatedText: 'Send Chinese first', draftRevision});
+  f.input.find(node => node.textContent === '发原文').click();
+  assert.equal((await f.peek()).bypassed, true);
+  assert.equal(f.event('keydown'), false);
+  f.type('排队中文');
+  assert.equal(f.event('keydown'), true);
+  const [firstJob] = (await f.peek()).outgoing;
+  f.type('OK');
+  assert.equal(f.event('keydown'), true);
+  assert.equal(f.sent.length, 0);
+  await f.run('outgoingResult', {id: firstJob.id, translatedText: 'Queued Chinese'});
+  await f.peek();
+  assert.deepEqual(f.sent, [['direct', f.convId, 'Queued Chinese'], ['direct', f.convId, 'OK']]);
+  assert.equal(await f.run('hasOutgoing'), false);
+});
+
+test('desktop lazily retains both platforms, scopes slots and checks inactive Zalo sends on close', async t => {
+  const handlers = {}, sessions = new Map(), views = [], prompts = [], events = [], registrations = [];
+  const root = temp(t);
+  const slotFile = join(root, 'slots.json');
+  writeFileSync(slotFile, '["primary"]');
+  const originPage = session => Object.assign(new EventEmitter(), {
+    session, setWindowOpenHandler() {}, isDestroyed: () => false, isFocused: () => false,
+    async loadURL(url) { this.mainFrame.url = url; }, setZoomFactor(value) { this.zoom = value; },
+    close() { this.closed = true; this.emit('destroyed'); },
+  });
+  const shell = Object.assign(originPage(new EventEmitter()), {mainFrame: {url: origin}, getZoomFactor: () => 1,
+    send: (name, data) => events.push([name, data])});
+  const win = Object.assign(new EventEmitter(), {webContents: shell, contentView: {addChildView() {}, removeChildView() {}},
+    isDestroyed: () => false, isVisible: () => true, isFocused: () => true, isMinimized: () => false,
+    getContentSize: () => [640, 480], close() { this.closed = true; }});
+  const session = {fromPartition(partition) {
+    if (!sessions.has(partition)) sessions.set(partition, Object.assign(new EventEmitter(), {
+      partition, setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {},
+      setDisplayMediaRequestHandler() {}, setCertificateVerifyProc() {}, setProxy() {}, getUserAgent: () => '',
+      webRequest: {onBeforeRequest() {}},
+      async fetch(url, {body}) {
+        if (url.endsWith('/register')) {
+          const data = JSON.parse(body);
+          registrations.push(data);
+          return Response.json({account: {...account, ...data}});
+        }
+        return Response.json({threads: [], mediaIds: []});
+      },
+    }));
+    return sessions.get(partition);
+  }};
+  function WebContentsView({webPreferences}) {
+    const ses = webPreferences.session;
+    const fixture = ses.partition.startsWith('persist:zalo-') ? zaloFixture() : liveFixture();
+    const page = Object.assign(originPage(ses), fixture.page);
+    const view = {fixture, webContents: page, setBounds(rect) { this.rect = rect; }, setVisible(on) { this.visible = on; }};
+    views.push(view);
+    return view;
+  }
+  await start({session, WebContentsView, BrowserWindow: function () { return win; },
+    app: {async whenReady() {}, getPath: () => root, quit() {}},
+    dialog: {async showMessageBox(_win, prompt) { prompts.push(prompt); return {response: 0}; }},
+    ipcMain: {handle: (name, handler) => handlers[name] = handler},
+  }, loadConfig([], {LOCALAPPDATA: root, TRADEKIT_SERVER_URL: origin}));
+  t.after(() => win.emit('closed'));
+  const ipc = (name, value) => handlers['tk:' + name]({sender: shell, senderFrame: shell.mainFrame}, value);
+  const layout = platform => ipc('setWhatsAppLayout', {platform, visible: true, bounds: {x: 2, y: 1, width: 400, height: 400}});
+  await layout('whatsapp');
+  assert.equal(views.length, 1);
+  assert.equal(views[0].webContents.session.partition, 'persist:wa-primary');
+  await assert.rejects(ipc('switchPlatform', 'other'), /平台无效/);
+  const switching = ipc('switchPlatform', 'zalo');
+  const firstLayout = ipc('setWhatsAppLayout', {platform: 'zalo', visible: true, bounds: {x: 10, y: 1, width: 300, height: 400}});
+  assert.equal((await switching).platform, 'zalo');
+  await firstLayout;
+  assert.equal(views.length, 2);
+  assert.equal(views[0].visible, false);
+  const zalo = views[1];
+  assert.equal(zalo.rect.width, 300);
+  assert.equal(zalo.webContents.session.partition, 'persist:zalo-primary');
+  assert.equal(zalo.webContents.mainFrame.url, zaloOrigin);
+  zalo.webContents.emit('dom-ready');
+  assert.ok(zalo.fixture.styles['tk-zalo-promo-style']);
+  await layout('zalo');
+  await ipc('setWhatsAppLayout', {platform: 'whatsapp', visible: false});
+  assert.ok(zalo.visible);
+  await ipc('setWhatsAppLayout', {visible: false, bounds: null});
+  assert.equal(zalo.visible, false);
+  assert.equal(zalo.fixture.blur, 1);
+  await layout('zalo');
+  assert.ok(zalo.visible);
+  await ipc('refreshSync');
+  assert.equal((await ipc('getStatus')).accountName, 'Minh');
+  assert.deepEqual(registrations[0], {waJid: zalo.fixture.waJid, displayPhone: '', label: 'Minh'});
+  const hash = createHash('sha256').update(JSON.stringify([origin, 'zalo:primary', zalo.fixture.waJid])).digest('hex');
+  assert.ok(readdirSync(root).includes(hash));
+  assert.equal((await ipc('fillComposer', {peerJid: zalo.fixture.peerJid, text: 'Xin chào'})).ok, true);
+  assert.equal(zalo.fixture.text, 'Xin chào');
+  await ipc('switchPlatform', 'whatsapp');
+  assert.equal(zalo.fixture.blur, 2);
+  assert.ok(events.filter(([name, data]) => name === 'tk:activeChat' && data).every(([, data]) => Boolean(data.platform)));
+  assert.equal(zalo.webContents.closed, undefined);
+  assert.equal(zalo.visible, false);
+  assert.ok(views[0].visible);
+  await ipc('setWhatsAppZoom', 1.1);
+  assert.equal(zalo.webContents.zoom, 1.1);
+  assert.equal(views[0].webContents.zoom, 1.1);
+  await ipc('switchPlatform', 'zalo');
+  assert.equal(views.length, 2);
+  assert.equal(events.filter(([name]) => name === 'tk:status').at(-1)[1].platform, 'zalo');
+  const another = await ipc('addSlot');
+  assert.equal(another.slots.length, 2);
+  assert.equal(zalo.webContents.closed, true);
+  assert.deepEqual(JSON.parse(readFileSync(join(root, 'zalo-slots.json'), 'utf8')), ['primary', another.slot]);
+  assert.equal(readFileSync(slotFile, 'utf8'), '["primary"]');
+  const next = views[2].fixture;
+  await next.peek();
+  next.type('请报价');
+  next.event('keydown');
+  await assert.rejects(ipc('switchSlot', 'primary'), /消息待处理/);
+  await ipc('switchPlatform', 'whatsapp');
+  win.emit('close', {preventDefault() {}});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(prompts.length, 1);
+  assert.equal(win.closed, undefined);
+  win.emit('closed');
+  assert.ok(views.every(view => view.webContents.closed));
 });
 
 async function pollingFixture(t) {

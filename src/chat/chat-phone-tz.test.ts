@@ -154,6 +154,32 @@ test('B8: resolveCustomerLocalTimeForChat blocks groups and never parses @lid or
     )?.country,
     '越南',
   );
+  // Zalo peerJid is never parsed as a phone number, but linked CRM customerPhone still resolves
+  assert.equal(resolvePhoneTimezone('zalo:84908123456'), null);
+  assert.equal(resolvePhoneTimezone('zalo:84908123456', {assumeInternational: true}), null);
+  assert.equal(
+    resolveCustomerLocalTimeForChat(
+      {
+        isGroup: false,
+        peerPhone: '',
+        peerJid: 'zalo:84908123456',
+      },
+      utcTime,
+    ),
+    null,
+  );
+  assert.equal(
+    resolveCustomerLocalTimeForChat(
+      {
+        isGroup: false,
+        peerPhone: '',
+        peerJid: 'zalo:84908123456',
+        customerPhone: '+84 908 123 456',
+      },
+      utcTime,
+    )?.country,
+    '越南',
+  );
 });
 
 test('formatCustomerLocalTime renders accurate local day, 24h time, weekday, and daytime state', () => {

@@ -1,8 +1,11 @@
 import {
+  CHAT_PLATFORMS,
   CHAT_TARGET_LANGUAGES,
+  isZaloKey,
   type ChatCustomer,
   type ChatMediaItem,
   type ChatMessage,
+  type ChatPlatform,
   type ChatTargetLanguage,
   type ChatThread,
   type WaAccount,
@@ -22,7 +25,7 @@ export const CHAT_FOREIGN_LANGUAGE_OPTIONS: ReadonlyArray<{
   .map(([code, label]) => ({code: code as ChatForeignLanguage, label}));
 
 const NON_TRANSLATABLE_PLACEHOLDER_RE =
-  /^\[(?:图片|照片|语音|音频|视频|文件|附件|贴纸|表情|媒体|自动欢迎语|已撤回|image|audio|video|file|document|sticker|media|ptt)\]$/i;
+  /^\[(?:图片|照片|语音|音频|视频|文件|附件|贴纸|表情|媒体|涂鸦|动图|位置|卡片|自动欢迎语|已撤回|image|audio|video|file|document|sticker|media|ptt)\]$/i;
 
 const INLINE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const SHANGHAI_TZ = 'Asia/Shanghai';
@@ -120,9 +123,23 @@ export function formatMessageTime(iso: string | null | undefined, now = new Date
   return `${target.year}-${target.month}-${target.day} ${hm}`;
 }
 
+export function chatPlatformLabel(platform: ChatPlatform): string {
+  return CHAT_PLATFORMS[platform];
+}
+
 export function stripJid(jid: string | null | undefined): string {
   if (!jid) return '';
-  return jid.trim().replace(/@(?:s\.whatsapp\.net|c\.us|g\.us|lid)$/i, '');
+  return jid
+    .trim()
+    .replace(/^zalo:/i, '')
+    .replace(/@(?:s\.whatsapp\.net|c\.us|g\.us|lid)$/i, '');
+}
+
+export function formatAccountIdentifier(waJid: string | null | undefined): string {
+  if (!waJid) return '';
+  const trimmed = waJid.trim();
+  if (!trimmed) return '';
+  return isZaloKey(trimmed) ? stripJid(trimmed) : trimmed;
 }
 
 export function pendingAccounts(accounts: readonly WaAccount[]): WaAccount[] {
@@ -136,8 +153,10 @@ export function accountStatusLabel(status: WaAccountStatus): string {
 }
 
 export function accountSelfReportedInfo(account: Pick<WaAccount, 'label' | 'displayPhone'>): string {
-  const label = account.label.trim();
-  const phone = account.displayPhone.trim();
+  const rawLabel = account.label.trim();
+  const label = isZaloKey(rawLabel) ? stripJid(rawLabel) : rawLabel;
+  const rawPhone = account.displayPhone.trim();
+  const phone = isZaloKey(rawPhone) ? stripJid(rawPhone) : rawPhone;
   if (label && phone && label !== phone) return `${label} · ${phone}`;
   return label || phone;
 }
@@ -145,6 +164,11 @@ export function accountSelfReportedInfo(account: Pick<WaAccount, 'label' | 'disp
 export function accountDisplayLabel(account: Pick<WaAccount, 'label' | 'displayPhone' | 'waJid'>): string {
   const jid = account.waJid.trim();
   const self = accountSelfReportedInfo(account);
+  if (isZaloKey(jid)) {
+    const cleanId = stripJid(jid);
+    if (self && cleanId && self !== cleanId) return `${self} · ${cleanId}`;
+    return self || cleanId || '未命名账号';
+  }
   if (jid && self && self !== jid) return `${jid} · ${self}`;
   return jid || self || '未命名账号';
 }
@@ -156,9 +180,16 @@ export function formatAccountOptionLabel(
   const jid = account.waJid.trim();
   const self = accountSelfReportedInfo(account);
   const parts: string[] = [];
-  if (jid) parts.push(jid);
-  if (options.includeMemberName && account.memberName.trim()) parts.push(account.memberName.trim());
-  if (self && self !== jid) parts.push(self);
+  if (isZaloKey(jid)) {
+    const cleanId = stripJid(jid);
+    if (self) parts.push(self);
+    if (options.includeMemberName && account.memberName.trim()) parts.push(account.memberName.trim());
+    if (cleanId && cleanId !== self) parts.push(cleanId);
+  } else {
+    if (jid) parts.push(jid);
+    if (options.includeMemberName && account.memberName.trim()) parts.push(account.memberName.trim());
+    if (self && self !== jid) parts.push(self);
+  }
   const base = parts.join(' · ') || '未命名账号';
   return account.status !== 'active' ? `${base}（${accountStatusLabel(account.status)}）` : base;
 }

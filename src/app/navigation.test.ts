@@ -6,10 +6,13 @@ import {
   SUBNAV_COLLAPSED_KEY,
   SUBNAV_WIDTH,
   activePrimarySection,
+  chatPlatformItems,
+  chatPlatformPath,
   isOrderLinkedSectionActive,
   librarySubnavItems,
   primaryNavItems,
   readSubnavCollapsed,
+  resolveChatPlatform,
   resolveSettingsSection,
   resolveSubnavKind,
   saveSubnavCollapsed,
@@ -53,9 +56,12 @@ test('primaryNavItems respects feature flags and hides chat and customers in cli
   assert.deepEqual(minimal.map(item => item.id), ['overview', 'chat', 'orders', 'settings']);
 });
 
-test('resolveSubnavKind opens secondary panel only for order, library, and settings contexts', () => {
+test('resolveSubnavKind opens secondary panel for chat, order, library, and settings contexts', () => {
   assert.equal(resolveSubnavKind('/', {hasActiveOrder: false, phase2Enabled: true}), 'none');
-  assert.equal(resolveSubnavKind('/chat', {hasActiveOrder: false, phase2Enabled: true}), 'none');
+  assert.equal(resolveSubnavKind('/chat', {hasActiveOrder: false, phase2Enabled: true}), 'chat');
+  assert.equal(resolveSubnavKind('/Chat', {hasActiveOrder: false, phase2Enabled: true}), 'chat');
+  assert.equal(resolveSubnavKind('/chat/zalo', {hasActiveOrder: false, phase2Enabled: true}), 'chat');
+  assert.equal(resolveSubnavKind('/chat?platform=zalo', {hasActiveOrder: false, phase2Enabled: true}), 'chat');
   assert.equal(resolveSubnavKind('/records', {hasActiveOrder: false, phase2Enabled: true}), 'none');
   assert.equal(resolveSubnavKind('/customers', {hasActiveOrder: false, phase2Enabled: true}), 'none');
   assert.equal(resolveSubnavKind('/orders/new', {hasActiveOrder: true, phase2Enabled: true}), 'none');
@@ -71,9 +77,23 @@ test('resolveSubnavKind opens secondary panel only for order, library, and setti
   assert.equal(resolveSubnavKind('/settings', {hasActiveOrder: false, phase2Enabled: true}), 'settings');
   assert.equal(resolveSubnavKind('/Settings?section=templates', {hasActiveOrder: false, phase2Enabled: true}), 'settings');
 
+  assert.equal(subnavTitle('chat'), '聊天');
   assert.equal(subnavTitle('order'), '订单导航');
   assert.equal(subnavTitle('library'), '资料库');
   assert.equal(subnavTitle('settings'), '系统设置');
+  assert.deepEqual(chatPlatformItems, [
+    {id: 'whatsapp', label: 'WhatsApp'},
+    {id: 'zalo', label: 'Zalo'},
+  ]);
+  assert.equal(resolveChatPlatform(null), 'whatsapp');
+  assert.equal(resolveChatPlatform(undefined), 'whatsapp');
+  assert.equal(resolveChatPlatform(''), 'whatsapp');
+  assert.equal(resolveChatPlatform('whatsapp'), 'whatsapp');
+  assert.equal(resolveChatPlatform('zalo'), 'zalo');
+  assert.equal(resolveChatPlatform('ZALO'), 'zalo');
+  assert.equal(resolveChatPlatform('telegram'), 'whatsapp');
+  assert.equal(chatPlatformPath('whatsapp'), '/chat?platform=whatsapp');
+  assert.equal(chatPlatformPath('zalo'), '/chat?platform=zalo');
   assert.deepEqual(librarySubnavItems.map(item => item.to), ['/library', '/glossary']);
 });
 

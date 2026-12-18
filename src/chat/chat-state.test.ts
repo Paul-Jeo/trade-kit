@@ -3,6 +3,7 @@ import test from 'node:test';
 import type {ChatThread, WaAccount} from '../chat-types.ts';
 import {
   clearChatSessionState,
+  fetchChatAccounts,
   getAccountWriteRecords,
   getAccountWriteVersion,
   getThreadWriteRecords,
@@ -415,4 +416,26 @@ test('NIT 3: narrow viewport waits until message pane is visible before consumin
     }),
     true,
   );
+});
+
+test('fetchChatAccounts passes optional platform query param cleanly', async () => {
+  const originalFetch = globalThis.fetch;
+  const urls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    urls.push(String(input));
+    return new Response(JSON.stringify({accounts: []}), {status: 200});
+  }) as typeof fetch;
+
+  try {
+    await fetchChatAccounts();
+    await fetchChatAccounts(undefined, 'whatsapp');
+    await fetchChatAccounts(undefined, 'zalo');
+    assert.deepEqual(urls, [
+      '/api/chat/accounts',
+      '/api/chat/accounts?platform=whatsapp',
+      '/api/chat/accounts?platform=zalo',
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

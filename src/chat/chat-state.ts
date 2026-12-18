@@ -1,4 +1,4 @@
-import type {ChatThread, WaAccount} from '../chat-types.ts';
+import type {ChatPlatform, ChatThread, WaAccount} from '../chat-types.ts';
 import {accountStatusLabel} from './chat-utils.ts';
 
 export interface AccountWriteRecord {
@@ -12,6 +12,7 @@ export interface ThreadWriteRecord {
 }
 
 export interface CommittedThreadFilter {
+  platform?: ChatPlatform;
   memberId?: string;
   accountId?: string;
   q?: string;
