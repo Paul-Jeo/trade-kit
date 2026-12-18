@@ -1,5 +1,6 @@
 import {quoteIssues, type Quote, type DocType} from '../domain.ts';
 import {orderDocumentTypes, documentView} from '../documents.ts';
+import {reachedStageDocs} from './stage.ts';
 // Ask the same document checks with empty values. Optional fields stay optional.
 export function orderRequirements(order: Quote, only?: DocType) {
   const result: Record<string, DocType[]> = {};
@@ -21,4 +22,14 @@ export function orderRequirements(order: Quote, only?: DocType) {
 
 export function filterOrderRequirements(requirements: Record<string, DocType[]>, doc: DocType): Record<string, DocType[]> {
   return Object.fromEntries(Object.entries(requirements).filter(([, docs]) => docs.includes(doc)).map(([key]) => [key, [doc]]));
+}
+
+export function stageOrderRequirements(order: Quote, only?: DocType): Record<string, DocType[]> {
+  if (only) return orderRequirements(order, only);
+  const allowed = new Set(reachedStageDocs(order));
+  return Object.fromEntries(
+    Object.entries(orderRequirements(order))
+      .map(([key, docs]) => [key, docs.filter(doc => allowed.has(doc))] as const)
+      .filter(([, docs]) => docs.length > 0),
+  );
 }

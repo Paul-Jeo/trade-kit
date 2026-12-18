@@ -1,8 +1,8 @@
 import {normalizeChatPlatform, type ChatPlatform} from '../chat-types.ts';
-import {orderSection} from '../orders/disclosure.ts';
+import {documentSections, orderSection} from '../orders/disclosure.ts';
 
 export type PrimarySection = 'overview' | 'chat' | 'orders' | 'customers' | 'library' | 'settings';
-export type SubnavKind = 'none' | 'chat' | 'order' | 'library' | 'settings';
+export type ExpandableGroupId = 'chat' | 'orders' | 'library' | 'settings';
 export type SettingsSectionId = 'companies' | 'templates' | 'members' | 'translation';
 
 export interface ChatPlatformItem {
@@ -26,14 +26,23 @@ export interface SubnavLinkItem {
   label: string;
 }
 
-export const RAIL_WIDTH = 72;
-export const SUBNAV_WIDTH = 212;
-export const SUBNAV_COLLAPSED_KEY = 'trade-kit-subnav-collapsed-v1';
+export const SIDEBAR_WIDTH = 224;
+export const SIDEBAR_COLLAPSED_WIDTH = 54;
+export const POPOVER_VIEWPORT_MARGIN = 12;
+export const SIDEBAR_COLLAPSED_KEY = 'trade-kit-sidebar-collapsed-v1';
+export const SIDEBAR_GROUPS_KEY = 'trade-kit-sidebar-groups-v1';
+
+export const expandableGroupIds: readonly ExpandableGroupId[] = ['chat', 'orders', 'library', 'settings'];
 
 export const chatPlatformItems: readonly ChatPlatformItem[] = [
   {id: 'whatsapp', label: 'WhatsApp'},
   {id: 'zalo', label: 'Zalo'},
   {id: 'meta', label: 'Meta Business'},
+];
+
+export const orderSubnavItems: readonly SubnavLinkItem[] = [
+  {to: '/records', label: '全部订单'},
+  {to: '/orders/new', label: '新建订单'},
 ];
 
 export const librarySubnavItems: readonly SubnavLinkItem[] = [
@@ -49,6 +58,10 @@ function normalizePath(pathname: string): string {
 function matchesPrefix(path: string, prefix: string): boolean {
   const lower = path.toLowerCase();
   return lower === prefix || lower.startsWith(`${prefix}/`);
+}
+
+export function isExpandableGroup(id: PrimarySection): id is ExpandableGroupId {
+  return (expandableGroupIds as readonly string[]).includes(id);
 }
 
 export function activePrimarySection(pathname: string): PrimarySection {
@@ -81,19 +94,6 @@ export function primaryNavItems({
   ];
 }
 
-export function resolveSubnavKind(
-  pathname: string,
-  options: {hasActiveOrder: boolean; phase2Enabled: boolean},
-): SubnavKind {
-  const path = normalizePath(pathname);
-  if (matchesPrefix(path, '/chat')) return 'chat';
-  const orderMatch = path.match(/^\/orders\/([^/]+)/i);
-  if (options.hasActiveOrder && orderMatch && orderMatch[1].toLowerCase() !== 'new') return 'order';
-  if (options.phase2Enabled && (matchesPrefix(path, '/library') || matchesPrefix(path, '/glossary'))) return 'library';
-  if (matchesPrefix(path, '/settings')) return 'settings';
-  return 'none';
-}
-
 export function isOrderLinkedSectionActive(pathname: string, orderId: string, section: string): boolean {
   if (!orderId) return false;
   const path = normalizePath(pathname);
@@ -103,11 +103,18 @@ export function isOrderLinkedSectionActive(pathname: string, orderId: string, se
   return orderSection(match[2]) === section.toLowerCase();
 }
 
-export function subnavTitle(kind: Exclude<SubnavKind, 'none'>): string {
-  if (kind === 'chat') return '聊天';
-  if (kind === 'order') return '订单导航';
-  if (kind === 'library') return '资料库';
-  return '系统设置';
+export function shouldAutoExpandOrderDocs(pathname: string, orderId: string, search = ''): boolean {
+  if (!orderId) return false;
+  const path = normalizePath(pathname);
+  const match = path.match(/^\/orders\/([^/]+)(?:\/([^/]+))?$/i);
+  if (!match || match[1] !== orderId) return false;
+  const segment = match[2]?.toLowerCase() ?? '';
+  if (documentSections.some(([key]) => key === segment)) return true;
+  if (segment === 'preview') {
+    const doc = new URLSearchParams(search).get('doc')?.toLowerCase() ?? '';
+    return documentSections.some(([key]) => key === doc);
+  }
+  return false;
 }
 
 export function resolveChatPlatform(raw: string | null | undefined): ChatPlatform {
@@ -146,33 +153,122 @@ export function settingsPath(section: SettingsSectionId): string {
   return `/settings?section=${section}`;
 }
 
-export function readSubnavCollapsed(storage?: Pick<Storage, 'getItem'> | null): boolean {
+export function readSidebarCollapsed(storage?: Pick<Storage, 'getItem'> | null): boolean {
   try {
     const target = storage === undefined ? globalThis.localStorage : storage;
-    return target?.getItem(SUBNAV_COLLAPSED_KEY) === '1';
+    return target?.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
   } catch {
     return false;
   }
 }
 
-export function saveSubnavCollapsed(collapsed: boolean, storage?: Pick<Storage, 'setItem'> | null): void {
+export function saveSidebarCollapsed(collapsed: boolean, storage?: Pick<Storage, 'setItem'> | null): void {
   try {
     const target = storage === undefined ? globalThis.localStorage : storage;
-    target?.setItem(SUBNAV_COLLAPSED_KEY, collapsed ? '1' : '0');
+    target?.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0');
   } catch {
     /* localStorage may be unavailable */
   }
 }
 
+export function readExpandedGroups(
+  initialActive: PrimarySection,
+  storage?: Pick<Storage, 'getItem'> | null,
+): ExpandableGroupId[] {
+  const fallback: ExpandableGroupId[] = isExpandableGroup(initialActive) ? [initialActive] : [];
+  try {
+    const target = storage === undefined ? globalThis.localStorage : storage;
+    const raw = target?.getItem(SIDEBAR_GROUPS_KEY);
+    if (raw == null) return fallback;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return fallback;
+    const valid = new Set<ExpandableGroupId>();
+    for (const item of parsed) {
+      if (typeof item === 'string' && isExpandableGroup(item as PrimarySection)) {
+        valid.add(item as ExpandableGroupId);
+      }
+    }
+    if (isExpandableGroup(initialActive)) valid.add(initialActive);
+    return expandableGroupIds.filter(id => valid.has(id));
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveExpandedGroups(
+  groups: readonly ExpandableGroupId[],
+  storage?: Pick<Storage, 'setItem'> | null,
+): void {
+  try {
+    const target = storage === undefined ? globalThis.localStorage : storage;
+    target?.setItem(SIDEBAR_GROUPS_KEY, JSON.stringify(groups));
+  } catch {
+    /* localStorage may be unavailable */
+  }
+}
+
+export function toggleExpandedGroup(
+  groups: readonly ExpandableGroupId[],
+  target: ExpandableGroupId,
+): ExpandableGroupId[] {
+  const next = new Set(groups);
+  if (next.has(target)) next.delete(target);
+  else next.add(target);
+  return expandableGroupIds.filter(id => next.has(id));
+}
+
+export function ensureGroupExpanded(
+  groups: readonly ExpandableGroupId[],
+  active: PrimarySection,
+): ExpandableGroupId[] {
+  if (!isExpandableGroup(active) || groups.includes(active)) return [...groups];
+  const next = new Set(groups);
+  next.add(active);
+  return expandableGroupIds.filter(id => next.has(id));
+}
+
+export function syncExpandedGroupsOnRouteChange(
+  groups: readonly ExpandableGroupId[],
+  prev: {activePrimary: PrimarySection; orderId?: string},
+  next: {activePrimary: PrimarySection; orderId?: string},
+): ExpandableGroupId[] {
+  if (next.activePrimary !== prev.activePrimary) {
+    return ensureGroupExpanded(groups, next.activePrimary);
+  }
+  if (next.orderId && next.orderId !== prev.orderId) {
+    return ensureGroupExpanded(groups, 'orders');
+  }
+  return [...groups];
+}
+
+export function clampPopoverLayout({
+  anchorTop,
+  viewportHeight,
+  contentHeight,
+}: {
+  anchorTop: number;
+  viewportHeight: number;
+  contentHeight: number;
+}): {top: number; maxHeight: number} {
+  const safeViewport = Math.max(120, Math.floor(viewportHeight));
+  const availableTotal = Math.max(96, safeViewport - POPOVER_VIEWPORT_MARGIN * 2);
+  const effectiveHeight = Math.min(Math.max(96, Math.ceil(contentHeight)), availableTotal);
+  const maxTop = Math.max(
+    POPOVER_VIEWPORT_MARGIN,
+    safeViewport - POPOVER_VIEWPORT_MARGIN - effectiveHeight,
+  );
+  const top = Math.min(Math.max(POPOVER_VIEWPORT_MARGIN, Math.round(anchorTop)), maxTop);
+  const maxHeight = Math.max(96, safeViewport - top - POPOVER_VIEWPORT_MARGIN);
+  return {top, maxHeight};
+}
+
 export function shellOffsetPx({
   hasSidebar,
-  hasSubnav,
-  subnavCollapsed,
+  sidebarCollapsed,
 }: {
   hasSidebar: boolean;
-  hasSubnav: boolean;
-  subnavCollapsed: boolean;
+  sidebarCollapsed: boolean;
 }): number {
   if (!hasSidebar) return 0;
-  return hasSubnav && !subnavCollapsed ? RAIL_WIDTH + SUBNAV_WIDTH : RAIL_WIDTH;
+  return sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : SIDEBAR_WIDTH;
 }

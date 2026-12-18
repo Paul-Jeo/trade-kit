@@ -390,6 +390,13 @@ test('hasBlockingOverlay detects aria-modal, inert host ancestor, and mobile sid
     ),
     true,
   );
+  assert.equal(
+    hasBlockingOverlay(
+      {querySelector: selector => (selector === '.sb-popover' ? {} : null)},
+      normalHost,
+    ),
+    true,
+  );
 });
 
 test('isSameDesktopActiveChat and matchesDesktopActiveChat guard replay deduplication and peer checks', () => {

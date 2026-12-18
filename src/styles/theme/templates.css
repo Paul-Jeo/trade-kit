@@ -25,9 +25,9 @@
 .tpl-header-text h2 {
   margin: 0;
   font-size: 18px;
-  font-weight: 600;
+  font-weight: 650;
   color: var(--ink);
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
 }
 .tpl-header-text p {
   margin: 0;
@@ -186,8 +186,7 @@
 .tpl-cover-skeleton {
   width: 100%;
   height: 100%;
-  background: linear-gradient(180deg, #f3f6fa 0%, #e9eef5 50%, #f3f6fa 100%);
-  opacity: 0.85;
+  background: var(--surface-2);
 }
 .tpl-cover-fallback {
   display: flex;
@@ -335,16 +334,17 @@
 
 .tpl-disabled-group {
   margin-top: 18px;
-  border: 1px solid var(--sep);
-  border-radius: var(--r-md);
-  background: var(--surface-2);
+  border: 0;
+  border-top: 1px solid var(--sep);
+  border-radius: 0;
+  background: transparent;
 }
 .tpl-disabled-group > summary {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 11px 14px;
+  padding: 12px 0;
   cursor: pointer;
   font-size: 13px;
   font-weight: 500;
@@ -359,7 +359,7 @@
   color: var(--muted);
 }
 .tpl-disabled-grid {
-  padding: 0 14px 14px;
+  padding: 6px 0 4px;
 }
 
 /* ----- 高清大图 Lightbox ----- */
@@ -634,16 +634,22 @@
 }
 
 .tpl-card-section {
-  border: 1px solid var(--sep);
-  border-radius: var(--r-lg);
-  background: var(--surface-2);
-  padding: 16px 18px;
+  border: 0;
+  border-top: 1px solid var(--sep);
+  border-radius: 0;
+  background: transparent;
+  padding: 20px 0 4px;
   margin: 0;
   min-width: 0;
 }
+.tpl-card-section:first-child {
+  border-top: 0;
+  padding-top: 4px;
+}
 .tpl-card-section > legend {
-  padding: 0 4px;
-  font-size: 13.5px;
+  padding: 0;
+  margin-bottom: 12px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--ink);
 }

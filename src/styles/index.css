@@ -12,5 +12,6 @@
 @import './theme/records.css';
 @import './theme/responsive.css';
 @import './theme/semantic-palette.css';
+@import './theme/settings.css';
 @import './theme/templates.css';
 @import './chat.css';

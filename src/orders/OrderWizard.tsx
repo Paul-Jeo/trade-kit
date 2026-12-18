@@ -22,7 +22,8 @@ import {DocumentFields, TermsStep} from './TermsStep';
 import {documentSections, findOrderControl, linkedSections, orderSection, revealOrderControl, sellerDefaultOpen, type Section} from './disclosure';
 import {availableOrderTemplates} from './interactions';
 import {rememberOrder} from './records';
-import {orderRequirements} from './required';
+import {orderRequirements, stageOrderRequirements} from './required';
+import {stageScopedIssues} from './stage';
 
 export function NewOrderRoute() {
   const {data, setData} = useStore();
@@ -94,12 +95,13 @@ export function OrderRoute() {
 function OrderWorkspace({q, section, legacySeller}: {q: Quote; section: Section; legacySeller: boolean}) {
   const {ready, setReady, saved} = useOrderPreview(q);
   const docIssues = useOrderIssues(q);
+  const activeIssues = useMemo(() => stageScopedIssues(q, docIssues), [q, docIssues]);
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const {edit, editDoc, locate} = useOrderActions(q);
   const doc = docTypes.find(t => t === params.get('doc')) ?? 'quotation';
   const isPreview = section === 'preview';
-  const requirements = useMemo(() => isPreview ? {} : orderRequirements(q), [q, isPreview]);
+  const requirements = useMemo(() => isPreview ? {} : stageOrderRequirements(q), [q, isPreview]);
   const index = linkedSections.findIndex(([key]) => key === section);
   const go = (i: number) => navigate(`${orderPath(q)}/${linkedSections[i][0]}`);
   return <div className="page order-page">
@@ -111,7 +113,7 @@ function OrderWorkspace({q, section, legacySeller}: {q: Quote; section: Section;
       <RequiredFields.Provider value={requirements}>
         {section !== 'preview' && <RequiredHint/>}
         {section === 'buyer' && <>
-          <OrderDisclosure summary={<>卖方 {q.company.name || '未填写公司名称'}<span className="disclosure-edit"/><span className="sr-only">卖方资料</span></>} defaultOpen={sellerDefaultOpen(q, legacySeller, docIssues.map(({issue}) => issue))} forceOpen={legacySeller} area="seller">
+          <OrderDisclosure className="panel order-panel order-disclosure-panel" summary={<>卖方 {q.company.name || '未填写公司名称'}<span className="disclosure-edit"/><span className="sr-only">卖方资料</span></>} defaultOpen={sellerDefaultOpen(q, legacySeller, activeIssues)} forceOpen={legacySeller} area="seller">
             <SellerStep q={q} edit={edit} editDoc={editDoc}/>
           </OrderDisclosure>
           <div data-order-area="buyer"><BuyerStep q={q} edit={edit} editDoc={editDoc}/></div>

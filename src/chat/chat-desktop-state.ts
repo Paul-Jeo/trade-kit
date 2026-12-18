@@ -388,7 +388,11 @@ export function hasBlockingOverlay(
   if (hostEl && typeof hostEl.closest === 'function' && Boolean(hostEl.closest('[inert]'))) {
     return true;
   }
-  if (root && typeof root.querySelector === 'function' && Boolean(root.querySelector('.sidebar-scrim'))) {
+  if (
+    root &&
+    typeof root.querySelector === 'function' &&
+    (Boolean(root.querySelector('.sidebar-scrim')) || Boolean(root.querySelector('.sb-popover')))
+  ) {
     return true;
   }
   return false;

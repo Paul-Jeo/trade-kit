@@ -8,7 +8,7 @@ import {PersistenceUI, usePersistence} from './app/PersistenceUI';
 import {useConfirmDiscard, useHasUnsavedChanges} from './shared/UnsavedChanges';
 import {AppTopbar} from './app/AppTopbar';
 import {OrderSidebar, useMobileMenu} from './app/OrderSidebar';
-import {readSubnavCollapsed, resolveSubnavKind, saveSubnavCollapsed, shellOffsetPx} from './app/navigation';
+import {readSidebarCollapsed, saveSidebarCollapsed, shellOffsetPx} from './app/navigation';
 import {upgradeCompanyWorkspace} from './companies';
 import {CompanyContext, readCurrentCompany, resolveCurrentCompany, saveCurrentCompany} from './shared/current-company';
 import {orderLayoutIn, orderPath} from './documents';
@@ -63,7 +63,7 @@ function HistoryRoute() {
   const q = data.quotes.find(x => x.id === id && x.docType === 'order');
   if (!q) return <div className="page"><Empty title="没有找到这份记录"><Link className="btn primary" to="/records">返回订单记录</Link></Empty></div>;
   return <div className="page">
-    <Link className="back-link" to={orderPath(q)}><ArrowLeft/>返回订单</Link>
+    <Link className="back-link" to={orderPath(q)}><ArrowLeft aria-hidden="true"/>返回订单</Link>
     <h1>历史 PDF</h1>
     <p>{q.number || '未填写编号'}</p>
     <PdfHistory quoteId={q.id}/>
@@ -109,16 +109,23 @@ function WorkspaceApp() {
     return () => { clearTimeout(timer); window.removeEventListener('keydown', onKeyDown); };
   }, [toast]);
   const {mobileMenuOpen, setMobileMenuOpen, menuTrigger} = useMobileMenu(picking);
-  const [subnavCollapsed, setSubnavCollapsed] = useState(readSubnavCollapsed);
-  const toggleSubnav = () => setSubnavCollapsed(prev => {
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
+  const toggleSidebar = () => setSidebarCollapsed(prev => {
     const next = !prev;
-    saveSubnavCollapsed(next);
+    saveSidebarCollapsed(next);
     return next;
   });
+  const handleSignOut = async () => {
+    if (!(await confirmDiscard())) return;
+    if (await flush()) {
+      try { await logout(); }
+      catch (e) { notify({text: readableError(e instanceof Error ? e.message : '', '退出失败，请重试。'), kind: 'error'}); }
+    } else notify({text: '请先保存订单，再退出登录', kind: 'error'});
+  };
   const updateQuote = (id: string, fn: (q: Quote) => void) => setData(d => editQuote(d, id, fn));
   const ToastIcon = toast?.kind === 'error' ? WarningCircle : toast?.kind === 'info' ? Info : CheckCircle;
   const toastNode = toast && <div className="toast" data-kind={toast.kind}>
-    <span role={toast.kind === 'error' ? 'alert' : 'status'}><ToastIcon size={19} weight="fill" aria-hidden/>{toast.text}</span>
+    <span role={toast.kind === 'error' ? 'alert' : 'status'}><ToastIcon size={19} weight="fill" aria-hidden="true"/>{toast.text}</span>
     {toast.action && <button type="button" className="btn quiet" onClick={() => { setToast(null); toast.action?.run(); }}>{toast.action.label}</button>}
   </div>;
   const value = {data, getCustomers: () => store.state.data?.customers ?? [], setData, updateQuote, saveState, flush, syncExternalCustomer, notify};
@@ -129,25 +136,15 @@ function WorkspaceApp() {
       {toastNode}
     </Store.Provider>;
   }
-  const accountMenu = !openAccess && <div className="account-menu">
+  const fallbackAccountBar = !openAccess && <div className="account-menu">
     <span title={user.name}>{user.name}</span>
-    <button type="button" className="btn quiet" onClick={async () => {
-      if (!(await confirmDiscard())) return;
-      if (await flush()) {
-        try { await logout(); }
-        catch (e) { notify({text: readableError(e instanceof Error ? e.message : '', '退出失败，请重试。'), kind: 'error'}); }
-      } else notify({text: '请先保存订单，再退出登录', kind: 'error'});
-    }}>退出</button>
+    <button type="button" className="btn quiet" onClick={() => void handleSignOut()}>退出</button>
   </div>;
   const orderId = location.pathname.match(/^\/orders\/([^/]+)/i)?.[1];
   const inOrder = ready && company && orderId && orderId.toLowerCase() !== 'new';
   const quote = inOrder ? data.quotes.find(q => q.id === orderId && q.docType === 'order') : undefined;
   const orderView = inOrder ? {quote, issues: quote ? allDocumentIssues(quote) : []} : undefined;
-  const subnavKind = company
-    ? resolveSubnavKind(location.pathname, {hasActiveOrder: !!quote, phase2Enabled: phase2.enabled})
-    : 'none';
-  const hasSubnav = subnavKind !== 'none';
-  const shellOffset = shellOffsetPx({hasSidebar: !!company, hasSubnav, subnavCollapsed});
+  const shellOffset = shellOffsetPx({hasSidebar: !!company, sidebarCollapsed});
 
   return <Store.Provider value={{...value, orderView}}>
     <ScrollReset/>
@@ -160,20 +157,16 @@ function WorkspaceApp() {
         <OrderSidebar
           mobileOpen={mobileMenuOpen}
           onClose={() => setMobileMenuOpen(false)}
-          subnavKind={subnavKind}
-          subnavCollapsed={subnavCollapsed}
-          onToggleSubnav={toggleSubnav}
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={toggleSidebar}
+          onSignOut={() => void handleSignOut()}
         />
         {mobileMenuOpen && <div className="sidebar-scrim" aria-hidden="true" onClick={() => setMobileMenuOpen(false)}/>}
         <main className="main-shell" id="main-content" inert={mobileMenuOpen}>
           <AppTopbar
-            hasSubnav={hasSubnav}
-            subnavCollapsed={subnavCollapsed}
-            onToggleSubnav={toggleSubnav}
             mobileMenuOpen={mobileMenuOpen}
             onOpenMobileMenu={() => setMobileMenuOpen(true)}
             menuTrigger={menuTrigger}
-            accountMenu={accountMenu}
           />
           <PresentationBanner/>
           <PersistenceUI store={store} canInitialize={user.role === 'admin'}/>
@@ -199,7 +192,7 @@ function WorkspaceApp() {
           </Routes></Suspense>}
         </main>
       </CompanyContext.Provider> : <main className="main-shell" id="main-content">
-        <PersistenceUI store={store} canInitialize={user.role === 'admin'}/>{accountMenu}
+        <PersistenceUI store={store} canInitialize={user.role === 'admin'}/>{fallbackAccountBar}
       </main>}
       {toastNode}
     </div>
