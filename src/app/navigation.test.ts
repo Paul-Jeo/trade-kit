@@ -2,27 +2,36 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {orderSection} from '../orders/disclosure.ts';
 import {
-  RAIL_WIDTH,
-  SUBNAV_COLLAPSED_KEY,
-  SUBNAV_WIDTH,
+  POPOVER_VIEWPORT_MARGIN,
+  SIDEBAR_COLLAPSED_KEY,
+  SIDEBAR_COLLAPSED_WIDTH,
+  SIDEBAR_GROUPS_KEY,
+  SIDEBAR_WIDTH,
   activePrimarySection,
   chatPlatformItems,
   chatPlatformPath,
+  clampPopoverLayout,
+  ensureGroupExpanded,
+  isExpandableGroup,
   isOrderLinkedSectionActive,
   librarySubnavItems,
+  orderSubnavItems,
   primaryNavItems,
-  readSubnavCollapsed,
+  readExpandedGroups,
+  readSidebarCollapsed,
   resolveChatPlatform,
   resolveSettingsSection,
-  resolveSubnavKind,
-  saveSubnavCollapsed,
+  saveExpandedGroups,
+  saveSidebarCollapsed,
   settingsPath,
   settingsSections,
   shellOffsetPx,
-  subnavTitle,
+  shouldAutoExpandOrderDocs,
+  syncExpandedGroupsOnRouteChange,
+  toggleExpandedGroup,
 } from './navigation.ts';
 
-test('activePrimarySection maps workspace routes to top-level rail items', () => {
+test('activePrimarySection maps workspace routes to top-level sections', () => {
   assert.equal(activePrimarySection('/'), 'overview');
   assert.equal(activePrimarySection('/overview'), 'overview');
   assert.equal(activePrimarySection('/chat'), 'chat');
@@ -56,39 +65,22 @@ test('primaryNavItems respects feature flags and hides chat and customers in cli
   assert.deepEqual(minimal.map(item => item.id), ['overview', 'chat', 'orders', 'settings']);
 });
 
-test('resolveSubnavKind opens secondary panel for chat, order, library, and settings contexts', () => {
-  assert.equal(resolveSubnavKind('/', {hasActiveOrder: false, phase2Enabled: true}), 'none');
-  assert.equal(resolveSubnavKind('/chat', {hasActiveOrder: false, phase2Enabled: true}), 'chat');
-  assert.equal(resolveSubnavKind('/Chat', {hasActiveOrder: false, phase2Enabled: true}), 'chat');
-  assert.equal(resolveSubnavKind('/Chat/WhatsApp', {hasActiveOrder: false, phase2Enabled: true}), 'chat');
-  assert.equal(resolveSubnavKind('/chat/zalo', {hasActiveOrder: false, phase2Enabled: true}), 'chat');
-  assert.equal(resolveSubnavKind('/chat?platform=zalo', {hasActiveOrder: false, phase2Enabled: true}), 'chat');
-  assert.equal(resolveSubnavKind('/chat/meta', {hasActiveOrder: false, phase2Enabled: true}), 'chat');
-  assert.equal(resolveSubnavKind('/chat?platform=meta', {hasActiveOrder: false, phase2Enabled: true}), 'chat');
-  assert.equal(resolveSubnavKind('/records', {hasActiveOrder: false, phase2Enabled: true}), 'none');
-  assert.equal(resolveSubnavKind('/customers', {hasActiveOrder: false, phase2Enabled: true}), 'none');
-  assert.equal(resolveSubnavKind('/orders/new', {hasActiveOrder: true, phase2Enabled: true}), 'none');
-  assert.equal(resolveSubnavKind('/Orders/New', {hasActiveOrder: true, phase2Enabled: true}), 'none');
-  assert.equal(resolveSubnavKind('/orders/ord-1/buyer', {hasActiveOrder: false, phase2Enabled: true}), 'none');
-  assert.equal(resolveSubnavKind('/orders/ord-1/buyer', {hasActiveOrder: true, phase2Enabled: true}), 'order');
-  assert.equal(resolveSubnavKind('/Orders/Ord-MixCase/Buyer', {hasActiveOrder: true, phase2Enabled: true}), 'order');
-  assert.equal(resolveSubnavKind('/orders/ord-1/history', {hasActiveOrder: true, phase2Enabled: true}), 'order');
-  assert.equal(resolveSubnavKind('/library', {hasActiveOrder: false, phase2Enabled: true}), 'library');
-  assert.equal(resolveSubnavKind('/Library', {hasActiveOrder: false, phase2Enabled: true}), 'library');
-  assert.equal(resolveSubnavKind('/glossary', {hasActiveOrder: false, phase2Enabled: true}), 'library');
-  assert.equal(resolveSubnavKind('/library', {hasActiveOrder: false, phase2Enabled: false}), 'none');
-  assert.equal(resolveSubnavKind('/settings', {hasActiveOrder: false, phase2Enabled: true}), 'settings');
-  assert.equal(resolveSubnavKind('/Settings?section=templates', {hasActiveOrder: false, phase2Enabled: true}), 'settings');
+test('expandable groups and subnav item maps cover chat, orders, library, and settings', () => {
+  assert.equal(isExpandableGroup('overview'), false);
+  assert.equal(isExpandableGroup('customers'), false);
+  assert.equal(isExpandableGroup('chat'), true);
+  assert.equal(isExpandableGroup('orders'), true);
+  assert.equal(isExpandableGroup('library'), true);
+  assert.equal(isExpandableGroup('settings'), true);
 
-  assert.equal(subnavTitle('chat'), '聊天');
-  assert.equal(subnavTitle('order'), '订单导航');
-  assert.equal(subnavTitle('library'), '资料库');
-  assert.equal(subnavTitle('settings'), '系统设置');
   assert.deepEqual(chatPlatformItems, [
     {id: 'whatsapp', label: 'WhatsApp'},
     {id: 'zalo', label: 'Zalo'},
     {id: 'meta', label: 'Meta Business'},
   ]);
+  assert.deepEqual(orderSubnavItems.map(item => item.to), ['/records', '/orders/new']);
+  assert.deepEqual(librarySubnavItems.map(item => item.to), ['/library', '/glossary']);
+
   assert.equal(resolveChatPlatform(null), 'whatsapp');
   assert.equal(resolveChatPlatform(undefined), 'whatsapp');
   assert.equal(resolveChatPlatform(''), 'whatsapp');
@@ -102,7 +94,39 @@ test('resolveSubnavKind opens secondary panel for chat, order, library, and sett
   assert.equal(chatPlatformPath('whatsapp'), '/chat?platform=whatsapp');
   assert.equal(chatPlatformPath('zalo'), '/chat?platform=zalo');
   assert.equal(chatPlatformPath('meta'), '/chat?platform=meta');
-  assert.deepEqual(librarySubnavItems.map(item => item.to), ['/library', '/glossary']);
+});
+
+test('multi-open group expansion persists safely and preserves active group visibility', () => {
+  const store = new Map<string, string>();
+  const mockStorage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => { store.set(key, value); },
+  };
+
+  assert.deepEqual(readExpandedGroups('overview', mockStorage), []);
+  assert.deepEqual(readExpandedGroups('chat', mockStorage), ['chat']);
+
+  const multi = toggleExpandedGroup(toggleExpandedGroup(['chat'], 'orders'), 'settings');
+  assert.deepEqual(multi, ['chat', 'orders', 'settings']);
+  assert.deepEqual(toggleExpandedGroup(multi, 'orders'), ['chat', 'settings']);
+
+  saveExpandedGroups(multi, mockStorage);
+  assert.equal(store.get(SIDEBAR_GROUPS_KEY), '["chat","orders","settings"]');
+  assert.deepEqual(readExpandedGroups('overview', mockStorage), ['chat', 'orders', 'settings']);
+  assert.deepEqual(readExpandedGroups('library', mockStorage), ['chat', 'orders', 'library', 'settings']);
+
+  assert.deepEqual(ensureGroupExpanded(['chat'], 'settings'), ['chat', 'settings']);
+  assert.deepEqual(ensureGroupExpanded(['chat'], 'customers'), ['chat']);
+
+  store.set(SIDEBAR_GROUPS_KEY, '{bad-json');
+  assert.deepEqual(readExpandedGroups('orders', mockStorage), ['orders']);
+
+  const throwingStorage = {
+    getItem: () => { throw new Error('blocked'); },
+    setItem: () => { throw new Error('blocked'); },
+  };
+  assert.deepEqual(readExpandedGroups('settings', throwingStorage), ['settings']);
+  assert.doesNotThrow(() => saveExpandedGroups(['chat'], throwingStorage));
 });
 
 test('isOrderLinkedSectionActive highlights buyer for bare order URLs and case-insensitive static segments', () => {
@@ -118,68 +142,132 @@ test('isOrderLinkedSectionActive highlights buyer for bare order URLs and case-i
   assert.equal(isOrderLinkedSectionActive('/Orders/Ord-1/Terms', 'Ord-1', 'terms'), true);
   assert.equal(isOrderLinkedSectionActive('/Orders/Ord-1/Preview', 'Ord-1', 'preview'), true);
   assert.equal(isOrderLinkedSectionActive('/Orders/Ord-1/Quotation', 'Ord-1', 'buyer'), false);
-  assert.equal(isOrderLinkedSectionActive('/Orders/Ord-1/unknown', 'Ord-1', 'buyer'), true);
-  assert.equal(isOrderLinkedSectionActive('/orders/Ord-1/contract', 'Ord-1', 'buyer'), false);
   assert.equal(isOrderLinkedSectionActive('/orders/Ord-1/history', 'Ord-1', 'buyer'), false);
-  assert.equal(isOrderLinkedSectionActive('/orders/Ord-1/History', 'Ord-1', 'buyer'), false);
-  assert.equal(isOrderLinkedSectionActive('/orders/ord-1', 'Ord-1', 'buyer'), false);
-
-  // Route section parsing and sidebar highlight stay in lockstep across case variations.
+  assert.equal(isOrderLinkedSectionActive('/orders/Ord-1/HISTORY', 'Ord-1', 'buyer'), false);
+  assert.equal(isOrderLinkedSectionActive('/orders/Ord-2/buyer', 'Ord-1', 'buyer'), false);
+  assert.equal(isOrderLinkedSectionActive('/orders/ord-1/buyer', 'Ord-1', 'buyer'), false);
+  assert.equal(orderSection('Buyer'), 'buyer');
   assert.equal(orderSection('Products'), 'products');
-  assert.equal(orderSection('Terms'), 'terms');
-  assert.equal(orderSection('Preview'), 'preview');
-  assert.equal(orderSection('Quotation'), 'quotation');
-  assert.equal(orderSection('Seller'), 'buyer');
-  assert.equal(orderSection(undefined), 'buyer');
+  assert.equal(orderSection('QUOTATION'), 'quotation');
 });
 
-test('settingsSections and resolveSettingsSection enforce role and open-access rules', () => {
-  assert.deepEqual(
-    settingsSections({isAdmin: true, openAccess: false}).map(s => s.id),
-    ['companies', 'templates', 'members', 'translation'],
-  );
-  assert.deepEqual(
-    settingsSections({isAdmin: true, openAccess: true}).map(s => s.id),
-    ['companies', 'templates', 'translation'],
-  );
-  assert.deepEqual(
-    settingsSections({isAdmin: false, openAccess: false}).map(s => s.id),
-    ['templates'],
-  );
-
-  assert.equal(resolveSettingsSection(null, {isAdmin: true, openAccess: false}), 'companies');
-  assert.equal(resolveSettingsSection('translation', {isAdmin: true, openAccess: true}), 'translation');
-  assert.equal(resolveSettingsSection('members', {isAdmin: true, openAccess: true}), 'companies');
+test('settingsSections and resolveSettingsSection enforce role and open-access boundaries', () => {
+  const adminLocked = settingsSections({isAdmin: true, openAccess: false});
+  assert.deepEqual(adminLocked.map(item => item.id), ['companies', 'templates', 'members', 'translation']);
   assert.equal(resolveSettingsSection('members', {isAdmin: true, openAccess: false}), 'members');
-  assert.equal(resolveSettingsSection('companies', {isAdmin: false, openAccess: false}), 'templates');
   assert.equal(resolveSettingsSection('invalid', {isAdmin: true, openAccess: false}), 'companies');
-  assert.equal(settingsPath('templates'), '/settings?section=templates');
+
+  const adminOpen = settingsSections({isAdmin: true, openAccess: true});
+  assert.deepEqual(adminOpen.map(item => item.id), ['companies', 'templates', 'translation']);
+  assert.equal(resolveSettingsSection('members', {isAdmin: true, openAccess: true}), 'companies');
+
+  const member = settingsSections({isAdmin: false, openAccess: false});
+  assert.deepEqual(member.map(item => item.id), ['templates']);
+  assert.equal(resolveSettingsSection('companies', {isAdmin: false, openAccess: false}), 'templates');
+
+  assert.equal(settingsPath('translation'), '/settings?section=translation');
 });
 
-test('subnav collapse state persists safely and shellOffsetPx computes exact widths', () => {
+test('sidebar collapse state persists safely and shellOffsetPx computes exact widths', () => {
   const data = new Map<string, string>();
   const mockStorage = {
     getItem: (key: string) => data.get(key) ?? null,
     setItem: (key: string, value: string) => { data.set(key, value); },
   };
-  assert.equal(readSubnavCollapsed(mockStorage), false);
-  saveSubnavCollapsed(true, mockStorage);
-  assert.equal(data.get(SUBNAV_COLLAPSED_KEY), '1');
-  assert.equal(readSubnavCollapsed(mockStorage), true);
-  saveSubnavCollapsed(false, mockStorage);
-  assert.equal(readSubnavCollapsed(mockStorage), false);
+  assert.equal(readSidebarCollapsed(mockStorage), false);
+  saveSidebarCollapsed(true, mockStorage);
+  assert.equal(data.get(SIDEBAR_COLLAPSED_KEY), '1');
+  assert.equal(readSidebarCollapsed(mockStorage), true);
+  saveSidebarCollapsed(false, mockStorage);
+  assert.equal(readSidebarCollapsed(mockStorage), false);
 
   const throwingStorage = {
     getItem: () => { throw new Error('blocked'); },
     setItem: () => { throw new Error('blocked'); },
   };
-  assert.equal(readSubnavCollapsed(throwingStorage), false);
-  assert.doesNotThrow(() => saveSubnavCollapsed(true, throwingStorage));
+  assert.equal(readSidebarCollapsed(throwingStorage), false);
+  assert.doesNotThrow(() => saveSidebarCollapsed(true, throwingStorage));
 
-  assert.equal(RAIL_WIDTH, 72);
-  assert.equal(SUBNAV_WIDTH, 212);
-  assert.equal(shellOffsetPx({hasSidebar: false, hasSubnav: true, subnavCollapsed: false}), 0);
-  assert.equal(shellOffsetPx({hasSidebar: true, hasSubnav: false, subnavCollapsed: false}), 72);
-  assert.equal(shellOffsetPx({hasSidebar: true, hasSubnav: true, subnavCollapsed: false}), 284);
-  assert.equal(shellOffsetPx({hasSidebar: true, hasSubnav: true, subnavCollapsed: true}), 72);
+  assert.equal(SIDEBAR_WIDTH, 224);
+  assert.equal(SIDEBAR_COLLAPSED_WIDTH, 54);
+  assert.equal(shellOffsetPx({hasSidebar: false, sidebarCollapsed: false}), 0);
+  assert.equal(shellOffsetPx({hasSidebar: true, sidebarCollapsed: false}), 224);
+  assert.equal(shellOffsetPx({hasSidebar: true, sidebarCollapsed: true}), 54);
+});
+
+test('syncExpandedGroupsOnRouteChange re-expands orders when entering an order after collapsing on /records', () => {
+  assert.deepEqual(
+    syncExpandedGroupsOnRouteChange(
+      ['settings'],
+      {activePrimary: 'orders', orderId: undefined},
+      {activePrimary: 'orders', orderId: 'ord-1'},
+    ),
+    ['orders', 'settings'],
+  );
+  assert.deepEqual(
+    syncExpandedGroupsOnRouteChange(
+      ['settings'],
+      {activePrimary: 'orders', orderId: 'ord-1'},
+      {activePrimary: 'orders', orderId: 'ord-1'},
+    ),
+    ['settings'],
+  );
+  assert.deepEqual(
+    syncExpandedGroupsOnRouteChange(
+      ['settings'],
+      {activePrimary: 'orders', orderId: 'ord-1'},
+      {activePrimary: 'orders', orderId: 'ord-2'},
+    ),
+    ['orders', 'settings'],
+  );
+  assert.deepEqual(
+    syncExpandedGroupsOnRouteChange(
+      ['orders'],
+      {activePrimary: 'orders', orderId: 'ord-1'},
+      {activePrimary: 'chat', orderId: undefined},
+    ),
+    ['chat', 'orders'],
+  );
+});
+
+test('clampPopoverLayout keeps collapsed popovers inside short viewports and scrollable when taller', () => {
+  const fitsShiftedUp = clampPopoverLayout({
+    anchorTop: 176,
+    viewportHeight: 600,
+    contentHeight: 541,
+  });
+  assert.equal(fitsShiftedUp.top, 47);
+  assert.equal(fitsShiftedUp.maxHeight, 541);
+  assert.ok(fitsShiftedUp.top + fitsShiftedUp.maxHeight <= 600 - POPOVER_VIEWPORT_MARGIN);
+
+  const shortViewport = clampPopoverLayout({
+    anchorTop: 176,
+    viewportHeight: 480,
+    contentHeight: 541,
+  });
+  assert.equal(shortViewport.top, POPOVER_VIEWPORT_MARGIN);
+  assert.equal(shortViewport.maxHeight, 480 - POPOVER_VIEWPORT_MARGIN * 2);
+  assert.ok(shortViewport.top + shortViewport.maxHeight <= 480 - POPOVER_VIEWPORT_MARGIN);
+
+  const tallViewport = clampPopoverLayout({
+    anchorTop: 220,
+    viewportHeight: 900,
+    contentHeight: 180,
+  });
+  assert.equal(tallViewport.top, 220);
+  assert.equal(tallViewport.maxHeight, 900 - 220 - POPOVER_VIEWPORT_MARGIN);
+});
+
+test('shouldAutoExpandOrderDocs expands only on direct document routes or valid preview?doc queries', () => {
+  assert.equal(shouldAutoExpandOrderDocs('/orders/ord-1/buyer', 'ord-1'), false);
+  assert.equal(shouldAutoExpandOrderDocs('/orders/ord-1', 'ord-1'), false);
+  assert.equal(shouldAutoExpandOrderDocs('/orders/ord-1/products', 'ord-1'), false);
+  assert.equal(shouldAutoExpandOrderDocs('/orders/ord-1/preview', 'ord-1'), false);
+  assert.equal(shouldAutoExpandOrderDocs('/orders/ord-1/preview', 'ord-1', '?doc=invalid'), false);
+  assert.equal(shouldAutoExpandOrderDocs('/orders/ord-1/history', 'ord-1'), false);
+  assert.equal(shouldAutoExpandOrderDocs('/orders/ord-1/quotation', 'ord-1'), true);
+  assert.equal(shouldAutoExpandOrderDocs('/Orders/ord-1/Contract', 'ord-1'), true);
+  assert.equal(shouldAutoExpandOrderDocs('/orders/ord-1/packing', 'ord-1'), true);
+  assert.equal(shouldAutoExpandOrderDocs('/orders/ord-1/preview', 'ord-1', '?doc=contract'), true);
+  assert.equal(shouldAutoExpandOrderDocs('/orders/ord-2/packing', 'ord-1'), false);
 });

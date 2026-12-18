@@ -7,7 +7,9 @@ import {seed, totals, type DocType} from '../domain.ts';
 import {phase4} from '../features.ts';
 import {orderProblems, sectionOf} from './disclosure.ts';
 import {allDocumentIssues} from './export.ts';
-import {advanceToDeal, advanceToShipping, backTo, inferStage, orderStage, setBought, stageDocs, stageNewRow, stageProblems} from './stage.ts';
+import {advanceToDeal, advanceToShipping, backTo, inferStage, orderStage, reachedStageDocs, setBought, stageDocs, stageNewRow, stageProblems, stageScopedIssues} from './stage.ts';
+import {orderRequirements, stageOrderRequirements} from './required.ts';
+import {sellerDefaultOpen} from './disclosure.ts';
 import {create as createLibraryProduct, pickIntoOrder as pickProducts} from '../product-library.ts';
 
 function order() {
@@ -194,4 +196,27 @@ test('server accepts only supported stage values or a missing stage', () => {
     Reflect.set(q.doc!, 'stage', stage);
     assert.throws(() => validateData(data), /订单阶段无效/);
   }
+});
+
+test('stage-scoped order requirements and default-open issues stay quiet about bank details during quote stage', () => {
+  const q = order();
+  delete q.doc!.bank;
+  assert.deepEqual(reachedStageDocs(q, true), ['quotation']);
+  assert.deepEqual(reachedStageDocs(q, false), docTypes);
+  const quoteReqs = stageOrderRequirements(q);
+  assert.equal(quoteReqs['银行账号'], undefined);
+  assert.equal(quoteReqs['适用法律'], undefined);
+  assert.deepEqual(quoteReqs['买方名称'], ['quotation']);
+  const quoteActiveIssues = stageScopedIssues(q, allDocumentIssues(q), true);
+  assert.equal(sellerDefaultOpen(q, false, quoteActiveIssues), false);
+
+  const dealOrder = advanceToDeal(q, [q.schemes[0].products[0].id]);
+  assert.deepEqual(reachedStageDocs(dealOrder, true), ['quotation', 'proforma', 'contract']);
+  const dealReqs = stageOrderRequirements(dealOrder);
+  assert.ok(dealReqs['银行账号']?.includes('proforma'));
+  assert.deepEqual(stageOrderRequirements(q, 'proforma')['银行账号'], ['proforma']);
+  assert.ok(orderRequirements(q)['银行账号']?.includes('proforma'));
+
+  const allQuoteOnly = {...dealOrder, schemes: [{...dealOrder.schemes[0], products: dealOrder.schemes[0].products.map(p => ({...p, quoteOnly: true}))}]};
+  assert.deepEqual(reachedStageDocs(allQuoteOnly, true), ['quotation']);
 });
