@@ -1,5 +1,6 @@
 import {orderStages, type DocType, type OrderStage, type Product, type Quote} from '../domain.ts';
-import {boughtProducts, isOrder} from '../documents.ts';
+import {boughtProducts, isOrder, orderDocumentTypes} from '../documents.ts';
+import {phase4} from '../features.ts';
 import {orderProblems, type Section} from './disclosure.ts';
 import type {allDocumentIssues} from './export.ts';
 
@@ -56,4 +57,23 @@ export function stageNewRow(q: Quote, row: Product): Product {
 export function stageProblems(q: Quote, issues?: ReturnType<typeof allDocumentIssues>): Map<Section, number> {
   const stage = orderStage(q);
   return stage ? orderProblems(q, stageDocs[stage], issues) : new Map();
+}
+
+export function reachedStageDocs(q: Quote, phase4Enabled = phase4.enabled): DocType[] {
+  const available = orderDocumentTypes(q);
+  if (!phase4Enabled) return available;
+  const stage = orderStage(q);
+  if (!stage) return available;
+  const limit = stageOrder.indexOf(stage);
+  const allowed = new Set(stageOrder.slice(0, limit + 1).flatMap(s => stageDocs[s]));
+  return available.filter(type => allowed.has(type));
+}
+
+export function stageScopedIssues(
+  q: Quote,
+  issues: ReturnType<typeof allDocumentIssues>,
+  phase4Enabled = phase4.enabled,
+) {
+  const allowed = new Set(reachedStageDocs(q, phase4Enabled));
+  return issues.filter(({view}) => allowed.has(view)).map(({issue}) => issue);
 }

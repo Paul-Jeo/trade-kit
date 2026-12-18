@@ -17,7 +17,7 @@ export function Input({ label, value, onChange, type = 'text', placeholder = '',
   if (rule.active) return <RequiredControl label={label} docs={rule.docs} className={className}><input type={type} inputMode={inputMode} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} step={step}/>{hint && <small>{hint}</small>}</RequiredControl>;
   return <label className={`form-field ${className}`}><span>{label}{required && <b className="required"> *</b>}</span><input type={type} inputMode={inputMode} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} step={step} />{hint && <small>{hint}</small>}</label>;
 }
-export function Select({ label, value, onChange, children }: { label: string; value: string; onChange: (v: string) => void; children: ReactNode }) { return <label className="form-field"><span>{label}</span><select aria-label={label} value={value} onChange={e => onChange(e.target.value)}>{children}</select></label>; }
+export function Select({ label, value, onChange, children, className = '' }: { label: string; value: string; onChange: (v: string) => void; children: ReactNode; className?: string }) { return <label className={`form-field ${className}`}><span>{label}</span><select aria-label={label} value={value} onChange={e => onChange(e.target.value)}>{children}</select></label>; }
 export function AutoTextarea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
   const ref = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
