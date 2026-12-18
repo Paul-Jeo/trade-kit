@@ -4,7 +4,7 @@ import { findCompany, upgradeCompanyWorkspace } from "../../src/companies.ts";
 import { defaultCompanyTemplate } from "../../src/company-templates.ts";
 import { companyAppearance, hash, templateWithRef } from "./quote-content.ts";
 
-const sharedKeys = ["productLibrary", "glossary", "glossaryRevision", "customers"] as const;
+const sharedKeys = ["productLibrary", "glossary", "glossaryRevision", "customers", "crmLogs"] as const;
 const settings = ["company", "templates", "templateVersions", "templateDrafts", "commonTerms",
   "documentSettings", "companies", "companyTemplates"] as const;
 
