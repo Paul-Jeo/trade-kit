@@ -1,9 +1,48 @@
 import type {
-  CrmActionReceipt, CrmActionRequest, CrmEvent, CrmOpportunity, CrmOpportunityStage,
+  CrmActionReceipt, CrmActionRequest, CrmAiSuggestion, CrmEvent, CrmEvidenceRef, CrmOpportunity, CrmOpportunityStage,
   CrmProfile, CrmQueryFilter, CrmSnapshotSummary, CrmTagDefinition, CrmTagLink, CrmThreadSignal,
 } from "../crm-domain.ts";
 
 export type CrmVersions = CrmActionRequest["expectedVersions"];
+export type CrmAttachmentRef = Pick<CrmThreadSignal, "platform" | "accountId" | "threadId"> & {
+  kind: "attachment"; mediaId: string; messageId?: string;
+};
+export type CrmChatEvidence = Extract<CrmEvidenceRef, { kind: "message" }> | CrmAttachmentRef;
+type EventCommand = Extract<CrmActionRequest["commands"][number], { kind: "record_event" }>;
+export type CrmClientActionRequest = Omit<CrmActionRequest, "commands"> & {
+  commands: (CrmActionRequest["commands"][number] | {
+    kind: "record_event";
+    event: Omit<EventCommand["event"], "evidenceRefs"> & { evidenceRefs: (CrmEvidenceRef | CrmAttachmentRef)[] };
+  })[];
+};
+export type CrmExtractionSuggestion = Omit<CrmAiSuggestion, "evidenceRefs"> & {
+  accountId: string;
+  evidenceRefs: CrmChatEvidence[];
+  payload: { reason: string; quote: string; location: string; tagLabel: string; dimension: CrmTagDefinition["dimension"] };
+};
+export type CrmDocument = {
+  mediaId: string; messageId: string; threadId: string; accountId: string;
+  filename: string; detectedMime: string; sizeBytes: number;
+  status: "parsed" | "metadata_only" | "oversized" | "encrypted" | "unsupported" | "failed" | "unparsed";
+  metadata: Record<string, string | number>; uncoveredReason: string | null;
+};
+export type CrmProfileHints = Pick<CrmProfile, "needs" | "cityPort" | "cycle" | "nextAction" | "nextFollowup">;
+export type CrmFollowupDraft = {
+  summary: string; detail: string;
+  evidenceRefs: CrmChatEvidence[];
+  evidenceExcerpts: { quote: string; location: string }[];
+};
+export type CrmExtractionJob = {
+  jobId: string; accountId: string; threadId: string; customerId: string; bindingGeneration: string; evidenceVersion: string;
+  profileHints: CrmProfileHints; stageHint: CrmOpportunityStage | null; followupDraft: CrmFollowupDraft | null;
+  uncoveredScope: string[];
+};
+export type CrmCustomerSuggestions = {
+  customerId: string; suggestions: CrmExtractionSuggestion[]; latestJob: CrmExtractionJob | null; documents: CrmDocument[];
+};
+export type CrmExtractionResult = CrmExtractionJob & Pick<CrmCustomerSuggestions, "suggestions" | "documents"> & {
+  upToDate: boolean;
+};
 export type CrmCustomerSignals = {
   mustReply: boolean;
   mustReplyThreadCount: number;
@@ -81,11 +120,20 @@ export function fetchCrmEvents(
   return request<CrmTimeline>("/events?" + params, signal);
 }
 
-export function executeCrmActions(actions: CrmActionRequest, customerId?: string, signal?: AbortSignal) {
+export function executeCrmActions(actions: CrmClientActionRequest, customerId?: string, signal?: AbortSignal) {
   return request<CrmActionReceipt>(customerId ? "/customers/" + encodeURIComponent(customerId) + "/actions" : "/actions",
     signal, actions);
 }
 
 export function runCrmMigration(options: { dryRun: boolean }, signal?: AbortSignal) {
   return request<CrmMigrationResult>("/migrate", signal, options);
+}
+
+export function extractThreadCrm(threadId: string, options: { force?: boolean } = {}, signal?: AbortSignal) {
+  return request<CrmExtractionResult>("/threads/" + encodeURIComponent(threadId) + "/extract", signal, options);
+}
+
+export function fetchCustomerSuggestions(customerId: string, options: { threadId?: string } = {}, signal?: AbortSignal) {
+  const query = options.threadId ? "?threadId=" + encodeURIComponent(options.threadId) : "";
+  return request<CrmCustomerSuggestions>("/customers/" + encodeURIComponent(customerId) + "/suggestions" + query, signal);
 }

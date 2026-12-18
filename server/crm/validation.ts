@@ -27,8 +27,10 @@ export function id(value: unknown): string {
   return text(value, 512) && value.trim() ? value : invalid();
 }
 
-function uuid(value: unknown) {
-  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id(value))) invalid();
+export function uuid(value: unknown) {
+  const key = id(value);
+  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(key)) invalid();
+  return key;
 }
 
 function ids(value: unknown) {
@@ -143,10 +145,15 @@ function validateCommand(user: User, command: unknown) {
       const accounts = new Set();
       for (const ref of e.evidenceRefs) {
         object(ref);
-        if (ref.kind === "message") {
-          object(ref, ["kind","platform","accountId","threadId","messageId"]);
+        if (ref.kind === "message" || ref.kind === "attachment") {
+          const keys = ["kind","platform","accountId","threadId","messageId"];
+          if (ref.kind === "attachment") {
+            keys.push("mediaId");
+            uuid(ref.mediaId);
+          }
+          object(ref, keys);
           thread(ref);
-          uuid(ref.messageId);
+          if (ref.kind === "message" || ref.messageId !== undefined) uuid(ref.messageId);
           accounts.add(ref.accountId);
         } else {
           object(ref, ["kind","id"]);

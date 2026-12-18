@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import type { CrmAttachmentRef, CrmChatEvidence } from "../../src/shared/crm-client.ts";
 import {
   aggregateThreadSignals, computeSilentDays, type CrmActionCommand, type CrmAiSuggestion,
   type CrmThreadSignal,
@@ -55,9 +56,17 @@ export async function chatSignals(c: PoolClient, user: User, now: string) {
   };
 }
 
-type Suggestion = Pick<CrmAiSuggestion, "id" | "entityId" | "entityType" | "tagId" | "evidenceRefs"> & { accountId: string | null };
+type Suggestion = Pick<CrmAiSuggestion, "id" | "entityId" | "entityType" | "tagId"> & {
+  accountId: string | null; evidenceRefs: (CrmAiSuggestion["evidenceRefs"][number] | CrmAttachmentRef)[];
+};
 type Thread = { id: string; accountId: string; customerId: string; inboundId: string | null };
-type ChatRef = Pick<CrmThreadSignal, "accountId" | "threadId" | "platform"> & { messageId?: string };
+type ChatRef = Pick<CrmThreadSignal, "accountId" | "threadId" | "platform"> & {
+  messageId?: string; mediaId?: string; customerId?: string;
+};
+
+function chatRefs(refs: Suggestion["evidenceRefs"]) {
+  return refs.filter((r): r is CrmChatEvidence => r.kind === "message" || r.kind === "attachment");
+}
 
 export async function authorize(c: PoolClient, user: User, commands: CrmActionCommand[], route: string | undefined, lock: boolean) {
   const refs: ChatRef[] = [];
@@ -66,7 +75,7 @@ export async function authorize(c: PoolClient, user: User, commands: CrmActionCo
     if (cmd.kind === "decide_suggestion") suggestionIds.add(cmd.id);
     if (cmd.kind === "resolve_reply") refs.push(cmd);
     if (cmd.kind === "record_event") {
-      for (const ref of cmd.event.evidenceRefs) if (ref.kind === "message") refs.push(ref);
+      for (const ref of chatRefs(cmd.event.evidenceRefs)) refs.push({ ...ref, customerId: cmd.event.customerId });
     }
   }
   const suggestions = new Map<string, Suggestion>();
@@ -77,9 +86,9 @@ export async function authorize(c: PoolClient, user: User, commands: CrmActionCo
     if (rows.length !== suggestionIds.size) denied();
     for (const s of rows) {
       suggestions.set(s.id, s);
-      for (const ref of s.evidenceRefs) if (ref.kind === "message") {
+      for (const ref of chatRefs(s.evidenceRefs)) {
         if (s.accountId !== ref.accountId) denied();
-        refs.push(ref);
+        refs.push({ ...ref, customerId: s.entityType === "customer" ? s.entityId : undefined });
       }
     }
   }
@@ -94,22 +103,44 @@ export async function authorize(c: PoolClient, user: User, commands: CrmActionCo
     if (accounts.rows.length !== accountIds.size) denied();
     const result = await c.query<Thread>(`SELECT t.id,t.wa_account_id AS "accountId",t.customer_id AS "customerId",
       i.id AS "inboundId" FROM chat_threads t LEFT JOIN LATERAL (${latestInbound}) i ON true
-      WHERE t.workspace_id=$1 AND t.id=ANY($2) AND t.wa_account_id=ANY($3)
+      WHERE t.workspace_id=$1 AND t.id=ANY($2) AND t.wa_account_id=ANY($3) AND NOT t.is_group
       ORDER BY t.id ${lock ? "FOR UPDATE OF t" : ""}`, [workspaceId, refs.map(r => r.threadId), [...accountIds]]);
     for (const t of result.rows) threads.set(t.id, t);
     for (const ref of refs) {
       const t = threads.get(ref.threadId);
       if (!t?.customerId || t.accountId !== ref.accountId || route && route !== t.customerId ||
+        ref.customerId && ref.customerId !== t.customerId ||
         !accounts.rows.some(a => a.id === ref.accountId && a.platform === ref.platform)) denied();
     }
-    const evidence = refs.filter(ref => ref.messageId);
+    const evidence = refs.filter(ref => ref.messageId && !ref.mediaId);
     if (evidence.length) {
       const verified = await c.query(`SELECT 1 FROM jsonb_to_recordset($2)
         AS x("accountId" uuid,"threadId" uuid,"messageId" uuid)
         JOIN chat_messages m ON m.workspace_id=$1 AND m.wa_account_id=x."accountId"
-          AND m.thread_id=x."threadId" AND m.id=x."messageId" AND m.deleted_at IS NULL`,
+          AND m.thread_id=x."threadId" AND m.id=x."messageId" AND m.deleted_at IS NULL
+          ${lock ? "FOR SHARE OF m" : ""}`,
         [workspaceId, JSON.stringify(evidence)]);
       if (verified.rowCount !== evidence.length) invalid("聊天证据无效");
+    }
+    const attachments = refs.filter(ref => ref.mediaId);
+    if (attachments.length) {
+      const verified = await c.query<{ media: string; parent: string }>(`SELECT d.id AS media,m.id AS parent
+        FROM jsonb_to_recordset($2) AS x("accountId" uuid,"threadId" uuid,"messageId" uuid,"mediaId" uuid)
+        JOIN chat_media d ON d.workspace_id=$1 AND d.wa_account_id=x."accountId" AND d.id=x."mediaId" AND d.status='uploaded'
+        JOIN chat_messages m ON m.workspace_id=d.workspace_id AND m.wa_account_id=d.wa_account_id
+          AND m.id=d.message_id AND m.thread_id=x."threadId" AND m.deleted_at IS NULL
+          AND (x."messageId" IS NULL OR x."messageId"=m.id) ${lock ? "FOR SHARE OF d,m" : ""}`,
+        [workspaceId, JSON.stringify(attachments)]);
+      if (verified.rowCount !== attachments.length) invalid("附件证据无效");
+      // The event store derives account visibility from the parent message.
+      if (lock) for (const cmd of commands) {
+        if (cmd.kind !== "record_event" || cmd.event.evidenceRefs.some(ref => ref.kind === "message")) continue;
+        const ref = chatRefs(cmd.event.evidenceRefs).find(r => r.kind === "attachment");
+        if (!ref) continue;
+        const { platform, accountId, threadId } = ref;
+        const messageId = verified.rows.find(row => row.media === ref.mediaId)!.parent;
+        cmd.event.evidenceRefs.push({ kind: "message", platform, accountId, threadId, messageId });
+      }
     }
   }
   return { suggestions, threads };
