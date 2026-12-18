@@ -1548,11 +1548,14 @@ test('PR 4 chat 312px right panel, AI review modal, archive modal, Copilot quick
   await rightPanel.getByText('号码匹配').waitFor();
 
   // 6. clientMode ironclad isolation: leaves chat / hides all CRM internal data and fires zero /api/crm/* calls
+  const mountSnapshot = page.waitForResponse(res => new URL(res.url()).pathname === '/api/crm/snapshot');
   await page.locator('.chat-thread-item', {hasText: 'Manila Solar Trading'}).click();
   await rightPanel.getByRole('link', {name: 'Manila Solar Trading'}).waitFor();
+  await mountSnapshot;
   inClientModePhase = true;
   await page.locator('#app-sidebar').getByRole('button', {name: '开启对外展示模式'}).evaluate(el => el.click());
   await page.getByText('对外展示模式已开启').first().waitFor();
+  await page.waitForTimeout(150);
   assert.equal(await page.locator('.chat-crm-panel').count(), 0);
   assert.deepEqual(crmRequestsAfterClientMode, []);
 });

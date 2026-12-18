@@ -255,19 +255,23 @@ export function ChatAiReviewModal({
     });
   }, [suggestions]);
 
-  // Guard against binding a user-edited draft from an older extraction job onto a newer job's
-  // evidenceRefs or marking the newer job's evidenceVersion as saved.
+  // Guard synchronously during render against binding a user-edited draft from an older extraction
+  // job onto a newer job's evidenceRefs (eliminates any 1-frame race before effects flush).
   const latestEvidenceVersion = latestJob?.evidenceVersion ?? '';
+  const hasEditedOldDraft = Boolean(
+    draftBoundVersion
+    && latestEvidenceVersion
+    && latestEvidenceVersion !== draftBoundVersion
+    && (
+      followupSummary.trim() !== initialDraftTextRef.current.summary.trim()
+      || followupDetail.trim() !== initialDraftTextRef.current.detail.trim()
+    ),
+  );
+  const effectiveDraftMismatch = draftVersionMismatch || hasEditedOldDraft;
+
   useEffect(() => {
     if (!latestEvidenceVersion || latestEvidenceVersion === draftBoundVersion) return;
-    const editedOldDraft = Boolean(
-      draftBoundVersion
-      && (
-        followupSummary.trim() !== initialDraftTextRef.current.summary.trim()
-        || followupDetail.trim() !== initialDraftTextRef.current.detail.trim()
-      ),
-    );
-    if (editedOldDraft) {
+    if (hasEditedOldDraft) {
       // Preserve the user's edited text for inspection, uncheck submission, and require an
       // explicit opt-in to adopt the newly extracted draft before binding new evidenceRefs.
       setIncludeFollowup(false);
@@ -285,10 +289,9 @@ export function ChatAiReviewModal({
   }, [
     latestEvidenceVersion,
     draftBoundVersion,
+    hasEditedOldDraft,
     followupDraft?.summary,
     followupDraft?.detail,
-    followupSummary,
-    followupDetail,
     showFollowupDraft,
     draftEvidenceValid,
   ]);
@@ -306,10 +309,10 @@ export function ChatAiReviewModal({
 
   // If the draft becomes unavailable/saved/invalid after refresh, ensure includeFollowup is unchecked.
   useEffect(() => {
-    if (!showFollowupDraft || !draftEvidenceValid || draftVersionMismatch) {
+    if (!showFollowupDraft || !draftEvidenceValid || effectiveDraftMismatch) {
       setIncludeFollowup(false);
     }
-  }, [showFollowupDraft, draftEvidenceValid, draftVersionMismatch]);
+  }, [showFollowupDraft, draftEvidenceValid, effectiveDraftMismatch]);
 
   const safeNotify = guardCrmNotify(
     msg => onNotify(typeof msg === 'string' ? {text: msg, kind: 'success'} : {text: msg.text, kind: msg.kind}),
@@ -325,7 +328,7 @@ export function ChatAiReviewModal({
   const canRecordFollowup = Boolean(
     showFollowupDraft
     && draftEvidenceValid
-    && !draftVersionMismatch
+    && !effectiveDraftMismatch
     && includeFollowup
     && followupSummary.trim(),
   );
@@ -757,8 +760,8 @@ export function ChatAiReviewModal({
                 <label className="chat-ai-section-toggle">
                   <input
                     type="checkbox"
-                    disabled={busy || !draftEvidenceValid || draftVersionMismatch}
-                    checked={draftEvidenceValid && !draftVersionMismatch && includeFollowup}
+                    disabled={busy || !draftEvidenceValid || effectiveDraftMismatch}
+                    checked={draftEvidenceValid && !effectiveDraftMismatch && includeFollowup}
                     onChange={() => setIncludeFollowup(v => !v)}
                   />
                   <span className="chat-ai-section-title">同步保存跟进记录（仅当前聊天账号可见）</span>
@@ -770,7 +773,7 @@ export function ChatAiReviewModal({
                   </p>
                 )}
 
-                {draftVersionMismatch && draftEvidenceValid && (
+                {effectiveDraftMismatch && draftEvidenceValid && (
                   <div className="chat-ai-evidence-invalid" role="note">
                     <span>聊天已更新到新版本草稿，已保留你之前的编辑且未勾选提交；请先核对并采用最新草稿。</span>
                     <button
@@ -784,12 +787,12 @@ export function ChatAiReviewModal({
                   </div>
                 )}
 
-                {(includeFollowup || !draftEvidenceValid || draftVersionMismatch) && (
+                {(includeFollowup || !draftEvidenceValid || effectiveDraftMismatch) && (
                   <div className="chat-ai-draft-fields">
                     <label className="form-field">
                       <span>跟进摘要</span>
                       <input
-                        disabled={busy || !draftEvidenceValid || draftVersionMismatch}
+                        disabled={busy || !draftEvidenceValid || effectiveDraftMismatch}
                         maxLength={500}
                         value={followupSummary}
                         onChange={e => setFollowupSummary(e.target.value)}
@@ -798,7 +801,7 @@ export function ChatAiReviewModal({
                     <label className="form-field">
                       <span>详细记录</span>
                       <textarea
-                        disabled={busy || !draftEvidenceValid || draftVersionMismatch}
+                        disabled={busy || !draftEvidenceValid || effectiveDraftMismatch}
                         rows={3}
                         maxLength={4000}
                         value={followupDetail}
