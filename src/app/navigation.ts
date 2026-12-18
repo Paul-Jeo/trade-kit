@@ -33,6 +33,7 @@ export const SUBNAV_COLLAPSED_KEY = 'trade-kit-subnav-collapsed-v1';
 export const chatPlatformItems: readonly ChatPlatformItem[] = [
   {id: 'whatsapp', label: 'WhatsApp'},
   {id: 'zalo', label: 'Zalo'},
+  {id: 'meta', label: 'Meta Business'},
 ];
 
 export const librarySubnavItems: readonly SubnavLinkItem[] = [

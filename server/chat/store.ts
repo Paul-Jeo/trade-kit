@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
-import { isAutomatedGreetingMergeable, normalizePhone, sanitizeDownloadFilename } from "../../src/chat-types.ts";
+import { isAutomatedGreetingMergeable, isMetaKey, normalizePhone, sanitizeDownloadFilename } from "../../src/chat-types.ts";
 import type {
   ChatCustomer, ChatMediaCheckResult, ChatMediaItem, ChatMessage, ChatPlatform, ChatSyncMessage,
   ChatSyncPayload, ChatSyncResult, ChatSyncThread, ChatThread, WaAccount,
@@ -19,7 +19,8 @@ const accountSelect = `SELECT a.id,a.member_id AS "memberId",m.name AS "memberNa
 
 function platformClause(platform?: ChatPlatform) {
   if (platform === "zalo") return " AND a.wa_jid LIKE 'zalo:%'";
-  if (platform === "whatsapp") return " AND a.wa_jid NOT LIKE 'zalo:%'";
+  if (platform === "meta") return " AND a.wa_jid LIKE 'meta:%'";
+  if (platform === "whatsapp") return " AND a.wa_jid NOT LIKE 'zalo:%' AND a.wa_jid NOT LIKE 'meta:%'";
   return "";
 }
 
@@ -30,14 +31,21 @@ export async function accounts(user: User, platform?: ChatPlatform) {
 }
 
 export async function registerAccount(user: User, waJid: string, phone: string, label: string) {
+  const meta = isMetaKey(waJid);
+  if (meta) label = label.trim();
   return store.transaction(async c => {
     await c.query(`INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,display_phone,label,status)
       VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace_id,wa_jid) DO UPDATE SET label=excluded.label,updated_at=now()
       WHERE wa_accounts.member_id=excluded.member_id AND wa_accounts.wa_jid LIKE 'zalo:%'
         AND wa_accounts.label='' AND btrim(excluded.label)<>''`,
-      [randomUUID(), workspaceId, user.id, waJid, phone, label, user.role === "admin" ? "active" : "pending"]);
-    const { rows } = await c.query<WaAccount>(accountSelect + " AND a.wa_jid=$2", [workspaceId, waJid]);
+      [randomUUID(), workspaceId, user.id, waJid, meta ? "" : phone, label, user.role === "admin" ? "active" : "pending"]);
+    const { rows } = await c.query<WaAccount>(accountSelect + " AND a.wa_jid=$2" + (meta ? " FOR UPDATE OF a" : ""), [workspaceId, waJid]);
     if (rows[0].memberId !== user.id) throw new ApiError(409, "该账号已被占用，请联系管理员");
+    if (meta && label && label !== rows[0].label) {
+      const updated = await c.query<Pick<WaAccount, "updatedAt">>(
+        'UPDATE wa_accounts SET label=$2,updated_at=now() WHERE id=$1 RETURNING updated_at AS "updatedAt"', [rows[0].id, label]);
+      return { ...rows[0], label, updatedAt: updated.rows[0].updatedAt };
+    }
     return rows[0];
   });
 }
@@ -60,7 +68,7 @@ async function upsertThread(c: PoolClient, account: string, t: ChatSyncThread) {
     ON CONFLICT(workspace_id,wa_account_id,peer_jid) DO UPDATE SET
       peer_phone=COALESCE($5,t.peer_phone),peer_name=COALESCE($6,t.peer_name),
       is_group=COALESCE($7,t.is_group),detected_lang=COALESCE($8,t.detected_lang),updated_at=now()
-    RETURNING id`, [randomUUID(), workspaceId, account, t.peerJid, t.peerPhone, t.peerName, t.isGroup, t.detectedLang]);
+    RETURNING id`, [randomUUID(), workspaceId, account, t.peerJid, isMetaKey(t.peerJid) ? "" : t.peerPhone, t.peerName, t.isGroup, t.detectedLang]);
   return rows[0].id;
 }
 
@@ -192,7 +200,7 @@ export async function sync(user: User, payload: ChatSyncPayload): Promise<ChatSy
 }
 
 type Page = { limit: number; offset: number };
-type ThreadFilter = Page & { memberId?: string; accountId?: string; platform?: ChatPlatform; q: string; needsReply: boolean };
+type ThreadFilter = Page & { platform?: ChatPlatform; memberId?: string; accountId?: string; q: string; needsReply: boolean };
 type ThreadRow = Omit<ChatThread, "customer" | "customerCandidates">;
 
 async function customers() {

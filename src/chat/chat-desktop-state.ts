@@ -127,6 +127,10 @@ export function describeDesktopStatus(
       waLabel = `请扫码登录 ${platformName}`;
       waTone = 'warn';
       break;
+    case 'login':
+      waLabel = `请登录 ${platformName}`;
+      waTone = 'warn';
+      break;
     case 'ready':
       waLabel = `${platformName} 已连接`;
       waTone = 'ok';
@@ -210,8 +214,8 @@ export function formatDesktopSlotLabel(
 ): string {
   const base = slot === 'primary' ? '主账号' : `账号 ${index + 1}`;
   if (status && status.slot === slot) {
-    const clean = status.accountName?.trim() || stripJid(status.waJid);
-    if (clean) return `${base} (${clean})`;
+    const display = status.accountName?.trim() || stripJid(status.waJid);
+    if (display) return `${base} (${display})`;
   }
   return base;
 }

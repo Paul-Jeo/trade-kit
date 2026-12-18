@@ -1,20 +1,20 @@
 import {
-  CHAT_PLATFORMS,
   CHAT_TARGET_LANGUAGES,
   CHAT_TRANSLATE_TONES,
+  isChatPlatform,
   type ChatPlatform,
   type ChatTranslateTone,
   type WaAccountStatus,
 } from './chat-types.ts';
 
-export function normalizeDesktopPlatform(raw: unknown): ChatPlatform | null {
-  return typeof raw === 'string' && Object.hasOwn(CHAT_PLATFORMS, raw) ? (raw as ChatPlatform) : null;
-}
-
 export const DEFAULT_WHATSAPP_ZOOM = 0.85;
 export const MIN_WHATSAPP_ZOOM = 0.7;
 export const MAX_WHATSAPP_ZOOM = 1.2;
 export type DesktopSendTranslateConfig = {enabled: boolean; targetLang: string; tone: ChatTranslateTone};
+
+export function normalizeDesktopPlatform(raw: unknown): ChatPlatform | null {
+  return isChatPlatform(raw) ? raw : null;
+}
 
 export function normalizeWhatsAppZoom(raw: unknown): number | null {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < MIN_WHATSAPP_ZOOM || raw > MAX_WHATSAPP_ZOOM) return null;
@@ -48,9 +48,12 @@ export type DesktopActiveChat = {
 };
 export type DesktopSyncStatus = {
   platform?: ChatPlatform;
-  waState: 'idle' | 'loading' | 'qr' | 'ready' | 'error' | 'unsupported';
+  waState: 'idle' | 'loading' | 'qr' | 'login' | 'ready' | 'error' | 'unsupported';
   waJid: string;
   accountName?: string;
+  pageId?: string;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
   accountStatus: WaAccountStatus | 'unregistered' | 'unknown';
   pendingQueue: number;
   pendingMedia: number;
@@ -69,6 +72,7 @@ export interface TradeKitDesktopBridge {
   switchPlatform?(platform: ChatPlatform): Promise<DesktopSyncStatus>;
   switchSlot(slot: string): Promise<DesktopSyncStatus>;
   addSlot(): Promise<DesktopSyncStatus>;
+  navigateHistory?(direction: 'back' | 'forward'): Promise<void>;
   fillComposer(input: DesktopFillComposerInput): Promise<DesktopFillComposerResult>;
   setAutoTranslate(enabled: boolean): Promise<void>;
   setWhatsAppZoom?(zoom: number): Promise<void>;

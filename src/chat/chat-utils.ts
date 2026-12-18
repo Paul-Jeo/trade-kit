@@ -1,7 +1,9 @@
 import {
   CHAT_PLATFORMS,
   CHAT_TARGET_LANGUAGES,
+  isMetaKey,
   isZaloKey,
+  parseMetaPeerKey,
   type ChatCustomer,
   type ChatMediaItem,
   type ChatMessage,
@@ -129,8 +131,13 @@ export function chatPlatformLabel(platform: ChatPlatform): string {
 
 export function stripJid(jid: string | null | undefined): string {
   if (!jid) return '';
-  return jid
-    .trim()
+  const trimmed = jid.trim();
+  if (isMetaKey(trimmed)) {
+    const parsed = parseMetaPeerKey(trimmed);
+    if (parsed) return parsed.threadFbid;
+    return trimmed.replace(/^meta:/i, '');
+  }
+  return trimmed
     .replace(/^zalo:/i, '')
     .replace(/@(?:s\.whatsapp\.net|c\.us|g\.us|lid)$/i, '');
 }
@@ -139,7 +146,7 @@ export function formatAccountIdentifier(waJid: string | null | undefined): strin
   if (!waJid) return '';
   const trimmed = waJid.trim();
   if (!trimmed) return '';
-  return isZaloKey(trimmed) ? stripJid(trimmed) : trimmed;
+  return isZaloKey(trimmed) || isMetaKey(trimmed) ? stripJid(trimmed) : trimmed;
 }
 
 export function pendingAccounts(accounts: readonly WaAccount[]): WaAccount[] {
@@ -164,6 +171,14 @@ export function accountSelfReportedInfo(account: Pick<WaAccount, 'label' | 'disp
 export function accountDisplayLabel(account: Pick<WaAccount, 'label' | 'displayPhone' | 'waJid'>): string {
   const jid = account.waJid.trim();
   const self = accountSelfReportedInfo(account);
+  if (isMetaKey(jid)) {
+    const label = account.label.trim();
+    const cleanId = stripJid(jid);
+    if (label) {
+      return cleanId && cleanId !== label ? `${label} · ${cleanId}` : label;
+    }
+    return cleanId || self || '未命名账号';
+  }
   if (isZaloKey(jid)) {
     const cleanId = stripJid(jid);
     if (self && cleanId && self !== cleanId) return `${self} · ${cleanId}`;
@@ -180,7 +195,15 @@ export function formatAccountOptionLabel(
   const jid = account.waJid.trim();
   const self = accountSelfReportedInfo(account);
   const parts: string[] = [];
-  if (isZaloKey(jid)) {
+  if (isMetaKey(jid)) {
+    const label = account.label.trim();
+    const cleanId = stripJid(jid);
+    if (label) parts.push(label);
+    if (options.includeMemberName && account.memberName.trim()) parts.push(account.memberName.trim());
+    if (cleanId && cleanId !== label) parts.push(cleanId);
+    const phone = account.displayPhone.trim();
+    if (phone && phone !== label && phone !== cleanId) parts.push(phone);
+  } else if (isZaloKey(jid)) {
     const cleanId = stripJid(jid);
     if (self) parts.push(self);
     if (options.includeMemberName && account.memberName.trim()) parts.push(account.memberName.trim());

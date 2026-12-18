@@ -12,6 +12,7 @@ import {
   FileText,
   GearSix,
   Layout,
+  MetaLogo,
   Receipt,
   SquaresFour,
   Translate,
@@ -126,6 +127,7 @@ function settingIcon(id: SettingsSectionId) {
 
 function chatPlatformIcon(id: ChatPlatform) {
   if (id === 'whatsapp') return <WhatsappLogo size={15} aria-hidden/>;
+  if (id === 'meta') return <MetaLogo size={15} aria-hidden/>;
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
       <path
@@ -192,7 +194,8 @@ export function OrderSidebar({
   const isAdmin = user.role === 'admin';
   const settingItems = settingsSections({isAdmin, openAccess});
   const activeSetting = resolveSettingsSection(searchParams.get('section'), {isAdmin, openAccess});
-  const pathPlatformHint = location.pathname.toLowerCase() === '/chat/zalo' ? 'zalo' : null;
+  const lowerPath = location.pathname.toLowerCase();
+  const pathPlatformHint = lowerPath === '/chat/zalo' ? 'zalo' : lowerPath === '/chat/meta' ? 'meta' : null;
   const activeChatPlatform = resolveChatPlatform(searchParams.get('platform') ?? pathPlatformHint);
 
   const sidebarClasses = [

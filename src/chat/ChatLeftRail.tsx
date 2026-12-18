@@ -8,7 +8,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 import type {DesktopSyncStatus} from '../chat-desktop-bridge';
-import {CHAT_PLATFORMS, type ChatPlatform, type WaAccount} from '../chat-types';
+import {CHAT_PLATFORMS, isMetaKey, type ChatPlatform, type WaAccount} from '../chat-types';
 import {Btn} from '../shared/ui';
 import {MAX_CHAT_SEARCH_LENGTH} from './chat-client';
 import type {ChatViewMode, DesktopStatusPresentation} from './chat-desktop-state';
@@ -24,6 +24,7 @@ export function ChatLeftRail({
   desktopStatus,
   desktopStatusView,
   desktopBusyAction,
+  liveActionsDisabled = false,
   onSwitchSlot,
   onAddSlot,
   onRefreshLiveSync,
@@ -54,6 +55,7 @@ export function ChatLeftRail({
   desktopStatus: DesktopSyncStatus | null;
   desktopStatusView: DesktopStatusPresentation | null;
   desktopBusyAction: 'refresh' | 'slot' | 'add' | null;
+  liveActionsDisabled?: boolean;
   onSwitchSlot: (slot: string) => void;
   onAddSlot: () => void;
   onRefreshLiveSync: () => void;
@@ -128,7 +130,7 @@ export function ChatLeftRail({
                 className="icon-btn chat-rail-add-btn"
                 aria-label={`新增 ${platformLabel} 账号`}
                 title="新增账号"
-                disabled={desktopBusyAction !== null}
+                disabled={desktopBusyAction !== null || liveActionsDisabled}
                 onClick={onAddSlot}
               >
                 <Plus size={14} aria-hidden/>
@@ -152,7 +154,7 @@ export function ChatLeftRail({
                       type="button"
                       className={`chat-slot-item${isActive ? ' is-active' : ''}`}
                       aria-current={isActive ? 'true' : undefined}
-                      disabled={desktopBusyAction !== null}
+                      disabled={desktopBusyAction !== null || liveActionsDisabled}
                       onClick={() => onSwitchSlot(slot)}
                     >
                       <span
@@ -198,7 +200,7 @@ export function ChatLeftRail({
             <Btn
               quiet
               className="chat-rail-sync-btn"
-              disabled={desktopBusyAction !== null}
+              disabled={desktopBusyAction !== null || liveActionsDisabled}
               onClick={onRefreshLiveSync}
             >
               <ArrowClockwise size={13} aria-hidden/>
@@ -288,7 +290,7 @@ export function ChatLeftRail({
                     <label htmlFor="chat-rail-account-select">账号</label>
                     <select
                       id="chat-rail-account-select"
-                      className="chat-filter-select chat-account-select"
+                      className={platform === 'meta' ? 'chat-filter-select' : 'chat-filter-select chat-account-select'}
                       aria-label="按账号筛选"
                       value={selectedAccountId}
                       onChange={e => onSelectAccount(e.target.value)}
@@ -302,7 +304,7 @@ export function ChatLeftRail({
                         </option>
                       ))}
                     </select>
-                    {selectedAccount && (() => {
+                    {selectedAccount && (!isMetaKey(selectedAccount.waJid) || !selectedAccount.label.trim()) && (() => {
                       const accountIdent = formatAccountIdentifier(selectedAccount.waJid);
                       return accountIdent ? (
                         <code className="chat-selected-jid" title={accountIdent}>

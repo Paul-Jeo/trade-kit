@@ -18,6 +18,7 @@ if (process.isMainFrame) {
     setAutoTranslate: enabled => ipcRenderer.invoke('tk:setAutoTranslate', enabled),
     setWhatsAppZoom: zoom => ipcRenderer.invoke('tk:setWhatsAppZoom', zoom),
     setSendTranslateConfig: config => ipcRenderer.invoke('tk:setSendTranslateConfig', config),
+    navigateHistory: direction => ipcRenderer.invoke('tk:navigateHistory', direction),
     onStatus: callback => listen('tk:status', callback),
     onActiveChat: callback => listen('tk:activeChat', callback),
     onSyncNotice: callback => listen('tk:syncNotice', callback),

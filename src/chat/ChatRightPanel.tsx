@@ -30,6 +30,8 @@ import type {
 import {
   CHAT_PLATFORMS,
   DEFAULT_CHAT_PLATFORM,
+  isMetaKey,
+  isZaloKey,
   type ChatCustomerContextResponse,
   type ChatPlatform,
   type ChatSuggestionRecord,
@@ -143,6 +145,7 @@ export function ChatRightPanel({
   platform = DEFAULT_CHAT_PLATFORM,
   thread,
   accountWaJid = '',
+  accountLabel = '',
   context,
   contextLoading,
   contextError,
@@ -189,6 +192,7 @@ export function ChatRightPanel({
   platform?: ChatPlatform;
   thread: ChatThread | null;
   accountWaJid?: string;
+  accountLabel?: string;
   context: ChatCustomerContextResponse | null;
   contextLoading: boolean;
   contextError: string;
@@ -320,9 +324,12 @@ export function ChatRightPanel({
   const linkedCustomerId = linkedCustomer?.id ?? null;
   const linkedNote = linkedCustomer?.note.trim() ?? '';
   const contactPhoneValue = thread
-    ? linkedCustomer?.phone?.trim() || thread.peerPhone.trim() || stripJid(thread.peerJid)
+    ? linkedCustomer?.phone?.trim() ||
+      thread.peerPhone.trim() ||
+      (isMetaKey(thread.peerJid) || isZaloKey(thread.peerJid) ? '' : stripJid(thread.peerJid))
     : isLiveMode && liveActiveChat
-      ? liveActiveChat.peerPhone.trim() || stripJid(liveActiveChat.peerJid)
+      ? liveActiveChat.peerPhone.trim() ||
+        (isMetaKey(liveActiveChat.peerJid) || isZaloKey(liveActiveChat.peerJid) ? '' : stripJid(liveActiveChat.peerJid))
       : '';
   const contactEmailValue = linkedCustomer?.email?.trim() ?? '';
   const contactAddressValue = linkedCustomer?.address?.trim() ?? '';
@@ -687,8 +694,12 @@ export function ChatRightPanel({
   const linkedPreference = [linkedCustomer?.currency, linkedLangLabel].filter(Boolean).join(' · ');
   const showNoteToggle = noteOverflows || noteExpanded;
   const rawAccountJid = accountWaJid.trim() || liveSyncStatus?.waJid?.trim() || '';
+  const effectiveAccountName =
+    isMetaKey(rawAccountJid) || isZaloKey(rawAccountJid)
+      ? liveSyncStatus?.accountName?.trim() || accountLabel.trim()
+      : liveSyncStatus?.accountName?.trim() || '';
   const effectiveAccountDisplay =
-    liveSyncStatus?.accountName?.trim() || formatAccountIdentifier(rawAccountJid);
+    effectiveAccountName || formatAccountIdentifier(rawAccountJid);
   const translateSummary = formatTranslateSettingsSummary(chatPrefs, showTranslations);
   const translateDurationText = formatTranslateDuration(lastTranslateMs);
   const ordersSummary = linkedCustomer
@@ -1053,7 +1064,10 @@ export function ChatRightPanel({
               {effectiveAccountDisplay && (
                 <div className="chat-rp-meta-row">
                   <dt>账号</dt>
-                  <dd className="mono chat-rp-jid-value" title={effectiveAccountDisplay}>
+                  <dd
+                    className={effectiveAccountName ? 'chat-rp-jid-value' : 'mono chat-rp-jid-value'}
+                    title={effectiveAccountDisplay}
+                  >
                     {effectiveAccountDisplay}
                   </dd>
                 </div>
@@ -1085,7 +1099,9 @@ export function ChatRightPanel({
     if (!thread) {
       if (isLiveMode && liveActiveChat) {
         const peerTitle = desktopActiveChatDisplayTitle(liveActiveChat);
-        const peerPhone = liveActiveChat.peerPhone.trim() || stripJid(liveActiveChat.peerJid);
+        const peerPhone =
+          liveActiveChat.peerPhone.trim() ||
+          (isMetaKey(liveActiveChat.peerJid) || isZaloKey(liveActiveChat.peerJid) ? '' : stripJid(liveActiveChat.peerJid));
         const statusText = liveActiveChat.isGroup
           ? '群聊暂不关联客户档案与回复建议。'
           : liveSyncStatus?.accountStatus === 'pending'
@@ -1166,9 +1182,11 @@ export function ChatRightPanel({
       const emptyMessage = isLiveMode
         ? liveSyncStatus?.waState === 'qr'
           ? `请先在左侧扫码登录 ${platformLabel}`
-          : liveSyncStatus?.waState === 'loading' || liveSyncStatus?.waState === 'idle'
-            ? `正在打开 ${platformLabel}…`
-            : `请在左侧 ${platformLabel} 中选中对话`
+          : liveSyncStatus?.waState === 'login'
+            ? `请先在左侧登录 ${platformLabel}`
+            : liveSyncStatus?.waState === 'loading' || liveSyncStatus?.waState === 'idle'
+              ? `正在打开 ${platformLabel}…`
+              : `请在左侧 ${platformLabel} 中选中对话`
         : '请选择会话';
 
       return (
@@ -1181,7 +1199,10 @@ export function ChatRightPanel({
       );
     }
 
-    const displayPhone = linkedCustomer?.phone?.trim() || thread.peerPhone.trim() || stripJid(thread.peerJid);
+    const displayPhone =
+      linkedCustomer?.phone?.trim() ||
+      thread.peerPhone.trim() ||
+      (isMetaKey(thread.peerJid) || isZaloKey(thread.peerJid) ? '' : stripJid(thread.peerJid));
 
     return (
       <>
