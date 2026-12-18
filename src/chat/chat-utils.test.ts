@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type {ChatMediaItem, ChatMessage, ChatThread, WaAccount} from '../chat-types.ts';
 import type {Customer} from '../domain.ts';
-import {MAX_CHAT_SEARCH_LENGTH, buildThreadsQuery} from './chat-client.ts';
+import {MAX_CHAT_SEARCH_LENGTH, buildThreadsQuery, fetchChatAccounts} from './chat-client.ts';
 import {
   CHAT_FOREIGN_LANGUAGE_OPTIONS,
   MAX_DRAFT_CODE_POINTS,
@@ -12,6 +12,7 @@ import {
   accountsForMember,
   canTranslateMessage,
   chatLanguageLabel,
+  chatPlatformLabel,
   countCodePoints,
   formatAccountOptionLabel,
   formatFileSize,
@@ -305,6 +306,63 @@ test('buildThreadsQuery omits empty optional parameters and clamps search length
   const longQuery = 'a'.repeat(300);
   const parsed = new URLSearchParams(buildThreadsQuery({q: longQuery}));
   assert.equal(parsed.get('q')?.length, MAX_CHAT_SEARCH_LENGTH);
+
+  assert.equal(buildThreadsQuery({platform: 'meta'}), 'limit=50&offset=0&platform=meta');
+  assert.equal(buildThreadsQuery({platform: 'whatsapp', needsReply: true}), 'limit=50&offset=0&platform=whatsapp&needsReply=1');
+});
+
+test('Meta Business stripJid, platform label, account formatting, and fetchChatAccounts query work cleanly', async () => {
+  assert.equal(chatPlatformLabel('whatsapp'), 'WhatsApp');
+  assert.equal(chatPlatformLabel('meta'), 'Meta Business');
+
+  assert.equal(stripJid('meta:100001234567890_99887766'), '99887766');
+  assert.equal(stripJid('meta:100001234567890'), '100001234567890');
+  assert.equal(stripJid('  meta:pageA_thread99  '), 'thread99');
+
+  const metaPage = makeAccount({
+    id: 'meta-1',
+    memberName: '李四',
+    waJid: 'meta:100001234567890',
+    displayPhone: '',
+    label: 'Acciurets Store',
+    status: 'active',
+  });
+  assert.equal(accountDisplayLabel(metaPage), 'Acciurets Store · 100001234567890');
+  assert.equal(
+    formatAccountOptionLabel(metaPage, {includeMemberName: true}),
+    'Acciurets Store · 李四 · 100001234567890',
+  );
+  assert.equal(
+    formatAccountOptionLabel({...metaPage, status: 'pending'}),
+    'Acciurets Store · 100001234567890（待审批）',
+  );
+  assert.equal(
+    accountDisplayLabel({...metaPage, label: ''}),
+    '100001234567890',
+  );
+  assert.equal(
+    threadDisplayTitle(makeThread({peerName: '', peerPhone: '', peerJid: 'meta:100001234567890_99887766'})),
+    '99887766',
+  );
+
+  const originalFetch = globalThis.fetch;
+  const requestedUrls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    requestedUrls.push(String(input));
+    return new Response(JSON.stringify({accounts: [metaPage]}), {status: 200});
+  }) as typeof fetch;
+  try {
+    await fetchChatAccounts(undefined, 'meta');
+    await fetchChatAccounts(undefined, 'whatsapp');
+    await fetchChatAccounts();
+    assert.deepEqual(requestedUrls, [
+      '/api/chat/accounts?platform=meta',
+      '/api/chat/accounts?platform=whatsapp',
+      '/api/chat/accounts',
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('target language options exclude zh and resolveDefaultTargetLang prefers thread.detectedLang -> customer.language -> en', () => {

@@ -1,6 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import { pipeline } from "node:stream/promises";
-import { CHAT_TARGET_LANGUAGES, CHAT_TRANSLATE_TONES, type ChatTranslateTone } from "../../src/chat-types.ts";
+import { CHAT_TARGET_LANGUAGES, CHAT_TRANSLATE_TONES, isChatPlatform, type ChatTranslateTone } from "../../src/chat-types.ts";
 import type { ChatSyncMedia, ChatSyncMessage, ChatSyncPayload, ChatSyncThread } from "../../src/chat-types.ts";
 import { ApiError } from "../api-error.ts";
 import { defineApi, jsonReply, readJson } from "../api-plugin.ts";
@@ -149,6 +149,13 @@ function payload(data: Record<string, unknown>): ChatSyncPayload {
     threads, messages: batch(data.messages, message) };
 }
 
+function platform(params: URLSearchParams) {
+  const values = params.getAll("platform");
+  if (!values.length) return undefined;
+  if (values.length !== 1 || !isChatPlatform(values[0])) invalid();
+  return values[0];
+}
+
 function page(params: URLSearchParams) {
   return { limit: integer(Number(params.get("limit") ?? 50), 1, 200), offset: integer(Number(params.get("offset") ?? 0)) };
 }
@@ -163,7 +170,7 @@ export const chatApi = defineApi("chat-api", () => async (req, res, next) => {
     if (!user) throw new ApiError(401, "请先登录");
     const path = pathname.slice("/api/chat".length);
     const { method } = req;
-    if (method === "GET" && path === "/accounts") return reply(200, { accounts: await chat.accounts(user) });
+    if (method === "GET" && path === "/accounts") return reply(200, { accounts: await chat.accounts(user, platform(searchParams)) });
     if (method === "POST" && path === "/accounts/register") {
       const data = await json(req);
       const account = await chat.registerAccount(user, required(data.waJid), text(data.displayPhone ?? ""), text(data.label ?? ""));
@@ -228,6 +235,7 @@ export const chatApi = defineApi("chat-api", () => async (req, res, next) => {
     }
     if (method === "GET" && path === "/threads") {
       return reply(200, await chat.listThreads(user, {
+        platform: platform(searchParams),
         ...page(searchParams), memberId: searchParams.has("memberId") ? uuid(searchParams.get("memberId")) : undefined,
         accountId: searchParams.has("accountId") ? uuid(searchParams.get("accountId")) : undefined,
         needsReply: searchParams.get("needsReply") === "1", q: text(searchParams.get("q") ?? "").trim(),

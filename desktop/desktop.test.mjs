@@ -9,6 +9,8 @@ import {test} from 'node:test';
 import {isArrayBuffer} from 'node:util/types';
 import {runInNewContext} from 'node:vm';
 import {
+  allowedMetaRequest, allowedPlatformRequest, isAllowedMetaLoginPopupUrl, isMetaInPlaceUrl, isMetaRememberableUrl,
+  isMetaMainFrameUrl, metaEntryUrl, metaOrigin, metaLoginPopupPrefix, META_DARK_CSS,
   allowedWhatsAppRequest, guardPage, guardSession, isTrustedTradeKitFrame, partitionForSlot,
   registerHandlers, securePreferences, verifyPinnedCertificate, waOrigin,
 } from './boundaries.mjs';
@@ -16,6 +18,7 @@ import {loadConfig} from './config.mjs';
 import {chatClient, LocalQueue} from './local-queue.mjs';
 import {cachedBubbleEntries, DraftTranslateController, resolveDraftDebounceMs, resolveDraftTargetLang, start, syncSnapshot, translateActive} from './main.mjs';
 import {fillActiveComposer, readWhatsApp, runWhatsApp} from './wa-adapter.mjs';
+import {runMeta} from './meta-adapter.mjs';
 
 const origin = 'https://trade.test';
 const waJid = '123456@c.us';
@@ -138,7 +141,7 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
   const shell = {mainFrame: frame, isDestroyed: () => false};
   const event = {sender: shell, senderFrame: frame};
   const names = ['setWhatsAppLayout', 'getStatus', 'refreshSync', 'switchSlot', 'addSlot', 'fillComposer', 'setAutoTranslate',
-    'setWhatsAppZoom', 'setSendTranslateConfig'];
+    'setWhatsAppZoom', 'setSendTranslateConfig', 'switchPlatform', 'navigateHistory'];
   registerHandlers({handle: (key, fn) => handlers[key] = fn}, shell, origin,
     Object.fromEntries(names.map(name => [name, () => name])));
   let bridge;
@@ -1390,4 +1393,691 @@ test('stale clear-failure notice disappears when user edits the composer again',
   assert.match(f.main.textContent, /输入框未清空/);
   f.input('重新输入');
   assert.doesNotMatch(f.main.textContent, /输入框未清空/);
+});
+
+test('Meta session limits main frames, popup ownership, in-place verification and download chains', async () => {
+  assert.equal(partitionForSlot('primary', 'meta'), 'persist:meta-primary');
+  assert.throws(() => partitionForSlot('primary', 'other'), /账号分区无效/);
+  assert.throws(() => partitionForSlot('../primary', 'meta'));
+  const login = metaLoginPopupPrefix + '?x=1';
+  const verify = 'https://www.facebook.com/two_step_verification/';
+  assert.ok(isAllowedMetaLoginPopupUrl(login));
+  assert.ok(isMetaInPlaceUrl(verify));
+  assert.ok(isMetaInPlaceUrl('https://web.messenger.com/'));
+  assert.ok(!isAllowedMetaLoginPopupUrl(verify));
+  assert.ok(!isAllowedMetaLoginPopupUrl(metaLoginPopupPrefix + '../../evil'));
+  assert.ok(!isMetaInPlaceUrl('https://auth.meta.com/'));
+  assert.ok(isMetaRememberableUrl(metaEntryUrl));
+  for (const url of [verify, metaOrigin + '/login', metaOrigin + '/business/loginpage/foo', metaLoginPopupPrefix]) {
+    assert.ok(!isMetaRememberableUrl(url));
+  }
+  for (const url of ['http://business.facebook.com', 'https://a@facebook.com', metaOrigin + ':1234', 'https://badfacebook.com',
+    metaOrigin + '.evil/business/loginrequest/fb/', 'https://evil.com', 'file:///a', 'blob:' + origin]) {
+    assert.ok(!isMetaMainFrameUrl(url) && !isAllowedMetaLoginPopupUrl(url) && !isMetaInPlaceUrl(url) && !allowedMetaRequest({url}));
+  }
+  for (const url of [metaEntryUrl, verify, 'https://auth.meta.com', 'https://accountscenter.facebook.com', 'https://messenger.com']) {
+    assert.ok(allowedPlatformRequest('meta', {url, resourceType: 'mainFrame'}));
+    assert.ok(!allowedPlatformRequest('whatsapp', {url, resourceType: 'mainFrame'}));
+  }
+  for (const url of ['wss://chat.facebook.com', 'https://cdn.fbsbx.com', 'https://fbcdn.net', 'blob:' + metaOrigin + '/x']) {
+    assert.ok(allowedMetaRequest({url}));
+    assert.ok(!allowedMetaRequest({url, resourceType: 'mainFrame'}));
+  }
+  assert.ok(allowedMetaRequest({url: 'data:,a', resourceType: 'image'}));
+  assert.ok(!allowedMetaRequest({url: 'data:,a', resourceType: 'script'}));
+  assert.ok(allowedMetaRequest({url: 'about:blank', resourceType: 'subFrame'}));
+  const h = {};
+  const ses = Object.assign(new EventEmitter(), {
+    setPermissionRequestHandler: fn => h.ask = fn, setPermissionCheckHandler: fn => h.check = fn,
+    setDevicePermissionHandler: fn => h.device = fn, setDisplayMediaRequestHandler: fn => h.display = fn,
+    setProxy: opts => h.proxy = opts, webRequest: {onBeforeRequest: fn => h.filter = fn},
+    getUserAgent: () => 'Mozilla/5.0 (Windows) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0 Electron/30 Safari/537.36',
+    setUserAgent: ua => h.ua = ua,
+  });
+  await guardSession(ses, {platform: 'meta'});
+  assert.equal(h.proxy.mode, 'system');
+  assert.doesNotMatch(h.ua, /Electron/);
+  assert.equal(h.check(), false);
+  assert.equal(h.device(), false);
+  h.ask(null, 'media', value => assert.equal(value, false));
+  h.display(null, value => assert.deepEqual(value, {}));
+  h.filter({url: verify, resourceType: 'mainFrame'}, v => assert.equal(v.cancel, false));
+  h.filter({url: waOrigin, resourceType: 'mainFrame'}, v => assert.equal(v.cancel, true));
+  const page = () => Object.assign(new EventEmitter(), {session: ses, getURL: () => metaOrigin,
+    setWindowOpenHandler(fn) { this.open = fn; }, async loadURL(url) { this.target = url; }});
+  const parent = page();
+  const child = {webContents: page()};
+  guardPage(parent, {platform: 'meta', session: ses, onChildWindow: win => h.child = win}, () => true);
+  const popup = parent.open({url: login});
+  assert.equal(popup.action, 'allow');
+  assert.deepEqual(popup.overrideBrowserWindowOptions.webPreferences, {...securePreferences, session: ses});
+  assert.equal(parent.open({url: verify}).action, 'deny');
+  assert.equal(parent.open({url: origin}).action, 'deny');
+  assert.equal(parent.target, verify);
+  parent.emit('did-create-window', child);
+  assert.equal(h.child, child);
+  assert.equal(child.webContents.open({url: login}).action, 'deny');
+  let denied = 0;
+  const event = {url: origin, preventDefault() { denied++; }};
+  child.webContents.emit('will-redirect', event);
+  child.webContents.emit('will-attach-webview', event);
+  parent.emit('will-navigate', {...event, url: verify});
+  let saved = 0;
+  const file = {getURLChain: () => [metaOrigin, 'blob:' + metaOrigin + '/x'], setSaveDialogOptions() { saved++; }};
+  ses.emit('will-download', event, file, parent);
+  ses.emit('will-download', event, file, child.webContents);
+  ses.emit('will-download', event, {...file, getURLChain: () => [metaOrigin, origin]}, parent);
+  assert.equal(denied, 4);
+  assert.equal(saved, 1);
+  parent.emit('destroyed');
+  assert.equal(ses.listenerCount('will-download'), 0);
+});
+
+const metaOwner = 'meta:100001234567890';
+const pageId = '1298205913382739';
+const threadFbid = '100003884558189';
+const metaPeer = 'meta:' + pageId + '_' + threadFbid;
+
+function metaFixture(path = '/latest/inbox/all') {
+  const location = new URL(path, metaEntryUrl);
+  const listeners = {};
+  const calls = [];
+  const sent = [];
+  const scripts = [];
+  const storage = new Map();
+  class El {
+    constructor(tag) {
+      this.tag = tag;
+      this.children = [];
+      this.events = {};
+      this.dataset = {};
+      this.style = {};
+      this.text = '';
+      this.classList = {contains: name => name === this.className};
+    }
+    get firstElementChild() { return this.children[0]; }
+    get lastElementChild() { return this.children.at(-1); }
+    get nextElementSibling() { return this.parentNode?.children[this.parentNode.children.indexOf(this) + 1]; }
+    get nextSibling() { return this.nextElementSibling; }
+    set textContent(value) { this.text = value; this.children = []; }
+    get textContent() { return this.text + this.children.map(n => n.textContent).join(''); }
+    getAttribute(name) { return this[name]; }
+    setAttribute(name, value) { this[name] = value; }
+    appendChild(node) { this.insertBefore(node, null); }
+    insertBefore(node, next) {
+      this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, node);
+      node.parentElement = node.parentNode = this;
+    }
+    remove() { this.parentNode.children = this.parentNode.children.filter(c => c !== this); }
+    contains(node) { return node === this || this.children.some(c => c.contains(node)); }
+    closest(s) {
+      if (s === '[role="textbox"]' && this === box || s === '[role="button"]' && this === button
+        || s === '[data-message-id]' && this[s.slice(1,-1)] || s === '.' + this.className) return this;
+      return this.parentElement?.closest(s);
+    }
+    querySelector() { return null; }
+    querySelectorAll(selector) { return selector === '[role="button"]' ? [button] : []; }
+    getBoundingClientRect() { return {width: 500, height: 50, left: 15, top: 600}; }
+    addEventListener(k, fn) { this.events[k] = fn; }
+    dispatchEvent(event) {
+      calls.push(event.type);
+      this.events[event.type]?.(event);
+    }
+    focus() {}
+    find(fn) { return fn(this) ? this : this.children.map(c => c.find(fn)).find(Boolean); }
+  }
+  const body = new El('body'), header = new El('header'), scope = {scope_id: pageId, scope_name: 'Page A'};
+  const identity = {pageID: pageId, threadFBID: threadFbid};
+  const child = new El('child');
+  child.__reactPropsX = {props: {pageID: 'wrong', nested: {identity}}};
+  child.__reactPropsX.self = child.__reactPropsX;
+  header.appendChild(child);
+  const selector = {__reactPropsX: {children: {props: {value: {currentScope: scope}}}}};
+  const box = new El('box'), button = new El('button'), bubble = new El('bubble'), outbound = new El('bubble');
+  button['aria-label'] = 'Send';
+  button.click = () => { sent.push(box.innerText); box.innerText = ''; };
+  body.appendChild(bubble);
+  body.appendChild(outbound);
+  body.appendChild(box);
+  body.appendChild(button);
+  box.innerText = '';
+  bubble.text = outbound.text = 'Hello';
+  bubble.css = {backgroundColor: 'rgb(255, 255, 255)', borderRadius: '8px'};
+  outbound.css = {color: 'rgb(245, 245, 245)'};
+  const document = {
+    body, activeElement: box, cookie: 'x=1; c_user=' + metaOwner.slice(5), hasFocus: () => true,
+    createElement: tag => new El(tag),
+    querySelector: selector => selector.includes('BizInboxDetailViewHeaderSectionWrapper') ? header : null,
+    querySelectorAll: s => s.includes('BizKitPresenceSelector') ? [selector] : s === '[role="textbox"]' ? [box]
+      : s.includes('div[dir=') ? [bubble, outbound, box] : s.includes('.tk-inline-tr') ? bubble.children : s === 'div' ? [box] : [],
+    addEventListener(name, fn, capture) {
+      assert.equal(capture, true);
+      assert.equal(listeners[name], undefined);
+      listeners[name] = fn;
+    },
+  };
+  box.__lexicalEditor = {
+    getEditorState: () => ({toJSON: () => ({root: {children: [{type: 'paragraph'}]}})}),
+    parseEditorState: st => st, focus() {},
+    setEditorState(st) {
+      calls.push('write');
+      box.innerText = st.root.children[0].children.map(n => n.type === 'linebreak' ? '\n' : n.text).join('');
+    },
+  };
+  const provider = {};
+  const props = {inputBoxRef: {current: box}, onInputChange() {}, onSendMessage() {}, platform: 'MESSENGER',
+    pageID: pageId, threadID: 'user:' + threadFbid, message: '', attachments: []};
+  box.__reactFiberX = {type: provider, memoizedProps: {value: {replyToMessage: null}}, child: {memoizedProps: props}};
+  const thread = {threadKey: threadFbid, threadType: 1, folderName: 'inbox', lastActivityTimestampMs: 33};
+  const tables = {ig_thread_info: [{threadKey: '99'}], threads: [thread, {...thread, threadKey: '99'}, {...thread, threadType: 2}],
+    messages: [], contacts: [{threadKey: threadFbid, name: 'Alice'}], attachments: []};
+  const db = {tables, runInTransaction: fn => fn({})};
+  const ref = {currentStreamGroupId: 'group', reconnectHandler: () => {}};
+  const modules = {
+    LSBizInboxDbSingleton: {getClientKey: () => scope.scope_id, getDB: () => db}, BizInboxStateContext: provider,
+    LSStreamGroupRef: {streamGroupRef: ref}, I64: {of_string: String, of_int32: Number, to_string: String, to_float: Number},
+    ReQL: {fromTableAscending: rows => ({rows, getKeyRange: (key, id) => ({
+      rows: rows.filter(r => r.threadKey === key && (!id || r.messageId === id)),
+    })}), firstAsync: async q => q.rows[0], toArrayAsync: async q => [...q.rows]},
+    LSFactory: tx => tx, LSShape: {ofRecord: v => v}, LSIntEnum: {ofNumber: Number}, LSMailboxType: {MESSENGER: 1},
+    LSMessagingThreadAttributionType: {UNIFIED_BUSINESS_INBOX: 8}, MessagePowerUp: {NONE: 0},
+    LSOptimisticSendMessageV2StoredProcedure(_tx, params) { sent.push(params); return ['otid' + sent.length]; },
+  };
+  modules.__debug = {modulesMap: Object.fromEntries(Object.keys(modules).map(k => [k, {factoryFinished: true}]))};
+  location.replace = url => calls.push(['replace', url]);
+  location.reload = () => calls.push('reload');
+  const window = {document, location, innerHeight: 900, setTimeout, clearTimeout, require: name => modules[name],
+    open: (...args) => calls.push(args), getComputedStyle: node => node.css || {},
+    sessionStorage: {getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k)}};
+  const context = {window, document, location, URL, URLSearchParams, Event, AbortController, setTimeout, clearTimeout};
+  const page = {isDestroyed: () => false, isLoadingMainFrame: () => false,
+    mainFrame: {url: location.href, executeJavaScript(script) { scripts.push(script.length); return runInNewContext(script, context); }}};
+  const run = (action, data) => runMeta(page, action, data);
+  const peek = (enabled = true) => run('peek', {sendConfig: {enabled, waJid: metaOwner, peerJid: metaPeer, resolvedLang: 'en'}});
+  const event = (type, fields = {}) => {
+    let blocked = false;
+    listeners[type]({type, key: 'Enter', isTrusted: true, target: box, preventDefault() { blocked = true; },
+      stopImmediatePropagation() {}, ...fields});
+    return blocked;
+  };
+  const result = (job, translatedText) => run('outgoingResult', {id: job.id, translatedText});
+  return {window, document, location, context, page, modules, db, tables, storage, ref, box, button, bubble, outbound, identity,
+    scope, props, run, peek, result, event, calls, sent, scripts, body};
+}
+
+test('Meta boots once, redirects only automatic business home and preserves login and _self', async () => {
+  const q = '?nav_ref=bm_home_redirect&business_id=123';
+  const f = metaFixture('/latest/business_home' + q);
+  await f.run('boot');
+  await f.run('boot');
+  assert.deepEqual(f.calls, [['replace', metaOrigin + '/latest/inbox/all?business_id=123&locale=zh_CN']]);
+  assert.ok(f.scripts[1] < 500);
+  f.window.open('', '_self');
+  f.window.open(metaLoginPopupPrefix, '_blank');
+  assert.deepEqual(f.calls.slice(1), [['', '_self'], [metaLoginPopupPrefix, '_blank']]);
+  f.window.open(origin);
+  assert.equal(f.location.origin, metaOrigin);
+  f.window.open('/latest/inbox/all?asset_id=1');
+  assert.equal(f.location.href, metaOrigin + '/latest/inbox/all?asset_id=1');
+  f.window.open('https://www.facebook.com/two_step_verification/');
+  assert.equal(f.location.hostname, 'www.facebook.com');
+  const home = metaFixture('/latest/home' + q);
+  await home.run('boot');
+  assert.deepEqual(home.calls, []);
+  const login = metaFixture('https://www.facebook.com/login');
+  for (const action of ['boot', 'read', 'peek']) assert.equal((await login.run(action)).waState, 'login');
+  await assert.rejects(metaFixture(origin).run('read'), /尚未就绪/);
+});
+
+test('Meta identity uses only the header thread and same-object page or URL page, even before DB startup', async () => {
+  const f = metaFixture('/latest/inbox/all?asset_id=' + pageId + '&selected_item_id=99');
+  f.box.__reactFiberX.sibling = {memoizedProps: {thread: {threadFBID: threadFbid, inboxID: pageId, title: 'Fiber contact'}}};
+  f.modules.LSBizInboxDbSingleton.getClientKey = () => 'wrong';
+  f.modules.LSBizInboxDbSingleton.getDB = () => assert.fail('wrong DB');
+  let snap = await f.run('read');
+  assert.equal(snap.waState, 'ready');
+  assert.equal(snap.waJid, metaOwner);
+  assert.equal(snap.accountName, 'Page A');
+  assert.equal(snap.activeChat.peerJid, metaPeer);
+  assert.equal(snap.activeChat.peerName, 'Fiber contact');
+  assert.equal(snap.threads.length, 0);
+  delete f.identity.pageID;
+  assert.equal((await f.peek()).activeChat.peerJid, metaPeer);
+  delete f.identity.threadFBID;
+  assert.equal((await f.peek()).activeChat, null);
+  f.document.cookie = 'c_user=123:invalid';
+  snap = await f.run('read');
+  assert.equal(snap.waState, 'loading');
+  assert.equal(snap.waJid, '');
+});
+
+test('Meta reads owner-scoped LightSpeed history and image bytes, filtering IG, admin and provisional messages', async () => {
+  const f = metaFixture();
+  const msg = {threadKey: threadFbid, messageId: 'mid.$abc', senderId: threadFbid, timestampMs: 300, text: 'Hello'};
+  f.tables.messages.push(msg, {...msg, messageId: 'mid.$tmp', offlineThreadingId: 'tmp'}, {...msg, messageId: 'admin', isAdminMessage: true},
+    {...msg, timestampMs: 0}, {...msg, messageId: 'invalid\nid'}, {...msg, messageId: 'video', senderId: pageId, timestampMs: 100},
+    {...msg, messageId: 'gone', timestampMs: 200, isUnsent: true});
+  const image = {threadKey: threadFbid, messageId: msg.messageId, attachmentType: 3, previewUrl: 'https://cdn.fbcdn.net/file'};
+  f.tables.attachments.push(image, {threadKey: threadFbid, messageId: 'video', attachmentType: 4});
+  const snap = await f.run('read');
+  assert.equal(snap.threads.length, 1);
+  assert.equal(snap.activeChat.peerName, 'Alice');
+  assert.deepEqual(Array.from(snap.messages, m => m.msgType), ['video', 'revoked', 'image']);
+  assert.equal(snap.messages[0].dir, 'out');
+  assert.equal(snap.messages[1].deletedAt, snap.messages[1].sentAt);
+  assert.equal(snap.messages[2].media[0].status, 'pending');
+  const source = {waJid: metaOwner, peerJid: metaPeer, externalMsgId: msg.messageId};
+  let hits = 0;
+  f.context.fetch = async () => { hits++; return new Response('ok'); };
+  assert.equal((await f.run('media', source)).byteLength, 2);
+  assert.equal(await f.run('media', {...source, waJid: waJid}), null);
+  assert.equal(await f.run('media', {...source, peerJid: 'meta:1_' + threadFbid}), null);
+  image.previewUrl = 'https://cdn.fbcdn.net.evil/file';
+  assert.equal(await f.run('media', source), null);
+  assert.equal(hits, 1);
+  image.previewUrl = 'https://fbcdn.net/file';
+  f.context.fetch = async () => { f.scope.scope_id = '5'; return new Response('wrong'); };
+  assert.equal(await f.run('media', source), null);
+  const entries = cachedBubbleEntries({getTranslation: () => ({translatedText: '你好'})}, metaPeer, snap);
+  assert.deepEqual(entries, [{externalMsgId: msg.messageId, bodyText: 'Hello', text: '你好'}]);
+});
+
+test('Meta inline bubbles subtract prior text, exclude textboxes and outbound matches, retry only once', async () => {
+  const f = metaFixture();
+  Object.assign(f.body, {scrollHeight: 1000, clientHeight: 600, scrollTop: 367, css: {overflowY: 'auto'}});
+  f.box.text = 'Hello';
+  const render = enabled => f.run('render', {waJid: metaOwner, peerJid: metaPeer,
+    args: [[{externalMsgId: 'mid.$abc', bodyText: 'Hello', text: '<b>你好</b>'}], enabled]});
+  await render(true);
+  assert.equal(f.body.scrollTop, 1000);
+  f.body.scrollTop = 20;
+  await render(true);
+  assert.equal(f.body.scrollTop, 20);
+  await f.run('render', {waJid: metaOwner, peerJid: metaPeer, args: [[{externalMsgId: 'mid.$empty'}], true]});
+  await render(true);
+  assert.equal(f.bubble.children.length, 1);
+  assert.equal(f.box.children.length, 0);
+  assert.equal(f.outbound.nextElementSibling, f.box);
+  const tr = f.bubble.firstElementChild;
+  assert.equal(tr.firstElementChild.textContent, '<b>你好</b>');
+  assert.equal(tr.hidden, false);
+  for (let i = 0; i < 2; i++) tr.lastElementChild.events.click({isTrusted: true, stopPropagation() {}});
+  assert.equal((await f.peek()).retranslateRequests[0].externalMsgId, 'mid.$abc');
+  assert.equal((await f.peek()).retranslateRequests.length, 0);
+  await render(false);
+  assert.equal(tr.hidden, true);
+  f.bubble['data-message-id'] = 'mid.$abc';
+  f.bubble.text = 'No text match';
+  await render(true);
+  assert.equal(tr.hidden, false);
+  f.bubble['data-message-id'] = 'mid.$unrelated';
+  f.bubble.text = 'Hello';
+  await render(true);
+  assert.equal(tr.hidden, true);
+  assert.doesNotMatch(source('meta-adapter.mjs') + source('meta-outbox.mjs'), /innerHTML|outerHTML|insertAdjacentHTML/);
+});
+
+test('Meta Lexical fill is click-wrapped and checks the chat and draft before writing without sending', async () => {
+  const f = metaFixture();
+  const fill = peer => f.run('fill', {waJid: metaOwner, peerJid: peer, args: ['first\nsecond']});
+  assert.equal((await fill(peerJid)).ok, false);
+  assert.equal((await fill(metaPeer)).ok, true);
+  assert.equal(f.box.innerText, 'first\nsecond');
+  assert.equal((await fill(metaPeer)).ok, false);
+  assert.deepEqual(f.calls, ['click', 'write']);
+  assert.equal(f.sent.length, 0);
+});
+
+const flushMeta = () => new Promise(resolve => setImmediate(resolve));
+
+test('Meta direct sends use Enter with modifiers, FIFO and formal LightSpeed receipts without duplicate retries', async () => {
+  const f = metaFixture();
+  await f.peek();
+  f.box.innerText = '你好';
+  for (const fields of [{shiftKey: true}, {isComposing: true}, {keyCode: 229}, {isTrusted: false}]) {
+    assert.equal(f.event('keydown', fields), false);
+  }
+  assert.ok(f.event('keydown', {ctrlKey: true}));
+  assert.equal(f.box.innerText, '');
+  assert.deepEqual(f.calls, ['click', 'write']);
+  const [job] = (await f.peek()).outgoing;
+  assert.equal(job.sourceText, '你好');
+  f.box.innerText = 'Second';
+  assert.ok(f.event('keydown'));
+  assert.equal(f.sent.length, 0);
+  await f.result(job, 'Hello');
+  await flushMeta();
+  assert.deepEqual(f.sent.map(p => p.text), ['Hello', 'Second']);
+  assert.equal(f.sent[0].extraSendMessageParams.mark_read, true);
+  assert.equal(f.sent[0].extraSendMessageParams.source, 8);
+  assert.equal(f.sent[0].threadKey, threadFbid);
+  assert.equal(await f.run('hasOutgoing'), true);
+  f.tables.messages.push({threadKey: threadFbid, offlineThreadingId: 'otid1', messageId: 'm_done_formal', sendStatus: 2},
+    {threadKey: threadFbid, offlineThreadingId: 'otid2', sendStatus: 4});
+  await f.peek();
+  await flushMeta();
+  assert.match(f.body.textContent, /Meta 报告发送失败/);
+  assert.doesNotMatch(f.body.textContent, /重试/);
+  f.body.find(n => n.textContent === '删除').events.click({isTrusted: true});
+  assert.equal(await f.run('hasOutgoing'), false);
+});
+
+test('Meta direct send receipt settles cleanly as unconfirmed after DB swap without deadlocking hasOutgoing', async () => {
+  const f = metaFixture();
+  await f.peek();
+  f.box.innerText = '报价单';
+  assert.ok(f.event('keydown'));
+  const [job] = (await f.peek()).outgoing;
+  await f.result(job, 'Quotation');
+  await flushMeta();
+  assert.equal(await f.run('hasOutgoing'), true);
+  const nextDb = {...f.db};
+  f.modules.LSBizInboxDbSingleton.getDB = () => nextDb;
+  await f.peek();
+  assert.equal(await f.run('hasOutgoing'), true);
+  await new Promise(resolve => setTimeout(resolve, 310));
+  await f.peek();
+  await flushMeta();
+  await f.peek();
+  assert.match(f.body.textContent, /没法确认是否发出/);
+  assert.doesNotMatch(f.body.textContent, /重试/);
+  f.body.find(n => n.textContent === '删除').events.click({isTrusted: true});
+  assert.equal(await f.run('hasOutgoing'), false);
+});
+
+test('Meta fast path reinstalls on reload and a prior document cannot resolve a new draft', async () => {
+  const old = metaFixture();
+  old.window.crypto = {randomUUID: () => 'old'};
+  await old.peek();
+  old.box.innerText = '原先的内容';
+  old.event('keydown');
+  const [stale] = (await old.peek()).outgoing;
+  const next = metaFixture();
+  next.window.crypto = {randomUUID: () => 'new'};
+  old.page.mainFrame.executeJavaScript = next.page.mainFrame.executeJavaScript;
+  await old.peek();
+  assert.ok(next.scripts[0] < 500 && next.scripts[1] > 500);
+  next.box.innerText = '新内容';
+  next.event('keydown');
+  const [job] = (await old.peek()).outgoing;
+  assert.notEqual(job.id, stale.id);
+  await old.result(stale, 'Old');
+  await flushMeta();
+  assert.deepEqual(next.sent, []);
+  await old.result(job, 'New');
+  await flushMeta();
+  assert.equal(next.sent[0].text, 'New');
+});
+
+test('Meta captures mouse sequences and double clicks, sends attachments through native composer and protects changed drafts', async () => {
+  const f = metaFixture();
+  f.props.attachments.push({id: 1});
+  await f.peek();
+  f.box.innerText = '报价';
+  // Drag-off cancel: pointerdown + mousedown without click must not queue a send.
+  assert.ok(f.event('pointerdown', {target: f.button, detail: 0}));
+  assert.ok(f.event('mousedown', {target: f.button, detail: 1}));
+  assert.equal((await f.peek()).outgoing.length, 0);
+  // Real single click followed by double-click burst even after Meta swaps Send for Thumbs-Up.
+  for (const [type, detail] of [['pointerdown', 0], ['mousedown', 1], ['mouseup', 1], ['click', 1]]) {
+    assert.ok(f.event(type, {target: f.button, detail}));
+  }
+  const thumbsUp = new f.button.constructor('button');
+  thumbsUp['aria-label'] = 'Like';
+  thumbsUp.closest = s => s === '[role="button"]' ? thumbsUp : null;
+  for (const type of ['mousedown', 'mouseup', 'click']) {
+    assert.ok(f.event(type, {target: thumbsUp, detail: 2}));
+  }
+  const {outgoing} = await f.peek();
+  assert.equal(outgoing.length, 1);
+  assert.equal(f.box.innerText, '报价');
+  await f.result(outgoing[0], 'Quote');
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.deepEqual(f.sent, ['Quote']);
+  f.box.innerText = '报价二';
+  assert.ok(f.event('keydown'));
+  const [job] = (await f.peek()).outgoing;
+  f.box.innerText = '新草稿';
+  await f.result(job, 'New quote');
+  await flushMeta();
+  assert.equal(f.box.innerText, '新草稿');
+  assert.deepEqual(f.sent, ['Quote']);
+  assert.match(f.body.textContent, /草稿已变更/);
+});
+
+test('Meta floating preview accepts trusted edits, supports bypass, and transport repair waits for drafts, jobs and attachments', async () => {
+  const f = metaFixture();
+  f.box.innerText = '报价';
+  const preview = async () => {
+    const {draftRevision} = await f.peek();
+    await f.run('floatingBar', {visible: true, waJid: metaOwner, peerJid: metaPeer, sourceText: '报价', draftRevision,
+      status: 'ready', targetLangLabel: '英语', translatedText: 'Quote'});
+  };
+  await preview();
+  f.body.find(n => n.textContent === '发原文').events.click({isTrusted: true});
+  assert.equal(f.event('keydown'), false);
+  f.box.innerText = '';
+  await f.peek();
+  f.box.innerText = '报价';
+  await preview();
+  f.body.find(n => n.textContent === 'Quote').events.click({isTrusted: true});
+  const edit = f.body.find(n => n.tag === 'textarea');
+  edit.value = 'Final quote';
+  edit.events.keydown({key: 'Enter', isTrusted: true, preventDefault() {}});
+  await flushMeta();
+  assert.equal(f.sent[0].text, 'Final quote');
+  const next = {...f.db};
+  f.modules.LSBizInboxDbSingleton.getDB = () => next;
+  f.ref.reconnectHandler = () => {};
+  await f.peek();
+  assert.ok(!f.calls.includes('reload'));
+  f.tables.messages.push({threadKey: threadFbid, offlineThreadingId: 'otid1', sendStatus: 2, messageId: 'mid.$final'});
+  await new Promise(resolve => setTimeout(resolve, 310));
+  f.box.innerText = '草稿';
+  await f.peek();
+  await flushMeta();
+  await f.peek();
+  f.box.innerText = '';
+  f.props.attachments.push({});
+  await f.peek();
+  assert.ok(!f.calls.includes('reload'));
+  f.props.attachments = [];
+  await f.peek();
+  await f.peek();
+  assert.equal(f.calls.filter(c => c === 'reload').length, 1);
+  assert.equal(f.storage.get('tk-meta-transport-reload'), pageId);
+});
+
+test('Meta sending respects listbox and explicit native mode, refuses stale recipients and never sends failed translations', async () => {
+  const f = metaFixture();
+  await f.peek(false);
+  f.box.innerText = '原文';
+  assert.equal(f.event('keydown'), false);
+  await f.peek();
+  f.box['aria-controls'] = 'suggestions';
+  f.document.getElementById = () => ({getAttribute: k => k === 'role' ? 'listbox' : '', getClientRects: () => [{}]});
+  assert.equal(f.event('keydown'), false);
+  delete f.box['aria-controls'];
+  f.box.innerText = '网址 www.example.org';
+  assert.equal(f.event('keydown', {altKey: true}), true);
+  assert.equal(f.box.innerText, '网址 www.example.org');
+  const [first] = (await f.peek()).outgoing;
+  await f.result(first, '');
+  await flushMeta();
+  assert.match(f.body.textContent, /翻译失败/);
+  assert.equal(f.sent.length, 0);
+  assert.equal(f.box.innerText, '网址 www.example.org');
+  f.body.find(n => n.textContent === '重试').events.click({isTrusted: true});
+  const [retry] = (await f.peek()).outgoing;
+  f.identity.threadFBID = '987';
+  await f.result(retry, 'See www.example.org');
+  await flushMeta();
+  assert.equal(f.sent.length, 0);
+  assert.equal(f.box.innerText, '网址 www.example.org');
+});
+
+test('Meta uses the focused comment editor and synthetic Enter without fabricating a customer key', async () => {
+  const f = metaFixture();
+  delete f.identity.threadFBID;
+  delete f.box.__reactFiberX;
+  const other = new f.box.constructor('editor');
+  other.__lexicalEditor = {};
+  f.button['aria-label'] = 'Comment';
+  const query = f.document.querySelectorAll;
+  f.document.querySelectorAll = s => s === '[role="textbox"]' ? [other, f.box] : query(s);
+  f.context.KeyboardEvent = Event;
+  f.box.events.keydown = () => { f.sent.push(f.box.innerText); f.box.innerText = ''; };
+  await f.peek();
+  f.box.innerText = '谢谢';
+  assert.ok(f.event('keydown'));
+  const [job] = (await f.peek()).outgoing;
+  assert.equal(job.peerJid, '');
+  await f.result(job, 'Thank you');
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.deepEqual(f.sent, ['Thank you']);
+  assert.equal(await f.run('hasOutgoing'), false);
+});
+
+test('Meta position gate handles keyboard activation, reply context and one delayed Lexical commit', async () => {
+  const f = metaFixture();
+  f.box.__reactFiberX.memoizedProps.value.replyToMessage = {id: 'quoted'};
+  f.button['aria-label'] = 'Envoyer';
+  const write = f.box.__lexicalEditor.setEditorState;
+  f.box.__lexicalEditor.setEditorState = st => setTimeout(() => write(st), 8);
+  await f.peek();
+  f.box.innerText = '你好';
+  assert.ok(f.event('keydown', {target: f.button, key: ' '}));
+  const [job] = (await f.peek()).outgoing;
+  await f.result(job, 'Hello');
+  await new Promise(resolve => setTimeout(resolve, 90));
+  assert.deepEqual(f.sent, ['Hello']);
+  assert.equal(f.calls.filter(c => c === 'write').length, 1);
+});
+
+test('Meta registration refreshes a changed label even with a cached active account', async () => {
+  const log = [];
+  const request = async (path, data) => {
+    log.push([path, data]);
+    return {account: {...account, ...data}};
+  };
+  const queue = {enqueue() {}, async cacheMedia() {}, async replay() {}};
+  const cached = {...account, waJid: metaOwner, label: 'Page A'};
+  const sync = accountName => syncSnapshot({waJid: metaOwner, accountName}, queue, request, null, () => {}, cached);
+  assert.equal((await sync('Page A')).id, cached.id);
+  assert.equal((await sync('Page B')).label, 'Page B');
+  assert.deepEqual(log, [['accounts/register', {waJid: metaOwner, displayPhone: '', label: 'Page B'}]]);
+});
+
+test('Meta main process isolates slot files, remembers safe pages, tracks navigation, layout, popups and outgoing work', async t => {
+  const handlers = {};
+  const registrations = [], chats = [], history = [];
+  const sessions = new Map();
+  function fromPartition(key) {
+    if (!sessions.has(key)) sessions.set(key, Object.assign(new EventEmitter(), {
+      key, setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {},
+      setDisplayMediaRequestHandler() {}, setCertificateVerifyProc() {}, setProxy() {}, getUserAgent: () => '',
+      webRequest: {onBeforeRequest() {}},
+      async fetch(url, {body}) {
+        const path = new URL(url).pathname.split('/').at(-1);
+        if (path === 'register') {
+          const data = JSON.parse(body);
+          registrations.push(data);
+          return Response.json({account: {...account, ...data}});
+        }
+        if (path === 'threads') return Response.json({threads: [{id: 'thread', waAccountId: account.id, peerJid: metaPeer}]});
+        throw new Error('Unexpected request ' + path);
+      },
+    }));
+    return sessions.get(key);
+  }
+  const contents = props => Object.assign(new EventEmitter(), {
+    setWindowOpenHandler(fn) { this.open = fn; }, isDestroyed: () => false, isFocused: () => false, setZoomFactor() {},
+    async loadURL(url) { this.loaded = url; }, getURL() { return this.loaded; },
+    close() { this.emit('destroyed'); }, ...props,
+  });
+  const shell = contents({session: fromPartition('persist:tradekit'), mainFrame: {url: origin}, getZoomFactor: () => 1,
+    send(channel, value) { if (channel === 'tk:activeChat') chats.push(value); }});
+  const win = Object.assign(new EventEmitter(), {webContents: shell, contentView: {addChildView() {}, removeChildView() {}},
+    isDestroyed: () => false, isVisible: () => true, isFocused: () => true, isMinimized: () => false, getContentSize: () => [640, 480]});
+  const root = temp(t, () => win.emit('closed'));
+  const read = file => JSON.parse(readFileSync(join(root, file), 'utf8'));
+  const ipc = (name, value) => handlers['tk:' + name]({sender: shell, senderFrame: shell.mainFrame}, value);
+  let view, page, fixture;
+  await start({
+    app: {async whenReady() {}, getPath: () => root, quit() {}}, session: {fromPartition},
+    BrowserWindow: function () { return win; },
+    WebContentsView: function ({webPreferences: {session}}) {
+      fixture = session.key.startsWith('persist:meta-') ? metaFixture() : liveFixture();
+      page = contents({...fixture.page, session, async insertCSS(css, options) { this.css = {css, options}; },
+        navigationHistory: {goBack: () => history.push('back'), goForward: () => history.push('forward'),
+          canGoBack: () => true, canGoForward: () => false}});
+      view = {webContents: page, setBounds() {}, setVisible(b) { this.visible = b; }};
+      return view;
+    },
+    ipcMain: {handle: (name, handler) => handlers[name] = handler},
+  }, loadConfig([], {LOCALAPPDATA: root, TRADEKIT_SERVER_URL: origin}));
+  assert.equal(ipc('getStatus').platform, 'whatsapp');
+  assert.throws(() => ipc('switchPlatform', 'invalid'), /不支持/);
+  assert.throws(() => ipc('navigateHistory', 'invalid'), /方向/);
+  const waSlot = (await ipc('addSlot')).slot;
+  assert.deepEqual(read('slots.json'), ['primary', waSlot]);
+  const status = await ipc('switchPlatform', 'meta');
+  assert.equal(status.slot, 'primary');
+  assert.equal(status.platform, 'meta');
+  assert.equal(page.loaded, metaEntryUrl);
+  assert.equal(page.session.key, 'persist:meta-primary');
+  assert.equal(ipc('switchPlatform', 'meta'), status);
+  // While Meta is still loading before first login, switching back to WhatsApp must not deadlock.
+  page.isLoadingMainFrame = () => true;
+  assert.equal((await ipc('switchPlatform', 'whatsapp')).platform, 'whatsapp');
+  await ipc('switchPlatform', 'meta');
+  page.emit('dom-ready');
+  await flushMeta();
+  assert.deepEqual(page.css, {css: META_DARK_CSS, options: {cssOrigin: 'user'}});
+  const show = platform => ipc('setWhatsAppLayout', {platform, visible: true, bounds: {x: 0, y: 0, width: 300, height: 300}});
+  show('whatsapp');
+  assert.equal(view.visible, false);
+  show('meta');
+  assert.equal(view.visible, true);
+  ipc('setWhatsAppLayout', {visible: false, bounds: null});
+  assert.equal(view.visible, false);
+  show('meta');
+  fixture.scope.scope_name = '';
+  assert.equal((await ipc('refreshSync')).waState, 'loading');
+  assert.equal(ipc('getStatus').waJid, metaOwner);
+  fixture.scope.scope_name = 'Page A';
+  assert.equal((await ipc('refreshSync')).waState, 'ready');
+  assert.deepEqual(registrations[0], {waJid: metaOwner, label: 'Page A', displayPhone: ''});
+  assert.equal(chats.at(-1).platform, 'meta');
+  assert.equal((await ipc('fillComposer', {text: 'test'})).ok, true);
+  assert.equal(fixture.box.innerText, 'test');
+  fixture.scope.scope_name = 'Page B';
+  await ipc('refreshSync');
+  assert.equal(registrations.at(-1).label, 'Page B');
+  const url = metaOrigin + '/latest/inbox/all?asset_id=' + pageId;
+  page.emit('did-navigate-in-page', {}, url, true);
+  page.emit('did-navigate', {}, metaOrigin + '/business/loginpage');
+  page.emit('did-navigate-in-page', {}, metaOrigin + '/login', true);
+  assert.equal(read('meta-last-urls.json').primary, url);
+  assert.equal(ipc('getStatus').canGoBack, true);
+  assert.equal(ipc('getStatus').canGoForward, false);
+  ipc('navigateHistory', 'back');
+  ipc('navigateHistory', 'forward');
+  assert.deepEqual(history, ['back', 'forward']);
+  const child = Object.assign(new EventEmitter(), {webContents: contents({}), isDestroyed: () => false,
+    destroy() { this.closed = true; this.emit('closed'); }});
+  page.emit('did-create-window', child);
+  const metaSlot = (await ipc('addSlot')).slot;
+  assert.ok(child.closed);
+  assert.deepEqual(read('meta-slots.json'), ['primary', metaSlot]);
+  assert.deepEqual(read('slots.json'), ['primary', waSlot]);
+  assert.equal((await ipc('switchPlatform', 'whatsapp')).slot, waSlot);
+  assert.equal((await ipc('switchPlatform', 'meta')).slot, metaSlot);
+  await ipc('switchSlot', 'primary');
+  assert.equal(page.loaded, url);
+  await fixture.peek();
+  fixture.box.innerText = '待发送';
+  assert.ok(fixture.event('keydown'));
+  await assert.rejects(ipc('switchPlatform', 'whatsapp'), /消息待处理/);
+  assert.equal(ipc('getStatus').platform, 'meta');
 });

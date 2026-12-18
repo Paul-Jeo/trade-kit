@@ -1,3 +1,41 @@
+export const CHAT_PLATFORMS = {
+  whatsapp: "WhatsApp",
+  meta: "Meta Business",
+} as const;
+export type ChatPlatform = keyof typeof CHAT_PLATFORMS;
+export const DEFAULT_CHAT_PLATFORM: ChatPlatform = "whatsapp";
+
+const META_KEY_RE = /^meta:[A-Za-z0-9_-]{1,64}$/;
+
+export function isChatPlatform(raw: unknown): raw is ChatPlatform {
+  return typeof raw === "string" && Object.prototype.hasOwnProperty.call(CHAT_PLATFORMS, raw);
+}
+
+export function normalizeChatPlatform(raw: unknown): ChatPlatform {
+  if (typeof raw !== "string") return DEFAULT_CHAT_PLATFORM;
+  const normalized = raw.trim().toLowerCase();
+  return isChatPlatform(normalized) ? normalized : DEFAULT_CHAT_PLATFORM;
+}
+
+export function isMetaKey(key: string | null | undefined): boolean {
+  return typeof key === "string" && META_KEY_RE.test(key.trim());
+}
+
+export function parseMetaPeerKey(key: string | null | undefined): { pageId: string; threadFbid: string } | null {
+  if (!isMetaKey(key)) return null;
+  const body = key!.trim().slice("meta:".length);
+  const sep = body.indexOf("_");
+  if (sep <= 0 || sep >= body.length - 1) return null;
+  const pageId = body.slice(0, sep);
+  const threadFbid = body.slice(sep + 1);
+  if (!pageId || !threadFbid || threadFbid.includes("_")) return null;
+  return { pageId, threadFbid };
+}
+
+export function chatPlatformOfKey(key: string | null | undefined): ChatPlatform {
+  return isMetaKey(key) ? "meta" : DEFAULT_CHAT_PLATFORM;
+}
+
 export type WaAccountStatus = "pending" | "active" | "disabled";
 
 export type WaAccount = {

@@ -626,6 +626,18 @@
   color: var(--brand);
 }
 
+.chat-page-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.chat-page-nav-btn {
+  width: 28px;
+  height: 28px;
+}
+
 .chat-desktop-wa-state {
   display: inline-flex;
   align-items: center;

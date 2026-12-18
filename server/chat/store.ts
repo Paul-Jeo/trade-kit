@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
-import { isAutomatedGreetingMergeable, normalizePhone, sanitizeDownloadFilename } from "../../src/chat-types.ts";
+import { isAutomatedGreetingMergeable, isMetaKey, normalizePhone, sanitizeDownloadFilename, type ChatPlatform } from "../../src/chat-types.ts";
 import type {
   ChatCustomer, ChatMediaCheckResult, ChatMediaItem, ChatMessage, ChatSyncMessage,
   ChatSyncPayload, ChatSyncResult, ChatSyncThread, ChatThread, WaAccount,
@@ -17,19 +17,31 @@ const accountSelect = `SELECT a.id,a.member_id AS "memberId",m.name AS "memberNa
   FROM wa_accounts a JOIN members m ON m.id=a.member_id AND m.workspace_id=a.workspace_id
   WHERE a.workspace_id=$1`;
 
-export async function accounts(user: User) {
-  const { rows } = await store.pool.query<WaAccount>(accountSelect + ` AND ($2::uuid IS NULL OR a.member_id=$2)
+function platformFilter(platform?: ChatPlatform) {
+  if (!platform) return "";
+  return platform === "meta" ? " AND a.wa_jid LIKE 'meta:%'" : " AND a.wa_jid NOT LIKE 'meta:%'";
+}
+
+export async function accounts(user: User, platform?: ChatPlatform) {
+  const { rows } = await store.pool.query<WaAccount>(accountSelect + platformFilter(platform) + ` AND ($2::uuid IS NULL OR a.member_id=$2)
     ORDER BY a.created_at,a.id`, [workspaceId, user.role === "admin" ? null : user.id]);
   return rows;
 }
 
 export async function registerAccount(user: User, waJid: string, phone: string, label: string) {
+  const meta = isMetaKey(waJid);
+  if (meta) label = label.trim();
   return store.transaction(async c => {
     await c.query(`INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,display_phone,label,status)
       VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace_id,wa_jid) DO NOTHING`,
-      [randomUUID(), workspaceId, user.id, waJid, phone, label, user.role === "admin" ? "active" : "pending"]);
-    const { rows } = await c.query<WaAccount>(accountSelect + " AND a.wa_jid=$2", [workspaceId, waJid]);
+      [randomUUID(), workspaceId, user.id, waJid, meta ? "" : phone, label, user.role === "admin" ? "active" : "pending"]);
+    const { rows } = await c.query<WaAccount>(accountSelect + " AND a.wa_jid=$2" + (meta ? " FOR UPDATE OF a" : ""), [workspaceId, waJid]);
     if (rows[0].memberId !== user.id) throw new ApiError(409, "该账号已被占用，请联系管理员");
+    if (meta && label && label !== rows[0].label) {
+      const updated = await c.query<Pick<WaAccount, "updatedAt">>(
+        'UPDATE wa_accounts SET label=$2,updated_at=now() WHERE id=$1 RETURNING updated_at AS "updatedAt"', [rows[0].id, label]);
+      return { ...rows[0], label, updatedAt: updated.rows[0].updatedAt };
+    }
     return rows[0];
   });
 }
@@ -52,7 +64,7 @@ async function upsertThread(c: PoolClient, account: string, t: ChatSyncThread) {
     ON CONFLICT(workspace_id,wa_account_id,peer_jid) DO UPDATE SET
       peer_phone=COALESCE($5,t.peer_phone),peer_name=COALESCE($6,t.peer_name),
       is_group=COALESCE($7,t.is_group),detected_lang=COALESCE($8,t.detected_lang),updated_at=now()
-    RETURNING id`, [randomUUID(), workspaceId, account, t.peerJid, t.peerPhone, t.peerName, t.isGroup, t.detectedLang]);
+    RETURNING id`, [randomUUID(), workspaceId, account, t.peerJid, isMetaKey(t.peerJid) ? "" : t.peerPhone, t.peerName, t.isGroup, t.detectedLang]);
   return rows[0].id;
 }
 
@@ -184,7 +196,7 @@ export async function sync(user: User, payload: ChatSyncPayload): Promise<ChatSy
 }
 
 type Page = { limit: number; offset: number };
-type ThreadFilter = Page & { memberId?: string; accountId?: string; q: string; needsReply: boolean };
+type ThreadFilter = Page & { platform?: ChatPlatform; memberId?: string; accountId?: string; q: string; needsReply: boolean };
 type ThreadRow = Omit<ChatThread, "customer" | "customerCandidates">;
 
 async function customers() {
@@ -220,7 +232,7 @@ export async function listThreads(user: User, filter: ThreadFilter) {
   }
   const library = await customers();
   const matches = q ? library.filter(c => [c.name, c.phone].some(s => s.toLowerCase().includes(q.toLowerCase()))) : [];
-  const { rows } = await store.pool.query<ThreadRow>(threadSelect + ` AND ($3::uuid IS NULL OR a.id=$3)
+  const { rows } = await store.pool.query<ThreadRow>(threadSelect + platformFilter(filter.platform) + ` AND ($3::uuid IS NULL OR a.id=$3)
     AND (NOT $4 OR t.needs_reply) AND ($5='' OR t.customer_id=ANY($6::text[])
       OR strpos(lower(t.peer_phone),lower($5))>0 OR strpos(lower(t.peer_name),lower($5))>0
       OR strpos(lower(t.last_preview),lower($5))>0)

@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
-  normalizeWhatsAppZoom, normalizeSendTranslateConfig,
+  normalizeWhatsAppZoom, normalizeSendTranslateConfig, normalizeDesktopPlatform,
   isSameOriginUrl, normalizeCertFingerprint, normalizeDesktopBounds, shouldHideNativeOverlay,
 } from './chat-desktop-bridge.ts';
+import {
+  CHAT_PLATFORMS, DEFAULT_CHAT_PLATFORM, chatPlatformOfKey, isChatPlatform, isMetaKey,
+  normalizeChatPlatform, parseMetaPeerKey,
+} from './chat-types.ts';
 
 test('desktop bounds clip within content coordinates without int32 overflow', () => {
   const viewport = {width: 900, height: 700};
@@ -73,5 +77,37 @@ test('desktop send settings require own properties and supported foreign languag
   for (const bad of ['__proto__', 'toString', 'constructor', 'zh', '', 'unknown', null, 1, ['en']]) {
     assert.equal(normalizeSendTranslateConfig({...valid, targetLang: bad}), null);
     assert.equal(normalizeSendTranslateConfig({...valid, tone: bad}), null);
+  }
+});
+
+test('chat platform helpers validate whatsapp and meta keys strictly', () => {
+  assert.deepEqual(CHAT_PLATFORMS, {whatsapp: 'WhatsApp', meta: 'Meta Business'});
+  assert.equal(DEFAULT_CHAT_PLATFORM, 'whatsapp');
+  assert.equal(isChatPlatform('whatsapp'), true);
+  assert.equal(isChatPlatform('meta'), true);
+  for (const bad of ['META', 'facebook', 'zalo', '', null, undefined, 'toString', '__proto__']) {
+    assert.equal(isChatPlatform(bad), false);
+    assert.equal(normalizeDesktopPlatform(bad), null);
+  }
+  assert.equal(normalizeDesktopPlatform('whatsapp'), 'whatsapp');
+  assert.equal(normalizeDesktopPlatform('meta'), 'meta');
+  assert.equal(normalizeChatPlatform(' META '), 'meta');
+  assert.equal(normalizeChatPlatform('unknown'), 'whatsapp');
+  assert.equal(normalizeChatPlatform(null), 'whatsapp');
+
+  assert.equal(isMetaKey('meta:100001234567890'), true);
+  assert.equal(isMetaKey('meta:1298205913382739_100003884558189'), true);
+  assert.equal(isMetaKey('8613800138000@c.us'), false);
+  assert.equal(isMetaKey('meta:'), false);
+  assert.equal(isMetaKey('meta:bad/id'), false);
+  assert.equal(isMetaKey('meta:' + 'a'.repeat(65)), false);
+  assert.equal(chatPlatformOfKey('meta:100001234567890'), 'meta');
+  assert.equal(chatPlatformOfKey('8613800138000@c.us'), 'whatsapp');
+  assert.deepEqual(parseMetaPeerKey('meta:1298205913382739_100003884558189'), {
+    pageId: '1298205913382739',
+    threadFbid: '100003884558189',
+  });
+  for (const bad of ['meta:100003884558189', 'meta:_123', 'meta:123_', 'meta:1_2_3', '8613800@c.us', null]) {
+    assert.equal(parseMetaPeerKey(bad), null);
   }
 });

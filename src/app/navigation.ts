@@ -1,8 +1,27 @@
+import {normalizeChatPlatform, type ChatPlatform} from '../chat-types.ts';
 import {orderSection} from '../orders/disclosure.ts';
 
 export type PrimarySection = 'overview' | 'chat' | 'orders' | 'customers' | 'library' | 'settings';
-export type SubnavKind = 'none' | 'order' | 'library' | 'settings';
+export type SubnavKind = 'none' | 'chat' | 'order' | 'library' | 'settings';
 export type SettingsSectionId = 'companies' | 'templates' | 'members' | 'translation';
+
+export interface ChatPlatformItem {
+  id: ChatPlatform;
+  label: string;
+}
+
+export const chatPlatformItems: readonly ChatPlatformItem[] = [
+  {id: 'whatsapp', label: 'WhatsApp'},
+  {id: 'meta', label: 'Meta Business'},
+];
+
+export function resolveChatPlatform(raw: string | null | undefined): ChatPlatform {
+  return normalizeChatPlatform(raw);
+}
+
+export function chatPlatformPath(platform: ChatPlatform): string {
+  return `/chat?platform=${platform}`;
+}
 
 export interface PrimaryNavItem {
   id: PrimarySection;
@@ -74,6 +93,7 @@ export function resolveSubnavKind(
   options: {hasActiveOrder: boolean; phase2Enabled: boolean},
 ): SubnavKind {
   const path = normalizePath(pathname);
+  if (matchesPrefix(path, '/chat')) return 'chat';
   const orderMatch = path.match(/^\/orders\/([^/]+)/i);
   if (options.hasActiveOrder && orderMatch && orderMatch[1].toLowerCase() !== 'new') return 'order';
   if (options.phase2Enabled && (matchesPrefix(path, '/library') || matchesPrefix(path, '/glossary'))) return 'library';
@@ -91,6 +111,7 @@ export function isOrderLinkedSectionActive(pathname: string, orderId: string, se
 }
 
 export function subnavTitle(kind: Exclude<SubnavKind, 'none'>): string {
+  if (kind === 'chat') return '聊天';
   if (kind === 'order') return '订单导航';
   if (kind === 'library') return '资料库';
   return '系统设置';

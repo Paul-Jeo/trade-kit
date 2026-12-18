@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState, type KeyboardEvent} from 'react';
 import {ArrowSquareIn, CaretDown, CaretUp, Check, Copy, Translate} from '@phosphor-icons/react';
 import type {DesktopFillComposerResult} from '../chat-desktop-bridge';
+import {CHAT_PLATFORMS, type ChatPlatform} from '../chat-types';
 import {Btn, isImeComposing} from '../shared/ui';
 import {evaluateFillComposerResult, getDesktopFillComposer} from './chat-desktop-state';
 import {
@@ -47,6 +48,7 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 }
 
 export function ChatTranslateBar({
+  platform = 'whatsapp',
   threadId,
   peerJid,
   draft,
@@ -62,6 +64,7 @@ export function ChatTranslateBar({
   onTranslate,
   onNotify,
 }: {
+  platform?: ChatPlatform;
   threadId: string;
   peerJid: string;
   draft: ThreadDraftState;
@@ -186,7 +189,7 @@ export function ChatTranslateBar({
     const cleanPeerJid = peerJid.trim();
     if ((!onFillDesktopComposer && !desktopFillFn) || !activeResult || filling) return;
     if (!cleanPeerJid) {
-      onNotify({text: '请先选择 WhatsApp 会话', kind: 'error'});
+      onNotify({text: `请先选择 ${CHAT_PLATFORMS[platform]} 会话`, kind: 'error'});
       return;
     }
     const token: CopyActionToken = {

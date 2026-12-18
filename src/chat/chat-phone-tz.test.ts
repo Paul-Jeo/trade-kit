@@ -180,3 +180,32 @@ test('formatCustomerLocalTime renders accurate local day, 24h time, weekday, and
 
   assert.equal(formatCustomerLocalTime('+63 948 364 9939', new Date('invalid')), null);
 });
+
+test('Meta Business peerJid keys never resolve as phone timezones while CRM customerPhone fallback works', () => {
+  const utcTime = new Date('2026-12-17T01:09:00Z');
+  assert.equal(resolvePhoneTimezone('meta:100001234567890_84908123456'), null);
+  assert.equal(resolvePhoneTimezone('meta:84908123456', {assumeInternational: true}), null);
+  assert.equal(
+    resolveCustomerLocalTimeForChat(
+      {
+        isGroup: false,
+        peerPhone: '',
+        peerJid: 'meta:100001234567890_639483649939',
+      },
+      utcTime,
+    ),
+    null,
+  );
+  assert.equal(
+    resolveCustomerLocalTimeForChat(
+      {
+        isGroup: false,
+        peerPhone: '',
+        peerJid: 'meta:100001234567890_639483649939',
+        customerPhone: '+84 908 123 456',
+      },
+      utcTime,
+    )?.country,
+    '越南',
+  );
+});

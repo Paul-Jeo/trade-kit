@@ -1,9 +1,20 @@
-import {CHAT_TARGET_LANGUAGES, CHAT_TRANSLATE_TONES, type ChatTranslateTone, type WaAccountStatus} from './chat-types.ts';
+import {
+  CHAT_TARGET_LANGUAGES,
+  CHAT_TRANSLATE_TONES,
+  isChatPlatform,
+  type ChatPlatform,
+  type ChatTranslateTone,
+  type WaAccountStatus,
+} from './chat-types.ts';
 
 export const DEFAULT_WHATSAPP_ZOOM = 0.85;
 export const MIN_WHATSAPP_ZOOM = 0.7;
 export const MAX_WHATSAPP_ZOOM = 1.2;
 export type DesktopSendTranslateConfig = {enabled: boolean; targetLang: string; tone: ChatTranslateTone};
+
+export function normalizeDesktopPlatform(raw: unknown): ChatPlatform | null {
+  return isChatPlatform(raw) ? raw : null;
+}
 
 export function normalizeWhatsAppZoom(raw: unknown): number | null {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < MIN_WHATSAPP_ZOOM || raw > MAX_WHATSAPP_ZOOM) return null;
@@ -27,6 +38,7 @@ export function normalizeSendTranslateConfig(raw: unknown): DesktopSendTranslate
 
 export type DesktopRect = {x: number; y: number; width: number; height: number};
 export type DesktopActiveChat = {
+  platform?: ChatPlatform;
   waJid: string;
   peerJid: string;
   peerPhone: string;
@@ -35,8 +47,13 @@ export type DesktopActiveChat = {
   threadId?: string;
 };
 export type DesktopSyncStatus = {
-  waState: 'idle' | 'loading' | 'qr' | 'ready' | 'error' | 'unsupported';
+  platform?: ChatPlatform;
+  waState: 'idle' | 'loading' | 'qr' | 'login' | 'ready' | 'error' | 'unsupported';
   waJid: string;
+  accountName?: string;
+  pageId?: string;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
   accountStatus: WaAccountStatus | 'unregistered' | 'unknown';
   pendingQueue: number;
   pendingMedia: number;
@@ -49,11 +66,13 @@ export type DesktopFillComposerInput = {peerJid?: string; text: string; targetLa
 export type DesktopFillComposerResult = {ok: boolean; reason?: string};
 
 export interface TradeKitDesktopBridge {
-  setWhatsAppLayout(layout: {visible: boolean; bounds: DesktopRect | null}): Promise<void>;
+  setWhatsAppLayout(layout: {visible: boolean; bounds: DesktopRect | null; platform?: ChatPlatform}): Promise<void>;
   getStatus(): Promise<DesktopSyncStatus>;
   refreshSync(): Promise<DesktopSyncStatus>;
   switchSlot(slot: string): Promise<DesktopSyncStatus>;
   addSlot(): Promise<DesktopSyncStatus>;
+  switchPlatform?(platform: ChatPlatform): Promise<DesktopSyncStatus>;
+  navigateHistory?(direction: 'back' | 'forward'): Promise<void>;
   fillComposer(input: DesktopFillComposerInput): Promise<DesktopFillComposerResult>;
   setAutoTranslate(enabled: boolean): Promise<void>;
   setWhatsAppZoom?(zoom: number): Promise<void>;

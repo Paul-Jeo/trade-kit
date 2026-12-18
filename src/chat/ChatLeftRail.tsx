@@ -8,7 +8,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 import type {DesktopSyncStatus} from '../chat-desktop-bridge';
-import type {WaAccount} from '../chat-types';
+import {CHAT_PLATFORMS, isMetaKey, type ChatPlatform, type WaAccount} from '../chat-types';
 import {Btn} from '../shared/ui';
 import {MAX_CHAT_SEARCH_LENGTH} from './chat-client';
 import type {ChatViewMode, DesktopStatusPresentation} from './chat-desktop-state';
@@ -16,6 +16,7 @@ import {avatarToneIndex} from './chat-prefs';
 import {formatAccountOptionLabel, stripJid} from './chat-utils';
 
 export function ChatLeftRail({
+  platform,
   hasDesktopBridge,
   isLiveMode,
   onSwitchChatMode,
@@ -23,6 +24,7 @@ export function ChatLeftRail({
   desktopStatus,
   desktopStatusView,
   desktopBusyAction,
+  liveActionsDisabled = false,
   onSwitchSlot,
   onAddSlot,
   onRefreshLiveSync,
@@ -45,6 +47,7 @@ export function ChatLeftRail({
   threadsCountText,
   onRefreshArchive,
 }: {
+  platform: ChatPlatform;
   hasDesktopBridge: boolean;
   isLiveMode: boolean;
   onSwitchChatMode: (mode: ChatViewMode) => void;
@@ -52,6 +55,7 @@ export function ChatLeftRail({
   desktopStatus: DesktopSyncStatus | null;
   desktopStatusView: DesktopStatusPresentation | null;
   desktopBusyAction: 'refresh' | 'slot' | 'add' | null;
+  liveActionsDisabled?: boolean;
   onSwitchSlot: (slot: string) => void;
   onAddSlot: () => void;
   onRefreshLiveSync: () => void;
@@ -74,6 +78,7 @@ export function ChatLeftRail({
   threadsCountText: string;
   onRefreshArchive: () => void;
 }) {
+  const platformLabel = CHAT_PLATFORMS[platform];
   const pendingTotal =
     (desktopStatus?.pendingQueue ?? 0) + (desktopStatus?.pendingMedia ?? 0);
 
@@ -119,13 +124,13 @@ export function ChatLeftRail({
         <>
           <div className="chat-rail-scroll">
             <div className="chat-rail-section-head">
-              <span className="chat-rail-section-title">WhatsApp</span>
+              <span className="chat-rail-section-title">{platformLabel}</span>
               <button
                 type="button"
                 className="icon-btn chat-rail-add-btn"
-                aria-label="新增 WhatsApp 账号"
+                aria-label={`新增 ${platformLabel} 账号`}
                 title="新增账号"
-                disabled={desktopBusyAction !== null}
+                disabled={desktopBusyAction !== null || liveActionsDisabled}
                 onClick={onAddSlot}
               >
                 <Plus size={14} aria-hidden/>
@@ -137,8 +142,11 @@ export function ChatLeftRail({
                 const isActive = slot === desktopStatusView.slot;
                 const slotTitle = slot === 'primary' ? '主账号' : `账号 ${index + 1}`;
                 const slotInitial = slot === 'primary' ? '主' : String(index + 1);
-                const slotPhone =
+                const accountName = isActive ? (desktopStatus?.accountName?.trim() ?? '') : '';
+                const slotIdText =
                   isActive && desktopStatus?.waJid ? stripJid(desktopStatus.waJid) : '';
+                const slotSubline = accountName || slotIdText;
+                const slotSublineIsMono = !accountName && Boolean(slotIdText);
                 const dotTone = isActive ? desktopStatusView.waTone : 'neutral';
                 return (
                   <li key={slot}>
@@ -146,7 +154,7 @@ export function ChatLeftRail({
                       type="button"
                       className={`chat-slot-item${isActive ? ' is-active' : ''}`}
                       aria-current={isActive ? 'true' : undefined}
-                      disabled={desktopBusyAction !== null}
+                      disabled={desktopBusyAction !== null || liveActionsDisabled}
                       onClick={() => onSwitchSlot(slot)}
                     >
                       <span
@@ -158,9 +166,12 @@ export function ChatLeftRail({
                       </span>
                       <span className="chat-slot-info">
                         <strong className="chat-slot-name">{slotTitle}</strong>
-                        {slotPhone && (
-                          <span className="chat-slot-phone mono" title={slotPhone}>
-                            {slotPhone}
+                        {slotSubline && (
+                          <span
+                            className={`chat-slot-phone${slotSublineIsMono ? ' mono' : ''}`}
+                            title={slotSubline}
+                          >
+                            {slotSubline}
                           </span>
                         )}
                       </span>
@@ -189,7 +200,7 @@ export function ChatLeftRail({
             <Btn
               quiet
               className="chat-rail-sync-btn"
-              disabled={desktopBusyAction !== null}
+              disabled={desktopBusyAction !== null || liveActionsDisabled}
               onClick={onRefreshLiveSync}
             >
               <ArrowClockwise size={13} aria-hidden/>
@@ -279,7 +290,7 @@ export function ChatLeftRail({
                     <label htmlFor="chat-rail-account-select">账号</label>
                     <select
                       id="chat-rail-account-select"
-                      className="chat-filter-select chat-account-select"
+                      className={platform === 'meta' ? 'chat-filter-select' : 'chat-filter-select chat-account-select'}
                       aria-label="按账号筛选"
                       value={selectedAccountId}
                       onChange={e => onSelectAccount(e.target.value)}
@@ -293,9 +304,18 @@ export function ChatLeftRail({
                         </option>
                       ))}
                     </select>
-                    {selectedAccount && (
-                      <code className="chat-selected-jid" title={selectedAccount.waJid}>
-                        {selectedAccount.waJid}
+                    {selectedAccount && (!isMetaKey(selectedAccount.waJid) || !selectedAccount.label.trim()) && (
+                      <code
+                        className="chat-selected-jid"
+                        title={
+                          isMetaKey(selectedAccount.waJid)
+                            ? stripJid(selectedAccount.waJid)
+                            : selectedAccount.waJid
+                        }
+                      >
+                        {isMetaKey(selectedAccount.waJid)
+                          ? stripJid(selectedAccount.waJid)
+                          : selectedAccount.waJid}
                       </code>
                     )}
                   </div>

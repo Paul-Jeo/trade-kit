@@ -2,13 +2,21 @@ import {randomUUID} from 'node:crypto';
 import {existsSync, readFileSync, renameSync, rm, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {
-  normalizeDesktopBounds, isSameOriginUrl, normalizeSendTranslateConfig, normalizeWhatsAppZoom,
+  normalizeDesktopBounds, normalizeDesktopPlatform, isSameOriginUrl, normalizeSendTranslateConfig, normalizeWhatsAppZoom,
 } from '../src/chat-desktop-bridge.ts';
-import {CHAT_TARGET_LANGUAGES} from '../src/chat-types.ts';
+import {CHAT_TARGET_LANGUAGES, isMetaKey} from '../src/chat-types.ts';
 import {loadConfig} from './config.mjs';
-import {guardPage, guardSession, partitionForSlot, registerHandlers, securePreferences, waOrigin} from './boundaries.mjs';
+import {
+  guardPage, guardSession, isMetaRememberableUrl, META_DARK_CSS, metaEntryUrl, partitionForSlot,
+  registerHandlers, securePreferences, waOrigin,
+} from './boundaries.mjs';
 import {LocalQueue, chatClient} from './local-queue.mjs';
 import {runWhatsApp} from './wa-adapter.mjs';
+import {runMeta} from './meta-adapter.mjs';
+
+function runAdapter(ctx, action, data) {
+  return ctx.platform === 'meta' ? runMeta(ctx.page, action, data) : runWhatsApp(ctx.page, action, data);
+}
 
 async function findThread(request, accountId, peerJid, cache) {
   for (let offset = 0; ; offset += 200) {
@@ -31,7 +39,8 @@ function incomingMessages(peerJid, snapshot) {
     && [...m.bodyText].length <= 4000);
 }
 
-function bubbleEntry({peerJid, externalMsgId}, text) {
+function bubbleEntry({peerJid, externalMsgId, bodyText}, text) {
+  if (isMetaKey(peerJid)) return {externalMsgId, bodyText, text};
   return {dataId: 'false_' + peerJid + '_' + externalMsgId, externalMsgId, text};
 }
 
@@ -251,12 +260,15 @@ export class DraftTranslateController {
 
 export async function syncSnapshot(snapshot, queue, request, readMedia, update, cachedAccount = null) {
   const {waJid} = snapshot;
-  const displayPhone = waJid.endsWith('@lid') ? '' : waJid.split('@')[0];
+  const meta = isMetaKey(waJid);
+  const label = snapshot.accountName || '';
+  const displayPhone = meta || waJid.endsWith('@lid') ? '' : waJid.split('@')[0];
   let account = cachedAccount && cachedAccount.waJid === waJid && cachedAccount.status === 'active' && cachedAccount.id
+    && (!meta || !label || cachedAccount.label === label)
     ? cachedAccount : null;
   if (!account) {
     try {
-      ({account} = await request('accounts/register', {waJid, displayPhone}));
+      ({account} = await request('accounts/register', {waJid, displayPhone, ...(meta ? {label} : {})}));
     } catch (error) {
       if (!error.status || error.status >= 500) {
         queue.enqueue(snapshot);
@@ -274,8 +286,9 @@ export async function syncSnapshot(snapshot, queue, request, readMedia, update, 
   return account;
 }
 
-function emptyStatus(slot, slots) {
+function emptyStatus(platform, slot, slots) {
   return {
+    platform, accountName: '', pageId: '', canGoBack: false, canGoForward: false,
     slot, slots, waState: 'loading', waJid: '', accountStatus: 'unregistered',
     pendingQueue: 0, pendingMedia: 0, lastSyncAt: null, lastError: '',
   };
@@ -292,9 +305,27 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     // Missing or damaged preferences use the startup zoom.
   }
   let sendTranslateConfig = {enabled: config.sendTranslate, targetLang: 'follow', tone: 'standard'};
-  const slotFile = join(root, 'slots.json');
-  const slots = existsSync(slotFile) ? JSON.parse(readFileSync(slotFile, 'utf8')) : ['primary'];
-  slots.forEach(partitionForSlot);
+  const slotFiles = {whatsapp: join(root, 'slots.json'), meta: join(root, 'meta-slots.json')};
+  const activeSlotByPlatform = {};
+  const slotsByPlatform = {};
+  for (const [platform, path] of Object.entries(slotFiles)) {
+    const slots = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : ['primary'];
+    slots.forEach(slot => partitionForSlot(slot, platform));
+    slotsByPlatform[platform] = slots;
+    activeSlotByPlatform[platform] = slots[0];
+  }
+  const metaUrlFile = join(root, 'meta-last-urls.json');
+  const metaUrls = {};
+  if (existsSync(metaUrlFile)) {
+    try {
+      const saved = JSON.parse(readFileSync(metaUrlFile, 'utf8'));
+      for (const slot of slotsByPlatform.meta) {
+        if (isMetaRememberableUrl(saved?.[slot])) metaUrls[slot] = saved[slot];
+      }
+    } catch {
+      // A damaged history file should not prevent login.
+    }
+  }
   const tradeKitSession = session.fromPartition('persist:tradekit');
   await guardSession(tradeKitSession, config);
   const win = new BrowserWindow({
@@ -339,8 +370,8 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
 
   function setChat(ctx, chat) {
     if (ctx !== current) return;
-    ctx.chat = chat;
-    broadcast('activeChat', chat);
+    ctx.chat = chat ? {...chat, platform: ctx.platform} : null;
+    broadcast('activeChat', ctx.chat);
   }
 
   function applyZoom(page) {
@@ -349,7 +380,12 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
 
   function observeChat(ctx, snapshot) {
     const {activeChat, waJid = ''} = snapshot;
-    if (ctx.chat?.waJid === activeChat?.waJid && ctx.chat?.peerJid === activeChat?.peerJid && ctx.owner === waJid) return false;
+    if (ctx.chat?.waJid === activeChat?.waJid && ctx.chat?.peerJid === activeChat?.peerJid && ctx.owner === waJid) {
+      if (ctx.platform === 'meta' && activeChat?.peerName && ctx.chat.peerName !== activeChat.peerName) {
+        setChat(ctx, {...ctx.chat, peerName: activeChat.peerName});
+      }
+      return false;
+    }
     if (ctx.owner !== waJid) {
       ctx.drafts.cache.clear();
       ctx.threadsByPeer.clear();
@@ -373,22 +409,26 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       const lang = cachedDetectedLang(ctx.queue, peerJid, snapshot);
       if (lang) ctx.chat.detectedLang = lang;
     }
-    if (entries.length) await runWhatsApp(ctx.page, 'render', {waJid, peerJid, args: [entries]});
+    if (entries.length) await runAdapter(ctx, 'render', {waJid, peerJid, args: [entries]});
   }
 
   async function poll(ctx, verifyAccount = false) {
-    const {page, status, request, controller, forceTranslateIds: forceMsgIds, chat: requestedChat} = ctx;
+    const {status, request, controller, forceTranslateIds: forceMsgIds, chat: requestedChat} = ctx;
     ctx.forceTranslateIds = new Set();
-    const snapshot = await runWhatsApp(page, 'read');
+    const snapshot = await runAdapter(ctx, 'read');
     if (current !== ctx || !snapshot) return;
     const {waState, waJid, activeChat} = snapshot;
-    if (waState !== 'ready' || waJid !== status.waJid) {
+    if (waState !== 'ready' || status.waState !== 'ready' || waJid !== status.waJid) {
       ctx.queue?.close();
       ctx.queue = null;
       ctx.account = null;
       ctx.accountVerifiedAt = 0;
       ctx.threadsByPeer.clear();
-      update(ctx, {...emptyStatus(status.slot, slots), waState, waJid: waJid || ''});
+      update(ctx, {...emptyStatus(ctx.platform, status.slot, status.slots),
+        canGoBack: status.canGoBack, canGoForward: status.canGoForward, waState, waJid: waJid || ''});
+    }
+    if (ctx.platform === 'meta') {
+      update(ctx, {accountName: snapshot.accountName || '', pageId: snapshot.pageId || ''});
     }
     observeChat(ctx, snapshot);
     if (waState !== 'ready') return;
@@ -400,7 +440,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       ? ctx.account : null;
     const account = await syncSnapshot(snapshot, ctx.queue, request, async source => {
       controller.signal.throwIfAborted();
-      const bytes = await runWhatsApp(page, 'media', source);
+      const bytes = await runAdapter(ctx, 'media', source);
       return bytes instanceof ArrayBuffer ? Buffer.from(bytes) : null;
     }, accountStatus => {
       const lastError = accountStatus === 'pending' ? '待管理员审批' : accountStatus === 'disabled' ? '账号已停用' : '';
@@ -408,7 +448,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       update(ctx, {accountStatus, lastError});
     }, reusableAccount);
     if (current !== ctx || ctx.owner !== waJid || !account) return;
-    if (!reusableAccount) {
+    if (account !== reusableAccount) {
       ctx.account = account;
       ctx.accountVerifiedAt = Date.now();
     }
@@ -428,13 +468,13 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       queue: ctx.queue, forceMsgIds,
       onForceFailure: () => broadcast('syncNotice', '消息重译失败，请稍后重试'),
       onUpdate: partial => {
-        if (enabled()) void runWhatsApp(page, 'render', {waJid, peerJid: activeChat.peerJid, args: [partial]}).catch(() => {});
+        if (enabled()) void runAdapter(ctx, 'render', {waJid, peerJid: activeChat.peerJid, args: [partial]}).catch(() => {});
       },
     });
     if (ctx.chat?.threadId && active()) {
       ctx.threadsByPeer.set(activeChat.peerJid, {id: ctx.chat.threadId, detectedLang: ctx.chat.detectedLang || ''});
     }
-    if (enabled()) await runWhatsApp(page, 'render', {waJid, peerJid: activeChat.peerJid, args: [entries]});
+    if (enabled()) await runAdapter(ctx, 'render', {waJid, peerJid: activeChat.peerJid, args: [entries]});
   }
 
   async function refresh(verifyAccount = false) {
@@ -511,7 +551,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     }
     if (current !== ctx || ctx.page.isDestroyed()) return;
     if (!sendTranslateConfig.enabled || ctx.owner !== job.waJid) translatedText = '';
-    await runWhatsApp(ctx.page, 'outgoingResult', {id: job.id, translatedText}).catch(() => {});
+    await runAdapter(ctx, 'outgoingResult', {id: job.id, translatedText}).catch(() => {});
   }
 
   async function heartbeat(ctx, immediate = false) {
@@ -520,7 +560,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     const sendConfig = {...config, targetLangLabel: CHAT_TARGET_LANGUAGES[lang], resolvedLang: lang,
       waJid: ctx.owner, peerJid: ctx.chat?.peerJid, threadId: ctx.chat?.threadId};
     const nativeCommit = typeof ctx.page.selectAll === 'function';
-    const peek = await runWhatsApp(ctx.page, 'peek', {sendConfig, nativeCommit});
+    const peek = await runAdapter(ctx, 'peek', {sendConfig, nativeCommit});
     if (!peek || current !== ctx) return;
     for (const job of peek.outgoing || []) {
       if (job.waJid === peek.waJid) void translateOutgoing(ctx, job);
@@ -537,7 +577,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       if (queuedRetry) void refresh();
       return;
     }
-    if (peek.clearRequest && !switched) {
+    if (ctx.platform === 'whatsapp' && peek.clearRequest && !switched) {
       await clearNativeAndSubmit(ctx, peek.clearRequest);
       return;
     }
@@ -549,7 +589,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       ctx.syncRevision = syncRev;
       ctx.waState = peek.waState;
       if (switched && ctx.running && autoTranslate && ctx.queue?.waJid === peek.waJid) {
-        const snapshot = await runWhatsApp(ctx.page, 'read');
+        const snapshot = await runAdapter(ctx, 'read');
         if (current === ctx && snapshot) await renderCached(ctx, snapshot);
       }
       if (current === ctx) void refresh(elapsed >= 10000);
@@ -601,6 +641,9 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     clearTimeout(ctx.wakeTimer);
     ctx.drafts.cancel();
     ctx.controller.abort();
+    for (const child of ctx.childWindows) {
+      if (!child.isDestroyed()) child.destroy();
+    }
     if (!win.isDestroyed()) win.contentView.removeChildView(ctx.view);
     if (!ctx.page.isDestroyed()) ctx.page.close({waitForBeforeUnload: false});
     if (ctx.running) void ctx.running.finally(() => ctx.queue?.close());
@@ -608,29 +651,39 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
   }
 
   async function hasOutgoing() {
-    if (!current || current.page.isDestroyed()) return false;
-    if (current.page.isLoadingMainFrame()) return true;
-    return runWhatsApp(current.page, 'hasOutgoing').catch(() => true);
+    if (!current || current.page.isDestroyed() || current.status.waState === 'error') return false;
+    const metaUnready = current.platform === 'meta' && !current.owner
+      && ['loading', 'login'].includes(current.status.waState);
+    if (current.page.isLoadingMainFrame()) return !metaUnready;
+    return runAdapter(current, 'hasOutgoing').catch(() => !metaUnready);
   }
 
-  async function switchSlot(slot, add = false) {
+  async function switchSlot(slot, add = false, platform = current?.platform ?? 'whatsapp') {
+    const previous = current;
+    const slots = slotsByPlatform[platform];
     if (!add && !slots.includes(slot)) throw new Error('请选择已有账号分区');
-    const ses = session.fromPartition(partitionForSlot(slot));
-    await guardSession(ses);
+    const meta = platform === 'meta';
+    const ses = meta ? session.fromPartition(partitionForSlot(slot, platform)) : session.fromPartition(partitionForSlot(slot));
+    await guardSession(ses, meta ? {platform} : undefined);
     if (await hasOutgoing()) {
       throw new Error('还有消息待处理，请先完成发送或删除失败记录');
     }
+    if (previous !== current) throw new Error('账号已切换，请重试');
     if (add) {
-      writeFileSync(slotFile, JSON.stringify([...slots, slot]));
+      writeFileSync(slotFiles[platform], JSON.stringify([...slots, slot]));
       slots.push(slot);
     }
+    if (previous && previous.platform !== platform && (!layout?.platform || layout.platform !== platform)) layout = null;
     detach();
+    activeSlotByPlatform[platform] = slot;
     const view = new WebContentsView({webPreferences: {...securePreferences, session: ses}});
     view.setVisible(false);
     const page = view.webContents;
     const controller = new AbortController();
-    const ctx = {view, page, controller, status: emptyStatus(slot, slots), request: chatClient(tradeKitSession,
-      config.tradeKitOrigin, controller.signal)};
+    const ctx = {
+      view, page, platform, childWindows: new Set(), controller, status: emptyStatus(platform, slot, slots),
+      request: chatClient(tradeKitSession, config.tradeKitOrigin, controller.signal),
+    };
     ctx.forceTranslateIds = new Set();
     ctx.threadsByPeer = new Map();
     ctx.account = null;
@@ -639,12 +692,15 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     ctx.drafts = new DraftTranslateController(
       (path, body, signal) => chatClient(tradeKitSession, config.tradeKitOrigin, signal)(path, body),
       payload => {
-        if (current === ctx) void runWhatsApp(page, 'floatingBar', payload).catch(() => ctx.drafts.cancel());
+        if (current === ctx) void runAdapter(ctx, 'floatingBar', payload).catch(() => ctx.drafts.cancel());
       },
     );
     current = ctx;
     applyZoom(page);
-    guardPage(page, waOrigin, () => ctx === current && ctx.visible && win.isVisible());
+    guardPage(page, meta ? {platform, session: ses, onChildWindow(child) {
+      ctx.childWindows.add(child);
+      child.once('closed', () => ctx.childWindows.delete(child));
+    }} : waOrigin, () => ctx === current && ctx.visible && win.isVisible());
     win.contentView.addChildView(view);
     resize();
     setChat(ctx, null);
@@ -653,10 +709,33 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       clearTimeout(ctx.timer);
       ctx.drafts.cancel();
       setChat(ctx, null);
-      update(ctx, {waState: 'error', lastError: 'WhatsApp 加载失败，请重试'});
+      update(ctx, {waState: 'error', lastError: (meta ? 'Meta Business' : 'WhatsApp') + ' 加载失败，请重试'});
     };
     page.on('render-process-gone', failed);
-    page.on('dom-ready', () => applyZoom(page));
+    page.on('dom-ready', () => {
+      applyZoom(page);
+      if (!meta || current !== ctx) return;
+      void page.insertCSS?.(META_DARK_CSS, {cssOrigin: 'user'})?.catch(() => {});
+      void runMeta(page, 'boot', {sendConfig: sendTranslateConfig}).catch(() => {});
+    });
+    if (meta) {
+      const remember = (_event, url = page.getURL(), isMainFrame = true) => {
+        if (current !== ctx || !isMainFrame) return;
+        const history = page.navigationHistory ?? page;
+        update(ctx, {canGoBack: !!history.canGoBack?.(), canGoForward: !!history.canGoForward?.()});
+        if (isMetaRememberableUrl(url) && metaUrls[slot] !== url) {
+          metaUrls[slot] = url;
+          try {
+            writeFileSync(metaUrlFile, JSON.stringify(metaUrls));
+          } catch {
+            broadcast('syncNotice', '未能保存上次访问的主页');
+          }
+        }
+      };
+      page.on('did-navigate', (event, url) => remember(event, url));
+      page.on('did-navigate-in-page', remember);
+      page.on('did-finish-load', remember);
+    }
     page.on('before-input-event', (_event, input) => {
       if (input?.type === 'keyDown' && input.key === 'Enter' && !input.shift && !input.control && !input.alt && !input.meta) {
         wakeSoon(ctx, 12);
@@ -669,7 +748,9 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       void refresh(true);
       void tick(ctx);
     });
-    void page.loadURL(waOrigin).catch(failed);
+    void page.loadURL(meta ? metaUrls[slot] ?? metaEntryUrl : waOrigin).catch(error => {
+      if (!meta || error.code !== 'ERR_ABORTED') failed();
+    });
     return ctx.status;
   }
 
@@ -683,25 +764,45 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
   win.on('focus', () => {
     if (current?.visible && current.timer) void tick(current);
   });
-  await switchSlot(slots[0]);
+  await switchSlot(activeSlotByPlatform.whatsapp);
   registerHandlers(ipcMain, shell, config.tradeKitOrigin, {
     setWhatsAppLayout(value) {
+      if (value?.platform !== undefined && value.visible === true
+        && current && current.platform !== normalizeDesktopPlatform(value.platform)) return;
       layout = value;
       resize();
       broadcast('activeChat', current.chat);
     },
     getStatus: () => current.status,
     refreshSync: () => current.status.waState === 'error' ? switchSlot(current.status.slot) : refresh(true),
-    switchSlot,
+    switchSlot: slot => switchSlot(slot),
+    switchPlatform(input) {
+      const platform = normalizeDesktopPlatform(input);
+      if (!platform) throw new Error('不支持的聊天渠道');
+      if (current?.platform === platform) return current.status;
+      return switchSlot(activeSlotByPlatform[platform], false, platform);
+    },
+    navigateHistory(direction) {
+      if (direction !== 'back' && direction !== 'forward') throw new Error('导航方向无效');
+      if (current?.platform !== 'meta' || current.page.isDestroyed()) return;
+      const {page} = current;
+      const method = direction === 'back' ? 'goBack' : 'goForward';
+      if (page.navigationHistory?.[method]) page.navigationHistory[method]();
+      else page[method]?.();
+    },
     addSlot() {
       return switchSlot(randomUUID(), true);
     },
     async fillComposer(input) {
-      const {page, chat, visible} = current;
+      const ctx = current;
+      const {page, chat, visible} = ctx;
       if (!visible || !chat || typeof input?.text !== 'string' || (input.peerJid !== undefined && input.peerJid !== chat.peerJid)) {
-        return {ok: false, reason: '请确认当前 WhatsApp 会话'};
+        return {ok: false, reason: ctx.platform === 'meta' ? '请确认当前 Meta Business 会话' : '请确认当前 WhatsApp 会话'};
       }
       try {
+        if (ctx.platform === 'meta') {
+          return await runMeta(page, 'fill', {waJid: chat.waJid, peerJid: chat.peerJid, args: [input.text]});
+        }
         if (typeof page.insertText === 'function') {
           const prepared = await runWhatsApp(page, 'prepareFill', {waJid: chat.waJid, peerJid: chat.peerJid, args: [input.text]});
           if (!prepared?.ok) return prepared || {ok: false, reason: '无法填入，请检查当前会话'};
@@ -744,7 +845,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       autoTranslate = enabled;
       if (!enabled) {
         current.forceTranslateIds.clear();
-        if (current.status.waState === 'ready') await runWhatsApp(current.page, 'render', {args: [[], false]});
+        if (current.status.waState === 'ready') await runAdapter(current, 'render', {args: [[], false]});
       }
       if (enabled) await refresh();
     },

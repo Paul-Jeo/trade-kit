@@ -12,12 +12,15 @@ import {
   FileText,
   GearSix,
   Layout,
+  MetaLogo,
   Receipt,
   SquaresFour,
   Translate,
   Users,
+  WhatsappLogo,
   X,
 } from '@phosphor-icons/react';
+import type {ChatPlatform} from '../chat-types';
 import {phase2, phase3, phase4} from '../features';
 import {stageNames} from '../orders/OrderStage';
 import {documentSections, linkedSections, orderProblems, type Section} from '../orders/disclosure';
@@ -27,9 +30,12 @@ import {usePresentationMode} from '../shared/presentation-mode';
 import {useStore} from '../shared/store-context';
 import {
   activePrimarySection,
+  chatPlatformItems,
+  chatPlatformPath,
   isOrderLinkedSectionActive,
   librarySubnavItems,
   primaryNavItems,
+  resolveChatPlatform,
   resolveSettingsSection,
   settingsPath,
   settingsSections,
@@ -119,6 +125,11 @@ function settingIcon(id: SettingsSectionId) {
   return <Translate size={15} aria-hidden/>;
 }
 
+function chatPlatformIcon(id: ChatPlatform) {
+  if (id === 'meta') return <MetaLogo size={15} aria-hidden/>;
+  return <WhatsappLogo size={15} aria-hidden/>;
+}
+
 export function OrderSidebar({
   mobileOpen,
   onClose,
@@ -166,6 +177,7 @@ export function OrderSidebar({
   const isAdmin = user.role === 'admin';
   const settingItems = settingsSections({isAdmin, openAccess});
   const activeSetting = resolveSettingsSection(searchParams.get('section'), {isAdmin, openAccess});
+  const activeChatPlatform = resolveChatPlatform(searchParams.get('platform'));
 
   const sidebarClasses = [
     'app-sidebar',
@@ -286,6 +298,23 @@ export function OrderSidebar({
           </div>
 
           <div className="sub-sidebar-body">
+            {activeSubnav === 'chat' && (
+              <nav className="sub-nav" aria-label="聊天渠道">
+                <div className="nav-group nav-group-top">聊天渠道</div>
+                {chatPlatformItems.map(item => (
+                  <Link
+                    key={item.id}
+                    to={chatPlatformPath(item.id)}
+                    className={activeChatPlatform === item.id ? 'active' : undefined}
+                    aria-current={activeChatPlatform === item.id ? 'page' : undefined}
+                  >
+                    {chatPlatformIcon(item.id)}
+                    <span>{item.label}</span>
+                  </Link>
+                ))}
+              </nav>
+            )}
+
             {activeSubnav === 'order' && currentOrder && (
               <>
                 <Link className="sub-back-link" to="/records">

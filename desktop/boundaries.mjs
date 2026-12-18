@@ -2,17 +2,70 @@ import {X509Certificate} from 'node:crypto';
 import {isSameOriginUrl, normalizeCertFingerprint} from '../src/chat-desktop-bridge.ts';
 
 export const waOrigin = 'https://web.whatsapp.com';
+export const metaOrigin = 'https://business.facebook.com';
+export const metaEntryUrl = metaOrigin + '/?locale=zh';
+export const metaLoginPopupPrefix = metaOrigin + '/business/loginrequest/fb/';
+const images = 'img,video,canvas,svg image,[style*="background-image: url("],[style*="background: url("]';
+const restore = images + ',[data-tk-floating-bar],[data-tk-outbox]';
+export const META_DARK_CSS = '@media (prefers-color-scheme: dark){html{filter:invert(.93) hue-rotate(180deg)!important}'
+  + ':is(' + restore + '){filter:hue-rotate(-180deg) invert(1) contrast(1.163)!important}'
+  + ':is(' + restore.replace('svg image,', '') + ') :is(' + images + '){filter:none!important}}';
+
+function secureHost(url, websocket = false) {
+  if (typeof url !== 'string') return '';
+  try {
+    const u = new URL(url);
+    return !u.username && !u.password && !u.port && (u.protocol === 'https:' || (websocket && u.protocol === 'wss:'))
+      ? u.hostname : '';
+  } catch {
+    return '';
+  }
+}
+
+export function isAllowedMetaLoginPopupUrl(url) {
+  return secureHost(url) === 'business.facebook.com'
+    && new URL(url).pathname.startsWith('/business/loginrequest/fb/');
+}
+
+export function isMetaMainFrameUrl(url) {
+  return ['business.facebook.com', 'www.facebook.com', 'm.facebook.com', 'facebook.com', 'www.messenger.com',
+    'messenger.com', 'accountscenter.facebook.com', 'auth.meta.com'].includes(secureHost(url));
+}
+
+export function isMetaInPlaceUrl(url) {
+  return /(^|\.)(facebook|messenger)\.com$/.test(secureHost(url));
+}
+
+export function isMetaRememberableUrl(url) {
+  return isSameOriginUrl(url, metaOrigin) && !/^\/(business\/login|login)/.test(new URL(url).pathname);
+}
+
+export function allowedMetaRequest({url, resourceType}) {
+  if (typeof url !== 'string') return false;
+  if (resourceType === 'mainFrame') return isMetaMainFrameUrl(url);
+  if (url.startsWith('blob:')) return isMetaMainFrameUrl(url.slice(5));
+  if (url.startsWith('data:')) return ['image', 'media', 'font'].includes(resourceType);
+  if (url === 'about:blank') return resourceType === 'subFrame';
+  const host = secureHost(url, true);
+  return ['facebook.com', 'fbcdn.net', 'facebook.net', 'messenger.com', 'fbsbx.com', 'meta.com']
+    .some(domain => host === domain || host.endsWith('.' + domain));
+}
+
+export function allowedPlatformRequest(platform, request) {
+  return platform === 'meta' ? allowedMetaRequest(request) : platform === 'whatsapp' && allowedWhatsAppRequest(request);
+}
 export const securePreferences = Object.freeze({
   sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInWorker: false,
   nodeIntegrationInSubFrames: false, webSecurity: true, webviewTag: false, allowRunningInsecureContent: false,
   devTools: false, navigateOnDragDrop: false, safeDialogs: true, spellcheck: false,
 });
 
-export function partitionForSlot(slot) {
-  if (typeof slot !== 'string' || !/^(primary|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})$/.test(slot)) {
+export function partitionForSlot(slot, platform = 'whatsapp') {
+  if (!['whatsapp', 'meta'].includes(platform) || typeof slot !== 'string'
+    || !/^(primary|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})$/.test(slot)) {
     throw new Error('账号分区无效');
   }
-  return 'persist:wa-' + slot;
+  return (platform === 'meta' ? 'persist:meta-' : 'persist:wa-') + slot;
 }
 
 export function verifyPinnedCertificate({hostname, certificate, pinnedHost, pinnedSha256}) {
@@ -63,7 +116,7 @@ export function guardSession(ses, config) {
   ses.setPermissionCheckHandler(() => false);
   ses.setDevicePermissionHandler(() => false);
   ses.setDisplayMediaRequestHandler((_request, answer) => answer({}));
-  if (config) {
+  if (config?.tradeKitOrigin || config?.tradeKitHost) {
     const {tradeKitHost, pinnedCertSha256, tradeKitOrigin} = config;
     ses.setCertificateVerifyProc(({hostname, certificate}, answer) => {
       answer(verifyPinnedCertificate({hostname, certificate, pinnedHost: tradeKitHost, pinnedSha256: pinnedCertSha256}));
@@ -75,13 +128,13 @@ export function guardSession(ses, config) {
   }
   const agent = ses.getUserAgent().match(/^(Mozilla\/5\.0 .+?\(KHTML, like Gecko\)) .*?(Chrome\/[\d.]+).*?(Safari\/[\d.]+)/);
   if (agent) ses.setUserAgent(agent.slice(1).join(' '));
-  ses.webRequest.onBeforeRequest((request, answer) => answer({cancel: !allowedWhatsAppRequest(request)}));
+  ses.webRequest.onBeforeRequest((request, answer) => answer({cancel: !allowedPlatformRequest(config?.platform ?? 'whatsapp', request)}));
   return ses.setProxy({mode: 'system'});
 }
 
-export function guardPage(page, origin, visible) {
+function guardNavigation(page, allowed) {
   const navigation = event => {
-    if (event.isMainFrame !== false && !isSameOriginUrl(event.url, origin)) event.preventDefault();
+    if (event.isMainFrame !== false && !allowed(event.url)) event.preventDefault();
   };
   page.on('will-navigate', navigation);
   page.on('will-redirect', navigation);
@@ -90,20 +143,44 @@ export function guardPage(page, origin, visible) {
     event.preventDefault();
     answer('');
   });
-  page.setWindowOpenHandler(() => ({action: 'deny'}));
+}
+
+export function guardPage(page, origin, visible) {
+  const meta = origin === metaOrigin || origin?.platform === 'meta';
+  const allowed = meta ? isMetaMainFrameUrl : url => isSameOriginUrl(url, origin);
+  const ses = origin?.session ?? page.session;
+  guardNavigation(page, allowed);
+  page.setWindowOpenHandler(({url} = {}) => {
+    if (meta && isAllowedMetaLoginPopupUrl(url)) {
+      return {action: 'allow', overrideBrowserWindowOptions: {
+        width: 1000, height: 760, autoHideMenuBar: true, minimizable: true,
+        webPreferences: {...securePreferences, ...(ses ? {session: ses} : {})},
+      }};
+    }
+    if (meta && isMetaInPlaceUrl(url)) {
+      try { void page.loadURL?.(url)?.catch?.(() => {}); } catch {}
+    }
+    return {action: 'deny'};
+  });
+  if (meta) page.on('did-create-window', child => {
+    guardNavigation(child.webContents, allowed);
+    child.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
+    // The session's download handler below permits only the parent as sender.
+    origin.onChildWindow?.(child);
+  });
   const download = (event, item, sender) => {
     const chain = item.getURLChain();
     const valid = url => {
-      if (url.startsWith('blob:')) return isSameOriginUrl(url.slice(5), origin);
+      if (url.startsWith('blob:')) return allowed(url.slice(5));
+      if (meta) return url.startsWith('https:') && allowedMetaRequest({url});
       return origin === waOrigin ? url.startsWith('https:') && allowedWhatsAppRequest({url}) : isSameOriginUrl(url, origin);
     };
-    if (!visible() || sender !== page || !isSameOriginUrl(page.getURL(), origin) || !chain.length || !chain.every(valid)) {
+    if (!visible() || sender !== page || !allowed(page.getURL()) || !chain.length || !chain.every(valid)) {
       event.preventDefault();
       return;
     }
     item.setSaveDialogOptions({title: '保存附件', buttonLabel: '保存到本机'});
   };
-  const ses = page.session;
   ses.on('will-download', download);
   page.once('destroyed', () => ses.removeListener('will-download', download));
 }

@@ -1,8 +1,12 @@
 import {
+  CHAT_PLATFORMS,
   CHAT_TARGET_LANGUAGES,
+  isMetaKey,
+  parseMetaPeerKey,
   type ChatCustomer,
   type ChatMediaItem,
   type ChatMessage,
+  type ChatPlatform,
   type ChatTargetLanguage,
   type ChatThread,
   type WaAccount,
@@ -122,7 +126,17 @@ export function formatMessageTime(iso: string | null | undefined, now = new Date
 
 export function stripJid(jid: string | null | undefined): string {
   if (!jid) return '';
-  return jid.trim().replace(/@(?:s\.whatsapp\.net|c\.us|g\.us|lid)$/i, '');
+  const trimmed = jid.trim();
+  if (isMetaKey(trimmed)) {
+    const parsed = parseMetaPeerKey(trimmed);
+    if (parsed) return parsed.threadFbid;
+    return trimmed.replace(/^meta:/i, '');
+  }
+  return trimmed.replace(/@(?:s\.whatsapp\.net|c\.us|g\.us|lid)$/i, '');
+}
+
+export function chatPlatformLabel(platform: ChatPlatform): string {
+  return CHAT_PLATFORMS[platform];
 }
 
 export function pendingAccounts(accounts: readonly WaAccount[]): WaAccount[] {
@@ -145,6 +159,14 @@ export function accountSelfReportedInfo(account: Pick<WaAccount, 'label' | 'disp
 export function accountDisplayLabel(account: Pick<WaAccount, 'label' | 'displayPhone' | 'waJid'>): string {
   const jid = account.waJid.trim();
   const self = accountSelfReportedInfo(account);
+  if (isMetaKey(jid)) {
+    const label = account.label.trim();
+    const cleanId = stripJid(jid);
+    if (label) {
+      return cleanId && cleanId !== label ? `${label} · ${cleanId}` : label;
+    }
+    return cleanId || self || '未命名账号';
+  }
   if (jid && self && self !== jid) return `${jid} · ${self}`;
   return jid || self || '未命名账号';
 }
@@ -154,11 +176,21 @@ export function formatAccountOptionLabel(
   options: {includeMemberName?: boolean} = {},
 ): string {
   const jid = account.waJid.trim();
-  const self = accountSelfReportedInfo(account);
   const parts: string[] = [];
-  if (jid) parts.push(jid);
-  if (options.includeMemberName && account.memberName.trim()) parts.push(account.memberName.trim());
-  if (self && self !== jid) parts.push(self);
+  if (isMetaKey(jid)) {
+    const label = account.label.trim();
+    const cleanId = stripJid(jid);
+    if (label) parts.push(label);
+    if (options.includeMemberName && account.memberName.trim()) parts.push(account.memberName.trim());
+    if (cleanId && cleanId !== label) parts.push(cleanId);
+    const phone = account.displayPhone.trim();
+    if (phone && phone !== label && phone !== cleanId) parts.push(phone);
+  } else {
+    const self = accountSelfReportedInfo(account);
+    if (jid) parts.push(jid);
+    if (options.includeMemberName && account.memberName.trim()) parts.push(account.memberName.trim());
+    if (self && self !== jid) parts.push(self);
+  }
   const base = parts.join(' · ') || '未命名账号';
   return account.status !== 'active' ? `${base}（${accountStatusLabel(account.status)}）` : base;
 }
