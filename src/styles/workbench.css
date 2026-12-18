@@ -1,5 +1,5 @@
 /* Quotation workspace: scoped so the existing document/template styles stay intact. */
-.workbench-shell { --blue:var(--brand, #1d4ed8); --ink:var(--ink, #0d253d); --muted:var(--muted, #5c687a); --border:var(--border, #e3e8ee); background:var(--bg, #f6f8fb); overflow-x:clip; }
+.workbench-shell { --blue:var(--brand, #2563eb); background:var(--bg, #f8f9fb); overflow-x:clip; }
 .workbench-shell .main-shell {margin-left:188px; min-height:100dvh;}
 .app-sidebar {position:fixed;top:0;left:0;bottom:0;width:188px;z-index:30;display:flex;flex-direction:column;background:#fff;border-right:1px solid var(--border);padding:18px 12px;}
 .app-wordmark {font-size:18px;font-weight:650;color:#202020;letter-spacing:.3px;white-space:nowrap;padding:0 10px 20px;}
@@ -208,13 +208,13 @@
 /* Application review: readable secondary text and consistent action surfaces. */
 .workbench-shell .page-heading p,.workbench-shell .template-card-info>p,.workbench-shell .soft-note,
 .workbench-shell .form-field small,.workbench-shell .settings-save>span,.workbench-shell .table-footer,
-.workbench-shell .back-link {color:#606060;font-size:12px;}
+.workbench-shell .back-link {color:var(--muted);font-size:12px;}
 .workbench-shell .row-actions .btn,.workbench-shell .search input {font-size:12px;}
-.workbench-shell .badge {font-size:11px;color:#555;background:#ececec;}
-.workbench-shell .badge.green {color:#246344;background:#e8f2ec;}
-.workbench-shell .currency-chip,.workbench-shell .template-meta>span {color:#606060;font-size:11px;}
-.workbench-shell input::placeholder,.workbench-shell textarea::placeholder {color:#707070;opacity:1;}
-.workbench-shell .panel>p {font-size:13px;line-height:1.65;color:#555;}
+.workbench-shell .badge {font-size:11px;color:var(--ink-2);background:var(--surface-muted);}
+.workbench-shell .badge.green {color:var(--ok);background:var(--ok-soft);}
+.workbench-shell .currency-chip,.workbench-shell .template-meta>span {color:var(--muted);font-size:11px;}
+.workbench-shell input::placeholder,.workbench-shell textarea::placeholder {color:var(--muted);opacity:.85;}
+.workbench-shell .panel>p {font-size:13px;line-height:1.65;color:var(--ink-2);}
 .template-company-details {margin-bottom:16px;background:#ececec;border-radius:3px;}
 .template-company-details>summary {padding:13px 16px;cursor:pointer;font-size:13px;color:#444;}
 .template-company-details .panel {margin:0;}
@@ -243,7 +243,7 @@
 .live-translation .live-paper-scroll {overflow:auto;}
 @media(max-width:760px){.live-translation .live-pdf{min-height:0;}}
 /* Authentication belongs to Trade Kit, with the same restrained application palette. */
-.account-screen {--blue:var(--brand, #1d4ed8);--ink:var(--ink, #0d253d);--muted:var(--muted, #5c687a);--border:var(--border, #e3e8ee);background:var(--bg, #f6f8fb);color:var(--ink, #0d253d);}
+.account-screen {--blue:var(--brand, #2563eb);background:var(--bg, #f8f9fb);color:var(--ink, #0f172a);}
 .account-screen .account-card {border:0;border-radius:4px;box-shadow:none;}
 .account-screen .account-brand {color:#202020;}
 .account-screen .account-brand span,.account-screen .account-card>p {color:#606060;}
@@ -253,7 +253,7 @@
 .live-translation .embedded>.panel:has(.translation-fields) {display:flex;flex-direction:column;flex:1;min-height:0;max-height:none;overflow:hidden;}
 .live-translation .embedded .translation-fields {flex:1;min-height:0;max-height:none;}
 .live-translation .embedded .row-actions {flex-shrink:0;}
-.workbench-shell .required {color:#b52c24;}
+.workbench-shell .required {color:var(--danger);}
 .workbench-group-footer strong {color:#c32a21;}
 .workbench-shell .workbench-add {color:#3d3d3d;background:#f3f3f3;border-color:#c9c9c9;font-size:12px;}
 .workbench-shell .remove-image.btn {color:#fff;}
@@ -383,7 +383,7 @@
 .packing-entry input {width:100%;min-width:56px;}
 .packing-entry td[data-field="name"] input {min-width:110px;}
 .packing-entry input::placeholder {color:#555;}
-.known-vi {display:block;margin:-6px 0 10px;font-size:12px;color:#39775b;}
+.known-vi {display:block;margin:-4px 0 8px;font-size:12px;color:var(--ok);}
 .contract-note {margin-top:14px;padding:10px 12px;background:#fff8e6;border:1px solid #f0dca8;font-size:12px;line-height:1.7;color:#5c4a1a;}
 .generate-rows {max-height:50vh;overflow:auto;margin:6px 0 12px;}
 .generate-rows fieldset {border:1px solid var(--border);padding:8px 12px;margin:0 0 10px;}
@@ -441,7 +441,7 @@
 .order-steps li {min-width:0;}
 .order-steps button {white-space:nowrap;}
 .product-card {background:#fff;border:1px solid var(--border);border-radius:6px;padding:14px 16px;margin-bottom:12px;}
-.product-card.quote-only {background:#fafafa;}
+.product-card.quote-only {background:var(--surface-2);}
 .product-card-head {display:flex;align-items:center;gap:12px;margin-bottom:10px;}
 .product-card-head .row-actions {margin-left:auto;}
 .check-field.inline {margin:0;font-size:12px;color:#444;}
@@ -467,8 +467,7 @@
 .nav-group {font-size:11px;color:#8a8a8a;letter-spacing:.5px;padding:14px 10px 6px;}
 .app-sidebar nav>a {height:34px;}
 .nav-step {display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:#efefef;font-size:11px;color:#555;flex:none;}
-.app-sidebar nav>a.active .nav-step {background:#202020;color:#fff;}
-.app-sidebar .nav-count {margin-left:auto;background:#fff1e0;color:#8a4b0f;border-radius:9px;min-width:18px;padding:0 6px;font-size:11px;line-height:18px;text-align:center;}
+.app-sidebar nav>a.active .nav-step {background:var(--brand);color:#fff;}
 .sidebar-order {margin:14px 0 0;padding:10px;background:#f5f5f5;border-radius:6px;display:flex;flex-direction:column;gap:2px;font-size:12px;}
 .sidebar-order small {color:#8a8a8a;font-size:11px;}
 .sidebar-order span {color:#555;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
@@ -505,7 +504,7 @@
 .order-record-line>span {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .order-record-title>span:last-child {flex:1;}
 .order-heading-info {flex:1 1 340px;min-width:0;max-width:100%;}
-.order-heading-info .workbench-title h1 {flex-shrink:0;overflow:visible;text-overflow:clip;}
+.order-heading-info .workbench-title h1 {flex-shrink:1;min-width:0;overflow:hidden;text-overflow:ellipsis;}
 .order-heading-info .order-customer {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .order-heading-info .saved-label,.order-heading-info .pending-label {flex-shrink:0;white-space:nowrap;}
 .order-heading-info .order-label {display:block;margin-top:8px;}
@@ -558,8 +557,8 @@
 .order-preview-translate-action:not(:empty) {padding:0 20px 16px;}
 
 .auto-textarea, .numbered-terms .auto-textarea {min-height:40px;height:auto;resize:none;overflow:hidden;line-height:20px;padding:9px 12px;box-sizing:border-box;}
-.required-doc {color:#777;font-size:11px;margin-left:6px;font-weight:400;}
-.required-error {color:#b73b34;}
+.required-doc {color:var(--muted);font-size:11px;margin-left:6px;font-weight:400;}
+.required-error {color:var(--danger);font-size:11.5px;font-weight:500;}
 .preview-language {display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
 .preview-language select {width:auto;padding:5px 24px 5px 8px;min-height:30px;}
 .translation-compact {display:contents;}

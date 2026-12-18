@@ -1,4 +1,4 @@
-/* ===== 统一控件：按钮、输入框、图标按钮（带苹果级按压微缩放） ===== */
+/* ===== 统一控件语言：按钮、输入框、图标按钮（克制、高对比、一致尺寸） ===== */
 button, input, select, textarea, a {
   transition:
     background-color var(--t-press) linear,
@@ -19,7 +19,7 @@ button, input, select, textarea, a {
   color: var(--ink);
   font-size: 13px;
   font-weight: 500;
-  box-shadow: 0 1px 1px rgba(0, 0, 0, .03);
+  box-shadow: none;
 }
 .btn:hover:not(:disabled),
 .workbench-shell .btn:hover:not(:disabled) {
@@ -28,24 +28,29 @@ button, input, select, textarea, a {
 }
 .btn:active:not(:disabled),
 .workbench-shell .btn:active:not(:disabled) {
-  transform: scale(.97);
+  transform: scale(.98);
   transition-duration: var(--t-press);
 }
 
 .btn.primary,
 .workbench-shell .btn.primary,
 .account-screen .btn.primary {
-  background: var(--brand);
+  background: var(--brand-btn-bg);
   border-color: transparent;
   border-radius: var(--r-sm);
-  color: #ffffff;
-  box-shadow: 0 1px 2px rgba(29, 78, 216, .20);
+  color: var(--brand-btn-fg);
+  box-shadow: none;
 }
 .btn.primary:hover:not(:disabled),
 .workbench-shell .btn.primary:hover:not(:disabled),
 .account-screen .btn.primary:hover:not(:disabled) {
-  background: var(--brand-hover);
+  background: var(--brand-btn-hover);
   border-color: transparent;
+}
+.btn.primary:disabled,
+.workbench-shell .btn.primary:disabled,
+.account-screen .btn.primary:disabled {
+  opacity: .56;
 }
 
 .btn.quiet,
@@ -77,7 +82,7 @@ button, input, select, textarea, a {
 .workbench-shell .icon-btn {
   width: 30px;
   height: 30px;
-  border-radius: 7px;
+  border-radius: var(--r-sm);
   color: var(--muted);
 }
 .icon-btn:hover:not(:disabled),
@@ -87,20 +92,25 @@ button, input, select, textarea, a {
 }
 .icon-btn:active:not(:disabled),
 .workbench-shell .icon-btn:active:not(:disabled) {
-  transform: scale(.92);
+  transform: scale(.94);
 }
 
-/* 输入框统一质感（清透底面 + 品牌金融蓝柔和聚焦环） */
+/* 输入框统一质感（静息浅灰底 + 聚焦白底蓝环） */
 input, select, textarea,
 .workbench-form .form-field input,
 .workbench-form .form-field select,
 .order-label,
 .paste-area,
 .glossary-edit textarea {
-  background: var(--surface-2);
+  background: var(--surface);
   color: var(--ink);
   border: 1px solid var(--sep-strong);
   border-radius: var(--r-sm);
+}
+.form-field input:not([type="checkbox"]):not([type="radio"]),
+.form-field select {
+  height: 34px;
+  padding: 6px 10px;
 }
 select,
 select option {
@@ -109,12 +119,24 @@ select option {
 }
 input::placeholder, textarea::placeholder {
   color: var(--muted);
-  opacity: .75;
+  opacity: .85;
 }
 input:hover:not(:disabled):not([readonly]),
 select:hover:not(:disabled),
 textarea:hover:not(:disabled) {
-  border-color: var(--muted);
+  border-color: color-mix(in srgb, var(--sep-strong) 55%, var(--muted));
+}
+input:focus-visible, select:focus-visible, textarea:focus-visible,
+.account-screen input:focus-visible,
+.workbench-form .form-field input:focus-visible,
+.workbench-form .form-field select:focus-visible,
+.order-label:focus-visible,
+.paste-area:focus-visible,
+.glossary-edit textarea:focus-visible {
+  background: var(--surface);
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-ring);
+  outline: none;
 }
 input:focus, select:focus, textarea:focus,
 .account-screen input:focus,
@@ -135,14 +157,15 @@ input[readonly] {
   border-color: var(--sep);
 }
 
-/* 订单搜索框与资料库搜索框（修复原无焦点框问题） */
+/* 统一搜索框高度与聚焦态 */
 .search,
 .library-search {
-  background: var(--surface-2);
+  background: var(--surface);
   border: 1px solid var(--sep-strong);
   border-radius: var(--r-sm);
   padding: 0 10px;
-  min-height: 34px;
+  min-height: 32px;
+  height: 32px;
   color: var(--muted);
 }
 .search:focus-within,
@@ -157,6 +180,7 @@ input[readonly] {
   border: 0;
   box-shadow: none;
   color: var(--ink);
+  height: 100%;
 }
 .search input:focus,
 .library-search input:focus {
@@ -164,7 +188,7 @@ input[readonly] {
   box-shadow: none;
 }
 
-/* 紧凑 ? 悬浮说明（Portal 定位防裁切，高对比度 ≥ 12:1，1px 轻边框） */
+/* 紧凑 ? 悬浮说明（Portal 定位防裁切，高对比度 ≥ 12:1） */
 .help-tip {
   display: inline-flex;
   align-items: center;
