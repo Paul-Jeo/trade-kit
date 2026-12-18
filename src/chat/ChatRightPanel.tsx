@@ -3,21 +3,13 @@ import {Link} from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowSquareIn,
-  ArrowSquareOut,
-  ArrowsLeftRight,
-  ChatCenteredText,
   Check,
   Copy,
-  EnvelopeSimple,
-  Globe,
-  LinkBreak,
   LinkSimple,
-  MapPin,
   Minus,
   Moon,
   Phone,
   Plus,
-  PlusCircle,
   Sun,
   Trash,
   UserPlus,
@@ -38,8 +30,10 @@ import {
   type ChatThread,
 } from '../chat-types';
 import type {Language} from '../domain';
-import {phase3} from '../features';
+import {usePresentationMode} from '../shared/presentation-mode';
 import {Btn, isImeComposing} from '../shared/ui';
+import {clearSavedAiDrafts} from './ChatAiReviewModal';
+import {ChatCrmSection} from './ChatCrmSection';
 import {
   desktopActiveChatDisplayTitle,
   desktopActiveChatKey,
@@ -103,7 +97,7 @@ const COPILOT_QUICK_INTENTS = [
 ] as const;
 
 type InspectorTab = 'contact' | 'copilot';
-type AccordionKey = 'orders' | 'translate' | 'quickReplies' | 'session';
+type AccordionKey = 'orders' | 'quickReplies' | 'settings';
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -253,12 +247,12 @@ export function ChatRightPanel({
   onNotify: (toast: {text: string; kind?: 'info' | 'success' | 'error'}) => void;
 }) {
   const platformLabel = CHAT_PLATFORMS[platform];
+  const {clientMode} = usePresentationMode();
   const [activeTab, setActiveTab] = useState<InspectorTab>('contact');
   const [openAccordions, setOpenAccordions] = useState<Record<AccordionKey, boolean>>({
     orders: false,
-    translate: false,
     quickReplies: false,
-    session: false,
+    settings: false,
   });
   const [copiedKey, setCopiedKey] = useState('');
   const [copiedFieldKey, setCopiedFieldKey] = useState('');
@@ -398,10 +392,14 @@ export function ChatRightPanel({
     setNoteExpanded(false);
   }, [threadId, linkedCustomerId]);
 
+  useEffect(() => {
+    if (clientMode) clearSavedAiDrafts();
+  }, [clientMode]);
+
   useLayoutEffect(() => {
     const el = noteRef.current;
-    if (!linkedNote || !el || activeTab !== 'contact' || !openAccordions.session) {
-      if (!linkedNote) setNoteOverflows(false);
+    if (!linkedNote || clientMode || !el || activeTab !== 'contact' || !openAccordions.settings) {
+      if (!linkedNote || clientMode) setNoteOverflows(false);
       return;
     }
     const measure = () => {
@@ -414,7 +412,7 @@ export function ChatRightPanel({
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [threadId, linkedCustomerId, linkedNote, noteExpanded, activeTab, openAccordions.session]);
+  }, [threadId, linkedCustomerId, linkedNote, clientMode, noteExpanded, activeTab, openAccordions.settings]);
 
   function toggleAccordion(key: AccordionKey) {
     setOpenAccordions(prev => ({...prev, [key]: !prev[key]}));
@@ -701,15 +699,25 @@ export function ChatRightPanel({
   const effectiveAccountDisplay =
     effectiveAccountName || formatAccountIdentifier(rawAccountJid);
   const translateSummary = formatTranslateSettingsSummary(chatPrefs, showTranslations);
+  const translateShortSummary = showTranslations && chatPrefs.sendRealtimeTranslate
+    ? '双向译开'
+    : showTranslations
+      ? '收译开'
+      : chatPrefs.sendRealtimeTranslate
+        ? '发译开'
+        : '翻译已关';
   const translateDurationText = formatTranslateDuration(lastTranslateMs);
   const ordersSummary = linkedCustomer
     ? linkedCustomer.recentOrders.length > 0
       ? `${linkedCustomer.recentOrders.length} 笔`
       : '暂无'
     : '暂无';
-  const sessionSummary = linkedNote
-    ? '有备注'
-    : thread?.memberName || (effectiveAccountDisplay ? '已同步' : '暂无');
+  const settingsSummary = linkedNote && !clientMode
+    ? `${translateShortSummary} · 有备注`
+    : translateShortSummary;
+  const settingsSummaryTitle = linkedNote && !clientMode
+    ? `${translateSummary} · 有备注`
+    : translateSummary;
 
   const profileName = linkedCustomer?.name
     ? linkedCustomer.name
@@ -729,161 +737,8 @@ export function ChatRightPanel({
 
   const narrowTitle = profileName || '客户与助手';
 
-  const renderAccordions = () => (
-    <div className="chat-rp-accordions">
-      {/* 1. 近期订单 */}
-      <div className="chat-accordion">
-        <button
-          type="button"
-          className="chat-accordion-trigger"
-          aria-expanded={openAccordions.orders}
-          onClick={() => toggleAccordion('orders')}
-        >
-          <span className="chat-accordion-title">近期订单</span>
-          <span className="chat-accordion-summary">{ordersSummary}</span>
-          <span className="chat-accordion-icon" aria-hidden>
-            {openAccordions.orders ? <Minus size={14}/> : <Plus size={14}/>}
-          </span>
-        </button>
-        {openAccordions.orders && (
-          <div className="chat-accordion-body">
-            {linkedCustomer && linkedCustomer.recentOrders.length > 0 ? (
-              <ul className="chat-rp-order-list">
-                {linkedCustomer.recentOrders.slice(0, 3).map(order => {
-                  const stage = orderStagePresentation(order.stage);
-                  const dateText = formatOrderDate(order.updated);
-                  return (
-                    <li key={order.id} className="chat-rp-order-item">
-                      <div className="chat-rp-order-top">
-                        <Link
-                          to={orderTargetPath(order)}
-                          className="chat-rp-order-link mono"
-                          title={order.number || order.id}
-                        >
-                          {order.number || '未编号'}
-                        </Link>
-                        <span className={`crm-pill-sm is-${stage.tone}`}>{stage.label}</span>
-                      </div>
-                      <div className="chat-rp-order-bottom">
-                        <span className="chat-rp-order-meta">
-                          {dateText}
-                          {order.itemCount > 0 ? ` · ${order.itemCount} 项` : ''}
-                        </span>
-                        <span className="chat-rp-order-amount">
-                          {order.total ? `${order.currency} ${order.total}` : `${order.currency} —`}
-                        </span>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : (
-              <p className="chat-rp-empty-line">
-                {isThreadLinked ? '暂无历史订单' : '关联客户后展示近期订单'}
-              </p>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* 2. 翻译设置 */}
-      <div className="chat-accordion">
-        <button
-          type="button"
-          className="chat-accordion-trigger"
-          aria-expanded={openAccordions.translate}
-          onClick={() => toggleAccordion('translate')}
-        >
-          <span className="chat-accordion-title">翻译设置</span>
-          <span className="chat-accordion-summary" title={translateSummary}>
-            {translateSummary}
-          </span>
-          <span className="chat-accordion-icon" aria-hidden>
-            {openAccordions.translate ? <Minus size={14}/> : <Plus size={14}/>}
-          </span>
-        </button>
-        {openAccordions.translate && (
-          <div className="chat-accordion-body chat-rp-pref-list">
-            <div className="chat-rp-pref-row">
-              <span className="chat-rp-pref-label">接收消息实时翻译</span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={showTranslations}
-                aria-label="接收消息实时翻译"
-                className={`chat-switch${showTranslations ? ' is-on' : ''}`}
-                onClick={onToggleShowTranslations}
-              >
-                <span className="chat-switch-thumb"/>
-              </button>
-            </div>
-
-            <div className="chat-rp-pref-row">
-              <span className="chat-rp-pref-label">发送消息实时翻译（回车译发）</span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={chatPrefs.sendRealtimeTranslate}
-                aria-label="发送消息实时翻译（回车译发）"
-                className={`chat-switch${chatPrefs.sendRealtimeTranslate ? ' is-on' : ''}`}
-                onClick={() =>
-                  onUpdateChatPrefs({sendRealtimeTranslate: !chatPrefs.sendRealtimeTranslate})
-                }
-              >
-                <span className="chat-switch-thumb"/>
-              </button>
-            </div>
-
-            <label className="chat-rp-pref-row">
-              <span className="chat-rp-pref-label">默认发送语种</span>
-              <select
-                className="chat-rp-pref-select"
-                value={chatPrefs.defaultSendLang}
-                onChange={e =>
-                  onUpdateChatPrefs({
-                    defaultSendLang: e.target.value as ChatDefaultSendLang,
-                  })
-                }
-              >
-                <option value="follow">跟随客户语种</option>
-                {CHAT_FOREIGN_LANGUAGE_OPTIONS.map(option => (
-                  <option key={option.code} value={option.code}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="chat-rp-pref-row">
-              <span className="chat-rp-pref-label">翻译语气</span>
-              <select
-                className="chat-rp-pref-select"
-                value={chatPrefs.translateTone}
-                onChange={e =>
-                  onUpdateChatPrefs({
-                    translateTone: e.target.value as ChatTranslateTone,
-                  })
-                }
-              >
-                {CHAT_TRANSLATE_TONE_OPTIONS.map(option => (
-                  <option key={option.code} value={option.code}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            {translateDurationText && (
-              <div className="chat-rp-pref-row is-meta">
-                <span className="chat-rp-pref-label">最近翻译耗时</span>
-                <span className="chat-rp-pref-latency">{translateDurationText}</span>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* 3. 快捷话术 */}
+  const renderQuickRepliesAccordion = () => (
+    <div className="chat-rp-accordions chat-rp-copilot-accordions">
       <div className="chat-accordion">
         <button
           type="button"
@@ -1022,72 +877,209 @@ export function ChatRightPanel({
           </div>
         )}
       </div>
+    </div>
+  );
 
-      {/* 4. 会话与备注 */}
+  const renderContactAccordions = () => (
+    <div className="chat-rp-accordions">
+      {/* 1. 近期订单 */}
       <div className="chat-accordion">
         <button
           type="button"
           className="chat-accordion-trigger"
-          aria-expanded={openAccordions.session}
-          onClick={() => toggleAccordion('session')}
+          aria-expanded={openAccordions.orders}
+          onClick={() => toggleAccordion('orders')}
         >
-          <span className="chat-accordion-title">会话与备注</span>
-          <span className="chat-accordion-summary">{sessionSummary}</span>
+          <span className="chat-accordion-title">近期订单</span>
+          <span className="chat-accordion-summary">{ordersSummary}</span>
           <span className="chat-accordion-icon" aria-hidden>
-            {openAccordions.session ? <Minus size={14}/> : <Plus size={14}/>}
+            {openAccordions.orders ? <Minus size={14}/> : <Plus size={14}/>}
           </span>
         </button>
-        {openAccordions.session && (
-          <div className="chat-accordion-body chat-rp-session-body">
-            {linkedNote && (
-              <div className="chat-rp-note">
-                <span className="chat-rp-note-label">内部备注</span>
-                <p
-                  ref={noteRef}
-                  className={`chat-rp-note-text pre-wrap${noteExpanded ? '' : ' is-clamped'}`}
-                >
-                  {linkedNote}
-                </p>
-                {showNoteToggle && (
-                  <button
-                    type="button"
-                    className="chat-rp-inline-toggle"
-                    onClick={() => setNoteExpanded(prev => !prev)}
-                  >
-                    {noteExpanded ? '收起' : '展开全部'}
-                  </button>
-                )}
+        {openAccordions.orders && (
+          <div className="chat-accordion-body">
+            {linkedCustomer && linkedCustomer.recentOrders.length > 0 ? (
+              <ul className="chat-rp-order-list">
+                {linkedCustomer.recentOrders.slice(0, 3).map(order => {
+                  const stage = orderStagePresentation(order.stage);
+                  const dateText = formatOrderDate(order.updated);
+                  return (
+                    <li key={order.id} className="chat-rp-order-item">
+                      <div className="chat-rp-order-top">
+                        <Link
+                          to={orderTargetPath(order)}
+                          className="chat-rp-order-link mono"
+                          title={order.number || order.id}
+                        >
+                          {order.number || '未编号'}
+                        </Link>
+                        <span className={`crm-pill-sm is-${stage.tone}`}>{stage.label}</span>
+                      </div>
+                      <div className="chat-rp-order-bottom">
+                        <span className="chat-rp-order-meta">
+                          {dateText}
+                          {order.itemCount > 0 ? ` · ${order.itemCount} 项` : ''}
+                        </span>
+                        <span className="chat-rp-order-amount">
+                          {order.total ? `${order.currency} ${order.total}` : `${order.currency} —`}
+                        </span>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="chat-rp-empty-line">
+                {isThreadLinked ? '暂无历史订单' : '关联客户后展示近期订单'}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* 2. 翻译与会话设置（合并原翻译设置 + 会话与备注，默认收起 1 行） */}
+      <div className="chat-accordion">
+        <button
+          type="button"
+          className="chat-accordion-trigger"
+          aria-expanded={openAccordions.settings}
+          onClick={() => toggleAccordion('settings')}
+        >
+          <span className="chat-accordion-title">翻译与会话设置</span>
+          <span className="chat-accordion-summary" title={settingsSummaryTitle}>
+            {settingsSummary}
+          </span>
+          <span className="chat-accordion-icon" aria-hidden>
+            {openAccordions.settings ? <Minus size={14}/> : <Plus size={14}/>}
+          </span>
+        </button>
+        {openAccordions.settings && (
+          <div className="chat-accordion-body chat-rp-pref-list">
+            <div className="chat-rp-pref-row">
+              <span className="chat-rp-pref-label">接收消息实时翻译</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={showTranslations}
+                aria-label="接收消息实时翻译"
+                className={`chat-switch${showTranslations ? ' is-on' : ''}`}
+                onClick={onToggleShowTranslations}
+              >
+                <span className="chat-switch-thumb"/>
+              </button>
+            </div>
+
+            <div className="chat-rp-pref-row">
+              <span className="chat-rp-pref-label">发送消息实时翻译（回车译发）</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={chatPrefs.sendRealtimeTranslate}
+                aria-label="发送消息实时翻译（回车译发）"
+                className={`chat-switch${chatPrefs.sendRealtimeTranslate ? ' is-on' : ''}`}
+                onClick={() =>
+                  onUpdateChatPrefs({sendRealtimeTranslate: !chatPrefs.sendRealtimeTranslate})
+                }
+              >
+                <span className="chat-switch-thumb"/>
+              </button>
+            </div>
+
+            <label className="chat-rp-pref-row">
+              <span className="chat-rp-pref-label">默认发送语种</span>
+              <select
+                className="chat-rp-pref-select"
+                value={chatPrefs.defaultSendLang}
+                onChange={e =>
+                  onUpdateChatPrefs({
+                    defaultSendLang: e.target.value as ChatDefaultSendLang,
+                  })
+                }
+              >
+                <option value="follow">跟随客户语种</option>
+                {CHAT_FOREIGN_LANGUAGE_OPTIONS.map(option => (
+                  <option key={option.code} value={option.code}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="chat-rp-pref-row">
+              <span className="chat-rp-pref-label">翻译语气</span>
+              <select
+                className="chat-rp-pref-select"
+                value={chatPrefs.translateTone}
+                onChange={e =>
+                  onUpdateChatPrefs({
+                    translateTone: e.target.value as ChatTranslateTone,
+                  })
+                }
+              >
+                {CHAT_TRANSLATE_TONE_OPTIONS.map(option => (
+                  <option key={option.code} value={option.code}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {translateDurationText && (
+              <div className="chat-rp-pref-row is-meta">
+                <span className="chat-rp-pref-label">最近翻译耗时</span>
+                <span className="chat-rp-pref-latency">{translateDurationText}</span>
               </div>
             )}
 
-            <dl className="chat-rp-meta-list">
-              {effectiveAccountDisplay && (
-                <div className="chat-rp-meta-row">
-                  <dt>账号</dt>
-                  <dd
-                    className={effectiveAccountName ? 'chat-rp-jid-value' : 'mono chat-rp-jid-value'}
-                    title={effectiveAccountDisplay}
-                  >
-                    {effectiveAccountDisplay}
-                  </dd>
-                </div>
-              )}
-              {thread?.memberName && (
-                <div className="chat-rp-meta-row">
-                  <dt>业务员</dt>
-                  <dd>{thread.memberName}</dd>
-                </div>
-              )}
-              {thread?.detectedLang && (
-                <div className="chat-rp-meta-row">
-                  <dt>语种</dt>
-                  <dd>{chatLanguageLabel(thread.detectedLang) || thread.detectedLang}</dd>
-                </div>
-              )}
-            </dl>
+            {((linkedNote && !clientMode) || effectiveAccountDisplay || thread?.memberName || thread?.detectedLang) && (
+              <div className="chat-rp-session-divider">
+                {linkedNote && !clientMode && (
+                  <div className="chat-rp-note">
+                    <span className="chat-rp-note-label">内部备注</span>
+                    <p
+                      ref={noteRef}
+                      className={`chat-rp-note-text pre-wrap${noteExpanded ? '' : ' is-clamped'}`}
+                    >
+                      {linkedNote}
+                    </p>
+                    {showNoteToggle && (
+                      <button
+                        type="button"
+                        className="chat-rp-inline-toggle"
+                        onClick={() => setNoteExpanded(prev => !prev)}
+                      >
+                        {noteExpanded ? '收起' : '展开全部'}
+                      </button>
+                    )}
+                  </div>
+                )}
 
-            {!linkedNote && !effectiveAccountDisplay && !thread?.memberName && (
-              <p className="chat-rp-empty-line">暂无会话详情</p>
+                <dl className="chat-rp-meta-list">
+                  {effectiveAccountDisplay && (
+                    <div className="chat-rp-meta-row">
+                      <dt>账号</dt>
+                      <dd
+                        className={effectiveAccountName ? 'chat-rp-jid-value' : 'mono chat-rp-jid-value'}
+                        title={effectiveAccountDisplay}
+                      >
+                        {effectiveAccountDisplay}
+                      </dd>
+                    </div>
+                  )}
+                  {thread?.memberName && (
+                    <div className="chat-rp-meta-row">
+                      <dt>业务员</dt>
+                      <dd>{thread.memberName}</dd>
+                    </div>
+                  )}
+                  {thread?.detectedLang && (
+                    <div className="chat-rp-meta-row">
+                      <dt>语种</dt>
+                      <dd>{chatLanguageLabel(thread.detectedLang) || thread.detectedLang}</dd>
+                    </div>
+                  )}
+                </dl>
+              </div>
             )}
           </div>
         )}
@@ -1174,7 +1166,7 @@ export function ChatRightPanel({
                   </div>
                 )}
             </section>
-            {renderAccordions()}
+            {renderContactAccordions()}
           </>
         );
       }
@@ -1194,7 +1186,7 @@ export function ChatRightPanel({
           <div className="chat-rp-empty-box">
             <p className="chat-rp-empty-line">{emptyMessage}</p>
           </div>
-          {renderAccordions()}
+          {renderContactAccordions()}
         </>
       );
     }
@@ -1203,6 +1195,68 @@ export function ChatRightPanel({
       linkedCustomer?.phone?.trim() ||
       thread.peerPhone.trim() ||
       (isMetaKey(thread.peerJid) || isZaloKey(thread.peerJid) ? '' : stripJid(thread.peerJid));
+
+    if (thread.customerId) {
+      const linkedName = linkedCustomer?.name || thread.customer?.name || profileName;
+      if (clientMode) {
+        return (
+          <>
+            <section className="chat-rp-profile" aria-label="客户信息">
+              <div className="chat-rp-profile-top">
+                <span
+                  className={`chat-avatar is-lg is-tone-${avatarToneIndex(linkedName)}`}
+                  aria-hidden
+                >
+                  {avatarInitials(linkedName)}
+                </span>
+                <div className="chat-rp-profile-heading">
+                  <div className="chat-rp-profile-name-row">
+                    <strong className="chat-rp-customer-name" title={linkedName}>
+                      {linkedName}
+                    </strong>
+                  </div>
+                  {localTime && (
+                    <div className="chat-tz-pill" title={`当地时区：${localTime.timeZone}`}>
+                      {localTime.isDaytime ? <Sun size={13} aria-hidden/> : <Moon size={13} aria-hidden/>}
+                      <span>{localTime.fullLabel}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+              <p className="chat-rp-empty-line">对外展示模式已开启，客户管理与内部信息已隐藏。</p>
+            </section>
+            {renderContactAccordions()}
+          </>
+        );
+      }
+
+      return (
+        <>
+          <ChatCrmSection
+            key={`${thread.id}:${thread.customerId}`}
+            platform={platform}
+            thread={thread}
+            customerId={thread.customerId}
+            customerName={linkedName}
+            subtitle={profileSubtitle}
+            localTime={localTime}
+            linkedCustomer={linkedCustomer}
+            displayPhone={displayPhone}
+            linkedPreference={linkedPreference}
+            contextLoading={contextLoading}
+            contextError={contextError}
+            copiedFieldKey={copiedFieldKey}
+            linkingCustomer={linkingCustomer}
+            onRetryContext={onRetryContext}
+            onCopyField={(fieldKey, text, label) => void handleCopyField(fieldKey, text, label)}
+            onOpenLinkModal={onOpenLinkModal}
+            onUnlinkCustomer={onUnlinkCustomer}
+            onNotify={onNotify}
+          />
+          {renderContactAccordions()}
+        </>
+      );
+    }
 
     return (
       <>
@@ -1225,19 +1279,9 @@ export function ChatRightPanel({
             </span>
             <div className="chat-rp-profile-heading">
               <div className="chat-rp-profile-name-row">
-                {isThreadLinked && phase3.enabled && (linkedCustomer?.name || thread.customer?.name) ? (
-                  <Link
-                    className="chat-rp-customer-name"
-                    to="/customers"
-                    title={linkedCustomer?.name || thread.customer?.name}
-                  >
-                    {linkedCustomer?.name || thread.customer?.name}
-                  </Link>
-                ) : (
-                  <strong className="chat-rp-customer-name" title={profileName}>
-                    {profileName}
-                  </strong>
-                )}
+                <strong className="chat-rp-customer-name" title={profileName}>
+                  {profileName}
+                </strong>
               </div>
               {profileSubtitle && <span className="chat-rp-profile-sub">{profileSubtitle}</span>}
               {localTime && (
@@ -1249,163 +1293,71 @@ export function ChatRightPanel({
             </div>
           </div>
 
-          {contextLoading && !linkedCustomer && (isThreadLinked || !effectiveContext) && (
+          {contextLoading && !effectiveContext && (
             <div className="chat-rp-muted-state" role="status">
               正在读取客户信息…
             </div>
           )}
 
-          {(displayPhone || linkedCustomer?.email || linkedCustomer?.address || linkedPreference) && (
+          {displayPhone && (
             <div className="chat-rp-contact-rows">
-              {displayPhone && (
-                <div className="chat-rp-contact-row">
-                  <Phone size={14} className="chat-rp-contact-icon" aria-hidden/>
-                  <span className="chat-rp-contact-val mono" title={displayPhone}>
-                    {displayPhone}
-                  </span>
-                  <button
-                    type="button"
-                    className="icon-btn chat-rp-copy-btn"
-                    aria-label="复制电话"
-                    onClick={() => void handleCopyField('phone', displayPhone, '电话')}
-                  >
-                    {copiedFieldKey === 'phone' ? (
-                      <Check size={13} aria-hidden/>
-                    ) : (
-                      <Copy size={13} aria-hidden/>
-                    )}
-                  </button>
-                </div>
-              )}
-              {linkedCustomer?.email && (
-                <div className="chat-rp-contact-row">
-                  <EnvelopeSimple size={14} className="chat-rp-contact-icon" aria-hidden/>
-                  <span className="chat-rp-contact-val" title={linkedCustomer.email}>
-                    {linkedCustomer.email}
-                  </span>
-                  <button
-                    type="button"
-                    className="icon-btn chat-rp-copy-btn"
-                    aria-label="复制邮箱"
-                    onClick={() => void handleCopyField('email', linkedCustomer.email, '邮箱')}
-                  >
-                    {copiedFieldKey === 'email' ? (
-                      <Check size={13} aria-hidden/>
-                    ) : (
-                      <Copy size={13} aria-hidden/>
-                    )}
-                  </button>
-                </div>
-              )}
-              {linkedCustomer?.address && (
-                <div className="chat-rp-contact-row">
-                  <MapPin size={14} className="chat-rp-contact-icon" aria-hidden/>
-                  <span className="chat-rp-contact-val" title={linkedCustomer.address}>
-                    {linkedCustomer.address}
-                  </span>
-                  <button
-                    type="button"
-                    className="icon-btn chat-rp-copy-btn"
-                    aria-label="复制地址"
-                    onClick={() => void handleCopyField('address', linkedCustomer.address, '地址')}
-                  >
-                    {copiedFieldKey === 'address' ? (
-                      <Check size={13} aria-hidden/>
-                    ) : (
-                      <Copy size={13} aria-hidden/>
-                    )}
-                  </button>
-                </div>
-              )}
-              {linkedPreference && (
-                <div className="chat-rp-contact-row">
-                  <Globe size={14} className="chat-rp-contact-icon" aria-hidden/>
-                  <span className="chat-rp-contact-val">{linkedPreference}</span>
-                </div>
-              )}
+              <div className="chat-rp-contact-row">
+                <Phone size={14} className="chat-rp-contact-icon" aria-hidden/>
+                <span className="chat-rp-contact-val mono" title={displayPhone}>
+                  {displayPhone}
+                </span>
+                <button
+                  type="button"
+                  className="icon-btn chat-rp-copy-btn"
+                  aria-label="复制电话"
+                  onClick={() => void handleCopyField('phone', displayPhone, '电话')}
+                >
+                  {copiedFieldKey === 'phone' ? (
+                    <Check size={13} aria-hidden/>
+                  ) : (
+                    <Copy size={13} aria-hidden/>
+                  )}
+                </button>
+              </div>
             </div>
           )}
 
-          {/* Chatwoot 风格圆角方形快捷操作行 */}
-          <div className="chat-rp-quick-actions" role="group" aria-label="快捷操作">
-            {isThreadLinked ? (
-              <>
-                <button
-                  type="button"
-                  className="chat-rp-action-tile"
-                  disabled={linkingCustomer}
-                  onClick={() => onOpenLinkModal(thread)}
-                >
-                  <ArrowsLeftRight size={15} aria-hidden/>
-                  <span>更换客户</span>
-                </button>
-                <button
-                  type="button"
-                  className="chat-rp-action-tile is-danger"
-                  disabled={linkingCustomer}
-                  onClick={() => onUnlinkCustomer(thread.id)}
-                >
-                  <LinkBreak size={15} aria-hidden/>
-                  <span>解绑</span>
-                </button>
-                {phase3.enabled && (
-                  <Link className="chat-rp-action-tile" to="/customers">
-                    <ArrowSquareOut size={15} aria-hidden/>
-                    <span>去客户页</span>
-                  </Link>
-                )}
-                <Link className="chat-rp-action-tile" to="/orders/new">
-                  <PlusCircle size={15} aria-hidden/>
-                  <span>新建订单</span>
-                </Link>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className={`chat-rp-action-tile${quickCustomerDraft.open ? ' is-active' : ''}`}
-                  disabled={linkingCustomer}
-                  onClick={() =>
-                    quickCustomerDraft.open
-                      ? onCloseQuickCustomer(thread.id)
-                      : onOpenQuickCustomer(thread.id, thread.peerPhone)
-                  }
-                >
-                  <UserPlus size={15} aria-hidden/>
-                  <span>一键建档</span>
-                </button>
-                <button
-                  type="button"
-                  className="chat-rp-action-tile"
-                  disabled={linkingCustomer}
-                  onClick={() => onOpenLinkModal(thread)}
-                >
-                  <LinkSimple size={15} aria-hidden/>
-                  <span>关联客户</span>
-                </button>
-                <button
-                  type="button"
-                  className="chat-rp-action-tile"
-                  disabled={!displayPhone}
-                  onClick={() => void handleCopyField('phone', displayPhone, '号码')}
-                >
-                  {copiedFieldKey === 'phone' ? (
-                    <Check size={15} aria-hidden/>
-                  ) : (
-                    <Copy size={15} aria-hidden/>
-                  )}
-                  <span>复制号码</span>
-                </button>
-                <button
-                  type="button"
-                  className="chat-rp-action-tile"
-                  onClick={() => setActiveTab('copilot')}
-                >
-                  <ChatCenteredText size={15} aria-hidden/>
-                  <span>Copilot</span>
-                </button>
-              </>
-            )}
+          <div className="chat-rp-quick-actions is-three" role="group" aria-label="快捷操作">
+            <button
+              type="button"
+              className={`chat-rp-action-tile${quickCustomerDraft.open ? ' is-active' : ''}`}
+              disabled={linkingCustomer}
+              onClick={() =>
+                quickCustomerDraft.open
+                  ? onCloseQuickCustomer(thread.id)
+                  : onOpenQuickCustomer(thread.id, thread.peerPhone)
+              }
+            >
+              <UserPlus size={15} aria-hidden/>
+              <span>一键建档</span>
+            </button>
+            <button
+              type="button"
+              className="chat-rp-action-tile"
+              disabled={linkingCustomer}
+              onClick={() => onOpenLinkModal(thread)}
+            >
+              <LinkSimple size={15} aria-hidden/>
+              <span>关联客户</span>
+            </button>
+            <button
+              type="button"
+              className="chat-rp-action-tile"
+              disabled={!displayPhone}
+              onClick={() => void handleCopyField('phone', displayPhone, '号码')}
+            >
+              {copiedFieldKey === 'phone' ? (
+                <Check size={15} aria-hidden/>
+              ) : (
+                <Copy size={15} aria-hidden/>
+              )}
+              <span>复制号码</span>
+            </button>
           </div>
 
           {!isThreadLinked && candidates.length > 0 && (
@@ -1604,7 +1556,7 @@ export function ChatRightPanel({
           )}
         </section>
 
-        {renderAccordions()}
+        {renderContactAccordions()}
       </>
     );
   };
@@ -1618,14 +1570,18 @@ export function ChatRightPanel({
             : '当前对话尚未入库，同步完成后自动启用外贸回复建议。'
           : '请在左侧选择会话后使用回复建议。';
       return (
-        <div className="chat-pane-state">
-          <p>{msg}</p>
-        </div>
+        <>
+          <div className="chat-pane-state">
+            <p>{msg}</p>
+          </div>
+          {renderQuickRepliesAccordion()}
+        </>
       );
     }
 
     return (
-      <section className="chat-rp-section chat-rp-copilot" aria-label="回复建议">
+      <>
+        <section className="chat-rp-section chat-rp-copilot" aria-label="回复建议">
         <header className="chat-rp-section-head">
           <h2>回复建议</h2>
           {recentSuggestions.length > 1 && visibleSuggestion && (
@@ -1835,6 +1791,8 @@ export function ChatRightPanel({
           )
         )}
       </section>
+      {renderQuickRepliesAccordion()}
+      </>
     );
   };
 

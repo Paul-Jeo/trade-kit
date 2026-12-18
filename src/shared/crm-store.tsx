@@ -1,9 +1,9 @@
 import {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
-import type {CrmActionReceipt, CrmActionRequest} from '../crm-domain';
+import type {CrmActionReceipt} from '../crm-domain';
 import {useSession} from './Accounts';
 import {
   CrmRequestError, executeCrmActions, fetchCrmSnapshot, runCrmMigration,
-  type CrmMigrationResult, type CrmSnapshot,
+  type CrmClientActionRequest, type CrmMigrationResult, type CrmSnapshot,
 } from './crm-client';
 import {usePresentationMode} from './presentation-mode';
 import {isClientModeActive} from './presentation-state';
@@ -27,7 +27,7 @@ export type CrmStoreValue = {
   error: string;
   eventsRevision: number;
   refresh: () => Promise<CrmSnapshot | null>;
-  execute: (request: CrmActionRequest, customerId?: string) => Promise<CrmActionReceipt>;
+  execute: (request: CrmClientActionRequest, customerId?: string) => Promise<CrmActionReceipt>;
   migrate: (dryRun: boolean) => Promise<CrmMigrationResult>;
   trackRequest: <T>(run: (signal: AbortSignal) => Promise<T>) => Promise<T>;
   activate: () => () => void;
@@ -175,7 +175,7 @@ export function CrmProvider({children, ready}: {children: ReactNode; ready: bool
     };
   }, []);
 
-  const execute = useCallback(async (request: CrmActionRequest, customerId?: string): Promise<CrmActionReceipt> => {
+  const execute = useCallback(async (request: CrmClientActionRequest, customerId?: string): Promise<CrmActionReceipt> => {
     const receipt = await trackRequest(signal => executeCrmActions(request, customerId, signal));
     if (mountedRef.current && !isClientModeActive()) {
       setEventsRevision(v => v + 1);
