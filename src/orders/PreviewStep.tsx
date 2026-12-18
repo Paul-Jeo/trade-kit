@@ -139,7 +139,7 @@ export function PreviewStep({q, doc, pick, saved, ready, onReady, onLocate, sing
             updateQuote(q.id, x => { if (on) delete x.doc!.stamp; else x.doc!.stamp = false; });
           }}/>盖章
         </label>}
-        <DownloadPdfButton q={q} doc={doc} current={current}/>
+        {!single && <DownloadPdfButton q={q} doc={doc} current={current}/>}
         <Btn disabled={busy} onClick={() => void downloadAll()}>
           {busy ? `正在准备 ${done}/${orderExportDocuments(q, exportLanguage).length}…`
             : orderDocumentTypes(q).length === 1

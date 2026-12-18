@@ -14,7 +14,7 @@ import {LibraryPickerButton, LibraryRowExtras} from './OrderLibrary';
 import {OrderProductFields} from './OrderProductFields';
 import {moreProductColumn, packingDefaultOpen, productDefaultOpen, productMoreDefaultOpen, productQuantity} from './disclosure';
 import {restoreAt} from './interactions';
-import {orderStage, stageNewRow} from './stage';
+import {orderStage, stageNewRow, stageScopedIssues} from './stage';
 
 function ImageCell({label, value, onChange}: {label: string; value: string; onChange: (v: string) => void}) {
   const {notify} = useStore();
@@ -40,7 +40,7 @@ export function ProductStep({q, edit, editDoc}: StepProps) {
   const {notify} = useStore();
   const [adding, setAdding] = useState(false), [removing, setRemoving] = useState<ProductColumn | null>(null);
   const [added, setAdded] = useState<Set<string>>(new Set());
-  const issues = useOrderIssues(q).map(({issue}) => issue);
+  const issues = stageScopedIssues(q, useOrderIssues(q));
   // After the deal, a new row stays on the quotation until marked as bought.
   const addRow = (p: Product, index: number) => {
     setAdded(previous => new Set(previous).add(p.id));

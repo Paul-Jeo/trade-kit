@@ -50,8 +50,17 @@ export function useOrderPreview(q: Quote) {
   return {ready, setReady, saved, current: ready?.revision === revision && saved ? ready : null};
 }
 
-export function Panel({title, children, note, tip}: {title: ReactNode; children: ReactNode; note?: ReactNode; tip?: string}) {
-  return <section className="panel order-panel"><h2>{title}{tip && <HelpTip text={tip}/>}</h2>{note && <p className="order-note">{note}</p>}{children}</section>;
+export function Panel({title, children, note, tip, bare = false}: {title?: ReactNode; children: ReactNode; note?: ReactNode; tip?: string; bare?: boolean}) {
+  if (bare) {
+    return (
+      <div className="order-band">
+        {title && <h3 className="order-band-title">{title}{tip && <HelpTip text={tip}/>}</h3>}
+        {note && <p className="order-note">{note}</p>}
+        {children}
+      </div>
+    );
+  }
+  return <section className="panel order-panel">{title && <h2>{title}{tip && <HelpTip text={tip}/>}</h2>}{note && <p className="order-note">{note}</p>}{children}</section>;
 }
 
 export function OrderDisclosure({summary, children, defaultOpen = false, forceOpen = false, area, className = ''}: {summary: ReactNode; children: ReactNode; defaultOpen?: boolean; forceOpen?: boolean; area?: string; className?: string}) {

@@ -10,6 +10,7 @@ import {OrderDisclosure, Panel, type StepProps} from './OrderForm';
 import {feeBlurValue, feeVisible, tradeDefaultOpen} from './disclosure';
 import {restoreAt} from './interactions';
 import {filterOrderRequirements, orderRequirements} from './required';
+import {stageScopedIssues} from './stage';
 import {changeTrade, parseTrade, suggestedTradeCode, switchTrade, tradeCodes, tradeTerm, updateTradeTerm} from './trade';
 
 const chargeNames = {discount: '折扣', freight: '运费', insurance: '保险费'} as const;
@@ -18,7 +19,7 @@ const contractTip = '请填写所有空白项，并由中越贸易律师核实�
 
 export function TermsStep({q, edit, editDoc}: StepProps) {
   const {notify} = useStore();
-  const issues = useOrderIssues(q).map(({issue}) => issue);
+  const issues = stageScopedIssues(q, useOrderIssues(q));
   const d = q.doc!, s = q.schemes[0];
   const trade = parseTrade(d.incoterm ?? '');
   const suggestedTrade = suggestedTradeCode(trade.code, s.freight, s.insurance);

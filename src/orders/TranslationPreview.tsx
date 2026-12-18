@@ -1,4 +1,5 @@
 import {AutoTextarea, Modal} from '../shared/ui';
+import {SettingsBand, SettingsHeader} from '../shared/SettingsFrame';
 import {translationRequest as request, clearSavedDraft, generateTranslation, readTranslation} from '../shared/translation-client';
 import {useSession} from '../shared/Accounts';
 import {readableError} from '../shared/ui-errors';
@@ -116,5 +117,100 @@ export function TranslationSettings(){
 
  const [status,setStatus]=useState<{available:boolean;budget:BudgetStatus}|null>(null),[message,setMessage]=useState('');
  useEffect(()=>{let active=true;request('/api/translation-status').then(d=>{if(active)setStatus(d);}).catch(e=>{if(active)setMessage(e.message);});return()=>{active=false;};},[]);
- return <section className="panel settings-translation"><h2>翻译</h2><p>{status?(status.available?'自动翻译可用': '服务暂不可用，请联系平台管理员'):'正在检查翻译是否可用…'}</p>{status?.budget&&<BudgetHint budget={status.budget} details/>}{user.role==='admin'&&<div><h3>自动备用翻译</h3><p>密钥：{backup?(backup.configured?'已设置':'未设置'):'正在读取…'}</p><label>备用翻译密钥<input type="password" autoComplete="new-password" disabled={saving} value={key} onChange={e=>setKey(e.target.value)} placeholder="留空保留现有密钥" /></label><details><summary>备用翻译选项</summary><label>翻译版本<input disabled={saving} value={version} onChange={e=>setVersion(e.target.value)} placeholder="留空沿用当前设置" /></label></details><button className="btn" disabled={saving||!backup||!(key.trim()||version.trim())} onClick={()=>void saveBackup()}>{saving?'正在保存…':'保存备用翻译设置'}</button></div>}{message&&<p role="status">{readableError(message,'暂时无法读取翻译状态，请稍后再试。')}</p>}</section>;
+ const budget = status?.budget;
+ const disabled = !!budget && (budget.daily.limit === 0 || budget.monthly.limit === 0);
+ const quotaCard = (label: string, period: BudgetStatus['daily']) => {
+  const pct = period.limit && period.limit > 0 ? Math.min(100, Math.round((period.used / period.limit) * 100)) : 0;
+  return (
+   <div className="st-quota-item">
+    <div className="st-quota-top">
+     <span className="st-quota-label">{label}</span>
+     <span className="st-quota-val">{period.limit === null ? `${period.used} 次` : `${period.used} / ${period.limit} 次`}</span>
+    </div>
+    {period.limit !== null && (
+     <div className={`st-quota-bar${period.used >= period.limit ? ' is-full' : ''}`} aria-hidden="true">
+      <span style={{width: `${pct}%`}}/>
+     </div>
+    )}
+    <span className="st-quota-meta">
+     {period.limit === null ? '不限次数' : `重置于 ${localTime(period.resetsAt)}`}
+    </span>
+   </div>
+  );
+ };
+
+ return (
+  <section className="panel settings-translation">
+   <SettingsHeader
+    title="翻译服务"
+    help="已完成的译文再次使用不计次数；翻译失败或中断仍计次数。"
+   />
+
+   <SettingsBand title="服务状态与用量">
+    <div className="st-status-row" role="status">
+     <span className={`st-status-pill ${!status ? 'is-muted' : status.available && !disabled && !budget?.blocked ? 'is-ok' : 'is-warn'}`}>
+      {!status ? '正在检查…' : disabled ? '平台翻译服务已暂停' : budget?.blocked ? '自动翻译已达额度上限' : status.available ? '自动翻译可用' : '服务暂不可用'}
+     </span>
+     {budget?.blocked && budget.retryAt && (
+      <span className="st-note">{localTime(budget.retryAt)} 后可重试。</span>
+     )}
+    </div>
+    {budget && (
+     <div className="st-quota-grid">
+      {quotaCard('今日用量', budget.daily)}
+      {quotaCard('本月用量', budget.monthly)}
+     </div>
+    )}
+   </SettingsBand>
+
+   {user.role === 'admin' && (
+    <SettingsBand title="自动备用翻译" help="主翻译引擎繁忙或超时时自动启用备用服务。">
+     <div className="st-status-row">
+      <span className={`st-status-pill ${!backup ? 'is-muted' : backup.configured ? 'is-ok' : 'is-muted'}`}>
+       {!backup ? '正在读取…' : backup.configured ? '备用密钥已配置' : '未配置备用密钥'}
+      </span>
+     </div>
+     <div className="form-grid two">
+      <label className="form-field">
+       <span>备用翻译密钥</span>
+       <input
+        type="password"
+        autoComplete="new-password"
+        spellCheck={false}
+        disabled={saving}
+        value={key}
+        onChange={e => setKey(e.target.value)}
+        placeholder="留空保留现有密钥…"
+       />
+      </label>
+     </div>
+     <details className="st-disclosure">
+      <summary>高级选项</summary>
+      <label className="form-field">
+       <span>翻译版本</span>
+       <input
+        disabled={saving}
+        spellCheck={false}
+        value={version}
+        onChange={e => setVersion(e.target.value)}
+        placeholder="留空沿用当前设置…"
+       />
+      </label>
+     </details>
+     <div className="row-actions">
+      <button
+       type="button"
+       className="btn primary"
+       disabled={saving || !backup || !(key.trim() || version.trim())}
+       onClick={() => void saveBackup()}
+      >
+       {saving ? '正在保存…' : '保存备用翻译设置'}
+      </button>
+     </div>
+    </SettingsBand>
+   )}
+
+   {message && <p className="st-note" role="status">{readableError(message, '暂时无法读取翻译状态，请稍后再试。')}</p>}
+  </section>
+ );
 }

@@ -1,19 +1,23 @@
-import {Fragment, useEffect, useRef, useState} from 'react';
+import {useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent} from 'react';
 import {Link, NavLink, useLocation, useSearchParams} from 'react-router-dom';
 import {
   AddressBook,
-  ArrowLeft,
   Books,
   Buildings,
-  CaretDoubleLeft,
+  CaretRight,
+  CaretUpDown,
   ChatCircleText,
   Eye,
   EyeSlash,
   FileText,
+  FolderSimple,
   GearSix,
   Layout,
   MetaLogo,
+  Plus,
   Receipt,
+  SidebarSimple,
+  SignOut,
   SquaresFour,
   Translate,
   Users,
@@ -26,23 +30,32 @@ import {stageNames} from '../orders/OrderStage';
 import {documentSections, linkedSections, orderProblems, type Section} from '../orders/disclosure';
 import {orderStage, stageDocs, stageOrder, stageProblems} from '../orders/stage';
 import {useSession} from '../shared/Accounts';
+import {BrandMark} from '../shared/BrandMark';
+import {useCompany} from '../shared/current-company';
 import {usePresentationMode} from '../shared/presentation-mode';
 import {useStore} from '../shared/store-context';
 import {
   activePrimarySection,
   chatPlatformItems,
   chatPlatformPath,
+  clampPopoverLayout,
+  isExpandableGroup,
   isOrderLinkedSectionActive,
   librarySubnavItems,
+  orderSubnavItems,
   primaryNavItems,
+  readExpandedGroups,
   resolveChatPlatform,
   resolveSettingsSection,
+  saveExpandedGroups,
   settingsPath,
   settingsSections,
-  subnavTitle,
+  shouldAutoExpandOrderDocs,
+  syncExpandedGroupsOnRouteChange,
+  toggleExpandedGroup,
+  type ExpandableGroupId,
   type PrimarySection,
   type SettingsSectionId,
-  type SubnavKind,
 } from './navigation';
 
 const MOBILE_MEDIA_QUERY = '(max-width: 760px)';
@@ -108,38 +121,38 @@ export function useMobileMenu(picking: boolean) {
   return {mobileMenuOpen, setMobileMenuOpen, menuTrigger};
 }
 
-function railIcon(id: PrimarySection, active: boolean) {
+function primaryIcon(id: PrimarySection, active: boolean) {
   const weight = active ? 'fill' : 'regular';
-  if (id === 'overview') return <SquaresFour size={20} weight={weight} aria-hidden/>;
-  if (id === 'chat') return <ChatCircleText size={20} weight={weight} aria-hidden/>;
-  if (id === 'orders') return <Receipt size={20} weight={weight} aria-hidden/>;
-  if (id === 'customers') return <AddressBook size={20} weight={weight} aria-hidden/>;
-  if (id === 'library') return <Books size={20} weight={weight} aria-hidden/>;
-  return <GearSix size={20} weight={weight} aria-hidden/>;
+  if (id === 'overview') return <SquaresFour size={16} weight={weight} aria-hidden="true"/>;
+  if (id === 'chat') return <ChatCircleText size={16} weight={weight} aria-hidden="true"/>;
+  if (id === 'orders') return <Receipt size={16} weight={weight} aria-hidden="true"/>;
+  if (id === 'customers') return <AddressBook size={16} weight={weight} aria-hidden="true"/>;
+  if (id === 'library') return <Books size={16} weight={weight} aria-hidden="true"/>;
+  return <GearSix size={16} weight={weight} aria-hidden="true"/>;
 }
 
 function settingIcon(id: SettingsSectionId) {
-  if (id === 'companies') return <Buildings size={15} aria-hidden/>;
-  if (id === 'templates') return <Layout size={15} aria-hidden/>;
-  if (id === 'members') return <Users size={15} aria-hidden/>;
-  return <Translate size={15} aria-hidden/>;
+  if (id === 'companies') return <Buildings size={14} aria-hidden="true"/>;
+  if (id === 'templates') return <Layout size={14} aria-hidden="true"/>;
+  if (id === 'members') return <Users size={14} aria-hidden="true"/>;
+  return <Translate size={14} aria-hidden="true"/>;
 }
 
 function chatPlatformIcon(id: ChatPlatform) {
-  if (id === 'whatsapp') return <WhatsappLogo size={15} aria-hidden/>;
-  if (id === 'meta') return <MetaLogo size={15} aria-hidden/>;
+  if (id === 'whatsapp') return <WhatsappLogo size={14} aria-hidden="true"/>;
+  if (id === 'meta') return <MetaLogo size={14} aria-hidden="true"/>;
   return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
       <path
         d="M4.5 11.75C4.5 7.46979 7.85786 4 12 4C16.1421 4 19.5 7.46979 19.5 11.75C19.5 16.0302 16.1421 19.5 12 19.5C10.67 19.5 9.42 19.14 8.33 18.51L4.75 19.5L5.74 16.05C4.95 14.8 4.5 13.33 4.5 11.75Z"
         stroke="currentColor"
-        strokeWidth="1.5"
+        strokeWidth="1.6"
         strokeLinejoin="round"
       />
       <path
         d="M9.2 9.2H14.8L9.2 14.8H14.8"
         stroke="currentColor"
-        strokeWidth="1.5"
+        strokeWidth="1.6"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
@@ -147,34 +160,166 @@ function chatPlatformIcon(id: ChatPlatform) {
   );
 }
 
+function userInitial(name: string): string {
+  const trimmed = name.trim();
+  return trimmed ? trimmed[0].toUpperCase() : 'U';
+}
+
 export function OrderSidebar({
   mobileOpen,
   onClose,
-  subnavKind,
-  subnavCollapsed,
-  onToggleSubnav,
+  sidebarCollapsed,
+  onToggleSidebar,
+  onSignOut,
 }: {
   mobileOpen: boolean;
   onClose: () => void;
-  subnavKind: SubnavKind;
-  subnavCollapsed: boolean;
-  onToggleSubnav: () => void;
+  sidebarCollapsed: boolean;
+  onToggleSidebar: () => void;
+  onSignOut: () => void;
 }) {
   const {orderView} = useStore();
   const {user, openAccess} = useSession();
+  const {company, switchCompany} = useCompany();
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const {clientMode, toggleClientMode} = usePresentationMode();
 
   const activePrimary = activePrimarySection(location.pathname);
-  const railItems = primaryNavItems({phase2Enabled: phase2.enabled, phase3Enabled: phase3.enabled, clientMode});
-
-  const currentOrder = subnavKind === 'order' ? orderView?.quote : undefined;
-  const activeSubnav = subnavKind === 'order' && !currentOrder ? 'none' : subnavKind;
-  const hasSubnav = activeSubnav !== 'none';
+  const items = primaryNavItems({phase2Enabled: phase2.enabled, phase3Enabled: phase3.enabled, clientMode});
   const isMobile = useIsMobile();
+  const collapsed = sidebarCollapsed && !isMobile;
   const drawerHidden = isMobile && !mobileOpen;
-  const subnavHidden = hasSubnav && (drawerHidden || (subnavCollapsed && !mobileOpen));
+
+  const currentOrder = orderView?.quote;
+  const currentOrderId = currentOrder?.id;
+  const autoExpandDocs = currentOrderId
+    ? shouldAutoExpandOrderDocs(location.pathname, currentOrderId, location.search)
+    : false;
+
+  const [expandedGroups, setExpandedGroups] = useState<ExpandableGroupId[]>(() =>
+    readExpandedGroups(activePrimary),
+  );
+  const [orderBranchState, setOrderBranchState] = useState<Record<string, boolean>>({});
+  const [orderDocsState, setOrderDocsState] = useState<Record<string, boolean>>(() =>
+    currentOrderId && autoExpandDocs ? {[currentOrderId]: true} : {},
+  );
+  const [popover, setPopover] = useState<{group: ExpandableGroupId; top: number; maxHeight: number} | null>(null);
+  const popoverGroup = popover?.group ?? null;
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const popoverTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const prevRouteRef = useRef<{activePrimary: PrimarySection; orderId?: string}>({
+    activePrimary,
+    orderId: currentOrderId,
+  });
+
+  useEffect(() => {
+    const prevRoute = prevRouteRef.current;
+    const nextRoute = {activePrimary, orderId: currentOrderId};
+    prevRouteRef.current = nextRoute;
+    setExpandedGroups(prev => {
+      const next = syncExpandedGroupsOnRouteChange(prev, prevRoute, nextRoute);
+      if (next.length !== prev.length || next.some((id, i) => id !== prev[i])) {
+        saveExpandedGroups(next);
+        return next;
+      }
+      return prev;
+    });
+    if (currentOrderId && currentOrderId !== prevRoute.orderId) {
+      setOrderBranchState(prev => (prev[currentOrderId] === true ? prev : {...prev, [currentOrderId]: true}));
+    }
+  }, [activePrimary, currentOrderId]);
+
+  useEffect(() => {
+    if (!currentOrderId || !autoExpandDocs) return;
+    setOrderBranchState(prev => (prev[currentOrderId] === true ? prev : {...prev, [currentOrderId]: true}));
+    setOrderDocsState(prev => (prev[currentOrderId] === true ? prev : {...prev, [currentOrderId]: true}));
+  }, [currentOrderId, autoExpandDocs]);
+
+  useEffect(() => {
+    setPopover(null);
+  }, [location.key, collapsed, mobileOpen]);
+
+  useLayoutEffect(() => {
+    if (!collapsed || !popoverGroup) return;
+    const syncLayout = () => {
+      const el = popoverRef.current;
+      const trigger = popoverTriggerRef.current;
+      if (!el) return;
+      const anchorTop = trigger ? trigger.getBoundingClientRect().top : 12;
+      const contentHeight = el.scrollHeight + 2;
+      const next = clampPopoverLayout({
+        anchorTop,
+        viewportHeight: window.innerHeight,
+        contentHeight,
+      });
+      setPopover(prev => {
+        if (!prev || prev.group !== popoverGroup) return prev;
+        if (prev.top === next.top && prev.maxHeight === next.maxHeight) return prev;
+        return {group: popoverGroup, top: next.top, maxHeight: next.maxHeight};
+      });
+    };
+    syncLayout();
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' && popoverRef.current
+        ? new ResizeObserver(syncLayout)
+        : null;
+    if (resizeObserver && popoverRef.current) resizeObserver.observe(popoverRef.current);
+    window.addEventListener('resize', syncLayout);
+    return () => {
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', syncLayout);
+    };
+  }, [collapsed, popoverGroup, currentOrderId, orderBranchState, orderDocsState]);
+
+  useEffect(() => {
+    if (!popoverGroup) return;
+    popoverRef.current?.querySelector<HTMLElement>('a[href], button:enabled')?.focus({preventScroll: true});
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        event.target instanceof Node &&
+        !popoverRef.current?.contains(event.target) &&
+        !(event.target instanceof Element && event.target.closest('[data-sb-group-trigger]'))
+      ) {
+        setPopover(null);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setPopover(null);
+        popoverTriggerRef.current?.focus({preventScroll: true});
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [popoverGroup]);
+
+  const toggleGroup = (id: ExpandableGroupId) => {
+    setExpandedGroups(prev => {
+      const next = toggleExpandedGroup(prev, id);
+      saveExpandedGroups(next);
+      return next;
+    });
+  };
+
+  const openCollapsedPopover = (id: ExpandableGroupId, event: ReactMouseEvent<HTMLButtonElement>) => {
+    if (popover?.group === id) {
+      setPopover(null);
+      return;
+    }
+    popoverTriggerRef.current = event.currentTarget;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const initial = clampPopoverLayout({
+      anchorTop: rect.top,
+      viewportHeight: window.innerHeight,
+      contentHeight: 320,
+    });
+    setPopover({group: id, top: initial.top, maxHeight: initial.maxHeight});
+  };
 
   const stage = phase4.enabled && currentOrder ? orderStage(currentOrder) : undefined;
   const problems = orderView && currentOrder
@@ -182,14 +327,20 @@ export function OrderSidebar({
     : new Map<Section, number>();
 
   const orderLink = (section: string) => (currentOrder ? `/orders/${currentOrder.id}/${section}` : '/orders/new');
-  const count = (section: Section) => {
+  const visibleMissingCount = (section: Section): number => {
     const n = problems.get(section) ?? 0;
     const later = stage && documentSections.some(([key]) => key === section && !stageDocs[stage].includes(key));
-    return n > 0 && section !== 'preview' && !later ? <span className="nav-count" title={`还有 ${n} 项要填`}>{n}</span> : null;
+    return n > 0 && section !== 'preview' && !later ? n : 0;
   };
-  const docLink = ([key, label]: (typeof documentSections)[number]) => (
-    <NavLink key={key} to={orderLink(key)}><FileText size={15} aria-hidden/><span>{label}</span>{count(key)}</NavLink>
-  );
+  const missingBadge = (section: Section) => {
+    const n = visibleMissingCount(section);
+    return n > 0
+      ? <span className="sb-badge nav-count" title={`还有 ${n} 项要填`}>{n}</span>
+      : null;
+  };
+  const totalVisibleDocMissing = currentOrder
+    ? documentSections.reduce((sum, [key]) => sum + visibleMissingCount(key), 0)
+    : 0;
 
   const isAdmin = user.role === 'admin';
   const settingItems = settingsSections({isAdmin, openAccess});
@@ -197,13 +348,221 @@ export function OrderSidebar({
   const lowerPath = location.pathname.toLowerCase();
   const pathPlatformHint = lowerPath === '/chat/zalo' ? 'zalo' : lowerPath === '/chat/meta' ? 'meta' : null;
   const activeChatPlatform = resolveChatPlatform(searchParams.get('platform') ?? pathPlatformHint);
+  const inOrdersList = lowerPath === '/records' || lowerPath === '/orders' || lowerPath === '/quotes';
+  const inNewOrder = lowerPath === '/orders/new';
+  const onDirectDocRoute = Boolean(
+    currentOrderId &&
+    documentSections.some(([key]) => lowerPath === `/orders/${currentOrderId.toLowerCase()}/${key}`),
+  );
+
+  const renderDocTree = (inPopover: boolean) => {
+    const nestedClass = inPopover ? 'sb-popover-list is-nested' : 'sb-tree-list is-nested is-docs';
+    if (stage) {
+      return (
+        <ul className={`${nestedClass}${onDirectDocRoute ? ' is-active-branch' : ''}`}>
+          {stageOrder.flatMap((s, stageIdx) => {
+            const docsInStage = documentSections.filter(([key]) => stageDocs[s].includes(key));
+            return docsInStage.map(([key, label], docIdx) => (
+              <li
+                key={key}
+                className={`sb-tree-item${stageIdx > 0 && docIdx === 0 ? ' is-stage-break' : ''}${s !== stage ? ' is-later' : ''}`}
+              >
+                <NavLink
+                  to={orderLink(key)}
+                  className={({isActive}) => `sb-leaf${isActive ? ' is-active' : ''}`}
+                  aria-label={`${label}（${stageNames[s]}阶段）`}
+                  title={`${label} · ${stageNames[s]}阶段${s === stage ? '（当前）' : ''}`}
+                >
+                  <span className={`sb-stage-dot-mark is-${s}`} aria-hidden="true"/>
+                  <span>{label}</span>
+                  {missingBadge(key)}
+                </NavLink>
+              </li>
+            ));
+          })}
+        </ul>
+      );
+    }
+
+    return (
+      <ul className={`${nestedClass}${onDirectDocRoute ? ' is-active-branch' : ''}`}>
+        {documentSections.map(([key, label]) => (
+          <li key={key} className="sb-tree-item">
+            <NavLink
+              to={orderLink(key)}
+              className={({isActive}) => `sb-leaf${isActive ? ' is-active' : ''}`}
+            >
+              <span className="sb-stage-dot-mark is-quote" aria-hidden="true"/>
+              <span>{label}</span>
+              {missingBadge(key)}
+            </NavLink>
+          </li>
+        ))}
+      </ul>
+    );
+  };
+
+  const renderGroupChildren = (groupId: ExpandableGroupId, inPopover = false) => {
+    const isActiveGroup = activePrimary === groupId;
+    const listClass = inPopover
+      ? 'sb-popover-list'
+      : `sb-tree-list${isActiveGroup ? ' is-active-branch' : ''}`;
+
+    if (groupId === 'chat') {
+      return (
+        <ul className={listClass}>
+          {chatPlatformItems.map(item => {
+            const active = activePrimary === 'chat' && activeChatPlatform === item.id;
+            return (
+              <li key={item.id} className="sb-tree-item">
+                <Link
+                  to={chatPlatformPath(item.id)}
+                  className={`sb-leaf${active ? ' is-active' : ''}`}
+                  aria-current={active ? 'page' : undefined}
+                >
+                  {chatPlatformIcon(item.id)}
+                  <span>{item.label}</span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      );
+    }
+
+    if (groupId === 'orders') {
+      const orderBranchOpen = inPopover || (currentOrderId ? (orderBranchState[currentOrderId] ?? true) : false);
+      const docsOpen = inPopover || (currentOrderId ? (orderDocsState[currentOrderId] ?? autoExpandDocs) : false);
+
+      return (
+        <ul className={listClass}>
+          {orderSubnavItems.map(item => {
+            const active = item.to === '/records' ? inOrdersList : inNewOrder;
+            return (
+              <li key={item.to} className="sb-tree-item">
+                <Link
+                  to={item.to}
+                  className={`sb-leaf${active ? ' is-active' : ''}`}
+                  aria-current={active ? 'page' : undefined}
+                >
+                  {item.to === '/orders/new' ? <Plus size={14} aria-hidden="true"/> : <Receipt size={14} aria-hidden="true"/>}
+                  <span>{item.label}</span>
+                </Link>
+              </li>
+            );
+          })}
+
+          {currentOrder && currentOrderId && (
+            <li className={`sb-tree-item sb-tree-branch${orderBranchOpen ? ' is-expanded' : ''}`}>
+              <button
+                type="button"
+                className="sb-subbranch-btn has-active-child"
+                aria-expanded={orderBranchOpen}
+                title={currentOrder.customer ? `${currentOrder.number} · ${currentOrder.customer}` : (currentOrder.number || '当前订单')}
+                onClick={() => {
+                  if (inPopover) return;
+                  setOrderBranchState(prev => ({...prev, [currentOrderId]: !orderBranchOpen}));
+                }}
+              >
+                <FileText size={13} aria-hidden="true"/>
+                <span className="sb-order-code">{currentOrder.number || '未填写编号'}</span>
+                {!inPopover && <CaretRight size={12} className="sb-caret" aria-hidden="true"/>}
+              </button>
+
+              {orderBranchOpen && (
+                <ul className={inPopover ? 'sb-popover-list is-nested' : 'sb-tree-list is-nested is-active-branch'}>
+                  {linkedSections.map(([key, label], index) => {
+                    const active = isOrderLinkedSectionActive(location.pathname, currentOrder.id, key);
+                    return (
+                      <li key={key} className="sb-tree-item">
+                        <Link
+                          to={orderLink(key)}
+                          className={`sb-leaf${active ? ' is-active' : ''}`}
+                          aria-current={active ? 'page' : undefined}
+                        >
+                          <span className="sb-step">{index + 1}</span>
+                          <span>{label}</span>
+                          {missingBadge(key)}
+                        </Link>
+                      </li>
+                    );
+                  })}
+
+                  <li className={`sb-tree-item sb-tree-branch${docsOpen ? ' is-expanded' : ''}`}>
+                    <button
+                      type="button"
+                      className={`sb-subbranch-btn${onDirectDocRoute ? ' has-active-child' : ''}`}
+                      aria-expanded={docsOpen}
+                      onClick={() => {
+                        if (inPopover) return;
+                        setOrderDocsState(prev => ({...prev, [currentOrderId]: !docsOpen}));
+                      }}
+                    >
+                      <FolderSimple size={13} aria-hidden="true"/>
+                      <span className="sb-row-label">单据视图</span>
+                      {!docsOpen && totalVisibleDocMissing > 0 && (
+                        <span className="sb-badge" title={`当前阶段单据还有 ${totalVisibleDocMissing} 项要填`}>
+                          {totalVisibleDocMissing}
+                        </span>
+                      )}
+                      {!inPopover && <CaretRight size={12} className="sb-caret" aria-hidden="true"/>}
+                    </button>
+                    {docsOpen && renderDocTree(inPopover)}
+                  </li>
+                </ul>
+              )}
+            </li>
+          )}
+        </ul>
+      );
+    }
+
+    if (groupId === 'library') {
+      return (
+        <ul className={listClass}>
+          {librarySubnavItems.map(item => (
+            <li key={item.to} className="sb-tree-item">
+              <NavLink
+                to={item.to}
+                className={({isActive}) => `sb-leaf${isActive ? ' is-active' : ''}`}
+              >
+                {item.to === '/library' ? <Books size={14} aria-hidden="true"/> : <Translate size={14} aria-hidden="true"/>}
+                <span>{item.label}</span>
+              </NavLink>
+            </li>
+          ))}
+        </ul>
+      );
+    }
+
+    return (
+      <ul className={listClass}>
+        {settingItems.map(item => {
+          const active = activePrimary === 'settings' && activeSetting === item.id;
+          return (
+            <li key={item.id} className="sb-tree-item">
+              <Link
+                to={settingsPath(item.id)}
+                className={`sb-leaf${active ? ' is-active' : ''}`}
+                aria-current={active ? 'page' : undefined}
+              >
+                {settingIcon(item.id)}
+                <span>{item.label}</span>
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+    );
+  };
 
   const sidebarClasses = [
     'app-sidebar',
-    hasSubnav ? 'has-subnav' : '',
-    hasSubnav && subnavCollapsed ? 'is-subnav-collapsed' : '',
+    collapsed ? 'is-collapsed' : '',
     mobileOpen ? 'is-open' : '',
   ].filter(Boolean).join(' ');
+
+  const popoverGroupItem = popover ? items.find(i => i.id === popover.group) : undefined;
 
   return (
     <aside
@@ -215,203 +574,158 @@ export function OrderSidebar({
         if (mobileOpen && event.target instanceof Element && event.target.closest('a')) onClose();
       }}
     >
-      <div className="rail-nav">
-        <div className="rail-head">
-          <Link className="rail-brand" to="/" aria-label="Trade Kit 首页" title="Trade Kit">
-            <svg
-              className="rail-brand-mark"
-              width="24"
-              height="24"
-              viewBox="0 0 24 24"
-              fill="none"
-              aria-hidden="true"
-            >
-              <path
-                d="M5 4.5C5 3.67157 5.67157 3 6.5 3H14.2L19 7.8V19.5C19 20.3284 18.3284 21 17.5 21H6.5C5.67157 21 5 20.3284 5 19.5V4.5Z"
-                fill="currentColor"
-                fillOpacity="0.14"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinejoin="round"
-              />
-              <path
-                d="M14 3.2V7.5C14 8.05228 14.4477 8.5 15 8.5H18.8"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-              <rect x="8.5" y="7.2" width="3" height="2.4" rx="0.6" fill="currentColor" />
-              <path
-                d="M8.5 12.4H15.5M8.5 15.8H13.2"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-              />
-            </svg>
-            <span className="rail-brand-full">Trade Kit</span>
-          </Link>
-          {mobileOpen && !hasSubnav && (
-            <button type="button" className="icon-btn rail-close-btn" aria-label="关闭菜单" onClick={onClose}>
-              <X size={16} aria-hidden/>
-            </button>
+      <div className="sb-head">
+        <button
+          type="button"
+          className="sb-workspace-btn"
+          onClick={switchCompany}
+          title={`当前公司：${company.name}（点击切换）`}
+          aria-label={`当前公司 ${company.name}，点击切换`}
+        >
+          <BrandMark size={24} className="sb-brand-mark"/>
+          {!collapsed && (
+            <>
+              <span className="sb-company-name">{company.name}</span>
+              <CaretUpDown size={13} className="sb-workspace-caret" aria-hidden="true"/>
+            </>
           )}
-        </div>
+        </button>
 
-        <nav className="rail-menu" aria-label="主导航">
-          {railItems.map(item => {
-            const active = activePrimary === item.id;
+        {isMobile ? (
+          <button
+            type="button"
+            className="icon-btn sb-toggle-btn"
+            aria-label="关闭菜单"
+            onClick={onClose}
+          >
+            <X size={16} aria-hidden="true"/>
+          </button>
+        ) : !collapsed ? (
+          <button
+            type="button"
+            className="icon-btn sb-toggle-btn"
+            aria-label="收起侧边栏"
+            title="收起侧边栏"
+            onClick={onToggleSidebar}
+          >
+            <SidebarSimple size={16} aria-hidden="true"/>
+          </button>
+        ) : null}
+      </div>
+
+      {collapsed && !isMobile && (
+        <div className="sb-expand-row">
+          <button
+            type="button"
+            className="icon-btn sb-expand-btn"
+            aria-label="展开侧边栏"
+            title="展开侧边栏"
+            onClick={onToggleSidebar}
+          >
+            <SidebarSimple size={16} aria-hidden="true"/>
+          </button>
+        </div>
+      )}
+
+      <nav className="sb-nav" aria-label="主导航">
+        {items.map(item => {
+          const isCurrentSection = activePrimary === item.id;
+          if (!isExpandableGroup(item.id)) {
             return (
               <Link
                 key={item.id}
                 to={item.to}
-                className={`rail-item${active ? ' is-active' : ''}`}
-                aria-current={active ? 'page' : undefined}
-                title={item.label}
+                className={`sb-row${isCurrentSection ? ' is-active' : ''}`}
+                aria-current={isCurrentSection ? 'page' : undefined}
+                title={collapsed ? item.label : undefined}
+                aria-label={collapsed ? item.label : undefined}
               >
-                {railIcon(item.id, active)}
-                <span className="rail-label">{item.label}</span>
+                {primaryIcon(item.id, isCurrentSection)}
+                {!collapsed && <span className="sb-row-label">{item.label}</span>}
               </Link>
             );
-          })}
-        </nav>
+          }
 
-        <div className="rail-footer">
-          <button
-            type="button"
-            className={`rail-presentation-btn${clientMode ? ' is-on' : ''}`}
-            aria-pressed={clientMode}
-            title={clientMode ? '对外展示模式已开启（点击退出）' : '开启对外展示模式（隐藏内部备注与客户分级）'}
-            onClick={toggleClientMode}
-          >
-            {clientMode ? <EyeSlash size={20} weight="fill" aria-hidden/> : <Eye size={20} aria-hidden/>}
-            <span className="rail-label">展示</span>
-          </button>
-        </div>
-      </div>
+          const groupId = item.id;
+          const expanded = expandedGroups.includes(groupId);
 
-      {activeSubnav !== 'none' && (
-        <div
-          id="app-sub-sidebar"
-          className="sub-sidebar"
-          inert={subnavHidden}
-          aria-hidden={subnavHidden}
-        >
-          <div className="sub-sidebar-head">
-            <span className="sub-sidebar-title">{subnavTitle(activeSubnav)}</span>
-            {mobileOpen ? (
-              <button type="button" className="icon-btn sub-close-btn" aria-label="关闭菜单" onClick={onClose}>
-                <X size={16} aria-hidden/>
-              </button>
-            ) : (
+          if (collapsed) {
+            const popoverOpen = popover?.group === groupId;
+            return (
+              <div key={groupId} className="sb-group">
+                <button
+                  type="button"
+                  data-sb-group-trigger={groupId}
+                  className={`sb-row sb-group-btn${isCurrentSection ? ' is-active' : ''}${popoverOpen ? ' is-popover-open' : ''}`}
+                  aria-expanded={popoverOpen}
+                  aria-label={item.label}
+                  title={item.label}
+                  onClick={event => openCollapsedPopover(groupId, event)}
+                >
+                  {primaryIcon(groupId, isCurrentSection)}
+                </button>
+              </div>
+            );
+          }
+
+          return (
+            <div key={groupId} className={`sb-group${expanded ? ' is-expanded' : ''}`}>
               <button
                 type="button"
-                className="icon-btn sub-collapse-btn"
-                aria-label="收起二级菜单"
-                title="收起二级菜单"
-                onClick={onToggleSubnav}
+                className={`sb-row sb-group-btn${isCurrentSection ? ' has-active-child' : ''}`}
+                aria-expanded={expanded}
+                onClick={() => toggleGroup(groupId)}
               >
-                <CaretDoubleLeft size={15} aria-hidden/>
+                {primaryIcon(groupId, isCurrentSection)}
+                <span className="sb-row-label">{item.label}</span>
+                <CaretRight size={13} className="sb-caret" aria-hidden="true"/>
               </button>
-            )}
+              {expanded && renderGroupChildren(groupId)}
+            </div>
+          );
+        })}
+      </nav>
+
+      <div className="sb-footer">
+        <button
+          type="button"
+          className={`sb-row sb-present-btn${clientMode ? ' is-on' : ''}`}
+          aria-pressed={clientMode}
+          aria-label={clientMode ? '退出对外展示模式' : '开启对外展示模式'}
+          title={clientMode ? '对外展示模式已开启（点击退出）' : '开启对外展示模式（隐藏内部备注与客户管理）'}
+          onClick={toggleClientMode}
+        >
+          {clientMode ? <EyeSlash size={16} weight="fill" aria-hidden="true"/> : <Eye size={16} aria-hidden="true"/>}
+          {!collapsed && <span className="sb-row-label">{clientMode ? '退出展示' : '对外展示'}</span>}
+        </button>
+
+        {!openAccess && (
+          <div className="sb-account">
+            <span className="sb-avatar" aria-hidden="true" title={user.name}>{userInitial(user.name)}</span>
+            {!collapsed && <span className="sb-user-name" title={user.name}>{user.name}</span>}
+            <button
+              type="button"
+              className="icon-btn sb-logout-btn"
+              aria-label="退出登录"
+              title="退出登录"
+              onClick={onSignOut}
+            >
+              <SignOut size={15} aria-hidden="true"/>
+            </button>
           </div>
+        )}
+      </div>
 
-          <div className="sub-sidebar-body">
-            {activeSubnav === 'chat' && (
-              <nav className="sub-nav" aria-label="聊天渠道">
-                <div className="nav-group nav-group-top">聊天渠道</div>
-                {chatPlatformItems.map(item => {
-                  const active = activeChatPlatform === item.id;
-                  return (
-                    <Link
-                      key={item.id}
-                      to={chatPlatformPath(item.id)}
-                      className={active ? 'active' : undefined}
-                      aria-current={active ? 'page' : undefined}
-                    >
-                      {chatPlatformIcon(item.id)}
-                      <span>{item.label}</span>
-                    </Link>
-                  );
-                })}
-              </nav>
-            )}
-
-            {activeSubnav === 'order' && currentOrder && (
-              <>
-                <Link className="sub-back-link" to="/records">
-                  <ArrowLeft size={14} aria-hidden/>
-                  <span>全部订单</span>
-                </Link>
-                <div className="sidebar-order">
-                  <small>当前订单</small>
-                  <strong title={currentOrder.number || '未填写编号'}>{currentOrder.number || '未填写编号'}</strong>
-                  {currentOrder.customer && <span title={currentOrder.customer}>{currentOrder.customer}</span>}
-                </div>
-                <nav className="sub-nav" aria-label="订单导航">
-                  <div className="nav-group nav-group-top">订单联动</div>
-                  {linkedSections.map(([key, label], i) => {
-                    const active = isOrderLinkedSectionActive(location.pathname, currentOrder.id, key);
-                    return (
-                      <Link
-                        key={key}
-                        to={orderLink(key)}
-                        className={active ? 'active' : undefined}
-                        aria-current={active ? 'page' : undefined}
-                      >
-                        <span className="nav-step">{i + 1}</span>
-                        <span>{label}</span>
-                        {count(key)}
-                      </Link>
-                    );
-                  })}
-                  {stage ? stageOrder.map(s => (
-                    <Fragment key={s}>
-                      <div className={`nav-group${s === stage ? ' is-current' : ' is-later'}`}>
-                        {stageNames[s]}
-                        {s === stage && <span className="nav-stage-now">当前</span>}
-                      </div>
-                      {documentSections.filter(([key]) => stageDocs[s].includes(key)).map(docLink)}
-                    </Fragment>
-                  )) : (
-                    <>
-                      <div className="nav-group">其他单证</div>
-                      {documentSections.map(docLink)}
-                    </>
-                  )}
-                </nav>
-              </>
-            )}
-
-            {activeSubnav === 'library' && (
-              <nav className="sub-nav" aria-label="资料库导航">
-                <div className="nav-group nav-group-top">基础资料</div>
-                {librarySubnavItems.map(item => (
-                  <NavLink key={item.to} to={item.to}>
-                    {item.to === '/library' ? <Books size={15} aria-hidden/> : <Translate size={15} aria-hidden/>}
-                    <span>{item.label}</span>
-                  </NavLink>
-                ))}
-              </nav>
-            )}
-
-            {activeSubnav === 'settings' && (
-              <nav className="sub-nav" aria-label="设置分类">
-                <div className="nav-group nav-group-top">管理配置</div>
-                {settingItems.map(item => (
-                  <Link
-                    key={item.id}
-                    to={settingsPath(item.id)}
-                    className={activeSetting === item.id ? 'active' : undefined}
-                    aria-current={activeSetting === item.id ? 'page' : undefined}
-                  >
-                    {settingIcon(item.id)}
-                    <span>{item.label}</span>
-                  </Link>
-                ))}
-              </nav>
-            )}
-          </div>
+      {collapsed && popover && popoverGroupItem && (
+        <div
+          ref={popoverRef}
+          className="sb-popover"
+          style={{top: `${popover.top}px`, maxHeight: `${popover.maxHeight}px`}}
+          role="dialog"
+          aria-label={popoverGroupItem.label}
+        >
+          <div className="sb-popover-title">{popoverGroupItem.label}</div>
+          {renderGroupChildren(popover.group, true)}
         </div>
       )}
     </aside>
