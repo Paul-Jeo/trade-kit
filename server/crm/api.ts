@@ -3,7 +3,8 @@ import { ApiError } from "../api-error.ts";
 import { defineApi, jsonReply, readJson } from "../api-plugin.ts";
 import { checkWrite, requestUser } from "../auth.ts";
 import { executeCrmActions, getCrmEvents, getCrmSnapshot, getCustomerTimeline, migrateWorkspaceToSidecar } from "./store.ts";
-import { denied, id, invalid, object, parseFilter } from "./validation.ts";
+import { extractThread, getCustomerSuggestions } from "./extraction/store.ts";
+import { denied, id, invalid, object, parseFilter, uuid } from "./validation.ts";
 
 export const crmApi = defineApi("crm-api", () => async (req, res, next) => {
   const { pathname, searchParams } = new URL(req.url || "/", "http://localhost");
@@ -13,9 +14,14 @@ export const crmApi = defineApi("crm-api", () => async (req, res, next) => {
   const user = requestUser(req);
   if (!user) return reply(401, { error: "请先登录" });
   try {
-    const match = pathname.match(/^\/api\/crm\/customers\/([^/]+)\/(actions|timeline)$/);
-    if (!match && !["/api/crm/snapshot", "/api/crm/events", "/api/crm/actions", "/api/crm/migrate"].includes(pathname)) return next();
+    const match = pathname.match(/^\/api\/crm\/customers\/([^/]+)\/(actions|timeline|suggestions)$/);
+    const extract = pathname.match(/^\/api\/crm\/threads\/([^/]+)\/extract$/);
+    if (!match && !extract && !["/api/crm/snapshot", "/api/crm/events", "/api/crm/actions", "/api/crm/migrate"].includes(pathname)) return next();
     const customerId = match && id(decodeURIComponent(match[1]));
+    if (req.method === "GET" && customerId && match?.[2] === "suggestions") {
+      const threadId = searchParams.has("threadId") ? uuid(searchParams.get("threadId")) : undefined;
+      return reply(200, await getCustomerSuggestions(user, customerId, threadId));
+    }
     if (req.method === "GET" && pathname === "/api/crm/snapshot")
       return reply(200, await getCrmSnapshot(user, parseFilter(searchParams)));
     if (req.method === "GET" && pathname === "/api/crm/events") {
@@ -32,6 +38,12 @@ export const crmApi = defineApi("crm-api", () => async (req, res, next) => {
     }
     if (req.method === "POST") {
       checkWrite(req);
+      if (extract) {
+        const body: unknown = await readJson(req, 1024, "请求超过 1 KiB", { empty: true });
+        object(body, ["force"]);
+        if (body.force !== undefined && typeof body.force !== "boolean") invalid();
+        return reply(200, await extractThread(user, uuid(decodeURIComponent(extract[1])), body.force === true));
+      }
       if (pathname === "/api/crm/migrate") {
         if (user.role !== "admin") denied();
         const body: unknown = await readJson(req, 1024, "迁移请求超过 1 KiB");

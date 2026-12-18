@@ -986,3 +986,1161 @@ test('company settings keep validation alerts above the fold and wrap long bank 
   assert.equal(metrics.overflowX, 0);
   assert.ok(metrics.btnRight > 0 && metrics.btnRight <= 390, `stop button right: ${metrics.btnRight}`);
 });
+
+test('PR 4 chat 312px right panel, AI review modal, archive modal, Copilot quick replies, and clientMode isolation', async context => {
+  const data = upgradeCompanyWorkspace(initialWorkspace());
+  data.customers = [
+    {
+      id: 'cust-1',
+      name: 'Manila Solar Trading',
+      address: '120 Ayala Ave, Makati',
+      contact: 'Carlos Cruz',
+      phone: '+63 917 555 0101',
+      registration: '',
+      email: 'carlos@manilasolar.ph',
+      note: '长期老客，偏好马尼拉北港整柜',
+      language: 'en',
+      currency: 'USD',
+      disabled: false,
+      version: 1,
+      updated: '2026-12-18T00:00:00Z',
+    },
+  ];
+
+  const accountId = '11111111-1111-4111-8111-111111111111';
+  const linkedThreadId = '22222222-2222-4222-8222-222222222222';
+  const unlinkedThreadId = '33333333-3333-4333-8333-333333333333';
+  const msgId = '44444444-4444-4444-8444-444444444444';
+  const mediaId = '55555555-5555-4555-8555-555555555555';
+  const suggestionId = '66666666-6666-4666-8666-666666666666';
+
+  let snapshot = makeBrowserCrmSnapshot([
+    {
+      id: 'cust-1',
+      name: 'Manila Solar Trading',
+      stage: 'S2',
+      status: 'open',
+      tier: 'A',
+      owner: '测试员',
+      cityPort: '马尼拉港',
+      mustReply: true,
+      dueFollowup: true,
+      tags: ['interest:sample', 'concern:price', 'concern:delivery', 'role:importer'],
+    },
+  ]);
+  snapshot.profiles[0].needs = '550W 双面组件 2 柜';
+  snapshot.profiles[0].nextAction = '发 CIF 报价单';
+  snapshot.profiles[0].nextFollowup = '2026-12-19';
+
+  const docs = [
+    {
+      mediaId,
+      messageId: msgId,
+      threadId: linkedThreadId,
+      accountId,
+      filename: 'Manila-RFQ-2026.pdf',
+      detectedMime: 'application/pdf',
+      sizeBytes: 245760,
+      status: 'parsed',
+      metadata: {pages: 3},
+      uncoveredReason: null,
+    },
+    {
+      mediaId: '77777777-7777-4777-8777-777777777777',
+      messageId: msgId,
+      threadId: linkedThreadId,
+      accountId,
+      filename: 'site-photo.png',
+      detectedMime: 'image/png',
+      sizeBytes: 512000,
+      status: 'metadata_only',
+      metadata: {width: 1200, height: 800},
+      uncoveredReason: '图片内容未自动识别，可手工记录',
+    },
+  ];
+
+  const extractedSuggestion = {
+    id: suggestionId,
+    entityType: 'customer',
+    entityId: 'cust-1',
+    accountId,
+    tagId: 'interest:customization',
+    dedupeKey: 'tag:interest:customization',
+    evidenceVersion: 'ev-ver-1',
+    status: 'pending',
+    evidenceRefs: [
+      {kind: 'attachment', platform: 'whatsapp', accountId, threadId: linkedThreadId, mediaId, messageId: msgId},
+    ],
+    payload: {
+      reason: '客户在询价 PDF 中要求定制贴牌 Logo',
+      quote: 'Need OEM logo printed on 550W panels',
+      location: '[第 1 页]',
+      tagLabel: '定制',
+      dimension: 'interest',
+    },
+  };
+
+  const linkedThread = {
+    id: linkedThreadId,
+    waAccountId: accountId,
+    accountWaJid: '8613800008801@s.whatsapp.net',
+    accountLabel: '主号',
+    memberId: 'qa',
+    memberName: '测试员',
+    platform: 'whatsapp',
+    peerJid: '639175550101@s.whatsapp.net',
+    peerPhone: '+63 917 555 0101',
+    peerName: 'Carlos Cruz',
+    isGroup: false,
+    customerId: 'cust-1',
+    customer: {id: 'cust-1', name: 'Manila Solar Trading', contact: 'Carlos Cruz', phone: '+63 917 555 0101'},
+    customerCandidates: [],
+    detectedLang: 'en',
+    lastMsgAt: '2026-12-18T11:30:00Z',
+    lastDirection: 'in',
+    lastPreview: 'Need OEM logo printed on 550W panels',
+    needsReply: true,
+    messageCount: 1,
+  };
+  const unlinkedThread = {
+    id: unlinkedThreadId,
+    waAccountId: accountId,
+    accountWaJid: '8613800008801@s.whatsapp.net',
+    accountLabel: '主号',
+    memberId: 'qa',
+    memberName: '测试员',
+    platform: 'whatsapp',
+    peerJid: '639175559999@s.whatsapp.net',
+    peerPhone: '+63 917 555 9999',
+    peerName: 'New Prospect',
+    isGroup: false,
+    customerId: null,
+    customer: null,
+    customerCandidates: [{id: 'cust-1', name: 'Manila Solar Trading', contact: 'Carlos Cruz', phone: '+63 917 555 0101'}],
+    detectedLang: 'en',
+    lastMsgAt: '2026-12-18T10:00:00Z',
+    lastDirection: 'in',
+    lastPreview: 'Hello, price list please',
+    needsReply: true,
+    messageCount: 1,
+  };
+
+  let extractedOnce = false;
+  let suggestionsAccepted = false;
+  let workspaceWrites = 0;
+  let inClientModePhase = false;
+  const crmActionPayloads = [];
+  const crmRequestsAfterClientMode = [];
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(5000);
+  page.on('pageerror', error => errors.push(error.message));
+  await page.addInitScript(id => localStorage.setItem('trade-kit-current-company', id), data.companies[0].id);
+
+  await page.route('**/*', route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const {pathname, searchParams} = url;
+    if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/state' && request.method() !== 'GET') {
+      workspaceWrites++;
+      return route.fulfill({status: 500, json: {error: 'unexpected workspace write'}});
+    }
+    if (pathname === '/api/chat/accounts') {
+      return route.fulfill({
+        json: {
+          accounts: [
+            {
+              id: accountId,
+              memberId: 'qa',
+              memberName: '测试员',
+              platform: 'whatsapp',
+              waJid: '8613800008801@s.whatsapp.net',
+              displayPhone: '+86 138 0000 8801',
+              label: '主号',
+              status: 'active',
+              lastSyncAt: '2026-12-18T12:00:00Z',
+              createdAt: '2026-12-01T00:00:00Z',
+            },
+          ],
+        },
+      });
+    }
+    if (pathname === '/api/chat/threads') {
+      return route.fulfill({
+        json: {
+          threads: [linkedThread, unlinkedThread],
+          hasMore: false,
+        },
+      });
+    }
+    if (pathname === `/api/chat/threads/${linkedThreadId}/messages`) {
+      return route.fulfill({
+        json: {
+          thread: linkedThread,
+          messages: [
+            {
+              id: msgId,
+              threadId: linkedThreadId,
+              direction: 'in',
+              bodyText: 'Need OEM logo printed on 550W panels, port Manila',
+              translatedText: '需要在 550W 组件上定制贴牌 Logo，马尼拉港',
+              detectedLang: 'en',
+              msgType: 'chat',
+              sentAt: '2026-12-18T11:30:00Z',
+              createdAt: '2026-12-18T11:30:00Z',
+              editedAt: null,
+              deletedAt: null,
+              revisionsCount: 0,
+              ack: null,
+              media: [],
+            },
+          ],
+          hasMore: false,
+        },
+      });
+    }
+    if (pathname === `/api/chat/threads/${unlinkedThreadId}/messages`) {
+      return route.fulfill({json: {thread: unlinkedThread, messages: [], hasMore: false}});
+    }
+    if (pathname === `/api/chat/threads/${linkedThreadId}/customer-context`) {
+      return route.fulfill({
+        json: {
+          threadId: linkedThreadId,
+          linkedCustomer: {
+            id: 'cust-1',
+            name: 'Manila Solar Trading',
+            contact: 'Carlos Cruz',
+            phone: '+63 917 555 0101',
+            email: 'carlos@manilasolar.ph',
+            address: '120 Ayala Ave, Makati',
+            language: 'en',
+            currency: 'USD',
+            note: '长期老客，偏好马尼拉北港整柜',
+            recentOrders: [],
+          },
+          candidates: [],
+          recentSuggestions: [],
+        },
+      });
+    }
+    if (pathname === `/api/chat/threads/${unlinkedThreadId}/customer-context`) {
+      return route.fulfill({
+        json: {
+          threadId: unlinkedThreadId,
+          linkedCustomer: null,
+          candidates: [{id: 'cust-1', name: 'Manila Solar Trading', contact: 'Carlos Cruz', phone: '+63 917 555 0101'}],
+          recentSuggestions: [],
+        },
+      });
+    }
+    if (pathname.startsWith('/api/crm/')) {
+      if (inClientModePhase) crmRequestsAfterClientMode.push(pathname);
+      if (pathname === '/api/crm/snapshot') return route.fulfill({json: snapshot});
+      if (pathname === '/api/crm/customers/cust-1/suggestions') {
+        return route.fulfill({
+          json: {
+            customerId: 'cust-1',
+            suggestions: extractedOnce && !suggestionsAccepted ? [extractedSuggestion] : [],
+            latestJob: extractedOnce
+              ? {
+                  jobId: 'job-1',
+                  accountId,
+                  threadId: linkedThreadId,
+                  customerId: 'cust-1',
+                  bindingGeneration: 'bg-1',
+                  evidenceVersion: 'ev-ver-1',
+                  profileHints: {needs: '550W 定制贴牌组件 2 柜', cycle: '月度补货'},
+                  stageHint: 'S3',
+                  followupDraft: {
+                    summary: '客户发来 550W 贴牌询价单',
+                    detail: '含 OEM 贴牌需求，马尼拉港',
+                    evidenceRefs: [
+                      {kind: 'message', platform: 'whatsapp', accountId, threadId: linkedThreadId, messageId: msgId},
+                    ],
+                    evidenceExcerpts: [
+                      {quote: 'Need OEM logo printed on 550W panels, port Manila', location: '聊天消息'},
+                    ],
+                  },
+                  uncoveredScope: ['site-photo.png：图片内容未自动识别，可手工记录'],
+                }
+              : null,
+            documents: docs,
+          },
+        });
+      }
+      if (pathname === `/api/crm/threads/${linkedThreadId}/extract` && request.method() === 'POST') {
+        extractedOnce = true;
+        return route.fulfill({
+          json: {
+            jobId: 'job-1',
+            accountId,
+            threadId: linkedThreadId,
+            customerId: 'cust-1',
+            bindingGeneration: 'bg-1',
+            evidenceVersion: 'ev-ver-1',
+            upToDate: false,
+            profileHints: {needs: '550W 定制贴牌组件 2 柜', cycle: '月度补货'},
+            stageHint: 'S3',
+            followupDraft: {
+              summary: '客户发来 550W 贴牌询价单',
+              detail: '含 OEM 贴牌需求，马尼拉港',
+              evidenceRefs: [
+                {kind: 'message', platform: 'whatsapp', accountId, threadId: linkedThreadId, messageId: msgId},
+              ],
+              evidenceExcerpts: [
+                {quote: 'Need OEM logo printed on 550W panels, port Manila', location: '聊天消息'},
+              ],
+            },
+            uncoveredScope: ['site-photo.png：图片内容未自动识别，可手工记录'],
+            suggestions: [extractedSuggestion],
+            documents: docs,
+          },
+        });
+      }
+      if (pathname === '/api/crm/customers/cust-1/timeline') {
+        const cursor = searchParams.get('cursor');
+        if (!cursor) {
+          return route.fulfill({
+            json: {
+              events: [
+                {
+                  id: 'ev-1',
+                  customerId: 'cust-1',
+                  kind: 'followup',
+                  actor: '测试员',
+                  occurredAt: '2026-12-18T09:00:00Z',
+                  recordedAt: '2026-12-18T09:00:00Z',
+                  opId: 'op-ev-1',
+                  evidenceRefs: [],
+                  visibility: 'workspace_shared',
+                  summary: '首次报价沟通',
+                  detail: '确认 550W 规格与交期',
+                  channel: 'WhatsApp',
+                },
+              ],
+              nextCursor: 'cursor-page-2',
+            },
+          });
+        }
+        return route.fulfill({
+          json: {
+            events: [
+              {
+                id: 'ev-2',
+                customerId: 'cust-1',
+                kind: 'stage_change',
+                actor: '测试员',
+                occurredAt: '2026-12-15T08:00:00Z',
+                recordedAt: '2026-12-15T08:00:00Z',
+                opId: 'op-ev-2',
+                evidenceRefs: [],
+                visibility: 'workspace_shared',
+                summary: '阶段推进到 S2',
+              },
+            ],
+            nextCursor: null,
+          },
+        });
+      }
+      if (pathname === '/api/crm/customers/cust-1/actions' && request.method() === 'POST') {
+        const body = request.postDataJSON();
+        crmActionPayloads.push(body);
+        const isAiReview = body.commands.some(c => c.kind === 'decide_suggestion');
+        if (isAiReview && crmActionPayloads.filter(p => p.commands.some(c => c.kind === 'decide_suggestion')).length === 1) {
+          return route.fulfill({status: 500, json: {error: '模拟提交超时'}});
+        }
+        if (isAiReview) {
+          suggestionsAccepted = true;
+          snapshot = structuredClone(snapshot);
+          snapshot.versions.profiles['cust-1'] += 1;
+          snapshot.profiles[0].version = snapshot.versions.profiles['cust-1'];
+          snapshot.profiles[0].needs = '550W 定制贴牌组件 2 柜';
+          snapshot.profiles[0].cycle = '月度补货';
+          snapshot.tagLinks.push({
+            entityType: 'customer',
+            entityId: 'cust-1',
+            tagId: 'interest:customization',
+            source: 'ai',
+            acceptance: 'confirmed',
+            evidenceVersion: 'ev-ver-1',
+          });
+        }
+        return route.fulfill({
+          json: {
+            opId: body.opId,
+            versions: snapshot.versions,
+            eventIds: [body.opId],
+            recordedAt: new Date().toISOString(),
+          },
+        });
+      }
+    }
+    errors.push(`${request.method()} ${pathname}`);
+    return route.fulfill({status: 404, json: {error: 'not found'}});
+  });
+
+  await page.goto('https://trade-kit.test/chat?platform=whatsapp');
+  const rightPanel = page.locator('.chat-right-panel');
+  await rightPanel.getByRole('link', {name: 'Manila Solar Trading'}).waitFor();
+  await rightPanel.locator('.chat-crm-tag-pill').first().waitFor();
+
+  // 1. Verify 312px minimal layout: only 2 inline selects, <=3 gray tags + overflow, no emoji, no expanded timeline/docs, zero overflow
+  const panelMetrics = await rightPanel.evaluate(el => {
+    const text = el.textContent ?? '';
+    return {
+      width: Math.round(el.getBoundingClientRect().width),
+      overflowX: el.scrollWidth - el.clientWidth,
+      docOverflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      selectCount: el.querySelectorAll('.chat-crm-panel select').length,
+      tagCount: el.querySelectorAll('.chat-crm-tag-pill').length,
+      overflowBadge: el.querySelector('.chat-crm-tag-more')?.textContent?.trim() ?? '',
+      hasEmoji: /[✨🔥💤🚀]/.test(text),
+      hasInlineEvidence: text.includes('Need OEM logo'),
+      hasRecentDocsBlock: text.includes('最近跟进与文档'),
+    };
+  });
+  assert.ok(panelMetrics.width <= 316 && panelMetrics.width >= 290, `right panel width: ${panelMetrics.width}`);
+  assert.equal(panelMetrics.overflowX, 0);
+  assert.equal(panelMetrics.docOverflowX, 0);
+  assert.equal(panelMetrics.selectCount, 2);
+  assert.equal(panelMetrics.tagCount, 3);
+  assert.equal(panelMetrics.overflowBadge, '+1');
+  assert.equal(panelMetrics.hasEmoji, false);
+  assert.equal(panelMetrics.hasInlineEvidence, false);
+  assert.equal(panelMetrics.hasRecentDocsBlock, false);
+
+  // Merged 翻译与会话设置 accordion is collapsed by default, fits without truncation at 312px (NIT), and reveals both settings & internal note on expand
+  const settingsTrigger = rightPanel.getByRole('button', {name: /翻译与会话设置/});
+  assert.equal(await settingsTrigger.getAttribute('aria-expanded'), 'false');
+  const settingsSummaryOverflow = await settingsTrigger
+    .locator('.chat-accordion-summary')
+    .evaluate(el => el.scrollWidth - el.clientWidth);
+  assert.equal(settingsSummaryOverflow, 0);
+  await settingsTrigger.click();
+  await rightPanel.getByText('接收消息实时翻译').waitFor();
+  await rightPanel.getByText('长期老客，偏好马尼拉北港整柜').waitFor();
+  await settingsTrigger.click();
+
+  // Inline stage/tier selects & lightweight + 记跟进 modal commit atomically without touching workspace_state
+  await rightPanel.getByLabel('商机阶段').selectOption('S3');
+  await page.locator('.toast[data-kind="success"]').waitFor();
+  assert.ok(crmActionPayloads.some(p => p.commands.some(c => c.kind === 'save_opportunity' && c.opportunity.stage === 'S3')));
+
+  await rightPanel.getByRole('button', {name: /记跟进/}).click();
+  const followupDialog = page.getByRole('dialog');
+  await followupDialog.getByText('记一笔跟进').waitFor();
+  await followupDialog.getByLabel(/跟进摘要/).fill('已发样品报价单');
+  await followupDialog.getByRole('button', {name: '保存跟进记录'}).click();
+  await followupDialog.waitFor({state: 'detached'});
+  assert.ok(crmActionPayloads.some(p => p.commands.some(c => c.kind === 'record_event' && c.event.summary === '已发样品报价单')));
+  assert.equal(workspaceWrites, 0);
+
+  // 2. Extract chat要点 -> review modal -> check readable width & zero overflow at 1440px and 390px (BLOCKER #1) -> evidence collapsed by default -> expand -> failed commit preserves draft & retries same opId
+  await rightPanel.getByRole('button', {name: '整理聊天要点'}).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByText('核对聊天提炼要点').waitFor();
+
+  for (const vp of [{width: 1440, height: 900}, {width: 390, height: 844}, {width: 320, height: 640}]) {
+    await page.setViewportSize(vp);
+    const modalMetrics = await dialog.evaluate(el => {
+      const main = el.querySelector('.chat-ai-item-main');
+      const box = el.querySelector('.chat-ai-check-row input[type="checkbox"]');
+      return {
+        overflowX: el.scrollWidth - el.clientWidth,
+        mainWidth: main ? Math.round(main.getBoundingClientRect().width) : 0,
+        checkboxWidth: box ? Math.round(box.getBoundingClientRect().width) : 0,
+      };
+    });
+    assert.ok(modalMetrics.overflowX <= 0, `${vp.width}px modal overflowX: ${modalMetrics.overflowX}`);
+    assert.ok(modalMetrics.mainWidth >= 120, `${vp.width}px mainWidth: ${modalMetrics.mainWidth}`);
+    assert.ok(modalMetrics.checkboxWidth > 0 && modalMetrics.checkboxWidth <= 20, `${vp.width}px checkboxWidth: ${modalMetrics.checkboxWidth}`);
+  }
+  await page.setViewportSize({width: 1440, height: 900});
+
+  const evidenceToggle = dialog.getByRole('button', {name: /查看依据来源/});
+  assert.equal(await evidenceToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(await dialog.getByText('Need OEM logo printed on 550W panels').count(), 0);
+  await evidenceToggle.click();
+  assert.equal(await evidenceToggle.getAttribute('aria-expanded'), 'true');
+  await dialog.getByText('Need OEM logo printed on 550W panels').first().waitFor();
+  await dialog.getByText('[第 1 页]').waitFor();
+  await dialog.getByText(/图片内容未自动识别/).waitFor();
+
+  // Stage hint must be unchecked by default
+  const stageCheck = dialog.getByLabel(/推进主商机阶段/);
+  assert.equal(await stageCheck.isChecked(), false);
+
+  // Edit followup summary, first submit fails (500) -> preserves edit -> retry sends identical opId atomically without leaking latestSummary
+  await dialog.getByLabel('跟进摘要').fill('已确认 550W 贴牌询价单');
+  await dialog.getByRole('button', {name: /确认采纳所选/}).click();
+  await dialog.getByRole('alert').waitFor();
+  assert.equal(await dialog.getByLabel('跟进摘要').inputValue(), '已确认 550W 贴牌询价单');
+
+  await dialog.getByRole('button', {name: /确认采纳所选/}).click();
+  await dialog.waitFor({state: 'detached'});
+
+  const aiSubmissions = crmActionPayloads.filter(p => p.commands.some(c => c.kind === 'decide_suggestion'));
+  assert.equal(aiSubmissions.length, 2);
+  assert.equal(aiSubmissions[0].opId, aiSubmissions[1].opId);
+  assert.deepEqual(aiSubmissions[0], aiSubmissions[1]);
+  const aiProfileCmd = aiSubmissions[1].commands.find(c => c.kind === 'update_profile');
+  assert.equal(aiProfileCmd?.patch.needs, '550W 定制贴牌组件 2 柜');
+  assert.equal(aiProfileCmd?.patch.latestSummary, undefined);
+  const aiEventCmd = aiSubmissions[1].commands.find(c => c.kind === 'record_event');
+  assert.equal(aiEventCmd?.event.kind, 'chat_summary');
+  assert.equal(aiEventCmd?.event.visibility, 'account_scoped');
+  assert.ok(!aiSubmissions[1].commands.some(c => c.kind === 'save_opportunity'));
+  assert.equal(workspaceWrites, 0);
+
+  // BLOCKER #5: After saving followup draft (leaving stageHint unchecked), reopening review modal (even after tab switch) must NOT re-check or re-submit the saved draft
+  await rightPanel.getByRole('tab', {name: 'Copilot'}).click();
+  await rightPanel.getByRole('tab', {name: '客户信息'}).click();
+  await rightPanel.getByRole('button', {name: /刚聊的内容有 1 项新信息/}).click();
+  await dialog.getByText('核对聊天提炼要点').waitFor();
+  assert.equal(await dialog.getByLabel('跟进摘要').count(), 0);
+  await dialog.getByRole('button', {name: '稍后处理'}).click();
+  await dialog.waitFor({state: 'detached'});
+
+  // 3. Complete archive modal: timeline pagination, documents tab, contact & rebind tab
+  await rightPanel.getByRole('button', {name: /完整档案/}).click();
+  await dialog.getByText('首次报价沟通').waitFor();
+  await dialog.getByRole('button', {name: '加载更早记录'}).click();
+  await dialog.getByText('阶段推进到 S2').waitFor();
+
+  await dialog.getByRole('tab', {name: /往来文档/}).click();
+  await dialog.getByText('Manila-RFQ-2026.pdf').waitFor();
+  await dialog.getByText('已解析').waitFor();
+  await dialog.getByText('site-photo.png').waitFor();
+  await dialog.getByText('图片内容未自动识别，可手工记录').waitFor();
+
+  await dialog.getByRole('tab', {name: '联系与换绑'}).click();
+  await dialog.getByText('carlos@manilasolar.ph').waitFor();
+  await dialog.getByRole('button', {name: '更换客户'}).waitFor();
+  await dialog.getByRole('button', {name: '解绑客户'}).waitFor();
+  await dialog.getByRole('button', {name: '关闭', exact: true}).click();
+  await dialog.waitFor({state: 'detached'});
+
+  // 4. Copilot tab contains migrated 快捷话术 accordion with add & render
+  await rightPanel.getByRole('tab', {name: 'Copilot'}).click();
+  const qrTrigger = rightPanel.getByRole('button', {name: /快捷话术/});
+  await qrTrigger.click();
+  await rightPanel.getByRole('button', {name: '新增话术'}).click();
+  await rightPanel.getByLabel('标题').fill('确认马尼拉交期');
+  await rightPanel.getByLabel('内容').fill('Lead time is 12 days to Manila port.');
+  await rightPanel.getByRole('button', {name: '保存话术'}).click();
+  await rightPanel.getByText('确认马尼拉交期').waitFor();
+
+  // 5. Unlinked thread keeps 3 quick actions (no duplicate Copilot button) and candidates
+  await rightPanel.getByRole('tab', {name: '客户信息'}).click();
+  await page.locator('.chat-thread-item', {hasText: 'New Prospect'}).click();
+  await rightPanel.getByRole('button', {name: '一键建档'}).waitFor();
+  assert.equal(await rightPanel.locator('.chat-rp-quick-actions .chat-rp-action-tile').count(), 3);
+  await rightPanel.getByText('号码匹配').waitFor();
+
+  // 6. clientMode ironclad isolation: leaves chat / hides all CRM internal data and fires zero /api/crm/* calls
+  const mountSnapshot = page.waitForResponse(res => new URL(res.url()).pathname === '/api/crm/snapshot');
+  await page.locator('.chat-thread-item', {hasText: 'Manila Solar Trading'}).click();
+  await rightPanel.getByRole('link', {name: 'Manila Solar Trading'}).waitFor();
+  await mountSnapshot;
+  inClientModePhase = true;
+  await page.locator('#app-sidebar').getByRole('button', {name: '开启对外展示模式'}).evaluate(el => el.click());
+  await page.getByText('对外展示模式已开启').first().waitFor();
+  await page.waitForTimeout(150);
+  assert.equal(await page.locator('.chat-crm-panel').count(), 0);
+  assert.deepEqual(crmRequestsAfterClientMode, []);
+});
+
+test('PR 4 R1 regressions: conflict refresh failure, GET/extract race, missing/late snapshot freeze, text-only account_scoped evidence, lost reasons, and AI prefill', async context => {
+  const data = upgradeCompanyWorkspace(initialWorkspace());
+  data.customers = [
+    {
+      id: 'cust-r1',
+      name: 'Cebu Energy Corp',
+      address: '',
+      contact: 'Mia Tan',
+      phone: '+63 917 555 2026',
+      registration: '',
+      email: 'mia@cebuenergy.ph',
+      note: '',
+      language: 'en',
+      currency: 'USD',
+      disabled: false,
+      version: 1,
+      updated: '2026-12-18T00:00:00Z',
+    },
+  ];
+
+  const accountId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const threadId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const msgId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const suggestionId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+
+  const thread = {
+    id: threadId,
+    waAccountId: accountId,
+    accountWaJid: '8613800008802@s.whatsapp.net',
+    accountLabel: '副号',
+    memberId: 'qa',
+    memberName: '测试员',
+    platform: 'whatsapp',
+    peerJid: '639175552026@s.whatsapp.net',
+    peerPhone: '+63 917 555 2026',
+    peerName: 'Mia Tan',
+    isGroup: false,
+    customerId: 'cust-r1',
+    customer: {id: 'cust-r1', name: 'Cebu Energy Corp', contact: 'Mia Tan', phone: '+63 917 555 2026'},
+    customerCandidates: [],
+    detectedLang: 'en',
+    lastMsgAt: '2026-12-18T11:30:00Z',
+    lastDirection: 'in',
+    lastPreview: 'Need 400W quote to Cebu port',
+    needsReply: false,
+    messageCount: 1,
+  };
+
+  let snapshotMode = 'fail'; // 'fail' | 'ok' | 'updated_needs'
+  let suggestionsMode = 'hold_first'; // 'hold_first' | 'ok' | 'fail' | 'text_only' | 'invalid_evidence'
+  let actionMode = 'ok'; // 'ok' | 'conflict_409' | 'fail_500_once'
+  let fail500Count = 0;
+  let r1SuggestionDecided = false;
+  let releaseHeldGet;
+  const heldGetPromise = new Promise(resolve => { releaseHeldGet = resolve; });
+  let heldGetSeen = false;
+  const actionPayloads = [];
+
+  const textRef = {kind: 'message', platform: 'whatsapp', accountId, threadId, messageId: msgId};
+  const tagSuggestion = {
+    id: suggestionId,
+    entityType: 'customer',
+    entityId: 'cust-r1',
+    accountId,
+    tagId: 'concern:price',
+    dedupeKey: 'tag:concern:price',
+    evidenceVersion: 'ev-r1-1',
+    status: 'pending',
+    evidenceRefs: [textRef],
+    payload: {
+      reason: '客户询问阶梯折扣价',
+      quote: 'Can you lower price for 2 containers?',
+      location: '聊天消息',
+      tagLabel: '价格',
+      dimension: 'concern',
+    },
+  };
+
+  const makeSnapshot = (needs = '') => {
+    const snap = makeBrowserCrmSnapshot([
+      {id: 'cust-r1', name: 'Cebu Energy Corp', stage: 'S2', status: 'open', tier: 'B', owner: '测试员'},
+    ]);
+    snap.profiles[0].needs = needs;
+    return snap;
+  };
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(5000);
+  page.on('pageerror', error => errors.push(error.message));
+  await page.addInitScript(id => localStorage.setItem('trade-kit-current-company', id), data.companies[0].id);
+
+  await page.route('**/*', async route => {
+    const request = route.request();
+    const {pathname} = new URL(request.url());
+    if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/chat/accounts') {
+      return route.fulfill({
+        json: {
+          accounts: [
+            {
+              id: accountId, memberId: 'qa', memberName: '测试员', platform: 'whatsapp',
+              waJid: '8613800008802@s.whatsapp.net', displayPhone: '+86 138 0000 8802',
+              label: '副号', status: 'active', lastSyncAt: '2026-12-18T12:00:00Z', createdAt: '2026-12-01T00:00:00Z',
+            },
+          ],
+        },
+      });
+    }
+    if (pathname === '/api/chat/threads') return route.fulfill({json: {threads: [thread], hasMore: false}});
+    if (pathname === `/api/chat/threads/${threadId}/messages`) return route.fulfill({json: {thread, messages: [], hasMore: false}});
+    if (pathname === `/api/chat/threads/${threadId}/customer-context`) {
+      return route.fulfill({
+        json: {
+          threadId,
+          linkedCustomer: {
+            id: 'cust-r1', name: 'Cebu Energy Corp', contact: 'Mia Tan', phone: '+63 917 555 2026',
+            email: 'mia@cebuenergy.ph', address: '', language: 'en', currency: 'USD', note: '', recentOrders: [],
+          },
+          candidates: [],
+          recentSuggestions: [],
+        },
+      });
+    }
+    if (pathname === '/api/crm/snapshot') {
+      if (snapshotMode === 'fail') return route.fulfill({status: 500, json: {error: '快照暂时不可用'}});
+      return route.fulfill({json: makeSnapshot(snapshotMode === 'updated_needs' ? '400W 宿务港整柜' : '')});
+    }
+    if (pathname === '/api/crm/customers/cust-r1/timeline') {
+      return route.fulfill({json: {events: [], nextCursor: null}});
+    }
+    if (pathname === '/api/crm/customers/cust-r1/suggestions') {
+      if (suggestionsMode === 'hold_first' && !heldGetSeen) {
+        heldGetSeen = true;
+        await heldGetPromise;
+        return route.fulfill({json: {customerId: 'cust-r1', suggestions: [], latestJob: null, documents: []}});
+      }
+      if (suggestionsMode === 'fail') {
+        return route.fulfill({status: 500, json: {error: '读取往来文档与建议失败'}});
+      }
+      return route.fulfill({
+        json: {
+          customerId: 'cust-r1',
+          suggestions: r1SuggestionDecided ? [] : [tagSuggestion],
+          latestJob: {
+            jobId: 'job-r1', accountId, threadId, customerId: 'cust-r1', bindingGeneration: 'bg-r1',
+            evidenceVersion: 'ev-r1-1', profileHints: {needs: '400W 宿务港整柜'}, stageHint: null,
+            followupDraft: {
+              summary: '客户询 400W 整柜底价', detail: 'Private chat detail',
+              evidenceRefs: [textRef],
+              evidenceExcerpts: [{quote: 'Can you lower price for 2 containers?', location: '聊天消息'}],
+            },
+            uncoveredScope: [],
+          },
+          documents: [],
+        },
+      });
+    }
+    if (pathname === `/api/crm/threads/${threadId}/extract` && request.method() === 'POST') {
+      if (suggestionsMode === 'text_only') {
+        return route.fulfill({
+          json: {
+            jobId: 'job-text', accountId, threadId, customerId: 'cust-r1', bindingGeneration: 'bg-r1',
+            evidenceVersion: 'ev-text-only', upToDate: false, profileHints: {}, stageHint: null,
+            followupDraft: {
+              summary: '纯文字聊天摘要', detail: '仅限本账号查看的私密底价讨论',
+              evidenceRefs: [textRef],
+              evidenceExcerpts: [{quote: 'Private text-only quote line', location: '聊天消息'}],
+            },
+            uncoveredScope: [], suggestions: [], documents: [],
+          },
+        });
+      }
+      if (suggestionsMode === 'invalid_evidence') {
+        return route.fulfill({
+          json: {
+            jobId: 'job-inv', accountId, threadId, customerId: 'cust-r1', bindingGeneration: 'bg-r1',
+            evidenceVersion: 'ev-invalid', upToDate: false, profileHints: {cycle: '季度补货'}, stageHint: null,
+            followupDraft: {
+              summary: '已撤回消息草稿', detail: '原消息已撤回',
+              evidenceRefs: [],
+              evidenceExcerpts: [],
+            },
+            uncoveredScope: [], suggestions: [], documents: [],
+          },
+        });
+      }
+      return route.fulfill({
+        json: {
+          jobId: 'job-r1', accountId, threadId, customerId: 'cust-r1', bindingGeneration: 'bg-r1',
+          evidenceVersion: 'ev-r1-1', upToDate: false, profileHints: {needs: '400W 宿务港整柜'}, stageHint: null,
+          followupDraft: {
+            summary: '客户询 400W 整柜底价', detail: 'Private chat detail',
+            evidenceRefs: [textRef],
+            evidenceExcerpts: [{quote: 'Can you lower price for 2 containers?', location: '聊天消息'}],
+          },
+          uncoveredScope: [], suggestions: [tagSuggestion], documents: [],
+        },
+      });
+    }
+    if (pathname === '/api/crm/customers/cust-r1/actions' && request.method() === 'POST') {
+      const body = request.postDataJSON();
+      actionPayloads.push(body);
+      if (actionMode === 'conflict_409') {
+        return route.fulfill({status: 409, json: {error: 'CRM 信息已更新，请刷新后重试', versions: {profiles: {'cust-r1': 2}, opportunities: {'opp:cust-r1': 1}, catalog: 1}}});
+      }
+      if (actionMode === 'fail_500_once' && fail500Count === 0) {
+        fail500Count++;
+        return route.fulfill({status: 500, json: {error: '网络中断'}});
+      }
+      if (body.commands.some(c => c.kind === 'decide_suggestion')) {
+        r1SuggestionDecided = true;
+      }
+      return route.fulfill({json: {opId: body.opId, versions: {profiles: {'cust-r1': 2}, opportunities: {'opp:cust-r1': 1}, catalog: 1}, eventIds: [body.opId], recordedAt: new Date().toISOString()}});
+    }
+    errors.push(`${request.method()} ${pathname}`);
+    return route.fulfill({status: 404, json: {error: 'not found'}});
+  });
+
+  await page.goto('https://trade-kit.test/chat?platform=whatsapp');
+  const rightPanel = page.locator('.chat-right-panel');
+  await rightPanel.getByRole('link', {name: 'Cebu Energy Corp'}).waitFor();
+
+  // BLOCKER #3: Held initial GET /suggestions vs newer POST /extract + user edit
+  await rightPanel.getByRole('button', {name: '整理聊天要点'}).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByText('核对聊天提炼要点').waitFor();
+  await dialog.getByLabel('跟进摘要').fill('EDITED SUMMARY');
+  releaseHeldGet();
+  await page.waitForTimeout(150);
+  assert.equal(await dialog.getByLabel('跟进摘要').inputValue(), 'EDITED SUMMARY');
+  await dialog.getByText('400W 宿务港整柜').waitFor();
+
+  // BLOCKER #4a: Missing snapshot blocks versionless write, preserves draft, and offers reload button
+  await dialog.getByRole('button', {name: /确认采纳所选/}).click();
+  await dialog.getByRole('alert').waitFor();
+  assert.equal(actionPayloads.length, 0);
+  assert.equal(await dialog.getByLabel('跟进摘要').inputValue(), 'EDITED SUMMARY');
+
+  snapshotMode = 'ok';
+  await dialog.getByRole('button', {name: '重新读取客户状态'}).click();
+  await dialog.getByRole('button', {name: '重新读取客户状态'}).waitFor({state: 'detached'});
+
+  // BLOCKER #2a: 409 conflict refresh where GET /suggestions returns 500 keeps conflict state, draft & no false success toast
+  actionMode = 'conflict_409';
+  suggestionsMode = 'fail';
+  await dialog.getByRole('button', {name: /确认采纳所选/}).click();
+  await dialog.getByRole('button', {name: '刷新最新状态'}).waitFor();
+  await dialog.getByRole('button', {name: '刷新最新状态'}).click();
+  await dialog.getByText(/刷新最新状态失败/).waitFor();
+  assert.equal(await dialog.getByLabel('跟进摘要').inputValue(), 'EDITED SUMMARY');
+  assert.equal(await dialog.getByRole('button', {name: '刷新最新状态'}).count(), 1);
+  assert.equal(await page.locator('.toast[data-kind="info"]', {hasText: '已刷新客户最新状态'}).count(), 0);
+
+  // Recover conflict refresh and test BLOCKER #4b: 500 failure + background snapshot change replays exact frozen opId & commands
+  suggestionsMode = 'ok';
+  await dialog.getByRole('button', {name: '刷新最新状态'}).click();
+  await dialog.getByRole('button', {name: '刷新最新状态'}).waitFor({state: 'detached'});
+  actionPayloads.length = 0;
+  actionMode = 'fail_500_once';
+  await dialog.getByRole('button', {name: /确认采纳所选/}).click();
+  await dialog.getByRole('alert').waitFor();
+  assert.equal(actionPayloads.length, 1);
+
+  // Even if snapshot changes meanwhile so profile.needs matches hint, retry MUST replay verbatim
+  snapshotMode = 'updated_needs';
+  suggestionsMode = 'fail'; // next loadSuggestions after commit will fail -> populates documentsError
+  await dialog.getByRole('button', {name: /确认采纳所选/}).click();
+  await dialog.waitFor({state: 'detached'});
+  assert.equal(actionPayloads.length, 2);
+  assert.deepEqual(actionPayloads[1], actionPayloads[0]);
+
+  // BLOCKER #2b: Archive modal documents tab shows fetch error + retry button instead of fake empty list
+  await rightPanel.getByRole('button', {name: /完整档案/}).click();
+  await dialog.getByRole('tab', {name: /往来文档/}).click();
+  await dialog.getByRole('alert').waitFor();
+  assert.equal(await dialog.getByText('该客户暂无已上传的往来文档').count(), 0);
+  suggestionsMode = 'ok';
+  await dialog.getByRole('button', {name: '重试'}).click();
+  await dialog.getByText('该客户暂无已上传的往来文档').waitFor();
+  await dialog.getByRole('button', {name: '关闭', exact: true}).click();
+  await dialog.waitFor({state: 'detached'});
+
+  // BLOCKER #6a & #8: Text-only extraction -> shows collapsed 查看依据来源 -> AI prefill inside + 记跟进 uses account_scoped chat_summary without latestSummary
+  actionMode = 'ok';
+  actionPayloads.length = 0;
+  suggestionsMode = 'text_only';
+  await rightPanel.getByRole('button', {name: '整理聊天要点'}).click();
+  await dialog.getByText('核对聊天提炼要点').waitFor();
+  const textEvidenceBtn = dialog.getByRole('button', {name: /查看依据来源/});
+  assert.equal(await textEvidenceBtn.getAttribute('aria-expanded'), 'false');
+  await textEvidenceBtn.click();
+  await dialog.getByText('Private text-only quote line').waitFor();
+  await dialog.getByRole('button', {name: '稍后处理'}).click();
+  await dialog.waitFor({state: 'detached'});
+
+  // BLOCKER #8: Open + 记跟进 -> click 填入 AI 整理草稿 -> submits account_scoped chat_summary & never writes profile.latestSummary
+  await rightPanel.getByRole('button', {name: /记跟进/}).click();
+  await dialog.getByRole('button', {name: '填入 AI 整理草稿'}).click();
+  assert.equal(await dialog.getByLabel(/跟进摘要/).inputValue(), '纯文字聊天摘要');
+  await dialog.getByRole('button', {name: '保存跟进记录'}).click();
+  await dialog.waitFor({state: 'detached'});
+  assert.equal(actionPayloads.length, 1);
+  const prefillEv = actionPayloads[0].commands.find(c => c.kind === 'record_event');
+  assert.equal(prefillEv?.event.kind, 'chat_summary');
+  assert.equal(prefillEv?.event.visibility, 'account_scoped');
+  assert.deepEqual(prefillEv?.event.evidenceRefs, [textRef]);
+  assert.equal(actionPayloads[0].commands.some(c => c.kind === 'update_profile' && c.patch.latestSummary !== undefined), false);
+
+  // BLOCKER #6b: Invalidated draft evidence (evidenceRefs: []) keeps draft readable but disables checkbox
+  suggestionsMode = 'invalid_evidence';
+  await rightPanel.getByRole('button', {name: '整理聊天要点'}).click();
+  await dialog.getByText('核对聊天提炼要点').waitFor();
+  await dialog.getByText(/对应聊天依据已失效/).waitFor();
+  const draftCheck = dialog.getByLabel(/同步保存跟进记录/);
+  assert.equal(await draftCheck.isDisabled(), true);
+  assert.equal(await draftCheck.isChecked(), false);
+  await dialog.getByRole('button', {name: '稍后处理'}).click();
+  await dialog.waitFor({state: 'detached'});
+
+  // BLOCKER #7a: Inline stage select -> 'lost' requires choosing loss_reason tag before submitting
+  actionPayloads.length = 0;
+  await rightPanel.getByLabel('商机阶段').selectOption('lost');
+  await dialog.getByRole('heading', {name: '确认标记输单'}).waitFor();
+  assert.equal(actionPayloads.length, 0);
+  const confirmLostBtn = dialog.getByRole('button', {name: '确认标记输单'});
+  assert.equal(await confirmLostBtn.isDisabled(), true);
+  await dialog.getByRole('button', {name: '价格不合适'}).click();
+  assert.equal(await confirmLostBtn.isDisabled(), false);
+  await confirmLostBtn.click();
+  await dialog.waitFor({state: 'detached'});
+  assert.equal(actionPayloads.length, 1);
+  const lostCmd = actionPayloads[0].commands.find(c => c.kind === 'save_opportunity');
+  assert.equal(lostCmd?.opportunity.status, 'lost');
+  assert.equal(lostCmd?.opportunity.stage, 'S2');
+  assert.equal(lostCmd?.opportunity.lostFromStage, 'S2');
+  assert.deepEqual(lostCmd?.opportunity.lossReasonTagIds, ['loss_reason:price']);
+
+  // BLOCKER #7b: FollowupModal -> selecting 'lost' without loss_reason tag blocks submit until selected
+  actionPayloads.length = 0;
+  await rightPanel.getByRole('button', {name: /记跟进/}).click();
+  await dialog.getByLabel(/跟进摘要/).fill('客户转向低价竞品');
+  await dialog.locator('summary').click();
+  await dialog.getByLabel('商机阶段').selectOption('lost');
+  await dialog.getByRole('button', {name: '保存跟进记录'}).click();
+  await dialog.getByText(/请至少选择 1 项丢单原因/).waitFor();
+  assert.equal(actionPayloads.length, 0);
+  await dialog.getByRole('button', {name: '价格不合适'}).click();
+  await dialog.getByRole('button', {name: '保存跟进记录'}).click();
+  await dialog.waitFor({state: 'detached'});
+  const followupLostCmd = actionPayloads[0].commands.find(c => c.kind === 'save_opportunity');
+  assert.deepEqual(followupLostCmd?.opportunity.lossReasonTagIds, ['loss_reason:price']);
+});
+
+test('PR 4 R2 regressions: job-version conflict guard, atomic partial refresh, extract-cancels-loading, invalid-only draft view, and re-lost stage', async context => {
+  const data = upgradeCompanyWorkspace(initialWorkspace());
+  data.customers = [{
+    id: 'cust-r2', name: 'Davao Solar Grid', address: '', contact: 'Leo', phone: '+63 917 888 0002',
+    registration: '', email: '', note: '', language: 'en', currency: 'USD',
+    disabled: false, version: 1, updated: '2026-12-18T00:00:00Z',
+  }];
+  const accountId = 'a2222222-2222-4222-8222-222222222222';
+  const threadId = 'b2222222-2222-4222-8222-222222222222';
+  const msg1 = 'c2222222-2222-4222-8222-222222222221';
+  const msg2 = 'c2222222-2222-4222-8222-222222222222';
+  const thread = {
+    id: threadId, waAccountId: accountId, accountWaJid: '8613800008802@s.whatsapp.net',
+    accountLabel: '主号', memberId: 'qa', memberName: '测试员', platform: 'whatsapp',
+    peerJid: '639178880002@s.whatsapp.net', peerPhone: '+63 917 888 0002', peerName: 'Leo',
+    isGroup: false, customerId: 'cust-r2',
+    customer: {id: 'cust-r2', name: 'Davao Solar Grid', contact: 'Leo', phone: '+63 917 888 0002'},
+    customerCandidates: [], detectedLang: 'en', lastMsgAt: '2026-12-18T12:00:00Z',
+    lastDirection: 'in', lastPreview: 'Check 600W panels', needsReply: false, messageCount: 1,
+  };
+
+  let snapshot = makeBrowserCrmSnapshot([
+    {id: 'cust-r2', name: 'Davao Solar Grid', stage: 'S2', status: 'open', tier: 'B', owner: '测试员'},
+  ]);
+  let snapshotFail = false;
+  let suggestionsBehavior = 'hold_first';
+  let extractBehavior = 'invalid_only';
+  let actionBehavior = 'ok';
+  let releaseHeldGet;
+  const heldGetGate = new Promise(resolve => { releaseHeldGet = resolve; });
+  let getCount = 0;
+  const actionPayloads = [];
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', error => errors.push(error.message));
+  await page.addInitScript(id => localStorage.setItem('trade-kit-current-company', id), data.companies[0].id);
+
+  await page.route('**/*', async route => {
+    const request = route.request();
+    const {pathname} = new URL(request.url());
+    if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/chat/accounts') {
+      return route.fulfill({json: {accounts: [{
+        id: accountId, memberId: 'qa', memberName: '测试员', platform: 'whatsapp',
+        waJid: '8613800008802@s.whatsapp.net', displayPhone: '+86 138 0000 8802',
+        label: '主号', status: 'active', lastSyncAt: '2026-12-18T12:00:00Z', createdAt: '2026-12-01T00:00:00Z',
+      }]}});
+    }
+    if (pathname === '/api/chat/threads') return route.fulfill({json: {threads: [thread], hasMore: false}});
+    if (pathname === `/api/chat/threads/${threadId}/messages`) return route.fulfill({json: {thread, messages: [], hasMore: false}});
+    if (pathname === `/api/chat/threads/${threadId}/customer-context`) {
+      return route.fulfill({json: {
+        threadId, linkedCustomer: {id: 'cust-r2', name: 'Davao Solar Grid', contact: 'Leo', phone: '+63 917 888 0002', email: '', address: '', language: 'en', currency: 'USD', note: '', recentOrders: []},
+        candidates: [], recentSuggestions: [],
+      }});
+    }
+    if (pathname === '/api/crm/snapshot') {
+      if (snapshotFail) return route.fulfill({status: 500, json: {error: 'snapshot failed'}});
+      return route.fulfill({json: snapshot});
+    }
+    if (pathname === '/api/crm/customers/cust-r2/timeline') return route.fulfill({json: {events: [], nextCursor: null}});
+    if (pathname === '/api/crm/customers/cust-r2/suggestions') {
+      getCount++;
+      if (suggestionsBehavior === 'hold_first' && getCount === 1) {
+        await heldGetGate;
+        return route.fulfill({json: {customerId: 'cust-r2', suggestions: [], latestJob: null, documents: []}});
+      }
+      if (suggestionsBehavior === 'empty') {
+        return route.fulfill({json: {customerId: 'cust-r2', suggestions: [], latestJob: null, documents: []}});
+      }
+      if (suggestionsBehavior === 'job2') {
+        return route.fulfill({json: {
+          customerId: 'cust-r2', suggestions: [], documents: [],
+          latestJob: {
+            jobId: 'job-2', accountId, threadId, customerId: 'cust-r2',
+            bindingGeneration: 'bg-2', evidenceVersion: 'ev-ver-2',
+            profileHints: {}, stageHint: null, uncoveredScope: [],
+            followupDraft: {
+              summary: 'NEW JOB', detail: 'NEW NOTES',
+              evidenceRefs: [{kind: 'message', platform: 'whatsapp', accountId, threadId, messageId: msg2}],
+              evidenceExcerpts: [{quote: 'NEW SOURCE', location: 'chat'}],
+            },
+          },
+        }});
+      }
+      return route.fulfill({json: {customerId: 'cust-r2', suggestions: [], latestJob: null, documents: []}});
+    }
+    if (pathname === `/api/crm/threads/${threadId}/extract` && request.method() === 'POST') {
+      if (extractBehavior === 'invalid_only') {
+        return route.fulfill({json: {
+          jobId: 'job-inv-only', accountId, threadId, customerId: 'cust-r2',
+          bindingGeneration: 'bg-2', evidenceVersion: 'ev-inv-only', upToDate: false,
+          profileHints: {}, stageHint: null, uncoveredScope: [], suggestions: [], documents: [],
+          followupDraft: {summary: '无依据草稿', detail: '仅展示不可提交', evidenceRefs: [], evidenceExcerpts: []},
+        }});
+      }
+      return route.fulfill({json: {
+        jobId: 'job-1', accountId, threadId, customerId: 'cust-r2',
+        bindingGeneration: 'bg-2', evidenceVersion: 'ev-ver-1', upToDate: false,
+        profileHints: {}, stageHint: null, uncoveredScope: [], suggestions: [], documents: [],
+        followupDraft: {
+          summary: 'JOB ONE', detail: 'OLD NOTES',
+          evidenceRefs: [{kind: 'message', platform: 'whatsapp', accountId, threadId, messageId: msg1}],
+          evidenceExcerpts: [{quote: 'OLD SOURCE', location: 'chat'}],
+        },
+      }});
+    }
+    if (pathname === '/api/crm/customers/cust-r2/actions' && request.method() === 'POST') {
+      const body = request.postDataJSON();
+      actionPayloads.push(body);
+      if (actionBehavior === 'conflict_409') {
+        return route.fulfill({status: 409, json: {error: 'CRM 信息已更新，请刷新后重试', versions: snapshot.versions}});
+      }
+      const oppCmd = body.commands.find(c => c.kind === 'save_opportunity');
+      if (oppCmd) {
+        snapshot = structuredClone(snapshot);
+        snapshot.opportunities[0] = {...oppCmd.opportunity, version: snapshot.opportunities[0].version + 1};
+        snapshot.versions.opportunities['opp:cust-r2'] = snapshot.opportunities[0].version;
+      }
+      return route.fulfill({json: {opId: body.opId, versions: snapshot.versions, eventIds: [body.opId], recordedAt: new Date().toISOString()}});
+    }
+    errors.push(`${request.method()} ${pathname}`);
+    return route.fulfill({status: 404, json: {error: 'not found'}});
+  });
+
+  await page.goto('https://trade-kit.test/chat?platform=whatsapp');
+  const desk = page.locator('.chat-right-panel');
+  const dialog = page.getByRole('dialog');
+  await desk.getByRole('link', {name: 'Davao Solar Grid'}).waitFor();
+
+  // R2 #4 & #3: Invalid-only draft opens read-only modal AND cancelling held GET clears archive documents loading
+  await desk.getByRole('button', {name: '整理聊天要点'}).click();
+  await dialog.getByText(/对应聊天依据已失效/).waitFor();
+  assert.equal(await dialog.getByLabel(/同步保存跟进记录/).isDisabled(), true);
+  releaseHeldGet();
+  await dialog.getByRole('button', {name: '稍后处理'}).click();
+  await dialog.waitFor({state: 'detached'});
+  await desk.getByRole('button', {name: /整理草稿依据已失效/}).waitFor();
+
+  await desk.getByRole('button', {name: /完整档案/}).click();
+  await dialog.getByRole('tab', {name: /往来文档/}).click();
+  await dialog.getByText('该客户暂无已上传的往来文档').waitFor();
+  assert.equal(await dialog.getByText('正在读取往来文档…').count(), 0);
+  await dialog.getByRole('button', {name: '关闭', exact: true}).click();
+  await dialog.waitFor({state: 'detached'});
+
+  // R2 #2: Half-failed conflict refresh (snapshot 500 + suggestions 200 empty) keeps draft & modal intact
+  extractBehavior = 'job1';
+  await desk.getByRole('button', {name: /重新整理聊天要点/}).click();
+  await dialog.getByLabel('跟进摘要').waitFor();
+  await dialog.getByLabel('跟进摘要').fill('EDITED JOB ONE');
+  actionBehavior = 'conflict_409';
+  await dialog.getByRole('button', {name: /确认采纳所选/}).click();
+  await dialog.getByRole('button', {name: '刷新最新状态'}).waitFor();
+
+  snapshotFail = true;
+  suggestionsBehavior = 'empty';
+  await dialog.getByRole('button', {name: '刷新最新状态'}).click();
+  await dialog.getByText(/刷新最新状态失败/).waitFor();
+  assert.equal(await dialog.getByLabel('跟进摘要').inputValue(), 'EDITED JOB ONE');
+  assert.equal(await dialog.getByRole('button', {name: /确认采纳所选/}).isDisabled(), false);
+
+  // R2 #1: Conflict refresh succeeds with job-2 -> keeps old edit unchecked & blocks binding old text to msg2
+  snapshotFail = false;
+  suggestionsBehavior = 'job2';
+  await dialog.getByRole('button', {name: '刷新最新状态'}).click();
+  await dialog.getByRole('button', {name: '刷新最新状态'}).waitFor({state: 'detached'});
+  assert.equal(await dialog.getByLabel('跟进摘要').inputValue(), 'EDITED JOB ONE');
+  assert.equal(await dialog.getByLabel(/同步保存跟进记录/).isChecked(), false);
+  assert.equal(await dialog.getByRole('button', {name: /确认采纳所选/}).isDisabled(), true);
+  // Adopting latest draft cleanly switches text & version to job-2
+  await dialog.getByRole('button', {name: '采用最新草稿'}).click();
+  assert.equal(await dialog.getByLabel('跟进摘要').inputValue(), 'NEW JOB');
+  assert.equal(await dialog.getByLabel(/同步保存跟进记录/).isChecked(), true);
+  actionBehavior = 'ok';
+  actionPayloads.length = 0;
+  await dialog.getByRole('button', {name: /确认采纳所选/}).click();
+  await dialog.waitFor({state: 'detached'});
+  const committedEv = actionPayloads[0]?.commands.find(c => c.kind === 'record_event')?.event;
+  assert.equal(committedEv?.summary, 'NEW JOB');
+  assert.equal(committedEv?.evidenceRefs[0]?.messageId, msg2);
+
+  // R2 #5: Lost at S2 -> reopen to S4 -> lost again via inline & followup MUST record lostFromStage='S4'
+  actionPayloads.length = 0;
+  await desk.getByLabel('商机阶段').selectOption('lost');
+  await dialog.getByRole('button', {name: '价格不合适'}).click();
+  await dialog.getByRole('button', {name: '确认标记输单'}).click();
+  await dialog.waitFor({state: 'detached'});
+  assert.equal(actionPayloads.at(-1).commands[0].opportunity.lostFromStage, 'S2');
+
+  await desk.getByLabel('商机阶段').selectOption('S4');
+  await page.locator('.toast[data-kind="success"]').waitFor();
+  await desk.getByLabel('商机阶段').selectOption('lost');
+  // Reopening after prior loss must require re-confirming loss reason (button disabled until chosen)
+  assert.equal(await dialog.getByRole('button', {name: '确认标记输单'}).isDisabled(), true);
+  await dialog.getByRole('button', {name: '价格不合适'}).click();
+  await dialog.getByRole('button', {name: '确认标记输单'}).click();
+  await dialog.waitFor({state: 'detached'});
+  assert.equal(actionPayloads.at(-1).commands[0].opportunity.lostFromStage, 'S4');
+
+  await desk.getByLabel('商机阶段').selectOption('S3');
+  await page.waitForTimeout(200);
+  await desk.getByRole('button', {name: /记跟进/}).click();
+  await dialog.getByLabel(/跟进摘要/).fill('再次输单测试');
+  await dialog.locator('summary').click();
+  await dialog.getByLabel('商机阶段').selectOption('lost');
+  await dialog.getByRole('button', {name: '价格不合适'}).click();
+  await dialog.getByRole('button', {name: '保存跟进记录'}).click();
+  await dialog.waitFor({state: 'detached'});
+  const finalOpp = actionPayloads.at(-1).commands.find(c => c.kind === 'save_opportunity')?.opportunity;
+  assert.equal(finalOpp?.lostFromStage, 'S3');
+});

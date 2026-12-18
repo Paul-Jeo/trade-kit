@@ -282,3 +282,33 @@ CREATE TABLE IF NOT EXISTS crm_migration_state (
  workspace_id text PRIMARY KEY, mapping_version text NOT NULL, migrated_at timestamptz NOT NULL DEFAULT now(),
  summary jsonb NOT NULL, anomalies jsonb NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS crm_extraction_watermarks (
+ workspace_id text NOT NULL, wa_account_id uuid NOT NULL, thread_id uuid NOT NULL,
+ binding_generation text NOT NULL, extractor_version text NOT NULL, customer_id text NOT NULL,
+ content_digest text NOT NULL, message_ids jsonb NOT NULL DEFAULT '[]', media_ids jsonb NOT NULL DEFAULT '[]',
+ last_job_id text, updated_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(workspace_id,wa_account_id,thread_id,binding_generation,extractor_version)
+);
+CREATE TABLE IF NOT EXISTS crm_extraction_jobs (
+ workspace_id text NOT NULL, id text NOT NULL, account_id uuid NOT NULL, thread_id uuid NOT NULL,
+ customer_id text NOT NULL, binding_generation text NOT NULL, extractor_version text NOT NULL,
+ status text NOT NULL CHECK(status IN ('completed','failed','skipped_up_to_date')),
+ model_name text NOT NULL DEFAULT '', input_digest text NOT NULL, summary_draft jsonb,
+ profile_hints jsonb NOT NULL DEFAULT '{}', stage_hint jsonb, uncovered_scope jsonb NOT NULL DEFAULT '[]',
+ error_message text, actor_id text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), completed_at timestamptz,
+ PRIMARY KEY(workspace_id,id)
+);
+CREATE INDEX IF NOT EXISTS crm_extraction_jobs_recent_idx ON crm_extraction_jobs(workspace_id,created_at DESC);
+CREATE INDEX IF NOT EXISTS crm_extraction_jobs_customer_idx ON crm_extraction_jobs(workspace_id,customer_id,created_at DESC);
+CREATE TABLE IF NOT EXISTS crm_document_parse_cache (
+ workspace_id text NOT NULL, account_id uuid NOT NULL, sha256 text NOT NULL, parser_version text NOT NULL,
+ detected_mime text NOT NULL, status text NOT NULL
+   CHECK(status IN ('parsed','metadata_only','oversized','encrypted','unsupported','failed')),
+ excerpt text NOT NULL DEFAULT '', metadata jsonb NOT NULL DEFAULT '{}', uncovered_reason text,
+ parsed_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(workspace_id,account_id,sha256,parser_version)
+);
+CREATE INDEX IF NOT EXISTS crm_ai_suggestions_entity_status_idx
+ ON crm_ai_suggestions(workspace_id,entity_type,entity_id,status);
+CREATE INDEX IF NOT EXISTS crm_ai_suggestions_dedupe_idx
+ ON crm_ai_suggestions(workspace_id,entity_type,entity_id,dedupe_key,evidence_version);
