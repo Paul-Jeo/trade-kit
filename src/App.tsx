@@ -181,8 +181,9 @@ function WorkspaceApp() {
             <Route path="/" element={<OverviewPage/>}/>
             <Route path="/overview" element={<OverviewPage/>}/>
             <Route path="/chat" element={clientMode ? <Navigate to="/" replace/> : <ChatPage/>}/>
-            <Route path="/chat/whatsapp" element={clientMode ? <Navigate to="/" replace/> : <Navigate to="/chat?platform=whatsapp" replace/>}/>
-            <Route path="/chat/meta" element={clientMode ? <Navigate to="/" replace/> : <Navigate to="/chat?platform=meta" replace/>}/>
+            <Route path="/chat/whatsapp" element={<Navigate to={clientMode ? '/' : '/chat?platform=whatsapp'} replace/>}/>
+            <Route path="/chat/zalo" element={<Navigate to={clientMode ? '/' : '/chat?platform=zalo'} replace/>}/>
+            <Route path="/chat/meta" element={<Navigate to={clientMode ? '/' : '/chat?platform=meta'} replace/>}/>
             <Route path="/records" element={<RecordsPage/>}/>
             {phase2.enabled && <><Route path="/library" element={<ProductLibraryPage/>}/><Route path="/glossary" element={<GlossaryPage/>}/></>}
             {phase3.enabled && <Route path="/customers" element={<CustomerLibraryPage/>}/>}

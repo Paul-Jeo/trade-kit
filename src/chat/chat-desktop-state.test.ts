@@ -514,8 +514,26 @@ test('migrateLiveDraftToThread preserves temp draft and manual language without 
   assert.ok((upgraded.store['t444']?.version ?? 0) > started.requestVersion);
 });
 
-test('Meta Business desktop status, slot accountName, thread matching, and layout platform diffing work accurately', () => {
+test('multi-platform Zalo and Meta Business status copy, slot accountName, thread matching, and layout diffing', () => {
+  assert.equal(describeDesktopStatus(null, 'zalo').waLabel, '正在连接 Zalo…');
   assert.equal(describeDesktopStatus(null, 'meta').waLabel, '正在连接 Meta Business…');
+
+  const zaloStates: Array<[DesktopSyncStatus['waState'], string, string]> = [
+    ['idle', '等待连接 Zalo', 'neutral'],
+    ['loading', '正在打开 Zalo…', 'neutral'],
+    ['qr', '请扫码登录 Zalo', 'warn'],
+    ['ready', 'Zalo 已连接', 'ok'],
+    ['error', 'Zalo 连接中断', 'danger'],
+    ['unsupported', '当前页面暂不支持自动读取', 'warn'],
+  ];
+  for (const [waState, label, tone] of zaloStates) {
+    const byArg = describeDesktopStatus(makeStatus({waState}), 'zalo');
+    assert.equal(byArg.waLabel, label);
+    assert.equal(byArg.waTone, tone);
+    const byStatusPlatform = describeDesktopStatus(makeStatus({waState, platform: 'zalo'}));
+    assert.equal(byStatusPlatform.waLabel, label);
+    assert.equal(byStatusPlatform.waTone, tone);
+  }
 
   const metaStates: Array<[DesktopSyncStatus['waState'], string, string]> = [
     ['idle', '等待连接 Meta Business', 'neutral'],
@@ -537,6 +555,22 @@ test('Meta Business desktop status, slot accountName, thread matching, and layou
   assert.equal(
     formatDesktopSlotLabel('primary', 0, {
       slot: 'primary',
+      waJid: 'zalo:9876543210',
+      accountName: 'Minh Zalo',
+    }),
+    '主账号 (Minh Zalo)',
+  );
+  assert.equal(
+    formatDesktopSlotLabel('primary', 0, {
+      slot: 'primary',
+      waJid: 'zalo:9876543210',
+      accountName: '   ',
+    }),
+    '主账号 (9876543210)',
+  );
+  assert.equal(
+    formatDesktopSlotLabel('primary', 0, {
+      slot: 'primary',
       waJid: 'meta:100001234567890',
       accountName: 'Acciurets Store',
     }),
@@ -549,6 +583,29 @@ test('Meta Business desktop status, slot accountName, thread matching, and layou
       accountName: '   ',
     }),
     '主账号 (100001234567890)',
+  );
+
+  const zaloAcc = makeAccount({id: 'z-acc-1', waJid: 'zalo:1001', label: 'Zalo 业务号', displayPhone: ''});
+  const zaloThread = makeThread({
+    id: 'z-thr-1',
+    waAccountId: 'z-acc-1',
+    peerJid: 'zalo:2002',
+    peerPhone: '',
+    peerName: 'Lan Nguyen',
+  });
+  const zaloActive: DesktopActiveChat = {
+    platform: 'zalo',
+    waJid: 'zalo:1001',
+    peerJid: 'zalo:2002',
+    peerPhone: '',
+    peerName: 'Lan Nguyen',
+    isGroup: false,
+  };
+  assert.equal(matchActiveChatThread(zaloActive, [zaloThread], [zaloAcc])?.id, 'z-thr-1');
+  assert.equal(resolveDesktopActiveThreadId(zaloActive, [zaloThread], [zaloAcc]), 'z-thr-1');
+  assert.equal(
+    isSameDesktopActiveChat(zaloActive, {...zaloActive, platform: 'whatsapp'}),
+    false,
   );
 
   const metaAcc1 = makeAccount({id: 'meta-acc-1', waJid: 'meta:100001234567890', label: 'Page One'});
@@ -584,17 +641,27 @@ test('Meta Business desktop status, slot accountName, thread matching, and layou
     '99887766',
   );
 
-  const validRect = {left: 72, top: 100, right: 872, bottom: 700, width: 800, height: 600};
-  const viewport = {width: 1280, height: 800};
+  const validRect = {left: 284, top: 88, right: 1084, bottom: 788, width: 800, height: 700};
+  const viewport = {width: 1440, height: 900};
   const waLayout = computeWhatsAppLayoutPayload({
     hasBridge: true,
     blocked: false,
     mode: 'live',
     hasModalOpen: false,
     pageVisible: true,
+    platform: 'whatsapp',
     rect: validRect,
     viewport,
-    platform: 'whatsapp',
+  });
+  const zaloLayout = computeWhatsAppLayoutPayload({
+    hasBridge: true,
+    blocked: false,
+    mode: 'live',
+    hasModalOpen: false,
+    pageVisible: true,
+    platform: 'zalo',
+    rect: validRect,
+    viewport,
   });
   const metaLayout = computeWhatsAppLayoutPayload({
     hasBridge: true,
@@ -602,13 +669,30 @@ test('Meta Business desktop status, slot accountName, thread matching, and layou
     mode: 'live',
     hasModalOpen: false,
     pageVisible: true,
+    platform: 'meta',
     rect: validRect,
     viewport,
-    platform: 'meta',
   });
   assert.equal(waLayout.platform, 'whatsapp');
+  assert.equal(zaloLayout.platform, 'zalo');
   assert.equal(metaLayout.platform, 'meta');
+  assert.equal(isSameWhatsAppLayout(waLayout, zaloLayout), false);
   assert.equal(isSameWhatsAppLayout(waLayout, metaLayout), false);
+  assert.equal(isSameWhatsAppLayout(zaloLayout, metaLayout), false);
+  assert.equal(isSameWhatsAppLayout(zaloLayout, {...zaloLayout}), true);
   assert.equal(isSameWhatsAppLayout(metaLayout, {...metaLayout}), true);
   assert.equal(isSameWhatsAppLayout({visible: false, bounds: null}, {visible: false, bounds: null, platform: 'meta'}), false);
+  assert.deepEqual(
+    computeWhatsAppLayoutPayload({
+      hasBridge: true,
+      blocked: false,
+      mode: 'archive',
+      hasModalOpen: false,
+      pageVisible: true,
+      platform: 'zalo',
+      rect: validRect,
+      viewport,
+    }),
+    {visible: false, bounds: null, platform: 'zalo'},
+  );
 });

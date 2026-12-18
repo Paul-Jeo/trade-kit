@@ -14,6 +14,7 @@ import {
   chatLanguageLabel,
   chatPlatformLabel,
   countCodePoints,
+  formatAccountIdentifier,
   formatAccountOptionLabel,
   formatFileSize,
   formatMessageTime,
@@ -226,7 +227,44 @@ test('account helpers filter pending accounts, preserve full waJid to distinguis
   );
 
   assert.equal(stripJid('84901234567@s.whatsapp.net'), '84901234567');
+  assert.equal(stripJid('8613800138000@c.us'), '8613800138000');
   assert.equal(stripJid('1203630123@g.us'), '1203630123');
+  assert.equal(stripJid('zalo:123456789012345678'), '123456789012345678');
+  assert.equal(stripJid('ZALO:abc_123'), 'abc_123');
+  assert.equal(chatPlatformLabel('whatsapp'), 'WhatsApp');
+  assert.equal(chatPlatformLabel('zalo'), 'Zalo');
+  assert.equal(formatAccountIdentifier('zalo:123456789'), '123456789');
+  assert.equal(formatAccountIdentifier('8613800138000@c.us'), '8613800138000@c.us');
+
+  const zaloAccount = makeAccount({
+    id: 'z-1',
+    memberName: '李四',
+    waJid: 'zalo:9988776655',
+    label: 'Minh Store',
+    displayPhone: '',
+    status: 'active',
+  });
+  assert.equal(accountSelfReportedInfo(zaloAccount), 'Minh Store');
+  assert.equal(accountDisplayLabel(zaloAccount), 'Minh Store · 9988776655');
+  assert.equal(formatAccountOptionLabel(zaloAccount), 'Minh Store · 9988776655');
+  assert.equal(
+    formatAccountOptionLabel(zaloAccount, {includeMemberName: true}),
+    'Minh Store · 李四 · 9988776655',
+  );
+  assert.equal(
+    formatAccountOptionLabel({...zaloAccount, status: 'pending'}),
+    'Minh Store · 9988776655（待审批）',
+  );
+  assert.equal(
+    formatAccountOptionLabel({...zaloAccount, label: ''}),
+    '9988776655',
+  );
+  assert.equal(
+    threadDisplayTitle(
+      makeThread({peerName: '', peerPhone: '', peerJid: 'zalo:55667788'}),
+    ),
+    '55667788',
+  );
   assert.deepEqual(memberOptionsFromAccounts(accounts).map(m => m.id), ['m1', 'm2']);
   assert.deepEqual(accountsForMember(accounts, 'm1').map(a => a.id), ['a1', 'a4']);
   assert.deepEqual(accountsForMember(accounts, '').map(a => a.id), ['a1', 'a2', 'a3', 'a4']);
@@ -306,18 +344,23 @@ test('buildThreadsQuery omits empty optional parameters and clamps search length
   const longQuery = 'a'.repeat(300);
   const parsed = new URLSearchParams(buildThreadsQuery({q: longQuery}));
   assert.equal(parsed.get('q')?.length, MAX_CHAT_SEARCH_LENGTH);
-
+  assert.equal(buildThreadsQuery({platform: 'zalo'}), 'limit=50&offset=0&platform=zalo');
   assert.equal(buildThreadsQuery({platform: 'meta'}), 'limit=50&offset=0&platform=meta');
-  assert.equal(buildThreadsQuery({platform: 'whatsapp', needsReply: true}), 'limit=50&offset=0&platform=whatsapp&needsReply=1');
+  assert.equal(
+    buildThreadsQuery({platform: 'whatsapp', needsReply: true}),
+    'limit=50&offset=0&platform=whatsapp&needsReply=1',
+  );
 });
 
 test('Meta Business stripJid, platform label, account formatting, and fetchChatAccounts query work cleanly', async () => {
   assert.equal(chatPlatformLabel('whatsapp'), 'WhatsApp');
+  assert.equal(chatPlatformLabel('zalo'), 'Zalo');
   assert.equal(chatPlatformLabel('meta'), 'Meta Business');
 
   assert.equal(stripJid('meta:100001234567890_99887766'), '99887766');
   assert.equal(stripJid('meta:100001234567890'), '100001234567890');
   assert.equal(stripJid('  meta:pageA_thread99  '), 'thread99');
+  assert.equal(formatAccountIdentifier('meta:100001234567890'), '100001234567890');
 
   const metaPage = makeAccount({
     id: 'meta-1',
@@ -353,10 +396,12 @@ test('Meta Business stripJid, platform label, account formatting, and fetchChatA
   }) as typeof fetch;
   try {
     await fetchChatAccounts(undefined, 'meta');
+    await fetchChatAccounts(undefined, 'zalo');
     await fetchChatAccounts(undefined, 'whatsapp');
     await fetchChatAccounts();
     assert.deepEqual(requestedUrls, [
       '/api/chat/accounts?platform=meta',
+      '/api/chat/accounts?platform=zalo',
       '/api/chat/accounts?platform=whatsapp',
       '/api/chat/accounts',
     ]);
@@ -431,7 +476,7 @@ test('canTranslateMessage requires non-empty, non-deleted, non-placeholder body 
     canTranslateMessage(makeMessage({bodyText: 'Hello', deletedAt: '2026-12-17T02:00:00Z'})),
     false,
   );
-  for (const placeholder of ['[图片]', '[语音]', '[自动欢迎语]', '[image]', '[PTT]', ' [文件] ']) {
+  for (const placeholder of ['[图片]', '[语音]', '[涂鸦]', '[动图]', '[位置]', '[卡片]', '[自动欢迎语]', '[image]', '[PTT]', ' [文件] ']) {
     assert.equal(canTranslateMessage(makeMessage({bodyText: placeholder})), false);
   }
   assert.equal(canTranslateMessage(makeMessage({bodyText: '[图片] 请看这个瓶盖样品'})), true);

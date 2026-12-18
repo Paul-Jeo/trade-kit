@@ -126,8 +126,25 @@ function settingIcon(id: SettingsSectionId) {
 }
 
 function chatPlatformIcon(id: ChatPlatform) {
+  if (id === 'whatsapp') return <WhatsappLogo size={15} aria-hidden/>;
   if (id === 'meta') return <MetaLogo size={15} aria-hidden/>;
-  return <WhatsappLogo size={15} aria-hidden/>;
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M4.5 11.75C4.5 7.46979 7.85786 4 12 4C16.1421 4 19.5 7.46979 19.5 11.75C19.5 16.0302 16.1421 19.5 12 19.5C10.67 19.5 9.42 19.14 8.33 18.51L4.75 19.5L5.74 16.05C4.95 14.8 4.5 13.33 4.5 11.75Z"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M9.2 9.2H14.8L9.2 14.8H14.8"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
 }
 
 export function OrderSidebar({
@@ -177,7 +194,9 @@ export function OrderSidebar({
   const isAdmin = user.role === 'admin';
   const settingItems = settingsSections({isAdmin, openAccess});
   const activeSetting = resolveSettingsSection(searchParams.get('section'), {isAdmin, openAccess});
-  const activeChatPlatform = resolveChatPlatform(searchParams.get('platform'));
+  const lowerPath = location.pathname.toLowerCase();
+  const pathPlatformHint = lowerPath === '/chat/zalo' ? 'zalo' : lowerPath === '/chat/meta' ? 'meta' : null;
+  const activeChatPlatform = resolveChatPlatform(searchParams.get('platform') ?? pathPlatformHint);
 
   const sidebarClasses = [
     'app-sidebar',
@@ -301,17 +320,20 @@ export function OrderSidebar({
             {activeSubnav === 'chat' && (
               <nav className="sub-nav" aria-label="聊天渠道">
                 <div className="nav-group nav-group-top">聊天渠道</div>
-                {chatPlatformItems.map(item => (
-                  <Link
-                    key={item.id}
-                    to={chatPlatformPath(item.id)}
-                    className={activeChatPlatform === item.id ? 'active' : undefined}
-                    aria-current={activeChatPlatform === item.id ? 'page' : undefined}
-                  >
-                    {chatPlatformIcon(item.id)}
-                    <span>{item.label}</span>
-                  </Link>
-                ))}
+                {chatPlatformItems.map(item => {
+                  const active = activeChatPlatform === item.id;
+                  return (
+                    <Link
+                      key={item.id}
+                      to={chatPlatformPath(item.id)}
+                      className={active ? 'active' : undefined}
+                      aria-current={active ? 'page' : undefined}
+                    >
+                      {chatPlatformIcon(item.id)}
+                      <span>{item.label}</span>
+                    </Link>
+                  );
+                })}
               </nav>
             )}
 

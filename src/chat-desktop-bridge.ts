@@ -69,9 +69,9 @@ export interface TradeKitDesktopBridge {
   setWhatsAppLayout(layout: {visible: boolean; bounds: DesktopRect | null; platform?: ChatPlatform}): Promise<void>;
   getStatus(): Promise<DesktopSyncStatus>;
   refreshSync(): Promise<DesktopSyncStatus>;
+  switchPlatform?(platform: ChatPlatform): Promise<DesktopSyncStatus>;
   switchSlot(slot: string): Promise<DesktopSyncStatus>;
   addSlot(): Promise<DesktopSyncStatus>;
-  switchPlatform?(platform: ChatPlatform): Promise<DesktopSyncStatus>;
   navigateHistory?(direction: 'back' | 'forward'): Promise<void>;
   fillComposer(input: DesktopFillComposerInput): Promise<DesktopFillComposerResult>;
   setAutoTranslate(enabled: boolean): Promise<void>;

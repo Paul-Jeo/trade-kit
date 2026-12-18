@@ -340,8 +340,10 @@ export async function fetchChatAccounts(
   signal?: AbortSignal,
   platform?: ChatPlatform,
 ): Promise<WaAccount[]> {
-  const query = platform ? `?platform=${encodeURIComponent(platform)}` : '';
-  const result = await chatRequest<{accounts: WaAccount[]}>(`/api/chat/accounts${query}`, {
+  const path = platform
+    ? `/api/chat/accounts?platform=${encodeURIComponent(platform)}`
+    : '/api/chat/accounts';
+  const result = await chatRequest<{accounts: WaAccount[]}>(path, {
     signal,
     fallback: '读取账号列表失败，请稍后重试。',
   });

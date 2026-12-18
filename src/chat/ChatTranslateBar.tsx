@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState, type KeyboardEvent} from 'react';
 import {ArrowSquareIn, CaretDown, CaretUp, Check, Copy, Translate} from '@phosphor-icons/react';
 import type {DesktopFillComposerResult} from '../chat-desktop-bridge';
-import {CHAT_PLATFORMS, type ChatPlatform} from '../chat-types';
+import {CHAT_PLATFORMS, DEFAULT_CHAT_PLATFORM, type ChatPlatform} from '../chat-types';
 import {Btn, isImeComposing} from '../shared/ui';
 import {evaluateFillComposerResult, getDesktopFillComposer} from './chat-desktop-state';
 import {
@@ -48,7 +48,7 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 }
 
 export function ChatTranslateBar({
-  platform = 'whatsapp',
+  platform = DEFAULT_CHAT_PLATFORM,
   threadId,
   peerJid,
   draft,

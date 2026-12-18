@@ -59,8 +59,12 @@ test('primaryNavItems respects feature flags and hides chat and customers in cli
 test('resolveSubnavKind opens secondary panel for chat, order, library, and settings contexts', () => {
   assert.equal(resolveSubnavKind('/', {hasActiveOrder: false, phase2Enabled: true}), 'none');
   assert.equal(resolveSubnavKind('/chat', {hasActiveOrder: false, phase2Enabled: true}), 'chat');
-  assert.equal(resolveSubnavKind('/chat/meta', {hasActiveOrder: false, phase2Enabled: true}), 'chat');
+  assert.equal(resolveSubnavKind('/Chat', {hasActiveOrder: false, phase2Enabled: true}), 'chat');
   assert.equal(resolveSubnavKind('/Chat/WhatsApp', {hasActiveOrder: false, phase2Enabled: true}), 'chat');
+  assert.equal(resolveSubnavKind('/chat/zalo', {hasActiveOrder: false, phase2Enabled: true}), 'chat');
+  assert.equal(resolveSubnavKind('/chat?platform=zalo', {hasActiveOrder: false, phase2Enabled: true}), 'chat');
+  assert.equal(resolveSubnavKind('/chat/meta', {hasActiveOrder: false, phase2Enabled: true}), 'chat');
+  assert.equal(resolveSubnavKind('/chat?platform=meta', {hasActiveOrder: false, phase2Enabled: true}), 'chat');
   assert.equal(resolveSubnavKind('/records', {hasActiveOrder: false, phase2Enabled: true}), 'none');
   assert.equal(resolveSubnavKind('/customers', {hasActiveOrder: false, phase2Enabled: true}), 'none');
   assert.equal(resolveSubnavKind('/orders/new', {hasActiveOrder: true, phase2Enabled: true}), 'none');
@@ -80,19 +84,25 @@ test('resolveSubnavKind opens secondary panel for chat, order, library, and sett
   assert.equal(subnavTitle('order'), '订单导航');
   assert.equal(subnavTitle('library'), '资料库');
   assert.equal(subnavTitle('settings'), '系统设置');
-  assert.deepEqual(librarySubnavItems.map(item => item.to), ['/library', '/glossary']);
   assert.deepEqual(chatPlatformItems, [
     {id: 'whatsapp', label: 'WhatsApp'},
+    {id: 'zalo', label: 'Zalo'},
     {id: 'meta', label: 'Meta Business'},
   ]);
   assert.equal(resolveChatPlatform(null), 'whatsapp');
   assert.equal(resolveChatPlatform(undefined), 'whatsapp');
+  assert.equal(resolveChatPlatform(''), 'whatsapp');
   assert.equal(resolveChatPlatform('whatsapp'), 'whatsapp');
+  assert.equal(resolveChatPlatform('zalo'), 'zalo');
+  assert.equal(resolveChatPlatform('ZALO'), 'zalo');
   assert.equal(resolveChatPlatform('meta'), 'meta');
   assert.equal(resolveChatPlatform(' META '), 'meta');
+  assert.equal(resolveChatPlatform('telegram'), 'whatsapp');
   assert.equal(resolveChatPlatform('unknown'), 'whatsapp');
   assert.equal(chatPlatformPath('whatsapp'), '/chat?platform=whatsapp');
+  assert.equal(chatPlatformPath('zalo'), '/chat?platform=zalo');
   assert.equal(chatPlatformPath('meta'), '/chat?platform=meta');
+  assert.deepEqual(librarySubnavItems.map(item => item.to), ['/library', '/glossary']);
 });
 
 test('isOrderLinkedSectionActive highlights buyer for bare order URLs and case-insensitive static segments', () => {

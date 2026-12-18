@@ -1,20 +1,25 @@
 export const CHAT_PLATFORMS = {
   whatsapp: "WhatsApp",
+  zalo: "Zalo",
   meta: "Meta Business",
 } as const;
 export type ChatPlatform = keyof typeof CHAT_PLATFORMS;
 export const DEFAULT_CHAT_PLATFORM: ChatPlatform = "whatsapp";
 
+const ZALO_KEY_RE = /^zalo:[A-Za-z0-9_-]{1,64}$/;
 const META_KEY_RE = /^meta:[A-Za-z0-9_-]{1,64}$/;
 
 export function isChatPlatform(raw: unknown): raw is ChatPlatform {
-  return typeof raw === "string" && Object.prototype.hasOwnProperty.call(CHAT_PLATFORMS, raw);
+  return typeof raw === "string" && Object.hasOwn(CHAT_PLATFORMS, raw);
 }
 
 export function normalizeChatPlatform(raw: unknown): ChatPlatform {
-  if (typeof raw !== "string") return DEFAULT_CHAT_PLATFORM;
-  const normalized = raw.trim().toLowerCase();
-  return isChatPlatform(normalized) ? normalized : DEFAULT_CHAT_PLATFORM;
+  const clean = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return isChatPlatform(clean) ? clean : DEFAULT_CHAT_PLATFORM;
+}
+
+export function isZaloKey(key: string | null | undefined): boolean {
+  return typeof key === "string" && ZALO_KEY_RE.test(key.trim());
 }
 
 export function isMetaKey(key: string | null | undefined): boolean {
@@ -33,7 +38,9 @@ export function parseMetaPeerKey(key: string | null | undefined): { pageId: stri
 }
 
 export function chatPlatformOfKey(key: string | null | undefined): ChatPlatform {
-  return isMetaKey(key) ? "meta" : DEFAULT_CHAT_PLATFORM;
+  if (isMetaKey(key)) return "meta";
+  if (isZaloKey(key)) return "zalo";
+  return DEFAULT_CHAT_PLATFORM;
 }
 
 export type WaAccountStatus = "pending" | "active" | "disabled";

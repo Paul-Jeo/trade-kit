@@ -8,6 +8,7 @@ import {
 } from '../chat-desktop-bridge.ts';
 import {
   CHAT_PLATFORMS,
+  normalizeChatPlatform,
   type ChatPlatform,
   type ChatThread,
   type WaAccount,
@@ -96,7 +97,7 @@ export function describeDesktopStatus(
   status: DesktopSyncStatus | null,
   platform?: ChatPlatform,
 ): DesktopStatusPresentation {
-  const effectivePlatform: ChatPlatform = platform ?? status?.platform ?? 'whatsapp';
+  const effectivePlatform = normalizeChatPlatform(platform ?? status?.platform);
   const platformName = CHAT_PLATFORMS[effectivePlatform];
   if (!status) {
     return {
@@ -331,11 +332,11 @@ export function computeWhatsAppLayoutPayload(input: {
   hasModalOpen: boolean;
   pageVisible: boolean;
   narrowPanelActive?: boolean;
+  platform?: ChatPlatform;
   rect: HostRectLike | null | undefined;
   viewport: ViewportLike | null | undefined;
-  platform?: ChatPlatform;
 }): WhatsAppLayoutPayload {
-  const platformField = input.platform ? {platform: input.platform} : {};
+  const platformPatch = input.platform !== undefined ? {platform: input.platform} : {};
   const inLiveChatMode =
     input.hasBridge && !input.blocked && input.mode === 'live' && !input.narrowPanelActive;
   if (
@@ -345,13 +346,13 @@ export function computeWhatsAppLayoutPayload(input: {
       visible: input.pageVisible,
     })
   ) {
-    return {visible: false, bounds: null, ...platformField};
+    return {visible: false, bounds: null, ...platformPatch};
   }
   const bounds = computeHostDesktopRect(input.rect, input.viewport);
   if (!bounds) {
-    return {visible: false, bounds: null, ...platformField};
+    return {visible: false, bounds: null, ...platformPatch};
   }
-  return {visible: true, bounds, ...platformField};
+  return {visible: true, bounds, ...platformPatch};
 }
 
 export function isSameWhatsAppLayout(

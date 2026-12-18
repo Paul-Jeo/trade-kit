@@ -1,4 +1,4 @@
-import {isMetaKey} from '../chat-types.ts';
+import {isMetaKey, isZaloKey} from '../chat-types.ts';
 
 export interface PhoneTimezoneEntry {
   readonly dialCode: string;
@@ -130,7 +130,7 @@ function extractInternationalDigits(
   if (!rawPhone) return '';
   const trimmed = rawPhone.trim();
   if (!trimmed) return '';
-  if (isMetaKey(trimmed)) return '';
+  if (isMetaKey(trimmed) || /^meta:/i.test(trimmed) || isZaloKey(trimmed) || /^zalo:/i.test(trimmed)) return '';
   if (NON_PHONE_JID_RE.test(trimmed)) return '';
 
   const isWaPhoneJid = WA_PHONE_JID_RE.test(trimmed);
@@ -249,7 +249,7 @@ export function resolveCustomerLocalTimeForChat(
   });
   if (fromPeerPhone) return fromPeerPhone;
 
-  if (!isMetaKey(input.peerJid)) {
+  if (!isMetaKey(input.peerJid) && !isZaloKey(input.peerJid)) {
     const fromPeerJid = formatCustomerLocalTime(input.peerJid, now, {
       assumeInternational: false,
     });

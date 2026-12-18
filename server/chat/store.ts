@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
-import { isAutomatedGreetingMergeable, isMetaKey, normalizePhone, sanitizeDownloadFilename, type ChatPlatform } from "../../src/chat-types.ts";
+import { isAutomatedGreetingMergeable, isMetaKey, normalizePhone, sanitizeDownloadFilename } from "../../src/chat-types.ts";
 import type {
-  ChatCustomer, ChatMediaCheckResult, ChatMediaItem, ChatMessage, ChatSyncMessage,
+  ChatCustomer, ChatMediaCheckResult, ChatMediaItem, ChatMessage, ChatPlatform, ChatSyncMessage,
   ChatSyncPayload, ChatSyncResult, ChatSyncThread, ChatThread, WaAccount,
 } from "../../src/chat-types.ts";
 import type { User } from "../auth.ts";
@@ -17,13 +17,15 @@ const accountSelect = `SELECT a.id,a.member_id AS "memberId",m.name AS "memberNa
   FROM wa_accounts a JOIN members m ON m.id=a.member_id AND m.workspace_id=a.workspace_id
   WHERE a.workspace_id=$1`;
 
-function platformFilter(platform?: ChatPlatform) {
-  if (!platform) return "";
-  return platform === "meta" ? " AND a.wa_jid LIKE 'meta:%'" : " AND a.wa_jid NOT LIKE 'meta:%'";
+function platformClause(platform?: ChatPlatform) {
+  if (platform === "zalo") return " AND a.wa_jid LIKE 'zalo:%'";
+  if (platform === "meta") return " AND a.wa_jid LIKE 'meta:%'";
+  if (platform === "whatsapp") return " AND a.wa_jid NOT LIKE 'zalo:%' AND a.wa_jid NOT LIKE 'meta:%'";
+  return "";
 }
 
 export async function accounts(user: User, platform?: ChatPlatform) {
-  const { rows } = await store.pool.query<WaAccount>(accountSelect + platformFilter(platform) + ` AND ($2::uuid IS NULL OR a.member_id=$2)
+  const { rows } = await store.pool.query<WaAccount>(accountSelect + platformClause(platform) + ` AND ($2::uuid IS NULL OR a.member_id=$2)
     ORDER BY a.created_at,a.id`, [workspaceId, user.role === "admin" ? null : user.id]);
   return rows;
 }
@@ -33,7 +35,9 @@ export async function registerAccount(user: User, waJid: string, phone: string, 
   if (meta) label = label.trim();
   return store.transaction(async c => {
     await c.query(`INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,display_phone,label,status)
-      VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace_id,wa_jid) DO NOTHING`,
+      VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace_id,wa_jid) DO UPDATE SET label=excluded.label,updated_at=now()
+      WHERE wa_accounts.member_id=excluded.member_id AND wa_accounts.wa_jid LIKE 'zalo:%'
+        AND wa_accounts.label='' AND btrim(excluded.label)<>''`,
       [randomUUID(), workspaceId, user.id, waJid, meta ? "" : phone, label, user.role === "admin" ? "active" : "pending"]);
     const { rows } = await c.query<WaAccount>(accountSelect + " AND a.wa_jid=$2" + (meta ? " FOR UPDATE OF a" : ""), [workspaceId, waJid]);
     if (rows[0].memberId !== user.id) throw new ApiError(409, "该账号已被占用，请联系管理员");
@@ -232,7 +236,7 @@ export async function listThreads(user: User, filter: ThreadFilter) {
   }
   const library = await customers();
   const matches = q ? library.filter(c => [c.name, c.phone].some(s => s.toLowerCase().includes(q.toLowerCase()))) : [];
-  const { rows } = await store.pool.query<ThreadRow>(threadSelect + platformFilter(filter.platform) + ` AND ($3::uuid IS NULL OR a.id=$3)
+  const { rows } = await store.pool.query<ThreadRow>(threadSelect + platformClause(filter.platform) + ` AND ($3::uuid IS NULL OR a.id=$3)
     AND (NOT $4 OR t.needs_reply) AND ($5='' OR t.customer_id=ANY($6::text[])
       OR strpos(lower(t.peer_phone),lower($5))>0 OR strpos(lower(t.peer_name),lower($5))>0
       OR strpos(lower(t.last_preview),lower($5))>0)

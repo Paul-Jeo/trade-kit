@@ -23,6 +23,7 @@ import type {
 import {
   CHAT_PLATFORMS,
   isMetaKey,
+  isZaloKey,
   normalizeChatPlatform,
   type ChatCustomerContextResponse,
   type ChatMediaItem,
@@ -174,6 +175,7 @@ import {
   accountsForMember,
   chatLanguageLabel,
   countCodePoints,
+  formatAccountIdentifier,
   formatAccountOptionLabel,
   formatFileSize,
   formatThreadTime,
@@ -216,9 +218,9 @@ export function ChatPage() {
   );
   const isLiveMode = hasDesktopBridge && chatMode === 'live';
   const platformUnsupportedInLive =
-    isLiveMode && platform === 'meta' && typeof desktopBridge?.switchPlatform !== 'function';
+    isLiveMode && platform !== 'whatsapp' && typeof desktopBridge?.switchPlatform !== 'function';
   const unsupportedPlatformNotice = platformUnsupportedInLive
-    ? '当前桌面客户端暂不支持 Meta Business，请升级客户端'
+    ? `当前桌面客户端暂不支持 ${platformLabel}，请升级客户端`
     : '';
   const [desktopStatus, setDesktopStatus] = useState<DesktopSyncStatus | null>(null);
   const [desktopActiveChat, setDesktopActiveChat] = useState<DesktopActiveChat | null>(null);
@@ -339,8 +341,8 @@ export function ChatPage() {
   isLiveModeRef.current = isLiveMode;
   const platformRef = useRef<ChatPlatform>(platform);
   platformRef.current = platform;
-  const platformSwitchSeqRef = useRef(0);
   const prevPlatformRef = useRef<ChatPlatform>(platform);
+  const platformSwitchSeqRef = useRef(0);
   const blockedRef = useRef(blocked);
   blockedRef.current = blocked;
   const isNarrowViewportRef = useRef(isNarrowViewport);
@@ -721,20 +723,26 @@ export function ChatPage() {
 
   useEffect(() => {
     const bridge = getDesktopBridge();
-    if (!bridge || blocked || !isLiveMode) return;
-    if (typeof bridge.switchPlatform !== 'function') {
+    if (!bridge || blocked) return;
+    const seq = ++platformSwitchSeqRef.current;
+    const targetPlatform = platform;
+    let active = true;
+    const supportsSwitch = typeof bridge.switchPlatform === 'function';
+    if (!supportsSwitch) {
       setPlatformSwitchError('');
-      if (platform === 'meta') {
+      if (targetPlatform !== 'whatsapp') {
         setDesktopStatus(null);
         setLivePlatformReady(null);
-        return;
+        return () => {
+          active = false;
+        };
       }
       setLivePlatformReady('whatsapp');
-      const seq = ++platformSwitchSeqRef.current;
       void bridge
         .getStatus()
         .then(status => {
           if (
+            active &&
             mountedRef.current &&
             platformSwitchSeqRef.current === seq &&
             platformRef.current === 'whatsapp' &&
@@ -744,15 +752,36 @@ export function ChatPage() {
           }
         })
         .catch(() => {});
-      return;
+      return () => {
+        active = false;
+      };
     }
-    const seq = ++platformSwitchSeqRef.current;
-    const targetPlatform = platform;
+    if (!isLiveMode) {
+      void bridge
+        .getStatus()
+        .then(status => {
+          if (
+            active &&
+            mountedRef.current &&
+            platformSwitchSeqRef.current === seq &&
+            platformRef.current === targetPlatform &&
+            status &&
+            (!status.platform || status.platform === targetPlatform)
+          ) {
+            setDesktopStatus(status);
+          }
+        })
+        .catch(() => {});
+      return () => {
+        active = false;
+      };
+    }
     setPlatformSwitchError('');
     void bridge
-      .switchPlatform(targetPlatform)
+      .switchPlatform!(targetPlatform)
       .then(status => {
         if (
+          !active ||
           !mountedRef.current ||
           platformSwitchSeqRef.current !== seq ||
           platformRef.current !== targetPlatform
@@ -769,6 +798,7 @@ export function ChatPage() {
       })
       .catch(error => {
         if (
+          !active ||
           !mountedRef.current ||
           platformSwitchSeqRef.current !== seq ||
           platformRef.current !== targetPlatform
@@ -786,6 +816,9 @@ export function ChatPage() {
           kind: 'error',
         });
       });
+    return () => {
+      active = false;
+    };
   }, [hasDesktopBridge, blocked, isLiveMode, platform, platformSwitchRetryTick]);
 
   useEffect(() => {
@@ -799,10 +832,11 @@ export function ChatPage() {
       const bridge = getDesktopBridge();
       if (!bridge) return;
       const epoch = ++layoutCommitEpochRef.current;
-      lastSentLayoutRef.current = {visible: false, bounds: null};
-      lastCommittedLayoutRef.current = {visible: false, bounds: null};
+      const hidden = {visible: false, bounds: null};
+      lastSentLayoutRef.current = hidden;
+      lastCommittedLayoutRef.current = hidden;
       notifyLayoutCommitWaiters({epoch, visible: false, ok: false});
-      void bridge.setWhatsAppLayout({visible: false, bounds: null}).catch(() => {});
+      void bridge.setWhatsAppLayout(hidden).catch(() => {});
     };
   }, []);
 
@@ -962,7 +996,7 @@ export function ChatPage() {
     const snapshotChat = desktopActiveChatRef.current;
     const currentAccounts = accountsRef.current;
     const knownAccount = currentAccounts.find(account => account.waJid.trim() === liveWaJid);
-    const lookupQuery = isMetaKey(livePeerJid)
+    const lookupQuery = isMetaKey(livePeerJid) || isZaloKey(livePeerJid)
       ? snapshotChat?.peerName.trim() || undefined
       : snapshotChat?.peerPhone.trim() || stripJid(livePeerJid) || undefined;
 
@@ -1052,6 +1086,7 @@ export function ChatPage() {
       }
     };
   }, [
+    platform,
     isLiveMode,
     blocked,
     sessionScopeKey,
@@ -1574,7 +1609,7 @@ export function ChatPage() {
       hasDesktopBridge
         ? platformUnsupportedInLive
           ? {
-              waLabel: '当前桌面客户端暂不支持 Meta Business',
+              waLabel: `当前桌面客户端暂不支持 ${platformLabel}`,
               waTone: 'warn' as const,
               accountLabel: '',
               accountTone: null,
@@ -1585,7 +1620,7 @@ export function ChatPage() {
             }
           : describeDesktopStatus(desktopStatus, platform)
         : null,
-    [hasDesktopBridge, platformUnsupportedInLive, desktopStatus, platform],
+    [hasDesktopBridge, platformUnsupportedInLive, platformLabel, desktopStatus, platform],
   );
 
   const leftRailVisible = isNarrowViewport ? narrowRailOpen : !chatPrefs.leftRailCollapsed;
@@ -1613,7 +1648,7 @@ export function ChatPage() {
           if (lastSentLayoutRef.current === next) {
             lastSentLayoutRef.current = null;
           }
-          lastCommittedLayoutRef.current = {visible: false, bounds: null};
+          lastCommittedLayoutRef.current = {visible: false, bounds: null, platform};
           notifyLayoutCommitWaiters({epoch: commitEpoch, visible: false, ok: false});
         });
     };
@@ -1646,9 +1681,9 @@ export function ChatPage() {
         hasModalOpen: hasBlockingOverlay(document, host),
         pageVisible: document.visibilityState === 'visible',
         narrowPanelActive: isNarrowViewport && narrowPanelActive,
+        platform,
         rect,
         viewport: {width: window.innerWidth, height: window.innerHeight},
-        platform,
       });
       sendLayout(payload);
     };
@@ -1675,6 +1710,12 @@ export function ChatPage() {
       resizeObserver.observe(waHostRef.current);
     }
 
+    const mainShell = waHostRef.current?.closest('.main-shell') ?? null;
+    const onShellTransitionEnd = (event: Event) => {
+      if (event.target === mainShell) scheduleSync();
+    };
+    mainShell?.addEventListener('transitionend', onShellTransitionEnd);
+
     const mutationObserver =
       typeof MutationObserver !== 'undefined' && document.body
         ? new MutationObserver(scheduleSync)
@@ -1694,6 +1735,7 @@ export function ChatPage() {
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
+      mainShell?.removeEventListener('transitionend', onShellTransitionEnd);
       mutationObserver?.disconnect();
       window.removeEventListener('resize', scheduleSync);
       document.removeEventListener('visibilitychange', syncBoundsNow);
@@ -2580,21 +2622,20 @@ export function ChatPage() {
 
   async function handleRefreshDesktopSync() {
     const bridge = getDesktopBridge();
-    if (!bridge || desktopBusyAction) return;
+    if (!bridge || desktopBusyAction || liveActionsDisabled) return;
     const targetPlatform = platformRef.current;
-    if (liveActionsDisabled) return;
+    const reqSeq = platformSwitchSeqRef.current;
     setDesktopBusyAction('refresh');
     try {
       const nextStatus = await bridge.refreshSync();
       if (
         mountedRef.current &&
         platformRef.current === targetPlatform &&
-        nextStatus &&
-        (!nextStatus.platform || nextStatus.platform === targetPlatform)
+        platformSwitchSeqRef.current === reqSeq
       ) {
-        setDesktopStatus(nextStatus);
-      }
-      if (mountedRef.current && platformRef.current === targetPlatform) {
+        if (nextStatus && (!nextStatus.platform || nextStatus.platform === targetPlatform)) {
+          setDesktopStatus(nextStatus);
+        }
         liveLookupRef.current.completedToken = null;
         liveLookupRef.current.completedWithoutAccount = false;
         setLiveLookupRetryTick(tick => tick + 1);
@@ -2612,13 +2653,17 @@ export function ChatPage() {
 
   async function handleSwitchDesktopSlot(nextSlot: string) {
     const bridge = getDesktopBridge();
-    if (!bridge || desktopBusyAction || !nextSlot || nextSlot === desktopStatus?.slot) return;
+    if (!bridge || desktopBusyAction || liveActionsDisabled || !nextSlot || nextSlot === desktopStatus?.slot) return;
     const targetPlatform = platformRef.current;
-    if (liveActionsDisabled) return;
+    const reqSeq = platformSwitchSeqRef.current;
     setDesktopBusyAction('slot');
     try {
       const nextStatus = await bridge.switchSlot(nextSlot);
-      if (mountedRef.current && platformRef.current === targetPlatform) {
+      if (
+        mountedRef.current &&
+        platformRef.current === targetPlatform &&
+        platformSwitchSeqRef.current === reqSeq
+      ) {
         if (nextStatus && (!nextStatus.platform || nextStatus.platform === targetPlatform)) {
           setDesktopStatus(nextStatus);
         }
@@ -2642,13 +2687,17 @@ export function ChatPage() {
 
   async function handleAddDesktopSlot() {
     const bridge = getDesktopBridge();
-    if (!bridge || desktopBusyAction) return;
+    if (!bridge || desktopBusyAction || liveActionsDisabled) return;
     const targetPlatform = platformRef.current;
-    if (liveActionsDisabled) return;
+    const reqSeq = platformSwitchSeqRef.current;
     setDesktopBusyAction('add');
     try {
       const nextStatus = await bridge.addSlot();
-      if (mountedRef.current && platformRef.current === targetPlatform) {
+      if (
+        mountedRef.current &&
+        platformRef.current === targetPlatform &&
+        platformSwitchSeqRef.current === reqSeq
+      ) {
         if (nextStatus && (!nextStatus.platform || nextStatus.platform === targetPlatform)) {
           setDesktopStatus(nextStatus);
         }
@@ -2930,11 +2979,8 @@ export function ChatPage() {
                       <span className="chat-pending-dot" aria-hidden/>
                       <span className="chat-tag is-warn">{accountStatusLabel(account.status)}</span>
                       <strong className="chat-pending-member">{account.memberName}</strong>
-                      <code
-                        className="chat-pending-jid"
-                        title={isMetaKey(account.waJid) ? stripJid(account.waJid) : account.waJid}
-                      >
-                        {isMetaKey(account.waJid) ? stripJid(account.waJid) : account.waJid}
+                      <code className="chat-pending-jid" title={formatAccountIdentifier(account.waJid)}>
+                        {formatAccountIdentifier(account.waJid)}
                       </code>
                       {selfInfo && (
                         <span className="chat-pending-note" title={selfInfo}>
@@ -3142,20 +3188,14 @@ export function ChatPage() {
                       </div>
                     )}
 
-                    {selectedAccount && (!isMetaKey(selectedAccount.waJid) || !selectedAccount.label.trim()) && (
-                      <code
-                        className="chat-selected-jid"
-                        title={
-                          isMetaKey(selectedAccount.waJid)
-                            ? stripJid(selectedAccount.waJid)
-                            : selectedAccount.waJid
-                        }
-                      >
-                        {isMetaKey(selectedAccount.waJid)
-                          ? stripJid(selectedAccount.waJid)
-                          : selectedAccount.waJid}
-                      </code>
-                    )}
+                    {selectedAccount && (!isMetaKey(selectedAccount.waJid) || !selectedAccount.label.trim()) && (() => {
+                      const accountIdent = formatAccountIdentifier(selectedAccount.waJid);
+                      return accountIdent ? (
+                        <code className="chat-selected-jid" title={accountIdent}>
+                          {accountIdent}
+                        </code>
+                      ) : null;
+                    })()}
                   </div>
                 )}
 

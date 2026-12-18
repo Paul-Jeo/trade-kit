@@ -13,7 +13,7 @@ import {Btn} from '../shared/ui';
 import {MAX_CHAT_SEARCH_LENGTH} from './chat-client';
 import type {ChatViewMode, DesktopStatusPresentation} from './chat-desktop-state';
 import {avatarToneIndex} from './chat-prefs';
-import {formatAccountOptionLabel, stripJid} from './chat-utils';
+import {formatAccountIdentifier, formatAccountOptionLabel, stripJid} from './chat-utils';
 
 export function ChatLeftRail({
   platform,
@@ -107,7 +107,7 @@ export function ChatLeftRail({
             </button>
           </div>
         ) : (
-          <span className="chat-rail-heading">聊天工作台</span>
+          <span className="chat-rail-heading">{platformLabel}</span>
         )}
         <button
           type="button"
@@ -142,11 +142,11 @@ export function ChatLeftRail({
                 const isActive = slot === desktopStatusView.slot;
                 const slotTitle = slot === 'primary' ? '主账号' : `账号 ${index + 1}`;
                 const slotInitial = slot === 'primary' ? '主' : String(index + 1);
-                const accountName = isActive ? (desktopStatus?.accountName?.trim() ?? '') : '';
+                const accountName = isActive ? desktopStatus?.accountName?.trim() || '' : '';
                 const slotIdText =
                   isActive && desktopStatus?.waJid ? stripJid(desktopStatus.waJid) : '';
-                const slotSubline = accountName || slotIdText;
-                const slotSublineIsMono = !accountName && Boolean(slotIdText);
+                const slotSubText = accountName || slotIdText;
+                const slotSubIsMono = !accountName && Boolean(slotIdText);
                 const dotTone = isActive ? desktopStatusView.waTone : 'neutral';
                 return (
                   <li key={slot}>
@@ -166,12 +166,12 @@ export function ChatLeftRail({
                       </span>
                       <span className="chat-slot-info">
                         <strong className="chat-slot-name">{slotTitle}</strong>
-                        {slotSubline && (
+                        {slotSubText && (
                           <span
-                            className={`chat-slot-phone${slotSublineIsMono ? ' mono' : ''}`}
-                            title={slotSubline}
+                            className={`chat-slot-phone${slotSubIsMono ? ' mono' : ''}`}
+                            title={slotSubText}
                           >
-                            {slotSubline}
+                            {slotSubText}
                           </span>
                         )}
                       </span>
@@ -304,20 +304,14 @@ export function ChatLeftRail({
                         </option>
                       ))}
                     </select>
-                    {selectedAccount && (!isMetaKey(selectedAccount.waJid) || !selectedAccount.label.trim()) && (
-                      <code
-                        className="chat-selected-jid"
-                        title={
-                          isMetaKey(selectedAccount.waJid)
-                            ? stripJid(selectedAccount.waJid)
-                            : selectedAccount.waJid
-                        }
-                      >
-                        {isMetaKey(selectedAccount.waJid)
-                          ? stripJid(selectedAccount.waJid)
-                          : selectedAccount.waJid}
-                      </code>
-                    )}
+                    {selectedAccount && (!isMetaKey(selectedAccount.waJid) || !selectedAccount.label.trim()) && (() => {
+                      const accountIdent = formatAccountIdentifier(selectedAccount.waJid);
+                      return accountIdent ? (
+                        <code className="chat-selected-jid" title={accountIdent}>
+                          {accountIdent}
+                        </code>
+                      ) : null;
+                    })()}
                   </div>
                 )}
               </div>

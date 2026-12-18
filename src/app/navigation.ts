@@ -10,19 +10,6 @@ export interface ChatPlatformItem {
   label: string;
 }
 
-export const chatPlatformItems: readonly ChatPlatformItem[] = [
-  {id: 'whatsapp', label: 'WhatsApp'},
-  {id: 'meta', label: 'Meta Business'},
-];
-
-export function resolveChatPlatform(raw: string | null | undefined): ChatPlatform {
-  return normalizeChatPlatform(raw);
-}
-
-export function chatPlatformPath(platform: ChatPlatform): string {
-  return `/chat?platform=${platform}`;
-}
-
 export interface PrimaryNavItem {
   id: PrimarySection;
   to: string;
@@ -42,6 +29,12 @@ export interface SubnavLinkItem {
 export const RAIL_WIDTH = 72;
 export const SUBNAV_WIDTH = 212;
 export const SUBNAV_COLLAPSED_KEY = 'trade-kit-subnav-collapsed-v1';
+
+export const chatPlatformItems: readonly ChatPlatformItem[] = [
+  {id: 'whatsapp', label: 'WhatsApp'},
+  {id: 'zalo', label: 'Zalo'},
+  {id: 'meta', label: 'Meta Business'},
+];
 
 export const librarySubnavItems: readonly SubnavLinkItem[] = [
   {to: '/library', label: '产品库'},
@@ -115,6 +108,14 @@ export function subnavTitle(kind: Exclude<SubnavKind, 'none'>): string {
   if (kind === 'order') return '订单导航';
   if (kind === 'library') return '资料库';
   return '系统设置';
+}
+
+export function resolveChatPlatform(raw: string | null | undefined): ChatPlatform {
+  return normalizeChatPlatform(raw);
+}
+
+export function chatPlatformPath(platform: ChatPlatform): string {
+  return `/chat?platform=${platform}`;
 }
 
 export function settingsSections({

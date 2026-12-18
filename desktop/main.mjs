@@ -4,18 +4,21 @@ import {join} from 'node:path';
 import {
   normalizeDesktopBounds, normalizeDesktopPlatform, isSameOriginUrl, normalizeSendTranslateConfig, normalizeWhatsAppZoom,
 } from '../src/chat-desktop-bridge.ts';
-import {CHAT_TARGET_LANGUAGES, isMetaKey} from '../src/chat-types.ts';
+import {CHAT_TARGET_LANGUAGES, DEFAULT_CHAT_PLATFORM, isMetaKey, isZaloKey} from '../src/chat-types.ts';
 import {loadConfig} from './config.mjs';
 import {
   guardPage, guardSession, isMetaRememberableUrl, META_DARK_CSS, metaEntryUrl, partitionForSlot,
-  registerHandlers, securePreferences, waOrigin,
+  registerHandlers, securePreferences, waOrigin, zaloLoginOrigin, zaloOrigin,
 } from './boundaries.mjs';
 import {LocalQueue, chatClient} from './local-queue.mjs';
 import {runWhatsApp} from './wa-adapter.mjs';
+import {runZalo} from './zalo-adapter.mjs';
 import {runMeta} from './meta-adapter.mjs';
 
-function runAdapter(ctx, action, data) {
-  return ctx.platform === 'meta' ? runMeta(ctx.page, action, data) : runWhatsApp(ctx.page, action, data);
+function runPlatform(ctx, action, data) {
+  if (ctx.platform === 'meta') return runMeta(ctx.page, action, data);
+  if (ctx.platform === 'zalo') return runZalo(ctx.page, action, data);
+  return runWhatsApp(ctx.page, action, data);
 }
 
 async function findThread(request, accountId, peerJid, cache) {
@@ -261,14 +264,14 @@ export class DraftTranslateController {
 export async function syncSnapshot(snapshot, queue, request, readMedia, update, cachedAccount = null) {
   const {waJid} = snapshot;
   const meta = isMetaKey(waJid);
-  const label = snapshot.accountName || '';
-  const displayPhone = meta || waJid.endsWith('@lid') ? '' : waJid.split('@')[0];
+  const label = snapshot.accountName?.trim() || '';
+  const displayPhone = meta || isZaloKey(waJid) || waJid.endsWith('@lid') ? '' : waJid.split('@')[0];
   let account = cachedAccount && cachedAccount.waJid === waJid && cachedAccount.status === 'active' && cachedAccount.id
     && (!meta || !label || cachedAccount.label === label)
     ? cachedAccount : null;
   if (!account) {
     try {
-      ({account} = await request('accounts/register', {waJid, displayPhone, ...(meta ? {label} : {})}));
+      ({account} = await request('accounts/register', {waJid, displayPhone, ...(meta || label ? {label} : {})}));
     } catch (error) {
       if (!error.status || error.status >= 500) {
         queue.enqueue(snapshot);
@@ -286,10 +289,10 @@ export async function syncSnapshot(snapshot, queue, request, readMedia, update, 
   return account;
 }
 
-function emptyStatus(platform, slot, slots) {
+function emptyStatus(slot, slots, platform) {
   return {
-    platform, accountName: '', pageId: '', canGoBack: false, canGoForward: false,
-    slot, slots, waState: 'loading', waJid: '', accountStatus: 'unregistered',
+    slot, slots, platform, accountName: '', pageId: '', canGoBack: false, canGoForward: false,
+    waState: 'loading', waJid: '', accountStatus: 'unregistered',
     pendingQueue: 0, pendingMedia: 0, lastSyncAt: null, lastError: '',
   };
 }
@@ -305,11 +308,13 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     // Missing or damaged preferences use the startup zoom.
   }
   let sendTranslateConfig = {enabled: config.sendTranslate, targetLang: 'follow', tone: 'standard'};
-  const slotFiles = {whatsapp: join(root, 'slots.json'), meta: join(root, 'meta-slots.json')};
-  const activeSlotByPlatform = {};
+  const slotFiles = {whatsapp: join(root, 'slots.json'), zalo: join(root, 'zalo-slots.json'), meta: join(root, 'meta-slots.json')};
   const slotsByPlatform = {};
-  for (const [platform, path] of Object.entries(slotFiles)) {
-    const slots = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : ['primary'];
+  const activeSlotByPlatform = {};
+  const viewsByPlatform = new Map();
+  let activePlatform = DEFAULT_CHAT_PLATFORM;
+  for (const [platform, file] of Object.entries(slotFiles)) {
+    const slots = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : ['primary'];
     slots.forEach(slot => partitionForSlot(slot, platform));
     slotsByPlatform[platform] = slots;
     activeSlotByPlatform[platform] = slots[0];
@@ -359,19 +364,20 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       });
     }
     current.view.setVisible(current.visible);
+    if (current.platform === 'zalo' && wasVisible !== current.visible) {
+      void runPlatform(current, 'backgroundHidden', !current.visible).catch(() => {});
+    }
     if (!current.visible && current.page.isFocused()) shell.focus();
   }
 
   function update(ctx, fields) {
-    if (ctx !== current) return;
     Object.assign(ctx.status, ctx.queue?.counts(), fields);
-    broadcast('status', ctx.status);
+    if (ctx === current) broadcast('status', ctx.status);
   }
 
   function setChat(ctx, chat) {
-    if (ctx !== current) return;
-    ctx.chat = chat ? {...chat, platform: ctx.platform} : null;
-    broadcast('activeChat', ctx.chat);
+    ctx.chat = chat ? {platform: ctx.platform, ...chat} : null;
+    if (ctx === current) broadcast('activeChat', ctx.chat);
   }
 
   function applyZoom(page) {
@@ -409,13 +415,13 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       const lang = cachedDetectedLang(ctx.queue, peerJid, snapshot);
       if (lang) ctx.chat.detectedLang = lang;
     }
-    if (entries.length) await runAdapter(ctx, 'render', {waJid, peerJid, args: [entries]});
+    if (entries.length) await runPlatform(ctx, 'render', {waJid, peerJid, args: [entries]});
   }
 
   async function poll(ctx, verifyAccount = false) {
-    const {status, request, controller, forceTranslateIds: forceMsgIds, chat: requestedChat} = ctx;
+    const {platform, status, request, controller, forceTranslateIds: forceMsgIds, chat: requestedChat} = ctx;
     ctx.forceTranslateIds = new Set();
-    const snapshot = await runAdapter(ctx, 'read');
+    const snapshot = await runPlatform(ctx, 'read');
     if (current !== ctx || !snapshot) return;
     const {waState, waJid, activeChat} = snapshot;
     if (waState !== 'ready' || status.waState !== 'ready' || waJid !== status.waJid) {
@@ -424,15 +430,22 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       ctx.account = null;
       ctx.accountVerifiedAt = 0;
       ctx.threadsByPeer.clear();
-      update(ctx, {...emptyStatus(ctx.platform, status.slot, status.slots),
-        canGoBack: status.canGoBack, canGoForward: status.canGoForward, waState, waJid: waJid || ''});
+      update(ctx, {
+        ...emptyStatus(status.slot, status.slots, platform),
+        ...(platform === 'meta' ? {canGoBack: status.canGoBack, canGoForward: status.canGoForward} : {}),
+        waState, waJid: waJid || '',
+      });
     }
-    if (ctx.platform === 'meta') {
+    if (platform === 'meta') {
       update(ctx, {accountName: snapshot.accountName || '', pageId: snapshot.pageId || ''});
     }
     observeChat(ctx, snapshot);
     if (waState !== 'ready') return;
-    ctx.queue ??= new LocalQueue(root, config.tradeKitOrigin, status.slot, waJid);
+    if (platform !== 'meta' && snapshot.accountName && status.accountName !== snapshot.accountName) {
+      update(ctx, {accountName: snapshot.accountName});
+    }
+    const queueSlot = platform === 'whatsapp' ? status.slot : platform + ':' + status.slot;
+    ctx.queue ??= new LocalQueue(root, config.tradeKitOrigin, queueSlot, waJid);
     await renderCached(ctx, snapshot);
     if (current !== ctx || ctx.owner !== waJid) return;
     const reusableAccount = !verifyAccount && !forceMsgIds.size && ctx.account?.waJid === waJid
@@ -440,11 +453,11 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       ? ctx.account : null;
     const account = await syncSnapshot(snapshot, ctx.queue, request, async source => {
       controller.signal.throwIfAborted();
-      const bytes = await runAdapter(ctx, 'media', source);
+      const bytes = await runPlatform(ctx, 'media', source);
       return bytes instanceof ArrayBuffer ? Buffer.from(bytes) : null;
     }, accountStatus => {
       const lastError = accountStatus === 'pending' ? '待管理员审批' : accountStatus === 'disabled' ? '账号已停用' : '';
-      if (lastError && status.accountStatus !== accountStatus) broadcast('syncNotice', lastError);
+      if (ctx === current && lastError && status.accountStatus !== accountStatus) broadcast('syncNotice', lastError);
       update(ctx, {accountStatus, lastError});
     }, reusableAccount);
     if (current !== ctx || ctx.owner !== waJid || !account) return;
@@ -468,19 +481,20 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       queue: ctx.queue, forceMsgIds,
       onForceFailure: () => broadcast('syncNotice', '消息重译失败，请稍后重试'),
       onUpdate: partial => {
-        if (enabled()) void runAdapter(ctx, 'render', {waJid, peerJid: activeChat.peerJid, args: [partial]}).catch(() => {});
+        if (enabled()) void runPlatform(ctx, 'render', {waJid, peerJid: activeChat.peerJid, args: [partial]}).catch(() => {});
       },
     });
     if (ctx.chat?.threadId && active()) {
       ctx.threadsByPeer.set(activeChat.peerJid, {id: ctx.chat.threadId, detectedLang: ctx.chat.detectedLang || ''});
     }
-    if (enabled()) await runAdapter(ctx, 'render', {waJid, peerJid: activeChat.peerJid, args: [entries]});
+    if (enabled()) await runPlatform(ctx, 'render', {waJid, peerJid: activeChat.peerJid, args: [entries]});
   }
 
   async function refresh(verifyAccount = false) {
     const ctx = current;
     if (!ctx || ctx.page.isDestroyed() || ctx.page.isLoadingMainFrame()) return ctx?.status;
-    if (ctx.running) {
+    const waited = Boolean(ctx.running);
+    if (waited) {
       ctx.refreshPending = true;
       if (verifyAccount) ctx.refreshVerify = true;
     } else {
@@ -506,6 +520,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       });
     }
     await ctx.running;
+    if (waited && current === ctx && ctx.running) await ctx.running;
     return current?.status;
   }
 
@@ -549,9 +564,9 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     } catch {
       // The original stays on the page for an explicit retry.
     }
-    if (current !== ctx || ctx.page.isDestroyed()) return;
+    if (viewsByPlatform.get(ctx.platform) !== ctx || ctx.page.isDestroyed()) return;
     if (!sendTranslateConfig.enabled || ctx.owner !== job.waJid) translatedText = '';
-    await runAdapter(ctx, 'outgoingResult', {id: job.id, translatedText}).catch(() => {});
+    await runPlatform(ctx, 'outgoingResult', {id: job.id, translatedText}).catch(() => {});
   }
 
   async function heartbeat(ctx, immediate = false) {
@@ -560,11 +575,12 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     const sendConfig = {...config, targetLangLabel: CHAT_TARGET_LANGUAGES[lang], resolvedLang: lang,
       waJid: ctx.owner, peerJid: ctx.chat?.peerJid, threadId: ctx.chat?.threadId};
     const nativeCommit = typeof ctx.page.selectAll === 'function';
-    const peek = await runAdapter(ctx, 'peek', {sendConfig, nativeCommit});
-    if (!peek || current !== ctx) return;
+    const peek = await runPlatform(ctx, 'peek', {sendConfig, nativeCommit});
+    if (!peek || viewsByPlatform.get(ctx.platform) !== ctx) return;
     for (const job of peek.outgoing || []) {
       if (job.waJid === peek.waJid) void translateOutgoing(ctx, job);
     }
+    if (current !== ctx) return;
     const switched = config === sendTranslateConfig && observeChat(ctx, peek);
     let queuedRetry = false;
     for (const item of peek.retranslateRequests) {
@@ -589,7 +605,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       ctx.syncRevision = syncRev;
       ctx.waState = peek.waState;
       if (switched && ctx.running && autoTranslate && ctx.queue?.waJid === peek.waJid) {
-        const snapshot = await runAdapter(ctx, 'read');
+        const snapshot = await runPlatform(ctx, 'read');
         if (current === ctx && snapshot) await renderCached(ctx, snapshot);
       }
       if (current === ctx) void refresh(elapsed >= 10000);
@@ -633,10 +649,9 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     }
   }
 
-  function detach() {
-    if (!current) return;
-    const ctx = current;
-    current = null;
+  function detach(ctx) {
+    viewsByPlatform.delete(ctx.platform);
+    if (current === ctx) current = null;
     clearTimeout(ctx.timer);
     clearTimeout(ctx.wakeTimer);
     ctx.drafts.cancel();
@@ -650,38 +665,72 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     else ctx.queue?.close();
   }
 
-  async function hasOutgoing() {
-    if (!current || current.page.isDestroyed() || current.status.waState === 'error') return false;
-    const metaUnready = current.platform === 'meta' && !current.owner
-      && ['loading', 'login'].includes(current.status.waState);
-    if (current.page.isLoadingMainFrame()) return !metaUnready;
-    return runAdapter(current, 'hasOutgoing').catch(() => !metaUnready);
+  async function hasOutgoing(ctx) {
+    if (!ctx) return (await Promise.all([...viewsByPlatform.values()].map(hasOutgoing))).some(Boolean);
+    if (ctx.page.isDestroyed() || ctx.status.waState === 'error') return false;
+    const metaUnready = ctx.platform === 'meta' && !ctx.owner && ['loading', 'login'].includes(ctx.status.waState);
+    if (ctx.page.isLoadingMainFrame()) return !metaUnready;
+    return runPlatform(ctx, 'hasOutgoing').catch(() => !metaUnready);
   }
 
-  async function switchSlot(slot, add = false, platform = current?.platform ?? 'whatsapp') {
-    const previous = current;
+  function activate(ctx) {
+    const old = current;
+    if (old && old !== ctx) {
+      clearTimeout(old.timer);
+      clearTimeout(old.wakeTimer);
+      old.timer = old.wakeTimer = null;
+      old.visible = false;
+      old.view.setVisible(false);
+      old.drafts.cancel();
+      if (old.platform === 'zalo') void runPlatform(old, 'backgroundHidden', true).catch(() => {});
+    }
+    current = ctx;
+    activePlatform = ctx.platform;
+    resize();
+    broadcast('status', ctx.status);
+    broadcast('activeChat', ctx.chat);
+    return ctx.status;
+  }
+
+  async function switchPlatform(raw) {
+    const platform = normalizeDesktopPlatform(raw);
+    if (!platform) throw new Error('平台无效');
+    const target = viewsByPlatform.get(platform);
+    if (!target || target.page.isDestroyed()) return switchSlot(activeSlotByPlatform[platform], false, platform);
+    if (current !== target) {
+      activate(target);
+      target.lastPoll = 0;
+      void tick(target);
+    }
+    return target.status;
+  }
+
+  async function switchSlot(slot, add = false, platform = activePlatform) {
     const slots = slotsByPlatform[platform];
     if (!add && !slots.includes(slot)) throw new Error('请选择已有账号分区');
     const meta = platform === 'meta';
-    const ses = meta ? session.fromPartition(partitionForSlot(slot, platform)) : session.fromPartition(partitionForSlot(slot));
-    await guardSession(ses, meta ? {platform} : undefined);
-    if (await hasOutgoing()) {
+    const zalo = platform === 'zalo';
+    const ses = platform === 'whatsapp'
+      ? session.fromPartition(partitionForSlot(slot))
+      : session.fromPartition(partitionForSlot(slot, platform));
+    await guardSession(ses, {platform});
+    const previous = viewsByPlatform.get(platform);
+    if (previous && await hasOutgoing(previous)) {
       throw new Error('还有消息待处理，请先完成发送或删除失败记录');
     }
-    if (previous !== current) throw new Error('账号已切换，请重试');
+    if (win.isDestroyed()) throw new Error('窗口已关闭');
     if (add) {
       writeFileSync(slotFiles[platform], JSON.stringify([...slots, slot]));
       slots.push(slot);
     }
-    if (previous && previous.platform !== platform && (!layout?.platform || layout.platform !== platform)) layout = null;
-    detach();
-    activeSlotByPlatform[platform] = slot;
+    if (previous) detach(previous);
     const view = new WebContentsView({webPreferences: {...securePreferences, session: ses}});
     view.setVisible(false);
     const page = view.webContents;
     const controller = new AbortController();
     const ctx = {
-      view, page, platform, childWindows: new Set(), controller, status: emptyStatus(platform, slot, slots),
+      platform, view, page, childWindows: new Set(), controller, chat: null,
+      status: emptyStatus(slot, slots, platform),
       request: chatClient(tradeKitSession, config.tradeKitOrigin, controller.signal),
     };
     ctx.forceTranslateIds = new Set();
@@ -692,35 +741,38 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     ctx.drafts = new DraftTranslateController(
       (path, body, signal) => chatClient(tradeKitSession, config.tradeKitOrigin, signal)(path, body),
       payload => {
-        if (current === ctx) void runAdapter(ctx, 'floatingBar', payload).catch(() => ctx.drafts.cancel());
+        if (current === ctx) void runPlatform(ctx, 'floatingBar', payload).catch(() => ctx.drafts.cancel());
       },
     );
-    current = ctx;
+    viewsByPlatform.set(platform, ctx);
+    activeSlotByPlatform[platform] = slot;
     applyZoom(page);
     guardPage(page, meta ? {platform, session: ses, onChildWindow(child) {
       ctx.childWindows.add(child);
       child.once('closed', () => ctx.childWindows.delete(child));
-    }} : waOrigin, () => ctx === current && ctx.visible && win.isVisible());
+    }} : zalo ? [zaloOrigin, zaloLoginOrigin] : waOrigin, () => ctx === current && ctx.visible && win.isVisible());
     win.contentView.addChildView(view);
-    resize();
-    setChat(ctx, null);
-    update(ctx, {});
+    activate(ctx);
     const failed = () => {
+      if (viewsByPlatform.get(platform) !== ctx) return;
       clearTimeout(ctx.timer);
       ctx.drafts.cancel();
       setChat(ctx, null);
-      update(ctx, {waState: 'error', lastError: (meta ? 'Meta Business' : 'WhatsApp') + ' 加载失败，请重试'});
+      const label = meta ? 'Meta Business' : zalo ? 'Zalo' : 'WhatsApp';
+      update(ctx, {waState: 'error', lastError: label + ' 加载失败，请重试'});
     };
     page.on('render-process-gone', failed);
     page.on('dom-ready', () => {
       applyZoom(page);
-      if (!meta || current !== ctx) return;
-      void page.insertCSS?.(META_DARK_CSS, {cssOrigin: 'user'})?.catch(() => {});
-      void runMeta(page, 'boot', {sendConfig: sendTranslateConfig}).catch(() => {});
+      if (zalo) void runZalo(page, 'boot').catch(() => {});
+      if (meta && viewsByPlatform.get(platform) === ctx) {
+        void page.insertCSS?.(META_DARK_CSS, {cssOrigin: 'user'})?.catch(() => {});
+        void runMeta(page, 'boot', {sendConfig: sendTranslateConfig}).catch(() => {});
+      }
     });
     if (meta) {
       const remember = (_event, url = page.getURL(), isMainFrame = true) => {
-        if (current !== ctx || !isMainFrame) return;
+        if (viewsByPlatform.get(platform) !== ctx || !isMainFrame) return;
         const history = page.navigationHistory ?? page;
         update(ctx, {canGoBack: !!history.canGoBack?.(), canGoForward: !!history.canGoForward?.()});
         if (isMetaRememberableUrl(url) && metaUrls[slot] !== url) {
@@ -742,14 +794,15 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       }
     });
     page.on('did-finish-load', () => {
+      if (zalo && !ctx.visible) void runZalo(page, 'backgroundHidden', true).catch(() => {});
       if (current !== ctx) return;
       applyZoom(page);
       ctx.drafts.cancel();
       void refresh(true);
       void tick(ctx);
     });
-    void page.loadURL(meta ? metaUrls[slot] ?? metaEntryUrl : waOrigin).catch(error => {
-      if (!meta || error.code !== 'ERR_ABORTED') failed();
+    void page.loadURL(meta ? metaUrls[slot] ?? metaEntryUrl : zalo ? zaloOrigin : waOrigin).catch(error => {
+      if (!meta || error?.code !== 'ERR_ABORTED') failed();
     });
     return ctx.status;
   }
@@ -764,24 +817,30 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
   win.on('focus', () => {
     if (current?.visible && current.timer) void tick(current);
   });
-  await switchSlot(activeSlotByPlatform.whatsapp);
+  await switchSlot(activeSlotByPlatform[activePlatform]);
+  let switching = Promise.resolve();
+  function serializeSwitch(action) {
+    const next = switching.then(action);
+    switching = next.catch(() => {});
+    return next;
+  }
   registerHandlers(ipcMain, shell, config.tradeKitOrigin, {
-    setWhatsAppLayout(value) {
-      if (value?.platform !== undefined && value.visible === true
-        && current && current.platform !== normalizeDesktopPlatform(value.platform)) return;
+    async setWhatsAppLayout(value) {
+      const platform = normalizeDesktopPlatform(value?.platform);
+      if (platform && platform !== activePlatform) {
+        // The first layout can arrive while the new partition is still initializing.
+        await switching;
+        if (platform !== activePlatform || !current) return;
+      }
       layout = value;
       resize();
       broadcast('activeChat', current.chat);
     },
     getStatus: () => current.status,
-    refreshSync: () => current.status.waState === 'error' ? switchSlot(current.status.slot) : refresh(true),
-    switchSlot: slot => switchSlot(slot),
-    switchPlatform(input) {
-      const platform = normalizeDesktopPlatform(input);
-      if (!platform) throw new Error('不支持的聊天渠道');
-      if (current?.platform === platform) return current.status;
-      return switchSlot(activeSlotByPlatform[platform], false, platform);
-    },
+    refreshSync: () => current.status.waState === 'error' ? serializeSwitch(() => switchSlot(current.status.slot)) : refresh(true),
+    switchPlatform: raw => serializeSwitch(() => switchPlatform(raw)),
+    switchSlot: slot => serializeSwitch(() => switchSlot(slot)),
+    addSlot: () => serializeSwitch(() => switchSlot(randomUUID(), true)),
     navigateHistory(direction) {
       if (direction !== 'back' && direction !== 'forward') throw new Error('导航方向无效');
       if (current?.platform !== 'meta' || current.page.isDestroyed()) return;
@@ -790,18 +849,19 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       if (page.navigationHistory?.[method]) page.navigationHistory[method]();
       else page[method]?.();
     },
-    addSlot() {
-      return switchSlot(randomUUID(), true);
-    },
     async fillComposer(input) {
       const ctx = current;
       const {page, chat, visible} = ctx;
       if (!visible || !chat || typeof input?.text !== 'string' || (input.peerJid !== undefined && input.peerJid !== chat.peerJid)) {
-        return {ok: false, reason: ctx.platform === 'meta' ? '请确认当前 Meta Business 会话' : '请确认当前 WhatsApp 会话'};
+        const label = ctx.platform === 'meta' ? 'Meta Business' : ctx.platform === 'zalo' ? 'Zalo' : 'WhatsApp';
+        return {ok: false, reason: '请确认当前 ' + label + ' 会话'};
       }
       try {
         if (ctx.platform === 'meta') {
           return await runMeta(page, 'fill', {waJid: chat.waJid, peerJid: chat.peerJid, args: [input.text]});
+        }
+        if (ctx.platform === 'zalo') {
+          return await runZalo(page, 'fill', {waJid: chat.waJid, peerJid: chat.peerJid, args: [input.text]});
         }
         if (typeof page.insertText === 'function') {
           const prepared = await runWhatsApp(page, 'prepareFill', {waJid: chat.waJid, peerJid: chat.peerJid, args: [input.text]});
@@ -819,7 +879,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       const zoom = normalizeWhatsAppZoom(input);
       if (zoom === null) throw new Error('缩放比例无效');
       waZoom = zoom;
-      applyZoom(current?.page);
+      for (const ctx of viewsByPlatform.values()) applyZoom(ctx.page);
       const tempFile = prefsFile + '.' + randomUUID() + '.tmp';
       try {
         writeFileSync(tempFile, JSON.stringify({waZoom}), {flag: 'wx'});
@@ -844,8 +904,10 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       if (typeof enabled !== 'boolean') throw new Error('请检查翻译开关');
       autoTranslate = enabled;
       if (!enabled) {
-        current.forceTranslateIds.clear();
-        if (current.status.waState === 'ready') await runAdapter(current, 'render', {args: [[], false]});
+        await Promise.all([...viewsByPlatform.values()].map(async ctx => {
+          ctx.forceTranslateIds.clear();
+          if (ctx.status.waState === 'ready') await runPlatform(ctx, 'render', {args: [[], false]});
+        }));
       }
       if (enabled) await refresh();
     },
@@ -873,7 +935,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     }
   });
   win.once('closed', () => {
-    detach();
+    for (const ctx of viewsByPlatform.values()) detach(ctx);
     app.quit();
   });
   await shell.loadURL(config.serverUrl);
