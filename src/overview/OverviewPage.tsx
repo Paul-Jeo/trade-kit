@@ -1,25 +1,48 @@
 import {useMemo} from 'react';
 import {Link, useNavigate} from 'react-router-dom';
-import {ArrowRight, ChatCircleDots, ClockCountdown, CrownSimple, CurrencyDollar, MoonStars, Plus} from '@phosphor-icons/react';
-import {useCompany} from '../shared/current-company';
-import {useStore} from '../shared/store-context';
+import {
+  ArrowRight, ChatCircleDots, ClockCountdown, CrownSimple, CurrencyDollar, MoonStars, Plus,
+} from '@phosphor-icons/react';
 import {stageNames} from '../orders/OrderStage';
-import {computeOverviewMetrics} from './overview-metrics';
-import {computeCrmDashboard} from '../crm/model';
-import {brandTone, stageTone, TONE_HEX, volumeTone} from '../crm/palette';
+import {useCrmSnapshot} from '../shared/crm-store';
+import {
+  CRM_BOARD_COLUMNS, CRM_TONE_HEX, computeSnapshotDashboard, type CrmSnapshotDashboard,
+} from '../shared/crm-view-model';
+import {useCompany} from '../shared/current-company';
 import {usePresentationMode} from '../shared/presentation-mode';
+import {useStore} from '../shared/store-context';
 import {Btn, Empty} from '../shared/ui';
+import {computeOverviewMetrics} from './overview-metrics';
+
+const EMPTY_CRM: CrmSnapshotDashboard = {
+  totalActive: 0,
+  archived: 0,
+  disabled: 0,
+  mustReply: 0,
+  dueFollowup: 0,
+  tierA: 0,
+  silentActivate: 0,
+  boardOpportunities: 0,
+  byStage: CRM_BOARD_COLUMNS.map(col => ({key: col.key, label: col.label, tone: col.tone, count: 0})),
+  byVolume: [],
+  byPopularTag: [],
+  byOwner: [],
+  owners: [],
+};
 
 export function OverviewPage() {
   const {data} = useStore();
   const {company} = useCompany();
   const {clientMode, setClientMode} = usePresentationMode();
   const navigate = useNavigate();
+  const {snapshot, loading: crmLoading, error: crmError, refresh: refreshCrm} = useCrmSnapshot();
+
   const metrics = useMemo(() => computeOverviewMetrics(data, company.id), [data, company.id]);
-  const crm = useMemo(() => computeCrmDashboard(data.customers ?? []), [data.customers]);
+  const crm = useMemo(() => (snapshot ? computeSnapshotDashboard(snapshot) : EMPTY_CRM), [snapshot]);
 
   const maxCrmStage = Math.max(1, ...crm.byStage.map(s => s.count));
-  const maxBrand = Math.max(1, ...crm.byBrand.slice(0, 8).map(b => b.count));
+  const popularTags = crm.byPopularTag.slice(0, 8);
+  const maxTagCount = Math.max(1, ...popularTags.map(t => t.count));
 
   if (clientMode) {
     return (
@@ -38,7 +61,7 @@ export function OverviewPage() {
         <div className="ov-section">
           <div className="ov-empty-wrap">
             <Empty title="对外展示模式已开启">
-              <p>内部客户分级、销售漏斗与跟进记录已隐藏。</p>
+              <p>内部客户分级、商机阶段与跟进记录已隐藏。</p>
               <div className="row-actions">
                 <Link className="btn primary" to="/records">去查看单据</Link>
                 <Btn onClick={() => setClientMode(false)}>退出展示模式</Btn>
@@ -50,22 +73,22 @@ export function OverviewPage() {
     );
   }
 
-  // SVG Donut geometry for ALL active customer volume tiers (zero truncation, 100% exact share)
+  // SVG Donut geometry for ALL active customer volume tags (sum strictly equals totalActive)
   const volRows = crm.byVolume;
   const volTotal = Math.max(1, crm.totalActive);
   const donutRadius = 54;
   const donutCircum = 2 * Math.PI * donutRadius;
   let donutOffset = 0;
   const donutSegments = volRows.map(v => {
-    const tone = volumeTone(v.label);
     const frac = v.count / volTotal;
     const len = frac * donutCircum;
     const seg = {
+      tagId: v.tagId,
       label: v.label,
       count: v.count,
       pct: Math.round(frac * 100),
-      tone,
-      color: TONE_HEX[tone],
+      tone: v.tone,
+      color: CRM_TONE_HEX[v.tone],
       dashArray: `${len.toFixed(2)} ${(donutCircum - len).toFixed(2)}`,
       dashOffset: (-donutOffset).toFixed(2),
     };
@@ -73,8 +96,8 @@ export function OverviewPage() {
     return seg;
   });
 
-  const drillTo = (params: Record<string, string>) => {
-    const qs = new URLSearchParams({view: 'list', ...params});
+  const drillTo = (params: Record<string, string>, view: 'list' | 'kanban' = 'list') => {
+    const qs = new URLSearchParams({view, ...params});
     navigate(`/customers?${qs.toString()}`);
   };
 
@@ -85,39 +108,48 @@ export function OverviewPage() {
           <h1>生意概览</h1>
         </div>
         <div className="overview-head-actions">
-          <Link className="btn" to="/customers?view=kanban">7 阶段看板</Link>
+          <Link className="btn" to="/customers?view=kanban">商机看板</Link>
           <Link className="btn" to="/records">全部订单</Link>
-          <Link className="btn primary" to="/orders/new"><Plus size={16} aria-hidden />新建订单</Link>
+          <Link className="btn primary" to="/orders/new"><Plus size={16} aria-hidden="true" />新建订单</Link>
         </div>
       </div>
+
+      {crmError && !snapshot && (
+        <div className="ov-crm-notice" role="alert">
+          <span>客户统计暂时无法加载：{crmError}</span>
+          <Btn quiet onClick={() => void refreshCrm()}>重试</Btn>
+        </div>
+      )}
 
       <section className="ov-kpi-strip ov-kpi-5" aria-label="核心经营指标">
         <Link className="ov-kpi-cell" to="/customers?filter=must_reply">
           <span className="kpi-icon-badge is-rose"><ChatCircleDots size={18} aria-hidden="true" /></span>
           <span className="ov-kpi-body">
             <span className="ov-kpi-label">客户刚回 · 必回</span>
-            <strong className={`ov-kpi-value${crm.mustReply > 0 ? ' is-danger' : ''}`}>{crm.mustReply}</strong>
+            <strong className={`ov-kpi-value${crm.mustReply > 0 ? ' is-danger' : ''}`}>
+              {crmLoading && !snapshot ? '—' : crm.mustReply}
+            </strong>
           </span>
         </Link>
         <Link className="ov-kpi-cell" to="/customers?filter=due_followup">
           <span className="kpi-icon-badge is-amber"><ClockCountdown size={18} aria-hidden="true" /></span>
           <span className="ov-kpi-body">
             <span className="ov-kpi-label">今日到期 / 超期</span>
-            <strong className="ov-kpi-value">{crm.dueFollowup}</strong>
+            <strong className="ov-kpi-value">{crmLoading && !snapshot ? '—' : crm.dueFollowup}</strong>
           </span>
         </Link>
         <Link className="ov-kpi-cell" to="/customers?filter=tier_a">
           <span className="kpi-icon-badge is-orange"><CrownSimple size={18} aria-hidden="true" /></span>
           <span className="ov-kpi-body">
             <span className="ov-kpi-label">A 档重点客户</span>
-            <strong className="ov-kpi-value">{crm.tierA}</strong>
+            <strong className="ov-kpi-value">{crmLoading && !snapshot ? '—' : crm.tierA}</strong>
           </span>
         </Link>
         <Link className="ov-kpi-cell" to="/customers?filter=silent_activate">
           <span className="kpi-icon-badge is-violet"><MoonStars size={18} aria-hidden="true" /></span>
           <span className="ov-kpi-body">
-            <span className="ov-kpi-label">静默 ≥7 天待激活</span>
-            <strong className="ov-kpi-value">{crm.silentActivate}</strong>
+            <span className="ov-kpi-label">静默 ≥7 天</span>
+            <strong className="ov-kpi-value">{crmLoading && !snapshot ? '—' : crm.silentActivate}</strong>
           </span>
         </Link>
         <Link className="ov-kpi-cell" to="/records">
@@ -144,27 +176,29 @@ export function OverviewPage() {
         <div className="ov-main-stack">
           <section className="ov-section" aria-labelledby="ov-crm-funnel-heading">
             <header className="ov-section-head">
-              <h2 id="ov-crm-funnel-heading">7 阶段销售漏斗</h2>
-              <Link className="ov-section-link" to="/customers?view=kanban">打开看板</Link>
+              <div className="ov-section-title-group">
+                <h2 id="ov-crm-funnel-heading">商机阶段分布</h2>
+                <span className="ov-section-note">共 {crm.boardOpportunities} 个商机</span>
+              </div>
+              <Link className="ov-section-link" to="/customers?view=kanban">打开商机看板</Link>
             </header>
             <div className="ov-funnel-list">
               {crm.byStage.map(s => {
                 const pct = s.count > 0 ? Math.max(4, Math.round((s.count / maxCrmStage) * 100)) : 0;
-                const tone = stageTone(s.stage);
                 return (
                   <button
                     type="button"
                     className="ov-drill-row"
-                    key={s.stage}
-                    onClick={() => drillTo({stage: s.stage})}
+                    key={s.key}
+                    onClick={() => drillTo({stage: s.key}, 'kanban')}
                   >
                     <div className="ov-funnel-top">
-                      <span className={`crm-pill is-${tone}`}>{s.stage}</span>
-                      <strong className="ov-amount">{s.count} 位</strong>
+                      <span className={`crm-pill is-${s.tone}`}>{s.label}</span>
+                      <strong className="ov-amount">{s.count} 个商机</strong>
                     </div>
                     <div className="ov-funnel-track" aria-hidden="true">
                       <div
-                        className={`ov-funnel-bar is-tone-${tone}`}
+                        className={`ov-funnel-bar is-tone-${s.tone}`}
                         style={{transform: `scaleX(${pct / 100})`}}
                       />
                     </div>
@@ -216,18 +250,19 @@ export function OverviewPage() {
         <div className="ov-side-stack">
           <section className="ov-section" aria-labelledby="ov-volume-heading">
             <header className="ov-section-head">
-              <h2 id="ov-volume-heading">客户体量分级</h2>
+              <h2 id="ov-volume-heading">体量标签分布</h2>
+              <span className="ov-section-note">活跃客户 {crm.totalActive} 位</span>
             </header>
             {!volRows.length ? (
               <p className="ov-muted-empty">暂无客户体量数据。</p>
             ) : (
               <div className="ov-donut-wrap">
                 <div className="ov-donut-svg-box">
-                  <svg viewBox="0 0 148 148" width="148" height="148" role="img" aria-label={`客户体量分布，共 ${crm.totalActive} 位活跃客户`}>
+                  <svg viewBox="0 0 148 148" width="148" height="148" role="img" aria-label={`体量标签分布，共 ${crm.totalActive} 位活跃客户`}>
                     <circle cx="74" cy="74" r={donutRadius} fill="none" stroke="var(--surface-muted)" strokeWidth="18" />
                     {donutSegments.map(seg => (
                       <circle
-                        key={seg.label}
+                        key={seg.tagId}
                         cx="74"
                         cy="74"
                         r={donutRadius}
@@ -238,7 +273,7 @@ export function OverviewPage() {
                         strokeDashoffset={seg.dashOffset}
                         transform="rotate(-90 74 74)"
                         className="ov-donut-slice"
-                        onClick={() => drillTo({volume: seg.label})}
+                        onClick={() => drillTo({tag: seg.tagId})}
                       >
                         <title>{`${seg.label}：${seg.count} 位 (${seg.pct}%)`}</title>
                       </circle>
@@ -253,9 +288,9 @@ export function OverviewPage() {
                   {donutSegments.map(seg => (
                     <button
                       type="button"
-                      key={seg.label}
+                      key={seg.tagId}
                       className="ov-donut-legend-row"
-                      onClick={() => drillTo({volume: seg.label})}
+                      onClick={() => drillTo({tag: seg.tagId})}
                     >
                       <span className={`crm-pill is-${seg.tone}`}>{seg.label}</span>
                       <span className="ov-donut-val">
@@ -269,30 +304,30 @@ export function OverviewPage() {
             )}
           </section>
 
-          <section className="ov-section" aria-labelledby="ov-brand-heading">
+          <section className="ov-section" aria-labelledby="ov-tag-heading">
             <header className="ov-section-head">
-              <h2 id="ov-brand-heading">意向品牌分布</h2>
+              <h2 id="ov-tag-heading">热门客户标签分布</h2>
+              <span className="ov-section-note">意向品类 / 关注点</span>
             </header>
-            {!crm.byBrand.length ? (
-              <p className="ov-muted-empty">客户填写意向品牌后将自动统计。</p>
+            {!popularTags.length ? (
+              <p className="ov-muted-empty">为客户添加意向或关注点标签后将自动统计。</p>
             ) : (
               <div className="ov-funnel-list ov-compact-bars">
-                {crm.byBrand.slice(0, 8).map(b => {
-                  const tone = brandTone(b.label);
-                  const pct = Math.max(5, Math.round((b.count / maxBrand) * 100));
+                {popularTags.map(tag => {
+                  const pct = Math.max(5, Math.round((tag.count / maxTagCount) * 100));
                   return (
                     <button
                       type="button"
                       className="ov-drill-row"
-                      key={b.label}
-                      onClick={() => drillTo({brand: b.label})}
+                      key={tag.tagId}
+                      onClick={() => drillTo({tag: tag.tagId})}
                     >
                       <div className="ov-funnel-top">
-                        <span className={`crm-pill is-${tone}`}>{b.label}</span>
-                        <strong className="ov-amount">{b.count} 位</strong>
+                        <span className={`crm-pill is-${tag.tone}`}>{tag.label}</span>
+                        <strong className="ov-amount">{tag.count} 位</strong>
                       </div>
                       <div className="ov-funnel-track" aria-hidden="true">
-                        <div className={`ov-funnel-bar is-tone-${tone}`} style={{transform: `scaleX(${pct / 100})`}} />
+                        <div className={`ov-funnel-bar is-tone-${tag.tone}`} style={{transform: `scaleX(${pct / 100})`}} />
                       </div>
                     </button>
                   );
@@ -310,7 +345,7 @@ export function OverviewPage() {
         {!metrics.attentionList.length ? (
           <div className="ov-empty-wrap">
             <Empty title="当前公司还没有订单">
-              <Link className="btn primary" to="/orders/new"><Plus size={16} aria-hidden />新建第一张订单</Link>
+              <Link className="btn primary" to="/orders/new"><Plus size={16} aria-hidden="true" />新建第一张订单</Link>
             </Empty>
           </div>
         ) : (
@@ -331,7 +366,7 @@ export function OverviewPage() {
                   </div>
                   <span className={`ov-action-flag${item.issueCount > 0 ? ' is-warn' : ''}`}>
                     {item.issueCount > 0 ? `缺 ${item.issueCount} 项` : '查看单据'}
-                    <ArrowRight size={14} aria-hidden />
+                    <ArrowRight size={14} aria-hidden="true" />
                   </span>
                 </Link>
               </li>

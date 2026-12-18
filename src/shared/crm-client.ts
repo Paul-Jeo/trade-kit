@@ -69,6 +69,18 @@ export function fetchCustomerTimeline(customerId: string, page: { limit?: number
   return request<CrmTimeline>("/customers/" + encodeURIComponent(customerId) + "/timeline?" + params, signal);
 }
 
+export function fetchCrmEvents(
+  query: { limit?: number; cursor?: string; kind?: CrmEvent["kind"]; customerId?: string } = {},
+  signal?: AbortSignal,
+) {
+  const params = new URLSearchParams();
+  if (query.limit !== undefined) params.set("limit", String(query.limit));
+  if (query.cursor !== undefined) params.set("cursor", query.cursor);
+  if (query.kind !== undefined) params.set("kind", query.kind);
+  if (query.customerId !== undefined) params.set("customerId", query.customerId);
+  return request<CrmTimeline>("/events?" + params, signal);
+}
+
 export function executeCrmActions(actions: CrmActionRequest, customerId?: string, signal?: AbortSignal) {
   return request<CrmActionReceipt>(customerId ? "/customers/" + encodeURIComponent(customerId) + "/actions" : "/actions",
     signal, actions);
