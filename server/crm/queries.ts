@@ -137,3 +137,77 @@ export async function getCustomerTimeline(user: User, customerId: string, { limi
   }
   return { events: events.slice(0, limit), nextCursor: events.length > limit ? events[limit - 1].id : null };
 }
+
+const CRM_EVENT_KINDS = new Set<CrmEvent["kind"]>([
+  "followup", "chat_summary", "stage_change", "tier_change", "archive_change", "order_link",
+]);
+
+export async function getCrmEvents(
+  user: User,
+  { limit = 50, cursor, kind, customerId }: {
+    limit?: number;
+    cursor?: string;
+    kind?: CrmEvent["kind"];
+    customerId?: string;
+  } = {},
+) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) invalid();
+  if (kind !== undefined && !CRM_EVENT_KINDS.has(kind)) invalid();
+  const data = await workspace();
+  if (customerId && !data.customers?.some(customer => customer.id === customerId)) throw new ApiError(404, "客户不存在");
+  return store.transaction(async c => {
+    await c.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const scope = visible(user);
+    const migrated = !!(await c.query("SELECT 1 FROM crm_migration_state WHERE workspace_id=$1", [workspaceId])).rowCount;
+    const storedRows = await c.query<{ customer_id: string }>(
+      "SELECT customer_id FROM crm_profiles WHERE workspace_id=$1", [workspaceId],
+    );
+    const stored = new Set(storedRows.rows.map(r => r.customer_id));
+    const missing = new Set((data.customers ?? []).filter(customer => !stored.has(customer.id)).map(customer => customer.id));
+    const needsLegacy = customerId ? missing.has(customerId) : (!migrated || missing.size > 0);
+    if (!needsLegacy) {
+      const result = await c.query<CrmEvent>(`WITH visible_events AS NOT MATERIALIZED (
+        SELECT * FROM crm_events e WHERE workspace_id=$1 AND ${scope.sql}
+          AND ($3::text IS NULL OR customer_id=$3)
+          AND ($4::text IS NULL OR kind=$4))
+        SELECT ${eventColumns} FROM visible_events e WHERE ($5::text IS NULL OR EXISTS (
+          SELECT 1 FROM visible_events anchor WHERE anchor.id=$5
+          AND (COALESCE(anchor.occurred_at,'-infinity')>COALESCE(e.occurred_at,'-infinity')
+            OR anchor.occurred_at IS NOT DISTINCT FROM e.occurred_at AND anchor.id<e.id)))
+        ORDER BY occurred_at DESC NULLS LAST,id LIMIT $6`,
+        [workspaceId, scope.member, customerId ?? null, kind ?? null, cursor ?? null, limit + 1]);
+      if (cursor && !result.rows.length) {
+        const hasAnchor = await c.query(`SELECT 1 FROM crm_events e WHERE workspace_id=$1 AND id=$3 AND ${scope.sql}
+          AND ($4::text IS NULL OR customer_id=$4) AND ($5::text IS NULL OR kind=$5)`,
+          [workspaceId, scope.member, cursor, customerId ?? null, kind ?? null]);
+        if (!hasAnchor.rowCount) invalid("翻页位置无效");
+      }
+      const events = result.rows;
+      return { events: events.slice(0, limit), nextCursor: events.length > limit ? events[limit - 1].id : null };
+    }
+
+    const dbRows = await c.query<CrmEvent>(`SELECT ${eventColumns} FROM crm_events e
+      WHERE workspace_id=$1 AND ${scope.sql}
+        AND ($3::text IS NULL OR customer_id=$3)
+        AND ($4::text IS NULL OR kind=$4)`,
+      [workspaceId, scope.member, customerId ?? null, kind ?? null]);
+    const byId = new Map<string, CrmEvent>(dbRows.rows.map(row => [row.id, row]));
+    for (const { raw, association, source, ...event } of migrateLegacyCrm(data).events) {
+      if (byId.has(event.id)) continue;
+      if (customerId) {
+        if (event.customerId !== customerId) continue;
+      } else if (event.customerId ? !missing.has(event.customerId) : migrated) {
+        continue;
+      }
+      if (kind && event.kind !== kind) continue;
+      byId.set(event.id, event);
+    }
+    const merged = [...byId.values()];
+    const time = (event: CrmEvent) => event.occurredAt ? Date.parse(event.occurredAt) : -Infinity;
+    merged.sort((a, b) => time(b) - time(a) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const from = cursor ? merged.findIndex(e => e.id === cursor) + 1 : 0;
+    if (cursor && !from) invalid("翻页位置无效");
+    const events = merged.slice(from, from + limit + 1);
+    return { events: events.slice(0, limit), nextCursor: events.length > limit ? events[limit - 1].id : null };
+  });
+}

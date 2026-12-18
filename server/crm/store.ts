@@ -16,7 +16,7 @@ import {
 } from "./sidecar.ts";
 import { denied, invalid, validateRequest } from "./validation.ts";
 
-export { getCrmSnapshot, getCustomerTimeline } from "./queries.ts";
+export { getCrmEvents, getCrmSnapshot, getCustomerTimeline } from "./queries.ts";
 
 export async function migrateWorkspaceToSidecar(user: User, { dryRun }: { dryRun: boolean }) {
   if (user.role !== "admin") denied();

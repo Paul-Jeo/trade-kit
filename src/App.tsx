@@ -17,6 +17,7 @@ import {phase2, phase3} from './features';
 import {allDocumentIssues} from './orders/export';
 import {editQuote} from './orders/interactions';
 import {setPdfLayout} from './shared/pdf-client';
+import {CrmProvider} from './shared/crm-store';
 import {PresentationModeProvider, usePresentationMode} from './shared/presentation-mode';
 import {Store, useStore} from './shared/store-context';
 import {Empty} from './shared/ui';
@@ -147,6 +148,7 @@ function WorkspaceApp() {
   const shellOffset = shellOffsetPx({hasSidebar: !!company, sidebarCollapsed});
 
   return <Store.Provider value={{...value, orderView}}>
+    <CrmProvider ready={ready}>
     <ScrollReset/>
     <div
       className="app-shell workbench-shell"
@@ -196,5 +198,6 @@ function WorkspaceApp() {
       </main>}
       {toastNode}
     </div>
+    </CrmProvider>
   </Store.Provider>;
 }

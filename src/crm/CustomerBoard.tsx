@@ -1,35 +1,65 @@
-import {useState, type DragEvent} from 'react';
+import {useMemo, useState, type DragEvent} from 'react';
 import {useNavigate} from 'react-router-dom';
-import {Archive} from '@phosphor-icons/react';
-import {CRM_STAGES, type CrmStage, type CrmTier, type Customer} from '../domain';
+import {Archive, PauseCircle, XCircle} from '@phosphor-icons/react';
+import type {CrmOpportunity} from '../crm-domain';
+import type {CrmSnapshot} from '../shared/crm-client';
+import {
+  CRM_ACTIVE_TIER_TONES, CRM_BOARD_COLUMNS, CRM_STATUS_LABELS, customerSignalBadge,
+  opportunityBoardColumn, type CrmBoardColumnKey, type CrmProfileRow,
+} from '../shared/crm-view-model';
 import {usePresentationMode} from '../shared/presentation-mode';
-import {CRM_STAGE_SHORT, cleanTodoLabel, isDueFollowup, isMustReply} from './model';
-import {brandTone, splitBrands, stageTone, tierTone, volumeTone} from './palette';
-import type {CustomerDraft} from './useCustomerDraft';
+import {Btn, Empty} from '../shared/ui';
 import type {CustomerActions} from './useCustomerActions';
+import type {CustomerDraft} from './useCustomerDraft';
 import type {CustomerFilters} from './useCustomerFilters';
-export function CustomerBoard({filters, actions, customers, openDrawer}: {
+
+type DropZoneKey = CrmBoardColumnKey | 'archive' | 'paused' | 'lost';
+
+export function CustomerBoard({
+  filters,
+  snapshot,
+  actions,
+  openDrawer,
+}: {
   filters: CustomerFilters;
-  actions: Pick<CustomerActions, 'moveCustomerStageWithUndo' | 'archiveCustomerWithUndo'>;
-  customers: Customer[];
+  snapshot: CrmSnapshot;
+  actions: Pick<CustomerActions, 'moveOpportunityWithUndo' | 'archiveCustomerWithUndo'>;
   openDrawer: CustomerDraft['openDrawer'];
 }) {
   const navigate = useNavigate();
   const {clientMode} = usePresentationMode();
-  const {visibleCustomers, selectedIds, toggleSelection} = filters;
-  const {moveCustomerStageWithUndo, archiveCustomerWithUndo} = actions;
-  const [draggingId, setDraggingId] = useState<string | null>(null);
-  const [dragOver, setDragOver] = useState<CrmStage | 'archive' | null>(null);
+  const {
+    visibleProfiles, visibleOpportunities, oppsByCustomer, tagsByCustomer,
+    selectedOppIds, toggleOppSelection, noMatch, resetAllFilters,
+  } = filters;
+  const {moveOpportunityWithUndo, archiveCustomerWithUndo} = actions;
 
-  function endKanbanDrag() {
-    setDraggingId(null);
+  const [draggingOppId, setDraggingOppId] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState<DropZoneKey | null>(null);
+
+  const profileById = useMemo(
+    () => new Map<string, CrmProfileRow>(visibleProfiles.map(p => [p.customerId, p])),
+    [visibleProfiles],
+  );
+  const oppById = useMemo(
+    () => new Map<string, CrmOpportunity>(visibleOpportunities.map(o => [o.id, o])),
+    [visibleOpportunities],
+  );
+
+  const offBoardOpps = useMemo(
+    () => visibleOpportunities.filter(o => o.status === 'paused' || o.status === 'lost'),
+    [visibleOpportunities],
+  );
+
+  function endDrag() {
+    setDraggingOppId(null);
     setDragOver(null);
   }
 
-  function dropZone(zone: CrmStage | 'archive') {
+  function dropZone(zone: DropZoneKey) {
     return {
       onDragOver(e: DragEvent) {
-        if (!draggingId) return;
+        if (!draggingOppId) return;
         e.preventDefault();
         e.dataTransfer.dropEffect = 'move';
         setDragOver(zone);
@@ -39,110 +69,147 @@ export function CustomerBoard({filters, actions, customers, openDrawer}: {
       },
       onDrop(e: DragEvent) {
         e.preventDefault();
-        const droppedId = draggingId || e.dataTransfer.getData('text/plain');
-        endKanbanDrag();
-        const target = customers.find(c => c.id === droppedId);
-        if (!target) return;
-        if (zone === 'archive') archiveCustomerWithUndo(target);
-        else moveCustomerStageWithUndo(target, zone);
+        const droppedId = draggingOppId || e.dataTransfer.getData('text/plain');
+        endDrag();
+        const opp = oppById.get(droppedId);
+        if (!opp) return;
+        const profile = profileById.get(opp.customerId);
+        if (!profile) return;
+        if (zone === 'archive') void archiveCustomerWithUndo(profile);
+        else void moveOpportunityWithUndo(opp, profile.name, zone);
       },
     };
   }
 
+  if (noMatch) {
+    return (
+      <div className="crm-table-shell">
+        <div className="ov-empty-wrap">
+          <Empty title="筛选条件无效或没有匹配的商机">
+            <Btn onClick={resetAllFilters}>重置筛选条件</Btn>
+          </Empty>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <>
-      <div className="crm-kanban" role="region" aria-label="7 阶段可拖拽销售看板">
-        {CRM_STAGES.map(stage => {
-          const col = visibleCustomers.filter(c => (c.crm?.stage ?? CRM_STAGES[0]) === stage);
-          const tone = stageTone(stage);
-          const pickedInCol = col.filter(c => selectedIds[c.id]).length;
-          const allColPicked = col.length > 0 && pickedInCol === col.length;
-          const isOver = dragOver === stage && Boolean(draggingId);
+      <div className="crm-kanban" role="region" aria-label="6 列可拖拽商机看板">
+        {CRM_BOARD_COLUMNS.map(colDef => {
+          const cards = visibleOpportunities.filter(o => opportunityBoardColumn(o) === colDef.key);
+          const oppIdsInCol = cards.map(o => o.id);
+          const pickedInCol = oppIdsInCol.filter(id => selectedOppIds[id]).length;
+          const allColPicked = oppIdsInCol.length > 0 && pickedInCol === oppIdsInCol.length;
+          const isOver = dragOver === colDef.key && Boolean(draggingOppId);
+
           return (
             <section
               className={`crm-kanban-col${isOver ? ' is-drop-over' : ''}`}
-              key={stage}
-              aria-label={stage}
-              {...dropZone(stage)}
+              key={colDef.key}
+              aria-label={colDef.label}
+              {...dropZone(colDef.key)}
             >
               <header className="crm-kanban-head">
                 <div className="crm-kanban-head-left">
-                  <i className={`crm-dot is-${tone}`} aria-hidden="true" />
-                  <strong>{stage}</strong>
-                  <span className={`crm-pill-sm is-${tone}`}>{col.length}</span>
+                  <i className={`crm-dot is-${colDef.tone}`} aria-hidden="true" />
+                  <strong>{colDef.label}</strong>
+                  <span className={`crm-pill-sm is-${colDef.tone} crm-num`}>{cards.length}</span>
                 </div>
-                {col.length > 0 && (
+                {oppIdsInCol.length > 0 && (
                   <button
                     type="button"
                     className={`crm-col-select${allColPicked ? ' is-active' : ''}`}
                     aria-pressed={allColPicked}
-                    onClick={() => toggleSelection(col)}
+                    onClick={() => toggleOppSelection(oppIdsInCol)}
                   >
-                    {allColPicked ? `已选 ${pickedInCol}` : pickedInCol > 0 ? `${pickedInCol}/${col.length}` : '全选'}
+                    {allColPicked ? `已选 ${pickedInCol}` : pickedInCol > 0 ? `${pickedInCol}/${oppIdsInCol.length}` : '全选'}
                   </button>
                 )}
               </header>
+
               <div className="crm-kanban-list">
-                {!col.length ? (
-                  <div className="crm-kanban-empty">{isOver ? '松手移入本阶段' : '暂无客户'}</div>
-                ) : col.map(c => {
-                  const todo = cleanTodoLabel(c.crm?.todoStatus);
-                  const urgent = isMustReply(c);
-                  const due = isDueFollowup(c);
-                  const tier: CrmTier = c.crm?.tier ?? 'B';
-                  const brands = splitBrands(c.crm?.brands);
-                  const picked = Boolean(selectedIds[c.id]);
-                  const isDragging = draggingId === c.id;
-                  const todoTone = urgent ? 'rose' : due ? 'amber' : 'slate';
+                {!cards.length ? (
+                  <div className="crm-kanban-empty">{isOver ? '松手移入本列' : '暂无商机'}</div>
+                ) : cards.map(opp => {
+                  const profile = profileById.get(opp.customerId);
+                  if (!profile) return null;
+                  const signals = snapshot.signalsByCustomer[profile.customerId];
+                  const signalBadge = customerSignalBadge(profile, signals);
+                  const allTags = (tagsByCustomer.get(profile.customerId) ?? []).filter(t => t.dimension !== 'loss_reason');
+                  const multiOpp = (oppsByCustomer.get(profile.customerId)?.length ?? 0) > 1;
+                  const showOppTitle = multiOpp || (opp.title.trim() && opp.title.trim() !== profile.name.trim());
+                  const picked = Boolean(selectedOppIds[opp.id]);
+                  const isDragging = draggingOppId === opp.id;
+                  const selectValue = opp.status === 'won' ? 'won' : opp.stage;
+
                   return (
                     <article
                       className={`crm-kcard${picked ? ' is-picked' : ''}${isDragging ? ' is-dragging' : ''}`}
-                      key={c.id}
+                      key={opp.id}
                       draggable
                       onDragStart={e => {
-                        setDraggingId(c.id);
+                        setDraggingOppId(opp.id);
                         e.dataTransfer.effectAllowed = 'move';
-                        e.dataTransfer.setData('text/plain', c.id);
+                        e.dataTransfer.setData('text/plain', opp.id);
                       }}
-                      onDragEnd={endKanbanDrag}
+                      onDragEnd={endDrag}
                     >
                       <div className="crm-kcard-head-row">
                         <input
                           type="checkbox"
                           className="crm-kcard-check"
-                          aria-label={`选择 ${c.name}`}
+                          aria-label={showOppTitle ? `选择 ${profile.name} · ${opp.title}` : `选择 ${profile.name}`}
                           checked={picked}
-                          onChange={() => toggleSelection([c])}
+                          onChange={() => toggleOppSelection([opp.id])}
                         />
-                        <button type="button" className="crm-kcard-name-btn" onClick={() => void openDrawer(c.id)}>
-                          <strong>{c.name}</strong>
+                        <button type="button" className="crm-kcard-name-btn" onClick={() => void openDrawer(profile.customerId)}>
+                          <strong>{profile.name}</strong>
+                          {showOppTitle && <span className="crm-kcard-opp-title">{opp.title}</span>}
                         </button>
-                        <span className={`crm-pill-sm is-${tierTone(tier)}`}>{tier} 档</span>
+                        {profile.tier && (
+                          <span className={`crm-pill-sm is-${CRM_ACTIVE_TIER_TONES[profile.tier]}`}>{profile.tier} 档</span>
+                        )}
                       </div>
-                      <button type="button" className="crm-kcard-body" onClick={() => void openDrawer(c.id)}>
+
+                      <button type="button" className="crm-kcard-body" onClick={() => void openDrawer(profile.customerId)}>
                         <div className="crm-pill-group">
-                          {todo && <span className={`crm-pill-sm is-${todoTone}`}>{todo}</span>}
-                          {c.crm?.volume && <span className={`crm-pill-sm is-${volumeTone(c.crm.volume)}`}>{c.crm.volume}</span>}
-                          {brands.slice(0, 2).map(b => (
-                            <span key={b} className={`crm-pill-sm is-${brandTone(b)}`}>{b}</span>
+                          {signalBadge.label !== '正常' && (
+                            <span className={`crm-pill-sm is-${signalBadge.tone}`}>{signalBadge.label}</span>
+                          )}
+                          {allTags.slice(0, 3).map(tag => (
+                            <span key={tag.id} className={`crm-pill-sm is-${tag.tone}`}>{tag.label}</span>
                           ))}
-                          {brands.length > 2 && <span className="crm-pill-sm is-slate">+{brands.length - 2}</span>}
+                          {allTags.length > 3 && <span className="crm-pill-sm is-slate">+{allTags.length - 3}</span>}
                         </div>
-                        {!clientMode && c.crm?.needs && <p className="crm-kcard-needs">{c.crm.needs}</p>}
+                        {!clientMode && profile.needs && <p className="crm-kcard-needs">{profile.needs}</p>}
                         <div className="crm-kcard-foot">
-                          <span>{[c.crm?.owner || '未分配', c.crm?.cityPort].filter(Boolean).join(' · ')}</span>
-                          {typeof c.crm?.silentDays === 'number' && <span>静默 {c.crm.silentDays}天</span>}
+                          <span>{[profile.owner || '未分配', profile.cityPort].filter(Boolean).join(' · ')}</span>
+                          {typeof signals?.silentDays === 'number' && (
+                            <span className="crm-num">静默 {signals.silentDays} 天</span>
+                          )}
                         </div>
                       </button>
+
                       <div className="crm-kcard-actions">
                         <select
-                          aria-label={`修改 ${c.name} 阶段`}
-                          value={stage}
-                          onChange={e => moveCustomerStageWithUndo(c, e.target.value as CrmStage)}
+                          aria-label={`修改 ${profile.name} 商机阶段`}
+                          value={selectValue}
+                          onChange={e => void moveOpportunityWithUndo(
+                            opp,
+                            profile.name,
+                            e.target.value as CrmBoardColumnKey | 'paused' | 'lost',
+                          )}
                         >
-                          {CRM_STAGES.map(s => <option key={s} value={s}>{CRM_STAGE_SHORT[s]}</option>)}
+                          {CRM_BOARD_COLUMNS.map(c => <option key={c.key} value={c.key}>{c.shortLabel}</option>)}
+                          <option value="paused">标记暂缓</option>
+                          <option value="lost">标记输单</option>
                         </select>
-                        <button type="button" className="btn quiet crm-op-btn" onClick={() => navigate(`/orders/new?customerId=${encodeURIComponent(c.id)}`)}>
+                        <button
+                          type="button"
+                          className="btn quiet crm-op-btn"
+                          onClick={() => navigate(`/orders/new?customerId=${encodeURIComponent(profile.customerId)}`)}
+                        >
                           报价
                         </button>
                       </div>
@@ -155,15 +222,60 @@ export function CustomerBoard({filters, actions, customers, openDrawer}: {
         })}
       </div>
 
+      {offBoardOpps.length > 0 && (
+        <div className="crm-offboard-strip" role="region" aria-label="暂缓与输单商机">
+          <span className="crm-offboard-label">
+            其他状态商机（<strong className="crm-num">{offBoardOpps.length}</strong>）
+          </span>
+          <div className="crm-pill-group">
+            {offBoardOpps.slice(0, 12).map(opp => {
+              const profile = profileById.get(opp.customerId);
+              if (!profile) return null;
+              return (
+                <button
+                  key={opp.id}
+                  type="button"
+                  className={`crm-pill-sm is-${opp.status === 'lost' ? 'rose' : 'slate'} crm-pill-removable`}
+                  onClick={() => void openDrawer(opp.customerId)}
+                >
+                  {profile.name} · {CRM_STATUS_LABELS[opp.status]}
+                </button>
+              );
+            })}
+            {offBoardOpps.length > 12 && (
+              <span className="crm-pill-sm is-slate">+{offBoardOpps.length - 12}</span>
+            )}
+          </div>
+        </div>
+      )}
+
       <div
-        className={`crm-archive-dropzone${draggingId ? ' is-visible' : ''}${dragOver === 'archive' ? ' is-over' : ''}`}
+        className={`crm-board-dropbar${draggingOppId ? ' is-visible' : ''}`}
         role="region"
-        aria-label="拖入 D 档归档区"
-        aria-hidden={!draggingId}
-        {...dropZone('archive')}
+        aria-label="拖拽快捷操作区"
+        aria-hidden={!draggingOppId}
       >
-        <Archive size={18} aria-hidden />
-        <span>{dragOver === 'archive' ? '松手即可移入 D 档归档（可随时撤回或恢复）' : '拖到这里移入 D 档归档（不跟进）'}</span>
+        <div
+          className={`crm-drop-action${dragOver === 'paused' ? ' is-over is-warn' : ''}`}
+          {...dropZone('paused')}
+        >
+          <PauseCircle size={16} aria-hidden="true" />
+          <span>{dragOver === 'paused' ? '松手标记暂缓' : '拖入标记暂缓'}</span>
+        </div>
+        <div
+          className={`crm-drop-action${dragOver === 'lost' ? ' is-over is-danger' : ''}`}
+          {...dropZone('lost')}
+        >
+          <XCircle size={16} aria-hidden="true" />
+          <span>{dragOver === 'lost' ? '松手标记输单' : '拖入标记输单'}</span>
+        </div>
+        <div
+          className={`crm-drop-action${dragOver === 'archive' ? ' is-over is-danger' : ''}`}
+          {...dropZone('archive')}
+        >
+          <Archive size={16} aria-hidden="true" />
+          <span>{dragOver === 'archive' ? '松手移入归档池' : '拖入归档池'}</span>
+        </div>
       </div>
     </>
   );
