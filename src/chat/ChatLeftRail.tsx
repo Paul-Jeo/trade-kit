@@ -8,14 +8,15 @@ import {
   X,
 } from '@phosphor-icons/react';
 import type {DesktopSyncStatus} from '../chat-desktop-bridge';
-import type {WaAccount} from '../chat-types';
+import {CHAT_PLATFORMS, type ChatPlatform, type WaAccount} from '../chat-types';
 import {Btn} from '../shared/ui';
 import {MAX_CHAT_SEARCH_LENGTH} from './chat-client';
 import type {ChatViewMode, DesktopStatusPresentation} from './chat-desktop-state';
 import {avatarToneIndex} from './chat-prefs';
-import {formatAccountOptionLabel, stripJid} from './chat-utils';
+import {formatAccountIdentifier, formatAccountOptionLabel, stripJid} from './chat-utils';
 
 export function ChatLeftRail({
+  platform,
   hasDesktopBridge,
   isLiveMode,
   onSwitchChatMode,
@@ -45,6 +46,7 @@ export function ChatLeftRail({
   threadsCountText,
   onRefreshArchive,
 }: {
+  platform: ChatPlatform;
   hasDesktopBridge: boolean;
   isLiveMode: boolean;
   onSwitchChatMode: (mode: ChatViewMode) => void;
@@ -74,6 +76,7 @@ export function ChatLeftRail({
   threadsCountText: string;
   onRefreshArchive: () => void;
 }) {
+  const platformLabel = CHAT_PLATFORMS[platform];
   const pendingTotal =
     (desktopStatus?.pendingQueue ?? 0) + (desktopStatus?.pendingMedia ?? 0);
 
@@ -102,7 +105,7 @@ export function ChatLeftRail({
             </button>
           </div>
         ) : (
-          <span className="chat-rail-heading">聊天工作台</span>
+          <span className="chat-rail-heading">{platformLabel}</span>
         )}
         <button
           type="button"
@@ -119,11 +122,11 @@ export function ChatLeftRail({
         <>
           <div className="chat-rail-scroll">
             <div className="chat-rail-section-head">
-              <span className="chat-rail-section-title">WhatsApp</span>
+              <span className="chat-rail-section-title">{platformLabel}</span>
               <button
                 type="button"
                 className="icon-btn chat-rail-add-btn"
-                aria-label="新增 WhatsApp 账号"
+                aria-label={`新增 ${platformLabel} 账号`}
                 title="新增账号"
                 disabled={desktopBusyAction !== null}
                 onClick={onAddSlot}
@@ -137,8 +140,11 @@ export function ChatLeftRail({
                 const isActive = slot === desktopStatusView.slot;
                 const slotTitle = slot === 'primary' ? '主账号' : `账号 ${index + 1}`;
                 const slotInitial = slot === 'primary' ? '主' : String(index + 1);
-                const slotPhone =
+                const accountName = isActive ? desktopStatus?.accountName?.trim() || '' : '';
+                const slotIdText =
                   isActive && desktopStatus?.waJid ? stripJid(desktopStatus.waJid) : '';
+                const slotSubText = accountName || slotIdText;
+                const slotSubIsMono = !accountName && Boolean(slotIdText);
                 const dotTone = isActive ? desktopStatusView.waTone : 'neutral';
                 return (
                   <li key={slot}>
@@ -158,9 +164,12 @@ export function ChatLeftRail({
                       </span>
                       <span className="chat-slot-info">
                         <strong className="chat-slot-name">{slotTitle}</strong>
-                        {slotPhone && (
-                          <span className="chat-slot-phone mono" title={slotPhone}>
-                            {slotPhone}
+                        {slotSubText && (
+                          <span
+                            className={`chat-slot-phone${slotSubIsMono ? ' mono' : ''}`}
+                            title={slotSubText}
+                          >
+                            {slotSubText}
                           </span>
                         )}
                       </span>
@@ -293,11 +302,14 @@ export function ChatLeftRail({
                         </option>
                       ))}
                     </select>
-                    {selectedAccount && (
-                      <code className="chat-selected-jid" title={selectedAccount.waJid}>
-                        {selectedAccount.waJid}
-                      </code>
-                    )}
+                    {selectedAccount && (() => {
+                      const accountIdent = formatAccountIdentifier(selectedAccount.waJid);
+                      return accountIdent ? (
+                        <code className="chat-selected-jid" title={accountIdent}>
+                          {accountIdent}
+                        </code>
+                      ) : null;
+                    })()}
                   </div>
                 )}
               </div>

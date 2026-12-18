@@ -2,6 +2,7 @@ import type {
   ChatCustomer,
   ChatCustomerContextResponse,
   ChatMessage,
+  ChatPlatform,
   ChatQuickCreateCustomerRequest,
   ChatSuggestRequest,
   ChatSuggestionRecord,
@@ -19,6 +20,7 @@ export const MAX_CHAT_SEARCH_LENGTH = 256;
 export interface ThreadListFilter {
   limit?: number;
   offset?: number;
+  platform?: ChatPlatform;
   memberId?: string;
   accountId?: string;
   q?: string;
@@ -254,6 +256,7 @@ export function buildThreadsQuery(filter: ThreadListFilter): string {
   const params = new URLSearchParams();
   params.set('limit', String(filter.limit ?? 50));
   params.set('offset', String(filter.offset ?? 0));
+  if (filter.platform) params.set('platform', filter.platform);
   if (filter.memberId) params.set('memberId', filter.memberId);
   if (filter.accountId) params.set('accountId', filter.accountId);
   const query = filter.q?.trim().slice(0, MAX_CHAT_SEARCH_LENGTH);
@@ -333,8 +336,14 @@ async function chatRequest<T>(
   return data as T;
 }
 
-export async function fetchChatAccounts(signal?: AbortSignal): Promise<WaAccount[]> {
-  const result = await chatRequest<{accounts: WaAccount[]}>('/api/chat/accounts', {
+export async function fetchChatAccounts(
+  signal?: AbortSignal,
+  platform?: ChatPlatform,
+): Promise<WaAccount[]> {
+  const path = platform
+    ? `/api/chat/accounts?platform=${encodeURIComponent(platform)}`
+    : '/api/chat/accounts';
+  const result = await chatRequest<{accounts: WaAccount[]}>(path, {
     signal,
     fallback: '读取账号列表失败，请稍后重试。',
   });

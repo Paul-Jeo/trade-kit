@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
-  normalizeWhatsAppZoom, normalizeSendTranslateConfig,
+  normalizeDesktopPlatform, normalizeWhatsAppZoom, normalizeSendTranslateConfig,
   isSameOriginUrl, normalizeCertFingerprint, normalizeDesktopBounds, shouldHideNativeOverlay,
 } from './chat-desktop-bridge.ts';
+import {chatPlatformOfKey, isChatPlatform, isZaloKey, normalizeChatPlatform} from './chat-types.ts';
 
 test('desktop bounds clip within content coordinates without int32 overflow', () => {
   const viewport = {width: 900, height: 700};
@@ -74,4 +75,27 @@ test('desktop send settings require own properties and supported foreign languag
     assert.equal(normalizeSendTranslateConfig({...valid, targetLang: bad}), null);
     assert.equal(normalizeSendTranslateConfig({...valid, tone: bad}), null);
   }
+});
+
+test('chat platform helpers distinguish Zalo keys and reject invalid IPC platform values', () => {
+  assert.equal(isChatPlatform('whatsapp'), true);
+  assert.equal(isChatPlatform('zalo'), true);
+  assert.equal(isChatPlatform('telegram'), false);
+  assert.equal(isChatPlatform('__proto__'), false);
+  assert.equal(normalizeChatPlatform('ZALO'), 'zalo');
+  assert.equal(normalizeChatPlatform('  whatsapp '), 'whatsapp');
+  assert.equal(normalizeChatPlatform('unknown'), 'whatsapp');
+  assert.equal(normalizeChatPlatform(null), 'whatsapp');
+  assert.equal(normalizeDesktopPlatform('whatsapp'), 'whatsapp');
+  assert.equal(normalizeDesktopPlatform('zalo'), 'zalo');
+  for (const bad of ['ZALO', 'telegram', '', '__proto__', 'toString', null, undefined, 1, {}]) {
+    assert.equal(normalizeDesktopPlatform(bad), null);
+  }
+  assert.equal(isZaloKey('zalo:123456789012345678'), true);
+  assert.equal(isZaloKey('zalo:g123456789012345678'), true);
+  assert.equal(isZaloKey('zalo:'), false);
+  assert.equal(isZaloKey('zalo:bad space'), false);
+  assert.equal(chatPlatformOfKey('zalo:123456789012345678'), 'zalo');
+  assert.equal(chatPlatformOfKey('8613800138000@c.us'), 'whatsapp');
+  assert.equal(chatPlatformOfKey('12345@lid'), 'whatsapp');
 });

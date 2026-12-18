@@ -1,3 +1,5 @@
+import {isZaloKey} from '../chat-types.ts';
+
 export interface PhoneTimezoneEntry {
   readonly dialCode: string;
   readonly country: string;
@@ -128,6 +130,7 @@ function extractInternationalDigits(
   if (!rawPhone) return '';
   const trimmed = rawPhone.trim();
   if (!trimmed) return '';
+  if (isZaloKey(trimmed) || /^zalo:/i.test(trimmed)) return '';
   if (NON_PHONE_JID_RE.test(trimmed)) return '';
 
   const isWaPhoneJid = WA_PHONE_JID_RE.test(trimmed);

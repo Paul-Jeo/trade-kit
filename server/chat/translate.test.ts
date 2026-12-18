@@ -395,7 +395,9 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       const changeMessage = (i: number, bodyText: string) => sync([{ ...input[i], bodyText }]);
       await changeMessage(2, "Giá nắp chai");
       general = "瓶盖价格";
-      assert.equal((await translate(a, incoming)).translatedText, general);
+      const vietnamese = await translate(a, incoming);
+      assert.equal(vietnamese.translatedText, general);
+      assert.equal(vietnamese.sourceLang, "vi");
       general = "瓶盖的价格";
       assert.equal((await translate(a, { ...incoming, force: true })).translatedText, general);
       await changeMessage(4, "Giá nắp chai");
@@ -414,7 +416,7 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       assert.equal(routed.length, before);
 
       for (const [text, sourceLang] of [["本日発送します", "ja"], ["안녕하세요", "ko"], ["مرحبا", "ar"],
-        ["Здравствуйте", "ru"], ["สวัสดี", "th"], ["500ml FOB Qingdao", "en"]]) {
+        ["Здравствуйте", "ru"], ["สวัสดี", "th"], ["Đơn hàng của tôi", "vi"], ["500ml FOB Qingdao", "en"]]) {
         general = "Hello";
         assert.equal((await translate(b, { ...preview, text })).sourceLang, sourceLang);
       }

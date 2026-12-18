@@ -47,6 +47,7 @@ function detectScript(text: string): ChatTargetLanguage {
   if (/\p{Script=Arabic}/u.test(text)) return "ar";
   if (/\p{Script=Cyrillic}/u.test(text)) return "ru";
   if (/\p{Script=Thai}/u.test(text)) return "th";
+  if (/[\u0102\u0103\u0110\u0111\u0128\u0129\u0168\u0169\u01a0\u01a1\u01af\u01b0\u1ea0-\u1ef9]/u.test(text)) return "vi";
   return "en";
 }
 
@@ -163,7 +164,7 @@ function checkLength(text: string) {
 }
 
 function hasText(text: string) {
-  return !!text.trim() && !/^\[(?:图片|照片|语音|音频|视频|文件|附件|贴纸|表情|媒体|自动欢迎语|已撤回|image|audio|video|file|document|sticker|media|ptt)\]$/i.test(text.trim());
+  return !!text.trim() && !/^\[(?:图片|照片|语音|音频|视频|文件|附件|贴纸|表情|媒体|涂鸦|动图|位置|卡片|自动欢迎语|已撤回|image|audio|video|file|document|sticker|media|ptt)\]$/i.test(text.trim());
 }
 
 type MessageRow = {

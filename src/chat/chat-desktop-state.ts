@@ -6,7 +6,13 @@ import {
   type DesktopSyncStatus,
   type TradeKitDesktopBridge,
 } from '../chat-desktop-bridge.ts';
-import type {ChatThread, WaAccount} from '../chat-types.ts';
+import {
+  CHAT_PLATFORMS,
+  normalizeChatPlatform,
+  type ChatPlatform,
+  type ChatThread,
+  type WaAccount,
+} from '../chat-types.ts';
 import {readableError} from '../shared/ui-errors.ts';
 import type {DraftStore} from './chat-translate-state.ts';
 import {stripJid} from './chat-utils.ts';
@@ -44,6 +50,7 @@ export interface ViewportLike {
 export interface WhatsAppLayoutPayload {
   visible: boolean;
   bounds: DesktopRect | null;
+  platform?: ChatPlatform;
 }
 
 export interface FillComposerEvaluation {
@@ -86,10 +93,15 @@ function nonNegativeCount(value: unknown): number {
   return Math.floor(value);
 }
 
-export function describeDesktopStatus(status: DesktopSyncStatus | null): DesktopStatusPresentation {
+export function describeDesktopStatus(
+  status: DesktopSyncStatus | null,
+  platform?: ChatPlatform,
+): DesktopStatusPresentation {
+  const effectivePlatform = normalizeChatPlatform(platform ?? status?.platform);
+  const platformName = CHAT_PLATFORMS[effectivePlatform];
   if (!status) {
     return {
-      waLabel: '正在连接 WhatsApp…',
+      waLabel: `正在连接 ${platformName}…`,
       waTone: 'neutral',
       accountLabel: '',
       accountTone: null,
@@ -100,27 +112,27 @@ export function describeDesktopStatus(status: DesktopSyncStatus | null): Desktop
     };
   }
 
-  let waLabel = '正在打开 WhatsApp…';
+  let waLabel = `正在打开 ${platformName}…`;
   let waTone: DesktopStatusTone = 'neutral';
   switch (status.waState) {
     case 'idle':
-      waLabel = '等待连接 WhatsApp';
+      waLabel = `等待连接 ${platformName}`;
       waTone = 'neutral';
       break;
     case 'loading':
-      waLabel = '正在打开 WhatsApp…';
+      waLabel = `正在打开 ${platformName}…`;
       waTone = 'neutral';
       break;
     case 'qr':
-      waLabel = '请扫码登录 WhatsApp';
+      waLabel = `请扫码登录 ${platformName}`;
       waTone = 'warn';
       break;
     case 'ready':
-      waLabel = 'WhatsApp 已连接';
+      waLabel = `${platformName} 已连接`;
       waTone = 'ok';
       break;
     case 'error':
-      waLabel = 'WhatsApp 连接中断';
+      waLabel = `${platformName} 连接中断`;
       waTone = 'danger';
       break;
     case 'unsupported':
@@ -194,11 +206,11 @@ export function describeDesktopStatus(status: DesktopSyncStatus | null): Desktop
 export function formatDesktopSlotLabel(
   slot: string,
   index: number,
-  status?: Pick<DesktopSyncStatus, 'slot' | 'waJid'> | null,
+  status?: Pick<DesktopSyncStatus, 'slot' | 'waJid' | 'accountName'> | null,
 ): string {
   const base = slot === 'primary' ? '主账号' : `账号 ${index + 1}`;
-  if (status && status.slot === slot && status.waJid.trim()) {
-    const clean = stripJid(status.waJid);
+  if (status && status.slot === slot) {
+    const clean = status.accountName?.trim() || stripJid(status.waJid);
     if (clean) return `${base} (${clean})`;
   }
   return base;
@@ -316,9 +328,11 @@ export function computeWhatsAppLayoutPayload(input: {
   hasModalOpen: boolean;
   pageVisible: boolean;
   narrowPanelActive?: boolean;
+  platform?: ChatPlatform;
   rect: HostRectLike | null | undefined;
   viewport: ViewportLike | null | undefined;
 }): WhatsAppLayoutPayload {
+  const platformPatch = input.platform !== undefined ? {platform: input.platform} : {};
   const inLiveChatMode =
     input.hasBridge && !input.blocked && input.mode === 'live' && !input.narrowPanelActive;
   if (
@@ -328,13 +342,13 @@ export function computeWhatsAppLayoutPayload(input: {
       visible: input.pageVisible,
     })
   ) {
-    return {visible: false, bounds: null};
+    return {visible: false, bounds: null, ...platformPatch};
   }
   const bounds = computeHostDesktopRect(input.rect, input.viewport);
   if (!bounds) {
-    return {visible: false, bounds: null};
+    return {visible: false, bounds: null, ...platformPatch};
   }
-  return {visible: true, bounds};
+  return {visible: true, bounds, ...platformPatch};
 }
 
 export function isSameWhatsAppLayout(
@@ -344,6 +358,7 @@ export function isSameWhatsAppLayout(
   if (a === b) return true;
   if (!a || !b) return false;
   if (a.visible !== b.visible) return false;
+  if (a.platform !== b.platform) return false;
   if (a.bounds === b.bounds) return true;
   if (!a.bounds || !b.bounds) return false;
   return (
@@ -382,6 +397,7 @@ export function isSameDesktopActiveChat(
   if (a === b) return true;
   if (!a || !b) return false;
   return (
+    (a.platform ?? '') === (b.platform ?? '') &&
     a.waJid === b.waJid &&
     a.peerJid === b.peerJid &&
     a.peerPhone === b.peerPhone &&

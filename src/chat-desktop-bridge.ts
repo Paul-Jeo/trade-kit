@@ -1,4 +1,15 @@
-import {CHAT_TARGET_LANGUAGES, CHAT_TRANSLATE_TONES, type ChatTranslateTone, type WaAccountStatus} from './chat-types.ts';
+import {
+  CHAT_PLATFORMS,
+  CHAT_TARGET_LANGUAGES,
+  CHAT_TRANSLATE_TONES,
+  type ChatPlatform,
+  type ChatTranslateTone,
+  type WaAccountStatus,
+} from './chat-types.ts';
+
+export function normalizeDesktopPlatform(raw: unknown): ChatPlatform | null {
+  return typeof raw === 'string' && Object.hasOwn(CHAT_PLATFORMS, raw) ? (raw as ChatPlatform) : null;
+}
 
 export const DEFAULT_WHATSAPP_ZOOM = 0.85;
 export const MIN_WHATSAPP_ZOOM = 0.7;
@@ -27,6 +38,7 @@ export function normalizeSendTranslateConfig(raw: unknown): DesktopSendTranslate
 
 export type DesktopRect = {x: number; y: number; width: number; height: number};
 export type DesktopActiveChat = {
+  platform?: ChatPlatform;
   waJid: string;
   peerJid: string;
   peerPhone: string;
@@ -35,8 +47,10 @@ export type DesktopActiveChat = {
   threadId?: string;
 };
 export type DesktopSyncStatus = {
+  platform?: ChatPlatform;
   waState: 'idle' | 'loading' | 'qr' | 'ready' | 'error' | 'unsupported';
   waJid: string;
+  accountName?: string;
   accountStatus: WaAccountStatus | 'unregistered' | 'unknown';
   pendingQueue: number;
   pendingMedia: number;
@@ -49,9 +63,10 @@ export type DesktopFillComposerInput = {peerJid?: string; text: string; targetLa
 export type DesktopFillComposerResult = {ok: boolean; reason?: string};
 
 export interface TradeKitDesktopBridge {
-  setWhatsAppLayout(layout: {visible: boolean; bounds: DesktopRect | null}): Promise<void>;
+  setWhatsAppLayout(layout: {visible: boolean; bounds: DesktopRect | null; platform?: ChatPlatform}): Promise<void>;
   getStatus(): Promise<DesktopSyncStatus>;
   refreshSync(): Promise<DesktopSyncStatus>;
+  switchPlatform?(platform: ChatPlatform): Promise<DesktopSyncStatus>;
   switchSlot(slot: string): Promise<DesktopSyncStatus>;
   addSlot(): Promise<DesktopSyncStatus>;
   fillComposer(input: DesktopFillComposerInput): Promise<DesktopFillComposerResult>;
