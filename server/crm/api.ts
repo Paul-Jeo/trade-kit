@@ -1,7 +1,8 @@
+import type { CrmEvent } from "../../src/crm-domain.ts";
 import { ApiError } from "../api-error.ts";
 import { defineApi, jsonReply, readJson } from "../api-plugin.ts";
 import { checkWrite, requestUser } from "../auth.ts";
-import { executeCrmActions, getCrmSnapshot, getCustomerTimeline, migrateWorkspaceToSidecar } from "./store.ts";
+import { executeCrmActions, getCrmEvents, getCrmSnapshot, getCustomerTimeline, migrateWorkspaceToSidecar } from "./store.ts";
 import { denied, id, invalid, object, parseFilter } from "./validation.ts";
 
 export const crmApi = defineApi("crm-api", () => async (req, res, next) => {
@@ -13,10 +14,17 @@ export const crmApi = defineApi("crm-api", () => async (req, res, next) => {
   if (!user) return reply(401, { error: "请先登录" });
   try {
     const match = pathname.match(/^\/api\/crm\/customers\/([^/]+)\/(actions|timeline)$/);
-    if (!match && !["/api/crm/snapshot", "/api/crm/actions", "/api/crm/migrate"].includes(pathname)) return next();
+    if (!match && !["/api/crm/snapshot", "/api/crm/events", "/api/crm/actions", "/api/crm/migrate"].includes(pathname)) return next();
     const customerId = match && id(decodeURIComponent(match[1]));
     if (req.method === "GET" && pathname === "/api/crm/snapshot")
       return reply(200, await getCrmSnapshot(user, parseFilter(searchParams)));
+    if (req.method === "GET" && pathname === "/api/crm/events") {
+      const limit = searchParams.has("limit") ? Number(searchParams.get("limit")) : undefined;
+      const cursor = searchParams.has("cursor") ? id(searchParams.get("cursor")) : undefined;
+      const kind = searchParams.has("kind") ? id(searchParams.get("kind")) as CrmEvent["kind"] : undefined;
+      const customerIdParam = searchParams.has("customerId") ? id(searchParams.get("customerId")) : undefined;
+      return reply(200, await getCrmEvents(user, { limit, cursor, kind, customerId: customerIdParam }));
+    }
     if (req.method === "GET" && customerId && match?.[2] === "timeline") {
       const limit = searchParams.has("limit") ? Number(searchParams.get("limit")) : undefined;
       const cursor = searchParams.has("cursor") ? id(searchParams.get("cursor")) : undefined;

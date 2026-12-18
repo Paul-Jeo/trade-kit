@@ -81,6 +81,8 @@ test("CRM sidecar with isolated PostgreSQL and HTTP sessions", async t => {
     const snapshot = (cookie = admin, query = ""): Promise<CrmSnapshot> => expect(200, "/crm/snapshot" + query, cookie);
     const timeline = (cookie = admin, query = ""): Promise<CrmTimeline> =>
       expect(200, "/crm/customers/" + id + "/timeline" + query, cookie);
+    const events = (cookie = admin, query = ""): Promise<CrmTimeline> =>
+      expect(200, "/crm/events" + query, cookie);
     const path = "/crm/customers/" + id + "/actions";
     const profile = (tier: string) => ({ kind: "update_profile", customerId: id, patch: { tier } });
     const link = (tagId: string) => ({ kind: "link_tag", link: { entityType: "customer", entityId: id,
@@ -99,6 +101,8 @@ test("CRM sidecar with isolated PostgreSQL and HTTP sessions", async t => {
       assert.equal(preview.migrated, false);
       assert.equal(preview.profiles.length, 2);
       assert.equal((await timeline()).events[0].occurredAt, null);
+      assert.equal((await events()).events[0].id, "log");
+      assert.equal((await events(admin, "?kind=stage_change")).events.length, 0);
       const dry = await expect(200, "/crm/migrate", admin, { dryRun: true });
       assert.deepEqual(await counts(), { profiles: 0, events: 0, opportunities: 0, links: 0, tags: 0 });
       assert.equal(dry.summary.customers, dry.summary.active + dry.summary.disabled + dry.summary.archived);
@@ -229,6 +233,12 @@ test("CRM sidecar with isolated PostgreSQL and HTTP sessions", async t => {
       assert.equal(mine.pendingThreads[0].platform, "zalo");
       assert.ok((await timeline()).events.some(e => e.id === "private"));
       assert.ok(!(await timeline(member)).events.some(e => e.id === "private"));
+      assert.ok((await events()).events.some(e => e.id === "private"));
+      assert.ok(!(await events(member)).events.some(e => e.id === "private"));
+      assert.ok((await events(admin, "?kind=chat_summary")).events.every(e => e.kind === "chat_summary"));
+      assert.ok((await events(admin, "?customerId=" + encodeURIComponent(id))).events.every(e => e.customerId === id));
+      await expect(400, "/crm/events?kind=invalid", admin);
+      await expect(404, "/crm/events?customerId=missing", admin);
       const resolve = actions({ kind: "resolve_reply", platform: "zalo", threadId: zalo.threadId,
         accountId: zalo.accountId, resolvedInboundMessageId: inbound });
       await expect(200, path, member, resolve);
@@ -245,6 +255,7 @@ test("CRM sidecar with isolated PostgreSQL and HTTP sessions", async t => {
         assert.equal(open.signalsByCustomer[id].lastInboundAt, null);
         assert.equal(open.signalsByCustomer[id].silentDays, null);
         assert.ok(!(await timeline("")).events.some(e => e.id === "private"));
+        assert.ok(!(await events("")).events.some(e => e.id === "private"));
         await expect(403, path, "", resolve);
       } finally {
         process.env.QUOTE_OPEN_ACCESS = "0";
@@ -259,6 +270,15 @@ test("CRM sidecar with isolated PostgreSQL and HTTP sessions", async t => {
       } while (cursor);
       assert.deepEqual(paged, all.events);
       assert.equal(paged.at(-1)?.occurredAt, null);
+      const allEvents = await events();
+      const pagedEvents = [];
+      let evCursor: string | null = null;
+      do {
+        const page = await events(admin, "?limit=2" + (evCursor ? "&cursor=" + encodeURIComponent(evCursor) : ""));
+        pagedEvents.push(...page.events);
+        evCursor = page.nextCursor;
+      } while (evCursor);
+      assert.deepEqual(pagedEvents, allEvents.events);
     });
 
     await t.test("one atomic suggestion decision, both single dimensions replace confirmed links and migration never reverts", async () => {
