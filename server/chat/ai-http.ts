@@ -6,6 +6,7 @@ import { connect } from "node:tls";
 import type { Duplex } from "node:stream";
 import { ApiError } from "../api-error.ts";
 import { apiKey } from "../gemini.ts";
+import { ConcurrencyGate } from "../http/budget.ts";
 
 const poolOptions = { keepAlive: true, keepAliveMsecs: 30_000, maxSockets: 16 };
 const httpAgent = new http.Agent(poolOptions);
@@ -20,6 +21,7 @@ type PostOptions = {
   proxyUrl?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
+  attempt?: () => void;
 };
 type Result = { status: number; body: string };
 class Unavailable extends ApiError {
@@ -29,6 +31,17 @@ class InvalidResponse extends ApiError {
   constructor(message = "翻译服务返回的内容不完整，请重试") { super(502, message); }
 }
 
+const configReads = new Map<string, Promise<string>>();
+let geminiKeyRead: Promise<string> | undefined;
+
+function readConfig(path: string) {
+  const pending = configReads.get(path);
+  if (pending) return pending;
+  const read = readFile(path, "utf8").finally(() => configReads.delete(path));
+  configReads.set(path, read);
+  return read;
+}
+
 export async function chatOpenAIConfig() {
   const env = process.env;
   const path = env.QUOTE_CHAT_OPENAI_CONFIG || resolve(dirname(env.QUOTE_GEMINI_CONFIG || "server/private/gemini-config.json"),
@@ -36,7 +49,7 @@ export async function chatOpenAIConfig() {
   const invalid = () => new ApiError(503, "聊天模型设置暂时无法读取，请联系管理员");
   let file: Record<string, string> = {};
   try {
-    file = JSON.parse(await readFile(path, "utf8"));
+    file = JSON.parse(await readConfig(path));
   } catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw invalid();
   }
@@ -124,6 +137,7 @@ export async function postJsonThroughProxy(url: string, options: PostOptions): P
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   try {
     signal.throwIfAborted();
+    options.attempt?.();
     const target = endpoint(url);
     const loopback = /^(?:localhost\.?|127\.\d+\.\d+\.\d+|\[::1\])$/.test(target.hostname);
     const headers = Object.fromEntries(Object.entries(options.headers)
@@ -139,6 +153,7 @@ export async function postJsonThroughProxy(url: string, options: PostOptions): P
       : http.request(target, { ...request, agent: fresh ? false : httpAgent }), options.body);
     const response = await send(false).catch(error => {
       if (signal.aborted || !(socketErrors.has(error.code) || /socket hang up/i.test(error.message))) throw error;
+      options.attempt?.();
       return send(true);
     });
     return { status: response.statusCode!, body: await readBody(response) };
@@ -150,6 +165,7 @@ export async function postJsonThroughProxy(url: string, options: PostOptions): P
 }
 
 type ChatAiRequest<T> = {
+  userId?: string;
   systemPrompt: string;
   userPayload: unknown;
   schema?: object;
@@ -184,12 +200,12 @@ function result<T>(response: Result, provider: Provider, startedAt: number,
   }
 }
 
-async function openAI(config: OpenAIConfig, model: string, body: object, signal?: AbortSignal) {
+async function openAI(config: OpenAIConfig, model: string, body: object, signal: AbortSignal, attempt: () => void) {
   const id = JSON.stringify([config.base, model]);
   const send = (thinking?: boolean) => postJsonThroughProxy(config.base + "/chat/completions", {
     headers: { "content-type": "application/json", authorization: "Bearer " + config.key },
     body: JSON.stringify({ model, ...body, enable_thinking: thinking }),
-    proxyUrl: config.proxyUrl, signal,
+    proxyUrl: config.proxyUrl, signal, attempt,
   });
   if (modelsWithoutEnableThinking.has(id)) return send();
   const response = await send(false);
@@ -198,9 +214,35 @@ async function openAI(config: OpenAIConfig, model: string, body: object, signal?
   return send();
 }
 
-export async function callChatAiJson<T>({ systemPrompt, userPayload, schema, thinkingBudget, signal,
-  translation, decode }: ChatAiRequest<T>) {
+const upstream = new ConcurrencyGate(8, 16, 2000);
+const userSlots = new Map<string, { gate: ConcurrencyGate; users: number }>();
+
+export async function callChatAiJson<T>(request: ChatAiRequest<T>) {
+  const user = request.userId ?? "background";
+  const slots = userSlots.get(user) ?? { gate: new ConcurrencyGate(3, 4, 1500), users: 0 };
+  const timeout = AbortSignal.timeout(27_000);
+  const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout;
+  slots.users++;
+  userSlots.set(user, slots);
+  try {
+    return await slots.gate.run(() => upstream.run(() => generateReply(request, signal), signal), signal);
+  } catch (error) {
+    if (request.signal?.aborted) throw new ApiError(409, "已取消请求");
+    if (timeout.aborted) throw new Unavailable();
+    throw error;
+  } finally {
+    if (!--slots.users) userSlots.delete(user);
+  }
+}
+
+async function generateReply<T>({ systemPrompt, userPayload, schema, thinkingBudget,
+  translation, decode }: ChatAiRequest<T>, signal: AbortSignal) {
+  let attempts = 0;
+  const attempt = () => {
+    if (++attempts > 4) throw new Unavailable();
+  };
   const config = translation ? translation.config : await chatOpenAIConfig();
+  signal.throwIfAborted();
   const startedAt = performance.now();
   const user = JSON.stringify(userPayload);
   let failure: ApiError | undefined;
@@ -211,14 +253,15 @@ export async function callChatAiJson<T>({ systemPrompt, userPayload, schema, thi
       const response = await openAI(config, model, {
         messages: [{ role: "system", content: plain?.prompt ?? systemPrompt }, { role: "user", content: user }],
         response_format: plain ? undefined : { type: "json_object" },
-      }, signal);
+      }, signal, attempt);
       return result(response, /^qwen/i.test(model) ? "qwen" : "openai", startedAt, decode, plain?.fromText);
     } catch (error) {
       if (signal?.aborted || !(error instanceof Unavailable || error instanceof InvalidResponse)) throw error;
       failure = error;
     }
   }
-  const key = await apiKey();
+  const key = await (geminiKeyRead ??= apiKey().finally(() => { geminiKeyRead = undefined; }));
+  signal.throwIfAborted();
   if (!key) throw failure ?? new ApiError(503, "聊天翻译尚未设置好，请联系管理员");
   const model = process.env.QUOTE_CHAT_GEMINI_MODEL || "gemini-3.1-flash-lite";
   const base = (process.env.QUOTE_CHAT_GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/+$/, "");
@@ -230,7 +273,7 @@ export async function callChatAiJson<T>({ systemPrompt, userPayload, schema, thi
       contents: [{ role: "user", parts: [{ text: user }] }],
       generationConfig: { responseMimeType: "application/json", responseJsonSchema: schema, temperature: 0, thinkingConfig },
     }),
-    proxyUrl: process.env.QUOTE_AI_PROXY_URL, signal,
+    proxyUrl: process.env.QUOTE_AI_PROXY_URL, signal, attempt,
   });
   const thinkingConfig = thinkingBudget !== undefined && !modelsWithoutThinkingConfig.has(model)
     ? { thinkingBudget } : undefined;

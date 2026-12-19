@@ -7,10 +7,45 @@ import type {
 } from "../../src/chat-types.ts";
 import type { User } from "../auth.ts";
 import { ApiError } from "../api-error.ts";
+import { ConcurrencyGate } from "../http/budget.ts";
 import { store, workspaceId } from "../store.ts";
 import { maxMediaBytes, openMedia } from "./media-store.ts";
 
 const denied = () => new ApiError(403, "请使用自己的已启用账号");
+const shortTransaction = { lockMs: 2500, statementMs: 8000 };
+const accountsInUse = new Map<string, { gate: ConcurrencyGate; users: number }>();
+
+export async function accountTransaction<T>(account: string, work: (c: PoolClient) => Promise<T>, signal?: AbortSignal) {
+  const queue = accountsInUse.get(account) ?? { gate: new ConcurrencyGate(1, 12, 3000), users: 0 };
+  accountsInUse.set(account, queue);
+  queue.users++;
+  try {
+    return await queue.gate.run(() => store.transaction(work, shortTransaction), signal);
+  } finally {
+    if (!--queue.users) accountsInUse.delete(account);
+  }
+}
+
+// Only the queue key is read without a lock. Each transaction still authorizes under the account lock.
+export async function threadTransaction<T>(id: string, work: (c: PoolClient) => Promise<T>) {
+  const { rows } = await store.pool.query<{ wa_account_id: string }>(
+    "SELECT wa_account_id FROM chat_threads WHERE workspace_id=$1 AND id=$2", [workspaceId, id]);
+  if (!rows.length) throw new ApiError(404, "找不到会话");
+  return accountTransaction(rows[0].wa_account_id, work);
+}
+
+const jidLookups = new Map<string, Promise<string | undefined>>();
+
+function accountByJid(waJid: string) {
+  const pending = jidLookups.get(waJid);
+  if (pending) return pending;
+  const lookup = store.pool.query<{ id: string }>(
+    "SELECT id FROM wa_accounts WHERE workspace_id=$1 AND wa_jid=$2", [workspaceId, waJid])
+    .then(({ rows }) => rows[0]?.id).finally(() => jidLookups.delete(waJid));
+  jidLookups.set(waJid, lookup);
+  return lookup;
+}
+
 export const accountOwner = (user: User) => user.role === "admin" ? null : user.id;
 const accountSelect = `SELECT a.id,a.member_id AS "memberId",m.name AS "memberName",a.wa_jid AS "waJid",
   a.display_phone AS "displayPhone",a.label,a.status,a.last_cursor::float8 AS "lastCursor",
@@ -35,7 +70,7 @@ export async function accounts(user: User, platform?: ChatPlatform) {
 export async function registerAccount(user: User, waJid: string, phone: string, label: string) {
   const meta = isMetaKey(waJid);
   if (meta) label = label.trim();
-  return store.transaction(async c => {
+  return accountTransaction(await accountByJid(waJid) ?? "register:" + waJid, async c => {
     await c.query(`INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,display_phone,label,status)
       VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace_id,wa_jid) DO UPDATE SET label=excluded.label,updated_at=now()
       WHERE wa_accounts.member_id=excluded.member_id AND wa_accounts.wa_jid LIKE 'zalo:%'
@@ -54,7 +89,7 @@ export async function registerAccount(user: User, waJid: string, phone: string, 
 
 export async function changeStatus(user: User, id: string, status: "active" | "disabled", memberId?: string) {
   if (user.role !== "admin") throw new ApiError(403, "只有管理员可以审批账号");
-  return store.transaction(async c => {
+  return accountTransaction(id, async c => {
     const updated = await c.query(`UPDATE wa_accounts a SET status=$3,member_id=COALESCE($4,member_id),updated_at=now()
       WHERE workspace_id=$1 AND id=$2 AND ($4::uuid IS NULL OR EXISTS(
         SELECT 1 FROM members WHERE workspace_id=$1 AND id=$4))`, [workspaceId, id, status, memberId]);
@@ -172,13 +207,14 @@ async function refreshThread(c: PoolClient, id: string, inserted: number) {
 }
 
 export async function sync(user: User, payload: ChatSyncPayload): Promise<ChatSyncResult> {
-  return store.transaction(async c => {
+  const account = payload.waAccountId ?? await accountByJid(payload.waJid);
+  if (!account) throw denied();
+  return accountTransaction(account, async c => {
     // Serialize all imports for this account, including alias lookups, against ownership changes.
     const { rows } = await c.query<{ id: string }>(`UPDATE wa_accounts SET last_seen_at=now(),updated_at=now(),
-      last_cursor=GREATEST(last_cursor,$5) WHERE workspace_id=$1 AND member_id=$2 AND status='active'
-      AND (id=$3 OR wa_jid=$4) RETURNING id`, [workspaceId, user.id, payload.waAccountId, payload.waJid, payload.cursor ?? 0]);
+      last_cursor=GREATEST(last_cursor,$4) WHERE workspace_id=$1 AND member_id=$2 AND status='active'
+      AND id=$3 RETURNING id`, [workspaceId, user.id, account, payload.cursor ?? 0]);
     if (!rows.length) throw denied();
-    const account = rows[0].id;
     const result: ChatSyncResult = { syncedThreads: 0, insertedMessages: 0, mergedGreetings: 0, updatedMessages: 0, mediaIds: [] };
     const threads = new Map((payload.threads ?? []).map(t => [t.peerJid, t]));
     for (const msg of payload.messages ?? []) {
@@ -211,13 +247,22 @@ async function customers(tx?: PoolClient) {
     FROM (SELECT data FROM workspace_state WHERE workspace_id=$1 ${tx ? "FOR SHARE" : ""}) w
     CROSS JOIN LATERAL jsonb_array_elements(w.data->'customers') item
     WHERE item->>'disabled' IS DISTINCT FROM 'true'`, [workspaceId]);
-  return rows;
+  const byId = new Map<string, ChatCustomer>();
+  const byPhone = new Map<string, ChatCustomer[]>();
+  for (const customer of rows) {
+    byId.set(customer.id, customer);
+    const phone = normalizePhone(customer.phone);
+    if (!phone) continue;
+    const group = byPhone.get(phone) ?? [];
+    group.push(customer);
+    byPhone.set(phone, group);
+  }
+  return { byId, byPhone };
 }
 
-function resolveCustomer(t: ThreadRow, library: ChatCustomer[]): ChatThread {
-  const customer = library.find(c => c.id === t.customerId) ?? null;
-  const phone = normalizePhone(t.peerPhone);
-  const customerCandidates = !customer && phone ? library.filter(c => normalizePhone(c.phone) === phone) : [];
+function resolveCustomer(t: ThreadRow, library: Awaited<ReturnType<typeof customers>>): ChatThread {
+  const customer = t.customerId ? library.byId.get(t.customerId) ?? null : null;
+  const customerCandidates = customer ? [] : library.byPhone.get(normalizePhone(t.peerPhone)) ?? [];
   return { ...t, customerId: customer?.id ?? null, customer, customerCandidates };
 }
 
@@ -229,6 +274,15 @@ const threadSelect = `SELECT t.id,t.wa_account_id AS "waAccountId",a.member_id A
   JOIN members m ON m.id=a.member_id AND m.workspace_id=a.workspace_id
   WHERE t.workspace_id=$1 AND ($2::uuid IS NULL OR a.member_id=$2)`;
 
+export async function lookupThread(user: User, account: string, peer: string) {
+  const { rows } = await store.pool.query<{ id: string | null; detectedLang: string }>(`SELECT t.id,t.detected_lang AS "detectedLang"
+    FROM wa_accounts a LEFT JOIN chat_threads t ON t.workspace_id=a.workspace_id AND t.wa_account_id=a.id AND t.peer_jid=$3
+    WHERE a.workspace_id=$1 AND a.id=$2 AND ($4::uuid IS NULL OR (a.member_id=$4 AND a.status='active'))`,
+    [workspaceId, account, peer, accountOwner(user)]);
+  if (!rows.length && user.role !== "admin") throw denied();
+  return { thread: rows[0]?.id ? rows[0] : null };
+}
+
 export async function listThreads(user: User, filter: ThreadFilter) {
   const { memberId, accountId, q, needsReply, limit, offset } = filter;
   if (user.role !== "admin") {
@@ -237,15 +291,18 @@ export async function listThreads(user: User, filter: ThreadFilter) {
       "SELECT 1 FROM wa_accounts WHERE workspace_id=$1 AND member_id=$2 AND id=$3 AND status='active'",
       [workspaceId, user.id, accountId])).rowCount) throw denied();
   }
-  const library = await customers();
-  const matches = q ? library.filter(c => [c.name, c.phone].some(s => s.toLowerCase().includes(q.toLowerCase()))) : [];
+  const library = q ? await customers() : undefined;
+  const needle = q.toLowerCase();
+  const matches = library ? [...library.byId.values()].filter(c => [c.name, c.phone].some(s => s.toLowerCase().includes(needle))) : [];
   const { rows } = await store.pool.query<ThreadRow>(threadSelect + platformClause(filter.platform) + ` AND ($3::uuid IS NULL OR a.id=$3)
     AND ($9 OR a.status='active') AND (NOT $4 OR t.needs_reply) AND ($5='' OR t.customer_id=ANY($6::text[])
       OR strpos(lower(t.peer_phone),lower($5))>0 OR strpos(lower(t.peer_name),lower($5))>0
       OR strpos(lower(t.last_preview),lower($5))>0)
     ORDER BY t.last_message_at DESC NULLS LAST,t.id LIMIT $7 OFFSET $8`,
     [workspaceId, accountOwner(user) ?? memberId, accountId, needsReply, q, matches.map(c => c.id), limit + 1, offset, user.role === "admin"]);
-  return { threads: rows.slice(0, limit).map(t => resolveCustomer(t, library)), hasMore: rows.length > limit };
+  if (!rows.length) return { threads: [], hasMore: false };
+  const index = library ?? await customers();
+  return { threads: rows.slice(0, limit).map(t => resolveCustomer(t, index)), hasMore: rows.length > limit };
 }
 
 export async function lockedThread(c: PoolClient, user: User, id: string, mode: "history" | "active" | "update" = "active") {
@@ -262,10 +319,10 @@ export async function lockedThread(c: PoolClient, user: User, id: string, mode: 
 }
 
 export async function linkCustomer(user: User, id: string, customerId: string | null) {
-  return store.transaction(async c => {
+  return threadTransaction(id, async c => {
     const t = await lockedThread(c, user, id, "update");
     const library = await customers(c);
-    if (customerId !== null && !library.some(item => item.id === customerId)) throw new ApiError(400, "该客户不存在或已停用");
+    if (customerId !== null && !library.byId.has(customerId)) throw new ApiError(400, "该客户不存在或已停用");
     await c.query("UPDATE chat_threads SET customer_id=$2,updated_at=now() WHERE id=$1", [id, customerId]);
     return resolveCustomer({ ...t, customerId }, library);
   });
@@ -274,10 +331,29 @@ export async function linkCustomer(user: User, id: string, customerId: string | 
 const mediaColumns = `f.id,f.message_id AS "messageId",f.sha256,f.detected_mime AS "detectedMime",
   f.client_mime AS "clientMime",f.filename,f.size_bytes::float8 AS "sizeBytes",f.status`;
 
+const pageBytes = 4 * 1024 * 1024;
+
 export async function listMessages(user: User, id: string, { limit, offset }: Page, mode: "history" | "active" = "history") {
   const library = await customers();
-  return store.transaction(async c => {
+  return threadTransaction(id, async c => {
     const thread = resolveCustomer(await lockedThread(c, user, id, mode), library);
+    // Bound hydration using a lower bound, then charge actual escaped JSON and envelope bytes.
+    const { rows: sizes } = await c.query<{ id: string; bytes: number }>(`SELECT m.id,
+      octet_length(m.body_text)+octet_length(m.translated_text)+COALESCE((
+        SELECT sum(128+octet_length(f.filename)+octet_length(f.client_mime))::int
+        FROM chat_media f WHERE f.message_id=m.id),0) AS bytes
+      FROM chat_messages m WHERE m.workspace_id=$1 AND m.thread_id=$2 AND m.wa_account_id=$3
+      ORDER BY m.sent_at DESC,m.created_at DESC,m.id DESC LIMIT $4 OFFSET $5`,
+      [workspaceId, id, thread.waAccountId, limit + 1, offset]);
+    const ids: string[] = [];
+    let remaining = pageBytes - Buffer.byteLength(JSON.stringify({ thread, messages: [], hasMore: false }));
+    let estimate = 0;
+    for (const item of sizes) {
+      estimate += item.bytes;
+      if (ids.length === limit || (ids.length && estimate > remaining)) break;
+      ids.push(item.id);
+    }
+    if (!ids.length) return { thread, messages: [], hasMore: false };
     const { rows } = await c.query<ChatMessage>(`SELECT m.id,m.wa_account_id AS "waAccountId",m.thread_id AS "threadId",
       m.external_msg_id AS "externalMsgId",m.canonical_key AS "canonicalKey",m.direction,m.msg_type AS "msgType",
       m.body_text AS "bodyText",m.translated_text AS "translatedText",m.translated_lang AS "translatedLang",m.ack,
@@ -287,9 +363,15 @@ export async function listMessages(user: User, id: string, { limit, offset }: Pa
         WHERE f.message_id=m.id AND f.workspace_id=m.workspace_id AND f.wa_account_id=m.wa_account_id
         ORDER BY f.created_at,f.id) attachment) AS media
       FROM chat_messages m WHERE m.workspace_id=$1 AND m.thread_id=$2 AND m.wa_account_id=$3
-      ORDER BY m.sent_at DESC,m.created_at DESC,m.id DESC LIMIT $4 OFFSET $5`,
-      [workspaceId, id, thread.waAccountId, limit + 1, offset]);
-    return { thread, messages: rows.slice(0, limit).reverse(), hasMore: rows.length > limit };
+      AND m.id=ANY($4::uuid[]) ORDER BY m.sent_at DESC,m.created_at DESC,m.id DESC`,
+      [workspaceId, id, thread.waAccountId, ids]);
+    const messages: ChatMessage[] = [];
+    for (const row of rows) {
+      remaining -= Buffer.byteLength(JSON.stringify(row)) + (messages.length ? 1 : 0);
+      if (messages.length && remaining < 0) break;
+      messages.push(row);
+    }
+    return { thread, messages: messages.reverse(), hasMore: sizes.length > messages.length };
   });
 }
 
@@ -324,7 +406,8 @@ export async function uploadTarget(user: User, id: string, hash: string, tx?: Po
 }
 
 export async function saveMedia(user: User, id: string, hash: string, upload?: { mime: string; sizeBytes: number }) {
-  return store.transaction(async c => {
+  const target = await uploadTarget(user, id, hash);
+  return accountTransaction(target.waAccountId, async c => {
     // Uploads stream outside the transaction. Recheck ownership under lock before attaching the file.
     const current = await uploadTarget(user, id, hash, c);
     if (!upload) {

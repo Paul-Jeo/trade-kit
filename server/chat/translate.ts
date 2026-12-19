@@ -7,7 +7,7 @@ import { ApiError } from "../api-error.ts";
 import type { User } from "../auth.ts";
 import { store, workspaceId } from "../store.ts";
 import { callChatAiJson, chatOpenAIConfig } from "./ai-http.ts";
-import { accountOwner, listMessages } from "./store.ts";
+import { accountOwner, accountTransaction } from "./store.ts";
 
 type Context = { direction: string; text: string }[];
 type Translation = { translatedText: string; sourceLang: string; backTranslation?: string };
@@ -26,14 +26,20 @@ const toneInstructions = {
 };
 
 async function glossary(text: string, targetLang: string) {
-  const { glossary } = await store.glossary();
+  type Term = { source: string; text: string; language: string };
+  const { rows } = await store.pool.query<Term>(`SELECT term->>'source' AS source,term->>'text' AS text,term->>'language' AS language
+    FROM workspace_state w CROSS JOIN LATERAL jsonb_array_elements(w.data->'glossary') WITH ORDINALITY g(term,ord)
+    WHERE w.workspace_id=$1 AND term->>'scope'='term' AND ($2='zh' OR term->>'language'=$2)
+    AND jsonb_typeof(term->'source')='string' AND jsonb_typeof(term->'text')='string'
+    AND btrim(term->>'source')<>'' AND btrim(term->>'text')<>'' ORDER BY ord`, [workspaceId, targetLang]);
   const input = text.toLowerCase();
-  const matches = (term: { source: string; text: string }) =>
-    input.includes(term.source.toLowerCase()) || input.includes(term.text.toLowerCase());
-  return (glossary ?? [])
-    .filter(entry => entry.scope === "term" && validText(entry.source) && validText(entry.text)
-      && (targetLang === "zh" || entry.language === targetLang) && matches(entry))
-    .slice(0, 15).map(({ source, text, language }) => ({ source, text, language }));
+  const matches: Term[] = [];
+  for (const term of rows) {
+    if (!validText(term.source) || !validText(term.text)) continue;
+    if (input.includes(term.source.toLowerCase()) || input.includes(term.text.toLowerCase())) matches.push(term);
+    if (matches.length === 15) break;
+  }
+  return matches;
 }
 
 function validText(value: unknown): value is string {
@@ -52,13 +58,30 @@ function detectScript(text: string): ChatTargetLanguage {
 }
 
 const maxEntries = 4000;
+const maxBytes = 12 * 1024 * 1024;
+const maxOutputCharacters = 16_000;
 const ttlMs = 24 * 60 * 60 * 1000;
-const cache = new Map<string, { value: ChatTranslateResponse; expires: number }>();
+const cache = new Map<string, { value: ChatTranslateResponse; expires: number; bytes: number }>();
+let cacheBytes = 0;
+
+function evict(key: string) {
+  const entry = cache.get(key);
+  if (entry) {
+    cacheBytes -= entry.bytes;
+    cache.delete(key);
+  }
+}
+
+export function chatTranslationCacheStatsForTest() {
+  return { bytes: cacheBytes, entries: cache.size };
+}
+
 type Flight = { controller: AbortController; task: Promise<ChatTranslateResponse>; users: number; force: boolean };
 const flights = new Map<string, Flight>();
 
 export function clearChatTranslationCacheForTest() {
   cache.clear();
+  cacheBytes = 0;
   flights.clear();
 }
 
@@ -80,22 +103,23 @@ async function joinFlight(flight: Flight, signal?: AbortSignal) {
 function sharedTranslation(key: string, cacheable: boolean, force: boolean, signal: AbortSignal | undefined,
   run: (signal: AbortSignal) => Promise<ChatTranslateResponse>) {
   if (signal?.aborted) throw new ApiError(409, "已取消请求");
-  const saved = cache.get(key);
-  if (!force && saved) {
-    cache.delete(key);
-    if (saved.expires > Date.now()) {
-      cache.set(key, saved);
-      return { ...saved.value, cached: true, provider: "cache", latencyMs: 0 } satisfies ChatTranslateResponse;
-    }
-  }
   const running = flights.get(key);
   if (running && !running.controller.signal.aborted && (!force || running.force)) return joinFlight(running, signal);
+  const saved = cache.get(key);
+  if (saved && saved.expires <= Date.now()) evict(key);
+  else if (!force && saved) {
+    cache.delete(key);
+    cache.set(key, saved);
+    return { ...saved.value, cached: true, provider: "cache", latencyMs: 0 } satisfies ChatTranslateResponse;
+  }
   const controller = new AbortController();
   const task = run(controller.signal).then(value => {
     if (cacheable && !controller.signal.aborted && flights.get(key)?.controller === controller) {
-      cache.delete(key);
-      cache.set(key, { value: { ...value }, expires: Date.now() + ttlMs });
-      if (cache.size > maxEntries) cache.delete(cache.keys().next().value!);
+      const bytes = 256 + 2 * (key.length + JSON.stringify(value).length);
+      evict(key);
+      cache.set(key, { value: { ...value }, expires: Date.now() + ttlMs, bytes });
+      cacheBytes += bytes;
+      while (cache.size > maxEntries || cacheBytes > maxBytes) evict(cache.keys().next().value!);
     }
     return value;
   }).finally(() => {
@@ -106,7 +130,7 @@ function sharedTranslation(key: string, cacheable: boolean, force: boolean, sign
   return joinFlight(flight, signal);
 }
 
-async function translate(text: string, targetLang: string, context: Context, back: boolean,
+async function translate(userId: string, text: string, targetLang: string, context: Context, back: boolean,
   { tone = "standard", signal, force = false, messageId }: {
     tone?: ChatTranslateTone; signal?: AbortSignal; force?: boolean; messageId?: string;
   }): Promise<ChatTranslateResponse> {
@@ -115,6 +139,7 @@ async function translate(text: string, targetLang: string, context: Context, bac
     const fields = ["translatedText", "sourceLang"];
     if (back) fields.push("backTranslation");
     const { provider, data, latencyMs } = await callChatAiJson<Translation>({
+      userId,
       systemPrompt: instructions + toneInstructions[tone] + (back ? "另将译文回译成简洁中文，放入 backTranslation 供核对。" : ""),
       userPayload: { text, targetLang, ...(context.length ? { context } : {}), ...(terms.length ? { glossary: terms } : {}) },
       thinkingBudget: 0,
@@ -131,8 +156,8 @@ async function translate(text: string, targetLang: string, context: Context, bac
       },
       decode: value => {
         const sourceLang = validText(value?.sourceLang) ? value.sourceLang.trim().toLowerCase().split(/[-_]/, 1)[0] : "";
-        if (!validText(value?.translatedText) || !/^[a-z]{2,3}$/.test(sourceLang)
-          || (back && !validText(value.backTranslation))) throw new ApiError(502, "译文不完整，请重新翻译");
+        if (!validOutput(value?.translatedText) || !/^[a-z]{2,3}$/.test(sourceLang)
+          || (back && !validOutput(value.backTranslation))) throw new ApiError(502, "译文不完整或过长，请重新翻译");
         return { translatedText: value.translatedText, sourceLang, ...(back ? { backTranslation: value.backTranslation } : {}) };
       },
       signal,
@@ -159,12 +184,21 @@ function firstCharacters(text: string, count: number) {
   return text.slice(0, end);
 }
 
+function validOutput(text: unknown) {
+  return validText(text) && firstCharacters(text, maxOutputCharacters) === text;
+}
+
 function checkLength(text: string) {
   if (text.length > 4000 && firstCharacters(text, 4000) !== text) throw new ApiError(400, "一次最多翻译 4000 个字");
 }
 
+const placeholders = ["图片", "照片", "语音", "音频", "视频", "文件", "附件", "贴纸", "表情", "媒体", "涂鸦", "动图", "位置", "卡片",
+  "自动欢迎语", "已撤回", "image", "audio", "video", "file", "document", "sticker", "media", "ptt"].map(label => "[" + label + "]");
+const whitespace = " \t\r\n\f\v\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
+
 function hasText(text: string) {
-  return !!text.trim() && !/^\[(?:图片|照片|语音|音频|视频|文件|附件|贴纸|表情|媒体|涂鸦|动图|位置|卡片|自动欢迎语|已撤回|image|audio|video|file|document|sticker|media|ptt)\]$/i.test(text.trim());
+  const trimmed = text.trim();
+  return !!trimmed && !placeholders.includes(trimmed.toLowerCase());
 }
 
 type MessageRow = {
@@ -198,14 +232,14 @@ function savedTranslation(row: MessageRow, targetLang: string): ChatTranslateRes
 }
 
 export async function translateMessage(user: User,
-  { messageId: id, targetLang = "zh", force }: ChatTranslateInboundRequest): Promise<ChatTranslateResponse> {
+  { messageId: id, targetLang = "zh", force }: ChatTranslateInboundRequest, signal?: AbortSignal): Promise<ChatTranslateResponse> {
   const row = await message(user, id);
   if (!hasText(row.body_text)) throw new ApiError(400, "这条消息没有可翻译的文字");
   const saved = !force && savedTranslation(row, targetLang);
   if (saved) return saved;
   checkLength(row.body_text);
-  const result = await translate(row.body_text, targetLang, [], false, { messageId: id, force });
-  return store.transaction(async c => {
+  const result = await translate(user.id, row.body_text, targetLang, [], false, { messageId: id, force, signal });
+  return accountTransaction(row.wa_account_id, async c => {
     // Wait for any sync or reassignment before reading the latest body.
     await checkAccount(user, row.wa_account_id, c);
     const current = await message(user, id, c);
@@ -221,17 +255,32 @@ export async function translateMessage(user: User,
         WHERE workspace_id=$1 AND id=$2 AND detected_lang=''`, [workspaceId, current.thread_id, result.sourceLang]);
     }
     return result;
-  });
+  }, signal);
+}
+
+async function draftHistory(user: User, threadId: string) {
+  const { rows } = await store.pool.query<{ account: string; direction: string; text: string | null }>(`
+    SELECT a.id AS account,m.direction,left(m.body_text,1000) AS text
+    FROM chat_threads t JOIN wa_accounts a ON a.workspace_id=t.workspace_id AND a.id=t.wa_account_id
+    LEFT JOIN LATERAL (
+      SELECT id,direction,body_text,deleted_at,sent_at,created_at FROM chat_messages
+      WHERE workspace_id=t.workspace_id AND thread_id=t.id AND wa_account_id=a.id
+      ORDER BY sent_at DESC,created_at DESC,id DESC LIMIT 4
+    ) m ON m.deleted_at IS NULL AND lower(btrim(m.body_text,$4))<>ALL($5::text[])
+    WHERE t.workspace_id=$1 AND t.id=$2 AND a.status='active' AND ($3::uuid IS NULL OR a.member_id=$3)
+    ORDER BY m.sent_at,m.created_at,m.id`,
+    [workspaceId, threadId, accountOwner(user), whitespace, ["", ...placeholders]]);
+  if (!rows.length) throw new ApiError(404, "找不到会话");
+  const context = rows.flatMap(({ direction, text }) => text ? [{ direction, text }] : []);
+  return { account: rows[0].account, context };
 }
 
 export async function translateDraft(user: User, draft: ChatTranslateOutboundRequest, signal?: AbortSignal) {
   const { text, targetLang, threadId, includeBackTranslation } = draft;
   if (!text.trim()) throw new ApiError(400, "请先输入要翻译的文字");
   checkLength(text);
-  const history = threadId ? await listMessages(user, threadId, { offset: 0, limit: 4 }, "active") : undefined;
-  const context = (history?.messages ?? []).filter(item => !item.deletedAt && hasText(item.bodyText))
-    .map(item => ({ direction: item.direction, text: firstCharacters(item.bodyText, 1000) }));
-  const result = await translate(text, targetLang, context, includeBackTranslation !== false, { tone: draft.tone, signal });
-  if (history) await checkAccount(user, history.thread.waAccountId);
+  const history = threadId ? await draftHistory(user, threadId) : undefined;
+  const result = await translate(user.id, text, targetLang, history?.context ?? [], includeBackTranslation !== false, { tone: draft.tone, signal });
+  if (history) await checkAccount(user, history.account);
   return result;
 }

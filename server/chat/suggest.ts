@@ -5,7 +5,7 @@ import type {
   ChatSuggestionOption, ChatSuggestionRecord, ChatSuggestRequest, ChatThread,
 } from "../../src/chat-types.ts";
 import { languages } from "../../src/companies.ts";
-import { create, findSameName, ordersOf } from "../../src/customers.ts";
+import { create, findSameName } from "../../src/customers.ts";
 import { orderPath, orderRecordView } from "../../src/documents.ts";
 import { money, totals, type Customer, type Data, type Quote } from "../../src/domain.ts";
 import { orderStage } from "../../src/orders/stage.ts";
@@ -14,7 +14,7 @@ import type { User } from "../auth.ts";
 import { store, workspaceId } from "../store.ts";
 import { validateData } from "../validation.ts";
 import { callChatAiJson } from "./ai-http.ts";
-import { accountOwner, lockedThread } from "./store.ts";
+import { accountOwner, accountTransaction, lockedThread, threadTransaction } from "./store.ts";
 
 type Thread = Omit<ChatThread, "customer" | "customerCandidates">;
 const suggestionFields = `id,thread_id AS "threadId",trigger_message_id AS "triggerMessageId",
@@ -37,27 +37,54 @@ function recentOrder(q: Quote) {
   return { summary, products: scheme.products };
 }
 
-async function businessContext(thread: Thread) {
-  // state() overlays individually saved quote revisions on the workspace snapshot.
-  const { data }: { data: Data | null } = await store.state();
-  const active = data?.customers?.filter(item => !item.disabled) ?? [];
-  const customer = active.find(item => item.id === thread.customerId);
-  const orders = customer && data ? ordersOf(data, customer.id)
-    .sort((a, b) => b.updated.localeCompare(a.updated)).slice(0, 3).map(recentOrder) : [];
-  return { customer, active, orders, glossary: data?.glossary ?? [] };
+async function businessContext(thread: Thread, forSuggestion = false) {
+  const phone = forSuggestion ? "" : normalizePhone(thread.peerPhone);
+  type Context = {
+    customer: Customer | null; candidates: ChatCustomer[] | null; orders: Quote[] | null;
+    glossary: { source: string; text: string; language: string }[] | null;
+  };
+  // One snapshot, including PATCH revisions and legacy workspace-only orders.
+  const { rows } = await store.pool.query<Context>(`
+    SELECT linked.customer,
+      CASE WHEN linked.customer IS NULL AND $3<>'' THEN ARRAY(
+        SELECT jsonb_build_object('id',c->>'id','name',c->>'name','phone',c->>'phone','contact',c->>'contact')
+        FROM jsonb_array_elements(w.data->'customers') c
+        WHERE c->>'disabled' IS DISTINCT FROM 'true'
+          AND regexp_replace(regexp_replace(c->>'phone','[^0-9]','','g'),'^00','')=$3
+      ) END AS candidates,
+      CASE WHEN linked.customer IS NOT NULL THEN ARRAY(
+        SELECT COALESCE((r.data-'updated'-'previewRevision')||h.metadata,item.value)
+        FROM jsonb_array_elements(w.data->'quotes') WITH ORDINALITY item(value,ord)
+        LEFT JOIN quote_heads h ON h.workspace_id=w.workspace_id AND h.quote_id=item.value->>'id'
+        LEFT JOIN quote_revisions r ON r.workspace_id=h.workspace_id AND r.quote_id=h.quote_id AND r.revision=h.revision
+        WHERE COALESCE(r.data,item.value)->>'docType'='order'
+          AND COALESCE(r.data,item.value)#>>'{doc,customerPick,customerId}'=$2
+        ORDER BY (CASE WHEN r.data IS NULL THEN item.value ELSE h.metadata END)->>'updated' DESC NULLS LAST,item.ord
+        LIMIT 3
+      ) END AS orders,
+      CASE WHEN $4 THEN ARRAY(
+        SELECT jsonb_build_object('source',term->>'source','text',term->>'text','language',term->>'language')
+        FROM jsonb_array_elements(w.data->'glossary') term
+        WHERE term->>'scope'='term' AND btrim(term->>'source')<>'' AND btrim(term->>'text')<>''
+      ) END AS glossary
+    FROM workspace_state w LEFT JOIN LATERAL (
+      SELECT c AS customer FROM jsonb_array_elements(w.data->'customers') c
+      WHERE c->>'id'=$2 AND c->>'disabled' IS DISTINCT FROM 'true' LIMIT 1
+    ) linked ON true WHERE w.workspace_id=$1`, [workspaceId, thread.customerId, phone, forSuggestion]);
+  const row = rows[0];
+  return { customer: row?.customer, candidates: row?.candidates ?? [], orders: (row?.orders ?? []).map(recentOrder),
+    glossary: row?.glossary ?? [] };
 }
 
 export async function customerContext(user: User, threadId: string): Promise<ChatCustomerContextResponse> {
-  const { thread, recentSuggestions } = await store.transaction(async c => {
+  const { thread, recentSuggestions } = await threadTransaction(threadId, async c => {
     const thread = await lockedThread(c, user, threadId);
     const { rows } = await c.query<ChatSuggestionRecord>(`SELECT ${suggestionFields} FROM chat_ai_suggestions
       WHERE workspace_id=$1 AND thread_id=$2 AND wa_account_id=$3 ORDER BY created_at DESC,id DESC LIMIT 5`,
       [workspaceId, threadId, thread.waAccountId]);
     return { thread, recentSuggestions: rows };
   });
-  const { customer, active, orders } = await businessContext(thread);
-  const phone = normalizePhone(thread.peerPhone);
-  const candidates = !customer && phone ? active.filter(item => normalizePhone(item.phone) === phone).map(basicCustomer) : [];
+  const { customer, candidates, orders } = await businessContext(thread);
   const linkedCustomer = customer ? {
     ...basicCustomer(customer), email: customer.email, address: customer.address, registration: customer.registration,
     currency: customer.currency ?? "", language: customer.language ?? "", note: customer.note,
@@ -69,7 +96,7 @@ export async function customerContext(user: User, threadId: string): Promise<Cha
 export async function quickCustomer(user: User, threadId: string, input: ChatQuickCreateCustomerRequest) {
   const language = languages.find(code => code === input.language);
   if (input.language && !language) throw new ApiError(400, "客户常用语言无效");
-  return store.transaction(async c => {
+  return threadTransaction(threadId, async c => {
     const thread = await lockedThread(c, user, threadId, "update");
     const { rows } = await c.query<{ data: Data | null }>(
       "SELECT data FROM workspace_state WHERE workspace_id=$1 FOR UPDATE", [workspaceId]);
@@ -130,57 +157,75 @@ function checkedSuggestions(value: unknown): ChatSuggestionOption[] {
 }
 
 const foreign = (code: string) => code !== "zh" && Object.hasOwn(CHAT_TARGET_LANGUAGES, code);
-type Message = { id: string; direction: string; sentAt: Date; text: string };
+type Message = { id: string; direction: string; sentAt: Date; text: string; version: string };
 const placeholder = String.raw`^\s*(\[(图片|照片|语音|音频|视频|文件|附件|贴纸|表情|媒体|自动欢迎语|已撤回|image|audio|video|file|document|sticker|media|ptt)\]\s*)?$`;
 
-export async function suggest(user: User, { threadId, targetLang, userIntent = "" }: ChatSuggestRequest) {
+const recentMessages = `SELECT id,direction,sent_at AS "sentAt",left(body_text,800) AS text,
+    md5(body_text) || COALESCE(edited_at::text,'') AS version
+  FROM chat_messages WHERE workspace_id=$1 AND thread_id=$2 AND wa_account_id=$3 AND deleted_at IS NULL
+  AND body_text !~* $4 ORDER BY sent_at DESC,created_at DESC,id DESC LIMIT $5`;
+
+export async function suggest(user: User, { threadId, targetLang, userIntent = "" }: ChatSuggestRequest, signal?: AbortSignal) {
   if (targetLang !== undefined && !foreign(targetLang)) throw new ApiError(400, "请选择支持的外语");
-  const { thread, messages } = await store.transaction(async c => {
+  signal?.throwIfAborted();
+  const { thread, messages } = await threadTransaction(threadId, async c => {
     const thread = await lockedThread(c, user, threadId);
-    const { rows } = await c.query<Message>(`SELECT id,direction,sent_at AS "sentAt",left(body_text,800) AS text
-      FROM chat_messages WHERE workspace_id=$1 AND thread_id=$2 AND wa_account_id=$3 AND deleted_at IS NULL
-      AND body_text !~* $4 ORDER BY sent_at DESC,created_at DESC,id DESC LIMIT 20`,
-      [workspaceId, threadId, thread.waAccountId, placeholder]);
+    const { rows } = await c.query<Message>(recentMessages, [workspaceId, threadId, thread.waAccountId, placeholder, 20]);
     return { thread, messages: rows.reverse() };
   });
-  const { customer, orders, glossary } = await businessContext(thread);
+  signal?.throwIfAborted();
+  const { customer, orders, glossary } = await businessContext(thread, true);
   const language = targetLang ?? [thread.detectedLang, customer?.language ?? ""].find(foreign) ?? "en";
   const recentOrders = orders.map(({ summary, products }) => ({
-    number: summary.number, docType: summary.docType, stage: summary.stage, currency: summary.currency, total: summary.total,
-    updated: summary.updated, products: products.map(({ name, quantity, unit, price }) => ({ name, quantity, unit, price })),
+    docType: summary.docType, stage: summary.stage, currency: summary.currency, total: summary.total,
+    products: products.slice(0, 20).map(({ name, quantity, unit, price }) => ({ name, quantity, unit, price })),
   }));
   const search = [userIntent, ...messages.map(m => m.text), ...recentOrders.flatMap(q => q.products.map(p => p.name))]
     .join("\n").toLowerCase();
-  const terms = glossary.filter(term => term.scope === "term" && term.language === language
+  const terms = glossary.filter(term => term.language === language
     && term.source.trim() && term.text.trim()
     && (search.includes(term.source.toLowerCase()) || search.includes(term.text.toLowerCase())))
     .slice(0, 40).map(({ source, text, language }) => ({ source, text, language }));
+  const userPayload = {
+    userIntent, targetLang: language, messages: messages.map(({ direction, sentAt, text }) => ({ direction, sentAt, text })),
+    customer: customer ? { language: customer.language, currency: customer.currency } : null,
+    recentOrders, glossary: terms,
+  };
+  if (Buffer.byteLength(JSON.stringify(userPayload)) > 64 * 1024) throw new ApiError(413, "建议上下文超过 64KiB，请精简后重试");
   const { data, provider } = await callChatAiJson<{ suggestions: ChatSuggestionOption[] }>({
-    systemPrompt, schema,
+    systemPrompt, schema, userPayload, signal, userId: user.id,
     decode: value => ({ suggestions: checkedSuggestions(value?.suggestions) }),
-    userPayload: {
-      userIntent, targetLang: language, messages: messages.map(({ direction, sentAt, text }) => ({ direction, sentAt, text })),
-      customer: customer ? { name: customer.name, contact: customer.contact, language: customer.language,
-        currency: customer.currency, note: customer.note } : null,
-      recentOrders, glossary: terms,
-    },
   });
-  return store.transaction(async c => {
+  return accountTransaction(thread.waAccountId, async c => {
     const current = await lockedThread(c, user, threadId);
-    if (current.waAccountId !== thread.waAccountId || current.customerId !== thread.customerId) {
+    if (current.waAccountId !== thread.waAccountId || current.customerId !== thread.customerId || current.memberId !== thread.memberId) {
       throw new ApiError(409, "会话关联已更改，请重新生成");
     }
+    const actor = await c.query("SELECT 1 FROM members WHERE workspace_id=$1 AND id=$2 AND role=$3 FOR SHARE",
+      [workspaceId, user.id, user.role]);
+    if (!actor.rowCount) throw new ApiError(403, "成员权限已变更，请重新登录");
+    const trigger = messages.at(-1);
+    const latest = (await c.query<Message>(recentMessages + " FOR SHARE",
+      [workspaceId, threadId, thread.waAccountId, placeholder, 1])).rows[0];
+    if (latest?.id !== trigger?.id || latest?.version !== trigger?.version || latest?.sentAt.getTime() !== trigger?.sentAt.getTime()) {
+      throw new ApiError(409, "最新消息已变化，请重新生成");
+    }
+    signal?.throwIfAborted();
     const { rows } = await c.query<ChatSuggestionRecord>(`INSERT INTO chat_ai_suggestions
       (id,workspace_id,thread_id,wa_account_id,trigger_message_id,member_id,user_intent,target_lang,suggestions,provider)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING ${suggestionFields}`,
-      [randomUUID(), workspaceId, threadId, thread.waAccountId, messages.at(-1)?.id ?? null, user.id,
+      [randomUUID(), workspaceId, threadId, thread.waAccountId, trigger?.id ?? null, user.id,
         userIntent, language, JSON.stringify(data.suggestions), provider]);
+    signal?.throwIfAborted();
     return rows[0];
-  });
+  }, signal);
 }
 
 export async function adoptSuggestion(user: User, id: string, adoptedIndex: unknown) {
-  return store.transaction(async c => {
+  const target = await store.pool.query<{ wa_account_id: string }>(
+    "SELECT wa_account_id FROM chat_ai_suggestions WHERE workspace_id=$1 AND id=$2", [workspaceId, id]);
+  if (!target.rowCount) throw new ApiError(404, "找不到回复建议");
+  return accountTransaction(target.rows[0].wa_account_id, async c => {
     const { rows } = await c.query<{ count: number }>(`SELECT jsonb_array_length(s.suggestions) AS count
       FROM chat_ai_suggestions s JOIN wa_accounts a ON a.id=s.wa_account_id AND a.workspace_id=s.workspace_id
       WHERE s.workspace_id=$1 AND s.id=$2 AND a.status='active' AND ($3::uuid IS NULL OR a.member_id=$3)
