@@ -52,13 +52,15 @@ test("chat customer context and suggestions use an isolated database and offline
     const content = JSON.stringify(answer);
     if (req.url === "/v1/chat/completions") {
       fast.push(data);
-      res.writeHead(fastStatus).end(JSON.stringify({ choices: [{ finish_reason: finishReason, message: { content: fastReply } }] }));
+      res.writeHead(fastStatus).end(JSON.stringify({ choices: [{ finish_reason: finishReason, message: { content: fastReply } }],
+        usage: { prompt_tokens: 500, prompt_tokens_details: { cached_tokens: 400 } } }));
       return;
     }
     prompts.push({ url: req.url, system: data.systemInstruction.parts[0].text, user: data.contents[0].parts[0].text });
     if (onDisconnect) res.once("close", onDisconnect);
     await onCall?.();
-    res.writeHead(status).end(JSON.stringify({ candidates: [{ content: { parts: [{ text: content }] } }] }));
+    res.writeHead(status).end(JSON.stringify({ candidates: [{ content: { parts: [{ text: content }] } }],
+      usageMetadata: { promptTokenCount: 600, cachedContentTokenCount: 450 } }));
   });
   t.after(async () => {
     process.env = env;
@@ -387,6 +389,9 @@ test("chat customer context and suggestions use an isolated database and offline
       assert.equal(fast.length, 0);
       const requestFast = async () => (await chat("suggest", a, { threadId, userIntent })).suggestion;
       assert.equal((await requestFast()).provider, "qwen");
+      const metrics = (await chat(context(threadId), a)).recentSuggestions[0].metadata.metrics;
+      assert.equal(metrics.promptTokens, 500);
+      assert.equal(metrics.cachedTokens, 400);
       assert.equal(prompts.length, gemini);
       assert.equal(fast[0].model, "qwen3.7-flash");
       assert.deepEqual(fast[0].response_format, { type: "json_object" });
@@ -464,6 +469,117 @@ test("chat customer context and suggestions use an isolated database and offline
       assert.deepEqual(recentSuggestions.map((item: { id: string }) => item.id), ids.slice(-5).reverse());
       await chat("suggest", a, { threadId });
       assert.equal((await store.pool.query("SELECT * FROM translation_budgets")).rowCount, 0);
+    });
+
+    await t.test("AI header inference sees at most ten rows and cannot supply prices", async () => {
+      const preview = async (header: string, useAiDistill: boolean) => {
+        const textContent = [header, ...Array.from({ length: 14 }, (_, i) => "Model" + i + "\t" + (i + 10))].join("\n");
+        const res = await request("kb/imports/preview", a, { companyId: "tables", useAiDistill,
+          files: [{ relativePath: "cost.tsv", filename: "cost.tsv", textContent, sizeBytes: textContent.length }] });
+        assert.equal(res.status, 200);
+        return (await res.json()).run;
+      };
+      const before = prompts.length;
+      assert.equal((await preview("型号\t单价", true)).proposedDiff.quotes.length, 14);
+      assert.equal((await preview("Ref\tAmount", false)).sourceFiles[0].status, "failed");
+      assert.equal(prompts.length, before);
+      answer = { headerRow: 0, columns: { model: 0, costPrice: 1 }, costPrice: 999 };
+      try {
+        const { proposedDiff } = await preview("Ref\tAmount", true);
+        assert.equal(prompts.length, before + 1);
+        assert.equal(JSON.parse(prompts.at(-1)!.user).rows.length, 10);
+        assert.equal(proposedDiff.quotes.length, 14);
+        assert.equal(proposedDiff.quotes.at(-1).costPrice, 23);
+      } finally {
+        answer = { suggestions: options };
+      }
+    });
+
+    await t.test("company guard, prefix cache, indexed recall, deep strategies and single keyword expansion", async () => {
+      const { cookie } = await login("knowledge", admin, "admin");
+      const companyId = "knowledge";
+      const input = { threadId, companyId };
+      for (const patch of [{ companyId: "x".repeat(129) }, { companyId: 1 }, { deepMode: 1 }, { forceTakeover: "yes" }]) {
+        await chat("suggest", cookie, { ...input, ...patch }, 400);
+      }
+      const kb = async (path: string, body: object, method = "POST") => {
+        const res = await fetch(base + "/api/kb/" + path + "?companyId=" + companyId, {
+          method, headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body),
+        });
+        assert.equal(res.status, 200);
+        return res.json();
+      };
+      await kb("company", { guardConfig: { colleagueNames: ["David"], banTerms: ["sample"] } }, "PATCH");
+      await kb("quotes", { brand: "晶澳", model: "JAM66", spec: "590W", costPrice: 670 });
+      const { asset } = await kb("assets", { filename: "brochure.jpg", sendPolicy: "allow", title: "晶澳" });
+      const forbidden = (await kb("assets", { filename: "internal.jpg", sendPolicy: "forbidden" })).asset;
+      await store.pool.query("INSERT INTO crm_profiles(workspace_id,customer_id) VALUES ($1,$2)", [workspaceId, customer.id]);
+      await store.pool.query(`INSERT INTO crm_opportunities(workspace_id,id,customer_id,title,is_primary,stage,status)
+        VALUES ($1,'opp',$2,'lead',true,'S3','open')`, [workspaceId, customer.id]);
+      const sync = (bodyText: string, n: number) => chat("sync", a, { waAccountId: account.id, messages: [{
+        peerJid, externalMsgId: "kb-" + n, bodyText, sentAt: new Date(Date.now() - 5000 + n * 1000).toISOString(),
+        dir: n ? "in" : "out", rawMeta: n ? {} : { senderName: "David" },
+      }] });
+      await sync("[图片]", 0);
+      await sync("JA Solar 590W price for 800 pcs?", 1);
+      const before = prompts.length;
+      const { suggestion: guard } = await chat("suggest", cookie, input);
+      assert.equal(prompts.length, before);
+      assert.equal(guard.provider, "guard");
+      assert.deepEqual(guard.suggestions, []);
+      assert.equal(guard.metadata.blocked.colleagueName, "David");
+      const draft = { suggestions: [{ ...options[0], foreignText: "**Which size** — please?",
+        lines: [{ foreignText: "**Which size**", chineseMeaning: "尺寸" }] }, options[1]],
+        recommendedAssetIds: [asset.id, forbidden.id, "internal.jpg", "missing"], cardId: "C01-03", cardTitle: "询盘",
+        diagnosis: "询价", citations: [{ tier: "quote", label: "590W", detail: "$101" }], unverifiedItems: ["库存"] };
+      answer = draft;
+      const takeover = { ...input, forceTakeover: true };
+      const { suggestion } = await chat("suggest", cookie, takeover);
+      const first = prompts.at(-1)!;
+      const payload = JSON.parse(first.user);
+      assert.equal(payload.matchedQuotes[0].computedUsd, 101);
+      assert.equal(payload.crmStage, "S3");
+      assert.equal(payload.deepCards, undefined);
+      assert.doesNotMatch(first.system + first.user, /internal.jpg/);
+      assert.equal(suggestion.suggestions[0].foreignText, "Which size, please?");
+      assert.equal(suggestion.suggestions[0].lines[0].foreignText, "Which size");
+      const meta = suggestion.metadata;
+      assert.equal(meta.metrics.cachedTokens, 450);
+      assert.equal(meta.metrics.promptTokens, 600);
+      assert.equal(meta.metrics.toolFallbackUsed, false);
+      assert.equal(meta.metrics.prefixMode, "inline");
+      assert.equal(meta.cardTitle, draft.cardTitle);
+      assert.equal(meta.diagnosis, draft.diagnosis);
+      assert.deepEqual(meta.citations, draft.citations);
+      assert.deepEqual(meta.unverifiedItems, draft.unverifiedItems);
+      assert.deepEqual(meta.recommendedAssets.map((a: { id: string }) => a.id), [asset.id]);
+      assert.match(meta.postCheckWarnings.join(" "), /sample/);
+      assert.deepEqual((await chat(context(threadId), cookie)).recentSuggestions[0].metadata, meta);
+      await chat("suggest", cookie, { ...takeover, deepMode: true });
+      assert.equal(prompts.at(-1)!.system, first.system);
+      const cards = JSON.parse(prompts.at(-1)!.user).deepCards;
+      assert.ok(cards.length > 0 && cards.length <= 2 && cards[0].body.length > 100);
+      await kb("entries", { kind: "fact", topic: "晶澳", title: "质保", content: "质保期限待核实".repeat(4000) });
+      const { suggestion: indexed } = await chat("suggest", cookie, takeover);
+      assert.equal(indexed.metadata.metrics.prefixMode, "indexed");
+      const tail = JSON.parse(prompts.at(-1)!.user);
+      assert.ok(Buffer.byteLength(prompts.at(-1)!.user) <= 65536);
+      assert.match(indexed.metadata.postCheckWarnings.join(" "), /核对知识库原文/);
+      assert.equal(tail.matchedFacts[0].title, "质保");
+      assert.equal(tail.matchedAssets[0].id, asset.id);
+      await sync("precio por 9999?", 2);
+      const countBefore = prompts.length;
+      answer = { keywords: ["晶澳", "590W"] };
+      onCall = async () => { answer = draft; };
+      try {
+        const { suggestion: expanded } = await chat("suggest", cookie, takeover);
+        assert.equal(prompts.length, countBefore + 2);
+        assert.equal(expanded.metadata.metrics.toolFallbackUsed, true);
+        assert.equal(JSON.parse(prompts.at(-1)!.user).matchedQuotes[0].model, "JAM66");
+      } finally {
+        answer = { suggestions: options };
+        onCall = undefined;
+      }
     });
   } finally {
     await app.close();

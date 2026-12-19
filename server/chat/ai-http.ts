@@ -166,6 +166,7 @@ export async function postJsonThroughProxy(url: string, options: PostOptions): P
 
 type ChatAiRequest<T> = {
   userId?: string;
+  singleAttempt?: boolean;
   systemPrompt: string;
   userPayload: unknown;
   schema?: object;
@@ -194,7 +195,13 @@ function result<T>(response: Result, provider: Provider, startedAt: number,
     if (typeof content !== "string") throw new InvalidResponse();
     const raw: T = fromText ? fromText(content) : JSON.parse(content);
     const data = decode ? decode(raw) : raw;
-    return { data, provider, latencyMs: Math.max(1, Math.round(performance.now() - startedAt)) };
+    const prompt = gemini ? envelope.usageMetadata?.promptTokenCount : envelope.usage?.prompt_tokens;
+    const cached = gemini ? envelope.usageMetadata?.cachedContentTokenCount : envelope.usage?.prompt_tokens_details?.cached_tokens;
+    const usage: { promptTokens?: number; cachedTokens?: number } = {};
+    if (Number.isSafeInteger(prompt) && prompt >= 0) usage.promptTokens = prompt;
+    if (Number.isSafeInteger(cached) && cached >= 0) usage.cachedTokens = cached;
+    return { data, provider, latencyMs: Math.max(1, Math.round(performance.now() - startedAt)),
+      ...(Object.keys(usage).length ? { usage } : {}) };
   } catch (error) {
     throw new InvalidResponse(error instanceof ApiError ? error.message : undefined);
   }
@@ -236,10 +243,10 @@ export async function callChatAiJson<T>(request: ChatAiRequest<T>) {
 }
 
 async function generateReply<T>({ systemPrompt, userPayload, schema, thinkingBudget,
-  translation, decode }: ChatAiRequest<T>, signal: AbortSignal) {
+  translation, decode, singleAttempt }: ChatAiRequest<T>, signal: AbortSignal) {
   let attempts = 0;
   const attempt = () => {
-    if (++attempts > 4) throw new Unavailable();
+    if (++attempts > (singleAttempt ? 1 : 4)) throw new Unavailable();
   };
   const config = translation ? translation.config : await chatOpenAIConfig();
   signal.throwIfAborted();
@@ -256,7 +263,7 @@ async function generateReply<T>({ systemPrompt, userPayload, schema, thinkingBud
       }, signal, attempt);
       return result(response, /^qwen/i.test(model) ? "qwen" : "openai", startedAt, decode, plain?.fromText);
     } catch (error) {
-      if (signal?.aborted || !(error instanceof Unavailable || error instanceof InvalidResponse)) throw error;
+      if (singleAttempt || signal?.aborted || !(error instanceof Unavailable || error instanceof InvalidResponse)) throw error;
       failure = error;
     }
   }

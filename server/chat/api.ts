@@ -80,10 +80,14 @@ function quickCustomerInput(data: Record<string, unknown>) {
 }
 
 function suggestionInput(data: Record<string, unknown>) {
-  if (Object.keys(data).some(k => !["threadId", "userIntent", "targetLang"].includes(k))) invalid();
+  if (Object.keys(data).some(k => !["threadId", "userIntent", "targetLang", "companyId", "deepMode", "forceTakeover"].includes(k))) invalid();
+  const { deepMode, forceTakeover } = data;
+  if (deepMode !== undefined && typeof deepMode !== "boolean") invalid();
+  if (forceTakeover !== undefined && typeof forceTakeover !== "boolean") invalid();
+  const companyId = data.companyId === undefined ? undefined : text(data.companyId, 128).trim() || invalid();
   const userIntent = data.userIntent === undefined ? "" : text(data.userIntent, 16 * 1024);
   if ([...userIntent].length > 1000) throw new ApiError(400, "回复意图最多 1000 个字");
-  return { threadId: uuid(data.threadId), userIntent,
+  return { threadId: uuid(data.threadId), userIntent, companyId, deepMode, forceTakeover,
     targetLang: data.targetLang === undefined ? undefined : text(data.targetLang) };
 }
 
