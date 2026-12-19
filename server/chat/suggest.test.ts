@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -38,6 +38,7 @@ test("chat customer context and suggestions use an isolated database and offline
   let status = 200;
   let answer: unknown = { suggestions: options };
   let onCall: (() => Promise<void>) | undefined;
+  let onDisconnect: (() => void) | undefined;
   const prompts: { url?: string; system: string; user: string }[] = [];
   let fastStatus = 200;
   let finishReason = "stop";
@@ -55,6 +56,7 @@ test("chat customer context and suggestions use an isolated database and offline
       return;
     }
     prompts.push({ url: req.url, system: data.systemInstruction.parts[0].text, user: data.contents[0].parts[0].text });
+    if (onDisconnect) res.once("close", onDisconnect);
     await onCall?.();
     res.writeHead(status).end(JSON.stringify({ candidates: [{ content: { parts: [{ text: content }] } }] }));
   });
@@ -202,8 +204,10 @@ test("chat customer context and suggestions use an isolated database and offline
     patched.schemes[0].products[0].price = "2";
     patched.revision++;
     await store.patchQuote(patched.id, 1, patched, "admin");
+    const stateReads = t.mock.method(store, "state");
     await t.test("context uses latest quote revisions, quotation and PI rules, then degrades to phone candidates", async () => {
       const result = await chat(context(threadId), admin);
+      assert.equal(stateReads.mock.callCount(), 0);
       assert.equal(result.threadId, threadId);
       assert.deepEqual(result.candidates, []);
       assert.deepEqual(result.recentSuggestions, []);
@@ -234,6 +238,26 @@ test("chat customer context and suggestions use an isolated database and offline
     });
 
     const matchingTerms = data.glossary.slice(2).map(({ source, text, language }) => ({ source, text, language }));
+    await t.test("metadata overrides revision dates, ties retain workspace order and headless orders still participate", async () => {
+      const legacy = { ...data.quotes[0], id: "legacy-order", updated: "2031-01-01" };
+      const ids = [data.quotes[1].id, data.quotes[3].id];
+      const original = await store.pool.query("SELECT quote_id,metadata FROM quote_heads WHERE workspace_id=$1 AND quote_id=ANY($2)",
+        [workspaceId, ids]);
+      try {
+        await store.pool.query("UPDATE quote_heads SET metadata=metadata||$3::jsonb WHERE workspace_id=$1 AND quote_id=ANY($2)",
+          [workspaceId, ids, { updated: "2030-01-01" }]);
+        await store.pool.query("UPDATE workspace_state SET data=data||$2::jsonb WHERE workspace_id=$1",
+          [workspaceId, { quotes: [...data.quotes, legacy] }]);
+        const orders: ChatOrderSummary[] = (await chat(context(threadId), a)).linkedCustomer.recentOrders;
+        assert.deepEqual(orders.map(q => q.id), [legacy.id, ...ids]);
+        assert.deepEqual(orders.map(q => q.updated), [legacy.updated, "2030-01-01", "2030-01-01"]);
+      } finally {
+        await store.pool.query("UPDATE workspace_state SET data=data||$2::jsonb WHERE workspace_id=$1", [workspaceId, { quotes: data.quotes }]);
+        for (const row of original.rows) await store.pool.query(
+          "UPDATE quote_heads SET metadata=$3 WHERE workspace_id=$1 AND quote_id=$2", [workspaceId, row.quote_id, row.metadata]);
+      }
+    });
+
     const userIntent = "intent-injection " + matchingTerms.map(item => item.source).join(" ");
     await t.test("only bounded user JSON reaches the proxy, exact options and actor persist without sending", async () => {
       const { suggestion } = await chat("suggest", a, { threadId, userIntent });
@@ -250,7 +274,11 @@ test("chat customer context and suggestions use an isolated database and offline
       assert.doesNotMatch(prompt.user, /撤回内容|secret|test@example|123456|cut/);
       const payload = JSON.parse(prompt.user);
       assert.equal(payload.userIntent, userIntent);
-      assert.equal(payload.customer.note, input.note);
+      assert.deepEqual(payload.customer, { language: "vi", currency: "USD" });
+      assert.doesNotMatch(prompt.user, /note-injection|Sam|Buyer/);
+      assert.deepEqual(Object.keys(payload.recentOrders[0]).sort(), ["currency", "docType", "products", "stage", "total"]);
+      assert.ok(Buffer.byteLength(prompt.user) <= 65536);
+      assert.equal(stateReads.mock.callCount(), 0);
       assert.equal(payload.messages.length, 20);
       assert.deepEqual(payload.messages[0], { text: "line 2", direction: "out", sentAt: messages[2].sentAt });
       assert.equal(payload.messages.at(-2).text, boxes);
@@ -383,6 +411,46 @@ test("chat customer context and suggestions use an isolated database and offline
       delete process.env.QUOTE_CHAT_OPENAI_API_KEY;
       delete process.env.QUOTE_CHAT_OPENAI_BASE_URL;
       delete process.env.QUOTE_CHAT_SUGGEST_MODEL;
+    });
+
+    await t.test("aborting a suggestion closes the upstream socket without saving", async () => {
+      const { cookie } = await login("cancel", admin, "admin");
+      const before = await count();
+      const events = new EventEmitter();
+      onCall = async () => { events.emit("start"); await once(events, "release"); };
+      onDisconnect = () => events.emit("closed");
+      const controller = new AbortController();
+      try {
+        const result = fetch(base + "/api/chat/suggest", { method: "POST", signal: controller.signal,
+          headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ threadId }) });
+        await once(events, "start", { signal: AbortSignal.timeout(3000) });
+        const closed = once(events, "closed", { signal: AbortSignal.timeout(3000) });
+        controller.abort();
+        await assert.rejects(result, { name: "AbortError" });
+        await closed;
+        assert.equal(await count(), before);
+      } finally {
+        events.emit("release");
+        onCall = onDisconnect = undefined;
+      }
+    });
+
+    await t.test("editing or withdrawing the trigger while generating invalidates the reply", async () => {
+      const { cookie } = await login("edit", admin, "admin");
+      const before = await count();
+      const trigger = { ...messages[21], peerJid: "other@wa", externalMsgId: "trigger", bodyText: "a".repeat(900) };
+      const sync = (change: object) => chat("sync", a, { waAccountId: account.id, messages: [{ ...trigger, ...change }] });
+      await sync({});
+      const { thread } = await chat("threads/lookup?accountId=" + account.id + "&peerJid=other@wa", a);
+      try {
+        for (const change of [{ bodyText: trigger.bodyText + "!" }, { deletedAt: trigger.sentAt }]) {
+          onCall = async () => { await sync(change); };
+          await chat("suggest", cookie, { threadId: thread.id }, 409);
+        }
+        assert.equal(await count(), before);
+      } finally {
+        onCall = undefined;
+      }
     });
 
     await t.test("30 suggestions per minute per user, history limited to five and no document budget", async () => {

@@ -180,11 +180,17 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       assert.equal((await records())[5].detected_lang, "en");
     });
 
-    await t.test("draft uses just four recent messages and scoped glossary as data, no persistence", async () => {
+    await t.test("draft uses just four recent messages and scoped glossary as data, no persistence", async t => {
       await store.pool.query("UPDATE workspace_state SET data=$2 WHERE workspace_id=$1", [workspaceId, { glossary }]);
       const before = await records();
+      const queries = t.mock.method(store.pool, "query");
+      const transactions = t.mock.method(store, "transaction");
       answer = { translatedText: "Please quote for bottle caps", sourceLang: "zh-CN", backTranslation: "请报瓶盖价格" };
       const result = await translate(a, { ...draft, threadId });
+      const sql = queries.mock.calls.map(call => String(call.arguments[0])).join("\n");
+      assert.match(sql, /chat_messages[^;]*LIMIT 4/);
+      assert.doesNotMatch(sql, /customers|chat_media|chat_message_revisions/);
+      assert.equal(transactions.mock.callCount(), 0);
       assert.equal(result.sourceLang, "zh");
       assert.equal(result.backTranslation, answer.backTranslation);
       const prompt = prompts.at(-1)!;
@@ -421,8 +427,13 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       const vietnamese = await translate(a, incoming);
       assert.equal(vietnamese.translatedText, general);
       assert.equal(vietnamese.sourceLang, "vi");
+      const { chatTranslationCacheStatsForTest: stats } = await import("./translate.ts");
+      const previous = stats();
       general = "瓶盖的价格";
-      assert.equal((await translate(a, { ...incoming, force: true })).translatedText, general);
+      const replacement = await translate(a, { ...incoming, force: true });
+      assert.equal(replacement.translatedText, general);
+      assert.equal(stats().entries, previous.entries);
+      assert.equal(stats().bytes, previous.bytes + 2 * (JSON.stringify(replacement).length - JSON.stringify(vietnamese).length));
       await changeMessage(4, "Giá nắp chai");
       const refreshed = await translate(a, { ...message, messageId: rows[4].id });
       assert.equal(refreshed.provider, "cache");
@@ -486,6 +497,21 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       await translate(a, { ...contextual, text: "明天出货" }, 404);
       await request(approval, admin, { status: "active", memberId: aId });
       assert.equal((await store.pool.query("SELECT * FROM translation_budgets")).rowCount, 0);
+    });
+
+    await t.test("context filters only after selecting four, before truncation, and Chinese matches across languages", async () => {
+      const peerJid = "draft-context@wa";
+      const prefix = "[图片]".padEnd(1000);
+      const lines = ["old", prefix + "real text", "withdrawn", "[FILE]", "NẮP CHAI"];
+      await sync(lines.map((bodyText, i) => ({ ...input[i], peerJid, bodyText, sentAt: `2030-01-01T00:00:0${i}Z`,
+        deletedAt: i === 2 ? "2030-01-02T00:00:00Z" : null })));
+      const target = (await store.pool.query("SELECT id FROM chat_threads WHERE peer_jid=$1", [peerJid])).rows[0];
+      answer = { translatedText: "瓶盖", sourceLang: "vi", backTranslation: "瓶盖" };
+      await translate(a, { ...draft, threadId: target.id });
+      assert.deepEqual(JSON.parse(prompts.at(-1)!.user).context.map((m: { text: string }) => m.text), [prefix, lines[4]]);
+      const last = (await store.pool.query("SELECT id FROM chat_messages WHERE thread_id=$1 ORDER BY sent_at DESC LIMIT 1", [target.id])).rows[0];
+      await translate(a, { mode: "message", messageId: last.id });
+      assert.deepEqual(JSON.parse(prompts.at(-1)!.user).glossary, [{ source: "瓶盖", text: "nắp chai", language: "vi" }]);
     });
 
     await t.test("ordinary translation finishing after force cannot overwrite the new message or cache", async t => {
