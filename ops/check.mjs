@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 // No application Store import: all database queries run inside BEGIN READ ONLY.
+import { constants } from 'node:fs';
+import { access, lstat } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import pg from 'pg';
 import { databaseUrl, options, queueWarnings } from './common.mjs';
 
-const usage = `Usage: node --env-file-if-exists=.env ops/check.mjs [--url http://127.0.0.1:5173] [--db-only | --http-only]
+const usage = `Usage: node --env-file-if-exists=.env ops/check.mjs [--url http://127.0.0.1:5173] [--db-only | --http-only] [--chat-media-root dir]
 Environment: DATABASE_URL (or QUOTE_DATABASE_URL_FILE), QUOTE_WORKSPACE_ID (default local),
-QUOTE_OPS_BACKLOG_SECONDS (default 300).
-Reads only HTTP HEAD / and workspace-scoped DB aggregates. Does not initialize schema or log credentials.
-Exit: 0 checks pass; 1 unavailable/schema missing; 2 failed jobs or stale backlog; 3 configuration error.
+QUOTE_OPS_BACKLOG_SECONDS (default 300), QUOTE_CHAT_MEDIA_ROOT, QUOTE_OPEN_ACCESS, QUOTE_SECURE_COOKIE.
+Reads HTTP HEAD /, workspace-scoped DB aggregates and media directory permissions without writing.
+Exit: 0 checks pass; 1 unavailable/schema missing; 2 operational warnings; 3 configuration error.
 HTTP reachability and queue metrics do not prove authenticated API behavior or an idle worker's liveness.`;
 
 // Both worker queues report the same status and lease metrics.
@@ -23,7 +26,7 @@ const queueColumns = `
 async function main() {
   let args;
   try {
-    args = options(process.argv.slice(2), ['--url', '--db-only', '--http-only', '--help']);
+    args = options(process.argv.slice(2), ['--url', '--db-only', '--http-only', '--chat-media-root', '--help']);
     if (args['--db-only'] && args['--http-only']) throw new Error();
   } catch { console.error('Invalid options. Use --help.'); return 3; }
   if (args['--help']) { console.log(usage); return 0; }
@@ -38,6 +41,22 @@ async function main() {
   }
   const report = { checkedAt: new Date().toISOString(), http: { skipped: Boolean(args['--db-only']) }, database: { skipped: Boolean(args['--http-only']) }, warnings: [] };
   let unavailable = false;
+  const openAccess = (process.env.QUOTE_OPEN_ACCESS || '1') === '1';
+  const secureCookie = process.env.QUOTE_SECURE_COOKIE === '1';
+  report.accessMode = { openAccess, secureCookie };
+  if (openAccess && secureCookie) report.warnings.push('OPEN_ACCESS_WITH_SECURE_COOKIE');
+  const mediaRoot = args['--chat-media-root'] || process.env.QUOTE_CHAT_MEDIA_ROOT;
+  if (mediaRoot) {
+    try {
+      const dir = resolve(mediaRoot);
+      if (!(await lstat(dir)).isDirectory()) throw new Error();
+      await access(dir, constants.R_OK | constants.W_OK | constants.X_OK);
+      report.chatMedia = { writable: true };
+    } catch {
+      report.chatMedia = { writable: false, error: 'CHAT_MEDIA_UNAVAILABLE' };
+      unavailable = true;
+    }
+  }
   if (!args['--db-only']) {
     let url;
     try {
@@ -65,6 +84,18 @@ async function main() {
         report.database.error = 'SCHEMA_NOT_INITIALIZED'; unavailable = true;
       } else {
         const workspace = process.env.QUOTE_WORKSPACE_ID || 'local';
+        const chat = (await client.query(`SELECT
+          to_regclass('public.chat_media') IS NOT NULL AS media,
+          to_regclass('public.wa_accounts') IS NOT NULL AS accounts`)).rows[0];
+        report.database.chat = { accounts: null, uploadedAttachments: null };
+        if (chat.accounts) {
+          report.database.chat.accounts = (await client.query(
+            'SELECT count(*)::integer AS n FROM public.wa_accounts WHERE workspace_id=$1', [workspace])).rows[0].n;
+        }
+        if (chat.media) {
+          report.database.chat.uploadedAttachments = (await client.query(
+            "SELECT count(*)::integer AS n FROM public.chat_media WHERE workspace_id=$1 AND status='uploaded'", [workspace])).rows[0].n;
+        }
         const jobs = await client.query(`SELECT ${queueColumns}
           FROM pdf_jobs WHERE workspace_id=$1`, [workspace, seconds]);
         report.database.jobs = jobs.rows[0];

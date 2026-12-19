@@ -29,9 +29,9 @@ COPY server ./server
 # Preserve the runtime import closure if quote/asset validation gains adjacent shared TS helpers.
 COPY src ./src
 COPY ops ./ops
-RUN mkdir -p /app/output/pdf/generated /app/config \
-    && chmod 700 /app/config \
-    && chown -R node:node /app/output /app/config /app/server/private \
+RUN mkdir -p /app/output/pdf/generated /app/config /app/chat-media \
+    && chmod 700 /app/config /app/chat-media \
+    && chown -R node:node /app/output /app/config /app/chat-media /app/server/private \
     && chmod 700 /app/server/private \
     && chmod 600 /app/server/private/gemini-config.json
 ENV NODE_ENV=production QUOTE_PYTHON=/opt/quote-python/bin/python3 QUOTE_PDF_ROOT=/app/output/pdf/generated QUOTE_PG_BIN=/usr/lib/postgresql/17/bin QUOTE_CHROME_NO_SANDBOX=1
