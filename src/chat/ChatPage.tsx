@@ -203,8 +203,9 @@ import {
 const THREAD_PAGE_SIZE = 50;
 const MESSAGE_PAGE_SIZE = 50;
 
-function ReminderBar({account, platform, scope, refresh, nowMs, onOpen, onFill}: {
+function ReminderBar({account, hasEnabledAccount, platform, scope, refresh, nowMs, onOpen, onFill}: {
   account?: WaAccount;
+  hasEnabledAccount: boolean;
   platform: ChatPlatform;
   scope: string;
   refresh: number;
@@ -218,6 +219,11 @@ function ReminderBar({account, platform, scope, refresh, nowMs, onOpen, onFill}:
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
   useEffect(() => {
+    if (!hasEnabledAccount) {
+      setItems([]);
+      setLoadError('');
+      return;
+    }
     if (busy) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -238,7 +244,7 @@ function ReminderBar({account, platform, scope, refresh, nowMs, onOpen, onFill}:
       controller.abort();
       clearTimeout(timer);
     };
-  }, [platform, busy, retry, refresh]);
+  }, [platform, busy, retry, refresh, hasEnabledAccount]);
 
   async function run(work: () => Promise<void>) {
     setBusy(true);
@@ -2227,7 +2233,8 @@ export function ChatPage() {
     }
   }
 
-  function reportActivity(id: string, kind: 'opened' | 'typing') {
+  function reportActivity(id: string, kind: 'opened' | 'typing', force = false) {
+    if (!force && !accountsRef.current.some(a => a.status === 'active' && Boolean(a.reminderEnabledAt))) return;
     const at = Date.now();
     if (lastActivity.current.id === id && at - lastActivity.current.at < 1000) return;
     lastActivity.current = {id, at};
@@ -2248,7 +2255,7 @@ export function ChatPage() {
     setSelectedThreadId(item.threadId);
     setMobileThreadOpen(true);
     setNarrowPanelActive(false);
-    reportActivity(item.threadId, 'opened');
+    reportActivity(item.threadId, 'opened', true);
   }
 
   async function fillReminder(item: ChatReminder) {
@@ -2271,7 +2278,7 @@ export function ChatPage() {
       }
       const result = await desktopBridge.fillComposer(input);
       if (!result?.ok) throw new Error(result?.reason || '未能填入，请核对当前会话。');
-      reportActivity(item.threadId, 'typing');
+      reportActivity(item.threadId, 'typing', true);
       return;
     }
     if (getThreadDraft(draftStoreRef.current, item.threadId).text) throw new Error('已有草稿，请先处理后再填入。');
@@ -3130,6 +3137,7 @@ export function ChatPage() {
           key={`${sessionScopeKey}:${platform}`}
           account={isLiveMode ? accounts.find(a => a.waJid === desktopStatus?.waJid) :
             selectedAccount ?? activeAccount ?? (accounts.length === 1 ? accounts[0] : undefined)}
+          hasEnabledAccount={accounts.some(a => a.status === 'active' && Boolean(a.reminderEnabledAt))}
           scope={sessionScopeKey}
           platform={platform}
           nowMs={nowMs}
