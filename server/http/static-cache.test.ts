@@ -4,6 +4,44 @@ import { test } from "node:test";
 import { createApi } from "../api.ts";
 import { store } from "../store.ts";
 
+test("session cleanup retries, never overlaps and drains before closing the pool", async t => {
+  const intervals = t.mock.method(globalThis, "setInterval");
+  const cleared = t.mock.method(globalThis, "clearInterval");
+  const close = t.mock.method(store, "close", async () => {});
+  let resume!: () => void;
+  const held = new Promise<void>(resolve => { resume = resolve; });
+  const release = t.mock.fn();
+  let attempts = 0;
+  t.mock.method(store.pool, "connect", async () => {
+    if (++attempts === 1) throw new Error("transient");
+    await held;
+    return { query: async () => ({ rows: [{ acquired: false }] }), release };
+  });
+  const app = await createApi();
+  await app.ready();
+  const call = intervals.mock.calls.find(c => c.arguments[1] === 15 * 60_000);
+  assert.ok(call?.result);
+  assert.equal(call.result.hasRef(), false);
+  const tick = call.arguments[0];
+  assert.equal(attempts, 0);
+  tick();
+  await new Promise(resolve => setImmediate(resolve));
+  tick();
+  tick();
+  const closing = app.close();
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts, 2);
+    assert.ok(cleared.mock.calls.some(c => c.arguments[0] === call.result));
+    assert.equal(close.mock.callCount(), 0);
+  } finally {
+    resume();
+    await closing;
+  }
+  assert.equal(release.mock.callCount(), 1);
+  assert.equal(close.mock.callCount(), 1);
+});
+
 test("production HTTP caching uses the built Vite files and revalidates HTML", async t => {
   const html = await readFile("dist/index.html", "utf8");
   process.env.QUOTE_OPEN_ACCESS = "1";

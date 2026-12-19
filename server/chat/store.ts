@@ -98,15 +98,32 @@ export async function changeStatus(user: User, id: string, status: "active" | "d
   });
 }
 
-async function upsertThread(c: PoolClient, account: string, t: ChatSyncThread) {
-  const { rows } = await c.query<{ id: string }>(`INSERT INTO chat_threads AS t
+async function upsertThreads(c: PoolClient, account: string, threads: ChatSyncThread[]) {
+  const ids = new Map<string, string>();
+  if (!threads.length) return ids;
+  const peers = threads.map(t => t.peerJid);
+  // The account lock serializes changes to the fields inherited from the previous row.
+  const { rows } = await c.query<{ peer_jid: string; id: string }>(`INSERT INTO chat_threads AS t
     (id,workspace_id,wa_account_id,peer_jid,peer_phone,peer_name,is_group,detected_lang)
-    VALUES($1,$2,$3,$4,COALESCE($5,''),COALESCE($6,''),COALESCE($7,false),COALESCE($8,''))
+    SELECT gen_random_uuid(),$1,$2,k.peer,COALESCE(k.phone,old.peer_phone,''),
+      COALESCE(k.name,old.peer_name,''),COALESCE(k.is_group,old.is_group,false),COALESCE(k.lang,old.detected_lang,'')
+    FROM unnest($3::text[],$4::text[],$5::text[],$6::boolean[],$7::text[]) k(peer,phone,name,is_group,lang)
+    LEFT JOIN chat_threads old ON old.workspace_id=$1 AND old.wa_account_id=$2 AND old.peer_jid=k.peer
     ON CONFLICT(workspace_id,wa_account_id,peer_jid) DO UPDATE SET
-      peer_phone=COALESCE($5,t.peer_phone),peer_name=COALESCE($6,t.peer_name),
-      is_group=COALESCE($7,t.is_group),detected_lang=COALESCE($8,t.detected_lang),updated_at=now()
-    RETURNING id`, [randomUUID(), workspaceId, account, t.peerJid, isMetaKey(t.peerJid) ? "" : t.peerPhone, t.peerName, t.isGroup, t.detectedLang]);
-  return rows[0].id;
+      peer_phone=excluded.peer_phone,peer_name=excluded.peer_name,is_group=excluded.is_group,
+      detected_lang=excluded.detected_lang,updated_at=now()
+    WHERE (t.peer_phone,t.peer_name,t.is_group,t.detected_lang)
+      IS DISTINCT FROM (excluded.peer_phone,excluded.peer_name,excluded.is_group,excluded.detected_lang)
+    RETURNING peer_jid,id`, [workspaceId, account, peers, threads.map(t => isMetaKey(t.peerJid) ? "" : t.peerPhone),
+    threads.map(t => t.peerName), threads.map(t => t.isGroup), threads.map(t => t.detectedLang)]);
+  for (const row of rows) ids.set(row.peer_jid, row.id);
+  if (ids.size < peers.length) {
+    const unchanged = await c.query<{ peer_jid: string; id: string }>(`SELECT peer_jid,id FROM chat_threads
+      WHERE workspace_id=$1 AND wa_account_id=$2 AND peer_jid=ANY($3::text[])`,
+      [workspaceId, account, peers.filter(peer => !ids.has(peer))]);
+    for (const row of unchanged.rows) ids.set(row.peer_jid, row.id);
+  }
+  return ids;
 }
 
 type StoredMessage = {
@@ -166,44 +183,104 @@ async function updateMessage(c: PoolClient, old: StoredMessage, msg: ChatSyncMes
   return true;
 }
 
-async function syncMessage(c: PoolClient, account: string, thread: string, msg: ChatSyncMessage,
-  history: boolean, result: ChatSyncResult) {
-  const { message, merged } = await matchMessage(c, account, thread, msg);
-  const id = message?.id ?? randomUUID();
-  if (message) {
-    if (merged) result.mergedGreetings++;
-    if (await updateMessage(c, message, msg, history)) result.updatedMessages++;
-  } else {
-    const inserted = await c.query(`INSERT INTO chat_messages
-      (id,workspace_id,wa_account_id,thread_id,external_msg_id,canonical_key,direction,msg_type,body_text,ack,
-       sent_at,edited_at,deleted_at,raw_meta,created_at)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,clock_timestamp())
-      ON CONFLICT DO NOTHING RETURNING id`, [id, workspaceId, account, thread, msg.externalMsgId, msg.canonicalKey,
-      msg.dir, msg.msgType ?? "chat", msg.bodyText ?? "", msg.ack, msg.sentAt, msg.editedAt, msg.deletedAt, msg.rawMeta ?? {}]);
-    if (!inserted.rowCount) throw new ApiError(409, "消息已变化，请重新同步");
+type SyncItem = {
+  msg: ChatSyncMessage;
+  thread: string;
+  index: number;
+  serial: boolean;
+  existing?: StoredMessage;
+};
+
+async function matchBatch(c: PoolClient, account: string, items: SyncItem[], external: boolean) {
+  if (!items.length) return;
+  const key = external ? "m.external_msg_id=k.key"
+    : "m.external_msg_id IS NULL AND m.canonical_key=k.key";
+  const { rows } = await c.query<StoredMessage & { ordinal: number; alias: boolean }>(`
+    SELECT k.ordinal::int,m.id,m.external_msg_id,m.body_text,m.msg_type,m.sent_at,m.deleted_at,m.edited_at,m.ack,
+      a.message_id IS NOT NULL AS alias
+    FROM unnest($2::uuid[],$3::text[],$4::text[]) WITH ORDINALITY k(thread,dir,key,ordinal)
+    LEFT JOIN chat_messages m ON m.wa_account_id=$1 AND m.thread_id=k.thread AND m.direction=k.dir AND ${key}
+    LEFT JOIN chat_message_aliases a ON $5 AND k.dir='out' AND a.wa_account_id=$1
+      AND a.thread_id=k.thread AND a.external_msg_id=k.key
+    WHERE m.id IS NOT NULL OR a.message_id IS NOT NULL`, [account, items.map(i => i.thread),
+    items.map(i => i.msg.dir), items.map(i => i.msg.externalMsgId ?? i.msg.canonicalKey), external]);
+  for (const row of rows) {
+    const item = items[row.ordinal - 1];
+    // A greeting may also be edited through another device's key earlier in this batch.
+    if (row.alias || row.msg_type === "automated_greeting_message") item.serial = true;
+    else item.existing = row;
   }
-  for (const [index, item] of (msg.media ?? []).entries()) {
-    // The device preserves attachment order on replay, including duplicate filenames.
-    const mediaId = createHash("sha256").update(id + ":" + index).digest("hex")
-      .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, "$1-$2-$3-$4-$5");
-    const status = (item.sizeBytes ?? 0) > maxMediaBytes ? "too_large" : item.status ?? "pending";
-    await c.query(`INSERT INTO chat_media(id,workspace_id,wa_account_id,message_id,filename,client_mime,size_bytes,status)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO NOTHING`,
-      [mediaId, workspaceId, account, id, sanitizeDownloadFilename(item.filename ?? ""), item.clientMime ?? "", item.sizeBytes ?? 0, status]);
-    result.mediaIds.push(mediaId);
-  }
-  return !message;
 }
 
-async function refreshThread(c: PoolClient, id: string, inserted: number) {
-  await c.query(`UPDATE chat_threads SET message_count=message_count+$2,updated_at=now(),
-    last_message_at=GREATEST(last_message_at,latest.sent_at),last_direction=latest.direction,
+async function prepareMessages(c: PoolClient, account: string, threads: Map<string, string>, messages: ChatSyncMessage[]) {
+  const seen = new Map<string, SyncItem>();
+  const items = messages.map<SyncItem>((msg, index) => {
+    const thread = threads.get(msg.peerJid)!;
+    const key = JSON.stringify([thread, msg.dir, msg.externalMsgId, msg.canonicalKey]);
+    const previous = seen.get(key);
+    const item = { msg, thread, index, serial: !!previous || msg.msgType === "automated_greeting_message" };
+    if (previous) previous.serial = true;
+    seen.set(key, item);
+    return item;
+  });
+  await matchBatch(c, account, items.filter(i => !i.serial && i.msg.externalMsgId != null), true);
+  await matchBatch(c, account, items.filter(i => !i.serial && i.msg.externalMsgId == null), false);
+  return items;
+}
+
+type NewMessage = Pick<SyncItem, "msg" | "thread" | "index"> & { id: string };
+
+async function insertMessages(c: PoolClient, account: string, started: string, batch: NewMessage[]) {
+  if (!batch.length) return;
+  // Both insert paths use the original packet index, even when serial writes run first.
+  const inserted = await c.query(`INSERT INTO chat_messages
+    (id,workspace_id,wa_account_id,thread_id,external_msg_id,canonical_key,direction,msg_type,body_text,ack,
+     sent_at,edited_at,deleted_at,raw_meta,created_at)
+    SELECT id,$1,$2,thread,external,canonical,dir,kind,body,ack,sent,edited,deleted,meta,
+      $3::timestamptz + ($4::int[])[ordinal] * interval '1 microsecond'
+    FROM unnest($5::uuid[],$6::uuid[],$7::text[],$8::text[],$9::text[],$10::text[],$11::text[],$12::integer[],
+      $13::timestamptz[],$14::timestamptz[],$15::timestamptz[],$16::jsonb[]) WITH ORDINALITY
+      k(id,thread,external,canonical,dir,kind,body,ack,sent,edited,deleted,meta,ordinal)
+    ON CONFLICT DO NOTHING`, [workspaceId, account, started, batch.map(i => i.index),
+    batch.map(i => i.id), batch.map(i => i.thread), batch.map(i => i.msg.externalMsgId), batch.map(i => i.msg.canonicalKey),
+    batch.map(i => i.msg.dir), batch.map(i => i.msg.msgType ?? "chat"), batch.map(i => i.msg.bodyText ?? ""),
+    batch.map(i => i.msg.ack), batch.map(i => i.msg.sentAt), batch.map(i => i.msg.editedAt), batch.map(i => i.msg.deletedAt),
+    batch.map(i => JSON.stringify(i.msg.rawMeta ?? {}))]);
+  if (inserted.rowCount !== batch.length) throw new ApiError(409, "消息已变化，请重新同步");
+}
+
+async function insertMedia(c: PoolClient, account: string, messages: { id: string; msg: ChatSyncMessage }[]) {
+  const files = messages.flatMap(({ id, msg }) => (msg.media ?? []).map((item, position) => {
+    const mediaId = createHash("sha256").update(id + ":" + position).digest("hex")
+      .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, "$1-$2-$3-$4-$5");
+    const status = (item.sizeBytes ?? 0) > maxMediaBytes ? "too_large" : item.status ?? "pending";
+    return { id, mediaId, position, item, status };
+  }));
+  const ids = files.map(f => f.mediaId);
+  if (files.length) {
+    await c.query(`INSERT INTO chat_media(id,workspace_id,wa_account_id,message_id,position,filename,client_mime,size_bytes,status)
+      SELECT id,$1,$2,message,position,filename,mime,bytes,status
+      FROM unnest($3::uuid[],$4::uuid[],$5::int[],$6::text[],$7::text[],$8::bigint[],$9::text[]) WITH ORDINALITY
+        f(id,message,position,filename,mime,bytes,status,ordinal)
+      ORDER BY ordinal ON CONFLICT(id) DO NOTHING`, [workspaceId, account, ids, files.map(f => f.id), files.map(f => f.position),
+      files.map(f => sanitizeDownloadFilename(f.item.filename ?? "")), files.map(f => f.item.clientMime ?? ""),
+      files.map(f => f.item.sizeBytes ?? 0), files.map(f => f.status)]);
+  }
+  return ids;
+}
+
+async function refreshThreads(c: PoolClient, changed: Map<string, number>) {
+  if (!changed.size) return;
+  await c.query(`UPDATE chat_threads t SET message_count=t.message_count+k.inserted,updated_at=now(),
+    last_message_at=latest.sent_at,last_direction=latest.direction,
     last_preview=CASE WHEN latest.deleted_at IS NULL THEN left(latest.body_text,200) ELSE '[已撤回]' END,
     needs_reply=COALESCE((SELECT direction='in' FROM chat_messages
-      WHERE thread_id=$1 AND msg_type<>'automated_greeting_message' AND deleted_at IS NULL
+      WHERE thread_id=k.thread AND msg_type<>'automated_greeting_message' AND deleted_at IS NULL
       ORDER BY sent_at DESC,created_at DESC,id DESC LIMIT 1),false)
-    FROM (SELECT sent_at,direction,body_text,deleted_at FROM chat_messages WHERE thread_id=$1
-      ORDER BY sent_at DESC,created_at DESC,id DESC LIMIT 1) latest WHERE chat_threads.id=$1`, [id, inserted]);
+    FROM unnest($1::uuid[],$2::int[]) k(thread,inserted)
+    CROSS JOIN LATERAL (SELECT sent_at,direction,body_text,deleted_at FROM chat_messages WHERE thread_id=k.thread
+      ORDER BY sent_at DESC,created_at DESC,id DESC LIMIT 1) latest WHERE t.id=k.thread`,
+    [[...changed.keys()], [...changed.values()]]);
 }
 
 export async function sync(user: User, payload: ChatSyncPayload): Promise<ChatSyncResult> {
@@ -211,28 +288,42 @@ export async function sync(user: User, payload: ChatSyncPayload): Promise<ChatSy
   if (!account) throw denied();
   return accountTransaction(account, async c => {
     // Serialize all imports for this account, including alias lookups, against ownership changes.
-    const { rows } = await c.query<{ id: string }>(`UPDATE wa_accounts SET last_seen_at=now(),updated_at=now(),
+    const { rows } = await c.query<{ started: string }>(`UPDATE wa_accounts SET last_seen_at=now(),updated_at=now(),
       last_cursor=GREATEST(last_cursor,$4) WHERE workspace_id=$1 AND member_id=$2 AND status='active'
-      AND id=$3 RETURNING id`, [workspaceId, user.id, account, payload.cursor ?? 0]);
+      AND id=$3 RETURNING clock_timestamp()::text AS started`, [workspaceId, user.id, account, payload.cursor ?? 0]);
     if (!rows.length) throw denied();
-    const result: ChatSyncResult = { syncedThreads: 0, insertedMessages: 0, mergedGreetings: 0, updatedMessages: 0, mediaIds: [] };
+    const messages = payload.messages ?? [];
     const threads = new Map((payload.threads ?? []).map(t => [t.peerJid, t]));
-    for (const msg of payload.messages ?? []) {
+    for (const msg of messages) {
       if (!threads.has(msg.peerJid)) threads.set(msg.peerJid, { peerJid: msg.peerJid });
     }
-    const saved = new Map<string, { id: string; inserted: number }>();
-    for (const t of threads.values()) {
-      saved.set(t.peerJid, { id: await upsertThread(c, account, t), inserted: 0 });
-    }
-    for (const msg of payload.messages ?? []) {
-      const thread = saved.get(msg.peerJid)!;
-      if (await syncMessage(c, account, thread.id, msg, msg.fromHistory ?? payload.fromHistory ?? false, result)) {
+    const ids = await upsertThreads(c, account, [...threads.values()]);
+    const items = await prepareMessages(c, account, ids, messages);
+    const result: ChatSyncResult = { syncedThreads: threads.size, insertedMessages: 0, mergedGreetings: 0, updatedMessages: 0, mediaIds: [] };
+    const changed = new Map<string, number>();
+    const batch: NewMessage[] = [];
+    const attachments: { id: string; msg: ChatSyncMessage }[] = [];
+    for (const { msg, thread, index, serial, existing } of items) {
+      const { message, merged } = serial ? await matchMessage(c, account, thread, msg) : { message: existing, merged: false };
+      const id = message?.id ?? randomUUID();
+      if (message) {
+        if (merged) result.mergedGreetings++;
+        if (await updateMessage(c, message, msg, msg.fromHistory ?? payload.fromHistory ?? false)) {
+          result.updatedMessages++;
+          if (!changed.has(thread)) changed.set(thread, 0);
+        }
+      } else {
+        const item = { msg, thread, index, id };
+        if (serial) await insertMessages(c, account, rows[0].started, [item]);
+        else batch.push(item);
         result.insertedMessages++;
-        thread.inserted++;
+        changed.set(thread, (changed.get(thread) ?? 0) + 1);
       }
+      if (msg.media?.length) attachments.push({ id, msg });
     }
-    for (const { id, inserted } of saved.values()) await refreshThread(c, id, inserted);
-    result.syncedThreads = threads.size;
+    await insertMessages(c, account, rows[0].started, batch);
+    result.mediaIds = await insertMedia(c, account, attachments);
+    await refreshThreads(c, changed);
     return result;
   });
 }
@@ -335,7 +426,7 @@ const pageBytes = 4 * 1024 * 1024;
 
 export async function listMessages(user: User, id: string, { limit, offset }: Page, mode: "history" | "active" = "history") {
   const library = await customers();
-  return threadTransaction(id, async c => {
+  return store.transaction(async c => {
     const thread = resolveCustomer(await lockedThread(c, user, id, mode), library);
     // Bound hydration using a lower bound, then charge actual escaped JSON and envelope bytes.
     const { rows: sizes } = await c.query<{ id: string; bytes: number }>(`SELECT m.id,
@@ -361,7 +452,7 @@ export async function listMessages(user: User, id: string, { limit, offset }: Pa
       (SELECT count(*)::int FROM chat_message_revisions WHERE message_id=m.id) AS "revisionsCount",
       ARRAY(SELECT row_to_json(attachment) FROM (SELECT ${mediaColumns} FROM chat_media f
         WHERE f.message_id=m.id AND f.workspace_id=m.workspace_id AND f.wa_account_id=m.wa_account_id
-        ORDER BY f.created_at,f.id) attachment) AS media
+        ORDER BY f.position,f.id) attachment) AS media
       FROM chat_messages m WHERE m.workspace_id=$1 AND m.thread_id=$2 AND m.wa_account_id=$3
       AND m.id=ANY($4::uuid[]) ORDER BY m.sent_at DESC,m.created_at DESC,m.id DESC`,
       [workspaceId, id, thread.waAccountId, ids]);
@@ -372,7 +463,7 @@ export async function listMessages(user: User, id: string, { limit, offset }: Pa
       messages.push(row);
     }
     return { thread, messages: messages.reverse(), hasMore: sizes.length > messages.length };
-  });
+  }, shortTransaction);
 }
 
 export async function checkMedia(user: User, account: string, hash: string): Promise<ChatMediaCheckResult> {

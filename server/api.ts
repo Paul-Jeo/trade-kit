@@ -5,6 +5,7 @@ import { relative, resolve, sep } from "node:path";
 import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { apiModules } from "./api-registry.ts";
+import { cleanupExpiredSessions } from "./session-cleanup.ts";
 import { store } from "./store.ts";
 
 const fingerprint = /^assets\/[^/]+-[A-Za-z0-9_-]{8}\.(?:m?js|css|woff2?|ttf|svg|png|jpe?g|webp|ico)$/;
@@ -59,7 +60,16 @@ export async function createApi() {
     }
     return reply.code(404).header("Cache-Control", "no-store").send({ error: "文件不存在" });
   });
+  let cleanup: Promise<unknown> | undefined;
+  const timer = setInterval(() => {
+    cleanup ??= cleanupExpiredSessions(store.pool)
+      .catch(() => app.log.warn("Session cleanup failed, retrying next interval"))
+      .finally(() => { cleanup = undefined; });
+  }, 15 * 60_000);
+  timer.unref();
   app.addHook("onClose", async () => {
+    clearInterval(timer);
+    await cleanup;
     await store.close();
   });
   return app;
