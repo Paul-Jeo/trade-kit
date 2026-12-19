@@ -8,7 +8,7 @@ import {initialWorkspace, isDocType, type CompanyTemplate, type Language} from '
 import {translationFields, type Localization} from '../../src/localization.ts';
 import {buildRenderInput} from '../render-input.ts';
 import {pdfRoot, runPdfRenderer} from '../render-service.ts';
-import {templatePost} from './api.ts';
+import {templateGate, templatePost} from './api.ts';
 import {ApiError} from '../api-error.ts';
 import {validateData} from '../validation.ts';
 import {buildCustomTemplateContext} from './context.ts';
@@ -157,6 +157,7 @@ export async function previewCompanyTemplateRequest(body: unknown, signal: Abort
   return previewCompanyTemplate(body, signal);
 }
 
-export const templatePreviewMiddleware = () => templatePost('/api/template-preview', 16 * 1024 * 1024, failedPreview, previewCompanyTemplateRequest);
+export const templatePreviewMiddleware = () => templatePost('/api/template-preview', 16 * 1024 * 1024, failedPreview,
+  previewCompanyTemplateRequest, {gate: templateGate});
 
 export const templatePreviewApi = defineApi('template-preview-api', templatePreviewMiddleware);

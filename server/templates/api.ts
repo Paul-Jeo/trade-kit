@@ -2,15 +2,16 @@ import {readJson, jsonReply} from '../api-plugin.ts';
 import type {Connect} from 'vite';
 import {checkWrite, requestUser} from '../auth.ts';
 import {ApiError} from '../api-error.ts';
+import {bodyBudget, BusyError, ConcurrencyGate, requestAbort} from '../http/budget.ts';
+
+export const templateGate = new ConcurrencyGate(1, 4, 15000);
 
 export function templatePost(path: string, limit: number, failure: string,
   run: (body: any, signal: AbortSignal) => Promise<unknown>,
-  options?: {adminOnly?: boolean; tooLarge?: string}): Connect.NextHandleFunction {
+  options?: {adminOnly?: boolean; tooLarge?: string; gate?: ConcurrencyGate}): Connect.NextHandleFunction {
   return async (req, res, next) => {
     if (new URL(req.url || '/', 'http://localhost').pathname !== path) return next();
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    res.once('close', abort);
+    const {signal, dispose} = requestAbort(req, res);
     res.setHeader('Cache-Control', 'no-store');
     try {
       const user = requestUser(req);
@@ -21,16 +22,21 @@ export function templatePost(path: string, limit: number, failure: string,
       catch (e) { throw new ApiError(e instanceof ApiError ? e.status : 400, '请从模板页面重试'); }
       const tooLarge = options?.tooLarge ?? '模板内容太多，请缩短文字或换一张较小的标志图片';
       if (Number(req.headers['content-length']) > limit) throw new ApiError(413, tooLarge);
-      const body = await readJson(req, limit, tooLarge, {invalid: failure});
-      const result = await run(body, controller.signal);
-      if (controller.signal.aborted) return;
+      const execute = async () => {
+        const body = await readJson(req, limit, tooLarge, {invalid: failure, budget: bodyBudget});
+        signal.throwIfAborted();
+        return run(body, signal);
+      };
+      const result = await (options?.gate ? options.gate.run(execute, signal) : execute());
+      if (signal.aborted) return;
       if (!Buffer.isBuffer(result)) return jsonReply(res)(200, result);
       res.setHeader('Content-Type', 'application/pdf');
       res.end(result);
     } catch (e) {
-      if (controller.signal.aborted) return;
+      if (signal.aborted) return;
+      if (e instanceof BusyError) res.setHeader('Retry-After', '2');
       jsonReply(res)(e instanceof ApiError ? e.status : e instanceof SyntaxError ? 400 : 503,
         {error: e instanceof ApiError ? e.message : failure});
-    } finally { res.off('close', abort); }
+    } finally { dispose(); }
   };
 }

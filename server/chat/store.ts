@@ -11,6 +11,7 @@ import { store, workspaceId } from "../store.ts";
 import { maxMediaBytes, openMedia } from "./media-store.ts";
 
 const denied = () => new ApiError(403, "请使用自己的已启用账号");
+export const accountOwner = (user: User) => user.role === "admin" ? null : user.id;
 const accountSelect = `SELECT a.id,a.member_id AS "memberId",m.name AS "memberName",a.wa_jid AS "waJid",
   a.display_phone AS "displayPhone",a.label,a.status,a.last_cursor::float8 AS "lastCursor",
   a.last_seen_at AS "lastSeenAt",a.created_at AS "createdAt",a.updated_at AS "updatedAt"
@@ -25,8 +26,9 @@ function platformClause(platform?: ChatPlatform) {
 }
 
 export async function accounts(user: User, platform?: ChatPlatform) {
-  const { rows } = await store.pool.query<WaAccount>(accountSelect + platformClause(platform) + ` AND ($2::uuid IS NULL OR a.member_id=$2)
-    ORDER BY a.created_at,a.id`, [workspaceId, user.role === "admin" ? null : user.id]);
+  const { rows } = await store.pool.query<WaAccount>(accountSelect + platformClause(platform) + `
+    AND ($2::uuid IS NULL OR (a.member_id=$2 AND a.status<>'disabled'))
+    ORDER BY a.created_at,a.id`, [workspaceId, accountOwner(user)]);
   return rows;
 }
 
@@ -37,11 +39,11 @@ export async function registerAccount(user: User, waJid: string, phone: string, 
     await c.query(`INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,display_phone,label,status)
       VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace_id,wa_jid) DO UPDATE SET label=excluded.label,updated_at=now()
       WHERE wa_accounts.member_id=excluded.member_id AND wa_accounts.wa_jid LIKE 'zalo:%'
-        AND wa_accounts.label='' AND btrim(excluded.label)<>''`,
+        AND wa_accounts.status<>'disabled' AND wa_accounts.label='' AND btrim(excluded.label)<>''`,
       [randomUUID(), workspaceId, user.id, waJid, meta ? "" : phone, label, user.role === "admin" ? "active" : "pending"]);
     const { rows } = await c.query<WaAccount>(accountSelect + " AND a.wa_jid=$2" + (meta ? " FOR UPDATE OF a" : ""), [workspaceId, waJid]);
     if (rows[0].memberId !== user.id) throw new ApiError(409, "该账号已被占用，请联系管理员");
-    if (meta && label && label !== rows[0].label) {
+    if (meta && rows[0].status !== "disabled" && label && label !== rows[0].label) {
       const updated = await c.query<Pick<WaAccount, "updatedAt">>(
         'UPDATE wa_accounts SET label=$2,updated_at=now() WHERE id=$1 RETURNING updated_at AS "updatedAt"', [rows[0].id, label]);
       return { ...rows[0], label, updatedAt: updated.rows[0].updatedAt };
@@ -203,11 +205,12 @@ type Page = { limit: number; offset: number };
 type ThreadFilter = Page & { platform?: ChatPlatform; memberId?: string; accountId?: string; q: string; needsReply: boolean };
 type ThreadRow = Omit<ChatThread, "customer" | "customerCandidates">;
 
-async function customers() {
-  const { rows } = await store.pool.query<ChatCustomer>(`SELECT item->>'id' AS id,item->>'name' AS name,
-    item->>'phone' AS phone,item->>'contact' AS contact FROM workspace_state w
+async function customers(tx?: PoolClient) {
+  const { rows } = await (tx ?? store.pool).query<ChatCustomer>(`SELECT item->>'id' AS id,item->>'name' AS name,
+    item->>'phone' AS phone,item->>'contact' AS contact
+    FROM (SELECT data FROM workspace_state WHERE workspace_id=$1 ${tx ? "FOR SHARE" : ""}) w
     CROSS JOIN LATERAL jsonb_array_elements(w.data->'customers') item
-    WHERE w.workspace_id=$1 AND item->>'disabled' IS DISTINCT FROM 'true'`, [workspaceId]);
+    WHERE item->>'disabled' IS DISTINCT FROM 'true'`, [workspaceId]);
   return rows;
 }
 
@@ -231,31 +234,37 @@ export async function listThreads(user: User, filter: ThreadFilter) {
   if (user.role !== "admin") {
     if (memberId && memberId !== user.id) throw denied();
     if (accountId && !(await store.pool.query(
-      "SELECT 1 FROM wa_accounts WHERE workspace_id=$1 AND member_id=$2 AND id=$3",
+      "SELECT 1 FROM wa_accounts WHERE workspace_id=$1 AND member_id=$2 AND id=$3 AND status='active'",
       [workspaceId, user.id, accountId])).rowCount) throw denied();
   }
   const library = await customers();
   const matches = q ? library.filter(c => [c.name, c.phone].some(s => s.toLowerCase().includes(q.toLowerCase()))) : [];
   const { rows } = await store.pool.query<ThreadRow>(threadSelect + platformClause(filter.platform) + ` AND ($3::uuid IS NULL OR a.id=$3)
-    AND (NOT $4 OR t.needs_reply) AND ($5='' OR t.customer_id=ANY($6::text[])
+    AND ($9 OR a.status='active') AND (NOT $4 OR t.needs_reply) AND ($5='' OR t.customer_id=ANY($6::text[])
       OR strpos(lower(t.peer_phone),lower($5))>0 OR strpos(lower(t.peer_name),lower($5))>0
       OR strpos(lower(t.last_preview),lower($5))>0)
     ORDER BY t.last_message_at DESC NULLS LAST,t.id LIMIT $7 OFFSET $8`,
-    [workspaceId, user.role === "admin" ? memberId : user.id, accountId, needsReply, q, matches.map(c => c.id), limit + 1, offset]);
+    [workspaceId, accountOwner(user) ?? memberId, accountId, needsReply, q, matches.map(c => c.id), limit + 1, offset, user.role === "admin"]);
   return { threads: rows.slice(0, limit).map(t => resolveCustomer(t, library)), hasMore: rows.length > limit };
 }
 
-async function threadById(c: PoolClient, user: User, id: string, write = false) {
-  const { rows } = await c.query<ThreadRow>(threadSelect + " AND t.id=$3 FOR SHARE OF a" + (write ? " FOR UPDATE OF t" : ""),
-    [workspaceId, user.role === "admin" ? null : user.id, id]);
+export async function lockedThread(c: PoolClient, user: User, id: string, mode: "history" | "active" | "update" = "active") {
+  // Lock the account before the thread, as sync does. Only historical reads permit inactive accounts.
+  const account = await c.query<{ id: string }>(`SELECT a.id FROM wa_accounts a
+    WHERE a.workspace_id=$1 AND ($2::uuid IS NULL OR a.member_id=$2) AND ($4 OR a.status='active')
+    AND a.id=(SELECT wa_account_id FROM chat_threads WHERE workspace_id=$1 AND id=$3) FOR SHARE`,
+    [workspaceId, accountOwner(user), id, mode === "history" && user.role === "admin"]);
+  if (!account.rowCount) throw new ApiError(404, "找不到会话");
+  const { rows } = await c.query<ThreadRow>(threadSelect + " AND t.id=$3 AND a.id=$4 " +
+    (mode === "update" ? "FOR UPDATE OF t" : "FOR SHARE OF t"), [workspaceId, accountOwner(user), id, account.rows[0].id]);
   if (!rows.length) throw new ApiError(404, "找不到会话");
   return rows[0];
 }
 
 export async function linkCustomer(user: User, id: string, customerId: string | null) {
-  const library = await customers();
   return store.transaction(async c => {
-    const t = await threadById(c, user, id, true);
+    const t = await lockedThread(c, user, id, "update");
+    const library = await customers(c);
     if (customerId !== null && !library.some(item => item.id === customerId)) throw new ApiError(400, "该客户不存在或已停用");
     await c.query("UPDATE chat_threads SET customer_id=$2,updated_at=now() WHERE id=$1", [id, customerId]);
     return resolveCustomer({ ...t, customerId }, library);
@@ -265,10 +274,10 @@ export async function linkCustomer(user: User, id: string, customerId: string | 
 const mediaColumns = `f.id,f.message_id AS "messageId",f.sha256,f.detected_mime AS "detectedMime",
   f.client_mime AS "clientMime",f.filename,f.size_bytes::float8 AS "sizeBytes",f.status`;
 
-export async function listMessages(user: User, id: string, { limit, offset }: Page) {
+export async function listMessages(user: User, id: string, { limit, offset }: Page, mode: "history" | "active" = "history") {
   const library = await customers();
   return store.transaction(async c => {
-    const thread = resolveCustomer(await threadById(c, user, id), library);
+    const thread = resolveCustomer(await lockedThread(c, user, id, mode), library);
     const { rows } = await c.query<ChatMessage>(`SELECT m.id,m.wa_account_id AS "waAccountId",m.thread_id AS "threadId",
       m.external_msg_id AS "externalMsgId",m.canonical_key AS "canonicalKey",m.direction,m.msg_type AS "msgType",
       m.body_text AS "bodyText",m.translated_text AS "translatedText",m.translated_lang AS "translatedLang",m.ack,
@@ -299,9 +308,9 @@ export async function findMedia(user: User, id: string, write: boolean, tx?: Poo
     FROM chat_media f JOIN chat_messages m ON m.id=f.message_id AND m.wa_account_id=f.wa_account_id AND m.workspace_id=f.workspace_id
     JOIN chat_threads t ON t.id=m.thread_id AND t.wa_account_id=m.wa_account_id AND t.workspace_id=m.workspace_id
     JOIN wa_accounts a ON a.id=t.wa_account_id AND a.workspace_id=t.workspace_id
-    WHERE f.workspace_id=$1 AND f.id=$2 AND ($3::uuid IS NULL OR a.member_id=$3)
-    AND (NOT $4 OR a.status='active') ${tx ? "FOR SHARE OF a FOR UPDATE OF f" : ""}`,
-    [workspaceId, id, !write && user.role === "admin" ? null : user.id, write]);
+    WHERE f.workspace_id=$1 AND f.id=$2 AND ($3::uuid IS NULL OR (a.member_id=$3 AND a.status='active'))
+    ${tx ? "FOR SHARE OF a FOR UPDATE OF f" : ""}`,
+    [workspaceId, id, write ? user.id : accountOwner(user)]);
   const media = rows[0];
   if (!media) throw new ApiError(404, "找不到附件");
   if (write && media.status === "too_large") throw new ApiError(413, "文件超过 50MB 限制");

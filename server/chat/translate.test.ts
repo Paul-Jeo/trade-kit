@@ -108,9 +108,9 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
     assert.equal(store.ready, undefined);
     process.env.QUOTE_OPEN_ACCESS = "0";
     await translate("", draft, 401);
-    async function login(name: string, admin = "") {
+    async function login(name: string, admin = "", role = "member") {
       const input = { name, password: "local-only-password" };
-      if (admin) await request("members", admin, { ...input, role: "member" });
+      if (admin) await request("members", admin, { ...input, role });
       const response = await post(admin ? "login" : "setup", "", input);
       assert.equal(response.status, 200);
       return { cookie: response.headers.get("set-cookie")!.split(";")[0], id: (await response.json()).user.id };
@@ -326,6 +326,29 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       await translate(b, { ...draft, threadId }, 404);
       onCall = undefined;
       assert.equal((await store.pool.query("SELECT * FROM translation_budgets")).rowCount, 0);
+    });
+
+    await t.test("disabled accounts reject cached and late translations and contextual drafts", async () => {
+      const { cookie: supervisor } = await login("supervisor", admin, "admin");
+      const before = await records();
+      answer = { translatedText: "迟到的译文", sourceLang: "en", backTranslation: "late" };
+      onCall = async () => { await request(approval, admin, { status: "disabled" }); };
+      try {
+        await translate(a, { ...message, force: true }, 404);
+        assert.deepEqual(await records(), before);
+        const calls = prompts.length;
+        for (const cookie of [a, supervisor]) {
+          await translate(cookie, message, 404);
+          await translate(cookie, { ...message, force: true }, 404);
+          await translate(cookie, { ...draft, threadId }, 404);
+        }
+        assert.equal(prompts.length, calls);
+        await request(approval, admin, { status: "active" });
+        await translate(a, { ...draft, threadId }, 404);
+      } finally {
+        onCall = undefined;
+        await request(approval, admin, { status: "active" });
+      }
     });
 
     await t.test("Bailian Qwen3.7 Flash routes share translations, detect scripts and fall back to Gemini", async t => {

@@ -12,7 +12,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type {Connect} from "vite";
 import { store, workspaceId } from "./store.ts";
 import { ApiError } from "./api-error.ts";
-import { checkOrigin, checkWrite, perMinute } from "./http/guards.ts";
+import { checkOrigin, checkWrite, isLoopback, perMinute, requestUrl } from "./http/guards.ts";
 
 export { checkOrigin, checkWrite, perMinute };
 
@@ -89,24 +89,23 @@ function credentials(b: any) {
   return { name: b.name.trim(), password: b.password };
 }
 const limit = perMinute(15, "请求过多，请一分钟后重试");
-const loopback = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 
 export function loginRateKey(req: IncomingMessage) {
   const remote = req.socket.remoteAddress || "local";
   const ip = req.headers["x-real-ip"];
-  if (process.env.QUOTE_TRUST_PROXY === "1" && loopback.has(remote) &&
+  if (process.env.QUOTE_TRUST_PROXY === "1" && isLoopback(req) &&
       typeof ip === "string" && ip.length <= 64 && !ip.includes("%") && isIP(ip)) return ip;
   return remote;
 }
 
 export function authMiddleware(): Connect.NextHandleFunction {
   return async (req, res, next) => {
-    const url = new URL(req.url || "/", "http://localhost");
-    if (!url.pathname.startsWith("/api/")) return next();
-    // Let chat reject open access even when the database is unavailable.
-    if (openAccess() && /^\/api\/chat(?:\/|$)/.test(url.pathname)) return next();
     const reply = jsonReply(res);
     try {
+      const url = requestUrl(req);
+      if (!url.pathname.startsWith("/api/")) return next();
+      // Let chat reject open access even when the database is unavailable.
+      if (openAccess() && /^\/api\/chat(?:\/|$)/.test(url.pathname)) return next();
       await store.migrate();
       if (req.method === "GET" && /^\/api\/share\/[a-f0-9]{48}$/.test(url.pathname)) {
         return next();
@@ -115,7 +114,7 @@ export function authMiddleware(): Connect.NextHandleFunction {
       if (user) users.set(req, user);
       if (openAccess()) {
         if (url.pathname === "/api/session" && req.method === "GET")
-          return reply(200, { configured: true, user, openAccess: true });
+          return reply(200, { configured: true, user, openAccess: true, workspaceId });
         // Account endpoints create neither accounts nor sessions.
         if (["/api/setup", "/api/login", "/api/logout", "/api/members"].includes(url.pathname)) {
           if (req.method !== "GET") checkWrite(req);
@@ -124,6 +123,7 @@ export function authMiddleware(): Connect.NextHandleFunction {
         return next();
       }
       if (url.pathname === "/api/session" && req.method === "GET") {
+        if (user) return reply(200, { configured: true, user, workspaceId });
         const r = await store.pool.query(
           "SELECT EXISTS(SELECT 1 FROM members WHERE workspace_id=$1) AS configured",
           [workspaceId],
@@ -146,7 +146,7 @@ export function authMiddleware(): Connect.NextHandleFunction {
           } catch {}
           if (!["localhost", "127.0.0.1", "[::1]"].includes(setupHost))
             throw new ApiError(403, "首次配置需要本机 Host");
-          if (!loopback.has(req.socket.remoteAddress || ""))
+          if (!isLoopback(req))
             throw new ApiError(403, "首次配置只允许本机访问");
           const created = await store.transaction(async (c) => {
             await c.query("SELECT pg_advisory_xact_lock(74319322)");

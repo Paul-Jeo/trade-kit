@@ -134,6 +134,14 @@ test('public share isolation, expectedRevision guard, legacy CRM persistence and
       {Cookie: cookie, Origin: 'http://attacker.example'},
     ));
     assert.equal(crossSite.status, 403);
+    const share = base + '/api/orders/ord-share-test/share';
+    for (const body of [null, [], 'quotation', {docType: 'invalid'}, {docType: null}, {expectedRevision: '3'},
+      {expectedRevision: 1.5}, {expectedRevision: null}, {expectedRevision: Number.MAX_SAFE_INTEGER + 1}, {extra: true}]) {
+      assert.equal((await fetch(share, json(body, {Cookie: cookie}))).status, 400, JSON.stringify(body));
+    }
+    assert.equal((await fetch(share, json({}, {Cookie: cookie, 'Content-Type': 'text/plain'}))).status, 415);
+    assert.equal((await fetch(share, json({}, {Cookie: cookie, 'Sec-Fetch-Site': 'cross-site'}))).status, 403);
+    assert.equal((await fetch(base + '/api/orders/%E0%A4/share', json({}, {Cookie: cookie}))).status, 400);
 
     // Stale expectedRevision returns 409.
     const stale = await fetch(base + '/api/orders/ord-share-test/share', json(
@@ -170,6 +178,9 @@ test('public share isolation, expectedRevision guard, legacy CRM persistence and
     assert.ok(!publicText.includes(legacyFields.feishuSnapshotHash));
     assert.ok(!publicText.includes('HIDDEN_SUPPLIER_MODEL'));
     assert.ok(!publicText.includes('HIDDEN_SUPPLIER_SPEC'));
+    const {store} = await import('./store.ts');
+    await store.pool.query('UPDATE public_shares SET workspace_id=$2 WHERE token=$1', [createdBody.token, 'another-workspace']);
+    assert.equal((await fetch(base + `/api/share/${createdBody.token}`)).status, 404);
     // Meanwhile workspace state is still blocked without login.
     assert.equal((await fetch(base + '/api/state')).status, 401);
   } finally {

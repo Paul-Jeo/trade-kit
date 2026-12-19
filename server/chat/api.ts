@@ -5,7 +5,7 @@ import type { ChatSyncMedia, ChatSyncMessage, ChatSyncPayload, ChatSyncThread } 
 import { ApiError } from "../api-error.ts";
 import { defineApi, jsonReply, readJson } from "../api-plugin.ts";
 import { openAccess, requestUser } from "../auth.ts";
-import { checkBinaryWrite, checkWrite, perMinute } from "../http/guards.ts";
+import { checkBinaryWrite, checkWrite, perMinute, requestUrl } from "../http/guards.ts";
 import { mediaHash, mediaResponseHeaders, openMedia, writeMediaStream } from "./media-store.ts";
 import * as chat from "./store.ts";
 import { adoptSuggestion, customerContext, quickCustomer, suggest } from "./suggest.ts";
@@ -161,10 +161,10 @@ function page(params: URLSearchParams) {
 }
 
 export const chatApi = defineApi("chat-api", () => async (req, res, next) => {
-  const { pathname, searchParams } = new URL(req.url || "/", "http://localhost");
-  if (pathname !== "/api/chat" && !pathname.startsWith("/api/chat/")) return next();
   const reply = jsonReply(res);
   try {
+    const { pathname, searchParams } = requestUrl(req);
+    if (pathname !== "/api/chat" && !pathname.startsWith("/api/chat/")) return next();
     if (openAccess()) throw new ApiError(403, "聊天功能需先开启团队账号登录后才能使用。");
     const user = requestUser(req);
     if (!user) throw new ApiError(401, "请先登录");

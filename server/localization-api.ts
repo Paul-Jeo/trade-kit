@@ -1,11 +1,11 @@
-import {defineApi, jsonReply, readJson} from './api-plugin.ts';
+import {defineApi, jsonReply, readJson, uuidPattern} from './api-plugin.ts';
 import type {Connect} from "vite";
 import {requestUser,checkWrite} from './auth.ts';
 import {ApiError} from './api-error.ts';
 import {store} from './store.ts';
 import {deepseekStatus,saveDeepseekConfig} from './deepseek.ts';
 import {apiKey} from './gemini.ts';
-import {currentLocalization,enqueueLocalization,localization,editLocalization} from './localization-service.ts';
+import {currentLocalization,enqueueLocalization,pollLocalization,editLocalization} from './localization-service.ts';
 import {translationBudget} from './translation-budget.ts';
 import {isTranslationLanguage,type TranslationLanguage} from '../src/localization.ts';
 // Requests without a language are Vietnamese, as before other languages existed.
@@ -17,10 +17,11 @@ export function localizationMiddleware():Connect.NextHandleFunction{return async
  const status=path==='/api/translation-status';
  const usage=path==='/api/translation-usage';
  const quote=path.match(/^\/api\/quotes\/([^/]+)\/localization$/);
- const item=path.match(/^\/api\/localizations\/([a-f0-9-]{36})$/);
+ const item=path.match(/^\/api\/localizations\/([^/]+)$/);
  if(!backup&&!config&&!status&&!usage&&!quote&&!item)return next();
  const reply=jsonReply(res);
  const user=requestUser(req);if(!user)return reply(401,{error:'请先登录'});
+ if(item&&!uuidPattern.test(item[1]))return reply(404,{error:'译文不存在'});
  try{
   if(config)throw new ApiError(404,'接口不存在');
   if(backup&&user.role!=='admin')throw new ApiError(403,'只有管理员可以修改翻译设置。');
@@ -29,7 +30,7 @@ export function localizationMiddleware():Connect.NextHandleFunction{return async
    if(usage)return reply(200,await translationBudget.read());
    if(status)return reply(200,{available:!!await apiKey(),budget:await translationBudget.read()});
    if(quote){const language=targetLanguage(url.searchParams.get('language'));const {quote:q}=await store.quote(decodeURIComponent(quote[1]));return reply(200,{localization:await currentLocalization(q,language)});}
-   return reply(200,await localization(item![1]));
+   return reply(200,await pollLocalization(item![1]));
   }
   if((backup&&req.method!=='PUT')||usage||status||(quote&&req.method!=='POST')||(item&&req.method!=='PATCH'))throw new ApiError(405,'不支持的请求');
   checkWrite(req);
