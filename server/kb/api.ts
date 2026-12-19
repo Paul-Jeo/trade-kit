@@ -1,0 +1,165 @@
+import type {
+  KbAssetWriteInput, KbCompanyConfigPatch, KbEntryWriteInput, KbImportFilePayload, KbQuoteWriteInput,
+} from "../../src/kb-types.ts";
+import { ApiError } from "../api-error.ts";
+import { defineApi, jsonReply, readJson, uuidPattern } from "../api-plugin.ts";
+import { requestUser } from "../auth.ts";
+import { requestAbort } from "../http/budget.ts";
+import { checkWrite, requestUrl } from "../http/guards.ts";
+import { assetPolicy } from "./importer.ts";
+import { editRecord, exportKb, finishImport, patchCompany, preview, workspace, type Collection } from "./store.ts";
+
+function invalid(): never {
+  throw new ApiError(400, "知识库数据格式有误，请检查后重试");
+}
+function object(value: unknown): asserts value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) invalid();
+}
+function text(value: unknown, max = 2048) {
+  if (typeof value !== "string" || value.length > max || /[\0\ud800-\udfff]/u.test(value)) invalid();
+  return value.trim();
+}
+function required(value: unknown, max = 2048) {
+  return text(value, max) || invalid();
+}
+function uuid(value: string) {
+  return uuidPattern.test(value) ? value : invalid();
+}
+function strings(value: unknown) {
+  if (!Array.isArray(value)) invalid();
+  return value.map(v => required(v));
+}
+function numeric(value: unknown, min = 0, max = 1e15) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) invalid();
+  return value;
+}
+function bool(value: unknown) {
+  if (value !== undefined && typeof value !== "boolean") invalid();
+  return value;
+}
+function choice<const T extends string>(value: unknown, items: readonly T[]): T {
+  return items.find(item => item === value) ?? invalid();
+}
+
+function config(body: Record<string, unknown>): KbCompanyConfigPatch {
+  const p = body.pricingConfig;
+  const g = body.guardConfig;
+  if (p === undefined && g === undefined) invalid();
+  const patch: KbCompanyConfigPatch = {};
+  if (p !== undefined) {
+    object(p);
+    if (p.markupTiers !== undefined && !Array.isArray(p.markupTiers)) invalid();
+    patch.pricingConfig = {
+      fxRate: p.fxRate === undefined ? undefined : numeric(p.fxRate, 0.000001),
+      defaultMarkupRate: p.defaultMarkupRate === undefined ? undefined : numeric(p.defaultMarkupRate),
+      decimalPlaces: p.decimalPlaces === undefined ? undefined : Number.isInteger(p.decimalPlaces) ? numeric(p.decimalPlaces, 0, 12) : invalid(),
+      defaultIncoterms: p.defaultIncoterms === undefined ? undefined : text(p.defaultIncoterms),
+      directFxCategories: p.directFxCategories === undefined ? undefined : strings(p.directFxCategories),
+      markupTiers: p.markupTiers?.map(item => {
+        object(item);
+        return { label: required(item.label), minQty: item.minQty === undefined ? undefined : numeric(item.minQty),
+          markupRate: numeric(item.markupRate) };
+      }),
+    };
+  }
+  if (g !== undefined) {
+    object(g);
+    patch.guardConfig = {
+      colleagueWindowHours: g.colleagueWindowHours === undefined ? undefined : numeric(g.colleagueWindowHours),
+      expectedSenders: g.expectedSenders === undefined ? undefined : strings(g.expectedSenders),
+      colleagueNames: g.colleagueNames === undefined ? undefined : strings(g.colleagueNames),
+      maxWordsPerMessage: g.maxWordsPerMessage == null ? g.maxWordsPerMessage : numeric(g.maxWordsPerMessage, 1),
+      banTerms: g.banTerms === undefined ? undefined : strings(g.banTerms),
+    };
+  }
+  return patch;
+}
+
+function record(collection: Collection, data: Record<string, unknown>): KbEntryWriteInput | KbQuoteWriteInput | KbAssetWriteInput {
+  if (collection === "assets") {
+    const filename = required(data.filename);
+    const relativePath = text(data.relativePath ?? filename).replaceAll("\\", "/");
+    const policy = choice(data.sendPolicy, ["allow", "restricted", "forbidden"]);
+    return { filename, relativePath, assetHash: data.assetHash == null ? null : text(data.assetHash),
+      title: text(data.title ?? filename), useCase: text(data.useCase ?? ""), cautionNote: text(data.cautionNote ?? ""),
+      sendPolicy: assetPolicy(relativePath + "/" + filename) === "forbidden" ? "forbidden" : policy };
+  }
+  const common = { searchAliases: text(data.searchAliases ?? "", 65536), sourceRef: text(data.sourceRef ?? "") };
+  if (collection === "entries") {
+    return { ...common, kind: choice(data.kind, ["rule", "fact"]), topic: required(data.topic), title: required(data.title),
+      content: required(data.content, 256 * 1024), priority: numeric(data.priority ?? 100, -1e9),
+      status: choice(data.status ?? "active", ["active", "deprecated"]) };
+  }
+  const brand = text(data.brand), model = text(data.model), spec = text(data.spec ?? "");
+  if (!brand && !model && !spec) invalid();
+  return { ...common, brand, model, spec, category: text(data.category ?? ""), unit: text(data.unit ?? ""),
+    productId: data.productId == null ? null : text(data.productId), costPrice: data.costPrice == null ? null : numeric(data.costPrice),
+    costCurrency: required(data.costCurrency ?? "CNY", 16), formulaMode: choice(data.formulaMode ?? "markup", ["markup", "fixed_usd", "direct_fx"]),
+    stockStatus: choice(data.stockStatus ?? "check_required", ["in_stock", "check_required", "restricted", "out"]),
+    restrictions: text(data.restrictions ?? "") };
+}
+
+function filePayload(value: unknown): KbImportFilePayload {
+  object(value);
+  const relativePath = required(value.relativePath).replaceAll("\\", "/");
+  if (relativePath.startsWith("/") || /^[a-z]:/i.test(relativePath) || relativePath.split("/").includes("..")) invalid();
+  const { textContent, base64Content, sha256 } = value;
+  if (textContent !== undefined && (typeof textContent !== "string" || /[\0\ud800-\udfff]/u.test(textContent))) invalid();
+  if (base64Content !== undefined && (typeof base64Content !== "string" || textContent !== undefined
+    || !/^[a-zA-Z0-9+/]*={0,2}$/.test(base64Content))) invalid();
+  if (sha256 !== undefined && (typeof sha256 !== "string" || !/^[a-f\d]{64}$/i.test(sha256))) invalid();
+  return { relativePath, filename: required(value.filename), sizeBytes: numeric(value.sizeBytes),
+    mime: text(value.mime ?? ""), assetOnly: bool(value.assetOnly), sha256, textContent, base64Content };
+}
+
+export const kbApi = defineApi("kb-api", () => async (req, res, next) => {
+  const reply = jsonReply(res);
+  try {
+    const { pathname, searchParams } = requestUrl(req);
+    if (!pathname.startsWith("/api/kb/")) return next();
+    const user = requestUser(req);
+    if (!user) throw new ApiError(401, "请先登录");
+    const path = pathname.slice("/api/kb/".length);
+    const { method } = req;
+    const company = () => required(searchParams.get("companyId"), 128);
+    if (method === "GET") {
+      if (path === "workspace") return reply(200, await workspace(company()));
+      if (path === "export") return reply(200, await exportKb(company()));
+      return next();
+    }
+    checkWrite(req);
+    const run = /^imports\/([^/]+)\/(apply|discard)$/.exec(path);
+    if (method === "POST" && run?.[2] === "discard") return reply(200, await finishImport(uuid(run[1])));
+    const isPreview = method === "POST" && path === "imports/preview";
+    const limit = isPreview ? 12 * 1024 * 1024 : 1024 * 1024;
+    const body: unknown = method === "DELETE" ? {} : await readJson(req, limit, isPreview ? "导入内容超过 12 MiB" : "请求超过 1 MiB");
+    object(body);
+    if (isPreview) {
+      if (!Array.isArray(body.files) || !body.files.length) invalid();
+      const files = body.files.map(filePayload);
+      if (new Set(files.map(f => f.relativePath)).size !== files.length) invalid();
+      const abort = requestAbort(req, res);
+      try {
+        return reply(200, await preview({ companyId: required(body.companyId, 128), files,
+          useAiDistill: bool(body.useAiDistill) }, user.id, abort.signal));
+      } finally { abort.dispose(); }
+    }
+    if (method === "POST" && run) return reply(200, await finishImport(uuid(run[1]),
+      { acceptedOpIds: strings(body.acceptedOpIds), applyConfigPatches: bool(body.applyConfigPatches) }));
+    if (method === "PATCH" && path === "company") return reply(200, await patchCompany(company(), config(body)));
+    const match = /^(entries|quotes|assets)(?:\/([^/]+))?$/.exec(path);
+    if (match) {
+      const collection = choice(match[1], ["entries", "quotes", "assets"]);
+      const id = match[2] ? uuid(match[2]) : undefined;
+      if (id && method === "DELETE") return reply(200, await editRecord(company(), collection, id));
+      if (id ? method === "PATCH" : method === "POST") {
+        return reply(200, await editRecord(company(), collection, id, previous => record(collection, { ...previous, ...body })));
+      }
+    }
+    return next();
+  } catch (error) {
+    if (res.destroyed) return;
+    if (error instanceof ApiError) return reply(error.status, { error: error.message });
+    return reply(503, { error: "知识库暂不可用，请稍后重试" });
+  }
+});

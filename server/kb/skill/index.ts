@@ -4,8 +4,8 @@ import type { KbAsset, KbEntry } from "../../../src/kb-types.ts";
 
 export const SKILL_VERSION = "b2b-export-sales-v2";
 export const CORE_STRATEGY_COUNT = 12;
-export const PREFIX_BUDGET_TOKENS = 8000;
-export const MAX_RULES_BUDGET_TOKENS = 2500;
+export const PREFIX_BUDGET_TOKENS = 9000;
+export const MAX_RULES_BUDGET_TOKENS = 4800;
 export const INLINE_FACTS_BUDGET_TOKENS = 2500;
 
 export type PlaybookCard = {
@@ -148,7 +148,24 @@ export function selectDeepCards(input: {
 }
 
 function stableEntrySort(a: KbEntry, b: KbEntry): number {
-  return a.priority - b.priority || a.topic.localeCompare(b.topic) || a.id.localeCompare(b.id);
+  return b.priority - a.priority || a.topic.localeCompare(b.topic) || a.id.localeCompare(b.id);
+}
+
+function clipTextToTokenBudget(text: string, maxTokens: number, suffix: string): string {
+  if (estimateTokens(text) <= maxTokens) return text;
+  const suffixTokens = estimateTokens(suffix);
+  const targetTokens = Math.max(0, maxTokens - suffixTokens);
+  if (targetTokens <= 0) return "";
+  let low = 0;
+  let high = text.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const slice = text.slice(0, mid).replace(/[\ud800-\udbff]$/, "");
+    if (estimateTokens(slice) <= targetTokens) low = mid;
+    else high = mid - 1;
+  }
+  const clipped = text.slice(0, low).replace(/[\ud800-\udbff]$/, "").trimEnd();
+  return clipped ? `${clipped}${suffix}` : "";
 }
 
 function stableAssetSort(a: KbAsset, b: KbAsset): number {
@@ -214,15 +231,27 @@ export function buildStaticSystemPrefix(input: {
     .filter(a => a.sendPolicy === "allow" || a.sendPolicy === "restricted")
     .sort(stableAssetSort);
 
-  // Build rule section within hard rule budget (never exceeds MAX_RULES_BUDGET_TOKENS).
+  const fixedOverhead = estimateTokens(
+    [baseplate.commonRules, baseplate.core12Strategies, "## 本公司业务红线与规则（最高优先级，冲突时覆盖以上全部通用话术）", OUTPUT_CONTRACT].join("\n\n"),
+  );
+  const effectiveRuleBudget = Math.max(0, Math.min(MAX_RULES_BUDGET_TOKENS, maxPrefixTokens - fixedOverhead));
+
   const ruleLines: string[] = [];
   let ruleTokens = 0;
   let rulesTruncated = false;
   for (const rule of activeRules) {
     const block = formatEntryBlock(rule);
     const cost = estimateTokens(block);
-    if (ruleLines.length > 0 && ruleTokens + cost > MAX_RULES_BUDGET_TOKENS) {
+    if (ruleTokens + cost > effectiveRuleBudget) {
       rulesTruncated = true;
+      const remaining = effectiveRuleBudget - ruleTokens;
+      if (remaining >= 80) {
+        const clipped = clipTextToTokenBudget(block, remaining, "\n…（已按预算节选，请核对知识库全文）");
+        if (clipped) {
+          ruleLines.push(clipped);
+          ruleTokens += estimateTokens(clipped);
+        }
+      }
       break;
     }
     ruleLines.push(block);
@@ -251,7 +280,7 @@ export function buildStaticSystemPrefix(input: {
       : "## 本公司业务红线与规则\n当前公司尚未配置专属红线，请严格遵守防幻觉原则，所有未核实价格与承诺一律标为待核实。",
   ];
 
-  const baseTokens = estimateTokens(baseSections.join("\n\n")) + estimateTokens(OUTPUT_CONTRACT);
+  const baseTokens = estimateTokens(baseSections.join("\n\n")) + estimateTokens(OUTPUT_CONTRACT) + 40;
   const remainingForInline = Math.max(0, maxPrefixTokens - baseTokens);
   const canInline = combinedInlineTokens <= Math.min(inlineFactsBudget, remainingForInline);
 
@@ -270,8 +299,14 @@ export function buildStaticSystemPrefix(input: {
     }
   } else {
     mode = "indexed";
-    if (topicIndex.length > 0) {
-      baseSections.push(`## 本公司知识库主题目录（相关事实与素材已按需精筛附在用户输入中）\n${topicIndex.join("\n")}`);
+    if (topicIndex.length > 0 && remainingForInline > 40) {
+      const indexHeader = "## 本公司知识库主题目录（相关事实与素材已按需精筛附在用户输入中）";
+      const clippedIndex = clipTextToTokenBudget(
+        `${indexHeader}\n${topicIndex.join("\n")}`,
+        remainingForInline,
+        "\n- …（更多主题按需检索）",
+      );
+      if (clippedIndex) baseSections.push(clippedIndex);
     }
   }
 

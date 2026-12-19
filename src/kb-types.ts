@@ -294,6 +294,15 @@ export type KbExportBundle = {
   }>;
 };
 
+export const KB_FORBIDDEN_PATH_PATTERN =
+  /(禁用|禁止外发|禁发|仅内部留档|内部留档|仅限内部|严禁外发|不可外发|勿发客户|机密|forbidden|internal[-_\s]?only|do[-_\s]?not[-_\s]?send|confidential)/i;
+
+export const KB_RESTRICTED_PATH_PATTERN = /(限区|仅限|谨慎|restricted)/i;
+
+export const KB_MAX_BINARY_FILE_BYTES = 6 * 1024 * 1024;
+export const KB_MAX_IMPORT_REQUEST_BYTES = 12 * 1024 * 1024;
+export const KB_SAFE_IMPORT_BATCH_BYTES = 10 * 1024 * 1024;
+
 export const DEFAULT_KB_PRICING_CONFIG: KbPricingConfig = {
   fxRate: 6.7,
   defaultMarkupRate: 0.015,

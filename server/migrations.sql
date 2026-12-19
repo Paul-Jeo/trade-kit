@@ -382,3 +382,38 @@ CREATE UNIQUE INDEX IF NOT EXISTS chat_reply_reminders_one_active_idx
  ON chat_reply_reminders(workspace_id,wa_account_id,thread_id) WHERE status IN ('pending','due','draft_ready');
 CREATE INDEX IF NOT EXISTS chat_reply_reminders_due_idx
  ON chat_reply_reminders(workspace_id,due_at,id) WHERE status IN ('pending','due','draft_ready');
+
+ALTER TABLE chat_ai_suggestions ADD COLUMN IF NOT EXISTS metadata jsonb NOT NULL DEFAULT '{}';
+
+CREATE TABLE IF NOT EXISTS kb_companies (
+ workspace_id text NOT NULL, company_id text NOT NULL, revision integer NOT NULL DEFAULT 0,
+ pricing_config jsonb NOT NULL DEFAULT '{}', guard_config jsonb NOT NULL DEFAULT '{}',
+ updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(workspace_id,company_id)
+);
+CREATE TABLE IF NOT EXISTS kb_entries (
+ workspace_id text NOT NULL, company_id text NOT NULL, id uuid NOT NULL, data jsonb NOT NULL,
+ updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(workspace_id,company_id,id),
+ FOREIGN KEY(workspace_id,company_id) REFERENCES kb_companies(workspace_id,company_id),
+ CHECK(data->>'kind' IN ('rule','fact') AND data->>'status' IN ('active','deprecated'))
+);
+CREATE TABLE IF NOT EXISTS kb_quote_rows (
+ workspace_id text NOT NULL, company_id text NOT NULL, id uuid NOT NULL, data jsonb NOT NULL,
+ updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(workspace_id,company_id,id),
+ FOREIGN KEY(workspace_id,company_id) REFERENCES kb_companies(workspace_id,company_id),
+ CHECK(data->>'formulaMode' IN ('markup','direct_fx','fixed_usd'))
+);
+CREATE TABLE IF NOT EXISTS kb_assets (
+ workspace_id text NOT NULL, company_id text NOT NULL, id uuid NOT NULL, data jsonb NOT NULL,
+ updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(workspace_id,company_id,id),
+ FOREIGN KEY(workspace_id,company_id) REFERENCES kb_companies(workspace_id,company_id),
+ CHECK(data->>'sendPolicy' IN ('allow','restricted','forbidden'))
+);
+CREATE TABLE IF NOT EXISTS kb_import_runs (
+ workspace_id text NOT NULL, company_id text NOT NULL, id uuid NOT NULL, base_revision integer NOT NULL,
+ status text NOT NULL CHECK(status IN ('draft','applied','discarded')),
+ source_files jsonb NOT NULL, source_ops jsonb NOT NULL, proposed_diff jsonb NOT NULL, conflicts jsonb NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(), applied_at timestamptz,
+ PRIMARY KEY(workspace_id,id),
+ FOREIGN KEY(workspace_id,company_id) REFERENCES kb_companies(workspace_id,company_id)
+);
+CREATE INDEX IF NOT EXISTS kb_import_runs_company_idx ON kb_import_runs(workspace_id,company_id,created_at DESC);

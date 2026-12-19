@@ -121,6 +121,46 @@ test("buildStaticSystemPrefix is byte-identical, excludes forbidden assets, and 
   assert.ok(estimateTokens("测试abc") > 0);
 });
 
+test("B2/B3 regression: higher priority rules win under budget and a single huge rule never exceeds hard prefix budget", () => {
+  // B2: 40 low-priority P1 filler rules + 1 critical P100 redline
+  const fillers = Array.from({ length: 40 }, (_, i) =>
+    makeEntry({
+      id: `filler-${i}`,
+      kind: "rule",
+      topic: "misc",
+      title: `低优填充规则 ${i}`,
+      content: "这是一段用来撑满预算的普通补充说明文字，用于验证高优红线不会被低优规则挤掉。".repeat(8),
+      priority: 1,
+    }),
+  );
+  const redline = makeEntry({
+    id: "critical-redline",
+    kind: "rule",
+    topic: "prohibition",
+    title: "核心禁售红线",
+    content: "绝对禁止向目标国销售受限型号，严禁宣称自有工厂。",
+    priority: 100,
+  });
+  const prioritized = buildStaticSystemPrefix({ entries: [...fillers, redline], assets: [] });
+  assert.equal(prioritized.rulesTruncated, true);
+  assert.ok(prioritized.systemPrompt.includes("核心禁售红线"));
+  assert.ok(prioritized.estimatedTokens <= PREFIX_BUDGET_TOKENS);
+
+  // B3: Single massive 24,000-char rule MUST be clipped within hard PREFIX_BUDGET_TOKENS and report rulesTruncated=true
+  const hugeRule = makeEntry({
+    id: "huge-rule",
+    kind: "rule",
+    topic: "giant",
+    title: "超长单条规则",
+    content: "超长业务红线与条款正文内容。".repeat(2000),
+    priority: 100,
+  });
+  const bounded = buildStaticSystemPrefix({ entries: [hugeRule], assets: [] });
+  assert.equal(bounded.rulesTruncated, true);
+  assert.ok(bounded.estimatedTokens <= PREFIX_BUDGET_TOKENS, `got ${bounded.estimatedTokens} > ${PREFIX_BUDGET_TOKENS}`);
+  assert.ok(bounded.systemPrompt.includes("已按预算节选"));
+});
+
 test("postCheckReplyText strips AI fingerprints, flags poison phrases, and filterAllowedAssets blocks forbidden items", () => {
   const checked = postCheckReplyText(
     "Certainly! **Model X** (standard) — USD 12/pc. Any update? Also factory direct.",
