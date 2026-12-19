@@ -93,16 +93,48 @@ function nonNegativeCount(value: unknown): number {
   return Math.floor(value);
 }
 
+export function acceptsDesktopStatus(
+  previous: DesktopSyncStatus | null,
+  next: DesktopSyncStatus,
+  target: ChatPlatform,
+): boolean {
+  const reset = next.waState === 'idle' && next.generation !== undefined;
+  if (!reset && (next.platform ?? 'whatsapp') !== target) return false;
+  if (!previous) return true;
+  if ((next.generation ?? -1) !== (previous.generation ?? -1)) {
+    return (next.generation ?? -1) > (previous.generation ?? -1);
+  }
+  if (previous.switchSeq === undefined) return true;
+  if (next.switchSeq !== previous.switchSeq) return (next.switchSeq ?? -1) > previous.switchSeq;
+  return next.slot === previous.slot && next.platform === previous.platform
+    && (next.revision ?? 0) >= (previous.revision ?? 0);
+}
+
+export function acceptsDesktopChat(
+  status: DesktopSyncStatus | null,
+  chat: DesktopActiveChat | null,
+  target: ChatPlatform,
+): boolean {
+  if (!chat) return status?.switchSeq === undefined;
+  if ((chat.platform ?? 'whatsapp') !== target) return false;
+  if (status?.switchSeq === undefined) return chat.switchSeq === undefined;
+  return chat.generation === status.generation && chat.switchSeq === status.switchSeq
+    && chat.slot === status.slot && chat.platform === status.platform
+    && (chat.revision ?? 0) >= (status.revision ?? 0);
+}
+
 export function describeDesktopStatus(
   status: DesktopSyncStatus | null,
   platform?: ChatPlatform,
+  switching = false,
+  switchError = '',
 ): DesktopStatusPresentation {
   const effectivePlatform = normalizeChatPlatform(platform ?? status?.platform);
   const platformName = CHAT_PLATFORMS[effectivePlatform];
-  if (!status) {
+  if (!status || switching || switchError) {
     return {
-      waLabel: `正在连接 ${platformName}…`,
-      waTone: 'neutral',
+      waLabel: switchError ? `切换至 ${platformName} 失败` : switching ? `正在切换至 ${platformName}…` : `正在连接 ${platformName}…`,
+      waTone: switchError ? 'danger' : 'neutral',
       accountLabel: '',
       accountTone: null,
       queueLabel: '',
@@ -406,6 +438,7 @@ export function isSameDesktopActiveChat(
   if (!a || !b) return false;
   return (
     (a.platform ?? '') === (b.platform ?? '') &&
+    a.slot === b.slot && a.generation === b.generation && a.switchSeq === b.switchSeq &&
     a.waJid === b.waJid &&
     a.peerJid === b.peerJid &&
     a.peerPhone === b.peerPhone &&

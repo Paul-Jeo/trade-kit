@@ -69,6 +69,8 @@ import {
   updateWaAccountStatus,
 } from './chat-client';
 import {
+  acceptsDesktopChat,
+  acceptsDesktopStatus,
   canApplyLiveFillTarget,
   computeWhatsAppLayoutPayload,
   describeDesktopStatus,
@@ -222,7 +224,9 @@ export function ChatPage() {
   const unsupportedPlatformNotice = platformUnsupportedInLive
     ? `当前桌面客户端暂不支持 ${platformLabel}，请升级客户端`
     : '';
-  const [desktopStatus, setDesktopStatus] = useState<DesktopSyncStatus | null>(null);
+  const [latestStatus, setDesktopStatus] = useState<DesktopSyncStatus | null>(null);
+  const desktopStatusRef = useRef<DesktopSyncStatus | null>(null);
+  const desktopStatus = (latestStatus?.platform ?? 'whatsapp') === platform ? latestStatus : null;
   const [desktopActiveChat, setDesktopActiveChat] = useState<DesktopActiveChat | null>(null);
   const [desktopBusyAction, setDesktopBusyAction] = useState<'refresh' | 'slot' | 'add' | null>(null);
   const [livePlatformReady, setLivePlatformReady] = useState<ChatPlatform | null>(() =>
@@ -644,7 +648,6 @@ export function ChatPage() {
     lastCommittedLayoutRef.current = null;
     bindingRefreshTrackerRef.current = null;
     setBindingRefresh(null);
-    setDesktopStatus(null);
     setPlatformSwitchError('');
     setLivePlatformReady(
       desktopBridge && typeof desktopBridge.switchPlatform !== 'function' && platform === 'whatsapp'
@@ -684,25 +687,31 @@ export function ChatPage() {
     setNarrowPanelActive(false);
   }, [platform]);
 
+  function syncDesktopChat(chat: DesktopActiveChat | null) {
+    if (isSameDesktopActiveChat(desktopActiveChatRef.current, chat)) return;
+    desktopActiveChatRef.current = chat;
+    setDesktopActiveChat(chat);
+  }
+
+  function syncDesktopStatus(status: DesktopSyncStatus) {
+    if (!acceptsDesktopStatus(desktopStatusRef.current, status, platformRef.current)) return false;
+    desktopStatusRef.current = status;
+    setDesktopStatus(status);
+    if (status.activeChat !== undefined) syncDesktopChat(status.activeChat);
+    return true;
+  }
+
   useEffect(() => {
     const bridge = getDesktopBridge();
     if (!bridge || blocked) return;
     let active = true;
     const offStatus = bridge.onStatus(status => {
-      if (!active) return;
-      if (status.platform ? status.platform !== platformRef.current : platformRef.current !== 'whatsapp') {
-        return;
-      }
-      setDesktopStatus(status);
+      if (active) syncDesktopStatus(status);
     });
     const offActiveChat = bridge.onActiveChat(chat => {
-      if (!active) return;
-      if (chat && (chat.platform ? chat.platform !== platformRef.current : platformRef.current !== 'whatsapp')) {
-        return;
+      if (active && acceptsDesktopChat(desktopStatusRef.current, chat, platformRef.current)) {
+        syncDesktopChat(chat);
       }
-      if (isSameDesktopActiveChat(desktopActiveChatRef.current, chat)) return;
-      desktopActiveChatRef.current = chat;
-      setDesktopActiveChat(chat);
     });
     const offNotice =
       typeof bridge.onSyncNotice === 'function'
@@ -748,7 +757,7 @@ export function ChatPage() {
             platformRef.current === 'whatsapp' &&
             status
           ) {
-            setDesktopStatus(status);
+            syncDesktopStatus(status);
           }
         })
         .catch(() => {});
@@ -768,7 +777,7 @@ export function ChatPage() {
             status &&
             (!status.platform || status.platform === targetPlatform)
           ) {
-            setDesktopStatus(status);
+            syncDesktopStatus(status);
           }
         })
         .catch(() => {});
@@ -788,8 +797,11 @@ export function ChatPage() {
         ) {
           return;
         }
-        if (status && (!status.platform || status.platform === targetPlatform)) {
-          setDesktopStatus(status);
+        if (!status || !syncDesktopStatus(status)) {
+          const latest = desktopStatusRef.current;
+          if (latest?.platform !== targetPlatform || latest.waState === 'idle') {
+            throw new Error('聊天状态已变更，请重新切换。');
+          }
         }
         lastSentLayoutRef.current = null;
         setPlatformSwitchError('');
@@ -1162,7 +1174,7 @@ export function ChatPage() {
   }, [selectedAccountId, visibleAccountOptions]);
 
   useEffect(() => {
-    if (blocked || !sessionScopeKey) return;
+    if (blocked || !sessionScopeKey || isLiveMode) return;
     const epoch = ++threadsEpochRef.current;
     const readVersion = getThreadWriteVersion(sessionScopeKey);
     loadMoreThreadsAbortRef.current?.abort();
@@ -1259,6 +1271,7 @@ export function ChatPage() {
   }, [
     blocked,
     sessionScopeKey,
+    isLiveMode,
     platform,
     isAdmin,
     selectedMemberId,
@@ -1618,9 +1631,9 @@ export function ChatPage() {
               slot: 'primary',
               slots: ['primary'],
             }
-          : describeDesktopStatus(desktopStatus, platform)
+          : describeDesktopStatus(desktopStatus, platform, livePlatformPending, platformSwitchError)
         : null,
-    [hasDesktopBridge, platformUnsupportedInLive, platformLabel, desktopStatus, platform],
+    [hasDesktopBridge, platformUnsupportedInLive, platformLabel, desktopStatus, platform, livePlatformPending, platformSwitchError],
   );
 
   const leftRailVisible = isNarrowViewport ? narrowRailOpen : !chatPrefs.leftRailCollapsed;
@@ -2633,9 +2646,7 @@ export function ChatPage() {
         platformRef.current === targetPlatform &&
         platformSwitchSeqRef.current === reqSeq
       ) {
-        if (nextStatus && (!nextStatus.platform || nextStatus.platform === targetPlatform)) {
-          setDesktopStatus(nextStatus);
-        }
+        if (!nextStatus || !syncDesktopStatus(nextStatus)) return;
         liveLookupRef.current.completedToken = null;
         liveLookupRef.current.completedWithoutAccount = false;
         setLiveLookupRetryTick(tick => tick + 1);
@@ -2664,11 +2675,7 @@ export function ChatPage() {
         platformRef.current === targetPlatform &&
         platformSwitchSeqRef.current === reqSeq
       ) {
-        if (nextStatus && (!nextStatus.platform || nextStatus.platform === targetPlatform)) {
-          setDesktopStatus(nextStatus);
-        }
-        desktopActiveChatRef.current = null;
-        setDesktopActiveChat(null);
+        if (!nextStatus || !syncDesktopStatus(nextStatus)) return;
         setLiveMatchedThread(null);
         liveLookupRef.current.completedToken = null;
         liveLookupRef.current.completedWithoutAccount = false;
@@ -2698,11 +2705,7 @@ export function ChatPage() {
         platformRef.current === targetPlatform &&
         platformSwitchSeqRef.current === reqSeq
       ) {
-        if (nextStatus && (!nextStatus.platform || nextStatus.platform === targetPlatform)) {
-          setDesktopStatus(nextStatus);
-        }
-        desktopActiveChatRef.current = null;
-        setDesktopActiveChat(null);
+        if (!nextStatus || !syncDesktopStatus(nextStatus)) return;
         setLiveMatchedThread(null);
         liveLookupRef.current.completedToken = null;
         liveLookupRef.current.completedWithoutAccount = false;

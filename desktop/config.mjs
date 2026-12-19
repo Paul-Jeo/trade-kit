@@ -29,12 +29,19 @@ export function loadConfig(argv = process.argv, env = process.env) {
     if (name === 'waZoom' && Object.hasOwn(saved, name)) return configured ?? saved[name];
     return configured ?? saved[name] ?? fallback;
   }
-  function enabled(name) {
-    const value = option(name, true);
+  function enabled(name, fallback = true) {
+    const value = option(name, fallback);
     if ([true, 'true', '1'].includes(value)) return true;
     if ([false, 'false', '0'].includes(value)) return false;
     throw new Error('无效的开关 ' + name);
   }
+  function milliseconds(name, fallback, max) {
+    const value = Number(option(name, fallback));
+    if (!Number.isInteger(value) || value < 0 || value > max) throw new Error('无效的时间设置 ' + name);
+    return value;
+  }
+  const prewarmPlatforms = String(option('prewarmPlatforms', '')).split(',').map(p => p.trim()).filter(Boolean);
+  if (prewarmPlatforms.some(p => !['whatsapp', 'zalo', 'meta'].includes(p))) throw new Error('无效的预热平台');
   const url = new URL(option('serverUrl', 'https://paulzhou.xyz'));
   if (!isSameOriginUrl(url.href, url.origin) || (url.protocol !== 'https:'
     && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) throw new Error('请配置安全的 Trade Kit 地址');
@@ -46,6 +53,9 @@ export function loadConfig(argv = process.argv, env = process.env) {
     ? Number(rawZoom) : rawZoom);
   if (waZoom === null) throw new Error(zoomError);
   return {
+    prewarmPlatforms, backgroundProbe: enabled('backgroundProbe', false),
+    metaObserveMs: milliseconds('metaObserveMs', 250, 10000),
+    metaCooldownMs: milliseconds('metaCooldownMs', 15000, 60000),
     waZoom, sendTranslate: enabled('sendTranslate'),
     serverUrl: url.href, tradeKitOrigin: url.origin, tradeKitHost: url.hostname, pinnedCertSha256,
     autoTranslate: enabled('autoTranslate'), waProxyBypassTradeKit: enabled('waProxyBypassTradeKit'),
