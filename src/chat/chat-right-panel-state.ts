@@ -2,6 +2,12 @@ import type {
   ChatCustomerContextResponse,
   ChatCustomerDetail,
   ChatOrderSummary,
+  ChatRecommendedAsset,
+  ChatSuggestionBlocked,
+  ChatSuggestionCitation,
+  ChatSuggestionLine,
+  ChatSuggestionMetrics,
+  ChatSuggestionOption,
   ChatSuggestionRecord,
   ChatThread,
 } from '../chat-types.ts';
@@ -30,11 +36,26 @@ export const QUICK_CUSTOMER_CURRENCY_OPTIONS: ReadonlyArray<{
   label: string;
 }> = Object.entries(currencyNames).map(([code, label]) => ({code, label}));
 
+export interface SuggestionGenerateOptions {
+  deepMode?: boolean;
+  forceTakeover?: boolean;
+}
+
+export type SuggestionGeneratingKind = 'standard' | 'deep' | 'takeover';
+
+export interface CitationTierPresentation {
+  label: string;
+  tone: 'danger' | 'info' | 'neutral' | 'ok' | 'warn';
+}
+
 export interface SuggestionDraftState {
   intent: string;
   targetLang: ChatForeignLanguage | null;
   version: number;
   generating: boolean;
+  generatingKind: SuggestionGeneratingKind | null;
+  lastDeepMode: boolean;
+  lastForceTakeover: boolean;
   activeRequestVersion: number | null;
   error: string;
   errorStatus: number | null;
@@ -85,6 +106,9 @@ export const EMPTY_SUGGESTION_DRAFT: Readonly<SuggestionDraftState> = Object.fre
   targetLang: null,
   version: 0,
   generating: false,
+  generatingKind: null,
+  lastDeepMode: false,
+  lastForceTakeover: false,
   activeRequestVersion: null,
   error: '',
   errorStatus: null,
@@ -189,9 +213,17 @@ export function selectSuggestionRecord(
 export function startSuggestionGeneration(
   store: SuggestionDraftStore,
   threadId: string,
+  options: SuggestionGenerateOptions = {},
 ): {store: SuggestionDraftStore; requestVersion: number} {
   const prev = store[threadId] ?? EMPTY_SUGGESTION_DRAFT;
   const requestVersion = prev.version + 1;
+  const deepMode = Boolean(options.deepMode);
+  const forceTakeover = Boolean(options.forceTakeover);
+  const generatingKind: SuggestionGeneratingKind = forceTakeover
+    ? 'takeover'
+    : deepMode
+      ? 'deep'
+      : 'standard';
   return {
     requestVersion,
     store: {
@@ -200,6 +232,9 @@ export function startSuggestionGeneration(
         ...prev,
         version: requestVersion,
         generating: true,
+        generatingKind,
+        lastDeepMode: deepMode,
+        lastForceTakeover: forceTakeover,
         activeRequestVersion: requestVersion,
         error: '',
         errorStatus: null,
@@ -221,6 +256,7 @@ export function cancelSuggestionGeneration(
       ...prev,
       version: prev.version + 1,
       generating: false,
+      generatingKind: null,
       activeRequestVersion: null,
     },
   };
@@ -240,6 +276,7 @@ export function cancelSuggestionGenerationForVersion(
       ...prev,
       version: prev.version + 1,
       generating: false,
+      generatingKind: null,
       activeRequestVersion: null,
     },
   };
@@ -269,6 +306,9 @@ export function finishSuggestionGenerationSuccess(
     [threadId]: {
       ...prev,
       generating: false,
+      generatingKind: null,
+      lastDeepMode: false,
+      lastForceTakeover: false,
       activeRequestVersion: null,
       error: '',
       errorStatus: null,
@@ -302,6 +342,7 @@ export function finishSuggestionGenerationError(
     [threadId]: {
       ...prev,
       generating: false,
+      generatingKind: null,
       activeRequestVersion: null,
       error,
       errorStatus,
@@ -316,6 +357,8 @@ export function shouldApplySuggestResponse({
   currentThreadId,
   requestCustomerId,
   currentCustomerId,
+  requestCompanyId,
+  currentCompanyId,
   requestVersion,
   currentVersion,
   aborted,
@@ -326,15 +369,22 @@ export function shouldApplySuggestResponse({
   currentThreadId: string | null;
   requestCustomerId: string | null;
   currentCustomerId: string | null;
+  requestCompanyId?: string;
+  currentCompanyId?: string;
   requestVersion: number;
   currentVersion: number | null | undefined;
   aborted: boolean;
 }): boolean {
+  const companyMatches =
+    requestCompanyId === undefined ||
+    currentCompanyId === undefined ||
+    requestCompanyId === currentCompanyId;
   return (
     !aborted &&
     requestEpoch === currentEpoch &&
     requestThreadId === currentThreadId &&
     requestCustomerId === currentCustomerId &&
+    companyMatches &&
     requestVersion === currentVersion
   );
 }
@@ -662,4 +712,152 @@ export function orderTargetPath(order: Pick<ChatOrderSummary, 'id' | 'path'>): s
   const path = order.path?.trim();
   if (path && path.startsWith('/')) return path;
   return `/orders/${encodeURIComponent(order.id)}`;
+}
+
+const CITATION_TIER_PRESENTATIONS: Readonly<
+  Record<ChatSuggestionCitation['tier'], CitationTierPresentation>
+> = {
+  rule: {label: '红线', tone: 'danger'},
+  quote: {label: '算式', tone: 'info'},
+  fact: {label: '事实', tone: 'neutral'},
+  asset: {label: '素材', tone: 'ok'},
+  playbook: {label: '策略', tone: 'neutral'},
+};
+
+export function citationTierPresentation(
+  tier: ChatSuggestionCitation['tier'] | string | null | undefined,
+): CitationTierPresentation {
+  if (tier && Object.hasOwn(CITATION_TIER_PRESENTATIONS, tier)) {
+    return CITATION_TIER_PRESENTATIONS[tier as ChatSuggestionCitation['tier']];
+  }
+  return {label: '依据', tone: 'neutral'};
+}
+
+export function resolveSuggestionBlocked(
+  record: ChatSuggestionRecord | null | undefined,
+): ChatSuggestionBlocked | null {
+  const blocked = record?.metadata?.blocked;
+  if (!blocked) return null;
+  const reason = blocked.reason?.trim() ?? '';
+  const colleagueName = blocked.colleagueName?.trim() ?? '';
+  const lastSentAt = blocked.lastSentAt?.trim() ?? '';
+  if (!reason && !colleagueName && !lastSentAt) return null;
+  return {reason, colleagueName, lastSentAt};
+}
+
+export function isSuggestionBlocked(record: ChatSuggestionRecord | null | undefined): boolean {
+  return resolveSuggestionBlocked(record) !== null;
+}
+
+export function canTakeoverBlockedSuggestion(
+  record: ChatSuggestionRecord | null | undefined,
+  canGenerate: boolean,
+): boolean {
+  return canGenerate && isSuggestionBlocked(record);
+}
+
+export function resolveTakeoverGenerateOptions(
+  record: ChatSuggestionRecord | null | undefined,
+): SuggestionGenerateOptions {
+  return {
+    forceTakeover: true,
+    ...(record?.metadata?.metrics?.deepMode ? {deepMode: true} : {}),
+  };
+}
+
+const shanghaiBlockedTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
+
+export function formatBlockedLastSentAt(raw: string | null | undefined): string {
+  const clean = raw?.trim() ?? '';
+  if (!clean) return '';
+  const ms = Date.parse(clean);
+  if (!Number.isFinite(ms)) return clean;
+  return shanghaiBlockedTimeFormatter.format(new Date(ms)).replace(/\//g, '-');
+}
+
+export function normalizeSuggestionTextList(
+  items: readonly string[] | null | undefined,
+): string[] {
+  if (!items || items.length === 0) return [];
+  const out: string[] = [];
+  for (const item of items) {
+    const clean = typeof item === 'string' ? item.trim() : '';
+    if (clean) out.push(clean);
+  }
+  return out;
+}
+
+export function normalizeRecommendedAssets(
+  assets: readonly ChatRecommendedAsset[] | null | undefined,
+): ChatRecommendedAsset[] {
+  if (!assets || assets.length === 0) return [];
+  return assets.filter(
+    asset =>
+      Boolean(asset) &&
+      (asset.sendPolicy === 'allow' || asset.sendPolicy === 'restricted') &&
+      Boolean(asset.filename?.trim() || asset.title?.trim()),
+  );
+}
+
+export function resolveSuggestionLines(
+  option: Pick<ChatSuggestionOption, 'foreignText' | 'lines'> | null | undefined,
+): ChatSuggestionLine[] {
+  if (!option?.lines || option.lines.length === 0) return [];
+  return option.lines.filter(
+    line => Boolean(line && (line.foreignText?.trim() || line.chineseMeaning?.trim())),
+  );
+}
+
+export function resolveOptionForeignText(
+  option: Pick<ChatSuggestionOption, 'foreignText' | 'lines'> | null | undefined,
+): string {
+  if (!option) return '';
+  if (option.foreignText?.trim()) return option.foreignText;
+  return resolveSuggestionLines(option)
+    .map(line => line.foreignText.trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function formatSuggestionMetricsSummary(
+  metrics: ChatSuggestionMetrics | null | undefined,
+): string {
+  if (!metrics) return '';
+  const parts: string[] = [];
+  if (
+    typeof metrics.latencyMs === 'number' &&
+    Number.isFinite(metrics.latencyMs) &&
+    metrics.latencyMs >= 0
+  ) {
+    const label =
+      metrics.latencyMs < 100
+        ? '0.1 秒'
+        : `${(Math.round(metrics.latencyMs / 100) / 10).toFixed(1)} 秒`;
+    parts.push(label);
+  }
+  if (typeof metrics.cachedTokens === 'number' && metrics.cachedTokens > 0) {
+    parts.push('已命中缓存');
+  }
+  if (metrics.deepMode) {
+    parts.push('深度策略');
+  }
+  if (metrics.toolFallbackUsed) {
+    parts.push('已查阅资料库');
+  }
+  return parts.join(' · ');
+}
+
+export function suggestionGeneratingLabel(
+  kind: SuggestionGeneratingKind | null | undefined,
+): string {
+  if (kind === 'deep') return '深度分析中…';
+  if (kind === 'takeover') return '正在接手起草…';
+  return '生成中…';
 }

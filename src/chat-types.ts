@@ -268,7 +268,51 @@ export type ChatCustomerContextResponse = {
   recentSuggestions: ChatSuggestionRecord[];
 };
 
-export type ChatSuggestionOption = { strategy: string; foreignText: string; chineseMeaning: string };
+export type ChatSuggestionLine = { foreignText: string; chineseMeaning: string };
+export type ChatSuggestionOption = {
+  strategy: string;
+  foreignText: string;
+  chineseMeaning: string;
+  lines?: ChatSuggestionLine[];
+};
+export type ChatSuggestionCitation = {
+  tier: "rule" | "quote" | "fact" | "asset" | "playbook";
+  label: string;
+  detail: string;
+};
+export type ChatRecommendedAsset = {
+  id: string;
+  filename: string;
+  title: string;
+  sendPolicy: "allow" | "restricted";
+  cautionNote?: string;
+};
+export type ChatSuggestionBlocked = {
+  reason: string;
+  colleagueName: string;
+  lastSentAt: string;
+};
+export type ChatSuggestionMetrics = {
+  latencyMs?: number;
+  promptTokens?: number;
+  cachedTokens?: number;
+  prefixMode?: "inline" | "indexed";
+  deepMode?: boolean;
+  toolFallbackUsed?: boolean;
+};
+export type ChatSuggestionMetadata = {
+  companyId?: string;
+  kbRevision?: number;
+  cardId?: string;
+  cardTitle?: string;
+  diagnosis?: string;
+  citations?: ChatSuggestionCitation[];
+  unverifiedItems?: string[];
+  recommendedAssets?: ChatRecommendedAsset[];
+  blocked?: ChatSuggestionBlocked;
+  postCheckWarnings?: string[];
+  metrics?: ChatSuggestionMetrics;
+};
 export type ChatSuggestionRecord = {
   id: string;
   threadId: string;
@@ -279,9 +323,17 @@ export type ChatSuggestionRecord = {
   adoptedIndex: number | null;
   provider: string;
   createdAt: string;
+  metadata?: ChatSuggestionMetadata;
 };
 
-export type ChatSuggestRequest = { threadId: string; userIntent?: string; targetLang?: string };
+export type ChatSuggestRequest = {
+  threadId: string;
+  userIntent?: string;
+  targetLang?: string;
+  companyId?: string;
+  deepMode?: boolean;
+  forceTakeover?: boolean;
+};
 export type ChatAdoptSuggestionRequest = { adoptedIndex: number };
 export type ChatQuickCreateCustomerRequest = {
   name: string;

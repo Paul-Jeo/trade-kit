@@ -1,0 +1,221 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import {
+  DEFAULT_KB_GUARD_CONFIG, DEFAULT_KB_PRICING_CONFIG as pricing,
+  type KbAsset, type KbImportRun, type KbQuoteRow, type KbWorkspaceResponse,
+} from "../../src/kb-types.ts";
+import { buildQuoteSearchAliases, matchFactsAndAssets, matchQuoteRows } from "./matcher.ts";
+import { computeQuotePrice } from "./pricing.ts";
+
+const row: KbQuoteRow = {
+  id: "q", companyId: "c", brand: "晶澳", model: "JAM66D45", spec: "双面 590W", category: "组件",
+  costPrice: 670, costCurrency: "CNY", unit: "pcs", productId: null, formulaMode: "markup", stockStatus: "in_stock",
+  restrictions: "", searchAliases: "", sourceRef: "报价表#2", updatedAt: "",
+};
+
+test("prices use decimal half-up, tier quantities, fixed USD, direct FX, and restricted warnings", () => {
+  assert.equal(computeQuotePrice(row, pricing).computedUsd, 101.5);
+  assert.equal(computeQuotePrice(row, pricing, 149).computedUsd, 102);
+  const bulk = computeQuotePrice(row, pricing, 700);
+  assert.equal(bulk.computedUsd, 101);
+  assert.match(bulk.formulaText, /670.*0\.01.*6\.7.*101\.000.*pcs.*报价表#2/);
+  assert.equal(computeQuotePrice({ ...row, costPrice: 1.005, formulaMode: "fixed_usd" },
+    { ...pricing, decimalPlaces: 2 }).computedUsd, 1.01);
+  const battery = computeQuotePrice({ ...row, category: "HV Battery", restrictions: "禁止出口" },
+    { ...pricing, directFxCategories: ["battery"] });
+  assert.equal(battery.markupRate, 0);
+  assert.equal(battery.computedUsd, 100);
+  assert.match(battery.restrictedWarning, /禁售/);
+  assert.equal(computeQuotePrice({ ...row, costPrice: null }, pricing).computedUsd, null);
+});
+
+test("bilingual aliases, units and indexed assets preserve exact models and exclude forbidden items", () => {
+  const aliases = buildQuoteSearchAliases(row);
+  for (const token of ["JA Solar", "bifacial", "590W", "590", "JAM66D45"]) assert.ok(aliases.includes(token));
+  const second = { ...row, id: "q2", model: "SUN-12K", brand: "德业", category: "三相逆变器", spec: "12kW" };
+  assert.equal(matchQuoteRows([second, row], "JA Solar 590W bifacial 800 pcs", pricing)[0].computedUsd, 101);
+  assert.equal(matchQuoteRows([row, second], "Deye 3-phase 12kW", pricing)[0].rowId, "q2");
+  assert.deepEqual(matchQuoteRows([row], "price for 9000 cups?", pricing), []);
+  const asset: KbAsset = { id: "asset", companyId: "c", assetHash: null, filename: "a.jpg", title: "玻璃瓶",
+    relativePath: "a.jpg", useCase: "", sendPolicy: "allow", cautionNote: "", updatedAt: "" };
+  assert.deepEqual(matchFactsAndAssets([], [asset, { ...asset, id: "hidden", sendPolicy: "forbidden" }], "glass bottle").assets, [asset]);
+});
+
+test("knowledge API uses a private cluster, authenticated writes and atomic reviewed imports", async t => {
+  const env = { ...process.env };
+  const tmp = await mkdtemp(join(tmpdir(), "trade-kb-"));
+  const bin = process.env.QUOTE_PG_BIN || "/opt/homebrew/opt/postgresql@17/bin";
+  const cluster = join(tmp, "db");
+  const ctl = (...args: string[]) => execFileSync(join(bin, "pg_ctl"), ["-D", cluster, ...args], { stdio: "ignore" });
+  const probe = createServer().listen(0, "127.0.0.1");
+  await once(probe, "listening");
+  const address = probe.address();
+  assert.ok(address && typeof address !== "string");
+  await new Promise<void>(resolve => probe.close(() => resolve()));
+  let started = false;
+  t.after(async () => {
+    process.env = env;
+    if (started) ctl("-m", "immediate", "-w", "stop");
+    await rm(tmp, { recursive: true, force: true });
+  });
+  Object.assign(process.env, { DATABASE_URL: "postgresql://kb@127.0.0.1:" + address.port + "/postgres",
+    QUOTE_OPEN_ACCESS: "0", QUOTE_WORKSPACE_ID: "kb-test" });
+  execFileSync(join(bin, "initdb"), ["-D", cluster, "-U", "kb", "--locale=C", "--encoding=UTF8", "-A", "trust"]);
+  ctl("-l", join(tmp, "pg.log"), "-o", "-h 127.0.0.1 -p " + address.port, "-w", "start");
+  started = true;
+  const { createApi } = await import("../api.ts");
+  const app = await createApi();
+  try {
+    const base = await app.listen({ host: "127.0.0.1", port: 0 }) + "/api/";
+    let cookie = "";
+    const api = async (path: string, method = "GET", data?: unknown, status = 200, headers = {}) => {
+      const res = await fetch(base + "kb/" + path, { method, body: JSON.stringify(data),
+        headers: { cookie, "content-type": "application/json", ...headers } });
+      const body = await res.json();
+      assert.equal(res.status, status, path + " " + JSON.stringify(body).slice(0, 250));
+      return body;
+    };
+    const scope = "?companyId=test";
+    const state = "workspace" + scope;
+    await api(state, "GET", undefined, 401);
+    const setup = await fetch(base + "setup", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "kb-admin", password: "local-test-password" }) });
+    assert.equal(setup.status, 200);
+    cookie = setup.headers.get("set-cookie")!.split(";")[0];
+    const initial: KbWorkspaceResponse = await api(state);
+    assert.deepEqual(initial.company.pricingConfig, pricing);
+    assert.deepEqual(initial.company.guardConfig, DEFAULT_KB_GUARD_CONFIG);
+    assert.equal(initial.skill.deepCardCount, 57);
+    assert.equal(initial.skill.coreStrategyCount, 12);
+    await api("company" + scope, "PATCH", {}, 403, { origin: "https://foreign.invalid" });
+    await api("company" + scope, "PATCH", {}, 415, { "content-type": "text/plain" });
+    await api("company" + scope, "PATCH", { pricingConfig: { fxRate: 0 } }, 400);
+    const { company } = await api("company" + scope, "PATCH", { pricingConfig: { fxRate: 7 }, guardConfig: { banTerms: ["bad"] } });
+    assert.equal(company.pricingConfig.fxRate, 7);
+    assert.deepEqual(company.guardConfig.banTerms, ["bad"]);
+    assert.equal(company.prefixHash, initial.company.prefixHash);
+    for (const [path, key, body, patch] of [
+      ["entries", "entry", { kind: "fact", topic: "service", title: "Policy", content: "a" }, { content: "b" }],
+      ["quotes", "quote", { brand: "glass", model: "cup", costPrice: 3 }, { costPrice: 4 }],
+      ["assets", "asset", { filename: "forbidden/a.jpg", sendPolicy: "allow" }, { title: "A" }],
+    ] as const) {
+      const created = await api(path + scope, "POST", body);
+      const record = path + "/" + created[key].id;
+      if (path === "assets") assert.equal(created.asset.sendPolicy, "forbidden");
+      await api(record + "?companyId=other", "PATCH", patch, 404);
+      const edited = await api(record + scope, "PATCH", patch);
+      assert.deepEqual(edited[key], { ...created[key], ...patch, updatedAt: edited[key].updatedAt });
+      assert.ok((await api(record + scope, "DELETE")).ok);
+      assert.equal((await api(state))[path].length, 0);
+    }
+    const files = [
+      { relativePath: "kb/规则.md", filename: "规则.md", textContent: "# 注意\n## 交期\n先确认\n## 区域\n禁售" },
+      { relativePath: "kb/报价.csv", filename: "报价.csv", textContent: '品牌,型号,规格,价格,备注\r\n晶澳,A,590W,"1,200","双面,\n""玻璃"""\r\nB,B,580W,20,ok' },
+      { relativePath: "kb/禁用/x.png", filename: "x.png", assetOnly: true, sha256: "a".repeat(64) },
+      { relativePath: "kb/assets.md", filename: "assets.md", textContent: "|文件名|用途|备注|\n|---|---|---|\n|a.jpg|询价|仅限当地|\n|b.jpg|样品|仅内部留档|" },
+    ].map(f => ({ ...f, sizeBytes: f.textContent?.length ?? 1 }));
+    const preview = async (list: unknown[]): Promise<KbImportRun> => (await api("imports/preview", "POST",
+      { companyId: "test", files: list, useAiDistill: false })).run;
+    const draft = await preview(files);
+    const { entries, quotes, assets } = draft.proposedDiff;
+    assert.equal(entries.length, 2);
+    assert.equal(quotes.length, 2);
+    assert.equal(quotes[0].costPrice, 1200);
+    assert.match(quotes[0].searchAliases, /"玻璃"/);
+    assert.deepEqual(assets.map(a => a.sendPolicy), ["forbidden", "restricted", "forbidden"]);
+    assert.equal(draft.conflicts.filter(c => c.kind === "forbidden_asset").length, 2);
+    assert.equal((await api(state)).entries.length, 0);
+    const apply = "imports/" + draft.id + "/apply";
+    await api(apply, "POST", { acceptedOpIds: ["invalid"] }, 400);
+    const acceptedOpIds = [...entries, ...quotes, ...assets].map(o => o.opId);
+    const applied = await api(apply, "POST", { acceptedOpIds });
+    assert.equal(applied.workspace.entries.length, 2);
+    assert.equal(applied.workspace.quotes.length, 2);
+    assert.equal(applied.workspace.assets.length, 3);
+    assert.notEqual(applied.workspace.company.prefixHash, initial.company.prefixHash);
+    await api(apply, "POST", { acceptedOpIds }, 409);
+    const same = await preview(files);
+    assert.ok(same.sourceFiles.every(f => f.status === "unchanged"));
+    assert.equal((await api("imports/" + same.id + "/discard", "POST")).run.status, "discarded");
+    const modified = await preview(files.slice(0, 2).map(f => ({ ...f,
+      textContent: f.textContent?.replace("先确认", "预审").replace("1,200", "1,201") })));
+    assert.equal(modified.proposedDiff.entries[0].action, "update");
+    assert.ok(modified.conflicts.some(c => c.kind === "price_change"));
+    assert.ok(modified.conflicts.some(c => c.kind === "rule_conflict"));
+    const stale = await preview(files);
+    await api("imports/" + modified.id + "/apply", "POST", { acceptedOpIds: [modified.proposedDiff.entries[0].opId] });
+    await api("imports/" + stale.id + "/apply", "POST", { acceptedOpIds: [] }, 409);
+    const reverted = await preview(files);
+    assert.deepEqual(reverted.sourceFiles.map(f => f.status), ["parsed", "parsed", "unchanged", "unchanged"]);
+    const duplicate = await preview([{ ...files[1], textContent: "model,price\nitem,10\nitem,20" }]);
+    await api("imports/" + duplicate.id + "/apply", "POST", { acceptedOpIds: duplicate.proposedDiff.quotes.map(q => q.opId) }, 409);
+    const paired = await preview([{ ...files[2], relativePath: "kb/b.jpg", filename: "b.jpg" },
+      { ...files[3], textContent: "|文件名|备注|\n|---|---|\n|b.jpg|仅内部留档|" }]);
+    assert.equal(paired.proposedDiff.assets.length, 1);
+    assert.equal(paired.proposedDiff.assets[0].sendPolicy, "forbidden");
+    const exported = await api("export" + scope);
+    assert.deepEqual(exported.files.map((f: { relativePath: string }) => f.relativePath), ["01_rules.md","02_facts.md","03_quotes.tsv","04_assets.md"]);
+    assert.match(exported.files[0].content, /预审/);
+    assert.match(exported.files[2].content, /1200/);
+    assert.equal((await api("workspace?companyId=other")).entries.length, 0);
+  } finally { await app.close(); }
+});
+
+test("office parser keeps complete XLSX rows beyond the CRM excerpt and reads DOCX and PDF headings", async () => {
+  const { templatePython } = await import("../templates/engine.ts");
+  const { parseOffice, readTables } = await import("./table-parser.ts");
+  const fixture = (code: string) => execFileSync(templatePython, ["-I", "-B", "-c", "import sys,io\nb=io.BytesIO()\n" + code +
+    "\nf.save(b)\nsys.stdout.buffer.write(b.getvalue())"]);
+  const xlsx = fixture("from openpyxl import Workbook\nf=Workbook()\ns=f.active\ns.append(['model','cost'])\nfor i in range(500): s.append(['model-'+str(i), i])");
+  const [[, rows]] = await readTables(xlsx, ".xlsx");
+  assert.deepEqual(rows.at(-1), ["model-499", "499"]);
+  const doc = fixture("from docx import Document\nf=Document()\nf.add_paragraph('## Test')\nf.add_paragraph('Body')");
+  assert.equal((await parseOffice(doc, ".docx")).text, "## Test\nBody");
+  const pdf = execFileSync(templatePython, ["-I", "-B", "-c",
+    "import sys\nfrom reportlab.pdfgen.canvas import Canvas\nc=Canvas(sys.stdout.buffer)\nc.drawString(20,500,'## Terms')\nc.drawString(20,470,'Confirm availability')\nc.save()"]);
+  assert.match((await parseOffice(pdf, ".pdf")).text, /^## Terms\s+Confirm availability/);
+});
+
+test("B1 regression: server importer aligns forbidden paths with frontend scanner and blocks confidential docs/tables", async () => {
+  const { assetPolicy, compileImport } = await import("./importer.ts");
+  const forbiddenSamples = [
+    "机密/铭牌.jpg",
+    "confidential/nameplate.jpg",
+    "严禁外发/doc.md",
+    "不可外发/quotes.tsv",
+    "勿发客户/a.png",
+    "内部留档/c.jpg",
+    "internal-only/b.png",
+    "do-not-send/secret.txt",
+  ];
+  for (const path of forbiddenSamples) {
+    assert.equal(assetPolicy(path), "forbidden", `expected forbidden for ${path}`);
+  }
+  const compiled = await compileImport(
+    {
+      companyId: "c1",
+      useAiDistill: false,
+      files: forbiddenSamples.map(relativePath => ({
+        relativePath,
+        filename: relativePath.split("/").pop()!,
+        sizeBytes: 64,
+        textContent: relativePath.endsWith(".md") ? "## 内部底价\n绝不外发" : relativePath.endsWith(".tsv") ? "品牌\t型号\tRMB价\nJA\t590W\t0.5" : undefined,
+        assetOnly: /\.(jpg|png)$/.test(relativePath) ? true : undefined,
+      })),
+    },
+    { entries: [], quotes: [], assets: [] },
+    new Map(),
+    "tester",
+  );
+  assert.equal(compiled.proposedDiff.entries.length, 0);
+  assert.equal(compiled.proposedDiff.quotes.length, 0);
+  assert.equal(compiled.proposedDiff.assets.length, forbiddenSamples.length);
+  assert.ok(compiled.proposedDiff.assets.every(a => a.sendPolicy === "forbidden"));
+  assert.equal(compiled.conflicts.filter(c => c.kind === "forbidden_asset").length, forbiddenSamples.length);
+});
