@@ -5,6 +5,7 @@ import test from 'node:test';
 import {
   BOT_BUILTIN_MCPS,
   idleBotDesktopStatus,
+  parseMcpServersPaste,
   type BotDesktopBridge,
   type BotDesktopStatus,
   type BotProgressEvent,
@@ -332,10 +333,10 @@ test('status, effort, containment, and duration helpers return plain Chinese cop
   assert.equal(formatBotDuration(1520), '1.52 秒');
 });
 
-test('PR-B1 UI sources contain zero decorative Emoji and enforce role/privacy conditional mounts', () => {
+test('Orca-aligned AI settings UI sources contain zero decorative Emoji and enforce role/privacy conditional mounts', () => {
   const emojiRegex = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
   const files = [
-    'src/bots/PersonalAiSettings.tsx',
+    'src/bots/ProviderAccountsSettings.tsx',
     'src/bots/McpServersSettings.tsx',
     'src/shared/bot-desktop-client.ts',
     'src/app/Settings.tsx',
@@ -352,8 +353,8 @@ test('PR-B1 UI sources contain zero decorative Emoji and enforce role/privacy co
   const settingsSource = readFileSync(join(process.cwd(), 'src/app/Settings.tsx'), 'utf8');
   assert.match(settingsSource, /\{isAdmin\s*&&[\s\S]*?<CompanySettings/);
   assert.match(settingsSource, /\{isAdmin\s*&&\s*!openAccess\s*&&[\s\S]*?<Members/);
-  assert.match(settingsSource, /\{isAdmin\s*&&[\s\S]*?<TranslationSettings/);
-  assert.match(settingsSource, /\{allowAi\s*&&[\s\S]*?<PersonalAiSettings[\s\S]*?<McpServersSettings/);
+  assert.match(settingsSource, /\{allowAi\s*&&[\s\S]*?<ProviderAccountsSettings[\s\S]*?<McpServersSettings/);
+  assert.doesNotMatch(settingsSource, /OrchestrationSettings|PersonalAiSettings|TranslationSettings/);
 });
 
 test('bot-desktop-client distinguishes desktop status failure from browser degradation and supports retry', async () => {
@@ -470,4 +471,33 @@ test('bot-desktop-client resets cached smoke result across member switch even wh
 
   unsubB();
   client.dispose();
+});
+
+test('parseMcpServersPaste parses URL, command line, JSON mcpServers, and CLI add syntax', () => {
+  const fromUrl = parseMcpServersPaste('https://mcp.example.com/sse');
+  assert.equal(fromUrl.length, 1);
+  assert.equal(fromUrl[0].transport, 'http');
+  assert.equal(fromUrl[0].url, 'https://mcp.example.com/sse');
+
+  const fromCmd = parseMcpServersPaste('npx -y @upstash/context7-mcp');
+  assert.equal(fromCmd.length, 1);
+  assert.equal(fromCmd[0].transport, 'stdio');
+  assert.equal(fromCmd[0].command, 'npx');
+  assert.deepEqual(fromCmd[0].args, ['-y', '@upstash/context7-mcp']);
+
+  const fromJson = parseMcpServersPaste(JSON.stringify({
+    mcpServers: {
+      gmail: {url: 'https://gmail.example.com/mcp', headers: {Authorization: 'Bearer x'}},
+      fs: {command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '/tmp']},
+    },
+  }));
+  assert.equal(fromJson.length, 2);
+  assert.equal(fromJson[0].name, 'gmail');
+  assert.equal(fromJson[1].name, 'fs');
+
+  const fromCli = parseMcpServersPaste('codex mcp add mytool -e KEY=VAL -- npx -y my-mcp-server');
+  assert.equal(fromCli.length, 1);
+  assert.equal(fromCli[0].name, 'mytool');
+  assert.equal(fromCli[0].command, 'npx');
+  assert.deepEqual(fromCli[0].env, {KEY: 'VAL'});
 });

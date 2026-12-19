@@ -134,8 +134,7 @@ function draftFrom(s: Snapshot, sources: Source[], draft: unknown): CrmFollowupD
 export async function runModel(s: Snapshot, input: ReturnType<typeof modelInput>) {
   const config = await chatOpenAIConfig();
   const { data, provider } = await callChatAiJson<unknown>({ systemPrompt, userPayload: input });
-  const modelName = provider === "gemini" ? process.env.QUOTE_CHAT_GEMINI_MODEL || "gemini-3.1-flash-lite" :
-    config?.suggestModel ?? provider;
+  const modelName = config?.suggestModel ?? provider;
   return { ...normalizeResult(s, input, data, "legacy"), modelName };
 }
 

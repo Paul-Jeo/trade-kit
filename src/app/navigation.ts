@@ -7,10 +7,8 @@ export type SettingsSectionId =
   | 'companies'
   | 'templates'
   | 'members'
-  | 'translation'
-  | 'ai-personal'
-  | 'ai-mcp'
-  | 'ai-orchestration';
+  | 'ai-accounts'
+  | 'ai-mcp';
 
 export interface ChatPlatformItem {
   id: ChatPlatform;
@@ -26,7 +24,6 @@ export interface PrimaryNavItem {
 export interface SettingsSectionItem {
   id: SettingsSectionId;
   label: string;
-  group?: 'workspace' | 'ai';
 }
 
 export interface SubnavLinkItem {
@@ -156,21 +153,19 @@ export function settingsSections({
   const aiSections: SettingsSectionItem[] = openAccess || clientMode
     ? []
     : [
-        {id: 'ai-personal', label: '智能体与账户', group: 'ai'},
-        {id: 'ai-mcp', label: 'MCP 服务器', group: 'ai'},
-        {id: 'ai-orchestration', label: '编排', group: 'ai'},
+        {id: 'ai-accounts', label: 'AI 提供商账号'},
+        {id: 'ai-mcp', label: 'MCP 服务器'},
       ];
   if (!isAdmin) {
     return [
-      {id: 'templates', label: '模板管理', group: 'workspace'},
+      {id: 'templates', label: '模板管理'},
       ...aiSections,
     ];
   }
   return [
-    {id: 'companies', label: '公司资料', group: 'workspace'},
-    {id: 'templates', label: '模板管理', group: 'workspace'},
-    ...(openAccess ? [] : [{id: 'members' as const, label: '成员', group: 'workspace' as const}]),
-    {id: 'translation', label: '翻译服务', group: 'workspace'},
+    {id: 'companies', label: '公司资料'},
+    {id: 'templates', label: '模板管理'},
+    ...(openAccess ? [] : [{id: 'members' as const, label: '成员'}]),
     ...aiSections,
   ];
 }
@@ -180,7 +175,11 @@ export function resolveSettingsSection(
   options: {isAdmin: boolean; openAccess: boolean; clientMode?: boolean},
 ): SettingsSectionId {
   const allowed = settingsSections(options);
-  return allowed.find(item => item.id === raw)?.id ?? allowed[0].id;
+  const normalized =
+    raw === 'ai-personal' || raw === 'translation' || raw === 'ai-orchestration'
+      ? 'ai-accounts'
+      : raw;
+  return allowed.find(item => item.id === normalized)?.id ?? allowed[0].id;
 }
 
 export function settingsPath(section: SettingsSectionId): string {

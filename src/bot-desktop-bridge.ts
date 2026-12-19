@@ -34,6 +34,113 @@ export interface BotDesktopSchedulerStatus {
   lastError: string;
 }
 
+export type BotCodexAccountMode = 'isolated' | 'system';
+
+export interface BotCodexAccountInfo {
+  id: string;
+  mode: BotCodexAccountMode;
+  label: string;
+  email: string | null;
+  plan: string | null;
+  loggedIn: boolean;
+  active: boolean;
+  expiresAt: string | null;
+}
+
+export interface BotCodexAccountsState {
+  available: boolean;
+  cliInstalled: boolean;
+  cliVersion: string | null;
+  activeMode: BotCodexAccountMode;
+  accounts: BotCodexAccountInfo[];
+  loginInProgress: boolean;
+  pendingLoginUrl: string | null;
+  lastCheckedAt: string | null;
+  error: string;
+}
+
+export type McpTransport = 'stdio' | 'http';
+
+export interface McpServerConfig {
+  id: string;
+  name: string;
+  transport: McpTransport;
+  enabled: boolean;
+  command?: string;
+  args?: string[];
+  envKeys: string[];
+  url?: string;
+  headerKeys: string[];
+  sourceAgent?: string;
+  updatedAt: string;
+}
+
+export interface McpServerInput {
+  id?: string;
+  name: string;
+  transport: McpTransport;
+  enabled?: boolean;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  sourceAgent?: string;
+}
+
+export interface HostDiscoveredMcpServer {
+  name: string;
+  transport: McpTransport;
+  command?: string;
+  args?: string[];
+  url?: string;
+  envKeys: string[];
+  headerKeys: string[];
+  agents: string[];
+  configPaths: string[];
+  alreadyImported: boolean;
+}
+
+export interface McpServersState {
+  available: boolean;
+  servers: McpServerConfig[];
+  discovered: HostDiscoveredMcpServer[];
+  lastScannedAt: string | null;
+  error: string;
+}
+
+export interface BotChatTurnInput {
+  chatId: string;
+  botName: string;
+  soul?: string;
+  memory?: string;
+  prompt: string;
+  codexThreadId?: string | null;
+  model?: string | null;
+  effort?: BotReasoningEffort;
+  enabledMcpIds?: string[];
+}
+
+export interface BotChatTurnEvent {
+  generation: number;
+  runId: string;
+  chatId: string;
+  kind: 'started' | 'status' | 'completed' | 'failed' | 'cancelled';
+  codexThreadId?: string | null;
+  text?: string;
+  error?: string;
+  updatedAt: string;
+}
+
+export interface BotChatTurnResult {
+  ok: boolean;
+  runId: string;
+  chatId: string;
+  codexThreadId: string | null;
+  text: string;
+  error: string;
+}
+
 export interface BotBuiltinMcpDescriptor {
   id: 'trade-kit-crm' | 'trade-kit-orders';
   name: string;
@@ -67,8 +174,8 @@ export const BOT_BUILTIN_MCPS: readonly BotBuiltinMcpDescriptor[] = [
       '禁止在模型侧开放任意本机 Shell、文件系统或自定义 stdio 命令',
     ],
     authorizedBots: [
-      {id: 'crm-daily', name: 'CRM 每日整理助理', authorized: true},
-      {id: 'order-prefill', name: '报价 / PI 预填助理', authorized: false},
+      {id: 'crm-daily', name: 'CRM 助手', authorized: true},
+      {id: 'order-prefill', name: '单证预填', authorized: false},
     ],
   },
   {
@@ -89,8 +196,8 @@ export const BOT_BUILTIN_MCPS: readonly BotBuiltinMcpDescriptor[] = [
       '禁止模型推定收款账户、印章、未批折扣或擅自标记成交',
     ],
     authorizedBots: [
-      {id: 'crm-daily', name: 'CRM 每日整理助理', authorized: false},
-      {id: 'order-prefill', name: '报价 / PI 预填助理', authorized: true},
+      {id: 'crm-daily', name: 'CRM 助手', authorized: false},
+      {id: 'order-prefill', name: '单证预填', authorized: true},
     ],
   },
 ];
@@ -154,13 +261,33 @@ export interface BotDesktopBridge {
   revokeDevice(): Promise<BotDesktopStatus>;
   onStatus(cb: (status: BotDesktopStatus) => void): () => void;
   onProgress(cb: (event: BotProgressEvent) => void): () => void;
-  // Wave 2 (PR-B2 + PR-B3) optional desktop scheduler & device-proof extensions
+  // Scheduler & server device proof
   bindServerDevice?(): Promise<{ok: boolean; deviceId?: string; fingerprintShort?: string; error?: string}>;
   savePolicyWithDevice?(patch: Record<string, unknown>): Promise<{ok: boolean; policy?: unknown; status?: number; error?: string}>;
   triggerOwnRun?(input: {operationId: string; kind: 'crm_daily' | 'order_prefill'; threadId?: string; companyId?: string}): Promise<{ok: boolean; runId?: string; deduplicated?: boolean; error?: string}>;
   getSchedulerStatus?(): Promise<BotDesktopSchedulerStatus>;
   setSchedulerPaused?(paused: boolean): Promise<BotDesktopSchedulerStatus>;
   onSchedulerStatus?(cb: (status: BotDesktopSchedulerStatus) => void): () => void;
+  // Orca-aligned Codex Provider Accounts
+  getCodexAccounts?(): Promise<BotCodexAccountsState>;
+  refreshCodexAccounts?(): Promise<BotCodexAccountsState>;
+  startCodexLogin?(input?: {mode?: BotCodexAccountMode}): Promise<BotCodexAccountsState>;
+  cancelCodexLogin?(): Promise<BotCodexAccountsState>;
+  logoutCodexAccount?(input?: {mode?: BotCodexAccountMode}): Promise<BotCodexAccountsState>;
+  selectCodexAccountMode?(mode: BotCodexAccountMode): Promise<BotCodexAccountsState>;
+  openExternalUrl?(url: string): Promise<{ok: boolean}>;
+  onCodexAccounts?(cb: (state: BotCodexAccountsState) => void): () => void;
+  // Orca-aligned Host MCP Discovery & Management
+  listMcpServers?(): Promise<McpServersState>;
+  scanHostMcpServers?(): Promise<McpServersState>;
+  saveMcpServer?(input: McpServerInput): Promise<McpServersState>;
+  deleteMcpServer?(id: string): Promise<McpServersState>;
+  toggleMcpServer?(input: {id: string; enabled: boolean}): Promise<McpServersState>;
+  importHostMcpServer?(name: string): Promise<McpServersState>;
+  // Interactive Bot Chat via Codex CLI
+  startBotChatTurn?(input: BotChatTurnInput): Promise<BotChatTurnResult>;
+  cancelBotChatTurn?(runId?: string): Promise<{ok: boolean; cancelled: boolean}>;
+  onBotChatEvent?(cb: (event: BotChatTurnEvent) => void): () => void;
 }
 
 const VALID_STAGES = new Set(['S1', 'S2', 'S3', 'S4', 'S5']);
@@ -237,4 +364,190 @@ export function idleBotSchedulerStatus(): BotDesktopSchedulerStatus {
     lastSyncAt: null,
     lastError: '',
   };
+}
+
+export function idleCodexAccountsState(): BotCodexAccountsState {
+  return {
+    available: false,
+    cliInstalled: false,
+    cliVersion: null,
+    activeMode: 'isolated',
+    accounts: [],
+    loginInProgress: false,
+    pendingLoginUrl: null,
+    lastCheckedAt: null,
+    error: '',
+  };
+}
+
+export function idleMcpServersState(): McpServersState {
+  return {
+    available: false,
+    servers: [],
+    discovered: [],
+    lastScannedAt: null,
+    error: '',
+  };
+}
+
+function splitCommandLine(input: string): string[] {
+  const parts: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      else if (ch === '\\' && quote === '"' && i + 1 < input.length) current += input[++i];
+      else current += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current) { parts.push(current); current = ''; }
+    } else {
+      current += ch;
+    }
+  }
+  if (current) parts.push(current);
+  return parts;
+}
+
+function deriveNameFromUrl(url: string): string {
+  try {
+    const host = new URL(url).hostname.replace(/^www\./i, '').replace(/^mcp\./i, '');
+    const first = host.split('.')[0] || 'mcp-server';
+    return first.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 48) || 'mcp-server';
+  } catch {
+    return 'mcp-server';
+  }
+}
+
+function deriveNameFromCommand(command: string, args: string[]): string {
+  const pkg = args.find(a => a && !a.startsWith('-'));
+  const raw = pkg ? pkg.split('/').pop()!.replace(/@.*$/, '') : command.split(/[\\/]/).pop() || 'mcp-server';
+  return raw.replace(/^server-/i, '').replace(/^mcp-/i, '').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 48) || 'mcp-server';
+}
+
+function parseJsonServerMap(obj: Record<string, unknown>): McpServerInput[] {
+  const out: McpServerInput[] = [];
+  for (const [name, raw] of Object.entries(obj)) {
+    if (!name.trim() || !raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const entry = raw as Record<string, unknown>;
+    const url = typeof entry.url === 'string' ? entry.url.trim()
+      : typeof entry.serverUrl === 'string' ? entry.serverUrl.trim() : '';
+    const command = typeof entry.command === 'string' ? entry.command.trim() : '';
+    const args = Array.isArray(entry.args) ? entry.args.filter((v): v is string => typeof v === 'string') : [];
+    const env: Record<string, string> = {};
+    if (entry.env && typeof entry.env === 'object' && !Array.isArray(entry.env)) {
+      for (const [k, v] of Object.entries(entry.env)) {
+        if (typeof v === 'string') env[k] = v;
+      }
+    }
+    const headers: Record<string, string> = {};
+    const rawHeaders = entry.headers ?? entry.httpHeaders;
+    if (rawHeaders && typeof rawHeaders === 'object' && !Array.isArray(rawHeaders)) {
+      for (const [k, v] of Object.entries(rawHeaders)) {
+        if (typeof v === 'string') headers[k] = v;
+      }
+    }
+    if (url && /^https?:\/\//i.test(url)) {
+      out.push({ name: name.trim().slice(0, 64), transport: 'http', url, headers });
+    } else if (command) {
+      out.push({ name: name.trim().slice(0, 64), transport: 'stdio', command, args, env });
+    }
+  }
+  return out;
+}
+
+/** Orca-style paste parser: accepts URL, start command, JSON mcpServers block, or `codex/claude mcp add` lines. */
+export function parseMcpServersPaste(rawText: string): McpServerInput[] {
+  const text = rawText.trim();
+  if (!text) return [];
+
+  // 1. JSON block (`{ "mcpServers": { ... } }` or `{ "name": { "command": ... } }` or single server object)
+  if (text.startsWith('{') || text.startsWith('"mcpServers"')) {
+    const candidate = text.startsWith('"mcpServers"') ? `{${text}}` : text;
+    try {
+      const parsed = JSON.parse(candidate) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>;
+        if (record.mcpServers && typeof record.mcpServers === 'object' && !Array.isArray(record.mcpServers)) {
+          return parseJsonServerMap(record.mcpServers as Record<string, unknown>);
+        }
+        if (record.mcp_servers && typeof record.mcp_servers === 'object' && !Array.isArray(record.mcp_servers)) {
+          return parseJsonServerMap(record.mcp_servers as Record<string, unknown>);
+        }
+        if (typeof record.command === 'string' || typeof record.url === 'string') {
+          const single = parseJsonServerMap({
+            [typeof record.name === 'string' && record.name.trim() ? record.name.trim() : 'custom-mcp']: record,
+          });
+          if (single.length) return single;
+        }
+        const mapParsed = parseJsonServerMap(record);
+        if (mapParsed.length) return mapParsed;
+      }
+    } catch {
+      /* fall through to line/command parsing */
+    }
+  }
+
+  // 2. Plain URL
+  if (/^https?:\/\/\S+$/i.test(text)) {
+    return [{ name: deriveNameFromUrl(text), transport: 'http', url: text, headers: {} }];
+  }
+
+  // 3. `codex mcp add <name> ...` or `claude mcp add <name> ...`
+  const cliMatch = text.match(/^(?:codex|claude)\s+mcp\s+add\s+(.+)$/is);
+  if (cliMatch) {
+    const tokens = splitCommandLine(cliMatch[1]);
+    const env: Record<string, string> = {};
+    const headers: Record<string, string> = {};
+    const positional: string[] = [];
+    let afterDash = false;
+    const cmdTokens: string[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (afterDash) { cmdTokens.push(tok); continue; }
+      if (tok === '--') { afterDash = true; continue; }
+      if ((tok === '-e' || tok === '--env') && i + 1 < tokens.length) {
+        const pair = tokens[++i];
+        const eq = pair.indexOf('=');
+        if (eq > 0) env[pair.slice(0, eq)] = pair.slice(eq + 1);
+        continue;
+      }
+      if ((tok === '-H' || tok === '--header') && i + 1 < tokens.length) {
+        const pair = tokens[++i];
+        const sep = pair.indexOf(':');
+        if (sep > 0) headers[pair.slice(0, sep).trim()] = pair.slice(sep + 1).trim();
+        continue;
+      }
+      if ((tok === '-t' || tok === '--transport' || tok === '-s' || tok === '--scope') && i + 1 < tokens.length) {
+        i++;
+        continue;
+      }
+      if (tok.startsWith('-')) continue;
+      positional.push(tok);
+    }
+    const name = positional[0] || 'custom-mcp';
+    const rest = cmdTokens.length ? cmdTokens : positional.slice(1);
+    if (rest.length === 1 && /^https?:\/\//i.test(rest[0])) {
+      return [{ name, transport: 'http', url: rest[0], headers }];
+    }
+    if (rest.length >= 1) {
+      return [{ name, transport: 'stdio', command: rest[0], args: rest.slice(1), env }];
+    }
+  }
+
+  // 4. Direct command line (e.g. `npx -y @modelcontextprotocol/server-filesystem C:\docs`)
+  const parts = splitCommandLine(text);
+  if (parts.length >= 1) {
+    return [{
+      name: deriveNameFromCommand(parts[0], parts.slice(1)),
+      transport: 'stdio',
+      command: parts[0],
+      args: parts.slice(1),
+      env: {},
+    }];
+  }
+  return [];
 }

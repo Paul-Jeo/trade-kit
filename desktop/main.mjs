@@ -317,7 +317,7 @@ function emptyStatus(slot, slots, platform) {
   };
 }
 
-export async function start({app, session, BrowserWindow, WebContentsView, ipcMain, dialog, powerMonitor, safeStorage},
+export async function start({app, session, BrowserWindow, WebContentsView, ipcMain, dialog, powerMonitor, safeStorage, shell: electronShell},
   config = loadConfig(), createRunner = options => new CodexRunner(options)) {
   await app.whenReady();
   const root = app.getPath('userData');
@@ -472,7 +472,10 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     const send = (channel, data) => {
       if (expected === botGeneration && !win.isDestroyed()) broadcast(channel, data);
     };
-    bot = createRunner({root, identity, storage: safeStorage, generation: expected, send});
+    bot = createRunner({
+      root, identity, storage: safeStorage, generation: expected, send,
+      openExternal: url => electronShell?.openExternal?.(url),
+    });
     scheduler = new BotScheduler({runner: bot, session: tradeKitSession, origin: config.tradeKitOrigin, send,
       verify: () => verifySession(identity?.generation)});
   }
@@ -1340,7 +1343,15 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     },
   };
   const schedulerMethods = ['bindServerDevice', 'savePolicyWithDevice', 'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused'];
-  for (const method of ['getStatus', 'checkCli', 'setDefaultEffort', 'startSmokeTest', 'cancelRun', 'revokeDevice', ...schedulerMethods]) {
+  const runnerMethods = [
+    'getStatus', 'checkCli', 'setDefaultEffort', 'startSmokeTest', 'cancelRun', 'revokeDevice',
+    'getCodexAccounts', 'refreshCodexAccounts', 'startCodexLogin', 'cancelCodexLogin',
+    'logoutCodexAccount', 'selectCodexAccountMode', 'openExternalUrl',
+    'listMcpServers', 'scanHostMcpServers', 'saveMcpServer', 'deleteMcpServer',
+    'toggleMcpServer', 'importHostMcpServer',
+    'startBotChatTurn', 'cancelBotChatTurn',
+  ];
+  for (const method of [...runnerMethods, ...schedulerMethods]) {
     const name = 'bot' + method[0].toUpperCase() + method.slice(1);
     handlers[name] = async value => {
       const expected = botGeneration;
@@ -1357,6 +1368,11 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
         });
       } catch (error) {
         if (error instanceof BotBusyError) throw error;
+        if (error instanceof Error && error.message && [
+          'saveMcpServer', 'toggleMcpServer', 'importHostMcpServer', 'startBotChatTurn', 'startCodexLogin',
+        ].includes(method)) {
+          throw error;
+        }
         throw new Error('本机智能体不可用，请检查登录和设备状态后重试');
       }
     };

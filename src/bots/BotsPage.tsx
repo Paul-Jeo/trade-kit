@@ -1,126 +1,95 @@
-import {useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
-import {Link, useNavigate} from 'react-router-dom';
 import {
-  ArrowLeft,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
+import {Link} from 'react-router-dom';
+import {
   ArrowSquareOut,
   ArrowsClockwise,
-  BellSimple,
   ChatCircleText,
   Check,
   Clock,
-  Desktop,
+  DotsThree,
   FileText,
   GearSix,
-  Globe,
-  Info,
+  House,
   List,
   MagnifyingGlass,
+  NotePencil,
+  PaperPlaneTilt,
   Play,
   Plus,
-  Quotes,
-  Robot,
-  ShieldWarning,
   SlidersHorizontal,
-  UserFocus,
+  Stop,
+  Trash,
   WarningCircle,
   X,
 } from '@phosphor-icons/react';
-import {
-  formatBotOriginLabel,
-  type BotMeResponse,
-  type BotOrderPrefillProposal,
-  type BotPolicy,
-  type BotReviewItem,
-  type BotReviewResponse,
-  type BotReviewThreadGroup,
-  type BotSilentFollowupHint,
-  type BotSilentFollowupsResponse,
+import type {
+  BotAutomation,
+  BotAvatarKey,
+  BotChatMessage,
+  BotChatThread,
+  BotMeResponse,
+  BotOrderPrefillProposal,
+  BotPolicy,
+  BotProfile,
+  BotReviewItem,
+  BotReviewResponse,
+  BotSilentFollowupHint,
+  BotSilentFollowupsResponse,
 } from '../bot-types';
-import {findCompany, upgradeCompanyWorkspace} from '../companies';
 import {CRM_STAGE_LABELS} from '../crm-domain';
 import {useSession} from '../shared/Accounts';
 import {
+  BOT_EFFORT_OPTIONS,
   botDesktopClient,
-  describeBotSchedulerState,
   resolveBotSurfaceMode,
 } from '../shared/bot-desktop-client';
 import {
   BOTS_INVALIDATE_EVENT,
+  appendBotChatMessage,
   botsSummaryStore,
+  createBotAutomation,
+  createBotChat,
+  createBotProfile,
   createBotRun,
+  deleteBotAutomation,
+  deleteBotChat,
+  deleteBotProfile,
   dispatchBotsInvalidate,
+  fetchBotChatMessages,
   fetchBotMe,
   fetchBotPrefills,
   fetchBotReview,
-  fetchBotRun,
   fetchBotSilentFollowups,
+  fetchBotWorkspace,
   generateBotOperationId,
-  patchBotPolicy,
-  type BotRunDetail,
+  updateBotAutomation,
+  updateBotChat,
+  updateBotProfile,
 } from '../shared/bots-client';
-import {extractThreadCrm} from '../shared/crm-client';
 import {useCrmStore} from '../shared/crm-store';
 import {useStore} from '../shared/store-context';
-import {Btn, Empty} from '../shared/ui';
+import {Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {
-  describeBotJobStatus,
-  describeBotPlatform,
-  describeBotRunState,
-  describeBotTrigger,
-  describeUncoveredScopeItem,
   extractProfileHintEntries,
-  filterReviewGroups,
-  formatShanghaiDateTime,
+  formatRelativeBotTime,
   resolveActiveDrawerForLayout,
   resolveBotsLayoutMode,
-  resolveVisibleReviewItems,
   type BotsDrawerSide,
   type BotsLayoutMode,
 } from './bots-layout';
-import {BotSettingsView} from './BotSettingsView';
+import {BOT_AVATAR_OPTIONS, BotAvatarIcon, BotSettingsView} from './BotSettingsView';
 import {formatPrefillRemainingTtl, resolveExistingPrefillOrderId} from './order-prefill-builder';
 
-type CenterSelection =
-  | {kind: 'all'}
-  | {kind: 'prefills'}
-  | {kind: 'thread'; groupKey: string}
-  | {kind: 'run'; runId: string};
-
-function silentDismissKey(userId: string): string {
-  return `trade-kit:bots-dismissed-silent:${userId || 'anon'}`;
-}
-
-function readDismissedSilentIds(userId: string, dayKey: string): Set<string> {
-  if (!dayKey || typeof localStorage === 'undefined') return new Set();
-  try {
-    const raw = localStorage.getItem(silentDismissKey(userId));
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw) as {dayKey?: unknown; ids?: unknown};
-    if (parsed.dayKey !== dayKey || !Array.isArray(parsed.ids)) return new Set();
-    return new Set(parsed.ids.filter((id): id is string => typeof id === 'string' && Boolean(id)));
-  } catch {
-    return new Set();
-  }
-}
-
-function saveDismissedSilentIds(userId: string, dayKey: string, ids: ReadonlySet<string>): void {
-  if (!dayKey || typeof localStorage === 'undefined') return;
-  try {
-    localStorage.setItem(silentDismissKey(userId), JSON.stringify({dayKey, ids: [...ids]}));
-  } catch {
-    /* ignore storage quota failures */
-  }
-}
-
-function pillClass(tone: 'ok' | 'warn' | 'danger' | 'muted'): string {
-  if (tone === 'ok') return 'st-status-pill is-ok';
-  if (tone === 'warn') return 'st-status-pill is-warn';
-  if (tone === 'danger') return 'st-status-pill is-danger';
-  return 'st-status-pill is-muted';
-}
-
-function threadChatUrl(platform: BotReviewItem['platform'], threadId: string): string {
+function threadChatUrl(platform: string, threadId: string): string {
   return `/chat?platform=${encodeURIComponent(platform)}&thread=${encodeURIComponent(threadId)}`;
 }
 
@@ -128,10 +97,13 @@ function customerDetailUrl(customerId: string): string {
   return `/customers?customer=${encodeURIComponent(customerId)}`;
 }
 
+function effortShortLabel(effort: string): string {
+  return BOT_EFFORT_OPTIONS.find(o => o.value === effort)?.label ?? '均衡中档';
+}
+
 export function BotsPage() {
-  const navigate = useNavigate();
   const {user} = useSession();
-  const {data: workspaceData, syncExternalCustomer, notify} = useStore();
+  const {data: workspaceData, notify} = useStore();
   const crm = useCrmStore();
   const desktopState = useSyncExternalStore(
     botDesktopClient.subscribe,
@@ -139,47 +111,79 @@ export function BotsPage() {
   );
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const leftDrawerBtnRef = useRef<HTMLButtonElement | null>(null);
   const rightDrawerBtnRef = useRef<HTMLButtonElement | null>(null);
-  const gearBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const [layoutMode, setLayoutMode] = useState<BotsLayoutMode>(() =>
     typeof window !== 'undefined' ? resolveBotsLayoutMode(window.innerWidth - 224) : 'three-pane',
   );
   const [drawer, setDrawer] = useState<BotsDrawerSide>('none');
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [rightTab, setRightTab] = useState<'home' | 'settings'>('home');
 
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selection, setSelection] = useState<CenterSelection>({kind: 'all'});
+  // Workspace bots, chats & automations
+  const [bots, setBots] = useState<BotProfile[]>([]);
+  const [chats, setChats] = useState<BotChatThread[]>([]);
+  const [automations, setAutomations] = useState<BotAutomation[]>([]);
+  const [activeBotId, setActiveBotId] = useState<string | null>(null);
+  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [messagesByChat, setMessagesByChat] = useState<Record<string, BotChatMessage[]>>({});
+  const [loadingMessages, setLoadingMessages] = useState(false);
 
+  // Business items (shown in right pane "事项" when Bot has CRM/Prefill enabled)
   const [me, setMe] = useState<BotMeResponse | null>(null);
   const [review, setReview] = useState<BotReviewResponse | null>(null);
   const [prefills, setPrefills] = useState<BotOrderPrefillProposal[]>([]);
   const [silentFollowups, setSilentFollowups] = useState<BotSilentFollowupsResponse | null>(null);
-  const [dismissedSilentIds, setDismissedSilentIds] = useState<Set<string>>(() => new Set());
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [decidingIds, setDecidingIds] = useState<Record<string, boolean>>({});
+
+  // Loading & error states
   const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
 
-  const [runDetail, setRunDetail] = useState<BotRunDetail | null>(null);
-  const [runDetailLoading, setRunDetailLoading] = useState(false);
-  const [runDetailError, setRunDetailError] = useState('');
+  // Left pane search & inline rename
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [renamingBotId, setRenamingBotId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [rightMenuOpen, setRightMenuOpen] = useState(false);
 
-  const [decidingIds, setDecidingIds] = useState<Record<string, 'accepted' | 'rejected'>>({});
-  const [triggeringThreadId, setTriggeringThreadId] = useState<string | null>(null);
-  const [triggeringBatch, setTriggeringBatch] = useState(false);
-  const [serverExtractingThreadId, setServerExtractingThreadId] = useState<string | null>(null);
-  const [pausingSchedule, setPausingSchedule] = useState(false);
+  // Chat composer & streaming turn state
+  const [draft, setDraft] = useState('');
+  const [runningChatId, setRunningChatId] = useState<string | null>(null);
+  const [runningRunId, setRunningRunId] = useState<string | null>(null);
+  const [runningStatus, setRunningStatus] = useState('');
+
+  // Modals: New Bot & Automation editor
+  const [newBotOpen, setNewBotOpen] = useState(false);
+  const [newBotName, setNewBotName] = useState('');
+  const [newBotDesc, setNewBotDesc] = useState('');
+  const [newBotAvatar, setNewBotAvatar] = useState<BotAvatarKey>('robot');
+  const [newBotSoul, setNewBotSoul] = useState('');
+  const [creatingBot, setCreatingBot] = useState(false);
+
+  const [autoModalOpen, setAutoModalOpen] = useState(false);
+  const [editingAuto, setEditingAuto] = useState<BotAutomation | null>(null);
+  const [autoName, setAutoName] = useState('');
+  const [autoPrompt, setAutoPrompt] = useState('');
+  const [autoSchedule, setAutoSchedule] = useState<'daily' | 'manual'>('daily');
+  const [autoTime, setAutoTime] = useState('12:00');
+  const [autoEnabled, setAutoEnabled] = useState(true);
+  const [savingAuto, setSavingAuto] = useState(false);
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const surfaceMode = resolveBotSurfaceMode(desktopState);
   const desktopReady = surfaceMode === 'desktop_ready';
-  const scheduler = desktopState.scheduler;
-  const schedulerMeta = describeBotSchedulerState(scheduler.state, scheduler.paused);
+  const codex = desktopState.codexAccounts;
+  const activeCodexAccount = useMemo(
+    () => codex.accounts.find(a => a.active && a.loggedIn) ?? codex.accounts.find(a => a.loggedIn) ?? null,
+    [codex.accounts],
+  );
 
-  // Measure actual content container width W via ResizeObserver.
+  // Measure workspace width for responsive 3-pane / 2-pane / single-column
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -203,6 +207,11 @@ export function BotsPage() {
     return () => observer.disconnect();
   }, []);
 
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
   const closeDrawer = useCallback((restoreFocus = true) => {
     setDrawer(prev => {
       if (prev === 'none') return prev;
@@ -217,7 +226,6 @@ export function BotsPage() {
     });
   }, []);
 
-  // Esc closes active drawer and restores focus to its trigger button.
   useEffect(() => {
     if (drawer === 'none') return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -230,228 +238,521 @@ export function BotsPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [drawer, closeDrawer]);
 
-  const loadAll = useCallback(async (signal?: AbortSignal) => {
+  const loadWorkspace = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setLoadError('');
     try {
-      const [meRes, reviewRes, prefillsRes, silentRes] = await Promise.all([
-        fetchBotMe(signal),
-        fetchBotReview({}, signal),
+      const [wsRes, meRes, reviewRes, prefillsRes, silentRes] = await Promise.all([
+        fetchBotWorkspace(signal),
+        fetchBotMe(signal).catch(() => null),
+        fetchBotReview({}, signal).catch(() => null),
         fetchBotPrefills(signal).catch(() => null),
         fetchBotSilentFollowups(signal).catch(() => null),
       ]);
       if (signal?.aborted) return;
-      setMe(meRes);
-      setReview(reviewRes);
+      setBots(wsRes.bots);
+      setChats(wsRes.chats);
+      setAutomations(wsRes.automations);
+      if (meRes) {
+        setMe(meRes);
+        botsSummaryStore.applyFromMe(meRes);
+      }
+      if (reviewRes) {
+        setReview(reviewRes);
+        botsSummaryStore.setPendingReviewCount(reviewRes.pendingCount);
+      }
       if (prefillsRes) setPrefills(prefillsRes.proposals ?? []);
       if (silentRes) setSilentFollowups(silentRes);
-      botsSummaryStore.applyFromMe(meRes);
-      botsSummaryStore.setPendingReviewCount(reviewRes.pendingCount);
+
+      setActiveBotId(prev => {
+        if (prev && wsRes.bots.some(b => b.id === prev)) return prev;
+        return wsRes.bots[0]?.id ?? null;
+      });
     } catch (err) {
       if (signal?.aborted) return;
-      setLoadError(readableError(err instanceof Error ? err.message : '', '暂时无法读取助理数据，请稍后重试。'));
+      setLoadError(readableError(err instanceof Error ? err.message : '', '暂时无法加载 Bots 工作台，请重试。'));
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
-    setMe(null);
-    setReview(null);
-    setPrefills([]);
-    setSilentFollowups(null);
-    setDismissedSilentIds(new Set());
-    setRunDetail(null);
-    setSelection({kind: 'all'});
-    setSettingsOpen(false);
-    setActionError('');
     const controller = new AbortController();
-    void loadAll(controller.signal);
-    void botDesktopClient.refreshStatus();
-    void botDesktopClient.getSchedulerStatus();
-    return () => controller.abort();
-  }, [loadAll, user.id]);
-
-  useEffect(() => {
-    if (!silentFollowups?.dayKey) {
-      setDismissedSilentIds(new Set());
-      return;
+    void loadWorkspace(controller.signal);
+    if (desktopState.bridgePresent) {
+      void botDesktopClient.refreshStatus();
+      void botDesktopClient.getCodexAccounts();
+      void botDesktopClient.listMcpServers();
+      void botDesktopClient.getSchedulerStatus();
     }
-    setDismissedSilentIds(readDismissedSilentIds(user.id, silentFollowups.dayKey));
-  }, [user.id, silentFollowups?.dayKey]);
+    return () => controller.abort();
+  }, [loadWorkspace, user.id, desktopState.bridgePresent]);
 
-  // Refresh when CRM or another page dispatches bots invalidation.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onInvalidate = () => {
-      void loadAll();
+      void loadWorkspace();
     };
     window.addEventListener(BOTS_INVALIDATE_EVENT, onInvalidate);
     return () => window.removeEventListener(BOTS_INVALIDATE_EVENT, onInvalidate);
-  }, [loadAll]);
+  }, [loadWorkspace]);
 
-  // Load selected run detail when user clicks a recent run.
+  // Subscribe to live Codex chat turn status events
   useEffect(() => {
-    if (selection.kind !== 'run') {
-      setRunDetail(null);
-      setRunDetailError('');
+    return botDesktopClient.subscribeBotChatEvents(event => {
+      if (event.kind === 'started' || event.kind === 'status') {
+        setRunningRunId(event.runId);
+        setRunningStatus(event.text || '正在思考…');
+      }
+    });
+  }, []);
+
+  const activeBot = useMemo(
+    () => bots.find(b => b.id === activeBotId) ?? bots[0] ?? null,
+    [bots, activeBotId],
+  );
+
+  const activeBotChats = useMemo(
+    () => (activeBot ? chats.filter(c => c.botId === activeBot.id) : []),
+    [chats, activeBot],
+  );
+
+  // Ensure activeChatId always belongs to activeBot
+  useEffect(() => {
+    if (!activeBot) {
+      setActiveChatId(null);
       return;
     }
+    if (activeChatId && activeBotChats.some(c => c.id === activeChatId)) return;
+    const home = activeBotChats.find(c => c.isHome) ?? activeBotChats[0] ?? null;
+    setActiveChatId(home?.id ?? null);
+  }, [activeBot?.id, activeBotChats, activeChatId]);
+
+  const activeChat = useMemo(
+    () => activeBotChats.find(c => c.id === activeChatId) ?? activeBotChats[0] ?? null,
+    [activeBotChats, activeChatId],
+  );
+
+  // Load messages when switching chat threads
+  useEffect(() => {
+    if (!activeChat) return;
+    const chatId = activeChat.id;
     const controller = new AbortController();
-    setRunDetailLoading(true);
-    setRunDetailError('');
-    void fetchBotRun(selection.runId, controller.signal)
-      .then(detail => {
-        if (!controller.signal.aborted) setRunDetail(detail);
+    setLoadingMessages(true);
+    fetchBotChatMessages(chatId, controller.signal)
+      .then(res => {
+        if (controller.signal.aborted) return;
+        setMessagesByChat(prev => ({...prev, [chatId]: res.messages}));
       })
-      .catch(err => {
-        if (!controller.signal.aborted) {
-          setRunDetailError(readableError(err instanceof Error ? err.message : '', '未能读取该次运行详情，请重试。'));
-        }
+      .catch(() => {
+        /* ignore transient load errors; user can retry */
       })
       .finally(() => {
-        if (!controller.signal.aborted) setRunDetailLoading(false);
+        if (!controller.signal.aborted) setLoadingMessages(false);
       });
     return () => controller.abort();
-  }, [selection]);
+  }, [activeChat?.id]);
 
-  const groups = review?.groups ?? [];
-  const items = review?.items ?? [];
-  const filteredGroups = useMemo(() => filterReviewGroups(groups, searchQuery), [groups, searchQuery]);
+  const activeMessages = activeChat ? (messagesByChat[activeChat.id] ?? []) : [];
 
-  const selectedGroup: BotReviewThreadGroup | null = useMemo(() => {
-    if (selection.kind !== 'thread') return null;
-    return groups.find(g => g.groupKey === selection.groupKey) ?? null;
-  }, [selection, groups]);
-
-  // If the selected thread group no longer has items after confirmation, fall back cleanly to 'all'.
   useEffect(() => {
-    if (selection.kind === 'thread' && review && !selectedGroup) {
-      setSelection({kind: 'all'});
-    }
-  }, [selection, review, selectedGroup]);
+    messagesEndRef.current?.scrollIntoView({behavior: 'smooth', block: 'end'});
+  }, [activeMessages.length, runningChatId]);
 
-  const visibleItems = useMemo(() => {
-    if (selection.kind === 'run' || selection.kind === 'prefills') return [];
-    const groupKey = selection.kind === 'thread' ? selection.groupKey : null;
-    return resolveVisibleReviewItems(groups, items, groupKey);
-  }, [selection, groups, items]);
+  const activeBotAutomations = useMemo(
+    () => (activeBot ? automations.filter(a => a.botId === activeBot.id) : []),
+    [automations, activeBot],
+  );
 
-  const upgradedWorkspace = useMemo(() => upgradeCompanyWorkspace(workspaceData), [workspaceData]);
+  const filteredBots = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return bots;
+    return bots.filter(b =>
+      b.name.toLowerCase().includes(q) ||
+      b.description.toLowerCase().includes(q) ||
+      chats.some(c => c.botId === b.id && c.title.toLowerCase().includes(q)),
+    );
+  }, [bots, chats, searchQuery]);
 
-  const activePrefillCount = useMemo(() => {
+  // Pending business items for Bots with CRM / Order Prefill enabled
+  const activePendingPrefills = useMemo(() => {
+    if (!activeBot?.capabilities.orderPrefill) return [];
     return prefills.filter(p => {
-      if (resolveExistingPrefillOrderId(workspaceData, p)) return false;
+      const existing = resolveExistingPrefillOrderId(workspaceData, p);
+      if (existing) return false;
       const ttl = formatPrefillRemainingTtl(p.expiresAt, p.expired, nowMs);
       return !ttl.isExpired && (p.state === 'completed' || p.state === 'needs_review');
-    }).length;
-  }, [prefills, workspaceData, nowMs]);
+    });
+  }, [activeBot?.capabilities.orderPrefill, prefills, workspaceData, nowMs]);
 
-  const visibleSilentHints = useMemo(() => {
-    const raw = silentFollowups?.hints ?? [];
-    const seenCustomers = new Set<string>();
-    const list: BotSilentFollowupHint[] = [];
-    for (const hint of raw) {
-      if (dismissedSilentIds.has(hint.id)) continue;
-      if (seenCustomers.has(hint.customerId)) continue;
-      seenCustomers.add(hint.customerId);
-      list.push(hint);
-    }
-    return list;
-  }, [silentFollowups, dismissedSilentIds]);
+  const activePendingReviewItems = useMemo(() => {
+    if (!activeBot?.capabilities.crmSync || !review) return [];
+    return review.items.slice(0, 8);
+  }, [activeBot?.capabilities.crmSync, review]);
 
-  const [openingOrderId, setOpeningOrderId] = useState<string | null>(null);
+  const activeSilentHints = useMemo(() => {
+    if (!activeBot?.capabilities.crmSync || !silentFollowups) return [];
+    return silentFollowups.hints.slice(0, 5);
+  }, [activeBot?.capabilities.crmSync, silentFollowups]);
 
-  const handleOpenAppliedOrder = async (orderId: string) => {
-    if (openingOrderId) return;
-    setOpeningOrderId(orderId);
+  const totalItemsCount =
+    activePendingPrefills.length + activePendingReviewItems.length + activeSilentHints.length;
+
+  // ===== Actions =====
+
+  const startRenameBot = (bot: BotProfile) => {
+    setRenamingBotId(bot.id);
+    setRenameDraft(bot.name);
+    setRightMenuOpen(false);
+  };
+
+  const commitRenameBot = async (bot: BotProfile) => {
+    const trimmed = renameDraft.trim();
+    setRenamingBotId(null);
+    if (!trimmed || trimmed === bot.name) return;
     try {
-      if (!workspaceData.quotes.some(q => q.id === orderId && q.docType === 'order')) {
-        await syncExternalCustomer?.();
-      }
-      navigate(`/orders/${encodeURIComponent(orderId)}/buyer`);
-    } finally {
-      setOpeningOrderId(null);
+      const updated = await updateBotProfile(bot.id, {name: trimmed});
+      setBots(prev => prev.map(b => (b.id === updated.id ? updated : b)));
+    } catch (err) {
+      setActionError(readableError(err instanceof Error ? err.message : '', '重命名失败，请重试。'));
     }
   };
 
-  const handleDismissSilentHint = (hint: BotSilentFollowupHint) => {
-    const dayKey = silentFollowups?.dayKey || hint.dayKey;
-    setDismissedSilentIds(prev => {
-      const next = new Set(prev);
-      next.add(hint.id);
-      saveDismissedSilentIds(user.id, dayKey, next);
+  const handleCreateBot = async () => {
+    const name = newBotName.trim();
+    if (!name || creatingBot) return;
+    setCreatingBot(true);
+    setActionError('');
+    try {
+      const res = await createBotProfile({
+        name,
+        description: newBotDesc.trim(),
+        avatar: newBotAvatar,
+        soul: newBotSoul.trim(),
+        presetKind: 'custom',
+      });
+      setBots(prev => [...prev, res.bot]);
+      setChats(prev => [...prev, res.homeChat]);
+      setMessagesByChat(prev => ({...prev, [res.homeChat.id]: []}));
+      setActiveBotId(res.bot.id);
+      setActiveChatId(res.homeChat.id);
+      setRightTab('home');
+      setNewBotOpen(false);
+      setNewBotName('');
+      setNewBotDesc('');
+      setNewBotAvatar('robot');
+      setNewBotSoul('');
+      if (layoutMode === 'single-column') closeDrawer(false);
+    } catch (err) {
+      setActionError(readableError(err instanceof Error ? err.message : '', '创建 Bot 失败，请重试。'));
+    } finally {
+      setCreatingBot(false);
+    }
+  };
+
+  const handleUpdateActiveBot = async (
+    patch: Partial<
+      Pick<
+        BotProfile,
+        'name' | 'description' | 'avatar' | 'model' | 'reasoningEffort' | 'paused' | 'soul' | 'memory' | 'enabledMcpIds' | 'capabilities'
+      >
+    >,
+  ) => {
+    if (!activeBot) return;
+    const updated = await updateBotProfile(activeBot.id, patch);
+    setBots(prev => prev.map(b => (b.id === updated.id ? updated : b)));
+  };
+
+  const handleDeleteActiveBot = async () => {
+    if (!activeBot) return;
+    const removedId = activeBot.id;
+    await deleteBotProfile(removedId);
+    setBots(prev => {
+      const next = prev.filter(b => b.id !== removedId);
+      setActiveBotId(next[0]?.id ?? null);
       return next;
     });
+    setChats(prev => prev.filter(c => c.botId !== removedId));
+    setAutomations(prev => prev.filter(a => a.botId !== removedId));
+    setRightTab('home');
+    setRightMenuOpen(false);
   };
 
-  const openLeftDrawer = () => {
-    setDrawer(prev => (prev === 'left' ? 'none' : 'left'));
-  };
-
-  const openRightDrawer = () => {
-    setDrawer(prev => (prev === 'right' ? 'none' : 'right'));
-  };
-
-  const openSettings = () => {
-    setSettingsOpen(true);
-    if (layoutMode !== 'three-pane') {
-      setDrawer('right');
-    }
-  };
-
-  const closeSettings = () => {
-    setSettingsOpen(false);
-    requestAnimationFrame(() => {
-      gearBtnRef.current?.focus({preventScroll: true});
-    });
-  };
-
-  const handleLoadMoreReview = async () => {
-    if (!review?.nextCursor || loadingMore) return;
-    setLoadingMore(true);
+  const handleCreateChat = async (bot: BotProfile) => {
     setActionError('');
     try {
-      const next = await fetchBotReview({cursor: review.nextCursor});
-      setReview(prev => {
-        if (!prev) return next;
-        const seenItems = new Set(prev.items.map(i => i.id));
-        const mergedItems = [...prev.items, ...next.items.filter(i => !seenItems.has(i.id))];
-        const groupMap = new Map(prev.groups.map(g => [g.groupKey, {...g, items: [...g.items]}]));
-        for (const incoming of next.groups) {
-          const existing = groupMap.get(incoming.groupKey);
-          if (!existing) {
-            groupMap.set(incoming.groupKey, incoming);
-          } else {
-            const seenInGroup = new Set(existing.items.map(i => i.id));
-            existing.items.push(...incoming.items.filter(i => !seenInGroup.has(i.id)));
-            existing.pendingCount = existing.items.length;
-          }
-        }
-        return {
-          items: mergedItems,
-          groups: [...groupMap.values()],
-          pendingCount: next.pendingCount,
-          nextCursor: next.nextCursor,
-        };
-      });
+      const existingCount = chats.filter(c => c.botId === bot.id && !c.isHome).length;
+      const created = await createBotChat(bot.id, `会话 ${existingCount + 1}`);
+      setChats(prev => [...prev, created]);
+      setMessagesByChat(prev => ({...prev, [created.id]: []}));
+      setActiveBotId(bot.id);
+      setActiveChatId(created.id);
+      setRightMenuOpen(false);
+      requestAnimationFrame(() => composerRef.current?.focus());
     } catch (err) {
-      setActionError(readableError(err instanceof Error ? err.message : '', '加载更多建议失败，请重试。'));
-    } finally {
-      setLoadingMore(false);
+      setActionError(readableError(err instanceof Error ? err.message : '', '新建会话失败，请重试。'));
     }
   };
 
-  const handleDecideTag = async (item: BotReviewItem, status: 'accepted' | 'rejected') => {
+  const handleDeleteOrClearChat = async (chat: BotChatThread) => {
+    setActionError('');
+    try {
+      await deleteBotChat(chat.id);
+      if (chat.isHome) {
+        setMessagesByChat(prev => ({...prev, [chat.id]: []}));
+        setChats(prev =>
+          prev.map(c =>
+            c.id === chat.id
+              ? {...c, codexThreadId: null, lastMessagePreview: '', lastMessageAt: null}
+              : c,
+          ),
+        );
+      } else {
+        setChats(prev => prev.filter(c => c.id !== chat.id));
+        setMessagesByChat(prev => {
+          const next = {...prev};
+          delete next[chat.id];
+          return next;
+        });
+        if (activeChatId === chat.id) {
+          const fallback = chats.find(c => c.botId === chat.botId && c.id !== chat.id);
+          setActiveChatId(fallback?.id ?? null);
+        }
+      }
+      setRightMenuOpen(false);
+    } catch (err) {
+      setActionError(readableError(err instanceof Error ? err.message : '', '删除会话失败，请重试。'));
+    }
+  };
+
+  const runTurnInChat = async (bot: BotProfile, chat: BotChatThread, promptText: string) => {
+    const trimmed = promptText.trim();
+    if (!trimmed || runningChatId) return;
+    if (bot.paused) {
+      setActionError(`「${bot.name}」当前已暂停，请在右侧设置中开启后再发消息。`);
+      return;
+    }
+    setActionError('');
+
+    // 1. Persist user message immediately
+    let currentChat = chat;
+    try {
+      const savedUser = await appendBotChatMessage(chat.id, {
+        role: 'user',
+        content: trimmed,
+        status: 'done',
+      });
+      currentChat = savedUser.chat;
+      setChats(prev => prev.map(c => (c.id === currentChat.id ? currentChat : c)));
+      setMessagesByChat(prev => ({
+        ...prev,
+        [chat.id]: [...(prev[chat.id] ?? []), savedUser.message],
+      }));
+      // Auto-title generic non-home chat on first message
+      if (!chat.isHome && /^会话\s+\d+$|^新会话$/.test(chat.title)) {
+        const autoTitle = trimmed.replace(/\s+/g, ' ').slice(0, 24);
+        if (autoTitle) {
+          void updateBotChat(chat.id, {title: autoTitle})
+            .then(renamed => setChats(prev => prev.map(c => (c.id === renamed.id ? renamed : c))))
+            .catch(() => {});
+        }
+      }
+    } catch (err) {
+      setActionError(readableError(err instanceof Error ? err.message : '', '发送消息失败，请重试。'));
+      return;
+    }
+
+    // 2. Check desktop Codex availability
+    if (!desktopState.bridgePresent || !desktopState.botChatSupported) {
+      const fallbackText = '当前在浏览器打开，无法直接调用本机 Codex。请在电脑桌面端打开此会话继续。';
+      const savedNotice = await appendBotChatMessage(chat.id, {
+        role: 'assistant',
+        content: fallbackText,
+        status: 'error',
+      }).catch(() => null);
+      if (savedNotice) {
+        setChats(prev => prev.map(c => (c.id === savedNotice.chat.id ? savedNotice.chat : c)));
+        setMessagesByChat(prev => ({
+          ...prev,
+          [chat.id]: [...(prev[chat.id] ?? []), savedNotice.message],
+        }));
+      }
+      return;
+    }
+
+    // 3. Execute real Codex CLI turn on desktop
+    setRunningChatId(chat.id);
+    setRunningRunId(null);
+    setRunningStatus('正在启动本机 Codex…');
+    try {
+      const result = await botDesktopClient.startBotChatTurn({
+        chatId: chat.id,
+        botName: bot.name,
+        soul: bot.soul,
+        memory: bot.memory,
+        prompt: trimmed,
+        codexThreadId: currentChat.codexThreadId,
+        model: bot.model || null,
+        effort: bot.reasoningEffort,
+        enabledMcpIds: bot.enabledMcpIds,
+      });
+
+      const assistantContent = result.ok
+        ? (result.text || '（已完成，无文本回复）')
+        : (result.error || '未能获得回复，请检查「AI 提供商账号」中的 Codex 登录状态后重试。');
+      const status = result.ok ? 'done' : /已取消/.test(assistantContent) ? 'cancelled' : 'error';
+
+      const savedReply = await appendBotChatMessage(chat.id, {
+        role: 'assistant',
+        content: assistantContent,
+        status,
+        ...(result.codexThreadId ? {codexThreadId: result.codexThreadId} : {}),
+      });
+      setChats(prev => prev.map(c => (c.id === savedReply.chat.id ? savedReply.chat : c)));
+      setMessagesByChat(prev => ({
+        ...prev,
+        [chat.id]: [...(prev[chat.id] ?? []), savedReply.message],
+      }));
+    } catch (err) {
+      setActionError(readableError(err instanceof Error ? err.message : '', '本机 Codex 对话执行失败，请重试。'));
+    } finally {
+      setRunningChatId(null);
+      setRunningRunId(null);
+      setRunningStatus('');
+    }
+  };
+
+  const handleSendComposer = () => {
+    if (!activeBot || !activeChat || !draft.trim() || runningChatId) return;
+    const text = draft;
+    setDraft('');
+    void runTurnInChat(activeBot, activeChat, text);
+  };
+
+  const handleComposerKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      handleSendComposer();
+    }
+  };
+
+  const handleCancelTurn = () => {
+    void botDesktopClient.cancelBotChatTurn(runningRunId ?? undefined);
+  };
+
+  // Automation modal & actions
+  const openNewAutomationModal = () => {
+    setEditingAuto(null);
+    setAutoName('');
+    setAutoPrompt('');
+    setAutoSchedule('daily');
+    setAutoTime('12:00');
+    setAutoEnabled(true);
+    setAutoModalOpen(true);
+  };
+
+  const openEditAutomationModal = (auto: BotAutomation) => {
+    setEditingAuto(auto);
+    setAutoName(auto.name);
+    setAutoPrompt(auto.prompt);
+    setAutoSchedule(auto.scheduleKind);
+    setAutoTime(auto.localTime || '12:00');
+    setAutoEnabled(auto.enabled);
+    setAutoModalOpen(true);
+  };
+
+  const handleSaveAutomation = async () => {
+    if (!activeBot || !autoName.trim() || savingAuto) return;
+    setSavingAuto(true);
+    setActionError('');
+    try {
+      if (editingAuto) {
+        const updated = await updateBotAutomation(editingAuto.id, {
+          name: autoName.trim(),
+          prompt: autoPrompt.trim(),
+          scheduleKind: autoSchedule,
+          localTime: autoTime,
+          enabled: autoEnabled,
+        });
+        setAutomations(prev => prev.map(a => (a.id === updated.id ? updated : a)));
+      } else {
+        const created = await createBotAutomation(activeBot.id, {
+          name: autoName.trim(),
+          prompt: autoPrompt.trim(),
+          kind: 'custom_prompt',
+          scheduleKind: autoSchedule,
+          localTime: autoTime,
+          enabled: autoEnabled,
+        });
+        setAutomations(prev => [...prev, created]);
+      }
+      setAutoModalOpen(false);
+    } catch (err) {
+      setActionError(readableError(err instanceof Error ? err.message : '', '保存自动化任务失败，请重试。'));
+    } finally {
+      setSavingAuto(false);
+    }
+  };
+
+  const handleDeleteAutomation = async (auto: BotAutomation) => {
+    setSavingAuto(true);
+    try {
+      await deleteBotAutomation(auto.id);
+      setAutomations(prev => prev.filter(a => a.id !== auto.id));
+      setAutoModalOpen(false);
+    } catch (err) {
+      setActionError(readableError(err instanceof Error ? err.message : '', '删除自动化失败，请重试。'));
+    } finally {
+      setSavingAuto(false);
+    }
+  };
+
+  const handleRunAutomationNow = async (auto: BotAutomation) => {
+    if (!activeBot) return;
+    setActionError('');
+    if (auto.kind === 'crm_daily') {
+      if (!me || me.policy.approvedAccounts.length === 0) {
+        setRightTab('settings');
+        setActionError('请先在右侧「设置 → CRM 授权账号与定时」勾选至少一个聊天账号后再运行。');
+        return;
+      }
+      const opId = generateBotOperationId('crm-auto');
+      try {
+        if (desktopReady && desktopState.schedulerSupported) {
+          const res = await botDesktopClient.triggerOwnRun({operationId: opId, kind: 'crm_daily'});
+          if (!res.ok) {
+            setActionError(res.error || '未能启动 CRM 整理任务，请重试。');
+            return;
+          }
+        } else {
+          await createBotRun({operationId: opId, kind: 'crm_daily'});
+        }
+        const updated = await updateBotAutomation(auto.id, {markRun: true, lastStatus: '已发起整理'});
+        setAutomations(prev => prev.map(a => (a.id === updated.id ? updated : a)));
+        notify({text: `已发起「${auto.name}」，结果将汇总在右侧事项中`, kind: 'info'});
+        dispatchBotsInvalidate('bots-automation-run');
+      } catch (err) {
+        setActionError(readableError(err instanceof Error ? err.message : '', '未能启动 CRM 整理，请重试。'));
+      }
+      return;
+    }
+
+    // Custom prompt automation: run directly in the Bot's Home Chat
+    const homeChat = activeBotChats.find(c => c.isHome) ?? activeBotChats[0];
+    if (!homeChat) return;
+    setActiveChatId(homeChat.id);
+    const prompt = auto.prompt.trim() || `请执行自动化任务：${auto.name}`;
+    void updateBotAutomation(auto.id, {markRun: true, lastStatus: '已在主聊天运行'})
+      .then(updated => setAutomations(prev => prev.map(a => (a.id === updated.id ? updated : a))))
+      .catch(() => {});
+    void runTurnInChat(activeBot, homeChat, prompt);
+  };
+
+  // CRM suggestion accept/ignore inside right-pane Items
+  const handleDecideSuggestion = async (item: BotReviewItem, status: 'accepted' | 'rejected') => {
     const suggestion = item.tagSuggestion;
     if (!suggestion || decidingIds[suggestion.id]) return;
-    setActionError('');
-    setDecidingIds(prev => ({...prev, [suggestion.id]: status}));
+    setDecidingIds(prev => ({...prev, [suggestion.id]: true}));
     try {
       const profileVersion = crm.snapshot?.versions.profiles[item.customerId];
       const expectedVersions = profileVersion !== undefined ? {profiles: {[item.customerId]: profileVersion}} : {};
@@ -470,16 +771,16 @@ export function BotsPage() {
         },
         item.customerId,
       );
-      dispatchBotsInvalidate('bots-tag-decide');
+      dispatchBotsInvalidate('bots-item-decide');
       notify({
         text: status === 'accepted'
-          ? `已确认标签「${suggestion.payload.tagLabel}」`
+          ? `已采纳标签「${suggestion.payload.tagLabel}」`
           : `已忽略标签「${suggestion.payload.tagLabel}」`,
         kind: 'success',
       });
-      await loadAll();
+      await loadWorkspace();
     } catch (err) {
-      setActionError(readableError(err instanceof Error ? err.message : '', '未能保存该标签决定，请重试。'));
+      setActionError(readableError(err instanceof Error ? err.message : '', '未能保存处理结果，请重试。'));
     } finally {
       setDecidingIds(prev => {
         const next = {...prev};
@@ -489,1156 +790,1018 @@ export function BotsPage() {
     }
   };
 
-  const canTriggerDesktopRun = Boolean(
-    desktopReady &&
-    me &&
-    !me.killSwitch.disabled &&
-    me.policy.approvedAccounts.length > 0,
-  );
-
-  const handleTriggerManualRun = async (threadId?: string) => {
-    if (!me) return;
-    if (me.killSwitch.disabled) {
-      setActionError(me.killSwitch.reason || '管理员已暂时停用智能体运行。');
-      return;
-    }
-    if (me.policy.approvedAccounts.length === 0) {
-      setActionError('请先在右侧「助理设置」中勾选至少一个本人聊天账号并确认授权。');
-      openSettings();
-      return;
-    }
-    if (!desktopReady) {
-      setActionError('当前在浏览器打开，本机整理需在电脑桌面端运行；你可在具体客户单聊中点击「使用服务端快速整理」。');
-      return;
-    }
-    setActionError('');
-    if (threadId) setTriggeringThreadId(threadId);
-    else setTriggeringBatch(true);
-    try {
-      const operationId = generateBotOperationId('run');
-      if (desktopState.schedulerSupported) {
-        const res = await botDesktopClient.triggerOwnRun({
-          operationId,
-          kind: 'crm_daily',
-          ...(threadId ? {threadId} : {}),
-        });
-        if (!res.ok) {
-          setActionError(res.error || '未能启动本机整理，请稍后重试。');
-          return;
-        }
-        notify({text: res.deduplicated ? '当前已有整理任务在进行中' : '已启动本机整理任务', kind: 'success'});
-      } else {
-        const res = await createBotRun({
-          operationId,
-          kind: 'crm_daily',
-          ...(threadId ? {threadId} : {}),
-        });
-        notify({text: res.deduplicated ? '当前已有整理任务在队列中' : '已创建整理任务，等待电脑桌面端领取', kind: 'success'});
-      }
-      dispatchBotsInvalidate('bots-trigger');
-      await loadAll();
-    } catch (err) {
-      setActionError(readableError(err instanceof Error ? err.message : '', '未能启动整理任务，请稍后重试。'));
-    } finally {
-      setTriggeringThreadId(null);
-      setTriggeringBatch(false);
-    }
-  };
-
-  const handleServerQuickExtract = async (group: BotReviewThreadGroup) => {
-    if (serverExtractingThreadId) return;
-    setActionError('');
-    setServerExtractingThreadId(group.threadId);
-    try {
-      const result = await extractThreadCrm(group.threadId);
-      dispatchBotsInvalidate('bots-server-extract');
-      notify({
-        text: result.upToDate
-          ? '该单聊暂无新消息变化，无需重复整理'
-          : `服务端快速整理已完成，生成 ${result.suggestions.length} 条待核对建议`,
-        kind: 'success',
-      });
-      await loadAll();
-    } catch (err) {
-      setActionError(readableError(err instanceof Error ? err.message : '', '服务端快速整理未能完成，请稍后重试。'));
-    } finally {
-      setServerExtractingThreadId(null);
-    }
-  };
-
-  const handleQuickPauseSchedule = async () => {
-    if (!me || !me.policy.enabled || pausingSchedule) return;
-    setPausingSchedule(true);
-    setActionError('');
-    try {
-      const updated = await patchBotPolicy({
-        kind: 'crm_daily',
-        expectedVersion: me.policy.version,
-        enabled: false,
-      });
-      setMe(prev => (prev ? {...prev, policy: updated} : prev));
-      notify({text: '已暂停每日定时整理', kind: 'success'});
-      await loadAll();
-    } catch (err) {
-      setActionError(readableError(err instanceof Error ? err.message : '', '未能暂停定时整理，请重试。'));
-    } finally {
-      setPausingSchedule(false);
-    }
-  };
-
   const handlePolicySaved = (policy: BotPolicy) => {
     setMe(prev => (prev ? {...prev, policy} : prev));
-    void loadAll();
   };
 
-  const latestRun = me?.recentRuns[0] ?? null;
-  const latestRunMeta = latestRun ? describeBotRunState(latestRun.state) : null;
-  const activeRunMeta = me?.activeRun ? describeBotRunState(me.activeRun.state) : null;
-  const pendingTotal = review?.pendingCount ?? me?.pendingReviewCount ?? 0;
-
-  const renderLeftPane = () => (
-    <aside className="bots-left-pane" aria-label="智能体与待核对会话">
-      <header className="bots-pane-head">
-        <h1 className="bots-pane-title">Bots</h1>
-        <div className="bots-pane-head-actions">
+  // ===== Render Left Pane =====
+  const leftPaneContent = (
+    <div className="bots-orca-left">
+      <div className="bots-orca-left-head">
+        <span className="bots-orca-left-title">Bots</span>
+        <div className="bots-orca-left-actions">
           <button
             type="button"
-            className={`icon-btn bots-head-icon-btn${searchOpen ? ' is-active' : ''}`}
-            aria-label="筛选单聊"
-            title="筛选单聊"
-            aria-pressed={searchOpen}
+            className={`icon-btn${searchOpen ? ' is-active' : ''}`}
+            aria-label="搜索 Bots"
+            title="搜索"
             onClick={() => {
-              setSearchOpen(prev => !prev);
-              if (searchOpen) setSearchQuery('');
+              setSearchOpen(prev => {
+                if (prev) setSearchQuery('');
+                return !prev;
+              });
             }}
           >
             <MagnifyingGlass size={15} aria-hidden="true"/>
           </button>
           <button
             type="button"
-            className="icon-btn bots-head-icon-btn"
-            aria-label="立即整理"
-            title={canTriggerDesktopRun ? '立即整理已授权单聊' : '打开助理设置或查看整理状态'}
-            disabled={triggeringBatch}
-            onClick={() => {
-              if (canTriggerDesktopRun) {
-                void handleTriggerManualRun();
-              } else {
-                openSettings();
-              }
-            }}
+            className="icon-btn"
+            aria-label="新建 Bot"
+            title="新建 Bot"
+            onClick={() => setNewBotOpen(true)}
           >
             <Plus size={15} aria-hidden="true"/>
           </button>
-          {layoutMode === 'single-column' && drawer === 'left' && (
-            <button
-              type="button"
-              className="icon-btn bots-head-icon-btn"
-              aria-label="关闭列表"
-              onClick={() => closeDrawer(true)}
-            >
-              <X size={15} aria-hidden="true"/>
-            </button>
-          )}
         </div>
-      </header>
+      </div>
 
       {searchOpen && (
-        <div className="bots-left-search">
+        <div className="bots-orca-search">
           <input
             type="search"
             value={searchQuery}
-            placeholder="按客户、联系人或标签筛选…"
-            aria-label="筛选待核对单聊"
             onChange={e => setSearchQuery(e.target.value)}
+            placeholder="搜索 Bot 或会话…"
+            autoFocus
           />
         </div>
       )}
 
-      <div className="bots-left-scroll">
-        <div className="bots-tree-section">
-          <button
-            type="button"
-            className={`bots-assistant-row${selection.kind === 'all' ? ' is-active' : ''}`}
-            aria-current={selection.kind === 'all' ? 'page' : undefined}
-            onClick={() => {
-              setSelection({kind: 'all'});
-              if (layoutMode === 'single-column') closeDrawer(false);
-            }}
-          >
-            <span className="bots-assistant-icon" aria-hidden="true">
-              <Robot size={16} weight="regular"/>
-            </span>
-            <span className="bots-assistant-copy">
-              <strong className="bots-assistant-name">CRM 每日整理助理</strong>
-              <span className="bots-assistant-sub">
-                {me?.killSwitch.disabled
-                  ? '已急停'
-                  : me?.policy.enabled
-                    ? `每日 ${me.policy.localTime}`
-                    : '手动触发'}
-              </span>
-            </span>
-            {pendingTotal > 0 && (
-              <span className="sb-badge bot-tabular">{pendingTotal > 99 ? '99+' : pendingTotal}</span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            className={`bots-assistant-row${selection.kind === 'prefills' ? ' is-active' : ''}`}
-            aria-current={selection.kind === 'prefills' ? 'page' : undefined}
-            onClick={() => {
-              setSelection({kind: 'prefills'});
-              if (layoutMode === 'single-column') closeDrawer(false);
-            }}
-          >
-            <span className="bots-assistant-icon" aria-hidden="true">
-              <FileText size={16} weight="regular"/>
-            </span>
-            <span className="bots-assistant-copy">
-              <strong className="bots-assistant-name">报价 / PI 预填助理</strong>
-              <span className="bots-assistant-sub">单聊提取 · 核对建单</span>
-            </span>
-            {activePrefillCount > 0 && (
-              <span className="sb-badge bot-tabular">
-                {activePrefillCount > 99 ? '99+' : activePrefillCount}
-              </span>
-            )}
-          </button>
-        </div>
-
-        <div className="bots-tree-section">
-          <div className="bots-tree-heading">
-            <span>待核对单聊</span>
-            <span className="bot-tabular">{filteredGroups.length}</span>
-          </div>
-          {filteredGroups.length === 0 ? (
-            <p className="bots-tree-empty">
-              {searchQuery.trim() ? '未找到匹配的待核对单聊' : '当前没有待核对客户单聊'}
-            </p>
-          ) : (
-            <ul className="bots-thread-list">
-              {filteredGroups.map(group => {
-                const active = selection.kind === 'thread' && selection.groupKey === group.groupKey;
-                return (
-                  <li key={group.groupKey}>
-                    <button
-                      type="button"
-                      className={`bots-thread-row${active ? ' is-active' : ''}`}
-                      onClick={() => {
-                        setSelection({kind: 'thread', groupKey: group.groupKey});
-                        if (layoutMode === 'single-column') closeDrawer(false);
-                      }}
-                    >
-                      <span className="bots-thread-main">
-                        <strong className="bots-thread-customer">{group.customerName || '未关联客户'}</strong>
-                        <span className="bots-thread-meta">
-                          {describeBotPlatform(group.platform)} · {group.peerName || '客户单聊'}
-                        </span>
-                      </span>
-                      <span className="bots-thread-count bot-tabular">{group.pendingCount}</span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-
-        <div className="bots-tree-section">
-          <div className="bots-tree-heading">
-            <span>最近运行记录</span>
-            <span className="bot-tabular">{me?.recentRuns.length ?? 0}</span>
-          </div>
-          {!me || me.recentRuns.length === 0 ? (
-            <p className="bots-tree-empty">还没有运行记录</p>
-          ) : (
-            <ul className="bots-run-list">
-              {me.recentRuns.slice(0, 12).map(run => {
-                const active = selection.kind === 'run' && selection.runId === run.id;
-                const stateMeta = describeBotRunState(run.state);
-                return (
-                  <li key={run.id}>
-                    <button
-                      type="button"
-                      className={`bots-run-row${active ? ' is-active' : ''}`}
-                      onClick={() => {
-                        setSelection({kind: 'run', runId: run.id});
-                        if (layoutMode === 'single-column') closeDrawer(false);
-                      }}
-                    >
-                      <span className="bots-run-row-top">
-                        <strong>{run.kind === 'order_prefill' ? '单证预填' : describeBotTrigger(run.trigger)}</strong>
-                        <span className={pillClass(stateMeta.tone)}>{stateMeta.label}</span>
-                      </span>
-                      <span className="bots-run-row-meta bot-tabular">
-                        {formatShanghaiDateTime(run.scheduledAt)} · 完成 {run.completedCount}
-                        {run.failedCount > 0 ? ` · 失败 ${run.failedCount}` : ''}
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      </div>
-    </aside>
-  );
-
-  const renderReviewItemCard = (item: BotReviewItem) => {
-    const originLabel = item.sourceLabel || formatBotOriginLabel(item.sourceOrigin);
-    const isLocalOrigin = item.sourceOrigin === 'desktop_manual' || item.sourceOrigin === 'desktop_scheduled';
-    const profileEntries = item.kind === 'profile_hints' ? extractProfileHintEntries(item.profileHints) : [];
-    const uncoveredList = item.uncoveredScope.map(describeUncoveredScopeItem).filter(Boolean);
-    const tagSuggestion = item.tagSuggestion;
-    const deciding = tagSuggestion ? decidingIds[tagSuggestion.id] : undefined;
-
-    return (
-      <article key={item.id} className="bots-review-card">
-        <header className="bots-review-card-head">
-          <div className="bots-review-identity">
-            <strong className="bots-review-customer">{item.customerName || '未关联客户'}</strong>
-            <span className="bot-meta-chip">{describeBotPlatform(item.platform)}</span>
-            {item.peerName && <span className="bots-review-peer">{item.peerName}</span>}
-          </div>
-          <div className="bots-review-origin-wrap">
-            <span className={`st-status-pill ${isLocalOrigin ? 'is-ok' : 'is-muted'}`}>
-              {originLabel}
-            </span>
-            <span className="bots-review-time bot-tabular">{formatShanghaiDateTime(item.createdAt)}</span>
-          </div>
-        </header>
-
-        {item.kind === 'tag_suggestion' && tagSuggestion && (
-          <div className="bots-review-body">
-            <div className="bots-review-finding">
-              <span className="bots-finding-label">建议标签</span>
-              <span className="bots-tag-pill">{tagSuggestion.payload.tagLabel}</span>
-            </div>
-            {tagSuggestion.payload.reason && (
-              <p className="bots-plain-text">{tagSuggestion.payload.reason}</p>
-            )}
-            {tagSuggestion.payload.quote && (
-              <blockquote className="bots-quote-block">
-                <Quotes size={14} className="bots-quote-icon" aria-hidden="true"/>
-                <div className="bots-quote-copy">
-                  <p className="bots-plain-text">{tagSuggestion.payload.quote}</p>
-                  {tagSuggestion.payload.location && (
-                    <span className="bots-quote-loc">{tagSuggestion.payload.location}</span>
-                  )}
-                </div>
-              </blockquote>
-            )}
-          </div>
-        )}
-
-        {item.kind === 'profile_hints' && (
-          <div className="bots-review-body">
-            <div className="bots-review-finding">
-              <span className="bots-finding-label">客户画像建议</span>
-            </div>
-            {profileEntries.length > 0 ? (
-              <dl className="bots-hint-list">
-                {profileEntries.map(entry => (
-                  <div key={entry.key} className="bots-hint-row">
-                    <dt>{entry.label}</dt>
-                    <dd className="bots-plain-text">{entry.value}</dd>
-                  </div>
-                ))}
-              </dl>
-            ) : (
-              <p className="bots-plain-text">检测到可补充的客户档案信息，请前往客户资料核对。</p>
-            )}
-          </div>
-        )}
-
-        {item.kind === 'stage_hint' && item.stageHint && (
-          <div className="bots-review-body">
-            <div className="bots-review-finding">
-              <span className="bots-finding-label">商机阶段建议</span>
-              <span className="bots-tag-pill">
-                {item.stageHint} · {CRM_STAGE_LABELS[item.stageHint]}
-              </span>
-            </div>
-            <p className="bots-plain-text">
-              请结合最近沟通记录在客户档案中核对并手动调整商机阶段。
-            </p>
-          </div>
-        )}
-
-        {item.kind === 'followup_draft' && item.followupDraft && (
-          <div className="bots-review-body">
-            <div className="bots-review-finding">
-              <span className="bots-finding-label">跟进记录草稿</span>
-            </div>
-            <p className="bots-draft-summary bots-plain-text">{item.followupDraft.summary}</p>
-            {item.followupDraft.detail && (
-              <p className="bots-plain-text">{item.followupDraft.detail}</p>
-            )}
-            {item.followupDraft.evidenceExcerpts.length > 0 && (
-              <div className="bots-excerpt-stack">
-                {item.followupDraft.evidenceExcerpts.map((ex, idx) => (
-                  <blockquote key={`${item.id}-ex-${idx}`} className="bots-quote-block">
-                    <Quotes size={14} className="bots-quote-icon" aria-hidden="true"/>
-                    <div className="bots-quote-copy">
-                      <p className="bots-plain-text">{ex.quote}</p>
-                      {ex.location && <span className="bots-quote-loc">{ex.location}</span>}
-                    </div>
-                  </blockquote>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {uncoveredList.length > 0 && (
-          <div className="bots-uncovered-box" role="note">
-            <Info size={14} aria-hidden="true"/>
-            <div className="bots-uncovered-copy">
-              {uncoveredList.map(note => (
-                <span key={note}>{note}</span>
-              ))}
-            </div>
-          </div>
-        )}
-
-        <footer className="bots-review-actions">
-          {item.kind === 'tag_suggestion' && tagSuggestion ? (
-            <>
-              <Btn
-                primary
-                disabled={Boolean(deciding)}
-                onClick={() => void handleDecideTag(item, 'accepted')}
-              >
-                <Check size={14} aria-hidden="true"/>
-                <span>{deciding === 'accepted' ? '正在确认…' : '确认标签'}</span>
-              </Btn>
-              <Btn
-                quiet
-                disabled={Boolean(deciding)}
-                onClick={() => void handleDecideTag(item, 'rejected')}
-              >
-                {deciding === 'rejected' ? '正在处理…' : '暂不采用'}
-              </Btn>
-              <Link className="btn quiet" to={threadChatUrl(item.platform, item.threadId)}>
-                <ChatCircleText size={14} aria-hidden="true"/>
-                <span>打开原单聊</span>
-              </Link>
-            </>
-          ) : (
-            <>
-              <Link className="btn primary" to={customerDetailUrl(item.customerId)}>
-                <UserFocus size={14} aria-hidden="true"/>
-                <span>核对资料</span>
-              </Link>
-              <Link className="btn" to={threadChatUrl(item.platform, item.threadId)}>
-                <ChatCircleText size={14} aria-hidden="true"/>
-                <span>打开原单聊</span>
-              </Link>
-            </>
-          )}
-        </footer>
-      </article>
-    );
-  };
-
-  const renderRightPane = () => {
-    if (settingsOpen && me) {
-      return (
-        <aside className="bots-right-pane" aria-label="助理设置">
-          <BotSettingsView
-            me={me}
-            desktopState={desktopState}
-            onBack={closeSettings}
-            onPolicySaved={handlePolicySaved}
-            onReloadMe={() => loadAll()}
-          />
-        </aside>
-      );
-    }
-
-    return (
-      <aside className="bots-right-pane" aria-label="待核对与运行设置">
-        <header className="bots-pane-head">
-          <div className="bots-right-bot-id">
-            <span className="bots-assistant-icon" aria-hidden="true">
-              <Robot size={16}/>
-            </span>
-            <div className="bots-right-bot-titles">
-              <strong>CRM 每日整理助理</strong>
-              <span>{me?.policy.enabled ? `每日 ${me.policy.localTime}（上海）` : '仅手动触发'}</span>
-            </div>
-          </div>
-          <div className="bots-pane-head-actions">
-            <button
-              ref={gearBtnRef}
-              type="button"
-              className="icon-btn bots-head-icon-btn"
-              aria-label="助理设置"
-              title="助理设置"
-              disabled={!me}
-              onClick={openSettings}
-            >
-              <GearSix size={16} aria-hidden="true"/>
-            </button>
-            {layoutMode !== 'three-pane' && drawer === 'right' && (
-              <button
-                type="button"
-                className="icon-btn bots-head-icon-btn"
-                aria-label="关闭侧栏"
-                onClick={() => closeDrawer(true)}
-              >
-                <X size={15} aria-hidden="true"/>
+      <div className="bots-orca-list">
+        {loading && bots.length === 0 ? (
+          <p className="bots-orca-muted">正在加载…</p>
+        ) : filteredBots.length === 0 ? (
+          <div className="bots-orca-empty-left">
+            <p>{searchQuery ? '没有匹配的 Bot' : '还没有 Bot'}</p>
+            {!searchQuery && (
+              <button type="button" className="btn primary" onClick={() => setNewBotOpen(true)}>
+                <Plus size={14} aria-hidden="true"/>
+                <span>新建 Bot</span>
               </button>
             )}
           </div>
-        </header>
+        ) : (
+          filteredBots.map(bot => {
+            const isSelectedBot = activeBot?.id === bot.id;
+            const botChats = chats.filter(c => c.botId === bot.id);
+            const latestChat = [...botChats].sort(
+              (a, b) => Date.parse(b.lastMessageAt || b.updatedAt) - Date.parse(a.lastMessageAt || a.updatedAt),
+            )[0];
+            const preview = latestChat?.lastMessagePreview || bot.description || '点击开始对话';
+            const timeLabel = formatRelativeBotTime(latestChat?.lastMessageAt || bot.updatedAt, nowMs);
+            const isRenaming = renamingBotId === bot.id;
 
-        <div className="bots-right-scroll">
-          <section className="bots-right-block" aria-label="待核对概览">
-            <h3 className="bots-pane-section-label">待核对概览</h3>
-            <div className="bot-inset-group">
-              <div className="bot-inset-row is-compact">
-                <div className="bot-row-copy">
-                  <strong className="bot-row-title">待核对事项</strong>
-                  <span className="bot-row-desc">涉及 {groups.length} 个客户单聊</span>
-                </div>
-                <span className="bot-metric bot-tabular">{pendingTotal} 条</span>
-              </div>
-              <div className="bot-inset-row is-compact">
-                <div className="bot-row-copy">
-                  <strong className="bot-row-title">已授权账号</strong>
-                  <span className="bot-row-desc">仅读取本人有效单聊</span>
-                </div>
-                <span className="bot-metric bot-tabular">
-                  {me ? `${me.policy.approvedAccounts.length} 个` : '—'}
-                </span>
-              </div>
-              <div className="bot-inset-row is-compact">
-                <div className="bot-row-copy">
-                  <strong className="bot-row-title">今日额度</strong>
-                  <span className="bot-row-desc">个人自动 / 工作区总额</span>
-                </div>
-                <span className="bot-metric bot-tabular">
-                  {me
-                    ? `${me.quota.personalAutoUsed}/${me.quota.personalAutoLimit} · ${me.quota.workspaceUsed}/${me.quota.workspaceLimit}`
-                    : '—'}
-                </span>
-              </div>
-            </div>
-          </section>
-
-          <section className="bots-right-block" aria-label="定时运行状态">
-            <h3 className="bots-pane-section-label">定时运行状态</h3>
-            <div className="bot-inset-group">
-              <div className="bot-inset-row is-compact">
-                <div className="bot-row-copy">
-                  <strong className="bot-row-title">上海时间每日一次</strong>
-                  <span className="bot-row-desc">
-                    {me?.policy.enabled
-                      ? `计划 ${me.policy.localTime}，同日关机错过补跑一次`
-                      : '当前未开启定时，点击右上角齿轮配置'}
+            return (
+              <div key={bot.id} className={`bots-orca-bot-group${isSelectedBot ? ' is-selected' : ''}`}>
+                <div
+                  className={`bots-orca-bot-card${isSelectedBot ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setActiveBotId(bot.id);
+                    const home = botChats.find(c => c.isHome) ?? botChats[0];
+                    if (home) setActiveChatId(home.id);
+                    if (layoutMode === 'single-column') closeDrawer(false);
+                  }}
+                >
+                  <span className="bots-orca-avatar" aria-hidden="true">
+                    <BotAvatarIcon avatar={bot.avatar} size={18}/>
                   </span>
-                </div>
-                <div className="bot-row-control">
-                  {me?.policy.enabled ? (
-                    <Btn quiet disabled={pausingSchedule} onClick={() => void handleQuickPauseSchedule()}>
-                      {pausingSchedule ? '暂停中…' : '暂停'}
-                    </Btn>
-                  ) : (
-                    <span className="st-status-pill is-muted">已关闭</span>
-                  )}
-                </div>
-              </div>
-
-              <div className="bot-inset-row is-compact">
-                <div className="bot-row-copy">
-                  <strong className="bot-row-title">下次计划时间</strong>
-                  <span className="bot-row-desc">
-                    {me?.policy.enabled ? formatShanghaiDateTime(me.policy.nextDueAt) : '未开启定时'}
-                  </span>
-                </div>
-                <Clock size={15} className="bot-row-chevron" aria-hidden="true"/>
-              </div>
-
-              <div className="bot-inset-row is-compact">
-                <div className="bot-row-copy">
-                  <strong className="bot-row-title">上次运行结果</strong>
-                  <span className="bot-row-desc bot-tabular">
-                    {latestRun
-                      ? `${formatShanghaiDateTime(latestRun.scheduledAt)} · 完成 ${latestRun.completedCount} · 无变化 ${latestRun.skippedCount}`
-                      : '暂无历史记录'}
-                  </span>
-                </div>
-                {latestRunMeta && (
-                  <span className={pillClass(latestRunMeta.tone)}>{latestRunMeta.label}</span>
-                )}
-              </div>
-
-              <div className="bot-inset-row is-compact">
-                <div className="bot-row-copy">
-                  <strong className="bot-row-title">当前运行环境</strong>
-                  <span className="bot-row-desc">
-                    {desktopReady
-                      ? `电脑桌面端 · ${schedulerMeta.label}`
-                      : '浏览器打开（本机整理需电脑桌面端）'}
-                  </span>
-                </div>
-                {desktopReady ? (
-                  <Desktop size={15} className="bot-icon-ok" aria-hidden="true"/>
-                ) : (
-                  <Globe size={15} className="bot-row-chevron" aria-hidden="true"/>
-                )}
-              </div>
-            </div>
-
-            <div className="bots-right-cta">
-              <Btn
-                primary
-                className="bots-full-btn"
-                disabled={!canTriggerDesktopRun || triggeringBatch}
-                onClick={() => void handleTriggerManualRun()}
-              >
-                <Play size={14} aria-hidden="true"/>
-                <span>{triggeringBatch ? '正在启动整理…' : '立即整理'}</span>
-              </Btn>
-              {!desktopReady && (
-                <p className="bots-settings-hint">
-                  当前为浏览器模式，无法调用本机桌面整理；你可以在具体客户单聊中点击「使用服务端快速整理」。
-                </p>
-              )}
-              {desktopReady && me && me.policy.approvedAccounts.length === 0 && (
-                <p className="bots-settings-hint">
-                  请先点击右上角设置按钮勾选要整理的本人聊天账号。
-                </p>
-              )}
-            </div>
-          </section>
-
-          <section className="bots-right-block" aria-label="沉默跟进提示">
-            <h3 className="bots-pane-section-label">
-              沉默跟进提示
-              {visibleSilentHints.length > 0 ? ` · ${visibleSilentHints.length}` : ''}
-            </h3>
-            {visibleSilentHints.length === 0 ? (
-              <div className="bot-inset-group">
-                <div className="bot-inset-row is-compact">
-                  <div className="bot-row-copy">
-                    <span className="bot-row-desc">今日暂无需要跟进的沉默客户提示</span>
-                  </div>
-                  <BellSimple size={15} weight="regular" className="bot-row-chevron" aria-hidden="true"/>
-                </div>
-              </div>
-            ) : (
-              <div className="bots-silent-list">
-                {visibleSilentHints.map(hint => (
-                  <article key={hint.id} className="bots-silent-card">
-                    <div className="bots-silent-head">
-                      <strong className="bots-plain-text">{hint.customerName}</strong>
-                      {hint.tier && <span className="bot-meta-chip">{hint.tier} 级</span>}
+                  <div className="bots-orca-bot-body">
+                    <div className="bots-orca-bot-top">
+                      {isRenaming ? (
+                        <input
+                          type="text"
+                          className="bots-inline-rename-input"
+                          value={renameDraft}
+                          maxLength={60}
+                          autoFocus
+                          onClick={e => e.stopPropagation()}
+                          onChange={e => setRenameDraft(e.target.value)}
+                          onBlur={() => void commitRenameBot(bot)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void commitRenameBot(bot);
+                            } else if (e.key === 'Escape') {
+                              setRenamingBotId(null);
+                            }
+                          }}
+                        />
+                      ) : (
+                        <strong
+                          className="bots-orca-bot-name"
+                          title="双击重命名"
+                          onDoubleClick={e => {
+                            e.stopPropagation();
+                            startRenameBot(bot);
+                          }}
+                        >
+                          {bot.name}
+                        </strong>
+                      )}
+                      {!isRenaming && (
+                        <span className="bots-orca-time bot-tabular">{timeLabel}</span>
+                      )}
                     </div>
-                    <p className="bots-silent-reason bots-plain-text">{hint.reason}</p>
-                    {hint.nextAction && (
-                      <p className="bots-silent-meta bots-plain-text">建议动作：{hint.nextAction}</p>
-                    )}
-                    <div className="bots-silent-actions">
-                      <Link className="btn quiet" to={customerDetailUrl(hint.customerId)}>
-                        <UserFocus size={13} weight="regular" aria-hidden="true"/>
-                        <span>打开客户</span>
-                      </Link>
-                      {hint.threadId && hint.platform && (
-                        <Link className="btn quiet" to={threadChatUrl(hint.platform, hint.threadId)}>
-                          <ChatCircleText size={13} weight="regular" aria-hidden="true"/>
-                          <span>打开原单聊</span>
-                        </Link>
+                    <p className="bots-orca-preview">{preview}</p>
+                  </div>
+                </div>
+
+                {isSelectedBot && (
+                  <ul className="bots-orca-thread-list" aria-label={`${bot.name} 的会话`}>
+                    {botChats.map(chat => {
+                      const activeThread = activeChat?.id === chat.id;
+                      return (
+                        <li key={chat.id} className="bots-orca-thread-item">
+                          <button
+                            type="button"
+                            className={`bots-orca-thread-btn${activeThread ? ' is-active' : ''}`}
+                            onClick={() => {
+                              setActiveBotId(bot.id);
+                              setActiveChatId(chat.id);
+                              if (layoutMode === 'single-column') closeDrawer(false);
+                            }}
+                          >
+                            {chat.isHome ? (
+                              <House size={13} aria-hidden="true"/>
+                            ) : (
+                              <ChatCircleText size={13} aria-hidden="true"/>
+                            )}
+                            <span className="bots-orca-thread-title">{chat.title}</span>
+                            <span className="bots-orca-time bot-tabular">
+                              {formatRelativeBotTime(chat.lastMessageAt || chat.createdAt, nowMs)}
+                            </span>
+                          </button>
+                          {!chat.isHome && (
+                            <button
+                              type="button"
+                              className="bots-orca-thread-del"
+                              aria-label={`删除 ${chat.title}`}
+                              title="删除会话"
+                              onClick={e => {
+                                e.stopPropagation();
+                                void handleDeleteOrClearChat(chat);
+                              }}
+                            >
+                              <X size={12} aria-hidden="true"/>
+                            </button>
+                          )}
+                        </li>
+                      );
+                    })}
+                    <li className="bots-orca-thread-item">
+                      <button
+                        type="button"
+                        className="bots-orca-thread-add"
+                        onClick={() => void handleCreateChat(bot)}
+                      >
+                        <Plus size={12} aria-hidden="true"/>
+                        <span>新会话</span>
+                      </button>
+                    </li>
+                  </ul>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+
+  // ===== Render Right Pane =====
+  const rightPaneContent = activeBot ? (
+    <div className="bots-orca-right">
+      <div className="bots-orca-right-tabs" role="tablist" aria-label="Bot 面板">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={rightTab === 'home'}
+          className={`bots-right-tab${rightTab === 'home' ? ' is-active' : ''}`}
+          onClick={() => setRightTab('home')}
+        >
+          <House size={14} aria-hidden="true"/>
+          <span>主页</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={rightTab === 'settings'}
+          className={`bots-right-tab${rightTab === 'settings' ? ' is-active' : ''}`}
+          onClick={() => setRightTab('settings')}
+        >
+          <GearSix size={14} aria-hidden="true"/>
+          <span>设置</span>
+        </button>
+      </div>
+
+      <div className="bots-orca-right-body">
+        {rightTab === 'settings' ? (
+          <BotSettingsView
+            bot={activeBot}
+            me={me}
+            desktopState={desktopState}
+            onUpdateBot={handleUpdateActiveBot}
+            onDeleteBot={handleDeleteActiveBot}
+            onPolicySaved={handlePolicySaved}
+            onReloadMe={async () => {
+              await loadWorkspace();
+            }}
+          />
+        ) : (
+          <div className="bots-orca-home">
+            {/* Bot identity header */}
+            <div className="bots-orca-profile-head">
+              <span className="bots-orca-avatar is-lg" aria-hidden="true">
+                <BotAvatarIcon avatar={activeBot.avatar} size={22}/>
+              </span>
+              <div className="bots-orca-profile-copy">
+                {renamingBotId === activeBot.id ? (
+                  <input
+                    type="text"
+                    className="bots-inline-rename-input"
+                    value={renameDraft}
+                    maxLength={60}
+                    autoFocus
+                    onChange={e => setRenameDraft(e.target.value)}
+                    onBlur={() => void commitRenameBot(activeBot)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void commitRenameBot(activeBot);
+                      } else if (e.key === 'Escape') {
+                        setRenamingBotId(null);
+                      }
+                    }}
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    className="bots-orca-profile-name-btn"
+                    title="点击重命名"
+                    onClick={() => startRenameBot(activeBot)}
+                  >
+                    <strong>{activeBot.name}</strong>
+                    <NotePencil size={12} className="bots-edit-pencil" aria-hidden="true"/>
+                  </button>
+                )}
+                <p className="bots-orca-profile-desc">
+                  {activeBot.description || '点击右上角设置编辑简介与人设'}
+                </p>
+              </div>
+              <div className="bots-orca-profile-actions">
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Bot 设置"
+                  title="Bot 设置"
+                  onClick={() => setRightTab('settings')}
+                >
+                  <GearSix size={15} aria-hidden="true"/>
+                </button>
+                <div className="bots-menu-anchor">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label="更多操作"
+                    aria-expanded={rightMenuOpen}
+                    onClick={() => setRightMenuOpen(prev => !prev)}
+                  >
+                    <DotsThree size={16} aria-hidden="true"/>
+                  </button>
+                  {rightMenuOpen && (
+                    <div className="bots-dropdown-menu" role="menu">
+                      <button type="button" role="menuitem" onClick={() => startRenameBot(activeBot)}>
+                        <NotePencil size={13} aria-hidden="true"/>
+                        <span>重命名</span>
+                      </button>
+                      <button type="button" role="menuitem" onClick={() => void handleCreateChat(activeBot)}>
+                        <Plus size={13} aria-hidden="true"/>
+                        <span>新建会话</span>
+                      </button>
+                      {activeChat && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => void handleDeleteOrClearChat(activeChat)}
+                        >
+                          <Trash size={13} aria-hidden="true"/>
+                          <span>{activeChat.isHome ? '清空主聊天' : '删除当前会话'}</span>
+                        </button>
                       )}
                       <button
                         type="button"
-                        className="btn quiet"
-                        onClick={() => handleDismissSilentHint(hint)}
+                        role="menuitem"
+                        className="is-danger"
+                        onClick={() => {
+                          setRightMenuOpen(false);
+                          setRightTab('settings');
+                        }}
                       >
-                        今日不再提示
+                        <GearSix size={13} aria-hidden="true"/>
+                        <span>管理 / 删除 Bot</span>
                       </button>
                     </div>
-                  </article>
-                ))}
+                  )}
+                </div>
               </div>
-            )}
-          </section>
+            </div>
 
-          <div className="bots-right-links">
-            <Link className="bots-text-link" to="/settings?section=ai-orchestration">
-              查看编排与已绑定电脑
-            </Link>
-            <Link className="bots-text-link" to="/settings?section=ai-mcp">
-              查看只读安全边界
-            </Link>
+            {/* Section 1: Items (事项) */}
+            <section className="bots-home-section">
+              <div className="bots-home-section-head">
+                <h3>事项</h3>
+                {totalItemsCount > 0 && (
+                  <span className="bots-home-count bot-tabular">{totalItemsCount}</span>
+                )}
+              </div>
+
+              {totalItemsCount === 0 ? (
+                <div className="bots-items-empty">
+                  <strong className="bots-items-empty-title">还没有事项</strong>
+                  <p>当 {activeBot.name} 为你接手任务时，会在这里显示它正在做什么，以及需要你做什么</p>
+                </div>
+              ) : (
+                <div className="bots-items-list">
+                  {activePendingPrefills.map(proposal => (
+                    <div key={proposal.runId} className="bots-item-card">
+                      <div className="bots-item-top">
+                        <span className="bots-item-badge">
+                          <FileText size={12} aria-hidden="true"/>
+                          <span>单证预填</span>
+                        </span>
+                        <Link
+                          className="bots-item-link"
+                          to={`/bots/prefill/${encodeURIComponent(proposal.runId)}`}
+                        >
+                          <span>去核对</span>
+                          <ArrowSquareOut size={12} aria-hidden="true"/>
+                        </Link>
+                      </div>
+                      <strong className="bots-item-title">{proposal.customerName || proposal.peerName}</strong>
+                      <p className="bots-item-desc">
+                        {proposal.payload?.items?.length
+                          ? `提取到 ${proposal.payload.items.length} 行产品，确认后新建报价单`
+                          : '点击查看预填详情'}
+                      </p>
+                    </div>
+                  ))}
+
+                  {activePendingReviewItems.map(item => {
+                    const hints = extractProfileHintEntries(item.profileHints);
+                    const tag = item.tagSuggestion;
+                    const busy = tag ? Boolean(decidingIds[tag.id]) : false;
+                    return (
+                      <div key={item.id} className="bots-item-card">
+                        <div className="bots-item-top">
+                          <span className="bots-item-badge">
+                            <span>
+                              {item.kind === 'tag_suggestion'
+                                ? '客户标签'
+                                : item.kind === 'stage_hint'
+                                  ? '商机阶段'
+                                  : item.kind === 'followup_draft'
+                                    ? '跟进草稿'
+                                    : '客户画像'}
+                            </span>
+                          </span>
+                          <Link className="bots-item-link" to={customerDetailUrl(item.customerId)}>
+                            <span>查看客户</span>
+                          </Link>
+                        </div>
+                        <strong className="bots-item-title">{item.customerName || item.peerName}</strong>
+                        {tag ? (
+                          <>
+                            <p className="bots-item-desc">
+                              建议打标「{tag.payload.tagLabel}」：{tag.payload.reason}
+                            </p>
+                            <div className="bots-item-actions">
+                              <button
+                                type="button"
+                                className="btn primary"
+                                disabled={busy}
+                                onClick={() => void handleDecideSuggestion(item, 'accepted')}
+                              >
+                                <Check size={12} aria-hidden="true"/>
+                                <span>采纳</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="btn quiet"
+                                disabled={busy}
+                                onClick={() => void handleDecideSuggestion(item, 'rejected')}
+                              >
+                                <span>忽略</span>
+                              </button>
+                            </div>
+                          </>
+                        ) : item.stageHint ? (
+                          <p className="bots-item-desc">
+                            建议推进至：{CRM_STAGE_LABELS[item.stageHint] ?? item.stageHint}
+                          </p>
+                        ) : item.followupDraft ? (
+                          <p className="bots-item-desc">{item.followupDraft.summary}</p>
+                        ) : (
+                          <p className="bots-item-desc">
+                            {hints.map(h => `${h.label}：${h.value}`).join(' · ') || '有可补充的客户信息'}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {activeSilentHints.map((hint: BotSilentFollowupHint) => (
+                    <div key={hint.id} className="bots-item-card">
+                      <div className="bots-item-top">
+                        <span className="bots-item-badge">沉默跟进</span>
+                        {hint.platform && hint.threadId ? (
+                          <Link className="bots-item-link" to={threadChatUrl(hint.platform, hint.threadId)}>
+                            <span>去聊天</span>
+                          </Link>
+                        ) : (
+                          <Link className="bots-item-link" to={customerDetailUrl(hint.customerId)}>
+                            <span>查看</span>
+                          </Link>
+                        )}
+                      </div>
+                      <strong className="bots-item-title">{hint.customerName}</strong>
+                      <p className="bots-item-desc">{hint.reason}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Section 2: Automations (自动化) */}
+            <section className="bots-home-section">
+              <div className="bots-home-section-head">
+                <h3>自动化</h3>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="新建自动化"
+                  title="新建自动化"
+                  onClick={openNewAutomationModal}
+                >
+                  <Plus size={14} aria-hidden="true"/>
+                </button>
+              </div>
+
+              {activeBotAutomations.length === 0 ? (
+                <div className="bots-items-empty">
+                  <p>在聊天中让 {activeBot.name} 按计划运行任务，或点击右上角 + 添加自动化</p>
+                </div>
+              ) : (
+                <div className="bots-auto-list">
+                  {activeBotAutomations.map(auto => (
+                    <div key={auto.id} className="bots-auto-row">
+                      <button
+                        type="button"
+                        className="bots-auto-main"
+                        onClick={() => openEditAutomationModal(auto)}
+                      >
+                        <Clock size={14} className="bots-auto-icon" aria-hidden="true"/>
+                        <div className="bots-auto-copy">
+                          <strong>{auto.name}</strong>
+                          <span>
+                            {auto.scheduleKind === 'daily' ? `每天 ${auto.localTime}` : '手动运行'}
+                            {auto.lastStatus ? ` · ${auto.lastStatus}` : ''}
+                          </span>
+                        </div>
+                      </button>
+                      <div className="bots-auto-controls">
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="立即运行"
+                          aria-label={`立即运行 ${auto.name}`}
+                          onClick={() => void handleRunAutomationNow(auto)}
+                        >
+                          <Play size={13} aria-hidden="true"/>
+                        </button>
+                        <label className="bot-switch is-sm" title={auto.enabled ? '已开启' : '未开启'}>
+                          <input
+                            type="checkbox"
+                            checked={auto.enabled}
+                            aria-label={`启用 ${auto.name}`}
+                            onChange={async e => {
+                              const nextEnabled = e.target.checked;
+                              try {
+                                const updated = await updateBotAutomation(auto.id, {enabled: nextEnabled});
+                                setAutomations(prev => prev.map(a => (a.id === updated.id ? updated : a)));
+                              } catch (err) {
+                                setActionError(readableError(err instanceof Error ? err.message : '', '更新失败'));
+                              }
+                            }}
+                          />
+                          <span className="bot-switch-track" aria-hidden="true"/>
+                        </label>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
           </div>
-        </div>
-      </aside>
-    );
-  };
+        )}
+      </div>
+    </div>
+  ) : (
+    <div className="bots-orca-right">
+      <div className="bots-orca-right-body">
+        <p className="bots-orca-muted">请选择或新建一个 Bot</p>
+      </div>
+    </div>
+  );
 
-  const centerTitle = selection.kind === 'run'
-    ? '运行记录详情'
-    : selection.kind === 'prefills'
-      ? '报价 / PI 预填助理'
-      : selectedGroup
-        ? selectedGroup.customerName || '客户单聊'
-        : 'CRM 每日整理助理';
-
-  const centerSubtitle = selection.kind === 'run'
-    ? '查看该次整理的执行结果与处理明细'
-    : selection.kind === 'prefills'
-      ? '短期提案保留 24 小时，默认全行仅报价，经独立核对页人工确认后才新建草稿订单'
-      : selectedGroup
-        ? `${describeBotPlatform(selectedGroup.platform)} · ${selectedGroup.peerName || '客户单聊'} · ${selectedGroup.pendingCount} 条待核对`
-        : '所有由助理整理的客户建议均附原文出处，须人工核对后写入档案';
-
+  // ===== Main 3-Pane Render =====
   return (
     <div
       ref={containerRef}
-      className="bots-workbench"
-      data-layout={layoutMode}
-      data-drawer={drawer}
+      className={`bots-orca-shell is-${layoutMode}`}
+      data-layout-mode={layoutMode}
     >
-      {layoutMode !== 'single-column' && renderLeftPane()}
+      {/* Left Pane (inline in three-pane & two-pane-drawer) */}
+      {layoutMode !== 'single-column' && (
+        <aside className="bots-pane bots-pane-left" aria-label="Bots 列表">
+          {leftPaneContent}
+        </aside>
+      )}
 
-      <section className="bots-center-pane" aria-label="整理结果与人工核对流">
-        <header className="bots-center-head">
-          <div className="bots-center-head-left">
+      {/* Center Pane: Orca-style Bot Chat Window */}
+      <section className="bots-pane bots-pane-center" aria-label="Bot 对话">
+        {/* Top Thread Tabs Bar */}
+        <header className="bots-chat-topbar">
+          <div className="bots-chat-tabs-row">
             {layoutMode === 'single-column' && (
               <button
                 ref={leftDrawerBtnRef}
                 type="button"
-                className={`icon-btn bots-head-icon-btn${drawer === 'left' ? ' is-active' : ''}`}
-                aria-label="打开助理与会话列表"
-                aria-expanded={drawer === 'left'}
-                onClick={openLeftDrawer}
+                className="icon-btn"
+                aria-label="展开 Bots 列表"
+                onClick={() => setDrawer(prev => (prev === 'left' ? 'none' : 'left'))}
               >
                 <List size={16} aria-hidden="true"/>
               </button>
             )}
-            <div className="bots-center-titles">
-              <h2>{centerTitle}</h2>
-              <p>{centerSubtitle}</p>
+
+            <div className="bots-chat-tabs" role="tablist" aria-label="会话标签页">
+              {activeBotChats.map(chat => {
+                const selected = activeChat?.id === chat.id;
+                return (
+                  <div
+                    key={chat.id}
+                    className={`bots-chat-tab${selected ? ' is-active' : ''}`}
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      className="bots-chat-tab-btn"
+                      onClick={() => setActiveChatId(chat.id)}
+                    >
+                      {chat.isHome ? (
+                        <House size={13} aria-hidden="true"/>
+                      ) : (
+                        <ChatCircleText size={13} aria-hidden="true"/>
+                      )}
+                      <span>{chat.title}</span>
+                    </button>
+                    {!chat.isHome && (
+                      <button
+                        type="button"
+                        className="bots-chat-tab-close"
+                        aria-label={`关闭 ${chat.title}`}
+                        onClick={() => void handleDeleteOrClearChat(chat)}
+                      >
+                        <X size={11} aria-hidden="true"/>
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+
+              {activeBot && (
+                <button
+                  type="button"
+                  className="bots-chat-tab-add"
+                  aria-label="新建会话"
+                  title="新建会话"
+                  onClick={() => void handleCreateChat(activeBot)}
+                >
+                  <Plus size={14} aria-hidden="true"/>
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="bots-center-head-actions">
-            <Btn quiet disabled={loading} onClick={() => void loadAll()}>
-              <ArrowsClockwise size={14} aria-hidden="true"/>
-              <span>{loading ? '刷新中…' : '刷新'}</span>
-            </Btn>
+          <div className="bots-chat-topbar-right">
+            {activeBot && (
+              <button
+                type="button"
+                className={`icon-btn${rightTab === 'settings' ? ' is-active' : ''}`}
+                aria-label="Bot 设置"
+                title="Bot 设置"
+                onClick={() => {
+                  setRightTab(prev => (prev === 'settings' ? 'home' : 'settings'));
+                  if (layoutMode !== 'three-pane') setDrawer('right');
+                }}
+              >
+                <GearSix size={16} aria-hidden="true"/>
+              </button>
+            )}
             {layoutMode !== 'three-pane' && (
               <button
                 ref={rightDrawerBtnRef}
                 type="button"
-                className={`btn bots-drawer-toggle${drawer === 'right' ? ' is-active' : ''}`}
-                aria-expanded={drawer === 'right'}
-                onClick={openRightDrawer}
+                className="icon-btn"
+                aria-label="展开右侧面板"
+                onClick={() => setDrawer(prev => (prev === 'right' ? 'none' : 'right'))}
               >
-                <SlidersHorizontal size={14} aria-hidden="true"/>
-                <span>状态与设置</span>
+                <SlidersHorizontal size={16} aria-hidden="true"/>
               </button>
             )}
           </div>
         </header>
 
-        <div className="bots-center-scroll">
-          {me?.killSwitch.disabled && (
-            <div className="bot-alert" role="alert">
-              <ShieldWarning size={16} className="bot-icon-danger" aria-hidden="true"/>
-              <span>
-                工作区已开启急停保护，当前暂停所有智能体整理任务。
-                {me.killSwitch.reason ? ` 原因：${me.killSwitch.reason}` : ''}
-              </span>
-            </div>
-          )}
+        {loadError && (
+          <div className="bots-center-banner is-danger" role="alert">
+            <WarningCircle size={15} aria-hidden="true"/>
+            <span>{loadError}</span>
+            <button type="button" className="btn quiet" onClick={() => void loadWorkspace()}>
+              <ArrowsClockwise size={13} aria-hidden="true"/>
+              <span>重试</span>
+            </button>
+          </div>
+        )}
 
-          {me?.missedSlotNotice && (
-            <div className="bots-banner is-warn" role="status">
-              <div className="bots-banner-copy">
-                <Clock size={15} className="bot-icon-warn" aria-hidden="true"/>
-                <span className="bots-plain-text">{me.missedSlotNotice.message}</span>
+        {actionError && (
+          <div className="bots-center-banner is-danger" role="alert">
+            <WarningCircle size={15} aria-hidden="true"/>
+            <span>{actionError}</span>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="关闭提示"
+              onClick={() => setActionError('')}
+            >
+              <X size={13} aria-hidden="true"/>
+            </button>
+          </div>
+        )}
+
+        {/* Chat Stream / Orca Empty State */}
+        <div className="bots-chat-scroll">
+          {!activeBot ? (
+            <div className="bots-chat-empty">
+              <div className="bots-chat-empty-icon">
+                <BotAvatarIcon avatar="robot" size={28}/>
               </div>
-              {canTriggerDesktopRun && (
-                <Btn disabled={triggeringBatch} onClick={() => void handleTriggerManualRun()}>
-                  <Play size={13} aria-hidden="true"/>
-                  <span>立即整理</span>
-                </Btn>
-              )}
+              <h2>还没有 Bot</h2>
+              <p>新建一个 Bot，自定义人设、定时自动化与 MCP 工具，直接在聊天中交办任务。</p>
+              <button type="button" className="btn primary" onClick={() => setNewBotOpen(true)}>
+                <Plus size={15} aria-hidden="true"/>
+                <span>新建 Bot</span>
+              </button>
             </div>
-          )}
-
-          {surfaceMode === 'web_degraded' && (
-            <div className="bots-banner is-muted" role="status">
-              <div className="bots-banner-copy">
-                <Globe size={15} aria-hidden="true"/>
-                <span>
-                  当前在浏览器打开，本机定时与后台整理需电脑桌面端在线。你仍可查看原文证据、确认或忽略建议、暂停定时或撤销设备。
-                </span>
+          ) : loadingMessages && activeMessages.length === 0 ? (
+            <div className="bots-chat-empty">
+              <p>正在读取聊天记录…</p>
+            </div>
+          ) : activeMessages.length === 0 && runningChatId !== activeChat?.id ? (
+            <div className="bots-chat-empty">
+              <div className="bots-chat-empty-icon">
+                <BotAvatarIcon avatar={activeBot.avatar} size={30}/>
               </div>
-            </div>
-          )}
-
-          {surfaceMode === 'desktop_error' && (
-            <div className="bot-alert" role="alert">
-              <WarningCircle size={15} className="bot-icon-danger" aria-hidden="true"/>
-              <span>
-                {desktopState.error || '暂时无法读取本机智能体状态，请确认已正常登录且设备未锁屏后重试。'}
-              </span>
-              <Btn
-                disabled={desktopState.busyAction !== 'none'}
-                onClick={() => void botDesktopClient.refreshStatus()}
-              >
-                {desktopState.busyAction === 'refresh' ? '正在重试…' : '重试'}
-              </Btn>
-            </div>
-          )}
-
-          {me?.activeRun && activeRunMeta && (
-            <div className="bots-banner is-info" role="status">
-              <div className="bots-banner-copy">
-                <ArrowsClockwise size={15} aria-hidden="true"/>
-                <span className="bot-tabular">
-                  {describeBotTrigger(me.activeRun.trigger)}：{activeRunMeta.label} · 已完成 {me.activeRun.completedCount} 条 · 剩余 {me.activeRun.remainingCount} 条
-                </span>
-              </div>
-            </div>
-          )}
-
-          {loadError && (
-            <div className="bot-alert" role="alert">
-              <WarningCircle size={16} className="bot-icon-danger" aria-hidden="true"/>
-              <span>{loadError}</span>
-              <Btn onClick={() => void loadAll()}>重试</Btn>
-            </div>
-          )}
-
-          {actionError && (
-            <div className="bot-alert" role="alert">
-              <WarningCircle size={16} className="bot-icon-danger" aria-hidden="true"/>
-              <span>{actionError}</span>
-              <Btn quiet onClick={() => setActionError('')}>知道了</Btn>
-            </div>
-          )}
-
-          {selection.kind === 'prefills' ? (
-            loading && prefills.length === 0 ? (
-              <div className="bots-loading-box" role="status">正在读取单证预填提案…</div>
-            ) : prefills.length === 0 ? (
-              <div className="bots-empty-wrap">
-                <Empty title="当前没有单证预填提案">
-                  <p>
-                    在聊天页打开已关联客户的单聊，点击右侧客户栏底部的「生成单证预填」，即可在电脑桌面端提取商品与条款草稿。
-                  </p>
-                  <div className="row-actions">
-                    <Link className="btn primary" to="/chat">
-                      <ChatCircleText size={14} weight="regular" aria-hidden="true"/>
-                      <span>前往聊天发起预填</span>
-                    </Link>
-                  </div>
-                </Empty>
-              </div>
-            ) : (
-              <div className="bots-review-stream">
-                {prefills.map(proposal => {
-                  const existingId = resolveExistingPrefillOrderId(workspaceData, proposal);
-                  const ttl = formatPrefillRemainingTtl(proposal.expiresAt, proposal.expired, nowMs);
-                  const stateMeta = describeBotRunState(proposal.state);
-                  const companyName =
-                    findCompany(upgradedWorkspace, proposal.companyId)?.name || proposal.companyId;
-                  const itemCount = proposal.payload ? proposal.payload.items.length : null;
-                  const readyToReview =
-                    !existingId &&
-                    !ttl.isExpired &&
-                    (proposal.state === 'completed' || proposal.state === 'needs_review');
-
-                  return (
-                    <article key={proposal.runId} className="bots-review-card">
-                      <header className="bots-review-card-head">
-                        <div className="bots-review-identity">
-                          <strong className="bots-review-customer">
-                            {proposal.customerName || '未关联客户'}
-                          </strong>
-                          <span className="bot-meta-chip">{companyName}</span>
-                          <span className="bot-meta-chip">{describeBotPlatform(proposal.platform)}</span>
-                          {proposal.peerName && (
-                            <span className="bots-review-peer">{proposal.peerName}</span>
-                          )}
-                        </div>
-                        <div className="bots-review-origin-wrap">
-                          <span className="st-status-pill is-ok">
-                            {proposal.sourceLabel || '本机提交，待核对'}
-                          </span>
-                          {existingId ? (
-                            <span className="st-status-pill is-ok">已生成订单</span>
-                          ) : ttl.isExpired ? (
-                            <span className="st-status-pill is-danger">已过期</span>
-                          ) : (
-                            <span className={pillClass(stateMeta.tone)}>{stateMeta.label}</span>
-                          )}
-                        </div>
-                      </header>
-
-                      <div className="bots-review-body">
-                        <div className="bots-prefill-meta-row bot-tabular">
-                          {itemCount !== null ? (
-                            <span>提取品项：{itemCount} 行（默认全行仅报价）</span>
-                          ) : readyToReview ? (
-                            <span>待打开核对页确认品项与原文（默认全行仅报价）</span>
-                          ) : null}
-                          <span>
-                            {existingId
-                              ? `已生成于 ${formatShanghaiDateTime(proposal.appliedAt || proposal.updatedAt)}`
-                              : ttl.label}
-                          </span>
-                          {proposal.payload?.currency && (
-                            <span>币种：{proposal.payload.currency}</span>
-                          )}
-                        </div>
-                        {proposal.payload?.currencyConflict && (
-                          <p className="bot-row-warn bots-plain-text">
-                            币种冲突：{proposal.payload.currencyConflict}
-                          </p>
-                        )}
-                        {!proposal.payload && proposal.terminalReason && (
-                          <p className="bots-plain-text">{proposal.terminalReason}</p>
-                        )}
-                      </div>
-
-                      <footer className="bots-review-actions">
-                        {existingId ? (
-                          <>
-                            <Btn
-                              primary
-                              disabled={openingOrderId === existingId}
-                              onClick={() => void handleOpenAppliedOrder(existingId)}
-                            >
-                              <ArrowSquareOut size={14} weight="regular" aria-hidden="true"/>
-                              <span>{openingOrderId === existingId ? '正在打开…' : '查看已建订单'}</span>
-                            </Btn>
-                            <Link
-                              className="btn quiet"
-                              to={`/bots/prefill/${encodeURIComponent(proposal.runId)}`}
-                            >
-                              <FileText size={14} weight="regular" aria-hidden="true"/>
-                              <span>查看核对记录</span>
-                            </Link>
-                          </>
-                        ) : (
-                          <Link
-                            className={`btn${readyToReview ? ' primary' : ''}`}
-                            to={`/bots/prefill/${encodeURIComponent(proposal.runId)}`}
-                          >
-                            <FileText size={14} weight="regular" aria-hidden="true"/>
-                            <span>{readyToReview ? '打开核对页' : '查看详情'}</span>
-                          </Link>
-                        )}
-                        {proposal.threadId && (
-                          <Link
-                            className="btn quiet"
-                            to={threadChatUrl(proposal.platform, proposal.threadId)}
-                          >
-                            <ChatCircleText size={14} weight="regular" aria-hidden="true"/>
-                            <span>打开原单聊</span>
-                          </Link>
-                        )}
-                      </footer>
-                    </article>
-                  );
-                })}
-              </div>
-            )
-          ) : selection.kind === 'run' ? (
-            <div className="bots-run-detail">
-              <div className="bots-run-detail-bar">
-                <button
-                  type="button"
-                  className="bot-back-btn"
-                  onClick={() => setSelection({kind: 'all'})}
-                >
-                  <ArrowLeft size={14} aria-hidden="true"/>
-                  <span>返回待核对建议</span>
-                </button>
-              </div>
-              {runDetailLoading ? (
-                <div className="bots-loading-box" role="status">正在读取本次运行详情…</div>
-              ) : runDetailError ? (
-                <div className="bot-alert" role="alert">
-                  <WarningCircle size={16} className="bot-icon-danger" aria-hidden="true"/>
-                  <span>{runDetailError}</span>
-                </div>
-              ) : runDetail ? (
-                <>
-                  <div className="bot-inset-group">
-                    <div className="bot-inset-row">
-                      <div className="bot-row-copy">
-                        <strong className="bot-row-title">{describeBotTrigger(runDetail.run.trigger)}</strong>
-                        <span className="bot-row-desc bot-tabular">
-                          计划时间：{formatShanghaiDateTime(runDetail.run.scheduledAt)}
-                          {runDetail.run.completedAt ? ` · 完成于 ${formatShanghaiDateTime(runDetail.run.completedAt)}` : ''}
-                        </span>
-                      </div>
-                      <span className={pillClass(describeBotRunState(runDetail.run.state).tone)}>
-                        {describeBotRunState(runDetail.run.state).label}
-                      </span>
-                    </div>
-                    <div className="bot-inset-row">
-                      <div className="bot-row-copy">
-                        <strong className="bot-row-title">整理统计</strong>
-                        <span className="bot-row-desc bot-tabular">
-                          完成 {runDetail.run.completedCount} · 无变化跳过 {runDetail.run.skippedCount} · 未完成 {runDetail.run.failedCount} · 待处理 {runDetail.run.remainingCount}
-                        </span>
-                      </div>
-                    </div>
-                    {runDetail.run.terminalReason && (
-                      <div className="bot-inset-row">
-                        <div className="bot-row-copy">
-                          <strong className="bot-row-title">说明</strong>
-                          <span className="bot-row-desc bots-plain-text">{runDetail.run.terminalReason}</span>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {runDetail.jobs.length > 0 && (
-                    <div className="bots-run-jobs">
-                      <h3 className="bots-pane-section-label">单聊处理明细</h3>
-                      <div className="bot-inset-group">
-                        {runDetail.jobs.map(job => {
-                          const jobMeta = describeBotJobStatus(job.status);
-                          return (
-                            <div key={job.id} className="bot-inset-row is-compact">
-                              <div className="bot-row-copy">
-                                <strong className="bot-row-title">
-                                  {formatBotOriginLabel(job.origin)}
-                                </strong>
-                                <span className="bot-row-desc bots-plain-text">
-                                  {job.reason
-                                    ? job.reason
-                                    : job.actionableCount !== undefined
-                                      ? `产生 ${job.actionableCount} 条待核对建议`
-                                      : '已完成检查'}
-                                </span>
-                              </div>
-                              <span className={pillClass(jobMeta.tone)}>{jobMeta.label}</span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </>
-              ) : null}
+              <h2>开始与 {activeBot.name} 聊天</h2>
+              <p>{activeBot.description || '发送消息开始对话，或使用右侧自动化按计划执行任务'}</p>
             </div>
           ) : (
-            <>
-              {selectedGroup && (
-                <div className="bots-thread-toolbar">
-                  <div className="bots-thread-toolbar-copy">
-                    <strong>{selectedGroup.customerName || '未关联客户'}</strong>
-                    <span>
-                      {describeBotPlatform(selectedGroup.platform)} · {selectedGroup.peerName || '客户单聊'}
+            <div className="bots-messages">
+              {activeMessages.map(msg => (
+                <article
+                  key={msg.id}
+                  className={`bots-msg is-${msg.role}${msg.status === 'error' ? ' is-error' : ''}`}
+                >
+                  {msg.role !== 'user' && (
+                    <span className="bots-msg-avatar" aria-hidden="true">
+                      <BotAvatarIcon avatar={activeBot.avatar} size={15}/>
                     </span>
-                  </div>
-                  <div className="bots-thread-toolbar-actions">
-                    <Link className="btn quiet" to={customerDetailUrl(selectedGroup.customerId)}>
-                      <UserFocus size={14} aria-hidden="true"/>
-                      <span>核对资料</span>
-                    </Link>
-                    <Link className="btn quiet" to={threadChatUrl(selectedGroup.platform, selectedGroup.threadId)}>
-                      <ChatCircleText size={14} aria-hidden="true"/>
-                      <span>打开原单聊</span>
-                    </Link>
-                    {desktopReady ? (
-                      <Btn
-                        disabled={!canTriggerDesktopRun || triggeringThreadId === selectedGroup.threadId}
-                        onClick={() => void handleTriggerManualRun(selectedGroup.threadId)}
-                      >
-                        <Play size={14} aria-hidden="true"/>
-                        <span>{triggeringThreadId === selectedGroup.threadId ? '整理中…' : '立即整理此单聊'}</span>
-                      </Btn>
-                    ) : (
-                      <Btn
-                        disabled={serverExtractingThreadId === selectedGroup.threadId}
-                        onClick={() => void handleServerQuickExtract(selectedGroup)}
-                      >
-                        <Play size={14} aria-hidden="true"/>
-                        <span>
-                          {serverExtractingThreadId === selectedGroup.threadId ? '正在整理…' : '使用服务端快速整理'}
-                        </span>
-                      </Btn>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {loading && !review ? (
-                <div className="bots-loading-box" role="status">正在读取待核对建议…</div>
-              ) : visibleItems.length === 0 ? (
-                <div className="bots-empty-wrap">
-                  <Empty title="当前没有待核对建议">
-                    <p>
-                      {me && me.policy.approvedAccounts.length === 0
-                        ? '尚未勾选任何授权聊天账号，请先在助理设置中勾选你自己的账号。'
-                        : '所有整理建议均已核对完毕；有新对话时可点击立即整理，或等待每日定时整理。'}
-                    </p>
-                    <div className="row-actions">
-                      {me && me.policy.approvedAccounts.length === 0 ? (
-                        <Btn primary onClick={openSettings}>
-                          <GearSix size={14} aria-hidden="true"/>
-                          <span>打开助理设置</span>
-                        </Btn>
-                      ) : canTriggerDesktopRun ? (
-                        <Btn primary disabled={triggeringBatch} onClick={() => void handleTriggerManualRun()}>
-                          <Play size={14} aria-hidden="true"/>
-                          <span>{triggeringBatch ? '正在启动…' : '立即整理'}</span>
-                        </Btn>
-                      ) : (
-                        <Link className="btn" to="/chat">前往聊天查看单聊</Link>
-                      )}
-                    </div>
-                  </Empty>
-                </div>
-              ) : (
-                <div className="bots-review-stream">
-                  {visibleItems.map(renderReviewItemCard)}
-                  {selection.kind === 'all' && review?.nextCursor && (
-                    <div className="bots-load-more">
-                      <Btn quiet disabled={loadingMore} onClick={() => void handleLoadMoreReview()}>
-                        {loadingMore ? '正在加载…' : '加载更多待核对建议'}
-                      </Btn>
-                    </div>
                   )}
-                </div>
+                  <div className="bots-msg-bubble">
+                    <div className="bots-msg-content">{msg.content}</div>
+                    <div className="bots-msg-meta">
+                      <span>{formatRelativeBotTime(msg.createdAt, nowMs)}</span>
+                      {msg.status === 'error' && <span>· 未完成</span>}
+                      {msg.status === 'cancelled' && <span>· 已停止</span>}
+                    </div>
+                  </div>
+                </article>
+              ))}
+
+              {runningChatId === activeChat?.id && (
+                <article className="bots-msg is-assistant is-pending" role="status">
+                  <span className="bots-msg-avatar" aria-hidden="true">
+                    <BotAvatarIcon avatar={activeBot.avatar} size={15}/>
+                  </span>
+                  <div className="bots-msg-bubble">
+                    <div className="bots-msg-content">{runningStatus || '正在思考…'}</div>
+                  </div>
+                </article>
               )}
-            </>
+              <div ref={messagesEndRef}/>
+            </div>
           )}
         </div>
+
+        {/* Bottom Orca-style Rounded Composer */}
+        {activeBot && activeChat && (
+          <div className="bots-composer-area">
+            <div className="bots-composer-box">
+              <textarea
+                ref={composerRef}
+                className="bots-composer-input"
+                rows={2}
+                value={draft}
+                disabled={Boolean(runningChatId)}
+                onChange={e => setDraft(e.target.value)}
+                onKeyDown={handleComposerKeyDown}
+                placeholder="有问题尽管问…"
+                aria-label={`向 ${activeBot.name} 发送消息`}
+              />
+              <div className="bots-composer-bar">
+                <div className="bots-composer-left">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="新建会话"
+                    aria-label="新建会话"
+                    onClick={() => void handleCreateChat(activeBot)}
+                  >
+                    <Plus size={15} aria-hidden="true"/>
+                  </button>
+                  <button
+                    type="button"
+                    className="bots-composer-chip"
+                    title="在右侧修改模型与推理深度"
+                    onClick={() => {
+                      setRightTab('settings');
+                      if (layoutMode !== 'three-pane') setDrawer('right');
+                    }}
+                  >
+                    <span>{activeBot.model || 'Codex'} · {effortShortLabel(activeBot.reasoningEffort)}</span>
+                  </button>
+                  {activeBot.enabledMcpIds.length > 0 && (
+                    <span className="bots-composer-chip is-muted">
+                      MCP × {activeBot.enabledMcpIds.length}
+                    </span>
+                  )}
+                </div>
+
+                <div className="bots-composer-right">
+                  {runningChatId === activeChat.id ? (
+                    <button
+                      type="button"
+                      className="bots-send-btn is-stop"
+                      aria-label="停止生成"
+                      title="停止生成"
+                      onClick={handleCancelTurn}
+                    >
+                      <Stop size={14} weight="fill" aria-hidden="true"/>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="bots-send-btn"
+                      aria-label="发送消息"
+                      title="发送（Enter）"
+                      disabled={!draft.trim() || Boolean(runningChatId)}
+                      onClick={handleSendComposer}
+                    >
+                      <PaperPlaneTilt size={15} aria-hidden="true"/>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="bots-composer-footer">
+              <span className="bots-composer-foot-left">
+                {activeBot.name}
+                {activeBot.paused ? ' · 已暂停' : ''}
+              </span>
+              <span className="bots-composer-foot-right">
+                {!desktopState.bridgePresent ? (
+                  <span>浏览器预览模式（对话需在桌面端运行）</span>
+                ) : activeCodexAccount ? (
+                  <Link className="bots-foot-link" to="/settings?section=ai-accounts">
+                    Codex · {activeCodexAccount.email || activeCodexAccount.label}
+                  </Link>
+                ) : (
+                  <Link className="bots-foot-link is-warn" to="/settings?section=ai-accounts">
+                    未登录 Codex · 前往登录
+                  </Link>
+                )}
+              </span>
+            </div>
+          </div>
+        )}
       </section>
 
-      {layoutMode === 'three-pane' && renderRightPane()}
+      {/* Right Pane (inline in three-pane) */}
+      {layoutMode === 'three-pane' && (
+        <aside className="bots-pane bots-pane-right" aria-label="Bot 主页与设置">
+          {rightPaneContent}
+        </aside>
+      )}
 
+      {/* Drawers on narrower viewports */}
       {layoutMode !== 'three-pane' && drawer !== 'none' && (
         <>
-          <div
-            className="bots-drawer-scrim"
-            aria-hidden="true"
-            onClick={() => closeDrawer(true)}
-          />
-          <div
-            className={`bots-drawer-panel is-${drawer}`}
+          <div className="bots-drawer-scrim" aria-hidden="true" onClick={() => closeDrawer(true)}/>
+          <aside
+            className={`bots-drawer is-${drawer}`}
             role="dialog"
-            aria-modal="false"
-            aria-label={drawer === 'left' ? '助理与待核对会话' : '助理状态与设置'}
+            aria-label={drawer === 'left' ? 'Bots 列表' : 'Bot 主页与设置'}
           >
-            {drawer === 'left' ? renderLeftPane() : renderRightPane()}
-          </div>
+            <div className="bots-drawer-head">
+              <strong>{drawer === 'left' ? 'Bots' : activeBot?.name || '设置'}</strong>
+              <button type="button" className="icon-btn" aria-label="关闭抽屉" onClick={() => closeDrawer(true)}>
+                <X size={15} aria-hidden="true"/>
+              </button>
+            </div>
+            <div className="bots-drawer-body">
+              {drawer === 'left' ? leftPaneContent : rightPaneContent}
+            </div>
+          </aside>
         </>
+      )}
+
+      {/* Modal: Create New Bot */}
+      {newBotOpen && (
+        <Modal title="新建 Bot" onClose={() => setNewBotOpen(false)}>
+          <div className="bot-api-form">
+            <div className="bots-avatar-picker" role="radiogroup" aria-label="选择图标">
+              {BOT_AVATAR_OPTIONS.map(opt => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  role="radio"
+                  aria-checked={newBotAvatar === opt.key}
+                  aria-label={opt.label}
+                  title={opt.label}
+                  className={`bots-avatar-opt${newBotAvatar === opt.key ? ' is-active' : ''}`}
+                  onClick={() => setNewBotAvatar(opt.key)}
+                >
+                  <BotAvatarIcon avatar={opt.key} size={16}/>
+                </button>
+              ))}
+            </div>
+
+            <label className="form-field">
+              <span>名称</span>
+              <input
+                type="text"
+                maxLength={60}
+                value={newBotName}
+                onChange={e => setNewBotName(e.target.value)}
+                placeholder="例如：跟单助手 / 英语报价顾问"
+                autoFocus
+              />
+            </label>
+
+            <label className="form-field">
+              <span>简介（可选）</span>
+              <input
+                type="text"
+                maxLength={240}
+                value={newBotDesc}
+                onChange={e => setNewBotDesc(e.target.value)}
+                placeholder="一句话描述这个 Bot 擅长做什么"
+              />
+            </label>
+
+            <label className="form-field">
+              <span>人设提示词（可选）</span>
+              <textarea
+                rows={4}
+                value={newBotSoul}
+                onChange={e => setNewBotSoul(e.target.value)}
+                placeholder="例如：你是一位资深外贸跟单专家，回答简洁实用，遇到价格与交期会提醒核对成本…"
+              />
+            </label>
+
+            <div className="modal-actions">
+              <button type="button" className="btn" onClick={() => setNewBotOpen(false)}>取消</button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={creatingBot || !newBotName.trim()}
+                onClick={() => void handleCreateBot()}
+              >
+                {creatingBot ? '创建中…' : '创建 Bot'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Modal: Create / Edit Automation */}
+      {autoModalOpen && (
+        <Modal
+          title={editingAuto ? '编辑自动化' : '新建自动化'}
+          onClose={() => setAutoModalOpen(false)}
+        >
+          <div className="bot-api-form">
+            <label className="form-field">
+              <span>任务名称</span>
+              <input
+                type="text"
+                maxLength={80}
+                value={autoName}
+                onChange={e => setAutoName(e.target.value)}
+                placeholder="例如：每日跟进总结 / 整理记忆"
+                autoFocus
+              />
+            </label>
+
+            <div className="form-grid two">
+              <label className="form-field">
+                <span>触发方式</span>
+                <select
+                  value={autoSchedule}
+                  onChange={e => setAutoSchedule(e.target.value === 'manual' ? 'manual' : 'daily')}
+                >
+                  <option value="daily">每天定时</option>
+                  <option value="manual">仅手动运行</option>
+                </select>
+              </label>
+
+              {autoSchedule === 'daily' && (
+                <label className="form-field">
+                  <span>执行时间</span>
+                  <input
+                    type="time"
+                    value={autoTime}
+                    onChange={e => setAutoTime(e.target.value)}
+                  />
+                </label>
+              )}
+            </div>
+
+            <label className="form-field">
+              <span>执行指令</span>
+              <textarea
+                rows={4}
+                value={autoPrompt}
+                onChange={e => setAutoPrompt(e.target.value)}
+                placeholder="告诉 Bot 每次触发时要完成什么任务…"
+              />
+            </label>
+
+            <label className="bot-check-row">
+              <input
+                type="checkbox"
+                checked={autoEnabled}
+                onChange={e => setAutoEnabled(e.target.checked)}
+              />
+              <span>启用该自动化</span>
+            </label>
+
+            <div className="modal-actions">
+              {editingAuto && (
+                <button
+                  type="button"
+                  className="btn quiet is-danger-text"
+                  disabled={savingAuto}
+                  onClick={() => void handleDeleteAutomation(editingAuto)}
+                >
+                  <Trash size={14} aria-hidden="true"/>
+                  <span>删除</span>
+                </button>
+              )}
+              <button type="button" className="btn" onClick={() => setAutoModalOpen(false)}>取消</button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={savingAuto || !autoName.trim()}
+                onClick={() => void handleSaveAutomation()}
+              >
+                {savingAuto ? '保存中…' : '保存'}
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
     </div>
   );

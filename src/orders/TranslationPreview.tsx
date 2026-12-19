@@ -1,7 +1,5 @@
 import {AutoTextarea, Modal} from '../shared/ui';
-import {SettingsBand, SettingsHeader} from '../shared/SettingsFrame';
-import {translationRequest as request, clearSavedDraft, generateTranslation, readTranslation} from '../shared/translation-client';
-import {useSession} from '../shared/Accounts';
+import {translationRequest as request, generateTranslation, readTranslation} from '../shared/translation-client';
 import {readableError} from '../shared/ui-errors';
 import {useConfirmDiscard, useUnsavedChanges} from '../shared/UnsavedChanges';
 import {useEffect,useRef,useState,type ReactNode} from 'react';
@@ -87,130 +85,8 @@ export function TranslationPreview({quote,language='vi',embedded=false,renderPdf
   {budget&&(embedded?<details className="translation-usage"><summary>翻译用量与说明</summary><BudgetHint budget={budget}/><p>仅生成新译文时计次数；翻译失败或中断仍计次数。</p></details>:<BudgetHint budget={budget}/>)} {budgetError&&<p role="status">用量读取失败：{readableError(budgetError,'暂时无法读取翻译次数，请稍后再试。')}</p>}
   {working?<p role="status">{saving?'正在保存译文…':loading?'正在读取已保存译文…':loc?.status==='running'?'正在翻译新增内容…':'正在准备翻译…'}</p>:loc?.status==='succeeded'?<div className="row-actions"><span>译文已保存 · 可预览</span><button className="btn" onClick={()=>{if(editing)void close();else{setEditing(true);setShowPdf(false);}}}>{editing?'取消修改':'中越对照与修改'}</button>{!embedded&&<button className="btn primary" disabled={Object.keys(edits).length>0} onClick={openPdf}>生成越南语 PDF 预览</button>}</div>:(renderGenerate?renderGenerate(generateButton):generateButton)}
   {loc?.status==='failed'&&!working&&<button className="btn" onClick={()=>{if(editing)void close();else setEditing(true);}}>{editing?'取消修改':'手动补全译文'}</button>}
-  {loc&&['succeeded','failed'].includes(loc.status)&&editing&&<><div className="translation-fields">{fields.map(e=><label className="translation-field" key={e.id}><div><small>{e.context.endsWith('保留段内换行')?'备注条款':e.context==='字段标签'?'栏目名称':e.context} · {e.origin==='manual'?'已人工修改':(e.origin==='gemini'||e.origin==='deepseek')?'自动翻译':e.origin==='fixed'?'固定译文':'原文保留'}</small><p>{e.source}</p></div><textarea disabled={saving} readOnly={e.id.startsWith('company/')&&!!e.fixed} aria-label={`译文：${e.source}`} value={edits[e.id]??e.text} onChange={event=>setEdits({...edits,[e.id]:event.target.value})} /></label>)}</div><div className="row-actions"><button className="btn primary" disabled={saving||busy||!Object.keys(edits).length} onClick={()=>void save()}>{saving?'正在保存…':'保存译文'}</button><button className="btn" disabled={saving||busy} onClick={close}>取消修改</button></div></>}
+  {loc&&['succeeded','failed'].includes(loc.status)&&editing&&<><div className="translation-fields">{fields.map(e=><label className="translation-field" key={e.id}><div><small>{e.context.endsWith('保留段内换行')?'备注条款':e.context==='字段标签'?'栏目名称':e.context} · {e.origin==='manual'?'已人工修改':(e.origin==='gemini'||e.origin==='deepseek'||e.origin==='openai')?'自动翻译':e.origin==='fixed'?'固定译文':'原文保留'}</small><p>{e.source}</p></div><textarea disabled={saving} readOnly={e.id.startsWith('company/')&&!!e.fixed} aria-label={`译文：${e.source}`} value={edits[e.id]??e.text} onChange={event=>setEdits({...edits,[e.id]:event.target.value})} /></label>)}</div><div className="row-actions"><button className="btn primary" disabled={saving||busy||!Object.keys(edits).length} onClick={()=>void save()}>{saving?'正在保存…':'保存译文'}</button><button className="btn" disabled={saving||busy} onClick={close}>取消修改</button></div></>}
   </section>
   {loc?.status==='succeeded'&&showPdf&&!Object.keys(edits).length&&<section ref={pdfRegion} tabIndex={-1} aria-label="越南语 PDF 预览" style={{scrollMarginTop:24}}>{renderPdf?renderPdf({id:loc.id,version:loc.version}):<PdfPreview key={`${loc.id}:${loc.version}`} quote={quote} localization={{id:loc.id,version:loc.version}} onGenerated={()=>{}}/>}</section>}
  </div>;
-}
-export function TranslationSettings(){
- const {user}=useSession();
- const [backup,setBackup]=useState<{configured:boolean}|null>(null),[key,setKey]=useState(''),[version,setVersion]=useState(''),[saving,setSaving]=useState(false);
- useUnsavedChanges(!!key||!!version);
- useEffect(()=>{if(user.role!=='admin')return;let active=true;request('/api/deepseek-config').then(d=>{if(active)setBackup(d);}).catch(()=>{if(active)setMessage('备用翻译设置暂时无法读取，请稍后再试。');});return()=>{active=false;};},[user.role]);
- async function saveBackup(){
-  if(saving)return;
-  const submittedKey=key,submittedVersion=version;
-  const apiKey=submittedKey.trim(),model=submittedVersion.trim();
-  setSaving(true);setMessage('');
-  try {
-   const next=await request('/api/deepseek-config','PUT',{...(apiKey?{apiKey}:{}),...(model?{model}:{})});
-   setBackup(next);
-   setKey(current=>clearSavedDraft(current,submittedKey));
-   setVersion(current=>clearSavedDraft(current,submittedVersion));
-   setMessage('备用翻译设置已保存。');
-  } catch {
-   setMessage('备用翻译设置未能保存，请稍后再试。');
-  } finally {
-   setSaving(false);
-  }
- }
-
- const [status,setStatus]=useState<{available:boolean;budget:BudgetStatus}|null>(null),[message,setMessage]=useState('');
- useEffect(()=>{let active=true;request('/api/translation-status').then(d=>{if(active)setStatus(d);}).catch(e=>{if(active)setMessage(e.message);});return()=>{active=false;};},[]);
- const budget = status?.budget;
- const disabled = !!budget && (budget.daily.limit === 0 || budget.monthly.limit === 0);
- const quotaCard = (label: string, period: BudgetStatus['daily']) => {
-  const pct = period.limit && period.limit > 0 ? Math.min(100, Math.round((period.used / period.limit) * 100)) : 0;
-  return (
-   <div className="st-quota-item">
-    <div className="st-quota-top">
-     <span className="st-quota-label">{label}</span>
-     <span className="st-quota-val">{period.limit === null ? `${period.used} 次` : `${period.used} / ${period.limit} 次`}</span>
-    </div>
-    {period.limit !== null && (
-     <div className={`st-quota-bar${period.used >= period.limit ? ' is-full' : ''}`} aria-hidden="true">
-      <span style={{width: `${pct}%`}}/>
-     </div>
-    )}
-    <span className="st-quota-meta">
-     {period.limit === null ? '不限次数' : `重置于 ${localTime(period.resetsAt)}`}
-    </span>
-   </div>
-  );
- };
-
- return (
-  <section className="panel settings-translation">
-   <SettingsHeader
-    title="翻译服务"
-    help="已完成的译文再次使用不计次数；翻译失败或中断仍计次数。"
-   />
-
-   <SettingsBand title="服务状态与用量">
-    <div className="st-status-row" role="status">
-     <span className={`st-status-pill ${!status ? 'is-muted' : status.available && !disabled && !budget?.blocked ? 'is-ok' : 'is-warn'}`}>
-      {!status ? '正在检查…' : disabled ? '平台翻译服务已暂停' : budget?.blocked ? '自动翻译已达额度上限' : status.available ? '自动翻译可用' : '服务暂不可用'}
-     </span>
-     {budget?.blocked && budget.retryAt && (
-      <span className="st-note">{localTime(budget.retryAt)} 后可重试。</span>
-     )}
-    </div>
-    {budget && (
-     <div className="st-quota-grid">
-      {quotaCard('今日用量', budget.daily)}
-      {quotaCard('本月用量', budget.monthly)}
-     </div>
-    )}
-   </SettingsBand>
-
-   {user.role === 'admin' && (
-    <SettingsBand title="自动备用翻译" help="主翻译引擎繁忙或超时时自动启用备用服务。">
-     <div className="st-status-row">
-      <span className={`st-status-pill ${!backup ? 'is-muted' : backup.configured ? 'is-ok' : 'is-muted'}`}>
-       {!backup ? '正在读取…' : backup.configured ? '备用密钥已配置' : '未配置备用密钥'}
-      </span>
-     </div>
-     <div className="form-grid two">
-      <label className="form-field">
-       <span>备用翻译密钥</span>
-       <input
-        type="password"
-        autoComplete="new-password"
-        spellCheck={false}
-        disabled={saving}
-        value={key}
-        onChange={e => setKey(e.target.value)}
-        placeholder="留空保留现有密钥…"
-       />
-      </label>
-     </div>
-     <details className="st-disclosure">
-      <summary>高级选项</summary>
-      <label className="form-field">
-       <span>翻译版本</span>
-       <input
-        disabled={saving}
-        spellCheck={false}
-        value={version}
-        onChange={e => setVersion(e.target.value)}
-        placeholder="留空沿用当前设置…"
-       />
-      </label>
-     </details>
-     <div className="row-actions">
-      <button
-       type="button"
-       className="btn primary"
-       disabled={saving || !backup || !(key.trim() || version.trim())}
-       onClick={() => void saveBackup()}
-      >
-       {saving ? '正在保存…' : '保存备用翻译设置'}
-      </button>
-     </div>
-    </SettingsBand>
-   )}
-
-   {message && <p className="st-note" role="status">{readableError(message, '暂时无法读取翻译状态，请稍后再试。')}</p>}
-  </section>
- );
 }

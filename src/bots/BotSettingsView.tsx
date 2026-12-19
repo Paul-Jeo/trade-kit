@@ -1,17 +1,19 @@
-import {useEffect, useMemo, useRef, useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
 import {Link} from 'react-router-dom';
 import {
   ArrowLeft,
-  CheckCircle,
-  Clock,
+  Brain,
+  Briefcase,
+  CaretRight,
+  ChatCircleText,
   Desktop,
   FileText,
-  Gauge,
   Globe,
-  PauseCircle,
-  PlayCircle,
+  NotePencil,
   PlugsConnected,
-  ShieldCheck,
+  Robot,
+  Sparkle,
+  Trash,
   WarningCircle,
 } from '@phosphor-icons/react';
 import {
@@ -19,735 +21,788 @@ import {
   BOT_MAX_APPROVED_ACCOUNTS,
   isValidBotLocalTime,
   type BotAttachmentMode,
+  type BotAvatarKey,
   type BotMeResponse,
   type BotPolicy,
   type BotPolicyPatch,
+  type BotProfile,
 } from '../bot-types';
 import type {BotReasoningEffort} from '../bot-desktop-bridge';
 import {
-  BOT_EFFORT_OPTIONS,
   botDesktopClient,
-  describeBotSchedulerState,
   resolveBotSurfaceMode,
   type BotDesktopClientState,
 } from '../shared/bot-desktop-client';
 import {dispatchBotsInvalidate, patchBotPolicy} from '../shared/bots-client';
-import {Btn, Modal} from '../shared/ui';
+import {Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {
   describeBotPlatform,
   filterVisibleApprovedAccountIds,
-  formatShanghaiDateTime,
-  isPolicyNarrowingOnly,
   listNewlyApprovedAccountIds,
   requiresConsentConfirmation,
 } from './bots-layout';
 
-interface BotSettingsViewProps {
-  me: BotMeResponse;
+export const BOT_AVATAR_OPTIONS: readonly {key: BotAvatarKey; label: string}[] = [
+  {key: 'robot', label: '助手'},
+  {key: 'sparkle', label: '灵感'},
+  {key: 'briefcase', label: '商务'},
+  {key: 'chat', label: '沟通'},
+  {key: 'file', label: '单证'},
+  {key: 'globe', label: '外贸'},
+];
+
+export function BotAvatarIcon({avatar, size = 18}: {avatar: BotAvatarKey; size?: number}) {
+  if (avatar === 'sparkle') return <Sparkle size={size} aria-hidden="true"/>;
+  if (avatar === 'briefcase') return <Briefcase size={size} aria-hidden="true"/>;
+  if (avatar === 'chat') return <ChatCircleText size={size} aria-hidden="true"/>;
+  if (avatar === 'file') return <FileText size={size} aria-hidden="true"/>;
+  if (avatar === 'globe') return <Globe size={size} aria-hidden="true"/>;
+  return <Robot size={size} aria-hidden="true"/>;
+}
+
+type SettingsSubview = 'root' | 'soul' | 'memory' | 'crm-scope';
+
+export interface BotSettingsViewProps {
+  bot: BotProfile;
+  me: BotMeResponse | null;
   desktopState: BotDesktopClientState;
-  onBack: () => void;
+  onUpdateBot: (
+    patch: Partial<
+      Pick<
+        BotProfile,
+        'name' | 'description' | 'avatar' | 'model' | 'reasoningEffort' | 'paused' | 'soul' | 'memory' | 'enabledMcpIds' | 'capabilities'
+      >
+    >,
+  ) => Promise<void>;
+  onDeleteBot: () => Promise<void>;
   onPolicySaved: (policy: BotPolicy) => void;
   onReloadMe: () => Promise<void>;
 }
 
-function makeDraftSignature(policy: BotPolicy): string {
-  const accounts = [...policy.approvedAccounts]
-    .map(a => `${a.accountId}:${a.aclEpoch}`)
-    .sort()
-    .join(',');
-  return `${policy.version}|${policy.enabled ? 1 : 0}|${policy.localTime}|${policy.attachmentMode}|${accounts}`;
-}
-
 export function BotSettingsView({
+  bot,
   me,
   desktopState,
-  onBack,
+  onUpdateBot,
+  onDeleteBot,
   onPolicySaved,
   onReloadMe,
 }: BotSettingsViewProps) {
-  const backBtnRef = useRef<HTMLButtonElement | null>(null);
-  const policySig = useMemo(() => {
-    const ownSig = me.ownAccounts.map(a => `${a.id}:${a.status}:${a.aclEpoch}`).join(',');
-    return `${makeDraftSignature(me.policy)}||${ownSig}`;
-  }, [me.policy, me.ownAccounts]);
-  const lastSyncedSigRef = useRef(policySig);
-
-  const ownAccountIds = useMemo(() => new Set(me.ownAccounts.map(acc => acc.id)), [me.ownAccounts]);
-  const visibleApprovedIds = useMemo(
-    () => filterVisibleApprovedAccountIds(me.policy.approvedAccounts, me.ownAccounts),
-    [me.policy.approvedAccounts, me.ownAccounts],
-  );
-
-  const [enabled, setEnabled] = useState(me.policy.enabled);
-  const [localTime, setLocalTime] = useState(me.policy.localTime || BOT_DEFAULT_LOCAL_TIME);
-  const [selectedIds, setSelectedIds] = useState<string[]>(() =>
-    filterVisibleApprovedAccountIds(me.policy.approvedAccounts, me.ownAccounts),
-  );
-  const [attachmentMode, setAttachmentMode] = useState<BotAttachmentMode>(me.policy.attachmentMode);
+  const [subview, setSubview] = useState<SettingsSubview>('root');
+  const [name, setName] = useState(bot.name);
+  const [description, setDescription] = useState(bot.description);
+  const [model, setModel] = useState(bot.model);
+  const [soulDraft, setSoulDraft] = useState(bot.soul);
+  const [memoryDraft, setMemoryDraft] = useState(bot.memory);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [savedNotice, setSavedNotice] = useState('');
+  const [savedTip, setSavedTip] = useState('');
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+
+  // CRM scope subview state
+  const ownAccountIds = useMemo(
+    () => new Set((me?.ownAccounts ?? []).map(acc => acc.id)),
+    [me?.ownAccounts],
+  );
+  const visibleApprovedIds = useMemo(
+    () => (me ? filterVisibleApprovedAccountIds(me.policy.approvedAccounts, me.ownAccounts) : []),
+    [me],
+  );
+  const [crmEnabled, setCrmEnabled] = useState(Boolean(me?.policy.enabled));
+  const [crmLocalTime, setCrmLocalTime] = useState(me?.policy.localTime || BOT_DEFAULT_LOCAL_TIME);
+  const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>(visibleApprovedIds);
+  const [attachmentMode, setAttachmentMode] = useState<BotAttachmentMode>(me?.policy.attachmentMode ?? 'off');
   const [consentOpen, setConsentOpen] = useState(false);
 
   const surfaceMode = resolveBotSurfaceMode(desktopState);
   const desktopReady = surfaceMode === 'desktop_ready';
-  const scheduler = desktopState.scheduler;
-  const schedulerSupported = desktopReady && desktopState.schedulerSupported;
-  const schedulerMeta = describeBotSchedulerState(scheduler.state, scheduler.paused);
-
-  const hasSelectedStaleAccount = useMemo(
-    () =>
-      desktopReady &&
-      me.ownAccounts.some(acc => acc.status === 'active' && acc.approvalStale && selectedIds.includes(acc.id)),
-    [desktopReady, me.ownAccounts, selectedIds],
-  );
-
-  const accountsChanged = useMemo(() => {
-    const currentSet = new Set(visibleApprovedIds);
-    const draftSet = new Set(selectedIds.filter(id => ownAccountIds.has(id)));
-    return currentSet.size !== draftSet.size || [...draftSet].some(id => !currentSet.has(id));
-  }, [selectedIds, visibleApprovedIds, ownAccountIds]);
-
-  const isDirty = useMemo(
-    () =>
-      enabled !== me.policy.enabled ||
-      localTime !== me.policy.localTime ||
-      attachmentMode !== me.policy.attachmentMode ||
-      accountsChanged ||
-      hasSelectedStaleAccount,
-    [enabled, localTime, attachmentMode, accountsChanged, hasSelectedStaleAccount, me.policy],
+  const enabledHostMcps = useMemo(
+    () => desktopState.mcpServers.servers.filter(s => s.enabled),
+    [desktopState.mcpServers.servers],
   );
 
   useEffect(() => {
-    backBtnRef.current?.focus({preventScroll: true});
-  }, []);
+    setSubview('root');
+    setName(bot.name);
+    setDescription(bot.description);
+    setModel(bot.model);
+    setSoulDraft(bot.soul);
+    setMemoryDraft(bot.memory);
+    setError('');
+    setSavedTip('');
+    setDeleteConfirmOpen(false);
+  }, [bot.id]);
 
-  // Only resync local form state from server when user has no unsaved edits.
   useEffect(() => {
-    if (policySig === lastSyncedSigRef.current) return;
-    if (!isDirty) {
-      setEnabled(me.policy.enabled);
-      setLocalTime(me.policy.localTime || BOT_DEFAULT_LOCAL_TIME);
-      setSelectedIds(visibleApprovedIds);
-      setAttachmentMode(me.policy.attachmentMode);
-    }
-    lastSyncedSigRef.current = policySig;
-  }, [policySig, isDirty, me.policy, visibleApprovedIds]);
+    setName(bot.name);
+    setDescription(bot.description);
+    setModel(bot.model);
+    setSoulDraft(bot.soul);
+    setMemoryDraft(bot.memory);
+  }, [bot.name, bot.description, bot.model, bot.soul, bot.memory]);
 
-  const draft = useMemo(
-    () => ({
-      enabled,
-      localTime,
-      accountIds: selectedIds,
-      attachmentMode,
-    }),
-    [enabled, localTime, selectedIds, attachmentMode],
-  );
+  useEffect(() => {
+    if (!me) return;
+    setCrmEnabled(me.policy.enabled);
+    setCrmLocalTime(me.policy.localTime || BOT_DEFAULT_LOCAL_TIME);
+    setSelectedAccountIds(visibleApprovedIds);
+    setAttachmentMode(me.policy.attachmentMode);
+  }, [me?.policy.version, visibleApprovedIds.join(',')]);
 
-  const needsConsent = requiresConsentConfirmation(me.policy, draft) || hasSelectedStaleAccount;
-  const narrowingOnly = !hasSelectedStaleAccount && isPolicyNarrowingOnly(me.policy, draft);
-  const newlyApprovedIds = useMemo(
-    () => listNewlyApprovedAccountIds(me.policy, selectedIds),
-    [me.policy, selectedIds],
-  );
-  const newlyApprovedAccounts = useMemo(
-    () => me.ownAccounts.filter(acc => newlyApprovedIds.includes(acc.id)),
-    [me.ownAccounts, newlyApprovedIds],
-  );
-
-  const currentApprovedSet = useMemo(
-    () => new Set(me.policy.approvedAccounts.map(a => a.accountId)),
-    [me.policy.approvedAccounts],
-  );
-
-  const buildPatch = (desktopConfirmed: boolean): BotPolicyPatch => {
-    const patch: BotPolicyPatch = {
-      kind: 'crm_daily',
-      expectedVersion: me.policy.version,
-      ...(desktopConfirmed ? {desktopConfirmed: true} : {}),
-    };
-    if (enabled !== me.policy.enabled) patch.enabled = enabled;
-    if (localTime !== me.policy.localTime) patch.localTime = localTime;
-    if (attachmentMode !== me.policy.attachmentMode) patch.attachmentMode = attachmentMode;
-    if (accountsChanged || (desktopConfirmed && hasSelectedStaleAccount)) {
-      const accountMap = new Map(me.ownAccounts.map(acc => [acc.id, acc]));
-      const prevEpoch = new Map(me.policy.approvedAccounts.map(acc => [acc.accountId, acc.aclEpoch]));
-      const visibleSelected = selectedIds.filter(accountId => ownAccountIds.has(accountId));
-      patch.approvedAccounts = visibleSelected.map(accountId => ({
-        accountId,
-        aclEpoch: desktopConfirmed
-          ? (accountMap.get(accountId)?.aclEpoch ?? prevEpoch.get(accountId) ?? 1)
-          : (prevEpoch.get(accountId) ?? accountMap.get(accountId)?.aclEpoch ?? 1),
-      }));
-    }
-    return patch;
-  };
-
-  const toggleAccount = (accountId: string) => {
-    setSavedNotice('');
-    setError('');
-    const alreadyChecked = selectedIds.includes(accountId);
-    if (alreadyChecked) {
-      setSelectedIds(prev => prev.filter(id => id !== accountId));
-      return;
-    }
-    if (!desktopReady && !currentApprovedSet.has(accountId)) {
-      setError('新增授权账号范围需在电脑桌面端确认，当前浏览器仅支持取消勾选或暂停定时。');
-      return;
-    }
-    if (selectedIds.length >= BOT_MAX_APPROVED_ACCOUNTS) {
-      setError(`最多同时授权 ${BOT_MAX_APPROVED_ACCOUNTS} 个本人账号。`);
-      return;
-    }
-    setSelectedIds(prev => [...prev, accountId]);
-  };
-
-  const handleToggleEnabled = (nextEnabled: boolean) => {
-    setSavedNotice('');
-    setError('');
-    if (nextEnabled && !desktopReady) {
-      setError('开启每日定时整理需在电脑桌面端确认，当前浏览器仅支持暂停定时。');
-      return;
-    }
-    setEnabled(nextEnabled);
-  };
-
-  const handleToggleAttachment = (nextMode: BotAttachmentMode) => {
-    setSavedNotice('');
-    setError('');
-    if (nextMode === 'authorized' && !desktopReady) {
-      setError('开启附件解析需在电脑桌面端确认，当前浏览器仅支持关闭。');
-      return;
-    }
-    setAttachmentMode(nextMode);
-  };
-
-  const handleEffortChange = (effort: BotReasoningEffort) => {
-    if (!desktopReady || desktopState.busyAction !== 'none' || desktopState.status.defaultEffort === effort) return;
-    void botDesktopClient.setDefaultEffort(effort);
-  };
-
-  const handleBindCurrentDevice = async () => {
-    if (!schedulerSupported || desktopState.busyAction !== 'none') return;
-    setError('');
-    setSavedNotice('');
-    const res = await botDesktopClient.bindServerDevice();
-    if (res.ok) {
-      setSavedNotice('当前电脑已完成绑定。');
-      dispatchBotsInvalidate('bot-settings-bind');
-      await onReloadMe();
-    } else if (res.error) {
-      setError(res.error);
-    }
-  };
-
-  const handleToggleQueuePause = async () => {
-    if (!schedulerSupported || !scheduler.available || desktopState.busyAction !== 'none') return;
-    setError('');
-    setSavedNotice('');
-    const next = await botDesktopClient.setSchedulerPaused(!scheduler.paused);
-    setSavedNotice(next.paused ? '已暂停本机队列。' : '已恢复本机队列。');
-  };
-
-  const submitDirectly = async () => {
+  const runUpdate = async (
+    patch: Parameters<BotSettingsViewProps['onUpdateBot']>[0],
+    tip = '已保存',
+  ) => {
     setSaving(true);
     setError('');
-    setSavedNotice('');
+    setSavedTip('');
     try {
-      const updated = await patchBotPolicy(buildPatch(false));
-      lastSyncedSigRef.current = makeDraftSignature(updated);
-      onPolicySaved(updated);
-      setSavedNotice('设置已保存。');
+      await onUpdateBot(patch);
+      setSavedTip(tip);
+      setTimeout(() => setSavedTip(prev => (prev === tip ? '' : prev)), 1800);
     } catch (err) {
-      setError(readableError(err instanceof Error ? err.message : '', '未能保存设置，已保留当前修改，请重试。'));
+      setError(readableError(err instanceof Error ? err.message : '', '保存失败，请重试。'));
     } finally {
       setSaving(false);
     }
   };
 
-  const submitWithDesktopConsent = async () => {
-    if (!schedulerSupported) {
-      setConsentOpen(false);
-      setError('当前电脑桌面端暂未就绪，无法提交授权确认，请检查桌面端状态后重试。');
+  const handleSaveIdentity = () => {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setError('Bot 名称不能为空。');
+      return;
+    }
+    if (trimmed === bot.name && description.trim() === bot.description) return;
+    void runUpdate({name: trimmed, description: description.trim()});
+  };
+
+  const handleSaveModel = () => {
+    if (model.trim() === bot.model) return;
+    void runUpdate({model: model.trim()});
+  };
+
+  const handleToggleMcp = (mcpId: string, checked: boolean) => {
+    const set = new Set(bot.enabledMcpIds);
+    if (checked) set.add(mcpId);
+    else set.delete(mcpId);
+    void runUpdate({enabledMcpIds: [...set]});
+  };
+
+  // CRM scope save
+  const hasStaleSelected = useMemo(
+    () =>
+      Boolean(me) &&
+      desktopReady &&
+      me!.ownAccounts.some(acc => acc.status === 'active' && acc.approvalStale && selectedAccountIds.includes(acc.id)),
+    [me, desktopReady, selectedAccountIds],
+  );
+
+  const crmNeedsConsent = useMemo(() => {
+    if (!me) return false;
+    return (
+      requiresConsentConfirmation(me.policy, {
+        enabled: crmEnabled,
+        accountIds: selectedAccountIds,
+        attachmentMode,
+      }) || hasStaleSelected
+    );
+  }, [me, crmEnabled, selectedAccountIds, attachmentMode, hasStaleSelected]);
+
+  const newlyApprovedAccounts = useMemo(() => {
+    if (!me) return [];
+    const ids = listNewlyApprovedAccountIds(me.policy, selectedAccountIds);
+    return me.ownAccounts.filter(a => ids.includes(a.id));
+  }, [me, selectedAccountIds]);
+
+  const executeCrmPolicySave = async (desktopConfirmed: boolean) => {
+    if (!me) return;
+    if (!isValidBotLocalTime(crmLocalTime)) {
+      setError('请填写有效的时间（例如 12:00）。');
       return;
     }
     setSaving(true);
     setError('');
-    setSavedNotice('');
+    setSavedTip('');
     try {
-      if (!scheduler.serverBound) {
-        const bindRes = await botDesktopClient.bindServerDevice();
-        if (!bindRes.ok) {
-          setError(bindRes.error || '请先完成当前电脑绑定后再保存授权范围。');
-          setConsentOpen(false);
+      const visibleSelected = selectedAccountIds.filter(id => ownAccountIds.has(id));
+      const accountMap = new Map(me.ownAccounts.map(a => [a.id, a]));
+      const prevEpoch = new Map(me.policy.approvedAccounts.map(a => [a.accountId, a.aclEpoch]));
+      const patch: BotPolicyPatch = {
+        kind: 'crm_daily',
+        expectedVersion: me.policy.version,
+        enabled: crmEnabled,
+        localTime: crmLocalTime,
+        attachmentMode,
+        approvedAccounts: visibleSelected.map(accountId => ({
+          accountId,
+          aclEpoch: desktopConfirmed
+            ? (accountMap.get(accountId)?.aclEpoch ?? prevEpoch.get(accountId) ?? 1)
+            : (prevEpoch.get(accountId) ?? accountMap.get(accountId)?.aclEpoch ?? 1),
+        })),
+        ...(desktopConfirmed ? {desktopConfirmed: true} : {}),
+      };
+      if (desktopConfirmed) {
+        const res = await botDesktopClient.savePolicyWithDevice(patch as unknown as Record<string, unknown>);
+        if (!res.ok) {
+          setError(res.error || '未能保存授权设置，请重试。');
           return;
         }
-      }
-      const patch = buildPatch(true);
-      const res = await botDesktopClient.savePolicyWithDevice(patch as unknown as Record<string, unknown>);
-      if (!res.ok) {
-        setError(res.error || '未能完成本机授权保存，已保留当前选择，请重试。');
-        setConsentOpen(false);
-        return;
-      }
-      setConsentOpen(false);
-      dispatchBotsInvalidate('bot-settings-consent');
-      if (res.policy && typeof res.policy === 'object') {
-        const savedPolicy = res.policy as BotPolicy;
-        lastSyncedSigRef.current = makeDraftSignature(savedPolicy);
-        onPolicySaved(savedPolicy);
-      } else {
+        dispatchBotsInvalidate('bot-crm-policy');
         await onReloadMe();
+      } else {
+        const saved = await patchBotPolicy(patch);
+        onPolicySaved(saved);
       }
-      setSavedNotice('已通过本机确认并保存授权设置。');
-    } catch (err) {
       setConsentOpen(false);
-      setError(readableError(err instanceof Error ? err.message : '', '未能完成授权保存，已保留当前选择，请重试。'));
+      setSavedTip('CRM 授权与计划已保存');
+    } catch (err) {
+      setError(readableError(err instanceof Error ? err.message : '', '保存 CRM 授权失败，请重试。'));
     } finally {
       setSaving(false);
     }
   };
 
-  const handleSaveClick = () => {
-    setError('');
-    setSavedNotice('');
-    if (!isValidBotLocalTime(localTime)) {
-      setError('请输入有效的每日整理时间（例如 12:00）。');
-      return;
-    }
-    if (enabled && selectedIds.length === 0) {
-      setError('开启每日定时整理前，请至少勾选一个本人有效账号。');
-      return;
-    }
-    if (!desktopReady && !narrowingOnly) {
-      setError('新增授权范围、调整开启时间或开启附件解析需在电脑桌面端确认，当前浏览器仅支持暂停或缩小范围。');
-      return;
-    }
-    if (needsConsent) {
-      if (!schedulerSupported) {
-        setError('新增授权范围或开启定时需在已就绪的电脑桌面端确认。');
-        return;
-      }
-      setConsentOpen(true);
-      return;
-    }
-    if (schedulerSupported && !narrowingOnly) {
-      void submitWithDesktopConsent();
-      return;
-    }
-    void submitDirectly();
-  };
-
-  const handleResetDraft = () => {
-    setEnabled(me.policy.enabled);
-    setLocalTime(me.policy.localTime || BOT_DEFAULT_LOCAL_TIME);
-    setSelectedIds(visibleApprovedIds);
-    setAttachmentMode(me.policy.attachmentMode);
-    setError('');
-    setSavedNotice('');
-  };
-
-  return (
-    <div className="bots-settings-view">
-      <header className="bots-settings-head">
-        <button
-          ref={backBtnRef}
-          type="button"
-          className="bot-back-btn"
-          onClick={onBack}
-        >
-          <ArrowLeft size={14} aria-hidden="true"/>
-          <span>返回</span>
-        </button>
-        <div className="bots-settings-title-row">
-          <h3>助理设置</h3>
-          <span className="st-status-pill is-muted">CRM 每日整理</span>
+  if (subview === 'soul') {
+    return (
+      <div className="bots-settings-pane">
+        <div className="bots-sub-head">
+          <button type="button" className="bot-back-btn" onClick={() => setSubview('root')}>
+            <ArrowLeft size={14} aria-hidden="true"/>
+            <span>返回设置</span>
+          </button>
+          <h3>人设 (Soul)</h3>
         </div>
-      </header>
+        <p className="bots-sub-help">定义这个 Bot 的角色、说话风格和工作规则。每次对话都会自动注入。</p>
+        <textarea
+          className="bots-long-editor"
+          rows={14}
+          value={soulDraft}
+          disabled={saving}
+          onChange={e => setSoulDraft(e.target.value)}
+          placeholder="例如：你是我的外贸业务助理，负责帮我润色英文报价邮件、核对产品规格和跟进客户…"
+        />
+        {error && <p className="bot-inline-alert is-danger" role="alert"><WarningCircle size={14}/><span>{error}</span></p>}
+        <div className="bots-sub-actions">
+          <button
+            type="button"
+            className="btn primary"
+            disabled={saving || soulDraft === bot.soul}
+            onClick={() => void runUpdate({soul: soulDraft}, '人设已保存')}
+          >
+            {saving ? '保存中…' : '保存人设'}
+          </button>
+          {savedTip && <span className="bots-saved-tip">{savedTip}</span>}
+        </div>
+      </div>
+    );
+  }
 
-      <div className="bots-settings-scroll">
-        {error && (
-          <div className="bot-alert" role="alert">
-            <WarningCircle size={15} className="bot-icon-danger" aria-hidden="true"/>
-            <span>{error}</span>
-            <Btn quiet disabled={saving} onClick={() => void onReloadMe()}>刷新</Btn>
+  if (subview === 'memory') {
+    return (
+      <div className="bots-settings-pane">
+        <div className="bots-sub-head">
+          <button type="button" className="bot-back-btn" onClick={() => setSubview('root')}>
+            <ArrowLeft size={14} aria-hidden="true"/>
+            <span>返回设置</span>
+          </button>
+          <h3>记忆 (Memory)</h3>
+        </div>
+        <p className="bots-sub-help">记录希望这个 Bot 长期记住的偏好、常用术语或业务背景。</p>
+        <textarea
+          className="bots-long-editor"
+          rows={14}
+          value={memoryDraft}
+          disabled={saving}
+          onChange={e => setMemoryDraft(e.target.value)}
+          placeholder="例如：报价默认使用 FOB Qingdao、交期 15 天、常用币种 USD…"
+        />
+        {error && <p className="bot-inline-alert is-danger" role="alert"><WarningCircle size={14}/><span>{error}</span></p>}
+        <div className="bots-sub-actions">
+          <button
+            type="button"
+            className="btn primary"
+            disabled={saving || memoryDraft === bot.memory}
+            onClick={() => void runUpdate({memory: memoryDraft}, '记忆已保存')}
+          >
+            {saving ? '保存中…' : '保存记忆'}
+          </button>
+          {savedTip && <span className="bots-saved-tip">{savedTip}</span>}
+        </div>
+      </div>
+    );
+  }
+
+  if (subview === 'crm-scope' && me) {
+    return (
+      <div className="bots-settings-pane">
+        <div className="bots-sub-head">
+          <button type="button" className="bot-back-btn" onClick={() => setSubview('root')}>
+            <ArrowLeft size={14} aria-hidden="true"/>
+            <span>返回设置</span>
+          </button>
+          <h3>CRM 整理范围</h3>
+        </div>
+
+        <div className="bot-inset-group">
+          <div className="bot-inset-row">
+            <div className="bot-row-copy">
+              <strong className="bot-row-title">每日定时整理</strong>
+              <span className="bot-row-desc">按计划整理已勾选账号的新增客户消息</span>
+            </div>
+            <label className="bot-switch">
+              <input
+                type="checkbox"
+                checked={crmEnabled}
+                onChange={e => {
+                  if (e.target.checked && !desktopReady) {
+                    setError('开启每日定时整理需在电脑桌面端确认。');
+                    return;
+                  }
+                  setError('');
+                  setCrmEnabled(e.target.checked);
+                }}
+              />
+              <span className="bot-switch-track" aria-hidden="true"/>
+            </label>
+          </div>
+
+          <div className="bot-inset-row">
+            <div className="bot-row-copy">
+              <strong className="bot-row-title">每日执行时间</strong>
+              <span className="bot-row-desc">北京时间</span>
+            </div>
+            <input
+              type="time"
+              className="bots-time-input"
+              value={crmLocalTime}
+              onChange={e => setCrmLocalTime(e.target.value)}
+            />
+          </div>
+
+          <div className="bot-inset-row">
+            <div className="bot-row-copy">
+              <strong className="bot-row-title">解析聊天附件</strong>
+              <span className="bot-row-desc">读取授权聊天中的询盘文档</span>
+            </div>
+            <label className="bot-switch">
+              <input
+                type="checkbox"
+                checked={attachmentMode === 'authorized'}
+                onChange={e => {
+                  if (e.target.checked && !desktopReady) {
+                    setError('开启附件解析需在电脑桌面端确认。');
+                    return;
+                  }
+                  setError('');
+                  setAttachmentMode(e.target.checked ? 'authorized' : 'off');
+                }}
+              />
+              <span className="bot-switch-track" aria-hidden="true"/>
+            </label>
+          </div>
+        </div>
+
+        <div className="bots-settings-section-title">本人已授权聊天账号</div>
+        {me.ownAccounts.length === 0 ? (
+          <p className="bots-sub-help">暂未连接聊天账号，请先在「聊天」页面连接 WhatsApp / Zalo / Meta。</p>
+        ) : (
+          <div className="bot-inset-group">
+            {me.ownAccounts.map(acc => {
+              const checked = selectedAccountIds.includes(acc.id);
+              const disabledAcc = acc.status !== 'active';
+              return (
+                <label key={acc.id} className="bot-inset-row bot-check-row-item">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={disabledAcc && !checked}
+                    onChange={e => {
+                      if (e.target.checked) {
+                        if (!desktopReady && !acc.approved) {
+                          setError('新增授权账号需在电脑桌面端确认。');
+                          return;
+                        }
+                        if (selectedAccountIds.length >= BOT_MAX_APPROVED_ACCOUNTS) return;
+                        setSelectedAccountIds(prev => [...prev, acc.id]);
+                      } else {
+                        setSelectedAccountIds(prev => prev.filter(id => id !== acc.id));
+                      }
+                      setError('');
+                    }}
+                  />
+                  <div className="bot-row-copy">
+                    <strong className="bot-row-title">{acc.label || acc.displayPhone}</strong>
+                    <span className="bot-row-desc">
+                      {describeBotPlatform(acc.platform)}
+                      {acc.displayPhone ? ` · ${acc.displayPhone}` : ''}
+                      {acc.approvalStale ? ' · 需重新确认' : ''}
+                    </span>
+                  </div>
+                </label>
+              );
+            })}
           </div>
         )}
 
-        {savedNotice && (
-          <div className="bot-notice-strip" role="status">
-            <CheckCircle size={14} className="bot-icon-ok" aria-hidden="true"/>
-            <span>{savedNotice}</span>
+        {desktopReady && desktopState.schedulerSupported && !desktopState.scheduler.serverBound && (
+          <div className="bots-device-bind-row">
+            <Desktop size={15} aria-hidden="true"/>
+            <span>当前电脑尚未绑定定时执行</span>
+            <button
+              type="button"
+              className="btn quiet"
+              onClick={async () => {
+                const res = await botDesktopClient.bindServerDevice();
+                if (res.ok) {
+                  setSavedTip('已绑定当前电脑');
+                  await onReloadMe();
+                } else if (res.error) {
+                  setError(res.error);
+                }
+              }}
+            >
+              绑定本机
+            </button>
           </div>
         )}
 
-        <section className="bots-settings-block" aria-label="推理档位与桌面绑定">
-          <h4 className="bots-pane-section-label">推理与桌面状态</h4>
-          <div className="bot-inset-group">
-            <div className="bot-inset-row is-compact">
-              <div className="bot-row-lead">
-                <span className="bot-row-icon" aria-hidden="true">
-                  {surfaceMode === 'web_degraded'
-                    ? <Globe size={15}/>
-                    : surfaceMode === 'desktop_error'
-                      ? <WarningCircle size={15} className="bot-icon-danger"/>
-                      : <Desktop size={15}/>}
-                </span>
-                <div className="bot-row-copy">
-                  <strong className="bot-row-title">
-                    {surfaceMode === 'desktop_ready'
-                      ? '电脑桌面端在线'
-                      : surfaceMode === 'loading'
-                        ? '正在读取桌面端状态…'
-                        : surfaceMode === 'desktop_error'
-                          ? '暂时无法读取桌面端状态'
-                          : '当前在浏览器打开'}
-                  </strong>
-                  <span className="bot-row-desc">
-                    {surfaceMode === 'desktop_ready'
-                      ? scheduler.serverBound
-                        ? `当前电脑已绑定${desktopState.status.deviceFingerprintShort ? ` · ${desktopState.status.deviceFingerprintShort}` : ''}`
-                        : '尚未将当前电脑登记为整理设备'
-                      : surfaceMode === 'loading'
-                        ? '正在核对当前电脑的绑定记录与运行环境。'
-                        : surfaceMode === 'desktop_error'
-                          ? (desktopState.error || '请确认已正常登录且设备未锁屏后重试。')
-                          : '新增授权范围需在电脑桌面端确认，当前仅可暂停或缩小范围。'}
-                  </span>
-                </div>
-              </div>
-              {surfaceMode === 'desktop_error' && (
-                <div className="bot-row-control">
-                  <Btn
-                    disabled={desktopState.busyAction !== 'none'}
-                    onClick={() => void botDesktopClient.refreshStatus()}
-                  >
-                    {desktopState.busyAction === 'refresh' ? '重试中…' : '重试'}
-                  </Btn>
-                </div>
-              )}
-              {desktopReady && schedulerSupported && !scheduler.serverBound && (
-                <div className="bot-row-control">
-                  <Btn
-                    disabled={desktopState.busyAction !== 'none'}
-                    onClick={() => void handleBindCurrentDevice()}
-                  >
-                    {desktopState.busyAction === 'bind' ? '绑定中…' : '绑定电脑'}
-                  </Btn>
-                </div>
-              )}
-            </div>
+        {error && <p className="bot-inline-alert is-danger" role="alert"><WarningCircle size={14}/><span>{error}</span></p>}
 
-            <div className="bot-inset-row is-compact is-stacked">
-              <div className="bot-row-lead">
-                <span className="bot-row-icon" aria-hidden="true">
-                  <Gauge size={15}/>
-                </span>
-                <div className="bot-row-copy">
-                  <strong className="bot-row-title">默认推理档位</strong>
-                  <span className="bot-row-desc">
-                    {desktopReady ? '调整当前电脑的整理细致度' : '推理档位需在电脑桌面端调整'}
-                  </span>
-                </div>
-              </div>
-              <div className="bot-segmented is-full" role="radiogroup" aria-label="默认推理档位">
-                {BOT_EFFORT_OPTIONS.map(option => {
-                  const active = desktopState.status.defaultEffort === option.value;
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      className={`bot-seg-btn${active ? ' is-active' : ''}`}
-                      disabled={!desktopReady || desktopState.busyAction !== 'none'}
-                      onClick={() => handleEffortChange(option.value)}
-                    >
-                      {option.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        </section>
+        <div className="bots-sub-actions">
+          <button
+            type="button"
+            className="btn primary"
+            disabled={saving}
+            onClick={() => {
+              if (crmNeedsConsent) {
+                if (!desktopReady) {
+                  setError('扩大授权范围或开启定时需在电脑桌面端完成确认。');
+                  return;
+                }
+                setConsentOpen(true);
+              } else {
+                void executeCrmPolicySave(false);
+              }
+            }}
+          >
+            {saving ? '保存中…' : '保存范围'}
+          </button>
+          {savedTip && <span className="bots-saved-tip">{savedTip}</span>}
+        </div>
 
-        <section className="bots-settings-block" aria-label="授权账号范围">
-          <h4 className="bots-pane-section-label">
-            授权账号范围
-            <span className="bot-tabular">（已选 {selectedIds.length}）</span>
-          </h4>
-          <div className="bot-inset-group">
-            {me.ownAccounts.length === 0 ? (
-              <div className="bot-inset-row is-compact">
-                <div className="bot-row-copy">
-                  <strong className="bot-row-title">暂无本人可用聊天账号</strong>
-                  <span className="bot-row-desc">请先在聊天工作台绑定并启用你自己的沟通账号。</span>
-                </div>
-              </div>
-            ) : (
-              me.ownAccounts.map(account => {
-                const checked = selectedIds.includes(account.id);
-                const disabledCheck = !checked && (account.status !== 'active' || !desktopReady);
-                return (
-                  <label
-                    key={account.id}
-                    className={`bot-inset-row is-compact bots-account-check${disabledCheck ? ' is-disabled' : ''}`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={disabledCheck}
-                      onChange={() => toggleAccount(account.id)}
-                    />
-                    <div className="bot-row-copy">
-                      <div className="bot-row-title-line">
-                        <strong className="bot-row-title">
-                          {account.label || account.displayPhone || '未命名账号'}
-                        </strong>
-                        <span className="bot-meta-chip">{describeBotPlatform(account.platform)}</span>
-                      </div>
-                      {account.displayPhone && account.label && (
-                        <span className="bot-row-desc bot-mono">{account.displayPhone}</span>
-                      )}
-                      {account.status !== 'active' && (
-                        <span className="bot-row-warn">账号未启用，暂不可新增授权</span>
-                      )}
-                      {account.approvalStale && (
-                        <span className="bot-row-warn">账号归属或状态有变动，原有授权已失效，请在桌面端重新确认</span>
-                      )}
-                    </div>
-                  </label>
-                );
-              })
-            )}
-
-            <div className="bot-inset-row is-compact">
-              <div className="bot-row-lead">
-                <span className="bot-row-icon" aria-hidden="true">
-                  <FileText size={15}/>
-                </span>
-                <div className="bot-row-copy">
-                  <strong className="bot-row-title">解析单聊附件</strong>
-                  <span className="bot-row-desc">
-                    默认关闭。开启后单次最多提取 6 份受限文件摘录。
-                  </span>
-                </div>
-              </div>
-              <div className="bot-row-control">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={attachmentMode === 'authorized'}
-                  aria-label="解析单聊附件"
-                  className={`bots-switch${attachmentMode === 'authorized' ? ' is-on' : ''}`}
-                  disabled={!desktopReady && attachmentMode !== 'authorized'}
-                  onClick={() => handleToggleAttachment(attachmentMode === 'authorized' ? 'off' : 'authorized')}
-                >
-                  <span className="bots-switch-thumb"/>
-                </button>
-              </div>
-            </div>
-          </div>
-          {!desktopReady && (
-            <p className="bots-settings-hint">
-              新增授权范围或开启附件解析需在电脑桌面端确认；浏览器中可随时取消勾选或关闭。
+        {consentOpen && (
+          <Modal title="确认授权范围" onClose={() => setConsentOpen(false)}>
+            <p className="bots-modal-copy">
+              将在你的电脑本机读取所勾选账号的近期客户单聊，整理出的标签、画像与跟进草稿仅写入右侧「事项」，经你核对后才会更新 CRM。
             </p>
-          )}
-        </section>
-
-        <section className="bots-settings-block" aria-label="定时计划">
-          <h4 className="bots-pane-section-label">定时计划（上海时间）</h4>
-          <div className="bot-inset-group">
-            <div className="bot-inset-row is-compact">
-              <div className="bot-row-lead">
-                <span className="bot-row-icon" aria-hidden="true">
-                  <Clock size={15}/>
-                </span>
-                <div className="bot-row-copy">
-                  <strong className="bot-row-title">每日定时整理</strong>
-                  <span className="bot-row-desc">
-                    {me.policy.nextDueAt && enabled
-                      ? `下次计划：${formatShanghaiDateTime(me.policy.nextDueAt)}`
-                      : '当天错过计划时间，开机后合并补跑一次；跨日不逐日补跑。'}
-                  </span>
-                </div>
-              </div>
-              <div className="bot-row-control">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={enabled}
-                  aria-label="每日定时整理"
-                  className={`bots-switch${enabled ? ' is-on' : ''}`}
-                  disabled={!desktopReady && !enabled}
-                  onClick={() => handleToggleEnabled(!enabled)}
-                >
-                  <span className="bots-switch-thumb"/>
-                </button>
-              </div>
+            {newlyApprovedAccounts.length > 0 && (
+              <ul className="bots-consent-list">
+                {newlyApprovedAccounts.map(acc => (
+                  <li key={acc.id}>{acc.label || acc.displayPhone}（{describeBotPlatform(acc.platform)}）</li>
+                ))}
+              </ul>
+            )}
+            <div className="modal-actions">
+              <button type="button" className="btn" onClick={() => setConsentOpen(false)}>取消</button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={saving}
+                onClick={() => void executeCrmPolicySave(true)}
+              >
+                {saving ? '正在保存…' : '确认并保存'}
+              </button>
             </div>
+          </Modal>
+        )}
+      </div>
+    );
+  }
 
-            <div className="bot-inset-row is-compact">
-              <div className="bot-row-copy">
-                <label className="bot-row-title" htmlFor="bots-local-time-input">计划时间</label>
-                <span className="bot-row-desc">每日一次，零新对话不启动模型</span>
-              </div>
-              <div className="bot-row-control">
-                <input
-                  id="bots-local-time-input"
-                  type="time"
-                  className="bots-time-input bot-tabular"
-                  value={localTime}
-                  disabled={!desktopReady}
-                  onChange={e => {
-                    setLocalTime(e.target.value);
-                    setError('');
-                    setSavedNotice('');
-                  }}
-                />
-              </div>
-            </div>
+  // Root Orca-style Bot Settings view
+  return (
+    <div className="bots-settings-pane">
+      {/* 1. Identity Card */}
+      <div className="bot-inset-group">
+        <div className="bots-identity-edit">
+          <div className="bots-avatar-picker" role="radiogroup" aria-label="选择图标">
+            {BOT_AVATAR_OPTIONS.map(opt => (
+              <button
+                key={opt.key}
+                type="button"
+                role="radio"
+                aria-checked={bot.avatar === opt.key}
+                aria-label={opt.label}
+                title={opt.label}
+                className={`bots-avatar-opt${bot.avatar === opt.key ? ' is-active' : ''}`}
+                onClick={() => void runUpdate({avatar: opt.key})}
+              >
+                <BotAvatarIcon avatar={opt.key} size={16}/>
+              </button>
+            ))}
           </div>
-        </section>
 
-        <section className="bots-settings-block" aria-label="只读能力与队列控制">
-          <h4 className="bots-pane-section-label">安全边界与本机队列</h4>
-          <div className="bot-inset-group">
-            <div className="bot-inset-row is-compact">
-              <div className="bot-row-lead">
-                <span className="bot-row-icon" aria-hidden="true">
-                  <PlugsConnected size={15}/>
-                </span>
-                <div className="bot-row-copy">
-                  <strong className="bot-row-title">内置只读能力</strong>
-                  <span className="bot-row-desc">
-                    仅读取本人已授权单聊最近 80 条受限内容，禁止自动写客户档案或发消息。
-                  </span>
-                </div>
-              </div>
-              <div className="bot-row-control">
-                <Link className="btn quiet" to="/settings?section=ai-mcp">查看边界</Link>
-              </div>
-            </div>
+          <label className="form-field">
+            <span>名称</span>
+            <input
+              type="text"
+              value={name}
+              maxLength={60}
+              disabled={saving}
+              onChange={e => setName(e.target.value)}
+              onBlur={handleSaveIdentity}
+              onKeyDown={e => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleSaveIdentity();
+                }
+              }}
+            />
+          </label>
 
-            <div className="bot-inset-row is-compact">
-              <div className="bot-row-lead">
-                <span className="bot-row-icon" aria-hidden="true">
-                  <ShieldCheck size={15}/>
-                </span>
-                <div className="bot-row-copy">
-                  <strong className="bot-row-title">本机队列控制</strong>
-                  <span className="bot-row-desc">
-                    {schedulerSupported
-                      ? `当前状态：${schedulerMeta.label}`
-                      : '可在编排设置中管理今日额度与已绑定电脑'}
-                  </span>
-                </div>
-              </div>
-              <div className="bot-row-control">
-                {schedulerSupported && scheduler.available ? (
-                  <Btn
-                    disabled={desktopState.busyAction !== 'none'}
-                    onClick={() => void handleToggleQueuePause()}
-                  >
-                    {scheduler.paused ? (
-                      <>
-                        <PlayCircle size={14} aria-hidden="true"/>
-                        <span>恢复</span>
-                      </>
-                    ) : (
-                      <>
-                        <PauseCircle size={14} aria-hidden="true"/>
-                        <span>暂停</span>
-                      </>
-                    )}
-                  </Btn>
-                ) : (
-                  <Link className="btn quiet" to="/settings?section=ai-orchestration">前往编排</Link>
-                )}
-              </div>
-            </div>
-          </div>
-        </section>
+          <label className="form-field">
+            <span>简介</span>
+            <input
+              type="text"
+              value={description}
+              maxLength={240}
+              disabled={saving}
+              placeholder="简短说明这个 Bot 做什么…"
+              onChange={e => setDescription(e.target.value)}
+              onBlur={handleSaveIdentity}
+            />
+          </label>
+        </div>
       </div>
 
-      <footer className="bots-settings-footer">
-        <Btn quiet disabled={!isDirty || saving} onClick={handleResetDraft}>
-          还原修改
-        </Btn>
-        <Btn
-          primary
-          disabled={!isDirty || saving}
-          onClick={handleSaveClick}
+      {/* 2. Agent & Model */}
+      <div className="bots-settings-section-title">智能体</div>
+      <div className="bot-inset-group">
+        <div className="bot-inset-row">
+          <div className="bot-row-copy">
+            <strong className="bot-row-title">启用状态</strong>
+            <span className="bot-row-desc">{bot.paused ? '已暂停' : '运行中'}</span>
+          </div>
+          <label className="bot-switch">
+            <input
+              type="checkbox"
+              checked={!bot.paused}
+              aria-label="启用此 Bot"
+              onChange={e => void runUpdate({paused: !e.target.checked})}
+            />
+            <span className="bot-switch-track" aria-hidden="true"/>
+          </label>
+        </div>
+
+        <div className="bot-inset-row bots-inset-stack">
+          <div className="bot-row-copy">
+            <strong className="bot-row-title">模型</strong>
+            <span className="bot-row-desc">留空使用 Codex 默认模型</span>
+          </div>
+          <input
+            type="text"
+            className="bots-compact-input"
+            value={model}
+            placeholder="默认模型"
+            spellCheck={false}
+            onChange={e => setModel(e.target.value)}
+            onBlur={handleSaveModel}
+          />
+        </div>
+
+        <div className="bot-inset-row bots-inset-stack">
+          <div className="bot-row-copy">
+            <strong className="bot-row-title">推理深度</strong>
+          </div>
+          <div className="bot-segmented" role="radiogroup" aria-label="推理深度">
+            {([
+              ['low', '低'],
+              ['medium', '中'],
+              ['high', '高'],
+            ] as readonly [BotReasoningEffort, string][]).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                role="radio"
+                aria-checked={bot.reasoningEffort === val}
+                className={`bot-seg-btn${bot.reasoningEffort === val ? ' is-active' : ''}`}
+                onClick={() => void runUpdate({reasoningEffort: val})}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* 3. Soul & Memory */}
+      <div className="bots-settings-section-title">人设与记忆</div>
+      <div className="bot-inset-group">
+        <button
+          type="button"
+          className="bot-inset-row bot-inset-row-btn"
+          onClick={() => setSubview('soul')}
         >
-          {saving ? '正在保存…' : needsConsent ? '确认授权并保存' : '保存设置'}
-        </Btn>
-      </footer>
-
-      {consentOpen && (
-        <Modal
-          title="确认本机智能体授权范围"
-          subtitle="请确认以下数据使用边界后再开启或扩大整理范围"
-          onClose={() => { if (!saving) setConsentOpen(false); }}
-          closeDisabled={saving}
-        >
-          <div className="bot-consent-body">
-            <ul className="bot-rule-list">
-              <li className="bot-rule-item">
-                <ShieldCheck size={15} className="bot-icon-ok" aria-hidden="true"/>
-                <span>
-                  <strong>数据去向：</strong>
-                  待整理内容将发送至你当前电脑独立目录中所登录的官方模型服务，不经由他人账号或团队共享额度。
-                </span>
-              </li>
-              <li className="bot-rule-item">
-                <CheckCircle size={15} className="bot-icon-ok" aria-hidden="true"/>
-                <span>
-                  <strong>数据范围：</strong>
-                  仅包含你勾选的本人有效账号单聊最近 80 条受限消息内容，不会读取未勾选账号或同事对话。
-                </span>
-              </li>
-              <li className="bot-rule-item">
-                <FileText size={15} className="bot-icon-ok" aria-hidden="true"/>
-                <span>
-                  <strong>附件说明：</strong>
-                  {attachmentMode === 'authorized'
-                    ? '本次已开启单聊附件解析，单次最多提取 6 份受限文件文本摘录（不传原件）。'
-                    : '附件解析保持关闭，不会读取单聊中的文件附件。'}
-                </span>
-              </li>
-              <li className="bot-rule-item">
-                <Clock size={15} className="bot-icon-ok" aria-hidden="true"/>
-                <span>
-                  <strong>随时撤销：</strong>
-                  你可以随时在助理设置取消勾选账号、关闭定时，或在「设置 → 编排」撤销已绑定电脑；所有建议都必须经你人工确认才会写入客户档案。
-                </span>
-              </li>
-            </ul>
-
-            {newlyApprovedAccounts.length > 0 && (
-              <div className="bot-consent-summary">
-                <span className="bot-consent-summary-label">本次新增授权账号</span>
-                <div className="bot-inline-meta">
-                  {newlyApprovedAccounts.map(acc => (
-                    <span key={acc.id} className="bot-meta-chip">
-                      {describeBotPlatform(acc.platform)} · {acc.label || acc.displayPhone || acc.id}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="bot-consent-actions">
-              <Btn quiet disabled={saving} onClick={() => setConsentOpen(false)}>
-                取消
-              </Btn>
-              <Btn primary disabled={saving} onClick={() => void submitWithDesktopConsent()}>
-                {saving ? '正在确认并保存…' : '我已了解并确认授权'}
-              </Btn>
+          <div className="bot-row-lead">
+            <span className="bot-row-icon" aria-hidden="true"><NotePencil size={15}/></span>
+            <div className="bot-row-copy">
+              <strong className="bot-row-title">人设 (Soul)</strong>
+              <span className="bot-row-desc bots-truncate">
+                {bot.soul.trim() || '未填写人设提示词'}
+              </span>
             </div>
+          </div>
+          <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
+        </button>
+
+        <button
+          type="button"
+          className="bot-inset-row bot-inset-row-btn"
+          onClick={() => setSubview('memory')}
+        >
+          <div className="bot-row-lead">
+            <span className="bot-row-icon" aria-hidden="true"><Brain size={15}/></span>
+            <div className="bot-row-copy">
+              <strong className="bot-row-title">记忆 (Memory)</strong>
+              <span className="bot-row-desc bots-truncate">
+                {bot.memory.trim() || '暂无长期记忆'}
+              </span>
+            </div>
+          </div>
+          <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
+        </button>
+      </div>
+
+      {/* 4. Tools & MCP */}
+      <div className="bots-settings-section-title">工具与 MCP</div>
+      <div className="bot-inset-group">
+        {enabledHostMcps.length === 0 ? (
+          <div className="bot-inset-row">
+            <div className="bot-row-copy">
+              <strong className="bot-row-title">暂无可用 MCP 服务器</strong>
+              <span className="bot-row-desc">
+                前往 <Link className="bots-text-link" to="/settings?section=ai-mcp">MCP 服务器</Link> 添加或导入本机工具。
+              </span>
+            </div>
+          </div>
+        ) : (
+          enabledHostMcps.map(server => {
+            const checked = bot.enabledMcpIds.includes(server.id);
+            return (
+              <label key={server.id} className="bot-inset-row bot-check-row-item">
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={e => handleToggleMcp(server.id, e.target.checked)}
+                />
+                <span className="bot-row-icon" aria-hidden="true"><PlugsConnected size={14}/></span>
+                <div className="bot-row-copy">
+                  <strong className="bot-row-title">{server.name}</strong>
+                  <span className="bot-row-desc">{server.transport === 'http' ? 'HTTP' : '命令'}</span>
+                </div>
+              </label>
+            );
+          })
+        )}
+      </div>
+
+      {/* 5. Trade Kit Business Capabilities */}
+      <div className="bots-settings-section-title">工作区联动</div>
+      <div className="bot-inset-group">
+        <div className="bot-inset-row">
+          <div className="bot-row-copy">
+            <strong className="bot-row-title">CRM 客户整理</strong>
+            <span className="bot-row-desc">在主页事项中展示待核对的客户建议</span>
+          </div>
+          <label className="bot-switch">
+            <input
+              type="checkbox"
+              checked={bot.capabilities.crmSync}
+              onChange={e => void runUpdate({capabilities: {...bot.capabilities, crmSync: e.target.checked}})}
+            />
+            <span className="bot-switch-track" aria-hidden="true"/>
+          </label>
+        </div>
+
+        <div className="bot-inset-row">
+          <div className="bot-row-copy">
+            <strong className="bot-row-title">单证报价预填</strong>
+            <span className="bot-row-desc">在主页事项中展示待核对的报价预填</span>
+          </div>
+          <label className="bot-switch">
+            <input
+              type="checkbox"
+              checked={bot.capabilities.orderPrefill}
+              onChange={e => void runUpdate({capabilities: {...bot.capabilities, orderPrefill: e.target.checked}})}
+            />
+            <span className="bot-switch-track" aria-hidden="true"/>
+          </label>
+        </div>
+
+        {bot.capabilities.crmSync && me && (
+          <button
+            type="button"
+            className="bot-inset-row bot-inset-row-btn"
+            onClick={() => setSubview('crm-scope')}
+          >
+            <div className="bot-row-copy">
+              <strong className="bot-row-title">CRM 授权账号与定时</strong>
+              <span className="bot-row-desc">
+                已授权 {visibleApprovedIds.length} 个账号 · {me.policy.enabled ? `每天 ${me.policy.localTime}` : '定时未开启'}
+              </span>
+            </div>
+            <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
+          </button>
+        )}
+      </div>
+
+      {error && (
+        <p className="bot-inline-alert is-danger" role="alert">
+          <WarningCircle size={14} aria-hidden="true"/>
+          <span>{error}</span>
+        </p>
+      )}
+      {savedTip && <p className="bots-saved-tip" role="status">{savedTip}</p>}
+
+      {/* 6. Danger zone */}
+      <div className="bots-danger-zone">
+        <button
+          type="button"
+          className="btn quiet is-danger-text"
+          onClick={() => setDeleteConfirmOpen(true)}
+        >
+          <Trash size={14} aria-hidden="true"/>
+          <span>删除 Bot…</span>
+        </button>
+      </div>
+
+      {deleteConfirmOpen && (
+        <Modal title={`删除 ${bot.name}`} onClose={() => setDeleteConfirmOpen(false)}>
+          <p className="bots-modal-copy">
+            删除后，这个 Bot 的对话记录和自动化任务都会一并移除，无法恢复。
+          </p>
+          <div className="modal-actions">
+            <button type="button" className="btn" onClick={() => setDeleteConfirmOpen(false)}>取消</button>
+            <button
+              type="button"
+              className="btn danger"
+              disabled={saving}
+              onClick={async () => {
+                setSaving(true);
+                try {
+                  await onDeleteBot();
+                  setDeleteConfirmOpen(false);
+                } catch (err) {
+                  setError(readableError(err instanceof Error ? err.message : '', '删除失败，请重试。'));
+                } finally {
+                  setSaving(false);
+                }
+              }}
+            >
+              确认删除
+            </button>
           </div>
         </Modal>
       )}

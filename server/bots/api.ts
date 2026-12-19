@@ -9,6 +9,20 @@ import { claim, getRun, policy, prove, register, release, renew, savePolicy, tra
 import { prefillContext, prefillCommit, proposals } from "./prefill.ts";
 import { silentFollowups } from "./silent.ts";
 import { commit, context, createRun, me, review, start } from "./store.ts";
+import {
+  appendBotChatMessage,
+  createBotAutomation,
+  createBotChat,
+  createBotProfile,
+  deleteBotAutomation,
+  deleteBotChat,
+  deleteBotProfile,
+  getBotWorkspace,
+  listBotChatMessages,
+  updateBotAutomation,
+  updateBotChat,
+  updateBotProfile,
+} from "./workspace-bots.ts";
 
 export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
   if (!/^\/api\/bots(?:\/|$)/.test(req.url ?? "")) return next();
@@ -23,7 +37,15 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
     if (req.method === "GET" && path === "/me") return reply(200, await me(a));
     guard();
     const run = /^\/runs\/([^/]+)(?:\/(renew|release|extract-context|prefill-context|prefill-commit)|\/jobs\/([^/]+)\/(start|extract-commit))?$/.exec(path);
+    const profileMatch = /^\/profiles(?:\/([^/]+)(?:\/(chats|automations))?)?$/.exec(path);
+    const chatMatch = /^\/chats\/([^/]+)(?:\/(messages))?$/.exec(path);
+    const autoMatch = /^\/automations\/([^/]+)$/.exec(path);
+
     if (req.method === "GET") {
+      if (path === "/workspace") return reply(200, await transaction(a, c => getBotWorkspace(c, a)));
+      if (chatMatch && chatMatch[2] === "messages") {
+        return reply(200, await transaction(a, c => listBotChatMessages(c, a, chatMatch[1])));
+      }
       if (run && !run[2] && !run[3]) return reply(200, await transaction(a, c => getRun(c, a, uuid(run[1]))));
       if (path === "/silent-followups") return reply(200, await transaction(a, c => silentFollowups(c, a)));
       if (path === "/prefills") return reply(200, { proposals: await transaction(a, c => proposals(c, a)) });
@@ -38,8 +60,39 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
       if (!a.device) forbidden();
       await transaction(a, async c => prove(await policy(c, a, false), a));
     }
-    const body: unknown = await readJson(req, run?.[4] === "extract-commit" || run?.[2] === "prefill-commit" ? BOT_MAX_COMMIT_BODY_BYTES :
+    const isLargeBody = Boolean(
+      run?.[4] === "extract-commit"
+      || run?.[2] === "prefill-commit"
+      || profileMatch
+      || chatMatch
+      || autoMatch,
+    );
+    const body: unknown = await readJson(req, isLargeBody ? Math.max(BOT_MAX_COMMIT_BODY_BYTES, 131072) :
       BOT_MAX_CONTROL_BODY_BYTES, "提交的数据过大", { empty: true, budget: bodyBudget });
+
+    // Orca-aligned custom Bots, Chats, Messages & Automations CRUD
+    if (profileMatch) {
+      const [, botId, sub] = profileMatch;
+      if (!botId && req.method === "POST") return reply(200, await transaction(a, c => createBotProfile(c, a, body)));
+      if (botId && !sub && req.method === "PATCH") return reply(200, await transaction(a, c => updateBotProfile(c, a, botId, body)));
+      if (botId && !sub && req.method === "DELETE") return reply(200, await transaction(a, c => deleteBotProfile(c, a, botId)));
+      if (botId && sub === "chats" && req.method === "POST") return reply(200, await transaction(a, c => createBotChat(c, a, botId, body)));
+      if (botId && sub === "automations" && req.method === "POST") return reply(200, await transaction(a, c => createBotAutomation(c, a, botId, body)));
+      missing();
+    }
+    if (chatMatch) {
+      const [, chatId, sub] = chatMatch;
+      if (!sub && req.method === "PATCH") return reply(200, await transaction(a, c => updateBotChat(c, a, chatId, body)));
+      if (!sub && req.method === "DELETE") return reply(200, await transaction(a, c => deleteBotChat(c, a, chatId)));
+      if (sub === "messages" && req.method === "POST") return reply(200, await transaction(a, c => appendBotChatMessage(c, a, chatId, body)));
+      missing();
+    }
+    if (autoMatch) {
+      const [, autoId] = autoMatch;
+      if (req.method === "PATCH") return reply(200, await transaction(a, c => updateBotAutomation(c, a, autoId, body)));
+      if (req.method === "DELETE") return reply(200, await transaction(a, c => deleteBotAutomation(c, a, autoId)));
+      missing();
+    }
     if (req.method === "PATCH" && path === "/me/policy") {
       const update = patch(body);
       return reply(200, await transaction(a, c => savePolicy(c, a, update)));

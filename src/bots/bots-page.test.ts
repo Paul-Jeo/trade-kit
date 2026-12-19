@@ -500,8 +500,7 @@ test('review group filtering, projection, and plain Chinese helpers work reliabl
   );
 });
 
-test('Wave 2 role/privacy gates, cross-page invalidation, untrusted text safety, and zero Emoji hold', () => {
-  // Zero decorative Emoji scan across all Wave 2 frontend files.
+test('Orca-aligned Bots workbench role/privacy gates, cross-page invalidation, untrusted text safety, and zero Emoji hold', () => {
   const emojiRegex = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
   const files = [
     'src/shared/bots-client.ts',
@@ -515,7 +514,8 @@ test('Wave 2 role/privacy gates, cross-page invalidation, untrusted text safety,
     'src/bots/bots-layout.ts',
     'src/bots/BotsPage.tsx',
     'src/bots/BotSettingsView.tsx',
-    'src/bots/OrchestrationSettings.tsx',
+    'src/bots/ProviderAccountsSettings.tsx',
+    'src/bots/McpServersSettings.tsx',
     'src/styles/theme/bots.css',
   ];
 
@@ -528,7 +528,8 @@ test('Wave 2 role/privacy gates, cross-page invalidation, untrusted text safety,
   for (const relPath of [
     'src/bots/BotsPage.tsx',
     'src/bots/BotSettingsView.tsx',
-    'src/bots/OrchestrationSettings.tsx',
+    'src/bots/ProviderAccountsSettings.tsx',
+    'src/bots/McpServersSettings.tsx',
   ]) {
     const content = readFileSync(join(process.cwd(), relPath), 'utf8');
     assert.equal(content.includes('dangerouslySetInnerHTML'), false, `Found dangerouslySetInnerHTML in ${relPath}`);
@@ -540,7 +541,7 @@ test('Wave 2 role/privacy gates, cross-page invalidation, untrusted text safety,
   assert.match(appSource, /path="\/bots\/\*"[\s\S]*openAccess\s*\|\|\s*clientMode\s*\?\s*<Navigate to="\/" replace\/>/);
 
   const settingsSource = readFileSync(join(process.cwd(), 'src/app/Settings.tsx'), 'utf8');
-  assert.match(settingsSource, /\{allowAi\s*&&[\s\S]*section === 'ai-orchestration'[\s\S]*<OrchestrationSettings/);
+  assert.match(settingsSource, /\{allowAi\s*&&[\s\S]*<ProviderAccountsSettings[\s\S]*<McpServersSettings/);
 
   const crmStoreSource = readFileSync(join(process.cwd(), 'src/shared/crm-store.tsx'), 'utf8');
   assert.ok(crmStoreSource.includes(BOTS_INVALIDATE_EVENT) || crmStoreSource.includes('BOTS_INVALIDATE_EVENT'));

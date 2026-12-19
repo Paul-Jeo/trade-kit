@@ -17,7 +17,8 @@ import {
   registerHandlers, securePreferences, verifyPinnedCertificate, waOrigin, zaloLoginOrigin, zaloOrigin,
 } from './boundaries.mjs';
 import {BotScheduler} from './bot-scheduler.mjs';
-import {BotAccount, botEnvironment} from './bot-accounts.mjs';
+import {BotAccount, botEnvironment, readCodexAuthIdentity} from './bot-accounts.mjs';
+import {BotMcpStore, discoverHostMcpRaw} from './bot-mcp.mjs';
 import {processTree, executeContained} from './bot-process-tree.mjs';
 import {cleanBotRuns, CodexRunner} from './bot-runner.mjs';
 import {loadConfig} from './config.mjs';
@@ -39,7 +40,7 @@ function temp(t, close) {
   const dir = mkdtempSync(join(tmpdir(), 'trade-desktop-'));
   t.after(() => {
     close?.();
-    rmSync(dir, {recursive: true, force: true, maxRetries: 5});
+    try { rmSync(dir, {recursive: true, force: true, maxRetries: 8, retryDelay: 100}); } catch { /* ignore transient Windows handle */ }
   });
   return dir;
 }
@@ -203,8 +204,12 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
   runInNewContext(source('preload.cjs'), {process: {isMainFrame: true}, require: () => ({ipcRenderer, contextBridge})});
   assert.deepEqual(Object.keys(bridge), [...names, 'onStatus', 'onActiveChat', 'onSyncNotice', 'bot']);
   const botMethods = ['getStatus', 'checkCli', 'setDefaultEffort', 'startSmokeTest', 'cancelRun', 'revokeDevice',
-    'bindServerDevice', 'savePolicyWithDevice', 'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused'];
-  assert.deepEqual(Object.keys(bridge.bot), [...botMethods, 'onStatus', 'onSchedulerStatus', 'onProgress']);
+    'bindServerDevice', 'savePolicyWithDevice', 'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused',
+    'getCodexAccounts', 'refreshCodexAccounts', 'startCodexLogin', 'cancelCodexLogin', 'logoutCodexAccount',
+    'selectCodexAccountMode', 'openExternalUrl',
+    'listMcpServers', 'scanHostMcpServers', 'saveMcpServer', 'deleteMcpServer', 'toggleMcpServer', 'importHostMcpServer',
+    'startBotChatTurn', 'cancelBotChatTurn'];
+  assert.deepEqual(Object.keys(bridge.bot), [...botMethods, 'onStatus', 'onSchedulerStatus', 'onProgress', 'onCodexAccounts', 'onBotChatEvent']);
   for (const method of botMethods) {
     const name = 'bot' + method[0].toUpperCase() + method.slice(1);
     registerHandlers({handle: (key, fn) => handlers[key] = fn}, shell, origin, {[name]: () => name});
@@ -230,7 +235,13 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
   off();
   ipcRenderer.emit('tk:status', {}, 'second');
   assert.deepEqual(calls, [['first']]);
-  for (const [listen, channel] of [['onStatus', 'tk:botStatus'], ['onProgress', 'tk:botProgress'], ['onSchedulerStatus', 'tk:botSchedulerStatus']]) {
+  for (const [listen, channel] of [
+    ['onStatus', 'tk:botStatus'],
+    ['onProgress', 'tk:botProgress'],
+    ['onSchedulerStatus', 'tk:botSchedulerStatus'],
+    ['onCodexAccounts', 'tk:codexAccounts'],
+    ['onBotChatEvent', 'tk:botChatEvent'],
+  ]) {
     const received = [];
     const unsubscribe = bridge.bot[listen]((...args) => received.push(args));
     ipcRenderer.emit(channel, {sender: 'private'}, 'first');
@@ -4178,4 +4189,108 @@ test('order_prefill scheduler uses only prefill endpoints, retries the same comm
     }
     assert.doesNotMatch(JSON.stringify(events), /LEASE_SECRET|COOKIE_SECRET|Widget/);
   }
+});
+
+test('host MCP scanner reads Codex TOML and Claude/Cursor JSON non-destructively and builds Codex overrides', t => {
+  const dir = temp(t);
+  const home = join(dir, 'fake-home');
+  mkdirSync(join(home, '.codex'), {recursive: true});
+  mkdirSync(join(home, '.cursor'), {recursive: true});
+
+  const codexTomlPath = join(home, '.codex', 'config.toml');
+  const codexOriginal = [
+    'model = "gpt-5"',
+    '[mcp_servers.context7]',
+    'command = "npx"',
+    'args = ["-y", "@upstash/context7-mcp"]',
+    '[mcp_servers.context7.env]',
+    'API_KEY = "secret-c7"',
+    '[mcp_servers.remote_docs]',
+    'url = "https://mcp.example.com/sse"',
+  ].join('\n');
+  writeFileSync(codexTomlPath, codexOriginal, 'utf8');
+
+  const cursorJsonPath = join(home, '.cursor', 'mcp.json');
+  const cursorOriginal = JSON.stringify({
+    mcpServers: {
+      context7: {command: 'npx', args: ['-y', '@upstash/context7-mcp']},
+      gmail: {url: 'https://gmail-mcp.example.com/mcp', headers: {Authorization: 'Bearer tok'}},
+    },
+  });
+  writeFileSync(cursorJsonPath, cursorOriginal, 'utf8');
+
+  const raw = discoverHostMcpRaw(home, {USERPROFILE: home, HOME: home});
+  const byName = new Map(raw.map(item => [item.name, item]));
+  assert.ok(byName.has('context7'));
+  assert.deepEqual(byName.get('context7').agents.sort(), ['Codex', 'Cursor']);
+  assert.equal(byName.get('context7').command, 'npx');
+  assert.equal(byName.get('remote_docs').url, 'https://mcp.example.com/sse');
+  assert.equal(byName.get('gmail').url, 'https://gmail-mcp.example.com/mcp');
+
+  const store = new BotMcpStore(
+    join(dir, 'userdata'),
+    {
+      isEncryptionAvailable: () => true,
+      encryptString: s => Buffer.from(s, 'utf8'),
+      decryptString: b => b.toString('utf8'),
+    },
+    {homeDir: home, env: {USERPROFILE: home, HOME: home}},
+  );
+
+  const initial = store.scan();
+  assert.equal(initial.available, true);
+  assert.equal(initial.servers.length, 0);
+  assert.equal(initial.discovered.length, 3);
+
+  // Import non-destructively from host
+  const afterImport = store.importFromHost('context7');
+  assert.equal(afterImport.servers.length, 1);
+  assert.equal(afterImport.servers[0].name, 'context7');
+  assert.deepEqual(afterImport.servers[0].envKeys, ['API_KEY']);
+  assert.equal(afterImport.discovered.find(d => d.name === 'context7').alreadyImported, true);
+  // Original files untouched
+  assert.equal(readFileSync(codexTomlPath, 'utf8'), codexOriginal);
+  assert.equal(readFileSync(cursorJsonPath, 'utf8'), cursorOriginal);
+
+  // Save custom HTTP server & verify buildCodexOverrides
+  const afterCustom = store.save({
+    name: 'gmail',
+    transport: 'http',
+    url: 'https://gmail-mcp.example.com/mcp',
+    headers: {Authorization: 'Bearer tok'},
+    enabled: true,
+  });
+  assert.equal(afterCustom.servers.length, 2);
+  const ids = afterCustom.servers.map(s => s.id);
+  const overrides = store.buildCodexOverrides(ids);
+  assert.ok(overrides.includes('mcp_servers={}'));
+  assert.ok(overrides.some(a => a.includes('mcp_servers.context7.command="npx"')));
+  assert.ok(overrides.some(a => a.includes('mcp_servers.gmail.url="https://gmail-mcp.example.com/mcp"')));
+
+  // Toggle off disables injection
+  store.toggle(ids[0], false);
+  const afterToggle = store.buildCodexOverrides(ids);
+  assert.ok(!afterToggle.some(a => a.includes('mcp_servers.context7')));
+  assert.ok(afterToggle.some(a => a.includes('mcp_servers.gmail')));
+
+  // Delete server
+  const afterDelete = store.delete(ids[1]);
+  assert.equal(afterDelete.servers.length, 1);
+});
+
+test('readCodexAuthIdentity decodes local display claims without exposing secrets', t => {
+  const dir = temp(t);
+  const payload = Buffer.from(JSON.stringify({
+    email: 'sales@trade.example',
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    'https://api.openai.com/auth': {chatgpt_plan_type: 'plus'},
+  })).toString('base64url');
+  writeFileSync(join(dir, 'auth.json'), JSON.stringify({
+    tokens: {id_token: `eyJhbGciOiJub25lIn0.${payload}.sig`, access_token: 'SECRET_ACCESS_TOKEN'},
+  }), 'utf8');
+  const identity = readCodexAuthIdentity(dir);
+  assert.equal(identity.loggedIn, true);
+  assert.equal(identity.email, 'sales@trade.example');
+  assert.equal(identity.plan, 'Plus');
+  assert.doesNotMatch(JSON.stringify(identity), /SECRET_ACCESS_TOKEN/);
 });

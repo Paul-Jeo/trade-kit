@@ -38,7 +38,7 @@ export function englishIdentityProblem(q: Quote, language: Language): string | u
  return `这张订单还没有英文${missing.length === 2 ? '名称和地址' : missing[0] === 'name' ? '名称' : '地址'}，请先补上，再出${languageNames[language]}单据。`;
 }
 export type TranslationField = { id: string; path: (string | number)[]; source: string; context: string; mode: 'translate' | 'preserve'; fixed?: string; line?: number; libraryId?: string; customerId?: string; contractOnly?: true };
-export type TranslationEntry = TranslationField & { text: string; origin: 'fixed' | 'preserved' | 'gemini' | 'deepseek' | 'manual' | 'glossary'; glossaryId?: string; glossaryRevision?: number };
+export type TranslationEntry = TranslationField & { text: string; origin: 'fixed' | 'preserved' | 'gemini' | 'deepseek' | 'openai' | 'manual' | 'glossary'; glossaryId?: string; glossaryRevision?: number };
 export type Localization = { id: string; quoteId: string; revision: number; version: number; status: 'queued' | 'running' | 'succeeded' | 'failed'; entries: TranslationEntry[]; error?: string; usage?: { input: number; output: number; requests: number; elapsedMs: number; reused: number }; model: string; language?: TranslationLanguage };
 // The seller name and address never go to the translation service. Vietnamese prefers the
 // order's Vietnamese, then the confirmed text of the original sellers, then English;

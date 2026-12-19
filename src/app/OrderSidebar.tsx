@@ -13,7 +13,6 @@ import {
   FileText,
   FolderSimple,
   GearSix,
-  GitFork,
   Layout,
   MetaLogo,
   PlugsConnected,
@@ -24,6 +23,7 @@ import {
   SignOut,
   SquaresFour,
   Translate,
+  UserGear,
   Users,
   WhatsappLogo,
   X,
@@ -141,10 +141,8 @@ function settingIcon(id: SettingsSectionId) {
   if (id === 'companies') return <Buildings size={14} aria-hidden="true"/>;
   if (id === 'templates') return <Layout size={14} aria-hidden="true"/>;
   if (id === 'members') return <Users size={14} aria-hidden="true"/>;
-  if (id === 'ai-personal') return <Robot size={14} aria-hidden="true"/>;
-  if (id === 'ai-mcp') return <PlugsConnected size={14} aria-hidden="true"/>;
-  if (id === 'ai-orchestration') return <GitFork size={14} aria-hidden="true"/>;
-  return <Translate size={14} aria-hidden="true"/>;
+  if (id === 'ai-accounts') return <UserGear size={14} aria-hidden="true"/>;
+  return <PlugsConnected size={14} aria-hidden="true"/>;
 }
 
 function chatPlatformIcon(id: ChatPlatform) {
@@ -560,20 +558,11 @@ export function OrderSidebar({
       );
     }
 
-    const firstAiIndex = settingItems.findIndex(item => item.group === 'ai');
     return (
       <ul className={listClass}>
-        {settingItems.flatMap((item, index) => {
+        {settingItems.map(item => {
           const active = activePrimary === 'settings' && activeSetting === item.id;
-          const nodes = [];
-          if (index === firstAiIndex) {
-            nodes.push(
-              <li key="settings-group-ai" className="sb-tree-item sb-settings-group-sep" role="presentation">
-                <span>AI 能力</span>
-              </li>,
-            );
-          }
-          nodes.push(
+          return (
             <li key={item.id} className="sb-tree-item">
               <Link
                 to={settingsPath(item.id)}
@@ -583,9 +572,8 @@ export function OrderSidebar({
                 {settingIcon(item.id)}
                 <span>{item.label}</span>
               </Link>
-            </li>,
+            </li>
           );
-          return nodes;
         })}
       </ul>
     );

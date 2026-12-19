@@ -1,4 +1,4 @@
-import type { BotDesktopSchedulerStatus } from './bot-desktop-bridge.ts';
+import type { BotDesktopSchedulerStatus, BotReasoningEffort } from './bot-desktop-bridge.ts';
 import type { ChatPlatform } from './chat-types.ts';
 export type { BotDesktopSchedulerStatus };
 import type {
@@ -553,4 +553,71 @@ export interface BotSilentFollowupHint {
 export interface BotSilentFollowupsResponse {
   dayKey: string;
   hints: BotSilentFollowupHint[];
+}
+
+export type BotAvatarKey = 'robot' | 'sparkle' | 'briefcase' | 'chat' | 'file' | 'globe';
+export type BotPresetKind = 'custom' | 'crm';
+
+export interface BotProfile {
+  id: string;
+  name: string;
+  description: string;
+  avatar: BotAvatarKey;
+  presetKind: BotPresetKind;
+  agent: 'codex';
+  model: string;
+  reasoningEffort: BotReasoningEffort;
+  paused: boolean;
+  soul: string;
+  memory: string;
+  enabledMcpIds: string[];
+  capabilities: {
+    crmSync: boolean;
+    orderPrefill: boolean;
+  };
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BotChatThread {
+  id: string;
+  botId: string;
+  title: string;
+  isHome: boolean;
+  codexThreadId: string | null;
+  lastMessagePreview: string;
+  lastMessageAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BotChatMessage {
+  id: string;
+  botId: string;
+  chatId: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  status: 'done' | 'error' | 'cancelled';
+  createdAt: string;
+}
+
+export interface BotAutomation {
+  id: string;
+  botId: string;
+  name: string;
+  prompt: string;
+  kind: 'crm_daily' | 'custom_prompt';
+  scheduleKind: 'daily' | 'manual';
+  localTime: string;
+  enabled: boolean;
+  lastRunAt: string | null;
+  lastStatus: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BotWorkspaceResponse {
+  bots: BotProfile[];
+  chats: BotChatThread[];
+  automations: BotAutomation[];
 }

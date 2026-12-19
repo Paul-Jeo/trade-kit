@@ -51,9 +51,9 @@ test('a German job sends the German prompt, keeps the English seller name and st
  });
  t.mock.method(translationBudget, 'reserve', async () => ({} as any));
  t.mock.method(globalThis, 'fetch', async (_url: unknown, options: any) => {
-  const body = JSON.parse(options.body); prompt = body.systemInstruction.parts[0].text;
-  const batch = JSON.parse(body.contents[0].parts[0].text);
-  return new Response(JSON.stringify({candidates: [{finishReason: 'STOP', content: {parts: [{text: JSON.stringify(batch.map((x: any) => ({id: x.id, text: x.text.replace(/[㐀-鿿，：（）。、]+/g, 'Wort')})))}]}}]}));
+  const body = JSON.parse(options.body); prompt = body.messages[0].content;
+  const batch = JSON.parse(body.messages[1].content);
+  return new Response(JSON.stringify({choices: [{finish_reason: 'stop', message: {content: JSON.stringify({translations: batch.map((x: any) => ({id: x.id, text: x.text.replace(/[㐀-鿿，：（）。、]+/g, 'Wort')}))})}}]}));
  });
  await runLocalization({id: 'job', quote_id: q.id, revision: 1, quote: q, strategy: 'gemini-de-v1', token: 'token', usage: {}}, new AbortController().signal);
  assert.deepEqual(prior, ['gemini-de-v1']);
@@ -83,11 +83,11 @@ test('English backfill sends only missing contract text and keeps saved manual e
  });
  t.mock.method(translationBudget,'reserve',async()=>({} as any));
  t.mock.method(globalThis,'fetch',async(_url:unknown,options:any)=>{
-  const batch=JSON.parse(JSON.parse(options.body).contents[0].parts[0].text);
+  const batch=JSON.parse(JSON.parse(options.body).messages[1].content);
   sent.push(...batch.map((x:any)=>x.text));
-  return new Response(JSON.stringify({candidates:[{finishReason:'STOP',content:{parts:[
-   {text:JSON.stringify(batch.map((x:any)=>({id:x.id,text:'Example text'})))},
-  ]}}]}));
+  return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{
+   content:JSON.stringify({translations:batch.map((x:any)=>({id:x.id,text:'Example text'}))}),
+  }}]}));
  });
  await runLocalization({id:'job',quote_id:q.id,revision:q.revision,quote:q,strategy:'gemini-en-v1',token:'token'},new AbortController().signal);
  const missing = fields.filter(f=>f.contractOnly&&/[㐀-鿿]/.test(f.source));

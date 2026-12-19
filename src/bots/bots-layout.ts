@@ -288,3 +288,18 @@ export function filterVisibleApprovedAccountIds(
   const ownSet = new Set(ownAccounts.map(acc => acc.id));
   return approvedAccounts.map(acc => acc.accountId).filter(id => ownSet.has(id));
 }
+
+export function formatRelativeBotTime(iso: string | null | undefined, nowMs = Date.now()): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '';
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (diffSec < 60) return '刚刚';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}分钟`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour}小时`;
+  const diffDay = Math.floor(diffHour / 24);
+  if (diffDay < 30) return `${diffDay}天`;
+  return formatShanghaiDateTime(iso);
+}

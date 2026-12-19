@@ -1,8 +1,6 @@
 import {useSearchParams} from 'react-router-dom';
 import {McpServersSettings} from '../bots/McpServersSettings';
-import {OrchestrationSettings} from '../bots/OrchestrationSettings';
-import {PersonalAiSettings} from '../bots/PersonalAiSettings';
-import {TranslationSettings} from '../orders/TranslationPreview';
+import {ProviderAccountsSettings} from '../bots/ProviderAccountsSettings';
 import {CompanySettings} from '../settings/CompanySettings';
 import {Members, useSession} from '../shared/Accounts';
 import {useCompany} from '../shared/current-company';
@@ -40,27 +38,14 @@ export default function Settings() {
             <Members/>
           </div>
         )}
-        {isAdmin && (
-          <div hidden={section !== 'translation'}>
-            <TranslationSettings/>
-          </div>
-        )}
         {allowAi && (
           <>
-            <div hidden={section !== 'ai-personal'}>
-              <PersonalAiSettings
-                isAdmin={isAdmin}
-                onOpenTranslation={isAdmin ? () => setSearchParams({section: 'translation'}) : undefined}
-              />
+            <div hidden={section !== 'ai-accounts'}>
+              <ProviderAccountsSettings isAdmin={isAdmin}/>
             </div>
             <div hidden={section !== 'ai-mcp'}>
               <McpServersSettings/>
             </div>
-            {section === 'ai-orchestration' && (
-              <div>
-                <OrchestrationSettings/>
-              </div>
-            )}
           </>
         )}
       </div>

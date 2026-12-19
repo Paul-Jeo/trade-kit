@@ -1,7 +1,7 @@
 import {uid, type Data, type Language} from './domain.ts';
 import {numericIdentity} from './translation-numbers.ts';
 
-type Origin = 'gemini' | 'deepseek' | 'manual';
+type Origin = 'gemini' | 'deepseek' | 'openai' | 'manual';
 type HistoryEntry = {text: string; origin: Origin; at: string};
 export type GlossaryEntry = {
   id: string; source: string; language: Language; text: string; scope: 'term' | 'product' | 'customer';

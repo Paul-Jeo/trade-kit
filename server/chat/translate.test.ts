@@ -13,7 +13,7 @@ import { getCACertificates, setDefaultCACertificates } from "node:tls";
 
 function resetOpenAI() {
   for (const key of Object.keys(process.env)) {
-    if (/^QUOTE_CHAT_(OPENAI_|SUGGEST_MODEL)/.test(key)) delete process.env[key];
+    if (/^QUOTE_(CHAT_(OPENAI_|SUGGEST_MODEL)|TRANSLATION_)/.test(key)) delete process.env[key];
   }
 }
 
@@ -42,47 +42,60 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
   const pgCtl = (...args: string[]) => execFileSync(join(bin, "pg_ctl"), ["-D", cluster, ...args], { stdio: "ignore" });
   let started = false;
   const routed: { url?: string; host?: string; auth?: string; key?: string | string[]; relay?: string | string[] }[] = [];
-  const prompts: { system: string; user: string; back: boolean; budget?: number }[] = [];
+  const prompts: { system: string; user: string; back: boolean; enableThinking?: boolean }[] = [];
   let status = 200;
   let answer = { translatedText: "请报价", sourceLang: " EN ", backTranslation: "" };
   let onCall: (() => Promise<void>) | undefined;
-  const gemini = createServer(async (req, res) => {
+  const upstreamAi = createServer(async (req, res) => {
     let body = "";
     req.setEncoding("utf8");
     for await (const chunk of req) body += chunk;
     const data = JSON.parse(body);
-    prompts.push({ system: data.systemInstruction.parts[0].text, user: data.contents[0].parts[0].text,
-      budget: data.generationConfig.thinkingConfig?.thinkingBudget,
-      back: data.generationConfig.responseJsonSchema.required.includes("backTranslation") });
+    const back = Boolean(data.response_format);
+    prompts.push({
+      system: data.messages[0].content,
+      user: data.messages[1].content,
+      enableThinking: data.enable_thinking,
+      back,
+    });
     await onCall?.();
+    const content = back ? JSON.stringify(answer) : answer.translatedText;
     res.writeHead(status).end(status === 200
-      ? JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(answer) }] } }] })
-      : "fake-gemini-secret private-proxy-password");
+      ? JSON.stringify({ choices: [{ message: { content } }] })
+      : "fake-openai-secret private-proxy-password");
   });
   const proxy = createServer(async (req, res) => {
     routed.push({ url: req.url, host: req.headers.host, auth: req.headers["proxy-authorization"],
-      key: req.headers["x-goog-api-key"], relay: req.headers["x-relay-token"] });
+      key: req.headers.authorization, relay: req.headers["x-relay-token"] });
     let body = "";
     req.setEncoding("utf8");
     for await (const chunk of req) body += chunk;
-    const upstream = await fetch(geminiBase, { method: "POST", body });
+    const upstream = await fetch(upstreamBase, { method: "POST", body });
     res.writeHead(upstream.status).end(await upstream.text());
   });
   t.after(async () => {
     process.env = env;
-    await Promise.all([gemini, proxy].map(stop));
+    await Promise.all([upstreamAi, proxy].map(stop));
     if (started) pgCtl("-m", "immediate", "stop");
     await rm(tmp, { recursive: true, force: true });
   });
-  const geminiBase = "http://127.0.0.1:" + await listen(gemini);
+  const upstreamBase = "http://127.0.0.1:" + await listen(upstreamAi);
   const proxyBase = "http://user:private-proxy-password@127.0.0.1:" + await listen(proxy);
+  const restoreMainOpenAI = () => {
+    resetOpenAI();
+    Object.assign(process.env, {
+      QUOTE_TRANSLATION_API_CONFIG: join(tmp, "no-translation.json"),
+      QUOTE_TRANSLATION_API_KEY: "fake-openai-secret",
+      QUOTE_TRANSLATION_BASE_URL: "http://openai.invalid/v1///",
+      QUOTE_CHAT_OPENAI_PROXY_URL: proxyBase,
+      QUOTE_CHAT_AI_RELAY_TOKEN: "local-only",
+    });
+  };
   Object.assign(process.env, {
     DATABASE_URL: `postgresql://translator@127.0.0.1:${port}/postgres`, QUOTE_WORKSPACE_ID: "translation-test",
-    GEMINI_API_KEY: "fake-gemini-secret", QUOTE_GEMINI_CONFIG: join(tmp, "no-gemini.json"),
-    QUOTE_AI_PROXY_URL: proxyBase,
-    QUOTE_CHAT_GEMINI_BASE_URL: "http://gemini.invalid///", QUOTE_CHAT_AI_RELAY_TOKEN: "local-only",
   });
-  for (const name of ["QUOTE_OPEN_ACCESS", "QUOTE_TRUST_PROXY", "QUOTE_CHAT_GEMINI_MODEL"]) {
+  restoreMainOpenAI();
+  for (const name of ["QUOTE_OPEN_ACCESS", "QUOTE_TRUST_PROXY"]) {
     delete process.env[name];
   }
   execFileSync(join(bin, "initdb"), ["-D", cluster, "-U", "translator", "--locale=C", "--encoding=UTF8", "-A", "trust"]);
@@ -152,17 +165,17 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       assert.equal(prompts.length, 0);
     });
 
-    await t.test("proxy forwards Gemini requests, detects language, caches, refreshes and protects Chinese", async () => {
+    await t.test("proxy forwards OpenAI-compatible requests, detects language, caches, refreshes and protects Chinese", async () => {
       const { latencyMs, ...fresh } = await translate(a, message);
       assert.ok(Number.isInteger(latencyMs) && latencyMs >= 1);
       assert.deepEqual(fresh, {
-        translatedText: "请报价", sourceLang: "en", targetLang: "zh", cached: false, provider: "gemini",
+        translatedText: "请报价", sourceLang: "en", targetLang: "zh", cached: false, provider: "qwen",
       });
-      assert.deepEqual(routed, [{ url: "http://gemini.invalid/v1beta/models/gemini-3.1-flash-lite:generateContent",
-        host: "gemini.invalid", key: "fake-gemini-secret", relay: undefined,
+      assert.deepEqual(routed, [{ url: "http://openai.invalid/v1/chat/completions",
+        host: "openai.invalid", key: "Bearer fake-openai-secret", relay: undefined,
         auth: "Basic " + Buffer.from("user:private-proxy-password").toString("base64") }]);
       assert.equal(prompts.length, 1);
-      assert.equal(prompts[0].budget, 0);
+      assert.equal(prompts[0].enableThinking, false);
       assert.deepEqual(JSON.parse(prompts[0].user), { text: "Price please", targetLang: "zh" });
       assert.equal((await records())[5].detected_lang, "en");
       assert.deepEqual(await translate(a, message), {
@@ -218,10 +231,12 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
     });
 
     await t.test("draft preview sends only the chosen tone instruction and excludes back translation", async () => {
+      const { clearChatTranslationCacheForTest } = await import("./translate.ts");
       const preview = { ...draft, includeBackTranslation: false };
       await translate(a, preview);
       const standard = prompts.at(-1)!.system;
       assert.doesNotMatch(standard, /回译|正式专业商务|友好自然简洁/);
+      clearChatTranslationCacheForTest();
       for (const [tone, suffix] of [["standard", ""], ["formal", "语气正式专业商务，适合外贸函电。"],
         ["friendly", "语气友好自然简洁，适合即时沟通。"]]) {
         const result = await translate(a, { ...preview, tone });
@@ -229,7 +244,7 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
         assert.ok(!("backTranslation" in result));
         const prompt = prompts.at(-1)!;
         assert.equal(prompt.system, standard + suffix);
-        assert.equal(prompt.budget, 0);
+        assert.equal(prompt.enableThinking, false);
         assert.equal(prompt.back, false);
       }
     });
@@ -238,7 +253,7 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       answer = { translatedText: "Please quote for bottle caps", sourceLang: "zh", backTranslation: "请报瓶盖价格" };
       status = 503;
       const failure = await translate(a, draft, 503);
-      assert.doesNotMatch(failure.error, /fake-gemini|private-proxy/);
+      assert.doesNotMatch(failure.error, /fake-openai|private-proxy/);
       status = 403;
       await translate(a, draft, 502);
       status = 200;
@@ -285,8 +300,8 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       answer = { translatedText: "包裹", sourceLang: "en-US", backTranslation: "" };
       assert.equal((await translate(a, other)).sourceLang, "en");
       assert.equal(JSON.parse(prompts.at(-1)!.user).text, bodyText);
-      answer.sourceLang = "invalid";
-      await translate(a, { ...other, force: true }, 502);
+      answer = { translatedText: "Please quote", sourceLang: "invalid", backTranslation: "请报价" };
+      await translate(a, { ...draft, text: "无效源语种校验" }, 502);
     });
 
     for (const [text, translatedText, backTranslation] of [
@@ -350,15 +365,15 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
         }
         assert.equal(prompts.length, calls);
         await request(approval, admin, { status: "active" });
-        await translate(a, { ...draft, threadId }, 404);
+        await translate(a, { ...draft, threadId, text: "禁用竞态检查" }, 404);
       } finally {
         onCall = undefined;
         await request(approval, admin, { status: "active" });
       }
     });
 
-    await t.test("Bailian Qwen3.7 Flash routes share translations, detect scripts and fall back to Gemini", async t => {
-      const configPath = join(tmp, "chat-openai-config.json");
+    await t.test("Bailian Qwen3.7 Flash routes share translations, detect scripts and handle errors cleanly", async t => {
+      const configPath = join(tmp, "translation-api-config.json");
       const calls: {
         model: string; messages: { role: string; content: string }[]; enable_thinking?: boolean;
         response_format?: object;
@@ -384,11 +399,12 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       const baseUrl = "http://127.0.0.1:" + await listen(server) + "/v1///";
       t.after(async () => {
         await stop(server);
-        resetOpenAI();
         await rm(configPath, { force: true });
+        restoreMainOpenAI();
       });
-      await writeFile(configPath, JSON.stringify({ apiKey: "file-key", baseUrl }));
-      process.env.QUOTE_CHAT_OPENAI_API_KEY = "local-key";
+      resetOpenAI();
+      await writeFile(configPath, JSON.stringify({ apiKey: "local-key", baseUrl }));
+      process.env.QUOTE_TRANSLATION_API_CONFIG = configPath;
       const preview = { ...draft, text: "瓶盖", includeBackTranslation: false };
       const updateTerms = async (text: string) => store.pool.query("UPDATE workspace_state SET data=$2 WHERE workspace_id=$1",
         [workspaceId, { glossary: [{ source: "瓶盖", text, scope: "term", language: "en" },
@@ -473,25 +489,23 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       during = undefined;
 
       generalStatus = 503;
-      answer = { translatedText: "Please quote", sourceLang: "zh", backTranslation: "" };
-      assert.equal((await translate(b, { ...preview, text: "请重新报价" })).provider, "gemini");
+      await translate(b, { ...preview, text: "请重新报价" }, 503);
       generalStatus = 200;
       general = JSON.stringify({ translatedText: "Bottle cap", sourceLang: "zh", backTranslation: "瓶盖" });
       assert.equal((await translate(b, { ...preview, includeBackTranslation: true })).backTranslation, "瓶盖");
       assert.deepEqual(calls.at(-1)?.response_format, { type: "json_object" });
       assert.equal(calls.at(-1)?.enable_thinking, false);
 
-      process.env.QUOTE_CHAT_OPENAI_MODEL = "custom";
+      await writeFile(configPath, JSON.stringify({ apiKey: "local-key", baseUrl, model: "custom" }));
       thinkingError = true;
       general = "New cap";
       const start = calls.length;
       assert.equal((await translate(b, preview)).provider, "openai");
       await translate(b, { ...preview, text: "瓶盖第二款" });
-      process.env.QUOTE_CHAT_OPENAI_MODEL = "another";
+      await writeFile(configPath, JSON.stringify({ apiKey: "local-key", baseUrl, model: "another" }));
       await translate(b, preview);
       assert.deepEqual(calls.slice(start).map(c => c.enable_thinking), [false, undefined, undefined, false, undefined]);
-      resetOpenAI();
-      process.env.QUOTE_CHAT_OPENAI_API_KEY = "local-key";
+      await writeFile(configPath, JSON.stringify({ apiKey: "local-key", baseUrl }));
       general = "Ship tomorrow";
       during = async () => { await request(approval, admin, { status: "active", memberId: bId }); };
       await translate(a, { ...contextual, text: "明天出货" }, 404);
@@ -524,7 +538,9 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
         if (first) await paused;
         res.end(JSON.stringify({ choices: [{ message: { content: first ? "Old quote" : "New quote" } }] }));
       });
-      t.after(async () => { resetOpenAI(); await stop(server); });
+      t.after(async () => { restoreMainOpenAI(); await stop(server); });
+      resetOpenAI();
+      process.env.QUOTE_TRANSLATION_API_CONFIG = join(tmp, "no-translation.json");
       process.env.QUOTE_CHAT_OPENAI_API_KEY = "offline";
       process.env.QUOTE_CHAT_OPENAI_BASE_URL = "http://127.0.0.1:" + await listen(server);
       const text = "请更新这份报价";
@@ -555,9 +571,9 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
           finish_reason: complete ? "stop" : "length", message: { content: complete ? full : "USD 1" },
         }] }));
       });
-      const key = process.env.GEMINI_API_KEY!;
-      t.after(async () => { resetOpenAI(); process.env.GEMINI_API_KEY = key; await stop(server); });
-      delete process.env.GEMINI_API_KEY;
+      t.after(async () => { restoreMainOpenAI(); await stop(server); });
+      resetOpenAI();
+      process.env.QUOTE_TRANSLATION_API_CONFIG = join(tmp, "no-translation.json");
       process.env.QUOTE_CHAT_OPENAI_API_KEY = "offline";
       process.env.QUOTE_CHAT_OPENAI_BASE_URL = "http://127.0.0.1:" + await listen(server);
       const quote = { ...draft, text: "单价为100美元，运费另计", includeBackTranslation: false };
@@ -713,44 +729,47 @@ test("direct requests can be cancelled or time out while the response body is pe
   await assert.rejects(postJsonThroughProxy(url, options), { status: 503 });
 });
 
-test("Gemini retries thinking errors once, remembers only the affected model and preserves other failures", async t => {
+test("OpenAI-compatible API retries enable_thinking errors once, remembers only the affected model and preserves other failures", async t => {
   const { callChatAiJson } = await import("./ai-http.ts");
   const env = { ...process.env };
   t.after(() => { process.env = env; });
-  const configs: ({ thinkingBudget: number } | undefined)[] = [];
+  const thinkingFlags: (boolean | undefined)[] = [];
   resetOpenAI();
-  process.env.QUOTE_CHAT_OPENAI_CONFIG = join(tmpdir(), "trade-chat-no-config-" + process.pid + ".json");
-  let failure = "Unknown field thinkingConfig";
+  process.env.QUOTE_TRANSLATION_API_CONFIG = join(tmpdir(), "trade-chat-no-config-" + process.pid + ".json");
+  let failure = "Unknown field enable_thinking";
   const server = createServer(async (req, res) => {
     let body = "";
     req.setEncoding("utf8");
     for await (const chunk of req) body += chunk;
-    const { thinkingConfig } = JSON.parse(body).generationConfig;
-    configs.push(thinkingConfig);
+    const { enable_thinking } = JSON.parse(body);
+    thinkingFlags.push(enable_thinking);
     if (failure) {
       await delay(30);
       res.writeHead(400).end(failure);
       failure = "";
       return;
     }
-    res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: "{}" }] } }] }));
+    res.end(JSON.stringify({ choices: [{ message: { content: "{}" } }] }));
   });
   t.after(() => stop(server));
-  Object.assign(process.env, { GEMINI_API_KEY: "mock", QUOTE_CHAT_GEMINI_MODEL: "old-model",
-    QUOTE_CHAT_GEMINI_BASE_URL: "http://127.0.0.1:" + await listen(server) });
-  const send = (thinkingBudget?: number) => callChatAiJson({ systemPrompt: "test", userPayload: {}, thinkingBudget });
-  const result = await send(0);
+  Object.assign(process.env, {
+    QUOTE_TRANSLATION_API_KEY: "mock",
+    QUOTE_TRANSLATION_MODEL: "old-model",
+    QUOTE_TRANSLATION_BASE_URL: "http://127.0.0.1:" + await listen(server),
+  });
+  const send = () => callChatAiJson({ systemPrompt: "test", userPayload: {} });
+  const result = await send();
   assert.ok(result.latencyMs >= 20);
-  assert.deepEqual(configs, [{ thinkingBudget: 0 }, undefined]);
-  await send(0);
-  assert.deepEqual(configs.splice(0), [{ thinkingBudget: 0 }, undefined, undefined]);
-  process.env.QUOTE_CHAT_GEMINI_MODEL = "another-model";
+  assert.deepEqual(thinkingFlags, [false, undefined]);
+  await send();
+  assert.deepEqual(thinkingFlags.splice(0), [false, undefined, undefined]);
+  process.env.QUOTE_TRANSLATION_MODEL = "another-model";
   await send();
   failure = "invalid schema";
-  await assert.rejects(send(0), { status: 502 });
-  failure = "unsupported thinkingBudget";
-  await send(128);
-  assert.deepEqual(configs, [undefined, { thinkingBudget: 0 }, { thinkingBudget: 128 }, undefined]);
+  await assert.rejects(send(), { status: 502 });
+  failure = "unsupported enable_thinking";
+  await send();
+  assert.deepEqual(thinkingFlags, [false, false, false, undefined]);
 });
 
 test("HTTPS CONNECT keeps the target Host, isolates credentials and verifies certificate names", async t => {

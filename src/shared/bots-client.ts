@@ -1,5 +1,9 @@
 import {
   isValidBotOperationId,
+  type BotAutomation,
+  type BotAvatarKey,
+  type BotChatMessage,
+  type BotChatThread,
   type BotCreateRunRequest,
   type BotCreateRunResponse,
   type BotJobOrigin,
@@ -9,10 +13,13 @@ import {
   type BotPolicy,
   type BotPolicyPatch,
   type BotPrefillsListResponse,
+  type BotPresetKind,
+  type BotProfile,
   type BotReviewResponse,
   type BotRunState,
   type BotRunSummary,
   type BotSilentFollowupsResponse,
+  type BotWorkspaceResponse,
 } from '../bot-types.ts';
 import type {Data} from '../domain.ts';
 import {readableError} from './ui-errors.ts';
@@ -124,7 +131,7 @@ export type BotsFetchLike = typeof fetch;
 async function requestJson<T>(
   url: string,
   options: {
-    method?: 'GET' | 'POST' | 'PATCH' | 'PUT';
+    method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
     body?: unknown;
     signal?: AbortSignal;
     fetchImpl?: BotsFetchLike;
@@ -179,7 +186,7 @@ async function requestJson<T>(
 function botRequest<T>(
   path: string,
   options: {
-    method?: 'GET' | 'POST' | 'PATCH';
+    method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
     body?: unknown;
     signal?: AbortSignal;
     fetchImpl?: BotsFetchLike;
@@ -328,6 +335,249 @@ export function fetchBotSilentFollowups(
 ): Promise<BotSilentFollowupsResponse> {
   return botRequest<BotSilentFollowupsResponse>('/silent-followups', {
     method: 'GET',
+    signal,
+    fetchImpl,
+  });
+}
+
+// ===== Unified Translation API (Order + Chat) =====
+
+export interface TranslationApiConfigStatus {
+  configured: boolean;
+  baseUrl: string;
+  model: string;
+}
+
+export interface TranslationApiTestResult {
+  ok: true;
+  model: string;
+  latencyMs: number;
+}
+
+export function fetchTranslationConfig(
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<TranslationApiConfigStatus> {
+  return requestJson<TranslationApiConfigStatus>('/api/translation-config', {
+    method: 'GET',
+    signal,
+    fetchImpl,
+  });
+}
+
+export function saveTranslationConfig(
+  input: {apiKey?: string; baseUrl?: string; model?: string; clearKey?: boolean},
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<TranslationApiConfigStatus> {
+  return requestJson<TranslationApiConfigStatus>('/api/translation-config', {
+    method: 'PUT',
+    body: input,
+    signal,
+    fetchImpl,
+  });
+}
+
+export function testTranslationConfig(
+  input: {apiKey?: string; baseUrl?: string; model?: string} = {},
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<TranslationApiTestResult> {
+  return requestJson<TranslationApiTestResult>('/api/translation-config/test', {
+    method: 'POST',
+    body: input,
+    signal,
+    fetchImpl,
+  });
+}
+
+// ===== Orca-aligned Bot Profiles, Multi-Chats, Messages & Automations =====
+
+export function fetchBotWorkspace(
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<BotWorkspaceResponse> {
+  return botRequest<BotWorkspaceResponse>('/workspace', {
+    method: 'GET',
+    signal,
+    fetchImpl,
+  });
+}
+
+export function createBotProfile(
+  input: {
+    name: string;
+    description?: string;
+    avatar?: BotAvatarKey;
+    soul?: string;
+    presetKind?: BotPresetKind;
+  },
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<{bot: BotProfile; homeChat: BotChatThread}> {
+  return botRequest<{bot: BotProfile; homeChat: BotChatThread}>('/profiles', {
+    method: 'POST',
+    body: input,
+    signal,
+    fetchImpl,
+  });
+}
+
+export function updateBotProfile(
+  botId: string,
+  patch: Partial<
+    Pick<
+      BotProfile,
+      'name' | 'description' | 'avatar' | 'model' | 'reasoningEffort' | 'paused' | 'soul' | 'memory' | 'enabledMcpIds' | 'capabilities'
+    >
+  >,
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<BotProfile> {
+  return botRequest<BotProfile>(`/profiles/${encodeURIComponent(botId)}`, {
+    method: 'PATCH',
+    body: patch,
+    signal,
+    fetchImpl,
+  });
+}
+
+export function deleteBotProfile(
+  botId: string,
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<{ok: true}> {
+  return botRequest<{ok: true}>(`/profiles/${encodeURIComponent(botId)}`, {
+    method: 'DELETE',
+    signal,
+    fetchImpl,
+  });
+}
+
+export function createBotChat(
+  botId: string,
+  title?: string,
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<BotChatThread> {
+  return botRequest<BotChatThread>(`/profiles/${encodeURIComponent(botId)}/chats`, {
+    method: 'POST',
+    body: title ? {title} : {},
+    signal,
+    fetchImpl,
+  });
+}
+
+export function updateBotChat(
+  chatId: string,
+  patch: {title?: string; codexThreadId?: string | null},
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<BotChatThread> {
+  return botRequest<BotChatThread>(`/chats/${encodeURIComponent(chatId)}`, {
+    method: 'PATCH',
+    body: patch,
+    signal,
+    fetchImpl,
+  });
+}
+
+export function deleteBotChat(
+  chatId: string,
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<{ok: true}> {
+  return botRequest<{ok: true}>(`/chats/${encodeURIComponent(chatId)}`, {
+    method: 'DELETE',
+    signal,
+    fetchImpl,
+  });
+}
+
+export function fetchBotChatMessages(
+  chatId: string,
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<{messages: BotChatMessage[]}> {
+  return botRequest<{messages: BotChatMessage[]}>(`/chats/${encodeURIComponent(chatId)}/messages`, {
+    method: 'GET',
+    signal,
+    fetchImpl,
+  });
+}
+
+export function appendBotChatMessage(
+  chatId: string,
+  input: {
+    role: 'user' | 'assistant' | 'system';
+    content: string;
+    status?: 'done' | 'error' | 'cancelled';
+    codexThreadId?: string | null;
+  },
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<{message: BotChatMessage; chat: BotChatThread}> {
+  return botRequest<{message: BotChatMessage; chat: BotChatThread}>(
+    `/chats/${encodeURIComponent(chatId)}/messages`,
+    {
+      method: 'POST',
+      body: input,
+      signal,
+      fetchImpl,
+    },
+  );
+}
+
+export function createBotAutomation(
+  botId: string,
+  input: {
+    name: string;
+    prompt?: string;
+    kind?: 'crm_daily' | 'custom_prompt';
+    scheduleKind?: 'daily' | 'manual';
+    localTime?: string;
+    enabled?: boolean;
+  },
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<BotAutomation> {
+  return botRequest<BotAutomation>(`/profiles/${encodeURIComponent(botId)}/automations`, {
+    method: 'POST',
+    body: input,
+    signal,
+    fetchImpl,
+  });
+}
+
+export function updateBotAutomation(
+  automationId: string,
+  patch: {
+    name?: string;
+    prompt?: string;
+    scheduleKind?: 'daily' | 'manual';
+    localTime?: string;
+    enabled?: boolean;
+    lastStatus?: string;
+    markRun?: boolean;
+  },
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<BotAutomation> {
+  return botRequest<BotAutomation>(`/automations/${encodeURIComponent(automationId)}`, {
+    method: 'PATCH',
+    body: patch,
+    signal,
+    fetchImpl,
+  });
+}
+
+export function deleteBotAutomation(
+  automationId: string,
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<{ok: true}> {
+  return botRequest<{ok: true}>(`/automations/${encodeURIComponent(automationId)}`, {
+    method: 'DELETE',
     signal,
     fetchImpl,
   });

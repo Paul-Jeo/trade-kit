@@ -2,9 +2,16 @@ import {
   BOT_BUILTIN_MCPS,
   idleBotDesktopStatus,
   idleBotSchedulerStatus,
+  idleCodexAccountsState,
+  idleMcpServersState,
   normalizeBotEffort,
   type BotBuiltinMcpDescriptor,
+  type BotChatTurnEvent,
+  type BotChatTurnInput,
+  type BotChatTurnResult,
   type BotCliState,
+  type BotCodexAccountMode,
+  type BotCodexAccountsState,
   type BotContainmentMode,
   type BotDesktopBridge,
   type BotDesktopSchedulerStatus,
@@ -14,6 +21,8 @@ import {
   type BotRunPhase,
   type BotSmokeTestInput,
   type BotSmokeTestResult,
+  type McpServerInput,
+  type McpServersState,
 } from '../bot-desktop-bridge.ts';
 import {readableError} from './ui-errors.ts';
 
@@ -168,6 +177,38 @@ function hasWave2SchedulerBridge(bridge: BotDesktopBridge | null): boolean {
   );
 }
 
+function hasCodexAccountsBridge(bridge: BotDesktopBridge | null): boolean {
+  if (!bridge) return false;
+  return (
+    typeof bridge.getCodexAccounts === 'function' &&
+    typeof bridge.refreshCodexAccounts === 'function' &&
+    typeof bridge.startCodexLogin === 'function' &&
+    typeof bridge.cancelCodexLogin === 'function' &&
+    typeof bridge.logoutCodexAccount === 'function' &&
+    typeof bridge.selectCodexAccountMode === 'function'
+  );
+}
+
+function hasMcpBridge(bridge: BotDesktopBridge | null): boolean {
+  if (!bridge) return false;
+  return (
+    typeof bridge.listMcpServers === 'function' &&
+    typeof bridge.scanHostMcpServers === 'function' &&
+    typeof bridge.saveMcpServer === 'function' &&
+    typeof bridge.deleteMcpServer === 'function' &&
+    typeof bridge.toggleMcpServer === 'function' &&
+    typeof bridge.importHostMcpServer === 'function'
+  );
+}
+
+function hasBotChatBridge(bridge: BotDesktopBridge | null): boolean {
+  if (!bridge) return false;
+  return (
+    typeof bridge.startBotChatTurn === 'function' &&
+    typeof bridge.cancelBotChatTurn === 'function'
+  );
+}
+
 export function formatBotDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '0 ms';
   if (ms < 1000) return `${Math.round(ms)} ms`;
@@ -223,17 +264,24 @@ export type BotBusyAction =
   | 'bind'
   | 'policy'
   | 'trigger'
-  | 'pause';
+  | 'pause'
+  | 'codex_accounts'
+  | 'mcp';
 
 export type BotSettingsSurfaceMode = 'loading' | 'web_degraded' | 'desktop_error' | 'desktop_ready';
 
 export interface BotDesktopClientState {
   bridgePresent: boolean;
   schedulerSupported: boolean;
+  codexAccountsSupported: boolean;
+  mcpSupported: boolean;
+  botChatSupported: boolean;
   initialized: boolean;
   busyAction: BotBusyAction;
   status: BotDesktopStatus;
   scheduler: BotDesktopSchedulerStatus;
+  codexAccounts: BotCodexAccountsState;
+  mcpServers: McpServersState;
   progress: BotProgressEvent | null;
   lastSmokeResult: BotSmokeTestResult | null;
   error: string;
@@ -276,6 +324,25 @@ export interface BotDesktopClient {
   }): Promise<{ok: boolean; runId?: string; deduplicated?: boolean; error?: string}>;
   getSchedulerStatus(): Promise<BotDesktopSchedulerStatus>;
   setSchedulerPaused(paused: boolean): Promise<BotDesktopSchedulerStatus>;
+  // Orca-aligned Codex Provider Accounts
+  getCodexAccounts(): Promise<BotCodexAccountsState>;
+  refreshCodexAccounts(): Promise<BotCodexAccountsState>;
+  startCodexLogin(mode?: BotCodexAccountMode): Promise<BotCodexAccountsState>;
+  cancelCodexLogin(): Promise<BotCodexAccountsState>;
+  logoutCodexAccount(mode?: BotCodexAccountMode): Promise<BotCodexAccountsState>;
+  selectCodexAccountMode(mode: BotCodexAccountMode): Promise<BotCodexAccountsState>;
+  openExternalUrl(url: string): Promise<{ok: boolean}>;
+  // Orca-aligned Host MCP Discovery & Management
+  listMcpServers(): Promise<McpServersState>;
+  scanHostMcpServers(): Promise<McpServersState>;
+  saveMcpServer(input: McpServerInput): Promise<McpServersState>;
+  deleteMcpServer(id: string): Promise<McpServersState>;
+  toggleMcpServer(id: string, enabled: boolean): Promise<McpServersState>;
+  importHostMcpServer(name: string): Promise<McpServersState>;
+  // Interactive Bot Chat
+  startBotChatTurn(input: BotChatTurnInput): Promise<BotChatTurnResult>;
+  cancelBotChatTurn(runId?: string): Promise<{ok: boolean; cancelled: boolean}>;
+  subscribeBotChatEvents(listener: (event: BotChatTurnEvent) => void): () => void;
   resetForSessionChange(): void;
   dispose(): void;
 }
@@ -317,15 +384,23 @@ export function createBotDesktopClient(options?: {
   let unsubStatus: (() => void) | null = null;
   let unsubProgress: (() => void) | null = null;
   let unsubScheduler: (() => void) | null = null;
+  let unsubCodexAccounts: (() => void) | null = null;
+  let unsubBotChat: (() => void) | null = null;
+  const botChatListeners = new Set<(event: BotChatTurnEvent) => void>();
 
   const initialBridge = probeBotDesktopBridge(resolveWindow());
   let state: BotDesktopClientState = {
     bridgePresent: initialBridge !== null,
     schedulerSupported: hasWave2SchedulerBridge(initialBridge),
+    codexAccountsSupported: hasCodexAccountsBridge(initialBridge),
+    mcpSupported: hasMcpBridge(initialBridge),
+    botChatSupported: hasBotChatBridge(initialBridge),
     initialized: initialBridge === null,
     busyAction: 'none',
     status: idleBotDesktopStatus(0),
     scheduler: idleBotSchedulerStatus(),
+    codexAccounts: idleCodexAccountsState(),
+    mcpServers: idleMcpServersState(),
     progress: null,
     lastSmokeResult: null,
     error: '',
@@ -344,12 +419,18 @@ export function createBotDesktopClient(options?: {
     const prevStatus = unsubStatus;
     const prevProgress = unsubProgress;
     const prevScheduler = unsubScheduler;
+    const prevCodex = unsubCodexAccounts;
+    const prevBotChat = unsubBotChat;
     unsubStatus = null;
     unsubProgress = null;
     unsubScheduler = null;
+    unsubCodexAccounts = null;
+    unsubBotChat = null;
     safeCallUnsub(prevStatus);
     safeCallUnsub(prevProgress);
     safeCallUnsub(prevScheduler);
+    safeCallUnsub(prevCodex);
+    safeCallUnsub(prevBotChat);
   }
 
   function attachBridgeSubscriptions(): BotDesktopBridge | null {
@@ -369,6 +450,9 @@ export function createBotDesktopClient(options?: {
         setState({
           bridgePresent: true,
           schedulerSupported: hasWave2SchedulerBridge(bridge),
+          codexAccountsSupported: hasCodexAccountsBridge(bridge),
+          mcpSupported: hasMcpBridge(bridge),
+          botChatSupported: hasBotChatBridge(bridge),
           initialized: true,
           status: next,
           progress: isBotRunActive(next.activePhase) ? state.progress : null,
@@ -394,6 +478,21 @@ export function createBotDesktopClient(options?: {
             schedulerSupported: hasWave2SchedulerBridge(bridge),
             scheduler: nextScheduler,
           });
+        });
+      }
+      if (typeof bridge.onCodexAccounts === 'function') {
+        unsubCodexAccounts = bridge.onCodexAccounts(nextCodex => {
+          if (boundEpoch !== sessionEpoch) return;
+          setState({
+            codexAccountsSupported: hasCodexAccountsBridge(bridge),
+            codexAccounts: nextCodex,
+          });
+        });
+      }
+      if (typeof bridge.onBotChatEvent === 'function') {
+        unsubBotChat = bridge.onBotChatEvent(event => {
+          if (boundEpoch !== sessionEpoch) return;
+          for (const listener of [...botChatListeners]) listener(event);
         });
       }
     } catch {
@@ -437,10 +536,15 @@ export function createBotDesktopClient(options?: {
     state = {
       bridgePresent: hasBridge,
       schedulerSupported: hasWave2SchedulerBridge(bridge),
+      codexAccountsSupported: hasCodexAccountsBridge(bridge),
+      mcpSupported: hasMcpBridge(bridge),
+      botChatSupported: hasBotChatBridge(bridge),
       initialized: !hasBridge,
       busyAction: 'none',
       status: idleBotDesktopStatus(0),
       scheduler: idleBotSchedulerStatus(),
+      codexAccounts: idleCodexAccountsState(),
+      mcpServers: idleMcpServersState(),
       progress: null,
       lastSmokeResult: null,
       error: '',
@@ -452,21 +556,33 @@ export function createBotDesktopClient(options?: {
     const bridge = probeBotDesktopBridge(resolveWindow());
     if (!bridge) {
       detachBridgeSubscriptions();
-      if (state.bridgePresent || !state.initialized || state.status.available || state.scheduler.available) {
+      if (
+        state.bridgePresent ||
+        !state.initialized ||
+        state.status.available ||
+        state.scheduler.available ||
+        state.codexAccounts.available ||
+        state.mcpServers.available
+      ) {
         setState({
           bridgePresent: false,
           schedulerSupported: false,
+          codexAccountsSupported: false,
+          mcpSupported: false,
+          botChatSupported: false,
           initialized: true,
           busyAction: 'none',
           status: idleBotDesktopStatus(0),
           scheduler: idleBotSchedulerStatus(),
+          codexAccounts: idleCodexAccountsState(),
+          mcpServers: idleMcpServersState(),
           progress: null,
           error: '',
         });
       }
       return null;
     }
-    if (listeners.size > 0) attachBridgeSubscriptions();
+    if (listeners.size > 0 || botChatListeners.size > 0) attachBridgeSubscriptions();
     return bridge;
   }
 
@@ -813,6 +929,178 @@ export function createBotDesktopClient(options?: {
     }
   }
 
+  async function runCodexAccountsCall(
+    invoke: (bridge: BotDesktopBridge) => Promise<BotCodexAccountsState>,
+    fallbackError: string,
+    markBusy = true,
+  ): Promise<BotCodexAccountsState> {
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge || !hasCodexAccountsBridge(bridge)) {
+      const idle = idleCodexAccountsState();
+      if (state.codexAccounts.available || state.codexAccountsSupported) {
+        setState({codexAccounts: idle, codexAccountsSupported: false});
+      }
+      return idle;
+    }
+    if (markBusy) setState({busyAction: 'codex_accounts', error: ''});
+    try {
+      const next = await invoke(bridge);
+      if (epoch !== sessionEpoch) return idleCodexAccountsState();
+      setState({
+        bridgePresent: true,
+        codexAccountsSupported: true,
+        busyAction: state.busyAction === 'codex_accounts' ? 'none' : state.busyAction,
+        codexAccounts: next,
+        error: '',
+      });
+      return next;
+    } catch (err) {
+      if (epoch !== sessionEpoch) return idleCodexAccountsState();
+      const message = readableError(err instanceof Error ? err.message : '', fallbackError);
+      const next = {...state.codexAccounts, error: message};
+      setState({
+        busyAction: state.busyAction === 'codex_accounts' ? 'none' : state.busyAction,
+        codexAccounts: next,
+      });
+      return next;
+    }
+  }
+
+  const getCodexAccounts = () =>
+    runCodexAccountsCall(b => b.getCodexAccounts!(), '暂时无法读取 Codex 账号状态，请重试。', false);
+
+  const refreshCodexAccounts = () =>
+    runCodexAccountsCall(b => b.refreshCodexAccounts!(), '未能刷新 Codex 账号状态，请重试。', true);
+
+  const startCodexLogin = (mode?: BotCodexAccountMode) =>
+    runCodexAccountsCall(b => b.startCodexLogin!(mode ? {mode} : undefined), '未能发起 Codex 登录，请重试。', true);
+
+  const cancelCodexLogin = () =>
+    runCodexAccountsCall(b => b.cancelCodexLogin!(), '未能取消当前登录，请重试。', false);
+
+  const logoutCodexAccount = (mode?: BotCodexAccountMode) =>
+    runCodexAccountsCall(b => b.logoutCodexAccount!(mode ? {mode} : undefined), '未能退出该账号，请重试。', true);
+
+  const selectCodexAccountMode = (mode: BotCodexAccountMode) =>
+    runCodexAccountsCall(b => b.selectCodexAccountMode!(mode), '未能切换当前 Codex 账号，请重试。', true);
+
+  async function openExternalUrl(url: string): Promise<{ok: boolean}> {
+    const bridge = ensureBridge();
+    if (bridge && typeof bridge.openExternalUrl === 'function') {
+      return bridge.openExternalUrl(url);
+    }
+    if (typeof window !== 'undefined' && /^https?:\/\//i.test(url)) {
+      window.open(url, '_blank', 'noopener,noreferrer');
+      return {ok: true};
+    }
+    return {ok: false};
+  }
+
+  async function runMcpCall(
+    invoke: (bridge: BotDesktopBridge) => Promise<McpServersState>,
+    fallbackError: string,
+    markBusy = true,
+  ): Promise<McpServersState> {
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge || !hasMcpBridge(bridge)) {
+      const idle = idleMcpServersState();
+      if (state.mcpServers.available || state.mcpSupported) {
+        setState({mcpServers: idle, mcpSupported: false});
+      }
+      return idle;
+    }
+    if (markBusy) setState({busyAction: 'mcp', error: ''});
+    try {
+      const next = await invoke(bridge);
+      if (epoch !== sessionEpoch) return idleMcpServersState();
+      setState({
+        bridgePresent: true,
+        mcpSupported: true,
+        busyAction: state.busyAction === 'mcp' ? 'none' : state.busyAction,
+        mcpServers: next,
+        error: '',
+      });
+      return next;
+    } catch (err) {
+      if (epoch !== sessionEpoch) return idleMcpServersState();
+      const message = readableError(err instanceof Error ? err.message : '', fallbackError);
+      const next = {...state.mcpServers, error: message};
+      setState({
+        busyAction: state.busyAction === 'mcp' ? 'none' : state.busyAction,
+        mcpServers: next,
+      });
+      return next;
+    }
+  }
+
+  const listMcpServers = () =>
+    runMcpCall(b => b.listMcpServers!(), '暂时无法读取 MCP 服务器列表，请重试。', false);
+
+  const scanHostMcpServers = () =>
+    runMcpCall(b => b.scanHostMcpServers!(), '未能扫描本机 MCP 配置，请重试。', true);
+
+  const saveMcpServer = (input: McpServerInput) =>
+    runMcpCall(b => b.saveMcpServer!(input), '未能保存 MCP 服务器设置，请重试。', true);
+
+  const deleteMcpServer = (id: string) =>
+    runMcpCall(b => b.deleteMcpServer!(id), '未能删除该 MCP 服务器，请重试。', true);
+
+  const toggleMcpServer = (id: string, enabled: boolean) =>
+    runMcpCall(b => b.toggleMcpServer!({id, enabled}), '未能切换 MCP 服务器状态，请重试。', false);
+
+  const importHostMcpServer = (name: string) =>
+    runMcpCall(b => b.importHostMcpServer!(name), '未能导入该 MCP 服务器，请重试。', true);
+
+  async function startBotChatTurn(input: BotChatTurnInput): Promise<BotChatTurnResult> {
+    const bridge = ensureBridge();
+    if (!bridge) {
+      return {ok: false, runId: '', chatId: input.chatId, codexThreadId: input.codexThreadId ?? null, text: '', error: WEB_UNAVAILABLE_MESSAGE};
+    }
+    if (typeof bridge.startBotChatTurn !== 'function') {
+      return {ok: false, runId: '', chatId: input.chatId, codexThreadId: input.codexThreadId ?? null, text: '', error: LEGACY_SHELL_UNAVAILABLE_MESSAGE};
+    }
+    try {
+      return await bridge.startBotChatTurn(input);
+    } catch (err) {
+      return {
+        ok: false,
+        runId: '',
+        chatId: input.chatId,
+        codexThreadId: input.codexThreadId ?? null,
+        text: '',
+        error: readableError(err instanceof Error ? err.message : '', '本机 Codex 对话执行失败，请重试。'),
+      };
+    }
+  }
+
+  async function cancelBotChatTurn(runId?: string): Promise<{ok: boolean; cancelled: boolean}> {
+    const bridge = ensureBridge();
+    if (!bridge || typeof bridge.cancelBotChatTurn !== 'function') {
+      return {ok: false, cancelled: false};
+    }
+    try {
+      return await bridge.cancelBotChatTurn(runId);
+    } catch {
+      return {ok: false, cancelled: false};
+    }
+  }
+
+  function subscribeBotChatEvents(listener: (event: BotChatTurnEvent) => void): () => void {
+    botChatListeners.add(listener);
+    if (botChatListeners.size === 1) {
+      attachWindowListeners();
+      attachBridgeSubscriptions();
+    }
+    return () => {
+      botChatListeners.delete(listener);
+      if (listeners.size === 0 && botChatListeners.size === 0) {
+        detachBridgeSubscriptions();
+      }
+    };
+  }
+
   // Keep session-reset listeners attached from client creation until dispose()
   // so member switches on other pages still wipe cached desktop status/smoke results.
   attachWindowListeners();
@@ -825,7 +1113,7 @@ export function createBotDesktopClient(options?: {
     }
     return () => {
       listeners.delete(listener);
-      if (listeners.size === 0) {
+      if (listeners.size === 0 && botChatListeners.size === 0) {
         detachBridgeSubscriptions();
       }
     };
@@ -833,6 +1121,7 @@ export function createBotDesktopClient(options?: {
 
   function dispose(): void {
     listeners.clear();
+    botChatListeners.clear();
     detachBridgeSubscriptions();
     detachWindowListeners();
   }
@@ -853,6 +1142,22 @@ export function createBotDesktopClient(options?: {
     triggerOwnRun,
     getSchedulerStatus,
     setSchedulerPaused,
+    getCodexAccounts,
+    refreshCodexAccounts,
+    startCodexLogin,
+    cancelCodexLogin,
+    logoutCodexAccount,
+    selectCodexAccountMode,
+    openExternalUrl,
+    listMcpServers,
+    scanHostMcpServers,
+    saveMcpServer,
+    deleteMcpServer,
+    toggleMcpServer,
+    importHostMcpServer,
+    startBotChatTurn,
+    cancelBotChatTurn,
+    subscribeBotChatEvents,
     resetForSessionChange,
     dispose,
   };

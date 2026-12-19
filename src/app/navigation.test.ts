@@ -169,56 +169,48 @@ test('settingsSections and resolveSettingsSection enforce role, open-access, and
   const adminLocked = settingsSections({isAdmin: true, openAccess: false});
   assert.deepEqual(
     adminLocked.map(item => item.id),
-    ['companies', 'templates', 'members', 'translation', 'ai-personal', 'ai-mcp', 'ai-orchestration'],
-  );
-  assert.deepEqual(
-    adminLocked.filter(item => item.group === 'ai').map(item => item.id),
-    ['ai-personal', 'ai-mcp', 'ai-orchestration'],
+    ['companies', 'templates', 'members', 'ai-accounts', 'ai-mcp'],
   );
   assert.equal(resolveSettingsSection('members', {isAdmin: true, openAccess: false}), 'members');
-  assert.equal(resolveSettingsSection('ai-personal', {isAdmin: true, openAccess: false}), 'ai-personal');
+  assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: true, openAccess: false}), 'ai-accounts');
   assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: true, openAccess: false}), 'ai-mcp');
-  assert.equal(resolveSettingsSection('ai-orchestration', {isAdmin: true, openAccess: false}), 'ai-orchestration');
+  // Legacy settings section aliases redirect cleanly to ai-accounts
+  assert.equal(resolveSettingsSection('ai-personal', {isAdmin: true, openAccess: false}), 'ai-accounts');
+  assert.equal(resolveSettingsSection('translation', {isAdmin: true, openAccess: false}), 'ai-accounts');
+  assert.equal(resolveSettingsSection('ai-orchestration', {isAdmin: true, openAccess: false}), 'ai-accounts');
   assert.equal(resolveSettingsSection('invalid', {isAdmin: true, openAccess: false}), 'companies');
 
   const adminOpen = settingsSections({isAdmin: true, openAccess: true});
-  assert.deepEqual(adminOpen.map(item => item.id), ['companies', 'templates', 'translation']);
+  assert.deepEqual(adminOpen.map(item => item.id), ['companies', 'templates']);
   assert.equal(resolveSettingsSection('members', {isAdmin: true, openAccess: true}), 'companies');
-  assert.equal(resolveSettingsSection('ai-personal', {isAdmin: true, openAccess: true}), 'companies');
+  assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: true, openAccess: true}), 'companies');
   assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: true, openAccess: true}), 'companies');
-  assert.equal(resolveSettingsSection('ai-orchestration', {isAdmin: true, openAccess: true}), 'companies');
 
   const memberLocked = settingsSections({isAdmin: false, openAccess: false});
-  assert.deepEqual(memberLocked.map(item => item.id), ['templates', 'ai-personal', 'ai-mcp', 'ai-orchestration']);
+  assert.deepEqual(memberLocked.map(item => item.id), ['templates', 'ai-accounts', 'ai-mcp']);
   assert.equal(resolveSettingsSection('companies', {isAdmin: false, openAccess: false}), 'templates');
   assert.equal(resolveSettingsSection('members', {isAdmin: false, openAccess: false}), 'templates');
-  assert.equal(resolveSettingsSection('translation', {isAdmin: false, openAccess: false}), 'templates');
-  assert.equal(resolveSettingsSection('ai-personal', {isAdmin: false, openAccess: false}), 'ai-personal');
+  assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: false, openAccess: false}), 'ai-accounts');
   assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: false, openAccess: false}), 'ai-mcp');
-  assert.equal(resolveSettingsSection('ai-orchestration', {isAdmin: false, openAccess: false}), 'ai-orchestration');
+  assert.equal(resolveSettingsSection('ai-personal', {isAdmin: false, openAccess: false}), 'ai-accounts');
 
   const memberOpen = settingsSections({isAdmin: false, openAccess: true});
   assert.deepEqual(memberOpen.map(item => item.id), ['templates']);
-  assert.equal(resolveSettingsSection('ai-personal', {isAdmin: false, openAccess: true}), 'templates');
+  assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: false, openAccess: true}), 'templates');
   assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: false, openAccess: true}), 'templates');
-  assert.equal(resolveSettingsSection('ai-orchestration', {isAdmin: false, openAccess: true}), 'templates');
 
   const adminPresenting = settingsSections({isAdmin: true, openAccess: false, clientMode: true});
-  assert.deepEqual(adminPresenting.map(item => item.id), ['companies', 'templates', 'members', 'translation']);
-  assert.equal(resolveSettingsSection('ai-personal', {isAdmin: true, openAccess: false, clientMode: true}), 'companies');
+  assert.deepEqual(adminPresenting.map(item => item.id), ['companies', 'templates', 'members']);
+  assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: true, openAccess: false, clientMode: true}), 'companies');
   assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: true, openAccess: false, clientMode: true}), 'companies');
-  assert.equal(resolveSettingsSection('ai-orchestration', {isAdmin: true, openAccess: false, clientMode: true}), 'companies');
 
   const memberPresenting = settingsSections({isAdmin: false, openAccess: false, clientMode: true});
   assert.deepEqual(memberPresenting.map(item => item.id), ['templates']);
-  assert.equal(resolveSettingsSection('ai-personal', {isAdmin: false, openAccess: false, clientMode: true}), 'templates');
+  assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: false, openAccess: false, clientMode: true}), 'templates');
   assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: false, openAccess: false, clientMode: true}), 'templates');
-  assert.equal(resolveSettingsSection('ai-orchestration', {isAdmin: false, openAccess: false, clientMode: true}), 'templates');
 
-  assert.equal(settingsPath('translation'), '/settings?section=translation');
-  assert.equal(settingsPath('ai-personal'), '/settings?section=ai-personal');
+  assert.equal(settingsPath('ai-accounts'), '/settings?section=ai-accounts');
   assert.equal(settingsPath('ai-mcp'), '/settings?section=ai-mcp');
-  assert.equal(settingsPath('ai-orchestration'), '/settings?section=ai-orchestration');
 });
 
 test('sidebar collapse state persists safely and shellOffsetPx computes exact widths', () => {

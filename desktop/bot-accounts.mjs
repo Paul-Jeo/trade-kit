@@ -1,10 +1,14 @@
-import {createHash, randomBytes, randomUUID} from 'node:crypto';
-import {createReadStream, lstatSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync} from 'node:fs';
-import {isAbsolute, join} from 'node:path';
-import {normalizeBotEffort} from '../src/bot-desktop-bridge.ts';
-import {botDirectory, botPartitionKey, botPath} from './boundaries.mjs';
-import {executeContained} from './bot-process-tree.mjs';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { createReadStream, existsSync, lstatSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { promisify } from 'node:util';
+import { normalizeBotEffort } from '../src/bot-desktop-bridge.ts';
+import { botDirectory, botPartitionKey, botPath } from './boundaries.mjs';
+import { executeContained } from './bot-process-tree.mjs';
 
+const execFileAsync = promisify(execFile);
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const cliHash = 'a7e945068d6eee4c2f6ffbaf0e7532fb1f2fbee787f87c967c0303d81a19b03b';
 
@@ -12,26 +16,131 @@ export async function resolveBotCli(signal) {
   if (process.platform !== 'win32' || process.arch !== 'x64' || !isAbsolute(process.env.APPDATA || '')) return null;
   const bin = join(process.env.APPDATA, 'npm', 'node_modules', '@openai', 'codex', 'node_modules',
     '@openai', 'codex-win32-x64', 'vendor', 'x86_64-pc-windows-msvc', 'bin');
-  if (!lstatSync(bin, {throwIfNoEntry: false})) return null;
+  if (!lstatSync(bin, { throwIfNoEntry: false })) return null;
   const file = botPath(bin, 'codex.exe');
-  if (!lstatSync(file, {throwIfNoEntry: false})?.isFile()) return null;
+  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return null;
   const hash = createHash('sha256');
-  for await (const chunk of createReadStream(file, {signal})) hash.update(chunk);
+  for await (const chunk of createReadStream(file, { signal })) hash.update(chunk);
   if (hash.digest('hex') !== cliHash) return null;
-  return {file, args: [], version: '0.177.4', digest: cliHash};
+  return { file, args: [], version: '0.177.4', digest: cliHash };
+}
+
+/**
+ * Interactive Codex CLI resolver for login & interactive bot chats:
+ * prefers the pinned verified binary, and falls back to locating an updated @openai/codex binary
+ * so CLI upgrades never break Codex login or chats.
+ */
+export async function resolveInteractiveBotCli(signal) {
+  const pinned = await resolveBotCli(signal).catch(() => null);
+  if (pinned) return pinned;
+  const candidates = [];
+  if (process.platform === 'win32' && isAbsolute(process.env.APPDATA || '')) {
+    const winBin = join(process.env.APPDATA, 'npm', 'node_modules', '@openai', 'codex', 'node_modules',
+      '@openai', 'codex-win32-x64', 'vendor', 'x86_64-pc-windows-msvc', 'bin', 'codex.exe');
+    if (existsSync(winBin)) candidates.push(winBin);
+  }
+  candidates.push(process.platform === 'win32' ? 'codex.exe' : 'codex');
+  for (const file of candidates) {
+    try {
+      const { stdout } = await execFileAsync(file, ['--version'], {
+        timeout: 8000, windowsHide: true, signal,
+      });
+      const version = String(stdout || '').trim().replace(/^codex-cli\s+/i, '').split(/\s+/)[0] || 'unknown';
+      return { file, args: [], version, digest: null };
+    } catch {
+      /* try next candidate */
+    }
+  }
+  return null;
+}
+
+export function resolveSystemCodexHome(env = process.env) {
+  const home = homedir();
+  const explicit = env.CODEX_HOME?.trim();
+  return explicit && isAbsolute(explicit) ? explicit : join(home, '.codex');
+}
+
+function parseJwtPayload(token) {
+  if (typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length < 2) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function planLabel(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'plus') return 'Plus';
+  if (lower === 'pro') return 'Pro';
+  if (lower === 'team') return 'Team';
+  if (lower === 'enterprise') return 'Enterprise';
+  if (lower === 'free') return 'Free';
+  return raw.trim();
+}
+
+/**
+ * Reads display-only account metadata (email, plan, expiry) from a Codex auth.json locally.
+ * Never returns or logs raw access/refresh/id tokens.
+ */
+export function readCodexAuthIdentity(codexHome) {
+  const authPath = join(codexHome, 'auth.json');
+  if (!existsSync(authPath)) return { loggedIn: false, email: null, plan: null, expiresAt: null };
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(authPath, 'utf8'));
+  } catch {
+    return { loggedIn: false, email: null, plan: null, expiresAt: null };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { loggedIn: false, email: null, plan: null, expiresAt: null };
+  }
+  const tokens = parsed.tokens && typeof parsed.tokens === 'object' ? parsed.tokens : null;
+  const hasApiKey = typeof parsed.OPENAI_API_KEY === 'string' && parsed.OPENAI_API_KEY.trim().length > 0;
+  const idToken = typeof tokens?.id_token === 'string' ? tokens.id_token
+    : typeof tokens?.idToken === 'string' ? tokens.idToken : null;
+  const accessToken = typeof tokens?.access_token === 'string' ? tokens.access_token
+    : typeof tokens?.accessToken === 'string' ? tokens.accessToken : null;
+  if (!idToken && !accessToken && !hasApiKey) {
+    return { loggedIn: false, email: null, plan: null, expiresAt: null };
+  }
+  const payload = parseJwtPayload(idToken) ?? parseJwtPayload(accessToken);
+  const authClaims = payload?.['https://api.openai.com/auth'];
+  const profileClaims = payload?.['https://api.openai.com/profile'];
+  const email = (typeof payload?.email === 'string' && payload.email.trim())
+    || (typeof profileClaims?.email === 'string' && profileClaims.email.trim())
+    || null;
+  const plan = (typeof authClaims?.workspace_name === 'string' && authClaims.workspace_name.trim())
+    || planLabel(authClaims?.chatgpt_plan_type)
+    || (hasApiKey ? 'API Key' : null);
+  const expSec = typeof payload?.exp === 'number' && Number.isFinite(payload.exp) ? payload.exp : null;
+  const expiresAt = expSec ? new Date(expSec * 1000).toISOString() : null;
+  return { loggedIn: true, email, plan, expiresAt };
 }
 
 export function botEnvironment(home, tmp, source = process.env) {
-  const env = {CODEX_HOME: home, HOME: home, USERPROFILE: home, TEMP: tmp, TMP: tmp, TMPDIR: tmp};
+  const env = { CODEX_HOME: home, HOME: home, USERPROFILE: home, TEMP: tmp, TMP: tmp, TMPDIR: tmp };
   for (const key of ['SystemRoot', 'WINDIR', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY']) {
     if (source[key]) env[key] = source[key];
   }
   return env;
 }
 
+export function interactiveEnvironment(codexHome, tmp, source = process.env) {
+  const env = { ...source, CODEX_HOME: codexHome, TEMP: tmp, TMP: tmp, TMPDIR: tmp };
+  return env;
+}
+
 export function checkBotLogin(tree, options, cli) {
-  return executeContained(tree, {...options, file: cli.file,
-    args: [...cli.args, 'login', 'status', '-c', 'cli_auth_credentials_store="file"']});
+  return executeContained(tree, {
+    ...options,
+    file: cli.file,
+    args: [...cli.args, 'login', 'status', '-c', 'cli_auth_credentials_store="file"'],
+  });
 }
 
 export class BotAccount {
@@ -41,10 +150,11 @@ export class BotAccount {
     this.secure = storage?.isEncryptionAvailable() === true && storage.getSelectedStorageBackend?.() !== 'basic_text';
     this.file = botPath(this.dir, 'device.json');
     this.effort = 'medium';
+    this.accountMode = 'isolated';
     this.schedulerPaused = false;
     this.locked = false;
     this.invalid = false;
-    const stat = lstatSync(this.file, {throwIfNoEntry: false});
+    const stat = lstatSync(this.file, { throwIfNoEntry: false });
     if (stat) {
       if (!stat.isFile()) {
         this.invalid = true;
@@ -60,6 +170,7 @@ export class BotAccount {
             this.invalid = true;
           } else {
             this.effort = normalizeBotEffort(saved.effort) ?? 'medium';
+            this.accountMode = saved.accountMode === 'system' ? 'system' : 'isolated';
             this.schedulerPaused = saved.schedulerPaused === true;
             const validDigest = typeof saved.digest === 'string' && /^[0-9a-f]{64}$/.test(saved.digest);
             if (saved.encrypted !== undefined) {
@@ -76,7 +187,7 @@ export class BotAccount {
                     this.encrypted = saved.encrypted;
                     this.digest = saved.digest;
                     if (saved.serverDeviceId !== undefined || saved.serverDeviceTokenEncrypted !== undefined) {
-                      const {serverDeviceId, serverDeviceTokenEncrypted} = saved;
+                      const { serverDeviceId, serverDeviceTokenEncrypted } = saved;
                       if (typeof serverDeviceId !== 'string' || typeof serverDeviceTokenEncrypted !== 'string') throw new Error();
                       const token = storage.decryptString(Buffer.from(serverDeviceTokenEncrypted, 'base64'));
                       if (!/^[0-9a-f]{64}$/.test(token) || !/^[0-9a-f-]{36}$/.test(serverDeviceId)) throw new Error();
@@ -106,15 +217,27 @@ export class BotAccount {
     if (this.invalid) throw new Error('本机设备绑定已失效，请解除绑定后重试');
     const temp = botPath(this.dir, randomUUID() + '.tmp');
     try {
-      writeFileSync(temp, JSON.stringify({digest, encrypted, effort, schedulerPaused: this.schedulerPaused || undefined,
+      writeFileSync(temp, JSON.stringify({
+        digest, encrypted, effort,
+        accountMode: this.accountMode !== 'isolated' ? this.accountMode : undefined,
+        schedulerPaused: this.schedulerPaused || undefined,
         serverDeviceId: this.serverDeviceId,
-        serverDeviceTokenEncrypted: this.serverDeviceTokenEncrypted}), {flag: 'wx', mode: 0o600});
+        serverDeviceTokenEncrypted: this.serverDeviceTokenEncrypted,
+      }), { flag: 'wx', mode: 0o600 });
       renameSync(temp, botPath(this.dir, 'device.json'));
       this.effort = effort;
       this.digest = digest;
       this.encrypted = encrypted;
     } finally {
-      if (lstatSync(temp, {throwIfNoEntry: false})) unlinkSync(temp);
+      if (lstatSync(temp, { throwIfNoEntry: false })) unlinkSync(temp);
+    }
+  }
+
+  setAccountMode(mode) {
+    this.accountMode = mode === 'system' ? 'system' : 'isolated';
+    if (!this.locked && !this.invalid) {
+      if (!this.digest) this.bind();
+      this.save(this.effort);
     }
   }
 
@@ -141,19 +264,22 @@ export class BotAccount {
 
   serverProof() {
     if (!this.serverDeviceId || !this.serverDeviceTokenEncrypted || !this.secure || this.invalid) return null;
-    return {'X-Bot-Device-Id': this.serverDeviceId,
-      'X-Bot-Device-Token': this.storage.decryptString(Buffer.from(this.serverDeviceTokenEncrypted, 'base64'))};
+    return {
+      'X-Bot-Device-Id': this.serverDeviceId,
+      'X-Bot-Device-Token': this.storage.decryptString(Buffer.from(this.serverDeviceTokenEncrypted, 'base64')),
+    };
   }
 
   revokeDevice() {
     const file = botPath(this.dir, 'device.json');
-    const stat = lstatSync(file, {throwIfNoEntry: false});
+    const stat = lstatSync(file, { throwIfNoEntry: false });
     if (stat?.isFile()) unlinkSync(file);
     this.digest = this.encrypted = undefined;
     this.serverDeviceId = this.serverDeviceTokenEncrypted = undefined;
     this.locked = false;
     this.invalid = false;
     this.schedulerPaused = false;
+    this.accountMode = 'isolated';
     this.effort = 'medium';
   }
 
@@ -166,5 +292,11 @@ export class BotAccount {
         .some(blocked => name.toLowerCase() === blocked.toLowerCase())) throw new Error('请检查独立登录目录');
     }
     return home;
+  }
+
+  /** Ensures isolated Codex home exists for login / chat when secure storage is available. */
+  ensureIsolatedHome() {
+    if (!this.digest && !this.locked && !this.invalid) this.bind();
+    return this.home();
   }
 }

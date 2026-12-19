@@ -555,3 +555,73 @@ BEGIN
    END IF;
  END LOOP;
 END $$;
+
+ALTER TABLE bot_policies
+ ADD COLUMN IF NOT EXISTS workspace_seeded boolean NOT NULL DEFAULT false;
+
+CREATE TABLE IF NOT EXISTS bot_profiles (
+ id uuid PRIMARY KEY,
+ workspace_id text NOT NULL,
+ owner_member_id uuid NOT NULL REFERENCES members(id),
+ name text NOT NULL,
+ description text NOT NULL DEFAULT '',
+ avatar text NOT NULL DEFAULT 'robot',
+ preset_kind text NOT NULL DEFAULT 'custom' CHECK(preset_kind IN ('custom','crm')),
+ agent text NOT NULL DEFAULT 'codex',
+ model text NOT NULL DEFAULT '',
+ reasoning_effort text NOT NULL DEFAULT 'medium' CHECK(reasoning_effort IN ('low','medium','high')),
+ paused boolean NOT NULL DEFAULT false,
+ soul text NOT NULL DEFAULT '',
+ memory text NOT NULL DEFAULT '',
+ enabled_mcps jsonb NOT NULL DEFAULT '[]',
+ capabilities jsonb NOT NULL DEFAULT '{"crmSync":false,"orderPrefill":false}',
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS bot_profiles_owner_idx ON bot_profiles(workspace_id,owner_member_id,created_at);
+
+CREATE TABLE IF NOT EXISTS bot_chats (
+ id uuid PRIMARY KEY,
+ workspace_id text NOT NULL,
+ owner_member_id uuid NOT NULL REFERENCES members(id),
+ bot_id uuid NOT NULL REFERENCES bot_profiles(id) ON DELETE CASCADE,
+ title text NOT NULL,
+ is_home boolean NOT NULL DEFAULT false,
+ codex_thread_id text,
+ last_message_preview text NOT NULL DEFAULT '',
+ last_message_at timestamptz,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS bot_chats_bot_idx ON bot_chats(workspace_id,owner_member_id,bot_id,is_home DESC,created_at);
+
+CREATE TABLE IF NOT EXISTS bot_chat_messages (
+ id uuid PRIMARY KEY,
+ workspace_id text NOT NULL,
+ owner_member_id uuid NOT NULL REFERENCES members(id),
+ bot_id uuid NOT NULL REFERENCES bot_profiles(id) ON DELETE CASCADE,
+ chat_id uuid NOT NULL REFERENCES bot_chats(id) ON DELETE CASCADE,
+ role text NOT NULL CHECK(role IN ('user','assistant','system')),
+ content text NOT NULL,
+ status text NOT NULL DEFAULT 'done' CHECK(status IN ('done','error','cancelled')),
+ created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS bot_chat_messages_chat_idx ON bot_chat_messages(workspace_id,owner_member_id,chat_id,created_at);
+
+CREATE TABLE IF NOT EXISTS bot_automations (
+ id uuid PRIMARY KEY,
+ workspace_id text NOT NULL,
+ owner_member_id uuid NOT NULL REFERENCES members(id),
+ bot_id uuid NOT NULL REFERENCES bot_profiles(id) ON DELETE CASCADE,
+ name text NOT NULL,
+ prompt text NOT NULL DEFAULT '',
+ kind text NOT NULL DEFAULT 'custom_prompt' CHECK(kind IN ('crm_daily','custom_prompt')),
+ schedule_kind text NOT NULL DEFAULT 'daily' CHECK(schedule_kind IN ('daily','manual')),
+ local_time text NOT NULL DEFAULT '12:00',
+ enabled boolean NOT NULL DEFAULT false,
+ last_run_at timestamptz,
+ last_status text NOT NULL DEFAULT '',
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS bot_automations_bot_idx ON bot_automations(workspace_id,owner_member_id,bot_id,created_at);

@@ -28,20 +28,19 @@ test('no preview component starts a translation by itself', () => {
  assert.ok(starts.length > 0 && starts.every(s => /onClick=\{\(\)=>$/.test(s)), 'every start of a translation is a click');
 });
 
-test('saving backup settings locks both inputs and clears only the submitted drafts', () => {
- const settings = readFileSync(new URL('./TranslationPreview.tsx', import.meta.url), 'utf8').split('export function TranslationSettings()')[1];
- for (const field of ['key', 'version']) {
-  assert.match(settings, new RegExp(`<input[^>]*disabled=\\{saving\\}[^>]*value=\\{${field}\\}`));
+test('saving unified translation API settings locks inputs and clears only the submitted key draft', () => {
+ const settings = readFileSync(new URL('../bots/ProviderAccountsSettings.tsx', import.meta.url), 'utf8');
+ for (const field of ['baseUrl', 'apiKey', 'model']) {
+  assert.match(settings, new RegExp(`disabled=\\{lockTranslationInputs\\}[\\s\\S]{0,80}value=\\{${field}\\}`));
  }
- assert.match(settings, /setKey\(current=>clearSavedDraft\(current,submittedKey\)\)/);
- assert.match(settings, /setVersion\(current=>clearSavedDraft\(current,submittedVersion\)\)/);
+ assert.match(settings, /setApiKey\(current => clearSavedDraft\(current, submittedKey\)\)/);
  assert.equal(clearSavedDraft(' key used for this save ', ' key used for this save '), '');
  assert.equal(clearSavedDraft('new key', 'old key'), 'new key');
  assert.equal(clearSavedDraft('new model', ''), 'new model');
 });
 
 test('saving a translation locks both editors and their save and cancel controls', () => {
- const preview = readFileSync(new URL('./TranslationPreview.tsx', import.meta.url), 'utf8').split('export function TranslationSettings()')[0];
+ const preview = readFileSync(new URL('./TranslationPreview.tsx', import.meta.url), 'utf8');
  const editors = [...preview.matchAll(/<(?:AutoTextarea|textarea)[^>]*aria-label=\{[^>]*译文：[^>]+/g)];
  assert.equal(editors.length, 2);
  assert.ok(editors.every(([editor]) => editor.includes('disabled={saving}')));

@@ -63,7 +63,7 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         assert.deepEqual((await c.query("SELECT origin,status FROM crm_extraction_jobs")).rows,
           [{ origin: "legacy", status: "completed" }]);
       });
-      assert.equal((await db.query("SELECT count(*)::int n FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'bot_%'")).rows[0].n, 2);
+      assert.equal((await db.query("SELECT count(*)::int n FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'bot_%'")).rows[0].n, 6);
       t.diagnostic((await db.query("SHOW server_version")).rows[0].server_version);
     });
     type Headers = Record<string, string>;
@@ -563,6 +563,87 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       assert.equal((await call(r3.root, web)).data.completedCount, 1);
       await call("/bots/me/policy", web, { expectedVersion: (await getMe()).policy.version, attachmentMode: "off" }, 200, "PATCH");
       await call("/bots/devices/" + D["X-Bot-Device-Id"], web, {}, 200, "DELETE");
+    });
+
+    await t.test("Orca-aligned custom Bots workspace: seed example, CRUD, multi-chats, messages, automations and member isolation", async () => {
+      // First load auto-seeds 1 editable example Bot (CRM 助手) + homeChat + 1 daily automation
+      const ws1 = (await call("/bots/workspace", web)).data;
+      assert.equal(ws1.bots.length, 1);
+      assert.equal(ws1.bots[0].name, "CRM 助手");
+      assert.equal(ws1.chats.length, 1);
+      assert.equal(ws1.chats[0].isHome, true);
+      assert.equal(ws1.automations.length, 1);
+      assert.equal(ws1.automations[0].kind, "crm_daily");
+
+      // Rename example bot & edit soul/memory/MCPs
+      const edited = (await call("/bots/profiles/" + ws1.bots[0].id, web, {
+        name: "我的外贸助手",
+        soul: "回答简洁",
+        memory: "默认 FOB 青岛",
+        enabledMcpIds: ["mcp-1"],
+      }, 200, "PATCH")).data;
+      assert.equal(edited.name, "我的外贸助手");
+      assert.equal(edited.soul, "回答简洁");
+      assert.deepEqual(edited.enabledMcpIds, ["mcp-1"]);
+
+      // Create second custom bot
+      const created = (await call("/bots/profiles", web, {
+        name: "报价顾问",
+        description: "帮我检查英文邮件",
+        avatar: "briefcase",
+      }, 200, "POST")).data;
+      assert.equal(created.bot.name, "报价顾问");
+      assert.equal(created.homeChat.isHome, true);
+
+      // Multi-chat & messages + codexThreadId persistence
+      const secondChat = (await call(`/bots/profiles/${created.bot.id}/chats`, web, { title: "客户A邮件" }, 200, "POST")).data;
+      assert.equal(secondChat.isHome, false);
+      const userMsg = (await call(`/bots/chats/${secondChat.id}/messages`, web, {
+        role: "user",
+        content: "帮我写一封催单邮件",
+      }, 200, "POST")).data;
+      assert.equal(userMsg.message.role, "user");
+      const assistantMsg = (await call(`/bots/chats/${secondChat.id}/messages`, web, {
+        role: "assistant",
+        content: "Dear buyer...",
+        codexThreadId: "thread-abc-123",
+      }, 200, "POST")).data;
+      assert.equal(assistantMsg.chat.codexThreadId, "thread-abc-123");
+      const msgs = (await call(`/bots/chats/${secondChat.id}/messages`, web)).data.messages;
+      assert.equal(msgs.length, 2);
+
+      // Automations CRUD
+      const auto = (await call(`/bots/profiles/${created.bot.id}/automations`, web, {
+        name: "午间整理",
+        prompt: "汇总今日报价要点",
+        scheduleKind: "daily",
+        localTime: "12:30",
+        enabled: true,
+      }, 200, "POST")).data;
+      assert.equal(auto.name, "午间整理");
+      const autoUpdated = (await call(`/bots/automations/${auto.id}`, web, {
+        enabled: false,
+        markRun: true,
+        lastStatus: "已完成",
+      }, 200, "PATCH")).data;
+      assert.equal(autoUpdated.enabled, false);
+      assert.ok(autoUpdated.lastRunAt);
+
+      // Cross-member isolation: admin cannot read or mutate user's bots/chats/messages/automations
+      await call(`/bots/profiles/${created.bot.id}`, privileged, { name: "stolen" }, 404, "PATCH");
+      await call(`/bots/chats/${secondChat.id}/messages`, privileged, undefined, 404, "GET");
+      await call(`/bots/automations/${auto.id}`, privileged, {}, 404, "DELETE");
+
+      // Delete non-home chat, clear home chat, delete custom bot
+      await call(`/bots/chats/${secondChat.id}`, web, {}, 200, "DELETE");
+      await call(`/bots/chats/${created.homeChat.id}`, web, {}, 200, "DELETE");
+      await call(`/bots/automations/${auto.id}`, web, {}, 200, "DELETE");
+      await call(`/bots/profiles/${created.bot.id}`, web, {}, 200, "DELETE");
+
+      // Deleting the last bot must NOT re-seed on next /workspace call
+      await call(`/bots/profiles/${ws1.bots[0].id}`, web, {}, 200, "DELETE");
+      const wsEmpty = (await call("/bots/workspace", web)).data;
+      assert.equal(wsEmpty.bots.length, 0);
     });
   } finally {
     await app.close();
