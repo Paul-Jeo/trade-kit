@@ -65,7 +65,7 @@ test('PDF cache fingerprint covers rendering dependencies', async () => {
   }
 });
 
-const frontendFeatures = new Set(['orders', 'crm', 'templates', 'overview', 'products', 'glossary', 'settings', 'share', 'chat']);
+const frontendFeatures = new Set(['orders', 'crm', 'templates', 'overview', 'products', 'glossary', 'settings', 'share', 'chat', 'bots']);
 const layerRank = {core: 0, shared: 1, feature: 2, app: 3};
 const isTestOrFixture = file => /\.(?:test|fixture)\.tsx?$/.test(file);
 

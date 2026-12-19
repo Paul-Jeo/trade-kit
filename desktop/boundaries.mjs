@@ -1,4 +1,6 @@
 import {createHash, X509Certificate} from 'node:crypto';
+import {lstatSync, mkdirSync, realpathSync} from 'node:fs';
+import {isAbsolute, join, relative, resolve} from 'node:path';
 import {isSameOriginUrl, normalizeCertFingerprint} from '../src/chat-desktop-bridge.ts';
 
 export const waOrigin = 'https://web.whatsapp.com';
@@ -77,6 +79,31 @@ export function memberNamespace({origin, workspaceId, memberId}) {
 export function scopedPartitionForSlot(identity, slot, platform = 'whatsapp') {
   const legacy = partitionForSlot(slot, platform);
   return legacy.slice(0, -slot.length) + memberNamespace(identity) + '-' + slot;
+}
+
+export function botPartitionKey(identity) {
+  return 'member-' + memberNamespace(identity);
+}
+
+export function botPath(root, name) {
+  if (!isAbsolute(root) || !/^\.?[a-z0-9_][a-z0-9._-]*$/i.test(name) || name.endsWith('.')) {
+    throw new Error('本机隔离路径无效');
+  }
+  const path = join(root, name);
+  for (const entry of [root, path]) {
+    const stat = lstatSync(entry, {throwIfNoEntry: false});
+    if (!stat && entry === path) continue;
+    if (!stat || stat.isSymbolicLink() || (entry === root && !stat.isDirectory())
+      || relative(resolve(entry), realpathSync.native(entry)) !== '') throw new Error('本机隔离目录不可用');
+  }
+  return path;
+}
+
+export function botDirectory(root, name) {
+  const path = botPath(root, name);
+  if (!lstatSync(path, {throwIfNoEntry: false})) mkdirSync(path, {mode: 0o700});
+  if (!lstatSync(botPath(root, name)).isDirectory()) throw new Error('本机隔离目录不可用');
+  return path;
 }
 
 export function verifyPinnedCertificate({hostname, certificate, pinnedHost, pinnedSha256}) {

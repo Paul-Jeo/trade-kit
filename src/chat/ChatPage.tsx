@@ -1,11 +1,12 @@
 import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import {useSearchParams} from 'react-router-dom';
+import {Link, useSearchParams} from 'react-router-dom';
 import {
   ArrowClockwise,
   ArrowLeft,
   ArrowRight,
   ChatCircleText,
   DownloadSimple,
+  FileText,
   LinkSimple,
   MagnifyingGlass,
   Moon,
@@ -38,6 +39,8 @@ import {useSession} from '../shared/Accounts';
 import {useCompany} from '../shared/current-company';
 import {usePresentationMode} from '../shared/presentation-mode';
 import {useStore} from '../shared/store-context';
+import {botDesktopClient} from '../shared/bot-desktop-client';
+import {dispatchBotsInvalidate, generateBotOperationId} from '../shared/bots-client';
 import {Btn, Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {ChatLeftRail} from './ChatLeftRail';
@@ -294,6 +297,9 @@ function ReminderBar({account, hasEnabledAccount, platform, scope, refresh, nowM
               {item.status === 'draft_ready' ? (
                 <>
                   <span dir="auto" lang={item.draftLang}>{item.draftText}</span>
+                  {item.draftZhReference && (
+                    <span className="chat-reminder-zh-ref">中文对照（模板原文）：{item.draftZhReference}</span>
+                  )}
                   <span>仅填入输入框，需本人核对后发送</span>
                   <Btn quiet disabled={busy} onClick={() => void run(() => onFill(item))}>填入草稿</Btn>
                 </>
@@ -420,6 +426,13 @@ export function ChatPage() {
   const [customerContextTick, setCustomerContextTick] = useState(0);
   const [quickCreatedCustomers, setQuickCreatedCustomers] = useState<Customer[]>([]);
   const [suggestionDraftStore, setSuggestionDraftStore] = useState<SuggestionDraftStore>({});
+  const [prefillBusyThreadId, setPrefillBusyThreadId] = useState<string | null>(null);
+  const [prefillNotice, setPrefillNotice] = useState<{
+    threadId: string;
+    message: string;
+    runId?: string;
+    kind: 'info' | 'ok' | 'error';
+  } | null>(null);
   const [quickCustomerDraftStore, setQuickCustomerDraftStore] = useState<QuickCustomerDraftStore>({});
   const [bindingRefresh, setBindingRefresh] = useState<{
     threadId: string;
@@ -721,6 +734,8 @@ export function ChatPage() {
     };
     handledDraftConflictsRef.current.clear();
     lastStaleContextRetryVersionRef.current = 0;
+    setPrefillBusyThreadId(null);
+    setPrefillNotice(null);
   }, [sessionScopeKey]);
 
   function notifyLayoutCommitWaiters(event: {epoch: number; visible: boolean; ok: boolean}) {
@@ -2984,6 +2999,60 @@ export function ChatPage() {
     : null;
   const activeTitle = activeThread ? threadDisplayTitle(activeThread) : '';
   const activeTranslateMs = activeDraftKey ? (translateLatencyByKey[activeDraftKey] ?? null) : null;
+  const canRequestOrderPrefill = Boolean(
+    !openAccess &&
+    !clientMode &&
+    activeThread &&
+    !activeThread.isGroup &&
+    activeLinkedCustomer,
+  );
+  const activePrefillNotice =
+    activeThread && prefillNotice?.threadId === activeThread.id ? prefillNotice : null;
+
+  async function handleTriggerOrderPrefill() {
+    if (!canRequestOrderPrefill || !activeThread || prefillBusyThreadId) return;
+    if (!companyId) {
+      const msg = '请先选择当前公司后再发起单证预填。';
+      setPrefillNotice({threadId: activeThread.id, message: msg, kind: 'error'});
+      notify({text: msg, kind: 'error'});
+      return;
+    }
+    if (!botDesktopClient.isDesktopAvailable() || !botDesktopClient.hasSchedulerSupport()) {
+      const msg = '需电脑桌面端在线生成，可在 Bots 页查看已有预填。';
+      setPrefillNotice({threadId: activeThread.id, message: msg, kind: 'info'});
+      notify({text: msg, kind: 'info'});
+      return;
+    }
+    const targetThreadId = activeThread.id;
+    setPrefillBusyThreadId(targetThreadId);
+    setPrefillNotice(null);
+    try {
+      const res = await botDesktopClient.triggerOwnRun({
+        operationId: generateBotOperationId('prefill'),
+        kind: 'order_prefill',
+        threadId: targetThreadId,
+        companyId,
+      });
+      if (!res.ok) {
+        const msg = res.error || '未能发起单证预填，请稍后重试。';
+        setPrefillNotice({threadId: targetThreadId, message: msg, kind: 'error'});
+        notify({text: msg, kind: 'error'});
+        return;
+      }
+      dispatchBotsInvalidate('chat-order-prefill');
+      const msg = res.deduplicated
+        ? '该单聊已有单证预填任务，可在 Bots 页查看核对。'
+        : '已发起单证预填，生成后请前往核对页确认建单。';
+      setPrefillNotice({threadId: targetThreadId, message: msg, runId: res.runId, kind: 'ok'});
+      notify({text: msg, kind: 'success'});
+    } catch (err) {
+      const msg = readableError(err instanceof Error ? err.message : '', '未能发起单证预填，请稍后重试。');
+      setPrefillNotice({threadId: targetThreadId, message: msg, kind: 'error'});
+      notify({text: msg, kind: 'error'});
+    } finally {
+      setPrefillBusyThreadId(prev => (prev === targetThreadId ? null : prev));
+    }
+  }
 
   return (
     <section
@@ -3719,64 +3788,100 @@ export function ChatPage() {
             </>
           )}
 
-          <ChatRightPanel
-            platform={platform}
-            thread={activeThread}
-            accountWaJid={activeAccount?.waJid ?? desktopStatus?.waJid ?? ''}
-            accountLabel={activeAccount?.label ?? ''}
-            context={activeCustomerContext}
-            contextLoading={customerContextLoading}
-            contextError={customerContextError}
-            linkingCustomer={linkingCustomer}
-            canFillDesktopComposer={canFillDesktopComposer}
-            hasDesktopFillTarget={Boolean(liveFillTarget)}
-            usePrimaryGenerateBtn={isLiveMode && translateBarCollapsed}
-            quickCustomerDraft={activeQuickCustomerDraft}
-            suggestionDraft={activeSuggestionDraft}
-            targetLang={activeSuggestionTargetLang}
-            showTranslations={showTranslations}
-            chatPrefs={chatPrefs}
-            lastTranslateMs={activeTranslateMs}
-            nowMs={nowMs}
-            refreshingBinding={activeBindingRefresh?.status === 'loading'}
-            bindingRefreshError={
-              activeBindingRefresh?.status === 'failed' ? activeBindingRefresh.error : ''
-            }
-            isLiveMode={isLiveMode}
-            liveActiveChat={desktopActiveChat}
-            liveSyncStatus={desktopStatus}
-            refreshingLiveSync={desktopBusyAction === 'refresh'}
-            onToggleShowTranslations={() => setShowTranslations(prev => !prev)}
-            onUpdateChatPrefs={updateChatPrefs}
-            onRefreshLiveSync={hasDesktopBridge ? () => void handleRefreshDesktopSync() : undefined}
-            onFillDesktopComposer={isLiveMode ? handleFillSuggestionComposer : undefined}
-            onFillQuickReply={isLiveMode ? handleFillQuickReplyComposer : undefined}
-            onRetryContext={() => setCustomerContextTick(tick => tick + 1)}
-            onRetryBindingRefresh={() => {
-              if (activeThread) startBindingRefreshForThread(activeThread.id);
-            }}
-            onOpenLinkModal={openLinkModal}
-            onQuickLinkCandidate={(targetThreadId, customerId) =>
-              void handleLinkCustomer(targetThreadId, customerId, false)
-            }
-            onUnlinkCustomer={targetThreadId => void handleLinkCustomer(targetThreadId, null, false)}
-            onOpenQuickCustomer={handleOpenQuickCustomer}
-            onCloseQuickCustomer={handleCloseQuickCustomer}
-            onQuickCustomerChange={handleQuickCustomerChange}
-            onSubmitQuickCustomer={targetThreadId => void handleSubmitQuickCustomer(targetThreadId)}
-            onIntentChange={handleSuggestionIntentChange}
-            onTargetLangChange={handleSuggestionTargetLangChange}
-            onSelectSuggestion={handleSelectSuggestion}
-            onGenerateSuggestions={(targetThreadId, lang, options) =>
-              void handleGenerateSuggestions(targetThreadId, lang, options)
-            }
-            onCancelGenerate={handleCancelGenerateSuggestions}
-            onAdoptSuggestion={(suggestionId, index, isStillCurrent) =>
-              void handleAdoptSuggestion(suggestionId, index, isStillCurrent)
-            }
-            onBackToConvo={() => switchNarrowPanel(false)}
-            onNotify={notify}
-          />
+          <div className="chat-right-col">
+            <ChatRightPanel
+              platform={platform}
+              thread={activeThread}
+              accountWaJid={activeAccount?.waJid ?? desktopStatus?.waJid ?? ''}
+              accountLabel={activeAccount?.label ?? ''}
+              context={activeCustomerContext}
+              contextLoading={customerContextLoading}
+              contextError={customerContextError}
+              linkingCustomer={linkingCustomer}
+              canFillDesktopComposer={canFillDesktopComposer}
+              hasDesktopFillTarget={Boolean(liveFillTarget)}
+              usePrimaryGenerateBtn={isLiveMode && translateBarCollapsed}
+              quickCustomerDraft={activeQuickCustomerDraft}
+              suggestionDraft={activeSuggestionDraft}
+              targetLang={activeSuggestionTargetLang}
+              showTranslations={showTranslations}
+              chatPrefs={chatPrefs}
+              lastTranslateMs={activeTranslateMs}
+              nowMs={nowMs}
+              refreshingBinding={activeBindingRefresh?.status === 'loading'}
+              bindingRefreshError={
+                activeBindingRefresh?.status === 'failed' ? activeBindingRefresh.error : ''
+              }
+              isLiveMode={isLiveMode}
+              liveActiveChat={desktopActiveChat}
+              liveSyncStatus={desktopStatus}
+              refreshingLiveSync={desktopBusyAction === 'refresh'}
+              onToggleShowTranslations={() => setShowTranslations(prev => !prev)}
+              onUpdateChatPrefs={updateChatPrefs}
+              onRefreshLiveSync={hasDesktopBridge ? () => void handleRefreshDesktopSync() : undefined}
+              onFillDesktopComposer={isLiveMode ? handleFillSuggestionComposer : undefined}
+              onFillQuickReply={isLiveMode ? handleFillQuickReplyComposer : undefined}
+              onRetryContext={() => setCustomerContextTick(tick => tick + 1)}
+              onRetryBindingRefresh={() => {
+                if (activeThread) startBindingRefreshForThread(activeThread.id);
+              }}
+              onOpenLinkModal={openLinkModal}
+              onQuickLinkCandidate={(targetThreadId, customerId) =>
+                void handleLinkCustomer(targetThreadId, customerId, false)
+              }
+              onUnlinkCustomer={targetThreadId => void handleLinkCustomer(targetThreadId, null, false)}
+              onOpenQuickCustomer={handleOpenQuickCustomer}
+              onCloseQuickCustomer={handleCloseQuickCustomer}
+              onQuickCustomerChange={handleQuickCustomerChange}
+              onSubmitQuickCustomer={targetThreadId => void handleSubmitQuickCustomer(targetThreadId)}
+              onIntentChange={handleSuggestionIntentChange}
+              onTargetLangChange={handleSuggestionTargetLangChange}
+              onSelectSuggestion={handleSelectSuggestion}
+              onGenerateSuggestions={(targetThreadId, lang, options) =>
+                void handleGenerateSuggestions(targetThreadId, lang, options)
+              }
+              onCancelGenerate={handleCancelGenerateSuggestions}
+              onAdoptSuggestion={(suggestionId, index, isStillCurrent) =>
+                void handleAdoptSuggestion(suggestionId, index, isStillCurrent)
+              }
+              onBackToConvo={() => switchNarrowPanel(false)}
+              onNotify={notify}
+            />
+            {canRequestOrderPrefill && activeThread && (
+              <div className="chat-prefill-bar" aria-label="单证预填快捷操作">
+                <Btn
+                  className="chat-prefill-btn"
+                  disabled={prefillBusyThreadId === activeThread.id}
+                  onClick={() => void handleTriggerOrderPrefill()}
+                >
+                  <FileText size={14} weight="regular" aria-hidden="true"/>
+                  <span>
+                    {prefillBusyThreadId === activeThread.id ? '正在发起预填…' : '生成单证预填'}
+                  </span>
+                </Btn>
+                {activePrefillNotice && (
+                  <div
+                    className={`chat-prefill-feedback is-${activePrefillNotice.kind}`}
+                    role={activePrefillNotice.kind === 'error' ? 'alert' : 'status'}
+                  >
+                    <span>{activePrefillNotice.message}</span>
+                    <div className="chat-prefill-feedback-links">
+                      {activePrefillNotice.runId ? (
+                        <Link
+                          className="bots-text-link"
+                          to={`/bots/prefill/${encodeURIComponent(activePrefillNotice.runId)}`}
+                        >
+                          打开核对页
+                        </Link>
+                      ) : (
+                        <Link className="bots-text-link" to="/bots">前往 Bots 查看</Link>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 

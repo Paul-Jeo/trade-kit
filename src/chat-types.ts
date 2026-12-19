@@ -140,6 +140,8 @@ export type ChatReminder = {
   draftText: string;
   draftLang: string;
   draftSource: string;
+  draftZhReference?: string;
+  draftZhSource?: "template_reference" | "";
 };
 
 export type ChatSyncMedia = {

@@ -1,6 +1,7 @@
 import {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import type {CrmActionReceipt} from '../crm-domain';
 import {useSession} from './Accounts';
+import {BOTS_INVALIDATE_EVENT, dispatchBotsInvalidate} from './bots-client';
 import {
   CrmRequestError, executeCrmActions, fetchCrmSnapshot, runCrmMigration,
   type CrmClientActionRequest, type CrmMigrationResult, type CrmSnapshot,
@@ -175,10 +176,26 @@ export function CrmProvider({children, ready}: {children: ReactNode; ready: bool
     };
   }, []);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onBotsInvalidate = (event: Event) => {
+      const detail = event instanceof CustomEvent ? (event.detail as {source?: string} | null) : null;
+      if (detail?.source === 'crm-store') return;
+      if (clientMode || isClientModeActive()) return;
+      needsRevalidateRef.current = true;
+      if (consumersCountRef.current > 0 && ready) {
+        void refresh();
+      }
+    };
+    window.addEventListener(BOTS_INVALIDATE_EVENT, onBotsInvalidate);
+    return () => window.removeEventListener(BOTS_INVALIDATE_EVENT, onBotsInvalidate);
+  }, [clientMode, ready, refresh]);
+
   const execute = useCallback(async (request: CrmClientActionRequest, customerId?: string): Promise<CrmActionReceipt> => {
     const receipt = await trackRequest(signal => executeCrmActions(request, customerId, signal));
     if (mountedRef.current && !isClientModeActive()) {
       setEventsRevision(v => v + 1);
+      dispatchBotsInvalidate('crm-store');
       await refresh();
     }
     return receipt;

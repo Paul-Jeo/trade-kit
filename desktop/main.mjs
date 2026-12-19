@@ -14,6 +14,8 @@ import {LocalQueue, chatClient, readSession} from './local-queue.mjs';
 import {runWhatsApp} from './wa-adapter.mjs';
 import {runZalo} from './zalo-adapter.mjs';
 import {runMeta} from './meta-adapter.mjs';
+import {BotScheduler} from './bot-scheduler.mjs';
+import {BotBusyError, cleanBotRuns, CodexRunner} from './bot-runner.mjs';
 
 function runPlatform(ctx, action, data) {
   if (ctx.platform === 'meta') return runMeta(ctx.page, action, data);
@@ -315,7 +317,8 @@ function emptyStatus(slot, slots, platform) {
   };
 }
 
-export async function start({app, session, BrowserWindow, WebContentsView, ipcMain, dialog}, config = loadConfig()) {
+export async function start({app, session, BrowserWindow, WebContentsView, ipcMain, dialog, powerMonitor, safeStorage},
+  config = loadConfig(), createRunner = options => new CodexRunner(options)) {
   await app.whenReady();
   const root = app.getPath('userData');
   const prefsFile = join(root, 'ui-prefs.json');
@@ -334,6 +337,19 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
   let metaUrls = {};
   let identity = null;
   let generation = 0;
+  let botGeneration = 0, bot, scheduler;
+  const powerBlocks = new Set();
+  if (existsSync(join(root, 'bot-runs'))) {
+    try { await cleanBotRuns(root); }
+    catch { powerBlocks.add('cleanup'); }
+  }
+  function resetBot(reason) {
+    botGeneration++;
+    scheduler?.dispose(reason);
+    scheduler = null;
+    bot?.dispose();
+    bot = null;
+  }
   let switchSeq = 0;
   const creating = new Map();
   let prewarmTimer, probeTimer, probing;
@@ -376,6 +392,22 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     webPreferences: {...securePreferences, session: tradeKitSession, preload: join(import.meta.dirname, 'preload.cjs')},
   });
   const shell = win.webContents;
+  tradeKitSession.webRequest.onCompleted?.(({statusCode, url}) => {
+    if ([401, 403].includes(statusCode) && isSameOriginUrl(url, config.tradeKitOrigin) && new URL(url).pathname.startsWith('/api/')) {
+      resetBot();
+    }
+  });
+  const powerListeners = ['suspend', 'resume', 'lock-screen', 'unlock-screen'].map(event => {
+    const listener = () => {
+      if (event === 'resume') powerBlocks.delete('suspend');
+      else if (event === 'unlock-screen') powerBlocks.delete('lock-screen');
+      else powerBlocks.add(event);
+      resetBot('sleeping');
+      if (!powerBlocks.size && identity) void authenticated(ensureRunner).catch(() => {});
+    };
+    powerMonitor?.on(event, listener);
+    return [event, listener];
+  });
   guardPage(shell, config.tradeKitOrigin, () => win.isVisible());
   let current;
   let suspended = false;
@@ -396,6 +428,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
   }
 
   function resetSession() {
+    resetBot();
     generation++;
     switchSeq++;
     clearTimeout(prewarmTimer);
@@ -432,6 +465,18 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     if (generation !== expected || win.isDestroyed()) throw new Error('工作台登录已变更');
   }
 
+  function ensureRunner() {
+    if (!identity || powerBlocks.size || win.isDestroyed()) throw new Error('本机智能体不可用');
+    if (bot) return;
+    const expected = botGeneration;
+    const send = (channel, data) => {
+      if (expected === botGeneration && !win.isDestroyed()) broadcast(channel, data);
+    };
+    bot = createRunner({root, identity, storage: safeStorage, generation: expected, send});
+    scheduler = new BotScheduler({runner: bot, session: tradeKitSession, origin: config.tradeKitOrigin, send,
+      verify: () => verifySession(identity?.generation)});
+  }
+
   function verifySession(expected = generation) {
     checkGeneration(expected);
     if (verifying) return verifying;
@@ -443,6 +488,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       if (!identity) {
         loadSlots(next);
         identity = next;
+        if (!powerBlocks.size && existsSync(join(root, 'bots'))) ensureRunner();
       }
       return identity;
     }).catch(error => {
@@ -1293,6 +1339,28 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       resetSession();
     },
   };
+  const schedulerMethods = ['bindServerDevice', 'savePolicyWithDevice', 'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused'];
+  for (const method of ['getStatus', 'checkCli', 'setDefaultEffort', 'startSmokeTest', 'cancelRun', 'revokeDevice', ...schedulerMethods]) {
+    const name = 'bot' + method[0].toUpperCase() + method.slice(1);
+    handlers[name] = async value => {
+      const expected = botGeneration;
+      const valid = () => expected === botGeneration && !powerBlocks.size && !win.isDestroyed();
+      try {
+        return await authenticated(async () => {
+          if (!valid()) throw new Error();
+          ensureRunner();
+          if (method === 'revokeDevice') scheduler.stop('cancelled');
+          const target = schedulerMethods.includes(method) ? scheduler : bot;
+          const result = await target[method](value);
+          if (!valid()) throw new Error();
+          return result;
+        });
+      } catch (error) {
+        if (error instanceof BotBusyError) throw error;
+        throw new Error('本机智能体不可用，请检查登录和设备状态后重试');
+      }
+    };
+  }
   for (const [name, action] of Object.entries(actions)) {
     handlers[name] = value => {
       if (name === 'setWhatsAppLayout') {
@@ -1343,11 +1411,14 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     }
   });
   win.once('closed', () => {
+    for (const [event, listener] of powerListeners) powerMonitor?.removeListener(event, listener);
+    tradeKitSession.webRequest.onCompleted?.(null);
     tradeKitSession.cookies?.removeListener('changed', cookieChanged);
     resetSession();
     app.quit();
   });
   await shell.loadURL(config.serverUrl);
+  if (existsSync(join(root, 'bots'))) void authenticated(ensureRunner).catch(() => {});
 }
 
 if (process.versions.electron) {

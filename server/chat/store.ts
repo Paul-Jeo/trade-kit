@@ -94,7 +94,8 @@ export async function changeStatus(user: User, id: string, status: "active" | "d
   return accountTransaction(id, async c => {
     const previous = await c.query<{ member_id: string }>(
       "SELECT member_id FROM wa_accounts WHERE workspace_id=$1 AND id=$2 FOR UPDATE", [workspaceId, id]);
-    const updated = await c.query(`UPDATE wa_accounts a SET status=$3,member_id=COALESCE($4,member_id),updated_at=now()
+    const updated = await c.query(`UPDATE wa_accounts a SET status=$3,member_id=COALESCE($4,member_id),updated_at=now(),
+      acl_epoch=acl_epoch+CASE WHEN status<>$3 OR member_id<>COALESCE($4,member_id) THEN 1 ELSE 0 END
       WHERE workspace_id=$1 AND id=$2 AND ($4::uuid IS NULL OR EXISTS(
         SELECT 1 FROM members WHERE workspace_id=$1 AND id=$4))`, [workspaceId, id, status, memberId]);
     if (!updated.rowCount) throw new ApiError(404, "找不到账号或成员");
@@ -311,7 +312,8 @@ async function insertMedia(c: PoolClient, account: string, messages: { id: strin
 async function refreshThreads(c: PoolClient, changed: Map<string, number>, outgoing: Map<string, number>) {
   if (!changed.size) return;
   await c.query(`UPDATE chat_threads t SET message_count=t.message_count+k.inserted,updated_at=now(),
-    activity_epoch=t.activity_epoch+k.sent,
+    activity_epoch=t.activity_epoch+k.sent,source_rev=t.source_rev+1,
+    dirty_since=CASE WHEN NOT t.is_group AND t.customer_id IS NOT NULL THEN COALESCE(t.dirty_since,now()) END,retry_at=NULL,
     last_message_at=latest.sent_at,last_direction=latest.direction,
     last_preview=CASE WHEN latest.deleted_at IS NULL THEN left(latest.body_text,200) ELSE '[已撤回]' END,
     needs_reply=COALESCE((SELECT direction='in' FROM chat_messages
@@ -470,7 +472,9 @@ export async function linkCustomer(user: User, id: string, customerId: string | 
     const t = await lockedThread(c, user, id, "update");
     const library = await customers(c);
     if (customerId !== null && !library.byId.has(customerId)) throw new ApiError(400, "该客户不存在或已停用");
-    await c.query("UPDATE chat_threads SET customer_id=$2,updated_at=now() WHERE id=$1", [id, customerId]);
+    await c.query(`UPDATE chat_threads SET customer_id=$2,updated_at=now(),binding_epoch=binding_epoch+1,
+      source_rev=source_rev+1,dirty_since=CASE WHEN $2::text IS NOT NULL AND NOT is_group THEN COALESCE(dirty_since,now()) END,
+      retry_at=NULL WHERE id=$1 AND customer_id IS DISTINCT FROM $2`, [id, customerId]);
     return resolveCustomer({ ...t, customerId }, library);
   });
 }
@@ -533,12 +537,12 @@ export async function checkMedia(user: User, account: string, hash: string): Pro
 
 export async function findMedia(user: User, id: string, write: boolean, tx?: PoolClient) {
   const db = tx ?? store.pool;
-  const { rows } = await db.query<ChatMediaItem & { waAccountId: string }>(`SELECT ${mediaColumns},a.id AS "waAccountId"
+  const { rows } = await db.query<ChatMediaItem & { waAccountId: string; threadId: string }>(`SELECT ${mediaColumns},a.id AS "waAccountId",t.id AS "threadId"
     FROM chat_media f JOIN chat_messages m ON m.id=f.message_id AND m.wa_account_id=f.wa_account_id AND m.workspace_id=f.workspace_id
     JOIN chat_threads t ON t.id=m.thread_id AND t.wa_account_id=m.wa_account_id AND t.workspace_id=m.workspace_id
     JOIN wa_accounts a ON a.id=t.wa_account_id AND a.workspace_id=t.workspace_id
     WHERE f.workspace_id=$1 AND f.id=$2 AND ($3::uuid IS NULL OR (a.member_id=$3 AND a.status='active'))
-    ${tx ? "FOR SHARE OF a FOR UPDATE OF f" : ""}`,
+    ${tx ? "FOR UPDATE OF f" : ""}`,
     [workspaceId, id, write ? user.id : accountOwner(user)]);
   const media = rows[0];
   if (!media) throw new ApiError(404, "找不到附件");
@@ -556,7 +560,9 @@ export async function saveMedia(user: User, id: string, hash: string, upload?: {
   const target = await uploadTarget(user, id, hash);
   return accountTransaction(target.waAccountId, async c => {
     // Uploads stream outside the transaction. Recheck ownership under lock before attaching the file.
+    await lockedThread(c, { ...user, role: "member" }, target.threadId, "update");
     const current = await uploadTarget(user, id, hash, c);
+    if (current.threadId !== target.threadId || current.waAccountId !== target.waAccountId) throw denied();
     if (!upload) {
       const source = await c.query(`SELECT 1 FROM chat_media WHERE workspace_id=$1 AND wa_account_id=$2
         AND status='uploaded' AND sha256=$3 LIMIT 1`, [workspaceId, current.waAccountId, hash]);
@@ -567,6 +573,9 @@ export async function saveMedia(user: User, id: string, hash: string, upload?: {
     }
     const { rows } = await c.query<ChatMediaItem>(`UPDATE chat_media f SET sha256=$2,detected_mime=$3,
       size_bytes=$4,status='uploaded' WHERE id=$1 RETURNING ${mediaColumns}`, [id, hash, upload.mime, upload.sizeBytes]);
+    if (current.status !== "uploaded") await c.query(`UPDATE chat_threads SET source_rev=source_rev+1,retry_at=NULL,
+      dirty_since=CASE WHEN NOT is_group AND customer_id IS NOT NULL THEN COALESCE(dirty_since,now()) END
+      WHERE workspace_id=$1 AND wa_account_id=$2 AND id=$3`, [workspaceId, current.waAccountId, current.threadId]);
     return rows[0];
   });
 }

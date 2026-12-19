@@ -7,6 +7,7 @@ import {
 import { openAccess, type User } from "../auth.ts";
 import { ApiError } from "../api-error.ts";
 import { workspaceId } from "../store.ts";
+import { verifyLocalJob } from "./extraction/store.ts";
 import { denied, invalid } from "./validation.ts";
 
 const platform = `CASE WHEN a.wa_jid LIKE 'zalo:%' THEN 'zalo'
@@ -57,7 +58,7 @@ export async function chatSignals(c: PoolClient, user: User, now: string) {
 }
 
 type Suggestion = Pick<CrmAiSuggestion, "id" | "entityId" | "entityType" | "tagId"> & {
-  accountId: string | null; evidenceRefs: (CrmAiSuggestion["evidenceRefs"][number] | CrmAttachmentRef)[];
+  sourceJobId: string | null; accountId: string | null; evidenceRefs: (CrmAiSuggestion["evidenceRefs"][number] | CrmAttachmentRef)[];
 };
 type Thread = { id: string; accountId: string; customerId: string; inboundId: string | null };
 type ChatRef = Pick<CrmThreadSignal, "accountId" | "threadId" | "platform"> & {
@@ -81,7 +82,7 @@ export async function authorize(c: PoolClient, user: User, commands: CrmActionCo
   const suggestions = new Map<string, Suggestion>();
   if (suggestionIds.size) {
     const { rows } = await c.query<Suggestion>(`SELECT id,account_id AS "accountId",entity_id AS "entityId",
-      entity_type AS "entityType",tag_id AS "tagId",evidence_refs AS "evidenceRefs"
+      entity_type AS "entityType",tag_id AS "tagId",source_job_id AS "sourceJobId",evidence_refs AS "evidenceRefs"
       FROM crm_ai_suggestions WHERE workspace_id=$1 AND id=ANY($2)`, [workspaceId, [...suggestionIds]]);
     if (rows.length !== suggestionIds.size) denied();
     for (const s of rows) {
@@ -111,6 +112,9 @@ export async function authorize(c: PoolClient, user: User, commands: CrmActionCo
       if (!t?.customerId || t.accountId !== ref.accountId || route && route !== t.customerId ||
         ref.customerId && ref.customerId !== t.customerId ||
         !accounts.rows.some(a => a.id === ref.accountId && a.platform === ref.platform)) denied();
+    }
+    for (const s of suggestions.values()) {
+      if (s.sourceJobId) await verifyLocalJob(c, user, s.sourceJobId, lock);
     }
     const evidence = refs.filter(ref => ref.messageId && !ref.mediaId);
     if (evidence.length) {

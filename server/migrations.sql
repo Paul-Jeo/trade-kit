@@ -417,3 +417,141 @@ CREATE TABLE IF NOT EXISTS kb_import_runs (
  FOREIGN KEY(workspace_id,company_id) REFERENCES kb_companies(workspace_id,company_id)
 );
 CREATE INDEX IF NOT EXISTS kb_import_runs_company_idx ON kb_import_runs(workspace_id,company_id,created_at DESC);
+
+CREATE TABLE IF NOT EXISTS bot_policies (
+ workspace_id text NOT NULL, owner_member_id uuid NOT NULL REFERENCES members(id),
+ kind text NOT NULL CHECK(kind IN ('crm_daily')), enabled boolean NOT NULL DEFAULT false,
+ local_time text NOT NULL DEFAULT '12:00', time_zone text NOT NULL DEFAULT 'Asia/Shanghai',
+ next_due_at timestamptz, version integer NOT NULL DEFAULT 1 CHECK(version>0),
+ approved_accounts jsonb NOT NULL DEFAULT '[]', attachment_mode text NOT NULL DEFAULT 'off' CHECK(attachment_mode IN ('off','authorized')),
+ allowed_devices jsonb NOT NULL DEFAULT '[]', daily_cap integer NOT NULL DEFAULT 15 CHECK(daily_cap BETWEEN 1 AND 200),
+ updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(workspace_id,owner_member_id,kind)
+);
+CREATE INDEX IF NOT EXISTS bot_policies_due_idx ON bot_policies(workspace_id,next_due_at,owner_member_id)
+ WHERE enabled AND next_due_at IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS bot_runs (
+ workspace_id text NOT NULL, owner_member_id uuid NOT NULL, id uuid NOT NULL, kind text NOT NULL,
+ trigger text NOT NULL CHECK(trigger IN ('manual','scheduled')), slot_key text NOT NULL, policy_version integer NOT NULL,
+ scheduled_at timestamptz NOT NULL, cutoff_at timestamptz,
+ state text NOT NULL CHECK(state IN ('waiting_device','leased','retry_wait','completed','skipped_no_change','needs_review','failed','cancelled','expired')),
+ next_attempt_at timestamptz, lease_generation integer NOT NULL DEFAULT 0, lease_hash text, holder_device text,
+ session_binding text, lease_until timestamptz, attempts integer NOT NULL DEFAULT 0, step_seq integer NOT NULL DEFAULT 0,
+ last_step_receipt jsonb, target_thread_id uuid, operation_id text, request_hash text,
+ completed_count integer NOT NULL DEFAULT 0, skipped_count integer NOT NULL DEFAULT 0,
+ failed_count integer NOT NULL DEFAULT 0, remaining_count integer NOT NULL DEFAULT 0, terminal_reason text NOT NULL DEFAULT '',
+ last_heartbeat_at timestamptz, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+ completed_at timestamptz, PRIMARY KEY(workspace_id,owner_member_id,id), UNIQUE(workspace_id,owner_member_id,kind,slot_key),
+ FOREIGN KEY(workspace_id,owner_member_id,kind) REFERENCES bot_policies(workspace_id,owner_member_id,kind)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS bot_runs_one_leased_idx ON bot_runs(workspace_id,owner_member_id) WHERE state='leased';
+CREATE INDEX IF NOT EXISTS bot_runs_due_idx ON bot_runs(workspace_id,owner_member_id,next_attempt_at,scheduled_at)
+ WHERE state IN ('waiting_device','retry_wait');
+CREATE INDEX IF NOT EXISTS bot_runs_lease_idx ON bot_runs(workspace_id,lease_until) WHERE state='leased';
+
+ALTER TABLE wa_accounts ADD COLUMN IF NOT EXISTS acl_epoch bigint NOT NULL DEFAULT 1;
+ALTER TABLE chat_threads
+ ADD COLUMN IF NOT EXISTS binding_epoch bigint NOT NULL DEFAULT 1,
+ ADD COLUMN IF NOT EXISTS source_rev bigint NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS dirty_since timestamptz,
+ ADD COLUMN IF NOT EXISTS retry_at timestamptz;
+CREATE INDEX IF NOT EXISTS chat_threads_dirty_idx ON chat_threads(workspace_id,wa_account_id,dirty_since,id)
+ WHERE dirty_since IS NOT NULL AND NOT is_group AND customer_id IS NOT NULL;
+
+ALTER TABLE crm_extraction_jobs
+ ADD COLUMN IF NOT EXISTS run_id uuid,
+ ADD COLUMN IF NOT EXISTS owner_member_id uuid,
+ ADD COLUMN IF NOT EXISTS run_generation integer,
+ ADD COLUMN IF NOT EXISTS origin text NOT NULL DEFAULT 'legacy',
+ ADD COLUMN IF NOT EXISTS operation_id text,
+ ADD COLUMN IF NOT EXISTS request_hash text,
+ ADD COLUMN IF NOT EXISTS acl_epoch bigint,
+ ADD COLUMN IF NOT EXISTS binding_epoch bigint,
+ ADD COLUMN IF NOT EXISTS source_rev bigint,
+ ADD COLUMN IF NOT EXISTS context_digest text,
+ ADD COLUMN IF NOT EXISTS manifest jsonb,
+ ADD COLUMN IF NOT EXISTS expires_at timestamptz,
+ ADD COLUMN IF NOT EXISTS result_hash text,
+ ADD COLUMN IF NOT EXISTS receipt jsonb,
+ ADD COLUMN IF NOT EXISTS reason text NOT NULL DEFAULT '';
+ALTER TABLE crm_extraction_watermarks
+ ADD COLUMN IF NOT EXISTS checked_rev bigint NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS acl_epoch bigint NOT NULL DEFAULT 1;
+ALTER TABLE crm_ai_suggestions ADD COLUMN IF NOT EXISTS source_job_id text;
+DO $$
+DECLARE old_check text;
+BEGIN
+ FOR old_check IN SELECT conname FROM pg_constraint
+   WHERE conrelid='crm_extraction_jobs'::regclass AND contype='c'
+   AND conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid='crm_extraction_jobs'::regclass AND attname='status')]
+   AND pg_get_constraintdef(oid) NOT LIKE '%reserved%'
+ LOOP
+   EXECUTE format('ALTER TABLE crm_extraction_jobs DROP CONSTRAINT %I',old_check);
+ END LOOP;
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='crm_extraction_jobs'::regclass AND conname='crm_jobs_status_check') THEN
+   ALTER TABLE crm_extraction_jobs ADD CONSTRAINT crm_jobs_status_check
+    CHECK(status IN ('reserved','prepared','running','completed','failed','skipped_up_to_date'));
+ END IF;
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='crm_extraction_jobs'::regclass AND conname='crm_jobs_origin_check') THEN
+   ALTER TABLE crm_extraction_jobs ADD CONSTRAINT crm_jobs_origin_check
+    CHECK(origin IN ('legacy','server_manual','desktop_manual','desktop_scheduled')),
+    ADD CONSTRAINT crm_jobs_owner_check CHECK(origin IN ('legacy','server_manual') OR (run_id IS NOT NULL AND owner_member_id IS NOT NULL)),
+    ADD CONSTRAINT crm_jobs_run_fk FOREIGN KEY(workspace_id,owner_member_id,run_id) REFERENCES bot_runs(workspace_id,owner_member_id,id);
+ END IF;
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='crm_ai_suggestions'::regclass AND conname='crm_suggestions_job_fk') THEN
+   ALTER TABLE crm_ai_suggestions ADD CONSTRAINT crm_suggestions_job_fk
+    FOREIGN KEY(workspace_id,source_job_id) REFERENCES crm_extraction_jobs(workspace_id,id);
+ END IF;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS crm_extraction_jobs_active_thread_idx ON crm_extraction_jobs(workspace_id,account_id,thread_id)
+ WHERE status IN ('reserved','prepared','running');
+CREATE UNIQUE INDEX IF NOT EXISTS crm_extraction_jobs_op_idx ON crm_extraction_jobs(workspace_id,actor_id,operation_id)
+ WHERE operation_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS crm_extraction_jobs_run_idx ON crm_extraction_jobs(workspace_id,owner_member_id,run_id) WHERE run_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS crm_extraction_jobs_expiry_idx ON crm_extraction_jobs(workspace_id,expires_at)
+ WHERE status IN ('reserved','prepared','running');
+CREATE UNIQUE INDEX IF NOT EXISTS crm_ai_suggestions_job_dedupe_idx ON crm_ai_suggestions(workspace_id,source_job_id,dedupe_key)
+ WHERE source_job_id IS NOT NULL;
+
+-- Quick customer creation also binds a thread, without going through linkCustomer.
+CREATE OR REPLACE FUNCTION crm_thread_binding_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ NEW.binding_epoch := OLD.binding_epoch + 1;
+ NEW.source_rev := OLD.source_rev + 1;
+ NEW.dirty_since := CASE WHEN NEW.customer_id IS NOT NULL AND NOT NEW.is_group THEN COALESCE(OLD.dirty_since,now()) END;
+ NEW.retry_at := NULL;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER crm_thread_binding_changed BEFORE UPDATE OF customer_id ON chat_threads
+ FOR EACH ROW WHEN (OLD.customer_id IS DISTINCT FROM NEW.customer_id AND OLD.binding_epoch=NEW.binding_epoch)
+ EXECUTE FUNCTION crm_thread_binding_changed();
+
+ALTER TABLE bot_runs
+ ADD COLUMN IF NOT EXISTS prefill_company_id text,
+ ADD COLUMN IF NOT EXISTS prefill_customer_id text,
+ ADD COLUMN IF NOT EXISTS prefill_reserved_quote_id text,
+ ADD COLUMN IF NOT EXISTS prefill_applied_quote_id text,
+ ADD COLUMN IF NOT EXISTS prefill_context_digest text,
+ ADD COLUMN IF NOT EXISTS prefill_manifest jsonb,
+ ADD COLUMN IF NOT EXISTS prefill_source_digest text,
+ ADD COLUMN IF NOT EXISTS prefill_payload jsonb,
+ ADD COLUMN IF NOT EXISTS prefill_expires_at timestamptz,
+ ADD COLUMN IF NOT EXISTS prefill_applied_at timestamptz;
+CREATE UNIQUE INDEX IF NOT EXISTS bot_runs_prefill_reserved_quote_idx ON bot_runs(workspace_id,prefill_reserved_quote_id)
+ WHERE prefill_reserved_quote_id IS NOT NULL;
+
+DO $$
+DECLARE rel regclass; old_check text; kind_column smallint;
+BEGIN
+ FOREACH rel IN ARRAY ARRAY['bot_policies'::regclass,'bot_runs'::regclass] LOOP
+   SELECT attnum INTO kind_column FROM pg_attribute WHERE attrelid=rel AND attname='kind';
+   FOR old_check IN SELECT conname FROM pg_constraint WHERE conrelid=rel AND contype='c'
+     AND conkey=ARRAY[kind_column] AND pg_get_constraintdef(oid) NOT LIKE '%order_prefill%'
+   LOOP
+     EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I',rel,old_check);
+   END LOOP;
+   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=rel AND contype='c' AND conkey=ARRAY[kind_column]) THEN
+     EXECUTE format('ALTER TABLE %s ADD CHECK(kind IN (''crm_daily'',''order_prefill''))',rel);
+   END IF;
+ END LOOP;
+END $$;

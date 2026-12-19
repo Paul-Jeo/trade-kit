@@ -1,19 +1,25 @@
 import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {EventEmitter, once} from 'node:events';
-import {mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
 import {isArrayBuffer} from 'node:util/types';
 import {runInNewContext} from 'node:vm';
 import {
-  allowedMetaRequest, allowedPlatformRequest, allowedWhatsAppRequest, allowedZaloRequest,
+  allowedMetaRequest, allowedPlatformRequest, allowedWhatsAppRequest, allowedZaloRequest, botDirectory, botPartitionKey, botPath,
   guardPage, guardSession, isAllowedMetaLoginPopupUrl, isMetaInPlaceUrl, isMetaMainFrameUrl, isMetaRememberableUrl,
   isTrustedTradeKitFrame, META_DARK_CSS, metaEntryUrl, metaLoginPopupPrefix, metaOrigin, memberNamespace, partitionForSlot, scopedPartitionForSlot,
   registerHandlers, securePreferences, verifyPinnedCertificate, waOrigin, zaloLoginOrigin, zaloOrigin,
 } from './boundaries.mjs';
+import {BotScheduler} from './bot-scheduler.mjs';
+import {BotAccount, botEnvironment} from './bot-accounts.mjs';
+import {processTree, executeContained} from './bot-process-tree.mjs';
+import {cleanBotRuns, CodexRunner} from './bot-runner.mjs';
 import {loadConfig} from './config.mjs';
 import {chatClient, LocalQueue, mediaHash} from './local-queue.mjs';
 import {cachedBubbleEntries, classifyObservation, DraftTranslateController, findThread, resolveDraftDebounceMs, resolveDraftTargetLang, start, syncSnapshot, translateActive} from './main.mjs';
@@ -33,7 +39,7 @@ function temp(t, close) {
   const dir = mkdtempSync(join(tmpdir(), 'trade-desktop-'));
   t.after(() => {
     close?.();
-    rmSync(dir, {recursive: true, force: true});
+    rmSync(dir, {recursive: true, force: true, maxRetries: 5});
   });
   return dir;
 }
@@ -195,7 +201,16 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
   runInNewContext(source('preload.cjs'), {process: {isMainFrame: false}, require: () => ({ipcRenderer, contextBridge})});
   assert.equal(bridge, undefined);
   runInNewContext(source('preload.cjs'), {process: {isMainFrame: true}, require: () => ({ipcRenderer, contextBridge})});
-  assert.deepEqual(Object.keys(bridge), [...names, 'onStatus', 'onActiveChat', 'onSyncNotice']);
+  assert.deepEqual(Object.keys(bridge), [...names, 'onStatus', 'onActiveChat', 'onSyncNotice', 'bot']);
+  const botMethods = ['getStatus', 'checkCli', 'setDefaultEffort', 'startSmokeTest', 'cancelRun', 'revokeDevice',
+    'bindServerDevice', 'savePolicyWithDevice', 'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused'];
+  assert.deepEqual(Object.keys(bridge.bot), [...botMethods, 'onStatus', 'onSchedulerStatus', 'onProgress']);
+  for (const method of botMethods) {
+    const name = 'bot' + method[0].toUpperCase() + method.slice(1);
+    registerHandlers({handle: (key, fn) => handlers[key] = fn}, shell, origin, {[name]: () => name});
+    assert.equal(await bridge.bot[method](), name);
+    assert.throws(() => handlers['tk:' + name]({...event, senderFrame: {...frame}}));
+  }
   assert.ok(isTrustedTradeKitFrame(frame.url, origin));
   for (const name of names) {
     const call = handlers['tk:' + name];
@@ -215,13 +230,21 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
   off();
   ipcRenderer.emit('tk:status', {}, 'second');
   assert.deepEqual(calls, [['first']]);
+  for (const [listen, channel] of [['onStatus', 'tk:botStatus'], ['onProgress', 'tk:botProgress'], ['onSchedulerStatus', 'tk:botSchedulerStatus']]) {
+    const received = [];
+    const unsubscribe = bridge.bot[listen]((...args) => received.push(args));
+    ipcRenderer.emit(channel, {sender: 'private'}, 'first');
+    unsubscribe();
+    ipcRenderer.emit(channel, {}, 'second');
+    assert.deepEqual(received, [['first']]);
+  }
   const resets = [], window = new EventTarget();
   const renderer = {invoke: async key => { resets.push(key); }};
   runInNewContext(source('preload.cjs'), {window, process: {isMainFrame: true}, require: () => ({ipcRenderer: renderer, contextBridge})});
   window.dispatchEvent(new Event('trade-kit-session-expired'));
   window.dispatchEvent(new Event('trade-kit-session-changed'));
   assert.deepEqual(resets, ['tk:resetSession', 'tk:resetSession']);
-  assert.deepEqual(Object.keys(bridge), [...names, 'onStatus', 'onActiveChat', 'onSyncNotice']);
+  assert.deepEqual(Object.keys(bridge), [...names, 'onStatus', 'onActiveChat', 'onSyncNotice', 'bot']);
 });
 
 const message = {externalMsgId: 'M1', peerJid, dir: 'in', bodyText: 'hello', sentAt: '2026-01-01T00:00:00Z'};
@@ -3617,4 +3640,542 @@ test('blurred or minimized current view continues read-only sync without peeking
   z.win.emit('blur');
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(zalo.fixture.blur > blurAfterRestore);
+});
+
+const secureStore = {
+  isEncryptionAvailable: () => true,
+  encryptString: value => Buffer.from([...value].reverse().join('')),
+  decryptString: value => [...value.toString()].reverse().join(''),
+};
+
+const familyScript = `
+  const {spawn} = require('node:child_process');
+  const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 5000)'], {stdio:'ignore', shell:false, windowsHide:true});
+  console.log(process.pid, grandchild.pid);
+  setInterval(() => {}, 5000);
+`;
+
+async function assertExited(pids) {
+  assert.equal(pids.length, 2);
+  const alive = pid => {
+    assert.ok(Number.isInteger(pid) && pid > 0);
+    try { process.kill(pid, 0); return true; }
+    catch (error) { assert.equal(error.code, 'ESRCH'); return false; }
+  };
+  for (let i = 0; i < 100 && pids.some(alive); i++) await delay(20);
+  assert.deepEqual(pids.filter(alive), []);
+}
+
+test('bot POSIX cancellation targets the entire group and unavailable launch fails closed', async t => {
+  const group = await processTree(null, {platform: 'linux'});
+  assert.equal(group.mode, 'posix_process_group');
+  const kill = t.mock.method(process, 'kill', () => true);
+  group.kill({pid: 123});
+  assert.deepEqual(kill.mock.calls[0].arguments, [-123, 'SIGKILL']);
+  const unavailable = await processTree(null, {platform: 'unknown'});
+  assert.equal(unavailable.mode, 'unavailable');
+  assert.throws(() => executeContained(unavailable, {file: process.execPath}));
+});
+
+test('bot containment cancels 100 live fake CLI process trees without survivors', {timeout: 300000}, async t => {
+  const root = temp(t);
+  const tree = await processTree(root);
+  assert.equal(tree.mode, process.platform === 'win32' ? 'windows_job_object' : 'posix_process_group');
+  const startup = [];
+  for (let i = 0; i < 100; i++) {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
+    const startTime = performance.now();
+    let line = '';
+    const job = executeContained(tree, {file: process.execPath, args: ['-e', familyScript], cwd: root,
+      env: botEnvironment(root, root), signal, onData(chunk) {
+        line += chunk.toString();
+        if (!line.includes('\n')) return;
+        startup.push(Math.round(performance.now() - startTime));
+        setTimeout(() => controller.abort(), Math.floor(Math.random() * 24));
+      }});
+    await assert.rejects(job, /已中止/);
+    assert.ok(controller.signal.aborted);
+    await assertExited(line.trim().split(' ').map(Number));
+  }
+  const warm = startup.slice(1).sort((a, b) => a - b);
+  t.diagnostic('CLI tree ready ms, first ' + startup[0] + ', warm p50 ' + warm[49] + ', p95 ' + warm[94]);
+});
+
+test('bot Windows job closes when the desktop parent dies', {skip: process.platform !== 'win32'}, async t => {
+  const root = temp(t);
+  const launcher = `
+    import {processTree} from './desktop/bot-process-tree.mjs';
+    const dir = process.argv[1];
+    const child = (await processTree(dir)).launch(process.execPath, ['-e', process.argv[2]], {
+      cwd: dir, env: {SystemRoot: process.env.SystemRoot}, stdio: 'pipe',
+    });
+    child.stdout.pipe(process.stdout);
+  `;
+  const parent = spawn(process.execPath, ['--input-type=module', '-e', launcher, root, familyScript], {
+    cwd: join(import.meta.dirname, '..'), env: botEnvironment(root, root), windowsHide: true, shell: false,
+  });
+  const closed = once(parent, 'close');
+  try {
+    const [line] = await once(parent.stdout, 'data', {signal: AbortSignal.timeout(15000)});
+    parent.kill('SIGKILL');
+    await closed;
+    await assertExited(line.toString().trim().split(' ').map(Number));
+  } finally {
+    if (!parent.killed) parent.kill('SIGKILL');
+  }
+});
+
+function fakeBot(root, mode = 'ok', extra = {}) {
+  const script = join(root, '模拟 CLI.cjs');
+  writeFileSync(script, String.raw`
+    const fs = require('node:fs');
+    const assert = require('node:assert/strict');
+    const [mode, log, command, ...args] = process.argv.slice(2);
+    const {CODEX_HOME, HOME, TEMP, TMP} = process.env;
+    assert.equal(HOME, CODEX_HOME);
+    assert.ok(CODEX_HOME.includes('home-'));
+    assert.equal(TEMP, TMP);
+    assert.deepEqual(fs.readdirSync(process.cwd()), []);
+    console.error('SYNTHETIC_SECRET');
+    if (command === 'login') {
+      assert.equal(args[0], 'status');
+      process.exit(mode === 'logout' ? 1 : 0);
+    }
+    assert.equal(command, 'exec');
+    assert.equal(args.at(-1), '-');
+    for (const arg of ['--ephemeral', '--ignore-user-config', '--skip-git-repo-check', '--json',
+      'features.shell_tool=false', 'web_search="disabled"', 'project_doc_max_bytes=0',
+      'skills.include_instructions=false', 'model_reasoning_effort="high"']) assert.ok(args.includes(arg));
+    assert.equal(args[args.indexOf('-C') + 1], process.cwd());
+    assert.equal(args[args.indexOf('--sandbox') + 1], 'read-only');
+    assert.ok(!args.includes('--trust') && !args.includes('resume'));
+    const schema = JSON.parse(fs.readFileSync(args[args.indexOf('--output-schema') + 1], 'utf8'));
+    assert.equal(schema.additionalProperties, false);
+    const input = fs.readFileSync(0, 'utf8');
+    if (mode === 'prefill') {
+      assert.equal(schema.properties.items.maxItems, 20);
+      assert.equal(schema.properties.items.items.additionalProperties, false);
+      assert.match(input, /Widget/);
+      assert.doesNotMatch(input + JSON.stringify(process.env), /LEASE_SECRET|COOKIE_SECRET|BANK_SECRET/);
+    } else if (mode === 'crm') {
+      assert.deepEqual(schema.required, ['tagSuggestions', 'profileHints', 'stageHint', 'followupDraft']);
+      assert.match(input, /importer/);
+      assert.doesNotMatch(input + JSON.stringify(process.env), /LEASE_SECRET|a{64}|COOKIE_SECRET/);
+    } else {
+      assert.deepEqual(schema.required, ['ok', 'summary', 'proposedStage', 'riskCount']);
+      assert.match(input, /合成自检/);
+    }
+    const send = event => console.log(JSON.stringify(event));
+    send({type:'thread.started',thread_id:'SYNTHETIC_SECRET'});
+    send({type:'turn.started'});
+    if (mode === 'hang') {
+      const child = require('node:child_process').spawn(process.execPath, ['-e','setInterval(()=>{},5000)'],
+        {stdio:'ignore', windowsHide:true, shell:false});
+      fs.writeFileSync(log, [process.pid,child.pid].join(' '));
+      setInterval(()=>{},5000);
+      return;
+    }
+    if (mode === 'tool') send({type:'item.completed',item:{type:'tool_call',text:'SYNTHETIC_SECRET'}});
+    if (mode === 'unknown') send({type:'unexpected'});
+    if (mode === 'large') process.stdout.write(' '.repeat(65537));
+    if (mode === 'stderr') process.stderr.write('x'.repeat(32769));
+    if (mode === 'invalidUtf8') process.stdout.write(Buffer.from([255]));
+    const output = mode === 'crm' ? {tagSuggestions:[],profileHints:{},stageHint:null,followupDraft:null}
+      : mode === 'prefill' ? {items:[{name:'Widget',quote:'Widget',messageId:'mid'}],missingInfo:[]}
+      : {ok:true,summary:'自检通过',proposedStage:null,riskCount:0};
+    if (mode === 'invalid') output.extra = 'SYNTHETIC_SECRET';
+    const answer = {type:'item.completed',item:{type:'agent_message',text:JSON.stringify(output)}};
+    if (mode === 'commentary') answer.item.phase = 'commentary';
+    send(answer);
+    if (mode === 'duplicate') send(answer);
+    if (mode !== 'incomplete') send({type:'turn.completed'});
+    if (mode === 'truncated') process.stdout.write('{"');
+    if (mode === 'exit') process.exitCode = 2;
+  `);
+  return new CodexRunner({root, identity: owner, generation: 5, storage: secureStore, send() {},
+    resolveCli: async () => ({file: process.execPath, args: [script, mode, join(root, 'pids')], version: 'test'}), ...extra});
+}
+
+test('bot partition, environment, safe storage, revoked homes and reparse points stay isolated', async t => {
+  const root = temp(t);
+  for (const change of [{memberId: 'b'}, {workspaceId: 'b'}, {origin: 'https://b.test'}]) {
+    assert.notEqual(botPartitionKey(owner), botPartitionKey({...owner, ...change}));
+  }
+  for (const name of ['..', '../x', 'x\\b', 'a:b', '/tmp', 'a.']) assert.throws(() => botPath(root, name));
+  const env = botEnvironment('own', 'tmp', {OPENAI_API_KEY: 'secret', GEMINI_API_KEY: 'secret', NODE_OPTIONS: 'secret',
+    DEEPSEEK_API_KEY: 'secret', AGENT_TOKEN: 'secret', CODEX_HOME: 'other', PATH: 'secret', HTTPS_PROXY: 'proxy'});
+  assert.doesNotMatch(JSON.stringify(env), /secret|other/);
+  assert.equal(env.HTTPS_PROXY, 'proxy');
+  const account = new BotAccount(root, owner, secureStore);
+  account.bind();
+  const home = account.home();
+  assert.equal(new BotAccount(root, owner, secureStore).digest, account.digest);
+  const unavailable = new BotAccount(root, owner, null);
+  unavailable.bind();
+  assert.throws(() => unavailable.save('high'));
+  assert.equal(new BotAccount(root, owner, secureStore).digest, account.digest);
+  account.revokeDevice();
+  assert.ok(!existsSync(account.file));
+  account.bind();
+  assert.notEqual(account.home(), home);
+  symlinkSync(home, join(root, 'foreign'), 'junction');
+  assert.throws(() => botDirectory(root, 'foreign'));
+  symlinkSync(home, join(account.home(), 'foreign'), 'junction');
+  assert.throws(() => account.home());
+  const runs = await cleanBotRuns(root);
+  const stale = join(runs, 'run-40000000-0000-4000-8000-000000000000');
+  mkdirSync(stale);
+  mkdirSync(join(runs, 'unrelated'));
+  await cleanBotRuns(root);
+  assert.deepEqual(readdirSync(runs), ['unrelated']);
+});
+
+test('bot smoke accepts one bounded result in a Chinese path and rejects malformed streams without leaking', async t => {
+  const root = botDirectory(temp(t), 'isolated');
+  const dir = mkdtempSync(join(root, '成员 路径-'));
+  const events = [];
+  const send = (name, value) => events.push([name, value]);
+  const runner = fakeBot(dir, 'ok', {send});
+  assert.throws(() => runner.setDefaultEffort('xhigh'));
+  assert.throws(() => runner.startSmokeTest({prompt: 'SYNTHETIC_SECRET'}));
+  assert.equal(runner.setDefaultEffort('high').defaultEffort, 'high');
+  assert.equal((await runner.checkCli()).cliState, 'ready');
+  const result = await runner.startSmokeTest();
+  assert.equal(result.phase, 'completed');
+  assert.equal(result.output.summary, '自检通过');
+  assert.equal(result.durationMs, result.timings.totalMs);
+  assert.ok(result.timings.startupMs > 0);
+  assert.equal(runner.getStatus().activeRunId, null);
+  assert.equal(fakeBot(dir).getStatus().defaultEffort, 'high');
+  assert.equal(runner.revokeDevice().deviceBound, false);
+  for (const mode of ['tool', 'duplicate', 'large', 'stderr', 'unknown', 'invalid', 'invalidUtf8', 'commentary',
+    'incomplete', 'truncated', 'exit', 'logout']) {
+    const bot = fakeBot(dir, mode, {send});
+    const failed = await bot.startSmokeTest({effort: 'high'});
+    assert.equal(failed.phase, 'failed', mode);
+    assert.equal(failed.output, null);
+    if (mode === 'logout') assert.equal(bot.getStatus().cliState, 'unauthenticated');
+    assert.deepEqual(readdirSync(join(dir, 'bot-runs')), []);
+    assert.doesNotMatch(JSON.stringify(failed), /SYNTHETIC_SECRET/);
+  }
+  assert.doesNotMatch(JSON.stringify(events), /SYNTHETIC_SECRET|home-|模拟 CLI|成员 路径/);
+  const missing = fakeBot(dir, 'ok', {resolveCli: async () => null});
+  assert.equal((await missing.checkCli()).cliState, 'missing_cli');
+  const blocked = fakeBot(dir, 'ok', {containment: () => ({mode: 'unavailable'})});
+  assert.equal((await blocked.checkCli()).cliState, 'containment_unavailable');
+  const insecure = fakeBot(dir, 'ok', {identity: {...owner, memberId: 'other'}, storage: null});
+  assert.equal((await insecure.checkCli()).cliState, 'blocked_shared_host');
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(insecure.account.file, 'utf8'))), ['digest', 'effort']);
+  const tree = await processTree(dir);
+  if (process.platform === 'win32') {
+    assert.equal(await executeContained(tree, {file: process.execPath, args: ['-e', 'process.exit(0)'],
+      digest: '0'.repeat(64), env: botEnvironment(dir, dir), cwd: dir, signal: AbortSignal.timeout(10000)}), 125);
+  }
+  await assert.rejects(executeContained(tree, {file: process.execPath, args: ['-e', 'process.stdout.write("x".repeat(524289))'],
+    env: botEnvironment(dir, dir), cwd: dir, signal: AbortSignal.timeout(10000)}));
+});
+
+async function familyReady(root) {
+  const file = join(root, 'pids');
+  for (let i = 0; i < 750; i++) {
+    if (existsSync(file)) {
+      const line = readFileSync(file, 'utf8');
+      if (line) return line.split(' ').map(Number);
+    }
+    await delay(20);
+  }
+  assert.fail('fake CLI did not start');
+}
+
+test('bot cancellation checks run id and single concurrency, timeout also reaps grandchildren', async t => {
+  const root = temp(t);
+  await processTree(root);
+  for (const cancel of [true, false]) {
+    const runner = fakeBot(root, 'hang', {timeoutMs: cancel ? 20000 : 5000});
+    const job = runner.startSmokeTest({effort: 'high'});
+    const pids = await familyReady(root);
+    if (cancel) {
+      await assert.rejects(runner.checkCli(), /正在运行/);
+      assert.equal(runner.cancelRun('invalid').cancelled, false);
+      assert.equal(runner.cancelRun(runner.getStatus().activeRunId).cancelled, true);
+    }
+    const result = await job;
+    assert.equal(result.phase, cancel ? 'cancelled' : 'failed');
+    if (!cancel) assert.match(result.error, /超时/);
+    await assertExited(pids);
+    rmSync(join(root, 'pids'));
+    assert.deepEqual(readdirSync(join(root, 'bot-runs')), []);
+  }
+});
+
+test('bot IPC aborts on identity, session, power and renderer changes without late UI events', async t => {
+  const root = temp(t);
+  let sessionData = signedIn, pending, completed;
+  const handlers = {}, events = [];
+  const powerMonitor = new EventEmitter();
+  const ses = Object.assign(new EventEmitter(), {
+    setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {},
+    setDisplayMediaRequestHandler() {}, setCertificateVerifyProc() {}, setProxy() {},
+    webRequest: {onBeforeRequest() {}, onCompleted(fn) { completed = fn; }},
+    async fetch() {
+      if (pending) return pending.promise;
+      return typeof sessionData === 'number' ? Response.json({}, {status: sessionData}) : Response.json(sessionData);
+    },
+  });
+  const shell = Object.assign(new EventEmitter(), {mainFrame: {url: origin}, session: ses,
+    setWindowOpenHandler() {}, isDestroyed: () => false, async loadURL() {},
+    send(channel, value) { if (channel.startsWith('tk:bot')) events.push([channel, value]); }});
+  const win = Object.assign(new EventEmitter(), {webContents: shell, isDestroyed: () => false, isVisible: () => true});
+  await start({session: {fromPartition: () => ses}, powerMonitor, safeStorage: secureStore,
+    BrowserWindow: function () { return win; }, app: {async whenReady() {}, getPath: () => root, quit() {}},
+    ipcMain: {handle: (name, handler) => handlers[name] = handler},
+  }, loadConfig([], {LOCALAPPDATA: root, TRADEKIT_SERVER_URL: origin}), options => fakeBot(root, 'hang', options));
+  const ipc = (name, value) => handlers['tk:' + name]({sender: shell, senderFrame: shell.mainFrame}, value);
+  for (sessionData of [401, 403, {...signedIn, openAccess: true}, {user: null}]) {
+    await assert.rejects(ipc('botCheckCli'));
+    assert.equal(events.length, 0);
+  }
+  sessionData = signedIn;
+  pending = Promise.withResolvers();
+  const stale = ipc('botStartSmokeTest');
+  powerMonitor.emit('suspend');
+  powerMonitor.emit('resume');
+  pending.resolve(Response.json(signedIn));
+  pending = null;
+  await assert.rejects(stale);
+  assert.deepEqual(events, []);
+  assert.equal((await ipc('botSetDefaultEffort', 'high')).defaultEffort, 'high');
+  assert.equal((await ipc('botCancelRun')).cancelled, false);
+  await assert.rejects(ipc('botStartSmokeTest', {prompt: 'SYNTHETIC_SECRET'}), /本机智能体不可用/);
+  for (const trigger of ['member', 401, 403, 'headers', 'resetSession', 'suspend', 'lock-screen', 'resume',
+    'unlock-screen', 'render-process-gone', 'closed']) {
+    const before = await ipc('botGetStatus');
+    const running = assert.rejects(ipc('botStartSmokeTest', {effort: 'high'}));
+    const pids = await familyReady(root);
+    const count = events.length;
+    if (trigger === 'member' || typeof trigger === 'number') {
+      sessionData = trigger === 'member' ? {user: {id: 'member-b', role: 'member'}} : trigger;
+      await assert.rejects(ipc('botGetStatus'));
+      sessionData = signedIn;
+    } else if (trigger === 'headers') completed({url: origin + '/api/session', statusCode: 403});
+    else if (trigger === 'resetSession') ipc('resetSession');
+    else if (trigger === 'render-process-gone') shell.emit(trigger);
+    else if (trigger === 'closed') win.emit(trigger);
+    else powerMonitor.emit(trigger);
+    await running;
+    await assertExited(pids);
+    assert.equal(events.length, count, String(trigger));
+    assert.deepEqual(readdirSync(join(root, 'bot-runs')), []);
+    rmSync(join(root, 'pids'));
+    if (trigger === 'suspend' || trigger === 'lock-screen') {
+      await assert.rejects(ipc('botCheckCli'));
+      powerMonitor.emit(trigger === 'suspend' ? 'resume' : 'unlock-screen');
+    }
+    if (trigger !== 'closed') {
+      const after = await ipc('botGetStatus');
+      assert.ok(after.generation > before.generation);
+      assert.equal(after.activeRunId, null);
+    }
+  }
+  assert.equal(completed, null);
+  assert.deepEqual(powerMonitor.eventNames(), []);
+  assert.doesNotMatch(JSON.stringify(events), /SYNTHETIC_SECRET/);
+});
+
+test('bot recovers from corrupt or undecryptable device.json via status and revokeDevice without reusing old home', async t => {
+  const root = temp(t);
+  const initial = new BotAccount(root, owner, secureStore);
+  initial.bind();
+  const originalHome = initial.home();
+  const deviceFile = initial.file;
+
+  // Case 1: undecryptable ciphertext (e.g. DPAPI/Local State reset)
+  const failingStorage = {
+    isEncryptionAvailable: () => true,
+    encryptString: secureStore.encryptString,
+    decryptString: () => { throw new Error('Error while decrypting ciphertext'); },
+  };
+  const runnerUndecryptable = fakeBot(root, 'ok', {storage: failingStorage});
+  const undecryptableStatus = runnerUndecryptable.getStatus();
+  assert.equal(undecryptableStatus.available, true);
+  assert.equal(undecryptableStatus.cliState, 'error');
+  assert.equal(undecryptableStatus.deviceBound, true);
+  assert.equal(undecryptableStatus.deviceFingerprintShort, null);
+  assert.match(undecryptableStatus.lastError, /解除本机绑定/);
+  assert.equal((await runnerUndecryptable.checkCli()).cliState, 'error');
+  const revoked = runnerUndecryptable.revokeDevice();
+  assert.equal(revoked.deviceBound, false);
+  assert.equal(revoked.cliState, 'unverified');
+  assert.equal(existsSync(deviceFile), false);
+
+  // Case 2: corrupt / truncated JSON file on disk
+  writeFileSync(deviceFile, '{broken-json', 'utf8');
+  const runnerCorrupt = fakeBot(root, 'ok', {storage: secureStore});
+  assert.equal(runnerCorrupt.getStatus().cliState, 'error');
+  assert.equal(runnerCorrupt.getStatus().deviceBound, true);
+  assert.equal(runnerCorrupt.revokeDevice().deviceBound, false);
+
+  // Re-binding after recovery succeeds with a fresh isolated home directory
+  const ready = await runnerCorrupt.checkCli();
+  assert.equal(ready.cliState, 'ready');
+  assert.equal(ready.deviceBound, true);
+  assert.notEqual(runnerCorrupt.account.home(), originalHome);
+
+  // Case 3: digest mismatch in device.json
+  const tampered = JSON.parse(readFileSync(deviceFile, 'utf8'));
+  tampered.digest = '0'.repeat(64);
+  writeFileSync(deviceFile, JSON.stringify(tampered), 'utf8');
+  const runnerTampered = fakeBot(root, 'ok', {storage: secureStore});
+  assert.equal(runnerTampered.getStatus().cliState, 'error');
+  assert.equal(runnerTampered.getStatus().deviceBound, true);
+  assert.equal(runnerTampered.revokeDevice().deviceBound, false);
+});
+
+test('CRM scheduler uses isolated CLI, device storage, heartbeat and idempotent commit retry', async t => {
+  const root = temp(t);
+  const runner = fakeBot(root, 'crm');
+  runner.account.bind();
+  runner.account.save('high');
+  const deviceId = '20000000-0000-4000-8000-000000000000';
+  const token = 'a'.repeat(64);
+  const requests = [], events = [], commits = [];
+  let contexts = 0;
+  const session = {async fetch(url, options) {
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.cache, 'no-store');
+    assert.ok(url.startsWith(origin + '/api/bots/'));
+    const path = new URL(url).pathname.slice('/api/bots'.length);
+    const body = JSON.parse(options.body);
+    requests.push(path);
+    if (path === '/devices') return Response.json({device: {deviceId}, deviceToken: token});
+    assert.equal(options.headers['X-Bot-Device-Token'], token);
+    if (path === '/runs') return Response.json({run: {id: 'run'}, deduplicated: false});
+    if (path === '/claim') return Response.json({runId: 'run', generation: 1, leaseToken: 'LEASE_SECRET', stepSeq: 0});
+    assert.equal(options.headers['X-Bot-Lease-Token'], 'LEASE_SECRET');
+    if (path.endsWith('/extract-context')) {
+      if (contexts++) return new Response(null, {status: 204});
+      return Response.json({status: 'ready', jobId: 'job', stepSeq: 1, contextDigest: 'digest', schemaVersion: 'crm-local-v2',
+        payload: {tags: [], untrusted: [{messageId: 'id', direction: 'in', text: 'importer', cookie: 'COOKIE_SECRET'}]}});
+    }
+    if (path.endsWith('/extract-commit')) {
+      commits.push(body);
+      if (commits.length === 1) throw new Error('network lost');
+    }
+    return Response.json({});
+  }};
+  const scheduler = new BotScheduler({runner, origin, session, renewMs: 50, verify: async () => {},
+    send(key, data) { events.push([key, data]); }});
+  t.after(() => scheduler.dispose());
+  const bound = await scheduler.bindServerDevice();
+  assert.equal(bound.deviceId, deviceId);
+  assert.doesNotMatch(readFileSync(runner.account.file, 'utf8'), /a{64}/);
+  assert.equal(new BotAccount(root, owner, secureStore).serverProof()['X-Bot-Device-Token'], token);
+  assert.equal((await scheduler.triggerOwnRun({operationId: 'operation', kind: 'crm_daily'})).ok, true);
+  await scheduler.tick();
+  assert.ok(requests.includes('/runs/run/renew'));
+  assert.equal(requests.filter(path => path.endsWith('/start')).length, 1);
+  assert.equal(commits.length, 2);
+  assert.deepEqual(commits[0], commits[1]);
+  assert.deepEqual(commits[0].result, {tagSuggestions: [], profileHints: {}, stageHint: null, followupDraft: null});
+  assert.doesNotMatch(JSON.stringify([events, bound]), /LEASE_SECRET|a{64}|COOKIE_SECRET|importer/);
+  assert.equal(scheduler.getSchedulerStatus().activeRunId, null);
+  runner.revokeDevice();
+  assert.equal(runner.account.serverProof(), null);
+  assert.equal(new BotAccount(root, owner, secureStore).serverProof(), null);
+});
+
+test('scheduler pause, failed renewal and disposal abort work and never submit late results', async t => {
+  for (const reason of ['pause', 'dispose', 401, 403]) {
+    const account = new BotAccount(temp(t), owner, secureStore);
+    account.bind();
+    account.saveServerDevice('20000000-0000-4000-8000-000000000000', 'b'.repeat(64));
+    const started = Promise.withResolvers(), events = [], paths = [];
+    const runner = {account, async runCrmExtraction({signal}) {
+      started.resolve(signal);
+      await new Promise(resolve => signal.addEventListener('abort', resolve, {once: true}));
+      return {late: true};
+    }};
+    const session = {async fetch(url) {
+      const path = new URL(url).pathname.split('/').at(-1);
+      paths.push(path);
+      if (path === 'claim') return Response.json({runId: 'run', generation: 1, leaseToken: 'secret', stepSeq: 0});
+      if (path === 'extract-context') return Response.json({status: 'ready', jobId: 'job', stepSeq: 1, payload: {}});
+      if (path === 'renew') return Response.json({}, {status: reason});
+      return Response.json({});
+    }};
+    const scheduler = new BotScheduler({runner, origin, session, renewMs: 25, verify: async () => {}, send: (_, v) => events.push(v)});
+    const running = scheduler.tick();
+    const signal = await started.promise;
+    if (reason === 'pause') {
+      scheduler.setSchedulerPaused(true);
+      assert.equal(JSON.parse(readFileSync(account.file, 'utf8')).schedulerPaused, true);
+    }
+    if (reason === 'dispose') scheduler.dispose('sleeping');
+    await running;
+    assert.equal(signal.aborted, true);
+    assert.ok(paths.includes('release'));
+    assert.ok(!paths.includes('extract-commit'));
+    assert.equal(events.filter(v => v.state === 'committing').length, 0);
+    scheduler.dispose();
+  }
+});
+
+test('order_prefill scheduler uses only prefill endpoints, retries the same commit and discards late output', async t => {
+  for (const abort of [false, true]) {
+    const runner = fakeBot(temp(t), 'prefill');
+    runner.account.bind();
+    runner.account.save('high');
+    runner.account.saveServerDevice('20000000-0000-4000-8000-000000000000', 'b'.repeat(64));
+    const requests = [], commits = [], events = [];
+    const input = {operationId: 'operation', kind: 'order_prefill', companyId: 'seller', threadId: 'thread'};
+    const started = Promise.withResolvers();
+    if (abort) runner.runOrderPrefill = async ({signal}) => {
+      started.resolve();
+      await new Promise(resolve => signal.addEventListener('abort', resolve, {once: true}));
+      return {late: true};
+    };
+    const session = {async fetch(url, options) {
+      const path = new URL(url).pathname.split('/').at(-1);
+      const body = JSON.parse(options.body);
+      requests.push(path);
+      if (path === 'runs') {
+        assert.deepEqual(body, input);
+        return Response.json({run: {id: 'run'}});
+      }
+      if (path === 'claim') return Response.json({runId: 'run', kind: input.kind, generation: 2, leaseToken: 'LEASE_SECRET'});
+      assert.equal(options.headers['X-Bot-Lease-Token'], 'LEASE_SECRET');
+      if (path === 'prefill-context') return Response.json({runId: 'run', status: 'ready', schemaVersion: 'order-prefill-v1',
+        contextDigest: 'digest', payload: {companyCurrency: 'USD', products: [], bank: 'BANK_SECRET',
+          untrusted: [{messageId: 'mid', direction: 'in', text: 'Widget', cookie: 'COOKIE_SECRET'}]}});
+      if (path === 'prefill-commit') {
+        commits.push(body);
+        if (commits.length === 1) throw new Error('network lost');
+        return Response.json({runId: 'run'});
+      }
+      return Response.json({});
+    }};
+    const scheduler = new BotScheduler({runner, origin, session, renewMs: 25, verify: async () => {},
+      send: (_, v) => events.push(v)});
+    t.after(() => scheduler.dispose());
+    assert.equal((await scheduler.triggerOwnRun({...input, kind: 'unknown'})).ok, false);
+    assert.equal((await scheduler.triggerOwnRun(input)).ok, true);
+    const running = scheduler.tick();
+    if (abort) {
+      await started.promise;
+      scheduler.setSchedulerPaused(true);
+    }
+    await running;
+    scheduler.dispose();
+    assert.equal(commits.length, abort ? 0 : 2);
+    assert.ok(!requests.some(p => p.includes('extract') || p === 'start'));
+    if (abort) assert.ok(requests.includes('release'));
+    else {
+      assert.ok(requests.includes('renew'));
+      assert.deepEqual(commits[0], commits[1]);
+      assert.equal(commits[0].result.items[0].name, 'Widget');
+      assert.equal(commits[0].contextDigest, 'digest');
+    }
+    assert.doesNotMatch(JSON.stringify(events), /LEASE_SECRET|COOKIE_SECRET|Widget/);
+  }
 });

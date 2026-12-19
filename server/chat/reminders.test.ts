@@ -146,6 +146,9 @@ test("reminder lifecycle with isolated PostgreSQL and team sessions", async t =>
         await status(404, action(next, "dismiss"), b, {});
         const draft = (await ok(action(next), a, {})).reminder;
         assert.equal(draft.draftLang, "vi");
+        assert.equal(draft.draftZhSource, "template_reference");
+        assert.match(draft.draftZhReference, /规格、多少数量/);
+        assert.equal((await list())[0].draftZhReference, draft.draftZhReference);
         assert.match(draft.draftText, /Cảm ơn/);
         assert.doesNotMatch(draft.draftText, /giá|ngày|private|https|\d/);
         assert.equal((await list())[0].draftText, draft.draftText);
@@ -199,12 +202,32 @@ test("reminder lifecycle with isolated PostgreSQL and team sessions", async t =>
           const draft = (await ok(action(item), a, {})).reminder;
           assert.equal(draft.draftLang, lang === "unsupported" ? "en" : lang);
           assert.doesNotMatch(draft.draftText, /private|https|[0-9$]|price|delivery/i);
+          assert.equal(draft.draftZhSource, lang === "zh" ? "" : "template_reference");
+          if (lang === "zh") assert.equal(draft.draftZhReference, "");
           drafts.add(draft.draftText);
           await ok(action(item, "dismiss"), a, {});
         }
         assert.equal(drafts.size, 13);
         await sync({ threads, messages });
         assert.deepEqual(await list(), []);
+      });
+
+      await t.test("doNotContact, archived and disabled customers block new reminders and cancel active ones", async () => {
+        for (const state of ["dnc", "archived", "disabled"]) {
+          const peer = "customer-" + state;
+          const { item } = await create(peer);
+          await store.pool.query("UPDATE chat_threads SET customer_id=$2 WHERE id=$1", [item.threadId, peer]);
+          await store.pool.query(`INSERT INTO crm_profiles(workspace_id,customer_id,do_not_contact,archived_at)
+            VALUES($1,$2,$3,$4)`, [workspaceId, peer, state === "dnc", state === "archived" ? at() : null]);
+          await store.pool.query(`INSERT INTO workspace_state(workspace_id,data) VALUES($1,$2)
+            ON CONFLICT(workspace_id) DO UPDATE SET data=excluded.data`,
+            [workspaceId, { customers: [{ id: peer, disabled: state === "disabled" }] }]);
+          await status(409, action(item), a, {});
+          await reason(item, state === "dnc" ? "do_not_contact" : "customer_inactive");
+          await sync({ messages: [incoming(peer)] });
+          assert.deepEqual(await list(), []);
+          assert.equal((await store.pool.query("SELECT id FROM chat_reply_reminders WHERE thread_id=$1", [item.threadId])).rowCount, 1);
+        }
       });
 
       await t.test("human activity wins the thread lock, stale drafts cannot write", async () => {

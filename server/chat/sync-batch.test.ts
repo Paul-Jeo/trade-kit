@@ -28,6 +28,7 @@ const date = (s?: string | null) => s ? new Date(s) : null;
 
 // A sequential model of the pre-batch matching rules. Keys stand in for database UUIDs.
 function serialReference() {
+  const revisionsByPeer = new Map<string, number>();
   const threads = new Map<string, { peer_jid: string; peer_phone: string; peer_name: string; detected_lang: string; is_group: boolean }>();
   const messages = new Map<string, {
     thread_id: string; direction: string; external_msg_id: string | null; canonical_key: string | null;
@@ -38,6 +39,7 @@ function serialReference() {
   const revisions: { message_id: string; prev_body_text: string; new_body_text: string; edited_at: Date }[] = [];
   const files = new Map<string, object>();
   return (packet: Packet) => {
+    const changed = new Set<string>();
     const peers = new Map((packet.threads ?? []).map(t => [t.peerJid, t]));
     for (const { peerJid } of packet.messages ?? []) if (!peers.has(peerJid)) peers.set(peerJid, { peerJid });
     for (const [peer, t] of peers) {
@@ -71,6 +73,7 @@ function serialReference() {
           first_sent_at: null, edited_at: date(msg.editedAt), deleted_at: date(msg.deletedAt), raw_meta: msg.rawMeta ?? {},
           translated_text: "", translated_lang: "" });
         result.insertedMessages++;
+        changed.add(peer);
       } else {
         const history = msg.fromHistory ?? packet.fromHistory;
         const before = JSON.stringify(m);
@@ -90,7 +93,10 @@ function serialReference() {
           revisions.push({ message_id: key, prev_body_text: m.body_text, new_body_text: msg.bodyText, edited_at: m.edited_at });
           m.body_text = msg.bodyText;
         }
-        if (JSON.stringify(m) !== before) result.updatedMessages++;
+        if (JSON.stringify(m) !== before) {
+          result.updatedMessages++;
+          changed.add(peer);
+        }
       }
       for (const [position, f] of (msg.media ?? []).entries()) {
         const id = attachmentKey(key, position);
@@ -100,12 +106,14 @@ function serialReference() {
           status: (f.sizeBytes ?? 0) > maxMediaBytes ? "too_large" : f.status ?? "pending" });
       }
     }
+    for (const peer of changed) revisionsByPeer.set(peer, (revisionsByPeer.get(peer) ?? 0) + 1);
     const summaries = [...threads.values()].map(t => {
       const ordered = [...messages.values()].filter(m => m.thread_id === t.peer_jid).reverse().sort((a, b) => +b.sent_at - +a.sent_at);
       const latest = ordered[0];
       const human = ordered.find(m => !m.deleted_at && m.msg_type !== "automated_greeting_message");
       const activity_epoch = String(ordered.filter(m => m.direction === "out" && m.msg_type !== "automated_greeting_message").length);
-      return { ...t, activity_epoch, customer_id: null, message_count: ordered.length, last_message_at: latest?.sent_at ?? null,
+      return { ...t, activity_epoch, customer_id: null, binding_epoch: "1", source_rev: String(revisionsByPeer.get(t.peer_jid) ?? 0),
+        dirty_since: null, retry_at: null, message_count: ordered.length, last_message_at: latest?.sent_at ?? null,
         last_preview: latest?.deleted_at ? "[已撤回]" : latest?.body_text.slice(0, 200) ?? "",
         last_direction: latest?.direction ?? "", needs_reply: human?.direction === "in" };
     });

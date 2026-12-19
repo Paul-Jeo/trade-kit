@@ -1,4 +1,4 @@
-import {useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent} from 'react';
+import {useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent} from 'react';
 import {Link, NavLink, useLocation, useSearchParams} from 'react-router-dom';
 import {
   AddressBook,
@@ -13,10 +13,13 @@ import {
   FileText,
   FolderSimple,
   GearSix,
+  GitFork,
   Layout,
   MetaLogo,
+  PlugsConnected,
   Plus,
   Receipt,
+  Robot,
   SidebarSimple,
   SignOut,
   SquaresFour,
@@ -31,6 +34,7 @@ import {stageNames} from '../orders/OrderStage';
 import {documentSections, linkedSections, orderProblems, type Section} from '../orders/disclosure';
 import {orderStage, stageDocs, stageOrder, stageProblems} from '../orders/stage';
 import {useSession} from '../shared/Accounts';
+import {botsSummaryStore} from '../shared/bots-client';
 import {BrandMark} from '../shared/BrandMark';
 import {useCompany} from '../shared/current-company';
 import {usePresentationMode} from '../shared/presentation-mode';
@@ -128,6 +132,7 @@ function primaryIcon(id: PrimarySection, active: boolean) {
   if (id === 'chat') return <ChatCircleText size={16} weight={weight} aria-hidden="true"/>;
   if (id === 'orders') return <Receipt size={16} weight={weight} aria-hidden="true"/>;
   if (id === 'customers') return <AddressBook size={16} weight={weight} aria-hidden="true"/>;
+  if (id === 'bots') return <Robot size={16} weight={weight} aria-hidden="true"/>;
   if (id === 'library') return <Books size={16} weight={weight} aria-hidden="true"/>;
   return <GearSix size={16} weight={weight} aria-hidden="true"/>;
 }
@@ -136,6 +141,9 @@ function settingIcon(id: SettingsSectionId) {
   if (id === 'companies') return <Buildings size={14} aria-hidden="true"/>;
   if (id === 'templates') return <Layout size={14} aria-hidden="true"/>;
   if (id === 'members') return <Users size={14} aria-hidden="true"/>;
+  if (id === 'ai-personal') return <Robot size={14} aria-hidden="true"/>;
+  if (id === 'ai-mcp') return <PlugsConnected size={14} aria-hidden="true"/>;
+  if (id === 'ai-orchestration') return <GitFork size={14} aria-hidden="true"/>;
   return <Translate size={14} aria-hidden="true"/>;
 }
 
@@ -187,7 +195,16 @@ export function OrderSidebar({
   const {clientMode, toggleClientMode} = usePresentationMode();
 
   const activePrimary = activePrimarySection(location.pathname);
-  const items = primaryNavItems({phase2Enabled: phase2.enabled, phase3Enabled: phase3.enabled, clientMode});
+  const items = primaryNavItems({
+    phase2Enabled: phase2.enabled,
+    phase3Enabled: phase3.enabled,
+    clientMode,
+    openAccess,
+  });
+  const botsAllowed = !openAccess && !clientMode;
+  const botsSummary = useSyncExternalStore(botsSummaryStore.subscribe, botsSummaryStore.getSnapshot);
+  useEffect(() => botsSummaryStore.retain({enabled: botsAllowed, userKey: user.id}), [botsAllowed, user.id]);
+  const pendingBotReviewCount = botsAllowed ? botsSummary.pendingReviewCount : 0;
   const isMobile = useIsMobile();
   const collapsed = sidebarCollapsed && !isMobile;
   const drawerHidden = isMobile && !mobileOpen;
@@ -344,8 +361,8 @@ export function OrderSidebar({
     : 0;
 
   const isAdmin = user.role === 'admin';
-  const settingItems = settingsSections({isAdmin, openAccess});
-  const activeSetting = resolveSettingsSection(searchParams.get('section'), {isAdmin, openAccess});
+  const settingItems = settingsSections({isAdmin, openAccess, clientMode});
+  const activeSetting = resolveSettingsSection(searchParams.get('section'), {isAdmin, openAccess, clientMode});
   const lowerPath = location.pathname.toLowerCase();
   const pathPlatformHint = lowerPath === '/chat/zalo' ? 'zalo' : lowerPath === '/chat/meta' ? 'meta' : null;
   const activeChatPlatform = resolveChatPlatform(searchParams.get('platform') ?? pathPlatformHint);
@@ -543,11 +560,20 @@ export function OrderSidebar({
       );
     }
 
+    const firstAiIndex = settingItems.findIndex(item => item.group === 'ai');
     return (
       <ul className={listClass}>
-        {settingItems.map(item => {
+        {settingItems.flatMap((item, index) => {
           const active = activePrimary === 'settings' && activeSetting === item.id;
-          return (
+          const nodes = [];
+          if (index === firstAiIndex) {
+            nodes.push(
+              <li key="settings-group-ai" className="sb-tree-item sb-settings-group-sep" role="presentation">
+                <span>AI 能力</span>
+              </li>,
+            );
+          }
+          nodes.push(
             <li key={item.id} className="sb-tree-item">
               <Link
                 to={settingsPath(item.id)}
@@ -557,8 +583,9 @@ export function OrderSidebar({
                 {settingIcon(item.id)}
                 <span>{item.label}</span>
               </Link>
-            </li>
+            </li>,
           );
+          return nodes;
         })}
       </ul>
     );
@@ -639,17 +666,27 @@ export function OrderSidebar({
         {items.map(item => {
           const isCurrentSection = activePrimary === item.id;
           if (!isExpandableGroup(item.id)) {
+            const showBotsBadge = item.id === 'bots' && pendingBotReviewCount > 0;
+            const badgeText = pendingBotReviewCount > 99 ? '99+' : String(pendingBotReviewCount);
             return (
               <Link
                 key={item.id}
                 to={item.to}
-                className={`sb-row${isCurrentSection ? ' is-active' : ''}`}
+                className={`sb-row${isCurrentSection ? ' is-active' : ''}${showBotsBadge ? ' has-sb-count' : ''}`}
                 aria-current={isCurrentSection ? 'page' : undefined}
-                title={collapsed ? item.label : undefined}
-                aria-label={collapsed ? item.label : undefined}
+                title={collapsed ? (showBotsBadge ? `${item.label}（${pendingBotReviewCount} 条待核对）` : item.label) : undefined}
+                aria-label={collapsed ? (showBotsBadge ? `${item.label}，${pendingBotReviewCount} 条待核对` : item.label) : undefined}
               >
                 {primaryIcon(item.id, isCurrentSection)}
                 {!collapsed && <span className="sb-row-label">{item.label}</span>}
+                {showBotsBadge && (
+                  <span
+                    className={`sb-badge nav-count bot-tabular${collapsed ? ' is-rail' : ''}`}
+                    title={`有 ${pendingBotReviewCount} 条待核对建议`}
+                  >
+                    {badgeText}
+                  </span>
+                )}
               </Link>
             );
           }

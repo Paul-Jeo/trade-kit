@@ -1,3 +1,4 @@
+import type {BotDesktopBridge} from './bot-desktop-bridge.ts';
 import {
   CHAT_TARGET_LANGUAGES,
   CHAT_TRANSLATE_TONES,
@@ -81,6 +82,7 @@ export type DesktopFillComposerInput = {
 export type DesktopFillComposerResult = {ok: boolean; reason?: string};
 
 export interface TradeKitDesktopBridge {
+  bot?: BotDesktopBridge;
   setWhatsAppLayout(layout: {visible: boolean; bounds: DesktopRect | null; platform?: ChatPlatform}): Promise<void>;
   getStatus(): Promise<DesktopSyncStatus>;
   refreshSync(): Promise<DesktopSyncStatus>;

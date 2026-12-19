@@ -1,0 +1,473 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
+import test from 'node:test';
+import {
+  BOT_BUILTIN_MCPS,
+  idleBotDesktopStatus,
+  type BotDesktopBridge,
+  type BotDesktopStatus,
+  type BotProgressEvent,
+  type BotSmokeTestResult,
+} from '../bot-desktop-bridge.ts';
+import {
+  BOT_EFFORT_OPTIONS,
+  WEB_UNAVAILABLE_MESSAGE,
+  createBotDesktopClient,
+  describeBotCliState,
+  describeBotContainment,
+  describeBotRunPhase,
+  formatBotDuration,
+  formatMcpPayloadLimit,
+  probeBotDesktopBridge,
+  resolveBotSurfaceMode,
+  resolveBuiltinMcp,
+  type BotWindowLike,
+} from '../shared/bot-desktop-client.ts';
+
+class MockWindow implements BotWindowLike {
+  tradeKitDesktop?: {bot?: unknown};
+  private listeners = new Map<string, Set<() => void>>();
+
+  constructor(bot?: unknown) {
+    if (bot !== undefined) this.tradeKitDesktop = {bot};
+  }
+
+  addEventListener(type: string, listener: () => void): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(listener);
+  }
+
+  removeEventListener(type: string, listener: () => void): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  dispatch(type: string): void {
+    for (const listener of [...(this.listeners.get(type) ?? [])]) {
+      listener();
+    }
+  }
+}
+
+function makeReadyStatus(overrides?: Partial<BotDesktopStatus>): BotDesktopStatus {
+  return {
+    ...idleBotDesktopStatus(2),
+    available: true,
+    cliState: 'ready',
+    cliVersion: '0.177.4',
+    cliPathVerified: true,
+    containmentMode: 'windows_job_object',
+    isolatedHomeReady: true,
+    deviceBound: true,
+    deviceFingerprintShort: 'a1b2c3d4',
+    defaultEffort: 'medium',
+    lastCheckedAt: '2026-12-19T10:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function createFakeBridge(initialStatus: BotDesktopStatus) {
+  let current = initialStatus;
+  let statusHandler: ((status: BotDesktopStatus) => void) | null = null;
+  let progressHandler: ((event: BotProgressEvent) => void) | null = null;
+  let unsubStatusCount = 0;
+  let unsubProgressCount = 0;
+  let cancelCalls: (string | undefined)[] = [];
+  let deferredSmoke: {
+    resolve: (result: BotSmokeTestResult) => void;
+    reject: (err: Error) => void;
+  } | null = null;
+
+  const bridge: BotDesktopBridge = {
+    async getStatus() {
+      return current;
+    },
+    async checkCli() {
+      current = {...current, generation: current.generation + 1, cliState: 'ready'};
+      return current;
+    },
+    async setDefaultEffort(effort) {
+      current = {...current, defaultEffort: effort};
+      return current;
+    },
+    async startSmokeTest() {
+      return new Promise<BotSmokeTestResult>((resolve, reject) => {
+        deferredSmoke = {resolve, reject};
+      });
+    },
+    async cancelRun(runId) {
+      cancelCalls.push(runId);
+      return {ok: true, cancelled: true};
+    },
+    async revokeDevice() {
+      current = {...current, deviceBound: false, deviceFingerprintShort: null};
+      return current;
+    },
+    onStatus(cb) {
+      statusHandler = cb;
+      return () => {
+        unsubStatusCount += 1;
+        if (statusHandler === cb) statusHandler = null;
+      };
+    },
+    onProgress(cb) {
+      progressHandler = cb;
+      return () => {
+        unsubProgressCount += 1;
+        if (progressHandler === cb) progressHandler = null;
+      };
+    },
+  };
+
+  return {
+    bridge,
+    emitStatus: (next: BotDesktopStatus) => {
+      current = next;
+      statusHandler?.(next);
+    },
+    emitProgress: (event: BotProgressEvent) => {
+      progressHandler?.(event);
+    },
+    resolveSmoke: (result: BotSmokeTestResult) => deferredSmoke?.resolve(result),
+    rejectSmoke: (err: Error) => deferredSmoke?.reject(err),
+    counts: () => ({
+      unsubStatusCount,
+      unsubProgressCount,
+      hasStatusHandler: statusHandler !== null,
+      hasProgressHandler: progressHandler !== null,
+      cancelCalls: [...cancelCalls],
+    }),
+  };
+}
+
+test('bot-desktop-client degrades gracefully on Web and older shells without throwing', async () => {
+  assert.equal(probeBotDesktopBridge(null), null);
+  assert.equal(probeBotDesktopBridge(new MockWindow()), null);
+  assert.equal(probeBotDesktopBridge(new MockWindow({getStatus: () => null})), null);
+
+  const webClient = createBotDesktopClient({getWindow: () => new MockWindow()});
+  assert.equal(webClient.isDesktopAvailable(), false);
+  assert.equal(webClient.getSnapshot().bridgePresent, false);
+  assert.equal(webClient.getSnapshot().status.available, false);
+
+  const status = await webClient.refreshStatus();
+  assert.equal(status.available, false);
+  assert.equal((await webClient.checkCli()).available, false);
+  assert.equal((await webClient.setDefaultEffort('high')).available, false);
+  assert.equal((await webClient.revokeDevice()).available, false);
+
+  const smoke = await webClient.startSmokeTest({effort: 'low'});
+  assert.equal(smoke.ok, false);
+  assert.equal(smoke.error, WEB_UNAVAILABLE_MESSAGE);
+
+  const cancelled = await webClient.cancelRun('run-1');
+  assert.deepEqual(cancelled, {ok: false, cancelled: false});
+
+  webClient.dispose();
+});
+
+test('bot-desktop-client clears state and unsubscribes on session expired/changed events', async () => {
+  const ready = makeReadyStatus({generation: 3});
+  const fake = createFakeBridge(ready);
+  const mockWin = new MockWindow(fake.bridge);
+  const client = createBotDesktopClient({getWindow: () => mockWin});
+
+  let notifications = 0;
+  const unsub = client.subscribe(() => {
+    notifications += 1;
+  });
+
+  assert.equal(client.isDesktopAvailable(), true);
+  assert.equal(fake.counts().hasStatusHandler, true);
+  assert.equal(fake.counts().hasProgressHandler, true);
+
+  await client.refreshStatus();
+  assert.equal(client.getSnapshot().status.deviceFingerprintShort, 'a1b2c3d4');
+
+  const smokePromise = client.startSmokeTest({effort: 'high'});
+  fake.emitProgress({
+    generation: 3,
+    runId: 'run-42',
+    phase: 'running',
+    message: '正在分析合成对话…',
+    updatedAt: '2026-12-19T10:01:00.000Z',
+  });
+  assert.equal(client.getSnapshot().progress?.runId, 'run-42');
+  assert.equal(client.getSnapshot().status.activePhase, 'running');
+
+  // Fire session expiration while smoke test is still in flight.
+  mockWin.dispatch('trade-kit-session-expired');
+  assert.equal(client.getSnapshot().status.available, false);
+  assert.equal(client.getSnapshot().status.deviceBound, false);
+  assert.equal(client.getSnapshot().progress, null);
+  assert.equal(client.getSnapshot().lastSmokeResult, null);
+  assert.equal(client.getSnapshot().busyAction, 'none');
+  assert.equal(fake.counts().hasStatusHandler, false);
+  assert.equal(fake.counts().hasProgressHandler, false);
+  assert.equal(fake.counts().unsubStatusCount, 1);
+  assert.equal(fake.counts().unsubProgressCount, 1);
+
+  // Late smoke test resolution from prior session must not leak into current state.
+  fake.resolveSmoke({
+    ok: true,
+    runId: 'run-42',
+    phase: 'completed',
+    durationMs: 420,
+    timings: {resolveMs: 20, startupMs: 120, totalMs: 420},
+    output: {ok: true, summary: '旧成员结果不应残留', proposedStage: 'S2', riskCount: 0},
+    error: '',
+  });
+  await smokePromise;
+  assert.equal(client.getSnapshot().lastSmokeResult, null);
+  assert.equal(client.getSnapshot().status.available, false);
+
+  // Re-establish after next member login, then verify trade-kit-session-changed also resets.
+  await client.refreshStatus();
+  assert.equal(client.getSnapshot().status.available, true);
+  assert.equal(fake.counts().hasStatusHandler, true);
+
+  // Stale generation push is ignored.
+  fake.emitStatus(makeReadyStatus({generation: 1, deviceFingerprintShort: 'stale999'}));
+  assert.equal(client.getSnapshot().status.deviceFingerprintShort, 'a1b2c3d4');
+
+  mockWin.dispatch('trade-kit-session-changed');
+  assert.equal(client.getSnapshot().status.available, false);
+  assert.equal(fake.counts().hasStatusHandler, false);
+  assert.ok(notifications > 0);
+
+  unsub();
+  client.dispose();
+});
+
+test('bot-desktop-client supports effort update, smoke test completion, cancel, and revoke', async () => {
+  const ready = makeReadyStatus({generation: 1});
+  const fake = createFakeBridge(ready);
+  const mockWin = new MockWindow(fake.bridge);
+  const client = createBotDesktopClient({getWindow: () => mockWin});
+  const unsub = client.subscribe(() => {});
+
+  await client.refreshStatus();
+  await client.setDefaultEffort('high');
+  assert.equal(client.getSnapshot().status.defaultEffort, 'high');
+
+  const smokePromise = client.startSmokeTest({effort: 'high'});
+  fake.emitProgress({
+    generation: 1,
+    runId: 'run-99',
+    phase: 'validating',
+    message: '正在核对结果…',
+    updatedAt: '2026-12-19T10:02:00.000Z',
+  });
+  const cancelRes = await client.cancelRun();
+  assert.deepEqual(cancelRes, {ok: true, cancelled: true});
+  assert.deepEqual(fake.counts().cancelCalls, ['run-99']);
+
+  fake.resolveSmoke({
+    ok: true,
+    runId: 'run-99',
+    phase: 'completed',
+    durationMs: 1350,
+    timings: {resolveMs: 30, startupMs: 280, totalMs: 1350},
+    output: {ok: true, summary: '客户询价光伏组件 200 套', proposedStage: 'S2', riskCount: 1},
+    error: '',
+  });
+  const res = await smokePromise;
+  assert.equal(res.ok, true);
+  assert.equal(client.getSnapshot().lastSmokeResult?.output?.proposedStage, 'S2');
+
+  await client.revokeDevice();
+  assert.equal(client.getSnapshot().status.deviceBound, false);
+  assert.equal(client.getSnapshot().lastSmokeResult, null);
+
+  unsub();
+  client.dispose();
+});
+
+test('BOT_BUILTIN_MCPS contract and drill-in resolution enforce read-only payload limits', () => {
+  assert.deepEqual(BOT_BUILTIN_MCPS.map(item => item.id), ['trade-kit-crm', 'trade-kit-orders']);
+
+  for (const server of BOT_BUILTIN_MCPS) {
+    assert.ok(server.maxPayloadBytes > 0 && server.maxPayloadBytes <= 24_000);
+    assert.ok(server.allowedReadScopes.length >= 2);
+    assert.ok(server.forbiddenActions.length >= 2);
+    assert.ok(server.authorizedBots.length >= 2);
+    assert.match(server.uri, /^built-in:\/\/server\//);
+  }
+
+  const crm = resolveBuiltinMcp('trade-kit-crm');
+  assert.ok(crm);
+  assert.equal(crm.status, 'builtin_readonly');
+  assert.deepEqual(
+    crm.authorizedBots.filter(b => b.authorized).map(b => b.id),
+    ['crm-daily'],
+  );
+
+  const orders = resolveBuiltinMcp(' trade-kit-orders ');
+  assert.ok(orders);
+  assert.equal(orders.status, 'builtin_readonly');
+  assert.deepEqual(
+    orders.authorizedBots.filter(b => b.authorized).map(b => b.id),
+    ['order-prefill'],
+  );
+
+  assert.equal(resolveBuiltinMcp(null), null);
+  assert.equal(resolveBuiltinMcp(''), null);
+  assert.equal(resolveBuiltinMcp('unknown-mcp'), null);
+  assert.equal(formatMcpPayloadLimit(24_000), '≤ 24,000 UTF-8 字节');
+});
+
+test('status, effort, containment, and duration helpers return plain Chinese copy', () => {
+  assert.deepEqual(BOT_EFFORT_OPTIONS.map(o => o.value), ['low', 'medium', 'high']);
+  assert.equal(describeBotCliState('ready', false).tone, 'muted');
+  assert.equal(describeBotCliState('ready', true).tone, 'ok');
+  assert.equal(describeBotCliState('missing_cli', true).tone, 'warn');
+  assert.equal(describeBotCliState('blocked_shared_host', true).tone, 'danger');
+  assert.equal(describeBotContainment('windows_job_object'), 'Windows 进程隔离保护');
+  assert.equal(describeBotRunPhase('running'), '正在运行合成样本自检…');
+  assert.equal(formatBotDuration(420), '420 ms');
+  assert.equal(formatBotDuration(1520), '1.52 秒');
+});
+
+test('PR-B1 UI sources contain zero decorative Emoji and enforce role/privacy conditional mounts', () => {
+  const emojiRegex = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+  const files = [
+    'src/bots/PersonalAiSettings.tsx',
+    'src/bots/McpServersSettings.tsx',
+    'src/shared/bot-desktop-client.ts',
+    'src/app/Settings.tsx',
+    'src/app/OrderSidebar.tsx',
+    'src/app/navigation.ts',
+    'src/styles/theme/bots.css',
+  ];
+
+  for (const relPath of files) {
+    const content = readFileSync(join(process.cwd(), relPath), 'utf8');
+    assert.equal(emojiRegex.test(content), false, `Found disallowed emoji in ${relPath}`);
+  }
+
+  const settingsSource = readFileSync(join(process.cwd(), 'src/app/Settings.tsx'), 'utf8');
+  assert.match(settingsSource, /\{isAdmin\s*&&[\s\S]*?<CompanySettings/);
+  assert.match(settingsSource, /\{isAdmin\s*&&\s*!openAccess\s*&&[\s\S]*?<Members/);
+  assert.match(settingsSource, /\{isAdmin\s*&&[\s\S]*?<TranslationSettings/);
+  assert.match(settingsSource, /\{allowAi\s*&&[\s\S]*?<PersonalAiSettings[\s\S]*?<McpServersSettings/);
+});
+
+test('bot-desktop-client distinguishes desktop status failure from browser degradation and supports retry', async () => {
+  let failFirst = true;
+  const ready = makeReadyStatus({generation: 4, deviceFingerprintShort: 'beef1234'});
+  const fake = createFakeBridge(ready);
+  const flakyBridge: BotDesktopBridge = {
+    ...fake.bridge,
+    async getStatus() {
+      if (failFirst) {
+        failFirst = false;
+        throw new Error('本机智能体不可用，请检查登录和设备状态后重试');
+      }
+      return ready;
+    },
+  };
+  const mockWin = new MockWindow(flakyBridge);
+  const client = createBotDesktopClient({getWindow: () => mockWin});
+
+  assert.equal(resolveBotSurfaceMode(client.getSnapshot()), 'loading');
+
+  await client.refreshStatus();
+  const failedState = client.getSnapshot();
+  assert.equal(failedState.bridgePresent, true);
+  assert.equal(failedState.initialized, true);
+  assert.equal(failedState.status.available, false);
+  assert.equal(resolveBotSurfaceMode(failedState), 'desktop_error');
+  assert.ok(failedState.error.length > 0);
+
+  // Retry succeeds and transitions cleanly to desktop_ready.
+  await client.refreshStatus();
+  const recoveredState = client.getSnapshot();
+  assert.equal(resolveBotSurfaceMode(recoveredState), 'desktop_ready');
+  assert.equal(recoveredState.status.deviceFingerprintShort, 'beef1234');
+  assert.equal(recoveredState.error, '');
+
+  // Pure web environment without bridge resolves to web_degraded.
+  const webClient = createBotDesktopClient({getWindow: () => new MockWindow()});
+  assert.equal(resolveBotSurfaceMode(webClient.getSnapshot()), 'web_degraded');
+
+  client.dispose();
+  webClient.dispose();
+});
+
+test('bot-desktop-client resets cached smoke result across member switch even while unsubscribed', async () => {
+  const memberAStatus = makeReadyStatus({generation: 3, deviceFingerprintShort: 'AAAA1111'});
+  const memberBStatus = makeReadyStatus({
+    generation: 4,
+    deviceBound: false,
+    deviceFingerprintShort: null,
+    cliState: 'unverified',
+  });
+  let currentStatus = memberAStatus;
+  const fake = createFakeBridge(memberAStatus);
+  const bridge: BotDesktopBridge = {
+    ...fake.bridge,
+    async getStatus() {
+      return currentStatus;
+    },
+  };
+  const mockWin = new MockWindow(bridge);
+  const client = createBotDesktopClient({getWindow: () => mockWin});
+
+  // Member A opens settings, runs smoke test, then navigates away (unsubscribes).
+  const unsubA = client.subscribe(() => {});
+  await client.refreshStatus();
+  const smokePromise = client.startSmokeTest({effort: 'medium'});
+  fake.resolveSmoke({
+    ok: true,
+    runId: 'run-member-a',
+    phase: 'completed',
+    durationMs: 320,
+    timings: {resolveMs: 10, startupMs: 100, totalMs: 320},
+    output: {ok: true, summary: '成员 A 的自检结果', proposedStage: null, riskCount: 0},
+    error: '',
+  });
+  await smokePromise;
+  assert.equal(client.getSnapshot().lastSmokeResult?.output?.summary, '成员 A 的自检结果');
+  unsubA();
+
+  // Member A logs out and Member B logs in while PersonalAiSettings is unmounted (0 subscribers).
+  currentStatus = memberBStatus;
+  mockWin.dispatch('trade-kit-session-changed');
+
+  // Even before Member B's refreshStatus completes, first render must not leak Member A's state.
+  const firstFrameB = client.getSnapshot();
+  assert.equal(firstFrameB.status.deviceFingerprintShort, null);
+  assert.equal(firstFrameB.lastSmokeResult, null);
+  assert.equal(resolveBotSurfaceMode(firstFrameB), 'loading');
+
+  // Member B mounts Settings and refreshes status.
+  const unsubB = client.subscribe(() => {});
+  await client.refreshStatus();
+  assert.equal(client.getSnapshot().status.deviceFingerprintShort, null);
+  assert.equal(client.getSnapshot().lastSmokeResult, null);
+
+  // Defense-in-depth: even if a session event was missed, status generation/device change wipes lastSmokeResult.
+  const smokeB = client.startSmokeTest({effort: 'medium'});
+  fake.resolveSmoke({
+    ok: true,
+    runId: 'run-member-b',
+    phase: 'completed',
+    durationMs: 200,
+    timings: {resolveMs: 10, startupMs: 80, totalMs: 200},
+    output: {ok: true, summary: '成员 B 结果', proposedStage: null, riskCount: 0},
+    error: '',
+  });
+  await smokeB;
+  assert.equal(client.getSnapshot().lastSmokeResult?.output?.summary, '成员 B 结果');
+  currentStatus = makeReadyStatus({generation: 5, deviceFingerprintShort: 'CCCC3333'});
+  await client.refreshStatus();
+  assert.equal(client.getSnapshot().lastSmokeResult, null);
+  assert.equal(client.getSnapshot().status.deviceFingerprintShort, 'CCCC3333');
+
+  unsubB();
+  client.dispose();
+});

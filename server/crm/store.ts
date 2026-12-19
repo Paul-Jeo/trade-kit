@@ -231,11 +231,19 @@ export async function executeCrmActions(user: User, request: unknown, route?: st
         }
         case "decide_suggestion": {
           const s = access.suggestions.get(cmd.id)!;
+          if (s.sourceJobId && (!tags.has(s.tagId) || tags.get(s.tagId)?.disabled)) throw new ApiError(409, "标签已停用");
           const decision = await c.query(`UPDATE crm_ai_suggestions SET status=$3,decided_at=now(),decided_by=$4
             WHERE workspace_id=$1 AND id=$2 AND status='pending' AND evidence_version=$5
-            AND account_id IS NOT DISTINCT FROM $6 AND entity_type=$7 AND entity_id=$8 AND tag_id=$9`,
-            [workspaceId, s.id, cmd.status, user.id, cmd.evidenceVersion, s.accountId, s.entityType, s.entityId, s.tagId]);
+            AND account_id IS NOT DISTINCT FROM $6 AND entity_type=$7 AND entity_id=$8 AND tag_id=$9
+            AND source_job_id IS NOT DISTINCT FROM $10`,
+            [workspaceId, s.id, cmd.status, user.id, cmd.evidenceVersion, s.accountId, s.entityType, s.entityId, s.tagId, s.sourceJobId]);
           if (!decision.rowCount) throw new ApiError(409, "建议已处理或证据已更新");
+          await c.query(`UPDATE crm_ai_suggestions other SET status='invalidated',decided_at=now(),decided_by=$3
+            FROM crm_ai_suggestions chosen WHERE chosen.workspace_id=$1 AND chosen.id=$2 AND other.status='pending'
+            AND other.workspace_id=chosen.workspace_id AND other.entity_type=chosen.entity_type AND other.entity_id=chosen.entity_id
+            AND other.account_id=chosen.account_id AND other.dedupe_key=chosen.dedupe_key
+            AND other.evidence_version=chosen.evidence_version AND other.evidence_refs->0->>'threadId'=chosen.evidence_refs->0->>'threadId'
+            AND (other.source_job_id IS NULL)<>(chosen.source_job_id IS NULL)`, [workspaceId, s.id, user.id]);
           if (cmd.status === "accepted") {
             touch(s);
             await linkTag(c, tags, { entityType: s.entityType, entityId: s.entityId, tagId: s.tagId,

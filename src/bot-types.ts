@@ -1,0 +1,556 @@
+import type { BotDesktopSchedulerStatus } from './bot-desktop-bridge.ts';
+import type { ChatPlatform } from './chat-types.ts';
+export type { BotDesktopSchedulerStatus };
+import type {
+  CrmAiSuggestion,
+  CrmEvidenceRef,
+  CrmOpportunityStage,
+  CrmProfile,
+  CrmTagDefinition,
+  CrmThreadSignal,
+} from './crm-domain.ts';
+
+export type BotAttachmentEvidence = Pick<CrmThreadSignal, 'platform' | 'accountId' | 'threadId'> & {
+  kind: 'attachment';
+  mediaId: string;
+  messageId?: string;
+};
+export type BotChatEvidence = Extract<CrmEvidenceRef, { kind: 'message' }> | BotAttachmentEvidence;
+export type BotReviewProfileHints = Pick<CrmProfile, 'needs' | 'cityPort' | 'cycle' | 'nextAction' | 'nextFollowup'>;
+export type BotReviewFollowupDraft = {
+  summary: string;
+  detail: string;
+  evidenceRefs: BotChatEvidence[];
+  evidenceExcerpts: { quote: string; location: string }[];
+};
+export type BotReviewTagSuggestion = Omit<CrmAiSuggestion, 'evidenceRefs'> & {
+  accountId: string;
+  evidenceRefs: BotChatEvidence[];
+  payload: {
+    reason: string;
+    quote: string;
+    location: string;
+    tagLabel: string;
+    dimension: CrmTagDefinition['dimension'];
+  };
+};
+
+export const BOT_LOCAL_EXTRACTOR_VERSION = 'crm-local-v2' as const;
+export const BOT_SCHEMA_VERSION = 'crm-local-v2' as const;
+export const BOT_ORDER_PREFILL_SCHEMA_VERSION = 'order-prefill-v1' as const;
+export const BOT_ORDER_PREFILL_MAX_ITEMS = 20;
+export const BOT_ORDER_PREFILL_MAX_BYTES = 16_384;
+export const BOT_ORDER_PREFILL_TTL_HOURS = 24;
+export const BOT_DEFAULT_LOCAL_TIME = '12:00' as const;
+export const BOT_TIME_ZONE = 'Asia/Shanghai' as const;
+export const BOT_MAX_APPROVED_ACCOUNTS = 16;
+export const BOT_MAX_ALLOWED_DEVICES = 3;
+export const BOT_MAX_BATCH_CANDIDATES = 15;
+export const BOT_LEASE_SECONDS = 90;
+export const BOT_RENEW_INTERVAL_MS = 25_000;
+export const BOT_MAX_BATCH_HOLD_MS = 30 * 60 * 1000;
+export const BOT_MAX_MODEL_INPUT_UTF8_BYTES = 24_000;
+export const BOT_MAX_TAG_BUDGET_UTF8_BYTES = 6_000;
+export const BOT_MAX_CONTEXT_ENVELOPE_UTF8_BYTES = 32_000;
+export const BOT_MAX_COMMIT_BODY_BYTES = 32_768;
+export const BOT_MAX_CONTROL_BODY_BYTES = 2_048;
+export const BOT_DEFAULT_PERSONAL_AUTO_CAP = 15;
+export const BOT_REVIEW_PAGE_LIMIT = 20;
+
+export type BotKind = 'crm_daily' | 'order_prefill';
+export type BotAttachmentMode = 'off' | 'authorized';
+export type BotRunTrigger = 'manual' | 'scheduled';
+export type BotRunState =
+  | 'waiting_device'
+  | 'leased'
+  | 'retry_wait'
+  | 'completed'
+  | 'skipped_no_change'
+  | 'needs_review'
+  | 'failed'
+  | 'cancelled'
+  | 'expired';
+export type BotJobStatus =
+  | 'reserved'
+  | 'prepared'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'skipped_up_to_date';
+export type BotJobOrigin = 'legacy' | 'server_manual' | 'desktop_manual' | 'desktop_scheduled';
+
+export type BotReleaseReason =
+  | 'paused'
+  | 'sleeping'
+  | 'cancelled'
+  | 'device_busy'
+  | 'retry_later'
+  | 'completed';
+
+export type BotRenewStage = 'preparing' | 'running' | 'committing';
+
+export interface BotApprovedAccount {
+  accountId: string;
+  aclEpoch: number;
+  platform?: ChatPlatform;
+  label?: string;
+  displayPhone?: string;
+}
+
+export interface BotAllowedDevice {
+  deviceId: string;
+  fingerprintShort: string;
+  label: string;
+  boundAt: string;
+  expiresAt: string;
+  lastSeenAt: string | null;
+}
+
+export interface BotPolicy {
+  kind: BotKind;
+  enabled: boolean;
+  localTime: string;
+  timeZone: typeof BOT_TIME_ZONE;
+  nextDueAt: string | null;
+  version: number;
+  approvedAccounts: BotApprovedAccount[];
+  attachmentMode: BotAttachmentMode;
+  allowedDevices: BotAllowedDevice[];
+  dailyCap: number;
+  updatedAt: string;
+}
+
+export interface BotPolicyPatch {
+  kind?: BotKind;
+  expectedVersion: number;
+  enabled?: boolean;
+  localTime?: string;
+  approvedAccounts?: { accountId: string; aclEpoch: number }[];
+  attachmentMode?: BotAttachmentMode;
+  revokeDeviceId?: string;
+  dailyCap?: number;
+  desktopConfirmed?: boolean;
+}
+
+export interface BotOwnAccount {
+  id: string;
+  platform: ChatPlatform;
+  label: string;
+  displayPhone: string;
+  status: 'pending' | 'active' | 'disabled';
+  aclEpoch: number;
+  approved: boolean;
+  approvalStale: boolean;
+}
+
+export interface BotRunSummary {
+  id: string;
+  kind: BotKind;
+  trigger: BotRunTrigger;
+  slotKey: string;
+  policyVersion: number;
+  scheduledAt: string;
+  cutoffAt: string | null;
+  state: BotRunState;
+  nextAttemptAt: string | null;
+  leaseGeneration: number;
+  holderDevice: string | null;
+  leaseUntil: string | null;
+  attempts: number;
+  stepSeq: number;
+  completedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  remainingCount: number;
+  terminalReason: string;
+  lastHeartbeatAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+  targetThreadId: string | null;
+}
+
+export interface BotQuotaStatus {
+  workspaceUsed: number;
+  workspaceLimit: number;
+  personalAutoUsed: number;
+  personalAutoLimit: number;
+  dayKey: string;
+}
+
+export interface BotWorkspaceKillSwitch {
+  disabled: boolean;
+  reason: string;
+}
+
+export interface BotMissedSlotNotice {
+  slotKey: string;
+  scheduledAt: string;
+  message: string;
+}
+
+export interface BotMeResponse {
+  policy: BotPolicy;
+  ownAccounts: BotOwnAccount[];
+  recentRuns: BotRunSummary[];
+  activeRun: BotRunSummary | null;
+  pendingReviewCount: number;
+  quota: BotQuotaStatus;
+  killSwitch: BotWorkspaceKillSwitch;
+  missedSlotNotice: BotMissedSlotNotice | null;
+  serverNow: string;
+  schemaVersion: typeof BOT_SCHEMA_VERSION;
+}
+
+export interface BotCreateRunRequest {
+  operationId: string;
+  kind: BotKind;
+  threadId?: string;
+  companyId?: string;
+}
+
+export interface BotCreateRunResponse {
+  run: BotRunSummary;
+  deduplicated: boolean;
+}
+
+export interface BotRegisterDeviceResponse {
+  device: BotAllowedDevice;
+  deviceToken: string;
+  policyVersion: number;
+}
+
+export interface BotClaimResponse {
+  runId: string;
+  kind: BotKind;
+  trigger: BotRunTrigger;
+  slotKey: string;
+  generation: number;
+  leaseToken: string;
+  leaseUntil: string;
+  policyVersion: number;
+  stepSeq: number;
+  serverNow: string;
+}
+
+export interface BotRenewResponse {
+  leaseUntil: string;
+  generation: number;
+  policyVersion: number;
+  serverNow: string;
+}
+
+export type BotContextSource =
+  | { messageId: string; direction: 'in' | 'out'; text: string }
+  | { mediaId: string; filename: string; text: string };
+
+export interface BotContextPayload {
+  tags: { id: string; label: string }[];
+  untrusted: BotContextSource[];
+}
+
+export type BotExtractContextSkipReason =
+  | 'up_to_date'
+  | 'no_valid_messages'
+  | 'busy'
+  | 'quota_exhausted'
+  | 'scope_changed';
+
+export type BotExtractContextResponse =
+  | {
+      status: 'preparing';
+      operationId: string;
+      retryAfterMs: number;
+    }
+  | {
+      status: 'ready';
+      stepSeq: number;
+      jobId: string;
+      threadId: string;
+      customerId: string;
+      accountId: string;
+      expiresAt: string;
+      contextDigest: string;
+      schemaVersion: typeof BOT_SCHEMA_VERSION;
+      payload: BotContextPayload;
+      uncoveredScope: string[];
+    }
+  | {
+      status: 'skipped';
+      stepSeq: number;
+      threadId: string;
+      reason: BotExtractContextSkipReason;
+    };
+
+export interface BotStartJobResponse {
+  jobId: string;
+  status: 'running';
+  startedAt: string;
+  expiresAt: string;
+}
+
+export interface BotEvidencePointer {
+  quote: string;
+  messageId?: string | null;
+  mediaId?: string | null;
+}
+
+export interface BotProfileHintField {
+  value: string;
+  quote: string;
+  messageId?: string | null;
+  mediaId?: string | null;
+}
+
+export interface BotLocalTagSuggestionInput {
+  tagId: string;
+  reason: string;
+  quote: string;
+  messageId?: string | null;
+  mediaId?: string | null;
+}
+
+export interface BotLocalExtractionOutput {
+  tagSuggestions: BotLocalTagSuggestionInput[];
+  profileHints: {
+    needs?: BotProfileHintField | null;
+    cityPort?: BotProfileHintField | null;
+    cycle?: BotProfileHintField | null;
+    nextAction?: BotProfileHintField | null;
+    nextFollowup?: BotProfileHintField | null;
+  };
+  stageHint: {
+    stage: CrmOpportunityStage;
+    quote: string;
+    messageId?: string | null;
+    mediaId?: string | null;
+  } | null;
+  followupDraft: {
+    summary: string;
+    detail: string;
+    evidence: BotEvidencePointer[];
+  } | null;
+}
+
+export interface BotCommitRequest {
+  operationId: string;
+  contextDigest: string;
+  schemaVersion: typeof BOT_SCHEMA_VERSION;
+  result: BotLocalExtractionOutput;
+}
+
+export interface BotCommitResponse {
+  jobId: string;
+  resultVersion: string;
+  actionableCount: number;
+  committedAt: string;
+  deduplicated?: boolean;
+}
+
+export type BotReviewItemKind = 'tag_suggestion' | 'profile_hints' | 'stage_hint' | 'followup_draft';
+
+export interface BotReviewItem {
+  id: string;
+  kind: BotReviewItemKind;
+  sourceOrigin: BotJobOrigin;
+  sourceLabel: string;
+  jobId: string | null;
+  accountId: string;
+  platform: ChatPlatform;
+  threadId: string;
+  customerId: string;
+  customerName: string;
+  peerName: string;
+  bindingEpoch: number;
+  evidenceVersion: string;
+  createdAt: string;
+  tagSuggestion?: BotReviewTagSuggestion;
+  profileHints?: BotReviewProfileHints;
+  stageHint?: CrmOpportunityStage | null;
+  followupDraft?: BotReviewFollowupDraft | null;
+  uncoveredScope: string[];
+  evidenceRefs?: BotChatEvidence[];
+}
+
+export interface BotReviewThreadGroup {
+  groupKey: string;
+  accountId: string;
+  platform: ChatPlatform;
+  threadId: string;
+  customerId: string;
+  customerName: string;
+  peerName: string;
+  bindingEpoch: number;
+  latestAt: string;
+  pendingCount: number;
+  items: BotReviewItem[];
+}
+
+export interface BotReviewResponse {
+  items: BotReviewItem[];
+  groups: BotReviewThreadGroup[];
+  pendingCount: number;
+  nextCursor: string | null;
+}
+
+export interface BotCatalogBrief {
+  id: string;
+  label: string;
+  dimension: CrmTagDefinition['dimension'];
+}
+
+export function isValidBotLocalTime(value: unknown): value is string {
+  return typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
+
+export function isValidBotOperationId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9._:-]{8,120}$/.test(value);
+}
+
+export function formatBotOriginLabel(origin: BotJobOrigin): string {
+  if (origin === 'desktop_manual' || origin === 'desktop_scheduled') return '本机提交，待核对';
+  return '服务端整理，待核对';
+}
+
+export interface BotOrderPrefillCatalogProduct {
+  id: string;
+  skuOrModel: string;
+  name: string;
+  unit: string;
+  referencePrice: string;
+  currency: string;
+}
+
+export interface BotOrderPrefillContextResponse {
+  status: 'ready';
+  runId: string;
+  companyId: string;
+  customerId: string;
+  threadId: string;
+  accountId: string;
+  expiresAt: string;
+  contextDigest: string;
+  schemaVersion: typeof BOT_ORDER_PREFILL_SCHEMA_VERSION;
+  payload: {
+    companyCurrency: string;
+    products: BotOrderPrefillCatalogProduct[];
+    untrusted: BotContextSource[];
+  };
+  uncoveredScope: string[];
+}
+
+export interface BotOrderPrefillLocalItemInput {
+  productRef?: string | null;
+  skuOrModel?: string | null;
+  name: string;
+  spec?: string | null;
+  quantity?: string | null;
+  unit?: string | null;
+  unitPrice?: string | null;
+  quote: string;
+  messageId?: string | null;
+  mediaId?: string | null;
+}
+
+export interface BotOrderPrefillLocalOutput {
+  currency?: string | null;
+  incoterm?: string | null;
+  payment?: string | null;
+  leadTime?: string | null;
+  items: BotOrderPrefillLocalItemInput[];
+  missingInfo: string[];
+  notes?: string | null;
+}
+
+export interface BotOrderPrefillItem {
+  id: string;
+  productRef: string | null;
+  skuOrModel: string;
+  name: string;
+  spec: string;
+  quantity: string;
+  unit: string;
+  unitPrice: string;
+  quoteOnly: true;
+  priceConflict: string | null;
+  quote: string;
+  evidenceRefs: BotChatEvidence[];
+}
+
+export interface BotOrderPrefillPayload {
+  currency: string;
+  currencyConflict: string | null;
+  incoterm: string;
+  payment: string;
+  leadTime: string;
+  freight: string;
+  discount: string;
+  items: BotOrderPrefillItem[];
+  missingInfo: string[];
+  notes: string;
+  uncoveredScope: string[];
+}
+
+export interface BotOrderPrefillProposal {
+  runId: string;
+  state: BotRunState;
+  companyId: string;
+  customerId: string;
+  customerName: string;
+  accountId: string;
+  platform: ChatPlatform;
+  threadId: string;
+  peerName: string;
+  reservedQuoteId: string;
+  appliedQuoteId: string | null;
+  appliedAt: string | null;
+  expiresAt: string | null;
+  expired: boolean;
+  sourceDigest: string;
+  sourceLabel: string;
+  payload: BotOrderPrefillPayload | null;
+  terminalReason: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BotOrderPrefillCommitRequest {
+  operationId: string;
+  contextDigest: string;
+  schemaVersion: typeof BOT_ORDER_PREFILL_SCHEMA_VERSION;
+  result: BotOrderPrefillLocalOutput;
+}
+
+export interface BotOrderPrefillCommitResponse {
+  runId: string;
+  reservedQuoteId: string;
+  itemCount: number;
+  expiresAt: string;
+  committedAt: string;
+  deduplicated?: boolean;
+}
+
+export interface BotPrefillsListResponse {
+  proposals: BotOrderPrefillProposal[];
+}
+
+export interface BotSilentFollowupHint {
+  id: string;
+  dayKey: string;
+  customerId: string;
+  customerName: string;
+  tier: 'A' | 'B' | 'C' | null;
+  silentDays: number | null;
+  dueFollowup: boolean;
+  nextFollowup: string | null;
+  nextAction: string | null;
+  reason: string;
+  threadId: string | null;
+  accountId: string | null;
+  platform: ChatPlatform | null;
+}
+
+export interface BotSilentFollowupsResponse {
+  dayKey: string;
+  hints: BotSilentFollowupHint[];
+}

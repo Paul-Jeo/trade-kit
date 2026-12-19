@@ -27,5 +27,21 @@ if (process.isMainFrame) {
     onStatus: callback => listen('tk:status', callback),
     onActiveChat: callback => listen('tk:activeChat', callback),
     onSyncNotice: callback => listen('tk:syncNotice', callback),
+    bot: {
+      getStatus: () => ipcRenderer.invoke('tk:botGetStatus'),
+      checkCli: () => ipcRenderer.invoke('tk:botCheckCli'),
+      setDefaultEffort: effort => ipcRenderer.invoke('tk:botSetDefaultEffort', effort),
+      startSmokeTest: input => ipcRenderer.invoke('tk:botStartSmokeTest', input),
+      cancelRun: runId => ipcRenderer.invoke('tk:botCancelRun', runId),
+      revokeDevice: () => ipcRenderer.invoke('tk:botRevokeDevice'),
+      bindServerDevice: () => ipcRenderer.invoke('tk:botBindServerDevice'),
+      savePolicyWithDevice: patch => ipcRenderer.invoke('tk:botSavePolicyWithDevice', patch),
+      triggerOwnRun: input => ipcRenderer.invoke('tk:botTriggerOwnRun', input),
+      getSchedulerStatus: () => ipcRenderer.invoke('tk:botGetSchedulerStatus'),
+      setSchedulerPaused: paused => ipcRenderer.invoke('tk:botSetSchedulerPaused', paused),
+      onStatus: callback => listen('tk:botStatus', callback),
+      onSchedulerStatus: callback => listen('tk:botSchedulerStatus', callback),
+      onProgress: callback => listen('tk:botProgress', callback),
+    },
   });
 }

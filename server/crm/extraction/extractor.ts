@@ -9,11 +9,13 @@ import type {
 import { ApiError } from "../../api-error.ts";
 import { callChatAiJson, chatOpenAIConfig } from "../../chat/ai-http.ts";
 import { hash } from "../../store.ts";
-import type { Media } from "./documents.ts";
+import { BOT_LOCAL_EXTRACTOR_VERSION, BOT_MAX_MODEL_INPUT_UTF8_BYTES, BOT_MAX_TAG_BUDGET_UTF8_BYTES,
+  type BotContextPayload, type BotContextSource } from "../../../src/bot-types.ts";
+import { parserVersion, type Media } from "./documents.ts";
 
 export const extractorVersion = "crm-extract-v1";
 export type Binding = Pick<CrmThreadSignal, "platform" | "accountId" | "threadId"> & { customerId: string };
-export type Message = { id: string; body: string; editedAt: string | null; direction: string };
+export type Message = { id: string; body: string; editedAt: string | null; direction: "in" | "out"; bodyHash?: string; bytes?: number };
 
 export function snapshot(binding: Binding, messages: Message[], media: Media[]) {
   const { threadId, customerId } = binding;
@@ -23,7 +25,7 @@ export function snapshot(binding: Binding, messages: Message[], media: Media[]) 
   messages = messages.slice(0, 80);
   media = media.slice(0, 6);
   const contentDigest = hash({
-    messages: messages.map(m => [m.id, m.editedAt, hash(m.body)]),
+    messages: messages.map(m => [m.id, m.editedAt, m.bodyHash ?? hash(m.body)]),
     media: media.map(d => [d.mediaId, d.sha256, "uploaded"]),
   });
   return { ...binding, bindingGeneration: hash({ threadId, customerId }), contentDigest,
@@ -39,17 +41,34 @@ nextFollowup（YYYY-MM-DD）。stageHint 仅 S1 到 S5 或 null。followupDraft 
 可附 evidenceMessageIds、evidenceMediaIds 数组，仅列出支持摘要的原消息和附件编号。
 不输出开票信息、联系方式、价格或其他字段，不确定的内容留空。`;
 
-type Source = { messageId: string; direction: string; text: string } |
-  { mediaId: string; filename: string; text: string };
+type Source = BotContextSource;
+
+export function buildLocalSourceDigest(workspace: string, s: Snapshot, aclEpoch: number, bindingEpoch: number) {
+  return hash({ workspace, account: s.accountId, aclEpoch, thread: s.threadId, bindingEpoch,
+    customer: s.customerId, platform: s.platform, parserVersion,
+    messages: s.messages.map(m => [m.id, m.direction, m.editedAt, m.bodyHash ?? hash(m.body)]),
+    media: s.media.map(d => [d.mediaId, d.messageId, d.sha256, d.filename]) });
+}
+
+export function buildContextDigest(sourceDigest: string, payload: BotContextPayload, uncoveredScope: string[],
+  policyVersion: number, catalogDigest: string) {
+  return hash({ version: BOT_LOCAL_EXTRACTOR_VERSION, sourceDigest, payload, uncoveredScope, policyVersion, catalogDigest });
+}
+
+const sizeOf = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
+function prefix(value: string, length: number) {
+  const part = value.slice(0, length);
+  return /[\uD800-\uDBFF]$/.test(part) ? part.slice(0, -1) : part;
+}
 
 export function modelInput(s: Snapshot, excerpts: string[], catalog: CrmTagDefinition[]) {
   const tags: { id: string; label: string }[] = [];
   const sources: Source[] = [];
   const payload = { tags, untrusted: sources };
-  let left = 24_000 - JSON.stringify(payload).length;
+  let left = BOT_MAX_MODEL_INPUT_UTF8_BYTES - sizeOf(payload);
   for (const { id, label } of catalog) {
-    const size = JSON.stringify({ id, label }).length + 1;
-    if (left - size < 18_000) {
+    const size = sizeOf({ id, label }) + 1;
+    if (left - size < BOT_MAX_MODEL_INPUT_UTF8_BYTES - BOT_MAX_TAG_BUDGET_UTF8_BYTES) {
       s.uncoveredScope.push("标签词典较长，仅匹配部分标签");
       break;
     }
@@ -60,19 +79,19 @@ export function modelInput(s: Snapshot, excerpts: string[], catalog: CrmTagDefin
     messageId: m.id, direction: m.direction, text: m.body,
   }));
   const files = s.media.flatMap((d, i) => excerpts[i] ?
-    [{ mediaId: d.mediaId, filename: d.filename.slice(0, 180), text: excerpts[i] }] : []);
+    [{ mediaId: d.mediaId, filename: prefix(d.filename, 180), text: excerpts[i] }] : []);
   const candidates = [...messages, ...files];
-  let truncated = false;
+  let truncated = s.messages.some(m => m.bytes !== undefined && m.bytes > Buffer.byteLength(m.body));
   for (const [index, source] of candidates.entries()) {
-    const overhead = JSON.stringify({ ...source, text: "" }).length + 1;
+    const overhead = sizeOf({ ...source, text: "" }) + 1;
     const budget = left - overhead - (candidates.length - index - 1) * 150;
-    let text = source.text.slice(0, Math.max(0, budget));
-    while (text && JSON.stringify(text).length - 2 > budget) text = text.slice(0, Math.floor(text.length * 0.8));
+    let text = prefix(source.text, Math.max(0, budget));
+    while (text && sizeOf(text) - 2 > budget) text = prefix(text, Math.floor(text.length * 0.8));
     if (text !== source.text) truncated = true;
     if (!text) continue;
     const part = { ...source, text };
     sources.push(part);
-    left -= JSON.stringify(part).length + 1;
+    left -= sizeOf(part) + 1;
   }
   if (truncated) s.uncoveredScope.push("输入较长，部分聊天或文档内容已截断");
   return payload;
@@ -115,9 +134,78 @@ function draftFrom(s: Snapshot, sources: Source[], draft: unknown): CrmFollowupD
 export async function runModel(s: Snapshot, input: ReturnType<typeof modelInput>) {
   const config = await chatOpenAIConfig();
   const { data, provider } = await callChatAiJson<unknown>({ systemPrompt, userPayload: input });
-  if (!record(data)) throw new ApiError(502, "整理结果格式有误，请重试");
   const modelName = provider === "gemini" ? process.env.QUOTE_CHAT_GEMINI_MODEL || "gemini-3.1-flash-lite" :
     config?.suggestModel ?? provider;
+  return { ...normalizeResult(s, input, data, "legacy"), modelName };
+}
+
+function reject(): never { throw new ApiError(422, "提炼内容或引文不符合要求"); }
+function object(value: unknown, keys: string[]) {
+  if (!record(value) || Object.keys(value).some(k => !keys.includes(k))) reject();
+  return value;
+}
+function field(value: unknown, max: number, empty = false) {
+  if (typeof value !== "string" || value.length > max || (!empty && !value.trim()) ||
+    value.includes("\0") || Buffer.from(value).toString() !== value) reject();
+  return value;
+}
+
+function strictResult(s: Snapshot, input: BotContextPayload, raw: unknown) {
+  const data = object(raw, ["tagSuggestions", "profileHints", "stageHint", "followupDraft"]);
+  const profiles = ["needs", "cityPort", "cycle", "nextAction", "nextFollowup"] as const;
+  const hints = object(data.profileHints, [...profiles]);
+  const profileHints: CrmProfileHints = {};
+  const evidence = { profile: [] as CrmChatEvidence[], stage: [] as CrmChatEvidence[] };
+  let count = 0;
+  function pointer(value: unknown, keys: string[] = []) {
+    const item = object(value, [...keys, "messageId", "mediaId", "quote"]);
+    if (++count > 32 || (item.messageId == null) === (item.mediaId == null)) reject();
+    const quote = field(item.quote, 300);
+    const matches = input.untrusted.filter(part => "mediaId" in part ?
+      part.mediaId === item.mediaId : part.messageId === item.messageId);
+    if (matches.length !== 1 || !matches[0].text.includes(quote)) reject();
+    const source = matches[0];
+    return { item, ref: sourceRef(s, source), excerpt: { quote,
+      location: "filename" in source ? source.filename : source.direction === "in" ? "客户发来" : "我方发送" } };
+  }
+  if (!Array.isArray(data.tagSuggestions) || data.tagSuggestions.length > 20) reject();
+  const seen = new Set<string>();
+  const candidates = data.tagSuggestions.map(value => {
+    const { item } = pointer(value, ["tagId", "reason"]);
+    const id = field(item.tagId, 200);
+    if (seen.has(id) || !input.tags.some(tag => tag.id === id)) reject();
+    seen.add(id);
+    field(item.reason, 300);
+    return item;
+  });
+  for (const key of profiles) {
+    if (hints[key] == null) continue;
+    const { item, ref } = pointer(hints[key], ["value"]);
+    const value = field(item.value, 1000);
+    if (key === "nextFollowup" && !isCrmDate(value)) reject();
+    profileHints[key] = value;
+    evidence.profile.push(ref);
+  }
+  let stageHint = null;
+  if (data.stageHint !== null) {
+    const { item, ref } = pointer(data.stageHint, ["stage"]);
+    stageHint = CRM_OPPORTUNITY_STAGES.find(stage => stage === item.stage) ?? reject();
+    evidence.stage.push(ref);
+  }
+  let followupDraft: CrmFollowupDraft | null = null;
+  if (data.followupDraft !== null) {
+    const draft = object(data.followupDraft, ["summary", "detail", "evidence"]);
+    if (!Array.isArray(draft.evidence) || !draft.evidence.length) reject();
+    const refs = draft.evidence.map(value => pointer(value));
+    followupDraft = { summary: field(draft.summary, 500), detail: field(draft.detail, 4000, true),
+      evidenceRefs: refs.map(r => r.ref), evidenceExcerpts: refs.map(r => r.excerpt) };
+  }
+  return { profileHints, stageHint, followupDraft, candidates, evidence };
+}
+
+export function normalizeResult(s: Snapshot, input: BotContextPayload, data: unknown, mode: "legacy" | "strict") {
+  if (mode === "strict") return strictResult(s, input, data);
+  if (!record(data)) throw new ApiError(502, "整理结果格式有误，请重试");
   const profileHints: CrmProfileHints = {};
   if (record(data.profileHints)) {
     for (const key of ["needs", "cityPort", "cycle", "nextAction", "nextFollowup"] as const) {
@@ -128,11 +216,11 @@ export async function runModel(s: Snapshot, input: ReturnType<typeof modelInput>
   const stageHint = CRM_OPPORTUNITY_STAGES.find(stage => stage === data.stageHint) ?? null;
   const followupDraft = draftFrom(s, input.untrusted, data.followupDraft);
   const candidates: unknown[] = Array.isArray(data.tagSuggestions) ? data.tagSuggestions.slice(0, 100) : [];
-  return { profileHints, stageHint, followupDraft, candidates, modelName };
+  return { profileHints, stageHint, followupDraft, candidates, evidence: null };
 }
 
 export function suggestions(s: Snapshot, input: ReturnType<typeof modelInput>, candidates: unknown[],
-  catalog: CrmTagDefinition[], history: CrmAiSuggestion[]) {
+  catalog: CrmTagDefinition[], history: CrmAiSuggestion[], strict = false) {
   const { accountId, customerId, evidenceVersion } = s;
   const tags = new Map(catalog.map(t => [t.id, t]));
   const result: CrmExtractionSuggestion[] = [];
@@ -149,7 +237,8 @@ export function suggestions(s: Snapshot, input: ReturnType<typeof modelInput>, c
       dedupeKey: "tag:" + tag.id, evidenceVersion, status: "pending", evidenceRefs: [] };
     if (!shouldPresentAiSuggestion(base, history)) continue;
     const claimed = clean(item.quote, 300);
-    const quote = claimed && source.text.includes(claimed) ? claimed : source.text.slice(0, 200);
+    const quote = strict ? field(item.quote, 300) :
+      claimed && source.text.includes(claimed) ? claimed : prefix(source.text, 200);
     const location = "mediaId" in source ?
       source.text.slice(0, source.text.indexOf(quote) + quote.length).match(/\[[^\]\n]{1,100}\]/g)?.at(-1) ?? source.filename :
       "聊天消息";

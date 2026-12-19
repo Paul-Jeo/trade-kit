@@ -1,0 +1,861 @@
+import {
+  BOT_BUILTIN_MCPS,
+  idleBotDesktopStatus,
+  idleBotSchedulerStatus,
+  normalizeBotEffort,
+  type BotBuiltinMcpDescriptor,
+  type BotCliState,
+  type BotContainmentMode,
+  type BotDesktopBridge,
+  type BotDesktopSchedulerStatus,
+  type BotDesktopStatus,
+  type BotProgressEvent,
+  type BotReasoningEffort,
+  type BotRunPhase,
+  type BotSmokeTestInput,
+  type BotSmokeTestResult,
+} from '../bot-desktop-bridge.ts';
+import {readableError} from './ui-errors.ts';
+
+export const BOT_SESSION_RESET_EVENTS = [
+  'trade-kit-session-expired',
+  'trade-kit-session-changed',
+] as const;
+
+export const WEB_UNAVAILABLE_MESSAGE = '当前在浏览器打开，本机智能体仅在电脑桌面端可用。';
+export const LEGACY_SHELL_UNAVAILABLE_MESSAGE = '当前电脑桌面端暂不支持此能力，请更新桌面端后重试。';
+
+export interface BotWindowLike {
+  tradeKitDesktop?: {bot?: unknown};
+  addEventListener?: (type: string, listener: () => void) => void;
+  removeEventListener?: (type: string, listener: () => void) => void;
+}
+
+export interface BotEffortOption {
+  value: BotReasoningEffort;
+  label: string;
+  hint: string;
+}
+
+export const BOT_EFFORT_OPTIONS: readonly BotEffortOption[] = [
+  {value: 'low', label: '快速低档', hint: '响应更快，适合日常简短对话整理'},
+  {value: 'medium', label: '均衡中档', hint: '默认推荐，速度与细致度均衡'},
+  {value: 'high', label: '深度高档', hint: '分析更细致，适合较长对话与复杂跟进'},
+];
+
+export type BotStatusTone = 'ok' | 'warn' | 'danger' | 'muted';
+
+export interface BotCliStateMeta {
+  label: string;
+  tone: BotStatusTone;
+  detail: string;
+}
+
+export function describeBotCliState(state: BotCliState, available: boolean): BotCliStateMeta {
+  if (!available) {
+    return {
+      label: '仅电脑桌面端可用',
+      tone: 'muted',
+      detail: WEB_UNAVAILABLE_MESSAGE,
+    };
+  }
+  switch (state) {
+    case 'ready':
+      return {
+        label: '已就绪',
+        tone: 'ok',
+        detail: '本机 Codex 运行环境正常，可执行合成样本自检。',
+      };
+    case 'unverified':
+      return {
+        label: '待检查',
+        tone: 'muted',
+        detail: '尚未完成本机环境检查，可点击右侧按钮立即核对。',
+      };
+    case 'missing_cli':
+      return {
+        label: '未检测到 Codex',
+        tone: 'warn',
+        detail: '当前电脑尚未检测到官方 Codex 工具，请安装后再重新检查。',
+      };
+    case 'unauthenticated':
+      return {
+        label: '尚未登录',
+        tone: 'warn',
+        detail: '请在独立隔离目录完成官方 Codex 登录后重新检查。',
+      };
+    case 'blocked_shared_host':
+      return {
+        label: '共享电脑已停用',
+        tone: 'danger',
+        detail: '当前系统为多人共享环境，为防止成员间串号，本机智能体已自动停用。',
+      };
+    case 'containment_unavailable':
+      return {
+        label: '进程隔离不可用',
+        tone: 'danger',
+        detail: '当前电脑未能开启安全进程保护，暂不允许运行本机智能体。',
+      };
+    case 'error':
+      return {
+        label: '检查未通过',
+        tone: 'danger',
+        detail: '本机运行环境检查未通过，请查看下方提示后重试。',
+      };
+  }
+}
+
+export function describeBotContainment(mode: BotContainmentMode): string {
+  if (mode === 'windows_job_object') return 'Windows 进程隔离保护';
+  if (mode === 'posix_process_group') return '系统进程组保护';
+  return '暂未启用';
+}
+
+export function describeBotRunPhase(phase: BotRunPhase): string {
+  switch (phase) {
+    case 'idle':
+      return '空闲';
+    case 'checking':
+      return '正在检查本机运行环境…';
+    case 'starting':
+      return '正在启动隔离运行环境…';
+    case 'running':
+      return '正在运行合成样本自检…';
+    case 'validating':
+      return '正在核对自检结果…';
+    case 'completed':
+      return '自检已完成';
+    case 'cancelled':
+      return '已取消自检';
+    case 'failed':
+      return '自检未完成';
+  }
+}
+
+export function isBotRunActive(phase: BotRunPhase): boolean {
+  return phase === 'checking' || phase === 'starting' || phase === 'running' || phase === 'validating';
+}
+
+export function describeBotSchedulerState(
+  state: BotDesktopSchedulerStatus['state'],
+  paused: boolean,
+): {label: string; tone: BotStatusTone} {
+  if (paused) return {label: '队列已暂停', tone: 'warn'};
+  switch (state) {
+    case 'idle':
+      return {label: '空闲待命', tone: 'ok'};
+    case 'claiming':
+      return {label: '正在检查任务', tone: 'muted'};
+    case 'preparing':
+      return {label: '正在准备对话摘要', tone: 'muted'};
+    case 'running':
+      return {label: '正在整理对话', tone: 'warn'};
+    case 'committing':
+      return {label: '正在提交核对结果', tone: 'muted'};
+    case 'error':
+      return {label: '本机队列异常', tone: 'danger'};
+  }
+}
+
+function hasWave2SchedulerBridge(bridge: BotDesktopBridge | null): boolean {
+  if (!bridge) return false;
+  return (
+    typeof bridge.bindServerDevice === 'function' &&
+    typeof bridge.savePolicyWithDevice === 'function' &&
+    typeof bridge.triggerOwnRun === 'function' &&
+    typeof bridge.getSchedulerStatus === 'function' &&
+    typeof bridge.setSchedulerPaused === 'function'
+  );
+}
+
+export function formatBotDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '0 ms';
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  return `${(ms / 1000).toFixed(2)} 秒`;
+}
+
+export function resolveBuiltinMcp(rawId: string | null | undefined): BotBuiltinMcpDescriptor | null {
+  if (!rawId) return null;
+  const trimmed = rawId.trim();
+  return BOT_BUILTIN_MCPS.find(item => item.id === trimmed) ?? null;
+}
+
+export function formatMcpPayloadLimit(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '受限只读';
+  return `≤ ${Math.floor(bytes).toLocaleString('en-US')} UTF-8 字节`;
+}
+
+function isBotDesktopBridge(raw: unknown): raw is BotDesktopBridge {
+  if (!raw || typeof raw !== 'object') return false;
+  const candidate = raw as Record<string, unknown>;
+  return (
+    typeof candidate.getStatus === 'function' &&
+    typeof candidate.checkCli === 'function' &&
+    typeof candidate.setDefaultEffort === 'function' &&
+    typeof candidate.startSmokeTest === 'function' &&
+    typeof candidate.cancelRun === 'function' &&
+    typeof candidate.revokeDevice === 'function' &&
+    typeof candidate.onStatus === 'function' &&
+    typeof candidate.onProgress === 'function'
+  );
+}
+
+export function probeBotDesktopBridge(win?: BotWindowLike | null): BotDesktopBridge | null {
+  try {
+    const target = win === undefined
+      ? (typeof window !== 'undefined' ? (window as unknown as BotWindowLike) : null)
+      : win;
+    const raw = target?.tradeKitDesktop?.bot;
+    return isBotDesktopBridge(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export type BotBusyAction =
+  | 'none'
+  | 'refresh'
+  | 'check'
+  | 'effort'
+  | 'smoke'
+  | 'cancel'
+  | 'revoke'
+  | 'bind'
+  | 'policy'
+  | 'trigger'
+  | 'pause';
+
+export type BotSettingsSurfaceMode = 'loading' | 'web_degraded' | 'desktop_error' | 'desktop_ready';
+
+export interface BotDesktopClientState {
+  bridgePresent: boolean;
+  schedulerSupported: boolean;
+  initialized: boolean;
+  busyAction: BotBusyAction;
+  status: BotDesktopStatus;
+  scheduler: BotDesktopSchedulerStatus;
+  progress: BotProgressEvent | null;
+  lastSmokeResult: BotSmokeTestResult | null;
+  error: string;
+}
+
+export function resolveBotSurfaceMode(
+  state: Pick<BotDesktopClientState, 'bridgePresent' | 'initialized' | 'status'>,
+): BotSettingsSurfaceMode {
+  if (!state.bridgePresent) return 'web_degraded';
+  if (!state.initialized) return 'loading';
+  if (!state.status.available) return 'desktop_error';
+  return 'desktop_ready';
+}
+
+function statusIdentityChanged(prev: BotDesktopStatus, next: BotDesktopStatus): boolean {
+  if (prev.generation > 0 && next.generation !== prev.generation) return true;
+  if (prev.deviceBound !== next.deviceBound) return true;
+  if (prev.deviceFingerprintShort !== next.deviceFingerprintShort) return true;
+  return false;
+}
+
+export interface BotDesktopClient {
+  isDesktopAvailable(): boolean;
+  hasSchedulerSupport(): boolean;
+  getSnapshot(): BotDesktopClientState;
+  subscribe(listener: () => void): () => void;
+  refreshStatus(): Promise<BotDesktopStatus>;
+  checkCli(): Promise<BotDesktopStatus>;
+  setDefaultEffort(effort: BotReasoningEffort): Promise<BotDesktopStatus>;
+  startSmokeTest(input?: BotSmokeTestInput): Promise<BotSmokeTestResult>;
+  cancelRun(runId?: string): Promise<{ok: boolean; cancelled: boolean}>;
+  revokeDevice(): Promise<BotDesktopStatus>;
+  bindServerDevice(): Promise<{ok: boolean; deviceId?: string; fingerprintShort?: string; error?: string}>;
+  savePolicyWithDevice(patch: Record<string, unknown>): Promise<{ok: boolean; policy?: unknown; status?: number; error?: string}>;
+  triggerOwnRun(input: {
+    operationId: string;
+    kind: 'crm_daily' | 'order_prefill';
+    threadId?: string;
+    companyId?: string;
+  }): Promise<{ok: boolean; runId?: string; deduplicated?: boolean; error?: string}>;
+  getSchedulerStatus(): Promise<BotDesktopSchedulerStatus>;
+  setSchedulerPaused(paused: boolean): Promise<BotDesktopSchedulerStatus>;
+  resetForSessionChange(): void;
+  dispose(): void;
+}
+
+function makeUnavailableSmokeResult(): BotSmokeTestResult {
+  return {
+    ok: false,
+    runId: '',
+    phase: 'failed',
+    durationMs: 0,
+    timings: {resolveMs: 0, startupMs: 0, totalMs: 0},
+    output: null,
+    error: WEB_UNAVAILABLE_MESSAGE,
+  };
+}
+
+function defaultGetWindow(): BotWindowLike | null {
+  return typeof window !== 'undefined' ? (window as unknown as BotWindowLike) : null;
+}
+
+function safeCallUnsub(unsub: (() => void) | null): void {
+  if (!unsub) return;
+  try {
+    unsub();
+  } catch {
+    /* ignore cleanup failures from detached bridge */
+  }
+}
+
+export function createBotDesktopClient(options?: {
+  getWindow?: () => BotWindowLike | null | undefined;
+}): BotDesktopClient {
+  const resolveWindow = options?.getWindow ?? defaultGetWindow;
+  const listeners = new Set<() => void>();
+
+  let sessionEpoch = 0;
+  let windowBound = false;
+  let smokeInFlight = false;
+  let unsubStatus: (() => void) | null = null;
+  let unsubProgress: (() => void) | null = null;
+  let unsubScheduler: (() => void) | null = null;
+
+  const initialBridge = probeBotDesktopBridge(resolveWindow());
+  let state: BotDesktopClientState = {
+    bridgePresent: initialBridge !== null,
+    schedulerSupported: hasWave2SchedulerBridge(initialBridge),
+    initialized: initialBridge === null,
+    busyAction: 'none',
+    status: idleBotDesktopStatus(0),
+    scheduler: idleBotSchedulerStatus(),
+    progress: null,
+    lastSmokeResult: null,
+    error: '',
+  };
+
+  function emit(): void {
+    for (const listener of [...listeners]) listener();
+  }
+
+  function setState(patch: Partial<BotDesktopClientState>): void {
+    state = {...state, ...patch};
+    emit();
+  }
+
+  function detachBridgeSubscriptions(): void {
+    const prevStatus = unsubStatus;
+    const prevProgress = unsubProgress;
+    const prevScheduler = unsubScheduler;
+    unsubStatus = null;
+    unsubProgress = null;
+    unsubScheduler = null;
+    safeCallUnsub(prevStatus);
+    safeCallUnsub(prevProgress);
+    safeCallUnsub(prevScheduler);
+  }
+
+  function attachBridgeSubscriptions(): BotDesktopBridge | null {
+    const bridge = probeBotDesktopBridge(resolveWindow());
+    if (!bridge) {
+      detachBridgeSubscriptions();
+      return null;
+    }
+    if (unsubStatus && unsubProgress) return bridge;
+    detachBridgeSubscriptions();
+    const boundEpoch = sessionEpoch;
+    try {
+      unsubStatus = bridge.onStatus(next => {
+        if (boundEpoch !== sessionEpoch) return;
+        if (state.status.generation > 0 && next.generation < state.status.generation) return;
+        const identityChanged = statusIdentityChanged(state.status, next);
+        setState({
+          bridgePresent: true,
+          schedulerSupported: hasWave2SchedulerBridge(bridge),
+          initialized: true,
+          status: next,
+          progress: isBotRunActive(next.activePhase) ? state.progress : null,
+          ...(identityChanged ? {lastSmokeResult: null} : {}),
+        });
+      });
+      unsubProgress = bridge.onProgress(event => {
+        if (boundEpoch !== sessionEpoch) return;
+        if (state.status.generation > 0 && event.generation < state.status.generation) return;
+        setState({
+          progress: event,
+          status: {
+            ...state.status,
+            activeRunId: event.runId || state.status.activeRunId,
+            activePhase: event.phase,
+          },
+        });
+      });
+      if (typeof bridge.onSchedulerStatus === 'function') {
+        unsubScheduler = bridge.onSchedulerStatus(nextScheduler => {
+          if (boundEpoch !== sessionEpoch) return;
+          setState({
+            schedulerSupported: hasWave2SchedulerBridge(bridge),
+            scheduler: nextScheduler,
+          });
+        });
+      }
+    } catch {
+      detachBridgeSubscriptions();
+      return null;
+    }
+    return bridge;
+  }
+
+  const onSessionReset = () => {
+    resetForSessionChange();
+  };
+
+  function attachWindowListeners(): void {
+    if (windowBound) return;
+    const win = resolveWindow();
+    if (!win?.addEventListener) return;
+    for (const eventName of BOT_SESSION_RESET_EVENTS) {
+      win.addEventListener(eventName, onSessionReset);
+    }
+    windowBound = true;
+  }
+
+  function detachWindowListeners(): void {
+    if (!windowBound) return;
+    const win = resolveWindow();
+    if (win?.removeEventListener) {
+      for (const eventName of BOT_SESSION_RESET_EVENTS) {
+        win.removeEventListener(eventName, onSessionReset);
+      }
+    }
+    windowBound = false;
+  }
+
+  function resetForSessionChange(): void {
+    sessionEpoch += 1;
+    smokeInFlight = false;
+    detachBridgeSubscriptions();
+    const bridge = probeBotDesktopBridge(resolveWindow());
+    const hasBridge = bridge !== null;
+    state = {
+      bridgePresent: hasBridge,
+      schedulerSupported: hasWave2SchedulerBridge(bridge),
+      initialized: !hasBridge,
+      busyAction: 'none',
+      status: idleBotDesktopStatus(0),
+      scheduler: idleBotSchedulerStatus(),
+      progress: null,
+      lastSmokeResult: null,
+      error: '',
+    };
+    emit();
+  }
+
+  function ensureBridge(): BotDesktopBridge | null {
+    const bridge = probeBotDesktopBridge(resolveWindow());
+    if (!bridge) {
+      detachBridgeSubscriptions();
+      if (state.bridgePresent || !state.initialized || state.status.available || state.scheduler.available) {
+        setState({
+          bridgePresent: false,
+          schedulerSupported: false,
+          initialized: true,
+          busyAction: 'none',
+          status: idleBotDesktopStatus(0),
+          scheduler: idleBotSchedulerStatus(),
+          progress: null,
+          error: '',
+        });
+      }
+      return null;
+    }
+    if (listeners.size > 0) attachBridgeSubscriptions();
+    return bridge;
+  }
+
+  async function refreshStatus(): Promise<BotDesktopStatus> {
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge) return idleBotDesktopStatus(0);
+    const shouldMarkRefresh = state.busyAction === 'none' && state.initialized && !state.status.available;
+    if (shouldMarkRefresh) setState({busyAction: 'refresh', error: ''});
+    try {
+      const next = await bridge.getStatus();
+      if (epoch !== sessionEpoch) return idleBotDesktopStatus(0);
+      const identityChanged = statusIdentityChanged(state.status, next);
+      setState({
+        bridgePresent: true,
+        schedulerSupported: hasWave2SchedulerBridge(bridge),
+        initialized: true,
+        busyAction: state.busyAction === 'refresh' ? 'none' : state.busyAction,
+        status: next,
+        progress: isBotRunActive(next.activePhase) ? state.progress : null,
+        ...(identityChanged ? {lastSmokeResult: null} : {}),
+        error: '',
+      });
+      return next;
+    } catch (err) {
+      if (epoch !== sessionEpoch) return idleBotDesktopStatus(0);
+      const fallback = idleBotDesktopStatus(state.status.generation);
+      setState({
+        bridgePresent: true,
+        initialized: true,
+        busyAction: state.busyAction === 'refresh' ? 'none' : state.busyAction,
+        status: fallback,
+        progress: null,
+        lastSmokeResult: null,
+        error: readableError(err instanceof Error ? err.message : '', '暂时无法读取本机智能体状态，请稍后重试。'),
+      });
+      return fallback;
+    }
+  }
+
+  async function checkCli(): Promise<BotDesktopStatus> {
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge) return idleBotDesktopStatus(0);
+    setState({busyAction: 'check', error: ''});
+    try {
+      const next = await bridge.checkCli();
+      if (epoch !== sessionEpoch) return idleBotDesktopStatus(0);
+      setState({
+        bridgePresent: true,
+        initialized: true,
+        busyAction: 'none',
+        status: next,
+        error: '',
+      });
+      return next;
+    } catch (err) {
+      if (epoch !== sessionEpoch) return idleBotDesktopStatus(0);
+      setState({
+        busyAction: 'none',
+        error: readableError(err instanceof Error ? err.message : '', '未能完成本机环境检查，请稍后重试。'),
+      });
+      return state.status;
+    }
+  }
+
+  async function setDefaultEffort(effort: BotReasoningEffort): Promise<BotDesktopStatus> {
+    const normalized = normalizeBotEffort(effort);
+    if (!normalized) return state.status;
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge) return idleBotDesktopStatus(0);
+    setState({busyAction: 'effort', error: ''});
+    try {
+      const next = await bridge.setDefaultEffort(normalized);
+      if (epoch !== sessionEpoch) return idleBotDesktopStatus(0);
+      setState({
+        bridgePresent: true,
+        initialized: true,
+        busyAction: 'none',
+        status: next,
+        error: '',
+      });
+      return next;
+    } catch (err) {
+      if (epoch !== sessionEpoch) return idleBotDesktopStatus(0);
+      setState({
+        busyAction: 'none',
+        error: readableError(err instanceof Error ? err.message : '', '未能保存默认推理档位，请重试。'),
+      });
+      return state.status;
+    }
+  }
+
+  async function startSmokeTest(input?: BotSmokeTestInput): Promise<BotSmokeTestResult> {
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge) return makeUnavailableSmokeResult();
+    smokeInFlight = true;
+    setState({
+      busyAction: 'smoke',
+      error: '',
+      lastSmokeResult: null,
+      progress: {
+        generation: state.status.generation,
+        runId: '',
+        phase: 'starting',
+        message: '正在启动隔离自检…',
+        updatedAt: new Date().toISOString(),
+      },
+    });
+    try {
+      const result = await bridge.startSmokeTest(input);
+      if (epoch !== sessionEpoch) return result;
+      smokeInFlight = false;
+      setState({
+        busyAction: 'none',
+        lastSmokeResult: result,
+        progress: null,
+        status: {
+          ...state.status,
+          activeRunId: null,
+          activePhase: result.phase,
+        },
+        error: result.ok || result.phase === 'cancelled'
+          ? ''
+          : readableError(result.error, '本机自检未通过，请重试。'),
+      });
+      return result;
+    } catch (err) {
+      if (epoch !== sessionEpoch) return makeUnavailableSmokeResult();
+      smokeInFlight = false;
+      const message = readableError(err instanceof Error ? err.message : '', '本机自检未能完成，请重试。');
+      const failed: BotSmokeTestResult = {
+        ok: false,
+        runId: '',
+        phase: 'failed',
+        durationMs: 0,
+        timings: {resolveMs: 0, startupMs: 0, totalMs: 0},
+        output: null,
+        error: message,
+      };
+      setState({
+        busyAction: 'none',
+        progress: null,
+        lastSmokeResult: failed,
+        status: {
+          ...state.status,
+          activeRunId: null,
+          activePhase: 'failed',
+        },
+        error: message,
+      });
+      return failed;
+    }
+  }
+
+  async function cancelRun(runId?: string): Promise<{ok: boolean; cancelled: boolean}> {
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge) return {ok: false, cancelled: false};
+    const targetRunId = runId || state.status.activeRunId || state.progress?.runId || undefined;
+    setState({busyAction: 'cancel'});
+    try {
+      const res = await bridge.cancelRun(targetRunId);
+      if (epoch !== sessionEpoch) return {ok: false, cancelled: false};
+      setState({
+        busyAction: smokeInFlight ? 'smoke' : 'none',
+        progress: res.cancelled ? null : state.progress,
+      });
+      return res;
+    } catch {
+      if (epoch !== sessionEpoch) return {ok: false, cancelled: false};
+      setState({busyAction: smokeInFlight ? 'smoke' : 'none'});
+      return {ok: false, cancelled: false};
+    }
+  }
+
+  async function revokeDevice(): Promise<BotDesktopStatus> {
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge) return idleBotDesktopStatus(0);
+    setState({busyAction: 'revoke', error: ''});
+    try {
+      const next = await bridge.revokeDevice();
+      if (epoch !== sessionEpoch) return idleBotDesktopStatus(0);
+      setState({
+        bridgePresent: true,
+        schedulerSupported: hasWave2SchedulerBridge(bridge),
+        initialized: true,
+        busyAction: 'none',
+        status: next,
+        scheduler: next.deviceBound ? state.scheduler : idleBotSchedulerStatus(),
+        progress: null,
+        lastSmokeResult: null,
+        error: '',
+      });
+      return next;
+    } catch (err) {
+      if (epoch !== sessionEpoch) return idleBotDesktopStatus(0);
+      setState({
+        busyAction: 'none',
+        error: readableError(err instanceof Error ? err.message : '', '未能解除本机绑定，请重试。'),
+      });
+      return state.status;
+    }
+  }
+
+  async function bindServerDevice(): Promise<{ok: boolean; deviceId?: string; fingerprintShort?: string; error?: string}> {
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge) return {ok: false, error: WEB_UNAVAILABLE_MESSAGE};
+    if (typeof bridge.bindServerDevice !== 'function') {
+      return {ok: false, error: LEGACY_SHELL_UNAVAILABLE_MESSAGE};
+    }
+    setState({busyAction: 'bind', error: ''});
+    try {
+      const res = await bridge.bindServerDevice();
+      if (epoch !== sessionEpoch) return {ok: false, error: '登录状态已变更，请重试。'};
+      setState({
+        busyAction: 'none',
+        error: res.ok ? '' : readableError(res.error, '未能完成当前电脑绑定，请重试。'),
+      });
+      if (res.ok) {
+        void getSchedulerStatus();
+      }
+      return res.ok ? res : {...res, error: readableError(res.error, '未能完成当前电脑绑定，请重试。')};
+    } catch (err) {
+      if (epoch !== sessionEpoch) return {ok: false, error: '登录状态已变更，请重试。'};
+      const message = readableError(err instanceof Error ? err.message : '', '未能完成当前电脑绑定，请重试。');
+      setState({busyAction: 'none', error: message});
+      return {ok: false, error: message};
+    }
+  }
+
+  async function savePolicyWithDevice(
+    patch: Record<string, unknown>,
+  ): Promise<{ok: boolean; policy?: unknown; status?: number; error?: string}> {
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge) return {ok: false, error: WEB_UNAVAILABLE_MESSAGE};
+    if (typeof bridge.savePolicyWithDevice !== 'function') {
+      return {ok: false, error: LEGACY_SHELL_UNAVAILABLE_MESSAGE};
+    }
+    setState({busyAction: 'policy', error: ''});
+    try {
+      const res = await bridge.savePolicyWithDevice(patch);
+      if (epoch !== sessionEpoch) return {ok: false, error: '登录状态已变更，请重试。'};
+      setState({
+        busyAction: 'none',
+        error: res.ok ? '' : readableError(res.error, '未能保存授权与计划设置，请重试。'),
+      });
+      return res.ok ? res : {...res, error: readableError(res.error, '未能保存授权与计划设置，请重试。')};
+    } catch (err) {
+      if (epoch !== sessionEpoch) return {ok: false, error: '登录状态已变更，请重试。'};
+      const message = readableError(err instanceof Error ? err.message : '', '未能保存授权与计划设置，请重试。');
+      setState({busyAction: 'none', error: message});
+      return {ok: false, error: message};
+    }
+  }
+
+  async function triggerOwnRun(input: {
+    operationId: string;
+    kind: 'crm_daily' | 'order_prefill';
+    threadId?: string;
+    companyId?: string;
+  }): Promise<{ok: boolean; runId?: string; deduplicated?: boolean; error?: string}> {
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge) return {ok: false, error: WEB_UNAVAILABLE_MESSAGE};
+    if (typeof bridge.triggerOwnRun !== 'function') {
+      return {ok: false, error: LEGACY_SHELL_UNAVAILABLE_MESSAGE};
+    }
+    const fallbackError = input.kind === 'order_prefill'
+      ? '未能启动单证预填，请稍后重试。'
+      : '未能启动本机整理，请稍后重试。';
+    setState({busyAction: 'trigger', error: ''});
+    try {
+      const res = await bridge.triggerOwnRun(input);
+      if (epoch !== sessionEpoch) return {ok: false, error: '登录状态已变更，请重试。'};
+      setState({
+        busyAction: 'none',
+        error: res.ok ? '' : readableError(res.error, fallbackError),
+      });
+      return res.ok ? res : {...res, error: readableError(res.error, fallbackError)};
+    } catch (err) {
+      if (epoch !== sessionEpoch) return {ok: false, error: '登录状态已变更，请重试。'};
+      const message = readableError(err instanceof Error ? err.message : '', fallbackError);
+      setState({busyAction: 'none', error: message});
+      return {ok: false, error: message};
+    }
+  }
+
+  async function getSchedulerStatus(): Promise<BotDesktopSchedulerStatus> {
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge || typeof bridge.getSchedulerStatus !== 'function') {
+      const fallback = idleBotSchedulerStatus();
+      if (state.scheduler.available || state.scheduler.serverBound) {
+        setState({scheduler: fallback, schedulerSupported: false});
+      }
+      return fallback;
+    }
+    try {
+      const next = await bridge.getSchedulerStatus();
+      if (epoch !== sessionEpoch) return idleBotSchedulerStatus();
+      setState({
+        schedulerSupported: hasWave2SchedulerBridge(bridge),
+        scheduler: next,
+      });
+      return next;
+    } catch {
+      if (epoch !== sessionEpoch) return idleBotSchedulerStatus();
+      const fallback = idleBotSchedulerStatus();
+      setState({scheduler: fallback});
+      return fallback;
+    }
+  }
+
+  async function setSchedulerPaused(paused: boolean): Promise<BotDesktopSchedulerStatus> {
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge || typeof bridge.setSchedulerPaused !== 'function') {
+      return idleBotSchedulerStatus();
+    }
+    setState({busyAction: 'pause', error: ''});
+    try {
+      const next = await bridge.setSchedulerPaused(paused);
+      if (epoch !== sessionEpoch) return idleBotSchedulerStatus();
+      setState({
+        busyAction: 'none',
+        schedulerSupported: hasWave2SchedulerBridge(bridge),
+        scheduler: next,
+        error: '',
+      });
+      return next;
+    } catch (err) {
+      if (epoch !== sessionEpoch) return idleBotSchedulerStatus();
+      setState({
+        busyAction: 'none',
+        error: readableError(err instanceof Error ? err.message : '', '未能切换本机队列状态，请重试。'),
+      });
+      return state.scheduler;
+    }
+  }
+
+  // Keep session-reset listeners attached from client creation until dispose()
+  // so member switches on other pages still wipe cached desktop status/smoke results.
+  attachWindowListeners();
+
+  function subscribe(listener: () => void): () => void {
+    listeners.add(listener);
+    if (listeners.size === 1) {
+      attachWindowListeners();
+      attachBridgeSubscriptions();
+    }
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size === 0) {
+        detachBridgeSubscriptions();
+      }
+    };
+  }
+
+  function dispose(): void {
+    listeners.clear();
+    detachBridgeSubscriptions();
+    detachWindowListeners();
+  }
+
+  return {
+    isDesktopAvailable: () => probeBotDesktopBridge(resolveWindow()) !== null,
+    hasSchedulerSupport: () => hasWave2SchedulerBridge(probeBotDesktopBridge(resolveWindow())),
+    getSnapshot: () => state,
+    subscribe,
+    refreshStatus,
+    checkCli,
+    setDefaultEffort,
+    startSmokeTest,
+    cancelRun,
+    revokeDevice,
+    bindServerDevice,
+    savePolicyWithDevice,
+    triggerOwnRun,
+    getSchedulerStatus,
+    setSchedulerPaused,
+    resetForSessionChange,
+    dispose,
+  };
+}
+
+export const botDesktopClient = createBotDesktopClient();
