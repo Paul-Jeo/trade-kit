@@ -3,8 +3,25 @@ import type {Connect} from "vite";
 import { requestUser, checkWrite } from "./auth.ts";
 import { store, workspaceId } from "./store.ts";
 import { ApiError } from "./api-error.ts";
-import { persistImage, ensureAsset } from "./asset-store.ts";
-import { PREVIEW_VERSION } from "./images.ts";
+import {
+  persistImage, readAssetMetadata, readAssetOriginal, readAssetPreview, savePreview,
+} from "./asset-store.ts";
+import { normalizeImage, PREVIEW_VERSION } from "./images.ts";
+
+const builds = new Map<string, ReturnType<typeof savePreview>>();
+
+function buildPreview(id: string) {
+  const key = `${workspaceId}:${id}:${PREVIEW_VERSION}`;
+  const pending = builds.get(key);
+  if (pending) return pending;
+  const build = readAssetOriginal(store.pool, workspaceId, id)
+    .then(source => normalizeImage(source.mime, source.bytes))
+    .then(image => store.transaction(c => savePreview(c, workspaceId, id, image)))
+    .finally(() => builds.delete(key));
+  builds.set(key, build);
+  return build;
+}
+
 export function assetsMiddleware(): Connect.NextHandleFunction {
   return async (req, res, next) => {
     const url = new URL(req.url || "/", "http://localhost");
@@ -38,30 +55,26 @@ export function assetsMiddleware(): Connect.NextHandleFunction {
       );
       if (!match) throw new ApiError(404, "图片不存在");
       if (req.method !== "GET") return reply(405, { error: "不支持的请求" });
-      if (match[2] !== "original") {
-        const asset = await store.transaction((c) =>
-          ensureAsset(c, workspaceId, match[1]),
-        );
-        if (!match[2]) return reply(200, { asset });
+      const [, id, variant] = match;
+      if (!variant) {
+        const asset = await readAssetMetadata(store.pool, workspaceId, id)
+          ?? (await buildPreview(id)).asset;
+        return reply(200, { asset });
       }
-      const result = await store.pool.query(
-        match[2] === "original"
-          ? "SELECT mime,bytes FROM assets WHERE workspace_id=$1 AND hash=$2"
-          : "SELECT 'image/png' AS mime,bytes FROM asset_previews WHERE workspace_id=$1 AND asset_hash=$2 AND version=$3",
-        match[2] === "original"
-          ? [workspaceId, match[1]]
-          : [workspaceId, match[1], PREVIEW_VERSION],
-      );
-      if (!result.rowCount) throw new ApiError(404, "图片不存在");
-      if (
-        !["image/png", "image/jpeg", "image/webp"].includes(result.rows[0].mime)
-      )
+      const { mime, bytes } = variant === "original"
+        ? await readAssetOriginal(store.pool, workspaceId, id)
+        : {
+            mime: "image/png",
+            bytes: await readAssetPreview(store.pool, workspaceId, id)
+              ?? (await buildPreview(id)).bytes,
+          };
+      if (!["image/png", "image/jpeg", "image/webp"].includes(mime))
         throw new ApiError(400, "旧图片类型不受支持");
       res.statusCode = 200;
-      res.setHeader("Content-Type", result.rows[0].mime);
+      res.setHeader("Content-Type", mime);
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Cache-Control", "private, no-store");
-      res.end(result.rows[0].bytes);
+      res.end(bytes);
     } catch (e) {
       reply(e instanceof ApiError ? e.status : 503, {
         error:

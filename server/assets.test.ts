@@ -103,6 +103,59 @@ test("authenticated asset HTTP preserves originals, upgrades legacy images and r
     assert.equal(byteHash(previewRead), asset.preview.sha256);
     assert.equal((await sharp(previewRead).metadata()).orientation, undefined);
     assert.equal((await fetch(base + asset.preview.url)).status, 401);
+    await t.test("hot asset reads issue one pool SELECT and no transaction", async t => {
+      // Isolate the asset query from the account session lookup.
+      process.env.QUOTE_OPEN_ACCESS = "1";
+      t.after(() => { process.env.QUOTE_OPEN_ACCESS = "0"; });
+      const pool = t.mock.method(module.store.pool, "query");
+      const sql = t.mock.method(pg.Client.prototype, "query");
+      for (const [path, select] of [
+        [asset.preview.url, /^SELECT bytes FROM asset_previews /i],
+        [`/api/assets/${asset.id}`, /^SELECT metadata FROM asset_previews /i],
+        [asset.originalUrl, /^SELECT mime,bytes FROM assets /i],
+      ] as const) {
+        pool.mock.resetCalls();
+        sql.mock.resetCalls();
+        const result = await request(path);
+        assert.equal(result.status, 200);
+        assert.equal(pool.mock.callCount(), 1);
+        assert.equal(sql.mock.callCount(), 1);
+        assert.match(String(sql.mock.calls[0].arguments[0]), select);
+        assert.equal(result.headers.get("cache-control"), "private, no-store");
+        if (path === asset.preview.url) {
+          assert.equal(result.headers.get("content-type"), "image/png");
+          assert.equal(result.headers.get("x-content-type-options"), "nosniff");
+          assert.deepEqual(Buffer.from(await result.arrayBuffer()), previewRead);
+        } else if (path === asset.originalUrl) {
+          assert.deepEqual(Buffer.from(await result.arrayBuffer()), original);
+        } else assert.deepEqual((await result.json()).asset, asset);
+      }
+    });
+    await t.test("a failed cold decode releases the connection and concurrent retries share one build", async t => {
+      const key = ["local", asset.id, PREVIEW_VERSION];
+      const where = "WHERE workspace_id=$1 AND asset_hash=$2 AND version=$3";
+      await store.pool.query(`DELETE FROM asset_previews ${where}`, key);
+      let busy: number | undefined;
+      t.mock.method(sharp.prototype, "metadata", async () => {
+        busy = store.pool.totalCount - store.pool.idleCount;
+        throw new Error("decode failed");
+      }, { times: 1 });
+      assert.equal((await request(asset.preview.url)).status, 400);
+      assert.equal(busy, 0);
+      assert.equal((await store.pool.query(`SELECT 1 FROM asset_previews ${where}`, key)).rowCount, 0);
+
+      const decode = t.mock.method(sharp.prototype, "metadata");
+      const results = await Promise.all(Array.from({ length: 8 }, (_, i) =>
+        request(i % 2 ? asset.preview.url : `/api/assets/${asset.id}`),
+      ));
+      assert.equal(decode.mock.callCount(), 1);
+      for (const [i, result] of results.entries()) {
+        assert.equal(result.status, 200);
+        if (i % 2) assert.deepEqual(Buffer.from(await result.arrayBuffer()), previewRead);
+        else assert.deepEqual((await result.json()).asset, asset);
+      }
+      assert.equal((await store.pool.query(`SELECT 1 FROM asset_previews ${where}`, key)).rowCount, 1);
+    });
     response = await request("/api/assets", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -268,14 +321,9 @@ test("authenticated asset HTTP preserves originals, upgrades legacy images and r
       join(legacyDir, "manifest.json"),
       JSON.stringify({ filename: "legacy.pdf" }),
     );
-    assert.deepEqual(
-      Buffer.from(
-        await (
-          await request(`/api/pdf/${legacyPdfId}/quote.pdf`)
-        ).arrayBuffer(),
-      ),
-      legacyPdf,
-    );
+    const downloaded = await request(`/api/pdf/${legacyPdfId}/quote.pdf`);
+    assert.equal(downloaded.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), legacyPdf);
     const foreignPortProbe = netServer();
     await new Promise<void>((ok) =>
       foreignPortProbe.listen(0, "127.0.0.1", ok),
