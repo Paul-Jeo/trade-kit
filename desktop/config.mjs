@@ -3,6 +3,16 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {DEFAULT_WHATSAPP_ZOOM, normalizeWhatsAppZoom, normalizeCertFingerprint, isSameOriginUrl} from '../src/chat-desktop-bridge.ts';
 
+export function workbenchIdentity(origin, session, generation) {
+  const {user, workspaceId = 'local', openAccess = false} = session ?? {};
+  if (openAccess !== false || !user || user.id === 'open-access' || user.disabled === true || user.status === 'disabled'
+    || !['admin', 'member'].includes(user.role)
+    || typeof user.id !== 'string' || !user.id.trim() || typeof workspaceId !== 'string' || !workspaceId.trim()) {
+    throw Object.assign(new Error('请先登录工作台'), {authInvalid: true});
+  }
+  return Object.freeze({origin, workspaceId, memberId: user.id, role: user.role, openAccess, generation});
+}
+
 export function loadConfig(argv = process.argv, env = process.env) {
   const file = join(env.LOCALAPPDATA || homedir(), 'TradeKitDesktop', 'config.json');
   const saved = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) : {};

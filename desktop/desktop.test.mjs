@@ -11,7 +11,7 @@ import {runInNewContext} from 'node:vm';
 import {
   allowedMetaRequest, allowedPlatformRequest, allowedWhatsAppRequest, allowedZaloRequest,
   guardPage, guardSession, isAllowedMetaLoginPopupUrl, isMetaInPlaceUrl, isMetaMainFrameUrl, isMetaRememberableUrl,
-  isTrustedTradeKitFrame, META_DARK_CSS, metaEntryUrl, metaLoginPopupPrefix, metaOrigin, partitionForSlot,
+  isTrustedTradeKitFrame, META_DARK_CSS, metaEntryUrl, metaLoginPopupPrefix, metaOrigin, memberNamespace, partitionForSlot, scopedPartitionForSlot,
   registerHandlers, securePreferences, verifyPinnedCertificate, waOrigin, zaloLoginOrigin, zaloOrigin,
 } from './boundaries.mjs';
 import {loadConfig} from './config.mjs';
@@ -24,7 +24,10 @@ import {runZalo} from './zalo-adapter.mjs';
 const origin = 'https://trade.test';
 const waJid = '123456@c.us';
 const peerJid = '654321@c.us';
-const account = {id: 'account-1', waJid, status: 'active'};
+const owner = {origin, workspaceId: 'local', memberId: 'member-a'};
+const ownerDir = memberNamespace(owner);
+const signedIn = {user: {id: owner.memberId, role: 'member'}};
+const account = {id: 'account-1', waJid, status: 'active', memberId: owner.memberId};
 const source = file => readFileSync(new URL(file, import.meta.url), 'utf8');
 function temp(t, close) {
   const dir = mkdtempSync(join(tmpdir(), 'trade-desktop-'));
@@ -92,7 +95,9 @@ test('security preferences, partition isolation, permissions, request and naviga
     allowRunningInsecureContent: false})) assert.equal(securePreferences[key], value);
   const main = source('main.mjs');
   assert.match(main, /session.fromPartition\('persist:tradekit'\)/);
-  assert.match(main, /session.fromPartition\(partitionForSlot\(slot\)\)/);
+  assert.match(main, /const partition = scopedPartitionForSlot\(owner, slot, platform\)/);
+  assert.match(main, /session.fromPartition\(partition\)/);
+  assert.doesNotMatch(main, /session.fromPartition\(partitionForSlot\(/);
   assert.match(main, /webPreferences: \{\.\.\.securePreferences, session: tradeKitSession, preload:/);
   assert.match(main, /webPreferences: \{\.\.\.securePreferences, session: ses\}/);
   assert.doesNotMatch(main + source('wa-adapter.mjs') + source('preload.cjs'),
@@ -136,6 +141,41 @@ test('security preferences, partition isolation, permissions, request and naviga
   assert.equal(allowedWhatsAppRequest({url: 'https://mmg.whatsapp.net/', resourceType: 'mainFrame'}), false);
 });
 
+test('workbench request guards invalidate synchronously and ignore a previous login’s 401', async () => {
+  let generation = 0;
+  const changed = [], hooks = {};
+  const ses = {
+    setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {},
+    setDisplayMediaRequestHandler() {}, setCertificateVerifyProc() {}, setProxy() {},
+    webRequest: {
+      onBeforeRequest: fn => hooks.before = fn,
+      onHeadersReceived: fn => hooks.headers = fn,
+      onErrorOccurred: fn => hooks.error = fn,
+    },
+  };
+  await guardSession(ses, {tradeKitOrigin: origin, sessionGeneration: () => generation,
+    onSessionChange: () => generation++, onAccountChange: id => changed.push(id)});
+  const request = {url: origin + '/api/state', method: 'GET', id: 1, webContentsId: 4};
+  const before = req => hooks.before(req, result => assert.equal(result.cancel, false));
+  const headers = req => hooks.headers(req, result => assert.deepEqual(result, {}));
+  before(request);
+  before({...request, id: 2, method: 'POST', url: origin + '/api/logout'});
+  assert.equal(generation, 1);
+  headers({...request, statusCode: 401});
+  assert.equal(generation, 1);
+  before(request);
+  headers({...request, statusCode: 401});
+  assert.equal(generation, 2);
+  const update = {...request, id: 3, method: 'POST', url: origin + '/api/chat/accounts/account-a/status'};
+  before(update);
+  headers({...update, statusCode: 200});
+  assert.deepEqual(changed, ['account-a']);
+  before(request);
+  hooks.error(request);
+  headers({...request, statusCode: 401});
+  assert.equal(generation, 2);
+});
+
 test('preload exposes exactly the bridge, never forwards events and every invocation checks the main frame', async () => {
   const handlers = {};
   const frame = {url: origin + '/chat'};
@@ -171,10 +211,57 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
   off();
   ipcRenderer.emit('tk:status', {}, 'second');
   assert.deepEqual(calls, [['first']]);
+  const resets = [], window = new EventTarget();
+  const renderer = {invoke: async key => { resets.push(key); }};
+  runInNewContext(source('preload.cjs'), {window, process: {isMainFrame: true}, require: () => ({ipcRenderer: renderer, contextBridge})});
+  window.dispatchEvent(new Event('trade-kit-session-expired'));
+  window.dispatchEvent(new Event('trade-kit-session-changed'));
+  assert.deepEqual(resets, ['tk:resetSession', 'tk:resetSession']);
+  assert.deepEqual(Object.keys(bridge), [...names, 'onStatus', 'onActiveChat', 'onSyncNotice']);
 });
 
 const message = {externalMsgId: 'M1', peerJid, dir: 'in', bodyText: 'hello', sentAt: '2026-01-01T00:00:00Z'};
 const snapshot = {waJid, threads: [{peerJid}], messages: [message]};
+
+test('member partitions and SQLite queues never reuse old, cross-workspace or cross-server data', t => {
+  const root = temp(t);
+  const expected = createHash('sha256').update(JSON.stringify([origin, 'local', owner.memberId])).digest('hex').slice(0, 32);
+  assert.equal(ownerDir, expected);
+  assert.throws(() => scopedPartitionForSlot({...owner, memberId: ''}, 'primary'));
+  assert.throws(() => scopedPartitionForSlot(owner, '../primary'));
+  assert.throws(() => scopedPartitionForSlot(owner, 'primary', 'other'));
+  const old = new LocalQueue(root, origin, 'primary', waJid);
+  old.enqueue(snapshot);
+  old.close();
+  const a = new LocalQueue(root, owner, 'primary', waJid);
+  a.enqueue(snapshot);
+  a.putTranslation(message, {translatedText: 'private A'});
+  a.close();
+  assert.equal(a.db.isOpen, false);
+  const dirs = new Set([old.dir, a.dir]);
+  const partitions = new Set([partitionForSlot('primary'), scopedPartitionForSlot(owner, 'primary')]);
+  for (const [scope, platform] of [
+    [{...owner, memberId: 'member-b'}, 'whatsapp'],
+    [{...owner, origin: 'https://production.test'}, 'whatsapp'],
+    [{...owner, workspaceId: 'second'}, 'whatsapp'],
+    [owner, 'meta'], [owner, 'zalo'],
+  ]) {
+    const partition = scopedPartitionForSlot(scope, 'primary', platform);
+    assert.equal(partitions.has(partition), false);
+    partitions.add(partition);
+    const b = new LocalQueue(root, scope, 'primary', waJid, platform);
+    try {
+      assert.equal(dirs.has(b.dir), false);
+      dirs.add(b.dir);
+      assert.equal(b.counts().pendingQueue, 0);
+      assert.equal(b.getTranslation(message), null);
+    } finally { b.close(); }
+  }
+  const restored = new LocalQueue(root, owner, 'primary', waJid);
+  assert.equal(restored.counts().pendingQueue, 1);
+  assert.equal(restored.getTranslation(message).translatedText, 'private A');
+  restored.close();
+});
 
 test('pending and disabled registration block sync, failed login does not buffer another member’s data', async t => {
   const root = temp(t, () => queue.close());
@@ -193,6 +280,15 @@ test('pending and disabled registration block sync, failed login does not buffer
   await syncSnapshot(snapshot, queue, async path => path === 'sync' ? {mediaIds: []} : {account}, assert.fail,
     status => assert.equal(status, 'active'));
   assert.equal(queue.counts().pendingQueue, 0);
+});
+
+test('an active registration for a different workbench member cannot write local data', async t => {
+  const root = temp(t, () => queue.close());
+  const queue = new LocalQueue(root, owner, 'primary', waJid);
+  const other = {...account, memberId: 'member-b'};
+  await assert.rejects(syncSnapshot(snapshot, queue, async () => ({account: other}), assert.fail, () => {}), /不匹配/);
+  assert.equal(queue.counts().pendingQueue, 0);
+  await assert.rejects(queue.replay(other, assert.fail), /未启用/);
 });
 
 test('503, restart, FIFO, retry upload and same-account reuse preserve bytes and attachment positions', async t => {
@@ -266,12 +362,21 @@ test('503, restart, FIFO, retry upload and same-account reuse preserve bytes and
   assert.equal(readdirSync(queue.dir).some(file => file.endsWith('.bin')), false);
 });
 
-test('offline registration queues the snapshot, not credentials, and retries previously unavailable media', async t => {
+test('offline registration cannot buffer unverified snapshots, verified sync retries unavailable media', async t => {
   const root = temp(t, () => { queue.close(); other.close(); });
   const queue = new LocalQueue(root, origin, 'primary', waJid);
   const other = new LocalQueue(root, origin, 'primary', 'other');
   const input = {...snapshot, messages: [{...message, media: [{filename: 'image.jpg', sizeBytes: 4}]}]};
   await assert.rejects(syncSnapshot(input, queue, async () => { throw new Error('offline'); }, async () => null, assert.fail));
+  assert.deepEqual({...queue.counts()}, {pendingQueue: 0, pendingMedia: 0});
+  await assert.rejects(syncSnapshot(input, queue, async () => {
+    throw Object.assign(new Error('unavailable'), {status: 503});
+  }, assert.fail, assert.fail));
+  assert.deepEqual({...queue.counts()}, {pendingQueue: 0, pendingMedia: 0});
+  await assert.rejects(syncSnapshot(input, queue, async path => {
+    if (path === 'accounts/register') return {account};
+    throw new Error('offline');
+  }, async () => null, () => {}));
   assert.deepEqual({...queue.counts()}, {pendingQueue: 1, pendingMedia: 1});
   assert.equal(other.counts().pendingQueue, 0);
   await assert.rejects(queue.replay(account, async () => ({mediaIds: []})), /附件数量/);
@@ -1660,6 +1765,208 @@ test('Zalo passes non-customer chats, idle foreign text and bypassed drafts thro
   assert.equal(await f.run('hasOutgoing'), false);
 });
 
+test('desktop blocks unauthenticated IPC and detaches every old view before another member opens chat', async t => {
+  const handlers = {}, views = [], notifications = [];
+  const root = temp(t);
+  let sessionData = {user: null};
+  let accountData = account;
+  let pendingSession;
+  const cookies = new EventEmitter();
+  const session = {fromPartition: partition => Object.assign(new EventEmitter(), {
+    partition, cookies, setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {},
+    setDisplayMediaRequestHandler() {}, setCertificateVerifyProc() {}, setProxy() {}, getUserAgent: () => '',
+    webRequest: {onBeforeRequest() {}},
+    async fetch(url, options) {
+      assert.equal(partition, 'persist:tradekit');
+      if (url === origin + '/api/session') {
+        assert.equal(options.credentials, 'include');
+        assert.equal(options.redirect, 'error');
+        assert.equal(options.cache, 'no-store');
+        if (pendingSession) return pendingSession.promise;
+        if (typeof sessionData === 'number') return Response.json({}, {status: sessionData});
+        return Response.json(sessionData);
+      }
+      if (url.includes('/accounts?platform=')) return Response.json({accounts: [accountData]});
+      if (url.endsWith('/register')) return Response.json({account: accountData});
+      return Response.json({threads: [], mediaIds: []});
+    },
+  })};
+  const shell = Object.assign(new EventEmitter(), {mainFrame: {url: origin}, session: new EventEmitter(),
+    setWindowOpenHandler() {}, getZoomFactor: () => 1, isDestroyed: () => false, async loadURL() {},
+    send(channel, value) { notifications.push([channel, value]); }});
+  const win = Object.assign(new EventEmitter(), {webContents: shell, contentView: {addChildView() {}, removeChildView() {}},
+    isDestroyed: () => false, isVisible: () => true, isFocused: () => true, isMinimized: () => false, getContentSize: () => [640, 480]});
+  function WebContentsView({webPreferences}) {
+    const fixture = liveFixture();
+    const view = {setBounds() {}, setVisible(value) { this.visible = value; }};
+    view.webContents = Object.assign(new EventEmitter(), fixture.page, {session: webPreferences.session,
+      setWindowOpenHandler() {}, isFocused: () => false, setZoomFactor() {}, async loadURL() {},
+      close() {
+        assert.equal(view.visible, false);
+        this.closed = true;
+        this.emit('destroyed');
+      }});
+    views.push(view);
+    return view;
+  }
+  await start({session, WebContentsView, BrowserWindow: function () { return win; },
+    app: {async whenReady() {}, getPath: () => root, quit() {}},
+    ipcMain: {handle: (name, handler) => handlers[name] = handler},
+  }, loadConfig([], {LOCALAPPDATA: root, TRADEKIT_SERVER_URL: origin}));
+  t.after(() => win.emit('closed'));
+  const ipc = (name, value) => handlers['tk:' + name]({sender: shell, senderFrame: shell.mainFrame}, value);
+  const show = () => ipc('setWhatsAppLayout', {visible: true, bounds: {x: 0, y: 0, width: 300, height: 300}});
+  const fill = () => ipc('fillComposer', {text: 'A-only', memberId: 'forged'});
+  for (sessionData of [{user: null}, {...signedIn, openAccess: true}, 401, 503]) {
+    await assert.rejects(show());
+    await assert.rejects(fill());
+    await assert.rejects(ipc('switchPlatform', 'meta'));
+    assert.equal(views.length, 0);
+    assert.deepEqual(readdirSync(root), []);
+  }
+  sessionData = signedIn;
+  pendingSession = Promise.withResolvers();
+  const staleShow = show();
+  ipc('setWhatsAppLayout', {visible: false});
+  pendingSession.resolve(Response.json(signedIn));
+  await staleShow;
+  pendingSession = null;
+  assert.equal(views.length, 0);
+  await show();
+  await ipc('refreshSync');
+  assert.equal(views[0].visible, true);
+  assert.equal(ipc('getStatus').waJid, waJid);
+  pendingSession = Promise.withResolvers();
+  const late = fill();
+  ipc('resetSession');
+  assert.equal(views[0].visible, false);
+  assert.equal(views[0].webContents.closed, true);
+  assert.equal(ipc('getStatus').waJid, '');
+  assert.deepEqual(notifications.at(-2), ['tk:activeChat', null]);
+  const previous = pendingSession;
+  pendingSession = null;
+  sessionData = {user: {id: 'member-b', role: 'member'}};
+  await show();
+  assert.notEqual(views[1].webContents.session.partition, views[0].webContents.session.partition);
+  assert.equal(ipc('getStatus').pendingQueue, 0);
+  previous.resolve(Response.json({}, {status: 401}));
+  await assert.rejects(late);
+  assert.equal(views[1].visible, true);
+  sessionData = 401;
+  await assert.rejects(fill());
+  assert.equal(views[1].visible, false);
+  sessionData = signedIn;
+  await show();
+  sessionData = {user: {id: 'member-b', role: 'member'}};
+  await assert.rejects(show(), /登录已变更/);
+  assert.equal(views.at(-1).visible, false);
+  sessionData = signedIn;
+  for (const revoked of [{...account, status: 'disabled'}, {...account, memberId: 'member-b'}]) {
+    accountData = account;
+    await show();
+    accountData = revoked;
+    await assert.rejects(ipc('refreshSync'));
+    assert.equal(views.at(-1).visible, false);
+    assert.equal(views.at(-1).webContents.closed, true);
+    const count = views.length;
+    await assert.rejects(show(), /停用或已转派/);
+    assert.equal(views.length, count);
+  }
+});
+
+test('desktop keeps live view on transient /api/session failures and restores layout after auth reset', async t => {
+  const handlers = {}, views = [];
+  const root = temp(t);
+  let sessionMode = signedIn;
+  let syncCalls = 0;
+  const session = {fromPartition: partition => Object.assign(new EventEmitter(), {
+    partition, cookies: new EventEmitter(), setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
+    setDevicePermissionHandler() {}, setDisplayMediaRequestHandler() {}, setCertificateVerifyProc() {},
+    setProxy() {}, getUserAgent: () => '', webRequest: {onBeforeRequest() {}},
+    async fetch(url) {
+      if (url === origin + '/api/session') {
+        if (sessionMode instanceof Error) throw sessionMode;
+        if (typeof sessionMode === 'number') return Response.json({}, {status: sessionMode});
+        return Response.json(sessionMode);
+      }
+      if (url.includes('/accounts?platform=')) return Response.json({accounts: [account]});
+      if (url.endsWith('/register')) return Response.json({account});
+      if (url.endsWith('/sync')) syncCalls++;
+      return Response.json({threads: [], mediaIds: []});
+    },
+  })};
+  const shell = Object.assign(new EventEmitter(), {mainFrame: {url: origin}, session: new EventEmitter(),
+    setWindowOpenHandler() {}, getZoomFactor: () => 1, isDestroyed: () => false, async loadURL() {}, send() {}});
+  const win = Object.assign(new EventEmitter(), {webContents: shell, contentView: {addChildView() {}, removeChildView() {}},
+    isDestroyed: () => false, isVisible: () => true, isFocused: () => true, isMinimized: () => false, getContentSize: () => [640, 480]});
+  function WebContentsView({webPreferences}) {
+    const fixture = liveFixture();
+    const view = {setBounds(rect) { this.rect = rect; }, setVisible(value) { this.visible = value; }};
+    view.webContents = Object.assign(new EventEmitter(), fixture.page, {session: webPreferences.session,
+      setWindowOpenHandler() {}, isFocused: () => false, setZoomFactor() {}, async loadURL() {},
+      close() {
+        assert.equal(view.visible, false);
+        this.closed = true;
+        this.emit('destroyed');
+      }});
+    views.push(view);
+    return view;
+  }
+  await start({session, WebContentsView, BrowserWindow: function () { return win; },
+    app: {async whenReady() {}, getPath: () => root, quit() {}},
+    ipcMain: {handle: (name, handler) => handlers[name] = handler},
+  }, loadConfig([], {LOCALAPPDATA: root, TRADEKIT_SERVER_URL: origin}));
+  t.after(() => win.emit('closed'));
+  const ipc = (name, value) => handlers['tk:' + name]({sender: shell, senderFrame: shell.mainFrame}, value);
+  await ipc('setWhatsAppLayout', {visible: true, bounds: {x: 0, y: 0, width: 320, height: 300}});
+  await ipc('refreshSync');
+  assert.equal(views.length, 1);
+  assert.equal(views[0].visible, true);
+  assert.equal(ipc('getStatus').waState, 'ready');
+  const syncsBeforeBlip = syncCalls;
+
+  for (const transient of [503, new TypeError('network down')]) {
+    sessionMode = transient;
+    await assert.rejects(ipc('refreshSync'));
+    views[0].webContents.emit('did-finish-load');
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(views.length, 1);
+    assert.equal(views[0].visible, true);
+    assert.notEqual(views[0].webContents.closed, true);
+    assert.equal(ipc('getStatus').waState, 'ready');
+    assert.ok(ipc('getStatus').lastError);
+    assert.equal(syncCalls, syncsBeforeBlip);
+  }
+
+  sessionMode = signedIn;
+  await ipc('refreshSync');
+  assert.equal(views.length, 1);
+  assert.equal(views[0].visible, true);
+  assert.equal(ipc('getStatus').lastError, '');
+  assert.equal(ipc('getStatus').accountStatus, 'active');
+
+  sessionMode = 401;
+  await assert.rejects(ipc('refreshSync'));
+  assert.equal(views[0].visible, false);
+  assert.equal(views[0].webContents.closed, true);
+  assert.equal(ipc('getStatus').waState, 'idle');
+
+  sessionMode = signedIn;
+  await ipc('refreshSync');
+  assert.equal(views.length, 2);
+  assert.equal(views[1].visible, true);
+  assert.equal(views[1].rect.width, 320);
+
+  await ipc('setWhatsAppLayout', {visible: false, bounds: null});
+  sessionMode = 403;
+  await assert.rejects(ipc('refreshSync'));
+  assert.equal(views[1].webContents.closed, true);
+  sessionMode = signedIn;
+  await ipc('refreshSync');
+  assert.equal(views.length, 3);
+  assert.equal(views[2].visible, false);
+});
+
 test('desktop lazily retains both platforms, scopes slots and checks inactive Zalo sends on close', async t => {
   const handlers = {}, sessions = new Map(), views = [], prompts = [], events = [], registrations = [];
   const root = temp(t);
@@ -1681,6 +1988,8 @@ test('desktop lazily retains both platforms, scopes slots and checks inactive Za
       setDisplayMediaRequestHandler() {}, setCertificateVerifyProc() {}, setProxy() {}, getUserAgent: () => '',
       webRequest: {onBeforeRequest() {}},
       async fetch(url, {body}) {
+        if (url.endsWith('/api/session')) return Response.json(signedIn);
+        if (url.includes('/accounts?platform=')) return Response.json({accounts: [account]});
         if (url.endsWith('/register')) {
           const data = JSON.parse(body);
           registrations.push(data);
@@ -1707,9 +2016,10 @@ test('desktop lazily retains both platforms, scopes slots and checks inactive Za
   t.after(() => win.emit('closed'));
   const ipc = (name, value) => handlers['tk:' + name]({sender: shell, senderFrame: shell.mainFrame}, value);
   const layout = platform => ipc('setWhatsAppLayout', {platform, visible: true, bounds: {x: 2, y: 1, width: 400, height: 400}});
+  assert.equal(views.length, 0);
   await layout('whatsapp');
   assert.equal(views.length, 1);
-  assert.equal(views[0].webContents.session.partition, 'persist:wa-primary');
+  assert.equal(views[0].webContents.session.partition, 'persist:wa-' + ownerDir + '-primary');
   await assert.rejects(ipc('switchPlatform', 'other'), /平台无效/);
   const switching = ipc('switchPlatform', 'zalo');
   const firstLayout = ipc('setWhatsAppLayout', {platform: 'zalo', visible: true, bounds: {x: 10, y: 1, width: 300, height: 400}});
@@ -1719,7 +2029,7 @@ test('desktop lazily retains both platforms, scopes slots and checks inactive Za
   assert.equal(views[0].visible, false);
   const zalo = views[1];
   assert.equal(zalo.rect.width, 300);
-  assert.equal(zalo.webContents.session.partition, 'persist:zalo-primary');
+  assert.equal(zalo.webContents.session.partition, 'persist:zalo-' + ownerDir + '-primary');
   assert.equal(zalo.webContents.mainFrame.url, zaloOrigin);
   zalo.webContents.emit('dom-ready');
   assert.ok(zalo.fixture.styles['tk-zalo-promo-style']);
@@ -1734,7 +2044,7 @@ test('desktop lazily retains both platforms, scopes slots and checks inactive Za
   await ipc('refreshSync');
   assert.equal((await ipc('getStatus')).accountName, 'Minh');
   assert.deepEqual(registrations[0], {waJid: zalo.fixture.waJid, displayPhone: '', label: 'Minh'});
-  const hash = createHash('sha256').update(JSON.stringify([origin, 'zalo:primary', zalo.fixture.waJid])).digest('hex');
+  const hash = createHash('sha256').update(JSON.stringify([scopedPartitionForSlot(owner, 'primary', 'zalo'), zalo.fixture.waJid])).digest('hex');
   assert.ok(readdirSync(root).includes(hash));
   assert.equal((await ipc('fillComposer', {peerJid: zalo.fixture.peerJid, text: 'Xin chào'})).ok, true);
   assert.equal(zalo.fixture.text, 'Xin chào');
@@ -1753,7 +2063,7 @@ test('desktop lazily retains both platforms, scopes slots and checks inactive Za
   const another = await ipc('addSlot');
   assert.equal(another.slots.length, 2);
   assert.equal(zalo.webContents.closed, true);
-  assert.deepEqual(JSON.parse(readFileSync(join(root, 'zalo-slots.json'), 'utf8')), ['primary', another.slot]);
+  assert.deepEqual(JSON.parse(readFileSync(join(root, ownerDir, 'zalo-slots.json'), 'utf8')), ['primary', another.slot]);
   assert.equal(readFileSync(slotFile, 'utf8'), '["primary"]');
   const next = views[2].fixture;
   await next.peek();
@@ -1780,6 +2090,8 @@ async function pollingFixture(t) {
     webRequest: {onBeforeRequest() {}},
     async fetch(url, {body}) {
       const path = new URL(url).pathname.split('/').at(-1);
+      if (path === 'session') return Response.json(signedIn);
+      if (path === 'accounts') return Response.json({accounts: [account]});
       calls.push({path, body: body && JSON.parse(body)});
       if (path === 'register') return f.offline ? Response.json({error: 'offline'}, {status: 503}) : Response.json({account});
       if (path === 'sync') return Response.json({mediaIds: []});
@@ -1808,7 +2120,7 @@ async function pollingFixture(t) {
     WebContentsView: function () { return {webContents: page, setBounds() {}, setVisible() {}}; },
     ipcMain: {handle: (name, handler) => handlers[name] = handler},
   }, loadConfig([], {LOCALAPPDATA: root, TRADEKIT_SERVER_URL: origin}));
-  ipc('setWhatsAppLayout', {visible: true, bounds: {x: 0, y: 0, width: 400, height: 400}});
+  await ipc('setWhatsAppLayout', {visible: true, bounds: {x: 0, y: 0, width: 400, height: 400}});
   const advance = async ms => {
     t.mock.timers.tick(ms);
     await new Promise(resolve => setImmediate(resolve));
@@ -2691,6 +3003,8 @@ test('Meta main process isolates slot files, remembers safe pages, tracks naviga
       webRequest: {onBeforeRequest() {}},
       async fetch(url, {body}) {
         const path = new URL(url).pathname.split('/').at(-1);
+        if (path === 'session') return Response.json(signedIn);
+        if (path === 'accounts') return Response.json({accounts: [account]});
         if (path === 'register') {
           const data = JSON.parse(body);
           registrations.push(data);
@@ -2713,7 +3027,7 @@ test('Meta main process isolates slot files, remembers safe pages, tracks naviga
     isDestroyed: () => false, isVisible: () => true, isFocused: () => true, isMinimized: () => false, getContentSize: () => [640, 480],
     close() { this.closed = true; }});
   const root = temp(t, () => win.emit('closed'));
-  const read = file => JSON.parse(readFileSync(join(root, file), 'utf8'));
+  const read = file => JSON.parse(readFileSync(join(root, ownerDir, file), 'utf8'));
   const ipc = (name, value) => handlers['tk:' + name]({sender: shell, senderFrame: shell.mainFrame}, value);
   let view, page, fixture;
   await start({
@@ -2732,14 +3046,14 @@ test('Meta main process isolates slot files, remembers safe pages, tracks naviga
   }, loadConfig([], {LOCALAPPDATA: root, TRADEKIT_SERVER_URL: origin}));
   assert.equal(ipc('getStatus').platform, 'whatsapp');
   await assert.rejects(ipc('switchPlatform', 'invalid'), /平台无效/);
-  assert.throws(() => ipc('navigateHistory', 'invalid'), /方向/);
+  await assert.rejects(ipc('navigateHistory', 'invalid'), /方向/);
   const waSlot = (await ipc('addSlot')).slot;
   assert.deepEqual(read('slots.json'), ['primary', waSlot]);
   const status = await ipc('switchPlatform', 'meta');
   assert.equal(status.slot, 'primary');
   assert.equal(status.platform, 'meta');
   assert.equal(page.loaded, metaEntryUrl);
-  assert.equal(page.session.key, 'persist:meta-primary');
+  assert.equal(page.session.key, 'persist:meta-' + ownerDir + '-primary');
   assert.equal(await ipc('switchPlatform', 'meta'), status);
   // While Meta is still loading before first login, switching platforms or closing must not deadlock.
   page.isLoadingMainFrame = () => true;
@@ -2776,8 +3090,8 @@ test('Meta main process isolates slot files, remembers safe pages, tracks naviga
   assert.equal(read('meta-last-urls.json').primary, url);
   assert.equal(ipc('getStatus').canGoBack, true);
   assert.equal(ipc('getStatus').canGoForward, false);
-  ipc('navigateHistory', 'back');
-  ipc('navigateHistory', 'forward');
+  await ipc('navigateHistory', 'back');
+  await ipc('navigateHistory', 'forward');
   assert.deepEqual(history, ['back', 'forward']);
   const child = Object.assign(new EventEmitter(), {webContents: contents({}), isDestroyed: () => false,
     destroy() { this.closed = true; this.emit('closed'); }});

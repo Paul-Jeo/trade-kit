@@ -125,6 +125,7 @@ const inFlightMutations = new Map<string, PendingMutation>();
 const inFlightMessageTranslations = new Map<string, PendingMessageTranslation>();
 const inFlightSuggestions = new Map<string, PendingSuggestionRequest>();
 const adoptQueues = new Map<string, AdoptQueueEntry>();
+let sessionController = new AbortController();
 let activeSessionScopeKey = '';
 let activeSessionStore: SessionWriteStore = createSessionWriteStore();
 
@@ -143,10 +144,21 @@ function abortInFlightSuggestions(): void {
 }
 
 export function clearChatSessionState(): void {
+  const previous = sessionController;
+  sessionController = new AbortController();
   activeSessionScopeKey = '';
+  activeSessionStore.accounts.clear();
+  activeSessionStore.threads.clear();
+  activeSessionStore.suggestions.clear();
+  activeSessionStore.listeners.clear();
   activeSessionStore = createSessionWriteStore();
   inFlightMutations.clear();
+  for (const entry of adoptQueues.values()) {
+    entry.queued = null;
+    for (const waiter of entry.waiters.splice(0)) waiter.reject(createAbortError());
+  }
   adoptQueues.clear();
+  previous.abort();
   abortInFlightTranslations();
   abortInFlightSuggestions();
 }
@@ -154,12 +166,8 @@ export function clearChatSessionState(): void {
 function ensureSessionStore(scopeKey: string): SessionWriteStore {
   const normalized = scopeKey || 'default';
   if (activeSessionScopeKey !== normalized) {
+    clearChatSessionState();
     activeSessionScopeKey = normalized;
-    activeSessionStore = createSessionWriteStore();
-    inFlightMutations.clear();
-    adoptQueues.clear();
-    abortInFlightTranslations();
-    abortInFlightSuggestions();
   }
   return activeSessionStore;
 }
@@ -243,6 +251,7 @@ export function commitSuggestionWrite(
 
 if (typeof window !== 'undefined') {
   window.addEventListener('trade-kit-session-expired', clearChatSessionState);
+  window.addEventListener('trade-kit-session-changed', clearChatSessionState);
 }
 
 export function isAbortError(error: unknown): boolean {
@@ -297,23 +306,27 @@ async function chatRequest<T>(
   },
 ): Promise<T> {
   let response: Response;
+  const session = sessionController.signal;
+  const signal = options.signal ? AbortSignal.any([session, options.signal]) : session;
   try {
     response = await fetch(path, {
       method: options.method ?? 'GET',
       headers: options.body === undefined ? undefined : {'Content-Type': 'application/json'},
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
-      signal: options.signal,
+      signal,
     });
   } catch (error) {
     if (isAbortError(error)) throw error;
     throw new Error(readableError(error instanceof Error ? error.message : '', options.fallback));
   }
 
+  signal.throwIfAborted();
   if (response.status === 401) {
-    clearChatSessionState();
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('trade-kit-session-expired'));
     }
+    if (!session.aborted) clearChatSessionState();
+    throw new ChatApiError(401, '请先登录');
   }
 
   let data: Record<string, unknown> | null = null;
@@ -323,6 +336,7 @@ async function chatRequest<T>(
     data = null;
   }
 
+  signal.throwIfAborted();
   if (!response.ok) {
     const fallback =
       response.status === 429

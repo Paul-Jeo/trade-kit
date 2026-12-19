@@ -72,9 +72,9 @@ function HistoryRoute() {
 }
 
 function WorkspaceApp() {
-  const {user, openAccess, logout} = useSession();
+  const {user, openAccess, ownerKey, logout} = useSession();
   const confirmDiscard = useConfirmDiscard();
-  const {store, data: savedData, setData: editData, saveState, flush, syncExternalCustomer} = usePersistence();
+  const {store, data: savedData, setData: editData, saveState, flush, syncExternalCustomer} = usePersistence(ownerKey);
   store.quotesOnly = user.role === 'member';
   const data = (savedData && upgradeCompanyWorkspace(savedData)) || {version: 1 as const, company: initialCompany, templates: [], quotes: []};
   const setData: typeof editData = fn => editData(d => fn(user.role === 'admin' ? upgradeCompanyWorkspace(d) : d));

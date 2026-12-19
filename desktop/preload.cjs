@@ -7,6 +7,11 @@ function listen(channel, callback) {
 }
 
 if (process.isMainFrame) {
+  if (typeof window !== 'undefined') {
+    const reset = () => { void ipcRenderer.invoke('tk:resetSession').catch(() => {}); };
+    window.addEventListener('trade-kit-session-expired', reset);
+    window.addEventListener('trade-kit-session-changed', reset);
+  }
   contextBridge.exposeInMainWorld('tradeKitDesktop', {
     setWhatsAppLayout: layout => ipcRenderer.invoke('tk:setWhatsAppLayout', layout),
     getStatus: () => ipcRenderer.invoke('tk:getStatus'),
