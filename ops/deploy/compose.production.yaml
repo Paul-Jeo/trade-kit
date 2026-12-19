@@ -5,7 +5,11 @@ services:
   api:
     image: trade-kit:${TRADE_KIT_IMAGE_TAG:-local}
     mem_limit: 384m
+    volumes:
+      - chat_media:/app/chat-media
     environment:
+      # Public HTTPS deployments must set QUOTE_OPEN_ACCESS=0 and QUOTE_SECURE_COOKIE=1.
+      QUOTE_CHAT_MEDIA_ROOT: /app/chat-media
       NODE_OPTIONS: --max-old-space-size=256
   worker:
     image: trade-kit:${TRADE_KIT_IMAGE_TAG:-local}
@@ -17,3 +21,6 @@ services:
     mem_limit: 384m
     environment:
       NODE_OPTIONS: --max-old-space-size=256
+
+volumes:
+  chat_media:

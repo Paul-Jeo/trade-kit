@@ -87,6 +87,7 @@ services:
     environment:
       <<: [*app-environment, *gemini-environment]
       QUOTE_API_HOST: 0.0.0.0
+      QUOTE_CHAT_MEDIA_ROOT: /app/chat-media
       PORT: "3000"
       # Local HTTP only. Enable 1 after an HTTPS proxy is configured and independently verified.
       QUOTE_SECURE_COOKIE: ${QUOTE_SECURE_COOKIE:-0}
@@ -95,11 +96,12 @@ services:
     volumes:
       - pdf_data:/app/output/pdf/generated
       - gemini_config:/app/config
+      - chat_media:/app/chat-media
       - *font-mount
     ports:
       - "127.0.0.1:${QUOTE_HTTP_PORT:-3000}:3000"
     healthcheck:
-      test: ["CMD", "node", "ops/check.mjs", "--http-only", "--url", "http://127.0.0.1:3000"]
+      test: ["CMD-SHELL", "node ops/check.mjs --http-only --url http://127.0.0.1:3000 || [ $$? -eq 2 ]"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -126,6 +128,7 @@ volumes:
   postgres_data:
   pdf_data:
   gemini_config:
+  chat_media:
 
 secrets:
   database_admin_password:

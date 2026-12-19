@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtemp, mkdir, writeFile, readFile, access, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, symlink, access, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -10,7 +10,10 @@ import { pgEnvironment, queueWarnings } from './common.mjs';
 
 async function run(file, args = [], env = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [`ops/${file}`, ...args], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [`ops/${file}`, ...args], {
+      env: { ...process.env, QUOTE_CHAT_MEDIA_ROOT: '', QUOTE_OPEN_ACCESS: '', QUOTE_SECURE_COOKIE: '', ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     let stdout = '', stderr = '';
     child.stdout.on('data', data => { stdout += data; }); child.stderr.on('data', data => { stderr += data; });
     child.on('error', reject); child.on('exit', code => resolve({ code, stdout, stderr }));
@@ -41,6 +44,38 @@ test('HTTP-only check uses HEAD, sends no cookies, and never connects to DB', as
     assert.equal(result.code, 0); assert.equal(request.method, 'HEAD'); assert.equal(request.headers.cookie, undefined);
     const report = JSON.parse(result.stdout); assert.equal(report.database.skipped, true);
   } finally { await new Promise(resolve => server.close(resolve)); }
+});
+test('media checks are non-destructive and HTTPS open access is a warning', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'trade-kit-check-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const server = createServer((req, res) => res.end());
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const check = (env, ...args) => run('check.mjs', ['--http-only', '--url', `http://127.0.0.1:${server.address().port}`, ...args], env);
+  const media = join(root, 'private-media');
+  await mkdir(media);
+  const local = await check({ QUOTE_CHAT_MEDIA_ROOT: media });
+  assert.equal(local.code, 0);
+  assert.deepEqual(JSON.parse(local.stdout).accessMode, { openAccess: true, secureCookie: false });
+  assert.equal(JSON.parse(local.stdout).chatMedia.writable, true);
+  assert.deepEqual(await readdir(media), []);
+  const missing = join(root, 'missing');
+  const file = join(root, 'private-file');
+  const link = join(root, 'private-link');
+  await writeFile(file, 'sentinel');
+  await symlink(media, link, 'junction');
+  for (const invalid of [missing, file, link]) {
+    const failed = await check({ QUOTE_CHAT_MEDIA_ROOT: media }, '--chat-media-root', invalid);
+    assert.equal(failed.code, 1);
+    assert.equal(JSON.parse(failed.stdout).chatMedia.error, 'CHAT_MEDIA_UNAVAILABLE');
+    assert.ok(!(failed.stdout + failed.stderr).includes(root));
+  }
+  await assert.rejects(access(missing), { code: 'ENOENT' });
+  assert.equal(await readFile(file, 'utf8'), 'sentinel');
+  const warning = await check({ QUOTE_OPEN_ACCESS: '1', QUOTE_SECURE_COOKIE: '1' });
+  assert.equal(warning.code, 2);
+  assert.deepEqual(JSON.parse(warning.stdout).warnings, ['OPEN_ACCESS_WITH_SECURE_COOKIE']);
+  assert.equal((await check({ QUOTE_OPEN_ACCESS: '0', QUOTE_SECURE_COOKIE: '1' })).code, 0);
 });
 test('unreachable HTTP and credential-bearing origin fail without leaking secrets', async () => {
   const unavailable = await run('check.mjs', ['--http-only', '--url', 'http://127.0.0.1:1']);

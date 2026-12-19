@@ -1825,7 +1825,7 @@ test('PR 4 R1 regressions: conflict refresh failure, GET/extract race, missing/l
   // Recover conflict refresh and test BLOCKER #4b: 500 failure + background snapshot change replays exact frozen opId & commands
   suggestionsMode = 'ok';
   await dialog.getByRole('button', {name: '刷新最新状态'}).click();
-  await dialog.getByRole('button', {name: '刷新最新状态'}).waitFor({state: 'detached'});
+  await dialog.getByRole('button', {name: /刷新最新状态|刷新中/}).waitFor({state: 'detached'});
   actionPayloads.length = 0;
   actionMode = 'fail_500_once';
   await dialog.getByRole('button', {name: /确认采纳所选/}).click();
@@ -2098,7 +2098,7 @@ test('PR 4 R2 regressions: job-version conflict guard, atomic partial refresh, e
   snapshotFail = false;
   suggestionsBehavior = 'job2';
   await dialog.getByRole('button', {name: '刷新最新状态'}).click();
-  await dialog.getByRole('button', {name: '刷新最新状态'}).waitFor({state: 'detached'});
+  await dialog.getByRole('button', {name: /刷新最新状态|刷新中/}).waitFor({state: 'detached'});
   assert.equal(await dialog.getByLabel('跟进摘要').inputValue(), 'EDITED JOB ONE');
   assert.equal(await dialog.getByLabel(/同步保存跟进记录/).isChecked(), false);
   assert.equal(await dialog.getByRole('button', {name: /确认采纳所选/}).isDisabled(), true);
