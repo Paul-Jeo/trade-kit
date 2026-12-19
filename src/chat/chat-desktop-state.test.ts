@@ -3,6 +3,8 @@ import test from 'node:test';
 import type {DesktopActiveChat, DesktopSyncStatus} from '../chat-desktop-bridge.ts';
 import type {ChatThread, WaAccount} from '../chat-types.ts';
 import {
+  acceptsDesktopChat,
+  acceptsDesktopStatus,
   computeHostDesktopRect,
   computeWhatsAppLayoutPayload,
   describeDesktopStatus,
@@ -702,4 +704,38 @@ test('multi-platform Zalo and Meta Business status copy, slot accountName, threa
     }),
     {visible: false, bounds: null, platform: 'zalo'},
   );
+});
+
+test('desktop switches keep the target shell neutral and reject late platform, slot and session events', () => {
+  const start = makeStatus({platform: 'whatsapp', generation: 1, switchSeq: 1});
+  const zalo = makeStatus({platform: 'zalo', generation: 1, switchSeq: 2});
+  const meta = makeStatus({platform: 'meta', generation: 1, switchSeq: 3});
+  assert.equal(acceptsDesktopStatus(start, zalo, 'zalo'), true);
+  assert.equal(acceptsDesktopStatus(zalo, meta, 'meta'), true);
+  assert.equal(acceptsDesktopStatus(meta, zalo, 'zalo'), false);
+  assert.equal(acceptsDesktopStatus(meta, {...meta, generation: 0, switchSeq: 99}, 'meta'), false);
+  assert.equal(acceptsDesktopStatus(meta, {...meta, slot: 'bad'}, 'meta'), false);
+  assert.equal(acceptsDesktopStatus(meta, {...zalo, switchSeq: 4}, 'meta'), false);
+  assert.equal(acceptsDesktopStatus(meta, {...start, waState: 'idle', generation: 2}, 'meta'), true);
+  for (const status of [start, null]) {
+    const view = describeDesktopStatus(status, 'zalo', true);
+    assert.doesNotMatch(view.waLabel, /正在连接|WhatsApp|已连接/);
+    assert.match(view.waLabel, /Zalo/);
+    assert.equal(view.accountLabel, '');
+  }
+  assert.equal(describeDesktopStatus(null, 'meta', true, '失败').waTone, 'danger');
+});
+
+test('new slot chat survives unscoped null, late switch response and earlier chat revisions', () => {
+  const version = {platform: 'zalo' as const, slot: 'next', switchSeq: 8, generation: 2, revision: 4};
+  const chat = {...version, waJid: 'zalo:123', peerJid: 'zalo:456', peerPhone: '', peerName: 'Minh', isGroup: false};
+  const status = makeStatus({...version, activeChat: chat});
+  assert.ok(acceptsDesktopChat(status, chat, 'zalo'));
+  assert.equal(acceptsDesktopChat(status, null, 'zalo'), false);
+  assert.equal(acceptsDesktopChat(status, {...chat, switchSeq: 7}, 'zalo'), false);
+  assert.equal(acceptsDesktopChat(status, {...chat, slot: 'primary'}, 'zalo'), false);
+  assert.equal(acceptsDesktopStatus(status, {...status, revision: 1, activeChat: null}, 'zalo'), false);
+  assert.ok(acceptsDesktopStatus(status, {...status, revision: 5, activeChat: null}, 'zalo'));
+  assert.ok(acceptsDesktopChat(makeStatus(), null, 'whatsapp'));
+  assert.ok(acceptsDesktopStatus(makeStatus(), makeStatus({slot: 'older-client'}), 'whatsapp'));
 });

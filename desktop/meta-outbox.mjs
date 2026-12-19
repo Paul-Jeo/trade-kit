@@ -116,7 +116,7 @@ export function createMetaOutbox(state, {
     }, 'readwrite', 'ui', undefined, 'trade-kit-send');
     const id = Array.isArray(result?.[0]) ? i64ToString(result[0]) : String(result?.[0] ?? '');
     if (!id) throw new Error('请到会话中核对发送结果');
-    receipts.add({item, id, db, threadKey: thread.threadKey});
+    receipts.add({item, id, db, threadKey: thread.threadKey, deadline: Date.now() + 60000});
   }
 
   function receiptOutcome(row, id) {
@@ -127,7 +127,12 @@ export function createMetaOutbox(state, {
     return status === 2 && msgId && msgId !== id && msgId !== 'mid.$' + id ? 'sent' : '';
   }
 
+  function unconfirmed(receipt) {
+    if (receipts.delete(receipt)) fail(receipt.item, '未收到 Meta 发送回执，请到会话中核对发送结果');
+  }
+
   async function checkReceipt(receipt) {
+    if (Date.now() >= receipt.deadline) return unconfirmed(receipt);
     const readyToSettleSwap = receipt.swapped === 2 && receipt.oldDone;
     if (receipt.checking || (!readyToSettleSwap && Date.now() < receipt.next)) return;
     receipt.checking = true;
@@ -163,10 +168,12 @@ export function createMetaOutbox(state, {
         return;
       }
       const rows = await queryRows(db.tables.messages, threadKey);
+      if (!receipts.has(receipt)) return;
+      if (Date.now() >= receipt.deadline) return unconfirmed(receipt);
       const row = rows.find(m => String(m.offlineThreadingId || '') === id);
       if (!row) {
         receipt.missing = (receipt.missing || 0) + 1;
-        if (receipt.missing >= 3) receipts.delete(receipt);
+        if (receipt.missing >= 3) unconfirmed(receipt);
         return;
       }
       receipt.missing = 0;

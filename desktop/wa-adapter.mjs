@@ -852,7 +852,11 @@ export async function runWhatsApp(page, action, data) {
   const guard = 'location.origin === ' + JSON.stringify(waOrigin);
   let script;
   let fastCall = '';
-  if (action === 'read' || action === 'media') {
+  if (action === 'probe') {
+    script = `const ctx = whatsAppContext();
+      return {waState: connectionState(ctx), waJid: ctx.waJid,
+        syncRevision: window[Symbol.for('TradeKit.waWatch.v1')]?.syncRevision};`;
+  } else if (action === 'read' || action === 'media') {
     script = 'return (' + readWhatsApp + ')(' + argument + ')';
   } else if (action === 'render' || action === 'fill' || action === 'prepareFill' || action === 'verifyFill') {
     const apply = action === 'fill' ? fillActiveComposer

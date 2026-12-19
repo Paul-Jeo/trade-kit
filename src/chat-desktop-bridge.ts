@@ -37,8 +37,14 @@ export function normalizeSendTranslateConfig(raw: unknown): DesktopSendTranslate
 }
 
 export type DesktopRect = {x: number; y: number; width: number; height: number};
-export type DesktopActiveChat = {
+type DesktopVersion = {
   platform?: ChatPlatform;
+  slot?: string;
+  generation?: number;
+  switchSeq?: number;
+  revision?: number;
+};
+export type DesktopActiveChat = DesktopVersion & {
   waJid: string;
   peerJid: string;
   peerPhone: string;
@@ -46,8 +52,8 @@ export type DesktopActiveChat = {
   isGroup: boolean;
   threadId?: string;
 };
-export type DesktopSyncStatus = {
-  platform?: ChatPlatform;
+export type DesktopSyncStatus = DesktopVersion & {
+  activeChat?: DesktopActiveChat | null;
   waState: 'idle' | 'loading' | 'qr' | 'login' | 'ready' | 'error' | 'unsupported';
   waJid: string;
   accountName?: string;

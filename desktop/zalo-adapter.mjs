@@ -929,7 +929,7 @@ export function watchZalo() {
   }
 
   if (location.origin === 'https://chat.zalo.me') installEvents();
-  window[key] = {peek, renderFloatingBar, outgoingResult, hasOutgoing, setBackgroundHidden, requestRetranslation};
+  window[key] = {get syncRevision() { return syncRevision; }, peek, renderFloatingBar, outgoingResult, hasOutgoing, setBackgroundHidden, requestRetranslation};
   return window[key];
 }
 
@@ -967,6 +967,14 @@ export async function runZalo(page, action, data) {
     || !origins.some(origin => isSameOriginUrl(page.mainFrame.url, origin))) throw new Error('Zalo 尚未就绪');
   const frame = page.mainFrame;
   const guard = JSON.stringify(origins) + '.includes(location.origin)';
+  if (action === 'probe') {
+    const script = `const modules = window[Symbol.for('TradeKit.zaloModules.v1')];
+      const uid = String(modules?.friendService?.getUidMe?.() ?? '').trim();
+      const waJid = /^[0-9]{6,32}$/.test(uid) && !/^0+$/.test(uid) ? 'zalo:' + uid : '';
+      return {waJid, waState: waJid && modules?.dataFacade && modules?.moduleContainer ? 'ready' : 'loading',
+        syncRevision: window[Symbol.for('TradeKit.zaloWatch.v1')]?.syncRevision};`;
+    return frame.executeJavaScript(guard + ' ? (() => {' + script + '})() : null', false);
+  }
   const call = 'window[Symbol.for("TradeKit.zaloAction.v1")]';
   const args = '(' + JSON.stringify(action) + ',' + JSON.stringify(data) + ')';
   if (watchInstalled.has(frame)) {
