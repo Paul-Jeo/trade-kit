@@ -57,9 +57,11 @@ export const cachedPdf=(quote:Quote,localization?:PdfLocalization,view?:DocType,
 export const previousPdf=(quote:Quote,localization?:PdfLocalization,view?:DocType,sealHash='')=>previous.get(slot(quote,localization,view,sealHash));
 async function preload(pdf:PdfResult){
  if(typeof Image==='undefined')return;
- await Promise.all(pdf.pages.map(page=>new Promise<void>((resolve,reject)=>{
-  const img=new Image();img.onload=()=>resolve();img.onerror=()=>reject(new Error('预览图片未能加载，请重试。'));img.src=page.url;
- })));
+ for(let i=0;i<pdf.pages.length;i+=3){
+  await Promise.all(pdf.pages.slice(i,i+3).map(page=>new Promise<void>((resolve,reject)=>{
+   const img=new Image();img.onload=()=>resolve();img.onerror=()=>reject(new Error('预览图片未能加载，请重试。'));img.src=page.url;
+  })));
+ }
 }
 function remember(quote:Quote,localization:PdfLocalization|undefined,view:DocType|undefined,pdf:PdfResult){
  completed.set(pdfKey(quote,localization,view,pdf.sealHash),pdf);previous.set(slot(quote,localization,view,pdf.sealHash),pdf);
@@ -125,7 +127,13 @@ export function generatePdf(quote:Quote,onProgress?:(s:PdfProgress)=>void,locali
    checkPdfSeal(pdf,sealHash);
    await preload(pdf);remember(quote,localization,view,pdf);failedJobs.delete(key);
    return pdf;
-  }catch(error){if(error instanceof PdfJobError)failedJobs.set(key,error.jobId);throw error;}
+  }catch(error){
+   if(error instanceof PdfJobError){
+    failedJobs.set(key,error.jobId);
+    if(failedJobs.size>50)failedJobs.delete(failedJobs.keys().next().value!);
+   }
+   throw error;
+  }
  }));
 }
 export function downloadPdf(quote:Quote,onProgress?:(s:PdfProgress)=>void,localization?:PdfLocalization,view?:DocType,sealHash='') {
