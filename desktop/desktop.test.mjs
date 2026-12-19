@@ -16,7 +16,7 @@ import {
 } from './boundaries.mjs';
 import {loadConfig} from './config.mjs';
 import {chatClient, LocalQueue, mediaHash} from './local-queue.mjs';
-import {cachedBubbleEntries, DraftTranslateController, findThread, resolveDraftDebounceMs, resolveDraftTargetLang, start, syncSnapshot, translateActive} from './main.mjs';
+import {cachedBubbleEntries, classifyObservation, DraftTranslateController, findThread, resolveDraftDebounceMs, resolveDraftTargetLang, start, syncSnapshot, translateActive} from './main.mjs';
 import {fillActiveComposer, readWhatsApp, runWhatsApp} from './wa-adapter.mjs';
 import {runMeta} from './meta-adapter.mjs';
 import {runZalo} from './zalo-adapter.mjs';
@@ -226,6 +226,47 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
 
 const message = {externalMsgId: 'M1', peerJid, dir: 'in', bodyText: 'hello', sentAt: '2026-01-01T00:00:00Z'};
 const snapshot = {waJid, threads: [{peerJid}], messages: [message]};
+
+test('only continuous foreground observations qualify, queued retries and history do not', async t => {
+  const now = Date.now();
+  const previous = {at: now - 1000, waJid, visible: true};
+  assert.equal(classifyObservation(null, snapshot, true, now), 'history');
+  assert.equal(classifyObservation(previous, snapshot, false, now), 'history');
+  assert.equal(classifyObservation(previous, {...snapshot, pageId: 'new'}, true, now), 'history');
+  assert.equal(classifyObservation(previous, snapshot, true, now + 60000), 'reconcile');
+  assert.equal(classifyObservation(previous, snapshot, true, now), 'realtime');
+  const root = temp(t);
+  const queue = new LocalQueue(root, origin, 'primary', waJid);
+  queue.enqueue({...snapshot, syncSource: 'realtime', realtimeSince: now, messages: [
+    {...message, sentAt: new Date(now - 5000).toISOString()},
+    {...message, externalMsgId: 'new', sentAt: new Date(now).toISOString()},
+  ]});
+  await assert.rejects(queue.replay(account, async (_, payload) => {
+    assert.equal(payload.syncSource, 'realtime');
+    assert.equal(payload.messages[0].syncSource, 'history');
+    assert.equal(payload.messages[1].syncSource, undefined);
+    throw new Error('offline');
+  }), /offline/);
+  queue.enqueue({...snapshot, messages: [], syncSource: 'reconcile'});
+  const sources = [];
+  await queue.replay(account, async (_, payload) => {
+    sources.push(payload.syncSource);
+    return {mediaIds: []};
+  });
+  assert.deepEqual(sources, ['history', 'reconcile']);
+  queue.enqueue({...snapshot, messages: [{...message, externalMsgId: 'unsent'}], syncSource: 'realtime'});
+  queue.close();
+  const reopened = new LocalQueue(root, origin, 'primary', waJid);
+  try {
+    await reopened.replay(account, async (_, payload) => {
+      assert.equal(payload.syncSource, 'history');
+      return {mediaIds: []};
+    });
+    assert.equal(reopened.counts().pendingQueue, 0);
+  } finally {
+    reopened.close();
+  }
+});
 
 test('member partitions and SQLite queues never reuse old, cross-workspace or cross-server data', t => {
   const root = temp(t);
@@ -484,6 +525,7 @@ test('translation injection is text-only and composer preserves drafts, verifies
   assert.equal(box.textContent, '');
   assert.equal((await runWhatsApp(page, 'fill', {waJid, peerJid, args: [text]})).ok, true);
   assert.equal((await runWhatsApp(page, 'fill', {waJid, peerJid, args: ['replace']})).ok, false);
+  assert.equal((await runWhatsApp(page, 'verifyFill', {waJid, peerJid, args: ['different']})).ok, false);
   assert.equal(box.textContent, text);
   assert.deepEqual(events, ['focus', 'input']);
 });
@@ -1905,7 +1947,7 @@ test('desktop keeps live view on transient /api/session failures and restores la
     isDestroyed: () => false, isVisible: () => true, isFocused: () => true, isMinimized: () => false, getContentSize: () => [640, 480]});
   function WebContentsView({webPreferences}) {
     const fixture = liveFixture();
-    const view = {setBounds(rect) { this.rect = rect; }, setVisible(value) { this.visible = value; }};
+    const view = {fixture, setBounds(rect) { this.rect = rect; }, setVisible(value) { this.visible = value; }};
     view.webContents = Object.assign(new EventEmitter(), fixture.page, {session: webPreferences.session,
       setWindowOpenHandler() {}, isFocused: () => false, setZoomFactor() {}, async loadURL() {},
       close() {
@@ -1927,6 +1969,40 @@ test('desktop keeps live view on transient /api/session failures and restores la
   assert.equal(views.length, 1);
   assert.equal(views[0].visible, true);
   assert.equal(ipc('getStatus').waState, 'ready');
+  const target = {text: 'Please confirm', platform: 'whatsapp', waJid, peerJid, slot: 'primary', pageId: ''};
+  const {fixture, webContents} = views[0];
+  let inserts = 0;
+  webContents.insertText = async () => {
+    inserts++;
+    fixture.box.textContent = 'user edited';
+  };
+  for (const field of ['platform', 'waJid', 'slot', 'pageId', 'peerJid', 'draftRevision']) {
+    assert.equal((await ipc('fillComposer', {...target, [field]: 'wrong'})).ok, false, field);
+  }
+  assert.equal(inserts, 0);
+  assert.equal((await ipc('fillComposer', target)).ok, false);
+  assert.equal(inserts, 1);
+  assert.equal(fixture.box.textContent, 'user edited');
+  assert.equal((await ipc('fillComposer', target)).ok, false);
+  assert.equal(inserts, 1);
+  fixture.box.textContent = '';
+  webContents.insertText = async text => {
+    fixture.box.textContent = text;
+    fixture.target.id = 'changed@c.us';
+  };
+  assert.equal((await ipc('fillComposer', target)).ok, false);
+  assert.equal(fixture.box.textContent, target.text);
+  assert.equal(fixture.target.sends, 0);
+  fixture.target.id = peerJid;
+  fixture.box.textContent = '';
+  webContents.insertText = async text => { fixture.box.textContent = text; };
+  win.isFocused = () => false;
+  assert.equal((await ipc('fillComposer', target)).ok, false);
+  assert.equal(fixture.box.textContent, '');
+  win.isFocused = () => true;
+  assert.equal((await ipc('fillComposer', target)).ok, true);
+  assert.equal(fixture.box.textContent, target.text);
+  assert.equal(fixture.target.sends, 0);
   const syncsBeforeBlip = syncCalls;
 
   for (const transient of [503, new TypeError('network down')]) {
@@ -2062,6 +2138,8 @@ test('desktop lazily retains both platforms, scopes slots and checks inactive Za
   const hash = createHash('sha256').update(JSON.stringify([scopedPartitionForSlot(owner, 'primary', 'zalo'), zalo.fixture.waJid])).digest('hex');
   assert.ok(readdirSync(root).includes(hash));
   assert.equal((await ipc('fillComposer', {peerJid: zalo.fixture.peerJid, text: 'Xin chào'})).ok, true);
+  assert.equal((await zalo.fixture.run('verifyFill',
+    {waJid: zalo.fixture.waJid, peerJid: zalo.fixture.peerJid, args: ['Xin']})).ok, false);
   assert.equal(zalo.fixture.text, 'Xin chào');
   await ipc('switchPlatform', 'whatsapp');
   assert.equal(zalo.fixture.blur, 2);
@@ -3106,6 +3184,7 @@ test('Meta main process isolates slot files, remembers safe pages, tracks naviga
   assert.deepEqual(registrations[0], {waJid: metaOwner, label: 'Page A', displayPhone: ''});
   assert.equal(chats.at(-1).platform, 'meta');
   assert.equal((await ipc('fillComposer', {text: 'test'})).ok, true);
+  assert.equal((await fixture.run('verifyFill', {waJid: metaOwner, peerJid: metaPeer, args: ['wrong']})).ok, false);
   assert.equal(fixture.box.innerText, 'test');
   fixture.scope.scope_name = 'Page B';
   await ipc('refreshSync');

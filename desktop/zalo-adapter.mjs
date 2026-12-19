@@ -420,6 +420,12 @@ async function writeComposer(ctx, text) {
   return false;
 }
 
+function verifyFillComposer(expectedText) {
+  const ctx = zaloContext();
+  return ctx.activeChat && ctx.ref && readComposerText(ctx).trim() === expectedText.trim()
+    ? {ok: true} : {ok: false, reason: '输入框内容已变化，请核对'};
+}
+
 export async function fillActiveZaloComposer(text) {
   const failure = {ok: false, reason: '无法填入，请检查当前会话'};
   const ctx = zaloContext();
@@ -939,11 +945,12 @@ async function zaloAction(action, input) {
     return;
   }
   if (action === 'read' || action === 'media') return readZalo(input);
-  if (action === 'render' || action === 'fill') {
+  if (action === 'render' || action === 'fill' || action === 'verifyFill') {
     const ctx = zaloContext();
     if (input.peerJid && (ctx.waJid !== input.waJid || ctx.activeChat?.peerJid !== input.peerJid)) {
       return {ok: false, reason: '当前会话已切换'};
     }
+    if (action === 'verifyFill') return verifyFillComposer(...input.args);
     return action === 'render' ? renderZaloBubbleTranslations(...input.args) : fillActiveZaloComposer(...input.args);
   }
   const watch = watchZalo();
@@ -958,7 +965,7 @@ async function zaloAction(action, input) {
 const watchInstalled = new WeakSet();
 const helpers = [visibleZaloElement, applyZaloStartupRemediations, setZaloBackgroundHidden, discoverZaloModules, zaloContext,
   zaloConnectionState, zaloImage, downloadZaloImage, readZalo, zaloDark, zaloScroll, preserveZaloScroll,
-  renderZaloBubbleTranslations, isRichFormat, readComposerText, sameZaloChat, mentionsOf, writeComposer, fillActiveZaloComposer,
+  renderZaloBubbleTranslations, isRichFormat, readComposerText, sameZaloChat, mentionsOf, writeComposer, verifyFillComposer, fillActiveZaloComposer,
   candidateSelected, canSendDirect, splitZaloText, sendZaloChunk, createZaloDock, watchZalo, zaloAction].join('\n');
 
 export async function runZalo(page, action, data) {

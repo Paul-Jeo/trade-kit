@@ -104,7 +104,8 @@ function serialReference() {
       const ordered = [...messages.values()].filter(m => m.thread_id === t.peer_jid).reverse().sort((a, b) => +b.sent_at - +a.sent_at);
       const latest = ordered[0];
       const human = ordered.find(m => !m.deleted_at && m.msg_type !== "automated_greeting_message");
-      return { ...t, customer_id: null, message_count: ordered.length, last_message_at: latest?.sent_at ?? null,
+      const activity_epoch = String(ordered.filter(m => m.direction === "out" && m.msg_type !== "automated_greeting_message").length);
+      return { ...t, activity_epoch, customer_id: null, message_count: ordered.length, last_message_at: latest?.sent_at ?? null,
         last_preview: latest?.deleted_at ? "[已撤回]" : latest?.body_text.slice(0, 200) ?? "",
         last_direction: latest?.direction ?? "", needs_reply: human?.direction === "in" };
     });

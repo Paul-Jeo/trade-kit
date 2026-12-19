@@ -8,6 +8,7 @@ import { openAccess, requestUser } from "../auth.ts";
 import { requestAbort } from "../http/budget.ts";
 import { checkBinaryWrite, checkWrite, perMinute, requestUrl } from "../http/guards.ts";
 import { mediaHash, mediaResponseHeaders, openMedia, writeMediaStream } from "./media-store.ts";
+import { listReminders } from "./reminders.ts";
 import * as chat from "./store.ts";
 import { adoptSuggestion, customerContext, quickCustomer, suggest } from "./suggest.ts";
 import { translateDraft, translateMessage } from "./translate.ts";
@@ -122,6 +123,11 @@ function attachment(item: Record<string, unknown>): ChatSyncMedia {
     sizeBytes: integer(item.sizeBytes ?? 0), status };
 }
 
+function syncSource(value: unknown) {
+  if (value !== undefined && value !== "realtime" && value !== "history" && value !== "reconcile") invalid();
+  return value;
+}
+
 function message(item: Record<string, unknown>): ChatSyncMessage {
   const { dir, rawMeta } = item;
   if (dir !== "in" && dir !== "out") invalid();
@@ -131,7 +137,7 @@ function message(item: Record<string, unknown>): ChatSyncMessage {
   if (bodyText && Buffer.byteLength(bodyText) > 1024 * 1024) throw new ApiError(413, "单条消息正文超过 1MiB，请拆分后重试");
   const sentAt = timestamp(item.sentAt);
   const fields = {
-    peerJid: required(item.peerJid), dir, sentAt, fromHistory: flag(item.fromHistory),
+    peerJid: required(item.peerJid), dir, sentAt, fromHistory: flag(item.fromHistory), syncSource: syncSource(item.syncSource),
     msgType: required(item.msgType ?? "chat"), bodyText,
     ack: item.ack == null ? null : integer(item.ack, -2147483648, 2147483647),
     editedAt: item.editedAt == null ? null : timestamp(item.editedAt),
@@ -162,7 +168,7 @@ function payload(data: Record<string, unknown>): ChatSyncPayload {
     peerName: item.peerName === undefined ? undefined : text(item.peerName),
     detectedLang: item.detectedLang === undefined ? undefined : text(item.detectedLang),
   }));
-  return { ...account, cursor: integer(data.cursor ?? 0), fromHistory: flag(data.fromHistory),
+  return { ...account, cursor: integer(data.cursor ?? 0), fromHistory: flag(data.fromHistory), syncSource: syncSource(data.syncSource),
     threads, messages: batch(data.messages, message) };
 }
 
@@ -192,6 +198,27 @@ export const chatApi = defineApi("chat-api", () => async (req, res, next) => {
       if (data.status !== "active" && data.status !== "disabled") invalid();
       const memberId = data.memberId === undefined ? undefined : uuid(data.memberId);
       return reply(200, { account: await chat.changeStatus(user, uuid(status[1]), data.status, memberId) });
+    }
+    const policy = path.match(/^\/accounts\/([^/]+)\/reminder-policy$/);
+    if (method === "POST" && policy) {
+      const data = await json(req);
+      if (typeof data.enabled !== "boolean" || Object.keys(data).some(k => !["enabled", "delaySeconds"].includes(k))) invalid();
+      const delay = data.delaySeconds === undefined ? 600 : integer(data.delaySeconds, 60, 7200);
+      return reply(200, { account: await chat.reminderPolicy(user, uuid(policy[1]), data.enabled, delay) });
+    }
+    if (method === "GET" && path === "/reminders") {
+      return reply(200, { reminders: await listReminders(chat.accountOwner(user), searchParams.get("includePending") === "1") });
+    }
+    const activity = path.match(/^\/threads\/([^/]+)\/activity$/);
+    if (method === "POST" && activity) {
+      const { kind } = await json(req);
+      if (kind !== "opened" && kind !== "typing" && kind !== "focused" && kind !== "manual_send") invalid();
+      return reply(200, await chat.humanActivity(user, uuid(activity[1]), kind));
+    }
+    const reminder = path.match(/^\/reminders\/([^/]+)\/(draft|dismiss)$/);
+    if (method === "POST" && reminder) {
+      checkWrite(req);
+      return reply(200, { reminder: await chat.reminderAction(user, uuid(reminder[1]), reminder[2] === "draft") });
     }
     if (method === "POST" && path === "/sync") {
       return reply(200, await chat.sync(user, payload(await json(req, 2 * 1024 * 1024, "同步内容超过 2MiB"))));

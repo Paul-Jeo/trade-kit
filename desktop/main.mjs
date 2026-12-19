@@ -283,6 +283,13 @@ async function registerAccount(snapshot, request, cachedAccount) {
   return account;
 }
 
+export function classifyObservation(previous, snapshot, visible, now) {
+  const continuous = previous && previous.waJid === snapshot.waJid && previous.pageId === snapshot.pageId;
+  if (!continuous) return 'history';
+  if (now - previous.at > 30000) return 'reconcile';
+  return visible && previous.visible ? 'realtime' : 'history';
+}
+
 export async function syncSnapshot(snapshot, queue, request, readMedia, update, cachedAccount = null) {
   const account = await registerAccount(snapshot, request, cachedAccount);
   update(account.status);
@@ -499,7 +506,10 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     const rect = normalizeDesktopBounds(layout?.bounds, {width: Math.floor(width / zoom), height: Math.floor(height / zoom)});
     const wasVisible = current.visible;
     current.visible = Boolean(layout?.visible === true && rect);
-    if (!current.visible) pauseDrafts(current);
+    if (!current.visible) {
+      if (current.observation) current.observation.visible = false;
+      pauseDrafts(current);
+    }
     if (current.visible) {
       current.view.setBounds({
         x: Math.floor(rect.x * zoom), y: Math.floor(rect.y * zoom),
@@ -572,10 +582,13 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     if (!selected()) return;
     const {platform, status, request, controller, forceTranslateIds: forceMsgIds, chat: requestedChat} = ctx;
     ctx.forceTranslateIds = new Set();
+    const observedAt = Date.now();
+    const startedVisible = foreground(ctx);
     const snapshot = await runPlatform(ctx, 'read');
     if (!selected() || !snapshot) return;
     const {waState, waJid, activeChat} = snapshot;
     if (waState !== 'ready' || status.waState !== 'ready' || waJid !== status.waJid) {
+      ctx.observation = null;
       ctx.queue?.close();
       ctx.queue = null;
       ctx.account = null;
@@ -600,6 +613,10 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     ctx.queue ??= new LocalQueue(root, ctx.identity, status.slot, waJid, platform);
     await renderCached(ctx, snapshot);
     if (!selected() || ctx.owner !== waJid) return;
+    const visible = startedVisible && foreground(ctx);
+    snapshot.syncSource = classifyObservation(ctx.observation, snapshot, visible, observedAt);
+    snapshot.realtimeSince = Math.floor((ctx.observation?.at ?? observedAt) / 1000) * 1000;
+    ctx.observation = {at: observedAt, waJid, pageId: snapshot.pageId, visible};
     await storeSnapshot(snapshot, ctx.queue, request, async source => {
       controller.signal.throwIfAborted();
       if (!selected()) throw new DOMException('会话已切换', 'AbortError');
@@ -733,6 +750,14 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       if (job.waJid === peek.waJid) void translateOutgoing(ctx, job);
     }
     const switched = config === sendTranslateConfig && observeChat(ctx, peek);
+    const edited = !switched && ctx.draftRevision !== undefined && peek.draftRevision !== ctx.draftRevision;
+    ctx.draftRevision = peek.draftRevision;
+    if (switched) ctx.nextActivity = 0;
+    if (approved && edited && peek.composerText && ctx.chat?.threadId && Date.now() >= (ctx.nextActivity ?? 0)) {
+      ctx.nextActivity = Date.now() + 1500;
+      void ctx.request('threads/' + ctx.chat.threadId + '/activity', {kind: 'typing'})
+        .catch(() => broadcast('syncNotice', '未能暂停会话提醒，请检查网络'));
+    }
     let queuedRetry = false;
     for (const item of peek.retranslateRequests) {
       if (!autoTranslate || peek.waJid !== ctx.owner || item.peerJid !== ctx.chat?.peerJid
@@ -857,6 +882,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     const old = current;
     if (old && old !== ctx) {
       pause(old);
+      if (old.observation) old.observation.visible = false;
       old.visible = false;
       old.view.setVisible(false);
       if (old.platform === 'zalo') void runPlatform(old, 'backgroundHidden', true).catch(() => {});
@@ -1015,6 +1041,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       }
     });
     page.on('did-finish-load', () => {
+      ctx.observation = null;
       if (viewsByPlatform.get(platform) !== ctx) return;
       ctx.loaded = true;
       if (zalo && !foreground(ctx)) void runZalo(page, 'backgroundHidden', true).catch(() => {});
@@ -1094,6 +1121,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
   function suspend() {
     suspended = true;
     if (!current) return;
+    if (current.observation) current.observation.visible = false;
     pauseDrafts(current);
     if (current.platform === 'zalo') void runZalo(current.page, 'backgroundHidden', true).catch(() => {});
   }
@@ -1170,33 +1198,39 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     async fillComposer(input) {
       const ctx = current;
       if (!ctx) throw new Error('请先打开聊天');
-      const {page, chat, visible} = ctx;
-      if (!visible || !chat || typeof input?.text !== 'string' || (input.peerJid !== undefined && input.peerJid !== chat.peerJid)) {
-        const label = ctx.platform === 'meta' ? 'Meta Business' : ctx.platform === 'zalo' ? 'Zalo' : 'WhatsApp';
-        return {ok: false, reason: '请确认当前 ' + label + ' 会话'};
-      }
+      const {page, chat, platform, status} = ctx;
+      const {slot, pageId, switchSeq: seq, generation: sessionId} = status;
+      const failure = {ok: false, reason: '请确认当前账号、会话和输入框内容'};
+      const target = {platform, slot, pageId, waJid: chat?.waJid, peerJid: chat?.peerJid};
+      const matches = () => foreground(ctx) && ctx.visible && !page.isLoadingMainFrame() && ctx.chat === chat
+        && ctx.owner === chat.waJid && ctx.status.waJid === chat.waJid && ctx.status.pageId === pageId
+        && ctx.status.slot === slot && ctx.status.platform === platform && ctx.status.switchSeq === seq
+        && ctx.status.generation === sessionId && generation === sessionId && chat.switchSeq === seq
+        && chat.generation === sessionId && ctx.status.waState === 'ready';
+      if (!chat || !matches() || typeof input?.text !== 'string' || !input.text.trim()
+        || Object.entries(target).some(([key, value]) => input[key] !== undefined && input[key] !== value)) return failure;
+      const validDraft = () => input.draftRevision === undefined || input.draftRevision === ctx.draftRevision;
       try {
-        const account = await verifyAccount(ctx, ctx.status);
-        if (account.status !== 'active' || ctx !== current || !ctx.visible || ctx.chat !== chat || chat.waJid !== ctx.owner) {
-          return {ok: false, reason: '请确认当前账号和会话'};
-        }
-        if (ctx.platform === 'meta') {
-          return await runMeta(page, 'fill', {waJid: chat.waJid, peerJid: chat.peerJid, args: [input.text]});
-        }
-        if (ctx.platform === 'zalo') {
-          return await runZalo(page, 'fill', {waJid: chat.waJid, peerJid: chat.peerJid, args: [input.text]});
-        }
-        if (typeof page.insertText === 'function') {
-          const prepared = await runWhatsApp(page, 'prepareFill', {waJid: chat.waJid, peerJid: chat.peerJid, args: [input.text]});
-          if (!prepared?.ok) return prepared || {ok: false, reason: '无法填入，请检查当前会话'};
-          checkView(ctx);
-          if (current !== ctx || !ctx.visible || ctx.chat !== chat || ctx.owner !== chat.waJid) return {ok: false, reason: '会话已切换'};
+        const account = await verifyAccount(ctx, status);
+        const authorized = () => matches() && account.status === 'active' && ctx.account?.status === 'active'
+          && ctx.account.id === account.id && ctx.status.accountStatus === 'active';
+        if (!authorized() || !validDraft()) return failure;
+        const data = {...target, args: [input.text]};
+        if (platform === 'whatsapp' && typeof page.insertText === 'function') {
           page.focus?.();
+          const prepared = await runPlatform(ctx, 'prepareFill', data);
+          if (!prepared?.ok) return prepared || failure;
+          if (!authorized() || !validDraft()) return failure;
           await page.insertText(input.text);
-          checkView(ctx);
-          return await runWhatsApp(page, 'verifyFill', {waJid: chat.waJid, peerJid: chat.peerJid});
+        } else {
+          const filled = await runPlatform(ctx, 'fill', data);
+          if (!filled?.ok) return filled || failure;
         }
-        return await runWhatsApp(page, 'fill', {waJid: chat.waJid, peerJid: chat.peerJid, args: [input.text]});
+        if (!authorized()) return failure;
+        const confirmed = await verifyAccount(ctx, ctx.status);
+        if (confirmed.id !== account.id || !authorized()) return failure;
+        const verified = await runPlatform(ctx, 'verifyFill', data);
+        return authorized() && verified ? verified : failure;
       } catch {
         return {ok: false, reason: '无法填入，请检查当前会话'};
       }

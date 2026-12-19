@@ -343,3 +343,42 @@ WITH unpositioned AS (
 UPDATE chat_media m SET position=r.ordinal FROM resolved r WHERE m.id=r.id AND r.ordinal>0;
 END $$;
 CREATE INDEX IF NOT EXISTS chat_media_message_position_idx ON chat_media(message_id,position,id);
+
+ALTER TABLE wa_accounts ADD COLUMN IF NOT EXISTS reminder_enabled_at timestamptz;
+ALTER TABLE wa_accounts ADD COLUMN IF NOT EXISTS reminder_delay_seconds integer NOT NULL DEFAULT 600;
+DO $$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='wa_accounts'::regclass
+   AND conname='wa_accounts_reminder_delay_check') THEN
+   ALTER TABLE wa_accounts ADD CONSTRAINT wa_accounts_reminder_delay_check CHECK(reminder_delay_seconds BETWEEN 60 AND 7200);
+ END IF;
+END $$;
+ALTER TABLE chat_threads ADD COLUMN IF NOT EXISTS activity_epoch bigint NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS chat_reply_reminders (
+ id uuid PRIMARY KEY,
+ workspace_id text NOT NULL,
+ wa_account_id uuid NOT NULL,
+ thread_id uuid NOT NULL,
+ trigger_message_id uuid NOT NULL,
+ meta_page_id text NOT NULL DEFAULT '',
+ status text NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','due','draft_ready','dismissed','cancelled','expired')),
+ first_inbound_at timestamptz NOT NULL,
+ observed_at timestamptz NOT NULL DEFAULT now(),
+ due_at timestamptz NOT NULL,
+ activity_epoch bigint NOT NULL DEFAULT 0,
+ draft_text text NOT NULL DEFAULT '',
+ draft_lang text NOT NULL DEFAULT '',
+ draft_source text NOT NULL DEFAULT '',
+ cancel_reason text NOT NULL DEFAULT '',
+ audit_meta jsonb NOT NULL DEFAULT '{}',
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ FOREIGN KEY(thread_id,wa_account_id) REFERENCES chat_threads(id,wa_account_id),
+ FOREIGN KEY(trigger_message_id) REFERENCES chat_messages(id),
+ UNIQUE(workspace_id,wa_account_id,thread_id,trigger_message_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS chat_reply_reminders_one_active_idx
+ ON chat_reply_reminders(workspace_id,wa_account_id,thread_id) WHERE status IN ('pending','due','draft_ready');
+CREATE INDEX IF NOT EXISTS chat_reply_reminders_due_idx
+ ON chat_reply_reminders(workspace_id,due_at,id) WHERE status IN ('pending','due','draft_ready');
