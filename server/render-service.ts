@@ -44,7 +44,22 @@ export const renderSources = [
   "server/templates/validation.ts",
 ] as const;
 const pipeline = await Promise.all(renderSources.map(async path => [path, hash(await readFile(resolve(path), "utf8"))]));
+const fingerprints = new Map<string, Promise<string>>();
 export async function rendererFingerprint(q?: Quote, view?: DocType) {
+  const layout = q?.docType === "order" ? await resolvedLayout(q, view) : undefined;
+  const custom = !!(q && customTemplateFor(documentTemplate(q, view), view));
+  const key = JSON.stringify([layout, custom, view === "contract", process.env.QUOTE_RENDERER_DEPENDENCY_ID,
+    custom && process.env.QUOTE_CHROME, custom && process.env.QUOTE_SOFFICE,
+    Object.entries(process.env).filter(([name]) => name.startsWith("QUOTE_FONT_"))]);
+  let pending = fingerprints.get(key);
+  if (!pending) {
+    pending = computeFingerprint(layout, custom, view).finally(() => fingerprints.delete(key));
+    fingerprints.set(key, pending);
+  }
+  return pending;
+}
+
+async function computeFingerprint(layout: Quote["template"]["layout"], custom: boolean, view?: DocType) {
   const renderer = await readFile(resolve("server/pdf/render.py"));
   const style = await readFile(resolve("server/pdf/style-reference.json"));
   const config = JSON.parse(style.toString());
@@ -69,12 +84,11 @@ export async function rendererFingerprint(q?: Quote, view?: DocType) {
     ],
     { timeout: 10000, maxBuffer: 1024 * 1024 },
   );
-  const custom = q && customTemplateFor(documentTemplate(q, view), view);
   const customScripts = custom ? await Promise.all(["server/pdf/xlsx_template.py", "server/pdf/pdf_to_png.py"]
     .map(async path => [path, hash(await readFile(resolve(path), "utf8"))])) : undefined;
   return hash({
     pipeline,
-    orderLayout: q?.docType === "order" ? await resolvedLayout(q, view) : undefined,
+    orderLayout: layout,
     renderer: hash(renderer.toString("base64")),
     orderLabels: hash(await readFile(resolve("server/pdf/order-labels.json"), "utf8")),
     style: hash(style.toString("base64")),

@@ -154,6 +154,7 @@ export function runTemplateProgram(program: string, args: string[], signal: Abor
 
 const pythonScript = (name: string) => resolve('server/pdf', name);
 export async function officePdf(source: string, dir: string, signal: AbortSignal) {
+  signal.throwIfAborted();
   const office = await findProgram(process.env.QUOTE_SOFFICE, [join(homedir(), '.local/bin/soffice'),
     '/Applications/LibreOffice.app/Contents/MacOS/soffice', 'soffice']);
   const profile = pathToFileURL(join(dir, 'office-profile')).href;
@@ -179,6 +180,7 @@ export function customTemplateHtml(input: Parameters<typeof buildCustomTemplateC
 }
 
 async function printHtml(html: string, target: string, working: string, signal: AbortSignal) {
+  signal.throwIfAborted();
   const chrome = await findProgram(process.env.QUOTE_CHROME, chromePaths);
   const file = join(working, 'template.html');
   await writeFile(file, html);
@@ -196,6 +198,7 @@ export type CustomRenderResult = {pages: {file: string; width: number; height: n
 
 export async function renderCustomTemplate(input: Parameters<typeof buildCustomTemplateContext>[0], view: DocType,
   template: CompanyTemplate, target: string, signal: AbortSignal, scale = '3', xlsx?: Buffer): Promise<CustomRenderResult> {
+  signal.throwIfAborted();
   const config = customTemplateFor(template, view);
   if (!config) throw new Error('这份单据不能使用所选模板。');
   target = resolve(target);

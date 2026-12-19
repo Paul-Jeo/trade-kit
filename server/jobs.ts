@@ -9,6 +9,7 @@ import { canStampDocument, sealForDocument } from "../src/companies.ts";
 import type pg from "pg";
 import { imageId } from "./images.ts";
 import { persistSeal } from "./asset-store.ts";
+import { cached } from "./storage/pdf-exports.ts";
 const configuredLease = Number(process.env.QUOTE_JOB_LEASE_SECONDS);
 export const leaseSeconds =
   Number.isFinite(configuredLease) && configuredLease > 0
@@ -46,24 +47,28 @@ function checkSeal(actual: string, expected: unknown) {
     throw new ApiError(409, "印章刚改过，请刷新页面后再下载");
 }
 
+async function registeredResult(c: pg.PoolClient, key: string) {
+  const manifest = await cached(c, workspaceId, key);
+  if (!manifest?.id) throw new ApiError(503, "PDF 任务已完成，但未找到文件登记，请稍后重试");
+  return { result: manifest };
+}
+
 async function enqueueSnapshot(c: pg.PoolClient, q: Quote, role: string, fingerprint: string, localization: Localization | undefined, view: DocType | undefined, sealHash: string) {
   const key = cacheKey(q, fingerprint, localization, view, sealHash);
   await store.freeze(c, q, role);
-  const cached = await c.query(
-    "SELECT manifest FROM pdf_exports WHERE workspace_id=$1 AND cache_key=$2",
-    [workspaceId, key],
-  );
-  if (cached.rowCount) return { result: cached.rows[0].manifest };
+  const manifest = await cached(c, workspaceId, key);
+  if (manifest) return { result: manifest };
   const snapshot: PdfSnapshot = sealHash ? {order: q, sealHash} : q;
   await c.query(
     "INSERT INTO pdf_jobs(id,workspace_id,cache_key,quote_id,revision,quote,renderer_hash,status,localization,view) VALUES($1,$2,$3,$4,$5,$6,$7,'queued',$8,$9) ON CONFLICT DO NOTHING",
     [randomUUID(), workspaceId, key, q.id, q.revision, snapshot, fingerprint, localization || null, view || null],
   );
   const r = await c.query(
-    "SELECT id,status,attempts,cycle_attempts FROM pdf_jobs WHERE workspace_id=$1 AND cache_key=$2 FOR UPDATE",
+    "SELECT id,status,attempts,cycle_attempts,result FROM pdf_jobs WHERE workspace_id=$1 AND cache_key=$2 FOR UPDATE",
     [workspaceId, key],
   );
   const j = r.rows[0];
+  if (j.status === "succeeded") return registeredResult(c, key);
   if (j.status === "failed") {
     if (j.cycle_attempts >= 3)
       throw new ApiError(409, "本周期已尝试3次，请使用任务重试接口");
@@ -86,6 +91,10 @@ export async function enqueue(q: Quote, role: string, localization?: Localizatio
     return enqueueSnapshot(c, q, role, fingerprint, localization, view, seal.hash);
   });
 }
+const renderChanged = "渲染环境已更新，请重新生成";
+const interrupted = "Worker 中断次数已达3次";
+const failed = "PDF 生成失败，请稍后重试";
+
 export async function jobState(id: string) {
   await store.migrate();
   const r = await store.pool.query(
@@ -93,7 +102,10 @@ export async function jobState(id: string) {
     [workspaceId, id],
   );
   if (!r.rowCount) throw new ApiError(404, "任务不存在");
-  return r.rows[0];
+  const job = r.rows[0];
+  // Older workers stored raw renderer output on the job.
+  if (job.error && job.error !== renderChanged && job.error !== interrupted) job.error = failed;
+  return job;
 }
 export async function claim() {
   await store.migrate();
@@ -135,16 +147,27 @@ export async function heartbeat(id: string, token: string) {
   );
   return Boolean(r.rowCount);
 }
-export async function failJob(id: string, token: string, error: string) {
+export async function releaseClaimedJob(id: string, token: string) {
+  const result = await store.pool.query(
+    `UPDATE pdf_jobs SET status='queued',attempts=attempts-1,cycle_attempts=cycle_attempts-1,
+     lease_token=NULL,lease_until=NULL,updated_at=now()
+     WHERE id=$1 AND workspace_id=$2 AND lease_token=$3 AND status='running'`,
+    [id, workspaceId, token],
+  );
+  return Boolean(result.rowCount);
+}
+
+export async function failJob(id: string, token: string, cause: unknown) {
+  const error = cause instanceof ApiError && cause.message === renderChanged ? renderChanged : failed;
   await store.transaction(async (c) => {
     const r = await c.query(
       "UPDATE pdf_jobs SET status='failed',error=$3,lease_token=NULL,lease_until=NULL,updated_at=now() WHERE id=$1 AND workspace_id=$4 AND lease_token=$2 AND status='running' AND lease_until>now()",
-      [id, token, error.slice(0, 2000), workspaceId],
+      [id, token, error, workspaceId],
     );
     if (r.rowCount)
       await c.query(
         "INSERT INTO pdf_job_events(job_id,event,detail) VALUES($1,'failed',$2)",
-        [id, error.slice(0, 2000)],
+        [id, error],
       );
   });
 }
@@ -165,11 +188,11 @@ export async function retryJob(id: string, role: string, expectedSealHash?: unkn
     checkSeal(seal.hash, expectedSealHash);
     checkSeal(seal.hash, sealHash);
     const locked = await c.query(
-      "SELECT status,result FROM pdf_jobs WHERE id=$1 AND workspace_id=$2 FOR UPDATE",
+      "SELECT status,result,cache_key FROM pdf_jobs WHERE id=$1 AND workspace_id=$2 FOR UPDATE",
       [id, workspaceId],
     );
     const current = locked.rows[0];
-    if (current.status === "succeeded") return { result: current.result };
+    if (current.status === "succeeded") return registeredResult(c, current.cache_key);
     if (fingerprint !== renderer_hash)
       return enqueueSnapshot(c, quote, role, fingerprint, localization, view || undefined, sealHash);
     if (current.status !== "failed")

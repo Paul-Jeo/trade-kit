@@ -1,4 +1,4 @@
-import {defineApi, jsonReply, readJson} from './api-plugin.ts';
+import {defineApi, jsonReply, readJson, uuidPattern} from './api-plugin.ts';
 import type {Connect} from "vite";
 import { requestUser, checkWrite, perMinute } from "./auth.ts";
 import { jobState, retryJob } from "./jobs.ts";
@@ -12,9 +12,9 @@ export function jobsMiddleware(): Connect.NextHandleFunction {
     const user = requestUser(req);
     if (!user) return reply(401, { error: "请先登录" });
     const match = url.pathname.match(
-      /^\/api\/jobs\/([a-f0-9-]{36})(\/retry)?$/,
+      /^\/api\/jobs\/([^/]+)(\/retry)?$/,
     );
-    if (!match) return reply(404, { error: "任务不存在" });
+    if (!match || !uuidPattern.test(match[1])) return reply(404, { error: "任务不存在" });
     try {
       if (match[2]) {
         if (req.method !== "POST") return reply(405, { error: "不支持的请求" });

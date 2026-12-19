@@ -8,7 +8,7 @@ export async function cached(db: Pick<pg.PoolClient, "query">, workspaceId: stri
     "SELECT manifest FROM pdf_exports WHERE workspace_id=$1 AND cache_key=$2",
     [workspaceId, key],
   );
-  return r.rows[0]?.manifest;
+  return r.rowCount === 0 ? undefined : r.rows[0].manifest;
 }
 
 export async function register(
@@ -42,10 +42,8 @@ export async function register(
         name,
         bytes,
       ]);
-  const result = await c.query(
-    "SELECT manifest FROM pdf_exports WHERE workspace_id=$1 AND cache_key=$2",
-    [workspaceId, key],
-  );
+  const result = await cached(c, workspaceId, key);
+  if (!result?.id) throw new ApiError(503, "未找到 PDF 文件登记，请稍后重试");
   if (job) {
     await c.query(
       "INSERT INTO pdf_job_events(job_id,event,detail) VALUES($1,'succeeded','export committed')",
@@ -53,10 +51,10 @@ export async function register(
     );
     await c.query(
       "UPDATE pdf_jobs SET status='succeeded',result=$2,error=NULL,lease_token=NULL,lease_until=NULL,updated_at=now() WHERE id=$1",
-      [job.id, result.rows[0].manifest],
+      [job.id, result],
     );
   }
-  return result.rows[0].manifest;
+  return result;
 }
 
 export async function exports(db: Pick<pg.PoolClient, "query">, workspaceId: string, id: string) {

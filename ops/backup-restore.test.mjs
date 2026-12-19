@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
-import { mkdtemp, mkdir, readFile, writeFile, access, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, access, rm, symlink } from 'node:fs/promises';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
@@ -30,7 +30,79 @@ async function freePort() {
 }
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
-test('ops script backs up synthetic data, restores only a new DB, and preserves bytes/source', { timeout: 90000 }, async () => {
+async function mediaDrill(root, env, database, bytes) {
+  const media = join(root, 'media');
+  const out = join(root, 'media-backup');
+  const restored = join(root, 'media-restored');
+  const files = bytes.map(data => {
+    const hash = sha256(data);
+    return { path: `${hash.slice(0, 2)}/${hash}`, size: data.length, sha256: hash };
+  });
+  for (const [i, file] of files.entries()) {
+    await mkdir(join(media, file.sha256.slice(0, 2)), { recursive: true });
+    await writeFile(join(media, file.path), bytes[i]);
+  }
+  await writeFile(join(media, randomUUID() + '.tmp'), 'in progress');
+  const run = async (...args) => {
+    const result = await execute(process.execPath, ['ops/backup.mjs', ...args], env);
+    const logs = result.stdout + result.stderr;
+    assert.ok(!logs.includes(root) && !logs.includes('postgresql:') && files.every(file => !logs.includes(file.sha256)));
+    return result;
+  };
+  const link = join(root, 'media-link');
+  await symlink(media, link, 'junction');
+  assert.equal((await run('backup', '--out', join(root, 'link-backup'), '--chat-media-root', link)).code, 1);
+  const nested = await run('backup', '--out', join(link, 'nested'), '--chat-media-root', media);
+  assert.equal(nested.code, 1);
+  assert.match(nested.stderr, /outside source directory/);
+  const backup = await run('backup', '--out', out, '--chat-media-root', media);
+  assert.equal(backup.code, 0);
+  const manifest = JSON.parse(await readFile(join(out, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.chatMediaIncluded, true);
+  assert.equal(manifest.chatMediaCount, files.length);
+  assert.equal(manifest.chatMediaManifest, 'chat-media-manifest.json');
+  const index = join(out, manifest.chatMediaManifest);
+  const original = await readFile(index);
+  assert.equal(sha256(original), manifest.chatMediaManifestSha256);
+  assert.deepEqual(new Set(JSON.parse(original).files), new Set(files));
+  const restore = (...args) => run('restore', '--from', out, '--database', database, ...args);
+  const inside = await restore('--chat-media-out', join(out, 'chat-media', 'nested'));
+  assert.equal(inside.code, 1);
+  assert.match(inside.stderr, /outside source directory/);
+  const rejectCorruption = async () => {
+    const result = await restore();
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /chat media verification failed/);
+  };
+  await writeFile(index, Buffer.concat([original, Buffer.from(' ')]));
+  await rejectCorruption();
+  await writeFile(index, original);
+  const first = join(out, 'chat-media', files[0].path);
+  await writeFile(first, Buffer.alloc(files[0].size));
+  await rejectCorruption();
+  await rm(first);
+  await rejectCorruption();
+  await writeFile(first, bytes[0]);
+  const occupied = await restore('--chat-media-out', media);
+  assert.equal(occupied.code, 1);
+  assert.match(occupied.stderr, /overwrite refused/);
+  const verifyOnly = await run('restore', '--from', out, '--database', database + '_db');
+  assert.equal(verifyOnly.code, 0);
+  assert.equal(JSON.parse(verifyOnly.stdout).chatMediaVerified, true);
+  assert.equal(JSON.parse(verifyOnly.stdout).chatMediaRestored, false);
+  const result = await restore('--chat-media-out', restored);
+  assert.equal(result.code, 0);
+  const receipt = JSON.parse(result.stdout);
+  assert.equal(receipt.chatMediaVerified, true);
+  assert.equal(receipt.chatMediaRestored, true);
+  assert.equal(receipt.chatMediaCount, files.length);
+  for (const [i, file] of files.entries()) {
+    assert.deepEqual(await readFile(join(restored, file.path)), bytes[i]);
+    assert.deepEqual(await readFile(join(media, file.path)), bytes[i]);
+  }
+}
+
+test('ops script backs up synthetic data, restores only a new DB, and preserves bytes/source', { timeout: 180000 }, async () => {
   const id = randomUUID().replaceAll('-', '').slice(0, 12);
   const root = await mkdtemp(join(tmpdir(), 'trade-kit-ops-isolated-'));
   const cluster = join(root, 'cluster'); const socket = join(root, 'socket'); await mkdir(socket);
@@ -42,7 +114,7 @@ test('ops script backs up synthetic data, restores only a new DB, and preserves 
   const report = { checkedAt: new Date().toISOString(), script: 'ops/backup.mjs', sourceDatabase: sourceName, targetDatabase: targetName, syntheticWorkspace: workspace, temporaryPort: port, businessDatabaseAccessed: false, applicationAdminCreated: false, passed: false, clusterStopped: false, temporaryFilesRemoved: false };
   let started = false; let source; let target; let admin;
   try {
-    const init = await execute(join(pgBin, 'initdb'), ['-D', cluster, '--auth=trust', '--no-locale', '--encoding=UTF8']);
+    const init = await execute(join(pgBin, 'initdb'), ['-D', cluster, '--auth=trust', '--no-locale', '--encoding=UTF8'], {}, 90000);
     assert.equal(init.code, 0, 'isolated initdb failed');
     const start = await execute(join(pgBin, 'pg_ctl'), ['-D', cluster, '-l', join(root, 'postgres.log'), '-o', `-h 127.0.0.1 -p ${port} -k ${socket}`, '-w', 'start']);
     assert.equal(start.code, 0, 'isolated pg_ctl failed'); started = true;
@@ -71,7 +143,8 @@ test('ops script backs up synthetic data, restores only a new DB, and preserves 
     const translationsBefore = (await source.query('SELECT * FROM localizations ORDER BY id')).rows;
     const budgetBefore = (await source.query('SELECT * FROM translation_budgets ORDER BY workspace_id')).rows;
     const before = (await source.query('SELECT * FROM ops_recovery_probe ORDER BY id')).rows;
-    const env = { DATABASE_URL: uri(sourceName), QUOTE_DATABASE_URL_FILE: '', QUOTE_PG_BIN: pgBin, QUOTE_WORKSPACE_ID: workspace, QUOTE_GEMINI_DAILY_LIMIT: '20', QUOTE_GEMINI_MONTHLY_LIMIT: '200' };
+    const env = { DATABASE_URL: uri(sourceName), QUOTE_DATABASE_URL_FILE: '', QUOTE_PG_BIN: pgBin, QUOTE_WORKSPACE_ID: workspace,
+      QUOTE_CHAT_MEDIA_ROOT: '', QUOTE_OPEN_ACCESS: '', QUOTE_SECURE_COOKIE: '', QUOTE_GEMINI_DAILY_LIMIT: '20', QUOTE_GEMINI_MONTHLY_LIMIT: '200' };
     // Use the real Store save/patch path. The snapshot deliberately retains revision 1,
     // while quote_heads points at the newer revision 2 before the full database backup.
     const pointerQuoteId = 'ops-head-synthetic-quote';
@@ -110,9 +183,12 @@ test('ops script backs up synthetic data, restores only a new DB, and preserves 
     assert.equal(backup.code, 0, 'actual ops backup failed'); assert.equal(JSON.parse(backup.stdout).backupComplete, true);
     await access(join(out, 'COMPLETE'));
     const manifest = JSON.parse(await readFile(join(out, 'manifest.json'), 'utf8'));
+    assert.deepEqual(Object.keys(manifest).sort(), ['createdAt', 'dump', 'format', 'legacyFilesIncluded', 'sha256']);
+    assert.equal(manifest.format, 1);
     assert.equal(sha256(await readFile(join(out, 'database.dump'))), manifest.sha256);
     assert.deepEqual(await readFile(join(out, 'legacy-pdf', 'fixture.bin')), other);
     assert.deepEqual(await readFile(join(legacy, 'fixture.bin')), other);
+    await mediaDrill(root, env, targetName + '_media', [payload, other]);
     report.backup = { exitCode: backup.code, completeMarker: true, checksumVerified: true, syntheticLegacyBytesCopied: true, receipt: JSON.parse(backup.stdout) };
     const restore = await execute(process.execPath, ['ops/backup.mjs', 'restore', '--from', out, '--database', targetName], env);
     assert.equal(restore.code, 0, 'actual ops restore failed'); assert.equal(JSON.parse(restore.stdout).restored, true);
@@ -163,11 +239,20 @@ test('ops script backs up synthetic data, restores only a new DB, and preserves 
     assert.deepEqual((await target.query('SELECT * FROM ops_recovery_probe ORDER BY id')).rows, before, 'repeat restore modified target');
     report.restore = { exitCode: restore.code, receipt: JSON.parse(restore.stdout), probeRows: restored.length, binarySha256: restored.map(row => sha256(row.payload)), workspaceSnapshotEqual: true, originalAssetPreviewAndPdfBytesEqual: true, sourceUnchanged: true, publicTableCount: counts, existingTargetRefused: true };
     // Real read-only monitoring against the synthetic workspace, including SQL warning branches.
+    const member = randomUUID(), account = randomUUID(), thread = randomUUID(), message = randomUUID();
+    await target.query("INSERT INTO members(id,workspace_id,name,role,password_hash) VALUES($1,$2,'synthetic','member','unused')", [member, workspace]);
+    await target.query("INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid) VALUES($1,$2,$3,'synthetic')", [account, workspace, member]);
+    await target.query("INSERT INTO chat_threads(id,workspace_id,wa_account_id,peer_jid) VALUES($1,$2,$3,'synthetic')", [thread, workspace, account]);
+    await target.query("INSERT INTO chat_messages(id,workspace_id,thread_id,wa_account_id,direction,sent_at) VALUES($1,$2,$3,$4,'in',now())", [message, workspace, thread, account]);
+    await target.query(`INSERT INTO chat_media(id,workspace_id,wa_account_id,message_id,status,sha256,filename)
+      VALUES($1,$2,$3,$4,'uploaded',$5,'SECRET-MEDIA-NAME'), ($6,$2,$3,$4,'pending',NULL,'')`,
+    [randomUUID(), workspace, account, message, assetHash, randomUUID()]);
     await target.query("INSERT INTO pdf_jobs(id,workspace_id,cache_key,quote_id,revision,quote,renderer_hash,status,created_at) VALUES($1,$2,'ops-test-key',$3,1,$4,'synthetic-fingerprint','queued',now()-interval '10 minutes')", [randomUUID(), workspace, quoteId, { fixture: 'synthetic-only' }]);
     const check = await execute(process.execPath, ['ops/check.mjs', '--db-only'], { ...env, DATABASE_URL: uri(targetName) });
     assert.equal(check.code, 2); const result = JSON.parse(check.stdout); assert.equal(result.database.readOnlyTransaction, true);
     assert.deepEqual(result.warnings, ['QUEUE_BACKLOG', 'TRANSLATION_FAILED_JOBS_PRESENT', 'TRANSLATION_QUEUE_BACKLOG', 'TRANSLATION_EXPIRED_JOB_LEASE', 'TRANSLATION_BUDGET_BLOCKED']);
-    assert.doesNotMatch(check.stdout + check.stderr, /SECRET-CUSTOMER-CONTENT|SECRET-ERROR-CONTENT|Bản dịch thử/);
+    assert.doesNotMatch(check.stdout + check.stderr, /SECRET-CUSTOMER-CONTENT|SECRET-ERROR-CONTENT|Bản dịch thử|SECRET-MEDIA-NAME/);
+    assert.deepEqual(result.database.chat, { accounts: 1, uploadedAttachments: 1 });
     assert.equal(result.database.translations.recorded_requests, '4');
     assert.equal(result.database.translationBudget.dailyUsed, 20);
     assert.equal(result.database.translationBudget.monthlyUsed, 57);
@@ -180,6 +265,11 @@ test('ops script backs up synthetic data, restores only a new DB, and preserves 
     assert.deepEqual((await target.query('SELECT * FROM translation_budgets ORDER BY workspace_id')).rows, budgetBefore, 'monitor mutated budget');
     const otherSpace = await execute(process.execPath, ['ops/check.mjs', '--db-only'], { ...env, DATABASE_URL: uri(targetName), QUOTE_WORKSPACE_ID: 'other-empty-synthetic' });
     assert.equal(otherSpace.code, 0); const emptyResult = JSON.parse(otherSpace.stdout);
+    assert.deepEqual(emptyResult.database.chat, { accounts: 0, uploadedAttachments: 0 });
+    await target.query('ALTER TABLE chat_media RENAME TO old_chat_media; ALTER TABLE wa_accounts RENAME TO old_wa_accounts');
+    const older = await execute(process.execPath, ['ops/check.mjs', '--db-only'], { ...env, DATABASE_URL: uri(targetName), QUOTE_WORKSPACE_ID: 'other-empty-synthetic' });
+    assert.equal(older.code, 0);
+    assert.deepEqual(JSON.parse(older.stdout).database.chat, { accounts: null, uploadedAttachments: null });
     assert.equal(emptyResult.database.translations.failed, 0); assert.equal(emptyResult.database.translationBudget.rowPresent, false);
     assert.equal(emptyResult.database.storage.original_asset_bytes, '0'); assert.equal(emptyResult.database.storage.pdf_file_bytes, '0');
     assert.deepEqual((await target.query('SELECT * FROM translation_budgets ORDER BY workspace_id')).rows, budgetBefore);
@@ -205,7 +295,7 @@ test('ops script backs up synthetic data, restores only a new DB, and preserves 
       const stop = await execute(join(pgBin, 'pg_ctl'), ['-D', cluster, '-m', 'fast', '-w', 'stop']);
       report.clusterStopped = stop.code === 0;
     }
-    if (!started || report.clusterStopped) { await rm(root, { recursive: true, force: true }); report.temporaryFilesRemoved = true; }
+    if (!started || report.clusterStopped) { await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); report.temporaryFilesRemoved = true; }
     report.passed &&= report.clusterStopped && report.temporaryFilesRemoved;
     await writeFile('ops/backup-restore-acceptance.json', JSON.stringify(report, null, 2));
   }
