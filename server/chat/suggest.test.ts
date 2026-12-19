@@ -102,9 +102,9 @@ test("chat customer context and suggestions use an isolated database and offline
       await chat(context("x"), "", undefined, code);
       for (const path of [quick("x"), "suggest", adopt("x")]) await chat(path, "", {}, code);
     }
-    async function login(name: string, admin = "") {
+    async function login(name: string, admin = "", role = "member") {
       const input = { name, password: "local-test-password" };
-      if (admin) assert.equal((await request("members", admin, { ...input, role: "member" })).status, 200);
+      if (admin) assert.equal((await request("members", admin, { ...input, role })).status, 200);
       const res = await request(admin ? "login" : "setup", "", input);
       assert.equal(res.status, 200);
       return { cookie: res.headers.get("set-cookie")!.split(";")[0], id: (await res.json()).user.id };
@@ -324,6 +324,30 @@ test("chat customer context and suggestions use an isolated database and offline
       await chat(context(threadId), a, undefined, 404);
       await chat(context(threadId), b);
       await chat(approval, admin, { status: "active", memberId: aId });
+    });
+
+    await t.test("disabled accounts block late suggestions, generation, adoption and customer writes", async () => {
+      const { cookie: supervisor } = await login("supervisor", admin, "admin");
+      const before = await count();
+      const [record] = (await chat(context(threadId), a)).recentSuggestions;
+      onCall = async () => { await chat(approval, admin, { status: "disabled" }); };
+      try {
+        await chat("suggest", a, { threadId }, 404);
+        assert.equal(await count(), before);
+        const calls = prompts.length;
+        for (const cookie of [a, supervisor]) {
+          await chat(context(threadId), cookie, undefined, 404);
+          await chat("suggest", cookie, { threadId }, 404);
+          await chat(adopt(record.id), cookie, { adoptedIndex: 1 }, 404);
+          await chat(quick(threadId), cookie, input, 404);
+          await chat("threads/" + threadId + "/link-customer", cookie, { customerId: null }, 404);
+        }
+        assert.equal(prompts.length, calls);
+        assert.equal(await count(), before);
+      } finally {
+        onCall = undefined;
+        await chat(approval, admin, { status: "active" });
+      }
     });
 
     await t.test("Copilot prefers qwen JSON and falls back on overload, malformed JSON or invalid suggestions", async () => {

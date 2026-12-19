@@ -2,6 +2,7 @@ import {numericIdentity} from '../src/translation-numbers.ts';
 import { randomUUID } from 'node:crypto';
 import { store, workspaceId, quoteHash, hash } from './store.ts';
 import { ApiError } from './api-error.ts';
+import { uuidPattern } from './api-plugin.ts';
 import { validateQuote } from './quote-validation.ts';
 import { translationFields, sameField, entriesForDocument, entriesMatch, applyTranslations, needsContractTranslation, contractTranslationMessage, strategyOf, languageOfStrategy, englishIdentityProblem, type TranslationEntry, type TranslationField, type TranslationLanguage, type Localization } from '../src/localization.ts';
 import { lookup, upsert, type GlossaryData, type GlossaryEntry } from '../src/glossary.ts';
@@ -12,18 +13,27 @@ import type { PoolClient } from 'pg';
 // Each language is one row per order revision, told apart by its strategy.
 const rowLanguage=(r:any):TranslationLanguage=>languageOfStrategy(r.strategy)??'vi';
 const publicRow=(r:any):Localization=>({id:r.id,quoteId:r.quote_id,revision:Number(r.revision),version:r.version,status:r.status,entries:r.entries,error:r.error,usage:r.usage,model:r.model,language:rowLanguage(r)});
+const publicColumns='id,quote_id,revision,version,status,entries,error,usage,model,strategy';
 // Shared by translating and printing; English, Spanish, German and French need the English name and address.
 export function checkTargetLanguage(q:Quote,language:TranslationLanguage){
  if(language!=='vi'&&q.docType!=='order')throw new ApiError(400,'旧报价单只有中文和越南文');
  const problem=englishIdentityProblem(q,language);if(problem)throw new ApiError(400,problem);
 }
 export async function readLocalization(id:string){
- await store.migrate();const r=await store.pool.query('SELECT * FROM localizations WHERE workspace_id=$1 AND id=$2',[workspaceId,id]);
+ await store.migrate();
+ const key=typeof id==='string'&&uuidPattern.test(id)?id:null;
+ const r=await store.pool.query('SELECT * FROM localizations WHERE workspace_id=$1 AND id=$2',[workspaceId,key]);
  if(!r.rowCount)throw new ApiError(404,'译文不存在');return r.rows[0];
 }
 export async function localization(id:string){return publicRow(await readLocalization(id));}
+export async function pollLocalization(id:string){
+ await store.migrate();
+ const r=await store.pool.query(`SELECT ${publicColumns} FROM localizations WHERE workspace_id=$1 AND id=$2`,[workspaceId,id]);
+ if(!r.rowCount)throw new ApiError(404,'译文不存在');
+ return publicRow(r.rows[0]);
+}
 export async function currentLocalization(q:Quote,language:TranslationLanguage='vi'){
- await store.migrate();const r=await store.pool.query('SELECT * FROM localizations WHERE workspace_id=$1 AND quote_id=$2 AND revision=$3 AND strategy=$4',[workspaceId,q.id,q.revision,strategyOf(language)]);return r.rowCount && (r.rows[0].status!=='succeeded'||entriesMatch(q,r.rows[0].entries,language,'quotation'))?publicRow(r.rows[0]):null;
+ await store.migrate();const r=await store.pool.query(`SELECT ${publicColumns} FROM localizations WHERE workspace_id=$1 AND quote_id=$2 AND revision=$3 AND strategy=$4`,[workspaceId,q.id,q.revision,strategyOf(language)]);return r.rowCount && (r.rows[0].status!=='succeeded'||entriesMatch(q,r.rows[0].entries,language,'quotation'))?publicRow(r.rows[0]):null;
 }
 const needsTranslation=(f:TranslationField)=>f.mode==='translate'&&/[\u3400-\u9fff]/.test(f.source);
 const glossaryReference=(entry:GlossaryEntry)=>({glossaryId:entry.id,glossaryRevision:entry.revision});
@@ -35,21 +45,32 @@ function rememberTranslation(data:GlossaryData,e:TranslationEntry,language:Trans
  const scope=e.customerId?{scope:'customer' as const,customerId:e.customerId}:{scope:'product' as const,productId:e.libraryId};
  return upsert(data,{source:e.source,language,text:e.text,origin,...scope});
 }
-async function priorEntries(id:string,revision:number,language:TranslationLanguage,db:Pick<PoolClient,'query'>=store.pool):Promise<TranslationEntry[]>{
- const prior=await db.query("SELECT entries FROM localizations WHERE workspace_id=$1 AND quote_id=$2 AND strategy=$3 AND revision<=$4 AND status IN ('succeeded','queued','running','failed') ORDER BY revision DESC,updated_at DESC",[workspaceId,id,strategyOf(language),revision]);
- return prior.rows.flatMap(r=>r.entries);
-}
-function prepareTranslations(q:Quote,language:TranslationLanguage,known:TranslationEntry[],glossary:GlossaryData){
- const byId=new Map<string,TranslationEntry[]>();
- for(const entry of known){
-  if(!entry.text.trim())continue;
-  const previous=byId.get(entry.id);
-  if(previous)previous.push(entry);else byId.set(entry.id,[entry]);
+async function priorEntries(q:Quote,language:TranslationLanguage,db:Pick<PoolClient,'query'>=store.pool){
+ const fields=translationFields(q,language);
+ const missing=new Map(fields.map(field=>[field.id,field]));
+ const known=new Map<string,TranslationEntry>();
+ const batchSize=16;
+ for(let offset=0;missing.size;offset+=batchSize){
+  const {rows}=await db.query<{entries:TranslationEntry[]}>(
+   `SELECT entries FROM localizations WHERE workspace_id=$1 AND quote_id=$2 AND strategy=$3 AND revision<=$4
+    AND status IN ('succeeded','queued','running','failed') ORDER BY revision DESC,updated_at DESC LIMIT $5 OFFSET $6`,
+   [workspaceId,q.id,strategyOf(language),q.revision,batchSize,offset]);
+  for(const row of rows)for(const entry of row.entries){
+   const field=missing.get(entry.id);
+   if(field&&entry.text.trim()&&sameField(entry,field)){
+    known.set(entry.id,entry);
+    missing.delete(entry.id);
+   }
+  }
+  if(rows.length<batchSize)break;
  }
+ return {fields,known};
+}
+function prepareTranslations(q:Quote,language:TranslationLanguage,prior:Awaited<ReturnType<typeof priorEntries>>,glossary:GlossaryData){
  const entries:TranslationEntry[]=[],remaining:TranslationField[]=[];
  let reused=0;
- for(const f of translationFields(q,language)){
-  const old=byId.get(f.id)?.find(e=>sameField(e,f));
+ for(const f of prior.fields){
+  const old=prior.known.get(f.id);
   const customerMatch=f.customerId&&glossaryMatch(glossary,f,language);
   if(customerMatch&&customerMatch.scope==='customer'){
    entries.push({...f,text:customerMatch.text,origin:'glossary',...glossaryReference(customerMatch)});reused++;continue;
@@ -83,7 +104,7 @@ export async function enqueueLocalization(id:string,revision:number,language:Tra
   let saved=(await c.query('SELECT * FROM localizations WHERE workspace_id=$1 AND quote_id=$2 AND revision=$3 AND strategy=$4 FOR UPDATE',[workspaceId,q.id,q.revision,strategy])).rows[0];
   if(saved.status==='succeeded'&&!entriesMatch(q,saved.entries,language))saved=(await c.query("UPDATE localizations SET status='queued',version=version+1,error=NULL,lease_token=NULL,lease_until=NULL,updated_at=now() WHERE id=$1 RETURNING *",[saved.id])).rows[0];
   if(saved.status==='queued'){
-   const known=await priorEntries(id,revision,language,c);
+   const known=await priorEntries(q,language,c);
    const glossary=q.docType==='order'?await store.glossary(c):{};
    checkTranslationSize(prepareTranslations(q,language,known,glossary).remaining);
   }
@@ -153,9 +174,12 @@ export async function claimLocalization(){
   const token=randomUUID();await c.query("UPDATE localizations SET status='running',lease_token=$2,lease_until=now()+interval '660 seconds' WHERE id=$1",[r.rows[0].id,token]);return {...r.rows[0],token};
  });
 }
+export async function releaseLocalization(job:{id:string;token:string}){
+ await store.pool.query("UPDATE localizations SET status='queued',lease_token=NULL,lease_until=NULL,updated_at=now() WHERE workspace_id=$1 AND id=$2 AND lease_token=$3 AND status='running'",[workspaceId,job.id,job.token]);
+}
 export async function runLocalization(job:any,signal:AbortSignal){
  const language=rowLanguage(job);
- const known=await priorEntries(job.quote_id,job.revision,language);
+ const known=await priorEntries(job.quote,language);
  const glossary=job.quote.docType==='order'?await store.glossary():{};
  const {entries,remaining,reused}=prepareTranslations(job.quote,language,known,glossary);
  const usage={input:0,output:0,requests:0,elapsedMs:0,reused:0,...job.usage};

@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { IncomingMessage } from "node:http";
 import { createServer, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import type { ChatMessage, ChatThread, WaAccount } from "../../src/chat-types.ts";
 import { maxMediaBytes, mediaPath, mediaResponseHeaders, sniffMime, writeMediaStream } from "./media-store.ts";
 
@@ -210,6 +211,22 @@ test("archive API with isolated PostgreSQL, sessions and media", async t => {
         const link = path + "/link-customer";
         await status(404, link, b, { customerId: "c1" });
         await status(400, link, a, { customerId: "missing" });
+        const { pending } = await store.transaction(async c => {
+          await c.query("SELECT id FROM chat_threads WHERE id=$1 FOR UPDATE", [thread.id]);
+          const pending = request("/chat" + link, a, { customerId: "c1" });
+          const deadline = Date.now() + 5000;
+          while (!(await c.query("SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))")).rowCount) {
+            assert.ok(Date.now() < deadline, "link request did not wait for the thread lock");
+            await delay(10);
+          }
+          await c.query("UPDATE workspace_state SET data=$2 WHERE workspace_id=$1",
+            [workspaceId, { customers: [{ ...customer, disabled: true }, candidate] }]);
+          return { pending };
+        });
+        assert.equal((await pending).status, 400);
+        await status(400, link, a, { customerId: "c1" });
+        assert.equal((await store.pool.query("SELECT customer_id FROM chat_threads WHERE id=$1", [thread.id])).rows[0].customer_id, null);
+        await save([customer, candidate]);
         assert.equal((await ok(link, a, { customerId: "c1" })).thread.customer.name, customer.name);
         assert.equal((await list(a, "?q=sun"))[0].id, thread.id);
         await save([candidate]);
@@ -261,6 +278,45 @@ test("archive API with isolated PostgreSQL, sessions and media", async t => {
         assert.equal((await stat(mediaPath(sha256))).mtimeMs, before.mtimeMs);
       });
 
+      await t.test("same-digest uploads repair truncation and same-size corruption", async () => {
+        for (const corrupt of [png.subarray(0, 7), Buffer.alloc(png.length)]) {
+          await writeFile(mediaPath(sha256), corrupt);
+          assert.equal((await put(a, imageId, png)).status, 200);
+          assert.deepEqual(await readFile(mediaPath(sha256)), png);
+        }
+      });
+
+      await t.test("upload slots and byte budget are released after interrupted streams", async () => {
+        const upload = (stream: Readable) => writeMediaStream(stream, { expectedSha256: sha256 });
+        const chunk = Buffer.alloc(40 * 1024 * 1024);
+        let release!: () => void;
+        const paused = new Promise<void>(resolve => { release = resolve; });
+        const pending: Promise<void>[] = [];
+        try {
+          for (let i = 0; i < 3; i++) {
+            let ready!: () => void;
+            const written = new Promise<void>(resolve => { ready = resolve; });
+            const stream = Readable.from((async function* () {
+              yield chunk;
+              ready();
+              await paused;
+              throw new Error("interrupted");
+            })(), { highWaterMark: 0 });
+            const task = assert.rejects(upload(stream), /interrupted/);
+            pending.push(task);
+            await Promise.race([written, task]);
+          }
+          const fourth = upload(Readable.from([png]));
+          await assert.rejects(upload(Readable.from([])), { status: 429 });
+          await assert.rejects(fourth, { status: 429 });
+        } finally {
+          release();
+          await Promise.all(pending);
+        }
+        assert.ok(!(await readdir(root)).some(f => f.endsWith(".tmp")));
+        assert.equal((await upload(Readable.from([png]))).sha256, sha256);
+      });
+
       await t.test("downloads sniff original bytes and enforce private, sandboxed responses", async () => {
         for (const [id, bytes, mime, disposition] of [[imageId, png, "image/png", /^inline;/],
           [svgId, svg, "application/octet-stream", /^attachment;.*filename\*=UTF-8''%/]] as const) {
@@ -296,8 +352,24 @@ test("archive API with isolated PostgreSQL, sessions and media", async t => {
           assert.deepEqual(Buffer.from(await (await request("/chat/media/" + id, admin)).arrayBuffer()), png);
         }
         await ok(approval, admin, { status: "disabled" });
+        assert.deepEqual((await ok("/accounts", a)).accounts, []);
+        const audit: WaAccount[] = (await ok("/accounts", admin)).accounts;
+        assert.equal(audit.find(item => item.id === waAccountId)?.status, "disabled");
         await status(403, "/sync", a, { waAccountId });
         assert.equal((await put(a, imageId, png)).status, 404);
+        assert.deepEqual(await list(a), []);
+        await status(403, "/threads?accountId=" + waAccountId, a);
+        await status(404, path + "/messages", a);
+        await status(404, media, a);
+        assert.equal((await list(admin, "?accountId=" + waAccountId))[0].id, thread.id);
+        assert.ok((await messages(admin)).length);
+        assert.deepEqual(Buffer.from(await (await request("/chat" + media, admin)).arrayBuffer()), png);
+        for (const cookie of [a, admin]) {
+          await status(403, "/media/check", cookie, { waAccountId, sha256 });
+          await status(404, media + "/reuse", cookie, reuse);
+          await status(404, path + "/link-customer", cookie, { customerId: null });
+          await status(404, path + "/quick-customer", cookie, { name: "Disabled" });
+        }
         await ok(approval, admin, { status: "active", memberId: bId });
         await status(404, path + "/messages", a);
         await status(404, media, a);

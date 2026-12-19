@@ -11,7 +11,7 @@ import {compileCustomHtml, officePdf, runTemplateProgram, templatePython} from '
 import {customXlsxLimit, decodeTemplateBase64, sanitizeCustomHtml, templatePath} from './validation.ts';
 import {apiKey} from '../gemini.ts';
 import {pdfRoot} from '../render-service.ts';
-import {templatePost} from './api.ts';
+import {templateGate, templatePost} from './api.ts';
 import {mapWorkbook, templateMappingLabel, workbookMappingPrompt, type WorkbookInspection} from './import-mapping.ts';
 import {renderTemplateExample} from './preview-api.ts';
 import {translationBudget} from '../translation-budget.ts';
@@ -285,6 +285,6 @@ export async function importCompanyTemplate(body: unknown, signal: AbortSignal, 
 
 export const templateImportMiddleware = () => templatePost('/api/template-import', 20 * 1024 * 1024, failure,
   (body, signal) => importCompanyTemplate(body, signal, undefined, store),
-  {adminOnly: true, tooLarge: templateUploadTooLarge});
+  {adminOnly: true, tooLarge: templateUploadTooLarge, gate: templateGate});
 
 export const templateImportApi = defineApi('template-import-api', templateImportMiddleware);

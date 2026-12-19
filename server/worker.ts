@@ -1,16 +1,27 @@
-import { claim, heartbeat, failJob, heartbeatMs } from "./jobs.ts";
+import { claim, heartbeat, failJob, heartbeatMs, releaseClaimedJob } from "./jobs.ts";
 import { render } from "./render-service.ts";
 import { store } from "./store.ts";
 let stopped = false;
 let active: AbortController | undefined;
+function logFailure(stage: string, error: unknown) {
+  process.stderr.write(JSON.stringify({
+    event: "pdf-worker-error", stage, category: error instanceof Error ? error.constructor.name : "unknown",
+  }) + "\n");
+}
 for (const signal of ["SIGINT", "SIGTERM"] as const)
   process.on(signal, () => {
     stopped = true;
     active?.abort();
   });
 while (!stopped) {
+  let stage = "claim";
   try {
     const j = await claim();
+    if (stopped) {
+      stage = "release";
+      if (j) await releaseClaimedJob(j.id, j.token);
+      break;
+    }
     if (!j) {
       await new Promise((ok) =>
         setTimeout(
@@ -28,7 +39,8 @@ while (!stopped) {
       renewing = true;
       try {
         if (!(await heartbeat(j.id, j.token))) controller.abort();
-      } catch {
+      } catch (error) {
+        logFailure("heartbeat", error);
         controller.abort();
       } finally {
         renewing = false;
@@ -46,20 +58,17 @@ while (!stopped) {
         j.sealHash,
       );
     } catch (e) {
-      if (!stopped)
-        await failJob(
-          j.id,
-          j.token,
-          e instanceof Error ? e.message : "PDF 生成失败",
-        );
+      if (!stopped) {
+        logFailure("render", e);
+        stage = "fail";
+        await failJob(j.id, j.token, e);
+      }
     } finally {
       clearInterval(timer);
       active = undefined;
     }
   } catch (e) {
-    process.stderr.write(
-      `Worker: ${e instanceof Error ? e.message : "数据库不可用"}\n`,
-    );
+    logFailure(stage, e);
     await new Promise((ok) => setTimeout(ok, 1000));
   }
 }
