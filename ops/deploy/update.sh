@@ -37,9 +37,34 @@ docker run --rm --network none --entrypoint /opt/quote-python/bin/python3 \
 backup=''
 if test -n "$current"; then
   backup="/var/backups/trade-kit/pre-deploy-$(date -u +%Y%m%dT%H%M%SZ)-$current.dump"
-  /usr/local/bin/trade-kit-compose exec -T postgres pg_dump -U postgres -d trade_kit -Fc > "$backup"
+  /usr/local/bin/trade-kit-compose exec -T postgres pg_dump -U postgres -d trade_kit -Fc > "$backup" 2>/dev/null || {
+    echo 'Database backup failed. Running version is unchanged.' >&2
+    exit 1
+  }
   test -s "$backup"
   sha256sum "$backup" > "$backup.sha256"
+  media="${backup%.dump}.chat-media.tar"
+  # Older releases have no media mount. Stream the API volume before stopping it.
+  if ! /usr/local/bin/trade-kit-compose exec -T api sh -ec '
+    dir=/app/chat-media
+    if test -L "$dir"; then exit 1; fi
+    if ! test -e "$dir"; then exit 0; fi
+    test -d "$dir" || exit 1
+    first=$(find "$dir" -mindepth 1 -maxdepth 1 ! -name "*.tmp" -print -quit)
+    if test -n "$first"; then tar -C "$dir" --exclude="*.tmp" -cf - .; fi
+  ' > "$media.partial" 2>/dev/null; then
+    rm -f "$media.partial"
+    echo 'Chat media backup failed. Running version is unchanged.' >&2
+    exit 1
+  fi
+  if test -s "$media.partial"; then
+    tar -tf "$media.partial" >/dev/null 2>&1
+    mv "$media.partial" "$media"
+    sha256sum "$media" > "$media.sha256"
+    sha256sum --check --status "$media.sha256"
+  else
+    rm -f "$media.partial"
+  fi
   /usr/local/bin/trade-kit-compose stop api worker translation-worker
 fi
 ln -s "$release" "$base/current.next"
@@ -57,7 +82,7 @@ fi
 if test "$rc" = 0; then
   /usr/local/bin/trade-kit-compose exec -T api node ops/check.mjs --url http://127.0.0.1:3000
   rc=$?
-  # Exit 2 reports task-history/backlog warnings, not application failure.
+  # Exit 2 reports operational warnings, including public open access.
   if test "$rc" = 2; then rc=0; fi
 fi
 set -e
