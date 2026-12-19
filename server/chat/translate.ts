@@ -7,7 +7,7 @@ import { ApiError } from "../api-error.ts";
 import type { User } from "../auth.ts";
 import { store, workspaceId } from "../store.ts";
 import { callChatAiJson, chatOpenAIConfig } from "./ai-http.ts";
-import { listMessages } from "./store.ts";
+import { accountOwner, listMessages } from "./store.ts";
 
 type Context = { direction: string; text: string }[];
 type Translation = { translatedText: string; sourceLang: string; backTranslation?: string };
@@ -173,7 +173,7 @@ type MessageRow = {
 
 async function checkAccount(user: User, id: string, tx?: PoolClient) {
   const result = await (tx ?? store.pool).query(`SELECT 1 FROM wa_accounts WHERE workspace_id=$1 AND id=$2
-    AND ($3::uuid IS NULL OR member_id=$3) ${tx ? "FOR SHARE" : ""}`, [workspaceId, id, user.role === "admin" ? null : user.id]);
+    AND status='active' AND ($3::uuid IS NULL OR member_id=$3) ${tx ? "FOR SHARE" : ""}`, [workspaceId, id, accountOwner(user)]);
   if (!result.rowCount) throw new ApiError(404, "找不到会话");
 }
 
@@ -183,9 +183,9 @@ async function message(user: User, id: string, tx?: PoolClient) {
     FROM chat_messages m JOIN chat_threads t
       ON t.id=m.thread_id AND t.wa_account_id=m.wa_account_id AND t.workspace_id=m.workspace_id
     JOIN wa_accounts a ON a.id=t.wa_account_id AND a.workspace_id=t.workspace_id
-    WHERE m.workspace_id=$1 AND m.id=$2 AND m.deleted_at IS NULL AND ($3::uuid IS NULL OR a.member_id=$3)
+    WHERE m.workspace_id=$1 AND m.id=$2 AND m.deleted_at IS NULL AND a.status='active' AND ($3::uuid IS NULL OR a.member_id=$3)
     ${tx ? "FOR UPDATE OF m" : ""}`,
-    [workspaceId, id, user.role === "admin" ? null : user.id]);
+    [workspaceId, id, accountOwner(user)]);
   if (!rows.length) throw new ApiError(404, "找不到消息");
   return rows[0];
 }
@@ -228,7 +228,7 @@ export async function translateDraft(user: User, draft: ChatTranslateOutboundReq
   const { text, targetLang, threadId, includeBackTranslation } = draft;
   if (!text.trim()) throw new ApiError(400, "请先输入要翻译的文字");
   checkLength(text);
-  const history = threadId ? await listMessages(user, threadId, { offset: 0, limit: 4 }) : undefined;
+  const history = threadId ? await listMessages(user, threadId, { offset: 0, limit: 4 }, "active") : undefined;
   const context = (history?.messages ?? []).filter(item => !item.deletedAt && hasText(item.bodyText))
     .map(item => ({ direction: item.direction, text: firstCharacters(item.bodyText, 1000) }));
   const result = await translate(text, targetLang, context, includeBackTranslation !== false, { tone: draft.tone, signal });

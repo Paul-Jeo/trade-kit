@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { PoolClient } from "pg";
 import { CHAT_TARGET_LANGUAGES, normalizePhone } from "../../src/chat-types.ts";
 import type {
   ChatCustomer, ChatCustomerContextResponse, ChatOrderSummary, ChatQuickCreateCustomerRequest,
@@ -15,26 +14,12 @@ import type { User } from "../auth.ts";
 import { store, workspaceId } from "../store.ts";
 import { validateData } from "../validation.ts";
 import { callChatAiJson } from "./ai-http.ts";
+import { accountOwner, lockedThread } from "./store.ts";
 
 type Thread = Omit<ChatThread, "customer" | "customerCandidates">;
-const owner = (user: User) => user.role === "admin" ? null : user.id;
 const suggestionFields = `id,thread_id AS "threadId",trigger_message_id AS "triggerMessageId",
   user_intent AS "userIntent",target_lang AS "targetLang",suggestions,adopted_index AS "adoptedIndex",
   provider,created_at AS "createdAt"`;
-
-async function lockedThread(c: PoolClient, user: User, id: string, write = false) {
-  const { rows } = await c.query<Thread>(`SELECT t.id,t.wa_account_id AS "waAccountId",a.member_id AS "memberId",
-    m.name AS "memberName",t.peer_jid AS "peerJid",t.peer_name AS "peerName",t.peer_phone AS "peerPhone",
-    t.is_group AS "isGroup",t.detected_lang AS "detectedLang",t.customer_id AS "customerId",
-    t.last_message_at AS "lastMessageAt",t.last_direction AS "lastDirection",t.last_preview AS "lastPreview",
-    t.needs_reply AS "needsReply",t.message_count AS "messageCount"
-    FROM chat_threads t JOIN wa_accounts a ON a.id=t.wa_account_id AND a.workspace_id=t.workspace_id
-    JOIN members m ON m.id=a.member_id AND m.workspace_id=a.workspace_id
-    WHERE t.workspace_id=$1 AND t.id=$2 AND ($3::uuid IS NULL OR a.member_id=$3)
-    FOR SHARE OF a ${write ? "FOR UPDATE" : "FOR SHARE"} OF t`, [workspaceId, id, owner(user)]);
-  if (!rows.length) throw new ApiError(404, "找不到会话");
-  return rows[0];
-}
 
 function basicCustomer({ id, name, contact, phone }: Customer): ChatCustomer {
   return { id, name, contact, phone };
@@ -85,7 +70,7 @@ export async function quickCustomer(user: User, threadId: string, input: ChatQui
   const language = languages.find(code => code === input.language);
   if (input.language && !language) throw new ApiError(400, "客户常用语言无效");
   return store.transaction(async c => {
-    const thread = await lockedThread(c, user, threadId, true);
+    const thread = await lockedThread(c, user, threadId, "update");
     const { rows } = await c.query<{ data: Data | null }>(
       "SELECT data FROM workspace_state WHERE workspace_id=$1 FOR UPDATE", [workspaceId]);
     const data = rows[0]?.data;
@@ -198,8 +183,8 @@ export async function adoptSuggestion(user: User, id: string, adoptedIndex: unkn
   return store.transaction(async c => {
     const { rows } = await c.query<{ count: number }>(`SELECT jsonb_array_length(s.suggestions) AS count
       FROM chat_ai_suggestions s JOIN wa_accounts a ON a.id=s.wa_account_id AND a.workspace_id=s.workspace_id
-      WHERE s.workspace_id=$1 AND s.id=$2 AND ($3::uuid IS NULL OR a.member_id=$3)
-      FOR SHARE OF a FOR UPDATE OF s`, [workspaceId, id, owner(user)]);
+      WHERE s.workspace_id=$1 AND s.id=$2 AND a.status='active' AND ($3::uuid IS NULL OR a.member_id=$3)
+      FOR SHARE OF a FOR UPDATE OF s`, [workspaceId, id, accountOwner(user)]);
     if (!rows.length) throw new ApiError(404, "找不到回复建议");
     if (typeof adoptedIndex !== "number" || !Number.isInteger(adoptedIndex) || adoptedIndex < 0 || adoptedIndex >= rows[0].count) {
       throw new ApiError(400, "请选择有效的回复建议");

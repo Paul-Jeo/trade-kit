@@ -1,44 +1,47 @@
 import {defineApi, jsonReply, readSubmission} from './api-plugin.ts';
 import {randomBytes} from "node:crypto";
 import type {Connect} from "vite";
-import {isDocType, type DocType, type Quote} from "../src/domain.ts";
+import {isDocType} from "../src/domain.ts";
 import {buildPublicOrderShare, publicShareIssues} from "../src/share-view.ts";
-import {openAccess, requestUser, checkOrigin} from "./auth.ts";
+import {openAccess, requestUser, checkWrite} from "./auth.ts";
+import {requestUrl} from "./http/guards.ts";
 import {store, workspaceId} from "./store.ts";
 import {ApiError} from "./api-error.ts";
 
 export function shareMiddleware(): Connect.NextHandleFunction {
   return async (req, res, next) => {
-    const url = new URL(req.url || "/", "http://localhost");
-    const createMatch = url.pathname.match(/^\/api\/orders\/([^/]+)\/share$/);
-    const readMatch = url.pathname.match(/^\/api\/share\/([a-f0-9]{48})$/);
-    if (!createMatch && !readMatch) return next();
-
     const reply = jsonReply(res);
-
     try {
+      const {pathname} = requestUrl(req);
+      const readMatch = pathname.match(/^\/api\/share\/([a-f0-9]{48})$/);
       if (readMatch) {
         if (req.method !== "GET") return reply(405, {error: "不支持这个操作"});
         await store.migrate();
         const r = await store.pool.query(
-          "SELECT payload FROM public_shares WHERE token=$1",
-          [readMatch[1]],
+          "SELECT payload FROM public_shares WHERE token=$1 AND workspace_id=$2",
+          [readMatch[1], workspaceId],
         );
         if (!r.rowCount) return reply(404, {error: "这份报价分享链接不存在或已失效"});
         return reply(200, {share: r.rows[0].payload});
       }
 
+      const createMatch = pathname.match(/^\/api\/orders\/([^/]+)\/share$/);
+      if (!createMatch) return next();
       if (!requestUser(req)) return reply(401, {error: "请先登录"});
       if (req.method !== "POST") return reply(405, {error: "不支持这个操作"});
-      checkOrigin(req, "不允许跨站创建分享链接", "当前来源无法创建分享链接");
+      checkWrite(req, "不允许跨站创建分享链接", "请使用 JSON 数据");
       const parsed = await readSubmission(req, 64 * 1024);
-      const docType: DocType = isDocType(parsed?.docType) ? parsed.docType : "quotation";
-      const expectedRevision = Number.isSafeInteger(parsed?.expectedRevision) ? parsed.expectedRevision : undefined;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)
+        || Object.keys(parsed).some(key => key !== "docType" && key !== "expectedRevision")) {
+        throw new ApiError(400, "分享参数无效");
+      }
+      const {docType = "quotation", expectedRevision} = parsed;
+      if (!isDocType(docType)) throw new ApiError(400, "单据类型无效");
+      if (expectedRevision !== undefined && !Number.isSafeInteger(expectedRevision)) throw new ApiError(400, "订单版本无效");
 
-      const orderId = decodeURIComponent(createMatch![1]);
-      const current = await store.state();
-      const order = current.data?.quotes.find((q: Quote) => q.id === orderId && q.docType === "order");
-      if (!order) return reply(404, {error: "没有找到这张订单"});
+      const orderId = decodeURIComponent(createMatch[1]);
+      const {quote: order} = await store.quote(orderId);
+      if (order.docType !== "order") return reply(404, {error: "没有找到这张订单"});
       if (expectedRevision !== undefined && order.revision !== expectedRevision) {
         return reply(409, {error: "订单刚刚在其他地方被修改过，请刷新核对最新价格后再生成分享链接"});
       }
@@ -53,7 +56,6 @@ export function shareMiddleware(): Connect.NextHandleFunction {
 
       const payload = buildPublicOrderShare(order, docType);
       const token = randomBytes(24).toString("hex");
-      await store.migrate();
       await store.pool.query(
         "INSERT INTO public_shares(token,workspace_id,quote_id,doc_type,payload) VALUES($1,$2,$3,$4,$5)",
         [token, workspaceId, order.id, docType, JSON.stringify(payload)],
