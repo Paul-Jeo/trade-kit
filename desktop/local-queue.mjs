@@ -2,17 +2,33 @@ import {createHash, randomUUID} from 'node:crypto';
 import {mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
+import {scopedPartitionForSlot} from './boundaries.mjs';
 
 const hash = data => createHash('sha256').update(data).digest('hex');
 const MAX_TRANSLATION_CACHE_ROWS = 10000;
 const PRUNE_TRANSLATION_CACHE_ROWS = 2000;
 const maxBytes = 50 * 1024 * 1024;
 
+export async function readSession(tradeKitSession, origin, signal) {
+  const response = await tradeKitSession.fetch(new URL('/api/session', origin).href, {
+    method: 'GET', credentials: 'include', redirect: 'error', cache: 'no-store',
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+  });
+  if (!response.ok) {
+    const authInvalid = response.status === 401 || response.status === 403;
+    throw Object.assign(
+      new Error(authInvalid ? '无法确认工作台身份，请重新登录' : '工作台服务暂不可用，请稍后重试'),
+      {status: response.status, authInvalid},
+    );
+  }
+  return response.json();
+}
+
 export function chatClient(tradeKitSession, origin, signal) {
   return async (path, payload, sha256) => {
     const url = new URL('/api/chat/' + path, origin);
     const response = await tradeKitSession.fetch(url.href, {
-      credentials: 'include', redirect: 'error',
+      credentials: 'include', redirect: 'error', cache: 'no-store',
       signal: AbortSignal.any([signal, AbortSignal.timeout(sha256 ? 120000 : 30000)]),
       method: sha256 ? 'PUT' : payload ? 'POST' : 'GET',
       headers: sha256 ? {'Content-Type': 'application/octet-stream', 'x-media-sha256': sha256}
@@ -28,9 +44,12 @@ export function chatClient(tradeKitSession, origin, signal) {
 }
 
 export class LocalQueue {
-  constructor(root, origin, slot, waJid) {
+  constructor(root, identity, slot, waJid, platform = 'whatsapp') {
     this.waJid = waJid;
-    this.dir = join(root, hash(JSON.stringify([origin, slot, waJid])));
+    this.memberId = identity.memberId;
+    const key = typeof identity === 'string' ? [identity, slot, waJid]
+      : [scopedPartitionForSlot(identity, slot, platform), waJid];
+    this.dir = join(root, hash(JSON.stringify(key)));
     mkdirSync(this.dir, {recursive: true});
     this.db = new DatabaseSync(join(this.dir, 'queue.sqlite'));
     this.db.exec(`
@@ -138,6 +157,7 @@ export class LocalQueue {
     for (const item of waiting) {
       this.db.prepare('UPDATE queued_media SET attempts=attempts+1 WHERE id=?').run(item.id);
       const bytes = await readMedia(JSON.parse(item.source_json));
+      if (!this.db.isOpen) return;
       if (!bytes?.byteLength || bytes.byteLength > maxBytes) continue;
       const localPath = join(this.dir, randomUUID() + '.bin');
       try {
@@ -152,7 +172,8 @@ export class LocalQueue {
   }
 
   async replay(account, request) {
-    if (account.waJid !== this.waJid || account.status !== 'active' || !account.id) throw new Error('账号未启用');
+    if (account.waJid !== this.waJid || account.status !== 'active' || !account.id
+      || (this.memberId && account.memberId !== this.memberId)) throw new Error('账号未启用');
     const first = this.db.prepare('SELECT * FROM queued_sync_batches ORDER BY id LIMIT 1');
     for (let row; (row = first.get());) {
       try {
@@ -170,7 +191,7 @@ export class LocalQueue {
           this.db.prepare('DELETE FROM queued_sync_batches WHERE id=?').run(row.id);
         });
       } catch (error) {
-        this.db.prepare('UPDATE queued_sync_batches SET attempts=attempts+1,last_error=? WHERE id=?').run(error.message, row.id);
+        if (this.db.isOpen) this.db.prepare('UPDATE queued_sync_batches SET attempts=attempts+1,last_error=? WHERE id=?').run(error.message, row.id);
         throw error;
       }
     }
@@ -197,6 +218,6 @@ export class LocalQueue {
   }
 
   close() {
-    this.db.close();
+    if (this.db.isOpen) this.db.close();
   }
 }

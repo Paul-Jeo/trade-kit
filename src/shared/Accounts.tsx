@@ -1,16 +1,18 @@
 import {createContext, useContext, useEffect, useState, type ReactNode} from 'react';
 import {accountRequest, type Session, type User} from './account-client';
+import {draftOwnerKey} from '../persistence';
 import {BrandMark} from './BrandMark';
 import {SettingsBand, SettingsHeader} from './SettingsFrame';
 import {Badge, Btn, preventImeSubmit} from './ui';
 import {readableError} from './ui-errors';
 
 // openAccess: the workspace runs without accounts, so login, members and sign-out are hidden.
-const SessionContext = createContext<{user: User; openAccess: boolean; logout: () => Promise<void>}>(null!);
+type WorkspaceSession = Session & {workspaceId?: string};
+const SessionContext = createContext<{user: User; openAccess: boolean; ownerKey: string; logout: () => Promise<void>}>(null!);
 export const useSession = () => useContext(SessionContext);
 
 export function AccountGate({children}: {children: ReactNode}) {
-  const [session, setSession] = useState<Session | null>(null);
+  const [session, setSession] = useState<WorkspaceSession | null>(null);
   const [error, setError] = useState('');
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
@@ -19,8 +21,13 @@ export function AccountGate({children}: {children: ReactNode}) {
 
   useEffect(() => {
     let active = true;
-    void accountRequest<Session>('/api/session')
-      .then(s => { if (active) { setSession(s); setError(''); } })
+    void accountRequest<WorkspaceSession>('/api/session')
+      .then(s => {
+        if (!active) return;
+        if (s.user && !draftOwnerKey(s)) throw new Error('无法确认登录状态，请重试。');
+        setSession(s);
+        setError('');
+      })
       .catch(e => { if (active) setError(e.message); });
     return () => { active = false; };
   }, [attempt]);
@@ -41,7 +48,10 @@ export function AccountGate({children}: {children: ReactNode}) {
     setError('');
     try {
       const {user} = await accountRequest<{user: User}>(session.configured ? '/api/login' : '/api/setup', {name, password});
-      setSession({configured: true, user});
+      const verified = await accountRequest<WorkspaceSession>('/api/session');
+      if (verified.user?.id !== user.id || !draftOwnerKey(verified)) throw new Error('请重新登录');
+      window.dispatchEvent(new Event('trade-kit-session-changed'));
+      setSession(verified);
       setPassword('');
     } catch (e) {
       setError(e instanceof Error ? e.message : '登录失败');
@@ -51,13 +61,20 @@ export function AccountGate({children}: {children: ReactNode}) {
   }
 
   if (session?.user) {
+    const ownerKey = draftOwnerKey(session);
     return (
       <SessionContext.Provider
+        key={ownerKey}
         value={{
+          ownerKey,
           user: session.user,
           openAccess: !!session.openAccess,
           logout: async () => {
-            await accountRequest('/api/logout', {});
+            const response = await fetch('/api/logout', {
+              method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}', redirect: 'error',
+            });
+            if (!response.ok && response.status !== 401) throw new Error('退出失败，请重试。');
+            window.dispatchEvent(new Event('trade-kit-session-changed'));
             setSession({...session, user: null});
           },
         }}

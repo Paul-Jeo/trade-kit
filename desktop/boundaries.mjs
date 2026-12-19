@@ -1,4 +1,4 @@
-import {X509Certificate} from 'node:crypto';
+import {createHash, X509Certificate} from 'node:crypto';
 import {isSameOriginUrl, normalizeCertFingerprint} from '../src/chat-desktop-bridge.ts';
 
 export const waOrigin = 'https://web.whatsapp.com';
@@ -66,6 +66,17 @@ export function partitionForSlot(slot, platform = 'whatsapp') {
   if (platform === 'zalo') return 'persist:zalo-' + slot;
   if (platform === 'meta') return 'persist:meta-' + slot;
   throw new Error('账号分区无效');
+}
+
+export function memberNamespace({origin, workspaceId, memberId}) {
+  if (!isSameOriginUrl(origin, origin) || new URL(origin).origin !== origin
+    || [workspaceId, memberId].some(value => typeof value !== 'string' || !value.trim())) throw new Error('工作台身份无效');
+  return createHash('sha256').update(JSON.stringify([origin, workspaceId, memberId])).digest('hex').slice(0, 32);
+}
+
+export function scopedPartitionForSlot(identity, slot, platform = 'whatsapp') {
+  const legacy = partitionForSlot(slot, platform);
+  return legacy.slice(0, -slot.length) + memberNamespace(identity) + '-' + slot;
 }
 
 export function verifyPinnedCertificate({hostname, certificate, pinnedHost, pinnedSha256}) {
@@ -137,9 +148,30 @@ export async function guardSession(ses, config) {
     ses.setCertificateVerifyProc(({hostname, certificate}, answer) => {
       answer(verifyPinnedCertificate({hostname, certificate, pinnedHost: tradeKitHost, pinnedSha256: pinnedCertSha256}));
     });
-    ses.webRequest.onBeforeRequest(({resourceType, url}, answer) => {
+    const pending = new Map();
+    ses.webRequest.onBeforeRequest(({resourceType, url, method, id, webContentsId}, answer) => {
+      if (isSameOriginUrl(url, tradeKitOrigin)) {
+        const path = new URL(url).pathname;
+        if (method === 'POST' && ['/api/login', '/api/setup', '/api/logout'].includes(path)) config.onSessionChange?.();
+        if (webContentsId != null && path.startsWith('/api/') && config.sessionGeneration) {
+          pending.set(id, config.sessionGeneration());
+        }
+      }
       answer({cancel: resourceType === 'mainFrame' && !isSameOriginUrl(url, tradeKitOrigin)});
     });
+    ses.webRequest.onHeadersReceived?.(({id, statusCode, url, method}, answer) => {
+      const expected = pending.get(id);
+      pending.delete(id);
+      if (expected !== undefined && expected === config.sessionGeneration()) {
+        if (statusCode === 401) config.onSessionChange();
+        if (method === 'POST' && statusCode === 200) {
+          const match = new URL(url).pathname.match(/^\/api\/chat\/accounts\/([^/]+)\/status$/);
+          if (match) config.onAccountChange(match[1]);
+        }
+      }
+      answer({});
+    });
+    ses.webRequest.onErrorOccurred?.(({id}) => pending.delete(id));
     return ses.setProxy({mode: config.waProxyBypassTradeKit ? 'direct' : 'system'});
   }
   const agent = ses.getUserAgent().match(/^(Mozilla\/5\.0 .+?\(KHTML, like Gecko\)) .*?(Chrome\/[\d.]+).*?(Safari\/[\d.]+)/);

@@ -2,14 +2,20 @@ import {useEffect, useState} from 'react';
 import {Persistence, phaseLabel} from '../persistence';
 import {initialWorkspace} from '../domain';
 import type {Data} from '../domain';
-export function usePersistence() {
+export function usePersistence(ownerKey: string) {
   const [, render] = useState(0);
-  const [store] = useState(() => new Persistence(sessionStorage, () => render(x => x + 1), fetch, localStorage));
-  useEffect(() => { void store.load(); }, [store]);
+  const [store] = useState(() => new Persistence(sessionStorage, () => render(x => x + 1), fetch, localStorage, ownerKey));
   useEffect(() => {
-    if (store.phase !== 'pending') return;
-    const timer = setTimeout(() => { void store.flush(); }, 350); return () => clearTimeout(timer);
-  }, [store, store.phase, store.state.data]);
+    const end = () => store.endSession();
+    window.addEventListener('trade-kit-session-changed', end);
+    window.addEventListener('trade-kit-session-expired', end);
+    void store.load();
+    return () => {
+      window.removeEventListener('trade-kit-session-changed', end);
+      window.removeEventListener('trade-kit-session-expired', end);
+    };
+  }, [store]);
+  useEffect(() => store.scheduleFlush(), [store, store.phase, store.state.data]);
   useEffect(() => {
     const leave = (e: BeforeUnloadEvent) => {
       if (store.dirty) { store.backupForUnload(); e.preventDefault(); e.returnValue = ''; }
