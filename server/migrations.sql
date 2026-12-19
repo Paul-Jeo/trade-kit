@@ -312,3 +312,34 @@ CREATE INDEX IF NOT EXISTS crm_ai_suggestions_entity_status_idx
  ON crm_ai_suggestions(workspace_id,entity_type,entity_id,status);
 CREATE INDEX IF NOT EXISTS crm_ai_suggestions_dedupe_idx
  ON crm_ai_suggestions(workspace_id,entity_type,entity_id,dedupe_key,evidence_version);
+
+CREATE INDEX IF NOT EXISTS chat_threads_account_recent_idx
+ ON chat_threads(workspace_id,wa_account_id,last_message_at DESC NULLS LAST,id);
+CREATE INDEX IF NOT EXISTS chat_threads_needs_reply_idx
+ ON chat_threads(workspace_id,wa_account_id,last_message_at DESC NULLS LAST,id) WHERE needs_reply;
+CREATE INDEX IF NOT EXISTS chat_ai_suggestions_thread_recent_idx
+ ON chat_ai_suggestions(workspace_id,thread_id,wa_account_id,created_at DESC,id DESC);
+CREATE INDEX IF NOT EXISTS sessions_expires_at_idx ON sessions(expires_at);
+
+ALTER TABLE chat_media ADD COLUMN IF NOT EXISTS position integer NOT NULL DEFAULT 0 CHECK(position>=0);
+DO $$
+BEGIN
+-- Recover device order only when every ID matches syncMessage's message:index scheme.
+-- Otherwise keep the old reader's order for the entire message.
+WITH unpositioned AS (
+ SELECT message_id FROM chat_media GROUP BY message_id HAVING count(*)>1 AND max(position)=0
+), ranked AS (
+ SELECT id,message_id,row_number() OVER (PARTITION BY message_id ORDER BY created_at,id)-1 AS ordinal
+ FROM chat_media JOIN unpositioned USING(message_id)
+), expected AS (
+ SELECT message_id,ordinal,
+   left(encode(sha256(convert_to(message_id::text || ':' || ordinal,'UTF8')),'hex'),32)::uuid AS id
+ FROM ranked
+), resolved AS (
+ SELECT r.id,CASE WHEN bool_and(e.id IS NOT NULL) OVER (PARTITION BY r.message_id)
+   THEN e.ordinal ELSE r.ordinal END AS ordinal
+ FROM ranked r LEFT JOIN expected e USING(message_id,id)
+)
+UPDATE chat_media m SET position=r.ordinal FROM resolved r WHERE m.id=r.id AND r.ordinal>0;
+END $$;
+CREATE INDEX IF NOT EXISTS chat_media_message_position_idx ON chat_media(message_id,position,id);
