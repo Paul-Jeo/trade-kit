@@ -143,6 +143,37 @@ test("archive API with isolated PostgreSQL, sessions and media", async t => {
       const later = "2026-03-01T10:21:30.000Z";
       const last = "2026-03-01T10:22:30.000Z";
       const incoming = { peerJid, sentAt, dir: "in", externalMsgId: "in1", bodyText: "price?" };
+      await t.test("six replays queue before checkout and leave the session endpoint responsive", async t => {
+        const { sync } = await import("./store.ts");
+        const user = { id: aId, name: "Alice", role: "member" } as const;
+        assert.equal(store.pool.options.max, 5);
+        const lock = await store.pool.connect();
+        await lock.query("BEGIN");
+        await lock.query("SELECT id FROM wa_accounts WHERE id=$1 FOR UPDATE", [waAccountId]);
+        const lookups = t.mock.method(store.pool, "query");
+        const transactions = t.mock.method(store, "transaction");
+        const pending = Promise.all(Array.from({ length: 6 }, (_, i) =>
+          sync(user, i % 2 ? { waAccountId } : { waJid: account.waJid })));
+        try {
+          assert.equal(lookups.mock.callCount(), 1);
+          await lookups.mock.calls[0].result;
+          const until = Date.now() + 1500;
+          while (!(await lock.query("SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))")).rowCount) {
+            assert.ok(Date.now() < until, "sync never attempted the account lock");
+            await delay(10);
+          }
+          assert.equal(transactions.mock.callCount(), 1);
+          assert.equal(store.pool.totalCount - store.pool.idleCount, 2);
+          assert.equal(store.pool.waitingCount, 0);
+          const start = performance.now();
+          assert.equal((await (await request("/session", a)).json()).user.id, aId);
+          assert.ok(performance.now() - start < 1000);
+        } finally {
+          await lock.query("ROLLBACK");
+          lock.release();
+          await pending;
+        }
+      });
       const greeting = { peerJid, sentAt: later, dir: "out", externalMsgId: "g1", bodyText: "Welcome",
         msgType: "automated_greeting_message", ack: 1 };
       const fixture = { cursor: 3, threads: [{ peerJid, peerPhone: "+86 (123)-456", peerName: "Buyer" }],
@@ -164,6 +195,17 @@ test("archive API with isolated PostgreSQL, sessions and media", async t => {
       });
       const [thread] = await list(a);
       const path = "/threads/" + thread.id;
+      const lookup = "/threads/lookup?accountId=" + waAccountId + "&peerJid=" + encodeURIComponent(peerJid);
+      await t.test("lookup resolves a peer in one statement, without exposing another owner's account", async t => {
+        const queries = t.mock.method(store.pool, "query");
+        assert.deepEqual(await ok(lookup, a), { thread: { id: thread.id, detectedLang: thread.detectedLang } });
+        const statements = queries.mock.calls.map(call => String(call.arguments[0])).filter(sql => !sql.includes("sessions"));
+        assert.equal(statements.length, 1);
+        assert.match(statements[0], /peer_jid\s*=/);
+        assert.doesNotMatch(statements[0], /offset/i);
+        await status(403, lookup, b);
+        assert.deepEqual(await ok(lookup + "missing", admin), { thread: null });
+      });
       const messages = async (cookie = a): Promise<ChatMessage[]> => (await ok(path + "/messages", cookie)).messages;
       await t.test("history calibration, receipts, edits, withdrawal and reply status preserve the original", async () => {
         const original = await messages();
@@ -359,6 +401,8 @@ test("archive API with isolated PostgreSQL, sessions and media", async t => {
         assert.equal((await put(a, imageId, png)).status, 404);
         assert.deepEqual(await list(a), []);
         await status(403, "/threads?accountId=" + waAccountId, a);
+        await status(403, lookup, a);
+        assert.equal((await ok(lookup, admin)).thread.id, thread.id);
         await status(404, path + "/messages", a);
         await status(404, media, a);
         assert.equal((await list(admin, "?accountId=" + waAccountId))[0].id, thread.id);
@@ -473,6 +517,30 @@ test("archive API with isolated PostgreSQL, sessions and media", async t => {
         for (const path of ["/accounts", "/threads"]) {
           for (const value of ["foo", "", "toString", "zalo&platform=whatsapp"]) await status(400, path + "?platform=" + value, admin);
         }
+      });
+      await t.test("sync limits and byte pagination preserve complete messages and progress", async () => {
+        const peerJid = "large@wa";
+        const message = { ...incoming, peerJid };
+        const post = (value: object) => ({ waAccountId, messages: [{ ...message, ...value }] });
+        await status(413, "/sync", b, post({ bodyText: "中".repeat(350000) }));
+        await status(413, "/sync", b, post({ rawMeta: { text: "x".repeat(65536) } }));
+        await status(413, "/sync", b, post({ media: Array(1500).fill({}) }));
+        const body = "📦".repeat(245000);
+        for (let i = 0; i < 6; i++) await ok("/sync", b, post({ externalMsgId: String(i), bodyText: body + i }));
+        const { thread } = await ok("/threads/lookup?accountId=" + waAccountId + "&peerJid=" + peerJid, b);
+        const url = "/threads/" + thread.id + "/messages?limit=200";
+        const first = await ok(url, b);
+        assert.ok(Buffer.byteLength(JSON.stringify(first)) <= 4 * 1024 * 1024);
+        assert.equal(first.hasMore, true);
+        const second = await ok(url + "&offset=" + first.messages.length, b);
+        assert.equal(second.hasMore, false);
+        assert.deepEqual([...second.messages, ...first.messages].map(m => m.bodyText === body + m.externalMsgId && m.externalMsgId),
+          ["0", "1", "2", "3", "4", "5"]);
+        await store.pool.query("UPDATE chat_messages SET body_text=repeat('x',4200000) WHERE id=$1", [first.messages.at(-1).id]);
+        const single = await ok(url, b);
+        assert.equal(single.messages.length, 1);
+        assert.equal(single.messages[0].bodyText.length, 4200000);
+        assert.equal(single.hasMore, true);
       });
       await t.test("proxy login and setup rate keys trust only a single valid IP from loopback with opt-in", async () => {
         const { loginRateKey } = await import("../auth.ts");

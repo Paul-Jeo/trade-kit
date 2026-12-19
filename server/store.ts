@@ -15,6 +15,11 @@ export { hash, quoteHash };
 
 export const workspaceId = process.env.QUOTE_WORKSPACE_ID || "local";
 
+function poolSize() {
+  const value = process.env.QUOTE_PG_POOL_MAX ?? "";
+  return /^[1-9]\d?$/.test(value) && Number(value) <= 20 ? Number(value) : 5;
+}
+
 const selectGlossary = "SELECT data->'glossary' AS glossary,data->'glossaryRevision' AS \"glossaryRevision\" FROM workspace_state WHERE workspace_id=$1";
 export class Store {
   pool: pg.Pool;
@@ -25,7 +30,7 @@ export class Store {
     this.pool = new pg.Pool({
       connectionString: url,
       connectionTimeoutMillis: 3000,
-      max: 5,
+      max: poolSize(),
     });
     this.pool.on("error", () => {
       /* A disconnected idle client is evicted; the next request reconnects. */
@@ -44,18 +49,27 @@ export class Store {
       });
     await this.ready;
   }
-  async transaction<T>(fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+  async transaction<T>(fn: (c: pg.PoolClient) => Promise<T>, timeouts?: { lockMs: number; statementMs: number }): Promise<T> {
     const c = await this.pool.connect();
+    let destroy = false;
     try {
       await c.query("BEGIN");
+      if (timeouts) await c.query(
+        "SELECT set_config('lock_timeout',$1,true),set_config('statement_timeout',$2,true)",
+        [timeouts.lockMs + "ms", timeouts.statementMs + "ms"],
+      );
       const result = await fn(c);
       await c.query("COMMIT");
       return result;
     } catch (e) {
-      await c.query("ROLLBACK");
+      try {
+        await c.query("ROLLBACK");
+      } catch {
+        destroy = true;
+      }
       throw e;
     } finally {
-      c.release();
+      c.release(destroy);
     }
   }
   async state() {

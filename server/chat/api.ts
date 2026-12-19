@@ -5,6 +5,7 @@ import type { ChatSyncMedia, ChatSyncMessage, ChatSyncPayload, ChatSyncThread } 
 import { ApiError } from "../api-error.ts";
 import { defineApi, jsonReply, readJson } from "../api-plugin.ts";
 import { openAccess, requestUser } from "../auth.ts";
+import { requestAbort } from "../http/budget.ts";
 import { checkBinaryWrite, checkWrite, perMinute, requestUrl } from "../http/guards.ts";
 import { mediaHash, mediaResponseHeaders, openMedia, writeMediaStream } from "./media-store.ts";
 import * as chat from "./store.ts";
@@ -125,10 +126,13 @@ function message(item: Record<string, unknown>): ChatSyncMessage {
   const { dir, rawMeta } = item;
   if (dir !== "in" && dir !== "out") invalid();
   if (rawMeta !== undefined && !record(rawMeta)) invalid();
+  if (rawMeta && Buffer.byteLength(JSON.stringify(rawMeta)) > 65536) throw new ApiError(413, "单条消息元数据超过 64KiB，请精简后重试");
+  const bodyText = item.bodyText === undefined ? undefined : text(item.bodyText, 2 * 1024 * 1024);
+  if (bodyText && Buffer.byteLength(bodyText) > 1024 * 1024) throw new ApiError(413, "单条消息正文超过 1MiB，请拆分后重试");
   const sentAt = timestamp(item.sentAt);
   const fields = {
     peerJid: required(item.peerJid), dir, sentAt, fromHistory: flag(item.fromHistory),
-    msgType: required(item.msgType ?? "chat"), bodyText: item.bodyText === undefined ? undefined : text(item.bodyText, 2 * 1024 * 1024),
+    msgType: required(item.msgType ?? "chat"), bodyText,
     ack: item.ack == null ? null : integer(item.ack, -2147483648, 2147483647),
     editedAt: item.editedAt == null ? null : timestamp(item.editedAt),
     deletedAt: item.deletedAt == null ? null : timestamp(item.deletedAt),
@@ -145,6 +149,12 @@ function message(item: Record<string, unknown>): ChatSyncMessage {
 
 function payload(data: Record<string, unknown>): ChatSyncPayload {
   if ((data.waAccountId === undefined) === (data.waJid === undefined)) invalid();
+  const count = (value: unknown) => Array.isArray(value) ? value.length : 0;
+  let items = count(data.threads) + count(data.messages);
+  if (Array.isArray(data.messages)) {
+    for (const item of data.messages) if (record(item)) items += count(item.media);
+  }
+  if (items > 1500) throw new ApiError(413, "会话、消息和附件每批共限 1500 项，请分批同步");
   const account = data.waAccountId === undefined ? { waJid: required(data.waJid) } : { waAccountId: uuid(data.waAccountId) };
   const threads = batch<ChatSyncThread>(data.threads, item => ({
     peerJid: required(item.peerJid), isGroup: flag(item.isGroup),
@@ -189,7 +199,12 @@ export const chatApi = defineApi("chat-api", () => async (req, res, next) => {
     if (method === "POST" && path === "/suggest") {
       const input = suggestionInput(await json(req, 16 * 1024, "回复意图最多 1000 个字"));
       limitSuggestions(user.id);
-      return reply(200, { suggestion: await suggest(user, input) });
+      const abort = requestAbort(req, res);
+      try {
+        return reply(200, { suggestion: await suggest(user, input, abort.signal) });
+      } finally {
+        abort.dispose();
+      }
     }
     const adopt = path.match(/^\/suggestions\/([^/]+)\/adopt$/);
     if (method === "POST" && adopt) {
@@ -200,11 +215,13 @@ export const chatApi = defineApi("chat-api", () => async (req, res, next) => {
     if (method === "POST" && path === "/translate") {
       const input = translation(await json(req, 48 * 1024, "一次最多翻译 4000 个字"));
       limitTranslation(user.id);
-      if (input.mode === "message") return reply(200, await translateMessage(user, input));
-      const controller = new AbortController();
-      res.once("close", () => controller.abort());
-      if (res.destroyed) controller.abort();
-      return reply(200, await translateDraft(user, input, controller.signal));
+      const abort = requestAbort(req, res);
+      try {
+        return reply(200, input.mode === "message" ? await translateMessage(user, input, abort.signal)
+          : await translateDraft(user, input, abort.signal));
+      } finally {
+        abort.dispose();
+      }
     }
     if (method === "POST" && path === "/media/check") {
       const data = await json(req);
@@ -233,6 +250,9 @@ export const chatApi = defineApi("chat-api", () => async (req, res, next) => {
       await pipeline(file.createReadStream({ start: 0 }), res);
       return;
     }
+    if (method === "GET" && path === "/threads/lookup") {
+      return reply(200, await chat.lookupThread(user, uuid(searchParams.get("accountId")), required(searchParams.get("peerJid"))));
+    }
     if (method === "GET" && path === "/threads") {
       return reply(200, await chat.listThreads(user, {
         platform: platformFilter(searchParams),
@@ -257,6 +277,7 @@ export const chatApi = defineApi("chat-api", () => async (req, res, next) => {
     }
     return next();
   } catch (error) {
+    if (res.destroyed) return;
     if (res.headersSent) return res.destroy();
     if (error instanceof ApiError) return reply(error.status, { error: error.message });
     return reply(503, { error: "聊天服务暂不可用，请稍后重试" });
