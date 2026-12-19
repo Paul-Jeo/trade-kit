@@ -2,6 +2,7 @@ import {useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMo
 import {Link, NavLink, useLocation, useSearchParams} from 'react-router-dom';
 import {
   AddressBook,
+  BookOpenText,
   Books,
   Buildings,
   CaretRight,
@@ -41,7 +42,6 @@ import {
   clampPopoverLayout,
   isExpandableGroup,
   isOrderLinkedSectionActive,
-  librarySubnavItems,
   orderSubnavItems,
   primaryNavItems,
   readExpandedGroups,
@@ -53,6 +53,7 @@ import {
   shouldAutoExpandOrderDocs,
   syncExpandedGroupsOnRouteChange,
   toggleExpandedGroup,
+  visibleLibrarySubnavItems,
   type ExpandableGroupId,
   type PrimarySection,
   type SettingsSectionId,
@@ -518,15 +519,22 @@ export function OrderSidebar({
     }
 
     if (groupId === 'library') {
+      const visibleItems = visibleLibrarySubnavItems(clientMode);
       return (
         <ul className={listClass}>
-          {librarySubnavItems.map(item => (
+          {visibleItems.map(item => (
             <li key={item.to} className="sb-tree-item">
               <NavLink
                 to={item.to}
                 className={({isActive}) => `sb-leaf${isActive ? ' is-active' : ''}`}
               >
-                {item.to === '/library' ? <Books size={14} aria-hidden="true"/> : <Translate size={14} aria-hidden="true"/>}
+                {item.to === '/library' ? (
+                  <Books size={14} aria-hidden="true"/>
+                ) : item.to === '/knowledge' ? (
+                  <BookOpenText size={14} aria-hidden="true"/>
+                ) : (
+                  <Translate size={14} aria-hidden="true"/>
+                )}
                 <span>{item.label}</span>
               </NavLink>
             </li>

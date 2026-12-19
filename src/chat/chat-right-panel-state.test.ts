@@ -29,25 +29,36 @@ import {
   QUICK_CUSTOMER_LANGUAGE_OPTIONS,
   applyAdoptedSuggestion,
   canSubmitQuickCustomer,
+  canTakeoverBlockedSuggestion,
   cancelSuggestionGeneration,
   cancelSuggestionGenerationForVersion,
+  citationTierPresentation,
   clearQuickCustomerDraft,
   closeQuickCustomerForm,
   effectiveSuggestionTargetLang,
   finishQuickCustomerSubmitError,
   finishSuggestionGenerationError,
   finishSuggestionGenerationSuccess,
+  formatBlockedLastSentAt,
   formatOrderDate,
+  formatSuggestionMetricsSummary,
   getQuickCustomerDraft,
   getSuggestionDraft,
   isDuplicateCustomerNameConflict,
+  isSuggestionBlocked,
+  normalizeRecommendedAssets,
+  normalizeSuggestionTextList,
   openQuickCustomerForm,
   orderStagePresentation,
   orderTargetPath,
   reconcileContextWithThreadLink,
   reconcileCustomerContextSnapshot,
   resolveLinkedCustomerForThread,
+  resolveOptionForeignText,
+  resolveSuggestionBlocked,
   resolveSuggestionDefaultTargetLang,
+  resolveSuggestionLines,
+  resolveTakeoverGenerateOptions,
   resolveVisibleSuggestion,
   selectSuggestionRecord,
   shouldApplyContactCopyOutcome,
@@ -56,6 +67,7 @@ import {
   shouldApplySuggestionActionOutcome,
   startQuickCustomerSubmit,
   startSuggestionGeneration,
+  suggestionGeneratingLabel,
   updateQuickCustomerFields,
   updateSuggestionIntent,
   updateSuggestionTargetLang,
@@ -947,4 +959,192 @@ test('B2 R2: unlinked thread with stale vi customerContext (e.g. after 409 + 503
   store = updateSuggestionTargetLang(store, threadId, 'fr');
   assert.equal(effectiveSuggestionTargetLang(getSuggestionDraft(store, threadId), defaultLang), 'fr');
   assert.equal(getSuggestionDraft(store, threadId).intent, '保留意图');
+});
+
+test('deep mode and forceTakeover state tracks generatingKind, preserves retry flags on error, and guards company switch', () => {
+  let store: SuggestionDraftStore = {};
+  store = updateSuggestionIntent(store, 'thr-kb', '报 CIF 报价并确认交期');
+
+  const deep = startSuggestionGeneration(store, 'thr-kb', {deepMode: true});
+  store = deep.store;
+  let draft = getSuggestionDraft(store, 'thr-kb');
+  assert.equal(draft.generating, true);
+  assert.equal(draft.generatingKind, 'deep');
+  assert.equal(draft.lastDeepMode, true);
+  assert.equal(draft.lastForceTakeover, false);
+  assert.equal(suggestionGeneratingLabel(draft.generatingKind), '深度分析中…');
+
+  // Error preserves lastDeepMode so retry replays deepMode.
+  store = finishSuggestionGenerationError(store, {
+    threadId: 'thr-kb',
+    activeThreadId: 'thr-kb',
+    requestVersion: deep.requestVersion,
+    error: '生成回复建议失败，请稍后重试。',
+    errorStatus: 500,
+  });
+  draft = getSuggestionDraft(store, 'thr-kb');
+  assert.equal(draft.generating, false);
+  assert.equal(draft.generatingKind, null);
+  assert.equal(draft.lastDeepMode, true);
+  assert.equal(draft.intent, '报 CIF 报价并确认交期');
+
+  // Takeover request sets generatingKind='takeover' and resets flags on success.
+  const takeover = startSuggestionGeneration(store, 'thr-kb', {
+    deepMode: true,
+    forceTakeover: true,
+  });
+  store = takeover.store;
+  draft = getSuggestionDraft(store, 'thr-kb');
+  assert.equal(draft.generatingKind, 'takeover');
+  assert.equal(suggestionGeneratingLabel(draft.generatingKind), '正在接手起草…');
+  assert.equal(draft.lastForceTakeover, true);
+
+  store = finishSuggestionGenerationSuccess(store, {
+    threadId: 'thr-kb',
+    activeThreadId: 'thr-kb',
+    requestVersion: takeover.requestVersion,
+    suggestion: makeSuggestion({id: 'sug-ok', threadId: 'thr-kb'}),
+  });
+  draft = getSuggestionDraft(store, 'thr-kb');
+  assert.equal(draft.generating, false);
+  assert.equal(draft.generatingKind, null);
+  assert.equal(draft.lastDeepMode, false);
+  assert.equal(draft.lastForceTakeover, false);
+  assert.equal(draft.selectedSuggestionId, 'sug-ok');
+
+  // Company switch invalidates stale response while preserving backwards compatibility when omitted.
+  assert.equal(
+    shouldApplySuggestResponse({
+      requestEpoch: 1,
+      currentEpoch: 1,
+      requestThreadId: 'thr-kb',
+      currentThreadId: 'thr-kb',
+      requestCustomerId: null,
+      currentCustomerId: null,
+      requestCompanyId: 'comp-a',
+      currentCompanyId: 'comp-b',
+      requestVersion: 2,
+      currentVersion: 2,
+      aborted: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldApplySuggestResponse({
+      requestEpoch: 1,
+      currentEpoch: 1,
+      requestThreadId: 'thr-kb',
+      currentThreadId: 'thr-kb',
+      requestCustomerId: null,
+      currentCustomerId: null,
+      requestCompanyId: 'comp-a',
+      currentCompanyId: 'comp-a',
+      requestVersion: 2,
+      currentVersion: 2,
+      aborted: false,
+    }),
+    true,
+  );
+});
+
+test('KB suggestion metadata helpers format citations, blocked takeover, assets, lines, and metrics cleanly', () => {
+  assert.deepEqual(citationTierPresentation('rule'), {label: '红线', tone: 'danger'});
+  assert.deepEqual(citationTierPresentation('quote'), {label: '算式', tone: 'info'});
+  assert.deepEqual(citationTierPresentation('fact'), {label: '事实', tone: 'neutral'});
+  assert.deepEqual(citationTierPresentation('asset'), {label: '素材', tone: 'ok'});
+  assert.deepEqual(citationTierPresentation('playbook'), {label: '策略', tone: 'neutral'});
+  assert.deepEqual(citationTierPresentation('unknown'), {label: '依据', tone: 'neutral'});
+
+  const blockedRecord = makeSuggestion({
+    suggestions: [],
+    metadata: {
+      blocked: {
+        reason: '同公司业务员 2 小时内已联系过该客户',
+        colleagueName: '李四',
+        lastSentAt: '2026-12-19T06:30:00Z',
+      },
+      metrics: {
+        latencyMs: 1840,
+        cachedTokens: 3200,
+        deepMode: true,
+        toolFallbackUsed: true,
+      },
+    },
+  });
+  assert.equal(isSuggestionBlocked(blockedRecord), true);
+  assert.equal(resolveSuggestionBlocked(blockedRecord)?.colleagueName, '李四');
+  assert.equal(canTakeoverBlockedSuggestion(blockedRecord, true), true);
+  assert.equal(canTakeoverBlockedSuggestion(blockedRecord, false), false);
+  assert.deepEqual(resolveTakeoverGenerateOptions(blockedRecord), {
+    forceTakeover: true,
+    deepMode: true,
+  });
+  assert.equal(formatBlockedLastSentAt('2026-12-19T06:30:00Z'), '12-19 14:30');
+  assert.equal(formatBlockedLastSentAt('今天 14:20'), '今天 14:20');
+
+  // Legacy record without metadata degrades gracefully.
+  const legacyRecord = makeSuggestion({metadata: undefined});
+  assert.equal(isSuggestionBlocked(legacyRecord), false);
+  assert.equal(canTakeoverBlockedSuggestion(legacyRecord, true), false);
+  assert.deepEqual(resolveTakeoverGenerateOptions(legacyRecord), {forceTakeover: true});
+  assert.equal(formatSuggestionMetricsSummary(legacyRecord.metadata?.metrics), '');
+
+  // Metrics summary contains zero dev jargon (no token / JSON / API words).
+  const summary = formatSuggestionMetricsSummary(blockedRecord.metadata?.metrics);
+  assert.equal(summary, '1.8 秒 · 已命中缓存 · 深度策略 · 已查阅资料库');
+  assert.equal(/token|json|api/i.test(summary), false);
+  assert.equal(
+    formatSuggestionMetricsSummary({latencyMs: 45, cachedTokens: 0, deepMode: false}),
+    '0.1 秒',
+  );
+
+  // Text lists & recommended assets normalize cleanly.
+  assert.deepEqual(normalizeSuggestionTextList([' 交期需工厂复核 ', '', '   ']), ['交期需工厂复核']);
+  const assets = normalizeRecommendedAssets([
+    {
+      id: 'a1',
+      filename: '2026-catalog.pdf',
+      title: '产品目录',
+      sendPolicy: 'allow',
+    },
+    {
+      id: 'a2',
+      filename: 'vn-cert.pdf',
+      title: '越南认证证书',
+      sendPolicy: 'restricted',
+      cautionNote: '仅限越南渠道客户',
+    },
+    {
+      id: 'a3',
+      filename: '',
+      title: '',
+      sendPolicy: 'allow',
+    },
+  ]);
+  assert.equal(assets.length, 2);
+  assert.equal(assets[1]?.cautionNote, '仅限越南渠道客户');
+
+  // Lines breakdown and fallback foreign text resolution.
+  const withLines = {
+    strategy: '分段推进',
+    foreignText: '',
+    chineseMeaning: '完整中文',
+    lines: [
+      {foreignText: 'Lead time is 12 days.', chineseMeaning: '交期为 12 天。'},
+      {foreignText: 'How many sets do you need?', chineseMeaning: '您需要多少套？'},
+      {foreignText: '   ', chineseMeaning: ''},
+    ],
+  };
+  assert.equal(resolveSuggestionLines(withLines).length, 2);
+  assert.equal(
+    resolveOptionForeignText(withLines),
+    'Lead time is 12 days.\nHow many sets do you need?',
+  );
+  const legacyOption = {
+    strategy: '稳健报盘',
+    foreignText: 'Hello there.',
+    chineseMeaning: '你好。',
+  };
+  assert.deepEqual(resolveSuggestionLines(legacyOption), []);
+  assert.equal(resolveOptionForeignText(legacyOption), 'Hello there.');
 });

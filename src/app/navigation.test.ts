@@ -29,6 +29,7 @@ import {
   shouldAutoExpandOrderDocs,
   syncExpandedGroupsOnRouteChange,
   toggleExpandedGroup,
+  visibleLibrarySubnavItems,
 } from './navigation.ts';
 
 test('activePrimarySection maps workspace routes to top-level sections', () => {
@@ -43,6 +44,9 @@ test('activePrimarySection maps workspace routes to top-level sections', () => {
   assert.equal(activePrimarySection('/customers'), 'customers');
   assert.equal(activePrimarySection('/library'), 'library');
   assert.equal(activePrimarySection('/glossary'), 'library');
+  assert.equal(activePrimarySection('/knowledge'), 'library');
+  assert.equal(activePrimarySection('/Knowledge'), 'library');
+  assert.equal(activePrimarySection('/knowledge/quotes'), 'library');
   assert.equal(activePrimarySection('/settings'), 'settings');
   assert.equal(activePrimarySection('/settings/'), 'settings');
   assert.equal(activePrimarySection('/Settings'), 'settings');
@@ -79,7 +83,9 @@ test('expandable groups and subnav item maps cover chat, orders, library, and se
     {id: 'meta', label: 'Meta Business'},
   ]);
   assert.deepEqual(orderSubnavItems.map(item => item.to), ['/records', '/orders/new']);
-  assert.deepEqual(librarySubnavItems.map(item => item.to), ['/library', '/glossary']);
+  assert.deepEqual(librarySubnavItems.map(item => item.to), ['/library', '/glossary', '/knowledge']);
+  assert.deepEqual(visibleLibrarySubnavItems(false).map(item => item.to), ['/library', '/glossary', '/knowledge']);
+  assert.deepEqual(visibleLibrarySubnavItems(true).map(item => item.to), ['/library', '/glossary']);
 
   assert.equal(resolveChatPlatform(null), 'whatsapp');
   assert.equal(resolveChatPlatform(undefined), 'whatsapp');

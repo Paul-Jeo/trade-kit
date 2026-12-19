@@ -657,10 +657,14 @@ export function generateChatSuggestions(
 
   ensureSessionStore(scopeKey);
   const key = `${activeSessionScopeKey}:suggest:${input.threadId}`;
+  const companyId = input.companyId?.trim();
   const body: ChatSuggestRequest = {
     threadId: input.threadId,
     ...(input.userIntent !== undefined && input.userIntent.trim() ? {userIntent: input.userIntent} : {}),
     ...(input.targetLang !== undefined ? {targetLang: input.targetLang} : {}),
+    ...(companyId ? {companyId} : {}),
+    ...(input.deepMode ? {deepMode: true} : {}),
+    ...(input.forceTakeover ? {forceTakeover: true} : {}),
   };
   const signature = JSON.stringify(body);
   let entry = inFlightSuggestions.get(key);

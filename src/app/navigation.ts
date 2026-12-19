@@ -48,7 +48,14 @@ export const orderSubnavItems: readonly SubnavLinkItem[] = [
 export const librarySubnavItems: readonly SubnavLinkItem[] = [
   {to: '/library', label: '产品库'},
   {to: '/glossary', label: '术语和译法'},
+  {to: '/knowledge', label: '知识库'},
 ];
+
+export function visibleLibrarySubnavItems(clientMode: boolean): SubnavLinkItem[] {
+  return clientMode
+    ? librarySubnavItems.filter(item => item.to !== '/knowledge')
+    : [...librarySubnavItems];
+}
 
 function normalizePath(pathname: string): string {
   const clean = pathname.split(/[?#]/)[0].replace(/\/+$/, '');
@@ -70,7 +77,7 @@ export function activePrimarySection(pathname: string): PrimarySection {
   if (matchesPrefix(path, '/chat')) return 'chat';
   if (matchesPrefix(path, '/records') || matchesPrefix(path, '/orders')) return 'orders';
   if (matchesPrefix(path, '/customers')) return 'customers';
-  if (matchesPrefix(path, '/library') || matchesPrefix(path, '/glossary')) return 'library';
+  if (matchesPrefix(path, '/library') || matchesPrefix(path, '/glossary') || matchesPrefix(path, '/knowledge')) return 'library';
   if (matchesPrefix(path, '/settings')) return 'settings';
   return 'overview';
 }

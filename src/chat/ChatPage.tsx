@@ -35,6 +35,7 @@ import {
 } from '../chat-types';
 import type {Customer} from '../domain';
 import {useSession} from '../shared/Accounts';
+import {useCompany} from '../shared/current-company';
 import {usePresentationMode} from '../shared/presentation-mode';
 import {useStore} from '../shared/store-context';
 import {Btn, Modal} from '../shared/ui';
@@ -137,6 +138,7 @@ import {
   type QuickCustomerDraftStore,
   type QuickCustomerFieldPatch,
   type SuggestionDraftStore,
+  type SuggestionGenerateOptions,
 } from './chat-right-panel-state';
 import {
   accountStatusToast,
@@ -318,6 +320,8 @@ export function ChatPage() {
   const platform: ChatPlatform = normalizeChatPlatform(searchParams.get('platform'));
   const platformLabel = CHAT_PLATFORMS[platform];
   const {user, openAccess} = useSession();
+  const companyContext = useCompany();
+  const companyId = companyContext?.company?.id ?? '';
   const {clientMode} = usePresentationMode();
   const {getCustomers, syncExternalCustomer, notify} = useStore();
   const isAdmin = user.role === 'admin';
@@ -464,6 +468,9 @@ export function ChatPage() {
   isLiveModeRef.current = isLiveMode;
   const platformRef = useRef<ChatPlatform>(platform);
   platformRef.current = platform;
+  const companyIdRef = useRef(companyId);
+  companyIdRef.current = companyId;
+  const prevCompanyIdRef = useRef(companyId);
   const prevPlatformRef = useRef<ChatPlatform>(platform);
   const platformSwitchSeqRef = useRef(0);
   const blockedRef = useRef(blocked);
@@ -1896,6 +1903,20 @@ export function ChatPage() {
   ]);
 
   useEffect(() => {
+    if (prevCompanyIdRef.current === companyId) return;
+    prevCompanyIdRef.current = companyId;
+    const meta = activeSuggestMetaRef.current;
+    if (meta) {
+      const staleThreadId = meta.threadId;
+      const staleVersion = meta.requestVersion;
+      abortActiveSuggestRequest();
+      commitSuggestionDraftStore(prev =>
+        cancelSuggestionGenerationForVersion(prev, staleThreadId, staleVersion),
+      );
+    }
+  }, [companyId]);
+
+  useEffect(() => {
     const meta = activeSuggestMetaRef.current;
     if (!activeThread || !meta || meta.threadId !== activeThread.id) return;
     if (meta.customerId !== activeThread.customerId) {
@@ -2417,7 +2438,11 @@ export function ChatPage() {
     commitSuggestionDraftStore(prev => cancelSuggestionGeneration(prev, threadId));
   }
 
-  async function handleGenerateSuggestions(threadId: string, targetLang: ChatForeignLanguage) {
+  async function handleGenerateSuggestions(
+    threadId: string,
+    targetLang: ChatForeignLanguage,
+    options: SuggestionGenerateOptions = {},
+  ) {
     if (!sessionScopeKey || selectedThreadIdRef.current !== threadId) return;
     if (
       bindingRefreshTrackerRef.current?.threadId === threadId ||
@@ -2431,6 +2456,9 @@ export function ChatPage() {
 
     const epoch = contextEpochRef.current;
     const requestCustomerId = activeThreadRef.current?.customerId ?? null;
+    const requestCompanyId = companyIdRef.current;
+    const deepMode = Boolean(options.deepMode);
+    const forceTakeover = Boolean(options.forceTakeover);
 
     abortActiveSuggestRequest();
     const controller = new AbortController();
@@ -2438,7 +2466,7 @@ export function ChatPage() {
 
     let requestVersion = 0;
     commitSuggestionDraftStore(prev => {
-      const started = startSuggestionGeneration(prev, threadId);
+      const started = startSuggestionGeneration(prev, threadId, {deepMode, forceTakeover});
       requestVersion = started.requestVersion;
       return started.store;
     });
@@ -2450,6 +2478,9 @@ export function ChatPage() {
           threadId,
           userIntent: currentDraft.intent,
           targetLang,
+          ...(requestCompanyId ? {companyId: requestCompanyId} : {}),
+          ...(deepMode ? {deepMode: true} : {}),
+          ...(forceTakeover ? {forceTakeover: true} : {}),
         },
         {signal: controller.signal, scopeKey: sessionScopeKey},
       );
@@ -2462,6 +2493,8 @@ export function ChatPage() {
           currentThreadId: selectedThreadIdRef.current,
           requestCustomerId,
           currentCustomerId: activeThreadRef.current?.customerId ?? null,
+          requestCompanyId,
+          currentCompanyId: companyIdRef.current,
           requestVersion,
           currentVersion: suggestionDraftStoreRef.current[threadId]?.activeRequestVersion,
           aborted: controller.signal.aborted,
@@ -2508,6 +2541,8 @@ export function ChatPage() {
           currentThreadId: selectedThreadIdRef.current,
           requestCustomerId,
           currentCustomerId: activeThreadRef.current?.customerId ?? null,
+          requestCompanyId,
+          currentCompanyId: companyIdRef.current,
           requestVersion,
           currentVersion: suggestionDraftStoreRef.current[threadId]?.activeRequestVersion,
           aborted: controller.signal.aborted,
@@ -3732,8 +3767,8 @@ export function ChatPage() {
             onIntentChange={handleSuggestionIntentChange}
             onTargetLangChange={handleSuggestionTargetLangChange}
             onSelectSuggestion={handleSelectSuggestion}
-            onGenerateSuggestions={(targetThreadId, lang) =>
-              void handleGenerateSuggestions(targetThreadId, lang)
+            onGenerateSuggestions={(targetThreadId, lang, options) =>
+              void handleGenerateSuggestions(targetThreadId, lang, options)
             }
             onCancelGenerate={handleCancelGenerateSuggestions}
             onAdoptSuggestion={(suggestionId, index, isStillCurrent) =>
