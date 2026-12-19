@@ -25,6 +25,7 @@ import {
   migrateLiveDraftToThread,
   resolveDesktopActiveThreadId,
   resolveLiveFillTarget,
+  reminderFillInput,
   canApplyLiveFillTarget,
 } from './chat-desktop-state.ts';
 import {
@@ -738,4 +739,22 @@ test('new slot chat survives unscoped null, late switch response and earlier cha
   assert.ok(acceptsDesktopStatus(status, {...status, revision: 5, activeChat: null}, 'zalo'));
   assert.ok(acceptsDesktopChat(makeStatus(), null, 'whatsapp'));
   assert.ok(acceptsDesktopStatus(makeStatus(), makeStatus({slot: 'older-client'}), 'whatsapp'));
+});
+
+test('reminder fill requires the active account, platform, page, slot, peer, thread and view generation', () => {
+  const account = makeAccount({waJid: 'meta:owner'});
+  const status = makeStatus({waJid: account.waJid, platform: 'meta', pageId: '123', switchSeq: 4, generation: 1});
+  const chat: DesktopActiveChat = {waJid: account.waJid, peerJid: 'meta:123_456', peerName: 'Minh', peerPhone: '',
+    threadId: 't', platform: 'meta', slot: status.slot, switchSeq: 4, generation: 1, isGroup: false};
+  const reminder = {waAccountId: account.id, platform: 'meta', peerJid: chat.peerJid, threadId: 't', draftText: 'Hello'} as const;
+  assert.deepEqual(reminderFillInput(reminder, account, status, chat),
+    {platform: 'meta', waJid: account.waJid, slot: 'primary', pageId: '123', peerJid: chat.peerJid, text: 'Hello'});
+  for (const patch of [{platform: 'zalo'}, {pageId: '234'}, {slot: 'other'}, {waJid: 'meta:other'}, {switchSeq: 5},
+    {generation: 2}, {accountStatus: 'disabled'}] as const) {
+    assert.equal(reminderFillInput(reminder, account, {...status, ...patch}, chat), null);
+  }
+  for (const patch of [{threadId: 'other'}, {peerJid: 'meta:123_987'}, {isGroup: true}]) {
+    assert.equal(reminderFillInput(reminder, account, status, {...chat, ...patch}), null);
+  }
+  assert.equal(reminderFillInput(reminder, {...account, status: 'disabled'}, status, chat), null);
 });

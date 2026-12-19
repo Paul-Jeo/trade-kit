@@ -53,6 +53,8 @@ export type WaAccount = {
   displayPhone: string;
   label: string;
   status: WaAccountStatus;
+  reminderEnabledAt?: string | null;
+  reminderDelaySeconds?: number;
   lastCursor: number;
   lastSeenAt: string | null;
   createdAt: string;
@@ -120,6 +122,26 @@ export type ChatMessage = {
   revisionsCount: number;
 };
 
+export type ChatSyncSource = "realtime" | "history" | "reconcile";
+export type ChatActivity = "opened" | "typing" | "focused" | "manual_send";
+export type ChatReminder = {
+  id: string;
+  waAccountId: string;
+  threadId: string;
+  platform: ChatPlatform;
+  peerJid: string;
+  peerName: string;
+  triggerMessageId: string;
+  status: "pending" | "due" | "draft_ready";
+  firstInboundAt: string;
+  observedAt: string;
+  dueAt: string;
+  activityEpoch: number;
+  draftText: string;
+  draftLang: string;
+  draftSource: string;
+};
+
 export type ChatSyncMedia = {
   filename?: string;
   clientMime?: string;
@@ -135,6 +157,7 @@ export type ChatSyncMessage = {
   ack?: number | null;
   sentAt: string;
   fromHistory?: boolean;
+  syncSource?: ChatSyncSource;
   editedAt?: string | null;
   deletedAt?: string | null;
   rawMeta?: Record<string, unknown>;
@@ -154,6 +177,7 @@ export type ChatSyncPayload = (
 ) & {
   cursor?: number;
   fromHistory?: boolean;
+  syncSource?: ChatSyncSource;
   threads?: ChatSyncThread[];
   messages?: ChatSyncMessage[];
 };

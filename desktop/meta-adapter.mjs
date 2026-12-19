@@ -383,6 +383,12 @@ async function writeVerified(box, text, matches, original) {
   return false;
 }
 
+function verifyFillComposer(expectedText) {
+  const box = findMetaComposer();
+  return box && readMetaComposerText(box) === expectedText.trim()
+    ? {ok: true} : {ok: false, reason: '输入框内容已变化，请核对'};
+}
+
 export async function fillMetaComposer(input) {
   const text = input.args?.[0];
   const box = findMetaComposer();
@@ -765,6 +771,9 @@ function runAction(action, data) {
     case 'peek': return peekMeta(state, data);
     case 'read': return readMeta();
     case 'media': return readMeta(data);
+    case 'verifyFill':
+      if (!sameChat(data)) return {ok: false, reason: '当前会话已切换'};
+      return verifyFillComposer(...data.args);
     case 'fill': return fillMetaComposer(data);
     case 'render':
       if (data.peerJid && !sameChat(data)) return {ok: false, reason: '当前会话已切换'};
@@ -780,7 +789,7 @@ const watchInstalled = new WeakSet();
 const helpers = [stateForPage, redirectMetaBusinessHome, bootMetaPage, reactProperty, readCurrentPage, metaConnectionState, metaContext, moduleFinished,
   moduleReady, i64ToString, i64ToFloat, currentPageDb, threadTitles, readActiveChat, sameChat, queryRows, firstRow, imageUrl,
   readImage, archiveMessage, readMeta, ancestor, buttonsNear, buttonName, isMetaCommentBox, findMetaComposer, findMetaSendButton,
-  findMetaSendButtonByPosition, readMetaComposerText, writeMetaComposer, writeVerified, fillMetaComposer, checkMetaTransport,
+  findMetaSendButtonByPosition, readMetaComposerText, writeMetaComposer, writeVerified, verifyFillComposer, fillMetaComposer, checkMetaTransport,
   isSelfBubble, isDarkBubble, rightAligned, readBubbleOriginalText, renderMetaBubbleTranslations, metaComposerState,
   canDirectSendMeta, createMetaOutbox, openSuggestions, positionPreview, dismissPreview, renderPreview, installMetaWatcher,
   peekMeta, runAction].join('\n');

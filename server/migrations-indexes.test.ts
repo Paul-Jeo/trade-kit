@@ -96,6 +96,9 @@ test("upgrade chat indexes and clean expired sessions in an isolated cluster", a
     const migration = await readFile(new URL("./migrations.sql", import.meta.url), "utf8");
     await pool.query(migration);
     await pool.query(`
+      DROP TABLE chat_reply_reminders;
+      ALTER TABLE wa_accounts DROP COLUMN reminder_enabled_at, DROP COLUMN reminder_delay_seconds;
+      ALTER TABLE chat_threads DROP COLUMN activity_epoch;
       ALTER TABLE chat_media DROP COLUMN IF EXISTS position;
       INSERT INTO members(id,workspace_id,name,role,password_hash) VALUES('${member}','w','tester','member','fixture');
       INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid) VALUES('${account}','w','${member}','test');
@@ -113,8 +116,14 @@ test("upgrade chat indexes and clean expired sessions in an isolated cluster", a
         ('${member}','w','${account}','${legacy}','a',now()-interval '1 day');
     `);
     const original = (await pool.query("SELECT * FROM chat_media ORDER BY id")).rows;
-    for (let pass = 0; pass < 2; pass++) {
+    for (let pass = 0; pass < 3; pass++) {
       await pool.query(migration);
+      assert.deepEqual((await pool.query("SELECT reminder_enabled_at,reminder_delay_seconds FROM wa_accounts")).rows,
+        [{ reminder_enabled_at: null, reminder_delay_seconds: 600 }]);
+      assert.equal((await pool.query("SELECT count(*) FROM chat_threads WHERE activity_epoch=0")).rows[0].count, "500");
+      assert.equal((await pool.query("SELECT * FROM chat_reply_reminders")).rowCount, 0);
+      await assert.rejects(pool.query("UPDATE wa_accounts SET reminder_delay_seconds=59"), { code: "23514" });
+      await assert.rejects(pool.query("UPDATE wa_accounts SET reminder_delay_seconds=7201"), { code: "23514" });
       const rows = (await pool.query("SELECT * FROM chat_media ORDER BY id")).rows;
       assert.deepEqual(rows.map(({ position, ...row }) => row), original);
       const positions = new Map(rows.map(row => [row.id, row.position]));

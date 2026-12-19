@@ -2,13 +2,14 @@ import { createHash, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { isAutomatedGreetingMergeable, isMetaKey, normalizePhone, sanitizeDownloadFilename } from "../../src/chat-types.ts";
 import type {
-  ChatCustomer, ChatMediaCheckResult, ChatMediaItem, ChatMessage, ChatPlatform, ChatSyncMessage,
+  ChatActivity, ChatCustomer, ChatMediaCheckResult, ChatMediaItem, ChatMessage, ChatPlatform, ChatSyncMessage,
   ChatSyncPayload, ChatSyncResult, ChatSyncThread, ChatThread, WaAccount,
 } from "../../src/chat-types.ts";
 import type { User } from "../auth.ts";
 import { ApiError } from "../api-error.ts";
 import { ConcurrencyGate } from "../http/budget.ts";
 import { store, workspaceId } from "../store.ts";
+import { cancelAccount, decideReminder, recordActivity, syncReminders } from "./reminders.ts";
 import { maxMediaBytes, openMedia } from "./media-store.ts";
 
 const denied = () => new ApiError(403, "请使用自己的已启用账号");
@@ -49,6 +50,7 @@ function accountByJid(waJid: string) {
 export const accountOwner = (user: User) => user.role === "admin" ? null : user.id;
 const accountSelect = `SELECT a.id,a.member_id AS "memberId",m.name AS "memberName",a.wa_jid AS "waJid",
   a.display_phone AS "displayPhone",a.label,a.status,a.last_cursor::float8 AS "lastCursor",
+  a.reminder_enabled_at AS "reminderEnabledAt",a.reminder_delay_seconds AS "reminderDelaySeconds",
   a.last_seen_at AS "lastSeenAt",a.created_at AS "createdAt",a.updated_at AS "updatedAt"
   FROM wa_accounts a JOIN members m ON m.id=a.member_id AND m.workspace_id=a.workspace_id
   WHERE a.workspace_id=$1`;
@@ -90,12 +92,49 @@ export async function registerAccount(user: User, waJid: string, phone: string, 
 export async function changeStatus(user: User, id: string, status: "active" | "disabled", memberId?: string) {
   if (user.role !== "admin") throw new ApiError(403, "只有管理员可以审批账号");
   return accountTransaction(id, async c => {
+    const previous = await c.query<{ member_id: string }>(
+      "SELECT member_id FROM wa_accounts WHERE workspace_id=$1 AND id=$2 FOR UPDATE", [workspaceId, id]);
     const updated = await c.query(`UPDATE wa_accounts a SET status=$3,member_id=COALESCE($4,member_id),updated_at=now()
       WHERE workspace_id=$1 AND id=$2 AND ($4::uuid IS NULL OR EXISTS(
         SELECT 1 FROM members WHERE workspace_id=$1 AND id=$4))`, [workspaceId, id, status, memberId]);
     if (!updated.rowCount) throw new ApiError(404, "找不到账号或成员");
+    if (status === "disabled" || memberId && previous.rows[0].member_id !== memberId) {
+      await cancelAccount(c, id, "account_revoked");
+    }
     return (await c.query<WaAccount>(accountSelect + " AND a.id=$2", [workspaceId, id])).rows[0];
   });
+}
+
+export function reminderPolicy(user: User, id: string, enabled: boolean, delay: number) {
+  return accountTransaction(id, async c => {
+    const updated = await c.query(`UPDATE wa_accounts SET reminder_enabled_at=CASE WHEN $4 THEN COALESCE(reminder_enabled_at,now()) END,
+      reminder_delay_seconds=$5,updated_at=now()
+      WHERE workspace_id=$1 AND id=$2 AND ($3::uuid IS NULL OR (member_id=$3 AND status='active'))`,
+      [workspaceId, id, accountOwner(user), enabled, delay]);
+    if (!updated.rowCount) throw denied();
+    if (!enabled) await cancelAccount(c, id, "policy_disabled");
+    return (await c.query<WaAccount>(accountSelect + " AND a.id=$2", [workspaceId, id])).rows[0];
+  });
+}
+
+export function humanActivity(user: User, id: string, kind: ChatActivity) {
+  return threadTransaction(id, async c => {
+    await lockedThread(c, user, id, "update");
+    return recordActivity(c, id, kind, user.id);
+  });
+}
+
+export async function reminderAction(user: User, id: string, draft: boolean) {
+  const { rows } = await store.pool.query<{ thread_id: string; activity_epoch: string }>(
+    "SELECT thread_id,activity_epoch FROM chat_reply_reminders WHERE workspace_id=$1 AND id=$2", [workspaceId, id]);
+  if (!rows.length) throw new ApiError(404, "找不到提醒");
+  const result = await threadTransaction(rows[0].thread_id, async c => {
+    const thread = await lockedThread(c, user, rows[0].thread_id, "update");
+    return decideReminder(c, id, thread.id, thread.detectedLang, user.id, draft, rows[0].activity_epoch);
+  });
+  // Commit any cancellation detected during validation before returning a conflict.
+  if (!result) throw new ApiError(409, "会话已变化，请重新查看");
+  return result;
 }
 
 async function upsertThreads(c: PoolClient, account: string, threads: ChatSyncThread[]) {
@@ -269,18 +308,19 @@ async function insertMedia(c: PoolClient, account: string, messages: { id: strin
   return ids;
 }
 
-async function refreshThreads(c: PoolClient, changed: Map<string, number>) {
+async function refreshThreads(c: PoolClient, changed: Map<string, number>, outgoing: Map<string, number>) {
   if (!changed.size) return;
   await c.query(`UPDATE chat_threads t SET message_count=t.message_count+k.inserted,updated_at=now(),
+    activity_epoch=t.activity_epoch+k.sent,
     last_message_at=latest.sent_at,last_direction=latest.direction,
     last_preview=CASE WHEN latest.deleted_at IS NULL THEN left(latest.body_text,200) ELSE '[已撤回]' END,
     needs_reply=COALESCE((SELECT direction='in' FROM chat_messages
       WHERE thread_id=k.thread AND msg_type<>'automated_greeting_message' AND deleted_at IS NULL
       ORDER BY sent_at DESC,created_at DESC,id DESC LIMIT 1),false)
-    FROM unnest($1::uuid[],$2::int[]) k(thread,inserted)
+    FROM unnest($1::uuid[],$2::int[],$3::int[]) k(thread,inserted,sent)
     CROSS JOIN LATERAL (SELECT sent_at,direction,body_text,deleted_at FROM chat_messages WHERE thread_id=k.thread
       ORDER BY sent_at DESC,created_at DESC,id DESC LIMIT 1) latest WHERE t.id=k.thread`,
-    [[...changed.keys()], [...changed.values()]]);
+    [[...changed.keys()], [...changed.values()], [...changed.keys()].map(id => outgoing.get(id) ?? 0)]);
 }
 
 export async function sync(user: User, payload: ChatSyncPayload): Promise<ChatSyncResult> {
@@ -288,9 +328,9 @@ export async function sync(user: User, payload: ChatSyncPayload): Promise<ChatSy
   if (!account) throw denied();
   return accountTransaction(account, async c => {
     // Serialize all imports for this account, including alias lookups, against ownership changes.
-    const { rows } = await c.query<{ started: string }>(`UPDATE wa_accounts SET last_seen_at=now(),updated_at=now(),
+    const { rows } = await c.query<{ started: string; reminders: boolean }>(`UPDATE wa_accounts SET last_seen_at=now(),updated_at=now(),
       last_cursor=GREATEST(last_cursor,$4) WHERE workspace_id=$1 AND member_id=$2 AND status='active'
-      AND id=$3 RETURNING clock_timestamp()::text AS started`, [workspaceId, user.id, account, payload.cursor ?? 0]);
+      AND id=$3 RETURNING clock_timestamp()::text AS started,reminder_enabled_at IS NOT NULL AS reminders`, [workspaceId, user.id, account, payload.cursor ?? 0]);
     if (!rows.length) throw denied();
     const messages = payload.messages ?? [];
     const threads = new Map((payload.threads ?? []).map(t => [t.peerJid, t]));
@@ -302,10 +342,14 @@ export async function sync(user: User, payload: ChatSyncPayload): Promise<ChatSy
     const result: ChatSyncResult = { syncedThreads: threads.size, insertedMessages: 0, mergedGreetings: 0, updatedMessages: 0, mediaIds: [] };
     const changed = new Map<string, number>();
     const batch: NewMessage[] = [];
+    const outgoing = new Map<string, number>();
+    const realtime: string[] = [];
+    const reset = new Set(payload.syncSource === "reconcile" ? ids.values() : []);
     const attachments: { id: string; msg: ChatSyncMessage }[] = [];
     for (const { msg, thread, index, serial, existing } of items) {
       const { message, merged } = serial ? await matchMessage(c, account, thread, msg) : { message: existing, merged: false };
       const id = message?.id ?? randomUUID();
+      if (msg.syncSource === "reconcile") reset.add(thread);
       if (message) {
         if (merged) result.mergedGreetings++;
         if (await updateMessage(c, message, msg, msg.fromHistory ?? payload.fromHistory ?? false)) {
@@ -316,6 +360,15 @@ export async function sync(user: User, payload: ChatSyncPayload): Promise<ChatSy
         const item = { msg, thread, index, id };
         if (serial) await insertMessages(c, account, rows[0].started, [item]);
         else batch.push(item);
+        if (msg.dir === "out" && !msg.deletedAt && (msg.ack ?? 0) >= 0 &&
+          !["automated_greeting_message", "revoked", "broadcast"].includes(msg.msgType ?? "") &&
+          msg.rawMeta?.broadcast !== true && msg.rawMeta?.broadcast !== "true" && !msg.peerJid.endsWith("@broadcast")) {
+          outgoing.set(thread, (outgoing.get(thread) ?? 0) + 1);
+        }
+        if (rows[0].reminders && msg.dir === "in" && !payload.fromHistory && !msg.fromHistory &&
+          (!payload.syncSource || payload.syncSource === "realtime") && (msg.syncSource ?? payload.syncSource) === "realtime") {
+          realtime.push(id);
+        }
         result.insertedMessages++;
         changed.set(thread, (changed.get(thread) ?? 0) + 1);
       }
@@ -323,7 +376,10 @@ export async function sync(user: User, payload: ChatSyncPayload): Promise<ChatSy
     }
     await insertMessages(c, account, rows[0].started, batch);
     result.mediaIds = await insertMedia(c, account, attachments);
-    await refreshThreads(c, changed);
+    await refreshThreads(c, changed, outgoing);
+    if (rows[0].reminders && ids.size) {
+      await syncReminders(c, account, [...ids.values()], realtime, reset);
+    }
     return result;
   });
 }

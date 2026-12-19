@@ -68,7 +68,16 @@ export type DesktopSyncStatus = DesktopVersion & {
   slot: string;
   slots: string[];
 };
-export type DesktopFillComposerInput = {peerJid?: string; text: string; targetLang?: string};
+export type DesktopFillComposerInput = {
+  peerJid?: string;
+  text: string;
+  targetLang?: string;
+  platform?: ChatPlatform;
+  waJid?: string;
+  slot?: string;
+  pageId?: string;
+  draftRevision?: number;
+};
 export type DesktopFillComposerResult = {ok: boolean; reason?: string};
 
 export interface TradeKitDesktopBridge {

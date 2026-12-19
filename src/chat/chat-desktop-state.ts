@@ -2,6 +2,7 @@ import {
   normalizeDesktopBounds,
   shouldHideNativeOverlay,
   type DesktopActiveChat,
+  type DesktopFillComposerInput,
   type DesktopRect,
   type DesktopSyncStatus,
   type TradeKitDesktopBridge,
@@ -9,6 +10,8 @@ import {
 import {
   CHAT_PLATFORMS,
   normalizeChatPlatform,
+  parseMetaPeerKey,
+  type ChatReminder,
   type ChatPlatform,
   type ChatThread,
   type WaAccount,
@@ -458,6 +461,24 @@ export function matchesDesktopActiveChat(
   if (!expectedPeer || chat.peerJid.trim() !== expectedPeer) return false;
   if (expectedWa && chat.waJid.trim() !== expectedWa) return false;
   return true;
+}
+
+export function reminderFillInput(
+  reminder: Pick<ChatReminder, 'platform' | 'waAccountId' | 'threadId' | 'peerJid' | 'draftText'>,
+  account: WaAccount | undefined,
+  status: DesktopSyncStatus | null,
+  chat: DesktopActiveChat | null,
+): DesktopFillComposerInput | null {
+  const {platform, waAccountId, threadId, peerJid, draftText} = reminder;
+  if (!draftText.trim() || !account || account.id !== waAccountId || account.status !== 'active' ||
+    !status || status.waState !== 'ready' || status.accountStatus !== 'active' || !status.slot ||
+    status.platform !== platform || status.waJid !== account.waJid || !chat || chat.isGroup ||
+    chat.waJid !== account.waJid || chat.peerJid !== peerJid || chat.threadId !== threadId ||
+    chat.platform !== platform || chat.slot !== status.slot || chat.switchSeq !== status.switchSeq ||
+    chat.generation !== status.generation) return null;
+  const pageId = status.pageId ?? '';
+  if (platform === 'meta' && (!pageId || parseMetaPeerKey(peerJid)?.pageId !== pageId)) return null;
+  return {platform, waJid: account.waJid, peerJid, slot: status.slot, pageId, text: draftText};
 }
 
 export function resolveLiveFillTarget(

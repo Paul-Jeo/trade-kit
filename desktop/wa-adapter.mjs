@@ -318,15 +318,17 @@ export function prepareFillComposer(text) {
   if (!box || typeof text !== 'string' || !text.trim() || text.length > 16000) return {ok: false, reason: '请打开会话并检查文本'};
   if (readComposerText(box)) return {ok: false, reason: '输入框里已有草稿，请先处理'};
   box.focus();
+  if (findComposer() !== box || readComposerText(box)) return {ok: false, reason: '输入框内容已变化，请核对'};
   return {ok: true};
 }
 
-export async function verifyFillComposer() {
+export async function verifyFillComposer(expectedText) {
   const box = findComposer();
   if (!box) return {ok: false, reason: '请打开会话并检查文本'};
   const wait = () => typeof setTimeout === 'function' ? new Promise(resolve => setTimeout(resolve, 16)) : Promise.resolve();
   for (let i = 0; i < 15 && !readComposerText(box); i++) await wait();
-  return readComposerText(box) ? {ok: true} : {ok: false, reason: '填入失败，请重试'};
+  return findComposer() === box && readComposerText(box) === expectedText.trim()
+    ? {ok: true} : {ok: false, reason: '输入框内容已变化，请核对'};
 }
 
 export async function fillActiveComposer(text) {
@@ -338,6 +340,7 @@ export async function fillActiveComposer(text) {
     const inserted = document.execCommand('insertText', false, text);
     for (let i = 0; i < 15 && !readComposerText(box); i++) await wait();
     if (!readComposerText(box) && !inserted) {
+      if (findComposer() !== box) return {ok: false, reason: '会话已切换'};
       box.textContent = text;
       box.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertText', data: text}));
     }
@@ -345,7 +348,8 @@ export async function fillActiveComposer(text) {
     box.textContent = text;
     box.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertText', data: text}));
   }
-  return readComposerText(box) ? {ok: true} : {ok: false, reason: '填入失败，请重试'};
+  return findComposer() === box && readComposerText(box) === text.trim()
+    ? {ok: true} : {ok: false, reason: '输入框内容已变化，请核对'};
 }
 
 function watchWhatsApp() {
@@ -867,7 +871,10 @@ export async function runWhatsApp(page, action, data) {
       'const state = await (' + readWhatsApp + ')(undefined,true);' +
       'if (input.peerJid && (state.waJid !== input.waJid || state.activeChat?.peerJid !== input.peerJid))' +
       'return {ok:false,reason:"当前会话已切换"};' +
-      'return (' + apply + ')(...(input.args || []));';
+      'const result = await (' + apply + ')(...(input.args || []));' +
+      'const now = whatsAppContext();' +
+      'if (input.peerJid && (now.waJid !== input.waJid || now.activeChat?.peerJid !== input.peerJid))' +
+      'return {ok:false,reason:"当前会话已切换"}; return result;';
   } else if (action === 'peek') {
     fastCall = 'const input = ' + argument + '; return w.peek(input?.sendConfig, Boolean(input?.nativeCommit));';
     script = 'const input = ' + argument + '; return watchWhatsApp().peek(input?.sendConfig, Boolean(input?.nativeCommit));';

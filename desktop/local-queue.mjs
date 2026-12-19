@@ -82,6 +82,7 @@ export class LocalQueue {
       CREATE TABLE IF NOT EXISTS seen_messages(identity TEXT PRIMARY KEY, signature TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS seen_threads(peer_jid TEXT PRIMARY KEY, signature TEXT NOT NULL);
     `);
+    this.recoveredThrough = this.db.prepare('SELECT COALESCE(max(id),0) AS id FROM queued_sync_batches').get().id;
     this.transaction(() => {
       if (!this.db.prepare("SELECT 1 FROM pragma_table_info('queued_sync_batches') WHERE name='status'").get()) {
         this.db.exec("ALTER TABLE queued_sync_batches ADD COLUMN status TEXT DEFAULT 'pending'");
@@ -128,7 +129,7 @@ export class LocalQueue {
     }
   }
 
-  enqueue({threads, messages}) {
+  enqueue({threads, messages, syncSource, realtimeSince}) {
     const byPeer = new Map(threads.map(thread => [thread.peerJid, thread]));
     const seen = this.db.prepare('SELECT signature FROM seen_messages WHERE identity=?');
     const mark = this.db.prepare('INSERT OR REPLACE INTO seen_messages VALUES (?,?)');
@@ -138,7 +139,7 @@ export class LocalQueue {
     this.transaction(() => {
       for (const [peer, thread] of byPeer) {
         const signature = hash(JSON.stringify(thread));
-        if (seenThread.get(peer)?.signature === signature) continue;
+        if (syncSource !== 'reconcile' && seenThread.get(peer)?.signature === signature) continue;
         updated.set(peer, thread);
         markThread.run(peer, signature);
       }
@@ -147,7 +148,7 @@ export class LocalQueue {
       let size = overhead;
       const metadata = new Map();
       const flush = () => {
-        if (batch.length || metadata.size) this.insertBatch(batch, [...metadata.values()]);
+        if (batch.length || metadata.size) this.insertBatch(batch, [...metadata.values()], syncSource);
         batch = [];
         metadata.clear();
         size = overhead;
@@ -162,7 +163,9 @@ export class LocalQueue {
         const thread = byPeer.get(msg.peerJid);
         // Upgrade legacy signatures without replaying an unchanged snapshot.
         if (previous && previous === hash(JSON.stringify([msg, thread]))) continue;
-        const length = bytes(msg);
+        const archived = syncSource === 'realtime' && (msg.fromHistory || Date.parse(msg.sentAt) < realtimeSince);
+        const entry = archived ? {...msg, syncSource: 'history'} : msg;
+        const length = bytes(entry);
         const extra = thread && !metadata.has(msg.peerJid) ? bytes(thread) : 0;
         if (batch.length >= 200 || size + length + extra > 1_900_000) flush();
         if (thread && !metadata.has(msg.peerJid)) {
@@ -170,7 +173,7 @@ export class LocalQueue {
           updated.delete(msg.peerJid);
           size += bytes(thread);
         }
-        batch.push(msg);
+        batch.push(entry);
         size += length;
       }
       for (const [peer, thread] of updated) {
@@ -183,8 +186,8 @@ export class LocalQueue {
     });
   }
 
-  insertBatch(messages, threads) {
-    const json = JSON.stringify({waJid: this.waJid, threads, messages});
+  insertBatch(messages, threads, syncSource) {
+    const json = JSON.stringify({waJid: this.waJid, threads, messages, syncSource});
     const {lastInsertRowid} = this.db.prepare('INSERT INTO queued_sync_batches(wa_jid,payload_json) VALUES (?,?)')
       .run(this.waJid, json);
     let position = 0;
@@ -249,6 +252,10 @@ export class LocalQueue {
     for (let row; (row = first.get());) {
       try {
         const payload = JSON.parse(row.payload_json);
+        const delayed = row.id <= this.recoveredThrough || row.attempts || Date.now() - Date.parse(row.created_at + 'Z') > 30000;
+        if (payload.syncSource === 'realtime' && delayed) {
+          payload.syncSource = 'history';
+        }
         const {mediaIds} = await request('sync', payload);
         const expected = payload.messages.reduce((count, msg) => count + (msg.media?.length ?? 0), 0);
         if (!Array.isArray(mediaIds) || mediaIds.length !== expected) throw new Error('同步返回的附件数量不符');

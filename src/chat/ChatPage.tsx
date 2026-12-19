@@ -28,6 +28,7 @@ import {
   type ChatCustomerContextResponse,
   type ChatMediaItem,
   type ChatMessage,
+  type ChatReminder,
   type ChatPlatform,
   type ChatThread,
   type WaAccount,
@@ -49,6 +50,10 @@ import {
   adoptChatSuggestion,
   commitSuggestionWrite,
   fetchChatAccounts,
+  fetchReminders,
+  reminderAction,
+  reportChatActivity,
+  setReminderPolicy,
   fetchChatThreads,
   fetchThreadCustomerContext,
   fetchThreadMessages,
@@ -83,6 +88,7 @@ import {
   migrateLiveDraftToThread,
   resolveDesktopActiveThreadId,
   resolveLiveFillTarget,
+  reminderFillInput,
   type ChatViewMode,
   type WhatsAppLayoutPayload,
 } from './chat-desktop-state';
@@ -197,6 +203,116 @@ import {
 const THREAD_PAGE_SIZE = 50;
 const MESSAGE_PAGE_SIZE = 50;
 
+function ReminderBar({account, hasEnabledAccount, platform, scope, refresh, nowMs, onOpen, onFill}: {
+  account?: WaAccount;
+  hasEnabledAccount: boolean;
+  platform: ChatPlatform;
+  scope: string;
+  refresh: number;
+  nowMs: number;
+  onOpen: (item: ChatReminder) => void;
+  onFill: (item: ChatReminder) => Promise<void>;
+}) {
+  const [items, setItems] = useState<ChatReminder[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [loadError, setLoadError] = useState('');
+  const [actionError, setActionError] = useState('');
+  useEffect(() => {
+    if (!hasEnabledAccount) {
+      setItems([]);
+      setLoadError('');
+      return;
+    }
+    if (busy) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function load() {
+      try {
+        const rows = await fetchReminders(controller.signal);
+        if (controller.signal.aborted) return;
+        setItems(rows.filter(item => item.platform === platform));
+        setLoadError('');
+      } catch (error) {
+        if (controller.signal.aborted || isAbortError(error)) return;
+        setLoadError('未能读取提醒');
+      }
+      timer = setTimeout(load, 15000);
+    }
+    void load();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [platform, busy, retry, refresh, hasEnabledAccount]);
+
+  async function run(work: () => Promise<void>) {
+    setBusy(true);
+    setActionError('');
+    try {
+      await work();
+    } catch (error) {
+      if (!isAbortError(error)) setActionError(readableError(error instanceof Error ? error.message : '', '操作失败，请重试。'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const enabled = Boolean(account?.reminderEnabledAt);
+  const seconds = account?.reminderDelaySeconds ?? 600;
+  const delay = seconds % 60 === 0 ? `${seconds / 60} 分钟` : `${seconds} 秒`;
+  return (
+    <>
+      {account?.status === 'active' && (
+        <div className="chat-pending-item" style={{padding: '4px 12px'}}>
+          <button type="button" role="switch" aria-checked={enabled} aria-label={`${delay}未回复提醒`}
+            className={`chat-switch${enabled ? ' is-on' : ''}`} disabled={busy}
+            onClick={() => void run(() => setReminderPolicy(account, !enabled, scope))}>
+            <span className="chat-switch-thumb"/>
+          </button>
+          <span>{delay}未回复提醒</span>
+          <span className="chat-thread-title"><span>{account.label || formatAccountIdentifier(account.waJid)}</span></span>
+        </div>
+      )}
+      {(loadError || actionError) && (
+        <div className="chat-strip-alert" role="alert">
+          <span>{actionError || loadError}</span>
+          <Btn quiet onClick={() => {setActionError(''); setRetry(n => n + 1);}}>刷新提醒</Btn>
+        </div>
+      )}
+      {items.length > 0 && (
+        <section className="chat-pending-bar" style={{maxHeight: 'min(220px, 30dvh)'}} aria-label="可能待回复的会话" aria-live="polite" aria-busy={busy}>
+          {items.map(item => (
+            <div className="chat-pending-item" key={item.id}>
+              <strong className="chat-thread-title"><span>{item.peerName || '未命名客户'}</span></strong>
+              <span className="chat-pending-summary-text">
+                可能待回复，已等待 {Math.max(0, Math.floor((nowMs - Date.parse(item.firstInboundAt)) / 60000))} 分钟
+              </span>
+              <Btn quiet disabled={busy} onClick={() => onOpen(item)}>查看会话</Btn>
+              {item.status === 'draft_ready' ? (
+                <>
+                  <span dir="auto" lang={item.draftLang}>{item.draftText}</span>
+                  <span>仅填入输入框，需本人核对后发送</span>
+                  <Btn quiet disabled={busy} onClick={() => void run(() => onFill(item))}>填入草稿</Btn>
+                </>
+              ) : (
+                <Btn quiet disabled={busy} onClick={() => void run(async () => {
+                  const draft = await reminderAction(item.id, 'draft');
+                  setItems(prev => prev.map(r => r.id === draft.id ? {...r, ...draft, status: 'draft_ready'} : r));
+                })}>生成确认草稿</Btn>
+              )}
+              <Btn quiet disabled={busy} onClick={() => void run(async () => {
+                await reminderAction(item.id, 'dismiss');
+                setItems(prev => prev.filter(r => r.id !== item.id));
+              })}>暂不提醒</Btn>
+            </div>
+          ))}
+        </section>
+      )}
+    </>
+  );
+}
+
 export function ChatPage() {
   const [searchParams] = useSearchParams();
   const platform: ChatPlatform = normalizeChatPlatform(searchParams.get('platform'));
@@ -258,6 +374,9 @@ export function ChatPage() {
   const [selectedMemberId, setSelectedMemberId] = useState('');
   const [selectedAccountId, setSelectedAccountId] = useState('');
   const [refreshTick, setRefreshTick] = useState(0);
+  const [reminderTick, setReminderTick] = useState(0);
+  const reminderSelection = useRef<string | null>(null);
+  const lastActivity = useRef({id: '', at: 0});
   const [messagesRetryTick, setMessagesRetryTick] = useState(0);
 
   const [threads, setThreads] = useState<ChatThread[]>([]);
@@ -1181,6 +1300,8 @@ export function ChatPage() {
     loadMoreThreadsAbortRef.current = null;
     committedThreadPageRef.current = null;
 
+    const reminderThreadId = reminderSelection.current;
+    reminderSelection.current = null;
     const launchedFilter: CommittedThreadFilter = {
       platform,
       memberId: isAdmin ? selectedMemberId || undefined : undefined,
@@ -1219,7 +1340,7 @@ export function ChatPage() {
         setThreadsHasMore(result.hasMore);
         setSelectedThreadId(prevSelected => {
           const nextSelected =
-            prevSelected && reconciled.some(item => item.id === prevSelected)
+            prevSelected && (reminderThreadId === prevSelected || reconciled.some(item => item.id === prevSelected))
               ? prevSelected
               : reconciled[0]?.id ?? null;
           if (!isLiveModeRef.current && nextSelected !== selectedThreadIdRef.current) {
@@ -2112,7 +2233,61 @@ export function ChatPage() {
     }
   }
 
+  function reportActivity(id: string, kind: 'opened' | 'typing', force = false) {
+    if (!force && !accountsRef.current.some(a => a.status === 'active' && Boolean(a.reminderEnabledAt))) return;
+    const at = Date.now();
+    if (lastActivity.current.id === id && at - lastActivity.current.at < 1000) return;
+    lastActivity.current = {id, at};
+    void reportChatActivity(id, kind).then(() => setReminderTick(n => n + 1)).catch(error => {
+      if (!isAbortError(error)) notify({kind: 'error', text: '未能暂停会话提醒，请重新打开会话。'});
+    });
+  }
+
+  useEffect(() => {
+    if (!blocked && isLiveMode && liveResolvedThreadId && !liveIsGroup) {
+      reportActivity(liveResolvedThreadId, 'opened');
+    }
+  }, [blocked, isLiveMode, liveResolvedThreadId, liveIsGroup]);
+
+  function openReminder(item: ChatReminder) {
+    reminderSelection.current = isLiveMode ? item.threadId : null;
+    handleSwitchChatMode('archive');
+    setSelectedThreadId(item.threadId);
+    setMobileThreadOpen(true);
+    setNarrowPanelActive(false);
+    reportActivity(item.threadId, 'opened', true);
+  }
+
+  async function fillReminder(item: ChatReminder) {
+    const account = accountById.get(item.waAccountId);
+    const input = reminderFillInput(item, account, desktopStatus, desktopActiveChat);
+    if (hasDesktopBridge && (!input || !isLiveMode)) throw new Error('请先在实时聊天中打开对应账号和会话。');
+    const draft = await reminderAction(item.id, 'draft');
+    if (!mountedRef.current || blockedRef.current || platformRef.current !== item.platform) return;
+    if (draft.id !== item.id || draft.activityEpoch !== item.activityEpoch || draft.draftText !== item.draftText) {
+      throw new Error('草稿已变化，请重新核对。');
+    }
+    if (desktopBridge) {
+      const current = reminderFillInput(item, accountsRef.current.find(a => a.id === item.waAccountId),
+        desktopStatusRef.current, desktopActiveChatRef.current);
+      if (!input || !current || !isLiveModeRef.current || input.slot !== current.slot ||
+        desktopStatusRef.current?.generation !== desktopStatus?.generation ||
+        desktopStatusRef.current?.switchSeq !== desktopStatus?.switchSeq ||
+        lastCommittedLayoutRef.current?.visible !== true || hasBlockingOverlay(document, waHostRef.current)) {
+        throw new Error('当前会话已切换，请重新核对。');
+      }
+      const result = await desktopBridge.fillComposer(input);
+      if (!result?.ok) throw new Error(result?.reason || '未能填入，请核对当前会话。');
+      reportActivity(item.threadId, 'typing', true);
+      return;
+    }
+    if (getThreadDraft(draftStoreRef.current, item.threadId).text) throw new Error('已有草稿，请先处理后再填入。');
+    commitDraftStore(prev => updateDraftText(prev, item.threadId, draft.draftText));
+    openReminder(item);
+  }
+
   function handleDraftTextChange(threadId: string, text: string) {
+    if (effectiveThreadId && threadId === effectiveThreadId) reportActivity(threadId, 'typing');
     abortActiveDraftRequest();
     commitDraftStore(prev => updateDraftText(prev, threadId, text));
   }
@@ -2549,6 +2724,10 @@ export function ChatPage() {
 
     return bridge.fillComposer({
       peerJid: expectedTarget.peerJid,
+      platform: platformRef.current,
+      waJid: expectedTarget.waJid,
+      slot: desktopStatusRef.current?.slot,
+      pageId: desktopStatusRef.current?.pageId,
       text,
       targetLang,
     });
@@ -2602,6 +2781,10 @@ export function ChatPage() {
 
     return bridge.fillComposer({
       peerJid: expectedTarget.peerJid,
+      platform: platformRef.current,
+      waJid: expectedTarget.waJid,
+      slot: desktopStatusRef.current?.slot,
+      pageId: desktopStatusRef.current?.pageId,
       text,
       ...(targetLang ? {targetLang} : {}),
     });
@@ -2950,6 +3133,19 @@ export function ChatPage() {
           </div>
         )}
 
+        <ReminderBar
+          key={`${sessionScopeKey}:${platform}`}
+          account={isLiveMode ? accounts.find(a => a.waJid === desktopStatus?.waJid) :
+            selectedAccount ?? activeAccount ?? (accounts.length === 1 ? accounts[0] : undefined)}
+          hasEnabledAccount={accounts.some(a => a.status === 'active' && Boolean(a.reminderEnabledAt))}
+          scope={sessionScopeKey}
+          platform={platform}
+          nowMs={nowMs}
+          refresh={reminderTick + refreshTick}
+          onOpen={openReminder}
+          onFill={fillReminder}
+        />
+
         {pendingAccountList.length > 0 && (
           <div
             className={`chat-pending-bar${isPendingCollapsed ? ' is-collapsed' : ''}`}
@@ -3231,7 +3427,11 @@ export function ChatPage() {
                               className={`chat-thread-item${selected ? ' is-selected' : ''}`}
                               aria-current={selected ? 'true' : undefined}
                               onClick={() => {
+                                reminderSelection.current = null;
                                 setSelectedThreadId(thread.id);
+                                if (!thread.isGroup && accountById.get(thread.waAccountId)?.status === 'active') {
+                                  reportActivity(thread.id, 'opened');
+                                }
                                 setMobileThreadOpen(true);
                                 setNarrowPanelActive(false);
                               }}

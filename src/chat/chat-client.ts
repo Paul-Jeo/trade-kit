@@ -1,4 +1,6 @@
 import type {
+  ChatActivity,
+  ChatReminder,
   ChatCustomer,
   ChatCustomerContextResponse,
   ChatMessage,
@@ -385,6 +387,38 @@ export function updateWaAccountStatus(
     recordAccountWrite(store, result.account);
     return result.account;
   });
+}
+
+export function setReminderPolicy(account: WaAccount, enabled: boolean, scopeKey: string) {
+  const store = ensureSessionStore(scopeKey);
+  const body = {enabled, delaySeconds: account.reminderDelaySeconds ?? 600};
+  return runExclusiveMutation(`${scopeKey}:account-status:${account.id}`, JSON.stringify(body), async () => {
+    const result = await chatRequest<{account: WaAccount}>(`/api/chat/accounts/${account.id}/reminder-policy`, {
+      method: 'POST', body, fallback: '未能更改提醒设置，请重试。',
+    });
+    recordAccountWrite(store, result.account);
+  });
+}
+
+export async function fetchReminders(signal: AbortSignal) {
+  const result = await chatRequest<{reminders: ChatReminder[]}>('/api/chat/reminders', {
+    signal, fallback: '读取提醒失败，请重试。',
+  });
+  return result.reminders;
+}
+
+export function reportChatActivity(threadId: string, kind: ChatActivity) {
+  return chatRequest<{activityEpoch: number}>(`/api/chat/threads/${encodeURIComponent(threadId)}/activity`, {
+    method: 'POST', body: {kind}, fallback: '未能暂停会话提醒，请重试。',
+  });
+}
+
+export async function reminderAction(id: string, action: 'draft' | 'dismiss') {
+  const result = await chatRequest<{reminder: Pick<ChatReminder, 'id' | 'activityEpoch' | 'draftText' | 'draftLang' | 'draftSource'>}>(
+    `/api/chat/reminders/${encodeURIComponent(id)}/${action}`,
+    {method: 'POST', body: {}, fallback: action === 'draft' ? '生成草稿失败，请重试。' : '未能忽略提醒，请重试。'},
+  );
+  return result.reminder;
 }
 
 export function fetchChatThreads(
