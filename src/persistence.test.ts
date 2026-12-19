@@ -1,10 +1,116 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {Persistence, BACKUP_KEY, LEGACY_KEY, mergeDrafts, parseData} from './persistence.ts';
+import {Persistence, draftOwnerKey, BACKUP_KEY, LEGACY_KEY, mergeDrafts, parseData} from './persistence.ts';
 import {seed} from './domain.ts';
 import {upsert} from './glossary.ts';
 const memory = () => {const m=new Map<string,string>();return {getItem:(k:string)=>m.get(k)??null,setItem:(k:string,v:string)=>{m.set(k,v);},removeItem:(k:string)=>{m.delete(k);}};};
 const response = (value: unknown, status=200) => new Response(JSON.stringify(value),{status});
+test('401 preserves only the owner’s draft across equal-revision logins and ignores unowned backups', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const tab = memory(), durable = memory();
+  const remote = {revision: 3, data: seed()};
+  let member = 'A';
+  const writes: string[] = [];
+  const request: typeof fetch = async (url, options) => {
+    if (url === '/api/session') return response({user: {id: member}});
+    if (!options?.method) return response(remote);
+    writes.push(member);
+    return response({}, 401);
+  };
+  const login = (id: string) => new Persistence(tab, () => {}, request, durable, draftOwnerKey({user: {id}}));
+  const a = login('A');
+  await a.load();
+  const draft = structuredClone(remote.data);
+  draft.quotes[0].customer = 'private A';
+  a.edit(draft);
+  a.backupForUnload();
+  assert.equal(await a.flush(), false);
+  member = 'B';
+  const b = login('B');
+  await b.load();
+  assert.equal(b.phase, 'saved');
+  assert.deepEqual(b.state, remote);
+  b.scheduleFlush();
+  t.mock.timers.tick(350);
+  await b.flush();
+  assert.deepEqual(writes, ['A']);
+  assert.equal(a.state.data, null);
+  member = 'A';
+  const restored = login('A');
+  await restored.load();
+  assert.equal(restored.phase, 'pending');
+  assert.deepEqual(restored.state.data, draft);
+  member = 'B';
+  assert.equal(await restored.flush(), false);
+  assert.deepEqual(writes, ['A']);
+  const unowned = JSON.stringify({revision: 3, data: draft});
+  tab.setItem(BACKUP_KEY, unowned);
+  durable.setItem(BACKUP_KEY, unowned);
+  const clean = login('B');
+  await clean.load();
+  assert.deepEqual(clean.state, remote);
+  const legacy = new Persistence(tab, () => {}, request, durable);
+  await legacy.load();
+  assert.equal(legacy.scheduleFlush(), undefined);
+  t.mock.timers.tick(350);
+  assert.deepEqual(writes, ['A']);
+  assert.equal(tab.getItem(BACKUP_KEY), unowned);
+  assert.equal(durable.getItem(BACKUP_KEY), unowned);
+});
+
+test('only a verified owner can auto-save at 350ms, and sign-out cancels the timer', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const tab = memory(), data = seed(), user = {id: 'A'};
+  let checks = 0, writes = 0;
+  const request: typeof fetch = async (url, options) => {
+    if (url === '/api/session') {
+      checks++;
+      return response({user});
+    }
+    if (!options?.method) return response({revision: 1, data});
+    writes++;
+    return response({revision: 2, data: edited});
+  };
+  const login = () => new Persistence(tab, () => {}, request, undefined, draftOwnerKey({user}));
+  const edited = {...data, company: {...data.company, name: 'A'}};
+  const old = login();
+  await old.load();
+  old.edit(edited);
+  old.scheduleFlush();
+  old.endSession();
+  t.mock.timers.tick(350);
+  assert.equal(checks, 0);
+  const restored = login();
+  await restored.load();
+  restored.scheduleFlush();
+  t.mock.timers.tick(349);
+  assert.equal(checks, 0);
+  t.mock.timers.tick(1);
+  assert.equal(checks, 1);
+  assert.equal(await restored.flush(), true);
+  assert.equal(writes, 1);
+});
+
+test('manual sign-out cancels in-flight saves and a delayed flush cannot send again', async () => {
+  const tab = memory(), data = seed();
+  let finish!: (r: Response) => void;
+  let sent = 0;
+  const p = new Persistence(tab, () => {}, async (_url, options) => {
+    if (!options?.method) return response({revision: 1, data});
+    sent++;
+    return new Promise<Response>(resolve => { finish = resolve; });
+  });
+  await p.load();
+  p.edit({...data, company: {...data.company, name: 'A'}});
+  const pending = p.flush();
+  p.endSession();
+  finish(response({revision: 2, data}));
+  assert.equal(await pending, false);
+  assert.equal(await p.flush(), false);
+  assert.equal(p.state.data, null);
+  assert.equal(p.dirty, false);
+  assert.equal(sent, 1);
+});
 test('empty server loads without seeding or writing; legacy stays intact',async()=>{
  const storage=memory(); const draft=JSON.stringify(seed());storage.setItem(LEGACY_KEY,draft);let puts=0;
  const p=new Persistence(storage,()=>{},async(_url,opts)=>{if(opts)puts++;return response({revision:0,data:null});});

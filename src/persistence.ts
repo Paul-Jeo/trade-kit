@@ -85,6 +85,14 @@ function hasOnlyAppendedCustomers(base:Data,remote:Data):boolean {
   if(!same(b.rest,r.rest) || r.customers.length<=b.customers.length) return false;
   return b.customers.every((item,index)=>same(item,r.customers[index]));
 }
+type DraftSession = {workspaceId?: string; user: {id: string} | null; openAccess?: boolean};
+export function draftOwnerKey(session: DraftSession): string {
+  const workspaceId = session.workspaceId ?? 'local';
+  const memberId = session.user?.id;
+  if (typeof workspaceId !== 'string' || !workspaceId.trim() || typeof memberId !== 'string' || !memberId.trim()) return '';
+  return JSON.stringify([globalThis.location?.origin ?? 'local', workspaceId, memberId, !!session.openAccess]);
+}
+
 export class Persistence {
   state: State = {revision: 0, data: null};
   quotesOnly = false;
@@ -103,18 +111,83 @@ export class Persistence {
   private recovering = false;
   private storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
   private changed: () => void;
-  private request: typeof fetch;
-  constructor(storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>, changed: () => void, request: typeof fetch = fetch, legacyStorage?: Pick<Storage, 'getItem' | 'removeItem'> & Partial<Pick<Storage, 'setItem'>>) { this.legacyStorage=legacyStorage; this.storage=storage; this.changed=changed; this.request=(...args) => request(...args); }
-  private emit() { this.changed(); }
+  private readonly session = new AbortController();
+  private pendingFlush?: ReturnType<typeof setTimeout>;
+  private readonly backupKey: string;
+  private readonly request: typeof fetch;
+  constructor(storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>, changed: () => void,
+    request: typeof fetch = fetch, legacyStorage?: Pick<Storage, 'getItem' | 'removeItem'> & Partial<Pick<Storage, 'setItem'>>,
+    ownerKey?: string) {
+    this.legacyStorage = legacyStorage;
+    this.storage = storage;
+    this.changed = changed;
+    if (ownerKey === '') throw new Error('请重新登录');
+    this.backupKey = ownerKey ? `${BACKUP_KEY}:${ownerKey}` : BACKUP_KEY;
+    const {signal} = this.session;
+    this.request = async (path, options) => {
+      signal.throwIfAborted();
+      if (ownerKey && options?.method) {
+        const check = await request('/api/session', {signal, cache: 'no-store', redirect: 'error'});
+        signal.throwIfAborted();
+        if (check.status === 401) this.expire();
+        if (!check.ok) throw new Error('暂时无法确认登录状态，请重试');
+        const session = await this.read(check);
+        if (draftOwnerKey(session) !== ownerKey) this.expire();
+      }
+      const result = await request(path, ownerKey ? {...options, signal, redirect: 'error'} : options);
+      signal.throwIfAborted();
+      if (result.status === 401) this.expire();
+      return result;
+    };
+  }
+  private async read(response: Response) {
+    const value = await response.json();
+    this.session.signal.throwIfAborted();
+    return value;
+  }
+  private expire(): never {
+    this.endSession();
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('trade-kit-session-expired'));
+    throw new Error('请重新登录');
+  }
+  endSession() {
+    if (this.session.signal.aborted) return;
+    clearTimeout(this.pendingFlush);
+    this.backupForUnload();
+    this.session.abort();
+    this.state = {revision: 0, data: null};
+    this.baseline = this.state;
+    this.recoveryBackup = null;
+    this.legacyRaw = null;
+    this.phase = 'loading';
+    this.error = this.backupError = '';
+    this.dirty = this.pendingExternalSync = this.recoveryInMemory = false;
+  }
+  scheduleFlush() {
+    if (this.backupKey === BACKUP_KEY || this.phase !== 'pending') return;
+    clearTimeout(this.pendingFlush);
+    const timer = this.pendingFlush = setTimeout(() => { void this.flush(); }, 350);
+    return () => clearTimeout(timer);
+  }
+  private emit() { if (!this.session.signal.aborted) this.changed(); }
+  private clearBackup() {
+    try {
+      this.storage.removeItem(this.backupKey);
+      if (this.legacyRaw && this.legacyStorage?.getItem(this.backupKey) === this.legacyRaw) {
+        this.legacyStorage.removeItem(this.backupKey);
+      }
+      this.legacyRaw = null;
+    } catch { /* A stale backup triggers safe recovery on reload. */ }
+  }
   private backup() {
-    try { this.storage.setItem(BACKUP_KEY, encodeBackup(this.state)); this.backupError = ''; }
+    try { this.storage.setItem(this.backupKey, encodeBackup(this.state)); this.backupError = ''; }
     catch { this.backupError = '浏览器无法保留副本。请下载备份，并保持本页打开。'; }
   }
   backupForUnload() {
     if (!this.dirty || !this.state.data || !this.legacyStorage?.setItem) return;
     try {
       const encoded = encodeBackup(this.state);
-      this.legacyStorage.setItem(BACKUP_KEY, encoded);
+      this.legacyStorage.setItem(this.backupKey, encoded);
       this.legacyRaw = encoded;
     } catch { /* Quota full: session backup and beforeunload warning remain active. */ }
   }
@@ -126,28 +199,24 @@ export class Persistence {
     if (this.running) await this.running;
     this.phase = 'loading'; this.emit();
     try {
-      const r = await this.request('/api/state'); if(r.status===401 && typeof window!=='undefined')window.dispatchEvent(new Event('trade-kit-session-expired')); if (!r.ok) throw new Error('无法读取已保存的报价，请重试');
-      const remote = await r.json() as State;
+      const r = await this.request('/api/state'); if (!r.ok) throw new Error('无法读取已保存的报价，请重试');
+      const remote = await this.read(r) as State;
       if (!Number.isInteger(remote.revision) || remote.revision < 0) throw new Error('保存服务返回的数据无法识别');
       if (remote.data) parseData(JSON.stringify(remote.data));
-      this.legacyRaw = this.legacyStorage?.getItem(BACKUP_KEY) ?? null;
-      const raw = this.storage.getItem(BACKUP_KEY) || this.legacyRaw;
+      this.legacyRaw = this.legacyStorage?.getItem(this.backupKey) ?? null;
+      const raw = this.storage.getItem(this.backupKey) || this.legacyRaw;
       let pending: Backup | null = null;
       if (raw) { const value = decodeBackup(raw); parseData(JSON.stringify(value.data)); pending = value; }
       if (pending && same(pending.data, remote.data)) {
         pending = null;
-        try {
-          this.storage.removeItem(BACKUP_KEY);
-          if (this.legacyRaw && this.legacyStorage?.getItem(BACKUP_KEY) === this.legacyRaw) this.legacyStorage.removeItem(BACKUP_KEY);
-          this.legacyRaw = null;
-        } catch {}
+        this.clearBackup();
       }
       this.baseline = structuredClone(remote);
       this.state = pending ? {revision: pending.revision, data: pending.data} : remote;
       this.dirty = !!pending; this.generation++;
       this.phase = pending ? pending.revision === remote.revision ? 'pending' : 'conflict' : remote.data ? 'saved' : 'empty';
       this.error = pending && pending.revision !== remote.revision ? '已保存内容有更新。本页已恢复待保存副本，请选择恢复方式。' : '';
-    } catch(e) { this.phase = 'load-failed'; this.error = e instanceof Error ? e.message : '读取失败，请重试'; }
+    } catch(e) { if (this.session.signal.aborted) return; this.phase = 'load-failed'; this.error = e instanceof Error ? e.message : '读取失败，请重试'; }
     this.emit();
   }
   edit(data: Data) {
@@ -174,12 +243,11 @@ export class Persistence {
       try {
         const baseline=structuredClone(this.baseline);
         const local=snapshot.data!;
-        if (baseline.data && same(local, baseline.data)) { this.dirty=false; try {this.storage.removeItem(BACKUP_KEY);if(this.legacyRaw && this.legacyStorage?.getItem(BACKUP_KEY)===this.legacyRaw)this.legacyStorage.removeItem(BACKUP_KEY);this.legacyRaw=null;} catch {} break; }
+        if (baseline.data && same(local, baseline.data)) { this.dirty=false; this.clearBackup(); break; }
         const patchable=baseline.data && same(config(baseline.data),config(local)) && same(baseline.data.quotes.map(q=>q.id),local.quotes.map(q=>q.id));
         const quote=patchable?local.quotes.find(q=>!same(q,baseline.data!.quotes.find(x=>x.id===q.id))):undefined;
         const previous=quote?baseline.data!.quotes.find(q=>q.id===quote.id)!:undefined;
         const r=await this.request(quote?`/api/quotes/${encodeURIComponent(quote.id)}`:'/api/state',{method:quote?'PATCH':'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(quote?{baseRevision:previous!.revision,quote}:{baseRevision:snapshot.revision,data:local})});
-        if(r.status===401 && typeof window!=='undefined')window.dispatchEvent(new Event('trade-kit-session-expired'));
         if(r.status===409){
           if(!quote && !glossaryRetried && await this.rebaseGlossary()) {
             glossaryRetried=true;
@@ -189,11 +257,12 @@ export class Persistence {
             customersRetried=true;
             continue;
           }
+          this.session.signal.throwIfAborted();
           this.phase='conflict';this.error='其他页面已保存更新。本页内容仍保留，未覆盖已保存内容。';this.backup();this.emit();return false;
         }
-        if(!r.ok){let detail='';try{detail=(await r.json()).error;}catch{}throw new Error(detail||'无法保存，请检查连接后重试');}
+        if(!r.ok){let detail='';try{detail=(await this.read(r)).error;}catch{}throw new Error(detail||'无法保存，请检查连接后重试');}
         if(quote) {
-          const saved=await r.json();if(saved.quote?.id!==quote.id || !Number.isSafeInteger(saved.workspaceRevision))throw new Error('报价保存结果无法确认');
+          const saved=await this.read(r);if(saved.quote?.id!==quote.id || !Number.isSafeInteger(saved.workspaceRevision))throw new Error('报价保存结果无法确认');
           // PATCH already returns the saved quote. Do not download every quote/image again.
           const nextBase=structuredClone(baseline);
           nextBase.data!.quotes=nextBase.data!.quotes.map(q=>q.id===quote.id?saved.quote:q);
@@ -205,21 +274,22 @@ export class Persistence {
           next.quotes=next.quotes.map(q=>q.id===quote.id && same(q,quote)?saved.quote:q);
           this.state={revision:nextBase.revision,data:next};this.dirty=!same(next,nextBase.data);
         } else {
-          const result=await r.json() as State;if(!Number.isSafeInteger(result.revision)||result.revision<=snapshot.revision||!result.data)throw new Error('保存结果无法确认，请重试');
+          const result=await this.read(r) as State;if(!Number.isSafeInteger(result.revision)||result.revision<=snapshot.revision||!result.data)throw new Error('保存结果无法确认，请重试');
           this.baseline=structuredClone(result);this.state={revision:result.revision,data:version===this.generation?result.data:this.state.data};this.dirty=version!==this.generation;
         }
         if (this.dirty) this.backup();
-        else { try { this.storage.removeItem(BACKUP_KEY); if(this.legacyRaw && this.legacyStorage?.getItem(BACKUP_KEY)===this.legacyRaw)this.legacyStorage.removeItem(BACKUP_KEY); this.legacyRaw=null; } catch { /* A stale backup triggers safe recovery on reload. */ } }
-      } catch(e) { this.phase = 'failed'; this.error = e instanceof Error ? e.message : '保存失败'; this.backup(); this.emit(); return false; }
+        else this.clearBackup();
+      } catch(e) { if (this.session.signal.aborted) return false; this.phase = 'failed'; this.error = e instanceof Error ? e.message : '保存失败'; this.backup(); this.emit(); return false; }
       finally { this.savingRequestInFlight = false; }
     }
+    if (this.session.signal.aborted) return false;
     this.phase = this.state.data ? 'saved' : 'empty'; this.error = ''; this.backupError = ''; this.emit(); return true;
   }
   private async rebaseGlossary() {
     if(!this.baseline.data || !this.state.data) return false;
     const response=await this.request('/api/state');
     if(!response.ok) return false;
-    const remote=await response.json() as State;
+    const remote=await this.read(response) as State;
     if(!remote.data || !Number.isSafeInteger(remote.revision) || remote.revision<=this.baseline.revision) return false;
     const base=splitGlossary(this.baseline.data), latest=splitGlossary(remote.data);
     const local=this.state.data;
@@ -234,7 +304,7 @@ export class Persistence {
     if(!this.baseline.data || !this.state.data) return false;
     const response=await this.request('/api/state');
     if(!response.ok) return false;
-    const remote=await response.json() as State;
+    const remote=await this.read(response) as State;
     if(!remote.data || !Number.isSafeInteger(remote.revision) || remote.revision<=this.baseline.revision) return false;
     parseData(JSON.stringify(remote.data));
     if(!hasOnlyAppendedCustomers(this.baseline.data,remote.data)) return false;
@@ -275,9 +345,8 @@ export class Persistence {
       if(this.loading) await this.loading;
       if(!this.canSyncExternal()) return false;
       const r=await this.request('/api/state');
-      if(r.status===401 && typeof window!=='undefined')window.dispatchEvent(new Event('trade-kit-session-expired'));
       if(!r.ok) return false;
-      const remote=await r.json() as State;
+      const remote=await this.read(r) as State;
       if(!remote.data || !Number.isSafeInteger(remote.revision) || remote.revision<=this.baseline.revision) return false;
       parseData(JSON.stringify(remote.data));
       if(!this.canSyncExternal()) return false;
@@ -302,21 +371,21 @@ export class Persistence {
     if (this.recovering || this.running) return false;
     this.recovering = true;
     try {
-      const r = await this.request('/api/state'); if(r.status===401 && typeof window!=='undefined')window.dispatchEvent(new Event('trade-kit-session-expired')); if (!r.ok) throw new Error('无法读取最新内容，请重试');
-      const remote = await r.json() as State; if (remote.data) parseData(JSON.stringify(remote.data));
+      const r = await this.request('/api/state'); if (!r.ok) throw new Error('无法读取最新内容，请重试');
+      const remote = await this.read(r) as State; if (remote.data) parseData(JSON.stringify(remote.data));
       if (!Number.isSafeInteger(remote.revision) || remote.revision < 0) throw new Error("无法确认最新保存内容");
       const local = this.state.data;
       // Archive the local copy before any explicit replacement.
       if (local) {
         this.recoveryBackup=structuredClone(this.state);
-        try { this.storage.setItem(`${BACKUP_KEY}-recovered`,encodeBackup(this.state)); this.recoveryInMemory=false; }
+        try { this.storage.setItem(`${this.backupKey}-recovered`,encodeBackup(this.state)); this.recoveryInMemory=false; }
         catch { this.recoveryInMemory=true; }
       }
-      try {this.storage.removeItem(BACKUP_KEY);if(this.legacyRaw && this.legacyStorage?.getItem(BACKUP_KEY)===this.legacyRaw)this.legacyStorage.removeItem(BACKUP_KEY);this.legacyRaw=null;} catch {}
+      this.clearBackup();
       this.baseline = structuredClone(remote); this.state = remote; this.generation++; this.dirty = false; this.phase = remote.data ? 'saved' : 'empty'; this.error = ''; this.backupError = '';
       if (keepCopies && local) { this.edit(remote.data ? mergeDrafts(remote.data, this.quotesOnly ? {...remote.data,quotes:local.quotes} : local, true) : mergeDrafts({...local,quotes:[],templates:[],templateVersions:[],templateDrafts:[]}, local, true)); return await this.flush(); }
       this.emit(); return true;
-    } catch(e) { this.error = e instanceof Error ? e.message : '恢复失败'; this.emit(); return false; }
+    } catch(e) { if (this.session.signal.aborted) return false; this.error = e instanceof Error ? e.message : '恢复失败'; this.emit(); return false; }
     finally { this.recovering = false; }
   }
 }
