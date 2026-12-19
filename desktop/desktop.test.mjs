@@ -15,8 +15,8 @@ import {
   registerHandlers, securePreferences, verifyPinnedCertificate, waOrigin, zaloLoginOrigin, zaloOrigin,
 } from './boundaries.mjs';
 import {loadConfig} from './config.mjs';
-import {chatClient, LocalQueue} from './local-queue.mjs';
-import {cachedBubbleEntries, DraftTranslateController, resolveDraftDebounceMs, resolveDraftTargetLang, start, syncSnapshot, translateActive} from './main.mjs';
+import {chatClient, LocalQueue, mediaHash} from './local-queue.mjs';
+import {cachedBubbleEntries, DraftTranslateController, findThread, resolveDraftDebounceMs, resolveDraftTargetLang, start, syncSnapshot, translateActive} from './main.mjs';
 import {fillActiveComposer, readWhatsApp, runWhatsApp} from './wa-adapter.mjs';
 import {runMeta} from './meta-adapter.mjs';
 import {runZalo} from './zalo-adapter.mjs';
@@ -45,6 +45,10 @@ test('config precedence and TLS restrictions', t => {
   assert.equal(defaults.tradeKitOrigin, 'https://paulzhou.xyz');
   assert.equal(defaults.autoTranslate, true);
   assert.equal(defaults.waZoom, 0.85);
+  assert.deepEqual(defaults.prewarmPlatforms, []);
+  assert.equal(defaults.backgroundProbe, false);
+  assert.deepEqual(loadConfig(['--prewarm-platforms=meta,zalo'], env).prewarmPlatforms, ['meta', 'zalo']);
+  assert.throws(() => loadConfig(['--meta-observe-ms=Infinity'], env));
   assert.equal(defaults.sendTranslate, true);
   mkdirSync(join(dir, 'TradeKitDesktop'));
   writeFileSync(join(dir, 'TradeKitDesktop', 'config.json'), '\uFEFF' + JSON.stringify({
@@ -1967,13 +1971,14 @@ test('desktop keeps live view on transient /api/session failures and restores la
   assert.equal(views[2].visible, false);
 });
 
-test('desktop lazily retains both platforms, scopes slots and checks inactive Zalo sends on close', async t => {
+async function switchingFixture(t, overrides = {}) {
   const handlers = {}, sessions = new Map(), views = [], prompts = [], events = [], registrations = [];
-  const root = temp(t);
+  const root = temp(t, () => win.emit('closed'));
   const slotFile = join(root, 'slots.json');
   writeFileSync(slotFile, '["primary"]');
   const originPage = session => Object.assign(new EventEmitter(), {
     session, setWindowOpenHandler() {}, isDestroyed: () => false, isFocused: () => false,
+    getURL() { return this.mainFrame.url; },
     async loadURL(url) { this.mainFrame.url = url; }, setZoomFactor(value) { this.zoom = value; },
     close() { this.closed = true; this.emit('destroyed'); },
   });
@@ -1988,6 +1993,10 @@ test('desktop lazily retains both platforms, scopes slots and checks inactive Za
       setDisplayMediaRequestHandler() {}, setCertificateVerifyProc() {}, setProxy() {}, getUserAgent: () => '',
       webRequest: {onBeforeRequest() {}},
       async fetch(url, {body}) {
+        if (overrides.fetch) {
+          const result = await overrides.fetch(url);
+          if (result) return result;
+        }
         if (url.endsWith('/api/session')) return Response.json(signedIn);
         if (url.includes('/accounts?platform=')) return Response.json({accounts: [account]});
         if (url.endsWith('/register')) {
@@ -2002,9 +2011,11 @@ test('desktop lazily retains both platforms, scopes slots and checks inactive Za
   }};
   function WebContentsView({webPreferences}) {
     const ses = webPreferences.session;
-    const fixture = ses.partition.startsWith('persist:zalo-') ? zaloFixture() : liveFixture();
+    const fixture = ses.partition.startsWith('persist:zalo-') ? zaloFixture()
+      : ses.partition.startsWith('persist:meta-') ? metaFixture() : liveFixture();
     const page = Object.assign(originPage(ses), fixture.page);
-    const view = {fixture, webContents: page, setBounds(rect) { this.rect = rect; }, setVisible(on) { this.visible = on; }};
+    const visibility = [];
+    const view = {fixture, webContents: page, visibility, setBounds(rect) { this.rect = rect; }, setVisible(on) { visibility.push(on); this.visible = on; }};
     views.push(view);
     return view;
   }
@@ -2012,10 +2023,14 @@ test('desktop lazily retains both platforms, scopes slots and checks inactive Za
     app: {async whenReady() {}, getPath: () => root, quit() {}},
     dialog: {async showMessageBox(_win, prompt) { prompts.push(prompt); return {response: 0}; }},
     ipcMain: {handle: (name, handler) => handlers[name] = handler},
-  }, loadConfig([], {LOCALAPPDATA: root, TRADEKIT_SERVER_URL: origin}));
-  t.after(() => win.emit('closed'));
+  }, {...loadConfig([], {LOCALAPPDATA: root, TRADEKIT_SERVER_URL: origin}), ...overrides.config});
   const ipc = (name, value) => handlers['tk:' + name]({sender: shell, senderFrame: shell.mainFrame}, value);
   const layout = platform => ipc('setWhatsAppLayout', {platform, visible: true, bounds: {x: 2, y: 1, width: 400, height: 400}});
+  return {root, slotFile, views, events, registrations, prompts, win, ipc, layout};
+}
+
+test('desktop lazily retains both platforms, scopes slots and checks inactive Zalo sends on close', async t => {
+  const {root, slotFile, views, events, registrations, prompts, win, ipc, layout} = await switchingFixture(t);
   assert.equal(views.length, 0);
   await layout('whatsapp');
   assert.equal(views.length, 1);
@@ -2060,6 +2075,13 @@ test('desktop lazily retains both platforms, scopes slots and checks inactive Za
   await ipc('switchPlatform', 'zalo');
   assert.equal(views.length, 2);
   assert.equal(events.filter(([name]) => name === 'tk:status').at(-1)[1].platform, 'zalo');
+  const back = ipc('getStatus');
+  assert.equal(back.activeChat.platform, 'zalo');
+  assert.equal(back.activeChat.switchSeq, back.switchSeq);
+  assert.equal(back.activeChat.slot, 'primary');
+  assert.equal(back.activeChat.generation, back.generation);
+  win.emit('minimize');
+  assert.equal(zalo.fixture.blur, 3);
   const another = await ipc('addSlot');
   assert.equal(another.slots.length, 2);
   assert.equal(zalo.webContents.closed, true);
@@ -2095,6 +2117,7 @@ async function pollingFixture(t) {
       calls.push({path, body: body && JSON.parse(body)});
       if (path === 'register') return f.offline ? Response.json({error: 'offline'}, {status: 503}) : Response.json({account});
       if (path === 'sync') return Response.json({mediaIds: []});
+      if (path === 'lookup') return Response.json({}, {status: 404});
       if (path === 'threads') return Response.json({threads: [{id: 'thread', waAccountId: account.id, peerJid}]});
       if (path === 'messages') return Response.json({messages: [{...message, threadId: 'thread', direction: 'in', id: 'm'}]});
       if (path === 'translate' && calls.at(-1).body?.mode === 'draft' && f.translate) return f.translate();
@@ -2129,7 +2152,7 @@ async function pollingFixture(t) {
   await advance(0);
   await advance(500);
   calls.length = 0;
-  return {f, page, calls, advance, ipc, retry: () => f.bubble.find(el => el.className === 'tk-inline-tr-retry').click()};
+  return {f, win, page, calls, advance, ipc, retry: () => f.bubble.find(el => el.className === 'tk-inline-tr-retry').click()};
 }
 
 test('slot switching cannot discard the queue when the page status check fails', async t => {
@@ -3010,6 +3033,7 @@ test('Meta main process isolates slot files, remembers safe pages, tracks naviga
           registrations.push(data);
           return Response.json({account: {...account, ...data}});
         }
+        if (path === 'lookup') return Response.json({thread: {id: 'thread', detectedLang: 'en'}});
         if (path === 'threads') return Response.json({threads: [{id: 'thread', waAccountId: account.id, peerJid: metaPeer}]});
         throw new Error('Unexpected request ' + path);
       },
@@ -3047,11 +3071,14 @@ test('Meta main process isolates slot files, remembers safe pages, tracks naviga
   assert.equal(ipc('getStatus').platform, 'whatsapp');
   await assert.rejects(ipc('switchPlatform', 'invalid'), /平台无效/);
   await assert.rejects(ipc('navigateHistory', 'invalid'), /方向/);
-  const waSlot = (await ipc('addSlot')).slot;
+  const waStatus = await ipc('addSlot');
+  const waSlot = waStatus.slot;
   assert.deepEqual(read('slots.json'), ['primary', waSlot]);
   const status = await ipc('switchPlatform', 'meta');
   assert.equal(status.slot, 'primary');
   assert.equal(status.platform, 'meta');
+  assert.ok(status.switchSeq > waStatus.switchSeq);
+  assert.equal(status.activeChat, null);
   assert.equal(page.loaded, metaEntryUrl);
   assert.equal(page.session.key, 'persist:meta-' + ownerDir + '-primary');
   assert.equal(await ipc('switchPlatform', 'meta'), status);
@@ -3114,4 +3141,401 @@ test('Meta main process isolates slot files, remembers safe pages, tracks naviga
   await flushMeta();
   assert.equal(prompts.length, 1);
   assert.equal(win.closed, undefined);
+});
+
+test('queue separates metadata, canonical ids and bounded UTF-8 batches', async t => {
+  const q = new LocalQueue(temp(t, () => q.close()), origin, 'primary', waJid);
+  const messages = Array.from({length: 401}, (_, i) => ({
+    ...message, externalMsgId: undefined, canonicalKey: message.sentAt + ':' + i,
+  }));
+  q.enqueue({...snapshot, messages});
+  const renamed = {threads: [{peerJid, peerName: 'Minh', unread: 9}], messages};
+  q.enqueue(renamed);
+  q.enqueue(renamed);
+  q.enqueue({...snapshot, messages: ['a', 'b'].map(externalMsgId => ({
+    ...message, externalMsgId, bodyText: '语'.repeat(320000),
+  }))});
+  const batches = [];
+  await q.replay(account, async (path, batch) => {
+    assert.equal(path, 'sync');
+    assert.ok(Buffer.byteLength(JSON.stringify(batch)) <= 1_900_000);
+    batches.push(batch);
+    return {mediaIds: []};
+  });
+  assert.deepEqual(batches.map(b => b.messages.length), [200, 200, 1, 0, 1, 1]);
+  assert.deepEqual(batches[3].threads, renamed.threads);
+  assert.deepEqual(batches.flatMap(b => b.messages.map(m => m.canonicalKey)).filter(Boolean), messages.map(m => m.canonicalKey));
+});
+
+test('queue quarantines permanent batches, yields while hashing and commits upload before unlink', async t => {
+  const q = new LocalQueue(temp(t, () => q.close()), origin, 'primary', waJid);
+  for (const id of ['bad', 'big', 'ok']) q.enqueue({...snapshot, messages: [{...message, externalMsgId: id}]});
+  const media = [{filename: 'img', sizeBytes: 4}];
+  q.enqueue({...snapshot, messages: ['broken', 'good'].map(externalMsgId => ({...message, externalMsgId, media}))});
+  let yielded = false;
+  setImmediate(() => { yielded = true; });
+  await q.cacheMedia(async src => Buffer.alloc(3 * 1024 * 1024, src.externalMsgId === 'broken' ? 1 : 2));
+  assert.ok(yielded);
+  const files = q.db.prepare('SELECT local_path FROM queued_media ORDER BY id').all();
+  const calls = [];
+  const request = async (path, data, sha256) => {
+    if (path === 'sync') {
+      const id = data.messages[0].externalMsgId;
+      calls.push(id);
+      if (id === 'bad' || id === 'big') throw Object.assign(new Error(id), {status: id === 'bad' ? 400 : 413});
+      return {mediaIds: id === 'ok' ? [] : ['broken', 'good']};
+    }
+    if (path === 'media/check') return {exists: false};
+    calls.push(path);
+    if (path === 'media/broken') throw new Error('upload failed');
+    return {media: {id: 'good', status: 'uploaded', sha256}};
+  };
+  q.db.exec("CREATE TRIGGER interrupt BEFORE DELETE ON queued_media WHEN OLD.media_id='good' BEGIN SELECT RAISE(FAIL,'interrupt'); END");
+  await assert.rejects(q.replay(account, request), /upload failed/);
+  assert.deepEqual(calls, ['bad', 'big', 'ok', 'broken', 'media/broken', 'media/good']);
+  assert.ok(readFileSync(files[1].local_path).length);
+  q.db.exec('DROP TRIGGER interrupt');
+  for (let i = 1; i < 5; i++) await assert.rejects(q.replay(account, request), /upload failed/);
+  await q.replay(account, assert.fail);
+  assert.equal(q.db.prepare("SELECT count(*) n FROM queued_sync_batches WHERE status='quarantined'").get().n, 2);
+  const row = q.db.prepare('SELECT * FROM queued_media').get();
+  assert.equal(row.status, 'quarantined');
+  assert.match(row.last_error, /upload failed/);
+  assert.ok(readFileSync(row.local_path).length);
+  assert.throws(() => readFileSync(files[1].local_path), {code: 'ENOENT'});
+  assert.ok(q.hasQuarantined());
+  q.retryQuarantined();
+  assert.equal(q.hasQuarantined(), false);
+  assert.equal(q.counts().pendingQueue, 2);
+  assert.equal(q.counts().pendingMedia, 1);
+});
+
+test('Meta missing or overdue receipts require one explicit disposition and never resend', async () => {
+  for (const timeout of [false, true]) {
+    const f = metaFixture();
+    let now = 1000;
+    f.context.Date = {now: () => now};
+    await f.peek();
+    f.box.innerText = '报价';
+    assert.ok(f.event('keydown'));
+    const [job] = (await f.peek()).outgoing;
+    await f.result(job, 'Quote');
+    await flushMeta();
+    if (timeout) f.modules.ReQL.toArrayAsync = () => new Promise(() => {});
+    for (let i = 0; i < 3; i++) {
+      await f.peek();
+      await flushMeta();
+      now += 301;
+    }
+    if (timeout) now += 60000;
+    await f.peek();
+    await flushMeta();
+    assert.match(f.body.textContent, /未收到 Meta 发送回执，请到会话中核对发送结果/);
+    assert.doesNotMatch(f.body.textContent, /重试/);
+    assert.equal(await f.run('hasOutgoing'), true);
+    f.body.find(n => n.textContent === '删除').events.click({isTrusted: true});
+    await f.peek();
+    assert.equal(await f.run('hasOutgoing'), false);
+    assert.equal(f.sent.length, 1);
+  }
+});
+
+test('desktop thread lookup uses scoped query once, falls back only for 404 and caches exact peers', async () => {
+  const cache = new Map();
+  const thread = {id: 'precise', detectedLang: 'vi'};
+  const calls = [];
+  const lookup = async path => {
+    calls.push(path);
+    return {thread};
+  };
+  assert.equal(await findThread(lookup, 'a&1', 'meta:1+2', cache), thread);
+  assert.deepEqual(calls, ['threads/lookup?accountId=a%261&peerJid=meta%3A1%2B2']);
+  assert.deepEqual(cache.get('meta:1+2'), thread);
+  assert.equal(await findThread(async () => ({thread: null}), account.id, peerJid), null);
+  const paths = [];
+  const match = await findThread(async path => {
+    paths.push(path);
+    if (path.startsWith('threads/lookup')) throw Object.assign(new Error('legacy'), {status: 404});
+    const hasMore = path.endsWith('offset=0');
+    return {hasMore, threads: [{...thread, waAccountId: hasMore ? 'other' : account.id, peerJid}]};
+  }, account.id, peerJid, cache);
+  assert.equal(match.waAccountId, account.id);
+  assert.equal(paths.length, 3);
+  assert.match(paths[2], /limit=200&offset=200$/);
+  await assert.rejects(findThread(async () => { throw Object.assign(new Error('offline'), {status: 503}); }, 'a', 'b'), /offline/);
+});
+
+test('large SHA-256 yields to the event loop between chunks', async () => {
+  const bytes = Buffer.alloc(2500000, 12);
+  let resumed = false;
+  setImmediate(() => { resumed = true; });
+  assert.equal(await mediaHash(bytes), createHash('sha256').update(bytes).digest('hex'));
+  assert.equal(resumed, true);
+});
+
+test('delayed prewarm shares creation with a click, never activates itself and rejects foreign bindings', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const gate = Promise.withResolvers();
+  let checks = 0;
+  const {root, views, layout, ipc, events} = await switchingFixture(t, {
+    config: {prewarmPlatforms: ['zalo', 'meta'], prewarmDelayMs: 50},
+    fetch(url) {
+      if (url.endsWith('accounts?platform=zalo')) {
+        checks++;
+        return gate.promise;
+      }
+      if (url.endsWith('accounts?platform=meta')) return Response.json({accounts: [{...account, memberId: 'foreign'}]});
+    },
+  });
+  assert.equal(views.length, 0);
+  await layout('whatsapp');
+  for (const p of ['zalo', 'meta']) writeFileSync(join(root, ownerDir, p + '-primary.account'), account.id);
+  const advance = async ms => {
+    t.mock.timers.tick(ms);
+    await flushMeta();
+  };
+  await advance(49);
+  assert.equal(checks, 0);
+  await advance(1);
+  assert.equal(checks, 1);
+  const click = ipc('switchPlatform', 'zalo');
+  await advance(0);
+  assert.equal(views.length, 1);
+  assert.equal(ipc('getStatus').platform, 'whatsapp');
+  assert.equal(checks, 1);
+  gate.resolve(Response.json({accounts: [account]}));
+  const status = await click;
+  assert.equal(status.platform, 'zalo');
+  assert.equal(views.length, 2);
+  assert.deepEqual(views[1].visibility, [false, true]);
+  await advance(50);
+  assert.equal(views.length, 2);
+  assert.equal(ipc('getStatus'), status);
+  assert.equal(events.filter(([c]) => c === 'tk:status').length, 2);
+});
+
+test('background views only probe once at a time and never bootstrap Meta, peek or drain sends', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const {root, views, layout, ipc, registrations} = await switchingFixture(t, {
+    config: {prewarmPlatforms: ['meta'], prewarmDelayMs: 20, backgroundProbe: true, probeIntervalMs: 50},
+  });
+  await layout('whatsapp');
+  writeFileSync(join(root, ownerDir, 'meta-primary.account'), account.id);
+  const advance = async ms => {
+    t.mock.timers.tick(ms);
+    await flushMeta();
+  };
+  await advance(20);
+  assert.equal(views.length, 2);
+  assert.deepEqual(views[1].visibility, [false]);
+  assert.equal(ipc('getStatus').platform, 'whatsapp');
+  assert.equal(views[0].visible, true);
+  const {webContents: page, fixture} = views[1];
+  page.emit('did-finish-load');
+  const gate = Promise.withResolvers();
+  const scripts = [];
+  page.mainFrame.executeJavaScript = script => {
+    scripts.push(script);
+    return gate.promise;
+  };
+  await advance(30);
+  await advance(100);
+  assert.equal(scripts.length, 1);
+  assert.doesNotMatch(scripts[0], /bootMetaPage|peekMeta|checkMetaTransport|installMetaWatcher|readMeta|location.replace/);
+  assert.equal(registrations.length, 0);
+  assert.equal(fixture.calls.length, 0);
+  const meta = await ipc('switchPlatform', 'meta');
+  assert.equal(meta.platform, 'meta');
+  assert.ok(meta.switchSeq > 1);
+  gate.resolve({waState: 'ready', waJid: 'untrusted'});
+  await advance(0);
+  assert.equal(ipc('getStatus').waJid, '');
+  assert.equal(views.length, 2);
+});
+
+test('stale running sync finishes after reset without removing the rebuilt slot', async t => {
+  const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  let delay = true;
+  const {views, ipc, layout} = await switchingFixture(t, {
+    fetch(url) {
+      if (delay && url.endsWith('/register')) {
+        started.resolve();
+        return pending.promise;
+      }
+    },
+  });
+  await layout('whatsapp');
+  const old = ipc('refreshSync');
+  await started.promise;
+  const seq = ipc('getStatus').switchSeq;
+  ipc('resetSession');
+  assert.ok(views[0].webContents.closed);
+  delay = false;
+  await layout('whatsapp');
+  const rebuilt = ipc('getStatus');
+  assert.ok(rebuilt.switchSeq > seq);
+  pending.resolve(Response.json({account}));
+  await assert.rejects(old, /登录已变更/);
+  assert.equal((await ipc('switchPlatform', 'whatsapp')).switchSeq, rebuilt.switchSeq);
+  assert.equal(views.length, 2);
+  assert.equal(views[1].visible, true);
+  assert.equal((await ipc('refreshSync')).waState, 'ready');
+});
+
+test('platform probes leave drafts and redirects alone, Meta observes reconnect and disables background repair', async () => {
+  const wa = liveFixture();
+  const probe = await runWhatsApp(wa.page, 'probe');
+  assert.equal(probe.waJid, waJid);
+  assert.ok(!('composerText' in probe));
+  const zalo = zaloFixture();
+  await zalo.peek();
+  assert.equal((await zalo.run('probe')).waJid, zalo.waJid);
+  const home = metaFixture('/latest/business_home?nav_ref=bm_home_redirect&business_id=123');
+  await home.run('probe');
+  await home.run('boot', {background: true});
+  await home.run('peek', {background: true});
+  assert.deepEqual(home.calls, []);
+  const f = metaFixture();
+  let now = 100;
+  f.context.Date = {now: () => now};
+  await f.peek();
+  const next = {...f.db};
+  f.modules.LSBizInboxDbSingleton.getDB = () => next;
+  f.ref.reconnectHandler = () => {};
+  await f.run('peek', {observeMs: 900});
+  now += 899;
+  await f.run('peek', {observeMs: 900});
+  now++;
+  await f.run('peek', {background: true});
+  assert.ok(!f.calls.includes('reload'));
+  await f.run('peek', {observeMs: 900});
+  assert.equal(f.calls.filter(value => value === 'reload').length, 1);
+});
+
+test('a revoked binding between hidden prewarm and activation cannot expose its view', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  let memberId = owner.memberId;
+  const {root, views, layout, ipc} = await switchingFixture(t, {
+    config: {prewarmPlatforms: ['zalo'], prewarmDelayMs: 5},
+    fetch(url) {
+      if (url.endsWith('accounts?platform=zalo')) return Response.json({accounts: [{...account, memberId}]});
+    },
+  });
+  await layout('whatsapp');
+  writeFileSync(join(root, ownerDir, 'zalo-primary.account'), account.id);
+  t.mock.timers.tick(5);
+  await flushMeta();
+  assert.equal(views.length, 2);
+  memberId = 'other';
+  await assert.rejects(ipc('switchPlatform', 'zalo'), /已转派/);
+  assert.ok(!views[1].visibility.includes(true));
+  assert.equal(ipc('getStatus').waState, 'idle');
+});
+
+test('legacy queue migration preserves pending payloads and quarantines missing media until explicit retry', async t => {
+  const root = temp(t, () => q.close());
+  let q = new LocalQueue(root, owner, 'primary', waJid);
+  const source = {...message, media: [{filename: 'lost.bin', sizeBytes: 4}]};
+  const input = {...snapshot, messages: [source]};
+  q.enqueue(input);
+  q.db.exec(`ALTER TABLE queued_sync_batches DROP COLUMN status;
+    ALTER TABLE queued_media DROP COLUMN last_error;
+    DROP TABLE seen_threads`);
+  q.db.prepare('UPDATE seen_messages SET signature=?').run(
+    createHash('sha256').update(JSON.stringify([source, input.threads[0]])).digest('hex'));
+  q.close();
+  q = new LocalQueue(root, owner, 'primary', waJid);
+  q.enqueue(input);
+  const batches = q.db.prepare('SELECT payload_json FROM queued_sync_batches ORDER BY id').all();
+  assert.deepEqual(batches.flatMap(row => JSON.parse(row.payload_json).messages), [source]);
+  await q.cacheMedia(async () => Buffer.from('test'));
+  rmSync(q.db.prepare('SELECT local_path FROM queued_media').get().local_path);
+  const request = async (path, data, sha256) => {
+    if (path === 'sync') return {mediaIds: data.messages.length ? ['lost'] : []};
+    if (path === 'media/check') return {exists: false};
+    assert.equal(path, 'media/lost');
+    return {media: {id: 'lost', status: 'uploaded', sha256}};
+  };
+  await assert.rejects(q.replay(account, request), {code: 'ENOENT'});
+  assert.equal(q.db.prepare('SELECT local_path FROM queued_media').get().local_path, null);
+  for (let i = 0; i < 4; i++) await q.cacheMedia(async () => { throw new Error('source unavailable'); });
+  assert.ok(q.hasQuarantined());
+  q.enqueue({...snapshot, messages: [{...message, externalMsgId: 'new'}]});
+  await q.replay(account, async () => ({mediaIds: []}));
+  assert.equal(q.counts().pendingQueue, 0);
+  q.retryQuarantined();
+  await q.cacheMedia(async () => Buffer.from('test'));
+  await q.replay(account, request);
+  assert.equal(q.hasQuarantined(), false);
+  assert.equal(q.counts().pendingMedia, 0);
+});
+
+test('suspended or obscured current view never peeks drafts or initiates an outgoing job', async t => {
+  const {win, page, advance, ipc} = await pollingFixture(t);
+  const execute = page.mainFrame.executeJavaScript;
+  let peeks = 0;
+  page.mainFrame.executeJavaScript = async script => {
+    if (script.includes('w.peek(')) peeks++;
+    return execute(script);
+  };
+  win.emit('minimize');
+  await advance(15000);
+  await ipc('setSendTranslateConfig', {enabled: true, tone: 'formal', targetLang: 'en'});
+  assert.equal(peeks, 0);
+  win.emit('restore');
+  await advance(100);
+  assert.ok(peeks > 0);
+  win.emit('blur');
+  const before = peeks;
+  await advance(11000);
+  assert.equal(peeks, before);
+  await ipc('setWhatsAppLayout', {visible: false, bounds: null});
+  win.emit('focus');
+  await advance(11000);
+  assert.equal(peeks, before);
+});
+
+test('blurred or minimized current view continues read-only sync without peeking drafts and keeps Zalo blur guard', async t => {
+  const {f, win, page, calls, advance} = await pollingFixture(t);
+  let focused = true;
+  let minimized = false;
+  win.isFocused = () => focused;
+  win.isMinimized = () => minimized;
+  const execute = page.mainFrame.executeJavaScript;
+  let peeks = 0;
+  page.mainFrame.executeJavaScript = async script => {
+    if (script.includes('w.peek(')) peeks++;
+    return execute(script);
+  };
+  const syncedIds = () => calls.filter(c => c.path === 'sync').flatMap(c => c.body.messages.map(m => m.externalMsgId));
+
+  focused = false;
+  win.emit('blur');
+  f.target.msgs._models.push({id: {id: 'M2', fromMe: false, remote: peerJid}, type: 'chat', body: 'hi while blurred', t: 1700000010});
+  for (let i = 0; i < 40 && !syncedIds().includes('M2'); i++) await advance(350);
+  assert.ok(syncedIds().includes('M2'));
+  assert.equal(peeks, 0);
+
+  minimized = true;
+  win.emit('minimize');
+  f.target.msgs._models.push({id: {id: 'M3', fromMe: false, remote: peerJid}, type: 'chat', body: 'hi while minimized', t: 1700000020});
+  for (let i = 0; i < 12 && !syncedIds().includes('M3'); i++) await advance(1500);
+  assert.ok(syncedIds().includes('M3'));
+  assert.equal(peeks, 0);
+
+  const z = await switchingFixture(t);
+  await z.ipc('switchPlatform', 'zalo');
+  await z.layout('zalo');
+  const zalo = z.views[0];
+  const blurBefore = zalo.fixture.blur;
+  z.win.emit('minimize');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(zalo.fixture.blur > blurBefore);
+  z.win.emit('restore');
+  await new Promise(resolve => setImmediate(resolve));
+  const blurAfterRestore = zalo.fixture.blur;
+  z.win.emit('blur');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(zalo.fixture.blur > blurAfterRestore);
 });

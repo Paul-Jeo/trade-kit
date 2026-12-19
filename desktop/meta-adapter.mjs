@@ -5,11 +5,11 @@ function stateForPage() {
   return window[Symbol.for('TradeKit.meta.v1')];
 }
 
-export function bootMetaPage() {
+export function bootMetaPage(background = false) {
   if (stateForPage()) return;
   const state = window[Symbol.for('TradeKit.meta.v1')] = {
     setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window),
-    retranslateQueue: [], names: new Map(), syncRevision: 0,
+    retranslateQueue: [], names: new Map(), syncRevision: 0, background,
   };
   const original = window.open;
   window.open = function (url, target) {
@@ -17,7 +17,7 @@ export function bootMetaPage() {
     if (/^_(self|top|parent)$/i.test(String(target || '')) || value.startsWith(metaLoginPopupPrefix)) {
       return original.apply(window, arguments);
     }
-    if (!value) return null;
+    if (!value || document.hidden || state.background) return null;
     try {
       const u = new URL(value, location.href);
       if (u.protocol === 'https:' && !u.username && !u.password && !u.port && /(^|\.)(facebook|messenger)\.com$/.test(u.hostname)) {
@@ -32,12 +32,12 @@ export function bootMetaPage() {
       window.sessionStorage.removeItem('tk-meta-transport-reload');
     }
   } catch {}
-  redirectMetaBusinessHome();
+  if (!background) redirectMetaBusinessHome();
   state.wait = ms => new Promise(resolve => state.setTimeout(resolve, ms));
 }
 
 function redirectMetaBusinessHome() {
-  if (location.hostname !== 'business.facebook.com' || !location.pathname.startsWith('/latest/business_home')) return;
+  if (document.hidden || location.hostname !== 'business.facebook.com' || !location.pathname.startsWith('/latest/business_home')) return;
   const query = new URLSearchParams(location.search);
   const id = query.get('business_id');
   if (query.get('nav_ref') === 'bm_home_redirect' && id) {
@@ -392,14 +392,15 @@ export async function fillMetaComposer(input) {
   return await writeVerified(box, text, matches, '') ? {ok: true} : {ok: false, reason: '无法填入，请检查当前会话'};
 }
 
-export function checkMetaTransport(state, current) {
-  if (!current || !moduleFinished('LSStreamGroupRef')) return;
+export function checkMetaTransport(state, current, {background, observeMs = 250, cooldownMs = 15000} = {}) {
+  if (background || document.hidden || !current || !moduleFinished('LSStreamGroupRef')) return;
   const ref = window.require('LSStreamGroupRef').streamGroupRef;
   if (!ref) return;
   const {currentStreamGroupId: groupId, reconnectHandler} = ref;
   const key = 'tk-meta-transport-reload';
   if (state.lastDb && state.lastDb !== current.db) {
     state.transportRepairPending = state.transportBaseline;
+    state.transportChangedAt = Date.now();
     try {
       if (window.sessionStorage.getItem(key) !== current.pageId) window.sessionStorage.removeItem(key);
     } catch {}
@@ -407,7 +408,8 @@ export function checkMetaTransport(state, current) {
   state.lastDb = current.db;
   const pending = state.transportRepairPending;
   if (pending && groupId === pending.groupId) {
-    if (!reconnectHandler || reconnectHandler === pending.reconnectHandler) return;
+    if (Date.now() - state.transportChangedAt < observeMs || Date.now() < state.transportCooldownUntil
+      || !reconnectHandler || reconnectHandler === pending.reconnectHandler) return;
     if (state.outbox?.hasOutgoing()) return;
     for (const box of document.querySelectorAll('[role="textbox"]')) {
       if (box.__lexicalEditor && (readMetaComposerText(box) || metaComposerState(box).props?.attachments.length)) return;
@@ -415,6 +417,7 @@ export function checkMetaTransport(state, current) {
     try {
       if (window.sessionStorage.getItem(key) !== current.pageId) {
         window.sessionStorage.setItem(key, current.pageId);
+        state.transportCooldownUntil = Date.now() + cooldownMs;
         location.reload();
       }
     } catch {}
@@ -714,7 +717,7 @@ export function installMetaWatcher(state) {
   }
 }
 
-function peekMeta(state) {
+function peekMeta(state, options) {
   redirectMetaBusinessHome();
   const ctx = metaContext();
   const activeChat = readActiveChat(ctx);
@@ -722,7 +725,7 @@ function peekMeta(state) {
   const composerText = state.observeDraft?.(box, activeChat || {waJid: ctx.waJid, peerJid: ''}) || '';
   positionPreview(state, box);
   const current = ctx.waState === 'ready' && currentPageDb(ctx.pageId);
-  checkMetaTransport(state, current);
+  checkMetaTransport(state, current, options);
   if (state.pageId !== ctx.pageId || state.accountName !== ctx.accountName || state.db !== current?.db) {
     state.syncRevision++;
     Object.assign(state, {pageId: ctx.pageId, accountName: ctx.accountName, db: current?.db});
@@ -747,6 +750,7 @@ function peekMeta(state) {
 
 function runAction(action, data) {
   const state = stateForPage();
+  if (action === 'peek' || action === 'boot') state.background = !!data?.background;
   if (data?.sendConfig) {
     const {enabled, targetLang, tone} = data.sendConfig;
     if (state.config && (enabled !== state.config.enabled || targetLang !== state.config.targetLang || tone !== state.config.tone)) {
@@ -758,7 +762,7 @@ function runAction(action, data) {
   if (location.hostname === 'business.facebook.com') installMetaWatcher(state);
   switch (action) {
     case 'boot': return metaContext();
-    case 'peek': return peekMeta(state);
+    case 'peek': return peekMeta(state, data);
     case 'read': return readMeta();
     case 'media': return readMeta(data);
     case 'fill': return fillMetaComposer(data);
@@ -785,6 +789,11 @@ export async function runMeta(page, action, data) {
   const frame = page.mainFrame;
   if (page.isDestroyed() || !isMetaMainFrameUrl(frame.url)) throw new Error('Meta Business 尚未就绪');
   const origin = new URL(frame.url).origin;
+  if (action === 'probe' || (action === 'peek' && data?.background)) {
+    const probe = [stateForPage, reactProperty, readCurrentPage, metaConnectionState, metaContext].join('\n');
+    return frame.executeJavaScript('location.origin === ' + JSON.stringify(origin) + ' ? (() => {' + probe
+      + '\nconst {waState, waJid, pageId} = metaContext(); return {waState, waJid, pageId, syncRevision: stateForPage()?.syncRevision};})() : null', false);
+  }
   if (origin !== metaOrigin && !['boot', 'read', 'peek', 'hasOutgoing'].includes(action)) throw new Error('请先登录 Meta Business');
   const guard = 'location.origin === ' + JSON.stringify(origin);
   const args = '(' + JSON.stringify(action) + ',' + JSON.stringify(data) + ')';
@@ -794,7 +803,7 @@ export async function runMeta(page, action, data) {
     if (result !== '__tk_meta_boot__') return result;
   }
   const boot = 'const metaLoginPopupPrefix = ' + JSON.stringify(metaLoginPopupPrefix) + ';\n' + helpers
-    + '\nbootMetaPage(); stateForPage().run = runAction; return runAction' + args;
+    + '\nbootMetaPage(' + Boolean(data?.background || action !== 'boot' && action !== 'peek') + '); stateForPage().run = runAction; return runAction' + args;
   const result = await frame.executeJavaScript(guard + ' ? (() => {' + boot + '})() : null', false);
   watchInstalled.add(frame);
   return result;
