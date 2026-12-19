@@ -1,38 +1,64 @@
 import Fastify from "fastify";
 import middie from "@fastify/middie";
 import staticFiles from "@fastify/static";
-import { resolve } from "node:path";
+import { relative, resolve, sep } from "node:path";
 import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { apiModules } from "./api-registry.ts";
 import { store } from "./store.ts";
 
+const fingerprint = /^assets\/[^/]+-[A-Za-z0-9_-]{8}\.(?:m?js|css|woff2?|ttf|svg|png|jpe?g|webp|ico)$/;
+
 export async function createApi() {
   const app = Fastify({ logger: false, bodyLimit: 80 * 1024 * 1024 });
   await app.register(middie);
+  app.use("/api", (_req, res, next) => {
+    // Connect handlers finish the raw response before Fastify's reply hooks.
+    const setHeader = res.setHeader.bind(res);
+    res.setHeader = (name, value) => {
+      if (name.toLowerCase() === "cache-control" && value === "no-store" && res.statusCode !== 404)
+        return setHeader(name, "private, no-store");
+      return setHeader(name, value);
+    };
+    next();
+  });
   for (const api of apiModules) app.use(api.middleware());
-  app.all("/api/*", async (_req, reply) =>
-    reply.code(404).send({ error: "API 不存在" }),
-  );
-  app.all("/api", async (_req, reply) =>
-    reply.code(404).send({ error: "API 不存在" }),
-  );
+  for (const path of ["/api", "/api/*"])
+    app.all(path, async (_req, reply) =>
+      reply.code(404).header("Cache-Control", "no-store").send({ error: "API 不存在" }),
+    );
   const root = resolve("dist");
-  if (existsSync(resolve(root, "index.html"))) {
-    await app.register(staticFiles, { root, index: false });
-    app.setNotFoundHandler((request, reply) => {
-      if (request.url.split("?")[0].startsWith("/api"))
-        return reply.code(404).send({ error: "API 不存在" });
-      if (
-        request.method === "GET" &&
-        request.headers.accept?.includes("text/html") &&
-        !request.url.split("?")[0].includes(".")
-      )
-        return reply.sendFile("index.html");
-      return reply.code(404).send({ error: "文件不存在" });
+  const built = existsSync(resolve(root, "index.html"));
+  if (built) {
+    await app.register(staticFiles, {
+      root,
+      index: false,
+      cacheControl: false,
+      setHeaders(reply, filePath) {
+        const file = relative(root, filePath).split(sep).join("/");
+        if (!reply.hasHeader("Cache-Control"))
+          reply.header("Cache-Control", fingerprint.test(file)
+            ? "public, max-age=31536000, immutable" : "no-cache");
+      },
     });
     app.get("/", (_req, reply) => reply.sendFile("index.html"));
   }
+  app.setNotFoundHandler((request, reply) => {
+    const path = request.url.split("?")[0];
+    if (
+      built &&
+      (request.method === "GET" || request.method === "HEAD") &&
+      request.headers.accept?.includes("text/html") &&
+      !/^\/(?:api|assets|templates)(?:\/|$)/.test(path) &&
+      !path.includes(".")
+    ) {
+      reply.header("Vary", "Accept");
+      if (path.startsWith("/share/"))
+        reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer");
+      return reply.sendFile("index.html");
+    }
+    return reply.code(404).header("Cache-Control", "no-store").send({ error: "文件不存在" });
+  });
   app.addHook("onClose", async () => {
     await store.close();
   });
