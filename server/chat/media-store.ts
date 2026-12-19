@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import { mkdir, open, rename, rm, type FileHandle } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { Readable } from "node:stream";
@@ -8,6 +8,11 @@ import { ApiError } from "../api-error.ts";
 
 const mediaRoot = () => process.env.QUOTE_CHAT_MEDIA_ROOT || resolve(".local/chat-media");
 export const maxMediaBytes = 50 * 1024 * 1024;
+const maxUploads = 4;
+const maxInFlightBytes = 120 * 1024 * 1024;
+let uploads = 0;
+let inFlightBytes = 0;
+const busy = () => new ApiError(429, "正在上传的附件过多，请稍后重试");
 
 export function mediaHash(value: unknown): string {
   if (typeof value !== "string" || !/^[a-f0-9]{64}$/.test(value)) throw new ApiError(400, "文件哈希无效");
@@ -77,23 +82,39 @@ export async function openMedia(hash: string) {
   }
 }
 
+async function matchesFile(target: string, expectedSha256: string, size: number) {
+  if (!existsSync(target)) return false;
+  const hash = createHash("sha256");
+  let bytes = 0;
+  for await (const chunk of createReadStream(target)) {
+    bytes += chunk.length;
+    if (bytes > size) return false;
+    hash.update(chunk);
+  }
+  return bytes === size && hash.digest("hex") === expectedSha256;
+}
+
 export async function writeMediaStream(stream: Readable, {
   maxBytes = maxMediaBytes, expectedSha256,
 }: { maxBytes?: number; expectedSha256: string }) {
   const target = mediaPath(expectedSha256);
+  if (uploads >= maxUploads) throw busy();
   const tmp = join(mediaRoot(), randomUUID() + ".tmp");
-  await mkdir(dirname(target), { recursive: true, mode: 0o700 });
   const hash = createHash("sha256");
   const header = Buffer.alloc(32);
   let sizeBytes = 0;
-  const file = await open(tmp, "wx+", 0o600);
+  uploads++;
   try {
+    await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+    const file = await open(tmp, "wx+", 0o600);
     let detected;
     try {
       for await (const chunk of stream.iterator({ destroyOnReturn: false })) {
         const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        if (sizeBytes + bytes.length > maxBytes) throw new ApiError(413, "文件超过 50MB 限制");
+        if (sizeBytes + bytes.length > Math.min(maxMediaBytes, maxBytes)) throw new ApiError(413, "文件超过 50MB 限制");
+        if (inFlightBytes + bytes.length > maxInFlightBytes) throw busy();
         if (sizeBytes < header.length) bytes.copy(header, sizeBytes);
+        inFlightBytes += bytes.length;
         sizeBytes += bytes.length;
         hash.update(bytes);
         await file.writeFile(bytes);
@@ -105,9 +126,11 @@ export async function writeMediaStream(stream: Readable, {
     }
     const sha256 = hash.digest("hex");
     if (sha256 !== expectedSha256) throw new ApiError(400, "文件校验未通过，请重试");
-    if (!existsSync(target)) await rename(tmp, target);
+    if (!await matchesFile(target, sha256, sizeBytes)) await rename(tmp, target);
     return { sha256, sizeBytes, ...detected };
   } finally {
+    uploads--;
+    inFlightBytes -= sizeBytes;
     await rm(tmp, { force: true });
   }
 }
