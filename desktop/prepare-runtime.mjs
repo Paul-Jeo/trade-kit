@@ -98,9 +98,11 @@ export async function prepareRuntime(os, arch, outRoot = process.env.VELA_RUNTIM
       .find(dir => !lstatSync(dir).isSymbolicLink() && existsSync(join(dir, win ? 'python.exe' : 'bin/python3')));
     if (!installedDir) throw new Error('未找到 uv 安装的便携 Python 3.12 目录');
     const pyDest = join(dest, 'python');
-    copyTree(realpathSync(installedDir), pyDest, file => !/\.(?:ttf|ttc|otf|otc|woff2?)$/i.test(file));
+    copyTree(realpathSync(installedDir), pyDest,
+      file => !/[\\/]EXTERNALLY-MANAGED$|\.(?:ttf|ttc|otf|otc|woff2?)$/i.test(file));
     const pyExe = join(pyDest, win ? 'python.exe' : 'bin/python3');
-    const pipArgs = ['pip', 'install', '--python', pyExe, '-r', join(root, 'server/pdf/requirements.txt')];
+    const pipArgs = ['pip', 'install', '--system', '--break-system-packages', '--python', pyExe,
+      '-r', join(root, 'server/pdf/requirements.txt')];
     execImpl('uv', pipArgs, {stdio: 'inherit', windowsHide: true});
 
     // 3. Target-architecture @img/sharp native modules matching package-lock.json
