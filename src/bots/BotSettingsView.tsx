@@ -1,8 +1,6 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Link} from 'react-router-dom';
 import {
-  Bell,
-  BellSlash,
   BookOpen,
   Brain,
   Briefcase,
@@ -11,10 +9,8 @@ import {
   ChatCircleText,
   Check,
   Desktop,
-  Eye,
   FileText,
   Globe,
-  Moon,
   NotePencil,
   PlugsConnected,
   Robot,
@@ -32,13 +28,10 @@ import {
   isValidBotLocalTime,
   type BotAttachmentMode,
   type BotAvatarKey,
-  type BotLookAroundSetting,
   type BotMeResponse,
-  type BotNotificationSettings,
   type BotPolicy,
   type BotPolicyPatch,
   type BotProfile,
-  type BotTidyUpSetting,
 } from '../bot-types';
 import {
   BOT_PROVIDER_IDS,
@@ -52,6 +45,7 @@ import {
   findProviderModel,
   resolveSwitchedEffort,
 } from '../bot-models';
+import {useSession} from '../shared/Accounts';
 import {
   botDesktopClient,
   resolveBotSurfaceMode,
@@ -68,6 +62,7 @@ import {
   describeBotPlatform,
   filterVisibleApprovedAccountIds,
   listNewlyApprovedAccountIds,
+  providerSupportsHostMcp,
   requiresConsentConfirmation,
 } from './bots-layout';
 import {ProviderBrandIcon} from './ProviderAccountsSettings';
@@ -102,8 +97,6 @@ type SettingsSubpageId =
   | 'agent'
   | 'permissions'
   | 'computer'
-  | 'look-around'
-  | 'tidy-up'
   | 'soul'
   | 'memory'
   | 'connectors'
@@ -114,44 +107,12 @@ const SUBPAGE_TITLES: Readonly<Record<Exclude<SettingsSubpageId, null>, string>>
   agent: '智能体与模型',
   permissions: '权限',
   computer: '运行位置',
-  'look-around': '巡视',
-  'tidy-up': '整理记忆',
   soul: '灵魂',
   memory: '记忆',
   connectors: '连接器',
   tools: '工具',
   skills: '技能',
 };
-
-const DEFAULT_LOOK_AROUND: BotLookAroundSetting = {
-  on: false,
-  every: '4h',
-  weekdaysOnly: true,
-  focus: '',
-};
-
-const DEFAULT_TIDY_UP: BotTidyUpSetting = {
-  on: false,
-  every: 'night',
-  at: '02:00',
-};
-
-const DEFAULT_NOTIFICATIONS: BotNotificationSettings = {
-  muted: false,
-  onFinish: true,
-  onNeedYou: true,
-};
-
-function lookAroundSummary(setting: BotLookAroundSetting): string {
-  if (!setting.on) return '关闭';
-  const freq = setting.every === '2h' ? '每 2 小时' : setting.every === '4h' ? '每 4 小时' : '每天';
-  return setting.weekdaysOnly ? `${freq} · 工作日` : freq;
-}
-
-function tidyUpSummary(setting: BotTidyUpSetting): string {
-  if (!setting.on) return '关闭';
-  return setting.every === 'weekly' ? `每 7 天 ${setting.at}` : `每天 ${setting.at}`;
-}
 
 export interface BotSettingsViewProps {
   bot: BotProfile;
@@ -182,25 +143,11 @@ export function BotSettingsView({
   const [nameDraft, setNameDraft] = useState(bot.name);
   const [soulDraft, setSoulDraft] = useState(bot.soul);
   const [memoryDraft, setMemoryDraft] = useState(bot.memory);
-  const [lookFocusDraft, setLookFocusDraft] = useState(bot.lookAround?.focus ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [savedTip, setSavedTip] = useState('');
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
-
-  const lookAround: BotLookAroundSetting = useMemo(
-    () => ({...DEFAULT_LOOK_AROUND, ...(bot.lookAround ?? {})}),
-    [bot.lookAround],
-  );
-  const tidyUp: BotTidyUpSetting = useMemo(
-    () => ({...DEFAULT_TIDY_UP, ...(bot.tidyUp ?? {})}),
-    [bot.tidyUp],
-  );
-  const notifications: BotNotificationSettings = useMemo(
-    () => ({...DEFAULT_NOTIFICATIONS, ...(bot.notifications ?? {})}),
-    [bot.notifications],
-  );
 
   // CRM connectors subpage state
   const ownAccountIds = useMemo(
@@ -217,6 +164,8 @@ export function BotSettingsView({
   const [attachmentMode, setAttachmentMode] = useState<BotAttachmentMode>(me?.policy.attachmentMode ?? 'off');
   const [consentOpen, setConsentOpen] = useState(false);
 
+  const session = useSession();
+  const isStandalone = Boolean(session?.standalone);
   const surfaceMode = resolveBotSurfaceMode(desktopState);
   const desktopReady = surfaceMode === 'desktop_ready';
   const enabledHostMcps = useMemo(
@@ -226,6 +175,7 @@ export function BotSettingsView({
 
   const providerSummaries = desktopState.providerAccounts.providers;
   const activeAgent: BotProviderId = bot.agent || 'codex';
+  const mcpSupportedForProvider = providerSupportsHostMcp(activeAgent);
   const activeProviderSummary = useMemo(
     () => providerSummaries.find(p => p.id === activeAgent) ?? null,
     [providerSummaries, activeAgent],
@@ -245,7 +195,6 @@ export function BotSettingsView({
     setNameDraft(bot.name);
     setSoulDraft(bot.soul);
     setMemoryDraft(bot.memory);
-    setLookFocusDraft(bot.lookAround?.focus ?? '');
     setError('');
     setSavedTip('');
     setDeleteConfirmOpen(false);
@@ -255,8 +204,7 @@ export function BotSettingsView({
     setNameDraft(bot.name);
     setSoulDraft(bot.soul);
     setMemoryDraft(bot.memory);
-    setLookFocusDraft(bot.lookAround?.focus ?? '');
-  }, [bot.name, bot.soul, bot.memory, bot.lookAround?.focus]);
+  }, [bot.name, bot.soul, bot.memory]);
 
   useEffect(() => {
     if (!me) return;
@@ -400,7 +348,12 @@ export function BotSettingsView({
         })),
         ...(desktopConfirmed ? {desktopConfirmed: true} : {}),
       };
-      if (desktopConfirmed) {
+      const timeChanged = crmLocalTime !== me.policy.localTime;
+      if (!isStandalone && timeChanged && !desktopReady) {
+        setError('修改每日执行时间需在电脑桌面端完成确认。');
+        return;
+      }
+      if (desktopConfirmed || (!isStandalone && timeChanged && desktopReady)) {
         const res = await botDesktopClient.savePolicyWithDevice(patch as unknown as Record<string, unknown>);
         if (!res.ok) {
           setError(res.error || '未能保存授权设置，请重试。');
@@ -621,166 +574,6 @@ export function BotSettingsView({
           </div>
         );
 
-      case 'look-around':
-        return (
-          <div className="bots-settings-subbody">
-            <div className="bot-inset-group">
-              <div className="bot-inset-row">
-                <div className="bot-row-copy">
-                  <strong className="bot-row-title">巡视</strong>
-                  <span className="bot-row-desc">定期查看已连接的聊天与事项，主动给出跟进建议</span>
-                </div>
-                <label className="bot-switch">
-                  <input
-                    type="checkbox"
-                    checked={lookAround.on}
-                    aria-label="开启巡视"
-                    onChange={e => void runUpdate({lookAround: {...lookAround, on: e.target.checked}})}
-                  />
-                  <span className="bot-switch-track" aria-hidden="true"/>
-                </label>
-              </div>
-
-              {lookAround.on && (
-                <>
-                  <div className="bot-inset-row">
-                    <div className="bot-row-copy">
-                      <strong className="bot-row-title">频率</strong>
-                    </div>
-                    <select
-                      className="bots-compact-select"
-                      value={lookAround.every}
-                      aria-label="巡视频率"
-                      onChange={e => {
-                        const val = e.target.value as BotLookAroundSetting['every'];
-                        void runUpdate({lookAround: {...lookAround, every: val}});
-                      }}
-                    >
-                      <option value="2h">每 2 小时</option>
-                      <option value="4h">每 4 小时</option>
-                      <option value="daily">每天</option>
-                    </select>
-                  </div>
-
-                  <div className="bot-inset-row">
-                    <div className="bot-row-copy">
-                      <strong className="bot-row-title">仅工作日</strong>
-                      <span className="bot-row-desc">周一至周五执行</span>
-                    </div>
-                    <label className="bot-switch">
-                      <input
-                        type="checkbox"
-                        checked={lookAround.weekdaysOnly}
-                        aria-label="仅工作日巡视"
-                        onChange={e => void runUpdate({lookAround: {...lookAround, weekdaysOnly: e.target.checked}})}
-                      />
-                      <span className="bot-switch-track" aria-hidden="true"/>
-                    </label>
-                  </div>
-
-                  <div className="bots-sub-block">
-                    <label className="form-field">
-                      <span>关注重点（可选）</span>
-                      <input
-                        type="text"
-                        maxLength={200}
-                        value={lookFocusDraft}
-                        placeholder="例如：待报价询盘、超 3 天未回复的 A 类客户"
-                        onChange={e => setLookFocusDraft(e.target.value)}
-                        onBlur={() => {
-                          const trimmed = lookFocusDraft.trim();
-                          if (trimmed !== lookAround.focus) {
-                            void runUpdate({lookAround: {...lookAround, focus: trimmed}});
-                          }
-                        }}
-                        onKeyDown={e => {
-                          if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                            e.currentTarget.blur();
-                          }
-                        }}
-                      />
-                    </label>
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-        );
-
-      case 'tidy-up':
-        return (
-          <div className="bots-settings-subbody">
-            <div className="bot-inset-group">
-              <div className="bot-inset-row">
-                <div className="bot-row-copy">
-                  <strong className="bot-row-title">整理记忆</strong>
-                  <span className="bot-row-desc">合并重复记录、沉淀客户偏好与常用报价条款</span>
-                </div>
-                <label className="bot-switch">
-                  <input
-                    type="checkbox"
-                    checked={tidyUp.on}
-                    aria-label="开启整理记忆"
-                    onChange={e => void runUpdate({tidyUp: {...tidyUp, on: e.target.checked}})}
-                  />
-                  <span className="bot-switch-track" aria-hidden="true"/>
-                </label>
-              </div>
-
-              {tidyUp.on && (
-                <>
-                  <div className="bot-inset-row">
-                    <div className="bot-row-copy">
-                      <strong className="bot-row-title">周期</strong>
-                    </div>
-                    <select
-                      className="bots-compact-select"
-                      value={tidyUp.every}
-                      aria-label="整理记忆周期"
-                      onChange={e => {
-                        const val = e.target.value === 'weekly' ? 'weekly' : 'night';
-                        void runUpdate({tidyUp: {...tidyUp, every: val}});
-                      }}
-                    >
-                      <option value="night">每天</option>
-                      <option value="weekly">每 7 天</option>
-                    </select>
-                  </div>
-
-                  <div className="bot-inset-row">
-                    <div className="bot-row-copy">
-                      <strong className="bot-row-title">时间点</strong>
-                      <span className="bot-row-desc">使用本机时钟</span>
-                    </div>
-                    <input
-                      type="time"
-                      className="bots-time-input"
-                      value={tidyUp.at}
-                      aria-label="整理记忆时间"
-                      onChange={e => void runUpdate({tidyUp: {...tidyUp, at: e.target.value}})}
-                    />
-                  </div>
-                </>
-              )}
-
-              <div className="bot-inset-row">
-                <div className="bot-row-copy">
-                  <strong className="bot-row-title">手动整理</strong>
-                  <span className="bot-row-desc">立即按近期对话整理一次 MEMORY.md</span>
-                </div>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={bot.paused || !onTidyMemoryNow}
-                  onClick={() => onTidyMemoryNow?.()}
-                >
-                  立即整理
-                </button>
-              </div>
-            </div>
-          </div>
-        );
-
       case 'soul':
         return (
           <div className="bots-settings-subbody">
@@ -819,6 +612,16 @@ export function BotSettingsView({
               placeholder="例如：默认贸易术语 FOB Qingdao、常规交期 15 天、主要币种 USD…"
             />
             <div className="bots-sub-actions">
+              {onTidyMemoryNow && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={bot.paused || saving}
+                  onClick={() => onTidyMemoryNow()}
+                >
+                  立即整理记忆
+                </button>
+              )}
               <button
                 type="button"
                 className="btn primary"
@@ -910,7 +713,7 @@ export function BotSettingsView({
                   <div className="bot-inset-row">
                     <div className="bot-row-copy">
                       <strong className="bot-row-title">每日执行时间</strong>
-                      <span className="bot-row-desc">北京时间</span>
+                      <span className="bot-row-desc">{me.policy.timeZone === 'Asia/Shanghai' ? '北京时间' : me.policy.timeZone}</span>
                     </div>
                     <input
                       type="time"
@@ -1039,39 +842,56 @@ export function BotSettingsView({
       case 'tools':
         return (
           <div className="bots-settings-subbody">
-            <div className="bot-inset-group">
-              {enabledHostMcps.length === 0 ? (
-                <div className="bot-inset-row">
-                  <div className="bot-row-copy">
-                    <strong className="bot-row-title">暂无已启用的本机 MCP 工具</strong>
-                    <span className="bot-row-desc">
-                      前往 <Link className="bots-text-link" to="/settings?section=ai-mcp">MCP 服务器</Link> 添加或导入工具。
-                    </span>
+            {!mcpSupportedForProvider ? (
+              <>
+                <div className="bot-inset-group">
+                  <div className="bot-inset-row">
+                    <div className="bot-row-copy">
+                      <strong className="bot-row-title">当前所选提供商暂不支持挂载本机 MCP 工具</strong>
+                      <span className="bot-row-desc">
+                        仅 Codex 与 Claude CLI 支持挂载本机 MCP 工具，可在「智能体与模型」中切换提供商。
+                      </span>
+                    </div>
                   </div>
                 </div>
-              ) : (
-                enabledHostMcps.map(server => {
-                  const checked = bot.enabledMcpIds.includes(server.id);
-                  return (
-                    <label key={server.id} className="bot-inset-row bot-check-row-item">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={e => handleToggleMcp(server.id, e.target.checked)}
-                      />
-                      <span className="bot-row-icon" aria-hidden="true"><PlugsConnected size={14}/></span>
+              </>
+            ) : (
+              <>
+                <div className="bot-inset-group">
+                  {enabledHostMcps.length === 0 ? (
+                    <div className="bot-inset-row">
                       <div className="bot-row-copy">
-                        <strong className="bot-row-title">{server.name}</strong>
-                        <span className="bot-row-desc">{server.transport === 'http' ? 'HTTP' : '本机命令'}</span>
+                        <strong className="bot-row-title">暂无已启用的本机 MCP 工具</strong>
+                        <span className="bot-row-desc">
+                          前往 <Link className="bots-text-link" to="/settings?section=ai-mcp">MCP 服务器</Link> 添加或导入工具。
+                        </span>
                       </div>
-                    </label>
-                  );
-                })
-              )}
-            </div>
-            <p className="bots-sub-help">
-              可在 <Link className="bots-text-link" to="/settings?section=ai-mcp">设置 → MCP 服务器</Link> 扫描或新增更多本机工具。
-            </p>
+                    </div>
+                  ) : (
+                    enabledHostMcps.map(server => {
+                      const checked = bot.enabledMcpIds.includes(server.id);
+                      return (
+                        <label key={server.id} className="bot-inset-row bot-check-row-item">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={e => handleToggleMcp(server.id, e.target.checked)}
+                          />
+                          <span className="bot-row-icon" aria-hidden="true"><PlugsConnected size={14}/></span>
+                          <div className="bot-row-copy">
+                            <strong className="bot-row-title">{server.name}</strong>
+                            <span className="bot-row-desc">{server.transport === 'http' ? 'HTTP' : '本机命令'}</span>
+                          </div>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+                <p className="bots-sub-help">
+                  可在 <Link className="bots-text-link" to="/settings?section=ai-mcp">设置 → MCP 服务器</Link> 扫描或新增更多本机工具。
+                </p>
+              </>
+            )}
           </div>
         );
 
@@ -1272,55 +1092,7 @@ export function BotSettingsView({
               </div>
             </div>
 
-            {/* Group 2 · 计划 (Schedule) */}
-            <div className="bots-settings-section-title">计划</div>
-            <div className="bot-inset-group">
-              <div className="bot-inset-row bots-split-row">
-                <button
-                  type="button"
-                  className="bots-split-row-trigger"
-                  onClick={() => setPage('look-around')}
-                >
-                  <span className="bot-row-icon" aria-hidden="true"><Eye size={15}/></span>
-                  <span className="bot-row-title">巡视</span>
-                  <span className="bots-row-val-text">{lookAroundSummary(lookAround)}</span>
-                  <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
-                </button>
-                <label className="bot-switch is-sm">
-                  <input
-                    type="checkbox"
-                    checked={lookAround.on}
-                    aria-label="开关巡视"
-                    onChange={e => void runUpdate({lookAround: {...lookAround, on: e.target.checked}})}
-                  />
-                  <span className="bot-switch-track" aria-hidden="true"/>
-                </label>
-              </div>
-
-              <div className="bot-inset-row bots-split-row">
-                <button
-                  type="button"
-                  className="bots-split-row-trigger"
-                  onClick={() => setPage('tidy-up')}
-                >
-                  <span className="bot-row-icon" aria-hidden="true"><Moon size={15}/></span>
-                  <span className="bot-row-title">整理记忆</span>
-                  <span className="bots-row-val-text">{tidyUpSummary(tidyUp)}</span>
-                  <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
-                </button>
-                <label className="bot-switch is-sm">
-                  <input
-                    type="checkbox"
-                    checked={tidyUp.on}
-                    aria-label="开关整理记忆"
-                    onChange={e => void runUpdate({tidyUp: {...tidyUp, on: e.target.checked}})}
-                  />
-                  <span className="bot-switch-track" aria-hidden="true"/>
-                </label>
-              </div>
-            </div>
-
-            {/* Group 3 · 灵魂与记忆 (Soul and memory) */}
+            {/* Group 2 · 灵魂与记忆 (Soul and memory) */}
             <div className="bots-settings-section-title">灵魂与记忆</div>
             <div className="bot-inset-group">
               <button
@@ -1385,7 +1157,11 @@ export function BotSettingsView({
                 </div>
                 <div className="bots-row-value-end">
                   <span className="bots-row-val-text bot-tabular">
-                    {bot.enabledMcpIds.length > 0 ? `${bot.enabledMcpIds.length} 个 MCP` : '无'}
+                    {!mcpSupportedForProvider
+                      ? '暂不支持'
+                      : bot.enabledMcpIds.length > 0
+                        ? `${bot.enabledMcpIds.length} 个 MCP`
+                        : '无'}
                   </span>
                   <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
                 </div>
@@ -1405,66 +1181,6 @@ export function BotSettingsView({
                   <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
                 </div>
               </button>
-            </div>
-
-            {/* Group 5 · 通知 (Notifications) */}
-            <div className="bots-settings-section-title">通知</div>
-            <div className="bot-inset-group">
-              <div className="bot-inset-row">
-                <div className="bot-row-lead">
-                  <span className="bot-row-icon" aria-hidden="true">
-                    {notifications.muted ? <BellSlash size={15}/> : <Bell size={15}/>}
-                  </span>
-                  <strong className="bot-row-title">静音通知</strong>
-                </div>
-                <label className="bot-switch is-sm">
-                  <input
-                    type="checkbox"
-                    checked={notifications.muted}
-                    aria-label="静音通知"
-                    onChange={e =>
-                      void runUpdate({notifications: {...notifications, muted: e.target.checked}})
-                    }
-                  />
-                  <span className="bot-switch-track" aria-hidden="true"/>
-                </label>
-              </div>
-
-              <div className="bot-inset-row">
-                <div className="bot-row-copy">
-                  <strong className="bot-row-title">自动化完成时提醒</strong>
-                </div>
-                <label className="bot-switch is-sm">
-                  <input
-                    type="checkbox"
-                    checked={notifications.onFinish}
-                    disabled={notifications.muted}
-                    aria-label="自动化完成时提醒"
-                    onChange={e =>
-                      void runUpdate({notifications: {...notifications, onFinish: e.target.checked}})
-                    }
-                  />
-                  <span className="bot-switch-track" aria-hidden="true"/>
-                </label>
-              </div>
-
-              <div className="bot-inset-row">
-                <div className="bot-row-copy">
-                  <strong className="bot-row-title">有待核对事项时提醒</strong>
-                </div>
-                <label className="bot-switch is-sm">
-                  <input
-                    type="checkbox"
-                    checked={notifications.onNeedYou}
-                    disabled={notifications.muted}
-                    aria-label="有待核对事项时提醒"
-                    onChange={e =>
-                      void runUpdate({notifications: {...notifications, onNeedYou: e.target.checked}})
-                    }
-                  />
-                  <span className="bot-switch-track" aria-hidden="true"/>
-                </label>
-              </div>
             </div>
 
             {/* Bottom Delete Bot action */}

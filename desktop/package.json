@@ -1,14 +1,24 @@
 {
-  "name": "trade-kit-desktop",
-  "productName": "TradeKitDesktop",
+  "name": "vela-desktop",
+  "productName": "Vela",
+  "version": "1.0.0",
+  "description": "Vela desktop workspace",
   "private": true,
   "type": "module",
   "main": "main.mjs",
   "scripts": {
-    "test": "node --test desktop.test.mjs",
-    "start": "electron ."
+    "test": "node --test \"*.test.mjs\"",
+    "start": "node build.mjs && electron dist-app",
+    "icons": "node icons.mjs",
+    "build:bundle": "node build.mjs",
+    "prepare:runtime": "node prepare-runtime.mjs",
+    "stage:runtime": "node stage-runtime.mjs",
+    "dist:win": "node build.mjs && node stage-runtime.mjs win x64 && electron-builder --config electron-builder.yml --win --x64",
+    "dist:mac": "node build.mjs && node stage-runtime.mjs mac arm64 && electron-builder --config electron-builder.yml --mac --arm64",
+    "dist:mac:x64": "node build.mjs && node stage-runtime.mjs mac x64 && electron-builder --config electron-builder.yml --mac --x64"
   },
   "devDependencies": {
-    "electron": "45.7.0"
+    "electron": "45.7.0",
+    "electron-builder": "^26.0.12"
   }
 }

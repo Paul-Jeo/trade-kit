@@ -39,7 +39,7 @@ export function templateKindLabel(template: CompanyTemplate): string {
     if (custom.sourceKind === 'imported-image') return '图片导入';
     if (custom.builtinId && Object.hasOwn(factoryTemplates, custom.builtinId)) return '工厂模板';
   }
-  return template.layout === 'dongming' ? '东明经典' : '正式标准';
+  return template.layout === 'dongming' ? '经典双栏' : '正式标准';
 }
 
 export function templateDocSummary(template: CompanyTemplate): string {

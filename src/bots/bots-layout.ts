@@ -1,6 +1,7 @@
 import {
   BOT_TIME_ZONE,
   type BotAttachmentMode,
+  type BotChatMessage,
   type BotJobStatus,
   type BotPolicy,
   type BotReviewItem,
@@ -9,7 +10,8 @@ import {
   type BotRunState,
   type BotRunTrigger,
 } from '../bot-types.ts';
-import type {BotProviderAccountUsage} from '../bot-desktop-bridge.ts';
+import type {BotProviderAccountUsage, BotProviderId} from '../bot-desktop-bridge.ts';
+import type {BotPriorMessage} from '../shared/bot-desktop-client.ts';
 import type {ChatPlatform} from '../chat-types.ts';
 
 export const BOTS_LEFT_PANE_WIDTH = 220;
@@ -368,4 +370,25 @@ export function formatShanghaiClockTime(iso: string | null | undefined): string 
   } catch {
     return iso.slice(11, 16) || '';
   }
+}
+
+export function providerSupportsHostMcp(provider: BotProviderId): boolean {
+  return provider === 'codex' || provider === 'claude';
+}
+
+export function buildBotPriorMessages(
+  messages: readonly Pick<BotChatMessage, 'role' | 'content' | 'status'>[],
+  maxCount = 16,
+): BotPriorMessage[] {
+  const limit = Math.max(0, Math.floor(maxCount));
+  if (limit === 0) return [];
+  const completed: BotPriorMessage[] = [];
+  for (const msg of messages) {
+    if (msg.role !== 'user' && msg.role !== 'assistant') continue;
+    if (msg.status !== 'done') continue;
+    const content = msg.content.trim();
+    if (!content) continue;
+    completed.push({role: msg.role, content});
+  }
+  return completed.length > limit ? completed.slice(completed.length - limit) : completed;
 }

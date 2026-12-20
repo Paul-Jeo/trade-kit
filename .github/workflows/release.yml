@@ -1,0 +1,203 @@
+name: Release Desktop Installers
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional release tag to publish (e.g. v1.0.0). Leave empty to only build downloadable workflow artifacts.'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-installers:
+    name: Build Vela (${{ matrix.os }}-${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: win
+            arch: x64
+            runner: windows-latest
+          - os: mac
+            arch: arm64
+            runner: macos-15
+          - os: mac
+            arch: x64
+            runner: macos-15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: astral-sh/setup-uv@v10
+
+      - name: Install workspace and desktop packager dependencies
+        run: |
+          npm ci
+          npm --prefix desktop install --no-audit --no-fund
+
+      - name: Sync desktop package version from tag
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          RAW_TAG=""
+          if [ "$REF_TYPE" = "tag" ]; then
+            RAW_TAG="$REF_NAME"
+          elif [ -n "$INPUT_TAG" ]; then
+            RAW_TAG="$INPUT_TAG"
+          fi
+          VERSION="${RAW_TAG#v}"
+          if [ -n "$VERSION" ]; then
+            node -e '
+              const fs = require("node:fs");
+              const p = "desktop/package.json";
+              const pkg = JSON.parse(fs.readFileSync(p, "utf8"));
+              pkg.version = process.argv[1];
+              fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + "\n");
+            ' "$VERSION"
+          fi
+
+      - name: Assemble and stage portable PostgreSQL 17, Python 3.12 and sharp runtime
+        shell: bash
+        env:
+          TARGET_OS: ${{ matrix.os }}
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          RUNTIME_SRC="$RUNNER_TEMP/vela-runtime"
+          node desktop/prepare-runtime.mjs "$TARGET_OS" "$TARGET_ARCH" "$RUNTIME_SRC"
+          VELA_RUNTIME_ROOT="$RUNTIME_SRC" node desktop/stage-runtime.mjs "$TARGET_OS" "$TARGET_ARCH"
+
+      - name: Smoke-test staged portable runtime
+        if: !(matrix.os == 'mac' && matrix.arch == 'x64')
+        shell: bash
+        env:
+          TARGET_OS: ${{ matrix.os }}
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          STAGED="desktop/staged/${TARGET_OS}-${TARGET_ARCH}/runtime"
+          if [ "$TARGET_OS" = "win" ]; then
+            "$STAGED/postgres/bin/postgres.exe" --version
+            "$STAGED/postgres/bin/initdb.exe" --version
+            "$STAGED/python/python.exe" -X utf8 -c "import reportlab, PIL, pypdf, pypdfium2, openpyxl, pdfplumber, docx; print('Windows PDF runtime OK')"
+          else
+            "$STAGED/postgres/bin/postgres" --version
+            "$STAGED/postgres/bin/initdb" --version
+            "$STAGED/python/bin/python3" -X utf8 -c "import reportlab, PIL, pypdf, pypdfium2, openpyxl, pdfplumber, docx; print('macOS PDF runtime OK')"
+          fi
+
+      - name: Build Vela desktop bundle and installer
+        shell: bash
+        env:
+          TARGET_OS: ${{ matrix.os }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          node desktop/build.mjs
+          npx --prefix desktop electron-builder --config desktop/electron-builder.yml --"$TARGET_OS" --"$TARGET_ARCH" --publish never
+
+      - name: Collect installer files and SHA-256 checksums
+        shell: bash
+        env:
+          TARGET_OS: ${{ matrix.os }}
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const crypto = require("node:crypto");
+            const outDir = "desktop/release/out";
+            fs.mkdirSync(outDir, {recursive: true});
+            const tag = `${process.env.TARGET_OS}-${process.env.TARGET_ARCH}`;
+            const entries = fs.readdirSync("desktop/release", {withFileTypes: true})
+              .filter(e => e.isFile() && /^Vela-.*\.(?:exe|dmg|zip)$/i.test(e.name));
+            if (!entries.length) throw new Error("No installer artifacts produced for " + tag);
+            const sums = [];
+            for (const e of entries) {
+              const src = path.join("desktop/release", e.name);
+              const dst = path.join(outDir, e.name);
+              fs.copyFileSync(src, dst);
+              const hash = crypto.createHash("sha256").update(fs.readFileSync(dst)).digest("hex");
+              sums.push(`${hash}  ${e.name}`);
+            }
+            fs.writeFileSync(path.join(outDir, `SHA256SUMS-${tag}.txt`), sums.join("\n") + "\n");
+          '
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vela-${{ matrix.os }}-${{ matrix.arch }}
+          path: desktop/release/out/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-installers]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          pattern: vela-*
+          merge-multiple: true
+
+      - name: Verify Win & Mac installers and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          TAG="$INPUT_TAG"
+          if [ "$REF_TYPE" = "tag" ]; then
+            TAG="$REF_NAME"
+          fi
+          ls -lh release-assets
+          test -n "$(find release-assets -maxdepth 1 -name 'Vela-*-win-x64.exe' -print -quit)"
+          test -n "$(find release-assets -maxdepth 1 -name 'Vela-*-mac-arm64.dmg' -print -quit)"
+          test -n "$(find release-assets -maxdepth 1 -name 'Vela-*-mac-x64.dmg' -print -quit)"
+          cat release-assets/SHA256SUMS-*.txt | sort -k2 > release-assets/SHA256SUMS.txt
+          rm -f release-assets/SHA256SUMS-*.txt
+
+          PRERELEASE_FLAG=()
+          case "$TAG" in
+            *-alpha*|*-beta*|*-rc*) PRERELEASE_FLAG=(--prerelease) ;;
+          esac
+
+          if gh release view "$TAG" -R "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber -R "$GH_REPO"
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "Vela $TAG" \
+              --generate-notes \
+              "${PRERELEASE_FLAG[@]}" \
+              -R "$GH_REPO"
+          fi

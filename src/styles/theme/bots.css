@@ -682,7 +682,7 @@
 
 /* ===== 全高 Bots 工作台外壳与容器查询 ===== */
 .workbench-shell .main-shell:has(.bots-workbench) {
-  height: 100dvh;
+  height: calc(100dvh - var(--desktop-titlebar-height, 0px));
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -2570,8 +2570,8 @@
 .bots-orca-shell {
   display: grid;
   grid-template-columns: 244px minmax(0, 1fr) 316px;
-  height: calc(100vh - var(--topbar-h, 0px));
-  height: calc(100dvh - var(--topbar-h, 0px));
+  height: calc(100vh - var(--topbar-h, 0px) - var(--desktop-titlebar-height, 0px));
+  height: calc(100dvh - var(--topbar-h, 0px) - var(--desktop-titlebar-height, 0px));
   min-height: 520px;
   width: 100%;
   background: var(--bg);
@@ -3810,14 +3810,14 @@
 /* Responsive Drawers */
 .bots-drawer-scrim {
   position: fixed;
-  inset: 0;
+  inset: var(--desktop-titlebar-height, 0px) 0 0 0;
   background: rgba(15, 23, 42, 0.35);
   z-index: 40;
 }
 
 .bots-drawer {
   position: fixed;
-  top: 0;
+  top: var(--desktop-titlebar-height, 0px);
   bottom: 0;
   width: min(320px, 88vw);
   background: var(--surface);

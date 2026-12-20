@@ -320,6 +320,15 @@ function statusIdentityChanged(prev: BotDesktopStatus, next: BotDesktopStatus): 
   return false;
 }
 
+export type BotPriorMessage = {
+  role: 'user' | 'assistant';
+  content: string;
+};
+
+export type BotChatTurnRequest = BotChatTurnInput & {
+  priorMessages?: BotPriorMessage[];
+};
+
 export interface BotDesktopClient {
   isDesktopAvailable(): boolean;
   hasSchedulerSupport(): boolean;
@@ -375,7 +384,7 @@ export interface BotDesktopClient {
   toggleMcpServer(id: string, enabled: boolean): Promise<McpServersState>;
   importHostMcpServer(name: string): Promise<McpServersState>;
   // Interactive Bot Chat
-  startBotChatTurn(input: BotChatTurnInput): Promise<BotChatTurnResult>;
+  startBotChatTurn(input: BotChatTurnRequest): Promise<BotChatTurnResult>;
   cancelBotChatTurn(runId?: string): Promise<{ok: boolean; cancelled: boolean}>;
   subscribeBotChatEvents(listener: (event: BotChatTurnEvent) => void): () => void;
   resetForSessionChange(): void;
@@ -1285,7 +1294,7 @@ export function createBotDesktopClient(options?: {
   const importHostMcpServer = (name: string) =>
     runMcpCall(b => b.importHostMcpServer!(name), '未能导入该 MCP 服务器，请重试。', true);
 
-  async function startBotChatTurn(input: BotChatTurnInput): Promise<BotChatTurnResult> {
+  async function startBotChatTurn(input: BotChatTurnRequest): Promise<BotChatTurnResult> {
     const bridge = ensureBridge();
     if (!bridge) {
       return {ok: false, runId: '', chatId: input.chatId, codexThreadId: input.codexThreadId ?? null, text: '', error: WEB_UNAVAILABLE_MESSAGE};

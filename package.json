@@ -3,7 +3,14 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
   "scripts": {
+    "desktop:test": "node --test \"desktop/*.test.mjs\"",
+    "desktop:build": "node desktop/build.mjs",
+    "desktop:dist:win": "npm --prefix desktop run dist:win",
+    "desktop:dist:mac": "npm --prefix desktop run dist:mac",
     "dev:workbench": "node ops/workbench-preview.mjs",
     "dev": "node --env-file-if-exists=.env --experimental-strip-types server/dev.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p server/tsconfig.json",

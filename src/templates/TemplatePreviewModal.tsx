@@ -16,7 +16,7 @@ export function TemplatePreviewModal({template, isPreset, isDefault, canEdit, bu
   const {language, availableLanguages, setPickedLang, pdfBusy, openPdf, readyPdfUrl} = preview;
   const hasCustom = Boolean(template.customTemplate);
   const subtitle = hasCustom && !customTemplateFor(template, docType)
-    ? `${templateKindLabel(template)} · 「${docTypeNames[docType]}」将使用通用${template.layout === 'dongming' ? '东明经典' : '正式'}版式`
+    ? `${templateKindLabel(template)} · 「${docTypeNames[docType]}」将使用通用${template.layout === 'dongming' ? '经典双栏' : '正式'}版式`
     : `${templateKindLabel(template)} · A4 样张预览`;
 
   return <Modal wide title={template.name} subtitle={subtitle} onClose={onClose} className="tpl-lightbox">

@@ -2,6 +2,9 @@ import {lazy, Suspense, useEffect, useState, type CSSProperties} from 'react';
 import {Link, Navigate, Route, Routes, useLocation, useNavigate, useParams} from 'react-router-dom';
 import {ArrowLeft, CheckCircle, Info, WarningCircle} from '@phosphor-icons/react';
 import {AccountGate, useSession} from './shared/Accounts';
+import {DesktopTitlebar} from './shared/DesktopTitlebar';
+import {isDesktopApp} from './shared/desktop-titlebar';
+import {ErrorBoundary} from './shared/ErrorBoundary';
 import {CompanyPicker} from './settings/CompanySettings';
 import {PdfHistory} from './orders/PdfHistory';
 import {PersistenceUI, usePersistence} from './app/PersistenceUI';
@@ -12,7 +15,7 @@ import {readSidebarCollapsed, saveSidebarCollapsed, shellOffsetPx} from './app/n
 import {upgradeCompanyWorkspace} from './companies';
 import {CompanyContext, readCurrentCompany, resolveCurrentCompany, saveCurrentCompany, useCompany} from './shared/current-company';
 import {orderLayoutIn, orderPath} from './documents';
-import {company as initialCompany, type Quote} from './domain';
+import {company as initialCompany, initialWorkspace, type Quote} from './domain';
 import {phase2, phase3} from './features';
 import {allDocumentIssues} from './orders/export';
 import {editQuote} from './orders/interactions';
@@ -46,11 +49,27 @@ function ScrollReset() {
 }
 
 export default function App() {
-  const shareMatch = useLocation().pathname.match(/^\/share\/([a-f0-9]{48})$/);
-  if (shareMatch) {
-    return <Suspense fallback={<main className="page" role="status">正在打开…</main>}><PublicSharePage token={shareMatch[1]}/></Suspense>;
-  }
-  return <PresentationModeProvider><AccountGate><WorkspaceApp/></AccountGate></PresentationModeProvider>;
+  const desktop = isDesktopApp();
+  const location = useLocation();
+  const shareMatch = location.pathname.match(/^\/share\/([a-f0-9]{48})$/);
+  return (
+    <div className={desktop ? 'desktop-frame has-desktop-titlebar' : 'desktop-frame'}>
+      <DesktopTitlebar/>
+      <ErrorBoundary scope="app" resetKey={location.pathname}>
+        {shareMatch ? (
+          <Suspense fallback={<main className="page" role="status">正在打开…</main>}>
+            <PublicSharePage token={shareMatch[1]}/>
+          </Suspense>
+        ) : (
+          <PresentationModeProvider>
+            <AccountGate>
+              <WorkspaceApp/>
+            </AccountGate>
+          </PresentationModeProvider>
+        )}
+      </ErrorBoundary>
+    </div>
+  );
 }
 
 function PresentationBanner() {
@@ -91,10 +110,16 @@ function HistoryRoute() {
 }
 
 function WorkspaceApp() {
-  const {user, openAccess, ownerKey, logout} = useSession();
+  const {user, openAccess, standalone, ownerKey, logout} = useSession();
   const confirmDiscard = useConfirmDiscard();
   const {store, data: savedData, setData: editData, saveState, flush, syncExternalCustomer} = usePersistence(ownerKey);
   store.quotesOnly = user.role === 'member';
+  useEffect(() => {
+    if (store.phase === 'empty' && user.role === 'admin') {
+      store.edit(initialWorkspace());
+      void store.flush();
+    }
+  }, [store, store.phase, user.role]);
   const data = (savedData && upgradeCompanyWorkspace(savedData)) || {version: 1 as const, company: initialCompany, templates: [], quotes: []};
   const setData: typeof editData = fn => editData(d => fn(user.role === 'admin' ? upgradeCompanyWorkspace(d) : d));
   setPdfLayout((q, view) => orderLayoutIn(data, q, view) === 'dongming' ? 'dongming' : 'formal');
@@ -158,7 +183,7 @@ function WorkspaceApp() {
   }
   const fallbackAccountBar = !openAccess && <div className="account-menu">
     <span title={user.name}>{user.name}</span>
-    <button type="button" className="btn quiet" onClick={() => void handleSignOut()}>退出</button>
+    {!standalone && <button type="button" className="btn quiet" onClick={() => void handleSignOut()}>退出</button>}
   </div>;
   const orderId = location.pathname.match(/^\/orders\/([^/]+)/i)?.[1];
   const inOrder = ready && company && orderId && !['new', 'templates'].includes(orderId.toLowerCase());
@@ -191,7 +216,8 @@ function WorkspaceApp() {
           />
           <PresentationBanner/>
           <PersistenceUI store={store} canInitialize={user.role === 'admin'}/>
-          {ready && <Suspense fallback={<div role="status" className="page">正在打开…</div>}><Routes>
+          {ready && <ErrorBoundary scope="route" resetKey={location.pathname} onGoHome={() => navigate('/')}>
+            <Suspense fallback={<div role="status" className="page">正在打开…</div>}><Routes>
             <Route path="/" element={<OverviewPage/>}/>
             <Route path="/overview" element={<OverviewPage/>}/>
             <Route path="/chat" element={clientMode ? <Navigate to="/" replace/> : <ChatPage/>}/>
@@ -215,7 +241,8 @@ function WorkspaceApp() {
             <Route path="/orders/:id" element={<OrderRoute/>}/>
             <Route path="/settings" element={<Settings/>}/>
             <Route path="*" element={<Navigate to="/" replace/>}/>
-          </Routes></Suspense>}
+          </Routes></Suspense>
+          </ErrorBoundary>}
         </main>
       </CompanyContext.Provider> : <main className="main-shell" id="main-content">
         <PersistenceUI store={store} canInitialize={user.role === 'admin'}/>{fallbackAccountBar}

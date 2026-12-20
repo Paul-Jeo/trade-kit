@@ -92,6 +92,9 @@ export type DesktopFillComposerInput = {
 export type DesktopFillComposerResult = {ok: boolean; reason?: string};
 
 export interface TradeKitDesktopBridge {
+  platform?: string;
+  setWindowTheme?(theme: 'light' | 'dark'): Promise<void>;
+  getAppInfo?(): Promise<{name: 'Vela'; platform: string; standalone: boolean; serverOrigin: string}>;
   bot?: BotDesktopBridge;
   setWhatsAppLayout(layout: {visible: boolean; bounds: DesktopRect | null; platform?: ChatPlatform}): Promise<void>;
   getStatus(): Promise<DesktopSyncStatus>;

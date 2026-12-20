@@ -9,8 +9,15 @@ import {Badge, Btn, Modal, preventImeSubmit} from './ui';
 import {readableError} from './ui-errors';
 
 // openAccess: the workspace runs without accounts, so login, members and sign-out are hidden.
+// standalone: local single-user desktop mode; admin holds local access without team management or sign-out.
 type WorkspaceSession = Session & {workspaceId?: string};
-const SessionContext = createContext<{user: User; openAccess: boolean; ownerKey: string; logout: () => Promise<void>}>(null!);
+const SessionContext = createContext<{
+  user: User;
+  openAccess: boolean;
+  standalone: boolean;
+  ownerKey: string;
+  logout: () => Promise<void>;
+}>(null!);
 export const useSession = () => useContext(SessionContext);
 
 export function AccountGate({children}: {children: ReactNode}) {
@@ -71,6 +78,7 @@ export function AccountGate({children}: {children: ReactNode}) {
           ownerKey,
           user: session.user,
           openAccess: !!session.openAccess,
+          standalone: !!session.standalone,
           logout: async () => {
             const response = await fetch('/api/logout', {
               method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}', redirect: 'error',

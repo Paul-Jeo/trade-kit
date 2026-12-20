@@ -6,6 +6,7 @@ import {
 } from '../src/chat-desktop-bridge.ts';
 import {BOT_PASSTHROUGH_ERROR_METHODS, BOT_RUNNER_IPC_METHODS} from '../src/bot-desktop-bridge.ts';
 import {CHAT_TARGET_LANGUAGES, DEFAULT_CHAT_PLATFORM, isMetaKey, isZaloKey} from '../src/chat-types.ts';
+import {startLocalServer} from './local-server.mjs';
 import {loadConfig, workbenchIdentity} from './config.mjs';
 import {
   chatViewPreferences, guardPage, guardSession, isMetaRememberableUrl, META_DARK_CSS, metaEntryUrl, memberNamespace, partitionForSlot, scopedPartitionForSlot,
@@ -84,7 +85,9 @@ export async function translateActive(request, chat, snapshot, enabled, options 
   const candidates = incomingMessages(peerJid, snapshot);
   function add(msg, result) {
     entries.push(bubbleEntry(msg, result.translatedText));
-    if (result.sourceLang) languages.set(msg.externalMsgId, result.sourceLang);
+    if (result.sourceLang && result.sourceLang !== 'und' && result.sourceLang !== 'auto') {
+      languages.set(msg.externalMsgId, result.sourceLang);
+    }
   }
   for (const msg of candidates) {
     const hit = queue?.getTranslation(msg);
@@ -318,10 +321,90 @@ function emptyStatus(slot, slots, platform) {
   };
 }
 
-export async function start({app, session, BrowserWindow, WebContentsView, ipcMain, dialog, powerMonitor, safeStorage, shell: electronShell},
-  config = {...loadConfig(), autoPrewarmBoundSlots: true}, createRunner = options => new CodexRunner(options)) {
+function overlay(theme) {
+  const dark = theme === 'dark';
+  return {color: dark ? '#141922' : '#f7f8fa', symbolColor: dark ? '#e6edf3' : '#213044', height: 36};
+}
+
+export function windowOptions(platform) {
+  const windows = platform === 'win32';
+  return {
+    title: 'Vela', icon: join(import.meta.dirname, 'assets', windows ? 'icon.ico' : 'icon.png'),
+    ...(windows ? {titleBarStyle: 'hidden', titleBarOverlay: overlay('light')}
+      : platform === 'darwin' ? {titleBarStyle: 'hiddenInset', trafficLightPosition: {x: 14, y: 10}} : {}),
+  };
+}
+
+export function setupWindow(app, win, Menu, platform) {
+  const focus = () => {
+    if (win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  };
+  app.on?.('second-instance', focus);
+  if (platform === 'darwin') {
+    app.on?.('activate', focus);
+    Menu?.setApplicationMenu?.(Menu.buildFromTemplate?.([
+      {label: 'Vela', submenu: [
+        {role: 'about', label: '关于 Vela'}, {type: 'separator'}, {role: 'hide'}, {role: 'hideOthers'},
+        {role: 'unhide'}, {type: 'separator'}, {role: 'quit', accelerator: 'Cmd+Q'},
+      ]},
+      {label: '编辑', submenu: ['undo', 'redo', 'cut', 'copy', 'paste', 'selectAll'].map(role => ({role}))},
+      {role: 'viewMenu'}, {role: 'windowMenu'},
+    ]));
+  } else win.setMenuBarVisibility?.(false);
+  return theme => {
+    if (theme !== 'light' && theme !== 'dark') throw new Error('窗口主题无效');
+    if (platform === 'win32') win.setTitleBarOverlay?.(overlay(theme));
+  };
+}
+
+export async function start(electron, config = {...loadConfig(), autoPrewarmBoundSlots: true},
+  createRunner = options => new CodexRunner(options), launch = startLocalServer) {
+  const {app, dialog} = electron;
   await app.whenReady();
   const root = app.getPath('userData');
+  if (!config.standalone) return openWindow(electron, config, createRunner, root, () => app.quit());
+
+  let win, quitting = false, closed = false;
+  const pending = launch(root);
+  async function quit() {
+    if (quitting) return;
+    quitting = true;
+    try {
+      const server = await pending;
+      await server.stop();
+    } catch (error) {
+      dialog.showErrorBox('Vela 本地服务关闭失败', error.message);
+    } finally {
+      closed = true;
+      app.quit();
+    }
+  }
+  const beforeQuit = event => {
+    if (closed) return;
+    event.preventDefault();
+    if (win && !win.isDestroyed()) win.close();
+    else void quit();
+  };
+  app.on?.('before-quit', beforeQuit);
+  try {
+    const server = await pending;
+    if (quitting) return;
+    const url = new URL(server.origin);
+    await openWindow(electron, {...config, serverUrl: url.href, tradeKitOrigin: url.origin, tradeKitHost: url.hostname},
+      createRunner, root, quit, window => { win = window; });
+  } catch (error) {
+    app.removeListener?.('before-quit', beforeQuit);
+    const server = await pending.catch(() => null);
+    await server?.stop();
+    throw error;
+  }
+}
+
+async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, ipcMain, dialog, powerMonitor, safeStorage, shell: electronShell},
+  config, createRunner, root, quit, onWindow) {
   const prefsFile = join(root, 'ui-prefs.json');
   let waZoom = config.waZoom;
   try {
@@ -407,9 +490,12 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     },
   });
   const win = new BrowserWindow({
+    ...windowOptions(process.platform),
     width: 1440, height: 940, autoHideMenuBar: true,
     webPreferences: {...securePreferences, session: tradeKitSession, preload: join(import.meta.dirname, 'preload.cjs')},
   });
+  onWindow?.(win);
+  const setWindowTheme = setupWindow(app, win, Menu, process.platform);
   const shell = win.webContents;
   tradeKitSession.webRequest.onCompleted?.(({statusCode, url}) => {
     if ([401, 403].includes(statusCode) && isSameOriginUrl(url, config.tradeKitOrigin) && new URL(url).pathname.startsWith('/api/')) {
@@ -1464,6 +1550,9 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
   }
 
   const handlers = {
+    setWindowTheme,
+    getAppInfo: () => ({name: 'Vela', platform: process.platform, standalone: Boolean(config.standalone),
+      serverOrigin: config.tradeKitOrigin}),
     switchPlatform: raw => requestView(normalizeDesktopPlatform(raw)),
     switchSlot: slot => requestView(activePlatform, slot ?? null),
     addSlot: () => requestView(activePlatform, randomUUID(), true),
@@ -1554,7 +1643,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     tradeKitSession.webRequest.onCompleted?.(null);
     tradeKitSession.cookies?.removeListener('changed', cookieChanged);
     resetSession();
-    app.quit();
+    void quit();
   });
   await shell.loadURL(config.serverUrl);
   if (existsSync(join(root, 'bots'))) void authenticated(ensureRunner).catch(() => {});
@@ -1563,7 +1652,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
 if (process.versions.electron) {
   const electron = await import('electron');
   if (electron.app.requestSingleInstanceLock()) void start(electron).catch(error => {
-    electron.dialog.showErrorBox('Trade Kit 启动失败', error.message);
+    electron.dialog.showErrorBox('Vela 启动失败', error.message);
     electron.app.quit();
   });
   else electron.app.quit();

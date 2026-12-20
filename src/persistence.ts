@@ -113,6 +113,8 @@ export class Persistence {
   private changed: () => void;
   private readonly session = new AbortController();
   private pendingFlush?: ReturnType<typeof setTimeout>;
+  private pendingBackup?: ReturnType<typeof setTimeout>;
+  private backupPending = false;
   private readonly backupKey: string;
   private readonly request: typeof fetch;
   constructor(storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>, changed: () => void,
@@ -153,7 +155,10 @@ export class Persistence {
   endSession() {
     if (this.session.signal.aborted) return;
     clearTimeout(this.pendingFlush);
+    clearTimeout(this.pendingBackup);
+    this.pendingBackup = undefined;
     this.backupForUnload();
+    this.backupPending = false;
     this.session.abort();
     this.state = {revision: 0, data: null};
     this.baseline = this.state;
@@ -171,6 +176,9 @@ export class Persistence {
   }
   private emit() { if (!this.session.signal.aborted) this.changed(); }
   private clearBackup() {
+    clearTimeout(this.pendingBackup);
+    this.pendingBackup = undefined;
+    this.backupPending = false;
     try {
       this.storage.removeItem(this.backupKey);
       if (this.legacyRaw && this.legacyStorage?.getItem(this.backupKey) === this.legacyRaw) {
@@ -179,14 +187,42 @@ export class Persistence {
       this.legacyRaw = null;
     } catch { /* A stale backup triggers safe recovery on reload. */ }
   }
+  private scheduleBackup() {
+    this.backupPending = true;
+    clearTimeout(this.pendingBackup);
+    this.pendingBackup = setTimeout(() => {
+      this.pendingBackup = undefined;
+      if (!this.backupPending || !this.dirty || !this.state.data || this.session.signal.aborted) return;
+      const prevError = this.backupError;
+      this.backup();
+      if (this.backupError !== prevError) this.emit();
+    }, 250);
+  }
   private backup() {
+    clearTimeout(this.pendingBackup);
+    this.pendingBackup = undefined;
+    this.backupPending = false;
     try { this.storage.setItem(this.backupKey, encodeBackup(this.state)); this.backupError = ''; }
     catch { this.backupError = '浏览器无法保留副本。请下载备份，并保持本页打开。'; }
   }
   backupForUnload() {
-    if (!this.dirty || !this.state.data || !this.legacyStorage?.setItem) return;
+    if (!this.dirty || !this.state.data) return;
+    clearTimeout(this.pendingBackup);
+    this.pendingBackup = undefined;
+    let encoded: string | null = null;
+    if (this.backupPending) {
+      this.backupPending = false;
+      try {
+        encoded = encodeBackup(this.state);
+        this.storage.setItem(this.backupKey, encoded);
+        this.backupError = '';
+      } catch {
+        this.backupError = '浏览器无法保留副本。请下载备份，并保持本页打开。';
+      }
+    }
+    if (!this.legacyStorage?.setItem) return;
     try {
-      const encoded = encodeBackup(this.state);
+      encoded ??= encodeBackup(this.state);
       this.legacyStorage.setItem(this.backupKey, encoded);
       this.legacyRaw = encoded;
     } catch { /* Quota full: session backup and beforeunload warning remain active. */ }
@@ -222,7 +258,7 @@ export class Persistence {
   edit(data: Data) {
     if (this.phase === 'loading' || this.phase === 'load-failed') return;
     if (same(data, this.state.data)) return;
-    this.state = {...this.state, data}; this.generation++; this.dirty = true; this.backup();
+    this.state = {...this.state, data}; this.generation++; this.dirty = true; this.scheduleBackup();
     if (this.phase !== 'conflict') this.phase = 'pending'; this.emit();
   }
   flush(): Promise<boolean> {

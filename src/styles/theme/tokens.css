@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Trade Kit · DESIGN.md × Chatwoot v4 Radix Slate × calm-ui Design Tokens
+   Vela · DESIGN.md × Chatwoot v4 Radix Slate × calm-ui Design Tokens
    单列树形侧栏 · 95% 中性白灰预算 · 深浅色 WCAG AA ≥ 4.5:1
    ========================================================================== */
 
@@ -18,6 +18,7 @@
   --sidebar-collapsed-w: 54px;
   --head-h: 52px;
   --topbar-h: 0px;
+  --desktop-titlebar-height: 0px;
 
   /* 品牌几何标志（Orca / Paseo / T3 Code 极简高对比单色） */
   --logo-bg: #0f172a;

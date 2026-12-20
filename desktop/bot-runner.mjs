@@ -99,7 +99,7 @@ export async function cleanBotRuns(root) {
   const runs = botDirectory(root, 'bot-runs');
   if (!active) {
     for (const name of readdirSync(runs)) {
-      if (/^run-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(name)) {
+      if (/^(?:run|chat)-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(name)) {
         await rm(botPath(runs, name), { recursive: true, force: true, maxRetries: 3 });
       }
     }
@@ -641,7 +641,7 @@ export class CodexRunner {
       const dir = botDirectory(runs, runName);
       const cwd = botDirectory(dir, 'work');
       const codexHome = this.account.accountMode === 'system' ? resolveSystemCodexHome() : this.account.home();
-      const env = botEnvironment(codexHome, botDirectory(dir, 'tmp'));
+      const env = botEnvironment(codexHome, botDirectory(dir, 'tmp'), process.env, cli.file);
       status.isolatedHomeReady = true;
       const options = { cwd, env, signal, digest: cli.digest };
       const login = await checkBotLogin(tree, options, cli);

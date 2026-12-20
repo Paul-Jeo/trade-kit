@@ -1,6 +1,6 @@
 import {createHash, X509Certificate} from 'node:crypto';
 import {lstatSync, mkdirSync, realpathSync} from 'node:fs';
-import {isAbsolute, join, relative, resolve} from 'node:path';
+import {isAbsolute, join, relative} from 'node:path';
 import {isSameOriginUrl, normalizeCertFingerprint} from '../src/chat-desktop-bridge.ts';
 
 export const waOrigin = 'https://web.whatsapp.com';
@@ -92,11 +92,13 @@ export function botPath(root, name) {
     throw new Error('本机隔离路径无效');
   }
   const path = join(root, name);
-  for (const entry of [root, path]) {
-    const stat = lstatSync(entry, {throwIfNoEntry: false});
-    if (!stat && entry === path) continue;
-    if (!stat || stat.isSymbolicLink() || (entry === root && !stat.isDirectory())
-      || relative(resolve(entry), realpathSync.native(entry)) !== '') throw new Error('本机隔离目录不可用');
+  const realRoot = realpathSync.native(root);
+  if (!lstatSync(realRoot).isDirectory()) throw new Error('本机隔离目录不可用');
+  const stat = lstatSync(path, {throwIfNoEntry: false});
+  if (stat) {
+    if (stat.isSymbolicLink()) throw new Error('本机隔离目录不可用');
+    const child = relative(realRoot, realpathSync.native(path));
+    if (!child || child.startsWith('..') || isAbsolute(child)) throw new Error('本机隔离目录不可用');
   }
   return path;
 }
