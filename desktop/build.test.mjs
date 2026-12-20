@@ -123,7 +123,7 @@ test('runtime staging targets each CPU, excludes fonts and validates required in
     const stage = () => stageRuntime(os, arch, join(dir, 'source'), join(dir, 'out'));
     assert.throws(stage, /PostgreSQL 17/);
     const win = os === 'win';
-    for (const name of ['pg_ctl', 'initdb', 'postgres', 'createdb', 'psql']) file('postgres/bin/' + name + (win ? '.exe' : ''));
+    for (const name of ['pg_ctl', 'initdb', 'postgres']) file('postgres/bin/' + name + (win ? '.exe' : ''));
     file('postgres/share/postgres.bki');
     file(win ? 'python/python.exe' : 'python/bin/python3');
     file('python/fonts/example.ttf');

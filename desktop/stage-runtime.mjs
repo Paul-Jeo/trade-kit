@@ -39,7 +39,7 @@ export function stageRuntime(os, arch, sourceRoot = process.env.VELA_RUNTIME_ROO
   const source = resolve(sourceRoot, target);
   const output = resolve(destination, target);
   const win = os === 'win';
-  const required = ['postgres', 'initdb', 'pg_ctl', 'psql', 'createdb']
+  const required = ['postgres', 'initdb', 'pg_ctl']
     .map(name => join('postgres', 'bin', name + (win ? '.exe' : '')));
   required.push(win ? 'python/python.exe' : 'python/bin/python3', 'postgres/share/postgres.bki');
   for (const file of required) {

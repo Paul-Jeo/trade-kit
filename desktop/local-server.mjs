@@ -5,6 +5,7 @@ import {delimiter, isAbsolute, join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
+import pgLib from 'pg';
 
 const exec = promisify(execFile);
 const loopback = '127.0.0.1';
@@ -23,7 +24,7 @@ export function findPgBin(env = process.env, resources = bundledResources, platf
       '/Applications/Postgres.app/Contents/Versions/latest/bin');
   }
   paths.push(...(env.PATH || '').split(delimiter).map(dir => dir.replace(/^"|"$/g, '')));
-  return paths.find(dir => dir && isAbsolute(dir) && ['pg_ctl', 'initdb', 'createdb', 'psql']
+  return paths.find(dir => dir && isAbsolute(dir) && ['postgres', 'pg_ctl', 'initdb']
     .every(tool => existsSync(join(dir, program(tool, platform)))));
 }
 
@@ -130,10 +131,16 @@ export async function startLocalServer(userData, {
     const socket = process.platform === 'win32' ? '' : " -k ''";
     await control(['-l', log, '-o', '-h ' + loopback + ' -p ' + pgPort + socket, '-w', 'start']);
     running = true;
-    const connection = ['-h', loopback, '-p', String(pgPort), '-U', 'postgres', '-w'];
-    const check = await exec(pg('psql'), [...connection, '-XAt', '-d', 'postgres', '-c',
-      "SELECT 1 FROM pg_database WHERE datname='vela'"], options);
-    if (check.stdout.trim() !== '1') await exec(pg('createdb'), [...connection, 'vela'], options);
+    const admin = new pgLib.Client({
+      host: loopback, port: pgPort, user: 'postgres', database: 'postgres', connectionTimeoutMillis: 5000,
+    });
+    await admin.connect();
+    try {
+      const check = await admin.query("SELECT 1 FROM pg_database WHERE datname = 'vela'");
+      if (check.rows.length === 0) await admin.query('CREATE DATABASE vela');
+    } finally {
+      await admin.end();
+    }
 
     // Keep the same origin (and member partitions) across restarts whenever the port is free.
     const portFile = join(config, 'api-port');
