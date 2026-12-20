@@ -1,6 +1,6 @@
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync} from 'node:fs';
+import {existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {copyTree, removeTree} from './stage-runtime.mjs';
@@ -95,10 +95,10 @@ export async function prepareRuntime(os, arch, outRoot = process.env.VELA_RUNTIM
     });
     const installedDir = readdirSync(uvInstallDir)
       .map(name => join(uvInstallDir, name))
-      .find(dir => existsSync(join(dir, win ? 'python.exe' : 'bin/python3')));
+      .find(dir => !lstatSync(dir).isSymbolicLink() && existsSync(join(dir, win ? 'python.exe' : 'bin/python3')));
     if (!installedDir) throw new Error('未找到 uv 安装的便携 Python 3.12 目录');
     const pyDest = join(dest, 'python');
-    copyTree(installedDir, pyDest, file => !/\.(?:ttf|ttc|otf|otc|woff2?)$/i.test(file));
+    copyTree(realpathSync(installedDir), pyDest, file => !/\.(?:ttf|ttc|otf|otc|woff2?)$/i.test(file));
     const pyExe = join(pyDest, win ? 'python.exe' : 'bin/python3');
     const pipArgs = ['pip', 'install', '--python', pyExe, '-r', join(root, 'server/pdf/requirements.txt')];
     execImpl('uv', pipArgs, {stdio: 'inherit', windowsHide: true});

@@ -35,7 +35,7 @@ jobs:
             runner: macos-15
           - os: mac
             arch: x64
-            runner: macos-15
+            runner: macos-15-intel
     steps:
       - uses: actions/checkout@v6
         with:
@@ -88,7 +88,6 @@ jobs:
           VELA_RUNTIME_ROOT="$RUNTIME_SRC" node desktop/stage-runtime.mjs "$TARGET_OS" "$TARGET_ARCH"
 
       - name: Smoke-test staged portable runtime
-        if: matrix.os != 'mac' || matrix.arch != 'x64'
         shell: bash
         env:
           TARGET_OS: ${{ matrix.os }}
@@ -110,10 +109,13 @@ jobs:
         env:
           TARGET_OS: ${{ matrix.os }}
           TARGET_ARCH: ${{ matrix.arch }}
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
           node desktop/build.mjs
-          npx --prefix desktop electron-builder --config desktop/electron-builder.yml --"$TARGET_OS" --"$TARGET_ARCH" --publish never
+          if [ "$TARGET_OS" = "mac" ]; then
+            (cd desktop && npx --no-install electron-builder --config electron-builder.yml --mac --"$TARGET_ARCH" --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false)
+          else
+            (cd desktop && CSC_IDENTITY_AUTO_DISCOVERY=false npx --no-install electron-builder --config electron-builder.yml --win --"$TARGET_ARCH" --publish never)
+          fi
 
       - name: Collect installer files and SHA-256 checksums
         shell: bash
