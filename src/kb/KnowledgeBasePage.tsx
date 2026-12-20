@@ -37,6 +37,7 @@ import {readableError} from '../shared/ui-errors';
 import {
   computeQuotePreviewUsd,
   createKbAsset,
+  createKbAssetsBatch,
   createKbEntry,
   createKbQuote,
   deleteKbAsset,
@@ -82,10 +83,9 @@ const STOCK_META: Record<KbStockStatus, {label: string; tone: 'is-ok' | 'is-warn
   out: {label: '缺货', tone: 'is-muted'},
 };
 
-const POLICY_META: Record<KbAssetPolicy, {label: string; tone: 'is-ok' | 'is-warn' | 'is-danger'}> = {
+const POLICY_META: Record<KbAssetPolicy, {label: string; tone: 'is-ok' | 'is-danger'}> = {
   allow: {label: '允许外发', tone: 'is-ok'},
-  restricted: {label: '限区谨慎', tone: 'is-warn'},
-  forbidden: {label: '禁用外发', tone: 'is-danger'},
+  forbidden: {label: '禁止外发', tone: 'is-danger'},
 };
 
 function configToDraft(config: KbCompanyConfig): ConfigDraft {
@@ -204,6 +204,7 @@ export function KnowledgeBasePage() {
   const [deleteError, setDeleteError] = useState('');
   const [exporting, setExporting] = useState(false);
   const [togglingEntryId, setTogglingEntryId] = useState<string | null>(null);
+  const [togglingAssetId, setTogglingAssetId] = useState<string | null>(null);
 
   const requestSeqRef = useRef(0);
   const activeAbortRef = useRef<AbortController | null>(null);
@@ -361,7 +362,7 @@ export function KnowledgeBasePage() {
           .includes(words);
       })
       .sort((a, b) => {
-        const order: Record<KbAssetPolicy, number> = {forbidden: 0, restricted: 1, allow: 2};
+        const order: Record<KbAssetPolicy, number> = {forbidden: 0, allow: 1};
         if (order[a.sendPolicy] !== order[b.sendPolicy]) return order[a.sendPolicy] - order[b.sendPolicy];
         return a.filename.localeCompare(b.filename, 'zh-CN');
       });
@@ -481,8 +482,54 @@ export function KnowledgeBasePage() {
       notify('素材权限已更新');
     } else {
       const {asset, company: nextConfig} = await createKbAsset(company.id, input);
-      setWorkspace(prev => (prev ? {...prev, company: nextConfig, assets: [asset, ...prev.assets]} : prev));
-      notify('已登记素材与外发权限');
+      setWorkspace(prev => {
+        if (!prev) return prev;
+        const merged = new Map<string, KbAsset>([[asset.id, asset]]);
+        for (const item of prev.assets) {
+          if (!merged.has(item.id)) merged.set(item.id, item);
+        }
+        return {...prev, company: nextConfig, assets: [...merged.values()]};
+      });
+      notify('已登记素材');
+    }
+  };
+
+  const handleSaveAssetsBatch = async (inputs: KbAssetWriteInput[]) => {
+    const {assets: saved, company: nextConfig} = await createKbAssetsBatch(company.id, inputs);
+    setWorkspace(prev => {
+      if (!prev) return prev;
+      const merged = new Map<string, KbAsset>();
+      for (const item of saved) merged.set(item.id, item);
+      for (const item of prev.assets) {
+        if (!merged.has(item.id)) merged.set(item.id, item);
+      }
+      return {...prev, company: nextConfig, assets: [...merged.values()]};
+    });
+    notify(saved.length === 1 ? '已登记素材' : `已登记 ${saved.length} 份素材`);
+  };
+
+  const handleToggleAssetPolicy = async (asset: KbAsset) => {
+    const nextPolicy: KbAssetPolicy = asset.sendPolicy === 'allow' ? 'forbidden' : 'allow';
+    setTogglingAssetId(asset.id);
+    try {
+      const {asset: updated, company: nextConfig} = await updateKbAsset(company.id, asset.id, {sendPolicy: nextPolicy});
+      setWorkspace(prev =>
+        prev
+          ? {...prev, company: nextConfig, assets: prev.assets.map(item => (item.id === updated.id ? updated : item))}
+          : prev,
+      );
+      if (updated.sendPolicy !== nextPolicy) {
+        notify({text: '路径含禁发关键词，系统保持禁止外发', kind: 'info'});
+      } else {
+        notify(nextPolicy === 'allow' ? '已设为允许外发' : '已设为禁止外发');
+      }
+    } catch (err) {
+      notify({
+        text: readableError(err instanceof Error ? err.message : '', '切换外发权限未成功，请重试。'),
+        kind: 'error',
+      });
+    } finally {
+      setTogglingAssetId(null);
     }
   };
 
@@ -585,10 +632,12 @@ export function KnowledgeBasePage() {
               <DownloadSimple size={15} aria-hidden="true" />
               {exporting ? '导出中…' : '导出资料'}
             </Btn>
-            <Btn primary disabled={loading} onClick={() => setImportOpen(true)}>
-              <FolderOpen size={15} aria-hidden="true" />
-              导入本地文件夹
-            </Btn>
+            {tab !== 'assets' && (
+              <Btn primary disabled={loading} onClick={() => setImportOpen(true)}>
+                <FolderOpen size={15} aria-hidden="true" />
+                导入本地文件夹
+              </Btn>
+            )}
           </div>
         </div>
       </header>
@@ -1098,10 +1147,9 @@ export function KnowledgeBasePage() {
                     value={assetPolicyFilter}
                     onChange={e => setAssetPolicyFilter(e.target.value as 'all' | KbAssetPolicy)}
                   >
-                    <option value="all">全部外发权限</option>
+                    <option value="all">全部权限</option>
                     <option value="allow">允许外发</option>
-                    <option value="restricted">限区谨慎</option>
-                    <option value="forbidden">禁用外发</option>
+                    <option value="forbidden">禁止外发</option>
                   </select>
                   <label className="library-search kb-search">
                     <MagnifyingGlass size={15} aria-hidden="true" />
@@ -1109,26 +1157,30 @@ export function KnowledgeBasePage() {
                       type="search"
                       value={assetQuery}
                       onChange={e => setAssetQuery(e.target.value)}
-                      placeholder="搜文件名、路径、用途或注意事项…"
+                      placeholder="搜文件名、路径、用途或备注…"
                       aria-label="搜索素材"
                     />
                   </label>
                 </div>
                 <div className="kb-toolbar-right">
                   <span className="kb-count-pill kb-num">{filteredAssets.length} 份</span>
-                  <Btn onClick={() => setEditorTarget({type: 'asset'})}>
-                    <Plus size={15} aria-hidden="true" />
-                    登记素材
-                  </Btn>
+                  {assets.length > 0 && (
+                    <Btn primary onClick={() => setEditorTarget({type: 'asset'})}>
+                      <Plus size={15} aria-hidden="true" />
+                      登记素材
+                    </Btn>
+                  )}
                 </div>
               </div>
 
               {!assets.length ? (
-                <Empty title="还没有登记素材清单">
-                  <p>导入本地资料文件夹会自动识别图册、实拍图与禁用留档文件，防止业务员误发内部资料。</p>
+                <Empty title="还没有登记素材">
+                  <p>支持拖入单个文件、整个文件夹或填写本地路径，按“允许外发 / 禁止外发”管理聊天可发素材。</p>
                   <div className="row-actions kb-empty-actions">
-                    <Btn onClick={() => setEditorTarget({type: 'asset'})}>登记素材</Btn>
-                    <Btn onClick={() => setImportOpen(true)}>导入本地文件夹</Btn>
+                    <Btn primary onClick={() => setEditorTarget({type: 'asset'})}>
+                      <Plus size={15} aria-hidden="true" />
+                      登记素材
+                    </Btn>
                   </div>
                 </Empty>
               ) : !filteredAssets.length ? (
@@ -1150,7 +1202,7 @@ export function KnowledgeBasePage() {
                         <th scope="col">文件名与路径</th>
                         <th scope="col">用途说明</th>
                         <th scope="col">外发权限</th>
-                        <th scope="col">注意事项</th>
+                        <th scope="col">备注</th>
                         <th scope="col" className="kb-col-ops">
                           <span className="visually-hidden">操作</span>
                         </th>
@@ -1158,7 +1210,7 @@ export function KnowledgeBasePage() {
                     </thead>
                     <tbody>
                       {filteredAssets.map(asset => {
-                        const policy = POLICY_META[asset.sendPolicy] ?? POLICY_META.restricted;
+                        const policy = POLICY_META[asset.sendPolicy] ?? POLICY_META.forbidden;
                         return (
                           <tr key={asset.id} className={asset.sendPolicy === 'forbidden' ? 'is-forbidden-row' : ''}>
                             <td>
@@ -1171,10 +1223,16 @@ export function KnowledgeBasePage() {
                             </td>
                             <td>{asset.useCase || <span className="muted">—</span>}</td>
                             <td>
-                              <span className={`kb-pill ${policy.tone}`}>
+                              <button
+                                type="button"
+                                disabled={togglingAssetId === asset.id}
+                                className={`kb-pill kb-pill-toggle ${policy.tone}`}
+                                title="点击切换允许 / 禁止外发"
+                                onClick={() => void handleToggleAssetPolicy(asset)}
+                              >
                                 {asset.sendPolicy === 'forbidden' && <Prohibit size={12} aria-hidden="true" />}
                                 {policy.label}
-                              </span>
+                              </button>
                             </td>
                             <td>
                               {asset.cautionNote ? (
@@ -1225,6 +1283,7 @@ export function KnowledgeBasePage() {
           onSaveEntry={handleSaveEntry}
           onSaveQuote={handleSaveQuote}
           onSaveAsset={handleSaveAsset}
+          onSaveAssetsBatch={handleSaveAssetsBatch}
         />
       )}
 

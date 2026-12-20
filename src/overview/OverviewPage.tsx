@@ -1,9 +1,11 @@
-import {useMemo} from 'react';
+import {useEffect, useMemo, useSyncExternalStore} from 'react';
 import {Link, useNavigate} from 'react-router-dom';
 import {
-  ArrowRight, ChatCircleDots, ClockCountdown, CrownSimple, CurrencyDollar, MoonStars, Plus,
+  ArrowRight, ChatCircleDots, ClockCountdown, CrownSimple, CurrencyDollar, MoonStars, Plus, Robot,
 } from '@phosphor-icons/react';
 import {stageNames} from '../orders/OrderStage';
+import {useSession} from '../shared/Accounts';
+import {botsSummaryStore} from '../shared/bots-client';
 import {useCrmSnapshot} from '../shared/crm-store';
 import {
   CRM_BOARD_COLUMNS, CRM_TONE_HEX, computeSnapshotDashboard, type CrmSnapshotDashboard,
@@ -32,10 +34,15 @@ const EMPTY_CRM: CrmSnapshotDashboard = {
 
 export function OverviewPage() {
   const {data} = useStore();
+  const {user, openAccess} = useSession();
   const {company} = useCompany();
   const {clientMode, setClientMode} = usePresentationMode();
   const navigate = useNavigate();
   const {snapshot, loading: crmLoading, error: crmError, refresh: refreshCrm} = useCrmSnapshot();
+  const botsAllowed = !openAccess && !clientMode;
+  const botsSummary = useSyncExternalStore(botsSummaryStore.subscribe, botsSummaryStore.getSnapshot);
+  useEffect(() => botsSummaryStore.retain({enabled: botsAllowed, userKey: user.id}), [botsAllowed, user.id]);
+  const pendingBotReviewCount = botsAllowed ? botsSummary.pendingReviewCount : 0;
 
   const metrics = useMemo(() => computeOverviewMetrics(data, company.id), [data, company.id]);
   const crm = useMemo(() => (snapshot ? computeSnapshotDashboard(snapshot) : EMPTY_CRM), [snapshot]);
@@ -118,6 +125,21 @@ export function OverviewPage() {
         <div className="ov-crm-notice" role="alert">
           <span>客户统计暂时无法加载：{crmError}</span>
           <Btn quiet onClick={() => void refreshCrm()}>重试</Btn>
+        </div>
+      )}
+
+      {botsAllowed && pendingBotReviewCount > 0 && (
+        <div className="ov-bot-banner" role="status">
+          <span className="ov-bot-banner-main">
+            <Robot size={16} aria-hidden="true" />
+            <span>
+              智能体整理了 <strong className="bot-tabular">{pendingBotReviewCount}</strong> 条待核对建议
+            </span>
+          </span>
+          <Link className="ov-bot-banner-link" to="/bots">
+            <span>前往核对</span>
+            <ArrowRight size={14} aria-hidden="true" />
+          </Link>
         </div>
       )}
 

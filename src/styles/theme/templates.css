@@ -363,6 +363,17 @@
 }
 
 /* ----- 高清大图 Lightbox ----- */
+.modal.tpl-lightbox {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  max-height: min(90dvh, 860px);
+  padding: 20px 24px;
+}
+.modal.tpl-lightbox .modal-heading {
+  flex: 0 0 auto;
+  margin-bottom: 12px;
+}
 .tpl-lightbox.wide {
   width: min(94vw, 1020px);
 }
@@ -370,14 +381,15 @@
   width: min(94vw, 940px);
 }
 .tpl-lightbox-toolbar {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding-bottom: 12px;
+  padding-bottom: 10px;
   border-bottom: 1px solid var(--sep);
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 .tpl-doc-tabs {
   display: inline-flex;
@@ -456,14 +468,14 @@
 
 .tpl-lightbox-stage {
   position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 12px;
-  min-height: 360px;
-  max-height: 64vh;
   overflow: auto;
-  padding: 20px;
+  padding: 16px;
   border-radius: var(--r-md);
   background: var(--paper-stage);
   border: 1px solid var(--sep);
@@ -472,7 +484,7 @@
   flex: 0 0 auto;
   margin: 0;
   width: 100%;
-  max-width: 720px;
+  max-width: 640px;
   background: #ffffff;
   border: 1px solid rgba(13, 37, 61, 0.1);
   border-radius: 3px;
@@ -551,13 +563,14 @@
 }
 
 .tpl-lightbox-footer {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding-top: 14px;
-  margin-top: 14px;
+  padding-top: 12px;
+  margin-top: 12px;
   border-top: 1px solid var(--sep);
 }
 .tpl-lightbox-meta {
@@ -1021,9 +1034,12 @@
   .tpl-logo-block {
     grid-template-columns: minmax(0, 1fr);
   }
+  .modal.tpl-lightbox {
+    max-height: 92dvh;
+    padding: 14px 16px;
+  }
   .tpl-lightbox-stage {
     padding: 12px;
-    max-height: 58vh;
   }
   .tpl-editor-panel input:not([type="checkbox"]):not([type="color"]),
   .tpl-editor-panel select,

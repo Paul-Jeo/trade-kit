@@ -6,10 +6,12 @@ import type { CrmDocument } from "../../../src/shared/crm-client.ts";
 import { ApiError } from "../../api-error.ts";
 import type { User } from "../../auth.ts";
 import { openMedia } from "../../chat/media-store.ts";
+import { ConcurrencyGate } from "../../http/budget.ts";
 import { store, workspaceId } from "../../store.ts";
 import { templatePython } from "../../templates/engine.ts";
 
-const parserVersion = "crm-doc-v2";
+const parserGate = new ConcurrencyGate(1, 8, 60_000);
+export const parserVersion = "crm-doc-v2";
 const maxBytes = 10 * 1024 * 1024;
 const unavailableReason = "解析器暂不可用，请手工记录";
 const script = fileURLToPath(new URL("./parse_doc.py", import.meta.url));
@@ -27,16 +29,18 @@ export const accessible = `a.workspace_id=$1 AND a.status='active' AND ($2::uuid
 const mediaFrom = `FROM wa_accounts a JOIN chat_threads t ON t.workspace_id=a.workspace_id AND t.wa_account_id=a.id
   JOIN chat_messages m ON m.workspace_id=a.workspace_id AND m.wa_account_id=a.id AND m.thread_id=t.id
   JOIN chat_media d ON d.workspace_id=a.workspace_id AND d.wa_account_id=a.id AND d.message_id=m.id`;
+const validParent = `m.msg_type NOT IN ('automated_greeting_message','broadcast') AND t.peer_jid NOT LIKE '%@broadcast'
+  AND COALESCE(m.raw_meta->>'broadcast','false')<>'true' AND (m.direction='in' OR m.ack IS NULL OR m.ack>0)`;
 const available = `${accessible} AND d.status='uploaded' AND m.deleted_at IS NULL`;
 
-export async function documents(db: Db, args: ReturnType<typeof scope>, limit?: number, lock = false) {
+export async function documents(db: Db, args: ReturnType<typeof scope>, limit?: number, lock = false, local = false) {
   const result = await db.query<Media>(`SELECT d.id AS "mediaId",d.message_id AS "messageId",t.id AS "threadId",
     a.id AS "accountId",d.filename,d.sha256,d.detected_mime AS "detectedMime",d.size_bytes::float8 AS "sizeBytes",
     COALESCE(p.status,'unparsed') AS status,COALESCE(p.metadata,'{}') AS metadata,
     CASE WHEN p.status IS NULL THEN '尚未解析' ELSE p.uncovered_reason END AS "uncoveredReason"
     ${mediaFrom} LEFT JOIN crm_document_parse_cache p ON p.workspace_id=a.workspace_id AND p.account_id=a.id
       AND p.sha256=d.sha256 AND p.parser_version=$5
-    WHERE ${available} ORDER BY d.created_at DESC,d.id DESC LIMIT $6 ${lock ? "FOR SHARE OF d,m" : ""}`,
+    WHERE ${available} ${local ? "AND " + validParent : ""} ORDER BY d.created_at DESC,d.id DESC LIMIT $6 ${lock ? "FOR SHARE OF d,m" : ""}`,
     [...args, parserVersion, limit ?? null]);
   return result.rows;
 }
@@ -55,7 +59,7 @@ function runParser(bytes: Buffer, mime: string): Promise<ParseResult> {
       if (error) return resolve(unavailable);
       try { resolve(JSON.parse(stdout)); } catch { resolve(unavailable); }
     });
-    child.stdin?.on("error", () => resolve(unavailable)).end(bytes);
+    child.stdin?.on("error", () => child.kill()).end(bytes);
   });
 }
 
@@ -78,9 +82,13 @@ async function verifiedBytes(media: Media) {
   }
 }
 
-export async function parseDocument(user: User, customerId: string, media: Media): Promise<ParseResult> {
+export async function parseDocument(user: User, customerId: string, media: Media, local = false): Promise<ParseResult> {
+  return parserGate.run(() => parseOne(user, customerId, media, local));
+}
+
+async function parseOne(user: User, customerId: string, media: Media, local: boolean): Promise<ParseResult> {
   const allowed = await store.pool.query(`SELECT 1 ${mediaFrom} WHERE ${available}
-    AND d.id=$5 AND d.sha256=$6 AND a.id=$7 AND d.message_id=$8`,
+    ${local ? "AND " + validParent : ""} AND d.id=$5 AND d.sha256=$6 AND a.id=$7 AND d.message_id=$8`,
     [...scope(user, customerId, media.threadId), media.mediaId, media.sha256, media.accountId, media.messageId]);
   if (!allowed.rowCount) throw new ApiError(409, "附件已变化，请刷新后重试");
   const key = [workspaceId, media.accountId, media.sha256, parserVersion];
@@ -106,4 +114,24 @@ export async function parseDocument(user: User, customerId: string, media: Media
       metadata=excluded.metadata,uncovered_reason=excluded.uncovered_reason,parsed_at=now()`,
     [...key, mime, result.status, result.excerpt, result.metadata, result.uncoveredReason]);
   return result;
+}
+
+export async function parseLocalDocuments(user: User, customerId: string, media: Media[]) {
+  const excerpts: string[] = [], notes: string[] = [], cached: number[] = [];
+  let bytes = 0;
+  const deadline = Date.now() + 60_000;
+  for (const [i, file] of media.entries()) {
+    if (file.sizeBytes > maxBytes || bytes + file.sizeBytes > 2 * maxBytes) {
+      notes.push("附件超过单件 10 MiB 或合计 20 MiB 限额");
+      continue;
+    }
+    bytes += file.sizeBytes;
+    const parsed = await parseDocument({ ...user, role: "member" }, customerId, file, true);
+    if (Date.now() > deadline || parsed.status === "failed" || parsed.uncoveredReason === unavailableReason)
+      throw new ApiError(503, "附件暂时无法解析");
+    if (parsed.uncoveredReason) notes.push(parsed.uncoveredReason.slice(0, 120));
+    excerpts[i] = parsed.excerpt;
+    cached.push(i);
+  }
+  return { excerpts, notes, cached };
 }

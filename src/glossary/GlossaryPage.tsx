@@ -9,7 +9,7 @@ import {readableError} from '../shared/ui-errors';
 import {Badge, Btn, Empty, HelpTip, Modal, coarsePointer, isImeComposing, preventImeSubmit} from '../shared/ui';
 
 const languages = ['en', 'es', 'de', 'fr', 'vi'] as const satisfies readonly Language[];
-const originNames: Record<GlossaryEntry['origin'], string> = {gemini: '自动翻译', deepseek: '自动翻译', manual: '人工修改'};
+const originNames: Record<GlossaryEntry['origin'], string> = {openai: '自动翻译', gemini: '自动翻译', deepseek: '自动翻译', manual: '人工修改'};
 const time = (at: string) => new Date(at).toLocaleString('zh-CN', {hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'});
 const PAGE = 50;
 

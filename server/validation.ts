@@ -14,7 +14,7 @@ const glossary = (value: any) => {
   const entries = records(value);
   const identities = new Set();
   const origin = (v: any) => {
-    if (!["gemini", "deepseek", "manual"].includes(v)) fail("译法来源无效");
+    if (!["gemini", "deepseek", "openai", "manual"].includes(v)) fail("译法来源无效");
   };
   for (const entry of entries) {
     textFields(entry, ["source", "text", "updated"], ["id", "language", "scope", "productId", "customerId", "origin", "revision", "history"]);

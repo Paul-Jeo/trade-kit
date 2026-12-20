@@ -1,0 +1,595 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { EventEmitter, once } from 'node:events';
+import { runInNewContext } from 'node:vm';
+import { BotScheduler } from './bot-scheduler.mjs';
+import { BOT_PROVIDER_IDS, BOT_RUNNER_IPC_METHODS } from '../src/bot-desktop-bridge.ts';
+import { findProviderModel } from '../src/bot-models.ts';
+import { CodexRunner } from './bot-runner.mjs';
+import { apiRequest, cliArguments, parseDeepSeekBalancePayload } from './bot-providers.mjs';
+import { executeContained } from './bot-process-tree.mjs';
+
+test('chat keeps running through verbose diagnostics, bounds output and retains the error tail', async () => {
+  const tree = { launch: spawn, kill: child => child.kill() };
+  const options = {
+    file: process.execPath,
+    args: ['-e', "process.stderr.write('x'.repeat(600000) + 'quota'); process.stdout.write('reply')"],
+    signal: AbortSignal.timeout(10000),
+  };
+  let tail = '', output = '';
+  assert.equal(await executeContained(tree, {
+    ...options, maxStderrBytes: 512 * 1024, maxStdoutBytes: 4 * 1024 * 1024,
+    onStderr: chunk => { tail = chunk.toString(); }, onData: chunk => { output += chunk; },
+  }), 0);
+  assert.equal(output, 'reply');
+  assert.equal(tail.length, 4096);
+  assert.ok(tail.endsWith('quota'));
+  await assert.rejects(executeContained(tree, options), /中止/);
+});
+
+const storage = {
+  isEncryptionAvailable: () => true,
+  encryptString: value => Buffer.from([...value].reverse().join('')),
+  decryptString: value => [...value.toString()].reverse().join(''),
+};
+const identity = { origin: 'https://trade.example', workspaceId: 'workspace', memberId: 'owner' };
+const chat = { chatId: 'chat-1', botName: '助手', prompt: '询价', soul: '外贸', memory: '已报价', unreadAutomationPreamble: '有待办' };
+
+function fixture(t, custom = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'bot-providers-'));
+  const events = new EventEmitter();
+  const runners = [];
+  const make = (options = {}) => {
+    const runner = new CodexRunner({ identity, root, storage, homeDir: root, generation: 1,
+      send: (channel, payload) => events.emit(channel, payload),
+      resolveProviderCli: async () => null, fetcher: async () => { throw new Error('unexpected network'); },
+      ...custom, ...options });
+    runners.push(runner);
+    return runner;
+  };
+  t.after(() => {
+    for (const r of runners) r.dispose();
+    rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  return { root, runner: make(), events, make };
+}
+
+const account = (state, provider) => state.providers.find(p => p.id === provider);
+const save = (runner, provider, label, opts) => account(runner.saveProviderApiAccount({
+  provider, label, apiKey: 'fake-secret-' + label, ...opts,
+}), provider).activeAccountId;
+
+function stream(...events) {
+  const bytes = Buffer.from(events.map(x => 'data: ' + JSON.stringify(x) + '\r\n\r\n').join('') + 'data: [DONE]\n');
+  const split = Math.max(1, bytes.indexOf(Buffer.from('答')) + 1);
+  return new Response(new ReadableStream({ start(controller) {
+    controller.enqueue(bytes.subarray(0, split));
+    controller.enqueue(bytes.subarray(split));
+    controller.close();
+  } }), { headers: { 'Content-Type': 'text/event-stream' } });
+}
+const reply = () => stream({ choices: [{ delta: { content: '答' } }] }, { choices: [{ delta: { content: '复' } }] },
+  { usage: { prompt_tokens: 100, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 60 } } });
+
+test('seven catalogues, encrypted account persistence, GLM sites, labels, deletion, and insecure storage', async t => {
+  const { runner, make } = fixture(t);
+  const state = await runner.getProviderAccounts();
+  assert.deepEqual(state.providers.map(p => p.id), [...BOT_PROVIDER_IDS]);
+  for (const p of state.providers) {
+    assert.ok(p.models.length);
+    runner.updateProviderConfig({ provider: p.id, defaultModelId: p.models.at(-1).id });
+  }
+  runner.updateProviderConfig({ provider: 'glm', site: 'zai' });
+  const id = save(runner, 'glm', '测试');
+  const saved = readFileSync(join(runner.account.dir, 'providers.json'), 'utf8');
+  assert.doesNotMatch(saved, /fake-secret/);
+  assert.ok(JSON.parse(saved).providers.glm.accounts[0].encrypted);
+  const reopened = make();
+  const row = account(reopened.renameProviderAccount({ provider: 'glm', accountId: id, label: '重命名' }), 'glm');
+  assert.equal(row.baseUrl, 'https://api.z.ai/api/paas/v4');
+  assert.equal(row.accounts[0].label, '重命名');
+  assert.equal(row.defaultModelId, 'glm-4-plus');
+  assert.doesNotMatch(JSON.stringify(row), /fake-secret|encrypted/);
+  assert.throws(() => save(make({ storage: null }), 'glm', 'insecure'), /安全存储/);
+  assert.throws(() => save(reopened, 'glm', 'invalid', { baseUrl: 'http://example.com' }), /HTTPS/);
+  assert.equal(account(reopened.removeProviderAccount({ provider: 'glm', accountId: id }), 'glm').accounts.length, 0);
+});
+
+test('DeepSeek prepaid currencies, GLM quota fallback and Kimi reads credentials without writing', async t => {
+  const payload = { balance_infos: [
+    { currency: 'cny', total_balance: '42.50', granted_balance: '2.5', topped_up_balance: '40' },
+    { currency: 'CNY', total_balance: '42.50' },
+  ] };
+  assert.equal(parseDeepSeekBalancePayload({ balance_infos: [] }), null);
+  assert.equal(parseDeepSeekBalancePayload(payload).prepaidBalances[0].granted, 2.5);
+  const urls = [];
+  const { runner, root } = fixture(t, { fetcher: async (url, options) => {
+    urls.push(url);
+    assert.equal(options.method, 'GET');
+    if (url.includes('/usages')) return Response.json({ usage: { used: 10, limit: 40 } });
+    if (url.includes('/quota/')) return new Response('', { status: 403 });
+    return Response.json(payload);
+  } });
+  const dir = join(root, '.kimi', 'credentials');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, 'kimi-code.json');
+  const data = JSON.stringify({ access_token: 'synthetic-access', refresh_token: 'synthetic-refresh', expires_at: Date.now() / 1000 + 600 });
+  writeFileSync(file, data);
+  save(runner, 'deepseek', '一');
+  save(runner, 'glm', '二');
+  const state = await runner.refreshProviderAccounts();
+  assert.equal(account(state, 'deepseek').accounts[0].usage.summaryText, '余额 ¥42.50');
+  assert.equal(account(state, 'glm').accounts[0].usage.status, 'unavailable');
+  assert.equal(account(state, 'kimi').accounts[0].usage.remainingPercent, 75);
+  assert.equal(readFileSync(file, 'utf8'), data);
+  assert.doesNotMatch(JSON.stringify(state), /synthetic-/);
+  assert.ok(urls.includes('https://api.deepseek.com/user/balance'));
+  assert.ok(urls.includes('https://open.bigmodel.cn/api/monitor/usage/quota/limit'));
+});
+
+test('429 retries by order, skipping paused/cooling keys and respecting Retry-After, with real SSE usage and history', async t => {
+  const requests = [], events = [];
+  const { runner, events: bus, make } = fixture(t, { fetcher: async (url, options) => {
+    requests.push({ url, body: JSON.parse(options.body), auth: options.headers.Authorization });
+    if (requests.length === 1) return new Response('rate_limit', { status: 429, headers: { 'Retry-After': '90' } });
+    return reply();
+  } });
+  bus.on('botChatEvent', e => events.push(e));
+  const provider = 'deepseek';
+  const [a, b, c, d] = ['A', 'B', 'C', 'D'].map(label => save(runner, provider, label));
+  runner.togglePauseProviderAccount({ provider, accountId: b, paused: true });
+  runner.reorderProviderAccounts({ provider, accountIds: [a, b, d, c] });
+  runner.selectProviderAccount({ provider, accountId: a });
+  runner.setAutoSwitchEnabled(true);
+  const before = Date.now();
+  const turn = await runner.startBotChatTurn({ ...chat, provider, effort: 'high', attachments: [{ textExcerpt: '产品', name: 'a.txt' }] });
+  assert.equal(turn.text, '答复');
+  assert.equal(turn.accountId, d);
+  assert.match(turn.switchedAccountNotice, /「A」.*「D」/);
+  assert.equal(events.at(-1).switchedAccountNotice, turn.switchedAccountNotice);
+  assert.equal(turn.usage.cachedInputTokens, 60);
+  assert.deepEqual(requests.map(r => r.auth), ['Bearer fake-secret-A', 'Bearer fake-secret-D']);
+  assert.equal(requests[1].url, 'https://api.deepseek.com/v1/chat/completions');
+  assert.equal(requests[1].body.reasoning_effort, undefined);
+  assert.match(requests[1].body.messages[0].content, /外贸.*已报价/s);
+  assert.match(requests[1].body.messages[1].content, /有待办.*产品.*询价/s);
+  const next = account(await make().getProviderAccounts(), provider);
+  assert.equal(next.activeAccountId, d);
+  assert.ok(Date.parse(next.accounts[0].cooldownUntil) >= before + 90000);
+  assert.ok(Date.parse(next.accounts[0].cooldownUntil) <= Date.now() + 90000);
+  await runner.startBotChatTurn({ ...chat, provider, prompt: '继续' });
+  assert.equal(requests.at(-1).body.messages[2].content, '答复');
+  assert.doesNotMatch(JSON.stringify(events), /fake-secret/);
+});
+
+test('402 does not switch when disabled, non-quota failures never rotate and no response body leaks', async t => {
+  let status = 402;
+  const { runner } = fixture(t, { fetcher: async () => new Response('fake-secret-A', { status }) });
+  const provider = 'deepseek';
+  save(runner, provider, 'B');
+  const id = save(runner, provider, 'A');
+  const result = await runner.startBotChatTurn({ ...chat, provider });
+  assert.equal(result.ok, false);
+  assert.doesNotMatch(result.error, /fake-secret/);
+  runner.setAutoSwitchEnabled(true);
+  status = 401;
+  assert.equal((await runner.startBotChatTurn({ ...chat, provider })).ok, false);
+  assert.equal(account(await runner.getProviderAccounts(), provider).activeAccountId, id);
+});
+
+test('GLM thinking is a boolean capability, Kimi and TokenHub use OpenAI SSE and Claude uses Messages', async t => {
+  const requests = [];
+  const { runner } = fixture(t, { fetcher: async (url, opts) => {
+    requests.push({ url, body: JSON.parse(opts.body) });
+    return url.endsWith('/messages') ? stream({ type: 'message_start', message: { usage: { input_tokens: 8 } } },
+      { type: 'content_block_delta', delta: { type: 'text_delta', text: '答复' } },
+      { type: 'message_delta', usage: { output_tokens: 2 } }, { type: 'message_stop' }) : reply();
+  } });
+  for (const provider of ['glm', 'kimi', 'workbuddy', 'claude']) {
+    save(runner, provider, 'api');
+    const result = await runner.startBotChatTurn({ ...chat, provider, effort: 'high', thinkingEnabled: false });
+    assert.equal(result.text, '答复');
+    assert.equal(requests.at(-1).body.reasoning_effort, undefined);
+  }
+  assert.deepEqual(requests[0].body.thinking, { type: 'disabled' });
+  for (const id of ['glm-4.7', 'glm-4.6', 'glm-4.5-air', 'glm-4-plus']) {
+    const body = apiRequest({ provider: 'glm' }, findProviderModel('glm', id), { thinkingEnabled: true }, []);
+    assert.deepEqual(body.thinking, id === 'glm-4-plus' ? undefined : { type: 'enabled' });
+  }
+  assert.equal(requests[1].url, 'https://api.moonshot.cn/v1/chat/completions');
+  assert.equal(requests[2].url, 'https://tokenhub-intl.tencentcloudmaas.com/v1/chat/completions');
+  assert.equal(requests[3].url, 'https://api.anthropic.com/v1/messages');
+  assert.match(requests[3].body.system, /外贸/);
+});
+
+test('dynamic agy models collapse variants, CLI permission flags follow model capabilities', async t => {
+  const { runner } = fixture(t, {
+    resolveProviderCli: async () => ({ file: process.execPath, args: [], version: 'test' }),
+    probe: async (_, args) => args[0] === 'models'
+      ? 'gemini-neon-low\tGemini Neon (Low)\ngemini-neon-high\tGemini Neon (High)\ngemini-neon-xhigh\tGemini Neon (Extra High)\norchestrator\tOrchestrator'
+      : 'remaining 84%',
+  });
+  const state = await runner.refreshProviderAccounts({ provider: 'antigravity' });
+  const agy = account(state, 'antigravity');
+  assert.equal(agy.accounts[0].usage.remainingPercent, 84);
+  assert.deepEqual(agy.models.map(m => m.id), ['gemini-neon', 'orchestrator']);
+  assert.deepEqual(agy.models[0].efforts.map(e => e.value), ['low', 'high', 'xhigh']);
+  const args = (model, permissionMode, effort = 'high') => cliArguments(model.provider, model, { permissionMode, effort }, null, 'hi', 'cwd');
+  assert.ok(args(agy.models[0], 'accept-edits').includes('gemini-neon-high'));
+  assert.ok(args(agy.models[0], 'accept-edits').includes('accept-edits'));
+  assert.ok(!args(agy.models[1], 'default').includes('--effort'));
+  const codex = findProviderModel('codex', 'gpt-5.4');
+  assert.ok(args(codex, 'plan').includes('read-only'));
+  assert.ok(args(codex, 'default').includes('model_reasoning_effort="high"'));
+  assert.ok(args(codex, 'accept-edits').includes('workspace-write'));
+  assert.ok(args(codex, 'full-access').includes('--dangerously-bypass-approvals-and-sandbox'));
+  assert.ok(!args(findProviderModel('codex', 'custom'), 'default').join(' ').includes('model_reasoning_effort'));
+  const haiku = findProviderModel('claude', 'claude-haiku-4-5');
+  assert.ok(!args(haiku, 'plan').includes('--effort'));
+  assert.ok(args(haiku, 'accept-edits').includes('acceptEdits'));
+  assert.ok(args(haiku, 'full-access').includes('--dangerously-skip-permissions'));
+  assert.ok(args(findProviderModel('claude', 'claude-sonnet-4-6'), 'plan').includes('--effort'));
+});
+
+test('isolated Codex OAuth login, contained JSONL turn, real usage and account deletion', async t => {
+  const opened = [];
+  const { runner, root, events } = fixture(t, { openExternal: url => opened.push(url) });
+  const script = join(root, 'cli.cjs');
+  writeFileSync(script, `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const out = e => console.log(JSON.stringify(e));
+    if (process.argv[2] === 'login') {
+      console.log('https://auth.openai.com/oauth/authorize?test=1');
+      const claims = {email:'test@example.org','https://api.openai.com/auth':{chatgpt_plan_type:'plus'}};
+      const id_token = 'x.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.y';
+      fs.writeFileSync(path.join(process.env.CODEX_HOME, 'auth.json'), JSON.stringify({tokens:{id_token}}));
+    } else {
+      const input = fs.readFileSync(0,'utf8');
+      if (!input.includes('仅分析') || !process.argv.includes('read-only')) process.exit(2);
+      process.stderr.write('x'.repeat(530000));
+      out({type:'thread.started',thread_id:'thread-123'});
+      out({type:'item.completed',item:{type:'agent_message',text:'完成'}});
+      out({type:'turn.completed',usage:{input_tokens:123,output_tokens:5,cached_input_tokens:22}});
+    }
+  `);
+  runner.providers.resolve = async id => id === 'codex' ? { file: process.execPath, args: [script], version: '1.0' } : null;
+  const provider = 'codex';
+  for (const label of ['一', '二']) {
+    const state = await runner.startProviderCliLogin({ provider, createNew: true, label });
+    assert.ok(account(state, provider).loginInProgress);
+    while (runner.providers.login) await once(events, 'providerAccounts', { signal: AbortSignal.timeout(5000) });
+  }
+  assert.equal(opened.length, 2);
+  const accounts = account(await runner.getProviderAccounts(), provider).accounts.filter(x => x.loggedIn);
+  assert.equal(accounts.length, 2);
+  assert.equal(accounts[0].email, 'test@example.org');
+  assert.equal(accounts[0].plan, 'Plus');
+  const turn = await runner.startBotChatTurn({ ...chat, provider, permissionMode: 'plan' });
+  assert.equal(turn.text, '完成', turn.error);
+  assert.equal(turn.codexThreadId, 'thread-123');
+  assert.equal(turn.usage.inputTokens, 123);
+  assert.equal(turn.usage.outputTokens, 5);
+  assert.equal(turn.usage.cachedInputTokens, 22);
+  const state = await runner.removeProviderAccount({ provider, accountId: turn.accountId });
+  assert.equal(account(state, provider).accounts.filter(x => x.loggedIn).length, 1);
+});
+
+test('contained Claude, agy and CodeBuddy turns parse stream-json or plain replies', async t => {
+  const { runner, root } = fixture(t, {
+    resolveProviderCli: async provider => ({ file: process.execPath, args: [join(root, 'fake.cjs'), provider], version: 'test' }),
+    probe: async (_, args) => args[0] === 'models' ? 'orchestrator\tOrchestrator' :
+      args[0] === 'usage' ? 'remaining 90%' : '{"loggedIn":true}',
+  });
+  writeFileSync(join(root, 'fake.cjs'), `
+    const stdin = require('fs').readFileSync(0, 'utf8');
+    if (process.argv[2] === 'workbuddy') {
+      if (process.argv[3] !== '-p' || process.argv.some(a => a.includes('询价')) || !stdin.includes('询价')) process.exit(2);
+      console.log('答复');
+    } else {
+      console.log(JSON.stringify({type:'assistant',message:{content:[{type:'text',text:'答复'}]}}));
+      console.log(JSON.stringify({type:'result',usage:{input_tokens:10,output_tokens:3}}));
+    }
+  `);
+  for (const provider of ['antigravity', 'claude', 'workbuddy']) {
+    const result = await runner.startBotChatTurn({ ...chat, provider });
+    assert.equal(result.text, '答复', result.error);
+    if (provider !== 'workbuddy') assert.equal(result.usage.inputTokens, 10);
+  }
+});
+
+test('WorkBuddy and Kimi CLI pass >35K prompts via stdin without ENAMETOOLONG and map spawn overflow clearly', async t => {
+  const { runner, root } = fixture(t, {
+    resolveProviderCli: async provider => ({ file: process.execPath, args: [join(root, 'big.cjs'), provider], version: 'test' }),
+    probe: async () => '{"loggedIn":true}',
+  });
+  mkdirSync(join(root, '.kimi', 'credentials'), { recursive: true });
+  writeFileSync(join(root, '.kimi', 'credentials', 'kimi-code.json'), JSON.stringify({ access_token: 'synthetic', expires_at: Date.now() / 1000 + 600 }));
+  writeFileSync(join(root, 'big.cjs'), `
+    const stdin = require('fs').readFileSync(0, 'utf8');
+    if (process.argv.join(' ').length > 2048 || stdin.length < 36000) process.exit(2);
+    console.log('大文本回复:' + stdin.length);
+  `);
+  const hugePrompt = '长询盘内容'.repeat(8000);
+  for (const provider of ['workbuddy', 'kimi']) {
+    const args = cliArguments(provider, findProviderModel(provider), { permissionMode: 'default' }, null, hugePrompt, root);
+    assert.ok(args.every(a => a.length < 128));
+    const result = await runner.startBotChatTurn({ ...chat, chatId: 'huge-' + provider, provider, prompt: hugePrompt });
+    assert.equal(result.ok, true, result.error);
+    assert.match(result.text, /^大文本回复:\d+$/);
+  }
+  const { runner: brokenRunner } = fixture(t, {
+    resolveProviderCli: async () => ({ file: process.execPath, args: [], version: 'test' }),
+    probe: async () => '{"loggedIn":true}',
+    containment: async () => ({ mode: 'fake', launch() { const err = new Error('spawn ENAMETOOLONG'); err.code = 'ENAMETOOLONG'; throw err; }, kill() {} }),
+  });
+  const overflow = await brokenRunner.startBotChatTurn({ ...chat, provider: 'workbuddy' });
+  assert.equal(overflow.ok, false);
+  assert.match(overflow.error, /内容过长/);
+  const { runner: corruptRunner, root: corruptRoot } = fixture(t);
+  writeFileSync(join(corruptRunner.account.dir, 'providers.json'), JSON.stringify({ autoSwitchEnabled: false, providers: { deepseek: { accounts: 'broken' } } }));
+  const reloaded = new CodexRunner({ root: corruptRoot, identity, storage: corruptRunner.account.storage, send: () => {} });
+  const state = await reloaded.getProviderAccounts();
+  assert.equal(state.available, false);
+  assert.match(state.error, /损坏/);
+});
+
+test('attachment picker bounds text, images, count and denies unpicked local paths', async t => {
+  const { runner, root } = fixture(t);
+  const file = join(root, 'a.md'), png = join(root, 'a.png');
+  writeFileSync(file, 'x'.repeat(32000));
+  writeFileSync(png, Buffer.from([1, 2, 3]));
+  runner.openFileDialog = async () => ({ filePaths: [file, png] });
+  const result = await runner.pickChatAttachments();
+  assert.equal(result.attachments[0].textExcerpt.length, 16384);
+  assert.equal(result.attachments[1].dataUrl, 'data:image/png;base64,AQID');
+  assert.equal(result.attachments[1].path, png);
+  const body = apiRequest({ provider: 'glm' }, findProviderModel('glm', 'glm-4.7'), result, [{ role: 'user', content: '图' }]);
+  assert.equal(body.messages[0].content[1].image_url.url, result.attachments[1].dataUrl);
+  await assert.rejects(runner.startBotChatTurn({ ...chat, attachments: [{ ...result.attachments[1], path: 'unknown' }] }), /重新选择/);
+  writeFileSync(png, Buffer.alloc(4 * 1024 * 1024 + 1));
+  assert.equal((await runner.pickChatAttachments()).ok, false);
+  runner.openFileDialog = async () => ({ filePaths: Array(7).fill(file) });
+  assert.equal((await runner.pickChatAttachments()).ok, false);
+});
+
+test('preload matches all locked runner methods, scheduler methods, and provider event subscription', async () => {
+  const preload = readFileSync(new URL('./preload.cjs', import.meta.url), 'utf8');
+  const calls = [];
+  const ipcRenderer = Object.assign(new EventEmitter(), { invoke: async (...args) => { calls.push(args); } });
+  let bridge;
+  const contextBridge = { exposeInMainWorld: (_, value) => { bridge = value; } };
+  const require = () => ({ contextBridge, ipcRenderer, webUtils: {getPathForFile: () => 'fixture'} });
+  runInNewContext(preload, { process: { isMainFrame: false }, require });
+  assert.equal(bridge, undefined);
+  runInNewContext(preload, { process: { isMainFrame: true }, require });
+  const scheduler = ['bindServerDevice', 'savePolicyWithDevice', 'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused'];
+  const events = ['onStatus', 'onSchedulerStatus', 'onProgress', 'onProviderAccounts', 'onCodexAccounts', 'onBotChatEvent'];
+  assert.deepEqual(Object.keys(bridge.bot).sort(), [...BOT_RUNNER_IPC_METHODS, ...scheduler, ...events, 'getPathForFile'].sort());
+  for (const method of [...BOT_RUNNER_IPC_METHODS, ...scheduler]) {
+    assert.equal(typeof (scheduler.includes(method) ? BotScheduler : CodexRunner).prototype[method], 'function');
+    if (method === 'readChatAttachments') {
+      assert.equal((await bridge.bot[method](['unknown'])).ok, false);
+      await bridge.bot[method]([bridge.bot.getPathForFile({})]);
+      assert.equal((await bridge.bot[method](['fixture'])).ok, false);
+    } else await bridge.bot[method]({ provider: 'glm' });
+    assert.equal(calls.at(-1)[0], 'tk:bot' + method[0].toUpperCase() + method.slice(1));
+  }
+  const received = [];
+  const unsubscribe = bridge.bot.onProviderAccounts((...args) => received.push(args));
+  ipcRenderer.emit('tk:providerAccounts', { sender: 'private' }, 'first');
+  unsubscribe();
+  ipcRenderer.emit('tk:providerAccounts', {}, 'second');
+  assert.deepEqual(received, [['first']]);
+});
+
+test('scheduler requests intake on scheduled claim and broadcasts idle status only after the final response', async t => {
+  const calls = [], states = [];
+  const runner = { account: { serverDeviceId: 'local', serverProof: () => ({}) } };
+  const scheduler = new BotScheduler({ runner, origin: identity.origin, verify: async () => {},
+    send: (channel, state) => states.push({ channel, state, count: calls.length }), session: { fetch: async (url, options) => {
+      calls.push({ url, body: JSON.parse(options.body) });
+      if (url.endsWith('/runs')) return Response.json({ run: { id: 'run' } });
+      if (url.endsWith('/claim')) return Response.json({ runId: 'run', kind: 'crm_daily', trigger: 'scheduled', stepSeq: 0 });
+      return new Response(null, { status: 204 });
+    } } });
+  t.after(() => scheduler.dispose());
+  const manual = { kind: 'crm_daily', operationId: 'test-123', automationId: 'test-auto', autoSyncUnbound: false };
+  await scheduler.triggerOwnRun(manual);
+  await scheduler.tick();
+  assert.deepEqual(calls[0].body, manual);
+  assert.equal(calls[1].body.autoSyncUnbound, true);
+  assert.equal(states.at(-1).channel, 'botSchedulerStatus');
+  assert.equal(states.at(-1).state.state, 'idle');
+  assert.equal(states.at(-1).count, 3);
+});
+
+test('managed-only drag order and official GLM site selection are applied to the next request', async t => {
+  let endpoint;
+  const { runner } = fixture(t, { fetcher: async url => { endpoint = url; return reply(); } });
+  const a = save(runner, 'claude', 'A'), b = save(runner, 'claude', 'B');
+  const sorted = runner.reorderProviderAccounts({ provider: 'claude', accountIds: [b, a] });
+  assert.deepEqual(account(sorted, 'claude').accounts.map(x => x.id), [b, a, 'system']);
+  save(runner, 'glm', 'C', { site: 'bigmodel' });
+  runner.updateProviderConfig({ provider: 'glm', site: 'zai' });
+  await runner.startBotChatTurn({ ...chat, provider: 'glm' });
+  assert.equal(endpoint, 'https://api.z.ai/api/paas/v4/chat/completions');
+});
+
+test('CLI quota errors rotate within Codex, consume bounded local rate metadata and keep diagnostics private', async t => {
+  const { runner, root } = fixture(t);
+  const script = join(root, 'rotate.cjs');
+  writeFileSync(script, `
+    require('fs').readFileSync(0,'utf8');
+    if (process.env.CODEX_HOME.endsWith('.codex')) {
+      process.stderr.write('SECRET CLI TRACE usage limit');
+      process.exitCode = 1;
+    } else {
+      console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'已切换'}}));
+    }
+  `);
+  runner.providers.resolve = async id => id === 'codex' ? { file: process.execPath, args: [script], version: 'test' } : null;
+  const system = join(root, '.codex');
+  const session = join(system, 'sessions', '2026', '06', '30');
+  mkdirSync(session, { recursive: true });
+  for (const dir of [system, runner.account.ensureIsolatedHome()]) {
+    writeFileSync(join(dir, 'auth.json'), JSON.stringify({ tokens: { access_token: 'synthetic' } }));
+  }
+  writeFileSync(join(session, 'rollout-test.jsonl'), JSON.stringify({ type: 'event_msg', payload: {
+    type: 'token_count', rate_limits: { primary: { used_percent: 25, window_minutes: 300, resets_at: Date.now() / 1000 + 3600 } },
+  } }));
+  const provider = 'codex';
+  const state = await runner.refreshProviderAccounts({ provider });
+  assert.equal(account(state, provider).accounts[0].usage.remainingPercent, 75);
+  runner.selectProviderAccount({ provider, accountId: 'system' });
+  runner.setAutoSwitchEnabled(true);
+  const start = Date.now();
+  const turn = await runner.startBotChatTurn({ ...chat, provider, codexThreadId: 'thread-0123456' });
+  assert.equal(turn.text, '已切换', turn.error);
+  assert.equal(turn.accountId, 'isolated');
+  assert.equal(turn.codexThreadId, null);
+  assert.doesNotMatch(JSON.stringify(turn), /SECRET/);
+  const current = account(await runner.getProviderAccounts(), provider);
+  assert.ok(Date.parse(current.accounts[0].cooldownUntil) >= start + 900000);
+});
+
+test('cancellation and truncated SSE do not produce false success, rotate credentials or retain partial history', async t => {
+  const provider = 'deepseek';
+  let attempt = 0;
+  const { runner, events } = fixture(t, { fetcher: async (_, { signal, body }) => {
+    attempt++;
+    if (attempt === 1) return new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+    assert.equal(JSON.parse(body).messages.length, 2);
+    if (attempt === 2) return new Response('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n');
+    return reply();
+  } });
+  save(runner, provider, 'first');
+  const id = save(runner, provider, 'second');
+  runner.setAutoSwitchEnabled(true);
+  const kinds = [];
+  events.on('botChatEvent', e => kinds.push(e.kind));
+  const running = runner.startBotChatTurn({ ...chat, provider });
+  assert.equal(runner.cancelBotChatTurn('other').cancelled, false);
+  assert.equal(runner.cancelBotChatTurn().cancelled, true);
+  assert.equal((await running).error, '已停止生成');
+  assert.equal(kinds.at(-1), 'cancelled');
+  assert.equal((await runner.startBotChatTurn({ ...chat, provider })).ok, false);
+  assert.equal(kinds.at(-1), 'failed');
+  const turn = await runner.startBotChatTurn({ ...chat, provider });
+  assert.equal(turn.accountId, id);
+  assert.equal(turn.text, '答复');
+});
+
+test('Codex reads active home first, refreshes local models and preserves advanced efforts', async t => {
+  const {runner, root} = fixture(t, {resolveProviderCli: async () => ({version: 'fixture'})});
+  const system = join(root, '.codex');
+  mkdirSync(system);
+  const isolated = runner.account.ensureIsolatedHome();
+  for (const dir of [system, isolated]) writeFileSync(join(dir, 'auth.json'), JSON.stringify({tokens: {access_token: 'synthetic'}}));
+  const file = join(isolated, 'models_cache.json');
+  writeFileSync(join(system, 'models_cache.json'), JSON.stringify({models: [{slug: 'gpt-6.2-sol', context_window: 500000}]}));
+  const efforts = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
+  writeFileSync(file, JSON.stringify([{slug: 'gpt-6.3-astra', supported_reasoning_levels: efforts}]));
+  runner.selectProviderAccount({provider: 'codex', accountId: 'isolated'});
+  const model = account(await runner.getProviderAccounts(), 'codex').models[0];
+  assert.equal(model.id, 'gpt-6.3-astra');
+  for (const effort of efforts) {
+    assert.ok(cliArguments('codex', model, {effort}, null, '', root).includes('model_reasoning_effort="' + effort + '"'));
+  }
+  for (const bad of ['[]', '{', ' '.repeat(4194305)]) {
+    writeFileSync(file, bad);
+    assert.equal(runner.providers.summary('codex').models[0].contextWindow, 500000);
+  }
+});
+
+test('five API catalogues use per-account endpoints, authenticated GET and offline defaults', async t => {
+  const calls = [];
+  let offline = false;
+  const {runner} = fixture(t, {fetcher: async (url, options) => {
+    if (!url.endsWith('/models') || offline) throw new Error('offline');
+    calls.push({url, options});
+    return Response.json({data: [{id: 'new-chat'}, {id: 'new-chat'}, {id: 'tts'}]});
+  }});
+  const providers = ['deepseek', 'glm', 'kimi', 'workbuddy', 'claude'];
+  for (const p of providers) save(runner, p, p, {baseUrl: 'https://' + p + '.example/v1'});
+  const state = await runner.getProviderAccounts();
+  assert.equal(calls.length, 5);
+  for (const p of providers) {
+    const {options} = calls.find(c => c.url === 'https://' + p + '.example/v1/models');
+    assert.equal(options.method, 'GET');
+    assert.equal(options.redirect, 'error');
+    assert.ok(options.signal);
+    if (p === 'claude') {
+      assert.equal(options.headers['x-api-key'], 'fake-secret-claude');
+      assert.equal(options.headers['anthropic-version'], '2023-06-01');
+    } else assert.equal(options.headers.Authorization, 'Bearer fake-secret-' + p);
+    assert.deepEqual(account(state, p).models.map(m => m.id), ['new-chat']);
+  }
+  offline = true;
+  const fallback = await runner.refreshProviderAccounts();
+  for (const p of providers) {
+    assert.equal(account(fallback, p).models[0].id, findProviderModel(p).id);
+    assert.ok(account(fallback, p).activeAccountId);
+  }
+});
+
+test('drop validates the whole selection before registering local paths', async t => {
+  const {runner, root} = fixture(t);
+  const text = join(root, 'doc.txt'), big = join(root, 'large.txt');
+  writeFileSync(text, '样'.repeat(20000));
+  writeFileSync(big, Buffer.alloc(4194305));
+  for (const paths of [null, [null], ['doc.txt'], [text, big], [root], Array(7).fill(text)]) {
+    const result = await runner.readChatAttachments(paths);
+    assert.equal(result.ok, false);
+    assert.ok(result.error && !result.error.includes(root));
+    assert.equal(runner.attachments.size, 0);
+  }
+  const result = await runner.readChatAttachments([text]);
+  assert.equal(result.attachments[0].textExcerpt.length, 16384);
+  assert.ok(runner.attachments.has(text));
+});
+
+test('CRM continuations use new operation IDs, honor quota and stop after four batches', async t => {
+  for (const mode of ['manual', 'scheduled', 'quota', 'paused', 'cancelled', 'short', 'target', 'restarted', 'twenty']) {
+    const created = [];
+    const runner = {account: {serverDeviceId: 'local', serverProof: () => ({}), save() {}}, runCrmExtraction: async () => ({})};
+    let queued = mode === 'scheduled' ? 'initial' : null;
+    const scheduler = new BotScheduler({runner, origin: identity.origin, send() {}, verify: async () => {}});
+    t.after(() => scheduler.dispose());
+    scheduler.request = async (path, body) => {
+      if (path === '/runs') {
+        created.push(body);
+        queued = 'run' + created.length;
+        return {run: {id: queued}};
+      }
+      if (path === '/claim') {
+        const runId = queued;
+        queued = null;
+        return runId && {runId, slotKey: mode === 'restarted' ? 'manual/crm-batch:id' : 'manual/id', kind: 'crm_daily', trigger: mode === 'scheduled' ? 'scheduled' : 'manual', stepSeq: 0};
+      }
+      if (path.endsWith('/extract-context')) return body.expectedStep ? null : {status: 'ready', stepSeq: 1, jobId: 'j'};
+      if (path === '/me') {
+        if (mode === 'paused') scheduler.setSchedulerPaused(true);
+        return {quota: {workspaceUsed: 1, workspaceLimit: 200, personalAutoUsed: mode === 'quota' ? 60 : 1, personalAutoLimit: 60}};
+      }
+      if (!body && mode === 'twenty') return {state: 'completed', completedCount: created.length === 1 ? 15 : 5,
+        remainingCount: created.length === 1 ? 5 : 0};
+      if (!body) return {state: mode === 'cancelled' ? 'cancelled' : 'completed', completedCount: mode === 'short' ? 5 : 15,
+        remainingCount: mode === 'short' ? 0 : 5, targetThreadId: mode === 'target' ? 'thread' : null};
+    };
+    if (mode === 'restarted') queued = 'resumed';
+    if (!queued) await scheduler.triggerOwnRun({kind: 'crm_daily', operationId: 'first', automationId: 'auto', autoSyncUnbound: false});
+    for (let i = 0; i < 6; i++) await scheduler.tick();
+    const expected = {scheduled: 3, manual: 4, twenty: 2, restarted: 0};
+    assert.equal(created.length, expected[mode] ?? 1, mode);
+    assert.equal(new Set(created.map(c => c.operationId)).size, created.length);
+    if (mode === 'manual') assert.ok(created.every(c => c.automationId === 'auto' && c.autoSyncUnbound === false));
+    scheduler.dispose();
+  }
+});

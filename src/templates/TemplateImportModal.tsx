@@ -130,7 +130,6 @@ export function TemplateImportModal({companyId, onClose, onSave}: {
         </Select>
         <label className="check-field"><input type="checkbox" checked={bilingual} onChange={e => setBilingual(e.target.checked)}/> 中外文标签</label>
       </fieldset>
-      <p className="order-note">开启自动识别时，文件内容会交给 Google 识别。</p>
     </> : <div className="template-import-review">
       <div>
         <fieldset className="template-fields" disabled={saving}>

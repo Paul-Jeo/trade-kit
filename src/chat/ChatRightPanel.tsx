@@ -2003,16 +2003,13 @@ export function ChatRightPanel({
                     const assetKey = asset.id || `${idx}:${asset.filename}`;
                     const copyFieldKey = `asset:${visibleSuggestion.id}:${assetKey}`;
                     const isAssetCopied = copiedFieldKey === copyFieldKey;
-                    const isRestricted = asset.sendPolicy === 'restricted';
                     const filename = asset.filename.trim();
                     const title = asset.title.trim() || filename;
                     return (
                       <li key={assetKey} className="chat-rp-asset-item">
                         <div className="chat-rp-asset-top">
                           <div className="chat-rp-asset-title-row">
-                            <span className={`chat-tag ${isRestricted ? 'is-warn' : 'is-ok'}`}>
-                              {isRestricted ? '限区谨慎' : '可外发'}
-                            </span>
+                            <span className="chat-tag is-ok">可外发</span>
                             <strong className="chat-rp-asset-title" title={title}>
                               {title}
                             </strong>
@@ -2033,10 +2030,8 @@ export function ChatRightPanel({
                           </div>
                         )}
                         {asset.cautionNote?.trim() && (
-                          <p
-                            className={`chat-rp-asset-caution${isRestricted ? ' is-restricted' : ''}`}
-                          >
-                            注意：{asset.cautionNote.trim()}
+                          <p className="chat-rp-asset-caution">
+                            备注：{asset.cautionNote.trim()}
                           </p>
                         )}
                       </li>

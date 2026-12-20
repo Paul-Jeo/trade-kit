@@ -40,8 +40,13 @@ test('activePrimarySection maps workspace routes to top-level sections', () => {
   assert.equal(activePrimarySection('/chat/thread-1'), 'chat');
   assert.equal(activePrimarySection('/records'), 'orders');
   assert.equal(activePrimarySection('/orders/new'), 'orders');
+  assert.equal(activePrimarySection('/orders/templates'), 'orders');
+  assert.equal(activePrimarySection('/Orders/Templates'), 'orders');
   assert.equal(activePrimarySection('/orders/ord-1/contract'), 'orders');
   assert.equal(activePrimarySection('/customers'), 'customers');
+  assert.equal(activePrimarySection('/bots'), 'bots');
+  assert.equal(activePrimarySection('/Bots'), 'bots');
+  assert.equal(activePrimarySection('/bots/run-1'), 'bots');
   assert.equal(activePrimarySection('/library'), 'library');
   assert.equal(activePrimarySection('/glossary'), 'library');
   assert.equal(activePrimarySection('/knowledge'), 'library');
@@ -57,21 +62,29 @@ test('activePrimarySection maps workspace routes to top-level sections', () => {
   assert.equal(activePrimarySection('/unknown'), 'overview');
 });
 
-test('primaryNavItems respects feature flags and hides chat and customers in client presentation mode', () => {
+test('primaryNavItems respects feature flags, openAccess, and hides chat, customers, and bots in client presentation mode', () => {
   const normal = primaryNavItems({phase2Enabled: true, phase3Enabled: true, clientMode: false});
-  assert.deepEqual(normal.map(item => item.id), ['overview', 'chat', 'orders', 'customers', 'library', 'settings']);
+  assert.deepEqual(normal.map(item => item.id), ['overview', 'chat', 'orders', 'customers', 'bots', 'library', 'settings']);
   assert.deepEqual(normal[1], {id: 'chat', to: '/chat', label: '聊天'});
+  assert.deepEqual(normal[4], {id: 'bots', to: '/bots', label: 'Bots'});
+
+  const open = primaryNavItems({phase2Enabled: true, phase3Enabled: true, clientMode: false, openAccess: true});
+  assert.deepEqual(open.map(item => item.id), ['overview', 'chat', 'orders', 'customers', 'library', 'settings']);
 
   const presenting = primaryNavItems({phase2Enabled: true, phase3Enabled: true, clientMode: true});
   assert.deepEqual(presenting.map(item => item.id), ['overview', 'orders', 'library', 'settings']);
 
   const minimal = primaryNavItems({phase2Enabled: false, phase3Enabled: false, clientMode: false});
-  assert.deepEqual(minimal.map(item => item.id), ['overview', 'chat', 'orders', 'settings']);
+  assert.deepEqual(minimal.map(item => item.id), ['overview', 'chat', 'orders', 'bots', 'settings']);
+
+  const noSettings = primaryNavItems({phase2Enabled: true, phase3Enabled: true, clientMode: true, hasSettings: false});
+  assert.deepEqual(noSettings.map(item => item.id), ['overview', 'orders', 'library']);
 });
 
 test('expandable groups and subnav item maps cover chat, orders, library, and settings', () => {
   assert.equal(isExpandableGroup('overview'), false);
   assert.equal(isExpandableGroup('customers'), false);
+  assert.equal(isExpandableGroup('bots'), false);
   assert.equal(isExpandableGroup('chat'), true);
   assert.equal(isExpandableGroup('orders'), true);
   assert.equal(isExpandableGroup('library'), true);
@@ -82,7 +95,8 @@ test('expandable groups and subnav item maps cover chat, orders, library, and se
     {id: 'zalo', label: 'Zalo'},
     {id: 'meta', label: 'Meta Business'},
   ]);
-  assert.deepEqual(orderSubnavItems.map(item => item.to), ['/records', '/orders/new']);
+  assert.deepEqual(orderSubnavItems.map(item => item.to), ['/records', '/orders/new', '/orders/templates']);
+  assert.deepEqual(orderSubnavItems.map(item => item.label), ['全部订单', '新建订单', '模板管理']);
   assert.deepEqual(librarySubnavItems.map(item => item.to), ['/library', '/glossary', '/knowledge']);
   assert.deepEqual(visibleLibrarySubnavItems(false).map(item => item.to), ['/library', '/glossary', '/knowledge']);
   assert.deepEqual(visibleLibrarySubnavItems(true).map(item => item.to), ['/library', '/glossary']);
@@ -157,21 +171,52 @@ test('isOrderLinkedSectionActive highlights buyer for bare order URLs and case-i
   assert.equal(orderSection('QUOTATION'), 'quotation');
 });
 
-test('settingsSections and resolveSettingsSection enforce role and open-access boundaries', () => {
+test('settingsSections and resolveSettingsSection enforce role, open-access, and clientMode boundaries', () => {
   const adminLocked = settingsSections({isAdmin: true, openAccess: false});
-  assert.deepEqual(adminLocked.map(item => item.id), ['companies', 'templates', 'members', 'translation']);
+  assert.deepEqual(
+    adminLocked.map(item => item.id),
+    ['companies', 'members', 'ai-accounts', 'ai-mcp'],
+  );
   assert.equal(resolveSettingsSection('members', {isAdmin: true, openAccess: false}), 'members');
+  assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: true, openAccess: false}), 'ai-accounts');
+  assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: true, openAccess: false}), 'ai-mcp');
+  // Legacy settings section aliases redirect cleanly to ai-accounts
+  assert.equal(resolveSettingsSection('ai-personal', {isAdmin: true, openAccess: false}), 'ai-accounts');
+  assert.equal(resolveSettingsSection('translation', {isAdmin: true, openAccess: false}), 'ai-accounts');
+  assert.equal(resolveSettingsSection('ai-orchestration', {isAdmin: true, openAccess: false}), 'ai-accounts');
   assert.equal(resolveSettingsSection('invalid', {isAdmin: true, openAccess: false}), 'companies');
 
   const adminOpen = settingsSections({isAdmin: true, openAccess: true});
-  assert.deepEqual(adminOpen.map(item => item.id), ['companies', 'templates', 'translation']);
+  assert.deepEqual(adminOpen.map(item => item.id), ['companies']);
   assert.equal(resolveSettingsSection('members', {isAdmin: true, openAccess: true}), 'companies');
+  assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: true, openAccess: true}), 'companies');
+  assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: true, openAccess: true}), 'companies');
 
-  const member = settingsSections({isAdmin: false, openAccess: false});
-  assert.deepEqual(member.map(item => item.id), ['templates']);
-  assert.equal(resolveSettingsSection('companies', {isAdmin: false, openAccess: false}), 'templates');
+  const memberLocked = settingsSections({isAdmin: false, openAccess: false});
+  assert.deepEqual(memberLocked.map(item => item.id), ['ai-accounts', 'ai-mcp']);
+  assert.equal(resolveSettingsSection('companies', {isAdmin: false, openAccess: false}), 'ai-accounts');
+  assert.equal(resolveSettingsSection('members', {isAdmin: false, openAccess: false}), 'ai-accounts');
+  assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: false, openAccess: false}), 'ai-accounts');
+  assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: false, openAccess: false}), 'ai-mcp');
+  assert.equal(resolveSettingsSection('ai-personal', {isAdmin: false, openAccess: false}), 'ai-accounts');
 
-  assert.equal(settingsPath('translation'), '/settings?section=translation');
+  const memberOpen = settingsSections({isAdmin: false, openAccess: true});
+  assert.deepEqual(memberOpen.map(item => item.id), []);
+  assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: false, openAccess: true}), null);
+  assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: false, openAccess: true}), null);
+
+  const adminPresenting = settingsSections({isAdmin: true, openAccess: false, clientMode: true});
+  assert.deepEqual(adminPresenting.map(item => item.id), ['companies', 'members']);
+  assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: true, openAccess: false, clientMode: true}), 'companies');
+  assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: true, openAccess: false, clientMode: true}), 'companies');
+
+  const memberPresenting = settingsSections({isAdmin: false, openAccess: false, clientMode: true});
+  assert.deepEqual(memberPresenting.map(item => item.id), []);
+  assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: false, openAccess: false, clientMode: true}), null);
+  assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: false, openAccess: false, clientMode: true}), null);
+
+  assert.equal(settingsPath('ai-accounts'), '/settings?section=ai-accounts');
+  assert.equal(settingsPath('ai-mcp'), '/settings?section=ai-mcp');
 });
 
 test('sidebar collapse state persists safely and shellOffsetPx computes exact widths', () => {

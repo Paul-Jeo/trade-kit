@@ -22,9 +22,10 @@ test('API and translation containers select bundled config over the legacy volum
    assert.equal(result.status,0);assert.deepEqual(JSON.parse(result.stdout),{repositoryPath:true,keyMatches:true});
    assert.ok(!result.stdout.includes('synthetic-repository-key'));assert.ok(!result.stderr.includes('synthetic-repository-key'));
   }
-  const module=pathToFileURL(resolve('server/gemini.ts')).href;
-  const run=(env,expected)=>spawnSync(process.execPath,['--experimental-strip-types','--input-type=module','-e',`const {apiKey}=await import(${JSON.stringify(module)});console.log(JSON.stringify({matched:(await apiKey())===${JSON.stringify(expected)}}));`],{cwd:dir,encoding:'utf8',env:{...process.env,DATABASE_URL:'postgresql://fake:fake@127.0.0.1:1/fake',GEMINI_API_KEY:'',QUOTE_GEMINI_CONFIG:'',...env}});
-  for(const [env,expected] of [[{},'synthetic-repository-key'],[{GEMINI_API_KEY:'synthetic-env-key'},'synthetic-env-key'],[{QUOTE_GEMINI_CONFIG:join(dir,'missing-config.json')},'']]){
+  const module=pathToFileURL(resolve('server/translation-config.ts')).href;
+  const run=(env,expected)=>spawnSync(process.execPath,['--experimental-strip-types','--input-type=module','-e',`const {readUnifiedTranslationConfig}=await import(${JSON.stringify(module)});console.log(JSON.stringify({matched:((await readUnifiedTranslationConfig())?.apiKey ?? '')===${JSON.stringify(expected)}}));`],{cwd:dir,encoding:'utf8',env:{...process.env,DATABASE_URL:'postgresql://fake:fake@127.0.0.1:1/fake',QUOTE_TRANSLATION_API_KEY:'',QUOTE_TRANSLATION_API_CONFIG:'',QUOTE_CHAT_OPENAI_CONFIG:'',QUOTE_CHAT_OPENAI_API_KEY:'',...env}});
+  await writeFile(join(dir,'server/private/translation-api-config.json'),JSON.stringify({apiKey:'synthetic-unified-key',baseUrl:'https://api.example.com/v1',model:'test-model'}));
+  for(const [env,expected] of [[{},'synthetic-unified-key'],[{QUOTE_TRANSLATION_API_CONFIG:join(dir,'missing-config.json'),QUOTE_TRANSLATION_API_KEY:'synthetic-env-key'},'synthetic-env-key'],[{QUOTE_TRANSLATION_API_CONFIG:join(dir,'missing-config.json')},'']]){
    const result=run(env,expected);assert.equal(result.status,0);assert.deepEqual(JSON.parse(result.stdout),{matched:true});
   }
  }finally{await rm(dir,{recursive:true,force:true});}

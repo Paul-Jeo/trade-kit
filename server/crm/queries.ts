@@ -103,7 +103,10 @@ export async function getCrmSnapshot(user: User, filter: CrmQueryFilter = {}) {
     }
     const opportunities = allCards.filter(o => signalsByCustomer.has(o.customerId));
     summary.opportunities = opportunities.length;
-    const migrated = !!(await c.query("SELECT 1 FROM crm_migration_state WHERE workspace_id=$1", [workspaceId])).rowCount;
+    const hasLegacy = Boolean(data.crmLogs?.length) || data.customers?.some(c =>
+      Object.values(c.crm ?? {}).some(v => Array.isArray(v) ? v.length > 0 :
+        typeof v === "string" ? v.trim().length > 0 : v != null && v !== false));
+    const migrated = !hasLegacy || !!(await c.query("SELECT 1 FROM crm_migration_state WHERE workspace_id=$1", [workspaceId])).rowCount;
     return { profiles, opportunities, catalog, tagLinks: allLinks.filter(t => signalsByCustomer.has(customerOf(t) ?? "")),
       signalsByCustomer: Object.fromEntries(signalsByCustomer), orderHintsByCustomer: Object.fromEntries(hints),
       summary, versions: versionsOf(profiles, opportunities, meta.version), migrated };

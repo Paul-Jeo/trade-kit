@@ -5,6 +5,8 @@ import {
   type CrmOpportunityStatus, type CrmProfile, type CrmQueryFilter, type CrmTagDefinition,
   type CrmTagDimension, type CrmTagTone,
 } from '../crm-domain.ts';
+import {normalizePhone} from '../chat-types.ts';
+import type {Customer} from '../domain.ts';
 import {parseLegacyCrmUrlParams} from '../crm-migration.ts';
 import type {CrmCustomerSignals, CrmSnapshot} from './crm-client.ts';
 
@@ -138,6 +140,10 @@ export function splitOwnerNames(owner?: string): string[] {
     .filter(Boolean);
 }
 
+function recentReply(signals?: CrmCustomerSignals) {
+  return Boolean(signals?.mustReply && (signals.silentDays === null || signals.silentDays <= 7));
+}
+
 export function isSilentCustomer(
   profile: Pick<CrmProfile, 'legacySilentActivate'>,
   signals?: Pick<CrmCustomerSignals, 'silentDays'>,
@@ -195,6 +201,30 @@ export function confirmedTagsByCustomer(snapshot: Pick<CrmSnapshot, 'catalog' | 
     byCustomer.set(customerId, list);
   }
   return byCustomer;
+}
+
+export function customerPickerRow(
+  customer: Pick<Customer, 'name' | 'contact' | 'phone' | 'address'>,
+  profile?: CrmProfile,
+  tags: readonly CrmTagDefinition[] = [],
+) {
+  const phones = new Set<string>();
+  const [name, ...contacts] = [customer.name, customer.contact, customer.phone].map(raw => {
+    const text = raw.trim();
+    const number = /^[+\d\s().-]+$/.test(text) ? normalizePhone(text) : '';
+    if (!number) return text;
+    if (phones.has(number)) return '';
+    phones.add(number);
+    return text;
+  });
+  const roles = tags.filter(t => t.dimension === 'role').map(t => t.label);
+  const others = tags.filter(t => t.dimension !== 'role').slice(0, 3).map(t => t.label);
+  const tier = profile?.tier && `${profile.tier} 档`;
+  const identity = [tier, ...roles, profile?.cityPort, ...contacts, ...others, customer.address].filter(Boolean).join(' · ');
+  const summary = Array.from(profile?.needs?.trim() || profile?.latestSummary || '').slice(0, 60).join('');
+  const search = [name, customer.contact, customer.phone, ...phones, customer.address, tier, profile?.cityPort,
+    ...tags.map(t => t.label), profile?.needs, profile?.latestSummary].filter(Boolean).join(' ').toLowerCase();
+  return {identity, summary, search};
 }
 
 export function findUnclassifiedVolumeTag(catalog: readonly CrmTagDefinition[]): CrmTagDefinition {
@@ -256,7 +286,7 @@ export function computeSnapshotDashboard(snapshot: CrmSnapshot): CrmSnapshotDash
     activeIds.add(profile.customerId);
 
     const signals = snapshot.signalsByCustomer[profile.customerId];
-    const must = Boolean(signals?.mustReply);
+    const must = recentReply(signals);
     if (must) mustReply++;
     if (signals?.dueFollowup) dueFollowup++;
     if (profile.tier === 'A') tierA++;
@@ -452,7 +482,7 @@ export function filterSnapshotData(snapshot: CrmSnapshot, opts: FilterSnapshotOp
       if (Boolean(profile.archivedAt) !== archived) continue;
       if (!archived) {
         const signals = snapshot.signalsByCustomer[profile.customerId];
-        if (quick === 'must_reply' && !signals?.mustReply) continue;
+        if (quick === 'must_reply' && !recentReply(signals)) continue;
         if (quick === 'due_followup' && !signals?.dueFollowup) continue;
         if (quick === 'tier_a' && profile.tier !== 'A') continue;
         if (quick === 'silent_activate' && !isSilentCustomer(profile, signals)) continue;
@@ -543,6 +573,9 @@ export function customerSignalBadge(
   profile: Pick<CrmProfile, 'legacySilentActivate'>,
   signals?: CrmCustomerSignals,
 ): {label: string; tone: CrmTagTone; title?: string} {
+  if (signals?.mustReply && !recentReply(signals)) {
+    return {label: `沉默 ${signals.silentDays} 天 · 待跟进`, tone: 'slate'};
+  }
   if (signals?.mustReply) {
     const label = signals.mustReplyThreadCount > 1 ? `必回 · ${signals.mustReplyThreadCount}` : '必回';
     return {label, tone: 'rose', title: '客户刚发来消息，等待回复'};

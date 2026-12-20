@@ -140,6 +140,8 @@ export type ChatReminder = {
   draftText: string;
   draftLang: string;
   draftSource: string;
+  draftZhReference?: string;
+  draftZhSource?: "template_reference" | "";
 };
 
 export type ChatSyncMedia = {
@@ -284,7 +286,7 @@ export type ChatRecommendedAsset = {
   id: string;
   filename: string;
   title: string;
-  sendPolicy: "allow" | "restricted";
+  sendPolicy: "allow";
   cautionNote?: string;
 };
 export type ChatSuggestionBlocked = {

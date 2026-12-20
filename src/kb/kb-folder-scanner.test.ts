@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {DEFAULT_KB_PRICING_CONFIG} from '../kb-types.ts';
+import {DEFAULT_KB_PRICING_CONFIG, kbAssetPathKey, normalizeKbAssetPath} from '../kb-types.ts';
 import {computeQuotePreviewUsd, deleteKbEntry, discardKbImport} from './kb-client.ts';
 import {
   MAX_BINARY_UPLOAD_BYTES,
@@ -286,4 +286,17 @@ test('B1/B4 regression: forbidden docs stay assetOnly and batch JSON stays under
   const confPayload = payloads.find(p => p.relativePath === 'kb/confidential/spec.pdf')!;
   assert.equal(confPayload.assetOnly, true);
   assert.equal(confPayload.base64Content, undefined);
+});
+
+test('R2-B1/NIT1 regression: normalizeKbAssetPath preserves UNC roots and unifies relative/case variants', () => {
+  assert.equal(normalizeKbAssetPath('\\\\fileserver\\catalog\\a.pdf'), '//fileserver/catalog/a.pdf');
+  assert.equal(normalizeKbAssetPath('//fileserver/catalog//a.pdf'), '//fileserver/catalog/a.pdf');
+  assert.equal(kbAssetPathKey('\\\\FileServer\\Catalog\\A.pdf'), '//fileserver/catalog/a.pdf');
+  assert.notEqual(kbAssetPathKey('\\\\fileserver\\catalog\\a.pdf'), kbAssetPathKey('/fileserver/catalog/a.pdf'));
+  assert.equal(normalizeKbAssetPath('/fileserver/catalog/a.pdf'), '/fileserver/catalog/a.pdf');
+  assert.equal(kbAssetPathKey('./second.pdf'), kbAssetPathKey('second.pdf'));
+  assert.equal(normalizeKbAssetPath('D:\\外发素材\\2026画册.pdf'), 'D:/外发素材/2026画册.pdf');
+  assert.equal(normalizeKbAssetPath('///'), '');
+  assert.equal(normalizeKbAssetPath('/'), '');
+  assert.equal(normalizeKbAssetPath('./'), '');
 });

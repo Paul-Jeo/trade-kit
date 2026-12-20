@@ -6,7 +6,7 @@ import { collectImages } from "./images.ts";
 import { persistImage } from "./asset-store.ts";
 import { ApiError } from "./api-error.ts";
 import { validateQuoteData } from "./validation.ts";
-import { hash, quoteHash } from "./storage/quote-content.ts";
+import { hash, quoteHash, quoteMetadata } from "./storage/quote-content.ts";
 import { prepareWorkspaceSave } from "./storage/workspace.ts";
 import * as quotes from "./storage/quotes.ts";
 import * as pdfExports from "./storage/pdf-exports.ts";
@@ -14,6 +14,62 @@ import * as pdfExports from "./storage/pdf-exports.ts";
 export { hash, quoteHash };
 
 export const workspaceId = process.env.QUOTE_WORKSPACE_ID || "local";
+
+type PrefillRequest = { runId: string; ownerMemberId: string };
+const prefillWhere = "workspace_id=$1 AND owner_member_id=$2 AND id=$3 AND kind='order_prefill'";
+const prefillKey = (request: PrefillRequest) => [workspaceId, request.ownerMemberId, request.runId];
+
+async function prefillSource(c: pg.PoolClient, request: PrefillRequest) {
+  const { rows } = await c.query(`SELECT target_thread_id FROM bot_runs WHERE ${prefillWhere}
+    AND prefill_applied_quote_id IS NULL AND state='completed' AND prefill_expires_at>clock_timestamp()`, prefillKey(request));
+  if (!rows.length) return;
+  // Match the extraction lock order: account, thread, workspace, then run.
+  const { localSnapshot } = await import("./crm/extraction/store.ts");
+  return localSnapshot(c, request.ownerMemberId, rows[0].target_thread_id);
+}
+
+async function lockPrefill(c: pg.PoolClient, request: PrefillRequest, revision: number) {
+  const row = (await c.query<{
+    prefill_applied_quote_id: string | null;
+    prefill_reserved_quote_id: string;
+    prefill_company_id: string;
+    prefill_customer_id: string;
+    prefill_source_digest: string;
+    prefill_manifest: { sourceRev: number } | null;
+    ready: boolean;
+  }>(`SELECT prefill_applied_quote_id,prefill_reserved_quote_id,prefill_company_id,
+    prefill_customer_id,prefill_source_digest,prefill_manifest,state='completed' AND prefill_payload IS NOT NULL
+    AND prefill_expires_at>clock_timestamp() AS ready FROM bot_runs WHERE ${prefillWhere} FOR UPDATE`, prefillKey(request))).rows[0];
+  if (!row) throw new ApiError(404, "找不到预填提案");
+  if (row.prefill_applied_quote_id) throw Object.assign(new ApiError(409, "提案已应用"),
+    { appliedQuoteId: row.prefill_applied_quote_id, revision });
+  if (!row.ready) throw new ApiError(410, "提案已过期或未就绪");
+  return row;
+}
+
+async function checkPrefill(c: pg.PoolClient, row: Awaited<ReturnType<typeof lockPrefill>>,
+  source: Awaited<ReturnType<typeof prefillSource>>, current: Data | null, data: Data) {
+  const id = row.prefill_reserved_quote_id;
+  const q = data.quotes.find(v => v.id === id);
+  if (!source || source.contentDigest !== row.prefill_source_digest || source.sourceRev !== row.prefill_manifest?.sourceRev ||
+      !current || !q || q.docType !== "order" || q.doc?.copiedFrom || q.companyId !== row.prefill_company_id ||
+      q.doc?.customerPick?.customerId !== row.prefill_customer_id || q.doc?.seller !== q.companyId ||
+      !current.customers?.some(v => v.id === row.prefill_customer_id && !v.disabled) ||
+      !current.companies?.some(v => v.id === q.companyId && !v.disabled) ||
+      !current.templates.some(v => v.id === q.template.id && v.version === q.template.version && v.status === "published") ||
+      !current.companyTemplates?.some(v => v.companyId === q.companyId && !v.disabled && v.id === q.companyTemplate?.id &&
+        v.revision === q.companyTemplate.revision)) throw new ApiError(409, "预填来源、公司、模板或客户已变化，请重新核对");
+  const existing = new Map(data.quotes.filter(v => v.id !== id).map(v => [v.id, v]));
+  if (data.quotes.length !== current.quotes.length + 1 || existing.size !== current.quotes.length ||
+      current.quotes.some(v => !existing.has(v.id))) throw new ApiError(409, "应用提案只能新增一张订单");
+  const heads = await c.query(`SELECT h.quote_id,h.metadata,r.content_hash FROM quote_heads h
+    JOIN quote_revisions r USING(workspace_id,quote_id,revision) WHERE h.workspace_id=$1`, [workspaceId]);
+  if (heads.rows.length !== existing.size || heads.rows.some(h => {
+    const old = existing.get(h.quote_id);
+    return !old || hash(quoteMetadata(old)) !== hash(h.metadata) || quoteHash(old) !== h.content_hash;
+  })) throw new ApiError(409, "请先保存其他订单的修改，再应用提案");
+  return id;
+}
 
 function poolSize() {
   const value = process.env.QUOTE_PG_POOL_MAX ?? "";
@@ -111,9 +167,10 @@ export class Store {
   async freeze(c: pg.PoolClient, q: Quote, role = "admin") {
     return quotes.freeze(this, c, workspaceId, q, role);
   }
-  async save(baseRevision: number, data: Data, role = "admin") {
+  async save(baseRevision: number, data: Data, role = "admin", prefill?: PrefillRequest) {
     await this.migrate();
     return this.transaction(async (c) => {
+      const source = prefill && await prefillSource(c, prefill);
       await c.query(
         "INSERT INTO workspace_state(workspace_id) VALUES($1) ON CONFLICT DO NOTHING",
         [workspaceId],
@@ -123,12 +180,14 @@ export class Store {
         [workspaceId],
       );
       const revision = Number(r.rows[0].revision);
+      const run = prefill && await lockPrefill(c, prefill, revision);
       if (revision !== baseRevision) {
         const e = new ApiError(409, "工作区已被修改，请读取最新版本后合并");
         Object.assign(e, { revision });
         throw e;
       }
       const current: Data | null = r.rows[0].data;
+      const appliedQuoteId = run && await checkPrefill(c, run, source, current, data);
       data = prepareWorkspaceSave(data, current, role);
       data = await quotes.saveWorkspaceQuotes(this, c, workspaceId, data, current, role);
       await this.images(c, data);
@@ -136,6 +195,13 @@ export class Store {
         "UPDATE workspace_state SET revision=$2,data=$3 WHERE workspace_id=$1",
         [workspaceId, revision + 1, data],
       );
+      if (prefill && appliedQuoteId) {
+        const applied = await c.query(`UPDATE bot_runs SET prefill_applied_quote_id=$4,prefill_applied_at=clock_timestamp(),
+          updated_at=now() WHERE ${prefillWhere} AND prefill_applied_quote_id IS NULL AND prefill_expires_at>clock_timestamp()`,
+          [...prefillKey(prefill), appliedQuoteId]);
+        if (applied.rowCount !== 1) throw new ApiError(410, "提案已过期");
+        return { revision: revision + 1, data, appliedQuoteId };
+      }
       return { revision: revision + 1, data };
     });
   }

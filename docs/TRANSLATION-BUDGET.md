@@ -1,6 +1,6 @@
 # 翻译用量统计与可选上限
 
-按[一期规格 Q18](../specs/001-company-profiles-multilingual/spec.md)，工作空间默认每天最多外发 **200 次**，每月默认不限。服务端按 UTC 自然日和自然月计数。[Gemini](../server/gemini.ts) 和 [DeepSeek](../server/deepseek.ts) 共用上限，每次外发和重试都单独计数。一个报价可能需要多批请求。服务商自身额度仍然适用。
+按[一期规格 Q18](../specs/001-company-profiles-multilingual/spec.md)，工作空间默认每天最多外发 **200 次**，每月默认不限。服务端按 UTC 自然日和自然月计数。[单据翻译通道](../server/gemini.ts)与[统一翻译 API 配置](../server/translation-config.ts)共用上限，每次外发和重试都单独计数。一个报价可能需要多批请求。服务商自身额度仍然适用。
 
 计数用于限制本系统的请求次数。计数和 token 记录不代表 Google 账单，也不保证免费层可用。其他程序使用同一 Google 项目的请求不在本系统计数中。
 
@@ -51,8 +51,8 @@
 | --- | --- | --- | --- |
 | `GET /api/translation-usage` | 读取工作空间用量 | 读取工作空间用量 | `401` |
 | `GET /api/translation-status` | 接入状态和用量 | 接入状态和用量 | `401` |
-| `GET/PUT /api/translation-config` | `404` | `404` | `401` |
-| `GET/PUT /api/deepseek-config` | 读取备用配置状态或保存设置 | `403` | `401` |
+| `GET/PUT /api/translation-config` | 读取配置状态或保存统一翻译 API | 读取脱敏状态 / `403` | `401` |
+| `POST /api/translation-config/test` | 测试统一翻译 API 连通性 | `403` | `401` |
 
 用量响应包含 `daily`、`monthly`、`blocked` 和 `retryAt`。日、月对象各包含 `used`、`limit` 和 `resetsAt`。时间采用 UTC ISO 字符串。未达到上限时，`retryAt` 为 `null`。停用外发时，`blocked` 为 `true`，`retryAt` 为 `null`。用量接口不返回密钥或 Google 项目账单。
 

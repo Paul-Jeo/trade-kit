@@ -174,6 +174,18 @@ export function createKbAsset(
   });
 }
 
+export function createKbAssetsBatch(
+  companyId: string,
+  assets: KbAssetWriteInput[],
+  signal?: AbortSignal,
+): Promise<{assets: KbAsset[]; company: KbCompanyConfig}> {
+  return kbRequest<{assets: KbAsset[]; company: KbCompanyConfig}>(`/assets/batch${companyQuery(companyId)}`, {
+    method: 'POST',
+    body: {assets},
+    signal,
+  });
+}
+
 export function updateKbAsset(
   companyId: string,
   assetId: string,

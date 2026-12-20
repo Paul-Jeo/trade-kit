@@ -47,8 +47,7 @@ const KIND_LABELS: Record<ScannedFileKind, string> = {
 
 const POLICY_LABELS: Record<KbAssetPolicy, string> = {
   allow: '允许外发',
-  restricted: '限区谨慎',
-  forbidden: '禁用外发',
+  forbidden: '禁止外发',
 };
 
 const CONFLICT_KIND_LABELS: Record<KbConflictWarning['kind'], string> = {
@@ -839,8 +838,7 @@ function AssetDiffRow({
   disabled: boolean;
   onToggle: () => void;
 }) {
-  const policyClass =
-    op.sendPolicy === 'allow' ? 'is-ok' : op.sendPolicy === 'restricted' ? 'is-warn' : 'is-danger';
+  const policyClass = op.sendPolicy === 'allow' ? 'is-ok' : 'is-danger';
 
   return (
     <label className={`kb-diff-item${conflictSeverity === 'high' ? ' is-conflict-high' : conflictSeverity === 'warning' ? ' is-conflict-warn' : ''}`}>

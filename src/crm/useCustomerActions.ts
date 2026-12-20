@@ -565,6 +565,36 @@ export function useCustomerActions(editor: CustomerDraft, filters: CustomerFilte
     return pickedIds;
   }
 
+  const resolvingRef = useRef(false);
+  const [resolvingIds, setResolvingIds] = useState<string[]>([]);
+  const pendingReplyIds = batchCustomerIds().filter(id => crm.snapshot?.signalsByCustomer[id]?.pendingThreads.length);
+
+  async function resolveCustomerReplies(customerIds: string[]) {
+    if (resolvingRef.current) return;
+    const threads = [...new Set(customerIds)].flatMap(id => crm.snapshot?.signalsByCustomer[id]?.pendingThreads ?? []);
+    if (!threads.length) return;
+    resolvingRef.current = true;
+    setResolvingIds(customerIds);
+    try {
+      // The actions endpoint accepts at most 100 commands. execute refreshes the snapshot after each batch.
+      for (let i = 0; i < threads.length; i += 100) {
+        await crm.execute({
+          opId: nextOpId(),
+          expectedVersions: {},
+          commands: threads.slice(i, i + 100).map(({platform, accountId, threadId, inboundMessageId}) => ({
+            kind: 'resolve_reply', platform, accountId, threadId, resolvedInboundMessageId: inboundMessageId,
+          })),
+        });
+      }
+      notify('已标记为已处理，无需回复');
+    } catch (err) {
+      handleActionError(err, '标记失败，请稍后重试');
+    } finally {
+      resolvingRef.current = false;
+      setResolvingIds([]);
+    }
+  }
+
   async function applyBatchStage(target: CrmBoardColumnKey) {
     const targetOpps: CrmOpportunity[] = [];
     const seenOppIds = new Set<string>();
@@ -670,6 +700,9 @@ export function useCustomerActions(editor: CustomerDraft, filters: CustomerFilte
 
   return {
     drawerSaving,
+    resolvingIds,
+    pendingReplyIds,
+    resolveCustomerReplies,
     closeDrawer,
     revertDrawer,
     saveDrawer,

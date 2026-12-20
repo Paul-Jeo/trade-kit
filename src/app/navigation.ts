@@ -1,9 +1,13 @@
 import {normalizeChatPlatform, type ChatPlatform} from '../chat-types.ts';
 import {documentSections, orderSection} from '../orders/disclosure.ts';
 
-export type PrimarySection = 'overview' | 'chat' | 'orders' | 'customers' | 'library' | 'settings';
+export type PrimarySection = 'overview' | 'chat' | 'orders' | 'customers' | 'bots' | 'library' | 'settings';
 export type ExpandableGroupId = 'chat' | 'orders' | 'library' | 'settings';
-export type SettingsSectionId = 'companies' | 'templates' | 'members' | 'translation';
+export type SettingsSectionId =
+  | 'companies'
+  | 'members'
+  | 'ai-accounts'
+  | 'ai-mcp';
 
 export interface ChatPlatformItem {
   id: ChatPlatform;
@@ -43,6 +47,7 @@ export const chatPlatformItems: readonly ChatPlatformItem[] = [
 export const orderSubnavItems: readonly SubnavLinkItem[] = [
   {to: '/records', label: '全部订单'},
   {to: '/orders/new', label: '新建订单'},
+  {to: '/orders/templates', label: '模板管理'},
 ];
 
 export const librarySubnavItems: readonly SubnavLinkItem[] = [
@@ -77,6 +82,7 @@ export function activePrimarySection(pathname: string): PrimarySection {
   if (matchesPrefix(path, '/chat')) return 'chat';
   if (matchesPrefix(path, '/records') || matchesPrefix(path, '/orders')) return 'orders';
   if (matchesPrefix(path, '/customers')) return 'customers';
+  if (matchesPrefix(path, '/bots')) return 'bots';
   if (matchesPrefix(path, '/library') || matchesPrefix(path, '/glossary') || matchesPrefix(path, '/knowledge')) return 'library';
   if (matchesPrefix(path, '/settings')) return 'settings';
   return 'overview';
@@ -86,18 +92,23 @@ export function primaryNavItems({
   phase2Enabled,
   phase3Enabled,
   clientMode,
+  openAccess = false,
+  hasSettings = true,
 }: {
   phase2Enabled: boolean;
   phase3Enabled: boolean;
   clientMode: boolean;
+  openAccess?: boolean;
+  hasSettings?: boolean;
 }): PrimaryNavItem[] {
   return [
     {id: 'overview', to: '/', label: '概览'},
     ...(!clientMode ? [{id: 'chat' as const, to: '/chat', label: '聊天'}] : []),
     {id: 'orders', to: '/records', label: '订单'},
     ...(phase3Enabled && !clientMode ? [{id: 'customers' as const, to: '/customers', label: '客户'}] : []),
+    ...(!openAccess && !clientMode ? [{id: 'bots' as const, to: '/bots', label: 'Bots'}] : []),
     ...(phase2Enabled ? [{id: 'library' as const, to: '/library', label: '资料'}] : []),
-    {id: 'settings', to: '/settings', label: '设置'},
+    ...(hasSettings ? [{id: 'settings' as const, to: '/settings', label: '设置'}] : []),
   ];
 }
 
@@ -135,25 +146,39 @@ export function chatPlatformPath(platform: ChatPlatform): string {
 export function settingsSections({
   isAdmin,
   openAccess,
+  clientMode = false,
 }: {
   isAdmin: boolean;
   openAccess: boolean;
+  clientMode?: boolean;
 }): SettingsSectionItem[] {
-  if (!isAdmin) return [{id: 'templates', label: '模板管理'}];
+  const aiSections: SettingsSectionItem[] = openAccess || clientMode
+    ? []
+    : [
+        {id: 'ai-accounts', label: 'AI 提供商账号'},
+        {id: 'ai-mcp', label: 'MCP 服务器'},
+      ];
+  if (!isAdmin) {
+    return aiSections;
+  }
   return [
     {id: 'companies', label: '公司资料'},
-    {id: 'templates', label: '模板管理'},
     ...(openAccess ? [] : [{id: 'members' as const, label: '成员'}]),
-    {id: 'translation', label: '翻译服务'},
+    ...aiSections,
   ];
 }
 
 export function resolveSettingsSection(
   raw: string | null | undefined,
-  options: {isAdmin: boolean; openAccess: boolean},
-): SettingsSectionId {
+  options: {isAdmin: boolean; openAccess: boolean; clientMode?: boolean},
+): SettingsSectionId | null {
   const allowed = settingsSections(options);
-  return allowed.find(item => item.id === raw)?.id ?? allowed[0].id;
+  if (!allowed.length) return null;
+  const normalized =
+    raw === 'ai-personal' || raw === 'translation' || raw === 'ai-orchestration'
+      ? 'ai-accounts'
+      : raw;
+  return allowed.find(item => item.id === normalized)?.id ?? allowed[0].id;
 }
 
 export function settingsPath(section: SettingsSectionId): string {

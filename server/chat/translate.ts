@@ -165,10 +165,8 @@ async function translate(userId: string, text: string, targetLang: string, conte
     return { ...data, targetLang, provider, cached: false, latencyMs };
   }
   if (!config && !messageId) return run(signal);
-  const env = process.env;
   const key = createHash("sha256").update(JSON.stringify([
     "chat-v3", config ? [config.base, config.model] : messageId,
-    env.QUOTE_CHAT_GEMINI_BASE_URL, env.QUOTE_CHAT_GEMINI_MODEL,
     targetLang, tone, back, terms, context,
     text.normalize().replace(/\r\n?/g, "\n").trim(),
   ])).digest("hex");

@@ -166,6 +166,8 @@ export function CustomerDetailDrawer({
   onArchive,
   onRestore,
   onAddLog,
+  resolving,
+  onResolveReply,
   onToggleDisable,
   onSaveOpportunity,
   onAcceptOrderHint,
@@ -193,6 +195,8 @@ export function CustomerDetailDrawer({
   onArchive: () => void;
   onRestore: () => void;
   onAddLog: () => void;
+  resolving: boolean;
+  onResolveReply?: () => void;
   onToggleDisable?: () => void;
   onSaveOpportunity: (opp: CrmOpportunity, isNew?: boolean) => Promise<boolean>;
   onAcceptOrderHint: (opp: CrmOpportunity, stage: CrmOpportunityStage) => Promise<void>;
@@ -319,6 +323,9 @@ export function CustomerDetailDrawer({
         <div className="crm-drawer-quickbar">
           <Btn primary onClick={onNewQuote}>为他新建报价单</Btn>
           <Btn onClick={onAddLog}>+ 记跟进</Btn>
+          {onResolveReply && <Btn disabled={resolving} onClick={onResolveReply}>
+            {resolving ? '处理中…' : '标记无需回复'}
+          </Btn>}
           {isSafeExternalUrl(legacyCrm?.whatsappUrl) && (
             <a className="btn" href={legacyCrm?.whatsappUrl} target="_blank" rel="noopener noreferrer">
               WhatsApp <ArrowSquareOut size={14} aria-hidden="true" />

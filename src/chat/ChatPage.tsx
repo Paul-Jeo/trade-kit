@@ -1,11 +1,12 @@
 import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import {useSearchParams} from 'react-router-dom';
+import {Link, useSearchParams} from 'react-router-dom';
 import {
   ArrowClockwise,
   ArrowLeft,
   ArrowRight,
   ChatCircleText,
   DownloadSimple,
+  FileText,
   LinkSimple,
   MagnifyingGlass,
   Moon,
@@ -38,6 +39,8 @@ import {useSession} from '../shared/Accounts';
 import {useCompany} from '../shared/current-company';
 import {usePresentationMode} from '../shared/presentation-mode';
 import {useStore} from '../shared/store-context';
+import {botDesktopClient} from '../shared/bot-desktop-client';
+import {dispatchBotsInvalidate, generateBotOperationId} from '../shared/bots-client';
 import {Btn, Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {ChatLeftRail} from './ChatLeftRail';
@@ -294,6 +297,9 @@ function ReminderBar({account, hasEnabledAccount, platform, scope, refresh, nowM
               {item.status === 'draft_ready' ? (
                 <>
                   <span dir="auto" lang={item.draftLang}>{item.draftText}</span>
+                  {item.draftZhReference && (
+                    <span className="chat-reminder-zh-ref">中文对照（模板原文）：{item.draftZhReference}</span>
+                  )}
                   <span>仅填入输入框，需本人核对后发送</span>
                   <Btn quiet disabled={busy} onClick={() => void run(() => onFill(item))}>填入草稿</Btn>
                 </>
@@ -347,6 +353,11 @@ export function ChatPage() {
   const [latestStatus, setDesktopStatus] = useState<DesktopSyncStatus | null>(null);
   const desktopStatusRef = useRef<DesktopSyncStatus | null>(null);
   const desktopStatus = (latestStatus?.platform ?? 'whatsapp') === platform ? latestStatus : null;
+  const lastSlotByPlatform = useRef<Partial<Record<ChatPlatform, string>>>({});
+  const residentViews = latestStatus?.liveViews?.filter(view => view.platform === platform);
+  const targetView = residentViews?.find(view => view.slot === lastSlotByPlatform.current[platform])
+    ?? residentViews?.find(view => view.slot === 'primary') ?? residentViews?.[0];
+  const warmPlatform = Boolean(targetView?.warm && targetView.waState !== 'error');
   const [desktopActiveChat, setDesktopActiveChat] = useState<DesktopActiveChat | null>(null);
   const [desktopBusyAction, setDesktopBusyAction] = useState<'refresh' | 'slot' | 'add' | null>(null);
   const [livePlatformReady, setLivePlatformReady] = useState<ChatPlatform | null>(() =>
@@ -355,13 +366,11 @@ export function ChatPage() {
   const [platformSwitchError, setPlatformSwitchError] = useState('');
   const [platformSwitchRetryTick, setPlatformSwitchRetryTick] = useState(0);
   const livePlatformPending =
-    isLiveMode && !platformUnsupportedInLive && livePlatformReady !== platform;
+    isLiveMode && !platformUnsupportedInLive && !warmPlatform && livePlatformReady !== platform;
   const liveActionsDisabled =
     platformUnsupportedInLive || livePlatformPending || Boolean(platformSwitchError);
   const [liveMatchedThread, setLiveMatchedThread] = useState<ChatThread | null>(null);
   const [liveLookupRetryTick, setLiveLookupRetryTick] = useState(0);
-  // Live mode defaults to collapsed 36px trigger strip to maximize WhatsApp vertical space.
-  const [translateBarCollapsed, setTranslateBarCollapsed] = useState(true);
 
   const [accounts, setAccounts] = useState<WaAccount[]>([]);
   const [accountsError, setAccountsError] = useState('');
@@ -420,6 +429,13 @@ export function ChatPage() {
   const [customerContextTick, setCustomerContextTick] = useState(0);
   const [quickCreatedCustomers, setQuickCreatedCustomers] = useState<Customer[]>([]);
   const [suggestionDraftStore, setSuggestionDraftStore] = useState<SuggestionDraftStore>({});
+  const [prefillBusyThreadId, setPrefillBusyThreadId] = useState<string | null>(null);
+  const [prefillNotice, setPrefillNotice] = useState<{
+    threadId: string;
+    message: string;
+    runId?: string;
+    kind: 'info' | 'ok' | 'error';
+  } | null>(null);
   const [quickCustomerDraftStore, setQuickCustomerDraftStore] = useState<QuickCustomerDraftStore>({});
   const [bindingRefresh, setBindingRefresh] = useState<{
     threadId: string;
@@ -721,6 +737,8 @@ export function ChatPage() {
     };
     handledDraftConflictsRef.current.clear();
     lastStaleContextRetryVersionRef.current = 0;
+    setPrefillBusyThreadId(null);
+    setPrefillNotice(null);
   }, [sessionScopeKey]);
 
   function notifyLayoutCommitWaiters(event: {epoch: number; visible: boolean; ok: boolean}) {
@@ -755,7 +773,7 @@ export function ChatPage() {
     });
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (prevPlatformRef.current === platform) return;
     prevPlatformRef.current = platform;
     platformSwitchSeqRef.current += 1;
@@ -770,16 +788,15 @@ export function ChatPage() {
     abortActiveDraftRequest();
     abortActiveSuggestRequest();
     committedThreadPageRef.current = null;
-    lastSentLayoutRef.current = null;
-    lastCommittedLayoutRef.current = null;
+    if (!warmPlatform) {
+      lastSentLayoutRef.current = null;
+      lastCommittedLayoutRef.current = null;
+    }
     bindingRefreshTrackerRef.current = null;
     setBindingRefresh(null);
     setPlatformSwitchError('');
-    setLivePlatformReady(
-      desktopBridge && typeof desktopBridge.switchPlatform !== 'function' && platform === 'whatsapp'
-        ? 'whatsapp'
-        : null,
-    );
+    const legacyWhatsApp = desktopBridge && typeof desktopBridge.switchPlatform !== 'function' && platform === 'whatsapp';
+    setLivePlatformReady(warmPlatform || legacyWhatsApp ? platform : null);
     desktopActiveChatRef.current = null;
     setDesktopActiveChat(null);
     setLiveMatchedThread(null);
@@ -821,6 +838,19 @@ export function ChatPage() {
 
   function syncDesktopStatus(status: DesktopSyncStatus) {
     if (!acceptsDesktopStatus(desktopStatusRef.current, status, platformRef.current)) return false;
+    const previous = desktopStatusRef.current;
+    if (previous?.generation !== status.generation || status.waState === 'idle') {
+      lastSlotByPlatform.current = {};
+    }
+    if (status.waState !== 'idle') lastSlotByPlatform.current[status.platform ?? 'whatsapp'] = status.slot;
+    if (previous && (previous.slot !== status.slot || previous.generation !== status.generation)) {
+      contextEpochRef.current++;
+      setCustomerContext(null);
+      setCustomerContextError('');
+      setLiveMatchedThread(null);
+      syncDesktopChat(null);
+      liveLookupRef.current = {inFlightToken: null, completedToken: null, completedWithoutAccount: false};
+    }
     desktopStatusRef.current = status;
     setDesktopStatus(status);
     if (status.activeChat !== undefined) syncDesktopChat(status.activeChat);
@@ -929,10 +959,10 @@ export function ChatPage() {
             throw new Error('聊天状态已变更，请重新切换。');
           }
         }
-        lastSentLayoutRef.current = null;
+        if (!warmPlatform) lastSentLayoutRef.current = null;
         setPlatformSwitchError('');
         setLivePlatformReady(targetPlatform);
-        applyDesktopWhatsAppZoom(chatPrefsRef.current.waZoom);
+        if (!warmPlatform) applyDesktopWhatsAppZoom(chatPrefsRef.current.waZoom);
       })
       .catch(error => {
         if (
@@ -1764,6 +1794,17 @@ export function ChatPage() {
     [hasDesktopBridge, platformUnsupportedInLive, platformLabel, desktopStatus, platform, livePlatformPending, platformSwitchError],
   );
 
+  const slotStyles = desktopStatus?.slots.map((slot, index) => {
+    const view = residentViews?.find(item => item.slot === slot);
+    if (!view || view.active) return '';
+    const [tone, label] = view.waState === 'ready' ? ['ok', '在线']
+      : view.waState === 'error' ? ['danger', '加载失败']
+      : view.warm ? ['muted', '已加载'] : ['warn', '加载中'];
+    const row = `.chat-workbench.is-live-mode .chat-slot-list > li:nth-child(${index + 1})`;
+    return `${row} .chat-slot-dot { background: var(--${tone}); }
+      ${row} .chat-slot-info::after { content: "${label}"; color: var(--muted); font-size: 11px; }`;
+  }).join('\n');
+
   const leftRailVisible = isNarrowViewport ? narrowRailOpen : !chatPrefs.leftRailCollapsed;
 
   useEffect(() => {
@@ -1771,7 +1812,11 @@ export function ChatPage() {
     if (!bridge) return;
 
     const sendLayout = (next: WhatsAppLayoutPayload) => {
-      if (isSameWhatsAppLayout(lastSentLayoutRef.current, next)) return;
+      const previous = lastSentLayoutRef.current;
+      if (isSameWhatsAppLayout(previous, next)) return;
+      // The main process carries the visible bounds over when activating a resident view.
+      if (warmPlatform && previous?.visible && next.visible &&
+          isSameWhatsAppLayout({...previous, platform: next.platform}, next)) return;
       lastSentLayoutRef.current = next;
       const commitEpoch = ++layoutCommitEpochRef.current;
       if (!next.visible) {
@@ -1894,7 +1939,6 @@ export function ChatPage() {
     narrowPanelActive,
     desktopRightOpen,
     leftRailVisible,
-    translateBarCollapsed,
     pendingAccountList.length,
     isPendingCollapsed,
     accountsError,
@@ -2885,7 +2929,9 @@ export function ChatPage() {
     if (!bridge || desktopBusyAction || liveActionsDisabled || !nextSlot || nextSlot === desktopStatus?.slot) return;
     const targetPlatform = platformRef.current;
     const reqSeq = platformSwitchSeqRef.current;
-    setDesktopBusyAction('slot');
+    const warm = residentViews?.some(view => view.slot === nextSlot && view.warm && view.waState !== 'error');
+    if (warm) setNarrowRailOpen(false);
+    else setDesktopBusyAction('slot');
     try {
       const nextStatus = await bridge.switchSlot(nextSlot);
       if (
@@ -2894,9 +2940,6 @@ export function ChatPage() {
         platformSwitchSeqRef.current === reqSeq
       ) {
         if (!nextStatus || !syncDesktopStatus(nextStatus)) return;
-        setLiveMatchedThread(null);
-        liveLookupRef.current.completedToken = null;
-        liveLookupRef.current.completedWithoutAccount = false;
         setNarrowRailOpen(false);
         setRefreshTick(tick => tick + 1);
       }
@@ -2906,7 +2949,7 @@ export function ChatPage() {
         kind: 'error',
       });
     } finally {
-      if (mountedRef.current) setDesktopBusyAction(null);
+      if (!warm && mountedRef.current) setDesktopBusyAction(null);
     }
   }
 
@@ -2964,7 +3007,6 @@ export function ChatPage() {
   const activeDetectedLangLabel = chatLanguageLabel(activeThread?.detectedLang);
   const canFillDesktopComposer = isLiveMode;
   const liveFillTarget = isLiveMode && !blocked ? resolveLiveFillTarget(desktopActiveChat) : null;
-  const activePeerJid = isLiveMode ? (liveFillTarget?.peerJid ?? '') : (activeThread?.peerJid ?? '');
   const showNarrowPanelSwitch = isLiveMode || Boolean(activeThread);
   const threadsCountBadge = `${threads.length}${threadsHasMore ? '+' : ''}`;
   const threadsCountText = `${threadsCountBadge} 个会话`;
@@ -2984,12 +3026,67 @@ export function ChatPage() {
     : null;
   const activeTitle = activeThread ? threadDisplayTitle(activeThread) : '';
   const activeTranslateMs = activeDraftKey ? (translateLatencyByKey[activeDraftKey] ?? null) : null;
+  const canRequestOrderPrefill = Boolean(
+    !openAccess &&
+    !clientMode &&
+    activeThread &&
+    !activeThread.isGroup &&
+    activeLinkedCustomer,
+  );
+  const activePrefillNotice =
+    activeThread && prefillNotice?.threadId === activeThread.id ? prefillNotice : null;
+
+  async function handleTriggerOrderPrefill() {
+    if (!canRequestOrderPrefill || !activeThread || prefillBusyThreadId) return;
+    if (!companyId) {
+      const msg = '请先选择当前公司后再发起单证预填。';
+      setPrefillNotice({threadId: activeThread.id, message: msg, kind: 'error'});
+      notify({text: msg, kind: 'error'});
+      return;
+    }
+    if (!botDesktopClient.isDesktopAvailable() || !botDesktopClient.hasSchedulerSupport()) {
+      const msg = '需电脑桌面端在线生成，可在 Bots 页查看已有预填。';
+      setPrefillNotice({threadId: activeThread.id, message: msg, kind: 'info'});
+      notify({text: msg, kind: 'info'});
+      return;
+    }
+    const targetThreadId = activeThread.id;
+    setPrefillBusyThreadId(targetThreadId);
+    setPrefillNotice(null);
+    try {
+      const res = await botDesktopClient.triggerOwnRun({
+        operationId: generateBotOperationId('prefill'),
+        kind: 'order_prefill',
+        threadId: targetThreadId,
+        companyId,
+      });
+      if (!res.ok) {
+        const msg = res.error || '未能发起单证预填，请稍后重试。';
+        setPrefillNotice({threadId: targetThreadId, message: msg, kind: 'error'});
+        notify({text: msg, kind: 'error'});
+        return;
+      }
+      dispatchBotsInvalidate('chat-order-prefill');
+      const msg = res.deduplicated
+        ? '该单聊已有单证预填任务，可在 Bots 页查看核对。'
+        : '已发起单证预填，生成后请前往核对页确认建单。';
+      setPrefillNotice({threadId: targetThreadId, message: msg, runId: res.runId, kind: 'ok'});
+      notify({text: msg, kind: 'success'});
+    } catch (err) {
+      const msg = readableError(err instanceof Error ? err.message : '', '未能发起单证预填，请稍后重试。');
+      setPrefillNotice({threadId: targetThreadId, message: msg, kind: 'error'});
+      notify({text: msg, kind: 'error'});
+    } finally {
+      setPrefillBusyThreadId(prev => (prev === targetThreadId ? null : prev));
+    }
+  }
 
   return (
     <section
       className={`chat-workbench${isLiveMode ? ' is-live-mode' : ''}${leftRailVisible ? ' has-left-rail' : ''}${!isLiveMode && mobileThreadOpen && selectedThreadId ? ' is-mobile-convo' : ''}${narrowPanelActive && showNarrowPanelSwitch ? ' is-narrow-panel' : ''}`}
       aria-label={isLiveMode ? '实时聊天工作台' : '聊天记录'}
     >
+      {isLiveMode && leftRailVisible && slotStyles && <style>{slotStyles}</style>}
       {leftRailVisible && (
         <ChatLeftRail
           platform={platform}
@@ -3074,7 +3171,7 @@ export function ChatPage() {
 
               <span className={`chat-desktop-wa-state is-${desktopStatusView.waTone}`}>
                 <span className="chat-desktop-dot" aria-hidden/>
-                <span>{desktopStatusView.waLabel}</span>
+                <span role="status">{desktopBusyAction === 'slot' ? '正在加载账号…' : desktopStatusView.waLabel}</span>
               </span>
 
               {desktopStatusView.accountLabel && desktopStatusView.accountTone && (
@@ -3274,25 +3371,6 @@ export function ChatPage() {
                 </div>
               ) : (
                 <div ref={waHostRef} className="chat-wa-host" aria-label={`${platformLabel} 原生视图区域`}/>
-              )}
-              {activeDraftKey && (
-                <ChatTranslateBar
-                  platform={platform}
-                  threadId={activeDraftKey}
-                  peerJid={activePeerJid}
-                  draft={activeDraft}
-                  targetLang={activeTargetLang}
-                  canFillDesktopComposer={canFillDesktopComposer}
-                  onFillDesktopComposer={isLiveMode ? handleFillQuickReplyComposer : undefined}
-                  compact
-                  collapsed={translateBarCollapsed}
-                  onToggleCollapse={() => setTranslateBarCollapsed(prev => !prev)}
-                  onTextChange={text => handleDraftTextChange(activeDraftKey, text)}
-                  onTargetLangChange={lang => handleDraftTargetLangChange(activeDraftKey, lang)}
-                  onClear={() => handleClearDraft(activeDraftKey)}
-                  onTranslate={() => void handleTranslateDraft(activeDraftKey, activeTargetLang)}
-                  onNotify={notify}
-                />
               )}
             </section>
           ) : (
@@ -3719,64 +3797,100 @@ export function ChatPage() {
             </>
           )}
 
-          <ChatRightPanel
-            platform={platform}
-            thread={activeThread}
-            accountWaJid={activeAccount?.waJid ?? desktopStatus?.waJid ?? ''}
-            accountLabel={activeAccount?.label ?? ''}
-            context={activeCustomerContext}
-            contextLoading={customerContextLoading}
-            contextError={customerContextError}
-            linkingCustomer={linkingCustomer}
-            canFillDesktopComposer={canFillDesktopComposer}
-            hasDesktopFillTarget={Boolean(liveFillTarget)}
-            usePrimaryGenerateBtn={isLiveMode && translateBarCollapsed}
-            quickCustomerDraft={activeQuickCustomerDraft}
-            suggestionDraft={activeSuggestionDraft}
-            targetLang={activeSuggestionTargetLang}
-            showTranslations={showTranslations}
-            chatPrefs={chatPrefs}
-            lastTranslateMs={activeTranslateMs}
-            nowMs={nowMs}
-            refreshingBinding={activeBindingRefresh?.status === 'loading'}
-            bindingRefreshError={
-              activeBindingRefresh?.status === 'failed' ? activeBindingRefresh.error : ''
-            }
-            isLiveMode={isLiveMode}
-            liveActiveChat={desktopActiveChat}
-            liveSyncStatus={desktopStatus}
-            refreshingLiveSync={desktopBusyAction === 'refresh'}
-            onToggleShowTranslations={() => setShowTranslations(prev => !prev)}
-            onUpdateChatPrefs={updateChatPrefs}
-            onRefreshLiveSync={hasDesktopBridge ? () => void handleRefreshDesktopSync() : undefined}
-            onFillDesktopComposer={isLiveMode ? handleFillSuggestionComposer : undefined}
-            onFillQuickReply={isLiveMode ? handleFillQuickReplyComposer : undefined}
-            onRetryContext={() => setCustomerContextTick(tick => tick + 1)}
-            onRetryBindingRefresh={() => {
-              if (activeThread) startBindingRefreshForThread(activeThread.id);
-            }}
-            onOpenLinkModal={openLinkModal}
-            onQuickLinkCandidate={(targetThreadId, customerId) =>
-              void handleLinkCustomer(targetThreadId, customerId, false)
-            }
-            onUnlinkCustomer={targetThreadId => void handleLinkCustomer(targetThreadId, null, false)}
-            onOpenQuickCustomer={handleOpenQuickCustomer}
-            onCloseQuickCustomer={handleCloseQuickCustomer}
-            onQuickCustomerChange={handleQuickCustomerChange}
-            onSubmitQuickCustomer={targetThreadId => void handleSubmitQuickCustomer(targetThreadId)}
-            onIntentChange={handleSuggestionIntentChange}
-            onTargetLangChange={handleSuggestionTargetLangChange}
-            onSelectSuggestion={handleSelectSuggestion}
-            onGenerateSuggestions={(targetThreadId, lang, options) =>
-              void handleGenerateSuggestions(targetThreadId, lang, options)
-            }
-            onCancelGenerate={handleCancelGenerateSuggestions}
-            onAdoptSuggestion={(suggestionId, index, isStillCurrent) =>
-              void handleAdoptSuggestion(suggestionId, index, isStillCurrent)
-            }
-            onBackToConvo={() => switchNarrowPanel(false)}
-            onNotify={notify}
-          />
+          <div className="chat-right-col">
+            <ChatRightPanel
+              platform={platform}
+              thread={activeThread}
+              accountWaJid={activeAccount?.waJid ?? desktopStatus?.waJid ?? ''}
+              accountLabel={activeAccount?.label ?? ''}
+              context={activeCustomerContext}
+              contextLoading={customerContextLoading}
+              contextError={customerContextError}
+              linkingCustomer={linkingCustomer}
+              canFillDesktopComposer={canFillDesktopComposer}
+              hasDesktopFillTarget={Boolean(liveFillTarget)}
+              usePrimaryGenerateBtn={isLiveMode}
+              quickCustomerDraft={activeQuickCustomerDraft}
+              suggestionDraft={activeSuggestionDraft}
+              targetLang={activeSuggestionTargetLang}
+              showTranslations={showTranslations}
+              chatPrefs={chatPrefs}
+              lastTranslateMs={activeTranslateMs}
+              nowMs={nowMs}
+              refreshingBinding={activeBindingRefresh?.status === 'loading'}
+              bindingRefreshError={
+                activeBindingRefresh?.status === 'failed' ? activeBindingRefresh.error : ''
+              }
+              isLiveMode={isLiveMode}
+              liveActiveChat={desktopActiveChat}
+              liveSyncStatus={desktopStatus}
+              refreshingLiveSync={desktopBusyAction === 'refresh'}
+              onToggleShowTranslations={() => setShowTranslations(prev => !prev)}
+              onUpdateChatPrefs={updateChatPrefs}
+              onRefreshLiveSync={hasDesktopBridge ? () => void handleRefreshDesktopSync() : undefined}
+              onFillDesktopComposer={isLiveMode ? handleFillSuggestionComposer : undefined}
+              onFillQuickReply={isLiveMode ? handleFillQuickReplyComposer : undefined}
+              onRetryContext={() => setCustomerContextTick(tick => tick + 1)}
+              onRetryBindingRefresh={() => {
+                if (activeThread) startBindingRefreshForThread(activeThread.id);
+              }}
+              onOpenLinkModal={openLinkModal}
+              onQuickLinkCandidate={(targetThreadId, customerId) =>
+                void handleLinkCustomer(targetThreadId, customerId, false)
+              }
+              onUnlinkCustomer={targetThreadId => void handleLinkCustomer(targetThreadId, null, false)}
+              onOpenQuickCustomer={handleOpenQuickCustomer}
+              onCloseQuickCustomer={handleCloseQuickCustomer}
+              onQuickCustomerChange={handleQuickCustomerChange}
+              onSubmitQuickCustomer={targetThreadId => void handleSubmitQuickCustomer(targetThreadId)}
+              onIntentChange={handleSuggestionIntentChange}
+              onTargetLangChange={handleSuggestionTargetLangChange}
+              onSelectSuggestion={handleSelectSuggestion}
+              onGenerateSuggestions={(targetThreadId, lang, options) =>
+                void handleGenerateSuggestions(targetThreadId, lang, options)
+              }
+              onCancelGenerate={handleCancelGenerateSuggestions}
+              onAdoptSuggestion={(suggestionId, index, isStillCurrent) =>
+                void handleAdoptSuggestion(suggestionId, index, isStillCurrent)
+              }
+              onBackToConvo={() => switchNarrowPanel(false)}
+              onNotify={notify}
+            />
+            {canRequestOrderPrefill && activeThread && (
+              <div className="chat-prefill-bar" aria-label="单证预填快捷操作">
+                <Btn
+                  className="chat-prefill-btn"
+                  disabled={prefillBusyThreadId === activeThread.id}
+                  onClick={() => void handleTriggerOrderPrefill()}
+                >
+                  <FileText size={14} weight="regular" aria-hidden="true"/>
+                  <span>
+                    {prefillBusyThreadId === activeThread.id ? '正在发起预填…' : '生成单证预填'}
+                  </span>
+                </Btn>
+                {activePrefillNotice && (
+                  <div
+                    className={`chat-prefill-feedback is-${activePrefillNotice.kind}`}
+                    role={activePrefillNotice.kind === 'error' ? 'alert' : 'status'}
+                  >
+                    <span>{activePrefillNotice.message}</span>
+                    <div className="chat-prefill-feedback-links">
+                      {activePrefillNotice.runId ? (
+                        <Link
+                          className="bots-text-link"
+                          to={`/bots/prefill/${encodeURIComponent(activePrefillNotice.runId)}`}
+                        >
+                          打开核对页
+                        </Link>
+                      ) : (
+                        <Link className="bots-text-link" to="/bots">前往 Bots 查看</Link>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 

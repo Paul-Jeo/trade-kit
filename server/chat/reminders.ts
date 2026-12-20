@@ -2,6 +2,12 @@ import type { PoolClient } from "pg";
 import type { ChatActivity, ChatReminder } from "../../src/chat-types.ts";
 import { store, workspaceId } from "../store.ts";
 
+const customerJoin = `LEFT JOIN crm_profiles p ON p.workspace_id=t.workspace_id AND p.customer_id=t.customer_id
+  LEFT JOIN workspace_state ws ON ws.workspace_id=t.workspace_id`;
+const inactive = `p.archived_at IS NOT NULL OR (t.customer_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM jsonb_array_elements(ws.data->'customers') v WHERE v->>'id'=t.customer_id AND v->>'disabled'='true'))`;
+const contactable = `p.do_not_contact IS NOT TRUE AND NOT (${inactive})`;
+
 const active = "status IN ('pending','due','draft_ready')";
 const valid = `m.deleted_at IS NULL AND m.msg_type NOT IN ('automated_greeting_message','revoked','broadcast')
   AND m.raw_meta->>'broadcast' IS DISTINCT FROM 'true' AND (m.direction='in' OR m.ack IS NULL OR m.ack>=0)`;
@@ -28,6 +34,8 @@ export async function recordActivity(c: PoolClient, thread: string, kind: ChatAc
 async function refreshReminders(c: PoolClient, owner: string | null, threads: string[] | null, reset: string[] = []) {
   return c.query<{ thread_id: string; first_inbound_at: string | null }>(`WITH checked AS (
     SELECT r.id, CASE
+      WHEN p.do_not_contact THEN 'do_not_contact'
+      WHEN ${inactive} THEN 'customer_inactive'
       WHEN t.id=ANY($4::uuid[]) AND (r.due_at<=now() OR r.observed_at<now()-interval '15 minutes') THEN 'reconcile_reset'
       WHEN a.reminder_enabled_at IS NULL THEN 'policy_disabled'
       WHEN t.is_group OR t.peer_jid LIKE '%@broadcast' THEN 'ineligible'
@@ -41,6 +49,7 @@ async function refreshReminders(c: PoolClient, owner: string | null, threads: st
     FROM chat_reply_reminders r
     JOIN wa_accounts a ON a.id=r.wa_account_id AND a.workspace_id=r.workspace_id
     JOIN chat_threads t ON t.id=r.thread_id AND t.wa_account_id=a.id AND t.workspace_id=a.workspace_id
+    ${customerJoin}
     JOIN chat_messages m ON m.id=r.trigger_message_id AND m.thread_id=t.id AND m.wa_account_id=a.id
     LEFT JOIN crm_reply_resolutions crm ON crm.workspace_id=t.workspace_id AND crm.thread_id=t.id AND crm.wa_account_id=a.id
     LEFT JOIN LATERAL (${latest}) last ON true
@@ -63,9 +72,10 @@ export async function syncReminders(c: PoolClient, account: string, threads: str
     FROM chat_messages m
     JOIN wa_accounts a ON a.id=m.wa_account_id AND a.workspace_id=m.workspace_id
     JOIN chat_threads t ON t.id=m.thread_id AND t.wa_account_id=a.id AND t.workspace_id=a.workspace_id
+    ${customerJoin}
     JOIN LATERAL (${latest}) last ON last.direction='in' AND last.id=ANY($3::uuid[])
     LEFT JOIN unnest($4::uuid[],$5::timestamptz[]) prev(thread,first_at) ON prev.thread=t.id
-    WHERE m.workspace_id=$1 AND a.id=$2 AND m.id=ANY($3) AND m.direction='in' AND ${valid}
+    WHERE ${contactable} AND m.workspace_id=$1 AND a.id=$2 AND m.id=ANY($3) AND m.direction='in' AND ${valid}
       AND m.edited_at IS NULL AND NOT t.is_group AND t.peer_jid NOT LIKE '%@broadcast' AND t.peer_jid NOT LIKE '%@g.us'
       AND m.sent_at>=a.reminder_enabled_at AND m.sent_at BETWEEN now()-interval '15 minutes' AND now()+interval '5 minutes'
   ) INSERT INTO chat_reply_reminders(id,workspace_id,wa_account_id,thread_id,trigger_message_id,meta_page_id,
@@ -87,12 +97,13 @@ export async function listReminders(owner: string | null, includePending: boolea
       r.activity_epoch::float8 AS "activityEpoch",r.draft_text AS "draftText",r.draft_lang AS "draftLang",r.draft_source AS "draftSource"
       FROM chat_reply_reminders r JOIN wa_accounts a ON a.id=r.wa_account_id AND a.workspace_id=r.workspace_id
       JOIN chat_threads t ON t.id=r.thread_id AND t.wa_account_id=a.id AND t.workspace_id=a.workspace_id
-      WHERE r.workspace_id=$1 AND a.status='active' AND a.reminder_enabled_at IS NOT NULL AND r.${active}
+      ${customerJoin}
+      WHERE ${contactable} AND r.workspace_id=$1 AND a.status='active' AND a.reminder_enabled_at IS NOT NULL AND r.${active}
         AND ($2::uuid IS NULL OR a.member_id=$2) AND ($3 OR r.status<>'pending') AND r.activity_epoch=t.activity_epoch
       ORDER BY r.due_at,r.id`, [workspaceId, owner, includePending]);
     const link = /(?:[a-z]+:\/\/|www\.|mailto:|data:|wa\.me\/|t\.me\/)/i;
     return rows.filter(r => !link.test(r.peerJid)).map(r => ({
-      ...r, peerName: link.test(r.peerName) ? "" : r.peerName,
+      ...r, ...reference(r), peerName: link.test(r.peerName) ? "" : r.peerName,
     }));
   });
 }
@@ -113,6 +124,12 @@ const templates: Record<string, string> = {
   zh: "您好，已收到您的消息。请问您需要什么规格、多少数量？",
 };
 
+function reference(r: Pick<ChatReminder, "draftSource" | "draftLang">): Pick<ChatReminder, "draftZhReference" | "draftZhSource"> {
+  return r.draftSource === "template" && r.draftLang && r.draftLang !== "zh"
+    ? { draftZhReference: templates.zh, draftZhSource: "template_reference" }
+    : { draftZhReference: "", draftZhSource: "" };
+}
+
 export async function decideReminder(c: PoolClient, id: string, thread: string, lang: string, actor: string, draft: boolean,
   expectedEpoch: string) {
   await refreshReminders(c, null, [thread]);
@@ -124,9 +141,9 @@ export async function decideReminder(c: PoolClient, id: string, thread: string, 
       draft_text=CASE WHEN $4 THEN $5 ELSE '' END,draft_lang=CASE WHEN $4 THEN $6 ELSE '' END,
       draft_source=CASE WHEN $4 THEN 'template' ELSE '' END,updated_at=now(),
       audit_meta=jsonb_build_object('actor',$7::text,'epoch',r.activity_epoch)
-    FROM chat_threads t WHERE r.id=$1 AND r.workspace_id=$2 AND r.thread_id=$3 AND r.${active}
+    FROM chat_threads t ${customerJoin} WHERE ${contactable} AND r.id=$1 AND r.workspace_id=$2 AND r.thread_id=$3 AND r.${active}
       AND t.id=r.thread_id AND t.wa_account_id=r.wa_account_id AND r.activity_epoch=t.activity_epoch AND r.activity_epoch=$8
     RETURNING r.id,r.status,r.draft_text AS "draftText",r.draft_lang AS "draftLang",r.draft_source AS "draftSource",
       r.activity_epoch::float8 AS "activityEpoch"`, [id, workspaceId, thread, draft, templates[language], language, actor, expectedEpoch]);
-  return rows[0];
+  return rows[0] && { ...rows[0], ...reference(rows[0]) };
 }

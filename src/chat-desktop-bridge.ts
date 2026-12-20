@@ -1,3 +1,4 @@
+import type {BotDesktopBridge} from './bot-desktop-bridge.ts';
 import {
   CHAT_TARGET_LANGUAGES,
   CHAT_TRANSLATE_TONES,
@@ -52,6 +53,15 @@ export type DesktopActiveChat = DesktopVersion & {
   isGroup: boolean;
   threadId?: string;
 };
+export type DesktopLiveViewSummary = {
+  platform: ChatPlatform;
+  slot: string;
+  waState: 'idle' | 'loading' | 'qr' | 'login' | 'ready' | 'error' | 'unsupported';
+  warm: boolean;
+  active: boolean;
+  waJid?: string;
+  accountName?: string;
+};
 export type DesktopSyncStatus = DesktopVersion & {
   activeChat?: DesktopActiveChat | null;
   waState: 'idle' | 'loading' | 'qr' | 'login' | 'ready' | 'error' | 'unsupported';
@@ -67,6 +77,7 @@ export type DesktopSyncStatus = DesktopVersion & {
   lastError: string;
   slot: string;
   slots: string[];
+  liveViews?: DesktopLiveViewSummary[];
 };
 export type DesktopFillComposerInput = {
   peerJid?: string;
@@ -81,6 +92,7 @@ export type DesktopFillComposerInput = {
 export type DesktopFillComposerResult = {ok: boolean; reason?: string};
 
 export interface TradeKitDesktopBridge {
+  bot?: BotDesktopBridge;
   setWhatsAppLayout(layout: {visible: boolean; bounds: DesktopRect | null; platform?: ChatPlatform}): Promise<void>;
   getStatus(): Promise<DesktopSyncStatus>;
   refreshSync(): Promise<DesktopSyncStatus>;

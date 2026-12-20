@@ -85,11 +85,11 @@ function fixture(t:TestContext) {
   return fn({query:async(sql:string,args:any[])=>query(sql,args,locks)} as any);
  });
  t.mock.method(globalThis,'fetch',async(_url:unknown,options:any)=>{
-  const batch: {id:string;text:string;context:string}[]=JSON.parse(JSON.parse(options.body).contents[0].parts[0].text);
+  const batch: {id:string;text:string;context:string}[]=JSON.parse(JSON.parse(options.body).messages[1].content);
   requests.push(batch.map(item=>item.text));
   beforeReply?.();beforeReply=undefined;
   const items=batch.map(item=>({id:item.id,text:item.text.replace(/[\u3400-\u9fff]+/g,'Texto ')}));
-  return new Response(JSON.stringify({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify(items)}]}}]}));
+  return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify({translations:items})}}]}));
  });
 
  function order(...products:ParamRow[][]) {
@@ -130,7 +130,7 @@ test('a second Spanish order reuses product memory with zero provider requests a
  const f=fixture(t);
  const a=await f.translate(f.order([param('表面','磨砂')]));
  assert.equal(f.requests.length,1);
- assert.deepEqual(parameterEntries(a).map(e=>e.origin),['gemini','gemini']);
+ assert.deepEqual(parameterEntries(a).map(e=>e.origin),['openai','openai']);
  const before=(await f.budget.read()).daily.used;
  assert.equal(before,1);
  const q=f.order([param('表面','磨砂')]);q.schemes[0].products[0].params![0].id='fresh-param';
@@ -258,7 +258,7 @@ test('writeback reads the latest workspace and preserves a newer manual translat
  assert.equal(f.data.company.contact,'Concurrent edit');
  assert.deepEqual([memory.text,memory.origin,memory.revision],['Superficie','manual',1]);
  assert.equal(parameterEntries(loc).find(e=>e.source==='表面')?.text,'Superficie');
- assert.equal(lookup(f.data,'磨砂','es',libraryId)?.origin,'gemini');
+ assert.equal(lookup(f.data,'磨砂','es',libraryId)?.origin,'openai');
  assert.equal(f.data.glossaryRevision,2);
 });
 
@@ -280,7 +280,7 @@ test('a second order for the same customer and address reuses Spanish with zero 
  assert.equal(buyerAddress(a).customerId,customer.id);
  const memory=lookup(f.data,address,'es',undefined,customer.id)!;
  assert.equal(memory.scope,'customer');
- assert.equal(memory.origin,'gemini');
+ assert.equal(memory.origin,'openai');
  const before=(await f.budget.read()).daily.used;
  const q=customerOrder(f,customer);
  const b=await f.translate(q);
@@ -321,7 +321,7 @@ test('unlinked orders never read or write customer address memory, even after a 
  const unlinked=()=>{const q=f.order();q.doc!.buyerAddress=address;return q;};
  const a=await f.translate(unlinked());
  assert.equal(Object.hasOwn(buyerAddress(a),'customerId'),false);
- assert.equal(buyerAddress(a).origin,'gemini');
+ assert.equal(buyerAddress(a).origin,'openai');
  const glossary=f.data.glossary;
  await editLocalization(a.id,a.version,[{id:buyerAddress(a).id,text:'Calle manual 12'}]);
  const b=await f.translate(unlinked());
@@ -346,7 +346,7 @@ test('customer memory rejects changed address numbers in writes and ignores inva
  const q=customerOrder(f,customer);
  const loc=await f.translate(q);
  assert.deepEqual(f.requests,[[providerAddress]]);
- assert.equal(buyerAddress(loc).origin,'gemini');
+ assert.equal(buyerAddress(loc).origin,'openai');
  assert.notEqual(buyerAddress(loc).text,bad.text);
  await assert.rejects(editLocalization(loc.id,loc.version,[{id:buyerAddress(loc).id,text:'Calle 99'}]),{status:400,message:/数字/});
  const saved=lookup(f.data,address,'es',undefined,customer.id)!;

@@ -1,5 +1,5 @@
-import {useContext, useMemo, useRef, useState} from 'react';
-import {Trash} from '@phosphor-icons/react';
+import {useContext, useId, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {Plus, Trash} from '@phosphor-icons/react';
 import {NumberedTerms} from './NumberedTerms';
 import {RequiredFields} from '../shared/RequiredFields';
 import {currencyNames, docNumberLabels, prepaymentBalance, uid, type DocEntry, type DocType} from '../domain';
@@ -25,6 +25,21 @@ export function TermsStep({q, edit, editDoc}: StepProps) {
   const suggestedTrade = suggestedTradeCode(trade.code, s.freight, s.insurance);
   const [tradeChanged, setTradeChanged] = useState(false);
   const [charges, setCharges] = useState<Set<string>>(() => new Set(chargeKeys.filter(key => feeVisible(s[key]))));
+  const chargeIdPrefix = useId();
+  const chargesHostRef = useRef<HTMLDivElement>(null);
+  const [pendingFocusSelector, setPendingFocusSelector] = useState<string | null>(null);
+  const visibleChargeKeys = chargeKeys.filter(key => feeVisible(s[key], charges.has(key)));
+  const hiddenChargeKeys = chargeKeys.filter(key => !feeVisible(s[key], charges.has(key)));
+  const hasChargeRows = visibleChargeKeys.length > 0 || s.fees.length > 0;
+  useLayoutEffect(() => {
+    if (!pendingFocusSelector) return;
+    const target = chargesHostRef.current?.querySelector<HTMLElement>(pendingFocusSelector);
+    if (target) {
+      target.focus();
+      setPendingFocusSelector(null);
+    }
+  }, [pendingFocusSelector, charges]);
+  const focusChargeTarget = (selector: string) => setPendingFocusSelector(selector);
   const placeField = useRef<HTMLDivElement>(null);
   const setTrade = (value: string) => { setTradeChanged(true); editDoc(x => changeTrade(x, value)); };
   const chooseTrade = (code: string) => {
@@ -60,29 +75,57 @@ export function TermsStep({q, edit, editDoc}: StepProps) {
       </div>
     </OrderDisclosure>
     <Panel title="折扣与另收费用">
-      <div className="form-grid two">
-        {chargeKeys.map(key => {
-          const title = chargeNames[key];
-          return feeVisible(s[key], charges.has(key)) ? (
-            <div key={key} onBlur={e => {
-              const value = s[key] ?? '';
-              if (!e.currentTarget.contains(e.relatedTarget) && value !== feeBlurValue(value)) {
-                setCharges(previous => new Set(previous).add(key));
-                edit(x => { x.schemes[0][key] = feeBlurValue(x.schemes[0][key] ?? ''); });
-              }
-            }}>
-              <Input label={`${title}${key === 'discount' ? '金额' : ''}（${q.currency}）`} inputMode="decimal" hint={key === 'discount' ? undefined : '不填就不印'} value={s[key] ?? ''} onChange={v => {
-                if (!charges.has(key)) setCharges(previous => new Set(previous).add(key));
-                edit(x => (x.schemes[0][key] = v));
-              }}/>
-              <Btn quiet onClick={() => {
-                edit(x => (x.schemes[0][key] = ''));
-                setCharges(previous => { const next = new Set(previous); next.delete(key); return next; });
-              }}>清除{title}</Btn>
-            </div>
-          ) : null;
-        })}
-      </div>
+      <div ref={chargesHostRef}>
+      {visibleChargeKeys.length > 0 && (
+        <div className="order-charge-grid">
+          {visibleChargeKeys.map(key => {
+            const title = chargeNames[key];
+            const inputId = `${chargeIdPrefix}-${key}`;
+            return (
+              <div
+                key={key}
+                className="order-charge-field"
+                onBlur={e => {
+                  const value = s[key] ?? '';
+                  if (!e.currentTarget.contains(e.relatedTarget) && value !== feeBlurValue(value)) {
+                    setCharges(previous => new Set(previous).add(key));
+                    edit(x => { x.schemes[0][key] = feeBlurValue(x.schemes[0][key] ?? ''); });
+                  }
+                }}
+              >
+                <div className="order-charge-head">
+                  <label htmlFor={inputId}>{`${title}${key === 'discount' ? '金额' : ''}（${q.currency}）`}</label>
+                  {key !== 'discount' && <span className="order-charge-hint">不填就不印</span>}
+                </div>
+                <div className="order-charge-control">
+                  <input
+                    id={inputId}
+                    data-charge-input={key}
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0.00"
+                    value={s[key] ?? ''}
+                    onChange={e => {
+                      if (!charges.has(key)) setCharges(previous => new Set(previous).add(key));
+                      edit(x => (x.schemes[0][key] = e.target.value));
+                    }}
+                  />
+                  <IconBtn
+                    label={`清除${title}`}
+                    onClick={() => {
+                      edit(x => (x.schemes[0][key] = ''));
+                      setCharges(previous => { const next = new Set(previous); next.delete(key); return next; });
+                      focusChargeTarget(`[data-charge-add="${key}"]`);
+                    }}
+                  >
+                    <Trash size={15} aria-hidden/>
+                  </IconBtn>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
       {suggestedTrade && <div className="row-actions">
         <p className="order-note">已填{[s.freight?.trim() && '运费', s.insurance?.trim() && '保险费'].filter(Boolean).join('和')}，请核对贸易术语和目的港。</p>
         <Btn quiet onClick={() => { chooseTrade(suggestedTrade); notify({text: `贸易术语已改为 ${suggestedTrade}，请填写目的港`, kind: 'info'}); }}>改为 {suggestedTrade}</Btn>
@@ -98,14 +141,30 @@ export function TermsStep({q, edit, editDoc}: StepProps) {
           <IconBtn label={`删除费用 ${i + 1}`} onClick={() => {
             edit(x => { x.schemes[0].fees = x.schemes[0].fees.filter(fee => fee.id !== f.id); });
             notify({text: '已移除费用', actionLabel: '撤销', onAction: () => edit(x => restoreAt(x.schemes[0].fees, f, i))});
-          }}><Trash/></IconBtn>
+          }}><Trash size={15} aria-hidden/></IconBtn>
         </div>
       ))}
-      <div className="order-fee-actions">
-        {chargeKeys.filter(key => !feeVisible(s[key], charges.has(key))).map(key => (
-          <Btn key={key} quiet onClick={() => setCharges(previous => new Set(previous).add(key))}>+ {chargeNames[key]}</Btn>
+      <div className={`order-fee-actions${hasChargeRows ? ' has-rows' : ''}`}>
+        {hiddenChargeKeys.map(key => (
+          <button
+            key={key}
+            type="button"
+            data-charge-add={key}
+            className="btn quiet order-fee-chip"
+            onClick={() => {
+              setCharges(previous => new Set(previous).add(key));
+              focusChargeTarget(`[data-charge-input="${key}"]`);
+            }}
+          >
+            <Plus size={13} aria-hidden/>
+            {chargeNames[key]}
+          </button>
         ))}
-        <Btn quiet onClick={() => edit(x => x.schemes[0].fees.push({id: uid(), name: '', amount: ''}))}>+ 其他费用</Btn>
+        <Btn quiet className="order-fee-chip" onClick={() => edit(x => x.schemes[0].fees.push({id: uid(), name: '', amount: ''}))}>
+          <Plus size={13} aria-hidden/>
+          其他费用
+        </Btn>
+      </div>
       </div>
     </Panel>
     <Panel title="报价单">

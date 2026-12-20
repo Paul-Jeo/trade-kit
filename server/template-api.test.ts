@@ -16,19 +16,19 @@ import {validateQuote} from './quote-validation.ts';
 import {validateLayoutOptions} from './template-validation.ts';
 
 test('template labels batch by language and use the existing translation budget', async t => {
-  const previous = process.env.GEMINI_API_KEY;
-  process.env.GEMINI_API_KEY = 'unit-test';
-  t.after(() => {if (previous === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = previous;});
+  const previous = process.env.QUOTE_TRANSLATION_API_KEY;
+  process.env.QUOTE_TRANSLATION_API_KEY = 'unit-test';
+  t.after(() => {if (previous === undefined) delete process.env.QUOTE_TRANSLATION_API_KEY; else process.env.QUOTE_TRANSLATION_API_KEY = previous;});
 
   const budget = t.mock.method(translationBudget, 'reserve', async () => {});
   const request = t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
     const body = JSON.parse(options.body as string);
-    assert.match(body.systemInstruction.parts[0].text, /英语/);
-    const input = JSON.parse(body.contents[0].parts[0].text);
+    assert.match(body.messages[0].content, /英语/);
+    const input = JSON.parse(body.messages[1].content);
     assert.deepEqual(input.map((item: {text: string}) => item.text), ['参数', '清单']);
-    return Response.json({candidates: [{finishReason: 'STOP', content: {parts: [{text: JSON.stringify([
+    return Response.json({choices: [{finish_reason: 'stop', message: {content: JSON.stringify({translations: [
       {id: '0', text: 'Parameters'}, {id: '1', text: 'List'},
-    ])}]}}]});
+    ]})}}]});
   });
   const body = {language: 'en', texts: ['参数', '清单', '参数']};
   assert.deepEqual(await translateTemplateLabels(body), {items: [

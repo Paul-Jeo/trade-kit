@@ -10,7 +10,6 @@ import {translationBudget} from './translation-budget.ts';
 import {translationRetry} from './gemini.ts';
 
 test('worker saves completed translations during 503 failures and retries only unfinished text',async(t)=>{
- const previous=process.env.GEMINI_API_KEY;process.env.GEMINI_API_KEY='unit-test-key';
  const data=seed(),quote=createOrder(data.templates[0],data);
  quote.schemes[0].products[0].name='待翻译特殊玻璃瓶';
  const fields=translationFields(quote),pending=fields.find(f=>f.source==='待翻译特殊玻璃瓶')!;
@@ -25,17 +24,15 @@ test('worker saves completed translations during 503 failures and retries only u
  t.mock.method(translationBudget,'reserve',async()=>({} as any));
  t.mock.method(translationRetry,'wait',async()=>{});
  t.mock.method(globalThis,'fetch',async(_url:unknown,options:any)=>{
-  calls++;const body=JSON.parse(options.body);const batch=JSON.parse(body.contents[0].parts[0].text);
+  calls++;const body=JSON.parse(options.body);const batch=JSON.parse(body.messages[1].content);
   assert.equal(batch.length,1);assert.equal(batch[0].text,'待翻译特殊玻璃瓶');
-  return fail?new Response('{}',{status:503}):new Response(JSON.stringify({candidates:[{finishReason:'STOP',content:{parts:[{text:'[{"id":"0","text":"chai"}]'}]}}]}));
+  return fail?new Response('{}',{status:503}):new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify({translations:[{id:'0',text:'chai'}]})}}]}));
  });
  const job={id:'job',quote_id:quote.id,revision:1,quote,token:'token',usage:{}};
- try{
-  await assert.rejects(runLocalization(job,new AbortController().signal),/太忙/);
-  assert.equal(calls,6);assert.equal(saved.length,fields.length-1);
-  const completed=structuredClone(saved);fail=false;
-  await runLocalization(job,new AbortController().signal);
-  assert.equal(calls,7);assert.equal(statuses.at(-1),'succeeded');
-  for(const entry of completed)assert.equal(saved.find(e=>e.id===entry.id)!.text,entry.text);
- }finally{if(previous===undefined)delete process.env.GEMINI_API_KEY;else process.env.GEMINI_API_KEY=previous;}
+ await assert.rejects(runLocalization(job,new AbortController().signal),/太忙/);
+ assert.equal(calls,4);assert.equal(saved.length,fields.length-1);
+ const completed=structuredClone(saved);fail=false;
+ await runLocalization(job,new AbortController().signal);
+ assert.equal(calls,5);assert.equal(statuses.at(-1),'succeeded');
+ for(const entry of completed)assert.equal(saved.find(e=>e.id===entry.id)!.text,entry.text);
 });

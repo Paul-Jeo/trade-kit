@@ -68,6 +68,7 @@ test("CRM sidecar with isolated PostgreSQL and HTTP sessions", async t => {
     }
     const { cookie: admin, id: adminId } = await login("admin");
     const { cookie: member, id: memberId } = await login("member", admin);
+    assert.equal((await expect(200, "/crm/snapshot", admin)).migrated, true);
     const data = initialWorkspace();
     const customer = create({ name: "Buyer", address: "", phone: "", contact: "", email: "", registration: "", note: "",
       crm: { tier: "C", volume: "小单", brands: "样品, 特殊" } });
@@ -246,6 +247,12 @@ test("CRM sidecar with isolated PostgreSQL and HTTP sessions", async t => {
       await zalo.message("in", 17);
       assert.equal((await snapshot(member)).summary.mustReply, 1);
       await expect(409, path, member, { ...resolve, opId: randomUUID() });
+      const pending = (await snapshot()).signalsByCustomer[id].pendingThreads;
+      assert.equal(pending.length, 2);
+      await expect(200, "/crm/actions", admin, actions(...pending.map(({ inboundMessageId, ...thread }) => ({
+        kind: "resolve_reply", ...thread, resolvedInboundMessageId: inboundMessageId,
+      }))));
+      assert.equal((await snapshot()).summary.mustReplyThreadCount, 0);
       await store.pool.query("UPDATE wa_accounts SET status='disabled' WHERE id=$1", [zalo.accountId]);
       await expect(403, path, member, resolve);
       process.env.QUOTE_OPEN_ACCESS = "1";

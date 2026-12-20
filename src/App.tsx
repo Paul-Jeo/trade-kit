@@ -10,7 +10,7 @@ import {AppTopbar} from './app/AppTopbar';
 import {OrderSidebar, useMobileMenu} from './app/OrderSidebar';
 import {readSidebarCollapsed, saveSidebarCollapsed, shellOffsetPx} from './app/navigation';
 import {upgradeCompanyWorkspace} from './companies';
-import {CompanyContext, readCurrentCompany, resolveCurrentCompany, saveCurrentCompany} from './shared/current-company';
+import {CompanyContext, readCurrentCompany, resolveCurrentCompany, saveCurrentCompany, useCompany} from './shared/current-company';
 import {orderLayoutIn, orderPath} from './documents';
 import {company as initialCompany, type Quote} from './domain';
 import {phase2, phase3} from './features';
@@ -32,8 +32,11 @@ const ProductLibraryPage = lazy(() => import('./products/ProductLibrary').then(m
 const GlossaryPage = lazy(() => import('./glossary/GlossaryPage').then(m => ({default: m.GlossaryPage})));
 const KnowledgeBasePage = lazy(() => import('./kb/KnowledgeBasePage').then(m => ({default: m.KnowledgeBasePage})));
 const CustomerLibraryPage = lazy(() => import('./crm/CustomerLibrary').then(m => ({default: m.CustomerLibraryPage})));
+const BotsPage = lazy(() => import('./bots/BotsPage').then(m => ({default: m.BotsPage})));
+const OrderPrefillReview = lazy(() => import('./bots/OrderPrefillReview').then(m => ({default: m.OrderPrefillReview})));
 const NewOrderRoute = lazy(() => import('./orders/OrderWizard').then(m => ({default: m.NewOrderRoute})));
 const OrderRoute = lazy(() => import('./orders/OrderWizard').then(m => ({default: m.OrderRoute})));
+const TemplateSettings = lazy(() => import('./templates/TemplateSettings').then(m => ({default: m.TemplateSettings})));
 const Settings = lazy(() => import('./app/Settings'));
 
 function ScrollReset() {
@@ -56,6 +59,21 @@ function PresentationBanner() {
   return <div className="client-mode-banner" role="status">
     <span>对外展示模式已开启：内部备注与客户管理已隐藏</span>
     <button type="button" className="btn" onClick={() => setClientMode(false)}>退出展示模式</button>
+  </div>;
+}
+
+function OrderTemplatesPage() {
+  const navigate = useNavigate();
+  const {user} = useSession();
+  const {company} = useCompany();
+  const isAdmin = user.role === 'admin';
+  return <div className="page settings-page">
+    <div className="settings-section">
+      <TemplateSettings
+        key={company.id}
+        onCompanyDetails={isAdmin ? () => navigate('/settings?section=companies') : undefined}
+      />
+    </div>
   </div>;
 }
 
@@ -143,7 +161,7 @@ function WorkspaceApp() {
     <button type="button" className="btn quiet" onClick={() => void handleSignOut()}>退出</button>
   </div>;
   const orderId = location.pathname.match(/^\/orders\/([^/]+)/i)?.[1];
-  const inOrder = ready && company && orderId && orderId.toLowerCase() !== 'new';
+  const inOrder = ready && company && orderId && !['new', 'templates'].includes(orderId.toLowerCase());
   const quote = inOrder ? data.quotes.find(q => q.id === orderId && q.docType === 'order') : undefined;
   const orderView = inOrder ? {quote, issues: quote ? allDocumentIssues(quote) : []} : undefined;
   const shellOffset = shellOffsetPx({hasSidebar: !!company, sidebarCollapsed});
@@ -184,10 +202,14 @@ function WorkspaceApp() {
             {phase2.enabled && <><Route path="/library" element={<ProductLibraryPage/>}/><Route path="/glossary" element={<GlossaryPage/>}/></>}
             <Route path="/knowledge" element={clientMode ? <Navigate to="/" replace/> : <KnowledgeBasePage/>}/>
             {phase3.enabled && <Route path="/customers" element={<CustomerLibraryPage/>}/>}
+            <Route path="/bots" element={openAccess || clientMode ? <Navigate to="/" replace/> : <BotsPage/>}/>
+            <Route path="/bots/prefill/:runId" element={openAccess || clientMode ? <Navigate to="/" replace/> : <OrderPrefillReview/>}/>
+            <Route path="/bots/*" element={openAccess || clientMode ? <Navigate to="/" replace/> : <BotsPage/>}/>
             <Route path="/quotes" element={<Navigate to="/records" replace/>}/>
             <Route path="/quotes/*" element={<Navigate to="/records" replace/>}/>
             <Route path="/orders" element={<Navigate to="/records" replace/>}/>
             <Route path="/orders/new" element={<NewOrderRoute/>}/>
+            <Route path="/orders/templates" element={<OrderTemplatesPage/>}/>
             <Route path="/orders/:id/history" element={<HistoryRoute/>}/>
             <Route path="/orders/:id/:section" element={<OrderRoute/>}/>
             <Route path="/orders/:id" element={<OrderRoute/>}/>

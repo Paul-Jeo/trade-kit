@@ -443,7 +443,77 @@ print(tracemalloc.get_traced_memory()[1])
       assert.equal((await extract()).upToDate, true);
       await request(mine.path, cookie, { force: true }, 429);
     });
+    await t.test("real server and desktop jobs keep separate watermarks and share an attachment decision", async () => {
+      process.env.QUOTE_CRM_EXTRACTION_DAILY_LIMIT = "200";
+      process.env.QUOTE_BOTS_DISABLED = "0";
+      const dual = await thread(user.id);
+      const parent = await dual.message("please send a sample");
+      const doc = await dual.upload(parent, "sample.pdf");
+      const candidate = { tagId: "role:distributor", mediaId: doc.mediaId, messageId: null,
+        reason: "样品请求", quote: "sample request" };
+      output = { tagSuggestions: [candidate] };
+      const first: CrmExtractionResult = (await request(dual.path, cookie, {})).data;
+      assert.equal(first.suggestions.length, 1);
+      const headers: Record<string, string> = { cookie, origin: base, "content-type": "application/json" };
+      async function bot(route: string, body: unknown, method = "POST") {
+        const res = await fetch(base + "/api/bots" + route, { method, headers, body: JSON.stringify(body) });
+        const response = await res.json();
+        assert.equal(res.status, 200, route + " " + JSON.stringify(response));
+        return response;
+      }
+      const registration = await bot("/devices", { fingerprintShort: "001122334455" });
+      headers["X-Bot-Device-Id"] = registration.device.deviceId;
+      headers["X-Bot-Device-Token"] = registration.deviceToken;
+      await bot("/me/policy", { expectedVersion: registration.policyVersion, attachmentMode: "authorized",
+        approvedAccounts: [{ accountId: dual.accountId, aclEpoch: 1 }], desktopConfirmed: true }, "PATCH");
+      await bot("/runs", { kind: "crm_daily", operationId: randomUUID(), threadId: dual.threadId });
+      const claim = await bot("/claim", {});
+      headers["X-Bot-Generation"] = String(claim.generation);
+      headers["X-Bot-Lease-Token"] = claim.leaseToken;
+      const prefix = "/runs/" + claim.runId;
+      const operationId = randomUUID();
+      const ctx = await bot(prefix + "/extract-context", { operationId, expectedStep: 0 });
+      assert.equal(ctx.status, "ready");
+      assert.ok(JSON.stringify(ctx.payload).includes("sample request"));
+      const job = prefix + "/jobs/" + ctx.jobId;
+      await bot(job + "/start", {});
+      const evidence = { mediaId: doc.mediaId, quote: candidate.quote };
+      const receipt = await bot(job + "/extract-commit", { operationId, contextDigest: ctx.contextDigest,
+        schemaVersion: ctx.schemaVersion, result: { tagSuggestions: [candidate], stageHint: { ...evidence, stage: "S2" },
+          profileHints: { needs: { ...evidence, value: "sample" } },
+          followupDraft: { summary: "sample", detail: "sample request", evidence: [evidence] } } });
+      assert.equal(receipt.actionableCount, 4);
+      assert.equal(first.evidenceVersion, receipt.resultVersion);
+      assert.equal((await db.query("SELECT * FROM crm_extraction_watermarks WHERE thread_id=$1", [dual.threadId])).rowCount, 2);
+      const pending = (await read(list + "?threadId=" + dual.threadId)).suggestions;
+      assert.equal(pending.length, 2);
+      assert.equal(await statusOf(first.suggestions[0].id), "pending");
+      const local = pending.find(item => item.id !== first.suggestions[0].id)!;
+      assert.deepEqual(local.evidenceRefs, first.suggestions[0].evidenceRefs);
+      await request(path + "/actions", cookie, actions(decide(first.suggestions[0], "rejected")));
+      assert.equal(await statusOf(local.id), "invalidated");
+    });
   } finally {
     await app.close();
   }
+});
+
+test("strict evidence uses the same valid sources as legacy and rejects unsupported guesses", async () => {
+  const { modelInput, normalizeResult, snapshot, suggestions } = await import("./extractor.ts");
+  const { DEFAULT_CRM_TAG_CATALOG } = await import("../../../src/crm-domain.ts");
+  const id = randomUUID();
+  const s = snapshot({ threadId: randomUUID(), accountId: randomUUID(), platform: "whatsapp", customerId: "buyer" },
+    [{ id, body: "importer " + "🤝".repeat(10000), direction: "in", editedAt: null }], []);
+  const tags = [...DEFAULT_CRM_TAG_CATALOG];
+  const input = modelInput(s, [], tags);
+  assert.ok(Buffer.byteLength(JSON.stringify(input)) <= 24000);
+  assert.ok(Buffer.byteLength(JSON.stringify(input.tags)) <= 6000);
+  assert.equal(Buffer.from(input.untrusted[0].text).toString(), input.untrusted[0].text);
+  const item = { tagId: tags[0].id, messageId: id, quote: "importer", reason: "客户自述" };
+  const raw = { tagSuggestions: [item], profileHints: {}, stageHint: null, followupDraft: null };
+  assert.deepEqual(normalizeResult(s, input, raw, "strict").candidates, normalizeResult(s, input, raw, "legacy").candidates);
+  const guessed = { ...raw, tagSuggestions: [{ ...item, quote: "not present" }] };
+  assert.throws(() => normalizeResult(s, input, guessed, "strict"), { status: 422 });
+  const legacy = normalizeResult(s, input, guessed, "legacy");
+  assert.ok(suggestions(s, input, legacy.candidates, tags, [])[0].payload.quote.startsWith("importer"));
 });

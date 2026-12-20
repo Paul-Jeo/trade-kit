@@ -1,5 +1,6 @@
-import type {
-  KbAssetWriteInput, KbCompanyConfigPatch, KbEntryWriteInput, KbImportFilePayload, KbQuoteWriteInput,
+import {
+  normalizeKbAssetPath,
+  type KbAssetWriteInput, type KbCompanyConfigPatch, type KbEntryWriteInput, type KbImportFilePayload, type KbQuoteWriteInput,
 } from "../../src/kb-types.ts";
 import { ApiError } from "../api-error.ts";
 import { defineApi, jsonReply, readJson, uuidPattern } from "../api-plugin.ts";
@@ -7,7 +8,7 @@ import { requestUser } from "../auth.ts";
 import { requestAbort } from "../http/budget.ts";
 import { checkWrite, requestUrl } from "../http/guards.ts";
 import { assetPolicy } from "./importer.ts";
-import { editRecord, exportKb, finishImport, patchCompany, preview, workspace, type Collection } from "./store.ts";
+import { batchUpsertAssets, editRecord, exportKb, finishImport, patchCompany, preview, workspace, type AssetCreatePatch, type Collection } from "./store.ts";
 
 function invalid(): never {
   throw new ApiError(400, "知识库数据格式有误，请检查后重试");
@@ -39,6 +40,27 @@ function bool(value: unknown) {
 }
 function choice<const T extends string>(value: unknown, items: readonly T[]): T {
   return items.find(item => item === value) ?? invalid();
+}
+function canonicalAssetPath(value: unknown, fallback?: string): string {
+  if (value === undefined || value === null) {
+    if (fallback) return fallback;
+    invalid();
+  }
+  if (typeof value !== "string" || value.length > 2048 || /[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/u.test(value)) invalid();
+  const normalized = normalizeKbAssetPath(value);
+  return normalized || invalid();
+}
+function parseAssetCreate(data: Record<string, unknown>): AssetCreatePatch {
+  const filename = canonicalAssetPath(data.filename);
+  const relativePath = canonicalAssetPath(data.relativePath, filename);
+  const policy = choice(data.sendPolicy, ["allow", "forbidden"]);
+  const sendPolicy = assetPolicy(relativePath + "/" + filename) === "forbidden" ? "forbidden" : policy;
+  const out: AssetCreatePatch = { filename, relativePath, sendPolicy };
+  if (data.assetHash !== undefined) out.assetHash = data.assetHash === null ? null : text(data.assetHash);
+  if (data.title !== undefined) out.title = text(data.title);
+  if (data.useCase !== undefined) out.useCase = text(data.useCase);
+  if (data.cautionNote !== undefined) out.cautionNote = text(data.cautionNote);
+  return out;
 }
 
 function config(body: Record<string, unknown>): KbCompanyConfigPatch {
@@ -77,9 +99,10 @@ function config(body: Record<string, unknown>): KbCompanyConfigPatch {
 
 function record(collection: Collection, data: Record<string, unknown>): KbEntryWriteInput | KbQuoteWriteInput | KbAssetWriteInput {
   if (collection === "assets") {
-    const filename = required(data.filename);
-    const relativePath = text(data.relativePath ?? filename).replaceAll("\\", "/");
-    const policy = choice(data.sendPolicy, ["allow", "restricted", "forbidden"]);
+    const filename = canonicalAssetPath(data.filename);
+    const relativePath = canonicalAssetPath(data.relativePath, filename);
+    const rawPolicy = data.sendPolicy === "restricted" ? "forbidden" : data.sendPolicy;
+    const policy = choice(rawPolicy, ["allow", "forbidden"]);
     return { filename, relativePath, assetHash: data.assetHash == null ? null : text(data.assetHash),
       title: text(data.title ?? filename), useCase: text(data.useCase ?? ""), cautionNote: text(data.cautionNote ?? ""),
       sendPolicy: assetPolicy(relativePath + "/" + filename) === "forbidden" ? "forbidden" : policy };
@@ -147,12 +170,27 @@ export const kbApi = defineApi("kb-api", () => async (req, res, next) => {
     if (method === "POST" && run) return reply(200, await finishImport(uuid(run[1]),
       { acceptedOpIds: strings(body.acceptedOpIds), applyConfigPatches: bool(body.applyConfigPatches) }));
     if (method === "PATCH" && path === "company") return reply(200, await patchCompany(company(), config(body)));
+    if (method === "POST" && path === "assets/batch") {
+      if (!Array.isArray(body.assets) || !body.assets.length || body.assets.length > 200) invalid();
+      const items = body.assets.map(raw => {
+        object(raw);
+        return parseAssetCreate(raw);
+      });
+      return reply(200, await batchUpsertAssets(company(), items));
+    }
     const match = /^(entries|quotes|assets)(?:\/([^/]+))?$/.exec(path);
     if (match) {
       const collection = choice(match[1], ["entries", "quotes", "assets"]);
       const id = match[2] ? uuid(match[2]) : undefined;
       if (id && method === "DELETE") return reply(200, await editRecord(company(), collection, id));
+      if (!id && method === "POST" && collection === "assets") {
+        const res = await batchUpsertAssets(company(), [parseAssetCreate(body)]);
+        return reply(200, { asset: res.assets[0], company: res.company });
+      }
       if (id ? method === "PATCH" : method === "POST") {
+        if (id && method === "PATCH" && collection === "assets" && body.sendPolicy !== undefined) {
+          choice(body.sendPolicy, ["allow", "forbidden"]);
+        }
         return reply(200, await editRecord(company(), collection, id, previous => record(collection, { ...previous, ...body })));
       }
     }

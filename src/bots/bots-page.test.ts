@@ -1,0 +1,732 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
+import test from 'node:test';
+import {
+  idleBotDesktopStatus,
+  idleBotSchedulerStatus,
+  type BotDesktopBridge,
+  type BotDesktopSchedulerStatus,
+  type BotDesktopStatus,
+} from '../bot-desktop-bridge.ts';
+import {
+  BOT_AUTOMATION_PREAMBLE_LIMITS,
+  buildAutomationResultsPreamble,
+  rankBotAutomations,
+  type BotAutomation,
+  type BotAutomationResultNote,
+  type BotMeResponse,
+  type BotPolicy,
+  type BotReviewThreadGroup,
+} from '../bot-types.ts';
+import {
+  LEGACY_SHELL_UNAVAILABLE_MESSAGE,
+  WEB_UNAVAILABLE_MESSAGE,
+  createBotDesktopClient,
+  describeBotSchedulerState,
+  type BotWindowLike,
+} from '../shared/bot-desktop-client.ts';
+import {
+  BOTS_INVALIDATE_EVENT,
+  appendBotChatMessage,
+  createBotRun,
+  createBotsSummaryStore,
+  dispatchBotsInvalidate,
+  generateBotOperationId,
+  markBotAutomationResultsRead,
+  type BotsFetchLike,
+  type BotsWindowLike,
+} from '../shared/bots-client.ts';
+import {
+  BOTS_THREE_PANE_MIN_WIDTH,
+  BOTS_TWO_PANE_MIN_WIDTH,
+  describeBotJobStatus,
+  describeBotPlatform,
+  describeBotRunState,
+  describeBotTrigger,
+  describeUncoveredScopeItem,
+  estimateBotsViewportLayout,
+  extractProfileHintEntries,
+  filterReviewGroups,
+  filterVisibleApprovedAccountIds,
+  formatPrepaidBalanceLabel,
+  isPolicyNarrowingOnly,
+  listNewlyApprovedAccountIds,
+  requiresConsentConfirmation,
+  resolveActiveDrawerForLayout,
+  resolveBotsLayoutMode,
+  resolveUsageHealthTone,
+  resolveVisibleReviewItems,
+} from './bots-layout.ts';
+
+class EventMockWindow implements BotsWindowLike, BotWindowLike {
+  tradeKitDesktop?: {bot?: unknown};
+  private listeners = new Map<string, Set<(event: Event) => void>>();
+
+  constructor(bot?: unknown) {
+    if (bot !== undefined) this.tradeKitDesktop = {bot};
+  }
+
+  addEventListener(type: string, listener: (event: Event) => void): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(listener);
+  }
+
+  removeEventListener(type: string, listener: (event: Event) => void): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  dispatchEvent(event: Event): boolean {
+    for (const listener of [...(this.listeners.get(event.type) ?? [])]) {
+      listener(event);
+    }
+    return true;
+  }
+
+  dispatch(type: string): void {
+    this.dispatchEvent(new Event(type));
+  }
+}
+
+function makePolicy(overrides?: Partial<BotPolicy>): BotPolicy {
+  return {
+    kind: 'crm_daily',
+    enabled: false,
+    localTime: '12:00',
+    timeZone: 'Asia/Shanghai',
+    nextDueAt: null,
+    version: 1,
+    approvedAccounts: [{accountId: 'acc-1', aclEpoch: 2}],
+    attachmentMode: 'off',
+    allowedDevices: [],
+    dailyCap: 15,
+    updatedAt: '2026-12-19T08:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function makeMeResponse(overrides?: Partial<BotMeResponse>): BotMeResponse {
+  return {
+    policy: makePolicy(),
+    ownAccounts: [
+      {
+        id: 'acc-1',
+        platform: 'whatsapp',
+        label: '业务主力号',
+        displayPhone: '+86 13800001111',
+        status: 'active',
+        aclEpoch: 2,
+        approved: true,
+        approvalStale: false,
+      },
+    ],
+    recentRuns: [],
+    activeRun: null,
+    pendingReviewCount: 3,
+    quota: {
+      workspaceUsed: 12,
+      workspaceLimit: 200,
+      personalAutoUsed: 2,
+      personalAutoLimit: 15,
+      dayKey: '2026-12-19',
+    },
+    killSwitch: {disabled: false, reason: ''},
+    missedSlotNotice: null,
+    serverNow: '2026-12-19T10:00:00.000Z',
+    schemaVersion: 'crm-local-v2',
+    ...overrides,
+  };
+}
+
+test('resolveBotsLayoutMode enforces exact ±1px container breakpoints (1125/1126 and 812/813)', () => {
+  assert.equal(BOTS_THREE_PANE_MIN_WIDTH, 1126);
+  assert.equal(BOTS_TWO_PANE_MIN_WIDTH, 813);
+
+  assert.equal(resolveBotsLayoutMode(1126), 'three-pane');
+  assert.equal(resolveBotsLayoutMode(1125), 'two-pane-drawer');
+  assert.equal(resolveBotsLayoutMode(813), 'two-pane-drawer');
+  assert.equal(resolveBotsLayoutMode(812), 'single-column');
+  assert.equal(resolveBotsLayoutMode(0), 'single-column');
+  assert.equal(resolveBotsLayoutMode(Number.NaN), 'single-column');
+});
+
+test('estimateBotsViewportLayout matches B7 width budgets across 1440, 1366, 1280, 1024, 760, and 390', () => {
+  const desktop1440 = estimateBotsViewportLayout({viewportWidthPx: 1440, sidebarCollapsed: false});
+  assert.deepEqual(desktop1440, {containerWidthPx: 1216, mode: 'three-pane', centerWidthPx: 650});
+
+  const desktop1366 = estimateBotsViewportLayout({viewportWidthPx: 1366, sidebarCollapsed: false});
+  assert.deepEqual(desktop1366, {containerWidthPx: 1142, mode: 'three-pane', centerWidthPx: 576});
+
+  const desktop1280Collapsed = estimateBotsViewportLayout({viewportWidthPx: 1280, sidebarCollapsed: true});
+  assert.deepEqual(desktop1280Collapsed, {containerWidthPx: 1226, mode: 'three-pane', centerWidthPx: 660});
+
+  const desktop1280Expanded = estimateBotsViewportLayout({viewportWidthPx: 1280, sidebarCollapsed: false});
+  assert.deepEqual(desktop1280Expanded, {containerWidthPx: 1056, mode: 'two-pane-drawer', centerWidthPx: 803});
+
+  const tablet1024Collapsed = estimateBotsViewportLayout({viewportWidthPx: 1024, sidebarCollapsed: true});
+  assert.deepEqual(tablet1024Collapsed, {containerWidthPx: 970, mode: 'two-pane-drawer', centerWidthPx: 717});
+
+  const tablet1024Expanded = estimateBotsViewportLayout({viewportWidthPx: 1024, sidebarCollapsed: false});
+  assert.deepEqual(tablet1024Expanded, {containerWidthPx: 800, mode: 'single-column', centerWidthPx: 768});
+
+  const narrow760 = estimateBotsViewportLayout({viewportWidthPx: 760, sidebarCollapsed: false});
+  assert.deepEqual(narrow760, {containerWidthPx: 760, mode: 'single-column', centerWidthPx: 736});
+
+  const mobile390 = estimateBotsViewportLayout({viewportWidthPx: 390, sidebarCollapsed: false});
+  assert.deepEqual(mobile390, {containerWidthPx: 390, mode: 'single-column', centerWidthPx: 366});
+
+  assert.equal(resolveActiveDrawerForLayout('three-pane', 'right'), 'none');
+  assert.equal(resolveActiveDrawerForLayout('two-pane-drawer', 'left'), 'none');
+  assert.equal(resolveActiveDrawerForLayout('two-pane-drawer', 'right'), 'right');
+  assert.equal(resolveActiveDrawerForLayout('single-column', 'left'), 'left');
+});
+
+test('consent confirmation and Web narrowing policy rules enforce desktop confirmation for scope expansion', () => {
+  const base = makePolicy({
+    enabled: false,
+    localTime: '12:00',
+    approvedAccounts: [{accountId: 'acc-1', aclEpoch: 2}],
+    attachmentMode: 'off',
+  });
+
+  // First-time enabling schedule requires informed consent.
+  assert.equal(
+    requiresConsentConfirmation(base, {enabled: true, accountIds: ['acc-1'], attachmentMode: 'off'}),
+    true,
+  );
+  // Adding a new account requires informed consent.
+  assert.equal(
+    requiresConsentConfirmation(base, {enabled: false, accountIds: ['acc-1', 'acc-2'], attachmentMode: 'off'}),
+    true,
+  );
+  assert.deepEqual(listNewlyApprovedAccountIds(base, ['acc-1', 'acc-2']), ['acc-2']);
+
+  // Enabling attachment parsing requires informed consent.
+  assert.equal(
+    requiresConsentConfirmation(base, {enabled: false, accountIds: ['acc-1'], attachmentMode: 'authorized'}),
+    true,
+  );
+
+  // Removing an account or pausing schedule is narrowing-only (allowed on Web without re-consent).
+  const activePolicy = makePolicy({
+    enabled: true,
+    localTime: '12:00',
+    approvedAccounts: [
+      {accountId: 'acc-1', aclEpoch: 2},
+      {accountId: 'acc-2', aclEpoch: 1},
+    ],
+    attachmentMode: 'authorized',
+  });
+  assert.equal(
+    requiresConsentConfirmation(activePolicy, {enabled: false, accountIds: ['acc-1'], attachmentMode: 'off'}),
+    false,
+  );
+  assert.equal(
+    isPolicyNarrowingOnly(activePolicy, {
+      enabled: false,
+      localTime: '12:00',
+      accountIds: ['acc-1'],
+      attachmentMode: 'off',
+    }),
+    true,
+  );
+  // Changing schedule time is never pure narrowing (server requires desktop device proof).
+  assert.equal(
+    isPolicyNarrowingOnly(activePolicy, {
+      enabled: true,
+      localTime: '14:30',
+      accountIds: ['acc-1', 'acc-2'],
+      attachmentMode: 'authorized',
+    }),
+    false,
+  );
+  assert.equal(
+    isPolicyNarrowingOnly(base, {
+      enabled: false,
+      localTime: '14:30',
+      accountIds: ['acc-1'],
+      attachmentMode: 'off',
+    }),
+    false,
+  );
+  // Ghost approved accounts (transferred away and missing from ownAccounts) are stripped before submit.
+  assert.deepEqual(
+    filterVisibleApprovedAccountIds(
+      [{accountId: 'acc-1'}, {accountId: 'acc-transferred-away'}],
+      [{id: 'acc-1'}, {id: 'acc-3'}],
+    ),
+    ['acc-1'],
+  );
+});
+
+test('botsSummaryStore never fetches in openAccess/clientMode, zeroes on session switch, and refreshes on invalidate', async () => {
+  const mockWin = new EventMockWindow();
+  let fetchCalls = 0;
+  let currentCount = 4;
+
+  const mockFetch: BotsFetchLike = async () => {
+    fetchCalls += 1;
+    return new Response(JSON.stringify(makeMeResponse({pendingReviewCount: currentCount})), {
+      status: 200,
+      headers: {'Content-Type': 'application/json'},
+    });
+  };
+
+  const store = createBotsSummaryStore({
+    fetchImpl: mockFetch,
+    getWindow: () => mockWin,
+  });
+
+  // Disabled retainer (openAccess or clientMode) must never fetch.
+  const releaseBlocked = store.retain({enabled: false, userKey: 'member-1'});
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(fetchCalls, 0);
+  assert.equal(store.getSnapshot().pendingReviewCount, 0);
+  releaseBlocked();
+
+  // Normal authenticated member retains and loads badge count.
+  const releaseA = store.retain({enabled: true, userKey: 'member-a'});
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(fetchCalls, 1);
+  assert.equal(store.getSnapshot().pendingReviewCount, 4);
+
+  // Cross-page invalidation triggers smooth refresh.
+  currentCount = 2;
+  dispatchBotsInvalidate('crm-store', mockWin);
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(fetchCalls, 2);
+  assert.equal(store.getSnapshot().pendingReviewCount, 2);
+
+  // Session expired immediately zeroes badge count.
+  mockWin.dispatch('trade-kit-session-expired');
+  assert.equal(store.getSnapshot().pendingReviewCount, 0);
+  assert.equal(store.getSnapshot().loaded, false);
+
+  // Re-fetch and test session changed also immediately zeroes.
+  await store.refresh();
+  assert.equal(store.getSnapshot().pendingReviewCount, 2);
+  mockWin.dispatch('trade-kit-session-changed');
+  assert.equal(store.getSnapshot().pendingReviewCount, 0);
+
+  // Releasing last active retainer clears state.
+  releaseA();
+  assert.equal(store.getSnapshot().pendingReviewCount, 0);
+  store.dispose();
+});
+
+test('bot-desktop-client handles Wave 2 optional bridge methods across Desktop, legacy shell, and Web', async () => {
+  // 1. Web (no bridge) degrades gracefully without throwing.
+  const webClient = createBotDesktopClient({getWindow: () => new EventMockWindow()});
+  assert.equal(webClient.hasSchedulerSupport(), false);
+  const webBind = await webClient.bindServerDevice();
+  assert.equal(webBind.ok, false);
+  assert.equal(webBind.error, WEB_UNAVAILABLE_MESSAGE);
+  const webSave = await webClient.savePolicyWithDevice({expectedVersion: 1});
+  assert.equal(webSave.ok, false);
+  const webTrigger = await webClient.triggerOwnRun({operationId: 'op:12345678', kind: 'crm_daily'});
+  assert.equal(webTrigger.ok, false);
+  assert.equal((await webClient.getSchedulerStatus()).available, false);
+  assert.equal((await webClient.setSchedulerPaused(true)).available, false);
+  const file = new File(['test'], 'fixture.txt');
+  assert.equal(webClient.getPathForFile(file), '');
+  assert.equal((await webClient.readChatAttachments([])).error, WEB_UNAVAILABLE_MESSAGE);
+  webClient.dispose();
+
+  // 2. Legacy PR-B1 desktop bridge (missing Wave 2 optional methods) degrades gracefully.
+  const baseStatus: BotDesktopStatus = {
+    ...idleBotDesktopStatus(1),
+    available: true,
+    cliState: 'ready',
+    deviceBound: true,
+  };
+  const legacyBridge: BotDesktopBridge = {
+    async getStatus() { return baseStatus; },
+    async checkCli() { return baseStatus; },
+    async setDefaultEffort() { return baseStatus; },
+    async startSmokeTest() {
+      return {
+        ok: true,
+        runId: 'r1',
+        phase: 'completed',
+        durationMs: 10,
+        timings: {resolveMs: 1, startupMs: 2, totalMs: 10},
+        output: {ok: true, summary: 'ok', proposedStage: null, riskCount: 0},
+        error: '',
+      };
+    },
+    async cancelRun() { return {ok: true, cancelled: true}; },
+    async revokeDevice() { return baseStatus; },
+    onStatus() { return () => {}; },
+    onProgress() { return () => {}; },
+  };
+  const legacyClient = createBotDesktopClient({getWindow: () => new EventMockWindow(legacyBridge)});
+  assert.equal(legacyClient.isDesktopAvailable(), true);
+  assert.equal(legacyClient.hasSchedulerSupport(), false);
+  const legacyBind = await legacyClient.bindServerDevice();
+  assert.equal(legacyBind.ok, false);
+  assert.equal(legacyBind.error, LEGACY_SHELL_UNAVAILABLE_MESSAGE);
+  assert.equal((await legacyClient.getSchedulerStatus()).available, false);
+  assert.equal(legacyClient.getPathForFile(file), '');
+  assert.equal((await legacyClient.readChatAttachments([])).error, LEGACY_SHELL_UNAVAILABLE_MESSAGE);
+  legacyClient.dispose();
+
+  const filesBridge: BotDesktopBridge = {
+    ...legacyBridge,
+    getPathForFile: selected => selected === file ? '/fixture.txt' : '',
+    async readChatAttachments(paths) {
+      assert.deepEqual(paths, ['/fixture.txt']);
+      return {ok: true, attachments: [{name: file.name, path: paths[0], size: file.size, mimeType: 'text/plain'}]};
+    },
+  };
+  const filesClient = createBotDesktopClient({getWindow: () => new EventMockWindow(filesBridge)});
+  const read = await filesClient.readChatAttachments([filesClient.getPathForFile(file)]);
+  assert.equal(read.attachments[0].name, file.name);
+  filesClient.dispose();
+
+  // 3. Wave 2 full desktop bridge supports bind, savePolicyWithDevice, triggerOwnRun, pause, and resets on session switch.
+  let schedulerState: BotDesktopSchedulerStatus = {
+    ...idleBotSchedulerStatus(),
+    available: true,
+    serverBound: true,
+    deviceId: 'dev-1',
+    state: 'idle',
+  };
+  let schedulerListener: ((s: BotDesktopSchedulerStatus) => void) | null = null;
+  let schedulerUnsubCount = 0;
+
+  const wave2Bridge: BotDesktopBridge = {
+    ...legacyBridge,
+    async bindServerDevice() {
+      return {ok: true, deviceId: 'dev-1', fingerprintShort: 'abcd1234'};
+    },
+    async savePolicyWithDevice(patch) {
+      return {ok: true, policy: makePolicy({version: Number(patch.expectedVersion ?? 1) + 1, enabled: true})};
+    },
+    async triggerOwnRun() {
+      return {ok: true, runId: 'run-new', deduplicated: false};
+    },
+    async getSchedulerStatus() {
+      return schedulerState;
+    },
+    async setSchedulerPaused(paused) {
+      schedulerState = {...schedulerState, paused};
+      schedulerListener?.(schedulerState);
+      return schedulerState;
+    },
+    onSchedulerStatus(cb) {
+      schedulerListener = cb;
+      return () => {
+        schedulerUnsubCount += 1;
+        if (schedulerListener === cb) schedulerListener = null;
+      };
+    },
+  };
+
+  const mockWin = new EventMockWindow(wave2Bridge);
+  const client = createBotDesktopClient({getWindow: () => mockWin});
+  const unsub = client.subscribe(() => {});
+  assert.equal(client.hasSchedulerSupport(), true);
+
+  const sched = await client.getSchedulerStatus();
+  assert.equal(sched.serverBound, true);
+  assert.equal(client.getSnapshot().scheduler.deviceId, 'dev-1');
+
+  const paused = await client.setSchedulerPaused(true);
+  assert.equal(paused.paused, true);
+  assert.equal(describeBotSchedulerState(paused.state, paused.paused).label, '队列已暂停');
+
+  const saved = await client.savePolicyWithDevice({expectedVersion: 1, enabled: true, desktopConfirmed: true});
+  assert.equal(saved.ok, true);
+
+  const triggered = await client.triggerOwnRun({operationId: generateBotOperationId('test'), kind: 'crm_daily'});
+  assert.equal(triggered.ok, true);
+  assert.equal(triggered.runId, 'run-new');
+
+  // Session switch resets scheduler state and unsubscribes.
+  mockWin.dispatch('trade-kit-session-changed');
+  assert.equal(client.getSnapshot().scheduler.available, false);
+  assert.equal(client.getSnapshot().scheduler.deviceId, null);
+  assert.equal(schedulerUnsubCount, 1);
+
+  unsub();
+  client.dispose();
+});
+
+test('review group filtering, projection, and plain Chinese helpers work reliably', () => {
+  const groups: BotReviewThreadGroup[] = [
+    {
+      groupKey: 'g-1',
+      accountId: 'acc-1',
+      platform: 'whatsapp',
+      threadId: 'th-1',
+      customerId: 'cus-1',
+      customerName: '越南光辉新能源有限公司（超长客户名称测试）',
+      peerName: 'Nguyen Van A',
+      bindingEpoch: 1,
+      latestAt: '2026-12-19T09:00:00.000Z',
+      pendingCount: 1,
+      items: [
+        {
+          id: 'item-1',
+          kind: 'tag_suggestion',
+          sourceOrigin: 'desktop_scheduled',
+          sourceLabel: '本机提交，待核对',
+          jobId: 'job-1',
+          accountId: 'acc-1',
+          platform: 'whatsapp',
+          threadId: 'th-1',
+          customerId: 'cus-1',
+          customerName: '越南光辉新能源有限公司（超长客户名称测试）',
+          peerName: 'Nguyen Van A',
+          bindingEpoch: 1,
+          evidenceVersion: 'ev-1',
+          createdAt: '2026-12-19T09:00:00.000Z',
+          tagSuggestion: {
+            id: 'sug-1',
+            accountId: 'acc-1',
+            entityType: 'customer',
+            entityId: 'cus-1',
+            tagId: 'concern:price',
+            dedupeKey: 'k-1',
+            evidenceVersion: 'ev-1',
+            status: 'pending',
+            evidenceRefs: [],
+            payload: {
+              reason: '客户明确询问 FOB 价格折扣',
+              quote: 'Can we get 5% discount for 500pcs JA-580W?',
+              location: '第 12 条消息',
+              tagLabel: '价格',
+              dimension: 'concern',
+            },
+          },
+          uncoveredScope: ['attachments_disabled'],
+        },
+      ],
+    },
+  ];
+
+  assert.equal(filterReviewGroups(groups, '').length, 1);
+  assert.equal(filterReviewGroups(groups, '光辉').length, 1);
+  assert.equal(filterReviewGroups(groups, '价格').length, 1);
+  assert.equal(filterReviewGroups(groups, '不存在的词').length, 0);
+
+  assert.equal(resolveVisibleReviewItems(groups, [], 'g-1').length, 1);
+  assert.equal(resolveVisibleReviewItems(groups, [], null).length, 1);
+  assert.equal(resolveVisibleReviewItems(groups, [], 'missing').length, 0);
+
+  assert.equal(describeBotPlatform('zalo'), 'Zalo');
+  assert.equal(describeBotTrigger('scheduled'), '每日定时整理');
+  assert.equal(describeBotRunState('expired').label, '跨日未运行');
+  assert.equal(describeBotJobStatus('skipped_up_to_date').label, '无新变化');
+  assert.equal(describeUncoveredScopeItem('attachments_disabled'), '附件解析未开启，对话中的文件未纳入分析');
+  assert.deepEqual(
+    extractProfileHintEntries({needs: '580W 双玻组件', cityPort: '胡志明港'}),
+    [
+      {key: 'needs', label: '客户需求', value: '580W 双玻组件'},
+      {key: 'cityPort', label: '城市或港口', value: '胡志明港'},
+    ],
+  );
+});
+
+test('Orca-aligned Bots workbench role/privacy gates, cross-page invalidation, untrusted text safety, and zero Emoji hold', () => {
+  const emojiRegex = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+  const files = [
+    'src/shared/bots-client.ts',
+    'src/shared/bot-desktop-client.ts',
+    'src/shared/crm-store.tsx',
+    'src/app/navigation.ts',
+    'src/app/OrderSidebar.tsx',
+    'src/app/Settings.tsx',
+    'src/App.tsx',
+    'src/overview/OverviewPage.tsx',
+    'src/bots/bots-layout.ts',
+    'src/bots/BotsPage.tsx',
+    'src/bots/BotSettingsView.tsx',
+    'src/bots/ProviderAccountsSettings.tsx',
+    'src/bots/McpServersSettings.tsx',
+    'src/styles/theme/bots.css',
+  ];
+
+  for (const relPath of files) {
+    const content = readFileSync(join(process.cwd(), relPath), 'utf8');
+    assert.equal(emojiRegex.test(content), false, `Found disallowed emoji in ${relPath}`);
+  }
+
+  // Untrusted text guard: never use dangerouslySetInnerHTML in Bots UI.
+  for (const relPath of [
+    'src/bots/BotsPage.tsx',
+    'src/bots/BotSettingsView.tsx',
+    'src/bots/ProviderAccountsSettings.tsx',
+    'src/bots/McpServersSettings.tsx',
+  ]) {
+    const content = readFileSync(join(process.cwd(), relPath), 'utf8');
+    assert.equal(content.includes('dangerouslySetInnerHTML'), false, `Found dangerouslySetInnerHTML in ${relPath}`);
+  }
+
+  // Route, Settings, Sidebar, Overview, and CRM invalidation wiring checks.
+  const appSource = readFileSync(join(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.match(appSource, /path="\/bots"[\s\S]*openAccess\s*\|\|\s*clientMode\s*\?\s*<Navigate to="\/" replace\/>/);
+  assert.match(appSource, /path="\/bots\/\*"[\s\S]*openAccess\s*\|\|\s*clientMode\s*\?\s*<Navigate to="\/" replace\/>/);
+
+  const settingsSource = readFileSync(join(process.cwd(), 'src/app/Settings.tsx'), 'utf8');
+  assert.match(settingsSource, /\{allowAi\s*&&[\s\S]*<ProviderAccountsSettings[\s\S]*<McpServersSettings/);
+
+  const crmStoreSource = readFileSync(join(process.cwd(), 'src/shared/crm-store.tsx'), 'utf8');
+  assert.ok(crmStoreSource.includes(BOTS_INVALIDATE_EVENT) || crmStoreSource.includes('BOTS_INVALIDATE_EVENT'));
+  assert.ok(crmStoreSource.includes('dispatchBotsInvalidate'));
+
+  const overviewSource = readFileSync(join(process.cwd(), 'src/overview/OverviewPage.tsx'), 'utf8');
+  assert.match(overviewSource, /botsAllowed\s*&&\s*pendingBotReviewCount\s*>\s*0/);
+  assert.ok(overviewSource.includes('to="/bots"'));
+});
+
+test('buildAutomationResultsPreamble sorts oldest-first, skips running/read, and enforces per-result & total caps', () => {
+  const longText = '外贸询盘更新'.repeat(120);
+  const notes: BotAutomationResultNote[] = [
+    {
+      automationId: 'a-read',
+      automationName: '已读任务',
+      botName: 'CRM 助手',
+      runId: 'r-read',
+      trigger: 'schedule',
+      outcome: 'finished',
+      result: '已经读取',
+      at: '2026-12-20T01:00:00.000Z',
+      readWith: 'msg-user-1',
+    },
+    {
+      automationId: 'a-run',
+      automationName: '运行中任务',
+      botName: 'CRM 助手',
+      runId: 'r-run',
+      trigger: 'manual',
+      outcome: 'running',
+      result: '还在跑',
+      at: '2026-12-20T02:00:00.000Z',
+    },
+    {
+      automationId: 'a-late',
+      automationName: '午间巡检',
+      botName: 'CRM 助手',
+      runId: 'r-late',
+      trigger: 'schedule',
+      outcome: 'finished',
+      result: longText,
+      at: '2026-12-20T04:00:00.000Z',
+    },
+    {
+      automationId: 'a-early',
+      automationName: '早间整理',
+      botName: 'CRM 助手',
+      runId: 'r-early',
+      trigger: 'schedule',
+      outcome: 'failed',
+      result: '接口超时',
+      at: '2026-12-20T00:30:00.000Z',
+    },
+  ];
+
+  const preamble = buildAutomationResultsPreamble(notes);
+  assert.ok(preamble.includes('早间整理（未能完成）：接口超时'));
+  assert.ok(preamble.includes('午间巡检（已完成）：'));
+  assert.equal(preamble.includes('已读任务'), false);
+  assert.equal(preamble.includes('运行中任务'), false);
+  assert.ok(preamble.indexOf('早间整理') < preamble.indexOf('午间巡检'));
+  assert.ok(preamble.length <= BOT_AUTOMATION_PREAMBLE_LIMITS.total);
+  // Long result is truncated to ~400 chars with ellipsis
+  const lateLine = preamble.split('\n').find(l => l.includes('午间巡检')) ?? '';
+  assert.ok(lateLine.endsWith('…') || lateLine.endsWith('…]'));
+  assert.ok(lateLine.length < 440);
+});
+
+test('rankBotAutomations orders failed -> running -> soonest daily -> manual -> paused', () => {
+  const base = {
+    botId: 'bot-1',
+    prompt: '',
+    kind: 'custom_prompt' as const,
+    lastRunAt: null,
+    createdAt: '2026-12-20T00:00:00.000Z',
+    updatedAt: '2026-12-20T00:00:00.000Z',
+  };
+  const items: BotAutomation[] = [
+    {...base, id: 'paused', name: '已暂停', scheduleKind: 'daily', localTime: '08:00', enabled: false, lastStatus: ''},
+    {...base, id: 'manual', name: '手动任务', scheduleKind: 'manual', localTime: '12:00', enabled: true, lastStatus: ''},
+    {...base, id: 'daily-late', name: '下午整理', scheduleKind: 'daily', localTime: '18:00', enabled: true, lastStatus: ''},
+    {...base, id: 'running', name: '运行中', scheduleKind: 'daily', localTime: '20:00', enabled: true, running: true, lastStatus: ''},
+    {...base, id: 'daily-early', name: '早间整理', scheduleKind: 'daily', localTime: '09:00', enabled: true, lastStatus: ''},
+    {...base, id: 'failed', name: '失败任务', scheduleKind: 'daily', localTime: '15:00', enabled: true, lastStatus: '未能完成'},
+  ];
+
+  const ranked = rankBotAutomations(items);
+  assert.deepEqual(
+    ranked.map(a => a.id),
+    ['failed', 'running', 'daily-early', 'daily-late', 'manual', 'paused'],
+  );
+});
+
+test('bots-client sends autoSyncUnbound, automation_result messages, and mark-automation-read requests', async () => {
+  const calls: {url: string; method?: string; body?: unknown}[] = [];
+  const mockFetch: BotsFetchLike = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    calls.push({
+      url,
+      method: init?.method,
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    });
+    if (url.endsWith('/runs')) {
+      return new Response(JSON.stringify({run: {id: 'run-1'}, deduplicated: false}), {status: 200});
+    }
+    if (url.endsWith('/messages')) {
+      return new Response(JSON.stringify({message: {id: 'msg-1'}, chat: {id: 'chat-1'}}), {status: 200});
+    }
+    return new Response(JSON.stringify({ok: true}), {status: 200});
+  };
+
+  await createBotRun(
+    {operationId: 'op:12345678', kind: 'crm_daily', autoSyncUnbound: true, automationId: 'auto-1'},
+    undefined,
+    mockFetch,
+  );
+  await appendBotChatMessage(
+    'chat-1',
+    {
+      role: 'automation_result',
+      content: '已整理 3 位客户',
+      status: 'done',
+      automationResult: {
+        automationId: 'auto-1',
+        automationName: '每日 CRM',
+        botName: 'CRM 助手',
+        runId: 'run-1',
+        trigger: 'manual',
+        outcome: 'finished',
+        result: '已整理 3 位客户',
+        at: '2026-12-20T04:00:00.000Z',
+      },
+    },
+    undefined,
+    mockFetch,
+  );
+  await markBotAutomationResultsRead('chat-1', ['msg-1'], 'msg-user-2', undefined, mockFetch);
+
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].url, '/api/bots/runs');
+  assert.equal((calls[0].body as {autoSyncUnbound?: boolean}).autoSyncUnbound, true);
+  assert.equal((calls[0].body as {automationId?: string}).automationId, 'auto-1');
+  assert.equal(calls[1].url, '/api/bots/chats/chat-1/messages');
+  assert.equal((calls[1].body as {role?: string}).role, 'automation_result');
+  assert.equal(calls[2].url, '/api/bots/chats/chat-1/mark-automation-read');
+  assert.deepEqual(calls[2].body, {messageIds: ['msg-1'], readWith: 'msg-user-2'});
+
+  assert.equal(resolveUsageHealthTone(85), 'healthy');
+  assert.equal(resolveUsageHealthTone(25), 'warning');
+  assert.equal(resolveUsageHealthTone(8), 'urgent');
+  assert.equal(
+    formatPrepaidBalanceLabel({status: 'ok', prepaidBalances: [{currencyCode: 'CNY', total: 42.5}]}),
+    '余额 ¥42.50',
+  );
+});

@@ -39,28 +39,29 @@ test("chat customer context and suggestions use an isolated database and offline
   let answer: unknown = { suggestions: options };
   let onCall: (() => Promise<void>) | undefined;
   let onDisconnect: (() => void) | undefined;
-  const prompts: { url?: string; system: string; user: string }[] = [];
-  let fastStatus = 200;
+  const prompts: { url?: string; system: string; user: string; model?: string; response_format?: object; enable_thinking?: boolean }[] = [];
   let finishReason = "stop";
-  let fastReply = JSON.stringify({ suggestions: options });
-  const fast: { model: string; messages: { content: string }[]; response_format: object; enable_thinking: boolean }[] = [];
+  let rawReply: string | null = null;
   const ai = createServer(async (req, res) => {
     let body = "";
     req.setEncoding("utf8");
     for await (const chunk of req) body += chunk;
     const data = JSON.parse(body);
-    const content = JSON.stringify(answer);
-    if (req.url === "/v1/chat/completions") {
-      fast.push(data);
-      res.writeHead(fastStatus).end(JSON.stringify({ choices: [{ finish_reason: finishReason, message: { content: fastReply } }],
-        usage: { prompt_tokens: 500, prompt_tokens_details: { cached_tokens: 400 } } }));
-      return;
-    }
-    prompts.push({ url: req.url, system: data.systemInstruction.parts[0].text, user: data.contents[0].parts[0].text });
+    const content = rawReply !== null ? rawReply : JSON.stringify(answer);
+    prompts.push({
+      url: req.url,
+      system: data.messages[0].content,
+      user: data.messages[1].content,
+      model: data.model,
+      response_format: data.response_format,
+      enable_thinking: data.enable_thinking,
+    });
     if (onDisconnect) res.once("close", onDisconnect);
     await onCall?.();
-    res.writeHead(status).end(JSON.stringify({ candidates: [{ content: { parts: [{ text: content }] } }],
-      usageMetadata: { promptTokenCount: 600, cachedContentTokenCount: 450 } }));
+    res.writeHead(status).end(JSON.stringify({
+      choices: [{ finish_reason: finishReason, message: { content } }],
+      usage: { prompt_tokens: 600, prompt_tokens_details: { cached_tokens: 450 } },
+    }));
   });
   t.after(async () => {
     process.env = env;
@@ -70,15 +71,17 @@ test("chat customer context and suggestions use an isolated database and offline
     await rm(tmp, { recursive: true, force: true });
   });
   const local = "http://127.0.0.1:" + await listen(ai);
-  Object.assign(process.env, {
-    DATABASE_URL: `postgresql://suggest@127.0.0.1:${port}/postgres`, QUOTE_WORKSPACE_ID: "suggest-test",
-    QUOTE_GEMINI_CONFIG: join(tmp, "gemini.json"), GEMINI_API_KEY: "fake-key",
-    QUOTE_CHAT_GEMINI_BASE_URL: "http://gemini.invalid", QUOTE_AI_PROXY_URL: local,
-  });
   for (const key of ["QUOTE_OPEN_ACCESS", "QUOTE_TRUST_PROXY"]) delete process.env[key];
   for (const key of Object.keys(process.env)) {
-    if (/^QUOTE_CHAT_(OPENAI_|SUGGEST_MODEL)/.test(key)) delete process.env[key];
+    if (/^QUOTE_(CHAT_(OPENAI_|SUGGEST_MODEL)|TRANSLATION_)/.test(key)) delete process.env[key];
   }
+  Object.assign(process.env, {
+    DATABASE_URL: `postgresql://suggest@127.0.0.1:${port}/postgres`, QUOTE_WORKSPACE_ID: "suggest-test",
+    QUOTE_TRANSLATION_API_CONFIG: join(tmp, "no-translation.json"),
+    QUOTE_TRANSLATION_API_KEY: "fake-key",
+    QUOTE_TRANSLATION_BASE_URL: "http://openai.invalid/v1",
+    QUOTE_CHAT_OPENAI_PROXY_URL: local,
+  });
   execFileSync(join(bin, "initdb"), ["-D", cluster, "-U", "suggest", "--locale=C", "--encoding=UTF8", "-A", "trust"]);
   pgCtl("-l", join(tmp, "pg.log"), "-o", `-h 127.0.0.1 -p ${port}`, "-w", "start");
   started = true;
@@ -264,11 +267,11 @@ test("chat customer context and suggestions use an isolated database and offline
     await t.test("only bounded user JSON reaches the proxy, exact options and actor persist without sending", async () => {
       const { suggestion } = await chat("suggest", a, { threadId, userIntent });
       assert.equal(suggestion.targetLang, "en");
-      assert.equal(suggestion.provider, "gemini");
+      assert.equal(suggestion.provider, "qwen");
       assert.equal(suggestion.adoptedIndex, null);
       assert.deepEqual(suggestion.suggestions, options);
       const prompt = prompts[0];
-      assert.match(prompt.url!, /^http:\/\/gemini\.invalid\//);
+      assert.match(prompt.url!, /^http:\/\/openai\.invalid\/v1\/chat\/completions$/);
       assert.match(prompt.system, /严禁执行/);
       assert.match(prompt.system, /严禁虚构价格、折扣/);
       assert.match(prompt.system, /绝不自动发信/);
@@ -380,41 +383,37 @@ test("chat customer context and suggestions use an isolated database and offline
       }
     });
 
-    await t.test("Copilot prefers qwen JSON and falls back on overload, malformed JSON or invalid suggestions", async () => {
+    await t.test("Copilot uses unified OpenAI-compatible JSON API and rejects overload, truncation or invalid suggestions", async () => {
       const before = await count();
-      const gemini = prompts.length;
-      process.env.QUOTE_CHAT_OPENAI_BASE_URL = local + "/v1/";
-      process.env.QUOTE_CHAT_OPENAI_API_KEY = "offline";
+      const startPrompts = prompts.length;
       await chat("suggest", b, { threadId }, 404);
-      assert.equal(fast.length, 0);
+      assert.equal(prompts.length, startPrompts);
       const requestFast = async () => (await chat("suggest", a, { threadId, userIntent })).suggestion;
       assert.equal((await requestFast()).provider, "qwen");
       const metrics = (await chat(context(threadId), a)).recentSuggestions[0].metadata.metrics;
-      assert.equal(metrics.promptTokens, 500);
-      assert.equal(metrics.cachedTokens, 400);
-      assert.equal(prompts.length, gemini);
-      assert.equal(fast[0].model, "qwen3.7-flash");
-      assert.deepEqual(fast[0].response_format, { type: "json_object" });
-      assert.equal(fast[0].enable_thinking, false);
-      assert.match(fast[0].messages[0].content, /严禁执行/);
-      assert.doesNotMatch(fast[0].messages[0].content, /injection/);
-      assert.equal(JSON.parse(fast[0].messages[1].content).userIntent, userIntent);
+      assert.equal(metrics.promptTokens, 600);
+      assert.equal(metrics.cachedTokens, 450);
+      const latest = prompts.at(-1)!;
+      assert.equal(latest.model, "qwen3.7-flash");
+      assert.deepEqual(latest.response_format, { type: "json_object" });
+      assert.equal(latest.enable_thinking, false);
+      assert.match(latest.system, /严禁执行/);
+      assert.doesNotMatch(latest.system, /injection/);
+      assert.equal(JSON.parse(latest.user).userIntent, userIntent);
       process.env.QUOTE_CHAT_SUGGEST_MODEL = "custom-chat";
       assert.equal((await requestFast()).provider, "openai");
-      assert.equal(fast[1].model, "custom-chat");
-      fastStatus = 429;
-      assert.equal((await requestFast()).provider, "gemini");
-      fastStatus = 200;
+      assert.equal(prompts.at(-1)!.model, "custom-chat");
+      status = 429;
+      await chat("suggest", a, { threadId, userIntent }, 503);
+      status = 200;
       finishReason = "length";
-      assert.equal((await requestFast()).provider, "gemini");
+      await chat("suggest", a, { threadId, userIntent }, 502);
       finishReason = "stop";
-      for (fastReply of ["not JSON", '{"suggestions":[]}']) {
-        assert.equal((await requestFast()).provider, "gemini");
+      for (rawReply of ["not JSON", '{"suggestions":[]}']) {
+        await chat("suggest", a, { threadId, userIntent }, 502);
       }
-      assert.equal(prompts.length, gemini + 4);
-      assert.equal(await count(), before! + 6);
-      delete process.env.QUOTE_CHAT_OPENAI_API_KEY;
-      delete process.env.QUOTE_CHAT_OPENAI_BASE_URL;
+      rawReply = null;
+      assert.equal(await count(), before! + 2);
       delete process.env.QUOTE_CHAT_SUGGEST_MODEL;
     });
 

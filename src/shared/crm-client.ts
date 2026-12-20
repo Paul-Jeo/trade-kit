@@ -1,5 +1,5 @@
 import type {
-  CrmActionReceipt, CrmActionRequest, CrmAiSuggestion, CrmEvent, CrmEvidenceRef, CrmOpportunity, CrmOpportunityStage,
+  CrmActionReceipt, CrmActionRequest, CrmActiveTier, CrmAiSuggestion, CrmEvent, CrmEvidenceRef, CrmOpportunity, CrmOpportunityStage,
   CrmProfile, CrmQueryFilter, CrmSnapshotSummary, CrmTagDefinition, CrmTagLink, CrmThreadSignal,
 } from "../crm-domain.ts";
 
@@ -34,7 +34,8 @@ export type CrmFollowupDraft = {
 };
 export type CrmExtractionJob = {
   jobId: string; accountId: string; threadId: string; customerId: string; bindingGeneration: string; evidenceVersion: string;
-  profileHints: CrmProfileHints; stageHint: CrmOpportunityStage | null; followupDraft: CrmFollowupDraft | null;
+  profileHints: CrmProfileHints; stageHint: CrmOpportunityStage | null; tierHint?: CrmActiveTier | null; customerNameHint?: string | null;
+  followupDraft: CrmFollowupDraft | null;
   uncoveredScope: string[];
 };
 export type CrmCustomerSuggestions = {

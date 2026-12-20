@@ -9,15 +9,15 @@ import {
 } from '../../src/template-import.ts';
 import {compileCustomHtml, officePdf, runTemplateProgram, templatePython} from './engine.ts';
 import {customXlsxLimit, decodeTemplateBase64, sanitizeCustomHtml, templatePath} from './validation.ts';
-import {apiKey} from '../gemini.ts';
 import {pdfRoot} from '../render-service.ts';
 import {templateGate, templatePost} from './api.ts';
 import {mapWorkbook, templateMappingLabel, workbookMappingPrompt, type WorkbookInspection} from './import-mapping.ts';
 import {renderTemplateExample} from './preview-api.ts';
-import {translationBudget} from '../translation-budget.ts';
 import {ApiError} from '../api-error.ts';
 import {persistImage, persistTemplateXlsx, templateXlsxMime} from '../asset-store.ts';
+import {postJsonThroughProxy} from '../chat/ai-http.ts';
 import {store, workspaceId, type Store} from '../store.ts';
+import {readUnifiedTranslationConfig} from '../translation-config.ts';
 
 const failure = '这份文件还没转成模板。请检查文件能否打开，再试一次。';
 const xlsxLimitMessage = '这份 Excel 转成模板后太大，请缩小图片或只保留单据用到的工作表。';
@@ -67,31 +67,33 @@ function importInput(value: unknown) {
 }
 
 async function modelGenerator(): Promise<Generate | undefined> {
-  if (process.env.NODE_ENV === 'test' || process.env.NODE_TEST_CONTEXT) return undefined;
-  const key = await apiKey();
-  if (!key) return undefined;
-  const model = process.env.QUOTE_TEMPLATE_IMPORT_MODEL || 'gemini-3.1-flash-lite';
-  return async (prompt, parts, format, signal) => {
-    signal.throwIfAborted();
-    await translationBudget.reserve();
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-      method: 'POST', headers: {'Content-Type': 'application/json', 'x-goog-api-key': key},
-      signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+  const cfg = await readUnifiedTranslationConfig().catch(() => null);
+  if (!cfg) return undefined;
+  return async (prompt, parts, _format, signal) => {
+    const content = parts.map(part => (
+      'text' in part
+        ? {type: 'text', text: part.text}
+        : {type: 'image_url', image_url: {url: `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`}}
+    ));
+    const response = await postJsonThroughProxy(`${cfg.baseUrl}/chat/completions`, {
+      headers: {'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}`},
       body: JSON.stringify({
-        systemInstruction: {parts: [{text: prompt}]}, contents: [{role: 'user', parts}],
-        generationConfig: {temperature: 0, maxOutputTokens: 24000,
-          ...(format === 'json' ? {responseMimeType: 'application/json', responseSchema: {type: 'ARRAY',
-            items: {type: 'OBJECT', properties: {sheet: {type: 'STRING'}, cell: {type: 'STRING'}, placeholder: {type: 'STRING'}},
-              required: ['sheet', 'cell', 'placeholder']}}} : {})},
+        model: cfg.suggestModel || cfg.model,
+        temperature: 0,
+        messages: [
+          {role: 'system', content: prompt},
+          {role: 'user', content},
+        ],
       }),
+      proxyUrl: cfg.proxyUrl,
+      timeoutMs: 60_000,
+      signal,
     });
-    if (!response.ok) throw new Error('文件识别暂时不可用。');
-    const result = await response.json();
-    const candidate = result.candidates?.[0];
-    const text = candidate?.content?.parts?.filter((part: {thought?: boolean}) => !part.thought)
-      .map((part: {text?: string}) => part.text ?? '').join('').trim();
-    if (candidate?.finishReason !== 'STOP' || !text) throw new Error('文件识别还没完成。');
-    return text;
+    if (response.status < 200 || response.status >= 300) throw new Error(`HTTP ${response.status}`);
+    const envelope = JSON.parse(response.body) as {choices?: Array<{message?: {content?: unknown}}>};
+    const text = envelope.choices?.[0]?.message?.content;
+    if (typeof text !== 'string' || !text.trim()) throw new Error('Empty model response');
+    return text.trim().replace(/^```(?:json|html)?\s*/i, '').replace(/\s*```$/i, '').trim();
   };
 }
 

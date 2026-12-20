@@ -83,9 +83,9 @@ test('the worker keeps the good lines of a batch, leaves the wrong one empty, an
  t.mock.method(translationBudget, 'reserve', async () => ({} as any));
  let wrong = true;
  t.mock.method(globalThis, 'fetch', async (_url: unknown, options: any) => {
-  const batch = JSON.parse(JSON.parse(options.body).contents[0].parts[0].text); sent.push(batch.map((x: any) => x.text));
+  const batch = JSON.parse(JSON.parse(options.body).messages[1].content); sent.push(batch.map((x: any) => x.text));
   const items = batch.map((x: any) => ({id: x.id, text: x.text.includes('浮动') && wrong ? 'Toleranz 15%' : x.text.replace(/[　-〿㐀-鿿＀-￯]+/g, 'Text') || 'Text'}));
-  return new Response(JSON.stringify({candidates: [{finishReason: 'STOP', content: {parts: [{text: JSON.stringify(items)}]}}]}));
+  return new Response(JSON.stringify({choices: [{finish_reason: 'stop', message: {content: JSON.stringify({translations: items})}}]}));
  });
  const job = {id: 'job', quote_id: q.id, revision: 1, quote: q, strategy: 'gemini-de-v1', token: 'token', usage: {}};
  await assert.rejects(runLocalization(job, new AbortController().signal), /有 1 条译文里的数字和原文对不上.*修改德语/);

@@ -98,6 +98,7 @@ async function openPage(context, path, viewport) {
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
     if (pathname !== '/api/state' || path !== '/customers') errors.push(`${request.method()} ${pathname}`);
     return route.fulfill({status: 500, json: {error: '模拟保存失败'}});
@@ -188,6 +189,7 @@ test('failed CRM saves preserve draft, keep-draft action, and retry with identic
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
     if (pathname === '/api/state' && request.method() !== 'GET') {
       workspaceWrites++;
@@ -257,6 +259,7 @@ test('Overview and CRM share identical snapshot counts on drilldown, reject inva
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
     if (pathname.startsWith('/api/crm/')) {
       crmRequests.push({pathname, inClientModePhase});
@@ -356,6 +359,7 @@ test('new customer dual-fault retries keep fixed ID and preserve CRM edits witho
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') {
       return route.fulfill({json: {revision: serverRevision, data: serverData}});
     }
@@ -444,6 +448,7 @@ test('master save awaits flush, disable updates active list after PUT, and drawe
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') {
       return route.fulfill({json: {revision: serverRevision, data: serverData}});
     }
@@ -535,6 +540,7 @@ test('frozen followup replays verbatim after snapshot refresh and paused draft d
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
     if (pathname === '/api/crm/snapshot') {
       const snap = makeBrowserCrmSnapshot(raw);
@@ -630,6 +636,7 @@ test('multi-opp Kanban batch moves exact opp, logs paginate & guard races, and s
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
     if (pathname === '/api/crm/snapshot') return route.fulfill({json: snapshot});
     if (pathname === '/api/crm/actions' && request.method() === 'POST') {
@@ -748,6 +755,7 @@ test('CRM R2 regressions: delayed snapshot freeze, collision refresh failure, sl
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') {
       return route.fulfill({json: {revision: serverRevision, data: serverData}});
     }
@@ -906,10 +914,11 @@ async function openShellPage(context, path, viewport, {withDesktopBridge = false
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
     if (pathname === '/api/members') return route.fulfill({json: {members: [{id: 'qa', name: '测试员', role: 'admin', createdAt: '2026-10-01T00:00:00Z'}]}} );
     if (pathname === '/api/translation-status') return route.fulfill({json: {available: true, budget: null}});
-    if (pathname === '/api/deepseek-config') return route.fulfill({json: {configured: false}});
+    if (pathname === '/api/translation-config') return route.fulfill({json: {configured: false, baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen3.7-flash'}});
     if (pathname === '/api/chat/accounts') return route.fulfill({json: {accounts: []}});
     if (pathname === '/api/chat/threads') return route.fulfill({json: {threads: [], hasMore: false}});
     return route.fulfill({status: 200, json: {}});
@@ -1150,6 +1159,7 @@ test('PR 4 chat 312px right panel, AI review modal, archive modal, Copilot quick
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
     if (pathname === '/api/state' && request.method() !== 'GET') {
       workspaceWrites++;
@@ -1663,6 +1673,7 @@ test('PR 4 R1 regressions: conflict refresh failure, GET/extract race, missing/l
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
     if (pathname === '/api/chat/accounts') {
       return route.fulfill({
@@ -1972,6 +1983,7 @@ test('PR 4 R2 regressions: job-version conflict guard, atomic partial refresh, e
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
     if (pathname === '/api/chat/accounts') {
       return route.fulfill({json: {accounts: [{

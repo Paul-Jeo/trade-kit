@@ -128,7 +128,7 @@ test("knowledge API uses a private cluster, authenticated writes and atomic revi
     assert.equal(quotes.length, 2);
     assert.equal(quotes[0].costPrice, 1200);
     assert.match(quotes[0].searchAliases, /"玻璃"/);
-    assert.deepEqual(assets.map(a => a.sendPolicy), ["forbidden", "restricted", "forbidden"]);
+    assert.deepEqual(assets.map(a => a.sendPolicy), ["forbidden", "allow", "forbidden"]);
     assert.equal(draft.conflicts.filter(c => c.kind === "forbidden_asset").length, 2);
     assert.equal((await api(state)).entries.length, 0);
     const apply = "imports/" + draft.id + "/apply";
@@ -164,6 +164,80 @@ test("knowledge API uses a private cluster, authenticated writes and atomic revi
     assert.match(exported.files[0].content, /预审/);
     assert.match(exported.files[2].content, /1200/);
     assert.equal((await api("workspace?companyId=other")).entries.length, 0);
+    // Binary asset policy: reject legacy "restricted" middle state, support single/batch dedup, preserve stricter policy & metadata, reject control chars.
+    await api("assets" + scope, "POST", { filename: "mid.pdf", sendPolicy: "restricted" }, 400);
+    // B3: reject control characters and whitespace-only paths; mixed invalid batch writes 0 rows.
+    const countBeforeBad = (await api(state)).assets.length;
+    await api("assets" + scope, "POST", { filename: "bad\nname.pdf", sendPolicy: "allow" }, 400);
+    await api("assets" + scope, "POST", { filename: "ok.pdf", relativePath: "dir\t/ok.pdf", sendPolicy: "allow" }, 400);
+    await api("assets" + scope, "POST", { filename: "ok.pdf", relativePath: "   ", sendPolicy: "allow" }, 400);
+    await api("assets/batch" + scope, "POST", {
+      assets: [
+        { filename: "never-written.pdf", relativePath: "D:\\外发素材\\never-written.pdf", sendPolicy: "allow" },
+        { filename: "bad\x7f.pdf", relativePath: "bad\x7f.pdf", sendPolicy: "allow" },
+      ],
+    }, 400);
+    assert.equal((await api(state)).assets.length, countBeforeBad);
+
+    // B1 + B2: single & batch registration deduplicate by canonical path, keep same ID, preserve forbidden policy and existing metadata.
+    const firstBatch = await api("assets/batch" + scope, "POST", {
+      assets: [
+        { filename: "catalog.pdf", relativePath: "D:\\外发素材\\catalog.pdf", title: "自定义画册", useCase: "发客户画册", cautionNote: "注意核对版本", assetHash: "b".repeat(64), sendPolicy: "forbidden" },
+        { filename: "cost.xlsx", relativePath: "内部留档/cost.xlsx", sendPolicy: "allow" },
+      ],
+    });
+    assert.equal(firstBatch.assets.length, 2);
+    const catalog1 = firstBatch.assets.find((a: { filename: string }) => a.filename === "catalog.pdf");
+    const cost1 = firstBatch.assets.find((a: { filename: string }) => a.filename === "cost.xlsx");
+    assert.equal(catalog1.sendPolicy, "forbidden");
+    assert.equal(cost1.sendPolicy, "forbidden");
+    assert.equal(catalog1.relativePath, "D:/外发素材/catalog.pdf");
+
+    // Re-registering same path via single POST with default "allow" and empty metadata keeps SAME ID, stays forbidden, and preserves custom title/useCase/cautionNote/hash.
+    const reSingle = await api("assets" + scope, "POST", {
+      filename: "catalog.pdf", relativePath: "d:/外发素材/catalog.pdf", sendPolicy: "allow",
+    });
+    assert.equal(reSingle.asset.id, catalog1.id);
+    assert.equal(reSingle.asset.sendPolicy, "forbidden");
+    assert.equal(reSingle.asset.title, "自定义画册");
+    assert.equal(reSingle.asset.useCase, "发客户画册");
+    assert.equal(reSingle.asset.cautionNote, "注意核对版本");
+    assert.equal(reSingle.asset.assetHash, "b".repeat(64));
+
+    // Re-registering same path in batch (even with mixed forbidden + allow entries in same request) keeps same ID & forbidden-wins.
+    const reBatch = await api("assets/batch" + scope, "POST", {
+      assets: [
+        { filename: "dup.pdf", relativePath: "docs/dup.pdf", sendPolicy: "forbidden" },
+        { filename: "dup.pdf", relativePath: "docs/dup.pdf", sendPolicy: "allow" },
+      ],
+    });
+    assert.equal(reBatch.assets.length, 1);
+    assert.equal(reBatch.assets[0].sendPolicy, "forbidden");
+
+    // Explicit PATCH by ID can intentionally relax non-forbidden-keyword path to allow and update/clear fields.
+    const relaxed = await api("assets/" + catalog1.id + scope, "PATCH", { sendPolicy: "allow", cautionNote: "" });
+    assert.equal(relaxed.asset.id, catalog1.id);
+    assert.equal(relaxed.asset.sendPolicy, "allow");
+    assert.equal(relaxed.asset.cautionNote, "");
+    const allAfter = (await api(state)).assets.filter((a: { filename: string }) => a.filename === "catalog.pdf");
+    assert.equal(allAfter.length, 1);
+
+    // R2-B1: UNC paths preserve leading // and share ID across \\ and // forms, staying distinct from single-slash paths.
+    const uncBackslash = await api("assets" + scope, "POST", {
+      filename: "unc-cat.pdf", relativePath: "\\\\fileserver\\catalog\\unc-cat.pdf", sendPolicy: "allow",
+    });
+    assert.equal(uncBackslash.asset.relativePath, "//fileserver/catalog/unc-cat.pdf");
+    const uncForward = await api("assets" + scope, "POST", {
+      filename: "unc-cat.pdf", relativePath: "//fileserver/catalog//unc-cat.pdf", sendPolicy: "forbidden",
+    });
+    assert.equal(uncForward.asset.id, uncBackslash.asset.id);
+    assert.equal(uncForward.asset.sendPolicy, "forbidden");
+    const singleSlash = await api("assets" + scope, "POST", {
+      filename: "unc-cat.pdf", relativePath: "/fileserver/catalog/unc-cat.pdf", sendPolicy: "allow",
+    });
+    assert.notEqual(singleSlash.asset.id, uncBackslash.asset.id);
+    assert.equal(singleSlash.asset.relativePath, "/fileserver/catalog/unc-cat.pdf");
+    assert.equal(singleSlash.asset.sendPolicy, "allow");
   } finally { await app.close(); }
 });
 

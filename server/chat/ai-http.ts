@@ -1,17 +1,14 @@
-import { readFile } from "node:fs/promises";
 import * as http from "node:http";
 import * as https from "node:https";
-import { dirname, resolve } from "node:path";
 import { connect } from "node:tls";
 import type { Duplex } from "node:stream";
 import { ApiError } from "../api-error.ts";
-import { apiKey } from "../gemini.ts";
+import { readUnifiedTranslationConfig } from "../translation-config.ts";
 import { ConcurrencyGate } from "../http/budget.ts";
 
 const poolOptions = { keepAlive: true, keepAliveMsecs: 30_000, maxSockets: 16 };
 const httpAgent = new http.Agent(poolOptions);
 const httpsAgent = new https.Agent(poolOptions);
-const modelsWithoutThinkingConfig = new Set<string>();
 const modelsWithoutEnableThinking = new Set<string>();
 const socketErrors = new Set(["ECONNRESET", "EPIPE", "ERR_SOCKET_CLOSED", "UND_ERR_SOCKET"]);
 
@@ -31,40 +28,17 @@ class InvalidResponse extends ApiError {
   constructor(message = "翻译服务返回的内容不完整，请重试") { super(502, message); }
 }
 
-const configReads = new Map<string, Promise<string>>();
-let geminiKeyRead: Promise<string> | undefined;
-
-function readConfig(path: string) {
-  const pending = configReads.get(path);
-  if (pending) return pending;
-  const read = readFile(path, "utf8").finally(() => configReads.delete(path));
-  configReads.set(path, read);
-  return read;
-}
-
 export async function chatOpenAIConfig() {
-  const env = process.env;
-  const path = env.QUOTE_CHAT_OPENAI_CONFIG || resolve(dirname(env.QUOTE_GEMINI_CONFIG || "server/private/gemini-config.json"),
-    "chat-openai-config.json");
-  const invalid = () => new ApiError(503, "聊天模型设置暂时无法读取，请联系管理员");
-  let file: Record<string, string> = {};
-  try {
-    file = JSON.parse(await readConfig(path));
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw invalid();
-  }
-  if (!file || typeof file !== "object" || Array.isArray(file)
-    || ["apiKey", "baseUrl", "model", "suggestModel"].some(key => key in file && typeof file[key] !== "string")) {
-    throw invalid();
-  }
-  const key = (env.QUOTE_CHAT_OPENAI_API_KEY ?? file.apiKey)?.trim();
-  if (!key) return null;
-  const base = ((env.QUOTE_CHAT_OPENAI_BASE_URL ?? file.baseUrl)?.trim()
-    || "https://dashscope.aliyuncs.com/compatible-mode/v1").replace(/\/+$/, "");
-  endpoint(base);
-  const model = (env.QUOTE_CHAT_OPENAI_MODEL ?? file.model)?.trim() || "qwen3.7-flash";
-  const suggestModel = (env.QUOTE_CHAT_SUGGEST_MODEL ?? file.suggestModel)?.trim() || model;
-  return { key, base, model, suggestModel, proxyUrl: env.QUOTE_CHAT_OPENAI_PROXY_URL };
+  const cfg = await readUnifiedTranslationConfig();
+  if (!cfg) return null;
+  endpoint(cfg.baseUrl);
+  return {
+    key: cfg.apiKey,
+    base: cfg.baseUrl,
+    model: cfg.model,
+    suggestModel: cfg.suggestModel,
+    proxyUrl: cfg.proxyUrl,
+  };
 }
 type OpenAIConfig = NonNullable<Awaited<ReturnType<typeof chatOpenAIConfig>>>;
 
@@ -179,24 +153,23 @@ type ChatAiRequest<T> = {
   };
 };
 
-type Provider = "qwen" | "openai" | "gemini";
+type Provider = "qwen" | "openai";
 
 function result<T>(response: Result, provider: Provider, startedAt: number,
   decode?: (value: T) => T, fromText?: (text: string) => T) {
   if (response.status === 429 || response.status >= 500) throw new Unavailable();
-  if (response.status < 200 || response.status >= 300) throw new ApiError(502, "翻译请求未成功，请联系管理员检查设置");
+  if (response.status < 200 || response.status >= 300) throw new ApiError(502, "翻译请求未成功，请检查「设置 → AI 提供商账号」里的翻译 API 配置");
   try {
     const envelope = JSON.parse(response.body);
-    const gemini = provider === "gemini";
-    const choice = gemini ? envelope.candidates[0] : envelope.choices[0];
-    const finish = gemini ? choice.finishReason : choice.finish_reason;
-    if (finish !== undefined && finish !== (gemini ? "STOP" : "stop")) throw new InvalidResponse();
-    const content = gemini ? choice.content.parts[0].text : choice.message.content;
+    const choice = envelope.choices[0];
+    const finish = choice.finish_reason;
+    if (finish !== undefined && finish !== "stop") throw new InvalidResponse();
+    const content = choice.message.content;
     if (typeof content !== "string") throw new InvalidResponse();
     const raw: T = fromText ? fromText(content) : JSON.parse(content);
     const data = decode ? decode(raw) : raw;
-    const prompt = gemini ? envelope.usageMetadata?.promptTokenCount : envelope.usage?.prompt_tokens;
-    const cached = gemini ? envelope.usageMetadata?.cachedContentTokenCount : envelope.usage?.prompt_tokens_details?.cached_tokens;
+    const prompt = envelope.usage?.prompt_tokens;
+    const cached = envelope.usage?.prompt_tokens_details?.cached_tokens;
     const usage: { promptTokens?: number; cachedTokens?: number } = {};
     if (Number.isSafeInteger(prompt) && prompt >= 0) usage.promptTokens = prompt;
     if (Number.isSafeInteger(cached) && cached >= 0) usage.cachedTokens = cached;
@@ -242,7 +215,7 @@ export async function callChatAiJson<T>(request: ChatAiRequest<T>) {
   }
 }
 
-async function generateReply<T>({ systemPrompt, userPayload, schema, thinkingBudget,
+async function generateReply<T>({ systemPrompt, userPayload,
   translation, decode, singleAttempt }: ChatAiRequest<T>, signal: AbortSignal) {
   let attempts = 0;
   const attempt = () => {
@@ -250,44 +223,16 @@ async function generateReply<T>({ systemPrompt, userPayload, schema, thinkingBud
   };
   const config = translation ? translation.config : await chatOpenAIConfig();
   signal.throwIfAborted();
+  if (!config) {
+    throw new ApiError(503, "翻译 API 尚未配置，请先在「设置 → AI 提供商账号」填写 API Key");
+  }
   const startedAt = performance.now();
   const user = JSON.stringify(userPayload);
-  let failure: ApiError | undefined;
-  if (config) {
-    const plain = translation?.plain;
-    const model = translation ? config.model : config.suggestModel;
-    try {
-      const response = await openAI(config, model, {
-        messages: [{ role: "system", content: plain?.prompt ?? systemPrompt }, { role: "user", content: user }],
-        response_format: plain ? undefined : { type: "json_object" },
-      }, signal, attempt);
-      return result(response, /^qwen/i.test(model) ? "qwen" : "openai", startedAt, decode, plain?.fromText);
-    } catch (error) {
-      if (singleAttempt || signal?.aborted || !(error instanceof Unavailable || error instanceof InvalidResponse)) throw error;
-      failure = error;
-    }
-  }
-  const key = await (geminiKeyRead ??= apiKey().finally(() => { geminiKeyRead = undefined; }));
-  signal.throwIfAborted();
-  if (!key) throw failure ?? new ApiError(503, "聊天翻译尚未设置好，请联系管理员");
-  const model = process.env.QUOTE_CHAT_GEMINI_MODEL || "gemini-3.1-flash-lite";
-  const base = (process.env.QUOTE_CHAT_GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/+$/, "");
-  const url = `${base}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-  const generate = (thinkingConfig?: { thinkingBudget: number }) => postJsonThroughProxy(url, {
-    headers: { "content-type": "application/json", "x-goog-api-key": key },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: systemPrompt }] },
-      contents: [{ role: "user", parts: [{ text: user }] }],
-      generationConfig: { responseMimeType: "application/json", responseJsonSchema: schema, temperature: 0, thinkingConfig },
-    }),
-    proxyUrl: process.env.QUOTE_AI_PROXY_URL, signal, attempt,
-  });
-  const thinkingConfig = thinkingBudget !== undefined && !modelsWithoutThinkingConfig.has(model)
-    ? { thinkingBudget } : undefined;
-  let response = await generate(thinkingConfig);
-  if (thinkingConfig && response.status === 400 && /thinkingConfig|thinkingBudget/i.test(response.body)) {
-    modelsWithoutThinkingConfig.add(model);
-    response = await generate();
-  }
-  return result(response, "gemini", startedAt, decode);
+  const plain = translation?.plain;
+  const model = translation ? config.model : config.suggestModel;
+  const response = await openAI(config, model, {
+    messages: [{ role: "system", content: plain?.prompt ?? systemPrompt }, { role: "user", content: user }],
+    response_format: plain ? undefined : { type: "json_object" },
+  }, signal, attempt);
+  return result(response, /^qwen/i.test(model) ? "qwen" : "openai", startedAt, decode, plain?.fromText);
 }
