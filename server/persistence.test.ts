@@ -10,7 +10,8 @@ import pg from "pg";
 import sharp from "sharp";
 import { createServer as netServer } from "node:net";
 import { request as httpRequest } from "node:http";
-import { seed, createQuote } from "../src/domain.ts";
+import {createQuote} from "../src/domain.ts";
+import {seed} from "../src/seed.fixture.ts";
 import { validateData } from "./validation.ts";
 // These tests cover the account login, so they run with open access turned off.
 process.env.QUOTE_OPEN_ACCESS = "0";
@@ -78,7 +79,7 @@ test("company profiles are validated and orders must name an existing seller com
   const broken = (change: (d: any) => void) => { const d = structuredClone(withNew); change(d); return d; };
   assert.throws(() => validateData(broken((d) => d.companies.push(structuredClone(d.companies[0])))), /重复/);
   assert.throws(() => validateData(broken((d) => (d.companies[1].name = "  "))), /中文名称/);
-  assert.throws(() => validateData(broken((d) => Object.assign(d.companies[1], { layout: "dongming", language: "de" }))), /东明经典/);
+  assert.throws(() => validateData(broken((d) => Object.assign(d.companies[1], { layout: "dongming", language: "de" }))), /经典双栏/);
   assert.throws(() => validateData(broken((d) => (d.companies[1].language = "it"))), /默认语言/);
   assert.throws(() => validateData(broken((d) => (d.companies[1].extra = ""))), /未知字段/);
   // A seller is any existing company, not only the two original codes.
@@ -130,9 +131,11 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
   execFileSync(join(bin, "initdb"), [
     "-D",
     cluster,
+    "--locale=C",
+    "--encoding=UTF8",
     "--auth-local=trust",
     "--auth-host=trust",
-  ]);
+  ], { stdio: "ignore" });
   execFileSync(join(bin, "pg_ctl"), [
     "-D",
     cluster,
@@ -142,7 +145,7 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
     `-h 127.0.0.1 -p ${port}`,
     "-w",
     "start",
-  ]);
+  ], { stdio: "ignore" });
   const adminUrl = `postgresql://127.0.0.1:${port}/postgres`;
   const admin = new pg.Pool({
     connectionString: adminUrl,
@@ -747,11 +750,11 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
     apiProcess.stdout?.on("data", (b) => (apiLog += b));
     apiProcess.stderr?.on("data", (b) => (apiError += b));
     const prod = `http://127.0.0.1:${apiPort}`;
-    for (let i = 0; i < 200 && !apiLog.includes("Trade Kit API:"); i++) {
+    for (let i = 0; i < 200 && !apiLog.includes("Vela API:"); i++) {
       if (apiProcess.exitCode !== null) assert.fail(apiError);
       await new Promise((ok) => setTimeout(ok, 20));
     }
-    assert.match(apiLog, /Trade Kit API:/, apiError);
+    assert.match(apiLog, /Vela API:/, apiError);
     assert.equal((await globalThis.fetch(prod + "/api/state")).status, 401);
     assert.equal(
       (await (await globalThis.fetch(prod + "/api/session")).json()).configured,
@@ -841,7 +844,7 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
       join(tmp, "postgres.log"),
       "-w",
       "restart",
-    ]);
+    ], { stdio: "ignore" });
     store = new module.Store(url.toString());
     assert.deepEqual((await store.state()).data, changed);
     assert.deepEqual(await store.file(pdf.id, "quote.pdf"), before);
@@ -859,7 +862,7 @@ test("PostgreSQL transactions, concurrency, revisions, PDF cache, file recovery 
     await store?.close();
     await restoredStore?.close();
     await admin.end().catch(() => {});
-    execFileSync(join(bin, "pg_ctl"), ["-D", cluster, "-w", "stop"]);
+    execFileSync(join(bin, "pg_ctl"), ["-D", cluster, "-w", "stop"], { stdio: "ignore" });
     await rm(tmp, { recursive: true, force: true });
     const errors = stopped.filter(result => result.status === "rejected").map(result => result.reason);
     if (errors.length) throw new AggregateError(errors, "Failed to stop test processes");

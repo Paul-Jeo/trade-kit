@@ -1,9 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {columnsFor, addProductColumn, setProductField, moveColumn, reorderColumn, removeProductColumn, totals, schemeTotalLabel, seed, product, quoteIssues, company, quoteErrors} from './domain.ts';
+import {columnsFor, addProductColumn, setProductField, moveColumn, reorderColumn, removeProductColumn, totals, schemeTotalLabel, product, quoteIssues, quoteErrors} from './domain.ts';
+import {seed} from './seed.fixture.ts';
 import {boughtProducts, copyOrder, createOrder, docTypes, defaultDocumentSettings, orderDocumentTypes, orderProducts, orderRecordView, documentView, emptyPacking, formatMeasure, orderProduct, packingRow, packingSummary, orderLayout, orderLayoutIn, fillOrderZalo, fillSeller} from './documents.ts';
 import {companiesOf, findCompany, newCompany, saveCompany, updateCompany} from './companies.ts';
-import {companyVietnamese} from './company-vietnamese.ts';
 import {translationFields, applyTranslations, languageTable} from './localization.ts';
 import {phase4, phase5} from './features.ts';
 import {buildPublicOrderShare} from './share-view.ts';
@@ -20,7 +20,7 @@ function order() {
 }
 function filled() {
  const {d,q}=order();q.customer='Buyer';Object.assign(q.doc!,{law:'中国法律',forum:'贸仲'});
- q.schemes[0].products=[{...orderProduct(),name:'瓶',quantity:'100',price:'1'},{...orderProduct(),name:'瓶',quantity:'500',price:'0.9',quoteOnly:true}];
+ q.schemes[0].products=[{...orderProduct(),name:'件',quantity:'100',price:'1'},{...orderProduct(),name:'件',quantity:'500',price:'0.9',quoteOnly:true}];
  return {d,q};
 }
 
@@ -42,23 +42,23 @@ function legacyStageFixture(kind: typeof legacyCases[number]) {
  return q;
 }
 
-test('new orders and added order products default to bottles',()=>{
+test('new orders and added order products use the generic unit',()=>{
  const {q}=order();
- assert.equal(q.schemes[0].products[0].unit,'瓶');
- assert.equal(orderProduct().unit,'瓶');
+ assert.equal(q.schemes[0].products[0].unit,'件');
+ assert.equal(orderProduct().unit,'件');
 });
 test('a new order copies its company profile; editing the order or the profile later keeps them apart',()=>{
  const {d,q}=order();
  assert.equal(q.docType,'order');assert.match(q.number,/^OR-\d{10}$/);const serial=q.number.slice(3);
  assert.deepEqual(Object.values(q.doc!.docs!).map(e=>e.number),['QT-','PI-','SC-','CI-','PL-'].map(p=>p+serial));
  assert.equal(q.companyId,'dongming');assert.equal(q.doc!.seller,'dongming');
- assert.equal(q.company.name,company.name);assert.equal(q.company.partner,company.partner);assert.equal(q.company.nameVi,companyVietnamese.name);assert.equal(q.company.nameEn,'');
+ assert.equal(q.company.name,d.company.name);assert.equal(q.company.partner,d.company.partner);assert.equal(q.company.nameVi,'');assert.equal(q.company.nameEn,'');
  assert.equal(q.doc!.sellerRegistration,'91130582TEST');assert.equal(q.doc!.bank!.account,'6222');
  assert.deepEqual(q.doc!.knownVi,[{zh:'河北邢台',vi:'Hình Đài, Hà Bắc'}]);
  q.doc!.bank!.account='only this order';q.company.phone='+86 1';
  const next=createOrder(d.templates[0],d);
  assert.equal(next.number.slice(-2),'02','the serial continues per day');
- assert.equal(next.doc!.bank!.account,'6222','the profile, not the previous order, fills new orders');assert.equal(next.company.phone,company.phone);
+ assert.equal(next.doc!.bank!.account,'6222','the profile, not the previous order, fills new orders');assert.equal(next.company.phone,d.company.phone);
  next.doc!.bank!.account='changed';assert.equal(findCompany(d,'dongming')!.bank.account,'6222','orders do not share objects with the profile');
  const before=structuredClone(q);const edited=updateCompany(d,'dongming',p=>{p.bank.account='new account';p.name='改名公司';});
  assert.deepEqual(q,before,'profile edits leave saved orders alone');assert.deepEqual(edited.quotes,d.quotes);
@@ -82,11 +82,11 @@ test('a new order belongs to the chosen company and takes its terms, colour, log
  assert.equal(companiesOf(data).length,2);
 });
 test('document views share the order data; quote-only rows stay on the quotation',()=>{
- const {q}=filled();
+ const {d,q}=filled();
  const views=Object.fromEntries((['quotation','proforma','contract','commercial','packing'] as const).map(t=>[t,documentView(q,t)]));
  assert.equal(views.quotation.schemes[0].products.length,2);assert.equal(views.proforma.schemes[0].products.length,1);assert.equal(views.packing.schemes[0].products.length,1);assert.equal(views.contract.schemes[0].products.length,0);
  assert.equal(views.proforma.number,q.doc!.docs!.proforma.number);assert.equal(views.packing.doc!.refs!.ci,q.doc!.docs!.commercial.number);
- assert.equal(views.quotation.company.partner,company.partner);assert.equal(views.proforma.company.partner,'','only the quotation names the Vietnamese contact');
+ assert.equal(views.quotation.company.partner,d.company.partner);assert.equal(views.proforma.company.partner,'','only the quotation names the Vietnamese contact');
  assert.equal(views.contract.doc!.balance,'70');assert.equal(views.packing.doc!.bank,undefined);
  q.schemes[0].products[0].quantity='200';assert.equal(documentView(q,'commercial').schemes[0].products[0].quantity,'200','one edit reaches every document');
 });
@@ -113,7 +113,7 @@ test('packing rows round cartons up and derive weight and volume; overrides win'
  let r=packingRow(p);assert.equal(formatMeasure(r.value.cartons,'cartons'),'26');assert.equal(formatMeasure(r.value.netWeight,'netWeight'),'247.00');assert.equal(formatMeasure(r.value.volume,'volume'),'1.704');
  p.packing.cartons='25';r=packingRow(p);assert.equal(formatMeasure(r.auto.cartons,'cartons'),'26');assert.equal(formatMeasure(r.value.netWeight,'netWeight'),'237.50');
  const {q}=filled();q.schemes[0].products[0].packing={...emptyPacking(),perCarton:'50',netPerCarton:'5'};
- const t=packingSummary(documentView(q,'packing')).totals;assert.equal(t.cartons,'2');assert.equal(t.netWeight,'10.00');assert.equal(t.quantity,'100 瓶','quote-only rows are not packed');
+ const t=packingSummary(documentView(q,'packing')).totals;assert.equal(t.cartons,'2');assert.equal(t.netWeight,'10.00');assert.equal(t.quantity,'100 件','quote-only rows are not packed');
 });
 test('server validation accepts orders and rejects malformed ones',()=>{
  const {d}=filled();assert.doesNotThrow(()=>validateData(d));
@@ -135,7 +135,7 @@ test('copying an order gives new numbers and identities but keeps the content',(
  assert.deepEqual(c.doc!.copiedFrom,{id:q.id,number:q.number});assert.equal(c.doc!.label,undefined);
  assert.equal(q.doc!.label,'河内张总·春节补货');
  assert.notEqual(c.id,q.id);assert.notEqual(c.number,q.number);assert.equal(c.doc!.docs!.proforma.number.slice(3),c.number.slice(3));
- assert.equal(c.schemes[0].products[0].name,'瓶');assert.notEqual(c.schemes[0].products[0].id,q.schemes[0].products[0].id);
+ assert.equal(c.schemes[0].products[0].name,'件');assert.notEqual(c.schemes[0].products[0].id,q.schemes[0].products[0].id);
  assert.doesNotThrow(()=>validateData({...d,quotes:[c,...d.quotes]}));
  assert.equal(product().hsCode,undefined,'legacy quote rows carry no order fields');
 });
@@ -155,14 +155,14 @@ test('private order metadata is validated and excluded from translations and doc
 });
 test('record product summary includes PI quantities and omits quote-only rows',()=>{
  const {q}=filled();q.schemes[0].products[0].quantity='5000';
- assert.equal(orderProducts(q),'瓶 5,000 瓶');
+ assert.equal(orderProducts(q),'件 5,000 件');
  assert.equal(orderRecordView(q).docType,'proforma');
  assert.equal(totals(orderRecordView(q).schemes[0],q.currency).total.toString(),'5000');
 });
 test('quotation-only order records include all products and quotation totals',()=>{
  const {q}=filled();const s=q.schemes[0];s.products.forEach(p=>p.quoteOnly=true);
  s.fees=[{id:'fee',name:'运费',amount:'30'}];s.discount='10';
- assert.equal(orderProducts(q),'瓶 100 瓶、瓶 500 瓶');
+ assert.equal(orderProducts(q),'件 100 件、件 500 件');
  const view=orderRecordView(q);
  assert.deepEqual(view,documentView(q,'quotation'));
  assert.equal(totals(view.schemes[0],q.currency).total.toString(),'570');
@@ -170,15 +170,15 @@ test('quotation-only order records include all products and quotation totals',()
 test('order records without quote-only products keep the PI view',()=>{
  const {q}=filled();q.schemes[0].products.forEach(p=>p.quoteOnly=false);
  assert.deepEqual(orderRecordView(q),documentView(q,'proforma'));
- assert.equal(orderProducts(q),'瓶 100 瓶、瓶 500 瓶');
+ assert.equal(orderProducts(q),'件 100 件、件 500 件');
  assert.equal(totals(orderRecordView(q).schemes[0],q.currency).total.toString(),'550');
 });
 test('record summary omits empty products and units without quantities',()=>{
  const {q}=filled();const p=q.schemes[0].products[0];
  p.name='';p.quantity='';assert.equal(orderProducts(q),'');
- p.name='透明玻璃水瓶';assert.equal(orderProducts(q),'透明玻璃水瓶');
- p.quantity='5000';p.unit='';assert.equal(orderProducts(q),'透明玻璃水瓶 5,000');
- p.name='';p.unit='瓶';assert.equal(orderProducts(q),'5,000 瓶');
+ p.name='标准不锈钢保温杯';assert.equal(orderProducts(q),'标准不锈钢保温杯');
+ p.quantity='5000';p.unit='';assert.equal(orderProducts(q),'标准不锈钢保温杯 5,000');
+ p.name='';p.unit='件';assert.equal(orderProducts(q),'5,000 件');
 });
 
 test('quotation totals include every product while PI keeps only ordered products',()=>{
@@ -188,8 +188,8 @@ test('quotation totals include every product while PI keeps only ordered product
  assert.equal(totals(qt,q.currency).total.toString(),'570');
  assert.equal(totals(pi,q.currency).total.toString(),'120');
  qt.showQuantityTotal=pi.showQuantityTotal=true;
- assert.equal(schemeTotalLabel(qt,false),'报价合计（600 瓶）');
- assert.equal(schemeTotalLabel(pi,false),'报价合计（100 瓶）');
+ assert.equal(schemeTotalLabel(qt,false),'报价合计（600 件）');
+ assert.equal(schemeTotalLabel(pi,false),'报价合计（100 件）');
  assert.equal(qt.products.length,2);
 });
 test('public shares keep ordered rows and apply freight and discount once with stages on or off', t=>{
@@ -307,8 +307,8 @@ test('orders saved before company profiles follow the old workspace layout; lega
 
 test('orders retain Zalo and include freight and insurance for each document',()=>{
  const {d,q}=filled();const s=q.schemes[0];
- assert.equal(q.company.zalo,company.zalo);
- q.company.zalo='+84 123';assert.equal(createOrder(d.templates[0],d).company.zalo,company.zalo,'new orders take the company Zalo');
+ assert.equal(q.company.zalo,d.company.zalo);
+ q.company.zalo='+84 123';assert.equal(createOrder(d.templates[0],d).company.zalo,d.company.zalo,'new orders take the company Zalo');
  s.freight='300.00';s.insurance='20.00';s.discount='10';s.fees=[{id:'fee',name:'包装',amount:'5'}];
  assert.equal(totals(s,'USD').total.toFixed(2),'865.00');
  for(const type of ['proforma','commercial'] as const)assert.equal(totals(documentView(q,type).schemes[0],'USD').total.toFixed(2),'415.00');
@@ -332,7 +332,7 @@ test('order columns support every custom type, ordering and removal',()=>{
 
 
 test('missing Zalo on orders saved before company profiles inherits the company number; other orders stay intact',()=>{
- const {d,q}=order();d.company.zalo='+84 14783184703';q.company.zalo='';d.quotes=[q];
+ const {d,q}=order();d.company.zalo='+00 2222 3333';q.company.zalo='';d.quotes=[q];
  assert.equal(createOrder(d.templates[0],d).company.zalo,d.company.zalo);
  fillOrderZalo(q,d.company);assert.equal(q.company.zalo,'','an order made from a company profile keeps its own Zalo');
  delete q.companyId;fillOrderZalo(q,d.company);assert.equal(q.company.zalo,d.company.zalo);
@@ -346,7 +346,7 @@ test('all quote-only products remain valid and counted in the quotation',()=>{
  assert.deepEqual(quoteIssues(qt),[]);
  assert.equal(totals(qt.schemes[0],q.currency).total.toString(),'550');
  assert.equal(totals(qt.schemes[0],q.currency).invalid,false);
- assert.equal(schemeTotalLabel(qt.schemes[0],false),'报价合计（600 瓶）');
+ assert.equal(schemeTotalLabel(qt.schemes[0],false),'报价合计（600 件）');
  for(const type of ['proforma','commercial','packing','contract'] as const)assert.equal(documentView(q,type).schemes[0].products.length,0);
 });
 

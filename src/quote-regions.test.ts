@@ -19,7 +19,7 @@ test('different trade terms never collapse into a shared scope',()=>{
 test('legacy numbered FOB notes are deduplicated without removing distinct conditions or decimal prices',()=>{
   const fixed='贸易条款：FOB。以上产品价格均按 FOB 条款报价。';
   for(const marker of ['1. ', '1、', '1．', '1)', '1）']) {
-    assert.deepEqual(termLines({trade:'FOB',terms:`${marker}${fixed}\n2. FOB 深圳港，运费另计。\n0.12 USD/瓶。`}),[fixed,'2. FOB 深圳港，运费另计。','0.12 USD/瓶。']);
+    assert.deepEqual(termLines({trade:'FOB',terms:`${marker}${fixed}\n2. FOB 深圳港，运费另计。\n0.12 USD/件。`}),[fixed,'2. FOB 深圳港，运费另计。','0.12 USD/件。']);
   }
 });
 

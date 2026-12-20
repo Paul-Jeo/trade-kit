@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {seed} from '../domain.ts';
+import {seed} from '../seed.fixture.ts';
 import {copyOrder, createOrder} from '../documents.ts';
 import {newCompany, sealCompanyId, sealForDocument} from '../companies.ts';
 

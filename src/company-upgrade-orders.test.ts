@@ -3,7 +3,8 @@
 // latest order that has one.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {seed, type BankInfo, type Data} from './domain.ts';
+import {type BankInfo, type Data} from './domain.ts';
+import {seed} from './seed.fixture.ts';
 import {createOrder, defaultDocumentSettings} from './documents.ts';
 import {upgradeCompanies} from './companies.ts';
 

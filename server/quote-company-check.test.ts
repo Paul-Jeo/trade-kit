@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Store, quoteHash} from './store.ts';
-import {seed, type Quote} from '../src/domain.ts';
+import {type Quote} from '../src/domain.ts';
+import {seed} from '../src/seed.fixture.ts';
 import {createOrder} from '../src/documents.ts';
 import {newCompany, saveCompany, upgradeCompanies} from '../src/companies.ts';
 

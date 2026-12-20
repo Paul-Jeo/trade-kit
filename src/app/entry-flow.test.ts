@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {seed,createQuote,normalizeNumericInput,quoteIssues,copyScheme,addProductColumn,setProductField,reorderColumn,columnsFor,totals} from '../domain.ts';
+import {createQuote, normalizeNumericInput, quoteIssues, copyScheme, addProductColumn, setProductField, reorderColumn, columnsFor, totals} from '../domain.ts';
+import {seed} from '../seed.fixture.ts';
 import {parseData} from '../persistence.ts';
 import {validateData} from '../../server/validation.ts';
 import {translationFields,applyTranslations} from '../localization.ts';

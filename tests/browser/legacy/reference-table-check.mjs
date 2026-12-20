@@ -2,7 +2,8 @@ import {launchBrowser} from '../../runtime.ts';
 import assert from 'node:assert/strict';
 import {mkdir,writeFile} from 'node:fs/promises';
 import sharp from 'sharp';
-import {seed,addProductColumn,setProductField} from '../../../src/domain.ts';
+import {addProductColumn, setProductField} from '../../../src/domain.ts';
+import {seed} from '../../../src/seed.fixture.ts';
 import {launchFrontendTest} from '../server-launcher.mjs';
 const server=await launchFrontendTest({mode:'mock',workspace:'frontend-reference-isolated'});let browser;
 try{

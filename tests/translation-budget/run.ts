@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:net';
 import pg from 'pg';
-import { seed } from '../../src/domain.ts';
+import {seed} from '../../src/seed.fixture.ts';
 
 const dir=await mkdtemp(join(tmpdir(),'trade-kit-budget-'));
 const evidence=resolve('.local/translation-budget-check');await mkdir(evidence,{recursive:true});
@@ -82,7 +82,7 @@ try {
 
  process.env.QUOTE_GEMINI_DAILY_LIMIT='100';process.env.QUOTE_GEMINI_MONTHLY_LIMIT='200';
  const {translateBatch}=await import('../../server/gemini.ts');
- const fields=[{id:'a',path:[],source:'玻璃瓶 500 ml',context:'测试产品',mode:'translate' as const}];
+ const fields=[{id:'a',path:[],source:'保温杯 500 ml',context:'测试产品',mode:'translate' as const}];
  const controlledResponse=(options:any)=>{
   const body=JSON.parse(options.body),items=JSON.parse(body.contents[0].parts[0].text);
   return new Response(JSON.stringify({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify(items.map((f:any)=>({id:f.id,text:'Bản dịch '+(f.text.match(/__K\d+__/g)||[]).join(' ')})))}]}}],usageMetadata:{promptTokenCount:5,candidatesTokenCount:3}}));
@@ -123,7 +123,7 @@ try {
  process.env.QUOTE_GEMINI_DAILY_LIMIT='1';process.env.QUOTE_GEMINI_MONTHLY_LIMIT='200';
  const data=seed();data.company={name:'Synthetic Co.',address:'',contact:'Test',phone:'',zalo:'',email:'',partner:'',partnerAddress:''};
  const q=data.quotes[0];q.id='budget-synthetic';q.company=structuredClone(data.company);q.customer='Synthetic Customer';q.demo=false;
- q.schemes=q.schemes.slice(0,1);const s=q.schemes[0];s.name='A';s.condition='';s.terms=Array.from({length:41},(_,i)=>`测试条款 ${i}`).join('\n');s.products=s.products.slice(0,1);s.products[0].name='测试玻璃瓶';s.products[0].spec='500 ml';s.products[0].image='';s.fees=[];data.quotes=[q];
+ q.schemes=q.schemes.slice(0,1);const s=q.schemes[0];s.name='A';s.condition='';s.terms=Array.from({length:41},(_,i)=>`测试条款 ${i}`).join('\n');s.products=s.products.slice(0,1);s.products[0].name='测试保温杯';s.products[0].spec='500 ml';s.products[0].image='';s.fees=[];data.quotes=[q];
  await store.save(0,data);
  const service=await import('../../server/localization-service.ts');
  globalThis.fetch=async(_url,options)=>{modelCalls++;return controlledResponse(options);};
@@ -140,7 +140,7 @@ try {
  assert.deepEqual((await store.quote(q.id)).quote,revised);
  const cachedLoc=loc;
  // A lost worker lease fails the job without releasing an already committed count.
- const third=structuredClone(revised);third.revision=3;third.schemes[0].products[0].name='新的测试瓶';await store.patchQuote(q.id,2,third,'admin');
+ const third=structuredClone(revised);third.revision=3;third.schemes[0].products[0].name='新的测试产品';await store.patchQuote(q.id,2,third,'admin');
  loc=await service.enqueueLocalization(q.id,3);job=await service.claimLocalization();
  process.env.QUOTE_GEMINI_DAILY_LIMIT='3';await translationBudget.reserve();
  await store.pool.query("UPDATE localizations SET lease_until=now()-interval '1 second' WHERE id=$1",[job.id]);await service.claimLocalization();

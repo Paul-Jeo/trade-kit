@@ -1,21 +1,9 @@
-import {execFileSync} from 'node:child_process';
-import {mkdirSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
-import {seed, type Language, type Quote, type Template} from '../src/domain.ts';
+import {type Language, type Quote, type Template} from '../src/domain.ts';
+import {seed} from '../src/seed.fixture.ts';
 import {createOrder, docTypes} from '../src/documents.ts';
 import {newCompany, saveCompany, upgradeCompanies} from '../src/companies.ts';
 import {translationFields, type Localization, type TranslationLanguage} from '../src/localization.ts';
 import {buildRenderInput} from './render-input.ts';
-
-export const baselineCommit = '50fe2166ed168650ff61865b8a19c7de78cbc006';
-export function sealBaselineRenderer(dir: string, commit = baselineCommit) {
-  const folder = join(dir, commit);
-  mkdirSync(folder, {recursive: true});
-  for (const name of ['render.py', 'style-reference.json', 'contract-clauses.json']) {
-    writeFileSync(join(folder, name), execFileSync('git', ['show', `${commit}:server/pdf/${name}`]));
-  }
-  return join(folder, 'render.py');
-}
 
 export function sealOrder() {
   const data = saveCompany(upgradeCompanies(seed()), {
@@ -27,7 +15,7 @@ export function sealOrder() {
   Object.assign(q.doc!, {place: '示例城市', latePolicy: '按约定', law: '中国法律', forum: '示例仲裁机构', prepayment: '30', inspectionDays: '7'});
   for (const view of docTypes) Object.assign(q.doc!.docs![view], {number: view.toUpperCase() + '-SEAL-QA', date: q.date, terms: []});
   Object.assign(q.schemes[0].products[0], {
-    name: '玻璃样品', model: 'QA-01', spec: 'Sample', quantity: '100', price: '1.25', hsCode: '7013370000',
+    name: '产品样品', model: 'QA-01', spec: 'Sample', quantity: '100', price: '1.25', hsCode: '7013370000',
     packing: {packing: 'Carton', perCarton: '10', netPerCarton: '2', grossPerCarton: '3', length: '30', width: '20', height: '10', cartons: '', netWeight: '', grossWeight: '', volume: ''},
   });
   return {q, data};

@@ -8,7 +8,7 @@ import {randomUUID,randomBytes} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {createServer} from 'node:net';
 import pg from 'pg';
-import {seed} from '../../src/domain.ts';
+import {seed} from '../../src/seed.fixture.ts';
 const dir=await mkdtemp(join(tmpdir(),'trade-kit-gemini-isolated-'));
 const evidence=resolve('.local/gemini-live-check/'+new Date().toISOString().replaceAll(':','-'));await mkdir(evidence,{recursive:true});
 const cluster=join(dir,'cluster');

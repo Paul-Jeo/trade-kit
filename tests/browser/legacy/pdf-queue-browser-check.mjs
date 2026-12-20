@@ -2,7 +2,7 @@ import {launchFrontendTest} from '../server-launcher.mjs';
 import {launchBrowser} from '../../runtime.ts';
 import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
-import {seed} from '../../../src/domain.ts';
+import {seed} from '../../../src/seed.fixture.ts';
 const server=await launchFrontendTest({mode:'mock',workspace:'frontend-mock-isolated'});const origin=server.origin;const browser=await launchBrowser();server.bindBrowser(browser);try{
  const ctx=await browser.newContext({viewport:{width:1440,height:1050}});await server.guardContext(ctx);const page=await ctx.newPage();const errors=[];page.on('pageerror',e=>errors.push(String(e)));let state={revision:1,data:seed()};let posts=0,retries=0;const phases={old:'queued',current:'queued',retry:'succeeded'};const result=(revision)=>({id:`file-${revision}`,filename:'隔离队列测试.pdf',url:'/test.pdf',downloadUrl:'/test.pdf?download=1',pageCount:1,pages:[],warnings:[],revision,sha256:'test',rendererVersion:'test',createdAt:'2026-10-12T08:00:00Z'});
  await page.route('**/api/session',r=>r.fulfill({json:{configured:true,user:{id:'test-admin',name:'隔离管理员',role:'admin'}}}));

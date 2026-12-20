@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {upgradeCompanyWorkspace} from '../companies.ts';
 import {automaticBank, copyOrder, createOrder, documentView, emptyBank, fillSeller} from '../documents.ts';
-import {seed} from '../domain.ts';
+import {seed} from '../seed.fixture.ts';
 import {availableOrderTemplates, restoreAt, undoSellerFill} from './interactions.ts';
 import {suggestedTradeCode, switchTrade} from './trade.ts';
 

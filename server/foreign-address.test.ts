@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {seed} from '../src/domain.ts';
+import {seed} from '../src/seed.fixture.ts';
 import {createOrder} from '../src/documents.ts';
 import {newCompany, saveCompany, upgradeCompanies} from '../src/companies.ts';
 import {translationFields, type TranslationLanguage} from '../src/localization.ts';
@@ -16,7 +16,7 @@ function order() {
  const data = saveCompany(upgradeCompanies(seed()), {...newCompany(), id: 'company-a', name: '虚构机械有限公司', address: '',
   nameEn: 'Example Machinery Co., Ltd.', addressEn: 'No. 1 Industry Road, Example City'});
  const q = createOrder(data.templates[0], data, 'company-a'); q.customer = 'Example Buyer';
- Object.assign(q.schemes[0].products[0], {name: '玻璃瓶', quantity: '10', price: '2'});
+ Object.assign(q.schemes[0].products[0], {name: '保温杯', quantity: '10', price: '2'});
  return q;
 }
 const localization = (q: ReturnType<typeof order>, language: TranslationLanguage) => ({id: language, quoteId: q.id, revision: q.revision, version: 1, status: 'succeeded' as const, model: 'test', language,

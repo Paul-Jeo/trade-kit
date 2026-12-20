@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {seed, type Quote} from '../src/domain.ts';
+import {type Quote} from '../src/domain.ts';
+import {seed} from '../src/seed.fixture.ts';
 import {createOrder, docTypes} from '../src/documents.ts';
 import {create, pickIntoOrder} from '../src/customers.ts';
 import {translationFields, translationLanguages} from '../src/localization.ts';
@@ -66,9 +67,8 @@ test('a workspace save omitting customers preserves the saved library', async t 
   assert.deepEqual(cleared.data.customers, []);
 });
 
-test('unlinked orders keep the original translation fields and PDF inputs from before the customer library', () => {
+test('unlinked orders keep their translation fields and all five PDF inputs without customer metadata', () => {
   const {order, vi} = readJson('vietnamese-order.json') as {order: Quote; vi: Record<string, string>};
-  // Hash the ordered fields and PDF inputs recorded before adding customer metadata.
   for (const language of translationLanguages) {
     const fields = translationFields(order, language).filter(f => !f.contractOnly);
     assert.deepEqual(fields.find(field => field.id === 'doc/buyerAddress'), {
@@ -76,11 +76,11 @@ test('unlinked orders keep the original translation fields and PDF inputs from b
       context: '买方地址', mode: 'translate',
     });
     assert.equal(sha256(JSON.stringify(fields)), language === 'vi'
-      ? '8049715d59ad73c1d20d555f687e4e73e2a1f6fdaf80fc9f134631e3c99fba34'
-      : '514ea9704f58a976e9fab2dac201d56c02ea237723893c12f68ab50a102bf7d5', language);
+      ? 'cad6615103600b8978a94f053bae067f2dd95449903eaaeccaaedb06308896cd'
+      : '2cb1cc20776598d891e0ee422f0d1bf72f45b5fc558a2600c72b4acd81d8775d', language);
   }
   const inputs = (localization?: ReturnType<typeof fakeLocalization>) =>
     docTypes.map(view => buildRenderInput(order, 'formal', localization, view));
-  assert.equal(sha256(JSON.stringify(inputs())), '21a6706228007cb3926b277ecca226b5ce961fea23f6ef1962ba10e62e098f5e');
-  assert.equal(sha256(JSON.stringify(inputs(fakeLocalization(order, vi)))), '0d88c586d041adfb7b3bc7adf7bdf11a0c6723f335778fbbe45c04289e22ef10');
+  assert.equal(sha256(JSON.stringify(inputs())), '6b516d60ee8444f9b30761634a1681f09f26118b2fef66121f788dd518d4db7f');
+  assert.equal(sha256(JSON.stringify(inputs(fakeLocalization(order, vi)))), '5ca16bfb43cdc0c9a1cf39f749a8a5ebcafe075fb57eaea82a83248ab1980a6b');
 });

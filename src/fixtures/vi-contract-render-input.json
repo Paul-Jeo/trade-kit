@@ -10,8 +10,8 @@
     "currency": "USD",
     "mode": "order",
     "company": {
-      "name": "河北沙河市东明玻璃制品有限公司",
-      "address": "中国河北省邢台市沙河市西冯村",
+      "name": "示例外贸有限公司",
+      "address": "示例市商务路 1 号",
       "contact": "测试联系人",
       "phone": "+00 0000 0000",
       "zalo": "+00 1111 1111",
@@ -21,7 +21,7 @@
     },
     "template": {
       "id": "dongming",
-      "name": "东明玻璃 · 产品报价",
+      "name": "经典双栏报价",
       "description": "公司双栏抬头 · 图文产品明细 · 多套方案",
       "accent": "#194D85",
       "status": "published",
@@ -134,8 +134,8 @@
       "currency": "USD",
       "mode": "order",
       "company": {
-        "name": "Công ty TNHH Sản phẩm Thủy tinh Đông Minh, Thành Sa, Tỉnh Hà Bắc",
-        "address": "Thôn Tây Phùng, Thành Sa, Thành phố Hình Đài, Tỉnh Hà Bắc",
+        "name": "示例外贸有限公司",
+        "address": "Số 1 đường Thương mại",
         "contact": "测试联系人",
         "phone": "+00 0000 0000",
         "zalo": "+00 1111 1111",
@@ -145,7 +145,7 @@
       },
       "template": {
         "id": "dongming",
-        "name": "东明玻璃 · 产品报价",
+        "name": "经典双栏报价",
         "description": "公司双栏抬头 · 图文产品明细 · 多套方案",
         "accent": "#194D85",
         "status": "published",
@@ -229,19 +229,19 @@
       "doc": {
         "seller": "dongming",
         "sellerRegistration": "91000000TEST00001X",
-        "buyerAddress": "Nội dung thử nghiệm số 23",
+        "buyerAddress": "Số 1 đại lộ Mẫu",
         "buyerRegistration": "TAX-000-111",
         "refs": {
           "pi": "PI-2026111601",
           "sc": "SC-2026111601",
           "ci": "CI-2026111601"
         },
-        "place": "Nội dung thử nghiệm số 30",
+        "place": "Thành phố Mẫu",
         "inspectionDays": "7",
-        "latePolicy": "Nội dung thử nghiệm số 31",
-        "law": "Nội dung thử nghiệm số 32",
-        "forum": "Nội dung thử nghiệm số 33",
-        "supplement": "Nội dung thử nghiệm số 34",
+        "latePolicy": "Theo thỏa thuận",
+        "law": "Luật Trung Quốc",
+        "forum": "Cơ quan trọng tài",
+        "supplement": "Hai bên thỏa thuận các vấn đề khác.",
         "knownVi": [],
         "prepayment": "30",
         "balance": "70"
@@ -249,14 +249,14 @@
       "sharedTerms": []
     },
     "_companyZh": {
-      "name": "河北沙河市东明玻璃制品有限公司",
-      "address": "中国河北省邢台市沙河市西冯村",
+      "name": "示例外贸有限公司",
+      "address": "示例市商务路 1 号",
       "contact": "测试联系人",
       "phone": "+00 0000 0000",
       "zalo": "+00 1111 1111",
       "email": "sales@example.test",
-      "partner": "越南华旺国际贸易有限责任公司",
-      "partnerAddress": "越南河内市龙边坊八块路565巷110A号"
+      "partner": "示例合作公司",
+      "partnerAddress": "示例路 2 号"
     }
   },
   "dongming": {
@@ -270,8 +270,8 @@
     "currency": "USD",
     "mode": "order",
     "company": {
-      "name": "河北沙河市东明玻璃制品有限公司",
-      "address": "中国河北省邢台市沙河市西冯村",
+      "name": "示例外贸有限公司",
+      "address": "示例市商务路 1 号",
       "contact": "测试联系人",
       "phone": "+00 0000 0000",
       "zalo": "+00 1111 1111",
@@ -281,7 +281,7 @@
     },
     "template": {
       "id": "dongming",
-      "name": "东明玻璃 · 产品报价",
+      "name": "经典双栏报价",
       "description": "公司双栏抬头 · 图文产品明细 · 多套方案",
       "accent": "#194D85",
       "status": "published",
@@ -394,8 +394,8 @@
       "currency": "USD",
       "mode": "order",
       "company": {
-        "name": "Công ty TNHH Sản phẩm Thủy tinh Đông Minh, Thành Sa, Tỉnh Hà Bắc",
-        "address": "Thôn Tây Phùng, Thành Sa, Thành phố Hình Đài, Tỉnh Hà Bắc",
+        "name": "示例外贸有限公司",
+        "address": "Số 1 đường Thương mại",
         "contact": "测试联系人",
         "phone": "+00 0000 0000",
         "zalo": "+00 1111 1111",
@@ -405,7 +405,7 @@
       },
       "template": {
         "id": "dongming",
-        "name": "东明玻璃 · 产品报价",
+        "name": "经典双栏报价",
         "description": "公司双栏抬头 · 图文产品明细 · 多套方案",
         "accent": "#194D85",
         "status": "published",
@@ -489,19 +489,19 @@
       "doc": {
         "seller": "dongming",
         "sellerRegistration": "91000000TEST00001X",
-        "buyerAddress": "Nội dung thử nghiệm số 23",
+        "buyerAddress": "Số 1 đại lộ Mẫu",
         "buyerRegistration": "TAX-000-111",
         "refs": {
           "pi": "PI-2026111601",
           "sc": "SC-2026111601",
           "ci": "CI-2026111601"
         },
-        "place": "Nội dung thử nghiệm số 30",
+        "place": "Thành phố Mẫu",
         "inspectionDays": "7",
-        "latePolicy": "Nội dung thử nghiệm số 31",
-        "law": "Nội dung thử nghiệm số 32",
-        "forum": "Nội dung thử nghiệm số 33",
-        "supplement": "Nội dung thử nghiệm số 34",
+        "latePolicy": "Theo thỏa thuận",
+        "law": "Luật Trung Quốc",
+        "forum": "Cơ quan trọng tài",
+        "supplement": "Hai bên thỏa thuận các vấn đề khác.",
         "knownVi": [],
         "prepayment": "30",
         "balance": "70"

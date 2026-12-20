@@ -1,7 +1,8 @@
 // Review fix F1: changing a company's default layout must not change orders already saved.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {seed, type Data} from '../domain.ts';
+import {type Data} from '../domain.ts';
+import {seed} from '../seed.fixture.ts';
 import {createOrder, defaultDocumentSettings, orderLayoutIn} from '../documents.ts';
 import {newCompany, saveCompany, updateCompany} from '../companies.ts';
 import {pdfKey, setPdfLayout} from '../shared/pdf-client.ts';

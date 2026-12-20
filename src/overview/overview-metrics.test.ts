@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {seed, type Quote} from '../domain.ts';
+import {type Quote} from '../domain.ts';
+import {seed} from '../seed.fixture.ts';
 import {createOrder} from '../documents.ts';
 import {upgradeCompanyWorkspace} from '../companies.ts';
 import {create as createCustomer, pickIntoOrder} from '../customers.ts';

@@ -5,7 +5,8 @@ import {tmpdir} from 'node:os';
 import {templatePython as python} from './templates/engine.ts';
 import {join, resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {seed, orderProductColumns, defaultProductColumns, addProductColumn, setProductField, quoteErrors} from '../src/domain.ts';
+import {orderProductColumns, defaultProductColumns, addProductColumn, setProductField, quoteErrors} from '../src/domain.ts';
+import {seed} from '../src/seed.fixture.ts';
 import {createOrder, documentView, docTypes, orderLayout} from '../src/documents.ts';
 import {translationFields, type Localization} from '../src/localization.ts';
 import {validateQuote} from './quote-validation.ts';
@@ -18,7 +19,7 @@ function fixture() {
   Object.assign(q.doc!, {place: '邢台', latePolicy: '按约定处理', law: '中国法律', forum: '仲裁机构', prepayment: '30', inspectionDays: '7'});
   const s = q.schemes[0];
   s.productColumns = structuredClone(orderProductColumns);
-  Object.assign(s.products[0], {name: '玻璃瓶', quantity: '100', price: '1.50', hsCode: '7013370000'});
+  Object.assign(s.products[0], {name: '保温杯', quantity: '100', price: '1.50', hsCode: '7013370000'});
   const column = addProductColumn(s, '颜色', 'select', [{code: 'clear', label: '透明'}]);
   setProductField(s.products[0], column, 'clear');
   return {data, q, column};

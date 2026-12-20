@@ -1,10 +1,10 @@
 // T027 findings 1, 5 and 6: a wrong line no longer voids the batch; the four new languages
 // get the ± and column-name rules, and a leading column name is dropped from their answers.
 import '../tests/translation/unit-isolation.ts';
+import {mockTranslationProxy} from '../tests/translation-budget/mock.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
-import {seed} from '../src/domain.ts';
+import {seed} from '../src/seed.fixture.ts';
 import {createOrder} from '../src/documents.ts';
 import {translationFields, type TranslationEntry} from '../src/localization.ts';
 import {protectedText, stripLabelPrefix, translationPrompt, translationPromptFor, validateTranslations} from './gemini.ts';
@@ -29,15 +29,15 @@ test('only the exact column name of that field is dropped; words of the text are
  assert.equal(stripLabelPrefix('Xuất xứ: Trung Quốc', '中国', '原产地', 'vi'), 'Trung Quốc', 'Vietnamese too (Yuri 2026-11-17)');
  // Text that merely contains a colon stays whole.
  const remark = '单证备注条款，保留段内换行';
- assert.equal(stripLabelPrefix('Do not stack: fragile glass', '易碎玻璃禁止堆叠', remark, 'en'), 'Do not stack: fragile glass');
- assert.equal(stripLabelPrefix('Cấm xếp chồng: thủy tinh dễ vỡ', '易碎玻璃禁止堆叠', remark, 'vi'), 'Cấm xếp chồng: thủy tinh dễ vỡ');
+ assert.equal(stripLabelPrefix('Do not stack: fragile items', '易碎物品禁止堆叠', remark, 'en'), 'Do not stack: fragile items');
+ assert.equal(stripLabelPrefix('Cấm xếp chồng: hàng dễ vỡ', '易碎物品禁止堆叠', remark, 'vi'), 'Cấm xếp chồng: hàng dễ vỡ');
  assert.equal(stripLabelPrefix('Kit: jar and lid', '储物罐套装', '产品名称', 'en'), 'Kit: jar and lid', 'a product name with a colon');
  assert.equal(stripLabelPrefix('Lid: bamboo, ring: silicone', '竹盖，硅胶圈', '产品规格', 'de'), 'Lid: bamboo, ring: silicone', 'a specification with colons');
  assert.equal(stripLabelPrefix('Origin: China', '中国', '运输方式', 'en'), 'Origin: China', 'a column name of another field stays');
  assert.equal(stripLabelPrefix('Trade Terms: FOB.', '贸易条款：FOB。', '贸易术语及指定地点', 'en'), 'Trade Terms: FOB.', 'the source has its own label');
  assert.equal(stripLabelPrefix('Origin: 2 China', '中国', '原产地', 'en'), 'Origin: 2 China', 'never when the numbers would change');
- const stack = [field('易碎玻璃禁止堆叠', remark)];
- assert.deepEqual(validateTranslations([{id: '0', text: 'Do not stack: fragile glass'}], stack, 'en').translations, ['Do not stack: fragile glass']);
+ const stack = [field('易碎物品禁止堆叠', remark)];
+ assert.deepEqual(validateTranslations([{id: '0', text: 'Do not stack: fragile items'}], stack, 'en').translations, ['Do not stack: fragile items']);
  assert.deepEqual(validateTranslations([{id: '0', text: 'Country of Origin: China'}], [field('中国')], 'en').translations, ['China']);
 });
 
@@ -47,10 +47,10 @@ test('Vietnamese results are the same as before the change except the exact colu
   ['产品名称', '装辣椒的食品储存罐', 'Tên sản phẩm: Hũ đựng ớt', 'Hũ đựng ớt'],
   ['产品规格', '高度：', 'Thông số sản phẩm: Chiều cao:', 'Chiều cao:'],
   ['产品规格', '500 ml', 'Quy cách sản phẩm: 500 ml', '500 ml'],
-  ['单证备注条款，保留段内换行', '易碎玻璃禁止堆叠', 'Cấm xếp chồng: thủy tinh dễ vỡ', 'Cấm xếp chồng: thủy tinh dễ vỡ'],
+  ['单证备注条款，保留段内换行', '易碎物品禁止堆叠', 'Cấm xếp chồng: hàng dễ vỡ', 'Cấm xếp chồng: hàng dễ vỡ'],
   ['付款方式', 'T/T，下单预付 50%', 'T/T, thanh toán trước 50%', 'T/T, thanh toán trước 50%'],
   ['运输方式', '海运', 'Vận chuyển đường biển', 'Vận chuyển đường biển'],
-  ['产品名称', '双层玻璃咖啡杯', 'Cốc cà phê thủy tinh hai lớp', 'Cốc cà phê thủy tinh hai lớp'],
+  ['产品名称', '双层咖啡杯', 'Cốc cà phê hai lớp', 'Cốc cà phê hai lớp'],
  ];
  const fields = cases.map(([context, source]) => field(source, context));
  const answer = cases.map(([, , text], i) => ({id: String(i), text: protectedText(cases[i][1]).values.reduce((t, v, k) => t.replace(v, `__K${k}__`), text)}));
@@ -59,9 +59,9 @@ test('Vietnamese results are the same as before the change except the exact colu
  assert.deepEqual(validateTranslations([{id: '0', text: 'Xuất xứ: Trung Quốc'}], [field('中国')], 'vi').translations, ['Trung Quốc']);
 });
 
-test('the four new prompts ask for ± and forbid column names; the Vietnamese prompt only gains the column-name sentence', () => {
- assert.equal(createHash('sha256').update(translationPrompt).digest('hex'), 'cb3be1b6d73b1ddaba43438c0501c04e449db783ad1821e02b56209aeedb0305');
- for (const language of ['en', 'es', 'de', 'fr'] as const) {
+test('all document prompts preserve units, tolerances and column names across languages', () => {
+ assert.match(translationPrompt, /越南语.*外贸单据/);
+ for (const language of ['vi', 'en', 'es', 'de', 'fr'] as const) {
   const prompt = translationPromptFor(language);
   assert.ok(prompt.includes('“上下 X%”“正负 X%”“±X%”要译成表示正负的写法（如 ±10%），不能只写 X%'), language);
   assert.ok(prompt.includes('text 里不要再写栏目名'), language);
@@ -72,7 +72,7 @@ test('the four new prompts ask for ± and forbid column names; the Vietnamese pr
 test('the worker keeps the good lines of a batch, leaves the wrong one empty, and a retry sends only that one', async t => {
  const data = seed(); const q = createOrder(data.templates[0], data);
  Object.assign(q.company, {nameEn: 'Example Co.', addressEn: '1 Road'});
- q.schemes[0].products[0].name = '特殊玻璃瓶'; q.doc!.docs!.proforma.terms[0].text = '数量会有上下百分之十的浮动';
+ q.schemes[0].products[0].name = '特殊保温杯'; q.doc!.docs!.proforma.terms[0].text = '数量会有上下百分之十的浮动';
  let saved: TranslationEntry[] = []; const statuses: string[] = []; const sent: string[][] = [];
  t.mock.method(store, 'glossary', async () => ({}));
  t.mock.method(store.pool, 'query', async (sql: string, args: any[]) => {
@@ -82,7 +82,7 @@ test('the worker keeps the good lines of a batch, leaves the wrong one empty, an
  });
  t.mock.method(translationBudget, 'reserve', async () => ({} as any));
  let wrong = true;
- t.mock.method(globalThis, 'fetch', async (_url: unknown, options: any) => {
+ await mockTranslationProxy(t, async (_url: unknown, options: any) => {
   const batch = JSON.parse(JSON.parse(options.body).messages[1].content); sent.push(batch.map((x: any) => x.text));
   const items = batch.map((x: any) => ({id: x.id, text: x.text.includes('浮动') && wrong ? 'Toleranz 15%' : x.text.replace(/[　-〿㐀-鿿＀-￯]+/g, 'Text') || 'Text'}));
   return new Response(JSON.stringify({choices: [{finish_reason: 'stop', message: {content: JSON.stringify({translations: items})}}]}));

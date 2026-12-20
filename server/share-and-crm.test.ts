@@ -1,4 +1,4 @@
-import {pgBin as bin} from '../tests/runtime.ts';
+import { existsSync } from "node:fs";
 import type {FastifyInstance} from 'fastify';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,7 +9,7 @@ import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {createServer as netServer} from 'node:net';
 import pg from 'pg';
-import {seed} from '../src/domain.ts';
+import {seed} from '../src/seed.fixture.ts';
 import {upgradeCompanyWorkspace} from '../src/companies.ts';
 import {createOrder} from '../src/documents.ts';
 import {create as createCustomer, pickIntoOrder} from '../src/customers.ts';
@@ -17,20 +17,23 @@ import {createCrmLog} from '../src/crm/logs.ts';
 
 test('public share isolation, expectedRevision guard, legacy CRM persistence and removed sync routes', async () => {
   const tmp = await mkdtemp(join(tmpdir(), 'trade-kit-share-crm-'));
+  const bin = process.env.QUOTE_PG_BIN || [
+    "/opt/homebrew/opt/postgresql@17/bin", "/usr/local/opt/postgresql@17/bin", "C:/Program Files/PostgreSQL/17/bin",
+  ].find(dir => existsSync(join(dir, process.platform === "win32" ? "initdb.exe" : "initdb"))) || "";
   const cluster = join(tmp, 'cluster');
   const socket = netServer();
   await new Promise<void>(ok => socket.listen(0, '127.0.0.1', ok));
   const port = (socket.address() as {port: number}).port;
   await new Promise<void>(ok => socket.close(() => ok()));
-  execFileSync(join(bin, 'initdb'), ['-D', cluster, '--auth-local=trust', '--auth-host=trust']);
-  execFileSync(join(bin, 'pg_ctl'), ['-D', cluster, '-l', join(tmp, 'postgres.log'), '-o', `-h 127.0.0.1 -p ${port}`, '-w', 'start']);
-  const admin = new pg.Pool({connectionString: `postgresql://127.0.0.1:${port}/postgres`, connectionTimeoutMillis: 3000});
+  execFileSync(join(bin, 'initdb'), ['-D', cluster, '-U', 'tester', '--encoding=UTF8', '--locale=C', '--auth-local=trust', '--auth-host=trust']);
+  execFileSync(join(bin, 'pg_ctl'), ['-D', cluster, '-l', join(tmp, 'postgres.log'), '-o', `-h 127.0.0.1 -p ${port}`, '-w', 'start'], {stdio: 'ignore'});
+  const admin = new pg.Pool({connectionString: `postgresql://tester@127.0.0.1:${port}/postgres`, connectionTimeoutMillis: 3000});
   const name = `trade_kit_share_${randomUUID().replaceAll('-', '')}`;
   let server: FastifyInstance | undefined;
   try {
     await admin.query(`CREATE DATABASE ${name}`);
     process.env.QUOTE_WORKSPACE_ID = 'local';
-    process.env.DATABASE_URL = `postgresql://127.0.0.1:${port}/${name}`;
+    process.env.DATABASE_URL = `postgresql://tester@127.0.0.1:${port}/${name}`;
     process.env.QUOTE_PDF_ROOT = join(tmp, 'pdf');
     process.env.QUOTE_OPEN_ACCESS = '0';
 
@@ -83,7 +86,7 @@ test('public share isolation, expectedRevision guard, legacy CRM persistence and
     const legacyFields = {
       recordId: 'recTest01', feishuSnapshotHash: 'old-snapshot', localCrmEdited: true, pendingSyncFields: ['stage', 'owner'],
     };
-    c1.crm = {...legacyFields, stage: '③ 已报价/方案', tier: 'A', owner: '彭鑫宇', todoStatus: '刚回必回', brands: '晶澳'};
+    c1.crm = {...legacyFields, stage: '③ 已报价/方案', tier: 'A', owner: '张业务', todoStatus: '刚回必回', brands: '晶澳'};
     const order = pickIntoOrder(createOrder(data.templates[0], data, data.companies![0].id), c1).order;
     order.id = 'ord-share-test';
     order.revision = 3;
@@ -110,7 +113,7 @@ test('public share isolation, expectedRevision guard, legacy CRM persistence and
       actionType: '发送报价',
       summary: '已发 715W 报价',
       detail: 'FOB China',
-      owner: '彭鑫宇',
+      owner: '张业务',
     })];
 
     const save = (baseRevision: number, data: unknown) =>
@@ -187,7 +190,7 @@ test('public share isolation, expectedRevision guard, legacy CRM persistence and
     delete process.env.QUOTE_OPEN_ACCESS;
     await server?.close();
     await admin.end();
-    try { execFileSync(join(bin, 'pg_ctl'), ['-D', cluster, '-m', 'immediate', 'stop']); } catch {}
+    try { execFileSync(join(bin, 'pg_ctl'), ['-D', cluster, '-m', 'immediate', 'stop'], {stdio: 'ignore'}); } catch {}
     await rm(tmp, {recursive: true, force: true});
   }
 });

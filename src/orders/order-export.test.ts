@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {unzipSync, strFromU8} from 'fflate';
-import {seed} from '../domain.ts';
+import {seed} from '../seed.fixture.ts';
 import {createOrder, orderProduct} from '../documents.ts';
 import {allDocumentIssues, buildOrderArchive, orderExportDocuments} from './export.ts';
 import {ensureTranslation} from '../shared/translation-client.ts';

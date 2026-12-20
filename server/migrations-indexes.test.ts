@@ -88,9 +88,9 @@ test("upgrade chat indexes and clean expired sessions in an isolated cluster", a
   const pool = new pg.Pool({ host: "127.0.0.1", port: address.port, database: "postgres", user: "tester", lock_timeout: 1500 });
   let started = false;
   try {
-    execFileSync(join(pgBin, "initdb"), ["-D", cluster, "-U", "tester", "-A", "trust", "-E", "UTF8"]);
+    execFileSync(join(pgBin, "initdb"), ["-D", cluster, "-U", "tester", "--locale=C", "-A", "trust", "-E", "UTF8"], { stdio: "ignore" });
     execFileSync(join(pgBin, "pg_ctl"), ["-D", cluster, "-l", join(dir, "pg.log"),
-      "-o", `-h 127.0.0.1 -p ${address.port}`, "-w", "start"]);
+      "-o", `-h 127.0.0.1 -p ${address.port}`, "-w", "start"], { stdio: "ignore" });
     started = true;
     t.diagnostic((await pool.query("SHOW server_version")).rows[0].server_version);
     const migration = await readFile(new URL("./migrations.sql", import.meta.url), "utf8");
@@ -139,7 +139,7 @@ test("upgrade chat indexes and clean expired sessions in an isolated cluster", a
     await t.test("cleanup skips an occupied lock and deletes only the oldest expired batches", () => verifyCleanup(pool));
   } finally {
     await pool.end();
-    if (started) execFileSync(join(pgBin, "pg_ctl"), ["-D", cluster, "-m", "immediate", "-w", "stop"]);
+    if (started) execFileSync(join(pgBin, "pg_ctl"), ["-D", cluster, "-m", "immediate", "-w", "stop"], { stdio: "ignore" });
     await rm(dir, { recursive: true, force: true });
   }
 });

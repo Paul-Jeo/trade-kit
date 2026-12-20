@@ -40,6 +40,7 @@ import {
 import {
   BOTS_THREE_PANE_MIN_WIDTH,
   BOTS_TWO_PANE_MIN_WIDTH,
+  buildBotPriorMessages,
   describeBotJobStatus,
   describeBotPlatform,
   describeBotRunState,
@@ -52,6 +53,7 @@ import {
   formatPrepaidBalanceLabel,
   isPolicyNarrowingOnly,
   listNewlyApprovedAccountIds,
+  providerSupportsHostMcp,
   requiresConsentConfirmation,
   resolveActiveDrawerForLayout,
   resolveBotsLayoutMode,
@@ -729,4 +731,41 @@ test('bots-client sends autoSyncUnbound, automation_result messages, and mark-au
     formatPrepaidBalanceLabel({status: 'ok', prepaidBalances: [{currencyCode: 'CNY', total: 42.5}]}),
     '余额 ¥42.50',
   );
+});
+
+test('providerSupportsHostMcp gates MCP tools to Codex/Claude and buildBotPriorMessages extracts recent 16 completed turns', () => {
+  assert.equal(providerSupportsHostMcp('codex'), true);
+  assert.equal(providerSupportsHostMcp('claude'), true);
+  assert.equal(providerSupportsHostMcp('deepseek'), false);
+  assert.equal(providerSupportsHostMcp('glm'), false);
+  assert.equal(providerSupportsHostMcp('kimi'), false);
+  assert.equal(providerSupportsHostMcp('workbuddy'), false);
+  assert.equal(providerSupportsHostMcp('antigravity'), false);
+
+  const history = [
+    {role: 'system' as const, content: 'switched account', status: 'done' as const},
+    {role: 'automation_result' as const, content: 'auto note', status: 'done' as const},
+    ...Array.from({length: 20}, (_, idx) => ({
+      role: (idx % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+      content: `msg-${idx + 1}`,
+      status: 'done' as const,
+    })),
+    {role: 'assistant' as const, content: 'failed turn', status: 'error' as const},
+    {role: 'user' as const, content: '   ', status: 'done' as const},
+  ];
+  const prior = buildBotPriorMessages(history, 16);
+  assert.equal(prior.length, 16);
+  assert.deepEqual(prior[0], {role: 'user', content: 'msg-5'});
+  assert.deepEqual(prior[15], {role: 'assistant', content: 'msg-20'});
+
+  const botsPageSource = readFileSync(join(process.cwd(), 'src/bots/BotsPage.tsx'), 'utf8');
+  assert.ok(botsPageSource.includes('buildBotPriorMessages(chatMsgs, 16)'));
+  assert.ok(botsPageSource.includes('...(priorMessages.length > 0 ? {priorMessages} : {})'));
+  assert.match(botsPageSource, /!isCustomPromptAuto\s*&&\s*<option value="daily"/);
+  assert.ok(botsPageSource.includes('syncCrmPolicyWithDeviceIfNeeded'));
+  assert.ok(botsPageSource.includes('botDesktopClient.savePolicyWithDevice'));
+
+  const settingsSource = readFileSync(join(process.cwd(), 'src/bots/BotSettingsView.tsx'), 'utf8');
+  assert.ok(settingsSource.includes('desktopConfirmed || (!isStandalone && timeChanged && desktopReady)'));
+  assert.ok(settingsSource.includes("me.policy.timeZone === 'Asia/Shanghai' ? '北京时间' : me.policy.timeZone"));
 });

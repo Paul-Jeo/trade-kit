@@ -1,7 +1,9 @@
 import '../tests/translation/unit-isolation.ts';
+import {mockTranslationProxy} from '../tests/translation-budget/mock.ts';
 import {test, type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {seed, type ParamRow, type Quote} from '../src/domain.ts';
+import {type ParamRow, type Quote} from '../src/domain.ts';
+import {seed} from '../src/seed.fixture.ts';
 import {createOrder} from '../src/documents.ts';
 import {edit, lookup, restore, upsert} from '../src/glossary.ts';
 import {sameField, translationFields, type Localization, type TranslationLanguage} from '../src/localization.ts';
@@ -11,17 +13,18 @@ import {buildRenderInput} from './render-input.ts';
 import {cacheKey} from './render-service.ts';
 import {store} from './store.ts';
 import {TranslationBudget} from './translation-budget.ts';
-import {validateData} from './validation.ts';
+import {checkChangedGlossaryNumbers, validateData} from './validation.ts';
 
 const libraryId='test-library';
 const param=(name:string,value:string,id='parameter'):ParamRow=>({id,name,value});
 
-function fixture(t:TestContext) {
+async function fixture(t:TestContext) {
  let data=seed(),revision=1;
  const rows=new Map<string,any>(),requests:string[][]=[];
  const now=new Date('2026-11-24T00:00:00Z');
  const budget=new TranslationBudget(store,undefined,()=>now);
  let usage={day_start:'2026-11-24',month_start:'2026-11-01',day_used:0,month_used:0};
+ let characterRow = {day_start:'', day_used:0};
  let beforeReply:(()=>void)|undefined;
 
  t.mock.method(store,'migrate',async()=>{});
@@ -70,7 +73,11 @@ function fixture(t:TestContext) {
    data={...data,...structuredClone(args[1])};revision++;
    return result();
   }
-  if(sql.startsWith('INSERT INTO translation_budgets'))return result();
+  if(sql.startsWith('INSERT INTO translation_budgets')){
+   if(args.length===3)characterRow={day_start:args[1],day_used:args[2]};
+   return result();
+  }
+  if(sql.startsWith('SELECT day_start::text,day_used'))return result(characterRow);
   if(sql.startsWith('SELECT day_start'))return result(usage);
   if(sql.startsWith('SELECT clock_timestamp'))return result({now});
   if(sql.startsWith('UPDATE translation_budgets')){
@@ -84,7 +91,7 @@ function fixture(t:TestContext) {
   const locks=new Set<string>();
   return fn({query:async(sql:string,args:any[])=>query(sql,args,locks)} as any);
  });
- t.mock.method(globalThis,'fetch',async(_url:unknown,options:any)=>{
+ await mockTranslationProxy(t, async(_url:unknown,options:any)=>{
   const batch: {id:string;text:string;context:string}[]=JSON.parse(JSON.parse(options.body).messages[1].content);
   requests.push(batch.map(item=>item.text));
   beforeReply?.();beforeReply=undefined;
@@ -98,7 +105,7 @@ function fixture(t:TestContext) {
   Object.assign(q.doc!,{incoterm:'FOB',payment:'T/T',leadTime:'',origin:'China'});
   for(const doc of Object.values(q.doc!.docs!))doc.terms=[];
   const s=q.schemes[0];
-  s.products=products.map((params,i)=>({...s.products[0],id:`test-product-${i}`,libraryId,name:'Bottle',unit:'pcs',params}));
+  s.products=products.map((params,i)=>({...s.products[0],id:`test-product-${i}`,libraryId,name:'Product',unit:'pcs',params}));
   for(const p of s.products)if(p.packing)p.packing={...p.packing,packing:'Carton'};
   s.terms='';
   data.quotes.push(q);
@@ -127,7 +134,7 @@ const pdfData=(q:Quote,loc:Localization)=>buildRenderInput(q,'formal',loc,'quota
 const pdfParams=(q:Quote,loc:Localization)=>pdfData(q,loc).schemes[0].products[0].params!;
 
 test('a second Spanish order reuses product memory with zero provider requests and unchanged daily usage',async t=>{
- const f=fixture(t);
+ const f=await fixture(t);
  const a=await f.translate(f.order([param('表面','磨砂')]));
  assert.equal(f.requests.length,1);
  assert.deepEqual(parameterEntries(a).map(e=>e.origin),['openai','openai']);
@@ -142,7 +149,7 @@ test('a second Spanish order reuses product memory with zero provider requests a
 });
 
 test('a library product name and spec are remembered with its parameters',async t=>{
- const f=fixture(t);
+ const f=await fixture(t);
  const named=()=>{const q=f.order([param('表面','磨砂')]);Object.assign(q.schemes[0].products[0],{name:'刮刀钻头',spec:'三翼'});return q;};
  const pick=(loc:Localization)=>loc.entries.filter(e=>/\/(name|spec\/line\/0)$/.test(e.id)&&e.id.includes('/product/')).map(e=>e.text);
  const a=await f.translate(named());
@@ -155,7 +162,7 @@ test('a library product name and spec are remembered with its parameters',async 
 });
 
 test('650 parameter fields above the raw character limit can all resolve from memory',async t=>{
- const f=fixture(t);
+ const f=await fixture(t);
  const params=Array.from({length:325},(_,i)=>param('特'.repeat(100)+i,'值'.repeat(100)+i,`param-${i}`));
  const q=f.order(params.slice(0,200),params.slice(200));
  let data=f.data;
@@ -173,7 +180,7 @@ test('650 parameter fields above the raw character limit can all resolve from me
 });
 
 test('PDF refreshes changed terms, protects manual edits and keys only referenced revisions',async t=>{
- const f=fixture(t);
+ const f=await fixture(t);
  const source='浅色';
  const q=f.order([param(source,'plate','one'),param(source,'plate','two')]);
  f.setData(upsert(f.data,{source,language:'es',text:'Claro',scope:'term',origin:'manual'}));
@@ -191,6 +198,10 @@ test('PDF refreshes changed terms, protects manual edits and keys only reference
  f.setData(edit(f.data,term.id,'Pálido'));
  const after=await preview();
  assert.deepEqual(pdfParams(q,after).map(p=>p.name),['Suave','Pálido']);
+ const corrupted = structuredClone(f.data);
+ corrupted.glossary!.find(entry => entry.id === term.id)!.text = 'Pálido 123';
+ f.setData(corrupted);
+ assert.deepEqual(pdfParams(q,await preview()).map(p=>p.name),['Suave','Claro']);
  assert.deepEqual(oldInput.schemes[0].products[0].params!.map(p=>p.name),['Suave','Claro']);
  assert.notEqual(cacheKey(q,'renderer',after,'quotation'),cacheKey(q,'renderer',before,'quotation'));
  assert.equal(parameterEntries(await localization(loc.id)).find(e=>e.id.endsWith('/two/name'))?.text,'Claro');
@@ -198,7 +209,7 @@ test('PDF refreshes changed terms, protects manual edits and keys only reference
 });
 
 test('Vietnamese fixed wording takes precedence over both product memory and general terms',async t=>{
- const f=fixture(t);
+ const f=await fixture(t);
  const q=f.order([param('材质','纸箱')]);
  f.setData(upsert(upsert(f.data,{source:'材质',language:'vi',text:'term',scope:'term',origin:'manual'}),
   {source:'纸箱',language:'vi',text:'product',scope:'product',productId:libraryId,origin:'manual'}));
@@ -210,7 +221,7 @@ test('Vietnamese fixed wording takes precedence over both product memory and gen
 });
 
 test('a manual parameter edit becomes the next order’s product translation',async t=>{
- const f=fixture(t);
+ const f=await fixture(t);
  const q=f.order([param('浅色','plate')]);
  f.setData(upsert(f.data,{source:'浅色',language:'es',text:'Claro',scope:'term',origin:'manual'}));
  const a=await f.translate(q);
@@ -227,7 +238,7 @@ test('a manual parameter edit becomes the next order’s product translation',as
 });
 
 test('more than 600 unmatched fields are sent in provider-sized batches',async t=>{
- const f=fixture(t);
+ const f=await fixture(t);
  const params=Array.from({length:301},(_,i)=>param(`尺寸${i}`,`颜色${i}`,`param-${i}`));
  const q=f.order(params.slice(0,200),params.slice(200));
  const loc=await f.translate(q);
@@ -239,7 +250,7 @@ test('more than 600 unmatched fields are sent in provider-sized batches',async t
 });
 
 test('the 60000-character limit still rejects unresolved text before provider use',async t=>{
- const f=fixture(t);
+ const f=await fixture(t);
  const params=Array.from({length:5},(_,i)=>param('字'.repeat(13000)+i,'value',`param-${i}`));
  const q=f.order(params);
  await assert.rejects(enqueueLocalization(q.id,q.revision,'es'),{status:413,message:/60000/});
@@ -247,7 +258,7 @@ test('the 60000-character limit still rejects unresolved text before provider us
 });
 
 test('writeback reads the latest workspace and preserves a newer manual translation',async t=>{
- const f=fixture(t);
+ const f=await fixture(t);
  const q=f.order([param('表面','磨砂')]);
  f.beforeReply(()=>{
   const latest=upsert(f.data,{source:'表面',language:'es',text:'Superficie',scope:'product',productId:libraryId,origin:'manual'});
@@ -266,7 +277,7 @@ const address = '买方路 12 号';
 const providerAddress = '买方路 __K0__ 号';
 const buyer = () => create({name:'Example Buyer', address, contact:'', phone:'', registration:'', email:'', note:''});
 const buyerAddress = (loc:Localization) => loc.entries.find(e=>e.id==='doc/buyerAddress')!;
-function customerOrder(f:ReturnType<typeof fixture>, customer=buyer()) {
+function customerOrder(f:Awaited<ReturnType<typeof fixture>>, customer=buyer()) {
  const source=f.order();
  const {order}=pickIntoOrder(source,customer);
  Object.assign(source,order);
@@ -274,7 +285,7 @@ function customerOrder(f:ReturnType<typeof fixture>, customer=buyer()) {
 }
 
 test('a second order for the same customer and address reuses Spanish with zero requests or budget use',async t=>{
- const f=fixture(t),customer=buyer();
+ const f=await fixture(t),customer=buyer();
  const a=await f.translate(customerOrder(f,customer));
  assert.deepEqual(f.requests,[[providerAddress]]);
  assert.equal(buyerAddress(a).customerId,customer.id);
@@ -296,7 +307,7 @@ test('a second order for the same customer and address reuses Spanish with zero 
 });
 
 test('a manual customer address edit becomes the next order’s translation and glossary edits refresh old PDFs',async t=>{
- const f=fixture(t),customer=buyer();
+ const f=await fixture(t),customer=buyer();
  const term=upsert(f.data,{scope:'term',source:address,language:'es',text:'Calle de muestra 12',origin:'manual'});
  f.setData(term);
  const q=customerOrder(f,customer);
@@ -316,7 +327,7 @@ test('a manual customer address edit becomes the next order’s translation and 
 });
 
 test('unlinked orders never read or write customer address memory, even after a manual edit',async t=>{
- const f=fixture(t),customer=buyer();
+ const f=await fixture(t),customer=buyer();
  f.setData(upsert(f.data,{scope:'customer',customerId:customer.id,source:address,language:'es',text:'Calle privada 12',origin:'manual'}));
  const unlinked=()=>{const q=f.order();q.doc!.buyerAddress=address;return q;};
  const a=await f.translate(unlinked());
@@ -331,7 +342,7 @@ test('unlinked orders never read or write customer address memory, even after a 
 });
 
 test('customer memory rejects changed address numbers in writes and ignores invalid stored translations',async t=>{
- const f=fixture(t),customer=buyer();
+ const f=await fixture(t),customer=buyer();
  const input={scope:'customer',customerId:customer.id,source:address,language:'es',text:'Calle 12',origin:'manual'} as const;
  const valid=upsert(f.data,input);
  const entry=valid.glossary![0];
@@ -364,4 +375,37 @@ test('workspace validation distinguishes customer glossary scope and rejects dup
   assert.throws(()=>validateData({...data,glossary:[{...entry,...patch}]}),{status:400});
  }
  assert.throws(()=>validateData({...data,glossary:[entry,{...entry,id:'other'}]}),/术语重复/);
+});
+
+test('untouched legacy term glossary entries do not block order saves while edits and new bad terms fail and lookup ignores them',()=>{
+ const legacyTerm = {
+  id: 'legacy-term-1', source: 'A1', language: 'en' as const, text: 'A2',
+  scope: 'term' as const, origin: 'manual' as const, updated: '2026-10-01T00:00:00.000Z', revision: 1, history: [],
+ };
+ const current = {...seed(), glossary: [legacyTerm], glossaryRevision: 1};
+ const nextWithOrder = {...structuredClone(current), quotes: [...current.quotes, {...structuredClone(current.quotes[0]), id: 'order-2', number: 'QT-TEST-002'}]};
+ assert.equal(validateData(nextWithOrder, true, {allowLegacyTermNumbers: true}), nextWithOrder);
+ assert.doesNotThrow(() => checkChangedGlossaryNumbers(nextWithOrder, current));
+ assert.equal(lookup(nextWithOrder, 'A1', 'en'), undefined);
+ assert.throws(() => checkChangedGlossaryNumbers(nextWithOrder, null), {status: 400, message: /数字/});
+ const modifiedLegacy = {...structuredClone(nextWithOrder), glossary: [{...legacyTerm, text: 'A3'}]};
+ assert.throws(() => checkChangedGlossaryNumbers(modifiedLegacy, current), {status: 400, message: /数字/});
+ const addedBad = {...structuredClone(nextWithOrder), glossary: [...current.glossary, {...legacyTerm, id: 'new-bad', source: 'B1', text: 'B2'}]};
+ assert.throws(() => checkChangedGlossaryNumbers(addedBad, current), {status: 400, message: /数字/});
+});
+
+test('character budget is shared across requests and rejects excess before sending', async t => {
+ const previous=process.env.QUOTE_TRANSLATION_DAILY_CHAR_LIMIT;
+ t.after(()=>{
+  if(previous===undefined)delete process.env.QUOTE_TRANSLATION_DAILY_CHAR_LIMIT;
+  else process.env.QUOTE_TRANSLATION_DAILY_CHAR_LIMIT=previous;
+ });
+ process.env.QUOTE_TRANSLATION_DAILY_CHAR_LIMIT='5';
+ const {budget}=await fixture(t);
+ await budget.reserve(3);
+ await assert.rejects(budget.reserve(3),/翻译字符额度不足/);
+ assert.equal((await budget.read()).daily.used,1);
+ await budget.reserve(2);
+ assert.equal((await budget.read()).blocked,true);
+ assert.equal((await budget.read()).daily.used,2);
 });

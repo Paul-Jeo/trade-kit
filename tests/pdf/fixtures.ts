@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
-import { seed, product, copyScheme, addProductColumn, setProductField } from '../../src/domain.ts';
+import {product, copyScheme, addProductColumn, setProductField} from '../../src/domain.ts';
+import {seed} from '../../src/seed.fixture.ts';
 const root=process.argv[2] || 'tmp/pdfs/fixtures';mkdirSync(root,{recursive:true});
 const base=seed().quotes[0];base.number='QA-PDF-001';base.title='中文 PDF 排版验收（虚构数据）';base.schemes[0].name='';base.schemes[0].condition='';base.customer='';base.customerContact='';
 base.schemes[0].fees=[];base.schemes[0].discount='';

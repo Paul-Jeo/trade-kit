@@ -1,14 +1,15 @@
 import {createOrder, documentView} from './documents.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {seed,columnsFor,addProductColumn,setProductField} from './domain.ts';
+import {columnsFor, addProductColumn, setProductField} from './domain.ts';
+import {seed} from './seed.fixture.ts';
 import {translationFields,applyTranslations,sameField,entriesMatch,needsContractTranslation} from './localization.ts';
-test('fragrance containers use container wording and numbered legacy FOB clauses use the canonical translation',()=>{
+test('new products require translation and numbered legacy FOB clauses use the canonical translation',()=>{
  const q=seed().quotes[0];delete q.sharedTerms;
  q.schemes=q.schemes.slice(0,1);const s=q.schemes[0];s.trade='FOB';
- s.products[0].name='香氛瓶';s.terms='1. 贸易条款：FOB。以上产品价格均按 FOB 条款报价。\n2. FOB 深圳港，运费另计。';
+ s.products[0].name='便携提手';s.terms='1. 贸易条款：FOB。以上产品价格均按 FOB 条款报价。\n2. FOB 深圳港，运费另计。';
  const fields=translationFields(q);
- assert.equal(fields.find(f=>f.context==='产品名称')?.fixed,'Chai đựng hương thơm');
+ assert.equal(fields.find(f=>f.context==='产品名称')?.fixed,undefined);
  const terms=fields.filter(f=>f.context==='报价条款');
  assert.equal(terms[0].fixed,'Điều kiện thương mại: FOB. Giá của tất cả sản phẩm trên được báo theo điều kiện FOB.');
  assert.equal(terms[1].fixed,undefined);
@@ -24,13 +25,14 @@ test('stable field identity survives product reorder; changed product context in
  const q=seed().quotes[0];const p=q.schemes[0].products[0];q.schemes[0].products.push({...structuredClone(p),id:'other',name:'茶壶'});q.schemes[0].productColumns=columnsFor(q.schemes[0]);
  const original=translationFields(q);q.schemes[0].products.reverse();q.schemes[0].products[1].price='2.5';
  const after=translationFields(q);for(const f of original)assert.ok(sameField(f,after.find(x=>x.id===f.id)!));
- const entries=original.map(f=>({...f,text:f.source==='透明玻璃水瓶'?'Chai thủy tinh':f.source,origin:'gemini' as const}));assert.equal(applyTranslations(q,entries).schemes[0].products[1].name,'Chai thủy tinh');
- q.schemes[0].products[1].name='新瓶型';assert.throws(()=>applyTranslations(q,entries),/不一致/);
+ const entries=original.map(f=>({...f,text:f.source==='标准不锈钢保温杯'?'Cốc giữ nhiệt':f.source,origin:'gemini' as const}));assert.equal(applyTranslations(q,entries).schemes[0].products[1].name,'Cốc giữ nhiệt');
+ q.schemes[0].products[1].name='新品';assert.throws(()=>applyTranslations(q,entries),/不一致/);
 });
 
 test('approved company fields are fixed and terms keep their source line boundaries',()=>{
- const q=seed().quotes[0];q.schemes[0].terms='含瓶盖。\n\n不含杯子。\n预付款30%。';
- const fs=translationFields(q);const company=fs.filter(f=>f.id.startsWith('company/')&&f.fixed);assert.equal(company.length,4);
+ const q=seed().quotes[0];q.schemes[0].terms='含杯盖。\n\n不含杯子。\n预付款30%。';
+ Object.assign(q.company,{nameVi:'Công ty Ví dụ',addressVi:'Số 1 đường Mẫu'});
+ const fs=translationFields(q);const company=fs.filter(f=>f.id.startsWith('company/')&&f.fixed);assert.equal(company.length,2);
  assert.ok(company.every(f=>f.mode==='preserve'&&!/[\u3400-\u9fff]/.test(f.fixed!)));
  const terms=fs.filter(f=>f.context==='报价条款');assert.equal(terms.length,3);
  const vi=['Bao gồm nắp.','Không bao gồm cốc.','Thanh toán trước 30%.'];
@@ -38,7 +40,7 @@ test('approved company fields are fixed and terms keep their source line boundar
  const output=applyTranslations(q,entries);assert.equal(output.company.name,company.find(f=>f.id==='company/name')!.fixed);assert.equal(output.schemes[0].terms,vi[0]+'\n\n'+vi[1]+'\n'+vi[2]);
  assert.ok(entriesMatch(q,entries));
  const legacy=entries.filter(f=>f.line===undefined);legacy.push({id:`scheme/${q.schemes[0].id}/terms`,path:['schemes',0,'terms'],source:q.schemes[0].terms,context:'报价条款',mode:'translate',text:vi.join(' '),origin:'fixed'});assert.equal(entriesMatch(q,legacy),false);
- q.company.name='Another company';q.company.address='Different address';const changed=translationFields(q);assert.ok(!changed.find(f=>f.id==='company/name')!.fixed);assert.ok(!changed.find(f=>f.id==='company/address')!.fixed);
+ delete q.company.nameVi;delete q.company.addressVi;q.company.name='Another company';q.company.address='Different address';const changed=translationFields(q);assert.ok(!changed.find(f=>f.id==='company/name')!.fixed);assert.ok(!changed.find(f=>f.id==='company/address')!.fixed);
 });
 
 // Phase 001 (T016): one table of languages; Vietnamese keeps its strategy and wording.
@@ -56,7 +58,7 @@ test('language table keeps the Vietnamese strategy and adds formal foreign contr
 test('company name and address come from the order snapshot per language and never go to translation',async()=>{
  const {createOrder}=await import('./documents.ts');const {newCompany,saveCompany,upgradeCompanies}=await import('./companies.ts');
  const data=saveCompany(upgradeCompanies(seed()),{...newCompany(),id:'company-x',name:'虚构机械有限公司',address:'虚构市工业路 1 号',nameEn:'Example Machinery Co., Ltd.',addressEn:'1 Industry Road'});
- const q=createOrder(data.templates[0],data,'company-x');q.schemes[0].products[0].name='香氛瓶';
+ const q=createOrder(data.templates[0],data,'company-x');q.schemes[0].products[0].name='便携提手';
  Object.assign(q.doc!,{place:'河北邢台'});q.doc!.knownVi=[{zh:'河北邢台',vi:'Hình Đài, Hà Bắc'}];
  const company=(language:'vi'|'de',k:string)=>translationFields(q,language).find(f=>f.id===`company/${k}`)!;
  for(const language of ['de','vi'] as const){
@@ -65,7 +67,7 @@ test('company name and address come from the order snapshot per language and nev
  }
  q.company.nameVi='Công ty Ví dụ';assert.equal(company('vi','name').fixed,'Công ty Ví dụ');assert.equal(company('de','name').fixed,'Example Machinery Co., Ltd.');
  const de=translationFields(q,'de'),vi=translationFields(q);
- assert.equal(vi.find(f=>f.source==='香氛瓶')!.fixed,'Chai đựng hương thơm');assert.equal(de.find(f=>f.source==='香氛瓶')!.fixed,undefined,'the Vietnamese wording table is Vietnamese only');
+ assert.equal(vi.find(f=>f.source==='便携提手')!.fixed,undefined);assert.equal(de.find(f=>f.source==='便携提手')!.fixed,undefined,'the Vietnamese wording table is Vietnamese only');
  assert.equal(vi.find(f=>f.id==='doc/place')!.fixed,'Hình Đài, Hà Bắc');
  assert.equal(de.find(f=>f.id==='doc/place')!.fixed,undefined,'German does not use a saved Vietnamese default');
  const entries=de.map(f=>({...f,text:f.fixed??'Text',origin:'manual' as const}));
@@ -121,9 +123,9 @@ test('company template orders reuse saved labels while legacy orders still trans
  setProductField(s.products[0],column,'示例参数值');
  q.companyTemplate!.docs.proforma.columns.find(c=>c.key==='spec')!.label='参数';
  q.companyTemplate!.labels={'参数':{en:{text:'Parameters',manual:true}}};
- s.products[0].name='示例玻璃瓶';
+ s.products[0].name='示例保温杯';
  const fields=translationFields(q,'en');
- assert.ok(fields.some(f=>f.source==='示例玻璃瓶'));
+ assert.ok(fields.some(f=>f.source==='示例保温杯'));
  assert.ok(fields.some(f=>f.source==='示例参数值'));
  assert.ok(!fields.some(f=>f.id.includes('/column/')||['参数','自定义名称'].includes(f.source)||f.context.includes('自定义名称')));
  const entries=fields.map(f=>({...f,text:f.fixed??f.source,origin:'manual' as const}));

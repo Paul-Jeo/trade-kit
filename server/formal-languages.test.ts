@@ -6,7 +6,8 @@ import {spawnSync} from 'node:child_process';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {seed, type DocType, type Quote} from '../src/domain.ts';
+import {type DocType, type Quote} from '../src/domain.ts';
+import {seed} from '../src/seed.fixture.ts';
 import {createOrder} from '../src/documents.ts';
 import {newCompany, saveCompany, upgradeCompanies} from '../src/companies.ts';
 import {translationFields, type Localization, type TranslationLanguage} from '../src/localization.ts';
@@ -24,12 +25,12 @@ function order() {
  q.customer = 'Example Buyer GmbH'; q.doc!.buyerAddress = 'Musterstraße 1, Example Town';
  Object.assign(q.doc!, {origin: '中国', transport: '海运', loadingPlace: '天津', destination: '汉堡', shipDate: '2026-11-20', marks: 'EXAMPLE/2026'});
  q.doc!.bank = {beneficiary: 'EXAMPLE MACHINERY CO LTD', account: '0000 1111 2222', bank: 'EXAMPLE BANK', swift: 'EXAMPLEX', bankAddress: '1 EXAMPLE ROAD'};
- Object.assign(q.schemes[0].products[0], {name: '玻璃储物罐', model: 'GJ-500/A', spec: '容量 500 ml', quantity: '1200', price: '1.25', hsCode: '7013370000',
+ Object.assign(q.schemes[0].products[0], {name: '不锈钢储物罐', model: 'GJ-500/A', spec: '容量 500 ml', quantity: '1200', price: '1.25', hsCode: '7013370000',
   packing: {packing: '纸箱', perCarton: '24', netPerCarton: '9.6', grossPerCarton: '10.8', length: '40', width: '30', height: '25', cartons: '', netWeight: '', grossWeight: '', volume: ''}});
  return q;
 }
 // A made-up translation: each Chinese text becomes a marked Latin text without digits.
-const words: Record<string, string> = {'玻璃储物罐': longWord, '容量 500 ml': 'Capacity 500 ml', '中国': 'China', '海运': 'Sea', '天津': 'Tianjin', '汉堡': 'Hamburg', '瓶': 'pcs', '纸箱': 'Carton'};
+const words: Record<string, string> = {'不锈钢储物罐': longWord, '容量 500 ml': 'Capacity 500 ml', '中国': 'China', '海运': 'Sea', '天津': 'Tianjin', '汉堡': 'Hamburg', '件': 'pcs', '纸箱': 'Carton'};
 function localization(q: Quote, language: TranslationLanguage): Localization {
  const entries = translationFields(q, language).map((f, i) => ({...f, text: f.fixed ?? (f.mode === 'preserve' || !/[㐀-鿿]/.test(f.source) ? f.source : words[f.source] ?? `${language} text ${'abcdefghijklmnopqrstuvwxyz'[i % 26]}`), origin: 'manual' as const}));
  return {id: `test-${language}`, quoteId: q.id, revision: q.revision, version: 1, status: 'succeeded', model: 'test', entries, language};

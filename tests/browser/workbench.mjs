@@ -1,11 +1,21 @@
 import assert from 'node:assert/strict';
 import {basename, join} from 'node:path';
 import {after, before, test} from 'node:test';
-import {upgradeCompanyWorkspace} from '../../src/companies.ts';
+import {newCompany, saveCompany, upgradeCompanyWorkspace} from '../../src/companies.ts';
 import {DEFAULT_CRM_TAG_CATALOG} from '../../src/crm-domain.ts';
 import {createOrder} from '../../src/documents.ts';
 import {initialWorkspace} from '../../src/domain.ts';
 import {launchBrowser} from '../runtime.ts';
+
+const qaWorkspace = () => saveCompany(upgradeCompanyWorkspace(initialWorkspace()), {
+  ...newCompany(),
+  id: 'company-qa',
+  name: '示例贸易有限公司',
+  address: '示例市商务路 1 号',
+  contact: '测试联系人',
+  phone: '+00 0000 0000',
+  email: 'sales@example.test',
+});
 
 function makeBrowserCrmSnapshot(customers) {
   return {
@@ -77,7 +87,7 @@ before(async () => { browser = await launchBrowser(); });
 after(async () => { await browser?.close(); });
 
 async function openPage(context, path, viewport) {
-  const data = upgradeCompanyWorkspace(initialWorkspace());
+  const data = qaWorkspace();
   data.productLibrary = ['杯子', '杯盖'].map(name => ({
     id: name, name, model: '', unit: '件', price: '', images: [], params: [], version: 1, updated: new Date().toISOString(),
   }));
@@ -96,7 +106,7 @@ async function openPage(context, path, viewport) {
     const {pathname} = new URL(request.url());
     if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
-    if (pathname === '/favicon.ico') return route.fulfill({status: 204});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
@@ -168,7 +178,7 @@ test('copy feedback belongs only to the latest unchanged estimate', async contex
 });
 
 test('failed CRM saves preserve draft, keep-draft action, and retry with identical opId without touching workspace_state', async context => {
-  const data = upgradeCompanyWorkspace(initialWorkspace());
+  const data = qaWorkspace();
   data.customers = [{id: 'buyer', name: '示例买家', address: '', contact: '', phone: '', registration: '', email: '', note: '', disabled: false, version: 1, updated: new Date().toISOString()}];
   const snapshot = makeBrowserCrmSnapshot([{id: 'buyer', name: '示例买家', stage: 'S2', tier: 'B'}]);
   const page = await browser.newPage({viewport: {width: 390, height: 844}});
@@ -187,7 +197,7 @@ test('failed CRM saves preserve draft, keep-draft action, and retry with identic
     const {pathname} = new URL(request.url());
     if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
-    if (pathname === '/favicon.ico') return route.fulfill({status: 204});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
@@ -229,7 +239,7 @@ test('failed CRM saves preserve draft, keep-draft action, and retry with identic
 });
 
 test('Overview and CRM share identical snapshot counts on drilldown, reject invalid URL filters, and enforce clientMode isolation', async context => {
-  const data = upgradeCompanyWorkspace(initialWorkspace());
+  const data = qaWorkspace();
   const rawCustomers = [
     {id: 'c1', name: 'Manila Grid', stage: 'S3', status: 'open', tier: 'A', owner: '彭鑫宇', mustReply: true, dueFollowup: true, silentDays: 1, tags: ['volume:large', 'interest:sample']},
     {id: 'c2', name: 'Cebu Home', stage: 'S2', status: 'open', tier: 'B', owner: '', mustReply: false, dueFollowup: false, silentDays: 10, tags: ['concern:price']},
@@ -257,7 +267,7 @@ test('Overview and CRM share identical snapshot counts on drilldown, reject inva
     const {pathname} = new URL(request.url());
     if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
-    if (pathname === '/favicon.ico') return route.fulfill({status: 204});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
@@ -335,7 +345,7 @@ test('Overview and CRM share identical snapshot counts on drilldown, reject inva
 });
 
 test('new customer dual-fault retries keep fixed ID and preserve CRM edits without duplicating (BLOCKER 1)', async context => {
-  const data = upgradeCompanyWorkspace(initialWorkspace());
+  const data = qaWorkspace();
   data.customers = [];
   let serverData = structuredClone(data);
   let serverRevision = 1;
@@ -357,7 +367,7 @@ test('new customer dual-fault retries keep fixed ID and preserve CRM edits witho
     const {pathname} = new URL(request.url());
     if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
-    if (pathname === '/favicon.ico') return route.fulfill({status: 204});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') {
@@ -422,7 +432,7 @@ test('new customer dual-fault retries keep fixed ID and preserve CRM edits witho
 });
 
 test('master save awaits flush, disable updates active list after PUT, and drawer guards double-submit & in-flight edits (BLOCKER 2 & 3)', async context => {
-  const data = upgradeCompanyWorkspace(initialWorkspace());
+  const data = qaWorkspace();
   data.customers = [{
     id: 'c1', name: 'Alpha Co', address: 'Old Addr', contact: '', phone: '', registration: '', email: '', note: '',
     disabled: false, version: 1, updated: '2026-12-10T00:00:00Z',
@@ -446,7 +456,7 @@ test('master save awaits flush, disable updates active list after PUT, and drawe
     const {pathname} = new URL(request.url());
     if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
-    if (pathname === '/favicon.ico') return route.fulfill({status: 204});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') {
@@ -513,7 +523,7 @@ test('master save awaits flush, disable updates active list after PUT, and drawe
 });
 
 test('frozen followup replays verbatim after snapshot refresh and paused draft does not block drawer (BLOCKER 4 & 5)', async context => {
-  const data = upgradeCompanyWorkspace(initialWorkspace());
+  const data = qaWorkspace();
   const raw = [
     {id: 'c1', name: 'First Buyer', stage: 'S2', tier: 'B'},
     {id: 'c2', name: 'Second Buyer', stage: 'S3', tier: 'A'},
@@ -538,7 +548,7 @@ test('frozen followup replays verbatim after snapshot refresh and paused draft d
     const {pathname} = new URL(request.url());
     if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
-    if (pathname === '/favicon.ico') return route.fulfill({status: 204});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
@@ -598,7 +608,7 @@ test('frozen followup replays verbatim after snapshot refresh and paused draft d
 });
 
 test('multi-opp Kanban batch moves exact opp, logs paginate & guard races, and select-all caps at 50 (BLOCKER 6, 9, 10, 11)', async context => {
-  const data = upgradeCompanyWorkspace(initialWorkspace());
+  const data = qaWorkspace();
   const many = Array.from({length: 101}, (_, i) => ({
     id: `c${i + 1}`,
     name: `Buyer ${i + 1}`,
@@ -634,7 +644,7 @@ test('multi-opp Kanban batch moves exact opp, logs paginate & guard races, and s
     const {pathname, searchParams} = url;
     if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
-    if (pathname === '/favicon.ico') return route.fulfill({status: 204});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
@@ -723,7 +733,7 @@ test('multi-opp Kanban batch moves exact opp, logs paginate & guard races, and s
 });
 
 test('CRM R2 regressions: delayed snapshot freeze, collision refresh failure, slow-save edits, and route re-entry refresh', async context => {
-  const data = upgradeCompanyWorkspace(initialWorkspace());
+  const data = qaWorkspace();
   data.customers = [{
     id: 'c1', name: 'Alpha Co', address: 'Old Addr', contact: '', phone: '', registration: '', email: '', note: '',
     disabled: false, version: 1, updated: '2026-12-10T00:00:00Z',
@@ -753,7 +763,7 @@ test('CRM R2 regressions: delayed snapshot freeze, collision refresh failure, sl
     const {pathname} = new URL(request.url());
     if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
-    if (pathname === '/favicon.ico') return route.fulfill({status: 204});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') {
@@ -863,7 +873,7 @@ test('CRM R2 regressions: delayed snapshot freeze, collision refresh failure, sl
 });
 
 async function openShellPage(context, path, viewport, {withDesktopBridge = false} = {}) {
-  const data = upgradeCompanyWorkspace(initialWorkspace());
+  const data = qaWorkspace();
   const order = createOrder(data.templates[0], data, data.companies[0].id);
   order.customer = 'Apex Solar';
   data.quotes.push(order);
@@ -912,7 +922,7 @@ async function openShellPage(context, path, viewport, {withDesktopBridge = false
     const {pathname} = new URL(request.url());
     if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
-    if (pathname === '/favicon.ico') return route.fulfill({status: 204});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
@@ -997,7 +1007,7 @@ test('company settings keep validation alerts above the fold and wrap long bank 
 });
 
 test('PR 4 chat 312px right panel, AI review modal, archive modal, Copilot quick replies, and clientMode isolation', async context => {
-  const data = upgradeCompanyWorkspace(initialWorkspace());
+  const data = qaWorkspace();
   data.customers = [
     {
       id: 'cust-1',
@@ -1157,7 +1167,7 @@ test('PR 4 chat 312px right panel, AI review modal, archive modal, Copilot quick
     const {pathname, searchParams} = url;
     if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
-    if (pathname === '/favicon.ico') return route.fulfill({status: 204});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
@@ -1571,7 +1581,7 @@ test('PR 4 chat 312px right panel, AI review modal, archive modal, Copilot quick
 });
 
 test('PR 4 R1 regressions: conflict refresh failure, GET/extract race, missing/late snapshot freeze, text-only account_scoped evidence, lost reasons, and AI prefill', async context => {
-  const data = upgradeCompanyWorkspace(initialWorkspace());
+  const data = qaWorkspace();
   data.customers = [
     {
       id: 'cust-r1',
@@ -1671,7 +1681,7 @@ test('PR 4 R1 regressions: conflict refresh failure, GET/extract race, missing/l
     const {pathname} = new URL(request.url());
     if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
-    if (pathname === '/favicon.ico') return route.fulfill({status: 204});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
@@ -1934,7 +1944,7 @@ test('PR 4 R1 regressions: conflict refresh failure, GET/extract race, missing/l
 });
 
 test('PR 4 R2 regressions: job-version conflict guard, atomic partial refresh, extract-cancels-loading, invalid-only draft view, and re-lost stage', async context => {
-  const data = upgradeCompanyWorkspace(initialWorkspace());
+  const data = qaWorkspace();
   data.customers = [{
     id: 'cust-r2', name: 'Davao Solar Grid', address: '', contact: 'Leo', phone: '+63 917 888 0002',
     registration: '', email: '', note: '', language: 'en', currency: 'USD',
@@ -1981,7 +1991,7 @@ test('PR 4 R2 regressions: job-version conflict guard, atomic partial refresh, e
     const {pathname} = new URL(request.url());
     if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
-    if (pathname === '/favicon.ico') return route.fulfill({status: 204});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
@@ -2155,4 +2165,46 @@ test('PR 4 R2 regressions: job-version conflict guard, atomic partial refresh, e
   await dialog.waitFor({state: 'detached'});
   const finalOpp = actionPayloads.at(-1).commands.find(c => c.kind === 'save_opportunity')?.opportunity;
   assert.equal(finalOpp?.lostFromStage, 'S3');
+});
+
+test('first-time admin on an empty database lands directly on the create-company wizard', async context => {
+  let state = {revision: 0, data: null};
+  const page = await browser.newPage({viewport: {width: 1280, height: 800}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(5000);
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/*', route => {
+    const req = route.request();
+    const {pathname} = new URL(req.url());
+    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') {
+      return route.fulfill({json: {configured: true, openAccess: false, standalone: true, user: {id: 'local-admin', role: 'admin', name: '本机管理员'}}});
+    }
+    if (pathname === '/api/bots/me') {
+      return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    }
+    if (pathname === '/api/crm/snapshot') {
+      return route.fulfill({json: makeBrowserCrmSnapshot([])});
+    }
+    if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: state});
+    if (pathname === '/api/state' && req.method() === 'PUT') {
+      const body = req.postDataJSON();
+      state = {revision: state.revision + 1, data: body.data};
+      return route.fulfill({json: state});
+    }
+    return route.fulfill({status: 404, json: {error: 'not found'}});
+  });
+  await page.goto('https://vela.test/');
+  await page.getByRole('heading', {name: '新建公司资料'}).waitFor();
+  await page.getByLabel(/中文名称/).fill('新世纪外贸有限公司');
+  await page.getByRole('button', {name: '保存公司资料'}).first().click();
+  await page.getByRole('link', {name: /订单/}).first().waitFor();
+  assert.equal(state.data?.companies?.length, 1);
+  assert.equal(state.data?.companies?.[0]?.name, '新世纪外贸有限公司');
 });

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { validateQuote } from "./pdf-api.ts";
-import { seed } from "../src/domain.ts";
+import {seed} from "../src/seed.fixture.ts";
 
 test("PDF endpoint validates shape and business rules before rendering", () => {
   assert.throws(() => validateQuote(null));

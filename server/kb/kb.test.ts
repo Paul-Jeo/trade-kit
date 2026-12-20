@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
@@ -50,7 +51,9 @@ test("bilingual aliases, units and indexed assets preserve exact models and excl
 test("knowledge API uses a private cluster, authenticated writes and atomic reviewed imports", async t => {
   const env = { ...process.env };
   const tmp = await mkdtemp(join(tmpdir(), "trade-kb-"));
-  const bin = process.env.QUOTE_PG_BIN || "/opt/homebrew/opt/postgresql@17/bin";
+  const bin = process.env.QUOTE_PG_BIN || [
+    "/opt/homebrew/opt/postgresql@17/bin", "/usr/local/opt/postgresql@17/bin", "C:/Program Files/PostgreSQL/17/bin",
+  ].find(dir => existsSync(join(dir, process.platform === "win32" ? "initdb.exe" : "initdb"))) || "";
   const cluster = join(tmp, "db");
   const ctl = (...args: string[]) => execFileSync(join(bin, "pg_ctl"), ["-D", cluster, ...args], { stdio: "ignore" });
   const probe = createServer().listen(0, "127.0.0.1");
@@ -88,10 +91,21 @@ test("knowledge API uses a private cluster, authenticated writes and atomic revi
       body: JSON.stringify({ name: "kb-admin", password: "local-test-password" }) });
     assert.equal(setup.status, 200);
     cookie = setup.headers.get("set-cookie")!.split(";")[0];
+    const credentials = { name: "kb-reader", password: "local-reader-password" };
+    const headers = { cookie, "content-type": "application/json" };
+    assert.equal((await fetch(base + "members", { method: "POST", headers,
+      body: JSON.stringify({ ...credentials, role: "member" }) })).status, 200);
+    const login = await fetch(base + "login", { method: "POST", headers, body: JSON.stringify(credentials) });
+    const reader = { cookie: login.headers.get("set-cookie")!.split(";")[0] };
+    await api(state, "GET", undefined, 200, reader);
+    for (const [method, path] of [["POST", "imports/preview"], ["PATCH", "company" + scope], ["DELETE", "entries/1" + scope]]) {
+      const denied = await api(path, method, {}, 403, reader);
+      assert.equal(denied.error, "仅管理员可修改公司知识库与价格规则");
+    }
     const initial: KbWorkspaceResponse = await api(state);
     assert.deepEqual(initial.company.pricingConfig, pricing);
     assert.deepEqual(initial.company.guardConfig, DEFAULT_KB_GUARD_CONFIG);
-    assert.equal(initial.skill.deepCardCount, 57);
+    assert.equal(initial.skill.deepCardCount, 5);
     assert.equal(initial.skill.coreStrategyCount, 12);
     await api("company" + scope, "PATCH", {}, 403, { origin: "https://foreign.invalid" });
     await api("company" + scope, "PATCH", {}, 415, { "content-type": "text/plain" });

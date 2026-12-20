@@ -8,7 +8,8 @@ import { ApiError } from "./api-error.ts";
 import { validateData } from "./validation.ts";
 import { prepareWorkspaceSave } from "./storage/workspace.ts";
 import { hash, quoteHash } from "./storage/quote-content.ts";
-import { initialWorkspace, seed, totals, type Data, type DocType } from "../src/domain.ts";
+import {initialWorkspace, totals, type Data, type DocType} from "../src/domain.ts";
+import {seed} from "../src/seed.fixture.ts";
 import { create } from "../src/customers.ts";
 import { upgradeCompanyWorkspace } from "../src/companies.ts";
 import { createOrder, documentView, orderProduct } from "../src/documents.ts";
@@ -55,7 +56,7 @@ test("omitted libraries survive old saves, deliberate clears stay empty, and mem
 });
 
 test("stored orders pass the same checks in a workspace and on their own, except for owner existence", () => {
-  const data = upgradeCompanyWorkspace(initialWorkspace());
+  const data = upgradeCompanyWorkspace({...seed(), quotes: []});
   const order = createOrder(data.templates[0], data, data.companies![0].id);
   data.quotes = [order];
   assert.equal(validateData(data), data);
@@ -85,8 +86,8 @@ test("stable content hashes ignore metadata and property order but include busin
 });
 
 test("JSON limits count bytes, body defaults are explicit and response headers prevent caching", async () => {
-  const stream = () => Readable.from(['"', "瓶", '"']);
-  assert.equal(await readJson(stream(), 5, "too large"), "瓶");
+  const stream = () => Readable.from(['"', "件", '"']);
+  assert.equal(await readJson(stream(), 5, "too large"), "件");
   await assert.rejects(readJson(stream(), 4, "too large"), {status: 413, message: "too large"});
   await assert.rejects(readJson(Readable.from([]), 5, ""), {status: 400});
   assert.deepEqual(await readJson(Readable.from([]), 5, "", {empty: true}), {});
@@ -106,7 +107,7 @@ test("JSON limits count bytes, body defaults are explicit and response headers p
 });
 
 test("document totals apply freight and discount once and each view owns its snapshot", () => {
-  const data = upgradeCompanyWorkspace(initialWorkspace());
+  const data = upgradeCompanyWorkspace({...seed(), quotes: []});
   const order = createOrder(data.templates[0], data);
   const scheme = order.schemes[0];
   scheme.freight = "30";

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -12,7 +13,9 @@ import type { BotClaimResponse } from "../../src/bot-types.ts";
 
 test("Bots API and CRM on isolated PostgreSQL", async t => {
   const root = await mkdtemp(join(tmpdir(), "trade-bots-"));
-  const bin = process.env.QUOTE_PG_BIN || "/opt/homebrew/opt/postgresql@17/bin";
+  const bin = process.env.QUOTE_PG_BIN || [
+    "/opt/homebrew/opt/postgresql@17/bin", "/usr/local/opt/postgresql@17/bin", "C:/Program Files/PostgreSQL/17/bin",
+  ].find(dir => existsSync(join(dir, process.platform === "win32" ? "initdb.exe" : "initdb"))) || "";
   const cluster = join(root, "pg");
   const control = (...args: string[]) => execFileSync(join(bin, "pg_ctl"), ["-D", cluster, ...args], { stdio: "ignore" });
   const env = { ...process.env };
@@ -60,11 +63,62 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       for (let i = 0; i < 2; i++) await store.transaction(async c => {
         await c.query("SET LOCAL search_path TO prior");
         await c.query(sql);
+        await c.query("SELECT settings_json FROM bot_profiles LIMIT 0");
+        await c.query("SELECT meta_json FROM bot_chat_messages LIMIT 0");
+        await c.query("SELECT automation_id,intake_stats,reported_state FROM bot_runs LIMIT 0");
+        const checks = await c.query(`SELECT conname FROM pg_constraint WHERE conrelid='bot_chat_messages'::regclass
+          AND conname IN ('bot_message_role_v4','bot_message_status_v4')`);
+        assert.equal(checks.rowCount, 2);
         assert.deepEqual((await c.query("SELECT origin,status FROM crm_extraction_jobs")).rows,
           [{ origin: "legacy", status: "completed" }]);
       });
       assert.equal((await db.query("SELECT count(*)::int n FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'bot_%'")).rows[0].n, 6);
       t.diagnostic((await db.query("SHOW server_version")).rows[0].server_version);
+    });
+    await t.test("standalone creates one local admin and authenticates both initial Bot requests", async () => {
+      process.env.VELA_STANDALONE = "1";
+      process.env.QUOTE_OPEN_ACCESS = "1";
+      try {
+        const remote = await app.inject({ url: "/api/session", remoteAddress: "192.0.2.10" });
+        assert.equal(remote.statusCode, 403);
+        assert.equal(remote.headers["set-cookie"], undefined);
+        assert.equal((await db.query("SELECT * FROM members")).rowCount, 0);
+        const [workspace, me] = await Promise.all([
+          fetch(base + "/api/bots/workspace"),
+          fetch(base + "/api/bots/me", { headers: { cookie: "trade_kit_session=bad; other=1" } }),
+        ]);
+        assert.equal(workspace.status, 200);
+        assert.equal(me.status, 200);
+        const initial = await workspace.json();
+        assert.equal(initial.bots.length, 1);
+        assert.equal((await me.json()).policy.enabled, false);
+        const cookie = workspace.headers.get("set-cookie")!.split(";")[0];
+        assert.match(cookie, /^trade_kit_session=[a-f0-9]{64}$/);
+        const automation = await fetch(base + "/api/bots/automations/" + initial.automations[0].id, {
+          method: "PATCH", headers: { cookie, origin: base, "content-type": "application/json" },
+          body: JSON.stringify({ enabled: true, dailyTime: "16:40" }),
+        });
+        assert.equal(automation.status, 200);
+        assert.equal((await automation.json()).nextDueAt.slice(11, 16), "08:40");
+        delete process.env.VELA_STANDALONE;
+        process.env.QUOTE_STANDALONE = "1";
+        const response = await fetch(base + "/api/session", { headers: { cookie } });
+        assert.equal(response.headers.get("set-cookie"), null);
+        const members = await db.query("SELECT id,name,role FROM members");
+        assert.equal(members.rowCount, 1);
+        assert.equal(members.rows[0].role, "admin");
+        assert.deepEqual(await response.json(), { configured: true, openAccess: false, standalone: true,
+          workspaceId, user: members.rows[0] });
+        assert.equal((await db.query("SELECT * FROM sessions")).rowCount, 2);
+        const forwarded = await fetch(base + "/api/session", { headers: { "x-forwarded-for": "192.0.2.1" } });
+        assert.equal(forwarded.status, 403);
+        assert.equal(forwarded.headers.get("set-cookie"), null);
+      } finally {
+        delete process.env.VELA_STANDALONE;
+        delete process.env.QUOTE_STANDALONE;
+        process.env.QUOTE_OPEN_ACCESS = "0";
+        await db.query("DELETE FROM sessions; DELETE FROM bot_profiles; DELETE FROM bot_policies; DELETE FROM members");
+      }
     });
     type Headers = Record<string, string>;
     async function call(path: string, headers: Headers, body?: unknown, status = 200, method = body ? "POST" : "GET") {
@@ -854,6 +908,72 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       await call("/bots/devices/" + E["X-Bot-Device-Id"], web, {}, 200, "DELETE");
     });
 
+    await t.test("CRM daily card and policy share time, switch, pending runs and device authorization", async () => {
+      const device = await proof("123456abcd99");
+      const card = async () => (await call("/bots/workspace", web)).data.automations[0];
+      const path = "/bots/automations/" + (await card()).id;
+      const change = (body: object, status = 200, headers: Headers = device) => call(path, headers, body, status, "PATCH");
+      await db.query("UPDATE bot_policies SET time_zone='Asia/Ho_Chi_Minh' WHERE owner_member_id=$1", [user.id]);
+      await change({ enabled: false }, 200, web);
+      await change({ enabled: true }, 403, web);
+      assert.equal((await card()).enabled, false);
+      assert.equal((await getMe()).policy.nextDueAt, null);
+      await change({ enabled: true, dailyTime: "09:45", desktopConfirmed: true });
+      const p = (await getMe()).policy;
+      assert.equal(p.enabled, true);
+      assert.equal(p.localTime, "09:45");
+      assert.equal(p.nextDueAt.slice(11, 16), "02:45");
+      assert.equal((await card()).nextDueAt, p.nextDueAt);
+      await change({ localTime: "10:15" });
+      const revised = (await getMe()).policy;
+      assert.equal(revised.nextDueAt.slice(11, 16), "03:15");
+      const run = randomUUID();
+      await db.query(`INSERT INTO bot_runs(workspace_id,owner_member_id,id,kind,trigger,slot_key,policy_version,scheduled_at,state)
+        VALUES($1,$2,$3,'crm_daily','scheduled','daily/test',$4,now(),'waiting_device')`, [workspaceId, user.id, run, revised.version]);
+      await change({ enabled: false }, 200, web);
+      const disabled = (await getMe()).policy;
+      assert.equal(disabled.enabled, false);
+      assert.equal(disabled.nextDueAt, null);
+      assert.equal((await db.query("SELECT state FROM bot_runs WHERE id=$1", [run])).rows[0].state, "cancelled");
+      await call("/bots/me/policy", device, { expectedVersion: disabled.version, enabled: true,
+        desktopConfirmed: true, localTime: "12:01" }, 200, "PATCH");
+      const updated = await card();
+      assert.equal(updated.enabled, true);
+      assert.equal(updated.localTime, "12:01");
+      assert.equal(updated.nextDueAt.slice(11, 16), "05:01");
+      // Switching crm_daily card to manual must atomically disable policy schedule and cancel pending runs
+      const manualCancelRun = randomUUID();
+      await db.query(`INSERT INTO bot_runs(workspace_id,owner_member_id,id,kind,trigger,slot_key,policy_version,scheduled_at,state)
+        VALUES($1,$2,$3,'crm_daily','scheduled','daily/manual-cancel',$4,now(),'waiting_device')`,
+        [workspaceId, user.id, manualCancelRun, (await getMe()).policy.version]);
+      await change({ scheduleKind: "manual" }, 200, web);
+      const afterManual = (await getMe()).policy;
+      assert.equal(afterManual.enabled, false);
+      assert.equal(afterManual.nextDueAt, null);
+      assert.equal((await card()).scheduleKind, "manual");
+      assert.equal((await card()).enabled, false);
+      assert.equal((await db.query("SELECT state FROM bot_runs WHERE id=$1", [manualCancelRun])).rows[0].state, "cancelled");
+      // Re-enabling via policy restores daily card, and deleting the card disables policy & cancels pending runs
+      await call("/bots/me/policy", device, { expectedVersion: afterManual.version, enabled: true,
+        desktopConfirmed: true, localTime: "12:05" }, 200, "PATCH");
+      assert.equal((await getMe()).policy.enabled, true);
+      const deleteCancelRun = randomUUID();
+      await db.query(`INSERT INTO bot_runs(workspace_id,owner_member_id,id,kind,trigger,slot_key,policy_version,scheduled_at,state)
+        VALUES($1,$2,$3,'crm_daily','scheduled','daily/delete-cancel',$4,now(),'waiting_device')`,
+        [workspaceId, user.id, deleteCancelRun, (await getMe()).policy.version]);
+      const cardIdToDelete = (await card()).id;
+      await call(`/bots/automations/${cardIdToDelete}`, web, {}, 200, "DELETE");
+      const afterCardDelete = (await getMe()).policy;
+      assert.equal(afterCardDelete.enabled, false);
+      assert.equal(afterCardDelete.nextDueAt, null);
+      assert.equal((await db.query("SELECT state FROM bot_runs WHERE id=$1", [deleteCancelRun])).rows[0].state, "cancelled");
+      // Re-create the crm_daily card on ws1's seeded bot so downstream workspace subtest sees 1 crm_daily card
+      const wsSeed = (await call("/bots/workspace", web)).data;
+      await call(`/bots/profiles/${wsSeed.bots[0].id}/automations`, web, {
+        name: "每日整理 CRM", prompt: "每日整理", kind: "crm_daily", scheduleKind: "daily", localTime: "12:05", enabled: false,
+      }, 200, "POST");
+    });
+
     await t.test("Orca-aligned custom Bots workspace: seed example, CRUD, multi-chats, messages, automations and member isolation", async () => {
       // First load auto-seeds 1 editable example Bot (CRM 助手) + homeChat + 1 daily automation
       const ws1 = (await call("/bots/workspace", web)).data;
@@ -901,15 +1021,18 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       const msgs = (await call(`/bots/chats/${secondChat.id}/messages`, web)).data.messages;
       assert.equal(msgs.length, 2);
 
-      // Automations CRUD
+      const autos = `/bots/profiles/${created.bot.id}/automations`;
+      const rejected = await call(autos, web, { name: "自定义", kind: "custom_prompt", scheduleKind: "daily" }, 400);
+      assert.equal(rejected.data.error, "自定义指令暂不支持每日定时，请使用手动触发");
       const auto = (await call(`/bots/profiles/${created.bot.id}/automations`, web, {
         name: "午间整理",
         prompt: "汇总今日报价要点",
-        scheduleKind: "daily",
+        scheduleKind: "manual",
         localTime: "12:30",
         enabled: true,
       }, 200, "POST")).data;
       assert.equal(auto.name, "午间整理");
+      await call(`/bots/automations/${auto.id}`, web, { scheduleKind: "daily" }, 400, "PATCH");
       const autoUpdated = (await call(`/bots/automations/${auto.id}`, web, {
         enabled: false,
         markRun: true,
@@ -948,4 +1071,20 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
   } finally {
     await app.close();
   }
+});
+
+test("local schedule uses calendar days across time zones, DST gaps and repeated times", async () => {
+  const { dayKey, nextDue } = await import("./scheduler.ts");
+  const now = new Date("2030-06-01T16:30:00Z");
+  assert.equal(dayKey(now, "Asia/Ho_Chi_Minh"), "2030-06-01");
+  assert.equal(dayKey(now, "Invalid/Zone"), "2030-06-02");
+  for (const [zone, instant, local, due] of [
+    ["Asia/Ho_Chi_Minh", "2030-06-01T16:30Z", "00:00", "2030-06-01T17:00Z"],
+    ["Invalid/Zone", "2030-06-01T16:30Z", "00:00", "2030-06-02T16:00Z"],
+    ["Asia/Kathmandu", "2026-01-01T00:00Z", "12:00", "2026-01-01T06:15Z"],
+    ["Europe/Berlin", "2026-03-28T12:00Z", "12:00", "2026-03-29T10:00Z"],
+    ["America/New_York", "2026-03-08T05:00Z", "02:30", "2026-03-08T07:30Z"],
+    ["America/New_York", "2026-11-01T04:00Z", "01:30", "2026-11-01T05:30Z"],
+    ["America/New_York", "2026-11-01T05:30Z", "01:30", "2026-11-02T06:30Z"],
+  ]) assert.deepEqual(nextDue(new Date(instant), local, zone), new Date(due), zone + " " + instant);
 });

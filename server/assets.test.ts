@@ -11,7 +11,8 @@ import sharp from "sharp";
 import pg from "pg";
 import { unzipSync, zipSync } from "fflate";
 import { byteHash, imageId, PREVIEW_VERSION } from "./images.ts";
-import { seed, type CompanyTemplate, type Data, type Quote } from "../src/domain.ts";
+import {type CompanyTemplate, type Data, type Quote} from "../src/domain.ts";
+import {seed} from "../src/seed.fixture.ts";
 import { upgradeCompanyWorkspace } from "../src/companies.ts";
 import { createOrder, setOrderTemplate } from "../src/documents.ts";
 // These tests cover the account login, so they run with open access turned off.
@@ -27,6 +28,7 @@ test("authenticated asset HTTP preserves originals, upgrades legacy images and r
   execFileSync(join(bin, "initdb"), [
     "-D",
     cluster,
+    "--locale=C", "--encoding=UTF8",
     "--auth-local=trust",
     "--auth-host=trust",
   ]);
@@ -39,7 +41,7 @@ test("authenticated asset HTTP preserves originals, upgrades legacy images and r
     `-h 127.0.0.1 -p ${port}`,
     "-w",
     "start",
-  ]);
+  ], {stdio:"ignore", windowsHide:true});
   const name = "assets_" + randomUUID().replaceAll("-", "");
   const admin = new pg.Pool({
     connectionString: `postgresql://127.0.0.1:${port}/postgres`,
@@ -277,7 +279,7 @@ test("authenticated asset HTTP preserves originals, upgrades legacy images and r
       join(tmp, "pg.log"),
       "-w",
       "restart",
-    ]);
+    ], {stdio:"ignore", windowsHide:true});
     assert.deepEqual(
       Buffer.from(await (await request(asset.originalUrl)).arrayBuffer()),
       original,

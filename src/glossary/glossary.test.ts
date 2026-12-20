@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {seed} from '../domain.ts';
+import {seed} from '../seed.fixture.ts';
 import {edit, historyPage, lookup, restore, upsert} from '../glossary.ts';
 
 const term = {source: '钻头', language: 'en', text: 'Bit', scope: 'term', origin: 'gemini'} as const;
@@ -24,8 +24,10 @@ test('21 edits retain the first translation across pages and restoring appends a
   const firstTime = '2026-11-01T00:00:00.000Z';
   let data = upsert(seed(), term, firstTime);
   const id = data.glossary![0].id;
+  assert.throws(() => edit(data, id, 'Bit 1'), /数字/);
+  const tag = (n: number) => `Bit ${String.fromCharCode(64 + n)}`;
   for (let i = 1; i <= 21; i++) {
-    data = edit(data, id, `Bit ${i}`, `2026-11-${String(i + 1).padStart(2, '0')}T00:00:00.000Z`);
+    data = edit(data, id, tag(i), `2026-11-${String(i + 1).padStart(2, '0')}T00:00:00.000Z`);
     assert.equal(data.glossaryRevision, i + 1);
     assert.equal(data.glossary![0].revision, i + 1);
   }
@@ -41,8 +43,8 @@ test('21 edits retain the first translation across pages and restoring appends a
   assert.equal(restored.glossary![0].text, 'Bit');
   assert.equal(restored.glossary![0].origin, 'gemini');
   assert.equal(restored.glossary![0].history.length, 22);
-  assert.equal(restored.glossary![0].history.at(-1)?.text, 'Bit 21');
-  assert.equal(entry.text, 'Bit 21');
+  assert.equal(restored.glossary![0].history.at(-1)?.text, tag(21));
+  assert.equal(entry.text, tag(21));
   assert.equal(entry.history.length, 21);
   assert.equal(restore(restored, id, 0).glossaryRevision, 24);
 });

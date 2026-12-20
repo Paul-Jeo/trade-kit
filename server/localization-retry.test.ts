@@ -1,7 +1,8 @@
 import '../tests/translation/unit-isolation.ts';
+import {mockTranslationProxy} from '../tests/translation-budget/mock.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {seed} from '../src/domain.ts';
+import {seed} from '../src/seed.fixture.ts';
 import {createOrder} from '../src/documents.ts';
 import {translationFields, type TranslationEntry} from '../src/localization.ts';
 import {runLocalization} from './localization-service.ts';
@@ -11,8 +12,8 @@ import {translationRetry} from './gemini.ts';
 
 test('worker saves completed translations during 503 failures and retries only unfinished text',async(t)=>{
  const data=seed(),quote=createOrder(data.templates[0],data);
- quote.schemes[0].products[0].name='待翻译特殊玻璃瓶';
- const fields=translationFields(quote),pending=fields.find(f=>f.source==='待翻译特殊玻璃瓶')!;
+ quote.schemes[0].products[0].name='待翻译特殊保温杯';
+ const fields=translationFields(quote),pending=fields.find(f=>f.source==='待翻译特殊保温杯')!;
  let saved:TranslationEntry[]=fields.filter(f=>f.id!==pending.id).map(f=>({...f,text:f.fixed||f.source,origin:'manual'}));
  let calls=0,fail=true;const statuses:string[]=[];
  t.mock.method(store, 'glossary', async () => ({}));
@@ -23,10 +24,10 @@ test('worker saves completed translations during 503 failures and retries only u
  });
  t.mock.method(translationBudget,'reserve',async()=>({} as any));
  t.mock.method(translationRetry,'wait',async()=>{});
- t.mock.method(globalThis,'fetch',async(_url:unknown,options:any)=>{
+ await mockTranslationProxy(t, async(_url:unknown,options:any)=>{
   calls++;const body=JSON.parse(options.body);const batch=JSON.parse(body.messages[1].content);
-  assert.equal(batch.length,1);assert.equal(batch[0].text,'待翻译特殊玻璃瓶');
-  return fail?new Response('{}',{status:503}):new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify({translations:[{id:'0',text:'chai'}]})}}]}));
+  assert.equal(batch.length,1);assert.equal(batch[0].text,'待翻译特殊保温杯');
+  return fail?new Response('{}',{status:503}):new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify({translations:[{id:'0',text:'cốc'}]})}}]}));
  });
  const job={id:'job',quote_id:quote.id,revision:1,quote,token:'token',usage:{}};
  await assert.rejects(runLocalization(job,new AbortController().signal),/太忙/);

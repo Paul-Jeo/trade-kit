@@ -2,22 +2,25 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import {basename, join, resolve} from 'node:path';
 import {test, type TestContext} from 'node:test';
 import {unzipSync, zipSync} from 'fflate';
 import {presetCompanyTemplates, saveCompanyTemplate} from '../src/company-templates.ts';
 import {upgradeCompanyWorkspace} from '../src/companies.ts';
-import {type CompanyTemplate, type DocType, initialWorkspace} from '../src/domain.ts';
+import {type CompanyTemplate, type DocType} from '../src/domain.ts';
+import {seed} from '../src/seed.fixture.ts';
 import {createOrder, setOrderTemplate} from '../src/documents.ts';
 import {authMiddleware} from './auth.ts';
 import {buildCustomTemplateContext} from './templates/context.ts';
-import {compileCustomHtml, customTemplateHtml, renderCustomTemplate, runTemplateProgram} from './templates/engine.ts';
+import {compileCustomHtml, customTemplateHtml, officePdf, renderCustomTemplate, runTemplateProgram} from './templates/engine.ts';
 import {sanitizeCustomHtml, validCustomTemplate} from './templates/validation.ts';
 import {buildRenderInput} from './render-input.ts';
 import {cacheKey, pdfRoot, python, render, rendererFingerprint} from './render-service.ts';
 import {hash, quoteHash, store, Store, workspaceId} from './store.ts';
 import {templateXlsxHash, templateXlsxMime} from './asset-store.ts';
 import {importCompanyTemplate, prepareCompanyTemplateImport, templateImportMiddleware} from './templates/import-api.ts';
+import {mockTranslationProxy} from '../tests/translation-budget/mock.ts';
 import {sampleOrder} from './templates/preview-api.ts';
 import {mapWorkbook, type WorkbookCell} from './templates/import-mapping.ts';
 import {validateData} from './validation.ts';
@@ -47,7 +50,7 @@ async function testRender(t: TestContext, template: CompanyTemplate, view: DocTy
     ...structuredClone(order.schemes[0].products[0]), name: 'Dynamic machine ' + (i + 1),
     quantity: '2', price: '12.50', params: [{id: 'p', name: 'Motor power', value: '5.5 kW'}],
   }));
-  const sealAsset = seal ? 'data:image/png;base64,' + (await readFile('server/pdf/template-preview-bottle.png')).toString('base64') : '';
+  const sealAsset = seal ? 'data:image/png;base64,' + (await readFile('server/pdf/template-preview-product.png')).toString('base64') : '';
   const input = {...buildRenderInput(order, template.layout, undefined, view, undefined, true), seal: sealAsset};
   const file = join(dir, view + '.pdf');
   const result = await renderCustomTemplate(input, view, template, file, signal(), '1');
@@ -172,7 +175,7 @@ test('F8: workspace saves deduplicate a large legacy workbook in all 15 order sn
   await script('from openpyxl import Workbook\nimport sys\nWorkbook().save(sys.argv[1])', [source]);
   const bytes = Buffer.from(zipSync({...unzipSync(await readFile(source)), 'test-padding.bin': new Uint8Array(4_300_000)}, {level: 0}));
   const id = templateXlsxHash(bytes);
-  const data = upgradeCompanyWorkspace(initialWorkspace());
+  const data = upgradeCompanyWorkspace({...seed(), quotes: []});
   const company = data.companies![0];
   const legacy = {...data.companyTemplates!.find(item => item.id === company.defaultTemplateId)!,
     customTemplate: {engine: 'xlsx', sourceKind: 'imported-xlsx', xlsxBase64: bytes.toString('base64')} as const};
@@ -256,7 +259,7 @@ test('HTML templates escape order data, restrict images and reject active or ext
 });
 
 test('company templates and both order snapshot paths accept custom layouts', () => {
-  let state = upgradeCompanyWorkspace(initialWorkspace());
+  let state = upgradeCompanyWorkspace({...seed(), quotes: []});
   const owner = state.companies![0].id;
   const template = {...factory('grid'), id: 'saved-grid', companyId: owner};
   state = saveCompanyTemplate(state, template);
@@ -313,7 +316,7 @@ s['A3'], s['B3'] = 'Buyer', 'Former Buyer Ltd'
 s['A4'], s['B4'] = 'Invoice No.', 'PREVIOUS-0199'
 s['A5'], s['B5'] = 'Date', '2022-09-15'
 s['D2'] = 'Logo'
-s.add_image(Image('server/pdf/template-preview-bottle.png'), 'D2')
+s.add_image(Image('server/pdf/template-preview-product.png'), 'D2')
 s['E6'] = 'Seal'
 for col, value in enumerate(['Product', 'Quantity', 'Unit Price', 'Amount'], 1):
     cell = s.cell(8, col, value)
@@ -388,7 +391,7 @@ assert len(s._images) == 1
 async function importedInvoiceFixture(t: TestContext) {
   const dir = await testDir(t);
   const source = join(dir, 'source.xlsx'), blank = join(dir, 'blank.xlsx');
-  const image = 'server/pdf/template-preview-bottle.png';
+  const image = 'server/pdf/template-preview-product.png';
   await script(`
 from openpyxl import Workbook
 from openpyxl.drawing.image import Image
@@ -493,7 +496,7 @@ doc.save(sys.argv[1])
 c = Canvas(sys.argv[2]); c.drawString(50, 700, 'Former Exporter'); c.save()
 `, [docx, pdf]);
   for (const [file, type] of [[docx, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'], [pdf, 'application/pdf'],
-    ['server/pdf/template-preview-bottle.png', 'image/png']]) {
+    ['server/pdf/template-preview-product.png', 'image/png']]) {
     const data = {filename: basename(file), mimeType: type, dataBase64: (await readFile(file)).toString('base64'), docType: 'quotation'};
     if (type === 'application/pdf') {
       const offline = await importCompanyTemplate(data, signal());
@@ -516,7 +519,7 @@ c = Canvas(sys.argv[2]); c.drawString(50, 700, 'Former Exporter'); c.save()
 
 test('F5: visual import checks required placeholders by document type before printing', async () => {
   const data = {filename: 'fixture.png', mimeType: 'image/png',
-    dataBase64: (await readFile('server/pdf/template-preview-bottle.png')).toString('base64')};
+    dataBase64: (await readFile('server/pdf/template-preview-product.png')).toString('base64')};
   const quantity = '<h1>{{doc.title}}</h1>{{#each items}}<p>{{item.name}} {{item.quantity}}</p>{{/each}}';
   for (const docType of ['quotation', 'proforma', 'commercial', 'packing']) {
     const result = await prepareCompanyTemplateImport({...data, docType}, signal(), async () => quantity);
@@ -531,7 +534,7 @@ test('F5: visual import checks required placeholders by document type before pri
 
 test('F5: visual invoice import falls back when amounts are missing or invisible in the printed preview', async () => {
   const data = {filename: 'fixture.png', mimeType: 'image/png', docType: 'commercial',
-    dataBase64: (await readFile('server/pdf/template-preview-bottle.png')).toString('base64')};
+    dataBase64: (await readFile('server/pdf/template-preview-product.png')).toString('base64')};
   const products = '<h1>{{doc.title}}</h1>{{#each items}}<p>{{item.name}} {{item.quantity}}</p>{{/each}}';
   for (const html of [products, '<style>.hide{display:none}</style>' +
     '<h1>{{doc.title}}</h1>{{#each items}}<p>{{item.name}} <span class="hide">{{item.price}} {{item.amount}}</span></p>{{/each}}' +
@@ -572,4 +575,63 @@ test('POST template import enforces login, administrator access, same-origin JSO
   assert.equal((await request({filename: 'old.xls', mimeType: '', dataBase64: 'UEtTVA=='})).status, 415);
   assert.equal((await request({filename: 'old.pdf', mimeType: 'application/pdf', dataBase64: 'UEtTVA=='})).status, 400);
   assert.equal((await request({filename: 'big.pdf', mimeType: 'application/pdf', dataBase64: 'a'.repeat(20_000_004)})).status, 413);
+});
+
+test('Python uses UTF-8 for Chinese and Vietnamese even with legacy Windows defaults', async t => {
+  const previous = {...process.env};
+  t.after(() => { process.env = previous; });
+  process.env.PYTHONUTF8 = '0';
+  delete process.env.PYTHONIOENCODING;
+  const text = '报价单 · Đơn hàng';
+  const output = await runTemplateProgram(python, ['-c',
+    'import os, sys, json; assert sys.flags.utf8_mode and os.environ["PYTHONUTF8"] == "1"; print(json.load(sys.stdin))'],
+    signal(), text);
+  assert.equal(output.trim(), text);
+});
+
+test('vision model retries unsupported thinking and explains a text-only fallback', async t => {
+  const previous = {...process.env};
+  t.after(() => { process.env = previous; });
+  const dir = await mkdtemp(join(tmpdir(), 'vision-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  process.env.QUOTE_TRANSLATION_API_CONFIG = join(dir, 'config.json');
+  process.env.QUOTE_TRANSLATION_API_KEY = 'test-only';
+  delete process.env.QUOTE_CHAT_OPENAI_CONFIG;
+  const attempts: unknown[] = [];
+  await mockTranslationProxy(t, async (_url, options) => {
+    const body = JSON.parse(options.body);
+    attempts.push(body.enable_thinking);
+    assert.equal(body.messages[1].content.at(-1).type, 'image_url');
+    return attempts.length === 1 ? new Response('unknown enable_thinking', {status:400})
+      : new Response('vision unavailable', {status:422});
+  });
+  const result = await prepareCompanyTemplateImport({filename:'preview.png', mimeType:'image/png', docType:'quotation',
+    dataBase64:(await readFile('server/pdf/template-preview-product.png')).toString('base64')}, signal());
+  assert.deepEqual(attempts, [false, undefined]);
+  assert.equal(result.template.customTemplate?.builtinId, 'factory-grid');
+  assert.match(result.warnings.join(), /当前翻译模型不支持看图识别版式.*支持视觉的模型.*Excel 模板/);
+});
+
+test('officePdf converts Excel workbooks inside deep ASCII and Unicode output directories', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'office-deep-'));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  const deepAscii = join(root, 'nested-workspace-assets', '472d01e3-2f6c-4cd0-b442-e713f1674d17', 'render-job-long-segment-0123456789abcdef', 'custom-output');
+  const unicodeDir = join(root, '外贸单证导出-Đơn-hàng', '报价单目录');
+  for (const dir of [deepAscii, unicodeDir]) {
+    await mkdir(dir, {recursive: true});
+    const xlsx = join(dir, 'filled.xlsx');
+    await script(`
+from openpyxl import Workbook
+import sys
+book = Workbook()
+sheet = book.active
+sheet.column_dimensions['A'].width = 35
+sheet.append(['Vela Office PDF Regression', '128.00'])
+book.save(sys.argv[1])
+`, [xlsx]);
+    await officePdf(xlsx, dir, signal());
+    const text = await extract(join(dir, 'filled.pdf'));
+    assert.match(text, /Vela Office PDF Regression/);
+    assert.match(text, /128/);
+  }
 });

@@ -7,7 +7,7 @@ import { validateTemplateConfig } from './template-validation.ts';
 import { readFileSync } from 'node:fs';
 
 test('formal amount words, pagination, fonts and content', () => {
-  execFileSync(python, ['tests/pdf/formal-check.py'], { stdio: 'pipe', timeout: 120000 });
+  execFileSync(python, ['-X', 'utf8', 'tests/pdf/formal-check.py'], { windowsHide:true, env:{...process.env, PYTHONUTF8:'1'}, stdio: 'pipe', timeout: 120000 });
 });
 test('formal templates are accepted and new orders default to formal', () => {
   const fixture = JSON.parse(readFileSync('design/formal/proforma.json', 'utf8'));

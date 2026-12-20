@@ -1,7 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {dateRange, filterOrders, filterOrdersByStage, summarizeOrders, defaultDateFilter, readDateFilter, saveDateFilter} from './records.ts';
-import {seed, columnsFor, addProductColumn, removeProductColumn, setProductField, reorderColumn, today} from '../domain.ts';
+import {columnsFor, addProductColumn, removeProductColumn, setProductField, reorderColumn, today} from '../domain.ts';
+import {seed} from '../seed.fixture.ts';
 import {createOrder, orderProduct, documentView} from '../documents.ts';
 const now = new Date('2026-10-23T23:30:00+08:00');
 function order(date: string, number: string) { const data = seed(); const q = createOrder(data.templates[0], data); q.date = date; q.number = number; return q; }
@@ -10,7 +11,7 @@ test('date ranges use Beijing calendar days, Monday weeks and month boundaries',
   assert.deepEqual(dateRange({...defaultDateFilter, period: 'week'}, new Date('2026-11-01T00:00:00+08:00')), ['2026-10-26', '2026-11-01']);
   assert.deepEqual(dateRange({...defaultDateFilter, period: 'month'}, new Date('2024-02-15T00:00:00+08:00')), ['2024-02-01', '2024-02-29']);
 });
-test('UTC-4 local dates do not affect Beijing order dates or date filters at midnight', t => {
+test('local user timezone determines default order dates and date filters at midnight', t => {
   const original = process.env.TZ;
   process.env.TZ = 'Etc/GMT+4';
   try {
@@ -18,19 +19,20 @@ test('UTC-4 local dates do not affect Beijing order dates or date filters at mid
     assert.equal(instant.getTimezoneOffset(), 240);
     assert.equal(instant.getDate(), 31);
     assert.equal(instant.getDay(), 0);
-    assert.equal(today(instant), '2026-06-01');
+    assert.equal(today(instant), '2026-05-31');
+    assert.equal(today(instant, 'Asia/Shanghai'), '2026-06-01');
     const week = {...defaultDateFilter, period: 'week' as const};
     const month = {...defaultDateFilter, period: 'month' as const};
-    assert.deepEqual(dateRange(defaultDateFilter, instant), ['2026-06-01', '2026-06-01']);
-    assert.deepEqual(dateRange(week, instant), ['2026-06-01', '2026-06-07']);
-    assert.deepEqual(dateRange(month, instant), ['2026-06-01', '2026-06-30']);
+    assert.deepEqual(dateRange(defaultDateFilter, instant), ['2026-05-31', '2026-05-31']);
+    assert.deepEqual(dateRange(week, instant), ['2026-05-25', '2026-05-31']);
+    assert.deepEqual(dateRange(month, instant), ['2026-05-01', '2026-05-31']);
 
     t.mock.timers.enable({apis: ['Date'], now: instant});
     const data = seed();
     const fresh = createOrder(data.templates[0], data);
-    assert.equal(fresh.date, '2026-06-01');
-    assert.equal(fresh.number, 'OR-2026060101');
-    const qs = [fresh, order('2026-05-31', 'OLD')];
+    assert.equal(fresh.date, '2026-05-31');
+    assert.equal(fresh.number, 'OR-2026053101');
+    const qs = [fresh, order('2026-04-30', 'OLD')];
     for (const filter of [defaultDateFilter, week, month]) {
       assert.deepEqual(filterOrders(qs, filter, '', false, instant).map(q => q.number), [fresh.number]);
     }

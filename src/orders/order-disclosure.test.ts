@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {seed, type QuoteIssue} from '../domain.ts';
+import {type QuoteIssue} from '../domain.ts';
+import {seed} from '../seed.fixture.ts';
 import {createOrder, documentView, emptyPacking, packingSummary, docTypes} from '../documents.ts';
 import {allDocumentIssues} from './export.ts';
 import {linkedSections, sectionOf, orderProblems, orderSection, orderIssueTarget, sellerDefaultOpen, tradeDefaultOpen, moreProductColumn, productDefaultOpen, productMoreDefaultOpen, packingDefaultOpen, productQuantity, feeVisible, feeBlurValue, findOrderControl, revealOrderControl} from './disclosure.ts';

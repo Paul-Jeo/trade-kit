@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Persistence, draftOwnerKey, BACKUP_KEY, LEGACY_KEY, mergeDrafts, parseData} from './persistence.ts';
-import {seed} from './domain.ts';
+import {seed} from './seed.fixture.ts';
 import {upsert} from './glossary.ts';
 const memory = () => {const m=new Map<string,string>();return {getItem:(k:string)=>m.get(k)??null,setItem:(k:string,v:string)=>{m.set(k,v);},removeItem:(k:string)=>{m.delete(k);}};};
 const response = (value: unknown, status=200) => new Response(JSON.stringify(value),{status});
@@ -436,4 +436,89 @@ test('B5 R2: consecutive quick-creates during in-flight syncExternalCustomer re-
  assert.equal(remote.revision,5);
  assert.deepEqual(remote.data.customers?.map(c=>c.id),['cust-a','cust-b','cust-c']);
  assert.equal(remote.data.customers?.[0]?.contact,'Updated A');
+});
+
+test('debounced backup coalesces rapid typing to 1 write after 250ms, cancels on flush, and flushes synchronously on unload',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const rawTab=memory(), durable=memory();
+ let tabWrites=0;
+ const tab={
+  ...rawTab,
+  setItem:(k:string,v:string)=>{tabWrites++;rawTab.setItem(k,v);},
+ };
+ let remote={revision:1,data:seed()};
+ const p=new Persistence(tab,()=>{},async(_url,opts)=>{
+  if(!opts)return response(structuredClone(remote));
+  const body=JSON.parse(opts.body as string);
+  if(opts.method==='PATCH'){
+   remote={revision:remote.revision+1,data:{...remote.data,quotes:remote.data.quotes.map(q=>q.id===body.quote.id?body.quote:q)}};
+   return response({workspaceRevision:remote.revision,quote:body.quote});
+  }
+  remote={revision:remote.revision+1,data:body.data};
+  return response(structuredClone(remote));
+ },durable);
+ await p.load();
+
+ // 5 rapid keystrokes within 100ms trigger 0 synchronous storage writes
+ for(let i=1;i<=5;i++){
+  const d=structuredClone(p.state.data!);
+  d.quotes[0].customer=`Typing ${i}`;
+  d.quotes[0].revision++;
+  p.edit(d);
+  t.mock.timers.tick(20);
+ }
+ assert.equal(tabWrites,0);
+ assert.equal(p.dirty,true);
+ assert.equal(p.phase,'pending');
+
+ // At 249ms after last edit still 0 writes; at 250ms writes exactly once with latest value
+ t.mock.timers.tick(229);
+ assert.equal(tabWrites,0);
+ t.mock.timers.tick(1);
+ assert.equal(tabWrites,1);
+ assert.ok(rawTab.getItem(BACKUP_KEY));
+
+ // Subsequent edit flushed before 250ms cancels debounced backup and leaves storage clean
+ const beforeFlush=tabWrites;
+ const next=structuredClone(p.state.data!);
+ next.quotes[0].customer='Saved Quickly';
+ next.quotes[0].revision++;
+ p.edit(next);
+ assert.equal(await p.flush(),true);
+ t.mock.timers.tick(300);
+ assert.equal(tabWrites,beforeFlush);
+ assert.equal(rawTab.getItem(BACKUP_KEY),null);
+
+ // Unload before 250ms flushes backup synchronously to both session and durable storage
+ const urgent=structuredClone(p.state.data!);
+ urgent.quotes[0].customer='Unload Before Debounce';
+ urgent.quotes[0].revision++;
+ p.edit(urgent);
+ assert.equal(tabWrites,beforeFlush);
+ p.backupForUnload();
+ assert.equal(tabWrites,beforeFlush+1);
+ assert.ok(rawTab.getItem(BACKUP_KEY));
+ assert.ok(durable.getItem(BACKUP_KEY));
+});
+
+test('debounced backup surfaces quota errors via backupError and notifies listeners',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const rawTab=memory();
+ const quotaTab={
+  ...rawTab,
+  setItem:()=>{throw new DOMException('full','QuotaExceededError');},
+ };
+ let emits=0;
+ const p=new Persistence(quotaTab,()=>{emits++;},async()=>response({revision:1,data:seed()}));
+ await p.load();
+ const emitsAfterLoad=emits;
+ const edited=structuredClone(p.state.data!);
+ edited.company.contact='Quota Test';
+ p.edit(edited);
+ assert.equal(p.backupError,'');
+ const emitsAfterEdit=emits;
+ assert.ok(emitsAfterEdit>emitsAfterLoad);
+ t.mock.timers.tick(250);
+ assert.ok(p.backupError.length>0);
+ assert.ok(emits>emitsAfterEdit);
 });

@@ -8,7 +8,7 @@ import {
   type BotDesktopBridge,
 } from '../bot-desktop-bridge.ts';
 import type {BotOrderPrefillItem, BotOrderPrefillProposal} from '../bot-types.ts';
-import {upgradeCompanyWorkspace} from '../companies.ts';
+import {newCompany, saveCompany, upgradeCompanyWorkspace} from '../companies.ts';
 import {copyCompanyTemplate} from '../company-templates.ts';
 import {create as createCustomer} from '../customers.ts';
 import {createOrder, documentView, orderDocumentTypes} from '../documents.ts';
@@ -46,25 +46,27 @@ function makeWorkspaceFixture(): {
   disabledCustomerId: string;
   historicalOrderId: string;
 } {
-  let data = upgradeCompanyWorkspace(initialWorkspace());
-  const dongming = data.companies!.find(c => c.id === 'dongming')!;
+  let data = saveCompany(upgradeCompanyWorkspace(initialWorkspace()), {
+    ...newCompany(), id: 'company-main', name: '示例贸易有限公司',
+  });
+  const dongming = data.companies!.find(c => c.id === 'company-main')!;
   dongming.registration = '91130582MA07TEST01';
   dongming.banks = [
     {
       id: 'bank-usd',
       name: '美元收款账户',
-      beneficiary: 'DONGMING GLASS CO., LTD.',
+      beneficiary: 'SAMPLE TRADING CO., LTD.',
       account: '6222-8888-0001',
       bank: 'BANK OF CHINA',
       swift: 'BKCHCNBJ',
-      bankAddress: 'HEBEI, CHINA',
+      bankAddress: 'SHENZHEN, CHINA',
       disabled: false,
     },
   ];
   const defaultTemplate = data.companyTemplates!.find(t => t.id === dongming.defaultTemplateId)!;
   defaultTemplate.bankId = 'bank-usd';
   defaultTemplate.contract = {
-    place: {zh: '中国河北沙河', vi: 'Sa Ha, Ha Bac, Trung Quoc'},
+    place: {zh: '中国深圳', vi: 'Tham Quyen, Trung Quoc'},
     latePolicy: {zh: '逾期按日千分之一计息', vi: 'Cham tre tinh lai 0.1%/ngay'},
     law: {zh: '适用中华人民共和国法律', vi: 'Ap dung phap luat Trung Quoc'},
     forum: {zh: '中国国际经济贸易仲裁委员会', vi: 'CIETAC'},
@@ -174,7 +176,7 @@ function makeProposal(overrides?: Partial<BotOrderPrefillProposal>): BotOrderPre
   return {
     runId: 'run-prefill-001',
     state: 'completed',
-    companyId: 'dongming',
+    companyId: 'company-main',
     customerId: '',
     customerName: '越南光辉新能源有限公司',
     accountId: 'acc-1',
@@ -432,7 +434,7 @@ test('preserves seller, bank account, contract defaults, knownVi snapshot, and k
   assert.equal(res.ok, true);
   assert.ok(res.order);
   // Seller & bank account from company profile / template preserved verbatim.
-  assert.equal(res.order.doc?.seller, 'dongming');
+  assert.equal(res.order.doc?.seller, 'company-main');
   assert.equal(res.order.doc?.sellerRegistration, '91130582MA07TEST01');
   assert.equal(res.order.doc?.bank?.account, '6222-8888-0001');
   assert.equal(res.order.doc?.bank?.swift, 'BKCHCNBJ');
@@ -441,12 +443,12 @@ test('preserves seller, bank account, contract defaults, knownVi snapshot, and k
   assert.equal(res.order.doc?.customerPick?.customerId, fx.customerId);
   assert.equal(res.order.currency, 'USD');
   // Contract defaults and fixed Vietnamese snapshot preserved.
-  assert.equal(res.order.doc?.place, '中国河北沙河');
+  assert.equal(res.order.doc?.place, '中国深圳');
   assert.equal(res.order.doc?.prepayment, '30');
   assert.equal(res.order.doc?.inspectionDays, '7');
   assert.ok(
     res.order.doc?.knownVi?.some(
-      pair => pair.zh === '中国河北沙河' && pair.vi === 'Sa Ha, Ha Bac, Trung Quoc',
+      pair => pair.zh === '中国深圳' && pair.vi === 'Tham Quyen, Trung Quoc',
     ),
   );
   // Seal/stamp is never forced on by prefill.
@@ -680,7 +682,7 @@ test('bot-desktop-client triggerOwnRun forwards order_prefill kind and companyId
     operationId: opId,
     kind: 'order_prefill',
     threadId: 'thread-77',
-    companyId: 'dongming',
+    companyId: 'company-main',
   });
 
   assert.equal(res.ok, true);
@@ -690,7 +692,7 @@ test('bot-desktop-client triggerOwnRun forwards order_prefill kind and companyId
       operationId: opId,
       kind: 'order_prefill',
       threadId: 'thread-77',
-      companyId: 'dongming',
+      companyId: 'company-main',
     },
   ]);
   client.dispose();

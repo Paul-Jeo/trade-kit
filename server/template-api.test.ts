@@ -1,8 +1,11 @@
+import '../tests/translation/unit-isolation.ts';
+import {mockTranslationProxy} from '../tests/translation-budget/mock.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {presetCompanyTemplates} from '../src/company-templates.ts';
 import {upgradeCompanyWorkspace} from '../src/companies.ts';
-import {defaultProductColumns, seed, type Extra} from '../src/domain.ts';
+import {defaultProductColumns, type Extra} from '../src/domain.ts';
+import {seed} from '../src/seed.fixture.ts';
 import {createOrder} from '../src/documents.ts';
 import {create, pickIntoOrder} from '../src/product-library.ts';
 import {edit, upsert} from '../src/glossary.ts';
@@ -21,8 +24,10 @@ test('template labels batch by language and use the existing translation budget'
   t.after(() => {if (previous === undefined) delete process.env.QUOTE_TRANSLATION_API_KEY; else process.env.QUOTE_TRANSLATION_API_KEY = previous;});
 
   const budget = t.mock.method(translationBudget, 'reserve', async () => {});
-  const request = t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
-    const body = JSON.parse(options.body as string);
+  let requests = 0;
+  await mockTranslationProxy(t, async (_url, options) => {
+    requests++;
+    const body = JSON.parse(options.body);
     assert.match(body.messages[0].content, /英语/);
     const input = JSON.parse(body.messages[1].content);
     assert.deepEqual(input.map((item: {text: string}) => item.text), ['参数', '清单']);
@@ -35,11 +40,11 @@ test('template labels batch by language and use the existing translation budget'
     {text: '参数', translation: 'Parameters'}, {text: '清单', translation: 'List'},
   ]});
   assert.equal(budget.mock.callCount(), 1);
-  assert.equal(request.mock.callCount(), 1);
+  assert.equal(requests, 1);
 
   budget.mock.mockImplementationOnce(async () => {throw new ApiError(429, '今天的翻译次数用完了，明天恢复。');});
   await assert.rejects(translateTemplateLabels(body), {status: 429, message: /今天的翻译次数用完/});
-  assert.equal(request.mock.callCount(), 1, 'do not send a translation after the budget is exhausted');
+  assert.equal(requests, 1, 'do not send a translation after the budget is exhausted');
 
   await assert.rejects(translateTemplateLabels(body, undefined, async () => {throw new Error('internal detail');}),
     {status: 503, message: /还没翻译/});
@@ -176,7 +181,7 @@ test('workspace validates library, variant, order and picked snapshot limits and
 
 test('workspace accepts complete glossary history and rejects invalid glossary data', () => {
   let data = upsert(seed(), {source: '参数', language: 'en', text: 'Parameter', scope: 'term', origin: 'gemini'});
-  for (let i = 0; i < 21; i++) data = edit(data, data.glossary![0].id, `Parameter ${i}`);
+  for (let i = 0; i < 21; i++) data = edit(data, data.glossary![0].id, `Parameter ${String.fromCharCode(65 + i)}`);
   assert.equal(validateData(data).glossary![0].history.length, 21);
   const reject = (change: (draft: typeof data) => void) => {
     const draft = structuredClone(data);

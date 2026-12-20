@@ -96,7 +96,7 @@ test('four formal contracts print localized clauses, parties, numbers and notes 
  } finally {rmSync(dir, {recursive:true, force:true});}
 });
 
-test('foreign contract rendering fills blanks, keeps number separators and rejects Dongming', () => {
+test('foreign contract rendering fills blanks, keeps number separators and rejects the classic layout', () => {
  const dir = mkdtempSync(join(tmpdir(), 'foreign-contract-'));
  try {
   const q = order();
