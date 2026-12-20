@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  CRM_OPPORTUNITY_STAGES, isCrmDate, shouldPresentAiSuggestion,
+  CRM_ACTIVE_TIERS, CRM_OPPORTUNITY_STAGES, isCrmDate, shouldPresentAiSuggestion,
   type CrmAiSuggestion, type CrmTagDefinition, type CrmThreadSignal,
 } from "../../../src/crm-domain.ts";
 import type {
@@ -39,6 +39,9 @@ const systemPrompt = `只提炼可核实的客户需求，供人工核对。没�
 只用给出的标签和证据编号，quote 必须逐字引用原文。profileHints 仅含 needs、cityPort、cycle、nextAction、
 nextFollowup（YYYY-MM-DD）。stageHint 仅 S1 到 S5 或 null。followupDraft 含 summary、detail，
 可附 evidenceMessageIds、evidenceMediaIds 数组，仅列出支持摘要的原消息和附件编号。
+另有两个可选顶层字段，均须附逐字 quote 和唯一的 messageId 或 mediaId，证据不足时为 null。
+tierHint 的 tier 仅 A/B/C，结合采购量、周期、经销商及大单意向判断重点、中档或培育客户。
+customerNameHint 的 value 仅限客户自述的姓名或公司称呼，须在 quote 中逐字出现，最多 80 字，不能是号码。
 不输出开票信息、联系方式、价格或其他字段，不确定的内容留空。`;
 
 type Source = BotContextSource;
@@ -149,21 +152,53 @@ function field(value: unknown, max: number, empty = false) {
   return value;
 }
 
+function verifiedPointer(input: BotContextPayload, raw: unknown, keys: string[]) {
+  const item = object(raw, [...keys, "messageId", "mediaId", "quote"]);
+  if ((item.messageId == null) === (item.mediaId == null)) reject();
+  const quote = field(item.quote, 300);
+  const matches = input.untrusted.filter(part => "mediaId" in part ?
+    part.mediaId === item.mediaId : part.messageId === item.messageId);
+  if (matches.length !== 1 || !matches[0].text.includes(quote)) reject();
+  return { item, source: matches[0], quote };
+}
+
+function identityHints(data: Record<string, unknown>, input: BotContextPayload, strict: boolean) {
+  function hint(key: "tierHint" | "customerNameHint", property: "tier" | "value") {
+    const raw = data[key];
+    if (raw == null) return null;
+    try {
+      const { item, source, quote } = verifiedPointer(input, raw, [property]);
+      const rawValue = field(item[property], 1000, property === "value").trim();
+      if (property === "value") {
+        if (rawValue.length > 80 || !/\p{L}/u.test(rawValue) ||
+          !quote.toLowerCase().includes(rawValue.toLowerCase()) ||
+          ("direction" in source && source.direction !== "in")) {
+          return null;
+        }
+        return rawValue;
+      }
+      if (!CRM_ACTIVE_TIERS.some(t => t === rawValue)) reject();
+      return rawValue;
+    } catch (error) {
+      if (strict || !(error instanceof ApiError)) throw error;
+      return null;
+    }
+  }
+  const tier = hint("tierHint", "tier");
+  return { tierHint: CRM_ACTIVE_TIERS.find(t => t === tier) ?? null, customerNameHint: hint("customerNameHint", "value") };
+}
+
 function strictResult(s: Snapshot, input: BotContextPayload, raw: unknown) {
-  const data = object(raw, ["tagSuggestions", "profileHints", "stageHint", "followupDraft"]);
+  const data = object(raw, ["tagSuggestions", "profileHints", "stageHint", "followupDraft", "tierHint", "customerNameHint"]);
   const profiles = ["needs", "cityPort", "cycle", "nextAction", "nextFollowup"] as const;
   const hints = object(data.profileHints, [...profiles]);
   const profileHints: CrmProfileHints = {};
-  const evidence = { profile: [] as CrmChatEvidence[], stage: [] as CrmChatEvidence[] };
-  let count = 0;
+  const evidence = { profile: [] as CrmChatEvidence[], stage: [] as CrmChatEvidence[],
+    tierHint: data.tierHint ?? null, customerNameHint: data.customerNameHint ?? null };
+  let count = Number(data.tierHint != null) + Number(data.customerNameHint != null);
   function pointer(value: unknown, keys: string[] = []) {
-    const item = object(value, [...keys, "messageId", "mediaId", "quote"]);
-    if (++count > 32 || (item.messageId == null) === (item.mediaId == null)) reject();
-    const quote = field(item.quote, 300);
-    const matches = input.untrusted.filter(part => "mediaId" in part ?
-      part.mediaId === item.mediaId : part.messageId === item.messageId);
-    if (matches.length !== 1 || !matches[0].text.includes(quote)) reject();
-    const source = matches[0];
+    if (++count > 32) reject();
+    const { item, source, quote } = verifiedPointer(input, value, keys);
     return { item, ref: sourceRef(s, source), excerpt: { quote,
       location: "filename" in source ? source.filename : source.direction === "in" ? "客户发来" : "我方发送" } };
   }
@@ -199,7 +234,10 @@ function strictResult(s: Snapshot, input: BotContextPayload, raw: unknown) {
     followupDraft = { summary: field(draft.summary, 500), detail: field(draft.detail, 4000, true),
       evidenceRefs: refs.map(r => r.ref), evidenceExcerpts: refs.map(r => r.excerpt) };
   }
-  return { profileHints, stageHint, followupDraft, candidates, evidence };
+  const identity = identityHints(data, input, true);
+  if (!identity.tierHint) evidence.tierHint = null;
+  if (!identity.customerNameHint) evidence.customerNameHint = null;
+  return { profileHints, stageHint, followupDraft, candidates, evidence, ...identity };
 }
 
 export function normalizeResult(s: Snapshot, input: BotContextPayload, data: unknown, mode: "legacy" | "strict") {
@@ -215,7 +253,7 @@ export function normalizeResult(s: Snapshot, input: BotContextPayload, data: unk
   const stageHint = CRM_OPPORTUNITY_STAGES.find(stage => stage === data.stageHint) ?? null;
   const followupDraft = draftFrom(s, input.untrusted, data.followupDraft);
   const candidates: unknown[] = Array.isArray(data.tagSuggestions) ? data.tagSuggestions.slice(0, 100) : [];
-  return { profileHints, stageHint, followupDraft, candidates, evidence: null };
+  return { profileHints, stageHint, followupDraft, candidates, evidence: null, ...identityHints(data, input, false) };
 }
 
 export function suggestions(s: Snapshot, input: ReturnType<typeof modelInput>, candidates: unknown[],

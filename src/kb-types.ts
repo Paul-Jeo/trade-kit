@@ -2,7 +2,26 @@ export type KbEntryKind = "rule" | "fact";
 export type KbEntryStatus = "active" | "deprecated";
 export type KbFormulaMode = "markup" | "direct_fx" | "fixed_usd";
 export type KbStockStatus = "in_stock" | "check_required" | "restricted" | "out";
-export type KbAssetPolicy = "allow" | "restricted" | "forbidden";
+export type KbAssetPolicy = "allow" | "forbidden";
+
+export function normalizeKbAssetPolicy(value: unknown): KbAssetPolicy {
+  return value === "allow" ? "allow" : "forbidden";
+}
+
+export function normalizeKbAssetPath(raw: string): string {
+  const trimmed = raw.trim().replaceAll("\\", "/");
+  if (!trimmed) return "";
+  const isUnc = trimmed.startsWith("//");
+  const body = isUnc
+    ? trimmed.replace(/^\/+/, "").replace(/\/{2,}/g, "/").replace(/\/+$/, "")
+    : trimmed.replace(/\/{2,}/g, "/").replace(/^(\.\/)+/, "").replace(/\/+$/, "");
+  if (!body || body === ".") return "";
+  return isUnc ? `//${body}` : body;
+}
+
+export function kbAssetPathKey(pathOrName: string): string {
+  return normalizeKbAssetPath(pathOrName).toLowerCase();
+}
 export type KbImportRunStatus = "draft" | "applied" | "discarded";
 
 export type KbMarkupTier = {
@@ -296,8 +315,6 @@ export type KbExportBundle = {
 
 export const KB_FORBIDDEN_PATH_PATTERN =
   /(禁用|禁止外发|禁发|仅内部留档|内部留档|仅限内部|严禁外发|不可外发|勿发客户|机密|forbidden|internal[-_\s]?only|do[-_\s]?not[-_\s]?send|confidential)/i;
-
-export const KB_RESTRICTED_PATH_PATTERN = /(限区|仅限|谨慎|restricted)/i;
 
 export const KB_MAX_BINARY_FILE_BYTES = 6 * 1024 * 1024;
 export const KB_MAX_IMPORT_REQUEST_BYTES = 12 * 1024 * 1024;

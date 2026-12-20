@@ -153,11 +153,14 @@ export async function processTree(root, {platform = process.platform, signal} = 
   return {mode: 'unavailable'};
 }
 
-export function executeContained(tree, {file, args, cwd, env, signal, input = '', onData, digest}) {
+export function executeContained(tree, {file, args, cwd, env, signal, input = '', onData, digest,
+  maxStderrBytes = 32 * 1024, maxStdoutBytes = 512 * 1024, onStderr}) {
   if (!tree.launch || !isAbsolute(file) || signal.aborted) throw new Error('本机运行不可用');
   return new Promise((resolve, reject) => {
     const child = tree.launch(file, args, {cwd, env, stdio: 'pipe'}, digest);
     let failed = false, stdout = 0, stderr = 0;
+    const interactive = maxStderrBytes > 32 * 1024 || maxStdoutBytes > 512 * 1024;
+    let tail = Buffer.alloc(0);
     const stop = () => {
       if (failed) return;
       failed = true;
@@ -169,21 +172,24 @@ export function executeContained(tree, {file, args, cwd, env, signal, input = ''
     child.stdout.on('error', stop);
     child.stderr.on('error', stop);
     child.stdout.on('data', chunk => {
+      const remaining = maxStdoutBytes - stdout;
       stdout += chunk.length;
-      if (stdout > 512 * 1024) return stop();
-      if (!failed) {
-        try { onData?.(chunk); } catch { stop(); }
+      if (!interactive && stdout > maxStdoutBytes) return stop();
+      if (!failed && remaining > 0) {
+        try { onData?.(chunk.subarray(0, remaining)); } catch { stop(); }
       }
     });
     child.stderr.on('data', chunk => {
       stderr += chunk.length;
-      if (stderr > 32 * 1024) stop();
+      if (stderr > maxStderrBytes && !interactive) return stop();
+      if (onStderr) tail = Buffer.concat([tail, chunk.subarray(-4096)]).subarray(-4096);
     });
     child.once('exit', () => {
       if (tree.mode === 'posix_process_group' && !failed) tree.kill(child);
     });
     child.once('close', code => {
       signal.removeEventListener('abort', stop);
+      try { onStderr?.(tail); } catch { failed = true; }
       if (failed || !child.stdout.readableEnded || !child.stderr.readableEnded || code === null) {
         reject(new Error('本机进程已中止'));
       } else resolve(code);

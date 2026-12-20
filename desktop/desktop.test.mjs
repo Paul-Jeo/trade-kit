@@ -110,7 +110,7 @@ test('security preferences, partition isolation, permissions, request and naviga
   assert.match(main, /session.fromPartition\(partition\)/);
   assert.doesNotMatch(main, /session.fromPartition\(partitionForSlot\(/);
   assert.match(main, /webPreferences: \{\.\.\.securePreferences, session: tradeKitSession, preload:/);
-  assert.match(main, /webPreferences: \{\.\.\.securePreferences, session: ses\}/);
+  assert.match(main, /webPreferences: \{\.\.\.chatViewPreferences, session: ses\}/);
   assert.doesNotMatch(main + source('wa-adapter.mjs') + source('preload.cjs'),
     /\bfetch\s*\(|ignore-certificate-errors|NODE_TLS_REJECT_UNAUTHORIZED/);
   const handlers = {};
@@ -205,15 +205,22 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
   assert.deepEqual(Object.keys(bridge), [...names, 'onStatus', 'onActiveChat', 'onSyncNotice', 'bot']);
   const botMethods = ['getStatus', 'checkCli', 'setDefaultEffort', 'startSmokeTest', 'cancelRun', 'revokeDevice',
     'bindServerDevice', 'savePolicyWithDevice', 'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused',
+    'getProviderAccounts', 'refreshProviderAccounts', 'setAutoSwitchEnabled', 'selectProviderAccount',
+    'reorderProviderAccounts', 'togglePauseProviderAccount', 'startProviderCliLogin', 'cancelProviderCliLogin',
+    'saveProviderApiAccount', 'removeProviderAccount', 'renameProviderAccount', 'updateProviderConfig',
+    'pickChatAttachments', 'readChatAttachments', 'getPathForFile',
     'getCodexAccounts', 'refreshCodexAccounts', 'startCodexLogin', 'cancelCodexLogin', 'logoutCodexAccount',
     'selectCodexAccountMode', 'openExternalUrl',
     'listMcpServers', 'scanHostMcpServers', 'saveMcpServer', 'deleteMcpServer', 'toggleMcpServer', 'importHostMcpServer',
     'startBotChatTurn', 'cancelBotChatTurn'];
-  assert.deepEqual(Object.keys(bridge.bot), [...botMethods, 'onStatus', 'onSchedulerStatus', 'onProgress', 'onCodexAccounts', 'onBotChatEvent']);
+  assert.equal(bridge.bot.getPathForFile({}), '');
+  assert.deepEqual(Object.keys(bridge.bot), [...botMethods, 'onStatus', 'onSchedulerStatus', 'onProgress', 'onProviderAccounts', 'onCodexAccounts', 'onBotChatEvent']);
   for (const method of botMethods) {
+    if (method === 'getPathForFile') continue;
     const name = 'bot' + method[0].toUpperCase() + method.slice(1);
     registerHandlers({handle: (key, fn) => handlers[key] = fn}, shell, origin, {[name]: () => name});
-    assert.equal(await bridge.bot[method](), name);
+    if (method === 'readChatAttachments') assert.equal((await bridge.bot[method](['unknown'])).ok, false);
+    else assert.equal(await bridge.bot[method](), name);
     assert.throws(() => handlers['tk:' + name]({...event, senderFrame: {...frame}}));
   }
   assert.ok(isTrustedTradeKitFrame(frame.url, origin));
@@ -239,6 +246,7 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
     ['onStatus', 'tk:botStatus'],
     ['onProgress', 'tk:botProgress'],
     ['onSchedulerStatus', 'tk:botSchedulerStatus'],
+    ['onProviderAccounts', 'tk:providerAccounts'],
     ['onCodexAccounts', 'tk:codexAccounts'],
     ['onBotChatEvent', 'tk:botChatEvent'],
   ]) {
@@ -2089,7 +2097,7 @@ async function switchingFixture(t, overrides = {}) {
   const originPage = session => Object.assign(new EventEmitter(), {
     session, setWindowOpenHandler() {}, isDestroyed: () => false, isFocused: () => false,
     getURL() { return this.mainFrame.url; },
-    async loadURL(url) { this.mainFrame.url = url; }, setZoomFactor(value) { this.zoom = value; },
+    async loadURL(url) { this.loads = (this.loads ?? 0) + 1; this.mainFrame.url = url; }, setZoomFactor(value) { this.zoom = value; },
     close() { this.closed = true; this.emit('destroyed'); },
   });
   const shell = Object.assign(originPage(new EventEmitter()), {mainFrame: {url: origin}, getZoomFactor: () => 1,
@@ -2125,11 +2133,11 @@ async function switchingFixture(t, overrides = {}) {
       : ses.partition.startsWith('persist:meta-') ? metaFixture() : liveFixture();
     const page = Object.assign(originPage(ses), fixture.page);
     const visibility = [];
-    const view = {fixture, webContents: page, visibility, setBounds(rect) { this.rect = rect; }, setVisible(on) { visibility.push(on); this.visible = on; }};
+    const view = {fixture, webPreferences, webContents: page, visibility, setBounds(rect) { this.rect = rect; }, setVisible(on) { visibility.push(on); this.visible = on; }};
     views.push(view);
     return view;
   }
-  await start({session, WebContentsView, BrowserWindow: function () { return win; },
+  await start({session, WebContentsView, BrowserWindow: function ({webPreferences}) { win.preferences = webPreferences; return win; },
     app: {async whenReady() {}, getPath: () => root, quit() {}},
     dialog: {async showMessageBox(_win, prompt) { prompts.push(prompt); return {response: 0}; }},
     ipcMain: {handle: (name, handler) => handlers[name] = handler},
@@ -2138,6 +2146,126 @@ async function switchingFixture(t, overrides = {}) {
   const layout = platform => ipc('setWhatsAppLayout', {platform, visible: true, bounds: {x: 2, y: 1, width: 400, height: 400}});
   return {root, slotFile, views, events, registrations, prompts, win, ipc, layout};
 }
+
+test('resident slots keep their original page, composer and chat without reloading', async t => {
+  const {ipc, layout, views} = await switchingFixture(t);
+  await layout('whatsapp');
+  const first = await ipc('refreshSync');
+  await views[0].fixture.peek();
+  views[0].fixture.input('保留草稿');
+  const second = await ipc('addSlot');
+  assert.equal(second.activeChat, null);
+  assert.equal(views[0].visible, false);
+  for (const slot of ['primary', second.slot, 'primary']) {
+    const switched = ipc('switchSlot', slot);
+    assert.equal(ipc('getStatus').slot, slot);
+    const status = await switched;
+    assert.equal(status.activeChat?.peerJid, slot === 'primary' ? first.activeChat.peerJid : undefined);
+    if (status.activeChat) assert.equal(status.activeChat.switchSeq, status.switchSeq);
+  }
+  assert.equal(views[0].fixture.box.textContent, '保留草稿');
+  assert.deepEqual(views.map(v => [v.webContents.loads, !!v.webContents.closed, v.visible]), [[1, false, true], [1, false, false]]);
+});
+
+test('resident platform switch does not wait for session or account I/O and rechecks revoked bindings after 30 s', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: 100000});
+  const gate = Promise.withResolvers();
+  const requests = [];
+  let delayed = false;
+  const {ipc, layout, views} = await switchingFixture(t, {
+    fetch(url) {
+      requests.push(url);
+      if (delayed && url.endsWith('/api/session')) return gate.promise;
+      if (delayed && url.endsWith('accounts?platform=whatsapp')) {
+        return Response.json({accounts: [{...account, status: 'disabled'}]});
+      }
+    },
+  });
+  await layout('whatsapp');
+  await ipc('refreshSync');
+  await ipc('switchPlatform', 'zalo');
+  requests.length = 0;
+  t.mock.timers.tick(29999);
+  await ipc('switchPlatform', 'whatsapp');
+  assert.deepEqual(requests, []);
+  await ipc('switchPlatform', 'zalo');
+  t.mock.timers.tick(1);
+  delayed = true;
+  const switched = ipc('switchPlatform', 'whatsapp');
+  assert.equal(views[0].visible, true);
+  assert.equal(views[1].visible, false);
+  assert.equal((await switched).platform, 'whatsapp');
+  await flushMeta();
+  assert.ok(requests.some(url => url.endsWith('/api/session')));
+  gate.resolve(Response.json(signedIn));
+  await flushMeta();
+  assert.ok(requests.some(url => url.endsWith('accounts?platform=whatsapp')));
+  assert.equal(ipc('getStatus').waState, 'idle');
+  assert.deepEqual(ipc('getStatus').liveViews, []);
+  assert.ok(views.every(v => v.webContents.closed));
+});
+
+test('LRU skips pending sends and evicts the oldest idle background slot', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: 100000});
+  const {ipc, layout, views} = await switchingFixture(t, {config: {maxLiveViews: 3}});
+  await ipc('switchPlatform', 'zalo');
+  await layout('zalo');
+  const f = views[0].fixture;
+  await f.peek();
+  f.type('请报价');
+  assert.ok(f.event('keydown'));
+  assert.equal(await f.run('hasOutgoing'), true);
+  t.mock.timers.tick(1);
+  const second = await ipc('addSlot');
+  t.mock.timers.tick(1);
+  const third = await ipc('addSlot');
+  t.mock.timers.tick(1);
+  await ipc('switchSlot', second.slot);
+  t.mock.timers.tick(1);
+  await ipc('addSlot');
+  await flushMeta();
+  assert.deepEqual(views.map(v => !!v.webContents.closed), [false, false, true, false]);
+  assert.equal(ipc('getStatus').liveViews.length, 3);
+  assert.ok(!ipc('getStatus').liveViews.some(v => v.slot === third.slot));
+  assert.equal(await f.run('hasOutgoing'), true);
+});
+
+test('when every eviction candidate has outgoing work the live limit stays soft', async t => {
+  const {ipc, layout, views} = await switchingFixture(t, {config: {maxLiveViews: 1}});
+  await ipc('switchPlatform', 'zalo');
+  await layout('zalo');
+  const f = views[0].fixture;
+  await f.peek();
+  f.type('待发送');
+  assert.ok(f.event('keydown'));
+  await ipc('addSlot');
+  await flushMeta();
+  assert.equal(ipc('getStatus').liveViews.length, 2);
+  assert.ok(views.every(view => !view.webContents.closed));
+  assert.equal(await f.run('hasOutgoing'), true);
+  await ipc('switchSlot', 'primary');
+  await flushMeta();
+  assert.equal(ipc('getStatus').liveViews.length, 1);
+  assert.ok(views[0].visible);
+  assert.ok(views[1].webContents.closed);
+});
+
+test('liveViews broadcasts hidden load progress and only chat views disable background throttling', async t => {
+  const {ipc, layout, views, events, win} = await switchingFixture(t);
+  await layout('whatsapp');
+  assert.equal(win.preferences.backgroundThrottling, undefined);
+  assert.equal(securePreferences.backgroundThrottling, undefined);
+  assert.deepEqual(views[0].webPreferences, {...securePreferences, backgroundThrottling: false, session: views[0].webContents.session});
+  await ipc('switchPlatform', 'zalo');
+  await ipc('refreshSync');
+  views[0].webContents.emit('did-finish-load');
+  const status = events.filter(([channel]) => channel === 'tk:status').at(-1)[1];
+  assert.deepEqual(status.liveViews, [
+    {platform: 'whatsapp', slot: 'primary', waState: 'loading', warm: true, active: false, waJid: '', accountName: ''},
+    {platform: 'zalo', slot: 'primary', waState: 'ready', warm: true, active: true, waJid: status.waJid, accountName: 'Minh'},
+  ]);
+  assert.deepEqual(ipc('getStatus').liveViews, status.liveViews);
+});
 
 test('desktop lazily retains both platforms, scopes slots and checks inactive Zalo sends on close', async t => {
   const {root, slotFile, views, events, registrations, prompts, win, ipc, layout} = await switchingFixture(t);
@@ -2196,14 +2324,16 @@ test('desktop lazily retains both platforms, scopes slots and checks inactive Za
   assert.equal(zalo.fixture.blur, 3);
   const another = await ipc('addSlot');
   assert.equal(another.slots.length, 2);
-  assert.equal(zalo.webContents.closed, true);
+  assert.equal(zalo.webContents.closed, undefined);
+  assert.equal(zalo.visible, false);
   assert.deepEqual(JSON.parse(readFileSync(join(root, ownerDir, 'zalo-slots.json'), 'utf8')), ['primary', another.slot]);
   assert.equal(readFileSync(slotFile, 'utf8'), '["primary"]');
   const next = views[2].fixture;
   await next.peek();
   next.type('请报价');
   next.event('keydown');
-  await assert.rejects(ipc('switchSlot', 'primary'), /消息待处理/);
+  assert.equal((await ipc('switchSlot', 'primary')).slot, 'primary');
+  assert.equal(await next.run('hasOutgoing'), true);
   await ipc('switchPlatform', 'whatsapp');
   win.emit('close', {preventDefault() {}});
   await new Promise(resolve => setImmediate(resolve));
@@ -2274,7 +2404,7 @@ test('slot switching cannot discard the queue when the page status check fails',
   f.enter();
   const read = f.page.mainFrame.executeJavaScript;
   f.page.mainFrame.executeJavaScript = async () => { throw new Error('frame not ready'); };
-  await assert.rejects(ipc('switchSlot', 'primary'), /消息待处理|正在加载/);
+  assert.equal((await ipc('switchSlot', 'primary')).slot, 'primary');
   f.page.mainFrame.executeJavaScript = read;
   assert.equal(await runWhatsApp(f.page, 'hasOutgoing'), true);
 });
@@ -2292,9 +2422,10 @@ test('the desktop heartbeat transfers the live preview to an authorized send wit
   assert.equal(f.enter(), true);
   assert.equal(f.box.textContent, '');
   await advance(150);
-  await assert.rejects(ipc('switchSlot', 'primary'), /消息待处理/);
-  await assert.rejects(ipc('addSlot'), /消息待处理/);
-  assert.equal((await ipc('getStatus')).slots.length, 1);
+  assert.equal((await ipc('switchSlot', 'primary')).slot, 'primary');
+  const another = await ipc('addSlot');
+  assert.equal(another.slots.length, 2);
+  assert.equal((await ipc('switchSlot', 'primary')).slot, 'primary');
   f.closeWindow();
   await advance(0);
   assert.equal(f.prompts.length, 1);
@@ -3236,6 +3367,7 @@ test('Meta main process isolates slot files, remembers safe pages, tracks naviga
   const child = Object.assign(new EventEmitter(), {webContents: contents({}), isDestroyed: () => false,
     destroy() { this.closed = true; this.emit('closed'); }});
   page.emit('did-create-window', child);
+  const original = {page, fixture, view};
   const metaSlot = (await ipc('addSlot')).slot;
   assert.ok(child.closed);
   assert.deepEqual(read('meta-slots.json'), ['primary', metaSlot]);
@@ -3243,11 +3375,14 @@ test('Meta main process isolates slot files, remembers safe pages, tracks naviga
   assert.equal((await ipc('switchPlatform', 'whatsapp')).slot, waSlot);
   assert.equal((await ipc('switchPlatform', 'meta')).slot, metaSlot);
   await ipc('switchSlot', 'primary');
-  assert.equal(page.loaded, url);
-  await fixture.peek();
-  fixture.box.innerText = '待发送';
-  assert.ok(fixture.event('keydown'));
-  await assert.rejects(ipc('switchSlot', metaSlot), /消息待处理/);
+  assert.equal(original.view.visible, true);
+  assert.equal(original.page.loaded, metaEntryUrl);
+  assert.equal(read('meta-last-urls.json').primary, url);
+  await original.fixture.peek();
+  original.fixture.box.innerText = '待发送';
+  assert.ok(original.fixture.event('keydown'));
+  assert.equal((await ipc('switchSlot', metaSlot)).slot, metaSlot);
+  assert.equal(await original.fixture.run('hasOutgoing'), true);
   assert.equal(ipc('getStatus').platform, 'meta');
   await ipc('switchPlatform', 'whatsapp');
   win.emit('close', {preventDefault() {}});
@@ -3384,6 +3519,115 @@ test('large SHA-256 yields to the event loop between chunks', async () => {
   setImmediate(() => { resumed = true; });
   assert.equal(await mediaHash(bytes), createHash('sha256').update(bytes).digest('hex'));
   assert.equal(resumed, true);
+});
+
+test('automatic prewarm staggers bound slots, honors the cap and lets a click jump the queue', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const {root, ipc, views, layout} = await switchingFixture(t, {
+    config: {autoPrewarmBoundSlots: true, maxPrewarmViews: 2},
+  });
+  const dir = join(root, ownerDir);
+  mkdirSync(dir, {recursive: true});
+  const secondary = '11111111-2222-3333-4444-555555555555';
+  writeFileSync(join(dir, 'slots.json'), JSON.stringify(['primary', secondary]));
+  for (const name of ['whatsapp-' + secondary, 'zalo-primary', 'meta-primary']) {
+    writeFileSync(join(dir, name + '.account'), account.id);
+  }
+  await layout('whatsapp');
+  const advance = async ms => { t.mock.timers.tick(ms); await flushMeta(); };
+  await advance(1799);
+  assert.equal(views.length, 1);
+  await advance(1);
+  assert.equal(views.length, 2);
+  assert.equal(views[1].webContents.session.partition, scopedPartitionForSlot(owner, secondary));
+  assert.equal(ipc('getStatus').liveViews[1].warm, false);
+  views[1].webContents.emit('did-finish-load');
+  assert.equal(ipc('getStatus').liveViews[1].warm, true);
+  await advance(1799);
+  assert.equal(views.length, 2);
+  await advance(1);
+  assert.equal(views.length, 3);
+  await advance(3600);
+  assert.equal(views.length, 3);
+  assert.ok(views[0].visible);
+  assert.equal((await ipc('switchSlot', secondary)).slot, secondary);
+  assert.equal((await ipc('switchPlatform', 'meta')).platform, 'meta');
+  assert.equal(views.length, 4);
+  await advance(3600);
+  assert.equal(views.length, 4);
+  assert.equal((await ipc('switchPlatform', 'whatsapp')).slot, secondary);
+});
+
+test('explicit empty prewarm list stays idle with bound files on disk', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const {root, layout, views} = await switchingFixture(t, {config: {prewarmPlatforms: []}});
+  await layout('whatsapp');
+  writeFileSync(join(root, ownerDir, 'zalo-primary.account'), account.id);
+  t.mock.timers.tick(60000);
+  await flushMeta();
+  assert.equal(views.length, 1);
+});
+
+test('a queued cold open cannot take focus back from a later resident switch', async t => {
+  const gate = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const {ipc, layout, views, root} = await switchingFixture(t, {
+    fetch(url) {
+      if (url.endsWith('accounts?platform=meta')) {
+        started.resolve();
+        return gate.promise;
+      }
+    },
+  });
+  await layout('whatsapp');
+  await ipc('switchPlatform', 'zalo');
+  writeFileSync(join(root, ownerDir, 'meta-primary.account'), account.id);
+  const cold = ipc('switchPlatform', 'meta');
+  await started.promise;
+  const warm = ipc('switchPlatform', 'whatsapp');
+  const immediatelyVisible = views[0].visible;
+  gate.resolve(Response.json({accounts: [account]}));
+  await Promise.all([warm, cold]);
+  assert.equal(immediatelyVisible, true);
+  assert.equal(ipc('getStatus').platform, 'whatsapp');
+  assert.deepEqual(views.map(view => view.visible), [true, false, false]);
+});
+
+test('expired background authorization resets every slot on 401, even after switching away', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: 100000});
+  const gate = Promise.withResolvers();
+  let expired = false;
+  const {ipc, layout, views} = await switchingFixture(t, {
+    fetch(url) {
+      if (expired && url.endsWith('accounts?platform=whatsapp')) return gate.promise;
+    },
+  });
+  await layout('whatsapp');
+  await ipc('refreshSync');
+  const next = await ipc('addSlot');
+  t.mock.timers.tick(30001);
+  expired = true;
+  await ipc('switchSlot', 'primary');
+  await flushMeta();
+  await ipc('switchSlot', next.slot);
+  gate.resolve(Response.json({}, {status: 401}));
+  await flushMeta();
+  assert.equal(ipc('getStatus').waState, 'idle');
+  assert.ok(views.every(view => view.webContents.closed));
+});
+
+test('crashed slot retry recreates only that page and leaves another resident slot intact', async t => {
+  const {ipc, layout, views} = await switchingFixture(t);
+  await layout('whatsapp');
+  const next = await ipc('addSlot');
+  views[1].webContents.emit('render-process-gone');
+  assert.equal(ipc('getStatus').waState, 'error');
+  assert.equal((await ipc('refreshSync')).slot, next.slot);
+  assert.equal(views.length, 3);
+  assert.ok(views[1].webContents.closed);
+  await ipc('switchSlot', 'primary');
+  assert.equal(views[0].webContents.loads, 1);
+  assert.ok(views[0].visible);
 });
 
 test('delayed prewarm shares creation with a click, never activates itself and rejects foreign bindings', async t => {
@@ -3770,7 +4014,10 @@ function fakeBot(root, mode = 'ok', extra = {}) {
       assert.match(input, /Widget/);
       assert.doesNotMatch(input + JSON.stringify(process.env), /LEASE_SECRET|COOKIE_SECRET|BANK_SECRET/);
     } else if (mode === 'crm') {
-      assert.deepEqual(schema.required, ['tagSuggestions', 'profileHints', 'stageHint', 'followupDraft']);
+      assert.deepEqual(schema.required, ['tagSuggestions', 'profileHints', 'stageHint', 'followupDraft', 'tierHint', 'customerNameHint']);
+      assert.deepEqual(schema.properties.tierHint.anyOf[1].properties.tier.enum, ['A', 'B', 'C']);
+      assert.equal(schema.properties.customerNameHint.$ref, '#/$defs/hint');
+      assert.match(input, /customerNameHint/);
       assert.match(input, /importer/);
       assert.doesNotMatch(input + JSON.stringify(process.env), /LEASE_SECRET|a{64}|COOKIE_SECRET/);
     } else {

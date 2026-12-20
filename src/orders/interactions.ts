@@ -2,8 +2,8 @@ import {companyTemplatesFor} from '../company-templates.ts';
 import {emptyBank} from '../documents.ts';
 import type {BankInfo, CompanyProfile, Data, Quote} from '../domain.ts';
 
-export function availableOrderTemplates(data: Data, company: CompanyProfile, role: 'admin' | 'member') {
-  return companyTemplatesFor(data, company.id).filter(t => !t.disabled && (role === 'admin' || t.id === company.defaultTemplateId));
+export function availableOrderTemplates(data: Data, company: CompanyProfile, _role?: 'admin' | 'member') {
+  return companyTemplatesFor(data, company.id).filter(t => !t.disabled);
 }
 
 export function restoreAt<T extends {id: string}>(items: T[], item: T, index: number) {

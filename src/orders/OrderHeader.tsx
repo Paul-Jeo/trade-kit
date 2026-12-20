@@ -1,7 +1,6 @@
 import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {Link} from 'react-router-dom';
 import {Copy, LinkSimple} from '@phosphor-icons/react';
-import {useSession} from '../shared/Accounts';
 import {orderCompany} from '../companies';
 import {companyTemplatesFor} from '../company-templates';
 import {documentTemplate, orderPath, refreshOrderTemplates, setOrderTemplate} from '../documents';
@@ -105,7 +104,6 @@ export function OrderHeader({q, children}: {q: Quote; children?: ReactNode}) {
 
 export function OrderTemplatePicker({q, doc}: {q: Quote; doc?: DocType}) {
   const {data, updateQuote, notify} = useStore();
-  const {user} = useSession();
   const company = orderCompany(data, q);
   const active = company ? companyTemplatesFor(data, company.id).filter(t => !t.disabled) : [];
   const saved = documentTemplate(q, doc);
@@ -123,21 +121,30 @@ export function OrderTemplatePicker({q, doc}: {q: Quote; doc?: DocType}) {
     updateQuote(q.id, order => setOrderTemplate(order, next, doc));
     if (!doc && hasOverrides) notify('已换整套模板，单独换过的单据也一起换回整套。');
   }
-  if (user.role !== 'admin') return <p className="order-note">这张订单用的模板：{saved?.name ?? '原来的样子'}</p>;
-  const onlyTemplate = active[0];
-  // With one template, turning off an override or switching an old snapshot needs only a button.
-  const showSelector = active.length !== 1 || canRefresh;
-  const canSwitch = !showSelector && saved?.id !== onlyTemplate.id;
-  const canClearOverride = !showSelector && !!override;
-  if (!showSelector && !canSwitch && !canClearOverride && !pending) return null;
+  const onlyTemplate = active.length === 1 ? active[0] : undefined;
+  const hasMultiple = active.length > 1;
+  const canSwitch = !hasMultiple && !!onlyTemplate && saved?.id !== onlyTemplate.id;
+  const canClearOverride = !hasMultiple && !!override;
   return <div className="order-template-picker">
-    {canSwitch && <Btn quiet onClick={() => choose(onlyTemplate.id)}>使用{onlyTemplate.name}模板</Btn>}
-    {canClearOverride && <Btn quiet onClick={() => choose('')}>沿用整套模板</Btn>}
-    {showSelector && <Select label={doc ? '单独换这份单据的样子' : '这张订单用的模板'} value={shown?.id ?? ''} onChange={choose}>
-      {doc ? <option value="">沿用整套{saved && !override ? `（${saved.name}）` : ''}</option> : !saved && <option value="" disabled>原来的样子</option>}
-      {shown && !active.some(t => t.id === shown.id) && <option value={shown.id} disabled>{shown.name}（已停用）</option>}
-      {active.map(t => <option key={t.id} value={t.id}>{shown?.id === t.id ? saved!.name : t.name}</option>)}
-    </Select>}
+    {hasMultiple ? <>
+      <Select label={doc ? '单独换这份单据的模板' : '订单模板'} value={shown?.id ?? ''} onChange={choose}>
+        {doc ? <option value="">沿用整套{saved && !override ? `（${saved.name}）` : ''}</option> : !saved && <option value="" disabled>原来的样子</option>}
+        {shown && !active.some(t => t.id === shown.id) && <option value={shown.id} disabled>{shown.name}（已停用）</option>}
+        {active.map(t => <option key={t.id} value={t.id}>{shown?.id === t.id ? saved!.name : t.name}</option>)}
+      </Select>
+      <div className="row-actions">
+        <Link className="btn quiet" to="/orders/templates">管理 / 添加更多模板</Link>
+      </div>
+    </> : <div className="row-actions">
+      <span className="muted">
+        {doc ? '当前单据模板：' : '当前订单模板：'}
+        <strong>{saved?.name ?? '原来的样子'}</strong>
+        {doc && !override && saved ? '（沿用整套）' : ''}
+      </span>
+      {canSwitch && onlyTemplate && <Btn quiet onClick={() => choose(onlyTemplate.id)}>使用{onlyTemplate.name}模板</Btn>}
+      {canClearOverride && <Btn quiet onClick={() => choose('')}>沿用整套模板</Btn>}
+      <Link className="btn quiet" to="/orders/templates">去模板管理添加/切换更多模板</Link>
+    </div>}
     {canRefresh && <div className="row-actions">
       <Badge>模板有更新</Badge>
       <Btn quiet onClick={() => {

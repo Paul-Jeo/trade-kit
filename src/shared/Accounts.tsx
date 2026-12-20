@@ -1,9 +1,11 @@
 import {createContext, useContext, useEffect, useState, type ReactNode} from 'react';
+import {Trash} from '@phosphor-icons/react';
 import {accountRequest, type Session, type User} from './account-client';
 import {draftOwnerKey} from '../persistence';
 import {BrandMark} from './BrandMark';
 import {SettingsBand, SettingsHeader} from './SettingsFrame';
-import {Badge, Btn, preventImeSubmit} from './ui';
+import {useStore} from './store-context';
+import {Badge, Btn, Modal, preventImeSubmit} from './ui';
 import {readableError} from './ui-errors';
 
 // openAccess: the workspace runs without accounts, so login, members and sign-out are hidden.
@@ -132,8 +134,12 @@ export function AccountGate({children}: {children: ReactNode}) {
   );
 }
 
+type MemberRecord = User & {createdAt: string; hasBusinessData?: boolean};
+
 export function Members() {
-  const [members, setMembers] = useState<(User & {createdAt: string})[]>([]);
+  const {user} = useSession();
+  const {notify} = useStore();
+  const [members, setMembers] = useState<MemberRecord[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
   const [name, setName] = useState('');
@@ -141,10 +147,14 @@ export function Members() {
   const [role, setRole] = useState<User['role']>('member');
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [hoveredDeleteId, setHoveredDeleteId] = useState('');
+  const [removing, setRemoving] = useState<MemberRecord | null>(null);
+  const [removeBusy, setRemoveBusy] = useState(false);
+  const [removeError, setRemoveError] = useState('');
 
   useEffect(() => {
     let active = true;
-    void accountRequest<{members?: typeof members}>('/api/members')
+    void accountRequest<{members?: MemberRecord[]}>('/api/members')
       .then(r => { if (active) { setMembers(Array.isArray(r.members) ? r.members : []); setError(''); setLoaded(true); } })
       .catch(e => { if (active) { setError(e.message); setLoaded(true); } });
     return () => { active = false; };
@@ -163,6 +173,43 @@ export function Members() {
       setError(e instanceof Error ? e.message : '添加失败');
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function confirmRemove() {
+    if (!removing || removeBusy) return;
+    setRemoveBusy(true);
+    setRemoveError('');
+    try {
+      const response = await fetch(`/api/members/${encodeURIComponent(removing.id)}`, {
+        method: 'DELETE',
+        headers: {'Content-Type': 'application/json'},
+        body: '{}',
+        redirect: 'error',
+      });
+      const payload = await response.json().catch(() => ({})) as {
+        ok?: boolean;
+        mode?: 'deleted' | 'deactivated';
+        transferredAccounts?: number;
+        error?: string;
+      };
+      if (!response.ok) throw new Error(payload.error || '删除成员失败，请稍后重试。');
+      const removedName = removing.name;
+      setRemoving(null);
+      setRemoveError('');
+      setAttempt(x => x + 1);
+      if (payload.mode === 'deactivated') {
+        const suffix = payload.transferredAccounts
+          ? `，已停用并将 ${payload.transferredAccounts} 个聊天账号移交当前管理员`
+          : '，历史数据已保留';
+        notify(`已移除成员「${removedName}」并注销登录权限${suffix}。`);
+      } else {
+        notify(`已删除成员「${removedName}」。`);
+      }
+    } catch (e) {
+      setRemoveError(e instanceof Error ? e.message : '删除成员失败，请稍后重试。');
+    } finally {
+      setRemoveBusy(false);
     }
   }
 
@@ -198,6 +245,25 @@ export function Members() {
                     </div>
                   </div>
                 </div>
+                {m.id !== user.id && (
+                  <div className="row-actions">
+                    <button
+                      type="button"
+                      className={`btn quiet${hoveredDeleteId === m.id ? ' is-danger-text' : ''}`}
+                      onMouseEnter={() => setHoveredDeleteId(m.id)}
+                      onMouseLeave={() => setHoveredDeleteId(current => current === m.id ? '' : current)}
+                      onFocus={() => setHoveredDeleteId(m.id)}
+                      onBlur={() => setHoveredDeleteId(current => current === m.id ? '' : current)}
+                      onClick={() => {
+                        setRemoveError('');
+                        setRemoving(m);
+                      }}
+                    >
+                      <Trash size={14} aria-hidden="true"/>
+                      <span>删除</span>
+                    </button>
+                  </div>
+                )}
               </li>
             ))}
           </ul>
@@ -206,7 +272,7 @@ export function Members() {
         )}
       </SettingsBand>
 
-      <SettingsBand title="添加成员" help="密码由管理员设置（至少 10 位）。当前不提供成员删除或密码找回。">
+      <SettingsBand title="添加成员" help="密码由管理员设置（至少 10 位）。当前不提供密码找回。">
         <form onKeyDown={preventImeSubmit} onSubmit={add} className="st-band-body">
           <div className="form-grid two">
             <label className="form-field">
@@ -250,6 +316,43 @@ export function Members() {
           </div>
         </form>
       </SettingsBand>
+
+      {removing && (
+        <Modal
+          title={removing.hasBusinessData ? '移除成员并保留历史数据' : '删除成员'}
+          onClose={() => {
+            if (removeBusy) return;
+            setRemoving(null);
+            setRemoveError('');
+          }}
+          closeDisabled={removeBusy}
+        >
+          <p>
+            {removing.hasBusinessData
+              ? `成员「${removing.name}」名下已有聊天账号或历史记录。确认移除后将立即注销其登录权限，并将相关聊天账号停用后移交管理员以完整保留历史客户与聊天数据。`
+              : `确定删除成员「${removing.name}」？删除后该账号立即无法登录。`}
+          </p>
+          {removeError && (
+            <div role="alert" className="validation">
+              {readableError(removeError, '删除成员失败，请稍后重试。')}
+            </div>
+          )}
+          <div className="row-actions">
+            <Btn
+              disabled={removeBusy}
+              onClick={() => {
+                setRemoving(null);
+                setRemoveError('');
+              }}
+            >
+              取消
+            </Btn>
+            <Btn danger disabled={removeBusy} onClick={() => void confirmRemove()}>
+              {removeBusy ? '正在处理…' : removing.hasBusinessData ? '确认移除' : '确认删除'}
+            </Btn>
+          </div>
+        </Modal>
+      )}
     </section>
   );
 }

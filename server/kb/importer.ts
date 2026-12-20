@@ -2,16 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { dirname, extname, join, parse } from "node:path/posix";
 import {
   KB_FORBIDDEN_PATH_PATTERN,
-  KB_RESTRICTED_PATH_PATTERN,
   type KbAsset, type KbAssetDiffOp, type KbConflictWarning, type KbEntry, type KbImportDiff, type KbImportFileMeta,
   type KbImportPreviewRequest, type KbQuoteRow,
 } from "../../src/kb-types.ts";
 import { mapHeaders, parseOffice, quoteValues, readTables } from "./table-parser.ts";
 
 export function assetPolicy(text: string): KbAsset["sendPolicy"] {
-  if (KB_FORBIDDEN_PATH_PATTERN.test(text)) return "forbidden";
-  if (KB_RESTRICTED_PATH_PATTERN.test(text)) return "restricted";
-  return "allow";
+  return KB_FORBIDDEN_PATH_PATTERN.test(text) ? "forbidden" : "allow";
 }
 
 export const quoteKey = (q: Pick<KbQuoteRow, "brand" | "model" | "spec" | "category" | "unit">) =>
@@ -103,7 +100,7 @@ export async function compileImport(input: KbImportPreviewRequest,
       const opId = pending?.opId ?? randomUUID();
       ops.push(opId);
       const policies = [assetPolicy(relativePath), assetPolicy(item.relativePath), item.sendPolicy, existing?.sendPolicy, pending?.sendPolicy];
-      const sendPolicy = policies.includes("forbidden") ? "forbidden" : policies.includes("restricted") ? "restricted" : "allow";
+      const sendPolicy = policies.includes("forbidden") ? "forbidden" : "allow";
       if (pending) {
         if (kind === "document") Object.assign(pending, item);
         pending.sendPolicy = sendPolicy;

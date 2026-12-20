@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createReadStream, existsSync, lstatSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { normalizeBotEffort } from '../src/bot-desktop-bridge.ts';
 import { botDirectory, botPartitionKey, botPath } from './boundaries.mjs';
@@ -39,7 +39,10 @@ export async function resolveInteractiveBotCli(signal) {
       '@openai', 'codex-win32-x64', 'vendor', 'x86_64-pc-windows-msvc', 'bin', 'codex.exe');
     if (existsSync(winBin)) candidates.push(winBin);
   }
-  candidates.push(process.platform === 'win32' ? 'codex.exe' : 'codex');
+  const executable = process.platform === 'win32' ? 'codex.exe' : 'codex';
+  for (const dir of (process.env.PATH || '').split(delimiter)) {
+    if (isAbsolute(dir) && existsSync(join(dir, executable))) candidates.push(join(dir, executable));
+  }
   for (const file of candidates) {
     try {
       const { stdout } = await execFileAsync(file, ['--version'], {
@@ -298,5 +301,70 @@ export class BotAccount {
   ensureIsolatedHome() {
     if (!this.digest && !this.locked && !this.invalid) this.bind();
     return this.home();
+  }
+}
+
+// Keep the legacy device record independent of the account catalogue. Commit changes atomically
+// so a failed safeStorage operation or disk write never replaces the previous configuration.
+export class ProviderStore {
+  constructor(account) {
+    this.account = account;
+    this.file = botPath(account.dir, 'providers.json');
+    this.data = { autoSwitchEnabled: false, providers: {} };
+    if (!existsSync(this.file)) return;
+    try {
+      const stat = lstatSync(this.file);
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4 * 1024 * 1024) throw new Error();
+      const saved = JSON.parse(readFileSync(this.file, 'utf8'));
+      if (!saved?.providers || typeof saved.providers !== 'object' || Array.isArray(saved.providers)) throw new Error();
+      for (const config of Object.values(saved.providers)) {
+        if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error();
+        if (config.accounts !== undefined && !Array.isArray(config.accounts)) throw new Error();
+        if (config.priority !== undefined && !Array.isArray(config.priority)) throw new Error();
+        if (config.pausedAccounts !== undefined && !Array.isArray(config.pausedAccounts)) throw new Error();
+        if (config.labels !== undefined && (!config.labels || typeof config.labels !== 'object' || Array.isArray(config.labels))) throw new Error();
+        if (config.accountCooldowns !== undefined && (!config.accountCooldowns || typeof config.accountCooldowns !== 'object' || Array.isArray(config.accountCooldowns))) throw new Error();
+      }
+      this.data = saved;
+    } catch {
+      this.invalid = true;
+    }
+  }
+
+  change(provider, edit) {
+    if (this.invalid) throw new Error('账号配置文件损坏，请检查后重试');
+    const next = structuredClone(this.data);
+    const config = next.providers[provider] ??= {
+      accounts: [], labels: {}, priority: [], pausedAccounts: [], accountCooldowns: {},
+    };
+    edit(config, next);
+    const temp = botPath(this.account.dir, randomUUID() + '.tmp');
+    try {
+      writeFileSync(temp, JSON.stringify(next), { flag: 'wx', mode: 0o600 });
+      renameSync(temp, botPath(this.account.dir, 'providers.json'));
+      this.data = next;
+    } catch {
+      throw new Error('账号配置未能保存，请检查本机目录');
+    } finally {
+      if (existsSync(temp)) unlinkSync(temp);
+    }
+  }
+
+  encrypt(key) {
+    if (!this.account.secure) throw new Error('安全存储不可用，无法保存 API Key');
+    try {
+      return this.account.storage.encryptString(key).toString('base64');
+    } catch {
+      throw new Error('API Key 加密失败');
+    }
+  }
+
+  decrypt(record) {
+    if (!this.account.secure || !record?.encrypted) throw new Error('安全存储不可用');
+    try {
+      return this.account.storage.decryptString(Buffer.from(record.encrypted, 'base64'));
+    } catch {
+      throw new Error('无法解密，请重新保存 API Key');
+    }
   }
 }

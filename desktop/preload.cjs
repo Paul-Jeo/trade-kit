@@ -1,4 +1,4 @@
-const {contextBridge, ipcRenderer} = require('electron');
+const {contextBridge, ipcRenderer, webUtils} = require('electron');
 
 function listen(channel, callback) {
   const listener = (_event, value) => callback(value);
@@ -7,8 +7,9 @@ function listen(channel, callback) {
 }
 
 if (process.isMainFrame) {
+  const droppedPaths = new Set();
   if (typeof window !== 'undefined') {
-    const reset = () => { void ipcRenderer.invoke('tk:resetSession').catch(() => {}); };
+    const reset = () => { droppedPaths.clear(); void ipcRenderer.invoke('tk:resetSession').catch(() => {}); };
     window.addEventListener('trade-kit-session-expired', reset);
     window.addEventListener('trade-kit-session-changed', reset);
   }
@@ -39,6 +40,35 @@ if (process.isMainFrame) {
       triggerOwnRun: input => ipcRenderer.invoke('tk:botTriggerOwnRun', input),
       getSchedulerStatus: () => ipcRenderer.invoke('tk:botGetSchedulerStatus'),
       setSchedulerPaused: paused => ipcRenderer.invoke('tk:botSetSchedulerPaused', paused),
+      getProviderAccounts: () => ipcRenderer.invoke('tk:botGetProviderAccounts'),
+      refreshProviderAccounts: input => ipcRenderer.invoke('tk:botRefreshProviderAccounts', input),
+      setAutoSwitchEnabled: input => ipcRenderer.invoke('tk:botSetAutoSwitchEnabled', input),
+      selectProviderAccount: input => ipcRenderer.invoke('tk:botSelectProviderAccount', input),
+      reorderProviderAccounts: input => ipcRenderer.invoke('tk:botReorderProviderAccounts', input),
+      togglePauseProviderAccount: input => ipcRenderer.invoke('tk:botTogglePauseProviderAccount', input),
+      startProviderCliLogin: input => ipcRenderer.invoke('tk:botStartProviderCliLogin', input),
+      cancelProviderCliLogin: input => ipcRenderer.invoke('tk:botCancelProviderCliLogin', input),
+      saveProviderApiAccount: input => ipcRenderer.invoke('tk:botSaveProviderApiAccount', input),
+      removeProviderAccount: input => ipcRenderer.invoke('tk:botRemoveProviderAccount', input),
+      renameProviderAccount: input => ipcRenderer.invoke('tk:botRenameProviderAccount', input),
+      updateProviderConfig: input => ipcRenderer.invoke('tk:botUpdateProviderConfig', input),
+      pickChatAttachments: () => ipcRenderer.invoke('tk:botPickChatAttachments'),
+      readChatAttachments: async paths => {
+        if (!Array.isArray(paths) || !paths.length || paths.length > 6 || !paths.every(path => droppedPaths.has(path))) {
+          return {ok: false, attachments: [], error: '请重新拖入最多 6 个本机文件'};
+        }
+        for (const path of paths) droppedPaths.delete(path);
+        return ipcRenderer.invoke('tk:botReadChatAttachments', paths);
+      },
+      getPathForFile: file => {
+        const path = webUtils?.getPathForFile?.(file) || '';
+        if (path) {
+          droppedPaths.delete(path);
+          droppedPaths.add(path);
+          if (droppedPaths.size > 6) droppedPaths.delete(droppedPaths.values().next().value);
+        }
+        return path;
+      },
       getCodexAccounts: () => ipcRenderer.invoke('tk:botGetCodexAccounts'),
       refreshCodexAccounts: () => ipcRenderer.invoke('tk:botRefreshCodexAccounts'),
       startCodexLogin: input => ipcRenderer.invoke('tk:botStartCodexLogin', input),
@@ -57,6 +87,7 @@ if (process.isMainFrame) {
       onStatus: callback => listen('tk:botStatus', callback),
       onSchedulerStatus: callback => listen('tk:botSchedulerStatus', callback),
       onProgress: callback => listen('tk:botProgress', callback),
+      onProviderAccounts: callback => listen('tk:providerAccounts', callback),
       onCodexAccounts: callback => listen('tk:codexAccounts', callback),
       onBotChatEvent: callback => listen('tk:botChatEvent', callback),
     },

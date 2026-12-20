@@ -40,6 +40,8 @@ test('activePrimarySection maps workspace routes to top-level sections', () => {
   assert.equal(activePrimarySection('/chat/thread-1'), 'chat');
   assert.equal(activePrimarySection('/records'), 'orders');
   assert.equal(activePrimarySection('/orders/new'), 'orders');
+  assert.equal(activePrimarySection('/orders/templates'), 'orders');
+  assert.equal(activePrimarySection('/Orders/Templates'), 'orders');
   assert.equal(activePrimarySection('/orders/ord-1/contract'), 'orders');
   assert.equal(activePrimarySection('/customers'), 'customers');
   assert.equal(activePrimarySection('/bots'), 'bots');
@@ -74,6 +76,9 @@ test('primaryNavItems respects feature flags, openAccess, and hides chat, custom
 
   const minimal = primaryNavItems({phase2Enabled: false, phase3Enabled: false, clientMode: false});
   assert.deepEqual(minimal.map(item => item.id), ['overview', 'chat', 'orders', 'bots', 'settings']);
+
+  const noSettings = primaryNavItems({phase2Enabled: true, phase3Enabled: true, clientMode: true, hasSettings: false});
+  assert.deepEqual(noSettings.map(item => item.id), ['overview', 'orders', 'library']);
 });
 
 test('expandable groups and subnav item maps cover chat, orders, library, and settings', () => {
@@ -90,7 +95,8 @@ test('expandable groups and subnav item maps cover chat, orders, library, and se
     {id: 'zalo', label: 'Zalo'},
     {id: 'meta', label: 'Meta Business'},
   ]);
-  assert.deepEqual(orderSubnavItems.map(item => item.to), ['/records', '/orders/new']);
+  assert.deepEqual(orderSubnavItems.map(item => item.to), ['/records', '/orders/new', '/orders/templates']);
+  assert.deepEqual(orderSubnavItems.map(item => item.label), ['全部订单', '新建订单', '模板管理']);
   assert.deepEqual(librarySubnavItems.map(item => item.to), ['/library', '/glossary', '/knowledge']);
   assert.deepEqual(visibleLibrarySubnavItems(false).map(item => item.to), ['/library', '/glossary', '/knowledge']);
   assert.deepEqual(visibleLibrarySubnavItems(true).map(item => item.to), ['/library', '/glossary']);
@@ -169,7 +175,7 @@ test('settingsSections and resolveSettingsSection enforce role, open-access, and
   const adminLocked = settingsSections({isAdmin: true, openAccess: false});
   assert.deepEqual(
     adminLocked.map(item => item.id),
-    ['companies', 'templates', 'members', 'ai-accounts', 'ai-mcp'],
+    ['companies', 'members', 'ai-accounts', 'ai-mcp'],
   );
   assert.equal(resolveSettingsSection('members', {isAdmin: true, openAccess: false}), 'members');
   assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: true, openAccess: false}), 'ai-accounts');
@@ -181,33 +187,33 @@ test('settingsSections and resolveSettingsSection enforce role, open-access, and
   assert.equal(resolveSettingsSection('invalid', {isAdmin: true, openAccess: false}), 'companies');
 
   const adminOpen = settingsSections({isAdmin: true, openAccess: true});
-  assert.deepEqual(adminOpen.map(item => item.id), ['companies', 'templates']);
+  assert.deepEqual(adminOpen.map(item => item.id), ['companies']);
   assert.equal(resolveSettingsSection('members', {isAdmin: true, openAccess: true}), 'companies');
   assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: true, openAccess: true}), 'companies');
   assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: true, openAccess: true}), 'companies');
 
   const memberLocked = settingsSections({isAdmin: false, openAccess: false});
-  assert.deepEqual(memberLocked.map(item => item.id), ['templates', 'ai-accounts', 'ai-mcp']);
-  assert.equal(resolveSettingsSection('companies', {isAdmin: false, openAccess: false}), 'templates');
-  assert.equal(resolveSettingsSection('members', {isAdmin: false, openAccess: false}), 'templates');
+  assert.deepEqual(memberLocked.map(item => item.id), ['ai-accounts', 'ai-mcp']);
+  assert.equal(resolveSettingsSection('companies', {isAdmin: false, openAccess: false}), 'ai-accounts');
+  assert.equal(resolveSettingsSection('members', {isAdmin: false, openAccess: false}), 'ai-accounts');
   assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: false, openAccess: false}), 'ai-accounts');
   assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: false, openAccess: false}), 'ai-mcp');
   assert.equal(resolveSettingsSection('ai-personal', {isAdmin: false, openAccess: false}), 'ai-accounts');
 
   const memberOpen = settingsSections({isAdmin: false, openAccess: true});
-  assert.deepEqual(memberOpen.map(item => item.id), ['templates']);
-  assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: false, openAccess: true}), 'templates');
-  assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: false, openAccess: true}), 'templates');
+  assert.deepEqual(memberOpen.map(item => item.id), []);
+  assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: false, openAccess: true}), null);
+  assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: false, openAccess: true}), null);
 
   const adminPresenting = settingsSections({isAdmin: true, openAccess: false, clientMode: true});
-  assert.deepEqual(adminPresenting.map(item => item.id), ['companies', 'templates', 'members']);
+  assert.deepEqual(adminPresenting.map(item => item.id), ['companies', 'members']);
   assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: true, openAccess: false, clientMode: true}), 'companies');
   assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: true, openAccess: false, clientMode: true}), 'companies');
 
   const memberPresenting = settingsSections({isAdmin: false, openAccess: false, clientMode: true});
-  assert.deepEqual(memberPresenting.map(item => item.id), ['templates']);
-  assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: false, openAccess: false, clientMode: true}), 'templates');
-  assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: false, openAccess: false, clientMode: true}), 'templates');
+  assert.deepEqual(memberPresenting.map(item => item.id), []);
+  assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: false, openAccess: false, clientMode: true}), null);
+  assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: false, openAccess: false, clientMode: true}), null);
 
   assert.equal(settingsPath('ai-accounts'), '/settings?section=ai-accounts');
   assert.equal(settingsPath('ai-mcp'), '/settings?section=ai-mcp');

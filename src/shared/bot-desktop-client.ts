@@ -4,8 +4,10 @@ import {
   idleBotSchedulerStatus,
   idleCodexAccountsState,
   idleMcpServersState,
+  idleProviderAccountsState,
   normalizeBotEffort,
   type BotBuiltinMcpDescriptor,
+  type BotChatAttachmentInput,
   type BotChatTurnEvent,
   type BotChatTurnInput,
   type BotChatTurnResult,
@@ -17,8 +19,11 @@ import {
   type BotDesktopSchedulerStatus,
   type BotDesktopStatus,
   type BotProgressEvent,
+  type BotProviderAccountsState,
+  type BotProviderId,
   type BotReasoningEffort,
   type BotRunPhase,
+  type BotSaveProviderApiAccountInput,
   type BotSmokeTestInput,
   type BotSmokeTestResult,
   type McpServerInput,
@@ -189,6 +194,15 @@ function hasCodexAccountsBridge(bridge: BotDesktopBridge | null): boolean {
   );
 }
 
+function hasProviderAccountsBridge(bridge: BotDesktopBridge | null): boolean {
+  if (!bridge) return false;
+  return (
+    typeof bridge.getProviderAccounts === 'function' &&
+    typeof bridge.refreshProviderAccounts === 'function' &&
+    typeof bridge.selectProviderAccount === 'function'
+  );
+}
+
 function hasMcpBridge(bridge: BotDesktopBridge | null): boolean {
   if (!bridge) return false;
   return (
@@ -266,6 +280,7 @@ export type BotBusyAction =
   | 'trigger'
   | 'pause'
   | 'codex_accounts'
+  | 'provider_accounts'
   | 'mcp';
 
 export type BotSettingsSurfaceMode = 'loading' | 'web_degraded' | 'desktop_error' | 'desktop_ready';
@@ -274,6 +289,7 @@ export interface BotDesktopClientState {
   bridgePresent: boolean;
   schedulerSupported: boolean;
   codexAccountsSupported: boolean;
+  providerAccountsSupported: boolean;
   mcpSupported: boolean;
   botChatSupported: boolean;
   initialized: boolean;
@@ -281,6 +297,7 @@ export interface BotDesktopClientState {
   status: BotDesktopStatus;
   scheduler: BotDesktopSchedulerStatus;
   codexAccounts: BotCodexAccountsState;
+  providerAccounts: BotProviderAccountsState;
   mcpServers: McpServersState;
   progress: BotProgressEvent | null;
   lastSmokeResult: BotSmokeTestResult | null;
@@ -321,9 +338,27 @@ export interface BotDesktopClient {
     kind: 'crm_daily' | 'order_prefill';
     threadId?: string;
     companyId?: string;
+    autoSyncUnbound?: boolean;
+    automationId?: string;
   }): Promise<{ok: boolean; runId?: string; deduplicated?: boolean; error?: string}>;
   getSchedulerStatus(): Promise<BotDesktopSchedulerStatus>;
   setSchedulerPaused(paused: boolean): Promise<BotDesktopSchedulerStatus>;
+  // Orca-aligned Multi-Provider Accounts (7 providers)
+  getProviderAccounts(): Promise<BotProviderAccountsState>;
+  refreshProviderAccounts(input?: {provider?: BotProviderId}): Promise<BotProviderAccountsState>;
+  setAutoSwitchEnabled(enabled: boolean): Promise<BotProviderAccountsState>;
+  selectProviderAccount(input: {provider: BotProviderId; accountId: string}): Promise<BotProviderAccountsState>;
+  reorderProviderAccounts(input: {provider: BotProviderId; accountIds: string[]}): Promise<BotProviderAccountsState>;
+  togglePauseProviderAccount(input: {provider: BotProviderId; accountId: string; paused: boolean}): Promise<BotProviderAccountsState>;
+  startProviderCliLogin(input: {provider: BotProviderId; accountId?: string; createNew?: boolean; label?: string}): Promise<BotProviderAccountsState>;
+  cancelProviderCliLogin(input?: {provider?: BotProviderId}): Promise<BotProviderAccountsState>;
+  saveProviderApiAccount(input: BotSaveProviderApiAccountInput): Promise<BotProviderAccountsState>;
+  removeProviderAccount(input: {provider: BotProviderId; accountId: string}): Promise<BotProviderAccountsState>;
+  renameProviderAccount(input: {provider: BotProviderId; accountId: string; label: string}): Promise<BotProviderAccountsState>;
+  updateProviderConfig(input: {provider: BotProviderId; site?: 'bigmodel' | 'zai' | 'cn' | 'intl' | 'custom'; baseUrl?: string; defaultModelId?: string}): Promise<BotProviderAccountsState>;
+  getPathForFile(file: File): string;
+  readChatAttachments(paths: string[]): Promise<{ok: boolean; attachments: BotChatAttachmentInput[]; error?: string}>;
+  pickChatAttachments(): Promise<{ok: boolean; attachments: BotChatAttachmentInput[]; error?: string}>;
   // Orca-aligned Codex Provider Accounts
   getCodexAccounts(): Promise<BotCodexAccountsState>;
   refreshCodexAccounts(): Promise<BotCodexAccountsState>;
@@ -385,6 +420,7 @@ export function createBotDesktopClient(options?: {
   let unsubProgress: (() => void) | null = null;
   let unsubScheduler: (() => void) | null = null;
   let unsubCodexAccounts: (() => void) | null = null;
+  let unsubProviderAccounts: (() => void) | null = null;
   let unsubBotChat: (() => void) | null = null;
   const botChatListeners = new Set<(event: BotChatTurnEvent) => void>();
 
@@ -393,6 +429,7 @@ export function createBotDesktopClient(options?: {
     bridgePresent: initialBridge !== null,
     schedulerSupported: hasWave2SchedulerBridge(initialBridge),
     codexAccountsSupported: hasCodexAccountsBridge(initialBridge),
+    providerAccountsSupported: hasProviderAccountsBridge(initialBridge),
     mcpSupported: hasMcpBridge(initialBridge),
     botChatSupported: hasBotChatBridge(initialBridge),
     initialized: initialBridge === null,
@@ -400,6 +437,7 @@ export function createBotDesktopClient(options?: {
     status: idleBotDesktopStatus(0),
     scheduler: idleBotSchedulerStatus(),
     codexAccounts: idleCodexAccountsState(),
+    providerAccounts: idleProviderAccountsState(),
     mcpServers: idleMcpServersState(),
     progress: null,
     lastSmokeResult: null,
@@ -420,16 +458,19 @@ export function createBotDesktopClient(options?: {
     const prevProgress = unsubProgress;
     const prevScheduler = unsubScheduler;
     const prevCodex = unsubCodexAccounts;
+    const prevProviders = unsubProviderAccounts;
     const prevBotChat = unsubBotChat;
     unsubStatus = null;
     unsubProgress = null;
     unsubScheduler = null;
     unsubCodexAccounts = null;
+    unsubProviderAccounts = null;
     unsubBotChat = null;
     safeCallUnsub(prevStatus);
     safeCallUnsub(prevProgress);
     safeCallUnsub(prevScheduler);
     safeCallUnsub(prevCodex);
+    safeCallUnsub(prevProviders);
     safeCallUnsub(prevBotChat);
   }
 
@@ -451,6 +492,7 @@ export function createBotDesktopClient(options?: {
           bridgePresent: true,
           schedulerSupported: hasWave2SchedulerBridge(bridge),
           codexAccountsSupported: hasCodexAccountsBridge(bridge),
+          providerAccountsSupported: hasProviderAccountsBridge(bridge),
           mcpSupported: hasMcpBridge(bridge),
           botChatSupported: hasBotChatBridge(bridge),
           initialized: true,
@@ -486,6 +528,15 @@ export function createBotDesktopClient(options?: {
           setState({
             codexAccountsSupported: hasCodexAccountsBridge(bridge),
             codexAccounts: nextCodex,
+          });
+        });
+      }
+      if (typeof bridge.onProviderAccounts === 'function') {
+        unsubProviderAccounts = bridge.onProviderAccounts(nextProviders => {
+          if (boundEpoch !== sessionEpoch) return;
+          setState({
+            providerAccountsSupported: hasProviderAccountsBridge(bridge),
+            providerAccounts: nextProviders,
           });
         });
       }
@@ -537,6 +588,7 @@ export function createBotDesktopClient(options?: {
       bridgePresent: hasBridge,
       schedulerSupported: hasWave2SchedulerBridge(bridge),
       codexAccountsSupported: hasCodexAccountsBridge(bridge),
+      providerAccountsSupported: hasProviderAccountsBridge(bridge),
       mcpSupported: hasMcpBridge(bridge),
       botChatSupported: hasBotChatBridge(bridge),
       initialized: !hasBridge,
@@ -544,6 +596,7 @@ export function createBotDesktopClient(options?: {
       status: idleBotDesktopStatus(0),
       scheduler: idleBotSchedulerStatus(),
       codexAccounts: idleCodexAccountsState(),
+      providerAccounts: idleProviderAccountsState(),
       mcpServers: idleMcpServersState(),
       progress: null,
       lastSmokeResult: null,
@@ -562,12 +615,14 @@ export function createBotDesktopClient(options?: {
         state.status.available ||
         state.scheduler.available ||
         state.codexAccounts.available ||
+        state.providerAccounts.available ||
         state.mcpServers.available
       ) {
         setState({
           bridgePresent: false,
           schedulerSupported: false,
           codexAccountsSupported: false,
+          providerAccountsSupported: false,
           mcpSupported: false,
           botChatSupported: false,
           initialized: true,
@@ -575,6 +630,7 @@ export function createBotDesktopClient(options?: {
           status: idleBotDesktopStatus(0),
           scheduler: idleBotSchedulerStatus(),
           codexAccounts: idleCodexAccountsState(),
+          providerAccounts: idleProviderAccountsState(),
           mcpServers: idleMcpServersState(),
           progress: null,
           error: '',
@@ -849,6 +905,8 @@ export function createBotDesktopClient(options?: {
     kind: 'crm_daily' | 'order_prefill';
     threadId?: string;
     companyId?: string;
+    autoSyncUnbound?: boolean;
+    automationId?: string;
   }): Promise<{ok: boolean; runId?: string; deduplicated?: boolean; error?: string}> {
     const epoch = sessionEpoch;
     const bridge = ensureBridge();
@@ -926,6 +984,180 @@ export function createBotDesktopClient(options?: {
         error: readableError(err instanceof Error ? err.message : '', '未能切换本机队列状态，请重试。'),
       });
       return state.scheduler;
+    }
+  }
+
+  async function runProviderAccountsCall(
+    invoke: (bridge: BotDesktopBridge) => Promise<BotProviderAccountsState>,
+    fallbackError: string,
+    markBusy = true,
+  ): Promise<BotProviderAccountsState> {
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge || !hasProviderAccountsBridge(bridge)) {
+      const idle = idleProviderAccountsState();
+      if (state.providerAccounts.available || state.providerAccountsSupported) {
+        setState({providerAccounts: idle, providerAccountsSupported: false});
+      }
+      return idle;
+    }
+    if (markBusy) setState({busyAction: 'provider_accounts', error: ''});
+    try {
+      const next = await invoke(bridge);
+      if (epoch !== sessionEpoch) return idleProviderAccountsState();
+      setState({
+        bridgePresent: true,
+        providerAccountsSupported: true,
+        busyAction: state.busyAction === 'provider_accounts' ? 'none' : state.busyAction,
+        providerAccounts: next,
+        error: '',
+      });
+      return next;
+    } catch (err) {
+      if (epoch !== sessionEpoch) return idleProviderAccountsState();
+      const message = readableError(err instanceof Error ? err.message : '', fallbackError);
+      const next = {...state.providerAccounts, error: message};
+      setState({
+        busyAction: state.busyAction === 'provider_accounts' ? 'none' : state.busyAction,
+        providerAccounts: next,
+      });
+      return next;
+    }
+  }
+
+  const getProviderAccounts = () =>
+    runProviderAccountsCall(b => b.getProviderAccounts!(), '暂时无法读取 AI 提供商账号状态，请重试。', false);
+
+  const refreshProviderAccounts = (input?: {provider?: BotProviderId}) =>
+    runProviderAccountsCall(b => b.refreshProviderAccounts!(input), '未能刷新提供商账号与用量，请重试。', true);
+
+  const setAutoSwitchEnabled = (enabled: boolean) =>
+    runProviderAccountsCall(
+      b => typeof b.setAutoSwitchEnabled === 'function'
+        ? b.setAutoSwitchEnabled(enabled)
+        : Promise.resolve({...state.providerAccounts, autoSwitchEnabled: enabled}),
+      '未能保存自动切换设置，请重试。',
+      false,
+    );
+
+  const selectProviderAccount = (input: {provider: BotProviderId; accountId: string}) =>
+    runProviderAccountsCall(b => b.selectProviderAccount!(input), '未能切换当前账号，请重试。', true);
+
+  const reorderProviderAccounts = (input: {provider: BotProviderId; accountIds: string[]}) =>
+    runProviderAccountsCall(
+      b => typeof b.reorderProviderAccounts === 'function'
+        ? b.reorderProviderAccounts(input)
+        : Promise.resolve(state.providerAccounts),
+      '未能保存账户优先级顺序，请重试。',
+      false,
+    );
+
+  const togglePauseProviderAccount = (input: {provider: BotProviderId; accountId: string; paused: boolean}) =>
+    runProviderAccountsCall(
+      b => typeof b.togglePauseProviderAccount === 'function'
+        ? b.togglePauseProviderAccount(input)
+        : Promise.resolve(state.providerAccounts),
+      '未能更新账户暂停状态，请重试。',
+      false,
+    );
+
+  const startProviderCliLogin = (input: {provider: BotProviderId; accountId?: string; createNew?: boolean; label?: string}) =>
+    runProviderAccountsCall(
+      b => typeof b.startProviderCliLogin === 'function'
+        ? b.startProviderCliLogin(input)
+        : Promise.reject(new Error(LEGACY_SHELL_UNAVAILABLE_MESSAGE)),
+      '未能发起浏览器登录，请重试。',
+      true,
+    );
+
+  const cancelProviderCliLogin = (input?: {provider?: BotProviderId}) =>
+    runProviderAccountsCall(
+      b => typeof b.cancelProviderCliLogin === 'function'
+        ? b.cancelProviderCliLogin(input)
+        : Promise.resolve(state.providerAccounts),
+      '未能取消当前登录，请重试。',
+      false,
+    );
+
+  const saveProviderApiAccount = async (input: BotSaveProviderApiAccountInput) => {
+    const saved = await runProviderAccountsCall(
+      b => typeof b.saveProviderApiAccount === 'function'
+        ? b.saveProviderApiAccount(input)
+        : Promise.reject(new Error(LEGACY_SHELL_UNAVAILABLE_MESSAGE)),
+      '未能保存 API 账户，请检查密钥与参数后重试。',
+      true,
+    );
+    if (saved.available && !saved.error) void refreshProviderAccounts({provider: input.provider});
+    return saved;
+  };
+
+  const removeProviderAccount = (input: {provider: BotProviderId; accountId: string}) =>
+    runProviderAccountsCall(
+      b => typeof b.removeProviderAccount === 'function'
+        ? b.removeProviderAccount(input)
+        : Promise.reject(new Error(LEGACY_SHELL_UNAVAILABLE_MESSAGE)),
+      '未能移除该账户，请重试。',
+      true,
+    );
+
+  const renameProviderAccount = (input: {provider: BotProviderId; accountId: string; label: string}) =>
+    runProviderAccountsCall(
+      b => typeof b.renameProviderAccount === 'function'
+        ? b.renameProviderAccount(input)
+        : Promise.resolve(state.providerAccounts),
+      '未能重命名该账户，请重试。',
+      false,
+    );
+
+  const updateProviderConfig = (input: {
+    provider: BotProviderId;
+    site?: 'bigmodel' | 'zai' | 'cn' | 'intl' | 'custom';
+    baseUrl?: string;
+    defaultModelId?: string;
+  }) =>
+    runProviderAccountsCall(
+      b => typeof b.updateProviderConfig === 'function'
+        ? b.updateProviderConfig(input)
+        : Promise.resolve(state.providerAccounts),
+      '未能保存提供商配置，请重试。',
+      false,
+    );
+
+  function getPathForFile(file: File): string {
+    try {
+      const bridge = ensureBridge();
+      return bridge?.readChatAttachments ? bridge.getPathForFile?.(file) ?? '' : '';
+    } catch {
+      return '';
+    }
+  }
+
+  async function readChatAttachments(paths: string[]) {
+    const bridge = ensureBridge();
+    if (!bridge?.readChatAttachments) {
+      return {ok: false, attachments: [], error: bridge ? LEGACY_SHELL_UNAVAILABLE_MESSAGE : WEB_UNAVAILABLE_MESSAGE};
+    }
+    try {
+      return await bridge.readChatAttachments(paths);
+    } catch {
+      return {ok: false, attachments: [], error: '附件读取失败，请重新拖入文件。'};
+    }
+  }
+
+  async function pickChatAttachments(): Promise<{ok: boolean; attachments: BotChatAttachmentInput[]; error?: string}> {
+    const bridge = ensureBridge();
+    if (!bridge) return {ok: false, attachments: [], error: WEB_UNAVAILABLE_MESSAGE};
+    if (typeof bridge.pickChatAttachments !== 'function') {
+      return {ok: false, attachments: [], error: LEGACY_SHELL_UNAVAILABLE_MESSAGE};
+    }
+    try {
+      return await bridge.pickChatAttachments();
+    } catch (err) {
+      return {
+        ok: false,
+        attachments: [],
+        error: readableError(err instanceof Error ? err.message : '', '未能读取所选文件，请重试。'),
+      };
     }
   }
 
@@ -1142,6 +1374,21 @@ export function createBotDesktopClient(options?: {
     triggerOwnRun,
     getSchedulerStatus,
     setSchedulerPaused,
+    getProviderAccounts,
+    refreshProviderAccounts,
+    setAutoSwitchEnabled,
+    selectProviderAccount,
+    reorderProviderAccounts,
+    togglePauseProviderAccount,
+    startProviderCliLogin,
+    cancelProviderCliLogin,
+    saveProviderApiAccount,
+    removeProviderAccount,
+    renameProviderAccount,
+    updateProviderConfig,
+    getPathForFile,
+    readChatAttachments,
+    pickChatAttachments,
     getCodexAccounts,
     refreshCodexAccounts,
     startCodexLogin,

@@ -8,7 +8,7 @@ import { actor, bad, fields, forbidden, guard, missing, number, operation, patch
 import { claim, getRun, policy, prove, register, release, renew, savePolicy, transaction } from "./scheduler.ts";
 import { prefillContext, prefillCommit, proposals } from "./prefill.ts";
 import { silentFollowups } from "./silent.ts";
-import { commit, context, createRun, me, review, start } from "./store.ts";
+import { commit, context, createRun, me, onClaim, review, start } from "./store.ts";
 import {
   appendBotChatMessage,
   createBotAutomation,
@@ -17,7 +17,10 @@ import {
   deleteBotAutomation,
   deleteBotChat,
   deleteBotProfile,
+  ensureBotWorkspaceTables,
   getBotWorkspace,
+  markAutomationRead,
+  syncAutomationCards,
   listBotChatMessages,
   updateBotAutomation,
   updateBotChat,
@@ -34,11 +37,12 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
     const user = requestUser(req);
     if (!user) throw new ApiError(401, "请先登录");
     const a = actor(req, user);
+    await ensureBotWorkspaceTables();
     if (req.method === "GET" && path === "/me") return reply(200, await me(a));
     guard();
     const run = /^\/runs\/([^/]+)(?:\/(renew|release|extract-context|prefill-context|prefill-commit)|\/jobs\/([^/]+)\/(start|extract-commit))?$/.exec(path);
     const profileMatch = /^\/profiles(?:\/([^/]+)(?:\/(chats|automations))?)?$/.exec(path);
-    const chatMatch = /^\/chats\/([^/]+)(?:\/(messages))?$/.exec(path);
+    const chatMatch = /^\/chats\/([^/]+)(?:\/(messages|mark-automation-read))?$/.exec(path);
     const autoMatch = /^\/automations\/([^/]+)$/.exec(path);
 
     if (req.method === "GET") {
@@ -84,6 +88,7 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
       const [, chatId, sub] = chatMatch;
       if (!sub && req.method === "PATCH") return reply(200, await transaction(a, c => updateBotChat(c, a, chatId, body)));
       if (!sub && req.method === "DELETE") return reply(200, await transaction(a, c => deleteBotChat(c, a, chatId)));
+      if (sub === "mark-automation-read" && req.method === "POST") return reply(200, await transaction(a, c => markAutomationRead(c, a, chatId, body)));
       if (sub === "messages" && req.method === "POST") return reply(200, await transaction(a, c => appendBotChatMessage(c, a, chatId, body)));
       missing();
     }
@@ -95,12 +100,20 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
     }
     if (req.method === "PATCH" && path === "/me/policy") {
       const update = patch(body);
-      return reply(200, await transaction(a, c => savePolicy(c, a, update)));
+      return reply(200, await transaction(a, async c => {
+        const result = await savePolicy(c, a, update);
+        await syncAutomationCards(c, a);
+        return result;
+      }));
     }
     if (req.method === "DELETE" && path.startsWith("/devices/")) {
       fields(body, []);
       const revokeDeviceId = uuid(path.slice(9));
-      return reply(200, await transaction(a, c => savePolicy(c, a, { revokeDeviceId })));
+      return reply(200, await transaction(a, async c => {
+        const result = await savePolicy(c, a, { revokeDeviceId });
+        await syncAutomationCards(c, a);
+        return result;
+      }));
     }
     if (req.method !== "POST") missing();
     if (path === "/devices") {
@@ -111,8 +124,9 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
       return reply(200, await transaction(a, c => register(c, a, fingerprintShort, label)));
     }
     if (path === "/runs") {
-      fields(body, ["kind","operationId","threadId","companyId"]);
+      fields(body, ["kind","operationId","threadId","companyId","automationId","autoSyncUnbound"]);
       if (body.kind === "order_prefill") {
+        if (body.automationId !== undefined || body.autoSyncUnbound !== undefined) bad();
         const { companyId } = body;
         if (typeof companyId !== "string" || !companyId.trim() || companyId.includes("\0") || !body.threadId) bad();
         const thread = uuid(body.threadId), id = operation(body.operationId);
@@ -121,11 +135,18 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
       if (body.companyId !== undefined) bad();
       if (body.kind !== "crm_daily") bad();
       const id = operation(body.operationId), thread = body.threadId === undefined ? undefined : uuid(body.threadId);
-      return reply(200, await transaction(a, c => createRun(c, a, id, thread)));
+      const automationId = body.automationId === undefined ? undefined : uuid(body.automationId);
+      if (body.autoSyncUnbound !== undefined && typeof body.autoSyncUnbound !== "boolean") bad();
+      return reply(200, await transaction(a, c => createRun(c, a, id, thread, undefined, body.autoSyncUnbound === true, automationId)));
     }
     if (path === "/claim") {
-      fields(body, []);
-      const result = await transaction(a, c => claim(c, a));
+      fields(body, ["autoSyncUnbound"]);
+      if (body.autoSyncUnbound !== undefined && typeof body.autoSyncUnbound !== "boolean") bad();
+      const result = await transaction(a, async c => {
+        const lease = await claim(c, a);
+        await onClaim(c, a, lease?.trigger === "scheduled" ? lease.runId : undefined, body.autoSyncUnbound === true);
+        return lease;
+      });
       return reply(result ? 200 : 204, result);
     }
     if (!run) missing();
@@ -141,7 +162,11 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
       const { reason } = body;
       if (reason !== "paused" && reason !== "sleeping" && reason !== "cancelled" &&
           reason !== "device_busy" && reason !== "retry_later" && reason !== "completed") bad();
-      return reply(200, await transaction(a, c => release(c, a, id, reason)));
+      return reply(200, await transaction(a, async c => {
+        const result = await release(c, a, id, reason);
+        await syncAutomationCards(c, a);
+        return result;
+      }));
     }
     if (run[2] === "prefill-context") {
       fields(body, ["operationId"]);

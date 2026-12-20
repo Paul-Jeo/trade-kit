@@ -1111,8 +1111,20 @@ test('KB suggestion metadata helpers format citations, blocked takeover, assets,
       id: 'a2',
       filename: 'vn-cert.pdf',
       title: '越南认证证书',
-      sendPolicy: 'restricted',
-      cautionNote: '仅限越南渠道客户',
+      sendPolicy: 'allow',
+      cautionNote: '附带最新版认证',
+    },
+    {
+      id: 'a-legacy',
+      filename: 'legacy-restricted.pdf',
+      title: '旧版限区资料',
+      sendPolicy: 'restricted' as unknown as 'allow',
+    },
+    {
+      id: 'a-banned',
+      filename: 'internal-cost.xlsx',
+      title: '内部成本表',
+      sendPolicy: 'forbidden' as unknown as 'allow',
     },
     {
       id: 'a3',
@@ -1122,7 +1134,7 @@ test('KB suggestion metadata helpers format citations, blocked takeover, assets,
     },
   ]);
   assert.equal(assets.length, 2);
-  assert.equal(assets[1]?.cautionNote, '仅限越南渠道客户');
+  assert.equal(assets[1]?.cautionNote, '附带最新版认证');
 
   // Lines breakdown and fallback foreign text resolution.
   const withLines = {

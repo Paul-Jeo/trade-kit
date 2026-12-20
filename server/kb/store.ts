@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import {
-  DEFAULT_KB_GUARD_CONFIG, DEFAULT_KB_PRICING_CONFIG,
-  type KbCompanyConfig, type KbCompanyConfigPatch, type KbEntry, type KbExportBundle,
+  DEFAULT_KB_GUARD_CONFIG, DEFAULT_KB_PRICING_CONFIG, kbAssetPathKey, normalizeKbAssetPolicy,
+  type KbAsset, type KbAssetPolicy, type KbAssetWriteInput, type KbCompanyConfig, type KbCompanyConfigPatch, type KbEntry, type KbExportBundle,
   type KbImportApplyRequest, type KbImportPreviewRequest, type KbImportRun, type KbQuoteRow, type KbWorkspaceResponse,
 } from "../../src/kb-types.ts";
 import { ApiError } from "../api-error.ts";
@@ -32,7 +32,8 @@ export async function loadKb(companyId: string, db: Db = store.pool, includeRuns
       ${records(tables.entries)} AS entries, ${records(tables.quotes)} AS quotes, ${records(tables.assets)} AS assets,
       ARRAY(SELECT to_jsonb(r) FROM (SELECT ${runFields} FROM kb_import_runs WHERE ${scope}
         ORDER BY created_at DESC,id LIMIT $3) r) AS "recentImports"`, [workspaceId, companyId, includeRuns ? 10 : 0]);
-  const { entries, quotes, assets, recentImports, config } = row;
+  const { entries, quotes, assets: rawAssets, recentImports, config } = row;
+  const assets = rawAssets.map(a => ({ ...a, sendPolicy: normalizeKbAssetPolicy(a.sendPolicy) }));
   const prefix = buildStaticSystemPrefix({ entries, assets });
   const company: KbCompanyConfig = {
     companyId, revision: config?.revision ?? 0, updatedAt: config?.updatedAt ?? "", prefixHash: prefix.prefixHash,
@@ -102,6 +103,66 @@ export function editRecord(companyId: string, collection: Collection, recordId: 
     if (!edit) return { ok: true, company };
     const key = { entries: "entry", quotes: "quote", assets: "asset" }[collection];
     return { [key]: state[collection].find(item => item.id === id), company };
+  });
+}
+
+export type AssetCreatePatch = {
+  filename: string;
+  relativePath: string;
+  sendPolicy: KbAssetPolicy;
+  assetHash?: string | null;
+  title?: string;
+  useCase?: string;
+  cautionNote?: string;
+};
+
+export function batchUpsertAssets(companyId: string, inputs: AssetCreatePatch[]) {
+  return store.transaction(async db => {
+    await lockCompany(db, companyId);
+    const current = await loadKb(companyId, db);
+    const byPath = new Map<string, KbAsset>();
+    for (const a of current.assets) {
+      const key = kbAssetPathKey(a.relativePath || a.filename);
+      const prev = byPath.get(key);
+      if (!prev || (prev.sendPolicy !== "forbidden" && a.sendPolicy === "forbidden")) byPath.set(key, a);
+    }
+    const dedup = new Map<string, { id: string; data: KbAssetWriteInput }>();
+    for (const item of inputs) {
+      const key = kbAssetPathKey(item.relativePath || item.filename);
+      const existing = byPath.get(key);
+      const prev = dedup.get(key);
+      const base = prev?.data ?? existing;
+      const id = prev?.id ?? existing?.id ?? randomUUID();
+      const sendPolicy: KbAssetPolicy = base?.sendPolicy === "forbidden" || item.sendPolicy === "forbidden" ? "forbidden" : "allow";
+      const explicitTitle = item.title?.trim() ?? "";
+      const keepExistingTitle = Boolean(
+        base?.title && (!explicitTitle || (explicitTitle === item.filename && base.title !== base.filename)),
+      );
+      const title = keepExistingTitle ? base!.title! : (explicitTitle || base?.title || item.filename);
+      const useCase = item.useCase?.trim() ? item.useCase.trim() : (base?.useCase ?? "");
+      const cautionNote = item.cautionNote?.trim() ? item.cautionNote.trim() : (base?.cautionNote ?? "");
+      const assetHash = item.assetHash !== undefined && item.assetHash !== null ? item.assetHash : (base?.assetHash ?? null);
+      dedup.set(key, {
+        id,
+        data: {
+          filename: item.filename,
+          relativePath: item.relativePath,
+          sendPolicy,
+          title,
+          useCase,
+          cautionNote,
+          assetHash,
+        },
+      });
+    }
+    const changes = [...dedup.values()];
+    if (changes.length) {
+      await upsert(db, companyId, "assets", changes);
+      await bump(db, companyId);
+    }
+    const state = await loadKb(companyId, db);
+    const savedIds = new Set(changes.map(c => c.id));
+    return { assets: state.assets.filter(a => savedIds.has(a.id)), company: state.company };
   });
 }
 

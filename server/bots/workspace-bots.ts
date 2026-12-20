@@ -2,14 +2,17 @@ import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import type {
   BotAutomation,
+  BotAutomationResultNote,
+  BotChatAttachmentMeta,
   BotAvatarKey,
   BotChatMessage,
   BotChatThread,
   BotProfile,
   BotWorkspaceResponse,
 } from "../../src/bot-types.ts";
-import { workspaceId } from "../store.ts";
-import { bad, missing, uuid, type Actor } from "./validation.ts";
+import { isBotProviderId, normalizeBotEffortLevel, normalizeBotPermissionMode } from "../../src/bot-desktop-bridge.ts";
+import { store, workspaceId } from "../store.ts";
+import { bad, fields, missing, number, operation, uuid, type Actor } from "./validation.ts";
 
 const AVATARS = new Set<BotAvatarKey>(["robot", "sparkle", "briefcase", "chat", "file", "globe"]);
 const EFFORTS = new Set(["low", "medium", "high"]);
@@ -35,6 +38,70 @@ function cleanLocalTime(raw: unknown): string {
   return raw.trim();
 }
 
+let schemaReady: Promise<void> | undefined;
+
+export function ensureBotWorkspaceTables() {
+  return schemaReady ??= store.transaction(async c => {
+    await c.query("SELECT pg_advisory_xact_lock(74319321)");
+    await c.query(`
+      ALTER TABLE bot_profiles ADD COLUMN IF NOT EXISTS settings_json jsonb NOT NULL DEFAULT '{}';
+      ALTER TABLE bot_runs ADD COLUMN IF NOT EXISTS automation_id uuid,
+        ADD COLUMN IF NOT EXISTS intake_stats jsonb, ADD COLUMN IF NOT EXISTS reported_state text;
+      ALTER TABLE bot_chat_messages ADD COLUMN IF NOT EXISTS meta_json jsonb NOT NULL DEFAULT '{}';
+      DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='bot_chat_messages'::regclass
+          AND conname='bot_message_role_v4') THEN
+          ALTER TABLE bot_chat_messages DROP CONSTRAINT IF EXISTS bot_chat_messages_role_check,
+            DROP CONSTRAINT IF EXISTS bot_chat_messages_status_check,
+            ADD CONSTRAINT bot_message_role_v4 CHECK(role IN ('user','assistant','system','automation_result')),
+            ADD CONSTRAINT bot_message_status_v4 CHECK(status IN ('done','error','cancelled','running'));
+        END IF;
+      END $$;
+    `);
+  }).catch(error => { schemaReady = undefined; throw error; });
+}
+
+function flag(value: unknown) {
+  return typeof value === "boolean" ? value : bad();
+}
+
+function profileSettings(data: Record<string, unknown>) {
+  const result: Partial<BotProfile> = {};
+  if (data.permissionMode !== undefined) result.permissionMode = normalizeBotPermissionMode(data.permissionMode) ?? bad();
+  if (data.effort !== undefined) result.effort = data.effort === null ? null : normalizeBotEffortLevel(data.effort) ?? bad();
+  if (data.thinkingEnabled !== undefined) result.thinkingEnabled = flag(data.thinkingEnabled);
+  if (data.autoSyncUnbound !== undefined) result.autoSyncUnbound = flag(data.autoSyncUnbound);
+  const { lookAround, tidyUp, notifications } = data;
+  if (lookAround !== undefined) {
+    fields(lookAround, ["on", "every", "weekdaysOnly", "focus"]);
+    const { every } = lookAround;
+    if (every !== "2h" && every !== "4h" && every !== "daily") bad();
+    result.lookAround = { on: flag(lookAround.on), every, weekdaysOnly: flag(lookAround.weekdaysOnly),
+      focus: cleanText(lookAround.focus, 4000) };
+  }
+  if (tidyUp !== undefined) {
+    fields(tidyUp, ["on", "every", "at"]);
+    const { every } = tidyUp;
+    if (every !== "night" && every !== "weekly") bad();
+    result.tidyUp = { on: flag(tidyUp.on), every, at: cleanLocalTime(tidyUp.at) };
+  }
+  if (notifications !== undefined) {
+    fields(notifications, ["muted", "onFinish", "onNeedYou"]);
+    result.notifications = { muted: flag(notifications.muted), onFinish: flag(notifications.onFinish),
+      onNeedYou: flag(notifications.onNeedYou) };
+  }
+  return result;
+}
+
+function attachmentMeta(raw: unknown): BotChatAttachmentMeta[] {
+  if (!Array.isArray(raw) || raw.length > 6) bad();
+  return raw.map(entry => {
+    if (!entry || typeof entry !== "object") bad();
+    return { name: cleanText(entry.name, 255, true), mimeType: cleanText(entry.mimeType, 128, true),
+      size: number(entry.size, 0, Number.MAX_SAFE_INTEGER) };
+  });
+}
+
 function mapBot(row: any): BotProfile {
   return {
     id: row.id,
@@ -42,7 +109,8 @@ function mapBot(row: any): BotProfile {
     description: row.description,
     avatar: AVATARS.has(row.avatar) ? row.avatar : "robot",
     presetKind: row.preset_kind === "crm" ? "crm" : "custom",
-    agent: "codex",
+    ...row.settings_json,
+    agent: isBotProviderId(row.agent) ? row.agent : "codex",
     model: row.model ?? "",
     reasoningEffort: EFFORTS.has(row.reasoning_effort) ? row.reasoning_effort : "medium",
     paused: Boolean(row.paused),
@@ -80,6 +148,7 @@ function mapMessage(row: any): BotChatMessage {
     role: row.role,
     content: row.content,
     status: row.status,
+    ...row.meta_json,
     createdAt: new Date(row.created_at).toISOString(),
   };
 }
@@ -94,6 +163,8 @@ function mapAutomation(row: any): BotAutomation {
     scheduleKind: row.schedule_kind === "manual" ? "manual" : "daily",
     localTime: row.local_time || "12:00",
     enabled: Boolean(row.enabled),
+    running: !!row.active_run_id,
+    activeRunId: row.active_run_id ?? null,
     lastRunAt: row.last_run_at ? new Date(row.last_run_at).toISOString() : null,
     lastStatus: row.last_status ?? "",
     createdAt: new Date(row.created_at).toISOString(),
@@ -165,20 +236,21 @@ async function ensureSeeded(c: PoolClient, a: Actor): Promise<void> {
 
 export async function getBotWorkspace(c: PoolClient, a: Actor): Promise<BotWorkspaceResponse> {
   await ensureSeeded(c, a);
-  const [botsRes, chatsRes, autosRes] = await Promise.all([
-    c.query(
-      `SELECT * FROM bot_profiles WHERE workspace_id=$1 AND owner_member_id=$2 ORDER BY created_at ASC, id ASC`,
-      [workspaceId, a.owner],
-    ),
-    c.query(
-      `SELECT * FROM bot_chats WHERE workspace_id=$1 AND owner_member_id=$2 ORDER BY is_home DESC, created_at ASC, id ASC`,
-      [workspaceId, a.owner],
-    ),
-    c.query(
-      `SELECT * FROM bot_automations WHERE workspace_id=$1 AND owner_member_id=$2 ORDER BY created_at ASC, id ASC`,
-      [workspaceId, a.owner],
-    ),
-  ]);
+  const botsRes = await c.query(
+    `SELECT * FROM bot_profiles WHERE workspace_id=$1 AND owner_member_id=$2 ORDER BY created_at ASC, id ASC`,
+    [workspaceId, a.owner],
+  );
+  const chatsRes = await c.query(
+    `SELECT * FROM bot_chats WHERE workspace_id=$1 AND owner_member_id=$2 ORDER BY is_home DESC, created_at ASC, id ASC`,
+    [workspaceId, a.owner],
+  );
+  const autosRes = await c.query(
+    `SELECT b.*, (SELECT id FROM bot_runs r WHERE r.workspace_id=b.workspace_id AND r.owner_member_id=b.owner_member_id
+       AND r.kind='crm_daily' AND r.state IN ('waiting_device','leased') AND r.automation_id=b.id
+       ORDER BY (r.state='leased') DESC, scheduled_at LIMIT 1) active_run_id
+     FROM bot_automations b WHERE workspace_id=$1 AND owner_member_id=$2 ORDER BY created_at ASC, id ASC`,
+    [workspaceId, a.owner],
+  );
   return {
     bots: botsRes.rows.map(mapBot),
     chats: chatsRes.rows.map(mapChat),
@@ -223,7 +295,8 @@ export async function createBotProfile(c: PoolClient, a: Actor, body: unknown): 
      ON CONFLICT (workspace_id,owner_member_id,kind) DO UPDATE SET workspace_seeded=true`,
     [workspaceId, a.owner],
   );
-  return { bot: mapBot(botRes.rows[0]), homeChat: mapChat(chatRes.rows[0]) };
+  const bot = await updateBotProfile(c, a, botRes.rows[0].id, data);
+  return { bot, homeChat: mapChat(chatRes.rows[0]) };
 }
 
 export async function updateBotProfile(c: PoolClient, a: Actor, botIdRaw: string, body: unknown): Promise<BotProfile> {
@@ -242,6 +315,7 @@ export async function updateBotProfile(c: PoolClient, a: Actor, botIdRaw: string
   const avatar = data.avatar !== undefined
     ? (typeof data.avatar === "string" && AVATARS.has(data.avatar as BotAvatarKey) ? data.avatar : bad())
     : prev.avatar;
+  const agent = data.agent === undefined ? prev.agent : isBotProviderId(data.agent) ? data.agent : bad();
   const model = data.model !== undefined ? cleanText(data.model, 100) : prev.model;
   const reasoningEffort = data.reasoningEffort !== undefined
     ? (typeof data.reasoningEffort === "string" && EFFORTS.has(data.reasoningEffort) ? data.reasoningEffort : bad())
@@ -268,12 +342,12 @@ export async function updateBotProfile(c: PoolClient, a: Actor, botIdRaw: string
   const updated = await c.query(
     `UPDATE bot_profiles
      SET name=$4,description=$5,avatar=$6,model=$7,reasoning_effort=$8,paused=$9,soul=$10,memory=$11,
-         enabled_mcps=$12,capabilities=$13,updated_at=now()
+         enabled_mcps=$12,capabilities=$13,agent=$14,settings_json=settings_json || $15::jsonb,updated_at=now()
      WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3 RETURNING *`,
     [
       workspaceId, a.owner, botId,
       name, description, avatar, model, reasoningEffort, paused, soul, memory,
-      JSON.stringify(enabledMcps), JSON.stringify(capabilities),
+      JSON.stringify(enabledMcps), JSON.stringify(capabilities), agent, JSON.stringify(profileSettings(data)),
     ],
   );
   return mapBot(updated.rows[0]);
@@ -367,10 +441,10 @@ export async function listBotChatMessages(c: PoolClient, a: Actor, chatIdRaw: st
   if (!exists.rowCount) missing();
   const res = await c.query(
     `SELECT * FROM bot_chat_messages WHERE workspace_id=$1 AND owner_member_id=$2 AND chat_id=$3
-     ORDER BY created_at ASC, id ASC LIMIT 200`,
+     ORDER BY created_at DESC, id DESC LIMIT 200`,
     [workspaceId, a.owner, chatId],
   );
-  return { messages: res.rows.map(mapMessage) };
+  return { messages: res.rows.reverse().map(mapMessage) };
 }
 
 export async function appendBotChatMessage(
@@ -382,25 +456,51 @@ export async function appendBotChatMessage(
   const chatId = uuid(chatIdRaw);
   if (!body || typeof body !== "object" || Array.isArray(body)) bad();
   const data = body as Record<string, unknown>;
-  const role = data.role === "user" || data.role === "assistant" || data.role === "system" ? data.role : bad();
+  const role = data.role === "user" || data.role === "assistant" || data.role === "system" || data.role === "automation_result" ? data.role : bad();
   const content = cleanLongText(data.content, 60000);
   if (!content.trim()) bad();
-  const status = data.status === "error" || data.status === "cancelled" ? data.status : "done";
+  let status = data.status === "error" || data.status === "cancelled" ? data.status : "done";
   const codexThreadId = data.codexThreadId !== undefined
     ? (data.codexThreadId === null ? null : cleanText(data.codexThreadId, 128))
     : undefined;
 
-  const cur = await c.query<{ bot_id: string; codex_thread_id: string | null }>(
-    `SELECT bot_id,codex_thread_id FROM bot_chats WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3 FOR UPDATE`,
+  const cur = await c.query(
+    `SELECT * FROM bot_chats WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3 FOR UPDATE`,
     [workspaceId, a.owner, chatId],
   );
   if (!cur.rowCount) missing();
   const botId = cur.rows[0].bot_id;
-  const msgId = randomUUID();
+  let msgId: string = randomUUID();
+  const meta: Pick<BotChatMessage, "attachments" | "automationResult"> = {};
+  if (data.attachments !== undefined) meta.attachments = attachmentMeta(data.attachments);
+  if (role === "automation_result") {
+    const note = data.automationResult;
+    if (!cur.rows[0].is_home || codexThreadId !== undefined) bad();
+    fields(note, ["automationId", "automationName", "botName", "runId", "trigger", "outcome", "result", "at", "readWith"]);
+    const automationId = uuid(note.automationId), runId = operation(note.runId);
+    const outcome = note.outcome;
+    if (note.trigger !== "manual" || (outcome !== "finished" && outcome !== "failed" && outcome !== "running")) bad();
+    // Only custom prompts originate in the renderer. CRM run receipts are written by the server.
+    const auto = (await c.query(`SELECT b.name, p.name bot_name FROM bot_automations b JOIN bot_profiles p ON p.id=b.bot_id
+      WHERE b.workspace_id=$1 AND b.owner_member_id=$2 AND b.bot_id=$3 AND b.id=$4 AND b.kind='custom_prompt'`,
+      [workspaceId, a.owner, botId, automationId])).rows[0];
+    if (!auto) missing();
+    const prior = (await c.query(`SELECT * FROM bot_chat_messages WHERE workspace_id=$1 AND owner_member_id=$2
+      AND chat_id=$3 AND role='automation_result' AND meta_json#>>'{automationResult,automationId}'=$4
+      AND meta_json#>>'{automationResult,runId}'=$5`, [workspaceId, a.owner, chatId, automationId, runId])).rows[0];
+    if (prior && prior.status !== "running") return { message: mapMessage(prior), chat: mapChat(cur.rows[0]) };
+    if (prior) msgId = prior.id;
+    status = outcome === "failed" ? "error" : outcome === "running" ? "running" : "done";
+    meta.automationResult = { automationId, automationName: auto.name, botName: auto.bot_name, runId, outcome,
+      trigger: "manual", result: content, at: new Date().toISOString() };
+  }
   const msgRes = await c.query(
-    `INSERT INTO bot_chat_messages(id,workspace_id,owner_member_id,bot_id,chat_id,role,content,status)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-    [msgId, workspaceId, a.owner, botId, chatId, role, content, status],
+    `INSERT INTO bot_chat_messages(id,workspace_id,owner_member_id,bot_id,chat_id,role,content,status,meta_json)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+     ON CONFLICT(id) DO UPDATE SET content=excluded.content,status=excluded.status,meta_json=excluded.meta_json
+     WHERE bot_chat_messages.workspace_id=$2 AND bot_chat_messages.owner_member_id=$3 AND bot_chat_messages.chat_id=$5
+       AND bot_chat_messages.role='automation_result' AND bot_chat_messages.status='running' RETURNING *`,
+    [msgId, workspaceId, a.owner, botId, chatId, role, content, status, meta],
   );
   const preview = content.replace(/\s+/g, " ").trim().slice(0, 120);
   const nextThreadId = codexThreadId !== undefined ? codexThreadId : cur.rows[0].codex_thread_id;
@@ -456,8 +556,9 @@ export async function updateBotAutomation(c: PoolClient, a: Actor, autoIdRaw: st
   const enabled = data.enabled !== undefined
     ? (typeof data.enabled === "boolean" ? data.enabled : bad())
     : prev.enabled;
-  const lastStatus = data.lastStatus !== undefined ? cleanText(data.lastStatus, 120) : prev.last_status;
-  const touchLastRun = data.markRun === true;
+  const lastStatus = prev.kind === "custom_prompt" && data.lastStatus !== undefined
+    ? cleanText(data.lastStatus, 120) : prev.last_status;
+  const touchLastRun = prev.kind === "custom_prompt" && data.markRun === true;
 
   const updated = await c.query(
     `UPDATE bot_automations
@@ -477,4 +578,79 @@ export async function deleteBotAutomation(c: PoolClient, a: Actor, autoIdRaw: st
   );
   if (!res.rowCount) missing();
   return { ok: true };
+}
+
+export async function markAutomationRead(c: PoolClient, a: Actor, chatIdRaw: string, body: unknown) {
+  fields(body, ["messageIds", "readWith"]);
+  const chatId = uuid(chatIdRaw);
+  const readWith = cleanText(body.readWith, 128, true);
+  if (!Array.isArray(body.messageIds) || body.messageIds.length > 200) bad();
+  const ids = body.messageIds.map(uuid);
+  const key = [workspaceId, a.owner, chatId];
+  const chat = await c.query("SELECT 1 FROM bot_chats WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3", key);
+  if (!chat.rowCount) missing();
+  await c.query(`UPDATE bot_chat_messages SET meta_json=jsonb_set(meta_json,'{automationResult,readWith}',to_jsonb($5::text))
+    WHERE workspace_id=$1 AND owner_member_id=$2 AND chat_id=$3 AND id=ANY($4::uuid[])
+    AND role='automation_result' AND status<>'running' AND meta_json#>>'{automationResult,readWith}' IS NULL`,
+    [...key, ids, readWith]);
+  return { ok: true };
+}
+
+export async function crmAutomation(c: PoolClient, a: Actor, id?: string) {
+  await ensureSeeded(c, a);
+  const result = await c.query<{ id: string }>(`SELECT b.id FROM bot_automations b
+    WHERE b.workspace_id=$1 AND b.owner_member_id=$2 AND b.kind='crm_daily' AND ($3::uuid IS NULL OR b.id=$3)
+    ORDER BY b.enabled DESC,(b.schedule_kind='daily') DESC,b.created_at,b.id LIMIT 1`, [workspaceId, a.owner, id]);
+  if (id && !result.rowCount) missing();
+  return result.rows[0];
+}
+
+// Runs and their cards change within the same transaction. A run id is also its stable message id.
+export async function syncAutomationCards(c: PoolClient, a: Actor) {
+  const key = [workspaceId, a.owner];
+  const pending = await c.query(`SELECT r.*,b.name automation_name,p.name bot_name,p.id bot_id,h.id chat_id
+    FROM bot_runs r JOIN bot_automations b ON b.id=r.automation_id AND b.workspace_id=r.workspace_id
+      AND b.owner_member_id=r.owner_member_id
+    JOIN bot_profiles p ON p.id=b.bot_id AND p.workspace_id=r.workspace_id AND p.owner_member_id=r.owner_member_id
+    JOIN bot_chats h ON h.bot_id=b.bot_id AND h.workspace_id=r.workspace_id AND h.owner_member_id=r.owner_member_id AND h.is_home
+    WHERE r.workspace_id=$1 AND r.owner_member_id=$2 AND r.kind='crm_daily'
+      AND r.reported_state IS DISTINCT FROM r.state AND r.state<>'waiting_device'
+    ORDER BY r.updated_at FOR UPDATE OF r,h`, key);
+  for (const r of pending.rows) {
+    const stats = r.intake_stats && { ...r.intake_stats, extractedThreads: r.completed_count };
+    const scanned = stats ? `本次检查了授权账号下的 ${stats.totalThreads} 条单聊，` : "已检查授权聊天账号，";
+    const running = r.state === "leased" || r.state === "retry_wait";
+    const skipped = r.state === "skipped_no_change";
+    const finished = r.state === "completed";
+    let result: string;
+    if (r.state === "leased") result = "正在整理授权聊天账号的客户对话…";
+    else if (r.state === "retry_wait") result = "整理暂时中断，等待设备自动重试…";
+    else if (skipped) result = stats?.totalThreads === 0
+      ? "授权账号下有消息的单聊为 0 条，请检查账号授权和聊天同步进度。"
+      : scanned + (r.skipped_count ? "没有可提炼的新消息，请检查消息内容或附件授权。" : "暂无新增待整理内容。");
+    else if (finished) result = (stats
+      ? `本次共扫描 ${stats.totalThreads} 条单聊（自动新建 ${stats.createdCustomers} 位客户档案、匹配关联 ${stats.matchedCustomers} 位已有客户），`
+      : "") + `完成 ${r.completed_count} 条对话提炼，请查看右侧「事项」核对标签与商机建议。`;
+    else if (r.state === "needs_review") result = scanned + `完成 ${r.completed_count} 条提炼，部分任务未能完成，请核对额度与运行记录。`;
+    else if (r.state === "cancelled") result = "本次整理已取消。";
+    else result = "本次整理未能完成，请检查设备和账号授权后重试。";
+    const note: BotAutomationResultNote = {
+      automationId: r.automation_id, automationName: r.automation_name, botName: r.bot_name, runId: r.id,
+      trigger: r.trigger === "scheduled" ? "schedule" : "manual",
+      outcome: running ? "running" : finished ? "finished" : skipped ? "skipped" : "failed",
+      result, at: r.updated_at.toISOString(), stats,
+    };
+    const status = running ? "running" : note.outcome === "failed" ? "error" : "done";
+    await c.query(`INSERT INTO bot_chat_messages(workspace_id,owner_member_id,id,bot_id,chat_id,role,content,status,meta_json)
+      VALUES($1,$2,$3,$4,$5,'automation_result',$6,$7,$8)
+      ON CONFLICT(id) DO UPDATE SET content=excluded.content,status=excluded.status,meta_json=excluded.meta_json,
+        created_at=clock_timestamp() WHERE bot_chat_messages.workspace_id=$1 AND bot_chat_messages.owner_member_id=$2
+        AND bot_chat_messages.chat_id=$5 AND bot_chat_messages.role='automation_result'`,
+      [...key, r.id, r.bot_id, r.chat_id, result, status, { automationResult: note }]);
+    await c.query(`UPDATE bot_chats SET last_message_preview=$4,last_message_at=now(),updated_at=now()
+      WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3`, [...key, r.chat_id, result.slice(0, 120)]);
+    await c.query(`UPDATE bot_automations SET last_status=$4,last_run_at=now(),updated_at=now()
+      WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3`, [...key, r.automation_id, result]);
+    await c.query("UPDATE bot_runs SET reported_state=state WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3", [...key, r.id]);
+  }
 }

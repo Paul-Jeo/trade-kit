@@ -625,3 +625,5 @@ CREATE TABLE IF NOT EXISTS bot_automations (
  updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS bot_automations_bot_idx ON bot_automations(workspace_id,owner_member_id,bot_id,created_at);
+
+ALTER TABLE members ADD COLUMN IF NOT EXISTS disabled boolean NOT NULL DEFAULT false;

@@ -86,10 +86,17 @@ export function TemplateSettings({onCompanyDetails}: {onCompanyDetails?: () => v
     setEditing({draft: t, locked: preset || !admin, existing: !preset});
   }
 
-  function copy(source: CompanyTemplate, direct = false) {
-    const base = source.name + '（复制）';
+  function uniqueTemplateName(baseName: string, preferExact = false) {
+    const trimmed = baseName.trim() || '新模板';
+    if (preferExact && !templates.some(t => t.name === trimmed)) return trimmed;
+    const base = preferExact ? trimmed : `${trimmed}（复制）`;
     let name = base, number = 2;
-    while (templates.some(t => t.name === name)) name = base + ' ' + number++;
+    while (templates.some(t => t.name === name)) name = `${base} ${number++}`;
+    return name;
+  }
+
+  function copy(source: CompanyTemplate, direct = false) {
+    const name = uniqueTemplateName(source.name, false);
     submitted.current = undefined;
     const draft = copyCompanyTemplate(source, company.id, name);
     setPreviewing(null);
@@ -107,6 +114,27 @@ export function TemplateSettings({onCompanyDetails}: {onCompanyDetails?: () => v
     } else {
       setEditing({draft, locked: false, existing: false});
     }
+  }
+
+  function enablePresetAsDefault(source: CompanyTemplate) {
+    const name = uniqueTemplateName(source.name, true);
+    submitted.current = undefined;
+    const draft = copyCompanyTemplate(source, company.id, name);
+    draft.logo ||= company.logo;
+    setPreviewing(null);
+    void save(
+      d => setDefaultCompanyTemplate(saveCompanyTemplate(d, draft), company.id, draft.id),
+      `已启用「${draft.name}」并设为默认模板。`,
+      {
+        label: '去修改',
+        run: () => void (async () => {
+          if (!(await confirmDiscardRef.current())) return;
+          const latest = templatesRef.current.find(item => item.id === draft.id) ?? {...draft, revision: 1};
+          submitted.current = undefined; setPreviewing(null);
+          setEditing({draft: latest, locked: false, existing: true});
+        })(),
+      },
+    );
   }
 
   if (editing) {
@@ -157,8 +185,13 @@ export function TemplateSettings({onCompanyDetails}: {onCompanyDetails?: () => v
       </div>
       <div className="tpl-card-actions">
         {preset ? <>
-          <Btn quiet onClick={() => setPreviewing({template: t, preset})}><Eye size={15} aria-hidden/>看样张</Btn>
-          {admin && <Btn primary disabled={busy} onClick={() => copy(t, true)}><CopySimple size={15} aria-hidden/>复制到本公司</Btn>}
+          <div className="tpl-card-actions-main">
+            <Btn quiet onClick={() => setPreviewing({template: t, preset})}><Eye size={15} aria-hidden/>看样张</Btn>
+            {admin && <Btn primary disabled={busy} onClick={() => enablePresetAsDefault(t)}><CheckCircle size={15} aria-hidden/>启用并设为默认</Btn>}
+          </div>
+          {admin && <div className="tpl-card-actions-sub">
+            <Btn quiet disabled={busy} onClick={() => copy(t, true)}><CopySimple size={15} aria-hidden/>复制到本公司</Btn>
+          </div>}
         </> : <>
           <div className="tpl-card-actions-main">
             <Btn onClick={() => openEditor(t, false)}>{admin ? <PencilSimple size={15} aria-hidden/> : <Eye size={15} aria-hidden/>}{admin ? '修改' : '查看'}</Btn>
@@ -196,12 +229,16 @@ export function TemplateSettings({onCompanyDetails}: {onCompanyDetails?: () => v
       <div className="tpl-section-head"><h3>内置模板中心</h3><span className="tpl-section-count">{orderedPresets.length} 套内置</span></div>
       <div className="tpl-grid">{orderedPresets.map(t => renderCard(t, true))}</div>
     </div>
-    {previewing && livePreviewTemplate && <TemplatePreviewModal template={livePreviewTemplate} isPreset={previewing.preset}
+    {previewing && livePreviewTemplate && <TemplatePreviewModal template={livePreviewTemplate} isPreset={false}
       isDefault={!previewing.preset && livePreviewTemplate.id === company.defaultTemplateId} canEdit={admin} busy={busy}
-      onClose={() => setPreviewing(null)} onEdit={!previewing.preset ? () => openEditor(livePreviewTemplate, false) : undefined}
+      onClose={() => setPreviewing(null)}
+      onEdit={!previewing.preset ? () => openEditor(livePreviewTemplate, false) : (admin ? () => copy(livePreviewTemplate, false) : undefined)}
       onCopy={admin ? () => copy(livePreviewTemplate, true) : undefined}
-      onSetDefault={admin && !previewing.preset && livePreviewTemplate.id !== company.defaultTemplateId && !livePreviewTemplate.disabled
-        ? () => { void save(d => setDefaultCompanyTemplate(d, company.id, livePreviewTemplate.id), `已将「${livePreviewTemplate.name}」设为默认模板。`); } : undefined}/>}
+      onSetDefault={admin && (previewing.preset || (livePreviewTemplate.id !== company.defaultTemplateId && !livePreviewTemplate.disabled))
+        ? () => {
+          if (previewing.preset) enablePresetAsDefault(livePreviewTemplate);
+          else void save(d => setDefaultCompanyTemplate(d, company.id, livePreviewTemplate.id), `已将「${livePreviewTemplate.name}」设为默认模板。`);
+        } : undefined}/>}
     {importing && <TemplateImportModal key={company.id} companyId={company.id} onClose={() => setImporting(false)} onSave={async draft => {
       const problem = companyTemplateProblems(draft, company, templates)[0];
       if (problem) return problem;

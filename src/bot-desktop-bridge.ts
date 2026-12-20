@@ -1,6 +1,134 @@
 export const BOT_REASONING_EFFORTS = ['low', 'medium', 'high'] as const;
 export type BotReasoningEffort = (typeof BOT_REASONING_EFFORTS)[number];
 
+export const BOT_PROVIDER_IDS = [
+  'codex',
+  'antigravity',
+  'claude',
+  'deepseek',
+  'workbuddy',
+  'glm',
+  'kimi',
+] as const;
+export type BotProviderId = (typeof BOT_PROVIDER_IDS)[number];
+
+export const BOT_PERMISSION_MODES = ['default', 'accept-edits', 'plan', 'full-access'] as const;
+export type BotPermissionMode = (typeof BOT_PERMISSION_MODES)[number];
+
+export const BOT_EFFORT_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
+export type BotEffortLevel = (typeof BOT_EFFORT_LEVELS)[number];
+
+export type BotModelThinkingMode = 'none' | 'effort' | 'boolean' | 'builtin';
+
+export interface BotEffortChoice {
+  value: BotEffortLevel;
+  label: string;
+}
+
+export interface BotModelCapability {
+  id: string;
+  label: string;
+  provider: BotProviderId;
+  thinkingMode: BotModelThinkingMode;
+  efforts: BotEffortChoice[];
+  defaultEffort?: BotEffortLevel | null;
+  defaultThinkingEnabled?: boolean;
+  contextWindow: number;
+  description?: string;
+  /** How CLI level variants are combined when applicable (e.g. agy `<family>-<level>` or `<family>:<level>`). */
+  variantSeparator?: '-' | ':' | null;
+}
+
+export interface BotPrepaidBalanceEntry {
+  currencyCode: string;
+  total: number;
+  granted?: number;
+  toppedUp?: number;
+}
+
+export interface BotProviderAccountUsage {
+  status: 'ok' | 'unavailable' | 'error';
+  windowLabel?: string;
+  usedPercent?: number | null;
+  remainingPercent?: number | null;
+  resetsAt?: string | null;
+  prepaidBalances?: BotPrepaidBalanceEntry[];
+  summaryText?: string;
+  error?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface BotProviderAccountInfo {
+  id: string;
+  provider: BotProviderId;
+  kind: 'system' | 'managed_cli' | 'api_key';
+  label: string;
+  email?: string | null;
+  maskedKey?: string | null;
+  baseUrl?: string | null;
+  site?: 'bigmodel' | 'zai' | 'cn' | 'intl' | 'custom' | null;
+  plan?: string | null;
+  loggedIn: boolean;
+  active: boolean;
+  paused: boolean;
+  priority: number;
+  cooldownUntil?: string | null;
+  usage?: BotProviderAccountUsage | null;
+  error?: string | null;
+}
+
+export interface BotProviderSummary {
+  id: BotProviderId;
+  name: string;
+  kind: 'cli' | 'api' | 'hybrid';
+  cliInstalled: boolean;
+  cliVersion: string | null;
+  cliHint?: string;
+  activeAccountId: string | null;
+  accounts: BotProviderAccountInfo[];
+  models: BotModelCapability[];
+  defaultModelId: string | null;
+  site?: 'bigmodel' | 'zai' | 'cn' | 'intl' | 'custom' | null;
+  baseUrl?: string | null;
+  loginInProgress: boolean;
+  pendingLoginUrl: string | null;
+  error: string;
+}
+
+export interface BotProviderAccountsState {
+  available: boolean;
+  autoSwitchEnabled: boolean;
+  providers: BotProviderSummary[];
+  lastCheckedAt: string | null;
+  error: string;
+}
+
+export interface BotSaveProviderApiAccountInput {
+  id?: string;
+  provider: BotProviderId;
+  label?: string;
+  apiKey: string;
+  baseUrl?: string;
+  site?: 'bigmodel' | 'zai' | 'cn' | 'intl' | 'custom';
+  defaultModel?: string;
+}
+
+export interface BotChatAttachmentInput {
+  name: string;
+  mimeType: string;
+  size: number;
+  path?: string;
+  textExcerpt?: string;
+  dataUrl?: string;
+}
+
+export interface BotTurnTokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens?: number;
+  contextWindow?: number;
+}
+
 export type BotCliState =
   | 'unverified'
   | 'ready'
@@ -116,8 +244,14 @@ export interface BotChatTurnInput {
   memory?: string;
   prompt: string;
   codexThreadId?: string | null;
+  provider?: BotProviderId | null;
+  accountId?: string | null;
   model?: string | null;
-  effort?: BotReasoningEffort;
+  effort?: BotEffortLevel | null;
+  thinkingEnabled?: boolean | null;
+  permissionMode?: BotPermissionMode | null;
+  attachments?: BotChatAttachmentInput[];
+  unreadAutomationPreamble?: string | null;
   enabledMcpIds?: string[];
 }
 
@@ -126,8 +260,12 @@ export interface BotChatTurnEvent {
   runId: string;
   chatId: string;
   kind: 'started' | 'status' | 'completed' | 'failed' | 'cancelled';
+  provider?: BotProviderId;
+  accountId?: string | null;
   codexThreadId?: string | null;
   text?: string;
+  switchedAccountNotice?: string | null;
+  usage?: BotTurnTokenUsage | null;
   error?: string;
   updatedAt: string;
 }
@@ -136,8 +274,12 @@ export interface BotChatTurnResult {
   ok: boolean;
   runId: string;
   chatId: string;
+  provider?: BotProviderId;
+  accountId?: string | null;
   codexThreadId: string | null;
   text: string;
+  switchedAccountNotice?: string | null;
+  usage?: BotTurnTokenUsage | null;
   error: string;
 }
 
@@ -264,11 +406,28 @@ export interface BotDesktopBridge {
   // Scheduler & server device proof
   bindServerDevice?(): Promise<{ok: boolean; deviceId?: string; fingerprintShort?: string; error?: string}>;
   savePolicyWithDevice?(patch: Record<string, unknown>): Promise<{ok: boolean; policy?: unknown; status?: number; error?: string}>;
-  triggerOwnRun?(input: {operationId: string; kind: 'crm_daily' | 'order_prefill'; threadId?: string; companyId?: string}): Promise<{ok: boolean; runId?: string; deduplicated?: boolean; error?: string}>;
+  triggerOwnRun?(input: {operationId: string; kind: 'crm_daily' | 'order_prefill'; threadId?: string; companyId?: string; autoSyncUnbound?: boolean; automationId?: string}): Promise<{ok: boolean; runId?: string; deduplicated?: boolean; error?: string}>;
   getSchedulerStatus?(): Promise<BotDesktopSchedulerStatus>;
   setSchedulerPaused?(paused: boolean): Promise<BotDesktopSchedulerStatus>;
   onSchedulerStatus?(cb: (status: BotDesktopSchedulerStatus) => void): () => void;
-  // Orca-aligned Codex Provider Accounts
+  // Orca-aligned Multi-Provider Accounts (Codex, Antigravity, Claude, DeepSeek, WorkBuddy, GLM, Kimi)
+  getProviderAccounts?(): Promise<BotProviderAccountsState>;
+  refreshProviderAccounts?(input?: {provider?: BotProviderId}): Promise<BotProviderAccountsState>;
+  setAutoSwitchEnabled?(enabled: boolean): Promise<BotProviderAccountsState>;
+  selectProviderAccount?(input: {provider: BotProviderId; accountId: string}): Promise<BotProviderAccountsState>;
+  reorderProviderAccounts?(input: {provider: BotProviderId; accountIds: string[]}): Promise<BotProviderAccountsState>;
+  togglePauseProviderAccount?(input: {provider: BotProviderId; accountId: string; paused: boolean}): Promise<BotProviderAccountsState>;
+  startProviderCliLogin?(input: {provider: BotProviderId; accountId?: string; createNew?: boolean; label?: string}): Promise<BotProviderAccountsState>;
+  cancelProviderCliLogin?(input?: {provider?: BotProviderId}): Promise<BotProviderAccountsState>;
+  saveProviderApiAccount?(input: BotSaveProviderApiAccountInput): Promise<BotProviderAccountsState>;
+  removeProviderAccount?(input: {provider: BotProviderId; accountId: string}): Promise<BotProviderAccountsState>;
+  renameProviderAccount?(input: {provider: BotProviderId; accountId: string; label: string}): Promise<BotProviderAccountsState>;
+  updateProviderConfig?(input: {provider: BotProviderId; site?: 'bigmodel' | 'zai' | 'cn' | 'intl' | 'custom'; baseUrl?: string; defaultModelId?: string}): Promise<BotProviderAccountsState>;
+  onProviderAccounts?(cb: (state: BotProviderAccountsState) => void): () => void;
+  pickChatAttachments?(): Promise<{ok: boolean; attachments: BotChatAttachmentInput[]; error?: string}>;
+  readChatAttachments?(paths: string[]): Promise<{ok: boolean; attachments: BotChatAttachmentInput[]; error?: string}>;
+  getPathForFile?(file: File): string;
+  // Legacy Codex Provider Accounts (kept for backward compatibility)
   getCodexAccounts?(): Promise<BotCodexAccountsState>;
   refreshCodexAccounts?(): Promise<BotCodexAccountsState>;
   startCodexLogin?(input?: {mode?: BotCodexAccountMode}): Promise<BotCodexAccountsState>;
@@ -284,10 +443,59 @@ export interface BotDesktopBridge {
   deleteMcpServer?(id: string): Promise<McpServersState>;
   toggleMcpServer?(input: {id: string; enabled: boolean}): Promise<McpServersState>;
   importHostMcpServer?(name: string): Promise<McpServersState>;
-  // Interactive Bot Chat via Codex CLI
+  // Interactive Bot Chat via Multi-Provider Runner
   startBotChatTurn?(input: BotChatTurnInput): Promise<BotChatTurnResult>;
   cancelBotChatTurn?(runId?: string): Promise<{ok: boolean; cancelled: boolean}>;
   onBotChatEvent?(cb: (event: BotChatTurnEvent) => void): () => void;
+}
+
+export const BOT_RUNNER_IPC_METHODS = [
+  'getStatus', 'checkCli', 'setDefaultEffort', 'startSmokeTest', 'cancelRun', 'revokeDevice',
+  'getCodexAccounts', 'refreshCodexAccounts', 'startCodexLogin', 'cancelCodexLogin',
+  'logoutCodexAccount', 'selectCodexAccountMode', 'openExternalUrl',
+  'getProviderAccounts', 'refreshProviderAccounts', 'setAutoSwitchEnabled',
+  'selectProviderAccount', 'reorderProviderAccounts', 'togglePauseProviderAccount',
+  'startProviderCliLogin', 'cancelProviderCliLogin', 'saveProviderApiAccount',
+  'removeProviderAccount', 'renameProviderAccount', 'updateProviderConfig',
+  'pickChatAttachments', 'readChatAttachments',
+  'listMcpServers', 'scanHostMcpServers', 'saveMcpServer', 'deleteMcpServer',
+  'toggleMcpServer', 'importHostMcpServer',
+  'startBotChatTurn', 'cancelBotChatTurn',
+] as const;
+
+export const BOT_PASSTHROUGH_ERROR_METHODS = new Set<string>([
+  'saveMcpServer', 'toggleMcpServer', 'importHostMcpServer',
+  'startBotChatTurn', 'startCodexLogin',
+  'startProviderCliLogin', 'saveProviderApiAccount', 'removeProviderAccount',
+  'renameProviderAccount', 'updateProviderConfig', 'selectProviderAccount',
+  'reorderProviderAccounts', 'togglePauseProviderAccount', 'setAutoSwitchEnabled',
+  'pickChatAttachments', 'readChatAttachments',
+]);
+
+export function isBotProviderId(raw: unknown): raw is BotProviderId {
+  return typeof raw === 'string' && (BOT_PROVIDER_IDS as readonly string[]).includes(raw);
+}
+
+export function normalizeBotPermissionMode(raw: unknown): BotPermissionMode | null {
+  return typeof raw === 'string' && (BOT_PERMISSION_MODES as readonly string[]).includes(raw)
+    ? (raw as BotPermissionMode)
+    : null;
+}
+
+export function normalizeBotEffortLevel(raw: unknown): BotEffortLevel | null {
+  return typeof raw === 'string' && (BOT_EFFORT_LEVELS as readonly string[]).includes(raw)
+    ? (raw as BotEffortLevel)
+    : null;
+}
+
+export function idleProviderAccountsState(): BotProviderAccountsState {
+  return {
+    available: false,
+    autoSwitchEnabled: false,
+    providers: [],
+    lastCheckedAt: null,
+    error: '',
+  };
 }
 
 const VALID_STAGES = new Set(['S1', 'S2', 'S3', 'S4', 'S5']);

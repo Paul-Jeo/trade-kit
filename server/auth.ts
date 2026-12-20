@@ -56,7 +56,7 @@ export async function session(req: IncomingMessage) {
   const token = readToken(req);
   if (!/^[a-f0-9]{64}$/.test(token)) return null;
   const result = await store.pool.query(
-    "SELECT m.id,m.name,m.role FROM sessions s JOIN members m ON m.id=s.member_id WHERE s.token_hash=$1 AND s.expires_at>now() AND m.workspace_id=$2",
+    "SELECT m.id,m.name,m.role FROM sessions s JOIN members m ON m.id=s.member_id WHERE s.token_hash=$1 AND s.expires_at>now() AND m.workspace_id=$2 AND NOT m.disabled",
     [tokenHash(token), workspaceId],
   );
   return (result.rows[0] as User) || null;
@@ -116,7 +116,11 @@ export function authMiddleware(): Connect.NextHandleFunction {
         if (url.pathname === "/api/session" && req.method === "GET")
           return reply(200, { configured: true, user, openAccess: true, workspaceId });
         // Account endpoints create neither accounts nor sessions.
-        if (["/api/setup", "/api/login", "/api/logout", "/api/members"].includes(url.pathname)) {
+        if (
+          ["/api/setup", "/api/login", "/api/logout"].includes(url.pathname) ||
+          url.pathname === "/api/members" ||
+          url.pathname.startsWith("/api/members/")
+        ) {
           if (req.method !== "GET") checkWrite(req);
           throw new ApiError(409, noLoginNeeded);
         }
@@ -125,7 +129,7 @@ export function authMiddleware(): Connect.NextHandleFunction {
       if (url.pathname === "/api/session" && req.method === "GET") {
         if (user) return reply(200, { configured: true, user, workspaceId });
         const r = await store.pool.query(
-          "SELECT EXISTS(SELECT 1 FROM members WHERE workspace_id=$1) AS configured",
+          "SELECT EXISTS(SELECT 1 FROM members WHERE workspace_id=$1 AND NOT disabled) AS configured",
           [workspaceId],
         );
         return reply(200, { configured: r.rows[0].configured, user });
@@ -175,11 +179,11 @@ export function authMiddleware(): Connect.NextHandleFunction {
           return reply(200, { user: await issue(res, created) });
         }
         const r = await store.pool.query(
-          "SELECT id,name,role,password_hash FROM members WHERE workspace_id=$1 AND name=$2",
+          "SELECT id,name,role,password_hash,disabled FROM members WHERE workspace_id=$1 AND name=$2",
           [workspaceId, input.name],
         );
         const row = r.rows[0];
-        if (!row) {
+        if (!row || row.disabled) {
           await encodePassword(input.password);
           throw new ApiError(401, "名称或密码错误");
         }
@@ -202,7 +206,16 @@ export function authMiddleware(): Connect.NextHandleFunction {
           throw new ApiError(403, "只有管理员可以维护成员");
         if (req.method === "GET") {
           const r = await store.pool.query(
-            'SELECT id,name,role,created_at AS "createdAt" FROM members WHERE workspace_id=$1 ORDER BY created_at',
+            `SELECT m.id,m.name,m.role,m.created_at AS "createdAt",
+              (
+                EXISTS(SELECT 1 FROM wa_accounts a WHERE a.workspace_id=m.workspace_id AND a.member_id=m.id)
+                OR EXISTS(SELECT 1 FROM chat_ai_suggestions s WHERE s.workspace_id=m.workspace_id AND s.member_id=m.id)
+                OR EXISTS(SELECT 1 FROM crm_extraction_jobs j WHERE j.workspace_id=m.workspace_id AND (j.owner_member_id=m.id OR j.actor_id=m.id::text))
+                OR EXISTS(SELECT 1 FROM bot_runs br WHERE br.workspace_id=m.workspace_id AND br.owner_member_id=m.id)
+              ) AS "hasBusinessData"
+             FROM members m
+             WHERE m.workspace_id=$1 AND NOT m.disabled
+             ORDER BY m.created_at`,
             [workspaceId],
           );
           return reply(200, { members: r.rows });
@@ -238,6 +251,84 @@ export function authMiddleware(): Connect.NextHandleFunction {
           return reply(200, { user: u });
         }
         throw new ApiError(405, "不支持的请求");
+      }
+      const memberMatch = url.pathname.match(/^\/api\/members\/([^/]+)$/);
+      if (memberMatch) {
+        if (req.method !== "DELETE") throw new ApiError(405, "不支持的请求");
+        checkWrite(req);
+        if (user.role !== "admin")
+          throw new ApiError(403, "只有管理员可以维护成员");
+        const targetId = memberMatch[1];
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetId))
+          throw new ApiError(404, "找不到该成员");
+        if (targetId.toLowerCase() === user.id.toLowerCase())
+          throw new ApiError(400, "不能删除当前正在使用的账号");
+        const outcome = await store.transaction(async (c) => {
+          await c.query("SELECT pg_advisory_xact_lock(74319323)");
+          const actorRow = await c.query<{ role: "admin" | "member"; disabled: boolean }>(
+            "SELECT role,disabled FROM members WHERE workspace_id=$1 AND id=$2 FOR SHARE",
+            [workspaceId, user.id],
+          );
+          if (!actorRow.rows[0] || actorRow.rows[0].disabled || actorRow.rows[0].role !== "admin") {
+            throw new ApiError(403, "当前账号已无管理员权限");
+          }
+          const targetRow = await c.query<{ id: string; name: string; role: "admin" | "member"; disabled: boolean }>(
+            "SELECT id,name,role,disabled FROM members WHERE workspace_id=$1 AND id=$2 FOR UPDATE",
+            [workspaceId, targetId],
+          );
+          const target = targetRow.rows[0];
+          if (!target || target.disabled) throw new ApiError(404, "找不到该成员");
+          if (target.role === "admin") {
+            const admins = await c.query(
+              "SELECT id FROM members WHERE workspace_id=$1 AND role='admin' AND NOT disabled ORDER BY id FOR UPDATE",
+              [workspaceId],
+            );
+            if ((admins.rowCount ?? 0) <= 1) throw new ApiError(409, "至少需要保留一位管理员");
+          }
+          await c.query("DELETE FROM sessions WHERE member_id=$1", [target.id]);
+          const biz = await c.query<{ has: boolean }>(
+            `SELECT (
+              EXISTS(SELECT 1 FROM wa_accounts WHERE workspace_id=$1 AND member_id=$2)
+              OR EXISTS(SELECT 1 FROM chat_ai_suggestions WHERE workspace_id=$1 AND member_id=$2)
+              OR EXISTS(SELECT 1 FROM crm_extraction_jobs WHERE workspace_id=$1 AND (owner_member_id=$2 OR actor_id=$2::text))
+              OR EXISTS(SELECT 1 FROM bot_runs WHERE workspace_id=$1 AND owner_member_id=$2)
+            ) AS has`,
+            [workspaceId, target.id],
+          );
+          if (!biz.rows[0]?.has) {
+            await c.query("DELETE FROM bot_chat_messages WHERE workspace_id=$1 AND owner_member_id=$2", [workspaceId, target.id]);
+            await c.query("DELETE FROM bot_chats WHERE workspace_id=$1 AND owner_member_id=$2", [workspaceId, target.id]);
+            await c.query("DELETE FROM bot_automations WHERE workspace_id=$1 AND owner_member_id=$2", [workspaceId, target.id]);
+            await c.query("DELETE FROM bot_profiles WHERE workspace_id=$1 AND owner_member_id=$2", [workspaceId, target.id]);
+            await c.query("DELETE FROM bot_policies WHERE workspace_id=$1 AND owner_member_id=$2", [workspaceId, target.id]);
+            await c.query("DELETE FROM members WHERE workspace_id=$1 AND id=$2", [workspaceId, target.id]);
+            return { ok: true, mode: "deleted" as const, transferredAccounts: 0 };
+          }
+          const transferred = await c.query(
+            "UPDATE wa_accounts SET status='disabled', member_id=$3, acl_epoch=acl_epoch+1, updated_at=now() WHERE workspace_id=$1 AND member_id=$2",
+            [workspaceId, target.id, user.id],
+          );
+          await c.query(
+            "UPDATE bot_policies SET enabled=false, next_due_at=NULL, allowed_devices='[]'::jsonb, updated_at=now() WHERE workspace_id=$1 AND owner_member_id=$2",
+            [workspaceId, target.id],
+          );
+          await c.query(
+            "UPDATE bot_automations SET enabled=false, updated_at=now() WHERE workspace_id=$1 AND owner_member_id=$2",
+            [workspaceId, target.id],
+          );
+          await c.query(
+            "UPDATE bot_profiles SET paused=true, updated_at=now() WHERE workspace_id=$1 AND owner_member_id=$2",
+            [workspaceId, target.id],
+          );
+          const disabledName = `${target.name}#disabled-${target.id.slice(0, 6)}`;
+          const scrambled = await encodePassword(randomBytes(32).toString("hex"));
+          await c.query(
+            "UPDATE members SET disabled=true, name=$3, password_hash=$4 WHERE workspace_id=$1 AND id=$2",
+            [workspaceId, target.id, disabledName, scrambled],
+          );
+          return { ok: true, mode: "deactivated" as const, transferredAccounts: transferred.rowCount ?? 0 };
+        });
+        return reply(200, outcome);
       }
       next();
     } catch (e) {

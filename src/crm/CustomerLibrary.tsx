@@ -155,6 +155,7 @@ export function CustomerLibraryPage() {
             <CustomerList
               filters={filters}
               snapshot={snapshot}
+              actions={actions}
               editor={editor}
               openLogComposer={openLogComposer}
             />
@@ -219,6 +220,9 @@ export function CustomerLibraryPage() {
                 tier: currentProfile.tier,
                 version: currentProfile.version,
               })}
+              resolving={actions.resolvingIds.length > 0}
+              onResolveReply={current && snapshot?.signalsByCustomer[current.id]?.pendingThreads.length
+                ? () => void actions.resolveCustomerReplies([current.id]) : undefined}
               onAddLog={() => current && openLogComposer(current.id)}
               onToggleDisable={current ? () => void actions.toggleDisable() : undefined}
               onSaveOpportunity={(opp, isNewOpp) => saveOpportunityCard(opp, isNewOpp)}

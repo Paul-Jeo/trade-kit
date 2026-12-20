@@ -9,17 +9,20 @@ import {
 } from '../shared/crm-view-model';
 import {usePresentationMode} from '../shared/presentation-mode';
 import {Btn, Empty} from '../shared/ui';
+import type {CustomerActions} from './useCustomerActions';
 import type {CustomerDraft} from './useCustomerDraft';
 import type {CustomerFilters} from './useCustomerFilters';
 
 export function CustomerList({
   filters,
   snapshot,
+  actions,
   editor,
   openLogComposer,
 }: {
   filters: CustomerFilters;
   snapshot: CrmSnapshot;
+  actions: Pick<CustomerActions, 'resolvingIds' | 'resolveCustomerReplies'>;
   editor: Pick<CustomerDraft, 'drawerId' | 'openDrawer'>;
   openLogComposer: (id: string) => void;
 }) {
@@ -116,10 +119,17 @@ export function CustomerList({
                       <span className={`crm-pill is-${CRM_ACTIVE_TIER_TONES[profile.tier]}`}>{profile.tier} 档</span>
                     ) : <span className="crm-muted-dash">未分档</span>}
                   </td>
-                  <td onClick={() => void openDrawer(id)}>
-                    <span className={`crm-pill is-${signalBadge.tone}`} title={signalBadge.title}>
-                      {signalBadge.label}
-                    </span>
+                  <td onClick={e => { if (signals?.pendingThreads.length) { e.stopPropagation(); return; } void openDrawer(id); }}>
+                    {signals?.pendingThreads.length ? (
+                      <button type="button" className={`crm-pill crm-pill-action is-${signalBadge.tone}`}
+                        title="点击标记已处理 / 无需回复" aria-label={`${profile.name} · ${signalBadge.label}，标记无需回复`}
+                        disabled={actions.resolvingIds.length > 0} aria-busy={actions.resolvingIds.includes(id)}
+                        onClick={e => { e.stopPropagation(); void actions.resolveCustomerReplies([id]); }}>
+                        {actions.resolvingIds.includes(id) ? '处理中…' : signalBadge.label}
+                      </button>
+                    ) : (
+                      <span className={`crm-pill is-${signalBadge.tone}`} title={signalBadge.title}>{signalBadge.label}</span>
+                    )}
                   </td>
                   <td className="crm-cell-brands" onClick={() => void openDrawer(id)}>
                     <div className="crm-pill-group">

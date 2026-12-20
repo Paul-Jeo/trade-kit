@@ -166,13 +166,60 @@
           "type": "null"
         }
       ]
+    },
+    "tierHint": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "tier": {
+              "type": "string",
+              "enum": [
+                "A",
+                "B",
+                "C"
+              ]
+            },
+            "quote": {
+              "type": "string"
+            },
+            "messageId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mediaId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "tier",
+            "quote",
+            "messageId",
+            "mediaId"
+          ]
+        }
+      ]
+    },
+    "customerNameHint": {
+      "$ref": "#/$defs/hint"
     }
   },
   "required": [
     "tagSuggestions",
     "profileHints",
     "stageHint",
-    "followupDraft"
+    "followupDraft",
+    "tierHint",
+    "customerNameHint"
   ],
   "$defs": {
     "hint": {

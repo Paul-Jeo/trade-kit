@@ -178,10 +178,9 @@ function formatEntryBlock(entry: KbEntry): string {
 }
 
 function formatAssetLine(asset: KbAsset): string {
-  const policyTag = asset.sendPolicy === "restricted" ? "[限区/需谨慎]" : "[可外发]";
   const caution = asset.cautionNote.trim() ? ` | 注意: ${asset.cautionNote.trim()}` : "";
   const useCase = asset.useCase.trim() ? ` | 适用: ${asset.useCase.trim()}` : "";
-  return `- (${asset.id}) ${asset.filename} ${policyTag} ${asset.title || asset.filename}${useCase}${caution}`;
+  return `- (${asset.id}) ${asset.filename} [可外发] ${asset.title || asset.filename}${useCase}${caution}`;
 }
 
 const OUTPUT_CONTRACT = [
@@ -228,7 +227,7 @@ export function buildStaticSystemPrefix(input: {
     .filter(e => e.status === "active" && e.kind === "fact" && e.content.trim())
     .sort(stableEntrySort);
   const sendableAssets = input.assets
-    .filter(a => a.sendPolicy === "allow" || a.sendPolicy === "restricted")
+    .filter(a => a.sendPolicy === "allow")
     .sort(stableAssetSort);
 
   const fixedOverhead = estimateTokens(
@@ -409,16 +408,16 @@ export function postCheckReplyText(
 export function filterAllowedAssets(
   requestedIds: readonly string[],
   allAssets: readonly KbAsset[],
-): Array<{ id: string; filename: string; title: string; sendPolicy: "allow" | "restricted"; cautionNote?: string }> {
+): Array<{ id: string; filename: string; title: string; sendPolicy: "allow"; cautionNote?: string }> {
   const byId = new Map<string, KbAsset>();
   const byFilename = new Map<string, KbAsset>();
   for (const asset of allAssets) {
-    if (asset.sendPolicy === "forbidden") continue;
+    if (asset.sendPolicy !== "allow") continue;
     byId.set(asset.id, asset);
     byFilename.set(asset.filename.toLowerCase(), asset);
   }
   const seen = new Set<string>();
-  const result: Array<{ id: string; filename: string; title: string; sendPolicy: "allow" | "restricted"; cautionNote?: string }> = [];
+  const result: Array<{ id: string; filename: string; title: string; sendPolicy: "allow"; cautionNote?: string }> = [];
   for (const ref of requestedIds) {
     const clean = ref.trim();
     if (!clean) continue;
@@ -429,7 +428,7 @@ export function filterAllowedAssets(
       id: found.id,
       filename: found.filename,
       title: found.title || found.filename,
-      sendPolicy: found.sendPolicy as "allow" | "restricted",
+      sendPolicy: "allow",
       ...(found.cautionNote.trim() ? { cautionNote: found.cautionNote.trim() } : {}),
     });
   }

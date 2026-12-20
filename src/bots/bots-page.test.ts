@@ -9,7 +9,16 @@ import {
   type BotDesktopSchedulerStatus,
   type BotDesktopStatus,
 } from '../bot-desktop-bridge.ts';
-import type {BotMeResponse, BotPolicy, BotReviewThreadGroup} from '../bot-types.ts';
+import {
+  BOT_AUTOMATION_PREAMBLE_LIMITS,
+  buildAutomationResultsPreamble,
+  rankBotAutomations,
+  type BotAutomation,
+  type BotAutomationResultNote,
+  type BotMeResponse,
+  type BotPolicy,
+  type BotReviewThreadGroup,
+} from '../bot-types.ts';
 import {
   LEGACY_SHELL_UNAVAILABLE_MESSAGE,
   WEB_UNAVAILABLE_MESSAGE,
@@ -19,9 +28,12 @@ import {
 } from '../shared/bot-desktop-client.ts';
 import {
   BOTS_INVALIDATE_EVENT,
+  appendBotChatMessage,
+  createBotRun,
   createBotsSummaryStore,
   dispatchBotsInvalidate,
   generateBotOperationId,
+  markBotAutomationResultsRead,
   type BotsFetchLike,
   type BotsWindowLike,
 } from '../shared/bots-client.ts';
@@ -37,11 +49,13 @@ import {
   extractProfileHintEntries,
   filterReviewGroups,
   filterVisibleApprovedAccountIds,
+  formatPrepaidBalanceLabel,
   isPolicyNarrowingOnly,
   listNewlyApprovedAccountIds,
   requiresConsentConfirmation,
   resolveActiveDrawerForLayout,
   resolveBotsLayoutMode,
+  resolveUsageHealthTone,
   resolveVisibleReviewItems,
 } from './bots-layout.ts';
 
@@ -317,6 +331,9 @@ test('bot-desktop-client handles Wave 2 optional bridge methods across Desktop, 
   assert.equal(webTrigger.ok, false);
   assert.equal((await webClient.getSchedulerStatus()).available, false);
   assert.equal((await webClient.setSchedulerPaused(true)).available, false);
+  const file = new File(['test'], 'fixture.txt');
+  assert.equal(webClient.getPathForFile(file), '');
+  assert.equal((await webClient.readChatAttachments([])).error, WEB_UNAVAILABLE_MESSAGE);
   webClient.dispose();
 
   // 2. Legacy PR-B1 desktop bridge (missing Wave 2 optional methods) degrades gracefully.
@@ -353,7 +370,22 @@ test('bot-desktop-client handles Wave 2 optional bridge methods across Desktop, 
   assert.equal(legacyBind.ok, false);
   assert.equal(legacyBind.error, LEGACY_SHELL_UNAVAILABLE_MESSAGE);
   assert.equal((await legacyClient.getSchedulerStatus()).available, false);
+  assert.equal(legacyClient.getPathForFile(file), '');
+  assert.equal((await legacyClient.readChatAttachments([])).error, LEGACY_SHELL_UNAVAILABLE_MESSAGE);
   legacyClient.dispose();
+
+  const filesBridge: BotDesktopBridge = {
+    ...legacyBridge,
+    getPathForFile: selected => selected === file ? '/fixture.txt' : '',
+    async readChatAttachments(paths) {
+      assert.deepEqual(paths, ['/fixture.txt']);
+      return {ok: true, attachments: [{name: file.name, path: paths[0], size: file.size, mimeType: 'text/plain'}]};
+    },
+  };
+  const filesClient = createBotDesktopClient({getWindow: () => new EventMockWindow(filesBridge)});
+  const read = await filesClient.readChatAttachments([filesClient.getPathForFile(file)]);
+  assert.equal(read.attachments[0].name, file.name);
+  filesClient.dispose();
 
   // 3. Wave 2 full desktop bridge supports bind, savePolicyWithDevice, triggerOwnRun, pause, and resets on session switch.
   let schedulerState: BotDesktopSchedulerStatus = {
@@ -550,4 +582,151 @@ test('Orca-aligned Bots workbench role/privacy gates, cross-page invalidation, u
   const overviewSource = readFileSync(join(process.cwd(), 'src/overview/OverviewPage.tsx'), 'utf8');
   assert.match(overviewSource, /botsAllowed\s*&&\s*pendingBotReviewCount\s*>\s*0/);
   assert.ok(overviewSource.includes('to="/bots"'));
+});
+
+test('buildAutomationResultsPreamble sorts oldest-first, skips running/read, and enforces per-result & total caps', () => {
+  const longText = '外贸询盘更新'.repeat(120);
+  const notes: BotAutomationResultNote[] = [
+    {
+      automationId: 'a-read',
+      automationName: '已读任务',
+      botName: 'CRM 助手',
+      runId: 'r-read',
+      trigger: 'schedule',
+      outcome: 'finished',
+      result: '已经读取',
+      at: '2026-12-20T01:00:00.000Z',
+      readWith: 'msg-user-1',
+    },
+    {
+      automationId: 'a-run',
+      automationName: '运行中任务',
+      botName: 'CRM 助手',
+      runId: 'r-run',
+      trigger: 'manual',
+      outcome: 'running',
+      result: '还在跑',
+      at: '2026-12-20T02:00:00.000Z',
+    },
+    {
+      automationId: 'a-late',
+      automationName: '午间巡检',
+      botName: 'CRM 助手',
+      runId: 'r-late',
+      trigger: 'schedule',
+      outcome: 'finished',
+      result: longText,
+      at: '2026-12-20T04:00:00.000Z',
+    },
+    {
+      automationId: 'a-early',
+      automationName: '早间整理',
+      botName: 'CRM 助手',
+      runId: 'r-early',
+      trigger: 'schedule',
+      outcome: 'failed',
+      result: '接口超时',
+      at: '2026-12-20T00:30:00.000Z',
+    },
+  ];
+
+  const preamble = buildAutomationResultsPreamble(notes);
+  assert.ok(preamble.includes('早间整理（未能完成）：接口超时'));
+  assert.ok(preamble.includes('午间巡检（已完成）：'));
+  assert.equal(preamble.includes('已读任务'), false);
+  assert.equal(preamble.includes('运行中任务'), false);
+  assert.ok(preamble.indexOf('早间整理') < preamble.indexOf('午间巡检'));
+  assert.ok(preamble.length <= BOT_AUTOMATION_PREAMBLE_LIMITS.total);
+  // Long result is truncated to ~400 chars with ellipsis
+  const lateLine = preamble.split('\n').find(l => l.includes('午间巡检')) ?? '';
+  assert.ok(lateLine.endsWith('…') || lateLine.endsWith('…]'));
+  assert.ok(lateLine.length < 440);
+});
+
+test('rankBotAutomations orders failed -> running -> soonest daily -> manual -> paused', () => {
+  const base = {
+    botId: 'bot-1',
+    prompt: '',
+    kind: 'custom_prompt' as const,
+    lastRunAt: null,
+    createdAt: '2026-12-20T00:00:00.000Z',
+    updatedAt: '2026-12-20T00:00:00.000Z',
+  };
+  const items: BotAutomation[] = [
+    {...base, id: 'paused', name: '已暂停', scheduleKind: 'daily', localTime: '08:00', enabled: false, lastStatus: ''},
+    {...base, id: 'manual', name: '手动任务', scheduleKind: 'manual', localTime: '12:00', enabled: true, lastStatus: ''},
+    {...base, id: 'daily-late', name: '下午整理', scheduleKind: 'daily', localTime: '18:00', enabled: true, lastStatus: ''},
+    {...base, id: 'running', name: '运行中', scheduleKind: 'daily', localTime: '20:00', enabled: true, running: true, lastStatus: ''},
+    {...base, id: 'daily-early', name: '早间整理', scheduleKind: 'daily', localTime: '09:00', enabled: true, lastStatus: ''},
+    {...base, id: 'failed', name: '失败任务', scheduleKind: 'daily', localTime: '15:00', enabled: true, lastStatus: '未能完成'},
+  ];
+
+  const ranked = rankBotAutomations(items);
+  assert.deepEqual(
+    ranked.map(a => a.id),
+    ['failed', 'running', 'daily-early', 'daily-late', 'manual', 'paused'],
+  );
+});
+
+test('bots-client sends autoSyncUnbound, automation_result messages, and mark-automation-read requests', async () => {
+  const calls: {url: string; method?: string; body?: unknown}[] = [];
+  const mockFetch: BotsFetchLike = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    calls.push({
+      url,
+      method: init?.method,
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    });
+    if (url.endsWith('/runs')) {
+      return new Response(JSON.stringify({run: {id: 'run-1'}, deduplicated: false}), {status: 200});
+    }
+    if (url.endsWith('/messages')) {
+      return new Response(JSON.stringify({message: {id: 'msg-1'}, chat: {id: 'chat-1'}}), {status: 200});
+    }
+    return new Response(JSON.stringify({ok: true}), {status: 200});
+  };
+
+  await createBotRun(
+    {operationId: 'op:12345678', kind: 'crm_daily', autoSyncUnbound: true, automationId: 'auto-1'},
+    undefined,
+    mockFetch,
+  );
+  await appendBotChatMessage(
+    'chat-1',
+    {
+      role: 'automation_result',
+      content: '已整理 3 位客户',
+      status: 'done',
+      automationResult: {
+        automationId: 'auto-1',
+        automationName: '每日 CRM',
+        botName: 'CRM 助手',
+        runId: 'run-1',
+        trigger: 'manual',
+        outcome: 'finished',
+        result: '已整理 3 位客户',
+        at: '2026-12-20T04:00:00.000Z',
+      },
+    },
+    undefined,
+    mockFetch,
+  );
+  await markBotAutomationResultsRead('chat-1', ['msg-1'], 'msg-user-2', undefined, mockFetch);
+
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].url, '/api/bots/runs');
+  assert.equal((calls[0].body as {autoSyncUnbound?: boolean}).autoSyncUnbound, true);
+  assert.equal((calls[0].body as {automationId?: string}).automationId, 'auto-1');
+  assert.equal(calls[1].url, '/api/bots/chats/chat-1/messages');
+  assert.equal((calls[1].body as {role?: string}).role, 'automation_result');
+  assert.equal(calls[2].url, '/api/bots/chats/chat-1/mark-automation-read');
+  assert.deepEqual(calls[2].body, {messageIds: ['msg-1'], readWith: 'msg-user-2'});
+
+  assert.equal(resolveUsageHealthTone(85), 'healthy');
+  assert.equal(resolveUsageHealthTone(25), 'warning');
+  assert.equal(resolveUsageHealthTone(8), 'urgent');
+  assert.equal(
+    formatPrepaidBalanceLabel({status: 'ok', prepaidBalances: [{currencyCode: 'CNY', total: 42.5}]}),
+    '余额 ¥42.50',
+  );
 });

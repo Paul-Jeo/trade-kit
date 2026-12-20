@@ -1,7 +1,9 @@
 import {
   isValidBotOperationId,
   type BotAutomation,
+  type BotAutomationResultNote,
   type BotAvatarKey,
+  type BotChatAttachmentMeta,
   type BotChatMessage,
   type BotChatThread,
   type BotCreateRunRequest,
@@ -423,14 +425,33 @@ export function createBotProfile(
   });
 }
 
+export type BotProfileUpdatePatch = Partial<
+  Pick<
+    BotProfile,
+    | 'name'
+    | 'description'
+    | 'avatar'
+    | 'agent'
+    | 'model'
+    | 'reasoningEffort'
+    | 'effort'
+    | 'thinkingEnabled'
+    | 'permissionMode'
+    | 'autoSyncUnbound'
+    | 'lookAround'
+    | 'tidyUp'
+    | 'notifications'
+    | 'paused'
+    | 'soul'
+    | 'memory'
+    | 'enabledMcpIds'
+    | 'capabilities'
+  >
+>;
+
 export function updateBotProfile(
   botId: string,
-  patch: Partial<
-    Pick<
-      BotProfile,
-      'name' | 'description' | 'avatar' | 'model' | 'reasoningEffort' | 'paused' | 'soul' | 'memory' | 'enabledMcpIds' | 'capabilities'
-    >
-  >,
+  patch: BotProfileUpdatePatch,
   signal?: AbortSignal,
   fetchImpl?: BotsFetchLike,
 ): Promise<BotProfile> {
@@ -509,10 +530,12 @@ export function fetchBotChatMessages(
 export function appendBotChatMessage(
   chatId: string,
   input: {
-    role: 'user' | 'assistant' | 'system';
+    role: 'user' | 'assistant' | 'system' | 'automation_result';
     content: string;
-    status?: 'done' | 'error' | 'cancelled';
+    status?: 'done' | 'error' | 'cancelled' | 'running';
     codexThreadId?: string | null;
+    automationResult?: BotAutomationResultNote | null;
+    attachments?: BotChatAttachmentMeta[];
   },
   signal?: AbortSignal,
   fetchImpl?: BotsFetchLike,
@@ -522,6 +545,24 @@ export function appendBotChatMessage(
     {
       method: 'POST',
       body: input,
+      signal,
+      fetchImpl,
+    },
+  );
+}
+
+export function markBotAutomationResultsRead(
+  chatId: string,
+  messageIds: readonly string[],
+  readWith: string,
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<{ok: true; updatedCount?: number}> {
+  return botRequest<{ok: true; updatedCount?: number}>(
+    `/chats/${encodeURIComponent(chatId)}/mark-automation-read`,
+    {
+      method: 'POST',
+      body: {messageIds: [...messageIds], readWith},
       signal,
       fetchImpl,
     },

@@ -7,17 +7,21 @@ import {seed} from '../domain.ts';
 import {availableOrderTemplates, restoreAt, undoSellerFill} from './interactions.ts';
 import {suggestedTradeCode, switchTrade} from './trade.ts';
 
-test('new order choices use this company’s active templates and restrict members to the default', () => {
+test('new order choices use all active templates of this company for both admins and members', () => {
   const data = upgradeCompanyWorkspace(seed());
   const company = data.companies![0];
   const [standard] = availableOrderTemplates(data, company, 'admin');
   assert.deepEqual(availableOrderTemplates(data, company, 'admin'), [standard]);
+  assert.deepEqual(availableOrderTemplates(data, company, 'member'), [standard]);
   data.companyTemplates!.push({...standard, id: 'custom', disabled: false},
     {...standard, id: 'disabled', disabled: true},
     {...standard, id: 'different-company', companyId: 'other'});
   assert.deepEqual(availableOrderTemplates(data, company, 'admin').map(t => t.id), [standard.id, 'custom']);
-  assert.deepEqual(availableOrderTemplates(data, company, 'member'), [standard]);
-  assert.deepEqual(availableOrderTemplates(data, {...company, defaultTemplateId: 'disabled'}, 'member'), []);
+  assert.deepEqual(availableOrderTemplates(data, company, 'member').map(t => t.id), [standard.id, 'custom']);
+  assert.deepEqual(
+    availableOrderTemplates(data, {...company, defaultTemplateId: 'disabled'}, 'member').map(t => t.id),
+    [standard.id, 'custom'],
+  );
 });
 
 test('only one usable bank fills an absent or blank snapshot and keeps any manual entry', () => {

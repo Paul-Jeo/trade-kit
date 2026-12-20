@@ -171,9 +171,14 @@
   padding: 8px 6px 14px;
 }
 
+.sb-nav > * {
+  flex-shrink: 0;
+}
+
 .sb-group {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   min-width: 0;
 }
 
@@ -185,6 +190,7 @@
   gap: 9px;
   width: 100%;
   height: 33px;
+  flex-shrink: 0;
   padding: 0 8px;
   border: 0;
   border-radius: var(--r-md);
@@ -273,6 +279,7 @@
 
 .sb-tree-item {
   position: relative;
+  flex-shrink: 0;
   padding: 1px 0 1px 12px;
   min-width: 0;
 }
@@ -1077,7 +1084,172 @@ input[inputmode="numeric"] {
   font-variant-numeric: tabular-nums;
 }
 .fee-row {
-  grid-template-columns: minmax(0, 1fr) 150px 30px;
+  grid-template-columns: minmax(0, 1fr) 150px 34px;
+  align-items: end;
+}
+.fee-row > .icon-btn {
+  width: 34px;
+  height: 34px;
+  color: var(--muted);
+}
+.fee-row > .icon-btn:hover {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+
+/* 折扣与另收费用：Chatwoot 风格行内紧凑排布 + 虚线添加芯片 */
+.order-charge-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+.order-charge-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.order-charge-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.order-charge-head label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.order-charge-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.order-charge-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34px;
+  gap: 6px;
+  align-items: center;
+}
+.order-charge-control input {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+}
+.order-charge-control .icon-btn {
+  width: 34px;
+  height: 34px;
+  color: var(--muted);
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+}
+.order-charge-control .icon-btn:hover {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 20%, transparent);
+}
+.order-fee-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.order-fee-actions.has-rows {
+  padding-top: 12px;
+  border-top: 1px solid var(--sep);
+}
+.workbench-shell .order-fee-actions > .btn.order-fee-chip,
+.order-fee-actions > .btn.order-fee-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px dashed var(--sep-strong);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: none;
+}
+.workbench-shell .order-fee-actions > .btn.order-fee-chip:hover:not(:disabled),
+.order-fee-actions > .btn.order-fee-chip:hover:not(:disabled) {
+  background: var(--surface);
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--brand) 45%, var(--sep-strong));
+  color: var(--brand);
+}
+@media (max-width: 720px) {
+  .order-charge-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 备注条款：突出“添加条款”主动作，弱化快捷键辅助提示 */
+.numbered-terms {
+  padding: 14px;
+}
+.numbered-terms li {
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.numbered-terms li::before {
+  color: var(--muted);
+  font-size: 12.5px;
+  padding-top: 9px;
+}
+.numbered-terms li > .icon-btn {
+  width: 32px;
+  height: 32px;
+  margin-top: 4px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.numbered-terms li > .icon-btn:hover {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+.numbered-terms-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--sep);
+}
+.workbench-shell .numbered-terms .numbered-terms-add,
+.numbered-terms .numbered-terms-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid color-mix(in srgb, var(--brand) 30%, var(--sep));
+  border-radius: var(--r-md);
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: 13.5px;
+  font-weight: 550;
+  line-height: 1;
+}
+.workbench-shell .numbered-terms .numbered-terms-add:hover:not(:disabled),
+.numbered-terms .numbered-terms-add:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--brand) 14%, var(--surface));
+  border-color: color-mix(in srgb, var(--brand) 50%, var(--sep));
+  color: var(--brand);
+}
+.numbered-terms .region-help {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  font-weight: 400;
+  color: var(--muted);
 }
 .size-inputs {
   grid-template-columns: repeat(3, minmax(0, 1fr));

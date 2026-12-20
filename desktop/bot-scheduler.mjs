@@ -1,7 +1,9 @@
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {idleBotSchedulerStatus} from '../src/bot-desktop-bridge.ts';
-import {BOT_ORDER_PREFILL_SCHEMA_VERSION, BOT_RENEW_INTERVAL_MS} from '../src/bot-types.ts';
+import {BOT_MAX_BATCH_CANDIDATES, BOT_ORDER_PREFILL_SCHEMA_VERSION, BOT_RENEW_INTERVAL_MS} from '../src/bot-types.ts';
+
+const maxChainedBatches = 4;
 
 export class BotScheduler {
   constructor({runner, session, origin, send, verify, paused = runner.account.schedulerPaused, renewMs = BOT_RENEW_INTERVAL_MS}) {
@@ -13,6 +15,7 @@ export class BotScheduler {
     this.verify = verify;
     this.renewMs = renewMs;
     this.life = new AbortController();
+    this.batches = new Map();
     this.status = {...idleBotSchedulerStatus(), available: true, paused};
     this.schedule();
   }
@@ -101,14 +104,50 @@ export class BotScheduler {
     }
     this.manual = true;
     try {
-      const {run, deduplicated} = await this.request('/runs', {operationId, kind, threadId, companyId});
+      const {run, deduplicated, intakeStats} = await this.request('/runs', {
+        operationId, kind, threadId, companyId,
+        ...(kind === 'crm_daily' ? {autoSyncUnbound: input.autoSyncUnbound !== false, automationId: input.automationId} : {}),
+      });
+      if (kind === 'crm_daily' && !deduplicated) {
+        this.batches.set(run.id, {number: 1, threadId, automationId: input.automationId,
+          autoSyncUnbound: input.autoSyncUnbound !== false, intakeStats});
+      }
       this.manual = run.id;
       this.schedule();
-      return {ok: true, runId: run.id, deduplicated};
+      return {ok: true, runId: run.id, deduplicated, ...(intakeStats ? {intakeStats} : {})};
     } catch {
       this.manual = false;
       return {ok: false, error: '未能启动整理，请检查账号授权'};
     }
+  }
+
+  async continueCrm(lease, signal, proof) {
+    // A different device (or a restarted process) must not start a new chain from a continuation.
+    if (!this.batches.has(lease.runId) && lease.slotKey?.startsWith('manual/crm-batch:')) return;
+    const batch = this.batches.get(lease.runId) ?? {number: 1, scheduled: lease.trigger === 'scheduled'};
+    this.batches.delete(lease.runId);
+    if (batch.number >= maxChainedBatches || batch.threadId || this.manual || this.status.paused) return;
+    const get = path => this.request(path, undefined, {method: 'GET', signal, proof});
+    const run = await get('/runs/' + lease.runId);
+    if (run?.state !== 'completed' || run.targetThreadId || run.terminalReason === 'quota_exhausted') return;
+    const intake = batch.intakeStats;
+    const added = (intake?.createdCustomers ?? 0) + (intake?.matchedCustomers ?? 0);
+    if (!(run.remainingCount > 0 || run.completedCount >= BOT_MAX_BATCH_CANDIDATES ||
+      batch.number === 1 && added > BOT_MAX_BATCH_CANDIDATES)) return;
+    const {policy, quota, killSwitch} = await get('/me');
+    if (killSwitch?.disabled || !quota || quota.workspaceUsed >= quota.workspaceLimit ||
+      quota.personalAutoUsed >= quota.personalAutoLimit || batch.scheduled && policy?.enabled === false ||
+      policy && policy.version !== lease.policyVersion) return;
+    // The create endpoint counts follow-on runs as manual, even for a scheduled parent.
+    const autoRemaining = quota.personalAutoLimit - quota.personalAutoUsed;
+    const budget = Math.min(autoRemaining, (batch.budget ?? Infinity) - run.completedCount);
+    if (batch.scheduled && budget < BOT_MAX_BATCH_CANDIDATES) return;
+    await this.verify();
+    signal.throwIfAborted();
+    if (this.manual || this.blocked || this.status.paused || !this.account.serverDeviceId) return;
+    const {run: next} = await this.request('/runs', {operationId: 'crm-batch:' + randomUUID(), kind: 'crm_daily',
+      automationId: batch.automationId, autoSyncUnbound: batch.autoSyncUnbound ?? false}, {signal, proof});
+    this.batches.set(next.id, {...batch, number: batch.number + 1, budget});
   }
 
   schedule(ms = 0) {
@@ -139,8 +178,10 @@ export class BotScheduler {
     const lease = this.lease;
     this.lease = null;
     if (lease) {
+      if (reason === 'cancelled' || reason === 'paused') this.batches.delete(lease.runId);
       void this.request('/runs/' + lease.runId + '/release', {reason},
-        {lease, proof: this.proof, signal: AbortSignal.timeout(3000)}).catch(() => {});
+        {lease, proof: this.proof, signal: AbortSignal.timeout(3000)})
+        .then(() => this.publish({lastSyncAt: new Date().toISOString()})).catch(() => {});
     }
     if (!this.life.signal.aborted) this.publish({activeRunId: null, activeJobId: null, state: 'idle'});
   }
@@ -162,7 +203,7 @@ export class BotScheduler {
       signal.throwIfAborted();
       const proof = this.proof = this.account.serverProof();
       if (!proof) throw new Error();
-      const lease = await this.request('/claim', {}, {signal, proof});
+      const lease = await this.request('/claim', {autoSyncUnbound: true}, {signal, proof});
       signal.throwIfAborted();
       if (!lease) {
         this.manual = false;
@@ -177,7 +218,7 @@ export class BotScheduler {
           await this.verify();
           await call('/renew', {stage: this.status.state});
         } catch {
-          if (!signal.aborted) this.stop('retry_later');
+          if (!signal.aborted && this.lease === lease) this.stop('retry_later');
         }
       }, this.renewMs);
       const retry = async (path, body) => {
@@ -216,7 +257,15 @@ export class BotScheduler {
           if (ctx?.status === 'preparing') await delay(ctx.retryAfterMs, undefined, {signal});
         } while (ctx?.status === 'preparing');
         if (!ctx) {
+          clearInterval(this.heartbeat);
           this.lease = null;
+          if (lease.kind === 'crm_daily' && expectedStep > 0) {
+            try {
+              await this.continueCrm(lease, signal, proof);
+            } catch {
+              this.batches.delete(lease.runId);
+            }
+          } else this.batches.delete(lease.runId);
           next = 1000;
           break;
         }

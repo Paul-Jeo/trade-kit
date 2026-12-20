@@ -5,12 +5,23 @@ import test from 'node:test';
 import {
   BOT_BUILTIN_MCPS,
   idleBotDesktopStatus,
+  idleProviderAccountsState,
   parseMcpServersPaste,
   type BotDesktopBridge,
   type BotDesktopStatus,
   type BotProgressEvent,
+  type BotProviderAccountsState,
   type BotSmokeTestResult,
 } from '../bot-desktop-bridge.ts';
+import {
+  DEFAULT_PROVIDER_MODELS,
+  estimateChatContextUsage,
+  findProviderModel,
+  parseAntigravityModelsOutput,
+  parseCodexModelsCache,
+  parseOpenAiModelsList,
+  resolveSwitchedEffort,
+} from '../bot-models.ts';
 import {
   BOT_EFFORT_OPTIONS,
   WEB_UNAVAILABLE_MESSAGE,
@@ -500,4 +511,165 @@ test('parseMcpServersPaste parses URL, command line, JSON mcpServers, and CLI ad
   assert.equal(fromCli[0].name, 'mytool');
   assert.equal(fromCli[0].command, 'npx');
   assert.deepEqual(fromCli[0].env, {KEY: 'VAL'});
+});
+
+test('bot-models collapses Antigravity variants, steps down effort across models, supports GLM boolean thinking, and estimates context usage', () => {
+  const agyStdout = [
+    'Fetching models...',
+    'gemini-4-neon-low\tGemini Neon (Low)',
+    'gemini-4-neon-medium\tGemini Neon (Medium)',
+    'gemini-4-neon-high\tGemini Neon (High)',
+    'gemini-4-neon-xhigh\tGemini Neon (XHigh)',
+    'claude-opus-5-5-low\tClaude Opus 5.5 (Low)',
+    'claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)',
+    'claude-opus-5-5-high\tClaude Opus 5.5 (High)',
+    'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
+  ].join('\n');
+
+  const collapsed = parseAntigravityModelsOutput(agyStdout);
+  assert.equal(collapsed.length, 3);
+  assert.equal(collapsed[0].id, 'gemini-4-neon');
+  assert.equal(collapsed[0].label, 'Gemini Neon');
+  assert.equal(collapsed[0].thinkingMode, 'effort');
+  assert.deepEqual(collapsed[0].efforts.map(e => e.value), ['low', 'medium', 'high', 'xhigh']);
+
+  assert.equal(collapsed[1].id, 'claude-opus-5-5');
+  assert.deepEqual(collapsed[1].efforts.map(e => e.value), ['low', 'medium', 'high']);
+
+  assert.equal(collapsed[2].id, 'gemini-pro-orchestrator-neon');
+  assert.equal(collapsed[2].thinkingMode, 'none');
+  assert.equal(collapsed[2].efforts.length, 0);
+
+  // Cross-model resolveSwitchedEffort auto step-down
+  assert.equal(resolveSwitchedEffort('xhigh', collapsed[1]), 'high');
+  assert.equal(resolveSwitchedEffort('max', collapsed[1]), 'high');
+  assert.equal(resolveSwitchedEffort('high', collapsed[2]), null);
+
+  // GLM boolean thinking mode vs non-thinking model
+  const glm47 = findProviderModel('glm', 'glm-4.7');
+  assert.equal(glm47.thinkingMode, 'boolean');
+  assert.equal(glm47.defaultThinkingEnabled, true);
+  assert.equal(glm47.efforts.length, 0);
+  const glmPlus = findProviderModel('glm', 'glm-4-plus');
+  assert.equal(glmPlus.thinkingMode, 'none');
+  assert.equal(DEFAULT_PROVIDER_MODELS.deepseek.find(m => m.id === 'deepseek-reasoner')?.thinkingMode, 'builtin');
+
+  // Context usage estimation & critical threshold
+  const smallUsage = estimateChatContextUsage({
+    soul: '你是外贸助理',
+    memory: '默认 FOB 青岛',
+    messages: [{role: 'user', content: '请帮我写一封报价邮件'}],
+    unreadAutomationText: '[未读自动化结果]',
+    draft: '补充说明交期 15 天',
+    contextWindow: 100_000,
+  });
+  assert.equal(smallUsage.estimated, true);
+  assert.equal(smallUsage.critical, false);
+  assert.ok(smallUsage.usedTokens > 300);
+  assert.ok(smallUsage.rows.some(r => r.id === 'automation'));
+  assert.ok(smallUsage.rows.some(r => r.id === 'draft'));
+
+  const criticalUsage = estimateChatContextUsage({
+    messages: [],
+    reportedInputTokens: 85_000,
+    contextWindow: 100_000,
+  });
+  assert.equal(criticalUsage.estimated, false);
+  assert.equal(criticalUsage.critical, true);
+  assert.ok(criticalUsage.percentage >= 85);
+});
+
+test('bot-desktop-client manages multi-provider accounts, degrades on Web, and clears on session switch', async () => {
+  const webClient = createBotDesktopClient({getWindow: () => new MockWindow()});
+  assert.equal(webClient.getSnapshot().providerAccountsSupported, false);
+  const webProv = await webClient.getProviderAccounts();
+  assert.equal(webProv.available, false);
+  assert.equal((await webClient.setAutoSwitchEnabled(true)).available, false);
+  assert.equal((await webClient.pickChatAttachments()).ok, false);
+  webClient.dispose();
+
+  const ready = makeReadyStatus({generation: 2});
+  const fake = createFakeBridge(ready);
+  let provListener: ((s: BotProviderAccountsState) => void) | null = null;
+  let provUnsubCount = 0;
+  let provState: BotProviderAccountsState = {
+    ...idleProviderAccountsState(),
+    available: true,
+    autoSwitchEnabled: false,
+    providers: [],
+  };
+
+  const refreshed: string[] = [];
+  const multiBridge: BotDesktopBridge = {
+    ...fake.bridge,
+    async getProviderAccounts() { return provState; },
+    async refreshProviderAccounts(input) {
+      if (input?.provider) refreshed.push(input.provider);
+      return provState;
+    },
+    async saveProviderApiAccount() { return provState; },
+    async setAutoSwitchEnabled(enabled) {
+      provState = {...provState, autoSwitchEnabled: enabled};
+      provListener?.(provState);
+      return provState;
+    },
+    async selectProviderAccount() { return provState; },
+    async reorderProviderAccounts() { return provState; },
+    async togglePauseProviderAccount() { return provState; },
+    onProviderAccounts(cb) {
+      provListener = cb;
+      return () => {
+        provUnsubCount += 1;
+        if (provListener === cb) provListener = null;
+      };
+    },
+  };
+
+  const mockWin = new MockWindow(multiBridge);
+  const client = createBotDesktopClient({getWindow: () => mockWin});
+  const unsub = client.subscribe(() => {});
+
+  await client.getProviderAccounts();
+  assert.equal(client.getSnapshot().providerAccounts.available, true);
+  await client.saveProviderApiAccount({provider: 'deepseek', apiKey: 'synthetic'});
+  assert.deepEqual(refreshed, ['deepseek']);
+  await client.setAutoSwitchEnabled(true);
+  assert.equal(client.getSnapshot().providerAccounts.autoSwitchEnabled, true);
+
+  mockWin.dispatch('trade-kit-session-changed');
+  assert.equal(client.getSnapshot().providerAccounts.available, false);
+  assert.equal(client.getSnapshot().providerAccounts.autoSwitchEnabled, false);
+  assert.equal(provUnsubCount, 1);
+
+  unsub();
+  client.dispose();
+});
+
+test('BotSettingsView adheres strictly to Orca wording without fabricated depth labels or decorative Emoji', () => {
+  const settingsViewSource = readFileSync(join(process.cwd(), 'src/bots/BotSettingsView.tsx'), 'utf8');
+  for (const forbidden of ['推理深度', '轻量快档', '均衡中档', '深度高档']) {
+    assert.equal(
+      settingsViewSource.includes(forbidden),
+      false,
+      `BotSettingsView.tsx must not contain forbidden copy: ${forbidden}`,
+    );
+  }
+  const emojiRegex = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+  assert.equal(emojiRegex.test(settingsViewSource), false, 'BotSettingsView.tsx must contain zero emoji');
+});
+
+test('live catalogues hide unavailable, duplicate and non-chat entries and keep model capabilities', () => {
+  const models = parseCodexModelsCache({models: [
+    {slug: 'hidden', visibility: 'hide'},
+    {slug: 'gpt-6.3-astra', supported_reasoning_levels: [{effort: 'ultra'}, 'persistent', 'unknown'],
+      default_reasoning_level: 'persistent'},
+    {slug: 'gpt-6.2-sol', context_window: 500_000},
+  ]});
+  assert.deepEqual(models.map(m => m.id), ['gpt-6.3-astra', 'gpt-6.2-sol']);
+  assert.equal(resolveSwitchedEffort(null, models[0]), 'persistent');
+  assert.equal(resolveSwitchedEffort('ultra', models[0]), 'ultra');
+  assert.equal(findProviderModel('codex', models[1].id, models).contextWindow, 500_000);
+  const live = parseOpenAiModelsList('glm', {data: [{id: 'glm-4.7'}, {id: 'GLM-4.7'}, {id: 'embedding-3'}]});
+  assert.equal(live.length, 1);
+  assert.equal(live[0].thinkingMode, 'boolean');
 });

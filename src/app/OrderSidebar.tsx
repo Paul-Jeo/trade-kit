@@ -139,7 +139,6 @@ function primaryIcon(id: PrimarySection, active: boolean) {
 
 function settingIcon(id: SettingsSectionId) {
   if (id === 'companies') return <Buildings size={14} aria-hidden="true"/>;
-  if (id === 'templates') return <Layout size={14} aria-hidden="true"/>;
   if (id === 'members') return <Users size={14} aria-hidden="true"/>;
   if (id === 'ai-accounts') return <UserGear size={14} aria-hidden="true"/>;
   return <PlugsConnected size={14} aria-hidden="true"/>;
@@ -192,12 +191,16 @@ export function OrderSidebar({
   const [searchParams] = useSearchParams();
   const {clientMode, toggleClientMode} = usePresentationMode();
 
+  const isAdmin = user.role === 'admin';
+  const settingItems = settingsSections({isAdmin, openAccess, clientMode});
+  const activeSetting = resolveSettingsSection(searchParams.get('section'), {isAdmin, openAccess, clientMode});
   const activePrimary = activePrimarySection(location.pathname);
   const items = primaryNavItems({
     phase2Enabled: phase2.enabled,
     phase3Enabled: phase3.enabled,
     clientMode,
     openAccess,
+    hasSettings: settingItems.length > 0,
   });
   const botsAllowed = !openAccess && !clientMode;
   const botsSummary = useSyncExternalStore(botsSummaryStore.subscribe, botsSummaryStore.getSnapshot);
@@ -358,14 +361,12 @@ export function OrderSidebar({
     ? documentSections.reduce((sum, [key]) => sum + visibleMissingCount(key), 0)
     : 0;
 
-  const isAdmin = user.role === 'admin';
-  const settingItems = settingsSections({isAdmin, openAccess, clientMode});
-  const activeSetting = resolveSettingsSection(searchParams.get('section'), {isAdmin, openAccess, clientMode});
   const lowerPath = location.pathname.toLowerCase();
   const pathPlatformHint = lowerPath === '/chat/zalo' ? 'zalo' : lowerPath === '/chat/meta' ? 'meta' : null;
   const activeChatPlatform = resolveChatPlatform(searchParams.get('platform') ?? pathPlatformHint);
   const inOrdersList = lowerPath === '/records' || lowerPath === '/orders' || lowerPath === '/quotes';
   const inNewOrder = lowerPath === '/orders/new';
+  const inOrderTemplates = lowerPath === '/orders/templates' || lowerPath.startsWith('/orders/templates/');
   const onDirectDocRoute = Boolean(
     currentOrderId &&
     documentSections.some(([key]) => lowerPath === `/orders/${currentOrderId.toLowerCase()}/${key}`),
@@ -453,7 +454,12 @@ export function OrderSidebar({
       return (
         <ul className={listClass}>
           {orderSubnavItems.map(item => {
-            const active = item.to === '/records' ? inOrdersList : inNewOrder;
+            const active =
+              item.to === '/records'
+                ? inOrdersList
+                : item.to === '/orders/templates'
+                  ? inOrderTemplates
+                  : inNewOrder;
             return (
               <li key={item.to} className="sb-tree-item">
                 <Link
@@ -461,7 +467,13 @@ export function OrderSidebar({
                   className={`sb-leaf${active ? ' is-active' : ''}`}
                   aria-current={active ? 'page' : undefined}
                 >
-                  {item.to === '/orders/new' ? <Plus size={14} aria-hidden="true"/> : <Receipt size={14} aria-hidden="true"/>}
+                  {item.to === '/orders/new' ? (
+                    <Plus size={14} aria-hidden="true"/>
+                  ) : item.to === '/orders/templates' ? (
+                    <Layout size={14} aria-hidden="true"/>
+                  ) : (
+                    <Receipt size={14} aria-hidden="true"/>
+                  )}
                   <span>{item.label}</span>
                 </Link>
               </li>

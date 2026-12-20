@@ -9,6 +9,7 @@ import {
   type BotRunState,
   type BotRunTrigger,
 } from '../bot-types.ts';
+import type {BotProviderAccountUsage} from '../bot-desktop-bridge.ts';
 import type {ChatPlatform} from '../chat-types.ts';
 
 export const BOTS_LEFT_PANE_WIDTH = 220;
@@ -302,4 +303,69 @@ export function formatRelativeBotTime(iso: string | null | undefined, nowMs = Da
   const diffDay = Math.floor(diffHour / 24);
   if (diffDay < 30) return `${diffDay}天`;
   return formatShanghaiDateTime(iso);
+}
+
+export type UsageHealthTone = 'healthy' | 'warning' | 'urgent';
+
+/** Resolves Orca-aligned remaining-quota health tone. */
+export function resolveUsageHealthTone(remainingPercent: number): UsageHealthTone {
+  const clamped = Math.max(0, Math.min(100, remainingPercent));
+  if (clamped <= 10) return 'urgent';
+  if (clamped <= 30) return 'warning';
+  return 'healthy';
+}
+
+export function resolveAccountRemainingPercent(
+  usage: BotProviderAccountUsage | null | undefined,
+): number | null {
+  if (!usage || usage.status !== 'ok') return null;
+  if (typeof usage.remainingPercent === 'number' && Number.isFinite(usage.remainingPercent)) {
+    return Math.max(0, Math.min(100, Math.round(usage.remainingPercent)));
+  }
+  if (typeof usage.usedPercent === 'number' && Number.isFinite(usage.usedPercent)) {
+    return Math.max(0, Math.min(100, Math.round(100 - usage.usedPercent)));
+  }
+  return null;
+}
+
+export function formatPrepaidBalanceLabel(
+  usage: BotProviderAccountUsage | null | undefined,
+): string | null {
+  if (!usage || usage.status !== 'ok' || !usage.prepaidBalances?.length) return null;
+  const entry = usage.prepaidBalances[0];
+  if (!entry || !Number.isFinite(entry.total)) return null;
+  const code = (entry.currencyCode || '').toUpperCase();
+  const sym = code === 'CNY' || code === 'RMB' ? '¥' : code === 'USD' ? '$' : `${code} `;
+  return `余额 ${sym}${entry.total.toFixed(2)}`;
+}
+
+export function formatCooldownCountdown(
+  cooldownUntil: string | null | undefined,
+  nowMs = Date.now(),
+): string | null {
+  if (!cooldownUntil) return null;
+  const ts = Date.parse(cooldownUntil);
+  if (Number.isNaN(ts) || ts <= nowMs) return null;
+  const remainSec = Math.ceil((ts - nowMs) / 1000);
+  if (remainSec < 60) return `冷却中 · 约 ${remainSec} 秒后恢复`;
+  const remainMin = Math.ceil(remainSec / 60);
+  if (remainMin < 60) return `冷却中 · 约 ${remainMin} 分钟后恢复`;
+  const remainHours = Math.ceil(remainMin / 60);
+  return `冷却中 · 约 ${remainHours} 小时后恢复`;
+}
+
+export function formatShanghaiClockTime(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  try {
+    return new Intl.DateTimeFormat('zh-CN', {
+      timeZone: BOT_TIME_ZONE,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(date);
+  } catch {
+    return iso.slice(11, 16) || '';
+  }
 }

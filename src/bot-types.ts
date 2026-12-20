@@ -1,4 +1,10 @@
-import type { BotDesktopSchedulerStatus, BotReasoningEffort } from './bot-desktop-bridge.ts';
+import type {
+  BotDesktopSchedulerStatus,
+  BotEffortLevel,
+  BotPermissionMode,
+  BotProviderId,
+  BotReasoningEffort,
+} from './bot-desktop-bridge.ts';
 import type { ChatPlatform } from './chat-types.ts';
 export type { BotDesktopSchedulerStatus };
 import type {
@@ -207,11 +213,22 @@ export interface BotCreateRunRequest {
   kind: BotKind;
   threadId?: string;
   companyId?: string;
+  autoSyncUnbound?: boolean;
+  automationId?: string;
+}
+
+export interface BotCrmIntakeStats {
+  totalThreads: number;
+  matchedCustomers: number;
+  createdCustomers: number;
+  extractedThreads?: number;
+  suggestionCount?: number;
 }
 
 export interface BotCreateRunResponse {
   run: BotRunSummary;
   deduplicated: boolean;
+  intakeStats?: BotCrmIntakeStats | null;
 }
 
 export interface BotRegisterDeviceResponse {
@@ -558,15 +575,41 @@ export interface BotSilentFollowupsResponse {
 export type BotAvatarKey = 'robot' | 'sparkle' | 'briefcase' | 'chat' | 'file' | 'globe';
 export type BotPresetKind = 'custom' | 'crm';
 
+export interface BotLookAroundSetting {
+  on: boolean;
+  every: '2h' | '4h' | 'daily';
+  weekdaysOnly: boolean;
+  focus: string;
+}
+
+export interface BotTidyUpSetting {
+  on: boolean;
+  every: 'night' | 'weekly';
+  at: string;
+}
+
+export interface BotNotificationSettings {
+  muted: boolean;
+  onFinish: boolean;
+  onNeedYou: boolean;
+}
+
 export interface BotProfile {
   id: string;
   name: string;
   description: string;
   avatar: BotAvatarKey;
   presetKind: BotPresetKind;
-  agent: 'codex';
+  agent: BotProviderId;
   model: string;
   reasoningEffort: BotReasoningEffort;
+  effort?: BotEffortLevel | null;
+  thinkingEnabled?: boolean;
+  permissionMode?: BotPermissionMode;
+  autoSyncUnbound?: boolean;
+  lookAround?: BotLookAroundSetting;
+  tidyUp?: BotTidyUpSetting;
+  notifications?: BotNotificationSettings;
   paused: boolean;
   soul: string;
   memory: string;
@@ -591,13 +634,34 @@ export interface BotChatThread {
   updatedAt: string;
 }
 
+export interface BotAutomationResultNote {
+  automationId: string;
+  automationName: string;
+  botName: string;
+  runId: string;
+  trigger: 'schedule' | 'manual' | 'event';
+  outcome: 'running' | 'finished' | 'skipped' | 'failed';
+  result: string;
+  at: string;
+  readWith?: string | null;
+  stats?: BotCrmIntakeStats | null;
+}
+
+export interface BotChatAttachmentMeta {
+  name: string;
+  mimeType: string;
+  size: number;
+}
+
 export interface BotChatMessage {
   id: string;
   botId: string;
   chatId: string;
-  role: 'user' | 'assistant' | 'system';
+  role: 'user' | 'assistant' | 'system' | 'automation_result';
   content: string;
-  status: 'done' | 'error' | 'cancelled';
+  status: 'done' | 'error' | 'cancelled' | 'running';
+  automationResult?: BotAutomationResultNote | null;
+  attachments?: BotChatAttachmentMeta[];
   createdAt: string;
 }
 
@@ -610,6 +674,8 @@ export interface BotAutomation {
   scheduleKind: 'daily' | 'manual';
   localTime: string;
   enabled: boolean;
+  running?: boolean;
+  activeRunId?: string | null;
   lastRunAt: string | null;
   lastStatus: string;
   createdAt: string;
@@ -620,4 +686,67 @@ export interface BotWorkspaceResponse {
   bots: BotProfile[];
   chats: BotChatThread[];
   automations: BotAutomation[];
+}
+
+export const BOT_AUTOMATION_PREAMBLE_LIMITS = {
+  perResult: 400,
+  maxResults: 10,
+  total: 4_000,
+} as const;
+
+function clipText(text: string, max: number): string {
+  const chars = [...text];
+  return chars.length > max ? `${chars.slice(0, Math.max(0, max - 1)).join('').trimEnd()}…` : text;
+}
+
+/**
+ * Orca-aligned unread automation result preamble injected ahead of the user's next Home Chat turn.
+ * Matches Orca `automationResultsPreamble`: oldest first, 400 chars/result, max 10, <= 4000 chars total.
+ */
+export function buildAutomationResultsPreamble(
+  notes: readonly BotAutomationResultNote[],
+  formatTime: (iso: string) => string = iso => iso.slice(11, 16) || iso,
+): string {
+  const unread = notes
+    .filter(n => n.outcome !== 'running' && !n.readWith)
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  if (unread.length === 0) return '';
+  const { perResult, maxResults, total } = BOT_AUTOMATION_PREAMBLE_LIMITS;
+  const verbOf = (outcome: BotAutomationResultNote['outcome']): string =>
+    outcome === 'finished' ? '已完成' : outcome === 'skipped' ? '已跳过' : '未能完成';
+  const head = `[自你上次回复以来，本对话收到了 ${unread.length} 条自动化运行结果。你尚未读取它们，用户已在对话中看到对应卡片：`;
+  const lines = unread.slice(-maxResults).map(note => {
+    const body = clipText(note.result.replace(/\s+/g, ' ').trim() || verbOf(note.outcome), perResult);
+    return `- ${formatTime(note.at)}，${note.automationName}（${verbOf(note.outcome)}）：${body}`;
+  });
+  const compose = (): string => {
+    const earlier = unread.length - lines.length;
+    return [head, ...(earlier > 0 ? [`+ 另有 ${earlier} 条更早的结果`] : []), ...lines].join('\n');
+  };
+  while (compose().length + 1 > total && lines.length > 1) {
+    lines.shift();
+  }
+  return `${clipText(compose(), total - 1)}]`;
+}
+
+/** Orca-aligned automation row ranking: failed → running → enabled scheduled (soonest) → enabled manual → paused. */
+export function rankBotAutomations(automations: readonly BotAutomation[]): BotAutomation[] {
+  const rankOf = (a: BotAutomation): number => {
+    if (a.enabled && /失败|错误|未能完成|failed/i.test(a.lastStatus)) return 0;
+    if (a.running) return 1;
+    if (!a.enabled) return 4;
+    return a.scheduleKind === 'daily' ? 2 : 3;
+  };
+  return automations
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => {
+      const ra = rankOf(a.item);
+      const rb = rankOf(b.item);
+      if (ra !== rb) return ra - rb;
+      if (ra === 2 && a.item.localTime !== b.item.localTime) {
+        return a.item.localTime.localeCompare(b.item.localTime);
+      }
+      return a.idx - b.idx;
+    })
+    .map(entry => entry.item);
 }

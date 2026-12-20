@@ -76,6 +76,46 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       if (status === 503) assert.ok(res.headers.get("retry-after"));
       return { data, cookie: res.headers.get("set-cookie")?.split(";")[0] ?? "" };
     }
+    await t.test("optional identity hints share verified source checks and degrade semantic mismatches without dropping job", async () => {
+      const { snapshot, normalizeResult } = await import("../crm/extraction/extractor.ts");
+      const s = snapshot({ customerId: "c", accountId: "a", platform: "whatsapp", threadId: "t" }, [], []);
+      const input = { tags: [{ id: "role:importer", label: "进口商" }],
+        untrusted: [
+          { messageId: "m", direction: "in" as const, text: "Delta Ltd 123 importer" },
+          { messageId: "out", direction: "out" as const, text: "Hi Mr. Wang" },
+        ] };
+      const base = { tagSuggestions: [{ tagId: "role:importer", reason: "自述", quote: "importer", messageId: "m", mediaId: null }],
+        profileHints: {}, stageHint: null, followupDraft: null };
+      const pointer = { messageId: "m", mediaId: null, quote: "Delta Ltd 123" };
+      for (const mode of ["strict", "legacy"] as const) {
+        const empty = normalizeResult(s, input, base, mode);
+        assert.equal(empty.tierHint, null);
+        assert.equal(empty.customerNameHint, null);
+        const valid = normalizeResult(s, input, { ...base, tierHint: { ...pointer, tier: "A" },
+          customerNameHint: { ...pointer, value: "Delta Ltd" } }, mode);
+        assert.equal(valid.tierHint, "A");
+        assert.equal(valid.customerNameHint, "Delta Ltd");
+        assert.deepEqual(valid.profileHints, {});
+        const caseDiff = normalizeResult(s, input, { ...base, customerNameHint: { ...pointer, value: "delta ltd" } }, mode);
+        assert.equal(caseDiff.customerNameHint, "delta ltd");
+      }
+      // Forged/unmatched pointer in strict mode still throws 422.
+      assert.throws(() => normalizeResult(s, input, { ...base, customerNameHint: { messageId: "missing", mediaId: null, quote: "Delta", value: "Delta" } }, "strict"));
+      // Semantically unqualified schema-valid hints degrade to null while preserving tierHint and tagSuggestions.
+      for (const badHint of [
+        { ...pointer, value: "123" },
+        { ...pointer, value: "Fabricated" },
+        { ...pointer, value: "a".repeat(81) },
+        { messageId: "out", mediaId: null, quote: "Hi Mr. Wang", value: "Mr. Wang" },
+      ]) {
+        const strictOut = normalizeResult(s, input, { ...base, tierHint: { ...pointer, tier: "B" }, customerNameHint: badHint }, "strict");
+        assert.equal(strictOut.customerNameHint, null);
+        assert.equal(strictOut.tierHint, "B");
+        assert.equal(strictOut.candidates.length, 1);
+        assert.equal(strictOut.evidence?.customerNameHint, null);
+        assert.equal(normalizeResult(s, input, { ...base, customerNameHint: badHint }, "legacy").customerNameHint, null);
+      }
+    });
     const password = "bot-test-password";
     const admin = await call("/setup", {}, { name: "admin", password });
     const privileged = { cookie: admin.cookie, origin: base };
@@ -87,6 +127,7 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
     const data = initialWorkspace();
     data.customers = [customer];
     await call("/state", privileged, { baseRevision: 0, data }, 200, "PUT");
+    assert.equal((await call("/crm/snapshot", privileged)).data.migrated, true);
     await call("/crm/migrate", privileged, { dryRun: false });
     const accountId = randomUUID();
     await db.query(`INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,status) VALUES($1,$2,$3,'wa','active')`,
@@ -202,6 +243,7 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         operationId: input.operationId, contextDigest: ctx.contextDigest, schemaVersion: ctx.schemaVersion, result }, status)).data;
       for (const result of [{ ...valid, unknown: true }, ...[{ quote: "invented" }, { tagId: "missing" }, { extra: 1 },
         { quote: "" }, { mediaId: messageId }].map(value => ({ ...silent, tagSuggestions: [{ ...tag, ...value }] })),
+        { ...silent, tierHint: { messageId, quote: "importer", tier: "D" } }, { ...silent, customerNameHint: { value: "Delta", messageId: "missing", quote: "importer" } },
         { ...silent, profileHints: { needs: "unverified" } }, { ...silent, stageHint: { stage: "S2" } },
         { ...silent, followupDraft: { summary: "empty", detail: "", evidence: [] } }]) await commit(result, 422);
       assert.equal((await db.query("SELECT * FROM crm_extraction_watermarks")).rowCount, 0);
@@ -565,6 +607,253 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       await call("/bots/devices/" + D["X-Bot-Device-Id"], web, {}, 200, "DELETE");
     });
 
+    await t.test("WhatsApp intake, binding epochs, home result card, owner-scoped read receipt and retry", async () => {
+      const E = await proof("abcdef12345a");
+      const aid = randomUUID();
+      await db.query("INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,status) VALUES($1,$2,$3,'wa-intake','active')",
+        [aid, workspaceId, user.id]);
+      await call("/bots/me/policy", E, { expectedVersion: (await getMe()).policy.version,
+        approvedAccounts: [{ accountId: aid, aclEpoch: 1 }], desktopConfirmed: true }, 200, "PATCH");
+      const ws = async () => (await call("/bots/workspace", web)).data;
+      const { bots, chats, automations } = await ws();
+      const automationId = automations[0].id;
+      const chat = "/bots/chats/" + chats[0].id;
+      const settings = { agent: "glm", model: "glm-4.7", effort: "xhigh", permissionMode: "plan", thinkingEnabled: false,
+        autoSyncUnbound: true, notifications: { muted: false, onFinish: true, onNeedYou: true },
+        lookAround: { on: true, every: "2h", weekdaysOnly: true, focus: "需求" }, tidyUp: { on: false, every: "night", at: "21:00" } };
+      const profile = "/bots/profiles/" + bots[0].id;
+      await call(profile, web, settings, 200, "PATCH");
+      await call(profile, web, { agent: "unknown" }, 400, "PATCH");
+      const updated = (await ws()).bots[0];
+      for (const [key, value] of Object.entries(settings)) assert.deepEqual(updated[key], value);
+      const file = { name: "a.txt", mimeType: "text/plain", size: 10 };
+      const msg = (await call(chat + "/messages", web, { role: "user", content: "摘要",
+        attachments: [{ ...file, path: "private", textExcerpt: "private" }] })).data.message;
+      assert.deepEqual(msg.attachments, [file]);
+      const existing = (await call("/state", privileged)).data;
+      existing.data.customers[0].phone = "+86 138-0000-1111";
+      await call("/state", privileged, { baseRevision: existing.revision, data: existing.data }, 200, "PUT");
+      await sync(user, { waAccountId: aid, messages: ["match", "new", "repair", "group", "list@broadcast"].map(peerJid =>
+        ({ peerJid, dir: "in", externalMsgId: "msg-" + peerJid, bodyText: "Manila importer Delta Ltd", sentAt: "2026-01-01T00:00:00Z" })) });
+      await db.query(`UPDATE chat_threads SET peer_phone=CASE peer_jid WHEN 'match' THEN '8613800001111' ELSE '+1 2223334444' END,
+        peer_name='',is_group=peer_jid='group',customer_id=CASE WHEN peer_jid='repair' THEN $2 END WHERE wa_account_id=$1`, [aid, customer.id]);
+      await db.query("UPDATE chat_threads SET dirty_since=NULL WHERE wa_account_id=$1", [aid]);
+      const input = { ...manual(), autoSyncUnbound: true, automationId };
+      await call("/bots/runs", E, { ...input, automationId: randomUUID() }, 404);
+      const created = (await call("/bots/runs", E, input)).data;
+      assert.deepEqual(created.intakeStats, { totalThreads: 3, matchedCustomers: 1, createdCustomers: 1 });
+      const replay = (await call("/bots/runs", E, input)).data;
+      assert.equal(replay.deduplicated, true);
+      assert.deepEqual(replay.intakeStats, created.intakeStats);
+      assert.equal((await ws()).automations[0].activeRunId, created.run.id);
+      const saved = (await call("/state", privileged)).data;
+      assert.equal(saved.revision, existing.revision + 2);
+      const buyer = saved.data.customers.at(-1);
+      assert.equal(buyer.contact, "");
+      assert.equal(buyer.phone, "+1 2223334444");
+      const profileOf = async () => (await db.query("SELECT * FROM crm_profiles WHERE customer_id=$1", [buyer.id])).rows[0];
+      const primary = async () => (await db.query("SELECT * FROM crm_opportunities WHERE customer_id=$1 AND is_primary", [buyer.id])).rows[0];
+      assert.equal((await profileOf()).owner, user.name);
+      assert.equal((await primary()).stage, "S1");
+      assert.equal((await primary()).title, buyer.name);
+      assert.equal((await db.query("SELECT 1 FROM crm_profiles WHERE customer_id=$1", [buyer.id])).rowCount, 1);
+      const rows = (await db.query("SELECT * FROM chat_threads WHERE wa_account_id=$1", [aid])).rows;
+      for (const row of rows) {
+        if (row.is_group || row.peer_jid.endsWith("@broadcast")) assert.equal(row.customer_id, null);
+        else {
+          assert.equal(row.customer_id, row.peer_jid === "new" ? buyer.id : customer.id);
+          assert.ok(row.dirty_since && Number(row.binding_epoch) === 2 && Number(row.source_rev) > 0);
+        }
+      }
+      const cards = async () => (await call(chat + "/messages", web)).data.messages
+        .filter((m: { automationResult?: { runId: string } }) => m.automationResult?.runId === created.run.id);
+      const batch = lease(await claim(E), E);
+      assert.equal((await cards())[0].status, "running");
+      for (let n = 0; n < 3; n++) {
+        const op = batch.step(n);
+        const ctx = await batch.context(op);
+        const path = batch.root + "/jobs/" + ctx.jobId;
+        await call(path + "/start", batch.h, {});
+        const source = { messageId: ctx.payload.untrusted[0].messageId, quote: "Manila importer Delta Ltd" };
+        const result = ctx.customerId === buyer.id ? {
+          tagSuggestions: [{ ...tag, ...source }, { ...tag, ...source, tagId: "volume:large" }],
+          profileHints: { cityPort: { ...source, value: "Manila" }, needs: { ...source, value: "进口" },
+            nextAction: { ...source, value: "回访" }, nextFollowup: { ...source, value: "2027-01-01" },
+            cycle: { ...source, value: "每月" } },
+          tierHint: { ...source, tier: "A" }, customerNameHint: { ...source, value: "Delta Ltd" },
+          stageHint: { ...source, stage: "S3" }, followupDraft: { summary: "进口商", detail: "马尼拉", evidence: [source] },
+        } : { ...silent, profileHints: { cityPort: { ...source, value: "Manila" } } };
+        const submit = { result, operationId: op.operationId, schemaVersion: ctx.schemaVersion, contextDigest: ctx.contextDigest };
+        const receipt = (await call(path + "/extract-commit", batch.h, submit)).data;
+        assert.equal(receipt.actionableCount, 0);
+        assert.deepEqual((await call(path + "/extract-commit", batch.h, submit)).data, receipt);
+      }
+      await finish(batch, 3);
+      const renamed = (await call("/state", privileged)).data.data.customers.at(-1);
+      assert.equal(renamed.name, "Delta Ltd");
+      assert.equal(renamed.phone, buyer.phone);
+      assert.equal(renamed.version, buyer.version + 1);
+      const p = await profileOf(), opp = await primary();
+      assert.deepEqual([p.tier, p.city_port, p.needs, p.cycle, p.next_action, p.next_followup, p.latest_summary, p.version],
+        ["A", "Manila", "进口", "每月", "回访", "2027-01-01", "进口商", 2]);
+      assert.deepEqual([opp.title, opp.stage, opp.version], ["Delta Ltd", "S3", 2]);
+      assert.equal((await db.query("SELECT city_port FROM crm_profiles WHERE customer_id=$1", [customer.id])).rows[0].city_port, "Manila");
+      assert.equal((await db.query(`SELECT 1 FROM crm_tag_links WHERE entity_id=$1 AND source='ai' AND acceptance='confirmed'`,
+        [buyer.id])).rowCount, 2);
+      const summaries = (await call("/crm/customers/" + buyer.id + "/timeline", web)).data.events;
+      assert.equal(summaries.length, 1);
+      assert.deepEqual([summaries[0].kind, summaries[0].summary, summaries[0].detail, summaries[0].visibility, summaries[0].evidenceRefs],
+        ["chat_summary", "进口商", "马尼拉", "workspace_shared", []]);
+      const reviewItems = async () => (await call("/bots/review", web)).data.items.filter((v: { customerId: string }) => v.customerId === buyer.id);
+      assert.deepEqual(await reviewItems(), []);
+      assert.equal((await ws()).automations[0].running, false);
+      const done = await cards();
+      assert.equal(done.length, 1);
+      assert.equal(done[0].role, "automation_result");
+      assert.equal(done[0].automationResult.outcome, "finished");
+      assert.equal(done[0].automationResult.stats.extractedThreads, 3);
+      const mark = { messageIds: [done[0].id], readWith: msg.id };
+      await call(chat + "/mark-automation-read", privileged, mark, 404);
+      await call(chat + "/mark-automation-read", web, mark);
+      await call(chat + "/mark-automation-read", web, { ...mark, readWith: "retry" });
+      assert.equal((await cards())[0].automationResult.readWith, msg.id);
+      await call("/bots/runs", E, { ...manual(), autoSyncUnbound: true });
+      await finish(lease(await claim(E), E), 0);
+      const last = (await call(chat + "/messages", web)).data.messages.at(-1);
+      assert.equal(last.automationResult.outcome, "skipped");
+      assert.match(last.content, /3 条单聊/);
+
+      await call("/crm/actions", web, { opId: randomUUID(), expectedVersions: {}, commands: [
+        { kind: "update_profile", customerId: buyer.id, patch: { owner: "Alice", tier: "B", cityPort: "Cebu" } },
+        { kind: "link_tag", link: { entityType: "customer", entityId: buyer.id, tagId: "volume:small",
+          source: "manual", acceptance: "confirmed", evidenceVersion: "manual" } },
+      ] });
+      await sync(user, { waAccountId: aid, messages: [{ peerJid: "new", dir: "in", externalMsgId: "more",
+        bodyText: "Manila", sentAt: "2026-01-02T00:00:00Z" }] });
+      await call("/bots/runs", E, manual(rows.find(r => r.peer_jid === "new").id));
+      const again = lease(await claim(E), E);
+      const { ctx, commit } = await again.job();
+      const proofRef = { messageId: ctx.payload.untrusted[0].messageId, quote: "Manila" };
+      const receipt = await commit({ ...silent, tagSuggestions: [{ ...tag, ...proofRef, tagId: "volume:medium" }],
+        tierHint: { ...proofRef, tier: "C" }, profileHints: { cityPort: { ...proofRef, value: "Manila" } },
+        stageHint: { ...proofRef, stage: "S5" } });
+      assert.equal(receipt.actionableCount, 1);
+      await finish(again);
+      const preserved = await profileOf();
+      assert.deepEqual([preserved.owner, preserved.tier, preserved.city_port, (await primary()).stage], ["Alice", "B", "Cebu", "S3"]);
+      assert.equal((await db.query("SELECT source FROM crm_tag_links WHERE entity_id=$1 AND tag_id='volume:small'",
+        [buyer.id])).rows[0].source, "manual");
+      assert.deepEqual((await reviewItems()).map((v: {kind: string}) => v.kind), ["tag_suggestion"]);
+
+      await sync(user, { waAccountId: aid, messages: [{ peerJid: "scheduled-intake", dir: "in",
+        externalMsgId: "scheduled-intake", bodyText: "importer", sentAt: "2026-01-01T00:00:00Z" }] });
+      await db.query(`UPDATE chat_threads SET peer_phone='+86 13911112222'
+        WHERE wa_account_id=$1 AND peer_jid='scheduled-intake'`, [aid]);
+      const bound = async () => (await db.query(`SELECT customer_id FROM chat_threads
+        WHERE wa_account_id=$1 AND peer_jid='scheduled-intake'`, [aid])).rows[0].customer_id;
+      const legacy = await call("/bots/runs", E, manual());
+      assert.equal(legacy.data.intakeStats, undefined);
+      assert.equal(await bound(), null);
+      await finish(lease(await claim(E), E), 0);
+      const schedule = async () => {
+        const slot = "daily/" + dayKey(new Date());
+        // Keep earlier receipts, freeing today's unique slot in this isolated fixture.
+        await db.query(`UPDATE bot_runs SET slot_key='fixture/'||id WHERE workspace_id=$1 AND owner_member_id=$2
+          AND slot_key=$3 AND state NOT IN ('leased','retry_wait','waiting_device')`, [workspaceId, user.id, slot]);
+        await db.query(`UPDATE bot_policies SET enabled=true,next_due_at=clock_timestamp()
+          WHERE workspace_id=$1 AND owner_member_id=$2 AND kind='crm_daily'`, [workspaceId, user.id]);
+        const claim = (await call("/bots/claim", E, { autoSyncUnbound: true })).data;
+        assert.equal(claim.slotKey, slot);
+        return lease(claim, E);
+      };
+      await call(profile, web, { autoSyncUnbound: false }, 200, "PATCH");
+      await finish(await schedule(), 0);
+      assert.equal(await bound(), null);
+      await call(profile, web, { autoSyncUnbound: true }, 200, "PATCH");
+      const scheduled = await schedule();
+      assert.ok(await bound());
+      assert.equal((await call(chat + "/messages", web)).data.messages.at(-1).automationResult.trigger, "schedule");
+      await scheduled.release();
+      assert.equal((await ws()).automations[0].running, false);
+
+      // Simulate a v4 card with an existing binding, duplicated phone, missing primary and blank owner.
+      const oldId = await bound();
+      const previous = (await call("/state", privileged)).data;
+      const oldCard = previous.data.customers.find((c: {id: string}) => c.id === oldId);
+      oldCard.contact = oldCard.phone;
+      await call("/state", privileged, { baseRevision: previous.revision, data: previous.data }, 200, "PUT");
+      await db.query("UPDATE crm_profiles SET owner='' WHERE customer_id=$1", [oldId]);
+      await db.query("DELETE FROM crm_opportunities WHERE customer_id=$1", [oldId]);
+
+      // BLOCKER-1 & NIT-1 regressions: phone normalization (0086 / local 11-digit), findSameName, empty peer_phone,
+      // non-WhatsApp account exclusion, empty-text no_valid_messages idempotency, and 5000 customer cap + validateData.
+      const zaloId = randomUUID();
+      await db.query("INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,status) VALUES($1,$2,$3,'zalo:acc-1','active')",
+        [zaloId, workspaceId, user.id]);
+      await call("/bots/me/policy", E, { expectedVersion: (await getMe()).policy.version,
+        approvedAccounts: [{ accountId: aid, aclEpoch: 1 }, { accountId: zaloId, aclEpoch: 1 }], desktopConfirmed: true }, 200, "PATCH");
+      await sync(user, { waAccountId: zaloId, messages: [{ peerJid: "zalo:peer-1", dir: "in",
+        externalMsgId: "zalo-msg-1", bodyText: "hello zalo", sentAt: "2026-01-01T00:00:00Z" }] });
+      await db.query("UPDATE chat_threads SET peer_phone='+84 901234567',peer_name='Zalo Buyer' WHERE wa_account_id=$1", [zaloId]);
+      await sync(user, { waAccountId: aid, messages: [
+        { peerJid: "match-0086", dir: "in", externalMsgId: "m-0086", bodyText: "hi", sentAt: "2026-01-01T00:00:00Z" },
+        { peerJid: "match-local", dir: "in", externalMsgId: "m-local", bodyText: "hi", sentAt: "2026-01-01T00:00:00Z" },
+        { peerJid: "same-name", dir: "in", externalMsgId: "m-same", bodyText: "hi", sentAt: "2026-01-01T00:00:00Z" },
+        { peerJid: "no-phone@lid", dir: "in", externalMsgId: "m-nophone", bodyText: "hi", sentAt: "2026-01-01T00:00:00Z" },
+        { peerJid: "empty-bound", dir: "in", externalMsgId: "m-empty", bodyText: "   ", sentAt: "2026-01-01T00:00:00Z" },
+      ] });
+      await db.query(`UPDATE chat_threads SET
+        peer_phone=CASE peer_jid WHEN 'match-0086' THEN '0086 138 0000 1111' WHEN 'match-local' THEN '138 0000 1111'
+          WHEN 'same-name' THEN '+44 7700900111' ELSE '' END,
+        peer_name=CASE peer_jid WHEN 'same-name' THEN $2 ELSE peer_jid END,
+        customer_id=CASE WHEN peer_jid='empty-bound' THEN $3 ELSE customer_id END
+        WHERE wa_account_id=$1 AND peer_jid IN ('match-0086','match-local','same-name','no-phone@lid','empty-bound')`,
+        [aid, customer.name, customer.id]);
+      await db.query("UPDATE chat_threads SET dirty_since=NULL WHERE wa_account_id=$1 AND peer_jid='empty-bound'", [aid]);
+      const beforeCount = (await call("/state", privileged)).data.data.customers.length;
+      const intakeCheck = (await call("/bots/runs", E, { ...manual(), autoSyncUnbound: true })).data;
+      assert.equal(intakeCheck.intakeStats.createdCustomers, 0);
+      const repaired = (await db.query(`SELECT p.owner,o.stage FROM crm_profiles p JOIN crm_opportunities o
+        USING(workspace_id,customer_id) WHERE p.customer_id=$1 AND o.is_primary`, [oldId])).rows;
+      assert.deepEqual(repaired, [{ owner: user.name, stage: "S1" }]);
+      assert.equal((await profileOf()).owner, "Alice");
+      assert.equal(intakeCheck.intakeStats.matchedCustomers, 3);
+      const afterState = (await call("/state", privileged)).data;
+      assert.equal(afterState.data.customers.length, beforeCount);
+      const checkRows = new Map((await db.query(`SELECT peer_jid,customer_id,dirty_since FROM chat_threads
+        WHERE wa_account_id IN ($1,$2) AND peer_jid IN ('zalo:peer-1','match-0086','match-local','same-name','no-phone@lid','empty-bound')`,
+        [aid, zaloId])).rows.map(r => [r.peer_jid, r]));
+      assert.equal(checkRows.get("zalo:peer-1")?.customer_id, null);
+      assert.equal(checkRows.get("no-phone@lid")?.customer_id, null);
+      assert.equal(checkRows.get("match-0086")?.customer_id, customer.id);
+      assert.equal(checkRows.get("match-local")?.customer_id, customer.id);
+      assert.equal(checkRows.get("same-name")?.customer_id, customer.id);
+      assert.equal(checkRows.get("empty-bound")?.dirty_since, null);
+      await db.query("UPDATE chat_threads SET dirty_since=NULL WHERE wa_account_id=$1", [aid]);
+      await finish(lease(await claim(E), E), 0);
+
+      // 5000 customer cap guard: never exceeds validateData's 5000 limit and keeps workspace saveable.
+      const stCap = (await call("/state", privileged)).data;
+      const padCount = 5000 - stCap.data.customers.length;
+      const padded = [...stCap.data.customers, ...Array.from({ length: padCount }, (_, i) =>
+        create({ name: "Cap Customer " + i, address: "", contact: "", phone: "", registration: "", email: "", note: "" }))];
+      await db.query("UPDATE workspace_state SET data=jsonb_set(data,'{customers}',$2::jsonb),revision=revision+1 WHERE workspace_id=$1",
+        [workspaceId, JSON.stringify(padded)]);
+      await sync(user, { waAccountId: aid, messages: [{ peerJid: "over-cap", dir: "in",
+        externalMsgId: "m-over-cap", bodyText: "hi", sentAt: "2026-01-01T00:00:00Z" }] });
+      await db.query("UPDATE chat_threads SET peer_phone='+1 9998887777',peer_name='Over Cap Buyer' WHERE wa_account_id=$1 AND peer_jid='over-cap'", [aid]);
+      const capRun = (await call("/bots/runs", E, { ...manual(), autoSyncUnbound: true })).data;
+      assert.equal(capRun.intakeStats.createdCustomers, 0);
+      const afterCap = (await call("/state", privileged)).data;
+      assert.equal(afterCap.data.customers.length, 5000);
+      await call("/state", privileged, { baseRevision: afterCap.revision, data: afterCap.data }, 200, "PUT");
+      // Restore small customer list for clean subsequent subtests.
+      await call("/state", privileged, { baseRevision: afterCap.revision + 1, data: stCap.data }, 200, "PUT");
+      await db.query("UPDATE chat_threads SET dirty_since=NULL WHERE wa_account_id=$1", [aid]);
+      await finish(lease(await claim(E), E), 0);
+      await call("/bots/devices/" + E["X-Bot-Device-Id"], web, {}, 200, "DELETE");
+    });
+
     await t.test("Orca-aligned custom Bots workspace: seed example, CRUD, multi-chats, messages, automations and member isolation", async () => {
       // First load auto-seeds 1 editable example Bot (CRM 助手) + homeChat + 1 daily automation
       const ws1 = (await call("/bots/workspace", web)).data;
@@ -628,6 +917,17 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       }, 200, "PATCH")).data;
       assert.equal(autoUpdated.enabled, false);
       assert.ok(autoUpdated.lastRunAt);
+      const append = `/bots/chats/${created.homeChat.id}/messages`;
+      const note = { automationId: auto.id, runId: "auto:" + randomUUID(), trigger: "manual", outcome: "running" };
+      const card = (await call(append, web, { role: "automation_result", content: "运行中", automationResult: note })).data.message;
+      assert.equal(card.status, "running");
+      const result = (await call(append, web, { role: "automation_result", content: "已整理",
+        automationResult: { ...note, outcome: "finished" } })).data.message;
+      assert.equal(result.id, card.id);
+      assert.equal(result.automationResult.result, "已整理");
+      assert.equal(result.automationResult.automationName, auto.name);
+      await call(append, web, { role: "automation_result", content: "伪造运行记录",
+        automationResult: { ...note, automationId: ws1.automations[0].id } }, 404);
 
       // Cross-member isolation: admin cannot read or mutate user's bots/chats/messages/automations
       await call(`/bots/profiles/${created.bot.id}`, privileged, { name: "stolen" }, 404, "PATCH");

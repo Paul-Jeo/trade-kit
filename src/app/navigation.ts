@@ -5,7 +5,6 @@ export type PrimarySection = 'overview' | 'chat' | 'orders' | 'customers' | 'bot
 export type ExpandableGroupId = 'chat' | 'orders' | 'library' | 'settings';
 export type SettingsSectionId =
   | 'companies'
-  | 'templates'
   | 'members'
   | 'ai-accounts'
   | 'ai-mcp';
@@ -48,6 +47,7 @@ export const chatPlatformItems: readonly ChatPlatformItem[] = [
 export const orderSubnavItems: readonly SubnavLinkItem[] = [
   {to: '/records', label: '全部订单'},
   {to: '/orders/new', label: '新建订单'},
+  {to: '/orders/templates', label: '模板管理'},
 ];
 
 export const librarySubnavItems: readonly SubnavLinkItem[] = [
@@ -93,11 +93,13 @@ export function primaryNavItems({
   phase3Enabled,
   clientMode,
   openAccess = false,
+  hasSettings = true,
 }: {
   phase2Enabled: boolean;
   phase3Enabled: boolean;
   clientMode: boolean;
   openAccess?: boolean;
+  hasSettings?: boolean;
 }): PrimaryNavItem[] {
   return [
     {id: 'overview', to: '/', label: '概览'},
@@ -106,7 +108,7 @@ export function primaryNavItems({
     ...(phase3Enabled && !clientMode ? [{id: 'customers' as const, to: '/customers', label: '客户'}] : []),
     ...(!openAccess && !clientMode ? [{id: 'bots' as const, to: '/bots', label: 'Bots'}] : []),
     ...(phase2Enabled ? [{id: 'library' as const, to: '/library', label: '资料'}] : []),
-    {id: 'settings', to: '/settings', label: '设置'},
+    ...(hasSettings ? [{id: 'settings' as const, to: '/settings', label: '设置'}] : []),
   ];
 }
 
@@ -157,14 +159,10 @@ export function settingsSections({
         {id: 'ai-mcp', label: 'MCP 服务器'},
       ];
   if (!isAdmin) {
-    return [
-      {id: 'templates', label: '模板管理'},
-      ...aiSections,
-    ];
+    return aiSections;
   }
   return [
     {id: 'companies', label: '公司资料'},
-    {id: 'templates', label: '模板管理'},
     ...(openAccess ? [] : [{id: 'members' as const, label: '成员'}]),
     ...aiSections,
   ];
@@ -173,8 +171,9 @@ export function settingsSections({
 export function resolveSettingsSection(
   raw: string | null | undefined,
   options: {isAdmin: boolean; openAccess: boolean; clientMode?: boolean},
-): SettingsSectionId {
+): SettingsSectionId | null {
   const allowed = settingsSections(options);
+  if (!allowed.length) return null;
   const normalized =
     raw === 'ai-personal' || raw === 'translation' || raw === 'ai-orchestration'
       ? 'ai-accounts'

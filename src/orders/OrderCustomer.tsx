@@ -2,6 +2,8 @@ import {useMemo, useState} from 'react';
 import {AddressBook, BookmarkSimple, LinkBreak, MagnifyingGlass, UserPlus, Warning} from '@phosphor-icons/react';
 import type {Customer, CustomerFields, Quote} from '../domain';
 import {changedFields, create, findSameName, pickIntoOrder, unlink, writeBack, type CustomerField} from '../customers';
+import {useCrmSnapshot} from '../shared/crm-store';
+import {confirmedTagsByCustomer, customerPickerRow} from '../shared/crm-view-model';
 import {useStore} from '../shared/store-context';
 import {Badge, Btn, Modal} from '../shared/ui';
 
@@ -81,15 +83,25 @@ export function OrderCustomerBar({q, edit}: {q: Quote; edit: (fn: (x: Quote) => 
 
 function CustomerPicker({q, customers, onClose, onPick}: {q: Quote; customers: Customer[]; onClose: () => void; onPick: (c: Customer) => void}) {
   const [query, setQuery] = useState(''), [chosen, setChosen] = useState<string | null>(null);
-  const list = useMemo(() => { const w = query.trim().toLowerCase(); return customers.filter(c => !w || [c.name, c.contact, c.phone].join(' ').toLowerCase().includes(w)); }, [customers, query]);
+  const {snapshot} = useCrmSnapshot();
+  const rows = useMemo(() => {
+    const profiles = new Map(snapshot?.profiles.map(p => [p.customerId, p]));
+    const tags = snapshot && confirmedTagsByCustomer(snapshot);
+    return customers.map(c => ({c, ...customerPickerRow(c, profiles.get(c.id), tags?.get(c.id))}));
+  }, [customers, snapshot]);
+  const term = query.trim().toLowerCase();
+  const list = rows.filter(row => row.search.includes(term));
   const filled = Object.values(orderFields(q)).some(v => v.trim());
   const customer = customers.find(c => c.id === chosen);
   return <Modal title="从客户资料选" subtitle={filled ? '会替换这张订单现在的买方信息；在订单里改不影响客户资料。' : '选中的客户会填进买方信息；在订单里改不影响客户资料。'} onClose={onClose} wide>
     {!customers.length ? <p className="library-empty">客户资料里还没有客户。可以先在这里手填买方，再点“存为客户”。</p> : <>
-      <label className="library-search"><MagnifyingGlass size={16} aria-hidden/><input type="search" placeholder="搜名称、联系人、电话" value={query} onChange={e => setQuery(e.target.value)} aria-label="搜索客户"/></label>
-      <ul className="picker-list">{list.map(c => <li key={c.id}><label className={chosen === c.id ? 'is-chosen' : ''}>
+      <label className="library-search"><MagnifyingGlass size={16} aria-hidden/><input type="search" name="customerSearch" autoComplete="off" placeholder="搜客户名、电话、港口、标签或需求…" value={query} onChange={e => setQuery(e.target.value)} aria-label="搜索客户"/></label>
+      <ul className="picker-list">{list.map(({c, identity, summary}) => <li key={c.id}><label className={chosen === c.id ? 'is-chosen' : ''}>
         <input type="radio" name="customer" checked={chosen === c.id} onChange={() => setChosen(c.id)}/>
-        <span className="library-item-text"><strong>{c.name}</strong><small>{[c.contact, c.phone, c.address].filter(Boolean).join(' · ') || '—'}</small></span>
+        <span className="library-item-text"><strong>{c.name}</strong>
+          {identity && <small>{identity}</small>}
+          {summary && <small>{summary}</small>}
+        </span>
       </label></li>)}</ul>
       {!list.length && <p className="library-empty">没有符合的客户</p>}
     </>}

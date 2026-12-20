@@ -604,6 +604,17 @@
 }
 .crm-drawer-title h2 { margin: 0; font-size: 16px; }
 .crm-drawer-title small { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
+.crm-pill-action {
+  min-height: 24px;
+  cursor: pointer;
+  font-family: inherit;
+}
+.crm-pill-action::after {
+  content: '✓';
+  opacity: 0;
+}
+.crm-pill-action:is(:hover, :focus-visible)::after { opacity: 1; }
+.crm-pill-action:disabled { cursor: wait; }
 .crm-drawer-quickbar {
   display: flex;
   align-items: center;

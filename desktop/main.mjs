@@ -4,10 +4,11 @@ import {join} from 'node:path';
 import {
   normalizeDesktopBounds, normalizeDesktopPlatform, isSameOriginUrl, normalizeSendTranslateConfig, normalizeWhatsAppZoom,
 } from '../src/chat-desktop-bridge.ts';
+import {BOT_PASSTHROUGH_ERROR_METHODS, BOT_RUNNER_IPC_METHODS} from '../src/bot-desktop-bridge.ts';
 import {CHAT_TARGET_LANGUAGES, DEFAULT_CHAT_PLATFORM, isMetaKey, isZaloKey} from '../src/chat-types.ts';
 import {loadConfig, workbenchIdentity} from './config.mjs';
 import {
-  guardPage, guardSession, isMetaRememberableUrl, META_DARK_CSS, metaEntryUrl, memberNamespace, partitionForSlot, scopedPartitionForSlot,
+  chatViewPreferences, guardPage, guardSession, isMetaRememberableUrl, META_DARK_CSS, metaEntryUrl, memberNamespace, partitionForSlot, scopedPartitionForSlot,
   registerHandlers, securePreferences, waOrigin, zaloLoginOrigin, zaloOrigin,
 } from './boundaries.mjs';
 import {LocalQueue, chatClient, readSession} from './local-queue.mjs';
@@ -318,7 +319,7 @@ function emptyStatus(slot, slots, platform) {
 }
 
 export async function start({app, session, BrowserWindow, WebContentsView, ipcMain, dialog, powerMonitor, safeStorage, shell: electronShell},
-  config = loadConfig(), createRunner = options => new CodexRunner(options)) {
+  config = {...loadConfig(), autoPrewarmBoundSlots: true}, createRunner = options => new CodexRunner(options)) {
   await app.whenReady();
   const root = app.getPath('userData');
   const prefsFile = join(root, 'ui-prefs.json');
@@ -332,7 +333,24 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
   let slotFiles, metaUrlFile;
   const slotsByPlatform = {};
   const activeSlotByPlatform = {};
-  const viewsByPlatform = new Map();
+  const viewsByKey = new Map();
+  const viewKey = (platform, slot) => platform + ':' + slot;
+  const maxLiveViews = Math.max(1, config.maxLiveViews ?? 10);
+  const maxPrewarmViews = config.maxPrewarmViews ?? 4;
+  const autoPrewarm = config.autoPrewarmBoundSlots ?? (config.prewarmPlatforms === undefined);
+  function activeViewForPlatform(platform) {
+    const selected = viewsByKey.get(viewKey(platform, activeSlotByPlatform[platform]));
+    if (selected && !selected.page.isDestroyed()) return selected;
+    return [...viewsByKey.values()].find(ctx => ctx.platform === platform && !ctx.page.isDestroyed());
+  }
+
+  function liveViews() {
+    return [...viewsByKey.values()].filter(ctx => !ctx.page.isDestroyed()).map(ctx => {
+      const {platform, slot, waState, waJid, accountName} = ctx.status;
+      return {platform, slot, waState, warm: Boolean(ctx.loaded || ['ready', 'qr', 'login'].includes(waState)),
+        active: ctx === current, waJid, accountName};
+    });
+  }
   let activePlatform = DEFAULT_CHAT_PLATFORM;
   let metaUrls = {};
   let identity = null;
@@ -351,6 +369,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     bot = null;
   }
   let switchSeq = 0;
+  let switchRequest = 0;
   const creating = new Map();
   let prewarmTimer, probeTimer, probing;
   let foregroundSwitches = 0;
@@ -384,7 +403,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
   await guardSession(tradeKitSession, {
     ...config, sessionGeneration: () => generation, onSessionChange: resetSession,
     onAccountChange(id) {
-      if ([...viewsByPlatform.values()].some(ctx => ctx.account?.id === id || ctx.boundAccount === id)) resetSession();
+      if ([...viewsByKey.values()].some(ctx => ctx.account?.id === id || ctx.boundAccount === id)) resetSession();
     },
   });
   const win = new BrowserWindow({
@@ -424,20 +443,21 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
 
   function idleStatus() {
     return {...emptyStatus('primary', ['primary'], DEFAULT_CHAT_PLATFORM), waState: 'idle',
-      generation, switchSeq, revision: 0, activeChat: null};
+      generation, switchSeq, revision: 0, activeChat: null, liveViews: []};
   }
 
   function resetSession() {
     resetBot();
     generation++;
     switchSeq++;
+    switchRequest++;
     clearTimeout(prewarmTimer);
     clearTimeout(probeTimer);
     creating.clear();
     foregroundSwitches = 0;
     layoutRevision++;
     layout = null;
-    for (const ctx of viewsByPlatform.values()) {
+    for (const ctx of viewsByKey.values()) {
       ctx.visible = false;
       ctx.view.setVisible(false);
       for (const child of ctx.childWindows) if (!child.isDestroyed()) child.hide?.();
@@ -447,7 +467,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     sessionController = new AbortController();
     verifying = null;
     switching = Promise.resolve();
-    for (const ctx of viewsByPlatform.values()) void dispose(ctx);
+    for (const ctx of viewsByKey.values()) void dispose(ctx);
     activePlatform = DEFAULT_CHAT_PLATFORM;
     metaUrls = {};
     slotFiles = metaUrlFile = null;
@@ -475,6 +495,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     bot = createRunner({
       root, identity, storage: safeStorage, generation: expected, send,
       openExternal: url => electronShell?.openExternal?.(url),
+      openFileDialog: options => dialog?.showOpenDialog?.(win, options),
     });
     scheduler = new BotScheduler({runner: bot, session: tradeKitSession, origin: config.tradeKitOrigin, send,
       verify: () => verifySession(identity?.generation)});
@@ -508,7 +529,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
   function checkView(ctx) {
     checkGeneration(ctx.identity.generation);
     ctx.controller.signal.throwIfAborted();
-    if (ctx.identity !== identity || viewsByPlatform.get(ctx.platform) !== ctx) throw new Error('请重新打开聊天');
+    if (ctx.identity !== identity || viewsByKey.get(ctx.key) !== ctx) throw new Error('请重新打开聊天');
   }
 
   function viewRequest(ctx, signal = ctx.controller.signal) {
@@ -539,8 +560,12 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     if (ctx.boundAccount !== account.id) {
       writeFileSync(ctx.bindingFile, account.id);
       ctx.boundAccount = account.id;
+      ctx.bindingVerifiedAt = undefined;
     }
-    if (account !== cached) ctx.accountVerifiedAt = Date.now();
+    if (account !== cached) {
+      ctx.accountVerifiedAt = Date.now();
+      ctx.bindingVerifiedAt ??= ctx.accountVerifiedAt;
+    }
     ctx.account = account;
     const lastError = account.status === 'pending' ? '待管理员审批' : '';
     if (ctx === current && lastError && ctx.status.accountStatus !== account.status) broadcast('syncNotice', lastError);
@@ -575,7 +600,10 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
 
   function update(ctx, fields) {
     ctx.status = {...ctx.status, ...ctx.queue?.counts(), ...fields, revision: (ctx.status.revision ?? 0) + 1};
-    if (ctx === current) broadcast('status', ctx.status);
+    if (!current || viewsByKey.get(ctx.key) !== ctx) return;
+    const revision = current.status.revision + (ctx === current ? 0 : 1);
+    current.status = {...current.status, revision, liveViews: liveViews()};
+    broadcast('status', current.status);
   }
 
   function setChat(ctx, chat) {
@@ -598,6 +626,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       return false;
     }
     if (ctx.owner !== waJid) {
+      ctx.bindingVerifiedAt = undefined;
       ctx.drafts.cache.clear();
       ctx.threadsByPeer.clear();
       ctx.account = null;
@@ -638,6 +667,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     const {waState, waJid, activeChat} = snapshot;
     if (waState !== 'ready' || status.waState !== 'ready' || waJid !== status.waJid) {
       ctx.observation = null;
+      ctx.bindingVerifiedAt = undefined;
       ctx.queue?.close();
       ctx.queue = null;
       ctx.account = null;
@@ -896,7 +926,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
   }
 
   async function dispose(ctx) {
-    if (viewsByPlatform.get(ctx.platform) === ctx) viewsByPlatform.delete(ctx.platform);
+    if (viewsByKey.get(ctx.key) === ctx) viewsByKey.delete(ctx.key);
     if (current === ctx) current = null;
     pause(ctx);
     ctx.visible = false;
@@ -919,7 +949,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
   }
 
   async function hasOutgoing(ctx) {
-    if (!ctx) return (await Promise.all([...viewsByPlatform.values()].map(hasOutgoing))).some(Boolean);
+    if (!ctx) return (await Promise.all([...viewsByKey.values()].map(hasOutgoing))).some(Boolean);
     if (!ctx.activated || ctx.page.isDestroyed() || ctx.status.waState === 'error') return false;
     const metaUnready = ctx.platform === 'meta' && !ctx.owner && ['loading', 'login'].includes(ctx.status.waState);
     if (ctx.page.isLoadingMainFrame()) return !metaUnready;
@@ -934,46 +964,100 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       if (old.observation) old.observation.visible = false;
       old.visible = false;
       old.view.setVisible(false);
+      for (const child of old.childWindows) if (!child.isDestroyed()) child.destroy();
       if (old.platform === 'zalo') void runPlatform(old, 'backgroundHidden', true).catch(() => {});
     }
     current = ctx;
     ctx.activated = true;
+    ctx.lastActivatedAt = Date.now();
     activePlatform = ctx.platform;
     activeSlotByPlatform[ctx.platform] = ctx.status.slot;
     ctx.status = {...ctx.status, generation, switchSeq: ++switchSeq, revision: 0};
-    ctx.lastPoll = 0;
+    if (layout?.visible) {
+      layout = {...layout, platform: ctx.platform};
+      shellLayout = layout;
+    }
     setChat(ctx, ctx.chat);
     resize();
     scheduleBackground();
+    if (viewsByKey.size > maxLiveViews) void trimPool();
     return ctx.status;
   }
 
-  async function switchPlatform(raw) {
-    const platform = normalizeDesktopPlatform(raw);
-    if (!platform) throw new Error('平台无效');
-    const target = viewsByPlatform.get(platform);
-    if (!target || target.page.isDestroyed()) return switchSlot(activeSlotByPlatform[platform], false, platform);
-    if (current !== target) {
-      if (!target.activated && target.boundAccount) {
-        await verifyBinding(target.identity, platform, target.boundAccount);
-        checkView(target);
-      }
-      if (target.status.waState === 'ready') {
-        await verifyAccount(target, target.status);
-        checkView(target);
-      }
-      activate(target);
+  async function trimPool() {
+    const candidates = [...viewsByKey.values()].filter(ctx => ctx !== current)
+      .sort((a, b) => a.lastActivatedAt - b.lastActivatedAt || (a.status.switchSeq ?? 0) - (b.status.switchSeq ?? 0));
+    for (const ctx of candidates) {
+      if (viewsByKey.size <= maxLiveViews) break;
+      const seq = ctx.status.switchSeq;
+      if (ctx === current || await hasOutgoing(ctx)) continue;
+      if (ctx === current || ctx.status.switchSeq !== seq || viewsByKey.get(ctx.key) !== ctx
+        || viewsByKey.size <= maxLiveViews) continue;
+      await dispose(ctx);
+      if (current) update(current, {});
     }
-    return target.status;
   }
 
-  async function switchSlot(slot, add = false, platform = activePlatform) {
+  function revalidate(ctx) {
+    if (ctx.rechecking) return;
+    const {boundAccount, owner} = ctx;
+    ctx.rechecking = Promise.resolve().then(async () => {
+      await verifySession(ctx.identity.generation);
+      checkView(ctx);
+      if (boundAccount !== ctx.boundAccount) return;
+      if (boundAccount) await verifyBinding(ctx.identity, ctx.platform, boundAccount, false, ctx);
+      if (owner !== ctx.owner) return;
+      if (ctx.status.waState === 'ready' && ctx.status.waJid) await verifyAccount(ctx, ctx.status);
+      ctx.bindingVerifiedAt = Date.now();
+    }).catch(error => {
+      if (viewsByKey.get(ctx.key) !== ctx) return;
+      if ([401, 403].includes(error.status)) return resetSession();
+      if (boundAccount !== ctx.boundAccount || owner !== ctx.owner) return;
+      ctx.account = null;
+      ctx.bindingVerifiedAt = undefined;
+      update(ctx, {lastError: error.message, accountStatus: 'unknown'});
+    }).finally(() => { ctx.rechecking = null; });
+  }
+
+  function reusable(ctx) {
+    return ctx && !ctx.page.isDestroyed() && ctx.status.waState !== 'error';
+  }
+
+  function switchPlatform(raw, request = switchRequest) {
+    const platform = normalizeDesktopPlatform(raw);
+    if (!platform) throw new Error('平台无效');
+    const target = activeViewForPlatform(platform);
+    return switchSlot(target?.status.slot ?? activeSlotByPlatform[platform], false, platform, request);
+  }
+
+  async function switchSlot(slot, add = false, platform = activePlatform, request = switchRequest) {
+    if (typeof slot !== 'string') throw new Error('请选择已有账号分区');
+    const target = !add && viewsByKey.get(viewKey(platform, slot));
+    if (reusable(target)) {
+      const stale = !target.activated || target.bindingVerifiedAt === undefined || Date.now() - target.bindingVerifiedAt >= 30000;
+      // A hidden page still navigating has no usable content. Recheck before its first exposure.
+      if (!target.activated && !target.loaded && target.boundAccount) {
+        await verifyBinding(target.identity, platform, target.boundAccount, false, target);
+        target.bindingVerifiedAt = Date.now();
+        if (request !== switchRequest) return current?.status;
+        return activate(target);
+      }
+      const status = current === target ? target.status : activate(target);
+      if (stale) revalidate(target);
+      return status;
+    }
     const ctx = await createHidden(platform, slot, add);
+    checkView(ctx);
+    if (request !== switchRequest) {
+      update(ctx, {});
+      if (viewsByKey.size > maxLiveViews) void trimPool();
+      return current?.status;
+    }
     return activate(ctx);
   }
 
   function createHidden(platform, slot, add = false, prewarm = false) {
-    const key = platform + '/' + slot;
+    const key = viewKey(platform, slot);
     if (creating.has(key)) return creating.get(key);
     const task = buildView(platform, slot, add, prewarm).finally(() => {
       if (creating.get(key) === task) creating.delete(key);
@@ -982,10 +1066,14 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     return task;
   }
 
-  async function verifyBinding(owner, platform, boundAccount, prewarm = false) {
+  async function verifyBinding(owner, platform, boundAccount, prewarm = false, ctx) {
     const request = chatClient(tradeKitSession, owner.origin, sessionController.signal);
     const {accounts} = await request('accounts?platform=' + platform);
     checkGeneration(owner.generation);
+    if (ctx) {
+      checkView(ctx);
+      if (ctx.boundAccount !== boundAccount) throw new Error('聊天账号已切换');
+    }
     const account = accounts.find(a => a.id === boundAccount && a.memberId === owner.memberId);
     if (account?.status === 'active' || (!prewarm && account?.status === 'pending')) return;
     if (!prewarm) resetSession();
@@ -1001,30 +1089,30 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     const partition = scopedPartitionForSlot(owner, slot, platform);
     const bindingFile = join(root, memberNamespace(owner), platform + '-' + slot + '.account');
     const boundAccount = existsSync(bindingFile) ? readFileSync(bindingFile, 'utf8') : null;
-    if (prewarm && (!boundAccount || viewsByPlatform.has(platform))) throw new Error('没有可预热的账号');
+    const key = viewKey(platform, slot);
+    if (prewarm && (!boundAccount || viewsByKey.has(key))) throw new Error('没有可预热的账号');
     if (boundAccount !== null) await verifyBinding(owner, platform, boundAccount, prewarm);
     const ses = session.fromPartition(partition);
     await guardSession(ses, {platform});
     checkGeneration(owner.generation);
-    const previous = viewsByPlatform.get(platform);
-    if (previous && await hasOutgoing(previous)) {
-      throw new Error('还有消息待处理，请先完成发送或删除失败记录');
+    const previous = viewsByKey.get(key);
+    if (previous) {
+      if (reusable(previous)) return previous;
+      if (await hasOutgoing(previous)) throw new Error('还有消息待处理，请先完成发送或删除失败记录');
+      checkGeneration(owner.generation);
+      await dispose(previous);
+      checkGeneration(owner.generation);
     }
-    checkGeneration(owner.generation);
     if (add) {
       writeFileSync(slotFiles[platform], JSON.stringify([...slots, slot]));
       slots.push(slot);
     }
-    if (previous) {
-      await dispose(previous);
-      checkGeneration(owner.generation);
-    }
-    const view = new WebContentsView({webPreferences: {...securePreferences, session: ses}});
+    const view = new WebContentsView({webPreferences: {...chatViewPreferences, session: ses}});
     view.setVisible(false);
     const page = view.webContents;
     const controller = new AbortController();
     const ctx = {
-      platform, view, page, childWindows: new Set(), controller, chat: null,
+      key, platform, view, page, lastActivatedAt: 0, bindingVerifiedAt: Date.now(), childWindows: new Set(), controller, chat: null,
       status: emptyStatus(slot, slots, platform),
       identity: owner, bindingFile, boundAccount, visible: false,
       transport: meta ? {observeMs: config.metaObserveMs, cooldownMs: config.metaCooldownMs} : undefined,
@@ -1040,7 +1128,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
         if (foreground(ctx)) void runPlatform(ctx, 'floatingBar', payload).catch(() => ctx.drafts.cancel());
       },
     );
-    viewsByPlatform.set(platform, ctx);
+    viewsByKey.set(key, ctx);
     applyZoom(page);
     guardPage(page, meta ? {platform, session: ses, onChildWindow(child) {
       if (current !== ctx || !ctx.visible) return child.destroy();
@@ -1049,7 +1137,9 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     }} : zalo ? [zaloOrigin, zaloLoginOrigin] : waOrigin, () => ctx === current && ctx.visible && win.isVisible());
     win.contentView.addChildView(view);
     const failed = () => {
-      if (viewsByPlatform.get(platform) !== ctx) return;
+      if (viewsByKey.get(key) !== ctx) return;
+      ctx.loaded = false;
+      ctx.bindingVerifiedAt = undefined;
       clearTimeout(ctx.timer);
       ctx.drafts.cancel();
       setChat(ctx, null);
@@ -1057,18 +1147,19 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       update(ctx, {waState: 'error', lastError: label + ' 加载失败，请重试'});
     };
     page.on('render-process-gone', failed);
+    page.on('destroyed', failed);
     page.on('dom-ready', () => {
-      if (viewsByPlatform.get(platform) !== ctx) return;
+      if (viewsByKey.get(key) !== ctx) return;
       applyZoom(page);
       if (zalo) void runZalo(page, 'boot').catch(() => {});
-      if (meta && viewsByPlatform.get(platform) === ctx) {
+      if (meta) {
         void page.insertCSS?.(META_DARK_CSS, {cssOrigin: 'user'})?.catch(() => {});
         void runMeta(page, 'boot', {sendConfig: sendTranslateConfig, background: !foreground(ctx)}).catch(() => {});
       }
     });
     if (meta) {
       const remember = (_event, url = page.getURL(), isMainFrame = true) => {
-        if (viewsByPlatform.get(platform) !== ctx || !isMainFrame) return;
+        if (viewsByKey.get(key) !== ctx || !isMainFrame) return;
         const history = page.navigationHistory ?? page;
         update(ctx, {canGoBack: !!history.canGoBack?.(), canGoForward: !!history.canGoForward?.()});
         if (isMetaRememberableUrl(url) && metaUrls[slot] !== url) {
@@ -1091,8 +1182,9 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     });
     page.on('did-finish-load', () => {
       ctx.observation = null;
-      if (viewsByPlatform.get(platform) !== ctx) return;
+      if (viewsByKey.get(key) !== ctx) return;
       ctx.loaded = true;
+      update(ctx, {});
       if (zalo && !foreground(ctx)) void runZalo(page, 'backgroundHidden', true).catch(() => {});
       if (!isCurrent(ctx)) return;
       applyZoom(page);
@@ -1115,39 +1207,64 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     const failed = error => {
       if (owner === identity && [401, 403].includes(error.status)) resetSession();
     };
-    if (config.prewarmPlatforms?.length) {
-      prewarmTimer = setTimeout(async () => {
-        if (!canStart()) return;
-        const platform = config.prewarmPlatforms.find(p => !viewsByPlatform.has(p)
-          && existsSync(join(root, memberNamespace(owner), p + '-' + activeSlotByPlatform[p] + '.account')));
-        if (!platform) return;
-        try {
-          await verifySession(owner.generation);
-          if (canStart()) await createHidden(platform, activeSlotByPlatform[platform], false, true);
-        } catch (error) {
-          failed(error);
+    const platforms = config.prewarmPlatforms?.length ? config.prewarmPlatforms
+      : autoPrewarm ? Object.keys(slotsByPlatform) : [];
+    if (platforms.length && maxPrewarmViews > 0) {
+      const stagger = config.prewarmStaggerMs ?? 1800;
+      const attempted = new Set();
+      const prewarm = async () => {
+        if (!canStart() || viewsByKey.size >= maxLiveViews
+          || [...viewsByKey.values()].filter(ctx => !ctx.activated).length >= maxPrewarmViews) return;
+        const dir = join(root, memberNamespace(owner));
+        for (const platform of platforms) {
+          const selected = activeSlotByPlatform[platform];
+          const slots = config.autoPrewarmBoundSlots === false ? [selected]
+            : [selected, ...slotsByPlatform[platform].filter(slot => slot !== selected)];
+          const slot = slots.find(slot => {
+            const key = viewKey(platform, slot);
+            return !attempted.has(key) && !viewsByKey.has(key) && !creating.has(key)
+              && existsSync(join(dir, platform + '-' + slot + '.account'));
+          });
+          if (!slot) continue;
+          attempted.add(viewKey(platform, slot));
+          try {
+            await verifySession(owner.generation);
+            if (!canStart()) return;
+            const ctx = await createHidden(platform, slot, false, true);
+            if (!ctx.activated && !foregroundSwitches && owner === identity) update(ctx, {});
+            if (viewsByKey.size > maxLiveViews) void trimPool();
+          } catch (error) {
+            failed(error);
+          }
+          if (canStart()) prewarmTimer = setTimeout(prewarm, stagger);
+          break;
         }
-      }, config.prewarmDelayMs ?? 10000);
+      };
+      prewarmTimer = setTimeout(prewarm, config.prewarmDelayMs ?? (autoPrewarm ? stagger : 10000));
     }
     if (config.backgroundProbe) {
       const run = async () => {
         if (owner !== identity || seq !== switchSeq) return;
         probeTimer = setTimeout(run, config.probeIntervalMs ?? 30000);
         if (!canStart() || probing) return;
-        const candidates = [...viewsByPlatform.values()].filter(ctx => ctx !== current && ctx.boundAccount
+        const candidates = [...viewsByKey.values()].filter(ctx => ctx !== current && ctx.boundAccount
           && !ctx.visible && !ctx.running && !ctx.ticking && !ctx.page.isDestroyed() && !ctx.page.isLoadingMainFrame());
         const ctx = candidates.sort((a, b) => (a.lastProbe ?? 0) - (b.lastProbe ?? 0))[0];
         if (!ctx) return;
         probing = ctx;
         try {
           await verifySession(owner.generation);
-          if (!canStart() || ctx === current || viewsByPlatform.get(ctx.platform) !== ctx || ctx.running || ctx.ticking) return;
+          if (!canStart() || ctx === current || viewsByKey.get(ctx.key) !== ctx || ctx.running || ctx.ticking) return;
           ctx.lastProbe = Date.now();
           ctx.probe = runPlatform(ctx, 'probe').catch(() => null);
           const result = await ctx.probe;
-          if (result && ctx !== current && viewsByPlatform.get(ctx.platform) === ctx && ctx.owner
+          if (result && ctx !== current && viewsByKey.get(ctx.key) === ctx && ctx.owner
             && (result.waState !== 'ready' || result.waJid !== ctx.owner || result.pageId !== undefined && result.pageId !== ctx.status.pageId)) {
+            ctx.bindingVerifiedAt = undefined;
+            ctx.account = null;
             setChat(ctx, null);
+            update(ctx, {waState: result.waState === 'ready' ? 'loading' : result.waState,
+              accountStatus: 'unknown', waJid: '', accountName: ''});
           }
         } catch (error) {
           failed(error);
@@ -1233,9 +1350,6 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       if (current.queue?.hasQuarantined()) current.queue.retryQuarantined();
       return refresh(true);
     },
-    switchPlatform: raw => serializeSwitch(() => switchPlatform(raw)),
-    switchSlot: slot => serializeSwitch(() => switchSlot(slot)),
-    addSlot: () => serializeSwitch(() => switchSlot(randomUUID(), true)),
     navigateHistory(direction) {
       if (direction !== 'back' && direction !== 'forward') throw new Error('导航方向无效');
       if (current?.platform !== 'meta' || current.page.isDestroyed()) return;
@@ -1288,7 +1402,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       const zoom = normalizeWhatsAppZoom(input);
       if (zoom === null) throw new Error('缩放比例无效');
       waZoom = zoom;
-      for (const ctx of viewsByPlatform.values()) applyZoom(ctx.page);
+      for (const ctx of viewsByKey.values()) applyZoom(ctx.page);
       const tempFile = prefsFile + '.' + randomUUID() + '.tmp';
       try {
         writeFileSync(tempFile, JSON.stringify({waZoom}), {flag: 'wx'});
@@ -1313,7 +1427,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       if (typeof enabled !== 'boolean') throw new Error('请检查翻译开关');
       autoTranslate = enabled;
       if (!enabled) {
-        await Promise.all([...viewsByPlatform.values()].map(async ctx => {
+        await Promise.all([...viewsByKey.values()].map(async ctx => {
           ctx.forceTranslateIds.clear();
           if (ctx.status.waState === 'ready') await runPlatform(ctx, 'render', {args: [[], false]});
         }));
@@ -1335,7 +1449,24 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
       throw error;
     }
   }
+
+  function requestView(platform, slot, add = false) {
+    const request = ++switchRequest;
+    const target = slot === undefined ? activeViewForPlatform(platform)
+      : typeof slot === 'string' && viewsByKey.get(viewKey(platform, slot));
+    if (!add && reusable(target) && (target.activated || target.loaded)) {
+      return switchSlot(target.status.slot, false, platform, request);
+    }
+    return serializeSwitch(() => authenticated(() => {
+      if (request !== switchRequest) return current?.status;
+      return slot === undefined ? switchPlatform(platform, request) : switchSlot(slot, add, platform, request);
+    }));
+  }
+
   const handlers = {
+    switchPlatform: raw => requestView(normalizeDesktopPlatform(raw)),
+    switchSlot: slot => requestView(activePlatform, slot ?? null),
+    addSlot: () => requestView(activePlatform, randomUUID(), true),
     getStatus: () => current?.status ?? idleStatus(),
     resetSession: () => {
       shellLayout = null;
@@ -1343,14 +1474,7 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
     },
   };
   const schedulerMethods = ['bindServerDevice', 'savePolicyWithDevice', 'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused'];
-  const runnerMethods = [
-    'getStatus', 'checkCli', 'setDefaultEffort', 'startSmokeTest', 'cancelRun', 'revokeDevice',
-    'getCodexAccounts', 'refreshCodexAccounts', 'startCodexLogin', 'cancelCodexLogin',
-    'logoutCodexAccount', 'selectCodexAccountMode', 'openExternalUrl',
-    'listMcpServers', 'scanHostMcpServers', 'saveMcpServer', 'deleteMcpServer',
-    'toggleMcpServer', 'importHostMcpServer',
-    'startBotChatTurn', 'cancelBotChatTurn',
-  ];
+  const runnerMethods = [...BOT_RUNNER_IPC_METHODS];
   for (const method of [...runnerMethods, ...schedulerMethods]) {
     const name = 'bot' + method[0].toUpperCase() + method.slice(1);
     handlers[name] = async value => {
@@ -1362,15 +1486,14 @@ export async function start({app, session, BrowserWindow, WebContentsView, ipcMa
           ensureRunner();
           if (method === 'revokeDevice') scheduler.stop('cancelled');
           const target = schedulerMethods.includes(method) ? scheduler : bot;
+          if (typeof target?.[method] !== 'function') throw new Error('本机暂不支持该操作');
           const result = await target[method](value);
           if (!valid()) throw new Error();
           return result;
         });
       } catch (error) {
         if (error instanceof BotBusyError) throw error;
-        if (error instanceof Error && error.message && [
-          'saveMcpServer', 'toggleMcpServer', 'importHostMcpServer', 'startBotChatTurn', 'startCodexLogin',
-        ].includes(method)) {
+        if (error instanceof Error && error.message && BOT_PASSTHROUGH_ERROR_METHODS.has(method)) {
           throw error;
         }
         throw new Error('本机智能体不可用，请检查登录和设备状态后重试');

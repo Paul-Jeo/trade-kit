@@ -23,7 +23,8 @@ export function CustomerToolbar({
   onRunMigration,
 }: {
   filters: CustomerFilters;
-  actions: Pick<CustomerActions, 'applyBatchStage' | 'applyBatchTier' | 'applyBatchArchive'>;
+  actions: Pick<CustomerActions, 'applyBatchStage' | 'applyBatchTier' | 'applyBatchArchive' |
+    'resolveCustomerReplies' | 'pendingReplyIds' | 'resolvingIds'>;
   showMigrationHint: boolean;
   migrating: boolean;
   onRunMigration: () => void;
@@ -35,6 +36,7 @@ export function CustomerToolbar({
     changeDrillFilter, addTagFilter, removeTagFilter, resetAllFilters, changeMode, clearSelection,
   } = filters;
   const {applyBatchStage, applyBatchTier, applyBatchArchive} = actions;
+  const {resolveCustomerReplies, pendingReplyIds, resolvingIds} = actions;
   const [batchStage, setBatchStage] = useState<CrmBoardColumnKey>('S3');
   const [batchTier, setBatchTier] = useState<CrmActiveTier>('A');
 
@@ -235,6 +237,11 @@ export function CustomerToolbar({
             {batchCount >= CRM_BATCH_LIMIT && `（单次上限 ${CRM_BATCH_LIMIT} 项）`}
           </span>
           <div className="crm-batch-actions">
+            {pendingReplyIds.length > 0 && (
+              <Btn disabled={resolvingIds.length > 0} onClick={() => void resolveCustomerReplies(pendingReplyIds)}>
+                消除必回（{pendingReplyIds.length}）
+              </Btn>
+            )}
             <select aria-label="批量目标阶段" value={batchStage} onChange={e => setBatchStage(e.target.value as CrmBoardColumnKey)}>
               {CRM_BOARD_COLUMNS.map(col => <option key={col.key} value={col.key}>{col.label}</option>)}
             </select>

@@ -801,7 +801,7 @@ export function normalizeRecommendedAssets(
   return assets.filter(
     asset =>
       Boolean(asset) &&
-      (asset.sendPolicy === 'allow' || asset.sendPolicy === 'restricted') &&
+      asset.sendPolicy === 'allow' &&
       Boolean(asset.filename?.trim() || asset.title?.trim()),
   );
 }

@@ -53,6 +53,15 @@ export type DesktopActiveChat = DesktopVersion & {
   isGroup: boolean;
   threadId?: string;
 };
+export type DesktopLiveViewSummary = {
+  platform: ChatPlatform;
+  slot: string;
+  waState: 'idle' | 'loading' | 'qr' | 'login' | 'ready' | 'error' | 'unsupported';
+  warm: boolean;
+  active: boolean;
+  waJid?: string;
+  accountName?: string;
+};
 export type DesktopSyncStatus = DesktopVersion & {
   activeChat?: DesktopActiveChat | null;
   waState: 'idle' | 'loading' | 'qr' | 'login' | 'ready' | 'error' | 'unsupported';
@@ -68,6 +77,7 @@ export type DesktopSyncStatus = DesktopVersion & {
   lastError: string;
   slot: string;
   slots: string[];
+  liveViews?: DesktopLiveViewSummary[];
 };
 export type DesktopFillComposerInput = {
   peerJid?: string;

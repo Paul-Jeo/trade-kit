@@ -3,9 +3,34 @@ import {test} from 'node:test';
 import {DEFAULT_CRM_TAG_CATALOG, type CrmOpportunity, type CrmTagLink} from '../crm-domain.ts';
 import type {CrmSnapshot} from './crm-client.ts';
 import {
-  applyBatchSelectionLimit, computeSnapshotDashboard, CRM_BATCH_LIMIT, customerSignalBadge,
+  applyBatchSelectionLimit, computeSnapshotDashboard, CRM_BATCH_LIMIT, customerPickerRow, customerSignalBadge,
   filterSnapshotData, opportunityBadge, parseCrmUrlParams, suggestStageForAction,
 } from './crm-view-model.ts';
+
+test('old pending threads stay actionable without counting as recent replies', () => {
+  const snapshot = makeSnapshot();
+  const signals = snapshot.signalsByCustomer.c1;
+  const profile = snapshot.profiles[0];
+  signals.silentDays = 7;
+  assert.equal(customerSignalBadge(profile, signals).tone, 'rose');
+  signals.silentDays = 8;
+  assert.equal(customerSignalBadge(profile, signals).label, '沉默 8 天 · 待跟进');
+  assert.equal(customerSignalBadge(profile, signals).tone, 'slate');
+  assert.equal(computeSnapshotDashboard(snapshot).mustReply, 0);
+  assert.equal(filterSnapshotData(snapshot, {archived: false, onlyDisabled: false,
+    filter: {filter: 'must_reply'}, query: ''}).profiles.length, 0);
+});
+
+test('order picker removes duplicate numbers and searches unabridged CRM details', () => {
+  const contact = {name: '639228006163', contact: '(63) 922-800-6163', phone: '+63 9228006163', address: ''};
+  assert.equal(customerPickerRow(contact).identity, '');
+  const tags = DEFAULT_CRM_TAG_CATALOG.filter(t => t.dimension === 'role' || t.dimension === 'channel');
+  const row = customerPickerRow({...contact, name: 'Buyer'}, {...makeSnapshot().profiles[0],
+    needs: '器材'.repeat(31) + '补货', latestSummary: '下周签约'}, tags);
+  assert.equal(row.identity, 'A 档 · 进口商 · 经销商 · 零售商 · Manila · (63) 922-800-6163 · WhatsApp · Zalo · Meta');
+  assert.equal(row.summary, '器材'.repeat(30));
+  for (const term of ['buyer', '639228006163', 'manila', '微信', '补货', '下周签约']) assert.ok(row.search.includes(term));
+});
 
 function makeSnapshot(): CrmSnapshot {
   const catalog = [

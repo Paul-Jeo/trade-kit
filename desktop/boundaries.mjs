@@ -60,6 +60,8 @@ export const securePreferences = Object.freeze({
   devTools: false, navigateOnDragDrop: false, safeDialogs: true, spellcheck: false,
 });
 
+export const chatViewPreferences = Object.freeze({...securePreferences, backgroundThrottling: false});
+
 export function partitionForSlot(slot, platform = 'whatsapp') {
   if (typeof slot !== 'string' || !/^(primary|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})$/.test(slot)) {
     throw new Error('账号分区无效');
