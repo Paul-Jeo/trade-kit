@@ -124,7 +124,7 @@ test('runtime staging targets each CPU, excludes fonts and validates required in
     assert.throws(stage, /PostgreSQL 17/);
     const win = os === 'win';
     for (const name of ['pg_ctl', 'initdb', 'postgres']) file('postgres/bin/' + name + (win ? '.exe' : ''));
-    file('postgres/share/postgres.bki');
+    file(win ? 'postgres/share/postgres.bki' : 'postgres/share/postgresql/postgres.bki');
     file(win ? 'python/python.exe' : 'python/bin/python3');
     file('python/fonts/example.ttf');
     for (const name of win ? ['sharp-win32-'] : ['sharp-darwin-', 'sharp-libvips-darwin-']) {

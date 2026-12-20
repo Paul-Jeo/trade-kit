@@ -1,4 +1,4 @@
-import {copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmdirSync, symlinkSync, unlinkSync} from 'node:fs';
+import {copyFileSync, existsSync, globSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmdirSync, symlinkSync, unlinkSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 
 const desktop = import.meta.dirname;
@@ -41,10 +41,14 @@ export function stageRuntime(os, arch, sourceRoot = process.env.VELA_RUNTIME_ROO
   const win = os === 'win';
   const required = ['postgres', 'initdb', 'pg_ctl']
     .map(name => join('postgres', 'bin', name + (win ? '.exe' : '')));
-  required.push(win ? 'python/python.exe' : 'python/bin/python3', 'postgres/share/postgres.bki');
+  required.push(win ? 'python/python.exe' : 'python/bin/python3');
   for (const file of required) {
     if (!existsSync(join(source, file))) throw new Error('请将便携 PostgreSQL 17 和含 PDF 依赖的 Python 放入 VELA_RUNTIME_ROOT/' +
       target + '，缺少 ' + join(source, file));
+  }
+  if (!globSync('postgres/share/**/postgres.bki', {cwd: source}).length) {
+    throw new Error('请将便携 PostgreSQL 17 和含 PDF 依赖的 Python 放入 VELA_RUNTIME_ROOT/' +
+      target + '，缺少 ' + join(source, 'postgres/share/postgres.bki'));
   }
   if (source === output) throw new Error('运行时源目录与输出目录不能相同');
   const native = win ? ['sharp-win32-' + arch] : ['sharp-darwin-' + arch, 'sharp-libvips-darwin-' + arch];
