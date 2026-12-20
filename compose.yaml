@@ -49,6 +49,7 @@ x-gemini-environment: &gemini-environment
   # Empty env selects the admin-managed file; nonempty env disables UI key changes.
   GEMINI_API_KEY: ${GEMINI_API_KEY:-}
   QUOTE_GEMINI_CONFIG: /app/config/gemini-config.json
+  QUOTE_TRANSLATION_API_CONFIG: /app/config/translation-api-config.json
 
 services:
   postgres:

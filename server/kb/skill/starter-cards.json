@@ -1,0 +1,36 @@
+{
+  "version": "b2b-export-sales-v2",
+  "cardCount": 5,
+  "cards": [
+    {
+      "id": "C01-03", "module": "01", "moduleTitle": "初次接洽", "title": "首聊破冰",
+      "crmStages": ["S1"], "triggerSignal": "首次联系", "triggerKeywords": ["hello", "interested", "你好"],
+      "summary": "先了解采购用途。",
+      "body": "用一句话介绍自己，回应客户提到的产品或应用场景。\n如果客户只发来问候，先问想了解哪一类产品。如果已有具体型号，就确认采购数量或交货地点。\n说明收到信息后可以提供哪些资料，一次只问最影响下一步判断的问题。"
+    },
+    {
+      "id": "C01-04", "module": "01", "moduleTitle": "初次接洽", "title": "索要价目表响应",
+      "crmStages": ["S1", "S2"], "triggerSignal": "客户索要目录或价格", "triggerKeywords": ["price list", "catalog", "价目表", "产品目录"],
+      "summary": "确认报价所需的基本信息。",
+      "body": "先确认客户需要整份目录还是几款产品的报价，提供已核准的公开资料。\n询问目标型号、预计数量和交货地点，说明哪些条件会影响单价。\n给出价格时注明币种、计价单位、适用的贸易条款、包含的费用和有效期，未核实的项目留待确认。"
+    },
+    {
+      "id": "C04-01", "module": "04", "moduleTitle": "报价沟通", "title": "价格异议拆解",
+      "crmStages": ["S3"], "triggerSignal": "报价超出预算", "triggerKeywords": ["expensive", "too high", "太贵", "预算"],
+      "summary": "了解价格差距的来源。",
+      "body": "先问客户觉得哪部分费用偏高，确认对方关注的是单价还是到货总成本。\n核对规格、数量、包装与运输要求，列出已确认的费用和预算差距。\n如果可以调整批量或交付方式，说明各选项对成本和交期的影响，涉及折扣时先确认授权范围。"
+    },
+    {
+      "id": "C04-02", "module": "04", "moduleTitle": "报价沟通", "title": "竞品比价核对",
+      "crmStages": ["S3"], "triggerSignal": "客户提到其他供应商的报价", "triggerKeywords": ["competitor", "other supplier", "比价", "其他供应商"],
+      "summary": "统一两份报价的比较条件。",
+      "body": "请客户确认两份报价对应的型号、配置、采购量和交货地点，无需索取其他供应商的私密文件。\n核对币种、运费、税费、质保与付款条件，找出总价差异。\n只说明能核实的差异，列出仍需确认的项目，避免评价对方产品优劣。"
+    },
+    {
+      "id": "C06-02", "module": "06", "moduleTitle": "订单确认", "title": "定金推进",
+      "crmStages": ["S4", "S5"], "triggerSignal": "客户确认订单并询问付款", "triggerKeywords": ["deposit", "down payment", "定金", "预付款"],
+      "summary": "确认付款安排。",
+      "body": "按双方已确认的合同核对订单号、定金比例、金额、币种和付款节点。\n询问客户的付款流程是否需要发票或其他单据，并提醒通过约定渠道核实收款信息。\n收到凭证后说明后续核款安排，待财务确认到账再通知客户办理下一步。"
+    }
+  ]
+}

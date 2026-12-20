@@ -1,11 +1,12 @@
 import type { PoolClient } from "pg";
-import { BOT_TIME_ZONE, type BotSilentFollowupsResponse } from "../../src/bot-types.ts";
+import type { BotSilentFollowupsResponse } from "../../src/bot-types.ts";
 import { computeDueFollowup, computeSilentDays } from "../../src/crm-domain.ts";
-import { dayKey, ownerKey } from "./scheduler.ts";
+import { dayKey, ownerKey, policy, scheduleTimeZone } from "./scheduler.ts";
 import type { Actor } from "./validation.ts";
 
 export async function silentFollowups(c: PoolClient, a: Actor, now = new Date()): Promise<BotSilentFollowupsResponse> {
-  const today = dayKey(now);
+  const zone = scheduleTimeZone((await policy(c, a)).timeZone);
+  const today = dayKey(now, zone);
   const { rows } = await c.query(`WITH threads AS (
     SELECT DISTINCT ON (t.customer_id) t.customer_id,t.id,t.wa_account_id,i.sent_at,
       CASE WHEN w.wa_jid LIKE 'zalo:%' THEN 'zalo' WHEN w.wa_jid LIKE 'meta:%' THEN 'meta' ELSE 'whatsapp' END AS platform
@@ -38,8 +39,8 @@ export async function silentFollowups(c: PoolClient, a: Actor, now = new Date())
   ORDER BY next_followup NULLS LAST,customer_id`, [...ownerKey(a), today, a.user.name]);
   const hints: BotSilentFollowupsResponse["hints"] = [];
   for (const row of rows) {
-    const silentDays = computeSilentDays(row.sent_at?.toISOString(), now.toISOString(), BOT_TIME_ZONE);
-    const dueFollowup = computeDueFollowup({ today, lastFollowupDate: row.last && dayKey(row.last),
+    const silentDays = computeSilentDays(row.sent_at?.toISOString(), now.toISOString(), zone);
+    const dueFollowup = computeDueFollowup({ today, lastFollowupDate: row.last && dayKey(row.last, zone),
       nextFollowup: row.next_followup, tier: row.tier, status: row.status, pausedResumeDate: row.paused_resume_date });
     if (!dueFollowup && !row.legacy_silent_activate && (silentDays === null || silentDays < 7)) continue;
     hints.push({ id: `silent:${row.customer_id}:${today}`, dayKey: today, customerId: row.customer_id, customerName: row.name,

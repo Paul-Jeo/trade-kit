@@ -626,4 +626,19 @@ CREATE TABLE IF NOT EXISTS bot_automations (
 );
 CREATE INDEX IF NOT EXISTS bot_automations_bot_idx ON bot_automations(workspace_id,owner_member_id,bot_id,created_at);
 
+ALTER TABLE bot_profiles ADD COLUMN IF NOT EXISTS settings_json jsonb NOT NULL DEFAULT '{}';
+ALTER TABLE bot_runs ADD COLUMN IF NOT EXISTS automation_id uuid,
+ ADD COLUMN IF NOT EXISTS intake_stats jsonb, ADD COLUMN IF NOT EXISTS reported_state text;
+ALTER TABLE bot_chat_messages ADD COLUMN IF NOT EXISTS meta_json jsonb NOT NULL DEFAULT '{}';
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='bot_chat_messages'::regclass AND conname='bot_message_role_v4') THEN
+  ALTER TABLE bot_chat_messages DROP CONSTRAINT IF EXISTS bot_chat_messages_role_check,
+   ADD CONSTRAINT bot_message_role_v4 CHECK(role IN ('user','assistant','system','automation_result'));
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='bot_chat_messages'::regclass AND conname='bot_message_status_v4') THEN
+  ALTER TABLE bot_chat_messages DROP CONSTRAINT IF EXISTS bot_chat_messages_status_check,
+   ADD CONSTRAINT bot_message_status_v4 CHECK(status IN ('done','error','cancelled','running'));
+ END IF;
+END $$;
+
 ALTER TABLE members ADD COLUMN IF NOT EXISTS disabled boolean NOT NULL DEFAULT false;

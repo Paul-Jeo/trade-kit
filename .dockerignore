@@ -45,6 +45,6 @@ ops/acceptance.json
 ops/*-acceptance.json
 ops/*.test.mjs
 ops/*-check.json
-server/private/*
-# The runtime stage currently sets permissions on this exact path.
-!server/private/gemini-config.json
+server/private/
+server/kb/skill/deep-57-cards.json
+server/kb/skill/cards.json

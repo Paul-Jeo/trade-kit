@@ -1,5 +1,4 @@
-import { readFileSync, accessSync, existsSync, constants } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFileSync, accessSync, constants } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { pgEnvironment } from './common.mjs';
 
@@ -18,9 +17,10 @@ if (process.env.GEMINI_API_KEY_FILE) {
     if (!process.env.GEMINI_API_KEY) throw new Error();
   } catch { console.error('Gemini secret is missing or empty.'); process.exit(1); }
 }
-// A repository-managed config travels with the image, not the legacy config volume.
-const repositoryConfig = resolve('server/private/gemini-config.json');
-if (existsSync(repositoryConfig)) process.env.QUOTE_GEMINI_CONFIG = repositoryConfig;
+if (action === 'api' || action === 'translation-worker') {
+  process.env.QUOTE_TRANSLATION_API_CONFIG ||= '/app/config/translation-api-config.json';
+  process.env.QUOTE_GEMINI_CONFIG ||= '/app/config/gemini-config.json';
+}
 for (const key of action === 'translation-worker' ? [] : ['ZH', 'ZH_BOLD', 'LATIN', 'LATIN_BOLD']) {
   try { if (!process.env[`QUOTE_FONT_${key}`]) throw new Error(); accessSync(process.env[`QUOTE_FONT_${key}`], constants.R_OK); }
   catch { console.error(`Required renderer font unavailable: QUOTE_FONT_${key}`); process.exit(1); }

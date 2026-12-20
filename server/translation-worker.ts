@@ -1,11 +1,25 @@
 import { claimLocalization, runLocalization, failLocalization, releaseLocalization } from './localization-service.ts';
 import { store } from './store.ts';
-let stopped=false;let active:AbortController|undefined;
-for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>{stopped=true;active?.abort();});
+let stopped = false;
+let active: AbortController | undefined;
+for (const signal of ["SIGINT", "SIGTERM"] as const)
+  process.on(signal, () => {
+    stopped = true;
+    active?.abort();
+  });
 function logFailure(stage: string, error: unknown) {
   process.stderr.write(JSON.stringify({
     event: 'translation-worker-error', stage, category: error instanceof Error ? error.constructor.name : 'unknown',
   }) + '\n');
+}
+for (const stage of ["unhandledRejection", "uncaughtException"] as const) {
+  process.once(stage, (error: unknown) => {
+    logFailure(stage, error);
+    process.exitCode = 1;
+    stopped = true;
+    setTimeout(() => process.exit(1), 5000).unref();
+    active?.abort();
+  });
 }
 while (!stopped) {
   let stage = 'claim';

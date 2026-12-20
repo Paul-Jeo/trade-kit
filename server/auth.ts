@@ -44,11 +44,11 @@ function readToken(req: IncomingMessage) {
       ?.slice(cookieName.length + 1) || ""
   );
 }
-// Open access is the default: every request acts as one built-in administrator and no
-// account is checked. QUOTE_OPEN_ACCESS=0 (any value except "1") restores accounts.
+export const standaloneMode = () =>
+  process.env.VELA_STANDALONE === "1" || process.env.QUOTE_STANDALONE === "1";
 export const openAccess = () =>
-  [undefined, "", "1"].includes(process.env.QUOTE_OPEN_ACCESS);
-export const openUser: User = { id: "open-access", name: "Trade Kit", role: "admin" };
+  !standaloneMode() && [undefined, "", "1"].includes(process.env.QUOTE_OPEN_ACCESS);
+export const openUser: User = { id: "open-access", name: "Vela", role: "admin" };
 export const noLoginNeeded = "当前不需要登录，打开网址就能直接使用。";
 export async function session(req: IncomingMessage) {
   if (openAccess()) return openUser;
@@ -70,6 +70,43 @@ async function issue(res: ServerResponse, user: User) {
   res.setHeader("Set-Cookie", cookie(token, 7 * 86400));
   return user;
 }
+async function standaloneSession(req: IncomingMessage, res: ServerResponse) {
+  const token = randomBytes(32).toString("hex");
+  const user = await store.transaction(async c => {
+    await c.query("SELECT pg_advisory_xact_lock(74319322)");
+    const { rows } = await c.query<User>(
+      `SELECT id,name,role FROM members WHERE workspace_id=$1 AND role='admin' AND NOT disabled
+       ORDER BY created_at,id LIMIT 1 FOR SHARE`, [workspaceId]);
+    let admin = rows[0];
+    if (!admin) {
+      const id = randomUUID();
+      const password = await encodePassword(randomBytes(32).toString("hex"));
+      const created = await c.query<User>(
+        `INSERT INTO members(id,workspace_id,name,role,password_hash)
+         VALUES($1,$2,CASE WHEN EXISTS(SELECT 1 FROM members WHERE workspace_id=$2 AND name='本机用户')
+           THEN '本机用户-' || $1::uuid::text ELSE '本机用户' END,'admin',$3) RETURNING id,name,role`,
+        [id, workspaceId, password]);
+      admin = created.rows[0];
+    }
+    await c.query("INSERT INTO sessions VALUES($1,$2,now()+interval '7 days')", [tokenHash(token), admin.id]);
+    return admin;
+  });
+  res.setHeader("Set-Cookie", cookie(token, 7 * 86400));
+  const other = req.headers.cookie?.split(";").filter(v => !v.trim().startsWith(cookieName + "=")) ?? [];
+  req.headers.cookie = [cookieName + "=" + token, ...other].join(";");
+  return user;
+}
+
+const businessData = `
+  EXISTS(SELECT 1 FROM wa_accounts a WHERE a.workspace_id=m.workspace_id AND a.member_id=m.id)
+  OR EXISTS(SELECT 1 FROM chat_ai_suggestions s WHERE s.workspace_id=m.workspace_id AND s.member_id=m.id)
+  OR EXISTS(SELECT 1 FROM crm_extraction_jobs j WHERE j.workspace_id=m.workspace_id AND (j.owner_member_id=m.id OR j.actor_id=m.id::text))
+  OR EXISTS(SELECT 1 FROM bot_runs r WHERE r.workspace_id=m.workspace_id AND r.owner_member_id=m.id)
+  OR EXISTS(SELECT 1 FROM bot_profiles b WHERE b.workspace_id=m.workspace_id AND b.owner_member_id=m.id)
+  OR EXISTS(SELECT 1 FROM bot_chats h WHERE h.workspace_id=m.workspace_id AND h.owner_member_id=m.id)
+  OR EXISTS(SELECT 1 FROM bot_chat_messages x WHERE x.workspace_id=m.workspace_id AND x.owner_member_id=m.id)
+  OR EXISTS(SELECT 1 FROM bot_automations a WHERE a.workspace_id=m.workspace_id AND a.owner_member_id=m.id)`;
+
 async function body(req: IncomingMessage) {
   checkWrite(req);
   const value = await readJson(req, 8192, "请求超过8KiB");
@@ -110,7 +147,13 @@ export function authMiddleware(): Connect.NextHandleFunction {
       if (req.method === "GET" && /^\/api\/share\/[a-f0-9]{48}$/.test(url.pathname)) {
         return next();
       }
-      const user = await session(req);
+      if (standaloneMode()) {
+        if (!isLoopback(req) || !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(req.headers.host ?? "") ||
+            req.headers.forwarded || req.headers["x-forwarded-for"] || req.headers["x-real-ip"])
+          throw new ApiError(403, "单机模式只允许本机访问");
+        checkOrigin(req, "单机模式只允许本机访问");
+      }
+      const user = await session(req) ?? (standaloneMode() ? await standaloneSession(req, res) : null);
       if (user) users.set(req, user);
       if (openAccess()) {
         if (url.pathname === "/api/session" && req.method === "GET")
@@ -127,6 +170,7 @@ export function authMiddleware(): Connect.NextHandleFunction {
         return next();
       }
       if (url.pathname === "/api/session" && req.method === "GET") {
+        if (standaloneMode()) return reply(200, { configured: true, user, openAccess: false, standalone: true, workspaceId });
         if (user) return reply(200, { configured: true, user, workspaceId });
         const r = await store.pool.query(
           "SELECT EXISTS(SELECT 1 FROM members WHERE workspace_id=$1 AND NOT disabled) AS configured",
@@ -207,12 +251,7 @@ export function authMiddleware(): Connect.NextHandleFunction {
         if (req.method === "GET") {
           const r = await store.pool.query(
             `SELECT m.id,m.name,m.role,m.created_at AS "createdAt",
-              (
-                EXISTS(SELECT 1 FROM wa_accounts a WHERE a.workspace_id=m.workspace_id AND a.member_id=m.id)
-                OR EXISTS(SELECT 1 FROM chat_ai_suggestions s WHERE s.workspace_id=m.workspace_id AND s.member_id=m.id)
-                OR EXISTS(SELECT 1 FROM crm_extraction_jobs j WHERE j.workspace_id=m.workspace_id AND (j.owner_member_id=m.id OR j.actor_id=m.id::text))
-                OR EXISTS(SELECT 1 FROM bot_runs br WHERE br.workspace_id=m.workspace_id AND br.owner_member_id=m.id)
-              ) AS "hasBusinessData"
+              (${businessData}) AS "hasBusinessData"
              FROM members m
              WHERE m.workspace_id=$1 AND NOT m.disabled
              ORDER BY m.created_at`,
@@ -287,19 +326,10 @@ export function authMiddleware(): Connect.NextHandleFunction {
           }
           await c.query("DELETE FROM sessions WHERE member_id=$1", [target.id]);
           const biz = await c.query<{ has: boolean }>(
-            `SELECT (
-              EXISTS(SELECT 1 FROM wa_accounts WHERE workspace_id=$1 AND member_id=$2)
-              OR EXISTS(SELECT 1 FROM chat_ai_suggestions WHERE workspace_id=$1 AND member_id=$2)
-              OR EXISTS(SELECT 1 FROM crm_extraction_jobs WHERE workspace_id=$1 AND (owner_member_id=$2 OR actor_id=$2::text))
-              OR EXISTS(SELECT 1 FROM bot_runs WHERE workspace_id=$1 AND owner_member_id=$2)
-            ) AS has`,
+            `SELECT (${businessData}) AS has FROM members m WHERE m.workspace_id=$1 AND m.id=$2`,
             [workspaceId, target.id],
           );
           if (!biz.rows[0]?.has) {
-            await c.query("DELETE FROM bot_chat_messages WHERE workspace_id=$1 AND owner_member_id=$2", [workspaceId, target.id]);
-            await c.query("DELETE FROM bot_chats WHERE workspace_id=$1 AND owner_member_id=$2", [workspaceId, target.id]);
-            await c.query("DELETE FROM bot_automations WHERE workspace_id=$1 AND owner_member_id=$2", [workspaceId, target.id]);
-            await c.query("DELETE FROM bot_profiles WHERE workspace_id=$1 AND owner_member_id=$2", [workspaceId, target.id]);
             await c.query("DELETE FROM bot_policies WHERE workspace_id=$1 AND owner_member_id=$2", [workspaceId, target.id]);
             await c.query("DELETE FROM members WHERE workspace_id=$1 AND id=$2", [workspaceId, target.id]);
             return { ok: true, mode: "deleted" as const, transferredAccounts: 0 };

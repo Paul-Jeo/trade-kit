@@ -150,6 +150,7 @@ export const kbApi = defineApi("kb-api", () => async (req, res, next) => {
       if (path === "export") return reply(200, await exportKb(company()));
       return next();
     }
+    if (user.role !== "admin") throw new ApiError(403, "仅管理员可修改公司知识库与价格规则");
     checkWrite(req);
     const run = /^imports\/([^/]+)\/(apply|discard)$/.exec(path);
     if (method === "POST" && run?.[2] === "discard") return reply(200, await finishImport(uuid(run[1])));

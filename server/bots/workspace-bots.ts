@@ -11,6 +11,8 @@ import type {
   BotWorkspaceResponse,
 } from "../../src/bot-types.ts";
 import { isBotProviderId, normalizeBotEffortLevel, normalizeBotPermissionMode } from "../../src/bot-desktop-bridge.ts";
+import { ApiError } from "../api-error.ts";
+import { policy, savePolicy } from "./scheduler.ts";
 import { store, workspaceId } from "../store.ts";
 import { bad, fields, missing, number, operation, uuid, type Actor } from "./validation.ts";
 
@@ -38,27 +40,8 @@ function cleanLocalTime(raw: unknown): string {
   return raw.trim();
 }
 
-let schemaReady: Promise<void> | undefined;
-
-export function ensureBotWorkspaceTables() {
-  return schemaReady ??= store.transaction(async c => {
-    await c.query("SELECT pg_advisory_xact_lock(74319321)");
-    await c.query(`
-      ALTER TABLE bot_profiles ADD COLUMN IF NOT EXISTS settings_json jsonb NOT NULL DEFAULT '{}';
-      ALTER TABLE bot_runs ADD COLUMN IF NOT EXISTS automation_id uuid,
-        ADD COLUMN IF NOT EXISTS intake_stats jsonb, ADD COLUMN IF NOT EXISTS reported_state text;
-      ALTER TABLE bot_chat_messages ADD COLUMN IF NOT EXISTS meta_json jsonb NOT NULL DEFAULT '{}';
-      DO $$ BEGIN
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='bot_chat_messages'::regclass
-          AND conname='bot_message_role_v4') THEN
-          ALTER TABLE bot_chat_messages DROP CONSTRAINT IF EXISTS bot_chat_messages_role_check,
-            DROP CONSTRAINT IF EXISTS bot_chat_messages_status_check,
-            ADD CONSTRAINT bot_message_role_v4 CHECK(role IN ('user','assistant','system','automation_result')),
-            ADD CONSTRAINT bot_message_status_v4 CHECK(status IN ('done','error','cancelled','running'));
-        END IF;
-      END $$;
-    `);
-  }).catch(error => { schemaReady = undefined; throw error; });
+export async function ensureBotWorkspaceTables() {
+  await store.migrate();
 }
 
 function flag(value: unknown) {
@@ -153,7 +136,7 @@ function mapMessage(row: any): BotChatMessage {
   };
 }
 
-function mapAutomation(row: any): BotAutomation {
+function mapAutomation(row: any, nextDueAt: string | null = row.next_due_at?.toISOString() ?? null): BotAutomation {
   return {
     id: row.id,
     botId: row.bot_id,
@@ -163,6 +146,7 @@ function mapAutomation(row: any): BotAutomation {
     scheduleKind: row.schedule_kind === "manual" ? "manual" : "daily",
     localTime: row.local_time || "12:00",
     enabled: Boolean(row.enabled),
+    ...(row.kind === "crm_daily" ? { nextDueAt } : {}),
     running: !!row.active_run_id,
     activeRunId: row.active_run_id ?? null,
     lastRunAt: row.last_run_at ? new Date(row.last_run_at).toISOString() : null,
@@ -236,6 +220,7 @@ async function ensureSeeded(c: PoolClient, a: Actor): Promise<void> {
 
 export async function getBotWorkspace(c: PoolClient, a: Actor): Promise<BotWorkspaceResponse> {
   await ensureSeeded(c, a);
+  await syncAutomationCards(c, a);
   const botsRes = await c.query(
     `SELECT * FROM bot_profiles WHERE workspace_id=$1 AND owner_member_id=$2 ORDER BY created_at ASC, id ASC`,
     [workspaceId, a.owner],
@@ -245,16 +230,18 @@ export async function getBotWorkspace(c: PoolClient, a: Actor): Promise<BotWorks
     [workspaceId, a.owner],
   );
   const autosRes = await c.query(
-    `SELECT b.*, (SELECT id FROM bot_runs r WHERE r.workspace_id=b.workspace_id AND r.owner_member_id=b.owner_member_id
-       AND r.kind='crm_daily' AND r.state IN ('waiting_device','leased') AND r.automation_id=b.id
+    `SELECT b.*, p.next_due_at, (SELECT id FROM bot_runs r WHERE r.workspace_id=b.workspace_id AND r.owner_member_id=b.owner_member_id
+       AND r.kind='crm_daily' AND r.state IN ('waiting_device','leased','retry_wait') AND r.automation_id=b.id
        ORDER BY (r.state='leased') DESC, scheduled_at LIMIT 1) active_run_id
-     FROM bot_automations b WHERE workspace_id=$1 AND owner_member_id=$2 ORDER BY created_at ASC, id ASC`,
+     FROM bot_automations b LEFT JOIN bot_policies p ON p.workspace_id=b.workspace_id
+       AND p.owner_member_id=b.owner_member_id AND p.kind=b.kind
+     WHERE b.workspace_id=$1 AND b.owner_member_id=$2 ORDER BY b.created_at ASC, b.id ASC`,
     [workspaceId, a.owner],
   );
   return {
     bots: botsRes.rows.map(mapBot),
     chats: chatsRes.rows.map(mapChat),
-    automations: autosRes.rows.map(mapAutomation),
+    automations: autosRes.rows.map(row => mapAutomation(row)),
   };
 }
 
@@ -360,6 +347,7 @@ export async function deleteBotProfile(c: PoolClient, a: Actor, botIdRaw: string
     [workspaceId, a.owner, botId],
   );
   if (!res.rowCount) missing();
+  await disableOrphanedCrmSchedule(c, a);
   return { ok: true };
 }
 
@@ -512,6 +500,36 @@ export async function appendBotChatMessage(
   return { message: mapMessage(msgRes.rows[0]), chat: mapChat(chatRes.rows[0]) };
 }
 
+async function disableOrphanedCrmSchedule(c: PoolClient, a: Actor) {
+  const active = await c.query(
+    `SELECT 1 FROM bot_automations WHERE workspace_id=$1 AND owner_member_id=$2 AND kind='crm_daily' AND schedule_kind='daily' AND enabled=true LIMIT 1`,
+    [workspaceId, a.owner],
+  );
+  if (active.rowCount) return;
+  const cur = await policy(c, a);
+  if (cur.enabled || cur.nextDueAt) {
+    await savePolicy(c, a, { enabled: false });
+  }
+}
+
+async function automationSchedule(c: PoolClient, a: Actor, data: Record<string, unknown>,
+  current: Awaited<ReturnType<typeof policy>> | undefined, previous?: { schedule_kind: string; local_time: string; enabled: boolean }) {
+  const scheduleKind = data.scheduleKind ?? (current ? previous?.schedule_kind ?? "daily" : "manual");
+  if (scheduleKind !== "daily" && scheduleKind !== "manual") bad();
+  if (!current && scheduleKind === "daily")
+    throw new ApiError(400, "自定义指令暂不支持每日定时，请使用手动触发");
+  const time = data.localTime === undefined ? data.dailyTime : data.localTime;
+  const localTime = time === undefined ? current?.localTime ?? previous?.local_time ?? "12:00" : cleanLocalTime(time);
+  const rawEnabled = data.enabled === undefined ? (previous?.enabled ?? current?.enabled ?? false) : flag(data.enabled);
+  const enabled = current && scheduleKind !== "daily" ? false : rawEnabled;
+  let nextDueAt = current?.nextDueAt?.toISOString() ?? null;
+  if (current && (enabled !== current.enabled || localTime !== current.localTime || enabled !== !!nextDueAt)) {
+    const saved = await savePolicy(c, a, { enabled, localTime, desktopConfirmed: data.desktopConfirmed === true });
+    nextDueAt = saved.nextDueAt;
+  }
+  return { scheduleKind, localTime, enabled, nextDueAt };
+}
+
 export async function createBotAutomation(c: PoolClient, a: Actor, botIdRaw: string, body: unknown): Promise<BotAutomation> {
   const botId = uuid(botIdRaw);
   const exists = await c.query(
@@ -523,10 +541,9 @@ export async function createBotAutomation(c: PoolClient, a: Actor, botIdRaw: str
   const data = body as Record<string, unknown>;
   const name = cleanText(data.name, 80, true);
   const prompt = data.prompt !== undefined ? cleanLongText(data.prompt, 4000) : "";
-  const kind = data.kind === "crm_daily" ? "crm_daily" : "custom_prompt";
-  const scheduleKind = data.scheduleKind === "manual" ? "manual" : "daily";
-  const localTime = data.localTime !== undefined ? cleanLocalTime(data.localTime) : "12:00";
-  const enabled = data.enabled === true;
+  const kind = (data.kind ?? data.actionKind) === "crm_daily" ? "crm_daily" : "custom_prompt";
+  const current = kind === "crm_daily" ? await policy(c, a) : undefined;
+  const { scheduleKind, localTime, enabled, nextDueAt } = await automationSchedule(c, a, data, current);
 
   const autoId = randomUUID();
   const res = await c.query(
@@ -534,13 +551,14 @@ export async function createBotAutomation(c: PoolClient, a: Actor, botIdRaw: str
      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
     [autoId, workspaceId, a.owner, botId, name, prompt, kind, scheduleKind, localTime, enabled],
   );
-  return mapAutomation(res.rows[0]);
+  return mapAutomation(res.rows[0], nextDueAt);
 }
 
 export async function updateBotAutomation(c: PoolClient, a: Actor, autoIdRaw: string, body: unknown): Promise<BotAutomation> {
   const autoId = uuid(autoIdRaw);
   if (!body || typeof body !== "object" || Array.isArray(body)) bad();
   const data = body as Record<string, unknown>;
+  const current = await policy(c, a);
   const cur = await c.query(
     `SELECT * FROM bot_automations WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3 FOR UPDATE`,
     [workspaceId, a.owner, autoId],
@@ -549,34 +567,33 @@ export async function updateBotAutomation(c: PoolClient, a: Actor, autoIdRaw: st
   const prev = cur.rows[0];
   const name = data.name !== undefined ? cleanText(data.name, 80, true) : prev.name;
   const prompt = data.prompt !== undefined ? cleanLongText(data.prompt, 4000) : prev.prompt;
-  const scheduleKind = data.scheduleKind !== undefined
-    ? (data.scheduleKind === "manual" ? "manual" : "daily")
-    : prev.schedule_kind;
-  const localTime = data.localTime !== undefined ? cleanLocalTime(data.localTime) : prev.local_time;
-  const enabled = data.enabled !== undefined
-    ? (typeof data.enabled === "boolean" ? data.enabled : bad())
-    : prev.enabled;
+  const { scheduleKind, localTime, enabled, nextDueAt } = await automationSchedule(
+    c, a, data, prev.kind === "crm_daily" ? current : undefined, prev);
   const lastStatus = prev.kind === "custom_prompt" && data.lastStatus !== undefined
     ? cleanText(data.lastStatus, 120) : prev.last_status;
   const touchLastRun = prev.kind === "custom_prompt" && data.markRun === true;
 
   const updated = await c.query(
     `UPDATE bot_automations
-     SET name=$4,prompt=$5,schedule_kind=$6,local_time=$7,enabled=$8,last_status=$9,
+     SET name=$4,prompt=$5,schedule_kind=$6,local_time=$7,enabled=$8,
+         last_status=CASE WHEN kind='custom_prompt' THEN $9 ELSE last_status END,
          last_run_at=CASE WHEN $10 THEN now() ELSE last_run_at END,updated_at=now()
      WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3 RETURNING *`,
     [workspaceId, a.owner, autoId, name, prompt, scheduleKind, localTime, enabled, lastStatus, touchLastRun],
   );
-  return mapAutomation(updated.rows[0]);
+  return mapAutomation(updated.rows[0], nextDueAt);
 }
 
 export async function deleteBotAutomation(c: PoolClient, a: Actor, autoIdRaw: string): Promise<{ ok: true }> {
   const autoId = uuid(autoIdRaw);
-  const res = await c.query(
-    `DELETE FROM bot_automations WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3`,
+  const res = await c.query<{ kind: string }>(
+    `DELETE FROM bot_automations WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3 RETURNING kind`,
     [workspaceId, a.owner, autoId],
   );
   if (!res.rowCount) missing();
+  if (res.rows[0]?.kind === "crm_daily") {
+    await disableOrphanedCrmSchedule(c, a);
+  }
   return { ok: true };
 }
 
@@ -608,6 +625,13 @@ export async function crmAutomation(c: PoolClient, a: Actor, id?: string) {
 // Runs and their cards change within the same transaction. A run id is also its stable message id.
 export async function syncAutomationCards(c: PoolClient, a: Actor) {
   const key = [workspaceId, a.owner];
+  await c.query(`UPDATE bot_automations b
+    SET schedule_kind=CASE WHEN p.enabled THEN 'daily' ELSE b.schedule_kind END,
+        enabled=p.enabled,local_time=p.local_time,updated_at=now()
+    FROM bot_policies p WHERE b.workspace_id=$1 AND b.owner_member_id=$2 AND b.kind='crm_daily'
+    AND p.workspace_id=b.workspace_id AND p.owner_member_id=b.owner_member_id AND p.kind=b.kind
+    AND (b.schedule_kind,b.enabled,b.local_time) IS DISTINCT FROM (
+      CASE WHEN p.enabled THEN 'daily' ELSE b.schedule_kind END,p.enabled,p.local_time)`, key);
   const pending = await c.query(`SELECT r.*,b.name automation_name,p.name bot_name,p.id bot_id,h.id chat_id
     FROM bot_runs r JOIN bot_automations b ON b.id=r.automation_id AND b.workspace_id=r.workspace_id
       AND b.owner_member_id=r.owner_member_id
