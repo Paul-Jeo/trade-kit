@@ -45,7 +45,7 @@ export const profile = (v: any) => {
   if (!["formal", "dongming"].includes(v.layout)) fail("公司默认版式无效");
   if (typeof v.accent !== "string" || !/^#[0-9a-f]{6}$/i.test(v.accent)) fail("公司默认颜色无效");
   if (!languages.includes(v.language)) fail("公司默认语言无效");
-  if (!layoutLanguages(v.layout).includes(v.language)) fail("东明经典版式只有中文和越南文");
+  if (!layoutLanguages(v.layout).includes(v.language)) fail("经典双栏版式只有中文和越南文");
   bool(v.disabled);
   if (v.defaultTemplateId !== undefined) id(v.defaultTemplateId);
   if (v.banks !== undefined) {

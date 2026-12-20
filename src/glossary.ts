@@ -12,18 +12,18 @@ export type GlossaryData = Pick<Data, 'glossary' | 'glossaryRevision'>;
 
 export function lookup(data: GlossaryData, source: string, language: Language, productId?: string, customerId?: string): GlossaryEntry | undefined {
   const entries = data.glossary ?? [];
-  const matches = (entry: GlossaryEntry) => entry.source === source && entry.language === language;
+  const matches = (entry: GlossaryEntry) => entry.source === source && entry.language === language
+    && entry.text.trim() && numericIdentity(source) === numericIdentity(entry.text);
   const scoped = customerId !== undefined ? entries.find(entry =>
-    entry.scope === 'customer' && entry.customerId === customerId && matches(entry)
-      && entry.text.trim() && numericIdentity(source) === numericIdentity(entry.text))
+    entry.scope === 'customer' && entry.customerId === customerId && matches(entry))
     : productId === undefined ? undefined : entries.find(entry =>
       entry.scope === 'product' && entry.productId === productId && matches(entry));
   return scoped ?? entries.find(entry => entry.scope === 'term' && matches(entry));
 }
 
-function checkCustomerNumbers(value: GlossaryInput, text = value.text) {
-  if (value.scope === 'customer' && numericIdentity(value.source) !== numericIdentity(text))
-    throw new Error('地址译文里的数字要和原文一致');
+function checkNumbers(value: GlossaryInput, text = value.text) {
+  if (text.trim() && numericIdentity(value.source) !== numericIdentity(text))
+    throw new Error(value.scope === 'customer' ? '地址译文里的数字要和原文一致' : '术语译文里的数字要和原文一致');
 }
 
 function save<T extends GlossaryData>(data: T, value: GlossaryInput, at: string, previous?: GlossaryEntry): T {
@@ -41,7 +41,7 @@ export function upsert<T extends GlossaryData>(data: T, value: GlossaryInput, at
   const customerId = value.scope === 'customer' ? value.customerId : undefined;
   if (value.scope === 'product' && !productId?.trim()) throw new Error('请选择库产品');
   if (value.scope === 'customer' && !customerId?.trim()) throw new Error('请选择客户');
-  checkCustomerNumbers(value);
+  checkNumbers(value);
   const previous = data.glossary?.find(entry => entry.scope === value.scope &&
     entry.productId === productId && entry.customerId === customerId && entry.source === value.source && entry.language === value.language);
   const next = {...value, productId};
@@ -59,7 +59,7 @@ function findEntry(data: Data, id: string): GlossaryEntry {
 
 export function edit(data: Data, id: string, text: string, at = new Date().toISOString()): Data {
   const entry = findEntry(data, id);
-  checkCustomerNumbers(entry, text);
+  checkNumbers(entry, text);
   if (entry.text === text && entry.origin === 'manual') return data;
   return save(data, {...entry, text, origin: 'manual'}, at, entry);
 }
@@ -78,6 +78,6 @@ export function restore(data: Data, id: string, index: number, at = new Date().t
   const entry = findEntry(data, id);
   const previous = entry.history[index];
   if (!Number.isSafeInteger(index) || !previous) throw new Error('找不到这条历史记录');
-  checkCustomerNumbers(entry, previous.text);
+  checkNumbers(entry, previous.text);
   return save(data, {...entry, text: previous.text, origin: previous.origin}, at, entry);
 }

@@ -1,3 +1,4 @@
+import { numericIdentity } from "../../src/translation-numbers.ts";
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import type {
@@ -35,7 +36,7 @@ async function glossary(text: string, targetLang: string) {
   const input = text.toLowerCase();
   const matches: Term[] = [];
   for (const term of rows) {
-    if (!validText(term.source) || !validText(term.text)) continue;
+    if (!validText(term.source) || !validText(term.text) || numericIdentity(term.source) !== numericIdentity(term.text)) continue;
     if (input.includes(term.source.toLowerCase()) || input.includes(term.text.toLowerCase())) matches.push(term);
     if (matches.length === 15) break;
   }
@@ -46,7 +47,7 @@ function validText(value: unknown): value is string {
   return typeof value === "string" && !!value.trim() && !value.includes("\0");
 }
 
-function detectScript(text: string): ChatTargetLanguage {
+export function detectScript(text: string): ChatTargetLanguage | "und" {
   if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)) return "ja";
   if (/\p{Script=Hangul}/u.test(text)) return "ko";
   if (/[\u4e00-\u9fff]/.test(text)) return "zh";
@@ -54,7 +55,7 @@ function detectScript(text: string): ChatTargetLanguage {
   if (/\p{Script=Cyrillic}/u.test(text)) return "ru";
   if (/\p{Script=Thai}/u.test(text)) return "th";
   if (/[\u0102\u0103\u0110\u0111\u0128\u0129\u0168\u0169\u01a0\u01a1\u01af\u01b0\u1ea0-\u1ef9]/u.test(text)) return "vi";
-  return "en";
+  return "und";
 }
 
 const maxEntries = 4000;
@@ -248,7 +249,7 @@ export async function translateMessage(user: User,
     await c.query(`UPDATE chat_messages SET translated_text=$3,translated_lang=$4
       WHERE workspace_id=$1 AND id=$2 AND ($4='zh' OR translated_lang=$4 OR btrim(translated_text)='')`,
       [workspaceId, id, result.translatedText, targetLang]);
-    if (result.sourceLang !== "zh" && !current.detected_lang) {
+    if (result.sourceLang !== "zh" && result.sourceLang !== "und" && !current.detected_lang) {
       await c.query(`UPDATE chat_threads SET detected_lang=$3,updated_at=now()
         WHERE workspace_id=$1 AND id=$2 AND detected_lang=''`, [workspaceId, current.thread_id, result.sourceLang]);
     }

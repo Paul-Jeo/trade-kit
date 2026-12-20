@@ -23,7 +23,7 @@ const previewBank = {
   account: '0000000000', bank: 'Example Bank', swift: 'EXAMPLE0', bankAddress: '1 Example Road',
 };
 
-const exampleBottle = () => readFile(new URL('../pdf/template-preview-bottle.png', import.meta.url))
+const exampleProduct = () => readFile(new URL('../pdf/template-preview-product.png', import.meta.url))
   .then(content => 'data:image/png;base64,' + content.toString('base64'));
 
 export async function sampleOrder(draft: CompanyTemplate) {
@@ -65,8 +65,8 @@ export async function sampleOrder(draft: CompanyTemplate) {
     q.doc!.knownVi.push({zh, vi});
   }
   const product = q.schemes[0].products[0];
-  Object.assign(product, {name: '示例玻璃瓶', spec: '透明玻璃 · 500 mL', model: 'EX-500', hsCode: '701090',
-    quantity: '120', unit: '个', price: '2.50', image: await exampleBottle()});
+  Object.assign(product, {name: '示例保温杯', spec: '不锈钢 · 500 mL', model: 'EX-500', hsCode: '961700',
+    quantity: '120', unit: '个', price: '2.50', image: await exampleProduct()});
   if (template.docs.quotation.layout === 'paramSheet' || template.customTemplate)
     product.params = [{id: 'model', name: '型号', value: product.model}, {id: 'capacity', name: '容量', value: '500 mL'}];
   Object.assign(product.packing!, {perCarton: '12', length: '40', width: '30', height: '25',
@@ -103,7 +103,7 @@ export async function renderTemplateExample(body: unknown, signal: AbortSignal, 
   const q = await sampleOrder(template);
   if (verifyVisual && docType !== 'packing') {
     const product = q.schemes[0].products[0];
-    q.schemes[0].products.push({...product, id: 'example-second', name: '示例玻璃罐', model: 'EX-730', quantity: '35', price: '4.81'});
+    q.schemes[0].products.push({...product, id: 'example-second', name: '示例随行杯', model: 'EX-730', quantity: '35', price: '4.81'});
   }
   const target = docType === 'contract' ? 'vi' : language;
   const localization: Localization | undefined = target === 'zh' ? undefined : {

@@ -33,7 +33,7 @@ export function automaticBank(accounts: BankAccount[] = [], current?: BankInfo) 
   return bank.account.trim() ? bank : undefined;
 }
 
-// The quote company keeps both firms: name/address is Dongming, partner is Huawang.
+// The quote company keeps both firms: seller and local partner.
 export function defaultDocumentSettings(company: Company): DocumentSettings {
   return { seller: 'dongming', partner: { name: company.partner, address: company.partnerAddress }, profiles: {
     dongming: { name: company.name, address: company.address, contact: company.contact, phone: company.phone, email: company.email, registration: '', bank: emptyBank() },
@@ -63,6 +63,7 @@ export function createOrder(template: Template, data: Data, companyId?: string, 
   const workspace = upgradeCompanyWorkspace(data);
   const previous = data.quotes.find(isOrder);
   const profile = findCompany(workspace, companyId ?? (previous ? orderCompanyId(previous) : 'dongming')) ?? companiesOf(workspace)[0];
+  if (!profile) throw new Error('请先新建公司资料');
   const chosen = companyTemplateId === undefined ? defaultCompanyTemplate(workspace, profile)
     : companyTemplatesFor(workspace, profile.id).find(t => t.id === companyTemplateId && !t.disabled);
   if (!chosen) throw new Error('请选择本公司可用的模板');

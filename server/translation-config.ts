@@ -1,9 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { pipeline } from "node:stream/promises";
-import { promisify } from "node:util";
 import { ApiError } from "./api-error.ts";
 
 export const DEFAULT_TRANSLATION_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1";
@@ -49,6 +46,10 @@ function normalizeUrl(raw: string): string {
   if (!parsed || !["https:", "http:"].includes(parsed.protocol)) {
     throw new ApiError(400, "接口地址无效，请填写 http:// 或 https:// 开头的完整地址。");
   }
+  if (process.env.QUOTE_OPEN_ACCESS === "0" && process.env.VELA_STANDALONE !== "1"
+    && ["169.254.169.254", "[::ffff:a9fe:a9fe]"].includes(parsed.hostname)) {
+    throw new ApiError(400, "翻译接口不能使用云服务器元数据地址。");
+  }
   return trimmed;
 }
 
@@ -67,80 +68,33 @@ async function readJsonFile(path: string): Promise<StoredConfig | null> {
     return record as StoredConfig;
   } catch (error) {
     if (error instanceof ApiError) throw error;
-    if (error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
     throw new ApiError(503, "翻译 API 配置暂时无法读取，请联系管理员。");
   }
 }
 
-export async function readUnifiedTranslationConfig(): Promise<UnifiedTranslationConfig | null> {
+async function configValues() {
   const env = process.env;
   const primary = await readJsonFile(translationConfigPath());
-  // Only fall back to pre-existing chat-openai-config.json if unified file hasn't been created yet.
-  const legacyPath = primary === null ? legacyOpenAiConfigPath() : null;
-  const fallback = legacyPath && legacyPath !== translationConfigPath() ? await readJsonFile(legacyPath) : null;
-  const file = primary ?? fallback ?? {};
+  const legacy = primary === null ? legacyOpenAiConfigPath() : null;
+  const file = primary ?? (legacy && legacy !== translationConfigPath() ? await readJsonFile(legacy) : null) ?? {};
+  const apiKey = (primary ? file.apiKey : env.QUOTE_TRANSLATION_API_KEY ?? env.QUOTE_CHAT_OPENAI_API_KEY ?? file.apiKey)?.trim() ?? "";
+  const baseUrl = (primary ? file.baseUrl : env.QUOTE_TRANSLATION_BASE_URL ?? env.QUOTE_CHAT_OPENAI_BASE_URL ?? file.baseUrl)?.trim() || DEFAULT_TRANSLATION_BASE_URL;
+  const model = (primary ? file.model : env.QUOTE_TRANSLATION_MODEL ?? env.QUOTE_CHAT_OPENAI_MODEL ?? file.model)?.trim() || DEFAULT_TRANSLATION_MODEL;
+  return {apiKey, baseUrl, model, suggestModel: file.suggestModel};
+}
 
-  const apiKey = (
-    primary !== null
-      ? file.apiKey
-      : env.QUOTE_TRANSLATION_API_KEY ?? env.QUOTE_CHAT_OPENAI_API_KEY ?? file.apiKey
-  )?.trim() ?? "";
+export async function readUnifiedTranslationConfig(): Promise<UnifiedTranslationConfig | null> {
+  const {apiKey, baseUrl, model, suggestModel} = await configValues();
   if (!apiKey) return null;
-
-  const rawBase = (
-    primary !== null
-      ? file.baseUrl
-      : env.QUOTE_TRANSLATION_BASE_URL ?? env.QUOTE_CHAT_OPENAI_BASE_URL ?? file.baseUrl
-  )?.trim() || DEFAULT_TRANSLATION_BASE_URL;
-  const baseUrl = normalizeUrl(rawBase);
-
-  const model = (
-    primary !== null
-      ? file.model
-      : env.QUOTE_TRANSLATION_MODEL ?? env.QUOTE_CHAT_OPENAI_MODEL ?? file.model
-  )?.trim() || DEFAULT_TRANSLATION_MODEL;
-
-  const suggestModel = (env.QUOTE_CHAT_SUGGEST_MODEL ?? file.suggestModel)?.trim() || model;
-  return { apiKey, baseUrl, model, suggestModel, proxyUrl: env.QUOTE_CHAT_OPENAI_PROXY_URL };
+  return {apiKey, baseUrl: normalizeUrl(baseUrl), model,
+    suggestModel: (process.env.QUOTE_CHAT_SUGGEST_MODEL ?? suggestModel)?.trim() || model,
+    proxyUrl: process.env.QUOTE_CHAT_OPENAI_PROXY_URL};
 }
 
 export async function translationConfigStatus(): Promise<TranslationConfigStatus> {
-  const env = process.env;
-  const primary = await readJsonFile(translationConfigPath());
-  const legacyPath = primary === null ? legacyOpenAiConfigPath() : null;
-  const fallback = legacyPath && legacyPath !== translationConfigPath() ? await readJsonFile(legacyPath) : null;
-  const file = primary ?? fallback ?? {};
-  const apiKey = (
-    primary !== null
-      ? file.apiKey
-      : env.QUOTE_TRANSLATION_API_KEY ?? env.QUOTE_CHAT_OPENAI_API_KEY ?? file.apiKey
-  )?.trim() ?? "";
-  const baseUrl = (
-    primary !== null
-      ? file.baseUrl
-      : env.QUOTE_TRANSLATION_BASE_URL ?? env.QUOTE_CHAT_OPENAI_BASE_URL ?? file.baseUrl
-  )?.trim() || DEFAULT_TRANSLATION_BASE_URL;
-  const model = (
-    primary !== null
-      ? file.model
-      : env.QUOTE_TRANSLATION_MODEL ?? env.QUOTE_CHAT_OPENAI_MODEL ?? file.model
-  )?.trim() || DEFAULT_TRANSLATION_MODEL;
-  return { configured: Boolean(apiKey), baseUrl, model };
-}
-
-async function writePrivateConfig(temp: string, contents: string) {
-  if (process.platform !== "win32") return writeFile(temp, contents, { mode: 0o600, flag: "wx" });
-  const shell = resolve(process.env.SystemRoot!, "System32/WindowsPowerShell/v1.0/powershell.exe");
-  const job = promisify(execFile)(shell, ["-NoProfile", "-NonInteractive", "-Command", `
-    $ErrorActionPreference = 'Stop'
-    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
-    $acl = [Security.AccessControl.FileSecurity]::new()
-    $acl.SetAccessRuleProtection($true, $false)
-    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'Read,Write,Delete', 'Allow'))
-    $file = [IO.FileStream]::new($env:CONFIG_TEMP, 'CreateNew', 'Write', 'None', 4096, 'None', $acl)
-    try { [Console]::OpenStandardInput().CopyTo($file) } finally { $file.Dispose() }
-  `], { windowsHide: true, timeout: 15_000, env: { SystemRoot: process.env.SystemRoot, CONFIG_TEMP: temp } });
-  await Promise.all([job, pipeline([contents], job.child.stdin!)]);
+  const {apiKey, baseUrl, model} = await configValues();
+  return {configured: Boolean(apiKey), baseUrl, model};
 }
 
 export async function saveUnifiedTranslationConfig(body: unknown): Promise<TranslationConfigStatus> {
@@ -148,7 +102,7 @@ export async function saveUnifiedTranslationConfig(body: unknown): Promise<Trans
     throw new ApiError(400, "请检查接口地址、API Key 和模型名称后再保存。");
   }
   const data = body as Record<string, unknown>;
-  const allowedKeys = ["apiKey", "baseUrl", "model", "clearKey"];
+  const allowedKeys = ["apiKey", "baseUrl", "model", "suggestModel", "clearKey"];
   if (Object.keys(data).some(k => !allowedKeys.includes(k))) {
     throw new ApiError(400, "请检查翻译 API 参数后再保存。");
   }
@@ -158,35 +112,26 @@ export async function saveUnifiedTranslationConfig(body: unknown): Promise<Trans
   if (data.baseUrl !== undefined && (typeof data.baseUrl !== "string" || data.baseUrl.length > 2048 || /[\r\n]/.test(data.baseUrl))) {
     throw new ApiError(400, "接口地址格式无效，请检查后重试。");
   }
-  if (data.model !== undefined && (typeof data.model !== "string" || !/^[a-zA-Z0-9._:/-]{1,120}$/.test(data.model.trim()))) {
-    throw new ApiError(400, "模型名称格式无效，请检查后重试。");
+  for (const model of [data.model, data.suggestModel]) {
+    if (model !== undefined && (typeof model !== "string" || !/^[a-zA-Z0-9._:/-]{1,120}$/.test(model.trim())))
+      throw new ApiError(400, "模型名称格式无效，请检查后重试。");
   }
   if (data.clearKey !== undefined && typeof data.clearKey !== "boolean") {
     throw new ApiError(400, "参数无效。");
   }
 
-  const current = await readUnifiedTranslationConfig().catch(() => null);
-  const currentStatus = await translationConfigStatus().catch(() => ({
-    configured: false, baseUrl: DEFAULT_TRANSLATION_BASE_URL, model: DEFAULT_TRANSLATION_MODEL,
-  }));
-
-  const nextBaseUrl = typeof data.baseUrl === "string" && data.baseUrl.trim()
-    ? normalizeUrl(data.baseUrl)
-    : current?.baseUrl ?? currentStatus.baseUrl;
-  const nextModel = typeof data.model === "string" && data.model.trim()
-    ? data.model.trim()
-    : current?.model ?? currentStatus.model;
-  const nextKey = data.clearKey === true
-    ? ""
-    : typeof data.apiKey === "string" && data.apiKey.trim()
-      ? data.apiKey.trim()
-      : current?.apiKey ?? "";
-
+  const current = await configValues();
+  const nextBaseUrl = normalizeUrl(typeof data.baseUrl === "string" && data.baseUrl.trim() ? data.baseUrl : current.baseUrl);
+  const nextModel = typeof data.model === "string" ? data.model.trim() : current.model;
+  const nextKey = data.clearKey === true ? ""
+    : typeof data.apiKey === "string" && data.apiKey.trim() ? data.apiKey.trim() : current.apiKey;
+  const suggestModel = typeof data.suggestModel === "string" ? data.suggestModel.trim() : current.suggestModel;
   const path = translationConfigPath();
   const temp = `${path}.${randomUUID()}.tmp`;
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   try {
-    await writePrivateConfig(temp, JSON.stringify({ apiKey: nextKey, baseUrl: nextBaseUrl, model: nextModel }) + "\n");
+    const contents = JSON.stringify({ apiKey: nextKey, baseUrl: nextBaseUrl, model: nextModel, suggestModel }) + "\n";
+    await writeFile(temp, contents, { mode: 0o600, flag: "wx" });
     await rename(temp, path);
   } finally {
     await rm(temp, { force: true });
@@ -196,51 +141,32 @@ export async function saveUnifiedTranslationConfig(body: unknown): Promise<Trans
 
 export async function testUnifiedTranslationConfig(body?: unknown): Promise<{ ok: true; model: string; latencyMs: number }> {
   const input = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
-  const saved = await readUnifiedTranslationConfig().catch(() => null);
-  const status = await translationConfigStatus().catch(() => ({
-    configured: false, baseUrl: DEFAULT_TRANSLATION_BASE_URL, model: DEFAULT_TRANSLATION_MODEL,
-  }));
-
-  const apiKey = typeof input.apiKey === "string" && input.apiKey.trim()
-    ? input.apiKey.trim()
-    : saved?.apiKey ?? "";
+  const saved = await configValues();
+  const apiKey = typeof input.apiKey === "string" && input.apiKey.trim() ? input.apiKey.trim() : saved.apiKey;
   if (!apiKey) throw new ApiError(400, "请先填写 API Key 再测试连接。");
+  const baseUrl = normalizeUrl(typeof input.baseUrl === "string" && input.baseUrl.trim() ? input.baseUrl : saved.baseUrl);
+  const model = typeof input.model === "string" && input.model.trim() ? input.model.trim() : saved.model;
 
-  const baseUrl = typeof input.baseUrl === "string" && input.baseUrl.trim()
-    ? normalizeUrl(input.baseUrl)
-    : saved?.baseUrl ?? status.baseUrl;
-  const model = typeof input.model === "string" && input.model.trim()
-    ? input.model.trim()
-    : saved?.model ?? status.model;
-
+  const { postChatCompletion } = await import("./chat/ai-http.ts");
   const startedAt = performance.now();
-  let response: Response;
+  let response;
   try {
-    response = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        max_tokens: 16,
-        temperature: 0,
-        messages: [{ role: "user", content: "Reply with OK" }],
-      }),
-      signal: AbortSignal.timeout(20_000),
-    });
+    response = await postChatCompletion({apiKey, baseUrl, model, proxyUrl: process.env.QUOTE_CHAT_OPENAI_PROXY_URL}, {
+      max_tokens: 32, temperature: 0,
+      messages: [{ role: "user", content: "Reply with OK" }],
+    }, {signal: AbortSignal.timeout(20_000)});
   } catch {
     throw new ApiError(503, "无法连接到翻译接口，请检查接口地址或网络状态。");
   }
-  if (!response.ok) {
+  if (response.status < 200 || response.status >= 300) {
     const code = response.status;
-    await response.body?.cancel();
     if (code === 401 || code === 403) throw new ApiError(400, "API Key 无效或没有权限，请检查后重试。");
     if (code === 404) throw new ApiError(400, "接口地址或模型名称不存在，请检查后重试。");
     throw new ApiError(502, `翻译接口返回异常状态（HTTP ${code}），请检查配置后重试。`);
   }
-  const data = await response.json().catch(() => null) as { choices?: Array<{ message?: { content?: unknown } }> } | null;
+  let data;
+  try { data = JSON.parse(response.body); }
+  catch { throw new ApiError(502, "翻译接口返回格式不符合 OpenAI 兼容规范。"); }
   if (!data?.choices?.[0]?.message || typeof data.choices[0].message.content !== "string") {
     throw new ApiError(502, "翻译接口返回格式不符合 OpenAI 兼容规范。");
   }

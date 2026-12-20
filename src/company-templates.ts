@@ -41,7 +41,7 @@ export const factoryTemplates = {
   'factory-spec': {name: '机械图文参数报价版', description: '产品照片和参数并排，适合机械与成套设备报价', docTypes: ['quotation']},
 } satisfies Record<string, {name: string; description: string; docTypes: DocType[]}>;
 
-const presets = [preset('formal', '正式'), preset('dongming', '东明经典'),
+const presets = [preset('formal', '正式'), preset('dongming', '经典双栏'),
   ...Object.entries(factoryTemplates).map(([builtinId, {name, docTypes}]): CompanyTemplate => ({
     ...preset('formal', name), id: `preset-${builtinId}`,
     customTemplate: {engine: 'html', sourceKind: 'builtin', builtinId, docTypes, bilingualLabels: true},
@@ -66,7 +66,7 @@ export function companyTemplateProblems(template: CompanyTemplate, company?: Com
   if (company && template.companyId !== company.id) problems.push('模板不属于这家公司');
   if (company && template.bankId && !company.banks?.some(bank => bank.id === template.bankId)) problems.push('请选择本公司的收款账号');
   if (company?.defaultTemplateId === template.id && template.disabled) problems.push('请先换一份默认模板');
-  if (!template.customTemplate && template.layout === 'dongming' && !dongmingLanguages.includes(template.language)) problems.push('东明经典版式只有中文和越南文');
+  if (!template.customTemplate && template.layout === 'dongming' && !dongmingLanguages.includes(template.language)) problems.push('经典双栏版式只有中文和越南文');
   for (const type of docTypes) {
     const doc = template.docs[type];
     if (doc && 'layout' in doc && (type !== 'quotation' || (doc.layout !== undefined && doc.layout !== 'paramSheet')))
@@ -104,8 +104,19 @@ export const renameCompanyTemplate = (data: Data, template: CompanyTemplate, nam
 export const setCompanyTemplateDisabled = (data: Data, template: CompanyTemplate, disabled: boolean) => saveCompanyTemplate(data, {...template, disabled});
 
 export function upgradeCompanyTemplates(data: Data, newCompanyId?: string): Data {
-  const templates = [...(data.companyTemplates ?? [])];
+  const hasHuawangProfile = Boolean(data.companies?.some(c => c.id === 'huawang'));
+  const hasDongmingStandard = Boolean(data.companyTemplates?.some(t => t.id === 'standard/dongming'));
   let changed = !data.companyTemplates;
+  const templates: CompanyTemplate[] = [];
+  for (const t of data.companyTemplates ?? []) {
+    if (!hasHuawangProfile && t.companyId === 'huawang') {
+      changed = true;
+      if (t.id === 'standard/huawang' && hasDongmingStandard) continue;
+      templates.push({...t, id: t.id === 'standard/huawang' ? 'standard/dongming' : t.id, companyId: 'dongming'});
+    } else {
+      templates.push(t);
+    }
+  }
   const companies = data.companies?.map(company => {
     // Stable IDs let several open pages derive the same upgrade before anyone saves.
     const banks = company.banks ?? [{...company.bank, id: 'legacy-bank', name: '收款账号', disabled: false}];
@@ -124,7 +135,11 @@ export function upgradeCompanyTemplates(data: Data, newCompanyId?: string): Data
       templates.push(...owned);
       changed = true;
     }
-    const defaultTemplateId = company.defaultTemplateId ?? owned.find(t => !t.disabled)?.id;
+    const existingDefault = company.defaultTemplateId === 'standard/huawang' && company.id === 'dongming'
+      ? 'standard/dongming'
+      : company.defaultTemplateId;
+    const defaultTemplateId = (existingDefault && owned.some(t => t.id === existingDefault && !t.disabled) ? existingDefault : undefined)
+      ?? owned.find(t => !t.disabled)?.id;
     if (banks === company.banks && defaultTemplateId === company.defaultTemplateId) return company;
     changed = true;
     return {...company, banks, defaultTemplateId};

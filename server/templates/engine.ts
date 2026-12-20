@@ -1,9 +1,9 @@
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {constants, existsSync} from 'node:fs';
+import {constants, existsSync, readdirSync, statSync} from 'node:fs';
 import {access, copyFile, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {homedir} from 'node:os';
-import {delimiter, dirname, join, resolve} from 'node:path';
+import {homedir, tmpdir} from 'node:os';
+import {basename, delimiter, dirname, extname, join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import type {CompanyTemplate, DocType} from '../../src/domain.ts';
 import {customTemplateFor, factoryTemplates} from '../../src/company-templates.ts';
@@ -104,15 +104,48 @@ export function compileCustomHtml(source: string) {
   };
 }
 
-const bundledPython = join(homedir(), '.cache/codex-runtimes/codex-primary-runtime/dependencies/python',
-  process.platform === 'win32' ? 'python.exe' : 'bin/python3');
-export const templatePython = process.env.QUOTE_PYTHON || (existsSync(bundledPython) ? bundledPython : 'python3');
-const chromePaths = ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', 'google-chrome', 'chromium', 'chromium-browser'];
+const windows = process.platform === 'win32';
+const searchPath = (name: string) => (process.env.PATH ?? '').split(delimiter)
+  .filter(Boolean).map(dir => join(dir.replace(/^"|"$/g, ''), name));
+
+function discoverPython() {
+  const configured = process.env.VELA_BUNDLED_PYTHON || process.env.QUOTE_PYTHON;
+  if (configured) return configured;
+  if (!windows) {
+    const mac = ['/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/usr/bin/python3'];
+    return (process.platform === 'darwin' && mac.find(path => existsSync(path))) || 'python3';
+  }
+  const usable = (path: string) => {
+    if (/[\\/]Microsoft[\\/]WindowsApps[\\/]/i.test(path)) return false;
+    const file = statSync(path, {throwIfNoEntry: false});
+    return file?.isFile() && file.size > 0;
+  };
+  const system = [...searchPath('python.exe'), 'C:\\APP\\Anaconda\\python.exe'].find(usable);
+  if (system) return system;
+  const root = join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'Programs', 'Python');
+  const installs = existsSync(root) ? readdirSync(root).filter(dir => /^Python\d+/i.test(dir)) : [];
+  return installs.sort((a,b) => b.localeCompare(a, 'en', {numeric:true}))
+    .map(dir => join(root, dir, 'python.exe')).find(usable) || 'python3.exe';
+}
+export const templatePython = discoverPython();
+const programFiles = windows ? [process.env.PROGRAMFILES || 'C:\\Program Files',
+  process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)'] : [];
+const chromePaths = [
+  ...[...programFiles, ...(windows && process.env.LOCALAPPDATA ? [process.env.LOCALAPPDATA] : [])]
+    .flatMap(root => [join(root, 'Google/Chrome/Application/chrome.exe'), join(root, 'Microsoft/Edge/Application/msedge.exe')]),
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+  'google-chrome', 'chromium', 'chromium-browser', 'chrome', 'msedge',
+];
 async function findProgram(configured: string | undefined, options: string[]) {
   for (const option of configured ? [configured] : options) {
-    const candidates = /[/\\]/.test(option) ? [resolve(option)] : (process.env.PATH || '').split(delimiter).map(dir => join(dir, option));
-    for (const candidate of candidates)
-      if (await access(candidate, constants.X_OK).then(() => true, () => false)) return candidate;
+    const names = windows && !/\.exe$/i.test(option) ? [option + '.exe', option] : [option];
+    for (const name of names) {
+      const candidates = /[/\\]/.test(name) ? [resolve(name)] : searchPath(name);
+      for (const candidate of candidates)
+        if (await access(candidate, windows ? constants.F_OK : constants.X_OK).then(() => true, () => false)) return candidate;
+    }
   }
   throw new Error('这台电脑还不能生成这种模板的预览。');
 }
@@ -121,7 +154,11 @@ export function runTemplateProgram(program: string, args: string[], signal: Abor
   signal.throwIfAborted();
   return new Promise<string>((ok, fail) => {
     const group = process.platform !== 'win32';
-    const child = spawn(program, args, {stdio: ['pipe', 'pipe', 'pipe'], detached: group, windowsHide: true});
+    const python = program === templatePython;
+    const child = spawn(program, python ? ['-X', 'utf8', ...args] : args, {
+      stdio: ['pipe', 'pipe', 'pipe'], detached: group, windowsHide: true,
+      env: python ? {...process.env, PYTHONUTF8: '1'} : process.env,
+    });
     let output = '', errors = '', failure: unknown;
     const stop = (reason: unknown) => {
       failure ??= reason;
@@ -153,12 +190,50 @@ export function runTemplateProgram(program: string, args: string[], signal: Abor
 }
 
 const pythonScript = (name: string) => resolve('server/pdf', name);
+async function windowsShortStage() {
+  const candidates = [
+    process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Temp') : '',
+    tmpdir(),
+    join(process.env.PUBLIC || 'C:\\Users\\Public', 'Temp'),
+    join(process.env.WINDIR || 'C:\\Windows', 'Temp'),
+  ];
+  for (const root of candidates) {
+    if (!root || root.length >= 64 || /[^\x00-\x7f]/.test(root)) continue;
+    try {
+      await mkdir(root, {recursive: true});
+      return await mkdtemp(join(root, 'vo-'));
+    } catch {}
+  }
+  return mkdtemp(join(tmpdir(), 'vo-'));
+}
+
 export async function officePdf(source: string, dir: string, signal: AbortSignal) {
   signal.throwIfAborted();
-  const office = await findProgram(process.env.QUOTE_SOFFICE, [join(homedir(), '.local/bin/soffice'),
+  const office = await findProgram(process.env.QUOTE_SOFFICE, [
+    ...programFiles.map(root => join(root, 'LibreOffice/program/soffice.exe')), join(homedir(), '.local/bin/soffice'),
     '/Applications/LibreOffice.app/Contents/MacOS/soffice', 'soffice']);
-  const profile = pathToFileURL(join(dir, 'office-profile')).href;
-  return runTemplateProgram(office, [`-env:UserInstallation=${profile}`, '--headless', '--convert-to', 'pdf', '--outdir', dir, source], signal, undefined, 60_000);
+  const out = join(dir, basename(source, extname(source)) + '.pdf');
+  if (!windows) {
+    const profile = join(dir, 'office-profile');
+    const output = await runTemplateProgram(office, ['-env:UserInstallation=' + pathToFileURL(profile).href,
+      '--headless', '--convert-to', 'pdf', '--outdir', dir, source], signal, undefined, 60_000);
+    await access(out, constants.R_OK).catch(() => { throw new Error('表格转换 PDF 失败，请检查 LibreOffice 是否可用。'); });
+    return output;
+  }
+  const stage = await windowsShortStage();
+  try {
+    const ext = extname(source) || '.xlsx';
+    const stagedSource = join(stage, 'in' + ext);
+    const stagedPdf = join(stage, 'in.pdf');
+    await copyFile(source, stagedSource);
+    const output = await runTemplateProgram(office, ['-env:UserInstallation=' + pathToFileURL(join(stage, 'p')).href,
+      '--headless', '--convert-to', 'pdf', '--outdir', stage, stagedSource], signal, undefined, 60_000);
+    await access(stagedPdf, constants.R_OK).catch(() => { throw new Error('表格转换 PDF 失败，请检查 LibreOffice 是否可用。'); });
+    await copyFile(stagedPdf, out);
+    return output;
+  } finally {
+    await rm(stage, {recursive: true, force: true});
+  }
 }
 
 export function customTemplateHtml(input: Parameters<typeof buildCustomTemplateContext>[0], view: DocType, template: CompanyTemplate) {
@@ -173,7 +248,7 @@ export function customTemplateHtml(input: Parameters<typeof buildCustomTemplateC
   const csp = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'";
   return '<!doctype html><meta charset="utf-8">' +
     `<meta http-equiv="Content-Security-Policy" content="${csp}">` +
-    `<style>:root{--accent:${accent}}body{font-size:${font}pt}</style>` +
+    `<style>:root{--accent:${accent}}body{font-family:Arial,"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;font-size:${font}pt}</style>` +
     compiled.replace(/^\s*<!doctype html\s*>/i, '') +
     `<style>@page{size:A4 ${direction} !important;margin:${margin}mm !important}` +
     (config.html && accent.toUpperCase() !== '#194D85' ? `h1{color:${accent} !important}` : '') + '</style>';

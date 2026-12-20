@@ -1,5 +1,6 @@
 """Load, clean and fill a local XLSX print template."""
 from copy import copy
+from functools import lru_cache
 from io import BytesIO
 import json
 from pathlib import Path
@@ -15,6 +16,9 @@ from openpyxl.formula.tokenizer import TokenizerError
 from openpyxl.formula.translate import Translator
 from openpyxl.utils.cell import get_column_letter, range_boundaries
 from PIL import Image as PillowImage, ImageOps
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from system_fonts import resolve_font
 
 PLACEHOLDER = re.compile(r"\{\{\s*([a-zA-Z_]\w*(?:\.\w+)*)\s*\}\}")
 CELL = re.compile(r"(?P<column>\$?[A-Z]{1,3})(?P<row>\$?\d{1,7})", re.I)
@@ -254,6 +258,14 @@ def put_picture(sheet, cell, value):
     sheet.add_image(picture, cell.coordinate)
 
 
+@lru_cache(maxsize=2)
+def chinese_family(bold):
+    from reportlab.pdfbase.ttfonts import TTFont
+    path, index = resolve_font('zh_bold' if bold else 'zh')
+    face = TTFont('template', str(path), subfontIndex=index).face
+    return face.familyName.decode('utf-8') if isinstance(face.familyName, bytes) else face.familyName
+
+
 def fill(path, output, payload):
     book = stripped_workbook(workbook(path))
     context = payload["context"]
@@ -317,6 +329,11 @@ def fill(path, output, payload):
                 if len(numeric.replace(".", "").lstrip("-0")) <= 15:
                     cell.value = float(numeric) if "." in numeric else int(numeric)
                     continue
+            if re.search(r"[㐀-鿿]", result) and cell.font.name in (None, "Calibri", "Arial", "Aptos"):
+                font = copy(cell.font)
+                font.name = chinese_family(font.bold)
+                font.scheme = None
+                cell.font = font
             cell.value = result
             cell.data_type = "s"
             if "\n" in result or "\r" in result:
@@ -340,4 +357,7 @@ def fill(path, output, payload):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8')
     fill(Path(sys.argv[1]), Path(sys.argv[2]), json.load(sys.stdin))

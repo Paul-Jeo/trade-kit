@@ -5,7 +5,7 @@ import type { GlossaryData } from "../src/glossary.ts";
 import { collectImages } from "./images.ts";
 import { persistImage } from "./asset-store.ts";
 import { ApiError } from "./api-error.ts";
-import { validateQuoteData } from "./validation.ts";
+import { checkChangedGlossaryNumbers, validateQuoteData } from "./validation.ts";
 import { hash, quoteHash, quoteMetadata } from "./storage/quote-content.ts";
 import { prepareWorkspaceSave } from "./storage/workspace.ts";
 import * as quotes from "./storage/quotes.ts";
@@ -187,6 +187,7 @@ export class Store {
         throw e;
       }
       const current: Data | null = r.rows[0].data;
+      checkChangedGlossaryNumbers(data, current);
       const appliedQuoteId = run && await checkPrefill(c, run, source, current, data);
       data = prepareWorkspaceSave(data, current, role);
       data = await quotes.saveWorkspaceQuotes(this, c, workspaceId, data, current, role);

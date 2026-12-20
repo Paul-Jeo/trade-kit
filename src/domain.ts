@@ -148,9 +148,9 @@ export type Quote = { companyTemplate?: CompanyTemplate; companyId?: string; doc
 export type Data = { customers?: Customer[]; crmLogs?: CrmFollowupLog[]; productLibrary?: LibraryProduct[]; glossary?: GlossaryEntry[]; glossaryRevision?: number; companyTemplates?: CompanyTemplate[]; companies?: CompanyProfile[]; documentSettings?: DocumentSettings; commonTerms?: CommonTerm[]; version: 1; company: Company; templates: Template[]; templateVersions?: Template[]; templateDrafts?: Template[]; quotes: Quote[] };
 
 export const uid = () => crypto.randomUUID();
-export const today = (now = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+export const today = (now = new Date(), timeZone?: string) => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
 export const company: Company = {
-  name: '河北沙河市东明玻璃制品有限公司', address: '中国河北省邢台市沙河市西冯村', contact: 'Gene', phone: '+84 0343230724', zalo: '+84 14783184703', email: '3494690535@qq.com', partner: '越南华旺国际贸易有限责任公司', partnerAddress: '越南河内市龙边坊八块路565巷110A号',
+  name: '', address: '', contact: '', phone: '', zalo: '', email: '', partner: '', partnerAddress: '',
 };
 export const currencyNames: Record<string, string> = { USD: '美元 USD', CNY: '人民币 CNY', VND: '越南盾 VND', EUR: '欧元 EUR' };
 export const digits = (currency: string) => currency === 'VND' ? 0 : 2;
@@ -191,7 +191,7 @@ export function money(value: Decimal | string | number | null, currency: string)
   if (value === null) return '—';
   return new Decimal(value).toFixed(digits(currency), Decimal.ROUND_HALF_UP).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
-export function product(): Product { return { id: uid(), name: '', model: '', spec: '', quantity: '', unit: '瓶', price: '', image: '', extras: [] }; }
+export function product(): Product { return { id: uid(), name: '', model: '', spec: '', quantity: '', unit: '件', price: '', image: '', extras: [] }; }
 export function scheme(_index = 1): Scheme { return { id: uid(), name: '', condition: '', trade: 'FOB', terms: '', products: [product()], fees: [], discount: '', extras: [] }; }
 export function copyScheme(source: Scheme): Scheme {
   const s = structuredClone(source);
@@ -270,15 +270,11 @@ export function quoteIssues(q:Quote):QuoteIssue[] {
 }
 export function quoteErrors(q:Quote):string[]{return quoteIssues(q).map(e=>e.message);}
 export const templateSections: readonly string[] = ['公司抬头', '客户与报价信息', '产品报价方案', '条款与说明', '页脚'];
-export function seed(): Data {
-  const templates: Template[] = [
-    { id: 'dongming', name: '东明玻璃 · 产品报价', description: '公司双栏抬头 · 图文产品明细 · 多套方案', accent: '#194D85', status: 'published', version: 1, fields: [], sections: [...templateSections], paper: 'portrait' },
+export function defaultTemplates(): Template[] {
+  return [
+    { id: 'dongming', name: '经典双栏报价', description: '公司双栏抬头 · 图文产品明细 · 多套方案', accent: '#194D85', status: 'published', version: 1, fields: [], sections: [...templateSections], paper: 'portrait' },
     { id: 'standard', layout: 'standard', name: '标准商务报价', description: '简洁抬头 · 无图明细 · 通用业务字段', accent: '#384b5d', status: 'published', version: 1, fields: [], sections: [...templateSections], paper: 'portrait' },
   ];
-  const q = createQuote(templates[0], company, []);
-  delete q.sharedTerms; q.id = 'demo'; q.title = '玻璃水瓶 · 越南渠道报价'; q.number = 'QT-DEMO-001'; q.date = '2026-10-12'; q.customer = '越南渠道客户（示例）'; q.customerContact = '采购负责人（示例）'; q.demo = true;
-  q.schemes = [{ ...scheme(), name: '标准瓶型方案', condition: '5,000 瓶采购方案（演示数据）', terms: '包装：常规出口纸箱。\n配件：含银色铝盖。\n交期、付款条件以业务人员填写内容为准。', products: [{ ...product(), name: '透明玻璃水瓶', model: 'WB-500', spec: '500 ml · 透明玻璃 · 银色铝盖', quantity: '5000', price: '0.35' }], discount: '50', fees: [{ id: uid(), name: '模具费（另收一次）', amount: '100' }] }];
-  return { version: 1, company: structuredClone(company), templates, quotes: [q] };
 }
 
 // Old local drafts omit productColumns; keep their data and use the default order.
@@ -342,7 +338,10 @@ export function applyCommonTerm(current:string,text:string,mode:'append'|'replac
   return mode==='replace' || !current.trim() ? text : `${current}\n\n${text}`;
 }
 
-export function initialWorkspace():Data {const {quotes:_quotes,...data}=seed();return {...data,templates:data.templates.filter(t=>t.id==='dongming'),quotes:[]};}
+export function initialWorkspace(): Data {
+  return {version: 1, company: structuredClone(company), companies: [], companyTemplates: [],
+    templates: defaultTemplates().filter(t => t.id === 'dongming'), quotes: []};
+}
 
 export function setProductGrouping(s: Scheme, enabled: boolean) {
   if(enabled){

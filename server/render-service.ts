@@ -62,27 +62,16 @@ export async function rendererFingerprint(q?: Quote, view?: DocType) {
 async function computeFingerprint(layout: Quote["template"]["layout"], custom: boolean, view?: DocType) {
   const renderer = await readFile(resolve("server/pdf/render.py"));
   const style = await readFile(resolve("server/pdf/style-reference.json"));
-  const config = JSON.parse(style.toString());
-  const fonts: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(
-    config.fonts as Record<string, { path: string; fallback?: string }>,
-  )) {
-    const path = process.env["QUOTE_FONT_" + key.toUpperCase()] || entry.path;
-    fonts[key] = {
-      path,
-      hash: await readFile(path).then(bytes => hash(bytes.toString("base64"))).catch(error => {
-        if (entry.fallback && error.code === "ENOENT") return { fallback: entry.fallback };
-        throw error;
-      }),
-    };
-  }
+  const resolver = await readFile(resolve("server/pdf/system_fonts.py"));
   const versions = await exec(
     python,
     [
-      "-c",
-      "import sys, json, importlib.metadata as m; print(json.dumps({'python':sys.version,'deps':{p:m.version(p) for p in ['reportlab','Pillow','pypdf','pypdfium2']}},sort_keys=True))",
+      "-X", "utf8", "-c",
+      "import sys, json, importlib.metadata as m; sys.path.insert(0, sys.argv[1]); from system_fonts import fingerprint; " +
+      "print(json.dumps({'python':sys.version,'fonts':fingerprint(),'deps':{p:m.version(p) for p in ['reportlab','Pillow','pypdf','pypdfium2']}},sort_keys=True))",
+      resolve("server/pdf"),
     ],
-    { timeout: 10000, maxBuffer: 1024 * 1024 },
+    { timeout: 10000, maxBuffer: 1024 * 1024, windowsHide: true, env: {...process.env, PYTHONUTF8: "1"} },
   );
   const customScripts = custom ? await Promise.all(["server/pdf/xlsx_template.py", "server/pdf/pdf_to_png.py"]
     .map(async path => [path, hash(await readFile(resolve(path), "utf8"))])) : undefined;
@@ -96,7 +85,7 @@ async function computeFingerprint(layout: Quote["template"]["layout"], custom: b
     requirements: hash(
       (await readFile(resolve("server/pdf/requirements.txt"))).toString(),
     ),
-    fonts,
+    fontResolver: hash(resolver.toString("base64")),
     versions: versions.stdout.trim(),
     environment: process.env.QUOTE_RENDERER_DEPENDENCY_ID || "",
     ...(custom ? {customScripts, chrome: process.env.QUOTE_CHROME, office: process.env.QUOTE_SOFFICE} : {}),
@@ -125,8 +114,8 @@ export async function runPdfRenderer(input: unknown, target: string, signal: Abo
   return new Promise<string>((ok, fail) => {
     const child = spawn(
       python,
-      [resolve("server/pdf/render.py"), target],
-      { stdio: ["pipe", "pipe", "pipe"], signal, env: {...process.env, QUOTE_PREVIEW_SCALE: scale} },
+      ["-X", "utf8", resolve("server/pdf/render.py"), target],
+      { stdio: ["pipe", "pipe", "pipe"], signal, windowsHide: true, env: {...process.env, PYTHONUTF8: "1", QUOTE_PREVIEW_SCALE: scale} },
     );
     let stdout = "",
       stderr = "";
@@ -135,11 +124,11 @@ export async function runPdfRenderer(input: unknown, target: string, signal: Abo
       failure = new Error("生成超过60秒，请拆分报价后重试");
       child.kill("SIGKILL");
     }, 60000);
-    child.stdout.on("data", (b) => {
+    child.stdout.setEncoding("utf8").on("data", (b) => {
       stdout += b;
       if (stdout.length > 1024 * 1024) child.kill("SIGKILL");
     });
-    child.stderr.on("data", (b) => {
+    child.stderr.setEncoding("utf8").on("data", (b) => {
       stderr = (stderr + b).slice(-30000);
     });
     child.on("error", (e) => { failure ??= e; });

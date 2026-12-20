@@ -3,10 +3,9 @@ import {defaultCompanyDefaults, defaultCompanyTemplate, emptyContractDefaults, p
 import {fixedCompanyText} from './company-vietnamese.ts';
 import {phase6} from './features.ts';
 
-// Kept apart from domain.ts: company-vietnamese.ts reads domain.ts while it loads.
 export const languageNames: Record<Language, string> = {zh: '中文', vi: '越南语', en: '英语', es: '西班牙语', de: '德语', fr: '法语'};
 export const languages = Object.keys(languageNames) as Language[];
-// The classic Dongming layout prints Chinese and Vietnamese only.
+// The classic layout prints Chinese and Vietnamese only.
 export const layoutLanguages = (layout: CompanyProfile['layout']): Language[] => layout === 'dongming' ? [...dongmingLanguages] : languages;
 const bank = (b?: BankInfo): BankInfo => ({beneficiary: b?.beneficiary ?? '', account: b?.account ?? '', bank: b?.bank ?? '', swift: b?.swift ?? '', bankAddress: b?.bankAddress ?? ''});
 export function newCompany(): CompanyProfile {
@@ -18,13 +17,12 @@ export const normalizeCompanyId = (id: string): string => id === 'huawang' ? 'do
 const savedOrderCompanyId = (q: Quote): string => q.companyId || q.doc?.seller || 'dongming';
 // The one place that decides which company an order belongs to.
 export const orderCompanyId = (q: Quote): string => normalizeCompanyId(savedOrderCompanyId(q));
-// What the screens called the two original sellers before company profiles existed.
-export const sellerNames: Record<SellerKey, string> = { dongming: '东明', huawang: '华旺' };
+export const sellerNames: Record<SellerKey, string> = { dongming: '原卖方', huawang: '原合作方' };
 
 // Upgrade company profiles without changing legacy settings or order snapshots.
 export function upgradeCompanies(data: Data): Data {
   const companies = data.companies;
-  if (companies) {
+  if (companies !== undefined) {
     const huawang = companies.find(c => c.id === 'huawang');
     if (!huawang) return data;
     const dongming = companies.find(c => c.id === 'dongming');
@@ -36,13 +34,14 @@ export function upgradeCompanies(data: Data): Data {
       partnerAddress: c.partnerAddress.trim() ? c.partnerAddress : huawang.address,
     } : c)};
   }
+  if (!data.company.name.trim() && !data.documentSettings && !data.quotes.length) return {...data, companies: []};
 
   const c = data.company, settings = data.documentSettings;
   const p = settings?.profiles?.dongming ?? {
     name: c.name, address: c.address, contact: c.contact, phone: c.phone, email: c.email, registration: '', bank: bank(),
   };
   const partner = settings?.partner ?? {name: c.partner, address: c.partnerAddress};
-  // Look up Dongming's bank and registration in its own old orders.
+  // Look up the seller's bank and registration in its own old orders.
   const saved = data.quotes.filter(q => savedOrderCompanyId(q) === 'dongming')
     .flatMap(q => q.doc ? [{updated: q.updated, doc: q.doc}] : []).sort((a, b) => b.updated.localeCompare(a.updated)).map(x => x.doc);
   const filled = (b?: BankInfo) => !!b && Object.values(b).some(v => v.trim());
@@ -91,7 +90,7 @@ export function companyProblems(p: CompanyProfile, all: CompanyProfile[]): strin
   const problems: string[] = [];
   if (!p.name.trim()) problems.push('请填写公司中文名称');
   if (all.some(x => x !== p && x.id === p.id)) problems.push('公司编号重复，请重新新建');
-  if (!layoutLanguages(p.layout).includes(p.language)) problems.push('东明经典版式只有中文和越南文，请换成正式版式或改默认语言');
+  if (!layoutLanguages(p.layout).includes(p.language)) problems.push('经典双栏版式只有中文和越南文，请换成正式版式或改默认语言');
   return problems;
 }
 // Adds or replaces one profile; workspaces saved before profiles existed are upgraded first.

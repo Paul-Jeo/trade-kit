@@ -1,6 +1,6 @@
 @import url("https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;700&display=swap");
 
-/* 东明外贸单据 — document layout. Values come from tokens.css. */
+/* Vela 外贸单据 — document layout. Values come from tokens.css. */
 body { margin: 0; background: var(--paper-tint); color: var(--ink); font-family: var(--font-sans); }
 .td, .td * { box-sizing: border-box; }
 .td { font-family: var(--font-sans); font-size: 11px; line-height: 16px; color: var(--ink); font-variant-numeric: tabular-nums; }
