@@ -46,7 +46,7 @@ jobs:
           node-version: 24
           cache: npm
 
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install workspace and desktop packager dependencies
         run: |
