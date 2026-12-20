@@ -196,6 +196,9 @@ def normalize_image(source, work):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8')
     mode, source, work = sys.argv[1:]
     methods = {"inspect-xlsx": inspect_xlsx, "blank-xlsx": blank_xlsx, "inspect-docx": inspect_docx,
                "inspect-pdf": pdf_pages, "normalize-image": normalize_image}

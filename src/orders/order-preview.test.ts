@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {seed} from '../domain.ts';
+import {seed} from '../seed.fixture.ts';
 import {createOrder} from '../documents.ts';
 import {documentIssues,previewJobs,preparePreviews} from './preview.ts';
 import {cachedPdf,pdfKey,generatePdf,setPdfLayout} from '../shared/pdf-client.ts';

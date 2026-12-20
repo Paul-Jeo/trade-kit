@@ -80,7 +80,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     host: process.env.QUOTE_API_HOST || "127.0.0.1",
     port: Number(process.env.PORT) || 3000,
   });
-  process.stdout.write(`Trade Kit API: ${address}\n`);
+  process.stdout.write(`Vela API: ${address}\n`);
   for (const signal of ["SIGINT", "SIGTERM"] as const)
     process.on(signal, () => {
       void app.close();

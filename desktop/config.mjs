@@ -13,9 +13,18 @@ export function workbenchIdentity(origin, session, generation) {
   return Object.freeze({origin, workspaceId, memberId: user.id, role: user.role, openAccess, generation});
 }
 
-export function loadConfig(argv = process.argv, env = process.env) {
-  const file = join(env.LOCALAPPDATA || homedir(), 'TradeKitDesktop', 'config.json');
-  const saved = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) : {};
+export function configPaths(env = process.env, platform = process.platform) {
+  const home = (platform === 'win32' ? env.USERPROFILE : env.HOME) || homedir();
+  const base = platform === 'win32' ? env.APPDATA || join(home, 'AppData', 'Roaming')
+    : platform === 'darwin' ? join(home, 'Library', 'Application Support')
+    : env.XDG_CONFIG_HOME || join(home, '.config');
+  return [join(base, 'Vela', 'config.json'), join(env.LOCALAPPDATA || home, 'TradeKitDesktop', 'config.json'),
+    join(base, 'TradeKitDesktop', 'config.json')];
+}
+
+export function loadConfig(argv = process.argv, env = process.env, platform = process.platform) {
+  const file = configPaths(env, platform).find(existsSync);
+  const saved = file ? JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) : {};
   const zoomError = '请检查 WhatsApp 缩放比例（0.70–1.20）';
   function option(name, fallback) {
     const key = name.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
@@ -25,7 +34,8 @@ export function loadConfig(argv = process.argv, env = process.env) {
       if (!value || value.startsWith('--')) throw new Error(name === 'waZoom' ? zoomError : '缺少启动参数 ' + name);
       return value;
     }
-    const configured = env['TRADEKIT_' + key.replaceAll('-', '_').toUpperCase()];
+    const suffix = key.replaceAll('-', '_').toUpperCase();
+    const configured = env['VELA_' + suffix] ?? env['TRADEKIT_' + suffix];
     if (name === 'waZoom' && Object.hasOwn(saved, name)) return configured ?? saved[name];
     return configured ?? saved[name] ?? fallback;
   }
@@ -42,12 +52,13 @@ export function loadConfig(argv = process.argv, env = process.env) {
   }
   const prewarmPlatforms = String(option('prewarmPlatforms', '')).split(',').map(p => p.trim()).filter(Boolean);
   if (prewarmPlatforms.some(p => !['whatsapp', 'zalo', 'meta'].includes(p))) throw new Error('无效的预热平台');
-  const url = new URL(option('serverUrl', 'https://paulzhou.xyz'));
-  if (!isSameOriginUrl(url.href, url.origin) || (url.protocol !== 'https:'
-    && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) throw new Error('请配置安全的 Trade Kit 地址');
+  const server = option('serverUrl', '');
+  const url = server ? new URL(server) : null;
+  if (url && (!isSameOriginUrl(url.href, url.origin) || (url.protocol !== 'https:'
+    && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))) throw new Error('请配置安全的 Vela 地址');
   const pin = option('pinnedCertSha256', '');
   const pinnedCertSha256 = normalizeCertFingerprint(pin);
-  if (pin !== '' && (!pinnedCertSha256 || url.protocol !== 'https:')) throw new Error('请检查 HTTPS 证书的 SHA-256 指纹');
+  if (pin !== '' && (!pinnedCertSha256 || url?.protocol !== 'https:')) throw new Error('请检查 HTTPS 证书的 SHA-256 指纹');
   const rawZoom = option('waZoom', DEFAULT_WHATSAPP_ZOOM);
   const waZoom = normalizeWhatsAppZoom(typeof rawZoom === 'string' && /^\d+(?:\.\d+)?$/.test(rawZoom)
     ? Number(rawZoom) : rawZoom);
@@ -57,7 +68,8 @@ export function loadConfig(argv = process.argv, env = process.env) {
     metaObserveMs: milliseconds('metaObserveMs', 250, 10000),
     metaCooldownMs: milliseconds('metaCooldownMs', 15000, 60000),
     waZoom, sendTranslate: enabled('sendTranslate'),
-    serverUrl: url.href, tradeKitOrigin: url.origin, tradeKitHost: url.hostname, pinnedCertSha256,
+    standalone: !url, serverUrl: url?.href ?? null, tradeKitOrigin: url?.origin ?? null,
+    tradeKitHost: url?.hostname ?? null, pinnedCertSha256,
     autoTranslate: enabled('autoTranslate'), waProxyBypassTradeKit: enabled('waProxyBypassTradeKit'),
   };
 }

@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
-import { BOT_LEASE_SECONDS, BOT_MAX_ALLOWED_DEVICES, BOT_MAX_BATCH_HOLD_MS, type BotAllowedDevice,
+import { BOT_TIME_ZONE, BOT_LEASE_SECONDS, BOT_MAX_ALLOWED_DEVICES, BOT_MAX_BATCH_HOLD_MS, type BotAllowedDevice,
   type BotPolicy, type BotPolicyPatch, type BotRunSummary, type BotReleaseReason } from "../../src/bot-types.ts";
+import { standaloneMode } from "../auth.ts";
 import { ApiError } from "../api-error.ts";
 import { hash, store, workspaceId } from "../store.ts";
 import { conflict, forbidden, guard, matches, missing, type Actor } from "./validation.ts";
@@ -63,10 +64,59 @@ export async function register(c: PoolClient, a: Actor, fingerprintShort: string
   return { deviceToken, device, policyVersion: p.version };
 }
 
-export function dayKey(now: Date) { return new Date(+now + 8 * 3600000).toISOString().slice(0, 10); }
-export function nextDue(now: Date, localTime: string) {
-  const slot = new Date(dayKey(now) + "T" + localTime + ":00+08:00");
-  return +slot > +now ? slot : new Date(+slot + 86400000);
+const calendars = new Map<string, Intl.DateTimeFormat>();
+function calendar(timeZone: string) {
+  const cached = calendars.get(timeZone);
+  if (cached) return cached;
+  try {
+    const format = new Intl.DateTimeFormat("en-CA", {
+      timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+      hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit",
+    });
+    calendars.set(timeZone, format);
+    return format;
+  } catch (error) {
+    if (!(error instanceof RangeError) || timeZone === BOT_TIME_ZONE) throw error;
+    return calendar(BOT_TIME_ZONE);
+  }
+}
+
+export function scheduleTimeZone(timeZone: string) {
+  return calendar(timeZone).resolvedOptions().timeZone;
+}
+
+function localStamp(now: Date, timeZone: string) {
+  const parts = Object.fromEntries(calendar(timeZone).formatToParts(now).map(p => [p.type, p.value]));
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}`;
+}
+
+export function dayKey(now: Date, timeZone: string = BOT_TIME_ZONE) {
+  return localStamp(now, timeZone).slice(0, 10);
+}
+export function shiftDay(key: string, days: number) {
+  const day = new Date(key + "T00:00:00Z");
+  day.setUTCDate(day.getUTCDate() + days);
+  return day.toISOString().slice(0, 10);
+}
+
+function localSlot(day: string, localTime: string, timeZone: string) {
+  const target = Date.parse(day + "T" + localTime + ":00Z");
+  const candidate = (sample: number) => {
+    const offset = Date.parse(localStamp(new Date(sample), timeZone) + "Z") - sample;
+    return new Date(target - offset);
+  };
+  // Use the first occurrence on a fall-back day. A missing spring hour shifts forward by the gap.
+  const early = candidate(target - 86400000);
+  const stamp = day + "T" + localTime + ":00";
+  if (localStamp(early, timeZone) === stamp) return early;
+  const late = candidate(target + 86400000);
+  return localStamp(late, timeZone) === stamp ? late : early;
+}
+
+export function nextDue(now: Date, localTime: string, timeZone: string = BOT_TIME_ZONE) {
+  const today = dayKey(now, timeZone);
+  const slot = localSlot(today, localTime, timeZone);
+  return +slot > +now ? slot : localSlot(shiftDay(today, 1), localTime, timeZone);
 }
 async function cancelObsolete(c: PoolClient, a: Actor) {
   await c.query(`UPDATE bot_runs SET state='cancelled',terminal_reason='policy_changed',completed_at=clock_timestamp(),
@@ -103,16 +153,18 @@ export async function savePolicy(c: PoolClient, a: Actor, patch: Partial<BotPoli
     }
     approved = kept;
   }
-  const expands = patch.enabled && !p.enabled || patch.attachmentMode === "authorized" && p.attachmentMode === "off" ||
+  const enableSchedule = patch.enabled && !p.enabled && !standaloneMode();
+  const expands = enableSchedule || patch.attachmentMode === "authorized" && p.attachmentMode === "off" ||
     Boolean(requested && approved.some(v => !p.approvedAccounts.some(old => v.accountId === old.accountId && old.aclEpoch === v.aclEpoch))) ||
     patch.dailyCap !== undefined && patch.dailyCap > p.dailyCap;
   if (expands && (!a.device || !patch.desktopConfirmed)) forbidden();
-  if (!a.device && patch.localTime !== undefined && patch.localTime !== p.localTime) forbidden();
+  if (!standaloneMode() && !a.device && patch.localTime !== undefined && patch.localTime !== p.localTime) forbidden();
   const enabled = patch.enabled ?? p.enabled, localTime = patch.localTime ?? p.localTime;
   const devices = p.allowedDevices.filter(d => d.deviceId !== patch.revokeDeviceId);
   if (patch.revokeDeviceId && devices.length === p.allowedDevices.length) missing();
   const now = (await c.query("SELECT clock_timestamp() AS t")).rows[0].t;
-  const due = !enabled ? null : !p.enabled || p.localTime !== localTime ? nextDue(now, localTime) : p.nextDueAt;
+  const due = !enabled ? null : !p.enabled || !p.nextDueAt || p.localTime !== localTime
+    ? nextDue(now, localTime, p.timeZone) : p.nextDueAt;
   const result = await c.query<Policy>(`UPDATE bot_policies SET enabled=$3,local_time=$4,next_due_at=$5,approved_accounts=$6,
     attachment_mode=$7,allowed_devices=$8,daily_cap=$9,version=version+1,updated_at=now()
     WHERE ${owned} AND kind='crm_daily' AND version=$10 RETURNING ${policyFields}`, [...ownerKey(a), enabled, localTime, due,
@@ -139,7 +191,7 @@ export async function expirePrefills(c: PoolClient, a: Actor) {
 
 export async function catchUp(c: PoolClient, a: Actor, p: Policy, now: Date = new Date()) {
   await expirePrefills(c, a);
-  const today = dayKey(now);
+  const today = dayKey(now, p.timeZone);
   await c.query(`UPDATE bot_runs SET state='expired',terminal_reason='missed_slot',completed_at=$3,updated_at=$3,
     lease_hash=NULL,lease_until=NULL,session_binding=NULL WHERE ${owned} AND trigger='scheduled'
     AND slot_key<$4 AND state IN ('waiting_device','retry_wait','leased')`, [...ownerKey(a), now, "daily/" + today]);
@@ -156,19 +208,20 @@ export async function catchUp(c: PoolClient, a: Actor, p: Policy, now: Date = ne
   await failInactive(c, a);
   if (!p.enabled || !p.nextDueAt || +p.nextDueAt > +now) return;
   const due = p.nextDueAt;
-  const yesterday = new Date(+now - 86400000);
-  const slots = dayKey(due) < dayKey(yesterday)
-    ? [new Date(dayKey(yesterday) + "T" + p.localTime + ":00+08:00")] : [due];
-  const current = new Date(today + "T" + p.localTime + ":00+08:00");
-  if (dayKey(due) !== today && +current <= +now) slots.push(current);
+  const yesterday = shiftDay(today, -1);
+  const dueDay = dayKey(due, p.timeZone);
+  const slots = [dueDay < yesterday ? localSlot(yesterday, p.localTime, p.timeZone) : due];
+  const current = localSlot(today, p.localTime, p.timeZone);
+  if (dueDay !== today && +current <= +now) slots.push(current);
   for (const slot of slots) {
-    const missed = dayKey(slot) !== today;
+    const key = dayKey(slot, p.timeZone);
+    const missed = key !== today;
     await c.query(`INSERT INTO bot_runs(workspace_id,owner_member_id,id,kind,trigger,slot_key,policy_version,
       scheduled_at,state,terminal_reason,completed_at) VALUES($1,$2,$3,'crm_daily','scheduled',$4,$5,$6,$7,$8,$9)
       ON CONFLICT(workspace_id,owner_member_id,kind,slot_key) DO NOTHING`, [...ownerKey(a), randomUUID(),
-      "daily/" + dayKey(slot), p.version, slot, missed ? "expired" : "waiting_device", missed ? "missed_slot" : "", missed ? now : null]);
+      "daily/" + key, p.version, slot, missed ? "expired" : "waiting_device", missed ? "missed_slot" : "", missed ? now : null]);
   }
-  p.nextDueAt = nextDue(now, p.localTime);
+  p.nextDueAt = nextDue(now, p.localTime, p.timeZone);
   await c.query(`UPDATE bot_policies SET next_due_at=$3 WHERE ${owned} AND kind='crm_daily'`, [...ownerKey(a), p.nextDueAt]);
 }
 
@@ -205,10 +258,11 @@ export async function leased(c: PoolClient, a: Actor, id: string, replayDone = f
   guard();
   const p = await policy(c, a);
   const run = (await c.query(`SELECT *,prefill_expires_at>clock_timestamp() AS prefill_valid,lease_until>clock_timestamp() AND ${deadline}>clock_timestamp()
-    AND (trigger='manual' OR slot_key='daily/'||to_char(clock_timestamp() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD')) AS valid
+    AS valid,clock_timestamp() AS checked_at
     FROM bot_runs WHERE ${owned} AND id=$3 FOR UPDATE`, [...ownerKey(a), id])).rows[0];
   if (!run) missing();
   prove(p, a);
+  if (run.trigger === "scheduled" && run.slot_key !== "daily/" + dayKey(run.checked_at, p.timeZone)) conflict();
   const done = replayDone && run.last_step_receipt?.done && ["completed","skipped_no_change","needs_review"].includes(run.state);
   if ((!done && run.state !== "leased") || !run.valid || run.policy_version !== p.version || run.lease_generation !== a.generation ||
       run.holder_device !== a.device || run.session_binding !== a.session || !matches(run.lease_hash, a.lease)) conflict();

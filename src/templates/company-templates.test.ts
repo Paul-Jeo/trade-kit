@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {seed} from '../domain.ts';
+import {seed} from '../seed.fixture.ts';
 import {newCompany, saveCompany, upgradeCompanies, upgradeCompanyWorkspace} from '../companies.ts';
 import {companyTemplateProblems, companyTemplatesFor, copyCompanyTemplate, defaultCompanyTemplate, newCompanyTemplate, presetCompanyTemplates, renameCompanyTemplate, saveCompanyTemplate, setCompanyTemplateDisabled, setDefaultCompanyTemplate} from '../company-templates.ts';
 import {defaultDocumentSettings, emptyContractDefaults} from '../documents.ts';
@@ -31,7 +31,7 @@ test('company templates can be copied, renamed, made default, disabled and resto
   assert.throws(() => setDefaultCompanyTemplate(data, owner, original.id), /可用/);
   data = setCompanyTemplateDisabled(data, original, false);
   assert.equal(data.companyTemplates!.find(t => t.id === original.id)!.disabled, false);
-  assert.deepEqual(companyTemplateProblems({...renamed, language: 'en'}), ['东明经典版式只有中文和越南文']);
+  assert.deepEqual(companyTemplateProblems({...renamed, language: 'en'}), ['经典双栏版式只有中文和越南文']);
 });
 
 test('template upgrade keeps original company data and orders, copies contract defaults, and is idempotent', () => {

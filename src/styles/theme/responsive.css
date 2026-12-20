@@ -49,7 +49,7 @@
   .app-sidebar,
   .app-sidebar.is-collapsed {
     position: fixed;
-    top: 0;
+    top: var(--desktop-titlebar-height, 0px);
     left: 0;
     bottom: 0;
     width: min(272px, 86vw);
@@ -107,7 +107,7 @@
   .sidebar-scrim {
     display: block;
     position: fixed;
-    inset: 0;
+    inset: var(--desktop-titlebar-height, 0px) 0 0 0;
     z-index: 29;
     background: var(--scrim);
     animation: calmFadeIn var(--t-base) var(--e-in) both;

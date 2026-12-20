@@ -10,7 +10,8 @@ import type { ChatOrderSummary, ChatThread } from "../../src/chat-types.ts";
 import { upgradeCompanyWorkspace } from "../../src/companies.ts";
 import { create, pickIntoOrder } from "../../src/customers.ts";
 import { createOrder, documentView, orderProduct } from "../../src/documents.ts";
-import { initialWorkspace, money, totals, type Data } from "../../src/domain.ts";
+import {money, totals, type Data} from "../../src/domain.ts";
+import {seed} from "../../src/seed.fixture.ts";
 
 async function listen(server: Server) {
   server.listen(0, "127.0.0.1");
@@ -157,7 +158,7 @@ test("chat customer context and suggestions use an isolated database and offline
       assert.equal(prompts.length, 0);
     });
 
-    const original = upgradeCompanyWorkspace(initialWorkspace());
+    const original = upgradeCompanyWorkspace({...seed(), quotes: []});
     await store.save(0, validateData(original));
     await t.test("member creation only appends and links, concurrent duplicate requests serialize", async () => {
       await chat(quick(threadId), a, { ...input, currency: "XYZ" }, 400);
@@ -202,7 +203,7 @@ test("chat customer context and suggestions use an isolated database and offline
       id: "g" + i, scope: "term", source: "词" + i + "号", text: "term" + i, language: "en",
       revision: 1, history: [], updated: "2026-09-03", origin: "manual",
     }));
-    data.glossary.unshift({ ...data.glossary[0], id: "private", scope: "customer", customerId: candidate.id, text: "secret" },
+    data.glossary.unshift({ ...data.glossary[0], id: "private", scope: "customer", customerId: candidate.id, text: "secret0" },
       { ...data.glossary[0], id: "wrong", language: "vi" });
     await store.save(saved.revision, validateData(data));
     const patched = data.quotes[2];
@@ -265,7 +266,7 @@ test("chat customer context and suggestions use an isolated database and offline
 
     const userIntent = "intent-injection " + matchingTerms.map(item => item.source).join(" ");
     await t.test("only bounded user JSON reaches the proxy, exact options and actor persist without sending", async () => {
-      const { suggestion } = await chat("suggest", a, { threadId, userIntent });
+      const { suggestion } = await chat("suggest", a, { threadId, userIntent, targetLang: "en" });
       assert.equal(suggestion.targetLang, "en");
       assert.equal(suggestion.provider, "qwen");
       assert.equal(suggestion.adoptedIndex, null);
@@ -473,7 +474,7 @@ test("chat customer context and suggestions use an isolated database and offline
     await t.test("AI header inference sees at most ten rows and cannot supply prices", async () => {
       const preview = async (header: string, useAiDistill: boolean) => {
         const textContent = [header, ...Array.from({ length: 14 }, (_, i) => "Model" + i + "\t" + (i + 10))].join("\n");
-        const res = await request("kb/imports/preview", a, { companyId: "tables", useAiDistill,
+        const res = await request("kb/imports/preview", admin, { companyId: "tables", useAiDistill,
           files: [{ relativePath: "cost.tsv", filename: "cost.tsv", textContent, sizeBytes: textContent.length }] });
         assert.equal(res.status, 200);
         return (await res.json()).run;
@@ -582,5 +583,14 @@ test("chat customer context and suggestions use an isolated database and offline
     });
   } finally {
     await app.close();
+  }
+});
+
+test("a tentative English detection defers to an explicit customer language", async () => {
+  const {suggestionLanguage} = await import("./suggest.ts");
+  for (const language of ["es", "fr", "de"]) {
+    assert.equal(suggestionLanguage("en", language), language);
+    assert.equal(suggestionLanguage("und", language), language);
+    assert.equal(suggestionLanguage(language, "en"), language);
   }
 });

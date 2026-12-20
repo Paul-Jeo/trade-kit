@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import type { KbAsset, KbEntry } from "../../../src/kb-types.ts";
 import {
@@ -9,6 +12,7 @@ import {
   getDeepCard,
   INLINE_FACTS_BUDGET_TOKENS,
   loadSkillBaseplate,
+  resetSkillBaseplateCache,
   postCheckReplyText,
   PREFIX_BUDGET_TOKENS,
   selectDeepCards,
@@ -43,20 +47,54 @@ function makeAsset(overrides: Partial<KbAsset> & { id: string; filename: string;
   };
 }
 
-test("universal skill baseplate loads all 57 deep cards with zero solar/Meta hardcoding leaks", () => {
+test("universal skill baseplate loads five starter cards with zero solar/Meta hardcoding leaks", () => {
   const skill = loadSkillBaseplate();
   assert.equal(skill.version, SKILL_VERSION);
-  assert.equal(skill.deepCards.length, 57);
+  assert.deepEqual(skill.deepCards.map(card => card.id), ["C01-03", "C01-04", "C04-01", "C04-02", "C06-02"]);
   assert.equal(CORE_STRATEGY_COUNT, 12);
   assert.ok(getDeepCard("C01-04")?.title.length);
-  assert.ok(getDeepCard("C04-02")?.body.includes("C04-02"));
-  assert.ok(getDeepCard("C08-06")?.module === "08");
+  assert.equal(getDeepCard("C04-02")?.module, "04");
+  assert.equal(getDeepCard("C08-06"), undefined);
 
   // Ensure common rules and core strategies are fully industry-agnostic (no solar/Meta leaks)
   const universalText = `${skill.commonRules}\n${skill.core12Strategies}`;
   for (const leaked of ["鸿依光伏", "JAM66D45", "590W", "mbs_send", "project.config.json", "Paul Zhou"]) {
     assert.equal(universalText.includes(leaked), false, `unexpected leak: ${leaked}`);
   }
+});
+
+test("optional card packs override starter content and support unmounting", t => {
+  const dir = mkdtempSync(join(tmpdir(), "vela-pack-"));
+  const env = { ...process.env };
+  t.after(() => {
+    process.env = env;
+    resetSkillBaseplateCache();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  process.env.VELA_SKILL_PACK_DIR = dir;
+  resetSkillBaseplateCache();
+  const starter = loadSkillBaseplate();
+  assert.equal(starter.deepCards.length, 5);
+  const card = { ...starter.deepCards[0], id: "C99-01", triggerKeywords: ["sample-trigger"] };
+  const pack = JSON.stringify({ version: "test-pack", cardCount: 1, cards: [card] });
+  writeFileSync(join(dir, "cards.json"), pack);
+  writeFileSync(join(dir, "common-rules.md"), "sample rules");
+  resetSkillBaseplateCache();
+  assert.equal(loadSkillBaseplate().commonRules, "sample rules");
+  assert.equal(loadSkillBaseplate().core12Strategies, starter.core12Strategies);
+  assert.equal(selectDeepCards({ messages: [], userIntent: "sample-trigger" })[0].card.id, card.id);
+  writeFileSync(join(dir, "deep-57-cards.json"), pack.replace("test-pack", "priority"));
+  writeFileSync(join(dir, "core-12-strategies.md"), "sample strategies");
+  resetSkillBaseplateCache();
+  assert.equal(loadSkillBaseplate().version, "priority");
+  assert.equal(loadSkillBaseplate().core12Strategies, "sample strategies");
+  process.env.VELA_SKILL_CARDS_FILE = join(dir, "cards.json");
+  delete process.env.VELA_SKILL_PACK_DIR;
+  resetSkillBaseplateCache();
+  assert.equal(loadSkillBaseplate().version, "test-pack");
+  delete process.env.VELA_SKILL_CARDS_FILE;
+  resetSkillBaseplateCache();
+  assert.deepEqual(loadSkillBaseplate(), starter);
 });
 
 test("selectDeepCards routes inquiry and competitor comparison accurately", () => {

@@ -117,9 +117,11 @@ import {useStore} from '../shared/store-context';
 import {Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {
+  buildBotPriorMessages,
   extractProfileHintEntries,
   formatRelativeBotTime,
   formatShanghaiClockTime,
+  providerSupportsHostMcp,
   resolveActiveDrawerForLayout,
   resolveBotsLayoutMode,
   type BotsDrawerSide,
@@ -421,11 +423,11 @@ function ContextUsageRing({usage}: {usage: BotContextUsageSummary}) {
 }
 
 export function BotsPage() {
-  const {user} = useSession();
-  return <BotsWorkspace key={user.id} userKey={user.id}/>;
+  const {user, standalone} = useSession();
+  return <BotsWorkspace key={user.id} userKey={user.id} standalone={Boolean(standalone)}/>;
 }
 
-function BotsWorkspace({userKey}: {userKey: string}) {
+function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalone?: boolean}) {
   const [generation] = useState(() => sessionGeneration);
   const [cached] = useState(() => botsWorkspaceCache?.userKey === userKey ? botsWorkspaceCache : null);
   const [handled, setHandled] = useState<ReadonlySet<string>>(() => cached?.handled ?? new Set());
@@ -513,7 +515,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
   const [editingAuto, setEditingAuto] = useState<BotAutomation | null>(null);
   const [autoName, setAutoName] = useState('');
   const [autoPrompt, setAutoPrompt] = useState('');
-  const [autoSchedule, setAutoSchedule] = useState<'daily' | 'manual'>('daily');
+  const [autoSchedule, setAutoSchedule] = useState<'daily' | 'manual'>('manual');
   const [autoTime, setAutoTime] = useState('12:00');
   const [autoEnabled, setAutoEnabled] = useState(true);
   const [savingAuto, setSavingAuto] = useState(false);
@@ -1312,6 +1314,8 @@ function BotsWorkspace({userKey}: {userKey: string}) {
         ? (bot.thinkingEnabled ?? modelCap.defaultThinkingEnabled ?? true)
         : null;
 
+    const priorMessages = buildBotPriorMessages(chatMsgs, 16);
+
     setRunningChatId(chat.id);
     setRunningRunId(null);
     setRunningStatus(`正在调用 ${PROVIDER_META[provider].name}…`);
@@ -1331,7 +1335,8 @@ function BotsWorkspace({userKey}: {userKey: string}) {
         permissionMode: bot.permissionMode ?? 'default',
         ...(attachments.length > 0 ? {attachments: [...attachments]} : {}),
         ...(unreadPreamble ? {unreadAutomationPreamble: unreadPreamble} : {}),
-        enabledMcpIds: bot.enabledMcpIds,
+        ...(priorMessages.length > 0 ? {priorMessages} : {}),
+        enabledMcpIds: providerSupportsHostMcp(provider) ? bot.enabledMcpIds : [],
       });
 
       if (result.usage && result.usage.inputTokens > 0) {
@@ -1423,11 +1428,13 @@ function BotsWorkspace({userKey}: {userKey: string}) {
   };
 
   // Automation modal & actions
+  const isCustomPromptAuto = !editingAuto || editingAuto.kind === 'custom_prompt';
+
   const openNewAutomationModal = () => {
     setEditingAuto(null);
     setAutoName('');
     setAutoPrompt('');
-    setAutoSchedule('daily');
+    setAutoSchedule('manual');
     setAutoTime('12:00');
     setAutoEnabled(true);
     setAutoModalOpen(true);
@@ -1438,22 +1445,58 @@ function BotsWorkspace({userKey}: {userKey: string}) {
     setEditingAuto(auto);
     setAutoName(auto.name);
     setAutoPrompt(auto.prompt);
-    setAutoSchedule(auto.scheduleKind);
+    setAutoSchedule(auto.kind === 'custom_prompt' ? 'manual' : auto.scheduleKind);
     setAutoTime(auto.localTime || '12:00');
     setAutoEnabled(auto.enabled);
     setAutoModalOpen(true);
+  };
+
+  const syncCrmPolicyWithDeviceIfNeeded = async (
+    nextSchedule: 'daily' | 'manual',
+    nextEnabled: boolean,
+    nextTime: string,
+  ): Promise<boolean> => {
+    const targetEnabled = nextSchedule === 'daily' && nextEnabled;
+    const currentMe = me ?? (await fetchBotMe());
+    const enabling = targetEnabled && !currentMe.policy.enabled;
+    const timeChanged = nextTime !== currentMe.policy.localTime;
+    if (standalone || (!enabling && !timeChanged)) return true;
+    if (!desktopReady) {
+      setActionError('开启每日定时或修改执行时间需在电脑桌面端完成确认。');
+      return false;
+    }
+    const res = await botDesktopClient.savePolicyWithDevice({
+      kind: 'crm_daily',
+      expectedVersion: currentMe.policy.version,
+      enabled: targetEnabled,
+      localTime: nextTime,
+      ...(enabling ? {desktopConfirmed: true} : {}),
+    });
+    if (!res.ok) {
+      setActionError(res.error || '未能保存设备定时授权，请重试。');
+      return false;
+    }
+    const refreshed = await fetchBotMe();
+    setMe(refreshed);
+    dispatchBotsInvalidate('bot-crm-policy');
+    return true;
   };
 
   const handleSaveAutomation = async () => {
     if (!activeBot || !autoName.trim() || savingAuto) return;
     setSavingAuto(true);
     setActionError('');
+    const effectiveSchedule = isCustomPromptAuto ? 'manual' : autoSchedule;
     try {
       if (editingAuto) {
+        if (editingAuto.kind === 'crm_daily') {
+          const ok = await syncCrmPolicyWithDeviceIfNeeded(effectiveSchedule, autoEnabled, autoTime);
+          if (!ok) return;
+        }
         const updated = await updateBotAutomation(editingAuto.id, {
           name: autoName.trim(),
           prompt: autoPrompt.trim(),
-          scheduleKind: autoSchedule,
+          scheduleKind: effectiveSchedule,
           localTime: autoTime,
           enabled: autoEnabled,
         });
@@ -1463,7 +1506,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
           name: autoName.trim(),
           prompt: autoPrompt.trim(),
           kind: 'custom_prompt',
-          scheduleKind: autoSchedule,
+          scheduleKind: 'manual',
           localTime: autoTime,
           enabled: autoEnabled,
         });
@@ -1483,6 +1526,10 @@ function BotsWorkspace({userKey}: {userKey: string}) {
     try {
       await deleteBotAutomation(auto.id);
       setAutomations(prev => prev.filter(a => a.id !== auto.id));
+      if (auto.kind === 'crm_daily') {
+        fetchBotMe().then(setMe).catch(() => {});
+        dispatchBotsInvalidate('bot-crm-policy');
+      }
       setAutoModalOpen(false);
     } catch (err) {
       setActionError(readableError(err instanceof Error ? err.message : '', '删除自动化失败，请重试。'));
@@ -1493,9 +1540,22 @@ function BotsWorkspace({userKey}: {userKey: string}) {
 
   const handleToggleAutomationEnabled = async (auto: BotAutomation) => {
     setAutoMenuId(null);
+    setActionError('');
     try {
-      const updated = await updateBotAutomation(auto.id, {enabled: !auto.enabled});
+      const nextEnabled = !auto.enabled;
+      const nextSchedule = auto.kind === 'crm_daily' && nextEnabled ? 'daily' : auto.scheduleKind;
+      if (auto.kind === 'crm_daily') {
+        const ok = await syncCrmPolicyWithDeviceIfNeeded(nextSchedule, nextEnabled, auto.localTime);
+        if (!ok) return;
+      }
+      const updated = await updateBotAutomation(auto.id, {
+        ...(auto.kind === 'crm_daily' && nextEnabled ? {scheduleKind: 'daily'} : {}),
+        enabled: nextEnabled,
+      });
       setAutomations(prev => prev.map(a => (a.id === updated.id ? updated : a)));
+      if (auto.kind === 'crm_daily') {
+        fetchBotMe().then(setMe).catch(() => {});
+      }
     } catch (err) {
       setActionError(readableError(err instanceof Error ? err.message : '', '更新自动化状态失败'));
     }
@@ -1625,7 +1685,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
           effort: resolvedEffort,
           thinkingEnabled: resolvedThinking,
           permissionMode: activeBot.permissionMode ?? 'default',
-          enabledMcpIds: activeBot.enabledMcpIds,
+          enabledMcpIds: providerSupportsHostMcp(provider) ? activeBot.enabledMcpIds : [],
         });
         outcome = res.ok ? 'finished' : 'failed';
         resultText = res.ok
@@ -3242,15 +3302,15 @@ function BotsWorkspace({userKey}: {userKey: string}) {
               <label className="form-field">
                 <span>触发方式</span>
                 <select
-                  value={autoSchedule}
+                  value={isCustomPromptAuto ? 'manual' : autoSchedule}
                   onChange={e => setAutoSchedule(e.target.value === 'manual' ? 'manual' : 'daily')}
                 >
-                  <option value="daily">每天定时</option>
+                  {!isCustomPromptAuto && <option value="daily">每天定时</option>}
                   <option value="manual">仅手动运行</option>
                 </select>
               </label>
 
-              {autoSchedule === 'daily' && (
+              {!isCustomPromptAuto && autoSchedule === 'daily' && (
                 <label className="form-field">
                   <span>执行时间</span>
                   <input

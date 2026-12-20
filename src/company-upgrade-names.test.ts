@@ -2,7 +2,8 @@
 // blocks saving every company.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {seed, type Data} from './domain.ts';
+import {type Data} from './domain.ts';
+import {seed} from './seed.fixture.ts';
 import {createOrder, defaultDocumentSettings} from './documents.ts';
 import {companiesOf, newCompany, saveCompany, upgradeCompanies, updateCompany} from './companies.ts';
 import {validateData} from '../server/validation.ts';
@@ -28,11 +29,11 @@ test('an unnamed Huawang gets no separate profile; the old data is left as it wa
  assert.deepEqual(upgradeCompanies(upgraded), upgraded);
 });
 
-test('Dongming uses its short name when the old name is empty, even without orders', () => {
+test('the original seller gets a neutral name when the old name is empty, even without orders', () => {
  for (const withOrder of [false, true]) {
   const data = oldData(withOrder);
   data.documentSettings!.profiles.dongming.name = ' ';
-  assert.deepEqual(companiesOf(data).map(c => [c.id, c.name]), [['dongming', '东明']]);
+  assert.deepEqual(companiesOf(data).map(c => [c.id, c.name]), [['dongming', '原卖方']]);
   assert.equal(upgradeCompanies(data).documentSettings!.profiles.dongming.name, ' ');
  }
 });

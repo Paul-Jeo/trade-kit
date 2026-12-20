@@ -4,8 +4,8 @@ import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {currentRenderer, fontFingerprint, python, render, sha256} from '../tests/freeze/helpers.ts';
-import {sealBaselineRenderer, sealPdfCases, sealPdfInput} from './seal-pdf.fixture.ts';
+import {currentRenderer, fontFingerprint, sealBaselineRenderer, pdfText, python, render, sha256} from '../tests/freeze/helpers.ts';
+import {sealPdfCases, sealPdfInput} from './seal-pdf.fixture.ts';
 
 const recorded = JSON.parse(readFileSync(new URL('./seal-pdf-baseline.json', import.meta.url), 'utf8'));
 test('unstamped PDF bytes match the historical layout for every supported document and language', () => {
@@ -24,7 +24,11 @@ test('unstamped PDF bytes match the historical layout for every supported docume
       const baseline = render(before, input, dir, c.key + '-baseline');
       const current = render(currentRenderer, input, dir, c.key);
       if (recordedEnvironment) assert.equal(sha256(baseline), recorded.cases[c.key], c.key);
-      if (c.view === 'quotation' && (c.layout === 'formal' || c.layout === 'paramSheet')) {
+      if (c.view === 'contract' && c.language === 'vi') {
+        const text = pdfText(join(dir, c.key, 'quote.pdf')).join('').replace(/\s/g, '');
+        for (const label of ['货物购销合同', 'HỢPĐỒNGMUABÁNHÀNGHÓA', 'CONTRACT-SEAL-QA', 'ExampleBuyer'])
+          assert.ok(text.includes(label), c.key + ' missing ' + label);
+      } else if (c.view === 'quotation' && (c.layout === 'formal' || c.layout === 'paramSheet')) {
         const withSeller = render(sellerPanel, input, dir, c.key + '-seller');
         assert.ok(current.equals(withSeller), `${c.key}: seller panel changed`);
         const contact = {...input, company: {...input.company, partner: 'Local contact'}};

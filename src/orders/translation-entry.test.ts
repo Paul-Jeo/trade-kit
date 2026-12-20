@@ -3,7 +3,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {seed} from '../domain.ts';
+import {seed} from '../seed.fixture.ts';
 import {createOrder} from '../documents.ts';
 import {clearSavedDraft, generateTranslation, readTranslation} from '../shared/translation-client.ts';
 

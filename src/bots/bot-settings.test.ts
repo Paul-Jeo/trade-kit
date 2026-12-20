@@ -647,13 +647,14 @@ test('bot-desktop-client manages multi-provider accounts, degrades on Web, and c
 
 test('BotSettingsView adheres strictly to Orca wording without fabricated depth labels or decorative Emoji', () => {
   const settingsViewSource = readFileSync(join(process.cwd(), 'src/bots/BotSettingsView.tsx'), 'utf8');
-  for (const forbidden of ['推理深度', '轻量快档', '均衡中档', '深度高档']) {
+  for (const forbidden of ['推理深度', '轻量快档', '均衡中档', '深度高档', '开启巡视', '静音通知', '自动化完成时提醒']) {
     assert.equal(
       settingsViewSource.includes(forbidden),
       false,
       `BotSettingsView.tsx must not contain forbidden copy: ${forbidden}`,
     );
   }
+  assert.ok(settingsViewSource.includes('当前所选提供商暂不支持挂载本机 MCP 工具'));
   const emojiRegex = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
   assert.equal(emojiRegex.test(settingsViewSource), false, 'BotSettingsView.tsx must contain zero emoji');
 });

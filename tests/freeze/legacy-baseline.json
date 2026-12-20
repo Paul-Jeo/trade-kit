@@ -1,38 +1,28 @@
 {
- "commit": "9f87b6c146076c7b6bbba86ac21db89a845efaa7",
- "fonts": "1cc536078dffcd4a0213338de477c2bdd95d0bce2219146f53e424f34f6c556a",
  "cases": {
   "dongming-single/zh": {
-   "input": "4f40c65151ea25bc17112202e2b52eeb81b3cd538a93e49bd22660d702a295c5",
-   "pdf": "fab37ce47ef72c6d7641cdddf1b8a34b367758b8983706d63548bb8770bc7191"
+   "input": "00a1950ecbc5929ae6679a40a03691ba69bac60c4d5b94e38278173281af4ad0"
   },
   "dongming-single/vi": {
-   "input": "486b5fee0e0d481210bc455b53b6a9154dff2f7432b966d5f1f54067b2dbbc84",
-   "pdf": "850831e4e620879a59832d028ef241393913abf3db6482c0b70c3fc0dc18d9db"
+   "input": "5c28c012c1ef709408a1c466e45c03bb7e882f2283c5a360cab65c29cb837c52"
   },
   "dongming-multi/zh": {
-   "input": "02b6a814db528ab2e479995b7931227d10e898906a27f30bc93962532ffeb177",
-   "pdf": "b9c7c5ffed4fb1a941aa216337d9f0a25fc383c0fc18c929f4eb0b0a219df10b"
+   "input": "bb56730da9c7f9198e92a600aa783ff7819dd71cf41ed14e79225763ccc947eb"
   },
   "dongming-multi/vi": {
-   "input": "9f4b8ed375fccf172fdbc4175f33b0b1a8dea862142972faf91f7720bfe46bd7",
-   "pdf": "7392ee761919bddc5b4c9bff0cd5f100900abf1c2bc58d6949dda9b4fa24e89e"
+   "input": "d9372ce8fa436d855d4fa734a528cc723e949d1fef90d68135a210d412534b61"
   },
   "standard-eur/zh": {
-   "input": "5c62acad96c41607e99fbf2f3847dcc43540cbab2fde22e8210e8b2f8fdf0b51",
-   "pdf": "3f8ca424d2b301e9fba0ecaf8da1ced07cf6d04faf8dde4577016d5e75c991a2"
+   "input": "ad9c07c4073fe7e8899067a855eacb00590b02b27ea47b13c32528cbc2602ce4"
   },
   "standard-eur/vi": {
-   "input": "1639915d66796d13a5f8c92aea2f054573a82524713f0374eb54948dceb823b2",
-   "pdf": "816514af9b3bf341b313d92840beaa23b648846c76314105aadedcfebd5af43c"
+   "input": "00ed49f0355fdd642200209dbd5c3d66e963adf579198f11744f8625626abeda"
   },
   "landscape-unit/zh": {
-   "input": "b64ec867e1ea0de16926dd74b1d394fa0cace85b17f21f32511ef5db84b194c6",
-   "pdf": "ed31c58ade2c940d9c10636e14d0e60deaced8a3622a1eabb9b834295984259a"
+   "input": "e251f7f5a9cd7c5bbb682554957267bc458c53e211385196e30fac6e075182a7"
   },
   "landscape-unit/vi": {
-   "input": "4293f9b832101c43eb7da3cb9bcc91e76f624ea28a12a5d573631ffe60ccc792",
-   "pdf": "23e896e695b5d1078d5009b229362078f1eaf62dd432b31568f38c6c7b7a0658"
+   "input": "ac14b272b0fe2a4528be77115a46d7731e822173fd63f68fb636c0647fc9f8c1"
   }
  }
 }

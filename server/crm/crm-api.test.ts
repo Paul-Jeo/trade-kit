@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -7,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { initialWorkspace } from "../../src/domain.ts";
+import { newCompany, saveCompany, upgradeCompanyWorkspace } from "../../src/companies.ts";
 import { create, pickIntoOrder } from "../../src/customers.ts";
 import { createOrder } from "../../src/documents.ts";
 import type { CrmSnapshot, CrmTimeline } from "../../src/shared/crm-client.ts";
@@ -22,7 +24,9 @@ async function unusedPort() {
 
 test("CRM sidecar with isolated PostgreSQL and HTTP sessions", async t => {
   const root = await mkdtemp(join(tmpdir(), "trade-kit-crm-"));
-  const bin = process.env.QUOTE_PG_BIN || "/opt/homebrew/opt/postgresql@17/bin";
+  const bin = process.env.QUOTE_PG_BIN || [
+    "/opt/homebrew/opt/postgresql@17/bin", "/usr/local/opt/postgresql@17/bin", "C:/Program Files/PostgreSQL/17/bin",
+  ].find(dir => existsSync(join(dir, process.platform === "win32" ? "initdb.exe" : "initdb"))) || "";
   const cluster = join(root, "cluster");
   const port = await unusedPort();
   const env = { ...process.env };
@@ -69,14 +73,16 @@ test("CRM sidecar with isolated PostgreSQL and HTTP sessions", async t => {
     const { cookie: admin, id: adminId } = await login("admin");
     const { cookie: member, id: memberId } = await login("member", admin);
     assert.equal((await expect(200, "/crm/snapshot", admin)).migrated, true);
-    const data = initialWorkspace();
+    const data = saveCompany(upgradeCompanyWorkspace(initialWorkspace()), {
+      ...newCompany(), id: "company-main", name: "示例贸易有限公司",
+    });
     const customer = create({ name: "Buyer", address: "", phone: "", contact: "", email: "", registration: "", note: "",
       crm: { tier: "C", volume: "小单", brands: "样品, 特殊" } });
     const id = customer.id;
     data.customers = [customer, { ...customer, id: "other", name: "Other", disabled: true }];
     data.crmLogs = [{ id: "log", customerId: id, customerName: customer.name, time: "昨天", channel: "邮件",
       actionType: "跟进", summary: "报价", detail: "", owner: "李" }];
-    const order = pickIntoOrder(createOrder(data.templates[0], data), customer).order;
+    const order = pickIntoOrder(createOrder(data.templates[0], data, "company-main"), customer).order;
     data.quotes.push(order);
     await expect(200, "/state", admin, { baseRevision: 0, data }, "PUT");
     const snapshot = (cookie = admin, query = ""): Promise<CrmSnapshot> => expect(200, "/crm/snapshot" + query, cookie);

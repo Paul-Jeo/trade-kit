@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import {join, basename} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {upgradeCompanyWorkspace} from '../../src/companies.ts';
+import {newCompany, saveCompany, upgradeCompanyWorkspace} from '../../src/companies.ts';
 import {createOrder} from '../../src/documents.ts';
 import {initialWorkspace} from '../../src/domain.ts';
 import {launchBrowser} from '../runtime.ts';
 
 // Serve the built UI in memory and intercept every request, including PDF and translation jobs.
 export async function checkPreview(quoteOnly, check) {
-  const data = upgradeCompanyWorkspace(initialWorkspace());
+  const data = saveCompany(upgradeCompanyWorkspace(initialWorkspace()), {
+    ...newCompany(), id: 'company-qa', name: '示例外贸有限公司', address: '示例市商务路 1 号', language: 'zh',
+  });
   const company = data.companies[0];
   for (const template of data.companyTemplates) template.language = 'zh';
   const order = createOrder(data.templates[0], data, company.id);
@@ -32,7 +34,7 @@ export async function checkPreview(quoteOnly, check) {
       const json = value => route.fulfill({json: value});
       if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
       if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
-      if (pathname === '/favicon.ico') return route.fulfill({status: 204});
+      if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
       if (pathname === '/api/session') return json({openAccess: true, user: {id: 'test', role: 'admin', name: 'QA'}});
       if (pathname === '/api/state' && req.method() === 'GET') return json(state);
       if (pathname === '/api/quotes/preview-order' && req.method() === 'PATCH') {

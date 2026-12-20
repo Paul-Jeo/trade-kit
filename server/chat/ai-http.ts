@@ -18,7 +18,7 @@ type PostOptions = {
   proxyUrl?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
-  attempt?: () => void;
+  attempt?: () => void | Promise<void>;
 };
 type Result = { status: number; body: string };
 class Unavailable extends ApiError {
@@ -111,7 +111,8 @@ export async function postJsonThroughProxy(url: string, options: PostOptions): P
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   try {
     signal.throwIfAborted();
-    options.attempt?.();
+    await options.attempt?.();
+    signal.throwIfAborted();
     const target = endpoint(url);
     const loopback = /^(?:localhost\.?|127\.\d+\.\d+\.\d+|\[::1\])$/.test(target.hostname);
     const headers = Object.fromEntries(Object.entries(options.headers)
@@ -125,9 +126,9 @@ export async function postJsonThroughProxy(url: string, options: PostOptions): P
     const send = (fresh: boolean) => post(target.protocol === "https:"
       ? https.request(target, { ...request, agent: fresh ? false : httpsAgent })
       : http.request(target, { ...request, agent: fresh ? false : httpAgent }), options.body);
-    const response = await send(false).catch(error => {
+    const response = await send(false).catch(async error => {
       if (signal.aborted || !(socketErrors.has(error.code) || /socket hang up/i.test(error.message))) throw error;
-      options.attempt?.();
+      await options.attempt?.();
       return send(true);
     });
     return { status: response.statusCode!, body: await readBody(response) };
@@ -180,12 +181,13 @@ function result<T>(response: Result, provider: Provider, startedAt: number,
   }
 }
 
-async function openAI(config: OpenAIConfig, model: string, body: object, signal: AbortSignal, attempt: () => void) {
-  const id = JSON.stringify([config.base, model]);
-  const send = (thinking?: boolean) => postJsonThroughProxy(config.base + "/chat/completions", {
-    headers: { "content-type": "application/json", authorization: "Bearer " + config.key },
-    body: JSON.stringify({ model, ...body, enable_thinking: thinking }),
-    proxyUrl: config.proxyUrl, signal, attempt,
+export async function postChatCompletion(config: {baseUrl: string; apiKey: string; model: string; proxyUrl?: string},
+  body: object, options: Pick<PostOptions, "signal" | "timeoutMs" | "attempt"> = {}) {
+  const id = JSON.stringify([config.baseUrl, config.model]);
+  const send = (thinking?: boolean) => postJsonThroughProxy(config.baseUrl + "/chat/completions", {
+    headers: { "content-type": "application/json", authorization: "Bearer " + config.apiKey },
+    body: JSON.stringify({ model: config.model, ...body, enable_thinking: thinking }),
+    proxyUrl: config.proxyUrl, ...options,
   });
   if (modelsWithoutEnableThinking.has(id)) return send();
   const response = await send(false);
@@ -230,9 +232,9 @@ async function generateReply<T>({ systemPrompt, userPayload,
   const user = JSON.stringify(userPayload);
   const plain = translation?.plain;
   const model = translation ? config.model : config.suggestModel;
-  const response = await openAI(config, model, {
+  const response = await postChatCompletion({baseUrl: config.base, apiKey: config.key, model, proxyUrl: config.proxyUrl}, {
     messages: [{ role: "system", content: plain?.prompt ?? systemPrompt }, { role: "user", content: user }],
     response_format: plain ? undefined : { type: "json_object" },
-  }, signal, attempt);
+  }, {signal, attempt});
   return result(response, /^qwen/i.test(model) ? "qwen" : "openai", startedAt, decode, plain?.fromText);
 }

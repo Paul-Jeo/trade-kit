@@ -1,0 +1,40 @@
+appId: com.vela.desktop
+productName: Vela
+directories:
+  app: dist-app
+  output: release
+  buildResources: assets
+asar: false
+npmRebuild: false
+artifactName: '${productName}-${version}-${os}-${arch}.${ext}'
+files:
+  - '**/*'
+  - '!node_modules/**'
+  - '!**/*.{ttf,ttc,otf,otc,woff,woff2}'
+extraResources:
+  - from: dist-app/node_modules
+    to: app/node_modules
+    filter:
+      - '**/*'
+      - '!@img/sharp-*/**'
+  - from: 'staged/${os}-${arch}/native'
+    to: app/node_modules/@img
+  - from: 'staged/${os}-${arch}/runtime'
+    to: runtime
+    filter:
+      - '**/*'
+      - '!**/*.{ttf,ttc,otf,otc,woff,woff2}'
+win:
+  icon: assets/icon.ico
+  target:
+    - nsis
+nsis:
+  oneClick: true
+  perMachine: false
+  runAfterFinish: false
+mac:
+  icon: assets/icon.png
+  category: public.app-category.business
+  target:
+    - dmg
+    - zip

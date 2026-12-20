@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {seed, type Customer} from '../domain.ts';
+import {type Customer} from '../domain.ts';
+import {seed} from '../seed.fixture.ts';
 import {create as createCustomer} from '../customers.ts';
 import {validateData} from '../../server/validation.ts';
 import {guardCrmNotify, isClientModeActive, setClientModeFlag} from '../shared/presentation-state.ts';
@@ -36,7 +37,7 @@ test('CRM model supports D-tier archive/restore roundtrip, dashboard metrics, fi
     stage: '③ 已报价/方案',
     todoStatus: '🔴 客户刚回·今日必回',
     lastSpeaker: '🔴 客户最后发',
-    owner: '彭鑫宇',
+    owner: '陈经理',
     silentDays: 1,
     cityPort: 'Pasay City',
     volume: '100–450kW 中单',
@@ -87,7 +88,7 @@ test('CRM model supports D-tier archive/restore roundtrip, dashboard metrics, fi
   assert.equal(dash.tierA, 1);
   assert.equal(dash.silentActivate, 1);
   assert.equal(dash.byBrand.find(b => b.label === '晶澳 JA')?.count, 1);
-  assert.equal(dash.byOwner.find(o => o.label === '彭鑫宇')?.mustReply, 1);
+  assert.equal(dash.byOwner.find(o => o.label === '陈经理')?.mustReply, 1);
 
   const mustList = filterCrmCustomers([restored, c2], {
     archived: false, quickFilter: 'must_reply', owner: '', tier: '', query: '',
@@ -104,7 +105,7 @@ test('CRM model supports D-tier archive/restore roundtrip, dashboard metrics, fi
     actionType: '发送报价',
     summary: '发出 JA 715W FOB 报价',
     detail: '280块 $0.082/W',
-    owner: '彭鑫宇',
+    owner: '陈经理',
   })];
   assert.doesNotThrow(() => validateData(data));
 });
@@ -114,7 +115,7 @@ test('editing legacy customers strips pendingSyncFields and localCrmEdited while
     recordId: 'recLegacy01',
     tier: 'B',
     stage: '② 需求摸底',
-    owner: '彭鑫宇',
+    owner: '陈经理',
     cityPort: 'Manila',
     needs: '715W 1MW',
     localCrmEdited: true,
@@ -124,7 +125,7 @@ test('editing legacy customers strips pendingSyncFields and localCrmEdited while
   const patched = patchCustomerCrm(legacy, {stage: '③ 已报价/方案'});
   assert.equal(patched.crm?.stage, '③ 已报价/方案');
   assert.equal(patched.crm?.recordId, 'recLegacy01');
-  assert.equal(patched.crm?.owner, '彭鑫宇');
+  assert.equal(patched.crm?.owner, '陈经理');
   assert.equal(patched.crm?.cityPort, 'Manila');
   assert.equal(patched.crm?.needs, '715W 1MW');
   assert.equal(Object.hasOwn(patched.crm ?? {}, 'pendingSyncFields'), false);
@@ -219,11 +220,11 @@ test('followLatestLog updates untouched summary and preserves manual summary edi
   const untouched = {base, draft: {...base, note: '修改备注'}};
   const synced = followLatestLog(untouched, {
     ...base.crm,
-    latestSummary: '2026/12/15 彭鑫宇（WhatsApp）：已发报价',
+    latestSummary: '2026/12/15 陈经理（WhatsApp）：已发报价',
     lastInteraction: '2026-12-15T08:00:00.000Z',
   });
-  assert.equal(synced.base.crm?.latestSummary, '2026/12/15 彭鑫宇（WhatsApp）：已发报价');
-  assert.equal(synced.draft.crm?.latestSummary, '2026/12/15 彭鑫宇（WhatsApp）：已发报价');
+  assert.equal(synced.base.crm?.latestSummary, '2026/12/15 陈经理（WhatsApp）：已发报价');
+  assert.equal(synced.draft.crm?.latestSummary, '2026/12/15 陈经理（WhatsApp）：已发报价');
   assert.equal(synced.draft.crm?.lastInteraction, '2026-12-15T08:00:00.000Z');
   assert.equal(synced.draft.note, '修改备注');
 
@@ -257,7 +258,7 @@ test('createCrmLog, upsertFollowup, and logsForCustomer handle retries and names
     actionType: '发送报价',
     summary: '首次报价',
     detail: '715W',
-    owner: '彭鑫宇',
+    owner: '陈经理',
   });
   const list1 = upsertFollowup([], log1);
   assert.equal(list1.length, 1);

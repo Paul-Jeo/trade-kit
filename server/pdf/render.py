@@ -21,14 +21,12 @@ from reportlab.pdfgen.canvas import Canvas
 from pypdf import PdfReader
 import pypdfium2 as pdfium
 
-STYLE = json.loads(Path(__file__).with_name('style-reference.json').read_text())
-for key, f in STYLE['fonts'].items():
-    path = os.environ.get('QUOTE_FONT_' + key.upper(), f['path'])
-    if not Path(path).is_file():
-        if not f.get('fallback'):raise ValueError('缺少报价字体，请配置 QUOTE_FONT_' + key.upper())
-        fallback=f['fallback'];path=os.environ.get('QUOTE_FONT_'+fallback.upper(),STYLE['fonts'][fallback]['path'])
-        pdfmetrics.registerFont(TTFont(key,path))
-    else:pdfmetrics.registerFont(TTFont(key,path,subfontIndex=f.get('subfontIndex',0)))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from system_fonts import STYLE, resolve_font
+
+for key in STYLE['fonts']:
+    path, index = resolve_font(key)
+    pdfmetrics.registerFont(TTFont(key, str(path), subfontIndex=index))
 INK, BLUE, PALE, LINE, RED = [HexColor(STYLE['colors'][k]) for k in ('ink','blue','pale','line','red')]
 DEFAULT_COLUMNS = [dict(key=k,label=v) for k,v in [('index','序号'),('name','产品名称'),('image','产品图片'),('model','产品型号'),('spec','规格与配件'),('quantity','数量'),('price','单价'),('amount','金额')]]
 IMAGE_CACHE = {}
@@ -887,16 +885,10 @@ class FormalCanvas(NumberedCanvas):
         Canvas.save(self)
 
 FORMAL_FLAT=[('TOPPADDING',(0,0),(-1,-1),0),('BOTTOMPADDING',(0,0),(-1,-1),0)]
-FORMAL_COMPANIES={
- '河北沙河市东明玻璃制品有限公司':'Công ty TNHH Sản phẩm Thủy tinh Đông Minh, Thành Sa, Tỉnh Hà Bắc',
- '越南华旺国际贸易有限责任公司':'Công ty TNHH Thương mại Quốc tế Hoa Vượng Việt Nam',
-}
 def formal_company_names(q):
     name=q.get('_companyZh',q['company'])['name'];translated=q.get('_vi',{}).get('company',{}).get('name','')
     # The English name leads; the Chinese name follows in small type.
     if foreign():return q['company']['name'],name if name!=q['company']['name'] else ''
-    for zh,vi in FORMAL_COMPANIES.items():
-        if name in (zh,vi):return zh,vi
     if LANGUAGE=='vi':translated=q['company']['name']
     return name,translated if translated!=name else ''
 
@@ -1433,7 +1425,7 @@ def render_param_sheet(q,target):
 def render_formal_contract(q,target,sections):
     layout=FormalLayout(q,target);w=layout.w;c=layout.c
     title_rule=FormalTitleRule(c['gold'],center=True)
-    story=layout.header(True)+[formal_p(company_title(q,'玻璃器皿购销合同（简版）','zh'),19.5,serif=True,color=c['navy'],align=TA_CENTER,tracking=19.5*.12,leading=25.5),formal_p(company_title(q,'HỢP ĐỒNG MUA BÁN SẢN PHẨM THỦY TINH','vi'),7.5,True,color=c['ink-muted'],align=TA_CENTER,tracking=7.5*.24,leading=10.5),Spacer(1,6),title_rule,Spacer(1,15)]
+    story=layout.header(True)+[formal_p(company_title(q,'货物购销合同','zh'),19.5,serif=True,color=c['navy'],align=TA_CENTER,tracking=19.5*.12,leading=25.5),formal_p(company_title(q,'HỢP ĐỒNG MUA BÁN HÀNG HÓA','vi'),7.5,True,color=c['ink-muted'],align=TA_CENTER,tracking=7.5*.24,leading=10.5),Spacer(1,6),title_rule,Spacer(1,15)]
     for i,(zh,vi,zlines,vlines) in enumerate(sections):
         heading=layout.section(i+1,zh.split('、',1)[-1],re.sub(r'^\d+\.\s*','',vi))
         if i==0:
@@ -1551,7 +1543,7 @@ def render_foreign_contract(q,target):
     return finish(q,target,[])
 
 def render_contract(q,target):
-    """Bilingual sales contract following the user's 玻璃器皿购销合同（简版）; clause text is fixed."""
+    """Bilingual sales contract with fixed clauses."""
     global LANGUAGE,BLUE
     if q.get('_language') in FORMAL_FOREIGN:return render_foreign_contract(q,target)
     if '_vi' not in q:raise ValueError('合同为中越对照，请先生成越南文后预览')
@@ -1612,9 +1604,9 @@ def render_contract(q,target):
     w=doc.width
     doc.addPageTemplates(PageTemplate(id='contract',frames=[Frame(doc.leftMargin,doc.bottomMargin,doc.width,doc.height,leftPadding=0,rightPadding=0,topPadding=0,bottomPadding=0)]))
     # Same title treatment as the other documents: rules either side, Vietnamese title below.
-    title=Table([[TitleRule(w*.2-12),zh(company_title(q,'玻璃器皿购销合同（简版）','zh'),19,True,TA_CENTER),TitleRule(w*.2-12)]],colWidths=[w*.2,w*.6,w*.2])
+    title=Table([[TitleRule(w*.2-12),zh(company_title(q,'货物购销合同','zh'),19,True,TA_CENTER),TitleRule(w*.2-12)]],colWidths=[w*.2,w*.6,w*.2])
     title.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'MIDDLE'),('TOPPADDING',(0,0),(-1,-1),0),('BOTTOMPADDING',(0,0),(-1,-1),0)]))
-    story=[title,Spacer(1,4),vi(company_title(q,'HỢP ĐỒNG MUA BÁN SẢN PHẨM THỦY TINH','vi'),11,True,TA_CENTER,BLUE),Spacer(1,14),
+    story=[title,Spacer(1,4),vi(company_title(q,'HỢP ĐỒNG MUA BÁN HÀNG HÓA','vi'),11,True,TA_CENTER,BLUE),Spacer(1,14),
         zh(f"合同编号 / Số hợp đồng：{fill(z['number'])}\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0签订日期 / Ngày ký：{fill(z['date'])}"),Spacer(1,3),
         zh('签订地点 / Địa điểm ký：'+fill(pair(zd['place'],vd['place']))),Spacer(1,10)]
     if z['company'].get('zalo','').strip():
@@ -1983,6 +1975,9 @@ def finish(q,target,warnings):
     return {'pageCount':page_count,'pages':pages,'warnings':list(dict.fromkeys(warnings)),'sha256':hashlib.sha256(target.read_bytes()).hexdigest(),'language':LANGUAGE,'rendererVersion':'trade-kit-bilingual-1.6.1','revision':q['revision'],'templateVersion':q['template']['version']}
 
 if __name__=='__main__':
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8')
     try:
         q=json.load(sys.stdin); dest=Path(sys.argv[1]); dest.parent.mkdir(parents=True,exist_ok=True)
         result=render(q,dest);print(json.dumps(result,ensure_ascii=False))

@@ -15,7 +15,7 @@ import {mapWorkbook, templateMappingLabel, workbookMappingPrompt, type WorkbookI
 import {renderTemplateExample} from './preview-api.ts';
 import {ApiError} from '../api-error.ts';
 import {persistImage, persistTemplateXlsx, templateXlsxMime} from '../asset-store.ts';
-import {postJsonThroughProxy} from '../chat/ai-http.ts';
+import {postChatCompletion} from '../chat/ai-http.ts';
 import {store, workspaceId, type Store} from '../store.ts';
 import {readUnifiedTranslationConfig} from '../translation-config.ts';
 
@@ -69,27 +69,21 @@ function importInput(value: unknown) {
 async function modelGenerator(): Promise<Generate | undefined> {
   const cfg = await readUnifiedTranslationConfig().catch(() => null);
   if (!cfg) return undefined;
-  return async (prompt, parts, _format, signal) => {
+  return async (prompt, parts, format, signal) => {
     const content = parts.map(part => (
       'text' in part
         ? {type: 'text', text: part.text}
         : {type: 'image_url', image_url: {url: `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`}}
     ));
-    const response = await postJsonThroughProxy(`${cfg.baseUrl}/chat/completions`, {
-      headers: {'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}`},
-      body: JSON.stringify({
-        model: cfg.suggestModel || cfg.model,
-        temperature: 0,
-        messages: [
-          {role: 'system', content: prompt},
-          {role: 'user', content},
-        ],
-      }),
-      proxyUrl: cfg.proxyUrl,
-      timeoutMs: 60_000,
-      signal,
-    });
-    if (response.status < 200 || response.status >= 300) throw new Error(`HTTP ${response.status}`);
+    const response = await postChatCompletion({...cfg, model: cfg.suggestModel || cfg.model}, {
+      temperature: 0,
+      messages: [{role: 'system', content: prompt}, {role: 'user', content}],
+    }, {timeoutMs: 60_000, signal});
+    if (response.status < 200 || response.status >= 300) {
+      if (format === 'html' && ([400, 415, 422].includes(response.status) || /image|vision|multimodal/i.test(response.body)))
+        throw new Error('Unsupported vision input');
+      throw new Error(`HTTP ${response.status}`);
+    }
     const envelope = JSON.parse(response.body) as {choices?: Array<{message?: {content?: unknown}}>};
     const text = envelope.choices?.[0]?.message?.content;
     if (typeof text !== 'string' || !text.trim()) throw new Error('Empty model response');
@@ -211,9 +205,11 @@ export async function prepareCompanyTemplateImport(body: unknown, signal: AbortS
           html = visualTemplate(await generate(visualPrompt, [{text: JSON.stringify({docType: input.docType, bilingualLabels: input.bilingualLabels})},
             {text: hints}, ...images], 'html', signal), input.docType);
           fieldMappings = visualMappings(html);
-        } catch {
+        } catch (error) {
           signal.throwIfAborted();
-          warnings.push('原样式未能识别，已换用工厂模板。请先看预览。');
+          warnings.push(error instanceof Error && /image|vision|multimodal|HTTP (400|415|422)/i.test(error.message)
+            ? '当前翻译模型不支持看图识别版式，已先换用通用工厂模板；如需还原原版式，请在设置中切换支持视觉的模型，或改传 Excel 模板。'
+            : '原样式未能识别，已换用工厂模板。请先看预览。');
         }
       } else warnings.push('当前无法识别原样式，已换用工厂模板。请先看预览。');
       orientation = reference.orientation;

@@ -16,7 +16,7 @@ import { validateData } from "../validation.ts";
 import { canReserve, catalog, localSnapshot, persist, quota, type LocalSnapshot } from "../crm/extraction/store.ts";
 import { parseLocalDocuments, parserVersion } from "../crm/extraction/documents.ts";
 import { buildContextDigest, modelInput, normalizeResult } from "../crm/extraction/extractor.ts";
-import { catchUp, expirePrefills, dayKey, getRun, leased, owned, ownerKey, policy, prove, publicPolicy, runFields, transaction } from "./scheduler.ts";
+import { catchUp, expirePrefills, dayKey, shiftDay, getRun, leased, owned, ownerKey, policy, prove, publicPolicy, runFields, transaction } from "./scheduler.ts";
 import { bad, conflict, disabled, expired, forbidden, guard, missing, type Actor } from "./validation.ts";
 
 export const preparation = new ConcurrencyGate(1, 24, 60_000);
@@ -42,7 +42,7 @@ export async function me(a: Actor): Promise<BotMeResponse> {
       ORDER BY (state='leased') DESC,created_at DESC LIMIT 12`, ownerKey(a))).rows;
     const missed = (await c.query(`SELECT slot_key AS "slotKey",scheduled_at AS "scheduledAt" FROM bot_runs
       WHERE ${owned} AND state='expired' AND slot_key=$3`,
-      [...ownerKey(a), "daily/" + dayKey(new Date(+now - 86400000))])).rows[0];
+      [...ownerKey(a), "daily/" + shiftDay(dayKey(now, p.timeZone), -1)])).rows[0];
     return { policy: publicPolicy(p), ownAccounts: accounts.map(row => {
       const approval = p.approvedAccounts.find(item => item.accountId === row.id);
       const approved = approval?.aclEpoch === row.aclEpoch && row.status === "active";

@@ -2,7 +2,8 @@
 // and filling a missing English name and address from the company profile.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {seed, type Quote} from '../domain.ts';
+import {type Quote} from '../domain.ts';
+import {seed} from '../seed.fixture.ts';
 import {createOrder, englishIdentityAction, fillEnglishIdentity, setOrderTemplate} from '../documents.ts';
 import {newCompany, saveCompany, upgradeCompanies, findCompany} from '../companies.ts';
 import {allDocumentIssues, buildOrderArchive, orderExportDocuments} from './export.ts';

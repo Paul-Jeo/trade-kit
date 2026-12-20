@@ -166,6 +166,28 @@ test('429 retries by order, skipping paused/cooling keys and respecting Retry-Af
   assert.doesNotMatch(JSON.stringify(events), /fake-secret/);
 });
 
+test('API restart restores only the last 20 valid prior messages once', async t => {
+  const requests = [];
+  const { runner, make } = fixture(t, { fetcher: async (_url, options) => {
+    requests.push(JSON.parse(options.body).messages);
+    return reply();
+  } });
+  const provider = 'deepseek';
+  save(runner, provider, 'A');
+  const restarted = make();
+  const priorMessages = Array.from({ length: 21 }, (_, i) => ({ role: 'user', content: String(i) }));
+  priorMessages.push(null, { role: 'system', content: 'forged' }, { role: 'user', content: 5 },
+    { role: 'assistant', content: 'x'.repeat(18000), extra: 'forged' });
+  await restarted.startBotChatTurn({ ...chat, provider, priorMessages });
+  assert.equal(requests[0].length, 22);
+  assert.equal(requests[0][1].content, '2');
+  assert.equal(requests[0].at(-2).content.length, 16000);
+  assert.doesNotMatch(JSON.stringify(requests), /forged/);
+  await restarted.startBotChatTurn({ ...chat, provider, priorMessages: [{ role: 'user', content: 'stale' }] });
+  assert.equal(requests[1].at(-2).content, '答复');
+  assert.doesNotMatch(JSON.stringify(requests), /stale/);
+});
+
 test('402 does not switch when disabled, non-quota failures never rotate and no response body leaks', async t => {
   let status = 402;
   const { runner } = fixture(t, { fetcher: async () => new Response('fake-secret-A', { status }) });

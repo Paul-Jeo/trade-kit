@@ -2,7 +2,8 @@ import {templatePython as python} from '../../server/templates/engine.ts';
 import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {seed,addProductColumn,setProductField} from '../../src/domain.ts';
+import {addProductColumn, setProductField} from '../../src/domain.ts';
+import {seed} from '../../src/seed.fixture.ts';
 import type {Quote,Template} from '../../src/domain.ts';
 
 type RenderTemplate=Template & {layout?: 'dongming'|'standard';layoutOptions?: {fontSize?:'compact'|'standard'|'large';margin?:'compact'|'standard'|'wide';imageSize?:'small'|'medium';columnWidths?:Record<string,number>}};
@@ -12,7 +13,7 @@ const root=argument>=0?process.argv[argument+1]:'tmp/pdfs/layout-work/templates'
 if(!root)throw new Error('--root requires a directory');
 mkdirSync(join(root,'inputs'),{recursive:true});
 const base=structuredClone(seed().quotes[0]) as RenderQuote;
-base.number='QT-DEMO-001';base.date='2026-10-12';base.revision=12;base.company.contact='Gene（本单演示）';
+base.number='QT-TEST-001';base.date='2026-10-12';base.revision=12;base.company.contact='测试员（本单示例）';
 const second=structuredClone(base.schemes[0]);second.id='scheme-second';second.name='整柜采购方案';second.condition='20,000 瓶采购方案（演示数据）';second.products[0].quantity='20000';second.products[0].price='0.32';second.extras=[{id:'boxes',label:'每箱瓶数',type:'number',value:'24'}];base.schemes.push(second);
 const expectations:Record<string,unknown>[]=[];
 function save(name:string,q:RenderQuote,extra:Record<string,unknown>={}) {

@@ -190,7 +190,7 @@ export function CompanySettings({currentId}: {currentId: string}) {
 // Shown before anything else when this browser has no company in use.
 export function CompanyPicker({notice, onChoose, onCancel}: {notice: string; onChoose: (id: string) => void; onCancel?: () => void}) {
   const {data, setData, flush} = useStore();
-  const [creating, setCreating] = useState<CompanyProfile | null>(null);
+  const [creating, setCreating] = useState<CompanyProfile | null>(() => !companiesOf(data).length && !onCancel ? newCompany() : null);
   if (creating) return <main className="main-shell company-picker-page"><div className="page"><CompanyEditor title="新建公司资料" initial={creating} onCancel={() => setCreating(null)}
     onSave={async p => { setData(d => saveCompany(d, p)); const ok = await flush(); if (ok) onChoose(p.id); return ok; }}/></div></main>;
   const list = activeCompanies(data);

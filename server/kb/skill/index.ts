@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { KbAsset, KbEntry } from "../../../src/kb-types.ts";
 
 export const SKILL_VERSION = "b2b-export-sales-v2";
@@ -36,13 +37,25 @@ export type SkillBaseplate = {
 
 let cachedBaseplate: SkillBaseplate | null = null;
 
+export function resetSkillBaseplateCache() {
+  cachedBaseplate = null;
+}
+
 export function loadSkillBaseplate(): SkillBaseplate {
   if (cachedBaseplate) return cachedBaseplate;
-  const commonRules = readFileSync(new URL("./common-rules.md", import.meta.url), "utf8").trim();
-  const core12Strategies = readFileSync(new URL("./core-12-strategies.md", import.meta.url), "utf8").trim();
-  const parsed = JSON.parse(
-    readFileSync(new URL("./deep-57-cards.json", import.meta.url), "utf8"),
-  ) as RawPlaybookFile;
+  const dir = process.env.VELA_SKILL_PACK_DIR?.trim();
+  const file = process.env.VELA_SKILL_CARDS_FILE?.trim();
+  const external = [file, dir && join(dir, "deep-57-cards.json"), dir && join(dir, "cards.json")]
+    .find(path => path && existsSync(path));
+  function markdown(name: string) {
+    const override = external && join(dirname(external), name);
+    return readFileSync(override && existsSync(override) ? override : new URL(name, import.meta.url), "utf8").trim();
+  }
+  const commonRules = markdown("common-rules.md");
+  const core12Strategies = markdown("core-12-strategies.md");
+  const parsed: RawPlaybookFile = JSON.parse(
+    readFileSync(external || new URL("./starter-cards.json", import.meta.url), "utf8"),
+  );
   const cardsById = new Map<string, PlaybookCard>();
   for (const card of parsed.cards) {
     cardsById.set(card.id.toUpperCase(), card);

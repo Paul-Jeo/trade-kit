@@ -95,3 +95,24 @@ test("changing each Python renderer source invalidates the PDF fingerprint", asy
   changed = "";
   assert.equal(await rendererFingerprint(), baseline);
 });
+
+test("system fonts follow platform priority, explicit overrides and collection face indices", () => {
+  const script = `
+import sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, "server/pdf")
+from system_fonts import resolve_font
+with patch.object(Path, 'is_file', return_value=True):
+    assert resolve_font('zh', 'win32', {'WINDIR':'win'}) == (Path('win/Fonts/msyh.ttc'), 0)
+    assert resolve_font('zh_serif', 'win32', {})[1] == 0
+    assert resolve_font('zh_serif', 'darwin', {})[1] == 1
+    assert resolve_font('zh', 'darwin', {})[0].name == 'STHeiti Light.ttc'
+    assert resolve_font('zh', 'linux', {})[0].name == 'NotoSansCJK-Regular.ttc'
+    assert resolve_font('latin', 'linux', {})[0].name == 'DejaVuSans.ttf'
+    assert resolve_font('zh', 'darwin', {'QUOTE_FONT_ZH':'中文.ttf'})[0].name == '中文.ttf'
+with patch.object(Path, 'is_file', lambda p: p.name == 'simhei.ttf'):
+    assert resolve_font('zh_serif', 'win32', {})[0].name == 'simhei.ttf'
+`;
+  execFileSync(python, ["-X", "utf8", "-c", script], {windowsHide:true});
+});

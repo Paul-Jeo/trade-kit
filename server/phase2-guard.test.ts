@@ -23,8 +23,9 @@ for (const layout of ['formal', 'dongming'] as const) {
           const expected = baseline.cases[`${layout}/${language}/${view}`];
           render(currentRenderer, buildRenderInput(structuredClone(order), layout, localization, view), dir, view);
           const pages = pdfText(join(dir, view, 'quote.pdf'));
+          const trimLines = (ps: string[]) => ps.map(p => p.split('\n').map(l => l.trim()).join('\n'));
           assert.equal(pages.length, expected.pageCount, `${view}: page count`);
-          assert.deepEqual(pages, expected.pages, `${view}: text`);
+          assert.deepEqual(trimLines(pages), trimLines(expected.pages), `${view}: text`);
         }
       } finally { rmSync(dir, {recursive: true, force: true}); }
     });

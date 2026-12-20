@@ -3,7 +3,7 @@ import {randomUUID,randomBytes} from 'node:crypto';
 import {writeFile,mkdir} from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import pg from 'pg';
-import {seed} from '../../../src/domain.ts';
+import {seed} from '../../../src/seed.fixture.ts';
 import {launchFrontendTest} from '../server-launcher.mjs';
 const name=`frontend_${randomUUID().replaceAll('-','')}`;const admin=new pg.Client({connectionString:'postgresql://localhost:55432/postgres'});await admin.connect();await admin.query(`CREATE DATABASE "${name}"`);await admin.end();
 const server=await launchFrontendTest({databaseUrl:`postgresql://localhost:55432/${name}`,workspace:'frontend-template-isolated'});let browser;const origin=server.origin;

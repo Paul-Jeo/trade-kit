@@ -66,6 +66,7 @@ export class LocalQueue {
     this.dir = join(root, hash(JSON.stringify(key)));
     mkdirSync(this.dir, {recursive: true});
     this.db = new DatabaseSync(join(this.dir, 'queue.sqlite'));
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS queued_sync_batches(
         id INTEGER PRIMARY KEY AUTOINCREMENT, wa_jid TEXT NOT NULL, payload_json TEXT NOT NULL,

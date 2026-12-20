@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {CRM_STAGES, company, seed, type CrmFollowupLog, type Customer, type CustomerCrm, type Data, type Quote} from './domain.ts';
+import {CRM_STAGES, company, type CrmFollowupLog, type Customer, type CustomerCrm, type Data, type Quote} from './domain.ts';
+import {seed} from './seed.fixture.ts';
 import {DEFAULT_CRM_TAG_CATALOG, filterConfirmedTagLinks, type CrmTagDefinition} from './crm-domain.ts';
 import {CRM_MIGRATION_VERSION, migrateLegacyCrm, parseLegacyCrmUrlParams} from './crm-migration.ts';
 

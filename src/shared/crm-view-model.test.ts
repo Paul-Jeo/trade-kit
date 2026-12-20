@@ -41,7 +41,7 @@ function makeSnapshot(): CrmSnapshot {
   const profiles: CrmSnapshot['profiles'] = [
     {
       customerId: 'c1', name: 'Manila Grid', disabled: false, tier: 'A', doNotContact: false,
-      owner: '彭鑫宇', cityPort: 'Manila', legacySilentActivate: false, stageNeedsConfirm: false, version: 2,
+      owner: '陈经理', cityPort: 'Manila', legacySilentActivate: false, stageNeedsConfirm: false, version: 2,
     },
     {
       customerId: 'c2', name: 'Cebu Home', disabled: false, tier: 'B', doNotContact: false,
@@ -53,11 +53,11 @@ function makeSnapshot(): CrmSnapshot {
     },
     {
       customerId: 'c4', name: 'Archived Buyer', disabled: false, tier: 'A', archivedAt: '2026-12-01T00:00:00Z',
-      doNotContact: false, owner: '彭鑫宇', legacySilentActivate: false, stageNeedsConfirm: false, version: 1,
+      doNotContact: false, owner: '陈经理', legacySilentActivate: false, stageNeedsConfirm: false, version: 1,
     },
     {
       customerId: 'c5', name: 'Disabled Buyer', disabled: true, tier: 'B', doNotContact: false,
-      owner: '彭鑫宇', legacySilentActivate: false, stageNeedsConfirm: false, version: 1,
+      owner: '陈经理', legacySilentActivate: false, stageNeedsConfirm: false, version: 1,
     },
   ];
   const opportunities: CrmOpportunity[] = [

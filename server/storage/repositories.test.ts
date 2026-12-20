@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import pg from "pg";
-import { seed } from "../../src/domain.ts";
+import {seed} from "../../src/seed.fixture.ts";
 import { Store, workspaceId } from "../store.ts";
 
 function fixture(t: TestContext, query: (sql: string, params: unknown[]) => unknown) {

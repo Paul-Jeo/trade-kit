@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {seed} from '../domain.ts';
+import {seed} from '../seed.fixture.ts';
 import {createOrder, documentView} from '../documents.ts';
 import {changeTrade, switchTrade, parseTrade, tradeCodes, tradeTerm, updateTradeTerm} from './trade.ts';
 import {orderRequirements} from './required.ts';

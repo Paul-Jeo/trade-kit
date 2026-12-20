@@ -2,60 +2,38 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createReadStream, existsSync, lstatSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { normalizeBotEffort } from '../src/bot-desktop-bridge.ts';
+import { cliCandidates, cliPath } from './bot-cli.mjs';
 import { botDirectory, botPartitionKey, botPath } from './boundaries.mjs';
 import { executeContained } from './bot-process-tree.mjs';
 
 const execFileAsync = promisify(execFile);
 const sha256 = value => createHash('sha256').update(value).digest('hex');
-const cliHash = 'a7e945068d6eee4c2f6ffbaf0e7532fb1f2fbee787f87c967c0303d81a19b03b';
 
-export async function resolveBotCli(signal) {
-  if (process.platform !== 'win32' || process.arch !== 'x64' || !isAbsolute(process.env.APPDATA || '')) return null;
-  const bin = join(process.env.APPDATA, 'npm', 'node_modules', '@openai', 'codex', 'node_modules',
-    '@openai', 'codex-win32-x64', 'vendor', 'x86_64-pc-windows-msvc', 'bin');
-  if (!lstatSync(bin, { throwIfNoEntry: false })) return null;
-  const file = botPath(bin, 'codex.exe');
-  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return null;
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(file, { signal })) hash.update(chunk);
-  if (hash.digest('hex') !== cliHash) return null;
-  return { file, args: [], version: '0.177.4', digest: cliHash };
-}
-
-/**
- * Interactive Codex CLI resolver for login & interactive bot chats:
- * prefers the pinned verified binary, and falls back to locating an updated @openai/codex binary
- * so CLI upgrades never break Codex login or chats.
- */
-export async function resolveInteractiveBotCli(signal) {
-  const pinned = await resolveBotCli(signal).catch(() => null);
-  if (pinned) return pinned;
-  const candidates = [];
-  if (process.platform === 'win32' && isAbsolute(process.env.APPDATA || '')) {
-    const winBin = join(process.env.APPDATA, 'npm', 'node_modules', '@openai', 'codex', 'node_modules',
-      '@openai', 'codex-win32-x64', 'vendor', 'x86_64-pc-windows-msvc', 'bin', 'codex.exe');
-    if (existsSync(winBin)) candidates.push(winBin);
-  }
-  const executable = process.platform === 'win32' ? 'codex.exe' : 'codex';
-  for (const dir of (process.env.PATH || '').split(delimiter)) {
-    if (isAbsolute(dir) && existsSync(join(dir, executable))) candidates.push(join(dir, executable));
-  }
-  for (const file of candidates) {
+export async function resolveBotCli(signal, env = process.env) {
+  const home = env.USERPROFILE || env.HOME || homedir();
+  for (const { file, args } of cliCandidates('codex', home, env)) {
+    signal?.throwIfAborted();
     try {
-      const { stdout } = await execFileAsync(file, ['--version'], {
-        timeout: 8000, windowsHide: true, signal,
+      const { stdout } = await execFileAsync(file, [...args, '--version'], {
+        timeout: 8000, windowsHide: true, shell: false, signal, maxBuffer: 16384,
+        env: { PATH: cliPath(env), SystemRoot: env.SystemRoot, WINDIR: env.WINDIR },
       });
-      const version = String(stdout || '').trim().replace(/^codex-cli\s+/i, '').split(/\s+/)[0] || 'unknown';
-      return { file, args: [], version, digest: null };
+      const version = stdout.trim().match(/^(?:codex(?:-cli)?\s+)?(\d+\.\d+(?:\.\d+)?[^\s]*)/i)?.[1];
+      if (!version) continue;
+      const hash = createHash('sha256');
+      for await (const chunk of createReadStream(file, { signal })) hash.update(chunk);
+      return { file, args, version, digest: hash.digest('hex') };
     } catch {
-      /* try next candidate */
+      signal?.throwIfAborted();
     }
   }
   return null;
 }
+
+export const resolveInteractiveBotCli = resolveBotCli;
 
 export function resolveSystemCodexHome(env = process.env) {
   const home = homedir();
@@ -125,16 +103,22 @@ export function readCodexAuthIdentity(codexHome) {
   return { loggedIn: true, email, plan, expiresAt };
 }
 
-export function botEnvironment(home, tmp, source = process.env) {
-  const env = { CODEX_HOME: home, HOME: home, USERPROFILE: home, TEMP: tmp, TMP: tmp, TMPDIR: tmp };
-  for (const key of ['SystemRoot', 'WINDIR', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY']) {
+export function botEnvironment(home, tmp, source = process.env, file) {
+  const path = cliPath(source);
+  const env = {
+    PATH: file && isAbsolute(file) ? dirname(file) + delimiter + path : path,
+    CODEX_HOME: home, HOME: home, USERPROFILE: home, TEMP: tmp, TMP: tmp, TMPDIR: tmp,
+  };
+  for (const key of ['SystemRoot', 'WINDIR', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY',
+    'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'APPDATA', 'LOCALAPPDATA']) {
     if (source[key]) env[key] = source[key];
   }
   return env;
 }
 
 export function interactiveEnvironment(codexHome, tmp, source = process.env) {
-  const env = { ...source, CODEX_HOME: codexHome, TEMP: tmp, TMP: tmp, TMPDIR: tmp };
+  const env = { ...source, PATH: cliPath(source), CODEX_HOME: codexHome, TEMP: tmp, TMP: tmp, TMPDIR: tmp };
+  delete env.Path;
   return env;
 }
 

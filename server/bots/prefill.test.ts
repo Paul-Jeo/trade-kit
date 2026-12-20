@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { Readable } from "node:stream";
@@ -9,13 +10,15 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { initialWorkspace } from "../../src/domain.ts";
 import { createOrder } from "../../src/documents.ts";
-import { upgradeCompanyWorkspace } from "../../src/companies.ts";
+import { newCompany, saveCompany, upgradeCompanyWorkspace } from "../../src/companies.ts";
 import { create, pickIntoOrder } from "../../src/customers.ts";
 import type { BotClaimResponse, BotOrderPrefillContextResponse } from "../../src/bot-types.ts";
 
 test("Order prefill and silent followups on isolated PostgreSQL", async t => {
   const root = await mkdtemp(join(tmpdir(), "trade-bots-"));
-  const bin = process.env.QUOTE_PG_BIN || "/opt/homebrew/opt/postgresql@17/bin";
+  const bin = process.env.QUOTE_PG_BIN || [
+    "/opt/homebrew/opt/postgresql@17/bin", "/usr/local/opt/postgresql@17/bin", "C:/Program Files/PostgreSQL/17/bin",
+  ].find(dir => existsSync(join(dir, process.platform === "win32" ? "initdb.exe" : "initdb"))) || "";
   const cluster = join(root, "pg");
   const control = (...args: string[]) => execFileSync(join(bin, "pg_ctl"), ["-D", cluster, ...args], { stdio: "ignore" });
   const env = { ...process.env };
@@ -87,7 +90,9 @@ test("Order prefill and silent followups on isolated PostgreSQL", async t => {
     const user = login.data.user;
     const web = { cookie: login.cookie, origin: base };
     const customer = create({ name: "Buyer", address: "", phone: "", contact: "", email: "", registration: "", note: "" });
-    const data = upgradeCompanyWorkspace(initialWorkspace());
+    const data = saveCompany(upgradeCompanyWorkspace(initialWorkspace()), {
+      ...newCompany(), id: "company-main", name: "示例贸易有限公司",
+    });
     const companyId = data.companies![0].id;
     const old = createOrder(data.templates[0], data, companyId);
     data.quotes.push(old);

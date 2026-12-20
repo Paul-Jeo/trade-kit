@@ -5,7 +5,7 @@ import {randomUUID,randomBytes} from 'node:crypto';
 import {mkdir,writeFile} from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import pg from 'pg';
-import {seed} from '../../../src/domain.ts';
+import {seed} from '../../../src/seed.fixture.ts';
 import {Persistence,mergeDrafts} from '../../../src/persistence.ts';
 const dbName=`frontend_${randomUUID().replaceAll('-','')}`;const url=new URL('postgresql://localhost:55432/postgres');const admin=new pg.Client({connectionString:url.toString()});await admin.connect();await admin.query(`CREATE DATABASE "${dbName}"`);await admin.end();url.pathname=`/${dbName}`;
 const server=await launchFrontendTest({databaseUrl:url.toString(),workspace:'frontend-isolated'});const origin=server.origin;

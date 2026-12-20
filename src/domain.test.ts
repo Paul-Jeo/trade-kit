@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { seed, totals, copyScheme, quoteErrors, createQuote, lineAmount, money, columnsFor, addProductColumn, setProductField, moveColumn, reorderColumn, removeProductColumn } from './domain.ts';
+import {company, initialWorkspace, today, totals, copyScheme, quoteErrors, createQuote, lineAmount, money, columnsFor, addProductColumn, setProductField, moveColumn, reorderColumn, removeProductColumn} from './domain.ts';
+import {seed} from './seed.fixture.ts';
 
 test('fixed fee and discount apply once, per scheme', () => {
   const d = seed(); const s = d.quotes[0].schemes[0];
@@ -28,7 +29,7 @@ test('blank unit price never becomes zero; custom numbers never affect totals', 
 test('company and template snapshots stay independent', () => {
   const d = seed(); const q = createQuote(d.templates[0], d.company, d.quotes);
   q.company.contact = '本单联系人'; q.template.name = '本单模板';
-  assert.equal(d.company.contact, 'Gene'); assert.notEqual(d.templates[0].name, '本单模板');
+  assert.equal(d.company.contact, '示例联系人'); assert.notEqual(d.templates[0].name, '本单模板');
 });
 test('currency precision changes display only, not unit prices', () => {
   const q = seed().quotes[0];
@@ -47,7 +48,7 @@ test('unnamed schemes can preview; new quotes do not invent a scheme name', () =
 });
 test('product columns retain identity and values through reordering, copy and persistence', () => {
   const s = seed().quotes[0].schemes[0];
-  const field = addProductColumn(s, '每箱瓶数', 'number');
+  const field = addProductColumn(s, '每箱件数', 'number');
   setProductField(s.products[0], field, '24');
   moveColumn(s, columnsFor(s).length - 1, -1);
   const saved = JSON.parse(JSON.stringify(s)); const copy = copyScheme(saved);
@@ -72,4 +73,23 @@ test('drag reorder and custom-field removal preserve unrelated data and calculat
   assert.ok(!columnsFor(s).some(c => c.key === field.key));
   assert.equal(s.products[0].extras.length, 0);
   assert.equal(totals(s,'USD').total.toFixed(2), '1800.00');
+});
+
+test('a fresh workspace is empty and independently editable', () => {
+  const data = initialWorkspace();
+  assert.deepEqual(data.companies, []);
+  assert.deepEqual(data.companyTemplates, []);
+  assert.deepEqual(data.quotes, []);
+  assert.ok(Object.values(company).every(v => v === ''));
+  assert.deepEqual(data.company, company);
+  assert.equal(data.templates[0].name, '经典双栏报价');
+  data.company.name = data.templates[0].name = 'edited';
+  assert.equal(initialWorkspace().company.name, '');
+  assert.equal(initialWorkspace().templates[0].name, '经典双栏报价');
+});
+test('today uses local calendar dates and supports an explicit time zone', () => {
+  const now = new Date('2026-12-31T18:00Z');
+  assert.equal(today(now, 'America/New_York'), '2026-12-31');
+  assert.equal(today(now, 'Asia/Shanghai'), '2027-01-01');
+  assert.equal(today(now), today(now, Intl.DateTimeFormat().resolvedOptions().timeZone));
 });

@@ -1,9 +1,10 @@
 // Phase 001 (T017): translations carry a language. Each language is kept apart, and the four
 // languages that print the English name and address refuse an order without them.
 import '../tests/translation/unit-isolation.ts';
+import {mockTranslationProxy} from '../tests/translation-budget/mock.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {seed} from '../src/domain.ts';
+import {seed} from '../src/seed.fixture.ts';
 import {createOrder} from '../src/documents.ts';
 import {translationFields} from '../src/localization.ts';
 import {checkTargetLanguage, currentLocalization, enqueueLocalization, runLocalization} from './localization-service.ts';
@@ -13,7 +14,7 @@ import {translationPrompt} from './gemini.ts';
 
 function order(nameEn = 'Example Co., Ltd.', addressEn = '1 Example Road') {
  const data = seed(); const q = createOrder(data.templates[0], data);
- Object.assign(q.company, {nameEn, addressEn}); q.schemes[0].products[0].name = '待翻译特殊玻璃瓶';
+ Object.assign(q.company, {nameEn, addressEn}); q.schemes[0].products[0].name = '待翻译特殊保温杯';
  return q;
 }
 
@@ -50,7 +51,7 @@ test('a German job sends the German prompt, keeps the English seller name and st
   throw new Error(sql);
  });
  t.mock.method(translationBudget, 'reserve', async () => ({} as any));
- t.mock.method(globalThis, 'fetch', async (_url: unknown, options: any) => {
+ await mockTranslationProxy(t, async (_url: unknown, options: any) => {
   const body = JSON.parse(options.body); prompt = body.messages[0].content;
   const batch = JSON.parse(body.messages[1].content);
   return new Response(JSON.stringify({choices: [{finish_reason: 'stop', message: {content: JSON.stringify({translations: batch.map((x: any) => ({id: x.id, text: x.text.replace(/[㐀-鿿，：（）。、]+/g, 'Wort')}))})}}]}));
@@ -82,7 +83,7 @@ test('English backfill sends only missing contract text and keeps saved manual e
   throw new Error(sql);
  });
  t.mock.method(translationBudget,'reserve',async()=>({} as any));
- t.mock.method(globalThis,'fetch',async(_url:unknown,options:any)=>{
+ await mockTranslationProxy(t, async(_url:unknown,options:any)=>{
   const batch=JSON.parse(JSON.parse(options.body).messages[1].content);
   sent.push(...batch.map((x:any)=>x.text));
   return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{

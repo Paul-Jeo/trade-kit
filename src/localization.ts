@@ -50,10 +50,9 @@ function companyText(c: Company, k: 'name' | 'partner' | 'contact' | 'address' |
  return choices.map(x => x?.trim()).find(Boolean);
 }
 const fixed: Record<string,string> = {
- '香氛瓶':'Chai đựng hương thơm',
  '纸箱':'Thùng carton','木箱':'Thùng gỗ','托盘':'Pallet',
  '序号':'STT','产品名称':'Tên sản phẩm','产品图片':'Hình ảnh','产品型号':'Mã sản phẩm','型号':'Mã sản phẩm','规格与配件':'Quy cách và phụ kiện','数量':'Số lượng','单价':'Đơn giá','金额':'Thành tiền','单位':'Đơn vị',
- '瓶':'chai','个':'cái','只':'cái','套':'bộ','箱':'thùng','件':'cái','杯':'cốc','包装':'Đóng gói','材质':'Chất liệu','颜色':'Màu sắc','容量':'Dung tích','交期':'Thời gian xuất hàng','付款方式':'Phương thức thanh toán','备注':'Ghi chú','模具费':'Phí khuôn','打样费':'Phí làm mẫu','运费':'Phí vận chuyển',
+ '个':'cái','只':'cái','套':'bộ','箱':'thùng','件':'cái','杯':'cốc','包装':'Đóng gói','材质':'Chất liệu','颜色':'Màu sắc','容量':'Dung tích','交期':'Thời gian xuất hàng','付款方式':'Phương thức thanh toán','备注':'Ghi chú','模具费':'Phí khuôn','打样费':'Phí làm mẫu','运费':'Phí vận chuyển',
 };
 // IDs follow entities rather than array positions. Paths are rebuilt from each revision.
 // The Vietnamese wording table and confirmed Vietnamese apply to Vietnamese only.
@@ -75,7 +74,7 @@ export function translationFields(q: Quote, language: TranslationLanguage = 'vi'
   if(f.type==='text')add(`${prefix}/${f.id}/value`,[...path,i,'value'],f.value,templateColumn?'产品栏目内容':`字段：${f.label}`);
   if(f.type==='select'){const oi=f.options?.findIndex(o=>o.code===f.value)??-1;if(oi>=0)add(`${prefix}/${f.id}/option/${f.value}`,[...path,i,'options',oi,'label'],f.options![oi].label,templateColumn?'产品栏目选项':`选项：${f.label}`);}
  });
- // Legal names/contact identities are preserved, editable without being sent to Gemini.
+ // Legal names and contacts stay editable and do not go to the provider.
  for(const k of ['name','partner','contact','address','partnerAddress'] as const){
   const source=q.company[k];const value=companyText(q.company,k,language);
   // English, Spanish, German and French print the English name and address even when the Chinese is empty.

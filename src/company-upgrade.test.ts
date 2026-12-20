@@ -3,12 +3,12 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {seed, type Data, type Quote} from './domain.ts';
-import {companyVietnamese} from './company-vietnamese.ts';
+import {initialWorkspace, type Data, type Quote} from './domain.ts';
+import {seed} from './seed.fixture.ts';
 import {createOrder} from './documents.ts';
 import {translationFields} from './localization.ts';
 import {validateData} from '../server/validation.ts';
-import {newCompany, upgradeCompanies, orderCompanyId} from './companies.ts';
+import {findCompany, newCompany, upgradeCompanies, upgradeCompanyWorkspace, orderCompanyId} from './companies.ts';
 
 // An order exactly as saved before phase 001 (no companyId, seller dongming).
 const storedOrder = (): Quote => JSON.parse(readFileSync(new URL('../tests/freeze/vietnamese-order.json', import.meta.url), 'utf8')).order;
@@ -26,7 +26,7 @@ function oldWorkspace(): Data {
     partner: {name: data.company.partner, address: data.company.partnerAddress},
     profiles: {
       dongming: {name: data.company.name, address: data.company.address, contact: data.company.contact, phone: data.company.phone, email: data.company.email, registration: '91000000TEST00001X',
-        bank: {beneficiary: 'TEST GLASS CO LTD', account: '0000 1111 2222 3333', bank: 'EXAMPLE BANK', swift: 'EXAMPLEX', bankAddress: '1 EXAMPLE ROAD'}},
+        bank: {beneficiary: 'TEST TRADE CO LTD', account: '0000 1111 2222 3333', bank: 'EXAMPLE BANK', swift: 'EXAMPLEX', bankAddress: '1 EXAMPLE ROAD'}},
       huawang: {name: data.company.partner, address: data.company.partnerAddress, contact: '', phone: '', email: '', registration: 'VN-TEST-0001',
         bank: {beneficiary: 'TEST TRADING LLC', account: '9999 8888', bank: 'EXAMPLE VN BANK', swift: 'EXAMPLEV', bankAddress: '2 EXAMPLE STREET'}},
     },
@@ -34,7 +34,7 @@ function oldWorkspace(): Data {
   return data;
 }
 
-test('old workspace data gains one Dongming profile with the local contact', () => {
+test('old workspace data gains one seller profile with the local contact', () => {
   const data = oldWorkspace();
   data.company.partner = '旧公司联系方'; data.company.partnerAddress = '旧公司联系方地址';
   const original = structuredClone(data);
@@ -61,13 +61,12 @@ test('old workspace data gains one Dongming profile with the local contact', () 
   assert.equal(dongming.contact, profiles.dongming.contact);
   assert.equal(dongming.phone, profiles.dongming.phone);
   assert.equal(dongming.email, profiles.dongming.email);
-  // Confirmed Vietnamese names and addresses are copied verbatim.
-  assert.equal(dongming.nameVi, companyVietnamese.name);
-  assert.equal(dongming.addressVi, companyVietnamese.address);
+  assert.equal(dongming.nameVi, '');
+  assert.equal(dongming.addressVi, '');
   const order = createOrder(upgraded.templates[0], upgraded, 'dongming');
   const fields = translationFields(order, 'vi');
-  assert.equal(fields.find(f => f.id === 'company/partner')?.fixed, companyVietnamese.partner);
-  assert.equal(fields.find(f => f.id === 'company/partnerAddress')?.fixed, companyVietnamese.partnerAddress);
+  assert.equal(fields.find(f => f.id === 'company/partner')?.fixed, undefined);
+  assert.equal(fields.find(f => f.id === 'company/partnerAddress')?.fixed, undefined);
 });
 
 test('upgrade keeps every old field and every order, and running it twice changes nothing', () => {
@@ -98,7 +97,7 @@ test('workspace data saved before seller profiles existed still upgrades from th
   assert.equal(upgraded.companies![0].name, data.company.name);
   assert.equal(upgraded.companies![0].partner, data.company.partner);
   assert.equal(upgraded.companies![0].partnerAddress, data.company.partnerAddress);
-  assert.equal(upgraded.companies![0].nameVi, companyVietnamese.name);
+  assert.equal(upgraded.companies![0].nameVi, '');
   assert.equal(upgraded.documentSettings, undefined);
   assert.deepEqual(upgradeCompanies(upgraded), upgraded);
 });
@@ -121,7 +120,7 @@ function splitWorkspace(): Data {
   return data;
 }
 
-test('split profiles merge only their local contact details and leave the workspace snapshots untouched', () => {
+test('split profiles merge only their local contact details and leave workspace snapshots valid', () => {
   const data = splitWorkspace();
   const original = structuredClone(data);
   const [dongming, huawang, unrelated] = original.companies!;
@@ -135,27 +134,46 @@ test('split profiles merge only their local contact details and leave the worksp
   assert.equal(upgradeCompanies(merged), merged);
   assert.doesNotThrow(() => validateData(data), 'a cached page may still save two profiles');
   assert.doesNotThrow(() => validateData(merged), 'legacy seller snapshots and owners still save');
+  const upgraded = upgradeCompanyWorkspace(data);
+  assert.equal(findCompany(upgraded, 'huawang')?.id, 'dongming');
+  const orderFromHuawang = createOrder(upgraded.templates[0], upgraded, findCompany(upgraded, 'huawang')!.id);
+  assert.doesNotThrow(() => validateData({...upgraded, quotes: [...upgraded.quotes, orderFromHuawang]}));
   const invalid = structuredClone(merged);
   invalid.quotes.find(q => q.doc?.seller === 'huawang')!.doc!.seller = 'company-missing';
   assert.throws(() => validateData(invalid), /卖方对应的公司资料不存在/);
 });
 
-test('a local contact name and address are filled independently and existing values are preserved', () => {
-  const data = splitWorkspace();
-  const [dongming, huawang] = data.companies!;
-  dongming.partner = ' 已填联系方 ';
-  assert.deepEqual(upgradeCompanies(data).companies![0], {...dongming, partnerAddress: huawang.address});
-  dongming.partnerAddress = ' 已填地址 ';
-  assert.deepEqual(upgradeCompanies(data).companies![0], dongming);
-  dongming.partner = '';
-  assert.deepEqual(upgradeCompanies(data).companies![0], {...dongming, partner: huawang.name});
-});
-
-test('a lone Huawang profile keeps all its data under the Dongming id', () => {
+test('a lone Huawang profile migrates cleanly to dongming and supports selection and order creation', () => {
   const data = splitWorkspace();
   const [, huawang] = data.companies!;
   data.companies = [huawang];
-  const merged = upgradeCompanies(data);
-  assert.deepEqual(merged, {...data, companies: [{...huawang, id: 'dongming'}]});
-  assert.equal(upgradeCompanies(merged), merged);
+  data.companyTemplates = [{
+    ...upgradeCompanyWorkspace(oldWorkspace()).companyTemplates![0],
+    id: 'standard/huawang',
+    companyId: 'huawang',
+  }];
+  huawang.defaultTemplateId = 'standard/huawang';
+  const upgraded = upgradeCompanyWorkspace(data);
+  assert.equal(upgraded.companies!.length, 1);
+  assert.equal(upgraded.companies![0].id, 'dongming');
+  assert.equal(findCompany(upgraded, 'huawang')?.id, 'dongming');
+  const newOrder = createOrder(upgraded.templates[0], upgraded, 'huawang');
+  assert.equal(newOrder.companyId, 'dongming');
+  assert.doesNotThrow(() => validateData({...upgraded, quotes: [...upgraded.quotes, newOrder]}));
+});
+
+test('an empty workspace stays empty even after repeated upgrades', () => {
+  const data = initialWorkspace();
+  assert.throws(() => createOrder(data.templates[0], data), /请先新建公司资料/);
+  assert.equal(upgradeCompanies(data), data);
+  data.company.name = '历史名称';
+  assert.equal(upgradeCompanies(data), data);
+  delete data.companies;
+  assert.equal(upgradeCompanies(data).companies![0].name, '历史名称');
+  data.company.name = ' ';
+  const empty = upgradeCompanies(data);
+  assert.deepEqual(empty.companies, []);
+  assert.equal(upgradeCompanies(empty), empty);
+  data.quotes = seed().quotes;
+  assert.equal(upgradeCompanies(data).companies!.length, 1);
 });

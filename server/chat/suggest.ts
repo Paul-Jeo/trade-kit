@@ -1,3 +1,4 @@
+import { numericIdentity } from "../../src/translation-numbers.ts";
 import { randomUUID } from "node:crypto";
 import { CHAT_TARGET_LANGUAGES, normalizePhone } from "../../src/chat-types.ts";
 import type {
@@ -291,6 +292,11 @@ async function generate(user: User, request: ChatSuggestRequest, messages: Messa
   return { suggestions: data.suggestions, provider, metadata };
 }
 
+export function suggestionLanguage(detected: string, customer = "") {
+  if (detected !== "en" && foreign(detected)) return detected;
+  return foreign(customer) ? customer : "en";
+}
+
 export async function suggest(user: User, request: ChatSuggestRequest, signal?: AbortSignal) {
   const { threadId, targetLang, userIntent = "", companyId } = request;
   if (targetLang !== undefined && !foreign(targetLang)) throw new ApiError(400, "请选择支持的外语");
@@ -307,7 +313,7 @@ export async function suggest(user: User, request: ChatSuggestRequest, signal?: 
   });
   signal?.throwIfAborted();
   const { customer, orders, glossary } = await businessContext(thread, true);
-  const language = targetLang ?? [thread.detectedLang, customer?.language ?? ""].find(foreign) ?? "en";
+  const language = targetLang ?? suggestionLanguage(thread.detectedLang, customer?.language);
   const recentOrders = orders.map(({ summary, products }) => ({
     docType: summary.docType, stage: summary.stage, currency: summary.currency, total: summary.total,
     products: products.slice(0, 20).map(({ name, quantity, unit, price }) => ({ name, quantity, unit, price })),
@@ -315,7 +321,7 @@ export async function suggest(user: User, request: ChatSuggestRequest, signal?: 
   const search = [userIntent, ...messages.map(m => m.text), ...recentOrders.flatMap(q => q.products.map(p => p.name))]
     .join("\n").toLowerCase();
   const terms = glossary.filter(term => term.language === language
-    && term.source.trim() && term.text.trim()
+    && term.source.trim() && term.text.trim() && numericIdentity(term.source) === numericIdentity(term.text)
     && (search.includes(term.source.toLowerCase()) || search.includes(term.text.toLowerCase())))
     .slice(0, 40).map(({ source, text, language }) => ({ source, text, language }));
   const userPayload = {

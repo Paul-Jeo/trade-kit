@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {seed} from '../src/domain.ts';
+import {seed} from '../src/seed.fixture.ts';
 import {createOrder} from '../src/documents.ts';
 import {translationFields, type TranslationLanguage} from '../src/localization.ts';
 import {buildRenderInput} from './render-input.ts';
@@ -13,7 +13,7 @@ import {currentRenderer, pdfText, render} from '../tests/freeze/helpers.ts';
 test('no label is printed twice in French and Spanish', () => {
  const data = seed(); const q = createOrder(data.templates[0], data);
  Object.assign(q.company, {nameEn: 'Example Co., Ltd.', addressEn: '1 Example Road'}); q.customer = 'Buyer';
- Object.assign(q.schemes[0].products[0], {name: '玻璃瓶', quantity: '10', price: '2'});
+ Object.assign(q.schemes[0].products[0], {name: '保温杯', quantity: '10', price: '2'});
  q.doc!.bank = {beneficiary: 'EXAMPLE CO', account: '0000', bank: 'EXAMPLE BANK', swift: 'EXAMPX', bankAddress: '1 ROAD'};
  const dir = mkdtempSync(join(tmpdir(), 'captions-'));
  try {

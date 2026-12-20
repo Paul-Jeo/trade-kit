@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {seed,createQuote,fieldDisplayValue,addProductColumn,setProductField,copyScheme,quoteErrors,initialWorkspace,applyCommonTerm} from '../domain.ts';
+import {createQuote, fieldDisplayValue, addProductColumn, setProductField, copyScheme, quoteErrors, initialWorkspace, applyCommonTerm} from '../domain.ts';
+import {seed} from '../seed.fixture.ts';
 import {parseImportBackup,mergeDrafts,parseData} from '../persistence.ts';
 test('option codes stay stable through label change and old quote keeps its own display snapshot',()=>{const d=seed(),t=structuredClone(d.templates[0]);t.fields=[{id:'choice',label:'包装',type:'select',value:'carton',options:[{code:'carton',label:'出口纸箱'},{code:'pallet',label:'托盘'}]}];const q=createQuote(t,d.company,[]);const next=structuredClone(t);next.version+=1;next.fields[0].options![0].label='加厚纸箱';assert.equal(next.fields[0].options![0].code,'carton');assert.equal(fieldDisplayValue(q.extras[0]),'出口纸箱');assert.equal(fieldDisplayValue(createQuote(next,d.company,[]).extras[0]),'加厚纸箱');});
 test('custom select product values copy the full label snapshot and never affect totals',()=>{const d=seed();const s=d.quotes[0].schemes[0];const col=addProductColumn(s,'颜色','select',[{code:'clear',label:'透明'}]);setProductField(s.products[0],col,'clear');assert.equal(s.products[0].extras[0].value,'clear');assert.equal(fieldDisplayValue(s.products[0].extras[0]),'透明');const copy=copyScheme(s);assert.deepEqual(copy.products[0].extras[0].options,s.products[0].extras[0].options);assert.equal(copy.products[0].extras[0].value,'clear');});

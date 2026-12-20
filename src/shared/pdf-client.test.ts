@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {generatePdf} from './pdf-client.ts';
-import {seed} from '../domain.ts';
+import {seed} from '../seed.fixture.ts';
 
 test('automatic preview shares a pending generation across remounts', async t => {
   let complete!: (value: Response) => void;

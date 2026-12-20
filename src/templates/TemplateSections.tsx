@@ -88,7 +88,7 @@ export function TemplateDefaults({draft, edit, locked, busy, doc, setDoc}: Templ
         </button>
       ))}
     </div>
-    {custom && !customDocument && <p className="tpl-inline-hint">「{docTypeNames[doc]}」不在导入/工厂专属版式范围内，开单时自动沿用通用的{draft.layout === 'dongming' ? '东明经典' : '正式'}版式。</p>}
+    {custom && !customDocument && <p className="tpl-inline-hint">「{docTypeNames[doc]}」不在导入/工厂专属版式范围内，开单时自动沿用通用的{draft.layout === 'dongming' ? '经典双栏' : '正式'}版式。</p>}
     <fieldset className="tpl-form-stack tpl-fieldset-bare" disabled={locked || busy}>
       <Input label="单据标题" placeholder={`默认：${templateDefaultTitles[doc]}`} value={entry.title} onChange={v => editDoc(d => { d.title = v; })}/>
       {doc === 'quotation' && <div className="form-grid two">
@@ -146,7 +146,7 @@ export function TemplateLayout({draft, edit, locked, busy}: TemplateFields) {
     controls.paper ? (draft.paper === 'landscape' ? '横向 A4' : '竖向 A4') : null,
     controls.typography ? fontSizeLabel[draft.layoutOptions.fontSize ?? 'standard'] : null,
     controls.typography ? marginLabel[draft.layoutOptions.margin ?? 'standard'] : null,
-    controls.fallbackLayout ? (custom ? `其余单据用${draft.layout === 'dongming' ? '东明经典' : '正式'}` : `${draft.layout === 'dongming' ? '东明经典' : '正式'}版式`) : null,
+    controls.fallbackLayout ? (custom ? `其余单据用${draft.layout === 'dongming' ? '经典双栏' : '正式'}` : `${draft.layout === 'dongming' ? '经典双栏' : '正式'}版式`) : null,
   ].filter(Boolean);
   if (!layoutSummaryParts.length) return null;
   return <details className="tpl-disclosure tpl-card-disclosure">
@@ -154,7 +154,7 @@ export function TemplateLayout({draft, edit, locked, busy}: TemplateFields) {
     <fieldset className="tpl-disclosure-body tpl-fieldset-bare" disabled={locked || busy}>
       <div className="form-grid two">
         {controls.fallbackLayout && <Select label={custom ? '其余单据的通用版式' : '基础版式'} value={draft.layout} onChange={v => changeLayout(v as CompanyTemplate['layout'])}>
-          {layoutChoices.map(l => <option key={l} value={l}>{l === 'formal' ? '正式' : '东明经典'}</option>)}
+          {layoutChoices.map(l => <option key={l} value={l}>{l === 'formal' ? '正式' : '经典双栏'}</option>)}
         </Select>}
         {controls.paper && <Select label="纸张方向" value={draft.paper} onChange={v => edit(t => { t.paper = v as CompanyTemplate['paper']; })}>
           <option value="portrait">竖向 A4</option><option value="landscape">横向 A4</option>

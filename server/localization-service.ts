@@ -6,7 +6,8 @@ import { uuidPattern } from './api-plugin.ts';
 import { validateQuote } from './quote-validation.ts';
 import { translationFields, sameField, entriesForDocument, entriesMatch, applyTranslations, needsContractTranslation, contractTranslationMessage, strategyOf, languageOfStrategy, englishIdentityProblem, type TranslationEntry, type TranslationField, type TranslationLanguage, type Localization } from '../src/localization.ts';
 import { lookup, upsert, type GlossaryData, type GlossaryEntry } from '../src/glossary.ts';
-import { model, translateBatch } from './gemini.ts';
+import { translateBatch } from './document-translation.ts';
+import { translationConfigStatus } from './translation-config.ts';
 import type { DocType, Quote } from '../src/domain.ts';
 import { languageNames } from '../src/companies.ts';
 import type { PoolClient } from 'pg';
@@ -97,6 +98,7 @@ export async function enqueueLocalization(id:string,revision:number,language:Tra
  if(q.revision!==revision)throw new ApiError(409,'报价已更新，请刷新后生成译文');
  checkTargetLanguage(q,language);
  const strategy=strategyOf(language);
+ const {model}=await translationConfigStatus();
  const row=await store.transaction(async c=>{
   await c.query('INSERT INTO localizations(id,workspace_id,quote_id,revision,strategy,quote,status,model) VALUES($1,$2,$3,$4,$5,$6,\'queued\',$7) ON CONFLICT DO NOTHING',[randomUUID(),workspaceId,q.id,q.revision,strategy,q,model]);
   // A failed task is retried only through an explicit user action. Completed entries survive failures.
@@ -161,6 +163,7 @@ export async function localizationForPdf(id:string,version:number,q:Quote,langua
     return {...e,text:customerMatch.text,origin:'glossary',...glossaryReference(customerMatch)};
    const latest=e.origin!=='manual'&&e.glossaryId?byId.get(e.glossaryId):undefined;
    return latest&&latest.scope!=='customer'&&latest.revision!==e.glossaryRevision&&latest.text.trim()
+    &&latest.source===e.source&&latest.language===language&&numericIdentity(latest.text)===numericIdentity(e.source)
     ?{...e,text:latest.text,...glossaryReference(latest)}:e;
   });
  }
@@ -184,8 +187,9 @@ export async function runLocalization(job:any,signal:AbortSignal){
  const {entries,remaining,reused}=prepareTranslations(job.quote,language,known,glossary);
  const usage={input:0,output:0,requests:0,elapsedMs:0,reused:0,...job.usage};
  usage.reused+=reused;
+ let usedModel = job.model;
  const persist=async(status:string,c?:PoolClient)=>{
-  const r=await (c??store.pool).query("UPDATE localizations SET entries=$3,usage=$4,status=$5,lease_until=now()+interval '660 seconds',updated_at=now() WHERE workspace_id=$1 AND id=$2 AND lease_token=$6 AND status='running' AND lease_until>now()",[workspaceId,job.id,JSON.stringify(entries),usage,status,job.token]);if(!r.rowCount)throw new ApiError(409,'翻译任务已失效');
+  const r=await (c??store.pool).query("UPDATE localizations SET entries=$3,usage=$4,status=$5,model=COALESCE($7,model),lease_until=now()+interval '660 seconds',updated_at=now() WHERE workspace_id=$1 AND id=$2 AND lease_token=$6 AND status='running' AND lease_until>now()",[workspaceId,job.id,JSON.stringify(entries),usage,status,job.token,usedModel]);if(!r.rowCount)throw new ApiError(409,'翻译任务已失效');
  };
  // Group duplicates before batching so each source and context is sent at most once.
  const groups=new Map<string,TranslationField[]>();
@@ -207,6 +211,7 @@ export async function runLocalization(job:any,signal:AbortSignal){
    const group=pending[offset++];chars+=group[0].source.length;batch.push(group);
   }
   let result;try{result=await translateBatch(batch.map(group=>group[0]),signal,language);}catch(error){const consumed=(error as any)?.usage;if(consumed){for(const key of ['input','output','requests','elapsedMs'] as const)usage[key]+=consumed[key]||0;await persist('running');}throw error;}for(const key of ['input','output','requests','elapsedMs'] as const)usage[key]+=result.usage[key];
+  usedModel = result.model;
   const remember:TranslationEntry[]=[];
   batch.forEach((group,i)=>{
    const text=result.translations[i];

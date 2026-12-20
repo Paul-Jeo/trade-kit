@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -10,7 +11,9 @@ import { test } from "node:test";
 
 async function startIsolatedServer() {
   const tmp = await mkdtemp(join(tmpdir(), "trade-kit-members-"));
-  const bin = process.env.QUOTE_PG_BIN || "/opt/homebrew/opt/postgresql@17/bin";
+  const bin = process.env.QUOTE_PG_BIN || [
+    "/opt/homebrew/opt/postgresql@17/bin", "/usr/local/opt/postgresql@17/bin", "C:/Program Files/PostgreSQL/17/bin",
+  ].find(dir => existsSync(join(dir, process.platform === "win32" ? "initdb.exe" : "initdb"))) || "";
   const cluster = join(tmp, "cluster");
   const control = (...args: string[]) => execFileSync(join(bin, "pg_ctl"), ["-D", cluster, ...args], { stdio: "ignore" });
   const socket = createServer();
@@ -93,7 +96,7 @@ test("DELETE /api/members/:id safely deletes empty members, deactivates and tran
     const adminCookie = setupRes.headers.get("set-cookie")!.split(";")[0];
     const adminUser = (await setupRes.json()).user as { id: string; name: string; role: string };
 
-    // Create an empty member (with bot scaffolding only) and a busy member (with WA + chat + bot run + CRM job)
+    // Create an empty member (with policy only) and a busy member (with WA + chat + bot run + CRM job)
     const emptyRes = await postJson(
       "/api/members",
       { name: "member-empty", password: "member-password-123", role: "member" },
@@ -119,28 +122,31 @@ test("DELETE /api/members/:id safely deletes empty members, deactivates and tran
     assert.equal(busyLogin.status, 200);
     const busyCookie = busyLogin.headers.get("set-cookie")!.split(";")[0];
 
-    // Seed empty bot scaffolding for emptyUser (no bot_runs / no wa_accounts)
-    const emptyBotId = randomUUID();
-    const emptyChatId = randomUUID();
+    const botOnly = await postJson("/api/members",
+      { name: "bot-only", password: "member-password-789", role: "member" }, adminCookie);
+    assert.equal(botOnly.status, 200);
+    const owner = (await botOnly.json()).user.id;
+    const botId = randomUUID();
+    const chatId = randomUUID();
     await store.pool.query(
       "INSERT INTO bot_policies(workspace_id,owner_member_id,kind,enabled) VALUES('local',$1,'crm_daily',false)",
       [emptyUser.id],
     );
     await store.pool.query(
       "INSERT INTO bot_profiles(id,workspace_id,owner_member_id,name) VALUES($1,'local',$2,'Empty Bot')",
-      [emptyBotId, emptyUser.id],
+      [botId, owner],
     );
     await store.pool.query(
       "INSERT INTO bot_chats(id,workspace_id,owner_member_id,bot_id,title,is_home) VALUES($1,'local',$2,$3,'Home',true)",
-      [emptyChatId, emptyUser.id, emptyBotId],
+      [chatId, owner, botId],
     );
     await store.pool.query(
       "INSERT INTO bot_chat_messages(id,workspace_id,owner_member_id,bot_id,chat_id,role,content) VALUES($1,'local',$2,$3,$4,'assistant','hello')",
-      [randomUUID(), emptyUser.id, emptyBotId, emptyChatId],
+      [randomUUID(), owner, botId, chatId],
     );
     await store.pool.query(
       "INSERT INTO bot_automations(id,workspace_id,owner_member_id,bot_id,name,enabled) VALUES($1,'local',$2,$3,'Auto',false)",
-      [randomUUID(), emptyUser.id, emptyBotId],
+      [randomUUID(), owner, botId],
     );
 
     // Seed real business data for busyUser: wa_accounts + chat_threads + chat_messages + chat_ai_suggestions + bot_policies + bot_runs + crm_extraction_jobs
@@ -196,7 +202,7 @@ test("DELETE /api/members/:id safely deletes empty members, deactivates and tran
 
     // 3. Verify GET /api/members returns accurate hasBusinessData flags
     const listBefore = await (await fetch(base + "/api/members", { headers: { Cookie: adminCookie } })).json();
-    assert.equal(listBefore.members.length, 3);
+    assert.equal(listBefore.members.length, 4);
     const byName = new Map<string, { id: string; hasBusinessData: boolean }>(
       listBefore.members.map((m: { id: string; name: string; hasBusinessData: boolean }) => [m.name, m]),
     );
@@ -221,6 +227,16 @@ test("DELETE /api/members/:id safely deletes empty members, deactivates and tran
     const selfDel = await deleteMember(adminUser.id, adminCookie);
     assert.equal(selfDel.status, 400);
     assert.match((await selfDel.json()).error, /不能删除当前正在使用的账号/);
+
+    assert.equal(byName.get("bot-only")?.hasBusinessData, true);
+    const delBot = await deleteMember(owner, adminCookie);
+    assert.deepEqual(await delBot.json(), { ok: true, mode: "deactivated", transferredAccounts: 0 });
+    const retained = await store.pool.query(
+      `SELECT m.disabled,b.paused,h.title,x.role,x.content,a.name FROM members m
+       JOIN bot_profiles b ON b.owner_member_id=m.id JOIN bot_chats h ON h.bot_id=b.id
+       JOIN bot_chat_messages x ON x.chat_id=h.id JOIN bot_automations a ON a.bot_id=b.id
+       WHERE m.id=$1 AND h.id=$2`, [owner, chatId]);
+    assert.deepEqual(retained.rows, [{ disabled: true, paused: true, title: "Home", role: "assistant", content: "hello", name: "Auto" }]);
 
     // 5. Physical delete for empty member
     const delEmpty = await deleteMember(emptyUser.id, adminCookie);

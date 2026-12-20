@@ -1,6 +1,6 @@
 /* 免登录公网客户只读报价分享页（Stripe 纸质单据美学） */
 .share-screen {
-  min-height: 100vh;
+  min-height: calc(100dvh - var(--desktop-titlebar-height, 0px));
   background: var(--bg);
   color: var(--ink);
   padding: 20px 20px 48px;

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {seed, type Quote} from './domain.ts';
-import {upgradeCompanyWorkspace} from './companies.ts';
+import {type Quote} from './domain.ts';
+import {seed} from './seed.fixture.ts';
+import {newCompany, saveCompany, upgradeCompanyWorkspace} from './companies.ts';
 import {createOrder} from './documents.ts';
 import {create as createCustomer, pickIntoOrder} from './customers.ts';
 import {advanceToDeal} from './orders/stage.ts';
@@ -13,8 +14,25 @@ import {createCrmLog, logsForCustomer} from './crm/logs.ts';
 import {brandTone, splitBrands, stageTone, volumeTone} from './crm/palette.ts';
 import {validateData} from '../server/validation.ts';
 
+function makeShareTestWorkspace() {
+  const base = upgradeCompanyWorkspace(seed());
+  const companyId = 'test-sample-co';
+  const withCompany = saveCompany(base, {
+    ...newCompany(),
+    id: companyId,
+    name: '示例贸易有限公司',
+    nameEn: 'Sample Trade Co., Ltd.',
+    address: '上海市示例路 100 号',
+    addressEn: '100 Sample Road, Shanghai, China',
+    contact: '陈经理',
+    phone: '+86 21 5555 0100',
+    email: 'sales@sample-trade.example',
+  });
+  return {data: upgradeCompanyWorkspace(withCompany), companyId};
+}
+
 test('public order share strips internal notes, respects hideTotal/hidden columns, and preserves customer terms', () => {
-  const data = upgradeCompanyWorkspace(seed());
+  const {data, companyId} = makeShareTestWorkspace();
   const c1 = createCustomer({
     name: 'Cebu SunGrid Builders',
     address: 'Cebu City',
@@ -24,7 +42,7 @@ test('public order share strips internal notes, respects hideTotal/hidden column
     email: 'rodel@cebu.ph',
     note: 'SECRET_COST_0.52_MARGIN_5PCT',
   });
-  let q: Quote = pickIntoOrder(createOrder(data.templates[0], data, data.companies![0].id), c1).order;
+  let q: Quote = pickIntoOrder(createOrder(data.templates[0], data, companyId), c1).order;
   q.doc!.label = 'INTERNAL_ONLY_PROFIT_NOTE';
   q.doc!.docs!.quotation.terms = [{id: 't1', text: 'FOB China, excluding ocean freight.'}];
   q.currency = 'USD';
@@ -140,8 +158,8 @@ test('local CRM keeps namesake customers separate with unique IDs and isolated f
 });
 
 test('public share omits template-hidden model/spec, reconciles freight/insurance/discount, and blocks incomplete drafts (T04-F2/F7/F8)', () => {
-  const data = upgradeCompanyWorkspace(seed());
-  const blankDraft = createOrder(data.templates[0], data, data.companies![0].id);
+  const {data, companyId} = makeShareTestWorkspace();
+  const blankDraft = createOrder(data.templates[0], data, companyId);
   // Blank buyer + empty product fails formal quotation validation
   assert.ok(publicShareIssues(blankDraft, 'quotation').length > 0);
 
@@ -154,7 +172,7 @@ test('public share omits template-hidden model/spec, reconciles freight/insuranc
     email: 'carlo@grid.ph',
     note: '',
   });
-  const q = pickIntoOrder(createOrder(data.templates[0], data, data.companies![0].id), c1).order;
+  const q = pickIntoOrder(createOrder(data.templates[0], data, companyId), c1).order;
   q.currency = 'USD';
   const row = q.schemes[0].products[0];
   row.name = 'Solar Panel 715W';
@@ -193,7 +211,7 @@ test('public share omits template-hidden model/spec, reconciles freight/insuranc
 
 test('CRM drilldown filters (stage/brand/volume/unassigned owner) and pastel palette mapping work deterministically', () => {
   const c1 = createCustomer({name: 'SunGrid PH', address: '', contact: '', phone: '', registration: '', email: '', note: ''});
-  c1.crm = {tier: 'A', stage: '③ 已报价/方案', brands: '晶澳 JA, 隆基 LONGi', volume: '≥450kW 整柜大单', owner: '彭鑫宇'};
+  c1.crm = {tier: 'A', stage: '③ 已报价/方案', brands: '晶澳 JA, 隆基 LONGi', volume: '≥450kW 整柜大单', owner: '陈经理'};
   const c2 = createCustomer({name: 'Cebu Home', address: '', contact: '', phone: '', registration: '', email: '', note: ''});
   c2.crm = {tier: 'B', stage: '② 需求摸底', brands: '天合 Trina', volume: '', owner: ''};
   const all = [c1, c2];

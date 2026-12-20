@@ -36,10 +36,12 @@ import {orderStage, stageDocs, stageOrder, stageProblems} from '../orders/stage'
 import {useSession} from '../shared/Accounts';
 import {botsSummaryStore} from '../shared/bots-client';
 import {BrandMark} from '../shared/BrandMark';
+import {DESKTOP_TITLEBAR_HEIGHT, isDesktopApp} from '../shared/desktop-titlebar';
 import {useCompany} from '../shared/current-company';
 import {usePresentationMode} from '../shared/presentation-mode';
 import {useStore} from '../shared/store-context';
 import {
+  POPOVER_VIEWPORT_MARGIN,
   activePrimarySection,
   chatPlatformItems,
   chatPlatformPath,
@@ -185,15 +187,15 @@ export function OrderSidebar({
   onSignOut: () => void;
 }) {
   const {orderView} = useStore();
-  const {user, openAccess} = useSession();
+  const {user, openAccess, standalone} = useSession();
   const {company, switchCompany} = useCompany();
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const {clientMode, toggleClientMode} = usePresentationMode();
 
   const isAdmin = user.role === 'admin';
-  const settingItems = settingsSections({isAdmin, openAccess, clientMode});
-  const activeSetting = resolveSettingsSection(searchParams.get('section'), {isAdmin, openAccess, clientMode});
+  const settingItems = settingsSections({isAdmin, openAccess, clientMode, standalone});
+  const activeSetting = resolveSettingsSection(searchParams.get('section'), {isAdmin, openAccess, clientMode, standalone});
   const activePrimary = activePrimarySection(location.pathname);
   const items = primaryNavItems({
     phase2Enabled: phase2.enabled,
@@ -271,6 +273,7 @@ export function OrderSidebar({
         anchorTop,
         viewportHeight: window.innerHeight,
         contentHeight,
+        minTop: POPOVER_VIEWPORT_MARGIN + (isDesktopApp() ? DESKTOP_TITLEBAR_HEIGHT : 0),
       });
       setPopover(prev => {
         if (!prev || prev.group !== popoverGroup) return prev;
@@ -336,6 +339,7 @@ export function OrderSidebar({
       anchorTop: rect.top,
       viewportHeight: window.innerHeight,
       contentHeight: 320,
+      minTop: POPOVER_VIEWPORT_MARGIN + (isDesktopApp() ? DESKTOP_TITLEBAR_HEIGHT : 0),
     });
     setPopover({group: id, top: initial.top, maxHeight: initial.maxHeight});
   };
@@ -748,15 +752,17 @@ export function OrderSidebar({
           <div className="sb-account">
             <span className="sb-avatar" aria-hidden="true" title={user.name}>{userInitial(user.name)}</span>
             {!collapsed && <span className="sb-user-name" title={user.name}>{user.name}</span>}
-            <button
-              type="button"
-              className="icon-btn sb-logout-btn"
-              aria-label="退出登录"
-              title="退出登录"
-              onClick={onSignOut}
-            >
-              <SignOut size={15} aria-hidden="true"/>
-            </button>
+            {!standalone && (
+              <button
+                type="button"
+                className="icon-btn sb-logout-btn"
+                aria-label="退出登录"
+                title="退出登录"
+                onClick={onSignOut}
+              >
+                <SignOut size={15} aria-hidden="true"/>
+              </button>
+            )}
           </div>
         )}
       </div>

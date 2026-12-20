@@ -215,6 +215,11 @@ test('settingsSections and resolveSettingsSection enforce role, open-access, and
   assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: false, openAccess: false, clientMode: true}), null);
   assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: false, openAccess: false, clientMode: true}), null);
 
+  const adminStandalone = settingsSections({isAdmin: true, openAccess: false, standalone: true});
+  assert.deepEqual(adminStandalone.map(item => item.id), ['companies', 'ai-accounts', 'ai-mcp']);
+  assert.equal(resolveSettingsSection('members', {isAdmin: true, openAccess: false, standalone: true}), 'companies');
+  assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: true, openAccess: false, standalone: true}), 'ai-accounts');
+
   assert.equal(settingsPath('ai-accounts'), '/settings?section=ai-accounts');
   assert.equal(settingsPath('ai-mcp'), '/settings?section=ai-mcp');
 });
@@ -307,6 +312,15 @@ test('clampPopoverLayout keeps collapsed popovers inside short viewports and scr
   });
   assert.equal(tallViewport.top, 220);
   assert.equal(tallViewport.maxHeight, 900 - 220 - POPOVER_VIEWPORT_MARGIN);
+
+  const desktopTitlebarSafe = clampPopoverLayout({
+    anchorTop: 40,
+    viewportHeight: 600,
+    contentHeight: 540,
+    minTop: POPOVER_VIEWPORT_MARGIN + 36,
+  });
+  assert.equal(desktopTitlebarSafe.top, 48);
+  assert.ok(desktopTitlebarSafe.top + desktopTitlebarSafe.maxHeight <= 600 - POPOVER_VIEWPORT_MARGIN);
 });
 
 test('shouldAutoExpandOrderDocs expands only on direct document routes or valid preview?doc queries', () => {

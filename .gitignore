@@ -23,9 +23,9 @@ __pycache__/
 *.dump
 *.bak
 ops/private/
-server/private/*
-# Existing tracked file required by Dockerfile runtime stage; rotate & externalize separately.
-!server/private/gemini-config.json
+server/private/
+server/kb/skill/deep-57-cards.json
+server/kb/skill/cards.json
 
 # AI, testing and local intermediate artifacts
 .local/

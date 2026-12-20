@@ -38,8 +38,8 @@ const parser = fileURLToPath(new URL("../crm/extraction/parse_doc.py", import.me
 function python(bytes: Buffer, args: string[], signal?: AbortSignal): Promise<string> {
   const { PATH, SystemRoot, TEMP, TMP } = process.env;
   return new Promise((resolve, reject) => {
-    const child = execFile(templatePython, ["-I", "-B", ...args], {
-      env: { PATH, SystemRoot, TEMP, TMP }, signal, timeout: 20_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
+    const child = execFile(templatePython, ["-X", "utf8", "-I", "-B", ...args], {
+      env: { PATH, SystemRoot, TEMP, TMP, PYTHONUTF8: "1" }, signal, timeout: 20_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
     }, (error, stdout) => error ? reject(new Error("文档解析失败，请检查文件和 Python 解析环境")) : resolve(stdout));
     child.stdin?.on("error", reject).end(bytes);
   });

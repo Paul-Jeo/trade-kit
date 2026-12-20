@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { botPath } from './boundaries.mjs';
@@ -210,6 +210,8 @@ export function discoverHostMcpRaw(homeDir = homedir(), env = process.env) {
     { agent: 'Codex', format: 'toml', path: join(homeDir, '.codex', 'config.toml') },
     { agent: 'Claude Code', format: 'json', path: join(homeDir, '.claude.json') },
     { agent: 'Claude Code', format: 'json', path: join(homeDir, '.claude', 'settings.json') },
+    { agent: 'Claude Desktop', format: 'json', path: join(homeDir, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json') },
+    ...(env.APPDATA ? [{ agent: 'Claude Desktop', format: 'json', path: join(env.APPDATA, 'Claude', 'claude_desktop_config.json') }] : []),
     { agent: 'Cursor', format: 'json', path: join(homeDir, '.cursor', 'mcp.json') },
     { agent: 'Antigravity', format: 'json', path: join(homeDir, '.gemini', 'antigravity', 'mcp_config.json') },
     { agent: 'Gemini CLI', format: 'json', path: join(homeDir, '.gemini', 'settings.json') },
@@ -264,21 +266,22 @@ export class BotMcpStore {
   encryptSecretMap(map) {
     const cleaned = cleanStringRecord(map);
     const keys = Object.keys(cleaned);
-    if (!keys.length) return { keys: [], encrypted: undefined, plain: undefined };
+    if (!keys.length) return { keys: [] };
     if (this.secure) {
-      return { keys, encrypted: this.storage.encryptString(JSON.stringify(cleaned)).toString('base64'), plain: undefined };
+      return { keys, encrypted: this.storage.encryptString(JSON.stringify(cleaned)).toString('base64') };
     }
-    return { keys, encrypted: undefined, plain: cleaned };
+    throw new Error('当前系统安全存储不可用，暂无法保存含密钥的 MCP 配置');
   }
 
   decryptSecretMap(box) {
     if (!box) return {};
-    if (box.encrypted && this.secure) {
+    if (box.encrypted) {
+      if (!this.secure) throw new Error('当前系统安全存储不可用，暂无法读取 MCP 密钥');
       try {
         const parsed = JSON.parse(this.storage.decryptString(Buffer.from(box.encrypted, 'base64')));
         return cleanStringRecord(parsed);
       } catch {
-        return {};
+        throw new Error('无法读取 MCP 密钥，请检查系统安全存储');
       }
     }
     return cleanStringRecord(box.plain);
@@ -294,11 +297,17 @@ export class BotMcpStore {
     }
   }
 
-  persist() {
+  persist(records) {
+    for (const server of records) {
+      for (const key of ['envBox', 'headerBox']) {
+        if (server[key]?.plain) server[key] = this.encryptSecretMap(server[key].plain);
+      }
+    }
     const temp = botPath(this.dir, `mcp-${randomUUID()}.tmp`);
     try {
-      writeFileSync(temp, JSON.stringify({ version: 1, servers: this.records }, null, 2), { flag: 'wx', mode: 0o600 });
+      writeFileSync(temp, JSON.stringify({ version: 1, servers: records }, null, 2), { flag: 'wx', mode: 0o600 });
       renameSync(temp, this.file);
+      this.records = records;
     } finally {
       if (lstatSync(temp, { throwIfNoEntry: false })) unlinkSync(temp);
     }
@@ -355,6 +364,9 @@ export class BotMcpStore {
 
   save(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('MCP 服务器参数无效');
+    if (!this.secure && [input.env, input.headers].some(values => values && Object.keys(values).length)) {
+      throw new Error('当前系统安全存储不可用，暂无法保存含密钥的 MCP 配置');
+    }
     const name = cleanName(input.name);
     if (!name || !/^[a-zA-Z0-9._\-\u4e00-\u9fff ]{1,64}$/.test(name)) throw new Error('请填写有效的服务器名称');
     const transport = input.transport === 'http' ? 'http' : 'stdio';
@@ -405,26 +417,29 @@ export class BotMcpStore {
       };
     }
 
-    if (existingIdx >= 0) this.records[existingIdx] = next;
-    else this.records.push(next);
-    this.persist();
+    const records = structuredClone(this.records);
+    if (existingIdx >= 0) records[existingIdx] = next;
+    else records.push(next);
+    this.persist(records);
     return this.state();
   }
 
   toggle(id, enabled) {
-    const target = this.records.find(r => r.id === id);
+    const records = structuredClone(this.records);
+    const target = records.find(r => r.id === id);
     if (!target) throw new Error('未找到对应的 MCP 服务器');
     target.enabled = Boolean(enabled);
     target.updatedAt = new Date().toISOString();
-    this.persist();
+    this.persist(records);
     return this.state();
   }
 
   delete(id) {
     const idx = this.records.findIndex(r => r.id === id);
     if (idx < 0) return this.state();
-    this.records.splice(idx, 1);
-    this.persist();
+    const records = structuredClone(this.records);
+    records.splice(idx, 1);
+    this.persist(records);
     return this.state();
   }
 
@@ -445,37 +460,81 @@ export class BotMcpStore {
     });
   }
 
-  /** Build Codex CLI `-c` overrides for the Bot's selected enabled MCP servers. */
-  buildCodexOverrides(enabledMcpIds) {
-    if (!Array.isArray(enabledMcpIds) || !enabledMcpIds.length) {
-      return ['mcp_servers={}'];
+  selected(ids) {
+    const allowed = new Set(Array.isArray(ids) ? ids : []);
+    return this.records.filter(r => r.enabled !== false && (allowed.has(r.id) || allowed.has(r.name)));
+  }
+
+  prepareCli(provider, ids, tmp, env) {
+    const active = this.selected(ids);
+    let secretSeq = 0;
+    const bindEnvRef = value => {
+      let varName;
+      do {
+        varName = 'VELA_MCP_SECRET_' + secretSeq++;
+      } while (Object.hasOwn(env, varName));
+      env[varName] = value;
+      return varName;
+    };
+    if (provider === 'claude') {
+      const mcpServers = Object.fromEntries(active.map(s => {
+        if (s.transport === 'http') {
+          const raw = this.decryptSecretMap(s.headerBox);
+          const headers = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, '${' + bindEnvRef(v) + '}']));
+          return [s.name, { type: 'http', url: s.url, ...(Object.keys(headers).length ? { headers } : {}) }];
+        }
+        const raw = this.decryptSecretMap(s.envBox);
+        const mappedEnv = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, '${' + bindEnvRef(v) + '}']));
+        return [s.name, { type: 'stdio', command: s.command, args: s.args, ...(Object.keys(mappedEnv).length ? { env: mappedEnv } : {}) }];
+      }));
+      const file = botPath(tmp, 'mcp.json');
+      writeFileSync(file, JSON.stringify({ mcpServers }), { flag: 'wx', mode: 0o600 });
+      return ['--strict-mcp-config', '--mcp-config', file];
     }
-    const allowed = new Set(enabledMcpIds);
-    const active = this.records.filter(r => r.enabled !== false && (allowed.has(r.id) || allowed.has(r.name)));
-    if (!active.length) return ['mcp_servers={}'];
-    const flags = ['mcp_servers={}'];
-    for (const server of active) {
-      const key = /^[a-zA-Z0-9_-]+$/.test(server.name) ? server.name : tomlEscape(server.name);
-      const prefix = `mcp_servers.${key}`;
-      if (server.transport === 'http') {
-        flags.push(`${prefix}.url=${tomlEscape(server.url)}`);
-        const headers = this.decryptSecretMap(server.headerBox);
-        if (Object.keys(headers).length) {
-          const pairs = Object.entries(headers).map(([k, v]) => `${tomlEscape(k)}=${tomlEscape(v)}`).join(', ');
-          flags.push(`${prefix}.http_headers={${pairs}}`);
-        }
+    if (provider !== 'codex') return [];
+    if (!active.length) return ['--ignore-user-config', '-c', 'mcp_servers={}'];
+
+    const reserved = new Set(['PATH', 'PATHEXT', 'HOME', 'USERPROFILE', 'CODEX_HOME', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'APPDATA', 'LOCALAPPDATA', 'ELECTRON_RUN_AS_NODE']);
+    const lines = [];
+    for (const s of active) {
+      lines.push(`[mcp_servers.${tomlEscape(s.name)}]`);
+      if (s.transport === 'http') {
+        lines.push('url=' + tomlEscape(s.url));
+        const secrets = this.decryptSecretMap(s.headerBox);
+        const pairs = Object.entries(secrets).map(([k, v]) => tomlEscape(k) + '=' + tomlEscape(bindEnvRef(v)));
+        if (pairs.length) lines.push('env_http_headers={' + pairs.join(', ') + '}');
       } else {
-        flags.push(`${prefix}.command=${tomlEscape(server.command)}`);
-        if (Array.isArray(server.args) && server.args.length) {
-          flags.push(`${prefix}.args=[${server.args.map(tomlEscape).join(', ')}]`);
-        }
-        const env = this.decryptSecretMap(server.envBox);
-        if (Object.keys(env).length) {
-          const pairs = Object.entries(env).map(([k, v]) => `${tomlEscape(k)}=${tomlEscape(v)}`).join(', ');
-          flags.push(`${prefix}.env={${pairs}}`);
+        const secrets = this.decryptSecretMap(s.envBox);
+        const entries = Object.entries(secrets);
+        const canDirectForward = entries.every(([k, v]) =>
+          /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && !reserved.has(k.toUpperCase()) && (env[k] === undefined || env[k] === v));
+        if (canDirectForward) {
+          const names = entries.map(([k, v]) => {
+            env[k] = v;
+            return tomlEscape(k);
+          });
+          lines.push('command=' + tomlEscape(s.command), 'args=' + JSON.stringify(s.args ?? []));
+          if (names.length) lines.push('env_vars=[' + names.join(', ') + ']');
+        } else {
+          const bindings = entries.map(([k, v]) => [k, bindEnvRef(v)]);
+          const mapping = JSON.stringify(bindings);
+          const runner = `const cp=require('node:child_process');for(const [k,r] of ${mapping}){if(process.env[r]!==undefined){process.env[k]=process.env[r];delete process.env[r];}}const c=cp.spawn(process.argv[1],process.argv.slice(2),{stdio:'inherit',windowsHide:true});c.on('exit',(code,sig)=>process.exit(code??(sig?1:0)));`;
+          env.ELECTRON_RUN_AS_NODE = '1';
+          lines.push(
+            'command=' + tomlEscape(process.execPath),
+            'args=' + JSON.stringify(['-e', runner, s.command, ...(s.args ?? [])]),
+            'env_vars=' + JSON.stringify(['ELECTRON_RUN_AS_NODE', ...bindings.map(([, r]) => r)]),
+          );
         }
       }
     }
-    return flags;
+    writeFileSync(botPath(tmp, 'config.toml'), lines.join('\n'), { flag: 'wx', mode: 0o600 });
+    const auth = botPath(env.CODEX_HOME, 'auth.json');
+    if (existsSync(auth)) writeFileSync(botPath(tmp, 'auth.json'), readFileSync(auth), { flag: 'wx', mode: 0o600 });
+    const sessions = botPath(env.CODEX_HOME, 'sessions');
+    mkdirSync(sessions, { recursive: true, mode: 0o700 });
+    symlinkSync(sessions, botPath(tmp, 'sessions'), process.platform === 'win32' ? 'junction' : 'dir');
+    env.CODEX_HOME = tmp;
+    return [];
   }
 }

@@ -1,0 +1,105 @@
+import {accessSync, constants, existsSync, readFileSync, readdirSync, realpathSync, statSync} from 'node:fs';
+import {delimiter, isAbsolute, join, relative} from 'node:path';
+import {homedir} from 'node:os';
+
+const names = {
+  codex: ['codex'], claude: ['claude'], workbuddy: ['codebuddy', 'cbc', 'workbuddy'],
+  antigravity: ['agy', 'antigravity'], kimi: ['kimi'],
+};
+const packages = {
+  codex: ['@openai/codex'], claude: ['@anthropic-ai/claude-code'],
+  workbuddy: ['@tencent-ai/codebuddy-code', '@tencent-ai/workbuddy'],
+  antigravity: ['@google/antigravity-cli', 'antigravity-cli'], kimi: ['@moonshot-ai/kimi-cli', 'kimi-cli'],
+};
+
+export function cliDirectories(home = homedir(), env = process.env, platform = process.platform) {
+  const dirs = (env.PATH ?? env.Path ?? '').split(delimiter).map(d => d.trim().replace(/^"|"$/g, ''));
+  if (platform === 'win32') {
+    const programs = join(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'Programs');
+    dirs.push(join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'npm'),
+      join(home, '.local', 'bin'), join(home, 'scoop', 'shims'),
+      join(env.VOLTA_HOME || join(home, '.volta'), 'bin'),
+      join(env.ProgramFiles || 'C:\\Program Files', 'nodejs'));
+    for (const name of ['Antigravity-CLI', 'Antigravity', 'CodeBuddy', 'WorkBuddy', 'Claude', 'Codex', 'Kimi', 'nodejs']) {
+      dirs.push(join(programs, name), join(programs, name, 'bin'));
+    }
+    const system = env.SystemRoot || env.WINDIR || 'C:\\Windows';
+    dirs.push(join(system, 'System32'), system);
+  } else {
+    dirs.push('/opt/homebrew/bin', '/usr/local/bin', join(home, '.local', 'bin'),
+      join(home, '.volta', 'bin'), join(home, '.npm-global', 'bin'));
+    const versions = join(env.NVM_DIR || join(home, '.nvm'), 'versions', 'node');
+    if (existsSync(versions)) {
+      try {
+        for (const v of readdirSync(versions).filter(v => /^v?\d+(\.\d+){1,2}$/.test(v))
+          .sort((a, b) => b.localeCompare(a, 'en', {numeric: true}))) dirs.push(join(versions, v, 'bin'));
+      } catch { /* An unreadable nvm installation is optional. */ }
+    }
+    dirs.push('/usr/bin', '/bin', '/usr/sbin', '/sbin');
+  }
+  return [...new Set(dirs.filter(d => isAbsolute(d) && !/[\0\r\n"]/.test(d)))];
+}
+
+export function cliPath(env = process.env) {
+  return cliDirectories(env.USERPROFILE || env.HOME || homedir(), env).join(delimiter);
+}
+
+function executable(file) {
+  try {
+    accessSync(file, constants.X_OK);
+    return statSync(file).isFile();
+  } catch { return false; }
+}
+
+function npmEntry(dir, provider, name) {
+  const shim = join(dir, name + '.cmd');
+  const candidates = new Set(packages[provider]);
+  if (existsSync(shim)) {
+    const st = statSync(shim, {throwIfNoEntry: false});
+    if (!st?.isFile() || st.size > 65536) return;
+    const match = readFileSync(shim, 'utf8').match(/node_modules[\\/]((?:@[\w.-]+[\\/])?[\w.-]+)[\\/]/i);
+    if (match && !match[1].split(/[\\/]/).some(part => part.startsWith('.'))) candidates.add(match[1]);
+  }
+  for (const pkg of candidates) {
+    const root = join(dir, 'node_modules', pkg);
+    try {
+      const {bin} = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      const entry = typeof bin === 'string' ? bin : bin?.[name] ?? bin?.[names[provider][0]];
+      if (typeof entry !== 'string' || !/\.[cm]?js$/i.test(entry) || isAbsolute(entry)) continue;
+      const path = realpathSync.native(join(root, entry));
+      const rel = relative(realpathSync.native(root), path);
+      if (!rel.startsWith('..') && !isAbsolute(rel) && statSync(path).isFile()) return path;
+    } catch { /* Skip incomplete npm installs. */ }
+  }
+}
+
+export function* cliCandidates(provider, home = homedir(), env = process.env, platform = process.platform, arch = process.arch) {
+  const dirs = cliDirectories(home, env, platform);
+  const windows = platform === 'win32';
+  for (const dir of dirs) {
+    if (windows && provider === 'codex') {
+      const root = join(dir, 'node_modules', '@openai', 'codex');
+      const target = (arch === 'arm64' ? 'aarch64' : 'x86_64') + '-pc-windows-msvc';
+      for (const parent of [join(root, 'node_modules', '@openai', 'codex-win32-' + arch), root]) {
+        for (const subdir of ['bin', 'codex']) {
+          const file = join(parent, 'vendor', target, subdir, 'codex.exe');
+          if (executable(file)) yield {file, args: []};
+        }
+      }
+    }
+    for (const name of names[provider] ?? []) {
+      const file = join(dir, windows ? name + '.exe' : name);
+      if (executable(file)) yield {file, args: []};
+      if (!windows || !(existsSync(join(dir, name + '.cmd')) ||
+        (provider === 'codex' && existsSync(join(dir, 'node_modules', '@openai', 'codex'))))) continue;
+      const entry = npmEntry(dir, provider, name);
+      if (!entry) continue;
+      const node = [dir, ...dirs].map(d => join(d, 'node.exe')).find(executable);
+      if (node) yield {file: node, args: [entry]};
+    }
+  }
+}
+
+export function findProviderCli(...args) {
+  return cliCandidates(...args).next().value ?? null;
+}

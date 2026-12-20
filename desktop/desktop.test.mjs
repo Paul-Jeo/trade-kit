@@ -49,7 +49,8 @@ test('config precedence and TLS restrictions', t => {
   const dir = temp(t);
   const env = {LOCALAPPDATA: dir};
   const defaults = loadConfig([], env);
-  assert.equal(defaults.tradeKitOrigin, 'https://paulzhou.xyz');
+  assert.equal(defaults.standalone, true);
+  assert.equal(defaults.tradeKitOrigin, null);
   assert.equal(defaults.autoTranslate, true);
   assert.equal(defaults.waZoom, 0.85);
   assert.deepEqual(defaults.prewarmPlatforms, []);
@@ -192,7 +193,7 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
   const frame = {url: origin + '/chat'};
   const shell = {mainFrame: frame, isDestroyed: () => false};
   const event = {sender: shell, senderFrame: frame};
-  const names = ['setWhatsAppLayout', 'getStatus', 'refreshSync', 'switchPlatform', 'switchSlot', 'addSlot', 'fillComposer', 'setAutoTranslate',
+  const names = ['setWindowTheme', 'getAppInfo', 'setWhatsAppLayout', 'getStatus', 'refreshSync', 'switchPlatform', 'switchSlot', 'addSlot', 'fillComposer', 'setAutoTranslate',
     'setWhatsAppZoom', 'setSendTranslateConfig', 'navigateHistory'];
   registerHandlers({handle: (key, fn) => handlers[key] = fn}, shell, origin,
     Object.fromEntries(names.map(name => [name, () => name])));
@@ -202,7 +203,7 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
   runInNewContext(source('preload.cjs'), {process: {isMainFrame: false}, require: () => ({ipcRenderer, contextBridge})});
   assert.equal(bridge, undefined);
   runInNewContext(source('preload.cjs'), {process: {isMainFrame: true}, require: () => ({ipcRenderer, contextBridge})});
-  assert.deepEqual(Object.keys(bridge), [...names, 'onStatus', 'onActiveChat', 'onSyncNotice', 'bot']);
+  assert.deepEqual(Object.keys(bridge), ['platform', ...names, 'onStatus', 'onActiveChat', 'onSyncNotice', 'bot']);
   const botMethods = ['getStatus', 'checkCli', 'setDefaultEffort', 'startSmokeTest', 'cancelRun', 'revokeDevice',
     'bindServerDevice', 'savePolicyWithDevice', 'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused',
     'getProviderAccounts', 'refreshProviderAccounts', 'setAutoSwitchEnabled', 'selectProviderAccount',
@@ -263,7 +264,7 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
   window.dispatchEvent(new Event('trade-kit-session-expired'));
   window.dispatchEvent(new Event('trade-kit-session-changed'));
   assert.deepEqual(resets, ['tk:resetSession', 'tk:resetSession']);
-  assert.deepEqual(Object.keys(bridge), [...names, 'onStatus', 'onActiveChat', 'onSyncNotice', 'bot']);
+  assert.deepEqual(Object.keys(bridge), ['platform', ...names, 'onStatus', 'onActiveChat', 'onSyncNotice', 'bot']);
 });
 
 const message = {externalMsgId: 'M1', peerJid, dir: 'in', bodyText: 'hello', sentAt: '2026-01-01T00:00:00Z'};
@@ -2089,6 +2090,39 @@ test('desktop keeps live view on transient /api/session failures and restores la
   assert.equal(views[2].visible, false);
 });
 
+test('standalone starts before shell navigation and waits for teardown on quit', async t => {
+  const app = new EventEmitter(), events = [];
+  const local = 'http://127.0.0.1:43321';
+  const {win, ipc} = await switchingFixture(t, {
+    config: {standalone: true}, app, quit() { events.push('quit'); },
+    async launch() {
+      events.push('start');
+      return {origin: local, async stop() { events.push('stopping'); await delay(5); events.push('stopped'); }};
+    },
+  });
+  assert.equal(win.webContents.mainFrame.url, local + '/');
+  assert.deepEqual(ipc('getAppInfo'), {name: 'Vela', platform: process.platform, standalone: true, serverOrigin: local});
+  app.emit('before-quit', {preventDefault() { events.push('prevent'); }});
+  assert.equal(win.closed, true);
+  win.emit('closed');
+  await delay(20);
+  assert.deepEqual(events, ['start', 'prevent', 'stopping', 'stopped', 'quit']);
+});
+
+test('window theme and app info use the guarded shell bridge', async t => {
+  const {ipc, win} = await switchingFixture(t);
+  assert.deepEqual(ipc('getAppInfo'), {name: 'Vela', platform: process.platform, standalone: false, serverOrigin: origin});
+  const updates = [];
+  win.setTitleBarOverlay = options => updates.push(options);
+  ipc('setWindowTheme', 'dark');
+  ipc('setWindowTheme', 'light');
+  assert.throws(() => ipc('setWindowTheme', 'blue'));
+  assert.deepEqual(updates, process.platform === 'win32' ? [
+    {color: '#141922', symbolColor: '#e6edf3', height: 36},
+    {color: '#f7f8fa', symbolColor: '#213044', height: 36},
+  ] : []);
+});
+
 async function switchingFixture(t, overrides = {}) {
   const handlers = {}, sessions = new Map(), views = [], prompts = [], events = [], registrations = [];
   const root = temp(t, () => win.emit('closed'));
@@ -2138,10 +2172,10 @@ async function switchingFixture(t, overrides = {}) {
     return view;
   }
   await start({session, WebContentsView, BrowserWindow: function ({webPreferences}) { win.preferences = webPreferences; return win; },
-    app: {async whenReady() {}, getPath: () => root, quit() {}},
+    app: Object.assign(overrides.app ?? {}, {async whenReady() {}, getPath: () => root, quit: overrides.quit ?? (() => {})}),
     dialog: {async showMessageBox(_win, prompt) { prompts.push(prompt); return {response: 0}; }},
     ipcMain: {handle: (name, handler) => handlers[name] = handler},
-  }, {...loadConfig([], {LOCALAPPDATA: root, TRADEKIT_SERVER_URL: origin}), ...overrides.config});
+  }, {...loadConfig([], {LOCALAPPDATA: root, TRADEKIT_SERVER_URL: origin}), ...overrides.config}, undefined, overrides.launch);
   const ipc = (name, value) => handlers['tk:' + name]({sender: shell, senderFrame: shell.mainFrame}, value);
   const layout = platform => ipc('setWhatsAppLayout', {platform, visible: true, bounds: {x: 2, y: 1, width: 400, height: 400}});
   return {root, slotFile, views, events, registrations, prompts, win, ipc, layout};
@@ -4438,7 +4472,7 @@ test('order_prefill scheduler uses only prefill endpoints, retries the same comm
   }
 });
 
-test('host MCP scanner reads Codex TOML and Claude/Cursor JSON non-destructively and builds Codex overrides', t => {
+test('host MCP scanner reads Codex TOML and Claude/Cursor JSON non-destructively and isolates MCP configs', t => {
   const dir = temp(t);
   const home = join(dir, 'fake-home');
   mkdirSync(join(home, '.codex'), {recursive: true});
@@ -4499,7 +4533,6 @@ test('host MCP scanner reads Codex TOML and Claude/Cursor JSON non-destructively
   assert.equal(readFileSync(codexTomlPath, 'utf8'), codexOriginal);
   assert.equal(readFileSync(cursorJsonPath, 'utf8'), cursorOriginal);
 
-  // Save custom HTTP server & verify buildCodexOverrides
   const afterCustom = store.save({
     name: 'gmail',
     transport: 'http',
@@ -4509,16 +4542,36 @@ test('host MCP scanner reads Codex TOML and Claude/Cursor JSON non-destructively
   });
   assert.equal(afterCustom.servers.length, 2);
   const ids = afterCustom.servers.map(s => s.id);
-  const overrides = store.buildCodexOverrides(ids);
-  assert.ok(overrides.includes('mcp_servers={}'));
-  assert.ok(overrides.some(a => a.includes('mcp_servers.context7.command="npx"')));
-  assert.ok(overrides.some(a => a.includes('mcp_servers.gmail.url="https://gmail-mcp.example.com/mcp"')));
-
-  // Toggle off disables injection
+  const prepare = () => {
+    const tmp = temp(t);
+    const env = {CODEX_HOME: join(home, '.codex')};
+    const args = store.prepareCli('codex', ids, tmp, env);
+    assert.doesNotMatch(JSON.stringify(args), /secret-c7|Bearer tok|--ignore-user-config/);
+    assert.equal(env.CODEX_HOME, tmp);
+    return {config: readFileSync(join(tmp, 'config.toml'), 'utf8'), env};
+  };
+  const {config, env: codexEnv} = prepare();
+  assert.doesNotMatch(config, /secret-c7|Bearer tok/);
+  assert.match(config, /context7.*command="npx".*env_vars=\["API_KEY"\]/s);
+  assert.match(config, /gmail.*https:\/\/gmail-mcp\.example\.com\/mcp.*env_http_headers=\{"Authorization"="VELA_MCP_SECRET_\d+"\}/s);
+  assert.equal(codexEnv.API_KEY, 'secret-c7');
+  assert.ok(Object.values(codexEnv).includes('Bearer tok'));
+  assert.equal(readFileSync(codexTomlPath, 'utf8'), codexOriginal);
+  const claudeEnv = {};
+  const args = store.prepareCli('claude', ids, temp(t), claudeEnv);
+  assert.doesNotMatch(JSON.stringify(args), /secret-c7|Bearer tok/);
+  const mcpJsonRaw = readFileSync(args[args.indexOf('--mcp-config') + 1], 'utf8');
+  assert.doesNotMatch(mcpJsonRaw, /secret-c7|Bearer tok/);
+  const {mcpServers} = JSON.parse(mcpJsonRaw);
+  assert.match(mcpServers.context7.env.API_KEY, /^\$\{VELA_MCP_SECRET_\d+\}$/);
+  assert.match(mcpServers.gmail.headers.Authorization, /^\$\{VELA_MCP_SECRET_\d+\}$/);
+  assert.equal(claudeEnv[mcpServers.context7.env.API_KEY.slice(2, -1)], 'secret-c7');
+  assert.equal(claudeEnv[mcpServers.gmail.headers.Authorization.slice(2, -1)], 'Bearer tok');
   store.toggle(ids[0], false);
-  const afterToggle = store.buildCodexOverrides(ids);
-  assert.ok(!afterToggle.some(a => a.includes('mcp_servers.context7')));
-  assert.ok(afterToggle.some(a => a.includes('mcp_servers.gmail')));
+  const {config: afterToggle} = prepare();
+  assert.doesNotMatch(afterToggle, /context7/);
+  assert.doesNotMatch(afterToggle, /secret-c7|Bearer tok/);
+  assert.match(afterToggle, /gmail/);
 
   // Delete server
   const afterDelete = store.delete(ids[1]);
@@ -4540,4 +4593,70 @@ test('readCodexAuthIdentity decodes local display claims without exposing secret
   assert.equal(identity.email, 'sales@trade.example');
   assert.equal(identity.plan, 'Plus');
   assert.doesNotMatch(JSON.stringify(identity), /SECRET_ACCESS_TOKEN/);
+});
+
+test('translateActive ignores und sourceLang in live and cached responses and preserves Vietnamese follow target', async () => {
+  const viMsg = {direction: 'in', peerJid, externalMsgId: 'M-VI', bodyText: 'Xin chào anh', sentAt: 1700000001};
+  const okMsg = {direction: 'in', peerJid, externalMsgId: 'M-OK', bodyText: 'OK', sentAt: 1700000002};
+  const cache = new Map();
+  const queue = {
+    getTranslation: m => cache.get(m.externalMsgId) ?? null,
+    putTranslation: (m, r) => cache.set(m.externalMsgId, r),
+  };
+  const request = async (path, body) => {
+    if (path === 'translate') {
+      return body.messageId === 'db-vi'
+        ? {translatedText: '你好', sourceLang: 'vi'}
+        : {translatedText: '好的', sourceLang: 'und'};
+    }
+    return {
+      messages: [
+        {threadId: 't-vi', direction: 'in', id: 'db-vi', externalMsgId: 'M-VI', bodyText: 'Xin chào anh'},
+        {threadId: 't-vi', direction: 'in', id: 'db-ok', externalMsgId: 'M-OK', bodyText: 'OK'},
+      ],
+    };
+  };
+  const chat = {threadId: 't-vi', peerJid, detectedLang: 'vi'};
+  await translateActive(request, chat, {messages: [viMsg, okMsg]}, () => true, {queue});
+  assert.equal(chat.detectedLang, 'vi');
+  assert.equal(resolveDraftTargetLang({targetLang: 'follow'}, chat.detectedLang), 'vi');
+
+  // Cached reload with only OK in view or both cached must also preserve vi and never overwrite with und
+  const chatReload = {threadId: 't-vi', peerJid, detectedLang: 'vi'};
+  await translateActive(assert.fail, chatReload, {messages: [okMsg]}, () => true, {queue});
+  assert.equal(chatReload.detectedLang, 'vi');
+  assert.equal(resolveDraftTargetLang({targetLang: 'follow'}, chatReload.detectedLang), 'vi');
+});
+
+test('processTree reaps detached unref grandchildren immediately when parent CLI exits 0', async t => {
+  const dir = temp(t);
+  const tree = await processTree(dir);
+  assert.ok(tree.launch);
+  let out = '';
+  const script = `
+    const {spawn} = require('node:child_process');
+    const grand = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      detached: true, stdio: 'ignore', windowsHide: true,
+    });
+    grand.unref();
+    process.stdout.write(String(grand.pid));
+    process.exit(0);
+  `;
+  const code = await executeContained(tree, {
+    file: process.execPath,
+    args: ['-e', script],
+    cwd: dir,
+    env: {...process.env, ELECTRON_RUN_AS_NODE: '1'},
+    signal: AbortSignal.timeout(15000),
+    onData: chunk => { out += chunk.toString(); },
+  });
+  assert.equal(code, 0);
+  const grandPid = Number(out.trim());
+  assert.ok(Number.isInteger(grandPid) && grandPid > 0, 'grandPid=' + out);
+  let alive = true;
+  for (let i = 0; i < 20 && alive; i++) {
+    try { process.kill(grandPid, 0); await delay(25); }
+    catch (err) { if (err.code === 'ESRCH') alive = false; else break; }
+  }
+  assert.equal(alive, false, `detached grandchild ${grandPid} survived parent CLI exit 0`);
 });

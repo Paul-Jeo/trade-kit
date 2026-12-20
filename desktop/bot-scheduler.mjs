@@ -85,7 +85,12 @@ export class BotScheduler {
 
   async savePolicyWithDevice(patch) {
     try {
-      if (!this.account.serverDeviceId) throw new Error();
+      if (!this.account.serverDeviceId) {
+        const bound = await this.bindServerDevice();
+        if (!bound.ok || !this.account.serverDeviceId) {
+          return {ok: false, error: bound.error || '设备授权失败，请检查安全存储和已绑定设备数量'};
+        }
+      }
       const policy = await this.request('/me/policy', patch, {method: 'PATCH'});
       this.stop('paused');
       this.schedule();

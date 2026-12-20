@@ -13,6 +13,15 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
     stopped = true;
     active?.abort();
   });
+for (const stage of ["unhandledRejection", "uncaughtException"] as const) {
+  process.once(stage, (error: unknown) => {
+    logFailure(stage, error);
+    process.exitCode = 1;
+    stopped = true;
+    setTimeout(() => process.exit(1), 5000).unref();
+    active?.abort();
+  });
+}
 while (!stopped) {
   let stage = "claim";
   try {

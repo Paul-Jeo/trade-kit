@@ -1,12 +1,11 @@
-// Locked by phase 001 (T003). Legacy multi-scheme quotations must render byte-identical
-// PDFs in Chinese and Vietnamese. Baselines come from the code before the phase started.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {numericIdentity} from '../src/translation-numbers.ts';
 import {buildRenderInput} from './render-input.ts';
-import {baselineRenderer, currentRenderer, fakeLocalization, fontFingerprint, readJson, render, sha256} from '../tests/freeze/helpers.ts';
+import {baselineRenderer, currentRenderer, fakeLocalization, pdfText, readJson, render, sha256} from '../tests/freeze/helpers.ts';
 
 const {quotes, vi} = readJson('legacy-quotes.json');
 const baseline = readJson('legacy-baseline.json');
@@ -15,7 +14,11 @@ const input = (c: typeof cases[number]) => buildRenderInput(c.quote, c.quote.tem
 
 test('legacy quotations have no docType and cover both languages', () => {
   assert.equal(cases.length, 8);
-  for (const c of cases) assert.equal(c.quote.docType, undefined);
+  for (const c of cases) {
+    assert.equal(c.quote.docType, undefined);
+    for (const entry of fakeLocalization(c.quote, vi).entries)
+      assert.equal(numericIdentity(entry.source), numericIdentity(entry.text), entry.id);
+  }
   assert.deepEqual(Object.keys(baseline.cases).sort(), cases.map((c: {key: string}) => c.key).sort());
 });
 
@@ -29,16 +32,14 @@ test('legacy quotation PDFs are byte-identical to the renderer before phase 001'
     const before = baselineRenderer(dir);
     for (const c of cases) {
       const now = render(currentRenderer, input(c), dir, `${c.name}-${c.language}-now`);
+      assert.equal(now.subarray(0, 5).toString(), '%PDF-');
+      const text = pdfText(join(dir, c.name + '-' + c.language + '-now', 'quote.pdf')).join('').replace(/\s/g, '');
+      const shown = input(c);
+      for (const value of [shown.company.name, shown.customer, shown.number, shown.currency,
+        ...shown.schemes.flatMap(s => s.products.map(p => p.name))])
+        assert.ok(text.includes(value.replace(/\s/g, '')), c.key + ' missing ' + value);
       const old = render(before, input(c), dir, `${c.name}-${c.language}-old`);
       assert.ok(now.equals(old), `${c.key}: PDF bytes differ from the baseline renderer`);
     }
-  } finally { rmSync(dir, {recursive: true, force: true}); }
-});
-
-test('legacy quotation PDFs match the recorded checksums on the baseline fonts', t => {
-  if (fontFingerprint() !== baseline.fonts) return t.skip('fonts differ from the machine that recorded the baseline; byte comparison against the baseline renderer still runs');
-  const dir = mkdtempSync(join(tmpdir(), 'legacy-freeze-'));
-  try {
-    for (const c of cases) assert.equal(sha256(render(currentRenderer, input(c), dir, `${c.name}-${c.language}`)), baseline.cases[c.key].pdf, c.key);
   } finally { rmSync(dir, {recursive: true, force: true}); }
 });

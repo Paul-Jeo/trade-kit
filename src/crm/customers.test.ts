@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {seed, type Quote} from '../domain.ts';
+import {type Quote} from '../domain.ts';
+import {seed} from '../seed.fixture.ts';
 import {copyOrder, createOrder} from '../documents.ts';
 import {changedFields, create, disable, findSameName, ordersOf, pickIntoOrder, restore, unlink, update, writeBack} from '../customers.ts';
 

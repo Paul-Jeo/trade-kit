@@ -12,7 +12,7 @@ if Path(sys.executable).resolve()!=Path(PYTHON).resolve():
 import pypdfium2 as pdfium
 source=ROOT/'design/formal';out=source/'out';out.mkdir(exist_ok=True)
 vi=json.loads((source/'packing-vi.json').read_text())
-translations={'FOB 天津':'FOB Thiên Tân','收到预付款后 25 天':'25 ngày sau khi nhận tiền đặt cọc','中国':'Trung Quốc','报价有效期 7 天。':'Báo giá có hiệu lực trong 7 ngày.','请在付款时注明 PI 编号。':'Vui lòng ghi số PI khi thanh toán.','越南华旺国际贸易有限责任公司':'Công ty TNHH Thương mại Quốc tế Hoa Vượng Việt Nam','越南河内市龙边坊八块路565巷110A号':'Số 110A ngõ 565 Đường Bát Khối, Phường Long Biên, TP Hà Nội'}
+translations={'FOB 天津':'FOB Thiên Tân','收到预付款后 25 天':'25 ngày sau khi nhận tiền đặt cọc','中国':'Trung Quốc','报价有效期 7 天。':'Báo giá có hiệu lực trong 7 ngày.','请在付款时注明 PI 编号。':'Vui lòng ghi số PI khi thanh toán.','示例合作贸易有限责任公司':'Công ty TNHH Thương mại Quốc tế Hoa Vượng Việt Nam','越南河内市示例路 2 号':'Số 110A ngõ 565 Đường Bát Khối, Phường Long Biên, TP Hà Nội'}
 def translate(q):
     q=copy.deepcopy(q);q['_companyZh']=copy.deepcopy(q['company']);q['_language']='vi'
     for key,value in vi['company'].items():

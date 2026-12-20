@@ -1,5 +1,6 @@
 const digits: Record<string, number> = {零:0,〇:0,一:1,二:2,两:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9};
 function chineseInteger(s: string): string {
+  if (!/[十百千万]/.test(s)) return Array.from(s, c => digits[c]).join('');
   let total=0, section=0, n=0;
   for (const c of s) {
     if (c in digits) n=digits[c];
@@ -21,9 +22,6 @@ export function normalizeNumbers(text: string): string {
 }
 export const numericIdentity=(text:string)=>(normalizeNumbers(text).match(/\d+(?:[.,]\d+)*/g)||[]).sort().join('|');
 
-export function structuredVietnamese(source: string): string | undefined {
-  const text=normalizeNumbers(source).trim();
-  const m=text.match(/^(\d+)\s*款瓶型[，,]\s*每款(?:分|有)\s*((?:\d+(?:\.\d+)?\s*ml\s*[、,，]?\s*)+)$/i);
-  if(m) return `${m[1]} kiểu chai, mỗi kiểu có dung tích: ${m[2].trim().replace(/\s*[、，,]\s*/g, ', ')}`;
+export function structuredVietnamese(_source: string): string | undefined {
   return undefined;
 }

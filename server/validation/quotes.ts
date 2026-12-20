@@ -42,7 +42,7 @@ const order = (q: any) => {
   }
   for (const snapshot of snapshots) {
     companyTemplate(snapshot);
-    if (snapshot.companyId !== normalizeCompanyId(q.companyId ?? v.seller)) fail("模板不属于订单的公司");
+    if (normalizeCompanyId(snapshot.companyId) !== normalizeCompanyId(q.companyId ?? v.seller)) fail("模板不属于订单的公司");
   }
   if (v.label !== undefined) {
     text(v.label);

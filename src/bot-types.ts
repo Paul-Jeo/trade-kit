@@ -116,7 +116,7 @@ export interface BotPolicy {
   kind: BotKind;
   enabled: boolean;
   localTime: string;
-  timeZone: typeof BOT_TIME_ZONE;
+  timeZone: string;
   nextDueAt: string | null;
   version: number;
   approvedAccounts: BotApprovedAccount[];

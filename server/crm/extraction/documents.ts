@@ -53,8 +53,8 @@ function runParser(bytes: Buffer, mime: string): Promise<ParseResult> {
   const { PATH, SystemRoot, TEMP, TMP } = process.env;
   return new Promise(resolve => {
     const unavailable = fallback("metadata_only", unavailableReason);
-    const child = execFile(templatePython, ["-I", "-B", script, mime], {
-      env: { PATH, SystemRoot, TEMP, TMP }, timeout: 15_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true,
+    const child = execFile(templatePython, ["-X", "utf8", "-I", "-B", script, mime], {
+      env: { PATH, SystemRoot, TEMP, TMP, PYTHONUTF8: "1" }, timeout: 15_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true,
     }, (error, stdout) => {
       if (error) return resolve(unavailable);
       try { resolve(JSON.parse(stdout)); } catch { resolve(unavailable); }

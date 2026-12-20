@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 // Locked by phase 001 (T006). Open access is a permission rule, so its acceptance test
 // was written before the implementation. QUOTE_OPEN_ACCESS unset or "1" opens the API
 // without accounts; "0" restores the original login behaviour.
@@ -10,25 +11,27 @@ import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {createServer as netServer} from 'node:net';
 import pg from 'pg';
-import {seed} from '../src/domain.ts';
+import {seed} from '../src/seed.fixture.ts';
 
 test('open access serves the API without accounts and QUOTE_OPEN_ACCESS=0 restores login', async () => {
   const tmp = await mkdtemp(join(tmpdir(), 'trade-kit-open-access-'));
-  const bin = process.env.QUOTE_PG_BIN || '/opt/homebrew/opt/postgresql@17/bin';
+  const bin = process.env.QUOTE_PG_BIN || [
+    "/opt/homebrew/opt/postgresql@17/bin", "/usr/local/opt/postgresql@17/bin", "C:/Program Files/PostgreSQL/17/bin",
+  ].find(dir => existsSync(join(dir, process.platform === "win32" ? "initdb.exe" : "initdb"))) || "";
   const cluster = join(tmp, 'cluster');
   const socket = netServer();
   await new Promise<void>(ok => socket.listen(0, '127.0.0.1', ok));
   const port = (socket.address() as {port: number}).port;
   await new Promise<void>(ok => socket.close(() => ok()));
-  execFileSync(join(bin, 'initdb'), ['-D', cluster, '--auth-local=trust', '--auth-host=trust']);
-  execFileSync(join(bin, 'pg_ctl'), ['-D', cluster, '-l', join(tmp, 'postgres.log'), '-o', `-h 127.0.0.1 -p ${port}`, '-w', 'start']);
-  const admin = new pg.Pool({connectionString: `postgresql://127.0.0.1:${port}/postgres`, connectionTimeoutMillis: 3000});
+  execFileSync(join(bin, 'initdb'), ['-D', cluster, '-U', 'tester', '--encoding=UTF8', '--locale=C', '--auth-local=trust', '--auth-host=trust']);
+  execFileSync(join(bin, 'pg_ctl'), ['-D', cluster, '-l', join(tmp, 'postgres.log'), '-o', `-h 127.0.0.1 -p ${port}`, '-w', 'start'], {stdio: 'ignore'});
+  const admin = new pg.Pool({connectionString: `postgresql://tester@127.0.0.1:${port}/postgres`, connectionTimeoutMillis: 3000});
   const name = `trade_kit_open_${randomUUID().replaceAll('-', '')}`;
   let server: any; let store: any;
   try {
     await admin.query(`CREATE DATABASE ${name}`);
     process.env.QUOTE_WORKSPACE_ID = 'local';
-    process.env.DATABASE_URL = `postgresql://127.0.0.1:${port}/${name}`;
+    process.env.DATABASE_URL = `postgresql://tester@127.0.0.1:${port}/${name}`;
     process.env.QUOTE_PDF_ROOT = join(tmp, 'pdf');
     delete process.env.QUOTE_OPEN_ACCESS;
     ({store} = await import('./store.ts'));
@@ -38,7 +41,7 @@ test('open access serves the API without accounts and QUOTE_OPEN_ACCESS=0 restor
     const {jobsApi} = await import('./jobs-api.ts');
     const {stateApi} = await import('./state-api.ts');
     const {pdfApi} = await import('./pdf-api.ts');
-    server = await createServer({configFile: false, plugins: [authApi(), jobsApi(), stateApi(), pdfApi()], server: {host: '127.0.0.1', port: 0}, logLevel: 'error'});
+    server = await createServer({configFile: false, plugins: [authApi(), jobsApi(), stateApi(), pdfApi()], server: {host: '127.0.0.1', port: 0, watch: null, hmr: false}, optimizeDeps: {noDiscovery: true}, logLevel: 'error'});
     await server.listen();
     const base = `http://127.0.0.1:${server.httpServer.address().port}`;
     const json = (body: unknown, headers: Record<string, string> = {}) => ({method: 'POST', headers: {'Content-Type': 'application/json', ...headers}, body: JSON.stringify(body)});
@@ -48,7 +51,7 @@ test('open access serves the API without accounts and QUOTE_OPEN_ACCESS=0 restor
     const session = await (await fetch(base + '/api/session')).json();
     assert.equal(session.configured, true);
     assert.equal(session.user?.role, 'admin');
-    assert.equal(typeof session.user?.name, 'string');
+    assert.equal(session.user?.name, 'Vela');
     assert.equal(session.openAccess, true);
     assert.equal((await fetch(base + '/api/state')).status, 200);
     const data = seed();
@@ -115,7 +118,7 @@ test('open access serves the API without accounts and QUOTE_OPEN_ACCESS=0 restor
     await server?.close();
     await store?.close();
     await admin.end();
-    try { execFileSync(join(bin, 'pg_ctl'), ['-D', cluster, '-m', 'immediate', 'stop']); } catch {}
+    try { execFileSync(join(bin, 'pg_ctl'), ['-D', cluster, '-m', 'immediate', 'stop'], {stdio: 'ignore'}); } catch {}
     await rm(tmp, {recursive: true, force: true});
   }
 });

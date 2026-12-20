@@ -35,7 +35,7 @@ default_backup() {
   # The application image carries ops/backup.mjs and the PostgreSQL 17 client; the container user node writes the mount.
   chown 1000:1000 "$dir" || return 1
   /usr/local/bin/trade-kit-compose run --rm --no-deps -T --entrypoint node -v "$dir:/backup" api \
-    ops/backup.mjs backup --out "/backup/$(basename "$1")"
+    ops/backup.mjs backup --chat-media-root /app/chat-media --out "/backup/$(basename "$1")"
 }
 note "Backup started: $name"
 if test -n "${BACKUP_COMMAND:-}"; then $BACKUP_COMMAND "$out"; else default_backup "$out"; fi

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { open, readdir, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { BOT_PROVIDER_IDS, isBotProviderId, normalizeBotPermissionMode } from '../src/bot-desktop-bridge.ts';
 import {
@@ -11,13 +11,14 @@ import {
   parseAntigravityModelsOutput, parseCodexModelsCache, parseOpenAiModelsList, resolveAntigravityCliModelId, resolveSwitchedEffort,
 } from '../src/bot-models.ts';
 import { ProviderStore, interactiveEnvironment, readCodexAuthIdentity, resolveSystemCodexHome } from './bot-accounts.mjs';
+import { findProviderCli, cliPath } from './bot-cli.mjs';
 import { botDirectory, botPath } from './boundaries.mjs';
 import { executeContained } from './bot-process-tree.mjs';
 
 export class ProviderError extends Error {}
 
 const exec = promisify(execFile);
-const cliNames = { antigravity: ['agy'], claude: ['claude'], workbuddy: ['codebuddy', 'cbc'], kimi: ['kimi'] };
+export { findProviderCli };
 const nowIso = () => new Date().toISOString();
 const unavailable = () => ({ status: 'unavailable', updatedAt: nowIso() });
 const cliOnly = provider => PROVIDER_META[provider].kind === 'cli';
@@ -75,34 +76,9 @@ function kimiCredential(home) {
   return null;
 }
 
-export function findProviderCli(provider, home = homedir(), env = process.env) {
-  const dirs = (env.PATH ?? '').split(delimiter).map(d => d.replace(/^"|"$/g, '')).filter(isAbsolute);
-  if (provider === 'antigravity') {
-    dirs.push('D:\\APP\\Antigravity-CLI');
-    if (env.LOCALAPPDATA) dirs.push(join(env.LOCALAPPDATA, 'Programs', 'Antigravity-CLI'));
-  }
-  dirs.push(join(home, '.local', 'bin'));
-  for (const dir of dirs.filter(isAbsolute)) {
-    for (const name of cliNames[provider] ?? []) {
-      const file = join(dir, process.platform === 'win32' ? name + '.exe' : name);
-      if (existsSync(file)) return { file, args: [] };
-      if (process.platform !== 'win32' || !existsSync(join(dir, name + '.cmd'))) continue;
-      // Resolve official npm shims to node + entrypoint. Never pass user text through cmd.exe.
-      const pkg = { workbuddy: '@tencent-ai/codebuddy-code', claude: '@anthropic-ai/claude-code' }[provider];
-      if (!pkg) continue;
-      const root = join(dir, 'node_modules', pkg);
-      const bin = readJson(join(root, 'package.json'))?.bin;
-      const entry = typeof bin === 'string' ? bin : bin?.[name] ?? bin?.codebuddy;
-      const node = [dir, ...dirs].map(d => join(d, 'node.exe')).find(existsSync);
-      if (entry && node && existsSync(join(root, entry))) return { file: node, args: [join(root, entry)] };
-    }
-  }
-  return null;
-}
-
 async function probeCli(cli, args, env, signal) {
   const { stdout } = await exec(cli.file, [...cli.args, ...args], {
-    env, windowsHide: true, timeout: 10000, maxBuffer: 256 * 1024, signal,
+    env: { ...env, PATH: cliPath(env) }, shell: false, windowsHide: true, timeout: 10000, maxBuffer: 256 * 1024, signal,
   });
   return stdout.trim();
 }
@@ -629,7 +605,10 @@ export class BotProviders {
     if (!safeModel(id)) throw new ProviderError('模型 ID 无效');
     const model = findProviderModel(provider, id, summary.models);
     const historyKey = provider + ':' + input.chatId;
-    const history = this.history.get(historyKey) ?? [];
+    const history = this.history.get(historyKey) ?? (Array.isArray(input.priorMessages)
+      ? input.priorMessages.filter(m => (m?.role === 'user' || m?.role === 'assistant') && typeof m.content === 'string')
+        .slice(-20).map(({ role, content }) => ({ role, content: content.slice(0, 16000) }))
+      : []);
     const messages = promptMessages(input, history);
     const original = row;
     let switchedAccountNotice = null;
@@ -691,7 +670,7 @@ export class BotProviders {
       const fullPrompt = (threadId ? [messages[0], messages.at(-1)] : messages).map(m =>
         (m.role === 'assistant' ? '上次回复：' : '') + m.content).join('\n\n') + '\n';
       const args = cliArguments(provider, model, input, threadId, fullPrompt, cwd,
-        provider === 'codex' ? this.runner.mcp.buildCodexOverrides(input.enabledMcpIds) : []);
+        this.runner.mcp.prepareCli(provider, input.enabledMcpIds, tmp, env));
       const parser = cliParser(provider, model.contextWindow, update);
       let stderr = '';
       let code;
@@ -725,7 +704,7 @@ export class BotProviders {
 function promptMessages(input, history) {
   const mode = normalizeBotPermissionMode(input.permissionMode);
   const system = [
-    `你是 Trade Kit 中的智能体「${String(input.botName || 'Trade Kit Bot').slice(0, 100)}」。请用简洁清晰的中文回复，除非用户使用其他语言。`,
+    `你是 Vela 中的智能体「${String(input.botName || 'Vela Bot').slice(0, 100)}」。请用简洁清晰的中文回复，除非用户使用其他语言。`,
     input.soul && '【人设与职责】\n' + String(input.soul).slice(0, 12000),
     input.memory && '【长期记忆】\n' + String(input.memory).slice(0, 12000),
     mode === 'plan' && '仅分析并给出计划，不修改文件或执行操作。',
@@ -738,19 +717,18 @@ function promptMessages(input, history) {
   return [{ role: 'system', content: system }, ...history, { role: 'user', content: user.filter(Boolean).join('\n\n') }];
 }
 
-export function cliArguments(provider, model, input, threadId, prompt, cwd, overrides = []) {
+export function cliArguments(provider, model, input, threadId, prompt, cwd, mcpArgs = provider === 'codex' ? ['--ignore-user-config'] : []) {
   const mode = normalizeBotPermissionMode(input.permissionMode) ?? 'default';
   const full = mode === 'full-access';
   const effort = resolveSwitchedEffort(input.effort, model);
   const level = effort ? ['--effort', effort] : [];
   if (provider === 'codex') {
-    const flags = ['cli_auth_credentials_store="file"', ...(effort ? [`model_reasoning_effort="${effort}"`] : []),
-      ...overrides].flatMap(value => ['-c', value]);
+    const flags = ['cli_auth_credentials_store="file"', ...(effort ? [`model_reasoning_effort="${effort}"`] : [])].flatMap(value => ['-c', value]);
     const permission = full ? ['--dangerously-bypass-approvals-and-sandbox'] :
       ['--sandbox', mode === 'accept-edits' ? 'workspace-write' : 'read-only'];
     const files = (input.attachments ?? []).filter(x => x.dataUrl && x.path).flatMap(x => ['-i', x.path]);
     return ['exec', ...permission, ...(threadId ? ['resume', threadId] : ['-C', cwd]), '--json',
-      '--skip-git-repo-check', '--ignore-user-config', '-m', model.id, ...flags, ...files, '-'];
+      '--skip-git-repo-check', ...mcpArgs, '-m', model.id, ...flags, ...files, '-'];
   }
   if (provider === 'workbuddy') return ['-p', ...(model.id === 'auto' ? [] : ['--model', model.id])];
   if (provider === 'kimi') return ['--print'];
@@ -759,7 +737,7 @@ export function cliArguments(provider, model, input, threadId, prompt, cwd, over
     return ['-p', '--output-format', 'stream-json', '--model', resolveAntigravityCliModelId(model, model.id, effort),
       ...(model.variantSeparator ? [] : level), ...(full ? skip : mode === 'default' ? [] : ['--mode', mode])];
   }
-  return ['-p', '--output-format', 'stream-json', '--verbose', '--model', model.id, ...level,
+  return ['-p', '--output-format', 'stream-json', '--verbose', '--model', model.id, ...level, ...mcpArgs,
     ...(full ? skip : ['--permission-mode', mode === 'accept-edits' ? 'acceptEdits' : mode])];
 }
 

@@ -23,4 +23,7 @@ def render(target, scale):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8')
     print(json.dumps(render(sys.argv[1], float(sys.argv[2]))))

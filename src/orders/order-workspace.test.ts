@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {initialWorkspace, orderStages, totals} from '../domain.ts';
 import {boughtProducts, createOrder, docTypes, documentView, orderProduct, packingSummary} from '../documents.ts';
-import {upgradeCompanyWorkspace} from '../companies.ts';
+import {newCompany, saveCompany, upgradeCompanyWorkspace} from '../companies.ts';
 import {editQuote} from './interactions.ts';
 import {markOrderPreviewed, previewJobs} from './preview.ts';
 import {documentSections, orderProblems, orderSection} from './disclosure.ts';
@@ -10,7 +10,9 @@ import {stageDocs, stageOrder, stageProblems} from './stage.ts';
 import {allDocumentIssues} from './export.ts';
 
 function workspace() {
-  const data = upgradeCompanyWorkspace(initialWorkspace());
+  const data = saveCompany(upgradeCompanyWorkspace(initialWorkspace()), {
+    ...newCompany(), id: 'company-main', name: '示例贸易有限公司',
+  });
   data.quotes = Array.from({length: 2}, () => createOrder(data.templates[0], data, data.companies![0].id));
   return data;
 }

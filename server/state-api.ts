@@ -57,10 +57,10 @@ export function stateMiddleware(): Connect.NextHandleFunction {
       if (body.prefillRunId !== undefined) {
         if (openAccess()) throw new ApiError(403, "请使用个人账号登录");
         if (typeof body.prefillRunId !== "string" || !uuidPattern.test(body.prefillRunId)) throw new ApiError(400, "预填编号无效");
-        return reply(200, await store.save(body.baseRevision, validateData(body.data), user.role,
+        return reply(200, await store.save(body.baseRevision, validateData(body.data, true, { allowLegacyTermNumbers: true }), user.role,
           { runId: body.prefillRunId, ownerMemberId: user.id }));
       }
-      return reply(200, await store.save(body.baseRevision, validateData(body.data), user.role));
+      return reply(200, await store.save(body.baseRevision, validateData(body.data, true, { allowLegacyTermNumbers: true }), user.role));
     } catch (e) {
       if (req.aborted || res.destroyed) return;
       if (e instanceof BusyError) res.setHeader("Retry-After", "2");

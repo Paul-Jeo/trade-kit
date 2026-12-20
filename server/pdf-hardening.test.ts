@@ -11,7 +11,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "vite";
 import { apiTestConfig, pgBin } from "../tests/runtime.ts";
-import { seed } from "../src/domain.ts";
+import {seed} from "../src/seed.fixture.ts";
 import { createOrder } from "../src/documents.ts";
 import { upsert } from "../src/glossary.ts";
 import { strategyOf, translationFields } from "../src/localization.ts";

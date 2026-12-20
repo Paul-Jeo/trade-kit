@@ -9,7 +9,7 @@ import {resolveSettingsSection} from './navigation';
 
 export default function Settings() {
   const [searchParams] = useSearchParams();
-  const {user, openAccess} = useSession();
+  const {user, openAccess, standalone} = useSession();
   const {company} = useCompany();
   const {clientMode} = usePresentationMode();
 
@@ -19,7 +19,7 @@ export default function Settings() {
 
   const isAdmin = user.role === 'admin';
   const allowAi = !openAccess && !clientMode;
-  const section = resolveSettingsSection(searchParams.get('section'), {isAdmin, openAccess, clientMode});
+  const section = resolveSettingsSection(searchParams.get('section'), {isAdmin, openAccess, clientMode, standalone});
   if (!section) {
     return <Navigate to="/" replace/>;
   }
@@ -33,7 +33,7 @@ export default function Settings() {
             <CompanySettings currentId={company.id}/>
           </div>
         )}
-        {isAdmin && !openAccess && (
+        {isAdmin && !openAccess && !standalone && (
           <div hidden={section !== 'members'}>
             <Members/>
           </div>

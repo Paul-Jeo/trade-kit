@@ -17,31 +17,43 @@
   },
   "fonts": {
     "zh": {
-      "path": "/System/Library/Fonts/STHeiti Light.ttc",
-      "pdf": "STHeitiTC-Light-0"
+      "pdf": "STHeitiTC-Light-0",
+      "win32": ["msyh.ttc", "simhei.ttf", "simsun.ttc", "Deng.ttf"],
+      "darwin": ["/System/Library/Fonts/STHeiti Light.ttc", "/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc"],
+      "linux": ["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"]
     },
     "zh_bold": {
-      "path": "/System/Library/Fonts/STHeiti Medium.ttc",
-      "pdf": "STHeitiTC-Medium-0"
+      "pdf": "STHeitiTC-Medium-0",
+      "win32": ["msyhbd.ttc", "simhei.ttf", "Dengb.ttf", "msyh.ttc"],
+      "darwin": ["/System/Library/Fonts/STHeiti Medium.ttc", "/System/Library/Fonts/PingFang.ttc"],
+      "linux": ["/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc"]
     },
     "latin": {
-      "path": "/System/Library/Fonts/Supplemental/Arial.ttf",
-      "pdf": "ArialMT"
+      "pdf": "ArialMT",
+      "win32": ["arial.ttf", "calibri.ttf", "segoeui.ttf"],
+      "darwin": ["/System/Library/Fonts/Supplemental/Arial.ttf", "/Library/Fonts/Arial.ttf", "/System/Library/Fonts/Helvetica.ttc"],
+      "linux": ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"]
     },
     "latin_bold": {
-      "path": "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-      "pdf": "Arial-BoldMT"
+      "pdf": "Arial-BoldMT",
+      "win32": ["arialbd.ttf", "calibrib.ttf", "segoeuib.ttf"],
+      "darwin": ["/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/Library/Fonts/Arial Bold.ttf"],
+      "linux": ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"]
     },
     "zh_serif": {
-      "path": "/System/Library/Fonts/Supplemental/Songti.ttc",
       "pdf": "STSongti-SC-Bold",
-      "subfontIndex": 1,
-      "fallback": "zh_bold"
+      "fallback": "zh_bold",
+      "win32": ["simsun.ttc"],
+      "darwin": ["/System/Library/Fonts/Supplemental/Songti.ttc"],
+      "linux": [],
+      "subfontIndices": {"songti.ttc": 1}
     },
     "latin_serif": {
-      "path": "/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf",
       "pdf": "TimesNewRomanPS-BoldMT",
-      "fallback": "latin_bold"
+      "fallback": "latin_bold",
+      "win32": ["timesbd.ttf", "georgiab.ttf"],
+      "darwin": ["/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf"],
+      "linux": []
     }
   },
   "roles": {

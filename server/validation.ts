@@ -1,3 +1,4 @@
+import { numericIdentity } from "../src/translation-numbers.ts";
 import type { Data, Quote } from "../src/domain.ts";
 import { fail, keys, textFields, arr, records, id, integer } from "./validation/fields.ts";
 import { libraryProduct } from "./validation/products.ts";
@@ -10,7 +11,7 @@ import { validateStoredQuote } from "./validation/quotes.ts";
 export { ApiError } from "./api-error.ts";
 export { workspaceCompanyIds, checkQuoteCompanies } from "./validation/companies.ts";
 
-const glossary = (value: any) => {
+const glossary = (value: any, allowLegacyTermNumbers = false) => {
   const entries = records(value);
   const identities = new Set();
   const origin = (v: any) => {
@@ -18,6 +19,9 @@ const glossary = (value: any) => {
   };
   for (const entry of entries) {
     textFields(entry, ["source", "text", "updated"], ["id", "language", "scope", "productId", "customerId", "origin", "revision", "history"]);
+    if ((entry.scope === "customer" || !allowLegacyTermNumbers) &&
+      entry.text.trim() && numericIdentity(entry.source) !== numericIdentity(entry.text))
+      fail(entry.scope === "customer" ? "地址译文里的数字要和原文一致" : "术语译文里的数字要和原文一致");
     integer(entry.revision, 1);
     origin(entry.origin);
     if (!languages.includes(entry.language)) fail("术语语言无效");
@@ -42,7 +46,21 @@ export function validateQuoteData(q: Quote) {
   validateData({ version: 1, company: q.company, templates: [], quotes: [q] }, false);
 }
 
-export function validateData(value: unknown, checkCompanies = true): Data {
+export function checkChangedGlossaryNumbers(next: Data, current?: Data | null) {
+  const preserved = new Set(
+    (current?.glossary ?? [])
+      .filter(e => e.scope === "term" || e.scope === "product")
+      .map(e => JSON.stringify([e.id, e.scope, e.productId ?? null, e.language, e.source, e.text])),
+  );
+  for (const entry of next.glossary ?? []) {
+    if (!entry.text.trim() || numericIdentity(entry.source) === numericIdentity(entry.text)) continue;
+    const key = JSON.stringify([entry.id, entry.scope, entry.productId ?? null, entry.language, entry.source, entry.text]);
+    if ((entry.scope === "term" || entry.scope === "product") && preserved.has(key)) continue;
+    fail(entry.scope === "customer" ? "地址译文里的数字要和原文一致" : "术语译文里的数字要和原文一致");
+  }
+}
+
+export function validateData(value: unknown, checkCompanies = true, options?: { allowLegacyTermNumbers?: boolean }): Data {
   const d = keys(value, [
     "version", "company", "templates", "quotes", "templateVersions", "templateDrafts", "commonTerms",
     "documentSettings", "companies", "companyTemplates", "productLibrary", "customers", "crmLogs",
@@ -84,7 +102,7 @@ export function validateData(value: unknown, checkCompanies = true): Data {
   if (d.productLibrary !== undefined) records(d.productLibrary).forEach(libraryProduct);
   if (d.customers !== undefined) records(d.customers, 5000).forEach(customer);
   if (d.crmLogs !== undefined) crmLogs(d.crmLogs);
-  if (d.glossary !== undefined) glossary(d.glossary);
+  if (d.glossary !== undefined) glossary(d.glossary, options?.allowLegacyTermNumbers === true);
   if (d.glossaryRevision !== undefined) integer(d.glossaryRevision, 0);
   const companyIds = checkCompanies ? workspaceCompanyIds(d.companies) : undefined;
   for (const q of records(d.quotes, 1000)) validateStoredQuote(q, companyIds);

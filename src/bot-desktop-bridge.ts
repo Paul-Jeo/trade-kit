@@ -238,6 +238,7 @@ export interface McpServersState {
 }
 
 export interface BotChatTurnInput {
+  priorMessages?: {role: 'user' | 'assistant'; content: string}[];
   chatId: string;
   botName: string;
   soul?: string;

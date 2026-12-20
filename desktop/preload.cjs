@@ -14,6 +14,9 @@ if (process.isMainFrame) {
     window.addEventListener('trade-kit-session-changed', reset);
   }
   contextBridge.exposeInMainWorld('tradeKitDesktop', {
+    platform: process.platform,
+    setWindowTheme: theme => ipcRenderer.invoke('tk:setWindowTheme', theme),
+    getAppInfo: () => ipcRenderer.invoke('tk:getAppInfo'),
     setWhatsAppLayout: layout => ipcRenderer.invoke('tk:setWhatsAppLayout', layout),
     getStatus: () => ipcRenderer.invoke('tk:getStatus'),
     refreshSync: () => ipcRenderer.invoke('tk:refreshSync'),

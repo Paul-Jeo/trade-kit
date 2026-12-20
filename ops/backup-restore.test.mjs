@@ -151,7 +151,8 @@ test('ops script backs up synthetic data, restores only a new DB, and preserves 
     const patchedSource = await execute(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
       import assert from 'node:assert/strict';
       import { Store } from './server/store.ts';
-      import { seed, createQuote } from './src/domain.ts';
+      import { createQuote } from './src/domain.ts';
+      import { seed } from './src/seed.fixture.ts';
       const db = new Store();
       try {
         const company = Object.fromEntries(['name','address','contact','phone','zalo','email','partner','partnerAddress'].map(k=>[k,k==='name'?'OPS synthetic company':'']));

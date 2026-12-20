@@ -2,7 +2,7 @@ import {factoryTemplates} from '../../src/company-templates.ts';
 
 const common = `
   * { box-sizing: border-box; }
-  body { margin: 0; color: #111; font-family: Arial, "PingFang SC", "Noto Sans CJK SC", sans-serif; line-height: 1.32; print-color-adjust: exact; }
+  body { margin: 0; color: #111; font-family: Arial, "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif; line-height: 1.32; print-color-adjust: exact; }
   h1,h2,h3,p { margin: 0; }
   h1 { font-size: 1.85em; line-height: 1.1; }
   table { border-collapse: collapse; table-layout: fixed; width: 100%; }

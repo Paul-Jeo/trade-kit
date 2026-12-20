@@ -147,10 +147,12 @@ export function settingsSections({
   isAdmin,
   openAccess,
   clientMode = false,
+  standalone = false,
 }: {
   isAdmin: boolean;
   openAccess: boolean;
   clientMode?: boolean;
+  standalone?: boolean;
 }): SettingsSectionItem[] {
   const aiSections: SettingsSectionItem[] = openAccess || clientMode
     ? []
@@ -163,14 +165,14 @@ export function settingsSections({
   }
   return [
     {id: 'companies', label: '公司资料'},
-    ...(openAccess ? [] : [{id: 'members' as const, label: '成员'}]),
+    ...(openAccess || standalone ? [] : [{id: 'members' as const, label: '成员'}]),
     ...aiSections,
   ];
 }
 
 export function resolveSettingsSection(
   raw: string | null | undefined,
-  options: {isAdmin: boolean; openAccess: boolean; clientMode?: boolean},
+  options: {isAdmin: boolean; openAccess: boolean; clientMode?: boolean; standalone?: boolean},
 ): SettingsSectionId | null {
   const allowed = settingsSections(options);
   if (!allowed.length) return null;
@@ -277,19 +279,22 @@ export function clampPopoverLayout({
   anchorTop,
   viewportHeight,
   contentHeight,
+  minTop = POPOVER_VIEWPORT_MARGIN,
 }: {
   anchorTop: number;
   viewportHeight: number;
   contentHeight: number;
+  minTop?: number;
 }): {top: number; maxHeight: number} {
   const safeViewport = Math.max(120, Math.floor(viewportHeight));
-  const availableTotal = Math.max(96, safeViewport - POPOVER_VIEWPORT_MARGIN * 2);
+  const topFloor = Math.max(POPOVER_VIEWPORT_MARGIN, Math.round(minTop));
+  const availableTotal = Math.max(96, safeViewport - topFloor - POPOVER_VIEWPORT_MARGIN);
   const effectiveHeight = Math.min(Math.max(96, Math.ceil(contentHeight)), availableTotal);
   const maxTop = Math.max(
-    POPOVER_VIEWPORT_MARGIN,
+    topFloor,
     safeViewport - POPOVER_VIEWPORT_MARGIN - effectiveHeight,
   );
-  const top = Math.min(Math.max(POPOVER_VIEWPORT_MARGIN, Math.round(anchorTop)), maxTop);
+  const top = Math.min(Math.max(topFloor, Math.round(anchorTop)), maxTop);
   const maxHeight = Math.max(96, safeViewport - top - POPOVER_VIEWPORT_MARGIN);
   return {top, maxHeight};
 }
