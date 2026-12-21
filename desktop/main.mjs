@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {existsSync, mkdirSync, readFileSync, renameSync, rm, writeFileSync} from 'node:fs';
+import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {
   normalizeDesktopBounds, normalizeDesktopPlatform, isSameOriginUrl, normalizeSendTranslateConfig, normalizeWhatsAppZoom,
@@ -9,7 +10,7 @@ import {CHAT_TARGET_LANGUAGES, DEFAULT_CHAT_PLATFORM, isMetaKey, isZaloKey} from
 import {startLocalServer} from './local-server.mjs';
 import {loadConfig, workbenchIdentity} from './config.mjs';
 import {
-  chatViewPreferences, guardPage, guardSession, isMetaRememberableUrl, META_DARK_CSS, metaEntryUrl, memberNamespace, partitionForSlot, scopedPartitionForSlot,
+  botDirectory, chatViewPreferences, guardPage, guardSession, isMetaRememberableUrl, META_DARK_CSS, metaEntryUrl, memberNamespace, partitionForSlot, scopedPartitionForSlot,
   registerHandlers, securePreferences, waOrigin, zaloLoginOrigin, zaloOrigin,
 } from './boundaries.mjs';
 import {LocalQueue, chatClient, readSession} from './local-queue.mjs';
@@ -18,6 +19,7 @@ import {runZalo} from './zalo-adapter.mjs';
 import {runMeta} from './meta-adapter.mjs';
 import {BotScheduler} from './bot-scheduler.mjs';
 import {BotBusyError, cleanBotRuns, CodexRunner} from './bot-runner.mjs';
+import {VelaBrowserManager} from './vela-browser.mjs';
 
 function runPlatform(ctx, action, data) {
   if (ctx.platform === 'meta') return runMeta(ctx.page, action, data);
@@ -47,20 +49,27 @@ export async function findThread(request, accountId, peerJid, cache) {
   }
 }
 
-function incomingMessages(peerJid, snapshot) {
-  return snapshot.messages.filter(m => m.peerJid === peerJid && m.dir === 'in'
+function translatableMessages(peerJid, snapshot) {
+  return snapshot.messages.filter(m => m.peerJid === peerJid && (m.dir === 'in' || m.dir === 'out')
     && !m.deletedAt && /\p{L}/u.test(m.bodyText) && !/\p{Script=Han}/u.test(m.bodyText)
     && [...m.bodyText].length <= 4000);
 }
 
-function bubbleEntry({peerJid, externalMsgId, bodyText}, text) {
-  if (isMetaKey(peerJid)) return {externalMsgId, bodyText, text};
-  return {dataId: 'false_' + peerJid + '_' + externalMsgId, externalMsgId, text};
+function incomingMessages(peerJid, snapshot) {
+  return translatableMessages(peerJid, snapshot).filter(m => m.dir === 'in');
+}
+
+function bubbleEntry({peerJid, dir, externalMsgId, bodyText}, text) {
+  if (isMetaKey(peerJid)) return dir === 'out' ? {externalMsgId, dir: 'out', bodyText, text} : {externalMsgId, bodyText, text};
+  const prefix = dir === 'out' ? 'true_' : 'false_';
+  return dir === 'out'
+    ? {dataId: prefix + peerJid + '_' + externalMsgId, dir: 'out', externalMsgId, text}
+    : {dataId: prefix + peerJid + '_' + externalMsgId, externalMsgId, text};
 }
 
 export function cachedBubbleEntries(queue, peerJid, snapshot) {
   const entries = [];
-  for (const msg of incomingMessages(peerJid, snapshot)) {
+  for (const msg of translatableMessages(peerJid, snapshot)) {
     const hit = queue.getTranslation(msg);
     if (hit) entries.push(bubbleEntry(msg, hit.translatedText));
   }
@@ -78,46 +87,50 @@ function cachedDetectedLang(queue, peerJid, snapshot) {
 export async function translateActive(request, chat, snapshot, enabled, options = {}) {
   const {threadId, peerJid} = chat;
   const {queue, forceMsgIds = new Set(), concurrency = 4} = options;
-  const incoming = new Map();
+  const pending = new Map();
   const pendingRetries = new Map();
   const entries = [];
   const languages = new Map();
-  const candidates = incomingMessages(peerJid, snapshot);
+  const candidates = translatableMessages(peerJid, snapshot);
+  const keyOf = (dir, externalMsgId) => dir + ':' + externalMsgId;
   function add(msg, result) {
     entries.push(bubbleEntry(msg, result.translatedText));
-    if (result.sourceLang && result.sourceLang !== 'und' && result.sourceLang !== 'auto') {
+    if (msg.dir === 'in' && result.sourceLang && result.sourceLang !== 'und' && result.sourceLang !== 'auto') {
       languages.set(msg.externalMsgId, result.sourceLang);
     }
   }
   for (const msg of candidates) {
+    const key = keyOf(msg.dir, msg.externalMsgId);
     const hit = queue?.getTranslation(msg);
-    if (forceMsgIds.has(msg.externalMsgId)) pendingRetries.set(msg.externalMsgId, hit);
+    if (forceMsgIds.has(msg.externalMsgId)) pendingRetries.set(key, hit);
     else if (hit) {
       add(msg, hit);
       continue;
     }
-    incoming.set(msg.externalMsgId, msg);
+    pending.set(key, msg);
   }
   const work = [];
-  if (incoming.size && enabled()) {
+  if (pending.size && enabled()) {
     const {messages} = await request('threads/' + encodeURIComponent(threadId) + '/messages?limit=60');
     let remaining = 8;
     for (const msg of messages.reverse()) {
-      const local = incoming.get(msg.externalMsgId);
+      const key = keyOf(msg.direction, msg.externalMsgId);
+      const local = pending.get(key);
       if (!enabled()) break;
-      if (!local || msg.threadId !== threadId || msg.direction !== 'in' || msg.deletedAt || local.bodyText !== msg.bodyText) continue;
-      const force = pendingRetries.has(msg.externalMsgId);
+      if (!local || msg.threadId !== threadId || (msg.direction !== 'in' && msg.direction !== 'out')
+        || msg.deletedAt || local.bodyText !== msg.bodyText) continue;
+      const force = pendingRetries.has(key);
       if (msg.translatedLang === 'zh' && msg.translatedText?.trim()) {
         if (!force) {
           queue?.putTranslation(local, msg);
           add(local, msg);
           continue;
         }
-        if (!pendingRetries.get(msg.externalMsgId)) pendingRetries.set(msg.externalMsgId, msg);
+        if (!pendingRetries.get(key)) pendingRetries.set(key, msg);
       }
       if (force || remaining > 0) {
         if (!force) remaining--;
-        work.push({local, messageId: msg.id, force});
+        work.push({local, key, messageId: msg.id, force});
       }
     }
   }
@@ -125,13 +138,13 @@ export async function translateActive(request, chat, snapshot, enabled, options 
   if (work.length && entries.length && enabled()) options.onUpdate?.([...entries]);
   async function worker() {
     while (work.length && enabled()) {
-      const {local, messageId, force} = work.shift();
+      const {local, key, messageId, force} = work.shift();
       try {
         const result = await request('translate', {mode: 'message', messageId, targetLang: 'zh', ...(force ? {force} : {})});
         if (!enabled() || !result.translatedText?.trim()) continue;
         queue?.putTranslation(local, result);
         add(local, result);
-        if (force) pendingRetries.delete(local.externalMsgId);
+        if (force) pendingRetries.delete(key);
         options.onUpdate?.([...entries]);
       } catch (error) {
         lastTranslateError = error;
@@ -139,12 +152,12 @@ export async function translateActive(request, chat, snapshot, enabled, options 
     }
   }
   await Promise.all(Array.from({length: Math.min(work.length, Math.max(1, concurrency))}, worker));
-  for (const [id, previous] of pendingRetries) {
-    if (previous) add(incoming.get(id), previous);
+  for (const [key, previous] of pendingRetries) {
+    if (previous) add(pending.get(key), previous);
   }
   if (!entries.length && lastTranslateError) throw lastTranslateError;
   if (pendingRetries.size && enabled()) options.onForceFailure?.();
-  const latest = candidates.reverse().find(msg => languages.has(msg.externalMsgId));
+  const latest = candidates.filter(m => m.dir === 'in').reverse().find(msg => languages.has(msg.externalMsgId));
   if (latest && enabled()) chat.detectedLang = languages.get(latest.externalMsgId);
   return entries;
 }
@@ -403,7 +416,7 @@ export async function start(electron, config = {...loadConfig(), autoPrewarmBoun
   }
 }
 
-async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, ipcMain, dialog, powerMonitor, safeStorage, shell: electronShell},
+async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, ipcMain, dialog, powerMonitor, safeStorage, Notification, shell: electronShell},
   config, createRunner, root, quit, onWindow) {
   const prefsFile = join(root, 'ui-prefs.json');
   let waZoom = config.waZoom;
@@ -578,13 +591,148 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     const send = (channel, data) => {
       if (expected === botGeneration && !win.isDestroyed()) broadcast(channel, data);
     };
+    const browser = BrowserWindow && session ? new VelaBrowserManager({
+      BrowserWindow,
+      Menu,
+      session,
+      partition: 'persist:vela-browser-' + memberNamespace(identity),
+      blockedOrigins: [config.tradeKitOrigin],
+      chatBridge: {
+        async sendNativeInLoggedInView({accountId, platform, waJid, peerJid, text}) {
+          if (platform !== 'whatsapp') {
+            return {
+              ok: false,
+              code: 'platform_manual_only',
+              deliveryStatus: 'not_sent',
+              reason: '当前仅 WhatsApp 前台视图支持全原生浏览器输入与发后核对；Zalo/Meta 请在聊天页人工确认发送',
+            };
+          }
+          const ctx = [...viewsByKey.values()].find(v => !v.page.isDestroyed() && v.platform === platform
+            && v.account?.id === accountId && v.account?.status === 'active' && v.owner === waJid);
+          if (!ctx) {
+            return {
+              ok: false,
+              code: 'view_unavailable',
+              deliveryStatus: 'not_sent',
+              reason: '未找到对应已登录的 WhatsApp 视图，未执行发送；请先在「聊天 → WhatsApp」打开该账号',
+            };
+          }
+          if (!foreground(ctx) || !ctx.visible || ctx.page.isLoadingMainFrame()) {
+            return {
+              ok: false,
+              code: 'view_not_visible',
+              deliveryStatus: 'not_sent',
+              reason: 'WhatsApp 聊天视图当前不在前台，未执行发送；请切到聊天页打开对应客户后再操作，或改用回复草稿提案提交人工核对',
+            };
+          }
+          if (ctx.chat?.waJid !== waJid || ctx.chat?.peerJid !== peerJid) {
+            return {
+              ok: false,
+              code: 'chat_mismatch',
+              deliveryStatus: 'not_sent',
+              reason: '当前打开的会话与目标客户不一致，为防发错人已中止发送；请先在聊天页切到目标客户会话',
+            };
+          }
+          if (typeof ctx.page.insertText !== 'function' || typeof ctx.page.sendInputEvent !== 'function') {
+            return {
+              ok: false,
+              code: 'native_input_unavailable',
+              deliveryStatus: 'not_sent',
+              reason: '当前窗口不支持全原生浏览器输入与按键发送，未执行发送，请人工在聊天页回复',
+            };
+          }
+          const target = {platform, slot: ctx.status.slot, pageId: ctx.status.pageId, waJid, peerJid};
+          const account = await verifyAccount(ctx, ctx.status);
+          if (account.status !== 'active' || account.id !== accountId || ctx.chat?.peerJid !== peerJid) {
+            return {ok: false, code: 'account_changed', deliveryStatus: 'not_sent', reason: '账号或会话状态已变更，未执行发送'};
+          }
+          const data = {...target, args: [text]};
+          ctx.page.focus?.();
+          const prepared = await runPlatform(ctx, 'prepareFill', data);
+          if (!prepared?.ok) {
+            return {
+              ok: false,
+              code: 'composer_busy',
+              deliveryStatus: 'not_sent',
+              reason: prepared?.reason || '输入框已有草稿或不可用，未执行发送',
+            };
+          }
+          await ctx.page.insertText(text);
+          const verified = await runPlatform(ctx, 'verifyFill', data);
+          if (!verified?.ok || ctx.chat?.peerJid !== peerJid || ctx.owner !== waJid) {
+            return {
+              ok: false,
+              code: 'verify_failed',
+              deliveryStatus: 'not_sent',
+              reason: '发送前输入框校验未通过，未触发发送以免发错内容',
+            };
+          }
+          ctx.page.sendInputEvent({type: 'keyDown', keyCode: 'Return'});
+          ctx.page.sendInputEvent({type: 'keyUp', keyCode: 'Return'});
+          let cleared = false;
+          let stillFilled = false;
+          for (let attempt = 0; attempt < 4; attempt++) {
+            await new Promise(resolve => setTimeout(resolve, 250));
+            if (ctx.page.isDestroyed() || ctx.chat?.peerJid !== peerJid || ctx.owner !== waJid) {
+              return {
+                ok: false,
+                code: 'delivery_unknown',
+                deliveryStatus: 'unknown',
+                reason: '已派发回车按键，但随后会话状态变更，无法确认是否已发出；请到 WhatsApp 窗口人工核对，系统不会自动重试',
+              };
+            }
+            const emptyCheck = await runPlatform(ctx, 'prepareFill', data).catch(() => null);
+            if (emptyCheck?.ok) {
+              cleared = true;
+              break;
+            }
+            const filledCheck = await runPlatform(ctx, 'verifyFill', data).catch(() => null);
+            stillFilled = Boolean(filledCheck?.ok);
+          }
+          if (cleared) {
+            return {ok: true, deliveryStatus: 'confirmed', sentAt: new Date().toISOString()};
+          }
+          return {
+            ok: false,
+            code: stillFilled ? 'send_not_confirmed' : 'delivery_unknown',
+            deliveryStatus: stillFilled ? 'dispatched_unconfirmed' : 'unknown',
+            reason: stillFilled
+              ? '已填入并派发回车，但输入框仍保留原文字，未确认发出；请到 WhatsApp 窗口人工核对，系统不会自动重试'
+              : '已派发回车按键，但未能确认发出结果；请到 WhatsApp 窗口人工核对，系统不会自动重试',
+          };
+        },
+      },
+    }) : null;
+    let botHomeRoot;
+    if (process.versions.electron) {
+      try {
+        const velaRoot = botDirectory(homedir(), '.vela');
+        botHomeRoot = config.standalone
+          ? velaRoot
+          : botDirectory(botDirectory(velaRoot, 'members'), memberNamespace(identity).slice(0, 12));
+      } catch {
+        botHomeRoot = undefined;
+      }
+    }
     bot = createRunner({
-      root, identity, storage: safeStorage, generation: expected, send,
+      root, botHomeRoot, identity, storage: safeStorage, generation: expected, send,
       openExternal: url => electronShell?.openExternal?.(url),
+      openPath: path => electronShell?.openPath?.(path),
+      coreSession: {session: tradeKitSession, origin: config.tradeKitOrigin},
+      browser,
       openFileDialog: options => dialog?.showOpenDialog?.(win, options),
     });
     scheduler = new BotScheduler({runner: bot, session: tradeKitSession, origin: config.tradeKitOrigin, send,
-      verify: () => verifySession(identity?.generation)});
+      verify: () => verifySession(identity?.generation), Notification,
+      onNotificationClick: async payload => {
+        if (expected !== botGeneration || powerBlocks.size || win.isDestroyed()) return;
+        await verifySession(identity?.generation);
+        if (expected !== botGeneration || powerBlocks.size || win.isDestroyed()) return;
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+        send('botNotificationClick', payload);
+      }});
   }
 
   function verifySession(expected = generation) {
@@ -1562,7 +1710,10 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
       resetSession();
     },
   };
-  const schedulerMethods = ['bindServerDevice', 'savePolicyWithDevice', 'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused'];
+  const schedulerMethods = [
+    'bindServerDevice', 'savePolicyWithDevice', 'saveGrantsWithDevice', 'saveTakeoverWithDevice',
+    'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused', 'runBotTidyUpNow',
+  ];
   const runnerMethods = [...BOT_RUNNER_IPC_METHODS];
   for (const method of [...runnerMethods, ...schedulerMethods]) {
     const name = 'bot' + method[0].toUpperCase() + method.slice(1);
@@ -1574,6 +1725,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
           if (!valid()) throw new Error();
           ensureRunner();
           if (method === 'revokeDevice') scheduler.stop('cancelled');
+          if (method === 'cancelRun') scheduler.cancelActiveRun(value);
           const target = schedulerMethods.includes(method) ? scheduler : bot;
           if (typeof target?.[method] !== 'function') throw new Error('本机暂不支持该操作');
           const result = await target[method](value);

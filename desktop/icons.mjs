@@ -1,28 +1,58 @@
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import sharp from 'sharp';
 
-export async function generateIcons(dir = join(import.meta.dirname, 'assets')) {
-  const source = readFileSync(join(import.meta.dirname, '../src/shared/BrandMark.tsx'), 'utf8');
+const ROOT = join(import.meta.dirname, '..');
+
+function extractSailPaths(brandMarkPath = join(ROOT, 'src/shared/BrandMark.tsx')) {
+  const source = readFileSync(brandMarkPath, 'utf8');
   const paths = [...source.matchAll(/<path\s+d="([^"]+)"[^>]*\/>/g)];
   if (paths.length !== 3) throw new Error('请检查 BrandMark 的帆形路径');
-  const svg = [
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="512" height="512" fill="white">',
-    '  <rect width="32" height="32" rx="7" fill="#14213D"/>',
-    ...paths.map(([path, d]) => '  <path d="' + d + '"' + (path.includes('fillOpacity') ? ' fill-opacity="0.78"' : '') + '/>'),
-    '</svg>', '',
+  return paths.map(([raw, d]) => ({d, translucent: raw.includes('fillOpacity')}));
+}
+
+export function renderIconSvg(size = 1024, brandMarkPath = join(ROOT, 'src/shared/BrandMark.tsx')) {
+  const sails = extractSailPaths(brandMarkPath);
+  const rimWidth = size <= 48 ? '0.75' : '0.6';
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="${size}" height="${size}" fill="none">`,
+    '  <defs>',
+    '    <linearGradient id="vela-bg" x1="16" y1="0" x2="16" y2="32" gradientUnits="userSpaceOnUse">',
+    '      <stop offset="0%" stop-color="#27292E"/>',
+    '      <stop offset="46%" stop-color="#121316"/>',
+    '      <stop offset="100%" stop-color="#050507"/>',
+    '    </linearGradient>',
+    '    <linearGradient id="vela-rim" x1="16" y1="0.3" x2="16" y2="31.7" gradientUnits="userSpaceOnUse">',
+    '      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/>',
+    '      <stop offset="32%" stop-color="#FFFFFF" stop-opacity="0.06"/>',
+    '      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>',
+    '    </linearGradient>',
+    '  </defs>',
+    '  <rect width="32" height="32" rx="7" fill="url(#vela-bg)"/>',
+    `  <rect x="0.35" y="0.35" width="31.3" height="31.3" rx="6.65" stroke="url(#vela-rim)" stroke-width="${rimWidth}"/>`,
+    '  <g transform="translate(2.56 2.56) scale(0.84)" fill="#FFFFFF">',
+    ...sails.map(({d, translucent}) => `    <path d="${d}"${translucent ? ' fill-opacity="0.78"' : ''}/>`),
+    '  </g>',
+    '</svg>',
+    '',
   ].join('\n');
-  mkdirSync(dir, {recursive: true});
-  writeFileSync(join(dir, 'icon.svg'), svg);
-  const png = size => sharp(Buffer.from(svg)).resize(size, size).png().toBuffer();
-  writeFileSync(join(dir, 'icon.png'), await png(512));
+}
+
+export async function buildIconBuffers(brandMarkPath = join(ROOT, 'src/shared/BrandMark.tsx')) {
+  const appSvg = renderIconSvg(1024, brandMarkPath);
+  const faviconSvg = renderIconSvg(32, brandMarkPath);
+  const renderPng = size => sharp(Buffer.from(renderIconSvg(size, brandMarkPath)))
+    .resize(size, size)
+    .png()
+    .toBuffer();
+  const png1024 = await renderPng(1024);
   const sizes = [16, 32, 48, 256];
-  const images = await Promise.all(sizes.map(png));
+  const frames = await Promise.all(sizes.map(renderPng));
   const header = Buffer.alloc(6 + 16 * sizes.length);
   header.writeUInt16LE(1, 2);
   header.writeUInt16LE(sizes.length, 4);
   let offset = header.length;
-  for (const [i, image] of images.entries()) {
+  for (const [i, image] of frames.entries()) {
     const pos = 6 + 16 * i;
     header[pos] = header[pos + 1] = sizes[i] % 256;
     header.writeUInt16LE(1, pos + 4);
@@ -31,7 +61,47 @@ export async function generateIcons(dir = join(import.meta.dirname, 'assets')) {
     header.writeUInt32LE(offset, pos + 12);
     offset += image.length;
   }
-  writeFileSync(join(dir, 'icon.ico'), Buffer.concat([header, ...images]));
+  const ico = Buffer.concat([header, ...frames]);
+  return {appSvg, faviconSvg, png1024, ico};
 }
 
-if (import.meta.main) await generateIcons();
+export async function generateIcons(
+  dir = join(import.meta.dirname, 'assets'),
+  {faviconPath = join(ROOT, 'public/favicon.svg'), checkOnly = false} = {},
+) {
+  const {appSvg, faviconSvg, png1024, ico} = await buildIconBuffers();
+  const targets = [
+    [join(dir, 'icon.svg'), Buffer.from(appSvg)],
+    [join(dir, 'icon.png'), png1024],
+    [join(dir, 'icon.ico'), ico],
+    ...(faviconPath ? [[faviconPath, Buffer.from(faviconSvg)]] : []),
+  ];
+  if (checkOnly) {
+    for (const [file, expected] of targets) {
+      if (!existsSync(file)) throw new Error('缺少图标文件：' + file);
+      const actual = readFileSync(file);
+      if (file.endsWith('.svg')) {
+        if (actual.toString('utf8') !== expected.toString('utf8')) {
+          throw new Error('图标 SVG 与单源定义不一致：' + file);
+        }
+      } else if (file.endsWith('.png')) {
+        if (actual.length < 24 || actual.readUInt32BE(16) !== 1024 || actual.readUInt32BE(20) !== 1024) {
+          throw new Error('icon.png 尺寸不是 1024x1024：' + file);
+        }
+      } else if (file.endsWith('.ico')) {
+        if (actual.length < 22 || actual.readUInt16LE(4) !== 4) {
+          throw new Error('icon.ico 帧数不是 4：' + file);
+        }
+      }
+    }
+    return {ok: true};
+  }
+  mkdirSync(dir, {recursive: true});
+  for (const [file, content] of targets) writeFileSync(file, content);
+  return {ok: true};
+}
+
+if (import.meta.main) {
+  const checkOnly = process.argv.includes('--check');
+  await generateIcons(undefined, {checkOnly});
+}

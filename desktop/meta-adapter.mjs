@@ -471,13 +471,23 @@ export function renderMetaBubbleTranslations(entries, enabled = true, peerJid = 
   const pinned = scroll && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 48;
   const list = Array.isArray(entries) ? entries : [];
   const byId = new Map();
-  const byText = new Map();
+  const byInText = new Map();
+  const byOutText = new Map();
   for (const e of list) {
     if (!e) continue;
     if (e.externalMsgId) byId.set(e.externalMsgId, e);
     const body = typeof e.bodyText === 'string' ? e.bodyText.trim() : '';
-    if (body) byText.set(body, e);
+    if (body) (e.dir === 'out' ? byOutText : byInText).set(body, e);
   }
+  const styleFor = darkText => {
+    const color = darkText ? '#d1fae5' : '#15803d';
+    const line = darkText ? 'rgba(255,255,255,.42)' : 'rgba(11,20,26,.28)';
+    return 'display:block;width:100%;box-sizing:border-box;margin-top:5px;padding-top:5px;'
+      + 'background-image:repeating-linear-gradient(to right,' + line + ' 0 8px,transparent 8px 14px);'
+      + 'background-repeat:no-repeat;background-size:100% 1px;background-position:left top;'
+      + 'color:' + color + ';font-size:13px;line-height:1.45;font-weight:400;'
+      + 'white-space:pre-wrap;overflow-wrap:anywhere';
+  };
   const keep = new Set();
   for (const el of enabled ? bubbles : []) {
     if (el.closest('.tk-inline-tr') || el.closest('[role="textbox"]')) continue;
@@ -486,21 +496,41 @@ export function renderMetaBubbleTranslations(entries, enabled = true, peerJid = 
     if (!tr?.classList.contains('tk-inline-tr')) tr = null;
     const text = readBubbleOriginalText(el, tr);
     if (!text) continue;
+    const darkText = Boolean(isDarkBubble(el));
+    const isOutbound = darkText || rightAligned(el);
     const id = el.closest('[data-message-id]')?.getAttribute('data-message-id');
-    const entry = id ? byId.get(id) : !isDarkBubble(el) && !rightAligned(el) && byText.get(text);
+    const entry = id ? byId.get(id) : (isOutbound ? byOutText : byInText).get(text);
     if (!entry?.text) continue;
+    const cssText = styleFor(darkText);
     if (!tr) {
       tr = document.createElement('div');
       tr.className = 'tk-inline-tr';
-      tr.style.cssText = 'font-size:13px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:4px;color:inherit';
+      tr.dir = 'auto';
+      tr.style.cssText = cssText;
       const label = document.createElement('span');
+      label.className = 'tk-inline-tr-text';
       const retry = document.createElement('button');
       retry.type = 'button';
       retry.className = 'tk-inline-tr-retry';
       retry.title = '重新翻译';
       retry.setAttribute('aria-label', retry.title);
-      retry.textContent = '↻';
-      retry.style.cssText = 'border:0;background:none;color:inherit;cursor:pointer;margin-left:6px';
+      retry.style.cssText = 'color:inherit;vertical-align:middle;margin-left:4px;padding:4px;cursor:pointer;background:none;border:0';
+      if (typeof document.createElementNS === 'function') {
+        const ns = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(ns, 'svg');
+        svg.setAttribute('width', '12');
+        svg.setAttribute('height', '12');
+        svg.setAttribute('viewBox', '0 0 16 16');
+        const path = document.createElementNS(ns, 'path');
+        path.setAttribute('d', 'M14 7a6 6 0 1 0-1 4M14 2v5H9');
+        path.setAttribute('fill', 'none');
+        path.setAttribute('stroke', 'currentColor');
+        path.setAttribute('stroke-width', '1.6');
+        svg.appendChild(path);
+        retry.appendChild(svg);
+      } else {
+        retry.textContent = '↻';
+      }
       retry.addEventListener('click', event => {
         event.stopPropagation();
         if (!event.isTrusted) return;
@@ -512,6 +542,8 @@ export function renderMetaBubbleTranslations(entries, enabled = true, peerJid = 
       tr.appendChild(retry);
       if (self) el.appendChild(tr);
       else el.parentNode.insertBefore(tr, el.nextSibling);
+    } else {
+      tr.style.cssText = cssText;
     }
     if (tr.firstElementChild.textContent !== entry.text) tr.firstElementChild.textContent = entry.text;
     tr.dataset.peerJid = peerJid || '';

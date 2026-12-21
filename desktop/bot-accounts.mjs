@@ -73,6 +73,8 @@ export function readCodexAuthIdentity(codexHome) {
   if (!existsSync(authPath)) return { loggedIn: false, email: null, plan: null, expiresAt: null };
   let parsed;
   try {
+    const info = lstatSync(authPath);
+    if (!info.isFile() || info.size > 1048576 || info.nlink !== 1) return {loggedIn: false, email: null, plan: null, expiresAt: null};
     parsed = JSON.parse(readFileSync(authPath, 'utf8'));
   } catch {
     return { loggedIn: false, email: null, plan: null, expiresAt: null };
@@ -101,6 +103,12 @@ export function readCodexAuthIdentity(codexHome) {
   const expSec = typeof payload?.exp === 'number' && Number.isFinite(payload.exp) ? payload.exp : null;
   const expiresAt = expSec ? new Date(expSec * 1000).toISOString() : null;
   return { loggedIn: true, email, plan, expiresAt };
+}
+
+export function resolveEffectiveCodexHome(account, system = resolveSystemCodexHome()) {
+  if (account.accountMode === 'system') return system;
+  const isolated = account.home();
+  return !readCodexAuthIdentity(isolated).loggedIn && readCodexAuthIdentity(system).loggedIn ? system : isolated;
 }
 
 export function botEnvironment(home, tmp, source = process.env, file) {

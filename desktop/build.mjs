@@ -28,7 +28,7 @@ function copyDependencies() {
 // Keep module locations stable for import.meta.url resources (schemas, migrations and Python).
 async function compile() {
   const queue = new Set(['desktop/main.mjs', 'desktop/service-signals.mjs', 'server/api.ts', 'server/worker.ts',
-    'server/translation-worker.ts']);
+    'server/translation-worker.ts', 'desktop/vela-core-stdio.mjs']);
   for (const file of queue) {
     const raw = read(file);
     const js = file.endsWith('.ts') ? (await transformWithOxc(raw, file, {target: 'es2023'})).code : raw;
@@ -52,16 +52,16 @@ async function compile() {
 
 export async function buildDesktop() {
   removeTree(out);
-  await generateIcons();
+  await generateIcons(join(out, 'desktop/assets'), {faviconPath: null});
   await build({root, configFile: false, plugins: [react()], logLevel: 'warn', envDir: false,
     build: {outDir: join(out, 'dist'), emptyOutDir: true}});
   const count = await compile();
   const {name, productName, version, description} = JSON.parse(read('desktop/package.json'));
   writeFileSync(join(out, 'package.json'), JSON.stringify({name, productName, version, description,
     type: 'module', main: 'desktop/main.mjs'}, null, 2));
-  for (const file of globSync(['desktop/preload.cjs', 'desktop/assets/icon.*', 'desktop/*-schema.json',
+  for (const file of globSync(['desktop/preload.cjs', 'desktop/*-schema.json',
     'server/migrations.sql', 'server/pdf/*.{py,json,png,txt}', 'server/crm/extraction/*.py',
-    'server/kb/skill/*.{json,md}'], {cwd: root})) copy(file);
+    'server/kb/skill/*.{json,md}', 'desktop/builtin-skills/**/*.md'], {cwd: root})) copy(file);
   copyDependencies();
   console.log('Vela · ' + count + ' modules → ' + out);
 }
