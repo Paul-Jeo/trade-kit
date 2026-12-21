@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
+import type { BotAutomation, BotProfile, BotTaskKind, ChatTakeoverPolicy } from "../../src/bot-types.ts";
 import { BOT_TIME_ZONE, BOT_LEASE_SECONDS, BOT_MAX_ALLOWED_DEVICES, BOT_MAX_BATCH_HOLD_MS, type BotAllowedDevice,
   type BotPolicy, type BotPolicyPatch, type BotRunSummary, type BotReleaseReason } from "../../src/bot-types.ts";
 import { standaloneMode } from "../auth.ts";
@@ -27,6 +28,8 @@ const secret = () => randomBytes(32).toString("hex");
 export function transaction<T>(a: Actor, work: (c: PoolClient) => Promise<T>, read = false) {
   return store.transaction(async c => {
     if (!read) guard();
+    if (!(await c.query("SELECT 1 FROM members WHERE workspace_id=$1 AND id=$2 AND NOT disabled AND role=$3 FOR SHARE",
+      [...ownerKey(a), a.user.role])).rowCount) forbidden();
     const session = await c.query(`SELECT 1 FROM sessions WHERE member_id=$1 AND token_hash=$2
       AND expires_at>clock_timestamp() FOR SHARE`, [a.owner, a.session]);
     if (!session.rowCount) throw new ApiError(401, "请重新登录");
@@ -99,7 +102,7 @@ export function shiftDay(key: string, days: number) {
   return day.toISOString().slice(0, 10);
 }
 
-function localSlot(day: string, localTime: string, timeZone: string) {
+export function localSlot(day: string, localTime: string, timeZone: string) {
   const target = Date.parse(day + "T" + localTime + ":00Z");
   const candidate = (sample: number) => {
     const offset = Date.parse(localStamp(new Date(sample), timeZone) + "Z") - sample;
@@ -119,6 +122,8 @@ export function nextDue(now: Date, localTime: string, timeZone: string = BOT_TIM
   return +slot > +now ? slot : localSlot(shiftDay(today, 1), localTime, timeZone);
 }
 async function cancelObsolete(c: PoolClient, a: Actor) {
+  await c.query(`UPDATE bot_task_runs SET state='cancelled',finished_at=clock_timestamp(),lease_hash=NULL,lease_until=NULL
+    WHERE ${owned} AND state IN ('leased','waiting_device','retry_wait')`, ownerKey(a));
   await c.query(`UPDATE bot_runs SET state='cancelled',terminal_reason='policy_changed',completed_at=clock_timestamp(),
     lease_hash=NULL,lease_until=NULL,session_binding=NULL,updated_at=now()
     WHERE ${owned} AND state IN ('leased','waiting_device','retry_wait')`, ownerKey(a));
@@ -229,7 +234,10 @@ export async function claim(c: PoolClient, a: Actor) {
   const p = await policy(c, a);
   const device = prove(p, a);
   await catchUp(c, a, p, (await c.query("SELECT clock_timestamp() AS t")).rows[0].t);
-  if ((await c.query(`SELECT 1 FROM bot_runs WHERE ${owned} AND state='leased'`, ownerKey(a))).rowCount) return;
+  await c.query(`UPDATE bot_task_runs SET state='needs_review',finished_at=clock_timestamp(),lease_hash=NULL,lease_until=NULL
+    WHERE ${owned} AND state='leased' AND lease_until<=clock_timestamp()`, ownerKey(a));
+  if ((await c.query(`SELECT 1 FROM bot_runs WHERE ${owned} AND state='leased'
+    UNION ALL SELECT 1 FROM bot_task_runs WHERE ${owned} AND state='leased'`, ownerKey(a))).rowCount) return;
   const token = secret();
   const result = await c.query(`UPDATE bot_runs SET state='leased',lease_generation=lease_generation+1,
     lease_hash=$3,holder_device=$4,session_binding=$5,attempts=attempts+1,cutoff_at=COALESCE(cutoff_at,clock_timestamp()),
@@ -279,7 +287,7 @@ export async function renew(c: PoolClient, a: Actor, id: string) {
   return result.rows[0];
 }
 
-export async function release(c: PoolClient, a: Actor, id: string, reason: BotReleaseReason) {
+export async function release(c: PoolClient, a: Actor, id: string, reason: BotReleaseReason, errorDetail = "") {
   const { run } = await leased(c, a, id);
   const started = (await c.query(`SELECT 1 FROM crm_extraction_jobs WHERE ${owned} AND run_id=$3
     AND run_generation=$4 AND status='running'`, [...ownerKey(a), id, a.generation])).rowCount;
@@ -290,8 +298,72 @@ export async function release(c: PoolClient, a: Actor, id: string, reason: BotRe
   await c.query(`UPDATE bot_runs SET state=$4,terminal_reason=$5,lease_hash=NULL,lease_until=NULL,session_binding=NULL,
     failed_count=failed_count+$6,completed_at=CASE WHEN $4<>'retry_wait' THEN clock_timestamp() END,
     next_attempt_at=CASE WHEN $4='retry_wait' THEN clock_timestamp()+make_interval(secs=>$7) END,updated_at=now()
-    WHERE ${owned} AND id=$3`, [...ownerKey(a), id, state, started ? "unknown_execution" : run.terminal_reason || reason,
+    WHERE ${owned} AND id=$3`, [...ownerKey(a), id, state, errorDetail || (started ? "unknown_execution" : run.terminal_reason || reason),
       started ? 1 : 0, delay + Math.random() * 5]);
   await failInactive(c, a);
   return getRun(c, a, id);
+}
+
+export async function cancelRun(c: PoolClient, a: Actor, id: string) {
+  const row = (await c.query(`SELECT id, state FROM bot_runs WHERE ${owned} AND id=$3 FOR UPDATE`, [...ownerKey(a), id])).rows[0];
+  if (!row) missing();
+  if (["waiting_device", "retry_wait", "leased"].includes(row.state)) {
+    await c.query(`UPDATE bot_runs SET state='cancelled',terminal_reason='cancelled',lease_hash=NULL,lease_until=NULL,
+      session_binding=NULL,completed_at=clock_timestamp(),updated_at=now() WHERE ${owned} AND id=$3`, [...ownerKey(a), id]);
+    await c.query(`UPDATE crm_extraction_jobs SET status='failed',reason='cancelled',completed_at=clock_timestamp()
+      WHERE ${owned} AND run_id=$3 AND status IN ('reserved','prepared','running')`, [...ownerKey(a), id]);
+  }
+  return getRun(c, a, id);
+}
+
+type Kind = Exclude<BotTaskKind, "reply_draft">;
+type Automation = Pick<BotAutomation,"scheduleKind"|"intervalMinutes"|"localTime"|"prompt"|"name"|"runIfChanged">;
+const active = "state IN ('waiting_device','retry_wait','leased')";
+
+export function inWindow(now: Date, cfg: Partial<ChatTakeoverPolicy>) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en", { timeZone: cfg.timeZone ?? "Asia/Shanghai",
+    weekday: "short", hourCycle: "h23", hour: "2-digit", minute: "2-digit" }).formatToParts(now).map(p => [p.type, p.value]));
+  const time = parts.hour + ":" + parts.minute;
+  const from = cfg.activeFrom ?? "00:00", to = cfg.activeTo ?? "00:00";
+  const overnight = from > to && time < to;
+  if (cfg.weekdaysOnly && (overnight ? ["Sun","Mon"] : ["Sat","Sun"]).includes(parts.weekday)) return false;
+  return from === to || overnight || time >= from && (from > to || time < to);
+}
+
+export async function cancelTasks(c: PoolClient, a: Actor, botId: string, kind?: Kind, sourceId?: string) {
+  await c.query(`UPDATE bot_task_runs SET state='cancelled',lease_until=NULL,lease_hash=NULL,finished_at=now()
+    WHERE ${owned} AND bot_id=$3 AND ($4::text IS NULL OR kind=$4) AND ($5::uuid IS NULL OR source_id=$5)
+    AND ${active}`, [...ownerKey(a), botId, kind, sourceId]);
+}
+
+export function schedule(now: Date, bot: BotProfile, kind: Kind, auto?: Automation) {
+  const look = bot.lookAround;
+  const zone = look?.timeZone ?? "Asia/Shanghai";
+  const minutes = kind === "look_around" && look && look.every !== "daily"
+    ? { "10m": 10, "15m": 15, "30m": 30, "2h": 120, "4h": 240 }[look.every] : auto?.intervalMinutes;
+  const inside = kind !== "look_around" || !look || inWindow(now, look);
+  if (minutes) {
+    const interval = minutes * 60000, bucket = Math.floor(+now / interval);
+    return { slot: "interval/" + bucket, due: new Date((bucket + 1) * interval), inside };
+  }
+  const time = kind === "tidy_up" ? bot.tidyUp?.at : auto?.localTime ?? look?.activeFrom;
+  const day = dayKey(now, zone), at = time ?? "09:00";
+  const today = localSlot(day, at, zone);
+  if (kind === "tidy_up" && bot.tidyUp?.every === "weekly") {
+    const monday = shiftDay(day, -((new Date(day).getUTCDay() + 6) % 7));
+    const start = localSlot(monday, at, zone);
+    return { slot: "weekly/" + monday, due: start > now ? start : localSlot(shiftDay(monday, 7), at, zone), inside: now >= start };
+  }
+  return { slot: "daily/" + day, due: nextDue(now, at, zone), inside: inside && now >= today };
+}
+
+export async function armTask(c: PoolClient, a: Actor, bot: BotProfile, kind: Kind, source: string,
+  version: number, enabled: boolean, auto?: Automation) {
+  const now: Date = (await c.query("SELECT clock_timestamp() AS t")).rows[0].t;
+  const due = enabled ? schedule(now, bot, kind, auto).due : null;
+  await c.query(`INSERT INTO bot_task_state(workspace_id,owner_member_id,bot_id,kind,source_id,config_version,armed_version,next_due_at)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(workspace_id,owner_member_id,bot_id,kind,source_id) DO UPDATE SET
+    config_version=excluded.config_version,armed_version=excluded.armed_version,next_due_at=excluded.next_due_at,updated_at=now()`,
+    [...ownerKey(a), bot.id, kind, source, version, enabled ? version : null, due]);
+  await cancelTasks(c, a, bot.id, kind, source);
 }

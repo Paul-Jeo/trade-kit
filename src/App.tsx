@@ -4,6 +4,7 @@ import {ArrowLeft, CheckCircle, Info, WarningCircle} from '@phosphor-icons/react
 import {AccountGate, useSession} from './shared/Accounts';
 import {DesktopTitlebar} from './shared/DesktopTitlebar';
 import {isDesktopApp} from './shared/desktop-titlebar';
+import {ShellChromeProvider, useRegisterShellSidebar} from './shared/shell-chrome';
 import {ErrorBoundary} from './shared/ErrorBoundary';
 import {CompanyPicker} from './settings/CompanySettings';
 import {PdfHistory} from './orders/PdfHistory';
@@ -21,6 +22,7 @@ import {allDocumentIssues} from './orders/export';
 import {editQuote} from './orders/interactions';
 import {setPdfLayout} from './shared/pdf-client';
 import {CrmProvider} from './shared/crm-store';
+import {botDesktopClient} from './shared/bot-desktop-client';
 import {PresentationModeProvider, usePresentationMode} from './shared/presentation-mode';
 import {Store, useStore} from './shared/store-context';
 import {Empty} from './shared/ui';
@@ -53,22 +55,24 @@ export default function App() {
   const location = useLocation();
   const shareMatch = location.pathname.match(/^\/share\/([a-f0-9]{48})$/);
   return (
-    <div className={desktop ? 'desktop-frame has-desktop-titlebar' : 'desktop-frame'}>
-      <DesktopTitlebar/>
-      <ErrorBoundary scope="app" resetKey={location.pathname}>
-        {shareMatch ? (
-          <Suspense fallback={<main className="page" role="status">正在打开…</main>}>
-            <PublicSharePage token={shareMatch[1]}/>
-          </Suspense>
-        ) : (
-          <PresentationModeProvider>
-            <AccountGate>
-              <WorkspaceApp/>
-            </AccountGate>
-          </PresentationModeProvider>
-        )}
-      </ErrorBoundary>
-    </div>
+    <ShellChromeProvider>
+      <div className={desktop ? 'desktop-frame has-desktop-titlebar' : 'desktop-frame'}>
+        <DesktopTitlebar/>
+        <ErrorBoundary scope="app" resetKey={location.pathname}>
+          {shareMatch ? (
+            <Suspense fallback={<main className="page" role="status">正在打开…</main>}>
+              <PublicSharePage token={shareMatch[1]}/>
+            </Suspense>
+          ) : (
+            <PresentationModeProvider>
+              <AccountGate>
+                <WorkspaceApp/>
+              </AccountGate>
+            </PresentationModeProvider>
+          )}
+        </ErrorBoundary>
+      </div>
+    </ShellChromeProvider>
   );
 }
 
@@ -142,6 +146,20 @@ function WorkspaceApp() {
   const notify: Notify = message => setToast(notification(message));
   useEffect(() => { if (clientMode) setToast(null); }, [clientMode]);
   useEffect(() => {
+    if (openAccess || clientMode) return;
+    return botDesktopClient.onBotNotificationClick(payload => {
+      const params = new URLSearchParams();
+      if (typeof payload.botId === 'string' && /^[0-9a-f-]{36}$/i.test(payload.botId.trim())) {
+        params.set('bot', payload.botId.trim());
+      }
+      if (typeof payload.itemKey === 'string' && payload.itemKey.trim() && payload.itemKey.length <= 160 && !/[\x00-\x1f]/.test(payload.itemKey)) {
+        params.set('item', payload.itemKey.trim());
+      }
+      const qs = params.toString();
+      navigate(qs ? `/bots?${qs}` : '/bots');
+    });
+  }, [openAccess, clientMode, navigate]);
+  useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(current => current === toast ? null : current), toast.duration);
     const onKeyDown = (event: KeyboardEvent) => {
@@ -160,6 +178,8 @@ function WorkspaceApp() {
     saveSidebarCollapsed(next);
     return next;
   });
+  const showSidebar = Boolean(company && !(ready && (picking || !company)));
+  useRegisterShellSidebar(showSidebar, sidebarCollapsed, toggleSidebar);
   const handleSignOut = async () => {
     if (!(await confirmDiscard())) return;
     if (await flush()) {
@@ -195,7 +215,7 @@ function WorkspaceApp() {
     <CrmProvider ready={ready}>
     <ScrollReset/>
     <div
-      className="app-shell workbench-shell"
+      className={`app-shell workbench-shell${sidebarCollapsed ? ' is-sidebar-collapsed' : ' is-sidebar-expanded'}`}
       style={{'--shell-offset-desktop': `${shellOffset}px`} as CSSProperties}
     >
       {!mobileMenuOpen && <a className="skip-link" href="#main-content">跳到主要内容</a>}

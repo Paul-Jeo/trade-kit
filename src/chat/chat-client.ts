@@ -414,10 +414,27 @@ export function reportChatActivity(threadId: string, kind: ChatActivity) {
 }
 
 export async function reminderAction(id: string, action: 'draft' | 'dismiss') {
-  const result = await chatRequest<{reminder: Pick<ChatReminder, 'id' | 'activityEpoch' | 'draftText' | 'draftLang' | 'draftSource'>}>(
+  const result = await chatRequest<{reminder: Pick<ChatReminder, 'id' | 'activityEpoch' | 'draftText' | 'draftLang' | 'draftSource' | 'draftVersion'>}>(
     `/api/chat/reminders/${encodeURIComponent(id)}/${action}`,
     {method: 'POST', body: {}, fallback: action === 'draft' ? '生成草稿失败，请重试。' : '未能忽略提醒，请重试。'},
   );
+  return result.reminder;
+}
+
+export async function handoverReminderDraft(
+  id: string,
+  input: {expectedDraftVersion: number; expectedActivityEpoch?: number},
+) {
+  const result = await chatRequest<{
+    reminder: Pick<
+      ChatReminder,
+      'id' | 'threadId' | 'activityEpoch' | 'draftVersion' | 'draftText' | 'draftLang' | 'draftSource' | 'draftZhReference'
+    >;
+  }>(`/api/chat/reminders/${encodeURIComponent(id)}/handover`, {
+    method: 'POST',
+    body: input,
+    fallback: '草稿或会话已变化，请刷新后重新核对。',
+  });
   return result.reminder;
 }
 

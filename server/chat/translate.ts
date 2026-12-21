@@ -201,7 +201,7 @@ function hasText(text: string) {
 }
 
 type MessageRow = {
-  wa_account_id: string; thread_id: string; body_text: string; translated_text: string; translated_lang: string; detected_lang: string;
+  wa_account_id: string; thread_id: string; direction: string; body_text: string; translated_text: string; translated_lang: string; detected_lang: string;
 };
 
 async function checkAccount(user: User, id: string, tx?: PoolClient) {
@@ -212,7 +212,7 @@ async function checkAccount(user: User, id: string, tx?: PoolClient) {
 
 async function message(user: User, id: string, tx?: PoolClient) {
   const { rows } = await (tx ?? store.pool).query<MessageRow>(`SELECT
-      m.wa_account_id,m.thread_id,m.body_text,m.translated_text,m.translated_lang,t.detected_lang
+      m.wa_account_id,m.thread_id,m.direction,m.body_text,m.translated_text,m.translated_lang,t.detected_lang
     FROM chat_messages m JOIN chat_threads t
       ON t.id=m.thread_id AND t.wa_account_id=m.wa_account_id AND t.workspace_id=m.workspace_id
     JOIN wa_accounts a ON a.id=t.wa_account_id AND a.workspace_id=t.workspace_id
@@ -249,7 +249,7 @@ export async function translateMessage(user: User,
     await c.query(`UPDATE chat_messages SET translated_text=$3,translated_lang=$4
       WHERE workspace_id=$1 AND id=$2 AND ($4='zh' OR translated_lang=$4 OR btrim(translated_text)='')`,
       [workspaceId, id, result.translatedText, targetLang]);
-    if (result.sourceLang !== "zh" && result.sourceLang !== "und" && !current.detected_lang) {
+    if (current.direction === "in" && result.sourceLang !== "zh" && result.sourceLang !== "und" && !current.detected_lang) {
       await c.query(`UPDATE chat_threads SET detected_lang=$3,updated_at=now()
         WHERE workspace_id=$1 AND id=$2 AND detected_lang=''`, [workspaceId, current.thread_id, result.sourceLang]);
     }

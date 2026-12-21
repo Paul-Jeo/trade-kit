@@ -18,12 +18,16 @@ import {
   type BotDesktopBridge,
   type BotDesktopSchedulerStatus,
   type BotDesktopStatus,
+  type BotEffectiveCapabilities,
+  type BotHomeInfo,
+  type BotPermissionMode,
   type BotProgressEvent,
   type BotProviderAccountsState,
   type BotProviderId,
   type BotReasoningEffort,
   type BotRunPhase,
   type BotSaveProviderApiAccountInput,
+  type BotSkillsState,
   type BotSmokeTestInput,
   type BotSmokeTestResult,
   type McpServerInput,
@@ -223,6 +227,31 @@ function hasBotChatBridge(bridge: BotDesktopBridge | null): boolean {
   );
 }
 
+function hasBotSkillsBridge(bridge: BotDesktopBridge | null): boolean {
+  if (!bridge) return false;
+  return typeof bridge.listBotSkills === 'function';
+}
+
+function hasBotHomeBridge(bridge: BotDesktopBridge | null): boolean {
+  if (!bridge) return false;
+  return typeof bridge.getBotHome === 'function';
+}
+
+export function idleBotSkillsState(): BotSkillsState {
+  return {
+    available: false,
+    skills: [],
+    lastScannedAt: null,
+    error: '',
+  };
+}
+
+export interface BotNotificationClickPayload {
+  botId?: string | null;
+  itemKey?: string | null;
+  sourceKind?: string | null;
+}
+
 export function formatBotDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '0 ms';
   if (ms < 1000) return `${Math.round(ms)} ms`;
@@ -281,7 +310,10 @@ export type BotBusyAction =
   | 'pause'
   | 'codex_accounts'
   | 'provider_accounts'
-  | 'mcp';
+  | 'mcp'
+  | 'skills'
+  | 'home'
+  | 'tidy';
 
 export type BotSettingsSurfaceMode = 'loading' | 'web_degraded' | 'desktop_error' | 'desktop_ready';
 
@@ -292,6 +324,8 @@ export interface BotDesktopClientState {
   providerAccountsSupported: boolean;
   mcpSupported: boolean;
   botChatSupported: boolean;
+  skillsSupported: boolean;
+  homeSupported: boolean;
   initialized: boolean;
   busyAction: BotBusyAction;
   status: BotDesktopStatus;
@@ -299,6 +333,7 @@ export interface BotDesktopClientState {
   codexAccounts: BotCodexAccountsState;
   providerAccounts: BotProviderAccountsState;
   mcpServers: McpServersState;
+  skills: BotSkillsState;
   progress: BotProgressEvent | null;
   lastSmokeResult: BotSmokeTestResult | null;
   error: string;
@@ -342,6 +377,18 @@ export interface BotDesktopClient {
   revokeDevice(): Promise<BotDesktopStatus>;
   bindServerDevice(): Promise<{ok: boolean; deviceId?: string; fingerprintShort?: string; error?: string}>;
   savePolicyWithDevice(patch: Record<string, unknown>): Promise<{ok: boolean; policy?: unknown; status?: number; error?: string}>;
+  saveGrantsWithDevice(input: {
+    botId: string;
+    expectedScopeVersion: number;
+    coreGrants: unknown;
+  }): Promise<{ok: boolean; bot?: unknown; scopeVersion?: number; status?: number; error?: string}>;
+  saveTakeoverWithDevice(input: {
+    accountId: string;
+    expectedVersion: number;
+    takeoverMode: string;
+    takeoverBotId?: string | null;
+    takeoverPolicy?: unknown;
+  }): Promise<{ok: boolean; account?: unknown; status?: number; error?: string}>;
   triggerOwnRun(input: {
     operationId: string;
     kind: 'crm_daily' | 'order_prefill';
@@ -387,6 +434,30 @@ export interface BotDesktopClient {
   startBotChatTurn(input: BotChatTurnRequest): Promise<BotChatTurnResult>;
   cancelBotChatTurn(runId?: string): Promise<{ok: boolean; cancelled: boolean}>;
   subscribeBotChatEvents(listener: (event: BotChatTurnEvent) => void): () => void;
+  // Skills, Persistent Bot Home, Capabilities, Tidy Up & Notifications
+  listBotSkills(): Promise<BotSkillsState>;
+  scanHostSkills(): Promise<BotSkillsState>;
+  getBotHome(input: {botId: string; workspacePath?: string | null}): Promise<BotHomeInfo | null>;
+  syncBotHome(input: {
+    botId: string;
+    soul: string;
+    memory: string;
+    docRevision: number;
+    workspacePath?: string | null;
+  }): Promise<BotHomeInfo | null>;
+  openBotWorkspace(input: {botId: string; workspacePath?: string | null}): Promise<{ok: boolean; path?: string; error?: string}>;
+  pickBotWorkspace(): Promise<{ok: boolean; path?: string | null; error?: string}>;
+  importBotHomeDocument(input: {botId: string; kind: 'soul' | 'memory'}): Promise<{ok: boolean; body?: string; error?: string}>;
+  getBotCapabilities(input: {
+    provider: BotProviderId;
+    permissionMode?: BotPermissionMode | null;
+    enabledMcpIds?: string[];
+    enabledSkillIds?: string[];
+    useCoreMcp?: boolean;
+    workspacePath?: string | null;
+  }): Promise<BotEffectiveCapabilities | null>;
+  runBotTidyUpNow(input: {botId: string}): Promise<{ok: boolean; runId?: string; changed?: boolean; summary?: string; error?: string}>;
+  onBotNotificationClick(listener: (payload: BotNotificationClickPayload) => void): () => void;
   resetForSessionChange(): void;
   dispose(): void;
 }
@@ -431,7 +502,9 @@ export function createBotDesktopClient(options?: {
   let unsubCodexAccounts: (() => void) | null = null;
   let unsubProviderAccounts: (() => void) | null = null;
   let unsubBotChat: (() => void) | null = null;
+  let unsubNotificationClick: (() => void) | null = null;
   const botChatListeners = new Set<(event: BotChatTurnEvent) => void>();
+  const notificationClickListeners = new Set<(payload: BotNotificationClickPayload) => void>();
 
   const initialBridge = probeBotDesktopBridge(resolveWindow());
   let state: BotDesktopClientState = {
@@ -441,6 +514,8 @@ export function createBotDesktopClient(options?: {
     providerAccountsSupported: hasProviderAccountsBridge(initialBridge),
     mcpSupported: hasMcpBridge(initialBridge),
     botChatSupported: hasBotChatBridge(initialBridge),
+    skillsSupported: hasBotSkillsBridge(initialBridge),
+    homeSupported: hasBotHomeBridge(initialBridge),
     initialized: initialBridge === null,
     busyAction: 'none',
     status: idleBotDesktopStatus(0),
@@ -448,6 +523,7 @@ export function createBotDesktopClient(options?: {
     codexAccounts: idleCodexAccountsState(),
     providerAccounts: idleProviderAccountsState(),
     mcpServers: idleMcpServersState(),
+    skills: idleBotSkillsState(),
     progress: null,
     lastSmokeResult: null,
     error: '',
@@ -469,18 +545,21 @@ export function createBotDesktopClient(options?: {
     const prevCodex = unsubCodexAccounts;
     const prevProviders = unsubProviderAccounts;
     const prevBotChat = unsubBotChat;
+    const prevNotif = unsubNotificationClick;
     unsubStatus = null;
     unsubProgress = null;
     unsubScheduler = null;
     unsubCodexAccounts = null;
     unsubProviderAccounts = null;
     unsubBotChat = null;
+    unsubNotificationClick = null;
     safeCallUnsub(prevStatus);
     safeCallUnsub(prevProgress);
     safeCallUnsub(prevScheduler);
     safeCallUnsub(prevCodex);
     safeCallUnsub(prevProviders);
     safeCallUnsub(prevBotChat);
+    safeCallUnsub(prevNotif);
   }
 
   function attachBridgeSubscriptions(): BotDesktopBridge | null {
@@ -504,6 +583,8 @@ export function createBotDesktopClient(options?: {
           providerAccountsSupported: hasProviderAccountsBridge(bridge),
           mcpSupported: hasMcpBridge(bridge),
           botChatSupported: hasBotChatBridge(bridge),
+          skillsSupported: hasBotSkillsBridge(bridge),
+          homeSupported: hasBotHomeBridge(bridge),
           initialized: true,
           status: next,
           progress: isBotRunActive(next.activePhase) ? state.progress : null,
@@ -555,6 +636,12 @@ export function createBotDesktopClient(options?: {
           for (const listener of [...botChatListeners]) listener(event);
         });
       }
+      if (typeof bridge.onBotNotificationClick === 'function') {
+        unsubNotificationClick = bridge.onBotNotificationClick(payload => {
+          if (boundEpoch !== sessionEpoch) return;
+          for (const listener of [...notificationClickListeners]) listener(payload);
+        });
+      }
     } catch {
       detachBridgeSubscriptions();
       return null;
@@ -600,6 +687,8 @@ export function createBotDesktopClient(options?: {
       providerAccountsSupported: hasProviderAccountsBridge(bridge),
       mcpSupported: hasMcpBridge(bridge),
       botChatSupported: hasBotChatBridge(bridge),
+      skillsSupported: hasBotSkillsBridge(bridge),
+      homeSupported: hasBotHomeBridge(bridge),
       initialized: !hasBridge,
       busyAction: 'none',
       status: idleBotDesktopStatus(0),
@@ -607,6 +696,7 @@ export function createBotDesktopClient(options?: {
       codexAccounts: idleCodexAccountsState(),
       providerAccounts: idleProviderAccountsState(),
       mcpServers: idleMcpServersState(),
+      skills: idleBotSkillsState(),
       progress: null,
       lastSmokeResult: null,
       error: '',
@@ -625,7 +715,8 @@ export function createBotDesktopClient(options?: {
         state.scheduler.available ||
         state.codexAccounts.available ||
         state.providerAccounts.available ||
-        state.mcpServers.available
+        state.mcpServers.available ||
+        state.skills.available
       ) {
         setState({
           bridgePresent: false,
@@ -634,6 +725,8 @@ export function createBotDesktopClient(options?: {
           providerAccountsSupported: false,
           mcpSupported: false,
           botChatSupported: false,
+          skillsSupported: false,
+          homeSupported: false,
           initialized: true,
           busyAction: 'none',
           status: idleBotDesktopStatus(0),
@@ -641,13 +734,14 @@ export function createBotDesktopClient(options?: {
           codexAccounts: idleCodexAccountsState(),
           providerAccounts: idleProviderAccountsState(),
           mcpServers: idleMcpServersState(),
+          skills: idleBotSkillsState(),
           progress: null,
           error: '',
         });
       }
       return null;
     }
-    if (listeners.size > 0 || botChatListeners.size > 0) attachBridgeSubscriptions();
+    if (listeners.size > 0 || botChatListeners.size > 0 || notificationClickListeners.size > 0) attachBridgeSubscriptions();
     return bridge;
   }
 
@@ -904,6 +998,64 @@ export function createBotDesktopClient(options?: {
     } catch (err) {
       if (epoch !== sessionEpoch) return {ok: false, error: '登录状态已变更，请重试。'};
       const message = readableError(err instanceof Error ? err.message : '', '未能保存授权与计划设置，请重试。');
+      setState({busyAction: 'none', error: message});
+      return {ok: false, error: message};
+    }
+  }
+
+  async function saveGrantsWithDevice(input: {
+    botId: string;
+    expectedScopeVersion: number;
+    coreGrants: unknown;
+  }): Promise<{ok: boolean; bot?: unknown; scopeVersion?: number; status?: number; error?: string}> {
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge) return {ok: false, error: WEB_UNAVAILABLE_MESSAGE};
+    if (typeof bridge.saveGrantsWithDevice !== 'function') {
+      return {ok: false, error: LEGACY_SHELL_UNAVAILABLE_MESSAGE};
+    }
+    setState({busyAction: 'policy', error: ''});
+    try {
+      const res = await bridge.saveGrantsWithDevice(input);
+      if (epoch !== sessionEpoch) return {ok: false, error: '登录状态已变更，请重试。'};
+      setState({
+        busyAction: 'none',
+        error: res.ok ? '' : readableError(res.error, '未能保存中台数据授权，请重试。'),
+      });
+      return res.ok ? res : {...res, error: readableError(res.error, '未能保存中台数据授权，请重试。')};
+    } catch (err) {
+      if (epoch !== sessionEpoch) return {ok: false, error: '登录状态已变更，请重试。'};
+      const message = readableError(err instanceof Error ? err.message : '', '未能保存中台数据授权，请重试。');
+      setState({busyAction: 'none', error: message});
+      return {ok: false, error: message};
+    }
+  }
+
+  async function saveTakeoverWithDevice(input: {
+    accountId: string;
+    expectedVersion: number;
+    takeoverMode: string;
+    takeoverBotId?: string | null;
+    takeoverPolicy?: unknown;
+  }): Promise<{ok: boolean; account?: unknown; status?: number; error?: string}> {
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge) return {ok: false, error: WEB_UNAVAILABLE_MESSAGE};
+    if (typeof bridge.saveTakeoverWithDevice !== 'function') {
+      return {ok: false, error: LEGACY_SHELL_UNAVAILABLE_MESSAGE};
+    }
+    setState({busyAction: 'policy', error: ''});
+    try {
+      const res = await bridge.saveTakeoverWithDevice(input);
+      if (epoch !== sessionEpoch) return {ok: false, error: '登录状态已变更，请重试。'};
+      setState({
+        busyAction: 'none',
+        error: res.ok ? '' : readableError(res.error, '未能保存未回复接管设置，请重试。'),
+      });
+      return res.ok ? res : {...res, error: readableError(res.error, '未能保存未回复接管设置，请重试。')};
+    } catch (err) {
+      if (epoch !== sessionEpoch) return {ok: false, error: '登录状态已变更，请重试。'};
+      const message = readableError(err instanceof Error ? err.message : '', '未能保存未回复接管设置，请重试。');
       setState({busyAction: 'none', error: message});
       return {ok: false, error: message};
     }
@@ -1336,7 +1488,193 @@ export function createBotDesktopClient(options?: {
     }
     return () => {
       botChatListeners.delete(listener);
-      if (listeners.size === 0 && botChatListeners.size === 0) {
+      if (listeners.size === 0 && botChatListeners.size === 0 && notificationClickListeners.size === 0) {
+        detachBridgeSubscriptions();
+      }
+    };
+  }
+
+  async function runSkillsCall(
+    invoke: (bridge: BotDesktopBridge) => Promise<BotSkillsState>,
+    fallbackError: string,
+    markBusy = true,
+  ): Promise<BotSkillsState> {
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge || !hasBotSkillsBridge(bridge)) {
+      const idle = idleBotSkillsState();
+      if (state.skills.available || state.skillsSupported) {
+        setState({skills: idle, skillsSupported: false});
+      }
+      return idle;
+    }
+    if (markBusy) setState({busyAction: 'skills', error: ''});
+    try {
+      const next = await invoke(bridge);
+      if (epoch !== sessionEpoch) return idleBotSkillsState();
+      setState({
+        bridgePresent: true,
+        skillsSupported: true,
+        busyAction: state.busyAction === 'skills' ? 'none' : state.busyAction,
+        skills: next,
+        error: '',
+      });
+      return next;
+    } catch (err) {
+      if (epoch !== sessionEpoch) return idleBotSkillsState();
+      const message = readableError(err instanceof Error ? err.message : '', fallbackError);
+      const next = {...state.skills, error: message};
+      setState({
+        busyAction: state.busyAction === 'skills' ? 'none' : state.busyAction,
+        skills: next,
+      });
+      return next;
+    }
+  }
+
+  const listBotSkills = () =>
+    runSkillsCall(b => b.listBotSkills!(), '暂时无法读取技能列表，请重试。', false);
+
+  const scanHostSkills = () =>
+    runSkillsCall(
+      b => (typeof b.scanHostSkills === 'function' ? b.scanHostSkills() : b.listBotSkills!()),
+      '未能扫描本机技能，请重试。',
+      true,
+    );
+
+  async function getBotHome(input: {botId: string; workspacePath?: string | null}): Promise<BotHomeInfo | null> {
+    const bridge = ensureBridge();
+    if (!bridge || typeof bridge.getBotHome !== 'function') return null;
+    try {
+      return await bridge.getBotHome(input);
+    } catch {
+      return null;
+    }
+  }
+
+  async function syncBotHome(input: {
+    botId: string;
+    soul: string;
+    memory: string;
+    docRevision: number;
+    workspacePath?: string | null;
+  }): Promise<BotHomeInfo | null> {
+    const bridge = ensureBridge();
+    if (!bridge || typeof bridge.syncBotHome !== 'function') return null;
+    try {
+      return await bridge.syncBotHome(input);
+    } catch {
+      return null;
+    }
+  }
+
+  async function openBotWorkspace(input: {
+    botId: string;
+    workspacePath?: string | null;
+  }): Promise<{ok: boolean; path?: string; error?: string}> {
+    const bridge = ensureBridge();
+    if (!bridge) return {ok: false, error: WEB_UNAVAILABLE_MESSAGE};
+    if (typeof bridge.openBotWorkspace !== 'function') {
+      return {ok: false, error: LEGACY_SHELL_UNAVAILABLE_MESSAGE};
+    }
+    try {
+      return await bridge.openBotWorkspace(input);
+    } catch (err) {
+      return {
+        ok: false,
+        error: readableError(err instanceof Error ? err.message : '', '无法打开工作目录，请重试。'),
+      };
+    }
+  }
+
+  async function pickBotWorkspace(): Promise<{ok: boolean; path?: string | null; error?: string}> {
+    const bridge = ensureBridge();
+    if (!bridge) return {ok: false, path: null, error: WEB_UNAVAILABLE_MESSAGE};
+    if (typeof bridge.pickBotWorkspace !== 'function') {
+      return {ok: false, path: null, error: LEGACY_SHELL_UNAVAILABLE_MESSAGE};
+    }
+    try {
+      return await bridge.pickBotWorkspace();
+    } catch (err) {
+      return {
+        ok: false,
+        path: null,
+        error: readableError(err instanceof Error ? err.message : '', '未能选择工作目录，请重试。'),
+      };
+    }
+  }
+
+  async function importBotHomeDocument(input: {
+    botId: string;
+    kind: 'soul' | 'memory';
+  }): Promise<{ok: boolean; body?: string; error?: string}> {
+    const bridge = ensureBridge();
+    if (!bridge) return {ok: false, error: WEB_UNAVAILABLE_MESSAGE};
+    if (typeof bridge.importBotHomeDocument !== 'function') {
+      return {ok: false, error: LEGACY_SHELL_UNAVAILABLE_MESSAGE};
+    }
+    try {
+      return await bridge.importBotHomeDocument(input);
+    } catch (err) {
+      return {
+        ok: false,
+        error: readableError(err instanceof Error ? err.message : '', '未能从本机文件导入，请重试。'),
+      };
+    }
+  }
+
+  async function getBotCapabilities(input: {
+    provider: BotProviderId;
+    permissionMode?: BotPermissionMode | null;
+    enabledMcpIds?: string[];
+    enabledSkillIds?: string[];
+    useCoreMcp?: boolean;
+    workspacePath?: string | null;
+  }): Promise<BotEffectiveCapabilities | null> {
+    const bridge = ensureBridge();
+    if (!bridge || typeof bridge.getBotCapabilities !== 'function') return null;
+    try {
+      return await bridge.getBotCapabilities(input);
+    } catch {
+      return null;
+    }
+  }
+
+  async function runBotTidyUpNow(input: {
+    botId: string;
+  }): Promise<{ok: boolean; runId?: string; changed?: boolean; summary?: string; error?: string}> {
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge) return {ok: false, error: WEB_UNAVAILABLE_MESSAGE};
+    if (typeof bridge.runBotTidyUpNow !== 'function') {
+      return {ok: false, error: LEGACY_SHELL_UNAVAILABLE_MESSAGE};
+    }
+    setState({busyAction: 'tidy', error: ''});
+    try {
+      const res = await bridge.runBotTidyUpNow(input);
+      if (epoch !== sessionEpoch) return {ok: false, error: '登录状态已变更，请重试。'};
+      setState({
+        busyAction: state.busyAction === 'tidy' ? 'none' : state.busyAction,
+        error: res.ok ? '' : readableError(res.error, '整理记忆未能完成，请稍后重试。'),
+      });
+      return res.ok ? res : {...res, error: readableError(res.error, '整理记忆未能完成，请稍后重试。')};
+    } catch (err) {
+      if (epoch !== sessionEpoch) return {ok: false, error: '登录状态已变更，请重试。'};
+      const message = readableError(err instanceof Error ? err.message : '', '整理记忆未能完成，请稍后重试。');
+      setState({busyAction: state.busyAction === 'tidy' ? 'none' : state.busyAction, error: message});
+      return {ok: false, error: message};
+    }
+  }
+
+  function onBotNotificationClick(listener: (payload: BotNotificationClickPayload) => void): () => void {
+    notificationClickListeners.add(listener);
+    if (notificationClickListeners.size === 1) {
+      attachWindowListeners();
+      attachBridgeSubscriptions();
+    }
+    return () => {
+      notificationClickListeners.delete(listener);
+      if (listeners.size === 0 && botChatListeners.size === 0 && notificationClickListeners.size === 0) {
         detachBridgeSubscriptions();
       }
     };
@@ -1354,7 +1692,7 @@ export function createBotDesktopClient(options?: {
     }
     return () => {
       listeners.delete(listener);
-      if (listeners.size === 0 && botChatListeners.size === 0) {
+      if (listeners.size === 0 && botChatListeners.size === 0 && notificationClickListeners.size === 0) {
         detachBridgeSubscriptions();
       }
     };
@@ -1363,6 +1701,7 @@ export function createBotDesktopClient(options?: {
   function dispose(): void {
     listeners.clear();
     botChatListeners.clear();
+    notificationClickListeners.clear();
     detachBridgeSubscriptions();
     detachWindowListeners();
   }
@@ -1380,6 +1719,8 @@ export function createBotDesktopClient(options?: {
     revokeDevice,
     bindServerDevice,
     savePolicyWithDevice,
+    saveGrantsWithDevice,
+    saveTakeoverWithDevice,
     triggerOwnRun,
     getSchedulerStatus,
     setSchedulerPaused,
@@ -1414,6 +1755,16 @@ export function createBotDesktopClient(options?: {
     startBotChatTurn,
     cancelBotChatTurn,
     subscribeBotChatEvents,
+    listBotSkills,
+    scanHostSkills,
+    getBotHome,
+    syncBotHome,
+    openBotWorkspace,
+    pickBotWorkspace,
+    importBotHomeDocument,
+    getBotCapabilities,
+    runBotTidyUpNow,
+    onBotNotificationClick,
     resetForSessionChange,
     dispose,
   };

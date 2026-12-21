@@ -1,12 +1,15 @@
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {idleBotSchedulerStatus} from '../src/bot-desktop-bridge.ts';
+import {BotAutomationEngine} from './bot-automation-engine.mjs';
+import {ProviderError} from './bot-tool-loop.mjs';
 import {BOT_MAX_BATCH_CANDIDATES, BOT_ORDER_PREFILL_SCHEMA_VERSION, BOT_RENEW_INTERVAL_MS} from '../src/bot-types.ts';
 
 const maxChainedBatches = 4;
 
 export class BotScheduler {
-  constructor({runner, session, origin, send, verify, paused = runner.account.schedulerPaused, renewMs = BOT_RENEW_INTERVAL_MS}) {
+  constructor({runner, session, origin, send, verify, Notification, onNotificationClick,
+    paused = runner.account.schedulerPaused, renewMs = BOT_RENEW_INTERVAL_MS}) {
     this.runner = runner;
     this.account = runner.account;
     this.session = session;
@@ -16,6 +19,7 @@ export class BotScheduler {
     this.renewMs = renewMs;
     this.life = new AbortController();
     this.batches = new Map();
+    this.engine = new BotAutomationEngine(this, Notification, onNotificationClick);
     this.status = {...idleBotSchedulerStatus(), available: true, paused};
     this.schedule();
   }
@@ -31,7 +35,7 @@ export class BotScheduler {
     this.send('botSchedulerStatus', this.getSchedulerStatus());
   }
 
-  async request(path, body, {method = 'POST', signal = this.life.signal, proof = this.account.serverProof(), lease} = {}) {
+  async request(path, body, {method = 'POST', signal = this.life.signal, proof = this.account.serverProof(), lease, blockOnForbidden = true} = {}) {
     signal.throwIfAborted();
     const headers = {'Content-Type': 'application/json', Origin: this.origin, ...proof};
     if (lease) {
@@ -42,16 +46,28 @@ export class BotScheduler {
       redirect: 'error', cache: 'no-store', credentials: 'include', signal: AbortSignal.any([signal, AbortSignal.timeout(path.endsWith('/prefill-context') ? 90000 : 15000)])});
     signal.throwIfAborted();
     if (!res.ok) {
-      if ([401, 403].includes(res.status) && !path.endsWith('/release')) {
+      let serverError = '';
+      try {
+        const parsed = await res.json();
+        if (typeof parsed?.error === 'string' && parsed.error.trim()) serverError = parsed.error.trim();
+      } catch {}
+      if ((res.status === 401 || (res.status === 403 && blockOnForbidden)) && !path.endsWith('/release')) {
         this.blocked = true;
         this.stop('cancelled');
       }
-      throw Object.assign(new Error('整理请求未完成'), {status: res.status});
+      throw Object.assign(new Error(serverError || '整理请求未完成'), {status: res.status, serverError});
     }
     if (res.status === 204) return null;
     const result = await res.json();
     signal.throwIfAborted();
     return result;
+  }
+
+  runBotTidyUpNow(input) { return this.engine.trigger(input); }
+
+  async profile(botId, signal) {
+    const workspace = await this.request('/workspace', undefined, {method: 'GET', signal});
+    return workspace?.bots?.find(p => botId ? p.id === botId : p.presetKind === 'crm');
   }
 
   async bindServerDevice() {
@@ -96,7 +112,54 @@ export class BotScheduler {
       this.schedule();
       return {ok: true, policy};
     } catch (error) {
-      return {ok: false, status: error.status, error: '策略未保存，请刷新后重试'};
+      return {ok: false, status: error.status, error: error.serverError || '策略未保存，请刷新后重试'};
+    }
+  }
+
+  async saveGrantsWithDevice(input) {
+    const botId = typeof input?.botId === 'string' ? input.botId.trim() : '';
+    if (!botId) return {ok: false, error: 'Bot 参数无效'};
+    try {
+      if (!this.account.serverDeviceId) {
+        const bound = await this.bindServerDevice();
+        if (!bound.ok || !this.account.serverDeviceId) {
+          return {ok: false, error: bound.error || '设备授权失败，请检查安全存储和已绑定设备数量'};
+        }
+      }
+      const result = await this.request(
+        `/profiles/${encodeURIComponent(botId)}/grants`,
+        {expectedScopeVersion: input.expectedScopeVersion, coreGrants: input.coreGrants},
+        {method: 'PATCH', blockOnForbidden: false},
+      );
+      return {ok: true, bot: result?.bot, scopeVersion: result?.scopeVersion};
+    } catch (error) {
+      return {ok: false, status: error.status, error: error.serverError || '中台授权未保存，请刷新后重试'};
+    }
+  }
+
+  async saveTakeoverWithDevice(input) {
+    const accountId = typeof input?.accountId === 'string' ? input.accountId.trim() : '';
+    if (!accountId) return {ok: false, error: '聊天账号参数无效'};
+    try {
+      if (!this.account.serverDeviceId) {
+        const bound = await this.bindServerDevice();
+        if (!bound.ok || !this.account.serverDeviceId) {
+          return {ok: false, error: bound.error || '设备授权失败，请检查安全存储和已绑定设备数量'};
+        }
+      }
+      const result = await this.request(
+        `/takeover/${encodeURIComponent(accountId)}`,
+        {
+          expectedVersion: input.expectedVersion,
+          takeoverMode: input.takeoverMode,
+          ...(input.takeoverBotId !== undefined ? {takeoverBotId: input.takeoverBotId} : {}),
+          ...(input.takeoverPolicy !== undefined ? {takeoverPolicy: input.takeoverPolicy} : {}),
+        },
+        {method: 'PATCH', blockOnForbidden: false},
+      );
+      return {ok: true, account: result?.account};
+    } catch (error) {
+      return {ok: false, status: error.status, error: error.serverError || '接管设置未保存，请刷新后重试'};
     }
   }
 
@@ -176,19 +239,42 @@ export class BotScheduler {
     return this.getSchedulerStatus();
   }
 
-  stop(reason) {
+  cancelActiveRun(runId) {
+    const activeId = this.lease?.runId ?? this.status.activeRunId ?? null;
+    if (runId && activeId && activeId !== runId && this.manual !== runId) {
+      return {ok: true, cancelled: false};
+    }
+    const targetId = runId || activeId || (typeof this.manual === 'string' ? this.manual : null);
+    this.manual = false;
+    this.batches.clear();
+    this.stop('cancelled');
+    if (targetId && this.account.serverDeviceId) {
+      const proof = this.account.serverProof();
+      if (proof) {
+        void this.request('/runs/' + encodeURIComponent(targetId) + '/cancel', {},
+          {proof, signal: AbortSignal.timeout(3000), blockOnForbidden: false})
+          .then(() => this.publish({lastSyncAt: new Date().toISOString()})).catch(() => {});
+      }
+    }
+    return {ok: true, cancelled: Boolean(activeId || targetId)};
+  }
+
+  stop(reason, errorDetail) {
     clearTimeout(this.timer);
     this.active?.abort(reason);
     clearInterval(this.heartbeat);
+    clearTimeout(this.deadline);
     const lease = this.lease;
     this.lease = null;
     if (lease) {
       if (reason === 'cancelled' || reason === 'paused') this.batches.delete(lease.runId);
-      void this.request('/runs/' + lease.runId + '/release', {reason},
+      void this.request(this.leasePath + '/release', {reason, errorDetail},
         {lease, proof: this.proof, signal: AbortSignal.timeout(3000)})
         .then(() => this.publish({lastSyncAt: new Date().toISOString()})).catch(() => {});
     }
-    if (!this.life.signal.aborted) this.publish({activeRunId: null, activeJobId: null, state: 'idle'});
+    if (!this.life.signal.aborted) {
+      this.publish({activeRunId: null, activeJobId: null, completedCount: 0, totalCount: 0, state: 'idle'});
+    }
   }
 
   dispose(reason = 'cancelled') {
@@ -199,32 +285,39 @@ export class BotScheduler {
   async tick() {
     clearTimeout(this.timer);
     if (this.active || this.life.signal.aborted || this.status.paused || this.blocked || !this.account.serverDeviceId) return;
+    if (this.runner.busy) return this.schedule(1000);
     const controller = this.active = new AbortController();
     const {signal} = controller;
     let next = 30000;
     try {
-      this.publish({state: 'claiming', lastError: ''});
+      this.publish({state: 'claiming'});
       await this.verify();
       signal.throwIfAborted();
       const proof = this.proof = this.account.serverProof();
       if (!proof) throw new Error();
-      const lease = await this.request('/claim', {autoSyncUnbound: true}, {signal, proof});
+      const claim = await this.engine.claim({signal, proof});
       signal.throwIfAborted();
-      if (!lease) {
+      if (!claim) {
         this.manual = false;
         return;
       }
+      const {lease, task} = claim;
+      this.leasePath = (task ? '/tasks/' : '/runs/') + encodeURIComponent(lease.runId);
       this.lease = lease;
       if (this.manual === lease.runId) this.manual = false;
-      const call = (path, body) => this.request('/runs/' + lease.runId + path, body, {signal, proof, lease});
-      this.publish({state: 'preparing', activeRunId: lease.runId});
+      const call = (path, body) => this.request(this.leasePath + path, body, {signal, proof, lease});
+      this.publish({state: 'preparing', activeRunId: lease.runId, lastError: ''});
+      let renewing = false;
       this.heartbeat = setInterval(async () => {
+        if (renewing || this.lease !== lease) return;
+        renewing = true;
         try {
           await this.verify();
+          if (this.lease !== lease) return;
           await call('/renew', {stage: this.status.state});
         } catch {
           if (!signal.aborted && this.lease === lease) this.stop('retry_later');
-        }
+        } finally { renewing = false; }
       }, this.renewMs);
       const retry = async (path, body) => {
         try { return await call(path, body); }
@@ -233,6 +326,14 @@ export class BotScheduler {
           return call(path, body);
         }
       };
+      if (this.runner.busy) return this.stop('retry_later');
+      if (task) {
+        this.deadline = setTimeout(() => this.stop('retry_later', '后台任务超时'), 180000);
+        await this.engine.execute(lease, retry, signal);
+        next = 1000;
+        return;
+      }
+      let profile;
       if (lease.kind === 'order_prefill') {
         const operationId = randomUUID();
         const ctx = await retry('/prefill-context', {operationId});
@@ -242,36 +343,157 @@ export class BotScheduler {
         await this.verify();
         signal.throwIfAborted();
         this.publish({state: 'running'});
-        const result = await this.runner.runOrderPrefill({payload: ctx.payload, effort: this.account.effort, signal});
+        profile = await this.profile(null, signal);
+        const result = await this.runner.runOrderPrefill({payload: ctx.payload, effort: this.account.effort, signal, profile});
         signal.throwIfAborted();
         this.publish({state: 'committing'});
         const receipt = await retry('/prefill-commit', {operationId, result, contextDigest: ctx.contextDigest, schemaVersion: ctx.schemaVersion});
         if (receipt?.runId !== lease.runId) throw new Error('预填回执无效');
         this.lease = null;
+        await this.engine.afterCommit(profile, lease, false, signal);
         next = 1000;
         return;
       }
       let expectedStep = lease.stepSeq;
+      let batchSupported = typeof this.runner.runCrmBatchExtraction === 'function';
+      const finishCrm = async () => {
+        clearInterval(this.heartbeat);
+        this.lease = null;
+        if (lease.kind === 'crm_daily' && expectedStep > 0) {
+          await this.engine.afterCommit(profile, lease, false, signal);
+          try {
+            await this.continueCrm(lease, signal, proof);
+          } catch {
+            this.batches.delete(lease.runId);
+          }
+        } else this.batches.delete(lease.runId);
+        next = 1000;
+      };
       for (;;) {
         signal.throwIfAborted();
+        if (this.runner.busy) return this.stop('device_busy');
         this.publish({state: 'preparing', activeJobId: null});
         const operationId = randomUUID();
+        if (batchSupported) {
+          let batchCtx = null;
+          try {
+            batchCtx = await call('/extract-context-batch', {operationId, expectedStep, maxItems: 8});
+          } catch (err) {
+            if (err?.status === 404 || err?.status === 405) {
+              batchSupported = false;
+            } else {
+              throw err;
+            }
+          }
+          if (batchSupported) {
+            if (batchCtx?.status === 'done') {
+              await finishCrm();
+              break;
+            }
+            if (batchCtx?.status === 'skipped') {
+              if (batchCtx.stepSeq !== expectedStep + 1) throw new Error();
+              expectedStep = batchCtx.stepSeq;
+              continue;
+            }
+            if (batchCtx?.status === 'ready' && Array.isArray(batchCtx.items) && batchCtx.items.length > 0) {
+              if (batchCtx.stepSeq !== expectedStep + 1) throw new Error();
+              expectedStep = batchCtx.stepSeq;
+              profile ??= await this.profile(null, signal);
+              await this.verify();
+              if (this.runner.busy) return this.stop('retry_later');
+              let completedCount = Number(batchCtx.completedCount ?? 0);
+              const totalCount = Number(batchCtx.totalCount ?? (completedCount + batchCtx.items.length));
+              this.publish({
+                state: 'running',
+                activeJobId: batchCtx.items[0].jobId,
+                completedCount,
+                totalCount,
+              });
+              let batchMap = new Map();
+              if (batchCtx.items.length === 1) {
+                const only = batchCtx.items[0];
+                const res = await this.runner.runCrmExtraction({
+                  payload: only.payload,
+                  effort: this.account.effort,
+                  signal,
+                  profile,
+                });
+                batchMap.set(only.jobId, res);
+              } else {
+                try {
+                  batchMap = await this.runner.runCrmBatchExtraction({
+                    items: batchCtx.items,
+                    effort: this.account.effort,
+                    signal,
+                    profile,
+                  });
+                } catch (err) {
+                  if (signal.aborted) throw err;
+                  batchMap = new Map();
+                }
+              }
+              signal.throwIfAborted();
+              for (const item of batchCtx.items) {
+                signal.throwIfAborted();
+                const path = '/jobs/' + item.jobId;
+                let result = batchMap.get(item.jobId);
+                if (!result) {
+                  this.publish({state: 'running', activeJobId: item.jobId, completedCount, totalCount});
+                  result = await this.runner.runCrmExtraction({
+                    payload: item.payload,
+                    effort: this.account.effort,
+                    signal,
+                    profile,
+                  });
+                }
+                signal.throwIfAborted();
+                this.publish({state: 'committing', activeJobId: item.jobId, completedCount, totalCount});
+                const commitBody = {
+                  operationId: item.operationId,
+                  result,
+                  contextDigest: item.contextDigest,
+                  schemaVersion: batchCtx.schemaVersion,
+                };
+                try {
+                  await retry(path + '/extract-commit', commitBody);
+                } catch (commitErr) {
+                  if (commitErr?.status === 422 && batchMap.has(item.jobId) && batchCtx.items.length > 1) {
+                    // Fallback once to single-thread extraction if batch item violated strict quote/evidence checks.
+                    this.publish({state: 'running', activeJobId: item.jobId, completedCount, totalCount});
+                    const singleResult = await this.runner.runCrmExtraction({
+                      payload: item.payload,
+                      effort: this.account.effort,
+                      signal,
+                      profile,
+                    });
+                    signal.throwIfAborted();
+                    this.publish({state: 'committing', activeJobId: item.jobId, completedCount, totalCount});
+                    await retry(path + '/extract-commit', {
+                      operationId: item.operationId,
+                      result: singleResult,
+                      contextDigest: item.contextDigest,
+                      schemaVersion: batchCtx.schemaVersion,
+                    });
+                  } else {
+                    throw commitErr;
+                  }
+                }
+                completedCount += 1;
+                this.publish({completedCount, totalCount});
+              }
+              continue;
+            }
+            // Mock servers or older servers without batch support return an unrecognized shape.
+            batchSupported = false;
+          }
+        }
         let ctx;
         do {
           ctx = await call('/extract-context', {operationId, expectedStep});
           if (ctx?.status === 'preparing') await delay(ctx.retryAfterMs, undefined, {signal});
         } while (ctx?.status === 'preparing');
         if (!ctx) {
-          clearInterval(this.heartbeat);
-          this.lease = null;
-          if (lease.kind === 'crm_daily' && expectedStep > 0) {
-            try {
-              await this.continueCrm(lease, signal, proof);
-            } catch {
-              this.batches.delete(lease.runId);
-            }
-          } else this.batches.delete(lease.runId);
-          next = 1000;
+          await finishCrm();
           break;
         }
         if (ctx.stepSeq !== expectedStep + 1) throw new Error();
@@ -281,26 +503,43 @@ export class BotScheduler {
         }
         if (ctx.status !== 'ready') throw new Error();
         const path = '/jobs/' + ctx.jobId;
+        profile ??= await this.profile(null, signal);
         await this.verify();
+        if (this.runner.busy) return this.stop('retry_later');
         await call(path + '/start', {});
         signal.throwIfAborted();
         this.publish({state: 'running', activeJobId: ctx.jobId});
-        const result = await this.runner.runCrmExtraction({payload: ctx.payload, effort: this.account.effort, signal});
+        const result = await this.runner.runCrmExtraction({payload: ctx.payload, effort: this.account.effort, signal, profile});
         signal.throwIfAborted();
         this.publish({state: 'committing'});
         const body = {operationId, result, contextDigest: ctx.contextDigest, schemaVersion: ctx.schemaVersion};
         await retry(path + '/extract-commit', body);
       }
-    } catch {
+    } catch (error) {
       if (!signal.aborted) {
-        this.stop('retry_later');
-        this.publish({state: 'error', lastError: '本机整理中断，请检查网络、设备授权和登录状态'});
+        const errorDetail = error instanceof ProviderError ? error.message.slice(0, 300)
+          : error?.serverError ? String(error.serverError).slice(0, 300)
+            : '本机整理中断，请检查网络、设备授权和登录状态';
+        const deterministicTaskFailure = this.leasePath?.startsWith('/tasks/')
+          && [400, 422].includes(error?.status);
+        this.stop(deterministicTaskFailure ? 'failed' : 'retry_later', errorDetail);
+        this.publish({state: 'error', lastError: errorDetail});
       }
     } finally {
       clearInterval(this.heartbeat);
+      clearTimeout(this.deadline);
       if (this.lease) this.stop('paused');
       this.active = this.proof = null;
-      if (!signal.aborted) this.publish({state: 'idle', activeRunId: null, activeJobId: null, lastSyncAt: new Date().toISOString()});
+      if (!signal.aborted) {
+        this.publish({
+          state: 'idle',
+          activeRunId: null,
+          activeJobId: null,
+          completedCount: 0,
+          totalCount: 0,
+          lastSyncAt: new Date().toISOString(),
+        });
+      }
       this.schedule(this.manual ? 1000 : next);
     }
   }

@@ -8,12 +8,15 @@ import {
   useSyncExternalStore,
   type ChangeEvent,
   type ClipboardEvent as ReactClipboardEvent,
+  type CSSProperties,
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
 } from 'react';
-import {Link} from 'react-router-dom';
+import {Link, useSearchParams} from 'react-router-dom';
 import {
-  ArrowSquareOut,
+  ArrowBendUpLeft,
+  ArrowCounterClockwise,
   ArrowsClockwise,
   ArrowUp,
   CaretDown,
@@ -21,9 +24,9 @@ import {
   ChatCircleText,
   Check,
   Clock,
+  Copy,
   Desktop,
   DotsThree,
-  FileText,
   Folder,
   GearSix,
   House,
@@ -33,6 +36,7 @@ import {
   Paperclip,
   Pause,
   Play,
+  PlayCircle,
   Plus,
   SlidersHorizontal,
   Stop,
@@ -40,16 +44,20 @@ import {
   UploadSimple,
   UserSwitch,
   WarningCircle,
+  Wrench,
   X,
 } from '@phosphor-icons/react';
 import {
   buildAutomationResultsPreamble,
+  DEFAULT_BOT_PERMISSION_MODE,
   rankBotAutomations,
   type BotAutomation,
   type BotAutomationResultNote,
   type BotAvatarKey,
   type BotChatMessage,
   type BotChatThread,
+  type BotDecisionRecord,
+  type BotInboxItem,
   type BotMeResponse,
   type BotOrderPrefillProposal,
   type BotPolicy,
@@ -57,16 +65,17 @@ import {
   BOT_REVIEW_PAGE_LIMIT,
   type BotReviewItem,
   type BotReviewResponse,
-  type BotSilentFollowupHint,
   type BotSilentFollowupsResponse,
 } from '../bot-types';
 import {
   BOT_PROVIDER_IDS,
   type BotChatAttachmentInput,
+  type BotChatTurnEvent,
   type BotEffortLevel,
   type BotPermissionMode,
   type BotProviderId,
 } from '../bot-desktop-bridge';
+import {formatVelaToolLabel} from '../bot-tools';
 import {
   DEFAULT_PROVIDER_MODELS,
   EFFORT_ZH_LABELS,
@@ -78,7 +87,6 @@ import {
   resolveSwitchedEffort,
   type BotContextUsageSummary,
 } from '../bot-models';
-import {CRM_STAGE_LABELS} from '../crm-domain';
 import {useSession} from '../shared/Accounts';
 import {
   LEGACY_SHELL_UNAVAILABLE_MESSAGE,
@@ -90,6 +98,7 @@ import {
   BOTS_SESSION_RESET_EVENTS,
   appendBotChatMessage,
   botsSummaryStore,
+  cancelBotRun,
   createBotAutomation,
   createBotChat,
   createBotProfile,
@@ -99,13 +108,18 @@ import {
   deleteBotProfile,
   dispatchBotsInvalidate,
   fetchBotChatMessages,
+  fetchBotInbox,
   fetchBotMe,
   fetchBotPrefills,
   fetchBotReview,
   fetchBotSilentFollowups,
   fetchBotWorkspace,
   generateBotOperationId,
+  listBotDecisions,
   markBotAutomationResultsRead,
+  markBotInboxItem,
+  rewindBotChatMessages,
+  triggerBotTask,
   updateBotAutomation,
   updateBotChat,
   updateBotProfile,
@@ -113,11 +127,14 @@ import {
 } from '../shared/bots-client';
 import type {CrmClientActionRequest, CrmSnapshot} from '../shared/crm-client';
 import {useCrmStore} from '../shared/crm-store';
+import {useRegisterShellRightPanel} from '../shared/shell-chrome';
 import {useStore} from '../shared/store-context';
 import {Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {
   buildBotPriorMessages,
+  clampIntervalMinutes,
+  describeAutomationSchedule,
   extractProfileHintEntries,
   formatRelativeBotTime,
   formatShanghaiClockTime,
@@ -127,12 +144,15 @@ import {
   type BotsDrawerSide,
   type BotsLayoutMode,
 } from './bots-layout';
+import {BotMarkdown} from './BotMarkdown';
 import {
   BOT_AVATAR_OPTIONS,
   BotAvatarIcon,
   BotSettingsView,
   PermissionModeIcon,
 } from './BotSettingsView';
+import {NeedsYou} from './NeedsYou';
+import {crmReviewCardKey, mergeInboxPages} from './needs-you-helpers';
 import {formatPrefillRemainingTtl, resolveExistingPrefillOrderId} from './order-prefill-builder';
 import {ProviderBrandIcon} from './ProviderAccountsSettings';
 
@@ -157,6 +177,8 @@ type BotsWorkspaceCache = {
   review: BotReviewResponse | null;
   prefills: BotOrderPrefillProposal[];
   silentFollowups: BotSilentFollowupsResponse | null;
+  inboxItems: BotInboxItem[];
+  decisions: BotDecisionRecord[];
   handled: ReadonlySet<string>;
 };
 
@@ -248,14 +270,6 @@ function WorkspaceSkeleton() {
   );
 }
 
-function threadChatUrl(platform: string, threadId: string): string {
-  return `/chat?platform=${encodeURIComponent(platform)}&thread=${encodeURIComponent(threadId)}`;
-}
-
-function customerDetailUrl(customerId: string): string {
-  return `/customers?customer=${encodeURIComponent(customerId)}`;
-}
-
 function formatFileSizeShort(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '';
   if (bytes < 1024) return `${bytes} B`;
@@ -287,7 +301,7 @@ async function readBrowserFileAttachment(file: File): Promise<BotChatAttachmentI
 function automationOutcomeLabel(outcome: BotAutomationResultNote['outcome']): string {
   if (outcome === 'running') return '运行中';
   if (outcome === 'finished') return '已完成';
-  if (outcome === 'skipped') return '已跳过';
+  if (outcome === 'skipped') return '无新消息';
   return '未能完成';
 }
 
@@ -428,10 +442,18 @@ export function BotsPage() {
 }
 
 function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalone?: boolean}) {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [generation] = useState(() => sessionGeneration);
   const [cached] = useState(() => botsWorkspaceCache?.userKey === userKey ? botsWorkspaceCache : null);
   const [handled, setHandled] = useState<ReadonlySet<string>>(() => cached?.handled ?? new Set());
   const {data: workspaceData, notify} = useStore();
+  const activeCompanies = useMemo(
+    () =>
+      (workspaceData.companies ?? [])
+        .filter(c => !c.disabled && c.id)
+        .map(c => ({id: c.id, name: c.name || c.id})),
+    [workspaceData.companies],
+  );
   const crm = useCrmStore();
   const desktopState = useSyncExternalStore(
     botDesktopClient.subscribe,
@@ -451,6 +473,88 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
   );
   const [drawer, setDrawer] = useState<BotsDrawerSide>('none');
   const [rightTab, setRightTab] = useState<'home' | 'settings'>('home');
+  const [rightPaneOpen, setRightPaneOpen] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('vela-bots-right-open-v1') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [leftPaneWidth, setLeftPaneWidth] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('vela-bots-left-width-v1'));
+      if (Number.isFinite(saved) && saved >= 180 && saved <= 340) return saved;
+    } catch {}
+    return 228;
+  });
+  const [rightPaneWidth, setRightPaneWidth] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('vela-bots-right-width-v1'));
+      if (Number.isFinite(saved) && saved >= 248 && saved <= 420) return saved;
+    } catch {}
+    return 288;
+  });
+  const [resizingSide, setResizingSide] = useState<'left' | 'right' | null>(null);
+  const [cancellingRunId, setCancellingRunId] = useState<string | null>(null);
+  const leftPaneWidthRef = useRef(leftPaneWidth);
+  leftPaneWidthRef.current = leftPaneWidth;
+  const rightPaneWidthRef = useRef(rightPaneWidth);
+  rightPaneWidthRef.current = rightPaneWidth;
+
+  const isRightPaneVisible = layoutMode === 'three-pane' ? rightPaneOpen : drawer === 'right';
+  const toggleRightPane = useCallback(() => {
+    if (layoutMode === 'three-pane') {
+      setRightPaneOpen(prev => {
+        const next = !prev;
+        try {
+          window.localStorage.setItem('vela-bots-right-open-v1', next ? '1' : '0');
+        } catch {}
+        return next;
+      });
+    } else {
+      setDrawer(prev => (prev === 'right' ? 'none' : 'right'));
+    }
+  }, [layoutMode]);
+
+  useRegisterShellRightPanel(
+    true,
+    isRightPaneVisible,
+    isRightPaneVisible ? '收起右侧面板' : '展开右侧面板',
+    toggleRightPane,
+  );
+
+  const startResizePane = (side: 'left' | 'right') => (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = side === 'left' ? leftPaneWidthRef.current : rightPaneWidthRef.current;
+    setResizingSide(side);
+    const onMove = (moveEvent: PointerEvent) => {
+      if (side === 'left') {
+        const next = Math.max(180, Math.min(340, Math.round(startWidth + (moveEvent.clientX - startX))));
+        setLeftPaneWidth(next);
+      } else {
+        const next = Math.max(248, Math.min(420, Math.round(startWidth + (startX - moveEvent.clientX))));
+        setRightPaneWidth(next);
+      }
+    };
+    const onUp = () => {
+      setResizingSide(null);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      try {
+        if (side === 'left') {
+          window.localStorage.setItem('vela-bots-left-width-v1', String(leftPaneWidthRef.current));
+        } else {
+          window.localStorage.setItem('vela-bots-right-width-v1', String(rightPaneWidthRef.current));
+        }
+      } catch {}
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
 
   // Workspace bots, chats & automations
   const [bots, setBots] = useState<BotProfile[]>(cached?.bots ?? []);
@@ -461,11 +565,19 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
   const [messagesByChat, setMessagesByChat] = useState<Record<string, BotChatMessage[]>>(cached?.messagesByChat ?? {});
   const [loadingMessages, setLoadingMessages] = useState(false);
 
-  // Business items (shown in right pane "事项" when Bot has CRM/Prefill enabled)
+  // Business items (shown in right pane unified "需要你" inbox)
   const [me, setMe] = useState<BotMeResponse | null>(cached?.me ?? null);
   const [review, setReview] = useState<BotReviewResponse | null>(cached?.review ?? null);
   const [prefills, setPrefills] = useState<BotOrderPrefillProposal[]>(cached?.prefills ?? []);
   const [silentFollowups, setSilentFollowups] = useState<BotSilentFollowupsResponse | null>(cached?.silentFollowups ?? null);
+  const [inboxItems, setInboxItems] = useState<BotInboxItem[]>(cached?.inboxItems ?? []);
+  const [inboxNextCursor, setInboxNextCursor] = useState<string | null>(null);
+  const [loadingMoreInbox, setLoadingMoreInbox] = useState(false);
+  const [needsYouError, setNeedsYouError] = useState('');
+  const activeBotIdRef = useRef<string | null>(cached?.activeBotId ?? null);
+  activeBotIdRef.current = activeBotId;
+  const [decisions, setDecisions] = useState<BotDecisionRecord[]>(cached?.decisions ?? []);
+  const [highlightedItemKey, setHighlightedItemKey] = useState<string | null>(null);
   const [deciding, setDeciding] = useState(false);
   const handledRef = useRef(handled);
 
@@ -490,7 +602,12 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
   const [runningChatId, setRunningChatId] = useState<string | null>(null);
   const [runningRunId, setRunningRunId] = useState<string | null>(null);
   const [runningStatus, setRunningStatus] = useState('');
+  const [runningStreamText, setRunningStreamText] = useState('');
+  const [runningToolCalls, setRunningToolCalls] = useState<NonNullable<BotChatTurnEvent['toolCall']>[]>([]);
   const [reportedTokensByChat, setReportedTokensByChat] = useState<Record<string, number>>({});
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [replyingTo, setReplyingTo] = useState<{id: string; role: 'user' | 'assistant'; excerpt: string} | null>(null);
+  const [editingMsg, setEditingMsg] = useState<{id: string; originalContent: string} | null>(null);
 
   // Composer popovers: permission, model+thinking, footer account switcher
   const [openPopover, setOpenPopover] = useState<null | 'permission' | 'model' | 'account'>(null);
@@ -515,8 +632,10 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
   const [editingAuto, setEditingAuto] = useState<BotAutomation | null>(null);
   const [autoName, setAutoName] = useState('');
   const [autoPrompt, setAutoPrompt] = useState('');
-  const [autoSchedule, setAutoSchedule] = useState<'daily' | 'manual'>('manual');
+  const [autoSchedule, setAutoSchedule] = useState<'daily' | 'manual' | 'interval'>('manual');
   const [autoTime, setAutoTime] = useState('12:00');
+  const [autoIntervalMinutes, setAutoIntervalMinutes] = useState(60);
+  const [autoRunIfChanged, setAutoRunIfChanged] = useState(true);
   const [autoEnabled, setAutoEnabled] = useState(true);
   const [savingAuto, setSavingAuto] = useState(false);
 
@@ -528,11 +647,11 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     if (!loading && !loadError) {
       botsWorkspaceCache = {
         userKey, bots, chats, automations, activeBotId, activeChatId, messagesByChat,
-        me, review, prefills, silentFollowups, handled,
+        me, review, prefills, silentFollowups, inboxItems, decisions, handled,
       };
     }
   }, [generation, userKey, loading, loadError, bots, chats, automations, activeBotId, activeChatId,
-    messagesByChat, me, review, prefills, silentFollowups, handled]);
+    messagesByChat, me, review, prefills, silentFollowups, inboxItems, decisions, handled]);
 
   const surfaceMode = resolveBotSurfaceMode(desktopState);
   const desktopReady = surfaceMode === 'desktop_ready';
@@ -624,19 +743,33 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
   }, [drawer, closeDrawer]);
 
   const workspaceRequest = useRef(0);
-  const loadWorkspace = useCallback(async (signal?: AbortSignal, silent = false) => {
+  const loadWorkspace = useCallback(async (signal?: AbortSignal, silent = false, targetBotId?: string | null) => {
     const requestId = ++workspaceRequest.current;
     if (!silent) {
       setLoading(true);
       setLoadError('');
     }
     try {
-      const [wsRes, meRes, reviewRes, prefillsRes, silentRes] = await Promise.all([
-        fetchBotWorkspace(signal),
+      const wsRes = await fetchBotWorkspace(signal);
+      if (signal?.aborted || generation !== sessionGeneration || requestId !== workspaceRequest.current) return;
+      const resolvedBotId =
+        (targetBotId && wsRes.bots.some(b => b.id === targetBotId) ? targetBotId : null) ??
+        (activeBotIdRef.current && wsRes.bots.some(b => b.id === activeBotIdRef.current) ? activeBotIdRef.current : null) ??
+        wsRes.bots[0]?.id ??
+        undefined;
+      const [meRes, reviewRes, prefillsRes, silentRes, inboxResult, decisionsResult] = await Promise.all([
         fetchBotMe(signal).catch(() => null),
         pendingReview(handledRef.current, signal).catch(() => null),
         fetchBotPrefills(signal).catch(() => null),
         fetchBotSilentFollowups(signal).catch(() => null),
+        fetchBotInbox({limit: 50, botId: resolvedBotId}, signal).then(
+          data => ({ok: true as const, data}),
+          err => ({ok: false as const, err}),
+        ),
+        listBotDecisions('pending', signal, undefined, resolvedBotId).then(
+          data => ({ok: true as const, data}),
+          err => ({ok: false as const, err}),
+        ),
       ]);
       if (signal?.aborted || generation !== sessionGeneration || requestId !== workspaceRequest.current) return;
       setLoadError('');
@@ -653,8 +786,22 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
       }
       if (prefillsRes) setPrefills(prefillsRes.proposals ?? []);
       if (silentRes) setSilentFollowups(silentRes);
+      const nyErrors: string[] = [];
+      if (inboxResult.ok) {
+        setInboxItems(inboxResult.data.items ?? []);
+        setInboxNextCursor(inboxResult.data.nextCursor ?? null);
+      } else {
+        nyErrors.push(readableError(inboxResult.err instanceof Error ? inboxResult.err.message : '', '待办事项列表加载失败'));
+      }
+      if (decisionsResult.ok) {
+        setDecisions(decisionsResult.data.decisions ?? []);
+      } else {
+        nyErrors.push(readableError(decisionsResult.err instanceof Error ? decisionsResult.err.message : '', '提案详情加载失败'));
+      }
+      setNeedsYouError(nyErrors.join('；'));
 
       setActiveBotId(prev => {
+        if (targetBotId && wsRes.bots.some(b => b.id === targetBotId)) return targetBotId;
         if (prev && wsRes.bots.some(b => b.id === prev)) return prev;
         return wsRes.bots[0]?.id ?? null;
       });
@@ -668,6 +815,25 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     }
   }, [generation]);
 
+  const handleLoadMoreInbox = useCallback(async () => {
+    if (!inboxNextCursor || loadingMoreInbox) return;
+    setLoadingMoreInbox(true);
+    try {
+      const res = await fetchBotInbox({
+        limit: 50,
+        cursor: inboxNextCursor,
+        botId: activeBotIdRef.current ?? undefined,
+      });
+      setInboxItems(prev => mergeInboxPages(prev, res.items ?? []));
+      setInboxNextCursor(res.nextCursor ?? null);
+      setNeedsYouError('');
+    } catch (err) {
+      setNeedsYouError(readableError(err instanceof Error ? err.message : '', '加载更多待办失败，请重试。'));
+    } finally {
+      setLoadingMoreInbox(false);
+    }
+  }, [inboxNextCursor, loadingMoreInbox]);
+
   useEffect(() => {
     const controller = new AbortController();
     void loadWorkspace(controller.signal, Boolean(cached));
@@ -676,6 +842,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
       void botDesktopClient.getProviderAccounts();
       void botDesktopClient.getCodexAccounts();
       void botDesktopClient.listMcpServers();
+      void botDesktopClient.listBotSkills();
       void botDesktopClient.getSchedulerStatus();
     }
     return () => controller.abort();
@@ -690,12 +857,32 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     return () => window.removeEventListener(BOTS_INVALIDATE_EVENT, onInvalidate);
   }, [loadWorkspace]);
 
-  // Subscribe to live multi-provider chat turn status events
+  // Subscribe to live multi-provider chat turn status & tool call events
   useEffect(() => {
     return botDesktopClient.subscribeBotChatEvents(event => {
       if (event.kind === 'started' || event.kind === 'status') {
         setRunningRunId(event.runId);
-        setRunningStatus(event.text || '正在思考…');
+        if (event.toolCall) {
+          const tc = event.toolCall;
+          const displayLabel = tc.label || formatVelaToolLabel(tc.name);
+          setRunningStatus(tc.status === 'running' ? `正在${displayLabel}…` : `${displayLabel}${tc.status === 'error' ? '（失败）' : '完成'}`);
+          setRunningToolCalls(prev => {
+            const idx = prev.findIndex(item => item.name === tc.name && item.status === 'running');
+            const normalized = {...tc, label: displayLabel};
+            if (idx >= 0) {
+              const copy = [...prev];
+              copy[idx] = normalized;
+              return copy;
+            }
+            return [...prev.slice(-5), normalized];
+          });
+        } else if (event.text) {
+          if (event.text === '正在思考…') {
+            setRunningStatus(event.text);
+          } else {
+            setRunningStreamText(event.text);
+          }
+        }
       }
       if (event.usage && event.usage.inputTokens > 0) {
         setReportedTokensByChat(prev => ({...prev, [event.chatId]: event.usage!.inputTokens}));
@@ -703,10 +890,73 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     });
   }, []);
 
+  // Consume cross-route desktop notification query params (?bot=...&item=...)
+  const notifBotParam = searchParams.get('bot')?.trim() || null;
+  const notifItemParam = searchParams.get('item')?.trim() || null;
+  useEffect(() => {
+    if (!notifBotParam && !notifItemParam) return;
+    if (notifBotParam) setActiveBotId(notifBotParam);
+    setRightTab('home');
+    if (layoutMode !== 'three-pane') setDrawer('right');
+    if (notifItemParam) setHighlightedItemKey(notifItemParam);
+    void loadWorkspace(undefined, true, notifBotParam);
+    const next = new URLSearchParams(searchParams);
+    next.delete('bot');
+    next.delete('item');
+    setSearchParams(next, {replace: true});
+  }, [notifBotParam, notifItemParam, layoutMode, loadWorkspace, searchParams, setSearchParams]);
+
+  // Reload bot-scoped Needs You inbox/decisions whenever the user switches to a different Bot
+  const lastFetchedBotIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!activeBotId || lastFetchedBotIdRef.current === activeBotId) return;
+    lastFetchedBotIdRef.current = activeBotId;
+    void loadWorkspace(undefined, true, activeBotId);
+  }, [activeBotId, loadWorkspace]);
+
+  // Desktop notification click -> switch to target Bot and highlight target Needs You card
+  useEffect(() => {
+    return botDesktopClient.onBotNotificationClick(payload => {
+      if (payload.botId) {
+        setActiveBotId(payload.botId);
+      }
+      setRightTab('home');
+      if (layoutMode !== 'three-pane') {
+        setDrawer('right');
+      }
+      if (payload.itemKey) {
+        setHighlightedItemKey(payload.itemKey);
+      }
+      void loadWorkspace(undefined, true, payload.botId ?? null);
+    });
+  }, [layoutMode, loadWorkspace]);
+
+  useEffect(() => {
+    if (!highlightedItemKey) return;
+    const timer = setTimeout(() => setHighlightedItemKey(null), 6500);
+    return () => clearTimeout(timer);
+  }, [highlightedItemKey]);
+
   const activeBot = useMemo(
     () => bots.find(b => b.id === activeBotId) ?? bots[0] ?? null,
     [bots, activeBotId],
   );
+
+  // Keep desktop Bot home mirror hydrated on initial open, bot switch, and server docRevision updates (drift-safe)
+  const lastSyncedDocRef = useRef<string>('');
+  useEffect(() => {
+    if (!desktopState.bridgePresent || !activeBot) return;
+    const sig = `${activeBot.id}:${activeBot.docRevision ?? 1}:${activeBot.workspacePath ?? ''}`;
+    if (lastSyncedDocRef.current === sig) return;
+    lastSyncedDocRef.current = sig;
+    void botDesktopClient.syncBotHome({
+      botId: activeBot.id,
+      soul: activeBot.soul,
+      memory: activeBot.memory,
+      docRevision: activeBot.docRevision ?? 1,
+      workspacePath: activeBot.workspacePath,
+    });
+  }, [desktopState.bridgePresent, activeBot?.id, activeBot?.docRevision, activeBot?.soul, activeBot?.memory, activeBot?.workspacePath]);
 
   const activeBotChats = useMemo(
     () => (activeBot ? chats.filter(c => c.botId === activeBot.id) : []),
@@ -781,7 +1031,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     activeModelCap.thinkingMode === 'boolean'
       ? (activeBot?.thinkingEnabled ?? activeModelCap.defaultThinkingEnabled ?? true)
       : false;
-  const activePermissionMode: BotPermissionMode = activeBot?.permissionMode ?? 'default';
+  const activePermissionMode: BotPermissionMode = activeBot?.permissionMode ?? DEFAULT_BOT_PERMISSION_MODE;
   const activePermissionMeta =
     PERMISSION_MODE_META.find(p => p.value === activePermissionMode) ?? PERMISSION_MODE_META[0];
 
@@ -976,9 +1226,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     return silentFollowups.hints.slice(0, 5);
   }, [activeBot?.capabilities.crmSync, silentFollowups]);
 
-  const totalItemsCount =
-    activePendingPrefills.length + activePendingReviewItems.length + activeSilentHints.length;
-
   // ===== Actions =====
 
   const startRenameBot = (bot: BotProfile) => {
@@ -1163,10 +1410,24 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
   };
 
   const handleComposerPaste = (e: ReactClipboardEvent<HTMLTextAreaElement>) => {
-    const images = Array.from(e.clipboardData.files).filter(file => file.type.startsWith('image/'));
-    if (images.length) {
+    const pastedFiles: File[] = [];
+    const seen = new Set<string>();
+    const pushFile = (file: File | null) => {
+      if (!file) return;
+      const key = `${file.name}:${file.size}:${file.type}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      pastedFiles.push(file);
+    };
+    for (const file of Array.from(e.clipboardData.files ?? [])) {
+      pushFile(file);
+    }
+    for (const item of Array.from(e.clipboardData.items ?? [])) {
+      if (item.kind === 'file') pushFile(item.getAsFile());
+    }
+    if (pastedFiles.length) {
       e.preventDefault();
-      void addAttachments(images);
+      void addAttachments(pastedFiles);
     }
   };
 
@@ -1204,6 +1465,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     chat: BotChatThread,
     promptText: string,
     attachments: readonly BotChatAttachmentInput[] = [],
+    options?: {skipPersistUser?: boolean; overrideMessages?: BotChatMessage[]; resetHistory?: boolean},
   ) => {
     const trimmed = promptText.trim();
     if ((!trimmed && attachments.length === 0) || runningChatId) return;
@@ -1217,7 +1479,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
       trimmed || `（已发送 ${attachments.length} 份附件：${attachments.map(a => a.name).join('、')}）`;
 
     // Collect unread automation results in this chat BEFORE sending
-    const chatMsgs = messagesByChat[chat.id] ?? [];
+    const chatMsgs = options?.overrideMessages ?? (messagesByChat[chat.id] ?? []);
     const unreadMsgs = chatMsgs.filter(
       m =>
         m.role === 'automation_result' &&
@@ -1230,42 +1492,44 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
       formatShanghaiClockTime,
     );
 
-    // 1. Persist user message immediately
+    // 1. Persist user message immediately (unless regenerating an existing persisted user turn)
     let currentChat = chat;
     let userMsgId = '';
-    try {
-      const savedUser = await appendBotChatMessage(chat.id, {
-        role: 'user',
-        content: contentToSave,
-        status: 'done',
-        ...(attachments.length > 0
-          ? {
-              attachments: attachments.map(a => ({
-                name: a.name,
-                mimeType: a.mimeType,
-                size: a.size,
-              })),
-            }
-          : {}),
-      });
-      currentChat = savedUser.chat;
-      userMsgId = savedUser.message.id;
-      setChats(prev => prev.map(c => (c.id === currentChat.id ? currentChat : c)));
-      setMessagesByChat(prev => ({
-        ...prev,
-        [chat.id]: [...(prev[chat.id] ?? []), savedUser.message],
-      }));
-      if (!chat.isHome && /^会话\s+\d+$|^新会话$/.test(chat.title)) {
-        const autoTitle = contentToSave.replace(/\s+/g, ' ').slice(0, 24);
-        if (autoTitle) {
-          void updateBotChat(chat.id, {title: autoTitle})
-            .then(renamed => setChats(prev => prev.map(c => (c.id === renamed.id ? renamed : c))))
-            .catch(() => {});
+    if (!options?.skipPersistUser) {
+      try {
+        const savedUser = await appendBotChatMessage(chat.id, {
+          role: 'user',
+          content: contentToSave,
+          status: 'done',
+          ...(attachments.length > 0
+            ? {
+                attachments: attachments.map(a => ({
+                  name: a.name,
+                  mimeType: a.mimeType,
+                  size: a.size,
+                })),
+              }
+            : {}),
+        });
+        currentChat = savedUser.chat;
+        userMsgId = savedUser.message.id;
+        setChats(prev => prev.map(c => (c.id === currentChat.id ? currentChat : c)));
+        setMessagesByChat(prev => ({
+          ...prev,
+          [chat.id]: [...(options?.overrideMessages ?? prev[chat.id] ?? []), savedUser.message],
+        }));
+        if (!chat.isHome && /^会话\s+\d+$|^新会话$/.test(chat.title)) {
+          const autoTitle = contentToSave.replace(/\s+/g, ' ').slice(0, 24);
+          if (autoTitle) {
+            void updateBotChat(chat.id, {title: autoTitle})
+              .then(renamed => setChats(prev => prev.map(c => (c.id === renamed.id ? renamed : c))))
+              .catch(() => {});
+          }
         }
+      } catch (err) {
+        setActionError(readableError(err instanceof Error ? err.message : '', '发送消息失败，请重试。'));
+        return;
       }
-    } catch (err) {
-      setActionError(readableError(err instanceof Error ? err.message : '', '发送消息失败，请重试。'));
-      return;
     }
 
     // Mark unread automation results as read with this user message (optimistic + server persist)
@@ -1318,9 +1582,12 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
 
     setRunningChatId(chat.id);
     setRunningRunId(null);
+    setRunningToolCalls([]);
+    setRunningStreamText('');
     setRunningStatus(`正在调用 ${PROVIDER_META[provider].name}…`);
     try {
       const result = await botDesktopClient.startBotChatTurn({
+        botId: bot.id,
         chatId: chat.id,
         botName: bot.name,
         soul: bot.soul,
@@ -1332,11 +1599,17 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         model: modelCap.id || bot.model || null,
         effort: resolvedEffort,
         thinkingEnabled: resolvedThinking,
-        permissionMode: bot.permissionMode ?? 'default',
+        permissionMode: bot.permissionMode ?? DEFAULT_BOT_PERMISSION_MODE,
         ...(attachments.length > 0 ? {attachments: [...attachments]} : {}),
         ...(unreadPreamble ? {unreadAutomationPreamble: unreadPreamble} : {}),
         ...(priorMessages.length > 0 ? {priorMessages} : {}),
+        ...(options?.resetHistory ? {resetHistory: true} : {}),
         enabledMcpIds: providerSupportsHostMcp(provider) ? bot.enabledMcpIds : [],
+        enabledSkillIds: bot.enabledSkillIds ?? [],
+        workspacePath: bot.workspacePath ?? null,
+        useCoreMcp: Boolean(bot.coreGrants?.enabled),
+        ...(typeof bot.docRevision === 'number' ? {expectedDocRevision: bot.docRevision} : {}),
+        ...(typeof bot.scopeVersion === 'number' ? {expectedScopeVersion: bot.scopeVersion} : {}),
       });
 
       if (result.usage && result.usage.inputTokens > 0) {
@@ -1359,9 +1632,10 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         void botDesktopClient.getProviderAccounts();
       }
 
+      const diagnosticError = (result.error || '').trim();
       const assistantContent = result.ok
         ? (result.text || '（已完成，无文本回复）')
-        : (result.error || `未能获得回复，请检查「AI 账户」中的 ${PROVIDER_META[provider].name} 登录或密钥状态后重试。`);
+        : (diagnosticError || `未能获得回复，请检查「AI 账户」中的 ${PROVIDER_META[provider].name} 登录或密钥状态后重试。`);
       const status = result.ok ? 'done' : /已取消/.test(assistantContent) ? 'cancelled' : 'error';
 
       const savedReply = await appendBotChatMessage(chat.id, {
@@ -1375,27 +1649,110 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         ...prev,
         [chat.id]: [...(prev[chat.id] ?? []), savedReply.message],
       }));
+      if (result.ok && bot.coreGrants?.enabled) {
+        dispatchBotsInvalidate('bots-chat-proposal');
+      }
     } catch (err) {
       setActionError(readableError(err instanceof Error ? err.message : '', '对话执行失败，请重试。'));
     } finally {
       setRunningChatId(null);
       setRunningRunId(null);
+      setRunningToolCalls([]);
+      setRunningStreamText('');
       setRunningStatus('');
+    }
+  };
+
+  const handleCopyMessage = (msg: BotChatMessage) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(msg.content).then(() => {
+        setCopiedMsgId(msg.id);
+        setTimeout(() => setCopiedMsgId(prev => (prev === msg.id ? null : prev)), 1600);
+      }).catch(() => {});
+    }
+  };
+
+  const handleQuoteMessage = (msg: BotChatMessage) => {
+    if (msg.role !== 'user' && msg.role !== 'assistant') return;
+    const excerpt = msg.content.replace(/\s+/g, ' ').trim().slice(0, 140);
+    setEditingMsg(null);
+    setReplyingTo({id: msg.id, role: msg.role, excerpt});
+    requestAnimationFrame(() => composerRef.current?.focus());
+  };
+
+  const handleStartEditRewind = (msg: BotChatMessage) => {
+    if (msg.role !== 'user' || runningChatId) return;
+    setReplyingTo(null);
+    setEditingMsg({id: msg.id, originalContent: msg.content});
+    setDraft(msg.content);
+    requestAnimationFrame(() => composerRef.current?.focus());
+  };
+
+  const handleRegenerateAssistant = async (msg: BotChatMessage) => {
+    if (!activeBot || !activeChat || runningChatId) return;
+    const list = messagesByChat[activeChat.id] ?? [];
+    const idx = list.findIndex(m => m.id === msg.id);
+    if (idx < 0) return;
+    let prevUser: BotChatMessage | null = null;
+    for (let i = idx - 1; i >= 0; i--) {
+      if (list[i].role === 'user') {
+        prevUser = list[i];
+        break;
+      }
+    }
+    if (!prevUser) return;
+    setActionError('');
+    try {
+      const rewound = await rewindBotChatMessages(activeChat.id, {messageId: msg.id, inclusive: true});
+      setChats(prev => prev.map(c => (c.id === rewound.chat.id ? rewound.chat : c)));
+      setMessagesByChat(prev => ({...prev, [activeChat.id]: rewound.messages}));
+      const priorBeforeUser = rewound.messages.filter(m => m.id !== prevUser!.id);
+      await runTurnInChat(activeBot, rewound.chat, prevUser.content, [], {
+        skipPersistUser: true,
+        overrideMessages: priorBeforeUser,
+        resetHistory: true,
+      });
+    } catch (err) {
+      setActionError(readableError(err instanceof Error ? err.message : '', '回溯重新生成失败，请重试。'));
     }
   };
 
   const hasDraftOrAttachments = draft.trim().length > 0 || pendingAttachments.length > 0;
 
-  const handleSendComposer = () => {
+  const handleSendComposer = async () => {
     if (readingAttachments.current) {
       setActionError('正在读取附件，请稍后发送。');
       return;
     }
     if (!activeBot || !activeChat || !hasDraftOrAttachments || runningChatId) return;
-    const text = draft;
+    const rawText = draft;
     const atts = pendingAttachments;
+    const quote = replyingTo;
+    const editTarget = editingMsg;
+    const text = quote
+      ? `> 引用${quote.role === 'assistant' ? '助手回复' : '之前消息'}：${quote.excerpt}\n\n${rawText}`
+      : rawText;
     setDraft('');
     setPendingAttachments([]);
+    setReplyingTo(null);
+    setEditingMsg(null);
+    if (editTarget) {
+      try {
+        const rewound = await rewindBotChatMessages(activeChat.id, {
+          messageId: editTarget.id,
+          inclusive: true,
+        });
+        setChats(prev => prev.map(c => (c.id === rewound.chat.id ? rewound.chat : c)));
+        setMessagesByChat(prev => ({...prev, [activeChat.id]: rewound.messages}));
+        await runTurnInChat(activeBot, rewound.chat, text, atts, {
+          overrideMessages: rewound.messages,
+          resetHistory: true,
+        });
+      } catch (err) {
+        setActionError(readableError(err instanceof Error ? err.message : '', '回溯编辑失败，请重试。'));
+      }
+      return;
+    }
     void runTurnInChat(activeBot, activeChat, text, atts);
   };
 
@@ -1436,6 +1793,8 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     setAutoPrompt('');
     setAutoSchedule('manual');
     setAutoTime('12:00');
+    setAutoIntervalMinutes(60);
+    setAutoRunIfChanged(true);
     setAutoEnabled(true);
     setAutoModalOpen(true);
   };
@@ -1445,14 +1804,16 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     setEditingAuto(auto);
     setAutoName(auto.name);
     setAutoPrompt(auto.prompt);
-    setAutoSchedule(auto.kind === 'custom_prompt' ? 'manual' : auto.scheduleKind);
+    setAutoSchedule(auto.scheduleKind);
     setAutoTime(auto.localTime || '12:00');
+    setAutoIntervalMinutes(clampIntervalMinutes(auto.intervalMinutes ?? 60));
+    setAutoRunIfChanged(auto.runIfChanged !== false);
     setAutoEnabled(auto.enabled);
     setAutoModalOpen(true);
   };
 
   const syncCrmPolicyWithDeviceIfNeeded = async (
-    nextSchedule: 'daily' | 'manual',
+    nextSchedule: 'daily' | 'manual' | 'interval',
     nextEnabled: boolean,
     nextTime: string,
   ): Promise<boolean> => {
@@ -1486,7 +1847,10 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     if (!activeBot || !autoName.trim() || savingAuto) return;
     setSavingAuto(true);
     setActionError('');
-    const effectiveSchedule = isCustomPromptAuto ? 'manual' : autoSchedule;
+    const effectiveSchedule: 'daily' | 'manual' | 'interval' =
+      !isCustomPromptAuto && autoSchedule === 'interval' ? 'daily' : autoSchedule;
+    const clampedInterval =
+      effectiveSchedule === 'interval' ? clampIntervalMinutes(autoIntervalMinutes) : null;
     try {
       if (editingAuto) {
         if (editingAuto.kind === 'crm_daily') {
@@ -1498,6 +1862,8 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
           prompt: autoPrompt.trim(),
           scheduleKind: effectiveSchedule,
           localTime: autoTime,
+          intervalMinutes: clampedInterval,
+          runIfChanged: autoRunIfChanged,
           enabled: autoEnabled,
         });
         setAutomations(prev => prev.map(a => (a.id === updated.id ? updated : a)));
@@ -1506,8 +1872,10 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
           name: autoName.trim(),
           prompt: autoPrompt.trim(),
           kind: 'custom_prompt',
-          scheduleKind: 'manual',
+          scheduleKind: effectiveSchedule,
           localTime: autoTime,
+          intervalMinutes: clampedInterval,
+          runIfChanged: autoRunIfChanged,
           enabled: autoEnabled,
         });
         setAutomations(prev => [...prev, created]);
@@ -1560,6 +1928,75 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
       setActionError(readableError(err instanceof Error ? err.message : '', '更新自动化状态失败'));
     }
   };
+
+  const handleCancelRunningAutomation = async (
+    auto?: BotAutomation | null,
+    explicitRunId?: string | null,
+  ) => {
+    const targetRunId =
+      explicitRunId ||
+      desktopState.scheduler.activeRunId ||
+      me?.activeRun?.id ||
+      null;
+    const cancelKey = targetRunId || auto?.id || 'active';
+    if (cancellingRunId === cancelKey) return;
+    setCancellingRunId(cancelKey);
+    setActionError('');
+    try {
+      if (auto && auto.kind !== 'crm_daily') {
+        await botDesktopClient.cancelBotChatTurn();
+      } else {
+        if (desktopState.bridgePresent) {
+          await botDesktopClient.cancelRun(targetRunId ?? undefined).catch(() => {});
+        }
+        const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        if (targetRunId && uuidRe.test(targetRunId)) {
+          await cancelBotRun(targetRunId).catch(() => {});
+        } else if (me?.activeRun?.id && uuidRe.test(me.activeRun.id)) {
+          await cancelBotRun(me.activeRun.id).catch(() => {});
+        }
+      }
+      if (auto) {
+        setLocalRunningAutoIds(prev => {
+          const next = {...prev};
+          delete next[auto.id];
+          return next;
+        });
+        setAutomations(prev =>
+          prev.map(a => (a.id === auto.id ? {...a, running: false, lastStatus: '本次整理已取消。'} : a)),
+        );
+      } else {
+        setLocalRunningAutoIds({});
+        setAutomations(prev =>
+          prev.map(a => (a.kind === 'crm_daily' && a.running ? {...a, running: false, lastStatus: '本次整理已取消。'} : a)),
+        );
+      }
+      notify({text: '已取消运行', kind: 'info'});
+      dispatchBotsInvalidate('bots-automation-cancel');
+      await loadWorkspace(undefined, true, activeBot?.id);
+      if (activeHomeChat) void reloadChatMessages(activeHomeChat.id);
+    } catch (err) {
+      setActionError(readableError(err instanceof Error ? err.message : '', '取消运行失败，请重试。'));
+    } finally {
+      setCancellingRunId(null);
+    }
+  };
+
+  const liveCrmProgress = useMemo(() => {
+    const sched = desktopState.scheduler;
+    if (sched.activeRunId && typeof sched.totalCount === 'number' && sched.totalCount > 0) {
+      return {
+        completed: Math.min(sched.completedCount ?? 0, sched.totalCount),
+        total: sched.totalCount,
+      };
+    }
+    if (me?.activeRun && ['leased', 'retry_wait', 'waiting_device'].includes(me.activeRun.state)) {
+      const completed = me.activeRun.completedCount ?? 0;
+      const total = completed + (me.activeRun.remainingCount ?? 0);
+      if (total > 0) return {completed, total};
+    }
+    return null;
+  }, [desktopState.scheduler, me?.activeRun]);
 
   const handleRunAutomationNow = async (auto: BotAutomation) => {
     if (!activeBot || localRunningAutoIds[auto.id]) return;
@@ -1674,6 +2111,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
             : null;
 
         const res = await botDesktopClient.startBotChatTurn({
+          botId: activeBot.id,
           chatId: `auto:${auto.id}:${runId}`,
           botName: activeBot.name,
           soul: activeBot.soul,
@@ -1684,13 +2122,18 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
           model: modelCap.id || activeBot.model || null,
           effort: resolvedEffort,
           thinkingEnabled: resolvedThinking,
-          permissionMode: activeBot.permissionMode ?? 'default',
+          permissionMode: activeBot.permissionMode ?? DEFAULT_BOT_PERMISSION_MODE,
           enabledMcpIds: providerSupportsHostMcp(provider) ? activeBot.enabledMcpIds : [],
+          enabledSkillIds: activeBot.enabledSkillIds ?? [],
+          workspacePath: activeBot.workspacePath ?? null,
+          useCoreMcp: Boolean(activeBot.coreGrants?.enabled),
+          ...(typeof activeBot.docRevision === 'number' ? {expectedDocRevision: activeBot.docRevision} : {}),
+          ...(typeof activeBot.scopeVersion === 'number' ? {expectedScopeVersion: activeBot.scopeVersion} : {}),
         });
         outcome = res.ok ? 'finished' : 'failed';
         resultText = res.ok
           ? (res.text || '自动化任务已完成。')
-          : (res.error || '自动化未能完成，请检查模型账户后重试。');
+          : ((res.error || '').trim() || '自动化未能完成，请检查模型账户后重试。');
       }
 
       const finalNote: BotAutomationResultNote = {
@@ -1755,7 +2198,21 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         else notice = '客户画像已有记录，已保留原内容。';
       }
       if (generation !== sessionGeneration) return;
-      // Only tags have a server-side decision. Hide other handled evidence for this session.
+      if (status === 'rejected') {
+        const nonTagItems = items.filter(item => !item.tagSuggestion);
+        for (const item of nonTagItems) {
+          const cardKey = crmReviewCardKey(item);
+          const match = inboxItems.find(x => x.key === cardKey);
+          if (match) {
+            await markBotInboxItem({
+              sourceKind: 'crm_job_item',
+              sourceKey: cardKey,
+              sourceVersion: match.sourceVersion,
+              resolution: 'rejected',
+            }).catch(() => {});
+          }
+        }
+      }
       const next = new Set(handledRef.current);
       for (const item of items) next.add(reviewKey(item));
       handledRef.current = next;
@@ -1983,6 +2440,41 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     </div>
   );
 
+  const handleTidyMemoryNow = async () => {
+    if (!activeBot || activeBot.paused) return;
+    setActionError('');
+    if (desktopState.bridgePresent) {
+      const res = await botDesktopClient.runBotTidyUpNow({botId: activeBot.id});
+      if (!res.ok) {
+        setActionError(res.error || '整理记忆未能完成，请稍后重试。');
+        return;
+      }
+      notify({
+        text: res.changed
+          ? '已完成记忆整理并保存历史快照'
+          : (res.summary || '近期无新对话变化，记忆无需改动'),
+        kind: 'success',
+      });
+      await loadWorkspace(undefined, true);
+      return;
+    }
+    try {
+      const res = await triggerBotTask({
+        operationId: generateBotOperationId('tidy'),
+        botId: activeBot.id,
+        kind: 'tidy_up',
+        force: true,
+      });
+      notify({
+        text: res.deduplicated ? '已有记忆整理任务在队列中' : '已触发后台记忆整理，请保持桌面端在线',
+        kind: 'info',
+      });
+      await loadWorkspace(undefined, true);
+    } catch (err) {
+      setActionError(readableError(err instanceof Error ? err.message : '', '未能启动记忆整理，请重试。'));
+    }
+  };
+
   // ===== Render Right Pane =====
   const rightPaneContent = activeBot ? (
     <div className="bots-orca-right">
@@ -1990,24 +2482,19 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         <BotSettingsView
           bot={activeBot}
           me={me}
+          companies={activeCompanies}
           desktopState={desktopState}
           onUpdateBot={handleUpdateActiveBot}
+          onBotReplaced={updated => {
+            setBots(prev => prev.map(b => (b.id === updated.id ? updated : b)));
+          }}
           onDeleteBot={handleDeleteActiveBot}
           onPolicySaved={handlePolicySaved}
           onReloadMe={async () => {
             await loadWorkspace(undefined, true);
           }}
           onExit={() => setRightTab('home')}
-          onTidyMemoryNow={() => {
-            if (!activeHomeChat) return;
-            setRightTab('home');
-            setActiveChatId(activeHomeChat.id);
-            void runTurnInChat(
-              activeBot,
-              activeHomeChat,
-              '请帮我整理近期对话中值得长期保留的客户偏好、报价规则与工作要点，输出精简后的 MEMORY.md 建议内容。',
-            );
-          }}
+          onTidyMemoryNow={handleTidyMemoryNow}
         />
       ) : (
         <>
@@ -2137,126 +2624,34 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                 </div>
               </div>
 
-              {/* Section 1: Items (事项) */}
-              <section ref={itemsSectionRef} className="bots-home-section">
-                <div className="bots-home-section-head">
-                  <h3>事项</h3>
-                  {activePendingReviewItems.length > 1 && (
-                    <button type="button" className="btn quiet bots-adopt-all" disabled={deciding}
-                      title={'采纳当前显示的 ' + activePendingReviewItems.length + ' 条客户建议'}
-                      onClick={() => void decideReview(activePendingReviewItems, 'accepted')}>
-                      一键全部采纳
-                    </button>
-                  )}
-                  {totalItemsCount > 0 && (
-                    <span className="bots-home-count bot-tabular">{totalItemsCount}</span>
-                  )}
-                </div>
-
-                {totalItemsCount === 0 ? (
-                  <div className="bots-items-empty">
-                    <strong className="bots-items-empty-title">还没有事项</strong>
-                    <p>当 {activeBot.name} 为你接手任务时，会在这里显示它正在做什么，以及需要你做什么</p>
-                  </div>
-                ) : (
-                  <div className="bots-items-list">
-                    {activePendingPrefills.map(proposal => (
-                      <div key={proposal.runId} className="bots-item-card">
-                        <div className="bots-item-top">
-                          <span className="bots-item-badge">
-                            <FileText size={12} aria-hidden="true"/>
-                            <span>单证预填</span>
-                          </span>
-                          <Link
-                            className="bots-item-link"
-                            to={`/bots/prefill/${encodeURIComponent(proposal.runId)}`}
-                          >
-                            <span>去核对</span>
-                            <ArrowSquareOut size={12} aria-hidden="true"/>
-                          </Link>
-                        </div>
-                        <strong className="bots-item-title">{proposal.customerName || proposal.peerName}</strong>
-                        <p className="bots-item-desc">
-                          {proposal.payload?.items?.length
-                            ? `提取到 ${proposal.payload.items.length} 行产品，确认后新建报价单`
-                            : '点击查看预填详情'}
-                        </p>
-                      </div>
-                    ))}
-
-                    {activePendingReviewItems.map(item => {
-                      const hints = extractProfileHintEntries(item.profileHints);
-                      const tag = item.tagSuggestion;
-                      return (
-                        <div key={item.id} className="bots-item-card">
-                          <div className="bots-item-top">
-                            <span className="bots-item-badge">
-                              <span>
-                                {item.kind === 'tag_suggestion'
-                                  ? '客户标签'
-                                  : item.kind === 'stage_hint'
-                                    ? '商机阶段'
-                                    : item.kind === 'followup_draft'
-                                      ? '跟进草稿'
-                                      : '客户画像'}
-                              </span>
-                            </span>
-                            <Link className="bots-item-link" to={customerDetailUrl(item.customerId)}>
-                              <span>查看客户</span>
-                            </Link>
-                          </div>
-                          <strong className="bots-item-title">{item.customerName || item.peerName}</strong>
-                          {tag ? (
-                            <p className="bots-item-desc">
-                              建议打标「{tag.payload.tagLabel}」：{tag.payload.reason}
-                            </p>
-                          ) : item.stageHint ? (
-                            <p className="bots-item-desc">
-                              建议推进至：{CRM_STAGE_LABELS[item.stageHint] ?? item.stageHint}
-                            </p>
-                          ) : item.followupDraft ? (
-                            <p className="bots-item-desc">{item.followupDraft.summary}</p>
-                          ) : (
-                            <p className="bots-item-desc">
-                              {hints.map(h => `${h.label}：${h.value}`).join(' · ') || '有可补充的客户信息'}
-                            </p>
-                          )}
-                          <div className="bots-item-actions">
-                            <button type="button" className="btn primary" disabled={deciding}
-                              onClick={() => void decideReview([item], 'accepted')}>
-                              <Check size={12} aria-hidden="true"/>
-                              <span>采纳</span>
-                            </button>
-                            <button type="button" className="btn quiet" disabled={deciding}
-                              onClick={() => void decideReview([item], 'rejected')}>
-                              忽略
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-
-                    {activeSilentHints.map((hint: BotSilentFollowupHint) => (
-                      <div key={hint.id} className="bots-item-card">
-                        <div className="bots-item-top">
-                          <span className="bots-item-badge">沉默跟进</span>
-                          {hint.platform && hint.threadId ? (
-                            <Link className="bots-item-link" to={threadChatUrl(hint.platform, hint.threadId)}>
-                              <span>去聊天</span>
-                            </Link>
-                          ) : (
-                            <Link className="bots-item-link" to={customerDetailUrl(hint.customerId)}>
-                              <span>查看</span>
-                            </Link>
-                          )}
-                        </div>
-                        <strong className="bots-item-title">{hint.customerName}</strong>
-                        <p className="bots-item-desc">{hint.reason}</p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
+              {/* Section 1: Unified Needs You Decision Inbox */}
+              <NeedsYou
+                sectionRef={itemsSectionRef}
+                botId={activeBot.id}
+                botName={activeBot.name}
+                botMemory={activeBot.memory}
+                companies={activeCompanies}
+                reviewItems={activePendingReviewItems}
+                silentHints={activeSilentHints}
+                prefills={activePendingPrefills}
+                inboxItems={inboxItems}
+                decisions={decisions}
+                decidingCrm={deciding}
+                loadError={needsYouError}
+                hasMoreInbox={Boolean(inboxNextCursor)}
+                loadingMoreInbox={loadingMoreInbox}
+                highlightedItemKey={highlightedItemKey}
+                nowMs={nowMs}
+                onDecideReview={decideReview}
+                onRefresh={() => loadWorkspace(undefined, true, activeBot.id)}
+                onLoadMoreInbox={handleLoadMoreInbox}
+                onDecisionApproved={async kind => {
+                  if (kind === 'memory_tidy' && desktopState.bridgePresent) {
+                    lastSyncedDocRef.current = '';
+                  }
+                }}
+                onNotify={notify}
+              />
 
               {/* Section 2: Automations (Orca BotPanelRow style with live spinner & hover actions) */}
               <section className="bots-home-section">
@@ -2285,14 +2680,14 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                       const isPaused = !auto.enabled && !isRunning;
                       const menuOpen = autoMenuId === auto.id;
                       const rightMeta = isRunning
-                        ? '运行中…'
+                        ? auto.kind === 'crm_daily' && liveCrmProgress
+                          ? `整理中 ${liveCrmProgress.completed}/${liveCrmProgress.total}`
+                          : '运行中…'
                         : isFailed
                           ? '未能完成'
                           : isPaused
                             ? '已暂停'
-                            : auto.scheduleKind === 'daily'
-                              ? `每天 ${auto.localTime}`
-                              : '手动';
+                            : describeAutomationSchedule(auto);
 
                       return (
                         <div
@@ -2323,6 +2718,23 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                             {rightMeta}
                           </span>
 
+                          {isRunning && (
+                            <button
+                              type="button"
+                              className="bots-auto-cancel-btn"
+                              title={`取消运行 ${auto.name}`}
+                              aria-label={`取消运行 ${auto.name}`}
+                              disabled={Boolean(cancellingRunId)}
+                              onClick={e => {
+                                e.stopPropagation();
+                                void handleCancelRunningAutomation(auto);
+                              }}
+                            >
+                              <Stop size={11} weight="fill" aria-hidden="true"/>
+                              <span>取消</span>
+                            </button>
+                          )}
+
                           <div className="bots-auto-hover-actions" data-auto-menu-anchor="">
                             <button
                               type="button"
@@ -2341,7 +2753,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                               aria-label={auto.enabled ? `暂停 ${auto.name}` : `恢复 ${auto.name}`}
                               onClick={() => void handleToggleAutomationEnabled(auto)}
                             >
-                              {auto.enabled ? <Pause size={13} aria-hidden="true"/> : <Play size={13} aria-hidden="true"/>}
+                              {auto.enabled ? <Pause size={13} aria-hidden="true"/> : <PlayCircle size={13} aria-hidden="true"/>}
                             </button>
                             <div className="bots-menu-anchor">
                               <button
@@ -2370,7 +2782,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                                     role="menuitem"
                                     onClick={() => void handleToggleAutomationEnabled(auto)}
                                   >
-                                    <Pause size={13} aria-hidden="true"/>
+                                    {auto.enabled ? <Pause size={13} aria-hidden="true"/> : <Play size={13} aria-hidden="true"/>}
                                     <span>{auto.enabled ? '暂停计划' : '恢复计划'}</span>
                                   </button>
                                   <button
@@ -2417,14 +2829,36 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
   return (
     <div
       ref={containerRef}
-      className={`bots-orca-shell is-${layoutMode}`}
+      className={`bots-orca-shell is-${layoutMode}${layoutMode === 'three-pane' && !rightPaneOpen ? ' is-right-collapsed' : ''}${resizingSide ? ' is-resizing' : ''}`}
       data-layout-mode={layoutMode}
+      style={
+        {
+          '--bots-left-w': `${leftPaneWidth}px`,
+          '--bots-right-w': `${rightPaneWidth}px`,
+        } as CSSProperties
+      }
     >
       {/* Left Pane */}
       {layoutMode !== 'single-column' && (
-        <aside className="bots-pane bots-pane-left" aria-label="Bots 列表">
-          {leftPaneContent}
-        </aside>
+        <>
+          <aside className="bots-pane bots-pane-left" aria-label="Bots 列表">
+            {leftPaneContent}
+          </aside>
+          <div
+            className={`bots-pane-splitter${resizingSide === 'left' ? ' is-dragging' : ''}`}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="拖动调整左侧面板宽度"
+            title="拖动调整宽度，双击恢复默认"
+            onPointerDown={startResizePane('left')}
+            onDoubleClick={() => {
+              setLeftPaneWidth(228);
+              try {
+                window.localStorage.removeItem('vela-bots-left-width-v1');
+              } catch {}
+            }}
+          />
+        </>
       )}
 
       {/* Center Pane: Orca-style Bot Chat Window */}
@@ -2504,18 +2938,27 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
             {activeBot && (
               <button
                 type="button"
-                className={`icon-btn${rightTab === 'settings' ? ' is-active' : ''}`}
+                className={`icon-btn${rightTab === 'settings' && isRightPaneVisible ? ' is-active' : ''}`}
                 aria-label="Bot 设置"
                 title="Bot 设置"
                 onClick={() => {
-                  setRightTab(prev => (prev === 'settings' ? 'home' : 'settings'));
-                  if (layoutMode !== 'three-pane') setDrawer('right');
+                  if (layoutMode === 'three-pane') {
+                    if (!rightPaneOpen) {
+                      setRightPaneOpen(true);
+                      setRightTab('settings');
+                    } else {
+                      setRightTab(prev => (prev === 'settings' ? 'home' : 'settings'));
+                    }
+                  } else {
+                    setRightTab(prev => (prev === 'settings' ? 'home' : 'settings'));
+                    setDrawer('right');
+                  }
                 }}
               >
                 <GearSix size={16} aria-hidden="true"/>
               </button>
             )}
-            {layoutMode !== 'three-pane' && (
+            {layoutMode !== 'three-pane' && !desktopState.bridgePresent && (
               <button
                 ref={rightDrawerBtnRef}
                 type="button"
@@ -2604,42 +3047,67 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                       key={msg.id}
                       className={`bots-auto-result-card${isRunning ? ' is-running' : ''}${isFailed ? ' is-failed' : ''}${isExpanded ? ' is-open' : ''}`}
                     >
-                      <button
-                        type="button"
-                        className="bots-auto-result-head"
-                        aria-expanded={isExpanded}
-                        onClick={() =>
-                          setExpandedResultIds(prev => ({...prev, [msg.id]: !isExpanded}))
-                        }
-                      >
-                        <span className="bots-auto-result-lead">
-                          <span className="bots-auto-result-icon" aria-hidden="true">
-                            {isRunning ? (
-                              <span className="bots-spinner-ring"/>
-                            ) : isFailed ? (
-                              <WarningCircle size={14} className="bot-icon-danger"/>
-                            ) : (
-                              <Clock size={14}/>
-                            )}
-                          </span>
-                          <span className="bots-auto-result-title">
-                            {automationTriggerLabel(note.trigger)} · <strong>{note.automationName}</strong> ·{' '}
-                            <span className={isFailed ? 'is-danger-text' : undefined}>
-                              {automationOutcomeLabel(note.outcome)}
+                      <div className="bots-auto-result-head-row">
+                        <button
+                          type="button"
+                          className="bots-auto-result-head"
+                          aria-expanded={isExpanded}
+                          onClick={() =>
+                            setExpandedResultIds(prev => ({...prev, [msg.id]: !isExpanded}))
+                          }
+                        >
+                          <span className="bots-auto-result-lead">
+                            <span className="bots-auto-result-icon" aria-hidden="true">
+                              {isRunning ? (
+                                <span className="bots-spinner-ring"/>
+                              ) : isFailed ? (
+                                <WarningCircle size={14} className="bot-icon-danger"/>
+                              ) : (
+                                <Clock size={14}/>
+                              )}
+                            </span>
+                            <span className="bots-auto-result-title">
+                              {automationTriggerLabel(note.trigger)} · <strong>{note.automationName}</strong> ·{' '}
+                              <span className={isFailed ? 'is-danger-text' : undefined}>
+                                {isRunning && liveCrmProgress
+                                  ? `整理中 ${liveCrmProgress.completed} / ${liveCrmProgress.total} 条`
+                                  : automationOutcomeLabel(note.outcome)}
+                              </span>
                             </span>
                           </span>
-                        </span>
-                        <span className="bots-auto-result-end">
-                          {isExpanded ? <CaretUp size={13} aria-hidden="true"/> : <CaretDown size={13} aria-hidden="true"/>}
-                          <span className="bots-auto-result-time bot-tabular">
-                            {formatShanghaiClockTime(note.at)}
+                          <span className="bots-auto-result-end">
+                            {isExpanded ? <CaretUp size={13} aria-hidden="true"/> : <CaretDown size={13} aria-hidden="true"/>}
+                            <span className="bots-auto-result-time bot-tabular">
+                              {formatShanghaiClockTime(note.at)}
+                            </span>
                           </span>
-                        </span>
-                      </button>
+                        </button>
+                        {isRunning && (
+                          <button
+                            type="button"
+                            className="bots-auto-cancel-btn is-card"
+                            disabled={Boolean(cancellingRunId)}
+                            onClick={e => {
+                              e.stopPropagation();
+                              const matchedAuto = automations.find(a => a.id === note.automationId) ?? null;
+                              void handleCancelRunningAutomation(matchedAuto, note.runId);
+                            }}
+                          >
+                            <Stop size={11} weight="fill" aria-hidden="true"/>
+                            <span>{cancellingRunId ? '取消中…' : '取消运行'}</span>
+                          </button>
+                        )}
+                      </div>
 
                       {isExpanded && (
                         <div className="bots-auto-result-body">
-                          <div className="bots-auto-result-content">
+                          {isFailed && (
+                            <div className="bots-diagnostic-head" role="status">
+                              <WarningCircle size={13} className="bot-icon-danger" aria-hidden="true"/>
+                              <span>失败原因诊断</span>
+                            </div>
+                          )}
+                          <div className={`bots-auto-result-content${isFailed ? ' is-diagnostic' : ''}`}>
                             {paragraphs.length > 0
                               ? paragraphs.map((p, idx) => <p key={idx}>{p}</p>)
                               : <p>{automationOutcomeLabel(note.outcome)}</p>}
@@ -2667,6 +3135,19 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                           )}
 
                           <div className="bots-auto-result-actions">
+                            {isRunning && (
+                              <button
+                                type="button"
+                                className="bots-auto-result-link is-danger"
+                                disabled={Boolean(cancellingRunId)}
+                                onClick={() => {
+                                  const matchedAuto = automations.find(a => a.id === note.automationId) ?? null;
+                                  void handleCancelRunningAutomation(matchedAuto, note.runId);
+                                }}
+                              >
+                                {cancellingRunId ? '取消中…' : '取消运行'}
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="bots-auto-result-link"
@@ -2700,6 +3181,9 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                   );
                 }
 
+                const hasPrecedingUser =
+                  msg.role === 'assistant' &&
+                  activeMessages.slice(0, activeMessages.indexOf(msg)).some(m => m.role === 'user');
                 return (
                   <article
                     key={msg.id}
@@ -2721,11 +3205,78 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                           ))}
                         </div>
                       )}
-                      <div className="bots-msg-content">{msg.content}</div>
-                      <div className="bots-msg-meta">
-                        <span>{formatRelativeBotTime(msg.createdAt, nowMs)}</span>
-                        {msg.status === 'error' && <span>· 未完成</span>}
-                        {msg.status === 'cancelled' && <span>· 已停止</span>}
+                      {msg.status === 'error' && (
+                        <div className="bots-diagnostic-head">
+                          <WarningCircle size={13} className="bot-icon-danger" aria-hidden="true"/>
+                          <span>执行诊断详情</span>
+                        </div>
+                      )}
+                      <div className="bots-msg-content">
+                        {msg.role === 'assistant' ? (
+                          <BotMarkdown content={msg.content}/>
+                        ) : (
+                          msg.content
+                        )}
+                      </div>
+                      <div className="bots-msg-footer">
+                        <div className="bots-msg-meta">
+                          <span>{formatRelativeBotTime(msg.createdAt, nowMs)}</span>
+                          {msg.status === 'error' && <span>· 未完成（可重试或检查账号/模型配置）</span>}
+                          {msg.status === 'cancelled' && <span>· 已停止</span>}
+                        </div>
+                        <div className="bots-msg-actions" role="toolbar" aria-label="消息操作">
+                          <button
+                            type="button"
+                            className="bots-msg-action-btn"
+                            title="复制内容"
+                            aria-label="复制内容"
+                            onClick={() => handleCopyMessage(msg)}
+                          >
+                            {copiedMsgId === msg.id ? (
+                              <Check size={12} aria-hidden="true"/>
+                            ) : (
+                              <Copy size={12} aria-hidden="true"/>
+                            )}
+                            <span>{copiedMsgId === msg.id ? '已复制' : '复制'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="bots-msg-action-btn"
+                            title="引用回复"
+                            aria-label="引用回复"
+                            disabled={Boolean(runningChatId)}
+                            onClick={() => handleQuoteMessage(msg)}
+                          >
+                            <ArrowBendUpLeft size={12} aria-hidden="true"/>
+                            <span>引用</span>
+                          </button>
+                          {msg.role === 'user' && (
+                            <button
+                              type="button"
+                              className="bots-msg-action-btn"
+                              title="编辑并从此条回溯重跑"
+                              aria-label="编辑并从此条回溯重跑"
+                              disabled={Boolean(runningChatId)}
+                              onClick={() => handleStartEditRewind(msg)}
+                            >
+                              <ArrowCounterClockwise size={12} aria-hidden="true"/>
+                              <span>回溯编辑</span>
+                            </button>
+                          )}
+                          {msg.role === 'assistant' && hasPrecedingUser && (
+                            <button
+                              type="button"
+                              className="bots-msg-action-btn"
+                              title={msg.status === 'error' || msg.status === 'cancelled' ? '重新尝试' : '从此处重新生成'}
+                              aria-label={msg.status === 'error' || msg.status === 'cancelled' ? '重新尝试' : '从此处重新生成'}
+                              disabled={Boolean(runningChatId)}
+                              onClick={() => void handleRegenerateAssistant(msg)}
+                            >
+                              <ArrowsClockwise size={12} aria-hidden="true"/>
+                              <span>{msg.status === 'error' || msg.status === 'cancelled' ? '重试' : '重新生成'}</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </article>
@@ -2738,10 +3289,42 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                     <BotAvatarIcon avatar={activeBot.avatar} size={15}/>
                   </span>
                   <div className="bots-msg-bubble">
-                    <div className="bots-msg-content bots-thinking-row">
-                      <span className="bots-spinner-ring" aria-hidden="true"/>
-                      <span>{runningStatus || '正在思考…'}</span>
-                    </div>
+                    {runningToolCalls.length > 0 && (
+                      <div className="bots-toolcall-strip" aria-label="工具调用进度">
+                        {runningToolCalls.map((tc, idx) => (
+                          <span
+                            key={`${tc.name}-${idx}`}
+                            className={`bots-toolcall-pill is-${tc.status}`}
+                          >
+                            {tc.status === 'running' ? (
+                              <span className="bots-spinner-ring is-xs" aria-hidden="true"/>
+                            ) : tc.status === 'error' ? (
+                              <WarningCircle size={12} className="bot-icon-danger" aria-hidden="true"/>
+                            ) : (
+                              <Check size={12} className="bot-icon-ok" aria-hidden="true"/>
+                            )}
+                            <Wrench size={11} aria-hidden="true"/>
+                            <span>{tc.label}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {runningStreamText ? (
+                      <>
+                        <div className="bots-msg-content">
+                          <BotMarkdown content={runningStreamText}/>
+                        </div>
+                        <div className="bots-thinking-row is-subtle">
+                          <span className="bots-spinner-ring is-xs" aria-hidden="true"/>
+                          <span>{runningStatus || '正在生成…'}</span>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="bots-msg-content bots-thinking-row">
+                        <span className="bots-spinner-ring" aria-hidden="true"/>
+                        <span>{runningStatus || '正在思考…'}</span>
+                      </div>
+                    )}
                   </div>
                 </article>
               )}
@@ -2762,6 +3345,45 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
             />
 
             <div className="bots-composer-box" {...dropHandlers}>
+              {/* Quote reply or Edit-rewind context bar */}
+              {editingMsg && (
+                <div className="bots-composer-context is-rewind" role="status">
+                  <span className="bots-composer-context-lead">
+                    <ArrowCounterClockwise size={13} aria-hidden="true"/>
+                    <span>正在回溯编辑此条消息（发送后将截断后续轮次并重新生成）</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="bots-composer-context-close"
+                    aria-label="取消回溯编辑"
+                    onClick={() => {
+                      setEditingMsg(null);
+                      setDraft('');
+                    }}
+                  >
+                    <X size={12} aria-hidden="true"/>
+                  </button>
+                </div>
+              )}
+              {!editingMsg && replyingTo && (
+                <div className="bots-composer-context" role="status">
+                  <span className="bots-composer-context-lead">
+                    <ArrowBendUpLeft size={13} aria-hidden="true"/>
+                    <span>
+                      引用{replyingTo.role === 'assistant' ? '助手回复' : '消息'}：{replyingTo.excerpt}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    className="bots-composer-context-close"
+                    aria-label="取消引用"
+                    onClick={() => setReplyingTo(null)}
+                  >
+                    <X size={12} aria-hidden="true"/>
+                  </button>
+                </div>
+              )}
+
               {/* Pending attachment chips bar */}
               {pendingAttachments.length > 0 && (
                 <div className="bots-composer-attachments" aria-label="待发送附件">
@@ -2950,7 +3572,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                                 >
                                   <span className="bots-model-option-copy">
                                     <strong>{m.label}</strong>
-                                    {m.description && <span>{m.description}</span>}
                                   </span>
                                   {selected && <Check size={13} aria-hidden="true"/>}
                                 </button>
@@ -3130,10 +3751,26 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
       </section>
 
       {/* Right Pane */}
-      {layoutMode === 'three-pane' && (
-        <aside className="bots-pane bots-pane-right" aria-label="Bot 主页与设置">
-          {rightPaneContent}
-        </aside>
+      {layoutMode === 'three-pane' && rightPaneOpen && (
+        <>
+          <div
+            className={`bots-pane-splitter${resizingSide === 'right' ? ' is-dragging' : ''}`}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="拖动调整右侧面板宽度"
+            title="拖动调整宽度，双击恢复默认"
+            onPointerDown={startResizePane('right')}
+            onDoubleClick={() => {
+              setRightPaneWidth(288);
+              try {
+                window.localStorage.removeItem('vela-bots-right-width-v1');
+              } catch {}
+            }}
+          />
+          <aside className="bots-pane bots-pane-right" aria-label="Bot 主页与设置">
+            {rightPaneContent}
+          </aside>
+        </>
       )}
 
       {/* Drawers on narrower viewports */}
@@ -3302,15 +3939,21 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
               <label className="form-field">
                 <span>触发方式</span>
                 <select
-                  value={isCustomPromptAuto ? 'manual' : autoSchedule}
-                  onChange={e => setAutoSchedule(e.target.value === 'manual' ? 'manual' : 'daily')}
+                  value={autoSchedule}
+                  onChange={e => {
+                    const val = e.target.value;
+                    setAutoSchedule(
+                      val === 'daily' ? 'daily' : val === 'interval' ? 'interval' : 'manual',
+                    );
+                  }}
                 >
-                  {!isCustomPromptAuto && <option value="daily">每天定时</option>}
                   <option value="manual">仅手动运行</option>
+                  <option value="daily">每天定时</option>
+                  {isCustomPromptAuto && <option value="interval">定时间隔（10–1440 分钟）</option>}
                 </select>
               </label>
 
-              {!isCustomPromptAuto && autoSchedule === 'daily' && (
+              {autoSchedule === 'daily' && (
                 <label className="form-field">
                   <span>执行时间</span>
                   <input
@@ -3320,7 +3963,46 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                   />
                 </label>
               )}
+
+              {isCustomPromptAuto && autoSchedule === 'interval' && (
+                <label className="form-field">
+                  <span>间隔分钟（10–1440）</span>
+                  <input
+                    type="number"
+                    min={10}
+                    max={1440}
+                    value={autoIntervalMinutes}
+                    onChange={e => setAutoIntervalMinutes(clampIntervalMinutes(Number(e.target.value)))}
+                  />
+                </label>
+              )}
             </div>
+
+            {isCustomPromptAuto && autoSchedule === 'interval' && (
+              <div className="bots-interval-presets" aria-label="快捷间隔选择">
+                {[15, 30, 60, 120, 240].map(mins => (
+                  <button
+                    key={mins}
+                    type="button"
+                    className={`bots-effort-pill${autoIntervalMinutes === mins ? ' is-active' : ''}`}
+                    onClick={() => setAutoIntervalMinutes(mins)}
+                  >
+                    {mins >= 60 ? `每 ${mins / 60} 小时` : `每 ${mins} 分钟`}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {isCustomPromptAuto && autoSchedule !== 'manual' && (
+              <label className="bot-check-row">
+                <input
+                  type="checkbox"
+                  checked={autoRunIfChanged}
+                  onChange={e => setAutoRunIfChanged(e.target.checked)}
+                />
+                <span>仅在有新对话或数据变化时执行（无变化不消耗模型额度）</span>
+              </label>
+            )}
 
             <label className="form-field">
               <span>执行指令</span>

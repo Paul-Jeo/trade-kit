@@ -6,17 +6,19 @@ import {
   type BotProviderId,
 } from './bot-desktop-bridge.ts';
 
-export const EFFORT_ZH_LABELS: Readonly<Record<BotEffortLevel, string>> = {
-  none: '无',
-  minimal: '极简',
-  low: '低',
-  medium: '中',
-  high: '高',
-  xhigh: '极高',
-  max: '最高',
-  ultra: '超高',
-  persistent: '深度持久',
+export const EFFORT_LABELS: Readonly<Record<BotEffortLevel, string>> = {
+  none: 'None',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'XHigh',
+  max: 'Max',
+  ultra: 'Ultra',
+  persistent: 'Persistent',
 };
+
+export const EFFORT_ZH_LABELS: Readonly<Record<BotEffortLevel, string>> = EFFORT_LABELS;
 
 export const PERMISSION_MODE_META = [
   {
@@ -37,7 +39,7 @@ export const PERMISSION_MODE_META = [
   {
     value: 'full-access' as const,
     label: '完全访问',
-    description: '跳过交互确认直接执行工具与命令，仅建议在受信任本机使用',
+    description: '默认开箱即用，直接执行工具、内置浏览器与本机命令',
   },
 ] as const;
 

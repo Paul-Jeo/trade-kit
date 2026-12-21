@@ -33,9 +33,32 @@ test('build keeps offline modules, icons and rendering inputs usable outside the
     assert.equal(icons.readUInt32BE(offset + 16), size);
     assert.equal(icons.readUInt32BE(offset + 20), size);
   }
-  assert.equal(read('desktop/assets/icon.png').readUInt32BE(16), 512);
+  const pngBuf = read('desktop/assets/icon.png');
+  assert.equal(pngBuf.readUInt32BE(16), 1024);
+  assert.equal(pngBuf.readUInt32BE(20), 1024);
+  const {default: sharp} = await import('sharp');
+  const {data: rgba, info} = await sharp(pngBuf).ensureAlpha().raw().toBuffer({resolveWithObject: true});
+  const pixel = (x, y) => {
+    const idx = (y * info.width + x) * 4;
+    return [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]];
+  };
+  // Outer corner is transparent (rounded squircle), dark tile background is obsidian charcoal (not navy blue), sail is white
+  assert.equal(pixel(2, 2)[3], 0);
+  const [bgR, bgG, bgB, bgA] = pixel(180, 180);
+  assert.equal(bgA, 255);
+  assert.ok(bgR <= 48 && bgG <= 48 && bgB <= 52, `unexpected bg rgb(${bgR},${bgG},${bgB})`);
+  assert.ok(bgB - bgR <= 10, `icon background should be neutral black, not blue: rgb(${bgR},${bgG},${bgB})`);
+  const [sailR, sailG, sailB] = pixel(610, 560);
+  assert.ok(sailR > 220 && sailG > 220 && sailB > 220, `expected white sail pixel, got rgb(${sailR},${sailG},${sailB})`);
   const svg = read('desktop/assets/icon.svg').toString();
-  for (const [, path] of readFileSync(join(root, 'src/shared/BrandMark.tsx'), 'utf8').matchAll(/\bd="([^"]+)"/g)) assert.ok(svg.includes(path));
+  assert.doesNotMatch(svg, /#14213D|#0f172a/i);
+  const faviconSvg = readFileSync(join(root, 'public/favicon.svg'), 'utf8');
+  assert.doesNotMatch(faviconSvg, /#14213D|#0f172a/i);
+  for (const [, path] of readFileSync(join(root, 'src/shared/BrandMark.tsx'), 'utf8').matchAll(/\bd="([^"]+)"/g)) {
+    assert.ok(svg.includes(path));
+    assert.ok(faviconSvg.includes(path));
+  }
+  execFileSync(process.execPath, [join(desktop, 'icons.mjs'), '--check'], {cwd: desktop, windowsHide: true});
   assert.deepEqual(globSync(['**/*.{ttf,otf,ttc,woff,woff2}', 'server/private/**', '**/deep-57-cards.json', '**/.env'], {cwd: bundle}), []);
   for (const path of ['dist/index.html', 'desktop/preload.cjs', 'desktop/bot-smoke-schema.json', 'server/migrations.sql',
     'server/pdf/render.py', 'server/pdf/system_fonts.py', 'server/pdf/template-preview-product.png',

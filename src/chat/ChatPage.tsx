@@ -1,4 +1,4 @@
-import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent} from 'react';
 import {Link, useSearchParams} from 'react-router-dom';
 import {
   ArrowClockwise,
@@ -12,7 +12,6 @@ import {
   Moon,
   SidebarSimple,
   Sun,
-  Translate,
   Users,
   X,
 } from '@phosphor-icons/react';
@@ -41,6 +40,7 @@ import {usePresentationMode} from '../shared/presentation-mode';
 import {useStore} from '../shared/store-context';
 import {botDesktopClient} from '../shared/bot-desktop-client';
 import {dispatchBotsInvalidate, generateBotOperationId} from '../shared/bots-client';
+import {useRegisterShellRightPanel} from '../shared/shell-chrome';
 import {Btn, Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {ChatLeftRail} from './ChatLeftRail';
@@ -58,6 +58,7 @@ import {
   reminderAction,
   reportChatActivity,
   setReminderPolicy,
+  handoverReminderDraft,
   fetchChatThreads,
   fetchThreadCustomerContext,
   fetchThreadMessages,
@@ -98,7 +99,6 @@ import {
 } from './chat-desktop-state';
 import {resolveCustomerLocalTimeForChat} from './chat-phone-tz';
 import {
-  CHAT_ZOOM_OPTIONS,
   applyDesktopSendTranslateConfig,
   applyDesktopWhatsAppZoom,
   avatarInitials,
@@ -107,7 +107,6 @@ import {
   resolveConfiguredTargetLang,
   saveChatPrefs,
   type ChatWorkbenchPrefs,
-  type ChatZoomPercent,
 } from './chat-prefs';
 import {
   MAX_SUGGESTION_INTENT_CODE_POINTS,
@@ -208,13 +207,12 @@ import {
 const THREAD_PAGE_SIZE = 50;
 const MESSAGE_PAGE_SIZE = 50;
 
-function ReminderBar({account, hasEnabledAccount, platform, scope, refresh, nowMs, onOpen, onFill}: {
-  account?: WaAccount;
+function ReminderBar({hasEnabledAccount, platform, refresh, nowMs, focusedReminderId, onOpen, onFill}: {
   hasEnabledAccount: boolean;
   platform: ChatPlatform;
-  scope: string;
   refresh: number;
   nowMs: number;
+  focusedReminderId?: string | null;
   onOpen: (item: ChatReminder) => void;
   onFill: (item: ChatReminder) => Promise<void>;
 }) {
@@ -263,22 +261,10 @@ function ReminderBar({account, hasEnabledAccount, platform, scope, refresh, nowM
     }
   }
 
-  const enabled = Boolean(account?.reminderEnabledAt);
-  const seconds = account?.reminderDelaySeconds ?? 600;
-  const delay = seconds % 60 === 0 ? `${seconds / 60} 分钟` : `${seconds} 秒`;
+  if (!loadError && !actionError && items.length === 0) return null;
+
   return (
     <>
-      {account?.status === 'active' && (
-        <div className="chat-pending-item" style={{padding: '4px 12px'}}>
-          <button type="button" role="switch" aria-checked={enabled} aria-label={`${delay}未回复提醒`}
-            className={`chat-switch${enabled ? ' is-on' : ''}`} disabled={busy}
-            onClick={() => void run(() => setReminderPolicy(account, !enabled, scope))}>
-            <span className="chat-switch-thumb"/>
-          </button>
-          <span>{delay}未回复提醒</span>
-          <span className="chat-thread-title"><span>{account.label || formatAccountIdentifier(account.waJid)}</span></span>
-        </div>
-      )}
       {(loadError || actionError) && (
         <div className="chat-strip-alert" role="alert">
           <span>{actionError || loadError}</span>
@@ -287,9 +273,14 @@ function ReminderBar({account, hasEnabledAccount, platform, scope, refresh, nowM
       )}
       {items.length > 0 && (
         <section className="chat-pending-bar" style={{maxHeight: 'min(220px, 30dvh)'}} aria-label="可能待回复的会话" aria-live="polite" aria-busy={busy}>
-          {items.map(item => (
-            <div className="chat-pending-item" key={item.id}>
+          {[...items].sort((a, b) => (b.id === focusedReminderId ? 1 : 0) - (a.id === focusedReminderId ? 1 : 0)).map(item => (
+            <div
+              className="chat-pending-item"
+              key={item.id}
+              style={item.id === focusedReminderId ? {borderLeft: '3px solid var(--accent)', paddingLeft: '9px'} : undefined}
+            >
               <strong className="chat-thread-title"><span>{item.peerName || '未命名客户'}</span></strong>
+              {item.draftSource === 'bot' && <span className="chat-tag">Bot 草稿</span>}
               <span className="chat-pending-summary-text">
                 可能待回复，已等待 {Math.max(0, Math.floor((nowMs - Date.parse(item.firstInboundAt)) / 60000))} 分钟
               </span>
@@ -298,7 +289,13 @@ function ReminderBar({account, hasEnabledAccount, platform, scope, refresh, nowM
                 <>
                   <span dir="auto" lang={item.draftLang}>{item.draftText}</span>
                   {item.draftZhReference && (
-                    <span className="chat-reminder-zh-ref">中文对照（模板原文）：{item.draftZhReference}</span>
+                    <span className="chat-reminder-zh-ref">
+                      {item.draftSource === 'bot' ? (
+                        <>中文对照（Bot 附注）：{item.draftZhReference}</>
+                      ) : (
+                        <>中文对照（模板原文）：{item.draftZhReference}</>
+                      )}
+                    </span>
                   )}
                   <span>仅填入输入框，需本人核对后发送</span>
                   <Btn quiet disabled={busy} onClick={() => void run(() => onFill(item))}>填入草稿</Btn>
@@ -324,6 +321,8 @@ function ReminderBar({account, hasEnabledAccount, platform, scope, refresh, nowM
 export function ChatPage() {
   const [searchParams] = useSearchParams();
   const platform: ChatPlatform = normalizeChatPlatform(searchParams.get('platform'));
+  const targetThreadParam = searchParams.get('thread')?.trim() || null;
+  const targetReminderParam = searchParams.get('reminder')?.trim() || null;
   const platformLabel = CHAT_PLATFORMS[platform];
   const {user, openAccess} = useSession();
   const companyContext = useCompany();
@@ -388,6 +387,7 @@ export function ChatPage() {
   const [selectedAccountId, setSelectedAccountId] = useState('');
   const [refreshTick, setRefreshTick] = useState(0);
   const [reminderTick, setReminderTick] = useState(0);
+  const [reminderPolicyBusy, setReminderPolicyBusy] = useState(false);
   const reminderSelection = useRef<string | null>(null);
   const lastActivity = useRef({id: '', at: 0});
   const [messagesRetryTick, setMessagesRetryTick] = useState(0);
@@ -417,12 +417,53 @@ export function ChatPage() {
   const [draftStore, setDraftStore] = useState<DraftStore>({});
 
   const [desktopRightOpen, setDesktopRightOpen] = useState(true);
+  const [rightPaneWidth, setRightPaneWidth] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('vela-chat-right-width-v1'));
+      if (Number.isFinite(saved) && saved >= 260 && saved <= 480) return saved;
+    } catch {}
+    return 312;
+  });
+  const [resizingRightPane, setResizingRightPane] = useState(false);
   const [narrowPanelActive, setNarrowPanelActive] = useState(false);
   const [isNarrowViewport, setIsNarrowViewport] = useState(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(max-width: 1100px)').matches
       : false,
   );
+
+  useRegisterShellRightPanel(
+    !blocked && !isNarrowViewport,
+    desktopRightOpen,
+    desktopRightOpen ? '收起右侧面板' : '展开右侧面板',
+    () => setDesktopRightOpen(prev => !prev),
+  );
+
+  const handleStartResizeRightPane = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = rightPaneWidth;
+    setResizingRightPane(true);
+    const onMove = (moveEvent: PointerEvent) => {
+      const next = Math.max(260, Math.min(480, Math.round(startWidth + (startX - moveEvent.clientX))));
+      setRightPaneWidth(next);
+    };
+    const onUp = () => {
+      setResizingRightPane(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      try {
+        window.localStorage.setItem('vela-chat-right-width-v1', String(rightPaneWidthRef.current));
+      } catch {}
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+  const rightPaneWidthRef = useRef(rightPaneWidth);
+  rightPaneWidthRef.current = rightPaneWidth;
   const [customerContext, setCustomerContext] = useState<ChatCustomerContextResponse | null>(null);
   const [customerContextLoading, setCustomerContextLoading] = useState(false);
   const [customerContextError, setCustomerContextError] = useState('');
@@ -1376,9 +1417,10 @@ export function ChatPage() {
         setThreads(reconciled);
         setThreadsHasMore(result.hasMore);
         setSelectedThreadId(prevSelected => {
+          const desired = reminderThreadId || targetThreadParam || prevSelected;
           const nextSelected =
-            prevSelected && (reminderThreadId === prevSelected || reconciled.some(item => item.id === prevSelected))
-              ? prevSelected
+            desired && (reminderThreadId === desired || targetThreadParam === desired || reconciled.some(item => item.id === desired))
+              ? desired
               : reconciled[0]?.id ?? null;
           if (!isLiveModeRef.current && nextSelected !== selectedThreadIdRef.current) {
             selectedThreadIdRef.current = nextSelected;
@@ -2314,6 +2356,16 @@ export function ChatPage() {
     }
   }, [blocked, isLiveMode, liveResolvedThreadId, liveIsGroup]);
 
+  useEffect(() => {
+    if (!targetThreadParam) return;
+    reminderSelection.current = targetThreadParam;
+    setSelectedThreadId(targetThreadParam);
+    selectedThreadIdRef.current = targetThreadParam;
+    setMobileThreadOpen(true);
+    setNarrowPanelActive(false);
+    setReminderTick(n => n + 1);
+  }, [targetThreadParam, targetReminderParam, platform]);
+
   function openReminder(item: ChatReminder) {
     reminderSelection.current = isLiveMode ? item.threadId : null;
     handleSwitchChatMode('archive');
@@ -2327,9 +2379,19 @@ export function ChatPage() {
     const account = accountById.get(item.waAccountId);
     const input = reminderFillInput(item, account, desktopStatus, desktopActiveChat);
     if (hasDesktopBridge && (!input || !isLiveMode)) throw new Error('请先在实时聊天中打开对应账号和会话。');
-    const draft = await reminderAction(item.id, 'draft');
+    const draft = item.draftSource === 'bot'
+      ? await handoverReminderDraft(item.id, {
+          expectedDraftVersion: item.draftVersion ?? 1,
+          expectedActivityEpoch: item.activityEpoch,
+        })
+      : await reminderAction(item.id, 'draft');
     if (!mountedRef.current || blockedRef.current || platformRef.current !== item.platform) return;
-    if (draft.id !== item.id || draft.activityEpoch !== item.activityEpoch || draft.draftText !== item.draftText) {
+    if (
+      draft.id !== item.id ||
+      draft.activityEpoch !== item.activityEpoch ||
+      draft.draftText !== item.draftText ||
+      (item.draftSource === 'bot' && item.draftVersion !== undefined && draft.draftVersion !== item.draftVersion)
+    ) {
       throw new Error('草稿已变化，请重新核对。');
     }
     if (desktopBridge) {
@@ -3193,34 +3255,8 @@ export function ChatPage() {
               )}
             </div>
 
-            <div className="chat-live-topbar-right">
-              <select
-                className="chat-zoom-select"
-                aria-label="画面缩放"
-                title={`调整 ${platformLabel} 画面缩放比例`}
-                value={chatPrefs.waZoom}
-                onChange={e =>
-                  updateChatPrefs({waZoom: Number(e.target.value) as ChatZoomPercent})
-                }
-              >
-                {CHAT_ZOOM_OPTIONS.map(percent => (
-                  <option key={percent} value={percent}>
-                    {percent}%
-                  </option>
-                ))}
-              </select>
-
-              <button
-                type="button"
-                className={`chat-filter-toggle chat-translate-toggle${showTranslations ? ' is-active' : ''}`}
-                aria-pressed={showTranslations}
-                onClick={() => setShowTranslations(prev => !prev)}
-              >
-                <Translate size={14} aria-hidden/>
-                <span>显示译文</span>
-              </button>
-
-              {isNarrowViewport ? (
+            {isNarrowViewport && (
+              <div className="chat-live-topbar-right">
                 <div className="chat-narrow-segmented" role="tablist" aria-label="视图切换">
                   <button
                     type="button"
@@ -3241,18 +3277,8 @@ export function ChatPage() {
                     客户与助手
                   </button>
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  className={`chat-filter-toggle chat-panel-toggle${desktopRightOpen ? ' is-active' : ''}`}
-                  aria-pressed={desktopRightOpen}
-                  onClick={() => setDesktopRightOpen(prev => !prev)}
-                >
-                  <SidebarSimple size={14} aria-hidden/>
-                  <span>右侧面板</span>
-                </button>
-              )}
-            </div>
+              </div>
+            )}
           </header>
         )}
 
@@ -3267,13 +3293,11 @@ export function ChatPage() {
 
         <ReminderBar
           key={`${sessionScopeKey}:${platform}`}
-          account={isLiveMode ? accounts.find(a => a.waJid === desktopStatus?.waJid) :
-            selectedAccount ?? activeAccount ?? (accounts.length === 1 ? accounts[0] : undefined)}
           hasEnabledAccount={accounts.some(a => a.status === 'active' && Boolean(a.reminderEnabledAt))}
-          scope={sessionScopeKey}
           platform={platform}
           nowMs={nowMs}
           refresh={reminderTick + refreshTick}
+          focusedReminderId={targetReminderParam}
           onOpen={openReminder}
           onFill={fillReminder}
         />
@@ -3354,7 +3378,8 @@ export function ChatPage() {
         )}
 
         <div
-          className={`chat-body${isLiveMode ? ' is-live-mode' : ''}${desktopRightOpen ? ' has-right-panel' : ''}`}
+          className={`chat-body${isLiveMode ? ' is-live-mode' : ''}${desktopRightOpen ? ' has-right-panel' : ''}${resizingRightPane ? ' is-resizing' : ''}`}
+          style={{'--chat-right-w': `${rightPaneWidth}px`} as CSSProperties}
         >
           {isLiveMode ? (
             <section className="chat-live-pane" aria-label={`${platformLabel} 实时对话`}>
@@ -3675,16 +3700,6 @@ export function ChatPage() {
                       </div>
 
                       <div className="chat-convo-actions">
-                        <button
-                          type="button"
-                          className={`chat-filter-toggle chat-translate-toggle${showTranslations ? ' is-active' : ''}`}
-                          aria-pressed={showTranslations}
-                          onClick={() => setShowTranslations(prev => !prev)}
-                        >
-                          <Translate size={14} aria-hidden/>
-                          <span>显示译文</span>
-                        </button>
-
                         {!activeThread.customer && (
                           <Btn
                             quiet
@@ -3717,7 +3732,7 @@ export function ChatPage() {
                               客户与助手
                             </button>
                           </div>
-                        ) : (
+                        ) : !hasDesktopBridge ? (
                           <button
                             type="button"
                             className={`icon-btn chat-panel-icon-btn${desktopRightOpen ? ' is-active' : ''}`}
@@ -3728,7 +3743,7 @@ export function ChatPage() {
                           >
                             <SidebarSimple size={16} aria-hidden/>
                           </button>
-                        )}
+                        ) : null}
                       </div>
                     </header>
 
@@ -3797,6 +3812,23 @@ export function ChatPage() {
             </>
           )}
 
+          {desktopRightOpen && !isNarrowViewport && (
+            <div
+              className={`chat-pane-splitter${resizingRightPane ? ' is-dragging' : ''}`}
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="拖动调整右侧面板宽度"
+              title="拖动调整宽度，双击恢复默认"
+              onPointerDown={handleStartResizeRightPane}
+              onDoubleClick={() => {
+                setRightPaneWidth(312);
+                try {
+                  window.localStorage.removeItem('vela-chat-right-width-v1');
+                } catch {}
+              }}
+            />
+          )}
+
           <div className="chat-right-col">
             <ChatRightPanel
               platform={platform}
@@ -3827,6 +3859,39 @@ export function ChatPage() {
               refreshingLiveSync={desktopBusyAction === 'refresh'}
               onToggleShowTranslations={() => setShowTranslations(prev => !prev)}
               onUpdateChatPrefs={updateChatPrefs}
+              reminderSetting={(() => {
+                const target = isLiveMode
+                  ? accounts.find(a => a.waJid === desktopStatus?.waJid)
+                  : selectedAccount ?? activeAccount ?? (accounts.length === 1 ? accounts[0] : undefined);
+                if (!target || target.status !== 'active') return null;
+                const seconds = target.reminderDelaySeconds ?? 600;
+                const delayLabel = seconds % 60 === 0 ? `${seconds / 60} 分钟` : `${seconds} 秒`;
+                const enabled = Boolean(target.reminderEnabledAt);
+                return {
+                  enabled,
+                  delayLabel,
+                  accountTitle: target.label || formatAccountIdentifier(target.waJid),
+                  busy: reminderPolicyBusy,
+                  onToggle: () => {
+                    if (reminderPolicyBusy) return;
+                    setReminderPolicyBusy(true);
+                    void setReminderPolicy(target, !enabled, sessionScopeKey)
+                      .then(() => {
+                        setReminderTick(t => t + 1);
+                        setRefreshTick(t => t + 1);
+                      })
+                      .catch(err => {
+                        if (!isAbortError(err)) {
+                          notify({
+                            text: readableError(err instanceof Error ? err.message : '', '更新未回复提醒失败，请重试。'),
+                            kind: 'error',
+                          });
+                        }
+                      })
+                      .finally(() => setReminderPolicyBusy(false));
+                  },
+                };
+              })()}
               onRefreshLiveSync={hasDesktopBridge ? () => void handleRefreshDesktopSync() : undefined}
               onFillDesktopComposer={isLiveMode ? handleFillSuggestionComposer : undefined}
               onFillQuickReply={isLiveMode ? handleFillQuickReplyComposer : undefined}

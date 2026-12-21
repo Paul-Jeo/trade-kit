@@ -971,7 +971,7 @@ test('sidebar tree auto-expands on order entry, bounds collapsed popovers on sho
 test('collapsed sidebar popover hides desktop bridge child view and restores it on close', async context => {
   const {page} = await openShellPage(context, '/chat?platform=whatsapp', {width: 960, height: 900}, {withDesktopBridge: true});
   const sidebar = page.locator('#app-sidebar');
-  await sidebar.getByRole('button', {name: '收起侧边栏'}).click();
+  await page.getByRole('button', {name: '收起左侧边栏'}).click();
   await page.waitForFunction(() => window.__layouts?.length > 0 && window.__layouts.at(-1).visible === true);
 
   await sidebar.getByRole('button', {name: '设置'}).click();

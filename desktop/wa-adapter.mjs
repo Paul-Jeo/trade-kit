@@ -127,17 +127,23 @@ export async function readWhatsApp(source, activeOnly = false) {
 
 export function renderBubbleTranslations(entries, enabled = true) {
   const byDataId = new Map();
-  const byMsgId = new Map();
+  const byInMsgId = new Map();
+  const byOutMsgId = new Map();
+  const parseDataId = raw => {
+    const out = raw.startsWith('true_');
+    const prefixLen = out ? 5 : raw.startsWith('false_') ? 6 : 0;
+    if (!prefixLen) return null;
+    const sep = raw.indexOf('_', prefixLen);
+    return sep > prefixLen ? {out, msgId: raw.slice(sep + 1)} : null;
+  };
   for (const entry of entries || []) {
     if (!entry || typeof entry.text !== 'string' || !entry.text) continue;
-    let msgId = typeof entry.externalMsgId === 'string' && entry.externalMsgId ? entry.externalMsgId : '';
-    if (!msgId && typeof entry.dataId === 'string' && entry.dataId.startsWith('false_')) {
-      const sep = entry.dataId.indexOf('_', 6);
-      if (sep > 6) msgId = entry.dataId.slice(sep + 1);
-    }
-    const item = {key: msgId || entry.dataId, text: entry.text};
+    const parsed = typeof entry.dataId === 'string' ? parseDataId(entry.dataId) : null;
+    const out = entry.dir === 'out' || Boolean(parsed?.out);
+    const msgId = (typeof entry.externalMsgId === 'string' && entry.externalMsgId) || parsed?.msgId || '';
+    const item = {key: msgId || entry.dataId, uniqueKey: (out ? 'out:' : 'in:') + (msgId || entry.dataId), text: entry.text};
     if (typeof entry.dataId === 'string' && entry.dataId) byDataId.set(entry.dataId, item);
-    if (msgId) byMsgId.set(msgId, item);
+    if (msgId) (out ? byOutMsgId : byInMsgId).set(msgId, item);
   }
   function conceal(node) {
     node.hidden = true;
@@ -156,22 +162,15 @@ export function renderBubbleTranslations(entries, enabled = true) {
   const lookup = bubble => {
     const rawId = bubble.getAttribute?.('data-id') || '';
     if (rawId) {
-      if (rawId.startsWith('true_')) return null;
       if (byDataId.has(rawId)) return byDataId.get(rawId);
-      if (byMsgId.has(rawId)) return byMsgId.get(rawId);
-      if (rawId.startsWith('false_')) {
-        const sep = rawId.indexOf('_', 6);
-        if (sep > 6) {
-          const msgId = rawId.slice(sep + 1);
-          if (byMsgId.has(msgId)) return byMsgId.get(msgId);
-        }
-      }
+      const parsed = parseDataId(rawId);
+      if (parsed) return (parsed.out ? byOutMsgId : byInMsgId).get(parsed.msgId) || null;
+      return byInMsgId.get(rawId) || byOutMsgId.get(rawId) || null;
     }
     const testId = bubble.getAttribute?.('data-testid') || '';
     if (testId.startsWith('conv-msg-')) {
       const msgId = testId.slice('conv-msg-'.length);
-      if (byMsgId.has(msgId)) return byMsgId.get(msgId);
-      if (byDataId.has(msgId)) return byDataId.get(msgId);
+      return byInMsgId.get(msgId) || byOutMsgId.get(msgId) || byDataId.get(msgId) || null;
     }
     return null;
   };
@@ -204,7 +203,7 @@ export function renderBubbleTranslations(entries, enabled = true) {
   for (const bubble of document.querySelectorAll('#main [data-testid^="conv-msg-"], #main [data-id]')) {
     if (bubble.closest?.('[data-testid="quoted-message"]')) continue;
     const match = lookup(bubble);
-    if (match && renderedKeys.has(match.key)) continue;
+    if (match && renderedKeys.has(match.uniqueKey)) continue;
     const quoteBox = bubble.querySelector?.('[data-testid="quoted-message"]') || null;
     let el = null;
     if (typeof bubble.querySelectorAll === 'function') {
@@ -220,7 +219,7 @@ export function renderBubbleTranslations(entries, enabled = true) {
       if (el) conceal(el);
       continue;
     }
-    renderedKeys.add(match.key);
+    renderedKeys.add(match.uniqueKey);
     if (!el) {
       el = document.createElement('div');
       el.className = 'tk-inline-tr';

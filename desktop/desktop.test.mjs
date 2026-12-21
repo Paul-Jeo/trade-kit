@@ -47,7 +47,7 @@ function temp(t, close) {
 
 test('config precedence and TLS restrictions', t => {
   const dir = temp(t);
-  const env = {LOCALAPPDATA: dir};
+  const env = {LOCALAPPDATA: dir, APPDATA: dir, HOME: dir, USERPROFILE: dir, XDG_CONFIG_HOME: dir};
   const defaults = loadConfig([], env);
   assert.equal(defaults.standalone, true);
   assert.equal(defaults.tradeKitOrigin, null);
@@ -205,7 +205,7 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
   runInNewContext(source('preload.cjs'), {process: {isMainFrame: true}, require: () => ({ipcRenderer, contextBridge})});
   assert.deepEqual(Object.keys(bridge), ['platform', ...names, 'onStatus', 'onActiveChat', 'onSyncNotice', 'bot']);
   const botMethods = ['getStatus', 'checkCli', 'setDefaultEffort', 'startSmokeTest', 'cancelRun', 'revokeDevice',
-    'bindServerDevice', 'savePolicyWithDevice', 'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused',
+    'bindServerDevice', 'savePolicyWithDevice', 'saveGrantsWithDevice', 'saveTakeoverWithDevice', 'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused',
     'getProviderAccounts', 'refreshProviderAccounts', 'setAutoSwitchEnabled', 'selectProviderAccount',
     'reorderProviderAccounts', 'togglePauseProviderAccount', 'startProviderCliLogin', 'cancelProviderCliLogin',
     'saveProviderApiAccount', 'removeProviderAccount', 'renameProviderAccount', 'updateProviderConfig',
@@ -213,9 +213,11 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
     'getCodexAccounts', 'refreshCodexAccounts', 'startCodexLogin', 'cancelCodexLogin', 'logoutCodexAccount',
     'selectCodexAccountMode', 'openExternalUrl',
     'listMcpServers', 'scanHostMcpServers', 'saveMcpServer', 'deleteMcpServer', 'toggleMcpServer', 'importHostMcpServer',
-    'startBotChatTurn', 'cancelBotChatTurn'];
+    'startBotChatTurn', 'cancelBotChatTurn', 'listBotSkills', 'scanHostSkills', 'getBotHome', 'syncBotHome',
+    'openBotWorkspace', 'pickBotWorkspace', 'importBotHomeDocument', 'getBotCapabilities', 'runBotTidyUpNow'];
   assert.equal(bridge.bot.getPathForFile({}), '');
-  assert.deepEqual(Object.keys(bridge.bot), [...botMethods, 'onStatus', 'onSchedulerStatus', 'onProgress', 'onProviderAccounts', 'onCodexAccounts', 'onBotChatEvent']);
+  assert.deepEqual(Object.keys(bridge.bot), [...botMethods, 'onStatus', 'onSchedulerStatus', 'onProgress', 'onProviderAccounts',
+    'onCodexAccounts', 'onBotChatEvent', 'onBotNotificationClick']);
   for (const method of botMethods) {
     if (method === 'getPathForFile') continue;
     const name = 'bot' + method[0].toUpperCase() + method.slice(1);
@@ -250,6 +252,7 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
     ['onProviderAccounts', 'tk:providerAccounts'],
     ['onCodexAccounts', 'tk:codexAccounts'],
     ['onBotChatEvent', 'tk:botChatEvent'],
+    ['onBotNotificationClick', 'tk:botNotificationClick'],
   ]) {
     const received = [];
     const unsubscribe = bridge.bot[listen]((...args) => received.push(args));
@@ -1572,18 +1575,23 @@ test('Zalo image fetch converts JXL URLs, omits credentials, checks bytes and re
   assert.equal(await f.run('media', source), null);
 });
 
-test('Zalo bubble translations preserve scroll, skip outgoing bubbles, and queue retries once', async () => {
+test('Zalo bubble translations preserve scroll, support incoming and outgoing bubbles with unified dashed style, and queue retries once', async () => {
   const f = zaloFixture();
   await f.peek();
   const incoming = f.bubble('m1'), own = f.bubble('m2', true), reversed = f.bubble('m3');
   reversed.parentElement = {style: {flexDirection: 'row-reverse'}};
-  const entries = [{externalMsgId: 'm1', text: '<img>'}, {externalMsgId: 'm2', text: 'out'}, {externalMsgId: 'm3', text: 'out'}];
+  const entries = [
+    {externalMsgId: 'm1', dir: 'in', text: '<img>'},
+    {externalMsgId: 'm2', dir: 'out', text: '我方译文'},
+    {externalMsgId: 'm3', dir: 'in', text: 'inbound-only'},
+  ];
   await f.run('render', {args: [entries]});
-  assert.equal(f.scroll.scrollTop, 525);
+  assert.equal(f.scroll.scrollTop, 550);
   const el = incoming.nextElementSibling;
   assert.equal(el.textContent, '<img>');
   assert.match(el.style.cssText, /#15803d/);
-  assert.equal(own.nextElementSibling, undefined);
+  assert.match(el.style.cssText, /repeating-linear-gradient/);
+  assert.equal(own.nextElementSibling?.textContent, '我方译文');
   assert.equal(reversed.nextElementSibling, undefined);
   assert.equal(el.children[0].textContent, '↻');
   el.children[0].click();
@@ -3003,7 +3011,10 @@ test('Meta reads owner-scoped LightSpeed history and image bytes, filtering IG, 
   f.context.fetch = async () => { f.scope.scope_id = '5'; return new Response('wrong'); };
   assert.equal(await f.run('media', source), null);
   const entries = cachedBubbleEntries({getTranslation: () => ({translatedText: '你好'})}, metaPeer, snap);
-  assert.deepEqual(entries, [{externalMsgId: msg.messageId, bodyText: 'Hello', text: '你好'}]);
+  assert.deepEqual(entries, [
+    {externalMsgId: 'video', dir: 'out', bodyText: 'Hello', text: '你好'},
+    {externalMsgId: msg.messageId, bodyText: 'Hello', text: '你好'},
+  ]);
 });
 
 test('Meta inline bubbles subtract prior text, exclude textboxes and outbound matches, retry only once', async () => {
@@ -3024,7 +3035,17 @@ test('Meta inline bubbles subtract prior text, exclude textboxes and outbound ma
   assert.equal(f.outbound.nextElementSibling, f.box);
   const tr = f.bubble.firstElementChild;
   assert.equal(tr.firstElementChild.textContent, '<b>你好</b>');
+  assert.match(tr.style.cssText, /repeating-linear-gradient/);
+  assert.match(tr.style.cssText, /#15803d/);
   assert.equal(tr.hidden, false);
+  // Outgoing Meta bubbles render when matched with dir:'out' using bright mint-on-dark style
+  await f.run('render', {waJid: metaOwner, peerJid: metaPeer,
+    args: [[
+      {externalMsgId: 'mid.$abc', bodyText: 'Hello', text: '<b>你好</b>'},
+      {externalMsgId: 'mid.$out', dir: 'out', bodyText: 'Hello', text: '我方你好'},
+    ], true]});
+  assert.equal(f.outbound.nextElementSibling?.firstElementChild?.textContent, '我方你好');
+  assert.match(f.outbound.nextElementSibling?.style?.cssText || '', /#d1fae5/);
   for (let i = 0; i < 2; i++) tr.lastElementChild.events.click({isTrusted: true, stopPropagation() {}});
   assert.equal((await f.peek()).retranslateRequests[0].externalMsgId, 'mid.$abc');
   assert.equal((await f.peek()).retranslateRequests.length, 0);
@@ -4023,7 +4044,9 @@ function fakeBot(root, mode = 'ok', extra = {}) {
     const [mode, log, command, ...args] = process.argv.slice(2);
     const {CODEX_HOME, HOME, TEMP, TMP} = process.env;
     assert.equal(HOME, CODEX_HOME);
-    assert.ok(CODEX_HOME.includes('home-'));
+    if (mode === 'crm' && fs.existsSync(require('path').join(__dirname,'.codex'))) {
+      assert.equal(CODEX_HOME, require('path').join(__dirname,'.codex'));
+    } else assert.ok(CODEX_HOME.includes('home-'));
     assert.equal(TEMP, TMP);
     assert.deepEqual(fs.readdirSync(process.cwd()), []);
     console.error('SYNTHETIC_SECRET');
@@ -4073,8 +4096,10 @@ function fakeBot(root, mode = 'ok', extra = {}) {
     if (mode === 'large') process.stdout.write(' '.repeat(65537));
     if (mode === 'stderr') process.stderr.write('x'.repeat(32769));
     if (mode === 'invalidUtf8') process.stdout.write(Buffer.from([255]));
-    const output = mode === 'crm' ? {tagSuggestions:[],profileHints:{},stageHint:null,followupDraft:null}
-      : mode === 'prefill' ? {items:[{name:'Widget',quote:'Widget',messageId:'mid'}],missingInfo:[]}
+    const output = mode === 'crm' ? {tagSuggestions:[],profileHints:{needs:null,cityPort:null,cycle:null,nextAction:null,nextFollowup:null},
+      stageHint:null,followupDraft:null,tierHint:null,customerNameHint:null}
+      : mode === 'prefill' ? {currency:null,incoterm:null,payment:null,leadTime:null,notes:null,items:[{name:'Widget',quote:'Widget',
+        messageId:'mid',mediaId:null,productRef:null,skuOrModel:null,spec:null,quantity:null,unit:null,unitPrice:null}],missingInfo:[]}
       : {ok:true,summary:'自检通过',proposedStage:null,riskCount:0};
     if (mode === 'invalid') output.extra = 'SYNTHETIC_SECRET';
     const answer = {type:'item.completed',item:{type:'agent_message',text:JSON.stringify(output)}};
@@ -4085,7 +4110,8 @@ function fakeBot(root, mode = 'ok', extra = {}) {
     if (mode === 'truncated') process.stdout.write('{"');
     if (mode === 'exit') process.exitCode = 2;
   `);
-  return new CodexRunner({root, identity: owner, generation: 5, storage: secureStore, send() {},
+  return new CodexRunner({root, homeDir: root, identity: owner, generation: 5, storage: secureStore, send() {},
+    resolveProviderCli: async () => null,
     resolveCli: async () => ({file: process.execPath, args: [script, mode, join(root, 'pids')], version: 'test'}), ...extra});
 }
 
@@ -4324,6 +4350,24 @@ test('bot recovers from corrupt or undecryptable device.json via status and revo
   assert.equal(runnerTampered.revokeDevice().deviceBound, false);
 });
 
+test('CRM uses the displayed system login for both Codex login status and exec, and preserves safe failures', async t => {
+  const root = temp(t);
+  const runner = fakeBot(root, 'crm');
+  const home = botDirectory(root, '.codex');
+  writeFileSync(join(home, 'auth.json'), JSON.stringify({OPENAI_API_KEY: 'fake-key'}));
+  const homes = [];
+  const tree = await runner.containment(root, {signal: AbortSignal.timeout(10000)});
+  runner.containment = async () => ({...tree, launch(file, args, options) {
+    homes.push(options.env.CODEX_HOME);
+    return tree.launch(file, args, options);
+  }});
+  const input = {effort: 'high', payload: {tags: [], untrusted: [{messageId: 'id', text: 'importer'}]}, signal: AbortSignal.timeout(20000)};
+  await runner.runCrmExtraction(input);
+  assert.deepEqual(homes, [home, home]);
+  runner.run = async () => ({ok: false, error: '模型返回格式异常'});
+  await assert.rejects(runner.runCrmExtraction(input), /模型返回格式异常/);
+});
+
 test('CRM scheduler uses isolated CLI, device storage, heartbeat and idempotent commit retry', async t => {
   const root = temp(t);
   const runner = fakeBot(root, 'crm');
@@ -4338,11 +4382,13 @@ test('CRM scheduler uses isolated CLI, device storage, heartbeat and idempotent 
     assert.equal(options.cache, 'no-store');
     assert.ok(url.startsWith(origin + '/api/bots/'));
     const path = new URL(url).pathname.slice('/api/bots'.length);
+    if (path === '/workspace') return Response.json({bots: []});
     const body = JSON.parse(options.body);
     requests.push(path);
     if (path === '/devices') return Response.json({device: {deviceId}, deviceToken: token});
     assert.equal(options.headers['X-Bot-Device-Token'], token);
     if (path === '/runs') return Response.json({run: {id: 'run'}, deduplicated: false});
+    if (path === '/dispatch/claim') return new Response(null, {status: 404});
     if (path === '/claim') return Response.json({runId: 'run', generation: 1, leaseToken: 'LEASE_SECRET', stepSeq: 0});
     assert.equal(options.headers['X-Bot-Lease-Token'], 'LEASE_SECRET');
     if (path.endsWith('/extract-context')) {
@@ -4369,7 +4415,8 @@ test('CRM scheduler uses isolated CLI, device storage, heartbeat and idempotent 
   assert.equal(requests.filter(path => path.endsWith('/start')).length, 1);
   assert.equal(commits.length, 2);
   assert.deepEqual(commits[0], commits[1]);
-  assert.deepEqual(commits[0].result, {tagSuggestions: [], profileHints: {}, stageHint: null, followupDraft: null});
+  assert.deepEqual(commits[0].result, {tagSuggestions: [], profileHints: {needs:null,cityPort:null,cycle:null,nextAction:null,nextFollowup:null},
+    stageHint: null, followupDraft: null, tierHint: null, customerNameHint: null});
   assert.doesNotMatch(JSON.stringify([events, bound]), /LEASE_SECRET|a{64}|COOKIE_SECRET|importer/);
   assert.equal(scheduler.getSchedulerStatus().activeRunId, null);
   runner.revokeDevice();
@@ -4429,6 +4476,7 @@ test('order_prefill scheduler uses only prefill endpoints, retries the same comm
     };
     const session = {async fetch(url, options) {
       const path = new URL(url).pathname.split('/').at(-1);
+      if (path === 'workspace') return Response.json({bots: []});
       const body = JSON.parse(options.body);
       requests.push(path);
       if (path === 'runs') {

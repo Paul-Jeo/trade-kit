@@ -209,6 +209,7 @@ export function OrderSidebar({
   useEffect(() => botsSummaryStore.retain({enabled: botsAllowed, userKey: user.id}), [botsAllowed, user.id]);
   const pendingBotReviewCount = botsAllowed ? botsSummary.pendingReviewCount : 0;
   const isMobile = useIsMobile();
+  const desktop = isDesktopApp();
   const collapsed = sidebarCollapsed && !isMobile;
   const drawerHidden = isMobile && !mobileOpen;
 
@@ -613,46 +614,49 @@ export function OrderSidebar({
         if (mobileOpen && event.target instanceof Element && event.target.closest('a')) onClose();
       }}
     >
-      <div className="sb-head">
-        <button
-          type="button"
-          className="sb-workspace-btn"
-          onClick={switchCompany}
-          title={`当前公司：${company.name}（点击切换）`}
-          aria-label={`当前公司 ${company.name}，点击切换`}
-        >
-          <BrandMark size={24} className="sb-brand-mark"/>
-          {!collapsed && (
-            <>
-              <span className="sb-company-name">{company.name}</span>
-              <CaretUpDown size={13} className="sb-workspace-caret" aria-hidden="true"/>
-            </>
-          )}
-        </button>
-
-        {isMobile ? (
+      {(!desktop || !collapsed || isMobile) && (
+        <div className="sb-head">
           <button
             type="button"
-            className="icon-btn sb-toggle-btn"
-            aria-label="关闭菜单"
-            onClick={onClose}
+            className="sb-workspace-btn"
+            onClick={switchCompany}
+            title={`当前公司：${company.name}（点击切换）`}
+            aria-label={`当前公司 ${company.name}，点击切换`}
           >
-            <X size={16} aria-hidden="true"/>
+            {(!desktop || isMobile) && <BrandMark size={24} className="sb-brand-mark"/>}
+            {desktop && !isMobile && <Buildings size={15} className="sb-workspace-caret" aria-hidden="true"/>}
+            {!collapsed && (
+              <>
+                <span className="sb-company-name">{company.name}</span>
+                <CaretUpDown size={13} className="sb-workspace-caret" aria-hidden="true"/>
+              </>
+            )}
           </button>
-        ) : !collapsed ? (
-          <button
-            type="button"
-            className="icon-btn sb-toggle-btn"
-            aria-label="收起侧边栏"
-            title="收起侧边栏"
-            onClick={onToggleSidebar}
-          >
-            <SidebarSimple size={16} aria-hidden="true"/>
-          </button>
-        ) : null}
-      </div>
 
-      {collapsed && !isMobile && (
+          {isMobile ? (
+            <button
+              type="button"
+              className="icon-btn sb-toggle-btn"
+              aria-label="关闭菜单"
+              onClick={onClose}
+            >
+              <X size={16} aria-hidden="true"/>
+            </button>
+          ) : !collapsed && !desktop ? (
+            <button
+              type="button"
+              className="icon-btn sb-toggle-btn"
+              aria-label="收起侧边栏"
+              title="收起侧边栏"
+              onClick={onToggleSidebar}
+            >
+              <SidebarSimple size={16} aria-hidden="true"/>
+            </button>
+          ) : null}
+        </div>
+      )}
+
+      {collapsed && !isMobile && !desktop && (
         <div className="sb-expand-row">
           <button
             type="button"
@@ -736,6 +740,17 @@ export function OrderSidebar({
       </nav>
 
       <div className="sb-footer">
+        {desktop && collapsed && !isMobile && (
+          <button
+            type="button"
+            className="sb-row"
+            onClick={switchCompany}
+            title={`当前公司：${company.name}（点击切换）`}
+            aria-label={`当前公司 ${company.name}，点击切换`}
+          >
+            <Buildings size={16} aria-hidden="true"/>
+          </button>
+        )}
         <button
           type="button"
           className={`sb-row sb-present-btn${clientMode ? ' is-on' : ''}`}

@@ -9,6 +9,7 @@ import {
   Globe,
   PlugsConnected,
   Plus,
+  ShieldCheck,
   Terminal,
   Trash,
   WarningCircle,
@@ -20,6 +21,11 @@ import {
   type McpServerInput,
   type McpTransport,
 } from '../bot-desktop-bridge';
+import {
+  VELA_CORE_PROPOSE_TOOLS,
+  VELA_CORE_READ_TOOLS,
+  VELA_CORE_SERVER_NAME,
+} from '../bot-tools';
 import {botDesktopClient} from '../shared/bot-desktop-client';
 import {SettingsBand, SettingsHeader} from '../shared/SettingsFrame';
 import {Modal} from '../shared/ui';
@@ -481,6 +487,37 @@ export function McpServersSettings() {
         </SettingsBand>
       ) : (
         <>
+          <SettingsBand
+            title="内置外贸中台（vela-core）"
+            help="受控只读查询与两段式人工审批提案通道；可在每个 Bot 的「设置 → 连接器」中按模块开启授权。"
+          >
+            <div className="bot-inset-group">
+              <div className="bot-inset-row">
+                <div className="bot-row-lead">
+                  <span className="bot-row-icon" aria-hidden="true">
+                    <ShieldCheck size={15}/>
+                  </span>
+                  <div className="bot-row-copy">
+                    <div className="bot-row-title-line">
+                      <strong className="bot-row-title bot-mono">{VELA_CORE_SERVER_NAME}</strong>
+                      <span className="st-status-pill is-ok">内置就绪</span>
+                      <span className="bot-meta-chip bot-tabular">
+                        {VELA_CORE_READ_TOOLS.length} 项只读查询 · {VELA_CORE_PROPOSE_TOOLS.length} 项审批提案
+                      </span>
+                    </div>
+                    <span className="bot-row-desc">
+                      按本人授权账号与模块范围查询聊天、CRM、订单单据、产品术语与知识库；所有写变更均进入「需要你」由人工确认后落库。
+                    </span>
+                    <div className="bot-inline-meta">
+                      <span className="bot-meta-chip">原生 MCP：Codex / Claude / Antigravity / WorkBuddy / Kimi</span>
+                      <span className="bot-meta-chip">API 工具循环：DeepSeek / GLM / Kimi / Claude API</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </SettingsBand>
+
           <SettingsBand title="已接入的服务器">
             <div className="bot-band-toolbar">
               <span className="bot-row-desc">
@@ -570,7 +607,7 @@ export function McpServersSettings() {
 
           <SettingsBand
             title="本机其他工具中已有的 MCP"
-            help="自动扫描 Codex、Claude Code、Cursor、Antigravity 等本机配置；导入仅复制到当前应用，不改动原文件。"
+            help="自动扫描 Codex、Claude Code、Antigravity、WorkBuddy、Kimi、Cursor 等本机配置；导入仅复制到当前应用，不改动原文件。"
           >
             {mcp.discovered.length === 0 ? (
               <div className="bot-inset-group">
@@ -578,7 +615,7 @@ export function McpServersSettings() {
                   <div className="bot-row-copy">
                     <strong className="bot-row-title">暂未发现可导入的本机 MCP</strong>
                     <span className="bot-row-desc">
-                      在本机 Codex、Claude Code、Cursor 或 Antigravity 配置 MCP 后，点击「刷新扫描」即可发现。
+                      在本机 Codex、Claude Code、Antigravity、WorkBuddy 或 Kimi 配置 MCP 后，点击「刷新扫描」即可发现。
                     </span>
                   </div>
                 </div>

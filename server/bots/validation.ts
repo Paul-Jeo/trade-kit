@@ -29,6 +29,21 @@ export function operation(value: unknown) {
   if (!isValidBotOperationId(value)) bad();
   return value;
 }
+export function operationUuid(value: unknown) {
+  const op = operation(value);
+  if (uuidPattern.test(op)) return op.toLowerCase();
+  const digest = hash(op);
+  return [digest.slice(0,8), digest.slice(8,12), digest.slice(12,16), digest.slice(16,20), digest.slice(20,32)].join("-");
+}
+
+export function diagnostic(raw: unknown) {
+  if (raw === undefined) return "";
+  if (typeof raw !== "string" || raw.length > 300 || raw.includes("\0")) bad();
+  return raw.replace(/(?:https?:\/\/|[a-z]:[\\/]|\/)[^\s，。]+/gi, "[地址]")
+    .replace(/(?:authorization|bearer|api[_-]?key|token|cookie|secret|password|密码|密钥)\s*[:=：]?\s*(?:bearer\s+)?\S+/gi, "[已隐藏]")
+    .replace(/sk-[\w-]+|\S+@\S+|\d{7,}|[\w-]{32,}/gi, "[已隐藏]")
+    .replace(/\s+/g, " ").trim().slice(0,300);
+}
 export function uuid(value: unknown) {
   if (typeof value !== "string" || !uuidPattern.test(value)) missing();
   return value;

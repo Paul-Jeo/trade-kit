@@ -575,17 +575,23 @@ export interface BotSilentFollowupsResponse {
 export type BotAvatarKey = 'robot' | 'sparkle' | 'briefcase' | 'chat' | 'file' | 'globe';
 export type BotPresetKind = 'custom' | 'crm';
 
+export type BotLookAroundEvery = '10m' | '15m' | '30m' | '2h' | '4h' | 'daily';
+
 export interface BotLookAroundSetting {
   on: boolean;
-  every: '2h' | '4h' | 'daily';
+  every: BotLookAroundEvery;
   weekdaysOnly: boolean;
   focus: string;
+  activeFrom?: string;
+  activeTo?: string;
+  timeZone?: string;
 }
 
 export interface BotTidyUpSetting {
   on: boolean;
   every: 'night' | 'weekly';
   at: string;
+  autoApplyLowRisk?: boolean;
 }
 
 export interface BotNotificationSettings {
@@ -593,6 +599,46 @@ export interface BotNotificationSettings {
   onFinish: boolean;
   onNeedYou: boolean;
 }
+
+export const DEFAULT_BOT_NOTIFICATIONS: Readonly<BotNotificationSettings> = {
+  muted: false,
+  onFinish: true,
+  onNeedYou: true,
+};
+
+export const DEFAULT_BOT_SKILL_IDS: readonly string[] = ['vela-builtin-vela-browser'];
+
+export const DEFAULT_BOT_PERMISSION_MODE: BotPermissionMode = 'full-access';
+
+export interface BotCoreGrants {
+  enabled: boolean;
+  modules: {
+    chat: boolean;
+    crm: boolean;
+    orders: boolean;
+    products: boolean;
+    kb: boolean;
+  };
+  accountIds: string[];
+  companyIds: string[];
+  allowAllCustomers: boolean;
+  allowProposals: boolean;
+}
+
+export const DEFAULT_BOT_CORE_GRANTS: Readonly<BotCoreGrants> = {
+  enabled: false,
+  modules: {
+    chat: true,
+    crm: true,
+    orders: true,
+    products: true,
+    kb: true,
+  },
+  accountIds: [],
+  companyIds: [],
+  allowAllCustomers: false,
+  allowProposals: true,
+};
 
 export interface BotProfile {
   id: string;
@@ -610,6 +656,12 @@ export interface BotProfile {
   lookAround?: BotLookAroundSetting;
   tidyUp?: BotTidyUpSetting;
   notifications?: BotNotificationSettings;
+  coreGrants?: BotCoreGrants;
+  enabledSkillIds?: string[];
+  workspacePath?: string | null;
+  docRevision?: number;
+  profileVersion?: number;
+  scopeVersion?: number;
   paused: boolean;
   soul: string;
   memory: string;
@@ -620,6 +672,181 @@ export interface BotProfile {
   };
   createdAt: string;
   updatedAt: string;
+}
+
+export type BotDocKind = 'soul' | 'memory';
+
+export interface BotDocHistoryEntry {
+  revision: number;
+  kind: BotDocKind;
+  body: string;
+  changedAt: string;
+  reason: string;
+  opId: string;
+}
+
+export interface BotDocPatchRequest {
+  expectedDocRevision: number;
+  opId: string;
+  kind: BotDocKind;
+  body: string;
+  reason?: string;
+}
+
+export interface BotDocPatchResponse {
+  bot: BotProfile;
+  docRevision: number;
+  deduplicated?: boolean;
+}
+
+export type BotTaskKind = 'look_around' | 'tidy_up' | 'custom_prompt' | 'reply_draft';
+
+export type BotTaskRunState =
+  | 'waiting_device'
+  | 'leased'
+  | 'retry_wait'
+  | 'completed'
+  | 'skipped_no_change'
+  | 'needs_review'
+  | 'failed'
+  | 'cancelled'
+  | 'expired';
+
+export interface BotTaskClaim {
+  runId: string;
+  botId: string;
+  kind: BotTaskKind;
+  sourceId: string;
+  slotKey: string;
+  trigger: 'scheduled' | 'manual' | 'event';
+  generation: number;
+  leaseToken: string;
+  leaseUntil: string;
+  configVersion: number;
+  policyVersion: number;
+  scopeVersion: number;
+  docRevision: number;
+  serverNow: string;
+  payload?: Record<string, unknown>;
+}
+
+export type BotDispatchClaimResponse =
+  | { track: 'legacy'; lease: BotClaimResponse; nextCheckAt?: string }
+  | { track: 'task'; task: BotTaskClaim; nextCheckAt?: string }
+  | { track: 'idle'; nextCheckAt?: string };
+
+export type BotDecisionKind =
+  | 'crm_propose'
+  | 'memory_tidy'
+  | 'orders_prefill_request'
+  | 'decision_propose';
+
+export type BotDecisionState =
+  | 'pending'
+  | 'applied'
+  | 'rejected'
+  | 'superseded'
+  | 'expired'
+  | 'cancelled';
+
+export interface BotDecisionRecord {
+  id: string;
+  botId: string;
+  kind: BotDecisionKind;
+  state: BotDecisionState;
+  version: number;
+  reason: string;
+  payload: Record<string, unknown>;
+  sourceVersions: Record<string, unknown>;
+  createdAt: string;
+  expiresAt: string;
+  decidedAt: string | null;
+  receiptRef: string | null;
+}
+
+export interface BotResolveDecisionRequest {
+  action: 'approve' | 'reject';
+  expectedVersion: number;
+  opId: string;
+}
+
+export interface BotResolveDecisionResponse {
+  decision: BotDecisionRecord;
+  receiptRef: string | null;
+  deduplicated?: boolean;
+}
+
+export type BotInboxSourceKind =
+  | 'crm_suggestion'
+  | 'crm_job_item'
+  | 'order_prefill'
+  | 'reply_reminder'
+  | 'decision';
+
+export interface BotInboxItem {
+  key: string;
+  sourceKind: BotInboxSourceKind;
+  sourceId: string;
+  subKind: string;
+  sourceVersion: string;
+  botId?: string | null;
+  severity: 'info' | 'warn' | 'high';
+  priority: number;
+  title: string;
+  summary: string;
+  occurredAt: string;
+  expiresAt: string | null;
+  readAt: string | null;
+  evidenceRefs: BotChatEvidence[];
+  meta: Record<string, unknown>;
+}
+
+export interface BotInboxResponse {
+  items: BotInboxItem[];
+  totalPending: number;
+  counts: {
+    crm: number;
+    prefill: number;
+    reply: number;
+    decision: number;
+  };
+  nextCursor: string | null;
+}
+
+export type ChatTakeoverMode = 'off' | 'draft_only' | 'auto_guarded';
+
+export interface ChatTakeoverPolicy {
+  delaySeconds: number;
+  cooldownHours: number;
+  maxPerHour: number;
+  maxPerDay: number;
+  weekdaysOnly: boolean;
+  activeFrom: string;
+  activeTo: string;
+  timeZone: string;
+  fallbackGreetingOnly: boolean;
+}
+
+export interface BotAccountTakeoverConfig {
+  accountId: string;
+  platform: ChatPlatform;
+  label: string;
+  displayPhone: string;
+  takeoverMode: ChatTakeoverMode;
+  takeoverBotId: string | null;
+  takeoverVersion: number;
+  takeoverPolicy: ChatTakeoverPolicy;
+  officialChannelReady: boolean;
+}
+
+export interface BotTakeoverDraftMeta {
+  zhReference: string;
+  evidenceRefs: BotChatEvidence[];
+  riskFlags: string[];
+  confidence: 'high' | 'medium' | 'low';
+  generatedByBotId: string;
+  generatedAt: string;
+  policyVersion: number;
 }
 
 export interface BotChatThread {
@@ -671,8 +898,11 @@ export interface BotAutomation {
   name: string;
   prompt: string;
   kind: 'crm_daily' | 'custom_prompt';
-  scheduleKind: 'daily' | 'manual';
+  scheduleKind: 'daily' | 'manual' | 'interval';
   localTime: string;
+  intervalMinutes?: number | null;
+  configVersion?: number;
+  runIfChanged?: boolean;
   enabled: boolean;
   running?: boolean;
   activeRunId?: string | null;
@@ -735,7 +965,7 @@ export function rankBotAutomations(automations: readonly BotAutomation[]): BotAu
     if (a.enabled && /失败|错误|未能完成|failed/i.test(a.lastStatus)) return 0;
     if (a.running) return 1;
     if (!a.enabled) return 4;
-    return a.scheduleKind === 'daily' ? 2 : 3;
+    return a.scheduleKind === 'daily' || a.scheduleKind === 'interval' ? 2 : 3;
   };
   return automations
     .map((item, idx) => ({ item, idx }))

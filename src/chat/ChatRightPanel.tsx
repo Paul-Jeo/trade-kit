@@ -177,6 +177,7 @@ export function ChatRightPanel({
   refreshingLiveSync = false,
   onToggleShowTranslations,
   onUpdateChatPrefs,
+  reminderSetting = null,
   onRefreshLiveSync,
   onFillDesktopComposer,
   onFillQuickReply,
@@ -227,6 +228,13 @@ export function ChatRightPanel({
     patch: Partial<ChatWorkbenchPrefs>,
     options?: {requirePersistence?: boolean},
   ) => boolean;
+  reminderSetting?: {
+    enabled: boolean;
+    delayLabel: string;
+    accountTitle: string;
+    busy: boolean;
+    onToggle: () => void;
+  } | null;
   onRefreshLiveSync?: () => void;
   onFillDesktopComposer?: (params: {
     threadId: string;
@@ -1004,6 +1012,26 @@ export function ChatRightPanel({
                 <span className="chat-switch-thumb"/>
               </button>
             </div>
+
+            {reminderSetting && (
+              <div
+                className="chat-rp-pref-row"
+                title={reminderSetting.accountTitle ? `账号：${reminderSetting.accountTitle}` : undefined}
+              >
+                <span className="chat-rp-pref-label">{reminderSetting.delayLabel}未回复提醒</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={reminderSetting.enabled}
+                  aria-label={`${reminderSetting.delayLabel}未回复提醒`}
+                  className={`chat-switch${reminderSetting.enabled ? ' is-on' : ''}`}
+                  disabled={reminderSetting.busy}
+                  onClick={reminderSetting.onToggle}
+                >
+                  <span className="chat-switch-thumb"/>
+                </button>
+              </div>
+            )}
 
             <label className="chat-rp-pref-row">
               <span className="chat-rp-pref-label">默认发送语种</span>

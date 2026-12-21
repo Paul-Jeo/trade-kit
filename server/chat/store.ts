@@ -9,7 +9,7 @@ import type { User } from "../auth.ts";
 import { ApiError } from "../api-error.ts";
 import { ConcurrencyGate } from "../http/budget.ts";
 import { store, workspaceId } from "../store.ts";
-import { cancelAccount, decideReminder, recordActivity, syncReminders } from "./reminders.ts";
+import { cancelAccount, decideReminder, handoverBotDraft, recordActivity, syncReminders } from "./reminders.ts";
 import { maxMediaBytes, openMedia } from "./media-store.ts";
 
 const denied = () => new ApiError(403, "请使用自己的已启用账号");
@@ -125,16 +125,31 @@ export function humanActivity(user: User, id: string, kind: ChatActivity) {
   });
 }
 
-export async function reminderAction(user: User, id: string, draft: boolean) {
+export async function reminderAction(user: User, id: string, draft: boolean, expectedVersion?: number) {
   const { rows } = await store.pool.query<{ thread_id: string; activity_epoch: string }>(
     "SELECT thread_id,activity_epoch FROM chat_reply_reminders WHERE workspace_id=$1 AND id=$2", [workspaceId, id]);
   if (!rows.length) throw new ApiError(404, "找不到提醒");
   const result = await threadTransaction(rows[0].thread_id, async c => {
     const thread = await lockedThread(c, user, rows[0].thread_id, "update");
-    return decideReminder(c, id, thread.id, thread.detectedLang, user.id, draft, rows[0].activity_epoch);
+    return decideReminder(c, id, thread.id, thread.detectedLang, user.id, draft, rows[0].activity_epoch, expectedVersion);
   });
   // Commit any cancellation detected during validation before returning a conflict.
   if (!result) throw new ApiError(409, "会话已变化，请重新查看");
+  return result;
+}
+
+export async function handoverReminderDraft(user: User, id: string, expectedDraftVersion: number, expectedActivityEpoch?: number) {
+  const { rows } = await store.pool.query<{ thread_id: string; activity_epoch: string }>(
+    "SELECT thread_id,activity_epoch FROM chat_reply_reminders WHERE workspace_id=$1 AND id=$2", [workspaceId, id]);
+  if (!rows.length) throw new ApiError(404, "找不到提醒");
+  if (expectedActivityEpoch !== undefined && Number(rows[0].activity_epoch) !== expectedActivityEpoch) {
+    throw new ApiError(409, "会话已变化，请重新核对草稿");
+  }
+  const result = await threadTransaction(rows[0].thread_id, async c => {
+    const thread = await lockedThread(c, user, rows[0].thread_id, "update");
+    return handoverBotDraft(c, id, thread.id, user.id, rows[0].activity_epoch, expectedDraftVersion);
+  });
+  if (!result) throw new ApiError(409, "草稿或会话已变化，请重新核对");
   return result;
 }
 

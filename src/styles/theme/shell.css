@@ -31,6 +31,10 @@
   user-select: none;
 }
 
+.desktop-titlebar.has-orca-shell {
+  border-bottom-color: transparent;
+}
+
 .desktop-titlebar button,
 .desktop-titlebar a,
 .desktop-titlebar input,
@@ -41,17 +45,17 @@
 
 .desktop-titlebar.is-darwin {
   padding-left: 78px;
-  padding-right: 16px;
+  padding-right: 12px;
 }
 
 .desktop-titlebar.is-win32 {
-  padding-left: 12px;
+  padding-left: 16px;
   padding-right: 140px;
 }
 
 .desktop-titlebar.is-linux {
-  padding-left: 12px;
-  padding-right: 16px;
+  padding-left: 14px;
+  padding-right: 12px;
 }
 
 .desktop-titlebar-inner {
@@ -63,25 +67,49 @@
   gap: 10px;
 }
 
+.desktop-titlebar-left,
+.desktop-titlebar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .desktop-titlebar-identity {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
   min-width: 0;
 }
 
 .desktop-titlebar-mark {
-  color: var(--ink-2);
-  opacity: 0.9;
+  color: var(--ink);
+  opacity: 0.92;
 }
 
-.desktop-titlebar-brand {
-  font-size: 12.5px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  color: var(--ink-2);
-  line-height: 1;
-  white-space: nowrap;
+.desktop-titlebar-pane-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color var(--t-press) linear, color var(--t-press) linear;
+}
+
+.desktop-titlebar-pane-btn:hover {
+  background: var(--fill);
+  color: var(--ink);
+}
+
+.desktop-titlebar-pane-btn.is-active {
+  color: var(--ink);
 }
 
 /* ===== 页面与全局 ErrorBoundary 恢复面板 ===== */
@@ -133,6 +161,7 @@
 
 .app-shell {
   min-height: calc(100dvh - var(--desktop-titlebar-height, 0px));
+  background: var(--side-bg);
 }
 
 .app-sidebar {
@@ -152,8 +181,24 @@
   transition: width var(--t-base) var(--e-move);
 }
 
+.desktop-frame.has-desktop-titlebar .app-sidebar:not(.is-collapsed)::before {
+  content: "";
+  position: fixed;
+  top: 0;
+  left: calc(var(--sidebar-w) - 1px);
+  width: 1px;
+  height: var(--desktop-titlebar-height, 36px);
+  background: var(--sep);
+  z-index: 95;
+  pointer-events: none;
+}
+
 .app-sidebar.is-collapsed {
   width: var(--sidebar-collapsed-w);
+}
+
+.desktop-frame.has-desktop-titlebar .app-sidebar.is-collapsed {
+  border-right-color: transparent;
 }
 
 .workbench-shell .main-shell {
@@ -161,7 +206,23 @@
   display: flow-root;
   min-height: calc(100dvh - var(--desktop-titlebar-height, 0px));
   min-width: 0;
-  transition: margin-left var(--t-base) var(--e-move);
+  background: var(--surface);
+  transition: margin-left var(--t-base) var(--e-move), border-radius var(--t-base) var(--e-move);
+}
+
+.desktop-frame.has-desktop-titlebar .workbench-shell .main-shell {
+  border-top: 1px solid var(--sep);
+}
+
+.desktop-frame.has-desktop-titlebar .workbench-shell.is-sidebar-collapsed .main-shell {
+  border-left: 1px solid var(--sep);
+  border-top-left-radius: 10px;
+  overflow-x: clip;
+}
+
+.desktop-frame.has-desktop-titlebar .workbench-shell.is-sidebar-expanded .main-shell {
+  border-left: 0;
+  border-top-left-radius: 0;
 }
 
 .workbench-shell .main-shell:has(.quote-workbench) {

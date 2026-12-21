@@ -306,13 +306,29 @@ function preserveZaloScroll(change) {
 }
 
 export function renderZaloBubbleTranslations(entries, enabled = true) {
-  const translations = new Map();
-  for (const entry of entries) {
+  const byInId = new Map();
+  const byOutId = new Map();
+  for (const entry of entries || []) {
+    if (!entry || !entry.text) continue;
     const id = entry.externalMsgId || entry.dataId?.split('_').at(-1);
-    if (id && entry.text) translations.set(id, entry.text);
+    if (!id) continue;
+    const isOut = entry.dir === 'out' || (typeof entry.dataId === 'string' && entry.dataId.startsWith('true_'));
+    if (entry.dir === 'out' || isOut) byOutId.set(id, entry.text);
+    else if (entry.dir === 'in' || (typeof entry.dataId === 'string' && entry.dataId.startsWith('false_'))) byInId.set(id, entry.text);
+    else {
+      byInId.set(id, entry.text);
+      byOutId.set(id, entry.text);
+    }
   }
   const peerJid = zaloContext().activeChat?.peerJid;
-  const color = zaloDark() ? '#8ce9b0' : '#15803d';
+  const dark = zaloDark();
+  const color = dark ? '#8ce9b0' : '#15803d';
+  const line = dark ? 'rgba(255,255,255,.28)' : 'rgba(11,20,26,.28)';
+  const cssText = 'display:block;width:100%;box-sizing:border-box;margin-top:5px;padding-top:5px;'
+    + 'background-image:repeating-linear-gradient(to right,' + line + ' 0 8px,transparent 8px 14px);'
+    + 'background-repeat:no-repeat;background-size:100% 1px;background-position:left top;'
+    + 'color:' + color + ';font-size:13px;line-height:1.45;font-weight:400;'
+    + 'white-space:pre-wrap;overflow-wrap:anywhere';
   const outgoing = el => {
     if (el.closest('.me')) return true;
     for (let p = el.parentElement; p && p.id !== 'messageViewContainer'; p = p.parentElement) {
@@ -326,8 +342,9 @@ export function renderZaloBubbleTranslations(entries, enabled = true) {
     if (enabled) {
       for (const el of document.querySelectorAll('#messageViewContainer [data-component="message-text-content"]')) {
         const id = el.querySelector('span[id^="mtc-"]')?.id.slice(4) || (el.id?.startsWith('mtc-') && el.id.slice(4));
-        const text = translations.get(id);
-        if (!text || outgoing(el)) continue;
+        const isOut = outgoing(el);
+        const text = (isOut ? byOutId : byInId).get(id);
+        if (!text) continue;
         let node = el.nextElementSibling;
         if (node?.className !== 'tk-inline-tr') {
           node = document.createElement('div');
@@ -337,18 +354,33 @@ export function renderZaloBubbleTranslations(entries, enabled = true) {
         }
         stale.delete(node);
         node.hidden = false;
-        node.style.cssText = 'display:block;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 "Segoe UI",sans-serif;'
-          + 'border-top:1px dashed currentColor;margin-top:5px;padding-top:4px;color:' + color;
+        node.style.cssText = cssText;
         if (node.dataset.tkId === id && node.dataset.peer === peerJid && node.firstChild?.textContent === text) continue;
         node.dataset.tkId = id;
         node.dataset.peer = peerJid;
         node.textContent = text;
         const retry = document.createElement('button');
         retry.type = 'button';
+        retry.className = 'tk-inline-tr-retry';
         retry.title = '重新翻译';
         retry.setAttribute('aria-label', retry.title);
-        retry.textContent = '↻';
-        retry.style.cssText = 'margin-left:6px;padding:3px;color:inherit;background:none;border:0;cursor:pointer';
+        retry.style.cssText = 'color:inherit;vertical-align:middle;margin-left:4px;padding:4px;cursor:pointer;background:none;border:0';
+        if (typeof document.createElementNS === 'function') {
+          const ns = 'http://www.w3.org/2000/svg';
+          const svg = document.createElementNS(ns, 'svg');
+          svg.setAttribute('width', '12');
+          svg.setAttribute('height', '12');
+          svg.setAttribute('viewBox', '0 0 16 16');
+          const path = document.createElementNS(ns, 'path');
+          path.setAttribute('d', 'M14 7a6 6 0 1 0-1 4M14 2v5H9');
+          path.setAttribute('fill', 'none');
+          path.setAttribute('stroke', 'currentColor');
+          path.setAttribute('stroke-width', '1.6');
+          svg.appendChild(path);
+          retry.appendChild(svg);
+        } else {
+          retry.textContent = '↻';
+        }
         retry.addEventListener('click', event => {
           event.preventDefault();
           event.stopPropagation();

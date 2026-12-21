@@ -152,7 +152,13 @@ test("reminder lifecycle with isolated PostgreSQL and team sessions", async t =>
         assert.match(draft.draftText, /Cảm ơn/);
         assert.doesNotMatch(draft.draftText, /giá|ngày|private|https|\d/);
         assert.equal((await list())[0].draftText, draft.draftText);
-        await ok(action(next, "dismiss"), a, {});
+        await status(409, action(next,"dismiss"), a, { expectedDraftVersion: 0 });
+        await store.pool.query(`UPDATE chat_reply_reminders SET draft_source='bot',draft_text='AI draft',
+          draft_meta='{"zhReference":"中文对照"}',draft_version=draft_version+1 WHERE id=$1`, [next.id]);
+        await status(409, action(next), a, { expectedDraftVersion: 2 });
+        assert.equal((await list())[0].draftText, "AI draft");
+        assert.equal((await list())[0].draftZhReference, "中文对照");
+        await ok(action(next, "dismiss"), a, { expectedDraftVersion: 2 });
         assert.equal((await record(next)).status, "dismissed");
         await status(409, action(next), a, {});
       });

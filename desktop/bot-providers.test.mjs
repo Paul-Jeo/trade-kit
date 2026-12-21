@@ -301,6 +301,35 @@ test('isolated Codex OAuth login, contained JSONL turn, real usage and account d
   assert.equal(account(state, provider).accounts.filter(x => x.loggedIn).length, 1);
 });
 
+test('agy 1.6.1 consumes long stdin and streams step_update before resolving result or ERROR', async t => {
+  const { runner, root, events } = fixture(t, {
+    resolveProviderCli: async () => ({ file: process.execPath, args: [join(root, 'agy.cjs')], version: '1.6.1' }),
+    probe: async (_, args) => args[0] === 'models' ? 'orchestrator\tOrchestrator' : 'remaining 90%',
+  });
+  writeFileSync(join(root, 'agy.cjs'), `
+    const prompt = require('fs').readFileSync(0, 'utf8');
+    if (process.argv.includes('-p') || process.argv.slice(2,6).join(' ') !== '--input-format text --output-format stream-json'
+      || prompt.length < 36000) process.exit(2);
+    const send = event => console.log(JSON.stringify(event));
+    send({event:'init', conversation_id:'conversation-1'});
+    send({event:'step_update',step_update:{step_type:'thinking',text_delta:'private'}});
+    send({event:'step_update',step_update:{step_type:'agent_response',text_delta:'答'}});
+    send({event:'step_update',step_update:{step_type:'agent_response',text_delta:'复',usage:{input_tokens:10,output_tokens:2}}});
+    send({event:'result',result:prompt.includes('ERROR') ? {status:'ERROR',error:'model unsupported'} :
+      {status:'SUCCESS',response:'答复完成',usage:{input_tokens:23,output_tokens:4,cache_read_tokens:15}}});
+  `);
+  const updates = [];
+  events.on('botChatEvent', event => { if (event.kind === 'status' && event.text) updates.push(event.text); });
+  const input = { ...chat, provider: 'antigravity', prompt: '长'.repeat(36000) };
+  const result = await runner.startBotChatTurn(input);
+  assert.equal(result.text, '答复完成', result.error);
+  assert.equal(result.codexThreadId, 'conversation-1');
+  assert.deepEqual(updates, ['答', '答复', '答复完成']);
+  assert.equal(result.usage.cachedInputTokens, 15);
+  assert.equal(result.usage.inputTokens, 23);
+  assert.match((await runner.startBotChatTurn({ ...input, prompt: input.prompt + 'ERROR' })).error, /模型不可用/);
+});
+
 test('contained Claude, agy and CodeBuddy turns parse stream-json or plain replies', async t => {
   const { runner, root } = fixture(t, {
     resolveProviderCli: async provider => ({ file: process.execPath, args: [join(root, 'fake.cjs'), provider], version: 'test' }),
@@ -354,7 +383,8 @@ test('WorkBuddy and Kimi CLI pass >35K prompts via stdin without ENAMETOOLONG an
   assert.match(overflow.error, /内容过长/);
   const { runner: corruptRunner, root: corruptRoot } = fixture(t);
   writeFileSync(join(corruptRunner.account.dir, 'providers.json'), JSON.stringify({ autoSwitchEnabled: false, providers: { deepseek: { accounts: 'broken' } } }));
-  const reloaded = new CodexRunner({ root: corruptRoot, identity, storage: corruptRunner.account.storage, send: () => {} });
+  const reloaded = new CodexRunner({ root: corruptRoot, homeDir: corruptRoot, identity, storage: corruptRunner.account.storage,
+    resolveProviderCli: async () => null, send: () => {} });
   const state = await reloaded.getProviderAccounts();
   assert.equal(state.available, false);
   assert.match(state.error, /损坏/);
@@ -389,8 +419,11 @@ test('preload matches all locked runner methods, scheduler methods, and provider
   runInNewContext(preload, { process: { isMainFrame: false }, require });
   assert.equal(bridge, undefined);
   runInNewContext(preload, { process: { isMainFrame: true }, require });
-  const scheduler = ['bindServerDevice', 'savePolicyWithDevice', 'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused'];
-  const events = ['onStatus', 'onSchedulerStatus', 'onProgress', 'onProviderAccounts', 'onCodexAccounts', 'onBotChatEvent'];
+  const scheduler = [
+    'bindServerDevice', 'savePolicyWithDevice', 'saveGrantsWithDevice', 'saveTakeoverWithDevice',
+    'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused', 'runBotTidyUpNow',
+  ];
+  const events = ['onStatus', 'onSchedulerStatus', 'onProgress', 'onProviderAccounts', 'onCodexAccounts', 'onBotChatEvent', 'onBotNotificationClick'];
   assert.deepEqual(Object.keys(bridge.bot).sort(), [...BOT_RUNNER_IPC_METHODS, ...scheduler, ...events, 'getPathForFile'].sort());
   for (const method of [...BOT_RUNNER_IPC_METHODS, ...scheduler]) {
     assert.equal(typeof (scheduler.includes(method) ? BotScheduler : CodexRunner).prototype[method], 'function');
@@ -590,10 +623,10 @@ test('CRM continuations use new operation IDs, honor quota and stop after four b
         queued = 'run' + created.length;
         return {run: {id: queued}};
       }
-      if (path === '/claim') {
+      if (path === '/dispatch/claim') {
         const runId = queued;
         queued = null;
-        return runId && {runId, slotKey: mode === 'restarted' ? 'manual/crm-batch:id' : 'manual/id', kind: 'crm_daily', trigger: mode === 'scheduled' ? 'scheduled' : 'manual', stepSeq: 0};
+        return runId && {track: 'legacy', lease: {runId, slotKey: mode === 'restarted' ? 'manual/crm-batch:id' : 'manual/id', kind: 'crm_daily', trigger: mode === 'scheduled' ? 'scheduled' : 'manual', stepSeq: 0}};
       }
       if (path.endsWith('/extract-context')) return body.expectedStep ? null : {status: 'ready', stepSeq: 1, jobId: 'j'};
       if (path === '/me') {
@@ -614,4 +647,89 @@ test('CRM continuations use new operation IDs, honor quota and stop after four b
     if (mode === 'manual') assert.ok(created.every(c => c.automationId === 'auto' && c.autoSyncUnbound === false));
     scheduler.dispose();
   }
+});
+
+test('structured antigravity probe is cached within TTL and BotScheduler supports batch CRM + cancelActiveRun', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'trade-kit-batch-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const scriptPath = join(root, 'mock-agy.mjs');
+  writeFileSync(scriptPath, `
+    const args = process.argv.slice(2);
+    if (args[0] === '--version') { console.log('1.6.1'); process.exit(0); }
+    if (args[0] === 'usage') { console.log('Remaining: 95%'); process.exit(0); }
+    console.log(JSON.stringify({ type: 'result', structured_output: {
+      tagSuggestions: [],
+      profileHints: { needs: null, cityPort: null, cycle: null, nextAction: null, nextFollowup: null },
+      stageHint: null, followupDraft: null, tierHint: null, customerNameHint: null,
+    }}));
+  `);
+  const cli = { file: process.execPath, args: [scriptPath], version: '1.6.1' };
+  let usageCalls = 0;
+  const runner = new CodexRunner({
+    root, identity, storage, generation: 1, send() {}, homeDir: root,
+    resolveProviderCli: async p => (p === 'antigravity' ? cli : null),
+    probe: async (_c, args) => {
+      if (args[0] === 'usage') { usageCalls++; return 'Remaining: 95%'; }
+      return '1.6.1';
+    },
+  });
+  t.after(() => runner.dispose());
+  const crmSchema = join(import.meta.dirname, 'bot-crm-schema.json');
+  const controller = new AbortController();
+  const task = { input: 'test', outputSchema: crmSchema, profile: { agent: 'antigravity', model: 'gemini-helium' } };
+  const first = await runner.providers.structured('antigravity', task, controller.signal);
+  const second = await runner.providers.structured('antigravity', task, controller.signal);
+  assert.ok(first && second);
+  assert.equal(usageCalls, 1);
+
+  // Batch extraction + fallback + cancelActiveRun on BotScheduler
+  const committed = [];
+  const cancelled = [];
+  const fakeRunner = {
+    account: { serverDeviceId: 'dev-1', effort: 'medium', serverProof: () => ({'X-Bot-Device-Id': 'dev-1'}), save() {} },
+    busy: false,
+    async runCrmBatchExtraction({items}) {
+      // Return only item 1, forcing item 2 to fall back to single-thread extraction
+      return new Map([[items[0].jobId, { ok: 'batch-1' }]]);
+    },
+    async runCrmExtraction({payload}) {
+      return { ok: 'single-' + payload.tag };
+    },
+  };
+  let batchServed = false;
+  const scheduler = new BotScheduler({ runner: fakeRunner, origin: identity.origin, send() {}, verify: async () => {} });
+  t.after(() => scheduler.dispose());
+  scheduler.request = async (path, body) => {
+    if (path === '/dispatch/claim') return batchServed ? null : { track: 'legacy', lease: { runId: 'run-batch', kind: 'crm_daily', trigger: 'manual', stepSeq: 0 } };
+    if (path === '/workspace') return { bots: [{ id: 'b1', presetKind: 'crm' }] };
+    if (path.endsWith('/extract-context-batch')) {
+      if (batchServed) return { status: 'done' };
+      batchServed = true;
+      return {
+        status: 'ready', stepSeq: 1, completedCount: 0, remainingCount: 2, totalCount: 2, schemaVersion: 'crm-local-v2',
+        items: [
+          { jobId: 'job-1', operationId: 'op:0', contextDigest: 'd1', payload: { tag: '1' } },
+          { jobId: 'job-2', operationId: 'op:1', contextDigest: 'd2', payload: { tag: '2' } },
+        ],
+      };
+    }
+    if (path.endsWith('/extract-commit')) {
+      committed.push({ path, result: body.result });
+      return { ok: true };
+    }
+    if (path.endsWith('/cancel')) {
+      cancelled.push(path);
+      return { state: 'cancelled' };
+    }
+    return {};
+  };
+  await scheduler.tick();
+  assert.deepEqual(committed, [
+    { path: '/runs/run-batch/jobs/job-1/extract-commit', result: { ok: 'batch-1' } },
+    { path: '/runs/run-batch/jobs/job-2/extract-commit', result: { ok: 'single-2' } },
+  ]);
+  const cancelRes = scheduler.cancelActiveRun('run-batch');
+  assert.equal(cancelRes.ok, true);
+  assert.equal(cancelRes.cancelled, true);
+  assert.deepEqual(cancelled, ['/runs/run-batch/cancel']);
 });

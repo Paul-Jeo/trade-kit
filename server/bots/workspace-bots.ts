@@ -12,9 +12,10 @@ import type {
 } from "../../src/bot-types.ts";
 import { isBotProviderId, normalizeBotEffortLevel, normalizeBotPermissionMode } from "../../src/bot-desktop-bridge.ts";
 import { ApiError } from "../api-error.ts";
-import { policy, savePolicy } from "./scheduler.ts";
-import { store, workspaceId } from "../store.ts";
-import { bad, fields, missing, number, operation, uuid, type Actor } from "./validation.ts";
+import { armTask, cancelTasks, owned, ownerKey, policy, prove, savePolicy } from "./scheduler.ts";
+import { BOT_MAX_APPROVED_ACCOUNTS, DEFAULT_BOT_CORE_GRANTS, DEFAULT_BOT_NOTIFICATIONS, DEFAULT_BOT_PERMISSION_MODE, DEFAULT_BOT_SKILL_IDS, type BotCoreGrants } from "../../src/bot-types.ts";
+import { hash, store, workspaceId } from "../store.ts";
+import { bad, conflict, forbidden, fields, missing, number, operation, operationUuid, uuid, type Actor } from "./validation.ts";
 
 const AVATARS = new Set<BotAvatarKey>(["robot", "sparkle", "briefcase", "chat", "file", "globe"]);
 const EFFORTS = new Set(["low", "medium", "high"]);
@@ -44,6 +45,98 @@ export async function ensureBotWorkspaceTables() {
   await store.migrate();
 }
 
+export async function ownedBot(c: PoolClient, a: Actor, id: string, lock = true) {
+  const row = (await c.query(`SELECT * FROM bot_profiles WHERE ${owned} AND id=$3 ${lock ? "FOR UPDATE" : ""}`,
+    [...ownerKey(a), uuid(id)])).rows[0];
+  if (!row) forbidden();
+  return mapBot(row);
+}
+
+async function automationBot(c: PoolClient, a: Actor, id: string) {
+  const row = (await c.query(`SELECT bot_id FROM bot_automations WHERE ${owned} AND id=$3`, [...ownerKey(a), id])).rows[0];
+  if (!row) missing();
+  return ownedBot(c, a, row.bot_id);
+}
+
+export class DocumentConflict extends ApiError {
+  currentDocRevision: number;
+  currentBody: string;
+  constructor(bot: BotProfile, kind: "memory" | "soul") {
+    super(409, "文档已更新，请核对后再保存");
+    this.currentDocRevision = bot.docRevision!;
+    this.currentBody = bot[kind];
+  }
+}
+
+export async function patchDocument(c: PoolClient, a: Actor, botId: string, input: unknown) {
+  fields(input, ["expectedDocRevision","kind","opId","body","reason"]);
+  const { kind } = input;
+  if (kind !== "memory" && kind !== "soul") bad();
+  const revision = number(input.expectedDocRevision);
+  const op = operationUuid(input.opId);
+  const body = cleanLongText(input.body, 12000);
+  const reason = input.reason === undefined ? "" : cleanLongText(input.reason, 400);
+  const digest = hash({ kind, revision, body, reason });
+  const bot = await ownedBot(c, a, botId);
+  const key = [...ownerKey(a), botId, kind];
+  const old = (await c.query(`SELECT request_hash,result_revision FROM bot_doc_history
+    WHERE ${owned} AND bot_id=$3 AND kind=$4 AND op_id=$5`, [...key, op])).rows[0];
+  if (old) {
+    if (old.request_hash !== digest) conflict();
+    return { bot, docRevision: Number(old.result_revision), deduplicated: true };
+  }
+  if (bot.docRevision !== revision) throw new DocumentConflict(bot, kind);
+  if (bot[kind] === body) return { bot, docRevision: revision };
+  await c.query(`INSERT INTO bot_doc_history(workspace_id,owner_member_id,bot_id,kind,revision,body,reason,op_id,request_hash,result_revision)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [...key, revision, bot[kind], reason, op, digest, revision + 1]);
+  const updated = await c.query(`UPDATE bot_profiles SET ${kind}=$4,doc_revision=doc_revision+1,profile_version=profile_version+1,
+    updated_at=now() WHERE ${owned} AND id=$3 AND doc_revision=$5 RETURNING *`, [...ownerKey(a), botId, body, revision]);
+  if (!updated.rowCount) conflict();
+  await c.query(`DELETE FROM bot_doc_history WHERE ${owned} AND bot_id=$3 AND kind=$4 AND
+    (changed_at<now()-interval '90 days' OR revision IN (SELECT revision FROM bot_doc_history
+    WHERE ${owned} AND bot_id=$3 AND kind=$4 ORDER BY revision DESC OFFSET 20))`, key);
+  return { bot: mapBot(updated.rows[0]), docRevision: revision + 1 };
+}
+
+export async function documentHistory(c: PoolClient, a: Actor, botId: string, kind: string | null) {
+  if (kind !== "memory" && kind !== "soul") bad();
+  await ownedBot(c, a, botId, false);
+  return { entries: (await c.query(`SELECT revision::float8,kind,body,reason,changed_at AS "changedAt",op_id AS "opId"
+    FROM bot_doc_history WHERE ${owned} AND bot_id=$3 AND kind=$4 AND changed_at>=now()-interval '90 days'
+    ORDER BY revision DESC LIMIT 20`, [...ownerKey(a), botId, kind])).rows };
+}
+
+export async function saveGrants(c: PoolClient, a: Actor, id: string, input: unknown) {
+  fields(input, ["expectedScopeVersion","coreGrants"]);
+  const g = input.coreGrants;
+  fields(g, ["enabled","modules","accountIds","companyIds","allowAllCustomers","allowProposals"]);
+  const m = g.modules;
+  fields(m, ["chat","crm","orders","products","kb"]);
+  if (!Array.isArray(g.accountIds) || g.accountIds.length > BOT_MAX_APPROVED_ACCOUNTS ||
+    !Array.isArray(g.companyIds) || g.companyIds.length > 64 || Buffer.byteLength(JSON.stringify(g)) > 7800) bad();
+  const grants: BotCoreGrants = { enabled: flag(g.enabled), allowAllCustomers: flag(g.allowAllCustomers),
+    allowProposals: flag(g.allowProposals), accountIds: g.accountIds.map(uuid), companyIds: g.companyIds.map(v => cleanText(v,128,true)),
+    modules: { chat: flag(m.chat), crm: flag(m.crm), orders: flag(m.orders), products: flag(m.products), kb: flag(m.kb) } };
+  if (new Set(grants.companyIds).size !== grants.companyIds.length || new Set(grants.accountIds).size !== grants.accountIds.length) bad();
+  const accounts = (await c.query(`SELECT id,acl_epoch FROM wa_accounts WHERE workspace_id=$1 AND member_id=$2
+    AND id=ANY($3) AND status='active' ORDER BY id FOR SHARE`, [...ownerKey(a), grants.accountIds])).rows;
+  const p = await policy(c, a);
+  const bot = await ownedBot(c, a, id);
+  if (number(input.expectedScopeVersion) !== bot.scopeVersion) conflict();
+  const old = bot.coreGrants ?? DEFAULT_BOT_CORE_GRANTS;
+  const expands = grants.enabled && (!old.enabled || grants.allowAllCustomers && !old.allowAllCustomers ||
+    grants.allowProposals && !old.allowProposals || grants.accountIds.some(v => !old.accountIds.includes(v)) ||
+    grants.companyIds.some(v => !old.companyIds.includes(v)) ||
+    (["chat","crm","orders","products","kb"] as const).some(k => grants.modules[k] && !old.modules[k]));
+  if (expands) prove(p, a);
+  if (grants.enabled && (accounts.length !== grants.accountIds.length || accounts.some(row => !p.approvedAccounts.some(
+    v => v.accountId === row.id && String(v.aclEpoch) === row.acl_epoch)))) forbidden();
+  const result = await c.query(`UPDATE bot_profiles SET core_grants=$4,scope_version=scope_version+1,
+    profile_version=profile_version+1,updated_at=now() WHERE ${owned} AND id=$3 RETURNING *`, [...ownerKey(a), id, grants]);
+  await cancelTasks(c, a, id);
+  return { bot: mapBot(result.rows[0]), scopeVersion: Number(result.rows[0].scope_version) };
+}
+
 function flag(value: unknown) {
   return typeof value === "boolean" ? value : bad();
 }
@@ -54,19 +147,32 @@ function profileSettings(data: Record<string, unknown>) {
   if (data.effort !== undefined) result.effort = data.effort === null ? null : normalizeBotEffortLevel(data.effort) ?? bad();
   if (data.thinkingEnabled !== undefined) result.thinkingEnabled = flag(data.thinkingEnabled);
   if (data.autoSyncUnbound !== undefined) result.autoSyncUnbound = flag(data.autoSyncUnbound);
+  if (data.enabledSkillIds !== undefined) {
+    if (!Array.isArray(data.enabledSkillIds) || data.enabledSkillIds.length > 64) bad();
+    result.enabledSkillIds = data.enabledSkillIds.map(id => cleanText(id, 128, true));
+  }
+  if (data.workspacePath !== undefined) result.workspacePath = data.workspacePath === null ? null : cleanLongText(data.workspacePath, 512);
   const { lookAround, tidyUp, notifications } = data;
   if (lookAround !== undefined) {
-    fields(lookAround, ["on", "every", "weekdaysOnly", "focus"]);
+    fields(lookAround, ["on", "every", "weekdaysOnly", "focus", "activeFrom", "activeTo", "timeZone"]);
     const { every } = lookAround;
-    if (every !== "2h" && every !== "4h" && every !== "daily") bad();
+    if (every !== "10m" && every !== "15m" && every !== "30m" && every !== "2h" && every !== "4h" && every !== "daily") bad();
     result.lookAround = { on: flag(lookAround.on), every, weekdaysOnly: flag(lookAround.weekdaysOnly),
       focus: cleanText(lookAround.focus, 4000) };
+    if (lookAround.activeFrom !== undefined) result.lookAround.activeFrom = cleanLocalTime(lookAround.activeFrom);
+    if (lookAround.activeTo !== undefined) result.lookAround.activeTo = cleanLocalTime(lookAround.activeTo);
+    if (lookAround.timeZone !== undefined) {
+      const timeZone = cleanText(lookAround.timeZone, 80, true);
+      try { new Intl.DateTimeFormat("en", { timeZone }); } catch { bad(); }
+      result.lookAround.timeZone = timeZone;
+    }
   }
   if (tidyUp !== undefined) {
-    fields(tidyUp, ["on", "every", "at"]);
+    fields(tidyUp, ["on", "every", "at", "autoApplyLowRisk"]);
     const { every } = tidyUp;
     if (every !== "night" && every !== "weekly") bad();
     result.tidyUp = { on: flag(tidyUp.on), every, at: cleanLocalTime(tidyUp.at) };
+    if (tidyUp.autoApplyLowRisk !== undefined) result.tidyUp.autoApplyLowRisk = flag(tidyUp.autoApplyLowRisk);
   }
   if (notifications !== undefined) {
     fields(notifications, ["muted", "onFinish", "onNeedYou"]);
@@ -85,7 +191,7 @@ function attachmentMeta(raw: unknown): BotChatAttachmentMeta[] {
   });
 }
 
-function mapBot(row: any): BotProfile {
+export function mapBot(row: any): BotProfile {
   return {
     id: row.id,
     name: row.name,
@@ -93,6 +199,15 @@ function mapBot(row: any): BotProfile {
     avatar: AVATARS.has(row.avatar) ? row.avatar : "robot",
     presetKind: row.preset_kind === "crm" ? "crm" : "custom",
     ...row.settings_json,
+    permissionMode: normalizeBotPermissionMode(row.settings_json?.permissionMode) ?? DEFAULT_BOT_PERMISSION_MODE,
+    enabledSkillIds: Array.isArray(row.settings_json?.enabledSkillIds)
+      ? row.settings_json.enabledSkillIds
+      : [...DEFAULT_BOT_SKILL_IDS],
+    notifications: { ...DEFAULT_BOT_NOTIFICATIONS, ...row.settings_json?.notifications },
+    docRevision: Number(row.doc_revision),
+    profileVersion: Number(row.profile_version),
+    scopeVersion: Number(row.scope_version),
+    coreGrants: { ...DEFAULT_BOT_CORE_GRANTS, ...row.core_grants },
     agent: isBotProviderId(row.agent) ? row.agent : "codex",
     model: row.model ?? "",
     reasoningEffort: EFFORTS.has(row.reasoning_effort) ? row.reasoning_effort : "medium",
@@ -143,7 +258,10 @@ function mapAutomation(row: any, nextDueAt: string | null = row.next_due_at?.toI
     name: row.name,
     prompt: row.prompt ?? "",
     kind: row.kind === "crm_daily" ? "crm_daily" : "custom_prompt",
-    scheduleKind: row.schedule_kind === "manual" ? "manual" : "daily",
+    scheduleKind: row.schedule_kind,
+    intervalMinutes: row.interval_minutes,
+    configVersion: Number(row.config_version),
+    runIfChanged: row.run_if_changed,
     localTime: row.local_time || "12:00",
     enabled: Boolean(row.enabled),
     ...(row.kind === "crm_daily" ? { nextDueAt } : {}),
@@ -230,9 +348,13 @@ export async function getBotWorkspace(c: PoolClient, a: Actor): Promise<BotWorks
     [workspaceId, a.owner],
   );
   const autosRes = await c.query(
-    `SELECT b.*, p.next_due_at, (SELECT id FROM bot_runs r WHERE r.workspace_id=b.workspace_id AND r.owner_member_id=b.owner_member_id
+    `SELECT b.*, p.next_due_at, CASE WHEN b.kind='custom_prompt' THEN
+       (SELECT id FROM bot_task_runs r WHERE r.workspace_id=b.workspace_id AND r.owner_member_id=b.owner_member_id
+        AND r.bot_id=b.bot_id AND r.kind='custom_prompt' AND r.source_id=b.id AND r.state IN ('waiting_device','leased','retry_wait')
+        ORDER BY (r.state='leased') DESC,scheduled_at LIMIT 1)
+       ELSE (SELECT id FROM bot_runs r WHERE r.workspace_id=b.workspace_id AND r.owner_member_id=b.owner_member_id
        AND r.kind='crm_daily' AND r.state IN ('waiting_device','leased','retry_wait') AND r.automation_id=b.id
-       ORDER BY (r.state='leased') DESC, scheduled_at LIMIT 1) active_run_id
+       ORDER BY (r.state='leased') DESC, scheduled_at LIMIT 1) END active_run_id
      FROM bot_automations b LEFT JOIN bot_policies p ON p.workspace_id=b.workspace_id
        AND p.owner_member_id=b.owner_member_id AND p.kind=b.kind
      WHERE b.workspace_id=$1 AND b.owner_member_id=$2 ORDER BY b.created_at ASC, b.id ASC`,
@@ -253,7 +375,9 @@ export async function createBotProfile(c: PoolClient, a: Actor, body: unknown): 
   const avatar: BotAvatarKey = typeof data.avatar === "string" && AVATARS.has(data.avatar as BotAvatarKey)
     ? (data.avatar as BotAvatarKey)
     : "robot";
-  const soul = data.soul !== undefined ? cleanLongText(data.soul, 8000) : "";
+  await policy(c, a);
+  const soul = data.soul !== undefined ? cleanLongText(data.soul, 12000) : "";
+  const memory = data.memory === undefined ? "" : cleanLongText(data.memory, 12000);
   const presetKind = data.presetKind === "crm" ? "crm" : "custom";
   const capabilities = presetKind === "crm"
     ? { crmSync: true, orderPrefill: true }
@@ -268,9 +392,9 @@ export async function createBotProfile(c: PoolClient, a: Actor, body: unknown): 
   const botId = randomUUID();
   const chatId = randomUUID();
   const botRes = await c.query(
-    `INSERT INTO bot_profiles(id,workspace_id,owner_member_id,name,description,avatar,preset_kind,soul,capabilities)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-    [botId, workspaceId, a.owner, name, description, avatar, presetKind, soul, JSON.stringify(capabilities)],
+    `INSERT INTO bot_profiles(id,workspace_id,owner_member_id,name,description,avatar,preset_kind,soul,capabilities,memory)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+    [botId, workspaceId, a.owner, name, description, avatar, presetKind, soul, JSON.stringify(capabilities), memory],
   );
   const chatRes = await c.query(
     `INSERT INTO bot_chats(id,workspace_id,owner_member_id,bot_id,title,is_home)
@@ -290,6 +414,7 @@ export async function updateBotProfile(c: PoolClient, a: Actor, botIdRaw: string
   const botId = uuid(botIdRaw);
   if (!body || typeof body !== "object" || Array.isArray(body)) bad();
   const data = body as Record<string, unknown>;
+  await policy(c, a);
   const cur = await c.query(
     `SELECT * FROM bot_profiles WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3 FOR UPDATE`,
     [workspaceId, a.owner, botId],
@@ -312,6 +437,8 @@ export async function updateBotProfile(c: PoolClient, a: Actor, botIdRaw: string
     : prev.paused;
   const soul = data.soul !== undefined ? cleanLongText(data.soul, 12000) : prev.soul;
   const memory = data.memory !== undefined ? cleanLongText(data.memory, 12000) : prev.memory;
+  if (soul !== prev.soul || memory !== prev.memory) throw new ApiError(428, "请通过文档版本入口保存职责和记忆");
+  if (data.expectedProfileVersion !== undefined && number(data.expectedProfileVersion) !== Number(prev.profile_version)) conflict();
   const enabledMcps = data.enabledMcpIds !== undefined
     ? (Array.isArray(data.enabledMcpIds) && data.enabledMcpIds.length <= 64 && data.enabledMcpIds.every(v => typeof v === "string" && v.length <= 128)
       ? data.enabledMcpIds
@@ -329,7 +456,7 @@ export async function updateBotProfile(c: PoolClient, a: Actor, botIdRaw: string
   const updated = await c.query(
     `UPDATE bot_profiles
      SET name=$4,description=$5,avatar=$6,model=$7,reasoning_effort=$8,paused=$9,soul=$10,memory=$11,
-         enabled_mcps=$12,capabilities=$13,agent=$14,settings_json=settings_json || $15::jsonb,updated_at=now()
+         enabled_mcps=$12,capabilities=$13,agent=$14,settings_json=settings_json || $15::jsonb,profile_version=profile_version+1,updated_at=now()
      WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3 RETURNING *`,
     [
       workspaceId, a.owner, botId,
@@ -337,11 +464,21 @@ export async function updateBotProfile(c: PoolClient, a: Actor, botIdRaw: string
       JSON.stringify(enabledMcps), JSON.stringify(capabilities), agent, JSON.stringify(profileSettings(data)),
     ],
   );
-  return mapBot(updated.rows[0]);
+  const bot = mapBot(updated.rows[0]);
+  if (paused || prev.agent !== agent || prev.model !== model) await cancelTasks(c, a, botId);
+  for (const [key, kind] of [["lookAround","look_around"],["tidyUp","tidy_up"]] as const) {
+    if (data[key] !== undefined || paused !== prev.paused) {
+      await armTask(c, a, bot, kind, botId, bot.profileVersion!, !paused && !!bot[key]?.on);
+    }
+  }
+  return bot;
 }
 
 export async function deleteBotProfile(c: PoolClient, a: Actor, botIdRaw: string): Promise<{ ok: true }> {
   const botId = uuid(botIdRaw);
+  await c.query(`UPDATE wa_accounts SET takeover_bot_id=NULL,takeover_mode='off',takeover_version=takeover_version+1,
+    takeover_policy='{}' WHERE workspace_id=$1 AND member_id=$2 AND takeover_bot_id=$3`, [...ownerKey(a), botId]);
+  await policy(c, a);
   const res = await c.query(
     `DELETE FROM bot_profiles WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3`,
     [workspaceId, a.owner, botId],
@@ -500,6 +637,49 @@ export async function appendBotChatMessage(
   return { message: mapMessage(msgRes.rows[0]), chat: mapChat(chatRes.rows[0]) };
 }
 
+export async function rewindBotChatMessages(
+  c: PoolClient,
+  a: Actor,
+  chatIdRaw: string,
+  body: unknown,
+): Promise<{ chat: BotChatThread; messages: BotChatMessage[]; deletedCount: number }> {
+  const chatId = uuid(chatIdRaw);
+  fields(body, ["messageId", "inclusive"]);
+  const messageId = uuid(body.messageId);
+  const inclusive = body.inclusive === undefined ? true : flag(body.inclusive);
+  const cur = await c.query(
+    `SELECT * FROM bot_chats WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3 FOR UPDATE`,
+    [workspaceId, a.owner, chatId],
+  );
+  if (!cur.rowCount) missing();
+  const target = (await c.query<{ created_at: Date; id: string }>(
+    `SELECT created_at, id FROM bot_chat_messages WHERE workspace_id=$1 AND owner_member_id=$2 AND chat_id=$3 AND id=$4`,
+    [workspaceId, a.owner, chatId, messageId],
+  )).rows[0];
+  if (!target) missing();
+  const op = inclusive ? ">=" : ">";
+  const deleted = await c.query(
+    `DELETE FROM bot_chat_messages WHERE workspace_id=$1 AND owner_member_id=$2 AND chat_id=$3
+     AND (created_at, id) ${op} ($4, $5)`,
+    [workspaceId, a.owner, chatId, target.created_at, target.id],
+  );
+  const remaining = await c.query(
+    `SELECT * FROM bot_chat_messages WHERE workspace_id=$1 AND owner_member_id=$2 AND chat_id=$3
+     ORDER BY created_at DESC, id DESC LIMIT 200`,
+    [workspaceId, a.owner, chatId],
+  );
+  const messages = remaining.rows.reverse().map(mapMessage);
+  const last = messages.at(-1);
+  const preview = last ? last.content.replace(/\s+/g, " ").trim().slice(0, 120) : "";
+  const lastAt = last ? last.createdAt : null;
+  const chatRes = await c.query(
+    `UPDATE bot_chats SET codex_thread_id=NULL,last_message_preview=$4,last_message_at=$5,updated_at=now()
+     WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3 RETURNING *`,
+    [workspaceId, a.owner, chatId, preview, lastAt],
+  );
+  return { chat: mapChat(chatRes.rows[0]), messages, deletedCount: deleted.rowCount ?? 0 };
+}
+
 async function disableOrphanedCrmSchedule(c: PoolClient, a: Actor) {
   const active = await c.query(
     `SELECT 1 FROM bot_automations WHERE workspace_id=$1 AND owner_member_id=$2 AND kind='crm_daily' AND schedule_kind='daily' AND enabled=true LIMIT 1`,
@@ -513,11 +693,13 @@ async function disableOrphanedCrmSchedule(c: PoolClient, a: Actor) {
 }
 
 async function automationSchedule(c: PoolClient, a: Actor, data: Record<string, unknown>,
-  current: Awaited<ReturnType<typeof policy>> | undefined, previous?: { schedule_kind: string; local_time: string; enabled: boolean }) {
-  const scheduleKind = data.scheduleKind ?? (current ? previous?.schedule_kind ?? "daily" : "manual");
-  if (scheduleKind !== "daily" && scheduleKind !== "manual") bad();
-  if (!current && scheduleKind === "daily")
-    throw new ApiError(400, "自定义指令暂不支持每日定时，请使用手动触发");
+  current: Awaited<ReturnType<typeof policy>> | undefined, previous?: { schedule_kind: string; local_time: string; enabled: boolean; interval_minutes: number; run_if_changed: boolean }) {
+  const scheduleKind = data.scheduleKind ?? previous?.schedule_kind ?? (current ? "daily" : "manual");
+  if (scheduleKind !== "daily" && scheduleKind !== "manual" && (current || scheduleKind !== "interval")) bad();
+  if (scheduleKind !== "interval" && data.intervalMinutes != null) bad();
+  const intervalMinutes = scheduleKind === "interval"
+    ? number(data.intervalMinutes === undefined ? previous?.interval_minutes : data.intervalMinutes, 10, 1440) : null;
+  const runIfChanged = data.runIfChanged === undefined ? previous?.run_if_changed ?? true : flag(data.runIfChanged);
   const time = data.localTime === undefined ? data.dailyTime : data.localTime;
   const localTime = time === undefined ? current?.localTime ?? previous?.local_time ?? "12:00" : cleanLocalTime(time);
   const rawEnabled = data.enabled === undefined ? (previous?.enabled ?? current?.enabled ?? false) : flag(data.enabled);
@@ -527,31 +709,30 @@ async function automationSchedule(c: PoolClient, a: Actor, data: Record<string, 
     const saved = await savePolicy(c, a, { enabled, localTime, desktopConfirmed: data.desktopConfirmed === true });
     nextDueAt = saved.nextDueAt;
   }
-  return { scheduleKind, localTime, enabled, nextDueAt };
+  return { scheduleKind, localTime, enabled, nextDueAt, intervalMinutes, runIfChanged };
 }
 
 export async function createBotAutomation(c: PoolClient, a: Actor, botIdRaw: string, body: unknown): Promise<BotAutomation> {
   const botId = uuid(botIdRaw);
-  const exists = await c.query(
-    `SELECT 1 FROM bot_profiles WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3`,
-    [workspaceId, a.owner, botId],
-  );
-  if (!exists.rowCount) missing();
+  await policy(c, a);
+  const bot = await ownedBot(c, a, botId);
   if (!body || typeof body !== "object" || Array.isArray(body)) bad();
   const data = body as Record<string, unknown>;
   const name = cleanText(data.name, 80, true);
   const prompt = data.prompt !== undefined ? cleanLongText(data.prompt, 4000) : "";
   const kind = (data.kind ?? data.actionKind) === "crm_daily" ? "crm_daily" : "custom_prompt";
   const current = kind === "crm_daily" ? await policy(c, a) : undefined;
-  const { scheduleKind, localTime, enabled, nextDueAt } = await automationSchedule(c, a, data, current);
+  const { scheduleKind, localTime, enabled, nextDueAt, intervalMinutes, runIfChanged } = await automationSchedule(c, a, data, current);
 
   const autoId = randomUUID();
   const res = await c.query(
-    `INSERT INTO bot_automations(id,workspace_id,owner_member_id,bot_id,name,prompt,kind,schedule_kind,local_time,enabled)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
-    [autoId, workspaceId, a.owner, botId, name, prompt, kind, scheduleKind, localTime, enabled],
+    `INSERT INTO bot_automations(id,workspace_id,owner_member_id,bot_id,name,prompt,kind,schedule_kind,local_time,enabled,interval_minutes,run_if_changed)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+    [autoId, workspaceId, a.owner, botId, name, prompt, kind, scheduleKind, localTime, enabled, intervalMinutes, runIfChanged],
   );
-  return mapAutomation(res.rows[0], nextDueAt);
+  const automation = mapAutomation(res.rows[0], nextDueAt);
+  if (!current) await armTask(c, a, bot, "custom_prompt", autoId, 1, enabled && scheduleKind !== "manual", automation);
+  return automation;
 }
 
 export async function updateBotAutomation(c: PoolClient, a: Actor, autoIdRaw: string, body: unknown): Promise<BotAutomation> {
@@ -559,6 +740,7 @@ export async function updateBotAutomation(c: PoolClient, a: Actor, autoIdRaw: st
   if (!body || typeof body !== "object" || Array.isArray(body)) bad();
   const data = body as Record<string, unknown>;
   const current = await policy(c, a);
+  const bot = await automationBot(c, a, autoId);
   const cur = await c.query(
     `SELECT * FROM bot_automations WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3 FOR UPDATE`,
     [workspaceId, a.owner, autoId],
@@ -567,30 +749,41 @@ export async function updateBotAutomation(c: PoolClient, a: Actor, autoIdRaw: st
   const prev = cur.rows[0];
   const name = data.name !== undefined ? cleanText(data.name, 80, true) : prev.name;
   const prompt = data.prompt !== undefined ? cleanLongText(data.prompt, 4000) : prev.prompt;
-  const { scheduleKind, localTime, enabled, nextDueAt } = await automationSchedule(
+  const { scheduleKind, localTime, enabled, nextDueAt, intervalMinutes, runIfChanged } = await automationSchedule(
     c, a, data, prev.kind === "crm_daily" ? current : undefined, prev);
   const lastStatus = prev.kind === "custom_prompt" && data.lastStatus !== undefined
     ? cleanText(data.lastStatus, 120) : prev.last_status;
   const touchLastRun = prev.kind === "custom_prompt" && data.markRun === true;
 
+  if (data.expectedConfigVersion !== undefined && number(data.expectedConfigVersion) !== Number(prev.config_version)) conflict();
+  const changed = name !== prev.name || prompt !== prev.prompt || scheduleKind !== prev.schedule_kind ||
+    localTime !== prev.local_time || enabled !== prev.enabled || intervalMinutes !== prev.interval_minutes || runIfChanged !== prev.run_if_changed;
   const updated = await c.query(
     `UPDATE bot_automations
-     SET name=$4,prompt=$5,schedule_kind=$6,local_time=$7,enabled=$8,
+     SET name=$4,prompt=$5,schedule_kind=$6,local_time=$7,enabled=$8,interval_minutes=$11,run_if_changed=$12,config_version=config_version+$13,
          last_status=CASE WHEN kind='custom_prompt' THEN $9 ELSE last_status END,
          last_run_at=CASE WHEN $10 THEN now() ELSE last_run_at END,updated_at=now()
      WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3 RETURNING *`,
-    [workspaceId, a.owner, autoId, name, prompt, scheduleKind, localTime, enabled, lastStatus, touchLastRun],
+    [workspaceId, a.owner, autoId, name, prompt, scheduleKind, localTime, enabled, lastStatus, touchLastRun, intervalMinutes, runIfChanged, Number(changed)],
   );
-  return mapAutomation(updated.rows[0], nextDueAt);
+  const automation = mapAutomation(updated.rows[0], nextDueAt);
+  if (changed && prev.kind === "custom_prompt") await armTask(c, a, bot, "custom_prompt", autoId,
+    automation.configVersion!, enabled && scheduleKind !== "manual", automation);
+  return automation;
 }
 
 export async function deleteBotAutomation(c: PoolClient, a: Actor, autoIdRaw: string): Promise<{ ok: true }> {
   const autoId = uuid(autoIdRaw);
+  await policy(c, a);
+  const bot = await automationBot(c, a, autoId);
   const res = await c.query<{ kind: string }>(
     `DELETE FROM bot_automations WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3 RETURNING kind`,
     [workspaceId, a.owner, autoId],
   );
   if (!res.rowCount) missing();
+  await c.query(`DELETE FROM bot_task_state WHERE ${owned} AND bot_id=$3 AND kind='custom_prompt' AND source_id=$4`,
+    [...ownerKey(a), bot.id, autoId]);
+  await cancelTasks(c, a, bot.id, "custom_prompt", autoId);
   if (res.rows[0]?.kind === "crm_daily") {
     await disableOrphanedCrmSchedule(c, a);
   }
@@ -651,13 +844,18 @@ export async function syncAutomationCards(c: PoolClient, a: Actor) {
     else if (r.state === "retry_wait") result = "整理暂时中断，等待设备自动重试…";
     else if (skipped) result = stats?.totalThreads === 0
       ? "授权账号下有消息的单聊为 0 条，请检查账号授权和聊天同步进度。"
-      : scanned + (r.skipped_count ? "没有可提炼的新消息，请检查消息内容或附件授权。" : "暂无新增待整理内容。");
+      : scanned + (r.skipped_count ? "没有可提炼的新消息，请检查消息内容或附件授权。" : "全部已是最新状态，暂无新增待整理消息。");
     else if (finished) result = (stats
       ? `本次共扫描 ${stats.totalThreads} 条单聊（自动新建 ${stats.createdCustomers} 位客户档案、匹配关联 ${stats.matchedCustomers} 位已有客户），`
-      : "") + `完成 ${r.completed_count} 条对话提炼，请查看右侧「事项」核对标签与商机建议。`;
+      : "") + `完成 ${r.completed_count} 条对话提炼` + (r.remaining_count > 0
+      ? `，剩余 ${r.remaining_count} 条将自动继续整理。`
+      : "，请查看右侧「需要你」核对标签与商机建议。");
     else if (r.state === "needs_review") result = scanned + `完成 ${r.completed_count} 条提炼，部分任务未能完成，请核对额度与运行记录。`;
     else if (r.state === "cancelled") result = "本次整理已取消。";
     else result = "本次整理未能完成，请检查设备和账号授权后重试。";
+    if (r.terminal_reason && !/^[a-z_]+$/.test(r.terminal_reason) && !finished && !skipped) {
+      result = (running ? "等待设备重试。" : "本次整理未能完成。") + r.terminal_reason;
+    }
     const note: BotAutomationResultNote = {
       automationId: r.automation_id, automationName: r.automation_name, botName: r.bot_name, runId: r.id,
       trigger: r.trigger === "scheduled" ? "schedule" : "manual",
