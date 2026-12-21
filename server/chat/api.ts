@@ -219,10 +219,22 @@ export const chatApi = defineApi("chat-api", () => async (req, res, next) => {
       if (kind !== "opened" && kind !== "typing" && kind !== "focused" && kind !== "manual_send") invalid();
       return reply(200, await chat.humanActivity(user, uuid(activity[1]), kind));
     }
+    const handover = path.match(/^\/reminders\/([^/]+)\/handover$/);
+    if (method === "POST" && handover) {
+      checkWrite(req);
+      const input = await readJson(req, 1024, "请求过大", { empty: true });
+      if (!record(input) || Object.keys(input).some(k => k !== "expectedDraftVersion" && k !== "expectedActivityEpoch")) invalid();
+      const expectedVersion = integer(input.expectedDraftVersion, 1, 2147483647);
+      const expectedEpoch = input.expectedActivityEpoch === undefined ? undefined : integer(input.expectedActivityEpoch, 0, 2147483647);
+      return reply(200, { reminder: await chat.handoverReminderDraft(user, uuid(handover[1]), expectedVersion, expectedEpoch) });
+    }
     const reminder = path.match(/^\/reminders\/([^/]+)\/(draft|dismiss)$/);
     if (method === "POST" && reminder) {
       checkWrite(req);
-      return reply(200, { reminder: await chat.reminderAction(user, uuid(reminder[1]), reminder[2] === "draft") });
+      const input = await readJson(req, 1024, "请求过大", { empty: true });
+      if (!record(input) || Object.keys(input).some(k => k !== "expectedDraftVersion")) invalid();
+      const expected = input.expectedDraftVersion === undefined ? undefined : integer(input.expectedDraftVersion, 0, 2147483647);
+      return reply(200, { reminder: await chat.reminderAction(user, uuid(reminder[1]), reminder[2] === "draft", expected) });
     }
     if (method === "POST" && path === "/sync") {
       return reply(200, await chat.sync(user, payload(await json(req, 2 * 1024 * 1024, "同步内容超过 2MiB"))));

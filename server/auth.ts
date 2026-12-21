@@ -102,6 +102,8 @@ const businessData = `
   OR EXISTS(SELECT 1 FROM chat_ai_suggestions s WHERE s.workspace_id=m.workspace_id AND s.member_id=m.id)
   OR EXISTS(SELECT 1 FROM crm_extraction_jobs j WHERE j.workspace_id=m.workspace_id AND (j.owner_member_id=m.id OR j.actor_id=m.id::text))
   OR EXISTS(SELECT 1 FROM bot_runs r WHERE r.workspace_id=m.workspace_id AND r.owner_member_id=m.id)
+  OR EXISTS(SELECT 1 FROM bot_decisions d WHERE d.workspace_id=m.workspace_id AND d.owner_member_id=m.id)
+  OR EXISTS(SELECT 1 FROM bot_task_runs t WHERE t.workspace_id=m.workspace_id AND t.owner_member_id=m.id)
   OR EXISTS(SELECT 1 FROM bot_profiles b WHERE b.workspace_id=m.workspace_id AND b.owner_member_id=m.id)
   OR EXISTS(SELECT 1 FROM bot_chats h WHERE h.workspace_id=m.workspace_id AND h.owner_member_id=m.id)
   OR EXISTS(SELECT 1 FROM bot_chat_messages x WHERE x.workspace_id=m.workspace_id AND x.owner_member_id=m.id)
@@ -335,7 +337,7 @@ export function authMiddleware(): Connect.NextHandleFunction {
             return { ok: true, mode: "deleted" as const, transferredAccounts: 0 };
           }
           const transferred = await c.query(
-            "UPDATE wa_accounts SET status='disabled', member_id=$3, acl_epoch=acl_epoch+1, updated_at=now() WHERE workspace_id=$1 AND member_id=$2",
+            "UPDATE wa_accounts SET status='disabled', member_id=$3, takeover_mode='off', takeover_bot_id=NULL, takeover_policy='{}', takeover_version=takeover_version+1, acl_epoch=acl_epoch+1, updated_at=now() WHERE workspace_id=$1 AND member_id=$2",
             [workspaceId, target.id, user.id],
           );
           await c.query(
@@ -343,13 +345,19 @@ export function authMiddleware(): Connect.NextHandleFunction {
             [workspaceId, target.id],
           );
           await c.query(
-            "UPDATE bot_automations SET enabled=false, updated_at=now() WHERE workspace_id=$1 AND owner_member_id=$2",
+            "UPDATE bot_profiles SET paused=true, scope_version=scope_version+1, profile_version=profile_version+1, updated_at=now() WHERE workspace_id=$1 AND owner_member_id=$2",
             [workspaceId, target.id],
           );
           await c.query(
-            "UPDATE bot_profiles SET paused=true, updated_at=now() WHERE workspace_id=$1 AND owner_member_id=$2",
+            "UPDATE bot_automations SET enabled=false, updated_at=now() WHERE workspace_id=$1 AND owner_member_id=$2",
             [workspaceId, target.id],
           );
+          const key = [workspaceId, target.id];
+          await c.query("UPDATE bot_task_state SET armed_version=NULL,next_due_at=NULL WHERE workspace_id=$1 AND owner_member_id=$2", key);
+          await c.query(`UPDATE bot_task_runs SET state='cancelled',lease_hash=NULL,lease_until=NULL,finished_at=now()
+            WHERE workspace_id=$1 AND owner_member_id=$2 AND state IN ('waiting_device','retry_wait','leased')`, key);
+          await c.query(`UPDATE bot_decisions SET state='cancelled',version=version+1,decided_at=now()
+            WHERE workspace_id=$1 AND owner_member_id=$2 AND state='pending'`, key);
           const disabledName = `${target.name}#disabled-${target.id.slice(0, 6)}`;
           const scrambled = await encodePassword(randomBytes(32).toString("hex"));
           await c.query(

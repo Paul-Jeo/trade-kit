@@ -641,4 +641,125 @@ DO $$ BEGIN
  END IF;
 END $$;
 
+ALTER TABLE bot_profiles
+ ADD COLUMN IF NOT EXISTS doc_revision bigint NOT NULL DEFAULT 1,
+ ADD COLUMN IF NOT EXISTS profile_version bigint NOT NULL DEFAULT 1,
+ ADD COLUMN IF NOT EXISTS core_grants jsonb NOT NULL DEFAULT '{}' CHECK(octet_length(core_grants::text)<=8192),
+ ADD COLUMN IF NOT EXISTS scope_version bigint NOT NULL DEFAULT 1;
+ALTER TABLE bot_automations
+ ADD COLUMN IF NOT EXISTS interval_minutes smallint,
+ ADD COLUMN IF NOT EXISTS config_version bigint NOT NULL DEFAULT 1,
+ ADD COLUMN IF NOT EXISTS run_if_changed boolean NOT NULL DEFAULT true;
+DO $$
+DECLARE old_check text;
+BEGIN
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='bot_profiles'::regclass AND conname='bot_profiles_owned') THEN
+  ALTER TABLE bot_profiles ADD CONSTRAINT bot_profiles_owned UNIQUE(workspace_id,owner_member_id,id);
+ END IF;
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='bot_automations'::regclass AND conname='bot_schedule_v2') THEN
+  FOR old_check IN SELECT conname FROM pg_constraint WHERE conrelid='bot_automations'::regclass AND contype='c'
+   AND conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid='bot_automations'::regclass AND attname='schedule_kind')]
+   AND pg_get_constraintdef(oid) LIKE '%daily%' AND pg_get_constraintdef(oid) LIKE '%manual%'
+  LOOP
+   EXECUTE format('ALTER TABLE bot_automations DROP CONSTRAINT %I',old_check);
+  END LOOP;
+  ALTER TABLE bot_automations ADD CONSTRAINT bot_schedule_v2 CHECK(
+   (schedule_kind IN ('manual','daily') AND interval_minutes IS NULL) OR
+   (schedule_kind='interval' AND kind='custom_prompt' AND interval_minutes IS NOT NULL AND interval_minutes BETWEEN 10 AND 1440));
+ END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS bot_doc_history (
+ workspace_id text NOT NULL, owner_member_id uuid NOT NULL, bot_id uuid NOT NULL,
+ revision bigint NOT NULL, kind text NOT NULL CHECK(kind IN ('soul','memory')), body text NOT NULL,
+ changed_at timestamptz NOT NULL DEFAULT now(), reason text NOT NULL DEFAULT '', op_id uuid NOT NULL,
+ request_hash text NOT NULL DEFAULT '', result_revision bigint NOT NULL DEFAULT 1,
+ PRIMARY KEY(workspace_id,owner_member_id,bot_id,revision,kind),
+ UNIQUE(workspace_id,owner_member_id,bot_id,op_id,kind),
+ FOREIGN KEY(workspace_id,owner_member_id,bot_id) REFERENCES bot_profiles(workspace_id,owner_member_id,id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS bot_decisions (
+ workspace_id text NOT NULL, owner_member_id uuid NOT NULL, bot_id uuid NOT NULL, id uuid NOT NULL,
+ kind text NOT NULL CHECK(kind IN ('crm_propose','memory_tidy','orders_prefill_request','decision_propose')),
+ op_id uuid NOT NULL, run_ref text NOT NULL DEFAULT '', semantic_key text NOT NULL DEFAULT '', request_hash text NOT NULL DEFAULT '',
+ source_versions jsonb NOT NULL DEFAULT '{}' CHECK(octet_length(source_versions::text)<=4096),
+ payload jsonb NOT NULL DEFAULT '{}', reason text NOT NULL DEFAULT '',
+ state text NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','applied','rejected','superseded','expired','cancelled')),
+ version bigint NOT NULL DEFAULT 1, created_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL,
+ decided_at timestamptz, decided_by uuid, receipt_ref text, resolution_op_id uuid,
+ PRIMARY KEY(workspace_id,owner_member_id,id), UNIQUE(workspace_id,owner_member_id,op_id),
+ UNIQUE(workspace_id,owner_member_id,resolution_op_id), UNIQUE(workspace_id,owner_member_id,bot_id,run_ref,semantic_key),
+ FOREIGN KEY(workspace_id,owner_member_id,bot_id) REFERENCES bot_profiles(workspace_id,owner_member_id,id) ON DELETE CASCADE
+);
+DO $$
+DECLARE old_check text;
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='bot_decisions'::regclass AND conname='bot_decisions_payload_v2') THEN
+  FOR old_check IN SELECT conname FROM pg_constraint WHERE conrelid='bot_decisions'::regclass AND contype='c'
+   AND pg_get_constraintdef(oid) LIKE '%octet_length(payload::text)%'
+  LOOP
+   EXECUTE format('ALTER TABLE bot_decisions DROP CONSTRAINT %I',old_check);
+  END LOOP;
+  ALTER TABLE bot_decisions ADD CONSTRAINT bot_decisions_payload_v2
+   CHECK(octet_length(payload::text) <= CASE WHEN kind = 'memory_tidy' THEN 40960 ELSE 16384 END);
+ END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS bot_decisions_pending ON bot_decisions(workspace_id,owner_member_id,created_at DESC,id) WHERE state='pending';
+CREATE INDEX IF NOT EXISTS bot_decisions_expiring ON bot_decisions(expires_at,id) WHERE state='pending';
+
+CREATE TABLE IF NOT EXISTS bot_task_state (
+ workspace_id text NOT NULL, owner_member_id uuid NOT NULL, bot_id uuid NOT NULL,
+ kind text NOT NULL CHECK(kind IN ('look_around','tidy_up','custom_prompt')), source_id uuid NOT NULL,
+ armed_version bigint, config_version bigint NOT NULL, next_due_at timestamptz, last_checked_at timestamptz,
+ last_slot text, cursor jsonb NOT NULL DEFAULT '{}' CHECK(octet_length(cursor::text)<=4096), updated_at timestamptz NOT NULL DEFAULT now(),
+ CHECK(kind='custom_prompt' OR source_id=bot_id),
+ PRIMARY KEY(workspace_id,owner_member_id,bot_id,kind,source_id),
+ FOREIGN KEY(workspace_id,owner_member_id,bot_id) REFERENCES bot_profiles(workspace_id,owner_member_id,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS bot_task_due ON bot_task_state(workspace_id,owner_member_id,next_due_at,bot_id,source_id) WHERE next_due_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS bot_task_runs (
+ workspace_id text NOT NULL, owner_member_id uuid NOT NULL, bot_id uuid NOT NULL, id uuid NOT NULL,
+ kind text NOT NULL CHECK(kind IN ('look_around','tidy_up','custom_prompt','reply_draft')), source_id uuid NOT NULL,
+ slot_key text NOT NULL, trigger text NOT NULL CHECK(trigger IN ('scheduled','manual','event')),
+ config_version bigint NOT NULL, policy_version integer NOT NULL, scope_version bigint NOT NULL, doc_revision bigint NOT NULL,
+ state text NOT NULL CHECK(state IN ('waiting_device','leased','retry_wait','completed','skipped_no_change','needs_review','failed','cancelled','expired')),
+ scheduled_at timestamptz NOT NULL, cutoff_at timestamptz, next_attempt_at timestamptz,
+ generation bigint NOT NULL DEFAULT 0, device_id uuid, session_binding text, lease_hash text, lease_until timestamptz,
+ attempts smallint NOT NULL DEFAULT 0, started_at timestamptz, input_digest text,
+ receipt jsonb CHECK(octet_length(receipt::text)<=4096), finished_at timestamptz,
+ PRIMARY KEY(workspace_id,owner_member_id,id), UNIQUE(workspace_id,owner_member_id,bot_id,kind,source_id,slot_key),
+ FOREIGN KEY(workspace_id,owner_member_id,bot_id) REFERENCES bot_profiles(workspace_id,owner_member_id,id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS bot_task_one_lease ON bot_task_runs(workspace_id,owner_member_id) WHERE state='leased';
+CREATE INDEX IF NOT EXISTS bot_task_queue ON bot_task_runs(workspace_id,owner_member_id,next_attempt_at,scheduled_at,id) WHERE state IN ('waiting_device','retry_wait');
+CREATE INDEX IF NOT EXISTS bot_task_lease ON bot_task_runs(lease_until) WHERE state='leased';
+CREATE INDEX IF NOT EXISTS bot_task_finished ON bot_task_runs(finished_at) WHERE finished_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS bot_task_seen (
+ workspace_id text NOT NULL, owner_member_id uuid NOT NULL, bot_id uuid NOT NULL, kind text NOT NULL, source_id uuid NOT NULL,
+ entity_kind text NOT NULL, entity_id text NOT NULL, seen_version text NOT NULL, touched_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(workspace_id,owner_member_id,bot_id,kind,source_id,entity_kind,entity_id),
+ FOREIGN KEY(workspace_id,owner_member_id,bot_id,kind,source_id) REFERENCES bot_task_state ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS bot_seen_touched ON bot_task_seen(workspace_id,owner_member_id,touched_at);
+CREATE TABLE IF NOT EXISTS bot_item_marks (
+ workspace_id text NOT NULL, owner_member_id uuid NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+ source_kind text NOT NULL, source_key text NOT NULL, source_version text NOT NULL, read_at timestamptz,
+ notified_at timestamptz, resolution text, receipt_ref text, updated_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(workspace_id,owner_member_id,source_kind,source_key,source_version)
+);
+CREATE INDEX IF NOT EXISTS bot_marks_updated ON bot_item_marks(updated_at);
+
+ALTER TABLE wa_accounts
+ ADD COLUMN IF NOT EXISTS takeover_mode text NOT NULL DEFAULT 'off' CHECK(takeover_mode IN ('off','draft_only','auto_guarded')),
+ ADD COLUMN IF NOT EXISTS takeover_bot_id uuid,
+ ADD COLUMN IF NOT EXISTS takeover_version bigint NOT NULL DEFAULT 1,
+ ADD COLUMN IF NOT EXISTS takeover_policy jsonb NOT NULL DEFAULT '{}' CHECK(octet_length(takeover_policy::text)<=4096);
+ALTER TABLE chat_reply_reminders
+ ADD COLUMN IF NOT EXISTS draft_version bigint NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS draft_meta jsonb NOT NULL DEFAULT '{}' CHECK(octet_length(draft_meta::text)<=4096);
+CREATE INDEX IF NOT EXISTS chat_reply_account_due ON chat_reply_reminders(workspace_id,wa_account_id,due_at,id)
+ WHERE status IN ('pending','due','draft_ready');
+CREATE INDEX IF NOT EXISTS bot_messages_tidy ON bot_chat_messages(workspace_id,owner_member_id,bot_id,created_at,id)
+ WHERE role IN ('user','assistant') AND status='done';
+
 ALTER TABLE members ADD COLUMN IF NOT EXISTS disabled boolean NOT NULL DEFAULT false;

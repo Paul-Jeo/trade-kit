@@ -9,7 +9,7 @@ const inactive = `p.archived_at IS NOT NULL OR (t.customer_id IS NOT NULL AND EX
 const contactable = `p.do_not_contact IS NOT TRUE AND NOT (${inactive})`;
 
 const active = "status IN ('pending','due','draft_ready')";
-const valid = `m.deleted_at IS NULL AND m.msg_type NOT IN ('automated_greeting_message','revoked','broadcast')
+export const valid = `m.deleted_at IS NULL AND m.msg_type NOT IN ('automated_greeting_message','revoked','broadcast')
   AND m.raw_meta->>'broadcast' IS DISTINCT FROM 'true' AND (m.direction='in' OR m.ack IS NULL OR m.ack>=0)`;
 const latest = `SELECT m.id,m.sent_at,m.direction,m.ack FROM chat_messages m
   WHERE m.workspace_id=t.workspace_id AND m.wa_account_id=t.wa_account_id AND m.thread_id=t.id AND ${valid}
@@ -17,6 +17,8 @@ const latest = `SELECT m.id,m.sent_at,m.direction,m.ack FROM chat_messages m
   ORDER BY m.sent_at DESC,m.created_at DESC,m.id DESC LIMIT 1`;
 
 export async function cancelAccount(c: PoolClient, account: string, reason: "policy_disabled" | "account_revoked") {
+  await c.query(`UPDATE wa_accounts SET takeover_mode='off',takeover_bot_id=NULL,takeover_policy='{}',
+    takeover_version=takeover_version+1 WHERE workspace_id=$1 AND id=$2 AND takeover_mode<>'off'`, [workspaceId, account]);
   await c.query(`UPDATE chat_reply_reminders SET status='cancelled',cancel_reason=$3,updated_at=now()
     WHERE workspace_id=$1 AND wa_account_id=$2 AND ${active}`, [workspaceId, account, reason]);
 }
@@ -31,7 +33,7 @@ export async function recordActivity(c: PoolClient, thread: string, kind: ChatAc
 }
 
 // Recheck the archive and CRM under the same visibility rules for polling, sync and draft creation.
-async function refreshReminders(c: PoolClient, owner: string | null, threads: string[] | null, reset: string[] = []) {
+export async function refreshReminders(c: PoolClient, owner: string | null, threads: string[] | null, reset: string[] = []) {
   return c.query<{ thread_id: string; first_inbound_at: string | null }>(`WITH checked AS (
     SELECT r.id, CASE
       WHEN p.do_not_contact THEN 'do_not_contact'
@@ -90,11 +92,12 @@ export async function syncReminders(c: PoolClient, account: string, threads: str
 export async function listReminders(owner: string | null, includePending: boolean) {
   return store.transaction(async c => {
     await refreshReminders(c, owner, null);
-    const { rows } = await c.query<ChatReminder>(`SELECT r.id,r.wa_account_id AS "waAccountId",r.thread_id AS "threadId",
+    const { rows } = await c.query<ChatReminder & { draftMeta: { zhReference?: string } }>(`SELECT r.id,r.wa_account_id AS "waAccountId",r.thread_id AS "threadId",
       CASE WHEN a.wa_jid LIKE 'meta:%' THEN 'meta' WHEN a.wa_jid LIKE 'zalo:%' THEN 'zalo' ELSE 'whatsapp' END AS platform,
       t.peer_jid AS "peerJid",t.peer_name AS "peerName",r.trigger_message_id AS "triggerMessageId",r.status,
       r.first_inbound_at AS "firstInboundAt",r.observed_at AS "observedAt",r.due_at AS "dueAt",
-      r.activity_epoch::float8 AS "activityEpoch",r.draft_text AS "draftText",r.draft_lang AS "draftLang",r.draft_source AS "draftSource"
+      r.activity_epoch::float8 AS "activityEpoch",r.draft_text AS "draftText",r.draft_lang AS "draftLang",r.draft_source AS "draftSource",
+      r.draft_version::float8 AS "draftVersion",r.draft_meta AS "draftMeta"
       FROM chat_reply_reminders r JOIN wa_accounts a ON a.id=r.wa_account_id AND a.workspace_id=r.workspace_id
       JOIN chat_threads t ON t.id=r.thread_id AND t.wa_account_id=a.id AND t.workspace_id=a.workspace_id
       ${customerJoin}
@@ -103,7 +106,7 @@ export async function listReminders(owner: string | null, includePending: boolea
       ORDER BY r.due_at,r.id`, [workspaceId, owner, includePending]);
     const link = /(?:[a-z]+:\/\/|www\.|mailto:|data:|wa\.me\/|t\.me\/)/i;
     return rows.filter(r => !link.test(r.peerJid)).map(r => ({
-      ...r, ...reference(r), peerName: link.test(r.peerName) ? "" : r.peerName,
+      ...r, ...reference(r), ...(r.draftSource === "bot" ? { draftZhReference: r.draftMeta.zhReference ?? "" } : {}), peerName: link.test(r.peerName) ? "" : r.peerName,
     }));
   });
 }
@@ -131,7 +134,7 @@ function reference(r: Pick<ChatReminder, "draftSource" | "draftLang">): Pick<Cha
 }
 
 export async function decideReminder(c: PoolClient, id: string, thread: string, lang: string, actor: string, draft: boolean,
-  expectedEpoch: string) {
+  expectedEpoch: string, expectedDraftVersion?: number) {
   await refreshReminders(c, null, [thread]);
   const code = lang.toLowerCase().split(/[-_]/)[0];
   const language = Object.hasOwn(templates, code) ? code : "en";
@@ -139,11 +142,33 @@ export async function decideReminder(c: PoolClient, id: string, thread: string, 
     { status: "draft_ready" | "dismissed" }>(`UPDATE chat_reply_reminders r SET
       status=CASE WHEN $4 THEN 'draft_ready' ELSE 'dismissed' END,
       draft_text=CASE WHEN $4 THEN $5 ELSE '' END,draft_lang=CASE WHEN $4 THEN $6 ELSE '' END,
-      draft_source=CASE WHEN $4 THEN 'template' ELSE '' END,updated_at=now(),
+      draft_source=CASE WHEN $4 THEN 'template' ELSE '' END,updated_at=now(),draft_version=draft_version+1,draft_meta='{}',
       audit_meta=jsonb_build_object('actor',$7::text,'epoch',r.activity_epoch)
     FROM chat_threads t ${customerJoin} WHERE ${contactable} AND r.id=$1 AND r.workspace_id=$2 AND r.thread_id=$3 AND r.${active}
       AND t.id=r.thread_id AND t.wa_account_id=r.wa_account_id AND r.activity_epoch=t.activity_epoch AND r.activity_epoch=$8
+      AND ($9::bigint IS NULL OR r.draft_version=$9) AND (NOT $4 OR r.draft_source<>'bot')
     RETURNING r.id,r.status,r.draft_text AS "draftText",r.draft_lang AS "draftLang",r.draft_source AS "draftSource",
-      r.activity_epoch::float8 AS "activityEpoch"`, [id, workspaceId, thread, draft, templates[language], language, actor, expectedEpoch]);
+      r.activity_epoch::float8 AS "activityEpoch",r.draft_version::float8 AS "draftVersion"`,
+    [id, workspaceId, thread, draft, templates[language], language, actor, expectedEpoch, expectedDraftVersion]);
   return rows[0] && { ...rows[0], ...reference(rows[0]) };
+}
+
+export async function handoverBotDraft(c: PoolClient, id: string, thread: string, actor: string,
+  expectedEpoch: string, expectedDraftVersion: number) {
+  await refreshReminders(c, null, [thread]);
+  const { rows } = await c.query<Pick<ChatReminder, "id" | "threadId" | "draftText" | "draftLang" | "draftSource" | "activityEpoch" | "draftVersion"> &
+    { draftMeta: { zhReference?: string } }>(`UPDATE chat_reply_reminders r SET
+      audit_meta=COALESCE(r.audit_meta,'{}'::jsonb) || jsonb_build_object('handoverActor',$4::text,'handoverEpoch',r.activity_epoch,'handoverVersion',r.draft_version,'handoverAt',now()),
+      updated_at=now()
+    FROM chat_threads t ${customerJoin} WHERE ${contactable} AND r.id=$1 AND r.workspace_id=$2 AND r.thread_id=$3
+      AND r.status='draft_ready' AND r.draft_source='bot' AND t.id=r.thread_id AND t.wa_account_id=r.wa_account_id
+      AND r.activity_epoch=t.activity_epoch AND r.activity_epoch=$5 AND r.draft_version=$6
+    RETURNING r.id,r.thread_id AS "threadId",r.draft_text AS "draftText",r.draft_lang AS "draftLang",
+      r.draft_source AS "draftSource",r.activity_epoch::float8 AS "activityEpoch",
+      r.draft_version::float8 AS "draftVersion",r.draft_meta AS "draftMeta"`,
+    [id, workspaceId, thread, actor, expectedEpoch, expectedDraftVersion]);
+  const row = rows[0];
+  if (!row) return undefined;
+  const { draftMeta, ...rest } = row;
+  return { ...rest, draftZhReference: draftMeta?.zhReference ?? "" };
 }

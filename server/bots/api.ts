@@ -4,11 +4,17 @@ import { defineApi, jsonReply, readJson } from "../api-plugin.ts";
 import { checkWrite, openAccess, requestUser } from "../auth.ts";
 import { bodyBudget } from "../http/budget.ts";
 import { requestUrl } from "../http/guards.ts";
-import { actor, bad, fields, forbidden, guard, missing, number, operation, patch, prefillFields, uuid } from "./validation.ts";
-import { claim, getRun, policy, prove, register, release, renew, savePolicy, transaction } from "./scheduler.ts";
+import { actor, bad, diagnostic, fields, forbidden, guard, missing, number, operation, patch, prefillFields, uuid } from "./validation.ts";
+import { core } from "./core.ts";
+import { decisions, resolveDecision } from "./decisions.ts";
+import { inbox, markInbox } from "./inbox.ts";
+import { claimTask, taskAction, triggerTask } from "./tasks.ts";
+import { saveTakeover, takeoverAccounts } from "../chat/takeover.ts";
+import { hash } from "../store.ts";
+import { cancelRun, claim, getRun, policy, prove, register, release, renew, savePolicy, transaction } from "./scheduler.ts";
 import { prefillContext, prefillCommit, proposals } from "./prefill.ts";
 import { silentFollowups } from "./silent.ts";
-import { commit, context, createRun, me, onClaim, review, start } from "./store.ts";
+import { commit, context, contextBatch, createRun, me, onClaim, review, start } from "./store.ts";
 import {
   appendBotChatMessage,
   createBotAutomation,
@@ -18,8 +24,13 @@ import {
   deleteBotChat,
   deleteBotProfile,
   ensureBotWorkspaceTables,
+  DocumentConflict,
+  documentHistory,
+  patchDocument,
+  saveGrants,
   getBotWorkspace,
   markAutomationRead,
+  rewindBotChatMessages,
   syncAutomationCards,
   listBotChatMessages,
   updateBotAutomation,
@@ -40,12 +51,21 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
     await ensureBotWorkspaceTables();
     if (req.method === "GET" && path === "/me") return reply(200, await me(a));
     guard();
-    const run = /^\/runs\/([^/]+)(?:\/(renew|release|extract-context|prefill-context|prefill-commit)|\/jobs\/([^/]+)\/(start|extract-commit))?$/.exec(path);
-    const profileMatch = /^\/profiles(?:\/([^/]+)(?:\/(chats|automations))?)?$/.exec(path);
-    const chatMatch = /^\/chats\/([^/]+)(?:\/(messages|mark-automation-read))?$/.exec(path);
+    const run = /^\/runs\/([^/]+)(?:\/(renew|release|cancel|extract-context|extract-context-batch|prefill-context|prefill-commit)|\/jobs\/([^/]+)\/(start|extract-commit))?$/.exec(path);
+    const profileMatch = /^\/profiles(?:\/([^/]+)(?:\/(chats|automations|documents|documents\/history|grants))?)?$/.exec(path);
+    const decision = /^\/decisions\/([^/]+)\/resolve$/.exec(path);
+    const takeover = /^\/takeover\/([^/]+)$/.exec(path);
+    const task = /^\/tasks\/([^/]+)\/(renew|commit|release)$/.exec(path);
+    const corePath = /^\/core\/(open|call|close)$/.exec(path);
+    const chatMatch = /^\/chats\/([^/]+)(?:\/(messages|mark-automation-read|rewind))?$/.exec(path);
     const autoMatch = /^\/automations\/([^/]+)$/.exec(path);
 
     if (req.method === "GET") {
+      if (profileMatch?.[2] === "documents/history") return reply(200, await transaction(a,
+        c => documentHistory(c,a,profileMatch[1],searchParams.get("kind"))));
+      if (path === "/decisions") return reply(200, await transaction(a, c => decisions(c,a,searchParams.get("status") ?? "pending",searchParams.get("botId"))));
+      if (path === "/takeover") return reply(200, await transaction(a, c => takeoverAccounts(c,a)));
+      if (path === "/inbox") return reply(200, await transaction(a, c => inbox(c,a,searchParams)));
       if (path === "/workspace") return reply(200, await transaction(a, c => getBotWorkspace(c, a)));
       if (chatMatch && chatMatch[2] === "messages") {
         return reply(200, await transaction(a, c => listBotChatMessages(c, a, chatMatch[1])));
@@ -71,12 +91,26 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
       || chatMatch
       || autoMatch,
     );
-    const body: unknown = await readJson(req, isLargeBody ? Math.max(BOT_MAX_COMMIT_BODY_BYTES, 131072) :
+    const body: unknown = await readJson(req, corePath ? 18000 : task?.[2] === "commit" ? 65536 : isLargeBody ? Math.max(BOT_MAX_COMMIT_BODY_BYTES, 131072) :
       BOT_MAX_CONTROL_BODY_BYTES, "提交的数据过大", { empty: true, budget: bodyBudget });
+
+    if (takeover && req.method === "PATCH") return reply(200, await transaction(a, c => saveTakeover(c,a,takeover[1],body)));
+    if (req.method === "POST") {
+      if (corePath) return reply(200, await core(a,corePath[1],body));
+      if (decision) {
+        if (!req.headers.origin || a.device) forbidden();
+        return reply(200, await transaction(a, c => resolveDecision(c,a,decision[1],body)));
+      }
+      if (path === "/inbox/mark") return reply(200, await transaction(a, c => markInbox(c,a,body)));
+      if (path === "/tasks/trigger") return reply(200, await transaction(a, c => triggerTask(c,a,body)));
+      if (task) return reply(200, await transaction(a, c => taskAction(c,a,task[1],task[2],body)));
+    }
 
     // Orca-aligned custom Bots, Chats, Messages & Automations CRUD
     if (profileMatch) {
       const [, botId, sub] = profileMatch;
+      if (botId && sub === "documents" && req.method === "PATCH") return reply(200, await transaction(a, c => patchDocument(c,a,botId,body)));
+      if (botId && sub === "grants" && req.method === "PATCH") return reply(200, await transaction(a, c => saveGrants(c,a,botId,body)));
       if (!botId && req.method === "POST") return reply(200, await transaction(a, c => createBotProfile(c, a, body)));
       if (botId && !sub && req.method === "PATCH") return reply(200, await transaction(a, c => updateBotProfile(c, a, botId, body)));
       if (botId && !sub && req.method === "DELETE") return reply(200, await transaction(a, c => deleteBotProfile(c, a, botId)));
@@ -89,6 +123,7 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
       if (!sub && req.method === "PATCH") return reply(200, await transaction(a, c => updateBotChat(c, a, chatId, body)));
       if (!sub && req.method === "DELETE") return reply(200, await transaction(a, c => deleteBotChat(c, a, chatId)));
       if (sub === "mark-automation-read" && req.method === "POST") return reply(200, await transaction(a, c => markAutomationRead(c, a, chatId, body)));
+      if (sub === "rewind" && req.method === "POST") return reply(200, await transaction(a, c => rewindBotChatMessages(c, a, chatId, body)));
       if (sub === "messages" && req.method === "POST") return reply(200, await transaction(a, c => appendBotChatMessage(c, a, chatId, body)));
       missing();
     }
@@ -139,15 +174,25 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
       if (body.autoSyncUnbound !== undefined && typeof body.autoSyncUnbound !== "boolean") bad();
       return reply(200, await transaction(a, c => createRun(c, a, id, thread, undefined, body.autoSyncUnbound === true, automationId)));
     }
-    if (path === "/claim") {
+    if (path === "/claim" || path === "/dispatch/claim") {
       fields(body, ["autoSyncUnbound"]);
       if (body.autoSyncUnbound !== undefined && typeof body.autoSyncUnbound !== "boolean") bad();
+      const dispatch = path === "/dispatch/claim";
       const result = await transaction(a, async c => {
         const lease = await claim(c, a);
-        await onClaim(c, a, lease?.trigger === "scheduled" ? lease.runId : undefined, body.autoSyncUnbound === true);
-        return lease;
+        if (lease) return { track: "legacy", lease } as const;
+        const task = dispatch && await claimTask(c, a);
+        return task ? { track: "task", task } as const :
+          { track: "idle", nextCheckAt: new Date(Date.now()+30000).toISOString() } as const;
       });
-      return reply(result ? 200 : 204, result);
+      if (result.track === "legacy") {
+        const { lease } = result;
+        const holder = { ...a, generation: lease.generation, lease: hash(lease.leaseToken) };
+        await transaction(holder, c => onClaim(c, holder, lease.trigger === "scheduled" ? lease.runId : undefined,
+          body.autoSyncUnbound === true));
+        return reply(200, dispatch ? result : lease);
+      }
+      return dispatch ? reply(200, result) : reply(204, undefined);
     }
     if (!run) missing();
     const id = uuid(run[1]);
@@ -158,12 +203,12 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
       return reply(200, await transaction(a, c => renew(c, a, id)));
     }
     if (run[2] === "release") {
-      fields(body, ["reason"]);
+      fields(body, ["reason","errorDetail"]);
       const { reason } = body;
       if (reason !== "paused" && reason !== "sleeping" && reason !== "cancelled" &&
           reason !== "device_busy" && reason !== "retry_later" && reason !== "completed") bad();
       return reply(200, await transaction(a, async c => {
-        const result = await release(c, a, id, reason);
+        const result = await release(c, a, id, reason, diagnostic(body.errorDetail));
         await syncAutomationCards(c, a);
         return result;
       }));
@@ -177,10 +222,24 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
       if (body.schemaVersion !== BOT_ORDER_PREFILL_SCHEMA_VERSION || typeof body.contextDigest !== "string") bad();
       return reply(200, await prefillCommit(a, id, operation(body.operationId), body.contextDigest, body.result));
     }
+    if (run[2] === "cancel") {
+      fields(body, []);
+      return reply(200, await transaction(a, async c => {
+        const result = await cancelRun(c, a, id);
+        await syncAutomationCards(c, a);
+        return result;
+      }));
+    }
     if (run[2] === "extract-context") {
       fields(body, ["operationId","expectedStep"]);
       const result = await context(a, id, operation(body.operationId), number(body.expectedStep, 0));
       return reply(!result ? 204 : result.status === "preparing" ? 202 : 200, result);
+    }
+    if (run[2] === "extract-context-batch") {
+      fields(body, ["operationId","expectedStep","maxItems"]);
+      const maxItems = body.maxItems === undefined ? 8 : number(body.maxItems, 1, 10);
+      const result = await contextBatch(a, id, operation(body.operationId), number(body.expectedStep, 0), maxItems);
+      return reply(200, result ?? { status: "done" });
     }
     const jobId = uuid(run[3]);
     if (run[4] === "start") {
@@ -191,6 +250,8 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
     if (body.schemaVersion !== BOT_SCHEMA_VERSION || typeof body.contextDigest !== "string") bad();
     return reply(200, await commit(a, id, jobId, operation(body.operationId), body.contextDigest, body.result));
   } catch (error) {
+    if (error instanceof DocumentConflict) return reply(409, { error: error.message,
+      currentDocRevision: error.currentDocRevision, currentBody: error.currentBody });
     const status = error instanceof ApiError ? error.status : 503;
     if (status === 503 || status === 429) res.setHeader("Retry-After", "30");
     reply(status, { error: error instanceof ApiError ? error.message : "整理服务暂不可用，请稍后重试" });

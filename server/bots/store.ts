@@ -76,6 +76,14 @@ const MAX_WORKSPACE_CUSTOMERS = 5000;
 
 const autoNote = "由 CRM 助手从聊天自动建档";
 
+// Customer edits never need order revisions, images, template versions or the full product library.
+async function customerData(c: PoolClient, lock: boolean) {
+  const row = (await c.query<{ data: Data }>(`SELECT jsonb_build_object('version',1,'company',data->'company',
+    'templates','[]'::jsonb,'quotes','[]'::jsonb,'customers',coalesce(data->'customers','[]')) AS data
+    FROM workspace_state WHERE workspace_id=$1 AND data IS NOT NULL ${lock ? "FOR UPDATE" : ""}`, [workspaceId])).rows[0];
+  return row?.data ?? conflict();
+}
+
 async function ensureCards(c: PoolClient, a: Actor, customers: Customer[]) {
   if (!customers.length) return;
   const owner = (await c.query("SELECT name FROM members WHERE workspace_id=$1 AND id=$2", ownerKey(a))).rows[0].name;
@@ -101,6 +109,9 @@ function phoneKeys(raw: unknown): string[] {
 
 export async function syncUnboundDirectThreadsToCrm(c: PoolClient, a: Actor, p: Policy): Promise<BotCrmIntakeStats> {
   const key = [...ownerKey(a), JSON.stringify(p.approvedAccounts)];
+  await c.query(`SELECT w.id FROM wa_accounts w WHERE w.workspace_id=$1 AND w.member_id=$2 AND w.status='active'
+    AND $3::jsonb @> jsonb_build_array(jsonb_build_object('accountId',w.id,'aclEpoch',w.acl_epoch))
+    ORDER BY w.id FOR SHARE`, key);
   const threads = await c.query(`SELECT t.id,t.peer_name,t.peer_phone,t.customer_id,t.dirty_since,
     (w.wa_jid NOT LIKE 'zalo:%' AND w.wa_jid NOT LIKE 'meta:%') is_whatsapp,
     (SELECT coalesce((j.manifest->>'autoApplied')::boolean,false) FROM crm_extraction_watermarks m
@@ -111,13 +122,10 @@ export async function syncUnboundDirectThreadsToCrm(c: PoolClient, a: Actor, p: 
     (EXISTS(SELECT 1 FROM chat_messages cm WHERE cm.workspace_id=t.workspace_id AND cm.thread_id=t.id AND btrim(cm.body_text)<>'')
       OR ($5::boolean AND EXISTS(SELECT 1 FROM chat_messages cm JOIN chat_media md ON md.message_id=cm.id AND md.workspace_id=cm.workspace_id
         WHERE cm.workspace_id=t.workspace_id AND cm.thread_id=t.id AND md.status='uploaded'))) has_extractable
-    ${intakeScope} ORDER BY w.id,t.id FOR SHARE OF w FOR UPDATE OF t`, [...key, BOT_LOCAL_EXTRACTOR_VERSION, p.attachmentMode === "authorized"]);
+    ${intakeScope} ORDER BY t.id FOR UPDATE OF t`, [...key, BOT_LOCAL_EXTRACTOR_VERSION, p.attachmentMode === "authorized"]);
   const stats = { totalThreads: threads.rows.length, matchedCustomers: 0, createdCustomers: 0 };
   if (!stats.totalThreads) return stats;
-  const state = (await c.query<{ data: Data | null }>("SELECT data FROM workspace_state WHERE workspace_id=$1 FOR UPDATE",
-    [workspaceId])).rows[0];
-  if (!state?.data) conflict();
-  const data = state.data;
+  const data = await customerData(c, true);
   const customers: (Customer & { whatsapp?: string })[] = [...(data.customers ?? [])];
   const active = new Map<string, Customer>();
   const cards = new Set<string>();
@@ -145,15 +153,15 @@ export async function syncUnboundDirectThreadsToCrm(c: PoolClient, a: Actor, p: 
       if (!t.dirty_since && t.has_extractable && (t.auto_applied == null || automatic && !t.auto_applied)) dirty.push(t.id);
       continue;
     }
-    if (!t.is_whatsapp) continue;
-    const keys = phoneKeys(t.peer_phone);
+    const keys = t.is_whatsapp ? phoneKeys(t.peer_phone) : [];
     let id = keys.map(k => byPhone.get(k)).find((matched): matched is string => Boolean(matched));
     if (id) {
       stats.matchedCustomers++;
       bindings.push({ id: t.id, customer: id });
       continue;
     }
-    const candidateName = (String(t.peer_name ?? "").trim() || String(t.peer_phone ?? "").trim()).slice(0, 120);
+    const rawName = String(t.peer_name ?? "").trim();
+    const candidateName = (rawName || (t.is_whatsapp ? String(t.peer_phone ?? "").trim() : "")).slice(0, 120);
     const sameName = candidateName ? findSameName(customers, candidateName) : undefined;
     if (sameName) {
       if (!sameName.disabled) {
@@ -162,9 +170,13 @@ export async function syncUnboundDirectThreadsToCrm(c: PoolClient, a: Actor, p: 
       }
       continue;
     }
-    // Never auto-create duplicate cards when peer_phone is absent or customer table hit the workspace cap.
-    if (!keys.length || !candidateName || customers.length >= MAX_WORKSPACE_CUSTOMERS) continue;
-    const rawPhone = String(t.peer_phone ?? "").trim().slice(0, 80);
+    // WhatsApp requires a normalized phone key (avoids nameless @lid duplicates);
+    // Meta/Zalo require a real customer display name (not raw platform JID) and extractable content.
+    const canCreate = t.is_whatsapp
+      ? keys.length > 0 && Boolean(candidateName)
+      : Boolean(rawName) && !/^(?:meta|zalo):/i.test(rawName) && Boolean(t.has_extractable);
+    if (!canCreate || customers.length >= MAX_WORKSPACE_CUSTOMERS) continue;
+    const rawPhone = t.is_whatsapp ? String(t.peer_phone ?? "").trim().slice(0, 80) : "";
     const customer = createCustomer({ name: candidateName,
       address: "", contact: "", phone: rawPhone, registration: "", email: "", note: autoNote });
     id = customer.id;
@@ -209,18 +221,23 @@ async function linkScheduledRuns(c: PoolClient, a: Actor) {
 }
 
 export async function onClaim(c: PoolClient, a: Actor, scheduledId: string | undefined, autoSync: boolean) {
-  await linkScheduledRuns(c, a);
   if (scheduledId) {
     const key = [...ownerKey(a), scheduledId];
-    const row = (await c.query(`SELECT automation_id FROM bot_runs WHERE ${owned} AND id=$3 AND intake_stats IS NULL`, key)).rows[0];
+    const row = (await c.query(`SELECT coalesce(automation_id,(SELECT id FROM bot_automations WHERE ${owned} AND kind='crm_daily'
+      ORDER BY enabled DESC,(schedule_kind='daily') DESC,created_at,id LIMIT 1)) automation_id FROM bot_runs
+      WHERE ${owned} AND id=$3 AND intake_stats IS NULL`, key)).rows[0];
     if (row) {
       const automation = (await c.query(`SELECT p.settings_json FROM bot_automations b JOIN bot_profiles p ON p.id=b.bot_id
         WHERE b.workspace_id=$1 AND b.owner_member_id=$2 AND b.id=$3`, [...ownerKey(a), row.automation_id])).rows[0];
       const autoSyncUnbound = autoSync && !!automation && automation.settings_json.autoSyncUnbound !== false;
       const stats = await scan(c, a, await policy(c, a, false), autoSyncUnbound);
-      await c.query(`UPDATE bot_runs SET intake_stats=$4 WHERE ${owned} AND id=$3`, [...key, { ...stats, autoSyncUnbound }]);
+      await leased(c, a, scheduledId);
+      if (!(await c.query(`UPDATE bot_runs SET intake_stats=$4 WHERE ${owned} AND id=$3 AND intake_stats IS NULL`,
+        [...key, { ...stats, autoSyncUnbound }])).rowCount) conflict();
     }
   }
+  await policy(c, a);
+  await linkScheduledRuns(c, a);
   await syncAutomationCards(c, a);
 }
 
@@ -229,17 +246,20 @@ export async function createRun(c: PoolClient, a: Actor, operationId: string, th
   const kind = companyId ? "order_prefill" : "crm_daily";
   const prechecked = threadId && !autoSyncUnbound ? await localSnapshot(c, a.owner, threadId) : undefined;
   if (companyId && prechecked) await prefillCurrency(c, companyId, prechecked.customerId);
-  const p = await policy(c, a);
-  await expirePrefills(c, a);
+  const p = await policy(c, a, !autoSyncUnbound);
+  if (autoSyncUnbound) await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+    [JSON.stringify(["bot", ...ownerKey(a), operationId])]);
   if (!p.approvedAccounts.length || prechecked && !authorized(p, prechecked)) forbidden();
   if (a.device) prove(p, a);
   const slot = "manual/" + operationId;
   const requestHash = hash({ threadId, kind, companyId, ...(autoSyncUnbound ? { autoSyncUnbound } : {}), ...(automationId ? { automationId } : {}) });
   const old = (await c.query(`SELECT id,request_hash,intake_stats-'autoSyncUnbound' AS intake_stats FROM bot_runs WHERE ${owned} AND slot_key=$3`, [...ownerKey(a), slot])).rows[0];
   if (old && old.request_hash !== requestHash) conflict();
-  const automation = !companyId && !old ? await crmAutomation(c, a, automationId) : undefined;
   const stats = !old && !companyId ? await scan(c, a, p, autoSyncUnbound, threadId) : old?.intake_stats;
   if (threadId && autoSyncUnbound && !authorized(p, await localSnapshot(c, a.owner, threadId))) forbidden();
+  if (autoSyncUnbound && (await policy(c, a)).version !== p.version) conflict();
+  await expirePrefills(c, a);
+  const automation = !companyId && !old ? await crmAutomation(c, a, automationId) : undefined;
   const intake = autoSyncUnbound ? { intakeStats: stats } : {};
   if (old) return { run: await getRun(c, a, old.id), deduplicated: true, ...intake };
   const id = randomUUID();
@@ -465,6 +485,176 @@ export async function context(a: Actor, id: string, op: string, step: number): P
   finally { clearTimeout(timer); }
 }
 
+const BATCH_MAX_BYTES = 64000;
+
+async function reserveBatch(c: PoolClient, a: Actor, id: string, operationId: string, expectedStep: number, maxItems: number) {
+  const key = [...ownerKey(a), id];
+  const before = (await c.query(`SELECT kind,step_seq,last_step_receipt,target_thread_id,completed_count,skipped_count,terminal_reason FROM bot_runs WHERE ${owned} AND id=$3`, key)).rows[0];
+  if (!before || before.kind !== "crm_daily") missing();
+  const requestHash = hash({ id, expectedStep, generation: a.generation, batch: true, maxItems });
+  if (before.step_seq !== expectedStep) {
+    const last = before.last_step_receipt;
+    if (last?.operationId !== operationId || last.requestHash !== requestHash) conflict();
+    if (last.done) {
+      await leased(c, a, id, true);
+      return { done: true as const };
+    }
+    conflict();
+  }
+  const available = await candidates(c, a, id);
+  const { run, p } = await leased(c, a, id);
+  if (run.step_seq !== expectedStep || run.last_step_receipt?.operationId === operationId) conflict();
+  if ((await c.query(`SELECT 1 FROM crm_extraction_jobs WHERE workspace_id=$1 AND actor_id=$2::uuid::text
+    AND (operation_id=$4 OR (run_id=$3 AND ${active}))`, [...key, operationId])).rowCount) conflict();
+  const stepSeq = expectedStep + 1;
+  let handled = Number(before.completed_count) + Number(before.skipped_count);
+  let skippedInCall = 0;
+  let terminalReason = before.terminal_reason || "";
+  let totalBytes = 0;
+  const reserved: Array<{ jobId: string; operationId: string; s: LocalSnapshot }> = [];
+  const cap = Math.max(1, Math.min(maxItems, 10));
+
+  for (const row of available) {
+    if (reserved.length >= cap) break;
+    if (terminalReason === "quota_exhausted" || handled >= BOT_MAX_BATCH_CANDIDATES) break;
+    if (before.target_thread_id && handled > 0) break;
+    const source = await business(c, a, row.id, !before.target_thread_id);
+    const { s, customerActive } = source;
+    if (!customerActive) {
+      await c.query("UPDATE chat_threads SET retry_at=clock_timestamp()+interval '10 minutes' WHERE workspace_id=$1 AND id=$2",
+        [workspaceId, s.threadId]);
+      skippedInCall++;
+      handled++;
+      terminalReason = "scope_changed";
+      continue;
+    }
+    if (!authorized(p, s)) continue;
+    const watermark = await c.query(`SELECT 1 FROM crm_extraction_watermarks w JOIN crm_extraction_jobs j
+      ON j.workspace_id=w.workspace_id AND j.id=w.last_job_id AND j.status='completed' AND j.owner_member_id=$2
+      WHERE w.workspace_id=$1 AND w.wa_account_id=$3 AND w.thread_id=$4 AND w.extractor_version=$5
+      AND w.content_digest=$6 AND w.binding_generation=$7 AND j.binding_epoch=$8 AND j.acl_epoch=$9
+      AND (NOT $11 OR j.manifest->>'autoApplied'='true')
+      AND (j.manifest->>'attachments'='true' OR NOT $10)`, [...ownerKey(a), s.accountId, s.threadId,
+      BOT_LOCAL_EXTRACTOR_VERSION, s.contentDigest, s.bindingGeneration, s.bindingEpoch, s.aclEpoch,
+      p.attachmentMode === "authorized" && s.media.length > 0, source.customer?.note === autoNote]);
+    const reason = watermark.rowCount ? "up_to_date" : !s.messages.some(m => m.body.trim()) && !(p.attachmentMode === "authorized" && s.media.length)
+      ? "no_valid_messages" : await canReserve(c, a.user, s, run.trigger === "scheduled" ? p.dailyCap : undefined);
+    if (reason) {
+      if (reason === "no_valid_messages" || reason === "up_to_date") await clearDirty(c, s);
+      else if (reason === "busy") await c.query("UPDATE chat_threads SET retry_at=clock_timestamp()+interval '30 seconds' WHERE workspace_id=$1 AND id=$2", [workspaceId, s.threadId]);
+      skippedInCall++;
+      handled++;
+      terminalReason = reason;
+      if (reason === "quota_exhausted") break;
+      continue;
+    }
+    const estBytes = s.messages.reduce((sum, m) => sum + Buffer.byteLength(m.body) + 80, 200);
+    if (reserved.length > 0 && totalBytes + estBytes > BATCH_MAX_BYTES) break;
+    totalBytes += estBytes;
+    const jobId = randomUUID();
+    const itemOp = `${operationId}:${reserved.length}`;
+    await c.query(`INSERT INTO crm_extraction_jobs(workspace_id,owner_member_id,run_id,id,actor_id,run_generation,
+      account_id,thread_id,customer_id,acl_epoch,binding_epoch,source_rev,binding_generation,extractor_version,
+      input_digest,operation_id,request_hash,origin,status,expires_at)
+      VALUES($1,$2,$3,$4,$2::uuid::text,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'reserved',clock_timestamp()+interval '8 minutes')`,
+      [...key, jobId, a.generation, s.accountId, s.threadId, s.customerId, s.aclEpoch, s.bindingEpoch, s.sourceRev,
+        s.bindingGeneration, BOT_LOCAL_EXTRACTOR_VERSION, s.contentDigest, itemOp, requestHash,
+        run.trigger === "scheduled" ? "desktop_scheduled" : "desktop_manual"]);
+    reserved.push({ jobId, operationId: itemOp, s });
+    handled++;
+  }
+
+  const remainingAfterSkip = Math.max(0, available.length - skippedInCall);
+  if (!reserved.length) {
+    if (skippedInCall > 0 && available.length > skippedInCall && terminalReason !== "quota_exhausted" && handled < BOT_MAX_BATCH_CANDIDATES) {
+      await c.query(`UPDATE bot_runs SET step_seq=$4,last_step_receipt=$5,skipped_count=skipped_count+$6,
+        terminal_reason=$7,remaining_count=$8,updated_at=now() WHERE ${owned} AND id=$3`,
+        [...key, stepSeq, { operationId, requestHash, skipped: skippedInCall }, skippedInCall, terminalReason, remainingAfterSkip]);
+      return { skipped: true as const, stepSeq, remainingCount: remainingAfterSkip, completedCount: Number(before.completed_count) };
+    }
+    if (run.target_thread_id && !expectedStep && !skippedInCall) conflict();
+    const remaining = run.target_thread_id && run.completed_count ? 0 : remainingAfterSkip;
+    const state = terminalReason === "quota_exhausted" || terminalReason === "busy" ? "needs_review" :
+      run.completed_count ? "completed" : "skipped_no_change";
+    await c.query(`UPDATE bot_runs SET state=$4,completed_at=clock_timestamp(),skipped_count=skipped_count+$5,
+      terminal_reason=$6,remaining_count=$7,step_seq=$8,last_step_receipt=$9,updated_at=now() WHERE ${owned} AND id=$3`,
+      [...key, state, skippedInCall, terminalReason, remaining, stepSeq, { operationId, requestHash, done: true }]);
+    await syncAutomationCards(c, a);
+    return { done: true as const };
+  }
+
+  await c.query(`UPDATE bot_runs SET step_seq=$4,last_step_receipt=$5,skipped_count=skipped_count+$6,
+    remaining_count=$7,terminal_reason='',updated_at=now() WHERE ${owned} AND id=$3`,
+    [...key, stepSeq, { operationId, requestHash, batchSize: reserved.length }, skippedInCall, remainingAfterSkip]);
+  return {
+    stepSeq,
+    remainingCount: remainingAfterSkip,
+    completedCount: Number(before.completed_count),
+    reserved,
+    attachments: p.attachmentMode === "authorized",
+  };
+}
+
+export async function contextBatch(a: Actor, id: string, op: string, step: number, maxItems = 8) {
+  return preparation.run(async () => {
+    const batch = await transaction(a, c => reserveBatch(c, a, id, op, step, maxItems));
+    if ("done" in batch && batch.done) return undefined;
+    if ("skipped" in batch && batch.skipped) {
+      return { status: "skipped" as const, stepSeq: batch.stepSeq, completedCount: batch.completedCount, remainingCount: batch.remainingCount };
+    }
+    const items: Array<{
+      jobId: string;
+      operationId: string;
+      threadId: string;
+      customerId: string;
+      accountId: string;
+      expiresAt: string;
+      contextDigest: string;
+      payload: ReturnType<typeof modelInput>;
+      uncoveredScope: string[];
+    }> = [];
+    for (const entry of batch.reserved) {
+      try {
+        const prepared = await prepare(a, id, entry.jobId, entry.s, batch.attachments);
+        await start(a, id, entry.jobId);
+        items.push({
+          jobId: prepared.jobId,
+          operationId: entry.operationId,
+          threadId: prepared.threadId,
+          customerId: prepared.customerId,
+          accountId: prepared.accountId,
+          expiresAt: prepared.expiresAt,
+          contextDigest: prepared.contextDigest,
+          payload: prepared.payload,
+          uncoveredScope: prepared.uncoveredScope,
+        });
+      } catch {
+        await transaction(a, async c => {
+          await c.query(`SELECT 1 FROM wa_accounts WHERE workspace_id=$1 AND id=$2 AND member_id=$3 FOR SHARE`,
+            [workspaceId, entry.s.accountId, a.owner]);
+          await c.query(`UPDATE chat_threads SET retry_at=clock_timestamp()+interval '2 minutes'
+            WHERE workspace_id=$1 AND wa_account_id=$2 AND id=$3`,
+            [workspaceId, entry.s.accountId, entry.s.threadId]);
+          await c.query(`UPDATE crm_extraction_jobs SET status='failed',reason='preparation_failed',completed_at=clock_timestamp()
+            WHERE ${jobScope} AND run_generation=$5 AND status IN ('reserved','prepared')`, [...ownerKey(a), id, entry.jobId, a.generation]);
+        }).catch(() => {});
+      }
+    }
+    if (!items.length) {
+      return { status: "skipped" as const, stepSeq: batch.stepSeq, completedCount: batch.completedCount, remainingCount: batch.remainingCount };
+    }
+    return {
+      status: "ready" as const,
+      stepSeq: batch.stepSeq,
+      completedCount: batch.completedCount,
+      remainingCount: batch.remainingCount,
+      totalCount: batch.completedCount + batch.remainingCount,
+      schemaVersion: BOT_SCHEMA_VERSION,
+      items,
+    };
+  });
+}
+
 export async function start(a: Actor, id: string, jobId: string) {
   return transaction(a, async c => {
     const state = await jobState(c, a, id, jobId);
@@ -534,7 +724,7 @@ async function applyInitialCrm(c: PoolClient, a: Actor, customer: Customer, jobI
   let name = customer.name;
   if (!edited && customer.version === 1 && customerNameHint && phoneKeys(name).length) {
     // jobState locked workspace_state before the CRM rows, so validate against the current master list.
-    const data: Data = (await c.query("SELECT data FROM workspace_state WHERE workspace_id=$1", [workspaceId])).rows[0].data;
+    const data = await customerData(c, false);
     const customers = data.customers ?? [];
     if (!findSameName(customers, customerNameHint)) {
       name = customerNameHint;
@@ -602,7 +792,7 @@ export async function commit(a: Actor, id: string, jobId: string, op: string, di
   }));
 }
 
-const reviewQuery = `WITH eligible AS (
+export const reviewQuery = `WITH eligible AS (
   SELECT t.id AS tid,t.customer_id AS cid,t.wa_account_id AS aid,t.binding_epoch,t.source_rev,a.acl_epoch,
     left(t.peer_name,150) AS peer,${platform} AS platform,left(customer->>'name',150) AS customer
   FROM chat_threads t JOIN wa_accounts a ON a.id=t.wa_account_id AND a.workspace_id=t.workspace_id

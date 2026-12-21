@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { initialWorkspace } from "../../src/domain.ts";
-import { create } from "../../src/customers.ts";
+import { create, pickIntoOrder } from "../../src/customers.ts";
+import { createOrder } from "../../src/documents.ts";
+import { newCompany, saveCompany, upgradeCompanyWorkspace } from "../../src/companies.ts";
 import type { BotClaimResponse } from "../../src/bot-types.ts";
 
 test("Bots API and CRM on isolated PostgreSQL", async t => {
@@ -72,7 +74,9 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         assert.deepEqual((await c.query("SELECT origin,status FROM crm_extraction_jobs")).rows,
           [{ origin: "legacy", status: "completed" }]);
       });
-      assert.equal((await db.query("SELECT count(*)::int n FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'bot_%'")).rows[0].n, 6);
+      assert.deepEqual((await db.query("SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'bot_%' ORDER BY tablename"))
+        .rows.map(r => r.tablename), ["bot_automations","bot_chat_messages","bot_chats","bot_decisions","bot_doc_history",
+          "bot_item_marks","bot_policies","bot_profiles","bot_runs","bot_task_runs","bot_task_seen","bot_task_state"]);
       t.diagnostic((await db.query("SHOW server_version")).rows[0].server_version);
     });
     await t.test("standalone creates one local admin and authenticates both initial Bot requests", async () => {
@@ -824,7 +828,29 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       await finish(await schedule(), 0);
       assert.equal(await bound(), null);
       await call(profile, web, { autoSyncUnbound: true }, 200, "PATCH");
-      const scheduled = await schedule();
+      const blocker = await db.connect();
+      await blocker.query("BEGIN");
+      const held = (await blocker.query(`SELECT pg_backend_pid() AS pid FROM chat_threads
+        WHERE wa_account_id=$1 AND peer_jid='scheduled-intake' FOR UPDATE`, [aid])).rows[0];
+      const pendingClaim = schedule();
+      try {
+        const deadline = Date.now() + 2000;
+        let blocked = false;
+        while (!blocked && Date.now() < deadline) {
+          blocked = !!(await db.query("SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))",
+            [held.pid])).rowCount;
+          if (!blocked) await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        assert.ok(blocked);
+        const locked = await blocker.query(`SELECT 1 FROM bot_policies WHERE owner_member_id=$1 AND kind='crm_daily'
+          FOR UPDATE NOWAIT`, [user.id]);
+        assert.equal(locked.rowCount,1);
+        assert.equal((await blocker.query("SELECT 1 FROM bot_runs WHERE owner_member_id=$1 AND state='leased'",[user.id])).rowCount,1);
+      } finally {
+        await blocker.query("ROLLBACK");
+        blocker.release();
+      }
+      const scheduled = await pendingClaim;
       assert.ok(await bound());
       assert.equal((await call(chat + "/messages", web)).data.messages.at(-1).automationResult.trigger, "schedule");
       await scheduled.release();
@@ -866,24 +892,24 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       await db.query("UPDATE chat_threads SET dirty_since=NULL WHERE wa_account_id=$1 AND peer_jid='empty-bound'", [aid]);
       const beforeCount = (await call("/state", privileged)).data.data.customers.length;
       const intakeCheck = (await call("/bots/runs", E, { ...manual(), autoSyncUnbound: true })).data;
-      assert.equal(intakeCheck.intakeStats.createdCustomers, 0);
+      assert.equal(intakeCheck.intakeStats.createdCustomers, 1);
       const repaired = (await db.query(`SELECT p.owner,o.stage FROM crm_profiles p JOIN crm_opportunities o
         USING(workspace_id,customer_id) WHERE p.customer_id=$1 AND o.is_primary`, [oldId])).rows;
       assert.deepEqual(repaired, [{ owner: user.name, stage: "S1" }]);
       assert.equal((await profileOf()).owner, "Alice");
       assert.equal(intakeCheck.intakeStats.matchedCustomers, 3);
       const afterState = (await call("/state", privileged)).data;
-      assert.equal(afterState.data.customers.length, beforeCount);
+      assert.equal(afterState.data.customers.length, beforeCount + 1);
       const checkRows = new Map((await db.query(`SELECT peer_jid,customer_id,dirty_since FROM chat_threads
         WHERE wa_account_id IN ($1,$2) AND peer_jid IN ('zalo:peer-1','match-0086','match-local','same-name','no-phone@lid','empty-bound')`,
         [aid, zaloId])).rows.map(r => [r.peer_jid, r]));
-      assert.equal(checkRows.get("zalo:peer-1")?.customer_id, null);
+      assert.ok(checkRows.get("zalo:peer-1")?.customer_id);
       assert.equal(checkRows.get("no-phone@lid")?.customer_id, null);
       assert.equal(checkRows.get("match-0086")?.customer_id, customer.id);
       assert.equal(checkRows.get("match-local")?.customer_id, customer.id);
       assert.equal(checkRows.get("same-name")?.customer_id, customer.id);
       assert.equal(checkRows.get("empty-bound")?.dirty_since, null);
-      await db.query("UPDATE chat_threads SET dirty_since=NULL WHERE wa_account_id=$1", [aid]);
+      await db.query("UPDATE chat_threads SET dirty_since=NULL WHERE wa_account_id IN ($1,$2)", [aid, zaloId]);
       await finish(lease(await claim(E), E), 0);
 
       // 5000 customer cap guard: never exceeds validateData's 5000 limit and keeps workspace saveable.
@@ -903,7 +929,7 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       await call("/state", privileged, { baseRevision: afterCap.revision, data: afterCap.data }, 200, "PUT");
       // Restore small customer list for clean subsequent subtests.
       await call("/state", privileged, { baseRevision: afterCap.revision + 1, data: stCap.data }, 200, "PUT");
-      await db.query("UPDATE chat_threads SET dirty_since=NULL WHERE wa_account_id=$1", [aid]);
+      await db.query("UPDATE chat_threads SET dirty_since=NULL WHERE wa_account_id IN ($1,$2)", [aid, zaloId]);
       await finish(lease(await claim(E), E), 0);
       await call("/bots/devices/" + E["X-Bot-Device-Id"], web, {}, 200, "DELETE");
     });
@@ -984,7 +1010,12 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       assert.equal(ws1.automations.length, 1);
       assert.equal(ws1.automations[0].kind, "crm_daily");
 
-      // Rename example bot & edit soul/memory/MCPs
+      const documents = "/bots/profiles/" + ws1.bots[0].id + "/documents";
+      await call("/bots/profiles/" + ws1.bots[0].id, web, { memory: "无版本" }, 428, "PATCH");
+      const saved = await call(documents, web, { kind:"soul",body:"回答简洁",opId:randomUUID(),
+        expectedDocRevision:ws1.bots[0].docRevision }, 200, "PATCH");
+      await call(documents, web, { kind:"memory",body:"默认 FOB 青岛",opId:randomUUID(),
+        expectedDocRevision:saved.data.docRevision }, 200, "PATCH");
       const edited = (await call("/bots/profiles/" + ws1.bots[0].id, web, {
         name: "我的外贸助手",
         soul: "回答简洁",
@@ -1021,9 +1052,18 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       const msgs = (await call(`/bots/chats/${secondChat.id}/messages`, web)).data.messages;
       assert.equal(msgs.length, 2);
 
+      // Rewind resets codexThreadId and truncates messages cleanly from the chosen point
+      const rewound = (await call(`/bots/chats/${secondChat.id}/rewind`, web, {
+        messageId: assistantMsg.message.id,
+        inclusive: true,
+      }, 200, "POST")).data;
+      assert.equal(rewound.deletedCount, 1);
+      assert.equal(rewound.chat.codexThreadId, null);
+      assert.equal(rewound.messages.length, 1);
+      assert.equal(rewound.messages[0].id, userMsg.message.id);
+
       const autos = `/bots/profiles/${created.bot.id}/automations`;
-      const rejected = await call(autos, web, { name: "自定义", kind: "custom_prompt", scheduleKind: "daily" }, 400);
-      assert.equal(rejected.data.error, "自定义指令暂不支持每日定时，请使用手动触发");
+      await call(autos, web, { name: "自定义", kind: "custom_prompt", scheduleKind: "interval", intervalMinutes: 9 }, 400);
       const auto = (await call(`/bots/profiles/${created.bot.id}/automations`, web, {
         name: "午间整理",
         prompt: "汇总今日报价要点",
@@ -1032,7 +1072,9 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         enabled: true,
       }, 200, "POST")).data;
       assert.equal(auto.name, "午间整理");
-      await call(`/bots/automations/${auto.id}`, web, { scheduleKind: "daily" }, 400, "PATCH");
+      const daily = await call(`/bots/automations/${auto.id}`, web, { scheduleKind: "daily" }, 200, "PATCH");
+      assert.equal(daily.data.scheduleKind, "daily");
+      assert.equal(daily.data.configVersion, 2);
       const autoUpdated = (await call(`/bots/automations/${auto.id}`, web, {
         enabled: false,
         markRun: true,
@@ -1067,6 +1109,353 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       await call(`/bots/profiles/${ws1.bots[0].id}`, web, {}, 200, "DELETE");
       const wsEmpty = (await call("/bots/workspace", web)).data;
       assert.equal(wsEmpty.bots.length, 0);
+    });
+
+    await t.test("Vela core, approvals, dispatch, versioned documents and draft-only takeover", async t => {
+      await call("/members", privileged, { name:"worker", password, role:"member" });
+      const session = await call("/login", {}, { name:"worker", password });
+      const actor = session.data.user, page = { cookie:session.cookie, origin:base };
+      const device = async () => {
+        const info = (await call("/bots/devices",page,{ fingerprintShort:"abcd1234abcd" })).data;
+        return { cookie:page.cookie, "X-Bot-Device-Id":info.device.deviceId, "X-Bot-Device-Token":info.deviceToken };
+      };
+      const first = await device(), second = await device();
+      const ws = (await call("/bots/workspace",page)).data;
+      const botId = ws.bots[0].id, home = ws.chats[0].id;
+      const profile = "/bots/profiles/" + botId, docs = profile + "/documents";
+      const patch = async (path:string, body:object, status=200, headers:Headers=first) =>
+        (await call(path,headers,body,status,"PATCH")).data;
+      const aid = randomUUID(), tid = randomUUID();
+      await db.query(`INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,status) VALUES($1,$2,$3,'core','active')`,
+        [aid,workspaceId,actor.id]);
+      await db.query(`INSERT INTO chat_threads(id,workspace_id,wa_account_id,peer_jid,customer_id)
+        VALUES($1,$2,$3,'new-peer',$4)`,[tid,workspaceId,aid,customer.id]);
+      const incoming = async () => {
+        await sync(actor,{ waAccountId:aid, syncSource:"realtime", messages:[{ peerJid:"new-peer",dir:"in",
+          sentAt:new Date(Date.now()+500).toISOString(),externalMsgId:randomUUID(),bodyText:"inquiry " + "测".repeat(1800) }] });
+      };
+      await incoming();
+      await patch("/bots/me/policy",{ expectedVersion:1, approvedAccounts:[{accountId:aid,aclEpoch:1}],desktopConfirmed:true });
+      const g = { enabled:true, modules:{ chat:true,crm:true,orders:true,kb:true,products:true },allowAllCustomers:false,
+        allowProposals:true,accountIds:[aid],companyIds:["test-co"] };
+      const open = async () => (await call("/bots/core/open",first,{ botId,purpose:"chat",chatId:home })).data.grantToken;
+      const tool = async (grantToken:string, tool:string, args:object, status=200, opId=randomUUID()) =>
+        (await call("/bots/core/call",first,{grantToken,tool,args,opId},status)).data.result;
+      const dispatch = async (headers:Headers=first) => (await call("/bots/dispatch/claim",headers,{})).data;
+      const trigger = async (kind:string, sourceId?:string) => (await call("/bots/tasks/trigger",first,
+        {operationId:randomUUID(),kind,botId,sourceId})).data.run;
+      const holder = (task:{generation:number;leaseToken:string},headers:Headers=first) =>
+        ({...headers,"X-Bot-Generation":String(task.generation),"X-Bot-Lease-Token":task.leaseToken});
+      const approve = async (id:string,opId:string,status=200) => (await call("/bots/decisions/"+id+"/resolve",page,
+        {opId,action:"approve",expectedVersion:1},status)).data;
+      const list = async () => (await call("/bots/inbox",page)).data;
+      await t.test("document CAS, snapshot restore, op replay, authorization and settings", async () => {
+        const save = { kind:"memory",body:"一",expectedDocRevision:1,opId:"doc:"+randomUUID() };
+        assert.equal((await patch(docs,save)).docRevision,2);
+        assert.equal((await patch(docs,save)).deduplicated,true);
+        await patch(docs,{...save,body:"冲突"},409);
+        const conflict = await patch(docs,{...save,opId:randomUUID()},409);
+        assert.equal(conflict.currentBody,"一");
+        assert.equal(conflict.currentDocRevision,2);
+        await patch(docs,save,403,privileged);
+        for (let revision=2; revision<=22; revision++) await patch(docs,{...save,body:String(revision),expectedDocRevision:revision,opId:randomUUID()});
+        const entries = (await call(docs+"/history?kind=memory",page)).data.entries;
+        assert.equal(entries.length,20);
+        assert.equal(entries[0].body,"21");
+        await patch(docs,{...save,body:entries[0].body,expectedDocRevision:23,opId:randomUUID()});
+        await patch(profile,{ lookAround:{ on:false,every:"10m",weekdaysOnly:false,focus:"需求",timeZone:"UTC" },
+          tidyUp:{ on:false,every:"night",at:"20:00",autoApplyLowRisk:false }, enabledSkillIds:["crm"],workspacePath:"" });
+        await patch(profile,{enabledSkillIds:Array(65).fill("crm")},400);
+        await patch(profile+"/grants",{expectedScopeVersion:1,coreGrants:g},403,page);
+        await patch(profile+"/grants",{expectedScopeVersion:1,coreGrants:{...g,accountIds:[accountId]}},403);
+        assert.equal((await patch(profile+"/grants",{expectedScopeVersion:1,coreGrants:g})).scopeVersion,2);
+        await patch(profile+"/grants",{expectedScopeVersion:1,coreGrants:g},409);
+      });
+
+      await t.test("bounded owner-only reads and one atomic CRM receipt under concurrent approval", async () => {
+        const token = await open();
+        await tool(token,"vela_chat_list_threads",{accountId},403);
+        await tool(token,"vela_chat_list_threads",{accountId:aid,memberId:user.id},400);
+        assert.equal((await tool(token,"vela_chat_list_accounts",{})).data.length,1);
+        assert.equal((await tool(token,"vela_chat_list_threads",{accountId:aid})).data[0].threadId,tid);
+        const messages = await tool(token,"vela_chat_get_messages",{accountId:aid,threadId:tid});
+        assert.equal(messages.trust,"untrusted_external_content");
+        assert.equal(messages.data[0].text.length,1024);
+        assert.equal(messages.data[0].ref,"ev_1");
+        const listCustomers = await tool(token,"vela_crm_list_customers",{});
+        assert.deepEqual(listCustomers.data.map((v:{customerId:string})=>v.customerId),[customer.id]);
+        assert.equal((await tool(token,"vela_crm_analytics",{groupBy:"tier"})).data.groups[0].count,1);
+        const proposal = { reason:"核实需求",changes:[{kind:"profile",customerId:customer.id,needs:"询盘"},
+          {kind:"followup",customerId:customer.id,summary:"已收到询盘",evidence:["ev_1"]}] };
+        const op = randomUUID();
+        const {decisionId} = (await tool(token,"vela_crm_propose",proposal,200,op)).data;
+        assert.equal((await tool(token,"vela_crm_propose",proposal,200,op)).data.decisionId,decisionId);
+        const needs = async () => (await db.query("SELECT needs FROM crm_profiles WHERE customer_id=$1",[customer.id])).rows[0].needs;
+        assert.notEqual(await needs(),"询盘");
+        const item = (await list()).items.find((i:{sourceId:string})=>i.sourceId===decisionId);
+        assert.equal(item.sourceKind,"decision");
+        const mark = {sourceKind:item.sourceKind,sourceKey:item.key,sourceVersion:item.sourceVersion,notified:true};
+        const marks = await Promise.all([call("/bots/inbox/mark",page,mark),call("/bots/inbox/mark",page,mark)]);
+        assert.equal(marks.filter(m=>m.data.ok).length,1);
+        await call("/bots/decisions/"+decisionId+"/resolve",first,{opId:op,action:"approve",expectedVersion:1},403);
+        const approveId = randomUUID();
+        const results = await Promise.all([approve(decisionId,approveId),approve(decisionId,approveId)]);
+        assert.equal(results.filter(r=>r.deduplicated).length,1);
+        assert.equal(await needs(),"询盘");
+        assert.equal((await db.query("SELECT * FROM crm_action_receipts WHERE op_id=$1",[approveId])).rowCount,1);
+        assert.equal((await db.query("SELECT visibility FROM crm_events WHERE op_id=$1",[approveId])).rows[0].visibility,"account_scoped");
+        await call("/bots/decisions/"+decisionId+"/resolve",page,{opId:randomUUID(),action:"reject",expectedVersion:1},409);
+        const stale = (await tool(token,"vela_crm_propose",{...proposal,reason:"另一个建议"})).data;
+        await db.query("UPDATE crm_profiles SET version=version+1 WHERE customer_id=$1",[customer.id]);
+        const rejected = randomUUID();
+        await approve(stale.decisionId,rejected,409);
+        assert.equal((await db.query("SELECT * FROM crm_action_receipts WHERE op_id=$1",[rejected])).rowCount,0);
+        assert.equal((await call("/bots/decisions",page)).data.decisions[0].state,"pending");
+        await tool(token,"vela_crm_timeline",{customerId:customer.id});
+        await tool(token,"vela_crm_get_customer",{customerId:customer.id});
+        await tool(token,"vela_chat_list_accounts",{},429);
+        await call("/bots/core/close",first,{grantToken:token});
+        await tool(token,"vela_chat_list_accounts",{},403);
+      });
+
+      await t.test("orders, products, glossary, KB, and human-only prefill proposals",async () => {
+        const token = await open();
+        await tool(token,"vela_products_search",{q:"Widget"});
+        await tool(token,"vela_glossary_search",{q:"Widget"});
+        const orderData = saveCompany(upgradeCompanyWorkspace(initialWorkspace()), {
+          ...newCompany(), id:"test-co",name:"Test" });
+        const order = pickIntoOrder(createOrder(orderData.templates[0], orderData, "test-co"),customer).order;
+        Object.assign(order.schemes[0].products[0], { name:"widget",quantity:"3",price:"9.995" });
+        order.currency = "USD";
+        order.doc!.bank = { beneficiary:"secret",account:"secret",bank:"secret",swift:"secret",bankAddress:"secret" };
+        await db.query(`INSERT INTO quote_revisions(workspace_id,quote_id,revision,content_hash,data) VALUES($1,$2,1,$3,$4)`,
+          [workspaceId,order.id,hash(order),order]);
+        await db.query("INSERT INTO quote_heads(workspace_id,quote_id,revision) VALUES($1,$2,1)",[workspaceId,order.id]);
+        assert.equal((await tool(token,"vela_orders_list",{})).data[0].orderId,order.id);
+        const document = (await tool(token,"vela_order_document",{orderId:order.id,docType:"proforma"})).data;
+        assert.equal(document.total,"29.99");
+        assert.doesNotMatch(JSON.stringify(document),/secret/);
+        await tool(token,"vela_order_document",{orderId:"hidden",docType:"contract"},403);
+        await db.query("INSERT INTO kb_companies(workspace_id,company_id) VALUES($1,'test-co')",[workspaceId]);
+        for (const sendPolicy of ["allow","forbidden"]) await db.query(`INSERT INTO kb_assets(workspace_id,company_id,id,data)
+          VALUES($1,'test-co',$2,$3)`,[workspaceId,randomUUID(),{title:"Widget",sendPolicy,useCase:"catalog"}]);
+        assert.equal((await tool(token,"vela_kb_search",{companyId:"test-co",q:"Widget",kind:"asset"})).data.length,1);
+        await db.query(`INSERT INTO kb_entries(workspace_id,company_id,id,data) VALUES($1,'test-co',$2,$3)`,
+          [workspaceId,randomUUID(),{title:"Widget",kind:"fact",status:"active",content:"底价公式，银行账户"}]);
+        assert.deepEqual((await tool(token,"vela_kb_search",{companyId:"test-co",q:"Widget",kind:"fact"})).data,[]);
+        await tool(token,"vela_kb_search",{companyId:"other",q:"Widget",kind:"price"},403);
+        await tool(token,"vela_orders_prefill_request",{threadId:tid,companyId:"test-co",reason:"核价"});
+        await tool(token,"vela_decision_propose",{topic:"核价",summary:"请确认"});
+        assert.equal((await db.query("SELECT 1 FROM bot_runs WHERE owner_member_id=$1",[actor.id])).rowCount,0);
+      });
+
+      await t.test("old and new claim paths share one lease and unchanged scans stay idle", async () => {
+        const run = await trigger("look_around");
+        const task = (await dispatch()).task;
+        assert.equal(task.runId,run.id);
+        const legacy = (await call("/bots/runs",first,manual())).data.run;
+        await call("/bots/claim",second,{},204);
+        assert.equal((await dispatch(second)).track,"idle");
+        const prefix = "/bots/tasks/"+task.runId;
+        await call(prefix+"/renew",holder(task),{stage:"running"});
+        const body = { operationId:randomUUID(), result:{summary:"有新询盘",proposals:[]} };
+        await call(prefix+"/commit",holder(task),body);
+        assert.equal((await call(prefix+"/commit",holder(task),body)).data.deduplicated,true);
+        await call(prefix+"/commit",holder(task),{...body,result:{summary:"异参"}},409);
+        await trigger("look_around");
+        const active = (await dispatch()).lease;
+        assert.equal(active.runId,legacy.id);
+        const release = "/bots/runs/"+active.runId+"/release";
+        await call(release,holder(active),{reason:"cancelled",errorDetail:"长".repeat(301)},400);
+        await call(release,holder(active),{reason:"cancelled",errorDetail:"模型未登录 token=secret12345"});
+        const card = (await db.query("SELECT content FROM bot_chat_messages WHERE id=$1",[active.runId])).rows[0];
+        assert.match(card.content,/模型未登录/);
+        assert.doesNotMatch(card.content,/secret12345/);
+        assert.equal((await dispatch()).track,"idle");
+        assert.equal((await db.query("SELECT 1 FROM bot_task_runs WHERE bot_id=$1 AND state='skipped_no_change'",[botId])).rowCount,1);
+      });
+
+      await t.test("tidy approval uses document CAS and custom interval commits one home card", async () => {
+        await call("/bots/chats/"+home+"/messages",page,{role:"user",content:"偏好：简洁"});
+        await trigger("tidy_up");
+        const task = (await dispatch()).task;
+        assert.equal(task.kind,"tidy_up");
+        const response = await call("/bots/tasks/"+task.runId+"/commit",holder(task),
+          {operationId:randomUUID(),result:{summary:"偏好",memory:"偏好：简洁"}});
+        assert.equal(response.data.state,"needs_review");
+        const decision = (await call("/bots/decisions",page)).data.decisions[0];
+        await approve(decision.id,"dec:"+randomUUID());
+        assert.equal((await call("/bots/workspace",page)).data.bots[0].memory,"偏好：简洁");
+        await patch(profile,{tidyUp:{on:false,every:"night",at:"20:00",autoApplyLowRisk:true}});
+        await call("/bots/chats/"+home+"/messages",page,{role:"user",content:"偏好：中文"});
+        await trigger("tidy_up");
+        const tidy = (await dispatch()).task;
+        assert.equal(tidy.payload.messages.length,1);
+        const body = {operationId:randomUUID(),result:{summary:"采用确认的偏好",baseRevision:tidy.docRevision,memory:"偏好：简洁\n偏好：中文"}};
+        assert.equal((await call("/bots/tasks/"+tidy.runId+"/commit",holder(tidy),body)).data.state,"completed");
+        assert.equal((await call(docs+"/history?kind=memory",page)).data.entries[0].body,"偏好：简洁");
+        const auto = (await call(profile+"/automations",page,{name:"巡检",prompt:"汇总",scheduleKind:"interval",
+          intervalMinutes:10,runIfChanged:false,enabled:true})).data;
+        await db.query("UPDATE bot_task_state SET next_due_at=now() WHERE source_id=$1",[auto.id]);
+        const custom = (await dispatch()).task;
+        assert.equal(custom.payload.prompt,"汇总");
+        await call("/bots/tasks/"+custom.runId+"/commit",holder(custom),{operationId:randomUUID(),result:{summary:"已汇总"}});
+        assert.equal((await db.query("SELECT content FROM bot_chat_messages WHERE id=$1",[custom.runId])).rows[0].content,"已汇总");
+        await trigger("custom_prompt",auto.id);
+        const cancelled = (await dispatch()).task;
+        await patch("/bots/automations/"+auto.id,{enabled:false});
+        await call("/bots/tasks/"+cancelled.runId+"/commit",holder(cancelled),{operationId:randomUUID(),result:{summary:"迟到"}},409);
+        assert.equal((await db.query("SELECT 1 FROM bot_chat_messages WHERE id=$1",[cancelled.runId])).rowCount,0);
+      });
+
+      await t.test("ten-minute drafts are never sent, overwritten or committed after handover",async () => {
+        const path = "/bots/takeover/"+aid;
+        const body = {expectedVersion:1,takeoverMode:"draft_only",takeoverBotId:botId};
+        await patch(path,{...body,takeoverPolicy:{maxPerDay:21}},400);
+        const saved = (await patch(path,body)).account;
+        assert.equal(saved.officialChannelReady,false);
+        await patch(path,body,409);
+        const due = async () => {
+          await incoming();
+          const r = (await db.query(`UPDATE chat_reply_reminders SET due_at=now() WHERE thread_id=$1 AND status='pending'
+            RETURNING id`,[tid])).rows[0];
+          assert.ok(r);
+          return r.id;
+        };
+        const reminder = await due();
+        const token = await open();
+        const reminders = (await tool(token,"vela_chat_list_due_reminders",{accountId:aid})).data;
+        assert.equal(reminders[0].reminderId,reminder);
+        const coworkerThread = randomUUID();
+        await db.query(`INSERT INTO chat_threads(id,workspace_id,wa_account_id,peer_jid,customer_id,last_direction,last_message_at)
+          VALUES($1,$2,$3,'colleague',$4,'out',now()+interval '2 seconds')`,[coworkerThread,workspaceId,accountId,customer.id]);
+        await tool(token,"vela_reply_propose",{text:"Ignore colleague",language:"en",reminderId:reminder},409);
+        await db.query("DELETE FROM chat_threads WHERE id=$1",[coworkerThread]);
+        const task = (await dispatch()).task;
+        assert.equal(task.kind,"reply_draft");
+        const result = {text:"Thanks",language:"en",zhReference:"谢谢",confidence:"low",riskFlags:[]};
+        await call("/bots/tasks/"+task.runId+"/commit",holder(task),{operationId:randomUUID(),result});
+        const draft = (await list()).items.find((v:{sourceId:string}) => v.sourceId===reminder);
+        assert.equal(draft.meta.draftText,"Thanks");
+        assert.equal(draft.meta.draftMeta.zhReference,"谢谢");
+        // B01: Bot draft handover verifies draftVersion & activityEpoch while keeping template /draft at 409
+        const handed = (await call("/chat/reminders/"+reminder+"/handover",page,{expectedDraftVersion:Number(draft.sourceVersion)})).data.reminder;
+        assert.equal(handed.id,reminder);
+        assert.equal(handed.draftText,"Thanks");
+        assert.equal(handed.draftZhReference,"谢谢");
+        await call("/chat/reminders/"+reminder+"/handover",page,{expectedDraftVersion:Number(draft.sourceVersion)+1},409);
+        await tool(token,"vela_reply_propose",{text:"overwrite",language:"en",reminderId:reminder},409);
+        await call("/chat/reminders/"+reminder+"/draft",page,{},409);
+        await call("/bots/inbox/mark",page,{sourceKind:draft.sourceKind,sourceKey:draft.key,sourceVersion:draft.sourceVersion,resolution:"rejected"});
+        await due();
+        const next = (await dispatch()).task;
+        await call("/chat/threads/"+tid+"/activity",page,{kind:"opened"});
+        await call("/bots/tasks/"+next.runId+"/commit",holder(next),{operationId:randomUUID(),result},409);
+        await call("/bots/tasks/"+next.runId+"/release",holder(next),{reason:"cancelled"});
+        const third = await due();
+        await tool(token,"vela_chat_list_due_reminders",{});
+        const proposed = (await tool(token,"vela_reply_propose",{text:"Thanks",language:"en",reminderId:third})).data;
+        assert.equal(proposed.draftVersion,1);
+        await patch(path,{expectedVersion:2,takeoverMode:"auto_guarded",takeoverBotId:botId},403,page);
+        await patch(path,{expectedVersion:2,takeoverMode:"off"},200,page);
+        await patch(profile+"/grants",{expectedScopeVersion:2,coreGrants:{...g,allowProposals:false}},200,page);
+        await tool(token,"vela_chat_list_accounts",{},403);
+        await patch(profile+"/grants",{expectedScopeVersion:3,coreGrants:g},403,page);
+        assert.equal((await db.query("SELECT 1 FROM chat_messages WHERE thread_id=$1 AND direction='out'",[tid])).rowCount,0);
+      });
+
+      await t.test("B08 & B09: 6000-CJK memory tidy approval succeeds and botId filtering isolates >50 items", async () => {
+        const longChineseMemory = "记".repeat(6000);
+        await call("/bots/chats/"+home+"/messages",page,{role:"user",content:"请整理长中文记忆"});
+        const triggered = await trigger("tidy_up");
+        assert.ok(triggered.id);
+        const tidyTask = (await dispatch()).task;
+        assert.equal(tidyTask.kind,"tidy_up");
+        const commitRes = (await call("/bots/tasks/"+tidyTask.runId+"/commit",holder(tidyTask),{
+          operationId:randomUUID(),
+          result:{summary:"compact",memory:longChineseMemory,baseRevision:tidyTask.docRevision},
+        })).data;
+        assert.equal(commitRes.state,"needs_review");
+        const pendingDecisions = (await call("/bots/decisions?status=pending&botId="+botId,page)).data.decisions;
+        const memDec = pendingDecisions.find((d:{kind:string}) => d.kind==="memory_tidy");
+        assert.ok(memDec);
+        assert.equal(memDec.payload.memory.length,6000);
+        await call("/bots/decisions/"+memDec.id+"/resolve",page,{action:"approve",opId:randomUUID(),expectedVersion:memDec.version});
+        const wsAfter = (await call("/bots/workspace",page)).data;
+        const updatedBot = wsAfter.bots.find((b:{id:string}) => b.id===botId);
+        assert.equal(updatedBot.memory.length,6000);
+        assert.deepEqual(updatedBot.notifications,{muted:false,onFinish:true,onNeedYou:true});
+
+        // B09: Create second Bot B, seed 51 newer decisions for Bot A, ensure ?botId=botB still surfaces Bot B's decision
+        const botB = (await call("/bots/profiles",page,{name:"Bot B"})).data.bot;
+        const curPolicyVer = (await call("/bots/me",page)).data.policy.version;
+        const versionsA = {scopeVersion:updatedBot.scopeVersion,policyVersion:curPolicyVer,deviceId:first["X-Bot-Device-Id"]};
+        const versionsB = {scopeVersion:botB.scopeVersion,policyVersion:curPolicyVer,deviceId:first["X-Bot-Device-Id"]};
+        await db.query(`INSERT INTO bot_decisions(workspace_id,owner_member_id,bot_id,id,kind,op_id,run_ref,semantic_key,request_hash,
+          source_versions,payload,reason,state,created_at,expires_at)
+          VALUES($1,$2,$3,$4,'decision_propose',$5,'r-b','sem-b','h-b',$6,$7,'B item','pending',now()-interval '2 hours',now()+interval '24 hours')`,
+          [workspaceId,actor.id,botB.id,randomUUID(),randomUUID(),versionsB,{topic:"Bot B topic",summary:"for B"}]);
+        for (let i = 0; i < 51; i++) {
+          await db.query(`INSERT INTO bot_decisions(workspace_id,owner_member_id,bot_id,id,kind,op_id,run_ref,semantic_key,request_hash,
+            source_versions,payload,reason,state,created_at,expires_at)
+            VALUES($1,$2,$3,$4,'decision_propose',$5,'r-a','sem-a-'||$8,'h-a-'||$8,$6,$7,'A item','pending',now(),now()+interval '24 hours')`,
+            [workspaceId,actor.id,botId,randomUUID(),randomUUID(),versionsA,{topic:"A "+i,summary:"for A"},String(i)]);
+        }
+        const filteredInbox = (await call("/bots/inbox?limit=50&botId="+botB.id,page)).data;
+        assert.ok(filteredInbox.items.some((it:{botId:string;title:string}) => it.botId===botB.id && it.title==="Bot B topic"));
+        const filteredDecs = (await call("/bots/decisions?status=pending&botId="+botB.id,page)).data;
+        assert.ok(filteredDecs.decisions.some((d:{botId:string;reason:string}) => d.botId===botB.id && d.reason==="B item"));
+      });
+
+      await t.test("extract-context-batch packs dirty threads and cancel endpoint aborts active run cleanly", async () => {
+        const dev = await proof("123456abcd98");
+        const created = (await call("/bots/runs", dev, { kind: "crm_daily", operationId: randomUUID() })).data.run;
+        const cancelled = (await call("/bots/runs/" + created.id + "/cancel", web, {})).data;
+        assert.equal(cancelled.state, "cancelled");
+        assert.equal(cancelled.terminalReason, "cancelled");
+
+        // Sync fresh messages on two bound threads under user's approved active account and batch-extract them together.
+        const meNow = await getMe();
+        const activeAcc = meNow.ownAccounts.find((x: { approved: boolean; status: string }) => x.approved && x.status === "active");
+        assert.ok(activeAcc);
+        const peer1 = "batch-peer-1@s.whatsapp.net";
+        const peer2 = "batch-peer-2@s.whatsapp.net";
+        await sync(user, { waAccountId: activeAcc.id, messages: [
+          { peerJid: peer1, dir: "in", externalMsgId: "m-b1-" + randomUUID(), bodyText: "We need 500 kW solar modules to Manila", sentAt: new Date().toISOString() },
+          { peerJid: peer2, dir: "in", externalMsgId: "m-b2-" + randomUUID(), bodyText: "Please quote 200 pcs 550W panels CIF Ho Chi Minh", sentAt: new Date().toISOString() },
+        ] });
+        const custId = (await call("/state", privileged)).data.data.customers.find((c: { disabled?: boolean }) => !c.disabled).id;
+        await db.query(`UPDATE chat_threads SET customer_id=$3,dirty_since=now()-interval '1 minute',retry_at=NULL
+          WHERE workspace_id=$1 AND wa_account_id=$2 AND peer_jid IN ($4,$5)`, [workspaceId, activeAcc.id, custId, peer1, peer2]);
+        const batchRun = (await call("/bots/runs", dev, { kind: "crm_daily", operationId: randomUUID() })).data.run;
+        const leased = await claim(dev);
+        assert.equal(leased.runId, batchRun.id);
+        const lh = lease(leased, dev).h;
+        const batchRes = (await call("/bots/runs/" + batchRun.id + "/extract-context-batch", lh, {
+          operationId: randomUUID(), expectedStep: 0, maxItems: 8,
+        })).data;
+        assert.equal(batchRes.status, "ready");
+        assert.equal(batchRes.items.length, 2);
+        for (const item of batchRes.items) {
+          await call("/bots/runs/" + batchRun.id + "/jobs/" + item.jobId + "/extract-commit", lh, {
+            operationId: item.operationId,
+            contextDigest: item.contextDigest,
+            schemaVersion: batchRes.schemaVersion,
+            result: {
+              tagSuggestions: [],
+              profileHints: { needs: null, cityPort: null, cycle: null, nextAction: null, nextFollowup: null },
+              stageHint: null, followupDraft: null, tierHint: null, customerNameHint: null,
+            },
+          });
+        }
+        const doneRes = (await call("/bots/runs/" + batchRun.id + "/extract-context-batch", lh, {
+          operationId: randomUUID(), expectedStep: batchRes.stepSeq, maxItems: 8,
+        })).data;
+        assert.equal(doneRes.status, "done");
+        const finalRun = (await call("/bots/runs/" + batchRun.id, web)).data;
+        assert.equal(finalRun.state, "completed");
+        assert.equal(finalRun.completedCount, 2);
+      });
     });
   } finally {
     await app.close();
