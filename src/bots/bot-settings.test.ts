@@ -645,18 +645,183 @@ test('bot-desktop-client manages multi-provider accounts, degrades on Web, and c
   client.dispose();
 });
 
-test('BotSettingsView adheres strictly to Orca wording without fabricated depth labels or decorative Emoji', () => {
+test('BotSettingsView adheres strictly to Orca wording without fabricated depth labels or decorative Emoji and wires real Wave 2 panels', () => {
   const settingsViewSource = readFileSync(join(process.cwd(), 'src/bots/BotSettingsView.tsx'), 'utf8');
-  for (const forbidden of ['推理深度', '轻量快档', '均衡中档', '深度高档', '开启巡视', '静音通知', '自动化完成时提醒']) {
+  for (const forbidden of ['推理深度', '轻量快档', '均衡中档', '深度高档']) {
     assert.equal(
       settingsViewSource.includes(forbidden),
       false,
       `BotSettingsView.tsx must not contain forbidden copy: ${forbidden}`,
     );
   }
-  assert.ok(settingsViewSource.includes('当前所选提供商暂不支持挂载本机 MCP 工具'));
+  for (const required of [
+    'Vela 外贸中台数据授权',
+    '10 分钟未回复接管',
+    '网页通道（WhatsApp / Zalo / Meta）为保护账号安全，仅生成草稿由人工确认发送，不会后台切窗自动外发',
+    '含 Vela 内置浏览器',
+    '本机扩展技能',
+    '历史版本与恢复',
+    '从本机文件导入',
+    '定期巡视',
+    '工作区与运行位置',
+    'patchBotDocument',
+    'saveBotCoreGrants',
+    'saveBotTakeoverAccount',
+  ]) {
+    assert.ok(
+      settingsViewSource.includes(required),
+      `BotSettingsView.tsx must include real Wave 2 capability: ${required}`,
+    );
+  }
   const emojiRegex = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
   assert.equal(emojiRegex.test(settingsViewSource), false, 'BotSettingsView.tsx must contain zero emoji');
+});
+
+test('bot-desktop-client Wave 2 skills, bot home, capabilities, tidy-up, and notification click degrade cleanly on Web and work on Desktop', async () => {
+  // 1. Pure Web mode degrades without throwing
+  const webClient = createBotDesktopClient({getWindow: () => new MockWindow()});
+  assert.equal((await webClient.listBotSkills()).available, false);
+  assert.equal((await webClient.scanHostSkills()).skills.length, 0);
+  assert.equal(await webClient.getBotHome({botId: 'b1'}), null);
+  assert.equal(
+    await webClient.syncBotHome({botId: 'b1', soul: 's', memory: 'm', docRevision: 1}),
+    null,
+  );
+  assert.equal((await webClient.openBotWorkspace({botId: 'b1'})).ok, false);
+  assert.equal((await webClient.pickBotWorkspace()).ok, false);
+  assert.equal((await webClient.importBotHomeDocument({botId: 'b1', kind: 'memory'})).ok, false);
+  assert.equal(await webClient.getBotCapabilities({provider: 'codex'}), null);
+  assert.equal((await webClient.runBotTidyUpNow({botId: 'b1'})).ok, false);
+  const webNotifUnsub = webClient.onBotNotificationClick(() => {});
+  webNotifUnsub();
+  webClient.dispose();
+
+  // 2. Desktop bridge mode
+  const ready = makeReadyStatus({generation: 3});
+  const fake = createFakeBridge(ready);
+  const notifHandlers = new Set<(p: {botId?: string | null; itemKey?: string | null; sourceKind?: string | null}) => void>();
+  let notifUnsubCount = 0;
+
+  const wave2Bridge: BotDesktopBridge = {
+    ...fake.bridge,
+    async listBotSkills() {
+      return {
+        available: true,
+        skills: [
+          {
+            id: 'vela-builtin-vela-browser',
+            name: 'vela-browser',
+            description: 'Vela 内置开源加速浏览器',
+            source: 'builtin',
+            sourceAgent: 'Vela',
+            path: 'C:\\Vela\\builtin-skills\\vela-browser\\SKILL.md',
+            digest: 'sha256:abc',
+            ready: true,
+            requiresFullAccess: false,
+          },
+        ],
+        lastScannedAt: '2026-12-20T10:00:00.000Z',
+        error: '',
+      };
+    },
+    async scanHostSkills() {
+      return this.listBotSkills!();
+    },
+    async getBotHome({botId}) {
+      return {
+        botId,
+        homeDir: 'C:\\Vela\\homes\\b1',
+        workDir: 'C:\\Vela\\homes\\b1\\work',
+        customWorkDir: null,
+        soulPath: 'C:\\Vela\\homes\\b1\\SOUL.md',
+        memoryPath: 'C:\\Vela\\homes\\b1\\MEMORY.md',
+        docRevision: 2,
+        localDrift: {soul: false, memory: true},
+      };
+    },
+    async syncBotHome(input) {
+      return {
+        botId: input.botId,
+        homeDir: 'C:\\Vela\\homes\\b1',
+        workDir: 'C:\\Vela\\homes\\b1\\work',
+        customWorkDir: input.workspacePath ?? null,
+        soulPath: 'C:\\Vela\\homes\\b1\\SOUL.md',
+        memoryPath: 'C:\\Vela\\homes\\b1\\MEMORY.md',
+        docRevision: input.docRevision,
+        localDrift: {soul: false, memory: false},
+      };
+    },
+    async openBotWorkspace() {
+      return {ok: true, path: 'C:\\Vela\\homes\\b1\\work'};
+    },
+    async pickBotWorkspace() {
+      return {ok: true, path: 'D:\\TradeWork'};
+    },
+    async importBotHomeDocument() {
+      return {ok: true, body: '# Imported Memory'};
+    },
+    async getBotCapabilities({provider, permissionMode, useCoreMcp}) {
+      return {
+        provider,
+        mode: permissionMode ?? 'default',
+        sandboxLabel: '工作区只读沙箱',
+        shellAllowed: false,
+        fileWriteScope: 'workspace',
+        coreMcpActive: Boolean(useCoreMcp),
+        externalMcpNames: [],
+        skillNames: ['vela-browser'],
+        warnings: [],
+      };
+    },
+    async runBotTidyUpNow({botId}) {
+      return {ok: true, runId: `tidy-${botId}`, changed: true, summary: '已提炼 2 条新偏好'};
+    },
+    onBotNotificationClick(cb) {
+      notifHandlers.add(cb);
+      return () => {
+        notifUnsubCount += 1;
+        notifHandlers.delete(cb);
+      };
+    },
+  };
+
+  const mockWin = new MockWindow(wave2Bridge);
+  const client = createBotDesktopClient({getWindow: () => mockWin});
+  const receivedNotifs: {botId?: string | null; itemKey?: string | null}[] = [];
+  const unsubNotif = client.onBotNotificationClick(payload => receivedNotifs.push(payload));
+
+  const skills = await client.scanHostSkills();
+  assert.equal(skills.available, true);
+  assert.equal(skills.skills[0].name, 'vela-browser');
+  assert.equal(client.getSnapshot().skills.skills.length, 1);
+
+  const home = await client.getBotHome({botId: 'b1'});
+  assert.equal(home?.localDrift.memory, true);
+  const imported = await client.importBotHomeDocument({botId: 'b1', kind: 'memory'});
+  assert.equal(imported.body, '# Imported Memory');
+  const picked = await client.pickBotWorkspace();
+  assert.equal(picked.path, 'D:\\TradeWork');
+
+  const caps = await client.getBotCapabilities({provider: 'codex', useCoreMcp: true});
+  assert.equal(caps?.coreMcpActive, true);
+  assert.equal(caps?.sandboxLabel, '工作区只读沙箱');
+
+  const tidy = await client.runBotTidyUpNow({botId: 'b1'});
+  assert.equal(tidy.ok, true);
+  assert.equal(tidy.changed, true);
+
+  for (const h of notifHandlers) {
+    h({botId: 'b1', itemKey: 'reply_reminder:rem-1', sourceKind: 'reply_reminder'});
+  }
+  assert.equal(receivedNotifs.length, 1);
+  assert.equal(receivedNotifs[0].itemKey, 'reply_reminder:rem-1');
+
+  mockWin.dispatch('trade-kit-session-changed');
+  assert.equal(client.getSnapshot().skills.skills.length, 0);
+  assert.equal(notifUnsubCount, 1);
+
+  unsubNotif();
+  client.dispose();
 });
 
 test('live catalogues hide unavailable, duplicate and non-chat entries and keep model capabilities', () => {
@@ -673,4 +838,43 @@ test('live catalogues hide unavailable, duplicate and non-chat entries and keep 
   const live = parseOpenAiModelsList('glm', {data: [{id: 'glm-4.7'}, {id: 'GLM-4.7'}, {id: 'embedding-3'}]});
   assert.equal(live.length, 1);
   assert.equal(live[0].thinkingMode, 'boolean');
+});
+
+test('bot-desktop-client forwards saveGrantsWithDevice and saveTakeoverWithDevice and degrades cleanly on Web', async () => {
+  const webClient = createBotDesktopClient({getWindow: () => null});
+  const webGrants = await webClient.saveGrantsWithDevice({
+    botId: 'b1',
+    expectedScopeVersion: 1,
+    coreGrants: {enabled: true},
+  });
+  assert.equal(webGrants.ok, false);
+  assert.equal(webGrants.error, WEB_UNAVAILABLE_MESSAGE);
+  const webTakeover = await webClient.saveTakeoverWithDevice({
+    accountId: 'acc-1',
+    expectedVersion: 1,
+    takeoverMode: 'draft_only',
+  });
+  assert.equal(webTakeover.ok, false);
+  assert.equal(webTakeover.error, WEB_UNAVAILABLE_MESSAGE);
+  webClient.dispose();
+
+  const {bridge} = createFakeBridge(makeReadyStatus());
+  const calls: string[] = [];
+  bridge.saveGrantsWithDevice = async input => {
+    calls.push(`grants:${input.botId}:${input.expectedScopeVersion}`);
+    return {ok: true, bot: {id: input.botId, scopeVersion: 2}, scopeVersion: 2};
+  };
+  bridge.saveTakeoverWithDevice = async input => {
+    calls.push(`takeover:${input.accountId}:${input.takeoverMode}`);
+    return {ok: true, account: {accountId: input.accountId, takeoverMode: input.takeoverMode}};
+  };
+  const win = new MockWindow(bridge);
+  const client = createBotDesktopClient({getWindow: () => win});
+  const g = await client.saveGrantsWithDevice({botId: 'b1', expectedScopeVersion: 1, coreGrants: {enabled: true}});
+  assert.equal(g.ok, true);
+  assert.equal(g.scopeVersion, 2);
+  const t = await client.saveTakeoverWithDevice({accountId: 'acc-1', expectedVersion: 1, takeoverMode: 'draft_only', takeoverBotId: 'b1'});
+  assert.equal(t.ok, true);
+  assert.deepEqual(calls, ['grants:b1:1', 'takeover:acc-1:draft_only']);
+  client.dispose();
 });

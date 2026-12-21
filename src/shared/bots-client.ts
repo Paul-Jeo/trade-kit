@@ -1,13 +1,22 @@
 import {
   isValidBotOperationId,
+  type BotAccountTakeoverConfig,
   type BotAutomation,
   type BotAutomationResultNote,
   type BotAvatarKey,
   type BotChatAttachmentMeta,
   type BotChatMessage,
   type BotChatThread,
+  type BotCoreGrants,
   type BotCreateRunRequest,
   type BotCreateRunResponse,
+  type BotDecisionRecord,
+  type BotDocHistoryEntry,
+  type BotDocKind,
+  type BotDocPatchRequest,
+  type BotDocPatchResponse,
+  type BotInboxResponse,
+  type BotInboxSourceKind,
   type BotJobOrigin,
   type BotJobStatus,
   type BotMeResponse,
@@ -17,11 +26,16 @@ import {
   type BotPrefillsListResponse,
   type BotPresetKind,
   type BotProfile,
+  type BotResolveDecisionRequest,
+  type BotResolveDecisionResponse,
   type BotReviewResponse,
   type BotRunState,
   type BotRunSummary,
   type BotSilentFollowupsResponse,
+  type BotTaskKind,
   type BotWorkspaceResponse,
+  type ChatTakeoverMode,
+  type ChatTakeoverPolicy,
 } from '../bot-types.ts';
 import type {Data} from '../domain.ts';
 import {readableError} from './ui-errors.ts';
@@ -63,6 +77,10 @@ export class BotsRequestError extends Error {
   code: string;
   appliedQuoteId: string | null;
   revision: number | null;
+  docRevision: number | null;
+  currentBody: string | null;
+  scopeVersion: number | null;
+  version: number | null;
 
   constructor(
     status: number,
@@ -72,6 +90,10 @@ export class BotsRequestError extends Error {
       code?: string;
       appliedQuoteId?: string | null;
       revision?: number | null;
+      docRevision?: number | null;
+      currentBody?: string | null;
+      scopeVersion?: number | null;
+      version?: number | null;
     },
   ) {
     super(message);
@@ -81,6 +103,10 @@ export class BotsRequestError extends Error {
     this.code = options?.code ?? '';
     this.appliedQuoteId = options?.appliedQuoteId ?? null;
     this.revision = options?.revision ?? null;
+    this.docRevision = options?.docRevision ?? null;
+    this.currentBody = options?.currentBody ?? null;
+    this.scopeVersion = options?.scopeVersion ?? null;
+    this.version = options?.version ?? null;
   }
 }
 
@@ -166,6 +192,11 @@ async function requestJson<T>(
       code?: unknown;
       appliedQuoteId?: unknown;
       revision?: unknown;
+      docRevision?: unknown;
+      currentDocRevision?: unknown;
+      currentBody?: unknown;
+      scopeVersion?: unknown;
+      version?: unknown;
     };
     const fallback = defaultErrorForStatus(response.status);
     const message = readableError(payload.error, fallback);
@@ -179,6 +210,21 @@ async function requestJson<T>(
       revision:
         typeof payload.revision === 'number' && Number.isSafeInteger(payload.revision)
           ? payload.revision
+          : null,
+      docRevision:
+        typeof payload.currentDocRevision === 'number' && Number.isSafeInteger(payload.currentDocRevision)
+          ? payload.currentDocRevision
+          : typeof payload.docRevision === 'number' && Number.isSafeInteger(payload.docRevision)
+            ? payload.docRevision
+            : null,
+      currentBody: typeof payload.currentBody === 'string' ? payload.currentBody : null,
+      scopeVersion:
+        typeof payload.scopeVersion === 'number' && Number.isSafeInteger(payload.scopeVersion)
+          ? payload.scopeVersion
+          : null,
+      version:
+        typeof payload.version === 'number' && Number.isSafeInteger(payload.version)
+          ? payload.version
           : null,
     });
   }
@@ -249,6 +295,21 @@ export async function createBotRun(
     fetchImpl,
   });
   dispatchBotsInvalidate('bots-run');
+  return res;
+}
+
+export async function cancelBotRun(
+  runId: string,
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<BotRunSummary> {
+  const res = await botRequest<BotRunSummary>(`/runs/${encodeURIComponent(runId)}/cancel`, {
+    method: 'POST',
+    body: {},
+    signal,
+    fetchImpl,
+  });
+  dispatchBotsInvalidate('bots-run-cancel');
   return res;
 }
 
@@ -445,6 +506,8 @@ export type BotProfileUpdatePatch = Partial<
     | 'soul'
     | 'memory'
     | 'enabledMcpIds'
+    | 'enabledSkillIds'
+    | 'workspacePath'
     | 'capabilities'
   >
 >;
@@ -569,14 +632,33 @@ export function markBotAutomationResultsRead(
   );
 }
 
+export function rewindBotChatMessages(
+  chatId: string,
+  input: {messageId: string; inclusive?: boolean},
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<{chat: BotChatThread; messages: BotChatMessage[]; deletedCount: number}> {
+  return botRequest<{chat: BotChatThread; messages: BotChatMessage[]; deletedCount: number}>(
+    `/chats/${encodeURIComponent(chatId)}/rewind`,
+    {
+      method: 'POST',
+      body: input,
+      signal,
+      fetchImpl,
+    },
+  );
+}
+
 export function createBotAutomation(
   botId: string,
   input: {
     name: string;
     prompt?: string;
     kind?: 'crm_daily' | 'custom_prompt';
-    scheduleKind?: 'daily' | 'manual';
+    scheduleKind?: 'daily' | 'manual' | 'interval';
     localTime?: string;
+    intervalMinutes?: number | null;
+    runIfChanged?: boolean;
     enabled?: boolean;
   },
   signal?: AbortSignal,
@@ -595,8 +677,10 @@ export function updateBotAutomation(
   patch: {
     name?: string;
     prompt?: string;
-    scheduleKind?: 'daily' | 'manual';
+    scheduleKind?: 'daily' | 'manual' | 'interval';
     localTime?: string;
+    intervalMinutes?: number | null;
+    runIfChanged?: boolean;
     enabled?: boolean;
     lastStatus?: string;
     markRun?: boolean;
@@ -622,6 +706,192 @@ export function deleteBotAutomation(
     signal,
     fetchImpl,
   });
+}
+
+// ===== Wave 2: Document Revisions, Core Grants, Decisions, Unified Inbox, Tasks & Takeover =====
+
+export function patchBotDocument(
+  botId: string,
+  req: BotDocPatchRequest,
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<BotDocPatchResponse> {
+  return botRequest<BotDocPatchResponse>(`/profiles/${encodeURIComponent(botId)}/documents`, {
+    method: 'PATCH',
+    body: req,
+    signal,
+    fetchImpl,
+  });
+}
+
+export function listBotDocumentHistory(
+  botId: string,
+  kind: BotDocKind,
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<{entries: BotDocHistoryEntry[]}> {
+  const params = new URLSearchParams({kind});
+  return botRequest<{entries: BotDocHistoryEntry[]}>(
+    `/profiles/${encodeURIComponent(botId)}/documents/history?${params.toString()}`,
+    {
+      method: 'GET',
+      signal,
+      fetchImpl,
+    },
+  );
+}
+
+export async function saveBotCoreGrants(
+  botId: string,
+  payload: {expectedScopeVersion: number; coreGrants: BotCoreGrants},
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<{bot: BotProfile; scopeVersion: number}> {
+  const res = await botRequest<{bot: BotProfile; scopeVersion: number}>(
+    `/profiles/${encodeURIComponent(botId)}/grants`,
+    {
+      method: 'PATCH',
+      body: payload,
+      signal,
+      fetchImpl,
+    },
+  );
+  dispatchBotsInvalidate('bots-core-grants');
+  return res;
+}
+
+export function listBotDecisions(
+  status?: string,
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+  botId?: string,
+): Promise<{decisions: BotDecisionRecord[]}> {
+  const params = new URLSearchParams();
+  if (status) params.set('status', status);
+  if (botId) params.set('botId', botId);
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  return botRequest<{decisions: BotDecisionRecord[]}>(`/decisions${qs}`, {
+    method: 'GET',
+    signal,
+    fetchImpl,
+  });
+}
+
+export async function resolveBotDecision(
+  id: string,
+  req: BotResolveDecisionRequest,
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<BotResolveDecisionResponse> {
+  const res = await botRequest<BotResolveDecisionResponse>(
+    `/decisions/${encodeURIComponent(id)}/resolve`,
+    {
+      method: 'POST',
+      body: req,
+      signal,
+      fetchImpl,
+    },
+  );
+  dispatchBotsInvalidate('bots-decision');
+  return res;
+}
+
+export function fetchBotInbox(
+  params?: {limit?: number; cursor?: string; botId?: string},
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<BotInboxResponse> {
+  const search = new URLSearchParams();
+  if (params?.limit !== undefined) search.set('limit', String(params.limit));
+  if (params?.cursor) search.set('cursor', params.cursor);
+  if (params?.botId) search.set('botId', params.botId);
+  const qs = search.toString();
+  return botRequest<BotInboxResponse>(qs ? `/inbox?${qs}` : '/inbox', {
+    method: 'GET',
+    signal,
+    fetchImpl,
+  });
+}
+
+export async function markBotInboxItem(
+  payload: {
+    sourceKind: BotInboxSourceKind;
+    sourceKey: string;
+    sourceVersion: string;
+    read?: boolean;
+    notified?: boolean;
+    resolution?: 'rejected';
+  },
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<{ok: boolean}> {
+  const res = await botRequest<{ok: boolean}>('/inbox/mark', {
+    method: 'POST',
+    body: payload,
+    signal,
+    fetchImpl,
+  });
+  dispatchBotsInvalidate('bots-inbox');
+  return res;
+}
+
+export async function triggerBotTask(
+  payload: {
+    operationId: string;
+    botId: string;
+    kind: BotTaskKind;
+    sourceId?: string;
+    force?: boolean;
+  },
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<{run: {id: string; kind: BotTaskKind; state: string}; deduplicated?: boolean}> {
+  const res = await botRequest<{run: {id: string; kind: BotTaskKind; state: string}; deduplicated?: boolean}>(
+    '/tasks/trigger',
+    {
+      method: 'POST',
+      body: payload,
+      signal,
+      fetchImpl,
+    },
+  );
+  dispatchBotsInvalidate('bots-task');
+  return res;
+}
+
+export function fetchBotTakeoverAccounts(
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<{accounts: BotAccountTakeoverConfig[]}> {
+  return botRequest<{accounts: BotAccountTakeoverConfig[]}>('/takeover', {
+    method: 'GET',
+    signal,
+    fetchImpl,
+  });
+}
+
+export async function saveBotTakeoverAccount(
+  accountId: string,
+  payload: {
+    expectedVersion: number;
+    takeoverMode: ChatTakeoverMode;
+    takeoverBotId?: string | null;
+    takeoverPolicy?: Partial<ChatTakeoverPolicy>;
+  },
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<{account: BotAccountTakeoverConfig}> {
+  const res = await botRequest<{account: BotAccountTakeoverConfig}>(
+    `/takeover/${encodeURIComponent(accountId)}`,
+    {
+      method: 'PATCH',
+      body: payload,
+      signal,
+      fetchImpl,
+    },
+  );
+  dispatchBotsInvalidate('bots-takeover');
+  return res;
 }
 
 export async function fetchLatestWorkspaceState(

@@ -887,7 +887,7 @@
   color: var(--chat-danger-ink);
 }
 
-/* ===== 3. 主工作区网格（会话列表 + 对话流/WhatsApp + 固定 312px 右侧栏） ===== */
+/* ===== 3. 主工作区网格（会话列表 + 对话流/WhatsApp + 可拖动右侧栏） ===== */
 .chat-body {
   flex: 1;
   min-height: 0;
@@ -897,7 +897,7 @@
 }
 
 .chat-body.has-right-panel {
-  grid-template-columns: 264px minmax(0, 1fr) 312px;
+  grid-template-columns: 264px minmax(0, 1fr) 1px var(--chat-right-w, 312px);
 }
 
 .chat-body.is-live-mode {
@@ -905,11 +905,44 @@
 }
 
 .chat-body.is-live-mode.has-right-panel {
-  grid-template-columns: minmax(0, 1fr) 312px;
+  grid-template-columns: minmax(0, 1fr) 1px var(--chat-right-w, 312px);
 }
 
-.chat-body:not(.has-right-panel) .chat-right-panel {
+.chat-body:not(.has-right-panel) .chat-right-panel,
+.chat-body:not(.has-right-panel) .chat-right-col {
   display: none;
+}
+
+.chat-body.is-resizing {
+  user-select: none;
+  cursor: col-resize;
+}
+
+.chat-pane-splitter {
+  position: relative;
+  width: 1px;
+  height: 100%;
+  background: var(--sep);
+  cursor: col-resize;
+  z-index: 8;
+}
+
+.chat-pane-splitter::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  right: -4px;
+}
+
+.chat-pane-splitter:hover,
+.chat-pane-splitter.is-dragging {
+  background: var(--brand);
+}
+
+.chat-body.has-right-panel .chat-right-panel {
+  border-left: 0;
 }
 
 @media (max-width: 1399px) and (min-width: 1101px) {
@@ -929,11 +962,11 @@
   }
 
   .workbench-shell:has(.app-sidebar.has-subnav:not(.is-subnav-collapsed)) .chat-body.has-right-panel {
-    grid-template-columns: 240px minmax(0, 1fr) 296px;
+    grid-template-columns: 240px minmax(0, 1fr) 1px var(--chat-right-w, 296px);
   }
 
   .workbench-shell:has(.app-sidebar.has-subnav:not(.is-subnav-collapsed)) .chat-body.is-live-mode.has-right-panel {
-    grid-template-columns: minmax(0, 1fr) 304px;
+    grid-template-columns: minmax(0, 1fr) 1px var(--chat-right-w, 304px);
   }
 }
 
@@ -943,11 +976,11 @@
   }
 
   .chat-body.has-right-panel {
-    grid-template-columns: 288px minmax(0, 1fr) 312px;
+    grid-template-columns: 288px minmax(0, 1fr) 1px var(--chat-right-w, 312px);
   }
 
   .chat-body.is-live-mode.has-right-panel {
-    grid-template-columns: minmax(0, 1fr) 312px;
+    grid-template-columns: minmax(0, 1fr) 1px var(--chat-right-w, 312px);
   }
 }
 

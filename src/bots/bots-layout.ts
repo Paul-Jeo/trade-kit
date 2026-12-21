@@ -1,14 +1,18 @@
 import {
   BOT_TIME_ZONE,
   type BotAttachmentMode,
+  type BotAutomation,
   type BotChatMessage,
+  type BotDecisionKind,
   type BotJobStatus,
+  type BotLookAroundEvery,
   type BotPolicy,
   type BotReviewItem,
   type BotReviewProfileHints,
   type BotReviewThreadGroup,
   type BotRunState,
   type BotRunTrigger,
+  type ChatTakeoverMode,
 } from '../bot-types.ts';
 import type {BotProviderAccountUsage, BotProviderId} from '../bot-desktop-bridge.ts';
 import type {BotPriorMessage} from '../shared/bot-desktop-client.ts';
@@ -373,7 +377,185 @@ export function formatShanghaiClockTime(iso: string | null | undefined): string 
 }
 
 export function providerSupportsHostMcp(provider: BotProviderId): boolean {
-  return provider === 'codex' || provider === 'claude';
+  return (
+    provider === 'codex' ||
+    provider === 'claude' ||
+    provider === 'antigravity' ||
+    provider === 'workbuddy' ||
+    provider === 'kimi'
+  );
+}
+
+export function providerSupportsCoreMcp(_provider: BotProviderId): boolean {
+  return true;
+}
+
+export function describeProviderMcpSupport(provider: BotProviderId): {
+  hostMcp: boolean;
+  coreMcpLabel: string;
+  hostMcpNote: string;
+} {
+  if (providerSupportsHostMcp(provider)) {
+    return {
+      hostMcp: true,
+      coreMcpLabel: '原生 MCP 通道',
+      hostMcpNote: '支持挂载内置 vela-core 中台工具与本机已启用的外部 MCP 服务器。',
+    };
+  }
+  return {
+    hostMcp: false,
+    coreMcpLabel: 'API 工具循环',
+    hostMcpNote: '支持通过 API 工具循环调用内置 vela-core 外贸中台；外部本机 MCP 需使用 Codex / Claude / Antigravity / WorkBuddy / Kimi CLI。',
+  };
+}
+
+export const LOOK_AROUND_EVERY_OPTIONS: readonly {value: BotLookAroundEvery; label: string}[] = [
+  {value: '10m', label: '每 10 分钟'},
+  {value: '15m', label: '每 15 分钟'},
+  {value: '30m', label: '每 30 分钟'},
+  {value: '2h', label: '每 2 小时'},
+  {value: '4h', label: '每 4 小时'},
+  {value: 'daily', label: '每天一次'},
+];
+
+export function describeLookAroundEvery(every: BotLookAroundEvery | undefined): string {
+  const found = LOOK_AROUND_EVERY_OPTIONS.find(o => o.value === every);
+  return found ? found.label : '每 2 小时';
+}
+
+export function clampIntervalMinutes(raw: number): number {
+  if (!Number.isFinite(raw)) return 60;
+  return Math.max(10, Math.min(1440, Math.round(raw)));
+}
+
+export function describeAutomationSchedule(
+  auto: Pick<BotAutomation, 'scheduleKind' | 'localTime' | 'intervalMinutes'>,
+): string {
+  if (auto.scheduleKind === 'daily') return `每天 ${auto.localTime || '12:00'}`;
+  if (auto.scheduleKind === 'interval') {
+    const mins = clampIntervalMinutes(auto.intervalMinutes ?? 60);
+    if (mins % 60 === 0 && mins >= 60) {
+      return `每 ${mins / 60} 小时`;
+    }
+    return `每 ${mins} 分钟`;
+  }
+  return '手动';
+}
+
+export function describeTakeoverMode(mode: ChatTakeoverMode): {label: string; description: string} {
+  switch (mode) {
+    case 'draft_only':
+      return {
+        label: '自动生成草稿待确认（推荐）',
+        description: '客户 10 分钟未回复时自动起草外文与中文对照草稿，推入「需要你」由人工核对后填入发送。',
+      };
+    case 'auto_guarded':
+      return {
+        label: '受控自动回复（需官方 API）',
+        description: '仅限已接入合格官方消息 API 的渠道使用；网页通道仍只生成草稿，不会后台切窗自动外发。',
+      };
+    default:
+      return {
+        label: '关闭',
+        description: '不启用 10 分钟未回复自动草稿或接管。',
+      };
+  }
+}
+
+export function describeDecisionKind(kind: BotDecisionKind | string): string {
+  switch (kind) {
+    case 'crm_propose':
+      return 'CRM 更新提案';
+    case 'memory_tidy':
+      return '记忆整理提案';
+    case 'orders_prefill_request':
+      return '报价预填建议';
+    case 'decision_propose':
+      return '待人工判断';
+    default:
+      return 'Bot 提案';
+  }
+}
+
+const RISK_FLAG_LABELS: Record<string, string> = {
+  price: '涉及报价或折扣',
+  price_quote: '涉及报价或折扣',
+  payment: '涉及收款或账期',
+  lead_time: '涉及交期承诺',
+  colleague_active: '同事近期有跟进',
+  kb_conflict: '与知识库规则有冲突',
+  low_confidence: '把握度较低，请人工复核',
+  web_channel_draft_only: '网页通道仅草稿',
+  attachment_missing: '未读取附件内容',
+};
+
+export function describeRiskFlag(flag: string): string {
+  const key = flag.trim();
+  if (!key) return '';
+  if (Object.prototype.hasOwnProperty.call(RISK_FLAG_LABELS, key)) {
+    return RISK_FLAG_LABELS[key];
+  }
+  if (/[\u3400-\u9fff]/.test(key)) return key;
+  return '需人工复核';
+}
+
+export interface SimpleDiffLine {
+  type: 'same' | 'add' | 'del';
+  text: string;
+}
+
+/**
+ * Lightweight line-level diff for comparing MEMORY.md / SOUL.md history revisions.
+ * Uses LCS when both documents are within 200 lines, falling back to prefix/suffix diff for larger bodies.
+ */
+export function computeSimpleLineDiff(before: string, after: string): SimpleDiffLine[] {
+  const a = before === '' ? [] : before.replace(/\r\n/g, '\n').split('\n');
+  const b = after === '' ? [] : after.replace(/\r\n/g, '\n').split('\n');
+  if (a.length === 0 && b.length === 0) return [];
+  if (a.length > 200 || b.length > 200) {
+    let start = 0;
+    while (start < a.length && start < b.length && a[start] === b[start]) start++;
+    let endA = a.length - 1;
+    let endB = b.length - 1;
+    while (endA >= start && endB >= start && a[endA] === b[endB]) {
+      endA--;
+      endB--;
+    }
+    const out: SimpleDiffLine[] = [];
+    for (let i = 0; i < start; i++) out.push({type: 'same', text: a[i]});
+    for (let i = start; i <= endA; i++) out.push({type: 'del', text: a[i]});
+    for (let i = start; i <= endB; i++) out.push({type: 'add', text: b[i]});
+    for (let i = endA + 1; i < a.length; i++) out.push({type: 'same', text: a[i]});
+    return out;
+  }
+
+  const m = a.length;
+  const n = b.length;
+  const dp: Uint16Array[] = Array.from({length: m + 1}, () => new Uint16Array(n + 1));
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const out: SimpleDiffLine[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      out.push({type: 'same', text: a[i]});
+      i++;
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      out.push({type: 'del', text: a[i]});
+      i++;
+    } else {
+      out.push({type: 'add', text: b[j]});
+      j++;
+    }
+  }
+  while (i < m) out.push({type: 'del', text: a[i++]});
+  while (j < n) out.push({type: 'add', text: b[j++]});
+  return out;
 }
 
 export function buildBotPriorMessages(
@@ -391,4 +573,68 @@ export function buildBotPriorMessages(
     completed.push({role: msg.role, content});
   }
   return completed.length > limit ? completed.slice(completed.length - limit) : completed;
+}
+
+export interface BotDocDraftsState {
+  botId: string;
+  soulDraft: string;
+  soulBase: string;
+  memoryDraft: string;
+  memoryBase: string;
+  baseRevision: number;
+}
+
+export function createBotDocDraftsState(bot: {
+  id: string;
+  soul: string;
+  memory: string;
+  docRevision?: number;
+}): BotDocDraftsState {
+  return {
+    botId: bot.id,
+    soulDraft: bot.soul,
+    soulBase: bot.soul,
+    memoryDraft: bot.memory,
+    memoryBase: bot.memory,
+    baseRevision: bot.docRevision ?? 1,
+  };
+}
+
+/**
+ * Reconciles incoming server snapshots with per-document dirty drafts.
+ * Unmodified fields refresh automatically; dirty drafts remain untouched until saved or explicitly adopted.
+ */
+export function reconcileBotDocDrafts(
+  prev: BotDocDraftsState,
+  bot: {id: string; soul: string; memory: string; docRevision?: number},
+): BotDocDraftsState {
+  if (prev.botId !== bot.id) {
+    return createBotDocDraftsState(bot);
+  }
+  const soulDirty = prev.soulDraft !== prev.soulBase;
+  const memoryDirty = prev.memoryDraft !== prev.memoryBase;
+  const serverRev = bot.docRevision ?? prev.baseRevision;
+  return {
+    botId: bot.id,
+    soulDraft: soulDirty ? prev.soulDraft : bot.soul,
+    soulBase: soulDirty ? prev.soulBase : bot.soul,
+    memoryDraft: memoryDirty ? prev.memoryDraft : bot.memory,
+    memoryBase: memoryDirty ? prev.memoryBase : bot.memory,
+    baseRevision: !soulDirty && !memoryDirty ? Math.max(prev.baseRevision, serverRev) : prev.baseRevision,
+  };
+}
+
+export function adoptServerBotDocument(
+  prev: BotDocDraftsState,
+  kind: 'soul' | 'memory',
+  serverBody: string,
+  serverRevision: number,
+): BotDocDraftsState {
+  return {
+    ...prev,
+    ...(kind === 'soul'
+      ? {soulDraft: serverBody, soulBase: serverBody}
+      : {memoryDraft: serverBody, memoryBase: serverBody}),
+    baseRevision: Math.max(prev.baseRevision, serverRevision),
+  };
 }

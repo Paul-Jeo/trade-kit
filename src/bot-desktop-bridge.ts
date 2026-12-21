@@ -158,6 +158,8 @@ export interface BotDesktopSchedulerStatus {
   state: 'idle' | 'claiming' | 'preparing' | 'running' | 'committing' | 'error';
   activeRunId: string | null;
   activeJobId: string | null;
+  completedCount?: number;
+  totalCount?: number;
   lastSyncAt: string | null;
   lastError: string;
 }
@@ -237,8 +239,56 @@ export interface McpServersState {
   error: string;
 }
 
+export interface BotSkillInfo {
+  id: string;
+  name: string;
+  description: string;
+  source: 'builtin' | 'host';
+  sourceAgent: string;
+  path: string;
+  digest: string;
+  ready: boolean;
+  dependencyHint?: string;
+  requiresFullAccess?: boolean;
+}
+
+export interface BotSkillsState {
+  available: boolean;
+  skills: BotSkillInfo[];
+  lastScannedAt: string | null;
+  error: string;
+}
+
+export interface BotHomeInfo {
+  botId: string;
+  homeDir: string;
+  workDir: string;
+  customWorkDir: string | null;
+  soulPath: string;
+  memoryPath: string;
+  docRevision: number;
+  localDrift: {
+    soul: boolean;
+    memory: boolean;
+  };
+}
+
+export interface BotEffectiveCapabilities {
+  provider: BotProviderId;
+  mode: BotPermissionMode;
+  sandboxLabel: string;
+  shellAllowed: boolean;
+  fileWriteScope: 'none' | 'workspace' | 'host';
+  coreMcpActive: boolean;
+  externalMcpNames: string[];
+  skillNames: string[];
+  warnings: string[];
+}
+
 export interface BotChatTurnInput {
   priorMessages?: {role: 'user' | 'assistant'; content: string}[];
+  resetHistory?: boolean;
+  botId?: string;
   chatId: string;
   botName: string;
   soul?: string;
@@ -254,6 +304,11 @@ export interface BotChatTurnInput {
   attachments?: BotChatAttachmentInput[];
   unreadAutomationPreamble?: string | null;
   enabledMcpIds?: string[];
+  enabledSkillIds?: string[];
+  workspacePath?: string | null;
+  useCoreMcp?: boolean;
+  expectedDocRevision?: number;
+  expectedScopeVersion?: number;
 }
 
 export interface BotChatTurnEvent {
@@ -265,6 +320,12 @@ export interface BotChatTurnEvent {
   accountId?: string | null;
   codexThreadId?: string | null;
   text?: string;
+  toolCall?: {
+    name: string;
+    label: string;
+    status: 'running' | 'done' | 'error';
+  } | null;
+  effectiveCapabilities?: BotEffectiveCapabilities | null;
   switchedAccountNotice?: string | null;
   usage?: BotTurnTokenUsage | null;
   error?: string;
@@ -407,6 +468,8 @@ export interface BotDesktopBridge {
   // Scheduler & server device proof
   bindServerDevice?(): Promise<{ok: boolean; deviceId?: string; fingerprintShort?: string; error?: string}>;
   savePolicyWithDevice?(patch: Record<string, unknown>): Promise<{ok: boolean; policy?: unknown; status?: number; error?: string}>;
+  saveGrantsWithDevice?(input: {botId: string; expectedScopeVersion: number; coreGrants: unknown}): Promise<{ok: boolean; bot?: unknown; scopeVersion?: number; status?: number; error?: string}>;
+  saveTakeoverWithDevice?(input: {accountId: string; expectedVersion: number; takeoverMode: string; takeoverBotId?: string | null; takeoverPolicy?: unknown}): Promise<{ok: boolean; account?: unknown; status?: number; error?: string}>;
   triggerOwnRun?(input: {operationId: string; kind: 'crm_daily' | 'order_prefill'; threadId?: string; companyId?: string; autoSyncUnbound?: boolean; automationId?: string}): Promise<{ok: boolean; runId?: string; deduplicated?: boolean; error?: string}>;
   getSchedulerStatus?(): Promise<BotDesktopSchedulerStatus>;
   setSchedulerPaused?(paused: boolean): Promise<BotDesktopSchedulerStatus>;
@@ -448,6 +511,17 @@ export interface BotDesktopBridge {
   startBotChatTurn?(input: BotChatTurnInput): Promise<BotChatTurnResult>;
   cancelBotChatTurn?(runId?: string): Promise<{ok: boolean; cancelled: boolean}>;
   onBotChatEvent?(cb: (event: BotChatTurnEvent) => void): () => void;
+  // Skills, Persistent Bot Home, Sandbox & Automation Engine
+  listBotSkills?(): Promise<BotSkillsState>;
+  scanHostSkills?(): Promise<BotSkillsState>;
+  getBotHome?(input: {botId: string; workspacePath?: string | null}): Promise<BotHomeInfo>;
+  syncBotHome?(input: {botId: string; soul: string; memory: string; docRevision: number; workspacePath?: string | null}): Promise<BotHomeInfo>;
+  openBotWorkspace?(input: {botId: string; workspacePath?: string | null}): Promise<{ok: boolean; path?: string; error?: string}>;
+  pickBotWorkspace?(): Promise<{ok: boolean; path?: string | null; error?: string}>;
+  importBotHomeDocument?(input: {botId: string; kind: 'soul' | 'memory'}): Promise<{ok: boolean; body?: string; error?: string}>;
+  getBotCapabilities?(input: {provider: BotProviderId; permissionMode?: BotPermissionMode | null; enabledMcpIds?: string[]; enabledSkillIds?: string[]; useCoreMcp?: boolean; workspacePath?: string | null}): Promise<BotEffectiveCapabilities>;
+  runBotTidyUpNow?(input: {botId: string}): Promise<{ok: boolean; runId?: string; changed?: boolean; summary?: string; error?: string}>;
+  onBotNotificationClick?(cb: (payload: {botId?: string | null; itemKey?: string | null; sourceKind?: string | null}) => void): () => void;
 }
 
 export const BOT_RUNNER_IPC_METHODS = [
@@ -462,6 +536,9 @@ export const BOT_RUNNER_IPC_METHODS = [
   'listMcpServers', 'scanHostMcpServers', 'saveMcpServer', 'deleteMcpServer',
   'toggleMcpServer', 'importHostMcpServer',
   'startBotChatTurn', 'cancelBotChatTurn',
+  'listBotSkills', 'scanHostSkills',
+  'getBotHome', 'syncBotHome', 'openBotWorkspace', 'pickBotWorkspace', 'importBotHomeDocument',
+  'getBotCapabilities',
 ] as const;
 
 export const BOT_PASSTHROUGH_ERROR_METHODS = new Set<string>([
@@ -471,6 +548,10 @@ export const BOT_PASSTHROUGH_ERROR_METHODS = new Set<string>([
   'renameProviderAccount', 'updateProviderConfig', 'selectProviderAccount',
   'reorderProviderAccounts', 'togglePauseProviderAccount', 'setAutoSwitchEnabled',
   'pickChatAttachments', 'readChatAttachments',
+  'listBotSkills', 'scanHostSkills',
+  'getBotHome', 'syncBotHome', 'openBotWorkspace', 'pickBotWorkspace', 'importBotHomeDocument',
+  'getBotCapabilities', 'runBotTidyUpNow',
+  'saveGrantsWithDevice', 'saveTakeoverWithDevice',
 ]);
 
 export function isBotProviderId(raw: unknown): raw is BotProviderId {

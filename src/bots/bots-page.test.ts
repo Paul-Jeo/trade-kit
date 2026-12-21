@@ -11,10 +11,13 @@ import {
 } from '../bot-desktop-bridge.ts';
 import {
   BOT_AUTOMATION_PREAMBLE_LIMITS,
+  DEFAULT_BOT_CORE_GRANTS,
   buildAutomationResultsPreamble,
   rankBotAutomations,
   type BotAutomation,
   type BotAutomationResultNote,
+  type BotDecisionRecord,
+  type BotInboxItem,
   type BotMeResponse,
   type BotPolicy,
   type BotReviewThreadGroup,
@@ -28,23 +31,44 @@ import {
 } from '../shared/bot-desktop-client.ts';
 import {
   BOTS_INVALIDATE_EVENT,
+  BotsRequestError,
   appendBotChatMessage,
+  createBotAutomation,
   createBotRun,
   createBotsSummaryStore,
   dispatchBotsInvalidate,
+  fetchBotInbox,
+  fetchBotTakeoverAccounts,
   generateBotOperationId,
+  listBotDecisions,
+  listBotDocumentHistory,
   markBotAutomationResultsRead,
+  markBotInboxItem,
+  patchBotDocument,
+  resolveBotDecision,
+  saveBotCoreGrants,
+  saveBotTakeoverAccount,
+  triggerBotTask,
   type BotsFetchLike,
   type BotsWindowLike,
 } from '../shared/bots-client.ts';
 import {
   BOTS_THREE_PANE_MIN_WIDTH,
   BOTS_TWO_PANE_MIN_WIDTH,
+  LOOK_AROUND_EVERY_OPTIONS,
+  adoptServerBotDocument,
   buildBotPriorMessages,
+  clampIntervalMinutes,
+  computeSimpleLineDiff,
+  createBotDocDraftsState,
+  describeAutomationSchedule,
   describeBotJobStatus,
   describeBotPlatform,
   describeBotRunState,
   describeBotTrigger,
+  describeLookAroundEvery,
+  describeProviderMcpSupport,
+  describeTakeoverMode,
   describeUncoveredScopeItem,
   estimateBotsViewportLayout,
   extractProfileHintEntries,
@@ -53,13 +77,23 @@ import {
   formatPrepaidBalanceLabel,
   isPolicyNarrowingOnly,
   listNewlyApprovedAccountIds,
+  providerSupportsCoreMcp,
   providerSupportsHostMcp,
+  reconcileBotDocDrafts,
   requiresConsentConfirmation,
   resolveActiveDrawerForLayout,
   resolveBotsLayoutMode,
   resolveUsageHealthTone,
   resolveVisibleReviewItems,
 } from './bots-layout.ts';
+import {
+  computeNeedsYouCounts,
+  crmReviewCardKey,
+  extractReplyDraftView,
+  formatDecisionView,
+  mergeInboxPages,
+  mergeNeedsYouItems,
+} from './needs-you-helpers.ts';
 
 class EventMockWindow implements BotsWindowLike, BotWindowLike {
   tradeKitDesktop?: {bot?: unknown};
@@ -546,6 +580,8 @@ test('Orca-aligned Bots workbench role/privacy gates, cross-page invalidation, u
     'src/App.tsx',
     'src/overview/OverviewPage.tsx',
     'src/bots/bots-layout.ts',
+    'src/bots/needs-you-helpers.ts',
+    'src/bots/NeedsYou.tsx',
     'src/bots/BotsPage.tsx',
     'src/bots/BotSettingsView.tsx',
     'src/bots/ProviderAccountsSettings.tsx',
@@ -560,6 +596,7 @@ test('Orca-aligned Bots workbench role/privacy gates, cross-page invalidation, u
 
   // Untrusted text guard: never use dangerouslySetInnerHTML in Bots UI.
   for (const relPath of [
+    'src/bots/NeedsYou.tsx',
     'src/bots/BotsPage.tsx',
     'src/bots/BotSettingsView.tsx',
     'src/bots/ProviderAccountsSettings.tsx',
@@ -733,14 +770,19 @@ test('bots-client sends autoSyncUnbound, automation_result messages, and mark-au
   );
 });
 
-test('providerSupportsHostMcp gates MCP tools to Codex/Claude and buildBotPriorMessages extracts recent 16 completed turns', () => {
+test('providerSupportsHostMcp covers CLI MCP providers, vela-core covers all 7, and buildBotPriorMessages extracts recent 16 completed turns', () => {
   assert.equal(providerSupportsHostMcp('codex'), true);
   assert.equal(providerSupportsHostMcp('claude'), true);
+  assert.equal(providerSupportsHostMcp('antigravity'), true);
+  assert.equal(providerSupportsHostMcp('workbuddy'), true);
+  assert.equal(providerSupportsHostMcp('kimi'), true);
   assert.equal(providerSupportsHostMcp('deepseek'), false);
   assert.equal(providerSupportsHostMcp('glm'), false);
-  assert.equal(providerSupportsHostMcp('kimi'), false);
-  assert.equal(providerSupportsHostMcp('workbuddy'), false);
-  assert.equal(providerSupportsHostMcp('antigravity'), false);
+  for (const pid of ['codex', 'claude', 'antigravity', 'workbuddy', 'kimi', 'deepseek', 'glm'] as const) {
+    assert.equal(providerSupportsCoreMcp(pid), true);
+  }
+  assert.equal(describeProviderMcpSupport('deepseek').coreMcpLabel, 'API 工具循环');
+  assert.equal(describeProviderMcpSupport('codex').coreMcpLabel, '原生 MCP 通道');
 
   const history = [
     {role: 'system' as const, content: 'switched account', status: 'done' as const},
@@ -761,11 +803,462 @@ test('providerSupportsHostMcp gates MCP tools to Codex/Claude and buildBotPriorM
   const botsPageSource = readFileSync(join(process.cwd(), 'src/bots/BotsPage.tsx'), 'utf8');
   assert.ok(botsPageSource.includes('buildBotPriorMessages(chatMsgs, 16)'));
   assert.ok(botsPageSource.includes('...(priorMessages.length > 0 ? {priorMessages} : {})'));
-  assert.match(botsPageSource, /!isCustomPromptAuto\s*&&\s*<option value="daily"/);
+  assert.ok(botsPageSource.includes('useCoreMcp: Boolean(bot.coreGrants?.enabled)'));
+  assert.ok(botsPageSource.includes('enabledSkillIds: bot.enabledSkillIds ?? []'));
+  assert.ok(botsPageSource.includes('workspacePath: bot.workspacePath ?? null'));
+  assert.ok(botsPageSource.includes('expectedDocRevision: bot.docRevision'));
+  assert.ok(botsPageSource.includes('expectedScopeVersion: bot.scopeVersion'));
+  assert.ok(botsPageSource.includes('<NeedsYou'));
+  assert.ok(botsPageSource.includes('onBotNotificationClick'));
+  assert.ok(botsPageSource.includes('value="interval"'));
   assert.ok(botsPageSource.includes('syncCrmPolicyWithDeviceIfNeeded'));
   assert.ok(botsPageSource.includes('botDesktopClient.savePolicyWithDevice'));
 
   const settingsSource = readFileSync(join(process.cwd(), 'src/bots/BotSettingsView.tsx'), 'utf8');
   assert.ok(settingsSource.includes('desktopConfirmed || (!isStandalone && timeChanged && desktopReady)'));
   assert.ok(settingsSource.includes("me.policy.timeZone === 'Asia/Shanghai' ? '北京时间' : me.policy.timeZone"));
+});
+
+test('NeedsYou helpers merge reply drafts, Bot decisions, order prefills, and enforce dedupe & category counts', () => {
+  const inboxItems: BotInboxItem[] = [
+    {
+      key: 'reply_reminder:rem-1',
+      sourceKind: 'reply_reminder',
+      sourceId: 'rem-1',
+      subKind: 'reply_draft',
+      sourceVersion: 'v2',
+      botId: 'bot-1',
+      severity: 'warn',
+      priority: 10,
+      title: '越南光辉新能源',
+      summary: 'Thanks for your inquiry, we will send the updated FOB quote shortly.',
+      occurredAt: '2026-12-20T09:00:00.000Z',
+      expiresAt: null,
+      readAt: null,
+      evidenceRefs: [],
+      meta: {
+        customerName: '越南光辉新能源',
+        peerName: 'Nguyen',
+        platform: 'whatsapp',
+        threadId: 'th-1',
+        overdueMinutes: 14,
+        draftText: 'Thanks for reaching out! Checking the 580W stock now.',
+        zhReference: '感谢咨询，我们正在核对 580W 库存并尽快报价。',
+        riskFlags: ['price', 'lead_time'],
+      },
+    },
+    {
+      key: 'decision:dec-1',
+      sourceKind: 'decision',
+      sourceId: 'dec-1',
+      subKind: 'crm_propose',
+      sourceVersion: '1',
+      botId: 'bot-1',
+      severity: 'info',
+      priority: 20,
+      title: '更新客户跟进与阶段',
+      summary: '根据单聊记录建议推进商机',
+      occurredAt: '2026-12-20T09:05:00.000Z',
+      expiresAt: '2026-12-21T09:05:00.000Z',
+      readAt: null,
+      evidenceRefs: [],
+      meta: {},
+    },
+    {
+      key: 'order_prefill:run-extra',
+      sourceKind: 'order_prefill',
+      sourceId: 'run-extra',
+      subKind: 'order_prefill',
+      sourceVersion: '1',
+      botId: 'bot-1',
+      severity: 'info',
+      priority: 30,
+      title: '新报价预填',
+      summary: '3 行组件询价',
+      occurredAt: '2026-12-20T09:10:00.000Z',
+      expiresAt: null,
+      readAt: null,
+      evidenceRefs: [],
+      meta: {},
+    },
+  ];
+
+  const decisions: BotDecisionRecord[] = [
+    {
+      id: 'dec-1',
+      botId: 'bot-1',
+      kind: 'crm_propose',
+      state: 'pending',
+      version: 2,
+      reason: '客户确认要 500 套样品',
+      payload: {
+        changes: [
+          {kind: 'followup', customerId: 'c1', customerName: '越南光辉', summary: '客户确认样品数量 500 套'},
+          {kind: 'stage', customerId: 'c1', customerName: '越南光辉', stage: 'S3'},
+        ],
+        evidenceExcerpts: [{quote: 'Please quote 500pcs sample order'}],
+      },
+      sourceVersions: {},
+      createdAt: '2026-12-20T09:05:00.000Z',
+      expiresAt: '2026-12-21T09:05:00.000Z',
+      decidedAt: null,
+      receiptRef: null,
+    },
+    {
+      id: 'dec-other-bot',
+      botId: 'bot-2',
+      kind: 'decision_propose',
+      state: 'pending',
+      version: 1,
+      reason: '其他 Bot 的事项',
+      payload: {topic: '不应混入'},
+      sourceVersions: {},
+      createdAt: '2026-12-20T09:06:00.000Z',
+      expiresAt: '2026-12-21T09:06:00.000Z',
+      decidedAt: null,
+      receiptRef: null,
+    },
+  ];
+
+  const merged = mergeNeedsYouItems({
+    botId: 'bot-1',
+    inboxItems,
+    decisions,
+    prefills: [],
+    dismissedKeys: new Set(),
+  });
+
+  assert.equal(merged.replyDrafts.length, 1);
+  assert.equal(merged.replyDrafts[0].overdueLabel, '已超时 14 分钟');
+  assert.equal(merged.replyDrafts[0].zhReference, '感谢咨询，我们正在核对 580W 库存并尽快报价。');
+  assert.deepEqual(merged.replyDrafts[0].riskLabels, ['涉及报价或折扣', '涉及交期承诺']);
+
+  // dec-1 is merged once (not duplicated with inbox decision item), dec-other-bot is excluded
+  assert.equal(merged.decisionViews.length, 1);
+  assert.equal(merged.decisionViews[0].id, 'dec-1');
+  assert.equal(merged.decisionViews[0].lines.length, 2);
+  assert.equal(merged.decisionViews[0].evidenceQuotes[0], 'Please quote 500pcs sample order');
+  assert.equal(merged.extraPrefillItems.length, 1);
+
+  const counts = computeNeedsYouCounts({
+    reviewItems: [],
+    silentHints: [],
+    prefills: [],
+    extraPrefillItems: merged.extraPrefillItems,
+    replyDrafts: merged.replyDrafts,
+    decisions: merged.decisionViews,
+  });
+  assert.deepEqual(counts, {all: 3, crm: 0, reply: 1, prefill: 1, decision: 1});
+
+  // Dismissed keys hide resolved cards immediately
+  const afterDismiss = mergeNeedsYouItems({
+    botId: 'bot-1',
+    inboxItems,
+    decisions,
+    prefills: [],
+    dismissedKeys: new Set(['decision:dec-1', 'reply_reminder:rem-1']),
+  });
+  assert.equal(afterDismiss.replyDrafts.length, 0);
+  assert.equal(afterDismiss.decisionViews.length, 0);
+
+  const singleReply = extractReplyDraftView(inboxItems[0]);
+  assert.equal(singleReply.platform, 'whatsapp');
+  const decView = formatDecisionView(decisions[0], inboxItems[1]);
+  assert.equal(decView.kindLabel, 'CRM 更新提案');
+
+  const needsYouSource = readFileSync(join(process.cwd(), 'src/bots/NeedsYou.tsx'), 'utf8');
+  assert.ok(needsYouSource.includes('if (busyKeys[cardKey]) return'));
+  assert.ok(needsYouSource.includes('getStableOpId'));
+  assert.ok(needsYouSource.includes('setCardErrors'));
+});
+
+test('Wave 2 bots-client endpoints handle documents 409 conflict, history, grants, decisions, inbox, tasks, takeover, and interval automations', async () => {
+  const calls: {url: string; method?: string; body?: unknown}[] = [];
+  const mockFetch: BotsFetchLike = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    calls.push({
+      url,
+      method: init?.method,
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    });
+    if (url.includes('/documents/history')) {
+      return new Response(
+        JSON.stringify({entries: [{revision: 2, kind: 'memory', body: 'old', changedAt: '2026-12-20T00:00:00Z', reason: 'tidy', opId: 'op-1'}]}),
+        {status: 200},
+      );
+    }
+    if (url.endsWith('/documents')) {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (body.expectedDocRevision === 1) {
+        return new Response(
+          JSON.stringify({error: '文档版本已更新', docRevision: 3, currentBody: 'server latest'}),
+          {status: 409},
+        );
+      }
+      return new Response(JSON.stringify({bot: {id: 'b1', memory: body.body, docRevision: 4}, docRevision: 4}), {status: 200});
+    }
+    if (url.endsWith('/grants')) {
+      return new Response(JSON.stringify({bot: {id: 'b1', scopeVersion: 2}, scopeVersion: 2}), {status: 200});
+    }
+    if (url.includes('/decisions/dec-1/resolve')) {
+      return new Response(JSON.stringify({decision: {id: 'dec-1', state: 'applied'}, receiptRef: 'rcpt-1'}), {status: 200});
+    }
+    if (url.includes('/decisions')) {
+      return new Response(JSON.stringify({decisions: []}), {status: 200});
+    }
+    if (url.endsWith('/inbox/mark')) {
+      return new Response(JSON.stringify({ok: true}), {status: 200});
+    }
+    if (url.includes('/inbox')) {
+      return new Response(JSON.stringify({items: [], totalPending: 0, counts: {crm: 0, prefill: 0, reply: 0, decision: 0}, nextCursor: null}), {status: 200});
+    }
+    if (url.endsWith('/tasks/trigger')) {
+      return new Response(JSON.stringify({run: {id: 'tr-1', kind: 'tidy_up', state: 'waiting_device'}}), {status: 200});
+    }
+    if (url.endsWith('/takeover')) {
+      return new Response(JSON.stringify({accounts: []}), {status: 200});
+    }
+    if (url.includes('/takeover/acc-1')) {
+      return new Response(JSON.stringify({account: {accountId: 'acc-1', takeoverMode: 'draft_only', takeoverVersion: 2}}), {status: 200});
+    }
+    if (url.endsWith('/automations')) {
+      return new Response(JSON.stringify({id: 'auto-1', scheduleKind: 'interval', intervalMinutes: 30}), {status: 200});
+    }
+    return new Response(JSON.stringify({ok: true}), {status: 200});
+  };
+
+  // 409 conflict carries docRevision and currentBody without throwing raw crash
+  await assert.rejects(
+    () =>
+      patchBotDocument(
+        'b1',
+        {expectedDocRevision: 1, opId: 'op:12345678', kind: 'memory', body: 'my draft'},
+        undefined,
+        mockFetch,
+      ),
+    (err: unknown) => {
+      assert.ok(err instanceof BotsRequestError);
+      assert.equal(err.status, 409);
+      assert.equal(err.docRevision, 3);
+      assert.equal(err.currentBody, 'server latest');
+      return true;
+    },
+  );
+
+  const patched = await patchBotDocument(
+    'b1',
+    {expectedDocRevision: 3, opId: 'op:12345679', kind: 'memory', body: 'my draft'},
+    undefined,
+    mockFetch,
+  );
+  assert.equal(patched.docRevision, 4);
+
+  const hist = await listBotDocumentHistory('b1', 'memory', undefined, mockFetch);
+  assert.equal(hist.entries.length, 1);
+
+  const grants = await saveBotCoreGrants(
+    'b1',
+    {expectedScopeVersion: 1, coreGrants: {...DEFAULT_BOT_CORE_GRANTS, enabled: true}},
+    undefined,
+    mockFetch,
+  );
+  assert.equal(grants.scopeVersion, 2);
+
+  assert.deepEqual((await listBotDecisions('pending', undefined, mockFetch)).decisions, []);
+  const resolved = await resolveBotDecision(
+    'dec-1',
+    {action: 'approve', expectedVersion: 1, opId: 'op:resolve1'},
+    undefined,
+    mockFetch,
+  );
+  assert.equal(resolved.receiptRef, 'rcpt-1');
+
+  assert.equal((await fetchBotInbox({limit: 20}, undefined, mockFetch)).totalPending, 0);
+  assert.equal(
+    (await markBotInboxItem({sourceKind: 'reply_reminder', sourceKey: 'k1', sourceVersion: '1', read: true}, undefined, mockFetch)).ok,
+    true,
+  );
+
+  const task = await triggerBotTask(
+    {operationId: 'op:tidy1234', botId: 'b1', kind: 'tidy_up', force: true},
+    undefined,
+    mockFetch,
+  );
+  assert.equal(task.run.kind, 'tidy_up');
+
+  assert.deepEqual((await fetchBotTakeoverAccounts(undefined, mockFetch)).accounts, []);
+  const savedTakeover = await saveBotTakeoverAccount(
+    'acc-1',
+    {expectedVersion: 1, takeoverMode: 'draft_only', takeoverBotId: 'b1', takeoverPolicy: {delaySeconds: 600}},
+    undefined,
+    mockFetch,
+  );
+  assert.equal(savedTakeover.account.takeoverMode, 'draft_only');
+
+  const auto = await createBotAutomation(
+    'b1',
+    {name: '每半小时巡检', prompt: '检查询盘', scheduleKind: 'interval', intervalMinutes: 30, runIfChanged: true},
+    undefined,
+    mockFetch,
+  );
+  assert.equal(auto.scheduleKind, 'interval');
+
+  assert.equal(calls.some(c => c.url === '/api/bots/profiles/b1/documents/history?kind=memory'), true);
+  assert.equal(calls.some(c => c.url === '/api/bots/decisions?status=pending'), true);
+  assert.equal(calls.some(c => c.url === '/api/bots/inbox?limit=20'), true);
+});
+
+test('look-around options, interval clamping, takeover copy, and line diff helper work cleanly', () => {
+  assert.deepEqual(
+    LOOK_AROUND_EVERY_OPTIONS.map(o => o.value),
+    ['10m', '15m', '30m', '2h', '4h', 'daily'],
+  );
+  assert.equal(describeLookAroundEvery('10m'), '每 10 分钟');
+  assert.equal(clampIntervalMinutes(5), 10);
+  assert.equal(clampIntervalMinutes(2000), 1440);
+  assert.equal(clampIntervalMinutes(45), 45);
+  assert.equal(describeAutomationSchedule({scheduleKind: 'interval', localTime: '12:00', intervalMinutes: 30}), '每 30 分钟');
+  assert.equal(describeAutomationSchedule({scheduleKind: 'interval', localTime: '12:00', intervalMinutes: 120}), '每 2 小时');
+  assert.equal(describeAutomationSchedule({scheduleKind: 'daily', localTime: '09:30', intervalMinutes: null}), '每天 09:30');
+  assert.equal(describeAutomationSchedule({scheduleKind: 'manual', localTime: '12:00', intervalMinutes: null}), '手动');
+  assert.ok(describeTakeoverMode('draft_only').label.includes('推荐'));
+
+  const diff = computeSimpleLineDiff('line1\nold\nline3', 'line1\nnew\nline3');
+  assert.deepEqual(diff, [
+    {type: 'same', text: 'line1'},
+    {type: 'del', text: 'old'},
+    {type: 'add', text: 'new'},
+    {type: 'same', text: 'line3'},
+  ]);
+});
+
+test('B03, B06, B09, B10: full decision visibility, doc draft preservation/adopt, inbox merge, and CRM key parity', () => {
+  // B03: All 10 CRM changes visible, zero truncation
+  const tenChanges = Array.from({length: 10}, (_, i) => ({
+    kind: 'profile',
+    customerId: `cus-${i + 1}`,
+    needs: `需求 ${i + 1}`,
+  }));
+  const view10 = formatDecisionView({
+    id: 'dec-10',
+    botId: 'b1',
+    kind: 'crm_propose',
+    state: 'pending',
+    version: 1,
+    reason: '批量更新十个客户画像',
+    payload: {changes: tenChanges},
+    sourceVersions: {},
+    createdAt: '2026-12-20T10:00:00.000Z',
+    expiresAt: '2026-12-21T10:00:00.000Z',
+    decidedAt: null,
+    receiptRef: null,
+  });
+  assert.equal(view10.lines.length, 10);
+  assert.equal(view10.detailsLoaded, true);
+  assert.ok(view10.lines[9].detail.includes('cus-10'));
+
+  // B03: memory_tidy exposes proposedMemory and diff against currentMemory
+  const memView = formatDecisionView(
+    {
+      id: 'dec-mem',
+      botId: 'b1',
+      kind: 'memory_tidy',
+      state: 'pending',
+      version: 1,
+      reason: '整理记忆',
+      payload: {summary: '新增交期规则', memory: '旧规则\n常规交期 15 天', baseRevision: 2},
+      sourceVersions: {},
+      createdAt: '2026-12-20T10:00:00.000Z',
+      expiresAt: '2026-12-21T10:00:00.000Z',
+      decidedAt: null,
+      receiptRef: null,
+    },
+    null,
+    {currentMemory: '旧规则'},
+  );
+  assert.equal(memView.proposedMemory, '旧规则\n常规交期 15 天');
+  assert.ok(memView.memoryDiff?.some(l => l.type === 'add' && l.text === '常规交期 15 天'));
+
+  // B03: orders_prefill_request shows company name & threadId
+  const prefillView = formatDecisionView(
+    {
+      id: 'dec-pre',
+      botId: 'b1',
+      kind: 'orders_prefill_request',
+      state: 'pending',
+      version: 1,
+      reason: '客户要求报价单',
+      payload: {companyId: 'co-1', threadId: 'th-9', reason: '客户要求正式报价'},
+      sourceVersions: {},
+      createdAt: '2026-12-20T10:00:00.000Z',
+      expiresAt: '2026-12-21T10:00:00.000Z',
+      decidedAt: null,
+      receiptRef: null,
+    },
+    null,
+    {companiesById: new Map([['co-1', '东明机电']])},
+  );
+  assert.ok(prefillView.lines.some(l => l.label === '归属公司' && l.detail === '东明机电'));
+  assert.ok(prefillView.lines.some(l => l.label === '来源单聊' && l.detail === 'th-9'));
+
+  // B03: Inbox-only fallback marks detailsLoaded=false so approval stays disabled
+  const inboxItem = (id: string): BotInboxItem => ({
+    key: `decision:${id}`,
+    sourceKind: 'decision',
+    sourceId: id,
+    subKind: 'crm_propose',
+    sourceVersion: '1',
+    botId: 'b1',
+    severity: 'info',
+    priority: 20,
+    title: 'CRM 更新提案',
+    summary: '待核对',
+    occurredAt: '2026-12-20T10:00:00.000Z',
+    expiresAt: null,
+    readAt: null,
+    evidenceRefs: [],
+    meta: {version: 1},
+  });
+  const mergedFallback = mergeNeedsYouItems({
+    botId: 'b1',
+    inboxItems: [inboxItem('dec-missing')],
+    decisions: [],
+    prefills: [],
+    dismissedKeys: new Set(),
+  });
+  assert.equal(mergedFallback.decisionViews.length, 1);
+  assert.equal(mergedFallback.decisionViews[0].detailsLoaded, false);
+
+  // B06: Dirty MEMORY survives SOUL save and polling; adopt v2 advances baseRevision to 3
+  const initial = createBotDocDraftsState({id: 'b1', soul: 'S1', memory: 'M1', docRevision: 1});
+  const editedMem = {...initial, memoryDraft: 'M1-local-unsaved'};
+  const afterSoulSave = reconcileBotDocDrafts(editedMem, {id: 'b1', soul: 'S2', memory: 'M1', docRevision: 2});
+  assert.equal(afterSoulSave.soulDraft, 'S2');
+  assert.equal(afterSoulSave.memoryDraft, 'M1-local-unsaved');
+  const afterPolling = reconcileBotDocDrafts(afterSoulSave, {id: 'b1', soul: 'S2', memory: 'M-remote', docRevision: 3});
+  assert.equal(afterPolling.memoryDraft, 'M1-local-unsaved');
+  const adopted = adoptServerBotDocument(afterPolling, 'memory', 'M-remote', 3);
+  assert.equal(adopted.memoryDraft, 'M-remote');
+  assert.equal(adopted.memoryBase, 'M-remote');
+  assert.equal(adopted.baseRevision, 3);
+
+  // B09 & B10: mergeInboxPages deduplicates and crmReviewCardKey matches server inbox keys
+  assert.equal(crmReviewCardKey({id: '1', kind: 'tag_suggestion'}), 'crm_suggestion:1');
+  assert.equal(crmReviewCardKey({id: '2', kind: 'profile_hints'}), 'crm_job_item:2');
+  assert.equal(mergeInboxPages([inboxItem('d1')], [inboxItem('d1'), inboxItem('d2')]).length, 2);
+});
+
+test('BotMarkdown parses headings, lists, code blocks, quotes, and tables safely without dangerouslySetInnerHTML', () => {
+  const mdSource = readFileSync(join(process.cwd(), 'src/bots/BotMarkdown.tsx'), 'utf8');
+  assert.equal(mdSource.includes('dangerouslySetInnerHTML'), false);
+  const emojiRegex = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+  assert.equal(emojiRegex.test(mdSource), false);
+
+  const botsPageSource = readFileSync(join(process.cwd(), 'src/bots/BotsPage.tsx'), 'utf8');
+  assert.ok(botsPageSource.includes('<BotMarkdown content={msg.content}/>'));
+  assert.ok(botsPageSource.includes('<BotMarkdown content={runningStreamText}/>'));
+  assert.ok(botsPageSource.includes('rewindBotChatMessages'));
+  assert.ok(botsPageSource.includes('回溯编辑'));
+  assert.ok(botsPageSource.includes('重新生成'));
+  assert.ok(botsPageSource.includes('引用回复'));
 });

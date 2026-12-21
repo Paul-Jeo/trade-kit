@@ -1,15 +1,24 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Link} from 'react-router-dom';
 import {
+  ArrowsClockwise,
+  Bell,
   BookOpen,
   Brain,
   Briefcase,
+  CaretDown,
   CaretLeft,
   CaretRight,
+  CaretUp,
   ChatCircleText,
   Check,
+  Clock,
+  ClockCounterClockwise,
   Desktop,
+  DownloadSimple,
+  Eye,
   FileText,
+  FolderOpen,
   Globe,
   NotePencil,
   PlugsConnected,
@@ -25,16 +34,29 @@ import {
 import {
   BOT_DEFAULT_LOCAL_TIME,
   BOT_MAX_APPROVED_ACCOUNTS,
+  DEFAULT_BOT_CORE_GRANTS,
+  DEFAULT_BOT_PERMISSION_MODE,
   isValidBotLocalTime,
+  type BotAccountTakeoverConfig,
   type BotAttachmentMode,
   type BotAvatarKey,
+  type BotCoreGrants,
+  type BotDocHistoryEntry,
+  type BotDocKind,
+  type BotLookAroundEvery,
+  type BotLookAroundSetting,
   type BotMeResponse,
+  type BotNotificationSettings,
   type BotPolicy,
   type BotPolicyPatch,
   type BotProfile,
+  type BotTidyUpSetting,
+  type ChatTakeoverMode,
 } from '../bot-types';
 import {
   BOT_PROVIDER_IDS,
+  type BotEffectiveCapabilities,
+  type BotHomeInfo,
   type BotPermissionMode,
   type BotProviderId,
 } from '../bot-desktop-bridge';
@@ -52,18 +74,36 @@ import {
   type BotDesktopClientState,
 } from '../shared/bot-desktop-client';
 import {
+  BotsRequestError,
   dispatchBotsInvalidate,
+  fetchBotTakeoverAccounts,
+  generateBotOperationId,
+  listBotDocumentHistory,
+  patchBotDocument,
   patchBotPolicy,
+  saveBotCoreGrants,
+  saveBotTakeoverAccount,
+  triggerBotTask,
   type BotProfileUpdatePatch,
 } from '../shared/bots-client';
 import {Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {
+  LOOK_AROUND_EVERY_OPTIONS,
+  adoptServerBotDocument,
+  computeSimpleLineDiff,
+  createBotDocDraftsState,
   describeBotPlatform,
+  describeLookAroundEvery,
+  describeProviderMcpSupport,
+  describeTakeoverMode,
   filterVisibleApprovedAccountIds,
+  formatShanghaiDateTime,
   listNewlyApprovedAccountIds,
   providerSupportsHostMcp,
+  reconcileBotDocDrafts,
   requiresConsentConfirmation,
+  type BotDocDraftsState,
 } from './bots-layout';
 import {ProviderBrandIcon} from './ProviderAccountsSettings';
 
@@ -99,38 +139,121 @@ type SettingsSubpageId =
   | 'computer'
   | 'soul'
   | 'memory'
+  | 'look-around'
+  | 'tidy-up'
+  | 'notifications'
   | 'connectors'
   | 'tools'
   | 'skills';
 
 const SUBPAGE_TITLES: Readonly<Record<Exclude<SettingsSubpageId, null>, string>> = {
   agent: '智能体与模型',
-  permissions: '权限',
-  computer: '运行位置',
+  permissions: '权限与沙箱',
+  computer: '工作区与运行位置',
   soul: '灵魂',
   memory: '记忆',
-  connectors: '连接器',
+  'look-around': '定期巡视',
+  'tidy-up': '记忆整理计划',
+  notifications: '桌面通知',
+  connectors: '连接器与中台授权',
   tools: '工具',
   skills: '技能',
 };
 
+const CORE_GRANT_MODULES: readonly {
+  key: keyof BotCoreGrants['modules'];
+  label: string;
+  desc: string;
+}[] = [
+  {key: 'chat', label: '聊天记录', desc: '仅本人已勾选的客户单聊与未回复提醒'},
+  {key: 'crm', label: 'CRM 客户', desc: '客户画像、标签、商机阶段与跟进时间线'},
+  {key: 'orders', label: '订单单据', desc: '报价单、形式发票、合同等统一单据口径'},
+  {key: 'products', label: '产品与术语', desc: '产品库 SKU、规格、参考价与固定译法'},
+  {key: 'kb', label: '外贸知识库', desc: '合规业务事实、话术规则与允许发送的参考材料'},
+];
+
+const TAKEOVER_MODES: readonly ChatTakeoverMode[] = ['off', 'draft_only', 'auto_guarded'];
+
+interface DocConflictState {
+  kind: BotDocKind;
+  serverRevision: number;
+  serverBody: string;
+  message: string;
+}
+
+function normalizeCoreGrants(grants?: BotCoreGrants): BotCoreGrants {
+  return {
+    enabled: Boolean(grants?.enabled),
+    modules: {
+      chat: grants?.modules?.chat ?? DEFAULT_BOT_CORE_GRANTS.modules.chat,
+      crm: grants?.modules?.crm ?? DEFAULT_BOT_CORE_GRANTS.modules.crm,
+      orders: grants?.modules?.orders ?? DEFAULT_BOT_CORE_GRANTS.modules.orders,
+      products: grants?.modules?.products ?? DEFAULT_BOT_CORE_GRANTS.modules.products,
+      kb: grants?.modules?.kb ?? DEFAULT_BOT_CORE_GRANTS.modules.kb,
+    },
+    accountIds: Array.isArray(grants?.accountIds) ? [...grants.accountIds] : [],
+    companyIds: Array.isArray(grants?.companyIds) ? [...grants.companyIds] : [],
+    allowAllCustomers: Boolean(grants?.allowAllCustomers),
+    allowProposals: grants?.allowProposals ?? DEFAULT_BOT_CORE_GRANTS.allowProposals,
+  };
+}
+
+function normalizeLookAround(raw?: BotLookAroundSetting): BotLookAroundSetting {
+  return {
+    on: Boolean(raw?.on),
+    every: raw?.every ?? '2h',
+    weekdaysOnly: raw?.weekdaysOnly ?? true,
+    focus: raw?.focus ?? '',
+    activeFrom: raw?.activeFrom ?? '09:00',
+    activeTo: raw?.activeTo ?? '22:00',
+    timeZone: raw?.timeZone ?? 'Asia/Shanghai',
+  };
+}
+
+function normalizeTidyUp(raw?: BotTidyUpSetting): BotTidyUpSetting {
+  return {
+    on: Boolean(raw?.on),
+    every: raw?.every ?? 'night',
+    at: raw?.at || '23:00',
+    autoApplyLowRisk: Boolean(raw?.autoApplyLowRisk),
+  };
+}
+
+function normalizeNotifications(raw?: BotNotificationSettings): BotNotificationSettings {
+  return {
+    muted: Boolean(raw?.muted),
+    onFinish: raw?.onFinish ?? true,
+    onNeedYou: raw?.onNeedYou ?? true,
+  };
+}
+
+function describeFileWriteScope(scope: BotEffectiveCapabilities['fileWriteScope']): string {
+  if (scope === 'host') return '本机文件（高权限）';
+  if (scope === 'workspace') return '仅当前工作目录';
+  return '只读（禁止写入文件）';
+}
+
 export interface BotSettingsViewProps {
   bot: BotProfile;
   me: BotMeResponse | null;
+  companies?: readonly {id: string; name: string}[];
   desktopState: BotDesktopClientState;
   onUpdateBot: (patch: BotProfileUpdatePatch) => Promise<void>;
+  onBotReplaced?: (bot: BotProfile) => void;
   onDeleteBot: () => Promise<void>;
   onPolicySaved: (policy: BotPolicy) => void;
   onReloadMe: () => Promise<void>;
   onExit?: () => void;
-  onTidyMemoryNow?: () => void;
+  onTidyMemoryNow?: () => Promise<void> | void;
 }
 
 export function BotSettingsView({
   bot,
   me,
+  companies = [],
   desktopState,
   onUpdateBot,
+  onBotReplaced,
   onDeleteBot,
   onPolicySaved,
   onReloadMe,
@@ -141,13 +264,54 @@ export function BotSettingsView({
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(bot.name);
-  const [soulDraft, setSoulDraft] = useState(bot.soul);
-  const [memoryDraft, setMemoryDraft] = useState(bot.memory);
+  const [docDrafts, setDocDrafts] = useState<BotDocDraftsState>(() => createBotDocDraftsState(bot));
+  const soulDraft = docDrafts.soulDraft;
+  const memoryDraft = docDrafts.memoryDraft;
+  const setSoulDraft = (next: string) =>
+    setDocDrafts(prev => ({...prev, soulDraft: next}));
+  const setMemoryDraft = (next: string) =>
+    setDocDrafts(prev => ({...prev, memoryDraft: next}));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [homeSyncNotice, setHomeSyncNotice] = useState('');
   const [savedTip, setSavedTip] = useState('');
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+
+  // Document revision conflict & history
+  const [docConflict, setDocConflict] = useState<DocConflictState | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyEntries, setHistoryEntries] = useState<BotDocHistoryEntry[]>([]);
+  const [expandedHistoryRev, setExpandedHistoryRev] = useState<number | null>(null);
+  const [tidyingNow, setTidyingNow] = useState(false);
+
+  // Bot home & effective capabilities (desktop)
+  const [botHome, setBotHome] = useState<BotHomeInfo | null>(null);
+  const [capabilities, setCapabilities] = useState<BotEffectiveCapabilities | null>(null);
+
+  // Core grants draft
+  const [coreGrantsDraft, setCoreGrantsDraft] = useState<BotCoreGrants>(() =>
+    normalizeCoreGrants(bot.coreGrants),
+  );
+  const [savingGrants, setSavingGrants] = useState(false);
+
+  // 10-minute takeover accounts
+  const [takeoverAccounts, setTakeoverAccounts] = useState<BotAccountTakeoverConfig[]>([]);
+  const [takeoverLoading, setTakeoverLoading] = useState(false);
+  const [savingTakeoverId, setSavingTakeoverId] = useState<string | null>(null);
+
+  // Look Around, Tidy Up & Notifications drafts
+  const [lookAroundDraft, setLookAroundDraft] = useState<BotLookAroundSetting>(() =>
+    normalizeLookAround(bot.lookAround),
+  );
+  const [lookAroundStatus, setLookAroundStatus] = useState('');
+  const [tidyUpDraft, setTidyUpDraft] = useState<BotTidyUpSetting>(() =>
+    normalizeTidyUp(bot.tidyUp),
+  );
+  const [notifDraft, setNotifDraft] = useState<BotNotificationSettings>(() =>
+    normalizeNotifications(bot.notifications),
+  );
 
   // CRM connectors subpage state
   const ownAccountIds = useMemo(
@@ -175,6 +339,7 @@ export function BotSettingsView({
 
   const providerSummaries = desktopState.providerAccounts.providers;
   const activeAgent: BotProviderId = bot.agent || 'codex';
+  const mcpSupport = useMemo(() => describeProviderMcpSupport(activeAgent), [activeAgent]);
   const mcpSupportedForProvider = providerSupportsHostMcp(activeAgent);
   const activeProviderSummary = useMemo(
     () => providerSummaries.find(p => p.id === activeAgent) ?? null,
@@ -184,27 +349,68 @@ export function BotSettingsView({
     () => findProviderModel(activeAgent, bot.model, activeProviderSummary?.models),
     [activeAgent, bot.model, activeProviderSummary?.models],
   );
-  const activePermissionMode: BotPermissionMode = bot.permissionMode ?? 'default';
+  const activePermissionMode: BotPermissionMode = bot.permissionMode ?? DEFAULT_BOT_PERMISSION_MODE;
   const activePermissionMeta =
     PERMISSION_MODE_META.find(p => p.value === activePermissionMode) ?? PERMISSION_MODE_META[0];
+  const enabledSkillIds = bot.enabledSkillIds ?? [];
+  const builtinSkills = useMemo(
+    () => desktopState.skills.skills.filter(s => s.source === 'builtin'),
+    [desktopState.skills.skills],
+  );
+  const hostSkills = useMemo(
+    () => desktopState.skills.skills.filter(s => s.source === 'host'),
+    [desktopState.skills.skills],
+  );
+
+  const flashTip = useCallback((tip: string) => {
+    setSavedTip(tip);
+    setTimeout(() => setSavedTip(prev => (prev === tip ? '' : prev)), 2200);
+  }, []);
 
   useEffect(() => {
     setPage(null);
     setAvatarPickerOpen(false);
     setEditingName(false);
     setNameDraft(bot.name);
-    setSoulDraft(bot.soul);
-    setMemoryDraft(bot.memory);
+    setDocDrafts(createBotDocDraftsState(bot));
+    setDocConflict(null);
+    setHistoryOpen(false);
+    setHistoryEntries([]);
+    setExpandedHistoryRev(null);
+    setCoreGrantsDraft(normalizeCoreGrants(bot.coreGrants));
+    setLookAroundDraft(normalizeLookAround(bot.lookAround));
+    setLookAroundStatus('');
+    setTidyUpDraft(normalizeTidyUp(bot.tidyUp));
+    setNotifDraft(normalizeNotifications(bot.notifications));
     setError('');
+    setHomeSyncNotice('');
     setSavedTip('');
     setDeleteConfirmOpen(false);
   }, [bot.id]);
 
   useEffect(() => {
-    setNameDraft(bot.name);
-    setSoulDraft(bot.soul);
-    setMemoryDraft(bot.memory);
-  }, [bot.name, bot.soul, bot.memory]);
+    if (!editingName) setNameDraft(bot.name);
+  }, [bot.name, editingName]);
+
+  useEffect(() => {
+    setDocDrafts(prev => reconcileBotDocDrafts(prev, bot));
+  }, [bot.id, bot.soul, bot.memory, bot.docRevision]);
+
+  useEffect(() => {
+    setCoreGrantsDraft(normalizeCoreGrants(bot.coreGrants));
+  }, [bot.scopeVersion, bot.coreGrants]);
+
+  useEffect(() => {
+    setLookAroundDraft(normalizeLookAround(bot.lookAround));
+  }, [bot.lookAround]);
+
+  useEffect(() => {
+    setTidyUpDraft(normalizeTidyUp(bot.tidyUp));
+  }, [bot.tidyUp]);
+
+  useEffect(() => {
+    setNotifDraft(normalizeNotifications(bot.notifications));
+  }, [bot.notifications]);
 
   useEffect(() => {
     if (!me) return;
@@ -214,10 +420,120 @@ export function BotSettingsView({
     setAttachmentMode(me.policy.attachmentMode);
   }, [me?.policy.version, visibleApprovedIds.join(',')]);
 
+  // Sync & hydrate desktop Bot home mirror whenever visiting workspace/soul/memory (protects local drift)
+  useEffect(() => {
+    if (!desktopState.bridgePresent) return;
+    if (page !== 'computer' && page !== 'soul' && page !== 'memory') return;
+    let cancelled = false;
+    void botDesktopClient
+      .syncBotHome({
+        botId: bot.id,
+        soul: bot.soul,
+        memory: bot.memory,
+        docRevision: bot.docRevision ?? 1,
+        workspacePath: bot.workspacePath,
+      })
+      .then(info => {
+        if (cancelled) return;
+        if (info) {
+          setBotHome(info);
+          setHomeSyncNotice('');
+        } else {
+          void botDesktopClient.getBotHome({botId: bot.id, workspacePath: bot.workspacePath}).then(fallback => {
+            if (!cancelled) setBotHome(fallback);
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [desktopState.bridgePresent, page, bot.id, bot.soul, bot.memory, bot.workspacePath, bot.docRevision]);
+
+  // Load live effective capabilities summary on workspace or permissions subpage
+  useEffect(() => {
+    if (!desktopState.bridgePresent) return;
+    if (page !== 'computer' && page !== 'permissions') return;
+    let cancelled = false;
+    void botDesktopClient
+      .getBotCapabilities({
+        provider: activeAgent,
+        permissionMode: activePermissionMode,
+        enabledMcpIds: bot.enabledMcpIds,
+        enabledSkillIds: bot.enabledSkillIds,
+        useCoreMcp: Boolean(bot.coreGrants?.enabled),
+        workspacePath: bot.workspacePath,
+      })
+      .then(cap => {
+        if (!cancelled) setCapabilities(cap);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    desktopState.bridgePresent,
+    page,
+    activeAgent,
+    activePermissionMode,
+    bot.enabledMcpIds,
+    bot.enabledSkillIds,
+    bot.coreGrants?.enabled,
+    bot.workspacePath,
+  ]);
+
+  // Load skills list when opening skills subpage
+  useEffect(() => {
+    if (page === 'skills' && desktopState.bridgePresent) {
+      void botDesktopClient.listBotSkills();
+    }
+  }, [page, desktopState.bridgePresent]);
+
+  // Load 10-minute takeover accounts when opening connectors subpage
+  useEffect(() => {
+    if (page !== 'connectors') return;
+    let cancelled = false;
+    setTakeoverLoading(true);
+    void fetchBotTakeoverAccounts()
+      .then(res => {
+        if (!cancelled) setTakeoverAccounts(res.accounts ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setTakeoverAccounts([]);
+      })
+      .finally(() => {
+        if (!cancelled) setTakeoverLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [page, bot.id]);
+
+  // Load memory revision history when expanded
+  const loadDocHistory = useCallback(
+    async (kind: BotDocKind) => {
+      setHistoryLoading(true);
+      try {
+        const res = await listBotDocumentHistory(bot.id, kind);
+        setHistoryEntries(res.entries ?? []);
+      } catch (err) {
+        setError(readableError(err instanceof Error ? err.message : '', '暂时无法读取历史版本，请重试。'));
+      } finally {
+        setHistoryLoading(false);
+      }
+    },
+    [bot.id],
+  );
+
+  useEffect(() => {
+    if (page === 'memory' && historyOpen) {
+      void loadDocHistory('memory');
+    }
+  }, [page, historyOpen, loadDocHistory]);
+
   const goBack = useCallback(() => {
     if (page !== null) {
       setPage(null);
       setError('');
+      setDocConflict(null);
       return;
     }
     onExit?.();
@@ -239,6 +555,7 @@ export function BotSettingsView({
         event.stopPropagation();
         setPage(null);
         setError('');
+        setDocConflict(null);
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
@@ -251,12 +568,242 @@ export function BotSettingsView({
     setSavedTip('');
     try {
       await onUpdateBot(patch);
-      setSavedTip(tip);
-      setTimeout(() => setSavedTip(prev => (prev === tip ? '' : prev)), 1800);
+      flashTip(tip);
     } catch (err) {
       setError(readableError(err instanceof Error ? err.message : '', '保存失败，请重试。'));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSaveDocument = async (
+    kind: BotDocKind,
+    body: string,
+    options?: {overrideRevision?: number; reason?: string; tip?: string},
+  ) => {
+    setSaving(true);
+    setError('');
+    setHomeSyncNotice('');
+    setSavedTip('');
+    const expectedDocRevision = options?.overrideRevision ?? Math.max(bot.docRevision ?? 1, docDrafts.baseRevision);
+    const opId = generateBotOperationId(`doc-${kind}`);
+    try {
+      const res = await patchBotDocument(bot.id, {
+        expectedDocRevision,
+        opId,
+        kind,
+        body,
+        ...(options?.reason ? {reason: options.reason} : {}),
+      });
+      setDocConflict(null);
+      onBotReplaced?.(res.bot);
+      setDocDrafts(prev => adoptServerBotDocument(prev, kind, res.bot[kind], res.docRevision));
+      if (desktopState.bridgePresent) {
+        const synced = await botDesktopClient.syncBotHome({
+          botId: res.bot.id,
+          soul: res.bot.soul,
+          memory: res.bot.memory,
+          docRevision: res.docRevision,
+          workspacePath: res.bot.workspacePath,
+        });
+        if (synced) {
+          setBotHome(synced);
+        } else {
+          setHomeSyncNotice('云端已保存成功，但本机副本目录未能同步，可稍后打开工作目录重试。');
+        }
+      }
+      if (kind === 'memory' && historyOpen) {
+        void loadDocHistory('memory');
+      }
+      flashTip(options?.tip ?? (kind === 'soul' ? '灵魂已保存' : '记忆已保存'));
+    } catch (err) {
+      if (err instanceof BotsRequestError && err.status === 409) {
+        const latestRev = err.docRevision ?? err.revision ?? expectedDocRevision + 1;
+        const latestBody = err.currentBody ?? (kind === 'soul' ? bot.soul : bot.memory);
+        setDocConflict({
+          kind,
+          serverRevision: latestRev,
+          serverBody: latestBody,
+          message: '这份内容刚刚在别处或后台整理时更新过。你的草稿已完整保留，可对比后决定是否覆盖保存。',
+        });
+      } else {
+        setError(readableError(err instanceof Error ? err.message : '', '保存文档失败，请重试。'));
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleImportLocalDoc = async (kind: BotDocKind) => {
+    setError('');
+    const res = await botDesktopClient.importBotHomeDocument({botId: bot.id, kind});
+    if (!res.ok || typeof res.body !== 'string') {
+      setError(res.error || '未能读取本机文件，请重试。');
+      return;
+    }
+    if (kind === 'soul') setSoulDraft(res.body);
+    else setMemoryDraft(res.body);
+    flashTip('已导入本机内容到编辑区，核对后点击保存即可同步');
+  };
+
+  const handleSaveCoreGrants = async () => {
+    setSavingGrants(true);
+    setError('');
+    setSavedTip('');
+    const expectedScopeVersion = bot.scopeVersion ?? 1;
+    try {
+      if (desktopState.bridgePresent) {
+        const res = await botDesktopClient.saveGrantsWithDevice({
+          botId: bot.id,
+          expectedScopeVersion,
+          coreGrants: coreGrantsDraft,
+        });
+        if (!res.ok || !res.bot) {
+          setError(res.error || '保存中台授权失败，请刷新后重试。');
+          return;
+        }
+        dispatchBotsInvalidate('bots-core-grants');
+        onBotReplaced?.(res.bot as BotProfile);
+        flashTip('中台数据授权已保存');
+      } else {
+        const res = await saveBotCoreGrants(bot.id, {
+          expectedScopeVersion,
+          coreGrants: coreGrantsDraft,
+        });
+        onBotReplaced?.(res.bot);
+        flashTip('中台数据授权已保存');
+      }
+    } catch (err) {
+      if (err instanceof BotsRequestError && err.status === 403) {
+        setError('启用或扩大中台数据授权需在电脑桌面端完成设备确认。');
+      } else {
+        setError(readableError(err instanceof Error ? err.message : '', '保存中台授权失败，请刷新后重试。'));
+      }
+    } finally {
+      setSavingGrants(false);
+    }
+  };
+
+  const handleSaveTakeover = async (
+    acc: BotAccountTakeoverConfig,
+    patch: {
+      takeoverMode?: ChatTakeoverMode;
+      delayMinutes?: number;
+      cooldownHours?: number;
+      activeFrom?: string;
+      activeTo?: string;
+    },
+  ) => {
+    setSavingTakeoverId(acc.accountId);
+    setError('');
+    try {
+      const nextMode = patch.takeoverMode ?? acc.takeoverMode;
+      const delaySec =
+        patch.delayMinutes !== undefined
+          ? Math.max(60, Math.min(7200, Math.round(patch.delayMinutes * 60)))
+          : acc.takeoverPolicy.delaySeconds;
+      const cooldownHrs =
+        patch.cooldownHours !== undefined
+          ? Math.max(1, Math.min(168, Math.round(patch.cooldownHours)))
+          : acc.takeoverPolicy.cooldownHours;
+      const takeoverPolicy = {
+        ...acc.takeoverPolicy,
+        delaySeconds: delaySec,
+        cooldownHours: cooldownHrs,
+        ...(patch.activeFrom !== undefined ? {activeFrom: patch.activeFrom} : {}),
+        ...(patch.activeTo !== undefined ? {activeTo: patch.activeTo} : {}),
+      };
+      const takeoverBotId = nextMode === 'off' ? null : bot.id;
+      if (desktopState.bridgePresent) {
+        const res = await botDesktopClient.saveTakeoverWithDevice({
+          accountId: acc.accountId,
+          expectedVersion: acc.takeoverVersion,
+          takeoverMode: nextMode,
+          takeoverBotId,
+          takeoverPolicy,
+        });
+        if (!res.ok || !res.account) {
+          setError(res.error || '保存接管设置失败，请刷新后重试。');
+          return;
+        }
+        const savedAccount = res.account as BotAccountTakeoverConfig;
+        dispatchBotsInvalidate('bots-takeover');
+        setTakeoverAccounts(prev =>
+          prev.map(item => (item.accountId === savedAccount.accountId ? savedAccount : item)),
+        );
+        flashTip('未回复接管设置已保存');
+      } else {
+        const res = await saveBotTakeoverAccount(acc.accountId, {
+          expectedVersion: acc.takeoverVersion,
+          takeoverMode: nextMode,
+          takeoverBotId,
+          takeoverPolicy,
+        });
+        setTakeoverAccounts(prev =>
+          prev.map(item => (item.accountId === res.account.accountId ? res.account : item)),
+        );
+        flashTip('未回复接管设置已保存');
+      }
+    } catch (err) {
+      if (err instanceof BotsRequestError && err.status === 403) {
+        setError('开启或调整未回复接管需在电脑桌面端完成设备确认。');
+      } else {
+        setError(readableError(err instanceof Error ? err.message : '', '保存接管设置失败，请刷新后重试。'));
+      }
+    } finally {
+      setSavingTakeoverId(null);
+    }
+  };
+
+  const handleTriggerLookAroundNow = async () => {
+    setError('');
+    setLookAroundStatus('正在发起巡视…');
+    try {
+      const res = await triggerBotTask({
+        operationId: generateBotOperationId('look'),
+        botId: bot.id,
+        kind: 'look_around',
+        force: true,
+      });
+      setLookAroundStatus(
+        res.deduplicated ? '已有巡视任务在进行中' : '已触发巡视，结果将写入「需要你」或主聊天',
+      );
+      flashTip('已发起巡视');
+    } catch (err) {
+      setLookAroundStatus('');
+      setError(readableError(err instanceof Error ? err.message : '', '未能触发巡视，请稍后重试。'));
+    }
+  };
+
+  const handleRunTidyNow = async () => {
+    if (tidyingNow || bot.paused) return;
+    setTidyingNow(true);
+    setError('');
+    try {
+      if (onTidyMemoryNow) {
+        await onTidyMemoryNow();
+      } else if (desktopState.bridgePresent) {
+        const res = await botDesktopClient.runBotTidyUpNow({botId: bot.id});
+        if (!res.ok) {
+          setError(res.error || '整理记忆未能完成，请稍后重试。');
+          return;
+        }
+        flashTip(res.changed ? '已完成记忆整理' : res.summary || '近期对话无新增记忆变化');
+      } else {
+        await triggerBotTask({
+          operationId: generateBotOperationId('tidy'),
+          botId: bot.id,
+          kind: 'tidy_up',
+          force: true,
+        });
+        flashTip('已加入后台记忆整理队列');
+      }
+      if (historyOpen) void loadDocHistory('memory');
+      await onReloadMe();
+    } catch (err) {
+      setError(readableError(err instanceof Error ? err.message : '', '整理记忆未能完成，请重试。'));
+    } finally {
+      setTidyingNow(false);
     }
   };
 
@@ -293,6 +840,13 @@ export function BotSettingsView({
     if (checked) set.add(mcpId);
     else set.delete(mcpId);
     void runUpdate({enabledMcpIds: [...set]});
+  };
+
+  const handleToggleSkill = (skillId: string, checked: boolean) => {
+    const set = new Set(enabledSkillIds);
+    if (checked) set.add(skillId);
+    else set.delete(skillId);
+    void runUpdate({enabledSkillIds: [...set]}, checked ? '已启用技能' : '已停用技能');
   };
 
   // CRM connectors save
@@ -366,7 +920,7 @@ export function BotSettingsView({
         onPolicySaved(saved);
       }
       setConsentOpen(false);
-      setSavedTip('连接器授权已保存');
+      flashTip('连接器授权已保存');
     } catch (err) {
       setError(readableError(err instanceof Error ? err.message : '', '保存授权失败，请重试。'));
     } finally {
@@ -404,6 +958,7 @@ export function BotSettingsView({
               onClick={() => {
                 setPage(null);
                 setError('');
+                setDocConflict(null);
               }}
             >
               设置
@@ -421,6 +976,68 @@ export function BotSettingsView({
       </div>
     </nav>
   );
+
+  // Reusable effective capabilities summary block
+  const renderCapabilitiesSummary = () => {
+    const coreActive = capabilities?.coreMcpActive ?? Boolean(bot.coreGrants?.enabled);
+    const mixedWarning =
+      activePermissionMode === 'full-access' && Boolean(bot.coreGrants?.enabled)
+        ? '当前同时启用了「完全访问」与「Vela 中台数据授权」：系统会在中台分析轮次自动隔离外部写命令与浏览器登录态，防止客户数据外泄。'
+        : '';
+    const warnings = [
+      ...(capabilities?.warnings ?? []),
+      ...(mixedWarning && !(capabilities?.warnings ?? []).includes(mixedWarning) ? [mixedWarning] : []),
+    ];
+
+    return (
+      <>
+        <div className="bots-settings-section-title">实时生效能力</div>
+        <div className="bot-inset-group">
+          <div className="bot-inset-row is-compact">
+            <span className="bot-row-desc">沙箱级别</span>
+            <strong className="bot-row-title">{capabilities?.sandboxLabel || activePermissionMeta.label}</strong>
+          </div>
+          <div className="bot-inset-row is-compact">
+            <span className="bot-row-desc">本机命令（Shell）</span>
+            <span className={`st-status-pill ${capabilities?.shellAllowed ? 'is-warn' : 'is-ok'}`}>
+              {capabilities ? (capabilities.shellAllowed ? '允许' : '受限/禁止') : activePermissionMode === 'full-access' ? '允许' : '受限'}
+            </span>
+          </div>
+          <div className="bot-inset-row is-compact">
+            <span className="bot-row-desc">文件写范围</span>
+            <span className="bot-row-title">
+              {capabilities
+                ? describeFileWriteScope(capabilities.fileWriteScope)
+                : activePermissionMode === 'full-access'
+                  ? '本机文件（高权限）'
+                  : activePermissionMode === 'accept-edits'
+                    ? '仅当前工作目录'
+                    : '只读'}
+            </span>
+          </div>
+          <div className="bot-inset-row is-compact">
+            <span className="bot-row-desc">vela-core 中台</span>
+            <span className={`st-status-pill ${coreActive ? 'is-ok' : 'is-muted'}`}>
+              {coreActive ? `已接通（${mcpSupport.coreMcpLabel}）` : '未启用'}
+            </span>
+          </div>
+          <div className="bot-inset-row is-compact">
+            <span className="bot-row-desc">外部 MCP / 技能</span>
+            <span className="bot-row-title bot-tabular">
+              {(capabilities?.externalMcpNames.length ?? bot.enabledMcpIds.length)} 个 MCP ·{' '}
+              {(capabilities?.skillNames.length ?? enabledSkillIds.length)} 项技能
+            </span>
+          </div>
+        </div>
+        {warnings.map((w, idx) => (
+          <p key={idx} className="bot-inline-alert is-warn" role="status">
+            <WarningCircle size={14} aria-hidden="true"/>
+            <span>{w}</span>
+          </p>
+        ))}
+      </>
+    );
+  };
 
   // Subpage rendering
   const renderSubpage = () => {
@@ -475,7 +1092,6 @@ export function BotSettingsView({
                       >
                         <div className="bots-radio-copy">
                           <strong>{m.label}</strong>
-                          <span>{m.description || m.id}</span>
                         </div>
                         <span className="bots-radio-check">
                           {selected && <Check size={14} aria-hidden="true"/>}
@@ -520,10 +1136,12 @@ export function BotSettingsView({
               })}
             </div>
             <p className="bots-sub-help">应用于新建会话与现有主聊天，也可在底部输入框左侧随时切换。</p>
+            {renderCapabilitiesSummary()}
           </div>
         );
 
-      case 'computer':
+      case 'computer': {
+        const displayWorkDir = botHome?.workDir || bot.workspacePath || '默认家目录（<home>/work）';
         return (
           <div className="bots-settings-subbody">
             <div className="bot-inset-group">
@@ -547,11 +1165,67 @@ export function BotSettingsView({
                   {desktopReady ? '在线' : desktopState.bridgePresent ? '待检查' : '只读'}
                 </span>
               </div>
+
+              <div className="bot-inset-row is-stacked">
+                <div className="bot-row-copy">
+                  <strong className="bot-row-title">当前工作目录</strong>
+                  <code className="bot-mono bots-workspace-path">{displayWorkDir}</code>
+                  {botHome?.homeDir && (
+                    <span className="bot-row-desc">家目录副本：{botHome.homeDir}</span>
+                  )}
+                </div>
+                {desktopState.bridgePresent && (
+                  <div className="bots-workspace-actions">
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={async () => {
+                        const res = await botDesktopClient.openBotWorkspace({
+                          botId: bot.id,
+                          workspacePath: bot.workspacePath,
+                        });
+                        if (!res.ok && res.error) setError(res.error);
+                      }}
+                    >
+                      <FolderOpen size={14} aria-hidden="true"/>
+                      <span>打开文件夹</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={saving}
+                      onClick={async () => {
+                        const picked = await botDesktopClient.pickBotWorkspace();
+                        if (!picked.ok) {
+                          if (picked.error) setError(picked.error);
+                          return;
+                        }
+                        if (picked.path) {
+                          await runUpdate({workspacePath: picked.path}, '工作目录已更新');
+                        }
+                      }}
+                    >
+                      <span>选择工作目录</span>
+                    </button>
+                    {bot.workspacePath && (
+                      <button
+                        type="button"
+                        className="btn quiet"
+                        disabled={saving}
+                        onClick={() => void runUpdate({workspacePath: null}, '已恢复默认工作目录')}
+                      >
+                        恢复默认
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {desktopState.bridgePresent && desktopState.schedulerSupported && !desktopState.scheduler.serverBound && (
                 <div className="bot-inset-row">
                   <div className="bot-row-copy">
                     <strong className="bot-row-title">绑定当前电脑</strong>
-                    <span className="bot-row-desc">绑定后可自动执行每日 CRM 整理与定时计划</span>
+                    <span className="bot-row-desc">绑定后可自动执行每日 CRM 整理与后台巡视计划</span>
                   </div>
                   <button
                     type="button"
@@ -559,7 +1233,7 @@ export function BotSettingsView({
                     onClick={async () => {
                       const res = await botDesktopClient.bindServerDevice();
                       if (res.ok) {
-                        setSavedTip('已绑定当前电脑');
+                        flashTip('已绑定当前电脑');
                         await onReloadMe();
                       } else if (res.error) {
                         setError(res.error);
@@ -571,16 +1245,84 @@ export function BotSettingsView({
                 </div>
               )}
             </div>
+
+            {renderCapabilitiesSummary()}
           </div>
         );
+      }
 
       case 'soul':
         return (
           <div className="bots-settings-subbody">
-            <p className="bots-sub-help">编辑 SOUL.md：定义 {bot.name} 的角色定位、表达风格与工作原则。</p>
+            <div className="bots-doc-meta-bar">
+              <p className="bots-sub-help">编辑 SOUL.md：定义 {bot.name} 的角色定位、表达风格与工作原则。</p>
+              <span className="bot-meta-chip bot-tabular">版本 v{bot.docRevision ?? 1}</span>
+            </div>
+
+            {botHome?.localDrift.soul && (
+              <div className="bots-drift-banner" role="status">
+                <span>检测到本机 SOUL.md 副本已被外部编辑器修改，尚未导入云端。</span>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void handleImportLocalDoc('soul')}
+                >
+                  <DownloadSimple size={13} aria-hidden="true"/>
+                  <span>从本机文件导入</span>
+                </button>
+              </div>
+            )}
+
+            {docConflict && docConflict.kind === 'soul' && (
+              <div className="bots-conflict-box" role="alert">
+                <div className="bots-conflict-head">
+                  <WarningCircle size={15} className="bot-icon-warn" aria-hidden="true"/>
+                  <strong>版本冲突（服务端已更新至 v{docConflict.serverRevision}）</strong>
+                </div>
+                <p>{docConflict.message}</p>
+                <details className="bots-conflict-details">
+                  <summary>查看服务端最新版本内容</summary>
+                  <pre className="bots-conflict-pre">{docConflict.serverBody || '（空）'}</pre>
+                </details>
+                <div className="bots-conflict-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      const adopted = adoptServerBotDocument(docDrafts, 'soul', docConflict.serverBody, docConflict.serverRevision);
+                      setDocDrafts(adopted);
+                      onBotReplaced?.({...bot, soul: docConflict.serverBody, docRevision: docConflict.serverRevision});
+                      setDocConflict(null);
+                    }}
+                  >
+                    采用服务端版本
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={saving}
+                    onClick={() =>
+                      void handleSaveDocument('soul', soulDraft, {
+                        overrideRevision: docConflict.serverRevision,
+                        reason: '手动解决冲突并覆盖',
+                      })
+                    }
+                  >
+                    用我的草稿覆盖保存
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {homeSyncNotice && (
+              <p className="bot-inline-alert" role="status">
+                <WarningCircle size={14} aria-hidden="true"/>
+                <span>{homeSyncNotice}</span>
+              </p>
+            )}
             <textarea
               className="bots-long-editor"
-              rows={14}
+              rows={13}
               value={soulDraft}
               disabled={saving}
               onChange={e => setSoulDraft(e.target.value)}
@@ -590,8 +1332,8 @@ export function BotSettingsView({
               <button
                 type="button"
                 className="btn primary"
-                disabled={saving || soulDraft === bot.soul}
-                onClick={() => void runUpdate({soul: soulDraft}, '灵魂已保存')}
+                disabled={saving || soulDraft === docDrafts.soulBase}
+                onClick={() => void handleSaveDocument('soul', soulDraft)}
               >
                 {saving ? '保存中…' : '保存 SOUL.md'}
               </button>
@@ -602,33 +1344,472 @@ export function BotSettingsView({
       case 'memory':
         return (
           <div className="bots-settings-subbody">
-            <p className="bots-sub-help">编辑 MEMORY.md：长期保存客户偏好、常用条款、交期与业务常识。</p>
+            <div className="bots-doc-meta-bar">
+              <p className="bots-sub-help">编辑 MEMORY.md：长期保存客户偏好、常用条款、交期与业务常识。</p>
+              <span className="bot-meta-chip bot-tabular">版本 v{bot.docRevision ?? 1}</span>
+            </div>
+
+            {botHome?.localDrift.memory && (
+              <div className="bots-drift-banner" role="status">
+                <span>检测到本机 MEMORY.md 副本已被外部编辑器修改，尚未导入云端。</span>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void handleImportLocalDoc('memory')}
+                >
+                  <DownloadSimple size={13} aria-hidden="true"/>
+                  <span>从本机文件导入</span>
+                </button>
+              </div>
+            )}
+
+            {docConflict && docConflict.kind === 'memory' && (
+              <div className="bots-conflict-box" role="alert">
+                <div className="bots-conflict-head">
+                  <WarningCircle size={15} className="bot-icon-warn" aria-hidden="true"/>
+                  <strong>版本冲突（服务端已更新至 v{docConflict.serverRevision}）</strong>
+                </div>
+                <p>{docConflict.message}</p>
+                <details className="bots-conflict-details">
+                  <summary>查看服务端最新版本内容</summary>
+                  <pre className="bots-conflict-pre">{docConflict.serverBody || '（空）'}</pre>
+                </details>
+                <div className="bots-conflict-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      const adopted = adoptServerBotDocument(docDrafts, 'memory', docConflict.serverBody, docConflict.serverRevision);
+                      setDocDrafts(adopted);
+                      onBotReplaced?.({...bot, memory: docConflict.serverBody, docRevision: docConflict.serverRevision});
+                      setDocConflict(null);
+                    }}
+                  >
+                    采用服务端版本
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={saving}
+                    onClick={() =>
+                      void handleSaveDocument('memory', memoryDraft, {
+                        overrideRevision: docConflict.serverRevision,
+                        reason: '手动解决冲突并覆盖',
+                      })
+                    }
+                  >
+                    用我的草稿覆盖保存
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {homeSyncNotice && (
+              <p className="bot-inline-alert" role="status">
+                <WarningCircle size={14} aria-hidden="true"/>
+                <span>{homeSyncNotice}</span>
+              </p>
+            )}
             <textarea
               className="bots-long-editor"
-              rows={14}
+              rows={11}
               value={memoryDraft}
               disabled={saving}
               onChange={e => setMemoryDraft(e.target.value)}
               placeholder="例如：默认贸易术语 FOB Qingdao、常规交期 15 天、主要币种 USD…"
             />
             <div className="bots-sub-actions">
-              {onTidyMemoryNow && (
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={bot.paused || saving}
-                  onClick={() => onTidyMemoryNow()}
-                >
-                  立即整理记忆
-                </button>
-              )}
+              <button
+                type="button"
+                className="btn"
+                disabled={bot.paused || saving || tidyingNow}
+                onClick={() => void handleRunTidyNow()}
+              >
+                <Brain size={14} aria-hidden="true"/>
+                <span>{tidyingNow ? '整理中…' : '立即整理记忆'}</span>
+              </button>
               <button
                 type="button"
                 className="btn primary"
-                disabled={saving || memoryDraft === bot.memory}
-                onClick={() => void runUpdate({memory: memoryDraft}, '记忆已保存')}
+                disabled={saving || memoryDraft === docDrafts.memoryBase}
+                onClick={() => void handleSaveDocument('memory', memoryDraft)}
               >
                 {saving ? '保存中…' : '保存 MEMORY.md'}
+              </button>
+            </div>
+
+            {/* Collapsible History & Restore */}
+            <div className="bots-history-section">
+              <button
+                type="button"
+                className="bots-history-toggle"
+                aria-expanded={historyOpen}
+                onClick={() => setHistoryOpen(prev => !prev)}
+              >
+                <span className="bots-history-toggle-lead">
+                  <ClockCounterClockwise size={14} aria-hidden="true"/>
+                  <span>历史版本与恢复</span>
+                </span>
+                {historyOpen ? <CaretUp size={13} aria-hidden="true"/> : <CaretDown size={13} aria-hidden="true"/>}
+              </button>
+
+              {historyOpen && (
+                <div className="bots-history-body">
+                  <div className="bots-history-bar">
+                    <span className="bot-row-desc">保留最近 20 个旧版本，恢复会生成新版本不会覆盖历史。</span>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label="刷新历史版本"
+                      disabled={historyLoading}
+                      onClick={() => void loadDocHistory('memory')}
+                    >
+                      <ArrowsClockwise size={13} aria-hidden="true"/>
+                    </button>
+                  </div>
+
+                  {historyLoading ? (
+                    <p className="bots-sub-help">正在读取历史版本…</p>
+                  ) : historyEntries.length === 0 ? (
+                    <p className="bots-sub-help">暂无历史快照，每次保存或自动整理前会自动留存旧版。</p>
+                  ) : (
+                    <div className="bots-history-list">
+                      {historyEntries.map(entry => {
+                        const expanded = expandedHistoryRev === entry.revision;
+                        const diffLines = expanded ? computeSimpleLineDiff(entry.body, memoryDraft) : [];
+                        return (
+                          <div key={`${entry.revision}-${entry.opId}`} className="bots-history-item">
+                            <div className="bots-history-row">
+                              <button
+                                type="button"
+                                className="bots-history-expand"
+                                aria-expanded={expanded}
+                                onClick={() =>
+                                  setExpandedHistoryRev(prev => (prev === entry.revision ? null : entry.revision))
+                                }
+                              >
+                                <strong className="bot-tabular">v{entry.revision}</strong>
+                                <span className="bots-history-reason">{entry.reason || '手动编辑'}</span>
+                                <span className="bots-history-time bot-tabular">
+                                  {formatShanghaiDateTime(entry.changedAt)}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                className="btn quiet"
+                                disabled={saving}
+                                onClick={() =>
+                                  void handleSaveDocument('memory', entry.body, {
+                                    reason: `从历史版本 v${entry.revision} 恢复`,
+                                    tip: `已恢复到 v${entry.revision} 内容`,
+                                  })
+                                }
+                              >
+                                恢复此版本
+                              </button>
+                            </div>
+
+                            {expanded && (
+                              <div className="bots-diff-view" aria-label={`版本 v${entry.revision} 与当前正文差异`}>
+                                {diffLines.length === 0 ? (
+                                  <p className="bots-sub-help">与当前内容一致</p>
+                                ) : (
+                                  diffLines.map((line, idx) => (
+                                    <div key={idx} className={`bots-diff-line is-${line.type}`}>
+                                      <span className="bots-diff-sign" aria-hidden="true">
+                                        {line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}
+                                      </span>
+                                      <span>{line.text || ' '}</span>
+                                    </div>
+                                  ))
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+
+      case 'look-around':
+        return (
+          <div className="bots-settings-subbody">
+            <p className="bots-sub-help">
+              按计划巡视已授权单聊与待办变化；无新变化时不启动模型，发现重要事项时推入「需要你」。
+            </p>
+            <div className="bot-inset-group">
+              <div className="bot-inset-row">
+                <div className="bot-row-copy">
+                  <strong className="bot-row-title">启用定期巡视</strong>
+                  <span className="bot-row-desc">仅在本机桌面端在线且非繁忙时运行</span>
+                </div>
+                <label className="bot-switch">
+                  <input
+                    type="checkbox"
+                    checked={lookAroundDraft.on}
+                    onChange={e => setLookAroundDraft(prev => ({...prev, on: e.target.checked}))}
+                  />
+                  <span className="bot-switch-track" aria-hidden="true"/>
+                </label>
+              </div>
+
+              <div className="bot-inset-row">
+                <div className="bot-row-copy">
+                  <strong className="bot-row-title">巡视频率</strong>
+                  <span className="bot-row-desc">间隔越短越及时，零变化不消耗模型额度</span>
+                </div>
+                <select
+                  className="bots-compact-select"
+                  value={lookAroundDraft.every}
+                  onChange={e =>
+                    setLookAroundDraft(prev => ({...prev, every: e.target.value as BotLookAroundEvery}))
+                  }
+                >
+                  {LOOK_AROUND_EVERY_OPTIONS.map(opt => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="bot-inset-row">
+                <div className="bot-row-copy">
+                  <strong className="bot-row-title">仅工作日运行</strong>
+                  <span className="bot-row-desc">跳过周六、周日</span>
+                </div>
+                <label className="bot-switch">
+                  <input
+                    type="checkbox"
+                    checked={lookAroundDraft.weekdaysOnly}
+                    onChange={e => setLookAroundDraft(prev => ({...prev, weekdaysOnly: e.target.checked}))}
+                  />
+                  <span className="bot-switch-track" aria-hidden="true"/>
+                </label>
+              </div>
+
+              <div className="bot-inset-row is-stacked">
+                <div className="bot-row-copy">
+                  <strong className="bot-row-title">活跃时段（可选）</strong>
+                  <span className="bot-row-desc">仅在此时间段内执行巡视（北京时间）</span>
+                </div>
+                <div className="bots-time-range">
+                  <input
+                    type="time"
+                    className="bots-time-input"
+                    aria-label="活跃开始时间"
+                    value={lookAroundDraft.activeFrom || '09:00'}
+                    onChange={e => setLookAroundDraft(prev => ({...prev, activeFrom: e.target.value}))}
+                  />
+                  <span className="bots-time-sep">至</span>
+                  <input
+                    type="time"
+                    className="bots-time-input"
+                    aria-label="活跃结束时间"
+                    value={lookAroundDraft.activeTo || '22:00'}
+                    onChange={e => setLookAroundDraft(prev => ({...prev, activeTo: e.target.value}))}
+                  />
+                </div>
+              </div>
+
+              <div className="bot-inset-row is-stacked">
+                <div className="bot-row-copy">
+                  <strong className="bot-row-title">巡视重点（可选）</strong>
+                  <span className="bot-row-desc">说明需要重点关注的客户或问题</span>
+                </div>
+                <textarea
+                  className="bots-short-editor"
+                  rows={3}
+                  value={lookAroundDraft.focus}
+                  onChange={e => setLookAroundDraft(prev => ({...prev, focus: e.target.value}))}
+                  placeholder="例如：优先留意 A 类大客户询价、催交期或投诉消息…"
+                />
+              </div>
+            </div>
+
+            {lookAroundStatus && (
+              <p className="bots-sub-help" role="status">
+                状态：{lookAroundStatus}
+              </p>
+            )}
+
+            <div className="bots-sub-actions">
+              <button
+                type="button"
+                className="btn"
+                disabled={bot.paused || saving}
+                onClick={() => void handleTriggerLookAroundNow()}
+              >
+                立即检查一次
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={saving}
+                onClick={() => void runUpdate({lookAround: lookAroundDraft}, '巡视计划已保存')}
+              >
+                {saving ? '保存中…' : '保存巡视设置'}
+              </button>
+            </div>
+          </div>
+        );
+
+      case 'tidy-up':
+        return (
+          <div className="bots-settings-subbody">
+            <p className="bots-sub-help">
+              自动回顾近期已完结对话，提炼可长期复用的客户偏好与业务习惯，不接触客户敏感凭据与报价底价。
+            </p>
+            <div className="bot-inset-group">
+              <div className="bot-inset-row">
+                <div className="bot-row-copy">
+                  <strong className="bot-row-title">定时整理记忆</strong>
+                  <span className="bot-row-desc">仅在存在新对话时触发，每次更新前自动保存历史快照</span>
+                </div>
+                <label className="bot-switch">
+                  <input
+                    type="checkbox"
+                    checked={tidyUpDraft.on}
+                    onChange={e => setTidyUpDraft(prev => ({...prev, on: e.target.checked}))}
+                  />
+                  <span className="bot-switch-track" aria-hidden="true"/>
+                </label>
+              </div>
+
+              <div className="bot-inset-row">
+                <div className="bot-row-copy">
+                  <strong className="bot-row-title">整理周期</strong>
+                </div>
+                <select
+                  className="bots-compact-select"
+                  value={tidyUpDraft.every}
+                  onChange={e =>
+                    setTidyUpDraft(prev => ({...prev, every: e.target.value === 'weekly' ? 'weekly' : 'night'}))
+                  }
+                >
+                  <option value="night">每晚</option>
+                  <option value="weekly">每周</option>
+                </select>
+              </div>
+
+              <div className="bot-inset-row">
+                <div className="bot-row-copy">
+                  <strong className="bot-row-title">执行时间</strong>
+                  <span className="bot-row-desc">北京时间</span>
+                </div>
+                <input
+                  type="time"
+                  className="bots-time-input"
+                  value={tidyUpDraft.at}
+                  onChange={e => setTidyUpDraft(prev => ({...prev, at: e.target.value}))}
+                />
+              </div>
+
+              <div className="bot-inset-row">
+                <div className="bot-row-copy">
+                  <strong className="bot-row-title">低风险偏好自动写入</strong>
+                  <span className="bot-row-desc">关闭时，所有记忆更新都会先进「需要你」由你批准</span>
+                </div>
+                <label className="bot-switch">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(tidyUpDraft.autoApplyLowRisk)}
+                    onChange={e => setTidyUpDraft(prev => ({...prev, autoApplyLowRisk: e.target.checked}))}
+                  />
+                  <span className="bot-switch-track" aria-hidden="true"/>
+                </label>
+              </div>
+            </div>
+
+            <div className="bots-sub-actions">
+              <button
+                type="button"
+                className="btn"
+                disabled={bot.paused || saving || tidyingNow}
+                onClick={() => void handleRunTidyNow()}
+              >
+                {tidyingNow ? '整理中…' : '立即整理记忆'}
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={saving}
+                onClick={() => void runUpdate({tidyUp: tidyUpDraft}, '记忆整理计划已保存')}
+              >
+                {saving ? '保存中…' : '保存计划'}
+              </button>
+            </div>
+          </div>
+        );
+
+      case 'notifications':
+        return (
+          <div className="bots-settings-subbody">
+            <p className="bots-sub-help">
+              桌面通知遵守免打扰优先原则，锁屏不展示客户原文，点击通知直达「需要你」对应卡片。
+            </p>
+            <div className="bot-inset-group">
+              <div className="bot-inset-row">
+                <div className="bot-row-copy">
+                  <strong className="bot-row-title">免打扰（暂停所有通知）</strong>
+                  <span className="bot-row-desc">开启后静默处理，不弹出系统桌面通知</span>
+                </div>
+                <label className="bot-switch">
+                  <input
+                    type="checkbox"
+                    checked={notifDraft.muted}
+                    onChange={e => setNotifDraft(prev => ({...prev, muted: e.target.checked}))}
+                  />
+                  <span className="bot-switch-track" aria-hidden="true"/>
+                </label>
+              </div>
+
+              <div className="bot-inset-row">
+                <div className="bot-row-copy">
+                  <strong className="bot-row-title">有「需要你」待确认事项时</strong>
+                  <span className="bot-row-desc">回复草稿、CRM 变更提案或报价预填到达时提醒</span>
+                </div>
+                <label className="bot-switch">
+                  <input
+                    type="checkbox"
+                    disabled={notifDraft.muted}
+                    checked={notifDraft.onNeedYou}
+                    onChange={e => setNotifDraft(prev => ({...prev, onNeedYou: e.target.checked}))}
+                  />
+                  <span className="bot-switch-track" aria-hidden="true"/>
+                </label>
+              </div>
+
+              <div className="bot-inset-row">
+                <div className="bot-row-copy">
+                  <strong className="bot-row-title">后台计划运行完成时</strong>
+                  <span className="bot-row-desc">定时任务或巡视产出结果后发送轻提醒</span>
+                </div>
+                <label className="bot-switch">
+                  <input
+                    type="checkbox"
+                    disabled={notifDraft.muted}
+                    checked={notifDraft.onFinish}
+                    onChange={e => setNotifDraft(prev => ({...prev, onFinish: e.target.checked}))}
+                  />
+                  <span className="bot-switch-track" aria-hidden="true"/>
+                </label>
+              </div>
+            </div>
+
+            <div className="bots-sub-actions">
+              <button
+                type="button"
+                className="btn primary"
+                disabled={saving}
+                onClick={() => void runUpdate({notifications: notifDraft}, '通知设置已保存')}
+              >
+                {saving ? '保存中…' : '保存通知设置'}
               </button>
             </div>
           </div>
@@ -637,11 +1818,279 @@ export function BotSettingsView({
       case 'connectors':
         return (
           <div className="bots-settings-subbody">
+            {/* Section A: Vela Middle-Platform Core Grants */}
+            <div className="bots-settings-section-title">Vela 外贸中台数据授权</div>
+            <div className="bot-inset-group">
+              <div className="bot-inset-row">
+                <div className="bot-row-copy">
+                  <strong className="bot-row-title">启用外贸中台工具（vela-core）</strong>
+                  <span className="bot-row-desc">
+                    允许 {bot.name} 在对话与巡视中按授权范围查询外贸数据，并提交待你批准的更新提案
+                  </span>
+                </div>
+                <label className="bot-switch">
+                  <input
+                    type="checkbox"
+                    checked={coreGrantsDraft.enabled}
+                    onChange={e =>
+                      setCoreGrantsDraft(prev => ({...prev, enabled: e.target.checked}))
+                    }
+                  />
+                  <span className="bot-switch-track" aria-hidden="true"/>
+                </label>
+              </div>
+
+              {coreGrantsDraft.enabled && (
+                <>
+                  {CORE_GRANT_MODULES.map(mod => (
+                    <label key={mod.key} className="bot-inset-row bot-check-row-item">
+                      <input
+                        type="checkbox"
+                        checked={coreGrantsDraft.modules[mod.key]}
+                        onChange={e =>
+                          setCoreGrantsDraft(prev => ({
+                            ...prev,
+                            modules: {...prev.modules, [mod.key]: e.target.checked},
+                          }))
+                        }
+                      />
+                      <div className="bot-row-copy">
+                        <strong className="bot-row-title">{mod.label}</strong>
+                        <span className="bot-row-desc">{mod.desc}</span>
+                      </div>
+                    </label>
+                  ))}
+
+                  <label className="bot-inset-row bot-check-row-item">
+                    <input
+                      type="checkbox"
+                      checked={coreGrantsDraft.allowProposals}
+                      onChange={e =>
+                        setCoreGrantsDraft(prev => ({...prev, allowProposals: e.target.checked}))
+                      }
+                    />
+                    <div className="bot-row-copy">
+                      <strong className="bot-row-title">允许提交「需要你」变更提案</strong>
+                      <span className="bot-row-desc">所有 CRM 写入、报价预填与回复草稿均需经你确认后生效</span>
+                    </div>
+                  </label>
+
+                  <label className="bot-inset-row bot-check-row-item">
+                    <input
+                      type="checkbox"
+                      checked={coreGrantsDraft.allowAllCustomers}
+                      onChange={e =>
+                        setCoreGrantsDraft(prev => ({...prev, allowAllCustomers: e.target.checked}))
+                      }
+                    />
+                    <div className="bot-row-copy">
+                      <strong className="bot-row-title">开放工作区全部客户统计</strong>
+                      <span className="bot-row-desc">关闭时默认仅查本人授权账号绑定的客户</span>
+                    </div>
+                  </label>
+
+                  {me && me.ownAccounts.length > 0 && (
+                    <div className="bot-inset-row is-stacked">
+                      <div className="bot-row-copy">
+                        <strong className="bot-row-title">中台可查聊天账号</strong>
+                        <span className="bot-row-desc">仅允许读取所勾选的本人账号单聊</span>
+                      </div>
+                      <div className="bots-grant-account-list">
+                        {me.ownAccounts.map(acc => {
+                          const checked = coreGrantsDraft.accountIds.includes(acc.id);
+                          return (
+                            <label key={acc.id} className="bots-grant-account-chip">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={e =>
+                                  setCoreGrantsDraft(prev => ({
+                                    ...prev,
+                                    accountIds: e.target.checked
+                                      ? [...new Set([...prev.accountIds, acc.id])]
+                                      : prev.accountIds.filter(id => id !== acc.id),
+                                  }))
+                                }
+                              />
+                              <span>
+                                {acc.label || acc.displayPhone}（{describeBotPlatform(acc.platform)}）
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="bot-inset-row is-stacked">
+                    <div className="bot-row-copy">
+                      <strong className="bot-row-title">中台可查公司范围（订单与知识库）</strong>
+                      <span className="bot-row-desc">
+                        未勾选公司时，订单单据、报价预填与知识库模块不会读取任何公司数据
+                      </span>
+                    </div>
+                    {companies.length === 0 ? (
+                      <span className="bot-row-warn">暂无可选公司，请先在「设置 → 公司资料」添加公司</span>
+                    ) : (
+                      <div className="bots-grant-account-list">
+                        {companies.map(comp => {
+                          const checked = coreGrantsDraft.companyIds.includes(comp.id);
+                          return (
+                            <label key={comp.id} className="bots-grant-account-chip">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={e =>
+                                  setCoreGrantsDraft(prev => ({
+                                    ...prev,
+                                    companyIds: e.target.checked
+                                      ? [...new Set([...prev.companyIds, comp.id])]
+                                      : prev.companyIds.filter(id => id !== comp.id),
+                                  }))
+                                }
+                              />
+                              <span>{comp.name}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {(coreGrantsDraft.modules.orders || coreGrantsDraft.modules.kb) &&
+                      coreGrantsDraft.companyIds.length === 0 && (
+                        <span className="bot-row-warn">
+                          当前未勾选任何公司，订单单据与知识库查询将保持空范围受限状态
+                        </span>
+                      )}
+                  </div>
+                </>
+              )}
+            </div>
+            <div className="bots-sub-actions">
+              <button
+                type="button"
+                className="btn primary"
+                disabled={savingGrants}
+                onClick={() => void handleSaveCoreGrants()}
+              >
+                {savingGrants ? '保存中…' : '保存中台授权'}
+              </button>
+            </div>
+
+            {/* Section B: 10-minute Unanswered Reply Takeover */}
+            <div className="bots-settings-section-title">10 分钟未回复接管</div>
+            <p className="bots-sub-help">
+              网页通道（WhatsApp / Zalo / Meta）为保护账号安全，仅生成草稿由人工确认发送，不会后台切窗自动外发。
+            </p>
+            {takeoverLoading ? (
+              <p className="bots-sub-help">正在读取聊天账号接管配置…</p>
+            ) : takeoverAccounts.length === 0 ? (
+              <div className="bot-inset-group">
+                <div className="bot-inset-row">
+                  <div className="bot-row-copy">
+                    <strong className="bot-row-title">暂无可配置的聊天账号</strong>
+                    <span className="bot-row-desc">请先在「聊天」页面连接 WhatsApp / Zalo / Meta 账号。</span>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="bot-inset-group">
+                {takeoverAccounts.map(acc => {
+                  const busyAcc = savingTakeoverId === acc.accountId;
+                  const delayMin = Math.max(1, Math.round((acc.takeoverPolicy.delaySeconds || 600) / 60));
+                  const modeMeta = describeTakeoverMode(acc.takeoverMode);
+                  return (
+                    <div key={acc.accountId} className="bot-inset-row is-stacked bots-takeover-item">
+                      <div className="bots-takeover-head">
+                        <div className="bot-row-copy">
+                          <strong className="bot-row-title">
+                            {acc.label || acc.displayPhone}
+                          </strong>
+                          <span className="bot-row-desc">
+                            {describeBotPlatform(acc.platform)}
+                            {acc.displayPhone ? ` · ${acc.displayPhone}` : ''}
+                            {!acc.officialChannelReady ? ' · 网页通道' : ' · 官方 API 就绪'}
+                          </span>
+                        </div>
+                        <span className={`st-status-pill ${acc.takeoverMode === 'off' ? 'is-muted' : 'is-ok'}`}>
+                          {acc.takeoverMode === 'off'
+                            ? '关闭'
+                            : acc.takeoverMode === 'draft_only'
+                              ? '草稿待审'
+                              : acc.officialChannelReady
+                                ? '受控自动'
+                                : '草稿兜底'}
+                        </span>
+                      </div>
+
+                      <select
+                        className="bots-full-select"
+                        aria-label={`${acc.label || acc.displayPhone} 接管模式`}
+                        disabled={busyAcc}
+                        value={acc.takeoverMode}
+                        onChange={e =>
+                          void handleSaveTakeover(acc, {
+                            takeoverMode: e.target.value as ChatTakeoverMode,
+                          })
+                        }
+                      >
+                        {TAKEOVER_MODES.map(mode => (
+                          <option key={mode} value={mode}>
+                            {describeTakeoverMode(mode).label}
+                          </option>
+                        ))}
+                      </select>
+
+                      <span className="bot-row-desc">{modeMeta.description}</span>
+
+                      {acc.takeoverMode !== 'off' && (
+                        <div className="bots-takeover-params">
+                          <label className="bots-param-field">
+                            <span>超时触发（分钟）</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={120}
+                              defaultValue={delayMin}
+                              disabled={busyAcc}
+                              onBlur={e => {
+                                const val = Number(e.target.value);
+                                if (Number.isFinite(val) && val !== delayMin) {
+                                  void handleSaveTakeover(acc, {delayMinutes: val});
+                                }
+                              }}
+                            />
+                          </label>
+                          <label className="bots-param-field">
+                            <span>同客户冷却（小时）</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={168}
+                              defaultValue={acc.takeoverPolicy.cooldownHours || 24}
+                              disabled={busyAcc}
+                              onBlur={e => {
+                                const val = Number(e.target.value);
+                                if (Number.isFinite(val) && val !== acc.takeoverPolicy.cooldownHours) {
+                                  void handleSaveTakeover(acc, {cooldownHours: val});
+                                }
+                              }}
+                            />
+                          </label>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Section C: Existing CRM & Order Prefill Connectors */}
+            <div className="bots-settings-section-title">内置业务能力</div>
             <div className="bot-inset-group">
               <div className="bot-inset-row">
                 <div className="bot-row-copy">
                   <strong className="bot-row-title">CRM 客户整理</strong>
-                  <span className="bot-row-desc">在主页事项中展示待核对的客户建议</span>
+                  <span className="bot-row-desc">在主页「需要你」展示待核对的客户建议</span>
                 </div>
                 <label className="bot-switch">
                   <input
@@ -656,7 +2105,7 @@ export function BotSettingsView({
               <div className="bot-inset-row">
                 <div className="bot-row-copy">
                   <strong className="bot-row-title">单证报价预填</strong>
-                  <span className="bot-row-desc">在主页事项中展示待核对的报价预填</span>
+                  <span className="bot-row-desc">在主页「需要你」展示待核对的报价预填</span>
                 </div>
                 <label className="bot-switch">
                   <input
@@ -686,7 +2135,7 @@ export function BotSettingsView({
 
             {bot.capabilities.crmSync && me && (
               <>
-                <div className="bots-settings-section-title">定时与范围</div>
+                <div className="bots-settings-section-title">每日 CRM 整理计划</div>
                 <div className="bot-inset-group">
                   <div className="bot-inset-row">
                     <div className="bot-row-copy">
@@ -746,7 +2195,7 @@ export function BotSettingsView({
                   </div>
                 </div>
 
-                <div className="bots-settings-section-title">本人已授权聊天账号</div>
+                <div className="bots-settings-section-title">每日 CRM 整理账号范围</div>
                 {me.ownAccounts.length === 0 ? (
                   <p className="bots-sub-help">暂未连接聊天账号，请先在「聊天」页面连接 WhatsApp / Zalo / Meta。</p>
                 ) : (
@@ -805,7 +2254,7 @@ export function BotSettingsView({
                       }
                     }}
                   >
-                    {saving ? '保存中…' : '保存授权与定时'}
+                    {saving ? '保存中…' : '保存 CRM 整理授权'}
                   </button>
                 </div>
               </>
@@ -814,7 +2263,7 @@ export function BotSettingsView({
             {consentOpen && (
               <Modal title="确认授权范围" onClose={() => setConsentOpen(false)}>
                 <p className="bots-modal-copy">
-                  将在你的电脑本机读取所勾选账号的近期客户单聊，整理出的标签、画像与跟进草稿仅写入右侧「事项」，经你核对后才会更新 CRM。
+                  将在你的电脑本机读取所勾选账号的近期客户单聊，整理出的标签、画像与跟进草稿仅写入右侧「需要你」，经你核对后才会更新 CRM。
                 </p>
                 {newlyApprovedAccounts.length > 0 && (
                   <ul className="bots-consent-list">
@@ -842,26 +2291,42 @@ export function BotSettingsView({
       case 'tools':
         return (
           <div className="bots-settings-subbody">
-            {!mcpSupportedForProvider ? (
-              <>
-                <div className="bot-inset-group">
-                  <div className="bot-inset-row">
-                    <div className="bot-row-copy">
-                      <strong className="bot-row-title">当前所选提供商暂不支持挂载本机 MCP 工具</strong>
-                      <span className="bot-row-desc">
-                        仅 Codex 与 Claude CLI 支持挂载本机 MCP 工具，可在「智能体与模型」中切换提供商。
-                      </span>
-                    </div>
+            {/* Built-in vela-core summary */}
+            <div className="bots-settings-section-title">内置外贸中台</div>
+            <div className="bot-inset-group">
+              <div className="bot-inset-row">
+                <div className="bot-row-lead">
+                  <span className="bot-row-icon" aria-hidden="true"><ShieldCheck size={15}/></span>
+                  <div className="bot-row-copy">
+                    <strong className="bot-row-title bot-mono">vela-core</strong>
+                    <span className="bot-row-desc">
+                      {mcpSupport.coreMcpLabel} · {bot.coreGrants?.enabled ? '已开启中台数据授权' : '未开启授权，可在「连接器」启用'}
+                    </span>
                   </div>
                 </div>
-              </>
+                <button type="button" className="btn quiet" onClick={() => setPage('connectors')}>
+                  去配置
+                </button>
+              </div>
+            </div>
+
+            <div className="bots-settings-section-title">本机外部 MCP 工具</div>
+            {!mcpSupportedForProvider ? (
+              <div className="bot-inset-group">
+                <div className="bot-inset-row">
+                  <div className="bot-row-copy">
+                    <strong className="bot-row-title">当前提供商通过 API 工具循环使用内置中台</strong>
+                    <span className="bot-row-desc">{mcpSupport.hostMcpNote}</span>
+                  </div>
+                </div>
+              </div>
             ) : (
               <>
                 <div className="bot-inset-group">
                   {enabledHostMcps.length === 0 ? (
                     <div className="bot-inset-row">
                       <div className="bot-row-copy">
-                        <strong className="bot-row-title">暂无已启用的本机 MCP 工具</strong>
+                        <strong className="bot-row-title">暂无已启用的本机外部 MCP 工具</strong>
                         <span className="bot-row-desc">
                           前往 <Link className="bots-text-link" to="/settings?section=ai-mcp">MCP 服务器</Link> 添加或导入工具。
                         </span>
@@ -895,9 +2360,12 @@ export function BotSettingsView({
           </div>
         );
 
-      case 'skills':
+      case 'skills': {
+        const skillsBusy = desktopState.busyAction === 'skills';
         return (
           <div className="bots-settings-subbody">
+            {/* Preserved built-in business capabilities */}
+            <div className="bots-settings-section-title">内置业务能力</div>
             <div className="bot-inset-group">
               <div className="bot-inset-row">
                 <div className="bot-row-lead">
@@ -924,18 +2392,137 @@ export function BotSettingsView({
                 </span>
               </div>
             </div>
+
+            {/* Builtin & Host Skills Toolbar */}
+            <div className="bots-skills-bar">
+              <div className="bots-settings-section-title">内置外贸技能</div>
+              {desktopState.bridgePresent && (
+                <button
+                  type="button"
+                  className="btn quiet"
+                  disabled={skillsBusy}
+                  onClick={() => void botDesktopClient.scanHostSkills()}
+                >
+                  <ArrowsClockwise size={13} aria-hidden="true"/>
+                  <span>{skillsBusy ? '扫描中…' : '重新扫描'}</span>
+                </button>
+              )}
+            </div>
+
+            {!desktopState.bridgePresent ? (
+              <div className="bot-inset-group">
+                <div className="bot-inset-row">
+                  <div className="bot-row-copy">
+                    <strong className="bot-row-title">仅电脑桌面端可加载技能包</strong>
+                    <span className="bot-row-desc">在电脑桌面端打开可勾选内置外贸技能（含 Vela 内置浏览器）与本机扩展技能。</span>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="bot-inset-group">
+                  {builtinSkills.length === 0 ? (
+                    <div className="bot-inset-row">
+                      <div className="bot-row-copy">
+                        <strong className="bot-row-title">暂未检测到内置技能包</strong>
+                        <span className="bot-row-desc">点击「重新扫描」刷新技能目录。</span>
+                      </div>
+                    </div>
+                  ) : (
+                    builtinSkills.map(skill => {
+                      const checked = enabledSkillIds.includes(skill.id);
+                      return (
+                        <label key={skill.id} className="bot-inset-row bot-check-row-item">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={e => handleToggleSkill(skill.id, e.target.checked)}
+                          />
+                          <div className="bot-row-copy">
+                            <div className="bot-row-title-line">
+                              <strong className="bot-row-title">{skill.name}</strong>
+                              <span className={`st-status-pill ${skill.ready ? 'is-ok' : 'is-warn'}`}>
+                                {skill.ready ? '已就绪' : '未就绪'}
+                              </span>
+                            </div>
+                            <span className="bot-row-desc">{skill.description}</span>
+                            {skill.dependencyHint && (
+                              <span className="bot-row-warn">{skill.dependencyHint}</span>
+                            )}
+                          </div>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+
+                <div className="bots-settings-section-title">本机扩展技能</div>
+                <div className="bot-inset-group">
+                  {hostSkills.length === 0 ? (
+                    <div className="bot-inset-row">
+                      <div className="bot-row-copy">
+                        <strong className="bot-row-title">暂未发现本机技能</strong>
+                        <span className="bot-row-desc">
+                          支持自动扫描本机 ~/.gemini、~/.agents、~/.codex、~/.claude 等技能目录，点击「重新扫描」更新。
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    hostSkills.map(skill => {
+                      const checked = enabledSkillIds.includes(skill.id);
+                      return (
+                        <label key={skill.id} className="bot-inset-row bot-check-row-item">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={e => handleToggleSkill(skill.id, e.target.checked)}
+                          />
+                          <div className="bot-row-copy">
+                            <div className="bot-row-title-line">
+                              <strong className="bot-row-title">{skill.name}</strong>
+                              <span className="bot-meta-chip">{skill.sourceAgent}</span>
+                              <span className={`st-status-pill ${skill.ready ? 'is-ok' : 'is-warn'}`}>
+                                {skill.ready ? '已就绪' : '未安装'}
+                              </span>
+                            </div>
+                            <span className="bot-row-desc">{skill.description}</span>
+                            {skill.dependencyHint && (
+                              <span className="bot-row-warn">{skill.dependencyHint}</span>
+                            )}
+                            {skill.requiresFullAccess && (
+                              <span className="bot-row-warn">仅在非中台、本机完全访问会话下可用</span>
+                            )}
+                          </div>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+
+                {desktopState.skills.error && (
+                  <p className="bot-inline-alert is-danger" role="alert">
+                    <WarningCircle size={14} aria-hidden="true"/>
+                    <span>{desktopState.skills.error}</span>
+                  </p>
+                )}
+              </>
+            )}
           </div>
         );
+      }
 
       default:
         return null;
     }
   };
 
-  // Root view (Orca BotSettingsRoot.tsx structure)
+  // Root view summary counts
   const connectorCount = visibleApprovedIds.length;
   const activeSkillCount =
-    (bot.capabilities.crmSync ? 1 : 0) + (bot.capabilities.orderPrefill ? 1 : 0);
+    (bot.capabilities.crmSync ? 1 : 0) +
+    (bot.capabilities.orderPrefill ? 1 : 0) +
+    enabledSkillIds.length;
+  const coreEnabled = Boolean(bot.coreGrants?.enabled);
 
   return (
     <div ref={rootRef} className="bots-settings-view">
@@ -1050,7 +2637,7 @@ export function BotSettingsView({
                   <span className="bot-row-icon" aria-hidden="true">
                     <PermissionModeIcon mode={activePermissionMode} size={15}/>
                   </span>
-                  <strong className="bot-row-title">权限</strong>
+                  <strong className="bot-row-title">权限与沙箱</strong>
                 </div>
                 <div className="bots-row-value-end">
                   <span className="bots-row-val-text">{activePermissionMeta.label}</span>
@@ -1065,11 +2652,11 @@ export function BotSettingsView({
               >
                 <div className="bot-row-lead">
                   <span className="bot-row-icon" aria-hidden="true"><Desktop size={15}/></span>
-                  <strong className="bot-row-title">运行位置</strong>
+                  <strong className="bot-row-title">工作区与运行位置</strong>
                 </div>
                 <div className="bots-row-value-end">
                   <span className="bots-row-val-text">
-                    {desktopState.bridgePresent ? '本机桌面' : '网页只读'}
+                    {bot.workspacePath ? '自定义目录' : desktopState.bridgePresent ? '本机桌面' : '网页只读'}
                   </span>
                   <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
                 </div>
@@ -1126,6 +2713,63 @@ export function BotSettingsView({
               </button>
             </div>
 
+            {/* Group 3 · 计划与通知 (Schedules & Notifications) */}
+            <div className="bots-settings-section-title">计划与通知</div>
+            <div className="bot-inset-group">
+              <button
+                type="button"
+                className="bot-inset-row bot-inset-row-btn"
+                onClick={() => setPage('look-around')}
+              >
+                <div className="bot-row-lead">
+                  <span className="bot-row-icon" aria-hidden="true"><Eye size={15}/></span>
+                  <strong className="bot-row-title">定期巡视</strong>
+                </div>
+                <div className="bots-row-value-end">
+                  <span className="bots-row-val-text">
+                    {bot.lookAround?.on ? describeLookAroundEvery(bot.lookAround.every) : '关闭'}
+                  </span>
+                  <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                className="bot-inset-row bot-inset-row-btn"
+                onClick={() => setPage('tidy-up')}
+              >
+                <div className="bot-row-lead">
+                  <span className="bot-row-icon" aria-hidden="true"><Clock size={15}/></span>
+                  <strong className="bot-row-title">记忆整理计划</strong>
+                </div>
+                <div className="bots-row-value-end">
+                  <span className="bots-row-val-text">
+                    {bot.tidyUp?.on
+                      ? `${bot.tidyUp.every === 'weekly' ? '每周' : '每晚'} ${bot.tidyUp.at || '23:00'}`
+                      : '关闭'}
+                  </span>
+                  <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                className="bot-inset-row bot-inset-row-btn"
+                onClick={() => setPage('notifications')}
+              >
+                <div className="bot-row-lead">
+                  <span className="bot-row-icon" aria-hidden="true"><Bell size={15}/></span>
+                  <strong className="bot-row-title">桌面通知</strong>
+                </div>
+                <div className="bots-row-value-end">
+                  <span className="bots-row-val-text">
+                    {bot.notifications?.muted ? '免打扰' : '已开启'}
+                  </span>
+                  <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
+                </div>
+              </button>
+            </div>
+
             {/* Group 4 · 访问 (Access) */}
             <div className="bots-settings-section-title">访问</div>
             <div className="bot-inset-group">
@@ -1136,11 +2780,15 @@ export function BotSettingsView({
               >
                 <div className="bot-row-lead">
                   <span className="bot-row-icon" aria-hidden="true"><PlugsConnected size={15}/></span>
-                  <strong className="bot-row-title">连接器</strong>
+                  <strong className="bot-row-title">连接器与中台授权</strong>
                 </div>
                 <div className="bots-row-value-end">
                   <span className="bots-row-val-text bot-tabular">
-                    {bot.capabilities.crmSync ? `${connectorCount} 个账号` : '未开启'}
+                    {coreEnabled
+                      ? '中台已开'
+                      : bot.capabilities.crmSync
+                        ? `${connectorCount} 个账号`
+                        : '未开启'}
                   </span>
                   <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
                 </div>
@@ -1157,11 +2805,15 @@ export function BotSettingsView({
                 </div>
                 <div className="bots-row-value-end">
                   <span className="bots-row-val-text bot-tabular">
-                    {!mcpSupportedForProvider
-                      ? '暂不支持'
-                      : bot.enabledMcpIds.length > 0
-                        ? `${bot.enabledMcpIds.length} 个 MCP`
-                        : '无'}
+                    {coreEnabled && bot.enabledMcpIds.length > 0
+                      ? `中台 + ${bot.enabledMcpIds.length} MCP`
+                      : coreEnabled
+                        ? 'vela-core'
+                        : bot.enabledMcpIds.length > 0
+                          ? `${bot.enabledMcpIds.length} 个 MCP`
+                          : mcpSupportedForProvider
+                            ? '无'
+                            : '仅中台'}
                   </span>
                   <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
                 </div>
