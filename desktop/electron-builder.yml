@@ -4,6 +4,7 @@ directories:
   app: dist-app
   output: release
   buildResources: assets
+# Keep real directory layout: child services & external MCP use ELECTRON_RUN_AS_NODE and real Python/SQL/node_modules paths.
 asar: false
 npmRebuild: false
 artifactName: '${productName}-${version}-${os}-${arch}.${ext}'

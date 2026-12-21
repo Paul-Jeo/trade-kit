@@ -6,6 +6,8 @@ import {basename, dirname, join} from 'node:path';
 import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
+import vm from 'node:vm';
+import {parseSync} from 'vite';
 import {findPgBin} from './local-server.mjs';
 import {POSTGRES_ARCHIVES, PYTHON_TARGETS, postgresJarUrl, verifySha256} from './prepare-runtime.mjs';
 import {copyTree, stageRuntime} from './stage-runtime.mjs';
@@ -67,10 +69,96 @@ test('build keeps offline modules, icons and rendering inputs usable outside the
   for (const path of globSync('{server,desktop,src,dist}/**/*.{mjs,js,ts,json,html}', {cwd: bundle})) {
     const text = read(path).toString();
     if (path.endsWith('.mjs') && /^(?:server|desktop|src)\//.test(path)) {
-      assert.doesNotMatch(text, /\b(?:from|import)\s*\(?['"]\.[^'"]*\.ts['"]/, path);
+      assert.doesNotMatch(text, /\b(?:from|import)\s*\(?['"`]\.[^'"`]*\.ts['"`]/, path);
+      assert.doesNotMatch(text, /sourceMappingURL=/, path);
+      const parsed = parseSync(path, text);
+      assert.deepEqual(parsed.errors, [], path);
+      const specs = [
+        ...parsed.module.staticImports.map(i => i.moduleRequest.value),
+        ...parsed.module.staticExports.flatMap(e => e.entries.map(x => x.moduleRequest?.value).filter(Boolean)),
+        ...parsed.module.dynamicImports.map(d => text.slice(d.moduleRequest.start + 1, d.moduleRequest.end - 1)),
+      ];
+      for (const spec of specs) {
+        if (!spec.startsWith('.')) continue;
+        assert.ok(!spec.endsWith('.ts'), `${path} still references TS specifier ${spec}`);
+        assert.ok(existsSync(join(bundle, dirname(path), spec)), `${path} missing bundled target ${spec}`);
+      }
     }
+    if (path.startsWith('dist/')) assert.doesNotMatch(text, /sourceMappingURL=/, path);
     assert.doesNotMatch(text, /QT-DEMO-001|东明经典|3494690535@qq\.com|河北沙河市东明玻璃/, path);
   }
+  assert.deepEqual(globSync(['{server,desktop,src,dist}/**/*.map'], {cwd: bundle}), []);
+  // Builtin skills and renderSources remain byte-identical to source tree
+  const skillFiles = globSync(['desktop/builtin-skills/**/*.md'], {cwd: root});
+  assert.ok(skillFiles.length >= 4);
+  for (const file of skillFiles) assert.deepEqual(read(file), readFileSync(join(root, file)), file);
+  const renderInputs = readFileSync(join(root, 'server/render-service.ts'), 'utf8')
+    .match(/export const renderSources\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
+  for (const [, file] of renderInputs.matchAll(/["']((?:server|src)\/[^"']+)["']/g)) {
+    assert.deepEqual(read(file), readFileSync(join(root, file)), file);
+  }
+  // Verify minified adapters from the out-of-tree bundle generate executable page injection scripts (WA / Meta / Zalo)
+  const makePageFrame = url => {
+    const win = {
+      location: {href: url, origin: new URL(url).origin, pathname: new URL(url).pathname, search: ''},
+      document: {
+        documentElement: {style: {}, querySelector: () => null, querySelectorAll: () => []},
+        body: {innerText: '', textContent: '', querySelector: () => null, querySelectorAll: () => []},
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        getElementById: () => null,
+        addEventListener: () => {},
+        createElement: () => ({style: {}, setAttribute: () => {}, appendChild: () => {}}),
+        head: {appendChild: () => {}},
+      },
+      localStorage: {getItem: () => null, setItem: () => {}},
+      navigator: {userAgent: 'Mozilla/5.0'},
+      performance: {now: () => 0},
+      MutationObserver: class { observe() {} disconnect() {} },
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+      setInterval: () => 0,
+      clearInterval: () => {},
+      requestAnimationFrame: () => 0,
+      addEventListener: () => {},
+      URL,
+      Symbol,
+      Map,
+      Set,
+      Promise,
+    };
+    win.window = win;
+    win.globalThis = win;
+    win.self = win;
+    const ctx = vm.createContext(win);
+    const executeJavaScript = async script => vm.runInContext(script, ctx);
+    return {
+      url,
+      isDestroyed: () => false,
+      isLoadingMainFrame: () => false,
+      getURL: () => url,
+      mainFrame: {url, executeJavaScript},
+      executeJavaScript,
+    };
+  };
+  const {runWhatsApp} = await import(pathToFileURL(join(bundle, 'desktop/wa-adapter.mjs')));
+  const waFrame = makePageFrame('https://web.whatsapp.com/');
+  const waProbe = await runWhatsApp(waFrame, 'probe');
+  assert.ok(waProbe && typeof waProbe === 'object');
+  const waPeek = await runWhatsApp(waFrame, 'peek', {enabled: false});
+  assert.ok(waPeek && typeof waPeek === 'object');
+  const {runMeta} = await import(pathToFileURL(join(bundle, 'desktop/meta-adapter.mjs')));
+  const metaFrame = makePageFrame('https://business.facebook.com/latest/inbox/all');
+  const metaProbe = await runMeta(metaFrame, 'probe');
+  assert.ok(metaProbe && typeof metaProbe === 'object');
+  const metaBoot = await runMeta(metaFrame, 'peek', {enabled: false});
+  assert.ok(metaBoot && typeof metaBoot === 'object');
+  const {runZalo} = await import(pathToFileURL(join(bundle, 'desktop/zalo-adapter.mjs')));
+  const zaloFrame = makePageFrame('https://chat.zalo.me/');
+  const zaloProbe = await runZalo(zaloFrame, 'probe');
+  assert.ok(zaloProbe && typeof zaloProbe === 'object');
+  const zaloBoot = await runZalo(zaloFrame, 'peek', {enabled: false});
+  assert.ok(zaloBoot && typeof zaloBoot === 'object');
   const main = JSON.parse(read('package.json')).main;
   execFileSync(process.execPath, ['--input-type=module', '-e',
     'await import("./' + main + '"); await import("./server/api.mjs"); await import("sharp");'],

@@ -1,9 +1,17 @@
 import {existsSync, globSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {dirname, join, relative, resolve} from 'node:path';
-import {build, transformWithOxc} from 'vite';
+import {build, minify, transformWithOxc} from 'vite';
 import react from '@vitejs/plugin-react';
 import {generateIcons} from './icons.mjs';
 import {copyTree, removeTree} from './stage-runtime.mjs';
+
+const desktopMinify = {
+  module: true,
+  compress: false,
+  mangle: {toplevel: false, keepNames: true},
+  codegen: {removeWhitespace: true, asciiOnly: false, legalComments: 'inline'},
+  sourcemap: false,
+};
 
 const desktop = import.meta.dirname;
 const root = dirname(desktop);
@@ -39,9 +47,14 @@ async function compile() {
         queue.add(dep);
         return prefix + spec.replace(/\.ts$/, '.mjs') + suffix;
       });
-    const dest = join(out, file.replace(/\.ts$/, '.mjs'));
+    const outputFile = file.replace(/\.ts$/, '.mjs');
+    const minified = await minify(outputFile, code, desktopMinify);
+    if (minified.errors.length) {
+      throw new Error(outputFile + '\n' + minified.errors.map(e => e.codeframe || e.message).join('\n'));
+    }
+    const dest = join(out, outputFile);
     mkdirSync(dirname(dest), {recursive: true});
-    writeFileSync(dest, code);
+    writeFileSync(dest, minified.code);
   }
   // renderSources hashes the original source bytes, independently of executable modules.
   const inputs = read('server/render-service.ts').match(/export const renderSources\s*=\s*\[([\s\S]*?)\]/)?.[1];
