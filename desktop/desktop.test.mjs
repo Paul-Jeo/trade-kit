@@ -217,7 +217,7 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
     'openBotWorkspace', 'pickBotWorkspace', 'importBotHomeDocument', 'getBotCapabilities', 'runBotTidyUpNow'];
   assert.equal(bridge.bot.getPathForFile({}), '');
   assert.deepEqual(Object.keys(bridge.bot), [...botMethods, 'onStatus', 'onSchedulerStatus', 'onProgress', 'onProviderAccounts',
-    'onCodexAccounts', 'onBotChatEvent', 'onBotNotificationClick']);
+    'onCodexAccounts', 'onBotChatEvent', 'onWorkspaceMutated', 'onBotNotificationClick']);
   for (const method of botMethods) {
     if (method === 'getPathForFile') continue;
     const name = 'bot' + method[0].toUpperCase() + method.slice(1);
@@ -252,6 +252,7 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
     ['onProviderAccounts', 'tk:providerAccounts'],
     ['onCodexAccounts', 'tk:codexAccounts'],
     ['onBotChatEvent', 'tk:botChatEvent'],
+    ['onWorkspaceMutated', 'tk:botWorkspaceMutated'],
     ['onBotNotificationClick', 'tk:botNotificationClick'],
   ]) {
     const received = [];
@@ -499,7 +500,7 @@ test('inbound translation matches the active thread and message body, and reuses
   assert.equal(result.length, 2);
   assert.equal(result[0].text, '缓存');
   assert.equal(result[1].dataId, 'false_' + peerJid + '_M1');
-  assert.deepEqual(paths.slice(1), [['translate', {messageId: 'id1', mode: 'message', targetLang: 'zh'}]]);
+  assert.deepEqual(paths.slice(1), [['translate', {messageId: 'id1', mode: 'message', targetLang: 'zh', trigger: 'auto'}]]);
   assert.deepEqual(await translateActive(assert.fail, {peerJid}, {messages: [{...message, bodyText: '中文'}]}, () => true), []);
 });
 
@@ -1267,7 +1268,12 @@ test('Zalo account partitions, login redirects, request origins and visible down
     assert.equal(allowedPlatformRequest('whatsapp', main(url)), false);
     assert.equal(allowedZaloRequest({url: 'blob:' + url + '/id'}), true);
   }
-  for (const domain of ['zalo.me', 'zaloapp.com', 'zadn.vn', 'zdn.vn', 'zalo.vn', 'zalo.video', 'zapps.me']) {
+  for (const domain of ['zalo.me', 'zaloapp.com']) {
+    assert.ok(allowedPlatformRequest('zalo', {url: 'https://' + domain}));
+    assert.ok(allowedZaloRequest({url: 'wss://media.' + domain + '/ws'}));
+    assert.equal(allowedZaloRequest(main('https://media.' + domain)), true);
+  }
+  for (const domain of ['zadn.vn', 'zdn.vn', 'zalo.vn', 'zalo.video', 'zapps.me']) {
     assert.ok(allowedPlatformRequest('zalo', {url: 'https://' + domain}));
     assert.ok(allowedZaloRequest({url: 'wss://media.' + domain + '/ws'}));
     assert.equal(allowedZaloRequest(main('https://media.' + domain)), false);
@@ -4043,10 +4049,12 @@ function fakeBot(root, mode = 'ok', extra = {}) {
     const assert = require('node:assert/strict');
     const [mode, log, command, ...args] = process.argv.slice(2);
     const {CODEX_HOME, HOME, TEMP, TMP} = process.env;
-    assert.equal(HOME, CODEX_HOME);
-    if (mode === 'crm' && fs.existsSync(require('path').join(__dirname,'.codex'))) {
-      assert.equal(CODEX_HOME, require('path').join(__dirname,'.codex'));
-    } else assert.ok(CODEX_HOME.includes('home-'));
+    if (process.platform !== 'darwin') assert.equal(HOME, CODEX_HOME);
+    assert.match(CODEX_HOME, /run-[0-9a-f-]{36}$/);
+    const stagedConfig = fs.readFileSync(require('path').join(CODEX_HOME, 'config.toml'), 'utf8');
+    assert.match(stagedConfig, /cli_auth_credentials_store="file"/);
+    assert.match(stagedConfig, /project_doc_max_bytes=0/);
+    assert.equal(stagedConfig.includes('[mcp_servers.'), false);
     assert.equal(TEMP, TMP);
     assert.deepEqual(fs.readdirSync(process.cwd()), []);
     console.error('SYNTHETIC_SECRET');
@@ -4056,7 +4064,8 @@ function fakeBot(root, mode = 'ok', extra = {}) {
     }
     assert.equal(command, 'exec');
     assert.equal(args.at(-1), '-');
-    for (const arg of ['--ephemeral', '--ignore-user-config', '--skip-git-repo-check', '--json',
+    assert.ok(!args.includes('--ignore-user-config'));
+    for (const arg of ['--ephemeral', '--skip-git-repo-check', '--json',
       'features.shell_tool=false', 'web_search="disabled"', 'project_doc_max_bytes=0',
       'skills.include_instructions=false', 'model_reasoning_effort="high"']) assert.ok(args.includes(arg));
     assert.equal(args[args.indexOf('-C') + 1], process.cwd());
@@ -4356,14 +4365,20 @@ test('CRM uses the displayed system login for both Codex login status and exec, 
   const home = botDirectory(root, '.codex');
   writeFileSync(join(home, 'auth.json'), JSON.stringify({OPENAI_API_KEY: 'fake-key'}));
   const homes = [];
+  const authSnapshots = [];
   const tree = await runner.containment(root, {signal: AbortSignal.timeout(10000)});
   runner.containment = async () => ({...tree, launch(file, args, options) {
     homes.push(options.env.CODEX_HOME);
+    const authFile = join(options.env.CODEX_HOME, 'auth.json');
+    authSnapshots.push(existsSync(authFile) ? readFileSync(authFile, 'utf8') : '');
     return tree.launch(file, args, options);
   }});
   const input = {effort: 'high', payload: {tags: [], untrusted: [{messageId: 'id', text: 'importer'}]}, signal: AbortSignal.timeout(20000)};
   await runner.runCrmExtraction(input);
-  assert.deepEqual(homes, [home, home]);
+  assert.equal(homes.length, 2);
+  assert.equal(homes[0], homes[1]);
+  assert.match(homes[0], /run-[0-9a-f-]{36}$/);
+  assert.deepEqual(authSnapshots, [JSON.stringify({OPENAI_API_KEY: 'fake-key'}), JSON.stringify({OPENAI_API_KEY: 'fake-key'})]);
   runner.run = async () => ({ok: false, error: '模型返回格式异常'});
   await assert.rejects(runner.runCrmExtraction(input), /模型返回格式异常/);
 });
@@ -4707,4 +4722,39 @@ test('processTree reaps detached unref grandchildren immediately when parent CLI
     catch (err) { if (err.code === 'ESRCH') alive = false; else break; }
   }
   assert.equal(alive, false, `detached grandchild ${grandPid} survived parent CLI exit 0`);
+});
+
+test('translateActive integrates TranslationScheduler with trigger, 429 cooldown notice and scope cancel', async () => {
+  const {TranslationScheduler} = await import('./translation-queue.mjs');
+  const scheduler = new TranslationScheduler({concurrency: 2, debounceMs: 0});
+  const calls = [];
+  let rateLimitedNotices = 0;
+  const msg1 = {...message, externalMsgId: 'M1', bodyText: 'Hello'};
+  const msg2 = {...message, externalMsgId: 'M2', bodyText: 'World'};
+  const stored = [
+    {threadId: 'thread', direction: 'in', id: 'id1', externalMsgId: 'M1', bodyText: 'Hello'},
+    {threadId: 'thread', direction: 'in', id: 'id2', externalMsgId: 'M2', bodyText: 'World'},
+  ];
+  const req = async path => {
+    if (path.includes('/messages')) return {messages: stored};
+    throw new Error('unexpected direct call');
+  };
+  const requestWithSignal = async (path, body) => {
+    calls.push([path, body]);
+    throw Object.assign(new Error('Too many requests'), {status: 429, retryAfterSec: 15});
+  };
+  const entries = await translateActive(req, {threadId: 'thread', peerJid}, {messages: [msg1, msg2]}, () => true, {
+    scheduler,
+    memberId: 'm1',
+    accountId: 'a1',
+    scopeKey: 'm1:meta:primary:' + peerJid,
+    requestWithSignal,
+    onRateLimited: () => { rateLimitedNotices++; },
+  });
+  assert.deepEqual(entries, []);
+  assert.ok(calls.length >= 1);
+  assert.equal(calls[0][1].trigger, 'auto');
+  assert.ok(rateLimitedNotices >= 1);
+  assert.ok(scheduler.stats('auto').cooldownUntil > Date.now());
+  scheduler.cancelScope('m1:meta:primary:' + peerJid);
 });

@@ -1,9 +1,21 @@
+import {createHash, randomUUID} from 'node:crypto';
 import {
   VELA_CORE_MAX_API_ROUNDS, VELA_CORE_MAX_TURN_CALLS, VELA_CORE_MAX_TURN_BYTES,
   VELA_CORE_MAX_ARGS_BYTES, VELA_CORE_MAX_PROPOSE_BYTES, VELA_CORE_MAX_ENVELOPE_BYTES,
+  VELA_CORE_MAX_WRITE_ARGS_BYTES, VELA_CORE_MAX_RESULT_BYTES,
 } from '../src/bot-tools.ts';
 
-export class ProviderError extends Error {}
+export class ProviderError extends Error {
+  constructor(message, details = {}) {
+    super(message);
+    Object.assign(this, details);
+  }
+}
+
+export function taskOperationId(runId, tool, ordinal = 0) {
+  const hex = createHash('sha256').update(JSON.stringify([runId, tool, ordinal])).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
 
 // Only the closed subset used by the bundled extraction and tool schemas.
 export function conforms(value, schema, root = schema) {
@@ -27,26 +39,44 @@ export function conforms(value, schema, root = schema) {
   }
 }
 
-export function toolBudget(definitions, execute, update) {
+export function toolBudget(definitions, execute, update, runId) {
   let calls = 0, bytes = 0;
-  const replay = new Map();
+  const replay = new Map(), ordinals = new Map();
   return async (id, name, args) => {
     const definition = definitions.find(tool => tool.name === name);
     const serialized = JSON.stringify([name, args]);
-    if (typeof id !== 'string' || !id || id.length > 256 || !definition ||
-      Buffer.byteLength(serialized) > (definition.access === 'read' ? VELA_CORE_MAX_ARGS_BYTES : VELA_CORE_MAX_PROPOSE_BYTES)
+    const limit = definition?.access === 'write' ? VELA_CORE_MAX_WRITE_ARGS_BYTES
+      : definition?.access === 'propose' ? VELA_CORE_MAX_PROPOSE_BYTES : VELA_CORE_MAX_ARGS_BYTES;
+    if (Buffer.byteLength(JSON.stringify(args) ?? '') > limit) throw new ProviderError('工具参数过长', {code: 'limit'});
+    if (typeof id !== 'string' || !id || id.length > 256 || !definition
       || !conforms(args, definition.inputSchema)) throw new ProviderError('工具未授权或参数无效');
-    const previous = replay.get(id);
-    if (previous && previous.serialized !== serialized) throw new ProviderError('工具调用编号重复且参数不同');
-    if (++calls > VELA_CORE_MAX_TURN_CALLS || bytes >= VELA_CORE_MAX_TURN_BYTES) throw new ProviderError('本轮工具调用已达上限');
+    let entry = replay.get(id);
+    if (entry && entry.serialized !== serialized) throw new ProviderError('工具调用编号重复且参数不同');
+    if (++calls > VELA_CORE_MAX_TURN_CALLS || bytes >= VELA_CORE_MAX_TURN_BYTES) {
+      throw new ProviderError('本轮工具调用已达上限', {code: 'limit'});
+    }
+    if (!entry) {
+      const ordinal = ordinals.get(name) ?? 0;
+      ordinals.set(name, ordinal + 1);
+      entry = {serialized, opId: runId ? taskOperationId(runId, name, ordinal) : randomUUID()};
+      replay.set(id, entry);
+    }
     const status = status => update?.({toolCall: {name, label: definition.label, status}});
     status('running');
     try {
-      const result = previous?.result ?? JSON.stringify(await execute(name, args, id));
+      entry.pending ??= Promise.resolve().then(() => execute(name, args, entry.opId)).catch(error => {
+        entry.pending = null;
+        throw error;
+      });
+      const value = await entry.pending;
+      const result = JSON.stringify(value);
       const size = Buffer.byteLength(result);
       bytes += size;
-      if (size > VELA_CORE_MAX_ENVELOPE_BYTES || bytes > VELA_CORE_MAX_TURN_BYTES) throw new ProviderError('工具返回过长，请缩小查询范围');
-      replay.set(id, {serialized, result});
+      const data = value?.result ?? value;
+      if (Buffer.byteLength(JSON.stringify(data?.data ?? data)) > VELA_CORE_MAX_RESULT_BYTES
+        || size > VELA_CORE_MAX_ENVELOPE_BYTES || bytes > VELA_CORE_MAX_TURN_BYTES) {
+        throw new ProviderError('工具返回过长，请缩小查询范围', {code: 'limit'});
+      }
       status('done');
       return result;
     } catch (error) {
@@ -93,5 +123,5 @@ export async function runToolLoop({body, claude, core, request, signal}) {
     }
     if (claude) messages.push({role: 'user', content: results});
   }
-  throw new ProviderError('本轮工具对话已达上限，请缩小查询范围');
+  throw new ProviderError('本轮工具对话已达上限，请缩小查询范围', {code: 'limit'});
 }

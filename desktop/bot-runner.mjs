@@ -9,7 +9,7 @@ import {
 } from '../src/bot-desktop-bridge.ts';
 import { botDirectory, botPath } from './boundaries.mjs';
 import {
-  BotAccount, botEnvironment, checkBotLogin, interactiveEnvironment,
+  BotAccount, botEnvironment, botRunParent, checkBotLogin, interactiveEnvironment,
   readCodexAuthIdentity, resolveBotCli, resolveInteractiveBotCli, resolveEffectiveCodexHome,
 } from './bot-accounts.mjs';
 import { BotProviders, ProviderError } from './bot-providers.mjs';
@@ -40,7 +40,7 @@ const locks = [
 ];
 
 function execArgs(cwd, effort, outputSchema) {
-  return ['exec', '--ephemeral', '--ignore-user-config', '--sandbox', 'read-only', '--skip-git-repo-check',
+  return ['exec', '--ephemeral', '--sandbox', 'read-only', '--skip-git-repo-check',
     '-C', cwd, '--json', '--output-schema', outputSchema,
     ...[...locks, 'model_reasoning_effort="' + effort + '"'].flatMap(value => ['-c', value]), '-'];
 }
@@ -85,7 +85,7 @@ function resultStream(started, task) {
 
 const messages = {
   checking: '正在检查本机登录', starting: '正在启动自检', running: '正在运行自检', validating: '正在检查结果',
-  completed: '自检完成', failed: '本机自检失败，请重试', cancelled: '自检已取消',
+  completed: '自检完成', failed: '本机自检失败，请重试', cancelled: '已停止生成',
 };
 const failures = {
   missing_cli: '未找到已验证版本的 Codex', unauthenticated: '请先在独立目录登录 Codex',
@@ -110,6 +110,17 @@ export class BotBusyError extends Error {
   constructor() {
     super('本机正在运行，请稍后重试');
   }
+}
+
+function turnFailure(error, {cancelled, timeout, receipts = []} = {}) {
+  const busy = error instanceof BotBusyError;
+  const code = cancelled ? 'cancelled' : busy ? 'busy'
+    : ['auth', 'scope_changed', 'limit'].includes(error?.code) ? error.code : 'error';
+  const message = cancelled ? messages.cancelled : timeout ? '回复超时，请重试'
+    : busy || error instanceof ProviderError ? error.message : '回复失败，请检查账号和模型后重试';
+  return {ok: false, code, error: message, receipts, retryable: error?.retryable ?? !receipts.length,
+    ...(error?.code && {reasonCode: error.code}), ...(error?.versions && {versions: error.versions}),
+    ...(error?.retryAfterSec != null && {retryAfterSec: error.retryAfterSec})};
 }
 
 export async function cleanBotRuns(root) {
@@ -143,7 +154,7 @@ export class CodexRunner {
     containment = processTree,
     openExternal = null,
     openFileDialog, openPath, coreSession, browser = null, fetcher, resolveProviderCli, probe,
-    timeoutMs = 120000,
+    timeoutMs = 120000, loginTimeoutMs, ensureDeviceBound, onWorkspaceMutated,
     homeDir,
   }) {
     this.root = root;
@@ -157,9 +168,11 @@ export class CodexRunner {
     this.account = new BotAccount(root, identity, storage);
     this.homes = new BotHomes(botHomeRoot ?? this.account.dir, openPath, openFileDialog);
     this.coreSession = coreSession;
+    this.ensureDeviceBound = ensureDeviceBound ?? coreSession?.ensureDeviceBound;
+    this.onWorkspaceMutated = onWorkspaceMutated ?? coreSession?.onWorkspaceMutated;
     this.browser = browser;
     this.mcp = new BotMcpStore(this.account.dir, storage, homeDir ? { homeDir } : undefined);
-    this.providers = new BotProviders(this, { homeDir, fetcher, resolveProviderCli, probe });
+    this.providers = new BotProviders(this, { homeDir, fetcher, resolveProviderCli, probe, loginTimeoutMs });
     this.attachments = new Set();
     this.status = { ...idleBotDesktopStatus(generation), available: true };
     this.loginProcess = null;
@@ -463,16 +476,24 @@ export class CodexRunner {
   capabilities(input, api, background) {
     const skills = input.enabledSkillIds?.length ? this.listBotSkills().skills : [];
     const servers = this.mcp.selected(input.enabledMcpIds);
-    return resolveCapabilities(input, {api, background, skills, servers});
+    return resolveCapabilities(input, {api, background, skills, servers, browser: Boolean(this.browser)});
   }
 
   getBotCapabilities(input) {
     const summary = this.providers.summary(input.provider);
-    const api = summary.kind === 'api' || summary.accounts.find(x => x.active)?.kind === 'api_key';
-    const {capabilities} = this.capabilities(input, api, false);
-    if (!summary.activeAccountId) capabilities.warnings.push('请先登录可用的提供商账号。');
-    if (input.useCoreMcp && !this.account.serverDeviceId) capabilities.warnings.push('请先绑定本机设备才能连接中台。');
-    if (!summary.activeAccountId || !this.account.serverDeviceId) capabilities.coreMcpActive = false;
+    const accountId = input.accountId ?? summary.activeAccountId;
+    const row = summary.accounts.find(x => x.id === accountId);
+    const api = row ? this.providers.isApi(row, input.model ?? summary.defaultModelId) : summary.kind === 'api';
+    const {capabilities} = this.capabilities({...input, accountId}, api, false);
+    const unavailable = !row?.loggedIn || row.paused || Date.parse(row.cooldownUntil) > Date.now();
+    const unbound = !this.account.serverDeviceId && !this.ensureDeviceBound;
+    if (unavailable) capabilities.warnings.push('请先登录可用的提供商账号。');
+    if (input.useCoreMcp && unbound) capabilities.warnings.push('请先绑定本机设备才能连接中台。');
+    if (unavailable || unbound) {
+      capabilities.coreMcpActive = false;
+      capabilities.availableCoreTools = [];
+    }
+    if (unavailable) capabilities.browserToolsActive = false;
     return capabilities;
   }
 
@@ -481,6 +502,7 @@ export class CodexRunner {
     return openCoreHost({
       ...(this.coreSession ?? {}),
       account: this.account,
+      ensureDeviceBound: this.ensureDeviceBound, onWorkspaceMutated: this.onWorkspaceMutated,
       browser: this.browser,
       ...options,
     });
@@ -488,13 +510,18 @@ export class CodexRunner {
 
   get busy() { return Boolean(active || waitingChat || this.disposed); }
 
-  async runAutomation(input, lease, parentSignal) {
-    if (this.busy) throw new BotBusyError();
-    const controller = new AbortController();
+  async runAutomation(input, lease, parentSignal, onWorkspaceMutated) {
+    if (this.busy) return turnFailure(new BotBusyError());
+    const controller = new AbortController(), receipts = [];
     const release = acquire(this, controller, lease.runId, 'automation');
-    const signal = AbortSignal.any([controller.signal, parentSignal, AbortSignal.timeout(180000)]);
+    const timeout = AbortSignal.timeout(180000);
+    const signal = AbortSignal.any([controller.signal, parentSignal, timeout]);
     try {
-      return await this.providers.run(input, signal, () => {}, {lease});
+      const result = await this.providers.run(input, signal, () => {}, {lease, receipts, onWorkspaceMutated});
+      signal.throwIfAborted();
+      return {ok: true, receipts, ...result};
+    } catch (error) {
+      return turnFailure(error, {cancelled: controller.signal.aborted || parentSignal.aborted, timeout: timeout.aborted, receipts});
     } finally { release(); }
   }
 
@@ -596,14 +623,12 @@ export class CodexRunner {
   }
 
   async startBotChatTurn(input) {
-    if (this.disposed) throw new Error('窗口已关闭');
-    if (this.activeChat) throw new BotBusyError();
-    if (!input || typeof input !== 'object' || typeof input.prompt !== 'string' || !input.prompt.trim()) {
-      throw new Error('请输入要发送的消息');
-    }
-
     const runId = randomUUID();
-    const chatId = typeof input.chatId === 'string' && input.chatId.trim() ? input.chatId.trim() : runId;
+    const chatId = typeof input?.chatId === 'string' && input.chatId.trim() ? input.chatId.trim() : runId;
+    const failure = error => ({runId, chatId, codexThreadId: null, text: '', ...turnFailure(error)});
+    if (this.disposed) return failure(new ProviderError('窗口已关闭'));
+    if (this.activeChat) return failure(new BotBusyError());
+    if (typeof input?.prompt !== 'string' || !input.prompt.trim()) return failure(new ProviderError('请输入要发送的消息'));
     if (input.attachments && (!Array.isArray(input.attachments) || input.attachments.length > 6 ||
       input.attachments.some(item => !item || (item.path && !this.attachments.has(item.path))))) {
       throw new Error('请重新选择最多 6 个附件');
@@ -615,14 +640,15 @@ export class CodexRunner {
         await active.done;
       } finally { waitingChat = false; }
     }
-    if (this.busy) throw new BotBusyError();
+    if (this.busy) return failure(new BotBusyError());
+    const receipts = [];
     const controller = new AbortController();
     const release = acquire(this, controller, runId);
     const timeout = AbortSignal.timeout(180_000);
     const signal = AbortSignal.any([controller.signal, timeout]);
     this.activeChat = { id: runId, chatId, controller };
     const state = { runId, chatId, provider: input.provider ?? 'codex', accountId: input.accountId ?? null,
-      codexThreadId: input.provider && input.provider !== 'codex' ? null : input.codexThreadId ?? null };
+      codexThreadId: null };
     const emit = (kind, extra = {}) => {
       if (this.disposed || signal.aborted && kind === 'status') return;
       if (extra.accountId) state.accountId = extra.accountId;
@@ -630,14 +656,14 @@ export class CodexRunner {
     };
     try {
       const result = await this.providers.run({ ...input, chatId,
-        effort: input.effort ?? (state.provider === 'codex' ? this.account.effort : null) }, signal, emit);
+        effort: input.effort ?? (state.provider === 'codex' ? this.account.effort : null) }, signal, emit, {receipts});
+      signal.throwIfAborted();
       emit('completed', result);
-      return { ok: true, ...state, ...result, error: '' };
+      return { ok: true, ...state, ...result, receipts, error: '' };
     } catch (error) {
-      const message = controller.signal.aborted ? '已停止生成' : timeout.aborted ? '回复超时，请重试'
-        : error instanceof ProviderError ? error.message : '回复失败，请检查账号和模型后重试';
-      emit(controller.signal.aborted ? 'cancelled' : 'failed', { error: message });
-      return { ok: false, ...state, text: '', error: message };
+      const result = turnFailure(error, {cancelled: controller.signal.aborted, timeout: timeout.aborted, receipts});
+      emit(result.code === 'cancelled' ? 'cancelled' : 'failed', {error: result.error});
+      return { ...state, text: '', ...result };
     } finally {
       if (this.activeChat?.id === runId) this.activeChat = null;
       release();
@@ -713,7 +739,7 @@ export class CodexRunner {
     const result = await this.run(normalizeBotEffort(profile?.reasoningEffort) ?? effort,
       { input: instructions + input, signal, outputSchema, profile, timeoutMs: limits.timeoutMs });
     signal.throwIfAborted();
-    if (!result.ok) throw new ProviderError(result.error || '本机整理未完成');
+    if (!result.ok) throw new ProviderError(result.error || '本机整理未完成', {code: result.code});
     if (Buffer.byteLength(JSON.stringify(result.output)) > maxOutputBytes
       || !conforms(result.output, JSON.parse(readFileSync(outputSchema, 'utf8')))) {
       throw new ProviderError('模型返回格式异常，请检查模型是否支持结构化输出');
@@ -752,7 +778,7 @@ export class CodexRunner {
       signal.throwIfAborted();
       status.containmentMode = tree.mode;
       if (tree.mode === 'unavailable') return this.fail('containment_unavailable');
-      runs = botDirectory(this.root, 'bot-runs');
+      runs = botRunParent(this.root);
       runName = 'run-' + id;
       const dir = botDirectory(runs, runName);
       const cwd = botDirectory(dir, 'work');
@@ -764,6 +790,7 @@ export class CodexRunner {
         else if (accounts.some(x => x.paused || x.cooldownUntil)) return this.fail('unauthenticated');
       }
       const env = botEnvironment(codexHome, botDirectory(dir, 'tmp'), process.env, cli.file);
+      this.mcp.prepareCli('codex', [], dir, env, {restricted: true});
       status.isolatedHomeReady = true;
       const options = { cwd, env, signal, digest: cli.digest };
       const login = await checkBotLogin(tree, options, cli);
@@ -772,7 +799,7 @@ export class CodexRunner {
       if (login !== 0) return this.fail(login === 1 ? 'unauthenticated' : 'error');
       status.cliState = 'ready';
       if (!effort) return;
-      if (readdirSync(cwd).length || codexHome !== env.CODEX_HOME) return this.fail('error');
+      if (readdirSync(cwd).length || dir !== env.CODEX_HOME) return this.fail('error');
       progress('starting');
       const launched = elapsed();
       const stream = resultStream(() => {
@@ -834,7 +861,7 @@ export class CodexRunner {
       }
       release();
     }
-    const cancelled = controller.signal.aborted;
+    const cancelled = controller.signal.aborted || Boolean(task?.signal.aborted);
     if (signal.aborted) output = null;
     if (timeout.aborted) status.lastError = task ? '本机整理超时，请重试' : '本机自检超时，请重试';
     status.lastCheckedAt = new Date().toISOString();
@@ -846,6 +873,7 @@ export class CodexRunner {
     const totalMs = elapsed();
     return {
       ok: Boolean(output), runId: id, phase, durationMs: totalMs, timings: { resolveMs, startupMs, totalMs },
+      ...(!output && {code: cancelled ? 'cancelled' : 'error', receipts: [], retryable: true}),
       output, error: output ? '' : cancelled ? messages.cancelled : status.lastError || messages.failed,
     };
   }

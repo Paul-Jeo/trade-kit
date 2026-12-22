@@ -1,8 +1,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { createReadStream, existsSync, lstatSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { delimiter, dirname, isAbsolute, join } from 'node:path';
+import { createReadStream, existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { normalizeBotEffort } from '../src/bot-desktop-bridge.ts';
 import { cliCandidates, cliPath } from './bot-cli.mjs';
@@ -109,6 +109,49 @@ export function resolveEffectiveCodexHome(account, system = resolveSystemCodexHo
   if (account.accountMode === 'system') return system;
   const isolated = account.home();
   return !readCodexAuthIdentity(isolated).loggedIn && readCodexAuthIdentity(system).loggedIn ? system : isolated;
+}
+
+export function botRunParent(root) {
+  const runs = botDirectory(root, 'bot-runs');
+  const markers = ['.git', '.mcp.json', '.agents/mcp_config.json', 'AGENTS.md', 'CLAUDE.md'];
+  for (const parent of [runs, tmpdir()]) {
+    let dir = parent;
+    while (!markers.some(name => existsSync(join(dir, name)))) {
+      if (dirname(dir) === dir) return parent;
+      dir = dirname(dir);
+    }
+  }
+  throw new Error('运行目录包含项目配置，请检查本机临时目录');
+}
+
+export function safeRemoveAccountDir(accountDir) {
+  const reject = () => {
+    console.warn('已停止清理独立账号，目录含未知链接或异常文件。');
+    throw new Error('账号目录异常，请检查链接或文件类型');
+  };
+  if (!isAbsolute(accountDir) || !/^(codex|claude|antigravity|workbuddy)-[a-f0-9-]{36}$/.test(basename(accountDir))
+    || !lstatSync(dirname(accountDir)).isDirectory()) reject();
+  const root = lstatSync(accountDir, {throwIfNoEntry: false});
+  if (!root) return;
+  if (!root.isDirectory()) reject();
+  const library = join(accountDir, 'Library');
+  const keychains = join(library, 'Keychains');
+  let legacyLink = false;
+  function inspect(dir) {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      const stat = lstatSync(path);
+      if (stat.isSymbolicLink() && path === keychains) legacyLink = true;
+      else if (stat.isDirectory() && stat.dev === root.dev) inspect(path);
+      else if (!stat.isFile() || stat.nlink !== 1) reject();
+    }
+  }
+  inspect(accountDir);
+  if (legacyLink) {
+    if (!lstatSync(accountDir).isDirectory() || !lstatSync(library).isDirectory() || !lstatSync(keychains).isSymbolicLink()) reject();
+    unlinkSync(keychains);
+  }
+  rmSync(accountDir, {recursive: true, maxRetries: 3});
 }
 
 export function botEnvironment(home, tmp, source = process.env, file) {

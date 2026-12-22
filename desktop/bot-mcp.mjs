@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { botDirectory, botPath } from './boundaries.mjs';
@@ -464,11 +464,15 @@ export class BotMcpStore {
 
   selected(ids) {
     const allowed = new Set(Array.isArray(ids) ? ids : []);
-    return this.records.filter(r => r.enabled !== false && r.name.toLowerCase() !== 'vela-core' && (allowed.has(r.id) || allowed.has(r.name)));
+    return this.records.filter(r => {
+      if (r.enabled === false || !allowed.has(r.id)) return false;
+      if (r.name.toLowerCase() === 'vela-core') throw new Error('外部 MCP 与内置 vela-core 名称冲突，请重命名');
+      return true;
+    });
   }
 
-  prepareCli(provider, ids, tmp, env, {coreServer, skillsDir, cwd = tmp, restricted = false, blockedMcpNames = []} = {}) {
-    const active = (coreServer || restricted) ? [] : this.selected(ids);
+  prepareCli(provider, ids, tmp, env, {coreServer, skillsDir, cwd = tmp, restricted = false, blockedMcpNames = [], mode} = {}) {
+    const active = this.selected(ids);
     let secretSeq = 0;
     const bindEnvRef = value => {
       let varName;
@@ -494,35 +498,24 @@ export class BotMcpStore {
       const file = provider === 'antigravity' ? botPath(botDirectory(cwd, '.agents'), 'mcp_config.json') : botPath(tmp, 'mcp.json');
       writeFileSync(file, JSON.stringify({ mcpServers }), { flag: 'wx', mode: 0o600 });
       if (provider === 'antigravity') {
-        const allow = [];
-        const deny = [];
-        if (restricted) {
-          deny.push('bash(*)', 'write(*)', 'edit(*)');
-          if (coreServer) {
-            allow.push('mcp(vela-core/*)');
-            for (const name of blockedMcpNames) {
-              if (name && name !== 'vela-core') deny.push(`mcp(${name}/*)`);
-            }
-          } else {
-            deny.push('mcp(*)');
-          }
-        } else if (coreServer) {
-          allow.push('mcp(vela-core/*)');
+        const names = Object.keys(mcpServers);
+        const allow = names.map(name => `mcp(${name}/*)`);
+        const deny = restricted || mode === 'default' || mode === 'plan' ? ['command(*)', 'write_file(*)']
+          : mode === 'accept-edits' ? ['command(*)'] : [];
+        for (const name of new Set(blockedMcpNames)) {
+          if (!names.includes(name)) deny.push(`mcp(${name}/*)`);
         }
-        if (!allow.length && !deny.length) return [];
         const settingsFile = botPath(tmp, 'agy-settings.json');
         const permissions = { ...(allow.length ? { allow } : {}), ...(deny.length ? { deny } : {}) };
         writeFileSync(settingsFile, JSON.stringify({ permissions }), { flag: 'wx', mode: 0o600 });
-        return ['--settings', settingsFile];
+        return ['--no-server', '--settings', settingsFile];
       }
       if (provider === 'kimi') return ['--mcp-config-file', file, ...(skillsDir ? ['--skills-dir', skillsDir] : [])];
       return ['--strict-mcp-config', '--mcp-config', file];
     }
     if (provider !== 'codex') return [];
-    if (!active.length && !coreServer && !skillsDir) return ['--ignore-user-config', '-c', 'mcp_servers={}'];
-
     const reserved = new Set(['PATH', 'PATHEXT', 'HOME', 'USERPROFILE', 'CODEX_HOME', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'APPDATA', 'LOCALAPPDATA', 'ELECTRON_RUN_AS_NODE']);
-    const lines = [];
+    const lines = ['cli_auth_credentials_store="file"', 'project_doc_max_bytes=0'];
     if (coreServer) {
       lines.push('[mcp_servers."vela-core"]', 'command=' + tomlEscape(coreServer.command),
         'args=' + JSON.stringify(coreServer.args), 'env={' + Object.entries(coreServer.env)
@@ -561,15 +554,14 @@ export class BotMcpStore {
       }
     }
     writeFileSync(botPath(tmp, 'config.toml'), lines.join('\n'), { flag: 'wx', mode: 0o600 });
-    const auth = botPath(env.CODEX_HOME, 'auth.json');
-    if (existsSync(auth)) writeFileSync(botPath(tmp, 'auth.json'), readFileSync(auth), { flag: 'wx', mode: 0o600 });
-    if (skillsDir) cpSync(skillsDir, botPath(tmp, 'skills'), {recursive: true, force: false, errorOnExist: true});
-    if (!coreServer) {
-      const sessions = botPath(env.CODEX_HOME, 'sessions');
-      mkdirSync(sessions, { recursive: true, mode: 0o700 });
-      symlinkSync(sessions, botPath(tmp, 'sessions'), process.platform === 'win32' ? 'junction' : 'dir');
+    if (existsSync(env.CODEX_HOME)) {
+      const auth = botPath(env.CODEX_HOME, 'auth.json');
+      if (existsSync(auth)) writeFileSync(botPath(tmp, 'auth.json'), readFileSync(auth), {flag: 'wx', mode: 0o600});
     }
-    env.CODEX_HOME = tmp;
+    if (skillsDir) cpSync(skillsDir, botPath(tmp, 'skills'), {recursive: true, force: false, errorOnExist: true});
+    env.CODEX_HOME = env.USERPROFILE = tmp;
+    if (process.platform === 'darwin') env.HOME = homedir();
+    else env.HOME = tmp;
     return [];
   }
 }

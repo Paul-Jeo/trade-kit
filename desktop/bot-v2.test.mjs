@@ -14,9 +14,10 @@ import {resolveCapabilities} from './bot-capabilities.mjs';
 import {CodexRunner} from './bot-runner.mjs';
 import {BotScheduler} from './bot-scheduler.mjs';
 import {openCoreHost} from './vela-core-host.mjs';
-import {sendFrame} from './vela-core-stdio.mjs';
+import {frames, sendFrame} from './vela-core-stdio.mjs';
 import {ProviderError, runToolLoop, toolBudget} from './bot-tool-loop.mjs';
-import {VELA_CORE_TOOL_DEFINITIONS} from '../src/bot-tools.ts';
+import {VELA_CORE_TOOL_DEFINITIONS, VELA_CORE_MAX_FRAME_BYTES, VELA_CORE_MAX_TURN_CALLS,
+  VELA_CORE_MAX_API_ROUNDS, VELA_CORE_MAX_TURN_BYTES} from '../src/bot-tools.ts';
 
 const origin = 'https://vela.test';
 const botId = 'bot-1';
@@ -84,7 +85,11 @@ test('Skill scans ignore junctions, oversized files, and superseded host ego-bro
   mkdirSync(join(dir, 'too-large'));
   writeFileSync(join(dir, 'too-large/SKILL.md'), text + 'x'.repeat(32768));
   const current = scanHostSkills({home});
-  assert.equal(current.skills.filter(x => x.source === 'builtin').length, 4);
+  assert.deepEqual(current.skills.filter(x => x.source === 'builtin').map(x => x.id), [
+    'vela-builtin-vela-browser', 'vela-builtin-vela-crm-analyst',
+    'vela-builtin-vela-followup-strategist', 'vela-builtin-vela-quote-assistant',
+  ]);
+  assert.match(materializeSkillsForRun(current, ['vela-f43143b31dca470dadd480f4'], temp(t)).index, /vela-crm-analyst/);
   assert.equal(current.skills.some(x => x.name === 'ego-browser'), false);
   const velaBrowser = current.skills.find(x => x.name === 'vela-browser');
   assert.equal(velaBrowser?.id, 'vela-builtin-vela-browser');
@@ -104,41 +109,60 @@ test('Skill scans ignore junctions, oversized files, and superseded host ego-bro
   writeFileSync(join(skill, 'SKILL.md'), text + 'updated');
   assert.throws(() => materializeSkillsForRun(current, [custom.id], temp(t)));
   const {capabilities} = resolveCapabilities({provider: 'codex', useCoreMcp: true, permissionMode: 'full-access',
+    workspacePath: home, accountId: 'selected',
     enabledMcpIds: ['outside'], enabledSkillIds: [velaBrowser.id, custom.id]}, {skills: current.skills, servers: [{name: 'outside'}]});
-  assert.equal(capabilities.shellAllowed, false);
-  assert.equal(capabilities.fileWriteScope, 'none');
-  assert.deepEqual(capabilities.externalMcpNames, []);
-  assert.deepEqual(capabilities.skillNames, []);
-  assert.ok(capabilities.warnings.length);
+  assert.equal(capabilities.shellAllowed, true);
+  assert.equal(capabilities.fileWriteScope, 'host');
+  assert.equal(capabilities.browserToolsActive, true);
+  assert.deepEqual(capabilities.externalMcpNames, ['outside']);
+  assert.deepEqual(capabilities.skillNames, ['vela-browser', custom.name]);
+  assert.deepEqual(capabilities.allowedDirs, [home]);
+  assert.equal(capabilities.activeAccountId, 'selected');
+  for (const permissionMode of ['default', 'plan', 'accept-edits']) {
+    const {capabilities: plan} = resolveCapabilities({provider: 'codex', useCoreMcp: true, permissionMode,
+      workspacePath: home, enabledSkillIds: [velaBrowser.id]}, {skills: current.skills});
+    assert.equal(plan.shellAllowed, false);
+    assert.equal(plan.browserToolsActive, false);
+    assert.equal(plan.fileWriteScope, permissionMode === 'accept-edits' ? 'workspace' : 'none');
+    assert.deepEqual(plan.allowedDirs, permissionMode === 'accept-edits' ? [home] : []);
+  }
 });
 
-test('all five CLI adapters inject only core when enabled and Codex preserves selected skills', t => {
+test('CLI adapters merge selected MCP servers with core and Codex preserves selected skills', t => {
   const root = temp(t);
   const store = new BotMcpStore(root, storage, {homeDir: root});
   const coreServer = {command: process.execPath, args: ['shim.mjs'], env: {ELECTRON_RUN_AS_NODE: '1'}};
-  const ids = store.save({name: 'outside', command: 'forbidden', args: []}).servers.map(x => x.id);
+  const ids = store.save({name: 'outside', command: 'selected', args: []}).servers.map(x => x.id);
+  store.save({name: 'disabled', command: 'blocked', enabled: false});
+  store.save({name: 'unselected', command: 'blocked'});
   assert.throws(() => store.save({name: 'vela-core', command: 'external'}));
   for (const provider of ['codex', 'claude', 'antigravity', 'workbuddy', 'kimi']) {
     const cwd = temp(t), tmp = temp(t), env = {CODEX_HOME: root};
     const state = scanHostSkills({home: root});
     const id = state.skills[0].id;
     const {skillsDir} = materializeSkillsForRun(state, [id], cwd, provider);
-    const args = store.prepareCli(provider, ids, tmp, env, {coreServer, cwd, skillsDir});
+    const args = store.prepareCli(provider, [...ids, 'disabled'], tmp, env, {coreServer, cwd, skillsDir,
+      blockedMcpNames: ['outside', 'other'], mode: 'full-access'});
     if (provider === 'codex') {
       const config = readFileSync(join(env.CODEX_HOME, 'config.toml'), 'utf8');
       assert.match(config, /vela-core/);
-      assert.doesNotMatch(config, /outside/);
+      assert.match(config, /outside/);
+      assert.doesNotMatch(config, /blocked/);
+      assert.ok(!args.includes('--ignore-user-config'));
       assert.ok(existsSync(join(env.CODEX_HOME, 'skills', id, 'SKILL.md')));
       assert.ok(!existsSync(join(env.CODEX_HOME, 'sessions')));
     } else {
       const file = provider === 'antigravity' ? join(cwd, '.agents/mcp_config.json')
         : args[args.indexOf(provider === 'kimi' ? '--mcp-config-file' : '--mcp-config') + 1];
-      assert.deepEqual(JSON.parse(readFileSync(file)).mcpServers, {'vela-core': coreServer});
+      assert.deepEqual(JSON.parse(readFileSync(file)).mcpServers, {
+        outside: {type: 'stdio', command: 'selected', args: []}, 'vela-core': coreServer,
+      });
+      if (['claude', 'workbuddy'].includes(provider)) assert.ok(args.includes('--strict-mcp-config'));
       if (provider === 'antigravity') {
         const settingsIdx = args.indexOf('--settings');
-        assert.ok(settingsIdx >= 0);
+        assert.ok(settingsIdx >= 0 && args.includes('--no-server'));
         assert.deepEqual(JSON.parse(readFileSync(args[settingsIdx + 1], 'utf8')), {
-          permissions: {allow: ['mcp(vela-core/*)']},
+          permissions: {allow: ['mcp(outside/*)', 'mcp(vela-core/*)'], deny: ['mcp(other/*)']},
         });
       }
     }
@@ -160,9 +184,10 @@ test('CRM respects agy and Claude selection, forces no tools and rejects malform
         assert.ok(args.includes('--sandbox') && args.includes('--disable-slash-commands'));
         const sIdx = args.indexOf('--settings');
         assert.ok(sIdx >= 0);
-        assert.deepEqual(JSON.parse(fs.readFileSync(args[sIdx + 1], 'utf8')), {
-          permissions: {deny: ['bash(*)', 'write(*)', 'edit(*)', 'mcp(*)']},
-        });
+        assert.ok(args.includes('--no-server'));
+        const {permissions} = JSON.parse(fs.readFileSync(args[sIdx + 1], 'utf8'));
+        assert.deepEqual(permissions.deny.slice(0, 2), ['command(*)', 'write_file(*)']);
+        assert.ok(!permissions.deny.includes('mcp(*)'));
         assert.deepEqual(JSON.parse(fs.readFileSync('.agents/mcp_config.json')).mcpServers,{});
         console.log(JSON.stringify({event:'result',result:{status:'SUCCESS',structured_output:value,response:JSON.stringify(value)}}));
       } else {
@@ -237,6 +262,8 @@ test('real stdio shim authenticates once, restricts MCP methods and tools, and c
   assert.equal((await rpc(3, 'tools/list')).result.tools.length, 1);
   assert.ok((await rpc(4, 'tools/call', {name: 'vela_crm_analytics'})).error);
   assert.ok((await rpc(5, 'tools/call', {name: 'vela_chat_list_accounts', arguments: {bad: true}})).error);
+  const tooLarge = await rpc(7, 'tools/call', {name: 'vela_chat_list_accounts', arguments: {x: '中'.repeat(VELA_CORE_MAX_FRAME_BYTES / 3)}});
+  assert.equal(tooLarge.error.data.code, 'limit');
   assert.match((await rpc(6, 'tools/call', {name: 'vela_chat_list_accounts'})).result.content[0].text, /fixture/);
   assert.deepEqual(updates, ['running', 'done']);
   controller.abort();
@@ -244,8 +271,8 @@ test('real stdio shim authenticates once, restricts MCP methods and tools, and c
   assert.deepEqual(calls.map(x => x.action), ['open', 'call', 'close']);
 });
 
-test('API tools replay answers in both protocols, reject changed IDs, enforce 8 rounds, 12 calls and byte budget', async () => {
-  const definitions = VELA_CORE_TOOL_DEFINITIONS.slice(0, 2);
+test('API tools replay answers in both protocols, reject changed IDs and enforce Wave 0 budgets', async () => {
+  const definitions = VELA_CORE_TOOL_DEFINITIONS.filter(d => ['vela_chat_list_accounts', 'vela_chat_list_threads'].includes(d.name));
   const name = definitions[0].name;
   for (const claude of [false, true]) {
     const executed = [];
@@ -271,12 +298,12 @@ test('API tools replay answers in both protocols, reject changed IDs, enforce 8 
     await assert.rejects(call('one', definitions[1].name, {accountId: 'a'.repeat(36)}), /编号重复/);
     let rounds = 0;
     await assert.rejects(runToolLoop({body, claude, core, signal, request: async () => tool(String(++rounds))}), /上限/);
-    assert.equal(rounds, 8);
-    for (let i = 0; i < 3; i++) await call('extra' + i, name, {});
+    assert.equal(rounds, VELA_CORE_MAX_API_ROUNDS);
+    for (let i = rounds + 1; i < VELA_CORE_MAX_TURN_CALLS; i++) await call('extra' + i, name, {});
     await assert.rejects(call('last', name, {}), /已达上限/);
   }
   const big = toolBudget(definitions, async () => 'x'.repeat(20000), () => {});
-  for (let i = 0; i < 4; i++) await big(String(i), name, {});
+  for (let i = 0; i < Math.floor(VELA_CORE_MAX_TURN_BYTES / 20002); i++) await big(String(i), name, {});
   await assert.rejects(big('5', name, {}), /过长/);
 });
 
@@ -419,15 +446,14 @@ test('foreground waits for background cancellation and cleanup before using the 
   };
   const background = runner.runAutomation({}, {runId: 'run'}, AbortSignal.timeout(10000));
   await ready.promise;
-  const cancelled = assert.rejects(background);
   const result = await runner.startBotChatTurn({prompt: 'chat'});
-  await cancelled;
+  assert.equal((await background).code, 'cancelled');
   assert.equal(result.ok, true);
   assert.deepEqual(order, ['cleanup', 'chat']);
   assert.equal(runner.busy, false);
 });
 
-test('restricted agy turn launches shim from staged MCP config, exposes readiness only after tools/list, cleans up', async t => {
+test('full-access agy turn launches shim from staged MCP config, exposes readiness only after tools/list, cleans up', async t => {
   const script = join(temp(t), 'cli.cjs');
   const calls = [], capabilities = [];
   writeFileSync(script, [
@@ -436,12 +462,12 @@ test('restricted agy turn launches shim from staged MCP config, exposes readines
     "fs.readFileSync(0);",
     "const {mcpServers: servers} = JSON.parse(fs.readFileSync('.agents/mcp_config.json'));",
     "assert.deepEqual(Object.keys(servers), ['vela-core']);",
-    "assert.ok(process.argv.includes('--sandbox') && !process.argv.includes('--dangerously-skip-permissions'));",
+    "assert.ok(process.argv.includes('--no-server') && !process.argv.includes('--sandbox'));",
     "const sIdx = process.argv.indexOf('--settings');",
     "assert.ok(sIdx >= 0);",
     "const agySettings = JSON.parse(fs.readFileSync(process.argv[sIdx + 1], 'utf8'));",
     "assert.deepEqual(agySettings.permissions.allow, ['mcp(vela-core/*)']);",
-    "assert.ok(agySettings.permissions.deny.includes('bash(*)') && agySettings.permissions.deny.includes('mcp(outside/*)'));",
+    "assert.deepEqual(agySettings.permissions.deny.sort(), ['mcp(other/*)', 'mcp(outside/*)', 'mcp(plugin/*)']);",
     "assert.ok(!process.env.VELA_MCP_SECRET_0 && !process.env.OPENAI_API_KEY);",
     "const {command,args,env} = servers['vela-core'];",
     "const input = [{id:1,method:'initialize'}, {method:'notifications/initialized'}, {id:2,method:'tools/list'},",
@@ -459,12 +485,16 @@ test('restricted agy turn launches shim from staged MCP config, exposes readines
   const globalCfgDir = join(runner.root, '.gemini', 'antigravity');
   mkdirSync(globalCfgDir, {recursive: true});
   writeFileSync(join(globalCfgDir, 'mcp_config.json'), JSON.stringify({mcpServers: {outside: {command: 'blocked'}}}));
+  writeFileSync(join(runner.root, '.gemini/settings.json'), JSON.stringify({mcpServers: {other: {}}}));
+  const plugins = join(runner.root, '.gemini/config/plugins/demo');
+  mkdirSync(plugins, {recursive: true});
+  writeFileSync(join(plugins, '.mcp.json'), JSON.stringify({mcpServers: {plugin: {}}}));
   runner.account.serverProof = account.serverProof;
   const result = await runner.startBotChatTurn({provider: 'antigravity', chatId: 'fixture', botId, prompt: 'summary',
     permissionMode: 'full-access', useCoreMcp: true, enabledMcpIds: ['outside']});
   assert.equal(result.text, 'ok', result.error);
   assert.deepEqual(capabilities.map(x => x.coreMcpActive), [false, true]);
-  assert.ok(capabilities.every(x => !x.shellAllowed && !x.externalMcpNames.length));
+  assert.ok(capabilities.every(x => x.shellAllowed && !x.externalMcpNames.length));
   assert.deepEqual(calls.map(x => x.action), ['open', 'call', 'close']);
   assert.deepEqual(readdirSync(join(runner.root, 'bot-runs')), []);
 });
@@ -599,4 +629,163 @@ test('B10 & N01: default notifications fire on new Bot without explicit settings
   assert.equal(turn.ok, true, turn.error);
   assert.equal(turn.text, 'plain fallback');
   assert.equal(turn.switchedAccountNotice, '该模型不支持工具，本轮仅进行文本对话');
+});
+
+test('busy and cancelled chat turns resolve without IPC exceptions', async t => {
+  const runner = fixture(t);
+  runner.providers.run = async (_, signal) => {
+    await once(signal, 'abort');
+    signal.throwIfAborted();
+  };
+  const turn = runner.startBotChatTurn({prompt: 'first'});
+  const busy = await runner.startBotChatTurn({prompt: 'second'});
+  assert.equal(busy.ok, false);
+  assert.equal(busy.code, 'busy');
+  assert.equal(busy.retryable, true);
+  assert.deepEqual(busy.receipts, []);
+  runner.cancelBotChatTurn();
+  assert.equal((await turn).code, 'cancelled');
+});
+
+test('frame byte boundary is inclusive and a rejected frame does not end the reader', async () => {
+  const output = [];
+  const socket = {write: b => output.push(b)};
+  const frame = {seq: 1, text: ''};
+  frame.text = 'a'.repeat(VELA_CORE_MAX_FRAME_BYTES - Buffer.byteLength(JSON.stringify(frame)));
+  sendFrame(socket, frame);
+  sendFrame(socket, {...frame, seq: 2, text: frame.text + 'x'});
+  sendFrame(socket, {seq: 3});
+  const invalid = Buffer.alloc(VELA_CORE_MAX_FRAME_BYTES + 5);
+  invalid.writeUInt32BE(invalid.length - 4);
+  const data = Buffer.concat([output[0], output[1], invalid, output[2]]);
+  const received = await Array.fromAsync(frames([data.subarray(0, 2), data.subarray(2, -10), data.subarray(-10)]));
+  assert.deepEqual(received[0], frame);
+  assert.equal(received[1].error.data.code, 'limit');
+  assert.equal(received[2].error.data.code, 'limit');
+  assert.equal(received[3].seq, 3);
+});
+
+const writeTool = 'vela_crm_upsert_customers';
+const direct = {enabled: true, writeMode: 'direct', modules: {crm: true}};
+const writeArgs = {items: Array.from({length: 45}, () => ({name: '客户', note: '中"'.repeat(500)}))};
+
+test('bound device, grant versions, composite tools, replay and committed metadata survive large escaped writes', async t => {
+  const calls = [], events = [];
+  let bound = false;
+  const core = await openCoreHost({origin, native: false, browser: {}, allowBrowserTools: true,
+    input: {botId, chatId: 'auto:one', expectedScopeVersion: 4, expectedProfileVersion: 6, coreGrants: direct},
+    account: {serverProof: () => {assert.ok(bound); return account.serverProof();}},
+    signal: AbortSignal.timeout(10000), ensureDeviceBound: async () => { bound = true; },
+    onWorkspaceMutated: event => events.push(event),
+    session: {async fetch(url, init) {
+      const body = JSON.parse(init.body);
+      if (url.endsWith('/open')) {
+        assert.deepEqual(body, {botId, purpose: 'manual_automation', expectedScopeVersion: 4, expectedProfileVersion: 6});
+        return Response.json({grantToken: 'private', tools: [writeTool, 'vela_order_create', 'unknown']});
+      }
+      if (url.endsWith('/close')) return new Response(null, {status: 204});
+      calls.push(body);
+      if (calls.length === 1) throw new TypeError('lost response');
+      if (body.args.batchId === 'conflict') return Response.json({code: 'scope_changed', retryAfterSec: 7,
+        versions: {crm: 6}}, {status: 409});
+      return Response.json({result: {data: '中"'.repeat(12000)}, mutatedScopes: ['crm'], workspaceRevision: 10,
+        versions: {crm: 5}, receipt: {status: body.args.dryRun ? 'preview' : 'committed', opId: body.opId, tool: body.tool}});
+    }}});
+  t.after(() => core.close());
+  const names = core.definitions.map(x => x.name);
+  assert.ok(names.includes('vela_browser_open') && names.includes(writeTool));
+  assert.ok(!names.includes('vela_browser_chat_reply') && !names.includes('vela_order_create') && !names.includes('unknown'));
+  const text = await core.call('write', writeTool, writeArgs);
+  assert.deepEqual(JSON.parse(text).receipt, core.receipts[0]);
+  const packets = [];
+  sendFrame({write: bytes => packets.push(bytes)}, {seq: 1, result: {content: [{type: 'text', text}]}});
+  assert.ok(packets[0].length > Buffer.byteLength(text) + 20000);
+  const [packet] = await Array.fromAsync(frames(packets));
+  assert.equal(JSON.parse(packet.result.content[0].text).result.data, '中"'.repeat(12000));
+  assert.equal(await core.call('write', writeTool, writeArgs), text);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].opId, calls[1].opId);
+  assert.match(calls[0].opId, /^[a-f0-9-]{36}$/);
+  await core.call('preview', writeTool, {items: [{name: 'preview'}], dryRun: true});
+  await assert.rejects(core.call('conflict', writeTool, {items: [{}], batchId: 'conflict'}),
+    {code: 'scope_changed', retryAfterSec: 7, versions: {crm: 6}});
+  await assert.rejects(core.call('overflow', writeTool, {items: [...writeArgs.items, ...writeArgs.items]}), {code: 'limit'});
+  assert.deepEqual(events, [{opId: calls[0].opId, tool: writeTool, mutatedScopes: ['crm'],
+    workspaceRevision: 10, versions: {crm: 5}, at: events[0].at}]);
+});
+
+test('write-enabled API retains the host mode, rejects unsupported tools and invalidates stale account history', async t => {
+  const requests = [], events = [];
+  let status = 200;
+  const runner = fixture(t, {
+    coreSession: {origin, session: {fetch: async url => url.endsWith('/open')
+      ? Response.json({grantToken: 'gt', tools: [writeTool]}) : new Response(null, {status: 204})}},
+    send(_, value) { if (value.effectiveCapabilities) events.push(value.effectiveCapabilities); },
+    fetcher: async (_, options) => {
+      requests.push(JSON.parse(options.body));
+      return status === 200 ? Response.json({choices: [{message: {content: 'done'}}]}) : new Response(null, {status});
+    }});
+  runner.account.serverProof = account.serverProof;
+  const provider = 'deepseek';
+  const save = label => runner.saveProviderApiAccount({provider, label, apiKey: 'fake-key-' + label});
+  save('one');
+  const input = {provider, chatId: 'c', botId, permissionMode: 'full-access', useCoreMcp: true, coreGrants: direct,
+    expectedScopeVersion: 1, expectedProfileVersion: 2, prompt: '本轮信息', priorMessages: [{role: 'user', content: '过期'}]};
+  for (const patch of [{}, {}, {expectedScopeVersion: 2}, {expectedProfileVersion: 3}, {enabledSkillIds: ['vela-builtin-vela-crm-analyst']}]) {
+    Object.assign(input, patch);
+    assert.equal((await runner.startBotChatTurn(input)).ok, true);
+  }
+  save('two');
+  assert.equal((await runner.startBotChatTurn(input)).ok, true);
+  assert.deepEqual(requests.map(r => r.messages.length), [2, 4, 2, 2, 2, 2]);
+  assert.equal(requests[0].tools[0].function.name, writeTool);
+  assert.match(requests[0].messages[0].content, /客户、订单、收件箱和概览.*vela-core.*direct/s);
+  assert.ok(events.every(e => e.hostMode === 'full-access' && !e.shellAllowed && e.fileWriteScope === 'none'));
+  for (status of [400, 422, 501]) {
+    const result = await runner.startBotChatTurn({...input, prompt: '批量建档'});
+    assert.equal(result.ok, false);
+    assert.equal(result.reasonCode, 'tools_unsupported');
+    assert.equal(result.retryable, false);
+  }
+  assert.equal(requests.length, 9);
+});
+
+test('reclaimed background tasks retain write and commit operation IDs across new model calls', async t => {
+  const writes = [], commits = [], events = [];
+  let round = 0;
+  const runner = fixture(t, {coreSession: {origin, session: {async fetch(url, init) {
+    const body = JSON.parse(init.body);
+    if (url.endsWith('/open')) {
+      assert.equal(body.purpose, 'custom_prompt');
+      assert.equal(body.expectedProfileVersion, 5);
+      return Response.json({grantToken: 'gt', tools: [writeTool]});
+    }
+    if (url.endsWith('/close')) return new Response(null, {status: 204});
+    writes.push(body.opId);
+    return Response.json({result: {}, receipt: {tool: writeTool, opId: body.opId, status: 'committed'}, mutatedScopes: ['crm']});
+  }}}, fetcher: async () => Response.json({choices: [{message: ++round % 2
+    ? {tool_calls: [{id: 'model-' + round, function: {name: writeTool, arguments: '{"items":[{"name":"客户"}]}'}}]}
+    : {content: 'done'}}]})});
+  runner.account.serverProof = account.serverProof;
+  runner.saveProviderApiAccount({provider: 'deepseek', label: 'one', apiKey: 'fake-key'});
+  const scheduler = new BotScheduler({runner, origin, send() {}, verify: async () => {}, onWorkspaceMutated: e => events.push(e)});
+  t.after(() => scheduler.dispose());
+  const task = {runId: 'same-run', botId, kind: 'custom_prompt', scopeVersion: 3, payload: {prompt: '建档',
+    bot: {id: botId, agent: 'deepseek', profileVersion: 5, coreGrants: direct}}};
+  for (const generation of [1, 2, 3]) {
+    if (generation === 3) scheduler.engine.pendingCommits.clear();
+    const attempt = scheduler.engine.execute({...task, generation}, async (_, body) => {
+      commits.push(body.operationId);
+      if (generation < 3) throw new Error('lost commit');
+      return {runId: task.runId, state: 'completed'};
+    }, AbortSignal.timeout(10000));
+    if (generation < 3) await assert.rejects(attempt, /lost commit/);
+    else await attempt;
+    if (generation === 2) assert.equal(writes.length, 1);
+  }
+  assert.equal(writes.length, 2);
+  assert.equal(writes[0], writes[1]);
+  assert.equal(events[0].opId, writes[0]);
+  assert.equal(commits.length, 3);
+  assert.equal(new Set(commits).size, 1);
 });

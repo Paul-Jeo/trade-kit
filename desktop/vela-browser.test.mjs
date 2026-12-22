@@ -14,6 +14,18 @@ import {scanHostSkills} from './bot-skills.mjs';
 import {resolveCapabilities} from './bot-capabilities.mjs';
 import {openCoreHost} from './vela-core-host.mjs';
 
+function browserSession(partition) {
+  return {
+    partition,
+    getUserAgent: () => 'Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 (KHTML, like Gecko) Vela/1 Chrome/149.0 Electron/45.7 Safari/537.36',
+    setUserAgent(ua) { this.ua = ua; },
+    setPermissionCheckHandler(fn) { this.check = fn; },
+    setPermissionRequestHandler(fn) { this.ask = fn; },
+    setDevicePermissionHandler() {},
+    setDisplayMediaRequestHandler() {},
+  };
+}
+
 test('validateBrowserUrl permits external web origins and blocks loopback, metadata, and Vela origin', () => {
   assert.equal(validateBrowserUrl('https://www.alibaba.com/trade/search', ['https://vela.example.com']), 'https://www.alibaba.com/trade/search');
   assert.throws(() => validateBrowserUrl('file:///C:/Windows/win.ini'), /http/);
@@ -120,7 +132,7 @@ test('VelaBrowserManager runs batch actions, respects user_control pause, and br
   let sentPayload = null;
   const manager = new VelaBrowserManager({
     BrowserWindow: FakeWindow,
-    session: {fromPartition: p => ({partition: p})},
+    session: {fromPartition: browserSession},
     partition: 'persist:vela-browser-test',
     blockedOrigins: ['https://vela.local'],
     screenshotRoot: dir,
@@ -188,7 +200,15 @@ test('vela-browser installs navigation guards, is discovered as builtin skill, a
   const wcListeners = new Map();
   let openHandler = null;
   class GuardFakeWindow {
-    constructor() {
+    constructor({webPreferences}) {
+      const {session, ...prefs} = webPreferences;
+      assert.deepEqual(prefs, {sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true});
+      assert.equal(session.partition, 'persist:vela-browser-guard');
+      assert.match(session.ua, /Chrome\/149\.0 Safari\/537\.36$/);
+      assert.doesNotMatch(session.ua, /Vela|Electron/);
+      const requestingUrl = 'https://web.whatsapp.com';
+      assert.equal(session.check(null, 'notifications', requestingUrl), false);
+      session.ask({getURL: () => requestingUrl}, 'notifications', ok => assert.equal(ok, false), {requestingUrl, isMainFrame: true});
       this.destroyed = false;
       this.webContents = {
         getURL: () => 'https://example.com',
@@ -206,13 +226,17 @@ test('vela-browser installs navigation guards, is discovered as builtin skill, a
 
   const manager = new VelaBrowserManager({
     BrowserWindow: GuardFakeWindow,
-    session: {fromPartition: p => ({partition: p})},
+    session: {fromPartition: browserSession},
     partition: 'persist:vela-browser-guard',
     blockedOrigins: ['https://vela.local'],
   });
   await manager.openPage({space: 'guard', url: 'https://example.com'});
   let blockedNav = false;
   wcListeners.get('will-navigate')({preventDefault: () => { blockedNav = true; }}, 'https://vela.local/api/state');
+  assert.equal(blockedNav, true);
+  wcListeners.get('will-navigate')({url: 'https://example.com', preventDefault: assert.fail});
+  blockedNav = false;
+  wcListeners.get('will-redirect')({url: 'https://vela.local', preventDefault: () => { blockedNav = true; }}, 'https://example.com');
   assert.equal(blockedNav, true);
   let allowedNav = false;
   wcListeners.get('will-redirect')({preventDefault: () => { allowedNav = true; }}, 'https://www.1688.com/');
@@ -231,12 +255,18 @@ test('vela-browser installs navigation guards, is discovered as builtin skill, a
   );
   assert.ok(openCaps.enabled.some(s => s.name === 'vela-browser'));
 
-  const restrictedCaps = resolveCapabilities(
+  const fullCoreCaps = resolveCapabilities(
     {provider: 'antigravity', permissionMode: 'full-access', enabledSkillIds: [velaSkill.id], useCoreMcp: true},
     {api: false, skills: scanned.skills},
   );
+  assert.equal(fullCoreCaps.enabled.some(s => s.name === 'vela-browser'), true);
+
+  const restrictedCaps = resolveCapabilities(
+    {provider: 'antigravity', permissionMode: 'plan', enabledSkillIds: [velaSkill.id], useCoreMcp: true},
+    {api: false, skills: scanned.skills},
+  );
   assert.equal(restrictedCaps.enabled.some(s => s.name === 'vela-browser'), false);
-  assert.ok(restrictedCaps.capabilities.warnings.some(w => w.includes('内置浏览器')));
+  assert.ok(restrictedCaps.capabilities.warnings.some(w => w.includes('超出当前权限')));
 
   const hostReadOnly = await openCoreHost({
     input: {chatId: 'c1'},
@@ -293,7 +323,7 @@ test('B04 & B05: browser window menu toggles user_control pause/resume and chat 
   const manager = new VelaBrowserManager({
     BrowserWindow: MenuFakeWindow,
     Menu: {buildFromTemplate: tpl => tpl},
-    session: {fromPartition: p => ({partition: p})},
+    session: {fromPartition: browserSession},
     partition: 'persist:vela-browser-menu',
     blockedOrigins: ['https://vela.local'],
     chatBridge: {

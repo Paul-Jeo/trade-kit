@@ -1,4 +1,4 @@
-import {randomUUID} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {existsSync, mkdirSync, readFileSync, renameSync, rm, writeFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
@@ -19,6 +19,7 @@ import {runZalo} from './zalo-adapter.mjs';
 import {runMeta} from './meta-adapter.mjs';
 import {BotScheduler} from './bot-scheduler.mjs';
 import {BotBusyError, cleanBotRuns, CodexRunner} from './bot-runner.mjs';
+import {TranslationScheduler} from './translation-queue.mjs';
 import {VelaBrowserManager} from './vela-browser.mjs';
 
 function runPlatform(ctx, action, data) {
@@ -86,7 +87,18 @@ function cachedDetectedLang(queue, peerJid, snapshot) {
 
 export async function translateActive(request, chat, snapshot, enabled, options = {}) {
   const {threadId, peerJid} = chat;
-  const {queue, forceMsgIds = new Set(), concurrency = 4} = options;
+  const {
+    queue,
+    forceMsgIds = new Set(),
+    concurrency = 4,
+    scheduler,
+    memberId = '',
+    accountId = '',
+    scopeKey = '',
+    visibleMsgIds,
+    requestWithSignal,
+    onRateLimited,
+  } = options;
   const pending = new Map();
   const pendingRetries = new Map();
   const entries = [];
@@ -136,12 +148,34 @@ export async function translateActive(request, chat, snapshot, enabled, options 
   }
   let lastTranslateError;
   if (work.length && entries.length && enabled()) options.onUpdate?.([...entries]);
+  const callTranslate = async ({local, messageId, force}) => {
+    const trigger = force ? 'manual' : 'auto';
+    const payload = {mode: 'message', messageId, targetLang: 'zh', trigger, ...(force ? {force} : {})};
+    if (!scheduler) return request('translate', payload);
+    const textDigest = createHash('sha256').update(local.bodyText).digest('hex');
+    const priority = force ? 'manual' : (visibleMsgIds?.has(local.externalMsgId) ? 'visible' : 'latestInbound');
+    const result = await scheduler.schedule({
+      memberId,
+      accountId,
+      threadId,
+      messageId,
+      direction: local.dir,
+      textDigest,
+      targetLang: 'zh',
+      scopeKey,
+      poolKey: trigger,
+      priority,
+    }, signal => (requestWithSignal ?? request)('translate', payload, signal));
+    if (!result && scheduler.stats(trigger).cooldownUntil > Date.now()) onRateLimited?.();
+    return result;
+  };
   async function worker() {
     while (work.length && enabled()) {
-      const {local, key, messageId, force} = work.shift();
+      const item = work.shift();
+      const {local, key, force} = item;
       try {
-        const result = await request('translate', {mode: 'message', messageId, targetLang: 'zh', ...(force ? {force} : {})});
-        if (!enabled() || !result.translatedText?.trim()) continue;
+        const result = await callTranslate(item);
+        if (!result || !enabled() || !result.translatedText?.trim()) continue;
         queue?.putTranslation(local, result);
         add(local, result);
         if (force) pendingRetries.delete(key);
@@ -452,6 +486,21 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
   let identity = null;
   let generation = 0;
   let botGeneration = 0, bot, scheduler;
+  const translationScheduler = new TranslationScheduler({concurrency: 2, debounceMs: 500});
+  let lastRateLimitNoticeAt = 0;
+  const notifyRateLimited = () => {
+    const now = Date.now();
+    if (now - lastRateLimitNoticeAt < 30_000) return;
+    lastRateLimitNoticeAt = now;
+    broadcast('syncNotice', '翻译请求较多，已暂停片刻，稍后自动继续');
+  };
+  const translationScope = (ctx, peerJid = ctx.chat?.peerJid) =>
+    `${ctx.identity?.memberId ?? ''}:${ctx.platform}:${ctx.status?.slot ?? ''}:${peerJid ?? ''}`;
+  const cancelCtxTranslations = ctx => {
+    if (!ctx?.translationScopes) return;
+    for (const scope of ctx.translationScopes) translationScheduler.cancelScope(scope);
+    ctx.translationScopes.clear();
+  };
   const powerBlocks = new Set();
   if (existsSync(join(root, 'bot-runs'))) {
     try { await cleanBotRuns(root); }
@@ -557,6 +606,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     layoutRevision++;
     layout = null;
     for (const ctx of viewsByKey.values()) {
+      cancelCtxTranslations(ctx);
       ctx.visible = false;
       ctx.view.setVisible(false);
       for (const child of ctx.childWindows) if (!child.isDestroyed()) child.hide?.();
@@ -714,15 +764,19 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
         botHomeRoot = undefined;
       }
     }
+    const onWorkspaceMutated = event => send('botWorkspaceMutated', event);
     bot = createRunner({
       root, botHomeRoot, identity, storage: safeStorage, generation: expected, send,
       openExternal: url => electronShell?.openExternal?.(url),
       openPath: path => electronShell?.openPath?.(path),
       coreSession: {session: tradeKitSession, origin: config.tradeKitOrigin},
+      ensureDeviceBound: () => scheduler?.bindServerDevice?.(),
+      onWorkspaceMutated,
       browser,
       openFileDialog: options => dialog?.showOpenDialog?.(win, options),
     });
     scheduler = new BotScheduler({runner: bot, session: tradeKitSession, origin: config.tradeKitOrigin, send,
+      onWorkspaceMutated,
       verify: () => verifySession(identity?.generation), Notification,
       onNotificationClick: async payload => {
         if (expected !== botGeneration || powerBlocks.size || win.isDestroyed()) return;
@@ -841,8 +895,14 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
   }
 
   function setChat(ctx, chat) {
+    const prevPeer = ctx.chat?.peerJid;
     const {platform, slot, generation, switchSeq, revision = 0} = ctx.status;
     ctx.chat = chat ? {...chat, platform, slot, generation, switchSeq, revision: revision + 1} : null;
+    if (prevPeer && prevPeer !== ctx.chat?.peerJid) {
+      const prevScope = translationScope(ctx, prevPeer);
+      translationScheduler.cancelScope(prevScope);
+      ctx.translationScopes?.delete(prevScope);
+    }
     update(ctx, {activeChat: ctx.chat});
     if (ctx === current) broadcast('activeChat', ctx.chat);
   }
@@ -951,8 +1011,19 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     if (!autoTranslate) return;
     const enabled = () => autoTranslate && active();
     if (requestedChat?.waJid !== waJid || requestedChat.peerJid !== activeChat.peerJid) forceMsgIds.clear();
+    const scopeKey = translationScope(ctx, activeChat.peerJid);
+    ctx.translationScopes ??= new Set();
+    ctx.translationScopes.add(scopeKey);
     const entries = await translateActive(request, ctx.chat, snapshot, enabled, {
-      queue: ctx.queue, forceMsgIds,
+      queue: ctx.queue,
+      forceMsgIds,
+      concurrency: 2,
+      scheduler: translationScheduler,
+      memberId: ctx.identity.memberId,
+      accountId: account.id,
+      scopeKey,
+      requestWithSignal: (path, body, signal) => viewRequest(ctx, AbortSignal.any([signal, controller.signal]))(path, body),
+      onRateLimited: notifyRateLimited,
       onForceFailure: () => broadcast('syncNotice', '消息重译失败，请稍后重试'),
       onUpdate: partial => {
         if (enabled()) void runPlatform(ctx, 'render', {waJid, peerJid: activeChat.peerJid, args: [partial]}).catch(() => {});
@@ -981,6 +1052,10 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
       const seq = ctx.status.switchSeq;
       ctx.running = poll(ctx, force || ctx.refreshVerify).catch(error => {
         if (!isCurrent(ctx) || seq !== ctx.status.switchSeq) return;
+        if (error.status === 429) {
+          notifyRateLimited();
+          return;
+        }
         if (error.status) {
           ctx.account = null;
           if (error.status === 404 && ctx.chat?.peerJid) {
@@ -1163,6 +1238,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     if (viewsByKey.get(ctx.key) === ctx) viewsByKey.delete(ctx.key);
     if (current === ctx) current = null;
     pause(ctx);
+    cancelCtxTranslations(ctx);
     ctx.visible = false;
     ctx.view.setVisible(false);
     if (ctx.platform === 'zalo') void runZalo(ctx.page, 'backgroundHidden', true).catch(() => {});
@@ -1368,7 +1444,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
       if (current !== ctx || !ctx.visible) return child.destroy();
       ctx.childWindows.add(child);
       child.once('closed', () => ctx.childWindows.delete(child));
-    }} : zalo ? [zaloOrigin, zaloLoginOrigin] : waOrigin, () => ctx === current && ctx.visible && win.isVisible());
+    }} : zalo ? {platform: 'zalo', session: ses} : waOrigin, () => ctx === current && ctx.visible && win.isVisible());
     win.contentView.addChildView(view);
     const failed = () => {
       if (viewsByKey.get(key) !== ctx) return;
@@ -1662,6 +1738,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
       autoTranslate = enabled;
       if (!enabled) {
         await Promise.all([...viewsByKey.values()].map(async ctx => {
+          cancelCtxTranslations(ctx);
           ctx.forceTranslateIds.clear();
           if (ctx.status.waState === 'ready') await runPlatform(ctx, 'render', {args: [[], false]});
         }));
