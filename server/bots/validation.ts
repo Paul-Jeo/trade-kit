@@ -86,3 +86,30 @@ export type Actor = ReturnType<typeof actor>;
 export function matches(saved: string | null, digest: string) {
   return !!saved && /^[a-f0-9]{64}$/.test(saved) && timingSafeEqual(Buffer.from(saved), Buffer.from(digest));
 }
+
+type Args = Record<string,unknown>;
+export function object(value: unknown): value is Args {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+// The tool catalog is shared with both hosts. Keep the wire validator strict and free of coercions.
+export function validate(schema: unknown, value: unknown) {
+  if (!object(schema)) bad();
+  if (schema.type === "object") {
+    const props = schema.properties;
+    if (!object(props)) bad();
+    fields(value, Object.keys(props));
+    if (Array.isArray(schema.required) && schema.required.some(key => !Object.hasOwn(value, key))) bad();
+    for (const [k,v] of Object.entries(value)) validate(props[k], v);
+  } else if (schema.type === "array") {
+    if (!Array.isArray(value) || value.length < Number(schema.minItems) || value.length > Number(schema.maxItems)) bad();
+    for (const v of value) validate(schema.items, v);
+  } else if (schema.type === "integer") number(value, Number(schema.minimum), Number(schema.maximum));
+  else if (schema.type === "boolean") { if (typeof value !== "boolean") bad(); }
+  else if (schema.type !== "string" || typeof value !== "string" || /[\u0000\uD800-\uDFFF]/u.test(value) ||
+    value.length < Number(schema.minLength ?? 0) || value.length > Number(schema.maxLength ?? 4096) ||
+    (Array.isArray(schema.enum) && !schema.enum.includes(value)) ||
+    (typeof schema.pattern === "string" && !new RegExp(schema.pattern).test(value)) ||
+    (schema.maxLength === 36 && !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)) ||
+    (schema.maxLength === 128 && (!value.trim() || /[\x00-\x1f]/.test(value) || ["__proto__","constructor","prototype"].includes(value)))) bad();
+}

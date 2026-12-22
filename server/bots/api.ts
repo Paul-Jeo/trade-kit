@@ -1,3 +1,4 @@
+import { VELA_CORE_MAX_FRAME_BYTES } from "../../src/bot-tools.ts";
 import { BOT_ORDER_PREFILL_SCHEMA_VERSION, BOT_MAX_COMMIT_BODY_BYTES, BOT_MAX_CONTROL_BODY_BYTES, BOT_REVIEW_PAGE_LIMIT, BOT_SCHEMA_VERSION } from "../../src/bot-types.ts";
 import { ApiError } from "../api-error.ts";
 import { defineApi, jsonReply, readJson } from "../api-plugin.ts";
@@ -82,7 +83,7 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
     checkWrite(req);
     if (req.headers.origin === undefined || a.device || req.headers["x-bot-device-token"] !== undefined) {
       if (!a.device) forbidden();
-      await transaction(a, async c => prove(await policy(c, a, false), a));
+      if (!corePath) await transaction(a, async c => prove(await policy(c, a, false), a));
     }
     const isLargeBody = Boolean(
       run?.[4] === "extract-commit"
@@ -91,7 +92,7 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
       || chatMatch
       || autoMatch,
     );
-    const body: unknown = await readJson(req, corePath ? 18000 : task?.[2] === "commit" ? 65536 : isLargeBody ? Math.max(BOT_MAX_COMMIT_BODY_BYTES, 131072) :
+    const body: unknown = await readJson(req, corePath ? VELA_CORE_MAX_FRAME_BYTES : task?.[2] === "commit" ? 65536 : isLargeBody ? Math.max(BOT_MAX_COMMIT_BODY_BYTES, 131072) :
       BOT_MAX_CONTROL_BODY_BYTES, "提交的数据过大", { empty: true, budget: bodyBudget });
 
     if (takeover && req.method === "PATCH") return reply(200, await transaction(a, c => saveTakeover(c,a,takeover[1],body)));
@@ -250,10 +251,15 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
     if (body.schemaVersion !== BOT_SCHEMA_VERSION || typeof body.contextDigest !== "string") bad();
     return reply(200, await commit(a, id, jobId, operation(body.operationId), body.contextDigest, body.result));
   } catch (error) {
-    if (error instanceof DocumentConflict) return reply(409, { error: error.message,
-      currentDocRevision: error.currentDocRevision, currentBody: error.currentBody });
     const status = error instanceof ApiError ? error.status : 503;
-    if (status === 503 || status === 429) res.setHeader("Retry-After", "30");
-    reply(status, { error: error instanceof ApiError ? error.message : "整理服务暂不可用，请稍后重试" });
+    const details = error instanceof ApiError ? error : undefined;
+    const retryAfterSec = details && "retryAfterSec" in details ? details.retryAfterSec :
+      status === 503 || status === 429 ? 30 : undefined;
+    if (retryAfterSec) res.setHeader("Retry-After", String(retryAfterSec));
+    const codes: Record<number,string> = {403:"FORBIDDEN",409:"CONFLICT",413:"TOO_LARGE",429:"RATE_LIMITED",503:"UNAVAILABLE"};
+    reply(status, { error: details?.message ?? "整理服务暂不可用，请稍后重试", retryAfterSec,
+      code: details && "code" in details ? details.code : codes[status],
+      versions: details && "versions" in details ? details.versions : undefined,
+      ...(error instanceof DocumentConflict ? { currentDocRevision: error.currentDocRevision, currentBody: error.currentBody } : {}) });
   }
 });

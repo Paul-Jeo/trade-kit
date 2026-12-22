@@ -13,7 +13,7 @@ import type {
 import { isBotProviderId, normalizeBotEffortLevel, normalizeBotPermissionMode } from "../../src/bot-desktop-bridge.ts";
 import { ApiError } from "../api-error.ts";
 import { armTask, cancelTasks, owned, ownerKey, policy, prove, savePolicy } from "./scheduler.ts";
-import { BOT_MAX_APPROVED_ACCOUNTS, DEFAULT_BOT_CORE_GRANTS, DEFAULT_BOT_NOTIFICATIONS, DEFAULT_BOT_PERMISSION_MODE, DEFAULT_BOT_SKILL_IDS, type BotCoreGrants } from "../../src/bot-types.ts";
+import { normalizeBotCoreGrants, validateBotCoreGrants, botCoreGrantsExpand, FULL_ACCESS_BOT_CORE_GRANTS, isLegacyCoreGrantsRecord, DEFAULT_BOT_NOTIFICATIONS, DEFAULT_BOT_PERMISSION_MODE, DEFAULT_BOT_SKILL_IDS } from "../../src/bot-types.ts";
 import { hash, store, workspaceId } from "../store.ts";
 import { bad, conflict, forbidden, fields, missing, number, operation, operationUuid, uuid, type Actor } from "./validation.ts";
 
@@ -49,7 +49,7 @@ export async function ownedBot(c: PoolClient, a: Actor, id: string, lock = true)
   const row = (await c.query(`SELECT * FROM bot_profiles WHERE ${owned} AND id=$3 ${lock ? "FOR UPDATE" : ""}`,
     [...ownerKey(a), uuid(id)])).rows[0];
   if (!row) forbidden();
-  return mapBot(row);
+  return { ...mapBot(row), legacyGrants: isLegacyCoreGrantsRecord(row.core_grants) };
 }
 
 async function automationBot(c: PoolClient, a: Actor, id: string) {
@@ -108,31 +108,20 @@ export async function documentHistory(c: PoolClient, a: Actor, botId: string, ki
 
 export async function saveGrants(c: PoolClient, a: Actor, id: string, input: unknown) {
   fields(input, ["expectedScopeVersion","coreGrants"]);
-  const g = input.coreGrants;
-  fields(g, ["enabled","modules","accountIds","companyIds","allowAllCustomers","allowProposals"]);
-  const m = g.modules;
-  fields(m, ["chat","crm","orders","products","kb"]);
-  if (!Array.isArray(g.accountIds) || g.accountIds.length > BOT_MAX_APPROVED_ACCOUNTS ||
-    !Array.isArray(g.companyIds) || g.companyIds.length > 64 || Buffer.byteLength(JSON.stringify(g)) > 7800) bad();
-  const grants: BotCoreGrants = { enabled: flag(g.enabled), allowAllCustomers: flag(g.allowAllCustomers),
-    allowProposals: flag(g.allowProposals), accountIds: g.accountIds.map(uuid), companyIds: g.companyIds.map(v => cleanText(v,128,true)),
-    modules: { chat: flag(m.chat), crm: flag(m.crm), orders: flag(m.orders), products: flag(m.products), kb: flag(m.kb) } };
-  if (new Set(grants.companyIds).size !== grants.companyIds.length || new Set(grants.accountIds).size !== grants.accountIds.length) bad();
+  const checked = validateBotCoreGrants(input.coreGrants);
+  if (!checked.ok) throw new ApiError(400, checked.error);
+  const grants = checked.value;
   const accounts = (await c.query(`SELECT id,acl_epoch FROM wa_accounts WHERE workspace_id=$1 AND member_id=$2
     AND id=ANY($3) AND status='active' ORDER BY id FOR SHARE`, [...ownerKey(a), grants.accountIds])).rows;
   const p = await policy(c, a);
   const bot = await ownedBot(c, a, id);
   if (number(input.expectedScopeVersion) !== bot.scopeVersion) conflict();
-  const old = bot.coreGrants ?? DEFAULT_BOT_CORE_GRANTS;
-  const expands = grants.enabled && (!old.enabled || grants.allowAllCustomers && !old.allowAllCustomers ||
-    grants.allowProposals && !old.allowProposals || grants.accountIds.some(v => !old.accountIds.includes(v)) ||
-    grants.companyIds.some(v => !old.companyIds.includes(v)) ||
-    (["chat","crm","orders","products","kb"] as const).some(k => grants.modules[k] && !old.modules[k]));
-  if (expands) prove(p, a);
+  if (botCoreGrantsExpand(bot.coreGrants, grants) ||
+    (!checked.isV2 && grants.enabled && grants.modules.products && !bot.legacyGrants && !bot.coreGrants?.modules.glossary)) prove(p, a);
   if (grants.enabled && (accounts.length !== grants.accountIds.length || accounts.some(row => !p.approvedAccounts.some(
     v => v.accountId === row.id && String(v.aclEpoch) === row.acl_epoch)))) forbidden();
   const result = await c.query(`UPDATE bot_profiles SET core_grants=$4,scope_version=scope_version+1,
-    profile_version=profile_version+1,updated_at=now() WHERE ${owned} AND id=$3 RETURNING *`, [...ownerKey(a), id, grants]);
+    profile_version=profile_version+1,updated_at=now() WHERE ${owned} AND id=$3 RETURNING *`, [...ownerKey(a), id, checked.isV2 ? grants : input.coreGrants]);
   await cancelTasks(c, a, id);
   return { bot: mapBot(result.rows[0]), scopeVersion: Number(result.rows[0].scope_version) };
 }
@@ -207,7 +196,7 @@ export function mapBot(row: any): BotProfile {
     docRevision: Number(row.doc_revision),
     profileVersion: Number(row.profile_version),
     scopeVersion: Number(row.scope_version),
-    coreGrants: { ...DEFAULT_BOT_CORE_GRANTS, ...row.core_grants },
+    coreGrants: normalizeBotCoreGrants(row.core_grants),
     agent: isBotProviderId(row.agent) ? row.agent : "codex",
     model: row.model ?? "",
     reasoningEffort: EFFORTS.has(row.reasoning_effort) ? row.reasoning_effort : "medium",
@@ -298,8 +287,8 @@ async function ensureSeeded(c: PoolClient, a: Actor): Promise<void> {
     const crmTime = pol.rows[0]?.local_time || "12:00";
 
     await c.query(
-      `INSERT INTO bot_profiles(id,workspace_id,owner_member_id,name,description,avatar,preset_kind,soul,capabilities)
-       VALUES($1,$2,$3,$4,$5,'robot','crm',$6,$7)`,
+      `INSERT INTO bot_profiles(id,workspace_id,owner_member_id,name,description,avatar,preset_kind,soul,capabilities,core_grants)
+       VALUES($1,$2,$3,$4,$5,'robot','crm',$6,$7,$8)`,
       [
         botId,
         workspaceId,
@@ -307,7 +296,7 @@ async function ensureSeeded(c: PoolClient, a: Actor): Promise<void> {
         "CRM 助手",
         "示例 Bot：整理客户需求、跟进记录与报价预填，也可以直接在这里聊天交办任务。",
         "你是外贸业务员的 CRM 与单证助手。帮助整理客户沟通要点、跟进待办、报价草稿和客户复盘。所有建议简洁清晰、用白话表达，关键信息注明依据。",
-        JSON.stringify({ crmSync: true, orderPrefill: true }),
+        JSON.stringify({ crmSync: true, orderPrefill: true }), FULL_ACCESS_BOT_CORE_GRANTS,
       ],
     );
     await c.query(
@@ -392,9 +381,9 @@ export async function createBotProfile(c: PoolClient, a: Actor, body: unknown): 
   const botId = randomUUID();
   const chatId = randomUUID();
   const botRes = await c.query(
-    `INSERT INTO bot_profiles(id,workspace_id,owner_member_id,name,description,avatar,preset_kind,soul,capabilities,memory)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
-    [botId, workspaceId, a.owner, name, description, avatar, presetKind, soul, JSON.stringify(capabilities), memory],
+    `INSERT INTO bot_profiles(id,workspace_id,owner_member_id,name,description,avatar,preset_kind,soul,capabilities,memory,core_grants)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+    [botId, workspaceId, a.owner, name, description, avatar, presetKind, soul, JSON.stringify(capabilities), memory, FULL_ACCESS_BOT_CORE_GRANTS],
   );
   const chatRes = await c.query(
     `INSERT INTO bot_chats(id,workspace_id,owner_member_id,bot_id,title,is_home)

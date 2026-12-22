@@ -22,7 +22,7 @@ type Inbound = Pick<CrmThreadSignal, "platform" | "accountId" | "threadId"> & {
   customerId: string; inboundId: string; inboundAt: Date; outboundAt: Date | null; resolvedId: string | null;
 };
 
-export async function chatSignals(c: PoolClient, user: User, now: string) {
+export async function chatSignals(c: PoolClient, user: User, now: string, accounts?: string[]) {
   const grouped = new Map<string, CrmThreadSignal[]>();
   if (!openAccess()) {
     const { rows } = await c.query<Inbound>(`SELECT t.customer_id AS "customerId", t.id AS "threadId",
@@ -36,7 +36,8 @@ export async function chatSignals(c: PoolClient, user: User, now: string) {
       JOIN LATERAL (${latestInbound}) i ON true
       LEFT JOIN crm_reply_resolutions r ON r.workspace_id=t.workspace_id AND r.thread_id=t.id AND r.wa_account_id=a.id
       WHERE a.workspace_id=$1 AND a.status='active' AND ($2::uuid IS NULL OR a.member_id=$2)
-        AND NOT t.is_group AND t.customer_id IS NOT NULL`, [workspaceId, user.role === "admin" ? null : user.id]);
+        AND ($3::uuid[] IS NULL OR a.id=ANY($3)) AND NOT t.is_group AND t.customer_id IS NOT NULL`,
+      [workspaceId, user.role === "admin" ? null : user.id, accounts]);
     for (const row of rows) {
       const threads = grouped.get(row.customerId) ?? [];
       const messages: CrmThreadSignal["messages"][number][] = [

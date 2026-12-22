@@ -115,7 +115,7 @@ function enabled(tags: Map<string, CrmTagDefinition>, id: string) {
   return tag;
 }
 
-async function linkTag(c: PoolClient, tags: Map<string, CrmTagDefinition>, link: CrmTagLink) {
+export async function linkTag(c: PoolClient, tags: Map<string, CrmTagDefinition>, link: CrmTagLink) {
   const tag = enabled(tags, link.tagId);
   if (link.acceptance === "confirmed" && CRM_TAG_CARDINALITY[tag.dimension] === "single") {
     await c.query(`DELETE FROM crm_tag_links l USING crm_tag_catalog t WHERE l.workspace_id=$1

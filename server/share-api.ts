@@ -1,3 +1,6 @@
+import { orderTranslationTx } from "./pdf-api.ts";
+import type { PoolClient } from "pg";
+import type { Quote, DocType } from "../src/domain.ts";
 import {defineApi, jsonReply, readSubmission} from './api-plugin.ts';
 import {randomBytes} from "node:crypto";
 import type {Connect} from "vite";
@@ -18,7 +21,7 @@ export function shareMiddleware(): Connect.NextHandleFunction {
         if (req.method !== "GET") return reply(405, {error: "不支持这个操作"});
         await store.migrate();
         const r = await store.pool.query(
-          "SELECT payload FROM public_shares WHERE token=$1 AND workspace_id=$2",
+          "SELECT payload FROM public_shares WHERE token=$1 AND workspace_id=$2 AND (payload->>'expiresAt' IS NULL OR (payload->>'expiresAt')::timestamptz>now())",
           [readMatch[1], workspaceId],
         );
         if (!r.rowCount) return reply(404, {error: "这份报价分享链接不存在或已失效"});
@@ -75,3 +78,17 @@ export function shareMiddleware(): Connect.NextHandleFunction {
 }
 
 export const shareApi = defineApi('share-api', shareMiddleware);
+
+export async function createShareTx(c: PoolClient, order: Quote, docType: DocType, args: Record<string,unknown>) {
+  if (args.confirmed !== true) throw new ApiError(403,"请先确认分享");
+  const issues = publicShareIssues(order,docType);
+  if (issues.length) throw new ApiError(400,issues.slice(0,3).map(i => i.message).join("；"));
+  const expiresAt = new Date(Date.now()+Number(args.expiresInDays ?? 7)*86400000).toISOString();
+  const localized = args.language && args.language !== "zh" ?
+    (await orderTranslationTx(c,order,docType,args.language)).translated : order;
+  const payload = { ...buildPublicOrderShare(localized,docType), expiresAt };
+  const token = randomBytes(24).toString("hex");
+  await c.query("INSERT INTO public_shares(token,workspace_id,quote_id,doc_type,payload) VALUES($1,$2,$3,$4,$5)",
+    [token,workspaceId,order.id,docType,payload]);
+  return {path:"/share/"+token,expiresAt};
+}

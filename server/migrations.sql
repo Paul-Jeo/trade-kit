@@ -763,3 +763,17 @@ CREATE INDEX IF NOT EXISTS bot_messages_tidy ON bot_chat_messages(workspace_id,o
  WHERE role IN ('user','assistant') AND status='done';
 
 ALTER TABLE members ADD COLUMN IF NOT EXISTS disabled boolean NOT NULL DEFAULT false;
+
+CREATE TABLE IF NOT EXISTS bot_tool_receipts (
+ workspace_id text NOT NULL,
+ owner_member_id uuid NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+ tool text NOT NULL,
+ op_id text NOT NULL,
+ request_hash text NOT NULL,
+ result_json jsonb NOT NULL,
+ receipt_json jsonb NOT NULL DEFAULT '{}',
+ mutated_scopes jsonb NOT NULL DEFAULT '[]',
+ created_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(workspace_id, owner_member_id, tool, op_id)
+);
+CREATE INDEX IF NOT EXISTS bot_tool_receipts_created_idx ON bot_tool_receipts(created_at);

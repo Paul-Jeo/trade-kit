@@ -1,3 +1,14 @@
+import type { PoolClient } from "pg";
+import type { CompanyProfile } from "../src/domain.ts";
+import type { WriteResult } from "./bots/core.ts";
+import { canStampDocument, sealForDocument } from "../src/companies.ts";
+import { documentTemplate } from "../src/documents.ts";
+import { entriesForDocument, entriesMatch, applyTranslations, strategyOf, type TranslationEntry, type Localization } from "../src/localization.ts";
+import { persistSeal } from "./asset-store.ts";
+import { imageId } from "./images.ts";
+import { cached } from "./storage/pdf-exports.ts";
+import { quoteHash } from "./store.ts";
+import { cacheKey, rendererFingerprint } from "./render-service.ts";
 import {defineApi, jsonReply, readJson, uuidPattern} from './api-plugin.ts';
 import { bodyBudget, BusyError, ConcurrencyGate } from "./http/budget.ts";
 import { checkTargetLanguage, localizationForPdf, MissingContractTranslation } from "./localization-service.ts";
@@ -204,3 +215,46 @@ export function pdfMiddleware(): Connect.NextHandleFunction {
 }
 
 export const pdfApi = defineApi('pdf-api', pdfMiddleware);
+
+export async function enqueueOrderTx(c: PoolClient, q: Quote, view: DocType, requested: unknown, companies: CompanyProfile[]): Promise<WriteResult> {
+  validateQuote(q);
+  const problems = quoteErrors(documentView(q,view));
+  if (problems.length) throw new ApiError(400,problems.join("；"));
+  const {localization} = await orderTranslationTx(c,q,view,requested);
+  const seal = canStampDocument(q,view) ? sealForDocument(q,companies,view) : "";
+  const sealHash = seal ? imageId(seal) : "";
+  if (seal) await persistSeal(c,workspaceId,sealHash,seal);
+  const fingerprint = await rendererFingerprint(q,view);
+  const key = cacheKey(q,fingerprint,localization,view,sealHash);
+  const manifest = await cached(c,workspaceId,key);
+  if (manifest) return {data:{result:manifest},mutatedScopes:[]};
+  await c.query(`INSERT INTO pdf_jobs(id,workspace_id,cache_key,quote_id,revision,quote,renderer_hash,status,localization,view)
+    VALUES($1,$2,$3,$4,$5,$6,$7,'queued',$8,$9) ON CONFLICT DO NOTHING`,
+    [randomUUID(),workspaceId,key,q.id,q.revision,sealHash ? {order:q,sealHash} : q,fingerprint,localization,view]);
+  const job = (await c.query('SELECT id AS "jobId",status FROM pdf_jobs WHERE workspace_id=$1 AND cache_key=$2 FOR UPDATE',
+    [workspaceId,key])).rows[0];
+  if (!job || job.status === "failed" || job.status === "succeeded") throw new ApiError(409,"请在订单页核对 PDF 任务状态");
+  return {data:job,status:"queued",mutatedScopes:["exports"]};
+}
+
+export async function orderTranslationTx(c: PoolClient, q: Quote, view: DocType, requested: unknown) {
+  if (!documentTemplate(q,view) && !(q.companyId && q.template.layout))
+    throw new ApiError(409,"请先在订单页确认并保存旧订单版式");
+  const language = await checkPdfLanguage(q,view,requested === "zh" ? undefined : requested);
+  if (language) {
+    const row = (await c.query("SELECT * FROM localizations WHERE workspace_id=$1 AND quote_id=$2 AND revision=$3 AND strategy=$4 AND status='succeeded' FOR SHARE",
+      [workspaceId,q.id,q.revision,strategyOf(language)])).rows[0];
+    if (!row || quoteHash(row.quote) !== quoteHash(q) || !entriesMatch(q,row.entries,language,view))
+      throw new ApiError(409,"请先生成与订单版本一致的译文");
+    const entries = entriesForDocument<TranslationEntry>(row.entries,language,view);
+    const glossary = await store.glossary(c);
+    if (entries.some(e => e.origin !== "manual" && e.glossaryId &&
+      glossary.glossary?.find(v => v.id === e.glossaryId)?.revision !== e.glossaryRevision))
+      throw new ApiError(409,"术语已变化，请先核对译文");
+    const translated = applyTranslations(q,entries,language,view);
+    const localization: Localization = {id:row.id,quoteId:q.id,revision:q.revision,version:row.version,status:row.status,
+      entries,error:row.error,usage:row.usage,model:row.model,language};
+    return {localization,translated};
+  }
+  return {localization:undefined,translated:q};
+}

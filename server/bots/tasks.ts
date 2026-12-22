@@ -3,7 +3,7 @@ import type { PoolClient } from "pg";
 import type { BotAutomation, BotProfile, BotTaskKind } from "../../src/bot-types.ts";
 import { direct, draftContext, writeDraft } from "../chat/takeover.ts";
 import { hash } from "../store.ts";
-import { accountScope, customerScope, kbSearch } from "./core.ts";
+import { companyScope, accountScope, customerScope, kbSearch } from "./core.ts";
 import { applyMemoryTidyTx, propose } from "./decisions.ts";
 import { inWindow, owned, ownerKey, policy, prove, schedule } from "./scheduler.ts";
 import { bad, conflict, diagnostic, fields, forbidden, matches, operation, operationUuid, uuid, type Actor } from "./validation.ts";
@@ -70,8 +70,10 @@ async function due(c: PoolClient, a: Actor, version: number, now: Date) {
     JOIN chat_threads t ON t.id=r.thread_id AND t.workspace_id=r.workspace_id AND t.wa_account_id=a.id
     WHERE a.workspace_id=$1 AND a.member_id=$2 AND a.status='active' AND a.takeover_mode<>'off' AND NOT b.paused
       AND ${direct} AND r.activity_epoch=t.activity_epoch AND a.reminder_enabled_at IS NOT NULL
-      AND p.approved_accounts @> jsonb_build_array(jsonb_build_object('accountId',a.id,'aclEpoch',a.acl_epoch))
-      AND b.core_grants @> '{"enabled":true,"modules":{"chat":true}}' AND b.core_grants->'accountIds' ? a.id::text
+      AND (b.core_grants @> '{"schemaVersion":2,"allowAllAccounts":true}' OR
+        (b.core_grants->'accountIds' ? a.id::text AND
+          p.approved_accounts @> jsonb_build_array(jsonb_build_object('accountId',a.id,'aclEpoch',a.acl_epoch))))
+      AND b.core_grants @> '{"enabled":true,"modules":{"chat":true}}'
       AND r.status IN ('pending','due') AND r.due_at<=now() AND NOT EXISTS(SELECT 1 FROM bot_task_runs x
         WHERE x.workspace_id=$1 AND x.owner_member_id=$2 AND x.bot_id=b.id AND x.kind='reply_draft' AND x.source_id=r.id
         AND x.slot_key=concat(r.trigger_message_id,'/',r.draft_version,'/',a.takeover_version))
@@ -136,7 +138,7 @@ async function changes(c: PoolClient, a: Actor, bot: BotProfile, row: Plan, cuto
     UNION ALL SELECT 'kb',company_id,revision::text,'{}'::jsonb FROM kb_companies
       WHERE workspace_id=$1 AND $13 AND company_id=ANY($12) AND updated_at<=$6)
     ${seen} ORDER BY x.kind,x.id LIMIT 21`,
-    [...key, accounts, g.allowAllCustomers, g.modules.chat, g.modules.crm, g.modules.orders, g.companyIds, g.modules.kb]);
+    [...key, accounts, g.allowAllCustomers, g.modules.chat, g.modules.crm, g.modules.orders, await companyScope(c, g), g.modules.kb]);
   return rows.rows;
 }
 
@@ -146,8 +148,9 @@ async function prepare(c: PoolClient, a: Actor, bot: BotProfile, row: Plan, cuto
     const ctx = await draftContext(c,a,row.source_id,lock);
     if (!ctx || ctx.botId !== bot.id || ctx.mode === "off" || ctx.policyVersion !== row.config_version ||
       !g.modules.chat || !(await accountScope(c,a,g)).includes(ctx.accountId) || !inWindow(new Date(),ctx.policy)) return;
-    const knowledge = g.modules.kb && g.companyIds.length === 1 && ctx.text.trim()
-      ? await kbSearch(c, g.companyIds[0], "fact", ctx.text.trim().split(/\s+/)[0].slice(0,100), 3) : [];
+    const companies = await companyScope(c, g);
+    const knowledge = g.modules.kb && companies.length === 1 && ctx.text.trim()
+      ? await kbSearch(c, companies[0], "fact", ctx.text.trim().split(/\s+/)[0].slice(0,100), 3) : [];
     return { candidates: [], ctx, input: { reminder: ctx, knowledge } };
   }
   const auto = await automation(c,a,row);
