@@ -6826,3 +6826,173 @@ nav.bots-settings-crumb,
 .bots-auto-result-link.is-danger {
   color: var(--danger);
 }
+
+/* ===== Full-Access Settings Bar & Grants Delta (Orca-aligned) ===== */
+.bots-full-access-bar {
+  align-items: center;
+  gap: 10px 12px;
+  flex-wrap: wrap;
+}
+
+.bots-full-access-bar .btn {
+  flex-shrink: 0;
+}
+
+.bots-grants-delta {
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--sep);
+  background: var(--surface-2);
+  font-size: 12px;
+  color: var(--ink-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bots-grants-delta strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.bots-grants-delta ul {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  line-height: 1.45;
+}
+
+/* ===== Orca-style Queued Follow-Up Strip Above Composer ===== */
+.bots-queue-strip {
+  margin-bottom: 8px;
+  border: 1px solid var(--sep);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.bots-queue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--sep);
+  background: var(--surface-2);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.bots-queue-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.bots-queue-count {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--fill-2);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.bots-queue-stop-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid color-mix(in srgb, var(--danger) 32%, var(--sep));
+  background: var(--danger-soft);
+  color: var(--danger);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.bots-queue-stop-btn:hover {
+  background: color-mix(in srgb, var(--danger) 16%, var(--surface));
+}
+
+.bots-queue-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.bots-queue-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  color: var(--ink);
+  border-bottom: 1px solid var(--sep);
+}
+
+.bots-queue-item:last-child {
+  border-bottom: 0;
+}
+
+.bots-queue-item-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bots-queue-index {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.bots-queue-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-2);
+}
+
+.bots-queue-att {
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--fill);
+  border: 1px solid var(--sep);
+  border-radius: 4px;
+  padding: 0 5px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.bots-queue-remove {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.bots-queue-remove:hover {
+  background: var(--fill);
+  color: var(--ink);
+}

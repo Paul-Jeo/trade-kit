@@ -8,7 +8,21 @@ import {
   type BotDesktopBridge,
   type BotDesktopSchedulerStatus,
   type BotDesktopStatus,
+  type BotWorkspaceMutatedEvent,
 } from '../bot-desktop-bridge.ts';
+import {
+  ChatApiError,
+  clearChatSessionState,
+  parseRetryAfterSeconds,
+  syncChatSessionScope,
+  translateChatMessage,
+} from '../chat/chat-client.ts';
+import {Persistence} from '../persistence.ts';
+import {seed} from '../seed.fixture.ts';
+import {
+  createWorkspaceMutationBus,
+  type VelaDesktopMutationWindow,
+} from '../shared/mutation-events.ts';
 import {
   BOT_AUTOMATION_PREAMBLE_LIMITS,
   DEFAULT_BOT_CORE_GRANTS,
@@ -70,6 +84,7 @@ import {
   describeProviderMcpSupport,
   describeTakeoverMode,
   describeUncoveredScopeItem,
+  enqueueBotTurn,
   estimateBotsViewportLayout,
   extractProfileHintEntries,
   filterReviewGroups,
@@ -80,11 +95,13 @@ import {
   providerSupportsCoreMcp,
   providerSupportsHostMcp,
   reconcileBotDocDrafts,
+  removeQueuedBotTurn,
   requiresConsentConfirmation,
   resolveActiveDrawerForLayout,
   resolveBotsLayoutMode,
   resolveUsageHealthTone,
   resolveVisibleReviewItems,
+  shiftQueuedBotTurn,
 } from './bots-layout.ts';
 import {
   computeNeedsYouCounts,
@@ -1261,4 +1278,316 @@ test('BotMarkdown parses headings, lists, code blocks, quotes, and tables safely
   assert.ok(botsPageSource.includes('回溯编辑'));
   assert.ok(botsPageSource.includes('重新生成'));
   assert.ok(botsPageSource.includes('引用回复'));
+});
+
+test('W4: BotsPage synchronous sendingRef lock, queue strip helpers, expectedProfileVersion, allowBrowserTools, and busy/cancelled guards', () => {
+  let queues = {};
+  queues = enqueueBotTurn(queues, {
+    id: 'q-1',
+    botId: 'b1',
+    chatId: 'c1',
+    prompt: '第一条追发',
+    rawText: '第一条追发',
+    attachments: [],
+    createdAt: '2026-12-22T01:00:00Z',
+  });
+  queues = enqueueBotTurn(queues, {
+    id: 'q-2',
+    botId: 'b1',
+    chatId: 'c1',
+    prompt: '第二条追发',
+    rawText: '第二条追发',
+    attachments: [],
+    createdAt: '2026-12-22T01:00:01Z',
+  });
+  queues = enqueueBotTurn(queues, {
+    id: 'q-3',
+    botId: 'b1',
+    chatId: 'c1',
+    prompt: '第三条追发',
+    rawText: '第三条追发',
+    attachments: [],
+    createdAt: '2026-12-22T01:00:02Z',
+  });
+
+  // Single-item cancel removes only target item
+  queues = removeQueuedBotTurn(queues, 'c1', 'q-2');
+  const firstShift = shiftQueuedBotTurn(queues, 'c1');
+  assert.equal(firstShift.head?.id, 'q-1');
+  const secondShift = shiftQueuedBotTurn(firstShift.rest, 'c1');
+  assert.equal(secondShift.head?.id, 'q-3');
+  const emptyShift = shiftQueuedBotTurn(secondShift.rest, 'c1');
+  assert.equal(emptyShift.head, null);
+  assert.equal('c1' in emptyShift.rest, false);
+
+  const botsPageSource = readFileSync(join(process.cwd(), 'src/bots/BotsPage.tsx'), 'utf8');
+  assert.ok(botsPageSource.includes('sendingRef.current = true'));
+  assert.ok(botsPageSource.includes('expectedProfileVersion: bot.profileVersion'));
+  assert.ok(botsPageSource.includes('expectedProfileVersion: activeBot.profileVersion'));
+  assert.ok(botsPageSource.includes('allowBrowserTools'));
+  assert.ok(botsPageSource.includes('待发送队列'));
+  assert.ok(botsPageSource.includes('停止当前轮'));
+  assert.ok(botsPageSource.includes("result.code === 'busy'"));
+  assert.ok(botsPageSource.includes('上一条还在处理，消息已保留'));
+  assert.ok(botsPageSource.includes("result.code === 'cancelled'"));
+  assert.ok(botsPageSource.includes('active.turnGen === myTurnGen'));
+  assert.ok(botsPageSource.includes('active.bridgeGeneration'));
+});
+
+test('W4: mutation-events deduplicates opId across velaDesktop & botDesktopClient, blocks stale revisions/timestamps, and refreshes botsSummaryStore', async () => {
+  const hooks: {
+    velaCb: ((e: BotWorkspaceMutatedEvent) => void) | null;
+    desktopCb: ((e: BotWorkspaceMutatedEvent) => void) | null;
+  } = {velaCb: null, desktopCb: null};
+
+  class MockMutationWin extends EventMockWindow implements VelaDesktopMutationWindow {
+    velaDesktop = {
+      onWorkspaceMutated: (cb: (e: BotWorkspaceMutatedEvent) => void) => {
+        hooks.velaCb = cb;
+        return () => {
+          if (hooks.velaCb === cb) hooks.velaCb = null;
+        };
+      },
+    };
+  }
+
+  const mockWin = new MockMutationWin();
+  const bus = createWorkspaceMutationBus({
+    getWindow: () => mockWin,
+    desktopClient: {
+      subscribeWorkspaceMutated: cb => {
+        hooks.desktopCb = cb;
+        return () => {
+          if (hooks.desktopCb === cb) hooks.desktopCb = null;
+        };
+      },
+    },
+  });
+
+  const seen: BotWorkspaceMutatedEvent[] = [];
+  const crmSeen: BotWorkspaceMutatedEvent[] = [];
+  const unsubAll = bus.subscribe(e => seen.push(e));
+  const unsubCrm = bus.subscribe(e => crmSeen.push(e), {scopes: ['crm']});
+
+  // Same opId arriving from both bridges is deduplicated to 1 delivery
+  const evt1: BotWorkspaceMutatedEvent = {
+    opId: 'op-100',
+    generation: 2,
+    mutatedScopes: ['workspace', 'crm'],
+    workspaceRevision: 10,
+    at: '2026-12-22T10:00:05.000Z',
+  };
+  hooks.velaCb?.(evt1);
+  hooks.desktopCb?.(evt1);
+  assert.equal(seen.length, 1);
+  assert.equal(crmSeen.length, 1);
+
+  // Stale workspaceRevision (9 < 10) drops workspace scope; older timestamp also drops crm
+  hooks.desktopCb?.({
+    opId: 'op-101',
+    generation: 2,
+    mutatedScopes: ['workspace', 'crm'],
+    workspaceRevision: 9,
+    at: '2026-12-22T10:00:01.000Z',
+  });
+  assert.equal(seen.length, 1);
+
+  // CRM mutation with unchanged workspaceRevision (10) and newer timestamp still fires!
+  hooks.desktopCb?.({
+    opId: 'op-102',
+    generation: 2,
+    mutatedScopes: ['crm'],
+    workspaceRevision: 10,
+    at: '2026-12-22T10:00:06.000Z',
+  });
+  assert.equal(crmSeen.length, 2);
+
+  // Stale generation is ignored completely
+  hooks.desktopCb?.({
+    opId: 'op-103',
+    generation: 1,
+    mutatedScopes: ['crm'],
+    workspaceRevision: 11,
+    at: '2026-12-22T10:00:09.000Z',
+  });
+  assert.equal(crmSeen.length, 2);
+
+  // botsSummaryStore reacts to `bots` scope mutation silently
+  let fetchCalls = 0;
+  const mockFetch: BotsFetchLike = async () => {
+    fetchCalls += 1;
+    return new Response(JSON.stringify(makeMeResponse({pendingReviewCount: fetchCalls})), {
+      status: 200,
+      headers: {'Content-Type': 'application/json'},
+    });
+  };
+  const summaryStore = createBotsSummaryStore({
+    fetchImpl: mockFetch,
+    getWindow: () => mockWin,
+    mutationBus: bus,
+  });
+  const release = summaryStore.retain({enabled: true, userKey: 'member-1'});
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(fetchCalls, 1);
+
+  bus.emit({
+    opId: 'op-bots-1',
+    generation: 2,
+    mutatedScopes: ['bots'],
+    at: '2026-12-22T10:00:10.000Z',
+  });
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(fetchCalls, 2);
+  assert.equal(summaryStore.getSnapshot().pendingReviewCount, 2);
+
+  // Session reset clears opId dedupe cache
+  mockWin.dispatch('trade-kit-session-changed');
+  assert.equal(bus.emit(evt1), true);
+
+  release();
+  summaryStore.dispose();
+  unsubAll();
+  unsubCrm();
+  bus.dispose();
+});
+
+test('W4: Persistence.syncExternalWorkspace handles empty hydration, clean silent refresh, and dirty-draft protection', async () => {
+  const mem = () => {
+    const map = new Map<string, string>();
+    return {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        map.set(k, v);
+      },
+      removeItem: (k: string) => {
+        map.delete(k);
+      },
+    };
+  };
+  const baseData = seed();
+  let remote: {revision: number; data: ReturnType<typeof seed> | null} = {revision: 0, data: null};
+  const p = new Persistence(mem(), () => {}, async (_url, opts) => {
+    if (!opts) return new Response(JSON.stringify(remote), {status: 200});
+    const body = JSON.parse(String(opts.body));
+    remote = {revision: remote.revision + 1, data: body.data};
+    return new Response(JSON.stringify(remote), {status: 200});
+  });
+
+  // 1. Initial empty workspace silently hydrates when Bot writes initial data
+  await p.load();
+  assert.equal(p.phase, 'empty');
+  remote = {revision: 1, data: structuredClone(baseData)};
+  assert.equal(await p.syncExternalWorkspace(1), 'synced');
+  assert.equal(p.phase, 'saved');
+  assert.equal(p.state.revision, 1);
+
+  // 2. Clean saved workspace silently refreshes when Bot updates workspace
+  const updatedByBot = structuredClone(baseData);
+  updatedByBot.company.contact = 'Bot Updated Contact';
+  remote = {revision: 2, data: updatedByBot};
+  assert.equal(await p.syncExternalWorkspace(2), 'synced');
+  assert.equal(p.state.revision, 2);
+  assert.equal(p.state.data?.company.contact, 'Bot Updated Contact');
+  assert.equal(p.externalUpdateNotice, '');
+
+  // 3. Dirty draft is NEVER overwritten; sets explicit merge notice instead
+  const dirtyDraft = structuredClone(p.state.data!);
+  dirtyDraft.company.contact = 'User Unsaved Draft';
+  p.edit(dirtyDraft);
+  assert.equal(p.dirty, true);
+
+  const remoteChanged = structuredClone(updatedByBot);
+  remoteChanged.company.phone = '+86 13800009999';
+  remote = {revision: 3, data: remoteChanged};
+  assert.equal(await p.syncExternalWorkspace(3), 'dirty_blocked');
+  assert.equal(p.state.data?.company.contact, 'User Unsaved Draft');
+  assert.equal(p.externalUpdateNotice, '智能体刚更新了数据，保存或刷新后合并');
+});
+
+test('W4: chat-client forwards trigger (auto/manual), parses numeric and HTTP-date Retry-After on 429, and ChatPage throttles 429 notices', async () => {
+  assert.equal(parseRetryAfterSeconds('45'), 45);
+  assert.equal(parseRetryAfterSeconds('12.2'), 13);
+  assert.equal(parseRetryAfterSeconds('0'), 0);
+  const baseNow = Date.parse('2026-12-22T10:00:00.000Z');
+  assert.equal(parseRetryAfterSeconds('Tue, 22 Dec 2026 10:00:35 GMT', baseNow), 35);
+  assert.equal(parseRetryAfterSeconds('Tue, 22 Dec 2026 09:59:00 GMT', baseNow), 0);
+  assert.equal(parseRetryAfterSeconds('invalid-date', baseNow), null);
+
+  const originalFetch = globalThis.fetch;
+  clearChatSessionState();
+  syncChatSessionScope('member-w4:member');
+  const bodies: Record<string, unknown>[] = [];
+  let mode: 'ok' | '429-num' | '429-date' = 'ok';
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+    if (mode === '429-num') {
+      return new Response(JSON.stringify({error: '翻译请求过多'}), {
+        status: 429,
+        headers: {'Content-Type': 'application/json', 'Retry-After': '42'},
+      });
+    }
+    if (mode === '429-date') {
+      const future = new Date(Date.now() + 25_000).toUTCString();
+      return new Response('Too Many Requests', {
+        status: 429,
+        headers: {'Retry-After': future},
+      });
+    }
+    return new Response(
+      JSON.stringify({
+        translatedText: '你好',
+        targetLang: 'zh',
+        sourceLang: 'en',
+        cached: false,
+        provider: 'gemini',
+      }),
+      {status: 200, headers: {'Content-Type': 'application/json'}},
+    );
+  }) as typeof fetch;
+
+  try {
+    await translateChatMessage('m-manual', {trigger: 'manual'});
+    await translateChatMessage('m-auto', {trigger: 'auto'});
+    assert.equal(bodies[0].trigger, 'manual');
+    assert.equal(bodies[1].trigger, 'auto');
+
+    mode = '429-num';
+    await assert.rejects(
+      () => translateChatMessage('m-429-num', {trigger: 'manual'}),
+      (err: unknown) => {
+        assert.ok(err instanceof ChatApiError);
+        assert.equal(err.status, 429);
+        assert.equal(err.retryAfterSec, 42);
+        return true;
+      },
+    );
+
+    mode = '429-date';
+    await assert.rejects(
+      () => translateChatMessage('m-429-date', {trigger: 'auto'}),
+      (err: unknown) => {
+        assert.ok(err instanceof ChatApiError);
+        assert.equal(err.status, 429);
+        assert.ok(typeof err.retryAfterSec === 'number' && err.retryAfterSec >= 20 && err.retryAfterSec <= 30);
+        return true;
+      },
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearChatSessionState();
+  }
+
+  const chatPageSource = readFileSync(join(process.cwd(), 'src/chat/ChatPage.tsx'), 'utf8');
+  assert.ok(chatPageSource.includes("handleTranslateMessage(target, force, 'manual')"));
+  assert.ok(chatPageSource.includes("trigger === 'auto'"));
+  assert.ok(chatPageSource.includes('notifyTranslateRateLimitOnce'));
+  assert.ok(chatPageSource.includes('error.retryAfterSec'));
+
+  const appSource = readFileSync(join(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.ok(appSource.includes('subscribeWorkspaceMutations'));
+  assert.ok(appSource.includes('syncExternalWorkspace'));
+
+  const crmStoreSource = readFileSync(join(process.cwd(), 'src/shared/crm-store.tsx'), 'utf8');
+  assert.ok(crmStoreSource.includes('subscribeWorkspaceMutations'));
 });

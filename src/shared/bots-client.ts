@@ -38,6 +38,7 @@ import {
   type ChatTakeoverPolicy,
 } from '../bot-types.ts';
 import type {Data} from '../domain.ts';
+import {workspaceMutationBus, type WorkspaceMutationBus} from './mutation-events.ts';
 import {readableError} from './ui-errors.ts';
 
 export const BOTS_INVALIDATE_EVENT = 'trade-kit-bots-invalidate' as const;
@@ -981,9 +982,11 @@ export interface BotsSummaryStore {
 export function createBotsSummaryStore(options?: {
   fetchImpl?: BotsFetchLike;
   getWindow?: () => BotsWindowLike | null | undefined;
+  mutationBus?: Pick<WorkspaceMutationBus, 'subscribe'> | null;
 }): BotsSummaryStore {
   const resolveWindow = options?.getWindow ?? defaultGetWindow;
   const fetchImpl = options?.fetchImpl;
+  const mutationBus = options?.mutationBus === undefined ? workspaceMutationBus : options.mutationBus;
   const listeners = new Set<() => void>();
   const activeRetainers = new Map<symbol, {enabled: boolean; userKey: string}>();
 
@@ -992,6 +995,7 @@ export function createBotsSummaryStore(options?: {
   let inFlight: AbortController | null = null;
   let lastUserKey = '';
   let windowBound = false;
+  let unsubMutationBus: (() => void) | null = null;
 
   function emit(): void {
     for (const listener of [...listeners]) listener();
@@ -1090,7 +1094,37 @@ export function createBotsSummaryStore(options?: {
     void refresh();
   };
 
+  function attachMutationBus(): void {
+    if (unsubMutationBus || !mutationBus) return;
+    unsubMutationBus = mutationBus.subscribe(
+      () => {
+        const win = resolveWindow();
+        if (win?.dispatchEvent) {
+          dispatchBotsInvalidate('workspace-mutated', win);
+          if (!windowBound && currentAccess().allowed) {
+            void refresh();
+          }
+        } else if (currentAccess().allowed) {
+          void refresh();
+        }
+      },
+      {scopes: ['bots']},
+    );
+  }
+
+  function detachMutationBus(): void {
+    if (!unsubMutationBus) return;
+    const unsub = unsubMutationBus;
+    unsubMutationBus = null;
+    try {
+      unsub();
+    } catch {
+      /* ignore */
+    }
+  }
+
   function attachWindowListeners(): void {
+    attachMutationBus();
     if (windowBound) return;
     const win = resolveWindow();
     if (!win?.addEventListener) return;
@@ -1102,6 +1136,7 @@ export function createBotsSummaryStore(options?: {
   }
 
   function detachWindowListeners(): void {
+    detachMutationBus();
     if (!windowBound) return;
     const win = resolveWindow();
     if (win?.removeEventListener) {

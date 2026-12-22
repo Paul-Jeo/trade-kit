@@ -30,6 +30,7 @@ import {
   type BotSkillsState,
   type BotSmokeTestInput,
   type BotSmokeTestResult,
+  type BotWorkspaceMutatedEvent,
   type McpServerInput,
   type McpServersState,
 } from '../bot-desktop-bridge.ts';
@@ -434,6 +435,7 @@ export interface BotDesktopClient {
   startBotChatTurn(input: BotChatTurnRequest): Promise<BotChatTurnResult>;
   cancelBotChatTurn(runId?: string): Promise<{ok: boolean; cancelled: boolean}>;
   subscribeBotChatEvents(listener: (event: BotChatTurnEvent) => void): () => void;
+  subscribeWorkspaceMutated(listener: (event: BotWorkspaceMutatedEvent) => void): () => void;
   // Skills, Persistent Bot Home, Capabilities, Tidy Up & Notifications
   listBotSkills(): Promise<BotSkillsState>;
   scanHostSkills(): Promise<BotSkillsState>;
@@ -487,6 +489,65 @@ function safeCallUnsub(unsub: (() => void) | null): void {
   }
 }
 
+const VALID_CHAT_TURN_CODES = new Set<NonNullable<BotChatTurnResult['code']>>([
+  'busy',
+  'cancelled',
+  'auth',
+  'scope_changed',
+  'limit',
+  'error',
+]);
+
+function normalizeBotChatTurnCode(
+  rawCode: unknown,
+  rawError: unknown,
+): NonNullable<BotChatTurnResult['code']> {
+  if (typeof rawCode === 'string' && VALID_CHAT_TURN_CODES.has(rawCode as NonNullable<BotChatTurnResult['code']>)) {
+    return rawCode as NonNullable<BotChatTurnResult['code']>;
+  }
+  const errStr = typeof rawError === 'string' ? rawError : '';
+  if (/\bbusy\b|忙碌|上一条.*(?:进行中|处理中)|本机正在运行|对话正在进行|another\s+(?:turn|run).*(?:running|active)/i.test(errStr)) {
+    return 'busy';
+  }
+  if (/\bcancell?ed\b|\bAbortError\b|已取消|已停止/i.test(errStr)) {
+    return 'cancelled';
+  }
+  if (/\bscope_changed\b|授权已更新|配置已变更|权限已变更/i.test(errStr)) {
+    return 'scope_changed';
+  }
+  if (/\bauth\b|未登录|登录已失效|密钥无效/i.test(errStr)) {
+    return 'auth';
+  }
+  if (/\blimit\b|次数过多|额度|rate.?limit/i.test(errStr)) {
+    return 'limit';
+  }
+  return 'error';
+}
+
+function normalizeBotChatTurnError(
+  code: NonNullable<BotChatTurnResult['code']>,
+  rawError: unknown,
+): string {
+  if (code === 'busy') return '上一条还在处理，消息已保留';
+  if (code === 'cancelled') return '已停止生成。';
+  return readableError(rawError, '本机对话执行失败，请重试。');
+}
+
+function normalizeReceipts(
+  raw: unknown,
+): BotChatTurnResult['receipts'] {
+  if (!Array.isArray(raw)) return undefined;
+  const list: NonNullable<BotChatTurnResult['receipts']> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.opId === 'string' && typeof rec.tool === 'string' && typeof rec.status === 'string') {
+      list.push({opId: rec.opId, tool: rec.tool, status: rec.status});
+    }
+  }
+  return list.length > 0 ? list : undefined;
+}
+
 export function createBotDesktopClient(options?: {
   getWindow?: () => BotWindowLike | null | undefined;
 }): BotDesktopClient {
@@ -502,8 +563,10 @@ export function createBotDesktopClient(options?: {
   let unsubCodexAccounts: (() => void) | null = null;
   let unsubProviderAccounts: (() => void) | null = null;
   let unsubBotChat: (() => void) | null = null;
+  let unsubWorkspaceMutated: (() => void) | null = null;
   let unsubNotificationClick: (() => void) | null = null;
   const botChatListeners = new Set<(event: BotChatTurnEvent) => void>();
+  const workspaceMutatedListeners = new Set<(event: BotWorkspaceMutatedEvent) => void>();
   const notificationClickListeners = new Set<(payload: BotNotificationClickPayload) => void>();
 
   const initialBridge = probeBotDesktopBridge(resolveWindow());
@@ -545,6 +608,7 @@ export function createBotDesktopClient(options?: {
     const prevCodex = unsubCodexAccounts;
     const prevProviders = unsubProviderAccounts;
     const prevBotChat = unsubBotChat;
+    const prevWorkspaceMutated = unsubWorkspaceMutated;
     const prevNotif = unsubNotificationClick;
     unsubStatus = null;
     unsubProgress = null;
@@ -552,6 +616,7 @@ export function createBotDesktopClient(options?: {
     unsubCodexAccounts = null;
     unsubProviderAccounts = null;
     unsubBotChat = null;
+    unsubWorkspaceMutated = null;
     unsubNotificationClick = null;
     safeCallUnsub(prevStatus);
     safeCallUnsub(prevProgress);
@@ -559,6 +624,7 @@ export function createBotDesktopClient(options?: {
     safeCallUnsub(prevCodex);
     safeCallUnsub(prevProviders);
     safeCallUnsub(prevBotChat);
+    safeCallUnsub(prevWorkspaceMutated);
     safeCallUnsub(prevNotif);
   }
 
@@ -634,6 +700,12 @@ export function createBotDesktopClient(options?: {
         unsubBotChat = bridge.onBotChatEvent(event => {
           if (boundEpoch !== sessionEpoch) return;
           for (const listener of [...botChatListeners]) listener(event);
+        });
+      }
+      if (typeof bridge.onWorkspaceMutated === 'function') {
+        unsubWorkspaceMutated = bridge.onWorkspaceMutated(event => {
+          if (boundEpoch !== sessionEpoch) return;
+          for (const listener of [...workspaceMutatedListeners]) listener(event);
         });
       }
       if (typeof bridge.onBotNotificationClick === 'function') {
@@ -741,7 +813,12 @@ export function createBotDesktopClient(options?: {
       }
       return null;
     }
-    if (listeners.size > 0 || botChatListeners.size > 0 || notificationClickListeners.size > 0) attachBridgeSubscriptions();
+    if (
+      listeners.size > 0 ||
+      botChatListeners.size > 0 ||
+      workspaceMutatedListeners.size > 0 ||
+      notificationClickListeners.size > 0
+    ) attachBridgeSubscriptions();
     return bridge;
   }
 
@@ -1449,21 +1526,51 @@ export function createBotDesktopClient(options?: {
   async function startBotChatTurn(input: BotChatTurnRequest): Promise<BotChatTurnResult> {
     const bridge = ensureBridge();
     if (!bridge) {
-      return {ok: false, runId: '', chatId: input.chatId, codexThreadId: input.codexThreadId ?? null, text: '', error: WEB_UNAVAILABLE_MESSAGE};
+      return {ok: false, runId: '', chatId: input.chatId, codexThreadId: input.codexThreadId ?? null, text: '', code: 'error', error: WEB_UNAVAILABLE_MESSAGE};
     }
     if (typeof bridge.startBotChatTurn !== 'function') {
-      return {ok: false, runId: '', chatId: input.chatId, codexThreadId: input.codexThreadId ?? null, text: '', error: LEGACY_SHELL_UNAVAILABLE_MESSAGE};
+      return {ok: false, runId: '', chatId: input.chatId, codexThreadId: input.codexThreadId ?? null, text: '', code: 'error', error: LEGACY_SHELL_UNAVAILABLE_MESSAGE};
     }
     try {
-      return await bridge.startBotChatTurn(input);
+      const raw = await bridge.startBotChatTurn(input);
+      const receipts = normalizeReceipts(raw?.receipts);
+      if (raw && raw.ok) {
+        return {
+          ...raw,
+          ...(receipts ? {receipts} : {}),
+        };
+      }
+      const code = normalizeBotChatTurnCode(raw?.code, raw?.error);
+      return {
+        ok: false,
+        runId: raw?.runId ?? '',
+        chatId: raw?.chatId ?? input.chatId,
+        provider: raw?.provider,
+        accountId: raw?.accountId,
+        codexThreadId: raw?.codexThreadId ?? input.codexThreadId ?? null,
+        text: raw?.text ?? '',
+        code,
+        retryable: typeof raw?.retryable === 'boolean' ? raw.retryable : code === 'busy',
+        ...(receipts ? {receipts} : {}),
+        switchedAccountNotice: raw?.switchedAccountNotice,
+        usage: raw?.usage,
+        error: normalizeBotChatTurnError(code, raw?.error),
+      };
     } catch (err) {
+      const errObj = err && typeof err === 'object' ? (err as Record<string, unknown>) : null;
+      const rawMessage = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+      const code = normalizeBotChatTurnCode(errObj?.code, rawMessage);
+      const receipts = normalizeReceipts(errObj?.receipts);
       return {
         ok: false,
         runId: '',
         chatId: input.chatId,
         codexThreadId: input.codexThreadId ?? null,
         text: '',
-        error: readableError(err instanceof Error ? err.message : '', '本机 Codex 对话执行失败，请重试。'),
+        code,
+        retryable: code === 'busy',
+        ...(receipts ? {receipts} : {}),
+        error: normalizeBotChatTurnError(code, rawMessage),
       };
     }
   }
@@ -1488,7 +1595,31 @@ export function createBotDesktopClient(options?: {
     }
     return () => {
       botChatListeners.delete(listener);
-      if (listeners.size === 0 && botChatListeners.size === 0 && notificationClickListeners.size === 0) {
+      if (
+        listeners.size === 0 &&
+        botChatListeners.size === 0 &&
+        workspaceMutatedListeners.size === 0 &&
+        notificationClickListeners.size === 0
+      ) {
+        detachBridgeSubscriptions();
+      }
+    };
+  }
+
+  function subscribeWorkspaceMutated(listener: (event: BotWorkspaceMutatedEvent) => void): () => void {
+    workspaceMutatedListeners.add(listener);
+    if (workspaceMutatedListeners.size === 1) {
+      attachWindowListeners();
+      attachBridgeSubscriptions();
+    }
+    return () => {
+      workspaceMutatedListeners.delete(listener);
+      if (
+        listeners.size === 0 &&
+        botChatListeners.size === 0 &&
+        workspaceMutatedListeners.size === 0 &&
+        notificationClickListeners.size === 0
+      ) {
         detachBridgeSubscriptions();
       }
     };
@@ -1674,7 +1805,12 @@ export function createBotDesktopClient(options?: {
     }
     return () => {
       notificationClickListeners.delete(listener);
-      if (listeners.size === 0 && botChatListeners.size === 0 && notificationClickListeners.size === 0) {
+      if (
+        listeners.size === 0 &&
+        botChatListeners.size === 0 &&
+        workspaceMutatedListeners.size === 0 &&
+        notificationClickListeners.size === 0
+      ) {
         detachBridgeSubscriptions();
       }
     };
@@ -1692,7 +1828,12 @@ export function createBotDesktopClient(options?: {
     }
     return () => {
       listeners.delete(listener);
-      if (listeners.size === 0 && botChatListeners.size === 0 && notificationClickListeners.size === 0) {
+      if (
+        listeners.size === 0 &&
+        botChatListeners.size === 0 &&
+        workspaceMutatedListeners.size === 0 &&
+        notificationClickListeners.size === 0
+      ) {
         detachBridgeSubscriptions();
       }
     };
@@ -1701,6 +1842,7 @@ export function createBotDesktopClient(options?: {
   function dispose(): void {
     listeners.clear();
     botChatListeners.clear();
+    workspaceMutatedListeners.clear();
     notificationClickListeners.clear();
     detachBridgeSubscriptions();
     detachWindowListeners();
@@ -1755,6 +1897,7 @@ export function createBotDesktopClient(options?: {
     startBotChatTurn,
     cancelBotChatTurn,
     subscribeBotChatEvents,
+    subscribeWorkspaceMutated,
     listBotSkills,
     scanHostSkills,
     getBotHome,

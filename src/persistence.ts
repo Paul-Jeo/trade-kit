@@ -96,7 +96,7 @@ export function draftOwnerKey(session: DraftSession): string {
 export class Persistence {
   state: State = {revision: 0, data: null};
   quotesOnly = false;
-  phase: Phase = 'loading'; error = ''; backupError = ''; dirty = false;
+  phase: Phase = 'loading'; error = ''; backupError = ''; externalUpdateNotice = ''; dirty = false;
   recoveryBackup: State | null = null;
   recoveryInMemory = false;
   private legacyRaw: string | null = null;
@@ -105,8 +105,9 @@ export class Persistence {
   private generation = 0;
   private baseline: State = {revision:0,data:null};
   private loading: Promise<void> | null = null;
-  private syncing: Promise<boolean> | null = null;
+  private syncing: Promise<'synced' | 'dirty_blocked' | 'noop'> | null = null;
   private pendingExternalSync = false;
+  private pendingExternalNotifyDirty = false;
   private savingRequestInFlight = false;
   private recovering = false;
   private storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -165,8 +166,8 @@ export class Persistence {
     this.recoveryBackup = null;
     this.legacyRaw = null;
     this.phase = 'loading';
-    this.error = this.backupError = '';
-    this.dirty = this.pendingExternalSync = this.recoveryInMemory = false;
+    this.error = this.backupError = this.externalUpdateNotice = '';
+    this.dirty = this.pendingExternalSync = this.pendingExternalNotifyDirty = this.recoveryInMemory = false;
   }
   scheduleFlush() {
     if (this.backupKey === BACKUP_KEY || this.phase !== 'pending') return;
@@ -252,6 +253,7 @@ export class Persistence {
       this.dirty = !!pending; this.generation++;
       this.phase = pending ? pending.revision === remote.revision ? 'pending' : 'conflict' : remote.data ? 'saved' : 'empty';
       this.error = pending && pending.revision !== remote.revision ? '已保存内容有更新。本页已恢复待保存副本，请选择恢复方式。' : '';
+      this.externalUpdateNotice = '';
     } catch(e) { if (this.session.signal.aborted) return; this.phase = 'load-failed'; this.error = e instanceof Error ? e.message : '读取失败，请重试'; }
     this.emit();
   }
@@ -319,7 +321,7 @@ export class Persistence {
       finally { this.savingRequestInFlight = false; }
     }
     if (this.session.signal.aborted) return false;
-    this.phase = this.state.data ? 'saved' : 'empty'; this.error = ''; this.backupError = ''; this.emit(); return true;
+    this.phase = this.state.data ? 'saved' : 'empty'; this.error = ''; this.backupError = ''; this.externalUpdateNotice = ''; this.emit(); return true;
   }
   private async rebaseGlossary() {
     if(!this.baseline.data || !this.state.data) return false;
@@ -350,58 +352,96 @@ export class Persistence {
     this.backup();
     return true;
   }
+  dismissExternalUpdateNotice() {
+    if (!this.externalUpdateNotice) return;
+    this.externalUpdateNotice = '';
+    this.emit();
+  }
   syncExternalCustomer(): Promise<boolean> {
+    return this.runExternalSync(false).then(outcome => outcome === 'synced');
+  }
+  syncExternalWorkspace(expectedRevision?: number): Promise<'synced' | 'dirty_blocked' | 'noop'> {
+    if (
+      typeof expectedRevision === 'number' &&
+      Number.isSafeInteger(expectedRevision) &&
+      expectedRevision > 0 &&
+      expectedRevision <= this.baseline.revision &&
+      this.phase !== 'empty'
+    ) {
+      return Promise.resolve('noop');
+    }
+    return this.runExternalSync(true);
+  }
+  private runExternalSync(notifyDirty: boolean): Promise<'synced' | 'dirty_blocked' | 'noop'> {
     if(this.syncing) {
       this.pendingExternalSync = true;
+      if (notifyDirty) this.pendingExternalNotifyDirty = true;
       return this.syncing;
     }
     if(this.running) {
-      return this.running.then(() => this.syncExternalCustomer());
+      return this.running.then(() => this.runExternalSync(notifyDirty));
     }
-    this.syncing=this.syncExternalCustomerLoop().finally(()=>{
+    this.syncing=this.syncExternalLoop(notifyDirty).finally(()=>{
       this.syncing=null;
       this.pendingExternalSync=false;
+      this.pendingExternalNotifyDirty=false;
     });
     return this.syncing;
   }
   private canSyncExternal(): boolean {
     return !this.savingRequestInFlight && !this.recovering && this.phase !== 'loading' && this.phase !== 'load-failed' && this.phase !== 'conflict';
   }
-  private async syncExternalCustomerLoop(): Promise<boolean> {
-    let syncedAny = false;
+  private async syncExternalLoop(initialNotifyDirty: boolean): Promise<'synced' | 'dirty_blocked' | 'noop'> {
+    let outcome: 'synced' | 'dirty_blocked' | 'noop' = 'noop';
+    let notifyDirty = initialNotifyDirty;
     do {
       this.pendingExternalSync = false;
-      const synced = await this.syncExternalCustomerStep();
-      if(synced) syncedAny = true;
+      if (this.pendingExternalNotifyDirty) {
+        notifyDirty = true;
+        this.pendingExternalNotifyDirty = false;
+      }
+      const stepOutcome = await this.syncExternalStep(notifyDirty);
+      if (stepOutcome === 'synced') outcome = 'synced';
+      else if (stepOutcome === 'dirty_blocked' && outcome !== 'synced') outcome = 'dirty_blocked';
     } while (this.pendingExternalSync && this.canSyncExternal());
-    return syncedAny;
+    return outcome;
   }
-  private async syncExternalCustomerStep(): Promise<boolean> {
+  private async syncExternalStep(notifyDirty: boolean): Promise<'synced' | 'dirty_blocked' | 'noop'> {
     try {
       if(this.loading) await this.loading;
-      if(!this.canSyncExternal()) return false;
+      if(!this.canSyncExternal()) return 'noop';
       const r=await this.request('/api/state');
-      if(!r.ok) return false;
+      if(!r.ok) return 'noop';
       const remote=await this.read(r) as State;
-      if(!remote.data || !Number.isSafeInteger(remote.revision) || remote.revision<=this.baseline.revision) return false;
-      parseData(JSON.stringify(remote.data));
-      if(!this.canSyncExternal()) return false;
-      if(!this.dirty && this.phase==='saved') {
+      if(!Number.isSafeInteger(remote.revision) || remote.revision < 0) return 'noop';
+      const initialEmptyFilled = this.phase === 'empty' && !this.baseline.data && Boolean(remote.data);
+      if(!initialEmptyFilled && (!remote.data || remote.revision<=this.baseline.revision)) return 'noop';
+      if(remote.data) parseData(JSON.stringify(remote.data));
+      if(!this.canSyncExternal()) return 'noop';
+      if(!this.dirty && (this.phase==='saved' || this.phase==='empty')) {
         this.baseline=structuredClone(remote);
         this.state=structuredClone(remote);
+        this.phase=remote.data ? 'saved' : 'empty';
+        this.externalUpdateNotice='';
         this.generation++;
         this.emit();
-        return true;
+        return 'synced';
       }
-      if(this.dirty && this.baseline.data && this.state.data && hasOnlyAppendedCustomers(this.baseline.data,remote.data) && same(splitCustomers(this.baseline.data).customers,splitCustomers(this.state.data).customers)) {
+      if(this.dirty && this.baseline.data && this.state.data && remote.data && hasOnlyAppendedCustomers(this.baseline.data,remote.data) && same(splitCustomers(this.baseline.data).customers,splitCustomers(this.state.data).customers)) {
         this.baseline=structuredClone(remote);
         this.state={revision:remote.revision,data:{...this.state.data,customers:structuredClone(remote.data.customers??[])}};
+        this.externalUpdateNotice='';
         this.backup();
         this.emit();
-        return true;
+        return 'synced';
       }
-      return false;
-    } catch { return false; }
+      if(this.dirty && notifyDirty) {
+        this.externalUpdateNotice='智能体刚更新了数据，保存或刷新后合并';
+        this.emit();
+        return 'dirty_blocked';
+      }
+      return 'noop';
+    } catch { return 'noop'; }
   }
   async resolveConflict(keepCopies: boolean) {
     if (this.recovering || this.running) return false;
@@ -418,7 +458,7 @@ export class Persistence {
         catch { this.recoveryInMemory=true; }
       }
       this.clearBackup();
-      this.baseline = structuredClone(remote); this.state = remote; this.generation++; this.dirty = false; this.phase = remote.data ? 'saved' : 'empty'; this.error = ''; this.backupError = '';
+      this.baseline = structuredClone(remote); this.state = remote; this.generation++; this.dirty = false; this.phase = remote.data ? 'saved' : 'empty'; this.error = ''; this.backupError = ''; this.externalUpdateNotice = '';
       if (keepCopies && local) { this.edit(remote.data ? mergeDrafts(remote.data, this.quotesOnly ? {...remote.data,quotes:local.quotes} : local, true) : mergeDrafts({...local,quotes:[],templates:[],templateVersions:[],templateDrafts:[]}, local, true)); return await this.flush(); }
       this.emit(); return true;
     } catch(e) { if (this.session.signal.aborted) return false; this.error = e instanceof Error ? e.message : '恢复失败'; this.emit(); return false; }
