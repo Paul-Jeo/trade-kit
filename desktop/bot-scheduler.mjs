@@ -8,7 +8,7 @@ import {BOT_MAX_BATCH_CANDIDATES, BOT_ORDER_PREFILL_SCHEMA_VERSION, BOT_RENEW_IN
 const maxChainedBatches = 4;
 
 export class BotScheduler {
-  constructor({runner, session, origin, send, verify, Notification, onNotificationClick,
+  constructor({runner, session, origin, send, verify, Notification, onNotificationClick, onWorkspaceMutated,
     paused = runner.account.schedulerPaused, renewMs = BOT_RENEW_INTERVAL_MS}) {
     this.runner = runner;
     this.account = runner.account;
@@ -19,7 +19,7 @@ export class BotScheduler {
     this.renewMs = renewMs;
     this.life = new AbortController();
     this.batches = new Map();
-    this.engine = new BotAutomationEngine(this, Notification, onNotificationClick);
+    this.engine = new BotAutomationEngine(this, Notification, onNotificationClick, onWorkspaceMutated);
     this.status = {...idleBotSchedulerStatus(), available: true, paused};
     this.schedule();
   }
@@ -164,7 +164,8 @@ export class BotScheduler {
   }
 
   async triggerOwnRun(input) {
-    if (!this.account.serverDeviceId || this.status.paused || this.manual) return {ok: false, error: '请先绑定设备并恢复整理，或等待手动任务完成'};
+    if (this.manual || this.runner.busy) return {ok: false, code: 'busy', retryable: true, receipts: [], error: '本机正在运行，请稍后重试'};
+    if (!this.account.serverDeviceId || this.status.paused) return {ok: false, error: '请先绑定设备并恢复整理'};
     if (!['crm_daily', 'order_prefill'].includes(input?.kind)) return {ok: false, error: '任务类型无效'};
     const {operationId, kind, threadId, companyId} = input;
     if (kind === 'order_prefill' && (!threadId || typeof companyId !== 'string' || !companyId.trim())) {
@@ -278,6 +279,7 @@ export class BotScheduler {
   }
 
   dispose(reason = 'cancelled') {
+    this.engine.pendingCommits.clear();
     this.life.abort();
     this.stop(reason);
   }
@@ -517,6 +519,10 @@ export class BotScheduler {
       }
     } catch (error) {
       if (!signal.aborted) {
+        if (error?.code === 'busy' || error?.code === 'cancelled') {
+          this.stop(error.code === 'busy' ? 'device_busy' : 'cancelled', error.message);
+          return;
+        }
         const errorDetail = error instanceof ProviderError ? error.message.slice(0, 300)
           : error?.serverError ? String(error.serverError).slice(0, 300)
             : '本机整理中断，请检查网络、设备授权和登录状态';

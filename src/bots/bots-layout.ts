@@ -1,4 +1,12 @@
 import {
+  BOT_CORE_MODULE_KEYS,
+  FULL_ACCESS_BOT_CORE_GRANTS,
+  cloneBotCoreGrants,
+  normalizeBotCoreGrants,
+  type BotCoreGrantsV2,
+  type BotCoreModuleKey,
+} from '../bot-grants.ts';
+import {
   BOT_TIME_ZONE,
   type BotAttachmentMode,
   type BotAutomation,
@@ -14,7 +22,13 @@ import {
   type BotRunTrigger,
   type ChatTakeoverMode,
 } from '../bot-types.ts';
-import type {BotProviderAccountUsage, BotProviderId} from '../bot-desktop-bridge.ts';
+import type {
+  BotChatAttachmentInput,
+  BotPermissionMode,
+  BotProviderAccountInfo,
+  BotProviderAccountUsage,
+  BotProviderId,
+} from '../bot-desktop-bridge.ts';
 import type {BotPriorMessage} from '../shared/bot-desktop-client.ts';
 import type {ChatPlatform} from '../chat-types.ts';
 
@@ -376,7 +390,14 @@ export function formatShanghaiClockTime(iso: string | null | undefined): string 
   }
 }
 
-export function providerSupportsHostMcp(provider: BotProviderId): boolean {
+export type BotProviderAccountKind = BotProviderAccountInfo['kind'];
+
+export function providerSupportsHostMcp(
+  provider: BotProviderId,
+  accountKind?: BotProviderAccountKind | null,
+): boolean {
+  if (provider === 'deepseek' || provider === 'glm') return false;
+  if (accountKind === 'api_key') return false;
   return (
     provider === 'codex' ||
     provider === 'claude' ||
@@ -390,23 +411,281 @@ export function providerSupportsCoreMcp(_provider: BotProviderId): boolean {
   return true;
 }
 
-export function describeProviderMcpSupport(provider: BotProviderId): {
+export function describeProviderMcpSupport(
+  provider: BotProviderId,
+  accountKind?: BotProviderAccountKind | null,
+): {
   hostMcp: boolean;
   coreMcpLabel: string;
   hostMcpNote: string;
+  unavailableReason: string | null;
 } {
-  if (providerSupportsHostMcp(provider)) {
+  if (providerSupportsHostMcp(provider, accountKind)) {
     return {
       hostMcp: true,
       coreMcpLabel: '原生 MCP 通道',
-      hostMcpNote: '支持挂载内置 vela-core 中台工具与本机已启用的外部 MCP 服务器。',
+      hostMcpNote: '支持同时挂载内置 vela-core 10 模块中台工具、内置浏览器与本机外部 MCP 服务器。',
+      unavailableReason: null,
+    };
+  }
+  if (accountKind === 'api_key' && (provider === 'kimi' || provider === 'claude' || provider === 'workbuddy')) {
+    const cliName = provider === 'kimi' ? 'Kimi CLI' : provider === 'claude' ? 'Claude CLI' : 'WorkBuddy CLI';
+    return {
+      hostMcp: false,
+      coreMcpLabel: 'API 工具循环',
+      hostMcpNote: `当前使用 API 密钥账户，已通过 API 工具循环接入内置 vela-core 全部中台能力；如需外部本机 MCP 或本机命令行，请切换为 ${cliName} 账户。`,
+      unavailableReason: `当前为 API 密钥账户，暂不挂载外部本机 MCP（切换为 ${cliName} 账户后可用）`,
     };
   }
   return {
     hostMcp: false,
     coreMcpLabel: 'API 工具循环',
-    hostMcpNote: '支持通过 API 工具循环调用内置 vela-core 外贸中台；外部本机 MCP 需使用 Codex / Claude / Antigravity / WorkBuddy / Kimi CLI。',
+    hostMcpNote: '支持通过 API 工具循环调用内置 vela-core 10 模块外贸中台；外部本机 MCP 需使用 Codex / Claude CLI / Antigravity / WorkBuddy CLI / Kimi CLI。',
+    unavailableReason: '当前引擎为纯 API 模式，暂不挂载外部本机 MCP（已支持 vela-core 全模块工具循环）',
   };
+}
+
+export interface BotCoreModuleMeta {
+  key: BotCoreModuleKey;
+  label: string;
+  desc: string;
+  adminWriteOnly?: boolean;
+}
+
+export const BOT_CORE_MODULE_META: readonly BotCoreModuleMeta[] = [
+  {key: 'overview', label: '生意概览', desc: '按页面同口径查看订单金额、商机阶段分布与工作台指标'},
+  {key: 'crm', label: 'CRM 客户', desc: '客户档案、分档画像、标签、商机阶段与跟进时间线读写'},
+  {key: 'orders', label: '订单单据', desc: '报价单、形式发票、合同、发票、装箱单读写与 PDF 导出'},
+  {key: 'products', label: '产品库', desc: '产品 SKU、型号、规格、参考价查询与批量维护'},
+  {key: 'glossary', label: '术语与译法', desc: '多语种固定译法与专业术语词典查询与维护'},
+  {key: 'companies', label: '公司资料', desc: '多公司卖方抬头、收款银行与印章配置', adminWriteOnly: true},
+  {key: 'templates', label: '单据模板', desc: '报价与单证版式模板新建、编辑、发布与停用', adminWriteOnly: true},
+  {key: 'kb', label: '外贸知识库', desc: '业务事实、报价表、话术规则、导入与参考材料管理'},
+  {key: 'chat', label: '聊天记录', desc: '已授权账号单聊查询、绑定客户、标记处理与回复草稿'},
+  {key: 'settings', label: '系统设置', desc: '翻译服务配置与工作区系统设置', adminWriteOnly: true},
+];
+
+const CORE_MODULE_LABEL_MAP = new Map<BotCoreModuleKey, string>(
+  BOT_CORE_MODULE_META.map(m => [m.key, m.label]),
+);
+
+export function buildFullAccessUpgrade(): {
+  permissionMode: BotPermissionMode;
+  coreGrants: BotCoreGrantsV2;
+} {
+  return {
+    permissionMode: 'full-access',
+    coreGrants: cloneBotCoreGrants(FULL_ACCESS_BOT_CORE_GRANTS),
+  };
+}
+
+export function isFullAccessCoreGrants(
+  grants: BotCoreGrantsV2,
+  permissionMode?: BotPermissionMode | null,
+): boolean {
+  if (permissionMode && permissionMode !== 'full-access') return false;
+  return (
+    grants.schemaVersion === 2 &&
+    grants.enabled &&
+    grants.writeMode === 'direct' &&
+    grants.allowAllAccounts &&
+    grants.accountIds.length === 0 &&
+    grants.allowAllCompanies &&
+    grants.companyIds.length === 0 &&
+    grants.allowAllCustomers &&
+    grants.allowProposals &&
+    BOT_CORE_MODULE_KEYS.every(key => grants.modules[key] === true)
+  );
+}
+
+export function setCoreGrantsAllowAllAccounts(
+  grants: BotCoreGrantsV2,
+  allowAll: boolean,
+): BotCoreGrantsV2 {
+  return {
+    ...grants,
+    allowAllAccounts: allowAll,
+    accountIds: allowAll ? [] : [...grants.accountIds],
+  };
+}
+
+export function setCoreGrantsAllowAllCompanies(
+  grants: BotCoreGrantsV2,
+  allowAll: boolean,
+): BotCoreGrantsV2 {
+  return {
+    ...grants,
+    allowAllCompanies: allowAll,
+    companyIds: allowAll ? [] : [...grants.companyIds],
+  };
+}
+
+export function setCoreGrantsAccountIds(
+  grants: BotCoreGrantsV2,
+  accountIds: readonly string[],
+): BotCoreGrantsV2 {
+  return {
+    ...grants,
+    allowAllAccounts: false,
+    accountIds: [...new Set(accountIds)],
+  };
+}
+
+export function setCoreGrantsCompanyIds(
+  grants: BotCoreGrantsV2,
+  companyIds: readonly string[],
+): BotCoreGrantsV2 {
+  return {
+    ...grants,
+    allowAllCompanies: false,
+    companyIds: [...new Set(companyIds)],
+  };
+}
+
+export function describeCoreGrantsDelta(
+  currentRaw: unknown,
+  next: BotCoreGrantsV2,
+): string[] {
+  const prev = normalizeBotCoreGrants(currentRaw);
+  const delta: string[] = [];
+  if (!prev.enabled && next.enabled) {
+    delta.push('启用 vela-core 外贸中台工具');
+  } else if (prev.enabled && !next.enabled) {
+    delta.push('停用 vela-core 外贸中台工具');
+  }
+  if (next.enabled) {
+    if (prev.writeMode !== next.writeMode) {
+      delta.push(
+        next.writeMode === 'direct'
+          ? '写入方式切换为「直接编辑写入」'
+          : '写入方式切换为「提案审批模式」',
+      );
+    }
+    const addedModules = BOT_CORE_MODULE_KEYS.filter(key => next.modules[key] && !prev.modules[key]);
+    const removedModules = BOT_CORE_MODULE_KEYS.filter(key => !next.modules[key] && prev.modules[key]);
+    if (addedModules.length > 0) {
+      delta.push(`新增开放模块：${addedModules.map(k => CORE_MODULE_LABEL_MAP.get(k) ?? k).join('、')}`);
+    }
+    if (removedModules.length > 0) {
+      delta.push(`关闭模块：${removedModules.map(k => CORE_MODULE_LABEL_MAP.get(k) ?? k).join('、')}`);
+    }
+    if (!prev.allowAllAccounts && next.allowAllAccounts) {
+      delta.push('聊天账号范围扩展为「全部账号自动包含」');
+    } else if (prev.allowAllAccounts && !next.allowAllAccounts) {
+      delta.push(`聊天账号范围收紧为指定 ${next.accountIds.length} 个账号`);
+    } else if (!next.allowAllAccounts) {
+      const addedAcc = next.accountIds.filter(id => !prev.accountIds.includes(id));
+      if (addedAcc.length > 0) delta.push(`新增授权聊天账号 ${addedAcc.length} 个`);
+    }
+    if (!prev.allowAllCompanies && next.allowAllCompanies) {
+      delta.push('公司范围扩展为「全部公司自动包含」');
+    } else if (prev.allowAllCompanies && !next.allowAllCompanies) {
+      delta.push(`公司范围收紧为指定 ${next.companyIds.length} 家公司`);
+    } else if (!next.allowAllCompanies) {
+      const addedComp = next.companyIds.filter(id => !prev.companyIds.includes(id));
+      if (addedComp.length > 0) delta.push(`新增授权公司 ${addedComp.length} 家`);
+    }
+    if (!prev.allowAllCustomers && next.allowAllCustomers) {
+      delta.push('客户范围扩展为「全部客户自动包含」');
+    } else if (prev.allowAllCustomers && !next.allowAllCustomers) {
+      delta.push('客户范围收紧为仅已授权账号关联客户');
+    }
+    if (!prev.allowProposals && next.allowProposals) {
+      delta.push('开启「需要你」审批提案通道');
+    } else if (prev.allowProposals && !next.allowProposals) {
+      delta.push('关闭「需要你」审批提案通道');
+    }
+  }
+  return delta;
+}
+
+export interface BotSettingsDraftState<T> {
+  botId: string;
+  draft: T;
+  base: T;
+  remoteUpdated: boolean;
+}
+
+export function createBotSettingsDraft<T>(botId: string, initial: T): BotSettingsDraftState<T> {
+  return {botId, draft: initial, base: initial, remoteUpdated: false};
+}
+
+export function isBotSettingsDraftDirty<T>(state: BotSettingsDraftState<T>): boolean {
+  return JSON.stringify(state.draft) !== JSON.stringify(state.base);
+}
+
+/**
+ * Reconciles incoming server snapshots with a settings draft.
+ * Clean drafts adopt remote updates silently; dirty drafts are NEVER overwritten and flag `remoteUpdated`.
+ */
+export function reconcileBotSettingsDraft<T>(
+  prev: BotSettingsDraftState<T>,
+  botId: string,
+  incoming: T,
+): BotSettingsDraftState<T> {
+  if (prev.botId !== botId) {
+    return createBotSettingsDraft(botId, incoming);
+  }
+  const dirty = isBotSettingsDraftDirty(prev);
+  const serverChanged = JSON.stringify(incoming) !== JSON.stringify(prev.base);
+  if (!dirty) {
+    if (!serverChanged && !prev.remoteUpdated) return prev;
+    return {botId, draft: incoming, base: incoming, remoteUpdated: false};
+  }
+  if (serverChanged && !prev.remoteUpdated) {
+    return {...prev, remoteUpdated: true};
+  }
+  return prev;
+}
+
+export interface QueuedBotTurn {
+  id: string;
+  botId: string;
+  chatId: string;
+  prompt: string;
+  rawText: string;
+  attachments: BotChatAttachmentInput[];
+  createdAt: string;
+}
+
+export function enqueueBotTurn(
+  queues: Readonly<Record<string, QueuedBotTurn[]>>,
+  turn: QueuedBotTurn,
+): Record<string, QueuedBotTurn[]> {
+  return {
+    ...queues,
+    [turn.chatId]: [...(queues[turn.chatId] ?? []), turn],
+  };
+}
+
+export function removeQueuedBotTurn(
+  queues: Readonly<Record<string, QueuedBotTurn[]>>,
+  chatId: string,
+  turnId: string,
+): Record<string, QueuedBotTurn[]> {
+  const list = queues[chatId];
+  if (!list || list.length === 0) return {...queues};
+  const nextList = list.filter(item => item.id !== turnId);
+  if (nextList.length === list.length) return {...queues};
+  const next = {...queues};
+  if (nextList.length === 0) delete next[chatId];
+  else next[chatId] = nextList;
+  return next;
+}
+
+export function shiftQueuedBotTurn(
+  queues: Readonly<Record<string, QueuedBotTurn[]>>,
+  chatId: string,
+): {head: QueuedBotTurn | null; rest: Record<string, QueuedBotTurn[]>} {
+  const list = queues[chatId];
+  if (!list || list.length === 0) {
+    return {head: null, rest: {...queues}};
+  }
+  const [head, ...remaining] = list;
+  const rest = {...queues};
+  if (remaining.length === 0) delete rest[chatId];
+  else rest[chatId] = remaining;
+  return {head, rest};
 }
 
 export const LOOK_AROUND_EVERY_OPTIONS: readonly {value: BotLookAroundEvery; label: string}[] = [

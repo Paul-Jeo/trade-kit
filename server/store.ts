@@ -130,10 +130,16 @@ export class Store {
   }
   async state() {
     await this.migrate();
+    return this.readState(this.pool);
+  }
+  async stateTx(c: pg.PoolClient): Promise<{ revision: number; data: Data | null }> {
+    return this.readState(c);
+  }
+  private async readState(db: Pick<pg.PoolClient, "query">) {
     // One statement gives metadata and current quote revisions the same MVCC snapshot.
-    const r = await this.pool.query(
+    const r = await db.query(
       `SELECT w.revision, CASE WHEN w.data IS NULL THEN NULL ELSE
-         jsonb_set(w.data, '{quotes}', COALESCE((
+         jsonb_set(w.data-'_botPreferences', '{quotes}', COALESCE((
            SELECT jsonb_agg(COALESCE((r.data-'updated'-'previewRevision')||h.metadata,item.value) ORDER BY item.ordinality)
            FROM jsonb_array_elements(w.data->'quotes') WITH ORDINALITY item(value,ordinality)
            LEFT JOIN quote_heads h ON h.workspace_id=w.workspace_id AND h.quote_id=item.value->>'id'
@@ -169,7 +175,9 @@ export class Store {
   }
   async save(baseRevision: number, data: Data, role = "admin", prefill?: PrefillRequest) {
     await this.migrate();
-    return this.transaction(async (c) => {
+    return this.transaction(c => this.saveTx(c, baseRevision, data, role, prefill));
+  }
+  async saveTx(c: pg.PoolClient, baseRevision: number, data: Data, role: string, prefill?: PrefillRequest) {
       const source = prefill && await prefillSource(c, prefill);
       await c.query(
         "INSERT INTO workspace_state(workspace_id) VALUES($1) ON CONFLICT DO NOTHING",
@@ -193,7 +201,9 @@ export class Store {
       data = await quotes.saveWorkspaceQuotes(this, c, workspaceId, data, current, role);
       await this.images(c, data);
       await c.query(
-        "UPDATE workspace_state SET revision=$2,data=$3 WHERE workspace_id=$1",
+        `UPDATE workspace_state SET revision=$2,data=$3::jsonb ||
+          CASE WHEN data ? '_botPreferences' THEN jsonb_build_object('_botPreferences',data->'_botPreferences') ELSE '{}'::jsonb END
+          WHERE workspace_id=$1`,
         [workspaceId, revision + 1, data],
       );
       if (prefill && appliedQuoteId) {
@@ -204,7 +214,6 @@ export class Store {
         return { revision: revision + 1, data, appliedQuoteId };
       }
       return { revision: revision + 1, data };
-    });
   }
   async quote(id: string, c?: pg.PoolClient) {
     if (!c) await this.migrate();
@@ -257,3 +266,8 @@ export class Store {
   }
 }
 export const store = new Store();
+
+export async function lockWorkspaceTx(c: pg.PoolClient) {
+  await c.query("INSERT INTO workspace_state(workspace_id) VALUES($1) ON CONFLICT DO NOTHING",[workspaceId]);
+  await c.query("SELECT revision FROM workspace_state WHERE workspace_id=$1 FOR UPDATE",[workspaceId]);
+}

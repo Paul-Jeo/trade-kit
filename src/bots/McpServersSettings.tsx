@@ -25,6 +25,7 @@ import {
   VELA_CORE_PROPOSE_TOOLS,
   VELA_CORE_READ_TOOLS,
   VELA_CORE_SERVER_NAME,
+  VELA_CORE_WRITE_TOOLS,
 } from '../bot-tools';
 import {botDesktopClient} from '../shared/bot-desktop-client';
 import {SettingsBand, SettingsHeader} from '../shared/SettingsFrame';
@@ -489,7 +490,7 @@ export function McpServersSettings() {
         <>
           <SettingsBand
             title="内置外贸中台（vela-core）"
-            help="受控只读查询与两段式人工审批提案通道；可在每个 Bot 的「设置 → 连接器」中按模块开启授权。"
+            help="覆盖 10 个内部业务模块的统一中台通道，支持直接编辑写入与提案审批两种模式，可与本机外部 MCP、内置浏览器同时启用。"
           >
             <div className="bot-inset-group">
               <div className="bot-inset-row">
@@ -502,15 +503,15 @@ export function McpServersSettings() {
                       <strong className="bot-row-title bot-mono">{VELA_CORE_SERVER_NAME}</strong>
                       <span className="st-status-pill is-ok">内置就绪</span>
                       <span className="bot-meta-chip bot-tabular">
-                        {VELA_CORE_READ_TOOLS.length} 项只读查询 · {VELA_CORE_PROPOSE_TOOLS.length} 项审批提案
+                        {VELA_CORE_READ_TOOLS.length} 项查询 · {VELA_CORE_WRITE_TOOLS.length} 项直接写入 · {VELA_CORE_PROPOSE_TOOLS.length} 项提案
                       </span>
                     </div>
                     <span className="bot-row-desc">
-                      按本人授权账号与模块范围查询聊天、CRM、订单单据、产品术语与知识库；所有写变更均进入「需要你」由人工确认后落库。
+                      可在每个 Bot 的「设置 → 连接器与中台授权」按模块开启概览、CRM、订单、产品、术语、公司、模板、知识库、聊天与设置权限，并按需选择直接编辑写入或提案审批。
                     </span>
                     <div className="bot-inline-meta">
-                      <span className="bot-meta-chip">原生 MCP：Codex / Claude / Antigravity / WorkBuddy / Kimi</span>
-                      <span className="bot-meta-chip">API 工具循环：DeepSeek / GLM / Kimi / Claude API</span>
+                      <span className="bot-meta-chip">原生 MCP：Codex / Claude CLI / Antigravity / WorkBuddy CLI / Kimi CLI</span>
+                      <span className="bot-meta-chip">API 工具循环：DeepSeek / GLM / Kimi API / Claude API</span>
                     </div>
                   </div>
                 </div>

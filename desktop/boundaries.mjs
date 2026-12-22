@@ -31,9 +31,11 @@ export function isAllowedMetaLoginPopupUrl(url) {
     && new URL(url).pathname.startsWith('/business/loginrequest/fb/');
 }
 
+export const metaMainHosts = Object.freeze(['business.facebook.com', 'www.facebook.com', 'm.facebook.com', 'facebook.com',
+  'www.messenger.com', 'messenger.com', 'accountscenter.facebook.com', 'auth.meta.com']);
+
 export function isMetaMainFrameUrl(url) {
-  return ['business.facebook.com', 'www.facebook.com', 'm.facebook.com', 'facebook.com', 'www.messenger.com',
-    'messenger.com', 'accountscenter.facebook.com', 'auth.meta.com'].includes(secureHost(url));
+  return metaMainHosts.includes(secureHost(url));
 }
 
 export function isMetaInPlaceUrl(url) {
@@ -44,16 +46,11 @@ export function isMetaRememberableUrl(url) {
   return isSameOriginUrl(url, metaOrigin) && !/^\/(business\/login|login)/.test(new URL(url).pathname);
 }
 
-export function allowedMetaRequest({url, resourceType}) {
-  if (typeof url !== 'string') return false;
-  if (resourceType === 'mainFrame') return isMetaMainFrameUrl(url);
-  if (url.startsWith('blob:')) return isMetaMainFrameUrl(url.slice(5));
-  if (url.startsWith('data:')) return ['image', 'media', 'font'].includes(resourceType);
-  if (url === 'about:blank') return resourceType === 'subFrame';
-  const host = secureHost(url, true);
-  return ['facebook.com', 'fbcdn.net', 'facebook.net', 'messenger.com', 'fbsbx.com', 'meta.com']
-    .some(domain => host === domain || host.endsWith('.' + domain));
+export function cleanChromeUserAgent(rawUa) {
+  if (!/^Mozilla\/5\.0 .+\(KHTML, like Gecko\).* Chrome\/[\d.]+ .*Safari\/[\d.]+/.test(rawUa)) return rawUa;
+  return rawUa.replace(/ (?:Electron|Vela)\/\S+/gi, '');
 }
+
 export const securePreferences = Object.freeze({
   sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInWorker: false,
   nodeIntegrationInSubFrames: false, webSecurity: true, webviewTag: false, allowRunningInsecureContent: false,
@@ -137,44 +134,98 @@ export function registerHandlers(ipcMain, shell, tradeKitOrigin, methods) {
   }
 }
 
-const mediaDomains = ['whatsapp.com', 'whatsapp.net', 'fbcdn.net', 'facebook.net'];
-const zaloDomains = ['zalo.me', 'zaloapp.com', 'zadn.vn', 'zdn.vn', 'zalo.vn', 'zalo.video', 'zapps.me'];
+function matchesDomain(host, domain) {
+  return host === domain || host.endsWith('.' + domain);
+}
 
-function allowedRequest({url, resourceType}, origins, domains) {
-  if (typeof url !== 'string') return false;
-  if (resourceType === 'mainFrame') return origins.some(origin => isSameOriginUrl(url, origin));
-  if (url.startsWith('blob:')) return origins.some(origin => isSameOriginUrl(url.slice(5), origin));
+export function isZaloMainFrameUrl(url) {
+  const host = secureHost(url);
+  return matchesDomain(host, 'zalo.me') || matchesDomain(host, 'zaloapp.com');
+}
+
+const platforms = new Map([
+  ['whatsapp', {origin: waOrigin, main: url => isSameOriginUrl(url, waOrigin),
+    domains: ['whatsapp.com', 'whatsapp.net', 'fbcdn.net', 'facebook.net']}],
+  ['zalo', {origin: zaloOrigin, main: isZaloMainFrameUrl,
+    domains: ['zalo.me', 'zaloapp.com', 'zadn.vn', 'zdn.vn', 'zalo.vn', 'zalo.video', 'zapps.me']}],
+  ['meta', {origin: metaOrigin, main: isMetaMainFrameUrl,
+    domains: ['facebook.com', 'fbcdn.net', 'facebook.net', 'messenger.com', 'fbsbx.com', 'meta.com']}],
+]);
+
+function verificationResource(platform, url, resourceType) {
+  if (platform !== 'meta' && platform !== 'zalo') return false;
+  const host = secureHost(url);
+  if (!host) return false;
+  if (matchesDomain(host, 'recaptcha.net')) return true;
+  if (platform === 'zalo' && (matchesDomain(host, 'hcaptcha.com') || host === 'challenges.cloudflare.com')) return true;
+  const {pathname, searchParams} = new URL(url);
+  if (['www.google.com', 'www.gstatic.com', 'www.googleapis.com'].includes(host)
+    || (platform === 'zalo' && ['google.com', 'gstatic.com'].includes(host))) return pathname.startsWith('/recaptcha/');
+  if (host === 'fonts.gstatic.com') return resourceType === 'font' && pathname.startsWith('/s/roboto/');
+  return host === 'fonts.googleapis.com' && resourceType === 'stylesheet' && /^\/css2?$/.test(pathname)
+    && /^Roboto(?::|$)/.test(searchParams.get('family'));
+}
+
+export function allowedPlatformRequest(platform, {url, resourceType}) {
+  const policy = platforms.get(platform);
+  if (!policy || typeof url !== 'string') return false;
+  if (resourceType === 'mainFrame') return policy.main(url);
+  if (url.startsWith('blob:')) return policy.main(url.slice(5));
   if (url.startsWith('data:')) return ['image', 'media', 'font'].includes(resourceType);
   if (url === 'about:blank') return resourceType === 'subFrame';
-  try {
-    const u = new URL(url);
-    return !u.username && !u.password && !u.port && ['https:', 'wss:'].includes(u.protocol)
-      && domains.some(domain => u.hostname === domain || u.hostname.endsWith('.' + domain));
-  } catch {
-    return false;
-  }
+  const host = secureHost(url, true);
+  return policy.domains.some(domain => matchesDomain(host, domain)) || verificationResource(platform, url, resourceType);
+}
+
+export function allowedPlatformDownload(platform, url) {
+  const policy = platforms.get(platform);
+  if (!policy || typeof url !== 'string') return false;
+  if (url.startsWith('blob:')) return policy.main(url.slice(5));
+  const host = secureHost(url);
+  return policy.domains.some(domain => matchesDomain(host, domain));
 }
 
 export function allowedWhatsAppRequest(request) {
-  return allowedRequest(request, [waOrigin], mediaDomains);
+  return allowedPlatformRequest('whatsapp', request);
 }
 
 export function allowedZaloRequest(request) {
-  return allowedRequest(request, [zaloOrigin, zaloLoginOrigin], zaloDomains);
+  return allowedPlatformRequest('zalo', request);
 }
 
-export function allowedPlatformRequest(platform, request) {
-  if (platform === 'zalo') return allowedZaloRequest(request);
-  if (platform === 'meta') return allowedMetaRequest(request);
-  return platform === 'whatsapp' && allowedWhatsAppRequest(request);
+export function allowedMetaRequest(request) {
+  return allowedPlatformRequest('meta', request);
 }
 
-export async function guardSession(ses, config) {
-  ses.setPermissionRequestHandler((_page, _permission, answer) => answer(false));
-  ses.setPermissionCheckHandler(() => false);
+const loginChildren = new WeakSet();
+
+export function guardPermissions(ses, platform) {
+  const origin = platforms.get(platform)?.origin;
+  const trusted = url => isSameOriginUrl(url, origin) && !isAllowedMetaLoginPopupUrl(url);
+  const chatPage = page => Boolean(page && !loginChildren.has(page) && !page.isDestroyed?.() && trusted(page.getURL()));
+  ses.setPermissionRequestHandler((page, permission, answer, details) => {
+    answer(permission === 'notifications' && details?.isMainFrame === true
+      && trusted(details.requestingUrl) && chatPage(page));
+  });
+  ses.setPermissionCheckHandler((page, permission, requestingOrigin, details) => {
+    return permission === 'notifications' && trusted(requestingOrigin) && details?.isMainFrame !== false
+      && (details?.requestingUrl === undefined || trusted(details.requestingUrl))
+      && (details?.embeddingOrigin === undefined || trusted(details.embeddingOrigin))
+      && (page === null || chatPage(page));
+  });
   ses.setDevicePermissionHandler(() => false);
   ses.setDisplayMediaRequestHandler((_request, answer) => answer({}));
-  if (config?.tradeKitHost || config?.tradeKitOrigin) {
+}
+
+function logBlocked(platform, resourceType, url) {
+  const host = URL.canParse(url) ? new URL(url).hostname : '';
+  console.warn('[chat] blocked', {platform, resourceType, host});
+}
+
+export async function guardSession(ses, config = {}) {
+  const workbench = config.tradeKitHost || config.tradeKitOrigin;
+  guardPermissions(ses, workbench ? undefined : config.platform);
+  if (workbench) {
     const {tradeKitHost, pinnedCertSha256, tradeKitOrigin} = config;
     ses.setCertificateVerifyProc(({hostname, certificate}, answer) => {
       answer(verifyPinnedCertificate({hostname, certificate, pinnedHost: tradeKitHost, pinnedSha256: pinnedCertSha256}));
@@ -205,10 +256,15 @@ export async function guardSession(ses, config) {
     ses.webRequest.onErrorOccurred?.(({id}) => pending.delete(id));
     return ses.setProxy({mode: config.waProxyBypassTradeKit ? 'direct' : 'system'});
   }
-  const agent = ses.getUserAgent().match(/^(Mozilla\/5\.0 .+?\(KHTML, like Gecko\)) .*?(Chrome\/[\d.]+).*?(Safari\/[\d.]+)/);
-  if (agent) ses.setUserAgent(agent.slice(1).join(' '));
-  const platform = config?.platform ?? 'whatsapp';
-  ses.webRequest.onBeforeRequest((request, answer) => answer({cancel: !allowedPlatformRequest(platform, request)}));
+  const rawUa = ses.getUserAgent();
+  const ua = cleanChromeUserAgent(rawUa);
+  if (ua !== rawUa) ses.setUserAgent(ua);
+  const platform = config.platform ?? 'whatsapp';
+  ses.webRequest.onBeforeRequest((request, answer) => {
+    const cancel = !allowedPlatformRequest(platform, request);
+    if (cancel) logBlocked(platform, request.resourceType, request.url);
+    answer({cancel});
+  });
   if (platform === 'zalo' && ses.cookies?.set) {
     try {
       await ses.cookies.set({url: zaloLoginOrigin, name: '_zlang', value: 'en', domain: '.zalo.me', path: '/', secure: true});
@@ -219,11 +275,17 @@ export async function guardSession(ses, config) {
   return ses.setProxy({mode: 'system'});
 }
 
-function guardNavigation(page, allowed) {
-  const navigation = event => {
-    if (event.isMainFrame !== false && !allowed(event.url)) event.preventDefault();
+function guardNavigation(page, allowed, platform) {
+  const navigation = (event, legacyUrl) => {
+    const url = event.url ?? legacyUrl;
+    const sub = event.isMainFrame === false;
+    if (sub && !platform) return;
+    if (sub ? allowedPlatformRequest(platform, {url, resourceType: 'subFrame'}) : allowed(url)) return;
+    event.preventDefault();
+    if (platform) logBlocked(platform, sub ? 'subFrame' : 'mainFrame', url);
   };
   page.on('will-navigate', navigation);
+  page.on('will-frame-navigate', navigation);
   page.on('will-redirect', navigation);
   page.on('will-attach-webview', event => event.preventDefault());
   page.on('select-bluetooth-device', (event, _devices, answer) => {
@@ -233,13 +295,13 @@ function guardNavigation(page, allowed) {
 }
 
 export function guardPage(page, originOrOrigins, visible, options = {}) {
-  const meta = originOrOrigins === metaOrigin || originOrOrigins?.platform === 'meta';
-  const origins = meta ? [metaOrigin] : Array.isArray(originOrOrigins) ? originOrOrigins : [originOrOrigins];
-  const platform = meta ? 'meta'
-    : options.platform ?? (origins.includes(zaloOrigin) ? 'zalo' : origins.includes(waOrigin) ? 'whatsapp' : null);
-  const allowed = meta ? isMetaMainFrameUrl : url => origins.some(origin => isSameOriginUrl(url, origin));
+  const origins = Array.isArray(originOrOrigins) ? originOrOrigins : [originOrOrigins];
+  const platform = originOrOrigins?.platform ?? options.platform
+    ?? [...platforms].find(([, policy]) => origins.includes(policy.origin))?.[0];
+  const meta = platform === 'meta';
+  const allowed = platforms.get(platform)?.main ?? (url => origins.some(origin => isSameOriginUrl(url, origin)));
   const ses = originOrOrigins?.session ?? page.session;
-  guardNavigation(page, allowed);
+  guardNavigation(page, allowed, platform);
   page.setWindowOpenHandler(({url} = {}) => {
     if (meta && isAllowedMetaLoginPopupUrl(url)) {
       return {action: 'allow', overrideBrowserWindowOptions: {
@@ -247,25 +309,26 @@ export function guardPage(page, originOrOrigins, visible, options = {}) {
         webPreferences: {...securePreferences, ...(ses ? {session: ses} : {})},
       }};
     }
-    if (meta && isMetaInPlaceUrl(url)) {
+    if (meta && allowed(url) && isMetaInPlaceUrl(url)) {
       try { void page.loadURL?.(url)?.catch?.(() => {}); } catch {}
     }
     return {action: 'deny'};
   });
   if (meta) page.on('did-create-window', child => {
-    guardNavigation(child.webContents, allowed);
+    loginChildren.add(child.webContents);
+    guardNavigation(child.webContents, allowed, platform);
     child.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
     // The session's download handler below permits only the parent as sender.
     originOrOrigins.onChildWindow?.(child);
   });
   const download = (event, item, sender) => {
     const chain = item.getURLChain();
-    const valid = url => {
-      if (url.startsWith('blob:')) return allowed(url.slice(5));
-      return platform ? url.startsWith('https:') && allowedPlatformRequest(platform, {url}) : allowed(url);
-    };
-    if (!visible() || sender !== page || !allowed(page.getURL()) || !chain.length || !chain.every(valid)) {
+    const valid = url => platform ? allowedPlatformDownload(platform, url)
+      : allowed(url.startsWith('blob:') ? url.slice(5) : url);
+    const invalid = chain.findIndex(url => !valid(url));
+    if (!visible() || sender !== page || !allowed(page.getURL()) || !chain.length || invalid !== -1) {
       event.preventDefault();
+      if (platform && invalid !== -1) logBlocked(platform, 'download', chain[invalid]);
       return;
     }
     item.setSaveDialogOptions({title: '保存附件', buttonLabel: '保存到本机'});

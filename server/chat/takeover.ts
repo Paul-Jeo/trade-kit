@@ -52,8 +52,8 @@ export async function saveTakeover(c: PoolClient, a: Actor, id: string, body: un
       cfg.timeZone !== old.timeZone) prove(p, a);
     const bot = await ownedBot(c, a, botId);
     const g = bot.coreGrants;
-    if (bot.paused || !g?.enabled || !g.modules.chat || !g.accountIds.includes(id) ||
-      !p.approvedAccounts.some(v => v.accountId === id && String(v.aclEpoch) === account.acl_epoch)) forbidden();
+    if (bot.paused || !g?.enabled || !g.modules.chat || !g.allowAllAccounts && (!g.accountIds.includes(id) ||
+      !p.approvedAccounts.some(v => v.accountId === id && String(v.aclEpoch) === account.acl_epoch))) forbidden();
   }
   await c.query(`UPDATE wa_accounts SET takeover_mode=$4,takeover_bot_id=$5,takeover_version=takeover_version+1,
     takeover_policy=$6,updated_at=now(),reminder_enabled_at=CASE WHEN $4='off' THEN reminder_enabled_at ELSE coalesce(reminder_enabled_at,now()) END,

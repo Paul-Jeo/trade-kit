@@ -13,6 +13,7 @@ export type Context = {
   saveState: string;
   flush: () => Promise<boolean>;
   syncExternalCustomer?: () => Promise<boolean>;
+  syncExternalWorkspace?: (expectedRevision?: number) => Promise<'synced' | 'dirty_blocked' | 'noop'>;
   notify: Notify;
 };
 

@@ -104,6 +104,7 @@ if (process.isMainFrame) {
       onProviderAccounts: callback => listen('tk:providerAccounts', callback),
       onCodexAccounts: callback => listen('tk:codexAccounts', callback),
       onBotChatEvent: callback => listen('tk:botChatEvent', callback),
+      onWorkspaceMutated: callback => listen('tk:botWorkspaceMutated', callback),
       onBotNotificationClick: callback => listen('tk:botNotificationClick', callback),
     },
   });

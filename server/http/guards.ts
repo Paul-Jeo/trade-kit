@@ -65,7 +65,9 @@ export function perMinute(max: number, message: string, maxKeys = 10000) {
     }
     if ((attempts.get(key)?.until ?? now) < now) attempts.delete(key);
     const window = attempts.get(key) ?? { count: 0, until: now + 60000 };
-    if (++window.count > max) throw new ApiError(429, message);
+    if (++window.count > max) throw Object.assign(new ApiError(429, message), {
+      retryAfterSec: Math.max(1, Math.ceil((window.until - now) / 1000)),
+    });
     if (window.count === 1 && attempts.size >= maxKeys) attempts.delete(attempts.keys().next().value!);
     attempts.set(key, window);
   };

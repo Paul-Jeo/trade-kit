@@ -57,12 +57,30 @@ export type ChatWriteEvent =
 
 export class ChatApiError extends Error {
   readonly status: number;
+  readonly retryAfterSec: number | null;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, options?: {retryAfterSec?: number | null}) {
     super(message);
     this.name = 'ChatApiError';
     this.status = status;
+    this.retryAfterSec = options?.retryAfterSec ?? null;
   }
+}
+
+export function parseRetryAfterSeconds(
+  header: string | null | undefined,
+  nowMs = Date.now(),
+): number | null {
+  if (typeof header !== 'string') return null;
+  const trimmed = header.trim();
+  if (!trimmed) return null;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) && seconds >= 0 ? Math.ceil(seconds) : null;
+  }
+  const targetMs = Date.parse(trimmed);
+  if (!Number.isFinite(targetMs)) return null;
+  return Math.max(0, Math.ceil((targetMs - nowMs) / 1000));
 }
 
 interface PendingMutation {
@@ -344,7 +362,13 @@ async function chatRequest<T>(
       response.status === 429
         ? options.rateLimitFallback ?? '操作过于频繁，请一分钟后再试。'
         : options.fallback;
-    throw new ChatApiError(response.status, readableError(data?.error, fallback));
+    const headerRetryAfter = parseRetryAfterSeconds(response.headers?.get?.('Retry-After'));
+    const bodyRetryAfter =
+      typeof data?.retryAfterSec === 'number' && Number.isFinite(data.retryAfterSec) && data.retryAfterSec >= 0
+        ? Math.ceil(data.retryAfterSec)
+        : null;
+    const retryAfterSec = headerRetryAfter ?? bodyRetryAfter;
+    throw new ChatApiError(response.status, readableError(data?.error, fallback), {retryAfterSec});
   }
   if (!data) {
     throw new Error(options.fallback);
@@ -499,6 +523,7 @@ function createAbortError(): Error {
 export interface TranslateMessageOptions {
   targetLang?: string;
   force?: boolean;
+  trigger?: 'auto' | 'manual';
   signal?: AbortSignal;
 }
 
@@ -506,7 +531,7 @@ export function translateChatMessage(
   messageId: string,
   options: TranslateMessageOptions = {},
 ): Promise<ChatTranslateResponse> {
-  const {targetLang = 'zh', force = false, signal} = options;
+  const {targetLang = 'zh', force = false, trigger, signal} = options;
   if (signal?.aborted) return Promise.reject(createAbortError());
 
   const scope = activeSessionScopeKey || 'default';
@@ -525,6 +550,7 @@ export function translateChatMessage(
       messageId,
       targetLang,
       ...(force ? {force: true} : {}),
+      ...(trigger ? {trigger} : {}),
     };
     const promise = chatRequest<ChatTranslateResponse>('/api/chat/translate', {
       method: 'POST',
@@ -592,13 +618,14 @@ export interface TranslateDraftOptions {
   threadId?: string;
   includeBackTranslation?: boolean;
   tone?: ChatTranslateTone;
+  trigger?: 'auto' | 'manual';
   signal?: AbortSignal;
 }
 
 export function translateChatDraft(
   options: TranslateDraftOptions,
 ): Promise<ChatTranslateResponse> {
-  const {text, targetLang, threadId, tone, includeBackTranslation = true, signal} = options;
+  const {text, targetLang, threadId, tone, trigger, includeBackTranslation = true, signal} = options;
   return chatRequest<ChatTranslateResponse>('/api/chat/translate', {
     method: 'POST',
     body: {
@@ -607,6 +634,7 @@ export function translateChatDraft(
       targetLang,
       ...(threadId ? {threadId} : {}),
       ...(tone ? {tone} : {}),
+      ...(trigger ? {trigger} : {}),
       includeBackTranslation,
     },
     signal,

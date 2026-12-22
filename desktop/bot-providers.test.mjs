@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, symlinkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter, once } from 'node:events';
@@ -12,6 +12,7 @@ import { findProviderModel } from '../src/bot-models.ts';
 import { CodexRunner } from './bot-runner.mjs';
 import { apiRequest, cliArguments, parseDeepSeekBalancePayload } from './bot-providers.mjs';
 import { executeContained } from './bot-process-tree.mjs';
+import { safeRemoveAccountDir } from './bot-accounts.mjs';
 
 test('chat keeps running through verbose diagnostics, bounds output and retains the error tail', async () => {
   const tree = { launch: spawn, kill: child => child.kill() };
@@ -423,7 +424,7 @@ test('preload matches all locked runner methods, scheduler methods, and provider
     'bindServerDevice', 'savePolicyWithDevice', 'saveGrantsWithDevice', 'saveTakeoverWithDevice',
     'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused', 'runBotTidyUpNow',
   ];
-  const events = ['onStatus', 'onSchedulerStatus', 'onProgress', 'onProviderAccounts', 'onCodexAccounts', 'onBotChatEvent', 'onBotNotificationClick'];
+  const events = ['onStatus', 'onSchedulerStatus', 'onProgress', 'onProviderAccounts', 'onCodexAccounts', 'onBotChatEvent', 'onWorkspaceMutated', 'onBotNotificationClick'];
   assert.deepEqual(Object.keys(bridge.bot).sort(), [...BOT_RUNNER_IPC_METHODS, ...scheduler, ...events, 'getPathForFile'].sort());
   for (const method of [...BOT_RUNNER_IPC_METHODS, ...scheduler]) {
     assert.equal(typeof (scheduler.includes(method) ? BotScheduler : CodexRunner).prototype[method], 'function');
@@ -480,7 +481,9 @@ test('CLI quota errors rotate within Codex, consume bounded local rate metadata 
   const script = join(root, 'rotate.cjs');
   writeFileSync(script, `
     require('fs').readFileSync(0,'utf8');
-    if (process.env.CODEX_HOME.endsWith('.codex')) {
+    const fs = require('fs'), path = require('path');
+    if (process.argv.includes('--ignore-user-config') || !fs.existsSync(path.join(process.env.CODEX_HOME, 'config.toml'))) process.exit(1);
+    if (JSON.parse(fs.readFileSync(path.join(process.env.CODEX_HOME, 'auth.json'))).system) {
       process.stderr.write('SECRET CLI TRACE usage limit');
       process.exitCode = 1;
     } else {
@@ -492,7 +495,7 @@ test('CLI quota errors rotate within Codex, consume bounded local rate metadata 
   const session = join(system, 'sessions', '2026', '06', '30');
   mkdirSync(session, { recursive: true });
   for (const dir of [system, runner.account.ensureIsolatedHome()]) {
-    writeFileSync(join(dir, 'auth.json'), JSON.stringify({ tokens: { access_token: 'synthetic' } }));
+    writeFileSync(join(dir, 'auth.json'), JSON.stringify({ system: dir === system, tokens: { access_token: 'synthetic' } }));
   }
   writeFileSync(join(session, 'rollout-test.jsonl'), JSON.stringify({ type: 'event_msg', payload: {
     type: 'token_count', rate_limits: { primary: { used_percent: 25, window_minutes: 300, resets_at: Date.now() / 1000 + 3600 } },
@@ -732,4 +735,61 @@ test('structured antigravity probe is cached within TTL and BotScheduler support
   assert.equal(cancelRes.ok, true);
   assert.equal(cancelRes.cancelled, true);
   assert.deepEqual(cancelled, ['/runs/run-batch/cancel']);
+});
+
+test('managed account cleanup rejects abnormal files and never follows a historical Keychains link', t => {
+  const {runner, root} = fixture(t);
+  const dir = runner.providers.directory('workbuddy', 'a'.repeat(36));
+  const library = join(dir, 'Library');
+  const real = join(root, 'Library', 'Keychains');
+  mkdirSync(real, {recursive: true});
+  mkdirSync(library);
+  const sentinel = join(real, 'sentinel');
+  writeFileSync(sentinel, 'intact');
+  if (process.platform !== 'win32') {
+    symlinkSync(real, join(library, 'Keychains'), 'dir');
+    symlinkSync(real, join(dir, 'unknown'), 'dir');
+    assert.throws(() => safeRemoveAccountDir(dir), /异常/);
+    rmSync(join(dir, 'unknown'));
+  } else {
+    assert.equal(existsSync(join(library, 'Keychains')), false);
+    assert.throws(() => safeRemoveAccountDir(real), /异常/);
+  }
+  safeRemoveAccountDir(dir);
+  assert.equal(existsSync(dir), false);
+  assert.equal(readFileSync(sentinel, 'utf8'), 'intact');
+});
+
+test('WorkBuddy login cancellation, failure and timeout clean only the managed home after child close', async t => {
+  const {runner, root} = fixture(t);
+  const provider = 'workbuddy';
+  const script = join(root, 'login.cjs');
+  const target = join(root, 'Library', 'Keychains');
+  mkdirSync(target, {recursive: true});
+  writeFileSync(join(target, 'sentinel'), 'intact');
+  writeFileSync(script, "if (process.argv[2] === 'error') process.exit(1); setInterval(() => {}, 1000);");
+  for (const action of ['cancel', 'error', 'timeout']) {
+    runner.providers.resolve = async () => ({file: process.execPath, args: [script, action], version: 'test'});
+    runner.providers.loginTimeoutMs = action === 'timeout' ? 80 : 30000;
+    await runner.startProviderCliLogin({provider, createNew: true});
+    const login = runner.providers.login;
+    const dir = runner.providers.directory(provider, login.id);
+    const library = join(dir, 'Library');
+    mkdirSync(library);
+    if (process.platform !== 'win32') symlinkSync(target, join(library, 'Keychains'), 'dir');
+    else assert.ok(!lstatSync(library).isSymbolicLink());
+    const env = runner.providers.environment(provider, login.id, root);
+    const restricted = runner.providers.restrictedEnvironment(provider, {id: login.id}, root);
+    assert.equal(env.CODEBUDDY_CONFIG_DIR, join(dir, '.codebuddy'));
+    assert.equal(restricted.CODEBUDDY_CONFIG_DIR, env.CODEBUDDY_CONFIG_DIR);
+    assert.equal(restricted.HOME, env.HOME);
+    let presentAtExit = false;
+    login.child.once('exit', () => { presentAtExit = existsSync(dir); });
+    if (action === 'cancel') await runner.cancelProviderCliLogin({provider});
+    await login.done;
+    assert.equal(presentAtExit, true);
+    assert.equal(existsSync(dir), false);
+    assert.equal(readFileSync(join(target, 'sentinel'), 'utf8'), 'intact');
+    if (action === 'timeout') assert.match(runner.providers.errors.get(provider), /超时/);
+  }
 });

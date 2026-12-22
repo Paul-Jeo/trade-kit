@@ -606,39 +606,64 @@ export const DEFAULT_BOT_NOTIFICATIONS: Readonly<BotNotificationSettings> = {
   onNeedYou: true,
 };
 
-export const DEFAULT_BOT_SKILL_IDS: readonly string[] = ['vela-builtin-vela-browser'];
+import {
+  BOT_CORE_LEGACY_MODULE_KEYS,
+  BOT_CORE_MAX_ACCOUNT_IDS,
+  BOT_CORE_MAX_COMPANY_IDS,
+  BOT_CORE_MAX_GRANTS_BYTES,
+  BOT_CORE_MODULE_KEYS,
+  FULL_ACCESS_BOT_CORE_GRANTS,
+  LEGACY_DEFAULT_BOT_CORE_GRANTS,
+  botCoreGrantsExpand,
+  cloneBotCoreGrants,
+  isLegacyCoreGrantsRecord,
+  normalizeBotCoreGrants,
+  validateBotCoreGrants,
+  type BotCoreGrantsInput,
+  type BotCoreGrantsV2,
+  type BotCoreLegacyModuleKey,
+  type BotCoreModuleKey,
+  type BotCoreModules,
+  type BotCoreWriteMode,
+} from './bot-grants.ts';
+
+export {
+  BOT_CORE_LEGACY_MODULE_KEYS,
+  BOT_CORE_MAX_ACCOUNT_IDS,
+  BOT_CORE_MAX_COMPANY_IDS,
+  BOT_CORE_MAX_GRANTS_BYTES,
+  BOT_CORE_MODULE_KEYS,
+  FULL_ACCESS_BOT_CORE_GRANTS,
+  LEGACY_DEFAULT_BOT_CORE_GRANTS,
+  botCoreGrantsExpand,
+  cloneBotCoreGrants,
+  isLegacyCoreGrantsRecord,
+  normalizeBotCoreGrants,
+  validateBotCoreGrants,
+  type BotCoreGrantsInput,
+  type BotCoreGrantsV2,
+  type BotCoreLegacyModuleKey,
+  type BotCoreModuleKey,
+  type BotCoreModules,
+  type BotCoreWriteMode,
+};
+
+export const DEFAULT_BOT_SKILL_IDS: readonly string[] = [
+  'vela-builtin-vela-browser',
+  'vela-builtin-vela-crm-analyst',
+  'vela-builtin-vela-followup-strategist',
+  'vela-builtin-vela-quote-assistant',
+];
 
 export const DEFAULT_BOT_PERMISSION_MODE: BotPermissionMode = 'full-access';
 
-export interface BotCoreGrants {
-  enabled: boolean;
-  modules: {
-    chat: boolean;
-    crm: boolean;
-    orders: boolean;
-    products: boolean;
-    kb: boolean;
-  };
-  accountIds: string[];
-  companyIds: string[];
-  allowAllCustomers: boolean;
-  allowProposals: boolean;
-}
+export type BotCoreGrants = BotCoreGrantsInput;
 
-export const DEFAULT_BOT_CORE_GRANTS: Readonly<BotCoreGrants> = {
-  enabled: false,
-  modules: {
-    chat: true,
-    crm: true,
-    orders: true,
-    products: true,
-    kb: true,
-  },
-  accountIds: [],
-  companyIds: [],
-  allowAllCustomers: false,
-  allowProposals: true,
-};
+/** Historical non-escalated default for empty/legacy rows. */
+export const DEFAULT_BOT_CORE_GRANTS: Readonly<BotCoreGrantsV2> = LEGACY_DEFAULT_BOT_CORE_GRANTS;
+
+/** Default full-access grants for newly created Bots and presets. */
+export const NEW_BOT_CORE_GRANTS: Readonly<BotCoreGrantsV2> = FULL_ACCESS_BOT_CORE_GRANTS;
 
 export interface BotProfile {
   id: string;

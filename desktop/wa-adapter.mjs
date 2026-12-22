@@ -1,5 +1,4 @@
-import {isSameOriginUrl} from '../src/chat-desktop-bridge.ts';
-import {waOrigin} from './boundaries.mjs';
+import {allowedWhatsAppRequest, waOrigin} from './boundaries.mjs';
 import {createOutbox} from './outbox.mjs';
 
 // These functions run in the page world. Only data is serialized into their arguments.
@@ -848,7 +847,8 @@ const watchInstalled = new WeakSet();
 const WATCH_BOOT_SENTINEL = '__tk_watch_boot__';
 
 export async function runWhatsApp(page, action, data) {
-  if (page.isDestroyed() || page.isLoadingMainFrame() || !isSameOriginUrl(page.mainFrame.url, waOrigin)) {
+  if (page.isDestroyed() || page.isLoadingMainFrame()
+    || !allowedWhatsAppRequest({url: page.mainFrame.url, resourceType: 'mainFrame'})) {
     throw new Error('WhatsApp 尚未就绪');
   }
   const argument = JSON.stringify(data);

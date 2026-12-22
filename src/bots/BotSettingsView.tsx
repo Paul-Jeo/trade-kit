@@ -32,15 +32,22 @@ import {
   Wrench,
 } from '@phosphor-icons/react';
 import {
+  BOT_CORE_MODULE_KEYS,
+  botCoreGrantsExpand,
+  isLegacyCoreGrantsRecord,
+  normalizeBotCoreGrants,
+  validateBotCoreGrants,
+  type BotCoreGrantsV2,
+  type BotCoreWriteMode,
+} from '../bot-grants';
+import {
   BOT_DEFAULT_LOCAL_TIME,
   BOT_MAX_APPROVED_ACCOUNTS,
-  DEFAULT_BOT_CORE_GRANTS,
   DEFAULT_BOT_PERMISSION_MODE,
   isValidBotLocalTime,
   type BotAccountTakeoverConfig,
   type BotAttachmentMode,
   type BotAvatarKey,
-  type BotCoreGrants,
   type BotDocHistoryEntry,
   type BotDocKind,
   type BotLookAroundEvery,
@@ -89,21 +96,33 @@ import {
 import {Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {
+  BOT_CORE_MODULE_META,
   LOOK_AROUND_EVERY_OPTIONS,
   adoptServerBotDocument,
+  buildFullAccessUpgrade,
   computeSimpleLineDiff,
   createBotDocDraftsState,
+  createBotSettingsDraft,
   describeBotPlatform,
+  describeCoreGrantsDelta,
   describeLookAroundEvery,
   describeProviderMcpSupport,
   describeTakeoverMode,
   filterVisibleApprovedAccountIds,
   formatShanghaiDateTime,
+  isBotSettingsDraftDirty,
+  isFullAccessCoreGrants,
   listNewlyApprovedAccountIds,
   providerSupportsHostMcp,
   reconcileBotDocDrafts,
+  reconcileBotSettingsDraft,
   requiresConsentConfirmation,
+  setCoreGrantsAccountIds,
+  setCoreGrantsAllowAllAccounts,
+  setCoreGrantsAllowAllCompanies,
+  setCoreGrantsCompanyIds,
   type BotDocDraftsState,
+  type BotSettingsDraftState,
 } from './bots-layout';
 import {ProviderBrandIcon} from './ProviderAccountsSettings';
 
@@ -160,18 +179,6 @@ const SUBPAGE_TITLES: Readonly<Record<Exclude<SettingsSubpageId, null>, string>>
   skills: '技能',
 };
 
-const CORE_GRANT_MODULES: readonly {
-  key: keyof BotCoreGrants['modules'];
-  label: string;
-  desc: string;
-}[] = [
-  {key: 'chat', label: '聊天记录', desc: '仅本人已勾选的客户单聊与未回复提醒'},
-  {key: 'crm', label: 'CRM 客户', desc: '客户画像、标签、商机阶段与跟进时间线'},
-  {key: 'orders', label: '订单单据', desc: '报价单、形式发票、合同等统一单据口径'},
-  {key: 'products', label: '产品与术语', desc: '产品库 SKU、规格、参考价与固定译法'},
-  {key: 'kb', label: '外贸知识库', desc: '合规业务事实、话术规则与允许发送的参考材料'},
-];
-
 const TAKEOVER_MODES: readonly ChatTakeoverMode[] = ['off', 'draft_only', 'auto_guarded'];
 
 interface DocConflictState {
@@ -179,23 +186,6 @@ interface DocConflictState {
   serverRevision: number;
   serverBody: string;
   message: string;
-}
-
-function normalizeCoreGrants(grants?: BotCoreGrants): BotCoreGrants {
-  return {
-    enabled: Boolean(grants?.enabled),
-    modules: {
-      chat: grants?.modules?.chat ?? DEFAULT_BOT_CORE_GRANTS.modules.chat,
-      crm: grants?.modules?.crm ?? DEFAULT_BOT_CORE_GRANTS.modules.crm,
-      orders: grants?.modules?.orders ?? DEFAULT_BOT_CORE_GRANTS.modules.orders,
-      products: grants?.modules?.products ?? DEFAULT_BOT_CORE_GRANTS.modules.products,
-      kb: grants?.modules?.kb ?? DEFAULT_BOT_CORE_GRANTS.modules.kb,
-    },
-    accountIds: Array.isArray(grants?.accountIds) ? [...grants.accountIds] : [],
-    companyIds: Array.isArray(grants?.companyIds) ? [...grants.companyIds] : [],
-    allowAllCustomers: Boolean(grants?.allowAllCustomers),
-    allowProposals: grants?.allowProposals ?? DEFAULT_BOT_CORE_GRANTS.allowProposals,
-  };
 }
 
 function normalizeLookAround(raw?: BotLookAroundSetting): BotLookAroundSetting {
@@ -290,10 +280,16 @@ export function BotSettingsView({
   const [botHome, setBotHome] = useState<BotHomeInfo | null>(null);
   const [capabilities, setCapabilities] = useState<BotEffectiveCapabilities | null>(null);
 
-  // Core grants draft
-  const [coreGrantsDraft, setCoreGrantsDraft] = useState<BotCoreGrants>(() =>
-    normalizeCoreGrants(bot.coreGrants),
+  // Core grants draft (V2 10-module contract with dirty-draft protection)
+  const [coreGrantsState, setCoreGrantsState] = useState<BotSettingsDraftState<BotCoreGrantsV2>>(() =>
+    createBotSettingsDraft(bot.id, normalizeBotCoreGrants(bot.coreGrants)),
   );
+  const coreGrantsDraft = coreGrantsState.draft;
+  const setCoreGrantsDraft = (updater: BotCoreGrantsV2 | ((prev: BotCoreGrantsV2) => BotCoreGrantsV2)) =>
+    setCoreGrantsState(prev => ({
+      ...prev,
+      draft: typeof updater === 'function' ? updater(prev.draft) : updater,
+    }));
   const [savingGrants, setSavingGrants] = useState(false);
 
   // 10-minute takeover accounts
@@ -301,17 +297,35 @@ export function BotSettingsView({
   const [takeoverLoading, setTakeoverLoading] = useState(false);
   const [savingTakeoverId, setSavingTakeoverId] = useState<string | null>(null);
 
-  // Look Around, Tidy Up & Notifications drafts
-  const [lookAroundDraft, setLookAroundDraft] = useState<BotLookAroundSetting>(() =>
-    normalizeLookAround(bot.lookAround),
+  // Look Around, Tidy Up & Notifications drafts (with dirty-draft protection)
+  const [lookAroundState, setLookAroundState] = useState<BotSettingsDraftState<BotLookAroundSetting>>(() =>
+    createBotSettingsDraft(bot.id, normalizeLookAround(bot.lookAround)),
   );
+  const lookAroundDraft = lookAroundState.draft;
+  const setLookAroundDraft = (updater: BotLookAroundSetting | ((prev: BotLookAroundSetting) => BotLookAroundSetting)) =>
+    setLookAroundState(prev => ({
+      ...prev,
+      draft: typeof updater === 'function' ? updater(prev.draft) : updater,
+    }));
   const [lookAroundStatus, setLookAroundStatus] = useState('');
-  const [tidyUpDraft, setTidyUpDraft] = useState<BotTidyUpSetting>(() =>
-    normalizeTidyUp(bot.tidyUp),
+  const [tidyUpState, setTidyUpState] = useState<BotSettingsDraftState<BotTidyUpSetting>>(() =>
+    createBotSettingsDraft(bot.id, normalizeTidyUp(bot.tidyUp)),
   );
-  const [notifDraft, setNotifDraft] = useState<BotNotificationSettings>(() =>
-    normalizeNotifications(bot.notifications),
+  const tidyUpDraft = tidyUpState.draft;
+  const setTidyUpDraft = (updater: BotTidyUpSetting | ((prev: BotTidyUpSetting) => BotTidyUpSetting)) =>
+    setTidyUpState(prev => ({
+      ...prev,
+      draft: typeof updater === 'function' ? updater(prev.draft) : updater,
+    }));
+  const [notifState, setNotifState] = useState<BotSettingsDraftState<BotNotificationSettings>>(() =>
+    createBotSettingsDraft(bot.id, normalizeNotifications(bot.notifications)),
   );
+  const notifDraft = notifState.draft;
+  const setNotifDraft = (updater: BotNotificationSettings | ((prev: BotNotificationSettings) => BotNotificationSettings)) =>
+    setNotifState(prev => ({
+      ...prev,
+      draft: typeof updater === 'function' ? updater(prev.draft) : updater,
+    }));
 
   // CRM connectors subpage state
   const ownAccountIds = useMemo(
@@ -330,6 +344,7 @@ export function BotSettingsView({
 
   const session = useSession();
   const isStandalone = Boolean(session?.standalone);
+  const isAdmin = session?.user?.role === 'admin';
   const surfaceMode = resolveBotSurfaceMode(desktopState);
   const desktopReady = surfaceMode === 'desktop_ready';
   const enabledHostMcps = useMemo(
@@ -339,12 +354,24 @@ export function BotSettingsView({
 
   const providerSummaries = desktopState.providerAccounts.providers;
   const activeAgent: BotProviderId = bot.agent || 'codex';
-  const mcpSupport = useMemo(() => describeProviderMcpSupport(activeAgent), [activeAgent]);
-  const mcpSupportedForProvider = providerSupportsHostMcp(activeAgent);
   const activeProviderSummary = useMemo(
     () => providerSummaries.find(p => p.id === activeAgent) ?? null,
     [providerSummaries, activeAgent],
   );
+  const activeProviderAccount = useMemo(() => {
+    if (!activeProviderSummary) return null;
+    return (
+      activeProviderSummary.accounts.find(a => a.active) ??
+      activeProviderSummary.accounts.find(a => a.id === activeProviderSummary.activeAccountId) ??
+      activeProviderSummary.accounts.find(a => a.loggedIn) ??
+      null
+    );
+  }, [activeProviderSummary]);
+  const mcpSupport = useMemo(
+    () => describeProviderMcpSupport(activeAgent, activeProviderAccount?.kind ?? null),
+    [activeAgent, activeProviderAccount?.kind],
+  );
+  const mcpSupportedForProvider = providerSupportsHostMcp(activeAgent, activeProviderAccount?.kind ?? null);
   const activeModelCap = useMemo(
     () => findProviderModel(activeAgent, bot.model, activeProviderSummary?.models),
     [activeAgent, bot.model, activeProviderSummary?.models],
@@ -352,6 +379,23 @@ export function BotSettingsView({
   const activePermissionMode: BotPermissionMode = bot.permissionMode ?? DEFAULT_BOT_PERMISSION_MODE;
   const activePermissionMeta =
     PERMISSION_MODE_META.find(p => p.value === activePermissionMode) ?? PERMISSION_MODE_META[0];
+  const savedCoreGrants = useMemo(() => normalizeBotCoreGrants(bot.coreGrants), [bot.coreGrants]);
+  const legacyGrantsRecord = useMemo(() => isLegacyCoreGrantsRecord(bot.coreGrants), [bot.coreGrants]);
+  const alreadyFullAccess = useMemo(
+    () => isFullAccessCoreGrants(savedCoreGrants, activePermissionMode),
+    [savedCoreGrants, activePermissionMode],
+  );
+  const coreGrantsDelta = useMemo(
+    () => describeCoreGrantsDelta(bot.coreGrants, coreGrantsDraft),
+    [bot.coreGrants, coreGrantsDraft],
+  );
+  const enabledCoreModuleCount = useMemo(
+    () => BOT_CORE_MODULE_KEYS.filter(key => savedCoreGrants.modules[key]).length,
+    [savedCoreGrants],
+  );
+  const deviceBoundForExpansion =
+    isStandalone ||
+    (desktopState.bridgePresent && (!desktopState.schedulerSupported || desktopState.scheduler.serverBound));
   const enabledSkillIds = bot.enabledSkillIds ?? [];
   const builtinSkills = useMemo(
     () => desktopState.skills.skills.filter(s => s.source === 'builtin'),
@@ -377,11 +421,11 @@ export function BotSettingsView({
     setHistoryOpen(false);
     setHistoryEntries([]);
     setExpandedHistoryRev(null);
-    setCoreGrantsDraft(normalizeCoreGrants(bot.coreGrants));
-    setLookAroundDraft(normalizeLookAround(bot.lookAround));
+    setCoreGrantsState(createBotSettingsDraft(bot.id, normalizeBotCoreGrants(bot.coreGrants)));
+    setLookAroundState(createBotSettingsDraft(bot.id, normalizeLookAround(bot.lookAround)));
     setLookAroundStatus('');
-    setTidyUpDraft(normalizeTidyUp(bot.tidyUp));
-    setNotifDraft(normalizeNotifications(bot.notifications));
+    setTidyUpState(createBotSettingsDraft(bot.id, normalizeTidyUp(bot.tidyUp)));
+    setNotifState(createBotSettingsDraft(bot.id, normalizeNotifications(bot.notifications)));
     setError('');
     setHomeSyncNotice('');
     setSavedTip('');
@@ -397,20 +441,20 @@ export function BotSettingsView({
   }, [bot.id, bot.soul, bot.memory, bot.docRevision]);
 
   useEffect(() => {
-    setCoreGrantsDraft(normalizeCoreGrants(bot.coreGrants));
-  }, [bot.scopeVersion, bot.coreGrants]);
+    setCoreGrantsState(prev => reconcileBotSettingsDraft(prev, bot.id, normalizeBotCoreGrants(bot.coreGrants)));
+  }, [bot.id, bot.scopeVersion, bot.coreGrants]);
 
   useEffect(() => {
-    setLookAroundDraft(normalizeLookAround(bot.lookAround));
-  }, [bot.lookAround]);
+    setLookAroundState(prev => reconcileBotSettingsDraft(prev, bot.id, normalizeLookAround(bot.lookAround)));
+  }, [bot.id, bot.lookAround]);
 
   useEffect(() => {
-    setTidyUpDraft(normalizeTidyUp(bot.tidyUp));
-  }, [bot.tidyUp]);
+    setTidyUpState(prev => reconcileBotSettingsDraft(prev, bot.id, normalizeTidyUp(bot.tidyUp)));
+  }, [bot.id, bot.tidyUp]);
 
   useEffect(() => {
-    setNotifDraft(normalizeNotifications(bot.notifications));
-  }, [bot.notifications]);
+    setNotifState(prev => reconcileBotSettingsDraft(prev, bot.id, normalizeNotifications(bot.notifications)));
+  }, [bot.id, bot.notifications]);
 
   useEffect(() => {
     if (!me) return;
@@ -562,15 +606,17 @@ export function BotSettingsView({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [page, editingName, avatarPickerOpen]);
 
-  const runUpdate = async (patch: BotProfileUpdatePatch, tip = '已保存') => {
+  const runUpdate = async (patch: BotProfileUpdatePatch, tip = '已保存'): Promise<boolean> => {
     setSaving(true);
     setError('');
     setSavedTip('');
     try {
       await onUpdateBot(patch);
       flashTip(tip);
+      return true;
     } catch (err) {
       setError(readableError(err instanceof Error ? err.message : '', '保存失败，请重试。'));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -646,42 +692,82 @@ export function BotSettingsView({
     flashTip('已导入本机内容到编辑区，核对后点击保存即可同步');
   };
 
-  const handleSaveCoreGrants = async () => {
+  const persistCoreGrants = async (
+    nextGrants: BotCoreGrantsV2,
+    options?: {alsoSetFullAccessMode?: boolean; tip?: string},
+  ) => {
+    const validated = validateBotCoreGrants(nextGrants);
+    if (!validated.ok) {
+      setError(validated.error);
+      return;
+    }
+    const expanding = botCoreGrantsExpand(bot.coreGrants, validated.value);
+    if (expanding && !isStandalone) {
+      if (!desktopState.bridgePresent) {
+        setError('启用或扩大中台数据授权需在电脑桌面端完成设备绑定后保存。');
+        return;
+      }
+      if (desktopState.schedulerSupported && !desktopState.scheduler.serverBound) {
+        setError('当前电脑尚未绑定设备，请先在「工作区与运行位置」绑定当前电脑后再保存授权。');
+        return;
+      }
+    }
     setSavingGrants(true);
     setError('');
     setSavedTip('');
     const expectedScopeVersion = bot.scopeVersion ?? 1;
     try {
+      let savedBot: BotProfile;
       if (desktopState.bridgePresent) {
         const res = await botDesktopClient.saveGrantsWithDevice({
           botId: bot.id,
           expectedScopeVersion,
-          coreGrants: coreGrantsDraft,
+          coreGrants: validated.value,
         });
         if (!res.ok || !res.bot) {
-          setError(res.error || '保存中台授权失败，请刷新后重试。');
+          setError(res.error || '保存中台授权失败，请核对本机设备绑定后重试。');
           return;
         }
         dispatchBotsInvalidate('bots-core-grants');
-        onBotReplaced?.(res.bot as BotProfile);
-        flashTip('中台数据授权已保存');
+        savedBot = res.bot as BotProfile;
       } else {
         const res = await saveBotCoreGrants(bot.id, {
           expectedScopeVersion,
-          coreGrants: coreGrantsDraft,
+          coreGrants: validated.value,
         });
-        onBotReplaced?.(res.bot);
-        flashTip('中台数据授权已保存');
+        savedBot = res.bot;
       }
+      onBotReplaced?.(savedBot);
+      const savedNormalized = normalizeBotCoreGrants(savedBot.coreGrants);
+      setCoreGrantsState(createBotSettingsDraft(savedBot.id, savedNormalized));
+      if (options?.alsoSetFullAccessMode && savedBot.permissionMode !== 'full-access') {
+        await onUpdateBot({permissionMode: 'full-access'});
+      }
+      flashTip(options?.tip ?? '中台数据授权已保存');
     } catch (err) {
       if (err instanceof BotsRequestError && err.status === 403) {
         setError('启用或扩大中台数据授权需在电脑桌面端完成设备确认。');
+      } else if (err instanceof BotsRequestError && err.status === 409) {
+        setError('授权配置刚刚有更新，你的草稿已保留，请核对后重试。');
       } else {
         setError(readableError(err instanceof Error ? err.message : '', '保存中台授权失败，请刷新后重试。'));
       }
     } finally {
       setSavingGrants(false);
     }
+  };
+
+  const handleSaveCoreGrants = async () => {
+    await persistCoreGrants(coreGrantsDraft);
+  };
+
+  const handleEnableAllPermissions = async () => {
+    const upgrade = buildFullAccessUpgrade();
+    setCoreGrantsDraft(upgrade.coreGrants);
+    await persistCoreGrants(upgrade.coreGrants, {
+      alsoSetFullAccessMode: true,
+      tip: '已一键全开所有权限（完全访问 + 10 模块直接编辑）',
+    });
   };
 
   const handleSaveTakeover = async (
@@ -979,15 +1065,24 @@ export function BotSettingsView({
 
   // Reusable effective capabilities summary block
   const renderCapabilitiesSummary = () => {
-    const coreActive = capabilities?.coreMcpActive ?? Boolean(bot.coreGrants?.enabled);
-    const mixedWarning =
-      activePermissionMode === 'full-access' && Boolean(bot.coreGrants?.enabled)
-        ? '当前同时启用了「完全访问」与「Vela 中台数据授权」：系统会在中台分析轮次自动隔离外部写命令与浏览器登录态，防止客户数据外泄。'
-        : '';
-    const warnings = [
-      ...(capabilities?.warnings ?? []),
-      ...(mixedWarning && !(capabilities?.warnings ?? []).includes(mixedWarning) ? [mixedWarning] : []),
+    const coreActive = capabilities?.coreMcpActive ?? savedCoreGrants.enabled;
+    const browserActive =
+      capabilities?.browserToolsActive ?? enabledSkillIds.includes('vela-builtin-vela-browser');
+    const writeMode = capabilities?.writeMode ?? savedCoreGrants.writeMode;
+    const unavailableReasons = [
+      ...(capabilities?.unavailableReasons ?? []),
+      ...(!isAdmin && savedCoreGrants.enabled && (savedCoreGrants.modules.companies || savedCoreGrants.modules.templates || savedCoreGrants.modules.settings)
+        ? ['当前账号为普通成员，公司资料、单据模板与系统设置模块仅支持只读查询，写操作需管理员权限。']
+        : []),
+      ...(!deviceBoundForExpansion
+        ? [desktopState.bridgePresent
+            ? '当前电脑尚未绑定设备，扩大中台授权或定时调度前请先完成设备绑定。'
+            : '当前为网页模式，本机命令、外部 MCP 与扩大设备授权需在电脑桌面端使用。']
+        : []),
+      ...(mcpSupport.unavailableReason ? [mcpSupport.unavailableReason] : []),
     ];
+    const dedupedReasons = [...new Set(unavailableReasons)];
+    const warnings = capabilities?.warnings ?? [];
 
     return (
       <>
@@ -999,8 +1094,12 @@ export function BotSettingsView({
           </div>
           <div className="bot-inset-row is-compact">
             <span className="bot-row-desc">本机命令（Shell）</span>
-            <span className={`st-status-pill ${capabilities?.shellAllowed ? 'is-warn' : 'is-ok'}`}>
-              {capabilities ? (capabilities.shellAllowed ? '允许' : '受限/禁止') : activePermissionMode === 'full-access' ? '允许' : '受限'}
+            <span className={`st-status-pill ${capabilities?.shellAllowed ?? (activePermissionMode === 'full-access' && desktopState.bridgePresent) ? 'is-warn' : 'is-ok'}`}>
+              {capabilities
+                ? (capabilities.shellAllowed ? '允许' : '受限/禁止')
+                : activePermissionMode === 'full-access' && desktopState.bridgePresent
+                  ? '允许'
+                  : '受限'}
             </span>
           </div>
           <div className="bot-inset-row is-compact">
@@ -1018,17 +1117,31 @@ export function BotSettingsView({
           <div className="bot-inset-row is-compact">
             <span className="bot-row-desc">vela-core 中台</span>
             <span className={`st-status-pill ${coreActive ? 'is-ok' : 'is-muted'}`}>
-              {coreActive ? `已接通（${mcpSupport.coreMcpLabel}）` : '未启用'}
+              {coreActive
+                ? `${enabledCoreModuleCount}/${BOT_CORE_MODULE_KEYS.length} 模块 · ${writeMode === 'direct' ? '直接编辑' : '提案审批'}（${mcpSupport.coreMcpLabel}）`
+                : '未启用'}
+            </span>
+          </div>
+          <div className="bot-inset-row is-compact">
+            <span className="bot-row-desc">内置浏览器</span>
+            <span className={`st-status-pill ${browserActive ? 'is-ok' : 'is-muted'}`}>
+              {browserActive ? '已启用（可与中台并行）' : '未启用'}
             </span>
           </div>
           <div className="bot-inset-row is-compact">
             <span className="bot-row-desc">外部 MCP / 技能</span>
             <span className="bot-row-title bot-tabular">
-              {(capabilities?.externalMcpNames.length ?? bot.enabledMcpIds.length)} 个 MCP ·{' '}
+              {(capabilities?.externalMcpNames.length ?? (mcpSupportedForProvider ? bot.enabledMcpIds.length : 0))} 个 MCP ·{' '}
               {(capabilities?.skillNames.length ?? enabledSkillIds.length)} 项技能
             </span>
           </div>
         </div>
+        {dedupedReasons.map((reason, idx) => (
+          <p key={`reason-${idx}`} className="bot-inline-alert" role="status">
+            <WarningCircle size={14} aria-hidden="true"/>
+            <span>{reason}</span>
+          </p>
+        ))}
         {warnings.map((w, idx) => (
           <p key={idx} className="bot-inline-alert is-warn" role="status">
             <WarningCircle size={14} aria-hidden="true"/>
@@ -1542,6 +1655,20 @@ export function BotSettingsView({
             <p className="bots-sub-help">
               按计划巡视已授权单聊与待办变化；无新变化时不启动模型，发现重要事项时推入「需要你」。
             </p>
+            {lookAroundState.remoteUpdated && (
+              <div className="bots-drift-banner" role="status">
+                <span>配置已更新，保留你的草稿</span>
+                <button
+                  type="button"
+                  className="btn quiet"
+                  onClick={() =>
+                    setLookAroundState(createBotSettingsDraft(bot.id, normalizeLookAround(bot.lookAround)))
+                  }
+                >
+                  采用最新配置
+                </button>
+              </div>
+            )}
             <div className="bot-inset-group">
               <div className="bot-inset-row">
                 <div className="bot-row-copy">
@@ -1651,7 +1778,11 @@ export function BotSettingsView({
                 type="button"
                 className="btn primary"
                 disabled={saving}
-                onClick={() => void runUpdate({lookAround: lookAroundDraft}, '巡视计划已保存')}
+                onClick={async () => {
+                  if (await runUpdate({lookAround: lookAroundDraft}, '巡视计划已保存')) {
+                    setLookAroundState(createBotSettingsDraft(bot.id, lookAroundDraft));
+                  }
+                }}
               >
                 {saving ? '保存中…' : '保存巡视设置'}
               </button>
@@ -1665,6 +1796,20 @@ export function BotSettingsView({
             <p className="bots-sub-help">
               自动回顾近期已完结对话，提炼可长期复用的客户偏好与业务习惯，不接触客户敏感凭据与报价底价。
             </p>
+            {tidyUpState.remoteUpdated && (
+              <div className="bots-drift-banner" role="status">
+                <span>配置已更新，保留你的草稿</span>
+                <button
+                  type="button"
+                  className="btn quiet"
+                  onClick={() =>
+                    setTidyUpState(createBotSettingsDraft(bot.id, normalizeTidyUp(bot.tidyUp)))
+                  }
+                >
+                  采用最新配置
+                </button>
+              </div>
+            )}
             <div className="bot-inset-group">
               <div className="bot-inset-row">
                 <div className="bot-row-copy">
@@ -1739,7 +1884,11 @@ export function BotSettingsView({
                 type="button"
                 className="btn primary"
                 disabled={saving}
-                onClick={() => void runUpdate({tidyUp: tidyUpDraft}, '记忆整理计划已保存')}
+                onClick={async () => {
+                  if (await runUpdate({tidyUp: tidyUpDraft}, '记忆整理计划已保存')) {
+                    setTidyUpState(createBotSettingsDraft(bot.id, tidyUpDraft));
+                  }
+                }}
               >
                 {saving ? '保存中…' : '保存计划'}
               </button>
@@ -1753,6 +1902,20 @@ export function BotSettingsView({
             <p className="bots-sub-help">
               桌面通知遵守免打扰优先原则，锁屏不展示客户原文，点击通知直达「需要你」对应卡片。
             </p>
+            {notifState.remoteUpdated && (
+              <div className="bots-drift-banner" role="status">
+                <span>配置已更新，保留你的草稿</span>
+                <button
+                  type="button"
+                  className="btn quiet"
+                  onClick={() =>
+                    setNotifState(createBotSettingsDraft(bot.id, normalizeNotifications(bot.notifications)))
+                  }
+                >
+                  采用最新配置
+                </button>
+              </div>
+            )}
             <div className="bot-inset-group">
               <div className="bot-inset-row">
                 <div className="bot-row-copy">
@@ -1807,7 +1970,11 @@ export function BotSettingsView({
                 type="button"
                 className="btn primary"
                 disabled={saving}
-                onClick={() => void runUpdate({notifications: notifDraft}, '通知设置已保存')}
+                onClick={async () => {
+                  if (await runUpdate({notifications: notifDraft}, '通知设置已保存')) {
+                    setNotifState(createBotSettingsDraft(bot.id, notifDraft));
+                  }
+                }}
               >
                 {saving ? '保存中…' : '保存通知设置'}
               </button>
@@ -1818,14 +1985,62 @@ export function BotSettingsView({
       case 'connectors':
         return (
           <div className="bots-settings-subbody">
-            {/* Section A: Vela Middle-Platform Core Grants */}
+            {/* Quick Full-Access Upgrade Header */}
+            <div className="bot-inset-group">
+              <div className="bot-inset-row bots-full-access-bar">
+                <div className="bot-row-copy">
+                  <strong className="bot-row-title">全权工作台授权</strong>
+                  <span className="bot-row-desc">
+                    切换为完全访问 + 10 个内部模块全开 + 直接编辑写入，自动包含全部账号、公司与客户。
+                  </span>
+                </div>
+                {alreadyFullAccess ? (
+                  <span className="st-status-pill is-ok">已全开</span>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={saving || savingGrants}
+                    onClick={() => void handleEnableAllPermissions()}
+                  >
+                    {savingGrants ? '保存中…' : '一键全开所有权限'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {coreGrantsState.remoteUpdated && (
+              <div className="bots-drift-banner" role="status">
+                <span>配置已更新，保留你的草稿</span>
+                <button
+                  type="button"
+                  className="btn quiet"
+                  onClick={() =>
+                    setCoreGrantsState(createBotSettingsDraft(bot.id, normalizeBotCoreGrants(bot.coreGrants)))
+                  }
+                >
+                  采用最新配置
+                </button>
+              </div>
+            )}
+
+            {legacyGrantsRecord && (
+              <p className="bot-inline-alert" role="status">
+                <WarningCircle size={14} aria-hidden="true"/>
+                <span>
+                  当前 Bot 仍使用旧版 5 模块授权，新增 5 个模块默认保持关闭；仅在你显式勾选或点击「一键全开所有权限」并保存后才会生效。
+                </span>
+              </p>
+            )}
+
+            {/* Section A: Vela Middle-Platform Core Grants (V2 10-Module) */}
             <div className="bots-settings-section-title">Vela 外贸中台数据授权</div>
             <div className="bot-inset-group">
               <div className="bot-inset-row">
                 <div className="bot-row-copy">
                   <strong className="bot-row-title">启用外贸中台工具（vela-core）</strong>
                   <span className="bot-row-desc">
-                    允许 {bot.name} 在对话与巡视中按授权范围查询外贸数据，并提交待你批准的更新提案
+                    允许 {bot.name} 在对话与巡视中按授权范围读写 10 个外贸中台模块，可与外部 MCP 和内置浏览器同时使用
                   </span>
                 </div>
                 <label className="bot-switch">
@@ -1842,24 +2057,64 @@ export function BotSettingsView({
 
               {coreGrantsDraft.enabled && (
                 <>
-                  {CORE_GRANT_MODULES.map(mod => (
-                    <label key={mod.key} className="bot-inset-row bot-check-row-item">
-                      <input
-                        type="checkbox"
-                        checked={coreGrantsDraft.modules[mod.key]}
-                        onChange={e =>
-                          setCoreGrantsDraft(prev => ({
-                            ...prev,
-                            modules: {...prev.modules, [mod.key]: e.target.checked},
-                          }))
-                        }
-                      />
-                      <div className="bot-row-copy">
-                        <strong className="bot-row-title">{mod.label}</strong>
-                        <span className="bot-row-desc">{mod.desc}</span>
-                      </div>
-                    </label>
-                  ))}
+                  {/* Write Mode: Direct vs Propose */}
+                  <div className="bot-inset-row is-stacked">
+                    <div className="bot-row-copy">
+                      <strong className="bot-row-title">写入方式</strong>
+                      <span className="bot-row-desc">
+                        {coreGrantsDraft.writeMode === 'direct'
+                          ? '直接编辑写入：Bot 可直接创建或更新已授权模块中的数据，并保留完整操作回执。'
+                          : '提案审批模式：Bot 仅读取数据并向「需要你」提交变更提案，经你批准后再写入。'}
+                      </span>
+                    </div>
+                    <div className="bot-segmented" role="radiogroup" aria-label="中台写入方式">
+                      {([
+                        {value: 'direct', label: '直接编辑写入'},
+                        {value: 'propose', label: '提案审批模式'},
+                      ] as const).map(opt => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={coreGrantsDraft.writeMode === opt.value}
+                          className={`bot-seg-btn${coreGrantsDraft.writeMode === opt.value ? ' is-active' : ''}`}
+                          onClick={() =>
+                            setCoreGrantsDraft(prev => ({...prev, writeMode: opt.value as BotCoreWriteMode}))
+                          }
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* All 10 internal modules */}
+                  {BOT_CORE_MODULE_META.map(mod => {
+                    const roleRestricted = Boolean(mod.adminWriteOnly && !isAdmin);
+                    return (
+                      <label key={mod.key} className="bot-inset-row bot-check-row-item">
+                        <input
+                          type="checkbox"
+                          checked={coreGrantsDraft.modules[mod.key]}
+                          onChange={e =>
+                            setCoreGrantsDraft(prev => ({
+                              ...prev,
+                              modules: {...prev.modules, [mod.key]: e.target.checked},
+                            }))
+                          }
+                        />
+                        <div className="bot-row-copy">
+                          <div className="bot-row-title-line">
+                            <strong className="bot-row-title">{mod.label}</strong>
+                            {roleRestricted && (
+                              <span className="bot-meta-chip">普通成员仅只读</span>
+                            )}
+                          </div>
+                          <span className="bot-row-desc">{mod.desc}</span>
+                        </div>
+                      </label>
+                    );
+                  })}
 
                   <label className="bot-inset-row bot-check-row-item">
                     <input
@@ -1870,106 +2125,219 @@ export function BotSettingsView({
                       }
                     />
                     <div className="bot-row-copy">
-                      <strong className="bot-row-title">允许提交「需要你」变更提案</strong>
-                      <span className="bot-row-desc">所有 CRM 写入、报价预填与回复草稿均需经你确认后生效</span>
+                      <strong className="bot-row-title">允许提交「需要你」审批提案</strong>
+                      <span className="bot-row-desc">在需要人工复核的场景（如回复草稿、高风险判断）继续推入「需要你」</span>
                     </div>
                   </label>
 
-                  <label className="bot-inset-row bot-check-row-item">
-                    <input
-                      type="checkbox"
-                      checked={coreGrantsDraft.allowAllCustomers}
-                      onChange={e =>
-                        setCoreGrantsDraft(prev => ({...prev, allowAllCustomers: e.target.checked}))
-                      }
-                    />
-                    <div className="bot-row-copy">
-                      <strong className="bot-row-title">开放工作区全部客户统计</strong>
-                      <span className="bot-row-desc">关闭时默认仅查本人授权账号绑定的客户</span>
-                    </div>
-                  </label>
-
-                  {me && me.ownAccounts.length > 0 && (
-                    <div className="bot-inset-row is-stacked">
-                      <div className="bot-row-copy">
-                        <strong className="bot-row-title">中台可查聊天账号</strong>
-                        <span className="bot-row-desc">仅允许读取所勾选的本人账号单聊</span>
-                      </div>
-                      <div className="bots-grant-account-list">
-                        {me.ownAccounts.map(acc => {
-                          const checked = coreGrantsDraft.accountIds.includes(acc.id);
-                          return (
-                            <label key={acc.id} className="bots-grant-account-chip">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={e =>
-                                  setCoreGrantsDraft(prev => ({
-                                    ...prev,
-                                    accountIds: e.target.checked
-                                      ? [...new Set([...prev.accountIds, acc.id])]
-                                      : prev.accountIds.filter(id => id !== acc.id),
-                                  }))
-                                }
-                              />
-                              <span>
-                                {acc.label || acc.displayPhone}（{describeBotPlatform(acc.platform)}）
-                              </span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
+                  {/* Customers Scope */}
                   <div className="bot-inset-row is-stacked">
                     <div className="bot-row-copy">
-                      <strong className="bot-row-title">中台可查公司范围（订单与知识库）</strong>
+                      <strong className="bot-row-title">客户数据范围</strong>
                       <span className="bot-row-desc">
-                        未勾选公司时，订单单据、报价预填与知识库模块不会读取任何公司数据
+                        {coreGrantsDraft.allowAllCustomers
+                          ? '自动包含工作区全部客户档案与统计（含后续新建客户）'
+                          : '仅限已授权聊天账号所关联的客户'}
                       </span>
                     </div>
-                    {companies.length === 0 ? (
-                      <span className="bot-row-warn">暂无可选公司，请先在「设置 → 公司资料」添加公司</span>
-                    ) : (
-                      <div className="bots-grant-account-list">
-                        {companies.map(comp => {
-                          const checked = coreGrantsDraft.companyIds.includes(comp.id);
-                          return (
-                            <label key={comp.id} className="bots-grant-account-chip">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={e =>
-                                  setCoreGrantsDraft(prev => ({
-                                    ...prev,
-                                    companyIds: e.target.checked
-                                      ? [...new Set([...prev.companyIds, comp.id])]
-                                      : prev.companyIds.filter(id => id !== comp.id),
-                                  }))
-                                }
-                              />
-                              <span>{comp.name}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
+                    <div className="bot-segmented" role="radiogroup" aria-label="客户数据范围">
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={coreGrantsDraft.allowAllCustomers}
+                        className={`bot-seg-btn${coreGrantsDraft.allowAllCustomers ? ' is-active' : ''}`}
+                        onClick={() =>
+                          setCoreGrantsDraft(prev => ({...prev, allowAllCustomers: true}))
+                        }
+                      >
+                        全部自动包含
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={!coreGrantsDraft.allowAllCustomers}
+                        className={`bot-seg-btn${!coreGrantsDraft.allowAllCustomers ? ' is-active' : ''}`}
+                        onClick={() =>
+                          setCoreGrantsDraft(prev => ({...prev, allowAllCustomers: false}))
+                        }
+                      >
+                        仅授权账号客户
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Accounts Scope: Mutually Exclusive All vs Specific */}
+                  <div className="bot-inset-row is-stacked">
+                    <div className="bot-row-copy">
+                      <strong className="bot-row-title">中台可查聊天账号</strong>
+                      <span className="bot-row-desc">
+                        {coreGrantsDraft.allowAllAccounts
+                          ? '自动包含本人全部已连接聊天账号（含未来新增账号）'
+                          : '仅允许读取下方指定的本人聊天账号单聊'}
+                      </span>
+                    </div>
+                    <div className="bot-segmented" role="radiogroup" aria-label="聊天账号范围">
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={coreGrantsDraft.allowAllAccounts}
+                        className={`bot-seg-btn${coreGrantsDraft.allowAllAccounts ? ' is-active' : ''}`}
+                        onClick={() =>
+                          setCoreGrantsDraft(prev => setCoreGrantsAllowAllAccounts(prev, true))
+                        }
+                      >
+                        全部自动包含
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={!coreGrantsDraft.allowAllAccounts}
+                        className={`bot-seg-btn${!coreGrantsDraft.allowAllAccounts ? ' is-active' : ''}`}
+                        onClick={() =>
+                          setCoreGrantsDraft(prev => setCoreGrantsAllowAllAccounts(prev, false))
+                        }
+                      >
+                        指定账号列表
+                      </button>
+                    </div>
+                    {!coreGrantsDraft.allowAllAccounts && (
+                      me && me.ownAccounts.length > 0 ? (
+                        <div className="bots-grant-account-list">
+                          {me.ownAccounts.map(acc => {
+                            const checked = coreGrantsDraft.accountIds.includes(acc.id);
+                            return (
+                              <label key={acc.id} className="bots-grant-account-chip">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={e =>
+                                    setCoreGrantsDraft(prev =>
+                                      setCoreGrantsAccountIds(
+                                        prev,
+                                        e.target.checked
+                                          ? [...prev.accountIds, acc.id]
+                                          : prev.accountIds.filter(id => id !== acc.id),
+                                      ),
+                                    )
+                                  }
+                                />
+                                <span>
+                                  {acc.label || acc.displayPhone}（{describeBotPlatform(acc.platform)}）
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <span className="bot-row-desc">暂未连接聊天账号，可在「聊天」页面连接后勾选，或切为「全部自动包含」</span>
+                      )
                     )}
-                    {(coreGrantsDraft.modules.orders || coreGrantsDraft.modules.kb) &&
+                  </div>
+
+                  {/* Companies Scope: Mutually Exclusive All vs Specific */}
+                  <div className="bot-inset-row is-stacked">
+                    <div className="bot-row-copy">
+                      <strong className="bot-row-title">中台可查公司范围（概览、订单与知识库）</strong>
+                      <span className="bot-row-desc">
+                        {coreGrantsDraft.allowAllCompanies
+                          ? '自动包含当前工作区全部公司（含未来新增公司）'
+                          : '未勾选公司时，概览、订单单据与知识库模块不会读取任何公司数据'}
+                      </span>
+                    </div>
+                    <div className="bot-segmented" role="radiogroup" aria-label="公司数据范围">
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={coreGrantsDraft.allowAllCompanies}
+                        className={`bot-seg-btn${coreGrantsDraft.allowAllCompanies ? ' is-active' : ''}`}
+                        onClick={() =>
+                          setCoreGrantsDraft(prev => setCoreGrantsAllowAllCompanies(prev, true))
+                        }
+                      >
+                        全部自动包含
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={!coreGrantsDraft.allowAllCompanies}
+                        className={`bot-seg-btn${!coreGrantsDraft.allowAllCompanies ? ' is-active' : ''}`}
+                        onClick={() =>
+                          setCoreGrantsDraft(prev => setCoreGrantsAllowAllCompanies(prev, false))
+                        }
+                      >
+                        指定公司列表
+                      </button>
+                    </div>
+                    {!coreGrantsDraft.allowAllCompanies && (
+                      companies.length === 0 ? (
+                        <span className="bot-row-warn">暂无可选公司，请先在「设置 → 公司资料」添加公司或切为「全部自动包含」</span>
+                      ) : (
+                        <div className="bots-grant-account-list">
+                          {companies.map(comp => {
+                            const checked = coreGrantsDraft.companyIds.includes(comp.id);
+                            return (
+                              <label key={comp.id} className="bots-grant-account-chip">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={e =>
+                                    setCoreGrantsDraft(prev =>
+                                      setCoreGrantsCompanyIds(
+                                        prev,
+                                        e.target.checked
+                                          ? [...prev.companyIds, comp.id]
+                                          : prev.companyIds.filter(id => id !== comp.id),
+                                      ),
+                                    )
+                                  }
+                                />
+                                <span>{comp.name}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )
+                    )}
+                    {!coreGrantsDraft.allowAllCompanies &&
+                      (coreGrantsDraft.modules.overview || coreGrantsDraft.modules.orders || coreGrantsDraft.modules.kb) &&
                       coreGrantsDraft.companyIds.length === 0 && (
                         <span className="bot-row-warn">
-                          当前未勾选任何公司，订单单据与知识库查询将保持空范围受限状态
+                          当前未勾选任何公司，概览、订单单据与知识库将保持空范围受限状态
                         </span>
                       )}
                   </div>
                 </>
               )}
             </div>
+
+            {/* Actual Delta Summary & Unavailable Reasons */}
+            {coreGrantsDelta.length > 0 && (
+              <div className="bots-grants-delta" role="status">
+                <strong>待保存变更（{coreGrantsDelta.length} 项）</strong>
+                <ul>
+                  {coreGrantsDelta.map((line, idx) => (
+                    <li key={idx}>{line}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {!deviceBoundForExpansion && (
+              <p className="bot-inline-alert is-warn" role="status">
+                <WarningCircle size={14} aria-hidden="true"/>
+                <span>
+                  {desktopState.bridgePresent
+                    ? '当前电脑尚未绑定设备，扩大中台授权需先在「工作区与运行位置」完成绑定。'
+                    : '当前在浏览器打开，扩大中台授权需在电脑桌面端完成设备确认。'}
+                </span>
+              </p>
+            )}
+
             <div className="bots-sub-actions">
               <button
                 type="button"
                 className="btn primary"
-                disabled={savingGrants}
+                disabled={savingGrants || !isBotSettingsDraftDirty(coreGrantsState)}
                 onClick={() => void handleSaveCoreGrants()}
               >
                 {savingGrants ? '保存中…' : '保存中台授权'}
@@ -2490,7 +2858,7 @@ export function BotSettingsView({
                               <span className="bot-row-warn">{skill.dependencyHint}</span>
                             )}
                             {skill.requiresFullAccess && (
-                              <span className="bot-row-warn">仅在非中台、本机完全访问会话下可用</span>
+                              <span className="bot-row-warn">需开启「完全访问」权限模式后可用</span>
                             )}
                           </div>
                         </label>
@@ -2606,6 +2974,32 @@ export function BotSettingsView({
                   ))}
                 </div>
               )}
+            </div>
+
+            {/* Quick Top Action: Explicit Full-Access Upgrade */}
+            <div className="bot-inset-group">
+              <div className="bot-inset-row bots-full-access-bar">
+                <div className="bot-row-copy">
+                  <strong className="bot-row-title">全权中台与本机访问</strong>
+                  <span className="bot-row-desc">
+                    {alreadyFullAccess
+                      ? '已开启完全访问与 10 个内部模块直接编辑写入'
+                      : '一键开启完全访问 + 全部 10 个中台模块直接写入'}
+                  </span>
+                </div>
+                {alreadyFullAccess ? (
+                  <span className="st-status-pill is-ok">已全开</span>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={saving || savingGrants}
+                    onClick={() => void handleEnableAllPermissions()}
+                  >
+                    {savingGrants ? '保存中…' : '一键全开所有权限'}
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Group 1 · 智能体 (Agent) */}
@@ -2785,7 +3179,7 @@ export function BotSettingsView({
                 <div className="bots-row-value-end">
                   <span className="bots-row-val-text bot-tabular">
                     {coreEnabled
-                      ? '中台已开'
+                      ? `${enabledCoreModuleCount}/${BOT_CORE_MODULE_KEYS.length} 模块 · ${savedCoreGrants.writeMode === 'direct' ? '直接编辑' : '提案'}`
                       : bot.capabilities.crmSync
                         ? `${connectorCount} 个账号`
                         : '未开启'}

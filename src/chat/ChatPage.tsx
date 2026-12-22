@@ -557,6 +557,8 @@ export function ChatPage() {
     completedWithoutAccount: false,
   });
   const handledDraftConflictsRef = useRef<Set<string>>(new Set());
+  const translateRateLimitedUntilRef = useRef(0);
+  const lastTranslate429NoticeUntilRef = useRef(0);
   const mountedRef = useRef(true);
 
   const selectedThreadIdRef = useRef<string | null>(null);
@@ -777,6 +779,8 @@ export function ChatPage() {
       completedWithoutAccount: false,
     };
     handledDraftConflictsRef.current.clear();
+    translateRateLimitedUntilRef.current = 0;
+    lastTranslate429NoticeUntilRef.current = 0;
     lastStaleContextRetryVersionRef.current = 0;
     setPrefillBusyThreadId(null);
     setPrefillNotice(null);
@@ -2250,12 +2254,35 @@ export function ChatPage() {
     setSelectedAccountId('');
   }
 
-  async function handleTranslateMessage(msg: ChatMessage, force: boolean) {
+  function notifyTranslateRateLimitOnce(retryAfterSec: number | null) {
+    const now = Date.now();
+    const waitSec =
+      typeof retryAfterSec === 'number' && Number.isFinite(retryAfterSec) && retryAfterSec > 0
+        ? Math.ceil(retryAfterSec)
+        : 60;
+    const until = now + waitSec * 1000;
+    translateRateLimitedUntilRef.current = Math.max(translateRateLimitedUntilRef.current, until);
+    if (now < lastTranslate429NoticeUntilRef.current) return;
+    lastTranslate429NoticeUntilRef.current = until;
+    notify({
+      text: waitSec < 60 ? `翻译请求较多，请约 ${waitSec} 秒后再试。` : '翻译请求较多，请一分钟后再试。',
+      kind: 'info',
+    });
+  }
+
+  async function handleTranslateMessage(
+    msg: ChatMessage,
+    force: boolean,
+    trigger: 'auto' | 'manual' = 'manual',
+  ) {
     const threadId = selectedThreadIdRef.current;
     if (!sessionScopeKey || !threadId || msg.threadId !== threadId) return;
     if (messageTranslateAbortRef.current.has(msg.id)) return;
-    // Enable translation visibility synchronously on click; never override later user toggle-off on async return.
-    setShowTranslations(true);
+    if (trigger === 'auto' && Date.now() < translateRateLimitedUntilRef.current) return;
+    // Enable translation visibility synchronously on manual click; never override later user toggle-off on async return.
+    if (trigger === 'manual') {
+      setShowTranslations(true);
+    }
     const epoch = messagesEpochRef.current;
     const controller = new AbortController();
     messageTranslateAbortRef.current.set(msg.id, controller);
@@ -2272,6 +2299,7 @@ export function ChatPage() {
       const result = await translateChatMessage(msg.id, {
         targetLang: 'zh',
         force,
+        trigger,
         signal: controller.signal,
       });
       if (
@@ -2325,6 +2353,15 @@ export function ChatPage() {
         })
       ) {
         return;
+      }
+      if (error instanceof ChatApiError && error.status === 429) {
+        notifyTranslateRateLimitOnce(error.retryAfterSec);
+        if (trigger === 'auto') {
+          commitMessageTranslateMap(prev =>
+            finishMessageTranslationSuccess(prev, msg.id, requestVersion),
+          );
+          return;
+        }
       }
       const message = readableError(
         error instanceof Error ? error.message : '',
@@ -2763,6 +2800,7 @@ export function ChatPage() {
         ...(realThreadId ? {threadId: realThreadId} : {}),
         tone: chatPrefsRef.current.translateTone,
         includeBackTranslation: true,
+        trigger: 'manual',
         signal: controller.signal,
       });
       if (!mountedRef.current || controller.signal.aborted) return;
@@ -2787,6 +2825,9 @@ export function ChatPage() {
       }
     } catch (error) {
       if (!mountedRef.current || controller.signal.aborted || isAbortError(error)) return;
+      if (error instanceof ChatApiError && error.status === 429) {
+        notifyTranslateRateLimitOnce(error.retryAfterSec);
+      }
       const message = readableError(
         error instanceof Error ? error.message : '',
         '翻译草稿失败，请稍后重试。',
@@ -3784,7 +3825,7 @@ export function ChatPage() {
                                 showTranslations={showTranslations}
                                 translating={Boolean(status?.loading)}
                                 translateError={status?.error ?? ''}
-                                onTranslate={(target, force) => void handleTranslateMessage(target, force)}
+                                onTranslate={(target, force) => void handleTranslateMessage(target, force, 'manual')}
                                 onPreviewImage={item => setPreviewImage(item)}
                               />
                             );

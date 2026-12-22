@@ -2,7 +2,7 @@ import {mkdirSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {isSameOriginUrl} from '../src/chat-desktop-bridge.ts';
-import {botPath} from './boundaries.mjs';
+import {botPath, cleanChromeUserAgent, guardPermissions} from './boundaries.mjs';
 
 const PAGE_CHARS = 6_000;
 const LINE_CHARS = 200;
@@ -348,6 +348,11 @@ export class VelaBrowserManager {
       if (space.pages.size >= 8) throw new Error('该空间打开页面已达上限（8 页），请先复用或关闭页面');
       const pageLabel = label && /^p\d{1,3}$/.test(label) ? label : 'p' + space.nextPageSeq++;
       const ses = this.session.fromPartition(this.partition);
+      if (ses !== this.browserSession) {
+        ses.setUserAgent(cleanChromeUserAgent(ses.getUserAgent()));
+        guardPermissions(ses);
+        this.browserSession = ses;
+      }
       const win = new this.BrowserWindow({
         width: 1220,
         height: 820,
@@ -369,12 +374,11 @@ export class VelaBrowserManager {
           return false;
         }
       };
-      win.webContents.on?.('will-navigate', (event, nextUrl) => {
-        if (!guardUrl(nextUrl)) event.preventDefault?.();
-      });
-      win.webContents.on?.('will-redirect', (event, nextUrl) => {
-        if (!guardUrl(nextUrl)) event.preventDefault?.();
-      });
+      const navigation = (event, legacyUrl) => {
+        if (!guardUrl(event.url ?? legacyUrl)) event.preventDefault();
+      };
+      win.webContents.on?.('will-navigate', navigation);
+      win.webContents.on?.('will-redirect', navigation);
       win.webContents.setWindowOpenHandler?.(() => ({action: 'deny'}));
       entry = {label: pageLabel, win, url: '', title: '', lastSnapshotLines: []};
       win.on('closed', () => {

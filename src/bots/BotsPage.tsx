@@ -135,14 +135,18 @@ import {
   buildBotPriorMessages,
   clampIntervalMinutes,
   describeAutomationSchedule,
+  enqueueBotTurn,
   extractProfileHintEntries,
   formatRelativeBotTime,
   formatShanghaiClockTime,
   providerSupportsHostMcp,
+  removeQueuedBotTurn,
   resolveActiveDrawerForLayout,
   resolveBotsLayoutMode,
+  shiftQueuedBotTurn,
   type BotsDrawerSide,
   type BotsLayoutMode,
+  type QueuedBotTurn,
 } from './bots-layout';
 import {BotMarkdown} from './BotMarkdown';
 import {
@@ -595,10 +599,37 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
 
   // Chat composer, attachments, popovers & streaming turn state
   const [draft, setDraft] = useState('');
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const [attachmentsByChat, setAttachmentsByChat] = useState<Record<string, BotChatAttachmentInput[]>>({});
   const dragDepth = useRef(0);
   const [dragging, setDragging] = useState(false);
   const readingAttachments = useRef(false);
+  const sendingRef = useRef(false);
+  const turnGenRef = useRef(0);
+  const activeTurnRef = useRef<{
+    turnGen: number;
+    chatId: string;
+    runId: string | null;
+    bridgeGeneration: number | null;
+  } | null>(null);
+  const mountedRef = useRef(true);
+  const botsRef = useRef(bots);
+  botsRef.current = bots;
+  const chatsRef = useRef(chats);
+  chatsRef.current = chats;
+  const messagesByChatRef = useRef(messagesByChat);
+  messagesByChatRef.current = messagesByChat;
+  const [queuedTurnsByChat, setQueuedTurnsByChat] = useState<Record<string, QueuedBotTurn[]>>({});
+  const queuedTurnsRef = useRef<Record<string, QueuedBotTurn[]>>({});
+  const updateQueuedTurns = useCallback(
+    (updater: (prev: Record<string, QueuedBotTurn[]>) => Record<string, QueuedBotTurn[]>) => {
+      const next = updater(queuedTurnsRef.current);
+      queuedTurnsRef.current = next;
+      setQueuedTurnsByChat(next);
+    },
+    [],
+  );
   const [runningChatId, setRunningChatId] = useState<string | null>(null);
   const [runningRunId, setRunningRunId] = useState<string | null>(null);
   const [runningStatus, setRunningStatus] = useState('');
@@ -608,6 +639,13 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [replyingTo, setReplyingTo] = useState<{id: string; role: 'user' | 'assistant'; excerpt: string} | null>(null);
   const [editingMsg, setEditingMsg] = useState<{id: string; originalContent: string} | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Composer popovers: permission, model+thinking, footer account switcher
   const [openPopover, setOpenPopover] = useState<null | 'permission' | 'model' | 'account'>(null);
@@ -857,9 +895,16 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     return () => window.removeEventListener(BOTS_INVALIDATE_EVENT, onInvalidate);
   }, [loadWorkspace]);
 
-  // Subscribe to live multi-provider chat turn status & tool call events
+  // Subscribe to live multi-provider chat turn status & tool call events (scoped by chatId / runId / generation)
   useEffect(() => {
     return botDesktopClient.subscribeBotChatEvents(event => {
+      const active = activeTurnRef.current;
+      if (!active || event.chatId !== active.chatId) return;
+      if (active.bridgeGeneration !== null && event.generation < active.bridgeGeneration) return;
+      if (active.runId && event.runId && event.runId !== active.runId) return;
+      if (event.runId && !active.runId) active.runId = event.runId;
+      active.bridgeGeneration = event.generation;
+
       if (event.kind === 'started' || event.kind === 'status') {
         setRunningRunId(event.runId);
         if (event.toolCall) {
@@ -1465,127 +1510,181 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     chat: BotChatThread,
     promptText: string,
     attachments: readonly BotChatAttachmentInput[] = [],
-    options?: {skipPersistUser?: boolean; overrideMessages?: BotChatMessage[]; resetHistory?: boolean},
+    options?: {
+      skipPersistUser?: boolean;
+      overrideMessages?: BotChatMessage[];
+      resetHistory?: boolean;
+      alreadyLocked?: boolean;
+      restoreDraftOnFailure?: {
+        rawText: string;
+        attachments: BotChatAttachmentInput[];
+        replyQuote?: {id: string; role: 'user' | 'assistant'; excerpt: string} | null;
+      };
+    },
   ) => {
     const trimmed = promptText.trim();
-    if ((!trimmed && attachments.length === 0) || runningChatId) return;
+    if (!trimmed && attachments.length === 0) {
+      if (options?.alreadyLocked) sendingRef.current = false;
+      return;
+    }
+    if (!options?.alreadyLocked && (sendingRef.current || runningChatId)) {
+      return;
+    }
     if (bot.paused) {
+      if (options?.alreadyLocked) sendingRef.current = false;
       setActionError(`「${bot.name}」当前已暂停，请在右侧设置中开启后再发消息。`);
       return;
     }
+
+    // Acquire synchronous lock BEFORE the first await (covers double-click, Enter, edit-rewind & regenerate)
+    sendingRef.current = true;
+    const myTurnGen = ++turnGenRef.current;
+    activeTurnRef.current = {
+      turnGen: myTurnGen,
+      chatId: chat.id,
+      runId: null,
+      bridgeGeneration: null,
+    };
+
+    const restoreComposerDraft = () => {
+      const backup = options?.restoreDraftOnFailure;
+      if (!backup) return;
+      if (!draftRef.current.trim() && backup.rawText) {
+        setDraft(backup.rawText);
+      }
+      if (backup.attachments.length > 0) {
+        setAttachmentsByChat(prev => {
+          const existing = prev[chat.id] ?? [];
+          return existing.length === 0 ? {...prev, [chat.id]: [...backup.attachments]} : prev;
+        });
+      }
+      if (backup.replyQuote) {
+        setReplyingTo(prev => prev ?? backup.replyQuote!);
+      }
+    };
+
+    let observedRunId = '';
+    let hitBusy = false;
     setActionError('');
 
-    const contentToSave =
-      trimmed || `（已发送 ${attachments.length} 份附件：${attachments.map(a => a.name).join('、')}）`;
+    try {
+      const contentToSave =
+        trimmed || `（已发送 ${attachments.length} 份附件：${attachments.map(a => a.name).join('、')}）`;
 
-    // Collect unread automation results in this chat BEFORE sending
-    const chatMsgs = options?.overrideMessages ?? (messagesByChat[chat.id] ?? []);
-    const unreadMsgs = chatMsgs.filter(
-      m =>
-        m.role === 'automation_result' &&
-        m.automationResult &&
-        m.automationResult.outcome !== 'running' &&
-        !m.automationResult.readWith,
-    );
-    const unreadPreamble = buildAutomationResultsPreamble(
-      unreadMsgs.map(m => m.automationResult!),
-      formatShanghaiClockTime,
-    );
+      // Collect unread automation results in this chat BEFORE sending
+      const chatMsgs = options?.overrideMessages ?? (messagesByChatRef.current[chat.id] ?? []);
+      const unreadMsgs = chatMsgs.filter(
+        m =>
+          m.role === 'automation_result' &&
+          m.automationResult &&
+          m.automationResult.outcome !== 'running' &&
+          !m.automationResult.readWith,
+      );
+      const unreadPreamble = buildAutomationResultsPreamble(
+        unreadMsgs.map(m => m.automationResult!),
+        formatShanghaiClockTime,
+      );
 
-    // 1. Persist user message immediately (unless regenerating an existing persisted user turn)
-    let currentChat = chat;
-    let userMsgId = '';
-    if (!options?.skipPersistUser) {
-      try {
-        const savedUser = await appendBotChatMessage(chat.id, {
-          role: 'user',
-          content: contentToSave,
-          status: 'done',
-          ...(attachments.length > 0
-            ? {
-                attachments: attachments.map(a => ({
-                  name: a.name,
-                  mimeType: a.mimeType,
-                  size: a.size,
-                })),
-              }
-            : {}),
-        });
-        currentChat = savedUser.chat;
-        userMsgId = savedUser.message.id;
-        setChats(prev => prev.map(c => (c.id === currentChat.id ? currentChat : c)));
+      // 1. Persist user message immediately (unless regenerating an existing persisted user turn)
+      let currentChat = chat;
+      let userMsgId = '';
+      if (!options?.skipPersistUser) {
+        try {
+          const savedUser = await appendBotChatMessage(chat.id, {
+            role: 'user',
+            content: contentToSave,
+            status: 'done',
+            ...(attachments.length > 0
+              ? {
+                  attachments: attachments.map(a => ({
+                    name: a.name,
+                    mimeType: a.mimeType,
+                    size: a.size,
+                  })),
+                }
+              : {}),
+          });
+          currentChat = savedUser.chat;
+          userMsgId = savedUser.message.id;
+          setChats(prev => prev.map(c => (c.id === currentChat.id ? currentChat : c)));
+          setMessagesByChat(prev => ({
+            ...prev,
+            [chat.id]: [...(options?.overrideMessages ?? prev[chat.id] ?? []), savedUser.message],
+          }));
+          if (!chat.isHome && /^会话\s+\d+$|^新会话$/.test(chat.title)) {
+            const autoTitle = contentToSave.replace(/\s+/g, ' ').slice(0, 24);
+            if (autoTitle) {
+              void updateBotChat(chat.id, {title: autoTitle})
+                .then(renamed => setChats(prev => prev.map(c => (c.id === renamed.id ? renamed : c))))
+                .catch(() => {});
+            }
+          }
+        } catch (err) {
+          restoreComposerDraft();
+          setActionError(readableError(err instanceof Error ? err.message : '', '发送消息失败，原草稿已保留，请重试。'));
+          return;
+        }
+      }
+
+      // Mark unread automation results as read with this user message (optimistic + server persist)
+      if (unreadMsgs.length > 0 && userMsgId) {
+        const unreadIds = unreadMsgs.map(m => m.id);
+        const unreadSet = new Set(unreadIds);
         setMessagesByChat(prev => ({
           ...prev,
-          [chat.id]: [...(options?.overrideMessages ?? prev[chat.id] ?? []), savedUser.message],
+          [chat.id]: (prev[chat.id] ?? []).map(m =>
+            unreadSet.has(m.id) && m.automationResult
+              ? {...m, automationResult: {...m.automationResult, readWith: userMsgId}}
+              : m,
+          ),
         }));
-        if (!chat.isHome && /^会话\s+\d+$|^新会话$/.test(chat.title)) {
-          const autoTitle = contentToSave.replace(/\s+/g, ' ').slice(0, 24);
-          if (autoTitle) {
-            void updateBotChat(chat.id, {title: autoTitle})
-              .then(renamed => setChats(prev => prev.map(c => (c.id === renamed.id ? renamed : c))))
-              .catch(() => {});
-          }
+        void markBotAutomationResultsRead(chat.id, unreadIds, userMsgId).catch(() => {});
+      }
+
+      // 2. Check desktop bridge availability
+      if (!desktopState.bridgePresent || !desktopState.botChatSupported) {
+        const fallbackText = '当前在浏览器打开，无法直接调用本机模型。请在电脑桌面端打开此会话继续。';
+        const savedNotice = await appendBotChatMessage(chat.id, {
+          role: 'assistant',
+          content: fallbackText,
+          status: 'error',
+        }).catch(() => null);
+        if (savedNotice) {
+          setChats(prev => prev.map(c => (c.id === savedNotice.chat.id ? savedNotice.chat : c)));
+          setMessagesByChat(prev => ({
+            ...prev,
+            [chat.id]: [...(prev[chat.id] ?? []), savedNotice.message],
+          }));
         }
-      } catch (err) {
-        setActionError(readableError(err instanceof Error ? err.message : '', '发送消息失败，请重试。'));
         return;
       }
-    }
 
-    // Mark unread automation results as read with this user message (optimistic + server persist)
-    if (unreadMsgs.length > 0 && userMsgId) {
-      const unreadIds = unreadMsgs.map(m => m.id);
-      const unreadSet = new Set(unreadIds);
-      setMessagesByChat(prev => ({
-        ...prev,
-        [chat.id]: (prev[chat.id] ?? []).map(m =>
-          unreadSet.has(m.id) && m.automationResult
-            ? {...m, automationResult: {...m.automationResult, readWith: userMsgId}}
-            : m,
-        ),
-      }));
-      void markBotAutomationResultsRead(chat.id, unreadIds, userMsgId).catch(() => {});
-    }
+      // 3. Execute multi-provider chat turn on desktop
+      const provider: BotProviderId = bot.agent || 'codex';
+      const provSummary = providerSummaries.find(p => p.id === provider);
+      const provActiveAcc =
+        provSummary?.accounts.find(a => a.active) ??
+        provSummary?.accounts.find(a => a.id === provSummary.activeAccountId) ??
+        null;
+      const modelCap = findProviderModel(provider, bot.model, provSummary?.models);
+      const resolvedEffort =
+        modelCap.thinkingMode === 'effort'
+          ? resolveSwitchedEffort(bot.effort ?? bot.reasoningEffort, modelCap)
+          : null;
+      const resolvedThinking =
+        modelCap.thinkingMode === 'boolean'
+          ? (bot.thinkingEnabled ?? modelCap.defaultThinkingEnabled ?? true)
+          : null;
 
-    // 2. Check desktop bridge availability
-    if (!desktopState.bridgePresent || !desktopState.botChatSupported) {
-      const fallbackText = '当前在浏览器打开，无法直接调用本机模型。请在电脑桌面端打开此会话继续。';
-      const savedNotice = await appendBotChatMessage(chat.id, {
-        role: 'assistant',
-        content: fallbackText,
-        status: 'error',
-      }).catch(() => null);
-      if (savedNotice) {
-        setChats(prev => prev.map(c => (c.id === savedNotice.chat.id ? savedNotice.chat : c)));
-        setMessagesByChat(prev => ({
-          ...prev,
-          [chat.id]: [...(prev[chat.id] ?? []), savedNotice.message],
-        }));
-      }
-      return;
-    }
+      const priorMessages = buildBotPriorMessages(chatMsgs, 16);
+      const allowBrowserTools = (bot.enabledSkillIds ?? []).includes('vela-builtin-vela-browser');
 
-    // 3. Execute multi-provider chat turn on desktop
-    const provider: BotProviderId = bot.agent || 'codex';
-    const provSummary = providerSummaries.find(p => p.id === provider);
-    const modelCap = findProviderModel(provider, bot.model, provSummary?.models);
-    const resolvedEffort =
-      modelCap.thinkingMode === 'effort'
-        ? resolveSwitchedEffort(bot.effort ?? bot.reasoningEffort, modelCap)
-        : null;
-    const resolvedThinking =
-      modelCap.thinkingMode === 'boolean'
-        ? (bot.thinkingEnabled ?? modelCap.defaultThinkingEnabled ?? true)
-        : null;
+      setRunningChatId(chat.id);
+      setRunningRunId(null);
+      setRunningToolCalls([]);
+      setRunningStreamText('');
+      setRunningStatus(`正在调用 ${PROVIDER_META[provider].name}…`);
 
-    const priorMessages = buildBotPriorMessages(chatMsgs, 16);
-
-    setRunningChatId(chat.id);
-    setRunningRunId(null);
-    setRunningToolCalls([]);
-    setRunningStreamText('');
-    setRunningStatus(`正在调用 ${PROVIDER_META[provider].name}…`);
-    try {
       const result = await botDesktopClient.startBotChatTurn({
         botId: bot.id,
         chatId: chat.id,
@@ -1604,13 +1703,16 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         ...(unreadPreamble ? {unreadAutomationPreamble: unreadPreamble} : {}),
         ...(priorMessages.length > 0 ? {priorMessages} : {}),
         ...(options?.resetHistory ? {resetHistory: true} : {}),
-        enabledMcpIds: providerSupportsHostMcp(provider) ? bot.enabledMcpIds : [],
+        enabledMcpIds: providerSupportsHostMcp(provider, provActiveAcc?.kind ?? null) ? bot.enabledMcpIds : [],
         enabledSkillIds: bot.enabledSkillIds ?? [],
         workspacePath: bot.workspacePath ?? null,
         useCoreMcp: Boolean(bot.coreGrants?.enabled),
+        allowBrowserTools,
         ...(typeof bot.docRevision === 'number' ? {expectedDocRevision: bot.docRevision} : {}),
         ...(typeof bot.scopeVersion === 'number' ? {expectedScopeVersion: bot.scopeVersion} : {}),
+        ...(typeof bot.profileVersion === 'number' ? {expectedProfileVersion: bot.profileVersion} : {}),
       });
+      observedRunId = result.runId || '';
 
       if (result.usage && result.usage.inputTokens > 0) {
         setReportedTokensByChat(prev => ({...prev, [chat.id]: result.usage!.inputTokens}));
@@ -1632,11 +1734,25 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         void botDesktopClient.getProviderAccounts();
       }
 
-      const diagnosticError = (result.error || '').trim();
+      // Busy response: preserve message, notify user without polluting chat history with error bubble
+      if (!result.ok && result.code === 'busy') {
+        hitBusy = true;
+        restoreComposerDraft();
+        setActionError('上一条还在处理，消息已保留');
+        return;
+      }
+
+      // Cancelled response: recognize as cancelled without writing an error bubble into model history
+      if (!result.ok && (result.code === 'cancelled' || /已取消|已停止/.test(result.error || ''))) {
+        notify({text: '已停止当前生成', kind: 'info'});
+        return;
+      }
+
+      const diagnosticError = readableError(result.error, '');
       const assistantContent = result.ok
         ? (result.text || '（已完成，无文本回复）')
         : (diagnosticError || `未能获得回复，请检查「AI 账户」中的 ${PROVIDER_META[provider].name} 登录或密钥状态后重试。`);
-      const status = result.ok ? 'done' : /已取消/.test(assistantContent) ? 'cancelled' : 'error';
+      const status = result.ok ? 'done' : 'error';
 
       const savedReply = await appendBotChatMessage(chat.id, {
         role: 'assistant',
@@ -1655,11 +1771,44 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     } catch (err) {
       setActionError(readableError(err instanceof Error ? err.message : '', '对话执行失败，请重试。'));
     } finally {
-      setRunningChatId(null);
-      setRunningRunId(null);
-      setRunningToolCalls([]);
-      setRunningStreamText('');
-      setRunningStatus('');
+      const active = activeTurnRef.current;
+      const isMatchingTurn =
+        active !== null &&
+        active.turnGen === myTurnGen &&
+        active.chatId === chat.id &&
+        (!observedRunId || !active.runId || active.runId === observedRunId);
+
+      if (isMatchingTurn) {
+        activeTurnRef.current = null;
+        sendingRef.current = false;
+        setRunningChatId(null);
+        setRunningRunId(null);
+        setRunningToolCalls([]);
+        setRunningStreamText('');
+        setRunningStatus('');
+
+        // Drain only the head of this chat's follow-up queue after the current turn settles
+        if (!hitBusy && mountedRef.current && generation === sessionGeneration) {
+          const {head, rest} = shiftQueuedBotTurn(queuedTurnsRef.current, chat.id);
+          if (head) {
+            queuedTurnsRef.current = rest;
+            setQueuedTurnsByChat(rest);
+            const latestBot = botsRef.current.find(b => b.id === head.botId) ?? bot;
+            const latestChat = chatsRef.current.find(c => c.id === head.chatId) ?? chat;
+            if (latestBot && latestChat && !latestBot.paused) {
+              queueMicrotask(() => {
+                if (!mountedRef.current || generation !== sessionGeneration) return;
+                void runTurnInChat(latestBot, latestChat, head.prompt, head.attachments, {
+                  restoreDraftOnFailure: {
+                    rawText: head.rawText,
+                    attachments: head.attachments,
+                  },
+                });
+              });
+            }
+          }
+        }
+      }
     }
   };
 
@@ -1681,7 +1830,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
   };
 
   const handleStartEditRewind = (msg: BotChatMessage) => {
-    if (msg.role !== 'user' || runningChatId) return;
+    if (msg.role !== 'user' || sendingRef.current || runningChatId) return;
     setReplyingTo(null);
     setEditingMsg({id: msg.id, originalContent: msg.content});
     setDraft(msg.content);
@@ -1689,7 +1838,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
   };
 
   const handleRegenerateAssistant = async (msg: BotChatMessage) => {
-    if (!activeBot || !activeChat || runningChatId) return;
+    if (!activeBot || !activeChat || sendingRef.current || runningChatId) return;
     const list = messagesByChat[activeChat.id] ?? [];
     const idx = list.findIndex(m => m.id === msg.id);
     if (idx < 0) return;
@@ -1701,6 +1850,8 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
       }
     }
     if (!prevUser) return;
+    // Acquire synchronous lock BEFORE rewindBotChatMessages
+    sendingRef.current = true;
     setActionError('');
     try {
       const rewound = await rewindBotChatMessages(activeChat.id, {messageId: msg.id, inclusive: true});
@@ -1711,32 +1862,47 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         skipPersistUser: true,
         overrideMessages: priorBeforeUser,
         resetHistory: true,
+        alreadyLocked: true,
       });
     } catch (err) {
+      sendingRef.current = false;
       setActionError(readableError(err instanceof Error ? err.message : '', '回溯重新生成失败，请重试。'));
     }
   };
 
   const hasDraftOrAttachments = draft.trim().length > 0 || pendingAttachments.length > 0;
+  const activeChatQueuedTurns = activeChat ? (queuedTurnsByChat[activeChat.id] ?? []) : [];
 
   const handleSendComposer = async () => {
     if (readingAttachments.current) {
       setActionError('正在读取附件，请稍后发送。');
       return;
     }
-    if (!activeBot || !activeChat || !hasDraftOrAttachments || runningChatId) return;
+    if (!activeBot || !activeChat || !hasDraftOrAttachments) return;
+    if (activeBot.paused) {
+      setActionError(`「${activeBot.name}」当前已暂停，请在右侧设置中开启后再发消息。`);
+      return;
+    }
+
     const rawText = draft;
-    const atts = pendingAttachments;
+    const atts = [...pendingAttachments];
     const quote = replyingTo;
     const editTarget = editingMsg;
     const text = quote
       ? `> 引用${quote.role === 'assistant' ? '助手回复' : '之前消息'}：${quote.excerpt}\n\n${rawText}`
       : rawText;
-    setDraft('');
-    setPendingAttachments([]);
-    setReplyingTo(null);
-    setEditingMsg(null);
+
     if (editTarget) {
+      if (sendingRef.current || runningChatId) {
+        setActionError('上一条还在处理，请等待结束后再回溯编辑。');
+        return;
+      }
+      // Acquire synchronous lock BEFORE rewindBotChatMessages and clearing draft
+      sendingRef.current = true;
+      setDraft('');
+      setPendingAttachments([]);
+      setReplyingTo(null);
+      setEditingMsg(null);
       try {
         const rewound = await rewindBotChatMessages(activeChat.id, {
           messageId: editTarget.id,
@@ -1747,13 +1913,50 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         await runTurnInChat(activeBot, rewound.chat, text, atts, {
           overrideMessages: rewound.messages,
           resetHistory: true,
+          alreadyLocked: true,
+          restoreDraftOnFailure: {rawText, attachments: atts},
         });
       } catch (err) {
-        setActionError(readableError(err instanceof Error ? err.message : '', '回溯编辑失败，请重试。'));
+        sendingRef.current = false;
+        setDraft(rawText);
+        if (atts.length > 0) setPendingAttachments(atts);
+        setEditingMsg(editTarget);
+        setActionError(readableError(err instanceof Error ? err.message : '', '回溯编辑失败，原草稿已保留，请重试。'));
       }
       return;
     }
-    void runTurnInChat(activeBot, activeChat, text, atts);
+
+    // While a turn is running in this chat, enqueue follow-up into the Orca queue strip
+    if (sendingRef.current || runningChatId) {
+      if (runningChatId && runningChatId !== activeChat.id) {
+        setActionError('另一条会话正在生成中，消息已保留，请稍候再发。');
+        return;
+      }
+      const queuedTurn: QueuedBotTurn = {
+        id: generateBotOperationId('q'),
+        botId: activeBot.id,
+        chatId: activeChat.id,
+        prompt: text,
+        rawText,
+        attachments: atts,
+        createdAt: new Date().toISOString(),
+      };
+      updateQueuedTurns(prev => enqueueBotTurn(prev, queuedTurn));
+      setDraft('');
+      setPendingAttachments([]);
+      setReplyingTo(null);
+      return;
+    }
+
+    // Acquire synchronous lock BEFORE clearing draft and before any await
+    sendingRef.current = true;
+    setDraft('');
+    setPendingAttachments([]);
+    setReplyingTo(null);
+    void runTurnInChat(activeBot, activeChat, text, atts, {
+      alreadyLocked: true,
+      restoreDraftOnFailure: {rawText, attachments: atts, replyQuote: quote},
+    });
   };
 
   const handleComposerKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
@@ -2056,8 +2259,13 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     }
 
     // Custom prompt automation: spin row in right pane & land as collapsible automation_result card in Home Chat
+    if (sendingRef.current || runningChatId) {
+      setActionError('上一条还在处理，请等待当前对话完成后再运行自动化。');
+      return;
+    }
     const homeChat = activeHomeChat;
     if (!homeChat) return;
+    sendingRef.current = true;
     setActiveChatId(homeChat.id);
     const runId = generateBotOperationId('auto');
     const startedAt = new Date().toISOString();
@@ -2100,6 +2308,10 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
       } else {
         const provider: BotProviderId = activeBot.agent || 'codex';
         const provSummary = providerSummaries.find(p => p.id === provider);
+        const provActiveAcc =
+          provSummary?.accounts.find(a => a.active) ??
+          provSummary?.accounts.find(a => a.id === provSummary.activeAccountId) ??
+          null;
         const modelCap = findProviderModel(provider, activeBot.model, provSummary?.models);
         const resolvedEffort =
           modelCap.thinkingMode === 'effort'
@@ -2109,6 +2321,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
           modelCap.thinkingMode === 'boolean'
             ? (activeBot.thinkingEnabled ?? modelCap.defaultThinkingEnabled ?? true)
             : null;
+        const allowBrowserTools = (activeBot.enabledSkillIds ?? []).includes('vela-builtin-vela-browser');
 
         const res = await botDesktopClient.startBotChatTurn({
           botId: activeBot.id,
@@ -2123,17 +2336,35 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
           effort: resolvedEffort,
           thinkingEnabled: resolvedThinking,
           permissionMode: activeBot.permissionMode ?? DEFAULT_BOT_PERMISSION_MODE,
-          enabledMcpIds: providerSupportsHostMcp(provider) ? activeBot.enabledMcpIds : [],
+          enabledMcpIds: providerSupportsHostMcp(provider, provActiveAcc?.kind ?? null) ? activeBot.enabledMcpIds : [],
           enabledSkillIds: activeBot.enabledSkillIds ?? [],
           workspacePath: activeBot.workspacePath ?? null,
           useCoreMcp: Boolean(activeBot.coreGrants?.enabled),
+          allowBrowserTools,
           ...(typeof activeBot.docRevision === 'number' ? {expectedDocRevision: activeBot.docRevision} : {}),
           ...(typeof activeBot.scopeVersion === 'number' ? {expectedScopeVersion: activeBot.scopeVersion} : {}),
+          ...(typeof activeBot.profileVersion === 'number' ? {expectedProfileVersion: activeBot.profileVersion} : {}),
         });
+        if (!res.ok && res.code === 'busy') {
+          setMessagesByChat(prev => ({
+            ...prev,
+            [homeChat.id]: (prev[homeChat.id] ?? []).filter(m => m.id !== tempRunningMsgId),
+          }));
+          setActionError('上一条还在处理，消息已保留');
+          return;
+        }
+        if (!res.ok && res.code === 'cancelled') {
+          setMessagesByChat(prev => ({
+            ...prev,
+            [homeChat.id]: (prev[homeChat.id] ?? []).filter(m => m.id !== tempRunningMsgId),
+          }));
+          notify({text: '已停止当前自动化运行', kind: 'info'});
+          return;
+        }
         outcome = res.ok ? 'finished' : 'failed';
         resultText = res.ok
           ? (res.text || '自动化任务已完成。')
-          : ((res.error || '').trim() || '自动化未能完成，请检查模型账户后重试。');
+          : (readableError(res.error, '') || '自动化未能完成，请检查模型账户后重试。');
       }
 
       const finalNote: BotAutomationResultNote = {
@@ -2173,6 +2404,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
       }));
       setActionError(readableError(err instanceof Error ? err.message : '', '执行自动化任务失败，请重试。'));
     } finally {
+      sendingRef.current = false;
       setLocalRunningAutoIds(prev => {
         const next = {...prev};
         delete next[auto.id];
@@ -3344,6 +3576,54 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
               onChange={e => void handleFileInputChange(e)}
             />
 
+            {/* Orca-style Queued Follow-Up Strip */}
+            {activeChatQueuedTurns.length > 0 && (
+              <div className="bots-queue-strip" role="region" aria-label="待发送队列">
+                <div className="bots-queue-head">
+                  <span className="bots-queue-title">
+                    <span>待发送队列</span>
+                    <span className="bots-queue-count">{activeChatQueuedTurns.length}</span>
+                  </span>
+                  {runningChatId === activeChat.id && (
+                    <button
+                      type="button"
+                      className="bots-queue-stop-btn"
+                      onClick={handleCancelTurn}
+                    >
+                      <Stop size={11} weight="fill" aria-hidden="true"/>
+                      <span>停止当前轮</span>
+                    </button>
+                  )}
+                </div>
+                <ul className="bots-queue-list">
+                  {activeChatQueuedTurns.map((item, idx) => (
+                    <li key={item.id} className="bots-queue-item">
+                      <span className="bots-queue-item-copy">
+                        <span className="bots-queue-index">#{idx + 1}</span>
+                        <span className="bots-queue-text">
+                          {item.rawText.trim() || `（${item.attachments.length} 份附件）`}
+                        </span>
+                        {item.attachments.length > 0 && (
+                          <span className="bots-queue-att">{item.attachments.length} 附件</span>
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        className="bots-queue-remove"
+                        aria-label={`取消排队消息 ${idx + 1}`}
+                        title="取消此条排队消息"
+                        onClick={() =>
+                          updateQueuedTurns(prev => removeQueuedBotTurn(prev, activeChat.id, item.id))
+                        }
+                      >
+                        <X size={12} aria-hidden="true"/>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             <div className="bots-composer-box" {...dropHandlers}>
               {/* Quote reply or Edit-rewind context bar */}
               {editingMsg && (
@@ -3418,11 +3698,15 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                 className="bots-composer-input"
                 rows={2}
                 value={draft}
-                disabled={Boolean(runningChatId)}
+                disabled={Boolean(runningChatId && runningChatId !== activeChat.id)}
                 onChange={e => setDraft(e.target.value)}
                 onKeyDown={handleComposerKeyDown}
                 onPaste={handleComposerPaste}
-                placeholder="有问题尽管问…（支持粘贴图片或点击 + 添加文件）"
+                placeholder={
+                  runningChatId === activeChat.id
+                    ? '当前轮正在回复，可继续输入加入待发送队列…'
+                    : '有问题尽管问…（支持粘贴图片或点击 + 添加文件）'
+                }
                 aria-label={`向 ${activeBot.name} 发送消息`}
               />
 
@@ -3435,7 +3719,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                     className="bots-composer-icon-btn"
                     title="添加附件或图片"
                     aria-label="添加附件或图片"
-                    disabled={Boolean(runningChatId)}
+                    disabled={Boolean(runningChatId && runningChatId !== activeChat.id)}
                     onClick={() => void handleAttachClick()}
                   >
                     <Plus size={15} aria-hidden="true"/>
@@ -3631,7 +3915,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                   {/* 16x16 SVG Context Usage Ring */}
                   <ContextUsageRing usage={contextUsage}/>
 
-                  {/* Send / Stop Circular Primary Button */}
+                  {/* Send / Enqueue / Stop Circular Primary Button */}
                   {runningChatId === activeChat.id && !hasDraftOrAttachments ? (
                     <button
                       type="button"
@@ -3646,10 +3930,10 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                     <button
                       type="button"
                       className="bots-send-btn"
-                      aria-label="发送消息"
-                      title="发送（Enter）"
-                      disabled={!hasDraftOrAttachments || Boolean(runningChatId)}
-                      onClick={handleSendComposer}
+                      aria-label={runningChatId === activeChat.id ? '加入待发送队列' : '发送消息'}
+                      title={runningChatId === activeChat.id ? '加入待发送队列（Enter）' : '发送（Enter）'}
+                      disabled={!hasDraftOrAttachments || Boolean(runningChatId && runningChatId !== activeChat.id)}
+                      onClick={() => void handleSendComposer()}
                     >
                       <ArrowUp size={15} weight="bold" aria-hidden="true"/>
                     </button>

@@ -39,6 +39,12 @@ function scanReferences(folder) {
   return refs;
 }
 
+const builtinNames = new Set(['vela-browser', 'vela-crm-analyst', 'vela-followup-strategist', 'vela-quote-assistant']);
+
+export function selectedSkill(skill, ids) {
+  return ids.has(skill.id) || skill.source === 'builtin' && skill.legacyIds?.some(id => ids.has(id));
+}
+
 export function scanHostSkills({home = homedir(), builtin = join(import.meta.dirname, 'builtin-skills')} = {}) {
   const skills = [];
   for (const [sourceAgent, path] of Object.entries({Vela: builtin, ...roots})) {
@@ -64,9 +70,12 @@ export function scanHostSkills({home = homedir(), builtin = join(import.meta.dir
         const isEgoBrowser = [entry, meta.name].some(name => name.toLowerCase() === 'ego-browser');
         // Host ego-browser has been fused into Vela's open-source built-in `vela-browser` skill.
         if (source === 'host' && isEgoBrowser) continue;
-        const velaBrowser = source === 'builtin' && [entry, meta.name].some(name => name.toLowerCase() === 'vela-browser');
-        const id = velaBrowser ? 'vela-builtin-vela-browser' : sourceAgent.toLowerCase() + '-' + digest(entry + ':' + hash).slice(0, 24);
-        skills.push({id, source, sourceAgent, name: meta.name, description: meta.description.slice(0, 512),
+        const stable = source === 'builtin' && builtinNames.has(entry);
+        const legacy = sourceAgent.toLowerCase() + '-' + digest(entry + ':' + hash).slice(0, 24);
+        const id = stable ? 'vela-builtin-' + entry : legacy;
+        const legacyIds = stable ? [legacy] : [];
+        if (stable && entry === 'vela-crm-analyst') legacyIds.push('vela-f43143b31dca470dadd480f4');
+        skills.push({id, legacyIds, source, sourceAgent, name: meta.name, description: meta.description.slice(0, 512),
           path: file, digest: hash, ready: true, requiresFullAccess: false});
       } catch { /* A missing or unsafe package does not hide other skills. */ }
     }
@@ -76,7 +85,7 @@ export function scanHostSkills({home = homedir(), builtin = join(import.meta.dir
 
 export function materializeSkillsForRun(botHome, enabledSkillIds, targetDir, provider = 'codex') {
   const enabled = new Set(enabledSkillIds);
-  const selected = botHome.skills.filter(skill => skill.ready && enabled.has(skill.id)).slice(0, 64);
+  const selected = botHome.skills.filter(skill => skill.ready && selectedSkill(skill, enabled)).slice(0, 64);
   if (!selected.length) return {index: '', skillsDir: null};
   const parent = {claude: '.claude', workbuddy: '.codebuddy'}[provider] ?? '.agents';
   const skillsDir = botDirectory(botDirectory(targetDir, parent), 'skills');

@@ -23,6 +23,7 @@ import {editQuote} from './orders/interactions';
 import {setPdfLayout} from './shared/pdf-client';
 import {CrmProvider} from './shared/crm-store';
 import {botDesktopClient} from './shared/bot-desktop-client';
+import {subscribeWorkspaceMutations} from './shared/mutation-events';
 import {PresentationModeProvider, usePresentationMode} from './shared/presentation-mode';
 import {Store, useStore} from './shared/store-context';
 import {Empty} from './shared/ui';
@@ -116,7 +117,7 @@ function HistoryRoute() {
 function WorkspaceApp() {
   const {user, openAccess, standalone, ownerKey, logout} = useSession();
   const confirmDiscard = useConfirmDiscard();
-  const {store, data: savedData, setData: editData, saveState, flush, syncExternalCustomer} = usePersistence(ownerKey);
+  const {store, data: savedData, setData: editData, saveState, flush, syncExternalCustomer, syncExternalWorkspace} = usePersistence(ownerKey);
   store.quotesOnly = user.role === 'member';
   useEffect(() => {
     if (store.phase === 'empty' && user.role === 'admin') {
@@ -145,6 +146,15 @@ function WorkspaceApp() {
   const [toast, setToast] = useState<ReturnType<typeof notification> | null>(null);
   const notify: Notify = message => setToast(notification(message));
   useEffect(() => { if (clientMode) setToast(null); }, [clientMode]);
+  useEffect(() => {
+    if (openAccess || clientMode) return;
+    return subscribeWorkspaceMutations(
+      event => {
+        void syncExternalWorkspace(event.workspaceRevision);
+      },
+      {scopes: ['workspace', 'crm', 'settings', 'exports', 'shares']},
+    );
+  }, [openAccess, clientMode, syncExternalWorkspace]);
   useEffect(() => {
     if (openAccess || clientMode) return;
     return botDesktopClient.onBotNotificationClick(payload => {
@@ -193,7 +203,7 @@ function WorkspaceApp() {
     <span role={toast.kind === 'error' ? 'alert' : 'status'}><ToastIcon size={19} weight="fill" aria-hidden="true"/>{toast.text}</span>
     {toast.action && <button type="button" className="btn quiet" onClick={() => { setToast(null); toast.action?.run(); }}>{toast.action.label}</button>}
   </div>;
-  const value = {data, getCustomers: () => store.state.data?.customers ?? [], setData, updateQuote, saveState, flush, syncExternalCustomer, notify};
+  const value = {data, getCustomers: () => store.state.data?.customers ?? [], setData, updateQuote, saveState, flush, syncExternalCustomer, syncExternalWorkspace, notify};
   if (ready && (picking || !company)) {
     return <Store.Provider value={value}>
       <PersistenceUI store={store} canInitialize={user.role === 'admin'}/>

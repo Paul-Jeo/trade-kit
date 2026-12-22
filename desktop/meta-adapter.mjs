@@ -1,4 +1,4 @@
-import {isMetaMainFrameUrl, metaOrigin, metaLoginPopupPrefix} from './boundaries.mjs';
+import {isMetaMainFrameUrl, metaMainHosts, metaOrigin, metaLoginPopupPrefix} from './boundaries.mjs';
 import {createMetaOutbox, canDirectSendMeta, metaComposerState} from './meta-outbox.mjs';
 
 function stateForPage() {
@@ -20,7 +20,8 @@ export function bootMetaPage(background = false) {
     if (!value || document.hidden || state.background) return null;
     try {
       const u = new URL(value, location.href);
-      if (u.protocol === 'https:' && !u.username && !u.password && !u.port && /(^|\.)(facebook|messenger)\.com$/.test(u.hostname)) {
+      if (u.protocol === 'https:' && !u.username && !u.password && !u.port
+        && metaMainHosts.includes(u.hostname) && /(^|\.)(facebook|messenger)\.com$/.test(u.hostname)) {
         window.location.href = u.href;
       }
     } catch {}
@@ -843,7 +844,8 @@ export async function runMeta(page, action, data) {
     const result = await frame.executeJavaScript(guard + ' ? (() => {' + fast + '})() : null', false);
     if (result !== '__tk_meta_boot__') return result;
   }
-  const boot = 'const metaLoginPopupPrefix = ' + JSON.stringify(metaLoginPopupPrefix) + ';\n' + helpers
+  const boot = 'const metaLoginPopupPrefix = ' + JSON.stringify(metaLoginPopupPrefix)
+    + ', metaMainHosts = ' + JSON.stringify(metaMainHosts) + ';\n' + helpers
     + '\nbootMetaPage(' + Boolean(data?.background || action !== 'boot' && action !== 'peek') + '); stateForPage().run = runAction; return runAction' + args;
   const result = await frame.executeJavaScript(guard + ' ? (() => {' + boot + '})() : null', false);
   watchInstalled.add(frame);

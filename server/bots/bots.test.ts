@@ -1,3 +1,4 @@
+import { VELA_CORE_MAX_TURN_CALLS } from "../../src/bot-tools.ts";
 import { existsSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -76,7 +77,7 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       });
       assert.deepEqual((await db.query("SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'bot_%' ORDER BY tablename"))
         .rows.map(r => r.tablename), ["bot_automations","bot_chat_messages","bot_chats","bot_decisions","bot_doc_history",
-          "bot_item_marks","bot_policies","bot_profiles","bot_runs","bot_task_runs","bot_task_seen","bot_task_state"]);
+          "bot_item_marks","bot_policies","bot_profiles","bot_runs","bot_task_runs","bot_task_seen","bot_task_state","bot_tool_receipts"]);
       t.diagnostic((await db.query("SHOW server_version")).rows[0].server_version);
     });
     await t.test("standalone creates one local admin and authenticates both initial Bot requests", async () => {
@@ -1122,6 +1123,8 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       const first = await device(), second = await device();
       const ws = (await call("/bots/workspace",page)).data;
       const botId = ws.bots[0].id, home = ws.chats[0].id;
+      // This suite exercises a pre-V2 profile that has never been granted access.
+      await db.query("UPDATE bot_profiles SET core_grants='{}' WHERE id=$1", [botId]);
       const profile = "/bots/profiles/" + botId, docs = profile + "/documents";
       const patch = async (path:string, body:object, status=200, headers:Headers=first) =>
         (await call(path,headers,body,status,"PATCH")).data;
@@ -1213,6 +1216,7 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         assert.equal((await call("/bots/decisions",page)).data.decisions[0].state,"pending");
         await tool(token,"vela_crm_timeline",{customerId:customer.id});
         await tool(token,"vela_crm_get_customer",{customerId:customer.id});
+        for (let n = 12; n < VELA_CORE_MAX_TURN_CALLS; n++) await tool(token,"vela_chat_list_accounts",{});
         await tool(token,"vela_chat_list_accounts",{},429);
         await call("/bots/core/close",first,{grantToken:token});
         await tool(token,"vela_chat_list_accounts",{},403);

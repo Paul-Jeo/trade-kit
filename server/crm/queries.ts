@@ -34,11 +34,11 @@ function visible(user: User) {
   };
 }
 
-async function followups(c: PoolClient, user: User) {
+async function followups(c: PoolClient, user: User, accounts?: string[]) {
   const scope = visible(user);
   const { rows } = await c.query<{ customerId: string; last: Date }>(`SELECT customer_id AS "customerId",max(occurred_at) AS last
     FROM crm_events e WHERE workspace_id=$1 AND kind='followup' AND occurred_at IS NOT NULL AND ${scope.sql}
-    GROUP BY customer_id`, [workspaceId, scope.member]);
+    AND (visibility='workspace_shared' OR $3::uuid[] IS NULL OR account_id=ANY($3)) GROUP BY customer_id`, [workspaceId, scope.member, accounts]);
   return new Map(rows.map(row => [row.customerId, today(row.last)]));
 }
 
@@ -47,6 +47,12 @@ export async function getCrmSnapshot(user: User, filter: CrmQueryFilter = {}) {
   const now = new Date();
   return store.transaction(async c => {
     await c.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    return getCrmSnapshotTx(c,user,data,now,filter);
+  });
+}
+
+export async function getCrmSnapshotTx(c: PoolClient, user: User, data: Awaited<ReturnType<typeof workspace>>,
+  now: Date, filter: CrmQueryFilter = {}, accounts?: string[]) {
     const meta = await catalogState(c);
     const entities = await readEntities(c);
     const stored = new Map(entities.profiles.map(p => [p.customerId,p]));
@@ -63,8 +69,8 @@ export async function getCrmSnapshot(user: User, filter: CrmQueryFilter = {}) {
     const owners = new Map(allCards.map(o => [o.id,o.customerId]));
     const customerOf = (t: CrmTagLink) => t.entityType === "customer" ? t.entityId : owners.get(t.entityId);
     const confirmed = grouped(filterConfirmedTagLinks(allLinks, catalog), customerOf);
-    const signals = await chatSignals(c, user, now.toISOString());
-    const last = await followups(c, user);
+    const signals = await chatSignals(c, user, now.toISOString(), accounts);
+    const last = await followups(c, user, accounts);
     for (const e of legacy?.events ?? []) if (e.customerId && missing.has(e.customerId) && e.occurredAt) {
       const date = today(new Date(e.occurredAt));
       if (date > (last.get(e.customerId) ?? "")) last.set(e.customerId, date);
@@ -110,7 +116,6 @@ export async function getCrmSnapshot(user: User, filter: CrmQueryFilter = {}) {
     return { profiles, opportunities, catalog, tagLinks: allLinks.filter(t => signalsByCustomer.has(customerOf(t) ?? "")),
       signalsByCustomer: Object.fromEntries(signalsByCustomer), orderHintsByCustomer: Object.fromEntries(hints),
       summary, versions: versionsOf(profiles, opportunities, meta.version), migrated };
-  });
 }
 
 export async function getCustomerTimeline(user: User, customerId: string, { limit = 50, cursor }: { limit?: number; cursor?: string }) {

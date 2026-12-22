@@ -1,5 +1,5 @@
 import {isSameOriginUrl} from '../src/chat-desktop-bridge.ts';
-import {zaloOrigin, zaloLoginOrigin} from './boundaries.mjs';
+import {isZaloMainFrameUrl, zaloOrigin, zaloLoginOrigin} from './boundaries.mjs';
 
 // Serialized into the page world. No Electron or Node capabilities are exposed to Zalo.
 function visibleZaloElement(node) {
@@ -1002,9 +1002,15 @@ const helpers = [visibleZaloElement, applyZaloStartupRemediations, setZaloBackgr
 
 export async function runZalo(page, action, data) {
   const origins = [zaloOrigin, zaloLoginOrigin];
-  if (page.isDestroyed() || (action !== 'boot' && page.isLoadingMainFrame())
-    || !origins.some(origin => isSameOriginUrl(page.mainFrame.url, origin))) throw new Error('Zalo 尚未就绪');
+  if (page.isDestroyed() || !isZaloMainFrameUrl(page.mainFrame.url)) throw new Error('Zalo 尚未就绪');
   const frame = page.mainFrame;
+  if (!origins.some(origin => isSameOriginUrl(frame.url, origin))) {
+    if (action === 'hasOutgoing') return false;
+    if (action === 'media') return null;
+    return {ready: false, transitioning: true, message: '正在跳转登录页…', waState: 'loading', waJid: '',
+      outgoing: [], retranslateRequests: []};
+  }
+  if (action !== 'boot' && page.isLoadingMainFrame()) throw new Error('Zalo 尚未就绪');
   const guard = JSON.stringify(origins) + '.includes(location.origin)';
   if (action === 'probe') {
     const script = `const modules = window[Symbol.for('TradeKit.zaloModules.v1')];

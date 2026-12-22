@@ -13,6 +13,18 @@ const maxBytes = 50 * 1024 * 1024;
 
 const maxAttempts = 5;
 
+function retryAfterSec(response) {
+  const value = response.headers?.get('Retry-After')?.trim();
+  if (!value) return undefined;
+  if (/^\d+$/.test(value)) {
+    const seconds = Number(value);
+    return Number.isSafeInteger(seconds) ? seconds : undefined;
+  }
+  if (!/^[a-z]{3}/i.test(value)) return undefined;
+  const date = Date.parse(value);
+  if (Number.isFinite(date)) return Math.max(0, Math.ceil((date - Date.now()) / 1000));
+}
+
 export async function mediaHash(bytes) {
   const digest = createHash('sha256');
   const chunk = 1024 * 1024;
@@ -32,7 +44,7 @@ export async function readSession(tradeKitSession, origin, signal) {
     const authInvalid = response.status === 401 || response.status === 403;
     throw Object.assign(
       new Error(authInvalid ? '无法确认工作台身份，请重新登录' : '工作台服务暂不可用，请稍后重试'),
-      {status: response.status, authInvalid},
+      {status: response.status, authInvalid, retryAfterSec: retryAfterSec(response)},
     );
   }
   return response.json();
@@ -51,7 +63,8 @@ export function chatClient(tradeKitSession, origin, signal) {
     });
     if (!response.ok) {
       const {error} = await response.json().catch(() => ({}));
-      throw Object.assign(new Error(error || '同步失败，服务返回 ' + response.status), {status: response.status});
+      throw Object.assign(new Error(error || '同步失败，服务返回 ' + response.status),
+        {status: response.status, retryAfterSec: retryAfterSec(response)});
     }
     return response.json();
   };

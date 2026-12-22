@@ -9,6 +9,10 @@ import type { User } from "../auth.ts";
 import { store, workspaceId } from "../store.ts";
 import { callChatAiJson, chatOpenAIConfig } from "./ai-http.ts";
 import { accountOwner, accountTransaction } from "./store.ts";
+import { perMinute } from "../http/guards.ts";
+
+const limitAuto = perMinute(120, "自动翻译次数过多，请稍后再试");
+const limitInteractive = perMinute(120, "翻译次数过多，请稍后再试");
 
 type Context = { direction: string; text: string }[];
 type Translation = { translatedText: string; sourceLang: string; backTranslation?: string };
@@ -132,13 +136,14 @@ function sharedTranslation(key: string, cacheable: boolean, force: boolean, sign
 }
 
 async function translate(userId: string, text: string, targetLang: string, context: Context, back: boolean,
-  { tone = "standard", signal, force = false, messageId }: {
-    tone?: ChatTranslateTone; signal?: AbortSignal; force?: boolean; messageId?: string;
+  { tone = "standard", signal, force = false, messageId, trigger }: {
+    tone?: ChatTranslateTone; signal?: AbortSignal; force?: boolean; messageId?: string; trigger?: "auto" | "manual";
   }): Promise<ChatTranslateResponse> {
   const [terms, config] = await Promise.all([glossary(text, targetLang), chatOpenAIConfig()]);
   async function run(signal?: AbortSignal): Promise<ChatTranslateResponse> {
     const fields = ["translatedText", "sourceLang"];
     if (back) fields.push("backTranslation");
+    (messageId && !force && trigger === "auto" ? limitAuto : limitInteractive)(userId);
     const { provider, data, latencyMs } = await callChatAiJson<Translation>({
       userId,
       systemPrompt: instructions + toneInstructions[tone] + (back ? "另将译文回译成简洁中文，放入 backTranslation 供核对。" : ""),
@@ -231,13 +236,13 @@ function savedTranslation(row: MessageRow, targetLang: string): ChatTranslateRes
 }
 
 export async function translateMessage(user: User,
-  { messageId: id, targetLang = "zh", force }: ChatTranslateInboundRequest, signal?: AbortSignal): Promise<ChatTranslateResponse> {
+  { messageId: id, targetLang = "zh", force, trigger }: ChatTranslateInboundRequest, signal?: AbortSignal): Promise<ChatTranslateResponse> {
   const row = await message(user, id);
   if (!hasText(row.body_text)) throw new ApiError(400, "这条消息没有可翻译的文字");
   const saved = !force && savedTranslation(row, targetLang);
   if (saved) return saved;
   checkLength(row.body_text);
-  const result = await translate(user.id, row.body_text, targetLang, [], false, { messageId: id, force, signal });
+  const result = await translate(user.id, row.body_text, targetLang, [], false, { messageId: id, force, trigger, signal });
   return accountTransaction(row.wa_account_id, async c => {
     // Wait for any sync or reassignment before reading the latest body.
     await checkAccount(user, row.wa_account_id, c);

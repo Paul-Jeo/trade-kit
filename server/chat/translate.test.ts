@@ -155,7 +155,7 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       assert.equal((await post("chat/translate", a, draft, { "content-type": "text/plain" })).status, 415);
       await translate(b, message, 404);
       await translate(b, { ...draft, threadId }, 404);
-      for (const bad of [null, {}, { ...message, force: "false" }, { ...message, messageId: "x" },
+      for (const bad of [null, {}, { ...message, trigger: "invalid" }, { ...message, force: "false" }, { ...message, messageId: "x" },
         { ...message, messageId: rows[0].id }, { ...message, messageId: rows[1].id }, { ...draft, threadId: 7 },
         { ...draft, includeBackTranslation: 1 }, { ...draft, text: " " }, { ...draft, text: "汉".repeat(4001) },
         { ...draft, targetLang: "constructor" }, { ...draft, force: true }, { ...message, tone: "formal" }]) await translate(a, bad, 400);
@@ -334,9 +334,18 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
     }
 
     await t.test("120 translations per user per minute stay independent of the document budget and ownership changes", async () => {
-      const priorAdminRequests = 1;
-      for (let i = priorAdminRequests; i < 120; i++) await translate(admin, message);
-      await translate(admin, message, 429);
+      answer = { translatedText: "请报个价", sourceLang: "en", backTranslation: "" };
+      for (let i = 0; i < 125; i++) assert.equal((await translate(admin, message)).cached, true);
+      // One earlier admin force request used the interactive pool.
+      for (let i = 1; i < 120; i++) await translate(admin, { ...message, force: true, trigger: "auto" });
+      const limited = await post("chat/translate", admin, { ...message, force: true });
+      assert.equal(limited.status, 429);
+      const retry = Number(limited.headers.get("Retry-After"));
+      assert.ok(retry > 0 && retry <= 60);
+      await translate(admin, draft, 429);
+      assert.equal((await translate(admin, { ...message, trigger: "manual" })).cached, true);
+      assert.equal((await translate(admin, { ...message, targetLang: "vi", trigger: "auto" })).cached, false);
+      await translate(admin, { ...message, trigger: "auto" });
       assert.equal((await translate(a, message)).cached, true);
       answer = { translatedText: "请重新报价", sourceLang: "en", backTranslation: "" };
       onCall = async () => { await request(approval, admin, { status: "active", memberId: bId }); };

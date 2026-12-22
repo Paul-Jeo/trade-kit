@@ -2,6 +2,7 @@ import {createContext, useCallback, useContext, useEffect, useMemo, useRef, useS
 import type {CrmActionReceipt} from '../crm-domain';
 import {useSession} from './Accounts';
 import {BOTS_INVALIDATE_EVENT, dispatchBotsInvalidate} from './bots-client';
+import {subscribeWorkspaceMutations} from './mutation-events';
 import {
   CrmRequestError, executeCrmActions, fetchCrmSnapshot, runCrmMigration,
   type CrmClientActionRequest, type CrmMigrationResult, type CrmSnapshot,
@@ -58,6 +59,7 @@ export function CrmProvider({children, ready}: {children: ReactNode; ready: bool
   const [eventsRevision, setEventsRevision] = useState(0);
   const [activeConsumers, setActiveConsumers] = useState(0);
   const [activationSeq, setActivationSeq] = useState(0);
+  const [mutationSeq, setMutationSeq] = useState(0);
 
   const controllersRef = useRef(new Set<AbortController>());
   const snapshotAbortRef = useRef<AbortController | null>(null);
@@ -160,7 +162,7 @@ export function CrmProvider({children, ready}: {children: ReactNode; ready: bool
     needsRevalidateRef.current = false;
     lastFetchedKeyRef.current = key;
     void refresh();
-  }, [ready, clientMode, activeConsumers, activationSeq, user.id, syncSig, workspaceSettled, snapshot, refresh]);
+  }, [ready, clientMode, activeConsumers, activationSeq, mutationSeq, user.id, syncSig, workspaceSettled, snapshot, refresh]);
 
   const activate = useCallback(() => {
     const wasZero = consumersCountRef.current === 0;
@@ -175,6 +177,18 @@ export function CrmProvider({children, ready}: {children: ReactNode; ready: bool
       setActiveConsumers(consumersCountRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (clientMode) return;
+    return subscribeWorkspaceMutations(
+      () => {
+        if (clientMode || isClientModeActive()) return;
+        needsRevalidateRef.current = true;
+        setMutationSeq(s => s + 1);
+      },
+      {scopes: ['crm']},
+    );
+  }, [clientMode]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;

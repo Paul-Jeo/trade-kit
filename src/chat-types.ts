@@ -221,6 +221,7 @@ export type ChatTranslateInboundRequest = {
   messageId: string;
   targetLang?: string;
   force?: boolean;
+  trigger?: "auto" | "manual";
 };
 
 export type ChatTranslateOutboundRequest = {

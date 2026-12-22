@@ -13,7 +13,6 @@ import * as chat from "./store.ts";
 import { adoptSuggestion, customerContext, quickCustomer, suggest } from "./suggest.ts";
 import { translateDraft, translateMessage } from "./translate.ts";
 
-const limitTranslation = perMinute(120, "翻译次数过多，请一分钟后再试");
 const limitSuggestions = perMinute(30, "生成建议次数过多，请一分钟后再试");
 
 function invalid(): never {
@@ -101,12 +100,14 @@ function translation(data: Record<string, unknown>) {
   if (typeof targetLang !== "string" || !Object.hasOwn(CHAT_TARGET_LANGUAGES, targetLang)) {
     throw new ApiError(400, "请选择支持的目标语言");
   }
+  const { trigger } = data;
+  if (trigger !== undefined && trigger !== "manual" && trigger !== "auto") invalid();
   if (mode === "message") {
-    if (Object.keys(data).some(key => !["mode", "messageId", "targetLang", "force"].includes(key))) invalid();
-    return { mode, messageId: uuid(data.messageId), targetLang, force: flag(data.force) } as const;
+    if (Object.keys(data).some(key => !["mode", "messageId", "targetLang", "force", "trigger"].includes(key))) invalid();
+    return { mode, trigger, messageId: uuid(data.messageId), targetLang, force: flag(data.force) } as const;
   }
   if (mode !== "draft" || Object.keys(data).some(key =>
-    !["mode", "text", "targetLang", "threadId", "includeBackTranslation", "tone"].includes(key))) invalid();
+    !["mode", "text", "targetLang", "threadId", "includeBackTranslation", "tone", "trigger"].includes(key))) invalid();
   if (data.tone !== undefined && !isTone(data.tone)) invalid();
   if (targetLang === "zh") throw new ApiError(400, "请选择要翻译成的外语");
   return { mode, text: text(data.text, 48 * 1024), targetLang, tone: data.tone,
@@ -257,7 +258,6 @@ export const chatApi = defineApi("chat-api", () => async (req, res, next) => {
     }
     if (method === "POST" && path === "/translate") {
       const input = translation(await json(req, 48 * 1024, "一次最多翻译 4000 个字"));
-      limitTranslation(user.id);
       const abort = requestAbort(req, res);
       try {
         return reply(200, input.mode === "message" ? await translateMessage(user, input, abort.signal)
@@ -322,7 +322,14 @@ export const chatApi = defineApi("chat-api", () => async (req, res, next) => {
   } catch (error) {
     if (res.destroyed) return;
     if (res.headersSent) return res.destroy();
-    if (error instanceof ApiError) return reply(error.status, { error: error.message });
+    if (error instanceof ApiError) {
+      if (error.status === 429) {
+        const retryAfterSec = "retryAfterSec" in error ? error.retryAfterSec : 60;
+        res.setHeader("Retry-After", String(retryAfterSec));
+        return reply(429, { error: error.message, retryAfterSec });
+      }
+      return reply(error.status, { error: error.message });
+    }
     return reply(503, { error: "聊天服务暂不可用，请稍后重试" });
   }
 });

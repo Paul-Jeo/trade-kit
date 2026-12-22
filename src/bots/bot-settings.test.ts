@@ -14,6 +14,29 @@ import {
   type BotSmokeTestResult,
 } from '../bot-desktop-bridge.ts';
 import {
+  BOT_CORE_MODULE_KEYS,
+  FULL_ACCESS_BOT_CORE_GRANTS,
+  botCoreGrantsExpand,
+  isLegacyCoreGrantsRecord,
+  normalizeBotCoreGrants,
+  validateBotCoreGrants,
+} from '../bot-grants.ts';
+import {
+  BOT_CORE_MODULE_META,
+  buildFullAccessUpgrade,
+  createBotSettingsDraft,
+  describeCoreGrantsDelta,
+  describeProviderMcpSupport,
+  isFullAccessCoreGrants,
+  providerSupportsHostMcp,
+  reconcileBotSettingsDraft,
+  setCoreGrantsAccountIds,
+  setCoreGrantsAllowAllAccounts,
+  setCoreGrantsAllowAllCompanies,
+  setCoreGrantsCompanyIds,
+} from './bots-layout.ts';
+import {readableError} from '../shared/ui-errors.ts';
+import {
   DEFAULT_PROVIDER_MODELS,
   estimateChatContextUsage,
   findProviderModel,
@@ -876,5 +899,231 @@ test('bot-desktop-client forwards saveGrantsWithDevice and saveTakeoverWithDevic
   const t = await client.saveTakeoverWithDevice({accountId: 'acc-1', expectedVersion: 1, takeoverMode: 'draft_only', takeoverBotId: 'b1'});
   assert.equal(t.ok, true);
   assert.deepEqual(calls, ['grants:b1:1', 'takeover:acc-1:draft_only']);
+  client.dispose();
+});
+
+test('W4: 10-module full-access grants, allowAll* mutual exclusion, and legacy 5-module non-escalation hold', () => {
+  assert.equal(BOT_CORE_MODULE_KEYS.length, 10);
+  assert.deepEqual(
+    BOT_CORE_MODULE_META.map(m => m.key),
+    [...BOT_CORE_MODULE_KEYS],
+  );
+
+  // Explicit full-access upgrade sets full-access + V2 10 modules + direct + allowAll* + empty ID lists
+  const upgrade = buildFullAccessUpgrade();
+  assert.equal(upgrade.permissionMode, 'full-access');
+  assert.equal(upgrade.coreGrants.schemaVersion, 2);
+  assert.equal(upgrade.coreGrants.enabled, true);
+  assert.equal(upgrade.coreGrants.writeMode, 'direct');
+  assert.equal(upgrade.coreGrants.allowAllAccounts, true);
+  assert.deepEqual(upgrade.coreGrants.accountIds, []);
+  assert.equal(upgrade.coreGrants.allowAllCompanies, true);
+  assert.deepEqual(upgrade.coreGrants.companyIds, []);
+  assert.equal(upgrade.coreGrants.allowAllCustomers, true);
+  assert.equal(upgrade.coreGrants.allowProposals, true);
+  assert.equal(isFullAccessCoreGrants(upgrade.coreGrants, upgrade.permissionMode), true);
+  assert.equal(validateBotCoreGrants(upgrade.coreGrants).ok, true);
+  assert.deepEqual(upgrade.coreGrants, FULL_ACCESS_BOT_CORE_GRANTS);
+
+  // Mutually exclusive allowAllAccounts / accountIds and allowAllCompanies / companyIds
+  const accId = '11111111-1111-4111-8111-111111111111';
+  const withSpecific = setCoreGrantsCompanyIds(
+    setCoreGrantsAccountIds(upgrade.coreGrants, [accId, accId]),
+    ['co-1', 'co-2', 'co-1'],
+  );
+  assert.equal(withSpecific.allowAllAccounts, false);
+  assert.deepEqual(withSpecific.accountIds, [accId]);
+  assert.equal(withSpecific.allowAllCompanies, false);
+  assert.deepEqual(withSpecific.companyIds, ['co-1', 'co-2']);
+  assert.equal(validateBotCoreGrants(withSpecific).ok, true);
+
+  const backToAll = setCoreGrantsAllowAllCompanies(
+    setCoreGrantsAllowAllAccounts(withSpecific, true),
+    true,
+  );
+  assert.equal(backToAll.allowAllAccounts, true);
+  assert.deepEqual(backToAll.accountIds, []);
+  assert.equal(backToAll.allowAllCompanies, true);
+  assert.deepEqual(backToAll.companyIds, []);
+  assert.equal(validateBotCoreGrants(backToAll).ok, true);
+
+  // Contradictory allowAll* + non-empty IDs is strictly rejected by validator
+  const contradictory = {...upgrade.coreGrants, allowAllAccounts: true, accountIds: [accId]};
+  assert.equal(validateBotCoreGrants(contradictory).ok, false);
+
+  // Legacy 5-module record normalizes WITHOUT silently escalating new 5 modules, writeMode, or allowAll*
+  const legacyRaw = {
+    enabled: true,
+    modules: {chat: true, crm: true, orders: true, products: false, kb: true},
+    accountIds: [accId],
+    companyIds: ['co-1'],
+    allowAllCustomers: false,
+    allowProposals: true,
+  };
+  assert.equal(isLegacyCoreGrantsRecord(legacyRaw), true);
+  const normalizedLegacy = normalizeBotCoreGrants(legacyRaw);
+  assert.equal(normalizedLegacy.schemaVersion, 2);
+  assert.equal(normalizedLegacy.writeMode, 'propose');
+  assert.equal(normalizedLegacy.allowAllAccounts, false);
+  assert.equal(normalizedLegacy.allowAllCompanies, false);
+  assert.equal(normalizedLegacy.modules.overview, false);
+  assert.equal(normalizedLegacy.modules.glossary, false);
+  assert.equal(normalizedLegacy.modules.companies, false);
+  assert.equal(normalizedLegacy.modules.templates, false);
+  assert.equal(normalizedLegacy.modules.settings, false);
+  assert.equal(normalizedLegacy.modules.chat, true);
+  assert.equal(normalizedLegacy.modules.products, false);
+  assert.equal(botCoreGrantsExpand(legacyRaw, normalizedLegacy), false);
+  assert.equal(botCoreGrantsExpand(legacyRaw, upgrade.coreGrants), true);
+
+  // Delta description surfaces real incremental changes
+  const delta = describeCoreGrantsDelta(legacyRaw, upgrade.coreGrants);
+  assert.ok(delta.some(line => line.includes('直接编辑写入')));
+  assert.ok(delta.some(line => line.includes('生意概览')));
+  assert.ok(delta.some(line => line.includes('全部账号自动包含')));
+  assert.ok(delta.some(line => line.includes('全部公司自动包含')));
+
+  // Dirty settings draft is NEVER silently overwritten on remote reload
+  const draftState = createBotSettingsDraft('bot-1', normalizedLegacy);
+  const editedState = {
+    ...draftState,
+    draft: {...draftState.draft, writeMode: 'direct' as const},
+  };
+  const remoteSnapshot = {...normalizedLegacy, allowAllCustomers: true};
+  const reconciledDirty = reconcileBotSettingsDraft(editedState, 'bot-1', remoteSnapshot);
+  assert.equal(reconciledDirty.draft.writeMode, 'direct');
+  assert.equal(reconciledDirty.draft.allowAllCustomers, false);
+  assert.equal(reconciledDirty.remoteUpdated, true);
+
+  // Clean draft adopts remote update silently
+  const reconciledClean = reconcileBotSettingsDraft(draftState, 'bot-1', remoteSnapshot);
+  assert.equal(reconciledClean.draft.allowAllCustomers, true);
+  assert.equal(reconciledClean.remoteUpdated, false);
+
+  // Provider capability distinguishes Kimi CLI vs Kimi API key account
+  assert.equal(providerSupportsHostMcp('kimi', 'managed_cli'), true);
+  assert.equal(providerSupportsHostMcp('kimi', 'api_key'), false);
+  assert.equal(describeProviderMcpSupport('kimi', 'api_key').coreMcpLabel, 'API 工具循环');
+  assert.ok(describeProviderMcpSupport('kimi', 'api_key').unavailableReason?.includes('Kimi CLI'));
+});
+
+test('W4: BotSettingsView & McpServersSettings wire 10 modules, full-access button, dirty notice, and drop misleading exclusion copy', () => {
+  const settingsSource = readFileSync(join(process.cwd(), 'src/bots/BotSettingsView.tsx'), 'utf8');
+  assert.ok(settingsSource.includes('一键全开所有权限'));
+  assert.ok(settingsSource.includes('配置已更新，保留你的草稿'));
+  assert.ok(settingsSource.includes('BOT_CORE_MODULE_META'));
+  assert.ok(settingsSource.includes('validateBotCoreGrants'));
+  assert.ok(settingsSource.includes('直接编辑写入'));
+  assert.ok(settingsSource.includes('提案审批模式'));
+  assert.ok(settingsSource.includes('全部自动包含'));
+  assert.equal(
+    settingsSource.includes('系统会在中台分析轮次自动隔离外部写命令与浏览器登录态'),
+    false,
+    'Old misleading mutual-exclusion warning must be removed',
+  );
+  assert.equal(
+    settingsSource.includes('仅在非中台、本机完全访问会话下可用'),
+    false,
+    'Old non-core-only skill restriction wording must be removed',
+  );
+
+  const mcpSource = readFileSync(join(process.cwd(), 'src/bots/McpServersSettings.tsx'), 'utf8');
+  assert.ok(mcpSource.includes('VELA_CORE_WRITE_TOOLS'));
+  assert.ok(mcpSource.includes('项直接写入'));
+  assert.equal(
+    mcpSource.includes('所有写变更均进入「需要你」由人工确认后落库'),
+    false,
+    'Old readonly+propose-only copy in McpServersSettings must be updated',
+  );
+});
+
+test('W4: readableError strips Electron IPC wrappers, maps busy/cancelled, and hides mixed English diagnostics', () => {
+  const fallback = '操作未完成，请稍后重试。';
+  assert.equal(
+    readableError("Error invoking remote method 'bot:start-chat-turn': Error: 本机正在运行，请稍后重试", fallback),
+    '上一条还在处理，请稍候再试。',
+  );
+  assert.equal(
+    readableError("Error invoking remote method 'bot:start-chat-turn': Error: busy", fallback),
+    '上一条还在处理，请稍候再试。',
+  );
+  assert.equal(
+    readableError("Error invoking remote method 'bot:start-chat-turn': Error: 请输入要发送的消息", fallback),
+    '请输入要发送的消息',
+  );
+  assert.equal(
+    readableError("Error invoking remote method 'bot:run': Error: cancelled", fallback),
+    '已停止当前操作。',
+  );
+  assert.equal(
+    readableError('执行异常：Cannot read properties of undefined', fallback),
+    fallback,
+  );
+  assert.equal(
+    readableError('启动失败：spawn codex ENOENT', fallback),
+    fallback,
+  );
+  assert.equal(
+    readableError('翻译请求已取消'),
+    '翻译已取消，中文报价已保留。请重新生成译文。',
+  );
+});
+
+test('W4: bot-desktop-client normalizes startBotChatTurn rejections and structured failures with code & receipts', async () => {
+  const {bridge} = createFakeBridge(makeReadyStatus());
+  let mode: 'reject_busy' | 'ok_receipts' | 'fail_cancelled' | 'reject_ipc_raw' = 'reject_busy';
+  bridge.startBotChatTurn = async input => {
+    if (mode === 'reject_busy') {
+      throw new Error("Error invoking remote method 'bot:start-chat-turn': Error: 本机正在运行，请稍后重试");
+    }
+    if (mode === 'fail_cancelled') {
+      return {
+        ok: false,
+        runId: 'run-c1',
+        chatId: input.chatId,
+        codexThreadId: null,
+        text: '',
+        code: 'cancelled',
+        error: '已停止生成',
+      };
+    }
+    if (mode === 'reject_ipc_raw') {
+      throw new Error("Error invoking remote method 'bot:start-chat-turn': TypeError: cannot read property of null");
+    }
+    return {
+      ok: true,
+      runId: 'run-ok',
+      chatId: input.chatId,
+      codexThreadId: 'th-1',
+      text: '已更新客户资料',
+      receipts: [{opId: 'op-1', tool: 'vela_crm_update_customer', status: 'committed'}],
+      error: '',
+    };
+  };
+  const win = new MockWindow(bridge);
+  const client = createBotDesktopClient({getWindow: () => win});
+
+  const busyRes = await client.startBotChatTurn({chatId: 'c1', botName: 'B', prompt: 'hi'});
+  assert.equal(busyRes.ok, false);
+  assert.equal(busyRes.code, 'busy');
+  assert.equal(busyRes.error, '上一条还在处理，消息已保留');
+
+  mode = 'fail_cancelled';
+  const cancelRes = await client.startBotChatTurn({chatId: 'c1', botName: 'B', prompt: 'hi'});
+  assert.equal(cancelRes.ok, false);
+  assert.equal(cancelRes.code, 'cancelled');
+  assert.equal(cancelRes.error, '已停止生成。');
+
+  mode = 'reject_ipc_raw';
+  const rawErrRes = await client.startBotChatTurn({chatId: 'c1', botName: 'B', prompt: 'hi'});
+  assert.equal(rawErrRes.ok, false);
+  assert.equal(rawErrRes.code, 'error');
+  assert.equal(rawErrRes.error.includes('Error invoking remote method'), false);
+
+  mode = 'ok_receipts';
+  const okRes = await client.startBotChatTurn({chatId: 'c1', botName: 'B', prompt: 'hi'});
+  assert.equal(okRes.ok, true);
+  assert.deepEqual(okRes.receipts, [{opId: 'op-1', tool: 'vela_crm_update_customer', status: 'committed'}]);
+
   client.dispose();
 });

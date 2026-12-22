@@ -2,17 +2,48 @@
  * Shared contract for Vela's built-in `vela-core` middle-platform MCP & API Tool Loop.
  * Zero runtime dependencies: imported by server, desktop main/stdio shim, and frontend.
  */
+import type { BotCoreModuleKey } from './bot-grants.ts';
 
 export const VELA_CORE_SERVER_NAME = 'vela-core' as const;
-export const VELA_CORE_MAX_ARGS_BYTES = 8_192;
+export const VELA_CORE_MAX_ARGS_BYTES = 16_384;
+export const VELA_CORE_MAX_WRITE_ARGS_BYTES = 131_072;
 export const VELA_CORE_MAX_PROPOSE_BYTES = 16_384;
-export const VELA_CORE_MAX_RESULT_BYTES = 24_000;
-export const VELA_CORE_MAX_ENVELOPE_BYTES = 32_000;
-export const VELA_CORE_MAX_TURN_BYTES = 96_000;
-export const VELA_CORE_MAX_TURN_CALLS = 12;
-export const VELA_CORE_MAX_API_ROUNDS = 8;
+export const VELA_CORE_MAX_RESULT_BYTES = 65_536;
+export const VELA_CORE_MAX_ENVELOPE_BYTES = 80_000;
+export const VELA_CORE_MAX_TURN_BYTES = 512_000;
+export const VELA_CORE_MAX_TURN_CALLS = 64;
+export const VELA_CORE_MAX_API_ROUNDS = 24;
+export const VELA_CORE_MAX_FRAME_BYTES = 327_680;
+export const VELA_CORE_HTTP_TIMEOUT_MS = 20_000;
+
+export type VelaCoreMutationScope =
+  | 'workspace'
+  | 'crm'
+  | 'kb'
+  | 'chat'
+  | 'bots'
+  | 'settings'
+  | 'exports'
+  | 'shares';
+
+export interface VelaCoreToolReceipt {
+  opId: string;
+  tool: string;
+  status: 'preview' | 'proposed' | 'committed' | 'queued' | 'failed' | 'unknown';
+  created?: number;
+  updated?: number;
+  unchanged?: number;
+  ids?: string[];
+  conflicts?: { row?: number; id?: string; reason: string; currentVersion?: number }[];
+  retryable?: boolean;
+  mutatedScopes?: VelaCoreMutationScope[];
+  workspaceRevision?: number;
+  versions?: Record<string, number>;
+  message?: string;
+}
 
 export const VELA_CORE_READ_TOOLS = [
+  'vela_overview_get',
   'vela_chat_list_accounts',
   'vela_chat_list_threads',
   'vela_chat_get_messages',
@@ -21,11 +52,60 @@ export const VELA_CORE_READ_TOOLS = [
   'vela_crm_get_customer',
   'vela_crm_timeline',
   'vela_crm_analytics',
+  'vela_crm_list_tags',
   'vela_orders_list',
+  'vela_order_get',
   'vela_order_document',
   'vela_products_search',
+  'vela_products_list',
+  'vela_product_get',
   'vela_glossary_search',
+  'vela_glossary_list',
+  'vela_companies_list',
+  'vela_company_get',
+  'vela_templates_list',
+  'vela_template_get',
   'vela_kb_search',
+  'vela_kb_workspace',
+  'vela_kb_export',
+  'vela_bot_get_self',
+  'vela_settings_get',
+] as const;
+
+export const VELA_CORE_WRITE_TOOLS = [
+  'vela_crm_upsert_customers',
+  'vela_crm_update_customer',
+  'vela_crm_manage_opportunity',
+  'vela_crm_record_event',
+  'vela_crm_manage_tags',
+  'vela_order_create',
+  'vela_order_update',
+  'vela_order_delete',
+  'vela_order_export_pdf',
+  'vela_products_upsert',
+  'vela_products_delete',
+  'vela_glossary_upsert',
+  'vela_glossary_delete',
+  'vela_company_upsert',
+  'vela_company_disable',
+  'vela_template_create',
+  'vela_template_update',
+  'vela_template_publish',
+  'vela_template_disable',
+  'vela_kb_entry_upsert',
+  'vela_kb_entry_delete',
+  'vela_kb_quote_rows_upsert',
+  'vela_kb_quote_row_delete',
+  'vela_kb_company_config_update',
+  'vela_kb_assets_upsert',
+  'vela_kb_import_preview',
+  'vela_kb_import_apply',
+  'vela_chat_bind_customer',
+  'vela_chat_mark_handled',
+  'vela_bot_update_memory',
+  'vela_bot_update_soul',
+  'vela_settings_update_translation',
+  'vela_share_create',
 ] as const;
 
 export const VELA_CORE_PROPOSE_TOOLS = [
@@ -37,17 +117,20 @@ export const VELA_CORE_PROPOSE_TOOLS = [
 
 export const VELA_CORE_TOOL_NAMES = [
   ...VELA_CORE_READ_TOOLS,
+  ...VELA_CORE_WRITE_TOOLS,
   ...VELA_CORE_PROPOSE_TOOLS,
 ] as const;
 
 export type VelaCoreReadToolName = (typeof VELA_CORE_READ_TOOLS)[number];
+export type VelaCoreWriteToolName = (typeof VELA_CORE_WRITE_TOOLS)[number];
 export type VelaCoreProposeToolName = (typeof VELA_CORE_PROPOSE_TOOLS)[number];
 export type VelaCoreToolName = (typeof VELA_CORE_TOOL_NAMES)[number];
 
 export interface VelaCoreToolDefinition {
   name: VelaCoreToolName;
-  module: 'chat' | 'crm' | 'orders' | 'products' | 'kb' | 'decisions';
-  access: 'read' | 'propose';
+  module: BotCoreModuleKey | 'decisions';
+  access: 'read' | 'propose' | 'write';
+  requiresAdmin?: boolean;
   label: string;
   description: string;
   inputSchema: Record<string, unknown>;
@@ -58,22 +141,119 @@ const ID_PROP = { type: 'string', minLength: 1, maxLength: 128 };
 const QUERY_PROP = { type: 'string', minLength: 1, maxLength: 128 };
 const CURSOR_PROP = { type: 'string', minLength: 1, maxLength: 512 };
 const ISO_DATE_PROP = { type: 'string', minLength: 10, maxLength: 40 };
-const LIMIT_PROP = { type: 'integer', minimum: 1, maximum: 20, default: 10 };
+const DAY_PROP = { type: 'string', minLength: 10, maxLength: 10, pattern: '^\\d{4}-\\d{2}-\\d{2}$' };
+const DECIMAL_PROP = { type: 'string', minLength: 1, maxLength: 32, pattern: '^-?\\d+(?:\\.\\d{1,6})?$' };
+const LIMIT_PROP = { type: 'integer', minimum: 1, maximum: 50, default: 20 };
+const SHORT_TEXT_PROP = { type: 'string', minLength: 0, maxLength: 400 };
+const NAME_PROP = { type: 'string', minLength: 1, maxLength: 200 };
+const LONG_TEXT_PROP = { type: 'string', minLength: 0, maxLength: 12000 };
 const EVIDENCE_REFS_PROP = {
   type: 'array',
   minItems: 1,
   maxItems: 5,
   items: { type: 'string', minLength: 2, maxLength: 40 },
 };
+const STRING_LIST_PROP = {
+  type: 'array',
+  minItems: 0,
+  maxItems: 50,
+  items: { type: 'string', minLength: 1, maxLength: 128 },
+};
+const DOC_TYPE_ENUM = ['quotation', 'proforma', 'contract', 'commercial', 'packing'] as const;
+const LANG_ENUM = ['zh', 'vi', 'en', 'es', 'de', 'fr'] as const;
+
+const ORDER_ITEM_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['name'],
+  properties: {
+    id: ID_PROP,
+    libraryId: ID_PROP,
+    name: NAME_PROP,
+    model: { type: 'string', maxLength: 160 },
+    spec: { type: 'string', maxLength: 600 },
+    quantity: DECIMAL_PROP,
+    unit: { type: 'string', maxLength: 40 },
+    price: DECIMAL_PROP,
+    hsCode: { type: 'string', maxLength: 40 },
+    quoteOnly: { type: 'boolean' },
+  },
+};
+
+const CRM_UPSERT_ITEM_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    rowKey: ID_PROP,
+    customerId: ID_PROP,
+    expectedVersion: { type: 'integer', minimum: 0, maximum: 2147483647 },
+    expectedProfileVersion: { type: 'integer', minimum: 0, maximum: 2147483647 },
+    name: NAME_PROP,
+    contact: { type: 'string', maxLength: 160 },
+    phone: { type: 'string', maxLength: 80 },
+    email: { type: 'string', maxLength: 160 },
+    address: { type: 'string', maxLength: 400 },
+    registration: { type: 'string', maxLength: 120 },
+    currency: { type: 'string', maxLength: 12 },
+    language: { type: 'string', maxLength: 12 },
+    note: { type: 'string', maxLength: 1200 },
+    disabled: { type: 'boolean' },
+    tier: { type: 'string', enum: ['A', 'B', 'C', 'none'] },
+    archived: { type: 'boolean' },
+    owner: { type: 'string', maxLength: 160 },
+    cityPort: { type: 'string', maxLength: 200 },
+    cycle: { type: 'string', maxLength: 200 },
+    needs: { type: 'string', maxLength: 600 },
+    latestSummary: { type: 'string', maxLength: 800 },
+    nextAction: { type: 'string', maxLength: 400 },
+    nextFollowup: DAY_PROP,
+    stage: { type: 'string', enum: ['S1', 'S2', 'S3', 'S4', 'S5'] },
+    opportunityTitle: { type: 'string', maxLength: 160 },
+    tagIds: STRING_LIST_PROP,
+    clearFields: {
+      type: 'array',
+      minItems: 0,
+      maxItems: 20,
+      items: { type: 'string', minLength: 1, maxLength: 40 },
+    },
+  },
+};
 
 export const VELA_CORE_TOOL_DEFINITIONS: readonly VelaCoreToolDefinition[] = [
+  // ---- overview ----
+  {
+    name: 'vela_overview_get',
+    module: 'overview',
+    access: 'read',
+    label: '查看生意概览',
+    description: '按与页面相同的口径返回指定公司的订单金额统计、阶段分布、待处理订单，以及有权限的 CRM 客户/商机指标与 Bot 待办数。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['companyId'],
+      properties: {
+        companyId: ID_PROP,
+        asOf: DAY_PROP,
+        timeZone: { type: 'string', minLength: 1, maxLength: 80 },
+      },
+    },
+  },
+
+  // ---- chat ----
   {
     name: 'vela_chat_list_accounts',
     module: 'chat',
     access: 'read',
     label: '查看聊天账号',
-    description: '列出当前成员已授权给本 Bot 的 WhatsApp / Zalo / Meta 账号、平台与最近同步时间。',
-    inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+    description: '分页列出当前成员已授权给本 Bot 的 WhatsApp / Zalo / Meta 账号、平台与最近同步时间。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 50, default: 20 },
+        cursor: CURSOR_PROP,
+      },
+    },
   },
   {
     name: 'vela_chat_list_threads',
@@ -120,7 +300,7 @@ export const VELA_CORE_TOOL_DEFINITIONS: readonly VelaCoreToolDefinition[] = [
     module: 'chat',
     access: 'read',
     label: '查看超时未回提醒',
-    description: '查询指定已授权账号下已到期或待处理的 10 分钟未回复提醒单聊。',
+    description: '查询指定已授权账号下已到期或待处理的未回复提醒单聊。',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -132,6 +312,63 @@ export const VELA_CORE_TOOL_DEFINITIONS: readonly VelaCoreToolDefinition[] = [
       },
     },
   },
+  {
+    name: 'vela_chat_bind_customer',
+    module: 'chat',
+    access: 'write',
+    label: '绑定单聊到客户',
+    description: '将指定已授权单聊绑定（或改绑）到已有客户档案，按版本校验并记录变更回执。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId', 'threadId', 'customerId'],
+      properties: {
+        accountId: UUID_PROP,
+        threadId: UUID_PROP,
+        customerId: ID_PROP,
+        expectedBindingEpoch: { type: 'integer', minimum: 0, maximum: 2147483647 },
+      },
+    },
+  },
+  {
+    name: 'vela_chat_mark_handled',
+    module: 'chat',
+    access: 'write',
+    label: '标记单聊已处理',
+    description: '将已授权单聊或其未回复提醒标记为已处理，避免重复提醒。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId', 'threadId'],
+      properties: {
+        accountId: UUID_PROP,
+        threadId: UUID_PROP,
+        reminderId: UUID_PROP,
+        expectedActivityEpoch: { type: 'integer', minimum: 0, maximum: 2147483647 },
+      },
+    },
+  },
+  {
+    name: 'vela_reply_propose',
+    module: 'chat',
+    access: 'propose',
+    label: '生成待审核回复草稿',
+    description: '针对一条已到期的未回复提醒，写入带中文对照与证据引用的待确认回复草稿（绝不绕过人工直接发送）。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['reminderId', 'text', 'language'],
+      properties: {
+        reminderId: UUID_PROP,
+        text: { type: 'string', minLength: 1, maxLength: 800 },
+        language: { type: 'string', minLength: 2, maxLength: 12 },
+        zhReference: { type: 'string', maxLength: 800 },
+        evidence: EVIDENCE_REFS_PROP,
+      },
+    },
+  },
+
+  // ---- crm ----
   {
     name: 'vela_crm_list_customers',
     module: 'crm',
@@ -146,6 +383,7 @@ export const VELA_CORE_TOOL_DEFINITIONS: readonly VelaCoreToolDefinition[] = [
         stage: { type: 'string', enum: ['S1', 'S2', 'S3', 'S4', 'S5'] },
         tagId: ID_PROP,
         due: { type: 'boolean' },
+        includeArchived: { type: 'boolean', default: false },
         q: QUERY_PROP,
         limit: LIMIT_PROP,
         cursor: CURSOR_PROP,
@@ -157,7 +395,7 @@ export const VELA_CORE_TOOL_DEFINITIONS: readonly VelaCoreToolDefinition[] = [
     module: 'crm',
     access: 'read',
     label: '查看客户详情',
-    description: '获取单个客户的完整 CRM 画像、标签、当前商机、关联单聊与下次跟进计划。',
+    description: '获取单个客户的完整基础资料、CRM 画像、标签、商机列表、关联单聊与当前版本号。',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -200,89 +438,149 @@ export const VELA_CORE_TOOL_DEFINITIONS: readonly VelaCoreToolDefinition[] = [
     },
   },
   {
-    name: 'vela_orders_list',
-    module: 'orders',
+    name: 'vela_crm_list_tags',
+    module: 'crm',
     access: 'read',
-    label: '查询订单列表',
-    description: '按公司、客户或时间范围分页查询订单与各阶段汇总（报价/成交/发货）。',
+    label: '查看客户标签目录',
+    description: '分页列出 CRM 标签目录及各维度，便于建档或打标时复用已有标签 ID。',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        companyId: ID_PROP,
+        dimension: { type: 'string', enum: ['first_source', 'channel', 'volume', 'role', 'interest', 'concern', 'loss_reason', 'custom'] },
+        includeDisabled: { type: 'boolean', default: false },
+        limit: LIMIT_PROP,
+        cursor: CURSOR_PROP,
+      },
+    },
+  },
+  {
+    name: 'vela_crm_upsert_customers',
+    module: 'crm',
+    access: 'write',
+    label: '批量新建或更新客户',
+    description: '在同一事务内原子创建或更新 1–100 位客户（同步基础客户档案、CRM 画像、默认主商机与标签），支持 dryRun 预检与按客户 ID/唯一电话邮箱去重。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['items'],
+      properties: {
+        dryRun: { type: 'boolean', default: false },
+        batchId: ID_PROP,
+        baseRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+        items: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 100,
+          items: CRM_UPSERT_ITEM_SCHEMA,
+        },
+      },
+    },
+  },
+  {
+    name: 'vela_crm_update_customer',
+    module: 'crm',
+    access: 'write',
+    label: '更新客户档案与画像',
+    description: '直接更新单个客户的基础信息、分档、归档/恢复、负责人、需求画像与下次跟进计划。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['customerId'],
+      properties: {
         customerId: ID_PROP,
-        from: ISO_DATE_PROP,
-        to: ISO_DATE_PROP,
-        limit: LIMIT_PROP,
-        cursor: CURSOR_PROP,
+        baseRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+        expectedProfileVersion: { type: 'integer', minimum: 0, maximum: 2147483647 },
+        name: NAME_PROP,
+        contact: { type: 'string', maxLength: 160 },
+        phone: { type: 'string', maxLength: 80 },
+        email: { type: 'string', maxLength: 160 },
+        address: { type: 'string', maxLength: 400 },
+        note: { type: 'string', maxLength: 1200 },
+        disabled: { type: 'boolean' },
+        tier: { type: 'string', enum: ['A', 'B', 'C', 'none'] },
+        archived: { type: 'boolean' },
+        doNotContact: { type: 'boolean' },
+        owner: { type: 'string', maxLength: 160 },
+        cityPort: { type: 'string', maxLength: 200 },
+        cycle: { type: 'string', maxLength: 200 },
+        needs: { type: 'string', maxLength: 600 },
+        latestSummary: { type: 'string', maxLength: 800 },
+        nextAction: { type: 'string', maxLength: 400 },
+        nextFollowup: DAY_PROP,
       },
     },
   },
   {
-    name: 'vela_order_document',
-    module: 'orders',
-    access: 'read',
-    label: '查看订单单据口径',
-    description: '按单据类型（quotation/proforma/contract/commercial/packing）通过服务端统一 documentView 与 totals 获取订单明细与准确金额。',
+    name: 'vela_crm_manage_opportunity',
+    module: 'crm',
+    access: 'write',
+    label: '管理客户商机',
+    description: '创建、更新阶段/状态、设为主商机或关联订单到客户商机（S1–S5，open/paused/won/lost）。',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
-      required: ['orderId', 'docType'],
+      required: ['action', 'customerId'],
       properties: {
+        action: { type: 'string', enum: ['create', 'update', 'set_primary', 'link_order'] },
+        customerId: ID_PROP,
+        opportunityId: ID_PROP,
+        expectedVersion: { type: 'integer', minimum: 0, maximum: 2147483647 },
+        title: { type: 'string', maxLength: 160 },
+        stage: { type: 'string', enum: ['S1', 'S2', 'S3', 'S4', 'S5'] },
+        status: { type: 'string', enum: ['open', 'paused', 'won', 'lost'] },
+        isPrimary: { type: 'boolean' },
+        nextAction: { type: 'string', maxLength: 400 },
+        nextFollowup: DAY_PROP,
+        pausedResumeDate: DAY_PROP,
+        lossReasonTagIds: STRING_LIST_PROP,
         orderId: ID_PROP,
-        docType: { type: 'string', enum: ['quotation', 'proforma', 'contract', 'commercial', 'packing'] },
       },
     },
   },
   {
-    name: 'vela_products_search',
-    module: 'products',
-    access: 'read',
-    label: '搜索产品库',
-    description: '按关键词或型号搜索产品库中的品名、SKU、规格、参考价与币种（只读）。',
+    name: 'vela_crm_record_event',
+    module: 'crm',
+    access: 'write',
+    label: '记录客户跟进事件',
+    description: '写入客户跟进或活动记录；非聊天来源使用 workspace_shared（不伪造消息证据），聊天总结须提供对应账号与证据。',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
-      required: ['q'],
+      required: ['customerId', 'kind', 'summary'],
       properties: {
-        q: QUERY_PROP,
-        limit: LIMIT_PROP,
-        cursor: CURSOR_PROP,
+        customerId: ID_PROP,
+        opportunityId: ID_PROP,
+        kind: { type: 'string', enum: ['followup', 'chat_summary', 'order_link'] },
+        visibility: { type: 'string', enum: ['workspace_shared', 'account_scoped'], default: 'workspace_shared' },
+        summary: { type: 'string', minLength: 1, maxLength: 400 },
+        detail: { type: 'string', maxLength: 2000 },
+        channel: { type: 'string', maxLength: 40 },
+        occurredAt: ISO_DATE_PROP,
+        evidence: EVIDENCE_REFS_PROP,
       },
     },
   },
   {
-    name: 'vela_glossary_search',
-    module: 'products',
-    access: 'read',
-    label: '搜索外贸术语库',
-    description: '检索已维护的行业术语和多语种固定译法（只读）。',
+    name: 'vela_crm_manage_tags',
+    module: 'crm',
+    access: 'write',
+    label: '管理客户标签',
+    description: '给客户添加或移除已有标签，或由管理员新建/停用标签定义。',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
-      required: ['q'],
+      required: ['action'],
       properties: {
-        q: QUERY_PROP,
-        limit: LIMIT_PROP,
-        cursor: CURSOR_PROP,
-      },
-    },
-  },
-  {
-    name: 'vela_kb_search',
-    module: 'kb',
-    access: 'read',
-    label: '检索外贸知识库',
-    description: '在指定公司已编译知识库中按类别（fact/rule/asset/price）检索合规业务事实、话术规则与允许发送的素材参考。',
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['companyId', 'q', 'kind'],
-      properties: {
-        companyId: ID_PROP,
-        q: QUERY_PROP,
-        kind: { type: 'string', enum: ['fact', 'rule', 'asset', 'price'] },
-        limit: { type: 'integer', minimum: 1, maximum: 5, default: 5 },
+        action: { type: 'string', enum: ['assign', 'remove', 'create_tag', 'disable_tag'] },
+        customerId: ID_PROP,
+        opportunityId: ID_PROP,
+        tagId: ID_PROP,
+        dimension: { type: 'string', enum: ['first_source', 'channel', 'volume', 'role', 'interest', 'concern', 'loss_reason', 'custom'] },
+        label: { type: 'string', maxLength: 60 },
+        tone: { type: 'string', enum: ['sky', 'indigo', 'amber', 'orange', 'rose', 'emerald', 'violet', 'teal', 'slate'] },
+        aliases: { type: 'array', minItems: 0, maxItems: 10, items: { type: 'string', minLength: 1, maxLength: 40 } },
+        disabled: { type: 'boolean' },
       },
     },
   },
@@ -315,7 +613,7 @@ export const VELA_CORE_TOOL_DEFINITIONS: readonly VelaCoreToolDefinition[] = [
               cityPort: { type: 'string', maxLength: 400 },
               cycle: { type: 'string', maxLength: 400 },
               nextAction: { type: 'string', maxLength: 400 },
-              nextFollowup: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+              nextFollowup: DAY_PROP,
               tagId: ID_PROP,
               opportunityId: ID_PROP,
               stage: { type: 'string', enum: ['S1', 'S2', 'S3', 'S4', 'S5'] },
@@ -326,22 +624,140 @@ export const VELA_CORE_TOOL_DEFINITIONS: readonly VelaCoreToolDefinition[] = [
       },
     },
   },
+
+  // ---- orders ----
   {
-    name: 'vela_reply_propose',
-    module: 'chat',
-    access: 'propose',
-    label: '生成待审核回复草稿',
-    description: '针对一条已到期的 10 分钟未回复提醒，写入带中文对照与证据引用的待确认回复草稿（绝不绕过人工直接发送）。',
+    name: 'vela_orders_list',
+    module: 'orders',
+    access: 'read',
+    label: '查询订单列表',
+    description: '按公司、客户或时间范围分页查询订单与各阶段汇总（报价/成交/发货）。',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
-      required: ['reminderId', 'text', 'language'],
       properties: {
-        reminderId: UUID_PROP,
-        text: { type: 'string', minLength: 1, maxLength: 800 },
-        language: { type: 'string', minLength: 2, maxLength: 12 },
-        zhReference: { type: 'string', maxLength: 800 },
-        evidence: EVIDENCE_REFS_PROP,
+        companyId: ID_PROP,
+        customerId: ID_PROP,
+        from: ISO_DATE_PROP,
+        to: ISO_DATE_PROP,
+        limit: LIMIT_PROP,
+        cursor: CURSOR_PROP,
+      },
+    },
+  },
+  {
+    name: 'vela_order_get',
+    module: 'orders',
+    access: 'read',
+    label: '查看订单详情',
+    description: '读取单个订单的完整字段、产品明细、贸易条款与当前 revision。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['orderId'],
+      properties: { orderId: ID_PROP },
+    },
+  },
+  {
+    name: 'vela_order_document',
+    module: 'orders',
+    access: 'read',
+    label: '查看订单单据口径',
+    description: '按单据类型（quotation/proforma/contract/commercial/packing）通过服务端统一 documentView 与 totals 获取订单明细与准确金额。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['orderId', 'docType'],
+      properties: {
+        orderId: ID_PROP,
+        docType: { type: 'string', enum: [...DOC_TYPE_ENUM] },
+      },
+    },
+  },
+  {
+    name: 'vela_order_create',
+    module: 'orders',
+    access: 'write',
+    label: '新建订单',
+    description: '基于指定公司与可选客户新建订单记录，自动沿用公司卖方快照与默认单据设置，走服务端统一校验。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['companyId'],
+      properties: {
+        companyId: ID_PROP,
+        customerId: ID_PROP,
+        customer: { type: 'string', maxLength: 200 },
+        currency: { type: 'string', maxLength: 12 },
+        date: DAY_PROP,
+        stage: { type: 'string', enum: ['quote', 'deal', 'shipping'] },
+        trade: { type: 'string', maxLength: 200 },
+        condition: { type: 'string', maxLength: 200 },
+        terms: { type: 'string', maxLength: 2000 },
+        freight: DECIMAL_PROP,
+        discount: DECIMAL_PROP,
+        items: { type: 'array', minItems: 0, maxItems: 100, items: ORDER_ITEM_SCHEMA },
+      },
+    },
+  },
+  {
+    name: 'vela_order_update',
+    module: 'orders',
+    access: 'write',
+    label: '更新订单',
+    description: '按 expectedRevision 更新订单基础信息、阶段、贸易条款、运费折扣或产品明细，防止覆盖并发修改。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['orderId', 'expectedRevision'],
+      properties: {
+        orderId: ID_PROP,
+        expectedRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+        customer: { type: 'string', maxLength: 200 },
+        currency: { type: 'string', maxLength: 12 },
+        date: DAY_PROP,
+        stage: { type: 'string', enum: ['quote', 'deal', 'shipping'] },
+        trade: { type: 'string', maxLength: 200 },
+        condition: { type: 'string', maxLength: 200 },
+        terms: { type: 'string', maxLength: 2000 },
+        freight: DECIMAL_PROP,
+        discount: DECIMAL_PROP,
+        items: { type: 'array', minItems: 0, maxItems: 100, items: ORDER_ITEM_SCHEMA },
+      },
+    },
+  },
+  {
+    name: 'vela_order_delete',
+    module: 'orders',
+    access: 'write',
+    label: '删除订单',
+    description: '按 expectedRevision 删除指定订单（支持 dryRun 先列出影响范围）。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['orderId', 'expectedRevision'],
+      properties: {
+        orderId: ID_PROP,
+        expectedRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+        dryRun: { type: 'boolean', default: false },
+      },
+    },
+  },
+  {
+    name: 'vela_order_export_pdf',
+    module: 'orders',
+    access: 'write',
+    label: '提交正式 PDF 导出任务',
+    description: '沿服务端正式 PDF 队列为指定订单创建导出任务，返回 jobId 与真实队列状态（queued 仅代表已受理）。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['orderId', 'docType'],
+      properties: {
+        orderId: ID_PROP,
+        docType: { type: 'string', enum: [...DOC_TYPE_ENUM] },
+        language: { type: 'string', enum: [...LANG_ENUM] },
+        download: { type: 'boolean', default: false },
       },
     },
   },
@@ -363,6 +779,742 @@ export const VELA_CORE_TOOL_DEFINITIONS: readonly VelaCoreToolDefinition[] = [
       },
     },
   },
+
+  // ---- products ----
+  {
+    name: 'vela_products_search',
+    module: 'products',
+    access: 'read',
+    label: '搜索产品库',
+    description: '按关键词或型号搜索产品库中的品名、SKU、规格、参考价与币种。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['q'],
+      properties: {
+        q: QUERY_PROP,
+        limit: LIMIT_PROP,
+        cursor: CURSOR_PROP,
+      },
+    },
+  },
+  {
+    name: 'vela_products_list',
+    module: 'products',
+    access: 'read',
+    label: '列出产品库',
+    description: '分页列出产品库中的全部启用或全部产品。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        q: QUERY_PROP,
+        includeDisabled: { type: 'boolean', default: false },
+        limit: LIMIT_PROP,
+        cursor: CURSOR_PROP,
+      },
+    },
+  },
+  {
+    name: 'vela_product_get',
+    module: 'products',
+    access: 'read',
+    label: '查看产品详情',
+    description: '读取单个产品的完整参数、型号、变体与版本号。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['productId'],
+      properties: { productId: ID_PROP },
+    },
+  },
+  {
+    name: 'vela_products_upsert',
+    module: 'products',
+    access: 'write',
+    label: '新建或批量更新产品',
+    description: '单条或批量（1–50）新增/更新产品库条目，不反写历史订单快照。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['items'],
+      properties: {
+        baseRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+        dryRun: { type: 'boolean', default: false },
+        items: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['name'],
+            properties: {
+              id: ID_PROP,
+              expectedVersion: { type: 'integer', minimum: 0, maximum: 2147483647 },
+              name: NAME_PROP,
+              model: { type: 'string', maxLength: 160 },
+              unit: { type: 'string', maxLength: 40 },
+              price: DECIMAL_PROP,
+              hsCode: { type: 'string', maxLength: 40 },
+              owner: { type: 'string', maxLength: 120 },
+              disabled: { type: 'boolean' },
+              params: {
+                type: 'array',
+                minItems: 0,
+                maxItems: 40,
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['name', 'value'],
+                  properties: {
+                    id: ID_PROP,
+                    name: { type: 'string', minLength: 1, maxLength: 120 },
+                    value: { type: 'string', maxLength: 400 },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: 'vela_products_delete',
+    module: 'products',
+    access: 'write',
+    label: '停用或删除产品',
+    description: '按稳定 ID 停用（已被订单引用时优先停用）或删除产品。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['productId'],
+      properties: {
+        productId: ID_PROP,
+        baseRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+        expectedVersion: { type: 'integer', minimum: 0, maximum: 2147483647 },
+        hardDelete: { type: 'boolean', default: false },
+      },
+    },
+  },
+
+  // ---- glossary ----
+  {
+    name: 'vela_glossary_search',
+    module: 'glossary',
+    access: 'read',
+    label: '搜索外贸术语库',
+    description: '检索已维护的行业术语和多语种固定译法。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['q'],
+      properties: {
+        q: QUERY_PROP,
+        limit: LIMIT_PROP,
+        cursor: CURSOR_PROP,
+      },
+    },
+  },
+  {
+    name: 'vela_glossary_list',
+    module: 'glossary',
+    access: 'read',
+    label: '列出外贸术语库',
+    description: '按范围、语言或关键词分页列出外贸术语与固定译文。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        scope: { type: 'string', enum: ['general', 'company', 'customer'] },
+        target: ID_PROP,
+        lang: { type: 'string', enum: ['vi', 'en', 'es', 'de', 'fr'] },
+        q: QUERY_PROP,
+        limit: LIMIT_PROP,
+        cursor: CURSOR_PROP,
+      },
+    },
+  },
+  {
+    name: 'vela_glossary_upsert',
+    module: 'glossary',
+    access: 'write',
+    label: '新建或批量更新术语',
+    description: '单条或批量更新术语库并沿用服务端数字一致性保护校验，维护术语版本号。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['items'],
+      properties: {
+        baseRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+        items: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['source', 'targetText', 'lang'],
+            properties: {
+              id: ID_PROP,
+              scope: { type: 'string', enum: ['general', 'company', 'customer'], default: 'general' },
+              target: ID_PROP,
+              lang: { type: 'string', enum: ['vi', 'en', 'es', 'de', 'fr'] },
+              source: { type: 'string', minLength: 1, maxLength: 300 },
+              targetText: { type: 'string', minLength: 1, maxLength: 400 },
+              note: SHORT_TEXT_PROP,
+            },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: 'vela_glossary_delete',
+    module: 'glossary',
+    access: 'write',
+    label: '删除术语',
+    description: '按稳定 ID 删除术语条目并递增术语版本号。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['entryId'],
+      properties: {
+        entryId: ID_PROP,
+        baseRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+      },
+    },
+  },
+
+  // ---- companies ----
+  {
+    name: 'vela_companies_list',
+    module: 'companies',
+    access: 'read',
+    label: '查看公司资料列表',
+    description: '分页列出已授权的卖方公司档案与默认单据设置。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        includeDisabled: { type: 'boolean', default: false },
+        limit: LIMIT_PROP,
+        cursor: CURSOR_PROP,
+      },
+    },
+  },
+  {
+    name: 'vela_company_get',
+    module: 'companies',
+    access: 'read',
+    label: '查看公司资料详情',
+    description: '读取指定公司的中英文/越文资料、联系信息与默认条款（不含密钥）。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['companyId'],
+      properties: { companyId: ID_PROP },
+    },
+  },
+  {
+    name: 'vela_company_upsert',
+    module: 'companies',
+    access: 'write',
+    requiresAdmin: true,
+    label: '新建或更新公司资料',
+    description: '仅管理员可执行：创建或更新公司档案，仅影响新建订单来源，不改动已有订单快照。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['name'],
+      properties: {
+        id: ID_PROP,
+        baseRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+        name: NAME_PROP,
+        address: { type: 'string', maxLength: 400 },
+        nameEn: { type: 'string', maxLength: 200 },
+        addressEn: { type: 'string', maxLength: 400 },
+        nameVi: { type: 'string', maxLength: 200 },
+        addressVi: { type: 'string', maxLength: 400 },
+        contact: { type: 'string', maxLength: 160 },
+        phone: { type: 'string', maxLength: 80 },
+        zalo: { type: 'string', maxLength: 80 },
+        whatsapp: { type: 'string', maxLength: 80 },
+        email: { type: 'string', maxLength: 160 },
+        registration: { type: 'string', maxLength: 160 },
+        partner: { type: 'string', maxLength: 200 },
+        partnerAddress: { type: 'string', maxLength: 400 },
+        language: { type: 'string', enum: [...LANG_ENUM] },
+        layout: { type: 'string', enum: ['formal', 'dongming'] },
+        accent: { type: 'string', maxLength: 20 },
+      },
+    },
+  },
+  {
+    name: 'vela_company_disable',
+    module: 'companies',
+    access: 'write',
+    requiresAdmin: true,
+    label: '停用或启用公司资料',
+    description: '仅管理员可执行：停用或恢复公司档案（不删除已有订单与归属）。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['companyId', 'disabled'],
+      properties: {
+        companyId: ID_PROP,
+        disabled: { type: 'boolean' },
+        baseRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+      },
+    },
+  },
+
+  // ---- templates ----
+  {
+    name: 'vela_templates_list',
+    module: 'templates',
+    access: 'read',
+    label: '查看单证模板列表',
+    description: '分页列出指定公司或全部已授权公司的单证模板及版本。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        companyId: ID_PROP,
+        includeDisabled: { type: 'boolean', default: false },
+        limit: LIMIT_PROP,
+        cursor: CURSOR_PROP,
+      },
+    },
+  },
+  {
+    name: 'vela_template_get',
+    module: 'templates',
+    access: 'read',
+    label: '查看单证模板详情',
+    description: '读取单个单证模板的标题、栏目、条款与修订版本。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['templateId'],
+      properties: { templateId: ID_PROP },
+    },
+  },
+  {
+    name: 'vela_template_create',
+    module: 'templates',
+    access: 'write',
+    requiresAdmin: true,
+    label: '新建单证模板草稿',
+    description: '仅管理员可执行：在指定公司下创建新的单证模板草稿（不影响旧订单快照）。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['companyId', 'name'],
+      properties: {
+        companyId: ID_PROP,
+        name: NAME_PROP,
+        layout: { type: 'string', enum: ['formal', 'dongming'] },
+        language: { type: 'string', enum: [...LANG_ENUM] },
+        paper: { type: 'string', enum: ['portrait', 'landscape'] },
+        accent: { type: 'string', maxLength: 20 },
+        baseRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+      },
+    },
+  },
+  {
+    name: 'vela_template_update',
+    module: 'templates',
+    access: 'write',
+    requiresAdmin: true,
+    label: '更新单证模板',
+    description: '仅管理员可执行：按模板修订号更新模板标题、配色、默认条款或纸张方向。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['templateId', 'expectedRevision'],
+      properties: {
+        templateId: ID_PROP,
+        expectedRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+        baseRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+        name: NAME_PROP,
+        layout: { type: 'string', enum: ['formal', 'dongming'] },
+        language: { type: 'string', enum: [...LANG_ENUM] },
+        paper: { type: 'string', enum: ['portrait', 'landscape'] },
+        accent: { type: 'string', maxLength: 20 },
+        incoterm: { type: 'string', maxLength: 160 },
+        payment: { type: 'string', maxLength: 300 },
+        leadTime: { type: 'string', maxLength: 200 },
+      },
+    },
+  },
+  {
+    name: 'vela_template_publish',
+    module: 'templates',
+    access: 'write',
+    requiresAdmin: true,
+    label: '发布并设为公司默认模板',
+    description: '仅管理员可执行：发布模板并设为所属公司的新单默认模板。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['templateId', 'expectedRevision'],
+      properties: {
+        templateId: ID_PROP,
+        expectedRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+        setDefault: { type: 'boolean', default: true },
+        baseRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+      },
+    },
+  },
+  {
+    name: 'vela_template_disable',
+    module: 'templates',
+    access: 'write',
+    requiresAdmin: true,
+    label: '停用或启用单证模板',
+    description: '仅管理员可执行：停用或恢复单证模板（已冻结的历史版本保持可读）。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['templateId', 'disabled', 'expectedRevision'],
+      properties: {
+        templateId: ID_PROP,
+        disabled: { type: 'boolean' },
+        expectedRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+        baseRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+      },
+    },
+  },
+
+  // ---- kb ----
+  {
+    name: 'vela_kb_search',
+    module: 'kb',
+    access: 'read',
+    label: '检索外贸知识库',
+    description: '在指定公司已编译知识库中按类别（fact/rule/asset/price）检索合规业务事实、话术规则与报价参考（内部授权模式下可读完整报价与规则，对外发送仍受策略约束）。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['companyId', 'q', 'kind'],
+      properties: {
+        companyId: ID_PROP,
+        q: QUERY_PROP,
+        kind: { type: 'string', enum: ['fact', 'rule', 'asset', 'price'] },
+        limit: { type: 'integer', minimum: 1, maximum: 20, default: 5 },
+      },
+    },
+  },
+  {
+    name: 'vela_kb_workspace',
+    module: 'kb',
+    access: 'read',
+    label: '查看知识库工作区',
+    description: '读取指定公司的知识库版本、条目概要、报价行数与素材清单。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['companyId'],
+      properties: { companyId: ID_PROP },
+    },
+  },
+  {
+    name: 'vela_kb_export',
+    module: 'kb',
+    access: 'read',
+    label: '导出知识库快照',
+    description: '导出指定公司受权限约束的知识库结构化摘要或 Markdown 文本快照。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['companyId'],
+      properties: {
+        companyId: ID_PROP,
+        format: { type: 'string', enum: ['json', 'markdown'], default: 'json' },
+      },
+    },
+  },
+  {
+    name: 'vela_kb_entry_upsert',
+    module: 'kb',
+    access: 'write',
+    requiresAdmin: true,
+    label: '新增或更新知识库条目',
+    description: '仅管理员可执行：创建或编辑公司知识库条目（fact/rule/case 等），按公司 revision 加锁。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['companyId', 'title', 'body', 'kind'],
+      properties: {
+        companyId: ID_PROP,
+        entryId: ID_PROP,
+        expectedKbRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+        kind: { type: 'string', enum: ['fact', 'rule', 'faq', 'playbook', 'case'] },
+        title: NAME_PROP,
+        body: LONG_TEXT_PROP,
+        tags: STRING_LIST_PROP,
+        status: { type: 'string', enum: ['active', 'draft', 'archived'] },
+      },
+    },
+  },
+  {
+    name: 'vela_kb_entry_delete',
+    module: 'kb',
+    access: 'write',
+    requiresAdmin: true,
+    label: '删除知识库条目',
+    description: '仅管理员可执行：按 ID 删除公司知识库条目。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['companyId', 'entryId'],
+      properties: {
+        companyId: ID_PROP,
+        entryId: ID_PROP,
+        expectedKbRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+      },
+    },
+  },
+  {
+    name: 'vela_kb_quote_rows_upsert',
+    module: 'kb',
+    access: 'write',
+    requiresAdmin: true,
+    label: '新增或批量更新知识库报价行',
+    description: '仅管理员可执行：单条或批量（1–50）维护公司知识库标准报价行，价格使用十进制字符串。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['companyId', 'rows'],
+      properties: {
+        companyId: ID_PROP,
+        expectedKbRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+        rows: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['productName'],
+            properties: {
+              id: ID_PROP,
+              productName: NAME_PROP,
+              sku: { type: 'string', maxLength: 120 },
+              spec: { type: 'string', maxLength: 400 },
+              unit: { type: 'string', maxLength: 40 },
+              costCny: DECIMAL_PROP,
+              priceUsd: DECIMAL_PROP,
+              moq: { type: 'string', maxLength: 80 },
+              note: SHORT_TEXT_PROP,
+            },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: 'vela_kb_quote_row_delete',
+    module: 'kb',
+    access: 'write',
+    requiresAdmin: true,
+    label: '删除知识库报价行',
+    description: '仅管理员可执行：按 ID 删除知识库报价行。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['companyId', 'rowId'],
+      properties: {
+        companyId: ID_PROP,
+        rowId: ID_PROP,
+        expectedKbRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+      },
+    },
+  },
+  {
+    name: 'vela_kb_company_config_update',
+    module: 'kb',
+    access: 'write',
+    requiresAdmin: true,
+    label: '更新知识库公司配置',
+    description: '仅管理员可执行：更新知识库汇率、加价策略或回复规范配置（不含密钥）。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['companyId'],
+      properties: {
+        companyId: ID_PROP,
+        expectedKbRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+        usdRate: DECIMAL_PROP,
+        markupPct: DECIMAL_PROP,
+        pricingNote: SHORT_TEXT_PROP,
+        replyTone: SHORT_TEXT_PROP,
+      },
+    },
+  },
+  {
+    name: 'vela_kb_assets_upsert',
+    module: 'kb',
+    access: 'write',
+    requiresAdmin: true,
+    label: '更新知识库素材元数据',
+    description: '仅管理员可执行：登记或更新素材标题、说明与外发策略（allow/review/never）。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['companyId', 'items'],
+      properties: {
+        companyId: ID_PROP,
+        expectedKbRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+        items: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['title'],
+            properties: {
+              id: ID_PROP,
+              title: NAME_PROP,
+              filename: { type: 'string', maxLength: 200 },
+              sendPolicy: { type: 'string', enum: ['allow', 'review', 'never'] },
+              cautionNote: SHORT_TEXT_PROP,
+            },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: 'vela_kb_import_preview',
+    module: 'kb',
+    access: 'write',
+    requiresAdmin: true,
+    label: '预览知识库导入',
+    description: '仅管理员可执行：校验拟导入的知识库条目与报价行并返回预计新增/更新/冲突汇总，不落库。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['companyId', 'content'],
+      properties: {
+        companyId: ID_PROP,
+        kind: { type: 'string', enum: ['entries', 'quote_rows'], default: 'entries' },
+        content: { type: 'string', minLength: 1, maxLength: 60000 },
+      },
+    },
+  },
+  {
+    name: 'vela_kb_import_apply',
+    module: 'kb',
+    access: 'write',
+    requiresAdmin: true,
+    label: '确认应用知识库导入',
+    description: '仅管理员可执行：按预览摘要与预期版本原子写入知识库条目或报价行。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['companyId', 'content'],
+      properties: {
+        companyId: ID_PROP,
+        kind: { type: 'string', enum: ['entries', 'quote_rows'], default: 'entries' },
+        expectedKbRevision: { type: 'integer', minimum: 0, maximum: 2147483647 },
+        content: { type: 'string', minLength: 1, maxLength: 60000 },
+      },
+    },
+  },
+
+  // ---- settings / self / shares ----
+  {
+    name: 'vela_bot_get_self',
+    module: 'settings',
+    access: 'read',
+    label: '查看当前 Bot 配置与记忆',
+    description: '读取本 Bot 的名称、人设（soul）、记忆（memory）、版本号与生效权限摘要。',
+    inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+  },
+  {
+    name: 'vela_bot_update_memory',
+    module: 'settings',
+    access: 'write',
+    label: '更新 Bot 记忆',
+    description: '按 expectedDocRevision 通过版本历史安全更新本 Bot 的 memory 文档（建议作为本轮最后一个写操作）。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['expectedDocRevision', 'body'],
+      properties: {
+        expectedDocRevision: { type: 'integer', minimum: 1, maximum: 2147483647 },
+        body: LONG_TEXT_PROP,
+        reason: SHORT_TEXT_PROP,
+      },
+    },
+  },
+  {
+    name: 'vela_bot_update_soul',
+    module: 'settings',
+    access: 'write',
+    label: '更新 Bot 人设',
+    description: '按 expectedDocRevision 通过版本历史安全更新本 Bot 的 soul 人设文档（建议作为本轮最后一个写操作）。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['expectedDocRevision', 'body'],
+      properties: {
+        expectedDocRevision: { type: 'integer', minimum: 1, maximum: 2147483647 },
+        body: LONG_TEXT_PROP,
+        reason: SHORT_TEXT_PROP,
+      },
+    },
+  },
+  {
+    name: 'vela_settings_get',
+    module: 'settings',
+    access: 'read',
+    label: '查看系统非敏感设置',
+    description: '读取当前工作区的非敏感翻译与偏好设置（绝不返回 API Key、密码或设备证明）。',
+    inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+  },
+  {
+    name: 'vela_settings_update_translation',
+    module: 'settings',
+    access: 'write',
+    requiresAdmin: true,
+    label: '更新翻译偏好设置',
+    description: '仅管理员可执行：更新非秘密翻译选项（如默认语言、提供商、开关），拒绝修改任何密钥字段。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        defaultTargetLang: { type: 'string', enum: [...LANG_ENUM] },
+        provider: { type: 'string', enum: ['qwen', 'openai', 'gemini'] },
+        autoTranslateInbound: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'vela_share_create',
+    module: 'settings',
+    access: 'write',
+    label: '创建订单分享链接',
+    description: '需同时具备 settings 与 orders 权限且明确传入 confirmed=true，为指定订单单据生成受控分享链接。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['orderId', 'docType', 'confirmed'],
+      properties: {
+        orderId: ID_PROP,
+        docType: { type: 'string', enum: [...DOC_TYPE_ENUM] },
+        language: { type: 'string', enum: [...LANG_ENUM] },
+        expiresInDays: { type: 'integer', minimum: 1, maximum: 90, default: 7 },
+        confirmed: { type: 'boolean' },
+      },
+    },
+  },
+
+  // ---- decisions ----
   {
     name: 'vela_decision_propose',
     module: 'decisions',

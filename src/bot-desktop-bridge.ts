@@ -273,13 +273,43 @@ export interface BotHomeInfo {
   };
 }
 
+export type BotWorkspaceMutationScope =
+  | 'workspace'
+  | 'crm'
+  | 'kb'
+  | 'chat'
+  | 'bots'
+  | 'settings'
+  | 'exports'
+  | 'shares';
+
+export interface BotWorkspaceMutatedEvent {
+  opId: string;
+  workspaceId?: string;
+  memberId?: string;
+  generation?: number;
+  mutatedScopes: BotWorkspaceMutationScope[];
+  workspaceRevision?: number;
+  versions?: Record<string, number>;
+  ids?: string[];
+  tool?: string;
+  at: string;
+}
+
 export interface BotEffectiveCapabilities {
   provider: BotProviderId;
   mode: BotPermissionMode;
+  hostMode?: BotPermissionMode;
+  writeMode?: 'direct' | 'propose';
   sandboxLabel: string;
   shellAllowed: boolean;
   fileWriteScope: 'none' | 'workspace' | 'host';
   coreMcpActive: boolean;
+  browserToolsActive?: boolean;
+  activeAccountId?: string | null;
+  allowedDirs?: string[];
+  availableCoreTools?: string[];
+  unavailableReasons?: string[];
   externalMcpNames: string[];
   skillNames: string[];
   warnings: string[];
@@ -307,8 +337,10 @@ export interface BotChatTurnInput {
   enabledSkillIds?: string[];
   workspacePath?: string | null;
   useCoreMcp?: boolean;
+  allowBrowserTools?: boolean;
   expectedDocRevision?: number;
   expectedScopeVersion?: number;
+  expectedProfileVersion?: number;
 }
 
 export interface BotChatTurnEvent {
@@ -340,6 +372,9 @@ export interface BotChatTurnResult {
   accountId?: string | null;
   codexThreadId: string | null;
   text: string;
+  code?: 'busy' | 'cancelled' | 'auth' | 'scope_changed' | 'limit' | 'error';
+  retryable?: boolean;
+  receipts?: {opId: string; tool: string; status: string}[];
   switchedAccountNotice?: string | null;
   usage?: BotTurnTokenUsage | null;
   error: string;
@@ -511,6 +546,7 @@ export interface BotDesktopBridge {
   startBotChatTurn?(input: BotChatTurnInput): Promise<BotChatTurnResult>;
   cancelBotChatTurn?(runId?: string): Promise<{ok: boolean; cancelled: boolean}>;
   onBotChatEvent?(cb: (event: BotChatTurnEvent) => void): () => void;
+  onWorkspaceMutated?(cb: (event: BotWorkspaceMutatedEvent) => void): () => void;
   // Skills, Persistent Bot Home, Sandbox & Automation Engine
   listBotSkills?(): Promise<BotSkillsState>;
   scanHostSkills?(): Promise<BotSkillsState>;

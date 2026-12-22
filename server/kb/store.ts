@@ -51,28 +51,30 @@ export async function workspace(companyId: string, db: Db = store.pool): Promise
     prefixBudgetTokens: prefix.budgetTokens } };
 }
 
-async function lockCompany(db: Db, id: string) {
+export async function lockCompanyTx(db: Db, id: string) {
   await db.query("INSERT INTO kb_companies(workspace_id,company_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [workspaceId, id]);
   const { rows } = await db.query<{ revision: number }>(`SELECT revision FROM kb_companies WHERE ${scope} FOR UPDATE`, [workspaceId, id]);
   return rows[0].revision;
 }
 
-async function bump(db: Db, id: string, patch: KbCompanyConfigPatch = {}) {
+export async function bumpTx(db: Db, id: string, patch: KbCompanyConfigPatch = {}) {
   await db.query(`UPDATE kb_companies SET revision=revision+1,updated_at=clock_timestamp(),
     pricing_config=pricing_config||$3::jsonb,guard_config=guard_config||$4::jsonb WHERE ${scope}`,
   [workspaceId, id, patch.pricingConfig ?? {}, patch.guardConfig ?? {}]);
 }
 
 export function patchCompany(id: string, patch: KbCompanyConfigPatch) {
-  return store.transaction(async db => {
-    await lockCompany(db, id);
-    await bump(db, id, patch);
-    return { company: (await loadKb(id, db)).company };
-  });
+  return store.transaction(db => patchCompanyTx(db,id,patch));
+}
+
+export async function patchCompanyTx(db: PoolClient, id: string, patch: KbCompanyConfigPatch) {
+  await lockCompanyTx(db, id);
+  await bumpTx(db, id, patch);
+  return { company: (await loadKb(id, db)).company };
 }
 
 type Change = { id: string; data: object };
-async function upsert(db: Db, companyId: string, collection: Collection, changes: Change[]) {
+export async function upsertTx(db: Db, companyId: string, collection: Collection, changes: Change[]) {
   if (!changes.length) return;
   if (new Set(changes.map(c => c.id)).size !== changes.length) throw new ApiError(409, "同一记录只能应用一项修改");
   const table = tables[collection];
@@ -84,8 +86,12 @@ async function upsert(db: Db, companyId: string, collection: Collection, changes
 
 export function editRecord(companyId: string, collection: Collection, recordId: string | undefined,
   edit?: (previous: Record<string, unknown>) => object) {
-  return store.transaction(async db => {
-    await lockCompany(db, companyId);
+  return store.transaction(db => editRecordTx(db, companyId, collection, recordId, edit));
+}
+
+export async function editRecordTx(db: PoolClient, companyId: string, collection: Collection, recordId: string | undefined,
+  edit?: (previous: Record<string, unknown>) => object) {
+    await lockCompanyTx(db, companyId);
     const id = recordId ?? randomUUID();
     const table = tables[collection];
     const args = [workspaceId, companyId, id];
@@ -95,15 +101,14 @@ export function editRecord(companyId: string, collection: Collection, recordId: 
       if (!rows.length) throw new ApiError(404, "找不到知识库记录");
       previous = rows[0].data;
     }
-    if (edit) await upsert(db, companyId, collection, [{ id, data: edit(previous) }]);
+    if (edit) await upsertTx(db, companyId, collection, [{ id, data: edit(previous) }]);
     else await db.query(`DELETE FROM ${table} WHERE ${scope} AND id=$3`, args);
-    await bump(db, companyId);
+    await bumpTx(db, companyId);
     const state = await loadKb(companyId, db);
     const company = state.company;
     if (!edit) return { ok: true, company };
     const key = { entries: "entry", quotes: "quote", assets: "asset" }[collection];
     return { [key]: state[collection].find(item => item.id === id), company };
-  });
 }
 
 export type AssetCreatePatch = {
@@ -117,8 +122,11 @@ export type AssetCreatePatch = {
 };
 
 export function batchUpsertAssets(companyId: string, inputs: AssetCreatePatch[]) {
-  return store.transaction(async db => {
-    await lockCompany(db, companyId);
+  return store.transaction(db => batchUpsertAssetsTx(db, companyId, inputs));
+}
+
+export async function batchUpsertAssetsTx(db: PoolClient, companyId: string, inputs: AssetCreatePatch[]) {
+    await lockCompanyTx(db, companyId);
     const current = await loadKb(companyId, db);
     const byPath = new Map<string, KbAsset>();
     for (const a of current.assets) {
@@ -157,13 +165,12 @@ export function batchUpsertAssets(companyId: string, inputs: AssetCreatePatch[])
     }
     const changes = [...dedup.values()];
     if (changes.length) {
-      await upsert(db, companyId, "assets", changes);
-      await bump(db, companyId);
+      await upsertTx(db, companyId, "assets", changes);
+      await bumpTx(db, companyId);
     }
     const state = await loadKb(companyId, db);
     const savedIds = new Set(changes.map(c => c.id));
     return { assets: state.assets.filter(a => savedIds.has(a.id)), company: state.company };
-  });
 }
 
 export async function preview(input: KbImportPreviewRequest, userId: string, signal?: AbortSignal) {
@@ -176,9 +183,13 @@ export async function preview(input: KbImportPreviewRequest, userId: string, sig
     WHERE ${scope} AND status='applied' AND f->>'relativePath'=ANY($3)
     ORDER BY f->>'relativePath',applied_at DESC`, [workspaceId, companyId, input.files.map(f => f.relativePath)]);
   const result = await compileImport(input, current, new Map(rows.map(r => [r.path, r.hash])), userId, signal);
-  return store.transaction(async db => {
-    const revision = await lockCompany(db, companyId);
-    if (revision !== current.company.revision) throw new ApiError(409, "知识库已变化，请重新预览");
+  return store.transaction(db => previewTx(db,companyId,current.company.revision,result,signal));
+}
+
+export async function previewTx(db: PoolClient, companyId: string, baseRevision: number,
+  result: Awaited<ReturnType<typeof compileImport>>, signal?: AbortSignal) {
+    const revision = await lockCompanyTx(db, companyId);
+    if (revision !== baseRevision) throw new ApiError(409, "知识库已变化，请重新预览");
     signal?.throwIfAborted();
     const { rows } = await db.query<KbImportRun>(`INSERT INTO kb_import_runs
       (workspace_id,company_id,id,base_revision,status,source_files,proposed_diff,conflicts,source_ops)
@@ -186,11 +197,13 @@ export async function preview(input: KbImportPreviewRequest, userId: string, sig
     [workspaceId, companyId, randomUUID(), revision, JSON.stringify(result.sourceFiles), result.proposedDiff,
       JSON.stringify(result.conflicts), result.sourceOps]);
     return { run: rows[0] };
-  });
 }
 
 export function finishImport(id: string, input?: KbImportApplyRequest) {
-  return store.transaction(async db => {
+  return store.transaction(db => finishImportTx(db,id,input));
+}
+
+export async function finishImportTx(db: PoolClient, id: string, input?: KbImportApplyRequest) {
     const { rows: [draft] } = await db.query<KbImportRun & { base_revision: number; source_ops: Record<string, string[]> }>(
       `SELECT ${runFields},base_revision,source_ops FROM kb_import_runs WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, [workspaceId, id]);
     if (!draft) throw new ApiError(404, "未找到导入预览");
@@ -201,7 +214,7 @@ export function finishImport(id: string, input?: KbImportApplyRequest) {
       return { run: rows[0] };
     }
     const { companyId, proposedDiff: diff } = draft;
-    if (await lockCompany(db, companyId) !== draft.base_revision) throw new ApiError(409, "知识库已变化，请重新预览");
+    if (await lockCompanyTx(db, companyId) !== draft.base_revision) throw new ApiError(409, "知识库已变化，请重新预览");
     const accepted = new Set(input.acceptedOpIds);
     const ids = new Set([...diff.entries, ...diff.quotes, ...diff.assets].map(op => op.opId));
     if (input.acceptedOpIds.some(op => !ids.has(op))) throw new ApiError(400, "选择了无效的导入项");
@@ -212,25 +225,25 @@ export function finishImport(id: string, input?: KbImportApplyRequest) {
     if (new Set(entryKeys).size !== entries.length || new Set(quotes.map(quoteKey)).size !== quotes.length) {
       throw new ApiError(409, "导入包含同名条目或重复规格，请仅选择一个版本");
     }
-    await upsert(db, companyId, "entries", entries.map(op => {
+    await upsertTx(db, companyId, "entries", entries.map(op => {
       if (op.action === "deprecate") return { id: op.entryId, data: { status: "deprecated" } };
       const { kind, topic, title, content, searchAliases, priority, sourceRef } = op;
       return { id: op.action === "update" ? op.entryId : randomUUID(),
         data: { kind, topic, title, content, searchAliases, priority, sourceRef, status: "active" } };
     }));
-    await upsert(db, companyId, "quotes", quotes.map(op => {
+    await upsertTx(db, companyId, "quotes", quotes.map(op => {
       const { brand, model, spec, category, unit, costPrice, costCurrency, formulaMode, stockStatus, restrictions, sourceRef, searchAliases } = op;
       return { id: op.existingRowId ?? randomUUID(), data: { brand, model, spec, category, unit, costPrice, costCurrency,
         formulaMode, stockStatus, restrictions, sourceRef, searchAliases, ...(!op.existingRowId && { productId: null }) } };
     }));
     const hashes = new Map(draft.sourceFiles.map(f => [f.relativePath, f.sha256]));
-    await upsert(db, companyId, "assets", diff.assets.filter(selected).map(op => {
+    await upsertTx(db, companyId, "assets", diff.assets.filter(selected).map(op => {
       const { filename, relativePath, title, useCase, sendPolicy, cautionNote } = op;
       const assetHash = hashes.get(relativePath) || (op.existingAssetId ? undefined : null);
       return { id: op.existingAssetId ?? randomUUID(), data: { filename, relativePath, title, useCase, sendPolicy, cautionNote, assetHash } };
     }));
     const patch = input.applyConfigPatches ? { pricingConfig: diff.pricingConfigPatch, guardConfig: diff.guardConfigPatch } : {};
-    if (accepted.size || patch.pricingConfig || patch.guardConfig) await bump(db, companyId, patch);
+    if (accepted.size || patch.pricingConfig || patch.guardConfig) await bumpTx(db, companyId, patch);
     // Do not permanently skip rejected operations on a subsequent folder import.
     const files = draft.sourceFiles.map(file => {
       if (file.status !== "parsed" || draft.source_ops[file.relativePath].every(opId => accepted.has(opId))) return file;
@@ -239,11 +252,10 @@ export function finishImport(id: string, input?: KbImportApplyRequest) {
     const { rows } = await db.query<KbImportRun>(`UPDATE kb_import_runs SET status='applied',applied_at=clock_timestamp(),
       source_files=$3 WHERE workspace_id=$1 AND id=$2 RETURNING ${runFields}`, [workspaceId, id, JSON.stringify(files)]);
     return { run: rows[0], workspace: await workspace(companyId, db) };
-  });
 }
 
-export async function exportKb(companyId: string): Promise<KbExportBundle> {
-  const { company, entries, quotes, assets } = await loadKb(companyId);
+export async function exportKb(companyId: string, db: Db = store.pool): Promise<KbExportBundle> {
+  const { company, entries, quotes, assets } = await loadKb(companyId, db);
   const markdown = (kind: KbEntry["kind"]) => entries.filter(e => e.kind === kind && e.status === "active")
     .map(e => `## [${e.topic}] ${e.title}\n\n${e.content}\n\n来源 ${e.sourceRef}`).join("\n\n");
   const columns: (keyof KbQuoteRow)[] = ["brand","model","spec","category","unit","costPrice","costCurrency",

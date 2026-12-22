@@ -483,7 +483,10 @@ export async function lockedThread(c: PoolClient, user: User, id: string, mode: 
 }
 
 export async function linkCustomer(user: User, id: string, customerId: string | null) {
-  return threadTransaction(id, async c => {
+  return threadTransaction(id, c => linkCustomerTx(c,user,id,customerId));
+}
+
+export async function linkCustomerTx(c: PoolClient, user: User, id: string, customerId: string | null) {
     const t = await lockedThread(c, user, id, "update");
     const library = await customers(c);
     if (customerId !== null && !library.byId.has(customerId)) throw new ApiError(400, "该客户不存在或已停用");
@@ -491,7 +494,6 @@ export async function linkCustomer(user: User, id: string, customerId: string | 
       source_rev=source_rev+1,dirty_since=CASE WHEN $2::text IS NOT NULL AND NOT is_group THEN COALESCE(dirty_since,now()) END,
       retry_at=NULL WHERE id=$1 AND customer_id IS DISTINCT FROM $2`, [id, customerId]);
     return resolveCustomer({ ...t, customerId }, library);
-  });
 }
 
 const mediaColumns = `f.id,f.message_id AS "messageId",f.sha256,f.detected_mime AS "detectedMime",

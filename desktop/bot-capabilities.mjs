@@ -1,37 +1,55 @@
 import {isBotProviderId, normalizeBotPermissionMode} from '../src/bot-desktop-bridge.ts';
+import {VELA_CORE_TOOL_DEFINITIONS, isVelaBrowserToolName} from '../src/bot-tools.ts';
+import {selectedSkill} from './bot-skills.mjs';
 
-export function resolveCapabilities(input, {api, servers = [], skills = [], background = false} = {}) {
-  const {provider, useCoreMcp, workspacePath} = input;
+export function grantedTools(grants, writeMode, definitions = VELA_CORE_TOOL_DEFINITIONS) {
+  return definitions.filter(tool => {
+    if (grants && (!grants.enabled || (tool.module !== 'decisions' && !grants.modules?.[tool.module]))) return false;
+    if (tool.access === 'write') return writeMode === 'direct';
+    return tool.access === 'read' || grants?.allowProposals !== false;
+  });
+}
+
+export function applyCoreGrant(plan, core) {
+  if (!core) return;
+  plan.availableCoreTools = core.definitions.map(x => x.name).filter(name => !isVelaBrowserToolName(name));
+  plan.browserToolsActive = core.definitions.some(d => isVelaBrowserToolName(d.name));
+  plan.coreMcpActive = plan.availableCoreTools.length > 0;
+  if (core.writeMode) plan.writeMode = core.writeMode;
+}
+
+export function resolveCapabilities(input, {api, servers = [], skills = [], background = false, browser = true} = {}) {
+  const {provider, useCoreMcp, workspacePath, coreGrants} = input;
   if (!isBotProviderId(provider)) throw new Error('未知的 AI 提供商');
   const warnings = [];
-  const restricted = background || useCoreMcp === true;
-  const requested = normalizeBotPermissionMode(input.permissionMode) ?? 'default';
-  const mode = restricted || api ? 'plan' : requested;
-  const coreMcpActive = useCoreMcp === true && (api || provider !== 'kimi');
-  if (useCoreMcp && !coreMcpActive) warnings.push('Kimi CLI 尚未验证工具隔离，请改用 Kimi API。');
-  if (restricted && (requested === 'full-access' || requested === 'accept-edits' || input.enabledMcpIds?.length || workspacePath)) {
-    warnings.push('中台和后台运行禁用任意 Shell、外部 MCP 及自选工作区，业务变更须人工确认。');
-  }
-  if (api && input.enabledMcpIds?.length) warnings.push('API 模式仅支持内置中台工具。');
-  const external = api || restricted ? [] : servers;
+  const mode = background ? 'plan' : normalizeBotPermissionMode(input.permissionMode) ?? 'default';
+  const full = mode === 'full-access';
+  const kimiCli = !api && provider === 'kimi';
+  const coreMcpActive = useCoreMcp === true && !kimiCli && coreGrants?.enabled !== false;
+  const writeMode = (coreGrants?.writeMode ?? input.writeMode) === 'direct' ? 'direct' : 'propose';
+  if (kimiCli) warnings.push('Kimi CLI 尚未验证工具隔离，使用中台或浏览器工具请改用 Kimi API。');
+  if (useCoreMcp && coreGrants?.enabled === false) warnings.push('该 Bot 未启用中台授权。');
+  if (api) warnings.push('API 账号不提供本机命令、文件访问或外部 MCP。');
+  const ids = new Set(Array.isArray(input.enabledMcpIds) ? input.enabledMcpIds : []);
+  const external = api || !full ? [] : servers.filter(x => x.enabled !== false && ids.has(x.id ?? x.name)
+    && x.name.toLowerCase() !== 'vela-core');
+  if (ids.size > external.length) warnings.push('部分外部 MCP 未启用、名称冲突或超出当前权限。');
   const selected = new Set(Array.isArray(input.enabledSkillIds) ? input.enabledSkillIds : []);
-  const selectedVelaBrowser = skills.some(x => selected.has(x.id) && x.name === 'vela-browser');
-  const enabled = skills.filter(x => selected.has(x.id) && x.ready
-    && (!restricted || (x.source === 'builtin' && x.name !== 'vela-browser'))
-    && (!x.requiresFullAccess || (!api && mode === 'full-access'))).slice(0, 64);
-  if (restricted && selectedVelaBrowser) {
-    warnings.push('已开启中台数据授权或处于后台运行，为防客户数据外泄本轮未挂载内置浏览器；如需操作外部网站请在未开中台授权的助手中启用。');
-  } else if (selected.size > enabled.length) {
-    warnings.push('部分技能已变更、缺少依赖或超出当前权限，本轮未载入。');
-  }
-  const shellAllowed = !api && !restricted && mode !== 'plan';
-  const fileWriteScope = api || restricted ? 'none' : mode === 'full-access' ? 'host'
-    : mode === 'accept-edits' ? 'workspace' : 'none';
-  const sandboxLabel = api ? 'API · 无本机文件访问' : restricted ? '受管目录 · 只读分析'
-    : fileWriteScope === 'host' ? '完全访问' : fileWriteScope === 'workspace' ? '工作区可写' : '只读分析';
+  const enabled = skills.filter(x => selectedSkill(x, selected) && x.ready
+    && (!background || x.source === 'builtin') && (!x.requiresFullAccess || (!api && full))
+    && (x.name !== 'vela-browser' || (x.source === 'builtin' && browser && full && !kimiCli && input.allowBrowserTools !== false))
+  ).slice(0, 64);
+  if (selected.size > enabled.length) warnings.push('部分技能已变更、缺少依赖或超出当前权限，本轮未载入。');
+  const browserToolsActive = enabled.some(x => x.id === 'vela-builtin-vela-browser');
+  const fileWriteScope = api ? 'none' : full ? 'host' : mode === 'accept-edits' ? 'workspace' : 'none';
+  const sandboxLabel = api ? 'API · 无本机文件访问' : fileWriteScope === 'host' ? '完全访问'
+    : fileWriteScope === 'workspace' ? '工作区可写' : '只读分析';
   if (!api && ['antigravity', 'workbuddy', 'kimi'].includes(provider)) {
     warnings.push('本机命令和文件限制取决于 CLI 版本，无法保证系统级隔离。');
   }
-  return {enabled, external, capabilities: {provider, mode, shellAllowed, fileWriteScope, sandboxLabel, coreMcpActive,
-    externalMcpNames: external.map(x => x.name), skillNames: enabled.map(x => x.name), warnings}};
+  const availableCoreTools = coreMcpActive && coreGrants ? grantedTools(coreGrants, writeMode).map(d => d.name) : [];
+  return {enabled, external, capabilities: {provider, mode, hostMode: mode, writeMode, browserToolsActive,
+    shellAllowed: !api && full, fileWriteScope, sandboxLabel, coreMcpActive, availableCoreTools,
+    activeAccountId: input.accountId ?? null, allowedDirs: fileWriteScope !== 'none' && workspacePath ? [workspacePath] : [],
+    externalMcpNames: external.map(x => x.name), skillNames: enabled.map(x => x.name), warnings, unavailableReasons: warnings}};
 }
