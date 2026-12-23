@@ -4,7 +4,12 @@ import {
   ArrowSquareOut,
   ChatCircleText,
   Check,
+  Clock,
   FileText,
+  NotePencil,
+  PaperPlaneTilt,
+  Pause,
+  Play,
   Quotes,
   Sparkle,
   WarningCircle,
@@ -18,19 +23,30 @@ import type {
   BotReviewItem,
   BotSilentFollowupHint,
 } from '../bot-types';
+import {botDesktopClient} from '../shared/bot-desktop-client';
 import {
   generateBotOperationId,
   markBotInboxItem,
   resolveBotDecision,
+  updateBotReplyDraftText,
 } from '../shared/bots-client';
 import {readableError} from '../shared/ui-errors';
-import {extractProfileHintEntries, formatRelativeBotTime} from './bots-layout';
+import {extractProfileHintEntries, formatAutoSendCountdown, formatRelativeBotTime} from './bots-layout';
 import {
   computeNeedsYouCounts,
   crmReviewCardKey,
   mergeNeedsYouItems,
   type NeedsYouFilter,
+  type ReplyDraftView,
 } from './needs-you-helpers';
+
+export interface NeedsYouAutoSendControl {
+  paused: boolean;
+  idleSeconds: number;
+  busy: boolean;
+  lastError?: string;
+  onTogglePaused: (paused: boolean) => Promise<void> | void;
+}
 
 export interface NeedsYouProps {
   sectionRef?: RefObject<HTMLElement | null>;
@@ -44,6 +60,10 @@ export interface NeedsYouProps {
   inboxItems: readonly BotInboxItem[];
   decisions: readonly BotDecisionRecord[];
   decidingCrm: boolean;
+  desktopAvailable?: boolean;
+  browserAutomationEnabled?: boolean;
+  generatingSilentDrafts?: boolean;
+  autoSendControl?: NeedsYouAutoSendControl | null;
   loadError?: string;
   hasMoreInbox?: boolean;
   loadingMoreInbox?: boolean;
@@ -53,6 +73,7 @@ export interface NeedsYouProps {
   onRefresh: () => Promise<void>;
   onLoadMoreInbox?: () => Promise<void>;
   onDecisionApproved?: (kind: BotDecisionRecord['kind']) => Promise<void> | void;
+  onGenerateSilentDrafts?: () => Promise<void> | void;
   onNotify?: (notice: {text: string; kind: 'info' | 'success' | 'error'}) => void;
 }
 
@@ -86,6 +107,10 @@ export function NeedsYou({
   inboxItems,
   decisions,
   decidingCrm,
+  desktopAvailable = false,
+  browserAutomationEnabled = true,
+  generatingSilentDrafts = false,
+  autoSendControl = null,
   loadError,
   hasMoreInbox,
   loadingMoreInbox,
@@ -95,12 +120,16 @@ export function NeedsYou({
   onRefresh,
   onLoadMoreInbox,
   onDecisionApproved,
+  onGenerateSilentDrafts,
   onNotify,
 }: NeedsYouProps) {
   const [filter, setFilter] = useState<NeedsYouFilter>('all');
   const [busyKeys, setBusyKeys] = useState<Record<string, boolean>>({});
   const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
   const [dismissedKeys, setDismissedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [editingDrafts, setEditingDrafts] = useState<
+    Record<string, {text: string; zhReference: string; saving: boolean}>
+  >({});
   const opIdsRef = useRef<Map<string, string>>(new Map());
   const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
 
@@ -214,9 +243,11 @@ export function NeedsYou({
   };
 
   const handleMarkReplyDraft = async (
+    sourceKind: ReplyDraftView['sourceKind'],
     cardKey: string,
     sourceVersion: string,
     action: 'read' | 'reject',
+    wasAutoSendEligible = false,
   ) => {
     if (busyKeys[cardKey]) return;
     setBusyKeys(prev => ({...prev, [cardKey]: true}));
@@ -228,7 +259,7 @@ export function NeedsYou({
     });
     try {
       await markBotInboxItem({
-        sourceKind: 'reply_reminder',
+        sourceKind,
         sourceKey: cardKey,
         sourceVersion,
         ...(action === 'read' ? {read: true} : {resolution: 'rejected'}),
@@ -239,7 +270,16 @@ export function NeedsYou({
           next.add(cardKey);
           return next;
         });
-        onNotify?.({text: '已忽略该回复草稿', kind: 'info'});
+        setEditingDrafts(prev => {
+          if (!prev[cardKey]) return prev;
+          const next = {...prev};
+          delete next[cardKey];
+          return next;
+        });
+        onNotify?.({
+          text: wasAutoSendEligible ? '已取消自动发送并移出待发队列' : '已忽略该回复草稿',
+          kind: 'info',
+        });
       }
       await onRefresh();
     } catch (err) {
@@ -255,6 +295,113 @@ export function NeedsYou({
         delete next[cardKey];
         return next;
       });
+    }
+  };
+
+  const handleSendDraftNow = async (draft: ReplyDraftView) => {
+    const cardKey = draft.key;
+    if (busyKeys[cardKey]) return;
+    if (!draft.accountId || !draft.platform || !draft.draftText.trim()) {
+      setCardErrors(prev => ({
+        ...prev,
+        [cardKey]: '缺少账号或草稿正文，请前往聊天页核对发送。',
+      }));
+      return;
+    }
+    setBusyKeys(prev => ({...prev, [cardKey]: true}));
+    setCardErrors(prev => {
+      if (!prev[cardKey]) return prev;
+      const next = {...prev};
+      delete next[cardKey];
+      return next;
+    });
+    try {
+      const res = await botDesktopClient.sendReplyDraftNow({
+        sourceKind: draft.sourceKind,
+        id: draft.reminderId,
+        accountId: draft.accountId,
+        platform: draft.platform,
+        ...(draft.waJid ? {waJid: draft.waJid} : {}),
+        ...(draft.peerJid ? {peerJid: draft.peerJid} : {}),
+        text: draft.draftText,
+        expectedDraftVersion: draft.draftVersion,
+        expectedActivityEpoch: draft.activityEpoch,
+        allowAutoSwitchChat: true,
+      });
+      if (res.ok) {
+        setDismissedKeys(prev => {
+          const next = new Set(prev);
+          next.add(cardKey);
+          return next;
+        });
+        onNotify?.({text: '已通过浏览器原生发出回复', kind: 'success'});
+        await onRefresh();
+      } else {
+        setCardErrors(prev => ({
+          ...prev,
+          [cardKey]: res.error || '浏览器发送未确认完成，请前往聊天页核对。',
+        }));
+        await onRefresh();
+      }
+    } catch (err) {
+      setCardErrors(prev => ({
+        ...prev,
+        [cardKey]: readableError(err instanceof Error ? err.message : '', '浏览器发送失败，请重试或前往聊天页核对。'),
+      }));
+    } finally {
+      setBusyKeys(prev => {
+        const next = {...prev};
+        delete next[cardKey];
+        return next;
+      });
+    }
+  };
+
+  const handleSaveDraftEdit = async (draft: ReplyDraftView) => {
+    const cardKey = draft.key;
+    const editing = editingDrafts[cardKey];
+    if (!editing || editing.saving) return;
+    const trimmed = editing.text.trim();
+    if (!trimmed) {
+      setCardErrors(prev => ({...prev, [cardKey]: '草稿内容不能为空，请输入后再保存。'}));
+      return;
+    }
+    setEditingDrafts(prev => ({
+      ...prev,
+      [cardKey]: {...editing, saving: true},
+    }));
+    setCardErrors(prev => {
+      if (!prev[cardKey]) return prev;
+      const next = {...prev};
+      delete next[cardKey];
+      return next;
+    });
+    try {
+      await updateBotReplyDraftText(draft.reminderId, {
+        sourceKind: draft.sourceKind,
+        expectedVersion: draft.draftVersion,
+        draftText: trimmed,
+        ...(editing.zhReference.trim() ? {zhReference: editing.zhReference.trim()} : {}),
+      });
+      setEditingDrafts(prev => {
+        const next = {...prev};
+        delete next[cardKey];
+        return next;
+      });
+      onNotify?.({text: '草稿已保存', kind: 'success'});
+      await onRefresh();
+    } catch (err) {
+      setEditingDrafts(prev => ({
+        ...prev,
+        [cardKey]: {...editing, saving: false},
+      }));
+      setCardErrors(prev => ({
+        ...prev,
+        [cardKey]: readableError(
+          err instanceof Error ? err.message : '',
+          '保存草稿失败，你的修改已保留，请重试。',
+        ),
+      }));
     }
   };
 
@@ -288,6 +435,28 @@ export function NeedsYou({
           <span className="bots-home-count bot-tabular">{counts.all}</span>
         )}
       </div>
+
+      {autoSendControl && (
+        <div className={`bots-autosend-bar${autoSendControl.paused ? ' is-paused' : ''}`} role="status">
+          <div className="bots-autosend-bar-copy">
+            <span className={`st-status-pill ${autoSendControl.paused ? 'is-warn' : 'is-ok'}`}>
+              {autoSendControl.paused ? '自动发送已暂停' : '自动发送运行中'}
+            </span>
+            {!autoSendControl.paused && autoSendControl.idleSeconds > 0 && (
+              <span className="bots-ny-meta bot-tabular">空闲 {autoSendControl.idleSeconds}s</span>
+            )}
+          </div>
+          <button
+            type="button"
+            className="btn quiet"
+            disabled={autoSendControl.busy}
+            onClick={() => void autoSendControl.onTogglePaused(!autoSendControl.paused)}
+          >
+            {autoSendControl.paused ? <Play size={12} aria-hidden="true"/> : <Pause size={12} aria-hidden="true"/>}
+            <span>{autoSendControl.paused ? '恢复' : '暂停'}</span>
+          </button>
+        </div>
+      )}
 
       {/* Category filter pills with tabular counts */}
       <div className="bots-ny-filters" role="tablist" aria-label="需要你分类筛选">
@@ -333,16 +502,38 @@ export function NeedsYou({
         </div>
       ) : (
         <div className="bots-items-list">
-          {/* 1. 10-minute unanswered reply drafts (reply_reminder) */}
+          {/* 1. 10-minute unanswered & silent-activation reply drafts (reply_reminder + silent_outbox) */}
           {showReply &&
             replyDrafts.map(draft => {
               const busy = Boolean(busyKeys[draft.key]);
+              const editing = editingDrafts[draft.key] ?? null;
               const errMsg = cardErrors[draft.key];
               const highlighted = highlightedItemKey === draft.key || highlightedItemKey === draft.reminderId;
               const chatHref =
                 draft.platform && draft.threadId
-                  ? threadChatUrl(draft.platform, draft.threadId, draft.reminderId)
+                  ? threadChatUrl(
+                      draft.platform,
+                      draft.threadId,
+                      draft.sourceKind === 'reply_reminder' ? draft.reminderId : undefined,
+                    )
                   : '/chat';
+              const isSilentOutbox = draft.sourceKind === 'silent_outbox';
+              const isUnconfirmed =
+                draft.autoSendStatus === 'dispatched_unconfirmed' || draft.autoSendStatus === 'unknown';
+              const isBlockedRisk = draft.autoSendStatus === 'blocked_risk';
+              const countdownTarget = draft.scheduledSendAt ?? draft.dueAt;
+              const countdownText =
+                draft.autoSendEligible && countdownTarget
+                  ? formatAutoSendCountdown(countdownTarget, nowMs)
+                  : null;
+              const canSendNow = Boolean(
+                desktopAvailable &&
+                draft.platform === 'whatsapp' &&
+                draft.accountId &&
+                draft.draftText.trim() &&
+                !isUnconfirmed &&
+                !editing,
+              );
               return (
                 <article
                   key={draft.key}
@@ -350,11 +541,18 @@ export function NeedsYou({
                   className={`bots-item-card bots-ny-card is-reply${highlighted ? ' is-highlighted' : ''}`}
                 >
                   <div className="bots-item-top">
-                    <span className="bots-item-badge is-warn">
+                    <span className={`bots-item-badge${isSilentOutbox ? '' : ' is-warn'}`}>
                       <ChatCircleText size={12} aria-hidden="true"/>
-                      <span>回复草稿</span>
+                      <span>{isSilentOutbox ? '沉默激活' : '超时未回'}</span>
                     </span>
-                    <span className="bots-ny-meta bot-tabular">{draft.overdueLabel}</span>
+                    {countdownText ? (
+                      <span className="bots-ny-countdown bot-tabular">
+                        <Clock size={11} aria-hidden="true"/>
+                        <span>{countdownText}</span>
+                      </span>
+                    ) : (
+                      <span className="bots-ny-meta bot-tabular">{draft.overdueLabel}</span>
+                    )}
                   </div>
 
                   <strong className="bots-item-title">
@@ -364,13 +562,79 @@ export function NeedsYou({
                     )}
                   </strong>
 
-                  {draft.draftText && (
-                    <div className="bots-ny-draft-box">
-                      <p className="bots-ny-draft-foreign">{draft.draftText}</p>
-                      {draft.zhReference && (
-                        <p className="bots-ny-draft-zh">中文对照：{draft.zhReference}</p>
-                      )}
+                  {isUnconfirmed && (
+                    <div className="bots-ny-status-banner is-warn" role="alert">
+                      <WarningCircle size={13} aria-hidden="true"/>
+                      <span>
+                        已派发按键但未确认发出，请前往聊天核对（已停止自动重试）
+                        {draft.autoSendReason ? `：${draft.autoSendReason}` : ''}
+                      </span>
                     </div>
+                  )}
+
+                  {!isUnconfirmed && isBlockedRisk && (
+                    <div className="bots-ny-status-banner is-warn" role="status">
+                      <WarningCircle size={13} aria-hidden="true"/>
+                      <span>
+                        触发价格或收款等商业敏感词，已转人工确认（不会自动发送）
+                        {draft.autoSendReason ? `：${draft.autoSendReason}` : ''}
+                      </span>
+                    </div>
+                  )}
+
+                  {editing ? (
+                    <div className="bots-ny-draft-edit-wrap">
+                      <textarea
+                        className="bots-ny-draft-editor"
+                        rows={3}
+                        value={editing.text}
+                        disabled={editing.saving}
+                        aria-label="编辑回复草稿正文"
+                        onChange={e =>
+                          setEditingDrafts(prev => ({
+                            ...prev,
+                            [draft.key]: {...editing, text: e.target.value},
+                          }))
+                        }
+                      />
+                      {editing.zhReference && (
+                        <p className="bots-ny-draft-zh">中文对照：{editing.zhReference}</p>
+                      )}
+                      <div className="bots-item-actions">
+                        <button
+                          type="button"
+                          className="btn primary"
+                          disabled={editing.saving}
+                          onClick={() => void handleSaveDraftEdit(draft)}
+                        >
+                          <Check size={12} aria-hidden="true"/>
+                          <span>{editing.saving ? '保存中…' : '保存草稿'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn quiet"
+                          disabled={editing.saving}
+                          onClick={() =>
+                            setEditingDrafts(prev => {
+                              const next = {...prev};
+                              delete next[draft.key];
+                              return next;
+                            })
+                          }
+                        >
+                          取消
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    draft.draftText && (
+                      <div className="bots-ny-draft-box">
+                        <p className="bots-ny-draft-foreign">{draft.draftText}</p>
+                        {draft.zhReference && (
+                          <p className="bots-ny-draft-zh">中文对照：{draft.zhReference}</p>
+                        )}
+                      </div>
+                    )
                   )}
 
                   {draft.riskLabels.length > 0 && (
@@ -391,24 +655,65 @@ export function NeedsYou({
                     </p>
                   )}
 
-                  <div className="bots-item-actions">
-                    <Link
-                      className="btn primary"
-                      to={chatHref}
-                      onClick={() => void handleMarkReplyDraft(draft.key, draft.sourceVersion, 'read')}
-                    >
-                      <span>去聊天核对填入</span>
-                      <ArrowSquareOut size={12} aria-hidden="true"/>
-                    </Link>
-                    <button
-                      type="button"
-                      className="btn quiet"
-                      disabled={busy}
-                      onClick={() => void handleMarkReplyDraft(draft.key, draft.sourceVersion, 'reject')}
-                    >
-                      {busy ? '处理中…' : '忽略'}
-                    </button>
-                  </div>
+                  {!editing && (
+                    <div className="bots-item-actions">
+                      {canSendNow && (
+                        <button
+                          type="button"
+                          className="btn primary"
+                          disabled={busy}
+                          onClick={() => void handleSendDraftNow(draft)}
+                        >
+                          <PaperPlaneTilt size={12} aria-hidden="true"/>
+                          <span>{busy ? '发送中…' : '立即发送'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={busy}
+                        onClick={() =>
+                          setEditingDrafts(prev => ({
+                            ...prev,
+                            [draft.key]: {
+                              text: draft.draftText,
+                              zhReference: draft.zhReference,
+                              saving: false,
+                            },
+                          }))
+                        }
+                      >
+                        <NotePencil size={12} aria-hidden="true"/>
+                        <span>编辑草稿</span>
+                      </button>
+                      <Link
+                        className={canSendNow ? 'btn quiet' : 'btn primary'}
+                        to={chatHref}
+                        onClick={() =>
+                          void handleMarkReplyDraft(draft.sourceKind, draft.key, draft.sourceVersion, 'read')
+                        }
+                      >
+                        <span>打开聊天</span>
+                        <ArrowSquareOut size={12} aria-hidden="true"/>
+                      </Link>
+                      <button
+                        type="button"
+                        className="btn quiet"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleMarkReplyDraft(
+                            draft.sourceKind,
+                            draft.key,
+                            draft.sourceVersion,
+                            'reject',
+                            draft.autoSendEligible,
+                          )
+                        }
+                      >
+                        {busy ? '处理中…' : draft.autoSendEligible ? '取消自动发' : '忽略'}
+                      </button>
+                    </div>
+                  )}
                 </article>
               );
             })}
@@ -660,6 +965,20 @@ export function NeedsYou({
                 </article>
               );
             })}
+
+          {showCrm && silentHints.length > 0 && browserAutomationEnabled && onGenerateSilentDrafts && (
+            <div className="bots-ny-silent-bar">
+              <span className="bots-ny-meta bot-tabular">沉默客户待激活 {silentHints.length} 位</span>
+              <button
+                type="button"
+                className="btn quiet"
+                disabled={generatingSilentDrafts}
+                onClick={() => void onGenerateSilentDrafts()}
+              >
+                {generatingSilentDrafts ? '生成中…' : '一键批量生成激活草稿'}
+              </button>
+            </div>
+          )}
 
           {showCrm &&
             silentHints.map(hint => (

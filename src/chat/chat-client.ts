@@ -6,6 +6,8 @@ import type {
   ChatMessage,
   ChatPlatform,
   ChatQuickCreateCustomerRequest,
+  ChatSuggestCommitRequest,
+  ChatSuggestPrepareResponse,
   ChatSuggestRequest,
   ChatSuggestionRecord,
   ChatThread,
@@ -780,6 +782,31 @@ export function generateChatSuggestions(
       },
     );
   });
+}
+
+export function prepareChatSuggestions(
+  input: ChatSuggestRequest,
+  options: GenerateSuggestionsOptions = {},
+): Promise<ChatSuggestPrepareResponse> {
+  return chatRequest<ChatSuggestPrepareResponse>('/api/chat/suggest/prepare', {
+    method: 'POST',
+    body: input,
+    signal: options.signal,
+    fallback: '准备回复上下文失败，请稍后重试。',
+    rateLimitFallback: '生成建议次数过多，请一分钟后再试。',
+  });
+}
+
+export function commitChatSuggestions(
+  input: ChatSuggestCommitRequest,
+  options: GenerateSuggestionsOptions = {},
+): Promise<ChatSuggestionRecord> {
+  return chatRequest<{suggestion: ChatSuggestionRecord}>('/api/chat/suggest/commit', {
+    method: 'POST',
+    body: input,
+    signal: options.signal,
+    fallback: '保存回复建议失败，请稍后重试。',
+  }).then(result => result.suggestion);
 }
 
 export interface AdoptSuggestionOptions {

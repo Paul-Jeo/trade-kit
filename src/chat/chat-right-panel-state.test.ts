@@ -1159,4 +1159,14 @@ test('KB suggestion metadata helpers format citations, blocked takeover, assets,
   };
   assert.deepEqual(resolveSuggestionLines(legacyOption), []);
   assert.equal(resolveOptionForeignText(legacyOption), 'Hello there.');
+
+  // Provider + model summary formatting for decoupled Copilot agent providers.
+  assert.equal(
+    formatSuggestionMetricsSummary({latencyMs: 1450, cachedTokens: 200, model: 'gpt-5.4'}, 'codex'),
+    'Codex · gpt-5.4 · 1.5 秒 · 已命中缓存',
+  );
+  assert.equal(
+    formatSuggestionMetricsSummary({latencyMs: 800, deepMode: true, model: 'claude-sonnet-4-6'}, 'claude'),
+    'Claude · claude-sonnet-4-6 · 0.8 秒 · 深度策略',
+  );
 });

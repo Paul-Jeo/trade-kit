@@ -311,6 +311,30 @@ function readComposerText(box) {
   return String(box?.innerText ?? box?.textContent ?? '').replace(/[\u200b\ufeff]/g, '').replace(/\r\n?/g, '\n').trim();
 }
 
+async function openChat({waJid, peerJid}) {
+  const ctx = whatsAppContext();
+  const failed = {ok: false, code: 'switch_failed', reason: '无法确认已切换到目标会话'};
+  if (ctx.waJid !== waJid || !ctx.direct(peerJid) || connectionState(ctx) !== 'ready') return failed;
+  if (ctx.activeChat?.peerJid === peerJid) return {ok: true, alreadyActive: true};
+  if (readComposerText(findComposer())) {
+    return {ok: false, code: 'composer_busy', reason: '当前会话输入框有未发送草稿，已中止切换'};
+  }
+  const chat = ctx.rows(ctx.chats).find(v => ctx.jid(v.id) === peerJid);
+  const cmd = ctx.load('WAWebCmd')?.Cmd;
+  if (!chat || chat.isGroup || chat.isBroadcast || chat.isNewsletter || !cmd?.openChatBottom) return failed;
+  try {
+    let rejected = false;
+    Promise.resolve(cmd.openChatBottom(chat)).catch(() => { rejected = true; });
+    for (let i = 0; i < 50; i++) {
+      const next = whatsAppContext();
+      if (rejected || next.waJid !== waJid) return failed;
+      if (next.activeChat?.peerJid === peerJid && findComposer()) return {ok: true, switched: true};
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  } catch { return failed; }
+  return failed;
+}
+
 export function prepareFillComposer(text) {
   const box = findComposer();
   if (!box || typeof text !== 'string' || !text.trim() || text.length > 16000) return {ok: false, reason: '请打开会话并检查文本'};
@@ -691,6 +715,19 @@ function watchWhatsApp() {
   }
 
   function onKeyDown(e, clicked = false) {
+    // A verified native Return must reach WhatsApp exactly once, outside the translation outbox.
+    const native = state.nativeReply;
+    if (native && !clicked && e.isTrusted && e.key === 'Enter') {
+      state.nativeReply = null;
+      if (Date.now() <= native.until) {
+        const cur = current();
+        if (!matches(native, cur) || !within(cur.box, e.target) || cur.box !== native.box || clearing || e.isComposing) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+        return;
+      }
+    }
     const editing = bar.editing && editor && e.target === editor && editor.isConnected !== false;
     if (clearing && e.isTrusted === true && (clicked || editing || within(findComposer(), e.target))) {
       if (clicked || e.key === 'Enter') {
@@ -859,6 +896,10 @@ export async function runWhatsApp(page, action, data) {
     script = `const ctx = whatsAppContext();
       return {waState: connectionState(ctx), waJid: ctx.waJid,
         syncRevision: window[Symbol.for('TradeKit.waWatch.v1')]?.syncRevision};`;
+  } else if (action === 'openChat') {
+    script = 'return (' + openChat + ')(' + argument + ')';
+  } else if (action === 'activeChat') {
+    script = 'return (' + readWhatsApp + ')(undefined,true)';
   } else if (action === 'read' || action === 'media') {
     script = 'return (' + readWhatsApp + ')(' + argument + ')';
   } else if (action === 'render' || action === 'fill' || action === 'prepareFill' || action === 'verifyFill') {
@@ -873,7 +914,14 @@ export async function runWhatsApp(page, action, data) {
       'const result = await (' + apply + ')(...(input.args || []));' +
       'const now = whatsAppContext();' +
       'if (input.peerJid && (now.waJid !== input.waJid || now.activeChat?.peerJid !== input.peerJid))' +
-      'return {ok:false,reason:"当前会话已切换"}; return result;';
+      'return {ok:false,reason:"当前会话已切换"};' +
+      (action === 'verifyFill' && data.nativeReply ? `
+        const watch = window[Symbol.for('TradeKit.waWatch.v1')];
+        if (result.ok && watch) {
+          if (watch.isComposing || watch.hasOutgoing()) return {ok:false,reason:"当前有待发内容"};
+          watch.nativeReply = {waJid:input.waJid,peerJid:input.peerJid,sourceText:input.args[0].trim(),
+            box:findComposer(),until:Date.now()+1000};
+        }` : '') + 'return result;';
   } else if (action === 'peek') {
     fastCall = 'const input = ' + argument + '; return w.peek(input?.sendConfig, Boolean(input?.nativeCommit));';
     script = 'const input = ' + argument + '; return watchWhatsApp().peek(input?.sendConfig, Boolean(input?.nativeCommit));';

@@ -1,7 +1,7 @@
 import { spawn, execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
-import { open, readdir, rm } from 'node:fs/promises';
+import { open, readdir, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -663,10 +663,108 @@ export class BotProviders {
       throw error;
     }
     try {
-      const output = JSON.parse(result.text);
-      if (!output || Array.isArray(output) || typeof output !== 'object') throw new Error();
+      const output = extractJsonObject(result.text);
       return output;
     } catch { throw new ProviderError('模型返回格式异常，请检查模型是否支持 JSON 输出'); }
+  }
+
+  async runChatSuggest(input, signal) {
+    const startedAt = performance.now();
+    const provider = validateProvider(input.provider ?? 'codex');
+    const probeTtlMs = 5 * 60 * 1000;
+    if (hasCli(provider)) {
+      const cachedCli = this.clis.get(provider);
+      const cliRows = this.summary(provider).accounts.filter(x => x.kind !== 'api_key' && !x.paused);
+      const now = Date.now();
+      const cacheFresh = Boolean(cachedCli) && cliRows.length > 0 && cliRows.every(row => {
+        const key = provider + ':' + row.id;
+        const ts = this.probeCheckedAt.get(key) ?? 0;
+        return now - ts < probeTtlMs && this.identities.get(key)?.loggedIn === true;
+      });
+      if (!cacheFresh) await this.refresh({ provider }, false);
+    }
+    signal.throwIfAborted();
+    const summary = this.summary(provider);
+    let row = summary.accounts.find(x => x.id === (input.accountId ?? summary.activeAccountId));
+    if (row?.cooldownUntil && this.store.data.autoSwitchEnabled) row = summary.accounts.find(isReady);
+    if (!row || !isReady(row)) {
+      throw new ProviderError(`请先在「设置 → AI 提供商账号」中登录或启用 ${PROVIDER_META[provider].name} 可用账号`);
+    }
+    const id = input.model?.trim() || summary.defaultModelId;
+    if (!safeModel(id)) throw new ProviderError('模型 ID 无效');
+    const model = findProviderModel(provider, id, summary.models);
+    const schemaStr = input.schema ? JSON.stringify(input.schema) : '';
+    const systemText = [
+      String(input.systemPrompt || ''),
+      schemaStr
+        ? '仅输出符合以下 JSON Schema 的纯 JSON 对象，不要包含 Markdown 代码块、解释或工具调用。\n' + schemaStr
+        : '仅输出合法的纯 JSON 对象，不要包含 Markdown 代码块、解释或工具调用。',
+    ].filter(Boolean).join('\n\n');
+    const userText = JSON.stringify(input.userPayload ?? {});
+    const messages = [
+      { role: 'system', content: systemText },
+      { role: 'user', content: userText },
+    ];
+    const original = row;
+    let switchedAccountNotice = null;
+    const tried = new Set();
+    let schemaDir = null;
+    let schemaFile = null;
+    if (schemaStr) {
+      schemaDir = botDirectory(botRunParent(this.runner.root), 'suggest-' + randomUUID());
+      schemaFile = botPath(schemaDir, 'schema.json');
+      await writeFile(schemaFile, schemaStr, 'utf8');
+    }
+    try {
+      for (;;) {
+        signal.throwIfAborted();
+        tried.add(row.id);
+        try {
+          const api = this.isApi(row, model.id);
+          const turnInput = {
+            permissionMode: 'plan',
+            effort: input.effort ?? null,
+            thinkingEnabled: input.thinkingEnabled ?? null,
+            chatId: randomUUID(),
+            responseFormatJson: true,
+          };
+          const result = api
+            ? await runApi(this.fetcher, this.apiKey(provider, row.id), row, model, turnInput, messages, signal, () => {})
+            : await this.runCli(row, model, turnInput, messages, signal, () => {}, {
+              restricted: true,
+              schema: schemaStr || undefined,
+              schemaFile: schemaFile || undefined,
+            });
+          signal.throwIfAborted();
+          const rawReply = extractJsonObject(result.text);
+          const usage = result.usage ? {
+            ...(Number.isSafeInteger(result.usage.inputTokens) ? { promptTokens: result.usage.inputTokens } : {}),
+            ...(Number.isSafeInteger(result.usage.cachedInputTokens) ? { cachedTokens: result.usage.cachedInputTokens } : {}),
+          } : undefined;
+          return {
+            provider,
+            model: model.id,
+            accountId: row.id,
+            switchedAccountNotice,
+            latencyMs: Math.max(1, Math.round(performance.now() - startedAt)),
+            usage: usage && Object.keys(usage).length ? usage : undefined,
+            rawReply,
+          };
+        } catch (error) {
+          if (signal.aborted || !(error instanceof RateLimited) || !this.store.data.autoSwitchEnabled) throw error;
+          this.store.change(provider, config => { config.accountCooldowns[row.id] = error.until; });
+          const next = this.summary(provider).accounts.find(x =>
+            isReady(x) && !tried.has(x.id) && (x.kind === 'api_key' || this.clis.get(provider)));
+          if (next) this.store.change(provider, config => { config.activeAccountId = next.id; });
+          this.publish();
+          if (!next) throw new ProviderError('当前账号额度不足或被限流，暂无可切换的账号');
+          switchedAccountNotice = `「${original.label}」触发限流，已自动切换至「${next.label}」继续完成回复`;
+          row = next;
+        }
+      }
+    } finally {
+      if (schemaDir) await rm(schemaDir, { recursive: true, force: true, maxRetries: 2 }).catch(() => {});
+    }
   }
 
   async run(input, signal, emit, runtime = {}) {
@@ -756,7 +854,7 @@ export class BotProviders {
       input, signal, update, native: Boolean(tmp), tmp, lease, receipts, workDir,
       ...(onWorkspaceMutated && {onWorkspaceMutated}),
       useCoreMcp: capabilities.coreMcpActive, allowBrowserTools: capabilities.browserToolsActive,
-      allowChatBrowserReply: capabilities.browserToolsActive && input.allowChatBrowserReply === true,
+      allowChatBrowserReply: capabilities.allowChatBrowserReply === true,
       onReady: () => update({effectiveCapabilities: capabilities}),
     });
     applyCoreGrant(capabilities, core);
@@ -788,7 +886,7 @@ export class BotProviders {
     const tmp = botDirectory(botRunParent(this.runner.root), 'chat-' + randomUUID());
     let core;
     try {
-      const restricted = Boolean(runtime.schema || runtime.lease);
+      const restricted = Boolean(runtime.schema || (runtime.lease && !['look_around', 'custom_prompt'].includes(runtime.lease.kind)));
       const workspace = !restricted && input.botId && runtime.capabilities.fileWriteScope !== 'none'
         ? this.runner.getBotHome(input).workDir : null;
       if (workspace) runtime.capabilities.allowedDirs = [workspace];
@@ -823,7 +921,17 @@ export class BotProviders {
         if (provider === 'claude') mcpArgs.push('--setting-sources', '', ...(restricted ? ['--disable-slash-commands'] : []));
       }
       const args = cliArguments(provider, model, input, null, fullPrompt, cwd, mcpArgs);
-      if (runtime.schema) args.push('--json-schema', provider === 'antigravity' ? runtime.schemaFile : runtime.schema);
+      if (runtime.schema) {
+        if (provider === 'codex' && runtime.schemaFile) {
+          const stdinIdx = args.lastIndexOf('-');
+          if (stdinIdx >= 0) args.splice(stdinIdx, 0, '--output-schema', runtime.schemaFile);
+          else args.push('--output-schema', runtime.schemaFile);
+        } else if (provider === 'antigravity' && runtime.schemaFile) {
+          args.push('--json-schema', runtime.schemaFile);
+        } else if (provider === 'claude') {
+          args.push('--json-schema', runtime.schema);
+        }
+      }
       if (runtime.capabilities) update({effectiveCapabilities: core
         ? {...runtime.capabilities, coreMcpActive: false, browserToolsActive: false, availableCoreTools: []} : runtime.capabilities});
       const parser = cliParser(provider, model.contextWindow, update);
@@ -1067,7 +1175,36 @@ export function apiRequest(row, model, input, messages) {
   if (row.provider === 'glm' && model.thinkingMode === 'boolean') {
     body.thinking = { type: (input.thinkingEnabled ?? model.defaultThinkingEnabled) ? 'enabled' : 'disabled' };
   }
+  if (input.responseFormatJson && ['deepseek', 'glm', 'kimi', 'codex'].includes(row.provider)) {
+    body.response_format = { type: 'json_object' };
+  }
   return body;
+}
+
+export function extractJsonObject(raw) {
+  if (typeof raw !== 'string') throw new ProviderError('模型返回格式异常，请重试');
+  const stripped = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const tryParse = text => {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch { /* try next strategy */ }
+    return null;
+  };
+  const direct = tryParse(stripped);
+  if (direct) return direct;
+  const fence = stripped.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence) {
+    const inside = tryParse(fence[1].trim());
+    if (inside) return inside;
+  }
+  const first = stripped.indexOf('{');
+  const last = stripped.lastIndexOf('}');
+  if (first >= 0 && last > first) {
+    const sliced = tryParse(stripped.slice(first, last + 1));
+    if (sliced) return sliced;
+  }
+  throw new ProviderError('模型返回格式异常，请检查模型是否支持结构化 JSON 输出');
 }
 
 async function runApi(fetcher, key, row, model, input, messages, signal, update, core) {

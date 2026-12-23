@@ -8,6 +8,7 @@ import {
 } from '../bot-grants.ts';
 import {
   BOT_TIME_ZONE,
+  isValidBotLocalTime,
   type BotAttachmentMode,
   type BotAutomation,
   type BotChatMessage,
@@ -20,7 +21,10 @@ import {
   type BotReviewThreadGroup,
   type BotRunState,
   type BotRunTrigger,
+  type ChatSilentActivationPolicy,
+  type ChatTakeoverDeliveryChannel,
   type ChatTakeoverMode,
+  type ChatTakeoverPolicy,
 } from '../bot-types.ts';
 import type {
   BotChatAttachmentInput,
@@ -721,22 +725,114 @@ export function describeAutomationSchedule(
   return '手动';
 }
 
-export function describeTakeoverMode(mode: ChatTakeoverMode): {label: string; description: string} {
+export type NormalizedTakeoverPolicy = Required<Omit<ChatTakeoverPolicy, 'silentActivation'>> & {
+  silentActivation: ChatSilentActivationPolicy;
+};
+
+function clampInt(raw: unknown, fallback: number, min: number, max: number): number {
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+function normalizeTimeHHMM(raw: unknown, fallback: string): string {
+  return isValidBotLocalTime(raw) ? raw : fallback;
+}
+
+function normalizeDeliveryChannel(raw: unknown): ChatTakeoverDeliveryChannel {
+  if (raw === 'draft_only' || raw === 'browser_native' || raw === 'official_api') {
+    return raw;
+  }
+  return 'browser_native';
+}
+
+export function normalizeTakeoverPolicy(
+  policy?: Partial<ChatTakeoverPolicy> | null,
+): NormalizedTakeoverPolicy {
+  const src = policy ?? {};
+  const jitterMinSeconds = clampInt(src.jitterMinSeconds, 45, 5, 600);
+  const jitterMaxSeconds = Math.max(
+    jitterMinSeconds,
+    clampInt(src.jitterMaxSeconds, 120, jitterMinSeconds, 1200),
+  );
+  const silentRaw = src.silentActivation;
+  return {
+    delaySeconds: clampInt(src.delaySeconds, 600, 60, 7200),
+    cooldownHours: clampInt(src.cooldownHours, 24, 1, 168),
+    maxPerHour: clampInt(src.maxPerHour, 5, 1, 60),
+    maxPerDay: clampInt(src.maxPerDay, 20, 1, 200),
+    weekdaysOnly: Boolean(src.weekdaysOnly ?? false),
+    activeFrom: normalizeTimeHHMM(src.activeFrom, '00:00'),
+    activeTo: normalizeTimeHHMM(src.activeTo, '00:00'),
+    timeZone: typeof src.timeZone === 'string' && src.timeZone.trim() ? src.timeZone.trim() : BOT_TIME_ZONE,
+    fallbackGreetingOnly: Boolean(src.fallbackGreetingOnly ?? false),
+    deliveryChannel: normalizeDeliveryChannel(src.deliveryChannel),
+    batchPreGenerate: src.batchPreGenerate !== false,
+    idleThresholdSeconds: clampInt(src.idleThresholdSeconds, 60, 10, 600),
+    jitterMinSeconds,
+    jitterMaxSeconds,
+    guardCommercialRisk: src.guardCommercialRisk !== false,
+    allowAutoSwitchChat: src.allowAutoSwitchChat !== false,
+    silentActivation: {
+      enabled: Boolean(silentRaw?.enabled ?? false),
+      silentDays: clampInt(silentRaw?.silentDays, 7, 1, 90),
+      dailyTime: normalizeTimeHHMM(silentRaw?.dailyTime, '10:00'),
+      autoSendAfterMinutes: clampInt(silentRaw?.autoSendAfterMinutes, 10, 1, 120),
+    },
+  };
+}
+
+export function formatAutoSendCountdown(
+  scheduledSendAt: string | null | undefined,
+  nowMs = Date.now(),
+): string | null {
+  if (!scheduledSendAt) return null;
+  const ts = Date.parse(scheduledSendAt);
+  if (Number.isNaN(ts)) return null;
+  const diffMs = ts - nowMs;
+  if (diffMs <= 0) return '即将自动发';
+  const diffSec = Math.ceil(diffMs / 1000);
+  if (diffSec < 60) return '即将自动发';
+  const diffMin = Math.ceil(diffSec / 60);
+  if (diffMin < 60) return `约 ${diffMin} 分钟后自动发`;
+  const hours = Math.floor(diffMin / 60);
+  const mins = diffMin % 60;
+  return mins > 0 ? `约 ${hours} 小时 ${mins} 分钟后自动发` : `约 ${hours} 小时后自动发`;
+}
+
+export function describeTakeoverMode(
+  mode: ChatTakeoverMode,
+  policy?: Partial<ChatTakeoverPolicy> | null,
+): {label: string; description: string} {
   switch (mode) {
     case 'draft_only':
       return {
-        label: '自动生成草稿待确认（推荐）',
-        description: '客户 10 分钟未回复时自动起草外文与中文对照草稿，推入「需要你」由人工核对后填入发送。',
+        label: '批量生成草稿待确认',
+        description: '先预生成外文与中文对照草稿，推入「需要你」由人工确认后发送。',
       };
-    case 'auto_guarded':
+    case 'auto_guarded': {
+      const channel = policy?.deliveryChannel ?? 'browser_native';
+      if (channel === 'official_api') {
+        return {
+          label: '官方 API 受控回复',
+          description: '通过已接入的官方消息 API 按风控护栏受控发送；遇价格、折扣或收款敏感词自动转人工确认。',
+        };
+      }
+      if (channel === 'draft_only') {
+        return {
+          label: '仅批量生成草稿（待人工确认）',
+          description: '当前通道设为仅生成草稿，先预生成外文与中文对照草稿推入「需要你」，由人工确认后发送。',
+        };
+      }
       return {
-        label: '受控自动回复（需官方 API）',
-        description: '仅限已接入合格官方消息 API 的渠道使用；网页通道仍只生成草稿，不会后台切窗自动外发。',
+        label: '浏览器自动化受控回复',
+        description: '批量生成草稿后进入倒计时观察窗（默认 10 分钟），无人干预且业务员空闲时由 Vela 内置浏览器原生键入发送（默认 00:00–00:00 全天，遇价格/收款敏感词自动转人工确认）。',
       };
+    }
     default:
       return {
         label: '关闭',
-        description: '不启用 10 分钟未回复自动草稿或接管。',
+        description: '不启用未回复草稿预生成或浏览器受控自动回复。',
       };
   }
 }
@@ -759,13 +855,21 @@ export function describeDecisionKind(kind: BotDecisionKind | string): string {
 const RISK_FLAG_LABELS: Record<string, string> = {
   price: '涉及报价或折扣',
   price_quote: '涉及报价或折扣',
+  discount: '涉及折扣让利',
   payment: '涉及收款或账期',
+  contract: '涉及合同或正式条款',
   lead_time: '涉及交期承诺',
   colleague_active: '同事近期有跟进',
   kb_conflict: '与知识库规则有冲突',
   low_confidence: '把握度较低，请人工复核',
   web_channel_draft_only: '网页通道仅草稿',
   attachment_missing: '未读取附件内容',
+  dispatched_unconfirmed: '已派发按键但未确认发出',
+  unknown: '发送状态未明，需人工核对',
+  user_active: '业务员正在操作电脑，已顺延',
+  auto_send_blocked: '已停止自动发送，需人工确认',
+  blocked_risk: '触发商业敏感词，已转人工确认',
+  commercial_risk: '触发商业敏感词，已转人工确认',
 };
 
 export function describeRiskFlag(flag: string): string {

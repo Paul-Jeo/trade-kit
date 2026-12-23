@@ -27,7 +27,11 @@ import {
   createBotSettingsDraft,
   describeCoreGrantsDelta,
   describeProviderMcpSupport,
+  describeRiskFlag,
+  describeTakeoverMode,
+  formatAutoSendCountdown,
   isFullAccessCoreGrants,
+  normalizeTakeoverPolicy,
   providerSupportsHostMcp,
   reconcileBotSettingsDraft,
   setCoreGrantsAccountIds,
@@ -678,24 +682,34 @@ test('BotSettingsView adheres strictly to Orca wording without fabricated depth 
     );
   }
   for (const required of [
-    'Vela 外贸中台数据授权',
-    '10 分钟未回复接管',
-    '网页通道（WhatsApp / Zalo / Meta）为保护账号安全，仅生成草稿由人工确认发送，不会后台切窗自动外发',
+    '高级数据权限',
+    '开启自动回复',
+    '防封与风控',
+    '浏览器聊天发信',
+    '沉默客户激活',
     '含 Vela 内置浏览器',
     '本机扩展技能',
     '历史版本与恢复',
     '从本机文件导入',
     '定期巡视',
-    '工作区与运行位置',
+    '运行位置',
     'patchBotDocument',
     'saveBotCoreGrants',
     'saveBotTakeoverAccount',
+    'allowChatBrowserReply',
+    'setAutoSendPaused',
+    'silent_activate',
   ]) {
     assert.ok(
       settingsViewSource.includes(required),
-      `BotSettingsView.tsx must include real Wave 2 capability: ${required}`,
+      `BotSettingsView.tsx must include real capability: ${required}`,
     );
   }
+  assert.equal(
+    settingsViewSource.includes('网页通道（WhatsApp / Zalo / Meta）为保护账号安全，仅生成草稿由人工确认发送，不会后台切窗自动外发'),
+    false,
+    'BotSettingsView.tsx must remove outdated web-channel draft-only copy',
+  );
   const emojiRegex = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
   assert.equal(emojiRegex.test(settingsViewSource), false, 'BotSettingsView.tsx must contain zero emoji');
 });
@@ -1126,4 +1140,89 @@ test('W4: bot-desktop-client normalizes startBotChatTurn rejections and structur
   assert.deepEqual(okRes.receipts, [{opId: 'op-1', tool: 'vela_crm_update_customer', status: 'committed'}]);
 
   client.dispose();
+});
+
+test('Browser Bot Stage 3: normalizeTakeoverPolicy defaults, clamping, describeTakeoverMode, RISK_FLAG_LABELS, and formatAutoSendCountdown', () => {
+  const defaults = normalizeTakeoverPolicy();
+  assert.equal(defaults.delaySeconds, 600);
+  assert.equal(defaults.activeFrom, '00:00');
+  assert.equal(defaults.activeTo, '00:00');
+  assert.equal(defaults.weekdaysOnly, false);
+  assert.equal(defaults.deliveryChannel, 'browser_native');
+  assert.equal(defaults.batchPreGenerate, true);
+  assert.equal(defaults.idleThresholdSeconds, 60);
+  assert.equal(defaults.jitterMinSeconds, 45);
+  assert.equal(defaults.jitterMaxSeconds, 120);
+  assert.equal(defaults.cooldownHours, 24);
+  assert.equal(defaults.maxPerHour, 5);
+  assert.equal(defaults.maxPerDay, 20);
+  assert.equal(defaults.guardCommercialRisk, true);
+  assert.equal(defaults.allowAutoSwitchChat, true);
+  assert.deepEqual(defaults.silentActivation, {
+    enabled: false,
+    silentDays: 7,
+    dailyTime: '10:00',
+    autoSendAfterMinutes: 10,
+  });
+
+  // Clamping & jitterMin <= jitterMax invariant + invalid time fallback
+  const custom = normalizeTakeoverPolicy({
+    delaySeconds: 10,
+    activeFrom: '25:99',
+    activeTo: '22:30',
+    jitterMinSeconds: 180,
+    jitterMaxSeconds: 60,
+    idleThresholdSeconds: 2,
+    silentActivation: {
+      enabled: true,
+      silentDays: 0,
+      dailyTime: 'bad',
+      autoSendAfterMinutes: 999,
+    },
+  });
+  assert.equal(custom.delaySeconds, 60);
+  assert.equal(custom.activeFrom, '00:00');
+  assert.equal(custom.activeTo, '22:30');
+  assert.equal(custom.jitterMinSeconds, 180);
+  assert.equal(custom.jitterMaxSeconds, 180);
+  assert.equal(custom.idleThresholdSeconds, 10);
+  assert.deepEqual(custom.silentActivation, {
+    enabled: true,
+    silentDays: 1,
+    dailyTime: '10:00',
+    autoSendAfterMinutes: 120,
+  });
+
+  // describeTakeoverMode reflects mode + deliveryChannel accurately
+  const draftMode = describeTakeoverMode('draft_only');
+  assert.equal(draftMode.label, '批量生成草稿待确认');
+  assert.ok(draftMode.description.includes('需要你'));
+
+  const browserAuto = describeTakeoverMode('auto_guarded');
+  assert.equal(browserAuto.label, '浏览器自动化受控回复');
+  assert.ok(browserAuto.description.includes('00:00'));
+  assert.equal(browserAuto.description.includes('网页通道仍只生成草稿'), false);
+
+  const officialAuto = describeTakeoverMode('auto_guarded', {deliveryChannel: 'official_api'});
+  assert.equal(officialAuto.label, '官方 API 受控回复');
+
+  const draftFallback = describeTakeoverMode('auto_guarded', {deliveryChannel: 'draft_only'});
+  assert.ok(draftFallback.label.includes('草稿'));
+
+  // RISK_FLAG_LABELS coverage
+  assert.equal(describeRiskFlag('discount'), '涉及折扣让利');
+  assert.equal(describeRiskFlag('contract'), '涉及合同或正式条款');
+  assert.equal(describeRiskFlag('dispatched_unconfirmed'), '已派发按键但未确认发出');
+  assert.equal(describeRiskFlag('unknown'), '发送状态未明，需人工核对');
+  assert.equal(describeRiskFlag('user_active'), '业务员正在操作电脑，已顺延');
+  assert.equal(describeRiskFlag('auto_send_blocked'), '已停止自动发送，需人工确认');
+
+  // formatAutoSendCountdown
+  const baseNow = Date.parse('2026-12-23T02:00:00.000Z');
+  assert.equal(formatAutoSendCountdown(null, baseNow), null);
+  assert.equal(formatAutoSendCountdown('invalid', baseNow), null);
+  assert.equal(formatAutoSendCountdown('2026-12-23T01:59:00.000Z', baseNow), '即将自动发');
+  assert.equal(formatAutoSendCountdown('2026-12-23T02:00:30.000Z', baseNow), '即将自动发');
+  assert.equal(formatAutoSendCountdown('2026-12-23T02:08:00.000Z', baseNow), '约 8 分钟后自动发');
+  assert.equal(formatAutoSendCountdown('2026-12-23T03:15:00.000Z', baseNow), '约 1 小时 15 分钟后自动发');
 });

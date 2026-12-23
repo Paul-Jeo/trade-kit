@@ -22,7 +22,7 @@ export function resolveCapabilities(input, {api, servers = [], skills = [], back
   const {provider, useCoreMcp, workspacePath, coreGrants} = input;
   if (!isBotProviderId(provider)) throw new Error('未知的 AI 提供商');
   const warnings = [];
-  const mode = background ? 'plan' : normalizeBotPermissionMode(input.permissionMode) ?? 'default';
+  const mode = normalizeBotPermissionMode(input.permissionMode) ?? (background ? 'plan' : 'default');
   const full = mode === 'full-access';
   const kimiCli = !api && provider === 'kimi';
   const coreMcpActive = useCoreMcp === true && !kimiCli && coreGrants?.enabled !== false;
@@ -35,12 +35,14 @@ export function resolveCapabilities(input, {api, servers = [], skills = [], back
     && x.name.toLowerCase() !== 'vela-core');
   if (ids.size > external.length) warnings.push('部分外部 MCP 未启用、名称冲突或超出当前权限。');
   const selected = new Set(Array.isArray(input.enabledSkillIds) ? input.enabledSkillIds : []);
+  const browserAllowed = full && !kimiCli && browser && input.browserAutomation !== false && input.allowBrowserTools !== false;
   const enabled = skills.filter(x => selectedSkill(x, selected) && x.ready
-    && (!background || x.source === 'builtin') && (!x.requiresFullAccess || (!api && full))
-    && (x.name !== 'vela-browser' || (x.source === 'builtin' && browser && full && !kimiCli && input.allowBrowserTools !== false))
+    && (!background || full || x.source === 'builtin') && (!x.requiresFullAccess || (!api && full))
+    && (x.name !== 'vela-browser' || (x.source === 'builtin' && browserAllowed))
   ).slice(0, 64);
   if (selected.size > enabled.length) warnings.push('部分技能已变更、缺少依赖或超出当前权限，本轮未载入。');
-  const browserToolsActive = enabled.some(x => x.id === 'vela-builtin-vela-browser');
+  const browserToolsActive = browserAllowed && (input.browserAutomation === true || selected.has('vela-builtin-vela-browser')
+    || enabled.some(x => x.id === 'vela-builtin-vela-browser'));
   const fileWriteScope = api ? 'none' : full ? 'host' : mode === 'accept-edits' ? 'workspace' : 'none';
   const sandboxLabel = api ? 'API · 无本机文件访问' : fileWriteScope === 'host' ? '完全访问'
     : fileWriteScope === 'workspace' ? '工作区可写' : '只读分析';
@@ -49,6 +51,7 @@ export function resolveCapabilities(input, {api, servers = [], skills = [], back
   }
   const availableCoreTools = coreMcpActive && coreGrants ? grantedTools(coreGrants, writeMode).map(d => d.name) : [];
   return {enabled, external, capabilities: {provider, mode, hostMode: mode, writeMode, browserToolsActive,
+    allowChatBrowserReply: Boolean(browserToolsActive && input.allowChatBrowserReply === true),
     shellAllowed: !api && full, fileWriteScope, sandboxLabel, coreMcpActive, availableCoreTools,
     activeAccountId: input.accountId ?? null, allowedDirs: fileWriteScope !== 'none' && workspacePath ? [workspacePath] : [],
     externalMcpNames: external.map(x => x.name), skillNames: enabled.map(x => x.name), warnings, unavailableReasons: warnings}};

@@ -362,7 +362,7 @@ CREATE TABLE IF NOT EXISTS chat_reply_reminders (
  thread_id uuid NOT NULL,
  trigger_message_id uuid NOT NULL,
  meta_page_id text NOT NULL DEFAULT '',
- status text NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','due','draft_ready','dismissed','cancelled','expired')),
+ status text NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','due','draft_ready','dismissed','cancelled','expired','auto_sent')),
  first_inbound_at timestamptz NOT NULL,
  observed_at timestamptz NOT NULL DEFAULT now(),
  due_at timestamptz NOT NULL,
@@ -719,7 +719,7 @@ CREATE TABLE IF NOT EXISTS bot_task_state (
 CREATE INDEX IF NOT EXISTS bot_task_due ON bot_task_state(workspace_id,owner_member_id,next_due_at,bot_id,source_id) WHERE next_due_at IS NOT NULL;
 CREATE TABLE IF NOT EXISTS bot_task_runs (
  workspace_id text NOT NULL, owner_member_id uuid NOT NULL, bot_id uuid NOT NULL, id uuid NOT NULL,
- kind text NOT NULL CHECK(kind IN ('look_around','tidy_up','custom_prompt','reply_draft')), source_id uuid NOT NULL,
+ kind text NOT NULL CHECK(kind IN ('look_around','tidy_up','custom_prompt','reply_draft','silent_activate')), source_id uuid NOT NULL,
  slot_key text NOT NULL, trigger text NOT NULL CHECK(trigger IN ('scheduled','manual','event')),
  config_version bigint NOT NULL, policy_version integer NOT NULL, scope_version bigint NOT NULL, doc_revision bigint NOT NULL,
  state text NOT NULL CHECK(state IN ('waiting_device','leased','retry_wait','completed','skipped_no_change','needs_review','failed','cancelled','expired')),
@@ -757,6 +757,35 @@ ALTER TABLE wa_accounts
 ALTER TABLE chat_reply_reminders
  ADD COLUMN IF NOT EXISTS draft_version bigint NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS draft_meta jsonb NOT NULL DEFAULT '{}' CHECK(octet_length(draft_meta::text)<=4096);
+DO $$
+BEGIN
+ IF EXISTS (SELECT FROM pg_constraint WHERE conrelid='chat_reply_reminders'::regclass
+   AND conname='chat_reply_reminders_status_check' AND pg_get_constraintdef(oid) NOT LIKE '%auto_sent%') THEN
+   ALTER TABLE chat_reply_reminders DROP CONSTRAINT chat_reply_reminders_status_check,
+     ADD CHECK (status IN ('pending','due','draft_ready','dismissed','cancelled','expired','auto_sent'));
+ END IF;
+ IF EXISTS (SELECT FROM pg_constraint WHERE conrelid='bot_task_runs'::regclass
+   AND conname='bot_task_runs_kind_check' AND pg_get_constraintdef(oid) NOT LIKE '%silent_activate%') THEN
+   ALTER TABLE bot_task_runs DROP CONSTRAINT bot_task_runs_kind_check,
+     ADD CHECK (kind IN ('look_around','tidy_up','custom_prompt','reply_draft','silent_activate'));
+ END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS bot_silent_outbox (
+ id uuid PRIMARY KEY, workspace_id text NOT NULL, owner_member_id uuid NOT NULL, bot_id uuid NOT NULL,
+ account_id uuid NOT NULL, thread_id uuid NOT NULL, customer_id text NOT NULL, peer_jid text NOT NULL,
+ peer_name text NOT NULL DEFAULT '', platform text NOT NULL, draft_text text NOT NULL,
+ zh_reference text NOT NULL DEFAULT '', language text NOT NULL DEFAULT 'en', risk_flags jsonb NOT NULL DEFAULT '[]',
+ status text NOT NULL DEFAULT 'draft_ready' CHECK(status IN ('draft_ready','auto_sent','cancelled','needs_review','failed')),
+ scheduled_send_at timestamptz NOT NULL, activity_epoch bigint NOT NULL DEFAULT 0, version bigint NOT NULL DEFAULT 1,
+ audit_meta jsonb NOT NULL DEFAULT '{}', created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+ FOREIGN KEY(workspace_id,owner_member_id,bot_id) REFERENCES bot_profiles(workspace_id,owner_member_id,id) ON DELETE CASCADE,
+ FOREIGN KEY(thread_id,account_id) REFERENCES chat_threads(id,wa_account_id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS bot_silent_outbox_one_active_idx
+ ON bot_silent_outbox(workspace_id,account_id,thread_id) WHERE status='draft_ready';
+CREATE INDEX IF NOT EXISTS bot_silent_outbox_due_idx
+ ON bot_silent_outbox(workspace_id,owner_member_id,scheduled_send_at) WHERE status='draft_ready';
 CREATE INDEX IF NOT EXISTS chat_reply_account_due ON chat_reply_reminders(workspace_id,wa_account_id,due_at,id)
  WHERE status IN ('pending','due','draft_ready');
 CREATE INDEX IF NOT EXISTS bot_messages_tidy ON bot_chat_messages(workspace_id,owner_member_id,bot_id,created_at,id)

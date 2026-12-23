@@ -57,7 +57,7 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       await store.transaction(async c => {
         await c.query("CREATE SCHEMA prior");
         await c.query("SET LOCAL search_path TO prior");
-        await c.query(legacy);
+        await c.query(legacy.replace(",'auto_sent'",""));
         await c.query("ALTER TABLE crm_extraction_jobs RENAME CONSTRAINT crm_extraction_jobs_status_check TO old_status");
         await c.query(`INSERT INTO crm_extraction_jobs(workspace_id,id,account_id,thread_id,customer_id,binding_generation,
           extractor_version,status,input_digest,actor_id) VALUES('old','old',gen_random_uuid(),gen_random_uuid(),'buyer','1',
@@ -66,6 +66,9 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       for (let i = 0; i < 2; i++) await store.transaction(async c => {
         await c.query("SET LOCAL search_path TO prior");
         await c.query(sql);
+        const reminderCheck = await c.query(`SELECT FROM pg_constraint WHERE conrelid='chat_reply_reminders'::regclass
+          AND contype='c' AND pg_get_constraintdef(oid) LIKE '%auto_sent%'`);
+        assert.equal(reminderCheck.rowCount,1);
         await c.query("SELECT settings_json FROM bot_profiles LIMIT 0");
         await c.query("SELECT meta_json FROM bot_chat_messages LIMIT 0");
         await c.query("SELECT automation_id,intake_stats,reported_state FROM bot_runs LIMIT 0");
@@ -77,7 +80,7 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       });
       assert.deepEqual((await db.query("SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'bot_%' ORDER BY tablename"))
         .rows.map(r => r.tablename), ["bot_automations","bot_chat_messages","bot_chats","bot_decisions","bot_doc_history",
-          "bot_item_marks","bot_policies","bot_profiles","bot_runs","bot_task_runs","bot_task_seen","bot_task_state","bot_tool_receipts"]);
+          "bot_item_marks","bot_policies","bot_profiles","bot_runs","bot_silent_outbox","bot_task_runs","bot_task_seen","bot_task_state","bot_tool_receipts"]);
       t.diagnostic((await db.query("SHOW server_version")).rows[0].server_version);
     });
     await t.test("standalone creates one local admin and authenticates both initial Bot requests", async () => {
@@ -1366,6 +1369,129 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         await tool(token,"vela_chat_list_accounts",{},403);
         await patch(profile+"/grants",{expectedScopeVersion:3,coreGrants:g},403,page);
         assert.equal((await db.query("SELECT 1 FROM chat_messages WHERE thread_id=$1 AND direction='out'",[tid])).rowCount,0);
+      });
+
+      await t.test("browser takeover pre-generates in batch, fences edits, reservations and human activity", async () => {
+        const path = "/bots/takeover/"+aid;
+        const config = {expectedVersion:3,takeoverMode:"auto_guarded",takeoverBotId:botId};
+        assert.equal(ws.bots[0].capabilities.browserAutomation,true);
+        await patch(profile,{capabilities:{browserAutomation:"false"}},400);
+        await patch(path,{...config,takeoverPolicy:{jitterMinSeconds:100,jitterMaxSeconds:50}},400);
+        await patch(path,{...config,takeoverPolicy:{silentActivation:{silentDays:0}}},400);
+        const {account} = await patch(path,config);
+        assert.equal(account.browserAutoReady,true);
+        const browser = (await call("/bots/takeover?botId="+botId,page)).data;
+        assert.equal(browser.browserAutomation,true);
+        assert.equal(browser.accounts[0].accountId,aid);
+        assert.equal(account.takeoverPolicy.deliveryChannel,"browser_native");
+        assert.equal(account.takeoverPolicy.batchPreGenerate,true);
+        assert.equal(account.takeoverPolicy.delaySeconds,600);
+        await patch(path,{...config,expectedVersion:4,takeoverPolicy:{guardCommercialRisk:false}},403,page);
+        await patch(path,{...config,expectedVersion:4,takeoverPolicy:{delaySeconds:300}},403,page);
+        await patch(path,{...config,expectedVersion:4,takeoverPolicy:{cooldownHours:12}},403,page);
+        const getDue = async () => (await call("/bots/takeover/due-sends",first)).data;
+        await call("/bots/takeover/due-sends",page,undefined,403);
+        await incoming();
+        await sync(actor,{waAccountId:aid,syncSource:"realtime",messages:["peer-two","peer-three"].map(peerJid =>
+          ({peerJid,dir:"in",sentAt:new Date(Date.now()+500).toISOString(),externalMsgId:randomUUID(),bodyText:"Hi"}))});
+        for (let i=0;i<3;i++) {
+          const task = (await dispatch()).task;
+          assert.equal(task.kind,"reply_draft");
+          if (!i) assert.equal((await db.query("SELECT 1 FROM bot_task_runs WHERE kind='reply_draft' AND state='waiting_device' AND bot_id=$1",[botId])).rowCount,2);
+          const result = {text:"Hello",language:"en",zhReference:"你好",confidence:"high",riskFlags:[]};
+          await call("/bots/tasks/"+task.runId+"/commit",holder(task),{operationId:randomUUID(),result});
+        }
+        const inbox = await list();
+        const item = inbox.items.find((x:{meta:{threadId:string}}) => x.meta.threadId===tid && "draftText" in x.meta);
+        assert.equal(item.meta.autoSendStatus,"scheduled");
+        assert.equal(item.meta.overdueMinutes,-10);
+        assert.equal(Date.parse(item.meta.scheduledSendAt),Date.parse(item.meta.dueAt));
+        assert.deepEqual(await getDue(),[]);
+        const editPath = "/bots/takeover/drafts/"+item.sourceId;
+        const edit = {sourceKind:"reply_reminder",expectedVersion:1,draftText:"USD 10"};
+        await patch(editPath,edit,200,page);
+        await patch(editPath,edit,409,page);
+        await db.query("UPDATE chat_reply_reminders SET due_at=now() WHERE wa_account_id=$1 AND status='draft_ready'",[aid]);
+        assert.equal((await getDue()).length,2);
+        await patch(editPath,{...edit,expectedVersion:2,draftText:"Thanks",zhReference:"谢谢"},200,page);
+        const disabled = await patch(profile,{capabilities:{browserAutomation:false}});
+        assert.equal(disabled.capabilities.browserAutomation,false);
+        assert.equal(disabled.capabilities.crmSync,true);
+        assert.deepEqual(await getDue(),[]);
+        await patch(profile,{capabilities:{browserAutomation:true}});
+        const due = await getDue();
+        assert.equal(due.length,3);
+        const report = (d:typeof due[number]) => ({sourceKind:d.sourceKind,expectedDraftVersion:d.draftVersion,
+          expectedActivityEpoch:d.activityEpoch});
+        const d = due.find((x:{threadId:string}) => x.threadId===tid);
+        assert.equal(d.draftVersion,3);
+        const reserve = "/bots/takeover/reserve-send/"+d.id;
+        const post = "/bots/takeover/auto-send-result/"+d.id;
+        await call(reserve,first,report(d));
+        await call(reserve,second,report(d),409);
+        await call(reserve,first,{...report(d),verifyOnly:true});
+        await call(reserve,second,{...report(d),verifyOnly:true},409);
+        assert.equal((await getDue()).length,2);
+        await call(post,second,{...report(d),outcome:"sent"},409);
+        await call(post,first,{...report(d),outcome:"failed",reason:"busy"});
+        assert.equal((await getDue()).length,3);
+        await call(reserve,first,report(d));
+        await call(post,first,{...report(d),outcome:"sent"});
+        await call(post,first,{...report(d),outcome:"sent"},409);
+        assert.equal((await db.query("SELECT needs_reply FROM chat_threads WHERE id=$1",[tid])).rows[0].needs_reply,false);
+        const [human,unknown] = await getDue();
+        await call("/bots/takeover/reserve-send/"+human.id,first,report(human));
+        await sync(actor,{waAccountId:aid,syncSource:"realtime",messages:[{peerJid:human.peerJid,dir:"out",
+          sentAt:new Date(Date.now()+1500).toISOString(),externalMsgId:randomUUID(),bodyText:"Human reply"}]});
+        await call("/bots/takeover/reserve-send/"+human.id,first,{...report(human),verifyOnly:true},409);
+        await call("/bots/takeover/auto-send-result/"+human.id,first,{...report(human),outcome:"sent"},409);
+        await call("/bots/takeover/auto-send-result/"+unknown.id,first,{...report(unknown),outcome:"dispatched_unconfirmed"});
+        assert.deepEqual(await getDue(),[]);
+        await patch(path,{expectedVersion:4,takeoverMode:"off"},200,page);
+      });
+
+      await t.test("silent daily batch respects inactivity, manual cancellation, revisions and receipts",async () => {
+        const path = "/bots/takeover/"+aid;
+        const silent = {enabled:true,silentDays:7,dailyTime:"00:00",autoSendAfterMinutes:10};
+        await patch(path,{expectedVersion:5,takeoverMode:"auto_guarded",takeoverBotId:botId,takeoverPolicy:{silentActivation:silent}});
+        const customers = [randomUUID(),randomUUID(),randomUUID()].map(id => ({...customer,id}));
+        await db.query(`UPDATE workspace_state SET data=jsonb_set(data,'{customers}',(data->'customers') || $2::jsonb)
+          WHERE workspace_id=$1`,[workspaceId,JSON.stringify(customers)]);
+        for (const buyer of customers) await db.query(`INSERT INTO chat_threads(id,workspace_id,wa_account_id,peer_jid,
+          customer_id,last_direction,last_message_at,needs_reply) VALUES($1,$2,$3,$4,$5,'out',now()-interval '8 days',false)`,
+          [randomUUID(),workspaceId,aid,randomUUID(),buyer.id]);
+        const task = (await dispatch()).task;
+        assert.equal(task.kind,"silent_activate");
+        assert.equal(task.trigger,"scheduled");
+        const items = task.payload.customers.map(({customerId,threadId}:{customerId:string;threadId:string}) =>
+          ({customerId,threadId,text:"How are you?",language:"en",zhReference:"最近好吗？",confidence:"high",riskFlags:[]}));
+        assert.equal(items.length,3);
+        await call("/bots/tasks/"+task.runId+"/commit",holder(task),{operationId:randomUUID(),result:{items}});
+        const inbox = await list();
+        const silentItems = inbox.items.filter((v:{sourceKind:string})=>v.sourceKind==="silent_outbox");
+        assert.equal(silentItems.length,3);
+        assert.ok(inbox.counts.reply>=3);
+        const [cancel,changed,send] = silentItems;
+        await call("/bots/inbox/mark",page,{sourceKind:cancel.sourceKind,sourceKey:cancel.key,sourceVersion:cancel.sourceVersion,resolution:"rejected"});
+        await sync(actor,{waAccountId:aid,syncSource:"reconcile",messages:[{peerJid:changed.meta.peerJid,dir:"in",
+          sentAt:new Date().toISOString(),externalMsgId:randomUUID(),bodyText:"New request"}]});
+        const due = async () => (await call("/bots/takeover/due-sends",first)).data;
+        assert.deepEqual(await due(),[]);
+        const edit = {sourceKind:"silent_outbox",expectedVersion:1,draftText:"Hello again",zhReference:"你好"};
+        await patch("/bots/takeover/drafts/"+send.sourceId,edit,200,page);
+        await db.query("UPDATE bot_silent_outbox SET scheduled_send_at=now() WHERE account_id=$1",[aid]);
+        const candidates = await due();
+        assert.equal(candidates.length,1);
+        assert.equal(candidates[0].draftText,"Hello again");
+        const report = {sourceKind:"silent_outbox",expectedDraftVersion:2,expectedActivityEpoch:0};
+        await call("/bots/takeover/reserve-send/"+send.sourceId,first,report);
+        await call("/bots/takeover/auto-send-result/"+send.sourceId,first,{...report,outcome:"sent"});
+        assert.deepEqual(await due(),[]);
+        assert.deepEqual((await db.query("SELECT status FROM bot_silent_outbox WHERE account_id=$1 ORDER BY status",[aid])).rows.map(x=>x.status),
+          ["auto_sent","cancelled","cancelled"]);
+        await trigger("silent_activate");
+        assert.equal((await dispatch()).track,"idle");
+        await patch(path,{expectedVersion:6,takeoverMode:"off"},200,page);
       });
 
       await t.test("B08 & B09: 6000-CJK memory tidy approval succeeds and botId filtering isolates >50 items", async () => {

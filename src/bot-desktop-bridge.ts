@@ -491,6 +491,63 @@ export interface BotProgressEvent {
   updatedAt: string;
 }
 
+export interface BotChatSuggestInput {
+  runId?: string;
+  provider?: BotProviderId;
+  model?: string | null;
+  accountId?: string | null;
+  effort?: BotEffortLevel | null;
+  thinkingEnabled?: boolean | null;
+  systemPrompt: string;
+  userPayload: Record<string, unknown>;
+  schema?: Record<string, unknown>;
+  timeoutMs?: number;
+}
+
+export interface BotChatSuggestResult {
+  ok: boolean;
+  runId: string;
+  provider: BotProviderId;
+  model: string;
+  accountId: string | null;
+  switchedAccountNotice?: string | null;
+  latencyMs?: number;
+  usage?: {promptTokens?: number; cachedTokens?: number};
+  rawReply?: unknown;
+  cancelled?: boolean;
+  error: string;
+}
+
+export interface BotSendReplyDraftInput {
+  sourceKind: 'reply_reminder' | 'silent_outbox';
+  id: string;
+  accountId: string;
+  platform: string;
+  waJid?: string;
+  peerJid?: string;
+  text: string;
+  expectedDraftVersion: number;
+  expectedActivityEpoch: number;
+  allowAutoSwitchChat?: boolean;
+}
+
+export interface BotSendReplyDraftResult {
+  ok: boolean;
+  deliveryStatus?: string;
+  code?: string;
+  sentAt?: string;
+  error?: string;
+}
+
+export interface BotAutoSendRuntimeStatus {
+  available: boolean;
+  paused: boolean;
+  idleSeconds: number;
+  lastSendAt: string | null;
+  lastSkipReason: string;
+  lastError: string;
+}
+
 export interface BotDesktopBridge {
   getStatus(): Promise<BotDesktopStatus>;
   checkCli(): Promise<BotDesktopStatus>;
@@ -547,6 +604,9 @@ export interface BotDesktopBridge {
   cancelBotChatTurn?(runId?: string): Promise<{ok: boolean; cancelled: boolean}>;
   onBotChatEvent?(cb: (event: BotChatTurnEvent) => void): () => void;
   onWorkspaceMutated?(cb: (event: BotWorkspaceMutatedEvent) => void): () => void;
+  // Chat Copilot Reply Suggestions via Multi-Provider Runner (decoupled from Translation API)
+  runChatSuggest?(input: BotChatSuggestInput): Promise<BotChatSuggestResult>;
+  cancelChatSuggest?(runId?: string): Promise<{ok: boolean; cancelled: boolean}>;
   // Skills, Persistent Bot Home, Sandbox & Automation Engine
   listBotSkills?(): Promise<BotSkillsState>;
   scanHostSkills?(): Promise<BotSkillsState>;
@@ -555,8 +615,22 @@ export interface BotDesktopBridge {
   openBotWorkspace?(input: {botId: string; workspacePath?: string | null}): Promise<{ok: boolean; path?: string; error?: string}>;
   pickBotWorkspace?(): Promise<{ok: boolean; path?: string | null; error?: string}>;
   importBotHomeDocument?(input: {botId: string; kind: 'soul' | 'memory'}): Promise<{ok: boolean; body?: string; error?: string}>;
-  getBotCapabilities?(input: {provider: BotProviderId; permissionMode?: BotPermissionMode | null; enabledMcpIds?: string[]; enabledSkillIds?: string[]; useCoreMcp?: boolean; workspacePath?: string | null}): Promise<BotEffectiveCapabilities>;
+  getBotCapabilities?(input: {
+    provider: BotProviderId;
+    permissionMode?: BotPermissionMode | null;
+    enabledMcpIds?: string[];
+    enabledSkillIds?: string[];
+    useCoreMcp?: boolean;
+    workspacePath?: string | null;
+    browserAutomation?: boolean;
+    allowChatBrowserReply?: boolean;
+    coreGrants?: unknown;
+    background?: boolean;
+  }): Promise<BotEffectiveCapabilities>;
   runBotTidyUpNow?(input: {botId: string}): Promise<{ok: boolean; runId?: string; changed?: boolean; summary?: string; error?: string}>;
+  sendReplyDraftNow?(input: BotSendReplyDraftInput): Promise<BotSendReplyDraftResult>;
+  getAutoSendStatus?(): Promise<BotAutoSendRuntimeStatus>;
+  setAutoSendPaused?(paused: boolean): Promise<BotAutoSendRuntimeStatus>;
   onBotNotificationClick?(cb: (payload: {botId?: string | null; itemKey?: string | null; sourceKind?: string | null}) => void): () => void;
 }
 
@@ -572,6 +646,7 @@ export const BOT_RUNNER_IPC_METHODS = [
   'listMcpServers', 'scanHostMcpServers', 'saveMcpServer', 'deleteMcpServer',
   'toggleMcpServer', 'importHostMcpServer',
   'startBotChatTurn', 'cancelBotChatTurn',
+  'runChatSuggest', 'cancelChatSuggest',
   'listBotSkills', 'scanHostSkills',
   'getBotHome', 'syncBotHome', 'openBotWorkspace', 'pickBotWorkspace', 'importBotHomeDocument',
   'getBotCapabilities',
@@ -579,7 +654,7 @@ export const BOT_RUNNER_IPC_METHODS = [
 
 export const BOT_PASSTHROUGH_ERROR_METHODS = new Set<string>([
   'saveMcpServer', 'toggleMcpServer', 'importHostMcpServer',
-  'startBotChatTurn', 'startCodexLogin',
+  'startBotChatTurn', 'runChatSuggest', 'startCodexLogin',
   'startProviderCliLogin', 'saveProviderApiAccount', 'removeProviderAccount',
   'renameProviderAccount', 'updateProviderConfig', 'selectProviderAccount',
   'reorderProviderAccounts', 'togglePauseProviderAccount', 'setAutoSwitchEnabled',
@@ -588,6 +663,7 @@ export const BOT_PASSTHROUGH_ERROR_METHODS = new Set<string>([
   'getBotHome', 'syncBotHome', 'openBotWorkspace', 'pickBotWorkspace', 'importBotHomeDocument',
   'getBotCapabilities', 'runBotTidyUpNow',
   'saveGrantsWithDevice', 'saveTakeoverWithDevice',
+  'sendReplyDraftNow', 'getAutoSendStatus', 'setAutoSendPaused',
 ]);
 
 export function isBotProviderId(raw: unknown): raw is BotProviderId {

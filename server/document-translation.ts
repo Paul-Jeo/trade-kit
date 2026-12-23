@@ -2,6 +2,7 @@ import type { TranslationField, TranslationLanguage } from '../src/localization.
 import { ApiError } from './api-error.ts';
 import { normalizeNumbers, numericIdentity } from '../src/translation-numbers.ts';
 import { postChatCompletion } from './chat/ai-http.ts';
+import { stripThinkTags } from './chat/thinking-adapter.ts';
 import { translationBudget } from './translation-budget.ts';
 import { readUnifiedTranslationConfig } from './translation-config.ts';
 
@@ -159,7 +160,7 @@ export async function translateBatch(fields: TranslationField[], signal?: AbortS
       }
       let items: any;
       try {
-        const parsed = JSON.parse(body?.choices?.[0]?.message?.content ?? '');
+        const parsed = JSON.parse(stripThinkTags(body?.choices?.[0]?.message?.content ?? ''));
         items = Array.isArray(parsed) ? parsed : parsed?.translations;
       } catch {
         throw new ApiError(502, '翻译结果格式无效，请重试。');

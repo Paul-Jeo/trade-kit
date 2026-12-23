@@ -6,8 +6,11 @@ import {
   idleMcpServersState,
   idleProviderAccountsState,
   normalizeBotEffort,
+  type BotAutoSendRuntimeStatus,
   type BotBuiltinMcpDescriptor,
   type BotChatAttachmentInput,
+  type BotChatSuggestInput,
+  type BotChatSuggestResult,
   type BotChatTurnEvent,
   type BotChatTurnInput,
   type BotChatTurnResult,
@@ -27,6 +30,8 @@ import {
   type BotReasoningEffort,
   type BotRunPhase,
   type BotSaveProviderApiAccountInput,
+  type BotSendReplyDraftInput,
+  type BotSendReplyDraftResult,
   type BotSkillsState,
   type BotSmokeTestInput,
   type BotSmokeTestResult,
@@ -434,6 +439,9 @@ export interface BotDesktopClient {
   // Interactive Bot Chat
   startBotChatTurn(input: BotChatTurnRequest): Promise<BotChatTurnResult>;
   cancelBotChatTurn(runId?: string): Promise<{ok: boolean; cancelled: boolean}>;
+  runChatSuggest(input: BotChatSuggestInput): Promise<BotChatSuggestResult>;
+  cancelChatSuggest(runId?: string): Promise<{ok: boolean; cancelled: boolean}>;
+  hasChatSuggestSupport(): boolean;
   subscribeBotChatEvents(listener: (event: BotChatTurnEvent) => void): () => void;
   subscribeWorkspaceMutated(listener: (event: BotWorkspaceMutatedEvent) => void): () => void;
   // Skills, Persistent Bot Home, Capabilities, Tidy Up & Notifications
@@ -457,8 +465,15 @@ export interface BotDesktopClient {
     enabledSkillIds?: string[];
     useCoreMcp?: boolean;
     workspacePath?: string | null;
+    browserAutomation?: boolean;
+    allowChatBrowserReply?: boolean;
+    coreGrants?: unknown;
+    background?: boolean;
   }): Promise<BotEffectiveCapabilities | null>;
   runBotTidyUpNow(input: {botId: string}): Promise<{ok: boolean; runId?: string; changed?: boolean; summary?: string; error?: string}>;
+  sendReplyDraftNow(input: BotSendReplyDraftInput): Promise<BotSendReplyDraftResult>;
+  getAutoSendStatus(): Promise<BotAutoSendRuntimeStatus>;
+  setAutoSendPaused(paused: boolean): Promise<BotAutoSendRuntimeStatus>;
   onBotNotificationClick(listener: (payload: BotNotificationClickPayload) => void): () => void;
   resetForSessionChange(): void;
   dispose(): void;
@@ -1761,6 +1776,10 @@ export function createBotDesktopClient(options?: {
     enabledSkillIds?: string[];
     useCoreMcp?: boolean;
     workspacePath?: string | null;
+    browserAutomation?: boolean;
+    allowChatBrowserReply?: boolean;
+    coreGrants?: unknown;
+    background?: boolean;
   }): Promise<BotEffectiveCapabilities | null> {
     const bridge = ensureBridge();
     if (!bridge || typeof bridge.getBotCapabilities !== 'function') return null;
@@ -1794,6 +1813,117 @@ export function createBotDesktopClient(options?: {
       const message = readableError(err instanceof Error ? err.message : '', '整理记忆未能完成，请稍后重试。');
       setState({busyAction: state.busyAction === 'tidy' ? 'none' : state.busyAction, error: message});
       return {ok: false, error: message};
+    }
+  }
+
+  async function sendReplyDraftNow(input: BotSendReplyDraftInput): Promise<BotSendReplyDraftResult> {
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge) return {ok: false, error: WEB_UNAVAILABLE_MESSAGE};
+    if (typeof bridge.sendReplyDraftNow !== 'function') {
+      return {ok: false, error: LEGACY_SHELL_UNAVAILABLE_MESSAGE};
+    }
+    try {
+      const res = await bridge.sendReplyDraftNow(input);
+      if (epoch !== sessionEpoch) return {ok: false, error: '登录状态已变更，请重试。'};
+      return res.ok ? res : {...res, error: readableError(res.error, '浏览器发送未能完成，请在聊天页核对后重试。')};
+    } catch (err) {
+      if (epoch !== sessionEpoch) return {ok: false, error: '登录状态已变更，请重试。'};
+      return {ok: false, error: readableError(err instanceof Error ? err.message : '', '浏览器发送未能完成，请重试。')};
+    }
+  }
+
+  async function getAutoSendStatus(): Promise<BotAutoSendRuntimeStatus> {
+    const bridge = ensureBridge();
+    if (!bridge || typeof bridge.getAutoSendStatus !== 'function') {
+      return {available: false, paused: false, idleSeconds: 0, lastSendAt: null, lastSkipReason: '', lastError: ''};
+    }
+    try {
+      return await bridge.getAutoSendStatus();
+    } catch {
+      return {available: false, paused: false, idleSeconds: 0, lastSendAt: null, lastSkipReason: '', lastError: ''};
+    }
+  }
+
+  async function setAutoSendPaused(paused: boolean): Promise<BotAutoSendRuntimeStatus> {
+    const bridge = ensureBridge();
+    if (!bridge || typeof bridge.setAutoSendPaused !== 'function') {
+      return {available: false, paused, idleSeconds: 0, lastSendAt: null, lastSkipReason: '', lastError: WEB_UNAVAILABLE_MESSAGE};
+    }
+    try {
+      return await bridge.setAutoSendPaused(paused);
+    } catch (err) {
+      return {
+        available: false,
+        paused,
+        idleSeconds: 0,
+        lastSendAt: null,
+        lastSkipReason: '',
+        lastError: readableError(err instanceof Error ? err.message : '', '更新自动发送暂停状态失败。'),
+      };
+    }
+  }
+
+  async function runChatSuggest(input: BotChatSuggestInput): Promise<BotChatSuggestResult> {
+    const bridge = probeBotDesktopBridge(resolveWindow());
+    if (!bridge) {
+      return {
+        ok: false,
+        runId: input.runId ?? '',
+        provider: input.provider ?? 'codex',
+        model: input.model ?? '',
+        accountId: input.accountId ?? null,
+        error: WEB_UNAVAILABLE_MESSAGE,
+      };
+    }
+    if (typeof bridge.runChatSuggest !== 'function') {
+      return {
+        ok: false,
+        runId: input.runId ?? '',
+        provider: input.provider ?? 'codex',
+        model: input.model ?? '',
+        accountId: input.accountId ?? null,
+        error: LEGACY_SHELL_UNAVAILABLE_MESSAGE,
+      };
+    }
+    const epoch = sessionEpoch;
+    try {
+      const result = await bridge.runChatSuggest(input);
+      if (epoch !== sessionEpoch) {
+        return {
+          ok: false,
+          runId: input.runId ?? '',
+          provider: input.provider ?? 'codex',
+          model: input.model ?? '',
+          accountId: input.accountId ?? null,
+          cancelled: true,
+          error: '登录状态已变更，请重试。',
+        };
+      }
+      return result.ok
+        ? result
+        : {...result, error: readableError(result.error, '回复建议生成失败，请检查模型与账号后重试。')};
+    } catch (err) {
+      return {
+        ok: false,
+        runId: input.runId ?? '',
+        provider: input.provider ?? 'codex',
+        model: input.model ?? '',
+        accountId: input.accountId ?? null,
+        error: readableError(err instanceof Error ? err.message : '', '回复建议生成失败，请稍后重试。'),
+      };
+    }
+  }
+
+  async function cancelChatSuggest(runId?: string): Promise<{ok: boolean; cancelled: boolean}> {
+    const bridge = probeBotDesktopBridge(resolveWindow());
+    if (!bridge || typeof bridge.cancelChatSuggest !== 'function') {
+      return {ok: false, cancelled: false};
+    }
+    try {
+      return await bridge.cancelChatSuggest(runId);
+    } catch {
+      return {ok: false, cancelled: false};
     }
   }
 
@@ -1896,6 +2026,9 @@ export function createBotDesktopClient(options?: {
     importHostMcpServer,
     startBotChatTurn,
     cancelBotChatTurn,
+    runChatSuggest,
+    cancelChatSuggest,
+    hasChatSuggestSupport: () => typeof probeBotDesktopBridge(resolveWindow())?.runChatSuggest === 'function',
     subscribeBotChatEvents,
     subscribeWorkspaceMutated,
     listBotSkills,
@@ -1907,6 +2040,9 @@ export function createBotDesktopClient(options?: {
     importBotHomeDocument,
     getBotCapabilities,
     runBotTidyUpNow,
+    sendReplyDraftNow,
+    getAutoSendStatus,
+    setAutoSendPaused,
     onBotNotificationClick,
     resetForSessionChange,
     dispose,

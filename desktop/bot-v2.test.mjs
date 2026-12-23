@@ -393,7 +393,9 @@ test('dispatch runs all task kinds, commits exact bodies, synchronizes confirmed
   assert.equal((await scheduler.runBotTidyUpNow({botId})).runId, 'tidy_up');
   for (let i = 0; i < 5; i++) await scheduler.tick();
   assert.equal(turns.length, 4);
-  assert.ok(turns.every(x => x.permissionMode === 'plan' && !x.enabledMcpIds));
+  assert.deepEqual(turns.map(x => x.permissionMode), ['plan', 'full-access', 'full-access', 'plan']);
+  assert.deepEqual(turns.map(x => x.browserAutomation), [false, true, true, false]);
+  assert.deepEqual(turns.map(x => x.enabledMcpIds), [undefined, ['outside'], ['outside'], undefined]);
   assert.deepEqual(turns.map(x => x.useCoreMcp), [false, false, true, false]);
   assert.equal(turns.at(-1).memory, '');
   assert.match(turns.at(-1).prompt, /private.*fact/);
@@ -788,4 +790,184 @@ test('reclaimed background tasks retain write and commit operation IDs across ne
   assert.equal(events[0].opId, writes[0]);
   assert.equal(commits.length, 3);
   assert.equal(new Set(commits).size, 1);
+});
+
+test('background capability flags inherit the Bot sandbox and require explicit reply authority', async () => {
+  const input = {provider: 'codex', permissionMode: 'full-access', browserAutomation: true};
+  const resolve = patch => resolveCapabilities({...input, ...patch}, {background: true}).capabilities;
+  assert.equal(resolve({}).browserToolsActive, true);
+  assert.equal(resolve({}).allowChatBrowserReply, false);
+  assert.equal(resolve({allowChatBrowserReply: true}).allowChatBrowserReply, true);
+  assert.equal(resolve({browserAutomation: false, enabledSkillIds: ['vela-builtin-vela-browser']}).browserToolsActive, false);
+  for (const permissionMode of [undefined, 'plan', 'default', 'accept-edits']) {
+    const caps = resolve({permissionMode, allowChatBrowserReply: true});
+    assert.equal(caps.hostMode, permissionMode ?? 'plan');
+    assert.equal(caps.allowChatBrowserReply, false);
+    assert.equal(caps.browserToolsActive, false);
+    assert.equal(caps.shellAllowed, false);
+  }
+  const host = await openCoreHost({input, signal: new AbortController().signal, lease: {kind: 'look_around'},
+    browser: {}, native: false, useCoreMcp: false, allowBrowserTools: true, allowChatBrowserReply: false});
+  assert.ok(host.definitions.some(d => d.name === 'vela_browser_open'));
+  assert.ok(!host.definitions.some(d => d.name === 'vela_browser_chat_reply'));
+  await host.close();
+});
+
+test('auto-send skips active users, sends one per jitter interval, reports receipts and preserves manual sends', async t => {
+  let idle = 12;
+  const sends = [], reports = [], mutations = [];
+  const browser = {getSystemIdleTime: () => idle, async sendChatViaBrowserAutomation(input) {
+    sends.push(input);
+    assert.equal(await input.recheck(),true);
+    return {ok: true, deliveryStatus: 'confirmed', sentAt: new Date().toISOString()};
+  }};
+  const runner = {account, browser};
+  const scheduler = new BotScheduler({runner, send() {}, verify: async () => {}, origin,
+    onWorkspaceMutated: event => mutations.push(event)});
+  clearTimeout(scheduler.timer);
+  t.after(() => scheduler.dispose());
+  const drafts = ['reply_reminder','silent_outbox'].map((sourceKind,i) => ({id: String(i), sourceKind, draftVersion: 2,
+    draftText: 'Hi', activityEpoch: 3, platform: 'whatsapp', waJid: 'me', peerJid: String(i), accountId: 'a',
+    takeoverPolicy: {idleThresholdSeconds: 60, jitterMinSeconds: 45, jitterMaxSeconds: 90}}));
+  scheduler.request = async (path, body) => {
+    if (path === '/takeover/due-sends') return drafts;
+    if (body.verifyOnly) return {ok:true};
+    if (path.startsWith('/takeover/reserve-send/')) return {candidate: drafts[Number(path.at(-1))]};
+    assert.match(path, /^\/takeover\/auto-send-result\//);
+    reports.push(body);
+    return {ok: true};
+  };
+  await scheduler.tickAutoSend();
+  assert.equal(sends.length,0);
+  assert.match(scheduler.getAutoSendStatus().lastSkipReason,/等待空闲/);
+  idle = 80;
+  await scheduler.tickAutoSend();
+  await scheduler.tickAutoSend();
+  assert.equal(sends.length,1);
+  assert.equal(sends[0].releaseSignal.aborted,true);
+  assert.equal(sends[0].idleThresholdSeconds,60);
+  assert.equal(reports[0].outcome,'sent');
+  assert.deepEqual(mutations,[{scopes: ['chat','bots']}]);
+  scheduler.setAutoSendPaused(true);
+  scheduler.nextSendAt = 0;
+  await scheduler.tickAutoSend();
+  assert.equal(sends.length,1);
+  idle = 0;
+  const result = await scheduler.sendReplyDraftNow({...drafts[1],text:'Hi',expectedDraftVersion:2,expectedActivityEpoch:3});
+  assert.equal(result.ok,true);
+  assert.equal(sends[1].idleThresholdSeconds,0);
+  assert.equal(reports[1].sourceKind,'silent_outbox');
+  assert.equal(reports[1].expectedActivityEpoch,3);
+});
+
+test('auto-send not_sent skips head-of-line starvation, backs off unchanged failures and resets on draft edit', async t => {
+  const attempts = [], reports = [];
+  let failAccountA = true;
+  const browser = {getSystemIdleTime: () => 120, async sendChatViaBrowserAutomation(input) {
+    attempts.push(input.accountId + ':' + input.peerJid);
+    if (input.accountId === 'A' && failAccountA) {
+      return {ok: false, code: 'view_unavailable', deliveryStatus: 'not_sent', reason: '视图不可用'};
+    }
+    return {ok: true, deliveryStatus: 'confirmed', sentAt: new Date().toISOString()};
+  }};
+  const scheduler = new BotScheduler({runner: {account, browser}, send() {}, verify: async () => {}, origin});
+  clearTimeout(scheduler.timer);
+  t.after(() => scheduler.dispose());
+  const policy = {idleThresholdSeconds: 60, jitterMinSeconds: 45, jitterMaxSeconds: 90};
+  const queue = [
+    {id: 'd-a', sourceKind: 'reply_reminder', draftVersion: 1, draftText: 'Hi A', activityEpoch: 1,
+      platform: 'whatsapp', waJid: 'wa-a', peerJid: 'peer-a', accountId: 'A', takeoverPolicy: policy},
+    {id: 'd-b', sourceKind: 'reply_reminder', draftVersion: 1, draftText: 'Hi B', activityEpoch: 1,
+      platform: 'whatsapp', waJid: 'wa-b', peerJid: 'peer-b', accountId: 'B', takeoverPolicy: policy},
+    {id: 'd-c', sourceKind: 'silent_outbox', draftVersion: 1, draftText: 'Hi C', activityEpoch: 1,
+      platform: 'whatsapp', waJid: 'wa-c', peerJid: 'peer-c', accountId: 'C', takeoverPolicy: policy},
+  ];
+  const sentIds = new Set();
+  scheduler.request = async (path, body) => {
+    if (path === '/takeover/due-sends') return queue.filter(item => !sentIds.has(item.id));
+    if (body?.verifyOnly) return {ok: true};
+    const id = path.split('/').at(-1);
+    const item = queue.find(x => x.id === id);
+    if (path.startsWith('/takeover/reserve-send/')) return {candidate: item};
+    assert.match(path, /^\/takeover\/auto-send-result\//);
+    reports.push({id, outcome: body.outcome});
+    if (body.outcome === 'sent') sentIds.add(id);
+    return {ok: true};
+  };
+
+  // Tick 1: A fails with not_sent -> must NOT starve B; B is sent in the same tick and sets jitter nextSendAt.
+  await scheduler.tickAutoSend();
+  assert.deepEqual(attempts, ['A:peer-a', 'B:peer-b']);
+  assert.deepEqual(reports, [{id: 'd-a', outcome: 'failed'}, {id: 'd-b', outcome: 'sent'}]);
+  assert.ok(scheduler.nextSendAt > Date.now());
+
+  // Tick 2 (after jitter): unchanged A is backed off (no repeated reserve-send storm), so C is delivered directly.
+  scheduler.nextSendAt = 0;
+  await scheduler.tickAutoSend();
+  assert.deepEqual(attempts, ['A:peer-a', 'B:peer-b', 'C:peer-c']);
+  assert.deepEqual(reports.at(-1), {id: 'd-c', outcome: 'sent'});
+
+  // Tick 3: editing draft A (draftVersion 1 -> 2) clears its backoff immediately so A can succeed once view recovers.
+  failAccountA = false;
+  queue[0].draftVersion = 2;
+  scheduler.nextSendAt = 0;
+  await scheduler.tickAutoSend();
+  assert.deepEqual(attempts, ['A:peer-a', 'B:peer-b', 'C:peer-c', 'A:peer-a']);
+  assert.deepEqual(reports.at(-1), {id: 'd-a', outcome: 'sent'});
+
+  // Tick 4: post-Return uncertain delivery ('unknown') MUST break immediately and pace nextSendAt without touching next draft.
+  queue.push(
+    {id: 'd-u', sourceKind: 'reply_reminder', draftVersion: 1, draftText: 'Hi U', activityEpoch: 1,
+      platform: 'whatsapp', waJid: 'wa-u', peerJid: 'peer-u', accountId: 'U', takeoverPolicy: policy},
+    {id: 'd-v', sourceKind: 'reply_reminder', draftVersion: 1, draftText: 'Hi V', activityEpoch: 1,
+      platform: 'whatsapp', waJid: 'wa-v', peerJid: 'peer-v', accountId: 'V', takeoverPolicy: policy},
+  );
+  browser.sendChatViaBrowserAutomation = async input => {
+    attempts.push(input.accountId + ':' + input.peerJid);
+    if (input.accountId === 'U') return {ok: false, code: 'delivery_unknown', deliveryStatus: 'unknown', reason: '需核对'};
+    return {ok: true, deliveryStatus: 'confirmed', sentAt: new Date().toISOString()};
+  };
+  scheduler.nextSendAt = 0;
+  await scheduler.tickAutoSend();
+  assert.deepEqual(attempts.slice(-1), ['U:peer-u']);
+  assert.deepEqual(reports.at(-1), {id: 'd-u', outcome: 'unknown'});
+  assert.ok(scheduler.nextSendAt > Date.now());
+});
+
+test('silent activation only returns bilingual structured drafts and uses no tools', async t => {
+  const customer = {customerId: 'abc', threadId: 'thread'};
+  const items = [{...customer, text: 'Hello', language: 'en', zhReference: '你好', confidence: 'high', riskFlags: []}];
+  const runner = {account, async runAutomation(input) {
+    assert.equal(input.browserAutomation,false);
+    assert.equal(input.useCoreMcp,false);
+    assert.ok(input.prompt.includes(customer.customerId));
+    return {ok: true, text: JSON.stringify({items})};
+  }};
+  const scheduler = new BotScheduler({runner, send() {}, verify: async () => {}, origin});
+  clearTimeout(scheduler.timer);
+  t.after(() => scheduler.dispose());
+  const task = {botId, runId: 's', kind: 'silent_activate', payload: {bot: {id: botId}, customers:[customer]}};
+  await scheduler.engine.execute(task, async (path,body) => {
+    assert.equal(path,'/commit');
+    assert.deepEqual(body.result,{items});
+    return {runId:'s',state:'completed'};
+  },scheduler.life.signal);
+});
+
+test('interactive browser access honors the saved Bot flag and only attaches its own authorized accounts', async t => {
+  let browserAutomation = true;
+  const approved = {accountId: 'a', takeoverBotId: botId, takeoverMode: 'auto_guarded',
+    takeoverPolicy: {deliveryChannel: 'browser_native'}, browserAutoReady: true};
+  const runner = fixture(t, {browser: {dispose() {}}, coreSession: {origin, session: {fetch: async () =>
+    Response.json({browserAutomation, accounts: [approved, {...approved, accountId: 'b', takeoverBotId: 'other'},
+      {...approved, accountId: 'c', takeoverMode: 'draft_only'}]})}}});
+  const input = {botId, permissionMode: 'full-access'};
+  const signal = new AbortController().signal;
+  const active = await runner.chatBrowserAccess(input,signal);
+  assert.equal(active.allowChatBrowserReply,true);
+  assert.deepEqual(active.replyAccounts,[approved]);
+  browserAutomation = false;
+  const disabled = await runner.chatBrowserAccess({...input,allowChatBrowserReply:true},signal);
+  assert.equal(disabled.browserAutomation,false);
+  assert.equal(disabled.allowChatBrowserReply,false);
 });

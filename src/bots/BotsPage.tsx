@@ -51,6 +51,7 @@ import {
   buildAutomationResultsPreamble,
   DEFAULT_BOT_PERMISSION_MODE,
   rankBotAutomations,
+  type BotAccountTakeoverConfig,
   type BotAutomation,
   type BotAutomationResultNote,
   type BotAvatarKey,
@@ -69,6 +70,7 @@ import {
 } from '../bot-types';
 import {
   BOT_PROVIDER_IDS,
+  type BotAutoSendRuntimeStatus,
   type BotChatAttachmentInput,
   type BotChatTurnEvent,
   type BotEffortLevel,
@@ -113,6 +115,7 @@ import {
   fetchBotPrefills,
   fetchBotReview,
   fetchBotSilentFollowups,
+  fetchBotTakeoverAccounts,
   fetchBotWorkspace,
   generateBotOperationId,
   listBotDecisions,
@@ -581,6 +584,10 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
   const activeBotIdRef = useRef<string | null>(cached?.activeBotId ?? null);
   activeBotIdRef.current = activeBotId;
   const [decisions, setDecisions] = useState<BotDecisionRecord[]>(cached?.decisions ?? []);
+  const [takeoverAccounts, setTakeoverAccounts] = useState<BotAccountTakeoverConfig[]>([]);
+  const [autoSendStatus, setAutoSendStatus] = useState<BotAutoSendRuntimeStatus | null>(null);
+  const [togglingAutoSend, setTogglingAutoSend] = useState(false);
+  const [generatingSilentDrafts, setGeneratingSilentDrafts] = useState(false);
   const [highlightedItemKey, setHighlightedItemKey] = useState<string | null>(null);
   const [deciding, setDeciding] = useState(false);
   const handledRef = useRef(handled);
@@ -795,11 +802,12 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         (activeBotIdRef.current && wsRes.bots.some(b => b.id === activeBotIdRef.current) ? activeBotIdRef.current : null) ??
         wsRes.bots[0]?.id ??
         undefined;
-      const [meRes, reviewRes, prefillsRes, silentRes, inboxResult, decisionsResult] = await Promise.all([
+      const [meRes, reviewRes, prefillsRes, silentRes, takeoverRes, inboxResult, decisionsResult] = await Promise.all([
         fetchBotMe(signal).catch(() => null),
         pendingReview(handledRef.current, signal).catch(() => null),
         fetchBotPrefills(signal).catch(() => null),
         fetchBotSilentFollowups(signal).catch(() => null),
+        fetchBotTakeoverAccounts(signal).catch(() => null),
         fetchBotInbox({limit: 50, botId: resolvedBotId}, signal).then(
           data => ({ok: true as const, data}),
           err => ({ok: false as const, err}),
@@ -824,6 +832,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
       }
       if (prefillsRes) setPrefills(prefillsRes.proposals ?? []);
       if (silentRes) setSilentFollowups(silentRes);
+      if (takeoverRes) setTakeoverAccounts(takeoverRes.accounts ?? []);
       const nyErrors: string[] = [];
       if (inboxResult.ok) {
         setInboxItems(inboxResult.data.items ?? []);
@@ -882,9 +891,18 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
       void botDesktopClient.listMcpServers();
       void botDesktopClient.listBotSkills();
       void botDesktopClient.getSchedulerStatus();
+      void botDesktopClient.getAutoSendStatus().then(setAutoSendStatus);
     }
     return () => controller.abort();
   }, [loadWorkspace, cached, desktopState.bridgePresent]);
+
+  useEffect(() => {
+    if (!desktopState.bridgePresent) return;
+    const timer = setInterval(() => {
+      void botDesktopClient.getAutoSendStatus().then(setAutoSendStatus);
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [desktopState.bridgePresent]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1270,6 +1288,69 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     if (!activeBot?.capabilities.crmSync || !silentFollowups) return [];
     return silentFollowups.hints.slice(0, 5);
   }, [activeBot?.capabilities.crmSync, silentFollowups]);
+
+  const activeBotHasAutoReplyAccount = useMemo(() => {
+    if (!activeBot || activeBot.capabilities.browserAutomation === false) return false;
+    return takeoverAccounts.some(
+      acc =>
+        acc.takeoverMode === 'auto_guarded' &&
+        (acc.takeoverPolicy?.deliveryChannel ?? 'browser_native') === 'browser_native' &&
+        (!acc.takeoverBotId || acc.takeoverBotId === activeBot.id),
+    );
+  }, [activeBot, takeoverAccounts]);
+
+  const handleToggleAutoSendPaused = useCallback(
+    async (paused: boolean) => {
+      if (togglingAutoSend) return;
+      setTogglingAutoSend(true);
+      try {
+        const next = await botDesktopClient.setAutoSendPaused(paused);
+        setAutoSendStatus(next);
+        if (next.lastError && !next.available) {
+          notify({text: next.lastError, kind: 'error'});
+        } else {
+          notify({
+            text: paused ? '已暂停桌面自动发送（草稿仍可人工点发）' : '已恢复桌面自动发送',
+            kind: 'info',
+          });
+        }
+      } finally {
+        setTogglingAutoSend(false);
+      }
+    },
+    [togglingAutoSend, notify],
+  );
+
+  const handleGenerateSilentDrafts = useCallback(async () => {
+    if (!activeBot || generatingSilentDrafts) return;
+    if (activeBot.paused) {
+      notify({text: `「${activeBot.name}」当前已暂停，请先在设置中启用后再生成。`, kind: 'error'});
+      return;
+    }
+    setGeneratingSilentDrafts(true);
+    try {
+      const res = await triggerBotTask({
+        operationId: generateBotOperationId('silent'),
+        botId: activeBot.id,
+        kind: 'silent_activate',
+        force: true,
+      });
+      notify({
+        text: res.deduplicated
+          ? '已有沉默客户激活草稿任务在运行中'
+          : '已启动批量生成沉默客户激活草稿，完成后会进入「需要你」待发队列',
+        kind: 'success',
+      });
+      await loadWorkspace(undefined, true, activeBot.id);
+    } catch (err) {
+      notify({
+        text: readableError(err instanceof Error ? err.message : '', '未能启动沉默客户激活草稿生成，请稍后重试。'),
+        kind: 'error',
+      });
+    } finally {
+      setGeneratingSilentDrafts(false);
+    }
+  }, [activeBot, generatingSilentDrafts, loadWorkspace, notify]);
 
   // ===== Actions =====
 
@@ -1677,7 +1758,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
           : null;
 
       const priorMessages = buildBotPriorMessages(chatMsgs, 16);
-      const allowBrowserTools = (bot.enabledSkillIds ?? []).includes('vela-builtin-vela-browser');
+      const allowBrowserTools = bot.capabilities.browserAutomation !== false;
 
       setRunningChatId(chat.id);
       setRunningRunId(null);
@@ -1960,7 +2041,8 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
   };
 
   const handleComposerKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       handleSendComposer();
     }
@@ -2869,6 +2951,20 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                 inboxItems={inboxItems}
                 decisions={decisions}
                 decidingCrm={deciding}
+                desktopAvailable={desktopState.bridgePresent}
+                browserAutomationEnabled={activeBot.capabilities.browserAutomation !== false}
+                generatingSilentDrafts={generatingSilentDrafts}
+                autoSendControl={
+                  desktopState.bridgePresent && activeBotHasAutoReplyAccount
+                    ? {
+                        paused: Boolean(autoSendStatus?.paused),
+                        idleSeconds: autoSendStatus?.idleSeconds ?? 0,
+                        busy: togglingAutoSend,
+                        lastError: autoSendStatus?.lastError,
+                        onTogglePaused: handleToggleAutoSendPaused,
+                      }
+                    : null
+                }
                 loadError={needsYouError}
                 hasMoreInbox={Boolean(inboxNextCursor)}
                 loadingMoreInbox={loadingMoreInbox}
@@ -2877,6 +2973,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                 onDecideReview={decideReview}
                 onRefresh={() => loadWorkspace(undefined, true, activeBot.id)}
                 onLoadMoreInbox={handleLoadMoreInbox}
+                onGenerateSilentDrafts={handleGenerateSilentDrafts}
                 onDecisionApproved={async kind => {
                   if (kind === 'memory_tidy' && desktopState.bridgePresent) {
                     lastSyncedDocRef.current = '';
@@ -3784,6 +3881,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                     <button
                       type="button"
                       className={`bots-model-trigger${openPopover === 'model' ? ' is-active' : ''}`}
+                      title={`${PROVIDER_META[activeAgent].name} · ${modelPillLabel}`}
                       aria-label={`模型与思考选项：${PROVIDER_META[activeAgent].name} ${modelPillLabel}`}
                       aria-expanded={openPopover === 'model'}
                       onClick={() => {

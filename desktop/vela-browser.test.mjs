@@ -384,3 +384,65 @@ test('B04 & B05: browser window menu toggles user_control pause/resume and chat 
   assert.equal(r4.deliveryStatus, 'confirmed');
   manager.dispose();
 });
+
+test('idle threshold blocks before navigation and propagates safety settings to native view', async () => {
+  let idle = 59, calls = 0;
+  const manager = new VelaBrowserManager({getSystemIdleTime: () => idle, chatBridge: {
+    sendNativeInLoggedInView: async data => {
+      calls++;
+      assert.equal(data.getSystemIdleTime(),60);
+      assert.equal(data.allowAutoSwitchChat,true);
+      assert.equal(data.idleThresholdSeconds,60);
+      return {ok:true};
+    },
+  }});
+  const input = {accountId:'a',peerJid:'b',waJid:'c',platform:'whatsapp',text:'Hello',
+    idleThresholdSeconds:60,allowAutoSwitchChat:true};
+  assert.equal((await manager.sendChatViaBrowserAutomation(input)).code,'user_active');
+  assert.equal(calls,0);
+  idle = 60;
+  assert.equal((await manager.sendChatViaBrowserAutomation({...input,text:'USD 5'})).code,'high_risk_commercial');
+  assert.equal((await manager.sendChatViaBrowserAutomation(input)).deliveryStatus,'confirmed');
+  assert.equal(calls,1);
+});
+
+test('WhatsApp openChat navigates only a matching direct chat and preserves unsent text', async () => {
+  const {runWhatsApp} = await import('./wa-adapter.mjs');
+  const {runInNewContext} = await import('node:vm');
+  const waJid = '111111@c.us', peerJid = '222222@c.us';
+  let chat = {id:'333333@c.us'}, switches = 0;
+  const box = {innerText:'pending'};
+  const modules = {
+    WAWebUserPrefsMeUser:{getMaybeMeUser: () => waJid},
+    WAWebChatCollection:{ChatCollection:{getActive: () => chat, _models:[{id:peerJid}]}},
+    WAWebMsgCollection:{MsgCollection:{}},
+    WAWebCmd:{Cmd:{openChatBottom: target => { switches++; chat = target; }}},
+  };
+  const origin = 'https://web.whatsapp.com';
+  const env = {location:{origin},window:{require: name => modules[name]},document:{
+    querySelector: selector => selector.includes('#pane-side') || selector.includes('footer') ? box : null,
+  }};
+  const page = {isDestroyed: () => false, isLoadingMainFrame: () => false, mainFrame:{url:origin+'/',
+    executeJavaScript: script => runInNewContext(script,env)}};
+  const open = (patch = {}) => runWhatsApp(page,'openChat',{waJid,peerJid,...patch});
+  assert.equal((await open()).code,'composer_busy');
+  box.innerText = '';
+  assert.equal((await open({peerJid:'222222@g.us'})).ok,false);
+  assert.equal((await open({waJid:'444444@c.us'})).ok,false);
+  assert.equal((await open()).switched,true);
+  assert.equal((await open()).alreadyActive,true);
+  assert.equal(switches,1);
+  const events = {};
+  env.document.addEventListener = (name, fn) => { events[name] = fn; };
+  await runWhatsApp(page,'peek',{sendConfig: {enabled:true}});
+  box.innerText = 'Hello';
+  const verify = () => runWhatsApp(page,'verifyFill',{waJid,peerJid,args:['Hello'],nativeReply:true});
+  assert.equal((await verify()).ok,true);
+  const enter = {isTrusted:true,key:'Enter',target:box,preventDefault:assert.fail,stopImmediatePropagation:assert.fail};
+  events.keydown(enter);
+  assert.equal((await verify()).ok,true);
+  box.innerText = 'Changed';
+  let blocked = false;
+  events.keydown({...enter, preventDefault() { blocked = true; }, stopImmediatePropagation() {}});
+  assert.equal(blocked,true);
+});

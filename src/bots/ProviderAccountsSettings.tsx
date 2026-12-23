@@ -2,25 +2,18 @@ import {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react'
 import {
   ArrowSquareOut,
   ArrowsClockwise,
-  Briefcase,
   CaretDown,
   CaretUp,
   Check,
   CheckCircle,
-  Compass,
   Copy,
-  Cpu,
   Desktop,
   DotsSixVertical,
   DotsThree,
   Key,
   MagnifyingGlass,
-  MoonStars,
-  Planet,
   Plus,
   SlidersHorizontal,
-  Sparkle,
-  TerminalWindow,
   Users,
   WarningCircle,
   X,
@@ -51,24 +44,8 @@ import {
   resolveUsageHealthTone,
 } from './bots-layout';
 
-export function ProviderBrandIcon({provider, size = 16}: {provider: BotProviderId; size?: number}) {
-  switch (provider) {
-    case 'codex':
-      return <TerminalWindow size={size} aria-hidden="true"/>;
-    case 'antigravity':
-      return <Planet size={size} aria-hidden="true"/>;
-    case 'claude':
-      return <Sparkle size={size} aria-hidden="true"/>;
-    case 'deepseek':
-      return <Compass size={size} aria-hidden="true"/>;
-    case 'workbuddy':
-      return <Briefcase size={size} aria-hidden="true"/>;
-    case 'glm':
-      return <Cpu size={size} aria-hidden="true"/>;
-    case 'kimi':
-      return <MoonStars size={size} aria-hidden="true"/>;
-  }
-}
+import {ProviderBrandIcon} from '../shared/ProviderModelPicker';
+export {ProviderBrandIcon};
 
 function buildFallbackProviders(): BotProviderSummary[] {
   return BOT_PROVIDER_IDS.map(id => {

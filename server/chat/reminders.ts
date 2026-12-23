@@ -19,6 +19,8 @@ const latest = `SELECT m.id,m.sent_at,m.direction,m.ack FROM chat_messages m
 export async function cancelAccount(c: PoolClient, account: string, reason: "policy_disabled" | "account_revoked") {
   await c.query(`UPDATE wa_accounts SET takeover_mode='off',takeover_bot_id=NULL,takeover_policy='{}',
     takeover_version=takeover_version+1 WHERE workspace_id=$1 AND id=$2 AND takeover_mode<>'off'`, [workspaceId, account]);
+  await c.query(`UPDATE bot_silent_outbox SET status='cancelled',version=version+1,updated_at=now()
+    WHERE workspace_id=$1 AND account_id=$2 AND status='draft_ready'`, [workspaceId, account]);
   await c.query(`UPDATE chat_reply_reminders SET status='cancelled',cancel_reason=$3,updated_at=now()
     WHERE workspace_id=$1 AND wa_account_id=$2 AND ${active}`, [workspaceId, account, reason]);
 }
@@ -34,6 +36,16 @@ export async function recordActivity(c: PoolClient, thread: string, kind: ChatAc
 
 // Recheck the archive and CRM under the same visibility rules for polling, sync and draft creation.
 export async function refreshReminders(c: PoolClient, owner: string | null, threads: string[] | null, reset: string[] = []) {
+  await c.query(`UPDATE bot_silent_outbox o SET status='cancelled',version=o.version+1,updated_at=now()
+    FROM chat_threads t JOIN wa_accounts a ON a.id=t.wa_account_id AND a.workspace_id=t.workspace_id
+    ${customerJoin}
+    WHERE o.workspace_id=$1 AND o.status='draft_ready' AND t.workspace_id=$1 AND t.id=o.thread_id
+      AND ($2::uuid IS NULL OR o.owner_member_id=$2) AND ($3::uuid[] IS NULL OR t.id=ANY($3))
+      AND (o.activity_epoch<>t.activity_epoch OR o.customer_id IS DISTINCT FROM t.customer_id OR t.peer_jid<>o.peer_jid
+        OR t.last_message_at>o.created_at OR t.needs_reply OR NOT (${contactable})
+        OR a.status<>'active' OR a.member_id<>o.owner_member_id OR a.takeover_bot_id IS DISTINCT FROM o.bot_id
+        OR a.takeover_policy#>>'{silentActivation,enabled}' IS DISTINCT FROM 'true'
+        OR o.audit_meta->>'sourceRev'<>t.source_rev::text)`, [workspaceId, owner, threads]);
   return c.query<{ thread_id: string; first_inbound_at: string | null }>(`WITH checked AS (
     SELECT r.id, CASE
       WHEN p.do_not_contact THEN 'do_not_contact'

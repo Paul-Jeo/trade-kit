@@ -423,6 +423,7 @@ test('preload matches all locked runner methods, scheduler methods, and provider
   const scheduler = [
     'bindServerDevice', 'savePolicyWithDevice', 'saveGrantsWithDevice', 'saveTakeoverWithDevice',
     'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused', 'runBotTidyUpNow',
+    'sendReplyDraftNow', 'getAutoSendStatus', 'setAutoSendPaused',
   ];
   const events = ['onStatus', 'onSchedulerStatus', 'onProgress', 'onProviderAccounts', 'onCodexAccounts', 'onBotChatEvent', 'onWorkspaceMutated', 'onBotNotificationClick'];
   assert.deepEqual(Object.keys(bridge.bot).sort(), [...BOT_RUNNER_IPC_METHODS, ...scheduler, ...events, 'getPathForFile'].sort());

@@ -10,7 +10,7 @@ import { checkBinaryWrite, checkWrite, perMinute, requestUrl } from "../http/gua
 import { mediaHash, mediaResponseHeaders, openMedia, writeMediaStream } from "./media-store.ts";
 import { listReminders } from "./reminders.ts";
 import * as chat from "./store.ts";
-import { adoptSuggestion, customerContext, quickCustomer, suggest } from "./suggest.ts";
+import { adoptSuggestion, commitSuggest, customerContext, prepareSuggest, quickCustomer, suggest } from "./suggest.ts";
 import { translateDraft, translateMessage } from "./translate.ts";
 
 const limitSuggestions = perMinute(30, "生成建议次数过多，请一分钟后再试");
@@ -88,6 +88,57 @@ function suggestionInput(data: Record<string, unknown>) {
   if ([...userIntent].length > 1000) throw new ApiError(400, "回复意图最多 1000 个字");
   return { threadId: uuid(data.threadId), userIntent, companyId, deepMode, forceTakeover,
     targetLang: data.targetLang === undefined ? undefined : text(data.targetLang) };
+}
+
+function suggestCommitInput(data: Record<string, unknown>) {
+  const allowed = [
+    "threadId", "waAccountId", "customerId", "targetLang", "userIntent", "companyId", "kbRevision",
+    "deepMode", "forceTakeover", "triggerMessage", "provider", "model", "latencyMs", "usage",
+    "prefixMode", "rulesTruncated", "shortened", "defaultCardId", "defaultCardTitle", "rawReply",
+  ];
+  if (Object.keys(data).some(k => !allowed.includes(k))) invalid();
+  const threadId = uuid(data.threadId);
+  const waAccountId = uuid(data.waAccountId);
+  const customerId = data.customerId === null ? null : text(data.customerId, 128).trim() || invalid();
+  const targetLang = text(data.targetLang, 16);
+  const userIntent = data.userIntent === undefined ? "" : text(data.userIntent, 16 * 1024);
+  if ([...userIntent].length > 1000) throw new ApiError(400, "回复意图最多 1000 个字");
+  const companyId = data.companyId === undefined ? undefined : text(data.companyId, 128).trim() || invalid();
+  const kbRevision = data.kbRevision === undefined ? undefined : integer(data.kbRevision, 0, 2147483647);
+  const deepMode = flag(data.deepMode);
+  const forceTakeover = flag(data.forceTakeover);
+  let triggerMessage: { id: string; version: string; sentAt: string } | null = null;
+  if (data.triggerMessage !== null && data.triggerMessage !== undefined) {
+    if (!record(data.triggerMessage)) invalid();
+    if (Object.keys(data.triggerMessage).some(k => !["id", "version", "sentAt"].includes(k))) invalid();
+    triggerMessage = {
+      id: uuid(data.triggerMessage.id),
+      version: text(data.triggerMessage.version, 256),
+      sentAt: timestamp(data.triggerMessage.sentAt),
+    };
+  }
+  const provider = required(data.provider);
+  const model = data.model === undefined ? undefined : text(data.model, 160).trim() || undefined;
+  const latencyMs = data.latencyMs === undefined ? undefined : integer(Math.round(Number(data.latencyMs)), 0, 600_000);
+  let usage: { promptTokens?: number; cachedTokens?: number } | undefined;
+  if (data.usage !== undefined) {
+    if (!record(data.usage)) invalid();
+    usage = {};
+    if (data.usage.promptTokens !== undefined) usage.promptTokens = integer(data.usage.promptTokens, 0, 10_000_000);
+    if (data.usage.cachedTokens !== undefined) usage.cachedTokens = integer(data.usage.cachedTokens, 0, 10_000_000);
+  }
+  const prefixMode: "inline" | "indexed" | undefined = data.prefixMode === undefined ? undefined
+    : data.prefixMode === "inline" || data.prefixMode === "indexed" ? data.prefixMode : invalid();
+  const rulesTruncated = flag(data.rulesTruncated);
+  const shortened = flag(data.shortened);
+  const defaultCardId = data.defaultCardId === undefined ? undefined : text(data.defaultCardId, 128).trim() || undefined;
+  const defaultCardTitle = data.defaultCardTitle === undefined ? undefined : text(data.defaultCardTitle, 256).trim() || undefined;
+  if (!record(data.rawReply)) invalid();
+  return {
+    threadId, waAccountId, customerId, targetLang, userIntent, companyId, kbRevision,
+    deepMode, forceTakeover, triggerMessage, provider, model, latencyMs, usage,
+    prefixMode, rulesTruncated, shortened, defaultCardId, defaultCardTitle, rawReply: data.rawReply,
+  };
 }
 
 function isTone(value: unknown): value is ChatTranslateTone {
@@ -246,6 +297,25 @@ export const chatApi = defineApi("chat-api", () => async (req, res, next) => {
       const abort = requestAbort(req, res);
       try {
         return reply(200, { suggestion: await suggest(user, input, abort.signal) });
+      } finally {
+        abort.dispose();
+      }
+    }
+    if (method === "POST" && path === "/suggest/prepare") {
+      const input = suggestionInput(await json(req, 16 * 1024, "回复意图最多 1000 个字"));
+      limitSuggestions(user.id);
+      const abort = requestAbort(req, res);
+      try {
+        return reply(200, await prepareSuggest(user, input, abort.signal));
+      } finally {
+        abort.dispose();
+      }
+    }
+    if (method === "POST" && path === "/suggest/commit") {
+      const input = suggestCommitInput(await json(req, 128 * 1024, "回复建议内容超过 128KiB"));
+      const abort = requestAbort(req, res);
+      try {
+        return reply(200, { suggestion: await commitSuggest(user, input, abort.signal) });
       } finally {
         abort.dispose();
       }
