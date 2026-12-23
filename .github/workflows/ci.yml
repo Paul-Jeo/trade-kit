@@ -87,7 +87,6 @@ jobs:
           echo "QUOTE_FONT_LATIN_BOLD=$(fc-match -f '%{file}' 'Liberation Sans:style=Bold')" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm run verify
-      - run: npm run desktop:test
       - run: npm run test:ops
       - name: Check document previews in Chrome
         run: |
@@ -95,9 +94,24 @@ jobs:
           export PERSISTENCE_PLAYWRIGHT="$RUNNER_TEMP/browser/node_modules/playwright-core/index.mjs"
           npm run test:browser
 
+  desktop-test:
+    name: Desktop tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run desktop:test
+
   auto-merge:
     name: Auto-merge PR when CI passes
-    needs: [container-build, verify]
+    needs: [container-build, verify, desktop-test]
     if: >-
       github.event_name == 'pull_request' &&
       !github.event.pull_request.draft &&
