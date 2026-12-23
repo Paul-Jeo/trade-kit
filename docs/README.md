@@ -21,19 +21,14 @@
 - [服务器部署与备份](SERVER-DEPLOYMENT.md) · [本机数据库](PERSISTENCE.md) · [PDF 环境](PDF.md)
 - [工作区与修订](PERSISTENCE-API.md) · [图片](ASSETS-API.md) · [PDF 任务](JOBS-API.md) · [账号模式](TEAM-API.md)
 - [平台翻译配置](PLATFORM-TRANSLATION.md) · [越南语与备用翻译](GEMINI-TRANSLATION.md) · [用量统计](TRANSLATION-BUDGET.md)
-- [产品设计背景](../PRODUCT.md) · [界面设计](../DESIGN.md) · [正式单据版式](../design/formal/project/README.md) · [合同原件](templates/越南合同模板.docx)
+- [产品设计背景](../PRODUCT.md) · [界面设计](../DESIGN.md) · [实跑验证指南](verify.md) · [Windows 与测试踩坑](agents-md-refs/windows-and-testing.md)
 
-## 历史归档
+## 参考与兼容留存
 
-历史记录中的完成状态、分支和部署结论只适用于记录当日。被既有规格、验收记录或校验清单引用的材料原位归档，保留文件路径和原始证据。
-
-| 资料 | 保留原因 |
+| 资料 | 用途 |
 | --- | --- |
-| [早期报价 PRD](PRD.md) · [单证决策与固定越南文](TRADE-DOCUMENTS.md) · [原始可编辑文档](https://chatgpt.com/space/page_f75e3e55b44481919f731db3d141581b) | 追溯早期设计、旧版报价和已确认的固定用语。 |
-| [状态快照](STATUS.md) · [待定事项清单](待定事项清单.md) | 保留规格引用的日期、事项编号和出处。 |
-| [中文验收](CHINESE-ACCEPTANCE.md) · [集成评审](INTEGRATION-REVIEW.md) | 分别由[任务验收](../tests/jobs/ACCEPTANCE.md)和[发布验收](../tests/release/next/ACCEPTANCE.md)引用。 |
-| [本地运维手册](OPERATIONS.md) · [运维收尾](LOCAL-OPS-CLOSEOUT.md) · [旧报价渲染约定](TEMPLATE-RENDERER.md) | 保留当时的命令、校验值和兼容行为。当前部署按上方服务器说明执行。 |
-| [早期快照](history/) · [计划](history/计划/) · [评审](history/评审/) · [验收](history/验收/) | 按时期和用途查阅。 |
-| [旧版浏览器脚本](../tests/browser/legacy/) | 早期评审中提到的 `src/*-check.mjs` 已按原文件名移到此处，供追溯旧版页面行为。 |
+| [单证决策与固定越南文](TRADE-DOCUMENTS.md) · [外文合同固定条款出处](../specs/007-foreign-contracts/contract-clauses.md) | 追溯已确认的固定越南文、单据联动规则与外文合同条款出处。 |
+| [本地运维手册](OPERATIONS.md) · [旧报价渲染约定](TEMPLATE-RENDERER.md) | 保留兼容行为与运维校验约定。当前部署按上方服务器说明执行。 |
+| [旧版浏览器脚本](../tests/browser/legacy/) | 追溯早期页面回归脚本。 |
 
-归档前先按文件名查找引用，范围包括隐藏的规格配置、脚本、测试和验收清单。检查相对链接、章节锚点与校验值。可移动的材料放入 `history/` 并修正链接，有路径或字节约束的材料在本页标明用途。
+清理或归档前须先用 `git grep` 核实代码、测试、静态资源与 Markdown 链接依赖。

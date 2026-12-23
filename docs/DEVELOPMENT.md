@@ -7,8 +7,8 @@
 | 内容 | 位置与保留方式 |
 | --- | --- |
 | 产品边界、入口、界面 | 根目录 `SPEC.md`、`AGENTS.md`、`README.md`。`PRODUCT.md` 提供设计背景，`DESIGN.md` 约束前端。 |
-| 已确认需求与归档 | [现行需求](REQUIREMENTS.md)维护现行业务规则；`specs/001`–`008` 为[历史只读归档](../specs/README.md)。过程计划与调度记录留在本机，不入库。 |
-| 操作手册和历史 | 运行及接口文档在 `docs/`，历史材料在 `docs/history/`。有固定路径、校验值或业务引用的材料见[历史索引](README.md#历史归档)。 |
+| 已确认需求与验证 | [现行需求](REQUIREMENTS.md)维护现行业务规则；[实跑验证指南](verify.md)提供端到端自证配方。过程计划与调度记录留在本机，不入库。 |
+| 操作手册与踩坑外链 | 运行及接口文档在 `docs/`，跨平台与测试踩坑在 `docs/agents-md-refs/`。总览见[文档目录](README.md)。 |
 | 正式素材与测试基准 | `public/`、`design/`、`src/fixtures/`、`tests/freeze/` 和分期 `fixtures/` 按原用途维护。不要整类忽略 PNG、PDF 或 JSON。 |
 | 主控和审查记录 | `~/.local/state/orca-flow/<Run ID>/` 存进度、任务书、补丁及实跑结果。每个目标单独存放。 |
 | 本机配置和草稿 | 使用工作区 `.env`、`.local/` 和 `tmp/`。只共享 [.env.example](../.env.example)。依赖、虚拟环境、构建产物和本地代理配置（`.claude/`、`.agents/`、`.specify/`、`.orca/` 等）不入库。 |
@@ -24,7 +24,7 @@
 ## 本地检查
 
 1. 按[首页](../README.md)准备环境。使用完整 Git 历史、独立的临时 PostgreSQL 和空闲端口。不要继承业务库连接或真实翻译凭据。测试配置指向隔离目录，使用假响应。
-2. 快测可运行 `node --experimental-strip-types --test src/documents.test.ts`。完整检查按以下顺序执行。失败时先看第一项错误，不能跳过失败项后宣称通过。
+2. 局部快测优先运行 `npm run check:changed`（按 `git diff` 自动跑边界检查、受影响类型检查与单测）。完整检查按以下顺序执行。失败时先看第一项错误，不能跳过失败项后宣称通过。
 
 ```sh
 unset DATABASE_URL QUOTE_DATABASE_URL_FILE GEMINI_API_KEY GEMINI_API_KEY_FILE DEEPSEEK_API_KEY
