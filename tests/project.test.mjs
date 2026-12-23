@@ -5,15 +5,17 @@ import {test} from 'node:test';
 import {
   auditFrontendSources,
   auditImportBoundaries,
+  auditRegisteredSrcDirs,
   localImports,
 } from '../scripts/check-boundaries.mjs';
+import {validatePrBody} from '../scripts/check-pr-body.mjs';
 import {renderSources} from '../server/render-service.ts';
 
 const read = file => readFileSync(file, 'utf8');
 
-test('documentation links resolve across root, docs, specs, and tests', () => {
+test('documentation links resolve across root, docs, specs, tests, and local AGENTS.md', () => {
   const missing = [];
-  for (const file of globSync(['*.md', '{docs,specs,tests}/**/*.md'])) {
+  for (const file of globSync(['*.md', '{docs,specs,tests}/**/*.md', '{desktop,server,src}/**/AGENTS.md'])) {
     for (const [, href] of read(file).matchAll(/\]\(([^\s)]+)\)/g)) {
       const path = decodeURIComponent(href.split(/[?#]/)[0]);
       if (!path || /^(?:\w+:|\/\/)/.test(path)) continue;
@@ -23,14 +25,46 @@ test('documentation links resolve across root, docs, specs, and tests', () => {
   assert.deepEqual(missing, []);
 });
 
+test('all src/ top-level directories are registered in frontend boundary checks', () => {
+  assert.deepEqual(auditRegisteredSrcDirs(), []);
+  const probe = auditRegisteredSrcDirs(['orders', 'unregistered-feature']);
+  assert.ok(probe.some(v => v.includes('src/unregistered-feature/')), 'expected unregistered src/ dir violation');
+});
+
+test('PR description validator enforces the 4 required sections and rejects drift', () => {
+  // Untouched template contains only HTML comment prompts, so it must fail all 4 sections.
+  assert.equal(validatePrBody(read('.github/pull_request_template.md')).length, 4);
+  const valid = '## Why · 意图\nFix bug.\n## What changed · 改动\nA -> B.\n## Risk & Rollback\nLow; revert.\n## Verification\nnpm run lint.';
+  assert.deepEqual(validatePrBody(valid), []);
+  const drifted = '## 概述\n自由发挥\n## 改动摘要\n改了东西';
+  assert.equal(validatePrBody(drifted).length, 4);
+  const hiddenInCommentsOrFence = [
+    '<!--\n## Why\nfake\n## What changed\nfake\n-->',
+    '```markdown',
+    '## Risk & Rollback',
+    'fake',
+    '## Verification',
+    'fake',
+    '```',
+  ].join('\n');
+  assert.equal(validatePrBody(hiddenInCommentsOrFence).length, 4);
+  const emptySection = '## Why\n<!-- comment only -->\n## What changed\nA\n## Risk & Rollback\nLow\n## Verification\nOK';
+  assert.ok(validatePrBody(emptySection).some(e => e.includes('Empty required section: "## Why"')));
+});
+
 test('Node imports have extensions and browser modules stay inside the build inputs', async () => {
   assert.deepEqual(await auditImportBoundaries(), []);
-  // Falsifiable negative probe: src/ (including tests) must never import tests/.
+  // Falsifiable negative probes: src/ (including tests) must never import tests/, even via TS import() type.
   const probe = await auditImportBoundaries(
     ['src/shared/ui.tsx'],
     new Map([['src/shared/ui.tsx', `${read('src/shared/ui.tsx')}\nimport '../../tests/freeze/helpers.ts';\n`]]),
   );
   assert.ok(probe.some(v => v.includes('Forbidden import of tests/')), 'expected src/ -> tests/ violation');
+  const typeImportProbe = await auditImportBoundaries(
+    ['src/shared/ui.tsx'],
+    new Map([['src/shared/ui.tsx', `${read('src/shared/ui.tsx')}\nexport type Leak = import('../../tests/freeze/helpers.ts').Helper;\n`]]),
+  );
+  assert.ok(typeImportProbe.some(v => v.includes('Forbidden import of tests/')), 'expected TS import() type violation');
 });
 
 test('PDF cache fingerprint covers rendering dependencies', async () => {

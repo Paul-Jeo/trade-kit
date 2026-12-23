@@ -19,6 +19,12 @@ const SHARED_CORE_FILES = new Set([
   'src/company-templates.ts',
   'src/localization.ts',
   'src/crm-domain.ts',
+  'src/overview-domain.ts',
+  'src/bot-types.ts',
+  'src/bot-grants.ts',
+  'src/bot-tools.ts',
+  'src/chat-types.ts',
+  'src/kb-types.ts',
   'server/store.ts',
   'server/migrations.sql',
   'server/api-registry.ts',
@@ -27,6 +33,8 @@ const SHARED_CORE_FILES = new Set([
   'server/pdf/render.py',
   'server/pdf/contract-clauses.json',
   'server/pdf/order-labels.json',
+  'desktop/boundaries.mjs',
+  'desktop/preload.cjs',
   'package.json',
   'package-lock.json',
   'tsconfig.json',
@@ -50,7 +58,9 @@ function gitLines(gitArgs) {
 function collectChangedFiles() {
   const files = new Set();
   if (baseRef) {
-    for (const f of gitLines(['diff', '--name-only', `${baseRef}...HEAD`])) files.add(f);
+    // Compare merge-base against the live working tree (tracked + staged) so uncommitted edits are never missed.
+    const mergeBase = gitLines(['merge-base', baseRef, 'HEAD'])[0] || baseRef;
+    for (const f of gitLines(['diff', '--name-only', mergeBase])) files.add(f);
   } else {
     for (const f of gitLines(['diff', '--name-only', 'HEAD'])) files.add(f);
     for (const f of gitLines(['diff', '--cached', '--name-only'])) files.add(f);
@@ -76,8 +86,14 @@ function findRelatedTests(changedFiles) {
       tests.add(file);
       continue;
     }
+    if (file === 'desktop/preload.cjs') {
+      for (const cand of ['desktop/desktop.test.mjs', 'desktop/build.test.mjs']) {
+        if (existsSync(cand)) tests.add(cand);
+      }
+      continue;
+    }
     const ext = extname(file);
-    if (!['.ts', '.tsx', '.js', '.mjs'].includes(ext)) continue;
+    if (!['.ts', '.tsx', '.js', '.mjs', '.cjs'].includes(ext)) continue;
     const stem = basename(file, ext);
     const dir = dirname(file);
     let matchedDirect = false;
@@ -131,10 +147,28 @@ const hasDocs = changed.some(f => f.endsWith('.md'));
 const hasBoundaryCode = hasCode || changed.includes('scripts/check-boundaries.mjs') || changed.includes('tests/project.test.mjs');
 const hasSrc = changed.some(f => f.startsWith('src/') && /\.(?:ts|tsx)$/.test(f));
 const hasServer = changed.some(f => f.startsWith('server/') && /\.(?:ts|tsx)$/.test(f));
-const hasTests = changed.some(f => f.startsWith('tests/') && /\.(?:ts|tsx|mjs)$/.test(f));
+const hasTests = changed.some(
+  f => (f.startsWith('tests/') && /\.(?:ts|tsx|mjs)$/.test(f)) || (f.startsWith('server/') && /\.test\.ts$/.test(f)),
+);
 const hasScripts = changed.some(f => f.startsWith('scripts/') && /\.(?:js|mjs)$/.test(f));
+const hasPdfAssets = changed.some(f => f.startsWith('server/pdf/'));
+const hasStyles = changed.some(f => f.startsWith('src/styles/') && f.endsWith('.css'));
 
-const runProjectLint = hasDocs || changed.includes('tests/project.test.mjs') || changed.includes('server/render-service.ts');
+const runProjectLint =
+  hasDocs ||
+  hasPdfAssets ||
+  changed.includes('tests/project.test.mjs') ||
+  changed.includes('scripts/check-pr-body.mjs') ||
+  changed.includes('server/render-service.ts');
+
+if (hasPdfAssets) {
+  console.log('NOTICE: server/pdf/ files changed. Run full "LC_ALL=en_US.UTF-8 npm run verify" (and PDF regression) before ship.');
+}
+if (hasStyles) {
+  console.log('NOTICE: CSS files changed. Check light/dark mode and responsive layout (1440px / 54px / 390px) per DESIGN.md.');
+}
+
+runStep('git diff whitespace check', 'git', ['diff', '--check', baseRef || 'HEAD']);
 
 if (hasScripts) {
   for (const s of changed.filter(f => f.startsWith('scripts/') && /\.(?:js|mjs)$/.test(f) && existsSync(f))) {

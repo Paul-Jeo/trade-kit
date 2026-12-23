@@ -16,54 +16,69 @@
 4. **Observe（观测证据）**：
    - 接口状态码与 JSON 载荷（修订号递增、金额口径、鉴权拦截）、PostgreSQL 刷新后持久化回读、Headless Chrome 整页截图、零 `pageerror`/`console.error` 列表及导出 PDF 字节校验。
 5. **Isolate（并发隔离）**：
-   - **支持多实例完全并跑**：只要每轮实例各自使用独立临时 PG 数据目录、独立 PG 端口、独立 API `PORT`、独立 `QUOTE_PDF_DIR` 与独立证据目录即可；严禁共享端口或连接开发/生产业务库。Windows 下若触及 LibreOffice，须把 `TEMP`/`TMP` 指向短纯英文目录。
+   - **支持多实例完全并跑**：只要每轮实例各自使用独立临时 PG 数据目录、独立动态空闲 PG/API 端口、独立 `QUOTE_PDF_ROOT` 与独立证据目录即可；严禁共享端口或连接开发/生产业务库。Windows 下若触及 LibreOffice，须把 `TEMP`/`TMP` 指向短纯英文目录。
 
 ---
 
 ## 1. Launch（隔离启动与真正就绪判据）
 
-启动前确保已完成 `npm run build`（使 `dist/index.html` 与最新源码匹配），并清空外部凭据环境变量：
+启动前确保已完成 `npm run build`（使 `dist/index.html` 与最新源码匹配），并使用动态空闲端口、唯一临时目录与全套隔离变量（涵盖新版统一翻译配置与旧版回退）：
 
 ```powershell
-# 1) 设定本轮隔离目录（临时运行目录可删；证据目录永久保留不被 Cleanup 删）
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+# 1) 设定本轮隔离目录（含 PID 与随机后缀防并发冲突；证据目录永久保留不被 Cleanup 删）
+$stamp = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-$PID-$([guid]::NewGuid().ToString('N').Substring(0,6))"
 $runTmp = Join-Path $env:LOCALAPPDATA "Temp\tk-verify-$stamp"
 $pgDir = Join-Path $runTmp 'pgdata'
 $pdfDir = Join-Path $runTmp 'pdf'
 $evidenceDir = Join-Path $PWD ".local\verify-evidence\$stamp"
 New-Item -ItemType Directory -Force -Path $runTmp, $pdfDir, $evidenceDir | Out-Null
 
-# 2) 初始化并启动隔离 PostgreSQL 17（需设置 $pgBin，如指向本机 pg-windows）
-$pgPort = 55439
-$apiPort = 34129
-& "$pgBin\initdb.exe" -D $pgDir -U postgres --auth=trust --encoding=UTF8 --no-locale
-& "$pgBin\pg_ctl.exe" -D $pgDir -l (Join-Path $runTmp 'pg.log') -o "-p $pgPort -h 127.0.0.1" start
-& "$pgBin\createdb.exe" -h 127.0.0.1 -p $pgPort -U postgres trade_kit_verify
+# 2) 动态申请两个本机空闲端口，避免与已有实例碰撞
+function Get-FreePort {
+  $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+  $l.Start(); $p = $l.LocalEndpoint.Port; $l.Stop(); return $p
+}
+$pgPort = Get-FreePort
+$apiPort = Get-FreePort
 
-# 3) 清空真实凭据，启动隔离 API（单进程同时提供 dist/ 静态页与 /api/*）
-Remove-Item Env:DATABASE_URL,Env:QUOTE_DATABASE_URL_FILE,Env:GEMINI_API_KEY,Env:GEMINI_API_KEY_FILE,Env:DEEPSEEK_API_KEY -ErrorAction SilentlyContinue
+# 3) 初始化并启动隔离 PostgreSQL 17（逐步核对退出码，失败即止）
+& "$pgBin\initdb.exe" -D $pgDir -U postgres --auth=trust --encoding=UTF8 --no-locale
+if ($LASTEXITCODE -ne 0) { throw "initdb failed ($LASTEXITCODE)" }
+& "$pgBin\pg_ctl.exe" -D $pgDir -l (Join-Path $runTmp 'pg.log') -o "-p $pgPort -h 127.0.0.1" start
+if ($LASTEXITCODE -ne 0) { throw "pg_ctl start failed ($LASTEXITCODE)" }
+& "$pgBin\createdb.exe" -h 127.0.0.1 -p $pgPort -U postgres trade_kit_verify
+if ($LASTEXITCODE -ne 0) { throw "createdb failed ($LASTEXITCODE)" }
+
+# 4) 清空所有真实数据库与翻译凭据（含统一翻译 API、Chat OpenAI 回退及旧 Gemini/DeepSeek），启动隔离 API
+Remove-Item Env:DATABASE_URL,Env:QUOTE_DATABASE_URL_FILE,Env:QUOTE_TRANSLATION_API_KEY,Env:QUOTE_TRANSLATION_BASE_URL,Env:QUOTE_TRANSLATION_MODEL,Env:QUOTE_CHAT_OPENAI_API_KEY,Env:QUOTE_CHAT_OPENAI_BASE_URL,Env:QUOTE_CHAT_OPENAI_MODEL,Env:GEMINI_API_KEY,Env:GEMINI_API_KEY_FILE,Env:DEEPSEEK_API_KEY -ErrorAction SilentlyContinue
 $env:LC_ALL = 'en_US.UTF-8'
 $env:PORT = "$apiPort"
 $env:QUOTE_API_HOST = '127.0.0.1'
 $env:QUOTE_OPEN_ACCESS = '1'
 $env:DATABASE_URL = "postgresql://postgres@127.0.0.1:$pgPort/trade_kit_verify"
-$env:QUOTE_PDF_DIR = $pdfDir
+$env:QUOTE_PDF_ROOT = $pdfDir
+$env:QUOTE_TRANSLATION_API_CONFIG = Join-Path $runTmp 'no-translation.json'
+$env:QUOTE_CHAT_OPENAI_CONFIG = Join-Path $runTmp 'no-chat-openai.json'
 $env:QUOTE_GEMINI_CONFIG = Join-Path $runTmp 'no-gemini.json'
 $env:QUOTE_DEEPSEEK_CONFIG = Join-Path $runTmp 'no-deepseek.json'
 $apiProc = Start-Process -FilePath 'node' -ArgumentList '--experimental-strip-types','server/api.ts' -PassThru -NoNewWindow
 ```
 
 **真正可用判据（缺一不可，仅 TCP 端口监听不算就绪）**：
-1. `GET http://127.0.0.1:$apiPort/api/session` 返回 HTTP `200` 且 JSON 含布尔字段 `configured`；
-2. `GET http://127.0.0.1:$apiPort/api/state` 返回 HTTP `200`（已有工作区）或 `404`（空库且 `migrations.sql` 建表已完成，非 `500`/`503`）。
+1. 本轮 `$apiProc` 仍存活，且 `127.0.0.1:$apiPort` 的监听进程 PID 确为 `$apiProc.Id`（防止误连旧实例）；
+2. `GET http://127.0.0.1:$apiPort/api/session` 返回 HTTP `200` 且 JSON 含布尔字段 `configured`；
+3. `GET http://127.0.0.1:$apiPort/api/state` 返回 HTTP `200`（已有工作区）或 `404`（空库且 `migrations.sql` 建表已完成，非 `500`/`503`）。
 
 ---
 
 ## 2. Doctor（1 条只读健康检查）
 
-确认本轮进程存活、端口归属正确、静态产物与 `dist/index.html` 哈希一致、鉴权符合预期：
+确认本轮进程存活、端口归属本轮 PID、静态产物与 `dist/index.html` 一致、且隔离库确实为空白/可读写：
 
 ```powershell
+if ($apiProc.HasExited) { throw "API process exited early ($($apiProc.ExitCode))" }
+$owner = (Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort $apiPort -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess
+if ($owner -ne $apiProc.Id) { throw "Port $apiPort owned by PID $owner, expected $($apiProc.Id)" }
 node --input-type=module -e "
 import {readFileSync} from 'node:fs';
 const base = 'http://127.0.0.1:' + process.env.PORT;
@@ -77,6 +92,7 @@ const diskHtml = readFileSync('dist/index.html', 'utf8');
 const session = await sessRes.json();
 const report = {
   base,
+  pid: Number(process.env.VERIFY_API_PID || 0),
   htmlOk: htmlRes.status === 200 && html === diskHtml,
   sessionStatus: sessRes.status,
   configured: session.configured,

@@ -1,6 +1,6 @@
 # DESIGN.md — 外贸成交与单证中枢（Vela）视觉宪法
 
-> 本文件与 `AGENTS.md`、`PRODUCT.md` 并列，是项目前端视觉与信息架构的**唯一真源**。所有前端改动开工前必读，交付前必须通过 `impeccable detect`（0 反模式）、Vercel `web-design-guidelines` 与 `calm-ui` 体验守卫。
+> 本文件与 `AGENTS.md`、`PRODUCT.md` 并列，是项目前端视觉与信息架构的**唯一真源**。所有前端改动开工前必读，重大界面改动按 [docs/styleguide/ux-review-rubric.md](docs/styleguide/ux-review-rubric.md) 与 `calm-ui` 核对（本机已安装 `impeccable` 技能时可辅助执行反模式扫描）。
 
 ---
 
@@ -88,10 +88,12 @@
    - **一级与二级目录映射**：
      - `概览`（单页直达）
      - `聊天 ⌄` → `WhatsApp`、`Zalo`、`Meta Business`（消除独立渠道二级栏，为多平台聊天工作台释放宽度）
+     - `机器人`（Bot V2 工作台、「需要你」队列与自动化配置，风格对齐 Orca 极简父级与折叠网格）
      - `订单 ⌄` → 始终保留 `全部订单`、`新建订单`；进入具体订单 `/orders/:id/...` 时在下方嵌入可折叠的 Chatwoot 多级树分支 `▾ OR-...`（内含 `1 买方信息 → 4 预览与导出` 与可折叠的 `▸ 单据视图` 1+2+2 分阶段色点子菜单，新建订单默认收起单据子分支以保持清爽，直达单据页或有效 `preview?doc` 时自动展开）
      - `客户`（单入口直达 CRM，保留内部清单/7 阶段看板/日志/归档页签）
-     - `资料 ⌄` → `产品库`、`术语和译法`
+     - `资料 ⌄` → `产品库`、`术语和译法`、`知识库`
      - `设置 ⌄` → `公司资料`、`模板管理`、`成员`、`翻译服务`
+   - **桌面壳层（Electron）**：使用 36px 无边框双端顶栏（[DesktopTitlebar.tsx](src/shared/DesktopTitlebar.tsx)），macOS 避让红绿灯区，Windows 贴齐窗口控制区；其余正文与 Web 共用同一内容骨架。
    - **底部实用区**：对外「展示模式」开关 + 登录态账号与退出操作。
 2. **设置中心（Chatwoot Settings 质感）**：
    - 统一页头（标题 + 唯一主动作 + `1px` 底线）与两栏横带布局（左列标题与简明摘要，右列平坦表单或紧凑行列表），四块设置视觉与交互完全统一。
@@ -101,8 +103,20 @@
 
 ---
 
-## 7. 验收闭环（DESIGN.md × impeccable × web-design-guidelines × calm-ui）
+## 7. 唯一代码真源与“文档未覆盖时怎么决策”
 
-- **第一关（去 AI 味与反模式检测）**：`impeccable detect --json --changed` 必须 **0 anti-patterns**，按 `web-design-guidelines` 逐项核对无障碍、焦点环、深浅色 `<select>`、`tabular-nums` 与 `prefers-reduced-motion`。
+- **CSS Token 与样式层**：颜色、字阶、圆角、壳层尺寸唯一定义在 [src/styles/theme/tokens.css](src/styles/theme/tokens.css)（深浅色成对维护），样式汇总入口为 [src/styles/index.css](src/styles/index.css)，公共控件在 [src/styles/theme/controls.css](src/styles/theme/controls.css)，聊天与知识库样式在 [src/styles/chat.css](src/styles/chat.css) 与 [src/styles/kb.css](src/styles/kb.css)。严禁在组件中硬编码新 hex 色值或另造第二套按钮/弹框类名。
+- **公共基础组件唯一真源**：[src/shared/ui.tsx](src/shared/ui.tsx)（`Btn`、`IconBtn`、`Input`、`Select`、`Textarea`、`Modal`、`Empty`、`Badge`、`HelpTip`）、[src/shared/BrandMark.tsx](src/shared/BrandMark.tsx)、[src/shared/SettingsFrame.tsx](src/shared/SettingsFrame.tsx)、[src/shared/ProviderModelPicker.tsx](src/shared/ProviderModelPicker.tsx)、[src/shared/DesktopTitlebar.tsx](src/shared/DesktopTitlebar.tsx)。
+- **文档未覆盖时的 4 步决策树（禁止自由发挥）**：
+  1. 先看同功能域或相邻页面代码，沿用最近兄弟组件的布局、图标与交互语义；
+  2. 再查 [src/shared/ui.tsx](src/shared/ui.tsx) 与 `src/shared/` 是否已有封装好的基础组件；
+  3. 若涉及色值或间距，以 [src/styles/theme/tokens.css](src/styles/theme/tokens.css) 为准，新增 Token 必须同步补齐浅色与深色值；
+  4. 以上 3 步仍无依据时，先向用户确认再新增视觉模式。
+
+---
+
+## 8. 验收闭环（DESIGN.md × UX 审查打分卡 × calm-ui）
+
+- **第一关（UX 审查与去 AI 味）**：重大 UI 改动按 [docs/styleguide/ux-review-rubric.md](docs/styleguide/ux-review-rubric.md) 的 5 段格式逐项自查，核对无障碍、焦点环、深浅色 `<select>`、`tabular-nums` 与 `prefers-reduced-motion`（本机已安装 `impeccable` 技能时可额外跑反模式检测，非仓库/CI 强依赖 CLI）。
 - **第二关（工程与交互体验）**：`npm run lint`、`npm run build`、`LC_ALL=en_US.UTF-8 npm run verify` 全绿；满足 `calm-ui` 实时联动、草稿防丢、失败可重试与零横向溢出。
 - **第三关（真机多端核验）**：真实浏览器核对桌面宽屏（1440px）、折叠态、窄屏/移动端（390px）、深浅色与对外展示模式。

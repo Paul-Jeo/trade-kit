@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import {globSync, readFileSync} from 'node:fs';
+import {globSync, readdirSync, readFileSync} from 'node:fs';
 import {dirname, extname, join, normalize, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseSync, transformWithOxc} from 'vite';
@@ -11,8 +11,42 @@ export const assetExtensions = new Set([
 export const frontendFeatures = new Set([
   'orders', 'crm', 'templates', 'overview', 'products', 'glossary', 'settings', 'share', 'chat', 'bots', 'kb',
 ]);
+export const knownSrcDirs = new Set(['app', 'shared', 'styles', 'fixtures', ...frontendFeatures]);
 const layerRank = {core: 0, shared: 1, feature: 2, app: 3};
 const isTestOrFixture = file => /\.(?:test|fixture)\.tsx?$/.test(file);
+
+export function auditRegisteredSrcDirs(
+  dirs = readdirSync('src', {withFileTypes: true}).filter(d => d.isDirectory()).map(d => d.name),
+) {
+  const unregistered = [];
+  for (const dir of dirs) {
+    if (!knownSrcDirs.has(dir)) {
+      unregistered.push(`Unregistered src/ directory: src/${dir}/ (register in scripts/check-boundaries.mjs)`);
+    }
+  }
+  return unregistered.sort();
+}
+
+function collectTypeImportSpecifiers(root) {
+  const found = [];
+  const stack = [root];
+  while (stack.length) {
+    const node = stack.pop();
+    if (!node || typeof node !== 'object') continue;
+    if (Array.isArray(node)) {
+      for (const item of node) stack.push(item);
+      continue;
+    }
+    if (node.type === 'TSImportType') {
+      const value = node.source?.value ?? node.argument?.literal?.value ?? node.argument?.value;
+      if (typeof value === 'string') found.push(value);
+    }
+    for (const value of Object.values(node)) {
+      if (value && typeof value === 'object') stack.push(value);
+    }
+  }
+  return found;
+}
 
 export function extractLocalSpecifiers(file, source) {
   const {program, module, errors} = parseSync(file, source);
@@ -24,6 +58,7 @@ export function extractLocalSpecifiers(file, source) {
       .filter(n => (n.type === 'ImportDeclaration' || n.type === 'ExportNamedDeclaration' || n.type === 'ExportAllDeclaration') && n.source?.value)
       .map(n => n.source.value),
     ...module.dynamicImports.map(({moduleRequest: {start, end}}) => source.slice(start + 1, end - 1)),
+    ...collectTypeImportSpecifiers(program),
   ];
   return specifiers
     .map(spec => spec.split(/[?#]/)[0])
@@ -136,10 +171,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const onlyImports = process.argv.includes('--imports-only');
   const files = globSync('{src,server}/**/*.{ts,tsx}').map(f => f.replaceAll('\\', '/')).sort();
   const importViolations = await auditImportBoundaries(files);
+  const srcDirViolations = onlyImports ? [] : auditRegisteredSrcDirs();
   const srcFiles = files.filter(f => f.startsWith('src/'));
   const layerResult = onlyImports ? {violations: [], cycles: []} : await auditFrontendSources(srcFiles);
   const allErrors = [
     ...importViolations,
+    ...srcDirViolations,
     ...layerResult.violations.map(v => `Layer violation: ${v}`),
     ...layerResult.cycles.map(c => `Runtime cycle: ${c}`),
   ];
