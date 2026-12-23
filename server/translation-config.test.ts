@@ -69,10 +69,7 @@ test('unified translation config stores securely, never leaks API key, and power
     seenAuth = options.headers.Authorization;
     const body = JSON.parse(options.body);
     assert.equal(body.model, 'deepseek-chat');
-    if (++requests === 1) {
-      assert.equal(body.enable_thinking, false);
-      return new Response('unsupported enable_thinking', {status: 400});
-    }
+    requests++;
     assert.ok(!Object.hasOwn(body, 'enable_thinking'));
     assert.ok(body.messages[0].content.startsWith(translationPrompt));
     return new Response(JSON.stringify({
@@ -84,7 +81,8 @@ test('unified translation config stores securely, never leaks API key, and power
   const out = await translateBatch([{ id: 'p0', path: ['p0'], source: '透明 500 ml', context: '产品名称', mode: 'translate' }]);
   assert.equal(seenUrl, 'http://api.example.invalid/v1/chat/completions');
   assert.equal(seenAuth, 'Bearer sk-unified-secret-value');
-  assert.equal(out.usage.requests, 2);
+  assert.equal(requests, 1);
+  assert.equal(out.usage.requests, 1);
   assert.equal(out.model, 'deepseek-chat');
   assert.equal(out.provider, 'openai');
   assert.deepEqual(out.translations, ['Trong suốt 500 ml']);

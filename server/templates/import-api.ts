@@ -16,6 +16,7 @@ import {renderTemplateExample} from './preview-api.ts';
 import {ApiError} from '../api-error.ts';
 import {persistImage, persistTemplateXlsx, templateXlsxMime} from '../asset-store.ts';
 import {postChatCompletion} from '../chat/ai-http.ts';
+import {stripThinkTags} from '../chat/thinking-adapter.ts';
 import {store, workspaceId, type Store} from '../store.ts';
 import {readUnifiedTranslationConfig} from '../translation-config.ts';
 
@@ -87,7 +88,7 @@ async function modelGenerator(): Promise<Generate | undefined> {
     const envelope = JSON.parse(response.body) as {choices?: Array<{message?: {content?: unknown}}>};
     const text = envelope.choices?.[0]?.message?.content;
     if (typeof text !== 'string' || !text.trim()) throw new Error('Empty model response');
-    return text.trim().replace(/^```(?:json|html)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    return stripThinkTags(text).trim().replace(/^```(?:json|html)?\s*/i, '').replace(/\s*```$/i, '').trim();
   };
 }
 

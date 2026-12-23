@@ -5,11 +5,12 @@ import type { Duplex } from "node:stream";
 import { ApiError } from "../api-error.ts";
 import { readUnifiedTranslationConfig } from "../translation-config.ts";
 import { ConcurrencyGate } from "../http/budget.ts";
+import { isThinkingParamError, resolveThinkingFields, stripThinkTags, type ThinkingMode } from "./thinking-adapter.ts";
 
 const poolOptions = { keepAlive: true, keepAliveMsecs: 30_000, maxSockets: 16 };
 const httpAgent = new http.Agent(poolOptions);
 const httpsAgent = new https.Agent(poolOptions);
-const modelsWithoutEnableThinking = new Set<string>();
+const modelsWithoutThinkingControl = new Set<string>();
 const socketErrors = new Set(["ECONNRESET", "EPIPE", "ERR_SOCKET_CLOSED", "UND_ERR_SOCKET"]);
 
 type PostOptions = {
@@ -167,7 +168,8 @@ function result<T>(response: Result, provider: Provider, startedAt: number,
     if (finish !== undefined && finish !== "stop") throw new InvalidResponse();
     const content = choice.message.content;
     if (typeof content !== "string") throw new InvalidResponse();
-    const raw: T = fromText ? fromText(content) : JSON.parse(content);
+    const cleaned = stripThinkTags(content);
+    const raw: T = fromText ? fromText(cleaned) : JSON.parse(cleaned);
     const data = decode ? decode(raw) : raw;
     const prompt = envelope.usage?.prompt_tokens;
     const cached = envelope.usage?.prompt_tokens_details?.cached_tokens;
@@ -182,17 +184,19 @@ function result<T>(response: Result, provider: Provider, startedAt: number,
 }
 
 export async function postChatCompletion(config: {baseUrl: string; apiKey: string; model: string; proxyUrl?: string},
-  body: object, options: Pick<PostOptions, "signal" | "timeoutMs" | "attempt"> = {}) {
-  const id = JSON.stringify([config.baseUrl, config.model]);
-  const send = (thinking?: boolean) => postJsonThroughProxy(config.baseUrl + "/chat/completions", {
+  body: object, options: Pick<PostOptions, "signal" | "timeoutMs" | "attempt"> & { thinking?: ThinkingMode } = {}) {
+  const { thinking = "off", ...postOptions } = options;
+  const thinkingFields = resolveThinkingFields(config.baseUrl, config.model, thinking);
+  const id = JSON.stringify([config.baseUrl, config.model, thinking]);
+  const send = (extra?: Record<string, unknown> | null) => postJsonThroughProxy(config.baseUrl + "/chat/completions", {
     headers: { "content-type": "application/json", authorization: "Bearer " + config.apiKey },
-    body: JSON.stringify({ model: config.model, ...body, enable_thinking: thinking }),
-    proxyUrl: config.proxyUrl, ...options,
+    body: JSON.stringify({ model: config.model, ...body, ...(extra ?? {}) }),
+    proxyUrl: config.proxyUrl, ...postOptions,
   });
-  if (modelsWithoutEnableThinking.has(id)) return send();
-  const response = await send(false);
-  if (response.status !== 400 || !/enable_thinking/i.test(response.body)) return response;
-  modelsWithoutEnableThinking.add(id);
+  if (!thinkingFields || modelsWithoutThinkingControl.has(id)) return send();
+  const response = await send(thinkingFields);
+  if (!isThinkingParamError(response.status, response.body)) return response;
+  modelsWithoutThinkingControl.add(id);
   return send();
 }
 
