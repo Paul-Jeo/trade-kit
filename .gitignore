@@ -1,13 +1,13 @@
 # Dependencies, build products and caches
 node_modules/
 dist/
-/build/
-/out/
+build/
+out/
 *.tsbuildinfo
 __pycache__/
 *.py[cod]
 .venv/
-/coverage/
+coverage/
 
 # Local settings and credentials
 .env
@@ -31,10 +31,12 @@ server/kb/skill/cards.json
 .local/
 tmp/
 .tmp/
-/notes/
+notes/
 output/
 *.log
 *.log.*
+*.har
+*.trace
 test-results/
 playwright-report/
 validation-screenshots/
