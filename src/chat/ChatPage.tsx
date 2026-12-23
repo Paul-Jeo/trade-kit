@@ -52,6 +52,7 @@ import {
   ChatApiError,
   MAX_CHAT_SEARCH_LENGTH,
   adoptChatSuggestion,
+  commitChatSuggestions,
   commitSuggestionWrite,
   fetchChatAccounts,
   fetchReminders,
@@ -62,7 +63,6 @@ import {
   fetchChatThreads,
   fetchThreadCustomerContext,
   fetchThreadMessages,
-  generateChatSuggestions,
   getAccountWriteRecords,
   getAccountWriteVersion,
   getSuggestionWriteRecords,
@@ -71,6 +71,7 @@ import {
   getThreadWriteVersion,
   isAbortError,
   linkThreadCustomer,
+  prepareChatSuggestions,
   quickCreateThreadCustomer,
   subscribeChatWrites,
   syncChatSessionScope,
@@ -2616,7 +2617,10 @@ export function ChatPage() {
     activeSuggestMetaRef.current = {threadId, customerId: requestCustomerId, requestVersion};
 
     try {
-      const suggestion = await generateChatSuggestions(
+      if (!botDesktopClient.hasChatSuggestSupport()) {
+        throw new Error('请在 Vela 桌面端配置并使用 Codex / Antigravity / Claude 等智能体模型生成回复建议。');
+      }
+      const prep = await prepareChatSuggestions(
         {
           threadId,
           userIntent: currentDraft.intent,
@@ -2627,6 +2631,67 @@ export function ChatPage() {
         },
         {signal: controller.signal, scopeKey: sessionScopeKey},
       );
+      let suggestion: import('../chat-types').ChatSuggestionRecord;
+      if (prep.blocked) {
+        suggestion = prep.suggestion;
+      } else {
+        const runId = generateBotOperationId('copilot');
+        const onAbort = () => {
+          void botDesktopClient.cancelChatSuggest(runId);
+        };
+        controller.signal.addEventListener('abort', onAbort, {once: true});
+        let runResult;
+        try {
+          runResult = await botDesktopClient.runChatSuggest({
+            runId,
+            provider: options.provider,
+            model: options.model,
+            accountId: options.accountId,
+            effort: options.effort,
+            thinkingEnabled: options.thinkingEnabled,
+            systemPrompt: prep.prepared.systemPrompt,
+            userPayload: prep.prepared.userPayload,
+            schema: prep.prepared.schema,
+            timeoutMs: deepMode ? 120_000 : 90_000,
+          });
+        } finally {
+          controller.signal.removeEventListener('abort', onAbort);
+        }
+        if (controller.signal.aborted || runResult.cancelled) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        if (!runResult.ok) {
+          throw new Error(runResult.error || '回复建议生成失败，请检查模型和账号配置后重试。');
+        }
+        if (runResult.switchedAccountNotice && mountedRef.current) {
+          notify({text: runResult.switchedAccountNotice, kind: 'info'});
+        }
+        suggestion = await commitChatSuggestions(
+          {
+            threadId: prep.prepared.threadId,
+            waAccountId: prep.prepared.waAccountId,
+            customerId: prep.prepared.customerId,
+            targetLang: prep.prepared.targetLang,
+            userIntent: prep.prepared.userIntent,
+            companyId: prep.prepared.companyId,
+            kbRevision: prep.prepared.kbRevision,
+            deepMode: prep.prepared.deepMode,
+            forceTakeover: prep.prepared.forceTakeover,
+            triggerMessage: prep.prepared.triggerMessage,
+            provider: runResult.provider,
+            model: runResult.model || undefined,
+            latencyMs: runResult.latencyMs,
+            usage: runResult.usage,
+            prefixMode: prep.prepared.prefixMode,
+            rulesTruncated: prep.prepared.rulesTruncated,
+            shortened: prep.prepared.shortened,
+            defaultCardId: prep.prepared.defaultCardId,
+            defaultCardTitle: prep.prepared.defaultCardTitle,
+            rawReply: runResult.rawReply,
+          },
+          {signal: controller.signal, scopeKey: sessionScopeKey},
+        );
+      }
       if (
         !mountedRef.current ||
         !shouldApplySuggestResponse({

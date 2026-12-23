@@ -1,3 +1,5 @@
+import type {BotEffortLevel, BotProviderId} from '../bot-desktop-bridge.ts';
+import {PROVIDER_META} from '../bot-models.ts';
 import type {
   ChatCustomerContextResponse,
   ChatCustomerDetail,
@@ -39,6 +41,11 @@ export const QUICK_CUSTOMER_CURRENCY_OPTIONS: ReadonlyArray<{
 export interface SuggestionGenerateOptions {
   deepMode?: boolean;
   forceTakeover?: boolean;
+  provider?: BotProviderId;
+  model?: string;
+  accountId?: string | null;
+  effort?: BotEffortLevel | null;
+  thinkingEnabled?: boolean;
 }
 
 export type SuggestionGeneratingKind = 'standard' | 'deep' | 'takeover';
@@ -828,9 +835,16 @@ export function resolveOptionForeignText(
 
 export function formatSuggestionMetricsSummary(
   metrics: ChatSuggestionMetrics | null | undefined,
+  provider?: string | null,
 ): string {
-  if (!metrics) return '';
   const parts: string[] = [];
+  if (provider && Object.hasOwn(PROVIDER_META, provider)) {
+    const label = PROVIDER_META[provider as BotProviderId].name;
+    parts.push(metrics?.model ? `${label} · ${metrics.model}` : label);
+  } else if (metrics?.model) {
+    parts.push(metrics.model);
+  }
+  if (!metrics) return parts.join(' · ');
   if (
     typeof metrics.latencyMs === 'number' &&
     Number.isFinite(metrics.latencyMs) &&

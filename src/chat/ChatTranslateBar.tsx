@@ -139,7 +139,7 @@ export function ChatTranslateBar({
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (isImeComposing(e)) return;
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       if (canSubmit) onTranslate();
     }
@@ -332,7 +332,7 @@ export function ChatTranslateBar({
             value={draft.text}
             onChange={e => onTextChange(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="输入中文草稿，译为外语后发送…"
+            placeholder="输入中文草稿，Enter 译为外语，Shift+Enter 换行…"
             aria-label="输入中文草稿"
           />
 
@@ -379,7 +379,7 @@ export function ChatTranslateBar({
                 primary
                 disabled={!canSubmit}
                 onClick={onTranslate}
-                title="译为外语（Ctrl+Enter）"
+                title="译为外语（Enter）"
               >
                 {draft.translating ? '翻译中…' : '译为外语'}
               </Btn>

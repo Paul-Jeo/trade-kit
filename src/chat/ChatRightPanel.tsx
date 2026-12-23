@@ -1,8 +1,9 @@
-import {useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent} from 'react';
+import {useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent} from 'react';
 import {Link} from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowSquareIn,
+  ArrowUp,
   Check,
   Copy,
   LinkSimple,
@@ -11,6 +12,7 @@ import {
   Phone,
   Plus,
   ShieldWarning,
+  Stop,
   Sun,
   Trash,
   UserPlus,
@@ -33,6 +35,15 @@ import {
   type ChatThread,
 } from '../chat-types';
 import type {Language} from '../domain';
+import {botDesktopClient} from '../shared/bot-desktop-client';
+import {
+  ProviderAccountBadge,
+  ProviderModelPicker,
+  loadCopilotModelPreference,
+  resolveEffectiveCopilotSelection,
+  saveCopilotModelPreference,
+  type CopilotModelPreference,
+} from '../shared/ProviderModelPicker';
 import {usePresentationMode} from '../shared/presentation-mode';
 import {Btn, isImeComposing} from '../shared/ui';
 import {clearSavedAiDrafts} from './ChatAiReviewModal';
@@ -283,10 +294,24 @@ export function ChatRightPanel({
   });
   const [copiedKey, setCopiedKey] = useState('');
   const [copiedFieldKey, setCopiedFieldKey] = useState('');
+  const [usedLineKeys, setUsedLineKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [activeFill, setActiveFill] = useState<{
     kind: 'suggestion' | 'quickReply';
     key: string;
   } | null>(null);
+  const [copilotModelPref, setCopilotModelPref] = useState<CopilotModelPreference | null>(() =>
+    loadCopilotModelPreference(),
+  );
+  const botDesktopState = useSyncExternalStore(
+    botDesktopClient.subscribe,
+    botDesktopClient.getSnapshot,
+  );
+  const copilotSelection = useMemo(
+    () => resolveEffectiveCopilotSelection(botDesktopState.providerAccounts.providers, copilotModelPref),
+    [botDesktopState.providerAccounts.providers, copilotModelPref],
+  );
+  const copilotSelectionRef = useRef(copilotSelection);
+  copilotSelectionRef.current = copilotSelection;
   const [noteExpanded, setNoteExpanded] = useState(false);
   const [noteOverflows, setNoteOverflows] = useState(false);
 
@@ -394,12 +419,29 @@ export function ChatRightPanel({
   useEffect(() => {
     opSeqRef.current += 1;
     setCopiedKey('');
+    setUsedLineKeys(new Set());
     setCopiedFieldKey(prev => (prev.startsWith('asset:') ? '' : prev));
     if (copyTimerRef.current) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
   }, [threadId, visibleSuggestionId, liveActiveKey]);
+
+  useEffect(() => {
+    if (
+      activeTab === 'copilot' &&
+      botDesktopState.bridgePresent &&
+      botDesktopState.providerAccountsSupported &&
+      botDesktopState.providerAccounts.providers.length === 0
+    ) {
+      void botDesktopClient.getProviderAccounts();
+    }
+  }, [
+    activeTab,
+    botDesktopState.bridgePresent,
+    botDesktopState.providerAccountsSupported,
+    botDesktopState.providerAccounts.providers.length,
+  ]);
 
   useEffect(() => {
     fillTaskIdRef.current += 1;
@@ -523,7 +565,12 @@ export function ChatRightPanel({
     onNotify({text: `已复制${label}`, kind: 'success'});
   }
 
-  async function handleCopyOption(record: ChatSuggestionRecord, index: number, text: string) {
+  async function handleCopyOption(
+    record: ChatSuggestionRecord,
+    index: number,
+    text: string,
+    lineIdx?: number,
+  ) {
     if (!threadId) return;
     if (copyTimerRef.current) {
       clearTimeout(copyTimerRef.current);
@@ -543,26 +590,38 @@ export function ChatRightPanel({
       onNotify({text: '复制失败，请手动选中复制。', kind: 'error'});
       return;
     }
-    const key = `${record.id}:${index}`;
+    const key = lineIdx !== undefined ? `${record.id}:${index}:line:${lineIdx}` : `${record.id}:${index}`;
     setCopiedKey(key);
+    if (lineIdx !== undefined) {
+      setUsedLineKeys(prev => {
+        const next = new Set(prev);
+        next.add(key);
+        return next;
+      });
+    }
     copyTimerRef.current = setTimeout(() => {
       copyTimerRef.current = null;
       if (mountedRef.current && opSeqRef.current === token.opSeq) {
         setCopiedKey('');
       }
     }, 1800);
-    onNotify({text: '已复制外语建议', kind: 'success'});
+    onNotify({text: lineIdx !== undefined ? `已复制第 ${lineIdx + 1} 句` : '已复制外语建议', kind: 'success'});
     onAdoptSuggestion(record.id, index, isCurrent);
   }
 
-  async function handleFillOption(record: ChatSuggestionRecord, index: number, text: string) {
+  async function handleFillOption(
+    record: ChatSuggestionRecord,
+    index: number,
+    text: string,
+    lineIdx?: number,
+  ) {
     if (!canShowFillAction || !thread || activeFillRef.current) return;
     const peerJid = thread.peerJid.trim();
     if (!peerJid) {
       onNotify({text: `请确认当前 ${platformLabel} 会话`, kind: 'error'});
       return;
     }
-    const key = `${record.id}:${index}`;
+    const key = lineIdx !== undefined ? `${record.id}:${index}:line:${lineIdx}` : `${record.id}:${index}`;
     const fillTaskId = beginFillLock('suggestion', key);
     if (fillTaskId === null) return;
     const token: SuggestionActionToken = {
@@ -595,7 +654,18 @@ export function ChatRightPanel({
         return;
       }
       if (!isCurrent()) return;
-      onNotify(outcome.toast);
+      if (lineIdx !== undefined) {
+        setUsedLineKeys(prev => {
+          const next = new Set(prev);
+          next.add(key);
+          return next;
+        });
+      }
+      onNotify(
+        lineIdx !== undefined
+          ? {text: `已将第 ${lineIdx + 1} 句填入发送框`, kind: 'success'}
+          : outcome.toast,
+      );
       if (outcome.shouldAdopt) {
         onAdoptSuggestion(record.id, index, isCurrent);
       }
@@ -666,12 +736,33 @@ export function ChatRightPanel({
     onNotify({text: '已删除话术', kind: 'info'});
   }
 
+  function triggerCopilotGenerate(
+    targetThreadId: string,
+    lang: ChatForeignLanguage,
+    extra: SuggestionGenerateOptions = {},
+  ) {
+    const sel = copilotSelectionRef.current;
+    onGenerateSuggestions(targetThreadId, lang, {
+      provider: sel.provider,
+      model: sel.modelCap.id,
+      accountId: sel.activeAccount?.id ?? null,
+      effort: sel.effort,
+      thinkingEnabled: sel.thinkingEnabled,
+      ...extra,
+    });
+  }
+
+  function handleCopilotModelChange(next: CopilotModelPreference) {
+    setCopilotModelPref(next);
+    saveCopilotModelPreference(next);
+  }
+
   function handleIntentKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (isImeComposing(e)) return;
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       if (canGenerate && threadId) {
-        onGenerateSuggestions(threadId, targetLang);
+        triggerCopilotGenerate(threadId, targetLang);
       }
     }
   }
@@ -1641,7 +1732,7 @@ export function ChatRightPanel({
     const unverifiedItems = normalizeSuggestionTextList(metadata?.unverifiedItems);
     const postCheckWarnings = normalizeSuggestionTextList(metadata?.postCheckWarnings);
     const recommendedAssets = normalizeRecommendedAssets(metadata?.recommendedAssets);
-    const metricsSummary = formatSuggestionMetricsSummary(metadata?.metrics);
+    const metricsSummary = formatSuggestionMetricsSummary(metadata?.metrics, visibleSuggestion?.provider);
     const generatingLabel = suggestionGeneratingLabel(suggestionDraft.generatingKind);
 
     return (
@@ -1686,7 +1777,7 @@ export function ChatRightPanel({
             value={suggestionDraft.intent}
             onChange={e => onIntentChange(thread.id, e.target.value)}
             onKeyDown={handleIntentKeyDown}
-            placeholder="可选：说交期 12 天，问要多少数量…"
+            placeholder="可选：说交期 12 天，问要多少数量…（Enter 生成，Shift+Enter 换行）"
             aria-label="回复意图"
           />
 
@@ -1701,66 +1792,97 @@ export function ChatRightPanel({
             </div>
           )}
 
-          <div className="chat-rp-suggest-controls">
-            <select
-              className="chat-rp-lang-select"
-              aria-label="建议目标语种"
-              value={targetLang}
-              disabled={suggestionDraft.generating}
-              onChange={e =>
-                onTargetLangChange(thread.id, e.target.value as ChatForeignLanguage)
-              }
-            >
-              {CHAT_FOREIGN_LANGUAGE_OPTIONS.map(option => (
-                <option key={option.code} value={option.code}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
+          <div className="chat-rp-copilot-bar">
+            <div className="chat-rp-copilot-bar-left">
+              <select
+                className="chat-rp-lang-select"
+                aria-label="建议目标语种"
+                value={targetLang}
+                disabled={suggestionDraft.generating}
+                onChange={e =>
+                  onTargetLangChange(thread.id, e.target.value as ChatForeignLanguage)
+                }
+              >
+                {CHAT_FOREIGN_LANGUAGE_OPTIONS.map(option => (
+                  <option key={option.code} value={option.code}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-            <div className="chat-rp-suggest-btns">
+            <div className="chat-rp-copilot-bar-right">
+              <ProviderModelPicker
+                providers={botDesktopState.providerAccounts.providers}
+                provider={copilotSelection.provider}
+                modelCap={copilotSelection.modelCap}
+                effort={copilotSelection.effort}
+                thinkingEnabled={copilotSelection.thinkingEnabled}
+                disabled={suggestionDraft.generating}
+                onChange={handleCopilotModelChange}
+              />
+
               {suggestionDraft.generating ? (
-                <>
-                  <span className="chat-rp-generating-label" role="status">
-                    {generatingLabel}
-                  </span>
-                  <Btn quiet onClick={() => onCancelGenerate(thread.id)}>
-                    取消
-                  </Btn>
-                </>
-              ) : visibleSuggestion ? (
-                <>
-                  {!blockedInfo && (
-                    <Btn
-                      quiet
-                      disabled={!canGenerate}
-                      onClick={() => onGenerateSuggestions(thread.id, targetLang, {deepMode: true})}
-                      title="结合全部策略卡与资料库检索重新起草"
-                    >
-                      深度策略重拟
-                    </Btn>
-                  )}
-                  <Btn
-                    className="chat-rp-outline-btn"
-                    disabled={!canGenerate}
-                    onClick={() => onGenerateSuggestions(thread.id, targetLang)}
-                    title="重新生成回复方案（Ctrl+Enter）"
-                  >
-                    重新生成
-                  </Btn>
-                </>
-              ) : (
-                <Btn
-                  primary={usePrimaryGenerateBtn}
-                  className={usePrimaryGenerateBtn ? undefined : 'chat-rp-ink-btn'}
-                  disabled={!canGenerate}
-                  onClick={() => onGenerateSuggestions(thread.id, targetLang)}
-                  title="生成回复方案（Ctrl+Enter）"
+                <button
+                  type="button"
+                  className="chat-rp-send-btn is-stop"
+                  title="取消生成"
+                  aria-label="取消生成"
+                  onClick={() => onCancelGenerate(thread.id)}
                 >
-                  生成回复方案
-                </Btn>
+                  <Stop size={12} weight="fill" aria-hidden="true"/>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="chat-rp-send-btn"
+                  disabled={!canGenerate}
+                  title={visibleSuggestion ? '重新生成回复方案（Enter）' : '生成回复方案（Enter）'}
+                  aria-label={visibleSuggestion ? '重新生成回复方案' : '生成回复方案'}
+                  onClick={() => triggerCopilotGenerate(thread.id, targetLang)}
+                >
+                  <ArrowUp size={14} weight="bold" aria-hidden="true"/>
+                </button>
               )}
             </div>
+          </div>
+
+          <div className="chat-rp-copilot-footer">
+            <div className="chat-rp-copilot-footer-left">
+              {suggestionDraft.generating ? (
+                <span className="chat-rp-generating-label" role="status">
+                  {generatingLabel}
+                </span>
+              ) : visibleSuggestion && !blockedInfo ? (
+                <button
+                  type="button"
+                  className="chat-rp-deep-link"
+                  disabled={!canGenerate}
+                  onClick={() => triggerCopilotGenerate(thread.id, targetLang, {deepMode: true})}
+                  title="结合全部策略卡与资料库检索重新起草"
+                >
+                  深度策略重拟
+                </button>
+              ) : (
+                <Link className="chat-rp-deep-link" to="/settings/providers">
+                  管理模型账号
+                </Link>
+              )}
+            </div>
+
+            <ProviderAccountBadge
+              provider={copilotSelection.provider}
+              summary={copilotSelection.summary}
+              activeAccount={copilotSelection.activeAccount}
+              desktopAvailable={botDesktopState.bridgePresent}
+              disabled={suggestionDraft.generating}
+              onSelectAccount={accountId => {
+                void botDesktopClient.selectProviderAccount({
+                  provider: copilotSelection.provider,
+                  accountId,
+                });
+              }}
+            />
           </div>
         </div>
 
@@ -1780,7 +1902,7 @@ export function ChatRightPanel({
               quiet
               disabled={!canGenerate}
               onClick={() =>
-                onGenerateSuggestions(thread.id, targetLang, {
+                triggerCopilotGenerate(thread.id, targetLang, {
                   deepMode: suggestionDraft.lastDeepMode || undefined,
                   forceTakeover: suggestionDraft.lastForceTakeover || undefined,
                 })
@@ -1831,7 +1953,7 @@ export function ChatRightPanel({
                     className={usePrimaryGenerateBtn ? undefined : 'chat-rp-ink-btn'}
                     disabled={!canTakeover}
                     onClick={() =>
-                      onGenerateSuggestions(
+                      triggerCopilotGenerate(
                         thread.id,
                         targetLang,
                         resolveTakeoverGenerateOptions(visibleSuggestion),
@@ -1897,6 +2019,7 @@ export function ChatRightPanel({
                   const isFilling =
                     activeFill?.kind === 'suggestion' && activeFill.key === key;
                   const lines = resolveSuggestionLines(option);
+                  const isMultiLine = lines.length > 1;
                   const fullForeignText = resolveOptionForeignText(option);
                   return (
                     <li
@@ -1922,7 +2045,7 @@ export function ChatRightPanel({
                                 }
                               >
                                 <ArrowSquareIn size={13} aria-hidden/>
-                                {isFilling ? '填入中…' : '填入输入框'}
+                                {isFilling ? '填入中…' : isMultiLine ? '填入整段' : '填入输入框'}
                               </Btn>
                               <Btn
                                 quiet
@@ -1932,7 +2055,7 @@ export function ChatRightPanel({
                                 }
                               >
                                 {isCopied ? <Check size={13} aria-hidden/> : <Copy size={13} aria-hidden/>}
-                                {isCopied ? '已复制' : '复制外文'}
+                                {isCopied ? '已复制' : isMultiLine ? '复制整段' : '复制外文'}
                               </Btn>
                             </>
                           ) : (
@@ -1944,7 +2067,7 @@ export function ChatRightPanel({
                               }
                             >
                               {isCopied ? <Check size={13} aria-hidden/> : <Copy size={13} aria-hidden/>}
-                              {isCopied ? '已复制' : '复制外文'}
+                              {isCopied ? '已复制' : isMultiLine ? '复制整段' : '复制外文'}
                             </Btn>
                           )}
                         </div>
@@ -1952,20 +2075,65 @@ export function ChatRightPanel({
 
                       {lines.length > 0 ? (
                         <ol className="chat-rp-suggestion-lines">
-                          {lines.map((line, lineIdx) => (
-                            <li key={`${key}:line:${lineIdx}`} className="chat-rp-suggestion-line">
-                              {line.foreignText.trim() && (
-                                <div className="chat-rp-suggestion-line-foreign pre-wrap">
-                                  {line.foreignText}
-                                </div>
-                              )}
-                              {line.chineseMeaning.trim() && (
-                                <div className="chat-rp-suggestion-line-zh pre-wrap">
-                                  {line.chineseMeaning}
-                                </div>
-                              )}
-                            </li>
-                          ))}
+                          {lines.map((line, lineIdx) => {
+                            const lineKey = `${key}:line:${lineIdx}`;
+                            const lineText = line.foreignText.trim();
+                            const isLineCopied = copiedKey === lineKey;
+                            const isLineFilling =
+                              activeFill?.kind === 'suggestion' && activeFill.key === lineKey;
+                            const isLineUsed = usedLineKeys.has(lineKey);
+                            return (
+                              <li key={lineKey} className="chat-rp-suggestion-line">
+                                {isMultiLine && lineText && (
+                                  <div className="chat-rp-line-head">
+                                    <span
+                                      className={`chat-rp-line-idx${isLineUsed ? ' is-used' : ''}`}
+                                      aria-label={isLineUsed ? `第 ${lineIdx + 1} 句已使用` : `第 ${lineIdx + 1} 句`}
+                                    >
+                                      {isLineUsed ? <Check size={10} weight="bold" aria-hidden/> : lineIdx + 1}
+                                    </span>
+                                    <div className="chat-rp-line-actions">
+                                      {canShowFillAction && (
+                                        <button
+                                          type="button"
+                                          className="chat-rp-line-btn"
+                                          disabled={Boolean(activeFill) || !canFillQuickReplyTarget}
+                                          title={`仅将第 ${lineIdx + 1} 句填入发送框`}
+                                          onClick={() =>
+                                            void handleFillOption(visibleSuggestion, index, lineText, lineIdx)
+                                          }
+                                        >
+                                          <ArrowSquareIn size={12} aria-hidden/>
+                                          <span>{isLineFilling ? '填入中…' : '填入'}</span>
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        className="chat-rp-line-btn"
+                                        title={`仅复制第 ${lineIdx + 1} 句外文`}
+                                        onClick={() =>
+                                          void handleCopyOption(visibleSuggestion, index, lineText, lineIdx)
+                                        }
+                                      >
+                                        {isLineCopied ? <Check size={12} aria-hidden/> : <Copy size={12} aria-hidden/>}
+                                        <span>{isLineCopied ? '已复制' : '复制'}</span>
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                                {lineText && (
+                                  <div className="chat-rp-suggestion-line-foreign pre-wrap">
+                                    {line.foreignText}
+                                  </div>
+                                )}
+                                {line.chineseMeaning.trim() && (
+                                  <div className="chat-rp-suggestion-line-zh pre-wrap">
+                                    {line.chineseMeaning}
+                                  </div>
+                                )}
+                              </li>
+                            );
+                          })}
                         </ol>
                       ) : (
                         <>

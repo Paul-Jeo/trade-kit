@@ -3912,22 +3912,487 @@ a.chat-rp-customer-name:hover {
 .chat-rp-suggest-composer {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  padding: 8px 10px 7px;
+  border: 1px solid var(--sep-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  min-width: 0;
+  container-type: inline-size;
+  container-name: copilot-composer;
+  transition: border-color var(--t-quick) var(--e-in), box-shadow var(--t-quick) var(--e-in);
+}
+
+.chat-rp-suggest-composer:focus-within {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-ring);
 }
 
 .chat-rp-intent-input {
   width: 100%;
   min-width: 0;
-  min-height: 60px;
-  max-height: 132px;
-  padding: 8px 10px;
-  border: 1px solid var(--sep-strong);
-  border-radius: var(--r-sm);
-  background: var(--surface-2);
+  min-height: 48px;
+  max-height: 120px;
+  padding: 2px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   color: var(--ink);
-  font-size: 13.5px;
+  font-size: 13px;
   line-height: 1.5;
   resize: vertical;
+}
+
+.chat-rp-intent-input:focus {
+  outline: none;
+}
+
+.chat-rp-copilot-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 4px;
+  min-width: 0;
+}
+
+.chat-rp-copilot-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.chat-rp-copilot-bar-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.chat-rp-copilot-bar .chat-rp-lang-select {
+  min-width: 0;
+  max-width: 96px;
+  height: 26px;
+  padding: 0 6px;
+  font-size: 11.5px;
+}
+
+.chat-rp-send-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--ink);
+  color: var(--surface);
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: opacity var(--t-quick) var(--e-in), background var(--t-quick) var(--e-in);
+}
+
+.chat-rp-send-btn:hover:not(:disabled) {
+  opacity: .88;
+}
+
+.chat-rp-send-btn:disabled {
+  opacity: .35;
+  cursor: not-allowed;
+}
+
+.chat-rp-send-btn.is-stop {
+  background: var(--danger);
+  color: #fff;
+}
+
+.chat-rp-copilot-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 5px;
+  border-top: 1px solid var(--sep);
+  font-size: 11px;
+  color: var(--muted);
+  min-width: 0;
+}
+
+.chat-rp-copilot-footer-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.chat-rp-deep-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 11px;
+  color: var(--muted);
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.chat-rp-deep-link:hover:not(:disabled) {
+  color: var(--brand);
+}
+
+.chat-rp-deep-link:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
+/* ===== Shared Provider Model Picker (aligned with Bots composer) ===== */
+.vela-provider-icon {
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.vela-mp-anchor {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+}
+
+.vela-mp-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0 8px;
+  border: 1px solid var(--sep);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color var(--t-quick) var(--e-in), background var(--t-quick) var(--e-in);
+}
+
+.vela-mp-caret,
+.vela-mp-account-icon {
+  flex-shrink: 0;
+}
+
+.vela-mp-trigger:hover:not(:disabled),
+.vela-mp-trigger.is-active {
+  border-color: var(--sep-strong);
+  background: var(--fill);
+}
+
+.vela-mp-trigger:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+
+.vela-mp-trigger-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vela-mp-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  z-index: 60;
+  width: min(284px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  border: 1px solid var(--sep-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.vela-mp-popover.is-right {
+  right: 0;
+}
+
+.vela-mp-popover.is-left {
+  left: 0;
+}
+
+.vela-mp-popover.is-narrow {
+  width: 224px;
+}
+
+.vela-mp-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 6px 4px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--sep);
+  scrollbar-width: thin;
+}
+
+.vela-mp-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.vela-mp-tab:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.vela-mp-tab.is-active {
+  background: var(--fill);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.vela-mp-ready-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ok, #16a34a);
+  flex-shrink: 0;
+}
+
+.vela-mp-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--sep);
+  color: var(--muted);
+}
+
+.vela-mp-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  outline: none;
+}
+
+.vela-mp-list {
+  max-height: 196px;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vela-mp-empty {
+  margin: 0;
+  padding: 12px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.vela-mp-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.vela-mp-option:hover {
+  background: var(--surface-2);
+}
+
+.vela-mp-option.is-active {
+  background: var(--fill);
+  font-weight: 600;
+}
+
+.vela-mp-option-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vela-mp-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-top: 1px solid var(--sep);
+  background: var(--surface-2);
+}
+
+.vela-mp-opt-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.vela-mp-effort-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--sep);
+  background: var(--surface);
+}
+
+.vela-mp-effort-pill {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: calc(var(--r-sm) - 2px);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.vela-mp-effort-pill.is-active {
+  background: var(--fill);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.vela-mp-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.vela-mp-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.vela-mp-switch-track {
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  background: var(--sep-strong);
+  position: relative;
+  transition: background var(--t-quick) var(--e-in);
+}
+
+.vela-mp-switch-track::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform var(--t-quick) var(--e-in);
+}
+
+.vela-mp-switch input:checked + .vela-mp-switch-track {
+  background: var(--brand);
+}
+
+.vela-mp-switch input:checked + .vela-mp-switch-track::after {
+  transform: translateX(13px);
+}
+
+.vela-mp-account-anchor {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.vela-mp-account-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.vela-mp-account-btn:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.vela-mp-account-btn.is-warn {
+  color: var(--warn);
+}
+
+.vela-mp-account-btn:disabled {
+  cursor: default;
+}
+
+.vela-mp-account-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container copilot-composer (max-width: 320px) {
+  .vela-mp-trigger {
+    padding: 0 7px;
+    gap: 3px;
+  }
+
+  .vela-mp-trigger-label {
+    display: none;
+  }
+
+  .vela-mp-account-prov {
+    display: none;
+  }
+}
+
+.chat-rp-copilot-bar-right .vela-mp-popover.is-right {
+  right: -32px;
+  width: min(284px, 100cqi);
+}
+
+.chat-rp-copilot-footer .vela-mp-popover.is-right {
+  right: 0;
+  width: min(224px, 100cqi);
 }
 
 .chat-rp-intent-input:hover {
@@ -4114,10 +4579,72 @@ a.chat-rp-customer-name:hover {
 .chat-rp-suggestion-line {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   padding: 8px 0;
   border-top: 1px solid var(--sep);
   min-width: 0;
+}
+
+.chat-rp-line-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chat-rp-line-idx {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--sep);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.chat-rp-line-idx.is-used {
+  background: var(--ok-soft, rgba(22, 163, 74, 0.12));
+  border-color: var(--ok, #16a34a);
+  color: var(--ok, #16a34a);
+}
+
+.chat-rp-line-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.chat-rp-line-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--sep);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color var(--t-quick) var(--e-in), color var(--t-quick) var(--e-in), background var(--t-quick) var(--e-in);
+}
+
+.chat-rp-line-btn:hover:not(:disabled) {
+  border-color: var(--sep-strong);
+  background: var(--surface-2);
+  color: var(--brand);
+}
+
+.chat-rp-line-btn:disabled {
+  opacity: .45;
+  cursor: not-allowed;
 }
 
 .chat-rp-suggestion-line:first-child {
