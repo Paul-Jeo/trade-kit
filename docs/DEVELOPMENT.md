@@ -17,7 +17,7 @@
 
 ### 私有配置与镜像
 
-[平台翻译配置](PLATFORM-TRANSLATION.md)中已有一个受 Git 跟踪的后端配置，当前 [Dockerfile](../Dockerfile) 的运行阶段依赖它。不要打印、复制到前端、写入日志或在测试中使用它。忽略规则不会取消现有跟踪。密钥轮换、迁移和历史处理须单独安排。
+`server/private/` 已于 v1.0 剥离 Git 跟踪并在 `.gitignore` 与 `.dockerignore` 中排除，不再随代码或镜像层分发；生产环境统一通过运行时配置卷（[compose.yaml](../compose.yaml)）或环境变量注入（见[平台翻译配置](PLATFORM-TRANSLATION.md)）。不要将任何私有密钥打印、复制到前端、写入日志或在测试中使用。
 
 [Git 忽略规则](../.gitignore)用于本地工作区。[容器忽略规则](../.dockerignore)只放行 Docker 所需的根文件及 `public/`、`src/`、`server/`、`ops/` 中的必要输入。新文件进入镜像前同时核对 Dockerfile 和忽略规则。`src/` 下连测试也不能引用 `tests/`，共用样本放 `src/*.fixture.ts`。
 
@@ -27,8 +27,10 @@
 2. 局部快测优先运行 `npm run check:changed`（按 `git diff` 自动跑边界检查、受影响类型检查与单测）。完整检查按以下顺序执行。失败时先看第一项错误，不能跳过失败项后宣称通过。
 
 ```sh
-unset DATABASE_URL QUOTE_DATABASE_URL_FILE GEMINI_API_KEY GEMINI_API_KEY_FILE DEEPSEEK_API_KEY
+unset DATABASE_URL QUOTE_DATABASE_URL_FILE QUOTE_TRANSLATION_API_KEY QUOTE_TRANSLATION_BASE_URL QUOTE_TRANSLATION_MODEL QUOTE_CHAT_OPENAI_API_KEY QUOTE_CHAT_OPENAI_BASE_URL QUOTE_CHAT_OPENAI_MODEL GEMINI_API_KEY GEMINI_API_KEY_FILE DEEPSEEK_API_KEY
 export LC_ALL=en_US.UTF-8
+export QUOTE_TRANSLATION_API_CONFIG="$PWD/.local/test/no-translation.json"
+export QUOTE_CHAT_OPENAI_CONFIG="$PWD/.local/test/no-chat-openai.json"
 export QUOTE_GEMINI_CONFIG="$PWD/.local/test/no-gemini.json"
 export QUOTE_DEEPSEEK_CONFIG="$PWD/.local/test/no-deepseek.json"
 npm run verify

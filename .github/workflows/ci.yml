@@ -33,6 +33,9 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: read
     env:
       LC_ALL: en_US.UTF-8
       QUOTE_PG_BIN: /usr/lib/postgresql/17/bin
@@ -53,6 +56,17 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: server/pdf/requirements.txt
+      - name: Check PR description sections
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          FALLBACK_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          PR_BODY="$(gh pr view -R "$GH_REPO" "$PR_NUMBER" --json body --jq '.body' || printf '%s' "$FALLBACK_BODY")"
+          export PR_BODY
+          node scripts/check-pr-body.mjs
       - name: Check whitespace in the proposed changes
         if: github.event_name == 'pull_request'
         env:
@@ -80,20 +94,41 @@ jobs:
           export PERSISTENCE_PLAYWRIGHT="$RUNNER_TEMP/browser/node_modules/playwright-core/index.mjs"
           npm run test:browser
 
+  desktop-test:
+    name: Desktop tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run desktop:test
+
   auto-merge:
     name: Auto-merge PR when CI passes
-    needs: [container-build, verify]
+    needs: [container-build, verify, desktop-test]
     if: >-
       github.event_name == 'pull_request' &&
       !github.event.pull_request.draft &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      !contains(github.event.pull_request.labels.*.name, 'no-auto-merge')
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: write
       pull-requests: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/check-pr-body.mjs
       - name: Merge pull request when still open and eligible
         env:
           GH_TOKEN: ${{ github.token }}
@@ -101,10 +136,13 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          info="$(gh pr view -R "$GH_REPO" "$PR_NUMBER" --json state,isDraft,labels --jq '[.state, (.isDraft|tostring), ([.labels[].name] | index("no-auto-merge") != null | tostring)] | join(" ")')"
-          read -r state is_draft has_opt_out <<< "$info"
-          if [ "$state" != "OPEN" ] || [ "$is_draft" = "true" ] || [ "$has_opt_out" = "true" ]; then
-            echo "Skipping auto-merge for PR #$PR_NUMBER (state=$state, draft=$is_draft, no-auto-merge=$has_opt_out)."
+          info="$(gh pr view -R "$GH_REPO" "$PR_NUMBER" --json state,isDraft,baseRefName,headRefOid --jq '[.state, (.isDraft|tostring), .baseRefName, .headRefOid] | join(" ")')"
+          read -r state is_draft base_ref head_oid <<< "$info"
+          if [ "$state" != "OPEN" ] || [ "$is_draft" = "true" ] || [ "$base_ref" != "main" ] || [ "$head_oid" != "$HEAD_SHA" ]; then
+            echo "Skipping auto-merge for PR #$PR_NUMBER (state=$state, draft=$is_draft, base=$base_ref, head=$head_oid)."
             exit 0
           fi
+          PR_BODY="$(gh pr view -R "$GH_REPO" "$PR_NUMBER" --json body --jq '.body')"
+          export PR_BODY
+          node scripts/check-pr-body.mjs
           gh pr merge -R "$GH_REPO" "$PR_NUMBER" --merge --match-head-commit "$HEAD_SHA"

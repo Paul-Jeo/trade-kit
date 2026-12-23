@@ -12,17 +12,17 @@
 
 ## 字体
 
-字体在 `server/pdf/style-reference.json` 里有默认路径（macOS 系统字体），其他环境用环境变量指定文件：
+仓库与桌面安装包**零内置字体（0 MB）**。[system_fonts.py](../server/pdf/system_fonts.py) 依据 [style-reference.json](../server/pdf/style-reference.json) 按运行平台自动探测系统字体，并支持通过环境变量覆盖：
 
-| 用途 | 环境变量 | macOS 默认 |
+| 用途 | 环境变量（可选覆盖） | 自动探测默认（Win / macOS / Linux） |
 | --- | --- | --- |
-| 中文正文 / 粗体 | `QUOTE_FONT_ZH`、`QUOTE_FONT_ZH_BOLD` | 黑体 STHeiti Light / Medium |
-| 拉丁、数字、越南文 | `QUOTE_FONT_LATIN`、`QUOTE_FONT_LATIN_BOLD` | Arial / Arial Bold |
-| “正式”版式的宋体标题与合计 | `QUOTE_FONT_ZH_SERIF`、`QUOTE_FONT_LATIN_SERIF` | 宋体 Songti / Times New Roman Bold；缺失时回退为中文粗体、拉丁粗体 |
+| 中文正文 / 粗体 | `QUOTE_FONT_ZH`、`QUOTE_FONT_ZH_BOLD` | 微软雅黑 / 黑体（Win）、STHeiti / PingFang（macOS）、Noto Sans CJK（Linux） |
+| 拉丁、数字、越南文 | `QUOTE_FONT_LATIN`、`QUOTE_FONT_LATIN_BOLD` | Arial / Calibri（Win）、Arial / Helvetica（macOS）、DejaVu / Liberation Sans（Linux） |
+| “正式”版式的宋体标题与合计 | `QUOTE_FONT_ZH_SERIF`、`QUOTE_FONT_LATIN_SERIF` | SimSun / Times New Roman（Win）、Songti / Times New Roman（macOS）；缺失时自动回退为中文粗体、拉丁粗体 |
 
-- 必需的字体缺失时直接报错，不会悄悄换字体。
-- 服务器上用 Noto Sans SC（TrueType 静态字体 400/700）和 Noto Sans，放在 `/opt/trade-kit/fonts`，见 [服务器部署](SERVER-DEPLOYMENT.md)。ReportLab 读不了 CFF 格式的中文字体，不能只改扩展名凑合。
-- 中文字体缺少部分越南文字母（如 ả、ố）。中文 PDF 里含越南文字母的拉丁短语改用 Arial，例如越南客户名称；不含越南文字母的内容排版不变。
+- 必需的系统字体缺失时直接报错，不会悄悄换字体；Linux 裸容器由 `Dockerfile` 安装 `fonts-noto-cjk`，CI 由 `ci.yml` 安装轻量字体并设置 `QUOTE_FONT_*`。
+- ReportLab 读不了 CFF 格式的中文字体，Linux/容器必须提供 TrueType/TTC 字体。
+- 中文字体缺少部分越南文字母（如 ả、ố）。中文 PDF 里含越南文字母的拉丁短语改用拉丁字体，不含越南文字母的内容排版不变。
 
 ## 排版规则
 

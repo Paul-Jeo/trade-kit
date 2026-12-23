@@ -4,8 +4,8 @@
 
 ## 1. 隔离环境铁律
 
-- 严禁继承业务数据库连接或真实翻译密钥；运行测试前先清空 `DATABASE_URL`、`QUOTE_DATABASE_URL_FILE`、`GEMINI_API_KEY`、`GEMINI_API_KEY_FILE`、`DEEPSEEK_API_KEY`。
-- 将 `QUOTE_GEMINI_CONFIG`、`QUOTE_DEEPSEEK_CONFIG` 指向不存在的隔离路径（如 `.local/test/no-gemini.json`），确保零外发费用。
+- 严禁继承业务数据库连接或真实翻译密钥；运行测试前先清空 `DATABASE_URL`、`QUOTE_DATABASE_URL_FILE`、`QUOTE_TRANSLATION_API_KEY`、`QUOTE_TRANSLATION_BASE_URL`、`QUOTE_TRANSLATION_MODEL`、`QUOTE_CHAT_OPENAI_API_KEY`、`QUOTE_CHAT_OPENAI_BASE_URL`、`QUOTE_CHAT_OPENAI_MODEL`、`GEMINI_API_KEY`、`GEMINI_API_KEY_FILE`、`DEEPSEEK_API_KEY`。
+- 将 `QUOTE_TRANSLATION_API_CONFIG`、`QUOTE_CHAT_OPENAI_CONFIG`、`QUOTE_GEMINI_CONFIG`、`QUOTE_DEEPSEEK_CONFIG` 全部指向不存在的隔离路径（如 `.local/test/no-translation.json` 等），PDF 隔离目录设置 **`QUOTE_PDF_ROOT`**（不是 `QUOTE_PDF_DIR`），确保零外发费用且不写脏真实旧单目录。
 - 实跑服务必须绑定空闲随机端口与独立临时 PostgreSQL 集群，退出时只杀本轮记录的 PID 并清临时库目录，不碰真实库。
 
 ## 2. Windows PowerShell 常见坑

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {test} from 'node:test';
@@ -14,7 +14,7 @@ import {configPaths, loadConfig} from './config.mjs';
 import {setupWindow, windowOptions} from './main.mjs';
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'vela-'));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'vela-')));
   t.after(() => rmSync(root, {recursive: true, force: true, maxRetries: 3}));
   return root;
 }

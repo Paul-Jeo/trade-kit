@@ -1,6 +1,6 @@
 # 平台翻译密钥配置
 
-2026-10-14 确认的 Gemini 配置由私有仓库随镜像交付，平台后端统一调用。网页不提供 Gemini 密钥输入或修改入口。DeepSeek 的备用配置见[翻译服务说明](GEMINI-TRANSLATION.md)。
+> **v1.0 现状更新**：仓库已于 v1.0 彻底剥离 `server/private/` 的 Git 跟踪（见 `.gitignore` / `.dockerignore`），文档翻译现统一由 [server/translation-config.ts](../server/translation-config.ts)（`QUOTE_TRANSLATION_API_CONFIG` / 运行时配置卷 `/app/config`）驱动，保留兼容旧版环境变量回退。下方记录为早期平台凭据访问边界与安全约定参考。
 
 ## 文件与部署
 
@@ -23,7 +23,7 @@ Docker 构建将 `server` 目录复制到镜像。运行阶段将配置目录权
 
 ## 更新与验证
 
-现有配置已受 Git 跟踪。修改忽略规则不能保护已跟踪的内容或清除历史记录。密钥轮换和存储方式变更需单独安排。按[发布流程](SERVER-DEPLOYMENT.md)核对合并与上线授权，确认新镜像实际运行后再判断配置是否生效。
+私有翻译配置不再由 Git 跟踪，统一通过运行时配置卷（[compose.yaml](../compose.yaml)）或环境变量注入；修改凭据无需重建镜像。按[发布流程](SERVER-DEPLOYMENT.md)核对上线流程，确认新配置实际生效。
 
 构建后检查 `dist` 中没有真实密钥。使用合成密钥验证容器选择配置、接口权限和普通成员翻译流程。不得把真实密钥输出到检查日志。服务状态中的“已接入”仅说明后端读到配置，不证明 Google 已接受密钥；真实调用结果应单独验证。
 
