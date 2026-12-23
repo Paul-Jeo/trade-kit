@@ -1138,7 +1138,9 @@ test('look-around options, interval clamping, takeover copy, and line diff helpe
   assert.equal(describeAutomationSchedule({scheduleKind: 'interval', localTime: '12:00', intervalMinutes: 120}), '每 2 小时');
   assert.equal(describeAutomationSchedule({scheduleKind: 'daily', localTime: '09:30', intervalMinutes: null}), '每天 09:30');
   assert.equal(describeAutomationSchedule({scheduleKind: 'manual', localTime: '12:00', intervalMinutes: null}), '手动');
-  assert.ok(describeTakeoverMode('draft_only').label.includes('推荐'));
+  assert.equal(describeTakeoverMode('draft_only').label, '批量生成草稿待确认');
+  assert.equal(describeTakeoverMode('auto_guarded').label, '浏览器自动化受控回复');
+  assert.equal(describeTakeoverMode('auto_guarded', {deliveryChannel: 'official_api'}).label, '官方 API 受控回复');
 
   const diff = computeSimpleLineDiff('line1\nold\nline3', 'line1\nnew\nline3');
   assert.deepEqual(diff, [
@@ -1590,4 +1592,171 @@ test('W4: chat-client forwards trigger (auto/manual), parses numeric and HTTP-da
 
   const crmStoreSource = readFileSync(join(process.cwd(), 'src/shared/crm-store.tsx'), 'utf8');
   assert.ok(crmStoreSource.includes('subscribeWorkspaceMutations'));
+});
+
+test('Browser Bot Stage 3: mergeNeedsYouItems merges silent_outbox & reply_reminder with countdown, risk status, and NeedsYou/BotsPage wiring', () => {
+  const items: BotInboxItem[] = [
+    {
+      key: 'reply_reminder:rem-auto-1',
+      sourceKind: 'reply_reminder',
+      sourceId: 'rem-auto-1',
+      subKind: 'draft_ready',
+      sourceVersion: '3',
+      botId: 'bot-1',
+      severity: 'warn',
+      priority: 10,
+      title: '胡志明太阳能源',
+      summary: 'Hi, checking if you need our 580W datasheet.',
+      occurredAt: '2026-12-23T02:00:00.000Z',
+      expiresAt: null,
+      readAt: null,
+      evidenceRefs: [],
+      meta: {
+        accountId: 'acc-1',
+        waJid: '8613800001111@s.whatsapp.net',
+        peerJid: '84901234567@s.whatsapp.net',
+        platform: 'whatsapp',
+        threadId: 'th-auto-1',
+        customerName: '胡志明太阳能源',
+        peerName: 'Minh',
+        activityEpoch: 4,
+        draftVersion: 3,
+        dueAt: '2026-12-23T02:10:00.000Z',
+        draftText: 'Hi Minh, let us know if you need the 580W spec sheet.',
+        draftMeta: {
+          zhReference: '您好 Minh，如需 580W 规格书请随时告知。',
+          scheduledSendAt: '2026-12-23T02:10:00.000Z',
+          deliveryChannel: 'browser_native',
+          autoSendEligible: true,
+          autoSendStatus: 'scheduled',
+          riskFlags: [],
+        },
+      },
+    },
+    {
+      key: 'silent_outbox:so-1',
+      sourceKind: 'silent_outbox',
+      sourceId: 'so-1',
+      subKind: 'draft_ready',
+      sourceVersion: '2',
+      botId: 'bot-1',
+      severity: 'info',
+      priority: 10,
+      title: '河内电力工程',
+      summary: 'Hi Tuan, following up on last week inquiry.',
+      occurredAt: '2026-12-23T02:12:00.000Z',
+      expiresAt: null,
+      readAt: null,
+      evidenceRefs: [],
+      meta: {
+        accountId: 'acc-1',
+        peerJid: '84909998888@s.whatsapp.net',
+        platform: 'whatsapp',
+        threadId: 'th-silent-1',
+        customerName: '河内电力工程',
+        peerName: 'Tuan',
+        silentDays: 9,
+        activityEpoch: 2,
+        draftVersion: 2,
+        scheduledSendAt: '2026-12-23T02:12:00.000Z',
+        deliveryChannel: 'browser_native',
+        autoSendEligible: true,
+        autoSendStatus: 'dispatched_unconfirmed',
+        autoSendReason: '输入框未确认清空',
+        draftText: 'Hi Tuan, just checking in on your Q1 solar schedule.',
+        zhReference: '您好 Tuan，跟进下您一季度光伏采购计划。',
+        riskFlags: ['dispatched_unconfirmed'],
+      },
+    },
+    {
+      key: 'silent_outbox:so-risk',
+      sourceKind: 'silent_outbox',
+      sourceId: 'so-risk',
+      subKind: 'needs_review',
+      sourceVersion: '1',
+      botId: 'bot-1',
+      severity: 'warn',
+      priority: 10,
+      title: '岘港光伏贸易',
+      summary: 'We can offer 5% discount on FOB terms.',
+      occurredAt: '2026-12-23T02:15:00.000Z',
+      expiresAt: null,
+      readAt: null,
+      evidenceRefs: [],
+      meta: {
+        accountId: 'acc-1',
+        platform: 'whatsapp',
+        threadId: 'th-silent-2',
+        customerName: '岘港光伏贸易',
+        autoSendEligible: true,
+        autoSendStatus: 'blocked_risk',
+        autoSendReason: '包含折扣承诺',
+        riskFlags: ['discount', 'payment'],
+      },
+    },
+  ];
+
+  const merged = mergeNeedsYouItems({
+    botId: 'bot-1',
+    inboxItems: items,
+    decisions: [],
+    prefills: [],
+    dismissedKeys: new Set(),
+  });
+
+  assert.equal(merged.replyDrafts.length, 3);
+
+  const [rem, unconfirmed, blocked] = merged.replyDrafts;
+  assert.equal(rem.sourceKind, 'reply_reminder');
+  assert.equal(rem.accountId, 'acc-1');
+  assert.equal(rem.waJid, '8613800001111@s.whatsapp.net');
+  assert.equal(rem.peerJid, '84901234567@s.whatsapp.net');
+  assert.equal(rem.activityEpoch, 4);
+  assert.equal(rem.draftVersion, 3);
+  assert.equal(rem.deliveryChannel, 'browser_native');
+  assert.equal(rem.scheduledSendAt, '2026-12-23T02:10:00.000Z');
+  assert.equal(rem.autoSendEligible, true);
+  assert.equal(rem.autoSendStatus, 'scheduled');
+
+  assert.equal(unconfirmed.sourceKind, 'silent_outbox');
+  assert.equal(unconfirmed.overdueLabel, '沉默 9 天待激活');
+  assert.equal(unconfirmed.autoSendStatus, 'dispatched_unconfirmed');
+  assert.equal(unconfirmed.autoSendEligible, false);
+  assert.equal(unconfirmed.autoSendReason, '输入框未确认清空');
+  assert.deepEqual(unconfirmed.riskLabels, ['已派发按键但未确认发出']);
+
+  assert.equal(blocked.sourceKind, 'silent_outbox');
+  assert.equal(blocked.autoSendStatus, 'blocked_risk');
+  assert.equal(blocked.autoSendEligible, false);
+  assert.deepEqual(blocked.riskLabels, ['涉及折扣让利', '涉及收款或账期']);
+
+  // Verify NeedsYou & BotsPage wiring for immediate send, inline edit, countdown, silent activation & auto-send control
+  const needsYouSource = readFileSync(join(process.cwd(), 'src/bots/NeedsYou.tsx'), 'utf8');
+  for (const token of [
+    'botDesktopClient.sendReplyDraftNow',
+    'updateBotReplyDraftText',
+    'formatAutoSendCountdown',
+    'dispatched_unconfirmed',
+    'blocked_risk',
+    '已派发按键但未确认发出，请前往聊天核对（已停止自动重试）',
+    '立即发送',
+    '编辑草稿',
+    '取消自动发',
+    '沉默激活',
+    '超时未回',
+    '一键批量生成激活草稿',
+  ]) {
+    assert.ok(needsYouSource.includes(token), `NeedsYou.tsx missing expected Stage 3 token: ${token}`);
+  }
+
+  const botsPageSource = readFileSync(join(process.cwd(), 'src/bots/BotsPage.tsx'), 'utf8');
+  for (const token of [
+    'getAutoSendStatus',
+    'setAutoSendPaused',
+    'silent_activate',
+    'browserAutomation',
+    'autoSendControl',
+  ]) {
+    assert.ok(botsPageSource.includes(token), `BotsPage.tsx missing expected Stage 3 token: ${token}`);
+  }
 });

@@ -1,11 +1,14 @@
 import {CRM_STAGE_LABELS} from '../crm-domain.ts';
 import type {
+  BotAutoSendLifecycleStatus,
+  BotAutoSendSourceKind,
   BotDecisionRecord,
   BotInboxItem,
   BotOrderPrefillProposal,
   BotReviewItem,
   BotSilentFollowupHint,
   BotTakeoverDraftMeta,
+  ChatTakeoverDeliveryChannel,
 } from '../bot-types.ts';
 import {computeSimpleLineDiff, describeDecisionKind, describeRiskFlag, type SimpleDiffLine} from './bots-layout.ts';
 
@@ -21,12 +24,24 @@ export interface NeedsYouCounts {
 
 export interface ReplyDraftView {
   key: string;
+  sourceKind: BotAutoSendSourceKind;
   reminderId: string;
   sourceVersion: string;
+  accountId: string | null;
+  waJid: string | null;
+  peerJid: string | null;
+  activityEpoch: number;
   customerName: string;
   peerName: string;
   platform: string | null;
   threadId: string | null;
+  dueAt: string | null;
+  scheduledSendAt: string | null;
+  deliveryChannel: ChatTakeoverDeliveryChannel | null;
+  autoSendEligible: boolean;
+  autoSendStatus: BotAutoSendLifecycleStatus | null;
+  autoSendReason: string;
+  draftVersion: number;
   overdueLabel: string;
   draftText: string;
   zhReference: string;
@@ -88,6 +103,38 @@ function asNonEmptyString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+function asFiniteInt(value: unknown, fallback: number): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(num) ? Math.floor(num) : fallback;
+}
+
+const VALID_DELIVERY_CHANNELS = new Set<ChatTakeoverDeliveryChannel>([
+  'draft_only',
+  'browser_native',
+  'official_api',
+]);
+
+const VALID_AUTOSEND_STATUSES = new Set<BotAutoSendLifecycleStatus>([
+  'scheduled',
+  'sent',
+  'blocked_risk',
+  'dispatched_unconfirmed',
+  'unknown',
+  'cancelled',
+]);
+
+function asDeliveryChannel(value: unknown): ChatTakeoverDeliveryChannel | null {
+  return typeof value === 'string' && VALID_DELIVERY_CHANNELS.has(value as ChatTakeoverDeliveryChannel)
+    ? (value as ChatTakeoverDeliveryChannel)
+    : null;
+}
+
+function asAutoSendStatus(value: unknown): BotAutoSendLifecycleStatus | null {
+  return typeof value === 'string' && VALID_AUTOSEND_STATUSES.has(value as BotAutoSendLifecycleStatus)
+    ? (value as BotAutoSendLifecycleStatus)
+    : null;
+}
+
 function extractEvidenceQuotes(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const quotes: string[] = [];
@@ -106,6 +153,8 @@ function extractEvidenceQuotes(raw: unknown): string[] {
 export function extractReplyDraftView(item: BotInboxItem): ReplyDraftView {
   const meta = asRecord(item.meta);
   const draftMeta = asRecord(meta.draftMeta) as Partial<BotTakeoverDraftMeta> & Record<string, unknown>;
+  const sourceKind: BotAutoSendSourceKind =
+    item.sourceKind === 'silent_outbox' ? 'silent_outbox' : 'reply_reminder';
   const customerName =
     asNonEmptyString(meta.customerName) ||
     asNonEmptyString(meta.peerName) ||
@@ -114,14 +163,47 @@ export function extractReplyDraftView(item: BotInboxItem): ReplyDraftView {
   const peerName = asNonEmptyString(meta.peerName);
   const platform = asNonEmptyString(meta.platform) || null;
   const threadId = asNonEmptyString(meta.threadId) || null;
+  const accountId = asNonEmptyString(meta.accountId) || null;
+  const waJid = asNonEmptyString(meta.waJid) || null;
+  const peerJid = asNonEmptyString(meta.peerJid) || null;
+  const activityEpoch = Math.max(0, asFiniteInt(meta.activityEpoch, 0));
+  const draftVersion = Math.max(1, asFiniteInt(meta.draftVersion ?? Number.parseInt(item.sourceVersion, 10), 1));
+
+  const dueAt = asNonEmptyString(meta.dueAt) || asNonEmptyString(item.occurredAt) || null;
+  const scheduledSendAt =
+    asNonEmptyString(meta.scheduledSendAt) ||
+    asNonEmptyString(draftMeta.scheduledSendAt) ||
+    (sourceKind === 'silent_outbox' ? asNonEmptyString(item.occurredAt) : '') ||
+    null;
+  const deliveryChannel =
+    asDeliveryChannel(meta.deliveryChannel) ?? asDeliveryChannel(draftMeta.deliveryChannel);
+  const autoSendStatus =
+    asAutoSendStatus(meta.autoSendStatus) ?? asAutoSendStatus(draftMeta.autoSendStatus);
+  const autoSendReason =
+    asNonEmptyString(meta.autoSendReason) || asNonEmptyString(draftMeta.autoSendReason);
+  const rawEligible =
+    typeof meta.autoSendEligible === 'boolean'
+      ? meta.autoSendEligible
+      : typeof draftMeta.autoSendEligible === 'boolean'
+        ? draftMeta.autoSendEligible
+        : false;
+  const autoSendEligible =
+    rawEligible && (autoSendStatus === null || autoSendStatus === 'scheduled');
 
   const overdueMinutes =
     typeof meta.overdueMinutes === 'number' && Number.isFinite(meta.overdueMinutes) && meta.overdueMinutes > 0
       ? Math.round(meta.overdueMinutes)
       : null;
-  const overdueLabel = overdueMinutes !== null
-    ? `已超时 ${overdueMinutes} 分钟`
-    : '超过 10 分钟未回复';
+  const silentDays =
+    typeof meta.silentDays === 'number' && Number.isFinite(meta.silentDays) && meta.silentDays > 0
+      ? Math.round(meta.silentDays)
+      : null;
+  const overdueLabel =
+    sourceKind === 'silent_outbox'
+      ? (silentDays !== null ? `沉默 ${silentDays} 天待激活` : '沉默客户激活')
+      : overdueMinutes !== null
+        ? `已超时 ${overdueMinutes} 分钟`
+        : '超过 10 分钟未回复';
 
   const draftText =
     asNonEmptyString(meta.draftText) ||
@@ -145,12 +227,24 @@ export function extractReplyDraftView(item: BotInboxItem): ReplyDraftView {
 
   return {
     key: item.key,
+    sourceKind,
     reminderId: item.sourceId,
     sourceVersion: item.sourceVersion,
+    accountId,
+    waJid,
+    peerJid,
+    activityEpoch,
     customerName,
     peerName,
     platform,
     threadId,
+    dueAt,
+    scheduledSendAt,
+    deliveryChannel,
+    autoSendEligible,
+    autoSendStatus,
+    autoSendReason,
+    draftVersion,
     overdueLabel,
     draftText,
     zhReference,
@@ -331,7 +425,7 @@ export function mergeNeedsYouItems(params: {
 
   for (const item of params.inboxItems) {
     if (params.dismissedKeys.has(item.key)) continue;
-    if (item.sourceKind === 'reply_reminder') {
+    if (item.sourceKind === 'reply_reminder' || item.sourceKind === 'silent_outbox') {
       if (!item.botId || item.botId === params.botId) {
         replyDrafts.push(extractReplyDraftView(item));
       }
