@@ -213,8 +213,9 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
     'getCodexAccounts', 'refreshCodexAccounts', 'startCodexLogin', 'cancelCodexLogin', 'logoutCodexAccount',
     'selectCodexAccountMode', 'openExternalUrl',
     'listMcpServers', 'scanHostMcpServers', 'saveMcpServer', 'deleteMcpServer', 'toggleMcpServer', 'importHostMcpServer',
-    'startBotChatTurn', 'cancelBotChatTurn', 'listBotSkills', 'scanHostSkills', 'getBotHome', 'syncBotHome',
-    'openBotWorkspace', 'pickBotWorkspace', 'importBotHomeDocument', 'getBotCapabilities', 'runBotTidyUpNow'];
+    'startBotChatTurn', 'cancelBotChatTurn', 'runChatSuggest', 'cancelChatSuggest', 'listBotSkills', 'scanHostSkills', 'getBotHome', 'syncBotHome',
+    'openBotWorkspace', 'pickBotWorkspace', 'importBotHomeDocument', 'getBotCapabilities', 'runBotTidyUpNow',
+    'sendReplyDraftNow', 'getAutoSendStatus', 'setAutoSendPaused'];
   assert.equal(bridge.bot.getPathForFile({}), '');
   assert.deepEqual(Object.keys(bridge.bot), [...botMethods, 'onStatus', 'onSchedulerStatus', 'onProgress', 'onProviderAccounts',
     'onCodexAccounts', 'onBotChatEvent', 'onWorkspaceMutated', 'onBotNotificationClick']);

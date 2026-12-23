@@ -895,6 +895,30 @@ export async function saveBotTakeoverAccount(
   return res;
 }
 
+export async function updateBotReplyDraftText(
+  id: string,
+  payload: {
+    sourceKind: 'reply_reminder' | 'silent_outbox';
+    expectedVersion: number;
+    draftText: string;
+    zhReference?: string;
+  },
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<{ok: true; id: string; version: number; draftText: string; zhReference: string}> {
+  const res = await botRequest<{ok: true; id: string; version: number; draftText: string; zhReference: string}>(
+    `/takeover/drafts/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: payload,
+      signal,
+      fetchImpl,
+    },
+  );
+  dispatchBotsInvalidate('bots-inbox');
+  return res;
+}
+
 export async function fetchLatestWorkspaceState(
   signal?: AbortSignal,
   fetchImpl?: BotsFetchLike,

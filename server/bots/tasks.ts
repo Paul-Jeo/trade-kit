@@ -1,11 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
-import type { BotAutomation, BotProfile, BotTaskKind } from "../../src/bot-types.ts";
-import { direct, draftContext, writeDraft } from "../chat/takeover.ts";
+import type { BotAutomation, BotProfile, BotTaskKind, ChatTakeoverPolicy } from "../../src/bot-types.ts";
+import { approvedChat, deliveryMeta, direct, draftContext, earlyDraft, platformSql, validateDraft, writeDraft } from "../chat/takeover.ts";
 import { hash } from "../store.ts";
 import { companyScope, accountScope, customerScope, kbSearch } from "./core.ts";
 import { applyMemoryTidyTx, propose } from "./decisions.ts";
-import { inWindow, owned, ownerKey, policy, prove, schedule } from "./scheduler.ts";
+import { dayKey, inWindow, localSlot, owned, ownerKey, policy, prove, schedule } from "./scheduler.ts";
 import { bad, conflict, diagnostic, fields, forbidden, matches, operation, operationUuid, uuid, type Actor } from "./validation.ts";
 import { ownedBot } from "./workspace-bots.ts";
 
@@ -40,12 +40,18 @@ export async function triggerTask(c: PoolClient, a: Actor, input: unknown) {
   fields(input, ["operationId","botId","kind","sourceId","force"]);
   const { kind, force } = input;
   if (force !== undefined && typeof force !== "boolean") bad();
-  if (kind !== "look_around" && kind !== "tidy_up" && kind !== "custom_prompt") bad();
+  if (kind !== "look_around" && kind !== "tidy_up" && kind !== "custom_prompt" && kind !== "silent_activate") bad();
   const p = await policy(c, a);
   if (a.device) prove(p, a);
   const bot = await ownedBot(c, a, uuid(input.botId));
   if (bot.paused || kind === "look_around" && !bot.coreGrants?.enabled) forbidden();
   const id = uuid(input.sourceId ?? bot.id);
+  if (kind === "silent_activate") {
+    const accounts = await silentAccounts(c,a,bot.id);
+    if (!accounts.some(v => id === bot.id || id === v.id)) forbidden();
+    return queue(c,a,bot,{bot_id:bot.id,kind,source_id:id,config_version:String(bot.profileVersion)},
+      "manual/"+operation(input.operationId),p.version,"manual");
+  }
   if (kind !== "custom_prompt" && id !== bot.id) bad();
   const key = [...ownerKey(a), bot.id, kind, id];
   let configVersion = bot.profileVersion;
@@ -62,35 +68,106 @@ export async function triggerTask(c: PoolClient, a: Actor, input: unknown) {
   return queue(c, a, bot, plan, "manual/" + operation(input.operationId), p.version, "manual");
 }
 
+async function silentAccounts(c: PoolClient, a: Actor, botId?: string) {
+  return (await c.query(`SELECT a.id,a.takeover_bot_id AS "botId",a.takeover_policy AS policy,
+    (SELECT slot_key FROM bot_task_runs r WHERE r.workspace_id=$1 AND r.owner_member_id=$2 AND r.bot_id=b.id
+      AND r.kind='silent_activate' AND r.source_id=a.id AND trigger='scheduled' ORDER BY scheduled_at DESC LIMIT 1) AS "lastSlot"
+    FROM wa_accounts a JOIN bot_profiles b ON b.workspace_id=a.workspace_id AND b.owner_member_id=a.member_id AND b.id=a.takeover_bot_id
+    JOIN bot_policies p ON p.workspace_id=a.workspace_id AND p.owner_member_id=a.member_id AND p.kind='crm_daily'
+    WHERE a.workspace_id=$1 AND a.member_id=$2 AND a.status='active' AND a.takeover_mode<>'off' AND NOT b.paused
+      AND ($3::uuid IS NULL OR b.id=$3) AND a.takeover_policy#>>'{silentActivation,enabled}'='true' AND ${approvedChat}`,
+    [...ownerKey(a),botId])).rows;
+}
+
+function silentSlot(now: Date, cfg: Required<ChatTakeoverPolicy>) {
+  const day = dayKey(now,cfg.timeZone);
+  if (inWindow(now,cfg) && now >= localSlot(day,cfg.silentActivation.dailyTime,cfg.timeZone)) return "daily/"+day;
+}
+
+async function silentCustomers(c: PoolClient,a: Actor,bot: BotProfile,row: Plan & {trigger?:string;slot_key?:string},
+  cutoff: Date,lock: boolean) {
+  const accounts = (await silentAccounts(c,a,bot.id)).filter(v => (row.source_id === bot.id || v.id === row.source_id) &&
+    (row.trigger !== "scheduled" || silentSlot(new Date(),v.policy) === row.slot_key));
+  if (!accounts.length) return [];
+  return (await c.query(`SELECT t.id AS "threadId",t.customer_id AS "customerId",t.peer_name AS "peerName",
+    t.detected_lang AS language,t.peer_jid AS "peerJid",t.activity_epoch AS "activityEpoch",t.source_rev AS "sourceRev",
+    t.binding_epoch AS "bindingEpoch",a.acl_epoch AS "aclEpoch",a.id AS "accountId",a.takeover_mode AS mode,a.takeover_policy AS policy,
+    a.takeover_version AS "policyVersion",${platformSql} AS platform,left(t.last_preview,300) AS preview
+    FROM wa_accounts a JOIN chat_threads t ON t.workspace_id=a.workspace_id AND t.wa_account_id=a.id
+    JOIN workspace_state ws ON ws.workspace_id=t.workspace_id
+    LEFT JOIN crm_profiles p ON p.workspace_id=t.workspace_id AND p.customer_id=t.customer_id
+    WHERE a.workspace_id=$1 AND a.member_id=$2 AND a.id=ANY($3::uuid[]) AND ${direct} AND NOT t.needs_reply
+      AND t.customer_id IS NOT NULL AND p.archived_at IS NULL AND p.do_not_contact IS NOT TRUE
+      AND ws.data->'customers' @> jsonb_build_array(jsonb_build_object('id',t.customer_id,'disabled',false))
+      AND t.last_message_at <= $4::timestamptz - make_interval(days=>(a.takeover_policy#>>'{silentActivation,silentDays}')::int)
+      AND NOT EXISTS (SELECT FROM chat_reply_reminders r WHERE r.workspace_id=$1 AND r.thread_id=t.id
+        AND r.status IN ('pending','due','draft_ready'))
+      AND NOT EXISTS (SELECT FROM chat_threads newer WHERE newer.workspace_id=t.workspace_id
+        AND newer.customer_id=t.customer_id AND NOT newer.is_group AND
+        (newer.last_message_at,newer.id)>(t.last_message_at,t.id))
+      AND NOT EXISTS (SELECT FROM bot_silent_outbox o WHERE o.workspace_id=$1 AND o.customer_id=t.customer_id
+        AND (o.status IN ('draft_ready','needs_review') OR o.created_at>t.last_message_at))
+    ORDER BY t.last_message_at,t.id LIMIT 5 ${lock ? "FOR SHARE OF a FOR UPDATE OF t" : ""}`,
+    [...ownerKey(a),accounts.map(v => v.id),cutoff])).rows;
+}
+
+async function writeSilent(c: PoolClient,a: Actor,bot: BotProfile,customers: Awaited<ReturnType<typeof silentCustomers>>,input: unknown) {
+  fields(input,["items"]);
+  if (!Array.isArray(input.items) || input.items.length !== customers.length) bad();
+  const byThread = new Map(customers.map(v => [v.threadId,v]));
+  for (const item of input.items) {
+    fields(item,["threadId","customerId","text","language","zhReference","riskFlags","confidence"]);
+    const {threadId,customerId,...draft} = item;
+    const ctx = byThread.get(threadId);
+    if (!ctx || ctx.customerId !== customerId) bad();
+    byThread.delete(threadId);
+    const {text,language,zhReference,riskFlags,confidence} = validateDraft(draft);
+    if (!zhReference.trim()) bad();
+    const meta = deliveryMeta(ctx.mode,ctx.policy,ctx.platform,text,riskFlags);
+    await c.query(`INSERT INTO bot_silent_outbox(id,workspace_id,owner_member_id,bot_id,account_id,thread_id,customer_id,
+      peer_jid,peer_name,platform,draft_text,zh_reference,language,risk_flags,scheduled_send_at,activity_epoch,audit_meta)
+      VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,now()+make_interval(mins=>$14),$15,$16)`,
+      [...ownerKey(a),bot.id,ctx.accountId,threadId,customerId,ctx.peerJid,ctx.peerName,ctx.platform,text,zhReference,language,
+        JSON.stringify(meta.riskFlags),ctx.policy.silentActivation.autoSendAfterMinutes,ctx.activityEpoch,
+        {...meta,confidence,sourceRev:ctx.sourceRev,aclEpoch:ctx.aclEpoch,bindingEpoch:ctx.bindingEpoch,
+          policyVersion:Number(ctx.policyVersion)}]);
+  }
+}
+
 async function due(c: PoolClient, a: Actor, version: number, now: Date) {
   const accounts = (await c.query(`SELECT r.id,r.trigger_message_id,r.draft_version,a.takeover_bot_id,a.takeover_version,
-    a.takeover_policy FROM wa_accounts a JOIN chat_reply_reminders r ON r.workspace_id=a.workspace_id AND r.wa_account_id=a.id
+    a.takeover_policy,${earlyDraft} AS pre_generate FROM wa_accounts a JOIN chat_reply_reminders r ON r.workspace_id=a.workspace_id AND r.wa_account_id=a.id
     JOIN bot_profiles b ON b.workspace_id=a.workspace_id AND b.owner_member_id=a.member_id AND b.id=a.takeover_bot_id
     JOIN bot_policies p ON p.workspace_id=a.workspace_id AND p.owner_member_id=a.member_id AND p.kind='crm_daily'
     JOIN chat_threads t ON t.id=r.thread_id AND t.workspace_id=r.workspace_id AND t.wa_account_id=a.id
     WHERE a.workspace_id=$1 AND a.member_id=$2 AND a.status='active' AND a.takeover_mode<>'off' AND NOT b.paused
       AND ${direct} AND r.activity_epoch=t.activity_epoch AND a.reminder_enabled_at IS NOT NULL
-      AND (b.core_grants @> '{"schemaVersion":2,"allowAllAccounts":true}' OR
-        (b.core_grants->'accountIds' ? a.id::text AND
-          p.approved_accounts @> jsonb_build_array(jsonb_build_object('accountId',a.id,'aclEpoch',a.acl_epoch))))
-      AND b.core_grants @> '{"enabled":true,"modules":{"chat":true}}'
-      AND r.status IN ('pending','due') AND r.due_at<=now() AND NOT EXISTS(SELECT 1 FROM bot_task_runs x
+      AND ${approvedChat}
+      AND r.status IN ('pending','due') AND (r.due_at<=now() OR ${earlyDraft}) AND NOT EXISTS(SELECT 1 FROM bot_task_runs x
         WHERE x.workspace_id=$1 AND x.owner_member_id=$2 AND x.bot_id=b.id AND x.kind='reply_draft' AND x.source_id=r.id
         AND x.slot_key=concat(r.trigger_message_id,'/',r.draft_version,'/',a.takeover_version))
     ORDER BY r.due_at,r.id LIMIT 20`, ownerKey(a))).rows;
+  let queued = 0;
   for (const r of accounts) {
-    if (!inWindow(now, r.takeover_policy)) continue;
+    if (!r.pre_generate && !inWindow(now, r.takeover_policy)) continue;
     const bot = await ownedBot(c, a, r.takeover_bot_id);
     await queue(c, a, bot, { bot_id: bot.id, kind: "reply_draft", source_id: r.id, config_version: r.takeover_version },
       [r.trigger_message_id, r.draft_version, r.takeover_version].join("/"), version, "event");
-    break;
+    if (++queued === 5) break;
+  }
+  for (const account of await silentAccounts(c,a)) {
+    const slot = silentSlot(now,account.policy);
+    if (!slot || account.lastSlot === slot) continue;
+    const bot = await ownedBot(c,a,account.botId);
+    await queue(c,a,bot,{bot_id:bot.id,kind:"silent_activate",source_id:account.id,config_version:String(bot.profileVersion)},
+      slot,version,"scheduled");
   }
   const ready = await c.query<Plan>(`SELECT s.* FROM bot_task_state s JOIN bot_profiles b ON b.workspace_id=s.workspace_id
     AND b.owner_member_id=s.owner_member_id AND b.id=s.bot_id WHERE s.workspace_id=$1 AND s.owner_member_id=$2
     AND NOT b.paused AND s.next_due_at<=clock_timestamp() AND s.armed_version=s.config_version
     ORDER BY s.next_due_at,s.bot_id,s.source_id LIMIT 4`, ownerKey(a));
   for (const row of ready.rows) {
-    if (row.kind === "reply_draft") continue;
+    if (row.kind === "reply_draft" || row.kind === "silent_activate") continue;
     const bot = await ownedBot(c, a, row.bot_id);
     const auto = await automation(c, a, row);
     const { slot, due, inside } = schedule(now, bot, row.kind, auto);
@@ -144,10 +221,16 @@ async function changes(c: PoolClient, a: Actor, bot: BotProfile, row: Plan, cuto
 
 async function prepare(c: PoolClient, a: Actor, bot: BotProfile, row: Plan, cutoff: Date, lock = false) {
   const g = bot.coreGrants!;
+  if (row.kind === "silent_activate") {
+    if (String(bot.profileVersion) !== row.config_version) return;
+    const customers = await silentCustomers(c,a,bot,row,cutoff,lock);
+    return {customers,candidates:[],input:{customers}};
+  }
   if (row.kind === "reply_draft") {
     const ctx = await draftContext(c,a,row.source_id,lock);
     if (!ctx || ctx.botId !== bot.id || ctx.mode === "off" || ctx.policyVersion !== row.config_version ||
-      !g.modules.chat || !(await accountScope(c,a,g)).includes(ctx.accountId) || !inWindow(new Date(),ctx.policy)) return;
+      !g.modules.chat || !(await accountScope(c,a,g)).includes(ctx.accountId) ||
+      !ctx.preGenerate && !inWindow(new Date(),ctx.policy)) return;
     const companies = await companyScope(c, g);
     const knowledge = g.modules.kb && companies.length === 1 && ctx.text.trim()
       ? await kbSearch(c, companies[0], "fact", ctx.text.trim().split(/\s+/)[0].slice(0,100), 3) : [];
@@ -180,7 +263,7 @@ export async function claimTask(c: PoolClient, a: Actor) {
   for (const row of queue.rows) {
     const bot = await ownedBot(c,a,row.bot_id);
     const key = [...ownerKey(a), row.id];
-    if (row.trigger === "scheduled") {
+    if (row.trigger === "scheduled" && row.kind !== "silent_activate") {
       const auto = await automation(c,a,row);
       const current = schedule(now,bot,row.kind,auto);
       if (current.slot !== row.slot_key || !current.inside) {
@@ -192,7 +275,7 @@ export async function claimTask(c: PoolClient, a: Actor) {
       AND state IN ('waiting_device','retry_wait') FOR UPDATE SKIP LOCKED`,key)).rowCount) continue;
     const prepared = !bot.paused && row.policy_version === p.version && Number(row.scope_version) === bot.scopeVersion &&
       Number(row.doc_revision) === bot.docRevision ? await prepare(c,a,bot,row,now) : undefined;
-    const skip = prepared && row.kind !== "reply_draft" && !prepared.candidates.length &&
+    const skip = prepared && row.kind !== "reply_draft" && !prepared.customers?.length && !prepared.candidates.length &&
       !(row.kind === "custom_prompt" && (row.trigger === "manual" || !prepared.auto?.runIfChanged));
     if (!prepared || skip) {
       await c.query(`UPDATE bot_task_runs SET state=$4,finished_at=now() WHERE ${owned} AND id=$3`,
@@ -281,7 +364,10 @@ export async function taskAction(c: PoolClient, a: Actor, id: string, action: st
   const result = body.result;
   let state = "completed";
   const versions = { scopeVersion: bot.scopeVersion!, policyVersion: p.version, deviceId: a.device };
-  if (row.kind === "reply_draft") {
+  if (row.kind === "silent_activate") {
+    if (!prepared.customers?.length) conflict();
+    await writeSilent(c,a,bot,prepared.customers,result);
+  } else if (row.kind === "reply_draft") {
     if (!prepared.ctx) conflict();
     await writeDraft(c,a,bot,prepared.ctx,result);
   } else {

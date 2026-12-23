@@ -647,8 +647,10 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
       session,
       partition: 'persist:vela-browser-' + memberNamespace(identity),
       blockedOrigins: [config.tradeKitOrigin],
+      getSystemIdleTime: () => powerMonitor?.getSystemIdleTime?.() ?? 0,
       chatBridge: {
-        async sendNativeInLoggedInView({accountId, platform, waJid, peerJid, text}) {
+        async sendNativeInLoggedInView({accountId, platform, waJid, peerJid, text, allowAutoSwitchChat,
+          idleThresholdSeconds, getSystemIdleTime, canSend, recheck, releaseSignal}) {
           if (platform !== 'whatsapp') {
             return {
               ok: false,
@@ -667,13 +669,33 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
               reason: '未找到对应已登录的 WhatsApp 视图，未执行发送；请先在「聊天 → WhatsApp」打开该账号',
             };
           }
-          if (!foreground(ctx) || !ctx.visible || ctx.page.isLoadingMainFrame()) {
+          if (ctx.nativeReply) return {ok: false, code: 'busy', deliveryStatus: 'not_sent', reason: '该账号正在发送消息'};
+          ctx.nativeReply = true;
+          releaseSignal.addEventListener('abort', () => { ctx.nativeReply = false; }, {once: true});
+          const ready = () => expected === botGeneration && !powerBlocks.size && !ctx.page.isDestroyed() &&
+            !ctx.page.isLoadingMainFrame() && ctx.owner === waJid && ctx.account?.id === accountId &&
+            ctx.account.status === 'active' && (allowAutoSwitchChat || (foreground(ctx) && ctx.visible));
+          const idle = () => canSend() && (!idleThresholdSeconds || getSystemIdleTime() >= idleThresholdSeconds);
+          const active = {ok: false, code: 'user_active', deliveryStatus: 'not_sent', retryable: true,
+            reason: '业务员正在操作电脑，暂缓自动发送'};
+          if (!ready()) {
             return {
               ok: false,
               code: 'view_not_visible',
               deliveryStatus: 'not_sent',
               reason: 'WhatsApp 聊天视图当前不在前台，未执行发送；请切到聊天页打开对应客户后再操作，或改用回复草稿提案提交人工核对',
             };
+          }
+          if (allowAutoSwitchChat) {
+            if (!idle()) return active;
+            const opened = await runWhatsApp(ctx.page, 'openChat', {waJid, peerJid});
+            if (!opened?.ok) return {...opened, ok: false, deliveryStatus: 'not_sent'};
+            const live = await runWhatsApp(ctx.page, 'activeChat');
+            if (!idle()) return active;
+            if (!ready() || live?.waJid !== waJid || live.activeChat?.peerJid !== peerJid) {
+              return {ok: false, code: 'switch_failed', deliveryStatus: 'not_sent', reason: '切换后会话不匹配'};
+            }
+            observeChat(ctx, live);
           }
           if (ctx.chat?.waJid !== waJid || ctx.chat?.peerJid !== peerJid) {
             return {
@@ -696,7 +718,11 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
           if (account.status !== 'active' || account.id !== accountId || ctx.chat?.peerJid !== peerJid) {
             return {ok: false, code: 'account_changed', deliveryStatus: 'not_sent', reason: '账号或会话状态已变更，未执行发送'};
           }
+          if (recheck && !await recheck()) {
+            return {ok: false, code: 'stale_draft', deliveryStatus: 'not_sent', reason: '发送前草稿、活动记录或授权已变化'};
+          }
           const data = {...target, args: [text]};
+          if (!ready() || !idle()) return active;
           ctx.page.focus?.();
           const prepared = await runPlatform(ctx, 'prepareFill', data);
           if (!prepared?.ok) {
@@ -707,8 +733,9 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
               reason: prepared?.reason || '输入框已有草稿或不可用，未执行发送',
             };
           }
+          if (!ready() || !idle() || ctx.chat?.peerJid !== peerJid) return active;
           await ctx.page.insertText(text);
-          const verified = await runPlatform(ctx, 'verifyFill', data);
+          const verified = await runPlatform(ctx, 'verifyFill', {...data, nativeReply: true});
           if (!verified?.ok || ctx.chat?.peerJid !== peerJid || ctx.owner !== waJid) {
             return {
               ok: false,
@@ -717,6 +744,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
               reason: '发送前输入框校验未通过，未触发发送以免发错内容',
             };
           }
+          if (!ready() || !idle()) return active;
           ctx.page.sendInputEvent({type: 'keyDown', keyCode: 'Return'});
           ctx.page.sendInputEvent({type: 'keyUp', keyCode: 'Return'});
           let cleared = false;
@@ -957,7 +985,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     const observedAt = Date.now();
     const startedVisible = foreground(ctx);
     const snapshot = await runPlatform(ctx, 'read');
-    if (!selected() || !snapshot) return;
+    if (!selected() || ctx.nativeReply || !snapshot) return;
     const {waState, waJid, activeChat} = snapshot;
     if (waState !== 'ready' || status.waState !== 'ready' || waJid !== status.waJid) {
       ctx.observation = null;
@@ -1037,7 +1065,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
 
   async function refresh(force = false) {
     const ctx = current;
-    if (!ctx || !isCurrent(ctx) || ctx.page.isLoadingMainFrame()) return ctx?.status;
+    if (!ctx || ctx.nativeReply || !isCurrent(ctx) || ctx.page.isLoadingMainFrame()) return ctx?.status;
     if (ctx.probe) {
       await ctx.probe;
       if (!isCurrent(ctx)) return ctx.status;
@@ -1123,7 +1151,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
   }
 
   async function heartbeat(ctx, immediate = false) {
-    if (!foreground(ctx) || ctx.probe) return;
+    if (!foreground(ctx) || ctx.probe || ctx.nativeReply) return;
     const seq = ctx.status.switchSeq;
     const config = sendTranslateConfig;
     const lang = resolveDraftTargetLang(config, ctx.chat?.detectedLang);
@@ -1132,7 +1160,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
       waJid: ctx.owner, peerJid: ctx.chat?.peerJid, threadId: ctx.chat?.threadId};
     const nativeCommit = typeof ctx.page.selectAll === 'function';
     const peek = await runPlatform(ctx, 'peek', {sendConfig, nativeCommit, ...ctx.transport});
-    if (!peek || !foreground(ctx) || seq !== ctx.status.switchSeq) return;
+    if (!peek || !foreground(ctx) || ctx.nativeReply || seq !== ctx.status.switchSeq) return;
     const approved = ctx.account?.status === 'active' && ctx.account.waJid === peek.waJid;
     for (const job of approved ? peek.outgoing || [] : []) {
       if (job.waJid === peek.waJid) void translateOutgoing(ctx, job);
@@ -1790,6 +1818,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
   const schedulerMethods = [
     'bindServerDevice', 'savePolicyWithDevice', 'saveGrantsWithDevice', 'saveTakeoverWithDevice',
     'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused', 'runBotTidyUpNow',
+    'sendReplyDraftNow', 'getAutoSendStatus', 'setAutoSendPaused',
   ];
   const runnerMethods = [...BOT_RUNNER_IPC_METHODS];
   for (const method of [...runnerMethods, ...schedulerMethods]) {

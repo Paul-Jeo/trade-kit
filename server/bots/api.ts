@@ -10,7 +10,7 @@ import { core } from "./core.ts";
 import { decisions, resolveDecision } from "./decisions.ts";
 import { inbox, markInbox } from "./inbox.ts";
 import { claimTask, taskAction, triggerTask } from "./tasks.ts";
-import { saveTakeover, takeoverAccounts } from "../chat/takeover.ts";
+import { dueSends, editDraft, reportSend, reserveSend, saveTakeover, takeoverAccounts } from "../chat/takeover.ts";
 import { hash } from "../store.ts";
 import { cancelRun, claim, getRun, policy, prove, register, release, renew, savePolicy, transaction } from "./scheduler.ts";
 import { prefillContext, prefillCommit, proposals } from "./prefill.ts";
@@ -55,6 +55,7 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
     const run = /^\/runs\/([^/]+)(?:\/(renew|release|cancel|extract-context|extract-context-batch|prefill-context|prefill-commit)|\/jobs\/([^/]+)\/(start|extract-commit))?$/.exec(path);
     const profileMatch = /^\/profiles(?:\/([^/]+)(?:\/(chats|automations|documents|documents\/history|grants))?)?$/.exec(path);
     const decision = /^\/decisions\/([^/]+)\/resolve$/.exec(path);
+    const delivery = /^\/takeover\/(drafts|reserve-send|auto-send-result)\/([^/]+)$/.exec(path);
     const takeover = /^\/takeover\/([^/]+)$/.exec(path);
     const task = /^\/tasks\/([^/]+)\/(renew|commit|release)$/.exec(path);
     const corePath = /^\/core\/(open|call|close)$/.exec(path);
@@ -65,7 +66,8 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
       if (profileMatch?.[2] === "documents/history") return reply(200, await transaction(a,
         c => documentHistory(c,a,profileMatch[1],searchParams.get("kind"))));
       if (path === "/decisions") return reply(200, await transaction(a, c => decisions(c,a,searchParams.get("status") ?? "pending",searchParams.get("botId"))));
-      if (path === "/takeover") return reply(200, await transaction(a, c => takeoverAccounts(c,a)));
+      if (path === "/takeover") return reply(200, await transaction(a, c => takeoverAccounts(c,a,undefined,searchParams.get("botId"))));
+      if (path === "/takeover/due-sends") return reply(200, await transaction(a, c => dueSends(c,a)));
       if (path === "/inbox") return reply(200, await transaction(a, c => inbox(c,a,searchParams)));
       if (path === "/workspace") return reply(200, await transaction(a, c => getBotWorkspace(c, a)));
       if (chatMatch && chatMatch[2] === "messages") {
@@ -95,6 +97,12 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
     const body: unknown = await readJson(req, corePath ? VELA_CORE_MAX_FRAME_BYTES : task?.[2] === "commit" ? 65536 : isLargeBody ? Math.max(BOT_MAX_COMMIT_BODY_BYTES, 131072) :
       BOT_MAX_CONTROL_BODY_BYTES, "提交的数据过大", { empty: true, budget: bodyBudget });
 
+    if (delivery && delivery[1] === "drafts" && req.method === "PATCH")
+      return reply(200, await transaction(a,c => editDraft(c,a,delivery[2],body)));
+    if (delivery && delivery[1] === "reserve-send" && req.method === "POST")
+      return reply(200, await transaction(a,c => reserveSend(c,a,delivery[2],body)));
+    if (delivery && delivery[1] === "auto-send-result" && req.method === "POST")
+      return reply(200, await transaction(a,c => reportSend(c,a,delivery[2],body)));
     if (takeover && req.method === "PATCH") return reply(200, await transaction(a, c => saveTakeover(c,a,takeover[1],body)));
     if (req.method === "POST") {
       if (corePath) return reply(200, await core(a,corePath[1],body));

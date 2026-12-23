@@ -83,7 +83,7 @@ async function listen(tmp, core) {
   } catch (error) { close(); throw error; }
 }
 
-async function dispatchBrowserTool(browser, name, args, {workDir, allowChatReply}) {
+async function dispatchBrowserTool(browser, name, args, {workDir, allowChatReply, replyAccounts}) {
   if (!browser) throw new ProviderError('当前环境未启用 Vela 内置浏览器');
   if (name === 'vela_browser_spaces') return browser.listSpaces();
   if (name === 'vela_browser_open') return browser.openPage(args);
@@ -95,7 +95,11 @@ async function dispatchBrowserTool(browser, name, args, {workDir, allowChatReply
     if (!allowChatReply) {
       return {ok: false, code: 'chat_reply_disabled', reason: '当前 Bot 未开启聊天视图附着发信权限，请改用待审核草稿或在完全访问模式下显式授权'};
     }
-    return browser.sendChatViaBrowserAutomation(args);
+    const {accountId, platform, waJid, peerJid, text} = args;
+    const account = replyAccounts?.find(a => a.accountId === accountId);
+    if (replyAccounts && !account) throw new ProviderError('该聊天账号未授权浏览器回复');
+    return browser.sendChatViaBrowserAutomation({accountId, platform, waJid, peerJid, text,
+      takeoverPolicy: account?.takeoverPolicy, guardCommercialRisk: account?.takeoverPolicy.guardCommercialRisk !== false});
   }
   throw new ProviderError('未知的浏览器工具');
 }
@@ -150,9 +154,9 @@ export async function openCoreHost({
     if (grant.writeMode === 'propose') writeMode = 'propose';
     definitions.push(...grantedTools(input.coreGrants, writeMode, local));
   }
-  if (allowBrowserTools && browser && !lease) {
+  if (allowBrowserTools && browser) {
     for (const def of VELA_BROWSER_TOOL_DEFINITIONS) {
-      if (def.name === 'vela_browser_chat_reply' && !allowChatBrowserReply) continue;
+      if (def.name === 'vela_browser_chat_reply' && allowChatBrowserReply !== true) continue;
       definitions.push(def);
     }
   }
@@ -172,7 +176,8 @@ export async function openCoreHost({
     if (!definitions.length) throw new ProviderError('当前 Bot 没有获准使用的内置工具');
     const call = toolBudget(definitions, async (tool, args, opId) => {
       if (isVelaBrowserToolName(tool)) {
-        const result = await dispatchBrowserTool(browser, tool, args, {workDir, allowChatReply: allowChatBrowserReply});
+        const result = await dispatchBrowserTool(browser, tool, args,
+          {workDir, allowChatReply: allowChatBrowserReply, replyAccounts: input.replyAccounts});
         lifetime.throwIfAborted();
         return {v: 1, trust: 'untrusted_external_content', data: result};
       }

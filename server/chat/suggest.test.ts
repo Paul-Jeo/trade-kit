@@ -580,6 +580,54 @@ test("chat customer context and suggestions use an isolated database and offline
         answer = { suggestions: options };
         onCall = undefined;
       }
+
+      // Decoupled desktop-provider Copilot prepare + commit must NOT call translation API even with API key removed.
+      const savedApiKey = process.env.QUOTE_TRANSLATION_API_KEY;
+      const promptsBeforePrepare = prompts.length;
+      delete process.env.QUOTE_TRANSLATION_API_KEY;
+      try {
+        const prepBlocked = await chat("suggest/prepare", cookie, input);
+        assert.equal(prepBlocked.blocked, true);
+        assert.equal(prepBlocked.suggestion.provider, "guard");
+        assert.equal(prompts.length, promptsBeforePrepare);
+
+        const prep = await chat("suggest/prepare", cookie, takeover);
+        assert.equal(prep.blocked, false);
+        assert.equal(prompts.length, promptsBeforePrepare);
+        assert.equal(prep.prepared.threadId, threadId);
+        assert.ok(prep.prepared.systemPrompt.length > 0);
+        assert.ok(prep.prepared.schema && typeof prep.prepared.schema === "object");
+
+        const committed = await chat("suggest/commit", cookie, {
+          threadId: prep.prepared.threadId,
+          waAccountId: prep.prepared.waAccountId,
+          customerId: prep.prepared.customerId,
+          targetLang: prep.prepared.targetLang,
+          userIntent: prep.prepared.userIntent,
+          companyId: prep.prepared.companyId,
+          kbRevision: prep.prepared.kbRevision,
+          deepMode: prep.prepared.deepMode,
+          forceTakeover: prep.prepared.forceTakeover,
+          triggerMessage: prep.prepared.triggerMessage,
+          provider: "codex",
+          model: "gpt-5.4",
+          latencyMs: 1450,
+          usage: { promptTokens: 510, cachedTokens: 200 },
+          prefixMode: prep.prepared.prefixMode,
+          rulesTruncated: prep.prepared.rulesTruncated,
+          shortened: prep.prepared.shortened,
+          defaultCardId: prep.prepared.defaultCardId,
+          defaultCardTitle: prep.prepared.defaultCardTitle,
+          rawReply: draft,
+        });
+        assert.equal(prompts.length, promptsBeforePrepare);
+        assert.equal(committed.suggestion.provider, "codex");
+        assert.equal(committed.suggestion.metadata.metrics.model, "gpt-5.4");
+        assert.equal(committed.suggestion.suggestions[0].foreignText, "Which size, please?");
+        assert.deepEqual(committed.suggestion.metadata.recommendedAssets.map((a: { id: string }) => a.id), [asset.id]);
+      } finally {
+        if (savedApiKey !== undefined) process.env.QUOTE_TRANSLATION_API_KEY = savedApiKey;
+      }
     });
   } finally {
     await app.close();

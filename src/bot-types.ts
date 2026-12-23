@@ -694,6 +694,7 @@ export interface BotProfile {
   capabilities: {
     crmSync: boolean;
     orderPrefill: boolean;
+    browserAutomation?: boolean;
   };
   createdAt: string;
   updatedAt: string;
@@ -724,7 +725,7 @@ export interface BotDocPatchResponse {
   deduplicated?: boolean;
 }
 
-export type BotTaskKind = 'look_around' | 'tidy_up' | 'custom_prompt' | 'reply_draft';
+export type BotTaskKind = 'look_around' | 'tidy_up' | 'custom_prompt' | 'reply_draft' | 'silent_activate';
 
 export type BotTaskRunState =
   | 'waiting_device'
@@ -806,6 +807,7 @@ export type BotInboxSourceKind =
   | 'crm_job_item'
   | 'order_prefill'
   | 'reply_reminder'
+  | 'silent_outbox'
   | 'decision';
 
 export interface BotInboxItem {
@@ -840,6 +842,15 @@ export interface BotInboxResponse {
 
 export type ChatTakeoverMode = 'off' | 'draft_only' | 'auto_guarded';
 
+export type ChatTakeoverDeliveryChannel = 'draft_only' | 'browser_native' | 'official_api';
+
+export interface ChatSilentActivationPolicy {
+  enabled: boolean;
+  silentDays: number;
+  dailyTime: string;
+  autoSendAfterMinutes: number;
+}
+
 export interface ChatTakeoverPolicy {
   delaySeconds: number;
   cooldownHours: number;
@@ -850,6 +861,14 @@ export interface ChatTakeoverPolicy {
   activeTo: string;
   timeZone: string;
   fallbackGreetingOnly: boolean;
+  deliveryChannel?: ChatTakeoverDeliveryChannel;
+  batchPreGenerate?: boolean;
+  idleThresholdSeconds?: number;
+  jitterMinSeconds?: number;
+  jitterMaxSeconds?: number;
+  guardCommercialRisk?: boolean;
+  allowAutoSwitchChat?: boolean;
+  silentActivation?: ChatSilentActivationPolicy;
 }
 
 export interface BotAccountTakeoverConfig {
@@ -862,7 +881,18 @@ export interface BotAccountTakeoverConfig {
   takeoverVersion: number;
   takeoverPolicy: ChatTakeoverPolicy;
   officialChannelReady: boolean;
+  browserAutoReady?: boolean;
 }
+
+export type BotAutoSendSourceKind = 'reply_reminder' | 'silent_outbox';
+
+export type BotAutoSendLifecycleStatus =
+  | 'scheduled'
+  | 'sent'
+  | 'blocked_risk'
+  | 'dispatched_unconfirmed'
+  | 'unknown'
+  | 'cancelled';
 
 export interface BotTakeoverDraftMeta {
   zhReference: string;
@@ -872,6 +902,65 @@ export interface BotTakeoverDraftMeta {
   generatedByBotId: string;
   generatedAt: string;
   policyVersion: number;
+  scheduledSendAt?: string | null;
+  deliveryChannel?: ChatTakeoverDeliveryChannel;
+  autoSendEligible?: boolean;
+  autoSendStatus?: BotAutoSendLifecycleStatus;
+  autoSendReason?: string;
+  sentAt?: string | null;
+}
+
+export interface BotBrowserAutoSendCandidate {
+  sourceKind: BotAutoSendSourceKind;
+  id: string;
+  botId: string;
+  accountId: string;
+  platform: ChatPlatform;
+  waJid: string;
+  threadId: string;
+  peerJid: string;
+  peerName: string;
+  customerId: string | null;
+  draftText: string;
+  zhReference: string;
+  language: string;
+  draftVersion: number;
+  activityEpoch: number;
+  dueAt: string;
+  riskFlags: string[];
+  takeoverPolicy: ChatTakeoverPolicy;
+}
+
+export interface BotBrowserAutoSendResultReport {
+  sourceKind: BotAutoSendSourceKind;
+  expectedDraftVersion: number;
+  expectedActivityEpoch: number;
+  outcome: 'sent' | 'blocked_risk' | 'dispatched_unconfirmed' | 'unknown' | 'failed';
+  code?: string;
+  reason?: string;
+  sentAt?: string;
+}
+
+export interface BotSilentOutboxItem {
+  id: string;
+  botId: string;
+  accountId: string;
+  platform: ChatPlatform;
+  threadId: string;
+  customerId: string;
+  peerJid: string;
+  peerName: string;
+  draftText: string;
+  zhReference: string;
+  language: string;
+  riskFlags: string[];
+  status: 'draft_ready' | 'auto_sent' | 'cancelled' | 'needs_review' | 'failed';
+  scheduledSendAt: string;
+  activityEpoch: number;
+  version: number;
+  autoSendStatus?: BotAutoSendLifecycleStatus;
+  autoSendReason?: string;
+  createdAt: string;
 }
 
 export interface BotChatThread {

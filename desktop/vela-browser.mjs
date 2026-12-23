@@ -247,6 +247,7 @@ export class VelaBrowserManager {
     partition,
     blockedOrigins = [],
     chatBridge = null,
+    getSystemIdleTime = () => 0,
     screenshotRoot = null,
   } = {}) {
     this.BrowserWindow = BrowserWindow;
@@ -255,6 +256,7 @@ export class VelaBrowserManager {
     this.partition = partition || 'persist:vela-browser-default';
     this.blockedOrigins = blockedOrigins;
     this.chatBridge = chatBridge;
+    this.getSystemIdleTime = getSystemIdleTime;
     this.screenshotRoot = screenshotRoot;
     this.spaces = new Map();
     this.peerCooldown = new Map();
@@ -587,8 +589,16 @@ export class VelaBrowserManager {
     peerJid,
     text,
     takeoverPolicy = {},
-    allowHighRisk = false,
+    allowAutoSwitchChat = false,
+    idleThresholdSeconds = 0,
+    guardCommercialRisk = true,
+    canSend = () => true,
+    recheck,
+    releaseSignal,
   }) {
+    if (idleThresholdSeconds > 0 && this.getSystemIdleTime() < idleThresholdSeconds) {
+      return {ok: false, code: 'user_active', deliveryStatus: 'not_sent', retryable: true, reason: '业务员正在操作电脑，暂缓自动发送'};
+    }
     if (!this.chatBridge) {
       return {ok: false, code: 'no_chat_bridge', reason: '当前桌面未连接聊天视图桥接'};
     }
@@ -601,17 +611,18 @@ export class VelaBrowserManager {
       cooldownHours: takeoverPolicy.cooldownHours ?? 24,
       maxPerHour: takeoverPolicy.maxPerHour ?? 5,
       maxPerDay: takeoverPolicy.maxPerDay ?? 20,
-      allowHighRisk,
+      allowHighRisk: !guardCommercialRisk,
     });
     if (!guard.ok) return guard;
 
-    const result = await this.chatBridge.sendNativeInLoggedInView({
-      accountId,
-      platform,
-      waJid,
-      peerJid,
-      text: text.trim(),
-    });
+    const local = new AbortController();
+    let result;
+    try {
+      result = await this.chatBridge.sendNativeInLoggedInView({
+        accountId, platform, waJid, peerJid, text: text.trim(), allowAutoSwitchChat, idleThresholdSeconds,
+        getSystemIdleTime: this.getSystemIdleTime, canSend, recheck, releaseSignal: releaseSignal ?? local.signal,
+      });
+    } finally { local.abort(); }
     if (result?.ok) {
       const now = Date.now();
       this.peerCooldown.set(`${accountId}:${peerJid}`, now);

@@ -20,8 +20,141 @@ export class BotScheduler {
     this.life = new AbortController();
     this.batches = new Map();
     this.engine = new BotAutomationEngine(this, Notification, onNotificationClick, onWorkspaceMutated);
+    this.autoSend = {paused: false, lastSendAt: null, lastSkipReason: '', lastError: ''};
+    this.nextSendAt = 0;
+    this.failedRetryAt = new Map();
+    this.onWorkspaceMutated = onWorkspaceMutated;
     this.status = {...idleBotSchedulerStatus(), available: true, paused};
     this.schedule();
+    if (runner.browser) {
+      this.sendTimer = setInterval(() => void this.tickAutoSend(), 10000);
+      this.sendTimer.unref();
+    }
+  }
+
+  getAutoSendStatus() {
+    return {...this.autoSend, available: Boolean(this.runner.browser && this.account.serverDeviceId && !this.blocked),
+      idleSeconds: this.runner.browser?.getSystemIdleTime?.() ?? 0};
+  }
+
+  setAutoSendPaused(paused) {
+    if (typeof paused !== 'boolean') throw new Error('暂停状态无效');
+    this.autoSend.paused = paused;
+    return this.getAutoSendStatus();
+  }
+
+  async tickAutoSend() {
+    const status = this.getAutoSendStatus();
+    if (!status.available || status.paused || this.status.paused || this.sending || this.life.signal.aborted ||
+        Date.now() < this.nextSendAt) return;
+    this.sending = true;
+    try {
+      await this.verify();
+      const now = Date.now();
+      if (this.failedRetryAt.size > 100) {
+        for (const [k, v] of this.failedRetryAt) if (now >= v.retryAt) this.failedRetryAt.delete(k);
+      }
+      const candidates = await this.request('/takeover/due-sends', undefined, {method: 'GET'});
+      for (const d of candidates) {
+        if (this.autoSend.paused || this.status.paused || this.life.signal.aborted) return;
+        const retryKey = `${d.sourceKind}:${d.id}:${d.draftVersion}:${d.activityEpoch}`;
+        const backoff = this.failedRetryAt.get(retryKey);
+        if (backoff && Date.now() < backoff.retryAt) continue;
+        if (this.getAutoSendStatus().idleSeconds < (d.takeoverPolicy.idleThresholdSeconds ?? 60)) {
+          this.autoSend.lastSkipReason = '业务员操作中，等待空闲';
+          continue;
+        }
+        try {
+          const delivered = await this.deliverDraft(d, false);
+          if (delivered?.ok || ['confirmed', 'unknown', 'dispatched_unconfirmed'].includes(delivered?.deliveryStatus)) {
+            this.failedRetryAt.delete(retryKey);
+            break;
+          }
+          if (delivered?.code === 'high_risk_commercial') {
+            this.failedRetryAt.delete(retryKey);
+          } else {
+            const attempts = (backoff?.attempts ?? 0) + 1;
+            const backoffMs = Math.min(600_000, 60_000 * (2 ** Math.min(attempts - 1, 4)));
+            this.failedRetryAt.set(retryKey, {attempts, retryAt: Date.now() + backoffMs});
+          }
+        } catch (error) {
+          if (error.status !== 409) throw error;
+          this.autoSend.lastSkipReason = '草稿已变化或处于冷却期';
+        }
+      }
+    } catch (error) {
+      this.autoSend.lastError = error.message;
+    } finally { this.sending = false; }
+  }
+
+  async sendReplyDraftNow(input) {
+    if (this.sending) return {ok: false, error: '正在发送另一条回复，请稍后再试'};
+    if (!this.getAutoSendStatus().available) return {ok: false, error: '请先绑定本机并打开浏览器'};
+    this.sending = true;
+    try {
+      await this.verify();
+      return await this.deliverDraft(input, true);
+    } catch (error) {
+      return {ok: false, error: error.status === 409 ? '草稿已变化或处于冷却期，请刷新后核对' : error.message};
+    } finally { this.sending = false; }
+  }
+
+  async deliverDraft(input, manual) {
+    const {id, sourceKind} = input;
+    const version = {sourceKind, expectedDraftVersion: manual ? input.expectedDraftVersion : input.draftVersion,
+      expectedActivityEpoch: manual ? input.expectedActivityEpoch : input.activityEpoch};
+    const reservePath = '/takeover/reserve-send/' + encodeURIComponent(id);
+    const {candidate: d} = await this.request(reservePath, {...version, manual});
+    const delivery = new AbortController();
+    const recheck = async () => {
+      try { return (await this.request(reservePath, {...version, manual, verifyOnly: true})).ok === true; }
+      catch { return false; }
+    };
+    const {jitterMinSeconds = 45, jitterMaxSeconds = 120, idleThresholdSeconds = 60, allowAutoSwitchChat = true,
+      guardCommercialRisk = true} = d.takeoverPolicy;
+    const canSend = () => !this.life.signal.aborted && !this.blocked && (manual || (!this.autoSend.paused && !this.status.paused));
+    let result;
+    try {
+      if (manual && (input.accountId !== d.accountId || input.text.trim() !== d.draftText.trim() ||
+          input.peerJid && input.peerJid !== d.peerJid || input.waJid && input.waJid !== d.waJid)) {
+        result = {ok: false, deliveryStatus: 'not_sent', reason: '草稿或会话已变化，请刷新'};
+      } else if (!canSend()) {
+        result = {ok: false, deliveryStatus: 'not_sent', reason: '自动发送已暂停'};
+      } else {
+        result = await this.runner.browser.sendChatViaBrowserAutomation({
+          releaseSignal: delivery.signal, recheck,
+          accountId: d.accountId, platform: d.platform, waJid: d.waJid, peerJid: d.peerJid, text: d.draftText,
+          takeoverPolicy: d.takeoverPolicy, idleThresholdSeconds: manual ? 0 : idleThresholdSeconds,
+          allowAutoSwitchChat: manual ? input.allowAutoSwitchChat === true : allowAutoSwitchChat, guardCommercialRisk, canSend,
+        });
+      }
+    } catch {
+      result = {ok: false, deliveryStatus: 'unknown', reason: '浏览器操作中断，请人工核对是否已发出'};
+    }
+    const outcome = result.ok ? 'sent' : result.code === 'high_risk_commercial' ? 'blocked_risk'
+      : ['unknown', 'dispatched_unconfirmed'].includes(result.deliveryStatus) ? result.deliveryStatus : 'failed';
+    const paceNext = () => {
+      this.nextSendAt = Date.now() + 1000 * (jitterMinSeconds + Math.random() * (jitterMaxSeconds - jitterMinSeconds));
+    };
+    if (outcome === 'sent' || outcome === 'unknown' || outcome === 'dispatched_unconfirmed') {
+      paceNext();
+      this.failedRetryAt.delete(`${sourceKind}:${id}:${version.expectedDraftVersion}:${version.expectedActivityEpoch}`);
+    }
+    if (result.ok) this.autoSend.lastSendAt = result.sentAt ?? new Date().toISOString();
+    this.autoSend.lastSkipReason = result.reason ?? '';
+    this.autoSend.lastError = '';
+    try {
+      await this.request('/takeover/auto-send-result/' + encodeURIComponent(id), {...version, outcome,
+        code: result.code, reason: result.reason, sentAt: result.sentAt});
+    } catch {
+      paceNext();
+      this.autoSend.lastError = '未能保存发送回执，请在聊天页核对，不要重复发送';
+      return {ok: false, deliveryStatus: 'unknown', error: this.autoSend.lastError};
+    } finally {
+      delivery.abort();
+      this.onWorkspaceMutated?.({scopes: ['chat', 'bots']});
+    }
+    return {...result, error: result.reason};
   }
 
   getSchedulerStatus() {
@@ -279,6 +412,8 @@ export class BotScheduler {
   }
 
   dispose(reason = 'cancelled') {
+    clearInterval(this.sendTimer);
+    this.failedRetryAt.clear();
     this.engine.pendingCommits.clear();
     this.life.abort();
     this.stop(reason);
@@ -287,6 +422,7 @@ export class BotScheduler {
   async tick() {
     clearTimeout(this.timer);
     if (this.active || this.life.signal.aborted || this.status.paused || this.blocked || !this.account.serverDeviceId) return;
+    if (this.runner.browser) void this.tickAutoSend();
     if (this.runner.busy) return this.schedule(1000);
     const controller = this.active = new AbortController();
     const {signal} = controller;

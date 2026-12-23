@@ -207,6 +207,7 @@ export function mapBot(row: any): BotProfile {
     capabilities: {
       crmSync: Boolean(row.capabilities?.crmSync),
       orderPrefill: Boolean(row.capabilities?.orderPrefill),
+      browserAutomation: row.capabilities?.browserAutomation === undefined || Boolean(row.capabilities.browserAutomation),
     },
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
@@ -296,7 +297,7 @@ async function ensureSeeded(c: PoolClient, a: Actor): Promise<void> {
         "CRM 助手",
         "示例 Bot：整理客户需求、跟进记录与报价预填，也可以直接在这里聊天交办任务。",
         "你是外贸业务员的 CRM 与单证助手。帮助整理客户沟通要点、跟进待办、报价草稿和客户复盘。所有建议简洁清晰、用白话表达，关键信息注明依据。",
-        JSON.stringify({ crmSync: true, orderPrefill: true }), FULL_ACCESS_BOT_CORE_GRANTS,
+        JSON.stringify({ crmSync: true, orderPrefill: true, browserAutomation: true }), FULL_ACCESS_BOT_CORE_GRANTS,
       ],
     );
     await c.query(
@@ -369,8 +370,8 @@ export async function createBotProfile(c: PoolClient, a: Actor, body: unknown): 
   const memory = data.memory === undefined ? "" : cleanLongText(data.memory, 12000);
   const presetKind = data.presetKind === "crm" ? "crm" : "custom";
   const capabilities = presetKind === "crm"
-    ? { crmSync: true, orderPrefill: true }
-    : { crmSync: false, orderPrefill: false };
+    ? { crmSync: true, orderPrefill: true, browserAutomation: true }
+    : { crmSync: false, orderPrefill: false, browserAutomation: true };
 
   const count = await c.query<{ n: number }>(
     `SELECT count(*)::int AS n FROM bot_profiles WHERE workspace_id=$1 AND owner_member_id=$2`,
@@ -433,14 +434,14 @@ export async function updateBotProfile(c: PoolClient, a: Actor, botIdRaw: string
       ? data.enabledMcpIds
       : bad())
     : prev.enabled_mcps;
-  const capabilities = data.capabilities !== undefined
-    ? (data.capabilities && typeof data.capabilities === "object" && !Array.isArray(data.capabilities)
-      ? {
-          crmSync: Boolean((data.capabilities as Record<string, unknown>).crmSync),
-          orderPrefill: Boolean((data.capabilities as Record<string, unknown>).orderPrefill),
-        }
-      : bad())
-    : prev.capabilities;
+  const capabilities = { ...prev.capabilities };
+  if (data.capabilities !== undefined) {
+    fields(data.capabilities, ["crmSync", "orderPrefill", "browserAutomation"]);
+    for (const [key, value] of Object.entries(data.capabilities)) {
+      if (typeof value !== "boolean") bad();
+      capabilities[key] = value;
+    }
+  }
 
   const updated = await c.query(
     `UPDATE bot_profiles

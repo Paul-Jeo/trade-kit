@@ -303,6 +303,7 @@ export type ChatSuggestionMetrics = {
   prefixMode?: "inline" | "indexed";
   deepMode?: boolean;
   toolFallbackUsed?: boolean;
+  model?: string;
 };
 export type ChatSuggestionMetadata = {
   companyId?: string;
@@ -337,6 +338,51 @@ export type ChatSuggestRequest = {
   companyId?: string;
   deepMode?: boolean;
   forceTakeover?: boolean;
+};
+export type ChatSuggestPreparedContext = {
+  threadId: string;
+  waAccountId: string;
+  customerId: string | null;
+  targetLang: string;
+  userIntent: string;
+  companyId?: string;
+  kbRevision?: number;
+  deepMode: boolean;
+  forceTakeover: boolean;
+  triggerMessage: { id: string; version: string; sentAt: string } | null;
+  systemPrompt: string;
+  userPayload: Record<string, unknown>;
+  schema: Record<string, unknown>;
+  prefixMode: "inline" | "indexed";
+  rulesTruncated: boolean;
+  shortened: boolean;
+  defaultCardId?: string;
+  defaultCardTitle?: string;
+};
+export type ChatSuggestPrepareResponse =
+  | { blocked: true; suggestion: ChatSuggestionRecord }
+  | { blocked: false; prepared: ChatSuggestPreparedContext };
+export type ChatSuggestCommitRequest = {
+  threadId: string;
+  waAccountId: string;
+  customerId: string | null;
+  targetLang: string;
+  userIntent: string;
+  companyId?: string;
+  kbRevision?: number;
+  deepMode?: boolean;
+  forceTakeover?: boolean;
+  triggerMessage: { id: string; version: string; sentAt: string } | null;
+  provider: string;
+  model?: string;
+  latencyMs?: number;
+  usage?: { promptTokens?: number; cachedTokens?: number };
+  prefixMode?: "inline" | "indexed";
+  rulesTruncated?: boolean;
+  shortened?: boolean;
+  defaultCardId?: string;
+  defaultCardTitle?: string;
+  rawReply: unknown;
 };
 export type ChatAdoptSuggestionRequest = { adoptedIndex: number };
 export type ChatQuickCreateCustomerRequest = {

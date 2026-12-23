@@ -4,7 +4,7 @@ import { CHAT_TARGET_LANGUAGES, normalizePhone } from "../../src/chat-types.ts";
 import type {
   ChatCustomer, ChatCustomerContextResponse, ChatOrderSummary, ChatQuickCreateCustomerRequest,
   ChatSuggestionCitation, ChatSuggestionLine, ChatSuggestionMetadata, ChatSuggestionOption, ChatSuggestionRecord,
-  ChatSuggestRequest, ChatThread,
+  ChatSuggestCommitRequest, ChatSuggestPrepareResponse, ChatSuggestRequest, ChatThread,
 } from "../../src/chat-types.ts";
 import { languages } from "../../src/companies.ts";
 import { create, findSameName } from "../../src/customers.ts";
@@ -297,7 +297,109 @@ export function suggestionLanguage(detected: string, customer = "") {
   return foreign(customer) ? customer : "en";
 }
 
-export async function suggest(user: User, request: ChatSuggestRequest, signal?: AbortSignal) {
+function finalizeModelReply(
+  data: ModelReply,
+  kb: Knowledge | undefined,
+  offered: NonNullable<Knowledge>["assets"],
+  options: {
+    prefixMode: "inline" | "indexed";
+    deepMode: boolean;
+    rulesTruncated: boolean;
+    shortened: boolean;
+    defaultCardId?: string;
+    defaultCardTitle?: string;
+    latencyMs?: number;
+    usage?: { promptTokens?: number; cachedTokens?: number };
+    toolFallbackUsed?: boolean;
+    model?: string;
+  },
+) {
+  const warnings = new Set<string>();
+  const suggestions = checkedSuggestions(data?.suggestions, kb?.company.guardConfig.banTerms ?? [], warnings);
+  if (options.rulesTruncated) warnings.add("公司规则超过预算，仅载入部分规则，请人工核对");
+  if (options.shortened) warnings.add("召回事实超过上下文上限，请核对知识库原文");
+  const recommendedAssets = filterAllowedAssets(strings(data.recommendedAssetIds), offered);
+  const citations = Array.isArray(data.citations) ? data.citations.filter(c => citationTiers.includes(c?.tier)
+    && safeText(c.label) && safeText(c.detail) && (c.tier !== "asset" || recommendedAssets.some(a =>
+      [a.id, a.filename, a.title].includes(c.label)))).slice(0, 40).map(({ tier, label, detail }) => ({ tier, label, detail })) : [];
+  const metadata: ChatSuggestionMetadata = {
+    companyId: kb?.company.companyId,
+    kbRevision: kb?.company.revision,
+    cardId: safeText(data.cardId) ? data.cardId : options.defaultCardId,
+    cardTitle: safeText(data.cardTitle) ? data.cardTitle : options.defaultCardTitle,
+    diagnosis: safeText(data.diagnosis) ? data.diagnosis : undefined,
+    citations,
+    unverifiedItems: strings(data.unverifiedItems),
+    recommendedAssets,
+    postCheckWarnings: [...warnings],
+    metrics: {
+      prefixMode: options.prefixMode,
+      deepMode: options.deepMode,
+      toolFallbackUsed: options.toolFallbackUsed ?? false,
+      ...(typeof options.latencyMs === "number" && Number.isFinite(options.latencyMs) && options.latencyMs >= 0
+        ? { latencyMs: Math.round(options.latencyMs) } : {}),
+      ...(options.usage?.promptTokens !== undefined ? { promptTokens: options.usage.promptTokens } : {}),
+      ...(options.usage?.cachedTokens !== undefined ? { cachedTokens: options.usage.cachedTokens } : {}),
+      ...(options.model ? { model: options.model } : {}),
+    },
+  };
+  return { suggestions, metadata };
+}
+
+async function persistSuggestion(
+  user: User,
+  params: {
+    threadId: string;
+    waAccountId: string;
+    customerId: string | null;
+    memberId: string;
+    userIntent: string;
+    language: string;
+    companyId?: string;
+    kb?: Knowledge;
+    forceTakeover?: boolean;
+    trigger: { id: string; version: string; sentAtMs: number } | null;
+    suggestions: ChatSuggestionOption[];
+    provider: string;
+    metadata: ChatSuggestionMetadata;
+  },
+  signal?: AbortSignal,
+) {
+  return accountTransaction(params.waAccountId, async c => {
+    const current = await lockedThread(c, user, params.threadId);
+    if (current.waAccountId !== params.waAccountId || current.customerId !== params.customerId || current.memberId !== params.memberId) {
+      throw new ApiError(409, "会话关联已更改，请重新生成");
+    }
+    const actor = await c.query("SELECT 1 FROM members WHERE workspace_id=$1 AND id=$2 AND role=$3 FOR SHARE",
+      [workspaceId, user.id, user.role]);
+    if (!actor.rowCount) throw new ApiError(403, "成员权限已变更，请重新登录");
+    const latest = (await c.query<Message>(recentMessages + " FOR SHARE",
+      [workspaceId, params.threadId, params.waAccountId, placeholder, 1])).rows[0];
+    const latestMatch = params.trigger
+      ? latest?.id === params.trigger.id && latest?.version === params.trigger.version && latest?.sentAt.getTime() === params.trigger.sentAtMs
+      : !latest;
+    if (!latestMatch) {
+      throw new ApiError(409, "最新消息已变化，请重新生成");
+    }
+    if (params.kb) {
+      const config = await c.query<{ revision: number }>(
+        "SELECT revision FROM kb_companies WHERE workspace_id=$1 AND company_id=$2 FOR SHARE", [workspaceId, params.companyId]);
+      if ((config.rows[0]?.revision ?? 0) !== params.kb.company.revision) throw new ApiError(409, "知识库已变化，请重新生成");
+      if (!params.forceTakeover && !params.metadata.blocked && collision(params.kb, (await c.query<Outbound>(lastOutbound,
+        [workspaceId, params.threadId, params.waAccountId])).rows[0])) throw new ApiError(409, "同事已回复，请重新生成");
+    }
+    signal?.throwIfAborted();
+    const { rows } = await c.query<ChatSuggestionRecord>(`INSERT INTO chat_ai_suggestions
+      (id,workspace_id,thread_id,wa_account_id,trigger_message_id,member_id,user_intent,target_lang,suggestions,provider,metadata)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING ${suggestionFields}`,
+      [randomUUID(), workspaceId, params.threadId, params.waAccountId, params.trigger?.id ?? null, user.id,
+        params.userIntent, params.language, JSON.stringify(params.suggestions), params.provider, params.metadata]);
+    signal?.throwIfAborted();
+    return rows[0];
+  }, signal);
+}
+
+async function assembleSuggestContext(user: User, request: ChatSuggestRequest, signal?: AbortSignal) {
   const { threadId, targetLang, userIntent = "", companyId } = request;
   if (targetLang !== undefined && !foreign(targetLang)) throw new ApiError(400, "请选择支持的外语");
   signal?.throwIfAborted();
@@ -324,42 +426,155 @@ export async function suggest(user: User, request: ChatSuggestRequest, signal?: 
     && term.source.trim() && term.text.trim() && numericIdentity(term.source) === numericIdentity(term.text)
     && (search.includes(term.source.toLowerCase()) || search.includes(term.text.toLowerCase())))
     .slice(0, 40).map(({ source, text, language }) => ({ source, text, language }));
-  const userPayload = {
+  const basePayload = {
     userIntent, targetLang: language, messages: messages.map(({ direction, sentAt, text }) => ({ direction, sentAt, text })),
     customer: customer ? { language: customer.language, currency: customer.currency } : null,
     recentOrders, glossary: terms,
   };
   const kb = companyId ? await loadKb(companyId) : undefined;
-  const { suggestions, provider, metadata } = await generate(user, request, messages, kb, crmStage, last, userPayload, signal);
-  return accountTransaction(thread.waAccountId, async c => {
-    const current = await lockedThread(c, user, threadId);
-    if (current.waAccountId !== thread.waAccountId || current.customerId !== thread.customerId || current.memberId !== thread.memberId) {
-      throw new ApiError(409, "会话关联已更改，请重新生成");
-    }
-    const actor = await c.query("SELECT 1 FROM members WHERE workspace_id=$1 AND id=$2 AND role=$3 FOR SHARE",
-      [workspaceId, user.id, user.role]);
-    if (!actor.rowCount) throw new ApiError(403, "成员权限已变更，请重新登录");
-    const trigger = messages.at(-1);
-    const latest = (await c.query<Message>(recentMessages + " FOR SHARE",
-      [workspaceId, threadId, thread.waAccountId, placeholder, 1])).rows[0];
-    if (latest?.id !== trigger?.id || latest?.version !== trigger?.version || latest?.sentAt.getTime() !== trigger?.sentAt.getTime()) {
-      throw new ApiError(409, "最新消息已变化，请重新生成");
-    }
-    if (kb) {
-      const config = await c.query<{ revision: number }>(
-        "SELECT revision FROM kb_companies WHERE workspace_id=$1 AND company_id=$2 FOR SHARE", [workspaceId, companyId]);
-      if ((config.rows[0]?.revision ?? 0) !== kb.company.revision) throw new ApiError(409, "知识库已变化，请重新生成");
-      if (!request.forceTakeover && !metadata.blocked && collision(kb, (await c.query<Outbound>(lastOutbound,
-        [workspaceId, threadId, thread.waAccountId])).rows[0])) throw new ApiError(409, "同事已回复，请重新生成");
-    }
-    signal?.throwIfAborted();
-    const { rows } = await c.query<ChatSuggestionRecord>(`INSERT INTO chat_ai_suggestions
-      (id,workspace_id,thread_id,wa_account_id,trigger_message_id,member_id,user_intent,target_lang,suggestions,provider,metadata)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING ${suggestionFields}`,
-      [randomUUID(), workspaceId, threadId, thread.waAccountId, trigger?.id ?? null, user.id,
-        userIntent, language, JSON.stringify(suggestions), provider, metadata]);
-    signal?.throwIfAborted();
-    return rows[0];
+  return { thread, messages, last, crmStage, language, userIntent, companyId, basePayload, kb };
+}
+
+export async function prepareSuggest(user: User, request: ChatSuggestRequest, signal?: AbortSignal): Promise<ChatSuggestPrepareResponse> {
+  const { thread, messages, last, crmStage, language, userIntent, companyId, basePayload, kb } =
+    await assembleSuggestContext(user, request, signal);
+  const deepMode = Boolean(request.deepMode);
+  const forceTakeover = Boolean(request.forceTakeover);
+  const prefix = kb?.prefix ?? buildStaticSystemPrefix({ entries: [], assets: [] });
+  const trigger = messages.at(-1);
+  const triggerSnap = trigger ? { id: trigger.id, version: trigger.version, sentAtMs: trigger.sentAt.getTime() } : null;
+  const blocked = !forceTakeover && collision(kb, last);
+  if (blocked) {
+    const metadata: ChatSuggestionMetadata = {
+      companyId: kb?.company.companyId, kbRevision: kb?.company.revision,
+      metrics: { prefixMode: prefix.mode, deepMode, toolFallbackUsed: false },
+      blocked,
+    };
+    const suggestion = await persistSuggestion(user, {
+      threadId: request.threadId, waAccountId: thread.waAccountId, customerId: thread.customerId, memberId: thread.memberId,
+      userIntent, language, companyId, kb, forceTakeover, trigger: triggerSnap,
+      suggestions: [], provider: "guard", metadata,
+    }, signal);
+    return { blocked: true, suggestion };
+  }
+  const inbound = messages.filter(m => m.direction === "in").at(-1)?.text ?? "";
+  const query = [userIntent, inbound].join("\n");
+  // Pure local KB matching — zero dependency on translation API.
+  const matchedQuotes = kb ? matchQuoteRows(kb.quotes, query, kb.company.pricingConfig) : undefined;
+  const recalled = kb && prefix.mode === "indexed" ? matchFactsAndAssets(kb.entries, kb.assets, query) : undefined;
+  const deepCards = deepMode ? selectDeepCards({ messages, userIntent, crmStage }).map(({ card }) =>
+    ({ id: card.id, title: card.title, body: card.body })) : undefined;
+  const matchedFacts = recalled?.facts.map(({ topic, title, content }) => ({ topic, title, content }));
+  const userPayload: Record<string, unknown> = {
+    ...basePayload, deepCards, ...(kb && {
+      crmStage, matchedQuotes, matchedFacts,
+      matchedAssets: recalled?.assets.map(({ id, filename, title, useCase, cautionNote, sendPolicy }) =>
+        ({ id, filename, title, useCase, cautionNote, sendPolicy })),
+      maxWordsPerMessage: kb.company.guardConfig.maxWordsPerMessage,
+    }),
+  };
+  let shortened = false;
+  while (Buffer.byteLength(JSON.stringify(userPayload)) > 64 * 1024) {
+    if (!matchedFacts?.length) throw new ApiError(413, "建议上下文超过 64KiB，请精简后重试");
+    const longest = matchedFacts.reduce((a, b) => a.content.length >= b.content.length ? a : b);
+    if (longest.content.length < 256) matchedFacts.pop();
+    else longest.content = longest.content.slice(0, longest.content.length / 2).replace(/[\ud800-\udbff]$/, "") + "…（节选，需核实全文）";
+    shortened = true;
+  }
+  return {
+    blocked: false,
+    prepared: {
+      threadId: request.threadId,
+      waAccountId: thread.waAccountId,
+      customerId: thread.customerId,
+      targetLang: language,
+      userIntent,
+      companyId: kb?.company.companyId,
+      kbRevision: kb?.company.revision,
+      deepMode,
+      forceTakeover,
+      triggerMessage: trigger ? { id: trigger.id, version: trigger.version, sentAt: trigger.sentAt.toISOString() } : null,
+      systemPrompt: prefix.systemPrompt,
+      userPayload,
+      schema,
+      prefixMode: prefix.mode,
+      rulesTruncated: Boolean(prefix.rulesTruncated),
+      shortened,
+      defaultCardId: deepCards?.[0]?.id,
+      defaultCardTitle: deepCards?.[0]?.title,
+    },
+  };
+}
+
+const allowedCopilotProviders = new Set(["codex", "antigravity", "claude", "deepseek", "workbuddy", "glm", "kimi"]);
+
+export async function commitSuggest(user: User, input: ChatSuggestCommitRequest, signal?: AbortSignal): Promise<ChatSuggestionRecord> {
+  if (!foreign(input.targetLang)) throw new ApiError(400, "请选择支持的外语");
+  if (!allowedCopilotProviders.has(input.provider)) throw new ApiError(400, "无效的模型提供商");
+  if (!input.rawReply || typeof input.rawReply !== "object" || Array.isArray(input.rawReply)) {
+    throw new ApiError(502, "回复建议格式不完整，请重新生成");
+  }
+  signal?.throwIfAborted();
+  const thread = await threadTransaction(input.threadId, c => lockedThread(c, user, input.threadId));
+  if (thread.waAccountId !== input.waAccountId || thread.customerId !== input.customerId) {
+    throw new ApiError(409, "会话关联已更改，请重新生成");
+  }
+  const kb = input.companyId ? await loadKb(input.companyId) : undefined;
+  if (kb && input.kbRevision !== undefined && kb.company.revision !== input.kbRevision) {
+    throw new ApiError(409, "知识库已变化，请重新生成");
+  }
+  const offered = kb?.assets.filter(a => a.sendPolicy !== "forbidden") ?? [];
+  const { suggestions, metadata } = finalizeModelReply(input.rawReply as ModelReply, kb, offered, {
+    prefixMode: input.prefixMode ?? "inline",
+    deepMode: Boolean(input.deepMode),
+    rulesTruncated: Boolean(input.rulesTruncated),
+    shortened: Boolean(input.shortened),
+    defaultCardId: input.defaultCardId,
+    defaultCardTitle: input.defaultCardTitle,
+    latencyMs: input.latencyMs,
+    usage: input.usage,
+    toolFallbackUsed: false,
+    model: input.model,
+  });
+  const trigger = input.triggerMessage
+    ? { id: input.triggerMessage.id, version: input.triggerMessage.version, sentAtMs: Date.parse(input.triggerMessage.sentAt) }
+    : null;
+  return persistSuggestion(user, {
+    threadId: input.threadId,
+    waAccountId: thread.waAccountId,
+    customerId: thread.customerId,
+    memberId: thread.memberId,
+    userIntent: input.userIntent,
+    language: input.targetLang,
+    companyId: input.companyId,
+    kb,
+    forceTakeover: input.forceTakeover,
+    trigger,
+    suggestions,
+    provider: input.provider,
+    metadata,
+  }, signal);
+}
+
+export async function suggest(user: User, request: ChatSuggestRequest, signal?: AbortSignal) {
+  const { thread, messages, last, crmStage, language, userIntent, companyId, basePayload, kb } =
+    await assembleSuggestContext(user, request, signal);
+  const { suggestions, provider, metadata } = await generate(user, request, messages, kb, crmStage, last, basePayload, signal);
+  const trigger = messages.at(-1);
+  return persistSuggestion(user, {
+    threadId: request.threadId,
+    waAccountId: thread.waAccountId,
+    customerId: thread.customerId,
+    memberId: thread.memberId,
+    userIntent,
+    language,
+    companyId,
+    kb,
+    forceTakeover: request.forceTakeover,
+    trigger: trigger ? { id: trigger.id, version: trigger.version, sentAtMs: trigger.sentAt.getTime() } : null,
+    suggestions,
+    provider,
+    metadata,
   }, signal);
 }
 

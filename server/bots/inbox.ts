@@ -24,11 +24,34 @@ const projection = `${reviewQuery}, sources AS (
   SELECT 'reply_reminder',r.id::text,r.status,r.draft_version::text,a.takeover_bot_id,10,left(t.peer_name,120),
     left(r.draft_text,160),r.due_at,NULL,jsonb_build_object('threadId',t.id,'accountId',a.id,'peerName',left(t.peer_name,120),
       'platform',${platformSql},'draftText',left(r.draft_text,800),'language',r.draft_lang,'draftMeta',r.draft_meta,
+      'waJid',a.wa_jid,'peerJid',t.peer_jid,'activityEpoch',t.activity_epoch,'dueAt',r.due_at,
+      'takeoverMode',a.takeover_mode,'deliveryChannel',a.takeover_policy->>'deliveryChannel',
+      'autoSendEligible',coalesce(r.draft_meta->>'autoSendEligible'='true' AND r.draft_meta->>'policyVersion'=a.takeover_version::text
+        AND r.audit_meta->>'handoverVersion' IS DISTINCT FROM r.draft_version::text,false),
+      'autoSendStatus',r.draft_meta->>'autoSendStatus',
+      'autoSendReason',r.draft_meta->>'autoSendReason','scheduledSendAt',r.due_at,
+      'zhReference',r.draft_meta->>'zhReference','riskFlags',r.draft_meta->'riskFlags',
       'overdueMinutes',floor(extract(epoch FROM now()-r.due_at)/60))
     FROM chat_reply_reminders r JOIN wa_accounts a ON a.workspace_id=r.workspace_id AND a.id=r.wa_account_id
     JOIN chat_threads t ON t.workspace_id=r.workspace_id AND t.id=r.thread_id AND t.wa_account_id=a.id
     WHERE r.workspace_id=$1 AND a.member_id=$2 AND a.status='active' AND a.reminder_enabled_at IS NOT NULL AND ${direct}
       AND r.activity_epoch=t.activity_epoch AND r.status IN ('due','draft_ready')
+  UNION ALL
+  SELECT 'silent_outbox',o.id::text,o.status,o.version::text,o.bot_id,12,left(o.peer_name,120),
+    left(o.draft_text,160),o.scheduled_send_at,NULL,jsonb_build_object('threadId',t.id,'accountId',a.id,
+      'peerName',o.peer_name,'customerId',o.customer_id,'platform',o.platform,'draftText',o.draft_text,
+      'language',o.language,'zhReference',o.zh_reference,'riskFlags',o.risk_flags,
+      'draftMeta',jsonb_build_object('zhReference',o.zh_reference,'riskFlags',o.risk_flags,'confidence',o.audit_meta->>'confidence'),
+      'waJid',a.wa_jid,'peerJid',o.peer_jid,'activityEpoch',o.activity_epoch,'dueAt',o.scheduled_send_at,
+      'takeoverMode',a.takeover_mode,'deliveryChannel',a.takeover_policy->>'deliveryChannel',
+      'autoSendEligible',coalesce(o.audit_meta->>'autoSendEligible'='true' AND o.audit_meta->>'policyVersion'=a.takeover_version::text,false),
+      'autoSendStatus',o.audit_meta->>'autoSendStatus',
+      'autoSendReason',o.audit_meta->>'autoSendReason','scheduledSendAt',o.scheduled_send_at,
+      'overdueMinutes',floor(extract(epoch FROM now()-o.scheduled_send_at)/60))
+    FROM bot_silent_outbox o JOIN wa_accounts a ON a.workspace_id=o.workspace_id AND a.id=o.account_id
+    JOIN chat_threads t ON t.workspace_id=o.workspace_id AND t.id=o.thread_id AND t.wa_account_id=a.id
+    WHERE o.workspace_id=$1 AND o.owner_member_id=$2 AND a.member_id=$2 AND a.status='active' AND ${direct}
+      AND o.status IN ('draft_ready','needs_review')
   UNION ALL
   SELECT 'decision',d.id::text,d.kind,d.version::text,d.bot_id,20,coalesce(left(d.payload->>'topic',100),left(d.reason,100)),
     left(d.reason,400),d.created_at,d.expires_at,jsonb_build_object('severity',d.payload->>'severity','version',d.version)
@@ -53,7 +76,7 @@ export async function inbox(c: PoolClient, a: Actor, params: URLSearchParams): P
       priority,title,summary,occurred AS "occurredAt",expires AS "expiresAt",read_at AS "readAt",
       coalesce(meta#>'{draftMeta,evidenceRefs}','[]') AS "evidenceRefs",meta || jsonb_build_object('notifiedAt',notified_at) AS meta,
       (count(*) OVER())::int AS total,(count(*) FILTER(WHERE priority=40) OVER())::int AS crm,
-      (count(*) FILTER(WHERE priority=30) OVER())::int AS prefill,(count(*) FILTER(WHERE priority=10) OVER())::int AS reply,
+      (count(*) FILTER(WHERE priority=30) OVER())::int AS prefill,(count(*) FILTER(WHERE priority IN (10,12)) OVER())::int AS reply,
       (count(*) FILTER(WHERE priority=20) OVER())::int AS decision
       FROM pending WHERE ($5::uuid IS NULL OR bot IS NULL OR bot=$5)
       ORDER BY priority,occurred DESC,source,id LIMIT $3 OFFSET $4`, [...ownerKey(a),limit,offset,botFilter]);
@@ -72,6 +95,13 @@ export async function markInbox(c: PoolClient, a: Actor, input: unknown) {
   const key = [...ownerKey(a),sourceKind,id,sourceVersion];
   const item = (await c.query(projection + " SELECT meta FROM pending WHERE source=$3 AND id=$4 AND version=$5",key)).rows[0];
   if (!item) conflict();
+  if (resolution && sourceKind === "silent_outbox") {
+    const result = await c.query(`UPDATE bot_silent_outbox SET status='cancelled',version=version+1,updated_at=now()
+      WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3 AND version=$4 AND status IN ('draft_ready','needs_review')`,
+      [...ownerKey(a),id,sourceVersion]);
+    if (!result.rowCount) conflict();
+    return {ok:true};
+  }
   if (resolution && sourceKind === "reply_reminder") {
     const result = await c.query(`UPDATE chat_reply_reminders r SET status='dismissed',draft_version=draft_version+1,updated_at=now(),
       draft_text='',draft_meta='{}',draft_lang='',draft_source='' FROM wa_accounts a WHERE r.workspace_id=$1 AND a.member_id=$2

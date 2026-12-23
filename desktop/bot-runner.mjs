@@ -127,7 +127,7 @@ export async function cleanBotRuns(root) {
   const runs = botDirectory(root, 'bot-runs');
   if (!active) {
     for (const name of readdirSync(runs)) {
-      if (/^(?:run|chat)-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(name)) {
+      if (/^(?:run|chat|suggest)-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(name)) {
         await rm(botPath(runs, name), { recursive: true, force: true, maxRetries: 3 });
       }
     }
@@ -181,6 +181,7 @@ export class CodexRunner {
     this.lastCodexAccountsCheckedAt = null;
     this.codexAccountsError = '';
     this.activeChat = null;
+    this.chatSuggestRuns = new Map();
     if (!this.account.secure) this.fail('blocked_shared_host');
     else if (this.account.invalid) this.failInvalidDevice();
   }
@@ -230,12 +231,14 @@ export class CodexRunner {
     this.attachments.clear();
     this.cancelRun();
     this.cancelBotChatTurn();
+    this.cancelChatSuggest();
     this.cancelCodexLogin();
   }
 
   revokeDevice() {
     this.cancelRun();
     this.cancelBotChatTurn();
+    this.cancelChatSuggest();
     this.cancelCodexLogin();
     this.providers.cancelLogin();
     this.providers.history.clear();
@@ -484,7 +487,7 @@ export class CodexRunner {
     const accountId = input.accountId ?? summary.activeAccountId;
     const row = summary.accounts.find(x => x.id === accountId);
     const api = row ? this.providers.isApi(row, input.model ?? summary.defaultModelId) : summary.kind === 'api';
-    const {capabilities} = this.capabilities({...input, accountId}, api, false);
+    const {capabilities} = this.capabilities({...input, accountId}, api, input.background === true);
     const unavailable = !row?.loggedIn || row.paused || Date.parse(row.cooldownUntil) > Date.now();
     const unbound = !this.account.serverDeviceId && !this.ensureDeviceBound;
     if (unavailable) capabilities.warnings.push('请先登录可用的提供商账号。');
@@ -493,7 +496,7 @@ export class CodexRunner {
       capabilities.coreMcpActive = false;
       capabilities.availableCoreTools = [];
     }
-    if (unavailable) capabilities.browserToolsActive = false;
+    if (unavailable) capabilities.browserToolsActive = capabilities.allowChatBrowserReply = false;
     return capabilities;
   }
 
@@ -622,6 +625,72 @@ export class CodexRunner {
     return { ok: true, cancelled };
   }
 
+  cancelChatSuggest(runId) {
+    if (runId !== undefined) {
+      const controller = this.chatSuggestRuns.get(runId);
+      if (!controller) return { ok: true, cancelled: false };
+      controller.abort();
+      this.chatSuggestRuns.delete(runId);
+      return { ok: true, cancelled: true };
+    }
+    const cancelled = this.chatSuggestRuns.size > 0;
+    for (const controller of this.chatSuggestRuns.values()) controller.abort();
+    this.chatSuggestRuns.clear();
+    return { ok: true, cancelled };
+  }
+
+  async runChatSuggest(input) {
+    if (this.disposed) throw new Error('窗口已关闭');
+    if (!input || typeof input !== 'object' || typeof input.systemPrompt !== 'string' || !input.userPayload) {
+      throw new Error('回复建议参数无效');
+    }
+    const runId = typeof input.runId === 'string' && input.runId.trim() ? input.runId.trim() : randomUUID();
+    const provider = input.provider ?? 'codex';
+    const controller = new AbortController();
+    const timeoutMs = Math.min(180_000, Math.max(20_000, Number(input.timeoutMs) || 90_000));
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const signal = AbortSignal.any([controller.signal, timeout]);
+    this.chatSuggestRuns.set(runId, controller);
+    try {
+      const result = await this.providers.runChatSuggest(input, signal);
+      return { ok: true, runId, ...result, error: '' };
+    } catch (error) {
+      const cancelled = controller.signal.aborted;
+      const message = cancelled ? '已取消生成' : timeout.aborted ? '模型生成超时，请重试或切换更快的模型'
+        : error instanceof ProviderError ? error.message : '回复建议生成失败，请检查模型和账号配置后重试';
+      return {
+        ok: false,
+        runId,
+        provider,
+        model: typeof input.model === 'string' ? input.model : '',
+        accountId: input.accountId ?? null,
+        cancelled,
+        error: message,
+      };
+    } finally {
+      if (this.chatSuggestRuns.get(runId) === controller) this.chatSuggestRuns.delete(runId);
+    }
+  }
+
+  async chatBrowserAccess(input, signal) {
+    if (!this.coreSession || input.browserAutomation === false ||
+      input.permissionMode !== 'full-access' || input.allowChatBrowserReply === false) return {};
+    const {session, origin} = this.coreSession;
+    try {
+      const res = await session.fetch(origin + '/api/bots/takeover?botId=' + encodeURIComponent(input.botId), {
+        credentials: 'include', redirect: 'error', cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+      });
+      if (res.ok) {
+        const {accounts, browserAutomation} = await res.json();
+        const replyAccounts = accounts.filter(a => a.takeoverBotId === input.botId && a.takeoverMode === 'auto_guarded'
+          && a.takeoverPolicy.deliveryChannel === 'browser_native' && a.browserAutoReady);
+        return {browserAutomation, replyAccounts: input.allowChatBrowserReply === true ? undefined : replyAccounts,
+          allowChatBrowserReply: browserAutomation && (input.allowChatBrowserReply === true || replyAccounts.length > 0)};
+      }
+    } catch { signal.throwIfAborted(); }
+    return {allowChatBrowserReply: input.allowChatBrowserReply === true};
+  }
+
   async startBotChatTurn(input) {
     const runId = randomUUID();
     const chatId = typeof input?.chatId === 'string' && input.chatId.trim() ? input.chatId.trim() : runId;
@@ -655,7 +724,8 @@ export class CodexRunner {
       this.send('botChatEvent', { generation: this.status.generation, ...state, kind, updatedAt: new Date().toISOString(), ...extra });
     };
     try {
-      const result = await this.providers.run({ ...input, chatId,
+      const browser = this.browser && input.botId ? await this.chatBrowserAccess(input, signal) : {};
+      const result = await this.providers.run({ ...input, ...browser, chatId,
         effort: input.effort ?? (state.provider === 'codex' ? this.account.effort : null) }, signal, emit, {receipts});
       signal.throwIfAborted();
       emit('completed', result);
