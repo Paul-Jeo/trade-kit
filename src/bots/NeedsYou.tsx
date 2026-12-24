@@ -168,7 +168,6 @@ export function NeedsYou({
     [reviewItems, silentHints, prefills, extraPrefillItems, replyDrafts, decisionViews],
   );
 
-  // When a desktop notification highlights a specific card, switch to 'all' and scroll it into view
   useEffect(() => {
     if (!highlightedItemKey) return;
     setFilter('all');
@@ -458,7 +457,6 @@ export function NeedsYou({
         </div>
       )}
 
-      {/* Category filter pills with tabular counts */}
       <div className="bots-ny-filters" role="tablist" aria-label="需要你分类筛选">
         {FILTER_TABS.map(tab => {
           const cnt = counts[tab.id];
@@ -502,7 +500,6 @@ export function NeedsYou({
         </div>
       ) : (
         <div className="bots-items-list">
-          {/* 1. 10-minute unanswered & silent-activation reply drafts (reply_reminder + silent_outbox) */}
           {showReply &&
             replyDrafts.map(draft => {
               const busy = Boolean(busyKeys[draft.key]);
@@ -718,7 +715,6 @@ export function NeedsYou({
               );
             })}
 
-          {/* 2. Bot Proposals (bot_decisions) */}
           {showDecision &&
             decisionViews.map(dec => {
               const busy = Boolean(busyKeys[dec.key]);
@@ -836,7 +832,6 @@ export function NeedsYou({
               );
             })}
 
-          {/* 3. Order Prefill Proposals */}
           {showPrefill &&
             prefills.map(proposal => {
               const cardKey = `order_prefill:${proposal.runId}`;
@@ -898,7 +893,6 @@ export function NeedsYou({
               );
             })}
 
-          {/* 4. CRM Review Suggestions & Profile Hints (existing functionality preserved) */}
           {showCrm &&
             reviewItems.map(item => {
               const hints = extractProfileHintEntries(item.profileHints);

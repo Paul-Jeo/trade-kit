@@ -48,7 +48,6 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       continue;
     }
 
-    // Fenced code block
     const fenceMatch = trimmed.match(/^```([\w.+#-]*)\s*$/);
     if (fenceMatch) {
       const lang = fenceMatch[1] || '';
@@ -63,14 +62,12 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       continue;
     }
 
-    // Horizontal rule
     if (/^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
       blocks.push({type: 'hr'});
       i++;
       continue;
     }
 
-    // ATX Heading
     const headingMatch = trimmed.match(/^(#{1,4})\s+(.+?)\s*#*$/);
     if (headingMatch) {
       blocks.push({
@@ -82,7 +79,6 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       continue;
     }
 
-    // Blockquote
     if (trimmed.startsWith('>')) {
       const quoteLines: string[] = [];
       while (i < lines.length && lines[i].trim().startsWith('>')) {
@@ -93,7 +89,6 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       continue;
     }
 
-    // GFM Table
     if (trimmed.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
       const headers = splitTableCells(trimmed);
       const rows: string[][] = [];
@@ -108,7 +103,6 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       continue;
     }
 
-    // Unordered list
     if (/^\s*[-*+]\s+/.test(line)) {
       const items: string[] = [];
       while (i < lines.length) {
@@ -128,7 +122,6 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       continue;
     }
 
-    // Ordered list
     const olFirst = line.match(/^\s*(\d+)\.\s+(.*)$/);
     if (olFirst) {
       const start = Math.max(1, Number(olFirst[1]) || 1);
@@ -151,7 +144,6 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       continue;
     }
 
-    // Paragraph (absorb until blank line or next structural marker)
     const paraLines: string[] = [line];
     i++;
     while (i < lines.length) {

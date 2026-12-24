@@ -98,6 +98,7 @@ import {
   triggerBotTask,
   type BotProfileUpdatePatch,
 } from '../shared/bots-client';
+import {ProviderBrandIcon} from '../shared/ProviderModelPicker';
 import {Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {
@@ -130,7 +131,6 @@ import {
   type BotSettingsDraftState,
   type NormalizedTakeoverPolicy,
 } from './bots-layout';
-import {ProviderBrandIcon} from './ProviderAccountsSettings';
 
 export const BOT_AVATAR_OPTIONS: readonly {key: BotAvatarKey; label: string}[] = [
   {key: 'robot', label: '助手'},
@@ -274,7 +274,6 @@ export function BotSettingsView({
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
-  // Document revision conflict & history
   const [docConflict, setDocConflict] = useState<DocConflictState | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -282,11 +281,9 @@ export function BotSettingsView({
   const [expandedHistoryRev, setExpandedHistoryRev] = useState<number | null>(null);
   const [tidyingNow, setTidyingNow] = useState(false);
 
-  // Bot home & effective capabilities (desktop)
   const [botHome, setBotHome] = useState<BotHomeInfo | null>(null);
   const [capabilities, setCapabilities] = useState<BotEffectiveCapabilities | null>(null);
 
-  // Core grants draft (V2 10-module contract with dirty-draft protection)
   const [coreGrantsState, setCoreGrantsState] = useState<BotSettingsDraftState<BotCoreGrantsV2>>(() =>
     createBotSettingsDraft(bot.id, normalizeBotCoreGrants(bot.coreGrants)),
   );
@@ -298,7 +295,6 @@ export function BotSettingsView({
     }));
   const [savingGrants, setSavingGrants] = useState(false);
 
-  // 10-minute takeover & browser automation accounts
   const [takeoverAccounts, setTakeoverAccounts] = useState<BotAccountTakeoverConfig[]>([]);
   const [takeoverLoading, setTakeoverLoading] = useState(false);
   const [savingTakeoverId, setSavingTakeoverId] = useState<string | null>(null);
@@ -309,7 +305,6 @@ export function BotSettingsView({
   const [togglingAutoSend, setTogglingAutoSend] = useState(false);
   const [generatingSilentKey, setGeneratingSilentKey] = useState<string | null>(null);
 
-  // Look Around, Tidy Up & Notifications drafts (with dirty-draft protection)
   const [lookAroundState, setLookAroundState] = useState<BotSettingsDraftState<BotLookAroundSetting>>(() =>
     createBotSettingsDraft(bot.id, normalizeLookAround(bot.lookAround)),
   );
@@ -339,7 +334,6 @@ export function BotSettingsView({
       draft: typeof updater === 'function' ? updater(prev.draft) : updater,
     }));
 
-  // CRM connectors subpage state
   const ownAccountIds = useMemo(
     () => new Set((me?.ownAccounts ?? []).map(acc => acc.id)),
     [me?.ownAccounts],
@@ -490,7 +484,6 @@ export function BotSettingsView({
     setAttachmentMode(me.policy.attachmentMode);
   }, [me?.policy.version, visibleApprovedIds.join(',')]);
 
-  // Sync & hydrate desktop Bot home mirror whenever visiting workspace/soul/memory (protects local drift)
   useEffect(() => {
     if (!desktopState.bridgePresent) return;
     if (page !== 'computer' && page !== 'soul' && page !== 'memory') return;
@@ -519,7 +512,6 @@ export function BotSettingsView({
     };
   }, [desktopState.bridgePresent, page, bot.id, bot.soul, bot.memory, bot.workspacePath, bot.docRevision]);
 
-  // Load live effective capabilities summary on workspace or permissions subpage
   useEffect(() => {
     if (!desktopState.bridgePresent) return;
     if (page !== 'computer' && page !== 'permissions') return;
@@ -555,14 +547,12 @@ export function BotSettingsView({
     allowChatBrowserReply,
   ]);
 
-  // Load skills list when opening skills subpage
   useEffect(() => {
     if (page === 'skills' && desktopState.bridgePresent) {
       void botDesktopClient.listBotSkills();
     }
   }, [page, desktopState.bridgePresent]);
 
-  // Load takeover accounts & desktop auto-send runtime status
   useEffect(() => {
     if (page !== 'auto-reply' && page !== 'connectors' && page !== 'permissions' && page !== 'computer' && page !== null) return;
     let cancelled = false;
@@ -588,7 +578,6 @@ export function BotSettingsView({
     };
   }, [page, bot.id, desktopState.bridgePresent]);
 
-  // Load memory revision history when expanded
   const loadDocHistory = useCallback(
     async (kind: BotDocKind) => {
       setHistoryLoading(true);
@@ -620,7 +609,6 @@ export function BotSettingsView({
     onExit?.();
   }, [page, onExit]);
 
-  // Escape navigates up one level inside Bot settings
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
@@ -1055,7 +1043,6 @@ export function BotSettingsView({
     void runUpdate({enabledSkillIds: [...set]}, checked ? '已启用技能' : '已停用技能');
   };
 
-  // CRM connectors save
   const hasStaleSelected = useMemo(
     () =>
       Boolean(me) &&
@@ -1134,7 +1121,6 @@ export function BotSettingsView({
     }
   };
 
-  // Top Orca-aligned Breadcrumb Header
   const breadcrumb = (
     <nav className="bots-settings-crumb" aria-label="Bot 设置路径">
       <button
@@ -1183,7 +1169,133 @@ export function BotSettingsView({
     </nav>
   );
 
-  // Reusable effective capabilities summary block
+  const renderRemoteDriftBanner = (onAdopt: () => void) => (
+    <div className="bots-drift-banner" role="status">
+      <span>配置已更新，保留你的草稿</span>
+      <button type="button" className="btn quiet" onClick={onAdopt}>
+        采用最新配置
+      </button>
+    </div>
+  );
+
+  const renderDocumentEditor = (kind: BotDocKind) => {
+    const isSoul = kind === 'soul';
+    const fileLabel = isSoul ? 'SOUL.md' : 'MEMORY.md';
+    const draft = isSoul ? soulDraft : memoryDraft;
+    const base = isSoul ? docDrafts.soulBase : docDrafts.memoryBase;
+    const hasDrift = isSoul ? botHome?.localDrift.soul : botHome?.localDrift.memory;
+
+    return (
+      <>
+        <div className="bots-doc-meta-bar">
+          <p className="bots-sub-help">
+            {isSoul
+              ? `定义 ${bot.name} 的角色定位、表达风格与工作原则。`
+              : '长期保存客户偏好、常用条款、交期与业务常识。'}
+          </p>
+          <span className="bot-meta-chip bot-tabular">v{bot.docRevision ?? 1}</span>
+        </div>
+
+        {hasDrift && (
+          <div className="bots-drift-banner" role="status">
+            <span>检测到本机 {fileLabel} 副本已被外部编辑器修改，尚未导入云端。</span>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void handleImportLocalDoc(kind)}
+            >
+              <DownloadSimple size={13} aria-hidden="true"/>
+              <span>从本机文件导入</span>
+            </button>
+          </div>
+        )}
+
+        {docConflict && docConflict.kind === kind && (
+          <div className="bots-conflict-box" role="alert">
+            <div className="bots-conflict-head">
+              <WarningCircle size={15} className="bot-icon-warn" aria-hidden="true"/>
+              <strong>版本冲突（服务端已更新至 v{docConflict.serverRevision}）</strong>
+            </div>
+            <p>{docConflict.message}</p>
+            <details className="bots-conflict-details">
+              <summary>查看服务端最新版本内容</summary>
+              <pre className="bots-conflict-pre">{docConflict.serverBody || '（空）'}</pre>
+            </details>
+            <div className="bots-conflict-actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  const adopted = adoptServerBotDocument(docDrafts, kind, docConflict.serverBody, docConflict.serverRevision);
+                  setDocDrafts(adopted);
+                  onBotReplaced?.({...bot, [kind]: docConflict.serverBody, docRevision: docConflict.serverRevision});
+                  setDocConflict(null);
+                }}
+              >
+                采用服务端版本
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={saving}
+                onClick={() =>
+                  void handleSaveDocument(kind, draft, {
+                    overrideRevision: docConflict.serverRevision,
+                    reason: '手动解决冲突并覆盖',
+                  })
+                }
+              >
+                用我的草稿覆盖保存
+              </button>
+            </div>
+          </div>
+        )}
+
+        {homeSyncNotice && (
+          <p className="bot-inline-alert" role="status">
+            <WarningCircle size={14} aria-hidden="true"/>
+            <span>{homeSyncNotice}</span>
+          </p>
+        )}
+
+        <textarea
+          className="bots-long-editor"
+          rows={isSoul ? 13 : 11}
+          value={draft}
+          disabled={saving}
+          onChange={e => (isSoul ? setSoulDraft(e.target.value) : setMemoryDraft(e.target.value))}
+          placeholder={
+            isSoul
+              ? '例如：你是我的外贸业务助理，负责润色英文报价邮件、核对产品规格与跟进客户…'
+              : '例如：默认贸易术语 FOB Qingdao、常规交期 15 天、主要币种 USD…'
+          }
+        />
+
+        <div className="bots-sub-actions">
+          {!isSoul && (
+            <button
+              type="button"
+              className="btn"
+              disabled={bot.paused || saving || tidyingNow}
+              onClick={() => void handleRunTidyNow()}
+            >
+              <Brain size={14} aria-hidden="true"/>
+              <span>{tidyingNow ? '整理中…' : '立即整理记忆'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn primary"
+            disabled={saving || draft === base}
+            onClick={() => void handleSaveDocument(kind, draft)}
+          >
+            {saving ? '保存中…' : `保存 ${fileLabel}`}
+          </button>
+        </div>
+      </>
+    );
+  };
+
   const renderCapabilitiesSummary = () => {
     const coreActive = capabilities?.coreMcpActive ?? savedCoreGrants.enabled;
     const browserActive =
@@ -1288,7 +1400,6 @@ export function BotSettingsView({
     );
   };
 
-  // Subpage rendering
   const renderSubpage = () => {
     switch (page) {
       case 'agent': {
@@ -1503,191 +1614,15 @@ export function BotSettingsView({
       case 'soul':
         return (
           <div className="bots-settings-subbody">
-            <div className="bots-doc-meta-bar">
-              <p className="bots-sub-help">编辑 SOUL.md：定义 {bot.name} 的角色定位、表达风格与工作原则。</p>
-              <span className="bot-meta-chip bot-tabular">版本 v{bot.docRevision ?? 1}</span>
-            </div>
-
-            {botHome?.localDrift.soul && (
-              <div className="bots-drift-banner" role="status">
-                <span>检测到本机 SOUL.md 副本已被外部编辑器修改，尚未导入云端。</span>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => void handleImportLocalDoc('soul')}
-                >
-                  <DownloadSimple size={13} aria-hidden="true"/>
-                  <span>从本机文件导入</span>
-                </button>
-              </div>
-            )}
-
-            {docConflict && docConflict.kind === 'soul' && (
-              <div className="bots-conflict-box" role="alert">
-                <div className="bots-conflict-head">
-                  <WarningCircle size={15} className="bot-icon-warn" aria-hidden="true"/>
-                  <strong>版本冲突（服务端已更新至 v{docConflict.serverRevision}）</strong>
-                </div>
-                <p>{docConflict.message}</p>
-                <details className="bots-conflict-details">
-                  <summary>查看服务端最新版本内容</summary>
-                  <pre className="bots-conflict-pre">{docConflict.serverBody || '（空）'}</pre>
-                </details>
-                <div className="bots-conflict-actions">
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => {
-                      const adopted = adoptServerBotDocument(docDrafts, 'soul', docConflict.serverBody, docConflict.serverRevision);
-                      setDocDrafts(adopted);
-                      onBotReplaced?.({...bot, soul: docConflict.serverBody, docRevision: docConflict.serverRevision});
-                      setDocConflict(null);
-                    }}
-                  >
-                    采用服务端版本
-                  </button>
-                  <button
-                    type="button"
-                    className="btn primary"
-                    disabled={saving}
-                    onClick={() =>
-                      void handleSaveDocument('soul', soulDraft, {
-                        overrideRevision: docConflict.serverRevision,
-                        reason: '手动解决冲突并覆盖',
-                      })
-                    }
-                  >
-                    用我的草稿覆盖保存
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {homeSyncNotice && (
-              <p className="bot-inline-alert" role="status">
-                <WarningCircle size={14} aria-hidden="true"/>
-                <span>{homeSyncNotice}</span>
-              </p>
-            )}
-            <textarea
-              className="bots-long-editor"
-              rows={13}
-              value={soulDraft}
-              disabled={saving}
-              onChange={e => setSoulDraft(e.target.value)}
-              placeholder="例如：你是我的外贸业务助理，负责润色英文报价邮件、核对产品规格与跟进客户…"
-            />
-            <div className="bots-sub-actions">
-              <button
-                type="button"
-                className="btn primary"
-                disabled={saving || soulDraft === docDrafts.soulBase}
-                onClick={() => void handleSaveDocument('soul', soulDraft)}
-              >
-                {saving ? '保存中…' : '保存 SOUL.md'}
-              </button>
-            </div>
+            {renderDocumentEditor('soul')}
           </div>
         );
 
       case 'memory':
         return (
           <div className="bots-settings-subbody">
-            <div className="bots-doc-meta-bar">
-              <p className="bots-sub-help">编辑 MEMORY.md：长期保存客户偏好、常用条款、交期与业务常识。</p>
-              <span className="bot-meta-chip bot-tabular">版本 v{bot.docRevision ?? 1}</span>
-            </div>
+            {renderDocumentEditor('memory')}
 
-            {botHome?.localDrift.memory && (
-              <div className="bots-drift-banner" role="status">
-                <span>检测到本机 MEMORY.md 副本已被外部编辑器修改，尚未导入云端。</span>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => void handleImportLocalDoc('memory')}
-                >
-                  <DownloadSimple size={13} aria-hidden="true"/>
-                  <span>从本机文件导入</span>
-                </button>
-              </div>
-            )}
-
-            {docConflict && docConflict.kind === 'memory' && (
-              <div className="bots-conflict-box" role="alert">
-                <div className="bots-conflict-head">
-                  <WarningCircle size={15} className="bot-icon-warn" aria-hidden="true"/>
-                  <strong>版本冲突（服务端已更新至 v{docConflict.serverRevision}）</strong>
-                </div>
-                <p>{docConflict.message}</p>
-                <details className="bots-conflict-details">
-                  <summary>查看服务端最新版本内容</summary>
-                  <pre className="bots-conflict-pre">{docConflict.serverBody || '（空）'}</pre>
-                </details>
-                <div className="bots-conflict-actions">
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => {
-                      const adopted = adoptServerBotDocument(docDrafts, 'memory', docConflict.serverBody, docConflict.serverRevision);
-                      setDocDrafts(adopted);
-                      onBotReplaced?.({...bot, memory: docConflict.serverBody, docRevision: docConflict.serverRevision});
-                      setDocConflict(null);
-                    }}
-                  >
-                    采用服务端版本
-                  </button>
-                  <button
-                    type="button"
-                    className="btn primary"
-                    disabled={saving}
-                    onClick={() =>
-                      void handleSaveDocument('memory', memoryDraft, {
-                        overrideRevision: docConflict.serverRevision,
-                        reason: '手动解决冲突并覆盖',
-                      })
-                    }
-                  >
-                    用我的草稿覆盖保存
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {homeSyncNotice && (
-              <p className="bot-inline-alert" role="status">
-                <WarningCircle size={14} aria-hidden="true"/>
-                <span>{homeSyncNotice}</span>
-              </p>
-            )}
-            <textarea
-              className="bots-long-editor"
-              rows={11}
-              value={memoryDraft}
-              disabled={saving}
-              onChange={e => setMemoryDraft(e.target.value)}
-              placeholder="例如：默认贸易术语 FOB Qingdao、常规交期 15 天、主要币种 USD…"
-            />
-            <div className="bots-sub-actions">
-              <button
-                type="button"
-                className="btn"
-                disabled={bot.paused || saving || tidyingNow}
-                onClick={() => void handleRunTidyNow()}
-              >
-                <Brain size={14} aria-hidden="true"/>
-                <span>{tidyingNow ? '整理中…' : '立即整理记忆'}</span>
-              </button>
-              <button
-                type="button"
-                className="btn primary"
-                disabled={saving || memoryDraft === docDrafts.memoryBase}
-                onClick={() => void handleSaveDocument('memory', memoryDraft)}
-              >
-                {saving ? '保存中…' : '保存 MEMORY.md'}
-              </button>
-            </div>
-
-            {/* Collapsible History & Restore */}
             <div className="bots-history-section">
               <button
                 type="button"
@@ -1788,20 +1723,10 @@ export function BotSettingsView({
       case 'look-around':
         return (
           <div className="bots-settings-subbody">
-            {lookAroundState.remoteUpdated && (
-              <div className="bots-drift-banner" role="status">
-                <span>配置已更新，保留你的草稿</span>
-                <button
-                  type="button"
-                  className="btn quiet"
-                  onClick={() =>
-                    setLookAroundState(createBotSettingsDraft(bot.id, normalizeLookAround(bot.lookAround)))
-                  }
-                >
-                  采用最新配置
-                </button>
-              </div>
-            )}
+            {lookAroundState.remoteUpdated &&
+              renderRemoteDriftBanner(() =>
+                setLookAroundState(createBotSettingsDraft(bot.id, normalizeLookAround(bot.lookAround))),
+              )}
             <div className="bot-inset-group">
               <div className="bot-inset-row">
                 <div className="bot-row-copy">
@@ -1926,20 +1851,10 @@ export function BotSettingsView({
       case 'tidy-up':
         return (
           <div className="bots-settings-subbody">
-            {tidyUpState.remoteUpdated && (
-              <div className="bots-drift-banner" role="status">
-                <span>配置已更新，保留你的草稿</span>
-                <button
-                  type="button"
-                  className="btn quiet"
-                  onClick={() =>
-                    setTidyUpState(createBotSettingsDraft(bot.id, normalizeTidyUp(bot.tidyUp)))
-                  }
-                >
-                  采用最新配置
-                </button>
-              </div>
-            )}
+            {tidyUpState.remoteUpdated &&
+              renderRemoteDriftBanner(() =>
+                setTidyUpState(createBotSettingsDraft(bot.id, normalizeTidyUp(bot.tidyUp))),
+              )}
             <div className="bot-inset-group">
               <div className="bot-inset-row">
                 <div className="bot-row-copy">
@@ -2029,20 +1944,10 @@ export function BotSettingsView({
       case 'notifications':
         return (
           <div className="bots-settings-subbody">
-            {notifState.remoteUpdated && (
-              <div className="bots-drift-banner" role="status">
-                <span>配置已更新，保留你的草稿</span>
-                <button
-                  type="button"
-                  className="btn quiet"
-                  onClick={() =>
-                    setNotifState(createBotSettingsDraft(bot.id, normalizeNotifications(bot.notifications)))
-                  }
-                >
-                  采用最新配置
-                </button>
-              </div>
-            )}
+            {notifState.remoteUpdated &&
+              renderRemoteDriftBanner(() =>
+                setNotifState(createBotSettingsDraft(bot.id, normalizeNotifications(bot.notifications))),
+              )}
             <div className="bot-inset-group">
               <div className="bot-inset-row">
                 <div className="bot-row-copy">
@@ -2223,7 +2128,7 @@ export function BotSettingsView({
                               </span>
                             </div>
                           </div>
-                          <div className="bot-segmented" role="radiogroup" aria-label={`${acc.label || acc.displayPhone} 回复方式`}>
+                          <div className="bot-segmented is-full" role="radiogroup" aria-label={`${acc.label || acc.displayPhone} 回复方式`}>
                             {([
                               {value: 'off', label: '关闭'},
                               {value: 'draft', label: '仅草稿'},
@@ -2720,7 +2625,6 @@ export function BotSettingsView({
       case 'connectors':
         return (
           <div className="bots-settings-subbody">
-            {/* Section 1: Chat Accounts (Primary action users actually come here for) */}
             {me && (
               <>
                 <div className="bots-settings-section-title">聊天账号</div>
@@ -2774,7 +2678,6 @@ export function BotSettingsView({
               </>
             )}
 
-            {/* Section 2: Built-in Capabilities & Daily CRM Schedule */}
             <div className="bots-settings-section-title">工作区能力</div>
             <div className="bot-inset-group">
               <div className="bot-inset-row">
@@ -2910,7 +2813,6 @@ export function BotSettingsView({
               </div>
             )}
 
-            {/* Section 3: Advanced Workspace Data Permissions (Full Access by default, collapsed) */}
             <div className="bot-inset-group">
               <details className="bots-disclosure">
                 <summary className="bots-disclosure-summary">
@@ -2934,20 +2836,10 @@ export function BotSettingsView({
                     </div>
                   )}
 
-                  {coreGrantsState.remoteUpdated && (
-                    <div className="bots-drift-banner" role="status">
-                      <span>配置已更新，保留你的草稿</span>
-                      <button
-                        type="button"
-                        className="btn quiet"
-                        onClick={() =>
-                          setCoreGrantsState(createBotSettingsDraft(bot.id, normalizeBotCoreGrants(bot.coreGrants)))
-                        }
-                      >
-                        采用最新配置
-                      </button>
-                    </div>
-                  )}
+                  {coreGrantsState.remoteUpdated &&
+                    renderRemoteDriftBanner(() =>
+                      setCoreGrantsState(createBotSettingsDraft(bot.id, normalizeBotCoreGrants(bot.coreGrants))),
+                    )}
 
                   {legacyGrantsRecord && (
                     <p className="bot-inline-alert" role="status">
@@ -2972,7 +2864,7 @@ export function BotSettingsView({
 
                   {coreGrantsDraft.enabled && (
                     <>
-                      <div className="bot-segmented" role="radiogroup" aria-label="写入方式">
+                      <div className="bot-segmented is-full" role="radiogroup" aria-label="写入方式">
                         {([
                           {value: 'direct', label: '直接编辑写入'},
                           {value: 'propose', label: '提案审批模式'},
@@ -3193,7 +3085,6 @@ export function BotSettingsView({
       case 'tools':
         return (
           <div className="bots-settings-subbody">
-            {/* Built-in vela-core summary */}
             <div className="bots-settings-section-title">内置外贸中台</div>
             <div className="bot-inset-group">
               <div className="bot-inset-row">
@@ -3266,7 +3157,6 @@ export function BotSettingsView({
         const skillsBusy = desktopState.busyAction === 'skills';
         return (
           <div className="bots-settings-subbody">
-            {/* Preserved built-in business capabilities */}
             <div className="bots-settings-section-title">内置业务能力</div>
             <div className="bot-inset-group">
               <div className="bot-inset-row">
@@ -3307,7 +3197,6 @@ export function BotSettingsView({
               </div>
             </div>
 
-            {/* Builtin & Host Skills Toolbar */}
             <div className="bots-skills-bar">
               <div className="bots-settings-section-title">内置外贸技能</div>
               {desktopState.bridgePresent && (
@@ -3430,7 +3319,6 @@ export function BotSettingsView({
     }
   };
 
-  // Root view summary counts
   const connectorCount = visibleApprovedIds.length;
   const activeSkillCount =
     (bot.capabilities.crmSync ? 1 : 0) +
@@ -3447,7 +3335,6 @@ export function BotSettingsView({
           renderSubpage()
         ) : (
           <div className="bots-settings-pane">
-            {/* Identity Card: clickable avatar + inline-editable Bot name */}
             <div className="bots-identity-card">
               <div className="bots-identity-row">
                 <button
@@ -3522,7 +3409,6 @@ export function BotSettingsView({
               )}
             </div>
 
-            {/* Legacy restricted Bot upgrade prompt (hidden once full-access is active) */}
             {!alreadyFullAccess && (
               <div className="bot-inset-group">
                 <div className="bot-inset-row bots-full-access-bar">
@@ -3542,7 +3428,6 @@ export function BotSettingsView({
               </div>
             )}
 
-            {/* Group 1 · 智能体 (Agent) */}
             <div className="bots-settings-section-title">智能体</div>
             <div className="bot-inset-group">
               <button
@@ -3613,7 +3498,6 @@ export function BotSettingsView({
               </div>
             </div>
 
-            {/* Group 2 · 灵魂与记忆 (Soul and memory) */}
             <div className="bots-settings-section-title">灵魂与记忆</div>
             <div className="bot-inset-group">
               <button
@@ -3647,7 +3531,6 @@ export function BotSettingsView({
               </button>
             </div>
 
-            {/* Group 3 · 自动化 (Automations & Notifications) */}
             <div className="bots-settings-section-title">自动化</div>
             <div className="bot-inset-group">
               <button
@@ -3725,7 +3608,6 @@ export function BotSettingsView({
               </button>
             </div>
 
-            {/* Group 4 · 访问 (Access) */}
             <div className="bots-settings-section-title">访问</div>
             <div className="bot-inset-group">
               <button
@@ -3778,7 +3660,6 @@ export function BotSettingsView({
               </button>
             </div>
 
-            {/* Bottom Delete Bot action */}
             <div className="bots-danger-zone">
               <button
                 type="button"

@@ -13,7 +13,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import {Link, useSearchParams} from 'react-router-dom';
+import {useSearchParams} from 'react-router-dom';
 import {
   ArrowBendUpLeft,
   ArrowCounterClockwise,
@@ -42,7 +42,6 @@ import {
   Stop,
   Trash,
   UploadSimple,
-  UserSwitch,
   WarningCircle,
   Wrench,
   X,
@@ -69,7 +68,6 @@ import {
   type BotSilentFollowupsResponse,
 } from '../bot-types';
 import {
-  BOT_PROVIDER_IDS,
   type BotAutoSendRuntimeStatus,
   type BotChatAttachmentInput,
   type BotChatTurnEvent,
@@ -79,8 +77,6 @@ import {
 } from '../bot-desktop-bridge';
 import {formatVelaToolLabel} from '../bot-tools';
 import {
-  DEFAULT_PROVIDER_MODELS,
-  EFFORT_ZH_LABELS,
   PERMISSION_MODE_META,
   PROVIDER_META,
   estimateChatContextUsage,
@@ -130,6 +126,8 @@ import {
 } from '../shared/bots-client';
 import type {CrmClientActionRequest, CrmSnapshot} from '../shared/crm-client';
 import {useCrmStore} from '../shared/crm-store';
+import {ProviderAccountBadge, ProviderModelPicker} from '../shared/ProviderModelPicker';
+import {createSerialQueue, resolveQueuedBotModelPatch} from '../shared/provider-model-picker-state';
 import {useRegisterShellRightPanel} from '../shared/shell-chrome';
 import {useStore} from '../shared/store-context';
 import {Modal} from '../shared/ui';
@@ -161,7 +159,6 @@ import {
 import {NeedsYou} from './NeedsYou';
 import {crmReviewCardKey, mergeInboxPages} from './needs-you-helpers';
 import {formatPrefillRemainingTtl, resolveExistingPrefillOrderId} from './order-prefill-builder';
-import {ProviderBrandIcon} from './ProviderAccountsSettings';
 
 const RING_SIZE = 16;
 const RING_STROKE = 2;
@@ -497,9 +494,9 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
   const [rightPaneWidth, setRightPaneWidth] = useState<number>(() => {
     try {
       const saved = Number(window.localStorage.getItem('vela-bots-right-width-v1'));
-      if (Number.isFinite(saved) && saved >= 248 && saved <= 420) return saved;
+      if (Number.isFinite(saved) && saved >= 280 && saved <= 420) return saved;
     } catch {}
-    return 288;
+    return 312;
   });
   const [resizingSide, setResizingSide] = useState<'left' | 'right' | null>(null);
   const [cancellingRunId, setCancellingRunId] = useState<string | null>(null);
@@ -541,7 +538,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         const next = Math.max(180, Math.min(340, Math.round(startWidth + (moveEvent.clientX - startX))));
         setLeftPaneWidth(next);
       } else {
-        const next = Math.max(248, Math.min(420, Math.round(startWidth + (startX - moveEvent.clientX))));
+        const next = Math.max(280, Math.min(420, Math.round(startWidth + (startX - moveEvent.clientX))));
         setRightPaneWidth(next);
       }
     };
@@ -563,7 +560,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     window.addEventListener('pointercancel', onUp);
   };
 
-  // Workspace bots, chats & automations
   const [bots, setBots] = useState<BotProfile[]>(cached?.bots ?? []);
   const [chats, setChats] = useState<BotChatThread[]>(cached?.chats ?? []);
   const [automations, setAutomations] = useState<BotAutomation[]>(cached?.automations ?? []);
@@ -572,7 +568,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
   const [messagesByChat, setMessagesByChat] = useState<Record<string, BotChatMessage[]>>(cached?.messagesByChat ?? {});
   const [loadingMessages, setLoadingMessages] = useState(false);
 
-  // Business items (shown in right pane unified "需要你" inbox)
   const [me, setMe] = useState<BotMeResponse | null>(cached?.me ?? null);
   const [review, setReview] = useState<BotReviewResponse | null>(cached?.review ?? null);
   const [prefills, setPrefills] = useState<BotOrderPrefillProposal[]>(cached?.prefills ?? []);
@@ -592,19 +587,16 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
   const [deciding, setDeciding] = useState(false);
   const handledRef = useRef(handled);
 
-  // Loading & error states
   const [loading, setLoading] = useState(!cached);
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
 
-  // Left pane search & inline rename
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [renamingBotId, setRenamingBotId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [rightMenuOpen, setRightMenuOpen] = useState(false);
 
-  // Chat composer, attachments, popovers & streaming turn state
   const [draft, setDraft] = useState('');
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -654,18 +646,13 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     };
   }, []);
 
-  // Composer popovers: permission, model+thinking, footer account switcher
-  const [openPopover, setOpenPopover] = useState<null | 'permission' | 'model' | 'account'>(null);
-  const [modelPopoverProvider, setModelPopoverProvider] = useState<BotProviderId>('codex');
-  const [modelSearch, setModelSearch] = useState('');
+  const [permPopoverOpen, setPermPopoverOpen] = useState(false);
 
-  // Automation running state, row overflow menu, result card disclosure & run detail modal
   const [localRunningAutoIds, setLocalRunningAutoIds] = useState<Record<string, boolean>>({});
   const [autoMenuId, setAutoMenuId] = useState<string | null>(null);
   const [expandedResultIds, setExpandedResultIds] = useState<Record<string, boolean>>({});
   const [inspectingResult, setInspectingResult] = useState<BotAutomationResultNote | null>(null);
 
-  // Modals: New Bot & Automation editor
   const [newBotOpen, setNewBotOpen] = useState(false);
   const [newBotName, setNewBotName] = useState('');
   const [newBotDesc, setNewBotDesc] = useState('');
@@ -702,7 +689,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
   const desktopReady = surfaceMode === 'desktop_ready';
   const providerSummaries = desktopState.providerAccounts.providers;
 
-  // Measure workspace width for responsive 3-pane / 2-pane / single-column
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -731,13 +717,12 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     return () => clearInterval(timer);
   }, []);
 
-  // Close popovers and dropdown menus on outside click / Escape
   useEffect(() => {
-    if (!openPopover && !rightMenuOpen && !autoMenuId) return;
+    if (!permPopoverOpen && !rightMenuOpen && !autoMenuId) return;
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
-      if (openPopover && !target?.closest('[data-composer-popover-anchor]')) {
-        setOpenPopover(null);
+      if (permPopoverOpen && !target?.closest('[data-composer-popover-anchor]')) {
+        setPermPopoverOpen(false);
       }
       if (rightMenuOpen && !target?.closest('[data-right-menu-anchor]')) {
         setRightMenuOpen(false);
@@ -748,7 +733,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setOpenPopover(null);
+        setPermPopoverOpen(false);
         setRightMenuOpen(false);
         setAutoMenuId(null);
       }
@@ -759,7 +744,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [openPopover, rightMenuOpen, autoMenuId]);
+  }, [permPopoverOpen, rightMenuOpen, autoMenuId]);
 
   const closeDrawer = useCallback((restoreFocus = true) => {
     setDrawer(prev => {
@@ -913,7 +898,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     return () => window.removeEventListener(BOTS_INVALIDATE_EVENT, onInvalidate);
   }, [loadWorkspace]);
 
-  // Subscribe to live multi-provider chat turn status & tool call events (scoped by chatId / runId / generation)
   useEffect(() => {
     return botDesktopClient.subscribeBotChatEvents(event => {
       const active = activeTurnRef.current;
@@ -953,7 +937,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     });
   }, []);
 
-  // Consume cross-route desktop notification query params (?bot=...&item=...)
   const notifBotParam = searchParams.get('bot')?.trim() || null;
   const notifItemParam = searchParams.get('item')?.trim() || null;
   useEffect(() => {
@@ -969,7 +952,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     setSearchParams(next, {replace: true});
   }, [notifBotParam, notifItemParam, layoutMode, loadWorkspace, searchParams, setSearchParams]);
 
-  // Reload bot-scoped Needs You inbox/decisions whenever the user switches to a different Bot
   const lastFetchedBotIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (!activeBotId || lastFetchedBotIdRef.current === activeBotId) return;
@@ -977,7 +959,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     void loadWorkspace(undefined, true, activeBotId);
   }, [activeBotId, loadWorkspace]);
 
-  // Desktop notification click -> switch to target Bot and highlight target Needs You card
   useEffect(() => {
     return botDesktopClient.onBotNotificationClick(payload => {
       if (payload.botId) {
@@ -1005,7 +986,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     [bots, activeBotId],
   );
 
-  // Keep desktop Bot home mirror hydrated on initial open, bot switch, and server docRevision updates (drift-safe)
   const lastSyncedDocRef = useRef<string>('');
   useEffect(() => {
     if (!desktopState.bridgePresent || !activeBot) return;
@@ -1026,7 +1006,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     [chats, activeBot],
   );
 
-  // Ensure activeChatId always belongs to activeBot
   useEffect(() => {
     if (!activeBot) {
       setActiveChatId(null);
@@ -1057,7 +1036,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     }
   }, []);
 
-  // Load messages when switching chat threads
   useEffect(() => {
     if (!activeChat) return;
     const chatId = activeChat.id;
@@ -1076,7 +1054,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     messagesEndRef.current?.scrollIntoView({behavior: 'smooth', block: 'end'});
   }, [activeMessages.length, runningChatId]);
 
-  // Active provider, model capability & effort/thinking resolution
   const activeAgent: BotProviderId = activeBot?.agent || 'codex';
   const activeProviderSummary = useMemo(
     () => providerSummaries.find(p => p.id === activeAgent) ?? null,
@@ -1127,7 +1104,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     return null;
   }, [activeProviderSummary, activeAgent, desktopState.codexAccounts.accounts]);
 
-  // Automations with live running detection + Orca ranking (failed → running → scheduled → manual → paused)
   const schedulerRunningCrm =
     me?.activeRun?.state === 'leased' ||
     me?.activeRun?.state === 'waiting_device' ||
@@ -1156,7 +1132,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     [activeBotAutomations],
   );
 
-  // Light 2.5s polling while any automation or CRM run is active; refreshes Home Chat on completion
   const wasPollingRef = useRef(false);
   const anyAutoRunning = Boolean(runningAutomation || schedulerRunningCrm);
   useEffect(() => {
@@ -1183,7 +1158,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     return undefined;
   }, [anyAutoRunning, loadWorkspace, reloadChatMessages, activeHomeChat?.id, desktopState.bridgePresent]);
 
-  // Clear local CRM running flag once server reports run finished
   useEffect(() => {
     if (!schedulerRunningCrm) {
       setLocalRunningAutoIds(prev => {
@@ -1200,7 +1174,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     }
   }, [schedulerRunningCrm, automations]);
 
-  // Unread automation results in current chat (for preamble & context ring)
   const unreadAutomationMessages = useMemo(
     () =>
       activeMessages.filter(
@@ -1231,7 +1204,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     [unreadAutomationMessages],
   );
 
-  // Live Context Usage Ring computation
   const contextUsage = useMemo(() => {
     const attachmentsText = pendingAttachments
       .map(a => a.textExcerpt || `[附件: ${a.name}]`)
@@ -1268,7 +1240,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     );
   }, [bots, chats, searchQuery]);
 
-  // Pending business items for Bots with CRM / Order Prefill enabled
   const activePendingPrefills = useMemo(() => {
     if (!activeBot?.capabilities.orderPrefill) return [];
     return prefills.filter(p => {
@@ -1352,8 +1323,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     }
   }, [activeBot, generatingSilentDrafts, loadWorkspace, notify]);
 
-  // ===== Actions =====
-
   const startRenameBot = (bot: BotProfile) => {
     setRenamingBotId(bot.id);
     setRenameDraft(bot.name);
@@ -1404,10 +1373,40 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     }
   };
 
-  const handleUpdateActiveBot = async (patch: BotProfileUpdatePatch) => {
-    if (!activeBot) return;
-    const updated = await updateBotProfile(activeBot.id, patch);
-    setBots(prev => prev.map(b => (b.id === updated.id ? updated : b)));
+  const enqueueBotUpdateRef = useRef(createSerialQueue());
+  const queuedBotSnapshotRef = useRef<Map<string, BotProfile>>(new Map());
+  const queuedBotPendingRef = useRef<Map<string, number>>(new Map());
+  const providerSummariesRef = useRef(providerSummaries);
+  providerSummariesRef.current = providerSummaries;
+
+  const handleUpdateActiveBot = (
+    patchOrBuilder: BotProfileUpdatePatch | ((latestBot: BotProfile) => BotProfileUpdatePatch | null),
+  ): Promise<void> => {
+    if (!activeBot) return Promise.resolve();
+    const targetBotId = activeBot.id;
+    queuedBotPendingRef.current.set(targetBotId, (queuedBotPendingRef.current.get(targetBotId) ?? 0) + 1);
+    return enqueueBotUpdateRef.current(async () => {
+      try {
+        const latestBot =
+          queuedBotSnapshotRef.current.get(targetBotId) ??
+          botsRef.current.find(b => b.id === targetBotId);
+        if (!latestBot) return;
+        const patch = typeof patchOrBuilder === 'function' ? patchOrBuilder(latestBot) : patchOrBuilder;
+        if (!patch) return;
+        const updated = await updateBotProfile(targetBotId, patch);
+        queuedBotSnapshotRef.current.set(updated.id, updated);
+        botsRef.current = botsRef.current.map(b => (b.id === updated.id ? updated : b));
+        setBots(prev => prev.map(b => (b.id === updated.id ? updated : b)));
+      } finally {
+        const remaining = (queuedBotPendingRef.current.get(targetBotId) ?? 1) - 1;
+        if (remaining <= 0) {
+          queuedBotPendingRef.current.delete(targetBotId);
+          queuedBotSnapshotRef.current.delete(targetBotId);
+        } else {
+          queuedBotPendingRef.current.set(targetBotId, remaining);
+        }
+      }
+    });
   };
 
   const handleDeleteActiveBot = async () => {
@@ -1652,7 +1651,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
       const contentToSave =
         trimmed || `（已发送 ${attachments.length} 份附件：${attachments.map(a => a.name).join('、')}）`;
 
-      // Collect unread automation results in this chat BEFORE sending
       const chatMsgs = options?.overrideMessages ?? (messagesByChatRef.current[chat.id] ?? []);
       const unreadMsgs = chatMsgs.filter(
         m =>
@@ -1666,7 +1664,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         formatShanghaiClockTime,
       );
 
-      // 1. Persist user message immediately (unless regenerating an existing persisted user turn)
       let currentChat = chat;
       let userMsgId = '';
       if (!options?.skipPersistUser) {
@@ -1707,7 +1704,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         }
       }
 
-      // Mark unread automation results as read with this user message (optimistic + server persist)
       if (unreadMsgs.length > 0 && userMsgId) {
         const unreadIds = unreadMsgs.map(m => m.id);
         const unreadSet = new Set(unreadIds);
@@ -1722,7 +1718,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         void markBotAutomationResultsRead(chat.id, unreadIds, userMsgId).catch(() => {});
       }
 
-      // 2. Check desktop bridge availability
       if (!desktopState.bridgePresent || !desktopState.botChatSupported) {
         const fallbackText = '当前在浏览器打开，无法直接调用本机模型。请在电脑桌面端打开此会话继续。';
         const savedNotice = await appendBotChatMessage(chat.id, {
@@ -1740,7 +1735,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         return;
       }
 
-      // 3. Execute multi-provider chat turn on desktop
       const provider: BotProviderId = bot.agent || 'codex';
       const provSummary = providerSummaries.find(p => p.id === provider);
       const provActiveAcc =
@@ -1799,7 +1793,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         setReportedTokensByChat(prev => ({...prev, [chat.id]: result.usage!.inputTokens}));
       }
 
-      // Insert gentle system notice if automatic account switch happened
       if (result.switchedAccountNotice) {
         const noticeMsg = await appendBotChatMessage(chat.id, {
           role: 'system',
@@ -1815,7 +1808,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         void botDesktopClient.getProviderAccounts();
       }
 
-      // Busy response: preserve message, notify user without polluting chat history with error bubble
       if (!result.ok && result.code === 'busy') {
         hitBusy = true;
         restoreComposerDraft();
@@ -1823,7 +1815,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         return;
       }
 
-      // Cancelled response: recognize as cancelled without writing an error bubble into model history
       if (!result.ok && (result.code === 'cancelled' || /已取消|已停止/.test(result.error || ''))) {
         notify({text: '已停止当前生成', kind: 'info'});
         return;
@@ -2052,24 +2043,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     void botDesktopClient.cancelBotChatTurn(runningRunId ?? undefined);
   };
 
-  const handleSelectModelFromPopover = (providerId: BotProviderId, modelId: string) => {
-    if (!activeBot) return;
-    const summary = providerSummaries.find(p => p.id === providerId);
-    const targetCap = findProviderModel(providerId, modelId, summary?.models);
-    const nextEffort = resolveSwitchedEffort(activeBot.effort ?? activeBot.reasoningEffort, targetCap);
-    const nextThinking =
-      targetCap.thinkingMode === 'boolean'
-        ? (activeBot.thinkingEnabled ?? targetCap.defaultThinkingEnabled ?? true)
-        : undefined;
-    void handleUpdateActiveBot({
-      agent: providerId,
-      model: targetCap.id,
-      effort: nextEffort,
-      ...(nextThinking !== undefined ? {thinkingEnabled: nextThinking} : {}),
-    });
-  };
-
-  // Automation modal & actions
   const isCustomPromptAuto = !editingAuto || editingAuto.kind === 'custom_prompt';
 
   const openNewAutomationModal = () => {
@@ -2544,32 +2517,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     setMe(prev => (prev ? {...prev, policy} : prev));
   };
 
-  // Model selector popover models list
-  const popoverProviderSummary = useMemo(
-    () => providerSummaries.find(p => p.id === modelPopoverProvider) ?? null,
-    [providerSummaries, modelPopoverProvider],
-  );
-  const popoverModels = useMemo(() => {
-    const base = popoverProviderSummary?.models?.length
-      ? popoverProviderSummary.models
-      : DEFAULT_PROVIDER_MODELS[modelPopoverProvider];
-    const q = modelSearch.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter(m => m.label.toLowerCase().includes(q) || m.id.toLowerCase().includes(q));
-  }, [popoverProviderSummary, modelPopoverProvider, modelSearch]);
-
-  // Composer model pill label
-  const modelPillLabel = useMemo(() => {
-    if (activeModelCap.thinkingMode === 'effort' && activeEffort) {
-      return `${activeModelCap.label} ${EFFORT_ZH_LABELS[activeEffort]}`;
-    }
-    if (activeModelCap.thinkingMode === 'boolean' && activeThinkingEnabled) {
-      return `${activeModelCap.label} 深度思考`;
-    }
-    return activeModelCap.label;
-  }, [activeModelCap, activeEffort, activeThinkingEnabled]);
-
-  // ===== Render Left Pane =====
   const leftPaneContent = (
     <div className="bots-orca-left">
       <div className="bots-orca-left-head">
@@ -2789,7 +2736,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     }
   };
 
-  // ===== Render Right Pane =====
   const rightPaneContent = activeBot ? (
     <div className="bots-orca-right">
       {rightTab === 'settings' ? (
@@ -2837,7 +2783,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
 
           <div className="bots-orca-right-body">
             <div className="bots-orca-home">
-              {/* Bot identity header with live running automation status subtitle */}
               <div className="bots-orca-profile-head">
                 <span className="bots-orca-avatar is-lg" aria-hidden="true">
                   <BotAvatarIcon avatar={activeBot.avatar} size={22}/>
@@ -2881,15 +2826,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                   </p>
                 </div>
                 <div className="bots-orca-profile-actions">
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    aria-label="Bot 设置"
-                    title="Bot 设置"
-                    onClick={() => setRightTab('settings')}
-                  >
-                    <GearSix size={15} aria-hidden="true"/>
-                  </button>
                   <div className="bots-menu-anchor" data-right-menu-anchor="">
                     <button
                       type="button"
@@ -2938,7 +2874,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                 </div>
               </div>
 
-              {/* Section 1: Unified Needs You Decision Inbox */}
               <NeedsYou
                 sectionRef={itemsSectionRef}
                 botId={activeBot.id}
@@ -2982,7 +2917,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                 onNotify={notify}
               />
 
-              {/* Section 2: Automations (Orca BotPanelRow style with live spinner & hover actions) */}
               <section className="bots-home-section">
                 <div className="bots-home-section-head">
                   <h3>自动化</h3>
@@ -3154,7 +3088,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     </div>
   );
 
-  // ===== Main 3-Pane Render =====
   return (
     <div
       ref={containerRef}
@@ -3167,7 +3100,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         } as CSSProperties
       }
     >
-      {/* Left Pane */}
       {layoutMode !== 'single-column' && (
         <>
           <aside className="bots-pane bots-pane-left" aria-label="Bots 列表">
@@ -3190,7 +3122,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         </>
       )}
 
-      {/* Center Pane: Orca-style Bot Chat Window */}
       <section className="bots-pane bots-pane-center" aria-label="Bot 对话" {...dropHandlers}>
         {dragging && activeChat && (
           <div className="bots-drop-overlay" role="status">
@@ -3198,7 +3129,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
             <span>松开即可添加到对话，支持图片与文档（最多 6 个）</span>
           </div>
         )}
-        {/* Top Thread Tabs Bar */}
         <header className="bots-chat-topbar">
           <div className="bots-chat-tabs-row">
             {layoutMode === 'single-column' && (
@@ -3327,7 +3257,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
           </div>
         )}
 
-        {/* Chat Stream / Orca Empty State */}
         <div className="bots-chat-scroll">
           {loading ? (
             <WorkspaceSkeleton/>
@@ -3356,7 +3285,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
           ) : (
             <div className="bots-messages">
               {activeMessages.map(msg => {
-                // Orca NativeChatAutomationResultRow collapsible card
                 if (msg.role === 'automation_result' && msg.automationResult) {
                   const note = msg.automationResult;
                   const isRunning = note.outcome === 'running';
@@ -3500,7 +3428,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                   );
                 }
 
-                // Subtle inline system notice (e.g. automatic account switch)
                 if (msg.role === 'system') {
                   return (
                     <div key={msg.id} className="bots-system-notice" role="status">
@@ -3662,7 +3589,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
           )}
         </div>
 
-        {/* Bottom Orca-style Rounded Composer */}
         {activeBot && activeChat && (
           <div className="bots-composer-area">
             <input
@@ -3673,7 +3599,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
               onChange={e => void handleFileInputChange(e)}
             />
 
-            {/* Orca-style Queued Follow-Up Strip */}
             {activeChatQueuedTurns.length > 0 && (
               <div className="bots-queue-strip" role="region" aria-label="待发送队列">
                 <div className="bots-queue-head">
@@ -3722,7 +3647,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
             )}
 
             <div className="bots-composer-box" {...dropHandlers}>
-              {/* Quote reply or Edit-rewind context bar */}
               {editingMsg && (
                 <div className="bots-composer-context is-rewind" role="status">
                   <span className="bots-composer-context-lead">
@@ -3761,7 +3685,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                 </div>
               )}
 
-              {/* Pending attachment chips bar */}
               {pendingAttachments.length > 0 && (
                 <div className="bots-composer-attachments" aria-label="待发送附件">
                   {pendingAttachments.map((att, idx) => (
@@ -3807,10 +3730,8 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                 aria-label={`向 ${activeBot.name} 发送消息`}
               />
 
-              {/* Orca Composer Bottom Controls Row */}
               <div className="bots-composer-bar">
                 <div className="bots-composer-left">
-                  {/* + Attach button */}
                   <button
                     type="button"
                     className="bots-composer-icon-btn"
@@ -3822,22 +3743,19 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                     <Plus size={15} aria-hidden="true"/>
                   </button>
 
-                  {/* Shield Permission Mode Picker */}
                   <div className="bots-popover-anchor" data-composer-popover-anchor="">
                     <button
                       type="button"
-                      className={`bots-composer-icon-btn${activePermissionMode === 'full-access' ? ' is-warn' : ''}${openPopover === 'permission' ? ' is-active' : ''}`}
+                      className={`bots-composer-icon-btn${activePermissionMode === 'full-access' ? ' is-warn' : ''}${permPopoverOpen ? ' is-active' : ''}`}
                       title={`权限模式：${activePermissionMeta.label}`}
                       aria-label={`权限模式：${activePermissionMeta.label}`}
-                      aria-expanded={openPopover === 'permission'}
-                      onClick={() =>
-                        setOpenPopover(prev => (prev === 'permission' ? null : 'permission'))
-                      }
+                      aria-expanded={permPopoverOpen}
+                      onClick={() => setPermPopoverOpen(prev => !prev)}
                     >
                       <PermissionModeIcon mode={activePermissionMode} size={15}/>
                     </button>
 
-                    {openPopover === 'permission' && (
+                    {permPopoverOpen && (
                       <div
                         className="bots-composer-popover bots-perm-popover"
                         role="radiogroup"
@@ -3853,7 +3771,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                               aria-checked={selected}
                               className={`bots-popover-radio${selected ? ' is-active' : ''}${item.value === 'full-access' ? ' is-warn' : ''}`}
                               onClick={() => {
-                                setOpenPopover(null);
+                                setPermPopoverOpen(false);
                                 void handleUpdateActiveBot({permissionMode: item.value});
                               }}
                             >
@@ -3876,144 +3794,33 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                 </div>
 
                 <div className="bots-composer-right">
-                  {/* Combined Model + Dynamic Thinking Options Picker */}
-                  <div className="bots-popover-anchor" data-composer-popover-anchor="">
-                    <button
-                      type="button"
-                      className={`bots-model-trigger${openPopover === 'model' ? ' is-active' : ''}`}
-                      title={`${PROVIDER_META[activeAgent].name} · ${modelPillLabel}`}
-                      aria-label={`模型与思考选项：${PROVIDER_META[activeAgent].name} ${modelPillLabel}`}
-                      aria-expanded={openPopover === 'model'}
-                      onClick={() => {
-                        setOpenPopover(prev => {
-                          if (prev === 'model') return null;
-                          setModelPopoverProvider(activeAgent);
-                          setModelSearch('');
-                          return 'model';
-                        });
-                      }}
-                    >
-                      <ProviderBrandIcon provider={activeAgent} size={14}/>
-                      <span className="bots-model-trigger-label">{modelPillLabel}</span>
-                      <CaretDown size={12} aria-hidden="true"/>
-                    </button>
+                  <ProviderModelPicker
+                    providers={providerSummaries}
+                    provider={activeAgent}
+                    modelCap={activeModelCap}
+                    effort={activeEffort}
+                    storedEffort={activeBot?.effort ?? activeBot?.reasoningEffort ?? null}
+                    thinkingEnabled={activeThinkingEnabled}
+                    storedThinkingEnabled={activeBot?.thinkingEnabled ?? null}
+                    placement="up"
+                    variant="ghost"
+                    defaultEffortMode="model-default"
+                    closeOnSelect={false}
+                    onChange={(_next, change) => {
+                      void handleUpdateActiveBot(latestBot =>
+                        resolveQueuedBotModelPatch({
+                          latestBot,
+                          providers: providerSummariesRef.current,
+                          change,
+                        }),
+                      ).catch(err => {
+                        setActionError(readableError(err, '更新模型配置失败，请重试。'));
+                      });
+                    }}
+                  />
 
-                    {openPopover === 'model' && (
-                      <div
-                        className="bots-composer-popover bots-model-popover"
-                        role="dialog"
-                        aria-label="选择模型与思考选项"
-                      >
-                        {/* 7-Provider Tabs */}
-                        <div className="bots-model-provider-tabs" role="tablist" aria-label="提供商">
-                          {BOT_PROVIDER_IDS.map(pid => (
-                            <button
-                              key={pid}
-                              type="button"
-                              role="tab"
-                              aria-selected={modelPopoverProvider === pid}
-                              className={`bots-model-prov-tab${modelPopoverProvider === pid ? ' is-active' : ''}`}
-                              onClick={() => {
-                                setModelPopoverProvider(pid);
-                                setModelSearch('');
-                              }}
-                            >
-                              <ProviderBrandIcon provider={pid} size={13}/>
-                              <span>{PROVIDER_META[pid].name}</span>
-                            </button>
-                          ))}
-                        </div>
-
-                        {/* Search filter */}
-                        <div className="bots-model-search">
-                          <MagnifyingGlass size={13} aria-hidden="true"/>
-                          <input
-                            type="text"
-                            value={modelSearch}
-                            placeholder={`搜索 ${PROVIDER_META[modelPopoverProvider].name} 模型…`}
-                            onChange={e => setModelSearch(e.target.value)}
-                          />
-                        </div>
-
-                        {/* Models list */}
-                        <div className="bots-model-list" role="listbox" aria-label="模型列表">
-                          {popoverModels.length === 0 ? (
-                            <p className="bots-model-empty">无匹配模型</p>
-                          ) : (
-                            popoverModels.map(m => {
-                              const selected =
-                                activeAgent === modelPopoverProvider && activeModelCap.id === m.id;
-                              return (
-                                <button
-                                  key={m.id}
-                                  type="button"
-                                  role="option"
-                                  aria-selected={selected}
-                                  className={`bots-model-option${selected ? ' is-active' : ''}`}
-                                  onClick={() => handleSelectModelFromPopover(modelPopoverProvider, m.id)}
-                                >
-                                  <span className="bots-model-option-copy">
-                                    <strong>{m.label}</strong>
-                                  </span>
-                                  {selected && <Check size={13} aria-hidden="true"/>}
-                                </button>
-                              );
-                            })
-                          )}
-                        </div>
-
-                        {/* Dynamic Thinking Option Row (strictly per activeModelCap.thinkingMode) */}
-                        {activeAgent === modelPopoverProvider && activeModelCap.thinkingMode === 'effort' && (
-                          <div className="bots-model-option-footer">
-                            <span className="bots-model-opt-label">思考强度</span>
-                            <div className="bots-effort-pills" role="radiogroup" aria-label="思考强度">
-                              {activeModelCap.efforts.map(choice => {
-                                const selected = activeEffort === choice.value;
-                                return (
-                                  <button
-                                    key={choice.value}
-                                    type="button"
-                                    role="radio"
-                                    aria-checked={selected}
-                                    className={`bots-effort-pill${selected ? ' is-active' : ''}`}
-                                    onClick={() => void handleUpdateActiveBot({effort: choice.value})}
-                                  >
-                                    {choice.label}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
-
-                        {activeAgent === modelPopoverProvider && activeModelCap.thinkingMode === 'boolean' && (
-                          <div className="bots-model-option-footer">
-                            <span className="bots-model-opt-label">深度思考</span>
-                            <label className="bot-switch is-sm">
-                              <input
-                                type="checkbox"
-                                checked={activeThinkingEnabled}
-                                aria-label="深度思考"
-                                onChange={e => void handleUpdateActiveBot({thinkingEnabled: e.target.checked})}
-                              />
-                              <span className="bot-switch-track" aria-hidden="true"/>
-                            </label>
-                          </div>
-                        )}
-
-                        {activeAgent === modelPopoverProvider && activeModelCap.thinkingMode === 'builtin' && (
-                          <div className="bots-model-option-footer">
-                            <span className="bots-model-opt-label">内置深度推理</span>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 16x16 SVG Context Usage Ring */}
                   <ContextUsageRing usage={contextUsage}/>
 
-                  {/* Send / Enqueue / Stop Circular Primary Button */}
                   {runningChatId === activeChat.id && !hasDraftOrAttachments ? (
                     <button
                       type="button"
@@ -4040,7 +3847,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
               </div>
             </div>
 
-            {/* Minimal Sub-composer Footer (Orca NativeChatComposerWorkspace) */}
             <div className="bots-composer-footer">
               <div className="bots-composer-foot-left">
                 <span className="bots-foot-meta">
@@ -4054,85 +3860,27 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
               </div>
 
               <div className="bots-composer-foot-right">
-                <div className="bots-popover-anchor" data-composer-popover-anchor="">
-                  <button
-                    type="button"
-                    className={`bots-foot-account-btn${!activeProviderAccount?.loggedIn && desktopState.bridgePresent ? ' is-warn' : ''}`}
-                    aria-expanded={openPopover === 'account'}
-                    onClick={() => setOpenPopover(prev => (prev === 'account' ? null : 'account'))}
-                  >
-                    <UserSwitch size={12} aria-hidden="true"/>
-                    <span>
-                      {PROVIDER_META[activeAgent].name}
-                      {activeProviderAccount
-                        ? ` · ${activeProviderAccount.email || activeProviderAccount.label}`
-                        : ' 账户'}
-                    </span>
-                    <CaretDown size={11} aria-hidden="true"/>
-                  </button>
-
-                  {openPopover === 'account' && (
-                    <div
-                      className="bots-composer-popover bots-account-popover"
-                      role="menu"
-                      aria-label={`${PROVIDER_META[activeAgent].name} 快速切换账户`}
-                    >
-                      <div className="bots-account-popover-head">
-                        <span>{PROVIDER_META[activeAgent].name} 账户</span>
-                      </div>
-                      {activeProviderSummary && activeProviderSummary.accounts.length > 0 ? (
-                        activeProviderSummary.accounts.map(acc => (
-                          <button
-                            key={acc.id}
-                            type="button"
-                            role="menuitemradio"
-                            aria-checked={acc.active}
-                            className={`bots-account-popover-item${acc.active ? ' is-active' : ''}`}
-                            disabled={!desktopState.providerAccountsSupported}
-                            onClick={() => {
-                              setOpenPopover(null);
-                              void botDesktopClient.selectProviderAccount({
-                                provider: activeAgent,
-                                accountId: acc.id,
-                              });
-                            }}
-                          >
-                            <span className="bots-account-popover-copy">
-                              <strong>
-                                {acc.kind === 'system' ? '系统默认' : acc.label}
-                                {acc.paused ? '（已暂停）' : ''}
-                              </strong>
-                              <span>{acc.email || acc.maskedKey || (acc.loggedIn ? '已就绪' : '未登录')}</span>
-                            </span>
-                            {acc.active && <Check size={13} aria-hidden="true"/>}
-                          </button>
-                        ))
-                      ) : (
-                        <p className="bots-account-popover-empty">
-                          {desktopState.bridgePresent
-                            ? `尚未添加 ${PROVIDER_META[activeAgent].name} 账户`
-                            : '请在电脑桌面端切换或登录账户'}
-                        </p>
-                      )}
-                      <div className="bots-account-popover-foot">
-                        <Link
-                          className="bots-foot-link"
-                          to="/settings?section=ai-accounts"
-                          onClick={() => setOpenPopover(null)}
-                        >
-                          管理全部 AI 提供商账号 →
-                        </Link>
-                      </div>
-                    </div>
-                  )}
-                </div>
+                <ProviderAccountBadge
+                  provider={activeAgent}
+                  summary={activeProviderSummary}
+                  activeAccount={activeProviderAccount}
+                  desktopAvailable={desktopState.bridgePresent && desktopState.providerAccountsSupported}
+                  placement="up"
+                  allowEmptyMenu
+                  manageHref="/settings?section=ai-accounts"
+                  onSelectAccount={accountId => {
+                    void botDesktopClient.selectProviderAccount({
+                      provider: activeAgent,
+                      accountId,
+                    });
+                  }}
+                />
               </div>
             </div>
           </div>
         )}
       </section>
 
-      {/* Right Pane */}
       {layoutMode === 'three-pane' && rightPaneOpen && (
         <>
           <div
@@ -4143,7 +3891,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
             title="拖动调整宽度，双击恢复默认"
             onPointerDown={startResizePane('right')}
             onDoubleClick={() => {
-              setRightPaneWidth(288);
+              setRightPaneWidth(312);
               try {
                 window.localStorage.removeItem('vela-bots-right-width-v1');
               } catch {}
@@ -4155,7 +3903,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         </>
       )}
 
-      {/* Drawers on narrower viewports */}
       {layoutMode !== 'three-pane' && drawer !== 'none' && (
         <>
           <div className="bots-drawer-scrim" aria-hidden="true" onClick={() => closeDrawer(true)}/>
@@ -4177,7 +3924,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         </>
       )}
 
-      {/* Modal: Automation Run Detail ("打开运行") */}
       {inspectingResult && (
         <Modal
           title={`${inspectingResult.automationName} · 运行详情`}
@@ -4229,7 +3975,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         </Modal>
       )}
 
-      {/* Modal: Create New Bot */}
       {newBotOpen && (
         <Modal title="新建 Bot" onClose={() => setNewBotOpen(false)}>
           <div className="bot-api-form">
@@ -4298,7 +4043,6 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
         </Modal>
       )}
 
-      {/* Modal: Create / Edit Automation */}
       {autoModalOpen && (
         <Modal
           title={editingAuto ? '编辑自动化' : '新建自动化'}

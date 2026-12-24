@@ -1,4 +1,5 @@
-import {useEffect, useId, useMemo, useRef, useState} from 'react';
+import {useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject} from 'react';
+import {Link} from 'react-router-dom';
 import {
   CaretDown,
   Check,
@@ -22,15 +23,68 @@ import {
   findProviderModel,
   resolveSwitchedEffort,
 } from '../bot-models';
+import {
+  computePopoverHorizontalLayout,
+  resolvePickerModelSelection,
+  type ModelPickerPreference,
+  type ProviderModelPickerChange,
+} from './provider-model-picker-state';
+
+export type {ProviderModelPickerChange};
+
+function usePopoverClamp(
+  open: boolean,
+  anchorRef: RefObject<HTMLElement | null>,
+  popoverRef: RefObject<HTMLDivElement | null>,
+  align: 'left' | 'right',
+) {
+  useLayoutEffect(() => {
+    if (!open) return;
+    const apply = () => {
+      const popover = popoverRef.current;
+      const anchor = anchorRef.current;
+      if (!popover || !anchor) return;
+      popover.style.maxWidth = '';
+      popover.style.transform = '';
+
+      const vw = window.innerWidth;
+      let boundsLeft = 12;
+      let boundsRight = vw - 12;
+      let parent = anchor.parentElement;
+      while (parent && parent !== document.body && parent !== document.documentElement) {
+        const ox = getComputedStyle(parent).overflowX;
+        if (ox === 'hidden' || ox === 'clip' || ox === 'auto' || ox === 'scroll') {
+          const r = parent.getBoundingClientRect();
+          if (r.width >= 200) {
+            boundsLeft = Math.max(boundsLeft, r.left + 8);
+            boundsRight = Math.min(boundsRight, r.right - 8);
+          }
+        }
+        parent = parent.parentElement;
+      }
+
+      const rect = popover.getBoundingClientRect();
+      const {maxWidth, shiftX} = computePopoverHorizontalLayout({
+        rect: {left: rect.left, right: rect.right},
+        boundsLeft,
+        boundsRight,
+        align,
+      });
+      popover.style.maxWidth = `${maxWidth}px`;
+      popover.style.transform = shiftX !== 0 ? `translateX(${shiftX}px)` : '';
+    };
+
+    apply();
+    window.addEventListener('resize', apply);
+    return () => {
+      window.removeEventListener('resize', apply);
+    };
+  }, [open, anchorRef, popoverRef, align]);
+}
 
 const COPILOT_MODEL_STORAGE_KEY = 'trade-kit:copilot-model:v1';
 
-export interface CopilotModelPreference {
-  provider: BotProviderId;
-  model: string;
-  effort: BotEffortLevel | null;
-  thinkingEnabled: boolean;
-}
+export type CopilotModelPreference = ModelPickerPreference;
 
 export function ProviderBrandIcon({provider, size = 16}: {provider: BotProviderId; size?: number}) {
   const uid = useId().replace(/:/g, '');
@@ -242,7 +296,7 @@ export function formatModelPillLabel(
   if (modelCap.thinkingMode === 'effort' && effort) {
     parts.push(EFFORT_LABELS[effort]);
   } else if (modelCap.thinkingMode === 'boolean' && thinkingEnabled) {
-    parts.push('Thinking');
+    parts.push('深度思考');
   }
   return parts.join(' · ');
 }
@@ -252,24 +306,41 @@ export function ProviderModelPicker({
   provider,
   modelCap,
   effort,
+  storedEffort,
   thinkingEnabled,
+  storedThinkingEnabled,
   disabled = false,
   align = 'right',
+  placement = 'down',
+  variant = 'pill',
+  defaultEffortMode = 'low',
+  closeOnSelect = true,
+  ariaLabel,
   onChange,
 }: {
   providers: readonly BotProviderSummary[];
   provider: BotProviderId;
   modelCap: BotModelCapability;
   effort: BotEffortLevel | null;
+  storedEffort?: BotEffortLevel | null;
   thinkingEnabled: boolean;
+  storedThinkingEnabled?: boolean | null;
   disabled?: boolean;
   align?: 'left' | 'right';
-  onChange: (next: CopilotModelPreference) => void;
+  placement?: 'up' | 'down';
+  variant?: 'pill' | 'ghost';
+  defaultEffortMode?: 'low' | 'model-default';
+  closeOnSelect?: boolean;
+  ariaLabel?: string;
+  onChange: (next: CopilotModelPreference, change: ProviderModelPickerChange) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [tabProvider, setTabProvider] = useState<BotProviderId>(provider);
   const [search, setSearch] = useState('');
   const anchorRef = useRef<HTMLDivElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+
+  usePopoverClamp(open, anchorRef, popoverRef, align);
 
   useEffect(() => {
     if (!open) return;
@@ -302,31 +373,29 @@ export function ProviderModelPicker({
   const pillLabel = formatModelPillLabel(modelCap, effort, thinkingEnabled);
 
   function handleSelectModel(nextProvider: BotProviderId, nextModelId: string) {
-    const summary = providers.find(p => p.id === nextProvider);
-    const nextCap = findProviderModel(nextProvider, nextModelId, summary?.models);
-    const nextEffort = nextCap.thinkingMode === 'effort'
-      ? resolveSwitchedEffort(effort ?? (nextCap.efforts.some(e => e.value === 'low') ? 'low' : nextCap.defaultEffort), nextCap)
-      : null;
-    const nextThinking = nextCap.thinkingMode === 'boolean'
-      ? (nextProvider === provider ? thinkingEnabled : false)
-      : false;
-    onChange({
-      provider: nextProvider,
-      model: nextCap.id,
-      effort: nextEffort,
-      thinkingEnabled: nextThinking,
+    const {preference, change} = resolvePickerModelSelection({
+      providers,
+      currentProvider: provider,
+      nextProvider,
+      nextModelId,
+      effort,
+      storedEffort,
+      thinkingEnabled,
+      storedThinkingEnabled,
+      defaultEffortMode,
     });
-    setOpen(false);
+    onChange(preference, change);
+    if (closeOnSelect) setOpen(false);
   }
 
   return (
     <div ref={anchorRef} className="vela-mp-anchor">
       <button
         type="button"
-        className={`vela-mp-trigger${open ? ' is-active' : ''}`}
+        className={`vela-mp-trigger${variant === 'ghost' ? ' is-ghost' : ''}${open ? ' is-active' : ''}`}
         disabled={disabled}
         title={`${PROVIDER_META[provider].name} · ${pillLabel}`}
-        aria-label={`选择回复模型：${PROVIDER_META[provider].name} ${pillLabel}`}
+        aria-label={ariaLabel ?? `选择模型与思考选项：${PROVIDER_META[provider].name} ${pillLabel}`}
         aria-expanded={open}
         onClick={() => {
           setOpen(prev => {
@@ -344,7 +413,8 @@ export function ProviderModelPicker({
 
       {open && (
         <div
-          className={`vela-mp-popover${align === 'left' ? ' is-left' : ' is-right'}`}
+          ref={popoverRef}
+          className={`vela-mp-popover${align === 'left' ? ' is-left' : ' is-right'}${placement === 'up' ? ' is-up' : ''}`}
           role="dialog"
           aria-label="选择模型与思考选项"
         >
@@ -407,7 +477,7 @@ export function ProviderModelPicker({
 
           {provider === tabProvider && modelCap.thinkingMode === 'effort' && (
             <div className="vela-mp-footer">
-              <span className="vela-mp-opt-label">Thinking</span>
+              <span className="vela-mp-opt-label">思考强度</span>
               <div className="vela-mp-effort-pills" role="radiogroup" aria-label="思考强度">
                 {modelCap.efforts.map(choice => {
                   const selected = effort === choice.value;
@@ -419,12 +489,15 @@ export function ProviderModelPicker({
                       aria-checked={selected}
                       className={`vela-mp-effort-pill${selected ? ' is-active' : ''}`}
                       onClick={() =>
-                        onChange({
-                          provider,
-                          model: modelCap.id,
-                          effort: choice.value,
-                          thinkingEnabled,
-                        })
+                        onChange(
+                          {
+                            provider,
+                            model: modelCap.id,
+                            effort: choice.value,
+                            thinkingEnabled,
+                          },
+                          {kind: 'effort', effort: choice.value},
+                        )
                       }
                     >
                       {choice.label}
@@ -444,12 +517,15 @@ export function ProviderModelPicker({
                   checked={thinkingEnabled}
                   aria-label="深度思考"
                   onChange={e =>
-                    onChange({
-                      provider,
-                      model: modelCap.id,
-                      effort,
-                      thinkingEnabled: e.target.checked,
-                    })
+                    onChange(
+                      {
+                        provider,
+                        model: modelCap.id,
+                        effort,
+                        thinkingEnabled: e.target.checked,
+                      },
+                      {kind: 'thinking', thinkingEnabled: e.target.checked},
+                    )
                   }
                 />
                 <span className="vela-mp-switch-track" aria-hidden="true"/>
@@ -474,6 +550,10 @@ export function ProviderAccountBadge({
   activeAccount,
   desktopAvailable,
   disabled = false,
+  placement = 'down',
+  allowEmptyMenu = false,
+  manageHref,
+  manageLabel = '管理全部 AI 提供商账号 →',
   onSelectAccount,
 }: {
   provider: BotProviderId;
@@ -481,12 +561,20 @@ export function ProviderAccountBadge({
   activeAccount: BotProviderAccountInfo | null;
   desktopAvailable: boolean;
   disabled?: boolean;
+  placement?: 'up' | 'down';
+  allowEmptyMenu?: boolean;
+  manageHref?: string;
+  manageLabel?: string;
   onSelectAccount?: (accountId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLDivElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const accounts = summary?.accounts ?? [];
   const ready = Boolean(activeAccount && isAccountReady(activeAccount));
+  const canOpenMenu = allowEmptyMenu || (desktopAvailable && accounts.length > 0);
+
+  usePopoverClamp(open && canOpenMenu, anchorRef, popoverRef, 'right');
 
   useEffect(() => {
     if (!open) return;
@@ -506,11 +594,11 @@ export function ProviderAccountBadge({
   }, [open]);
 
   const shortAccountLabel = !desktopAvailable
-    ? '仅桌面端可用'
+    ? (allowEmptyMenu ? '账户' : '仅桌面端可用')
     : activeAccount
       ? activeAccount.email || activeAccount.label
-      : '未登录账号';
-  const fullLabel = !desktopAvailable
+      : (allowEmptyMenu ? '账户' : '未登录账号');
+  const fullLabel = !desktopAvailable && !allowEmptyMenu
     ? '仅桌面端可用'
     : `${PROVIDER_META[provider].name} · ${shortAccountLabel}`;
 
@@ -519,45 +607,80 @@ export function ProviderAccountBadge({
       <button
         type="button"
         className={`vela-mp-account-btn${!ready && desktopAvailable ? ' is-warn' : ''}`}
-        disabled={disabled || !desktopAvailable || accounts.length === 0}
+        disabled={disabled || !canOpenMenu}
         aria-expanded={open}
         title={fullLabel}
         onClick={() => setOpen(prev => !prev)}
       >
         <UserSwitch size={12} className="vela-mp-account-icon" aria-hidden="true"/>
         <span className="vela-mp-account-label">
-          {desktopAvailable && <span className="vela-mp-account-prov">{PROVIDER_META[provider].name} · </span>}
+          {(desktopAvailable || allowEmptyMenu) && (
+            <span className="vela-mp-account-prov">{PROVIDER_META[provider].name} · </span>
+          )}
           {shortAccountLabel}
         </span>
-        {desktopAvailable && accounts.length > 0 && <CaretDown size={10} className="vela-mp-caret" aria-hidden="true"/>}
+        {canOpenMenu && <CaretDown size={10} className="vela-mp-caret" aria-hidden="true"/>}
       </button>
 
-      {open && accounts.length > 0 && (
-        <div className="vela-mp-popover is-right is-narrow" role="menu" aria-label="切换账号">
-          <div className="vela-mp-list">
-            {accounts.map(acc => {
-              const selected = activeAccount?.id === acc.id;
-              return (
-                <button
-                  key={acc.id}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={selected}
-                  className={`vela-mp-option${selected ? ' is-active' : ''}`}
-                  onClick={() => {
-                    setOpen(false);
-                    onSelectAccount?.(acc.id);
-                  }}
-                >
-                  <span className="vela-mp-option-label">
-                    {acc.email || acc.label}
-                    {!acc.loggedIn ? '（未登录）' : acc.paused ? '（已暂停）' : ''}
-                  </span>
-                  {selected && <Check size={13} aria-hidden="true"/>}
-                </button>
-              );
-            })}
+      {open && canOpenMenu && (
+        <div
+          ref={popoverRef}
+          className={`vela-mp-popover is-right is-narrow${placement === 'up' ? ' is-up' : ''}`}
+          role="menu"
+          aria-label={`${PROVIDER_META[provider].name} 快速切换账户`}
+        >
+          <div className="vela-mp-account-head">
+            <span>{PROVIDER_META[provider].name} 账户</span>
           </div>
+          {accounts.length > 0 ? (
+            <div className="vela-mp-list">
+              {accounts.map(acc => {
+                const selected = activeAccount?.id === acc.id;
+                const detail = acc.email || acc.maskedKey || (acc.loggedIn ? '已就绪' : '未登录');
+                const title = acc.kind === 'system' ? '系统默认' : (acc.label || detail);
+                return (
+                  <button
+                    key={acc.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    disabled={!desktopAvailable}
+                    className={`vela-mp-option${selected ? ' is-active' : ''}`}
+                    onClick={() => {
+                      setOpen(false);
+                      onSelectAccount?.(acc.id);
+                    }}
+                  >
+                    <span className="vela-mp-account-copy">
+                      <strong>
+                        {title}
+                        {acc.paused ? '（已暂停）' : !acc.loggedIn ? '（未登录）' : ''}
+                      </strong>
+                      {detail !== title && <span>{detail}</span>}
+                    </span>
+                    {selected && <Check size={13} aria-hidden="true"/>}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="vela-mp-empty">
+              {desktopAvailable
+                ? `尚未添加 ${PROVIDER_META[provider].name} 账户`
+                : '请在电脑桌面端切换或登录账户'}
+            </p>
+          )}
+          {manageHref && (
+            <div className="vela-mp-account-foot">
+              <Link
+                className="vela-mp-manage-link"
+                to={manageHref}
+                onClick={() => setOpen(false)}
+              >
+                {manageLabel}
+              </Link>
+            </div>
+          )}
         </div>
       )}
     </div>
