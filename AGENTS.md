@@ -10,7 +10,7 @@
 ## 精确命令
 
 - 开发：`npm run dev`（专用本地库，环境安装见 [README.md](README.md)）。
-- 局部快测：`npm run check:changed`（按 `git diff` 跑边界检查、受影响类型检查与单测）；边界专检：`npm run check:boundaries`；工程门禁：`npm run lint`。
+- 局部快测：`npm run check:changed`（按 `git diff` 跑设计棘轮、边界检查、类型检查与单测）；专检：`npm run check:boundaries`、`npm run check:design`、`npm run lint`。
 - 构建与全量：`npm run build`；`LC_ALL=en_US.UTF-8 npm run verify`（PowerShell 先设 `$env:LC_ALL='en_US.UTF-8'`；单跑 `npm test` 亦须先构建并设 `LC_ALL`）。
 - 专项与桌面端：`npm run test:browser`、`npm run test:ops`、`npm run desktop:test`、`npm run desktop:build`。
 
@@ -27,4 +27,4 @@
 - **Windows / 隔离测试 / PDF 踩坑**：[docs/agents-md-refs/windows-and-testing.md](docs/agents-md-refs/windows-and-testing.md)
 - **端到端实跑验证指南**：[docs/verify.md](docs/verify.md)
 - **UI 审查打分卡**：[docs/styleguide/ux-review-rubric.md](docs/styleguide/ux-review-rubric.md)
-- **核心目录局部规范（触及必读）**：[desktop/AGENTS.md](desktop/AGENTS.md) · [server/bots/AGENTS.md](server/bots/AGENTS.md) · [src/chat/AGENTS.md](src/chat/AGENTS.md) · [server/pdf/AGENTS.md](server/pdf/AGENTS.md)
+- **核心目录局部规范（触及必读）**：[desktop/AGENTS.md](desktop/AGENTS.md) · [server/bots/AGENTS.md](server/bots/AGENTS.md) · [src/bots/AGENTS.md](src/bots/AGENTS.md) · [src/chat/AGENTS.md](src/chat/AGENTS.md) · [server/pdf/AGENTS.md](server/pdf/AGENTS.md)

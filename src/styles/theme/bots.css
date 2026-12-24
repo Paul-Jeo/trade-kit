@@ -1953,8 +1953,8 @@
   outline: none;
 }
 
-.bots-composer-input:focus,
-.bots-composer-input:focus-visible {
+.bots-composer-box .bots-composer-input:focus,
+.bots-composer-box .bots-composer-input:focus-visible {
   background: transparent;
   border: 0;
   box-shadow: none;
@@ -5334,14 +5334,6 @@ nav.bots-settings-crumb,
   font-weight: 500;
   color: var(--ink);
   line-height: 1.35;
-}
-
-.bots-takeover-silent {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 10px;
-  border-top: 1px solid var(--sep);
 }
 
 .bots-takeover-silent-actions {
