@@ -1864,7 +1864,7 @@ export function ChatRightPanel({
                   深度策略重拟
                 </button>
               ) : (
-                <Link className="chat-rp-deep-link" to="/settings/providers">
+                <Link className="chat-rp-deep-link" to="/settings?section=ai-accounts">
                   管理模型账号
                 </Link>
               )}
@@ -1876,6 +1876,7 @@ export function ChatRightPanel({
               activeAccount={copilotSelection.activeAccount}
               desktopAvailable={botDesktopState.bridgePresent}
               disabled={suggestionDraft.generating}
+              manageHref="/settings?section=ai-accounts"
               onSelectAccount={accountId => {
                 void botDesktopClient.selectProviderAccount({
                   provider: copilotSelection.provider,

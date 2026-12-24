@@ -34,8 +34,16 @@ import {
   type BotInboxItem,
   type BotMeResponse,
   type BotPolicy,
+  type BotProfile,
   type BotReviewThreadGroup,
 } from '../bot-types.ts';
+import {
+  botPatchFromModelPickerChange,
+  computePopoverHorizontalLayout,
+  createSerialQueue,
+  resolvePickerModelSelection,
+  resolveQueuedBotModelPatch,
+} from '../shared/provider-model-picker-state.ts';
 import {
   LEGACY_SHELL_UNAVAILABLE_MESSAGE,
   WEB_UNAVAILABLE_MESSAGE,
@@ -1759,4 +1767,280 @@ test('Browser Bot Stage 3: mergeNeedsYouItems merges silent_outbox & reply_remin
   ]) {
     assert.ok(botsPageSource.includes(token), `BotsPage.tsx missing expected Stage 3 token: ${token}`);
   }
+});
+
+test('Orca dedupe: BotsPage reuses shared ProviderModelPicker & ProviderAccountBadge, ChatRightPanel fixes settings link, and bots.css removes dead/invalid rules', () => {
+  const botsPageSource = readFileSync(join(process.cwd(), 'src/bots/BotsPage.tsx'), 'utf8');
+  assert.ok(botsPageSource.includes('<ProviderModelPicker'));
+  assert.ok(botsPageSource.includes('<ProviderAccountBadge'));
+  assert.equal(botsPageSource.includes('bots-model-popover'), false, 'BotsPage must not duplicate model popover');
+  assert.equal(botsPageSource.includes('bots-account-popover'), false, 'BotsPage must not duplicate account popover');
+
+  const chatRightSource = readFileSync(join(process.cwd(), 'src/chat/ChatRightPanel.tsx'), 'utf8');
+  assert.equal(chatRightSource.includes('/settings/providers'), false, 'Broken /settings/providers link must stay removed');
+  assert.ok(chatRightSource.includes('/settings?section=ai-accounts'));
+
+  const botsCss = readFileSync(join(process.cwd(), 'src/styles/theme/bots.css'), 'utf8');
+  assert.equal(botsCss.includes('var(--text)'), false, 'bots.css must not use undefined var(--text) token');
+  assert.equal(botsCss.includes('.bots-workbench'), false, 'Legacy Wave 2 .bots-workbench rules must stay removed');
+  assert.equal(botsCss.includes('.bots-model-popover'), false, 'Duplicate .bots-model-popover CSS must stay removed');
+  assert.ok(botsCss.includes('.main-shell:has(.bots-orca-shell)'));
+
+  const controlsCss = readFileSync(join(process.cwd(), 'src/styles/theme/controls.css'), 'utf8');
+  assert.ok(controlsCss.includes('.vela-mp-popover.is-up'));
+  assert.ok(controlsCss.includes('.vela-mp-trigger.is-ghost'));
+
+  const chatCss = readFileSync(join(process.cwd(), 'src/styles/chat.css'), 'utf8');
+  assert.equal(chatCss.includes('.vela-mp-tabs {'), false, 'chat.css must not duplicate shared .vela-mp-* rules');
+});
+
+test('ProviderModelPicker regression: per-field PATCH, serial update queue, GLM<->GPT round-trip preferences, and narrow viewport clamping', async () => {
+  const codexSummary = {
+    id: 'codex' as const,
+    name: 'Codex',
+    kind: 'cli' as const,
+    cliInstalled: true,
+    cliVersion: '0.1',
+    activeAccountId: 'acc-1',
+    defaultModelId: 'gpt-5.4',
+    models: [
+      {
+        id: 'gpt-5.4',
+        label: 'GPT-5.4',
+        provider: 'codex' as const,
+        thinkingMode: 'effort' as const,
+        efforts: [
+          {value: 'low' as const, label: '低'},
+          {value: 'medium' as const, label: '中'},
+          {value: 'high' as const, label: '高'},
+        ],
+        defaultEffort: 'medium' as const,
+        contextWindow: 200000,
+      },
+      {
+        id: 'gpt-5.3-codex',
+        label: 'GPT-5.3 Codex',
+        provider: 'codex' as const,
+        thinkingMode: 'effort' as const,
+        efforts: [
+          {value: 'low' as const, label: '低'},
+          {value: 'medium' as const, label: '中'},
+          {value: 'high' as const, label: '高'},
+        ],
+        defaultEffort: 'medium' as const,
+        contextWindow: 200000,
+      },
+    ],
+    accounts: [],
+    loginInProgress: false,
+    pendingLoginUrl: null,
+    error: '',
+  };
+  const glmSummary = {
+    id: 'glm' as const,
+    name: 'GLM (智谱)',
+    kind: 'api' as const,
+    cliInstalled: false,
+    cliVersion: '',
+    activeAccountId: 'glm-1',
+    defaultModelId: 'glm-4.7',
+    models: [
+      {
+        id: 'glm-4.7',
+        label: 'GLM-4.7',
+        provider: 'glm' as const,
+        thinkingMode: 'boolean' as const,
+        efforts: [],
+        defaultThinkingEnabled: true,
+        contextWindow: 128000,
+      },
+    ],
+    accounts: [],
+    loginInProgress: false,
+    pendingLoginUrl: null,
+    error: '',
+  };
+  const providers = [codexSummary, glmSummary];
+
+  // 1. Rapid model switch -> effort click emits per-field PATCH and executes strictly in FIFO order
+  const modelSel = resolvePickerModelSelection({
+    providers,
+    currentProvider: 'codex',
+    nextProvider: 'codex',
+    nextModelId: 'gpt-5.3-codex',
+    effort: 'medium',
+    storedEffort: 'medium',
+    thinkingEnabled: false,
+    storedThinkingEnabled: false,
+    defaultEffortMode: 'model-default',
+  });
+  const modelPatch = botPatchFromModelPickerChange(modelSel.change);
+  assert.deepEqual(modelPatch, {agent: 'codex', model: 'gpt-5.3-codex', effort: 'medium'});
+  assert.equal('thinkingEnabled' in modelPatch, false, 'Effort model switch must not overwrite thinkingEnabled');
+
+  const effortPatch = botPatchFromModelPickerChange({kind: 'effort', effort: 'low'});
+  assert.deepEqual(effortPatch, {effort: 'low'});
+  assert.equal('model' in effortPatch, false, 'Effort click must not resend stale model');
+
+  const enqueue = createSerialQueue();
+  const appliedPatches: Array<Record<string, unknown>> = [];
+  const serverState = {agent: 'codex', model: 'gpt-5.4', effort: 'medium' as string | null};
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+
+  const p1 = enqueue(async () => {
+    await firstGate;
+    appliedPatches.push(modelPatch);
+    Object.assign(serverState, modelPatch);
+  });
+  const p2 = enqueue(async () => {
+    appliedPatches.push(effortPatch);
+    Object.assign(serverState, effortPatch);
+  });
+  // Before p1 completes, p2 must not have started on wire
+  assert.equal(appliedPatches.length, 0);
+  releaseFirst();
+  await Promise.all([p1, p2]);
+  assert.deepEqual(serverState, {agent: 'codex', model: 'gpt-5.3-codex', effort: 'low'});
+  assert.equal(appliedPatches.length, 2);
+
+  // 1b. Reverse rapid clicks: effort=low (delayed) -> re-select GPT-5.4 or switch to GPT-5.3 Codex preserves low
+  const reverseQueue = createSerialQueue();
+  let latestBotState: Pick<BotProfile, 'agent' | 'model' | 'effort' | 'reasoningEffort' | 'thinkingEnabled'> = {
+    agent: 'codex',
+    model: 'gpt-5.4',
+    effort: 'medium',
+    reasoningEffort: 'medium',
+    thinkingEnabled: false,
+  };
+  const reversePatches: Array<Record<string, unknown>> = [];
+  let releaseEffort!: () => void;
+  const effortGate = new Promise<void>(resolve => { releaseEffort = resolve; });
+
+  // Stale model change emitted at t=90ms before PATCH #1 (effort=low) resolves
+  const staleReselectGpt54 = resolvePickerModelSelection({
+    providers,
+    currentProvider: 'codex',
+    nextProvider: 'codex',
+    nextModelId: 'gpt-5.4',
+    effort: 'medium',
+    storedEffort: 'medium',
+    thinkingEnabled: false,
+    storedThinkingEnabled: false,
+    defaultEffortMode: 'model-default',
+  }).change;
+  const staleSwitchCodex53 = resolvePickerModelSelection({
+    providers,
+    currentProvider: 'codex',
+    nextProvider: 'codex',
+    nextModelId: 'gpt-5.3-codex',
+    effort: 'medium',
+    storedEffort: 'medium',
+    thinkingEnabled: false,
+    storedThinkingEnabled: false,
+    defaultEffortMode: 'model-default',
+  }).change;
+
+  const r1 = reverseQueue(async () => {
+    await effortGate;
+    const patch = resolveQueuedBotModelPatch({latestBot: latestBotState, providers, change: {kind: 'effort', effort: 'low'}});
+    reversePatches.push(patch);
+    latestBotState = {...latestBotState, ...patch};
+  });
+  const r2 = reverseQueue(async () => {
+    const patch = resolveQueuedBotModelPatch({latestBot: latestBotState, providers, change: staleReselectGpt54});
+    reversePatches.push(patch);
+    latestBotState = {...latestBotState, ...patch};
+  });
+  const r3 = reverseQueue(async () => {
+    const patch = resolveQueuedBotModelPatch({latestBot: latestBotState, providers, change: staleSwitchCodex53});
+    reversePatches.push(patch);
+    latestBotState = {...latestBotState, ...patch};
+  });
+  releaseEffort();
+  await Promise.all([r1, r2, r3]);
+  assert.deepEqual(reversePatches, [
+    {effort: 'low'},
+    {agent: 'codex', model: 'gpt-5.4', effort: 'low'},
+    {agent: 'codex', model: 'gpt-5.3-codex', effort: 'low'},
+  ]);
+  assert.equal(latestBotState.model, 'gpt-5.3-codex');
+  assert.equal(latestBotState.effort, 'low');
+
+  // 2. GLM-4.7 (thinkingEnabled=false, reasoningEffort=high) -> GPT-5.4 -> GLM-4.7 preserves both preferences
+  const toGpt = resolvePickerModelSelection({
+    providers,
+    currentProvider: 'glm',
+    nextProvider: 'codex',
+    nextModelId: 'gpt-5.4',
+    effort: null,
+    storedEffort: 'high',
+    thinkingEnabled: false,
+    storedThinkingEnabled: false,
+    defaultEffortMode: 'model-default',
+  });
+  assert.deepEqual(botPatchFromModelPickerChange(toGpt.change), {
+    agent: 'codex',
+    model: 'gpt-5.4',
+    effort: 'high',
+  });
+
+  const backToGlm = resolvePickerModelSelection({
+    providers,
+    currentProvider: 'codex',
+    nextProvider: 'glm',
+    nextModelId: 'glm-4.7',
+    effort: 'high',
+    storedEffort: 'high',
+    thinkingEnabled: false,
+    storedThinkingEnabled: false,
+    defaultEffortMode: 'model-default',
+  });
+  assert.deepEqual(botPatchFromModelPickerChange(backToGlm.change), {
+    agent: 'glm',
+    model: 'glm-4.7',
+    effort: null,
+    thinkingEnabled: false,
+  });
+
+  // Copilot (low-default mode, no storedEffort) still defaults to low when switching from non-effort model
+  const copilotToGpt = resolvePickerModelSelection({
+    providers,
+    currentProvider: 'glm',
+    nextProvider: 'codex',
+    nextModelId: 'gpt-5.4',
+    effort: null,
+    thinkingEnabled: false,
+    defaultEffortMode: 'low',
+  });
+  assert.equal(copilotToGpt.preference.effort, 'low');
+
+  // 3. Narrow viewport popover horizontal clamping keeps left/right edges inside safe bounds
+  const clamp390 = computePopoverHorizontalLayout({
+    rect: {left: -43, right: 297},
+    boundsLeft: 12,
+    boundsRight: 378,
+    align: 'right',
+  });
+  assert.equal(clamp390.shiftX, 55);
+  assert.equal(-43 + clamp390.shiftX >= 12, true);
+  assert.equal(297 + clamp390.shiftX <= 378, true);
+
+  const clamp420 = computePopoverHorizontalLayout({
+    rect: {left: -13, right: 327},
+    boundsLeft: 12,
+    boundsRight: 408,
+    align: 'right',
+  });
+  assert.equal(clamp420.shiftX, 25);
+  assert.equal(-13 + clamp420.shiftX >= 12, true);
+  assert.equal(327 + clamp420.shiftX <= 408, true);
+
+  const clamp1440 = computePopoverHorizontalLayout({
+    rect: {left: 700, right: 1040},
+    boundsLeft: 456,
+    boundsRight: 1120,
+    align: 'right',
+  });
+  assert.equal(clamp1440.shiftX, 0);
 });

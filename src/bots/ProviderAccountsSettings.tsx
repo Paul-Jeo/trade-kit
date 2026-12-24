@@ -177,7 +177,6 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
     [providersState.providers],
   );
 
-  // Accordion & search state
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedId, setExpandedId] = useState<BotProviderId | null | undefined>(undefined);
@@ -185,15 +184,12 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
   const [configuringFor, setConfiguringFor] = useState<BotProviderId | null>(null);
   const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
 
-  // Inline rename state
   const [renamingKey, setRenamingKey] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
 
-  // Native HTML5 Drag-and-Drop reorder state
   const [draggingItem, setDraggingItem] = useState<{provider: BotProviderId; accountId: string} | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
 
-  // Add Account form state
   const [newAccLabel, setNewAccLabel] = useState('');
   const [newAccKey, setNewAccKey] = useState('');
   const [newAccBaseUrl, setNewAccBaseUrl] = useState('');
@@ -202,12 +198,10 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
   const [accountFormError, setAccountFormError] = useState('');
   const [copiedUrl, setCopiedUrl] = useState(false);
 
-  // Provider Config form state
   const [cfgSite, setCfgSite] = useState<'bigmodel' | 'zai' | 'cn' | 'intl' | 'custom'>('bigmodel');
   const [cfgBaseUrl, setCfgBaseUrl] = useState('');
   const [cfgDefaultModel, setCfgDefaultModel] = useState('');
 
-  // Translation API collapsible card state (preserved 100%)
   const [translationOpen, setTranslationOpen] = useState(true);
   const [config, setConfig] = useState<TranslationApiConfigStatus | null>(null);
   const [configLoading, setConfigLoading] = useState(true);
@@ -240,7 +234,6 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
     }
   }, [desktopState.bridgePresent]);
 
-  // Close row overflow menu on outside click or Escape
   useEffect(() => {
     if (!openMenuKey) return;
     const onPointerDown = (e: MouseEvent) => {
@@ -287,7 +280,6 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
     return () => controller.abort();
   }, []);
 
-  // Default expanded provider: first provider with saved/logged-in account, else codex
   const defaultExpandedId: BotProviderId = useMemo(() => {
     const firstConfigured = providers.find(p => p.accounts.some(a => a.loggedIn));
     return firstConfigured?.id ?? 'codex';
@@ -402,7 +394,6 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
     }
   };
 
-  // Translation API handlers (preserved)
   const handleSaveTranslation = async () => {
     if (!isAdmin || saving || testing || clearingKey) return;
     const submittedKey = apiKey;
@@ -508,7 +499,6 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
         </div>
       )}
 
-      {/* 1. Automatic Account Switching Card (Orca AccountsPane top card) */}
       <div className="bot-accounts-card bot-autoswitch-card">
         <div className="bot-autoswitch-copy">
           <div className="bot-autoswitch-title-row">
@@ -533,7 +523,6 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
         </label>
       </div>
 
-      {/* 2. Search & Refresh Bar */}
       <div className="bot-accounts-toolbar">
         <div className="bot-accounts-search">
           <MagnifyingGlass size={14} className="bot-accounts-search-icon" aria-hidden="true"/>
@@ -584,7 +573,6 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
         </p>
       )}
 
-      {/* 3. Unified Rounded Accordion Container for all 7 Providers */}
       {visibleProviders.length === 0 ? (
         <div className="bot-accounts-search-empty" role="status">
           <p>没有匹配「{searchQuery.trim()}」的提供商或账户</p>
@@ -620,7 +608,6 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
                 role="listitem"
                 className={`bot-provider-section${isOpen ? ' is-open' : ''}`}
               >
-                {/* 4-column aligned provider header */}
                 <div className="bot-provider-head">
                   <button
                     type="button"
@@ -628,7 +615,6 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
                     aria-expanded={isOpen}
                     onClick={() => setExpandedId(effectiveExpandedId === provider.id ? null : provider.id)}
                   >
-                    {/* Col 1: Icon + Name + Users N */}
                     <span className="bot-provider-col-id">
                       <span className="bot-provider-icon" aria-hidden="true">
                         <ProviderBrandIcon provider={provider.id} size={16}/>
@@ -640,12 +626,10 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
                       </span>
                     </span>
 
-                    {/* Col 2: Collapsed center summary */}
                     <span className="bot-provider-col-summary">
                       {!isOpen ? resolveCollapsedSummary(provider) : ''}
                     </span>
 
-                    {/* Col 3: Collapsed usage / prepaid balance */}
                     <span className="bot-provider-col-usage">
                       {!isOpen && activeAccount?.usage ? (
                         <AccountUsageReadout usage={activeAccount.usage}/>
@@ -653,7 +637,6 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
                     </span>
                   </button>
 
-                  {/* Col 4: Action icon buttons (+, sliders, caret) */}
                   <div className="bot-provider-col-actions">
                     <button
                       type="button"
@@ -692,10 +675,8 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
                   </div>
                 </div>
 
-                {/* Expanded Body */}
                 {isOpen && (
                   <div className="bot-provider-body">
-                    {/* Pending CLI browser login notice */}
                     {provider.loginInProgress && (
                       <div className="bot-login-pending" role="status">
                         <div className="bot-login-pending-copy">
@@ -737,7 +718,6 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
                       </div>
                     )}
 
-                    {/* Inline Provider Config Drawer (SlidersHorizontal) */}
                     {showConfig && (
                       <div className="bot-provider-subpanel">
                         <div className="bot-provider-subpanel-head">
@@ -825,7 +805,6 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
                       </div>
                     )}
 
-                    {/* Inline Add Account Panel (+) */}
                     {showAdd && (
                       <div className="bot-provider-subpanel">
                         <div className="bot-provider-subpanel-head">
@@ -1003,7 +982,6 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
                       </div>
                     )}
 
-                    {/* Managed accounts list (draggable priority queue) */}
                     {managedAccounts.length === 0 ? (
                       <div className="bot-provider-empty-box">
                         <span>{emptyManagedAccountsCopy(provider)}</span>
@@ -1220,7 +1198,6 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
                       </div>
                     )}
 
-                    {/* System default row for CLI / hybrid providers */}
                     {(provider.kind === 'cli' || provider.kind === 'hybrid') && (
                       <div className={`bot-account-row is-system${systemAccount?.active ? ' is-active' : ''}`}>
                         <div className="bot-account-main">
@@ -1288,7 +1265,6 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
         </div>
       )}
 
-      {/* 4. Bottom Standalone Collapsible Card: Foreign Trade Translation API (preserved 100%) */}
       <div className="bot-accounts-card bot-translation-card">
         <button
           type="button"
