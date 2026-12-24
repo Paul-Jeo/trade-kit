@@ -152,13 +152,19 @@ const hasTests = changed.some(
 );
 const hasScripts = changed.some(f => f.startsWith('scripts/') && /\.(?:js|mjs)$/.test(f));
 const hasPdfAssets = changed.some(f => f.startsWith('server/pdf/'));
-const hasStyles = changed.some(f => f.startsWith('src/styles/') && f.endsWith('.css'));
+const hasStyles = changed.some(f => f.startsWith('src/') && f.endsWith('.css'));
+const hasDesignScope =
+  hasSrc ||
+  hasStyles ||
+  changed.includes('AGENTS.md') ||
+  changed.includes('scripts/check-design-ratchet.mjs');
 
 const runProjectLint =
   hasDocs ||
   hasPdfAssets ||
   changed.includes('tests/project.test.mjs') ||
   changed.includes('scripts/check-pr-body.mjs') ||
+  changed.includes('scripts/check-design-ratchet.mjs') ||
   changed.includes('server/render-service.ts');
 
 if (hasPdfAssets) {
@@ -177,9 +183,14 @@ if (hasScripts) {
 }
 
 if (runProjectLint) {
-  runStep('project lint (doc links, boundaries, PDF fingerprint)', process.execPath, ['--test', 'tests/project.test.mjs']);
-} else if (hasBoundaryCode) {
-  runStep('boundary & layer check', process.execPath, ['scripts/check-boundaries.mjs']);
+  runStep('project lint (doc links, boundaries, design ratchet, PDF fingerprint)', process.execPath, ['--test', 'tests/project.test.mjs']);
+} else {
+  if (hasBoundaryCode) {
+    runStep('boundary & layer check', process.execPath, ['scripts/check-boundaries.mjs']);
+  }
+  if (hasDesignScope) {
+    runStep('design & redundancy ratchet check', process.execPath, ['scripts/check-design-ratchet.mjs']);
+  }
 }
 
 const tscScript = join('node_modules', 'typescript', 'bin', 'tsc');

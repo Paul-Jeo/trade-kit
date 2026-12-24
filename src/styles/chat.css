@@ -3944,8 +3944,8 @@ a.chat-rp-customer-name:hover {
   resize: vertical;
 }
 
-.chat-rp-intent-input:focus,
-.chat-rp-intent-input:focus-visible {
+.chat-rp-suggest-composer .chat-rp-intent-input:focus,
+.chat-rp-suggest-composer .chat-rp-intent-input:focus-visible {
   background: transparent;
   border: 0;
   box-shadow: none;

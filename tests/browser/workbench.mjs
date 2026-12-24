@@ -2208,3 +2208,375 @@ test('first-time admin on an empty database lands directly on the create-company
   assert.equal(state.data?.companies?.length, 1);
   assert.equal(state.data?.companies?.[0]?.name, '新世纪外贸有限公司');
 });
+
+test('Bots & Copilot Orca geometry guard: 44px headers, single focus rings, 28/32px controls, serial PATCH, and 390/420px unclipped picker', async context => {
+  const nowIso = new Date().toISOString();
+  const botId = '11111111-1111-4111-8111-111111111111';
+  const chatId = '22222222-2222-4222-8222-222222222222';
+  const accId = '33333333-3333-4333-8333-333333333333';
+  const threadId = '44444444-4444-4444-8444-444444444444';
+  const custId = 'cust-1';
+
+  const data = qaWorkspace();
+  data.customers = [{
+    id: custId, name: '胡志明太阳能源', contact: 'Minh', phone: '+84 901234567',
+    email: 'minh@solar.vn', address: 'Ho Chi Minh City', note: '', disabled: false, version: 1, updated: nowIso,
+  }];
+
+  const mockBot = {
+    id: botId, name: '外贸跟单助手', description: '跟进客户询价', avatar: 'robot', presetKind: 'crm',
+    agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', effort: 'medium', thinkingEnabled: false,
+    permissionMode: 'full-access', autoSyncUnbound: true,
+    lookAround: {on: true, every: '2h', weekdaysOnly: true, focus: '', activeFrom: '09:00', activeTo: '22:00', timeZone: 'Asia/Shanghai'},
+    tidyUp: {on: true, every: 'night', at: '23:00', autoApplyLowRisk: false},
+    notifications: {muted: false, onFinish: true, onNeedYou: true},
+    coreGrants: {
+      schemaVersion: 2, enabled: true, writeMode: 'direct',
+      modules: {overview: true, crm: true, orders: true, products: true, glossary: true, companies: true, templates: true, kb: true, chat: true, settings: true},
+      allowAllAccounts: true, accountIds: [], allowAllCompanies: true, companyIds: [], allowAllCustomers: true, allowProposals: true,
+    },
+    enabledSkillIds: [], workspacePath: null, docRevision: 1, profileVersion: 1, scopeVersion: 1,
+    paused: false, soul: 'SOUL', memory: 'MEMORY', enabledMcpIds: [],
+    capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true},
+    createdAt: nowIso, updatedAt: nowIso,
+  };
+
+  let pendingPatchGate = null;
+  let patchStartedCount = 0;
+  const patchBodies = [];
+
+  const holdNextPatch = () => {
+    let resolveStarted;
+    let release;
+    const started = new Promise(r => { resolveStarted = r; });
+    const hold = new Promise(r => { release = r; });
+    pendingPatchGate = {resolveStarted, hold};
+    return {started, release};
+  };
+
+  const parseShadowPx = sh => {
+    if (!sh || sh === 'none' || /rgba\([^)]*,\s*0(?:\.0+)?\s*\)/.test(sh)) return null;
+    return [...sh.matchAll(/(-?\d+(?:\.\d+)?)px/g)].map(m => Math.abs(Number(m[1])));
+  };
+  const hasVisibleShadow = sh => {
+    const px = parseShadowPx(sh);
+    return Boolean(px && px.some(v => v > 0));
+  };
+  const hasVisibleRing = sh => {
+    const px = parseShadowPx(sh);
+    return Boolean(px && px.length >= 4 && (px[2] > 0 || px[3] > 0));
+  };
+
+  const assertSingleFocusRing = async (inputSel, containerSel) => {
+    await page.locator(inputSel).focus();
+    await page.waitForFunction(sel => {
+      const box = document.querySelector(sel);
+      if (!box) return false;
+      const sh = getComputedStyle(box).boxShadow;
+      if (!sh || sh === 'none' || /rgba\([^)]*,\s*0(?:\.0+)?\s*\)/.test(sh)) return false;
+      const px = [...sh.matchAll(/(-?\d+(?:\.\d+)?)px/g)].map(m => Math.abs(Number(m[1])));
+      return px.length >= 4 && (px[2] > 0 || px[3] > 0);
+    }, containerSel);
+    const focusInfo = await page.evaluate(({inputSel, containerSel}) => {
+      const input = document.querySelector(inputSel);
+      const box = document.querySelector(containerSel);
+      const is = input ? getComputedStyle(input) : null;
+      const bs = box ? getComputedStyle(box) : null;
+      return {
+        isFocused: Boolean(input && document.activeElement === input),
+        innerShadow: is?.boxShadow ?? null,
+        innerOutlineStyle: is?.outlineStyle ?? null,
+        innerOutlineWidth: is?.outlineWidth ?? null,
+        outerShadow: bs?.boxShadow ?? null,
+      };
+    }, {inputSel, containerSel});
+    assert.equal(focusInfo.isFocused, true, `${inputSel} must hold active focus`);
+    assert.equal(hasVisibleShadow(focusInfo.innerShadow), false, `unexpected inner focus shadow on ${inputSel}: ${focusInfo.innerShadow}`);
+    assert.ok(
+      focusInfo.innerOutlineStyle === 'none' || focusInfo.innerOutlineWidth === '0px',
+      `unexpected inner focus outline on ${inputSel}: ${focusInfo.innerOutlineStyle} ${focusInfo.innerOutlineWidth}`,
+    );
+    assert.ok(
+      hasVisibleRing(focusInfo.outerShadow),
+      `missing visible outer focus ring (blur/spread > 0) on ${containerSel}: ${focusInfo.outerShadow}`,
+    );
+  };
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(8000);
+  page.on('pageerror', error => errors.push(error.message));
+
+  await page.addInitScript(({companyId, botId}) => {
+    localStorage.setItem('trade-kit-current-company', companyId);
+    window.tradeKitDesktop = {
+      bot: {
+        getStatus: async () => ({available: true, generation: 1, cliState: 'ready', containment: 'windows_job_object', deviceBound: true, deviceFingerprintShort: 'a1b2c3d4e5f6', activeRunId: '', activePhase: 'idle', defaultEffort: 'medium', error: ''}),
+        checkCli: async () => ({available: true, generation: 1, cliState: 'ready', containment: 'windows_job_object', deviceBound: true, deviceFingerprintShort: 'a1b2c3d4e5f6', activeRunId: '', activePhase: 'idle', defaultEffort: 'medium', error: ''}),
+        setDefaultEffort: async () => ({available: true, generation: 1, cliState: 'ready', containment: 'windows_job_object', deviceBound: true, deviceFingerprintShort: 'a1b2c3d4e5f6', activeRunId: '', activePhase: 'idle', defaultEffort: 'medium', error: ''}),
+        startSmokeTest: async () => ({ok: true}),
+        cancelRun: async () => ({ok: true, cancelled: true}),
+        revokeDevice: async () => ({available: true}),
+        onStatus: () => () => {},
+        onProgress: () => () => {},
+        getSchedulerStatus: async () => ({state: 'idle', paused: false, serverBound: true, activeRunId: null}),
+        getProviderAccounts: async () => ({
+          available: true, autoSwitchEnabled: true, error: '',
+          providers: [
+            {
+              id: 'codex', name: 'Codex', kind: 'cli', cliInstalled: true, cliVersion: '0.1', activeAccountId: 'acc-sys', defaultModelId: 'gpt-5.4',
+              models: [
+                {id: 'gpt-5.4', label: 'GPT-5.4', thinkingMode: 'effort', efforts: [{value: 'low', label: '低'}, {value: 'medium', label: '中'}, {value: 'high', label: '高'}], defaultEffort: 'medium', contextWindow: 200000},
+                {id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex', thinkingMode: 'effort', efforts: [{value: 'low', label: '低'}, {value: 'medium', label: '中'}, {value: 'high', label: '高'}], defaultEffort: 'medium', contextWindow: 200000},
+              ],
+              accounts: [{id: 'acc-sys', provider: 'codex', kind: 'system', label: '系统默认', email: 'qa@example.test', loggedIn: true, active: true, paused: false, priority: 0}],
+              loginInProgress: false, pendingLoginUrl: null, error: '',
+            },
+            {
+              id: 'glm', name: 'GLM (智谱)', kind: 'api', cliInstalled: false, cliVersion: '', activeAccountId: 'glm-1', defaultModelId: 'glm-4.7',
+              models: [{id: 'glm-4.7', label: 'GLM-4.7', thinkingMode: 'boolean', efforts: [], defaultThinkingEnabled: true, contextWindow: 128000}],
+              accounts: [{id: 'glm-1', provider: 'glm', kind: 'api_key', label: '主账号', maskedKey: 'glm-***11', loggedIn: true, active: true, paused: false, priority: 0}],
+              loginInProgress: false, pendingLoginUrl: null, error: '',
+            },
+          ],
+        }),
+        refreshProviderAccounts: async () => ({available: true, autoSwitchEnabled: true, error: '', providers: []}),
+        selectProviderAccount: async () => ({available: true, autoSwitchEnabled: true, error: '', providers: []}),
+        listMcpServers: async () => ({available: true, servers: [], discovered: [], error: ''}),
+        listBotSkills: async () => ({available: true, skills: [], lastScannedAt: null, error: ''}),
+        getAutoSendStatus: async () => ({available: true, paused: false, idleSeconds: 12, lastError: ''}),
+        getBotHome: async () => ({botId, homeDir: '/tmp/vela', workDir: '/tmp/vela/work', customWorkDir: null, soulPath: '', memoryPath: '', docRevision: 1, localDrift: {soul: false, memory: false}}),
+        syncBotHome: async () => ({botId, homeDir: '/tmp/vela', workDir: '/tmp/vela/work', customWorkDir: null, soulPath: '', memoryPath: '', docRevision: 1, localDrift: {soul: false, memory: false}}),
+        getBotCapabilities: async () => ({provider: 'codex', mode: 'full-access', sandboxLabel: '完全访问', shellAllowed: true, fileWriteScope: 'host', coreMcpActive: true, browserToolsActive: true, writeMode: 'direct', externalMcpNames: [], skillNames: [], warnings: [], unavailableReasons: []}),
+        startBotChatTurn: async () => ({ok: true}),
+        cancelBotChatTurn: async () => ({ok: true, cancelled: true}),
+        onBotChatEvent: () => () => {},
+        onWorkspaceMutated: () => () => {},
+        onBotNotificationClick: () => () => {},
+      },
+    };
+  }, {companyId: data.companies[0].id, botId});
+
+  await page.route('**/*', async route => {
+    const req = route.request();
+    const {pathname} = new URL(req.url());
+    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/crm/snapshot') return route.fulfill({json: makeBrowserCrmSnapshot(data.customers)});
+    if (pathname === '/api/bots/workspace') {
+      return route.fulfill({json: {
+        bots: [{...mockBot}],
+        chats: [{id: chatId, botId, title: '主聊天', isHome: true, codexThreadId: null, lastMessagePreview: '', lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso}],
+        automations: [],
+      }});
+    }
+    if (req.method() === 'PATCH' && pathname === `/api/bots/profiles/${botId}`) {
+      const body = req.postDataJSON();
+      patchStartedCount += 1;
+      const gate = pendingPatchGate;
+      pendingPatchGate = null;
+      if (gate) {
+        gate.resolveStarted();
+        await gate.hold;
+      }
+      if (body.agent !== undefined) mockBot.agent = body.agent;
+      if (body.model !== undefined) mockBot.model = body.model;
+      if (body.effort !== undefined) mockBot.effort = body.effort;
+      if (body.reasoningEffort !== undefined) mockBot.reasoningEffort = body.reasoningEffort;
+      if (body.thinkingEnabled !== undefined) mockBot.thinkingEnabled = body.thinkingEnabled;
+      patchBodies.push(body);
+      return route.fulfill({json: {...mockBot}});
+    }
+    if (pathname.endsWith('/messages') && pathname.startsWith('/api/bots/')) return route.fulfill({json: {messages: []}});
+    if (pathname === '/api/bots/me') {
+      return route.fulfill({json: {
+        policy: {kind: 'crm_daily', enabled: true, localTime: '12:00', timeZone: 'Asia/Shanghai', nextDueAt: nowIso, version: 1, approvedAccounts: [{accountId: accId, aclEpoch: 1}], attachmentMode: 'authorized', allowedDevices: [], dailyCap: 15, updatedAt: nowIso},
+        ownAccounts: [{id: accId, platform: 'whatsapp', label: '主力 WhatsApp', displayPhone: '+86 138 0000 1111', status: 'active', aclEpoch: 1, approved: true, approvalStale: false}],
+        recentRuns: [], activeRun: null, pendingReviewCount: 0,
+        quota: {workspaceUsed: 0, workspaceLimit: 100, personalAutoUsed: 0, personalAutoLimit: 15, dayKey: '2026-12-24'},
+        killSwitch: {disabled: false, reason: ''}, missedSlotNotice: null, serverNow: nowIso, schemaVersion: 'crm-local-v2',
+      }});
+    }
+    if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: [], totalPending: 0, counts: {crm: 0, prefill: 0, reply: 0, decision: 0}, nextCursor: null}});
+    if (pathname === '/api/bots/decisions') return route.fulfill({json: {decisions: []}});
+    if (pathname === '/api/bots/review') return route.fulfill({json: {items: [], groups: [], pendingCount: 0, nextCursor: null}});
+    if (pathname === '/api/bots/prefills') return route.fulfill({json: {proposals: []}});
+    if (pathname === '/api/bots/silent-followups') return route.fulfill({json: {dayKey: '2026-12-24', hints: []}});
+    if (pathname === '/api/bots/takeover') {
+      return route.fulfill({json: {
+        accounts: [{
+          accountId: accId, platform: 'whatsapp', label: '主力 WhatsApp', displayPhone: '+86 138 0000 1111',
+          takeoverMode: 'auto_guarded', takeoverBotId: botId, takeoverVersion: 1, officialChannelReady: false,
+          takeoverPolicy: {delaySeconds: 600, cooldownHours: 24, maxPerHour: 5, maxPerDay: 20, weekdaysOnly: false, activeFrom: '09:00', activeTo: '22:00', timeZone: 'Asia/Shanghai', deliveryChannel: 'browser_native', batchPreGenerate: true, idleThresholdSeconds: 60, jitterMinSeconds: 45, jitterMaxSeconds: 120, guardCommercialRisk: true, allowAutoSwitchChat: true, silentActivation: {enabled: false, silentDays: 7, dailyTime: '10:00', autoSendAfterMinutes: 10}},
+        }],
+      }});
+    }
+    if (pathname === '/api/settings/translation-config') return route.fulfill({json: {configured: false, source: 'none', baseUrl: '', model: '', keyHint: '', updatedAt: null}});
+    if (pathname === '/api/chat/accounts') {
+      return route.fulfill({json: {accounts: [{id: accId, memberId: 'qa', memberName: '测试员', waJid: '8613800001111@s.whatsapp.net', displayPhone: '+86 138 0000 1111', label: '主力 WhatsApp', status: 'active', lastCursor: 1, lastSeenAt: nowIso, createdAt: nowIso, updatedAt: nowIso}]}});
+    }
+    if (pathname === '/api/chat/threads') {
+      return route.fulfill({json: {threads: [{id: threadId, waAccountId: accId, memberId: 'qa', memberName: '测试员', peerJid: '84901234567@s.whatsapp.net', peerPhone: '+84 901234567', peerName: 'Minh', isGroup: false, customerId: custId, customer: {id: custId, name: '胡志明太阳能源', phone: '+84 901234567', contact: 'Minh'}, customerCandidates: [], detectedLang: 'vi', lastMessageAt: nowIso, lastDirection: 'in', lastPreview: 'Hello', needsReply: true, messageCount: 1}], nextCursor: null}});
+    }
+    if (pathname === `/api/chat/threads/${threadId}/messages`) return route.fulfill({json: {messages: [], hasMore: false}});
+    if (pathname === `/api/chat/threads/${threadId}/customer-context`) {
+      return route.fulfill({json: {threadId, linkedCustomer: {id: custId, name: '胡志明太阳能源', contact: 'Minh', phone: '+84 901234567', email: 'minh@solar.vn', address: 'Ho Chi Minh City', registration: '', currency: 'USD', language: 'vi', note: '', recentOrders: []}, candidates: [], recentSuggestions: []}});
+    }
+    if (pathname === `/api/chat/threads/${threadId}/activity` && req.method() === 'POST') {
+      return route.fulfill({json: {activityEpoch: 1}});
+    }
+    if (pathname === '/api/chat/reminders') return route.fulfill({json: {reminders: []}});
+    if (pathname === `/api/crm/customers/${custId}/suggestions`) {
+      return route.fulfill({json: {customerId: custId, suggestions: [], latestJob: null, documents: []}});
+    }
+    if (pathname === '/api/chat/suggestions' || pathname === `/api/chat/threads/${threadId}/suggestions`) {
+      return route.fulfill({json: {suggestions: []}});
+    }
+    if (pathname === '/api/kb/assets' || pathname === '/api/kb/snapshot') return route.fulfill({json: {assets: [], items: []}});
+    errors.push(`unexpected route: ${req.method()} ${pathname}`);
+    return route.fulfill({status: 404, json: {error: 'unexpected route'}});
+  });
+
+  // 1. Desktop 1440x900 /bots geometry & single focus ring (wait for workspace panes & controls to mount)
+  await page.goto('https://vela.test/bots');
+  await page.locator('.bots-orca-shell').waitFor();
+  await page.locator('.bots-orca-right-tabs').waitFor();
+  await page.locator('.bots-pane-center .vela-mp-trigger').waitFor();
+  await page.locator('.bots-orca-profile-actions button').first().waitFor();
+  await assertSingleFocusRing('.bots-composer-input', '.bots-composer-box');
+  const desktopMetrics = await page.evaluate(() => {
+    const h = sel => Math.round(document.querySelector(sel)?.getBoundingClientRect().height ?? 0);
+    return {
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+      leftH: h('.bots-orca-left-head'),
+      centerH: h('.bots-chat-topbar'),
+      rightH: h('.bots-orca-right-tabs'),
+      rightPaneW: Math.round(document.querySelector('.bots-pane-right')?.getBoundingClientRect().width ?? 0),
+      triggerH: h('.vela-mp-trigger'),
+      sendH: h('.bots-send-btn'),
+      profileActionButtons: document.querySelectorAll('.bots-orca-profile-actions button').length,
+    };
+  });
+  assert.equal(desktopMetrics.overflowX, false);
+  assert.deepEqual([desktopMetrics.leftH, desktopMetrics.centerH, desktopMetrics.rightH], [44, 44, 44]);
+  assert.equal(desktopMetrics.rightPaneW, 312);
+  assert.deepEqual([desktopMetrics.triggerH, desktopMetrics.sendH], [28, 28]);
+  assert.equal(desktopMetrics.profileActionButtons, 1);
+
+  // 2. Deterministic gated forward & reverse rapid clicks (proves strict FIFO serialization under any CPU speed)
+  await page.locator('.vela-mp-trigger').click();
+  await page.locator('.vela-mp-popover').waitFor();
+  patchBodies.length = 0;
+  patchStartedCount = 0;
+  const fwdGate = holdNextPatch();
+  await page.locator('.vela-mp-option', {hasText: 'GPT-5.3 Codex'}).click();
+  await fwdGate.started;
+  await page.locator('.vela-mp-effort-pill', {hasText: /^低$/}).click();
+  await page.waitForTimeout(40);
+  assert.equal(patchStartedCount, 1, 'second PATCH must wait for first PATCH to complete');
+  fwdGate.release();
+  await page.waitForFunction(() => document.querySelector('.vela-mp-trigger')?.textContent?.includes('GPT-5.3 Codex') && document.querySelector('.vela-mp-trigger')?.textContent?.includes('Low'));
+  assert.equal(patchStartedCount, 2);
+  assert.deepEqual(patchBodies, [{agent: 'codex', model: 'gpt-5.3-codex', effort: 'medium'}, {effort: 'low'}]);
+
+  await page.locator('.vela-mp-effort-pill', {hasText: /^中$/}).click();
+  await page.waitForFunction(() => document.querySelector('.vela-mp-trigger')?.textContent?.includes('Medium'));
+  patchBodies.length = 0;
+  patchStartedCount = 0;
+  const revGate = holdNextPatch();
+  await page.locator('.vela-mp-effort-pill', {hasText: /^低$/}).click();
+  await revGate.started;
+  await page.locator('.vela-mp-option', {hasText: 'GPT-5.4'}).click();
+  await page.waitForTimeout(40);
+  assert.equal(patchStartedCount, 1, 'reverse model PATCH must wait for effort PATCH to complete');
+  revGate.release();
+  await page.waitForFunction(() => document.querySelector('.vela-mp-trigger')?.textContent?.includes('GPT-5.4') && document.querySelector('.vela-mp-trigger')?.textContent?.includes('Low'));
+  assert.equal(patchStartedCount, 2);
+  assert.deepEqual(patchBodies, [{effort: 'low'}, {agent: 'codex', model: 'gpt-5.4', effort: 'low'}]);
+  await page.locator('.vela-mp-trigger').click();
+
+  // 3. Auto-reply settings: 32px time inputs without clipping + equal-width segmented control
+  await page.locator('.bots-right-tab', {hasText: '设置'}).click();
+  await page.locator('.bot-inset-row-btn', {hasText: '自动回复'}).click();
+  await page.locator('.bots-time-input').first().waitFor();
+  const autoReplyMetrics = await page.evaluate(() => {
+    const pane = document.querySelector('.bots-pane-right')?.getBoundingClientRect();
+    const times = Array.from(document.querySelectorAll('.bots-time-input')).map(el => {
+      const r = el.getBoundingClientRect();
+      return {h: Math.round(r.height), clipped: Boolean(pane && r.right > pane.right + 1)};
+    });
+    const segWidths = Array.from(document.querySelectorAll('.bot-segmented.is-full .bot-seg-btn')).map(el => el.getBoundingClientRect().width);
+    return {
+      times,
+      segCount: segWidths.length,
+      segSpread: segWidths.length ? Math.max(...segWidths) - Math.min(...segWidths) : 999,
+    };
+  });
+  assert.ok(autoReplyMetrics.times.length >= 2);
+  assert.ok(autoReplyMetrics.times.every(t => t.h === 32 && !t.clipped));
+  assert.equal(autoReplyMetrics.segCount, 3);
+  assert.ok(autoReplyMetrics.segSpread <= 2, `segmented widths drifted: ${autoReplyMetrics.segSpread}px`);
+
+  // 4. Narrow 420px & 390px viewports: zero overlap with app-topbar + unclipped center-clickable picker
+  for (const width of [420, 390]) {
+    await page.setViewportSize({width, height: 844});
+    await page.waitForTimeout(150);
+    await page.locator('.vela-mp-trigger').click();
+    await page.locator('.vela-mp-popover').waitFor();
+    const narrow = await page.evaluate(() => {
+      const topbar = document.querySelector('.app-topbar')?.getBoundingClientRect();
+      const chatHead = document.querySelector('.bots-chat-topbar')?.getBoundingClientRect();
+      const pop = document.querySelector('.vela-mp-popover').getBoundingClientRect();
+      const hit = name => {
+        const btn = Array.from(document.querySelectorAll('.vela-mp-tab')).find(b => b.textContent?.includes(name));
+        if (!btn) return false;
+        const r = btn.getBoundingClientRect();
+        const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return Boolean(el && btn.contains(el));
+      };
+      return {
+        overflowX: document.documentElement.scrollWidth > window.innerWidth,
+        topbarOverlap: Boolean(topbar && chatHead && topbar.height > 0 && chatHead.top < topbar.bottom - 1),
+        left: Math.round(pop.left),
+        right: Math.round(pop.right),
+        innerW: window.innerWidth,
+        codexHit: hit('Codex'),
+        kimiHit: hit('Kimi'),
+      };
+    });
+    assert.equal(narrow.overflowX, false, `${width}px overflowX`);
+    assert.equal(narrow.topbarOverlap, false, `${width}px app-topbar overlaps chat header`);
+    assert.ok(narrow.left >= 8 && narrow.right <= narrow.innerW - 8, `${width}px popover [${narrow.left}, ${narrow.right}] out of [8, ${narrow.innerW - 8}]`);
+    assert.equal(narrow.codexHit, true, `${width}px Codex tab not center-clickable`);
+    assert.equal(narrow.kimiHit, true, `${width}px Kimi tab not center-clickable`);
+    await page.locator('.vela-mp-trigger').click();
+  }
+
+  // 5. Desktop 1440x900 /chat Copilot bar heights (28px), single focus ring, valid settings href
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.goto('https://vela.test/chat?platform=whatsapp');
+  await page.locator('.chat-thread-item').first().click();
+  await page.locator('.chat-rp-tab', {hasText: 'Copilot'}).click();
+  await page.locator('.chat-rp-copilot .vela-mp-trigger').waitFor();
+  await assertSingleFocusRing('.chat-rp-intent-input', '.chat-rp-suggest-composer');
+  const copilot = await page.evaluate(() => {
+    const h = sel => Math.round(document.querySelector(sel)?.getBoundingClientRect().height ?? 0);
+    return {
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+      langH: h('.chat-rp-lang-select'),
+      triggerH: h('.chat-rp-copilot .vela-mp-trigger'),
+      sendH: h('.chat-rp-send-btn'),
+      manageHref: document.querySelector('.chat-rp-deep-link')?.getAttribute('href'),
+    };
+  });
+  assert.equal(copilot.overflowX, false);
+  assert.deepEqual([copilot.langH, copilot.triggerH, copilot.sendH], [28, 28, 28]);
+  assert.equal(copilot.manageHref, '/settings?section=ai-accounts');
+});

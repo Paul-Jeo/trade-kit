@@ -8,6 +8,15 @@ import {
   auditRegisteredSrcDirs,
   localImports,
 } from '../scripts/check-boundaries.mjs';
+import {
+  auditAgentsDocSize,
+  auditCssHexRatchet,
+  auditDecorativeEmojis,
+  auditDesignRatchet,
+  auditFileHealthRatchet,
+  auditUndefinedCssVars,
+  auditUnusedCssClasses,
+} from '../scripts/check-design-ratchet.mjs';
 import {validatePrBody} from '../scripts/check-pr-body.mjs';
 import {renderSources} from '../server/render-service.ts';
 
@@ -107,4 +116,118 @@ test('frontend layers stay unidirectional and runtime-acyclic (app -> features -
     "import type {CustomerViewMode} from '../crm/customer-views.ts'; export type Probe = CustomerViewMode;",
   );
   assert.deepEqual(erasedTypeOnly.cycles, []);
+});
+
+test('design & redundancy ratchet enforces AGENTS <= 4KB, CSS tokens, zero emojis, and ceilings with falsifiable probes', () => {
+  assert.deepEqual(auditDesignRatchet(), []);
+
+  // Negative probes: each ratchet invariant must reject regressions.
+  assert.ok(
+    auditAgentsDocSize(new Map([['AGENTS.md', 'a'.repeat(4097)]])).length === 1,
+    'expected AGENTS.md > 4KB violation',
+  );
+  assert.ok(
+    auditUndefinedCssVars(new Map([['src/styles/theme/bots.css', `${read('src/styles/theme/bots.css')}\n.probe { color: var(--nonexistent-token); }\n`]]))
+      .some(v => v.includes('--nonexistent-token')),
+    'expected undefined CSS token violation',
+  );
+  assert.ok(
+    auditDecorativeEmojis(new Map([['src/bots/BotsPage.tsx', `${read('src/bots/BotsPage.tsx')}\nconst x = '✨';\n`]]))
+      .some(v => v.includes('src/bots/BotsPage.tsx')),
+    'expected decorative emoji violation',
+  );
+  assert.ok(
+    auditCssHexRatchet(new Map([['src/styles/theme/bots.css', `${read('src/styles/theme/bots.css')}\n.probe { color: #ff00aa; }\n`]]))
+      .some(v => v.includes('src/styles/theme/bots.css')),
+    'expected hardcoded hex ratchet violation',
+  );
+  assert.ok(
+    auditUnusedCssClasses(new Map([['src/styles/theme/bots.css', `${read('src/styles/theme/bots.css')}\n.bots-dead-ghost-class { display: block; }\n`]]))
+      .some(v => v.includes('bots-dead-ghost-class')),
+    'expected unused CSS class ratchet violation',
+  );
+  assert.ok(
+    auditFileHealthRatchet(new Map([['src/shared/utils.ts', 'export const x = 1;\n']]))
+      .some(v => v.includes('src/shared/utils.ts')),
+    'expected vague junk-drawer filename violation',
+  );
+  assert.ok(
+    auditFileHealthRatchet(new Map([['src/bots/NewOversizedPanel.tsx', `${'export const a = 1;\n'.repeat(1005)}`]]))
+      .some(v => v.includes('src/bots/NewOversizedPanel.tsx')),
+    'expected new file > 1000 lines violation',
+  );
+
+  // R1 adversarial regression probes:
+  // 1. CSS outside src/styles/ must be audited AND rejected as misplaced.
+  const misplacedViolations = auditDesignRatchet(new Map([
+    ['src/bots/review.css', '.review-probe { color: var(--missing-probe); background: #abc; }\n'],
+  ]));
+  assert.ok(misplacedViolations.some(v => v.includes('Stylesheet outside src/styles/')), 'expected misplaced CSS error');
+  assert.ok(misplacedViolations.some(v => v.includes('--missing-probe')), 'expected undefined CSS var in src/bots/review.css');
+  assert.ok(misplacedViolations.some(v => v.includes('Hardcoded hex color ratchet exceeded in src/bots/review.css')), 'expected hex violation in src/bots/review.css');
+
+  // 2. Reading getPropertyValue('--missing-probe') must NOT count as defining it;
+  //    CSS string literals & #id selectors must NOT false-positive.
+  assert.ok(
+    auditUndefinedCssVars(new Map([
+      ['src/bots/BotsPage.tsx', `${read('src/bots/BotsPage.tsx')}\nconst x = getComputedStyle(document.body).getPropertyValue('--missing-probe');\n`],
+      ['src/styles/theme/bots.css', `${read('src/styles/theme/bots.css')}\n.probe { color: var(--missing-probe); }\n`],
+    ])).some(v => v.includes('--missing-probe')),
+    'getPropertyValue must not define a CSS variable',
+  );
+  assert.deepEqual(
+    auditUndefinedCssVars(new Map([
+      ['src/styles/theme/probe-clean.css', 'button::after { content: "var(--missing-probe) #123"; }\n#abc { opacity: 1; }\n'],
+    ])),
+    [],
+    'CSS string literal must not false-positive as undefined CSS var',
+  );
+  assert.deepEqual(
+    auditCssHexRatchet(new Map([
+      ['src/styles/theme/probe-clean.css', 'button::after { content: "var(--missing-probe) #123"; }\n#abc { opacity: 1; }\n'],
+    ])),
+    [],
+    'CSS string literal and #id selector must not false-positive as hardcoded hex',
+  );
+
+  // 3. Token-boundary unused-CSS check catches prefix-colliding dead classes,
+  //    while recognizing dynamic `estimate-${field}` class templates.
+  assert.ok(
+    auditUnusedCssClasses(new Map([
+      ['src/bots/BotsPage.tsx', `${read('src/bots/BotsPage.tsx')}\nconst cls = 'review-probe-title';\n`],
+      ['src/styles/theme/probe-dead.css', '.review-probe { display: block; }\n'],
+    ])).some(v => v.includes('.review-probe')),
+    'dead .review-probe must not be masked by review-probe-title',
+  );
+  assert.deepEqual(
+    auditUnusedCssClasses(new Map([
+      ['src/styles/theme/probe-est.css', '.estimate-rate { display: block; }\n'],
+    ])),
+    [],
+    'dynamic estimate-${field} classes must be recognized as used',
+  );
+
+  // R2 adversarial regression probes:
+  // 4. Ternary read `dark ? '--missing-probe' : '--other'` must NOT define a CSS var.
+  assert.ok(
+    auditDesignRatchet(new Map([
+      ['src/bots/ReviewProbe.tsx', "export const v = (dark: boolean) => getComputedStyle(document.body).getPropertyValue(dark ? '--missing-probe' : '--other');\n"],
+      ['src/styles/review-probe.css', 'button { color: var(--missing-probe); }\n'],
+    ])).some(v => v.includes('--missing-probe')),
+    'ternary read must not mask undefined CSS var',
+  );
+  // 5. Nested @media inside a rule must still audit direct declarations for vars and hex.
+  const nestedMediaViolations = auditDesignRatchet(new Map([
+    ['src/styles/review-nested.css', 'button { @media (min-width: 1px) { color: var(--missing-probe); background: #abc; } }\n'],
+  ]));
+  assert.ok(nestedMediaViolations.some(v => v.includes('--missing-probe')), 'nested @media must catch undefined CSS var');
+  assert.ok(nestedMediaViolations.some(v => v.includes('Hardcoded hex color ratchet exceeded in src/styles/review-nested.css')), 'nested @media must catch hardcoded hex');
+  // 6. Underscore-prefixed `_review-probe` must NOT mask dead `.review-probe`.
+  assert.ok(
+    auditDesignRatchet(new Map([
+      ['src/bots/ReviewProbe.tsx', 'export const x = <div className="_review-probe"/>;\n'],
+      ['src/styles/review-under.css', '.review-probe { display: none; }\n'],
+    ])).some(v => v.includes('.review-probe')),
+    'underscore-prefixed token must not mask dead CSS class',
+  );
 });

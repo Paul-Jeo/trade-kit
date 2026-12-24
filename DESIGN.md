@@ -62,7 +62,7 @@
 
 - **双平面上限**：全站最多 **2 层平面**（`--bg` 画布/侧栏底 + `--surface` 工作面）。**严禁卡片套卡片**（有边框面板内部改用 `1px solid var(--sep)` 横向分隔线或 `16–24px` 留白分层）。
 - **层级声明一次**：边框或极轻投影二选一，不在宽大投影上叠粗边框。
-- **统一控件高度**：常规按钮/输入框 `34px`，工具栏筛选/搜索控件 `32px`，侧栏导航行 `32px`。
+- **统一控件高度**：常规按钮/输入框 `34px`，工具栏筛选/搜索与右栏设置表单 `32px`，侧栏导航行 `32px`，高密度发送条与 Copilot 操作栏 `28px`；多栏工作台（Bots）左/中/右顶栏统一对齐 `44px` 基准线，右栏默认宽 `312px`。
 - **圆角克制**：控件与输入框 `6px`，侧栏导航项与面板 `8px`，品牌几何标志 `7px`，正式单据纸张预览 `2px`。
 - **间距标尺**：仅从 `4 / 8 / 12 / 16 / 20 / 24 / 28px` 取值；标题上方留白大于下方留白。
 
@@ -88,11 +88,11 @@
    - **一级与二级目录映射**：
      - `概览`（单页直达）
      - `聊天 ⌄` → `WhatsApp`、`Zalo`、`Meta Business`（消除独立渠道二级栏，为多平台聊天工作台释放宽度）
-     - `机器人`（Bot V2 工作台、「需要你」队列与自动化配置，风格对齐 Orca 极简父级与折叠网格）
+     - `Bots`（Orca 风格三栏工作台、「需要你」队列与自动化配置，局部规则见 [src/bots/AGENTS.md](src/bots/AGENTS.md)）
      - `订单 ⌄` → 始终保留 `全部订单`、`新建订单`；进入具体订单 `/orders/:id/...` 时在下方嵌入可折叠的 Chatwoot 多级树分支 `▾ OR-...`（内含 `1 买方信息 → 4 预览与导出` 与可折叠的 `▸ 单据视图` 1+2+2 分阶段色点子菜单，新建订单默认收起单据子分支以保持清爽，直达单据页或有效 `preview?doc` 时自动展开）
      - `客户`（单入口直达 CRM，保留内部清单/7 阶段看板/日志/归档页签）
      - `资料 ⌄` → `产品库`、`术语和译法`、`知识库`
-     - `设置 ⌄` → `公司资料`、`模板管理`、`成员`、`翻译服务`
+     - `设置 ⌄` → `公司资料`、`模板管理`、`成员`、`AI 提供商账号`、`MCP 服务器`（外贸翻译 API 收口于 AI 账户页内）
    - **桌面壳层（Electron）**：使用 36px 无边框双端顶栏（[DesktopTitlebar.tsx](src/shared/DesktopTitlebar.tsx)），macOS 避让红绿灯区，Windows 贴齐窗口控制区；其余正文与 Web 共用同一内容骨架。
    - **底部实用区**：对外「展示模式」开关 + 登录态账号与退出操作。
 2. **设置中心（Chatwoot Settings 质感）**：
@@ -117,6 +117,6 @@
 
 ## 8. 验收闭环（DESIGN.md × UX 审查打分卡 × calm-ui）
 
-- **第一关（UX 审查与去 AI 味）**：重大 UI 改动按 [docs/styleguide/ux-review-rubric.md](docs/styleguide/ux-review-rubric.md) 的 5 段格式逐项自查，核对无障碍、焦点环、深浅色 `<select>`、`tabular-nums` 与 `prefers-reduced-motion`（本机已安装 `impeccable` 技能时可额外跑反模式检测，非仓库/CI 强依赖 CLI）。
+- **第一关（机械防漂移棘轮与 UX 审查）**：运行 `npm run check:design`（已接入 `npm run check:changed` 与 `npm run lint`），自动拦截未定义 CSS Token、非色板文件新增硬编码 hex、死 CSS 类增量、超大文件膨胀与装饰性 Emoji；重大 UI 改动另按 [docs/styleguide/ux-review-rubric.md](docs/styleguide/ux-review-rubric.md) 的 5 段格式自查（本机已安装 `impeccable` 技能时可辅助扫描）。
 - **第二关（工程与交互体验）**：`npm run lint`、`npm run build`、`LC_ALL=en_US.UTF-8 npm run verify` 全绿；满足 `calm-ui` 实时联动、草稿防丢、失败可重试与零横向溢出。
-- **第三关（真机多端核验）**：真实浏览器核对桌面宽屏（1440px）、折叠态、窄屏/移动端（390px）、深浅色与对外展示模式。
+- **第三关（真实浏览器几何与多端核验）**：运行 `npm run test:browser`（CI 自动执行，含 Bots/Copilot 44px 顶栏对齐、单焦点环、390/420 浮层不裁切与 0 横向溢出校验），重大改版另核对 1440px、54px 折叠态、390px、深浅色与对外展示模式。
