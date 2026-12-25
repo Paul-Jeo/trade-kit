@@ -2767,6 +2767,7 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
     Array.from(document.querySelectorAll('#app-sidebar .sb-nav .sb-row .sb-row-label')).map(el => el.textContent?.trim()),
   );
   assert.deepEqual(navOrder, ['概览', '聊天', '主动获客', '客户', '订单', 'Bots', '资料', '设置']);
+  await page.locator('[data-shell-right-toggle="header"]').waitFor({state: 'visible'});
   assert.equal(await countVisibleRightToggles(page), 1);
 
   // Navigate to /prospecting and verify 5 tabs + clean empty states + zero fake auto-send button
@@ -3275,6 +3276,8 @@ test('M4 prospecting U04 market research, U05 7-bucket reconciliation, restore/u
 
 test('M3 orchestration plan approval/partial retry, module pending badge sync, quick-action diff/409/protection, and clientMode hiding', async context => {
   const nowIso = new Date().toISOString();
+  const futureExpiresAt = () => new Date(Date.now() + 15 * 60_000).toISOString();
+  const expiredPreviewAt = new Date(Date.now() - 15 * 60_000).toISOString();
   const managerId = '11111111-1111-4111-8111-111111111111';
   const specialistId = '22222222-2222-4222-8222-222222222222';
   const homeChatId = '33333333-3333-4333-8333-333333333333';
@@ -3425,7 +3428,7 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, q
         decisions: decisionPending ? [{
           id: decisionId, botId: managerId, kind: 'decision_propose', state: 'pending', version: 1,
           reason: plan.goal, payload: {planId, topic: plan.goal, stepCount: 2, budgetLimit: 4},
-          sourceVersions: {}, createdAt: nowIso, expiresAt: '2026-12-28T00:00:00Z', decidedAt: null, receiptRef: null,
+          sourceVersions: {}, createdAt: nowIso, expiresAt: futureExpiresAt(), decidedAt: null, receiptRef: null,
         }] : [],
       }});
     }
@@ -3441,7 +3444,7 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, q
         decisions: decisionPending ? [{
           id: decisionId, botId: managerId, kind: 'decision_propose', state: 'pending', version: 1,
           reason: plan.goal, payload: {planId, topic: plan.goal, stepCount: 2, budgetLimit: 4},
-          sourceVersions: {}, createdAt: nowIso, expiresAt: '2026-12-28T00:00:00Z', decidedAt: null, receiptRef: null,
+          sourceVersions: {}, createdAt: nowIso, expiresAt: futureExpiresAt(), decidedAt: null, receiptRef: null,
         }] : [],
       }});
     }
@@ -3488,7 +3491,7 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, q
             errorMessage: null,
             output: {
               previewId: previewPlanExpiredId,
-              expiresAt: '2026-12-20T00:00:00Z',
+              expiresAt: expiredPreviewAt,
               targetModule: 'crm',
               objectId: 'cust-m3',
               diff: [{field: 'cycle', before: null, after: '月度补货', action: 'add', protectedByManual: false}],
@@ -3504,14 +3507,14 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, q
       previewRequestBodies.push(body);
       if (body.changes?.needs) {
         return route.fulfill({json: {
-          previewId: previewConflictId, expiresAt: '2026-12-28T00:00:00Z',
+          previewId: previewConflictId, expiresAt: futureExpiresAt(),
           targetModule: 'crm', objectId: 'cust-m3',
           diff: [{field: 'needs', before: '已有人工需求', after: body.changes.needs, action: 'conflict', protectedByManual: true}],
         }});
       }
       if (body.changes?.cityPort === '马尼拉港') {
         return route.fulfill({json: {
-          previewId: previewEmptyId, expiresAt: '2026-12-28T00:00:00Z',
+          previewId: previewEmptyId, expiresAt: futureExpiresAt(),
           targetModule: 'crm', objectId: 'cust-m3', diff: [],
         }});
       }
@@ -3519,7 +3522,7 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, q
         planPreviewCalls += 1;
         const nextId = planPreviewCalls === 1 ? previewPlanStaleId : previewPlanFreshId;
         return route.fulfill({json: {
-          previewId: nextId, expiresAt: '2026-12-28T00:00:00Z',
+          previewId: nextId, expiresAt: futureExpiresAt(),
           targetModule: 'crm', objectId: 'cust-m3',
           diff: [{field: 'cycle', before: null, after: body.changes.cycle, action: 'add', protectedByManual: false}],
         }});
@@ -3527,7 +3530,7 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, q
       drawerPreviewCalls += 1;
       const nextId = drawerPreviewCalls === 1 ? previewStaleId : previewFreshId;
       return route.fulfill({json: {
-        previewId: nextId, expiresAt: '2026-12-28T00:00:00Z',
+        previewId: nextId, expiresAt: futureExpiresAt(),
         targetModule: 'crm', objectId: 'cust-m3',
         diff: [{field: 'cycle', before: null, after: body.changes.cycle, action: 'add', protectedByManual: false}],
       }});
@@ -3584,6 +3587,7 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, q
   assert.equal(await planConfirmBtn.isDisabled(), true);
 
   await planModal.getByRole('alert').getByRole('button', {name: '重新生成预览'}).click();
+  await planModal.locator('button:has-text("确认写入"):enabled').waitFor({timeout: 5000});
   await planModal.getByRole('alert').waitFor({state: 'detached'});
   assert.equal(await planConfirmBtn.isDisabled(), false);
   assert.deepEqual(previewRequestBodies.at(-1), {
@@ -3599,6 +3603,7 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, q
   assert.equal(await planConfirmBtn.isDisabled(), true);
 
   await planModal.getByRole('alert').getByRole('button', {name: '重新生成预览'}).click();
+  await planModal.locator('button:has-text("确认写入"):enabled').waitFor({timeout: 5000});
   await planModal.getByRole('alert').waitFor({state: 'detached'});
   assert.equal(await planConfirmBtn.isDisabled(), false);
   await planConfirmBtn.click();
@@ -3642,12 +3647,15 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, q
   await modal.getByLabel('采购周期').fill('月度补货');
   await modal.getByRole('button', {name: /重新生成预览|生成差异预览/}).click();
   const confirmBtn = modal.getByRole('button', {name: '确认写入'});
+  await modal.locator('button:has-text("确认写入"):enabled').waitFor({timeout: 5000});
   assert.equal(await confirmBtn.isDisabled(), false);
   await confirmBtn.click();
   await modal.getByRole('alert').getByText(/底层记录刚刚发生变化/).waitFor();
   assert.equal(await confirmBtn.isDisabled(), true);
 
   await modal.getByRole('alert').getByRole('button', {name: '重新生成预览'}).click();
+  await modal.locator('button:has-text("确认写入"):enabled').waitFor({timeout: 5000});
+  await modal.getByRole('alert').waitFor({state: 'detached'});
   await confirmBtn.click();
   await modal.waitFor({state: 'detached'});
   assert.deepEqual(appliedPreviewIds, [previewPlanStaleId, previewPlanFreshId, previewStaleId, previewFreshId]);
