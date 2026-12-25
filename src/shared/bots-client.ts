@@ -10,6 +10,8 @@ import {
   type BotCoreGrants,
   type BotCreateRunRequest,
   type BotCreateRunResponse,
+  type BotCreatePlanRequest, type BotOrchestrationPlan, type BotPendingDecisions,
+  type BotQuickActionRequest, type BotDiffPreview, type BotQuickModule,
   type BotDecisionRecord,
   type BotDocHistoryEntry,
   type BotDocKind,
@@ -38,6 +40,8 @@ import {
   type ChatTakeoverPolicy,
 } from '../bot-types.ts';
 import type {Data} from '../domain.ts';
+import type {VelaCoreToolReceipt} from '../bot-tools.ts';
+import {isClientModeActive} from './presentation-state.ts';
 import {workspaceMutationBus, type WorkspaceMutationBus} from './mutation-events.ts';
 import {readableError} from './ui-errors.ts';
 
@@ -177,6 +181,12 @@ async function requestJson<T>(
   if (options.body !== undefined) {
     init.headers = {'Content-Type': 'application/json'};
     init.body = JSON.stringify(options.body);
+  }
+  if (/^\/api\/bots\/(plans|quick-actions|decisions)(\/|\?|$)/.test(url)) {
+    if (isClientModeActive() || typeof window !== 'undefined' && window.location?.pathname.startsWith('/share/')) {
+      throw new BotsRequestError(403, '对外展示期间无法处理内部任务');
+    }
+    init.headers = {...init.headers, 'X-Bot-View': 'internal'};
   }
   const response = await fetchFn(url, init);
   if (response.status === 401) {
@@ -1267,3 +1277,52 @@ export function createBotsSummaryStore(options?: {
 }
 
 export const botsSummaryStore = createBotsSummaryStore();
+
+export function listBotPlans(chatId: string, signal?: AbortSignal) {
+  return botRequest<{plans: BotOrchestrationPlan[]}>(`/plans?chatId=${encodeURIComponent(chatId)}`, {signal});
+}
+
+export function getBotPlan(id: string, signal?: AbortSignal) {
+  return botRequest<BotOrchestrationPlan>(`/plans/${encodeURIComponent(id)}`, {signal});
+}
+
+async function changePlan(path: string, body: unknown, signal?: AbortSignal) {
+  try {
+    return await botRequest<BotOrchestrationPlan>(`/plans${path}`, {body, signal});
+  } finally {
+    dispatchBotsInvalidate('bots-plan');
+  }
+}
+
+export function createBotPlan(request: BotCreatePlanRequest, signal?: AbortSignal) {
+  return changePlan('', request, signal);
+}
+
+export function resolveBotPlan(id: string, request: BotResolveDecisionRequest, signal?: AbortSignal) {
+  return changePlan(`/${encodeURIComponent(id)}/resolve`, request, signal);
+}
+
+export function executeBotPlan(id: string, signal?: AbortSignal) {
+  return changePlan(`/${encodeURIComponent(id)}/execute`, {}, signal);
+}
+
+export function retryBotStep(id: string, stepIndex: number, signal?: AbortSignal) {
+  return changePlan(`/${encodeURIComponent(id)}/steps/${stepIndex}/retry`, {}, signal);
+}
+
+export function pendingBotDecisions(module: BotQuickModule, objectId?: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({module});
+  if (objectId) query.set('objectId', objectId);
+  return botRequest<BotPendingDecisions>(`/decisions/pending?${query}`, {signal});
+}
+
+export function previewBotQuickAction(request: BotQuickActionRequest, signal?: AbortSignal) {
+  return botRequest<BotDiffPreview>('/quick-actions/preview', {body: request, signal});
+}
+
+export async function applyBotQuickAction(previewId: string, confirmed: true, signal?: AbortSignal) {
+  const result = await botRequest<VelaCoreToolReceipt>('/quick-actions/apply', {body: {previewId, confirmed}, signal});
+  workspaceMutationBus.emit({...result, mutatedScopes: result.mutatedScopes ?? [], at: new Date().toISOString()});
+  dispatchBotsInvalidate('bots-quick-action');
+  return result;
+}

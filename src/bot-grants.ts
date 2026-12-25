@@ -396,3 +396,53 @@ export function botCoreGrantsExpand(oldRaw: unknown, next: BotCoreGrantsV2): boo
   if (!old.allowAllCompanies && next.companyIds.some(id => !old.companyIds.includes(id))) return true;
   return false;
 }
+
+export const BOT_PLAN_MAX_DEPTH = 1; // Manager → specialist. Specialists cannot delegate.
+export const BOT_PLAN_MAX_BUDGET = 32;
+export type BotGrantDenial = 'MEMBER_DENIED' | 'MANAGER_DENIED' | 'SPECIALIST_DENIED' |
+  'OBJECT_DENIED' | 'SOURCE_DENIED' | 'BUDGET_EXCEEDED' | 'DEPTH_EXCEEDED';
+
+export interface BotGrantIntersection {
+  module: BotCoreModuleKey;
+  access: 'read' | 'write';
+  memberAllowed: boolean;
+  manager: BotCoreGrantsInput | undefined;
+  specialist: BotCoreGrantsInput | undefined;
+  objectVisible: boolean;
+  sourceAllowed: boolean;
+  attempts: number;
+  budgetLimit: number;
+  depth: number;
+  maxDepth: number;
+}
+
+/** Account lists must already be restricted to active, owned and authorized accounts. */
+export function intersectBotGrants(input: BotGrantIntersection):
+  {allowed: false; reason: BotGrantDenial} | {allowed: true; grants: BotCoreGrantsV2} {
+  const {module, access, attempts, budgetLimit, depth, maxDepth} = input;
+  if (input.memberAllowed !== true || !['read', 'write'].includes(access)) return {allowed: false, reason: 'MEMBER_DENIED'};
+  const permits = (g: BotCoreGrantsInput) =>
+    g.schemaVersion === 2 && g.enabled === true && g.modules?.[module] === true &&
+    Array.isArray(g.accountIds) && Array.isArray(g.companyIds) && (access === 'read' || g.writeMode === 'direct');
+  const {manager, specialist} = input;
+  if (!manager || !permits(manager)) return {allowed: false, reason: 'MANAGER_DENIED'};
+  if (!specialist || !permits(specialist)) return {allowed: false, reason: 'SPECIALIST_DENIED'};
+  if (input.objectVisible !== true) return {allowed: false, reason: 'OBJECT_DENIED'};
+  if (input.sourceAllowed !== true) return {allowed: false, reason: 'SOURCE_DENIED'};
+  if (!Number.isSafeInteger(attempts) || attempts < 0 || !Number.isSafeInteger(budgetLimit) ||
+      budgetLimit > BOT_PLAN_MAX_BUDGET || attempts >= budgetLimit) return {allowed: false, reason: 'BUDGET_EXCEEDED'};
+  if (!Number.isSafeInteger(depth) || depth < 1 || !Number.isSafeInteger(maxDepth) ||
+      maxDepth > BOT_PLAN_MAX_DEPTH || depth > maxDepth) return {allowed: false, reason: 'DEPTH_EXCEEDED'};
+  const grants = cloneBotCoreGrants(LEGACY_DEFAULT_BOT_CORE_GRANTS);
+  grants.enabled = true;
+  grants.writeMode = access === 'write' ? 'direct' : 'propose';
+  grants.allowProposals = false;
+  for (const key of BOT_CORE_MODULE_KEYS) grants.modules[key] = key === module;
+  grants.allowAllCustomers = manager.allowAllCustomers === true && specialist.allowAllCustomers === true;
+  for (const [all, ids] of [['allowAllAccounts', 'accountIds'], ['allowAllCompanies', 'companyIds']] as const) {
+    grants[all] = manager[all] === true && specialist[all] === true;
+    grants[ids] = manager[all] === true ? [...specialist[ids]] :
+      manager[ids].filter(id => specialist[all] === true || specialist[ids].includes(id));
+  }
+  return {allowed: true, grants};
+}
