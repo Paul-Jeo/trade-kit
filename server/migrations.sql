@@ -810,7 +810,9 @@ CREATE INDEX IF NOT EXISTS bot_tool_receipts_created_idx ON bot_tool_receipts(cr
 -- M1: Unified CRM filing idempotency receipts & explicit scope isolation columns on bot_runs.
 ALTER TABLE bot_runs
  ADD COLUMN IF NOT EXISTS scope_mode text,
- ADD COLUMN IF NOT EXISTS target_thread_ids jsonb;
+ ADD COLUMN IF NOT EXISTS target_thread_ids jsonb,
+ ADD COLUMN IF NOT EXISTS target_account_ids jsonb,
+ ADD COLUMN IF NOT EXISTS skipped_thread_ids jsonb NOT NULL DEFAULT '[]';
 
 CREATE TABLE IF NOT EXISTS crm_filing_receipts (
  workspace_id text NOT NULL,

@@ -15,7 +15,7 @@ import { validateData } from "../validation.ts";
 import { canReserve, catalog, localSnapshot, persist, quota, type LocalSnapshot } from "../crm/extraction/store.ts";
 import { parseLocalDocuments, parserVersion } from "../crm/extraction/documents.ts";
 import { buildContextDigest, modelInput, normalizeResult } from "../crm/extraction/extractor.ts";
-import { CRM_AUTO_FILING_NOTE, parseCrmFilingRequest, planEmptyFieldFill, runCrmFilingTx } from "../crm/filing-engine.ts";
+import { CRM_AUTO_FILING_NOTE, parseCrmFilingRequest, planEmptyFieldFill, runCrmFilingTx, validateCrmFilingScopeTx } from "../crm/filing-engine.ts";
 import { catchUp, expirePrefills, dayKey, shiftDay, getRun, leased, owned, ownerKey, policy, prove, publicPolicy, runFields, transaction } from "./scheduler.ts";
 import { bad, conflict, disabled, expired, forbidden, guard, missing, type Actor } from "./validation.ts";
 
@@ -139,8 +139,25 @@ async function scan(
   p: Policy,
   sync: boolean,
   filingScope?: Partial<CrmFilingRequest>,
-): Promise<BotCrmIntakeStats & { filing?: CrmFilingResponse }> {
+  validateExplicitScope = false,
+): Promise<BotCrmIntakeStats & { filing?: CrmFilingResponse; scopeMeta?: Pick<CrmFilingResponse, "authorizedAccounts" | "coverageScope"> }> {
   if (sync) return syncUnboundDirectThreadsToCrm(c, a, p, filingScope);
+  if (validateExplicitScope && filingScope?.scopeMode) {
+    const memberName = (await c.query<{ name: string }>("SELECT name FROM members WHERE workspace_id=$1 AND id=$2", ownerKey(a))).rows[0]?.name ?? a.user.name;
+    const scopeMeta = await validateCrmFilingScopeTx(
+      c,
+      {
+        memberId: a.owner,
+        memberName,
+        role: a.user.role,
+        approvedAccounts: p.approvedAccounts,
+        attachmentMode: p.attachmentMode,
+        allowAdminAllAccounts: false,
+      },
+      filingScope,
+    );
+    return { totalThreads: scopeMeta.coverageScope.threadCount, createdCustomers: 0, matchedCustomers: 0, scopeMeta };
+  }
   const threadId = filingScope?.threadId;
   const threadIds = filingScope?.threadIds;
   const count = await c.query(`SELECT count(*)::int n ${intakeScope}
@@ -205,6 +222,7 @@ export async function createRun(c: PoolClient, a: Actor, operationId: string, th
       : undefined;
   const effectiveThreadId = parsedScope?.threadId ?? threadId;
   const effectiveThreadIds = parsedScope?.threadIds;
+  const effectiveAccountIds = parsedScope?.accountIds;
   const prechecked = effectiveThreadId && !autoSyncUnbound && !hasExplicitScope ? await localSnapshot(c, a.owner, effectiveThreadId) : undefined;
   if (companyId && prechecked) await prefillCurrency(c, companyId, prechecked.customerId);
   const p = await policy(c, a, !autoSyncUnbound && !hasExplicitScope);
@@ -223,34 +241,35 @@ export async function createRun(c: PoolClient, a: Actor, operationId: string, th
   });
   const old = (await c.query(`SELECT id,request_hash,intake_stats-'autoSyncUnbound' AS intake_stats FROM bot_runs WHERE ${owned} AND slot_key=$3`, [...ownerKey(a), slot])).rows[0];
   if (old && old.request_hash !== requestHash) conflict();
-  const shouldSyncFiling = !old && !companyId && (autoSyncUnbound || hasExplicitScope);
   const scanned = !old && !companyId
-    ? await scan(c, a, p, shouldSyncFiling, parsedScope)
+    ? await scan(c, a, p, autoSyncUnbound, parsedScope, hasExplicitScope)
     : undefined;
   const stats: BotCrmIntakeStats | undefined = scanned
     ? { totalThreads: scanned.totalThreads, matchedCustomers: scanned.matchedCustomers, createdCustomers: scanned.createdCustomers }
     : old?.intake_stats;
   const filing = scanned?.filing;
+  const resolvedScopeMeta = filing
+    ? { authorizedAccounts: filing.authorizedAccounts, coverageScope: filing.coverageScope, filingResults: filing.results }
+    : scanned?.scopeMeta;
   if (effectiveThreadId && autoSyncUnbound && !hasExplicitScope && !authorized(p, await localSnapshot(c, a.owner, effectiveThreadId))) forbidden();
   if ((autoSyncUnbound || hasExplicitScope) && (await policy(c, a)).version !== p.version) conflict();
   await expirePrefills(c, a);
   const automation = !companyId && !old ? await crmAutomation(c, a, automationId) : undefined;
   const intake = autoSyncUnbound ? { intakeStats: stats } : {};
-  const scopeMeta = hasExplicitScope && filing
-    ? { authorizedAccounts: filing.authorizedAccounts, coverageScope: filing.coverageScope, filingResults: filing.results }
-    : {};
+  const scopeMeta = hasExplicitScope && resolvedScopeMeta ? resolvedScopeMeta : {};
   if (old) return { run: await getRun(c, a, old.id), deduplicated: true, ...intake };
   const id = randomUUID();
   if (companyId) await c.query(`INSERT INTO bot_policies(workspace_id,owner_member_id,kind)
     VALUES($1,$2,'order_prefill') ON CONFLICT DO NOTHING`, ownerKey(a));
   await c.query(`INSERT INTO bot_runs(workspace_id,owner_member_id,id,kind,trigger,slot_key,policy_version,
     scheduled_at,state,target_thread_id,operation_id,request_hash,prefill_company_id,prefill_customer_id,prefill_reserved_quote_id,
-    automation_id,intake_stats,scope_mode,target_thread_ids)
-    VALUES($1,$2,$3,$9,'manual',$4,$5,clock_timestamp(),'waiting_device',$6,$7,$8,$10,$11,$12,$13,$14,$15,$16)`,
+    automation_id,intake_stats,scope_mode,target_thread_ids,target_account_ids)
+    VALUES($1,$2,$3,$9,'manual',$4,$5,clock_timestamp(),'waiting_device',$6,$7,$8,$10,$11,$12,$13,$14,$15,$16,$17)`,
     [...ownerKey(a), id, slot, p.version, effectiveThreadId ?? null, operationId, requestHash, kind, companyId,
       companyId && prechecked ? prechecked.customerId : null, companyId ? randomUUID() : null, automation?.id,
       stats && { ...stats, autoSyncUnbound }, parsedScope?.scopeMode ?? null,
-      effectiveThreadIds ? JSON.stringify(effectiveThreadIds) : null]);
+      effectiveThreadIds ? JSON.stringify(effectiveThreadIds) : null,
+      effectiveAccountIds ? JSON.stringify(effectiveAccountIds) : null]);
   return { run: await getRun(c, a, id), deduplicated: false, ...intake, ...scopeMeta };
 }
 
@@ -339,6 +358,7 @@ async function candidates(c: PoolClient, a: Actor, id: string) {
     JOIN chat_threads t ON t.workspace_id=r.workspace_id AND t.wa_account_id=w.id
     WHERE r.workspace_id=$1 AND r.owner_member_id=$2 AND r.id=$3 AND NOT t.is_group AND t.customer_id IS NOT NULL
     AND t.peer_jid NOT LIKE '%@broadcast' AND p.approved_accounts @> jsonb_build_array(jsonb_build_object('accountId',w.id,'aclEpoch',w.acl_epoch))
+    AND (r.target_account_ids IS NULL OR w.id=ANY(ARRAY(SELECT jsonb_array_elements_text(r.target_account_ids)::uuid)))
     AND EXISTS (
       SELECT 1 FROM workspace_state ws,
       LATERAL jsonb_array_elements(ws.data->'customers') cust
@@ -346,8 +366,10 @@ async function candidates(c: PoolClient, a: Actor, id: string) {
     )
     AND (r.target_thread_id=t.id
       OR (r.target_thread_ids IS NOT NULL AND t.id=ANY(ARRAY(SELECT jsonb_array_elements_text(r.target_thread_ids)::uuid))
+        AND NOT (coalesce(r.skipped_thread_ids,'[]'::jsonb) ? t.id::text)
+        AND (t.retry_at IS NULL OR t.retry_at<=clock_timestamp())
         AND NOT EXISTS (SELECT 1 FROM crm_extraction_jobs j WHERE j.workspace_id=$1 AND j.owner_member_id=$2
-          AND j.run_id=r.id AND j.thread_id=t.id AND j.status IN ('completed','skipped_up_to_date')))
+          AND j.run_id=r.id AND j.thread_id=t.id AND j.status IN ('completed','skipped_up_to_date','failed')))
       OR (r.target_thread_id IS NULL AND r.target_thread_ids IS NULL AND t.dirty_since IS NOT NULL AND t.dirty_since<=r.cutoff_at
       AND (t.retry_at IS NULL OR t.retry_at<=clock_timestamp())
       AND NOT EXISTS (SELECT 1 FROM crm_extraction_jobs j WHERE j.workspace_id=$1 AND j.owner_member_id=$2
@@ -404,8 +426,10 @@ async function reserveStep(c: PoolClient, a: Actor, id: string, operationId: str
     await c.query("UPDATE chat_threads SET retry_at=clock_timestamp()+interval '10 minutes' WHERE workspace_id=$1 AND id=$2",
       [workspaceId, s.threadId]);
     await c.query(`UPDATE bot_runs SET step_seq=$4,last_step_receipt=$5,skipped_count=skipped_count+1,
+      skipped_thread_ids=CASE WHEN target_thread_ids IS NOT NULL AND NOT (coalesce(skipped_thread_ids,'[]'::jsonb) ? $8)
+        THEN coalesce(skipped_thread_ids,'[]'::jsonb) || to_jsonb($8::text) ELSE skipped_thread_ids END,
       terminal_reason=$6,remaining_count=$7,updated_at=now() WHERE ${owned} AND id=$3`,
-      [...key, stepSeq, { operationId, requestHash, response }, "scope_changed", Math.max(0, available.length - 1)]);
+      [...key, stepSeq, { operationId, requestHash, response }, "scope_changed", Math.max(0, available.length - 1), s.threadId]);
     return { response };
   }
   if (!authorized(p, s)) conflict();
@@ -424,8 +448,10 @@ async function reserveStep(c: PoolClient, a: Actor, id: string, operationId: str
     if (reason === "no_valid_messages" || reason === "up_to_date") await clearDirty(c, s);
     else if (reason === "busy") await c.query("UPDATE chat_threads SET retry_at=clock_timestamp()+interval '30 seconds' WHERE workspace_id=$1 AND id=$2", [workspaceId, s.threadId]);
     await c.query(`UPDATE bot_runs SET step_seq=$4,last_step_receipt=$5,skipped_count=skipped_count+1,
+      skipped_thread_ids=CASE WHEN target_thread_ids IS NOT NULL AND NOT (coalesce(skipped_thread_ids,'[]'::jsonb) ? $8)
+        THEN coalesce(skipped_thread_ids,'[]'::jsonb) || to_jsonb($8::text) ELSE skipped_thread_ids END,
       terminal_reason=$6,remaining_count=$7,updated_at=now() WHERE ${owned} AND id=$3`,
-      [...key, stepSeq, { operationId, requestHash, response }, reason, available.length - 1]);
+      [...key, stepSeq, { operationId, requestHash, response }, reason, available.length - 1, s.threadId]);
     return { response };
   }
   const jobId = randomUUID();
@@ -493,6 +519,7 @@ async function reserveBatch(c: PoolClient, a: Actor, id: string, operationId: st
   const stepSeq = expectedStep + 1;
   let handled = Number(before.completed_count) + Number(before.skipped_count);
   let skippedInCall = 0;
+  const skippedIdsInCall: string[] = [];
   let terminalReason = before.terminal_reason || "";
   let totalBytes = 0;
   const reserved: Array<{ jobId: string; operationId: string; s: LocalSnapshot }> = [];
@@ -508,6 +535,7 @@ async function reserveBatch(c: PoolClient, a: Actor, id: string, operationId: st
       await c.query("UPDATE chat_threads SET retry_at=clock_timestamp()+interval '10 minutes' WHERE workspace_id=$1 AND id=$2",
         [workspaceId, s.threadId]);
       skippedInCall++;
+      skippedIdsInCall.push(s.threadId);
       handled++;
       terminalReason = "scope_changed";
       continue;
@@ -527,6 +555,7 @@ async function reserveBatch(c: PoolClient, a: Actor, id: string, operationId: st
       if (reason === "no_valid_messages" || reason === "up_to_date") await clearDirty(c, s);
       else if (reason === "busy") await c.query("UPDATE chat_threads SET retry_at=clock_timestamp()+interval '30 seconds' WHERE workspace_id=$1 AND id=$2", [workspaceId, s.threadId]);
       skippedInCall++;
+      skippedIdsInCall.push(s.threadId);
       handled++;
       terminalReason = reason;
       if (reason === "quota_exhausted") break;
@@ -549,11 +578,15 @@ async function reserveBatch(c: PoolClient, a: Actor, id: string, operationId: st
   }
 
   const remainingAfterSkip = Math.max(0, available.length - skippedInCall);
+  const skippedJson = JSON.stringify(skippedIdsInCall);
+  const mergeSkippedSql = (param: number) =>
+    `skipped_thread_ids=CASE WHEN target_thread_ids IS NOT NULL AND jsonb_array_length($${param}::jsonb)>0
+      THEN coalesce(skipped_thread_ids,'[]'::jsonb) || $${param}::jsonb ELSE skipped_thread_ids END`;
   if (!reserved.length) {
     if (skippedInCall > 0 && available.length > skippedInCall && terminalReason !== "quota_exhausted" && handled < BOT_MAX_BATCH_CANDIDATES) {
       await c.query(`UPDATE bot_runs SET step_seq=$4,last_step_receipt=$5,skipped_count=skipped_count+$6,
-        terminal_reason=$7,remaining_count=$8,updated_at=now() WHERE ${owned} AND id=$3`,
-        [...key, stepSeq, { operationId, requestHash, skipped: skippedInCall }, skippedInCall, terminalReason, remainingAfterSkip]);
+        ${mergeSkippedSql(9)},terminal_reason=$7,remaining_count=$8,updated_at=now() WHERE ${owned} AND id=$3`,
+        [...key, stepSeq, { operationId, requestHash, skipped: skippedInCall }, skippedInCall, terminalReason, remainingAfterSkip, skippedJson]);
       return { skipped: true as const, stepSeq, remainingCount: remainingAfterSkip, completedCount: Number(before.completed_count) };
     }
     if (run.target_thread_id && !expectedStep && !skippedInCall) conflict();
@@ -561,15 +594,15 @@ async function reserveBatch(c: PoolClient, a: Actor, id: string, operationId: st
     const state = terminalReason === "quota_exhausted" || terminalReason === "busy" ? "needs_review" :
       run.completed_count ? "completed" : "skipped_no_change";
     await c.query(`UPDATE bot_runs SET state=$4,completed_at=clock_timestamp(),skipped_count=skipped_count+$5,
-      terminal_reason=$6,remaining_count=$7,step_seq=$8,last_step_receipt=$9,updated_at=now() WHERE ${owned} AND id=$3`,
-      [...key, state, skippedInCall, terminalReason, remaining, stepSeq, { operationId, requestHash, done: true }]);
+      ${mergeSkippedSql(10)},terminal_reason=$6,remaining_count=$7,step_seq=$8,last_step_receipt=$9,updated_at=now() WHERE ${owned} AND id=$3`,
+      [...key, state, skippedInCall, terminalReason, remaining, stepSeq, { operationId, requestHash, done: true }, skippedJson]);
     await syncAutomationCards(c, a);
     return { done: true as const };
   }
 
   await c.query(`UPDATE bot_runs SET step_seq=$4,last_step_receipt=$5,skipped_count=skipped_count+$6,
-    remaining_count=$7,terminal_reason='',updated_at=now() WHERE ${owned} AND id=$3`,
-    [...key, stepSeq, { operationId, requestHash, batchSize: reserved.length }, skippedInCall, remainingAfterSkip]);
+    ${mergeSkippedSql(8)},remaining_count=$7,terminal_reason='',updated_at=now() WHERE ${owned} AND id=$3`,
+    [...key, stepSeq, { operationId, requestHash, batchSize: reserved.length }, skippedInCall, remainingAfterSkip, skippedJson]);
   return {
     stepSeq,
     remainingCount: remainingAfterSkip,

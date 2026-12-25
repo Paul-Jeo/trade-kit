@@ -17,6 +17,7 @@ import {
   executeUnifiedFiling,
   matchCustomerIdentity,
   normalizePhoneKeys,
+  parseCrmFilingRequest,
   planEmptyFieldFill,
   type FilingAccountRecord,
   type FilingActor,
@@ -192,18 +193,32 @@ function createMemoryHarness() {
       async lockThreadKeys(threadIds) {
         for (const id of [...threadIds].sort()) await acquireLock(`thread:${id}`);
       },
-      async loadThreadsByIds(threadIds) {
+      async loadThreadsByIds(threadIds, attachmentEnabled) {
         return threadIds
           .map(id => state.threads.get(id))
           .filter((t): t is FilingThreadRecord => Boolean(t))
-          .map(t => structuredClone(t));
+          .map(t => {
+            const copy = structuredClone(t);
+            const hasText = copy.messages.some(m => m.body.trim().length > 0);
+            const hasMedia = copy.media.length > 0;
+            copy.hasExtractable = hasText || (attachmentEnabled && hasMedia);
+            if (!attachmentEnabled) copy.media = [];
+            return copy;
+          });
       },
-      async loadThreadsByAccounts(accountIds) {
+      async loadThreadsByAccounts(accountIds, attachmentEnabled) {
         const set = new Set(accountIds);
         return [...state.threads.values()]
           .filter(t => set.has(t.accountId) && !t.isGroup && !t.peerJid.endsWith("@broadcast") && t.messageCount > 0)
           .sort((a, b) => a.id.localeCompare(b.id))
-          .map(t => structuredClone(t));
+          .map(t => {
+            const copy = structuredClone(t);
+            const hasText = copy.messages.some(m => m.body.trim().length > 0);
+            const hasMedia = copy.media.length > 0;
+            copy.hasExtractable = hasText || (attachmentEnabled && hasMedia);
+            if (!attachmentEnabled) copy.media = [];
+            return copy;
+          });
       },
       async readBatchReceipt(threadId, batchDigest) {
         return state.batchReceipts.get(`${threadId}:${batchDigest}`) ?? null;
@@ -712,4 +727,63 @@ test("纯函数身份匹配与空字段补全边界检查", () => {
   assert.deepEqual(plan.updatedFields, ["cityPort", "tier"]);
   assert.equal(plan.profilePatch.cityPort, "深圳港");
   assert.equal(plan.profilePatch.tier, "A");
+});
+
+test("BLOCKER 1 & NIT(c): 附件门禁关闭时不建档/不泄露附件名，且外部 HTTP 请求禁止传入 hintsByThread", async () => {
+  const { state, actorA, accA, addThread, runTx } = createMemoryHarness();
+  const zaloAcc = randomUUID();
+  state.accounts.push({
+    accountId: zaloAcc,
+    memberId: actorA.memberId,
+    status: "active",
+    platform: "zalo",
+    label: "Zalo账号",
+    displayPhone: "",
+    aclEpoch: 1,
+  });
+  const actorOff: FilingActor = {
+    ...actorA,
+    approvedAccounts: [{ accountId: accA, aclEpoch: 1 }, { accountId: zaloAcc, aclEpoch: 1 }],
+    attachmentMode: "off",
+  };
+  const imgMsgId = randomUUID();
+  const mediaId = randomUUID();
+  const zaloImgThread = addThread({
+    accountId: zaloAcc,
+    platform: "zalo",
+    peerJid: "zalo:img-only-peer",
+    peerPhone: "",
+    peerName: "Zalo Image Only Buyer",
+    messages: [{ id: imgMsgId, direction: "in", body: "", editedAt: null }],
+    media: [{ mediaId, messageId: imgMsgId, filename: "confidential-pricelist.pdf", sha256: "a".repeat(64) }],
+  });
+
+  // attachmentMode='off' -> single_thread & authorized_accounts MUST NOT create/bind or leak filename
+  const singleOff = await runTx(actorOff, { scopeMode: "single_thread", threadId: zaloImgThread.id });
+  assert.equal(singleOff.results[0].status, "unchanged");
+  assert.equal(singleOff.results[0].customerId, null);
+  assert.deepEqual(singleOff.results[0].evidenceRefs, []);
+  assert.deepEqual(singleOff.results[0].evidenceExcerpts, []);
+
+  const fullOff = await runTx(actorOff, { scopeMode: "authorized_accounts" });
+  assert.equal(fullOff.summary.created, 0);
+  assert.equal(state.threads.get(zaloImgThread.id)?.customerId, null);
+  assert.deepEqual(fullOff.results[0].evidenceExcerpts, []);
+
+  // attachmentMode='authorized' -> creates & binds normally and includes attachment excerpt
+  const actorOn: FilingActor = { ...actorOff, attachmentMode: "authorized" };
+  const singleOn = await runTx(actorOn, { scopeMode: "single_thread", threadId: zaloImgThread.id });
+  assert.equal(singleOn.results[0].status, "created");
+  assert.ok(singleOn.results[0].customerId);
+  assert.equal(singleOn.results[0].evidenceRefs[0]?.kind, "attachment");
+  assert.equal(singleOn.results[0].evidenceExcerpts[0]?.quote, "confidential-pricelist.pdf");
+
+  // NIT (c): external HTTP parser rejects hintsByThread with 400
+  assert.throws(
+    () => parseCrmFilingRequest(
+      { scopeMode: "single_thread", threadId: zaloImgThread.id, hintsByThread: { [zaloImgThread.id]: { tagIds: ["volume:large"] } } },
+      { allowHints: false },
+    ),
+    (err: unknown) => err instanceof ApiError && err.status === 400 && /不支持直接提交提炼字段/.test(err.message),
+  );
 });

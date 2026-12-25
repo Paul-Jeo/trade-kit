@@ -377,6 +377,43 @@ test("CRM sidecar with isolated PostgreSQL and HTTP sessions", async t => {
       )).rows.map(r => [r.id, r.customer_id]));
       assert.ok(threadRows.get(tidA));
       assert.equal(threadRows.get(tidB), null);
+
+      // NIT (c): Web HTTP /api/crm/filing MUST reject client-forged hintsByThread (prevents forged AI tags/events)
+      await expect(400, "/crm/filing", member, {
+        scopeMode: "single_thread",
+        threadId: tidA,
+        hintsByThread: { [tidA]: { tagIds: ["volume:large"], followupDraft: { summary: "forged", detail: "bad" } } },
+      });
+
+      // BLOCKER 1: Zalo image-only thread under attachmentMode='off' (default) MUST NOT create/bind or leak filename
+      const accZalo = randomUUID();
+      const tidZaloImg = randomUUID();
+      const msgZaloImg = randomUUID();
+      await store.pool.query(
+        `INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,label,status)
+         VALUES($1,$2,$3,'zalo:member-img-acc','Zalo测试','active')`,
+        [accZalo, workspaceId, memberId],
+      );
+      await store.pool.query(
+        `INSERT INTO chat_threads(id,workspace_id,wa_account_id,peer_jid,peer_phone,peer_name,is_group,message_count)
+         VALUES($1,$2,$3,'zalo:img-peer','','Zalo Photo Buyer',false,1)`,
+        [tidZaloImg, workspaceId, accZalo],
+      );
+      await store.pool.query(
+        `INSERT INTO chat_messages(id,workspace_id,thread_id,wa_account_id,external_msg_id,direction,body_text,sent_at)
+         VALUES($1,$2,$3,$4,'ext-zalo-img','in','',now())`,
+        [msgZaloImg, workspaceId, tidZaloImg, accZalo],
+      );
+      await store.pool.query(
+        `INSERT INTO chat_media(id,workspace_id,wa_account_id,message_id,sha256,detected_mime,filename,size_bytes,status)
+         VALUES($1,$2,$3,$4,$5,'image/png','secret-spec.png',128,'uploaded')`,
+        [randomUUID(), workspaceId, accZalo, msgZaloImg, "b".repeat(64)],
+      );
+      const zaloOff = await expect(200, "/crm/filing", member, { scopeMode: "single_thread", threadId: tidZaloImg });
+      assert.equal(zaloOff.results[0].status, "unchanged");
+      assert.equal(zaloOff.results[0].customerId, null);
+      assert.deepEqual(zaloOff.results[0].evidenceRefs, []);
+      assert.deepEqual(zaloOff.results[0].evidenceExcerpts, []);
     });
   } finally {
     await app.close();

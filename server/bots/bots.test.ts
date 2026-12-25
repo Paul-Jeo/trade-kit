@@ -71,7 +71,8 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         assert.equal(reminderCheck.rowCount,1);
         await c.query("SELECT settings_json FROM bot_profiles LIMIT 0");
         await c.query("SELECT meta_json FROM bot_chat_messages LIMIT 0");
-        await c.query("SELECT automation_id,intake_stats,reported_state FROM bot_runs LIMIT 0");
+        await c.query("SELECT automation_id,intake_stats,reported_state,scope_mode,target_thread_ids,target_account_ids,skipped_thread_ids FROM bot_runs LIMIT 0");
+        await c.query("SELECT receipt_kind,scope_key,request_hash FROM crm_filing_receipts LIMIT 0");
         const checks = await c.query(`SELECT conname FROM pg_constraint WHERE conrelid='bot_chat_messages'::regclass
           AND conname IN ('bot_message_role_v4','bot_message_status_v4')`);
         assert.equal(checks.rowCount, 2);
@@ -959,6 +960,95 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       assert.ok(isoAfter.get("iso-a"));
       assert.equal(isoAfter.get("iso-b"), null);
       await call("/bots/runs/" + isoRun.run.id + "/cancel", web, {});
+
+      // BLOCKER 1 (PG): attachmentMode='off' blocks image-only Zalo filing & filename leakage across authorized_accounts and single_thread;
+      // attachmentMode='authorized' allows filing cleanly.
+      await sync(user, { waAccountId: zaloId, messages: [{ peerJid: "zalo:img-only", dir: "in",
+        externalMsgId: "m-zalo-img", bodyText: "", sentAt: "2026-01-01T00:00:00Z" }] });
+      await db.query("UPDATE chat_threads SET peer_name='Zalo Photo Only',dirty_since=NULL WHERE wa_account_id=$1 AND peer_jid='zalo:img-only'", [zaloId]);
+      const zaloImgRow = (await db.query(`SELECT t.id AS tid, m.id AS mid FROM chat_threads t
+        JOIN chat_messages m ON m.thread_id=t.id WHERE t.wa_account_id=$1 AND t.peer_jid='zalo:img-only'`, [zaloId])).rows[0];
+      await db.query(`INSERT INTO chat_media(id,workspace_id,wa_account_id,message_id,sha256,detected_mime,filename,size_bytes,status)
+        VALUES($1,$2,$3,$4,$5,'image/png','private-drawing.png',512,'uploaded')`,
+        [randomUUID(), workspaceId, zaloId, zaloImgRow.mid, "c".repeat(64)]);
+      assert.equal((await getMe()).policy.attachmentMode, "off");
+      const imgSingleOff = (await call("/bots/runs", E, {
+        ...manual(zaloImgRow.tid), scopeMode: "single_thread", autoSyncUnbound: true,
+      })).data;
+      assert.equal(imgSingleOff.intakeStats.createdCustomers, 0);
+      assert.equal(imgSingleOff.filingResults[0].status, "unchanged");
+      assert.equal(imgSingleOff.filingResults[0].customerId, null);
+      assert.deepEqual(imgSingleOff.filingResults[0].evidenceExcerpts, []);
+      await call("/bots/runs/" + imgSingleOff.run.id + "/cancel", web, {});
+      const imgFullOff = (await call("/bots/runs", E, {
+        ...manual(), scopeMode: "authorized_accounts", accountIds: [zaloId], autoSyncUnbound: true,
+      })).data;
+      const imgFullItem = imgFullOff.filingResults.find((r: { threadId: string }) => r.threadId === zaloImgRow.tid);
+      assert.equal(imgFullItem.status, "unchanged");
+      assert.equal(imgFullItem.customerId, null);
+      assert.deepEqual(imgFullItem.evidenceExcerpts, []);
+      assert.equal((await db.query("SELECT customer_id FROM chat_threads WHERE id=$1", [zaloImgRow.tid])).rows[0].customer_id, null);
+      await call("/bots/runs/" + imgFullOff.run.id + "/cancel", web, {});
+
+      // Enable attachmentMode='authorized' -> single_thread now creates & binds and exposes attachment excerpt.
+      await call("/bots/me/policy", E, {
+        expectedVersion: (await getMe()).policy.version,
+        attachmentMode: "authorized",
+        desktopConfirmed: true,
+      }, 200, "PATCH");
+      const imgSingleOn = (await call("/bots/runs", E, {
+        ...manual(zaloImgRow.tid), scopeMode: "single_thread", autoSyncUnbound: true,
+      })).data;
+      assert.equal(imgSingleOn.intakeStats.createdCustomers, 1);
+      assert.equal(imgSingleOn.filingResults[0].status, "created");
+      assert.ok(imgSingleOn.filingResults[0].customerId);
+      assert.equal(imgSingleOn.filingResults[0].evidenceExcerpts[0]?.quote, "private-drawing.png");
+      await call("/bots/runs/" + imgSingleOn.run.id + "/cancel", web, {});
+      await call("/bots/me/policy", E, {
+        expectedVersion: (await getMe()).policy.version,
+        attachmentMode: "off",
+      }, 200, "PATCH");
+
+      // BLOCKER 2 (PG): scopeMode='authorized_accounts' + accountIds=[aid] MUST NOT expand candidates() to approved sibling account zaloId.
+      await db.query("UPDATE chat_threads SET dirty_since=NULL WHERE wa_account_id IN ($1,$2)", [aid, zaloId]);
+      const isoAThreadId = isoRows.get("iso-a")!;
+      await db.query("UPDATE chat_threads SET dirty_since=now()-interval '1 minute' WHERE id=ANY($1::uuid[])",
+        [[isoAThreadId, zaloImgRow.tid]]);
+      const subAccRun = (await call("/bots/runs", E, {
+        ...manual(), scopeMode: "authorized_accounts", accountIds: [aid], autoSyncUnbound: false,
+      })).data;
+      assert.equal(subAccRun.coverageScope.accountCount, 1);
+      const subLease = lease(await claim(E), E);
+      const subOp0 = subLease.step(0);
+      const subCtx = await subLease.context(subOp0, 200);
+      assert.equal(subCtx.status, "ready");
+      assert.equal(subCtx.threadId, isoAThreadId);
+      const subJobPath = subLease.root + "/jobs/" + subCtx.jobId;
+      await call(subJobPath + "/start", subLease.h, {});
+      await call(subJobPath + "/extract-commit", subLease.h, {
+        result: silent,
+        operationId: subOp0.operationId,
+        schemaVersion: subCtx.schemaVersion,
+        contextDigest: subCtx.contextDigest,
+      });
+      await subLease.context(subLease.step(1), 204);
+      assert.equal((await db.query("SELECT count(*)::int AS n FROM crm_extraction_jobs WHERE run_id=$1 AND account_id=$2",
+        [subAccRun.run.id, zaloId])).rows[0].n, 0);
+      assert.ok((await db.query("SELECT dirty_since FROM chat_threads WHERE id=$1", [zaloImgRow.tid])).rows[0].dirty_since);
+
+      // NIT (a) (PG): selected_threads with an already up-to-date thread skips ONCE and terminates (never spins to 15).
+      const selRun = (await call("/bots/runs", E, {
+        ...manual(), scopeMode: "selected_threads", threadIds: [isoAThreadId], autoSyncUnbound: false,
+      })).data;
+      const selLease = lease(await claim(E), E);
+      const selStep0 = await selLease.context(selLease.step(0), 200);
+      assert.equal(selStep0.status, "skipped");
+      assert.equal(selStep0.reason, "up_to_date");
+      await selLease.context(selLease.step(1), 204);
+      const selFinal = (await call("/bots/runs/" + selRun.run.id, web)).data;
+      assert.equal(selFinal.state, "skipped_no_change");
+      assert.equal(selFinal.skippedCount, 1);
+
       await db.query("UPDATE chat_threads SET dirty_since=NULL WHERE wa_account_id IN ($1,$2)", [aid, zaloId]);
       await call("/bots/devices/" + E["X-Bot-Device-Id"], web, {}, 200, "DELETE");
     });
