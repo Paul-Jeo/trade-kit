@@ -58,6 +58,7 @@ import {
   type BotDecisionRecord,
   type BotInboxItem,
   type BotMeResponse,
+  type BotOrchestrationPlan,
   type BotOrderPrefillProposal,
   type BotPolicy,
   type BotProfile,
@@ -125,6 +126,7 @@ import {
 } from '../shared/bots-client';
 import type {CrmClientActionRequest, CrmSnapshot} from '../shared/crm-client';
 import {useCrmStore} from '../shared/crm-store';
+import {BotOrchestrationPanel} from '../shared/BotOrchestrationPanel';
 import {ProviderAccountBadge, ProviderModelPicker} from '../shared/ProviderModelPicker';
 import {createSerialQueue, resolveQueuedBotModelPatch} from '../shared/provider-model-picker-state';
 import {useRegisterShellRightPanel} from '../shared/shell-chrome';
@@ -579,6 +581,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
   const activeBotIdRef = useRef<string | null>(cached?.activeBotId ?? null);
   activeBotIdRef.current = activeBotId;
   const [decisions, setDecisions] = useState<BotDecisionRecord[]>(cached?.decisions ?? []);
+  const [latestResolvedPlan, setLatestResolvedPlan] = useState<BotOrchestrationPlan | null>(null);
   const [takeoverAccounts, setTakeoverAccounts] = useState<BotAccountTakeoverConfig[]>([]);
   const [autoSendStatus, setAutoSendStatus] = useState<BotAutoSendRuntimeStatus | null>(null);
   const [togglingAutoSend, setTogglingAutoSend] = useState(false);
@@ -2933,7 +2936,19 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                     lastSyncedDocRef.current = '';
                   }
                 }}
+                onPlanResolved={plan => setLatestResolvedPlan(plan)}
                 onNotify={notify}
+              />
+
+              <BotOrchestrationPanel
+                chatId={activeChat?.id ?? null}
+                managerBotId={activeBot.id}
+                contextScopeKey={activeChat?.contextScopeKey ?? null}
+                bots={bots}
+                defaultCompanyId={activeCompanies[0]?.id ?? ''}
+                externalPlan={latestResolvedPlan}
+                onNotify={notify}
+                onPlanMutated={() => loadWorkspace(undefined, true, activeBot.id)}
               />
 
               <section className="bots-home-section">

@@ -31,6 +31,7 @@ import {
 import type {Language} from '../domain';
 import {useGlobalBot} from '../shared/GlobalBotContext';
 import {buildExpandToBotsUrl} from '../shared/global-bot-state';
+import {ModulePendingBadge} from '../shared/ModulePendingBadge';
 import {usePresentationMode} from '../shared/presentation-mode';
 import {Btn} from '../shared/ui';
 import {clearSavedAiDrafts} from './ChatAiReviewModal';
@@ -1539,15 +1540,23 @@ export function ChatRightPanel({
         </div>
 
         {globalBot.enabled && !clientMode && (
-          <button
-            type="button"
-            className="icon-btn chat-rp-expand-btn"
-            title="展开到 Bots 工作台承接同一会话"
-            aria-label="展开到 Bots 工作台"
-            onClick={handleExpandToBots}
-          >
-            <ArrowSquareOut size={14} aria-hidden/>
-          </button>
+          <>
+            <ModulePendingBadge
+              module="chat"
+              objectId={threadId ?? undefined}
+              compact
+              onNotify={onNotify}
+            />
+            <button
+              type="button"
+              className="icon-btn chat-rp-expand-btn"
+              title="展开到 Bots 工作台承接同一会话"
+              aria-label="展开到 Bots 工作台"
+              onClick={handleExpandToBots}
+            >
+              <ArrowSquareOut size={14} aria-hidden/>
+            </button>
+          </>
         )}
       </div>
 

@@ -17,14 +17,19 @@ import type {
   ChatThread,
 } from '../chat-types';
 import {BotMarkdown} from '../shared/BotMarkdown';
+import {BotQuickActionModal} from '../shared/BotQuickActionModal';
+import {useSession} from '../shared/Accounts';
 import {botDesktopClient} from '../shared/bot-desktop-client';
+import {isBotInternalSurfaceAllowed} from '../shared/bot-orchestration-state';
 import {useGlobalBot} from '../shared/GlobalBotContext';
 import {GLOBAL_BOT_OFFLINE_COPY, resolveEffectiveScopedModel} from '../shared/global-bot-state';
+import {usePresentationMode} from '../shared/presentation-mode';
 import {
   ProviderAccountBadge,
   ProviderModelPicker,
   pickActiveAccount,
 } from '../shared/ProviderModelPicker';
+import {useStore} from '../shared/store-context';
 import {Btn, isImeComposing} from '../shared/ui';
 import {ChatFilingStatusBar} from './ChatFilingStatusBar';
 import {ChatSuggestionResultBlock} from './ChatSuggestionResultBlock';
@@ -151,8 +156,12 @@ export function ChatBotTab({
   onRetryBindingRefresh?: () => void;
 }) {
   const globalBot = useGlobalBot();
+  const {data, notify} = useStore();
+  const {clientMode} = usePresentationMode();
+  const {openAccess} = useSession();
   const [mode, setMode] = useState<ChatBotInputMode>('suggest');
   const [qrOpen, setQrOpen] = useState(false);
+  const [quickActionOpen, setQuickActionOpen] = useState(false);
   const qrPopoverRef = useRef<HTMLDivElement | null>(null);
   const qrTriggerRef = useRef<HTMLButtonElement | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
@@ -579,16 +588,27 @@ export function ChatBotTab({
         )}
 
         <div className="chat-qr-trigger-row">
-          <button
-            ref={qrTriggerRef}
-            type="button"
-            className="chat-qr-trigger-btn"
-            aria-expanded={qrOpen}
-            onClick={() => setQrOpen(prev => !prev)}
-          >
-            <span>快捷话术 ({chatPrefs.quickReplies.length})</span>
-            {qrOpen ? <CaretDown size={11} aria-hidden/> : <CaretUp size={11} aria-hidden/>}
-          </button>
+          <div className="row-actions">
+            <button
+              ref={qrTriggerRef}
+              type="button"
+              className="chat-qr-trigger-btn"
+              aria-expanded={qrOpen}
+              onClick={() => setQrOpen(prev => !prev)}
+            >
+              <span>快捷话术 ({chatPrefs.quickReplies.length})</span>
+              {qrOpen ? <CaretDown size={11} aria-hidden/> : <CaretUp size={11} aria-hidden/>}
+            </button>
+            {thread && !thread.isGroup && globalBot.enabled && isBotInternalSurfaceAllowed({clientMode, openAccess}) && (
+              <button
+                type="button"
+                className="chat-qa-trigger-btn"
+                onClick={() => setQuickActionOpen(true)}
+              >
+                快捷绑定
+              </button>
+            )}
+          </div>
 
           {threadId && (
             <select
@@ -752,6 +772,23 @@ export function ChatBotTab({
           </div>
         </div>
       </div>
+
+      {quickActionOpen && thread && !thread.isGroup && (
+        <BotQuickActionModal
+          targetModule="chat"
+          objectId={thread.id}
+          objectLabel={threadDisplayTitle(thread)}
+          currentValues={{customerId: thread.customer?.name ?? ''}}
+          customerOptions={(data.customers ?? [])
+            .filter(c => !c.disabled)
+            .map(c => ({id: c.id, name: c.name}))}
+          onClose={() => setQuickActionOpen(false)}
+          onApplied={() => {
+            notify({text: '已通过快捷动作绑定客户', kind: 'success'});
+            onRetryBindingRefresh?.();
+          }}
+        />
+      )}
     </div>
   );
 }

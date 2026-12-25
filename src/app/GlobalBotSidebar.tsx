@@ -9,6 +9,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 import {BotMarkdown} from '../shared/BotMarkdown';
+import {BotOrchestrationPanel} from '../shared/BotOrchestrationPanel';
 import {useGlobalBot} from '../shared/GlobalBotContext';
 import {
   GLOBAL_BOT_OFFLINE_COPY,
@@ -258,6 +259,16 @@ export function GlobalBotSidebar({
           <div className="gbot-bg-bar" role="status">
             <span>后台有 {otherRunningCount} 个对话仍在运行中</span>
           </div>
+        )}
+
+        {activeChat && activeBot && (
+          <BotOrchestrationPanel
+            compact
+            chatId={activeChat.id}
+            managerBotId={activeBot.id}
+            contextScopeKey={activeChat.contextScopeKey ?? activeScopeKey}
+            bots={bots}
+          />
         )}
 
         <div className="gbot-scroll">
