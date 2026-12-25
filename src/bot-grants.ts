@@ -1,5 +1,5 @@
 /**
- * Shared contract for Vela Bot `core_grants` v2 (10-module full-access model).
+ * Shared contract for Vela Bot `core_grants` v2.
  * Zero runtime dependencies: safe for core, server, desktop, and frontend layers.
  */
 
@@ -14,6 +14,7 @@ export const BOT_CORE_MODULE_KEYS = [
   'kb',
   'chat',
   'settings',
+  'prospecting',
 ] as const;
 
 export type BotCoreModuleKey = (typeof BOT_CORE_MODULE_KEYS)[number];
@@ -43,7 +44,7 @@ export interface BotCoreGrantsV2 {
   allowProposals: boolean;
 }
 
-/** Compatible union shape for legacy 5-module rows and V2 10-module rows during migration. */
+/** Compatible union shape for legacy and V2 rows during migration. */
 export interface BotCoreGrantsInput {
   schemaVersion?: 2;
   enabled: boolean;
@@ -73,6 +74,7 @@ export const LEGACY_DEFAULT_BOT_CORE_GRANTS: Readonly<BotCoreGrantsV2> = {
     kb: true,
     chat: true,
     settings: false,
+    prospecting: false,
   },
   allowAllAccounts: false,
   accountIds: [],
@@ -82,7 +84,7 @@ export const LEGACY_DEFAULT_BOT_CORE_GRANTS: Readonly<BotCoreGrantsV2> = {
   allowProposals: true,
 };
 
-/** Default for newly created Bots, presets, and explicit "enable all permissions" upgrades. */
+/** Only an explicit "enable all permissions" upgrade includes prospecting. */
 export const FULL_ACCESS_BOT_CORE_GRANTS: Readonly<BotCoreGrantsV2> = {
   schemaVersion: 2,
   enabled: true,
@@ -98,6 +100,7 @@ export const FULL_ACCESS_BOT_CORE_GRANTS: Readonly<BotCoreGrantsV2> = {
     kb: true,
     chat: true,
     settings: true,
+    prospecting: true,
   },
   allowAllAccounts: true,
   accountIds: [],
@@ -151,7 +154,7 @@ function utf8Bytes(value: unknown): number {
 /**
  * Safely normalizes DB/API `core_grants` JSON without silently escalating legacy Bots.
  * - Empty/null/{} → LEGACY_DEFAULT_BOT_CORE_GRANTS (enabled=false, writeMode='propose')
- * - Legacy 5-module object (no schemaVersion=2) → keeps explicit values, new 5 modules=false, allowAll*=false, writeMode='propose'
+ * - Legacy 5-module object (no schemaVersion=2) → keeps explicit values, other modules=false, allowAll*=false, writeMode='propose'
  * - V2 object (schemaVersion=2) → preserves all explicit V2 fields; missing modules default false
  */
 export function normalizeBotCoreGrants(raw: unknown): BotCoreGrantsV2 {
@@ -195,6 +198,7 @@ export function normalizeBotCoreGrants(raw: unknown): BotCoreGrantsV2 {
     kb: rawModules ? rawModules.kb === true : true,
     chat: rawModules ? rawModules.chat === true : true,
     settings: false,
+    prospecting: false,
   };
   return {
     schemaVersion: 2,
@@ -315,7 +319,7 @@ export function validateBotCoreGrants(
     }
     const modules = {} as BotCoreModules;
     for (const key of BOT_CORE_MODULE_KEYS) {
-      const val = raw.modules[key];
+      const val = key === 'prospecting' && !Object.hasOwn(raw.modules, key) ? false : raw.modules[key];
       if (typeof val !== 'boolean') return { ok: false, error: `模块开关 ${key} 必须是布尔值` };
       modules[key] = val;
     }
@@ -354,6 +358,7 @@ export function validateBotCoreGrants(
     kb: raw.modules.kb as boolean,
     chat: raw.modules.chat as boolean,
     settings: false,
+    prospecting: false,
   };
   return {
     ok: true,

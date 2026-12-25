@@ -916,14 +916,14 @@ test('bot-desktop-client forwards saveGrantsWithDevice and saveTakeoverWithDevic
   client.dispose();
 });
 
-test('W4: 10-module full-access grants, allowAll* mutual exclusion, and legacy 5-module non-escalation hold', () => {
-  assert.equal(BOT_CORE_MODULE_KEYS.length, 10);
+test('W4: full-access grants, allowAll* mutual exclusion, and legacy non-escalation hold', () => {
+  assert.equal(BOT_CORE_MODULE_KEYS.length, 11);
   assert.deepEqual(
     BOT_CORE_MODULE_META.map(m => m.key),
     [...BOT_CORE_MODULE_KEYS],
   );
 
-  // Explicit full-access upgrade sets full-access + V2 10 modules + direct + allowAll* + empty ID lists
+  // Only explicit full-access upgrades include prospecting.
   const upgrade = buildFullAccessUpgrade();
   assert.equal(upgrade.permissionMode, 'full-access');
   assert.equal(upgrade.coreGrants.schemaVersion, 2);
@@ -938,6 +938,15 @@ test('W4: 10-module full-access grants, allowAll* mutual exclusion, and legacy 5
   assert.equal(isFullAccessCoreGrants(upgrade.coreGrants, upgrade.permissionMode), true);
   assert.equal(validateBotCoreGrants(upgrade.coreGrants).ok, true);
   assert.deepEqual(upgrade.coreGrants, FULL_ACCESS_BOT_CORE_GRANTS);
+  assert.equal(upgrade.coreGrants.modules.prospecting, true);
+  const old = JSON.parse(JSON.stringify(upgrade.coreGrants));
+  delete old.modules.prospecting;
+  const validated = validateBotCoreGrants(old);
+  assert.ok(validated.ok);
+  assert.equal(validated.value.modules.prospecting, false);
+  for (const raw of [undefined, {}, old, {modules: {prospecting: true}}]) {
+    assert.equal(normalizeBotCoreGrants(raw).modules.prospecting, false);
+  }
 
   // Mutually exclusive allowAllAccounts / accountIds and allowAllCompanies / companyIds
   const accId = '11111111-1111-4111-8111-111111111111';
@@ -1021,7 +1030,7 @@ test('W4: 10-module full-access grants, allowAll* mutual exclusion, and legacy 5
   assert.ok(describeProviderMcpSupport('kimi', 'api_key').unavailableReason?.includes('Kimi CLI'));
 });
 
-test('W4: BotSettingsView & McpServersSettings wire 10 modules, full-access button, dirty notice, and drop misleading exclusion copy', () => {
+test('W4: BotSettingsView & McpServersSettings wire module permissions, full-access button, dirty notice, and drop misleading exclusion copy', () => {
   const settingsSource = readFileSync(join(process.cwd(), 'src/bots/BotSettingsView.tsx'), 'utf8');
   assert.ok(settingsSource.includes('一键全开所有权限'));
   assert.ok(settingsSource.includes('配置已更新，保留你的草稿'));

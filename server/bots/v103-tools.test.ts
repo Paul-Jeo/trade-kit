@@ -13,7 +13,7 @@ import { computeOverviewMetrics } from "../../src/overview-domain.ts";
 import { computeSnapshotDashboard } from "../../src/crm-dashboard.ts";
 import { VELA_CORE_TOOL_NAMES } from "../../src/bot-tools.ts";
 import { newCompany, saveCompany } from "../../src/companies.ts";
-import { FULL_ACCESS_BOT_CORE_GRANTS } from "../../src/bot-types.ts";
+import { NEW_BOT_CORE_GRANTS } from "../../src/bot-types.ts";
 
 test("V103 core tools on isolated PostgreSQL", async t => {
   const root = await mkdtemp(join(tmpdir(), "trade-bots-"));
@@ -77,7 +77,7 @@ test("V103 core tools on isolated PostgreSQL", async t => {
       const device = (await call("/bots/devices",page,{fingerprintShort:"0123456789ab"})).data;
       const headers = {...page,"X-Bot-Device-Id":device.device.deviceId,"X-Bot-Device-Token":device.deviceToken};
       const bot = (await call("/bots/workspace",page)).data.bots[0];
-      assert.deepEqual(bot.coreGrants,FULL_ACCESS_BOT_CORE_GRANTS);
+      assert.deepEqual(bot.coreGrants,NEW_BOT_CORE_GRANTS);
       const open = async (status=200,purpose="chat") => (await call("/bots/core/open",headers,{botId:bot.id,purpose},status)).data;
       const grant = await open();
       const run = async (tool:string,args:object={},status=200,opId:string=randomUUID(),grantToken=grant.grantToken) =>
