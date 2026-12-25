@@ -7,7 +7,10 @@ import { openAccess, type User } from "../auth.ts";
 import { hash } from "../store.ts";
 
 export function bad(): never { throw new ApiError(400, "请求参数无效"); }
-export function forbidden(): never { throw new ApiError(403, "需要本人有效的桌面设备授权"); }
+export function forbidden(reason = "当前账号无权执行此操作，请检查 Bot 和数据访问权限"): never { throw new ApiError(403, reason); }
+export function deviceRequired(): never {
+  throw Object.assign(new ApiError(403, "需要本人有效的桌面设备授权"), { code: "DEVICE_REQUIRED" });
+}
 export function missing(): never { throw new ApiError(404, "找不到该资源"); }
 export function conflict(): never { throw new ApiError(409, "任务、权限或证据已变化，请刷新后重试"); }
 export function expired(): never { throw new ApiError(410, "整理上下文已过期"); }

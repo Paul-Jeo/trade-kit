@@ -12,7 +12,7 @@ import type { PoolClient } from "pg";
 import { isVelaCoreToolName, VELA_CORE_TOOL_BY_NAME, VELA_CORE_TOOL_DEFINITIONS, VELA_CORE_MAX_ARGS_BYTES,
   VELA_CORE_MAX_PROPOSE_BYTES, VELA_CORE_MAX_RESULT_BYTES, VELA_CORE_MAX_TURN_BYTES, VELA_CORE_MAX_TURN_CALLS,
   wrapUntrustedToolResult, type VelaCoreToolName } from "../../src/bot-tools.ts";
-import type { BotCoreGrants, BotProfile } from "../../src/bot-types.ts";
+import { BOT_CHAT_TURN_TIMEOUT_MS, type BotCoreGrants, type BotProfile } from "../../src/bot-types.ts";
 import type { CrmActionCommand, CrmEvidenceRef } from "../../src/crm-domain.ts";
 import { documentView, orderDocumentTypes } from "../../src/documents.ts";
 import { initialWorkspace, totals, type Quote } from "../../src/domain.ts";
@@ -43,7 +43,7 @@ type Args = Record<string, unknown>;
 
 export async function accountScope(c: PoolClient, a: Actor, g: BotCoreGrants, lock = false) {
   if (!g.enabled || !g.allowAllAccounts && !g.accountIds.length) return [];
-  const { rows } = await c.query<{ id: string }>(`SELECT a.id FROM wa_accounts a JOIN bot_policies p
+  const { rows } = await c.query<{ id: string }>(`SELECT a.id FROM wa_accounts a LEFT JOIN bot_policies p
     ON p.workspace_id=a.workspace_id AND p.owner_member_id=a.member_id AND p.kind='crm_daily'
     WHERE a.workspace_id=$1 AND a.member_id=$2 AND a.status='active' AND ($4 OR (a.id=ANY($3)
     AND p.approved_accounts @> jsonb_build_array(jsonb_build_object('accountId',a.id,'aclEpoch',a.acl_epoch))))
@@ -58,11 +58,10 @@ export async function companyScope(c: PoolClient, g: BotCoreGrants) {
     (await store.stateTx(c)).data ?? initialWorkspace()).map(company => company.id);
 }
 
-function allowed(a: Actor, g: BotCoreGrants, purpose: string, legacy: boolean) {
+function allowed(a: Actor, g: BotCoreGrants, purpose: string) {
   const interactive = purpose === "chat" || purpose === "manual_automation";
   return VELA_CORE_TOOL_DEFINITIONS.filter(def =>
-    (def.module === "decisions" || g.modules[def.module] ||
-      legacy && g.modules.products && def.name === "vela_glossary_search") &&
+    (def.module === "decisions" || g.modules[def.module]) &&
     (!def.requiresAdmin || a.user.role === "admin") &&
     (def.access === "read" || interactive && (def.access === "propose" ? g.allowProposals : g.writeMode === "direct")) &&
     (def.name !== "vela_share_create" || g.modules.orders) &&
@@ -87,14 +86,15 @@ async function open(c: PoolClient, a: Actor, input: unknown) {
   const p = await policy(c, a);
   prove(p, a);
   const bot = await ownedBot(c, a, uuid(input.botId));
-  if (bot.paused || !bot.coreGrants?.enabled) forbidden();
+  if (bot.paused) forbidden("该 Bot 已暂停，请先恢复运行");
+  if (!bot.coreGrants?.enabled) forbidden("该 Bot 的中台授权已关闭");
   if (input.expectedScopeVersion !== undefined && input.expectedScopeVersion !== bot.scopeVersion ||
     input.expectedProfileVersion !== undefined && input.expectedProfileVersion !== bot.profileVersion) conflict();
   if (input.chatId && !(await c.query(`SELECT 1 FROM bot_chats WHERE ${owned} AND id=$3 AND bot_id=$4`,
     [...ownerKey(a), uuid(input.chatId), bot.id])).rowCount) forbidden();
   const grant: Grant = { owner: a.owner, session: a.session, device: a.device, botId: bot.id, scopeVersion: bot.scopeVersion!,
     policyVersion: p.version, profileVersion: bot.profileVersion!, purpose, runId: purpose === "chat" || purpose === "manual_automation" && !input.runId ? undefined : uuid(input.runId),
-    expires: Date.now() + 180000, calls: 0, bytes: 0, evidence: new Map(), cursors: new Map(), reminders: new Map() };
+    expires: Date.now() + BOT_CHAT_TURN_TIMEOUT_MS, calls: 0, bytes: 0, evidence: new Map(), cursors: new Map(), reminders: new Map() };
   await checkTask(c, a, grant);
   for (const [k,v] of grants) if (v.expires <= Date.now()) grants.delete(k);
   if (grants.size >= 256 || [...grants.values()].filter(v => v.owner === a.owner).length >= 8) limitExceeded();
@@ -104,7 +104,7 @@ async function open(c: PoolClient, a: Actor, input: unknown) {
     allowAllCustomers: g.allowAllCustomers, allowProposals: g.allowProposals,
     accountIds: await accountScope(c,a,g), companyIds: await companyScope(c,g) };
   grants.set(hash(grantToken), grant);
-  return { grantToken, expiresAt: new Date(grant.expires).toISOString(), tools: allowed(a,g,purpose,bot.legacyGrants),
+  return { grantToken, expiresAt: new Date(grant.expires).toISOString(), tools: allowed(a,g,purpose),
     capabilitiesVersion: 2, writeMode: g.writeMode, effectiveScopeSummary };
 }
 
@@ -130,10 +130,10 @@ export function core(a: Actor, action: string, input: unknown) {
     validate(def.inputSchema, args);
     const bot = await ownedBot(c, a, grant.botId, false);
     const raw = bot.coreGrants;
-    if (!raw?.enabled || bot.paused || !allowed(a, raw, grant.purpose, bot.legacyGrants).includes(tool) ||
+    if (!raw?.enabled || bot.paused || !allowed(a, raw, grant.purpose).includes(tool) ||
       bot.profileVersion !== grant.profileVersion || grant.scopeVersion !== bot.scopeVersion) forbidden();
     const accounts = await accountScope(c, a, raw, true);
-    if (args.accountId && !accounts.includes(uuid(args.accountId))) forbidden();
+    if (args.accountId && !accounts.includes(uuid(args.accountId))) forbidden("该聊天账号不在当前 Bot 的授权范围内");
     if (tool === "vela_share_create" && args.confirmed !== true) forbidden();
     await checkTask(c, a, grant);
     let scopedCustomers: Set<string> | undefined;
@@ -153,7 +153,7 @@ export function core(a: Actor, action: string, input: unknown) {
     let advanced = false;
     switch (def.access) {
       case "read":
-        response = { result: await read(c, a, grant, g, accounts, tool, args, bot.legacyGrants) };
+        response = { result: await read(c, a, grant, g, accounts, tool, args) };
         break;
       case "propose":
         response = { result: wrapUntrustedToolResult(await proposal(c, a, grant, bot, accounts, tool, args, uuid(input.opId), key)) };
@@ -263,7 +263,7 @@ export const customerScope = (customer: string, accounts: string, all: string) =
   SELECT 1 FROM chat_threads t WHERE t.workspace_id=$1 AND t.wa_account_id=ANY(${accounts}::uuid[])
     AND t.customer_id=${customer} AND ${direct}))`;
 
-async function read(c: PoolClient, a: Actor, grant: Grant, g: BotCoreGrants, accounts: string[], tool: VelaCoreToolName, args: Args, legacy: boolean) {
+async function read(c: PoolClient, a: Actor, grant: Grant, g: BotCoreGrants, accounts: string[], tool: VelaCoreToolName, args: Args) {
   const { cursor, ...filter } = args;
   const digest = hash({ tool, filter, accounts, companies:g.companyIds });
   const page = typeof cursor === "string" ? grant.cursors.get(cursor) : undefined;
@@ -430,9 +430,6 @@ async function read(c: PoolClient, a: Actor, grant: Grant, g: BotCoreGrants, acc
         [workspaceId,args.q,...window])).rows;
       break;
     case "vela_kb_search":
-      if (legacy && (args.kind === "fact" || args.kind === "asset"))
-        return wrapUntrustedToolResult(await kbSearch(c,String(args.companyId),args.kind,String(args.q),limit));
-      return wrapUntrustedToolResult(await kbReadTx(c,tool,args));
     case "vela_kb_workspace":
     case "vela_kb_export":
       return wrapUntrustedToolResult(await kbReadTx(c,tool,args));

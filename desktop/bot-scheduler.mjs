@@ -168,7 +168,7 @@ export class BotScheduler {
     this.send('botSchedulerStatus', this.getSchedulerStatus());
   }
 
-  async request(path, body, {method = 'POST', signal = this.life.signal, proof = this.account.serverProof(), lease, blockOnForbidden = true} = {}) {
+  async request(path, body, {method = 'POST', signal = this.life.signal, proof = this.account.serverProof(), lease} = {}) {
     signal.throwIfAborted();
     const headers = {'Content-Type': 'application/json', Origin: this.origin, ...proof};
     if (lease) {
@@ -179,12 +179,13 @@ export class BotScheduler {
       redirect: 'error', cache: 'no-store', credentials: 'include', signal: AbortSignal.any([signal, AbortSignal.timeout(path.endsWith('/prefill-context') ? 90000 : 15000)])});
     signal.throwIfAborted();
     if (!res.ok) {
-      let serverError = '';
+      let serverError = '', deviceRequired = false;
       try {
         const parsed = await res.json();
+        deviceRequired = parsed?.code === 'DEVICE_REQUIRED';
         if (typeof parsed?.error === 'string' && parsed.error.trim()) serverError = parsed.error.trim();
       } catch {}
-      if ((res.status === 401 || (res.status === 403 && blockOnForbidden)) && !path.endsWith('/release')) {
+      if ((res.status === 401 || (res.status === 403 && deviceRequired)) && !path.endsWith('/release')) {
         this.blocked = true;
         this.stop('cancelled');
       }
@@ -227,8 +228,8 @@ export class BotScheduler {
       this.publish({lastError: ''});
       this.schedule();
       return {ok: true, deviceId: device.deviceId, fingerprintShort};
-    } catch {
-      return {ok: false, error: '设备授权失败，请检查安全存储和已绑定设备数量'};
+    } catch (error) {
+      return {ok: false, error: error.serverError || '设备授权失败，请检查安全存储和已绑定设备数量'};
     }
   }
 
@@ -262,7 +263,7 @@ export class BotScheduler {
       const result = await this.request(
         `/profiles/${encodeURIComponent(botId)}/grants`,
         {expectedScopeVersion: input.expectedScopeVersion, coreGrants: input.coreGrants},
-        {method: 'PATCH', blockOnForbidden: false},
+        {method: 'PATCH'},
       );
       return {ok: true, bot: result?.bot, scopeVersion: result?.scopeVersion};
     } catch (error) {
@@ -288,7 +289,7 @@ export class BotScheduler {
           ...(input.takeoverBotId !== undefined ? {takeoverBotId: input.takeoverBotId} : {}),
           ...(input.takeoverPolicy !== undefined ? {takeoverPolicy: input.takeoverPolicy} : {}),
         },
-        {method: 'PATCH', blockOnForbidden: false},
+        {method: 'PATCH'},
       );
       return {ok: true, account: result?.account};
     } catch (error) {
@@ -298,7 +299,7 @@ export class BotScheduler {
 
   async triggerOwnRun(input) {
     if (this.manual || this.runner.busy) return {ok: false, code: 'busy', retryable: true, receipts: [], error: '本机正在运行，请稍后重试'};
-    if (!this.account.serverDeviceId || this.status.paused) return {ok: false, error: '请先绑定设备并恢复整理'};
+    if (this.status.paused) return {ok: false, error: '请先恢复整理'};
     if (!['crm_daily', 'order_prefill'].includes(input?.kind)) return {ok: false, error: '任务类型无效'};
     const {operationId, kind, threadId, companyId} = input;
     if (kind === 'order_prefill' && (!threadId || typeof companyId !== 'string' || !companyId.trim())) {
@@ -306,6 +307,13 @@ export class BotScheduler {
     }
     this.manual = true;
     try {
+      if (!this.account.serverDeviceId) {
+        const bound = await this.bindServerDevice();
+        if (!bound.ok) {
+          this.manual = false;
+          return bound;
+        }
+      }
       const {run, deduplicated, intakeStats} = await this.request('/runs', {
         operationId, kind, threadId, companyId,
         ...(kind === 'crm_daily' ? {autoSyncUnbound: input.autoSyncUnbound !== false, automationId: input.automationId} : {}),
@@ -317,9 +325,9 @@ export class BotScheduler {
       this.manual = run.id;
       this.schedule();
       return {ok: true, runId: run.id, deduplicated, ...(intakeStats ? {intakeStats} : {})};
-    } catch {
+    } catch (error) {
       this.manual = false;
-      return {ok: false, error: '未能启动整理，请检查账号授权'};
+      return {ok: false, error: error.serverError || (kind === 'order_prefill' ? '未能启动单证预填，请检查聊天账号授权' : '未能启动整理，请检查账号授权')};
     }
   }
 
@@ -386,7 +394,7 @@ export class BotScheduler {
       const proof = this.account.serverProof();
       if (proof) {
         void this.request('/runs/' + encodeURIComponent(targetId) + '/cancel', {},
-          {proof, signal: AbortSignal.timeout(3000), blockOnForbidden: false})
+          {proof, signal: AbortSignal.timeout(3000)})
           .then(() => this.publish({lastSyncAt: new Date().toISOString()})).catch(() => {});
       }
     }

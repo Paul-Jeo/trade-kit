@@ -661,7 +661,7 @@ export const BOT_PASSTHROUGH_ERROR_METHODS = new Set<string>([
   'pickChatAttachments', 'readChatAttachments',
   'listBotSkills', 'scanHostSkills',
   'getBotHome', 'syncBotHome', 'openBotWorkspace', 'pickBotWorkspace', 'importBotHomeDocument',
-  'getBotCapabilities', 'runBotTidyUpNow',
+  'getBotCapabilities', 'runBotTidyUpNow', 'triggerOwnRun', 'bindServerDevice', 'getSchedulerStatus', 'setSchedulerPaused',
   'saveGrantsWithDevice', 'saveTakeoverWithDevice',
   'sendReplyDraftNow', 'getAutoSendStatus', 'setAutoSendPaused',
 ]);

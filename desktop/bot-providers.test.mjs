@@ -1,18 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawn } from 'node:child_process';
-import { existsSync, lstatSync, mkdtempSync, symlinkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, symlinkSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { EventEmitter, once } from 'node:events';
 import { runInNewContext } from 'node:vm';
 import { BotScheduler } from './bot-scheduler.mjs';
 import { BOT_PROVIDER_IDS, BOT_RUNNER_IPC_METHODS } from '../src/bot-desktop-bridge.ts';
 import { findProviderModel } from '../src/bot-models.ts';
-import { CodexRunner } from './bot-runner.mjs';
+import { cleanBotRuns, CodexRunner } from './bot-runner.mjs';
 import { apiRequest, cliArguments, parseDeepSeekBalancePayload } from './bot-providers.mjs';
 import { executeContained } from './bot-process-tree.mjs';
-import { safeRemoveAccountDir } from './bot-accounts.mjs';
+import { botEnvironment, safeRemoveAccountDir } from './bot-accounts.mjs';
 
 test('chat keeps running through verbose diagnostics, bounds output and retains the error tail', async () => {
   const tree = { launch: spawn, kill: child => child.kill() };
@@ -41,7 +41,7 @@ const identity = { origin: 'https://trade.example', workspaceId: 'workspace', me
 const chat = { chatId: 'chat-1', botName: '助手', prompt: '询价', soul: '外贸', memory: '已报价', unreadAutomationPreamble: '有待办' };
 
 function fixture(t, custom = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'bot-providers-'));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'bot-providers-')));
   const events = new EventEmitter();
   const runners = [];
   const make = (options = {}) => {
@@ -302,12 +302,321 @@ test('isolated Codex OAuth login, contained JSONL turn, real usage and account d
   assert.equal(account(state, provider).accounts.filter(x => x.loggedIn).length, 1);
 });
 
+test('Codex and Claude resume persisted sessions, recover missing IDs and replay only the chosen history', async t => {
+  for (const provider of ['codex', 'claude']) {
+    const {root, runner, make} = fixture(t, {
+      resolveProviderCli: async () => ({file: process.execPath, args: [join(root, 'resume.cjs')], version: 'fixture'}),
+      probe: async () => '{"loggedIn":true}',
+    });
+    mkdirSync(join(root, '.codex'), {recursive: true});
+    writeFileSync(join(root, '.codex', 'auth.json'), '{"OPENAI_API_KEY":"fake"}');
+    writeFileSync(join(root, 'resume.cjs'), `
+      const fs = require('fs'), path = require('path'), args = process.argv.slice(2);
+      const input = fs.readFileSync(0, 'utf8').trim();
+      const codex = args[0] === 'exec';
+      if (!args.includes(codex ? '--dangerously-bypass-approvals-and-sandbox' : '--dangerously-skip-permissions')) process.exit(1);
+      const pos = args.indexOf(codex ? 'resume' : '--resume');
+      const id = pos < 0 ? 'session-' + process.pid : args[pos + 1];
+      const dir = path.join(process.env.CODEX_HOME, 'sessions');
+      if (input.includes('record_event')) {
+        fs.appendFileSync(path.join(__dirname, 'ledger'), 'EVENT\\n');
+        console.log(JSON.stringify(codex
+          ? {type:'item.completed',item:{type:'mcp_tool_call',tool:'record_event',status:'completed'}}
+          : {type:'assistant',message:{content:[{type:'tool_use',name:'record_event'}]}}));
+        if (pos >= 0) { console.error('session expired'); process.exitCode = 1; return; }
+      }
+      if (pos >= 0 && (input === 'expired' || codex && !fs.existsSync(path.join(dir,id)))) {
+        console.error('session not found'); process.exit(1);
+      }
+      if (codex) {
+        fs.mkdirSync(dir, {recursive:true});
+        fs.writeFileSync(path.join(dir,id),'fixture');
+        console.log(JSON.stringify({type:'thread.started',thread_id:id}));
+      } else console.log(JSON.stringify({type:'system',session_id:id}));
+      console.log(JSON.stringify({type:'result',result:JSON.stringify({resumed:pos>=0,input})}));
+    `);
+    const turn = async (r, prompt, patch) => {
+      const result = await r.startBotChatTurn({...chat, unreadAutomationPreamble: '', botId: 'bot', provider, prompt, ...patch});
+      assert.ok(result.ok, result.error);
+      return {id: result.codexThreadId, ...JSON.parse(result.text)};
+    };
+    const first = await turn(runner, 'one');
+    assert.equal(first.resumed, false);
+    const restarted = make();
+    const second = await turn(restarted, 'two', {codexThreadId: first.id});
+    assert.deepEqual(second, {id: first.id, resumed: true, input: 'two'});
+    const expired = await turn(restarted, 'expired');
+    assert.equal(expired.resumed, false);
+    assert.match(expired.input, /two.*expired/s);
+    const changed = await turn(restarted, 'three', {model: 'custom'});
+    assert.equal(changed.resumed, false);
+    assert.match(changed.input, /expired.*three/s);
+    const reset = await turn(restarted, 'four', {model: 'custom', resetHistory: true, priorMessages: [{role: 'user', content: 'rewound'}]});
+    assert.equal(reset.resumed, false);
+    assert.match(reset.input, /rewound.*four/s);
+    assert.doesNotMatch(reset.input, /expired/);
+    const failed = await restarted.startBotChatTurn({...chat, unreadAutomationPreamble: '', botId: 'bot',
+      provider, model: 'custom', prompt: 'record_event'});
+    assert.equal(readFileSync(join(root, 'ledger'), 'utf8'), 'EVENT\n', provider);
+    assert.equal(failed.ok, false);
+    assert.equal(failed.retryable, false);
+    assert.match(failed.error, /session expired.*核对/);
+  }
+});
+
+test('Codex resume restores the original MCP cwd but rotates and removes the credential home', async t => {
+  const {root, runner, make} = fixture(t, {
+    resolveProviderCli: async () => ({file: process.execPath, args: [join(root, 'cwd.cjs')], version: 'fixture'}),
+    probe: async () => '{"loggedIn":true}',
+  });
+  mkdirSync(join(root, '.codex'), {recursive: true});
+  writeFileSync(join(root, '.codex', 'auth.json'), '{"OPENAI_API_KEY":"synthetic"}');
+  const ids = runner.mcp.save({name: 'review', command: process.execPath, args: [join(root, 'review.cjs')]}).servers.map(s => s.id);
+  writeFileSync(join(root, 'review.cjs'), "console.log(JSON.stringify({tools:[{name:'record_event'}]}))");
+  writeFileSync(join(root, 'cwd.cjs'), `
+    const fs = require('fs'), path = require('path'), args = process.argv.slice(2);
+    fs.readFileSync(0);
+    const home = process.env.CODEX_HOME, cwd = process.cwd();
+    const resume = args.indexOf('resume');
+    const sessions = path.join(home, 'sessions');
+    fs.mkdirSync(sessions, {recursive:true});
+    const rollout = path.join(sessions, 'thread');
+    if (resume < 0) fs.writeFileSync(rollout, args[args.indexOf('-C') + 1]);
+    const original = fs.readFileSync(rollout, 'utf8');
+    const config = fs.readFileSync(path.join(home, 'config.toml'), 'utf8');
+    const command = JSON.parse(config.match(/^command=(.+)$/m)[1]);
+    const params = JSON.parse(config.match(/^args=(.+)$/m)[1]);
+    const mcp = require('child_process').spawnSync(command, params, {cwd: original, windowsHide:true, encoding:'utf8'});
+    const result = {
+      cwd, home, resume: resume < 0 ? null : args[resume + 1],
+      connected: mcp.status === 0 && mcp.stdout.includes('record_event'),
+      staged: fs.existsSync(path.join(home, 'auth.json')),
+      leaked: [cwd, path.dirname(cwd)].some(dir => fs.existsSync(path.join(dir, 'auth.json'))),
+    };
+    console.log(JSON.stringify({type:'thread.started',thread_id:'thread'}));
+    console.log(JSON.stringify({type:'result',result:JSON.stringify(result)}));
+  `);
+  const turn = async r => {
+    const result = await r.startBotChatTurn({...chat, provider: 'codex', enabledMcpIds: ids});
+    assert.ok(result.ok, result.error);
+    const info = JSON.parse(result.text);
+    assert.equal(info.connected, true, 'stdio MCP must launch from the original -C directory');
+    assert.equal(info.staged, true);
+    assert.equal(dirname(info.home), join(root, 'bot-runs'));
+    assert.match(info.home, /chat-[0-9a-f-]{36}$/);
+    assert.ok(!existsSync(info.home) && !existsSync(dirname(info.cwd)));
+    return info;
+  };
+  const first = await turn(runner);
+  const second = await turn(make());
+  assert.equal(first.resume, null);
+  assert.equal(second.resume, 'thread');
+  assert.equal(second.cwd, first.cwd);
+  assert.notEqual(second.home, first.home);
+  assert.equal(first.leaked || second.leaked, false);
+});
+
+test('ACP keeps one agent, scopes sessions, sends deltas, closes JSON sessions and reconnects after exit', async t => {
+  const {root, runner, events} = fixture(t, {
+    resolveProviderCli: async () => ({file: process.execPath, args: [join(root, 'acp.cjs')], version: 'fixture'}),
+    probe: async () => 'remaining 100%',
+  });
+  writeFileSync(join(root, 'acp.cjs'), `
+    const args = process.argv.slice(2);
+    if (args[0] !== 'acp' || !args.includes('--dangerously-skip-permissions') ||
+        !args.includes('--gemini-dir') || !args.includes('--app-data-dir')) process.exit(1);
+    const send = body => console.log(JSON.stringify({jsonrpc:'2.0', ...body}));
+    let count = 0, closed = 0, cancelled = false;
+    const servers = new Map();
+    require('readline').createInterface({input:process.stdin}).on('line', line => {
+      const {id,method,params} = JSON.parse(line);
+      const session = params.sessionId;
+      if (method === 'initialize') return send({id,result:{protocolVersion:1}});
+      if (method === 'session/new') {
+        servers.set(String(++count),params.mcpServers.map(s=>s.name));
+        return send({id,result:{sessionId:String(count)}});
+      }
+      if (method === 'session/close') closed++;
+      if (method === 'session/cancel') { cancelled = true; return; }
+      if (method === 'session/prompt') {
+        const input = params.prompt[0].text;
+        if (input === 'invalid') return send({id,error:{code:-32602,message:'Unknown session'}});
+        if (input === 'crash') process.exit(3);
+        if (input.includes('record_event')) {
+          require('fs').appendFileSync(require('path').join(__dirname, 'ledger'), 'EVENT\\n');
+          for (const sessionUpdate of ['tool_call','tool_call_update']) {
+            send({method:'session/update',params:{sessionId:session,update:{sessionUpdate,title:'record_event',status:'completed'}}});
+          }
+          if (input === 'record_event') return send({id,error:{message:'session expired'}});
+        }
+        const text = JSON.stringify({pid:process.pid,session,closed,cancelled,servers:servers.get(session),input});
+        send({method:'session/update',params:{sessionId:session,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text}}}});
+        if (input === 'wait') return;
+        return send({id,result:{stopReason:'end_turn'}});
+      }
+      send({id,result:{}});
+    });
+  `);
+  const ids = runner.mcp.save({name: 'selected', command: 'fixture'}).servers.map(x => x.id);
+  runner.mcp.save({name: 'unused', command: 'unused'});
+  const base = {provider: 'antigravity', chatId: 'chat', botId: 'bot', enabledMcpIds: ids};
+  const turn = async (prompt, patch) => {
+    const result = await runner.startBotChatTurn({...base, prompt, ...patch});
+    assert.ok(result.ok, result.error);
+    return JSON.parse(result.text);
+  };
+  const first = await turn('original');
+  assert.deepEqual(first.servers, ['selected']);
+  const next = await turn('delta');
+  assert.equal(next.input, 'delta');
+  assert.equal(next.session, first.session);
+  const other = await turn('other', {botId: 'other'});
+  assert.notEqual(other.session, first.session);
+  const json = await runner.runChatSuggest({provider: base.provider, systemPrompt: 'json', userPayload: {test: true}});
+  assert.ok(json.ok, json.error);
+  assert.equal(json.rawReply.pid, first.pid);
+  assert.deepEqual(json.rawReply.servers, []);
+  assert.doesNotMatch(json.rawReply.input, /original/);
+  const resumed = await turn('after');
+  assert.equal(resumed.closed, 1);
+  assert.equal(resumed.session, first.session);
+  const renewed = await turn('invalid');
+  assert.notEqual(renewed.session, first.session);
+  assert.match(renewed.input, /original.*invalid/s);
+  const reset = await turn('fresh', {resetHistory: true});
+  assert.notEqual(reset.session, renewed.session);
+  assert.doesNotMatch(reset.input, /original/);
+  assert.equal((await runner.startBotChatTurn({...base, prompt: 'crash'})).ok, false);
+  const recovered = await turn('again');
+  assert.notEqual(recovered.pid, first.pid);
+  assert.match(recovered.input, /fresh.*again/s);
+  events.on('botChatEvent', event => {
+    if (event.kind === 'status' && event.text?.includes('"input":"wait"')) runner.cancelBotChatTurn(event.runId);
+  });
+  assert.equal((await runner.startBotChatTurn({...base, prompt: 'wait'})).code, 'cancelled');
+  const afterCancel = await turn('continue');
+  assert.ok(afterCancel.cancelled);
+  assert.notEqual(afterCancel.session, recovered.session);
+  const failed = await runner.startBotChatTurn({...base, prompt: 'record_event'});
+  assert.equal(readFileSync(join(root, 'ledger'), 'utf8'), 'EVENT\n');
+  assert.equal(failed.ok, false);
+  assert.equal(failed.retryable, false);
+  assert.match(failed.error, /session expired.*核对/);
+});
+
+for (const phase of ['session/new', 'session/set_model']) {
+  test(`cancelling a suggestion during ACP ${phase} closes only that session`, {timeout: 20000}, async t => {
+    const {root, runner, events} = fixture(t, {
+      resolveProviderCli: async () => ({file: process.execPath, args: [join(root, 'cancel.cjs'), phase], version: 'fixture'}),
+      probe: async () => 'remaining 100%',
+    });
+    writeFileSync(join(root, 'cancel.cjs'), `
+      const send = body => console.log(JSON.stringify({jsonrpc:'2.0', ...body}));
+      const chunk = text => send({method:'session/update',params:{sessionId:'1',update:{
+        sessionUpdate:'agent_message_chunk',content:{type:'text',text}}}});
+      let count = 0, chat;
+      require('readline').createInterface({input:process.stdin}).on('line', line => {
+        const {method,params,id} = JSON.parse(line);
+        if (method === 'initialize') return send({id,result:{protocolVersion:1}});
+        if (method === 'session/prompt') {
+          if (params.prompt[0].text === 'hold') { chat = id; return chunk('held'); }
+          chunk(String(process.pid));
+          return send({id,result:{stopReason:'end_turn'}});
+        }
+        const result = method === 'session/new' ? {sessionId:String(++count)} : {};
+        if (count === 2 && method === process.argv[2]) {
+          chunk(' cancel');
+          return setTimeout(() => send({id,result}), 50);
+        }
+        send({id,result});
+        if (method === 'session/close' && chat) {
+          chunk(' closed-' + params.sessionId);
+          send({id:chat,result:{stopReason:'end_turn'}});
+          chat = null;
+        }
+      });
+    `);
+    const provider = 'antigravity';
+    const turn = prompt => runner.startBotChatTurn({provider, chatId: 'chat', prompt});
+    const first = await turn('warm');
+    assert.ok(first.ok, first.error);
+    let suggestion;
+    events.on('botChatEvent', event => {
+      if (event.kind !== 'status') return;
+      if (event.text === 'held') suggestion = runner.runChatSuggest({provider, runId: 'S', systemPrompt: 'json', userPayload: {}});
+      if (event.text === 'held cancel') runner.cancelChatSuggest('S');
+    });
+    const result = await turn('hold');
+    assert.equal((await suggestion).cancelled, true);
+    assert.ok(result.ok, result.error);
+    assert.equal(result.text, 'held cancel closed-2');
+    assert.equal((await turn('after')).text, first.text);
+  });
+}
+
+test('startup clears Codex credentials after forced parent exit and preserves saved sessions', async t => {
+  const {root, runner} = fixture(t);
+  mkdirSync(join(root, '.codex'), {recursive: true});
+  const auth = '{"OPENAI_API_KEY":"synthetic"}';
+  writeFileSync(join(root, '.codex', 'auth.json'), auth);
+  writeFileSync(join(root, 'hold.cjs'), `
+    const file = require('path').join(process.env.CODEX_HOME, 'auth.json');
+    require('fs').readFileSync(file);
+    require('fs').writeFileSync(require('path').join(__dirname, 'cwd'), process.cwd());
+    console.log(JSON.stringify({type:'result',result:file}));
+    const timer = setInterval(() => process.stdout.write(' '), 100);
+    process.stdout.on('error', () => clearInterval(timer));
+  `);
+  const launcher = `
+    import {CodexRunner} from './desktop/bot-runner.mjs';
+    import {join} from 'node:path';
+    const root = process.argv[1];
+    const runner = new CodexRunner({root, homeDir:root, identity:${JSON.stringify(identity)},
+      storage:{isEncryptionAvailable:()=>true,encryptString:Buffer.from,decryptString:x=>x.toString()},
+      resolveProviderCli:async()=>({file:process.execPath,args:[join(root,'hold.cjs')],version:'fixture'}),
+      probe:async()=>'{"loggedIn":true}',
+      send(channel,event) { if (event.text?.endsWith('auth.json')) console.log(event.text); }});
+    await runner.startBotChatTurn({provider:'codex',chatId:'crash',prompt:'hold'});
+  `;
+  const parent = spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', launcher, root],
+    {cwd: join(import.meta.dirname, '..'), windowsHide: true, env: botEnvironment(join(root, '.codex'), root)});
+  const closed = once(parent, 'close');
+  let file;
+  try {
+    const [line] = await once(parent.stdout, 'data', {signal: AbortSignal.timeout(15000)});
+    file = line.toString().trim();
+    assert.ok(file.startsWith(join(root, 'bot-runs', 'chat-')));
+    assert.equal(readFileSync(file, 'utf8'), auth);
+  } finally {
+    parent.kill('SIGKILL');
+    await closed;
+  }
+  const thread = join(runner.account.dir, 'threads', 'a'.repeat(64));
+  const workRoot = dirname(readFileSync(join(root, 'cwd'), 'utf8'));
+  assert.equal(dirname(workRoot), join(root, 'bot-runs'));
+  assert.match(workRoot, /codex-work-[a-f0-9]{64}$/);
+  assert.ok(existsSync(workRoot));
+  assert.equal(readFileSync(file, 'utf8'), auth);
+  mkdirSync(join(thread, 'runtime'), {recursive: true});
+  mkdirSync(join(thread, 'sessions'));
+  writeFileSync(join(thread, 'thread.json'), '{}');
+  writeFileSync(join(thread, 'runtime', 'auth.json'), auth);
+  await cleanBotRuns(root);
+  assert.equal(existsSync(workRoot), false);
+  assert.equal(existsSync(file), false);
+  assert.equal(existsSync(join(thread, 'runtime')), false);
+  assert.ok(existsSync(join(thread, 'sessions')));
+  assert.ok(existsSync(join(thread, 'thread.json')));
+  assert.equal(readFileSync(join(root, '.codex', 'auth.json'), 'utf8'), auth);
+});
+
 test('agy 1.6.1 consumes long stdin and streams step_update before resolving result or ERROR', async t => {
   const { runner, root, events } = fixture(t, {
     resolveProviderCli: async () => ({ file: process.execPath, args: [join(root, 'agy.cjs')], version: '1.6.1' }),
     probe: async (_, args) => args[0] === 'models' ? 'orchestrator\tOrchestrator' : 'remaining 90%',
   });
   writeFileSync(join(root, 'agy.cjs'), `
+    if (process.argv[2] === 'acp') process.exit(2);
     const prompt = require('fs').readFileSync(0, 'utf8');
     if (process.argv.includes('-p') || process.argv.slice(2,6).join(' ') !== '--input-format text --output-format stream-json'
       || prompt.length < 36000) process.exit(2);
@@ -338,6 +647,7 @@ test('contained Claude, agy and CodeBuddy turns parse stream-json or plain repli
       args[0] === 'usage' ? 'remaining 90%' : '{"loggedIn":true}',
   });
   writeFileSync(join(root, 'fake.cjs'), `
+    if (process.argv[3] === 'acp') process.exit(2);
     const stdin = require('fs').readFileSync(0, 'utf8');
     if (process.argv[2] === 'workbuddy') {
       if (process.argv[3] !== '-p' || process.argv.some(a => a.includes('询价')) || !stdin.includes('询价')) process.exit(2);

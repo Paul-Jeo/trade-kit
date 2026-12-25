@@ -111,17 +111,18 @@ export async function saveGrants(c: PoolClient, a: Actor, id: string, input: unk
   const checked = validateBotCoreGrants(input.coreGrants);
   if (!checked.ok) throw new ApiError(400, checked.error);
   const grants = checked.value;
+  // Persist explicit edits as V2 so the legacy-default upgrade cannot broaden a scoped write.
+  if (!checked.isV2) grants.modules.glossary = grants.modules.products;
   const accounts = (await c.query(`SELECT id,acl_epoch FROM wa_accounts WHERE workspace_id=$1 AND member_id=$2
     AND id=ANY($3) AND status='active' ORDER BY id FOR SHARE`, [...ownerKey(a), grants.accountIds])).rows;
   const p = await policy(c, a);
   const bot = await ownedBot(c, a, id);
   if (number(input.expectedScopeVersion) !== bot.scopeVersion) conflict();
-  if (botCoreGrantsExpand(bot.coreGrants, grants) ||
-    (!checked.isV2 && grants.enabled && grants.modules.products && !bot.legacyGrants && !bot.coreGrants?.modules.glossary)) prove(p, a);
+  if (botCoreGrantsExpand(bot.coreGrants, grants)) prove(p, a);
   if (grants.enabled && (accounts.length !== grants.accountIds.length || accounts.some(row => !p.approvedAccounts.some(
     v => v.accountId === row.id && String(v.aclEpoch) === row.acl_epoch)))) forbidden();
   const result = await c.query(`UPDATE bot_profiles SET core_grants=$4,scope_version=scope_version+1,
-    profile_version=profile_version+1,updated_at=now() WHERE ${owned} AND id=$3 RETURNING *`, [...ownerKey(a), id, checked.isV2 ? grants : input.coreGrants]);
+    profile_version=profile_version+1,updated_at=now() WHERE ${owned} AND id=$3 RETURNING *`, [...ownerKey(a), id, grants]);
   await cancelTasks(c, a, id);
   return { bot: mapBot(result.rows[0]), scopeVersion: Number(result.rows[0].scope_version) };
 }

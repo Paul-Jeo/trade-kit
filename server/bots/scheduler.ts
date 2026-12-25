@@ -6,7 +6,7 @@ import { BOT_TIME_ZONE, BOT_LEASE_SECONDS, BOT_MAX_ALLOWED_DEVICES, BOT_MAX_BATC
 import { standaloneMode } from "../auth.ts";
 import { ApiError } from "../api-error.ts";
 import { hash, store, workspaceId } from "../store.ts";
-import { conflict, forbidden, guard, matches, missing, type Actor } from "./validation.ts";
+import { conflict, deviceRequired, forbidden, guard, matches, missing, type Actor } from "./validation.ts";
 
 type Device = BotAllowedDevice & { tokenHash: string };
 type Policy = Omit<BotPolicy, "allowedDevices" | "nextDueAt"> & { allowedDevices: Device[]; nextDueAt: Date | null };
@@ -51,7 +51,7 @@ export function publicPolicy(p: Policy): BotPolicy {
 }
 export function prove(p: Policy, a: Actor) {
   const device = p.allowedDevices.find(d => d.deviceId === a.device);
-  if (!device || Date.parse(device.expiresAt) <= Date.now() || !matches(device.tokenHash, a.proof)) forbidden();
+  if (!device || Date.parse(device.expiresAt) <= Date.now() || !matches(device.tokenHash, a.proof)) deviceRequired();
   return device;
 }
 export async function register(c: PoolClient, a: Actor, fingerprintShort: string, label: string) {

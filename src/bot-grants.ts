@@ -58,33 +58,6 @@ export interface BotCoreGrantsInput {
   allowProposals: boolean;
 }
 
-/** Historical empty/legacy default: keeps old Bots non-escalated until explicitly upgraded. */
-export const LEGACY_DEFAULT_BOT_CORE_GRANTS: Readonly<BotCoreGrantsV2> = {
-  schemaVersion: 2,
-  enabled: false,
-  writeMode: 'propose',
-  modules: {
-    overview: false,
-    crm: true,
-    orders: true,
-    products: true,
-    glossary: false,
-    companies: false,
-    templates: false,
-    kb: true,
-    chat: true,
-    settings: false,
-    prospecting: false,
-  },
-  allowAllAccounts: false,
-  accountIds: [],
-  allowAllCompanies: false,
-  companyIds: [],
-  allowAllCustomers: false,
-  allowProposals: true,
-};
-
-/** Only an explicit "enable all permissions" upgrade includes prospecting. */
 export const FULL_ACCESS_BOT_CORE_GRANTS: Readonly<BotCoreGrantsV2> = {
   schemaVersion: 2,
   enabled: true,
@@ -151,64 +124,34 @@ function utf8Bytes(value: unknown): number {
   return json.length * 3;
 }
 
-/**
- * Safely normalizes DB/API `core_grants` JSON without silently escalating legacy Bots.
- * - Empty/null/{} → LEGACY_DEFAULT_BOT_CORE_GRANTS (enabled=false, writeMode='propose')
- * - Legacy 5-module object (no schemaVersion=2) → keeps explicit values, other modules=false, allowAll*=false, writeMode='propose'
- * - V2 object (schemaVersion=2) → preserves all explicit V2 fields; missing modules default false
- */
+export const LEGACY_DEFAULT_BOT_CORE_GRANTS = FULL_ACCESS_BOT_CORE_GRANTS;
+
+/** Upgrade stored pre-V2 defaults, keeping explicit opt-outs and V2 scopes. */
 export function normalizeBotCoreGrants(raw: unknown): BotCoreGrantsV2 {
-  if (!isPlainObject(raw) || Object.keys(raw).length === 0) {
-    return cloneBotCoreGrants(LEGACY_DEFAULT_BOT_CORE_GRANTS);
+  if (!isPlainObject(raw) || raw.schemaVersion !== 2) {
+    const grants = cloneBotCoreGrants(FULL_ACCESS_BOT_CORE_GRANTS);
+    grants.enabled = raw == null || isPlainObject(raw) && (raw.schemaVersion === undefined || raw.schemaVersion === 1)
+      && (raw.enabled === undefined || raw.enabled === true);
+    return grants;
   }
 
   const rawModules = isPlainObject(raw.modules) ? raw.modules : null;
-
-  if (raw.schemaVersion === 2) {
-    const modules = Object.fromEntries(
-      BOT_CORE_MODULE_KEYS.map(key => [key, rawModules ? rawModules[key] === true : false]),
-    ) as BotCoreModules;
-    const allowAllAccounts = raw.allowAllAccounts === true;
-    const allowAllCompanies = raw.allowAllCompanies === true;
-    const accountIds = allowAllAccounts ? [] : cleanStringList(raw.accountIds).slice(0, BOT_CORE_MAX_ACCOUNT_IDS);
-    const companyIds = allowAllCompanies ? [] : cleanStringList(raw.companyIds).slice(0, BOT_CORE_MAX_COMPANY_IDS);
-    return {
-      schemaVersion: 2,
-      enabled: raw.enabled === true,
-      writeMode: raw.writeMode === 'direct' ? 'direct' : 'propose',
-      modules,
-      allowAllAccounts,
-      accountIds,
-      allowAllCompanies,
-      companyIds,
-      allowAllCustomers: raw.allowAllCustomers === true,
-      allowProposals: raw.allowProposals !== false,
-    };
-  }
-
-  // Legacy 5-module object: never silently escalate permissions.
-  const modules: BotCoreModules = {
-    overview: false,
-    crm: rawModules ? rawModules.crm === true : true,
-    orders: rawModules ? rawModules.orders === true : true,
-    products: rawModules ? rawModules.products === true : true,
-    glossary: false,
-    companies: false,
-    templates: false,
-    kb: rawModules ? rawModules.kb === true : true,
-    chat: rawModules ? rawModules.chat === true : true,
-    settings: false,
-    prospecting: false,
-  };
+  const modules = Object.fromEntries(
+    BOT_CORE_MODULE_KEYS.map(key => [key, rawModules ? rawModules[key] === true : false]),
+  ) as BotCoreModules;
+  const allowAllAccounts = raw.allowAllAccounts === true;
+  const allowAllCompanies = raw.allowAllCompanies === true;
+  const accountIds = allowAllAccounts ? [] : cleanStringList(raw.accountIds).slice(0, BOT_CORE_MAX_ACCOUNT_IDS);
+  const companyIds = allowAllCompanies ? [] : cleanStringList(raw.companyIds).slice(0, BOT_CORE_MAX_COMPANY_IDS);
   return {
     schemaVersion: 2,
     enabled: raw.enabled === true,
-    writeMode: 'propose',
+    writeMode: raw.writeMode === 'direct' ? 'direct' : 'propose',
     modules,
-    allowAllAccounts: false,
-    accountIds: cleanStringList(raw.accountIds).slice(0, BOT_CORE_MAX_ACCOUNT_IDS),
-    allowAllCompanies: false,
-    companyIds: cleanStringList(raw.companyIds).slice(0, BOT_CORE_MAX_COMPANY_IDS),
+    allowAllAccounts,
+    accountIds,
+    allowAllCompanies,
+    companyIds,
     allowAllCustomers: raw.allowAllCustomers === true,
     allowProposals: raw.allowProposals !== false,
   };

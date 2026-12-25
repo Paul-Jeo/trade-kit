@@ -925,14 +925,13 @@ test('bot-desktop-client forwards saveGrantsWithDevice and saveTakeoverWithDevic
   client.dispose();
 });
 
-test('W4: full-access grants, allowAll* mutual exclusion, and legacy non-escalation hold', () => {
+test('W4: full-access defaults preserve explicit opt-outs, V2 scopes and allowAll* mutual exclusion', () => {
   assert.equal(BOT_CORE_MODULE_KEYS.length, 11);
   assert.deepEqual(
     BOT_CORE_MODULE_META.map(m => m.key),
     [...BOT_CORE_MODULE_KEYS],
   );
 
-  // Only explicit full-access upgrades include prospecting.
   const upgrade = buildFullAccessUpgrade();
   assert.equal(upgrade.permissionMode, 'full-access');
   assert.equal(upgrade.coreGrants.schemaVersion, 2);
@@ -953,8 +952,9 @@ test('W4: full-access grants, allowAll* mutual exclusion, and legacy non-escalat
   const validated = validateBotCoreGrants(old);
   assert.ok(validated.ok);
   assert.equal(validated.value.modules.prospecting, false);
-  for (const raw of [undefined, {}, old, {modules: {prospecting: true}}]) {
-    assert.equal(normalizeBotCoreGrants(raw).modules.prospecting, false);
+  assert.equal(normalizeBotCoreGrants(old).modules.prospecting, false);
+  for (const raw of [undefined, {}, {modules: {prospecting: true}}]) {
+    assert.deepEqual(normalizeBotCoreGrants(raw), FULL_ACCESS_BOT_CORE_GRANTS);
   }
 
   // Mutually exclusive allowAllAccounts / accountIds and allowAllCompanies / companyIds
@@ -983,7 +983,6 @@ test('W4: full-access grants, allowAll* mutual exclusion, and legacy non-escalat
   const contradictory = {...upgrade.coreGrants, allowAllAccounts: true, accountIds: [accId]};
   assert.equal(validateBotCoreGrants(contradictory).ok, false);
 
-  // Legacy 5-module record normalizes WITHOUT silently escalating new 5 modules, writeMode, or allowAll*
   const legacyRaw = {
     enabled: true,
     modules: {chat: true, crm: true, orders: true, products: false, kb: true},
@@ -993,35 +992,32 @@ test('W4: full-access grants, allowAll* mutual exclusion, and legacy non-escalat
     allowProposals: true,
   };
   assert.equal(isLegacyCoreGrantsRecord(legacyRaw), true);
-  const normalizedLegacy = normalizeBotCoreGrants(legacyRaw);
-  assert.equal(normalizedLegacy.schemaVersion, 2);
-  assert.equal(normalizedLegacy.writeMode, 'propose');
-  assert.equal(normalizedLegacy.allowAllAccounts, false);
-  assert.equal(normalizedLegacy.allowAllCompanies, false);
-  assert.equal(normalizedLegacy.modules.overview, false);
-  assert.equal(normalizedLegacy.modules.glossary, false);
-  assert.equal(normalizedLegacy.modules.companies, false);
-  assert.equal(normalizedLegacy.modules.templates, false);
-  assert.equal(normalizedLegacy.modules.settings, false);
-  assert.equal(normalizedLegacy.modules.chat, true);
-  assert.equal(normalizedLegacy.modules.products, false);
-  assert.equal(botCoreGrantsExpand(legacyRaw, normalizedLegacy), false);
-  assert.equal(botCoreGrantsExpand(legacyRaw, upgrade.coreGrants), true);
+  assert.deepEqual(normalizeBotCoreGrants(legacyRaw), FULL_ACCESS_BOT_CORE_GRANTS);
+  assert.equal(normalizeBotCoreGrants({...legacyRaw, enabled: false}).enabled, false);
+  assert.equal(botCoreGrantsExpand(legacyRaw, upgrade.coreGrants), false);
+  const scoped = normalizeBotCoreGrants({...legacyRaw, schemaVersion: 2});
+  assert.equal(scoped.writeMode, 'propose');
+  assert.equal(scoped.allowAllAccounts, false);
+  assert.equal(scoped.allowAllCompanies, false);
+  assert.deepEqual(scoped.accountIds, [accId]);
+  assert.deepEqual(scoped.companyIds, ['co-1']);
+  assert.deepEqual(BOT_CORE_MODULE_KEYS.filter(key => scoped.modules[key]).sort(), ['chat', 'crm', 'kb', 'orders']);
+  assert.equal(botCoreGrantsExpand(scoped, upgrade.coreGrants), true);
 
   // Delta description surfaces real incremental changes
-  const delta = describeCoreGrantsDelta(legacyRaw, upgrade.coreGrants);
+  const delta = describeCoreGrantsDelta(scoped, upgrade.coreGrants);
   assert.ok(delta.some(line => line.includes('直接编辑写入')));
   assert.ok(delta.some(line => line.includes('生意概览')));
   assert.ok(delta.some(line => line.includes('全部账号自动包含')));
   assert.ok(delta.some(line => line.includes('全部公司自动包含')));
 
   // Dirty settings draft is NEVER silently overwritten on remote reload
-  const draftState = createBotSettingsDraft('bot-1', normalizedLegacy);
+  const draftState = createBotSettingsDraft('bot-1', scoped);
   const editedState = {
     ...draftState,
     draft: {...draftState.draft, writeMode: 'direct' as const},
   };
-  const remoteSnapshot = {...normalizedLegacy, allowAllCustomers: true};
+  const remoteSnapshot = {...scoped, allowAllCustomers: true};
   const reconciledDirty = reconcileBotSettingsDraft(editedState, 'bot-1', remoteSnapshot);
   assert.equal(reconciledDirty.draft.writeMode, 'direct');
   assert.equal(reconciledDirty.draft.allowAllCustomers, false);
@@ -1211,8 +1207,8 @@ test('R1 BLOCKER 1 & 8: CRM policy save omits unapproved accounts and access pre
     permissionMode: 'full-access',
     coreGrants: undefined,
   });
-  assert.equal(missingGrantsView.isFullAccess, false);
-  assert.equal(missingGrantsView.enabled, false);
+  assert.deepEqual(missingGrantsView, fullView);
+  assert.equal(resolveBotAccessPresentation({permissionMode: 'plan', coreGrants: undefined}).isFullAccess, false);
 
   const partialView = resolveBotAccessPresentation({
     permissionMode: 'full-access',

@@ -226,6 +226,8 @@ test("Orchestration and quick actions on isolated PostgreSQL", async t => {
       await db.query("UPDATE bot_profiles SET scope_version=scope_version+1 WHERE id=$1",[manager.bot.id]);
       await apply(snap.previewId,409);
       await db.query("UPDATE bot_profiles SET core_grants='{}' WHERE id=$1",[manager.bot.id]);
+      assert.equal((await preview({cycle:"Weekly"})).diff.length,1);
+      await db.query(`UPDATE bot_profiles SET core_grants='{"enabled":false}' WHERE id=$1`,[manager.bot.id]);
       await api("/quick-actions/preview",{...ids,...target,changes:{cycle:"Weekly"}},403);
       process.env.QUOTE_OPEN_ACCESS="1";
       try {

@@ -307,6 +307,12 @@ test("V103 core tools on isolated PostgreSQL", async t => {
       await save({...bot.coreGrants,accountIds:[accounts[0]]},400);
       await save({...bot.coreGrants,companyIds:[companyId]},400);
       await db.query("UPDATE bot_profiles SET core_grants='{}' WHERE id=$1",[bot.id]);
+      const upgraded = await open();
+      assert.equal(upgraded.writeMode,"direct");
+      assert.ok(upgraded.tools.includes("vela_order_create"));
+      assert.equal(upgraded.effectiveScopeSummary.modules.prospecting,true);
+      await call("/bots/core/close",headers,{grantToken:upgraded.grantToken});
+      await db.query(`UPDATE bot_profiles SET core_grants='{"enabled":false}' WHERE id=$1`,[bot.id]);
       await open(403);
       await save(bot.coreGrants,403,privileged);
       const legacy = {enabled:true,modules:{orders:true,kb:true,crm:true,products:true,chat:true},
@@ -316,7 +322,7 @@ test("V103 core tools on isolated PostgreSQL", async t => {
       const old = await open();
       assert.equal(old.writeMode,"propose");
       assert.ok(old.tools.includes("vela_glossary_search"));
-      for (const name of ["vela_glossary_list","vela_overview_get","vela_companies_list","vela_templates_list","vela_settings_get","vela_order_create"])
+      for (const name of ["vela_overview_get","vela_companies_list","vela_templates_list","vela_settings_get","vela_order_create"])
         assert.ok(!old.tools.includes(name));
       await run("vela_order_create",{companyId},403,randomUUID(),old.grantToken);
       await save(bot.coreGrants,403,privileged,2);
