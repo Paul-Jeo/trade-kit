@@ -6,7 +6,7 @@
 
 ## 范围（Scope）
 
-- **包含**：公司、客户（独立 CRM）、产品库、术语与知识库，模板与电子印章，报价/成交/发货三阶段。由一张订单驱动报价单、形式发票（PI）、销售合同、商业发票（CI）与装箱单，正式版式支持中/越/英/西/德/法六种语言，支持对外展示与只读分享；并支持多平台外贸会话、Copilot、Bot 自动化与 Windows/macOS Electron 桌面端。
+- **包含**：公司、客户（独立 CRM）、主动获客、产品库、术语与知识库，模板与电子印章，报价/成交/发货三阶段。由一张订单驱动报价单、形式发票（PI）、销售合同、商业发票（CI）与装箱单，正式版式支持中/越/英/西/德/法六种语言，支持对外展示与只读分享；并支持多平台外贸会话、Copilot、Bot 自动化与 Windows/macOS Electron 桌面端。
 - **不含**：自动换汇、税费、百分比折扣、自定义公式、报关资料和英文直接填单。运行监控提案 `006` 暂停。
 
 ## 核心数据与状态归属（Core Data Shape & State Owners）
@@ -17,7 +17,13 @@
 | 草稿与持久化 | 前端保留编辑草稿，服务端 [校验](server/validation.ts) 与 [存储](server/store.ts) 负责结构校验、版本冲突与 PostgreSQL 事务写入。公司、客户与模板为新单来源，旧单保留自身快照。 |
 | PDF、翻译与分享 | 后台任务负责 PDF 渲染（`server/pdf/render.py`）与外文翻译（由 `server/translation-config.ts` 统一配置驱动，兼容回退）；正式导出以真实生成结果为准；历史 PDF 与只读分享保留生成当时内容。 |
 | 会话、Bot 与桌面端 | [聊天](server/chat/)、[Bot](server/bots/) 与 [知识库](server/kb/) 共享 PostgreSQL 状态与版本化权限契约（`src/bot-types.ts`、`src/chat-types.ts`、`src/kb-types.ts`）；[桌面端](desktop/) 负责内置浏览器、本地队列、MCP 核心宿主与内嵌数据库守护。 |
-| 前端分层 | 同构核心领域留在 `src/` 根部（与服务端共享），公共 UI/上下文/客户端在 `src/shared/`，各业务功能模块独立成目录（`orders/`、`crm/`、`templates/`、`overview/`、`products/`、`glossary/`、`settings/`、`share/`、`chat/`、`bots/`、`kb/`），应用外壳在 `src/app/`，模块化样式在 `src/styles/`。依赖严格单向，禁止循环。 |
+| 统一建档（M1） | `/api/crm/filing` 按成员获授权的账号校验单会话、所选会话、账号扫描与事件触发范围。`crm_filing_receipts` 按工作区、回执类型和作用域键记录操作与批次，保证幂等。 |
+| 全局右侧 Bot 侧栏（M2） | 与聊天面板共用 `bot_chats`，按工作区、成员、Bot 与对象键 `bot_chats.context_scope_key` 隔离会话。 |
+| 总管编排（M3） | `bot_orchestration_plans` 与 `bot_orchestration_steps` 保存计划和步骤。审批后顺序执行，逐步取成员、总管、专家、目标对象与数据来源的五维权限交集。快捷动作先预览字段差异，确认时复核权限和版本再写入。 |
+| 主动获客（M4–M6） | [独立域](server/prospecting/) `/api/prospecting/*` 仅限登录工作台。9 张 `prospect_*` 业务表按工作区与成员隔离，另设工作区共享的 `prospect_dnc_registry`。展示模式、分享页与免登录态完全隐藏入口和页面，前端不请求，服务端拒绝访问。 |
+| 研究、找客与背调（M4–M5） | 市场研究与找客不写 CRM，找客结果归入 7 个互斥分桶。背调核实企业身份、产品匹配、直接进口信号和联系渠道。撤销证据后重算四维背调，若不再符合联系条件，已就绪的开发信草稿随之失效。转 CRM 时原子写入客户资料、潜客关联与转换回执。 |
+| 开发信与跟进（M6） | 保留模型原稿与人工编辑稿，人工联系前须通过 [8 类硬门禁](src/prospect-rules.ts)，禁止自动外发。登记首次手工联系后按 `Asia/Shanghai` 排定 +3/+7 工作日提醒。永久禁联双写 `prospect_dnc_registry` 和关联客户的 `crm_profiles.do_not_contact`，阻断后续跟进。 |
+| 前端分层 | 同构核心领域留在 `src/` 根部（与服务端共享），公共 UI/上下文/客户端在 `src/shared/`，各业务功能模块独立成目录（`orders/`、`crm/`、`templates/`、`overview/`、`products/`、`glossary/`、`settings/`、`share/`、`chat/`、`bots/`、`kb/`、`prospecting/`），应用外壳在 `src/app/`，模块化样式在 `src/styles/`。依赖严格单向，禁止循环。 |
 
 ## 不可破坏规则（Non-negotiable Invariants）
 

@@ -119,6 +119,15 @@ test('frontend layers stay unidirectional and runtime-acyclic (app -> features -
   assert.deepEqual(erasedTypeOnly.cycles, []);
 });
 
+test('browser fixtures reject fixed ISO expiresAt values and allow relative deadlines', () => {
+  const violations = auditDesignRatchet(new Map([
+    ['tests/browser/fixed.mjs', "const preview = {expiresAt: '2026-01-01T00:00:00Z'};"],
+    ['tests/browser/relative.mjs', 'const preview = {expiresAt: new Date(Date.now() + 60000).toISOString()};'],
+  ]));
+  assert.equal(violations.length, 1);
+  assert.match(violations[0], /tests\/browser\/fixed\.mjs.*new Date\(Date\.now\(\) \+/);
+});
+
 test('design & redundancy ratchet enforces AGENTS <= 4KB, CSS tokens, zero emojis, and ceilings with falsifiable probes', () => {
   assert.deepEqual(auditDesignRatchet(), []);
 
