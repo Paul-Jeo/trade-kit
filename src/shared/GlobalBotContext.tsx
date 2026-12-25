@@ -29,8 +29,11 @@ import {
   fetchBotWorkspace,
 } from './bots-client.ts';
 import {
+  GLOBAL_BOT_OFFLINE_COPY,
+  appendScopedChatMessage,
   applySessionModelOverrideChange,
   createScopedBotSessionStore,
+  mergeScopedChatMessages,
   resetScopedStoreIfSessionChanged,
   resolveEffectiveScopedModel,
   setScopedAttachments,
@@ -322,18 +325,34 @@ export function GlobalBotProvider({
               aborted: !enabledRef.current,
             })
           ) {
-            if (requestSessionKey === sessionKeyRef.current) {
-              setMessagesByChat(prev => ({...prev, [existing.id]: res.messages}));
-            }
             return;
           }
-          setMessagesByChat(prev => ({...prev, [existing.id]: res.messages}));
+          setMessagesByChat(prev => ({
+            ...prev,
+            [existing.id]: mergeScopedChatMessages(prev[existing.id], res.messages),
+          }));
         } else if (scopeKey) {
           const res = await fetchBotChatByScope(bot.id, scopeKey);
-          if (requestSessionKey !== sessionKeyRef.current || !enabledRef.current) return;
+          if (
+            !shouldApplyScopedChatFetch({
+              requestSessionKey,
+              currentSessionKey: sessionKeyRef.current,
+              requestScopeKey: normalizedKey,
+              currentScopeKey: activeScopeKeyRef.current,
+              requestSeq,
+              latestSeq: scopeFetchSeqRef.current,
+              aborted: !enabledRef.current,
+            })
+          ) {
+            return;
+          }
           if (res.chat) {
-            setChats(prev => (prev.some(c => c.id === res.chat!.id) ? prev : [...prev, res.chat!]));
-            setMessagesByChat(prev => ({...prev, [res.chat!.id]: res.messages}));
+            const loadedChat = res.chat;
+            setChats(prev => (prev.some(c => c.id === loadedChat.id) ? prev : [...prev, loadedChat]));
+            setMessagesByChat(prev => ({
+              ...prev,
+              [loadedChat.id]: mergeScopedChatMessages(prev[loadedChat.id], res.messages),
+            }));
           }
         }
       } catch (err) {
@@ -454,7 +473,7 @@ export function GlobalBotProvider({
           setChats(prev => prev.map(c => (c.id === currentChat.id ? currentChat : c)));
           setMessagesByChat(prev => ({
             ...prev,
-            [currentChat.id]: [...(prev[currentChat.id] ?? []), savedUser.message],
+            [currentChat.id]: appendScopedChatMessage(prev[currentChat.id], savedUser.message),
           }));
           setScopedStore(prev => setScopedDraft(prev, storageScopeKey, ''));
         } catch (err) {
@@ -467,19 +486,18 @@ export function GlobalBotProvider({
           return null;
         }
 
-        // Offline desktop handling: keep message saved clearly and explain waiting for desktop.
+        // Offline desktop handling: keep message saved clearly and explain continuing on desktop.
         if (!botDesktopClient.getSnapshot().bridgePresent || !botDesktopClient.getSnapshot().botChatSupported) {
-          const offlineText = '当前电脑未上线，已记录这条消息；请等电脑上线后在桌面端继续处理。';
           const savedOffline = await appendBotChatMessage(currentChat.id, {
             role: 'assistant',
-            content: offlineText,
+            content: GLOBAL_BOT_OFFLINE_COPY.replyNotice,
             status: 'error',
           }).catch(() => null);
           if (savedOffline && shouldPersistScopedTurnReply({turnSessionKey, currentSessionKey: sessionKeyRef.current})) {
             setChats(prev => prev.map(c => (c.id === savedOffline.chat.id ? savedOffline.chat : c)));
             setMessagesByChat(prev => ({
               ...prev,
-              [currentChat.id]: [...(prev[currentChat.id] ?? []), savedOffline.message],
+              [currentChat.id]: appendScopedChatMessage(prev[currentChat.id], savedOffline.message),
             }));
           }
           return currentChat;
@@ -553,7 +571,7 @@ export function GlobalBotProvider({
             setChats(prev => prev.map(c => (c.id === savedReply.chat.id ? savedReply.chat : c)));
             setMessagesByChat(prev => ({
               ...prev,
-              [currentChat.id]: [...(prev[currentChat.id] ?? []), savedReply.message],
+              [currentChat.id]: appendScopedChatMessage(prev[currentChat.id], savedReply.message),
             }));
             if (result.ok && bot.coreGrants?.enabled) {
               dispatchBotsInvalidate('global-bot-reply');

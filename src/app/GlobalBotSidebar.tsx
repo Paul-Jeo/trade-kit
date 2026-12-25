@@ -11,6 +11,7 @@ import {
 import {BotMarkdown} from '../shared/BotMarkdown';
 import {useGlobalBot} from '../shared/GlobalBotContext';
 import {
+  GLOBAL_BOT_OFFLINE_COPY,
   buildExpandToBotsUrl,
   deriveRouteBotContext,
   resolveEffectiveScopedModel,
@@ -63,6 +64,8 @@ export function GlobalBotSidebar({
   const panelRef = useRef<HTMLElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   const visible = enabled && open && !hasPageRightPanel;
 
@@ -116,16 +119,17 @@ export function GlobalBotSidebar({
       : false;
     if (!isMobile) return;
     const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    requestAnimationFrame(() => composerRef.current?.focus({preventScroll: true}));
+    const rafId = requestAnimationFrame(() => composerRef.current?.focus({preventScroll: true}));
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || document.querySelector('[aria-modal="true"]')) return;
       if (event.key === 'Escape') {
         event.preventDefault();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
+      cancelAnimationFrame(rafId);
       window.removeEventListener('keydown', onKeyDown);
       if (mobileTriggerRef.current) {
         mobileTriggerRef.current.focus({preventScroll: true});
@@ -133,7 +137,7 @@ export function GlobalBotSidebar({
         prevFocused.focus({preventScroll: true});
       }
     };
-  }, [visible, onClose, mobileTriggerRef]);
+  }, [visible, mobileTriggerRef]);
 
   if (!visible) return null;
 
@@ -245,8 +249,8 @@ export function GlobalBotSidebar({
 
         {!desktopOnline && (
           <div className="gbot-offline-bar" role="status">
-            <span>电脑未上线，消息将在上线后处理</span>
-            <strong>等电脑上线</strong>
+            <span>{GLOBAL_BOT_OFFLINE_COPY.banner}</span>
+            <strong>{GLOBAL_BOT_OFFLINE_COPY.badge}</strong>
           </div>
         )}
 
@@ -326,7 +330,7 @@ export function GlobalBotSidebar({
               onKeyDown={handleComposerKeyDown}
               placeholder={
                 !desktopOnline
-                  ? '电脑未上线：可先写下问题，等电脑上线后处理…'
+                  ? GLOBAL_BOT_OFFLINE_COPY.placeholder
                   : '向 Bot 提问、查客户历史或下达指令…（Enter 发送）'
               }
               aria-label="向 Bot 发送消息"

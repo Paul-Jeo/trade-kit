@@ -202,6 +202,7 @@ function WorkspaceApp() {
   const pendingBotReviewCount = botsAllowed ? botsSummary.pendingReviewCount : 0;
   const [globalBotOpen, setGlobalBotOpen] = useState(false);
   const toggleGlobalBot = useCallback(() => setGlobalBotOpen(prev => !prev), []);
+  const closeGlobalBot = useCallback(() => setGlobalBotOpen(false), []);
   useEffect(() => {
     if (!botsAllowed) setGlobalBotOpen(false);
   }, [botsAllowed]);
@@ -319,7 +320,7 @@ function WorkspaceApp() {
         </main>
         <GlobalBotSidebar
           open={globalBotOpen}
-          onClose={() => setGlobalBotOpen(false)}
+          onClose={closeGlobalBot}
           mobileTriggerRef={mobileBotTrigger}
         />
       </CompanyContext.Provider> : <main className="main-shell" id="main-content">

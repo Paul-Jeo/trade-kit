@@ -6,11 +6,18 @@ import type {
   BotProviderSummary,
 } from '../bot-desktop-bridge.ts';
 import {findProviderModel, resolveSwitchedEffort} from '../bot-models.ts';
-import type {BotProfile} from '../bot-types.ts';
+import type {BotChatMessage, BotProfile} from '../bot-types.ts';
 import {
   resolveQueuedBotModelPatch,
   type ProviderModelPickerChange,
 } from './provider-model-picker-state.ts';
+
+export const GLOBAL_BOT_OFFLINE_COPY = {
+  badge: '等电脑上线',
+  banner: '电脑未上线：消息会先保存，上线后请在桌面端继续处理',
+  placeholder: '电脑未上线：可先留言保存，上线后请在桌面端继续处理…',
+  replyNotice: '当前电脑未上线，消息已保存；电脑上线后请在桌面端继续处理。',
+} as const;
 
 export interface RouteBotContext {
   scopeKey: string;
@@ -213,6 +220,50 @@ export function shouldPersistScopedTurnReply({
   currentSessionKey: string;
 }): boolean {
   return turnSessionKey === currentSessionKey;
+}
+
+export function mergeScopedChatMessages(
+  localMessages: readonly BotChatMessage[] | undefined,
+  fetchedMessages: readonly BotChatMessage[],
+): BotChatMessage[] {
+  const dedupedFetched: BotChatMessage[] = [];
+  const fetchedIndexById = new Map<string, number>();
+  for (const msg of fetchedMessages) {
+    const existingIdx = fetchedIndexById.get(msg.id);
+    if (existingIdx !== undefined) {
+      dedupedFetched[existingIdx] = msg;
+    } else {
+      fetchedIndexById.set(msg.id, dedupedFetched.length);
+      dedupedFetched.push(msg);
+    }
+  }
+  if (!localMessages || localMessages.length === 0) return dedupedFetched;
+
+  const localOnly: BotChatMessage[] = [];
+  const localOnlyIndexById = new Map<string, number>();
+  for (const msg of localMessages) {
+    if (fetchedIndexById.has(msg.id)) continue;
+    const existingIdx = localOnlyIndexById.get(msg.id);
+    if (existingIdx !== undefined) {
+      localOnly[existingIdx] = msg;
+    } else {
+      localOnlyIndexById.set(msg.id, localOnly.length);
+      localOnly.push(msg);
+    }
+  }
+  return localOnly.length > 0 ? [...dedupedFetched, ...localOnly] : dedupedFetched;
+}
+
+export function appendScopedChatMessage(
+  localMessages: readonly BotChatMessage[] | undefined,
+  message: BotChatMessage,
+): BotChatMessage[] {
+  if (!localMessages || localMessages.length === 0) return [message];
+  const existingIdx = localMessages.findIndex(m => m.id === message.id);
+  if (existingIdx === -1) return [...localMessages, message];
+  const next = localMessages.slice();
+  next[existingIdx] = message;
+  return next;
 }
 
 export function buildExpandToBotsUrl(botId: string | null | undefined, chatId: string | null | undefined): string {

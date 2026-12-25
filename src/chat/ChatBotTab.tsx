@@ -19,7 +19,7 @@ import type {
 import {BotMarkdown} from '../shared/BotMarkdown';
 import {botDesktopClient} from '../shared/bot-desktop-client';
 import {useGlobalBot} from '../shared/GlobalBotContext';
-import {resolveEffectiveScopedModel} from '../shared/global-bot-state';
+import {GLOBAL_BOT_OFFLINE_COPY, resolveEffectiveScopedModel} from '../shared/global-bot-state';
 import {
   ProviderAccountBadge,
   ProviderModelPicker,
@@ -337,8 +337,8 @@ export function ChatBotTab({
 
       {isEffectiveChatMode && !globalBot.desktopOnline && (
         <div className="gbot-offline-bar" role="status">
-          <span>电脑未上线，消息将在上线后处理</span>
-          <strong>等电脑上线</strong>
+          <span>{GLOBAL_BOT_OFFLINE_COPY.banner}</span>
+          <strong>{GLOBAL_BOT_OFFLINE_COPY.badge}</strong>
         </div>
       )}
 
@@ -618,7 +618,7 @@ export function ChatBotTab({
               placeholder={
                 isEffectiveChatMode
                   ? (!globalBot.desktopOnline
-                      ? '电脑未上线：可先写下问题，等电脑上线后处理…'
+                      ? GLOBAL_BOT_OFFLINE_COPY.placeholder
                       : '向 Bot 提问、查客户历史或下达指令…（Enter 发送）')
                   : '可选：补充回复意图，回车生成双语方案…'
               }

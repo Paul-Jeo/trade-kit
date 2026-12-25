@@ -1,12 +1,22 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
 import test from 'node:test';
-import {isValidBotContextScopeKey, normalizeBotContextScopeKey, type BotProfile} from '../bot-types.ts';
+import {
+  isValidBotContextScopeKey,
+  normalizeBotContextScopeKey,
+  type BotChatMessage,
+  type BotProfile,
+} from '../bot-types.ts';
 import type {BotProviderSummary} from '../bot-desktop-bridge.ts';
 import {
+  GLOBAL_BOT_OFFLINE_COPY,
+  appendScopedChatMessage,
   applySessionModelOverrideChange,
   buildExpandToBotsUrl,
   createScopedBotSessionStore,
   deriveRouteBotContext,
+  mergeScopedChatMessages,
   resetScopedStoreIfSessionChanged,
   resolveEffectiveScopedModel,
   setScopedAttachments,
@@ -231,4 +241,67 @@ test('session-level model/thinking overrides preserve preferences across GLM<->G
 
   assert.equal(buildExpandToBotsUrl('bot-1', 'chat-9'), '/bots?bot=bot-1&chat=chat-9');
   assert.equal(buildExpandToBotsUrl('bot-1', null), '/bots?bot=bot-1');
+});
+
+function makeMessage(id: string, role: 'user' | 'assistant', content: string, status: 'done' | 'error' = 'done'): BotChatMessage {
+  return {
+    id,
+    botId: 'bot-1',
+    chatId: 'chat-1',
+    role,
+    content,
+    status,
+    createdAt: '2026-12-25T10:00:00Z',
+  };
+}
+
+test('mergeScopedChatMessages and appendScopedChatMessage preserve locally appended messages and deduplicate by id', () => {
+  const m1 = makeMessage('m1', 'user', '历史提问');
+  const m2 = makeMessage('m2', 'assistant', '历史回复');
+  const m3 = makeMessage('m3', 'user', '刚发出的消息');
+  const m4 = makeMessage('m4', 'assistant', GLOBAL_BOT_OFFLINE_COPY.replyNotice, 'error');
+
+  // Late history fetch returning [m1, m2] must not overwrite locally appended [m3, m4].
+  const mergedAfterSend = mergeScopedChatMessages([m1, m2, m3, m4], [m1, m2]);
+  assert.deepEqual(mergedAfterSend.map(m => m.id), ['m1', 'm2', 'm3', 'm4']);
+
+  // Initial history fetch returning [m1, m2] after a message was sent before history arrived keeps history first, then local message.
+  const mergedInitialRace = mergeScopedChatMessages([m3], [m1, m2]);
+  assert.deepEqual(mergedInitialRace.map(m => m.id), ['m1', 'm2', 'm3']);
+
+  // Duplicate IDs across fetched and local lists collapse cleanly without duplicating entries.
+  const m2Updated = makeMessage('m2', 'assistant', '服务端最新回复');
+  const mergedDedup = mergeScopedChatMessages([m1, m2, m3, m3], [m1, m2Updated]);
+  assert.deepEqual(mergedDedup.map(m => m.id), ['m1', 'm2', 'm3']);
+  assert.equal(mergedDedup[1].content, '服务端最新回复');
+
+  // appendScopedChatMessage appends unseen IDs and replaces existing IDs in place.
+  const appended = appendScopedChatMessage([m1, m2], m3);
+  assert.deepEqual(appended.map(m => m.id), ['m1', 'm2', 'm3']);
+  const replaced = appendScopedChatMessage(appended, m2Updated);
+  assert.deepEqual(replaced.map(m => m.id), ['m1', 'm2', 'm3']);
+  assert.equal(replaced[1].content, '服务端最新回复');
+});
+
+test('offline copy across GlobalBotSidebar, ChatBotTab, and GlobalBotContext avoids false auto-processing promises', () => {
+  const falseAutoPromise = /将在上线后处理|等电脑上线后处理|上线后自动处理|上线后自动回复|自动回放/;
+  const copyValues = Object.values(GLOBAL_BOT_OFFLINE_COPY);
+  for (const text of copyValues) {
+    assert.equal(falseAutoPromise.test(text), false, `Offline copy must not promise auto-processing: ${text}`);
+  }
+  assert.match(GLOBAL_BOT_OFFLINE_COPY.banner, /保存.*桌面端继续处理/);
+  assert.match(GLOBAL_BOT_OFFLINE_COPY.placeholder, /保存.*桌面端继续处理/);
+  assert.match(GLOBAL_BOT_OFFLINE_COPY.replyNotice, /保存.*桌面端继续处理/);
+
+  const sidebarSrc = readFileSync(join(process.cwd(), 'src/app/GlobalBotSidebar.tsx'), 'utf8');
+  const chatBotTabSrc = readFileSync(join(process.cwd(), 'src/chat/ChatBotTab.tsx'), 'utf8');
+  const contextSrc = readFileSync(join(process.cwd(), 'src/shared/GlobalBotContext.tsx'), 'utf8');
+  for (const [name, src] of [
+    ['GlobalBotSidebar.tsx', sidebarSrc],
+    ['ChatBotTab.tsx', chatBotTabSrc],
+    ['GlobalBotContext.tsx', contextSrc],
+  ]) {
+    assert.equal(falseAutoPromise.test(src), false, `${name} must not promise automatic offline processing`);
+    assert.ok(src.includes('GLOBAL_BOT_OFFLINE_COPY'), `${name} should use shared GLOBAL_BOT_OFFLINE_COPY`);
+  }
 });
