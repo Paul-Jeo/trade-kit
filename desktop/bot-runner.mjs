@@ -123,7 +123,8 @@ export async function cleanBotRuns(root) {
   if (active) return runs;
   const remove = path => rm(path, {recursive: true, force: true, maxRetries: 3});
   for (const name of readdirSync(runs)) {
-    if (/^(?:run|chat|suggest|acp)-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(name)) {
+    if (/^(?:run|chat|suggest|acp)-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(name) ||
+        /^codex-work-[a-f0-9]{64}$/.test(name)) {
       await remove(botPath(runs, name));
     }
   }

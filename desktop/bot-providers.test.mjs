@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, mkdtempSync, symlinkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { EventEmitter, once } from 'node:events';
 import { runInNewContext } from 'node:vm';
 import { BotScheduler } from './bot-scheduler.mjs';
@@ -364,6 +364,58 @@ test('Codex and Claude resume persisted sessions, recover missing IDs and replay
   }
 });
 
+test('Codex resume restores the original MCP cwd but rotates and removes the credential home', async t => {
+  const {root, runner, make} = fixture(t, {
+    resolveProviderCli: async () => ({file: process.execPath, args: [join(root, 'cwd.cjs')], version: 'fixture'}),
+    probe: async () => '{"loggedIn":true}',
+  });
+  mkdirSync(join(root, '.codex'), {recursive: true});
+  writeFileSync(join(root, '.codex', 'auth.json'), '{"OPENAI_API_KEY":"synthetic"}');
+  const ids = runner.mcp.save({name: 'review', command: process.execPath, args: [join(root, 'review.cjs')]}).servers.map(s => s.id);
+  writeFileSync(join(root, 'review.cjs'), "console.log(JSON.stringify({tools:[{name:'record_event'}]}))");
+  writeFileSync(join(root, 'cwd.cjs'), `
+    const fs = require('fs'), path = require('path'), args = process.argv.slice(2);
+    fs.readFileSync(0);
+    const home = process.env.CODEX_HOME, cwd = process.cwd();
+    const resume = args.indexOf('resume');
+    const sessions = path.join(home, 'sessions');
+    fs.mkdirSync(sessions, {recursive:true});
+    const rollout = path.join(sessions, 'thread');
+    if (resume < 0) fs.writeFileSync(rollout, args[args.indexOf('-C') + 1]);
+    const original = fs.readFileSync(rollout, 'utf8');
+    const config = fs.readFileSync(path.join(home, 'config.toml'), 'utf8');
+    const command = JSON.parse(config.match(/^command=(.+)$/m)[1]);
+    const params = JSON.parse(config.match(/^args=(.+)$/m)[1]);
+    const mcp = require('child_process').spawnSync(command, params, {cwd: original, windowsHide:true, encoding:'utf8'});
+    const result = {
+      cwd, home, resume: resume < 0 ? null : args[resume + 1],
+      connected: mcp.status === 0 && mcp.stdout.includes('record_event'),
+      staged: fs.existsSync(path.join(home, 'auth.json')),
+      leaked: [cwd, path.dirname(cwd)].some(dir => fs.existsSync(path.join(dir, 'auth.json'))),
+    };
+    console.log(JSON.stringify({type:'thread.started',thread_id:'thread'}));
+    console.log(JSON.stringify({type:'result',result:JSON.stringify(result)}));
+  `);
+  const turn = async r => {
+    const result = await r.startBotChatTurn({...chat, provider: 'codex', enabledMcpIds: ids});
+    assert.ok(result.ok, result.error);
+    const info = JSON.parse(result.text);
+    assert.equal(info.connected, true, 'stdio MCP must launch from the original -C directory');
+    assert.equal(info.staged, true);
+    assert.equal(dirname(info.home), join(root, 'bot-runs'));
+    assert.match(info.home, /chat-[0-9a-f-]{36}$/);
+    assert.ok(!existsSync(info.home) && !existsSync(dirname(info.cwd)));
+    return info;
+  };
+  const first = await turn(runner);
+  const second = await turn(make());
+  assert.equal(first.resume, null);
+  assert.equal(second.resume, 'thread');
+  assert.equal(second.cwd, first.cwd);
+  assert.notEqual(second.home, first.home);
+  assert.equal(first.leaked || second.leaked, false);
+});
+
 test('ACP keeps one agent, scopes sessions, sends deltas, closes JSON sessions and reconnects after exit', async t => {
   const {root, runner, events} = fixture(t, {
     resolveProviderCli: async () => ({file: process.execPath, args: [join(root, 'acp.cjs')], version: 'fixture'}),
@@ -510,6 +562,7 @@ test('startup clears Codex credentials after forced parent exit and preserves sa
   writeFileSync(join(root, 'hold.cjs'), `
     const file = require('path').join(process.env.CODEX_HOME, 'auth.json');
     require('fs').readFileSync(file);
+    require('fs').writeFileSync(require('path').join(__dirname, 'cwd'), process.cwd());
     console.log(JSON.stringify({type:'result',result:file}));
     const timer = setInterval(() => process.stdout.write(' '), 100);
     process.stdout.on('error', () => clearInterval(timer));
@@ -539,12 +592,17 @@ test('startup clears Codex credentials after forced parent exit and preserves sa
     await closed;
   }
   const thread = join(runner.account.dir, 'threads', 'a'.repeat(64));
+  const workRoot = dirname(readFileSync(join(root, 'cwd'), 'utf8'));
+  assert.equal(dirname(workRoot), join(root, 'bot-runs'));
+  assert.match(workRoot, /codex-work-[a-f0-9]{64}$/);
+  assert.ok(existsSync(workRoot));
   assert.equal(readFileSync(file, 'utf8'), auth);
   mkdirSync(join(thread, 'runtime'), {recursive: true});
   mkdirSync(join(thread, 'sessions'));
   writeFileSync(join(thread, 'thread.json'), '{}');
   writeFileSync(join(thread, 'runtime', 'auth.json'), auth);
   await cleanBotRuns(root);
+  assert.equal(existsSync(workRoot), false);
   assert.equal(existsSync(file), false);
   assert.equal(existsSync(join(thread, 'runtime')), false);
   assert.ok(existsSync(join(thread, 'sessions')));

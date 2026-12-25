@@ -962,11 +962,13 @@ export class BotProviders {
     if (metadata) await rm(metadata, {force: true});
     const resume = saved?.key === runtime.key && saved?.provider === provider &&
       (!input.codexThreadId || saved.id === input.codexThreadId) && /^[a-z0-9_-]{1,128}$/i.test(saved.id) ? saved.id : null;
-    // Claude identifies sessions by cwd. Codex credentials must stay under startup cleanup even if cwd falls back to tmpdir.
-    const claudeThread = thread && provider === 'claude';
-    if (claudeThread) await rm(botPath(thread, 'runtime'), {recursive: true, force: true, maxRetries: 3});
+    // Codex resumes stdio MCP from the original cwd, independently of the per-turn credential home.
     const runName = 'chat-' + randomUUID();
-    const workRoot = claudeThread ? botDirectory(thread, 'runtime') : botDirectory(botRunParent(this.runner.root), runName);
+    const claudeThread = thread && provider === 'claude';
+    const workParent = claudeThread ? thread : botRunParent(this.runner.root);
+    const workName = claudeThread ? 'runtime' : thread ? 'codex-work-' + digest(thread) : runName;
+    if (thread) await rm(botPath(workParent, workName), {recursive: true, force: true, maxRetries: 3});
+    const workRoot = botDirectory(workParent, workName);
     const tmp = provider === 'codex' ? botDirectory(botDirectory(this.runner.root, 'bot-runs'), runName) : workRoot;
     let core;
     try {
