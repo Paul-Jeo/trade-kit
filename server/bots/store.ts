@@ -3,10 +3,9 @@ import type { PoolClient } from "pg";
 import { BOT_LOCAL_EXTRACTOR_VERSION, BOT_MAX_BATCH_CANDIDATES, BOT_MAX_CONTEXT_ENVELOPE_UTF8_BYTES, BOT_SCHEMA_VERSION,
   formatBotOriginLabel, type BotCrmIntakeStats, type BotExtractContextResponse, type BotMeResponse, type BotReviewItem,
   type BotReviewResponse, type BotReviewThreadGroup, type BotRunSummary } from "../../src/bot-types.ts";
-import { create as createCustomer, findSameName, update as updateCustomer } from "../../src/customers.ts";
-import { CRM_TAG_CARDINALITY, type CrmTagDimension } from "../../src/crm-domain.ts";
-import { readEntities, saveOpportunity, saveProfile } from "../crm/sidecar.ts";
-import { normalizePhone } from "../../src/chat-types.ts";
+import { update as updateCustomer } from "../../src/customers.ts";
+import { CRM_TAG_CARDINALITY, type CrmFilingRequest, type CrmFilingResponse, type CrmTagDimension } from "../../src/crm-domain.ts";
+import { catalogState, readEntities, saveOpportunity, saveProfile } from "../crm/sidecar.ts";
 import type { Customer, Data } from "../../src/domain.ts";
 import { crmAutomation, syncAutomationCards } from "./workspace-bots.ts";
 import { ApiError } from "../api-error.ts";
@@ -16,6 +15,7 @@ import { validateData } from "../validation.ts";
 import { canReserve, catalog, localSnapshot, persist, quota, type LocalSnapshot } from "../crm/extraction/store.ts";
 import { parseLocalDocuments, parserVersion } from "../crm/extraction/documents.ts";
 import { buildContextDigest, modelInput, normalizeResult } from "../crm/extraction/extractor.ts";
+import { CRM_AUTO_FILING_NOTE, parseCrmFilingRequest, planEmptyFieldFill, runCrmFilingTx } from "../crm/filing-engine.ts";
 import { catchUp, expirePrefills, dayKey, shiftDay, getRun, leased, owned, ownerKey, policy, prove, publicPolicy, runFields, transaction } from "./scheduler.ts";
 import { bad, conflict, disabled, expired, forbidden, guard, missing, type Actor } from "./validation.ts";
 
@@ -72,9 +72,7 @@ const intakeScope = `FROM wa_accounts w JOIN chat_threads t ON t.wa_account_id=w
     AND $3::jsonb @> jsonb_build_array(jsonb_build_object('accountId',w.id,'aclEpoch',w.acl_epoch))
     AND NOT t.is_group AND t.peer_jid NOT LIKE '%@broadcast' AND t.message_count>0`;
 
-const MAX_WORKSPACE_CUSTOMERS = 5000;
-
-const autoNote = "由 CRM 助手从聊天自动建档";
+const autoNote = CRM_AUTO_FILING_NOTE;
 
 // Customer edits never need order revisions, images, template versions or the full product library.
 async function customerData(c: PoolClient, lock: boolean) {
@@ -98,117 +96,57 @@ async function ensureCards(c: PoolClient, a: Actor, customers: Customer[]) {
     ORDER BY id ON CONFLICT DO NOTHING`, [workspaceId, cards]);
 }
 
-function phoneKeys(raw: unknown): string[] {
-  if (typeof raw !== "string" || !/^[+\d\s().-]+$/.test(raw)) return [];
-  const normalized = normalizePhone(raw);
-  if (!normalized) return [];
-  const keys = [normalized];
-  if (normalized.startsWith("86") && normalized.length === 13) keys.push(normalized.slice(2));
-  return keys;
-}
-
-export async function syncUnboundDirectThreadsToCrm(c: PoolClient, a: Actor, p: Policy): Promise<BotCrmIntakeStats> {
-  const key = [...ownerKey(a), JSON.stringify(p.approvedAccounts)];
-  await c.query(`SELECT w.id FROM wa_accounts w WHERE w.workspace_id=$1 AND w.member_id=$2 AND w.status='active'
-    AND $3::jsonb @> jsonb_build_array(jsonb_build_object('accountId',w.id,'aclEpoch',w.acl_epoch))
-    ORDER BY w.id FOR SHARE`, key);
-  const threads = await c.query(`SELECT t.id,t.peer_name,t.peer_phone,t.customer_id,t.dirty_since,
-    (w.wa_jid NOT LIKE 'zalo:%' AND w.wa_jid NOT LIKE 'meta:%') is_whatsapp,
-    (SELECT coalesce((j.manifest->>'autoApplied')::boolean,false) FROM crm_extraction_watermarks m
-      JOIN crm_extraction_jobs j ON j.workspace_id=m.workspace_id AND j.id=m.last_job_id
-      WHERE m.workspace_id=t.workspace_id AND m.wa_account_id=w.id AND m.thread_id=t.id
-        AND m.extractor_version=$4 AND m.customer_id=t.customer_id
-      ORDER BY m.updated_at DESC LIMIT 1) auto_applied,
-    (EXISTS(SELECT 1 FROM chat_messages cm WHERE cm.workspace_id=t.workspace_id AND cm.thread_id=t.id AND btrim(cm.body_text)<>'')
-      OR ($5::boolean AND EXISTS(SELECT 1 FROM chat_messages cm JOIN chat_media md ON md.message_id=cm.id AND md.workspace_id=cm.workspace_id
-        WHERE cm.workspace_id=t.workspace_id AND cm.thread_id=t.id AND md.status='uploaded'))) has_extractable
-    ${intakeScope} ORDER BY t.id FOR UPDATE OF t`, [...key, BOT_LOCAL_EXTRACTOR_VERSION, p.attachmentMode === "authorized"]);
-  const stats = { totalThreads: threads.rows.length, matchedCustomers: 0, createdCustomers: 0 };
-  if (!stats.totalThreads) return stats;
-  const data = await customerData(c, true);
-  const customers: (Customer & { whatsapp?: string })[] = [...(data.customers ?? [])];
-  const active = new Map<string, Customer>();
-  const cards = new Set<string>();
-  const byPhone = new Map<string, string>();
-  const registerPhone = (value: unknown, customerId: string) => {
-    for (const phone of phoneKeys(value)) {
-      if (!byPhone.has(phone)) byPhone.set(phone, customerId);
-    }
+function statsFromFiling(filing: CrmFilingResponse): BotCrmIntakeStats {
+  return {
+    totalThreads: filing.summary.totalThreads,
+    matchedCustomers: filing.results.filter(r => !r.deduplicated && r.status === "linked").length,
+    createdCustomers: filing.results.filter(r => !r.deduplicated && r.status === "created").length,
   };
-  for (const customer of customers) {
-    if (customer.disabled) continue;
-    active.set(customer.id, customer);
-    for (const value of [customer.contact, customer.phone, customer.whatsapp, customer.crm?.whatsapp]) {
-      registerPhone(value, customer.id);
-    }
-  }
-  const bindings: { id: string; customer: string }[] = [];
-  const dirty: string[] = [];
-  for (const t of threads.rows) {
-    if (t.customer_id !== null) {
-      const customer = active.get(t.customer_id);
-      if (!customer) continue;
-      const automatic = customer.note === autoNote;
-      if (automatic) cards.add(customer.id);
-      if (!t.dirty_since && t.has_extractable && (t.auto_applied == null || automatic && !t.auto_applied)) dirty.push(t.id);
-      continue;
-    }
-    const keys = t.is_whatsapp ? phoneKeys(t.peer_phone) : [];
-    let id = keys.map(k => byPhone.get(k)).find((matched): matched is string => Boolean(matched));
-    if (id) {
-      stats.matchedCustomers++;
-      bindings.push({ id: t.id, customer: id });
-      continue;
-    }
-    const rawName = String(t.peer_name ?? "").trim();
-    const candidateName = (rawName || (t.is_whatsapp ? String(t.peer_phone ?? "").trim() : "")).slice(0, 120);
-    const sameName = candidateName ? findSameName(customers, candidateName) : undefined;
-    if (sameName) {
-      if (!sameName.disabled) {
-        stats.matchedCustomers++;
-        bindings.push({ id: t.id, customer: sameName.id });
-      }
-      continue;
-    }
-    // WhatsApp requires a normalized phone key (avoids nameless @lid duplicates);
-    // Meta/Zalo require a real customer display name (not raw platform JID) and extractable content.
-    const canCreate = t.is_whatsapp
-      ? keys.length > 0 && Boolean(candidateName)
-      : Boolean(rawName) && !/^(?:meta|zalo):/i.test(rawName) && Boolean(t.has_extractable);
-    if (!canCreate || customers.length >= MAX_WORKSPACE_CUSTOMERS) continue;
-    const rawPhone = t.is_whatsapp ? String(t.peer_phone ?? "").trim().slice(0, 80) : "";
-    const customer = createCustomer({ name: candidateName,
-      address: "", contact: "", phone: rawPhone, registration: "", email: "", note: autoNote });
-    id = customer.id;
-    customers.push(customer);
-    active.set(id, customer);
-    registerPhone(rawPhone, id);
-    stats.createdCustomers++;
-    bindings.push({ id: t.id, customer: id });
-  }
-  if (stats.createdCustomers) {
-    const validated = validateData({ ...data, customers });
-    await c.query("UPDATE workspace_state SET revision=revision+1,data=data||$2::jsonb WHERE workspace_id=$1",
-      [workspaceId, { customers: validated.customers }]);
-  }
-  for (const binding of bindings) cards.add(binding.customer);
-  // Leave legacy projections visible until migration has materialized their fields.
-  await ensureCards(c, a, customers.filter(customer => cards.has(customer.id) && !customer.crm));
-  if (bindings.length) {
-    // The existing crm_thread_binding_changed trigger advances both epochs and resets retry_at.
-    await c.query(`UPDATE chat_threads t SET customer_id=b.customer,dirty_since=coalesce(t.dirty_since,now()),updated_at=now()
-      FROM jsonb_to_recordset($2) AS b(id uuid,customer text) WHERE t.workspace_id=$1 AND t.id=b.id AND t.customer_id IS NULL`,
-      [workspaceId, JSON.stringify(bindings)]);
-  }
-  if (dirty.length) await c.query("UPDATE chat_threads SET dirty_since=now() WHERE workspace_id=$1 AND id=ANY($2::uuid[])",
-    [workspaceId, dirty]);
-  return stats;
 }
 
-async function scan(c: PoolClient, a: Actor, p: Policy, sync: boolean, threadId?: string) {
-  if (sync) return syncUnboundDirectThreadsToCrm(c, a, p);
-  const count = await c.query(`SELECT count(*)::int n ${intakeScope} AND ($4::uuid IS NULL OR t.id=$4)`,
-    [...ownerKey(a), JSON.stringify(p.approvedAccounts), threadId]);
+export async function syncUnboundDirectThreadsToCrm(
+  c: PoolClient,
+  a: Actor,
+  p: Policy,
+  filingScope?: Partial<CrmFilingRequest>,
+): Promise<BotCrmIntakeStats & { filing: CrmFilingResponse }> {
+  const memberName = (await c.query<{ name: string }>("SELECT name FROM members WHERE workspace_id=$1 AND id=$2", ownerKey(a))).rows[0]?.name ?? a.user.name;
+  const request: CrmFilingRequest = filingScope?.scopeMode
+    ? parseCrmFilingRequest(filingScope)
+    : filingScope?.threadIds !== undefined
+      ? parseCrmFilingRequest({ scopeMode: "selected_threads", threadIds: filingScope.threadIds })
+      : filingScope?.threadId !== undefined
+        ? parseCrmFilingRequest({ scopeMode: "single_thread", threadId: filingScope.threadId })
+        : parseCrmFilingRequest({ scopeMode: "authorized_accounts", ...(filingScope?.accountIds !== undefined ? { accountIds: filingScope.accountIds } : {}) });
+  const filing = await runCrmFilingTx(
+    c,
+    {
+      memberId: a.owner,
+      memberName,
+      role: a.user.role,
+      approvedAccounts: p.approvedAccounts,
+      attachmentMode: p.attachmentMode,
+      allowAdminAllAccounts: false,
+    },
+    request,
+  );
+  return { ...statsFromFiling(filing), filing };
+}
+
+async function scan(
+  c: PoolClient,
+  a: Actor,
+  p: Policy,
+  sync: boolean,
+  filingScope?: Partial<CrmFilingRequest>,
+): Promise<BotCrmIntakeStats & { filing?: CrmFilingResponse }> {
+  if (sync) return syncUnboundDirectThreadsToCrm(c, a, p, filingScope);
+  const threadId = filingScope?.threadId;
+  const threadIds = filingScope?.threadIds;
+  const count = await c.query(`SELECT count(*)::int n ${intakeScope}
+    AND ($4::uuid IS NULL OR t.id=$4)
+    AND ($5::uuid[] IS NULL OR t.id=ANY($5::uuid[]))`,
+    [...ownerKey(a), JSON.stringify(p.approvedAccounts), threadId ?? null, threadIds ?? null]);
   return { totalThreads: count.rows[0].n, createdCustomers: 0, matchedCustomers: 0 };
 }
 
@@ -230,7 +168,12 @@ export async function onClaim(c: PoolClient, a: Actor, scheduledId: string | und
       const automation = (await c.query(`SELECT p.settings_json FROM bot_automations b JOIN bot_profiles p ON p.id=b.bot_id
         WHERE b.workspace_id=$1 AND b.owner_member_id=$2 AND b.id=$3`, [...ownerKey(a), row.automation_id])).rows[0];
       const autoSyncUnbound = autoSync && !!automation && automation.settings_json.autoSyncUnbound !== false;
-      const stats = await scan(c, a, await policy(c, a, false), autoSyncUnbound);
+      const scanned = await scan(c, a, await policy(c, a, false), autoSyncUnbound, { scopeMode: "authorized_accounts" });
+      const stats: BotCrmIntakeStats = {
+        totalThreads: scanned.totalThreads,
+        matchedCustomers: scanned.matchedCustomers,
+        createdCustomers: scanned.createdCustomers,
+      };
       await leased(c, a, scheduledId);
       if (!(await c.query(`UPDATE bot_runs SET intake_stats=$4 WHERE ${owned} AND id=$3 AND intake_stats IS NULL`,
         [...key, { ...stats, autoSyncUnbound }])).rowCount) conflict();
@@ -242,36 +185,73 @@ export async function onClaim(c: PoolClient, a: Actor, scheduledId: string | und
 }
 
 export async function createRun(c: PoolClient, a: Actor, operationId: string, threadId?: string, companyId?: string,
-  autoSyncUnbound = false, automationId?: string) {
+  autoSyncUnbound = false, automationId?: string,
+  scopeOptions?: { scopeMode?: unknown; threadIds?: unknown; accountIds?: unknown }) {
   const kind = companyId ? "order_prefill" : "crm_daily";
-  const prechecked = threadId && !autoSyncUnbound ? await localSnapshot(c, a.owner, threadId) : undefined;
+  const hasExplicitScope = Boolean(scopeOptions);
+  const parsedScope = !companyId && hasExplicitScope
+    ? parseCrmFilingRequest({
+        scopeMode: scopeOptions?.scopeMode ?? (scopeOptions?.threadIds !== undefined ? "selected_threads" : threadId !== undefined ? "single_thread" : "authorized_accounts"),
+        ...(threadId !== undefined ? { threadId } : {}),
+        ...(scopeOptions?.threadIds !== undefined ? { threadIds: scopeOptions.threadIds } : {}),
+        ...(scopeOptions?.accountIds !== undefined ? { accountIds: scopeOptions.accountIds } : {}),
+      })
+    : !companyId
+      ? parseCrmFilingRequest(
+          threadId !== undefined
+            ? { scopeMode: "single_thread", threadId }
+            : { scopeMode: "authorized_accounts" },
+        )
+      : undefined;
+  const effectiveThreadId = parsedScope?.threadId ?? threadId;
+  const effectiveThreadIds = parsedScope?.threadIds;
+  const prechecked = effectiveThreadId && !autoSyncUnbound && !hasExplicitScope ? await localSnapshot(c, a.owner, effectiveThreadId) : undefined;
   if (companyId && prechecked) await prefillCurrency(c, companyId, prechecked.customerId);
-  const p = await policy(c, a, !autoSyncUnbound);
-  if (autoSyncUnbound) await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+  const p = await policy(c, a, !autoSyncUnbound && !hasExplicitScope);
+  if (autoSyncUnbound || hasExplicitScope) await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
     [JSON.stringify(["bot", ...ownerKey(a), operationId])]);
   if (!p.approvedAccounts.length || prechecked && !authorized(p, prechecked)) forbidden();
   if (a.device) prove(p, a);
   const slot = "manual/" + operationId;
-  const requestHash = hash({ threadId, kind, companyId, ...(autoSyncUnbound ? { autoSyncUnbound } : {}), ...(automationId ? { automationId } : {}) });
+  const requestHash = hash({
+    threadId: effectiveThreadId,
+    kind,
+    companyId,
+    ...(autoSyncUnbound ? { autoSyncUnbound } : {}),
+    ...(automationId ? { automationId } : {}),
+    ...(hasExplicitScope && parsedScope ? { scopeMode: parsedScope.scopeMode, threadIds: parsedScope.threadIds, accountIds: parsedScope.accountIds } : {}),
+  });
   const old = (await c.query(`SELECT id,request_hash,intake_stats-'autoSyncUnbound' AS intake_stats FROM bot_runs WHERE ${owned} AND slot_key=$3`, [...ownerKey(a), slot])).rows[0];
   if (old && old.request_hash !== requestHash) conflict();
-  const stats = !old && !companyId ? await scan(c, a, p, autoSyncUnbound, threadId) : old?.intake_stats;
-  if (threadId && autoSyncUnbound && !authorized(p, await localSnapshot(c, a.owner, threadId))) forbidden();
-  if (autoSyncUnbound && (await policy(c, a)).version !== p.version) conflict();
+  const shouldSyncFiling = !old && !companyId && (autoSyncUnbound || hasExplicitScope);
+  const scanned = !old && !companyId
+    ? await scan(c, a, p, shouldSyncFiling, parsedScope)
+    : undefined;
+  const stats: BotCrmIntakeStats | undefined = scanned
+    ? { totalThreads: scanned.totalThreads, matchedCustomers: scanned.matchedCustomers, createdCustomers: scanned.createdCustomers }
+    : old?.intake_stats;
+  const filing = scanned?.filing;
+  if (effectiveThreadId && autoSyncUnbound && !hasExplicitScope && !authorized(p, await localSnapshot(c, a.owner, effectiveThreadId))) forbidden();
+  if ((autoSyncUnbound || hasExplicitScope) && (await policy(c, a)).version !== p.version) conflict();
   await expirePrefills(c, a);
   const automation = !companyId && !old ? await crmAutomation(c, a, automationId) : undefined;
   const intake = autoSyncUnbound ? { intakeStats: stats } : {};
+  const scopeMeta = hasExplicitScope && filing
+    ? { authorizedAccounts: filing.authorizedAccounts, coverageScope: filing.coverageScope, filingResults: filing.results }
+    : {};
   if (old) return { run: await getRun(c, a, old.id), deduplicated: true, ...intake };
   const id = randomUUID();
   if (companyId) await c.query(`INSERT INTO bot_policies(workspace_id,owner_member_id,kind)
     VALUES($1,$2,'order_prefill') ON CONFLICT DO NOTHING`, ownerKey(a));
   await c.query(`INSERT INTO bot_runs(workspace_id,owner_member_id,id,kind,trigger,slot_key,policy_version,
     scheduled_at,state,target_thread_id,operation_id,request_hash,prefill_company_id,prefill_customer_id,prefill_reserved_quote_id,
-    automation_id,intake_stats)
-    VALUES($1,$2,$3,$9,'manual',$4,$5,clock_timestamp(),'waiting_device',$6,$7,$8,$10,$11,$12,$13,$14)`,
-    [...ownerKey(a), id, slot, p.version, threadId, operationId, requestHash, kind, companyId,
-      companyId && prechecked ? prechecked.customerId : null, companyId ? randomUUID() : null, automation?.id, stats && { ...stats, autoSyncUnbound }]);
-  return { run: await getRun(c, a, id), deduplicated: false, ...intake };
+    automation_id,intake_stats,scope_mode,target_thread_ids)
+    VALUES($1,$2,$3,$9,'manual',$4,$5,clock_timestamp(),'waiting_device',$6,$7,$8,$10,$11,$12,$13,$14,$15,$16)`,
+    [...ownerKey(a), id, slot, p.version, effectiveThreadId ?? null, operationId, requestHash, kind, companyId,
+      companyId && prechecked ? prechecked.customerId : null, companyId ? randomUUID() : null, automation?.id,
+      stats && { ...stats, autoSyncUnbound }, parsedScope?.scopeMode ?? null,
+      effectiveThreadIds ? JSON.stringify(effectiveThreadIds) : null]);
+  return { run: await getRun(c, a, id), deduplicated: false, ...intake, ...scopeMeta };
 }
 
 async function business(c: PoolClient, a: Actor, threadId: string, allowUnavailable = false, committing = false) {
@@ -364,7 +344,11 @@ async function candidates(c: PoolClient, a: Actor, id: string) {
       LATERAL jsonb_array_elements(ws.data->'customers') cust
       WHERE ws.workspace_id=r.workspace_id AND cust->>'id'=t.customer_id AND cust->>'disabled' IS DISTINCT FROM 'true'
     )
-    AND (r.target_thread_id=t.id OR (r.target_thread_id IS NULL AND t.dirty_since IS NOT NULL AND t.dirty_since<=r.cutoff_at
+    AND (r.target_thread_id=t.id
+      OR (r.target_thread_ids IS NOT NULL AND t.id=ANY(ARRAY(SELECT jsonb_array_elements_text(r.target_thread_ids)::uuid))
+        AND NOT EXISTS (SELECT 1 FROM crm_extraction_jobs j WHERE j.workspace_id=$1 AND j.owner_member_id=$2
+          AND j.run_id=r.id AND j.thread_id=t.id AND j.status IN ('completed','skipped_up_to_date')))
+      OR (r.target_thread_id IS NULL AND r.target_thread_ids IS NULL AND t.dirty_since IS NOT NULL AND t.dirty_since<=r.cutoff_at
       AND (t.retry_at IS NULL OR t.retry_at<=clock_timestamp())
       AND NOT EXISTS (SELECT 1 FROM crm_extraction_jobs j WHERE j.workspace_id=$1 AND j.owner_member_id=$2
         AND j.thread_id=t.id AND j.status='failed' AND j.reason='unknown_execution' AND j.source_rev=t.source_rev
@@ -700,52 +684,47 @@ async function applyInitialCrm(c: PoolClient, a: Actor, customer: Customer, jobI
   await ensureCards(c, a, [customer]);
   const { profiles: [profile], opportunities } = await readEntities(c, new Set([customerId]));
   const primary = opportunities.find(o => o.isPrimary);
-  const edited = customer.crm?.localCrmEdited || (await c.query(`SELECT 1 FROM crm_events
+  const edited = Boolean(customer.crm?.localCrmEdited) || Boolean((await c.query(`SELECT 1 FROM crm_events
     WHERE workspace_id=$1 AND customer_id=$2 AND actor IS NOT NULL AND kind IN ('followup','stage_change','tier_change')
-    LIMIT 1`, [workspaceId, customerId])).rowCount;
+    LIMIT 1`, [workspaceId, customerId])).rowCount);
   const accepted = await acceptInitialTags(c, a, jobId, s);
-  let changed = accepted > 0;
-  for (const key of ["cityPort", "needs", "cycle", "nextAction", "nextFollowup"] as const) {
-    if (!profile[key]?.trim() && profileHints[key]) {
-      profile[key] = profileHints[key];
-      changed = true;
-    }
-  }
-  if (!profile.tier && tierHint && !edited) {
-    profile.tier = tierHint;
-    changed = true;
-  }
-  if (!profile.latestSummary?.trim() && followupDraft) {
-    profile.latestSummary = followupDraft.summary;
-    changed = true;
-  }
-  if (changed) await saveProfile(c, { ...profile, version: profile.version + 1 });
+  const data = await customerData(c, false);
+  const customers = data.customers ?? [];
+  const { catalog: tagCatalog } = await catalogState(c, " FOR SHARE");
+  const plan = planEmptyFieldFill({
+    customer,
+    profile,
+    primaryOpp: primary,
+    confirmedTagLinks: [],
+    catalog: tagCatalog,
+    humanEdited: edited,
+    hints: { profileHints, tierHint, customerNameHint, stageHint, followupDraft },
+    allCustomers: customers,
+  });
 
-  let name = customer.name;
-  if (!edited && customer.version === 1 && customerNameHint && phoneKeys(name).length) {
-    // jobState locked workspace_state before the CRM rows, so validate against the current master list.
-    const data = await customerData(c, false);
-    const customers = data.customers ?? [];
-    if (!findSameName(customers, customerNameHint)) {
-      name = customerNameHint;
-      const validated = validateData({ ...data, customers: customers.map(item => item.id === customerId ?
-        updateCustomer(item, { name }) : item) });
-      await c.query("UPDATE workspace_state SET revision=revision+1,data=data||$2::jsonb WHERE workspace_id=$1",
-        [workspaceId, { customers: validated.customers }]);
-    }
+  if (accepted > 0 || Object.keys(plan.profilePatch).length > 0) {
+    await saveProfile(c, { ...profile, ...plan.profilePatch, version: profile.version + 1 });
   }
-  if (primary && !edited && primary.status === "open" && primary.version <= 1) {
-    const stage = stageHint && stageHint > primary.stage ? stageHint : primary.stage;
-    const title = primary.title === customer.name ? name : primary.title;
-    if (stage !== primary.stage || title !== primary.title) {
-      await saveOpportunity(c, { ...primary, stage, title, version: primary.version + 1 });
-    }
+
+  if (plan.nextCustomerName) {
+    const validated = validateData({ ...data, customers: customers.map(item => item.id === customerId ?
+      updateCustomer(item, { name: plan.nextCustomerName! }) : item) });
+    await c.query("UPDATE workspace_state SET revision=revision+1,data=data||$2::jsonb WHERE workspace_id=$1",
+      [workspaceId, { customers: validated.customers }]);
+  }
+  if (primary && (plan.nextStage || plan.nextOpportunityTitle)) {
+    await saveOpportunity(c, {
+      ...primary,
+      stage: plan.nextStage ?? primary.stage,
+      title: plan.nextOpportunityTitle ?? primary.title,
+      version: primary.version + 1,
+    });
   }
   // The shared timeline contains the summary only. Source references stay in the account-scoped job.
-  if (followupDraft) await c.query(`INSERT INTO crm_events(workspace_id,id,customer_id,kind,actor,occurred_at,
+  if (plan.summaryEvent) await c.query(`INSERT INTO crm_events(workspace_id,id,customer_id,kind,actor,occurred_at,
     op_id,visibility,summary,detail) VALUES ($1,$2,$3,'chat_summary','CRM 助手',now(),$4,'workspace_shared',$5,$6)
     ON CONFLICT DO NOTHING`, [workspaceId, "bot-summary:" + customerId + ":" + evidenceVersion, customerId, jobId,
-    followupDraft.summary, followupDraft.detail]);
+    plan.summaryEvent.summary, plan.summaryEvent.detail]);
   return accepted;
 }
 

@@ -326,6 +326,58 @@ test("CRM sidecar with isolated PostgreSQL and HTTP sessions", async t => {
       assert.equal((await counts()).profiles, 4);
       assert.equal((await snapshot()).versions.profiles.new, 2);
     });
+
+    await t.test("unified /api/crm/filing enforces single-thread scope isolation, rejects invalid scopes and deduplicates concurrent triggers", async () => {
+      const accMember = randomUUID();
+      const accAdmin = randomUUID();
+      await store.pool.query(
+        `INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,label,status)
+         VALUES($1,$2,$3,'8613800001001@s.whatsapp.net','成员账号','active'),
+               ($4,$2,$5,'8613800001002@s.whatsapp.net','管理员账号','active')`,
+        [accMember, workspaceId, memberId, accAdmin, adminId],
+      );
+      const tidA = randomUUID(), tidB = randomUUID(), tidGroup = randomUUID(), tidOther = randomUUID();
+      await store.pool.query(
+        `INSERT INTO chat_threads(id,workspace_id,wa_account_id,peer_jid,peer_phone,peer_name,is_group,message_count)
+         VALUES($1,$2,$3,'84901000001@s.whatsapp.net','+84 901 000 001','Scope Thread A',false,1),
+               ($4,$2,$3,'84901000002@s.whatsapp.net','+84 901 000 002','Scope Thread B',false,1),
+               ($5,$2,$3,'1203630001@g.us','','询价群',true,1),
+               ($6,$2,$7,'84901000003@s.whatsapp.net','+84 901 000 003','Admin Private',false,1)`,
+        [tidA, workspaceId, accMember, tidB, tidGroup, tidOther, accAdmin],
+      );
+      for (const [tid, acc, text] of [
+        [tidA, accMember, "Need 200pcs inverter FOB Shenzhen"],
+        [tidB, accMember, "Need 500pcs battery"],
+        [tidGroup, accMember, "group hello"],
+        [tidOther, accAdmin, "admin thread"],
+      ] as const) {
+        await store.pool.query(
+          `INSERT INTO chat_messages(id,workspace_id,thread_id,wa_account_id,external_msg_id,direction,body_text,sent_at)
+           VALUES($1,$2,$3,$4,$5,'in',$6,now())`,
+          [randomUUID(), workspaceId, tid, acc, "ext-" + tid, text],
+        );
+      }
+
+      // Reject empty selection, group chat, missing thread, and cross-member thread with 0 mutations
+      await expect(400, "/crm/filing", member, { scopeMode: "selected_threads", threadIds: [] });
+      await expect(400, "/crm/filing", member, { scopeMode: "single_thread", threadId: tidGroup });
+      await expect(404, "/crm/filing", member, { scopeMode: "single_thread", threadId: randomUUID() });
+      await expect(403, "/crm/filing", member, { scopeMode: "single_thread", threadId: tidOther });
+
+      // Concurrent event_auto + single_thread on thread A -> strictly 1 customer created, thread B 0 touched
+      const [r1, r2] = await Promise.all([
+        expect(200, "/crm/filing", member, { scopeMode: "event_auto", threadId: tidA, opId: "op-ev-a" }),
+        expect(200, "/crm/filing", member, { scopeMode: "single_thread", threadId: tidA, opId: "op-sg-a" }),
+      ]);
+      assert.equal(r1.results[0].customerId, r2.results[0].customerId);
+      assert.equal([r1.results[0].deduplicated, r2.results[0].deduplicated].filter(Boolean).length, 1);
+      const threadRows = new Map((await store.pool.query(
+        "SELECT id,customer_id FROM chat_threads WHERE workspace_id=$1 AND id=ANY($2::uuid[])",
+        [workspaceId, [tidA, tidB]],
+      )).rows.map(r => [r.id, r.customer_id]));
+      assert.ok(threadRows.get(tidA));
+      assert.equal(threadRows.get(tidB), null);
+    });
   } finally {
     await app.close();
   }

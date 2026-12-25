@@ -935,6 +935,31 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       await call("/state", privileged, { baseRevision: afterCap.revision + 1, data: stCap.data }, 200, "PUT");
       await db.query("UPDATE chat_threads SET dirty_since=NULL WHERE wa_account_id IN ($1,$2)", [aid, zaloId]);
       await finish(lease(await claim(E), E), 0);
+
+      // M1 scope isolation: single_thread with autoSyncUnbound never touches sibling thread B, and empty selected_threads is rejected.
+      await sync(user, { waAccountId: aid, messages: [
+        { peerJid: "iso-a", dir: "in", externalMsgId: "m-iso-a", bodyText: "Need solar quote", sentAt: "2026-01-01T00:00:00Z" },
+        { peerJid: "iso-b", dir: "in", externalMsgId: "m-iso-b", bodyText: "Need battery quote", sentAt: "2026-01-01T00:00:00Z" },
+      ] });
+      await db.query(`UPDATE chat_threads SET
+        peer_phone=CASE peer_jid WHEN 'iso-a' THEN '+84 911000111' ELSE '+84 911000222' END,
+        peer_name=CASE peer_jid WHEN 'iso-a' THEN 'Iso Buyer A' ELSE 'Iso Buyer B' END,
+        dirty_since=NULL WHERE wa_account_id=$1 AND peer_jid IN ('iso-a','iso-b')`, [aid]);
+      const isoRows = new Map((await db.query("SELECT peer_jid,id FROM chat_threads WHERE wa_account_id=$1 AND peer_jid IN ('iso-a','iso-b')",
+        [aid])).rows.map(r => [r.peer_jid, r.id]));
+      await call("/bots/runs", E, { ...manual(), scopeMode: "selected_threads", threadIds: [], autoSyncUnbound: true }, 400);
+      const isoRun = (await call("/bots/runs", E, {
+        ...manual(isoRows.get("iso-a")), scopeMode: "single_thread", autoSyncUnbound: true,
+      })).data;
+      assert.equal(isoRun.intakeStats.totalThreads, 1);
+      assert.equal(isoRun.intakeStats.createdCustomers, 1);
+      assert.deepEqual(isoRun.coverageScope.threadIds, [isoRows.get("iso-a")]);
+      const isoAfter = new Map((await db.query("SELECT peer_jid,customer_id FROM chat_threads WHERE wa_account_id=$1 AND peer_jid IN ('iso-a','iso-b')",
+        [aid])).rows.map(r => [r.peer_jid, r.customer_id]));
+      assert.ok(isoAfter.get("iso-a"));
+      assert.equal(isoAfter.get("iso-b"), null);
+      await call("/bots/runs/" + isoRun.run.id + "/cancel", web, {});
+      await db.query("UPDATE chat_threads SET dirty_since=NULL WHERE wa_account_id IN ($1,$2)", [aid, zaloId]);
       await call("/bots/devices/" + E["X-Bot-Device-Id"], web, {}, 200, "DELETE");
     });
 

@@ -291,3 +291,120 @@ export type CrmSnapshotSummary = {
   byStage: Record<CrmOpportunityStage, number>;
   byTagId: Record<string, number>;
 };
+
+export const CRM_FILING_SCOPE_MODES = [
+  'event_auto',
+  'single_thread',
+  'selected_threads',
+  'authorized_accounts',
+] as const;
+export type CrmFilingScopeMode = (typeof CRM_FILING_SCOPE_MODES)[number];
+
+export const CRM_FILING_OUTCOME_STATUSES = [
+  'linked',
+  'created',
+  'enriched',
+  'unchanged',
+  'needs_review',
+] as const;
+export type CrmFilingOutcomeStatus = (typeof CRM_FILING_OUTCOME_STATUSES)[number];
+
+export const CRM_FILING_STATUS_LABELS: Record<CrmFilingOutcomeStatus, string> = {
+  linked: '已关联',
+  created: '新建',
+  enriched: '补充字段',
+  unchanged: '未变更',
+  needs_review: '需核对',
+};
+
+export type CrmFilingEvidenceRef =
+  | ({kind: 'message'; messageId: string} & ThreadRef)
+  | ({kind: 'attachment'; mediaId: string; messageId?: string} & ThreadRef);
+
+export type CrmFilingEvidenceExcerpt = {
+  quote: string;
+  location: string;
+  field?: string;
+};
+
+export type CrmFilingConflictCandidate = {
+  id: string;
+  name: string;
+  phone: string;
+  contact: string;
+  matchReason: 'phone' | 'name' | 'phone_and_name';
+};
+
+export type CrmAuthorizedAccountScope = {
+  accountId: string;
+  platform: ChatPlatform;
+  label: string;
+  displayPhone: string;
+  aclEpoch: number;
+};
+
+export type CrmFilingCoverageScope = {
+  scopeMode: CrmFilingScopeMode;
+  accountCount: number;
+  threadCount: number;
+  threadIds: string[];
+};
+
+export type CrmFilingItemResult = {
+  threadId: string;
+  accountId: string;
+  platform: ChatPlatform;
+  customerId: string | null;
+  customerName: string | null;
+  status: CrmFilingOutcomeStatus;
+  statusLabel: string;
+  updatedFields: string[];
+  addedTagIds: string[];
+  protectedFields: string[];
+  conflictCandidates: CrmFilingConflictCandidate[];
+  evidenceRefs: CrmFilingEvidenceRef[];
+  evidenceExcerpts: CrmFilingEvidenceExcerpt[];
+  deduplicated: boolean;
+  reason?: string;
+};
+
+export type CrmFilingResponse = {
+  scopeMode: CrmFilingScopeMode;
+  authorizedAccounts: CrmAuthorizedAccountScope[];
+  coverageScope: CrmFilingCoverageScope;
+  deduplicated: boolean;
+  summary: {
+    totalThreads: number;
+    linked: number;
+    created: number;
+    enriched: number;
+    unchanged: number;
+    needsReview: number;
+  };
+  results: CrmFilingItemResult[];
+};
+
+export type CrmFilingHintsInput = {
+  profileHints?: Partial<Pick<CrmProfile, 'needs' | 'cityPort' | 'cycle' | 'nextAction' | 'nextFollowup'>>;
+  tierHint?: CrmActiveTier | null;
+  customerNameHint?: string | null;
+  stageHint?: CrmOpportunityStage | null;
+  followupDraft?: {
+    summary: string;
+    detail: string;
+    evidenceRefs?: CrmFilingEvidenceRef[];
+    evidenceExcerpts?: CrmFilingEvidenceExcerpt[];
+  } | null;
+  tagIds?: string[];
+  evidenceRefs?: CrmFilingEvidenceRef[];
+  evidenceExcerpts?: CrmFilingEvidenceExcerpt[];
+};
+
+export type CrmFilingRequest = {
+  scopeMode: CrmFilingScopeMode;
+  threadId?: string;
+  threadIds?: string[];
+  accountIds?: string[];
+  opId?: string;
+  hintsByThread?: Record<string, CrmFilingHintsInput>;
+};

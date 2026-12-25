@@ -1,0 +1,161 @@
+/* 紧凑单行建档语义状态带（32–36px，1px 底线，零嵌套卡片，仅既有 Token） */
+.chat-filing-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--sep);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.35;
+  min-width: 0;
+}
+
+.chat-rp-profile > .chat-filing-bar {
+  margin: -14px -16px 0;
+  padding: 4px 16px;
+}
+
+.chat-filing-bar.is-processing {
+  background: var(--brand-soft);
+}
+
+.chat-filing-bar.is-filed {
+  background: var(--ok-soft);
+}
+
+.chat-filing-bar.is-conflict {
+  background: var(--warn-soft);
+}
+
+.chat-filing-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.chat-filing-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.chat-filing-bar.is-processing .chat-filing-icon {
+  color: var(--brand);
+}
+
+.chat-filing-bar.is-filed .chat-filing-icon {
+  color: var(--ok);
+}
+
+.chat-filing-bar.is-conflict .chat-filing-icon {
+  color: var(--warn);
+}
+
+.chat-filing-spin {
+  animation: chat-filing-rotate 1s linear infinite;
+}
+
+@keyframes chat-filing-rotate {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.chat-filing-label {
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-filing-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.chat-filing-act {
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background var(--t-quick) var(--e-in), color var(--t-quick) var(--e-in);
+}
+
+.chat-filing-act:hover:not(:disabled) {
+  background: var(--fill);
+  color: var(--ink);
+}
+
+.chat-filing-act.is-primary {
+  color: var(--brand);
+}
+
+.chat-filing-act.is-warn {
+  color: var(--warn);
+}
+
+.chat-filing-act:disabled {
+  opacity: .55;
+}
+
+.chat-filing-error {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--sep);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.chat-filing-evidence-meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.chat-filing-evidence-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chat-filing-evidence-item {
+  padding: 8px 10px;
+  border: 1px solid var(--sep);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+}
+
+.chat-filing-evidence-loc {
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.chat-filing-evidence-quote {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

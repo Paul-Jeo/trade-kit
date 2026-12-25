@@ -9,7 +9,11 @@ import type { ChatPlatform } from './chat-types.ts';
 export type { BotDesktopSchedulerStatus };
 import type {
   CrmAiSuggestion,
+  CrmAuthorizedAccountScope,
   CrmEvidenceRef,
+  CrmFilingCoverageScope,
+  CrmFilingItemResult,
+  CrmFilingScopeMode,
   CrmOpportunityStage,
   CrmProfile,
   CrmTagDefinition,
@@ -211,7 +215,10 @@ export interface BotMeResponse {
 export interface BotCreateRunRequest {
   operationId: string;
   kind: BotKind;
+  scopeMode?: CrmFilingScopeMode;
   threadId?: string;
+  threadIds?: string[];
+  accountIds?: string[];
   companyId?: string;
   autoSyncUnbound?: boolean;
   automationId?: string;
@@ -229,6 +236,9 @@ export interface BotCreateRunResponse {
   run: BotRunSummary;
   deduplicated: boolean;
   intakeStats?: BotCrmIntakeStats | null;
+  authorizedAccounts?: CrmAuthorizedAccountScope[];
+  coverageScope?: CrmFilingCoverageScope;
+  filingResults?: CrmFilingItemResult[];
 }
 
 export interface BotRegisterDeviceResponse {

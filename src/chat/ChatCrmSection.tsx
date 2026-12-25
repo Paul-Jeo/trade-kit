@@ -41,7 +41,13 @@ import {
   type RefreshSuggestionsOutcome,
 } from './ChatAiReviewModal';
 import {ChatCustomerArchiveModal} from './ChatCustomerArchiveModal';
+import {ChatFilingStatusBar} from './ChatFilingStatusBar';
 import {ChatFollowupModal, type ChatAiFollowupPrefill} from './ChatFollowupModal';
+import {
+  countExtractedFilingItems,
+  deriveChatFilingViewModel,
+  type ThreadFilingRuntime,
+} from './chat-filing-state';
 import type {CustomerLocalTime} from './chat-phone-tz';
 import {avatarInitials, avatarToneIndex} from './chat-prefs';
 
@@ -75,6 +81,7 @@ export function ChatCrmSection({
   contextError,
   copiedFieldKey,
   linkingCustomer,
+  filingRuntime = null,
   onRetryContext,
   onCopyField,
   onOpenLinkModal,
@@ -94,6 +101,7 @@ export function ChatCrmSection({
   contextError: string;
   copiedFieldKey: string;
   linkingCustomer: boolean;
+  filingRuntime?: ThreadFilingRuntime | null;
   onRetryContext: () => void;
   onCopyField: (fieldKey: string, text: string, label: string) => void;
   onOpenLinkModal: (thread: ChatThread) => void;
@@ -305,6 +313,35 @@ export function ChatCrmSection({
     + profileDiffs.length
     + (stageHintActionable ? 1 : 0)
     + (followupDraftActionable ? 1 : 0);
+
+  const filingViewModel = useMemo(
+    () =>
+      deriveChatFilingViewModel({
+        thread,
+        clientMode: false,
+        runtime: filingRuntime,
+        extracting,
+        latestJob,
+        extractedCount: countExtractedFilingItems({
+          pendingSuggestionCount: activeSuggestions.length,
+          profileHintCount: profileDiffs.length,
+          hasStageHint: stageHintActionable,
+          hasFollowupDraft: followupDraftActionable,
+          lastResult: filingRuntime?.lastResult,
+          latestJob,
+        }),
+      }),
+    [
+      thread,
+      filingRuntime,
+      extracting,
+      latestJob,
+      activeSuggestions.length,
+      profileDiffs.length,
+      stageHintActionable,
+      followupDraftActionable,
+    ],
+  );
 
   const aiFollowupPrefill: ChatAiFollowupPrefill | null = useMemo(() => {
     if (!followupDraftActionable || !latestJob?.followupDraft) return null;
@@ -537,7 +574,7 @@ export function ChatCrmSection({
     }
   }
 
-  async function handleExtract() {
+  async function handleExtract(force = false) {
     if (extracting) return;
     // Cancel any in-flight GET /suggestions and advance the shared monotonic write sequence
     // so stale GET responses can never overwrite fresher extract results.
@@ -557,7 +594,7 @@ export function ChatCrmSection({
       const result = await crm.trackRequest(signal => {
         const onParentAbort = () => ctrl.abort();
         signal.addEventListener('abort', onParentAbort, {once: true});
-        return extractThreadCrm(thread.id, {}, ctrl.signal).finally(() => {
+        return extractThreadCrm(thread.id, force ? {force: true} : {}, ctrl.signal).finally(() => {
           signal.removeEventListener('abort', onParentAbort);
         });
       });
@@ -623,6 +660,20 @@ export function ChatCrmSection({
   return (
     <>
       <section className="chat-crm-panel" aria-label="客户信息">
+        <ChatFilingStatusBar
+          viewModel={filingViewModel}
+          disabled={extracting || linkingCustomer}
+          onViewEvidence={() => {
+            if (pendingReviewCount > 0 || hasInvalidOnlyDraft || latestJob) {
+              setReviewOpen(true);
+              return true;
+            }
+            return false;
+          }}
+          onReanalyze={() => void handleExtract(true)}
+          onEdit={() => setArchiveOpen(true)}
+        />
+
         {contextError && (
           <div className="chat-rp-alert" role="alert">
             <span>{contextError}</span>

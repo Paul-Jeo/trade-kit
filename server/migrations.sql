@@ -806,3 +806,22 @@ CREATE TABLE IF NOT EXISTS bot_tool_receipts (
  PRIMARY KEY(workspace_id, owner_member_id, tool, op_id)
 );
 CREATE INDEX IF NOT EXISTS bot_tool_receipts_created_idx ON bot_tool_receipts(created_at);
+
+-- M1: Unified CRM filing idempotency receipts & explicit scope isolation columns on bot_runs.
+ALTER TABLE bot_runs
+ ADD COLUMN IF NOT EXISTS scope_mode text,
+ ADD COLUMN IF NOT EXISTS target_thread_ids jsonb;
+
+CREATE TABLE IF NOT EXISTS crm_filing_receipts (
+ workspace_id text NOT NULL,
+ receipt_kind text NOT NULL CHECK(receipt_kind IN ('op','batch')),
+ scope_key text NOT NULL,
+ request_hash text NOT NULL,
+ thread_id uuid,
+ customer_id text,
+ result_json jsonb NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(workspace_id, receipt_kind, scope_key)
+);
+CREATE INDEX IF NOT EXISTS crm_filing_receipts_thread_idx
+ ON crm_filing_receipts(workspace_id, thread_id, created_at DESC) WHERE thread_id IS NOT NULL;

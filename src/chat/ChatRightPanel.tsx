@@ -48,6 +48,11 @@ import {usePresentationMode} from '../shared/presentation-mode';
 import {Btn, isImeComposing} from '../shared/ui';
 import {clearSavedAiDrafts} from './ChatAiReviewModal';
 import {ChatCrmSection} from './ChatCrmSection';
+import {ChatFilingStatusBar} from './ChatFilingStatusBar';
+import {
+  deriveChatFilingViewModel,
+  type ThreadFilingRuntime,
+} from './chat-filing-state';
 import {
   desktopActiveChatDisplayTitle,
   desktopActiveChatKey,
@@ -170,6 +175,7 @@ export function ChatRightPanel({
   contextLoading,
   contextError,
   linkingCustomer,
+  filingRuntime = null,
   canFillDesktopComposer,
   hasDesktopFillTarget = false,
   usePrimaryGenerateBtn = false,
@@ -196,6 +202,7 @@ export function ChatRightPanel({
   onRetryBindingRefresh,
   onOpenLinkModal,
   onQuickLinkCandidate,
+  onOneClickFileThread,
   onUnlinkCustomer,
   onOpenQuickCustomer,
   onCloseQuickCustomer,
@@ -218,6 +225,7 @@ export function ChatRightPanel({
   contextLoading: boolean;
   contextError: string;
   linkingCustomer: boolean;
+  filingRuntime?: ThreadFilingRuntime | null;
   canFillDesktopComposer: boolean;
   hasDesktopFillTarget?: boolean;
   usePrimaryGenerateBtn?: boolean;
@@ -262,6 +270,7 @@ export function ChatRightPanel({
   onRetryBindingRefresh?: () => void;
   onOpenLinkModal: (thread: ChatThread) => void;
   onQuickLinkCandidate: (threadId: string, customerId: string) => void;
+  onOneClickFileThread?: (threadId: string) => void;
   onUnlinkCustomer: (threadId: string) => void;
   onOpenQuickCustomer: (threadId: string, defaultPhone: string) => void;
   onCloseQuickCustomer: (threadId: string) => void;
@@ -1386,6 +1395,7 @@ export function ChatRightPanel({
             contextError={contextError}
             copiedFieldKey={copiedFieldKey}
             linkingCustomer={linkingCustomer}
+            filingRuntime={filingRuntime}
             onRetryContext={onRetryContext}
             onCopyField={(fieldKey, text, label) => void handleCopyField(fieldKey, text, label)}
             onOpenLinkModal={onOpenLinkModal}
@@ -1397,9 +1407,34 @@ export function ChatRightPanel({
       );
     }
 
+    const unlinkedFilingViewModel = deriveChatFilingViewModel({
+      thread,
+      clientMode,
+      runtime: filingRuntime,
+      candidates,
+    });
+    const effectiveCandidates =
+      unlinkedFilingViewModel.conflictCandidates.length > 0
+        ? unlinkedFilingViewModel.conflictCandidates
+        : candidates;
+
     return (
       <>
         <section className="chat-rp-profile" aria-label="客户信息">
+          {!clientMode && (
+            <ChatFilingStatusBar
+              viewModel={unlinkedFilingViewModel}
+              disabled={linkingCustomer || quickCustomerDraft.submitting}
+              onOneClickFile={() =>
+                onOneClickFileThread
+                  ? onOneClickFileThread(thread.id)
+                  : onOpenQuickCustomer(thread.id, thread.peerPhone)
+              }
+              onLinkExisting={() => onOpenLinkModal(thread)}
+              onResolveConflict={() => onOpenLinkModal(thread)}
+            />
+          )}
+
           {contextError && (
             <div className="chat-rp-alert" role="alert">
               <span>{contextError}</span>
@@ -1461,52 +1496,58 @@ export function ChatRightPanel({
             </div>
           )}
 
-          <div className="chat-rp-quick-actions is-three" role="group" aria-label="快捷操作">
-            <button
-              type="button"
-              className={`chat-rp-action-tile${quickCustomerDraft.open ? ' is-active' : ''}`}
-              disabled={linkingCustomer}
-              onClick={() =>
-                quickCustomerDraft.open
-                  ? onCloseQuickCustomer(thread.id)
-                  : onOpenQuickCustomer(thread.id, thread.peerPhone)
-              }
-            >
-              <UserPlus size={15} aria-hidden/>
-              <span>一键建档</span>
-            </button>
-            <button
-              type="button"
-              className="chat-rp-action-tile"
-              disabled={linkingCustomer}
-              onClick={() => onOpenLinkModal(thread)}
-            >
-              <LinkSimple size={15} aria-hidden/>
-              <span>关联客户</span>
-            </button>
-            <button
-              type="button"
-              className="chat-rp-action-tile"
-              disabled={!displayPhone}
-              onClick={() => void handleCopyField('phone', displayPhone, '号码')}
-            >
-              {copiedFieldKey === 'phone' ? (
-                <Check size={15} aria-hidden/>
-              ) : (
-                <Copy size={15} aria-hidden/>
-              )}
-              <span>复制号码</span>
-            </button>
-          </div>
+          {!clientMode && (
+            <div className="chat-rp-quick-actions is-three" role="group" aria-label="快捷操作">
+              <button
+                type="button"
+                className={`chat-rp-action-tile${quickCustomerDraft.open ? ' is-active' : ''}`}
+                disabled={linkingCustomer || unlinkedFilingViewModel.state === 'processing'}
+                onClick={() =>
+                  quickCustomerDraft.open
+                    ? onCloseQuickCustomer(thread.id)
+                    : onOpenQuickCustomer(thread.id, thread.peerPhone)
+                }
+              >
+                <UserPlus size={15} aria-hidden/>
+                <span>手动建档</span>
+              </button>
+              <button
+                type="button"
+                className="chat-rp-action-tile"
+                disabled={linkingCustomer || unlinkedFilingViewModel.state === 'processing'}
+                onClick={() => onOpenLinkModal(thread)}
+              >
+                <LinkSimple size={15} aria-hidden/>
+                <span>关联客户</span>
+              </button>
+              <button
+                type="button"
+                className="chat-rp-action-tile"
+                disabled={!displayPhone}
+                onClick={() => void handleCopyField('phone', displayPhone, '号码')}
+              >
+                {copiedFieldKey === 'phone' ? (
+                  <Check size={15} aria-hidden/>
+                ) : (
+                  <Copy size={15} aria-hidden/>
+                )}
+                <span>复制号码</span>
+              </button>
+            </div>
+          )}
 
-          {!isThreadLinked && candidates.length > 0 && (
+          {clientMode && (
+            <p className="chat-rp-empty-line">对外展示模式已开启，客户建档与内部信息已隐藏。</p>
+          )}
+
+          {!clientMode && !isThreadLinked && effectiveCandidates.length > 0 && (
             <div className="chat-rp-candidates">
               <div className="chat-rp-subhead">
-                <span>号码匹配</span>
-                <span className="chat-rp-subcount">{candidates.length} 位</span>
+                <span>{effectiveCandidates.length > 1 ? '存在身份冲突' : '号码匹配'}</span>
+                <span className="chat-rp-subcount">{effectiveCandidates.length} 位</span>
               </div>
               <ul className="chat-rp-candidate-list">
-                {candidates.map(candidate => (
+                {effectiveCandidates.map(candidate => (
                   <li key={candidate.id} className="chat-rp-candidate-item">
                     <div className="chat-rp-candidate-info">
                       <strong title={candidate.name}>{candidate.name}</strong>
@@ -1528,7 +1569,7 @@ export function ChatRightPanel({
             </div>
           )}
 
-          {!isThreadLinked && quickCustomerDraft.open && (
+          {!clientMode && !isThreadLinked && quickCustomerDraft.open && (
             <form
               className="chat-rp-quick-form"
               onSubmit={handleQuickCreateFormSubmit}
