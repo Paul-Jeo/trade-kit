@@ -29,9 +29,9 @@ import {
   collapseSecondaryBucketFilter,
   computeBucketReconciliation,
   filterHitsByBucket,
+  formatMapsReviewSummary,
   formatShortTimestamp,
   getVisibleBucketPills,
-  mapsResultLabel,
   parsePublicUrlsText,
   resolveMapsDrawerConcurrency,
   shouldCloseGlobalBotForMapsDrawer,
@@ -331,7 +331,7 @@ export function LeadsSection({
     }
     const latestReview = hit.mapsReviews.at(-1);
     if (latestReview) {
-      return `Maps ${mapsResultLabel(latestReview.result)}：${latestReview.note}`;
+      return formatMapsReviewSummary(latestReview);
     }
     if (hit.restoredFromExcluded) {
       return '由排除分桶人工捞回新增';

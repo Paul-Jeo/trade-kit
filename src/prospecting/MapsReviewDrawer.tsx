@@ -6,9 +6,10 @@ import {prospectingClient} from '../shared/prospecting-client';
 import {Btn, IconBtn, isImeComposing, preventImeSubmit} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {
-  MAPS_RESULT_OPTIONS,
   formatShortTimestamp,
-  mapsResultLabel,
+  getMapsResultOptions,
+  mapsDrawerPolicyText,
+  mapsReviewResultLabel,
   validateMapsEntryDraft,
   validateMapsReviewDraft,
   type MapsEntryDraft,
@@ -80,6 +81,8 @@ export function MapsReviewDrawer({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
+  const resultMode = target.mode === 'review' ? 'review' : 'entry';
+  const resultOptions = getMapsResultOptions(resultMode);
   const safeExternalUrl = officialMapsUrl(draft.url.trim()) ? draft.url.trim() : defaultUrl;
 
   async function handleSubmit(event: FormEvent) {
@@ -123,7 +126,7 @@ export function MapsReviewDrawer({
     try {
       const review: MapsReviewInput = checked.review;
       const updated = await prospectingClient.reviewMaps(batch.id, target.hit.id, review);
-      onBatchUpdated(updated, `已记录「${target.hit.companyName}」的 Maps 核对结论`);
+      onBatchUpdated(updated, `已记录「${target.hit.companyName}」的 Maps 复核备注（未改分桶）`);
       setDraft(prev => ({...prev, note: ''}));
     } catch (err) {
       setError(readableError(err instanceof Error ? err.message : '', '保存核对结论失败，草稿已保留，请重试'));
@@ -137,7 +140,7 @@ export function MapsReviewDrawer({
       <header className="prospecting-drawer-head">
         <div className="prospecting-drawer-title">
           <MapPin size={15} aria-hidden="true"/>
-          <span>{target.mode === 'add' ? '登记 Maps 人工核对' : 'Google Maps 人工核对'}</span>
+          <span>{target.mode === 'add' ? '登记 Maps 人工核对' : 'Google Maps 人工复核'}</span>
         </div>
         <IconBtn label="关闭 Maps 核对抽屉" onClick={onClose}>
           <X size={15} aria-hidden="true"/>
@@ -146,7 +149,7 @@ export function MapsReviewDrawer({
 
       <form className="prospecting-drawer-body" onSubmit={handleSubmit} onKeyDown={preventImeSubmit} noValidate>
         <p className="prospecting-drawer-policy">
-          仅打开官方 Google Maps 公开链接供人工查阅，系统不自动抓取 Maps 或社媒页面。
+          {mapsDrawerPolicyText(resultMode)}
         </p>
 
         {target.mode === 'review' && (
@@ -220,12 +223,12 @@ export function MapsReviewDrawer({
         </label>
 
         <label className="form-field">
-          <span>核对结论<b className="required"> *</b></span>
+          <span>{target.mode === 'review' ? '复核结论（仅记备注，不改分桶）' : '核对结论'}<b className="required"> *</b></span>
           <select
             value={draft.result}
             onChange={e => setDraft(prev => ({...prev, result: e.target.value as MapsReviewInput['result']}))}
           >
-            {MAPS_RESULT_OPTIONS.map(opt => (
+            {resultOptions.map(opt => (
               <option key={opt.value} value={opt.value}>{opt.label}</option>
             ))}
           </select>
@@ -237,7 +240,11 @@ export function MapsReviewDrawer({
             rows={3}
             value={draft.note}
             onChange={e => setDraft(prev => ({...prev, note: e.target.value}))}
-            placeholder="记录门店/仓库实景、官网电话核对结果或排除依据…"
+            placeholder={
+              target.mode === 'review'
+                ? '记录门店/仓库实景或官网电话核对备注（不更改当前分桶与潜客状态）…'
+                : '记录门店/仓库实景、官网电话核对结果或排除依据…'
+            }
           />
         </label>
 
@@ -246,7 +253,7 @@ export function MapsReviewDrawer({
         <div className="prospecting-drawer-foot">
           <Btn quiet onClick={onClose}>收起</Btn>
           <Btn type="submit" disabled={submitting}>
-            {submitting ? '正在保存…' : '确认核对结果'}
+            {submitting ? '正在保存…' : target.mode === 'review' ? '保存复核备注' : '确认核对结果'}
           </Btn>
         </div>
 
@@ -258,7 +265,7 @@ export function MapsReviewDrawer({
                 <li key={`${item.reviewedAt}-${idx}`}>
                   <div className="prospecting-review-history-top">
                     <span className={`prospecting-chip ${item.result === 'verified' ? 'is-ok' : item.result === 'mismatch' ? 'is-danger' : 'is-warn'}`}>
-                      {mapsResultLabel(item.result)}
+                      Maps 复核：{mapsReviewResultLabel(item.result)}
                     </span>
                     <span className="prospecting-muted-note prospecting-num">
                       {formatShortTimestamp(item.reviewedAt)}

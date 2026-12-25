@@ -2,12 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type {ProspectCounts, ProspectHit} from '../prospect-types.ts';
 import {
+  MAPS_ENTRY_RESULT_OPTIONS,
+  MAPS_REVIEW_RESULT_OPTIONS,
   canRestoreExcludedHit,
   canUndoRestoredHit,
   collapseSecondaryBucketFilter,
   computeBucketReconciliation,
   filterHitsByBucket,
+  formatMapsReviewSummary,
+  getMapsResultOptions,
   getVisibleBucketPills,
+  mapsDrawerPolicyText,
+  mapsReviewResultLabel,
   parseKeywordsText,
   parsePublicUrlsText,
   prospectingTabPath,
@@ -235,6 +241,46 @@ test('U05 controlled Maps validation enforces official Google Maps URLs and requ
     note: '   ',
   });
   assert.equal(emptyNote.ok, false);
+});
+
+test('U05 controlled Maps entry vs review mode copy strictly separates bucketing from note-only review', () => {
+  const entryOptions = getMapsResultOptions('entry');
+  const reviewOptions = getMapsResultOptions('review');
+  assert.equal(entryOptions, MAPS_ENTRY_RESULT_OPTIONS);
+  assert.equal(reviewOptions, MAPS_REVIEW_RESULT_OPTIONS);
+  assert.deepEqual(entryOptions.map(o => o.value), ['verified', 'uncertain', 'mismatch']);
+  assert.deepEqual(reviewOptions.map(o => o.value), ['verified', 'uncertain', 'mismatch']);
+
+  // Entry mode keeps bucketing semantics
+  assert.match(entryOptions[0].label, /纳入潜客/);
+  assert.match(entryOptions[1].label, /归入待核/);
+  assert.match(entryOptions[2].label, /归入排除/);
+  assert.match(mapsDrawerPolicyText('entry'), /新建条目并归入对应分桶/);
+
+  // Review mode explicitly states no bucket mutation and never promises bucketing or exclusion
+  const falseBucketPromiseRe = /纳入潜客|转待核|归入待核|归入排除|不匹配排除/;
+  for (const opt of reviewOptions) {
+    assert.match(opt.label, /不改分桶/);
+    assert.doesNotMatch(opt.label, falseBucketPromiseRe);
+  }
+  assert.match(mapsDrawerPolicyText('review'), /不更改当前分桶与潜客状态/);
+  assert.doesNotMatch(mapsDrawerPolicyText('review'), /归入对应分桶/);
+
+  // Existing-hit review summary never contradicts active buckets with "不匹配排除"
+  assert.equal(mapsReviewResultLabel('verified'), '一致');
+  assert.equal(mapsReviewResultLabel('uncertain'), '待确认');
+  assert.equal(mapsReviewResultLabel('mismatch'), '不匹配（未改分桶）');
+  const mismatchSummary = formatMapsReviewSummary({result: 'mismatch', note: '现场核对为纯零售店'});
+  assert.equal(mismatchSummary, 'Maps 复核：不匹配（未改分桶） · 现场核对为纯零售店');
+  assert.doesNotMatch(mismatchSummary, /不匹配排除/);
+  assert.equal(
+    formatMapsReviewSummary({result: 'verified', note: '展厅与官网一致'}),
+    'Maps 复核：一致 · 展厅与官网一致',
+  );
+  assert.equal(
+    formatMapsReviewSummary({result: 'uncertain', note: '暂未找到实景照片'}),
+    'Maps 复核：待确认 · 暂未找到实景照片',
+  );
 });
 
 test('U05 controlled Maps drawer strictly yields to global 312px Bot sidebar at <=1440px', () => {

@@ -292,19 +292,46 @@ export function shouldCloseGlobalBotForMapsDrawer({
   return globalBotOpen && isCompactConcurrentViewport;
 }
 
-export const MAPS_RESULT_OPTIONS: readonly {
+export type MapsResultMode = 'entry' | 'review';
+
+export interface MapsResultOption {
   value: MapsReviewInput['result'];
   label: string;
-}[] = [
+}
+
+export const MAPS_ENTRY_RESULT_OPTIONS: readonly MapsResultOption[] = [
   {value: 'verified', label: '核对在营（可纳入潜客）'},
-  {value: 'uncertain', label: '信息待确认（转待核）'},
+  {value: 'uncertain', label: '信息待确认（归入待核）'},
   {value: 'mismatch', label: '不匹配 / 停业 / 纯零售（归入排除）'},
 ];
 
-export function mapsResultLabel(result: MapsReviewInput['result']): string {
-  if (result === 'verified') return '核对在营';
-  if (result === 'mismatch') return '不匹配排除';
-  return '待核查';
+export const MAPS_REVIEW_RESULT_OPTIONS: readonly MapsResultOption[] = [
+  {value: 'verified', label: '核对一致（记录核验，不改分桶）'},
+  {value: 'uncertain', label: '暂无法确认（记录备注，不改分桶）'},
+  {value: 'mismatch', label: '信息不匹配（仅记核验备注，不改分桶）'},
+];
+
+export function getMapsResultOptions(mode: MapsResultMode): readonly MapsResultOption[] {
+  return mode === 'review' ? MAPS_REVIEW_RESULT_OPTIONS : MAPS_ENTRY_RESULT_OPTIONS;
+}
+
+export function mapsDrawerPolicyText(mode: MapsResultMode): string {
+  if (mode === 'review') {
+    return '仅打开官方 Google Maps 公开链接供人工复核，提交后仅记录核验备注，不更改当前分桶与潜客状态；系统不自动抓取 Maps 或社媒页面。';
+  }
+  return '仅打开官方 Google Maps 公开链接供人工核对，提交后按核对结论新建条目并归入对应分桶；系统不自动抓取 Maps 或社媒页面。';
+}
+
+export function mapsReviewResultLabel(result: MapsReviewInput['result']): string {
+  if (result === 'verified') return '一致';
+  if (result === 'mismatch') return '不匹配（未改分桶）';
+  return '待确认';
+}
+
+export function formatMapsReviewSummary(review: Pick<MapsReviewInput, 'result' | 'note'>): string {
+  const prefix = `Maps 复核：${mapsReviewResultLabel(review.result)}`;
+  const note = review.note.trim();
+  return note ? `${prefix} · ${note}` : prefix;
 }
 
 export interface MapsEntryDraft {
