@@ -3999,6 +3999,7 @@ test('M5 prospecting U06 four-dimension dossier, evidence revoke/restore cascade
 
   // Click '重新生成预览' -> reloads fresh token, resets decisions, re-confirm succeeds
   await modal.getByRole('button', {name: '重新生成预览'}).click();
+  await modal.getByRole('button', {name: '重新生成预览'}).waitFor({state: 'detached'});
   await modal.getByRole('radiogroup', {name: '客户名称冲突拍板'}).waitFor();
   assert.equal(await confirmBtn.isDisabled(), true);
   await modal.getByRole('radiogroup', {name: '客户名称冲突拍板'}).getByLabel('保留 CRM 原值').check();
