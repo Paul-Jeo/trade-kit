@@ -172,3 +172,65 @@ export interface ProspectWorkspace {
   reports: MarketResearchReport[];
   batches: ProspectBatchSummary[];
 }
+
+export type OutreachGateCode = 'dnc' | 'historical_bounce' | 'unsubscribed_or_refused' | 'sender_company_mismatch'
+  | 'dossier_not_eligible' | 'evidence_revoked' | 'over_commitment' | 'unresolved_placeholder' | 'missing_recipient_or_email';
+export interface OutreachGate {
+  code: OutreachGateCode;
+  status: 'passed' | 'blocked';
+  reason: string;
+}
+export interface OutreachFields {
+  senderCompanyId: string;
+  recipientName: string;
+  recipientEmail: string;
+  editedSubject: string;
+  editedBody: string;
+}
+export interface OutreachReviewInput { version?: number; currentCompanyId?: string }
+export type SaveOutreachDraftInput = Partial<OutreachFields> & OutreachReviewInput & {createOnly?: boolean};
+export interface ProspectOutreachDraft extends OutreachFields {
+  id: string;
+  leadId: string;
+  modelSubject: string;
+  modelBody: string;
+  status: 'internal_draft' | 'ready_for_manual_send' | 'manually_sent' | 'invalidated';
+  invalidatedReason: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  lead: LeadSummary;
+  gates: OutreachGate[];
+}
+
+export const CONTACT_EVENTS = ['replied','bounced','out_of_office','unsubscribed','refused'] as const;
+export type ContactEvent = typeof CONTACT_EVENTS[number];
+export interface ContactInput { opId: string; occurredAt?: string; note?: string }
+export interface ContactEventInput extends ContactInput { eventKind: ContactEvent }
+export type MarkSentInput = ContactInput & OutreachReviewInput;
+export interface ProspectContactLog extends ContactInput {
+  id: string;
+  leadId: string;
+  draftId: string | null;
+  eventKind: ContactEvent | 'manual_first_touch';
+  contactEmail: string;
+  occurredAt: string;
+  createdAt: string;
+}
+export interface FollowupStep { stepKind: 'day_3' | 'day_7'; dueAt: string }
+export type FollowupAction = 'complete' | 'dismiss';
+export interface ProspectFollowup extends FollowupStep {
+  id: string;
+  leadId: string;
+  draftId: string;
+  contactLogId: string;
+  status: 'scheduled' | 'completed' | 'cancelled' | 'blocked_dnc';
+  cancelReason: string | null;
+  resolvedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface FollowupQueue {
+  followups: (ProspectFollowup & {lead: LeadSummary; stopped: boolean})[];
+  logs: ProspectContactLog[];
+}

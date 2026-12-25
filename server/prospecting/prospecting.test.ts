@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { isolatedPg } from './pg-fixture.ts';
 import test from 'node:test';
 import { pgBin } from '../../tests/runtime.ts';
-import { PROSPECT_BUCKETS, type LeadDossier, type ProspectBatch, type ProspectCandidate } from '../../src/prospect-types.ts';
+import { DOSSIER_DIMENSIONS, PROSPECT_BUCKETS, type FollowupQueue, type LeadDossier, type OutreachGate,
+  type ProspectBatch, type ProspectCandidate, type ProspectOutreachDraft } from '../../src/prospect-types.ts';
 import { create as createCustomer } from '../../src/customers.ts';
 import type { Customer } from '../../src/domain.ts';
 import { publicSearch, readPublicPage } from './public-web.ts';
@@ -37,28 +35,8 @@ function candidate(name: string, patch: Partial<ProspectCandidate> = {}): Prospe
   return {companyName:name,url:'https://directory.test/' + name,excerpt:'buyer',lineRef:'L1',...patch};
 }
 
-test('M4 acquisition and M5 dossier and conversion on PG17',async t => {
-  const root = await mkdtemp(join(tmpdir(),'trade-prospect-'));
-  const cluster = join(root,'pg');
-  const env = {...process.env};
-  const control = (...args:string[]) => execFileSync(join(pgBin,'pg_ctl'),['-D',cluster,...args],{stdio:'ignore',windowsHide:true});
-  let started = false;
-  t.after(async () => {
-    if (started) control('-m','fast','-w','stop');
-    for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key];
-    Object.assign(process.env,env);
-    await rm(root,{recursive:true,force:true,maxRetries:5});
-  });
-  const socket = createServer();
-  await new Promise<void>(resolve => socket.listen(0,'127.0.0.1',resolve));
-  const address = socket.address();
-  assert.ok(address && typeof address !== 'string');
-  await new Promise<void>(resolve => socket.close(() => resolve()));
-  execFileSync(join(pgBin,'initdb'),['-D',cluster,'-U','tester','--locale=C','-A','trust','-E','UTF8'],{stdio:'ignore',windowsHide:true});
-  control('-l',join(root,'pg.log'),'-o',`-h 127.0.0.1 -p ${address.port}`,'-w','start');
-  started = true;
-  Object.assign(process.env,{DATABASE_URL:`postgresql://tester@127.0.0.1:${address.port}/postgres`,
-    QUOTE_OPEN_ACCESS:'0',QUOTE_WORKSPACE_ID:'test',QUOTE_PUBLIC_ORIGIN:'',VELA_STANDALONE:'0',QUOTE_STANDALONE:'0'});
+test('M4–M6 acquisition through manual follow-up on PG17',async t => {
+  await isolatedPg(t,pgBin);
   const {createApi} = await import('../api.ts');
   const {store,workspaceId} = await import('../store.ts');
   const {prospectingApi,createProspectingApi} = await import('./api.ts');
@@ -83,8 +61,11 @@ test('M4 acquisition and M5 dossier and conversion on PG17',async t => {
       VALUES('old',$1,$2,$3,$4,0,'new_company','{}','https://maps.google.com/?q=Old')`,old.slice(0,4));
     await db.query(`INSERT INTO prospect_evidences(workspace_id,member_id,lead_id,hit_id,id,url,excerpt,line_ref,source_type)
       VALUES('old',$1,$2,$3,$4,'https://maps.google.com/?q=Old','Old','manual','controlled_maps')`,[old[0],...old.slice(2)]);
+    await db.query(sql.slice(0,sql.indexOf('-- M6:')));
+    await db.query("UPDATE prospect_leads SET dossier_updated_at=now(),outreach_ineligible_reason='待核' WHERE workspace_id='old'");
     await db.query(sql);
     await db.query(sql);
+    assert.equal((await db.query("SELECT outreach_ineligible_reason FROM prospect_leads WHERE workspace_id='old'")).rows[0].outreach_ineligible_reason,'待核');
     assert.deepEqual((await db.query("SELECT dimension_key,source_kind,verdict,status,excerpt FROM prospect_evidences")).rows,
       [{dimension_key:'company_identity',source_kind:'maps',verdict:'pending',status:'active',excerpt:'Old'}]);
     t.diagnostic((await db.query('SHOW server_version')).rows[0].server_version);
@@ -396,6 +377,215 @@ test('M4 acquisition and M5 dossier and conversion on PG17',async t => {
       assert.deepEqual((await db.query(`SELECT l.linked_crm_customer_id,c.crm_customer_id FROM prospect_leads l
         JOIN prospect_crm_conversions c ON c.lead_id=l.id WHERE l.id=$1 AND c.op_id='alpha'`,[leadId])).rows,
         [{linked_crm_customer_id:target.id,crm_customer_id:target.id}]);
+    });
+    await t.test('M6 offline drafts, live gate cascade, scoped receipts and permanent CRM stop',async () => {
+      const conversions = (await db.query('SELECT * FROM prospect_crm_conversions ORDER BY op_id')).rows;
+      await db.query(sql);
+      await db.query(sql);
+      assert.deepEqual((await db.query('SELECT * FROM prospect_crm_conversions ORDER BY op_id')).rows,conversions);
+      await db.query(`UPDATE workspace_state SET data=jsonb_set(data,'{companies}',$2) WHERE workspace_id=$1`,
+        [workspaceId,JSON.stringify([{id:'seller',disabled:false},{id:'other',disabled:false}])]);
+      const lead: LeadDossier = (await call('leads')).find((l:LeadDossier) => l.companyName === 'Atlas');
+      const path = 'leads/'+lead.id;
+      const detail = path+'/outreach';
+      const save = detail+'/draft';
+      assert.equal(await call(detail),null);
+      for (const url of ['outreach','followups',detail]) {
+        await call(url,undefined,401,'');
+        await call(url,undefined,403,me.cookie,{'x-presentation-mode':'1'});
+        await call(url,undefined,403,me.cookie,{referer:base+'/share/abc'});
+        process.env.QUOTE_OPEN_ACCESS='1';
+        try { await call(url,undefined,401); } finally { process.env.QUOTE_OPEN_ACCESS='0'; }
+      }
+      await call(detail,undefined,404,other.cookie);
+      await call(save,{},404,other.cookie);
+      const first: ProspectOutreachDraft = await call(save,{recipientEmail:'',senderCompanyId:'seller'});
+      assert.equal(first.status,'internal_draft');
+      assert.equal(first.editedBody,first.modelBody);
+      assert.equal(first.editedSubject,first.modelSubject);
+      assert.equal(first.gates.length,8);
+      const finalize = 'outreach/'+first.id+'/finalize';
+      const mark = 'outreach/'+first.id+'/mark-sent';
+      await call(finalize,{},404,other.cookie);
+      await call(mark,{opId:'stolen'},404,other.cookie);
+      await call(path+'/contact-events',{opId:'stolen',eventKind:'refused'},404,other.cookie);
+      assert.deepEqual(await call('outreach',undefined,200,other.cookie),[]);
+      const missing = await call(finalize,{},422);
+      assert.deepEqual(missing.blockers.map((g:OutreachGate) => g.code),['missing_recipient_or_email']);
+      await call(mark,{opId:'not-ready'},422);
+      const unsafe = await call(save,{version:first.version,editedSubject:'{{subject}}',editedBody:'保证最低价',modelBody:'spoof',senderCompanyId:'gone'});
+      assert.equal(unsafe.modelBody,first.modelBody);
+      assert.equal((await call(finalize,{},422)).blockers.length,4);
+      await call(save,{version:first.version},409);
+      const edited = await call(save,{version:unsafe.version,editedSubject:'Products',editedBody:'May we share a catalogue?',
+        senderCompanyId:'seller',recipientEmail:'BUY@ATLAS.TEST',recipientName:'Purchasing'});
+      assert.equal(edited.modelSubject,first.modelSubject);
+      assert.equal((await call('outreach'))[0].editedBody,edited.editedBody);
+      await call(mark,{opId:'not-ready'},409);
+      await call(finalize,{currentCompanyId:'other'},422);
+      assert.equal((await call(finalize,{version:edited.version})).status,'ready_for_manual_send');
+      const dossier: LeadDossier = await call(path+'/dossier');
+      const change = path+'/evidences/'+dossier.evidences.find(e => e.sourceKind === 'trade_record')!.id;
+      await call(change+'/revoke',{});
+      const revoked = await call(detail);
+      assert.equal(revoked.status,'invalidated');
+      assert.match(revoked.invalidatedReason,/撤销/);
+      assert.equal((await call(mark,{opId:'blocked'},422)).blockers[0].code,'evidence_revoked');
+      await call(change+'/restore',{});
+      const ready = await call(finalize,{});
+      await call(mark,{opId:'wrong',currentCompanyId:'other'},422);
+      const request = {opId:'manual',version:ready.version,occurredAt:'2026-01-30T00:15:00+08:00'};
+      const [a,b] = await Promise.all([call(mark,request),call(mark,request)]);
+      assert.deepEqual(a,b);
+      assert.equal(a.eventKind,'manual_first_touch');
+      await call(mark,{...request,note:'changed'},409);
+      await call(mark,{opId:'again'},409);
+      await call(save,{},409);
+      assert.equal((await call(detail)).status,'manually_sent');
+      assert.deepEqual(await call('followups',undefined,200,other.cookie),{followups:[],logs:[]});
+      const queue: FollowupQueue = await call('followups');
+      assert.equal(queue.logs.length,1);
+      assert.deepEqual(queue.followups.map(f => [f.stepKind,f.dueAt,f.status]),[
+        ['day_3','2026-02-03T16:15:00.000Z','scheduled'],['day_7','2026-02-09T16:15:00.000Z','scheduled']]);
+      const resolve = 'followups/'+queue.followups[0].id+'/resolve';
+      await call(resolve,{action:'complete'},404,other.cookie);
+      await call(resolve,{action:'send'},400);
+      const alias = createCustomer({name:'Purchasing subsidiary',email:'purchasing@atlas.test',phone:'',
+        address:'',note:'',registration:'',contact:''});
+      await db.query(`UPDATE workspace_state SET data=jsonb_set(data,'{customers}',(data->'customers') || $2::jsonb)
+        WHERE workspace_id=$1`,[workspaceId,alias]);
+      const events = path+'/contact-events';
+      await call(events,{eventKind:'manual_first_touch',opId:'bad'},400);
+      await call(events,{eventKind:'replied',opId:'bad',occurredAt:'invalid'},400);
+      const stop = {eventKind:'unsubscribed',opId:'unsubscribe',note:'stop'};
+      const receipt = await call(events,stop);
+      assert.deepEqual(await call(events,stop),receipt);
+      await call(events,{...stop,eventKind:'refused'},409);
+      assert.deepEqual(await call(mark,request),a);
+      await call(resolve,{action:'complete'},409);
+      const after: FollowupQueue = await call('followups');
+      assert.equal(after.logs.length,2);
+      assert.ok(after.followups.every(f => f.stopped && f.lead.dnc && f.status === 'blocked_dnc'));
+      const profiles = await db.query('SELECT * FROM crm_profiles WHERE workspace_id=$1 AND customer_id=ANY($2)',
+        [workspaceId,[lead.linkedCrmCustomerId,alias.id]]);
+      assert.equal(profiles.rowCount,2);
+      assert.ok(profiles.rows.every(profile => profile.do_not_contact && profile.dnc_reason && profile.dnc_at));
+      assert.equal((await call(path+'/dossier')).dnc,true);
+      assert.equal((await db.query(`SELECT identity_key FROM prospect_dnc_registry
+        WHERE identity_key=ANY($1)`,[['name:atlas','domain:atlas.test','email:buy@atlas.test']])).rowCount,3);
+      assert.ok((await call(detail)).gates.some((g:OutreachGate) => g.code === 'unsubscribed_or_refused' && g.status === 'blocked'));
+    });
+    async function verifiedLead(kind: string) {
+      const email = 'buy@'+kind.replaceAll('_','-')+'.test';
+      const row = candidate(kind,{email,excerpt:kind+' '+email});
+      const batch = await prospect(me.id,{query:kind,sourceMode:'public_web'},{publicWeb:async () => [row]});
+      const id = batch.hits[0].leadId;
+      const path = 'leads/'+id;
+      for (const dimensionKey of DOSSIER_DIMENSIONS) await call(path+'/evidences',{
+        dimensionKey,sourceKind:'public_web',verdict:'supports',url:row.url,lineRef:'L1',excerpt:row.excerpt},201);
+      return {id,path,row};
+    }
+    await t.test('M6 unsafe drafts block both finalize and manual contact without receipts or follow-ups',async t => {
+      for (const [kind,editedBody,code] of [
+        ['unit-price','We guarantee the lowest possible unit price.','over_commitment'],
+        ['lead-time','We guarantee a 5-day lead-time.','over_commitment'],
+        ['us-delivery','We guarantee U.S. delivery within 5 days.','over_commitment'],
+        ['us-title-case','We guarantee U.S. Delivery within 5 days.','over_commitment'],
+        ['us-uppercase','WE GUARANTEE U.S. DELIVERY WITHIN 5 DAYS.','over_commitment'],
+        ['estimate-promise','保证品质，我们预计七天内交付，但我方承诺五天内交货。','over_commitment'],
+        ['written-delivery','We guarantee, in writing, delivery within 5 days.','over_commitment'],
+        ['comma-delivery','我方承诺，七天内交货。','over_commitment'],
+        ['mixed-comma','目前无法承诺具体交货日期，但我方承诺，七天内交货。','over_commitment'],
+        ['late-refund','如有逾期，我方全额退款。','over_commitment'],
+        ['mixed-zh','目前无法承诺具体交货日期，但我方承诺七天内交货。','over_commitment'],
+        ['mixed-en','We cannot guarantee exact port clearance, but we guarantee U.S. delivery within 5 days.','over_commitment'],
+        ['refund','我方承诺七天内交货，逾期全额退款。','over_commitment'],
+        ['template','Dear [First Name], we supply [PRICE].','unresolved_placeholder'],
+      ]) await t.test(kind,async () => {
+        const {id,path} = await verifiedLead(kind);
+        const draft = await call(path+'/outreach/draft',{senderCompanyId:'seller',recipientName:'Purchasing',editedBody});
+        const review = {version:draft.version,currentCompanyId:'seller'};
+        const url = 'outreach/'+draft.id;
+        for (const result of [await call(url+'/finalize',review,422),
+          await call(url+'/mark-sent',{...review,opId:'blocked-'+kind},422)]) {
+          assert.deepEqual(result.gates.filter((g:OutreachGate) => g.status === 'blocked').map((g:OutreachGate) => g.code),[code]);
+        }
+        assert.equal((await db.query('SELECT FROM prospect_contact_logs WHERE lead_id=$1',[id])).rowCount,0);
+        assert.equal((await db.query('SELECT FROM prospect_followups WHERE lead_id=$1',[id])).rowCount,0);
+      });
+    });
+    await t.test('M6 disclaimers and estimates allow finalization and manual contact',async t => {
+      for (const [kind,editedBody] of [
+        ['no-promise','目前无法承诺具体交货日期，请以双方确认的订单为准。'],
+        ['quality-estimate','保证品质，预计七天内交付。'],
+        ['subject-estimate','保证品质，我们预计七天内交付。'],
+        ['us-estimate','We guarantee product quality in the U.S. Delivery is estimated at 5 days.'],
+        ['estimate-zh','您好，参考单价为 5 元，预计七天内交货，具体交期以订单确认为准。'],
+        ['estimate-en','Dear Jane, our unit price is USD 5. Estimated lead-time is 7 days.'],
+      ]) await t.test(kind,async () => {
+        const {id,path} = await verifiedLead(kind);
+        const draft = await call(path+'/outreach/draft',{senderCompanyId:'seller',recipientName:'Purchasing',editedBody});
+        const url = 'outreach/'+draft.id;
+        const ready = await call(url+'/finalize',{version:draft.version,currentCompanyId:'seller'});
+        assert.equal(ready.status,'ready_for_manual_send');
+        await call(url+'/mark-sent',{version:ready.version,currentCompanyId:'seller',opId:'sent-'+kind});
+        assert.equal((await db.query('SELECT FROM prospect_contact_logs WHERE lead_id=$1',[id])).rowCount,1);
+        assert.equal((await db.query('SELECT FROM prospect_followups WHERE lead_id=$1',[id])).rowCount,2);
+      });
+    });
+    await t.test('M6 stale creation and unversioned edits cannot replace a finalized draft',async () => {
+      const {path} = await verifiedLead('two-tabs');
+      const detail = path+'/outreach';
+      const save = detail+'/draft';
+      assert.equal(await call(detail),null);
+      const draft = await call(save,{createOnly:true,senderCompanyId:'seller',recipientName:'Purchasing'});
+      const ready = await call('outreach/'+draft.id+'/finalize',{version:draft.version,currentCompanyId:'seller'});
+      assert.equal(ready.status,'ready_for_manual_send');
+      assert.equal(ready.version,2);
+      const snapshot = async () => (await db.query('SELECT * FROM prospect_outreach_drafts WHERE id=$1',[draft.id])).rows[0];
+      const before = await snapshot();
+      assert.match((await call(save,{createOnly:true,editedBody:'Stale tab'},409)).error,/已存在/);
+      await call(save,{createOnly:true,version:ready.version},409);
+      await call(save,{editedBody:'Missing version'},409);
+      await call(save,{version:draft.version},409);
+      await call(save,{createOnly:'true',version:ready.version},400);
+      assert.deepEqual(await snapshot(),before);
+      assert.deepEqual(await call(detail),ready);
+    });
+    await t.test('M6 replies, hard bounces, vacations and manual resolution stop the correct steps',async () => {
+      for (const kind of ['replied','bounced','out_of_office','manual','crm']) {
+        const {id,path,row} = await verifiedLead(kind);
+        const draft = await call(path+'/outreach/draft',{senderCompanyId:'seller',recipientName:'Purchasing'});
+        await call('outreach/'+draft.id+'/finalize',{});
+        await call('outreach/'+draft.id+'/mark-sent',{opId:'sent-'+kind});
+        const queue = async () => ((await call('followups')) as FollowupQueue).followups.filter(row => row.leadId === id);
+        const [a,b] = (await queue()).map(f => 'followups/'+f.id+'/resolve');
+        if (kind === 'manual') {
+          assert.equal((await call(a,{action:'complete'})).status,'completed');
+          assert.equal((await call(b,{action:'dismiss'})).status,'cancelled');
+        } else if (kind === 'crm') {
+          const diff = await call(path+'/crm-diff',{});
+          const target = await call(path+'/convert-crm',{opId:'crm-stop',crmVersionToken:diff.crmVersionToken});
+          await db.query('UPDATE crm_profiles SET do_not_contact=true WHERE customer_id=$1',[target.crmCustomerId]);
+          assert.ok((await queue()).every(f => f.stopped && f.lead.dnc));
+          await call(a,{action:'complete'},409);
+          assert.equal((await queue())[0].status,'blocked_dnc');
+        } else {
+          await call(path+'/contact-events',{opId:kind,eventKind:kind});
+          assert.ok((await queue()).every(f => f.status === 'cancelled' && f.stopped && !f.lead.dnc));
+          if (kind === 'bounced') {
+            const detail: ProspectOutreachDraft = await call(path+'/outreach');
+            assert.ok(detail.gates.some(g => g.code === 'historical_bounce' && g.status === 'blocked'));
+            const second = await prospect(other.id,{query:kind,sourceMode:'public_web'},
+              {publicWeb:async () => [{...row,companyName:'Another name'}]});
+            const sameMailbox: ProspectOutreachDraft = await call('leads/'+second.hits[0].leadId+'/outreach/draft',
+              {senderCompanyId:'seller',recipientName:'Purchasing'},200,other.cookie);
+            assert.ok(sameMailbox.gates.some(g => g.code === 'historical_bounce' && g.status === 'blocked'));
+            assert.deepEqual((await call('followups',undefined,200,other.cookie)).logs,[]);
+          }
+        }
+        await call(a,{action:'complete'},409);
+      }
     });
   } finally { await app.close(); }
 });

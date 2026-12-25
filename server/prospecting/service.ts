@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { cleanPublicText, mapsSearch, officialMapsUrl, publicWebUrl, reconcile, researchInput } from '../../src/prospect-rules.ts';
+import { cleanPublicText, mapsSearch, officialMapsUrl, publicWebUrl, rankProspects, reconcile, researchInput } from '../../src/prospect-rules.ts';
 import type { HsCandidate, MapsReview, MarketResearchReport, ProspectCandidate, ProspectQuery, ResearchInput } from '../../src/prospect-types.ts';
 import { ApiError } from '../api-error.ts';
 import { failedHit, publicSearch } from './public-web.ts';
@@ -93,9 +93,11 @@ export async function prospect(member: string, input: ProspectQuery, providers: 
     }
   }
   if (effectiveSource === 'public_web') items = await (providers.publicWeb ?? publicSearch)({...input,sourceMode:effectiveSource});
+  const candidates = items.map(safeCandidate);
   return writeBatch(member,{id:randomUUID(),query:input.query,sourceMode:input.sourceMode,effectiveSource,fallbackReason,
     mapsUrl:effectiveSource === 'controlled_maps' ? mapsSearch(input.query) : null,
-    counts:reconcile(0,[]),rawHitCount:0,createdAt:new Date().toISOString()}, {kind:'add',items:items.map(safeCandidate)});
+    counts:reconcile(0,[]),rawHitCount:0,createdAt:new Date().toISOString()},
+    {kind:'add',items:input.urls?.length ? candidates : rankProspects(input.query,candidates)});
 }
 
 export function reviewMaps(member: string, batch: string, data: Record<string, unknown>, hitId?: string) {

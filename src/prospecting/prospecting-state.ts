@@ -39,14 +39,14 @@ export const PROSPECTING_TABS = [
   {
     id: 'outreach',
     label: '首封开发信',
-    emptyTitle: '首封开发信即将上线',
-    emptyDesc: '后续版本将仅保存内部草稿与人工发信前检查，供你复制或用本地邮箱手工发送，不会自动外发邮件。',
+    emptyTitle: '还没有可起草开发信的潜客',
+    emptyDesc: '系统保存只读模型初稿与独立人工编辑稿并逐项核查 8 项发前门禁，供你复制或用本地邮箱手工发送，绝不自动外发邮件。',
   },
   {
     id: 'followups',
     label: '回信与跟进',
-    emptyTitle: '回信与跟进即将上线',
-    emptyDesc: '手工发出开发信并登记状态后，后续版本将在这里持续提醒跟进节点与客户回信进展。',
+    emptyTitle: '还没有 +3 / +7 跟进提醒',
+    emptyDesc: '手工发出开发信并登记状态后，系统按上海工作日自动排定 D+3 / D+7 跟进，并在登记回信、退信或退订拒联时立即停发。',
   },
 ] as const;
 

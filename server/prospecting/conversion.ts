@@ -74,6 +74,8 @@ export function convertToCrm(member: string, id: string, input: ConvertCrmInput)
     const crmCustomerId = result.rows[0].customerId;
     if (!crmCustomerId || (targetCustomerId ? crmCustomerId !== targetCustomerId : !result.created))
       throw new ApiError(409,'客户匹配已变化，请重新预览');
+    if (dnc) await c.query(`UPDATE crm_profiles SET dnc_at=now(),dnc_reason='永久禁联'
+      WHERE workspace_id=$1 AND customer_id=$2 AND dnc_at IS NULL`,[workspaceId,crmCustomerId]);
     const convertedAt = new Date().toISOString();
     await c.query(`INSERT INTO prospect_crm_conversions(workspace_id,member_id,op_id,request_hash,lead_id,
       crm_customer_id,mode,decisions_json,applied_fields_json,created_at,workspace_revision,dnc)

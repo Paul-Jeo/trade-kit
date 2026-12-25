@@ -41,17 +41,21 @@ export function DossierSection({
   initialLeadId,
   onClearInitialLeadId,
   onJumpToLeads,
+  onJumpToOutreach,
 }: {
   initialLeadId: string | null;
   onClearInitialLeadId: () => void;
   onJumpToLeads: () => void;
+  onJumpToOutreach?: (leadId: string) => void;
 }) {
   const {notify} = useStore();
 
   const [leads, setLeads] = useState<LeadSummary[]>([]);
   const [leadsLoading, setLeadsLoading] = useState(true);
+  const [leadsLoaded, setLeadsLoaded] = useState(false);
   const [leadsError, setLeadsError] = useState('');
 
+  const [requestedLeadId, setRequestedLeadId] = useState<string | null>(initialLeadId);
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(initialLeadId);
   const [dossier, setDossier] = useState<LeadDossier | null>(null);
   const [dossierLoading, setDossierLoading] = useState(false);
@@ -88,6 +92,7 @@ export function DossierSection({
       const list = await prospectingClient.listLeads(signal);
       if (!mountedRef.current || signal?.aborted) return;
       setLeads(list);
+      setLeadsLoaded(true);
     } catch (err) {
       if (!mountedRef.current || signal?.aborted) return;
       setLeadsError(
@@ -106,20 +111,29 @@ export function DossierSection({
 
   useEffect(() => {
     if (!initialLeadId) return;
+    setRequestedLeadId(initialLeadId);
     setSelectedLeadId(initialLeadId);
     onClearInitialLeadId();
   }, [initialLeadId, onClearInitialLeadId]);
 
   useEffect(() => {
+    if (!leadsLoaded) return;
     if (!leads.length) {
+      setRequestedLeadId(null);
       setSelectedLeadId(null);
       setDossier(null);
       return;
     }
+    if (requestedLeadId && leads.some(item => item.id === requestedLeadId)) {
+      if (selectedLeadId !== requestedLeadId) setSelectedLeadId(requestedLeadId);
+      setRequestedLeadId(null);
+      return;
+    }
+    if (requestedLeadId) setRequestedLeadId(null);
     if (!selectedLeadId || !leads.some(item => item.id === selectedLeadId)) {
       setSelectedLeadId(leads[0].id);
     }
-  }, [leads, selectedLeadId]);
+  }, [leadsLoaded, leads, selectedLeadId, requestedLeadId]);
 
   const loadDossier = useCallback(async (leadId: string) => {
     dossierAbortRef.current?.abort();
@@ -443,6 +457,16 @@ export function DossierSection({
                     <Plus size={13} aria-hidden="true"/>
                     {showAddEvidence ? '收起补充证据' : '补充证据'}
                   </Btn>
+                  {onJumpToOutreach && (
+                    <Btn
+                      quiet
+                      className="prospecting-sm-btn"
+                      disabled={dossier.id !== selectedLeadId}
+                      onClick={() => onJumpToOutreach(dossier.id)}
+                    >
+                      首封开发信
+                    </Btn>
+                  )}
                   <Btn
                     primary
                     className="prospecting-sm-btn"

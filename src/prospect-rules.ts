@@ -1,6 +1,7 @@
 import { DOSSIER_DIMENSIONS, EVIDENCE_SOURCES, PROSPECT_BUCKETS, PROSPECT_CRM_FIELDS,
   type AppliedFields, type CrmDecisions, type CrmFieldDiff, type DossierAssessment, type DossierDimension,
   type DossierStatus, type EvidenceInput, type ProspectCrmCustomer, type ProspectEvidence,
+  type ContactEvent, type FollowupStep, type OutreachFields, type OutreachGate,
   type MarketResearchReport, type ProspectBucket, type ProspectCandidate,
   type ProspectCounts, type ProspectHit, type ProspectIdentity, type ResearchInput, type RestoreAction } from './prospect-types.ts';
 
@@ -166,6 +167,18 @@ export function contactEmails(excerpt: string): string[] {
   return excerpt.match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi) ?? [];
 }
 
+export function isValidOutreachEmail(email: string) {
+  return /^[\w+-]+(?:\.[\w+-]+)*@(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}$/i.test(email.trim());
+}
+
+export function rankProspects(query: string, items: ProspectCandidate[]) {
+  const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]+/gu))];
+  return items.map(item => {
+    const text = (item.companyName + ' ' + item.excerpt).toLowerCase();
+    return {item,score:terms.filter(term => text.includes(term)).length};
+  }).sort((a,b) => b.score-a.score).map(row => row.item);
+}
+
 const dimensionNames: Record<DossierDimension,string> = {
   company_identity:'企业主体', product_fit:'产品匹配', direct_import_signal:'直接进口', contact_channel:'联系方式',
 };
@@ -236,4 +249,103 @@ export function resolveCrmDiff(fields: readonly CrmFieldDiff[], decisions: CrmDe
     patch[field] = prospectValue;
   }
   return patch;
+}
+
+export function permanentStop(event: ContactEvent) {
+  return event === 'unsubscribed' || event === 'refused';
+}
+
+const stopReasons: Record<ContactEvent,string> = {
+  replied:'已回信',bounced:'邮箱已退信',out_of_office:'对方休假',unsubscribed:'已退订',refused:'已拒联',
+};
+
+export function followupStop(dnc: boolean, event?: ContactEvent) {
+  if (event && permanentStop(event)) return {status:'blocked_dnc',cancelReason:stopReasons[event]} as const;
+  if (dnc) return {status:'blocked_dnc',cancelReason:'永久禁联'} as const;
+  return event ? {status:'cancelled',cancelReason:stopReasons[event]} as const : null;
+}
+
+export function computeFollowupSchedule(contactedAtIso: string): FollowupStep[] {
+  // Shift to the Shanghai calendar before checking weekdays, preserving the local contact time.
+  const offset = 8 * 3600000;
+  const day = new Date(Date.parse(contactedAtIso) + offset);
+  if (!Number.isFinite(day.getTime())) throw new Error('请填写有效的联系时间');
+  const steps: FollowupStep[] = [];
+  for (let count = 0; count < 7;) {
+    day.setUTCDate(day.getUTCDate()+1);
+    if ([0,6].includes(day.getUTCDay())) continue;
+    count++;
+    if (count === 3 || count === 7) steps.push({stepKind:count === 3 ? 'day_3' : 'day_7',
+      dueAt:new Date(day.getTime()-offset).toISOString()});
+  }
+  return steps;
+}
+
+const overCommitment = [
+  /最低单?价|(?:价格|单价)最低|保证.{0,8}低于|beat any (?:price|quote)/i,
+  /\b(?:lowest|cheapest|unbeatable)[ -]+(?:(?:possible|available|market|wholesale|factory|per[ -]unit|unit)[ -]+){0,3}price/i,
+  /(?:保证|担保|确保|承诺|无条件|百分之百|100%).{0,20}(?:交货|交付|交期|到货|发货)|包交期|(?:交期|交货).{0,10}(?:保证|承诺|无条件|绝不延误)/,
+  /\b(?:guarantee\w*|promise[ds]?|commit(?:ted)? to|unconditional\w*|100%).{0,40}\b(?:deliver|ship|lead[ -]time)/i,
+  /\b(?:delivery|shipment|lead[ -]time).{0,15}guaranteed/i,
+  /免责|(?:无条件|逾期|延期).{0,8}(?:赔|退款)|(?:全部|所有|一切|全额|无限).{0,6}(?:损失|赔偿|责任)|包赔/,
+  /indemnify|waive.{0,20}liability|(?:cover|compensate).{0,12}(?:all|any) (?:loss|damage)|full compensation/i,
+];
+const abbreviation = /\b(?:[a-z]\.){2,}|\b(?:inc|ltd|co|corp|no|est|vs|approx)\./gi;
+const deniedPromise = /(?:无法|不能|暂不|不)(?:承诺|保证)|\b(?:cannot|can['’]t|do not|don['’]t|unable to|no) (?:guarantee|promise)\b/gi;
+const englishEstimate = /\b(?:delivery|shipment|lead[ -]time|shipping) (?:is|are|will be) (?:estimated|approx(?:imately)?)\b[^,]*|(?:^|,) *(?:estimated?|approx(?:imately)?) +(?:delivery|shipment|lead[ -]time|shipping)\b[^,]*/gi;
+const chineseEstimate = /(?:^|,) *(?:我们|我司|我方|目前|通常|一般)?(?:预计|预估|大约|大概|参考)[^,]*?(?:交货|交付|交期|发货|送达)[^,]*/g;
+
+function maskEstimate(fragment: string) {
+  if (/保证|担保|承诺|确保|包|退款|赔|最低|guarantee|promise|commit|refund|lowest/i.test(fragment)) return fragment;
+  return overCommitment.some(rule => rule.test(fragment)) ? fragment : ' ';
+}
+
+function hasOverCommitment(content: string) {
+  // Capitalization after an abbreviation cannot distinguish a new sentence from "U.S. DELIVERY".
+  const sentences = content.replace(abbreviation,part => part.replaceAll('.',' '))
+    .replace(/(?<=\d)\.(?=\d)/g,' ').split(/[;.!?。\r\n]+/);
+  return sentences.some(sentence => {
+    const text = sentence.replace(deniedPromise,' ')
+      .replace(englishEstimate,maskEstimate).replace(chineseEstimate,maskEstimate);
+    return overCommitment.some(rule => rule.test(text));
+  });
+}
+
+const placeholder = /\{\{|\}\}|\[\s*(?:待|请填|填入|姓名|公司|产品|name|company|recipient|insert|your |product)|\b(?:TBD|TODO|TBC)\b/i;
+const templateField = /\[\s*(?:(?:first|last|full)[ _-]?name|(?:unit[ _-]?)?price|quantity|qty|date|lead[ _-]?time|联系人|收件人|价格|单价|数量|日期|交期|交货期)\s*\]/i;
+
+export function evaluateOutreachGates(draft: OutreachFields, context: {
+  dnc: boolean;
+  history: readonly ContactEvent[];
+  activeCompanyIds: readonly string[];
+  currentCompanyId?: string;
+  dossier: DossierAssessment;
+  evidenceRevoked: boolean;
+  verifiedEmails: readonly string[];
+}): OutreachGate[] {
+  const {dnc,history,activeCompanyIds,currentCompanyId,dossier,evidenceRevoked,verifiedEmails} = context;
+  const {senderCompanyId,recipientEmail,recipientName,editedSubject,editedBody} = draft;
+  const content = (editedSubject + '\n' + editedBody).normalize('NFKC').replace(/\p{Cf}/gu,'')
+    .replace(/\p{Pd}/gu,'-').replace(/[^\S\r\n]+/g,' ');
+  const email = recipientEmail.trim().toLowerCase();
+  const fields = content.replace(/\s+/g,' ') + ' ' + recipientName;
+  const gate = (code: OutreachGate['code'], ok: boolean, pass: string, block: string): OutreachGate =>
+    ({code,status:ok ? 'passed' : 'blocked',reason:ok ? pass : block});
+  return [
+    gate('dnc',!dnc,'未命中禁联名单','已永久禁联，不能继续联系'),
+    gate('historical_bounce',!history.includes('bounced'),'无硬退信记录','该潜客或邮箱有硬退信记录'),
+    gate('unsubscribed_or_refused',!history.some(permanentStop),'无退订或拒联记录','对方已退订或明确拒绝联系'),
+    gate('sender_company_mismatch',!!senderCompanyId && activeCompanyIds.includes(senderCompanyId) &&
+      (currentCompanyId === undefined || currentCompanyId === senderCompanyId),
+      '发件公司有效且一致','发件公司缺失、停用或已切换，请核对落款'),
+    gate(evidenceRevoked ? 'evidence_revoked' : 'dossier_not_eligible',
+      dossier.outreachEligibility.eligible === true && !evidenceRevoked && DOSSIER_DIMENSIONS.every(k => dossier.dimensions[k] === 'verified'),
+      '背调四维均已核实',evidenceRevoked ? '关键证据已撤销，请重新核实' : dossier.outreachEligibility.reason || '背调四维尚未核实'),
+    gate('over_commitment',!hasOverCommitment(content),'未发现越权承诺','请移除最低价、交期保证或免责赔偿承诺'),
+    gate('unresolved_placeholder',!!editedSubject.trim() && !!editedBody.trim() && !/[\r\n]/.test(editedSubject) &&
+      !placeholder.test(fields) && !templateField.test(fields),'主题与正文齐备','请补全主题、正文并替换占位符'),
+    gate('missing_recipient_or_email',!!recipientName.trim() && isValidOutreachEmail(email) &&
+      verifiedEmails.some(address => address.trim().toLowerCase() === email),
+      '收件人和邮箱已核对','请填写收件人和已核实的联系邮箱，目前只能保存内部草稿'),
+  ];
 }

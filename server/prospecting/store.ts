@@ -8,7 +8,10 @@ import { store, workspaceId } from '../store.ts';
 
 export const scope = 'workspace_id=$1 AND member_id=$2';
 
-export async function lockMember(c: PoolClient, member: string) {
+export async function lockMember(c: PoolClient, member: string, crossMemberWrite = false) {
+  // DNC and hard bounces affect other members. Lock the workspace before any member or lead.
+  const lock = crossMemberWrite ? 'pg_advisory_xact_lock' : 'pg_advisory_xact_lock_shared';
+  await c.query(`SELECT ${lock}(hashtextextended($1,0))`,['prospect-dnc:'+workspaceId]);
   await c.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[workspaceId,member]);
 }
 
@@ -120,7 +123,8 @@ async function matchCandidate(c: PoolClient, member: string, item: ProspectCandi
   for (const row of rows) if (row.crm_customer_id) ids.add(row.crm_customer_id);
   const duplicate = batch.hits.find(h => h.leadId && (h.leadId === lead?.id || identityKeys(h).some(k => keys.includes(k))));
   const allKeys = [...keys,...rows.flatMap(row => row.identity_keys)];
-  return {blocked: allKeys.some(k => index.blocked.has(k)), conflict: ids.size > 1 || rows.length > 1,
+  return {blocked: allKeys.some(k => index.blocked.has(k)) || [...ids].some(id => index.blockedIds.has(id)),
+    conflict: ids.size > 1 || rows.length > 1,
     known: !!lead || ids.size > 0, sameEvidence: !!lead?.same && keys.every(k => lead.identity_keys.includes(k)),
     duplicateOf: duplicate?.id ?? null,
     leadId: lead?.id ?? null, crmCustomerId: [...ids][0] ?? null, keys: [...new Set(allKeys)]};
@@ -199,7 +203,9 @@ export function writeBatch(member: string, target: ProspectBatchSummary | string
         const reused = op.kind === 'undo' && (await c.query(
           `SELECT FROM prospect_batch_hits WHERE ${scope} AND lead_id=$3 AND id<>$4
            UNION ALL SELECT FROM prospect_leads WHERE ${scope} AND id=$3
-             AND (dossier_updated_at IS NOT NULL OR linked_crm_customer_id IS NOT NULL) LIMIT 1`,
+             AND (dossier_updated_at IS NOT NULL OR linked_crm_customer_id IS NOT NULL)
+           UNION ALL SELECT FROM prospect_outreach_drafts WHERE ${scope} AND lead_id=$3
+           UNION ALL SELECT FROM prospect_contact_logs WHERE ${scope} AND lead_id=$3 LIMIT 1`,
           [workspaceId,member,hit.leadId,hit.id])).rowCount;
         let next: ProspectHit;
         try {

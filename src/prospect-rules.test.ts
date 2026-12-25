@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { changeExclusion, classify, cleanPublicText, crmFieldDiff, identityKeys, mapsSearch, officialMapsUrl,
-  recomputeLeadDossier, resolveCrmDiff,
+  computeFollowupSchedule, evaluateOutreachGates, followupStop, recomputeLeadDossier, resolveCrmDiff,
   publicAddress, publicWebUrl, reconcile, researchInput, switchHs } from './prospect-rules.ts';
-import { DOSSIER_DIMENSIONS, PROSPECT_BUCKETS, type MarketResearchReport, type ProspectEvidence, type ProspectHit } from './prospect-types.ts';
+import { CONTACT_EVENTS, DOSSIER_DIMENSIONS, PROSPECT_BUCKETS, type MarketResearchReport, type ProspectEvidence, type ProspectHit } from './prospect-types.ts';
 import { prospectingClient } from './shared/prospecting-client.ts';
 import { setClientModeFlag } from './shared/presentation-state.ts';
 
@@ -186,4 +186,82 @@ test('an email owned by another CRM customer cannot fill or replace the target e
     assert.deepEqual(resolveCrmDiff(fields,{}),{});
     assert.deepEqual(resolveCrmDiff(fields,{email:'use_prospect'}),{});
   }
+});
+
+test('M6 eight independent gates report all blockers on the editable version', () => {
+  const draft = {senderCompanyId:'a',editedSubject:'Supply',editedBody:'Interested?',recipientName:'Purchasing',
+    recipientEmail:'Buyer@buyer.test'};
+  const context = {history:[],activeCompanyIds:['a','b'],dnc:false,dossier:recomputeLeadDossier(proofs),
+    evidenceRevoked:false,verifiedEmails:['buyer@buyer.test']};
+  const pass = evaluateOutreachGates(draft,context);
+  assert.equal(pass.length,8);
+  assert.ok(pass.every(g => g.status === 'passed' && g.reason));
+  const all = evaluateOutreachGates({...draft,editedBody:'保证最低价',editedSubject:'',recipientEmail:''},
+    {...context,dnc:true,history:['bounced','refused'],currentCompanyId:'b',evidenceRevoked:true});
+  assert.ok(all.every(g => g.status === 'blocked' && g.reason));
+  assert.deepEqual(all.map(g => g.code),['dnc','historical_bounce','unsubscribed_or_refused','sender_company_mismatch',
+    'evidence_revoked','over_commitment','unresolved_placeholder','missing_recipient_or_email']);
+  const blocked = (fields: Partial<typeof draft>) =>
+    evaluateOutreachGates({...draft,...fields},context).filter(g => g.status === 'blocked').map(g => g.code);
+  for (const fields of [{recipientEmail:''},{recipientName:' '},{recipientEmail:'fake@buyer.test'},{recipientEmail:'a@b'}])
+    assert.deepEqual(blocked(fields),['missing_recipient_or_email']);
+  for (const editedSubject of ['{{Price}}','[待填交期]','TODO','tbd',' ','[Name]','x\r\nbcc:bad'])
+    assert.deepEqual(blocked({editedSubject}),['unresolved_placeholder']);
+  for (const editedBody of ['Dear [First Name], we supply [PRICE].','[First Name]','[Last Name]','[Name]','[Company]',
+    '[PRICE]','[Product]','[Quantity]','[Date]','[Lead Time]','[公司名]','[价格]','[数量]','[交期]','[日期]','[ first_name ]'])
+    assert.deepEqual(blocked({editedBody}),['unresolved_placeholder'],editedBody);
+  for (const editedBody of ['The lowest price','无条件保证交货','保证 7 天交付','承担全部损失','免责','We guarantee delivery',
+    'We indemnify you','We cover all losses','We guarantee the lowest possible unit price.',
+    'We offer the lowest per-unit price.','We guarantee a 5-day lead-time.','A 7-day lead time is guaranteed.',
+    'We promise delivery within five days.','We guarantee a 5‑day lead‑time.',
+    'We guarantee U.S. delivery within 5 days.',
+    'We guarantee U.S. Delivery within 5 days.','WE GUARANTEE U.S. DELIVERY WITHIN 5 DAYS.',
+    'We guarantee, in writing, delivery within 5 days.',
+    '我方承诺，七天内交货。','目前无法承诺具体交货日期，但我方承诺，七天内交货。',
+    '如有逾期，我方全额退款。',
+    '保证品质，预计七天内交付，但我方承诺，五天内发货。',
+    '保证品质，我们预计七天内交付，但我方承诺五天内交货。',
+    '我们预计本周可保证交货。','我们预计七天内交付且逾期全额退款。',
+    'Delivery is estimated at 5 days and we guarantee shipment tomorrow.',
+    'We cannot guarantee exact port clearance, but we guarantee U.S. delivery within 5 days.',
+    '目前无法承诺具体交货日期，但我方承诺七天内交货。','目前无法承诺具体交货日期，但我方保证最低价。',
+    'We cannot promise delivery today but we guarantee shipment tomorrow.',
+    '无法保证今日交付；我方保证明日发货。','No guarantee of clearance. Delivery is guaranteed.',
+    '我方承诺七天内交货，逾期全额退款。','承诺十个工作日内交付。',
+    '我方承诺最低单价。','逾期全额退款','逾期赔偿'])
+    assert.deepEqual(blocked({editedBody}),['over_commitment'],editedBody);
+  for (const term of ['U.K.','E.U.','U.S.A.','Inc.','Ltd.','Co.','Corp.','No. 5','Est.','vs.','approx.','e.g.','i.e.','2.5-day'])
+    assert.deepEqual(blocked({editedBody:`We guarantee ${term} delivery.`}),['over_commitment'],term);
+  for (const prefix of ['无法承诺','不能承诺','不承诺','不保证','无法保证','不能保证','暂不承诺'])
+    assert.deepEqual(blocked({editedBody:prefix+'七天内交货。'}),[],prefix);
+  for (const prefix of ['cannot guarantee',"can't guarantee",'do not guarantee','cannot promise','unable to guarantee','no guarantee'])
+    assert.deepEqual(blocked({editedBody:prefix+' delivery within 5 days.'}),[],prefix);
+  for (const editedBody of ['Dear Jane, our unit price is USD 5. Estimated lead-time is 7 days.',
+    'Dear Mr. Lee, could you confirm the quantity and delivery date?','We are committed to a long-term partnership.',
+    '目前无法承诺具体交货日期，请以双方确认的订单为准。','具体交期暂时无法保证。',
+    'We guarantee quality. Estimated delivery in 5 days.','保证品质，预计七天内交付。',
+    'We guarantee product quality in the U.S. Delivery is estimated at 5 days.',
+    '保证品质，我们预计七天内交付。',
+    'We guarantee quality, estimated delivery in 5 days.','We guarantee quality, approx. delivery in 5 days.',
+    '保证品质，预估七天内交付。','保证产品质量，参考交期为七天。',
+    'We guarantee quality\nEstimated delivery in 5 days.','保证品质！预计七天内交付。',
+    '您好，参考单价为 5 元，预计七天内交货，具体交期以订单确认为准。'])
+    assert.deepEqual(blocked({editedBody}),[],editedBody);
+  assert.deepEqual(blocked({senderCompanyId:''}),['sender_company_mismatch']);
+  assert.deepEqual(blocked({senderCompanyId:'disabled'}),['sender_company_mismatch']);
+  const failed = evaluateOutreachGates(draft,{...context,dossier:recomputeLeadDossier(proofs.slice(1))});
+  assert.ok(failed.some(g => g.code === 'dossier_not_eligible' && g.status === 'blocked'));
+});
+
+test('Shanghai workdays preserve the hour over month, year and UTC weekday boundaries', () => {
+  assert.deepEqual(computeFollowupSchedule('2026-01-30T00:15:00+08:00'),[
+    {stepKind:'day_3',dueAt:'2026-02-03T16:15:00.000Z'},{stepKind:'day_7',dueAt:'2026-02-09T16:15:00.000Z'},
+  ]);
+  assert.deepEqual(computeFollowupSchedule('2026-12-27T16:30:00Z').map(s => s.dueAt),
+    ['2026-12-30T16:30:00.000Z','2027-01-05T16:30:00.000Z']);
+  assert.throws(() => computeFollowupSchedule('bad'));
+  assert.equal(followupStop(false),null);
+  assert.equal(followupStop(true)?.status,'blocked_dnc');
+  for (const event of CONTACT_EVENTS) assert.equal(followupStop(false,event)?.status,
+    ['refused','unsubscribed'].includes(event) ? 'blocked_dnc' : 'cancelled');
 });
