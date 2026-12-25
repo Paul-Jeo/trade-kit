@@ -1,6 +1,20 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {FULL_ACCESS_BOT_CORE_GRANTS as full, intersectBotGrants, type BotGrantIntersection} from './bot-grants.ts';
+import {FULL_ACCESS_BOT_CORE_GRANTS as full, normalizeBotCoreGrants, intersectBotGrants, type BotGrantIntersection} from './bot-grants.ts';
+
+test('empty and pre-V2 defaults grant all modules, but explicit opt-outs and V2 scopes survive', () => {
+  const legacy = {enabled: true, modules: {chat: true, crm: true, orders: true, kb: true, products: true}};
+  for (const raw of [undefined, null, {}, legacy]) {
+    const grants = normalizeBotCoreGrants(raw);
+    assert.deepEqual(grants, full);
+    assert.equal(Object.values(grants.modules).filter(Boolean).length, 11);
+    assert.notEqual(grants.modules, full.modules);
+  }
+  assert.equal(normalizeBotCoreGrants({...legacy, enabled: false}).enabled, false);
+  const scoped = {...full, writeMode: 'propose', modules: {...full.modules, chat: false},
+    allowAllAccounts: false, accountIds: ['one'], allowAllCustomers: false};
+  assert.deepEqual(normalizeBotCoreGrants(scoped), scoped);
+});
 
 const base: BotGrantIntersection = {
   module: 'crm', access: 'write', manager: full, specialist: full, memberAllowed: true,

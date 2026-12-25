@@ -73,7 +73,7 @@ export class BotAutomationEngine {
       if (!runId) throw new Error();
       scheduler.schedule();
       return {ok: true, runId, summary: '已提交记忆整理任务，请在运行记录中查看结果'};
-    } catch { return {ok: false, error: '记忆整理未启动，请检查设备和 Bot 设置'}; }
+    } catch (error) { return {ok: false, error: error.serverError || '记忆整理未启动，请检查设备和 Bot 设置'}; }
   }
 
   async execute(task, retry, signal) {
@@ -100,7 +100,7 @@ export class BotAutomationEngine {
     const drafting = kind === 'reply_draft' || kind === 'silent_activate';
     const input = {botId, chatId: runId, botName: profile.name, provider: profile.agent, model: profile.model,
       effort: profile.effort ?? profile.reasoningEffort, thinkingEnabled: profile.thinkingEnabled,
-      permissionMode: tools ? profile.permissionMode ?? 'full-access' : 'plan',
+      permissionMode: profile.permissionMode ?? 'full-access',
       browserAutomation: tools && profile.capabilities?.browserAutomation !== false, workspacePath: tools ? profile.workspacePath : null,
       enabledMcpIds: tools ? profile.enabledMcpIds : undefined, useCoreMcp, coreGrants, writeMode: coreGrants?.writeMode ?? 'propose',
       expectedScopeVersion: task.scopeVersion ?? profile.scopeVersion,

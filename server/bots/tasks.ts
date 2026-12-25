@@ -44,11 +44,12 @@ export async function triggerTask(c: PoolClient, a: Actor, input: unknown) {
   const p = await policy(c, a);
   if (a.device) prove(p, a);
   const bot = await ownedBot(c, a, uuid(input.botId));
-  if (bot.paused || kind === "look_around" && !bot.coreGrants?.enabled) forbidden();
+  if (bot.paused) forbidden("该 Bot 已暂停，请先恢复运行");
+  if (kind === "look_around" && !bot.coreGrants?.enabled) forbidden("请先启用 Bot 的中台授权");
   const id = uuid(input.sourceId ?? bot.id);
   if (kind === "silent_activate") {
-    const accounts = await silentAccounts(c,a,bot.id);
-    if (!accounts.some(v => id === bot.id || id === v.id)) forbidden();
+    const accounts = await silentAccounts(c,a,true);
+    if (!accounts.some(v => id === bot.id || id === v.id)) forbidden("没有可用的本人聊天账号，请检查账号归属和连接状态");
     return queue(c,a,bot,{bot_id:bot.id,kind,source_id:id,config_version:String(bot.profileVersion)},
       "manual/"+operation(input.operationId),p.version,"manual");
   }
@@ -68,15 +69,17 @@ export async function triggerTask(c: PoolClient, a: Actor, input: unknown) {
   return queue(c, a, bot, plan, "manual/" + operation(input.operationId), p.version, "manual");
 }
 
-async function silentAccounts(c: PoolClient, a: Actor, botId?: string) {
+async function silentAccounts(c: PoolClient, a: Actor, manual = false) {
+  if (manual) return (await c.query(`SELECT id FROM wa_accounts
+    WHERE workspace_id=$1 AND member_id=$2 AND status='active'`,ownerKey(a))).rows;
   return (await c.query(`SELECT a.id,a.takeover_bot_id AS "botId",a.takeover_policy AS policy,
     (SELECT slot_key FROM bot_task_runs r WHERE r.workspace_id=$1 AND r.owner_member_id=$2 AND r.bot_id=b.id
       AND r.kind='silent_activate' AND r.source_id=a.id AND trigger='scheduled' ORDER BY scheduled_at DESC LIMIT 1) AS "lastSlot"
     FROM wa_accounts a JOIN bot_profiles b ON b.workspace_id=a.workspace_id AND b.owner_member_id=a.member_id AND b.id=a.takeover_bot_id
     JOIN bot_policies p ON p.workspace_id=a.workspace_id AND p.owner_member_id=a.member_id AND p.kind='crm_daily'
     WHERE a.workspace_id=$1 AND a.member_id=$2 AND a.status='active' AND a.takeover_mode<>'off' AND NOT b.paused
-      AND ($3::uuid IS NULL OR b.id=$3) AND a.takeover_policy#>>'{silentActivation,enabled}'='true' AND ${approvedChat}`,
-    [...ownerKey(a),botId])).rows;
+      AND a.takeover_policy#>>'{silentActivation,enabled}'='true' AND ${approvedChat}`,
+    ownerKey(a))).rows;
 }
 
 function silentSlot(now: Date, cfg: Required<ChatTakeoverPolicy>) {
@@ -86,20 +89,21 @@ function silentSlot(now: Date, cfg: Required<ChatTakeoverPolicy>) {
 
 async function silentCustomers(c: PoolClient,a: Actor,bot: BotProfile,row: Plan & {trigger?:string;slot_key?:string},
   cutoff: Date,lock: boolean) {
-  const accounts = (await silentAccounts(c,a,bot.id)).filter(v => (row.source_id === bot.id || v.id === row.source_id) &&
-    (row.trigger !== "scheduled" || silentSlot(new Date(),v.policy) === row.slot_key));
+  const accounts = (await silentAccounts(c,a,row.trigger === "manual")).filter(v => (row.source_id === bot.id || v.id === row.source_id) &&
+    (row.trigger !== "scheduled" || v.botId === bot.id && silentSlot(new Date(),v.policy) === row.slot_key));
   if (!accounts.length) return [];
   return (await c.query(`SELECT t.id AS "threadId",t.customer_id AS "customerId",t.peer_name AS "peerName",
     t.detected_lang AS language,t.peer_jid AS "peerJid",t.activity_epoch AS "activityEpoch",t.source_rev AS "sourceRev",
-    t.binding_epoch AS "bindingEpoch",a.acl_epoch AS "aclEpoch",a.id AS "accountId",a.takeover_mode AS mode,a.takeover_policy AS policy,
+    t.binding_epoch AS "bindingEpoch",a.acl_epoch AS "aclEpoch",a.id AS "accountId",
+    CASE WHEN $5 THEN 'off' ELSE a.takeover_mode END AS mode,a.takeover_policy AS policy,
     a.takeover_version AS "policyVersion",${platformSql} AS platform,left(t.last_preview,300) AS preview
     FROM wa_accounts a JOIN chat_threads t ON t.workspace_id=a.workspace_id AND t.wa_account_id=a.id
     JOIN workspace_state ws ON ws.workspace_id=t.workspace_id
     LEFT JOIN crm_profiles p ON p.workspace_id=t.workspace_id AND p.customer_id=t.customer_id
-    WHERE a.workspace_id=$1 AND a.member_id=$2 AND a.id=ANY($3::uuid[]) AND ${direct} AND NOT t.needs_reply
+    WHERE a.workspace_id=$1 AND a.member_id=$2 AND a.status='active' AND a.id=ANY($3::uuid[]) AND ${direct} AND NOT t.needs_reply
       AND t.customer_id IS NOT NULL AND p.archived_at IS NULL AND p.do_not_contact IS NOT TRUE
       AND ws.data->'customers' @> jsonb_build_array(jsonb_build_object('id',t.customer_id,'disabled',false))
-      AND t.last_message_at <= $4::timestamptz - make_interval(days=>(a.takeover_policy#>>'{silentActivation,silentDays}')::int)
+      AND t.last_message_at <= $4::timestamptz - make_interval(days=>coalesce((a.takeover_policy#>>'{silentActivation,silentDays}')::int,7))
       AND NOT EXISTS (SELECT FROM chat_reply_reminders r WHERE r.workspace_id=$1 AND r.thread_id=t.id
         AND r.status IN ('pending','due','draft_ready'))
       AND NOT EXISTS (SELECT FROM chat_threads newer WHERE newer.workspace_id=t.workspace_id
@@ -108,7 +112,7 @@ async function silentCustomers(c: PoolClient,a: Actor,bot: BotProfile,row: Plan 
       AND NOT EXISTS (SELECT FROM bot_silent_outbox o WHERE o.workspace_id=$1 AND o.customer_id=t.customer_id
         AND (o.status IN ('draft_ready','needs_review') OR o.created_at>t.last_message_at))
     ORDER BY t.last_message_at,t.id LIMIT 5 ${lock ? "FOR SHARE OF a FOR UPDATE OF t" : ""}`,
-    [...ownerKey(a),accounts.map(v => v.id),cutoff])).rows;
+    [...ownerKey(a),accounts.map(v => v.id),cutoff,row.trigger === "manual"])).rows;
 }
 
 async function writeSilent(c: PoolClient,a: Actor,bot: BotProfile,customers: Awaited<ReturnType<typeof silentCustomers>>,input: unknown) {
@@ -128,7 +132,7 @@ async function writeSilent(c: PoolClient,a: Actor,bot: BotProfile,customers: Awa
       peer_jid,peer_name,platform,draft_text,zh_reference,language,risk_flags,scheduled_send_at,activity_epoch,audit_meta)
       VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,now()+make_interval(mins=>$14),$15,$16)`,
       [...ownerKey(a),bot.id,ctx.accountId,threadId,customerId,ctx.peerJid,ctx.peerName,ctx.platform,text,zhReference,language,
-        JSON.stringify(meta.riskFlags),ctx.policy.silentActivation.autoSendAfterMinutes,ctx.activityEpoch,
+        JSON.stringify(meta.riskFlags),ctx.policy.silentActivation?.autoSendAfterMinutes ?? 10,ctx.activityEpoch,
         {...meta,confidence,sourceRev:ctx.sourceRev,aclEpoch:ctx.aclEpoch,bindingEpoch:ctx.bindingEpoch,
           policyVersion:Number(ctx.policyVersion)}]);
   }

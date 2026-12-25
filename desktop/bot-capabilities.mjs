@@ -22,7 +22,7 @@ export function resolveCapabilities(input, {api, servers = [], skills = [], back
   const {provider, useCoreMcp, workspacePath, coreGrants} = input;
   if (!isBotProviderId(provider)) throw new Error('未知的 AI 提供商');
   const warnings = [];
-  const mode = normalizeBotPermissionMode(input.permissionMode) ?? (background ? 'plan' : 'default');
+  const mode = normalizeBotPermissionMode(input.permissionMode) ?? 'full-access';
   const full = mode === 'full-access';
   const kimiCli = !api && provider === 'kimi';
   const coreMcpActive = useCoreMcp === true && !kimiCli && coreGrants?.enabled !== false;

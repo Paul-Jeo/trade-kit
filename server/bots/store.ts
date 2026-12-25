@@ -228,7 +228,7 @@ export async function createRun(c: PoolClient, a: Actor, operationId: string, th
   const p = await policy(c, a, !autoSyncUnbound && !hasExplicitScope);
   if (autoSyncUnbound || hasExplicitScope) await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
     [JSON.stringify(["bot", ...ownerKey(a), operationId])]);
-  if (!p.approvedAccounts.length || prechecked && !authorized(p, prechecked)) forbidden();
+  if (!p.approvedAccounts.length || prechecked && !authorized(p, prechecked)) forbidden("请先在整理设置中授权当前聊天账号");
   if (a.device) prove(p, a);
   const slot = "manual/" + operationId;
   const requestHash = hash({
@@ -251,7 +251,7 @@ export async function createRun(c: PoolClient, a: Actor, operationId: string, th
   const resolvedScopeMeta = filing
     ? { authorizedAccounts: filing.authorizedAccounts, coverageScope: filing.coverageScope, filingResults: filing.results }
     : scanned?.scopeMeta;
-  if (effectiveThreadId && autoSyncUnbound && !hasExplicitScope && !authorized(p, await localSnapshot(c, a.owner, effectiveThreadId))) forbidden();
+  if (effectiveThreadId && autoSyncUnbound && !hasExplicitScope && !authorized(p, await localSnapshot(c, a.owner, effectiveThreadId))) forbidden("该会话的聊天账号未获整理授权");
   if ((autoSyncUnbound || hasExplicitScope) && (await policy(c, a)).version !== p.version) conflict();
   await expirePrefills(c, a);
   const automation = !companyId && !old ? await crmAutomation(c, a, automationId) : undefined;

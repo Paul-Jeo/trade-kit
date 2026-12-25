@@ -50,6 +50,7 @@ export const BOT_SCHEMA_VERSION = 'crm-local-v2' as const;
 export const BOT_ORDER_PREFILL_SCHEMA_VERSION = 'order-prefill-v1' as const;
 export const BOT_ORDER_PREFILL_MAX_ITEMS = 20;
 export const BOT_ORDER_PREFILL_MAX_BYTES = 16_384;
+export const BOT_CHAT_TURN_TIMEOUT_MS = 15 * 60_000;
 export const BOT_ORDER_PREFILL_TTL_HOURS = 24;
 export const BOT_DEFAULT_LOCAL_TIME = '12:00' as const;
 export const BOT_TIME_ZONE = 'Asia/Shanghai' as const;
@@ -669,14 +670,8 @@ export const DEFAULT_BOT_PERMISSION_MODE: BotPermissionMode = 'full-access';
 
 export type BotCoreGrants = BotCoreGrantsInput;
 
-/** Historical non-escalated default for empty/legacy rows. */
-export const DEFAULT_BOT_CORE_GRANTS: Readonly<BotCoreGrantsV2> = LEGACY_DEFAULT_BOT_CORE_GRANTS;
-
-/** Preserve the existing modules for new Bots and keep prospecting opt-in. */
-export const NEW_BOT_CORE_GRANTS: Readonly<BotCoreGrantsV2> = {
-  ...FULL_ACCESS_BOT_CORE_GRANTS,
-  modules: {...FULL_ACCESS_BOT_CORE_GRANTS.modules, prospecting: false},
-};
+export const DEFAULT_BOT_CORE_GRANTS = FULL_ACCESS_BOT_CORE_GRANTS;
+export const NEW_BOT_CORE_GRANTS = FULL_ACCESS_BOT_CORE_GRANTS;
 
 export interface BotProfile {
   id: string;

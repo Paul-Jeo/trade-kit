@@ -560,7 +560,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
   const setWindowTheme = setupWindow(app, win, Menu, process.platform);
   const shell = win.webContents;
   tradeKitSession.webRequest.onCompleted?.(({statusCode, url}) => {
-    if ([401, 403].includes(statusCode) && isSameOriginUrl(url, config.tradeKitOrigin) && new URL(url).pathname.startsWith('/api/')) {
+    if (statusCode === 401 && isSameOriginUrl(url, config.tradeKitOrigin) && new URL(url).pathname.startsWith('/api/')) {
       resetBot();
     }
   });

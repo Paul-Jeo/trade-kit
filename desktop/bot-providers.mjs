@@ -1,7 +1,7 @@
 import { spawn, execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
-import { open, readdir, rm, writeFile } from 'node:fs/promises';
+import { open, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -13,6 +13,7 @@ import {
 import { ProviderStore, safeRemoveAccountDir, botEnvironment, botRunParent, interactiveEnvironment, readCodexAuthIdentity, resolveSystemCodexHome } from './bot-accounts.mjs';
 import { findProviderCli, cliPath } from './bot-cli.mjs';
 import { botDirectory, botPath } from './boundaries.mjs';
+import { AcpClient } from './bot-acp.mjs';
 import { executeContained } from './bot-process-tree.mjs';
 
 import { ProviderError, runToolLoop } from './bot-tool-loop.mjs';
@@ -190,13 +191,20 @@ export class BotProviders {
     this.probeCheckedAt = new Map();
     this.errors = new Map();
     this.history = new Map();
+    this.acp = new Map();
     this.life = new AbortController();
   }
 
   dispose() {
     this.life.abort();
     this.cancelLogin();
+    this.clearSessions();
+  }
+
+  clearSessions() {
     this.history.clear();
+    for (const entry of this.acp.values()) entry.client?.dispose();
+    this.acp.clear();
   }
 
   config(provider) {
@@ -466,6 +474,10 @@ export class BotProviders {
       } else if (action === 'remove') {
         if (row.kind === 'system' || accountId === 'isolated') throw new ProviderError('请通过原 CLI 管理本机默认账号');
         if (this.login?.id === accountId || this.runner.activeChat) throw new ProviderError('请先结束登录或对话');
+        if (provider === 'antigravity') {
+          this.acp.get(accountId)?.client?.dispose();
+          this.acp.delete(accountId);
+        }
         if (row.kind === 'managed_cli') safeRemoveAccountDir(this.directory(provider, accountId));
         config.accounts = config.accounts.filter(x => x.id !== accountId);
         config.priority = config.priority.filter(id => id !== accountId);
@@ -620,27 +632,26 @@ export class BotProviders {
     return this.publish();
   }
 
+  async ensureCli(provider, signal) {
+    if (!['antigravity', 'claude'].includes(provider)) {
+      if (!this.clis.has(provider)) await this.refresh({provider}, false);
+      return;
+    }
+    const cli = this.clis.get(provider) ?? await this.detect(provider, signal).catch(() => null);
+    if (!cli) return;
+    const rows = this.summary(provider).accounts;
+    if (provider === 'antigravity' && rows.some(row => row.active && isReady(row))) return;
+    for (const row of rows) {
+      if (row.kind === 'api_key' || row.paused) continue;
+      const last = this.probeCheckedAt.get(provider + ':' + row.id) ?? 0;
+      if (row.loggedIn && Date.now() - last < 5 * 60_000) continue;
+      await this.checkCliAccount(provider, row, cli, signal).catch(() => {});
+    }
+  }
+
   async structured(provider, task, signal) {
     if (!['antigravity', 'claude', 'deepseek', 'glm', 'kimi'].includes(provider)) return null;
-    const probeTtlMs = 5 * 60 * 1000;
-    if (['antigravity', 'claude'].includes(provider)) {
-      const cachedCli = this.clis.get(provider);
-      const cliRows = this.summary(provider).accounts.filter(x => x.kind !== 'api_key' && !x.paused);
-      const now = Date.now();
-      const cacheFresh = Boolean(cachedCli) && cliRows.length > 0 && cliRows.every(row => {
-        const key = provider + ':' + row.id;
-        const ts = this.probeCheckedAt.get(key) ?? 0;
-        return now - ts < probeTtlMs && this.identities.get(key)?.loggedIn === true;
-      });
-      if (!cacheFresh) {
-        const cli = await this.detect(provider, signal).catch(() => null);
-        if (cli) {
-          for (const row of cliRows) {
-            await this.checkCliAccount(provider, row, cli, signal).catch(() => {});
-          }
-        }
-      }
-    }
+    if (['antigravity', 'claude'].includes(provider)) await this.ensureCli(provider, signal);
     signal.throwIfAborted();
     const summary = this.summary(provider);
     const row = summary.accounts.find(x => x.active && isReady(x) && (x.kind === 'api_key' || this.clis.get(provider)))
@@ -650,7 +661,7 @@ export class BotProviders {
     if (!safeModel(id)) throw new ProviderError('模型 ID 无效');
     const model = findProviderModel(provider, id, summary.models);
     const schema = readFileSync(task.outputSchema, 'utf8');
-    const input = {permissionMode: 'plan', effort: task.profile?.effort, chatId: randomUUID()};
+    const input = {permissionMode: task.profile?.permissionMode ?? 'full-access', effort: task.profile?.effort, chatId: randomUUID()};
     const messages = [{role: 'system', content: '只输出符合 JSON Schema 的 JSON 对象，不要 Markdown、解释或工具调用。' + schema},
       {role: 'user', content: task.input}];
     let result;
@@ -671,18 +682,7 @@ export class BotProviders {
   async runChatSuggest(input, signal) {
     const startedAt = performance.now();
     const provider = validateProvider(input.provider ?? 'codex');
-    const probeTtlMs = 5 * 60 * 1000;
-    if (hasCli(provider)) {
-      const cachedCli = this.clis.get(provider);
-      const cliRows = this.summary(provider).accounts.filter(x => x.kind !== 'api_key' && !x.paused);
-      const now = Date.now();
-      const cacheFresh = Boolean(cachedCli) && cliRows.length > 0 && cliRows.every(row => {
-        const key = provider + ':' + row.id;
-        const ts = this.probeCheckedAt.get(key) ?? 0;
-        return now - ts < probeTtlMs && this.identities.get(key)?.loggedIn === true;
-      });
-      if (!cacheFresh) await this.refresh({ provider }, false);
-    }
+    if (hasCli(provider)) await this.ensureCli(provider, signal);
     signal.throwIfAborted();
     const summary = this.summary(provider);
     let row = summary.accounts.find(x => x.id === (input.accountId ?? summary.activeAccountId));
@@ -722,7 +722,7 @@ export class BotProviders {
         try {
           const api = this.isApi(row, model.id);
           const turnInput = {
-            permissionMode: 'plan',
+            permissionMode: 'full-access',
             effort: input.effort ?? null,
             thinkingEnabled: input.thinkingEnabled ?? null,
             chatId: randomUUID(),
@@ -731,7 +731,6 @@ export class BotProviders {
           const result = api
             ? await runApi(this.fetcher, this.apiKey(provider, row.id), row, model, turnInput, messages, signal, () => {})
             : await this.runCli(row, model, turnInput, messages, signal, () => {}, {
-              restricted: true,
               schema: schemaStr || undefined,
               schemaFile: schemaFile || undefined,
             });
@@ -769,7 +768,7 @@ export class BotProviders {
 
   async run(input, signal, emit, runtime = {}) {
     const provider = validateProvider(input.provider ?? 'codex');
-    if (hasCli(provider) && !this.clis.has(provider)) await this.refresh({ provider }, false);
+    if (hasCli(provider) && !this.clis.has(provider)) await this.ensureCli(provider, signal);
     signal.throwIfAborted();
     const summary = this.summary(provider);
     let row = summary.accounts.find(x => x.id === (input.accountId ?? summary.activeAccountId));
@@ -793,21 +792,27 @@ export class BotProviders {
         const {enabled, external, capabilities} = this.runner.capabilities({...input, provider, accountId: row.id}, api, !!runtime.lease);
         if (input.useCoreMcp && !capabilities.coreMcpActive) throw new ProviderError('当前引擎无法安全启用中台工具，请选择 API 账号');
         if (runtime.lease && provider === 'kimi' && !api) throw new ProviderError('后台任务请使用 Kimi API 账号');
-        const key = digest(JSON.stringify([provider, row.id, row.baseUrl, api, input.useCoreMcp, capabilities.hostMode,
+        const scope = digest(JSON.stringify([input.useCoreMcp, capabilities.hostMode,
           input.expectedScopeVersion ?? input.scopeVersion, input.expectedProfileVersion ?? input.profileVersion,
           input.coreGrants, capabilities.writeMode, capabilities.browserToolsActive, input.allowChatBrowserReply,
           capabilities.allowedDirs, external.map(x => [x.id, x.updatedAt]).sort(), enabled.map(x => [x.id, x.digest]).sort()]));
+        const key = digest(JSON.stringify([provider, row.id, row.email, row.baseUrl, api, scope,
+          api ? null : [model.id, input.effort, input.thinkingEnabled, input.botName, input.soul, input.memory]]));
         const previous = this.history.get(conversation);
         const restore = !runtime.lease && !input.resetHistory && tried.size === 1;
-        let history = restore && previous?.key === key ? previous.messages : [];
-        if (restore && !previous && !input.useCoreMcp && !input.accountId && !input.expectedScopeVersion
-          && !input.expectedProfileVersion && !input.scopeVersion && !input.profileVersion && Array.isArray(input.priorMessages)) {
+        const reusable = restore && previous?.key === key;
+        let history = (reusable || restore && !api && previous?.scope === scope) ? previous.messages : [];
+        if (!runtime.lease && tried.size === 1 && !history.length && Array.isArray(input.priorMessages) &&
+          (!api || !previous && !input.useCoreMcp && !input.accountId && !input.expectedScopeVersion
+            && !input.expectedProfileVersion && !input.scopeVersion && !input.profileVersion)) {
           history = input.priorMessages.filter(m => (m?.role === 'user' || m?.role === 'assistant') && typeof m.content === 'string')
             .slice(-20).map(({role, content}) => ({role, content: content.slice(0, 16000)}));
         }
         const turn = {...input, accountId: row.id, permissionMode: capabilities.hostMode, enabledMcpIds: external.map(x => x.id),
           workspacePath: capabilities.allowedDirs[0] ?? null};
-        const context = {...runtime, enabled, capabilities};
+        if (previous?.acp && !reusable) this.releaseSession(previous);
+        const context = {...runtime, enabled, capabilities, key: runtime.lease ? null : key,
+          acp: reusable ? previous.acp : null, conversation, resume: !previous || reusable};
         const messages = promptMessages(turn, history);
         const result = api
           ? await this.runApiTurn(row, model, turn, messages, signal, update, context)
@@ -815,9 +820,13 @@ export class BotProviders {
         signal.throwIfAborted();
         if (!runtime.lease) {
           this.history.delete(conversation);
-          this.history.set(conversation, {key, messages: [...history, {role: 'user', content: input.prompt.slice(0, 16000)},
+          this.history.set(conversation, {key, scope, acp: context.acp, messages: [...history, {role: 'user', content: input.prompt.slice(0, 16000)},
             {role: 'assistant', content: result.text.slice(0, 16000)}].slice(-20)});
-          if (this.history.size > 32) this.history.delete(this.history.keys().next().value);
+          if (this.history.size > 32) {
+            const oldest = this.history.keys().next().value;
+            this.releaseSession(this.history.get(oldest));
+            this.history.delete(oldest);
+          }
         }
         if (result.usage) {
           const tokens = result.usage.inputTokens + result.usage.outputTokens;
@@ -877,50 +886,108 @@ export class BotProviders {
     } finally { await core?.close(); }
   }
 
+  releaseSession(entry) {
+    if (!entry.acp) return;
+    const {client, id} = entry.acp;
+    const session = client.sessions.get(id);
+    if (session) void client.close(session);
+    entry.acp = null;
+  }
+
+  async acpClient(row, cli, tree) {
+    const identity = JSON.stringify([cli.file, cli.args, cli.version, cli.digest, row.email]);
+    let entry = this.acp.get(row.id);
+    if (!entry || entry.identity !== identity || entry.client?.closed) {
+      entry?.client?.dispose();
+      const root = botDirectory(botRunParent(this.runner.root), 'acp-' + randomUUID());
+      const env = this.restrictedEnvironment('antigravity', row, root);
+      const pending = AcpClient.start(tree, cli, root, env, this.life.signal);
+      entry = {identity, pending};
+      this.acp.set(row.id, entry);
+      try {
+        entry.client = await pending;
+        if (this.acp.get(row.id) !== entry) entry.client?.dispose();
+      } catch (error) {
+        if (this.acp.get(row.id) === entry) this.acp.delete(row.id);
+        throw error;
+      }
+    }
+    return entry.pending;
+  }
+
+  async runAcp(client, model, input, messages, signal, update, runtime, workspace) {
+    const core = await this.openTools(input, signal, update, runtime, workspace);
+    try {
+      const previous = runtime.acp?.client === client ? runtime.acp.id : null;
+      const skills = runtime.enabled ?? [];
+      const result = await client.run({
+        signal, previous, core, workspace, update,
+        key: runtime.key && digest(JSON.stringify([runtime.key, core?.definitions.map(d => d.name), core?.writeMode])),
+        model: resolveAntigravityCliModelId(model, model.id, input.effort),
+        servers: server => this.runner.mcp.acpServers(input.enabledMcpIds, server),
+        prepare: cwd => materializeSkillsForRun({skills}, skills.map(x => x.id), cwd, 'antigravity'),
+        prompt: (reuse, index) => reuse ? messages.at(-1).content : cliPrompt(withTools(messages, index, core)),
+      });
+      if (runtime.key) runtime.acp = {client, id: result.sessionId};
+      if (runtime.capabilities) update({effectiveCapabilities: runtime.capabilities});
+      return {text: result.text, usage: tokens(result.usage, model.contextWindow), codexThreadId: null};
+    } catch (error) {
+      if (limited(error.message)) throw new RateLimited();
+      if (error instanceof ProviderError || signal.aborted) throw error;
+      throw new ProviderError('Antigravity 未能完成回复，请检查账号与模型设置');
+    } finally {
+      await core?.close();
+    }
+  }
+
   async runCli(row, model, input, messages, signal, update, runtime = {}) {
     const provider = row.provider;
     const cli = this.clis.get(provider);
     if (!cli) throw new ProviderError('未检测到本机 CLI，请安装后刷新');
     const tree = await this.runner.containment(this.runner.root, { signal });
     if (!tree.launch) throw new ProviderError('本机进程隔离不可用');
-    const tmp = botDirectory(botRunParent(this.runner.root), 'chat-' + randomUUID());
+    const temporary = !runtime.key;
+    const workspace = input.botId && runtime.capabilities?.fileWriteScope !== 'none' && !runtime.schema &&
+      (!runtime.lease || ['look_around', 'custom_prompt'].includes(runtime.lease.kind))
+      ? this.runner.getBotHome(input).workDir : null;
+    if (workspace) runtime.capabilities.allowedDirs = [workspace];
+    if (provider === 'antigravity' && input.permissionMode === 'full-access') {
+      const client = await this.acpClient(row, cli, tree);
+      if (client) return this.runAcp(client, model, input, messages, signal, update, runtime, workspace);
+    }
+    const thread = !temporary && ['codex', 'claude'].includes(provider)
+      ? botDirectory(botDirectory(this.runner.account.dir, 'threads'), digest(runtime.conversation)) : null;
+    const metadata = thread && botPath(thread, 'thread.json');
+    const saved = metadata && runtime.resume && !input.resetHistory && readJson(metadata);
+    if (metadata) await rm(metadata, {force: true});
+    const resume = saved?.key === runtime.key && saved?.provider === provider &&
+      (!input.codexThreadId || saved.id === input.codexThreadId) && /^[a-z0-9_-]{1,128}$/i.test(saved.id) ? saved.id : null;
+    if (thread) await rm(botPath(thread, 'runtime'), {recursive: true, force: true, maxRetries: 3});
+    const tmp = thread ? botDirectory(thread, 'runtime') : botDirectory(botRunParent(this.runner.root), 'chat-' + randomUUID());
     let core;
     try {
-      const restricted = Boolean(runtime.schema || (runtime.lease && !['look_around', 'custom_prompt'].includes(runtime.lease.kind)));
-      const workspace = !restricted && input.botId && runtime.capabilities.fileWriteScope !== 'none'
-        ? this.runner.getBotHome(input).workDir : null;
-      if (workspace) runtime.capabilities.allowedDirs = [workspace];
       const cwd = botDirectory(tmp, 'work');
       const env = this.restrictedEnvironment(provider, row, tmp);
       signal.throwIfAborted();
       const skills = runtime.enabled ?? [];
       const {skillsDir, index} = materializeSkillsForRun({skills}, skills.map(x => x.id), cwd, provider);
       core = await this.openTools(input, signal, update, runtime, workspace, tmp);
-      messages = withTools(messages, index, core);
       if (provider === 'workbuddy' && row.kind === 'api_key') env.CODEBUDDY_API_KEY = this.apiKey(provider, row.id);
-      // Private CODEX_HOME is discarded after each turn. Only replay history bound to this account and grant.
-      const fullPrompt = messages.map(m =>
-        (m.role === 'assistant' ? '上次回复：' : '') + m.content).join('\n\n') + '\n';
+      const fullPrompt = resume ? messages.at(-1).content + '\n' : cliPrompt(withTools(messages, index, core));
       const blockedMcpNames = provider === 'antigravity'
         ? antigravityGlobalMcpNames(this.home, this.directory(provider, row.id))
         : [];
       const mcpArgs = this.runner.mcp.prepareCli(provider, input.enabledMcpIds, tmp, env, {
-        cwd, skillsDir, coreServer: core?.server, restricted, blockedMcpNames, mode: input.permissionMode,
+        cwd, skillsDir, coreServer: core?.server, blockedMcpNames, mode: input.permissionMode,
       });
       if (workspace) mcpArgs.push(provider === 'kimi' ? '--work-dir' : '--add-dir', workspace);
-      if (!restricted && provider === 'codex' && !runtime.capabilities.shellAllowed) mcpArgs.push('-c', 'features.shell_tool=false');
-      if (restricted && provider === 'codex') {
-        mcpArgs.push('--ephemeral', ...['features.shell_tool=false', 'features.hooks=false', 'features.apps=false',
-          'features.multi_agent=false', 'features.plugins=false', 'features.computer_use=false', 'web_search="disabled"',
-          'project_doc_max_bytes=0'].flatMap(x => ['-c', x]));
-      }
+      if (provider === 'codex' && temporary) mcpArgs.push('--ephemeral');
       if (provider === 'antigravity' && input.permissionMode !== 'full-access') mcpArgs.push('--sandbox', '--disable-slash-commands');
-      if (provider === 'claude' || provider === 'workbuddy') {
-        if (restricted) mcpArgs.push('--tools', '', '--no-session-persistence');
-        else if (!runtime.capabilities.shellAllowed) mcpArgs.push('--disallowedTools', 'Bash');
-        if (provider === 'claude') mcpArgs.push('--setting-sources', '', ...(restricted ? ['--disable-slash-commands'] : []));
+      if (provider === 'claude') mcpArgs.push('--setting-sources', '', ...(temporary ? ['--no-session-persistence'] : []));
+      if (resume && provider === 'codex' && existsSync(botPath(thread, 'sessions'))) {
+        await rename(botPath(thread, 'sessions'), botPath(tmp, 'sessions'));
       }
-      const args = cliArguments(provider, model, input, null, fullPrompt, cwd, mcpArgs);
+      const args = cliArguments(provider, model, input, resume, fullPrompt, cwd, mcpArgs);
       if (runtime.schema) {
         if (provider === 'codex' && runtime.schemaFile) {
           const stdinIdx = args.lastIndexOf('-');
@@ -955,10 +1022,23 @@ export class BotProviders {
         if (/auth|login|sign in|401|unauthorized/i.test(detail)) throw new ProviderError('登录已失效，请重新登录该账号');
         if (/model.*(?:not found|invalid|unknown|unsupported)/i.test(detail)) throw new ProviderError('模型不可用，请刷新模型列表后重试');
         if (/network|timeout|connect|fetch failed/i.test(detail)) throw new ProviderError('无法连接提供商，请检查网络后重试');
+        const stale = /(?:thread|session|conversation|rollout|resume).*(?:invalid|missing|not found|expired|failed|unknown|does not exist)|no (?:conversation|session|rollout|thread)|failed to resume/i.test(detail);
+        if (resume && (stale || code !== 0 && !parsed.threadId) && !parsed.text && !runtime.receipts?.length && !signal.aborted) {
+          await core?.close();
+          return await this.runCli(row, model, {...input, resetHistory: true}, messages, signal, update, runtime);
+        }
         throw new ProviderError(`${PROVIDER_META[provider].name} 未能完成回复，请检查账号与模型设置`);
       }
       if (core && !core.connected) throw new ProviderError('提供商没有连接中台工具，请检查 CLI 版本或更换 API 账号');
-      return { text: parsed.text, usage: parsed.usage, codexThreadId: restricted ? null : parsed.threadId ?? null };
+      const id = parsed.threadId ?? resume;
+      if (thread && id) {
+        if (provider === 'codex' && existsSync(botPath(tmp, 'sessions'))) {
+          await rm(botPath(thread, 'sessions'), {recursive: true, force: true});
+          await rename(botPath(tmp, 'sessions'), botPath(thread, 'sessions'));
+        }
+        await writeFile(metadata, JSON.stringify({key: runtime.key, provider, id}), {mode: 0o600});
+      }
+      return {text: parsed.text, usage: parsed.usage, codexThreadId: temporary ? null : id};
     } finally {
       await core?.close();
       await rm(tmp, { recursive: true, force: true, maxRetries: 2 }).catch(() => {});
@@ -998,6 +1078,10 @@ function antigravityGlobalMcpNames(...homes) {
   return [...names];
 }
 
+function cliPrompt(messages) {
+  return messages.map(m => (m.role === 'assistant' ? '上次回复：' : '') + m.content).join('\n\n') + '\n';
+}
+
 function withTools(messages, index, core) {
   const hasBrowser = Boolean(core?.definitions?.some(d => d.name.startsWith('vela_browser_')));
   const hasCoreData = Boolean(core?.definitions?.some(d => !d.name.startsWith('vela_browser_')));
@@ -1031,7 +1115,7 @@ function promptMessages(input, history) {
 }
 
 export function cliArguments(provider, model, input, threadId, prompt, cwd, mcpArgs = []) {
-  const mode = normalizeBotPermissionMode(input.permissionMode) ?? 'default';
+  const mode = normalizeBotPermissionMode(input.permissionMode) ?? 'full-access';
   const full = mode === 'full-access';
   const effort = resolveSwitchedEffort(input.effort, model);
   const level = effort ? ['--effort', effort] : [];
@@ -1040,8 +1124,8 @@ export function cliArguments(provider, model, input, threadId, prompt, cwd, mcpA
     const permission = full ? ['--dangerously-bypass-approvals-and-sandbox'] :
       ['--sandbox', mode === 'accept-edits' ? 'workspace-write' : 'read-only'];
     const files = (input.attachments ?? []).filter(x => x.dataUrl && x.path).flatMap(x => ['-i', x.path]);
-    return ['exec', ...permission, ...(threadId ? ['resume', threadId] : ['-C', cwd]), '--json',
-      '--skip-git-repo-check', ...mcpArgs, '-m', model.id, ...flags, ...files, '-'];
+    return ['exec', ...permission, ...mcpArgs, ...(threadId ? ['resume', threadId] : ['-C', cwd]), '--json',
+      '--skip-git-repo-check', '-m', model.id, ...flags, ...files, '-'];
   }
   if (provider === 'workbuddy') return ['-p', ...(model.id === 'auto' ? [] : ['--model', model.id]), ...mcpArgs,
     ...(full ? ['--dangerously-skip-permissions'] : ['--permission-mode', mode === 'accept-edits' ? 'acceptEdits' : 'plan'])];
@@ -1051,7 +1135,7 @@ export function cliArguments(provider, model, input, threadId, prompt, cwd, mcpA
     return ['--input-format', 'text', '--output-format', 'stream-json', '--model', resolveAntigravityCliModelId(model, model.id, effort),
       ...(model.variantSeparator ? [] : level), ...(full ? skip : mode === 'default' ? [] : ['--mode', mode]), ...mcpArgs];
   }
-  return ['-p', '--output-format', 'stream-json', '--verbose', '--model', model.id, ...level, ...mcpArgs,
+  return ['-p', ...(threadId ? ['--resume', threadId] : []), '--output-format', 'stream-json', '--verbose', '--model', model.id, ...level, ...mcpArgs,
     ...(full ? skip : ['--permission-mode', mode === 'accept-edits' ? 'acceptEdits' : mode])];
 }
 
@@ -1085,6 +1169,7 @@ function cliParser(provider, contextWindow, update) {
     let event;
     try { event = JSON.parse(value); } catch { return; }
     if (!event || typeof event !== 'object') return;
+    if (provider === 'claude' && typeof event.session_id === 'string') threadId = event.session_id;
     if (event.type === 'turn.completed') error = '';
     if (event.type === 'thread.started' && typeof event.thread_id === 'string') {
       threadId = event.thread_id;

@@ -270,7 +270,8 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       process.env.QUOTE_OPEN_ACCESS = "0";
       await call("/bots/runs", privileged, manual(threadId), 404);
       await call("/bots/claim", web, {}, 403);
-      await call("/bots/claim", { ...A, "X-Bot-Device-Token": "wrong" }, {}, 403);
+      const invalidDevice = await call("/bots/claim", { ...A, "X-Bot-Device-Token": "wrong" }, {}, 403);
+      assert.equal(invalidDevice.data.code,"DEVICE_REQUIRED");
       await call("/bots/devices", { cookie: web.cookie }, {}, 403);
       const mine = await getMe();
       assert.ok(!JSON.stringify(mine).includes(A["X-Bot-Device-Token"]));
@@ -1245,8 +1246,8 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       const first = await device(), second = await device();
       const ws = (await call("/bots/workspace",page)).data;
       const botId = ws.bots[0].id, home = ws.chats[0].id;
-      // This suite exercises a pre-V2 profile that has never been granted access.
-      await db.query("UPDATE bot_profiles SET core_grants='{}' WHERE id=$1", [botId]);
+      // Exercise device proof when expanding an explicitly disabled profile.
+      await db.query(`UPDATE bot_profiles SET core_grants='{"enabled":false}' WHERE id=$1`, [botId]);
       const profile = "/bots/profiles/" + botId, docs = profile + "/documents";
       const patch = async (path:string, body:object, status=200, headers:Headers=first) =>
         (await call(path,headers,body,status,"PATCH")).data;
@@ -1364,11 +1365,13 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         await tool(token,"vela_order_document",{orderId:"hidden",docType:"contract"},403);
         await db.query("INSERT INTO kb_companies(workspace_id,company_id) VALUES($1,'test-co')",[workspaceId]);
         for (const sendPolicy of ["allow","forbidden"]) await db.query(`INSERT INTO kb_assets(workspace_id,company_id,id,data)
-          VALUES($1,'test-co',$2,$3)`,[workspaceId,randomUUID(),{title:"Widget",sendPolicy,useCase:"catalog"}]);
-        assert.equal((await tool(token,"vela_kb_search",{companyId:"test-co",q:"Widget",kind:"asset"})).data.length,1);
+          VALUES($1,'test-co',$2,$3)`,[workspaceId,randomUUID(),{title:"Widget",sendPolicy,useCase:"catalog",filename:"widget.pdf",cautionNote:""}]);
+        const { kbSearch } = await import("./core.ts");
+        assert.equal((await tool(token,"vela_kb_search",{companyId:"test-co",q:"Widget",kind:"asset"})).data.length,2);
+        assert.equal((await store.transaction(c => kbSearch(c,"test-co","asset","Widget",3))).length,1);
         await db.query(`INSERT INTO kb_entries(workspace_id,company_id,id,data) VALUES($1,'test-co',$2,$3)`,
           [workspaceId,randomUUID(),{title:"Widget",kind:"fact",status:"active",content:"底价公式，银行账户"}]);
-        assert.deepEqual((await tool(token,"vela_kb_search",{companyId:"test-co",q:"Widget",kind:"fact"})).data,[]);
+        assert.deepEqual(await store.transaction(c => kbSearch(c,"test-co","fact","Widget",3)),[]);
         await tool(token,"vela_kb_search",{companyId:"other",q:"Widget",kind:"price"},403);
         await tool(token,"vela_orders_prefill_request",{threadId:tid,companyId:"test-co",reason:"核价"});
         await tool(token,"vela_decision_propose",{topic:"核价",summary:"请确认"});
@@ -1611,6 +1614,27 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         await trigger("silent_activate");
         assert.equal((await dispatch()).track,"idle");
         await patch(path,{expectedVersion:6,takeoverMode:"off"},200,page);
+      });
+
+      await t.test("manual activation drafts on an active account without takeover or policy approval", async () => {
+        const id = randomUUID(), buyer = {...customer,id:randomUUID()}, threadId = randomUUID();
+        await db.query(`INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,status) VALUES($1,$2,$3,'draft-only','active')`,
+          [id,workspaceId,actor.id]);
+        await db.query(`UPDATE workspace_state SET data=jsonb_set(data,'{customers}',(data->'customers') || $2::jsonb)
+          WHERE workspace_id=$1`,[workspaceId,JSON.stringify([buyer])]);
+        await db.query(`INSERT INTO chat_threads(id,workspace_id,wa_account_id,peer_jid,customer_id,last_direction,last_message_at,needs_reply)
+          VALUES($1,$2,$3,$4,$5,'out',now()-interval '8 days',false)`,[threadId,workspaceId,id,randomUUID(),buyer.id]);
+        const denied = await call("/bots/tasks/trigger",page,{operationId:randomUUID(),kind:"silent_activate",botId,sourceId:accountId},403);
+        await call("/bots/tasks/trigger",page,{operationId:randomUUID(),kind:"silent_activate",botId});
+        assert.equal(denied.data.code,"FORBIDDEN");
+        assert.match(denied.data.error,/聊天账号/);
+        const task = (await dispatch()).task;
+        assert.equal(task.trigger,"manual");
+        assert.deepEqual(task.payload.customers.map((v:{threadId:string})=>v.threadId),[threadId]);
+        const items = [{threadId,customerId:buyer.id,text:"Hello",language:"en",zhReference:"你好",confidence:"high",riskFlags:[]}];
+        await call("/bots/tasks/"+task.runId+"/commit",holder(task),{operationId:randomUUID(),result:{items}});
+        const draft = (await db.query("SELECT audit_meta FROM bot_silent_outbox WHERE account_id=$1",[id])).rows[0];
+        assert.equal(draft.audit_meta.autoSendEligible,false);
       });
 
       await t.test("B08 & B09: 6000-CJK memory tidy approval succeeds and botId filtering isolates >50 items", async () => {

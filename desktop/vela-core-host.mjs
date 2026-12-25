@@ -1,4 +1,5 @@
 import {randomBytes, randomUUID, timingSafeEqual} from 'node:crypto';
+import {BOT_CHAT_TURN_TIMEOUT_MS} from '../src/bot-types.ts';
 import {once} from 'node:events';
 import {chmodSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:net';
@@ -9,7 +10,7 @@ import {grantedTools} from './bot-capabilities.mjs';
 import {ProviderError, toolBudget} from './bot-tool-loop.mjs';
 import {frames, sendFrame} from './vela-core-stdio.mjs';
 
-async function listen(tmp, core) {
+export async function listenCore(tmp, core) {
   const ticket = randomBytes(32);
   const ticketPath = join(tmp, 'core-' + randomUUID());
   const dir = process.platform === 'win32' ? null : mkdtempSync('/tmp/vela-');
@@ -110,7 +111,7 @@ export async function openCoreHost({
   useCoreMcp = true, browser = null, allowBrowserTools = false, allowChatBrowserReply = false, workDir = null,
 }) {
   const controller = new AbortController();
-  const lifetime = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(180000)]);
+  const lifetime = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(BOT_CHAT_TURN_TIMEOUT_MS)]);
   let grantToken = null;
   let post = null;
   const definitions = [];
@@ -210,7 +211,7 @@ export async function openCoreHost({
       ready = true;
     }, get connected() { return ready; }};
     if (native) {
-      connection = await listen(tmp, core);
+      connection = await listenCore(tmp, core);
       if (lifetime.aborted) connection.close();
       lifetime.throwIfAborted();
       core.server = connection.server;

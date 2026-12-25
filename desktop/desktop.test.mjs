@@ -4067,10 +4067,9 @@ function fakeBot(root, mode = 'ok', extra = {}) {
     assert.equal(args.at(-1), '-');
     assert.ok(!args.includes('--ignore-user-config'));
     for (const arg of ['--ephemeral', '--skip-git-repo-check', '--json',
-      'features.shell_tool=false', 'web_search="disabled"', 'project_doc_max_bytes=0',
-      'skills.include_instructions=false', 'model_reasoning_effort="high"']) assert.ok(args.includes(arg));
+      '--dangerously-bypass-approvals-and-sandbox', 'model_reasoning_effort="high"']) assert.ok(args.includes(arg));
     assert.equal(args[args.indexOf('-C') + 1], process.cwd());
-    assert.equal(args[args.indexOf('--sandbox') + 1], 'read-only');
+    assert.ok(!args.includes('--sandbox') && !args.includes('features.shell_tool=false'));
     assert.ok(!args.includes('--trust') && !args.includes('resume'));
     const schema = JSON.parse(fs.readFileSync(args[args.indexOf('--output-schema') + 1], 'utf8'));
     assert.equal(schema.additionalProperties, false);
@@ -4276,6 +4275,9 @@ test('bot IPC aborts on identity, session, power and renderer changes without la
   assert.equal((await ipc('botSetDefaultEffort', 'high')).defaultEffort, 'high');
   assert.equal((await ipc('botCancelRun')).cancelled, false);
   await assert.rejects(ipc('botStartSmokeTest', {prompt: 'SYNTHETIC_SECRET'}), /本机智能体不可用/);
+  const generation = (await ipc('botGetStatus')).generation;
+  completed({url: origin + '/api/bots/tasks/trigger', statusCode: 403});
+  assert.equal((await ipc('botGetStatus')).generation, generation);
   for (const trigger of ['member', 401, 403, 'headers', 'resetSession', 'suspend', 'lock-screen', 'resume',
     'unlock-screen', 'render-process-gone', 'closed']) {
     const before = await ipc('botGetStatus');
@@ -4286,7 +4288,7 @@ test('bot IPC aborts on identity, session, power and renderer changes without la
       sessionData = trigger === 'member' ? {user: {id: 'member-b', role: 'member'}} : trigger;
       await assert.rejects(ipc('botGetStatus'));
       sessionData = signedIn;
-    } else if (trigger === 'headers') completed({url: origin + '/api/session', statusCode: 403});
+    } else if (trigger === 'headers') completed({url: origin + '/api/session', statusCode: 401});
     else if (trigger === 'resetSession') ipc('resetSession');
     else if (trigger === 'render-process-gone') shell.emit(trigger);
     else if (trigger === 'closed') win.emit(trigger);
@@ -4421,11 +4423,12 @@ test('CRM scheduler uses isolated CLI, device storage, heartbeat and idempotent 
   const scheduler = new BotScheduler({runner, origin, session, renewMs: 50, verify: async () => {},
     send(key, data) { events.push([key, data]); }});
   t.after(() => scheduler.dispose());
-  const bound = await scheduler.bindServerDevice();
+  assert.equal((await scheduler.triggerOwnRun({operationId: 'operation', kind: 'crm_daily'})).ok, true);
+  const bound = scheduler.getSchedulerStatus();
   assert.equal(bound.deviceId, deviceId);
   assert.doesNotMatch(readFileSync(runner.account.file, 'utf8'), /a{64}/);
   assert.equal(new BotAccount(root, owner, secureStore).serverProof()['X-Bot-Device-Token'], token);
-  assert.equal((await scheduler.triggerOwnRun({operationId: 'operation', kind: 'crm_daily'})).ok, true);
+  assert.deepEqual(requests, ['/devices', '/runs']);
   await scheduler.tick();
   assert.ok(requests.includes('/runs/run/renew'));
   assert.equal(requests.filter(path => path.endsWith('/start')).length, 1);
@@ -4497,6 +4500,7 @@ test('order_prefill scheduler uses only prefill endpoints, retries the same comm
       requests.push(path);
       if (path === 'runs') {
         assert.deepEqual(body, input);
+        if (requests.length === 1) return Response.json({error: '当前聊天账号未授权'}, {status: 403});
         return Response.json({run: {id: 'run'}});
       }
       if (path === 'claim') return Response.json({runId: 'run', kind: input.kind, generation: 2, leaseToken: 'LEASE_SECRET'});
@@ -4515,6 +4519,8 @@ test('order_prefill scheduler uses only prefill endpoints, retries the same comm
       send: (_, v) => events.push(v)});
     t.after(() => scheduler.dispose());
     assert.equal((await scheduler.triggerOwnRun({...input, kind: 'unknown'})).ok, false);
+    assert.equal((await scheduler.triggerOwnRun(input)).error, '当前聊天账号未授权');
+    assert.notEqual(scheduler.blocked, true);
     assert.equal((await scheduler.triggerOwnRun(input)).ok, true);
     const running = scheduler.tick();
     if (abort) {

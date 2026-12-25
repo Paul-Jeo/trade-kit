@@ -302,12 +302,138 @@ test('isolated Codex OAuth login, contained JSONL turn, real usage and account d
   assert.equal(account(state, provider).accounts.filter(x => x.loggedIn).length, 1);
 });
 
+test('Codex and Claude resume persisted sessions, recover missing IDs and replay only the chosen history', async t => {
+  for (const provider of ['codex', 'claude']) {
+    const {root, runner, make} = fixture(t, {
+      resolveProviderCli: async () => ({file: process.execPath, args: [join(root, 'resume.cjs')], version: 'fixture'}),
+      probe: async () => '{"loggedIn":true}',
+    });
+    mkdirSync(join(root, '.codex'), {recursive: true});
+    writeFileSync(join(root, '.codex', 'auth.json'), '{"OPENAI_API_KEY":"fake"}');
+    writeFileSync(join(root, 'resume.cjs'), `
+      const fs = require('fs'), path = require('path'), args = process.argv.slice(2);
+      const input = fs.readFileSync(0, 'utf8').trim();
+      const codex = args[0] === 'exec';
+      if (!args.includes(codex ? '--dangerously-bypass-approvals-and-sandbox' : '--dangerously-skip-permissions')) process.exit(1);
+      const pos = args.indexOf(codex ? 'resume' : '--resume');
+      const id = pos < 0 ? 'session-' + process.pid : args[pos + 1];
+      const dir = path.join(process.env.CODEX_HOME, 'sessions');
+      if (pos >= 0 && (input === 'expired' || codex && !fs.existsSync(path.join(dir,id)))) {
+        console.error('session not found'); process.exit(1);
+      }
+      if (codex) {
+        fs.mkdirSync(dir, {recursive:true});
+        fs.writeFileSync(path.join(dir,id),'fixture');
+        console.log(JSON.stringify({type:'thread.started',thread_id:id}));
+      } else console.log(JSON.stringify({type:'system',session_id:id}));
+      console.log(JSON.stringify({type:'result',result:JSON.stringify({resumed:pos>=0,input})}));
+    `);
+    const turn = async (r, prompt, patch) => {
+      const result = await r.startBotChatTurn({...chat, unreadAutomationPreamble: '', botId: 'bot', provider, prompt, ...patch});
+      assert.ok(result.ok, result.error);
+      return {id: result.codexThreadId, ...JSON.parse(result.text)};
+    };
+    const first = await turn(runner, 'one');
+    assert.equal(first.resumed, false);
+    const restarted = make();
+    const second = await turn(restarted, 'two', {codexThreadId: first.id});
+    assert.deepEqual(second, {id: first.id, resumed: true, input: 'two'});
+    const expired = await turn(restarted, 'expired');
+    assert.equal(expired.resumed, false);
+    assert.match(expired.input, /two.*expired/s);
+    const changed = await turn(restarted, 'three', {model: 'custom'});
+    assert.equal(changed.resumed, false);
+    assert.match(changed.input, /expired.*three/s);
+    const reset = await turn(restarted, 'four', {model: 'custom', resetHistory: true, priorMessages: [{role: 'user', content: 'rewound'}]});
+    assert.equal(reset.resumed, false);
+    assert.match(reset.input, /rewound.*four/s);
+    assert.doesNotMatch(reset.input, /expired/);
+  }
+});
+
+test('ACP keeps one agent, scopes sessions, sends deltas, closes JSON sessions and reconnects after exit', async t => {
+  const {root, runner, events} = fixture(t, {
+    resolveProviderCli: async () => ({file: process.execPath, args: [join(root, 'acp.cjs')], version: 'fixture'}),
+    probe: async () => 'remaining 100%',
+  });
+  writeFileSync(join(root, 'acp.cjs'), `
+    const args = process.argv.slice(2);
+    if (args[0] !== 'acp' || !args.includes('--dangerously-skip-permissions') ||
+        !args.includes('--gemini-dir') || !args.includes('--app-data-dir')) process.exit(1);
+    const send = body => console.log(JSON.stringify({jsonrpc:'2.0', ...body}));
+    let count = 0, closed = 0, cancelled = false;
+    const servers = new Map();
+    require('readline').createInterface({input:process.stdin}).on('line', line => {
+      const {id,method,params} = JSON.parse(line);
+      const session = params.sessionId;
+      if (method === 'initialize') return send({id,result:{protocolVersion:1}});
+      if (method === 'session/new') {
+        servers.set(String(++count),params.mcpServers.map(s=>s.name));
+        return send({id,result:{sessionId:String(count)}});
+      }
+      if (method === 'session/close') closed++;
+      if (method === 'session/cancel') { cancelled = true; return; }
+      if (method === 'session/prompt') {
+        const input = params.prompt[0].text;
+        if (input === 'invalid') return send({id,error:{code:-32602,message:'Unknown session'}});
+        if (input === 'crash') process.exit(3);
+        const text = JSON.stringify({pid:process.pid,session,closed,cancelled,servers:servers.get(session),input});
+        send({method:'session/update',params:{sessionId:session,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text}}}});
+        if (input === 'wait') return;
+        return send({id,result:{stopReason:'end_turn'}});
+      }
+      send({id,result:{}});
+    });
+  `);
+  const ids = runner.mcp.save({name: 'selected', command: 'fixture'}).servers.map(x => x.id);
+  runner.mcp.save({name: 'unused', command: 'unused'});
+  const base = {provider: 'antigravity', chatId: 'chat', botId: 'bot', enabledMcpIds: ids};
+  const turn = async (prompt, patch) => {
+    const result = await runner.startBotChatTurn({...base, prompt, ...patch});
+    assert.ok(result.ok, result.error);
+    return JSON.parse(result.text);
+  };
+  const first = await turn('original');
+  assert.deepEqual(first.servers, ['selected']);
+  const next = await turn('delta');
+  assert.equal(next.input, 'delta');
+  assert.equal(next.session, first.session);
+  const other = await turn('other', {botId: 'other'});
+  assert.notEqual(other.session, first.session);
+  const json = await runner.runChatSuggest({provider: base.provider, systemPrompt: 'json', userPayload: {test: true}});
+  assert.ok(json.ok, json.error);
+  assert.equal(json.rawReply.pid, first.pid);
+  assert.deepEqual(json.rawReply.servers, []);
+  assert.doesNotMatch(json.rawReply.input, /original/);
+  const resumed = await turn('after');
+  assert.equal(resumed.closed, 1);
+  assert.equal(resumed.session, first.session);
+  const renewed = await turn('invalid');
+  assert.notEqual(renewed.session, first.session);
+  assert.match(renewed.input, /original.*invalid/s);
+  const reset = await turn('fresh', {resetHistory: true});
+  assert.notEqual(reset.session, renewed.session);
+  assert.doesNotMatch(reset.input, /original/);
+  assert.equal((await runner.startBotChatTurn({...base, prompt: 'crash'})).ok, false);
+  const recovered = await turn('again');
+  assert.notEqual(recovered.pid, first.pid);
+  assert.match(recovered.input, /fresh.*again/s);
+  events.on('botChatEvent', event => {
+    if (event.kind === 'status' && event.text?.includes('"input":"wait"')) runner.cancelBotChatTurn(event.runId);
+  });
+  assert.equal((await runner.startBotChatTurn({...base, prompt: 'wait'})).code, 'cancelled');
+  const afterCancel = await turn('continue');
+  assert.ok(afterCancel.cancelled);
+  assert.notEqual(afterCancel.session, recovered.session);
+});
+
 test('agy 1.6.1 consumes long stdin and streams step_update before resolving result or ERROR', async t => {
   const { runner, root, events } = fixture(t, {
     resolveProviderCli: async () => ({ file: process.execPath, args: [join(root, 'agy.cjs')], version: '1.6.1' }),
     probe: async (_, args) => args[0] === 'models' ? 'orchestrator\tOrchestrator' : 'remaining 90%',
   });
   writeFileSync(join(root, 'agy.cjs'), `
+    if (process.argv[2] === 'acp') process.exit(2);
     const prompt = require('fs').readFileSync(0, 'utf8');
     if (process.argv.includes('-p') || process.argv.slice(2,6).join(' ') !== '--input-format text --output-format stream-json'
       || prompt.length < 36000) process.exit(2);
@@ -338,6 +464,7 @@ test('contained Claude, agy and CodeBuddy turns parse stream-json or plain repli
       args[0] === 'usage' ? 'remaining 90%' : '{"loggedIn":true}',
   });
   writeFileSync(join(root, 'fake.cjs'), `
+    if (process.argv[3] === 'acp') process.exit(2);
     const stdin = require('fs').readFileSync(0, 'utf8');
     if (process.argv[2] === 'workbuddy') {
       if (process.argv[3] !== '-p' || process.argv.some(a => a.includes('询价')) || !stdin.includes('询价')) process.exit(2);

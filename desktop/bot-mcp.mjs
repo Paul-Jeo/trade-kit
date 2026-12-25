@@ -471,7 +471,16 @@ export class BotMcpStore {
     });
   }
 
-  prepareCli(provider, ids, tmp, env, {coreServer, skillsDir, cwd = tmp, restricted = false, blockedMcpNames = [], mode} = {}) {
+  acpServers(ids, coreServer) {
+    const pairs = values => Object.entries(values).map(([name, value]) => ({name, value}));
+    const servers = this.selected(ids).map(s => s.transport === 'http'
+      ? {type: 'http', name: s.name, url: s.url, headers: pairs(this.decryptSecretMap(s.headerBox))}
+      : {name: s.name, command: s.command, args: s.args, env: pairs(this.decryptSecretMap(s.envBox))});
+    if (coreServer) servers.push({name: 'vela-core', ...coreServer, env: pairs(coreServer.env)});
+    return servers;
+  }
+
+  prepareCli(provider, ids, tmp, env, {coreServer, skillsDir, cwd = tmp, blockedMcpNames = [], mode} = {}) {
     const active = this.selected(ids);
     let secretSeq = 0;
     const bindEnvRef = value => {
@@ -500,7 +509,7 @@ export class BotMcpStore {
       if (provider === 'antigravity') {
         const names = Object.keys(mcpServers);
         const allow = names.map(name => `mcp(${name}/*)`);
-        const deny = restricted || mode === 'default' || mode === 'plan' ? ['command(*)', 'write_file(*)']
+        const deny = mode === 'default' || mode === 'plan' ? ['command(*)', 'write_file(*)']
           : mode === 'accept-edits' ? ['command(*)'] : [];
         for (const name of new Set(blockedMcpNames)) {
           if (!names.includes(name)) deny.push(`mcp(${name}/*)`);

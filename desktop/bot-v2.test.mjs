@@ -169,29 +169,28 @@ test('CLI adapters merge selected MCP servers with core and Codex preserves sele
   }
 });
 
-test('CRM respects agy and Claude selection, forces no tools and rejects malformed API schema', async t => {
+test('CRM respects agy and Claude selection, uses full access and rejects malformed API schema', async t => {
   for (const agent of ['antigravity', 'claude']) {
     const script = join(temp(t), 'structured.cjs');
     writeFileSync(script, `
       const fs = require('fs'), assert = require('assert/strict');
       const args = process.argv.slice(2);
-      assert.ok(!args.includes('--dangerously-skip-permissions'));
+      assert.ok(args.includes('--dangerously-skip-permissions'));
       assert.ok(args.includes('--json-schema'));
-      assert.ok(args.includes('plan'));
+      assert.ok(!args.includes('plan'));
       assert.ok(fs.readFileSync(0, 'utf8').includes('Widget'));
       const value = ${JSON.stringify(crm)};
       if (args.includes('--input-format')) {
-        assert.ok(args.includes('--sandbox') && args.includes('--disable-slash-commands'));
+        assert.ok(!args.includes('--sandbox'));
         const sIdx = args.indexOf('--settings');
         assert.ok(sIdx >= 0);
         assert.ok(args.includes('--no-server'));
         const {permissions} = JSON.parse(fs.readFileSync(args[sIdx + 1], 'utf8'));
-        assert.deepEqual(permissions.deny.slice(0, 2), ['command(*)', 'write_file(*)']);
-        assert.ok(!permissions.deny.includes('mcp(*)'));
+        assert.ok((permissions.deny ?? []).every(rule => rule.startsWith('mcp(')));
         assert.deepEqual(JSON.parse(fs.readFileSync('.agents/mcp_config.json')).mcpServers,{});
         console.log(JSON.stringify({event:'result',result:{status:'SUCCESS',structured_output:value,response:JSON.stringify(value)}}));
       } else {
-        assert.equal(args[args.indexOf('--tools') + 1], '');
+        assert.ok(!args.includes('--tools'));
         assert.ok(args.includes('--no-session-persistence'));
         assert.deepEqual(JSON.parse(fs.readFileSync(args[args.indexOf('--mcp-config')+1])).mcpServers,{});
         console.log(JSON.stringify({type:'result',structured_output:value}));
@@ -393,7 +392,7 @@ test('dispatch runs all task kinds, commits exact bodies, synchronizes confirmed
   assert.equal((await scheduler.runBotTidyUpNow({botId})).runId, 'tidy_up');
   for (let i = 0; i < 5; i++) await scheduler.tick();
   assert.equal(turns.length, 4);
-  assert.deepEqual(turns.map(x => x.permissionMode), ['plan', 'full-access', 'full-access', 'plan']);
+  assert.deepEqual(turns.map(x => x.permissionMode), Array(4).fill('full-access'));
   assert.deepEqual(turns.map(x => x.browserAutomation), [false, true, true, false]);
   assert.deepEqual(turns.map(x => x.enabledMcpIds), [undefined, ['outside'], ['outside'], undefined]);
   assert.deepEqual(turns.map(x => x.useCoreMcp), [false, false, true, false]);
@@ -461,6 +460,7 @@ test('full-access agy turn launches shim from staged MCP config, exposes readine
   writeFileSync(script, [
     "const fs = require('node:fs'), assert = require('node:assert/strict');",
     "const {spawnSync} = require('node:child_process');",
+    "if (process.argv[2] === 'acp') process.exit(2);",
     "fs.readFileSync(0);",
     "const {mcpServers: servers} = JSON.parse(fs.readFileSync('.agents/mcp_config.json'));",
     "assert.deepEqual(Object.keys(servers), ['vela-core']);",
@@ -507,6 +507,7 @@ test('scheduler saveGrantsWithDevice and saveTakeoverWithDevice forward serverPr
   const session = {
     async fetch(url, init) {
       requests.push({url, method: init.method, headers: init.headers, body: init.body ? JSON.parse(init.body) : null});
+      if (url.endsWith('/claim')) return Response.json({code: 'DEVICE_REQUIRED', error: '设备授权过期'}, {status: 403});
       if (url.endsWith('/profiles/bot-1/grants')) {
         return {ok: true, status: 200, async json() { return {bot: {id: 'bot-1', scopeVersion: 2}, scopeVersion: 2}; }};
       }
@@ -568,6 +569,8 @@ test('scheduler saveGrantsWithDevice and saveTakeoverWithDevice forward serverPr
   assert.equal(denied.status, 403);
   assert.equal(denied.error, '无权修改他人账号接管配置');
   assert.notEqual(scheduler.blocked, true);
+  await assert.rejects(scheduler.request('/claim', {}), /设备授权过期/);
+  assert.equal(scheduler.blocked, true);
 });
 
 test('B10 & N01: default notifications fire on new Bot without explicit settings and API tool 422 fallback surfaces notice', async t => {
@@ -799,9 +802,10 @@ test('background capability flags inherit the Bot sandbox and require explicit r
   assert.equal(resolve({}).allowChatBrowserReply, false);
   assert.equal(resolve({allowChatBrowserReply: true}).allowChatBrowserReply, true);
   assert.equal(resolve({browserAutomation: false, enabledSkillIds: ['vela-builtin-vela-browser']}).browserToolsActive, false);
-  for (const permissionMode of [undefined, 'plan', 'default', 'accept-edits']) {
+  assert.equal(resolve({permissionMode: undefined}).shellAllowed, true);
+  for (const permissionMode of ['plan', 'default', 'accept-edits']) {
     const caps = resolve({permissionMode, allowChatBrowserReply: true});
-    assert.equal(caps.hostMode, permissionMode ?? 'plan');
+    assert.equal(caps.hostMode, permissionMode);
     assert.equal(caps.allowChatBrowserReply, false);
     assert.equal(caps.browserToolsActive, false);
     assert.equal(caps.shellAllowed, false);
