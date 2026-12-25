@@ -2743,6 +2743,7 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
       if (pathname.endsWith('/activity')) return route.fulfill({json: {activityEpoch: 1}});
       if (pathname === '/api/chat/reminders') return route.fulfill({json: {reminders: []}});
       if (pathname === '/api/prospecting/workspace') return route.fulfill({json: {permissions: {canResearch: true, canProspect: true}, reports: [], batches: []}});
+      if (pathname === '/api/prospecting/outreach' || pathname === '/api/prospecting/leads') return route.fulfill({json: []});
       errors.push(`unexpected route: ${req.method()} ${pathname}`);
       return route.fulfill({status: 404, json: {error: 'unexpected'}});
     });
@@ -4041,6 +4042,372 @@ test('M5 prospecting U06 four-dimension dossier, evidence revoke/restore cascade
     } else {
       await page.keyboard.press('Control+.');
     }
+    await page.locator('.global-bot-sidebar').waitFor({state: 'detached'});
+  }
+});
+
+test('M6 prospecting U07 dual-draft + 8 gates + zero auto-send, U08 +3/+7 followups + 409 intercept + permanent DNC, and <=1440px Bot concurrency', async context => {
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const due3Iso = new Date(now.getTime() + 3 * 24 * 3600 * 1000).toISOString();
+  const due7Iso = new Date(now.getTime() + 7 * 24 * 3600 * 1000).toISOString();
+  const data = qaWorkspace();
+  const botId = '11111111-1111-4111-8111-111111111111';
+  const homeChatId = '22222222-2222-4222-8222-222222222222';
+  const mockBot = {
+    id: botId, name: 'CRM 助手', description: '外贸助理', avatar: 'robot', presetKind: 'crm',
+    agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', effort: 'medium', thinkingEnabled: false,
+    permissionMode: 'full-access', autoSyncUnbound: true, docRevision: 1, profileVersion: 1, scopeVersion: 1,
+    paused: false, soul: '', memory: '', enabledMcpIds: [],
+    capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true},
+    createdAt: nowIso, updatedAt: nowIso,
+  };
+
+  const leadId = '33333333-4444-4555-8666-777777777771';
+  const draftId = '44444444-4444-4555-8666-777777777771';
+  const fu3Id = '55555555-4444-4555-8666-777777777771';
+  const fu7Id = '55555555-4444-4555-8666-777777777772';
+  const verifiedEmail = 'purchasing@saigonsolar.vn';
+
+  const lead = {
+    id: leadId,
+    companyName: 'Saigon Solar & Lighting Co.',
+    domain: 'saigonsolar.vn',
+    email: verifiedEmail,
+    country: '越南',
+    sourceBatchId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    crmCustomerId: null,
+    linkedCrmCustomerId: null,
+    linkedCrm: null,
+    convertedAt: null,
+    dossierUpdatedAt: nowIso,
+    status: 'active',
+    dnc: false,
+    dimensions: {
+      company_identity: 'verified',
+      product_fit: 'verified',
+      direct_import_signal: 'verified',
+      contact_channel: 'verified',
+    },
+    outreachEligibility: {eligible: true, reason: null},
+  };
+
+  let draft = null;
+  let finalizeCalls = 0;
+  let markSentCalls = 0;
+  let markSentOpId = null;
+  let resolveCalls = 0;
+  let followups = [];
+  let logs = [];
+
+  function buildGates(current) {
+    const hasContact = Boolean(current.recipientName.trim()) && current.recipientEmail.trim().toLowerCase() === verifiedEmail;
+    return [
+      {code: 'dnc', status: lead.dnc ? 'blocked' : 'passed', reason: lead.dnc ? '已永久禁联，不能继续联系' : '未命中禁联名单'},
+      {code: 'historical_bounce', status: 'passed', reason: '无硬退信记录'},
+      {code: 'unsubscribed_or_refused', status: lead.dnc ? 'blocked' : 'passed', reason: lead.dnc ? '对方已退订或明确拒绝联系' : '无退订或拒联记录'},
+      {code: 'sender_company_mismatch', status: current.senderCompanyId === data.companies[0].id ? 'passed' : 'blocked', reason: current.senderCompanyId === data.companies[0].id ? '发件公司有效且一致' : '发件公司缺失、停用或已切换，请核对落款'},
+      {code: 'dossier_not_eligible', status: 'passed', reason: '背调四维均已核实'},
+      {code: 'over_commitment', status: 'passed', reason: '未发现越权承诺'},
+      {code: 'unresolved_placeholder', status: 'passed', reason: '主题与正文齐备'},
+      {code: 'missing_recipient_or_email', status: hasContact ? 'passed' : 'blocked', reason: hasContact ? '收件人和邮箱已核对' : '请填写收件人和已核实的联系邮箱，目前只能保存内部草稿'},
+    ];
+  }
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', err => errors.push(err.message));
+  await page.addInitScript(id => {
+    localStorage.setItem('trade-kit-current-company', id);
+    window.__copiedTexts = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async text => {
+          window.__copiedTexts.push(text);
+        },
+      },
+    });
+  }, data.companies[0].id);
+
+  await page.route('**/*', route => {
+    const req = route.request();
+    const {pathname} = new URL(req.url());
+    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [mockBot], chats: [{id: homeChatId, botId, title: '主聊天', isHome: true, contextScopeKey: null, codexThreadId: null, lastMessagePreview: '', lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso}], automations: []}});
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname.startsWith('/api/bots/chats/') && pathname.endsWith('/messages')) return route.fulfill({json: {messages: []}});
+    if (pathname === '/api/crm/snapshot') return route.fulfill({json: makeBrowserCrmSnapshot([])});
+    if (pathname === '/api/prospecting/workspace' && req.method() === 'GET') {
+      return route.fulfill({json: {permissions: {canResearch: true, canProspect: true}, reports: [], batches: []}});
+    }
+    if (pathname === '/api/prospecting/leads' && req.method() === 'GET') {
+      return route.fulfill({json: [lead]});
+    }
+    if (pathname === '/api/prospecting/outreach' && req.method() === 'GET') {
+      return route.fulfill({json: draft ? [draft] : []});
+    }
+    if (pathname === `/api/prospecting/leads/${leadId}/outreach` && req.method() === 'GET') {
+      return route.fulfill({json: draft});
+    }
+    if (pathname === `/api/prospecting/leads/${leadId}/outreach/draft` && req.method() === 'POST') {
+      const body = req.postDataJSON() ?? {};
+      const modelSubject = 'Purchasing enquiries for Saigon Solar & Lighting Co.';
+      const modelBody = 'Hello,\n\nStandard lead time is 15 days for IP66 LED floodlights.\n\nBest regards';
+      const next = {
+        id: draftId,
+        leadId,
+        modelSubject,
+        modelBody,
+        senderCompanyId: body.senderCompanyId ?? draft?.senderCompanyId ?? data.companies[0].id,
+        recipientName: body.recipientName ?? draft?.recipientName ?? '',
+        recipientEmail: (body.recipientEmail ?? draft?.recipientEmail ?? '').trim().toLowerCase(),
+        editedSubject: body.editedSubject ?? draft?.editedSubject ?? modelSubject,
+        editedBody: body.editedBody ?? draft?.editedBody ?? modelBody,
+        status: 'internal_draft',
+        invalidatedReason: null,
+        version: (draft?.version ?? 0) + 1,
+        createdAt: draft?.createdAt ?? nowIso,
+        updatedAt: new Date().toISOString(),
+        lead,
+        gates: [],
+      };
+      next.gates = buildGates(next);
+      draft = next;
+      return route.fulfill({json: draft});
+    }
+    if (pathname === `/api/prospecting/outreach/${draftId}/finalize` && req.method() === 'POST') {
+      finalizeCalls++;
+      if (finalizeCalls === 1) {
+        const blockedGates = buildGates(draft).map(g =>
+          g.code === 'over_commitment'
+            ? {...g, status: 'blocked', reason: '请移除最低价、交期保证或免责赔偿承诺'}
+            : g,
+        );
+        return route.fulfill({status: 422, json: {error: '请移除最低价、交期保证或免责赔偿承诺', gates: blockedGates}});
+      }
+      draft = {
+        ...draft,
+        status: 'ready_for_manual_send',
+        version: draft.version + 1,
+        updatedAt: new Date().toISOString(),
+        gates: buildGates(draft),
+      };
+      return route.fulfill({json: draft});
+    }
+    if (pathname === `/api/prospecting/outreach/${draftId}/mark-sent` && req.method() === 'POST') {
+      markSentCalls++;
+      const body = req.postDataJSON();
+      markSentOpId = body.opId;
+      draft = {
+        ...draft,
+        status: 'manually_sent',
+        version: draft.version + 1,
+        updatedAt: new Date().toISOString(),
+        gates: buildGates(draft),
+      };
+      const log = {
+        id: 'log-first-touch',
+        leadId,
+        draftId,
+        opId: body.opId,
+        eventKind: 'manual_first_touch',
+        contactEmail: draft.recipientEmail,
+        note: '',
+        occurredAt: nowIso,
+        createdAt: nowIso,
+      };
+      logs = [log, ...logs];
+      followups = [
+        {
+          id: fu3Id, leadId, draftId, contactLogId: log.id, stepKind: 'day_3', dueAt: due3Iso,
+          status: 'scheduled', cancelReason: null, resolvedAt: null, createdAt: nowIso, updatedAt: nowIso,
+          lead, stopped: false,
+        },
+        {
+          id: fu7Id, leadId, draftId, contactLogId: log.id, stepKind: 'day_7', dueAt: due7Iso,
+          status: 'scheduled', cancelReason: null, resolvedAt: null, createdAt: nowIso, updatedAt: nowIso,
+          lead, stopped: false,
+        },
+      ];
+      return route.fulfill({json: log});
+    }
+    if (pathname === '/api/prospecting/followups' && req.method() === 'GET') {
+      return route.fulfill({json: {followups, logs}});
+    }
+    if (pathname === `/api/prospecting/followups/${fu3Id}/resolve` && req.method() === 'POST') {
+      resolveCalls++;
+      if (resolveCalls === 1) {
+        followups = followups.map(item =>
+          item.id === fu3Id
+            ? {...item, status: 'cancelled', cancelReason: '已回信', resolvedAt: new Date().toISOString(), stopped: true}
+            : item,
+        );
+        return route.fulfill({status: 409, json: {error: '已停发或已处理，请刷新跟进列表'}});
+      }
+      return route.fulfill({json: followups[0]});
+    }
+    if (pathname === `/api/prospecting/leads/${leadId}/contact-events` && req.method() === 'POST') {
+      const body = req.postDataJSON();
+      if (body.eventKind === 'unsubscribed' || body.eventKind === 'refused') {
+        lead.dnc = true;
+        followups = followups.map(item =>
+          item.status === 'scheduled'
+            ? {...item, status: 'blocked_dnc', cancelReason: '已退订', resolvedAt: new Date().toISOString(), lead: {...lead}, stopped: true}
+            : {...item, lead: {...lead}},
+        );
+      }
+      const evLog = {
+        id: 'log-unsub',
+        leadId,
+        draftId,
+        opId: body.opId,
+        eventKind: body.eventKind,
+        contactEmail: verifiedEmail,
+        note: body.note ?? '',
+        occurredAt: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+      };
+      logs = [evLog, ...logs];
+      return route.fulfill({json: evLog});
+    }
+
+    errors.push(`unexpected route: ${req.method()} ${pathname}`);
+    return route.fulfill({status: 404, json: {error: 'unexpected'}});
+  });
+
+  // 1. Open /prospecting/outreach -> generate initial dual draft without email -> saves as internal_draft and blocks finalize/mark-sent
+  await page.goto('https://vela.test/prospecting/outreach');
+  await page.getByRole('button', {name: '生成并保存初始双稿'}).click();
+  await page.locator('.prospecting-gate-col').waitFor();
+  assert.equal(await page.locator('.prospecting-gate-col .prospecting-gate-item').count(), 8);
+  await page.locator('.prospecting-gate-col [data-gate-code="missing_recipient_or_email"][data-gate-status="blocked"]').waitFor();
+  assert.equal(await page.getByRole('button', {name: '通过门禁并定稿'}).isDisabled(), true);
+  assert.equal(await page.getByRole('button', {name: '登记为已手工联系'}).isDisabled(), true);
+  assert.equal(await page.getByRole('button', {name: /自动发信|一键发送|自动群发/}).count(), 0);
+
+  // 2. Edit manual body & toggle Diff -> read-only model initial draft stays intact with diff highlight
+  await page.getByLabel('邮件正文').fill('Hello Mr. Minh,\n\nStandard lead time is 12 days for IP66 LED floodlights.\n\nBest regards');
+  await page.getByRole('button', {name: '对照初稿 Diff'}).click();
+  await page.locator('.prospecting-editor-pane.is-model').getByText('模型初稿（只读保留）').waitFor();
+  await page.locator('.prospecting-diff-del', {hasText: '15'}).waitFor();
+
+  // 3. Fill recipient name & verified email -> save internal draft -> finalize hits 422 -> re-save & finalize -> copy does NOT call mark-sent -> mark manually sent
+  await page.getByLabel('收件人姓名').fill('Mr. Minh');
+  await page.getByLabel('收件邮箱').fill(verifiedEmail);
+  await page.getByRole('button', {name: '保存内部草稿'}).click();
+  await page.locator('button:has-text("通过门禁并定稿"):enabled').waitFor();
+
+  // First finalize returns 422 with over_commitment gate blocked
+  await page.getByRole('button', {name: '通过门禁并定稿'}).click();
+  await page.locator('.prospecting-gate-col [data-gate-code="over_commitment"][data-gate-status="blocked"]').waitFor();
+  await page.locator('.prospecting-banner.is-danger').getByText(/请移除最低价/).waitFor();
+
+  // Save again to clear 422 gate and finalize cleanly
+  await page.getByRole('button', {name: '保存内部草稿'}).click();
+  await page.locator('button:has-text("通过门禁并定稿"):enabled').waitFor();
+  await page.getByRole('button', {name: '通过门禁并定稿'}).click();
+  await page.locator('button:has-text("登记为已手工联系"):enabled').waitFor();
+
+  // Copy & mailto do NOT mutate contact state
+  await page.getByRole('button', {name: '复制正文'}).click();
+  await page.locator('.prospecting-copy-status').getByText(/不会更改联系状态/).waitFor();
+  const mailtoHref = await page.getByRole('link', {name: '用本地邮箱打开（不改联系状态）'}).getAttribute('href');
+  assert.ok(mailtoHref?.startsWith('mailto:purchasing%40saigonsolar.vn?subject='));
+  assert.equal(markSentCalls, 0);
+
+  // Mark manually sent -> enters U08
+  await page.getByRole('button', {name: '登记为已手工联系'}).click();
+  await page.getByRole('button', {name: '查看 +3/+7 跟进队列'}).first().waitFor();
+  assert.equal(markSentCalls, 1);
+  assert.ok(markSentOpId);
+
+  // 4. Responsive 1440 / 1000 / 390px on U07 with concurrent global 312px Bot sidebar -> 0 overflow & gate column yields to top strip
+  for (const viewport of [
+    {width: 1440, height: 900},
+    {width: 1000, height: 800},
+    {width: 390, height: 844},
+  ]) {
+    await page.setViewportSize(viewport);
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      0,
+      `${viewport.width}px outreach view must have 0 horizontal overflow`,
+    );
+
+    await page.keyboard.press('Control+.');
+    await page.locator('.global-bot-sidebar').waitFor();
+    await page.locator('.prospecting-gate-topstrip').waitFor();
+    assert.equal(await page.locator('.prospecting-gate-col').count(), 0);
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      0,
+      `${viewport.width}px outreach + global Bot sidebar must have 0 horizontal overflow`,
+    );
+    await page.keyboard.press(viewport.width <= 760 ? 'Escape' : 'Control+.');
+    await page.locator('.global-bot-sidebar').waitFor({state: 'detached'});
+  }
+
+  // 5. Jump to /prospecting/followups -> verify D+3/D+7 queue, 409 concurrent intercept, and permanent DNC unsubscribe stopping remaining followups
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.getByRole('button', {name: '查看 +3/+7 跟进队列'}).first().click();
+  await page.waitForURL(/\/prospecting\/followups/);
+  await page.locator(`tr[data-followup-id="${fu3Id}"]`).getByText('D+3 工作日').waitFor();
+  await page.locator(`tr[data-followup-id="${fu7Id}"]`).getByText('D+7 工作日').waitFor();
+  await page.locator('li[data-log-kind="manual_first_touch"]').waitFor();
+
+  // Trigger 409 concurrent intercept on D+3 complete -> refreshes queue and shows warning banner
+  await page.locator(`tr[data-followup-id="${fu3Id}"]`).getByRole('button', {name: '标为已完成'}).click();
+  await page.locator('.prospecting-banner.is-warn').getByText(/已拦截/).waitFor();
+  await page.locator(`tr[data-followup-id="${fu3Id}"][data-followup-status="cancelled"]`).waitFor();
+
+  // Open 登记联系结果 -> select 退订 -> requires secondary DNC confirmation -> stops D+7 immediately
+  await page.getByRole('button', {name: '登记联系结果'}).click();
+  const eventModal = page.getByRole('dialog', {name: '登记联系结果'});
+  await eventModal.getByLabel('联系结果').selectOption('unsubscribed');
+  await eventModal.getByText(/将永久写入获客与 CRM 双向禁联名单/).waitFor();
+  const confirmDncBtn = eventModal.getByRole('button', {name: '确认永久禁联并登记'});
+  assert.equal(await confirmDncBtn.isDisabled(), true);
+  await eventModal.getByLabel(/我已确认对方退订或明确拒联/).check();
+  await eventModal.locator('button:has-text("确认永久禁联并登记"):enabled').waitFor();
+  await confirmDncBtn.click();
+  await eventModal.waitFor({state: 'detached'});
+
+  await page.locator(`tr[data-followup-id="${fu7Id}"][data-followup-status="blocked_dnc"]`).waitFor();
+  await page.locator(`tr[data-followup-id="${fu7Id}"]`).getByText('禁联拦截').waitFor();
+  await page.locator('li[data-log-kind="unsubscribed"]').waitFor();
+
+  // 6. Responsive 1440 / 1000 / 390px on U08 with concurrent global Bot sidebar -> 0 horizontal overflow
+  for (const viewport of [
+    {width: 1440, height: 900},
+    {width: 1000, height: 800},
+    {width: 390, height: 844},
+  ]) {
+    await page.setViewportSize(viewport);
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      0,
+      `${viewport.width}px followups view must have 0 horizontal overflow`,
+    );
+
+    await page.keyboard.press('Control+.');
+    await page.locator('.global-bot-sidebar').waitFor();
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      0,
+      `${viewport.width}px followups + global Bot sidebar must have 0 horizontal overflow`,
+    );
+    await page.keyboard.press(viewport.width <= 760 ? 'Escape' : 'Control+.');
     await page.locator('.global-bot-sidebar').waitFor({state: 'detached'});
   }
 });

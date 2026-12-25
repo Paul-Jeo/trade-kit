@@ -6,10 +6,11 @@ import {usePresentationMode} from '../shared/presentation-mode';
 import {prospectingClient} from '../shared/prospecting-client';
 import {useRegisterBotContext} from '../shared/shell-chrome';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
-import {Empty} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {DossierSection} from './DossierSection';
+import {FollowupsSection} from './FollowupsSection';
 import {LeadsSection} from './LeadsSection';
+import {OutreachSection} from './OutreachSection';
 import {ResearchSection} from './ResearchSection';
 import {
   PROSPECTING_TABS,
@@ -45,7 +46,19 @@ export function ProspectingPage() {
   const [error, setError] = useState('');
   const [leadPrefillQuery, setLeadPrefillQuery] = useState('');
   const [selectedDossierLeadId, setSelectedDossierLeadId] = useState<string | null>(() =>
-    new URLSearchParams(location.search).get('lead'),
+    resolveProspectingRouteTab(location.pathname, location.search) === 'dossier'
+      ? new URLSearchParams(location.search).get('lead')
+      : null,
+  );
+  const [selectedOutreachLeadId, setSelectedOutreachLeadId] = useState<string | null>(() =>
+    resolveProspectingRouteTab(location.pathname, location.search) === 'outreach'
+      ? new URLSearchParams(location.search).get('lead')
+      : null,
+  );
+  const [selectedFollowupLeadId, setSelectedFollowupLeadId] = useState<string | null>(() =>
+    resolveProspectingRouteTab(location.pathname, location.search) === 'followups'
+      ? new URLSearchParams(location.search).get('lead')
+      : null,
   );
   const [reloadTick, setReloadTick] = useState(0);
   const mountedRef = useRef(true);
@@ -142,10 +155,39 @@ export function ProspectingPage() {
     setSelectedDossierLeadId(null);
   }, []);
 
+  const handleJumpToOutreach = useCallback(
+    (leadId?: string) => {
+      if (leadId) setSelectedOutreachLeadId(leadId);
+      navigate(prospectingTabPath('outreach'));
+    },
+    [navigate],
+  );
+
+  const handleClearOutreachLeadId = useCallback(() => {
+    setSelectedOutreachLeadId(null);
+  }, []);
+
+  const handleJumpToFollowups = useCallback(
+    (leadId?: string) => {
+      if (leadId) setSelectedFollowupLeadId(leadId);
+      navigate(prospectingTabPath('followups'));
+    },
+    [navigate],
+  );
+
+  const handleClearFollowupLeadId = useCallback(() => {
+    setSelectedFollowupLeadId(null);
+  }, []);
+
   useEffect(() => {
     const queryLead = new URLSearchParams(location.search).get('lead');
-    if (activeTab === 'dossier' && queryLead) {
+    if (!queryLead) return;
+    if (activeTab === 'dossier') {
       setSelectedDossierLeadId(queryLead);
+    } else if (activeTab === 'outreach') {
+      setSelectedOutreachLeadId(queryLead);
+    } else if (activeTab === 'followups') {
+      setSelectedFollowupLeadId(queryLead);
     }
   }, [activeTab, location.search]);
 
@@ -185,7 +227,7 @@ export function ProspectingPage() {
       </div>
 
       <section
-        className={`prospecting-panel${activeTab === 'research' || activeTab === 'leads' || activeTab === 'dossier' ? ' is-workspace' : ''}`}
+        className="prospecting-panel is-workspace"
         role="tabpanel"
         aria-label={currentMeta.label}
       >
@@ -215,11 +257,22 @@ export function ProspectingPage() {
             initialLeadId={selectedDossierLeadId}
             onClearInitialLeadId={handleClearDossierLeadId}
             onJumpToLeads={() => selectTab('leads')}
+            onJumpToOutreach={handleJumpToOutreach}
+          />
+        ) : activeTab === 'outreach' ? (
+          <OutreachSection
+            initialLeadId={selectedOutreachLeadId}
+            onClearInitialLeadId={handleClearOutreachLeadId}
+            onJumpToDossier={handleJumpToDossier}
+            onJumpToFollowups={handleJumpToFollowups}
+            onJumpToLeads={() => selectTab('leads')}
           />
         ) : (
-          <Empty title={currentMeta.emptyTitle}>
-            <p>{currentMeta.emptyDesc}</p>
-          </Empty>
+          <FollowupsSection
+            initialLeadId={selectedFollowupLeadId}
+            onClearInitialLeadId={handleClearFollowupLeadId}
+            onJumpToOutreach={handleJumpToOutreach}
+          />
         )}
       </section>
     </div>

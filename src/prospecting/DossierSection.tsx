@@ -41,10 +41,12 @@ export function DossierSection({
   initialLeadId,
   onClearInitialLeadId,
   onJumpToLeads,
+  onJumpToOutreach,
 }: {
   initialLeadId: string | null;
   onClearInitialLeadId: () => void;
   onJumpToLeads: () => void;
+  onJumpToOutreach?: (leadId: string) => void;
 }) {
   const {notify} = useStore();
 
@@ -443,6 +445,15 @@ export function DossierSection({
                     <Plus size={13} aria-hidden="true"/>
                     {showAddEvidence ? '收起补充证据' : '补充证据'}
                   </Btn>
+                  {onJumpToOutreach && (
+                    <Btn
+                      quiet
+                      className="prospecting-sm-btn"
+                      onClick={() => onJumpToOutreach(dossier.id)}
+                    >
+                      首封开发信
+                    </Btn>
+                  )}
                   <Btn
                     primary
                     className="prospecting-sm-btn"

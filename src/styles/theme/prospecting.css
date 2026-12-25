@@ -83,7 +83,7 @@
   height: 38px; padding: 0 12px; border-bottom: 1px solid var(--sep);
   display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; color: var(--muted);
 }
-.prospecting-list-scroll { overflow-y: auto; max-height: 540px; }
+.prospecting-list-scroll { overflow-y: auto; max-height: 540px; overscroll-behavior: contain; }
 
 .prospecting-report-item {
   width: 100%; border: 0; border-bottom: 1px solid var(--sep); background: transparent;
@@ -414,14 +414,188 @@
 .prospecting-crm-foot-hint { min-width: 0; }
 .prospecting-crm-foot-btns { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
 
+/* ===== U07 首封开发信双稿对照与 8 项确定性门禁 ===== */
+.prospecting-outreach-shell { display: flex; flex-direction: column; width: 100%; min-width: 0; }
+.prospecting-outreach-layout {
+  display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: 500px; min-width: 0;
+}
+.prospecting-outreach-queue {
+  border-right: 1px solid var(--sep); background: var(--bg);
+  display: flex; flex-direction: column; min-width: 0;
+}
+.prospecting-outreach-workspace {
+  display: flex; align-items: stretch; min-width: 0; width: 100%;
+}
+.prospecting-outreach-main {
+  flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; background: var(--surface);
+}
+.prospecting-outreach-bar {
+  padding: 10px 16px; border-bottom: 1px solid var(--sep); background: var(--bg);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.prospecting-outreach-bar-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.prospecting-outreach-bar-left h2 { margin: 0; font-size: 14.5px; font-weight: 650; text-wrap: balance; }
+.prospecting-outreach-bar-right { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.prospecting-outreach-fields {
+  padding: 12px 16px; border-bottom: 1px solid var(--sep);
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+}
+
+.prospecting-editor-grid { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1 1 auto; min-width: 0; }
+.prospecting-editor-grid.is-split { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.prospecting-editor-pane {
+  padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0;
+  border-right: 1px solid var(--sep);
+}
+.prospecting-editor-pane:last-child { border-right: 0; }
+.prospecting-editor-pane.is-model { background: var(--bg); }
+.prospecting-pane-label {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 12px; font-weight: 600; color: var(--muted);
+}
+.prospecting-pane-label-ops { display: inline-flex; align-items: center; gap: 8px; }
+.prospecting-model-subject {
+  font-size: 12.5px; color: var(--ink); padding-bottom: 8px; border-bottom: 1px solid var(--sep);
+  overflow-wrap: anywhere;
+}
+.prospecting-model-body {
+  font-size: 13px; line-height: 1.6; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.prospecting-body-field textarea {
+  width: 100%; min-height: 200px; padding: 9px 10px; font-size: 13px; line-height: 1.6; resize: vertical;
+}
+
+.prospecting-inline-diff {
+  padding: 10px 12px; border: 1px solid var(--sep); border-radius: var(--r-sm); background: var(--bg);
+  display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; line-height: 1.55;
+}
+.prospecting-inline-diff-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  font-size: 11.5px; font-weight: 600; color: var(--muted);
+}
+.prospecting-inline-diff-subject { color: var(--ink); overflow-wrap: anywhere; }
+.prospecting-inline-diff-body { color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.prospecting-diff-del {
+  background: var(--danger-soft); color: var(--danger); text-decoration: line-through;
+  padding: 0 2px; border-radius: 2px;
+}
+.prospecting-diff-add {
+  background: var(--ok-soft); color: var(--ok); text-decoration: none;
+  padding: 0 2px; border-radius: 2px;
+}
+
+.prospecting-gate-col {
+  width: 276px; flex: 0 0 276px; border-left: 1px solid var(--sep); background: var(--bg);
+  display: flex; flex-direction: column; min-width: 0;
+}
+.prospecting-gate-ratio { font-size: 12px; font-weight: 650; }
+.prospecting-gate-ratio.is-ok { color: var(--ok); }
+.prospecting-gate-ratio.is-danger { color: var(--danger); }
+.prospecting-gate-scroll { overflow-y: auto; overscroll-behavior: contain; flex: 1 1 auto; display: flex; flex-direction: column; }
+
+.prospecting-gate-topstrip {
+  border-bottom: 1px solid var(--sep); background: var(--bg);
+  display: flex; flex-direction: column;
+}
+.prospecting-gate-topstrip-head {
+  padding: 8px 16px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.prospecting-gate-topstrip-summary {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--ink);
+}
+
+.prospecting-gate-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.prospecting-gate-list.is-compact { border-top: 1px solid var(--sep); background: var(--surface); }
+.prospecting-gate-item {
+  padding: 9px 12px; border-bottom: 1px solid var(--sep);
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+}
+.prospecting-gate-item-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.prospecting-gate-item-body strong {
+  display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: var(--ink);
+}
+.prospecting-gate-item-body strong.is-blocked { color: var(--danger); }
+.prospecting-gate-item-body span { font-size: 11.5px; color: var(--ink-2); line-height: 1.4; overflow-wrap: anywhere; }
+.prospecting-gate-note {
+  margin: 0; padding: 10px 12px; border-bottom: 1px solid var(--sep);
+  background: var(--warn-soft); color: var(--warn); font-size: 11.5px; line-height: 1.45;
+}
+.prospecting-gate-policy {
+  margin: 0; padding: 10px 12px; font-size: 11.5px; color: var(--muted); line-height: 1.5;
+}
+
+.prospecting-outreach-foot {
+  padding: 10px 16px; border-top: 1px solid var(--sep); background: var(--surface);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.prospecting-outreach-foot-secondary {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0;
+}
+.prospecting-outreach-foot-primary {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto;
+}
+.prospecting-copy-status { font-size: 12px; color: var(--ok); font-weight: 500; }
+
+/* ===== U08 回信与 +3/+7 跟进及永久禁联 ===== */
+.prospecting-followups-shell { display: flex; flex-direction: column; width: 100%; min-width: 0; }
+.prospecting-followups-bar {
+  padding: 10px 16px; border-bottom: 1px solid var(--sep); background: var(--bg);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.prospecting-followups-bar-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.prospecting-followups-section { display: flex; flex-direction: column; min-width: 0; border-bottom: 1px solid var(--sep); }
+.prospecting-followups-section:last-child { border-bottom: 0; }
+.prospecting-section-strip {
+  padding: 9px 16px; border-bottom: 1px solid var(--sep); background: var(--bg);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.prospecting-section-strip-title { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.prospecting-section-strip-title h2 { margin: 0; font-size: 13px; font-weight: 650; text-wrap: balance; }
+.prospecting-followup-company-row { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.prospecting-due-cell { white-space: nowrap; font-weight: 500; }
+
+.prospecting-log-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.prospecting-log-row {
+  padding: 10px 16px; border-top: 1px solid var(--sep);
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+}
+.prospecting-log-row:first-child { border-top: 0; }
+.prospecting-log-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.prospecting-log-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
+.prospecting-log-note { margin: 0; font-size: 12px; color: var(--ink-2); line-height: 1.45; overflow-wrap: anywhere; }
+.prospecting-log-time { font-size: 12px; color: var(--muted); white-space: nowrap; flex-shrink: 0; }
+
+.modal.prospecting-event-modal {
+  width: 520px; max-height: min(680px, 84vh); padding: 20px 22px;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.prospecting-event-form {
+  display: flex; flex-direction: column; gap: 12px; overflow-y: auto; overscroll-behavior: contain;
+}
+.prospecting-event-form textarea { width: 100%; padding: 7px 10px; font-size: 12.5px; resize: vertical; }
+.prospecting-dnc-confirm-box {
+  padding: 10px 12px; border-radius: var(--r-sm); background: var(--danger-soft); color: var(--danger);
+  display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; line-height: 1.5;
+}
+.prospecting-dnc-checkbox {
+  display: flex; align-items: flex-start; gap: 8px; font-size: 12px; font-weight: 600;
+  color: var(--ink); cursor: pointer;
+}
+.prospecting-dnc-checkbox input { margin-top: 2px; flex-shrink: 0; }
+.prospecting-event-modal-foot { margin-top: 4px; padding-top: 12px; justify-content: flex-end; gap: 8px; }
+
 /* ===== 响应式与并发退让（1440px / 1000px / 390px 零横向溢出） ===== */
 @media (max-width: 1440px) {
   .workbench-shell.has-global-bot-open .prospecting-maps-drawer { display: none; }
-  .workbench-shell.has-global-bot-open .prospecting-dossier-split { grid-template-columns: minmax(0, 1fr); }
-  .workbench-shell.has-global-bot-open .prospecting-dossier-queue {
+  .workbench-shell.has-global-bot-open .prospecting-dossier-split,
+  .workbench-shell.has-global-bot-open .prospecting-outreach-layout { grid-template-columns: minmax(0, 1fr); }
+  .workbench-shell.has-global-bot-open .prospecting-dossier-queue,
+  .workbench-shell.has-global-bot-open .prospecting-outreach-queue {
     border-right: 0; border-bottom: 1px solid var(--sep);
   }
-  .workbench-shell.has-global-bot-open .prospecting-dossier-queue .prospecting-list-scroll { max-height: 176px; }
+  .workbench-shell.has-global-bot-open .prospecting-dossier-queue .prospecting-list-scroll,
+  .workbench-shell.has-global-bot-open .prospecting-outreach-queue .prospecting-list-scroll { max-height: 164px; }
   .workbench-shell.has-global-bot-open .prospecting-dim-matrix { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .workbench-shell.has-global-bot-open .prospecting-dim-cell { border-bottom: 1px solid var(--sep); }
   .workbench-shell.has-global-bot-open .prospecting-dim-cell:nth-child(2n) { border-right: 0; }
@@ -430,30 +604,39 @@
 
 @media (max-width: 1180px) {
   .prospecting-form-grid, .prospecting-ev-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .prospecting-research-split, .prospecting-dossier-split { grid-template-columns: 220px minmax(0, 1fr); }
+  .prospecting-research-split, .prospecting-dossier-split, .prospecting-outreach-layout {
+    grid-template-columns: 212px minmax(0, 1fr);
+  }
+  .prospecting-outreach-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 1024px) {
-  .prospecting-research-split, .prospecting-dossier-split { grid-template-columns: minmax(0, 1fr); }
-  .prospecting-report-list, .prospecting-dossier-queue { border-right: 0; border-bottom: 1px solid var(--sep); }
-  .prospecting-list-scroll { max-height: 220px; }
+  .prospecting-research-split, .prospecting-dossier-split, .prospecting-outreach-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .prospecting-report-list, .prospecting-dossier-queue, .prospecting-outreach-queue {
+    border-right: 0; border-bottom: 1px solid var(--sep);
+  }
+  .prospecting-list-scroll { max-height: 200px; }
   .prospecting-leads-workspace.has-maps-drawer { flex-direction: column; }
   .prospecting-maps-drawer { width: 100%; flex: 0 0 auto; border-left: 0; border-top: 1px solid var(--sep); }
 }
 
 @media (max-width: 760px) {
   .prospecting-form-grid, .prospecting-drawer-row-2, .prospecting-ev-form-grid,
-  .prospecting-crm-compare-grid { grid-template-columns: minmax(0, 1fr); }
+  .prospecting-crm-compare-grid, .prospecting-outreach-fields { grid-template-columns: minmax(0, 1fr); }
   .prospecting-dim-matrix { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .prospecting-dim-cell { border-bottom: 1px solid var(--sep); }
   .prospecting-dim-cell:nth-child(2n) { border-right: 0; }
   .prospecting-dim-cell:nth-last-child(-n+2) { border-bottom: 0; }
   .prospecting-research-create, .prospecting-batch-builder, .prospecting-batch-strip,
   .prospecting-reconcile-bar, .prospecting-detail-head, .prospecting-detail-block,
-  .prospecting-dossier-inline-form {
+  .prospecting-dossier-inline-form, .prospecting-outreach-bar, .prospecting-outreach-fields,
+  .prospecting-editor-pane, .prospecting-outreach-foot, .prospecting-followups-bar,
+  .prospecting-section-strip, .prospecting-log-row {
     padding-left: 12px; padding-right: 12px;
   }
-  .prospecting-ev-row { flex-direction: column; }
+  .prospecting-ev-row, .prospecting-log-row { flex-direction: column; }
   .prospecting-batch-select-wrap { flex-direction: column; align-items: stretch; }
   .prospecting-batch-select-wrap select { max-width: 100%; }
 }
