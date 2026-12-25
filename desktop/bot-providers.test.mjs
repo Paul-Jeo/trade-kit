@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawn } from 'node:child_process';
-import { existsSync, lstatSync, mkdtempSync, symlinkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, symlinkSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { EventEmitter, once } from 'node:events';
@@ -41,7 +41,7 @@ const identity = { origin: 'https://trade.example', workspaceId: 'workspace', me
 const chat = { chatId: 'chat-1', botName: '助手', prompt: '询价', soul: '外贸', memory: '已报价', unreadAutomationPreamble: '有待办' };
 
 function fixture(t, custom = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'bot-providers-'));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'bot-providers-')));
   const events = new EventEmitter();
   const runners = [];
   const make = (options = {}) => {
