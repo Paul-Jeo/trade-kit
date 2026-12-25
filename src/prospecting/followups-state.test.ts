@@ -10,7 +10,9 @@ import {
   followupStatusMeta,
   followupStepLabel,
   formatShanghaiDateTime,
+  isPermanentDncConfirmed,
   isPermanentDncEvent,
+  permanentDncConfirmationKey,
   summarizeFollowupQueue,
   type FollowupQueueItem,
 } from './followups-state.ts';
@@ -102,7 +104,7 @@ test('U08 followup status mapping, step labels, queue filtering, and Asia/Shangh
   assert.deepEqual(contactLogKindMeta('unsubscribed'), {label: '退订', tone: 'danger'});
 });
 
-test('U08 permanent DNC events require explicit secondary confirmation before submit', () => {
+test('U08 permanent DNC events bind secondary confirmation strictly to leadId + eventKind', () => {
   assert.match(PERMANENT_DNC_WARNING, /永久写入获客与 CRM 双向禁联名单/);
   assert.equal(isPermanentDncEvent('unsubscribed'), true);
   assert.equal(isPermanentDncEvent('refused'), true);
@@ -110,40 +112,65 @@ test('U08 permanent DNC events require explicit secondary confirmation before su
   assert.equal(isPermanentDncEvent('bounced'), false);
   assert.equal(isPermanentDncEvent('out_of_office'), false);
 
+  const alphaUnsubKey = permanentDncConfirmationKey('lead-alpha', 'unsubscribed');
+  assert.equal(alphaUnsubKey, 'lead-alpha:unsubscribed');
+  assert.equal(permanentDncConfirmationKey('lead-alpha', 'replied'), null);
+
   assert.equal(
     canSubmitContactEvent({
-      leadId: 'lead-1',
+      leadId: 'lead-alpha',
       eventKind: 'replied',
-      confirmedPermanentDnc: false,
+      confirmedDncKey: null,
       submitting: false,
     }),
     true,
   );
   assert.equal(
     canSubmitContactEvent({
-      leadId: 'lead-1',
+      leadId: 'lead-alpha',
       eventKind: 'unsubscribed',
-      confirmedPermanentDnc: false,
+      confirmedDncKey: null,
       submitting: false,
     }),
     false,
   );
   assert.equal(
     canSubmitContactEvent({
-      leadId: 'lead-1',
+      leadId: 'lead-alpha',
+      eventKind: 'unsubscribed',
+      confirmedDncKey: alphaUnsubKey,
+      submitting: false,
+    }),
+    true,
+  );
+
+  // Switching lead from alpha -> bravo invalidates alpha's confirmation immediately
+  assert.equal(
+    isPermanentDncConfirmed({
+      leadId: 'lead-bravo',
+      eventKind: 'unsubscribed',
+      confirmedDncKey: alphaUnsubKey,
+    }),
+    false,
+  );
+  assert.equal(
+    canSubmitContactEvent({
+      leadId: 'lead-bravo',
+      eventKind: 'unsubscribed',
+      confirmedDncKey: alphaUnsubKey,
+      submitting: false,
+    }),
+    false,
+  );
+
+  // Switching eventKind from unsubscribed -> refused on same lead also invalidates confirmation
+  assert.equal(
+    canSubmitContactEvent({
+      leadId: 'lead-alpha',
       eventKind: 'refused',
-      confirmedPermanentDnc: false,
+      confirmedDncKey: alphaUnsubKey,
       submitting: false,
     }),
     false,
-  );
-  assert.equal(
-    canSubmitContactEvent({
-      leadId: 'lead-1',
-      eventKind: 'unsubscribed',
-      confirmedPermanentDnc: true,
-      submitting: false,
-    }),
-    true,
   );
 });

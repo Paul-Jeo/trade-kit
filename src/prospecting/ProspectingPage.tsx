@@ -62,6 +62,12 @@ export function ProspectingPage() {
   );
   const [reloadTick, setReloadTick] = useState(0);
   const mountedRef = useRef(true);
+  const lastQueryLeadKeyRef = useRef<string>(
+    (() => {
+      const lead = new URLSearchParams(location.search).get('lead');
+      return lead ? `${activeTab}:${lead}` : '';
+    })(),
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -181,7 +187,13 @@ export function ProspectingPage() {
 
   useEffect(() => {
     const queryLead = new URLSearchParams(location.search).get('lead');
-    if (!queryLead) return;
+    if (!queryLead) {
+      lastQueryLeadKeyRef.current = '';
+      return;
+    }
+    const key = `${activeTab}:${queryLead}`;
+    if (lastQueryLeadKeyRef.current === key) return;
+    lastQueryLeadKeyRef.current = key;
     if (activeTab === 'dossier') {
       setSelectedDossierLeadId(queryLead);
     } else if (activeTab === 'outreach') {

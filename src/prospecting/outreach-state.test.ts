@@ -5,18 +5,25 @@ import type {LeadSummary, OutreachGate, ProspectOutreachDraft} from '../prospect
 import {ProspectingRequestError} from '../shared/prospecting-client.ts';
 import {
   applyLiveCompanyAndContactOverlay,
+  applyRemoteOutreachRefresh,
+  buildCreateInitialDraftInput,
+  buildOutreachConflictState,
   buildOutreachCopyText,
   buildOutreachMailtoUrl,
+  buildOutreachSidebarItems,
   canFinalizeOutreachDraft,
   canMarkOutreachSent,
   canSaveOutreachDraft,
   computeInlineDiff,
   draftToEditorForm,
   extractOutreachErrorGates,
+  isCurrentOutreachResponse,
   isOutreachFormDirty,
+  isOutreachLeadReady,
   outreachGateLabel,
   outreachStatusMeta,
   resolveOutreachGateLayout,
+  resolveOutreachSelectedLeadId,
   summarizeOutreachGates,
 } from './outreach-state.ts';
 
@@ -209,5 +216,233 @@ test('U07 <=1440px gate column yields to top strip and inline diff when global B
     gatePlacement: 'top_strip',
     diffLayout: 'inline',
     yieldedByBot: false,
+  });
+});
+
+test('U07 lead switch isolation and late-response sequence guard prevent cross-lead writes', () => {
+  const charlieLead = makeLead({id: 'lead-charlie', companyName: 'Charlie Lighting'});
+  const charlieDraft = makeDraft({
+    id: 'draft-charlie',
+    leadId: 'lead-charlie',
+    lead: charlieLead,
+    status: 'ready_for_manual_send',
+  });
+  const charlieForm = draftToEditorForm(charlieDraft, 'company-qa');
+
+  // Matched lead + loaded + no error -> ready
+  assert.equal(
+    isOutreachLeadReady({
+      selectedLeadId: 'lead-charlie',
+      loadedLeadId: 'lead-charlie',
+      draft: charlieDraft,
+      draftLoading: false,
+      draftError: '',
+    }),
+    true,
+  );
+
+  // Switching to bravo while charlie draft or loading/error state exists -> strictly NOT ready
+  assert.equal(
+    isOutreachLeadReady({
+      selectedLeadId: 'lead-bravo',
+      loadedLeadId: 'lead-charlie',
+      draft: charlieDraft,
+      draftLoading: false,
+      draftError: '',
+    }),
+    false,
+  );
+  assert.equal(
+    isOutreachLeadReady({
+      selectedLeadId: 'lead-bravo',
+      loadedLeadId: null,
+      draft: null,
+      draftLoading: true,
+      draftError: '',
+    }),
+    false,
+  );
+  assert.equal(
+    isOutreachLeadReady({
+      selectedLeadId: 'lead-charlie',
+      loadedLeadId: 'lead-charlie',
+      draft: charlieDraft,
+      draftLoading: false,
+      draftError: '读取失败',
+    }),
+    false,
+  );
+
+  // Actions reject mismatched selectedLeadId or unready state
+  assert.equal(
+    canMarkOutreachSent({
+      draft: charlieDraft,
+      form: charlieForm,
+      gates: charlieDraft.gates,
+      dirty: false,
+      busy: false,
+      ready: false,
+      selectedLeadId: 'lead-bravo',
+    }),
+    false,
+  );
+  assert.equal(
+    canSaveOutreachDraft({
+      draft: charlieDraft,
+      busy: false,
+      ready: true,
+      selectedLeadId: 'lead-bravo',
+    }),
+    false,
+  );
+
+  // Sequence + active lead guard drops stale responses
+  assert.equal(
+    isCurrentOutreachResponse({
+      leadId: 'lead-charlie',
+      activeLeadId: 'lead-bravo',
+      seq: 3,
+      latestSeq: 3,
+    }),
+    false,
+  );
+  assert.equal(
+    isCurrentOutreachResponse({
+      leadId: 'lead-bravo',
+      activeLeadId: 'lead-bravo',
+      seq: 2,
+      latestSeq: 3,
+    }),
+    false,
+  );
+  assert.equal(
+    isCurrentOutreachResponse({
+      leadId: 'lead-bravo',
+      activeLeadId: 'lead-bravo',
+      seq: 3,
+      latestSeq: 3,
+    }),
+    true,
+  );
+});
+
+test('U07 409 conflict state and refresh preserve local unsaved edits while syncing remote invalidated/DNC metadata', () => {
+  const v1 = makeDraft({
+    status: 'ready_for_manual_send',
+    version: 1,
+    editedBody: 'Original body v1',
+  });
+  const dirtyForm = {
+    ...draftToEditorForm(v1, 'company-qa'),
+    editedBody: 'LOCAL_UNSAVED_DO_NOT_LOSE',
+  };
+
+  // Remote updated to v2 (still editable) -> conflict state allows retry with local edits
+  const v2 = makeDraft({
+    status: 'internal_draft',
+    version: 2,
+    editedBody: 'REMOTE_CHANGED',
+  });
+  const conflict = buildOutreachConflictState(v2);
+  assert.equal(conflict.remoteVersion, 2);
+  assert.equal(conflict.canRetryWithLocalEdits, true);
+
+  // Refresh while dirty preserves local unsaved form while updating remote metadata
+  const refreshedDirty = applyRemoteOutreachRefresh({
+    currentDraft: v1,
+    currentForm: dirtyForm,
+    remoteDraft: v2,
+    fallbackCompanyId: 'company-qa',
+  });
+  assert.equal(refreshedDirty.preservedLocalEdits, true);
+  assert.equal(refreshedDirty.draft?.version, 2);
+  assert.equal(refreshedDirty.form.editedBody, 'LOCAL_UNSAVED_DO_NOT_LOSE');
+
+  // Remote refused/DNC invalidation immediately withdraws ready badge and disables mark-sent
+  const refusedLead = makeLead({dnc: true});
+  const refusedDraft = makeDraft({
+    lead: refusedLead,
+    status: 'invalidated',
+    invalidatedReason: '已拒联',
+    version: 3,
+  });
+  const cleanForm = draftToEditorForm(v1, 'company-qa');
+  const refreshedClean = applyRemoteOutreachRefresh({
+    currentDraft: v1,
+    currentForm: cleanForm,
+    remoteDraft: refusedDraft,
+    fallbackCompanyId: 'company-qa',
+  });
+  assert.equal(refreshedClean.preservedLocalEdits, false);
+  assert.equal(refreshedClean.draft?.status, 'invalidated');
+  assert.equal(refreshedClean.draft?.lead.dnc, true);
+  const overlaidGates = applyLiveCompanyAndContactOverlay(
+    refreshedClean.draft!.gates,
+    refreshedClean.form,
+    'company-qa',
+    refreshedClean.draft!.lead.dnc,
+  );
+  assert.equal(outreachStatusMeta(refreshedClean.draft!.status, overlaidGates).label, '草稿已失效');
+  assert.equal(
+    canMarkOutreachSent({
+      draft: refreshedClean.draft,
+      form: refreshedClean.form,
+      gates: overlaidGates,
+      dirty: false,
+      busy: false,
+      ready: true,
+      selectedLeadId: refusedLead.id,
+    }),
+    false,
+  );
+  assert.equal(buildOutreachConflictState(refreshedClean.draft!).canRetryWithLocalEdits, false);
+});
+
+test('U07 target lead selection keeps requested ?lead=<id> before list loads and lands on draftless target lead', () => {
+  const alpha = makeLead({id: 'lead-alpha', companyName: 'Alpha Industrial'});
+  const bravo = makeLead({id: 'lead-bravo', companyName: 'Bravo Solar'});
+  const bravoDraft = makeDraft({id: 'draft-bravo', leadId: bravo.id, lead: bravo});
+  const sidebarItems = buildOutreachSidebarItems([alpha, bravo], [bravoDraft]);
+  assert.equal(sidebarItems[0].lead.id, 'lead-bravo', 'Drafts sort first in sidebar');
+
+  // Before listLoaded: never clear requested target lead with empty array
+  assert.equal(
+    resolveOutreachSelectedLeadId({
+      listLoaded: false,
+      sidebarItems: [],
+      selectedLeadId: 'lead-alpha',
+      requestedLeadId: 'lead-alpha',
+    }),
+    'lead-alpha',
+  );
+
+  // After listLoaded: requested draftless lead-alpha stays selected instead of jumping to bravo
+  assert.equal(
+    resolveOutreachSelectedLeadId({
+      listLoaded: true,
+      sidebarItems,
+      selectedLeadId: 'lead-alpha',
+      requestedLeadId: 'lead-alpha',
+    }),
+    'lead-alpha',
+  );
+
+  // Only falls back to sidebarItems[0] after listLoaded confirms target does not exist
+  assert.equal(
+    resolveOutreachSelectedLeadId({
+      listLoaded: true,
+      sidebarItems,
+      selectedLeadId: 'lead-missing',
+      requestedLeadId: 'lead-missing',
+    }),
+    'lead-bravo',
+  );
+});
+
+test('U07 initial dual-draft creation payload explicitly passes createOnly: true', () => {
+  assert.deepEqual(buildCreateInitialDraftInput('company-qa'), {
+    senderCompanyId: 'company-qa',
+    currentCompanyId: 'company-qa',
+    createOnly: true,
   });
 });

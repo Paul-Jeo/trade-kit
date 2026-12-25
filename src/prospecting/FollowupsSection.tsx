@@ -25,7 +25,9 @@ import {
   followupStatusMeta,
   followupStepLabel,
   formatShanghaiDateTime,
+  isPermanentDncConfirmed,
   isPermanentDncEvent,
+  permanentDncConfirmationKey,
   summarizeFollowupQueue,
   type FollowupFilter,
   type FollowupQueueItem,
@@ -49,7 +51,7 @@ function RecordContactEventModal({
   });
   const [eventKind, setEventKind] = useState<ContactEvent>('replied');
   const [note, setNote] = useState('');
-  const [confirmedPermanentDnc, setConfirmedPermanentDnc] = useState(false);
+  const [confirmedDncKey, setConfirmedDncKey] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
 
@@ -65,10 +67,13 @@ function RecordContactEventModal({
 
   const currentMeta = contactEventMeta(eventKind);
   const isPermanent = isPermanentDncEvent(eventKind);
+  const expectedDncKey = permanentDncConfirmationKey(leadId, eventKind);
+  const isDncConfirmed = isPermanentDncConfirmed({leadId, eventKind, confirmedDncKey});
+  const selectedLeadName = leads.find(item => item.id === leadId)?.companyName ?? '该潜客';
   const submitEnabled = canSubmitContactEvent({
     leadId,
     eventKind,
-    confirmedPermanentDnc,
+    confirmedDncKey,
     submitting,
   });
 
@@ -83,6 +88,7 @@ function RecordContactEventModal({
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     if (!submitEnabled) return;
+    if (isPermanent && (!expectedDncKey || confirmedDncKey !== expectedDncKey)) return;
     setSubmitting(true);
     setSubmitError('');
     const opId = resolveStableOpId();
@@ -138,6 +144,7 @@ function RecordContactEventModal({
             disabled={submitting}
             onChange={e => {
               setLeadId(e.target.value);
+              setConfirmedDncKey(null);
               setSubmitError('');
             }}
           >
@@ -161,7 +168,7 @@ function RecordContactEventModal({
             onChange={e => {
               const next = e.target.value as ContactEvent;
               setEventKind(next);
-              setConfirmedPermanentDnc(false);
+              setConfirmedDncKey(null);
               setSubmitError('');
             }}
           >
@@ -185,11 +192,13 @@ function RecordContactEventModal({
             <label className="prospecting-dnc-checkbox">
               <input
                 type="checkbox"
-                checked={confirmedPermanentDnc}
+                checked={isDncConfirmed}
                 disabled={submitting}
-                onChange={e => setConfirmedPermanentDnc(e.target.checked)}
+                onChange={e => setConfirmedDncKey(e.target.checked ? expectedDncKey : null)}
               />
-              <span>我已确认对方退订或明确拒联，同意永久写入获客与 CRM 双向禁联名单</span>
+              <span>
+                我已确认对方退订或明确拒联，同意将「{selectedLeadName}」永久写入获客与 CRM 双向禁联名单
+              </span>
             </label>
           </div>
         ) : (

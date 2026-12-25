@@ -168,19 +168,40 @@ export function filterFollowupItems(
   );
 }
 
+export function permanentDncConfirmationKey(leadId: string, eventKind: ContactEvent): string | null {
+  const cleanLeadId = leadId.trim();
+  if (!cleanLeadId || !isPermanentDncEvent(eventKind)) return null;
+  return `${cleanLeadId}:${eventKind}`;
+}
+
+export function isPermanentDncConfirmed({
+  leadId,
+  eventKind,
+  confirmedDncKey,
+}: {
+  leadId: string;
+  eventKind: ContactEvent;
+  confirmedDncKey: string | null;
+}): boolean {
+  const expected = permanentDncConfirmationKey(leadId, eventKind);
+  return expected !== null && confirmedDncKey === expected;
+}
+
 export function canSubmitContactEvent({
   leadId,
   eventKind,
-  confirmedPermanentDnc,
+  confirmedDncKey,
   submitting,
 }: {
   leadId: string;
   eventKind: ContactEvent;
-  confirmedPermanentDnc: boolean;
+  confirmedDncKey: string | null;
   submitting: boolean;
 }): boolean {
   if (submitting || !leadId.trim()) return false;
-  if (isPermanentDncEvent(eventKind) && !confirmedPermanentDnc) return false;
+  if (isPermanentDncEvent(eventKind)) {
+    return isPermanentDncConfirmed({leadId, eventKind, confirmedDncKey});
+  }
   return true;
 }
 

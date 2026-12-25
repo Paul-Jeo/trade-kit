@@ -1,26 +1,25 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {
-  ArrowRight,
-  CheckCircle,
-  Copy,
-  EnvelopeSimple,
-  GitDiff,
-  PaperPlaneTilt,
-  Prohibit,
-  Warning,
-} from '@phosphor-icons/react';
+import {GitDiff} from '@phosphor-icons/react';
 import {activeCompanies} from '../companies';
 import type {LeadSummary, OutreachGate, ProspectOutreachDraft} from '../prospect-types';
 import {useCompany} from '../shared/current-company';
 import {isProspectingConflictError, prospectingClient} from '../shared/prospecting-client';
 import {useShellChrome} from '../shared/shell-chrome';
 import {useStore} from '../shared/store-context';
-import {Btn, Empty, HelpTip, preventImeSubmit} from '../shared/ui';
+import {Btn, Empty, preventImeSubmit} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {OutreachEditorPane} from './OutreachEditorPane';
 import {OutreachGateColumn, OutreachGateTopStrip} from './OutreachGatePanel';
 import {
+  OutreachActionFooter,
+  OutreachDraftBanners,
+  OutreachLeadQueue,
+} from './OutreachWorkspaceChrome';
+import {
   applyLiveCompanyAndContactOverlay,
+  applyRemoteOutreachRefresh,
+  buildCreateInitialDraftInput,
+  buildOutreachConflictState,
   buildOutreachCopyText,
   buildOutreachMailtoUrl,
   buildOutreachSidebarItems,
@@ -30,13 +29,18 @@ import {
   computeInlineDiff,
   createOutreachOpId,
   draftToEditorForm,
+  emptyOutreachEditorForm,
   extractOutreachErrorGates,
   hasManualDraftEdits,
+  isCurrentOutreachResponse,
   isOutreachFormDirty,
+  isOutreachLeadReady,
   outreachActionBlockHint,
   outreachStatusMeta,
   resolveOutreachGateLayout,
+  resolveOutreachSelectedLeadId,
   summarizeOutreachGates,
+  type OutreachConflictState,
   type OutreachEditorForm,
 } from './outreach-state';
 import {formatShortTimestamp} from './prospecting-state';
@@ -72,22 +76,23 @@ export function OutreachSection({
   const [leads, setLeads] = useState<LeadSummary[]>([]);
   const [drafts, setDrafts] = useState<ProspectOutreachDraft[]>([]);
   const [listLoading, setListLoading] = useState(true);
+  const [listLoaded, setListLoaded] = useState(false);
   const [listError, setListError] = useState('');
 
+  const [requestedLeadId, setRequestedLeadId] = useState<string | null>(initialLeadId);
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(initialLeadId);
+  const [loadedLeadId, setLoadedLeadId] = useState<string | null>(null);
   const [draft, setDraft] = useState<ProspectOutreachDraft | null>(null);
-  const [draftLoading, setDraftLoading] = useState(false);
+  const [draftLoading, setDraftLoading] = useState(Boolean(initialLeadId));
   const [draftError, setDraftError] = useState('');
 
-  const [form, setForm] = useState<OutreachEditorForm>({
-    senderCompanyId: currentCompanyId,
-    recipientName: '',
-    recipientEmail: '',
-    editedSubject: '',
-    editedBody: '',
-  });
+  const [form, setForm] = useState<OutreachEditorForm>(() =>
+    emptyOutreachEditorForm(currentCompanyId),
+  );
   const [serverGatesOverride, setServerGatesOverride] = useState<OutreachGate[] | null>(null);
   const [actionError, setActionError] = useState('');
+  const [conflictState, setConflictState] = useState<OutreachConflictState | null>(null);
+  const [createConflictNotice, setCreateConflictNotice] = useState('');
   const [copyFeedback, setCopyFeedback] = useState('');
   const [showDiff, setShowDiff] = useState(false);
   const [topGatesExpanded, setTopGatesExpanded] = useState(false);
@@ -99,9 +104,16 @@ export function OutreachSection({
   const [sentDoneLeadId, setSentDoneLeadId] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
+  const activeLeadIdRef = useRef<string | null>(initialLeadId);
+  const detailSeqRef = useRef(0);
+  const draftRef = useRef<ProspectOutreachDraft | null>(null);
+  const formRef = useRef<OutreachEditorForm>(form);
   const draftAbortRef = useRef<AbortController | null>(null);
   const markSentOpRef = useRef<{key: string; opId: string} | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  draftRef.current = draft;
+  formRef.current = form;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -121,6 +133,81 @@ export function OutreachSection({
     return () => media.removeEventListener('change', sync);
   }, []);
 
+  const isCurrentResponse = useCallback(
+    (leadId: string, seq: number) =>
+      mountedRef.current &&
+      isCurrentOutreachResponse({
+        leadId,
+        activeLeadId: activeLeadIdRef.current,
+        seq,
+        latestSeq: detailSeqRef.current,
+      }),
+    [],
+  );
+
+  const upsertDraftInList = useCallback((loaded: ProspectOutreachDraft) => {
+    setDrafts(prev => {
+      const exists = prev.some(item => item.id === loaded.id || item.leadId === loaded.leadId);
+      return exists
+        ? prev.map(item => (item.leadId === loaded.leadId ? loaded : item))
+        : [loaded, ...prev];
+    });
+  }, []);
+
+  const commitDraftAndForm = useCallback(
+    (leadId: string, loaded: ProspectOutreachDraft | null, options?: {preserveAlert?: boolean}) => {
+      setLoadedLeadId(leadId);
+      setDraft(loaded);
+      draftRef.current = loaded;
+      const nextForm = loaded
+        ? draftToEditorForm(loaded, currentCompanyId)
+        : emptyOutreachEditorForm(currentCompanyId);
+      setForm(nextForm);
+      formRef.current = nextForm;
+      setServerGatesOverride(null);
+      if (!options?.preserveAlert) {
+        setActionError('');
+        setConflictState(null);
+        setCreateConflictNotice('');
+      }
+      setCopyFeedback('');
+      if (loaded) upsertDraftInList(loaded);
+    },
+    [currentCompanyId, upsertDraftInList],
+  );
+
+  const selectLead = useCallback(
+    (nextLeadId: string | null, options?: {keepRequested?: boolean}) => {
+      if (!options?.keepRequested) setRequestedLeadId(null);
+      if (activeLeadIdRef.current === nextLeadId) return;
+      activeLeadIdRef.current = nextLeadId;
+      detailSeqRef.current += 1;
+      draftAbortRef.current?.abort();
+      markSentOpRef.current = null;
+      setSelectedLeadId(nextLeadId);
+      setLoadedLeadId(null);
+      setDraft(null);
+      draftRef.current = null;
+      const blank = emptyOutreachEditorForm(currentCompanyId);
+      setForm(blank);
+      formRef.current = blank;
+      setDraftLoading(Boolean(nextLeadId));
+      setDraftError('');
+      setActionError('');
+      setConflictState(null);
+      setCreateConflictNotice('');
+      setServerGatesOverride(null);
+      setCopyFeedback('');
+      setSentDoneLeadId(null);
+      setShowDiff(false);
+      setTopGatesExpanded(false);
+      setSaving(false);
+      setFinalizing(false);
+      setMarkingSent(false);
+    },
+    [currentCompanyId],
+  );
+
   const loadList = useCallback(async (signal?: AbortSignal) => {
     setListLoading(true);
     setListError('');
@@ -132,6 +219,7 @@ export function OutreachSection({
       if (!mountedRef.current || signal?.aborted) return;
       setDrafts(loadedDrafts);
       setLeads(loadedLeads);
+      setListLoaded(true);
     } catch (err) {
       if (!mountedRef.current || signal?.aborted) return;
       setListError(
@@ -150,88 +238,132 @@ export function OutreachSection({
 
   useEffect(() => {
     if (!initialLeadId) return;
-    setSelectedLeadId(initialLeadId);
+    setRequestedLeadId(initialLeadId);
+    selectLead(initialLeadId, {keepRequested: true});
     onClearInitialLeadId();
-  }, [initialLeadId, onClearInitialLeadId]);
+  }, [initialLeadId, selectLead, onClearInitialLeadId]);
 
   const sidebarItems = useMemo(() => buildOutreachSidebarItems(leads, drafts), [leads, drafts]);
 
   useEffect(() => {
-    if (!sidebarItems.length) {
-      setSelectedLeadId(null);
-      setDraft(null);
-      return;
-    }
-    if (!selectedLeadId || !sidebarItems.some(item => item.lead.id === selectedLeadId)) {
-      setSelectedLeadId(sidebarItems[0].lead.id);
-    }
-  }, [sidebarItems, selectedLeadId]);
-
-  const applyLoadedDraft = useCallback(
-    (loaded: ProspectOutreachDraft | null) => {
-      setDraft(loaded);
-      setServerGatesOverride(null);
-      setActionError('');
-      setCopyFeedback('');
-      if (loaded) {
-        setForm(draftToEditorForm(loaded, currentCompanyId));
-        setDrafts(prev => {
-          const exists = prev.some(item => item.id === loaded.id || item.leadId === loaded.leadId);
-          return exists
-            ? prev.map(item => (item.leadId === loaded.leadId ? loaded : item))
-            : [loaded, ...prev];
-        });
-      }
-    },
-    [currentCompanyId],
-  );
+    if (!listLoaded) return;
+    const nextId = resolveOutreachSelectedLeadId({
+      listLoaded,
+      sidebarItems,
+      selectedLeadId,
+      requestedLeadId,
+    });
+    if (requestedLeadId) setRequestedLeadId(null);
+    if (nextId !== selectedLeadId) selectLead(nextId);
+  }, [listLoaded, sidebarItems, selectedLeadId, requestedLeadId, selectLead]);
 
   const loadLeadDraft = useCallback(
-    async (leadId: string) => {
+    async (leadId: string, options?: {preserveForm?: boolean; preserveAlert?: boolean}) => {
       draftAbortRef.current?.abort();
       const controller = new AbortController();
       draftAbortRef.current = controller;
-      setDraftLoading(true);
+      const seq = ++detailSeqRef.current;
+      const preserveForm = Boolean(options?.preserveForm);
+      const preserveAlert = Boolean(options?.preserveAlert);
+
+      if (!preserveForm) {
+        setDraftLoading(true);
+        setSentDoneLeadId(null);
+      }
       setDraftError('');
-      setActionError('');
+      if (!preserveAlert) {
+        setActionError('');
+        setConflictState(null);
+        setCreateConflictNotice('');
+      }
       setServerGatesOverride(null);
-      setSentDoneLeadId(null);
+
       try {
         const loaded = await prospectingClient.getLeadOutreach(leadId, controller.signal);
-        if (!mountedRef.current || controller.signal.aborted) return;
-        applyLoadedDraft(loaded);
+        if (controller.signal.aborted || !isCurrentResponse(leadId, seq)) return;
+        if (preserveForm) {
+          const merged = applyRemoteOutreachRefresh({
+            currentDraft: draftRef.current,
+            currentForm: formRef.current,
+            remoteDraft: loaded,
+            fallbackCompanyId: currentCompanyId,
+          });
+          setLoadedLeadId(leadId);
+          setDraft(merged.draft);
+          draftRef.current = merged.draft;
+          setForm(merged.form);
+          formRef.current = merged.form;
+          if (loaded) upsertDraftInList(loaded);
+          if (!merged.preservedLocalEdits && !preserveAlert) setConflictState(null);
+        } else {
+          commitDraftAndForm(leadId, loaded, {preserveAlert});
+        }
       } catch (err) {
-        if (!mountedRef.current || controller.signal.aborted) return;
+        if (controller.signal.aborted || !isCurrentResponse(leadId, seq)) return;
         setDraftError(
           readableError(err instanceof Error ? err.message : '', '读取首封开发信失败，请重试'),
         );
       } finally {
-        if (mountedRef.current && !controller.signal.aborted) setDraftLoading(false);
+        if (!controller.signal.aborted && isCurrentResponse(leadId, seq)) {
+          setDraftLoading(false);
+        }
       }
     },
-    [applyLoadedDraft],
+    [currentCompanyId, commitDraftAndForm, isCurrentResponse, upsertDraftInList],
+  );
+
+  const selectedLeadExists = useMemo(
+    () => Boolean(selectedLeadId) && sidebarItems.some(item => item.lead.id === selectedLeadId),
+    [sidebarItems, selectedLeadId],
   );
 
   useEffect(() => {
-    if (!selectedLeadId) return;
-    setShowDiff(false);
-    setTopGatesExpanded(false);
-    markSentOpRef.current = null;
+    if (!listLoaded || !selectedLeadId || !selectedLeadExists) return;
     void loadLeadDraft(selectedLeadId);
-  }, [selectedLeadId, loadLeadDraft]);
+  }, [listLoaded, selectedLeadId, selectedLeadExists, loadLeadDraft]);
 
-  const activeLead = useMemo(
-    () => sidebarItems.find(item => item.lead.id === selectedLeadId)?.lead ?? draft?.lead ?? null,
-    [sidebarItems, selectedLeadId, draft],
-  );
+  const handleRefreshList = useCallback(async () => {
+    const targetLeadId = activeLeadIdRef.current;
+    await Promise.all([
+      loadList(),
+      targetLeadId
+        ? loadLeadDraft(targetLeadId, {
+            preserveForm: true,
+            preserveAlert: Boolean(conflictState),
+          })
+        : Promise.resolve(),
+    ]);
+  }, [loadList, loadLeadDraft, conflictState]);
 
-  const rawGates = serverGatesOverride ?? draft?.gates ?? [];
+  const isLeadReady = isOutreachLeadReady({
+    selectedLeadId,
+    loadedLeadId,
+    draft,
+    draftLoading,
+    draftError,
+  });
+  const matchedDraft = isLeadReady && draft && draft.leadId === selectedLeadId ? draft : null;
+
+  const activeLead = useMemo(() => {
+    const fromSidebar = sidebarItems.find(item => item.lead.id === selectedLeadId)?.lead;
+    return fromSidebar ?? matchedDraft?.lead ?? null;
+  }, [sidebarItems, selectedLeadId, matchedDraft]);
+
+  const rawGates = serverGatesOverride ?? matchedDraft?.gates ?? [];
   const effectiveGates = useMemo(
-    () => (draft ? applyLiveCompanyAndContactOverlay(rawGates, form, currentCompanyId) : []),
-    [draft, rawGates, form, currentCompanyId],
+    () =>
+      matchedDraft
+        ? applyLiveCompanyAndContactOverlay(
+            rawGates,
+            form,
+            currentCompanyId,
+            matchedDraft.lead.dnc,
+          )
+        : [],
+    [matchedDraft, rawGates, form, currentCompanyId],
   );
   const gateSummary = useMemo(() => summarizeOutreachGates(effectiveGates), [effectiveGates]);
-  const dirty = useMemo(() => isOutreachFormDirty(draft, form), [draft, form]);
+  const dirty = useMemo(() => isOutreachFormDirty(matchedDraft, form), [matchedDraft, form]);
   const busy = saving || finalizing || markingSent;
 
   const layout = resolveOutreachGateLayout({
@@ -241,45 +373,63 @@ export function OutreachSection({
     showDiff,
   });
 
-  const saveEnabled = canSaveOutreachDraft({draft, busy});
+  const saveEnabled = canSaveOutreachDraft({
+    draft: matchedDraft,
+    busy,
+    ready: isLeadReady,
+    selectedLeadId,
+  });
   const finalizeEnabled = canFinalizeOutreachDraft({
-    draft,
+    draft: matchedDraft,
     form,
     gates: effectiveGates,
     dirty,
-    busy,
+    busy: busy || Boolean(conflictState),
+    ready: isLeadReady,
+    selectedLeadId,
   });
   const markSentEnabled = canMarkOutreachSent({
-    draft,
+    draft: matchedDraft,
     form,
     gates: effectiveGates,
     dirty,
-    busy,
+    busy: busy || Boolean(conflictState),
+    ready: isLeadReady,
+    selectedLeadId,
   });
-  const blockHint = outreachActionBlockHint({draft, gates: effectiveGates, dirty});
+  const copyEnabled =
+    isLeadReady &&
+    Boolean(matchedDraft) &&
+    (Boolean(form.editedBody.trim()) || Boolean(form.editedSubject.trim()));
+  const blockHint = outreachActionBlockHint({draft: matchedDraft, gates: effectiveGates, dirty});
 
   const subjectDiff = useMemo(
-    () => (draft && showDiff ? computeInlineDiff(draft.modelSubject, form.editedSubject) : []),
-    [draft, showDiff, form.editedSubject],
+    () =>
+      matchedDraft && showDiff
+        ? computeInlineDiff(matchedDraft.modelSubject, form.editedSubject)
+        : [],
+    [matchedDraft, showDiff, form.editedSubject],
   );
   const bodyDiff = useMemo(
-    () => (draft && showDiff ? computeInlineDiff(draft.modelBody, form.editedBody) : []),
-    [draft, showDiff, form.editedBody],
+    () =>
+      matchedDraft && showDiff ? computeInlineDiff(matchedDraft.modelBody, form.editedBody) : [],
+    [matchedDraft, showDiff, form.editedBody],
   );
-
   const mailtoUrl = useMemo(
-    () => buildOutreachMailtoUrl(form.recipientEmail, form.editedSubject, form.editedBody),
-    [form.recipientEmail, form.editedSubject, form.editedBody],
+    () =>
+      isLeadReady && matchedDraft
+        ? buildOutreachMailtoUrl(form.recipientEmail, form.editedSubject, form.editedBody)
+        : null,
+    [isLeadReady, matchedDraft, form.recipientEmail, form.editedSubject, form.editedBody],
   );
 
   const senderCompanyName = useMemo(() => {
     const found = companies.find(c => c.id === form.senderCompanyId);
     if (found) return found.name;
-    if (!form.senderCompanyId) return '未指定';
-    return '已停用或未知公司';
+    return form.senderCompanyId ? '已停用或未知公司' : '未指定';
   }, [companies, form.senderCompanyId]);
 
-  const companyMismatch = Boolean(draft) && form.senderCompanyId !== currentCompanyId;
+  const companyMismatch = Boolean(matchedDraft) && form.senderCompanyId !== currentCompanyId;
 
   function getStableMarkSentOpId(targetDraft: ProspectOutreachDraft): string {
     const key = `${targetDraft.id}:${targetDraft.version}`;
@@ -289,46 +439,102 @@ export function OutreachSection({
     return opId;
   }
 
+  function updateForm(updater: (prev: OutreachEditorForm) => OutreachEditorForm) {
+    setForm(prev => {
+      const next = updater(prev);
+      formRef.current = next;
+      return next;
+    });
+  }
+
+  function handleAcceptRemoteDraft() {
+    if (!matchedDraft || !isLeadReady || busy) return;
+    commitDraftAndForm(matchedDraft.leadId, matchedDraft);
+  }
+
+  async function syncRemoteAfterWriteConflict(
+    targetLeadId: string,
+    seq: number,
+    options: {keepLocalForm: boolean},
+  ): Promise<ProspectOutreachDraft | null> {
+    try {
+      const remote = await prospectingClient.getLeadOutreach(targetLeadId);
+      if (!isCurrentResponse(targetLeadId, seq) || !remote) return null;
+      if (options.keepLocalForm) {
+        setLoadedLeadId(targetLeadId);
+        setDraft(remote);
+        draftRef.current = remote;
+        setServerGatesOverride(null);
+        upsertDraftInList(remote);
+      } else {
+        commitDraftAndForm(targetLeadId, remote, {preserveAlert: true});
+      }
+      return remote;
+    } catch {
+      return null;
+    }
+  }
+
   async function handleGenerateInitialDraft() {
-    if (!selectedLeadId || saving) return;
+    if (!selectedLeadId || !isLeadReady || matchedDraft || busy || activeLead?.dnc) return;
+    const targetLeadId = selectedLeadId;
+    const seq = ++detailSeqRef.current;
     setSaving(true);
     setActionError('');
+    setCreateConflictNotice('');
     try {
-      const created = await prospectingClient.saveOutreachDraft(selectedLeadId, {
-        senderCompanyId: currentCompanyId,
-        currentCompanyId,
-      });
-      if (!mountedRef.current) return;
-      applyLoadedDraft(created);
+      const created = await prospectingClient.saveOutreachDraft(
+        targetLeadId,
+        buildCreateInitialDraftInput(currentCompanyId),
+      );
+      if (!isCurrentResponse(targetLeadId, seq)) return;
+      commitDraftAndForm(targetLeadId, created);
       notify({text: '已生成首封开发信双稿（模型初稿只读保留，请核对门禁）', kind: 'success'});
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!isCurrentResponse(targetLeadId, seq)) return;
+      if (isProspectingConflictError(err)) {
+        const existing = await syncRemoteAfterWriteConflict(targetLeadId, seq, {
+          keepLocalForm: false,
+        });
+        if (existing) {
+          const noticeText = '该企业已有最新草稿，已为你载入当前版本';
+          setActionError('');
+          setCreateConflictNotice(noticeText);
+          notify({text: noticeText, kind: 'info'});
+          return;
+        }
+      }
       const errGates = extractOutreachErrorGates(err);
       if (errGates) setServerGatesOverride(errGates);
       setActionError(
         readableError(err instanceof Error ? err.message : '', '生成开发信双稿失败，请重试'),
       );
     } finally {
-      if (mountedRef.current) setSaving(false);
+      if (isCurrentResponse(targetLeadId, seq)) setSaving(false);
     }
   }
 
   async function handleSaveInternalDraft() {
-    if (!draft || !saveEnabled) return;
+    if (!matchedDraft || !selectedLeadId || !saveEnabled || matchedDraft.leadId !== selectedLeadId) {
+      return;
+    }
+    const targetLeadId = matchedDraft.leadId;
+    const seq = ++detailSeqRef.current;
     setSaving(true);
     setActionError('');
+    setCreateConflictNotice('');
     try {
-      const updated = await prospectingClient.saveOutreachDraft(draft.leadId, {
+      const updated = await prospectingClient.saveOutreachDraft(targetLeadId, {
         senderCompanyId: form.senderCompanyId,
         recipientName: form.recipientName.trim(),
         recipientEmail: form.recipientEmail.trim().toLowerCase(),
         editedSubject: form.editedSubject,
         editedBody: form.editedBody,
-        version: draft.version,
+        version: matchedDraft.version,
         currentCompanyId,
       });
-      if (!mountedRef.current) return;
-      applyLoadedDraft(updated);
+      if (!isCurrentResponse(targetLeadId, seq)) return;
+      commitDraftAndForm(targetLeadId, updated);
       const nextSummary = summarizeOutreachGates(updated.gates);
       notify({
         text: nextSummary.allPassed
@@ -339,98 +545,128 @@ export function OutreachSection({
         kind: nextSummary.allPassed ? 'success' : 'info',
       });
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!isCurrentResponse(targetLeadId, seq)) return;
       const errGates = extractOutreachErrorGates(err);
       if (errGates) setServerGatesOverride(errGates);
       const msg = readableError(
         err instanceof Error ? err.message : '',
         '保存内部草稿失败，草稿内容已保留，请重试',
       );
-      setActionError(msg);
       if (isProspectingConflictError(err)) {
-        void loadLeadDraft(draft.leadId);
+        const remote = await syncRemoteAfterWriteConflict(targetLeadId, seq, {
+          keepLocalForm: true,
+        });
+        if (!isCurrentResponse(targetLeadId, seq)) return;
+        if (remote) {
+          setConflictState(buildOutreachConflictState(remote));
+          setActionError('');
+        } else {
+          setActionError(msg);
+        }
+      } else {
+        setActionError(msg);
       }
     } finally {
-      if (mountedRef.current) setSaving(false);
+      if (isCurrentResponse(targetLeadId, seq)) setSaving(false);
     }
   }
 
   async function handleFinalizeDraft() {
-    if (!draft || !finalizeEnabled) return;
+    if (
+      !matchedDraft ||
+      !selectedLeadId ||
+      !finalizeEnabled ||
+      matchedDraft.leadId !== selectedLeadId
+    ) {
+      return;
+    }
+    const targetLeadId = matchedDraft.leadId;
+    const seq = ++detailSeqRef.current;
     setFinalizing(true);
     setActionError('');
+    setCreateConflictNotice('');
     try {
-      const finalized = await prospectingClient.finalizeOutreachDraft(draft.id, {
-        version: draft.version,
+      const finalized = await prospectingClient.finalizeOutreachDraft(matchedDraft.id, {
+        version: matchedDraft.version,
         currentCompanyId,
       });
-      if (!mountedRef.current) return;
-      applyLoadedDraft(finalized);
+      if (!isCurrentResponse(targetLeadId, seq)) return;
+      commitDraftAndForm(targetLeadId, finalized);
       notify({
         text: '门禁全部通过，已锁定定稿。请在外部邮箱手工发出后再登记已联系',
         kind: 'success',
       });
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!isCurrentResponse(targetLeadId, seq)) return;
       const errGates = extractOutreachErrorGates(err);
       if (errGates) setServerGatesOverride(errGates);
-      const msg = readableError(
-        err instanceof Error ? err.message : '',
-        '定稿未通过门禁检查，请按右侧清单逐项修复',
+      setActionError(
+        readableError(
+          err instanceof Error ? err.message : '',
+          '定稿未通过门禁检查，请按右侧清单逐项修复',
+        ),
       );
-      setActionError(msg);
       if (isProspectingConflictError(err)) {
-        void loadLeadDraft(draft.leadId);
+        await syncRemoteAfterWriteConflict(targetLeadId, seq, {keepLocalForm: dirty});
       }
     } finally {
-      if (mountedRef.current) setFinalizing(false);
+      if (isCurrentResponse(targetLeadId, seq)) setFinalizing(false);
     }
   }
 
   async function handleMarkManuallySent() {
-    if (!draft || !markSentEnabled) return;
+    if (
+      !matchedDraft ||
+      !selectedLeadId ||
+      !markSentEnabled ||
+      matchedDraft.leadId !== selectedLeadId
+    ) {
+      return;
+    }
+    const targetLeadId = matchedDraft.leadId;
+    const seq = ++detailSeqRef.current;
     setMarkingSent(true);
     setActionError('');
-    const opId = getStableMarkSentOpId(draft);
+    setCreateConflictNotice('');
+    const opId = getStableMarkSentOpId(matchedDraft);
     try {
-      await prospectingClient.markOutreachSent(draft.id, {
+      await prospectingClient.markOutreachSent(matchedDraft.id, {
         opId,
-        version: draft.version,
+        version: matchedDraft.version,
         currentCompanyId,
       });
-      if (!mountedRef.current) return;
+      if (!isCurrentResponse(targetLeadId, seq)) return;
       markSentOpRef.current = null;
       const refreshed: ProspectOutreachDraft = {
-        ...draft,
+        ...matchedDraft,
         status: 'manually_sent',
-        version: draft.version + 1,
+        version: matchedDraft.version + 1,
         updatedAt: new Date().toISOString(),
       };
-      applyLoadedDraft(refreshed);
-      setSentDoneLeadId(draft.leadId);
+      commitDraftAndForm(targetLeadId, refreshed);
+      setSentDoneLeadId(targetLeadId);
       notify({
         text: '已登记为已手工联系，系统已按上海工作日排定 +3 / +7 跟进提醒',
         kind: 'success',
       });
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!isCurrentResponse(targetLeadId, seq)) return;
       const errGates = extractOutreachErrorGates(err);
       if (errGates) setServerGatesOverride(errGates);
-      const msg = readableError(
-        err instanceof Error ? err.message : '',
-        '登记手工联系失败，请重试',
+      setActionError(
+        readableError(err instanceof Error ? err.message : '', '登记手工联系失败，请重试'),
       );
-      setActionError(msg);
       if (isProspectingConflictError(err)) {
         markSentOpRef.current = null;
-        void loadLeadDraft(draft.leadId);
+        await syncRemoteAfterWriteConflict(targetLeadId, seq, {keepLocalForm: dirty});
       }
     } finally {
-      if (mountedRef.current) setMarkingSent(false);
+      if (isCurrentResponse(targetLeadId, seq)) setMarkingSent(false);
     }
   }
 
   async function handleCopyDraft() {
+    if (!copyEnabled) return;
     const text = buildOutreachCopyText(form.editedSubject, form.editedBody);
     if (!text) return;
     try {
@@ -460,7 +696,7 @@ export function OutreachSection({
     );
   }
 
-  if (listLoading && sidebarItems.length === 0) {
+  if ((listLoading || !listLoaded) && sidebarItems.length === 0) {
     return (
       <div className="prospecting-state-box" role="status">
         正在读取首封开发信列表…
@@ -483,87 +719,50 @@ export function OutreachSection({
     );
   }
 
-  const draftMeta = draft ? outreachStatusMeta(draft.status, effectiveGates) : null;
-  const isReadOnly = draft?.status === 'manually_sent' || Boolean(draft?.lead.dnc);
-  const hasEdits = draft ? hasManualDraftEdits(draft, form) : false;
+  const draftMeta = matchedDraft ? outreachStatusMeta(matchedDraft.status, effectiveGates) : null;
+  const isReadOnly =
+    !isLeadReady ||
+    !matchedDraft ||
+    matchedDraft.status === 'manually_sent' ||
+    Boolean(matchedDraft.lead.dnc);
+  const hasEdits = matchedDraft ? hasManualDraftEdits(matchedDraft, form) : false;
 
   return (
     <div className="prospecting-outreach-shell">
       {listError && (
         <div className="prospecting-banner is-danger" role="alert">
           <span>{listError}</span>
-          <Btn quiet className="prospecting-sm-btn" onClick={() => void loadList()}>
+          <Btn quiet className="prospecting-sm-btn" onClick={() => void handleRefreshList()}>
             重试
           </Btn>
         </div>
       )}
 
       <div className="prospecting-outreach-layout">
-        <aside className="prospecting-outreach-queue" aria-label="开发信潜客列表">
-          <div className="prospecting-list-head">
-            <span>潜客与草稿</span>
-            <div className="prospecting-queue-head-ops">
-              <span className="prospecting-num">{sidebarItems.length} 家</span>
-              <Btn
-                quiet
-                className="prospecting-sm-btn"
-                disabled={listLoading}
-                onClick={() => void loadList()}
-              >
-                刷新
-              </Btn>
-            </div>
-          </div>
-
-          <div className="prospecting-list-scroll">
-            {sidebarItems.map(item => {
-              const selected = selectedLeadId === item.lead.id;
-              const itemStatus = item.draft
-                ? outreachStatusMeta(item.draft.status, item.draft.gates)
-                : {label: '未建草稿', tone: 'muted' as const};
-              return (
-                <button
-                  key={item.lead.id}
-                  type="button"
-                  className={`prospecting-report-item${selected ? ' is-active' : ''}`}
-                  aria-current={selected ? 'true' : undefined}
-                  onClick={() => setSelectedLeadId(item.lead.id)}
-                >
-                  <div className="prospecting-report-item-top">
-                    <strong>{item.lead.companyName}</strong>
-                    {item.lead.dnc ? (
-                      <span className="prospecting-chip is-danger">禁联</span>
-                    ) : (
-                      <span className={`prospecting-chip is-${itemStatus.tone}`}>
-                        {itemStatus.label}
-                      </span>
-                    )}
-                  </div>
-                  <div className="prospecting-report-item-meta">
-                    <span>{item.draft?.recipientEmail || item.lead.email || '未填邮箱'}</span>
-                    {item.draft && (
-                      <span className="prospecting-num">v{item.draft.version}</span>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </aside>
+        <OutreachLeadQueue
+          items={sidebarItems}
+          selectedLeadId={selectedLeadId}
+          listLoading={listLoading}
+          onRefresh={() => void handleRefreshList()}
+          onSelectLead={leadId => selectLead(leadId)}
+        />
 
         <div className="prospecting-outreach-workspace">
           <div className="prospecting-outreach-main">
             <header className="prospecting-outreach-bar">
               <div className="prospecting-outreach-bar-left">
                 <h2>{activeLead?.companyName ?? '首封开发信'}</h2>
+                {matchedDraft?.lead.dnc && (
+                  <span className="prospecting-chip is-danger">永久禁联</span>
+                )}
                 {draftMeta && (
                   <span className={`prospecting-chip is-${draftMeta.tone}`}>
                     {draftMeta.label}
                   </span>
                 )}
-                {draft && (
+                {matchedDraft && (
                   <span className="prospecting-muted-note prospecting-num">
-                    版本 v{draft.version} · 更新于 {formatShortTimestamp(draft.updatedAt)}
+                    版本 v{matchedDraft.version} · 更新于 {formatShortTimestamp(matchedDraft.updatedAt)}
                   </span>
                 )}
               </div>
@@ -581,7 +780,7 @@ export function OutreachSection({
                     查看背调
                   </Btn>
                 )}
-                {draft && (
+                {matchedDraft && (
                   <button
                     type="button"
                     aria-pressed={showDiff}
@@ -610,11 +809,15 @@ export function OutreachSection({
               </div>
             )}
 
-            {draftLoading && !draft ? (
+            {draftLoading || (!isLeadReady && !draftError) ? (
               <div className="prospecting-state-box" role="status">
                 正在读取开发信草稿与 8 项发前门禁…
               </div>
-            ) : !draft ? (
+            ) : !isLeadReady ? (
+              <div className="prospecting-state-box" role="status">
+                读取该企业草稿失败，当前操作已锁定。请点击上方「重试」后继续。
+              </div>
+            ) : !matchedDraft ? (
               <div className="prospecting-state-box">
                 <Empty title={`尚未为「${activeLead?.companyName ?? '该潜客'}」生成首封开发信`}>
                   <p>
@@ -628,7 +831,7 @@ export function OutreachSection({
                   <div className="prospecting-empty-actions">
                     <Btn
                       primary
-                      disabled={saving || Boolean(activeLead?.dnc)}
+                      disabled={!isLeadReady || saving || Boolean(activeLead?.dnc)}
                       onClick={() => void handleGenerateInitialDraft()}
                     >
                       {saving ? '正在生成双稿…' : '生成并保存初始双稿'}
@@ -643,75 +846,27 @@ export function OutreachSection({
               </div>
             ) : (
               <>
-                {draft.status === 'invalidated' && (
-                  <div className="prospecting-banner is-danger" role="alert">
-                    <div className="prospecting-banner-lead">
-                      <Prohibit size={16} weight="fill" aria-hidden="true"/>
-                      <span>
-                        <strong>草稿已失效：</strong>
-                        {draft.invalidatedReason || '关联背调证据已撤销或命中永久禁联，当前禁止定稿与登记已手工联系。'}
-                      </span>
-                    </div>
-                    {!draft.lead.dnc && (
-                      <Btn
-                        quiet
-                        className="prospecting-sm-btn"
-                        onClick={() => onJumpToDossier(draft.leadId)}
-                      >
-                        前往背调修复
-                      </Btn>
-                    )}
-                  </div>
-                )}
-
-                {sentDoneLeadId === draft.leadId && (
-                  <div className="prospecting-banner is-info" role="status">
-                    <div className="prospecting-banner-lead">
-                      <CheckCircle size={16} weight="fill" aria-hidden="true"/>
-                      <span>
-                        已登记为已手工联系，系统已生成 D+3 / D+7 工作日跟进排期。
-                      </span>
-                    </div>
-                    <Btn
-                      quiet
-                      className="prospecting-sm-btn"
-                      onClick={() => onJumpToFollowups(draft.leadId)}
-                    >
-                      前往 +3/+7 队列
-                      <ArrowRight size={13} aria-hidden="true"/>
-                    </Btn>
-                  </div>
-                )}
-
-                {actionError && (
-                  <div className="prospecting-banner is-danger" role="alert">
-                    <div className="prospecting-banner-lead">
-                      <Warning size={16} weight="fill" aria-hidden="true"/>
-                      <span>{actionError}</span>
-                    </div>
-                  </div>
-                )}
-
-                {companyMismatch && draft.status !== 'manually_sent' && (
-                  <div className="prospecting-banner is-warn" role="status">
-                    <div className="prospecting-banner-lead">
-                      <Warning size={15} weight="fill" aria-hidden="true"/>
-                      <span>
-                        草稿发件公司（{senderCompanyName}）与当前登录公司（{company.name}）不一致，定稿将被门禁拦截。
-                      </span>
-                    </div>
-                    <Btn
-                      quiet
-                      className="prospecting-sm-btn"
-                      disabled={isReadOnly}
-                      onClick={() =>
-                        setForm(prev => ({...prev, senderCompanyId: currentCompanyId}))
-                      }
-                    >
-                      改用当前公司
-                    </Btn>
-                  </div>
-                )}
+                <OutreachDraftBanners
+                  draft={matchedDraft}
+                  createConflictNotice={createConflictNotice}
+                  conflictState={conflictState}
+                  sentDoneLeadId={sentDoneLeadId}
+                  actionError={actionError}
+                  companyMismatch={companyMismatch}
+                  senderCompanyName={senderCompanyName}
+                  currentCompanyName={company.name}
+                  isReadOnly={isReadOnly}
+                  saving={saving}
+                  busy={busy}
+                  saveEnabled={saveEnabled}
+                  onJumpToDossier={onJumpToDossier}
+                  onJumpToFollowups={onJumpToFollowups}
+                  onRetrySaveWithLocalEdits={() => void handleSaveInternalDraft()}
+                  onAcceptRemoteDraft={handleAcceptRemoteDraft}
+                  onUseCurrentCompany={() =>
+                    updateForm(prev => ({...prev, senderCompanyId: currentCompanyId}))
+                  }
+                />
 
                 {layout.gatePlacement === 'top_strip' && (
                   <OutreachGateTopStrip
@@ -722,10 +877,7 @@ export function OutreachSection({
                   />
                 )}
 
-                <div
-                  className="prospecting-outreach-fields"
-                  onKeyDown={preventImeSubmit}
-                >
+                <div className="prospecting-outreach-fields" onKeyDown={preventImeSubmit}>
                   <label className="form-field">
                     <span>收件人姓名</span>
                     <input
@@ -735,7 +887,7 @@ export function OutreachSection({
                       disabled={isReadOnly}
                       value={form.recipientName}
                       onChange={e =>
-                        setForm(prev => ({...prev, recipientName: e.target.value}))
+                        updateForm(prev => ({...prev, recipientName: e.target.value}))
                       }
                       placeholder="如：Mr. Minh…"
                     />
@@ -751,7 +903,7 @@ export function OutreachSection({
                       disabled={isReadOnly}
                       value={form.recipientEmail}
                       onChange={e =>
-                        setForm(prev => ({...prev, recipientEmail: e.target.value}))
+                        updateForm(prev => ({...prev, recipientEmail: e.target.value}))
                       }
                       placeholder="如：purchasing@company.com…"
                     />
@@ -764,13 +916,11 @@ export function OutreachSection({
                       disabled={isReadOnly}
                       value={form.senderCompanyId}
                       onChange={e =>
-                        setForm(prev => ({...prev, senderCompanyId: e.target.value}))
+                        updateForm(prev => ({...prev, senderCompanyId: e.target.value}))
                       }
                     >
                       {!companies.some(c => c.id === form.senderCompanyId) && (
-                        <option value={form.senderCompanyId}>
-                          {senderCompanyName}
-                        </option>
+                        <option value={form.senderCompanyId}>{senderCompanyName}</option>
                       )}
                       {companies.map(item => (
                         <option key={item.id} value={item.id}>
@@ -790,119 +940,45 @@ export function OutreachSection({
                   hasEdits={hasEdits}
                   isReadOnly={isReadOnly}
                   onRestoreModel={() =>
-                    setForm(prev => ({
+                    updateForm(prev => ({
                       ...prev,
-                      editedSubject: draft.modelSubject,
-                      editedBody: draft.modelBody,
+                      editedSubject: matchedDraft.modelSubject,
+                      editedBody: matchedDraft.modelBody,
                     }))
                   }
                   onChangeSubject={value => {
-                    setForm(prev => ({...prev, editedSubject: value}));
+                    updateForm(prev => ({...prev, editedSubject: value}));
                     if (copyFeedback) setCopyFeedback('');
                   }}
                   onChangeBody={value => {
-                    setForm(prev => ({...prev, editedBody: value}));
+                    updateForm(prev => ({...prev, editedBody: value}));
                     if (copyFeedback) setCopyFeedback('');
                   }}
                 />
 
-                <footer className="prospecting-outreach-foot">
-                  <div className="prospecting-outreach-foot-secondary">
-                    <Btn
-                      className="prospecting-sm-btn"
-                      disabled={!saveEnabled}
-                      onClick={() => void handleSaveInternalDraft()}
-                    >
-                      {saving ? '正在保存…' : '保存内部草稿'}
-                    </Btn>
-
-                    <Btn
-                      quiet
-                      className="prospecting-sm-btn"
-                      disabled={!form.editedBody.trim() && !form.editedSubject.trim()}
-                      title="复制主题与正文到剪贴板，不会更改联系状态"
-                      onClick={() => void handleCopyDraft()}
-                    >
-                      <Copy size={13} aria-hidden="true"/>
-                      复制正文
-                    </Btn>
-
-                    {mailtoUrl ? (
-                      <a
-                        href={mailtoUrl}
-                        className="btn quiet prospecting-sm-btn"
-                        aria-label="用本地邮箱打开（不改联系状态）"
-                        title="仅唤起本机邮件客户端填入草稿，不会更改联系状态"
-                      >
-                        <EnvelopeSimple size={13} aria-hidden="true"/>
-                        用本地邮箱打开
-                      </a>
-                    ) : (
-                      <Btn
-                        quiet
-                        className="prospecting-sm-btn"
-                        disabled
-                        title="请先填写有效收件邮箱后再唤起本地邮件客户端"
-                      >
-                        <EnvelopeSimple size={13} aria-hidden="true"/>
-                        用本地邮箱打开
-                      </Btn>
-                    )}
-
-                    <HelpTip
-                      label="手工发信说明"
-                      text="系统绝不自动外发邮件。复制正文或用本地邮箱打开均不会更改联系状态；请在外部邮箱手工发送完成后，再点击右侧「登记为已手工联系」。"
-                    />
-
-                    {copyFeedback && (
-                      <span className="prospecting-copy-status" role="status" aria-live="polite">
-                        {copyFeedback}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="prospecting-outreach-foot-primary">
-                    {blockHint && (
-                      <span className="prospecting-muted-note">{blockHint}</span>
-                    )}
-
-                    {draft.status !== 'manually_sent' && draft.status !== 'ready_for_manual_send' && (
-                      <Btn
-                        className="prospecting-sm-btn"
-                        disabled={!finalizeEnabled}
-                        onClick={() => void handleFinalizeDraft()}
-                      >
-                        {finalizing ? '正在定稿…' : '通过门禁并定稿'}
-                      </Btn>
-                    )}
-
-                    {draft.status === 'manually_sent' ? (
-                      <Btn
-                        primary
-                        className="prospecting-sm-btn"
-                        onClick={() => onJumpToFollowups(draft.leadId)}
-                      >
-                        查看 +3/+7 跟进队列
-                        <ArrowRight size={13} aria-hidden="true"/>
-                      </Btn>
-                    ) : (
-                      <Btn
-                        primary
-                        className="prospecting-sm-btn"
-                        disabled={!markSentEnabled}
-                        onClick={() => void handleMarkManuallySent()}
-                      >
-                        <PaperPlaneTilt size={13} aria-hidden="true"/>
-                        {markingSent ? '正在登记…' : '登记为已手工联系'}
-                      </Btn>
-                    )}
-                  </div>
-                </footer>
+                <OutreachActionFooter
+                  draft={matchedDraft}
+                  saveEnabled={saveEnabled}
+                  copyEnabled={copyEnabled}
+                  finalizeEnabled={finalizeEnabled}
+                  markSentEnabled={markSentEnabled}
+                  saving={saving}
+                  finalizing={finalizing}
+                  markingSent={markingSent}
+                  mailtoUrl={mailtoUrl}
+                  copyFeedback={copyFeedback}
+                  blockHint={blockHint}
+                  onSave={() => void handleSaveInternalDraft()}
+                  onCopy={() => void handleCopyDraft()}
+                  onFinalize={() => void handleFinalizeDraft()}
+                  onMarkSent={() => void handleMarkManuallySent()}
+                  onJumpToFollowups={onJumpToFollowups}
+                />
               </>
             )}
           </div>
 
-          {draft && layout.gatePlacement === 'right_column' && (
+          {matchedDraft && layout.gatePlacement === 'right_column' && (
             <OutreachGateColumn gates={effectiveGates} summary={gateSummary}/>
           )}
         </div>

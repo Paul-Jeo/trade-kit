@@ -1,9 +1,11 @@
+import {isValidOutreachEmail} from '../prospect-rules.ts';
 import type {
   LeadSummary,
   OutreachFields,
   OutreachGate,
   OutreachGateCode,
   ProspectOutreachDraft,
+  SaveOutreachDraftInput,
 } from '../prospect-types.ts';
 import {ProspectingRequestError} from '../shared/prospecting-client.ts';
 import type {BucketTone} from './prospecting-state.ts';
@@ -76,14 +78,22 @@ export function applyLiveCompanyAndContactOverlay(
   serverGates: readonly OutreachGate[],
   form: OutreachFields,
   currentCompanyId?: string,
+  leadDnc?: boolean,
 ): OutreachGate[] {
   const email = form.recipientEmail.trim();
   const name = form.recipientName.trim();
-  const validEmail = /^[\w+-]+(?:\.[\w+-]+)*@(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}$/i.test(email);
+  const validEmail = isValidOutreachEmail(email);
   const companyMismatch =
     Boolean(currentCompanyId) && (!form.senderCompanyId || form.senderCompanyId !== currentCompanyId);
 
   return serverGates.map(gate => {
+    if (gate.code === 'dnc' && leadDnc) {
+      return {
+        ...gate,
+        status: 'blocked',
+        reason: '已永久禁联，不能继续联系',
+      };
+    }
     if (gate.code === 'sender_company_mismatch' && companyMismatch) {
       return {
         ...gate,
@@ -135,6 +145,16 @@ export interface OutreachEditorForm {
   editedBody: string;
 }
 
+export function emptyOutreachEditorForm(companyId: string): OutreachEditorForm {
+  return {
+    senderCompanyId: companyId,
+    recipientName: '',
+    recipientEmail: '',
+    editedSubject: '',
+    editedBody: '',
+  };
+}
+
 export function draftToEditorForm(
   draft: ProspectOutreachDraft,
   fallbackCompanyId: string,
@@ -145,6 +165,132 @@ export function draftToEditorForm(
     recipientEmail: draft.recipientEmail,
     editedSubject: draft.editedSubject,
     editedBody: draft.editedBody,
+  };
+}
+
+export function isOutreachLeadReady({
+  selectedLeadId,
+  loadedLeadId,
+  draft,
+  draftLoading,
+  draftError,
+}: {
+  selectedLeadId: string | null;
+  loadedLeadId: string | null;
+  draft: ProspectOutreachDraft | null;
+  draftLoading: boolean;
+  draftError: string;
+}): boolean {
+  if (!selectedLeadId || draftLoading || Boolean(draftError)) return false;
+  if (loadedLeadId !== selectedLeadId) return false;
+  if (draft && (draft.leadId !== selectedLeadId || draft.lead.id !== selectedLeadId)) return false;
+  return true;
+}
+
+export function isCurrentOutreachResponse({
+  leadId,
+  activeLeadId,
+  seq,
+  latestSeq,
+}: {
+  leadId: string;
+  activeLeadId: string | null;
+  seq: number;
+  latestSeq: number;
+}): boolean {
+  return activeLeadId === leadId && seq === latestSeq;
+}
+
+export function resolveOutreachSelectedLeadId({
+  listLoaded,
+  sidebarItems,
+  selectedLeadId,
+  requestedLeadId,
+}: {
+  listLoaded: boolean;
+  sidebarItems: readonly OutreachSidebarItem[];
+  selectedLeadId: string | null;
+  requestedLeadId: string | null;
+}): string | null {
+  if (!listLoaded) {
+    return requestedLeadId ?? selectedLeadId;
+  }
+  if (sidebarItems.length === 0) {
+    return null;
+  }
+  if (requestedLeadId && sidebarItems.some(item => item.lead.id === requestedLeadId)) {
+    return requestedLeadId;
+  }
+  if (selectedLeadId && sidebarItems.some(item => item.lead.id === selectedLeadId)) {
+    return selectedLeadId;
+  }
+  return sidebarItems[0].lead.id;
+}
+
+export function applyRemoteOutreachRefresh({
+  currentDraft,
+  currentForm,
+  remoteDraft,
+  fallbackCompanyId,
+}: {
+  currentDraft: ProspectOutreachDraft | null;
+  currentForm: OutreachEditorForm;
+  remoteDraft: ProspectOutreachDraft | null;
+  fallbackCompanyId: string;
+}): {
+  draft: ProspectOutreachDraft | null;
+  form: OutreachEditorForm;
+  preservedLocalEdits: boolean;
+} {
+  if (!remoteDraft) {
+    return {
+      draft: null,
+      form: emptyOutreachEditorForm(fallbackCompanyId),
+      preservedLocalEdits: false,
+    };
+  }
+  if (isOutreachFormDirty(currentDraft, currentForm)) {
+    return {
+      draft: remoteDraft,
+      form: currentForm,
+      preservedLocalEdits: true,
+    };
+  }
+  return {
+    draft: remoteDraft,
+    form: draftToEditorForm(remoteDraft, fallbackCompanyId),
+    preservedLocalEdits: false,
+  };
+}
+
+export function buildCreateInitialDraftInput(currentCompanyId: string): SaveOutreachDraftInput {
+  return {
+    senderCompanyId: currentCompanyId,
+    currentCompanyId,
+    createOnly: true,
+  };
+}
+
+export interface OutreachConflictState {
+  leadId: string;
+  remoteVersion: number;
+  remoteStatus: ProspectOutreachDraft['status'];
+  remoteStatusLabel: string;
+  remoteUpdatedAt: string;
+  canRetryWithLocalEdits: boolean;
+}
+
+export function buildOutreachConflictState(
+  remoteDraft: ProspectOutreachDraft,
+): OutreachConflictState {
+  const statusMeta = outreachStatusMeta(remoteDraft.status, remoteDraft.gates);
+  return {
+    leadId: remoteDraft.leadId,
+    remoteVersion: remoteDraft.version,
+    remoteStatus: remoteDraft.status,
+    remoteStatusLabel: statusMeta.label,
+    remoteUpdatedAt: remoteDraft.updatedAt,
+    canRetryWithLocalEdits: remoteDraft.status !== 'manually_sent' && !remoteDraft.lead.dnc,
   };
 }
 
@@ -172,11 +318,16 @@ export function hasManualDraftEdits(
 export function canSaveOutreachDraft({
   draft,
   busy,
+  ready = true,
+  selectedLeadId,
 }: {
   draft: ProspectOutreachDraft | null;
   busy: boolean;
+  ready?: boolean;
+  selectedLeadId?: string | null;
 }): boolean {
-  if (!draft || busy) return false;
+  if (!ready || !draft || busy) return false;
+  if (selectedLeadId !== undefined && draft.leadId !== selectedLeadId) return false;
   if (draft.status === 'manually_sent') return false;
   if (draft.lead.dnc) return false;
   return true;
@@ -188,14 +339,19 @@ export function canFinalizeOutreachDraft({
   gates,
   dirty,
   busy,
+  ready = true,
+  selectedLeadId,
 }: {
   draft: ProspectOutreachDraft | null;
   form: OutreachEditorForm;
   gates: readonly OutreachGate[];
   dirty: boolean;
   busy: boolean;
+  ready?: boolean;
+  selectedLeadId?: string | null;
 }): boolean {
-  if (!draft || busy || dirty) return false;
+  if (!ready || !draft || busy || dirty) return false;
+  if (selectedLeadId !== undefined && draft.leadId !== selectedLeadId) return false;
   if (draft.status !== 'internal_draft') return false;
   if (draft.lead.dnc) return false;
   if (!form.recipientName.trim() || !form.recipientEmail.trim()) return false;
@@ -208,14 +364,19 @@ export function canMarkOutreachSent({
   gates,
   dirty,
   busy,
+  ready = true,
+  selectedLeadId,
 }: {
   draft: ProspectOutreachDraft | null;
   form: OutreachEditorForm;
   gates: readonly OutreachGate[];
   dirty: boolean;
   busy: boolean;
+  ready?: boolean;
+  selectedLeadId?: string | null;
 }): boolean {
-  if (!draft || busy || dirty) return false;
+  if (!ready || !draft || busy || dirty) return false;
+  if (selectedLeadId !== undefined && draft.leadId !== selectedLeadId) return false;
   if (draft.status !== 'ready_for_manual_send') return false;
   if (draft.lead.dnc) return false;
   if (!form.recipientName.trim() || !form.recipientEmail.trim()) return false;
@@ -265,7 +426,7 @@ export function buildOutreachMailtoUrl(
   body: string,
 ): string | null {
   const email = recipientEmail.trim();
-  if (!/^[\w+-]+(?:\.[\w+-]+)*@(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}$/i.test(email)) {
+  if (!isValidOutreachEmail(email)) {
     return null;
   }
   const params: string[] = [];
