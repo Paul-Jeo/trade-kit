@@ -2,9 +2,13 @@ import {
   BOT_QUICK_FIELDS,
   normalizeBotCoreGrants,
   type BotDiffPreview,
+  type BotOrchestrationPlan,
+  type BotOrchestrationStep,
   type BotProfile,
+  type BotQuickActionRequest,
   type BotQuickModule,
 } from '../bot-types.ts';
+import {isStepDiffPreviewOutput} from './bot-orchestration-state.ts';
 import {BotsRequestError} from './bots-client.ts';
 import {readableError} from './ui-errors.ts';
 
@@ -96,11 +100,25 @@ export interface DiffPreviewEvaluation {
   protectedCount: number;
   hasEmptyDiff: boolean;
   hasProtectedConflict: boolean;
+  isExpired: boolean;
   canConfirm: boolean;
   disabledReason: string;
 }
 
-export function evaluateDiffPreview(preview: BotDiffPreview | null): DiffPreviewEvaluation {
+export function isDiffPreviewExpired(
+  preview: Pick<BotDiffPreview, 'expiresAt'> | null | undefined,
+  nowMs = Date.now(),
+): boolean {
+  if (!preview?.expiresAt) return false;
+  const parsed = Date.parse(preview.expiresAt);
+  if (!Number.isFinite(parsed)) return false;
+  return parsed <= nowMs;
+}
+
+export function evaluateDiffPreview(
+  preview: BotDiffPreview | null,
+  nowMs = Date.now(),
+): DiffPreviewEvaluation {
   if (!preview) {
     return {
       totalCount: 0,
@@ -108,6 +126,7 @@ export function evaluateDiffPreview(preview: BotDiffPreview | null): DiffPreview
       protectedCount: 0,
       hasEmptyDiff: true,
       hasProtectedConflict: false,
+      isExpired: false,
       canConfirm: false,
       disabledReason: '请先生成差异预览后再确认写入。',
     };
@@ -117,10 +136,13 @@ export function evaluateDiffPreview(preview: BotDiffPreview | null): DiffPreview
   const writableCount = diff.length - protectedCount;
   const hasEmptyDiff = diff.length === 0;
   const hasProtectedConflict = protectedCount > 0;
-  const canConfirm = !hasEmptyDiff && !hasProtectedConflict;
+  const isExpired = isDiffPreviewExpired(preview, nowMs);
+  const canConfirm = !hasEmptyDiff && !hasProtectedConflict && !isExpired;
 
   let disabledReason = '';
-  if (hasEmptyDiff) {
+  if (isExpired) {
+    disabledReason = '当前预览已过期，请重新生成预览核对最新差异后再提交。';
+  } else if (hasEmptyDiff) {
     disabledReason = '当前提交内容与现有数据一致，没有需要写入的改动。';
   } else if (hasProtectedConflict) {
     disabledReason = `有 ${protectedCount} 项属于人工维护字段（只读不可覆盖），请移除冲突项后再确认写入。`;
@@ -132,8 +154,41 @@ export function evaluateDiffPreview(preview: BotDiffPreview | null): DiffPreview
     protectedCount,
     hasEmptyDiff,
     hasProtectedConflict,
+    isExpired,
     canConfirm,
     disabledReason,
+  };
+}
+
+export function buildPlanStepRePreviewRequest(
+  plan: Pick<BotOrchestrationPlan, 'managerBotId'>,
+  step: Pick<BotOrchestrationStep, 'input' | 'output'>,
+): BotQuickActionRequest | null {
+  const {input} = step;
+  if (!plan.managerBotId || !input.specialistBotId || !input.objectId) return null;
+  const changes = input.changes
+    ? buildQuickActionChangesPayload(input.targetModule, input.changes)
+    : {};
+  if (Object.keys(changes).length === 0 && isStepDiffPreviewOutput(step.output)) {
+    const allowed = new Set<string>(BOT_QUICK_FIELDS[input.targetModule]);
+    for (const item of step.output.diff) {
+      if (!allowed.has(item.field)) continue;
+      const trimmed = item.after.trim();
+      if (trimmed) changes[item.field] = trimmed;
+    }
+  }
+  if (Object.keys(changes).length === 0) return null;
+  const companyId =
+    input.companyId ??
+    (isStepDiffPreviewOutput(step.output) ? step.output.companyId : undefined);
+  if (input.targetModule === 'kb' && !companyId) return null;
+  return {
+    managerBotId: plan.managerBotId,
+    specialistBotId: input.specialistBotId,
+    targetModule: input.targetModule,
+    objectId: input.objectId,
+    ...(companyId ? {companyId} : {}),
+    changes,
   };
 }
 

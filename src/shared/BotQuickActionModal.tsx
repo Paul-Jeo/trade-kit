@@ -12,6 +12,7 @@ import {
   classifyQuickActionError,
   evaluateDiffPreview,
   getQuickActionFieldSpecs,
+  isDiffPreviewExpired,
   pickQuickActionEligibleBots,
 } from './bot-quick-action-state';
 import {applyBotQuickAction, previewBotQuickAction} from './bots-client';
@@ -65,10 +66,12 @@ export function BotQuickActionModal({
   });
   const [preview, setPreview] = useState<BotDiffPreview | null>(initialPreview);
   const [lastRequest, setLastRequest] = useState<BotQuickActionRequest | null>(rePreviewRequest);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [previewing, setPreviewing] = useState(false);
   const [applying, setApplying] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [conflictNeedsRePreview, setConflictNeedsRePreview] = useState(false);
+  const isConfirmOnlyMode = Boolean(initialPreview);
 
   useEffect(() => {
     if (botsOverride) return;
@@ -78,19 +81,33 @@ export function BotQuickActionModal({
   }, [botsOverride, globalBot]);
 
   useEffect(() => {
-    if (eligibleBots.length === 0) return;
+    if (isConfirmOnlyMode || eligibleBots.length === 0) return;
     setManagerBotId(prev => (prev && eligibleBots.some(b => b.id === prev) ? prev : eligibleBots[0].id));
-  }, [eligibleBots]);
+  }, [eligibleBots, isConfirmOnlyMode]);
 
   useEffect(() => {
-    if (eligibleBots.length < 2) return;
+    if (isConfirmOnlyMode || eligibleBots.length < 2) return;
     setSpecialistBotId(prev => {
       if (prev && prev !== managerBotId && eligibleBots.some(b => b.id === prev)) return prev;
       return eligibleBots.find(b => b.id !== managerBotId)?.id ?? '';
     });
-  }, [eligibleBots, managerBotId]);
+  }, [eligibleBots, isConfirmOnlyMode, managerBotId]);
 
-  const evaluation = useMemo(() => evaluateDiffPreview(preview), [preview]);
+  useEffect(() => {
+    if (!preview?.expiresAt || typeof window === 'undefined') return;
+    const expiresMs = Date.parse(preview.expiresAt);
+    if (!Number.isFinite(expiresMs)) return;
+    const delay = expiresMs - Date.now();
+    if (delay <= 0) {
+      setNowMs(Date.now());
+      return;
+    }
+    if (delay > 24 * 60 * 60 * 1000) return;
+    const timer = window.setTimeout(() => setNowMs(Date.now()), delay + 50);
+    return () => window.clearTimeout(timer);
+  }, [preview?.expiresAt]);
+
+  const evaluation = useMemo(() => evaluateDiffPreview(preview, nowMs), [preview, nowMs]);
   const changesPayload = useMemo(
     () => buildQuickActionChangesPayload(targetModule, draftValues),
     [targetModule, draftValues],
@@ -104,6 +121,9 @@ export function BotQuickActionModal({
     Object.keys(changesPayload).length > 0 &&
     (targetModule !== 'kb' || Boolean(companyId)),
   );
+  const needsRePreview = conflictNeedsRePreview || evaluation.isExpired;
+  const alertMessage = errorMsg || (evaluation.isExpired ? evaluation.disabledReason : '');
+  const canRePreview = Boolean(lastRequest || canGeneratePreview);
 
   async function runPreview(explicitReq?: BotQuickActionRequest) {
     const req: BotQuickActionRequest = explicitReq ?? {
@@ -116,11 +136,12 @@ export function BotQuickActionModal({
     };
     setPreviewing(true);
     setErrorMsg('');
-    setConflictNeedsRePreview(false);
     try {
       const next = await previewBotQuickAction(req);
       setLastRequest(req);
       setPreview(next);
+      setNowMs(Date.now());
+      setConflictNeedsRePreview(false);
     } catch (err) {
       const view = classifyQuickActionError(err);
       setErrorMsg(view.message);
@@ -130,7 +151,11 @@ export function BotQuickActionModal({
   }
 
   async function handleConfirmApply() {
-    if (!preview || !evaluation.canConfirm || applying || conflictNeedsRePreview) return;
+    if (!preview || !evaluation.canConfirm || applying || needsRePreview) return;
+    if (isDiffPreviewExpired(preview)) {
+      setNowMs(Date.now());
+      return;
+    }
     setApplying(true);
     setErrorMsg('');
     try {
@@ -147,7 +172,6 @@ export function BotQuickActionModal({
   }
 
   const moduleLabel = BOT_MODULE_LABELS[targetModule];
-  const isConfirmOnlyMode = Boolean(initialPreview && !rePreviewRequest);
 
   return (
     <Modal
@@ -277,14 +301,14 @@ export function BotQuickActionModal({
           </div>
         )}
 
-        {errorMsg && (
-          <div className={`bot-orch-alert ${conflictNeedsRePreview ? 'is-warn' : 'is-danger'}`} role="alert">
+        {alertMessage && (
+          <div className={`bot-orch-alert ${needsRePreview ? 'is-warn' : 'is-danger'}`} role="alert">
             <WarningCircle size={15} aria-hidden="true"/>
-            <span>{errorMsg}</span>
-            {conflictNeedsRePreview && (lastRequest || canGeneratePreview) && (
+            <span>{alertMessage}</span>
+            {needsRePreview && canRePreview && (
               <Btn
                 quiet
-                disabled={previewing}
+                disabled={previewing || applying}
                 onClick={() => void runPreview(lastRequest ?? undefined)}
               >
                 {previewing ? '重新预览中…' : '重新生成预览'}
@@ -347,7 +371,7 @@ export function BotQuickActionModal({
               </ul>
             )}
 
-            {!evaluation.canConfirm && !evaluation.hasEmptyDiff && (
+            {!evaluation.canConfirm && !evaluation.hasEmptyDiff && !evaluation.isExpired && (
               <p className="bot-orch-inline-err" role="status">
                 <LockSimple size={13} aria-hidden="true"/>
                 <span>{evaluation.disabledReason}</span>
@@ -363,7 +387,7 @@ export function BotQuickActionModal({
         </Btn>
         <Btn
           primary
-          disabled={!evaluation.canConfirm || applying || previewing || conflictNeedsRePreview}
+          disabled={!evaluation.canConfirm || applying || previewing || needsRePreview}
           title={!evaluation.canConfirm ? evaluation.disabledReason : undefined}
           onClick={() => void handleConfirmApply()}
         >

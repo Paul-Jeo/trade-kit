@@ -18,6 +18,7 @@ import {
   type BotOrchestrationPlan,
   type BotOrchestrationStepInput,
   type BotProfile,
+  type BotQuickActionRequest,
   type BotQuickModule,
 } from '../bot-types';
 import {
@@ -47,6 +48,7 @@ import {
   resolveBotPlan,
   retryBotStep,
 } from './bots-client';
+import {buildPlanStepRePreviewRequest} from './bot-quick-action-state';
 import {BotQuickActionModal} from './BotQuickActionModal';
 import {Btn, Modal} from './ui';
 import {readableError} from './ui-errors';
@@ -108,6 +110,7 @@ export function BotOrchestrationPanel({
   const [previewModalData, setPreviewModalData] = useState<{
     preview: BotDiffPreview;
     objectLabel: string;
+    rePreviewRequest: BotQuickActionRequest | null;
   } | null>(null);
 
   const specialistOptions = useMemo(
@@ -531,6 +534,7 @@ export function BotOrchestrationPanel({
                                       setPreviewModalData({
                                         preview: step.output,
                                         objectLabel: `${BOT_MODULE_LABELS[step.input.targetModule]} · ${step.input.objectId}`,
+                                        rePreviewRequest: buildPlanStepRePreviewRequest(plan, step),
                                       });
                                     }}
                                   >
@@ -806,8 +810,9 @@ export function BotOrchestrationPanel({
           targetModule={previewModalData.preview.targetModule}
           objectId={previewModalData.preview.objectId}
           objectLabel={previewModalData.objectLabel}
-          companyId={previewModalData.preview.companyId}
+          companyId={previewModalData.preview.companyId ?? previewModalData.rePreviewRequest?.companyId}
           initialPreview={previewModalData.preview}
+          rePreviewRequest={previewModalData.rePreviewRequest}
           botsOverride={bots}
           onClose={() => setPreviewModalData(null)}
           onApplied={() => {

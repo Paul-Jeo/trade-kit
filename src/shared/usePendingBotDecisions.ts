@@ -1,9 +1,10 @@
-import {useEffect, useRef, useSyncExternalStore} from 'react';
+import {useCallback, useEffect, useRef, useState} from 'react';
 import {useLocation} from 'react-router-dom';
 import type {BotQuickModule} from '../bot-types.ts';
 import {useSession} from './Accounts.tsx';
 import {
-  createPendingDecisionsController,
+  EMPTY_PENDING_DECISIONS_SNAPSHOT,
+  mountPendingDecisionsController,
   type PendingDecisionsController,
   type PendingDecisionsSnapshot,
 } from './bot-pending-decisions.ts';
@@ -19,42 +20,37 @@ export function usePendingBotDecisions(
   const location = useLocation();
   const allowed = enabled && !clientMode && !openAccess && !location.pathname.startsWith('/share/');
 
+  const [snapshot, setSnapshot] = useState<PendingDecisionsSnapshot>(EMPTY_PENDING_DECISIONS_SNAPSHOT);
   const controllerRef = useRef<PendingDecisionsController | null>(null);
-  if (!controllerRef.current) {
-    controllerRef.current = createPendingDecisionsController({
-      module,
-      objectId,
-      enabled: allowed,
-      clientMode,
-      openAccess,
-      pathname: location.pathname,
-    });
-  }
-
-  const controller = controllerRef.current;
 
   useEffect(() => {
-    controller.updateTarget({
-      module,
-      objectId,
-      enabled: allowed,
-      clientMode,
-      openAccess,
-      pathname: location.pathname,
-    });
-  }, [controller, module, objectId, allowed, clientMode, openAccess, location.pathname]);
-
-  useEffect(() => {
+    const mounted = mountPendingDecisionsController(
+      {
+        module,
+        objectId,
+        enabled: allowed,
+        clientMode,
+        openAccess,
+        pathname: location.pathname,
+      },
+      setSnapshot,
+    );
+    controllerRef.current = mounted.controller;
     return () => {
-      controller.dispose();
+      mounted.cleanup();
+      if (controllerRef.current === mounted.controller) {
+        controllerRef.current = null;
+      }
     };
-  }, [controller]);
+  }, [module, objectId, allowed, clientMode, openAccess, location.pathname]);
 
-  const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  const refresh = useCallback(async () => {
+    await controllerRef.current?.refresh();
+  }, []);
 
   return {
     ...snapshot,
-    refresh: controller.refresh,
+    refresh,
     allowed,
   };
 }

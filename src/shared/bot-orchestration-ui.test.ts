@@ -17,11 +17,17 @@ import {
   resolveDecisionByRoute,
   upsertOrchestrationPlan,
 } from './bot-orchestration-state.ts';
-import {createPendingDecisionsController} from './bot-pending-decisions.ts';
 import {
+  createPendingDecisionsController,
+  mountPendingDecisionsController,
+  type PendingDecisionsSnapshot,
+} from './bot-pending-decisions.ts';
+import {
+  buildPlanStepRePreviewRequest,
   buildQuickActionChangesPayload,
   classifyQuickActionError,
   evaluateDiffPreview,
+  isDiffPreviewExpired,
   pickQuickActionEligibleBots,
 } from './bot-quick-action-state.ts';
 import {setClientModeFlag} from './presentation-state.ts';
@@ -222,21 +228,26 @@ describe('M3 orchestration decision routing & partial retry state', () => {
 });
 
 describe('M3 quick-action diff evaluation & error handling', () => {
-  it('disables confirmation on empty diff or manual-protected conflict and enables on clean diff', () => {
+  it('disables confirmation on empty diff, expired preview, or manual-protected conflict and enables on clean diff', () => {
+    const nowMs = Date.parse('2026-12-25T00:30:00Z');
+    const futureIso = '2026-12-25T01:00:00Z';
+    const pastIso = '2026-12-25T00:00:00Z';
+
     const emptyPreview: BotDiffPreview = {
       previewId: 'prev-empty',
-      expiresAt: '2026-12-25T01:00:00Z',
+      expiresAt: futureIso,
       targetModule: 'crm',
       objectId: 'cust-1',
       diff: [],
     };
-    const emptyEval = evaluateDiffPreview(emptyPreview);
+    const emptyEval = evaluateDiffPreview(emptyPreview, nowMs);
     assert.equal(emptyEval.canConfirm, false);
     assert.equal(emptyEval.hasEmptyDiff, true);
+    assert.equal(emptyEval.isExpired, false);
 
     const conflictPreview: BotDiffPreview = {
       previewId: 'prev-conflict',
-      expiresAt: '2026-12-25T01:00:00Z',
+      expiresAt: futureIso,
       targetModule: 'crm',
       objectId: 'cust-1',
       diff: [
@@ -244,15 +255,30 @@ describe('M3 quick-action diff evaluation & error handling', () => {
         {field: 'cycle', before: null, after: '月度补货', action: 'add', protectedByManual: false},
       ],
     };
-    const conflictEval = evaluateDiffPreview(conflictPreview);
+    const conflictEval = evaluateDiffPreview(conflictPreview, nowMs);
     assert.equal(conflictEval.canConfirm, false);
     assert.equal(conflictEval.hasProtectedConflict, true);
     assert.equal(conflictEval.protectedCount, 1);
     assert.equal(formatDiffActionBadge(conflictPreview.diff[0]).label, '人工保护（冲突）');
 
+    const expiredPreview: BotDiffPreview = {
+      previewId: 'prev-expired',
+      expiresAt: pastIso,
+      targetModule: 'orders',
+      objectId: 'ord-1',
+      diff: [
+        {field: 'condition', before: null, after: 'CIF Manila', action: 'add', protectedByManual: false},
+      ],
+    };
+    assert.equal(isDiffPreviewExpired(expiredPreview, nowMs), true);
+    const expiredEval = evaluateDiffPreview(expiredPreview, nowMs);
+    assert.equal(expiredEval.isExpired, true);
+    assert.equal(expiredEval.canConfirm, false);
+    assert.match(expiredEval.disabledReason, /重新生成预览/);
+
     const cleanPreview: BotDiffPreview = {
       previewId: 'prev-clean',
-      expiresAt: '2026-12-25T01:00:00Z',
+      expiresAt: futureIso,
       targetModule: 'orders',
       objectId: 'ord-1',
       diff: [
@@ -260,9 +286,91 @@ describe('M3 quick-action diff evaluation & error handling', () => {
         {field: 'terms', before: '', after: '30% TT', action: 'fill_empty', protectedByManual: false},
       ],
     };
-    const cleanEval = evaluateDiffPreview(cleanPreview);
+    assert.equal(isDiffPreviewExpired(cleanPreview, nowMs), false);
+    const cleanEval = evaluateDiffPreview(cleanPreview, nowMs);
     assert.equal(cleanEval.canConfirm, true);
+    assert.equal(cleanEval.isExpired, false);
     assert.equal(cleanEval.writableCount, 2);
+  });
+
+  it('builds complete rePreviewRequest from plan step for 409/expired recovery across modules', () => {
+    const plan = makePlan();
+    const orderStep = plan.steps[1];
+    const orderReq = buildPlanStepRePreviewRequest(plan, orderStep);
+    assert.deepEqual(orderReq, {
+      managerBotId: plan.managerBotId,
+      specialistBotId: orderStep.input.specialistBotId,
+      targetModule: 'orders',
+      objectId: 'order-1',
+      changes: {condition: 'CIF Manila'},
+    });
+
+    const kbReq = buildPlanStepRePreviewRequest(plan, {
+      input: {
+        specialistBotId: '55555555-5555-4555-8555-555555555555',
+        targetModule: 'kb',
+        objectId: 'entry-1',
+        companyId: 'co-1',
+        actionKind: 'preview',
+        changes: {topic: ' 报价红线 ', searchAliases: 'MOQ'},
+      },
+      output: {
+        previewId: 'prev-kb-expired',
+        expiresAt: '2026-12-20T00:00:00Z',
+        targetModule: 'kb',
+        objectId: 'entry-1',
+        companyId: 'co-1',
+        diff: [{field: 'topic', before: '旧主题', after: '报价红线', action: 'update', protectedByManual: false}],
+      },
+    });
+    assert.deepEqual(kbReq, {
+      managerBotId: plan.managerBotId,
+      specialistBotId: '55555555-5555-4555-8555-555555555555',
+      targetModule: 'kb',
+      objectId: 'entry-1',
+      companyId: 'co-1',
+      changes: {topic: '报价红线', searchAliases: 'MOQ'},
+    });
+
+    // Fallback to diff entries when step.input.changes is omitted
+    const fallbackReq = buildPlanStepRePreviewRequest(plan, {
+      input: {
+        specialistBotId: '55555555-5555-4555-8555-555555555555',
+        targetModule: 'crm',
+        objectId: 'cust-1',
+        actionKind: 'preview',
+      },
+      output: {
+        previewId: 'prev-crm-1',
+        expiresAt: '2026-12-20T00:00:00Z',
+        targetModule: 'crm',
+        objectId: 'cust-1',
+        diff: [{field: 'cycle', before: null, after: '季度采购', action: 'add', protectedByManual: false}],
+      },
+    });
+    assert.deepEqual(fallbackReq, {
+      managerBotId: plan.managerBotId,
+      specialistBotId: '55555555-5555-4555-8555-555555555555',
+      targetModule: 'crm',
+      objectId: 'cust-1',
+      changes: {cycle: '季度采购'},
+    });
+
+    // Simulate 409 on plan diff apply -> re-preview with built request -> fresh preview re-enables confirm
+    const conflict = classifyQuickActionError(new BotsRequestError(409, 'preview expired'));
+    assert.equal(conflict.needsRePreview, true);
+    assert.ok(orderReq !== null);
+    const freshNow = Date.parse('2026-12-25T06:00:00Z');
+    const refreshedPreview: BotDiffPreview = {
+      previewId: 'prev-order-refreshed',
+      expiresAt: '2026-12-25T07:00:00Z',
+      targetModule: orderReq.targetModule,
+      objectId: orderReq.objectId,
+      diff: [{field: 'condition', before: null, after: orderReq.changes.condition, action: 'add', protectedByManual: false}],
+    };
+    const refreshedEval = evaluateDiffPreview(refreshedPreview, freshNow);
+    assert.equal(refreshedEval.isExpired, false);
+    assert.equal(refreshedEval.canConfirm, true);
   });
 
   it('classifies 409 version conflict as needing re-preview and filters eligible bots and allowed fields', () => {
@@ -388,5 +496,61 @@ describe('M3 pending decisions controller synchronization & presentation isolati
     assert.deepEqual(controller.getSnapshot().decisions, []);
 
     controller.dispose();
+  });
+
+  it('survives React.StrictMode double mount/unmount and still fetches and reacts to BOTS_INVALIDATE_EVENT', async () => {
+    const win = makeFakeWindow();
+    const signals: Array<AbortSignal | undefined> = [];
+    let count = 2;
+    let calls = 0;
+    const snapshots: PendingDecisionsSnapshot[] = [];
+
+    const fetchPending = async (_mod: string, _objId?: string, signal?: AbortSignal) => {
+      calls += 1;
+      signals.push(signal);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      return {count, decisions: []};
+    };
+
+    const opts = {
+      module: 'crm' as const,
+      objectId: 'cust-strict',
+      enabled: true,
+      clientMode: false,
+      openAccess: false,
+      pathname: '/customers',
+      getWindow: () => win,
+      fetchPending,
+    };
+
+    // StrictMode cycle 1: mount -> immediate unmount
+    const firstMount = mountPendingDecisionsController(opts, snap => {
+      snapshots.push(snap);
+    });
+    assert.equal(calls, 1);
+    firstMount.cleanup();
+    assert.equal(signals[0]?.aborted, true, 'first mount in-flight request must be aborted on cleanup');
+
+    // StrictMode cycle 2: remount with fresh controller
+    const secondMount = mountPendingDecisionsController(opts, snap => {
+      snapshots.push(snap);
+    });
+    assert.equal(calls, 2);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(snapshots.at(-1)?.loaded, true);
+    assert.equal(snapshots.at(-1)?.count, 2);
+
+    // Firing BOTS_INVALIDATE_EVENT must trigger exactly one refresh (only active mount listens)
+    count = 1;
+    win.fire(BOTS_INVALIDATE_EVENT);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(calls, 3);
+    assert.equal(snapshots.at(-1)?.count, 1);
+
+    // Final unmount cleans up listeners so further invalidations fire zero requests
+    secondMount.cleanup();
+    win.fire(BOTS_INVALIDATE_EVENT);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(calls, 3);
   });
 });

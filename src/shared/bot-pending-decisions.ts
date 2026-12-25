@@ -251,3 +251,32 @@ export function createPendingDecisionsController(
     dispose,
   };
 }
+
+export function mountPendingDecisionsController(
+  initial: PendingDecisionsControllerOptions,
+  onSnapshot: (snapshot: PendingDecisionsSnapshot) => void,
+): {
+  controller: PendingDecisionsController;
+  cleanup: () => void;
+} {
+  const controller = createPendingDecisionsController(initial);
+  const unsubscribe = controller.subscribe(() => {
+    onSnapshot(controller.getSnapshot());
+  });
+  onSnapshot(controller.getSnapshot());
+  controller.updateTarget({
+    module: initial.module,
+    objectId: initial.objectId,
+    enabled: initial.enabled,
+    clientMode: initial.clientMode,
+    openAccess: initial.openAccess,
+    pathname: initial.pathname,
+  });
+  return {
+    controller,
+    cleanup: () => {
+      unsubscribe();
+      controller.dispose();
+    },
+  };
+}

@@ -3284,6 +3284,9 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, q
   const previewEmptyId = '77777777-7777-4777-8777-777777777777';
   const previewStaleId = '88888888-8888-4888-8888-888888888888';
   const previewFreshId = '99999999-9999-4999-8999-999999999999';
+  const previewPlanExpiredId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const previewPlanStaleId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const previewPlanFreshId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 
   const data = qaWorkspace();
   data.customers = [{
@@ -3348,10 +3351,43 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, q
   let planResolveCalls = 0;
   let planRetryCalls = 0;
   let planDetailFetches = 0;
-  let applyAttempts = 0;
-  let previewCalls = 0;
+  let planPreviewCalls = 0;
+  let drawerPreviewCalls = 0;
+  let inPlanArtifactPhase = true;
+  let sessionRole = 'admin';
+  const previewRequestBodies = [];
+  const appliedPreviewIds = [];
   let inClientModePhase = false;
   const internalRequestsInClientMode = [];
+
+  const kbWorkspace = {
+    company: {
+      companyId: data.companies[0].id,
+      pricingConfig: {fxRate: 7.2, defaultMarkupRate: 0.05, decimalPlaces: 2, defaultIncoterms: 'FOB China'},
+      guardConfig: {colleagueWindowHours: 48, colleagueNames: [], banTerms: []},
+      revision: 1,
+      updatedAt: nowIso,
+    },
+    entries: [
+      {
+        id: 'kb-rule-1',
+        companyId: data.companies[0].id,
+        kind: 'rule',
+        topic: '报价红线',
+        title: '最低起订量红线',
+        content: '单笔订单不低于 500 件',
+        priority: 10,
+        status: 'active',
+        searchAliases: 'MOQ',
+        sourceRef: '',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ],
+    quotes: [],
+    assets: [],
+    skill: {estimatedPrefixTokens: 120, prefixBudgetTokens: 8000, prefixMode: 'full'},
+  };
 
   const page = await browser.newPage({viewport: {width: 1440, height: 900}});
   const errors = [];
@@ -3370,7 +3406,8 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, q
     if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
-    if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role: sessionRole, name: '测试员'}}});
+    if (pathname === '/api/kb/workspace') return route.fulfill({json: kbWorkspace});
     if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
     if (pathname === '/api/crm/snapshot') return route.fulfill({json: snapshot});
     if (pathname.endsWith('/timeline')) return route.fulfill({json: {events: [], nextCursor: null}});
@@ -3450,8 +3487,8 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, q
             retryable: false,
             errorMessage: null,
             output: {
-              previewId: previewFreshId,
-              expiresAt: '2026-12-28T00:00:00Z',
+              previewId: previewPlanExpiredId,
+              expiresAt: '2026-12-20T00:00:00Z',
               targetModule: 'crm',
               objectId: 'cust-m3',
               diff: [{field: 'cycle', before: null, after: '月度补货', action: 'add', protectedByManual: false}],
@@ -3463,8 +3500,8 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, q
     }
     if (pathname === '/api/bots/quick-actions/preview' && req.method() === 'POST') {
       if (inClientModePhase) internalRequestsInClientMode.push(pathname);
-      previewCalls += 1;
       const body = req.postDataJSON();
+      previewRequestBodies.push(body);
       if (body.changes?.needs) {
         return route.fulfill({json: {
           previewId: previewConflictId, expiresAt: '2026-12-28T00:00:00Z',
@@ -3478,7 +3515,17 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, q
           targetModule: 'crm', objectId: 'cust-m3', diff: [],
         }});
       }
-      const nextId = previewCalls <= 3 ? previewStaleId : previewFreshId;
+      if (inPlanArtifactPhase) {
+        planPreviewCalls += 1;
+        const nextId = planPreviewCalls === 1 ? previewPlanStaleId : previewPlanFreshId;
+        return route.fulfill({json: {
+          previewId: nextId, expiresAt: '2026-12-28T00:00:00Z',
+          targetModule: 'crm', objectId: 'cust-m3',
+          diff: [{field: 'cycle', before: null, after: body.changes.cycle, action: 'add', protectedByManual: false}],
+        }});
+      }
+      drawerPreviewCalls += 1;
+      const nextId = drawerPreviewCalls === 1 ? previewStaleId : previewFreshId;
       return route.fulfill({json: {
         previewId: nextId, expiresAt: '2026-12-28T00:00:00Z',
         targetModule: 'crm', objectId: 'cust-m3',
@@ -3486,10 +3533,10 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, q
       }});
     }
     if (pathname === '/api/bots/quick-actions/apply' && req.method() === 'POST') {
-      applyAttempts += 1;
       const body = req.postDataJSON();
       assert.equal(body.confirmed, true);
-      if (applyAttempts === 1) {
+      appliedPreviewIds.push(body.previewId);
+      if (body.previewId === previewPlanStaleId || body.previewId === previewStaleId) {
         return route.fulfill({status: 409, json: {error: '版本已变更，请重新预览'}});
       }
       return route.fulfill({json: {opId: body.previewId, tool: 'bot_quick_apply', status: 'committed', ids: ['cust-m3'], mutatedScopes: ['crm']}});
@@ -3529,6 +3576,46 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, q
   assert.equal(planResolveCalls, 1);
   assert.equal(planRetryCalls, 2);
 
+  // 1b. Plan diff artifact modal: expired initialPreview -> clickable 重新生成预览 -> 409 on confirm -> 重新生成预览 -> confirm apply succeeds
+  await planCard.getByRole('button', {name: '核对差异并写入'}).click();
+  const planModal = page.getByRole('dialog');
+  await planModal.getByRole('alert').getByText(/当前预览已过期/).waitFor();
+  const planConfirmBtn = planModal.getByRole('button', {name: '确认写入'});
+  assert.equal(await planConfirmBtn.isDisabled(), true);
+
+  await planModal.getByRole('alert').getByRole('button', {name: '重新生成预览'}).click();
+  await planModal.getByRole('alert').waitFor({state: 'detached'});
+  assert.equal(await planConfirmBtn.isDisabled(), false);
+  assert.deepEqual(previewRequestBodies.at(-1), {
+    managerBotId: managerId,
+    specialistBotId: specialistId,
+    targetModule: 'crm',
+    objectId: 'cust-m3',
+    changes: {cycle: '月度补货'},
+  });
+
+  await planConfirmBtn.click();
+  await planModal.getByRole('alert').getByText(/底层记录刚刚发生变化/).waitFor();
+  assert.equal(await planConfirmBtn.isDisabled(), true);
+
+  await planModal.getByRole('alert').getByRole('button', {name: '重新生成预览'}).click();
+  await planModal.getByRole('alert').waitFor({state: 'detached'});
+  assert.equal(await planConfirmBtn.isDisabled(), false);
+  await planConfirmBtn.click();
+  await planModal.waitFor({state: 'detached'});
+  assert.deepEqual(appliedPreviewIds, [previewPlanStaleId, previewPlanFreshId]);
+  inPlanArtifactPhase = false;
+
+  // 1c. Knowledge base quick-action button is visible only to admin and hidden for member
+  await page.goto('https://vela.test/knowledge');
+  await page.getByText('最低起订量红线').waitFor();
+  assert.equal(await page.getByRole('button', {name: '快捷更新'}).count(), 1);
+  sessionRole = 'member';
+  await page.reload();
+  await page.getByText('最低起订量红线').waitFor();
+  assert.equal(await page.getByRole('button', {name: '快捷更新'}).count(), 0);
+  sessionRole = 'admin';
+
   // 2. CRM pending badge is now 0 (disappeared), and quick-action modal validates protected manual field, empty diff, 409 re-preview, and confirm apply
   await page.goto('https://vela.test/customers');
   await page.getByText('Manila Power Co').first().click();
@@ -3563,7 +3650,7 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, q
   await modal.getByRole('alert').getByRole('button', {name: '重新生成预览'}).click();
   await confirmBtn.click();
   await modal.waitFor({state: 'detached'});
-  assert.equal(applyAttempts, 2);
+  assert.deepEqual(appliedPreviewIds, [previewPlanStaleId, previewPlanFreshId, previewStaleId, previewFreshId]);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
 
   // 3. Presentation mode completely hides M3 badges & quick actions and fires zero internal requests

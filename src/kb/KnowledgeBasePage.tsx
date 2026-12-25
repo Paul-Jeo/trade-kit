@@ -180,8 +180,8 @@ export function KnowledgeBasePage() {
   const {company} = useCompany();
   const {notify} = useStore();
   const {clientMode} = usePresentationMode();
-  const {openAccess} = useSession();
-  const canBotQuickAction = isBotInternalSurfaceAllowed({clientMode, openAccess});
+  const {openAccess, user} = useSession();
+  const canBotQuickAction = user.role === 'admin' && isBotInternalSurfaceAllowed({clientMode, openAccess});
   const [quickActionEntry, setQuickActionEntry] = useState<KbEntry | null>(null);
 
   const [workspace, setWorkspace] = useState<KbWorkspaceResponse | null>(null);
