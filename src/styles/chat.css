@@ -620,8 +620,7 @@
   flex-shrink: 0;
 }
 
-.chat-rail-toggle-btn.is-active,
-.chat-panel-icon-btn.is-active {
+.chat-rail-toggle-btn.is-active {
   background: var(--brand-soft);
   color: var(--brand);
 }
@@ -2065,18 +2064,20 @@
   white-space: nowrap;
 }
 
-/* 顶部双 Tab 分段切换：客户信息 | Copilot */
+/* 顶部双 Tab 分段切换：客户信息 | Bot（对齐 44px 基准线） */
 .chat-rp-tabs-bar {
   flex-shrink: 0;
-  height: 52px;
+  height: 44px;
   display: flex;
   align-items: center;
-  padding: 0 16px;
+  gap: 6px;
+  padding: 0 10px;
   border-bottom: 1px solid var(--border);
 }
 
 .chat-rp-segmented {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   padding: 2px;
@@ -2276,10 +2277,6 @@ a.chat-rp-customer-name:hover {
 .chat-rp-accordions {
   display: flex;
   flex-direction: column;
-}
-
-.chat-rp-copilot-accordions {
-  border-top: 1px solid var(--border);
 }
 
 .chat-rp-session-divider {
@@ -3475,29 +3472,6 @@ a.chat-rp-customer-name:hover {
 }
 
 /* 公共右栏区块与表单 */
-.chat-rp-section {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-  min-width: 0;
-}
-
-.chat-rp-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
-
-.chat-rp-section-head h2 {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--ink);
-  margin: 0;
-}
-
 .chat-rp-alert {
   display: flex;
   align-items: center;
@@ -3872,7 +3846,7 @@ a.chat-rp-customer-name:hover {
   color: #ffffff;
 }
 
-/* ===== Copilot Tab ===== */
+/* ===== 融合 Bot Tab ===== */
 .chat-rp-history-select {
   width: auto;
   max-width: 184px;
@@ -3883,30 +3857,6 @@ a.chat-rp-customer-name:hover {
   background: var(--surface);
   color: var(--ink);
   font-size: 11px;
-}
-
-.chat-rp-intent-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.chat-rp-intent-pill {
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
-  background: var(--surface-2);
-  color: var(--ink-2);
-  font-size: 11px;
-  font-weight: 500;
-  transition: background var(--t-quick) var(--e-in), border-color var(--t-quick) var(--e-in), color var(--t-quick) var(--e-in);
-}
-
-.chat-rp-intent-pill:hover:not(:disabled) {
-  background: var(--brand-soft);
-  border-color: var(--brand);
-  color: var(--brand);
 }
 
 .chat-rp-suggest-composer {

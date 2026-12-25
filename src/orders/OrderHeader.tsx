@@ -6,6 +6,7 @@ import {companyTemplatesFor} from '../company-templates';
 import {documentTemplate, orderPath, refreshOrderTemplates, setOrderTemplate} from '../documents';
 import type {DocType, Quote} from '../domain';
 import {usePresentationMode} from '../shared/presentation-mode';
+import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {publicShareIssues} from '../share-view';
 import {useStore} from '../shared/store-context';
 import {Badge, Btn, Modal, Select} from '../shared/ui';
@@ -98,6 +99,7 @@ export function OrderHeader({q, children}: {q: Quote; children?: ReactNode}) {
       <Btn quiet disabled={sharing} onClick={() => void sharePublicLink()}><LinkSimple size={16} aria-hidden="true"/>{sharing ? '生成中…' : '分享给客户'}</Btn>
       <Btn quiet onClick={reorder}><Copy size={16} aria-hidden="true"/>再次下单</Btn>
       <Link className="btn quiet" to={`${orderPath(q)}/history`}>历史 PDF</Link>
+      <ShellRightPanelToggle placement="header"/>
     </div>
   </div>;
 }

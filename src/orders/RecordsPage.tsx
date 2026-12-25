@@ -17,6 +17,7 @@ import {formatCurrencyBuckets} from '../shared/currency-metrics';
 import {orderPath, orderProducts, orderRecordView} from '../documents';
 import {money, totals, type Quote} from '../domain';
 import {usePresentationMode} from '../shared/presentation-mode';
+import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {useStore} from '../shared/store-context';
 import {Btn, Empty, IconBtn, Modal} from '../shared/ui';
 import {useReorder} from './OrderForm';
@@ -138,10 +139,13 @@ export function RecordsPage() {
         <div>
           <h1>订单记录</h1>
         </div>
-        <Link className="btn primary" to="/orders/new">
-          <Plus size={16} aria-hidden="true" />
-          新建订单
-        </Link>
+        <div className="row-actions">
+          <Link className="btn primary" to="/orders/new">
+            <Plus size={16} aria-hidden="true" />
+            新建订单
+          </Link>
+          <ShellRightPanelToggle placement="header"/>
+        </div>
       </div>
 
       <div className="rec-toolbar">

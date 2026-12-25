@@ -2,15 +2,18 @@ import type {RefObject} from 'react';
 import {CaretUpDown, List} from '@phosphor-icons/react';
 import {BrandMark} from '../shared/BrandMark';
 import {useCompany} from '../shared/current-company';
+import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 
 export function AppTopbar({
   mobileMenuOpen,
   onOpenMobileMenu,
   menuTrigger,
+  botTrigger,
 }: {
   mobileMenuOpen: boolean;
   onOpenMobileMenu: () => void;
   menuTrigger: RefObject<HTMLButtonElement | null>;
+  botTrigger?: RefObject<HTMLButtonElement | null>;
 }) {
   const {company, switchCompany} = useCompany();
 
@@ -41,6 +44,8 @@ export function AppTopbar({
           <CaretUpDown size={13} className="topbar-workspace-caret" aria-hidden="true" />
         </button>
       </div>
+
+      <ShellRightPanelToggle placement="topbar" triggerRef={botTrigger}/>
     </header>
   );
 }

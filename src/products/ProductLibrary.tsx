@@ -9,6 +9,8 @@ import {AssetThumb, UploadImages} from '../shared/library-images';
 import {Badge, Btn, Empty, HelpTip, IconBtn, Modal, preventImeSubmit} from '../shared/ui';
 import {PriceEstimator} from './PriceEstimator';
 import {usePresentationMode} from '../shared/presentation-mode';
+import {useRegisterBotContext} from '../shared/shell-chrome';
+import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 
 type Draft = Omit<LibraryProduct, 'id' | 'version' | 'updated' | 'disabled'>;
 const emptyDraft = (): Draft => ({name: '', model: '', unit: '件', price: '', images: [], params: [], variants: []});
@@ -33,6 +35,16 @@ export function ProductLibraryPage() {
   const [selected, setSelected] = useState<string | null>(first?.id ?? (library.length ? null : 'new'));
   const [draft, setDraft] = useState<Draft | null>(() => first ? toDraft(first) : library.length ? null : emptyDraft());
   const current = selected && selected !== 'new' ? library.find(p => p.id === selected) : undefined;
+  useRegisterBotContext(
+    !clientMode && current
+      ? {
+          scopeKey: `product:${current.id}`,
+          label: `当前产品 · ${current.name || '未命名产品'}`,
+          kindLabel: '产品',
+          summary: [current.model, current.price ? `参考价 ${current.price}` : ''].filter(Boolean).join(' · ') || undefined,
+        }
+      : null,
+  );
   const dirty = !!draft && (selected === 'new' ? !same(draft, emptyDraft()) : (!current || !same(draft, toDraft(current))));
   useUnsavedChanges(dirty);
   const confirmDiscard = useConfirmDiscard();
@@ -69,6 +81,7 @@ export function ProductLibraryPage() {
       <div className="row-actions">
         {!clientMode && <PriceEstimator/>}
         {selected !== 'new' && <Btn primary onClick={() => open('new')}><Plus size={16}/>新建产品</Btn>}
+        <ShellRightPanelToggle placement="header"/>
       </div>
     </div>
     <div className="library-layout">

@@ -25,6 +25,7 @@ import {
   deleteBotChat,
   deleteBotProfile,
   ensureBotWorkspaceTables,
+  findBotChatByScope,
   DocumentConflict,
   documentHistory,
   patchDocument,
@@ -70,6 +71,10 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
       if (path === "/takeover/due-sends") return reply(200, await transaction(a, c => dueSends(c,a)));
       if (path === "/inbox") return reply(200, await transaction(a, c => inbox(c,a,searchParams)));
       if (path === "/workspace") return reply(200, await transaction(a, c => getBotWorkspace(c, a)));
+      if (path === "/chats/by-scope") {
+        return reply(200, await transaction(a, c =>
+          findBotChatByScope(c, a, searchParams.get("botId") ?? "", searchParams.get("contextScopeKey"))));
+      }
       if (chatMatch && chatMatch[2] === "messages") {
         return reply(200, await transaction(a, c => listBotChatMessages(c, a, chatMatch[1])));
       }

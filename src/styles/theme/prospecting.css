@@ -1,0 +1,68 @@
+/* 主动获客单入口骨架（遵循 DESIGN.md 双平面、零新增色板） */
+.prospecting-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.prospecting-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 0;
+}
+
+.prospecting-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.prospecting-subtabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--sep);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.prospecting-subtab {
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--t-press) linear, color var(--t-press) linear;
+}
+
+.prospecting-subtab:hover {
+  background: var(--fill);
+  color: var(--ink);
+}
+
+.prospecting-subtab.is-active {
+  background: var(--nav-active-surface);
+  color: var(--nav-active-ink);
+  font-weight: 600;
+}
+
+.prospecting-panel {
+  border: 1px solid var(--sep);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  padding: 40px 20px;
+  min-height: 260px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}

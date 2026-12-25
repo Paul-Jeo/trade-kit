@@ -30,6 +30,7 @@ import {
   type KbWorkspaceResponse,
 } from '../kb-types';
 import {useCompany} from '../shared/current-company';
+import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {useStore} from '../shared/store-context';
 import {useUnsavedChanges} from '../shared/UnsavedChanges';
 import {Btn, Empty, HelpTip, IconBtn, Modal, preventImeSubmit} from '../shared/ui';
@@ -638,6 +639,7 @@ export function KnowledgeBasePage() {
                 导入本地文件夹
               </Btn>
             )}
+            <ShellRightPanelToggle placement="header"/>
           </div>
         </div>
       </header>

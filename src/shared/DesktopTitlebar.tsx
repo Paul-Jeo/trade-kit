@@ -6,26 +6,8 @@ import {
   resolveDesktopPlatform,
   syncDesktopWindowTheme,
 } from './desktop-titlebar.ts';
+import {SidebarPaneIcon, botSidebarShortcutHint} from './ShellRightPanelToggle.tsx';
 import {useShellChrome} from './shell-chrome.tsx';
-
-function SidebarPaneIcon({side, active}: {side: 'left' | 'right'; active: boolean}) {
-  return (
-    <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-      <rect x="2.5" y="3.5" width="15" height="13" rx="2.4" stroke="currentColor" strokeWidth="1.5"/>
-      {side === 'left' ? (
-        <>
-          <line x1="7.5" y1="3.5" x2="7.5" y2="16.5" stroke="currentColor" strokeWidth="1.5"/>
-          {active && <rect x="3.5" y="4.5" width="3.2" height="11" rx="1" fill="currentColor" opacity="0.28"/>}
-        </>
-      ) : (
-        <>
-          <line x1="12.5" y1="3.5" x2="12.5" y2="16.5" stroke="currentColor" strokeWidth="1.5"/>
-          {active && <rect x="13.3" y="4.5" width="3.2" height="11" rx="1" fill="currentColor" opacity="0.28"/>}
-        </>
-      )}
-    </svg>
-  );
-}
 
 export function DesktopTitlebar() {
   const desktop = isDesktopApp();
@@ -93,11 +75,15 @@ export function DesktopTitlebar() {
               type="button"
               className={`desktop-titlebar-pane-btn${rightPanel.open ? ' is-active' : ''}`}
               aria-label={rightPanel.label}
-              title={rightPanel.label}
+              title={`${rightPanel.label}（${botSidebarShortcutHint()}）`}
               aria-pressed={rightPanel.open}
+              data-shell-right-toggle="electron"
               onClick={rightPanel.toggle}
             >
               <SidebarPaneIcon side="right" active={rightPanel.open}/>
+              {(rightPanel.unreadCount ?? 0) > 0 && (
+                <span className="shell-rp-dot" aria-hidden="true"/>
+              )}
             </button>
           )}
         </div>

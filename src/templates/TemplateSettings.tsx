@@ -7,6 +7,7 @@ import {companyTemplateProblems, companyTemplatesFor, copyCompanyTemplate, facto
 import {useCompany} from '../shared/current-company';
 import type {CompanyTemplate, Data} from '../domain';
 import {useStore} from '../shared/store-context';
+import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {Btn} from '../shared/ui';
 import {TemplateEditor} from './TemplateEditor';
 import {TemplateImportModal} from './TemplateImportModal';
@@ -215,7 +216,10 @@ export function TemplateSettings({onCompanyDetails}: {onCompanyDetails?: () => v
       <div className="tpl-header-text">
         <h2>模板管理</h2>
       </div>
-      {admin && <Btn primary disabled={busy} onClick={() => setImporting(true)}><FileArrowUp size={16} aria-hidden/>导入现有文件变模板</Btn>}
+      <div className="row-actions">
+        {admin && <Btn primary disabled={busy} onClick={() => setImporting(true)}><FileArrowUp size={16} aria-hidden/>导入现有文件变模板</Btn>}
+        <ShellRightPanelToggle placement="header"/>
+      </div>
     </header>
     <div className="tpl-section">
       <div className="tpl-section-head"><h3>本公司模板</h3><span className="tpl-section-count">{activeTemplates.length} 套启用中</span></div>

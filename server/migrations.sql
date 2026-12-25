@@ -827,3 +827,10 @@ CREATE TABLE IF NOT EXISTS crm_filing_receipts (
 );
 CREATE INDEX IF NOT EXISTS crm_filing_receipts_thread_idx
  ON crm_filing_receipts(workspace_id, thread_id, created_at DESC) WHERE thread_id IS NOT NULL;
+
+-- M2: Object-scoped shared Bot chats for global right sidebar and chat fused panel.
+ALTER TABLE bot_chats
+ ADD COLUMN IF NOT EXISTS context_scope_key text;
+CREATE UNIQUE INDEX IF NOT EXISTS bot_chats_context_scope_idx
+ ON bot_chats(workspace_id, owner_member_id, bot_id, context_scope_key)
+ WHERE context_scope_key IS NOT NULL;

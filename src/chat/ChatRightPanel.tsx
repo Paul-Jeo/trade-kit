@@ -1,9 +1,8 @@
-import {useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent} from 'react';
-import {Link} from 'react-router-dom';
+import {useEffect, useLayoutEffect, useRef, useState, type FormEvent} from 'react';
+import {Link, useNavigate} from 'react-router-dom';
 import {
   ArrowLeft,
-  ArrowSquareIn,
-  ArrowUp,
+  ArrowSquareOut,
   Check,
   Copy,
   LinkSimple,
@@ -11,13 +10,8 @@ import {
   Moon,
   Phone,
   Plus,
-  ShieldWarning,
-  Stop,
   Sun,
-  Trash,
   UserPlus,
-  Warning,
-  WarningCircle,
 } from '@phosphor-icons/react';
 import type {
   DesktopActiveChat,
@@ -35,18 +29,12 @@ import {
   type ChatThread,
 } from '../chat-types';
 import type {Language} from '../domain';
-import {botDesktopClient} from '../shared/bot-desktop-client';
-import {
-  ProviderAccountBadge,
-  ProviderModelPicker,
-  loadCopilotModelPreference,
-  resolveEffectiveCopilotSelection,
-  saveCopilotModelPreference,
-  type CopilotModelPreference,
-} from '../shared/ProviderModelPicker';
+import {useGlobalBot} from '../shared/GlobalBotContext';
+import {buildExpandToBotsUrl} from '../shared/global-bot-state';
 import {usePresentationMode} from '../shared/presentation-mode';
-import {Btn, isImeComposing} from '../shared/ui';
+import {Btn} from '../shared/ui';
 import {clearSavedAiDrafts} from './ChatAiReviewModal';
+import {ChatBotTab} from './ChatBotTab';
 import {ChatCrmSection} from './ChatCrmSection';
 import {ChatFilingStatusBar} from './ChatFilingStatusBar';
 import {
@@ -63,9 +51,6 @@ import {
 import {resolveCustomerLocalTimeForChat} from './chat-phone-tz';
 import {
   CHAT_TRANSLATE_TONE_OPTIONS,
-  MAX_QUICK_REPLIES,
-  MAX_QUICK_REPLY_CONTENT_LENGTH,
-  MAX_QUICK_REPLY_TITLE_LENGTH,
   addQuickReply,
   avatarInitials,
   avatarToneIndex,
@@ -80,28 +65,16 @@ import {
 import {
   MAX_QUICK_CUSTOMER_NAME_CODE_POINTS,
   MAX_QUICK_CUSTOMER_NOTE_LENGTH,
-  MAX_SUGGESTION_INTENT_CODE_POINTS,
   QUICK_CUSTOMER_CURRENCY_OPTIONS,
   QUICK_CUSTOMER_LANGUAGE_OPTIONS,
   canSubmitQuickCustomer,
-  canTakeoverBlockedSuggestion,
-  citationTierPresentation,
-  formatBlockedLastSentAt,
   formatOrderDate,
-  formatSuggestionMetricsSummary,
-  normalizeRecommendedAssets,
-  normalizeSuggestionTextList,
   orderStagePresentation,
   orderTargetPath,
   resolveLinkedCustomerForThread,
-  resolveOptionForeignText,
-  resolveSuggestionBlocked,
-  resolveSuggestionLines,
-  resolveTakeoverGenerateOptions,
   resolveVisibleSuggestion,
   shouldApplyContactCopyOutcome,
   shouldApplySuggestionActionOutcome,
-  suggestionGeneratingLabel,
   type ContactCopyToken,
   type QuickCustomerDraftState,
   type QuickCustomerFieldPatch,
@@ -114,21 +87,13 @@ import {
   chatLanguageLabel,
   countCodePoints,
   formatAccountIdentifier,
-  formatMessageTime,
   stripJid,
   threadDisplayTitle,
   type ChatForeignLanguage,
 } from './chat-utils';
 
-const COPILOT_QUICK_INTENTS = [
-  '问数量与规格',
-  '报交期与付款',
-  '发样品测试',
-  '礼貌跟进',
-] as const;
-
-type InspectorTab = 'contact' | 'copilot';
-type AccordionKey = 'orders' | 'quickReplies' | 'settings';
+type InspectorTab = 'contact' | 'bot';
+type AccordionKey = 'orders' | 'settings';
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -157,13 +122,6 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
     document.body.removeChild(area);
   }
   return ok;
-}
-
-function formatSuggestionHistoryLabel(record: ChatSuggestionRecord, index: number): string {
-  const time = formatMessageTime(record.createdAt);
-  const lang = chatLanguageLabel(record.targetLang) || record.targetLang;
-  const prefix = index === 0 ? '最新' : `历史 ${index}`;
-  return [prefix, time, lang].filter(Boolean).join(' · ');
 }
 
 export function ChatRightPanel({
@@ -295,10 +253,11 @@ export function ChatRightPanel({
 }) {
   const platformLabel = CHAT_PLATFORMS[platform];
   const {clientMode} = usePresentationMode();
+  const navigate = useNavigate();
+  const globalBot = useGlobalBot();
   const [activeTab, setActiveTab] = useState<InspectorTab>('contact');
   const [openAccordions, setOpenAccordions] = useState<Record<AccordionKey, boolean>>({
     orders: false,
-    quickReplies: false,
     settings: false,
   });
   const [copiedKey, setCopiedKey] = useState('');
@@ -308,19 +267,6 @@ export function ChatRightPanel({
     kind: 'suggestion' | 'quickReply';
     key: string;
   } | null>(null);
-  const [copilotModelPref, setCopilotModelPref] = useState<CopilotModelPreference | null>(() =>
-    loadCopilotModelPreference(),
-  );
-  const botDesktopState = useSyncExternalStore(
-    botDesktopClient.subscribe,
-    botDesktopClient.getSnapshot,
-  );
-  const copilotSelection = useMemo(
-    () => resolveEffectiveCopilotSelection(botDesktopState.providerAccounts.providers, copilotModelPref),
-    [botDesktopState.providerAccounts.providers, copilotModelPref],
-  );
-  const copilotSelectionRef = useRef(copilotSelection);
-  copilotSelectionRef.current = copilotSelection;
   const [noteExpanded, setNoteExpanded] = useState(false);
   const [noteOverflows, setNoteOverflows] = useState(false);
 
@@ -363,13 +309,6 @@ export function ChatRightPanel({
   const canFillQuickReplyTarget = Boolean(
     canShowFillAction && (hasDesktopFillTarget || liveFillTarget),
   );
-  const intentCodePoints = countCodePoints(suggestionDraft.intent);
-  const intentOverLimit = intentCodePoints > MAX_SUGGESTION_INTENT_CODE_POINTS;
-  const intentNearLimit = !intentOverLimit && intentCodePoints >= 900;
-  const bindingBlocked = refreshingBinding || Boolean(bindingRefreshError);
-  const canGenerate =
-    Boolean(threadId) && !suggestionDraft.generating && !intentOverLimit && !bindingBlocked;
-
   const nameCodePoints = countCodePoints(quickCustomerDraft.name.trim());
   const nameOverLimit = nameCodePoints > MAX_QUICK_CUSTOMER_NAME_CODE_POINTS;
   const noteLength = quickCustomerDraft.note.length;
@@ -435,22 +374,6 @@ export function ChatRightPanel({
       copyTimerRef.current = null;
     }
   }, [threadId, visibleSuggestionId, liveActiveKey]);
-
-  useEffect(() => {
-    if (
-      activeTab === 'copilot' &&
-      botDesktopState.bridgePresent &&
-      botDesktopState.providerAccountsSupported &&
-      botDesktopState.providerAccounts.providers.length === 0
-    ) {
-      void botDesktopClient.getProviderAccounts();
-    }
-  }, [
-    activeTab,
-    botDesktopState.bridgePresent,
-    botDesktopState.providerAccountsSupported,
-    botDesktopState.providerAccounts.providers.length,
-  ]);
 
   useEffect(() => {
     fillTaskIdRef.current += 1;
@@ -745,48 +668,6 @@ export function ChatRightPanel({
     onNotify({text: '已删除话术', kind: 'info'});
   }
 
-  function triggerCopilotGenerate(
-    targetThreadId: string,
-    lang: ChatForeignLanguage,
-    extra: SuggestionGenerateOptions = {},
-  ) {
-    const sel = copilotSelectionRef.current;
-    onGenerateSuggestions(targetThreadId, lang, {
-      provider: sel.provider,
-      model: sel.modelCap.id,
-      accountId: sel.activeAccount?.id ?? null,
-      effort: sel.effort,
-      thinkingEnabled: sel.thinkingEnabled,
-      ...extra,
-    });
-  }
-
-  function handleCopilotModelChange(next: CopilotModelPreference) {
-    setCopilotModelPref(next);
-    saveCopilotModelPreference(next);
-  }
-
-  function handleIntentKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (isImeComposing(e)) return;
-    if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
-      e.preventDefault();
-      if (canGenerate && threadId) {
-        triggerCopilotGenerate(threadId, targetLang);
-      }
-    }
-  }
-
-  function handleQuickIntentPill(pill: string) {
-    if (!threadId) return;
-    const current = suggestionDraft.intent.trim();
-    if (!current) {
-      onIntentChange(threadId, pill);
-      return;
-    }
-    if (current.includes(pill)) return;
-    onIntentChange(threadId, `${current}，${pill}`);
-  }
-
   function handleQuickCreateFormSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (threadId && canSubmitCreate) {
@@ -863,150 +744,7 @@ export function ChatRightPanel({
         ? thread.peerName
         : '';
 
-  const narrowTitle = profileName || '客户与助手';
-
-  const renderQuickRepliesAccordion = () => (
-    <div className="chat-rp-accordions chat-rp-copilot-accordions">
-      <div className="chat-accordion">
-        <button
-          type="button"
-          className="chat-accordion-trigger"
-          aria-expanded={openAccordions.quickReplies}
-          onClick={() => toggleAccordion('quickReplies')}
-        >
-          <span className="chat-accordion-title">快捷话术</span>
-          <span className="chat-accordion-summary">{chatPrefs.quickReplies.length} 条</span>
-          <span className="chat-accordion-icon" aria-hidden>
-            {openAccordions.quickReplies ? <Minus size={14}/> : <Plus size={14}/>}
-          </span>
-        </button>
-        {openAccordions.quickReplies && (
-          <div className="chat-accordion-body chat-rp-qr-body">
-            {quickReplyError && (
-              <div className="chat-rp-alert" role="alert">
-                <span>{quickReplyError}</span>
-              </div>
-            )}
-            {chatPrefs.quickReplies.length === 0 ? (
-              <p className="chat-rp-empty-line">暂无快捷话术</p>
-            ) : (
-              <ul className="chat-rp-qr-list">
-                {chatPrefs.quickReplies.map(reply => {
-                  const copied = copiedFieldKey === `qr:${reply.id}`;
-                  const filling =
-                    activeFill?.kind === 'quickReply' && activeFill.key === reply.id;
-                  return (
-                    <li key={reply.id} className="chat-rp-qr-item">
-                      <div className="chat-rp-qr-top">
-                        <strong className="chat-rp-qr-title" title={reply.title}>
-                          {reply.title}
-                        </strong>
-                        <div className="chat-rp-qr-actions">
-                          {canShowFillAction && (
-                            <button
-                              type="button"
-                              className="chat-rp-mini-btn"
-                              disabled={Boolean(activeFill) || !canFillQuickReplyTarget}
-                              title={
-                                !canFillQuickReplyTarget
-                                  ? `请先在左侧选择 ${platformLabel} 对话`
-                                  : undefined
-                              }
-                              onClick={() => void handleFillReply(reply)}
-                            >
-                              {filling ? '填入中…' : '填入'}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="chat-rp-mini-btn"
-                            onClick={() =>
-                              void handleCopyField(`qr:${reply.id}`, reply.content, '话术')
-                            }
-                          >
-                            {copied ? '已复制' : '复制'}
-                          </button>
-                          <button
-                            type="button"
-                            className="icon-btn chat-rp-qr-del"
-                            aria-label={`删除话术 ${reply.title}`}
-                            title="删除"
-                            onClick={() => handleDeleteQuickReply(reply.id)}
-                          >
-                            <Trash size={13} aria-hidden/>
-                          </button>
-                        </div>
-                      </div>
-                      <p className="chat-rp-qr-preview">{reply.content}</p>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-
-            {addingReply ? (
-              <form className="chat-rp-qr-form" onSubmit={handleAddQuickReplySubmit}>
-                <label className="chat-rp-field">
-                  <span>标题</span>
-                  <input
-                    type="text"
-                    required
-                    maxLength={MAX_QUICK_REPLY_TITLE_LENGTH}
-                    value={newReplyTitle}
-                    onChange={e => setNewReplyTitle(e.target.value)}
-                    placeholder="如：确认付款方式"
-                    autoComplete="off"
-                  />
-                </label>
-                <label className="chat-rp-field">
-                  <span>内容</span>
-                  <textarea
-                    rows={2}
-                    required
-                    maxLength={MAX_QUICK_REPLY_CONTENT_LENGTH}
-                    value={newReplyContent}
-                    onChange={e => setNewReplyContent(e.target.value)}
-                    placeholder="输入常用回复内容…"
-                  />
-                </label>
-                <div className="chat-rp-form-actions">
-                  <Btn
-                    quiet
-                    onClick={() => {
-                      setAddingReply(false);
-                      setNewReplyTitle('');
-                      setNewReplyContent('');
-                      setQuickReplyError('');
-                    }}
-                  >
-                    取消
-                  </Btn>
-                  <Btn
-                    type="submit"
-                    className="chat-rp-outline-btn"
-                    disabled={!newReplyTitle.trim() || !newReplyContent.trim()}
-                  >
-                    保存话术
-                  </Btn>
-                </div>
-              </form>
-            ) : (
-              chatPrefs.quickReplies.length < MAX_QUICK_REPLIES && (
-                <button
-                  type="button"
-                  className="chat-rp-add-qr-btn"
-                  onClick={() => setAddingReply(true)}
-                >
-                  <Plus size={13} aria-hidden/>
-                  <span>新增话术</span>
-                </button>
-              )
-            )}
-          </div>
-        )}
-      </div>
-    </div>
-  );
+  const narrowTitle = profileName || '客户信息与 Bot';
 
   const renderContactAccordions = () => (
     <div className="chat-rp-accordions">
@@ -1741,565 +1479,27 @@ export function ChatRightPanel({
     );
   };
 
-  const renderCopilotTab = () => {
-    if (!thread) {
-      const msg =
-        isLiveMode && liveActiveChat
-          ? liveActiveChat.isGroup
-            ? '群聊暂不提供外贸回复建议。'
-            : '当前对话尚未入库，同步完成后自动启用外贸回复建议。'
-          : '请在左侧选择会话后使用回复建议。';
-      return (
-        <>
-          <div className="chat-pane-state">
-            <p>{msg}</p>
-          </div>
-          {renderQuickRepliesAccordion()}
-        </>
-      );
-    }
+  const botFilingViewModel = thread
+    ? deriveChatFilingViewModel({
+        thread,
+        clientMode,
+        runtime: filingRuntime,
+        candidates,
+      })
+    : null;
 
-    const metadata = visibleSuggestion?.metadata;
-    const blockedInfo = resolveSuggestionBlocked(visibleSuggestion);
-    const blockedLastSentText = blockedInfo ? formatBlockedLastSentAt(blockedInfo.lastSentAt) : '';
-    const canTakeover = canTakeoverBlockedSuggestion(visibleSuggestion, canGenerate);
-    const cardId = metadata?.cardId?.trim() ?? '';
-    const cardTitle = metadata?.cardTitle?.trim() ?? '';
-    const diagnosis = metadata?.diagnosis?.trim() ?? '';
-    const hasDiagnosis = Boolean(cardId || cardTitle || diagnosis);
-    const citations = (metadata?.citations ?? []).filter(
-      item => Boolean(item && (item.label?.trim() || item.detail?.trim())),
-    );
-    const unverifiedItems = normalizeSuggestionTextList(metadata?.unverifiedItems);
-    const postCheckWarnings = normalizeSuggestionTextList(metadata?.postCheckWarnings);
-    const recommendedAssets = normalizeRecommendedAssets(metadata?.recommendedAssets);
-    const metricsSummary = formatSuggestionMetricsSummary(metadata?.metrics, visibleSuggestion?.provider);
-    const generatingLabel = suggestionGeneratingLabel(suggestionDraft.generatingKind);
+  const baseChatScopeKey = threadId ? `chat:${threadId}` : 'page:chat';
+  const chatDetached = globalBot.isDetached(baseChatScopeKey);
+  const currentScopedBotChat = globalBot.resolveChatForScope(
+    threadId && !chatDetached ? baseChatScopeKey : null,
+  );
 
-    return (
-      <>
-        <section className="chat-rp-section chat-rp-copilot" aria-label="回复建议">
-        <header className="chat-rp-section-head">
-          <h2>回复建议</h2>
-          {recentSuggestions.length > 1 && visibleSuggestion && (
-            <select
-              className="chat-rp-history-select"
-              aria-label="切换历史建议"
-              value={visibleSuggestion.id}
-              onChange={e => onSelectSuggestion(thread.id, e.target.value)}
-            >
-              {recentSuggestions.map((record, index) => (
-                <option key={record.id} value={record.id}>
-                  {formatSuggestionHistoryLabel(record, index)}
-                </option>
-              ))}
-            </select>
-          )}
-        </header>
-
-        <div className="chat-rp-intent-pills" role="group" aria-label="外贸常用回复意图">
-          {COPILOT_QUICK_INTENTS.map(pill => (
-            <button
-              key={pill}
-              type="button"
-              className="chat-rp-intent-pill"
-              disabled={suggestionDraft.generating}
-              onClick={() => handleQuickIntentPill(pill)}
-            >
-              {pill}
-            </button>
-          ))}
-        </div>
-
-        <div className="chat-rp-suggest-composer">
-          <textarea
-            className="chat-rp-intent-input"
-            rows={2}
-            value={suggestionDraft.intent}
-            onChange={e => onIntentChange(thread.id, e.target.value)}
-            onKeyDown={handleIntentKeyDown}
-            placeholder="可选：说交期 12 天，问要多少数量…（Enter 生成，Shift+Enter 换行）"
-            aria-label="回复意图"
-          />
-
-          {intentCodePoints > 0 && (
-            <div
-              className={`chat-rp-intent-count${intentOverLimit ? ' is-over' : intentNearLimit ? ' is-near' : ''}`}
-              aria-live={intentOverLimit ? 'polite' : undefined}
-            >
-              {intentOverLimit
-                ? `${intentCodePoints} / ${MAX_SUGGESTION_INTENT_CODE_POINTS}，已超出上限`
-                : `${intentCodePoints} / ${MAX_SUGGESTION_INTENT_CODE_POINTS}`}
-            </div>
-          )}
-
-          <div className="chat-rp-copilot-bar">
-            <div className="chat-rp-copilot-bar-left">
-              <select
-                className="chat-rp-lang-select"
-                aria-label="建议目标语种"
-                value={targetLang}
-                disabled={suggestionDraft.generating}
-                onChange={e =>
-                  onTargetLangChange(thread.id, e.target.value as ChatForeignLanguage)
-                }
-              >
-                {CHAT_FOREIGN_LANGUAGE_OPTIONS.map(option => (
-                  <option key={option.code} value={option.code}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="chat-rp-copilot-bar-right">
-              <ProviderModelPicker
-                providers={botDesktopState.providerAccounts.providers}
-                provider={copilotSelection.provider}
-                modelCap={copilotSelection.modelCap}
-                effort={copilotSelection.effort}
-                thinkingEnabled={copilotSelection.thinkingEnabled}
-                disabled={suggestionDraft.generating}
-                onChange={handleCopilotModelChange}
-              />
-
-              {suggestionDraft.generating ? (
-                <button
-                  type="button"
-                  className="chat-rp-send-btn is-stop"
-                  title="取消生成"
-                  aria-label="取消生成"
-                  onClick={() => onCancelGenerate(thread.id)}
-                >
-                  <Stop size={12} weight="fill" aria-hidden="true"/>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="chat-rp-send-btn"
-                  disabled={!canGenerate}
-                  title={visibleSuggestion ? '重新生成回复方案（Enter）' : '生成回复方案（Enter）'}
-                  aria-label={visibleSuggestion ? '重新生成回复方案' : '生成回复方案'}
-                  onClick={() => triggerCopilotGenerate(thread.id, targetLang)}
-                >
-                  <ArrowUp size={14} weight="bold" aria-hidden="true"/>
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="chat-rp-copilot-footer">
-            <div className="chat-rp-copilot-footer-left">
-              {suggestionDraft.generating ? (
-                <span className="chat-rp-generating-label" role="status">
-                  {generatingLabel}
-                </span>
-              ) : visibleSuggestion && !blockedInfo ? (
-                <button
-                  type="button"
-                  className="chat-rp-deep-link"
-                  disabled={!canGenerate}
-                  onClick={() => triggerCopilotGenerate(thread.id, targetLang, {deepMode: true})}
-                  title="结合全部策略卡与资料库检索重新起草"
-                >
-                  深度策略重拟
-                </button>
-              ) : (
-                <Link className="chat-rp-deep-link" to="/settings?section=ai-accounts">
-                  管理模型账号
-                </Link>
-              )}
-            </div>
-
-            <ProviderAccountBadge
-              provider={copilotSelection.provider}
-              summary={copilotSelection.summary}
-              activeAccount={copilotSelection.activeAccount}
-              desktopAvailable={botDesktopState.bridgePresent}
-              disabled={suggestionDraft.generating}
-              manageHref="/settings?section=ai-accounts"
-              onSelectAccount={accountId => {
-                void botDesktopClient.selectProviderAccount({
-                  provider: copilotSelection.provider,
-                  accountId,
-                });
-              }}
-            />
-          </div>
-        </div>
-
-        {bindingRefreshError ? (
-          <div className="chat-rp-alert" role="alert">
-            <span>{bindingRefreshError}</span>
-            {onRetryBindingRefresh && (
-              <Btn quiet onClick={onRetryBindingRefresh}>
-                重新读取
-              </Btn>
-            )}
-          </div>
-        ) : suggestionDraft.error ? (
-          <div className="chat-rp-alert" role="alert">
-            <span>{suggestionDraft.error}</span>
-            <Btn
-              quiet
-              disabled={!canGenerate}
-              onClick={() =>
-                triggerCopilotGenerate(thread.id, targetLang, {
-                  deepMode: suggestionDraft.lastDeepMode || undefined,
-                  forceTakeover: suggestionDraft.lastForceTakeover || undefined,
-                })
-              }
-            >
-              {refreshingBinding ? '同步中…' : '重试'}
-            </Btn>
-          </div>
-        ) : null}
-
-        {visibleSuggestion ? (
-          <div className="chat-rp-suggestions-wrap" aria-live="polite">
-            <div className="chat-rp-suggestion-record-meta">
-              <span>
-                {chatLanguageLabel(visibleSuggestion.targetLang) || visibleSuggestion.targetLang}
-                {visibleSuggestion.createdAt
-                  ? ` · ${formatMessageTime(visibleSuggestion.createdAt)}`
-                  : ''}
-              </span>
-              {visibleSuggestion.userIntent.trim() && (
-                <span
-                  className="chat-rp-record-intent"
-                  title={visibleSuggestion.userIntent.trim()}
-                >
-                  意图：{visibleSuggestion.userIntent.trim()}
-                </span>
-              )}
-            </div>
-
-            {blockedInfo && (
-              <div className="chat-rp-blocked-notice" role="alert">
-                <div className="chat-rp-blocked-head">
-                  <Warning size={14} aria-hidden/>
-                  <strong>同事近期已跟进，已暂缓起草</strong>
-                </div>
-                <p className="chat-rp-blocked-body">
-                  {blockedInfo.reason || '检测到同事近期与该客户有沟通记录，请确认后再接手回复。'}
-                </p>
-                {(blockedInfo.colleagueName || blockedLastSentText) && (
-                  <div className="chat-rp-blocked-meta">
-                    {blockedInfo.colleagueName && <span>跟进同事：{blockedInfo.colleagueName}</span>}
-                    {blockedLastSentText && <span>最近回复：{blockedLastSentText}</span>}
-                  </div>
-                )}
-                <div className="chat-rp-blocked-actions">
-                  <Btn
-                    primary={usePrimaryGenerateBtn}
-                    className={usePrimaryGenerateBtn ? undefined : 'chat-rp-ink-btn'}
-                    disabled={!canTakeover}
-                    onClick={() =>
-                      triggerCopilotGenerate(
-                        thread.id,
-                        targetLang,
-                        resolveTakeoverGenerateOptions(visibleSuggestion),
-                      )
-                    }
-                  >
-                    确认接手并起草
-                  </Btn>
-                </div>
-              </div>
-            )}
-
-            {hasDiagnosis && (
-              <div className="chat-rp-diagnosis">
-                <div className="chat-rp-diagnosis-head">
-                  <span className="chat-rp-sub-label">策略诊断</span>
-                  {cardId && <span className="chat-rp-card-code mono">{cardId}</span>}
-                  {cardTitle && (
-                    <span className="chat-rp-card-title" title={cardTitle}>
-                      {cardTitle}
-                    </span>
-                  )}
-                </div>
-                {diagnosis && <p className="chat-rp-diagnosis-text pre-wrap">{diagnosis}</p>}
-              </div>
-            )}
-
-            {unverifiedItems.length > 0 && (
-              <div className="chat-rp-warn-strip" role="note" aria-label="待核实事项">
-                <div className="chat-rp-warn-strip-head">
-                  <WarningCircle size={14} aria-hidden/>
-                  <span className="chat-rp-warn-tag">[待核实]</span>
-                  <span>发送前请核实</span>
-                </div>
-                <ul className="chat-rp-warn-list">
-                  {unverifiedItems.map((item, idx) => (
-                    <li key={`${visibleSuggestion.id}:unverified:${idx}`}>{item}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {postCheckWarnings.length > 0 && (
-              <div className="chat-rp-postcheck-strip" role="alert" aria-label="发前检查提醒">
-                <div className="chat-rp-warn-strip-head">
-                  <ShieldWarning size={14} aria-hidden/>
-                  <span>发前检查提醒</span>
-                </div>
-                <ul className="chat-rp-warn-list">
-                  {postCheckWarnings.map((warning, idx) => (
-                    <li key={`${visibleSuggestion.id}:postcheck:${idx}`}>{warning}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {visibleSuggestion.suggestions.length > 0 ? (
-              <ol className="chat-rp-suggestion-list">
-                {visibleSuggestion.suggestions.map((option, index) => {
-                  const key = `${visibleSuggestion.id}:${index}`;
-                  const isAdopted = visibleSuggestion.adoptedIndex === index;
-                  const isCopied = copiedKey === key;
-                  const isFilling =
-                    activeFill?.kind === 'suggestion' && activeFill.key === key;
-                  const lines = resolveSuggestionLines(option);
-                  const isMultiLine = lines.length > 1;
-                  const fullForeignText = resolveOptionForeignText(option);
-                  return (
-                    <li
-                      key={key}
-                      className={`chat-rp-suggestion-item${isAdopted ? ' is-adopted' : ''}`}
-                    >
-                      <div className="chat-rp-suggestion-top">
-                        <div className="chat-rp-suggestion-tags">
-                          <span className="chat-tag is-neutral">{option.strategy}</span>
-                          {isAdopted && <span className="chat-tag is-ok">已采用</span>}
-                        </div>
-
-                        <div className="chat-rp-suggestion-actions">
-                          {canShowFillAction ? (
-                            <>
-                              <Btn
-                                className="chat-rp-option-main-btn"
-                                disabled={
-                                  Boolean(activeFill) || !canFillQuickReplyTarget || !fullForeignText
-                                }
-                                onClick={() =>
-                                  void handleFillOption(visibleSuggestion, index, fullForeignText)
-                                }
-                              >
-                                <ArrowSquareIn size={13} aria-hidden/>
-                                {isFilling ? '填入中…' : isMultiLine ? '填入整段' : '填入输入框'}
-                              </Btn>
-                              <Btn
-                                quiet
-                                disabled={!fullForeignText}
-                                onClick={() =>
-                                  void handleCopyOption(visibleSuggestion, index, fullForeignText)
-                                }
-                              >
-                                {isCopied ? <Check size={13} aria-hidden/> : <Copy size={13} aria-hidden/>}
-                                {isCopied ? '已复制' : isMultiLine ? '复制整段' : '复制外文'}
-                              </Btn>
-                            </>
-                          ) : (
-                            <Btn
-                              className="chat-rp-option-main-btn"
-                              disabled={!fullForeignText}
-                              onClick={() =>
-                                void handleCopyOption(visibleSuggestion, index, fullForeignText)
-                              }
-                            >
-                              {isCopied ? <Check size={13} aria-hidden/> : <Copy size={13} aria-hidden/>}
-                              {isCopied ? '已复制' : isMultiLine ? '复制整段' : '复制外文'}
-                            </Btn>
-                          )}
-                        </div>
-                      </div>
-
-                      {lines.length > 0 ? (
-                        <ol className="chat-rp-suggestion-lines">
-                          {lines.map((line, lineIdx) => {
-                            const lineKey = `${key}:line:${lineIdx}`;
-                            const lineText = line.foreignText.trim();
-                            const isLineCopied = copiedKey === lineKey;
-                            const isLineFilling =
-                              activeFill?.kind === 'suggestion' && activeFill.key === lineKey;
-                            const isLineUsed = usedLineKeys.has(lineKey);
-                            return (
-                              <li key={lineKey} className="chat-rp-suggestion-line">
-                                {isMultiLine && lineText && (
-                                  <div className="chat-rp-line-head">
-                                    <span
-                                      className={`chat-rp-line-idx${isLineUsed ? ' is-used' : ''}`}
-                                      aria-label={isLineUsed ? `第 ${lineIdx + 1} 句已使用` : `第 ${lineIdx + 1} 句`}
-                                    >
-                                      {isLineUsed ? <Check size={10} weight="bold" aria-hidden/> : lineIdx + 1}
-                                    </span>
-                                    <div className="chat-rp-line-actions">
-                                      {canShowFillAction && (
-                                        <button
-                                          type="button"
-                                          className="chat-rp-line-btn"
-                                          disabled={Boolean(activeFill) || !canFillQuickReplyTarget}
-                                          title={`仅将第 ${lineIdx + 1} 句填入发送框`}
-                                          onClick={() =>
-                                            void handleFillOption(visibleSuggestion, index, lineText, lineIdx)
-                                          }
-                                        >
-                                          <ArrowSquareIn size={12} aria-hidden/>
-                                          <span>{isLineFilling ? '填入中…' : '填入'}</span>
-                                        </button>
-                                      )}
-                                      <button
-                                        type="button"
-                                        className="chat-rp-line-btn"
-                                        title={`仅复制第 ${lineIdx + 1} 句外文`}
-                                        onClick={() =>
-                                          void handleCopyOption(visibleSuggestion, index, lineText, lineIdx)
-                                        }
-                                      >
-                                        {isLineCopied ? <Check size={12} aria-hidden/> : <Copy size={12} aria-hidden/>}
-                                        <span>{isLineCopied ? '已复制' : '复制'}</span>
-                                      </button>
-                                    </div>
-                                  </div>
-                                )}
-                                {lineText && (
-                                  <div className="chat-rp-suggestion-line-foreign pre-wrap">
-                                    {line.foreignText}
-                                  </div>
-                                )}
-                                {line.chineseMeaning.trim() && (
-                                  <div className="chat-rp-suggestion-line-zh pre-wrap">
-                                    {line.chineseMeaning}
-                                  </div>
-                                )}
-                              </li>
-                            );
-                          })}
-                        </ol>
-                      ) : (
-                        <>
-                          <div className="chat-rp-suggestion-foreign pre-wrap">
-                            {option.foreignText}
-                          </div>
-                          {option.chineseMeaning && (
-                            <div className="chat-rp-suggestion-zh pre-wrap">
-                              {option.chineseMeaning}
-                            </div>
-                          )}
-                        </>
-                      )}
-                    </li>
-                  );
-                })}
-              </ol>
-            ) : !blockedInfo ? (
-              <p className="chat-rp-empty-line">本次未生成可发送方案，请补充意图后重试。</p>
-            ) : null}
-
-            {citations.length > 0 && (
-              <div className="chat-rp-kb-block" aria-label="本次参考依据">
-                <div className="chat-rp-kb-block-head">
-                  <span className="chat-rp-sub-label">参考依据</span>
-                  <span className="chat-rp-subcount">{citations.length} 条</span>
-                </div>
-                <ul className="chat-rp-citation-list">
-                  {citations.map((citation, idx) => {
-                    const tier = citationTierPresentation(citation.tier);
-                    return (
-                      <li key={`${visibleSuggestion.id}:cit:${idx}`} className="chat-rp-citation-item">
-                        <div className="chat-rp-citation-top">
-                          <span className={`chat-tag is-${tier.tone}`}>{tier.label}</span>
-                          {citation.label.trim() && (
-                            <strong className="chat-rp-citation-label">{citation.label}</strong>
-                          )}
-                        </div>
-                        {citation.detail.trim() && (
-                          <p
-                            className={`chat-rp-citation-detail pre-wrap${
-                              citation.tier === 'quote' ? ' is-quote' : ''
-                            }`}
-                          >
-                            {citation.detail}
-                          </p>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            )}
-
-            {recommendedAssets.length > 0 && (
-              <div className="chat-rp-kb-block" aria-label="建议附带素材">
-                <div className="chat-rp-kb-block-head">
-                  <span className="chat-rp-sub-label">建议附带素材</span>
-                  <span className="chat-rp-subcount">{recommendedAssets.length} 份</span>
-                </div>
-                <ul className="chat-rp-asset-list">
-                  {recommendedAssets.map((asset, idx) => {
-                    const assetKey = asset.id || `${idx}:${asset.filename}`;
-                    const copyFieldKey = `asset:${visibleSuggestion.id}:${assetKey}`;
-                    const isAssetCopied = copiedFieldKey === copyFieldKey;
-                    const filename = asset.filename.trim();
-                    const title = asset.title.trim() || filename;
-                    return (
-                      <li key={assetKey} className="chat-rp-asset-item">
-                        <div className="chat-rp-asset-top">
-                          <div className="chat-rp-asset-title-row">
-                            <span className="chat-tag is-ok">可外发</span>
-                            <strong className="chat-rp-asset-title" title={title}>
-                              {title}
-                            </strong>
-                          </div>
-                          {filename && (
-                            <button
-                              type="button"
-                              className="chat-rp-mini-btn"
-                              onClick={() => void handleCopyField(copyFieldKey, filename, '文件名')}
-                            >
-                              {isAssetCopied ? '已复制' : '复制文件名'}
-                            </button>
-                          )}
-                        </div>
-                        {filename && filename !== title && (
-                          <div className="chat-rp-asset-filename mono" title={filename}>
-                            {filename}
-                          </div>
-                        )}
-                        {asset.cautionNote?.trim() && (
-                          <p className="chat-rp-asset-caution">
-                            备注：{asset.cautionNote.trim()}
-                          </p>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            )}
-
-            {metricsSummary && (
-              <div className="chat-rp-metrics-footer">{metricsSummary}</div>
-            )}
-          </div>
-        ) : contextLoading && !effectiveContext ? (
-          <p className="chat-rp-empty-line" role="status">
-            正在读取历史建议…
-          </p>
-        ) : (
-          !suggestionDraft.generating && (
-            <p className="chat-rp-empty-line">暂无回复方案</p>
-          )
-        )}
-      </section>
-      {renderQuickRepliesAccordion()}
-      </>
-    );
-  };
+  function handleExpandToBots() {
+    navigate(buildExpandToBotsUrl(globalBot.activeBot?.id, currentScopedBotChat?.id));
+  }
 
   return (
-    <aside className="chat-right-panel" aria-label="客户信息与 Copilot">
+    <aside className="chat-right-panel" aria-label="客户信息与 Bot">
       <div className="chat-rp-narrow-head">
         {onBackToConvo && (
           <button
@@ -2330,18 +1530,86 @@ export function ChatRightPanel({
           <button
             type="button"
             role="tab"
-            aria-selected={activeTab === 'copilot'}
-            className={`chat-rp-tab${activeTab === 'copilot' ? ' is-active' : ''}`}
-            onClick={() => setActiveTab('copilot')}
+            aria-selected={activeTab === 'bot'}
+            className={`chat-rp-tab${activeTab === 'bot' ? ' is-active' : ''}`}
+            onClick={() => setActiveTab('bot')}
           >
-            Copilot
+            Bot
           </button>
         </div>
+
+        {globalBot.enabled && !clientMode && (
+          <button
+            type="button"
+            className="icon-btn chat-rp-expand-btn"
+            title="展开到 Bots 工作台承接同一会话"
+            aria-label="展开到 Bots 工作台"
+            onClick={handleExpandToBots}
+          >
+            <ArrowSquareOut size={14} aria-hidden/>
+          </button>
+        )}
       </div>
 
-      <div className="chat-rp-scroll">
-        {activeTab === 'contact' ? renderContactTab() : renderCopilotTab()}
-      </div>
+      {activeTab === 'contact' ? (
+        <div className="chat-rp-scroll">{renderContactTab()}</div>
+      ) : (
+        <ChatBotTab
+          platform={platform}
+          platformLabel={platformLabel}
+          thread={thread}
+          isLiveMode={isLiveMode}
+          liveActiveChat={liveActiveChat}
+          filingViewModel={botFilingViewModel}
+          filingDisabled={linkingCustomer || quickCustomerDraft.submitting}
+          onOneClickFile={
+            thread
+              ? () =>
+                  onOneClickFileThread
+                    ? onOneClickFileThread(thread.id)
+                    : onOpenQuickCustomer(thread.id, thread.peerPhone)
+              : undefined
+          }
+          onLinkExisting={thread ? () => onOpenLinkModal(thread) : undefined}
+          onResolveConflict={thread ? () => onOpenLinkModal(thread) : undefined}
+          recentSuggestions={recentSuggestions}
+          visibleSuggestion={visibleSuggestion}
+          suggestionDraft={suggestionDraft}
+          targetLang={targetLang}
+          contextLoading={contextLoading}
+          hasEffectiveContext={Boolean(effectiveContext)}
+          refreshingBinding={refreshingBinding}
+          bindingRefreshError={bindingRefreshError}
+          canShowFillAction={canShowFillAction}
+          canFillQuickReplyTarget={canFillQuickReplyTarget}
+          usePrimaryGenerateBtn={usePrimaryGenerateBtn}
+          activeFill={activeFill}
+          copiedKey={copiedKey}
+          copiedFieldKey={copiedFieldKey}
+          usedLineKeys={usedLineKeys}
+          chatPrefs={chatPrefs}
+          quickReplyError={quickReplyError}
+          addingReply={addingReply}
+          newReplyTitle={newReplyTitle}
+          newReplyContent={newReplyContent}
+          onSetAddingReply={setAddingReply}
+          onSetNewReplyTitle={setNewReplyTitle}
+          onSetNewReplyContent={setNewReplyContent}
+          onClearQuickReplyError={() => setQuickReplyError('')}
+          onAddQuickReplySubmit={handleAddQuickReplySubmit}
+          onDeleteQuickReply={handleDeleteQuickReply}
+          onFillReply={reply => void handleFillReply(reply)}
+          onCopyField={(k, t, l) => void handleCopyField(k, t, l)}
+          onCopyOption={(r, i, t, li) => void handleCopyOption(r, i, t, li)}
+          onFillOption={(r, i, t, li) => void handleFillOption(r, i, t, li)}
+          onIntentChange={onIntentChange}
+          onTargetLangChange={onTargetLangChange}
+          onSelectSuggestion={onSelectSuggestion}
+          onGenerateSuggestions={onGenerateSuggestions}
+          onCancelGenerate={onCancelGenerate}
+          onRetryBindingRefresh={onRetryBindingRefresh}
+        />
+      )}
     </aside>
   );
 }

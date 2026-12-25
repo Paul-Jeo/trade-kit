@@ -42,6 +42,7 @@ import {botDesktopClient} from '../shared/bot-desktop-client';
 import {dispatchBotsInvalidate, generateBotOperationId} from '../shared/bots-client';
 import {runCrmFiling} from '../shared/crm-client';
 import {useRegisterShellRightPanel} from '../shared/shell-chrome';
+import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {Btn, Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {ChatLeftRail} from './ChatLeftRail';
@@ -444,10 +445,13 @@ export function ChatPage() {
   );
 
   useRegisterShellRightPanel(
-    !blocked && !isNarrowViewport,
-    desktopRightOpen,
-    desktopRightOpen ? '收起右侧面板' : '展开右侧面板',
-    () => setDesktopRightOpen(prev => !prev),
+    !blocked,
+    isNarrowViewport ? narrowPanelActive : desktopRightOpen,
+    (isNarrowViewport ? narrowPanelActive : desktopRightOpen) ? '收起右侧面板' : '展开右侧面板',
+    () => {
+      if (isNarrowViewport) switchNarrowPanel(!narrowPanelActive);
+      else setDesktopRightOpen(prev => !prev);
+    },
   );
 
   const handleStartResizeRightPane = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -3617,6 +3621,9 @@ export function ChatPage() {
                     >
                       <ArrowClockwise size={15} aria-hidden/>
                     </button>
+                    {!activeThread && !isNarrowViewport && (
+                      <ShellRightPanelToggle placement="header"/>
+                    )}
                   </div>
                 </header>
 
@@ -3920,18 +3927,9 @@ export function ChatPage() {
                               客户与助手
                             </button>
                           </div>
-                        ) : !hasDesktopBridge ? (
-                          <button
-                            type="button"
-                            className={`icon-btn chat-panel-icon-btn${desktopRightOpen ? ' is-active' : ''}`}
-                            aria-pressed={desktopRightOpen}
-                            aria-label={desktopRightOpen ? '收起右侧面板' : '展开右侧面板'}
-                            title={desktopRightOpen ? '收起右侧面板' : '展开右侧面板'}
-                            onClick={() => setDesktopRightOpen(prev => !prev)}
-                          >
-                            <SidebarSimple size={16} aria-hidden/>
-                          </button>
-                        ) : null}
+                        ) : (
+                          <ShellRightPanelToggle placement="header"/>
+                        )}
                       </div>
                     </header>
 

@@ -5,6 +5,7 @@ import {CompanySettings} from '../settings/CompanySettings';
 import {Members, useSession} from '../shared/Accounts';
 import {useCompany} from '../shared/current-company';
 import {usePresentationMode} from '../shared/presentation-mode';
+import {SettingsSectionScope} from '../shared/SettingsFrame';
 import {resolveSettingsSection} from './navigation';
 
 export default function Settings() {
@@ -30,21 +31,29 @@ export default function Settings() {
       <div className="settings-section">
         {isAdmin && (
           <div hidden={section !== 'companies'}>
-            <CompanySettings currentId={company.id}/>
+            <SettingsSectionScope active={section === 'companies'}>
+              <CompanySettings currentId={company.id}/>
+            </SettingsSectionScope>
           </div>
         )}
         {isAdmin && !openAccess && !standalone && (
           <div hidden={section !== 'members'}>
-            <Members/>
+            <SettingsSectionScope active={section === 'members'}>
+              <Members/>
+            </SettingsSectionScope>
           </div>
         )}
         {allowAi && (
           <>
             <div hidden={section !== 'ai-accounts'}>
-              <ProviderAccountsSettings isAdmin={isAdmin}/>
+              <SettingsSectionScope active={section === 'ai-accounts'}>
+                <ProviderAccountsSettings isAdmin={isAdmin}/>
+              </SettingsSectionScope>
             </div>
             <div hidden={section !== 'ai-mcp'}>
-              <McpServersSettings/>
+              <SettingsSectionScope active={section === 'ai-mcp'}>
+                <McpServersSettings/>
+              </SettingsSectionScope>
             </div>
           </>
         )}
