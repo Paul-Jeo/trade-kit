@@ -30,7 +30,7 @@ import {
   confirmedTagsByCustomer,
   primaryOpportunityOf,
 } from '../shared/crm-view-model';
-import {guardCrmNotify} from '../shared/presentation-state';
+import {guardCrmNotify} from '../shared/ui-interactions';
 import {Btn, Modal} from '../shared/ui';
 import {
   ChatAiReviewModal,
@@ -85,6 +85,7 @@ export function ChatCrmSection({
   onRetryContext,
   onCopyField,
   onOpenLinkModal,
+  onOpenQuickBind,
   onUnlinkCustomer,
   onNotify,
 }: {
@@ -105,6 +106,7 @@ export function ChatCrmSection({
   onRetryContext: () => void;
   onCopyField: (fieldKey: string, text: string, label: string) => void;
   onOpenLinkModal: (thread: ChatThread) => void;
+  onOpenQuickBind?: () => void;
   onUnlinkCustomer: (threadId: string) => void;
   onNotify: (toast: {text: string; kind?: 'info' | 'success' | 'error'}) => void;
 }) {
@@ -318,7 +320,6 @@ export function ChatCrmSection({
     () =>
       deriveChatFilingViewModel({
         thread,
-        clientMode: false,
         runtime: filingRuntime,
         extracting,
         latestJob,
@@ -706,6 +707,15 @@ export function ChatCrmSection({
                     <span className="chat-crm-must-dot" aria-hidden/>
                     必回
                   </span>
+                )}
+                {onOpenQuickBind && (
+                  <button
+                    type="button"
+                    className="chat-rp-mini-btn chat-rp-quickbind-btn"
+                    onClick={onOpenQuickBind}
+                  >
+                    快捷改绑
+                  </button>
                 )}
               </div>
               {subtitle && <span className="chat-rp-profile-sub">{subtitle}</span>}

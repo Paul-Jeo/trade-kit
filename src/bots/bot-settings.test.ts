@@ -22,6 +22,15 @@ import {
   validateBotCoreGrants,
 } from '../bot-grants.ts';
 import {
+  buildCrmApproveAccountsPatch,
+  buildCrmPolicySavePatch,
+  classifyCrmOwnAccounts,
+  hasCrmPendingApprovalDrift,
+  isCrmAccountEffectivelyApproved,
+  resolveBotAccessPresentation,
+  snapshotPendingCrmApprovals,
+} from './bot-access-policy.ts';
+import {
   BOT_CORE_MODULE_META,
   buildFullAccessUpgrade,
   createBotSettingsDraft,
@@ -682,10 +691,11 @@ test('BotSettingsView adheres strictly to Orca wording without fabricated depth 
     );
   }
   for (const required of [
-    '高级数据权限',
+    '访问权限',
+    'resolveBotAccessPresentation',
+    '开启完全访问',
     '开启自动回复',
     '防封与风控',
-    '浏览器聊天发信',
     '沉默客户激活',
     '含 Vela 内置浏览器',
     '本机扩展技能',
@@ -694,7 +704,6 @@ test('BotSettingsView adheres strictly to Orca wording without fabricated depth 
     '定期巡视',
     '运行位置',
     'patchBotDocument',
-    'saveBotCoreGrants',
     'saveBotTakeoverAccount',
     'allowChatBrowserReply',
     'setAutoSendPaused',
@@ -1030,15 +1039,15 @@ test('W4: full-access grants, allowAll* mutual exclusion, and legacy non-escalat
   assert.ok(describeProviderMcpSupport('kimi', 'api_key').unavailableReason?.includes('Kimi CLI'));
 });
 
-test('W4: BotSettingsView & McpServersSettings wire module permissions, full-access button, dirty notice, and drop misleading exclusion copy', () => {
+test('W4: BotSettingsView computes access honestly without permission-matrix walls and keeps dirty notice', () => {
   const settingsSource = readFileSync(join(process.cwd(), 'src/bots/BotSettingsView.tsx'), 'utf8');
-  assert.ok(settingsSource.includes('一键全开所有权限'));
+  assert.ok(settingsSource.includes('resolveBotAccessPresentation'));
+  assert.ok(settingsSource.includes('开启完全访问'));
   assert.ok(settingsSource.includes('配置已更新，保留你的草稿'));
-  assert.ok(settingsSource.includes('BOT_CORE_MODULE_META'));
-  assert.ok(settingsSource.includes('validateBotCoreGrants'));
-  assert.ok(settingsSource.includes('直接编辑写入'));
-  assert.ok(settingsSource.includes('提案审批模式'));
-  assert.ok(settingsSource.includes('全部自动包含'));
+  assert.equal(settingsSource.includes('高级数据权限'), false);
+  assert.equal(settingsSource.includes('BOT_CORE_MODULE_META'), false);
+  assert.equal(settingsSource.includes('一键全开所有权限'), false);
+  assert.equal(settingsSource.includes('绑定当前电脑'), false);
   assert.equal(
     settingsSource.includes('系统会在中台分析轮次自动隔离外部写命令与浏览器登录态'),
     false,
@@ -1050,6 +1059,10 @@ test('W4: BotSettingsView & McpServersSettings wire module permissions, full-acc
     'Old non-core-only skill restriction wording must be removed',
   );
 
+  const botsPageSource = readFileSync(join(process.cwd(), 'src/bots/BotsPage.tsx'), 'utf8');
+  assert.equal(botsPageSource.includes('设置 → 连接器'), false, 'Dead connectors guidance must be removed');
+  assert.ok(botsPageSource.includes('设置 → 工作区能力'));
+
   const mcpSource = readFileSync(join(process.cwd(), 'src/bots/McpServersSettings.tsx'), 'utf8');
   assert.ok(mcpSource.includes('VELA_CORE_WRITE_TOOLS'));
   assert.ok(mcpSource.includes('项直接写入'));
@@ -1058,6 +1071,159 @@ test('W4: BotSettingsView & McpServersSettings wire module permissions, full-acc
     false,
     'Old readonly+propose-only copy in McpServersSettings must be updated',
   );
+});
+
+test('R1 BLOCKER 1 & 8: CRM policy save omits unapproved accounts and access presentation reflects actual coreGrants', () => {
+  // BLOCKER 1: Disabling daily CRM sorting never attaches unapproved accounts or desktopConfirmed
+  const disabling = buildCrmPolicySavePatch(
+    {version: 3, enabled: true, localTime: '21:30', attachmentMode: 'off'},
+    {enabled: false, localTime: '21:30', attachmentMode: 'off'},
+  );
+  assert.equal(disabling.needsConsent, false);
+  assert.equal(disabling.needsDeviceForTime, false);
+  assert.equal(disabling.patch.enabled, false);
+  assert.equal(disabling.patch.expectedVersion, 3);
+  assert.equal('approvedAccounts' in disabling.patch, false);
+  assert.equal('desktopConfirmed' in disabling.patch, false);
+
+  // Expanding daily schedule requires explicit consent and does not fake desktopConfirmed
+  const enabling = buildCrmPolicySavePatch(
+    {version: 3, enabled: false, localTime: '21:30', attachmentMode: 'off'},
+    {enabled: true, localTime: '21:30', attachmentMode: 'off'},
+  );
+  assert.equal(enabling.needsConsent, true);
+  assert.equal('desktopConfirmed' in enabling.patch, false);
+  assert.equal('approvedAccounts' in enabling.patch, false);
+
+  // Explicit account approval patch only runs after consent modal
+  const accA = {
+    id: 'acc-a',
+    platform: 'whatsapp' as const,
+    label: '旧版主号',
+    displayPhone: '+86 138 0000 0001',
+    status: 'active' as const,
+    aclEpoch: 4,
+    approved: false,
+    approvalStale: true,
+  };
+  const accB = {
+    id: 'acc-b',
+    platform: 'zalo' as const,
+    label: '新增副号',
+    displayPhone: '+84 90 000 0002',
+    status: 'active' as const,
+    aclEpoch: 1,
+    approved: false,
+    approvalStale: false,
+  };
+  const accC = {
+    id: 'acc-c',
+    platform: 'whatsapp' as const,
+    label: '有效老号',
+    displayPhone: '+86 138 0000 0003',
+    status: 'active' as const,
+    aclEpoch: 2,
+    approved: true,
+    approvalStale: false,
+  };
+
+  // R2 Scenario A: stale ACL account (policy A@3 vs live A@4) is NEVER treated as approved
+  assert.equal(isCrmAccountEffectivelyApproved(accA, [{accountId: 'acc-a', aclEpoch: 3}]), false);
+  assert.equal(
+    isCrmAccountEffectivelyApproved(
+      {id: 'acc-a', status: 'active', aclEpoch: 4},
+      [{accountId: 'acc-a', aclEpoch: 3}],
+    ),
+    false,
+  );
+  const scenarioA = classifyCrmOwnAccounts([accA], [{accountId: 'acc-a', aclEpoch: 3}]);
+  assert.equal(scenarioA.approvedAccounts.length, 0);
+  assert.equal(scenarioA.pendingAccounts.length, 1);
+  assert.equal(scenarioA.pendingAccounts[0]?.account.id, 'acc-a');
+  assert.equal(scenarioA.pendingAccounts[0]?.stale, true);
+
+  // R2 Scenario B: mixed stale A@4 + new B@1 + valid C@2 -> lists A and B, never silently re-approves unlisted A@4
+  const policyMixed = {
+    version: 4,
+    enabled: true,
+    localTime: '21:30',
+    attachmentMode: 'off' as const,
+    approvedAccounts: [
+      {accountId: 'acc-a', aclEpoch: 3},
+      {accountId: 'acc-c', aclEpoch: 2},
+    ],
+  };
+  const scenarioB = classifyCrmOwnAccounts([accA, accB, accC], policyMixed.approvedAccounts);
+  assert.deepEqual(scenarioB.approvedAccounts.map(a => a.id), ['acc-c']);
+  assert.deepEqual(
+    scenarioB.pendingAccounts.map(p => ({id: p.account.id, stale: p.stale})),
+    [{id: 'acc-a', stale: true}, {id: 'acc-b', stale: false}],
+  );
+  const snapshotB = snapshotPendingCrmApprovals(scenarioB.pendingAccounts);
+  const builtFull = buildCrmApproveAccountsPatch(policyMixed, [accA, accB, accC], snapshotB);
+  assert.equal(builtFull.ok, true);
+  if (builtFull.ok) {
+    assert.equal(builtFull.patch.desktopConfirmed, true);
+    assert.deepEqual(builtFull.patch.approvedAccounts, [
+      {accountId: 'acc-c', aclEpoch: 2},
+      {accountId: 'acc-a', aclEpoch: 4},
+      {accountId: 'acc-b', aclEpoch: 1},
+    ]);
+  }
+  // Confirming only explicit [B@1] keeps valid C@2 + B@1 and NEVER silently sneaks in expired A@3 or A@4
+  const builtOnlyB = buildCrmApproveAccountsPatch(
+    policyMixed,
+    [accA, accB, accC],
+    [{accountId: 'acc-b', aclEpoch: 1}],
+  );
+  assert.equal(builtOnlyB.ok, true);
+  if (builtOnlyB.ok) {
+    assert.deepEqual(builtOnlyB.patch.approvedAccounts, [
+      {accountId: 'acc-c', aclEpoch: 2},
+      {accountId: 'acc-b', aclEpoch: 1},
+    ]);
+  }
+  // Drift detection: epoch bump or new account between modal open and confirm is caught and rejected
+  assert.equal(hasCrmPendingApprovalDrift(snapshotB, [accA, accB, accC], policyMixed.approvedAccounts), false);
+  const bumpedA = {...accA, aclEpoch: 5};
+  assert.equal(hasCrmPendingApprovalDrift(snapshotB, [bumpedA, accB, accC], policyMixed.approvedAccounts), true);
+  const rejectedOnDrift = buildCrmApproveAccountsPatch(policyMixed, [bumpedA, accB, accC], snapshotB);
+  assert.equal(rejectedOnDrift.ok, false);
+
+  // BLOCKER 8: Access presentation strictly follows actual coreGrants
+  const fullView = resolveBotAccessPresentation({
+    permissionMode: 'full-access',
+    coreGrants: FULL_ACCESS_BOT_CORE_GRANTS,
+  });
+  assert.equal(fullView.isFullAccess, true);
+  assert.equal(fullView.badgeLabel, '完全访问');
+  assert.equal(fullView.summaryDesc, '已对 Agent 开放全部工作区数据与工具');
+
+  const disabledView = resolveBotAccessPresentation({
+    permissionMode: 'full-access',
+    coreGrants: {...FULL_ACCESS_BOT_CORE_GRANTS, enabled: false},
+  });
+  assert.equal(disabledView.isFullAccess, false);
+  assert.equal(disabledView.enabled, false);
+  assert.ok(disabledView.statusTitle.includes('受限访问（未完全开放）'));
+
+  const missingGrantsView = resolveBotAccessPresentation({
+    permissionMode: 'full-access',
+    coreGrants: undefined,
+  });
+  assert.equal(missingGrantsView.isFullAccess, false);
+  assert.equal(missingGrantsView.enabled, false);
+
+  const partialView = resolveBotAccessPresentation({
+    permissionMode: 'full-access',
+    coreGrants: {
+      ...FULL_ACCESS_BOT_CORE_GRANTS,
+      modules: {...FULL_ACCESS_BOT_CORE_GRANTS.modules, prospecting: false},
+    },
+  });
+  assert.equal(partialView.isFullAccess, false);
+  assert.equal(partialView.enabled, true);
+  assert.ok(partialView.summaryDesc.includes('受限访问（未完全开放）'));
 });
 
 test('W4: readableError strips Electron IPC wrappers, maps busy/cancelled, and hides mixed English diagnostics', () => {

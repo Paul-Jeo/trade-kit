@@ -7,7 +7,7 @@ import {
   CRM_BOARD_COLUMNS, confirmedTagsByCustomer, primaryOpportunityOf, suggestStageForAction,
   type CrmBoardColumnKey,
 } from '../shared/crm-view-model';
-import {guardCrmNotify} from '../shared/presentation-state';
+import {guardCrmNotify} from '../shared/ui-interactions';
 import {useStore} from '../shared/store-context';
 import {Btn, Modal} from '../shared/ui';
 import type {Notify} from '../shared/ui-interactions';

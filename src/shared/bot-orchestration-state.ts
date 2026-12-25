@@ -13,7 +13,6 @@ import {
   resolveBotDecision,
   resolveBotPlan,
 } from './bots-client.ts';
-import {isClientModeActive} from './presentation-state.ts';
 import {readableError} from './ui-errors.ts';
 
 export const BOT_MODULE_LABELS: Readonly<Record<BotQuickModule, string>> = {
@@ -59,12 +58,10 @@ export const BOT_STEP_STATUS_META: Readonly<
 };
 
 export function isBotInternalSurfaceAllowed(options: {
-  clientMode?: boolean;
   openAccess?: boolean;
   pathname?: string;
 }): boolean {
-  if (options.clientMode || options.openAccess) return false;
-  if (isClientModeActive()) return false;
+  if (options.openAccess) return false;
   const pathname =
     options.pathname ??
     (typeof window !== 'undefined' ? window.location?.pathname ?? '' : '');

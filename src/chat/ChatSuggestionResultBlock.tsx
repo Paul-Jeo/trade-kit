@@ -1,5 +1,8 @@
+import {useState} from 'react';
 import {
   ArrowSquareIn,
+  CaretDown,
+  CaretUp,
   Check,
   Copy,
   ShieldWarning,
@@ -12,7 +15,6 @@ import {
   canTakeoverBlockedSuggestion,
   citationTierPresentation,
   formatBlockedLastSentAt,
-  formatSuggestionMetricsSummary,
   normalizeRecommendedAssets,
   normalizeSuggestionTextList,
   resolveOptionForeignText,
@@ -21,18 +23,8 @@ import {
   resolveTakeoverGenerateOptions,
   type SuggestionGenerateOptions,
 } from './chat-right-panel-state';
-import {chatLanguageLabel, formatMessageTime} from './chat-utils';
-
-function formatSuggestionHistoryLabel(record: ChatSuggestionRecord, index: number): string {
-  const time = formatMessageTime(record.createdAt);
-  const lang = chatLanguageLabel(record.targetLang) || record.targetLang;
-  const prefix = index === 0 ? '最新' : `历史 ${index}`;
-  return [prefix, time, lang].filter(Boolean).join(' · ');
-}
 
 export function ChatSuggestionResultBlock({
-  threadId,
-  recentSuggestions,
   visibleSuggestion,
   canGenerate,
   canShowFillAction,
@@ -42,14 +34,11 @@ export function ChatSuggestionResultBlock({
   copiedKey,
   copiedFieldKey,
   usedLineKeys,
-  onSelectSuggestion,
   onTriggerGenerate,
   onCopyField,
   onCopyOption,
   onFillOption,
 }: {
-  threadId: string | null;
-  recentSuggestions: readonly ChatSuggestionRecord[];
   visibleSuggestion: ChatSuggestionRecord;
   canGenerate: boolean;
   canShowFillAction: boolean;
@@ -59,12 +48,13 @@ export function ChatSuggestionResultBlock({
   copiedKey: string;
   copiedFieldKey: string;
   usedLineKeys: ReadonlySet<string>;
-  onSelectSuggestion: (threadId: string, suggestionId: string) => void;
   onTriggerGenerate: (extra?: SuggestionGenerateOptions) => void;
   onCopyField: (fieldKey: string, text: string, label: string) => void;
   onCopyOption: (record: ChatSuggestionRecord, index: number, text: string, lineIdx?: number) => void;
   onFillOption: (record: ChatSuggestionRecord, index: number, text: string, lineIdx?: number) => void;
 }) {
+  const [citationsOpen, setCitationsOpen] = useState(false);
+
   const metadata = visibleSuggestion.metadata;
   const blockedInfo = resolveSuggestionBlocked(visibleSuggestion);
   const blockedLastSentText = blockedInfo ? formatBlockedLastSentAt(blockedInfo.lastSentAt) : '';
@@ -79,37 +69,10 @@ export function ChatSuggestionResultBlock({
   const unverifiedItems = normalizeSuggestionTextList(metadata?.unverifiedItems);
   const postCheckWarnings = normalizeSuggestionTextList(metadata?.postCheckWarnings);
   const recommendedAssets = normalizeRecommendedAssets(metadata?.recommendedAssets);
-  const metricsSummary = formatSuggestionMetricsSummary(metadata?.metrics, visibleSuggestion.provider);
+  const showFooterRow = citations.length > 0 || !blockedInfo;
 
   return (
-    <div className="chat-rp-suggestions-wrap" aria-live="polite">
-      <div className="chat-rp-suggestion-record-meta">
-        <span>
-          {chatLanguageLabel(visibleSuggestion.targetLang) || visibleSuggestion.targetLang}
-          {visibleSuggestion.createdAt ? ` · ${formatMessageTime(visibleSuggestion.createdAt)}` : ''}
-        </span>
-        {recentSuggestions.length > 1 && threadId && (
-          <select
-            className="chat-rp-history-select"
-            aria-label="切换历史建议"
-            value={visibleSuggestion.id}
-            onChange={e => onSelectSuggestion(threadId, e.target.value)}
-          >
-            {recentSuggestions.map((record, index) => (
-              <option key={record.id} value={record.id}>
-                {formatSuggestionHistoryLabel(record, index)}
-              </option>
-            ))}
-          </select>
-        )}
-      </div>
-
-      {visibleSuggestion.userIntent.trim() && (
-        <div className="chat-rp-record-intent" title={visibleSuggestion.userIntent.trim()}>
-          意图：{visibleSuggestion.userIntent.trim()}
-        </div>
-      )}
-
+    <div className="chat-rp-suggestions-wrap">
       {blockedInfo && (
         <div className="chat-rp-blocked-notice" role="alert">
           <div className="chat-rp-blocked-head">
@@ -309,35 +272,6 @@ export function ChatSuggestionResultBlock({
         <p className="chat-rp-empty-line">本次未生成可发送方案，请补充意图后重试。</p>
       ) : null}
 
-      {citations.length > 0 && (
-        <div className="chat-rp-kb-block" aria-label="本次参考依据">
-          <div className="chat-rp-kb-block-head">
-            <span className="chat-rp-sub-label">参考依据</span>
-            <span className="chat-rp-subcount">{citations.length} 条</span>
-          </div>
-          <ul className="chat-rp-citation-list">
-            {citations.map((citation, idx) => {
-              const tier = citationTierPresentation(citation.tier);
-              return (
-                <li key={`${visibleSuggestion.id}:cit:${idx}`} className="chat-rp-citation-item">
-                  <div className="chat-rp-citation-top">
-                    <span className={`chat-tag is-${tier.tone}`}>{tier.label}</span>
-                    {citation.label.trim() && (
-                      <strong className="chat-rp-citation-label">{citation.label}</strong>
-                    )}
-                  </div>
-                  {citation.detail.trim() && (
-                    <p className={`chat-rp-citation-detail pre-wrap${citation.tier === 'quote' ? ' is-quote' : ''}`}>
-                      {citation.detail}
-                    </p>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      )}
-
       {recommendedAssets.length > 0 && (
         <div className="chat-rp-kb-block" aria-label="建议附带素材">
           <div className="chat-rp-kb-block-head">
@@ -381,7 +315,59 @@ export function ChatSuggestionResultBlock({
         </div>
       )}
 
-      {metricsSummary && <div className="chat-rp-metrics-footer">{metricsSummary}</div>}
+      {showFooterRow && (
+        <div className="chat-rp-sug-foot">
+          {citations.length > 0 ? (
+            <button
+              type="button"
+              className="chat-rp-foot-btn"
+              aria-expanded={citationsOpen}
+              onClick={() => setCitationsOpen(prev => !prev)}
+            >
+              <span>参考依据 ({citations.length})</span>
+              {citationsOpen ? <CaretUp size={11} aria-hidden/> : <CaretDown size={11} aria-hidden/>}
+            </button>
+          ) : (
+            <span/>
+          )}
+          {!blockedInfo && (
+            <button
+              type="button"
+              className="chat-rp-foot-btn"
+              disabled={!canGenerate}
+              onClick={() => onTriggerGenerate({deepMode: true, intentOverride: visibleSuggestion.userIntent})}
+              title="结合全部策略卡与资料库检索重新起草"
+            >
+              深度策略重拟
+            </button>
+          )}
+        </div>
+      )}
+
+      {citationsOpen && citations.length > 0 && (
+        <div className="chat-rp-kb-block" aria-label="本次参考依据">
+          <ul className="chat-rp-citation-list">
+            {citations.map((citation, idx) => {
+              const tier = citationTierPresentation(citation.tier);
+              return (
+                <li key={`${visibleSuggestion.id}:cit:${idx}`} className="chat-rp-citation-item">
+                  <div className="chat-rp-citation-top">
+                    <span className={`chat-tag is-${tier.tone}`}>{tier.label}</span>
+                    {citation.label.trim() && (
+                      <strong className="chat-rp-citation-label">{citation.label}</strong>
+                    )}
+                  </div>
+                  {citation.detail.trim() && (
+                    <p className={`chat-rp-citation-detail pre-wrap${citation.tier === 'quote' ? ' is-quote' : ''}`}>
+                      {citation.detail}
+                    </p>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

@@ -315,7 +315,9 @@ export function ProviderModelPicker({
   variant = 'pill',
   defaultEffortMode = 'low',
   closeOnSelect = true,
+  showEffortInTrigger = true,
   ariaLabel,
+  accountSection,
   onChange,
 }: {
   providers: readonly BotProviderSummary[];
@@ -331,12 +333,19 @@ export function ProviderModelPicker({
   variant?: 'pill' | 'ghost';
   defaultEffortMode?: 'low' | 'model-default';
   closeOnSelect?: boolean;
+  showEffortInTrigger?: boolean;
   ariaLabel?: string;
+  accountSection?: {
+    desktopAvailable: boolean;
+    manageHref?: string;
+    onSelectAccount?: (provider: BotProviderId, accountId: string) => void;
+  };
   onChange: (next: CopilotModelPreference, change: ProviderModelPickerChange) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [tabProvider, setTabProvider] = useState<BotProviderId>(provider);
   const [search, setSearch] = useState('');
+  const [accountListOpen, setAccountListOpen] = useState(false);
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
@@ -371,6 +380,7 @@ export function ProviderModelPicker({
   }, [tabSummary, tabProvider, search]);
 
   const pillLabel = formatModelPillLabel(modelCap, effort, thinkingEnabled);
+  const triggerLabel = showEffortInTrigger ? pillLabel : modelCap.label;
 
   function handleSelectModel(nextProvider: BotProviderId, nextModelId: string) {
     const {preference, change} = resolvePickerModelSelection({
@@ -402,12 +412,13 @@ export function ProviderModelPicker({
             if (prev) return false;
             setTabProvider(provider);
             setSearch('');
+            setAccountListOpen(false);
             return true;
           });
         }}
       >
         <ProviderBrandIcon provider={provider} size={14}/>
-        <span className="vela-mp-trigger-label">{pillLabel}</span>
+        <span className="vela-mp-trigger-label">{triggerLabel}</span>
         <CaretDown size={11} className="vela-mp-caret" aria-hidden="true"/>
       </button>
 
@@ -538,6 +549,81 @@ export function ProviderModelPicker({
               <span className="vela-mp-opt-label">内置深度推理</span>
             </div>
           )}
+
+          {accountSection && (() => {
+            const tabAccounts = tabSummary?.accounts ?? [];
+            const tabActiveAccount = pickActiveAccount(tabSummary);
+            const canSwitch = accountSection.desktopAvailable && tabAccounts.length > 1;
+            const accountSummaryText = !accountSection.desktopAvailable
+              ? `${PROVIDER_META[tabProvider].name} · 仅桌面端可用`
+              : tabActiveAccount
+                ? `${PROVIDER_META[tabProvider].name} · ${tabActiveAccount.email || tabActiveAccount.label || '系统默认'}`
+                : `${PROVIDER_META[tabProvider].name} · 未登录账号`;
+            return (
+              <div className="vela-mp-account-section">
+                <div className="vela-mp-account-row">
+                  {canSwitch ? (
+                    <button
+                      type="button"
+                      className="vela-mp-account-inline-btn"
+                      aria-expanded={accountListOpen}
+                      onClick={() => setAccountListOpen(prev => !prev)}
+                      title="切换当前提供商账户"
+                    >
+                      <UserSwitch size={12} aria-hidden="true"/>
+                      <span className="vela-mp-account-label">{accountSummaryText}</span>
+                      <CaretDown size={10} className="vela-mp-caret" aria-hidden="true"/>
+                    </button>
+                  ) : (
+                    <span className="vela-mp-account-summary" title={accountSummaryText}>
+                      <UserSwitch size={12} aria-hidden="true"/>
+                      <span className="vela-mp-account-label">{accountSummaryText}</span>
+                    </span>
+                  )}
+                  {accountSection.manageHref && (
+                    <Link
+                      className="vela-mp-manage-link"
+                      to={accountSection.manageHref}
+                      onClick={() => setOpen(false)}
+                    >
+                      管理账号
+                    </Link>
+                  )}
+                </div>
+                {canSwitch && accountListOpen && (
+                  <div className="vela-mp-account-sublist" role="menu" aria-label="切换账户">
+                    {tabAccounts.map(acc => {
+                      const selected = tabActiveAccount?.id === acc.id;
+                      const detail = acc.email || acc.maskedKey || (acc.loggedIn ? '已就绪' : '未登录');
+                      const title = acc.kind === 'system' ? '系统默认' : (acc.label || detail);
+                      return (
+                        <button
+                          key={acc.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={selected}
+                          className={`vela-mp-option${selected ? ' is-active' : ''}`}
+                          onClick={() => {
+                            accountSection.onSelectAccount?.(tabProvider, acc.id);
+                            setAccountListOpen(false);
+                            setOpen(false);
+                          }}
+                        >
+                          <span className="vela-mp-account-copy">
+                            <strong>
+                              {title}
+                              {acc.paused ? '（已暂停）' : !acc.loggedIn ? '（未登录）' : ''}
+                            </strong>
+                          </span>
+                          {selected && <Check size={13} aria-hidden="true"/>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
     </div>

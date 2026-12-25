@@ -8,8 +8,6 @@ import {
   CaretRight,
   CaretUpDown,
   ChatCircleText,
-  Eye,
-  EyeSlash,
   FileText,
   FolderSimple,
   GearSix,
@@ -39,7 +37,6 @@ import {botsSummaryStore} from '../shared/bots-client';
 import {BrandMark} from '../shared/BrandMark';
 import {DESKTOP_TITLEBAR_HEIGHT, isDesktopApp} from '../shared/desktop-titlebar';
 import {useCompany} from '../shared/current-company';
-import {usePresentationMode} from '../shared/presentation-mode';
 import {useStore} from '../shared/store-context';
 import {
   POPOVER_VIEWPORT_MARGIN,
@@ -193,20 +190,18 @@ export function OrderSidebar({
   const {company, switchCompany} = useCompany();
   const location = useLocation();
   const [searchParams] = useSearchParams();
-  const {clientMode, toggleClientMode} = usePresentationMode();
 
   const isAdmin = user.role === 'admin';
-  const settingItems = settingsSections({isAdmin, openAccess, clientMode, standalone});
-  const activeSetting = resolveSettingsSection(searchParams.get('section'), {isAdmin, openAccess, clientMode, standalone});
+  const settingItems = settingsSections({isAdmin, openAccess, standalone});
+  const activeSetting = resolveSettingsSection(searchParams.get('section'), {isAdmin, openAccess, standalone});
   const activePrimary = activePrimarySection(location.pathname);
   const items = primaryNavItems({
     phase2Enabled: phase2.enabled,
     phase3Enabled: phase3.enabled,
-    clientMode,
     openAccess,
     hasSettings: settingItems.length > 0,
   });
-  const botsAllowed = !openAccess && !clientMode;
+  const botsAllowed = !openAccess;
   const botsSummary = useSyncExternalStore(botsSummaryStore.subscribe, botsSummaryStore.getSnapshot);
   useEffect(() => botsSummaryStore.retain({enabled: botsAllowed, userKey: user.id}), [botsAllowed, user.id]);
   const pendingBotReviewCount = botsAllowed ? botsSummary.pendingReviewCount : 0;
@@ -553,7 +548,7 @@ export function OrderSidebar({
     }
 
     if (groupId === 'library') {
-      const visibleItems = visibleLibrarySubnavItems(clientMode);
+      const visibleItems = visibleLibrarySubnavItems();
       return (
         <ul className={listClass}>
           {visibleItems.map(item => (
@@ -753,17 +748,6 @@ export function OrderSidebar({
             <Buildings size={16} aria-hidden="true"/>
           </button>
         )}
-        <button
-          type="button"
-          className={`sb-row sb-present-btn${clientMode ? ' is-on' : ''}`}
-          aria-pressed={clientMode}
-          aria-label={clientMode ? '退出对外展示模式' : '开启对外展示模式'}
-          title={clientMode ? '对外展示模式已开启（点击退出）' : '开启对外展示模式（隐藏内部备注与客户管理）'}
-          onClick={toggleClientMode}
-        >
-          {clientMode ? <EyeSlash size={16} weight="fill" aria-hidden="true"/> : <Eye size={16} aria-hidden="true"/>}
-          {!collapsed && <span className="sb-row-label">{clientMode ? '退出展示' : '对外展示'}</span>}
-        </button>
 
         {!openAccess && (
           <div className="sb-account">

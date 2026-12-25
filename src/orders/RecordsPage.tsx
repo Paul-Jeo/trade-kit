@@ -16,7 +16,6 @@ import {useCompany} from '../shared/current-company';
 import {formatCurrencyBuckets} from '../shared/currency-metrics';
 import {orderPath, orderProducts, orderRecordView} from '../documents';
 import {money, totals, type Quote} from '../domain';
-import {usePresentationMode} from '../shared/presentation-mode';
 import {ModulePendingBadge} from '../shared/ModulePendingBadge';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {useStore} from '../shared/store-context';
@@ -55,7 +54,6 @@ export function RecordsPage() {
   const [dates, setDates] = useState(readDateFilter);
   const [oldest, setOldest] = useState(false);
   const [stageFilter, setStageFilter] = useState<RecordStageFilter>('all');
-  const {clientMode} = usePresentationMode();
   const reorder = useReorder();
 
   const searching = !!search.trim();
@@ -299,8 +297,8 @@ export function RecordsPage() {
                       <td className="rec-order-cell">
                         <Link className="order-record-title rec-order-link" to={`${orderPath(q)}/buyer`}>
                           <strong className="rec-order-no" title={q.number}>{q.number}</strong>
-                          {!clientMode && q.doc?.label && (
-                            <span className="rec-label internal-only" title={q.doc.label}>
+                          {q.doc?.label && (
+                            <span className="rec-label" title={q.doc.label}>
                               {q.doc.label}
                             </span>
                           )}

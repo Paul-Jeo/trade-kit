@@ -4,8 +4,7 @@ import {type Customer} from '../domain.ts';
 import {seed} from '../seed.fixture.ts';
 import {create as createCustomer} from '../customers.ts';
 import {validateData} from '../../server/validation.ts';
-import {guardCrmNotify, isClientModeActive, setClientModeFlag} from '../shared/presentation-state.ts';
-import type {Notification} from '../shared/ui-interactions.ts';
+import {guardCrmNotify, type Notification} from '../shared/ui-interactions.ts';
 import {computeCrmDashboard, filterCrmCustomers} from './model.ts';
 import {createCrmLog, logsForCustomer, upsertFollowup} from './logs.ts';
 import {volumeTone} from './palette.ts';
@@ -304,46 +303,24 @@ test('createCrmLog, upsertFollowup, and logsForCustomer handle retries and names
   assert.deepEqual(logsForCustomer(allLogs, c2, all), []);
 });
 
-test('guardCrmNotify suppresses late async receipts in clientMode and after unmount, while emitting normally otherwise', async () => {
+test('guardCrmNotify suppresses late async receipts after unmount while emitting normally otherwise', async () => {
   const received: Array<string | Notification> = [];
   const rawNotify = (message: string | Notification) => { received.push(message); };
 
-  try {
-    // 1. Normal mode emits CRM notifications
-    setClientModeFlag(false);
-    assert.equal(isClientModeActive(), false);
-    const normalNotify = guardCrmNotify(rawNotify);
-    normalNotify('已为「Normal Buyer」记入并保存跟进日志');
-    assert.deepEqual(received, ['已为「Normal Buyer」记入并保存跟进日志']);
+  const normalNotify = guardCrmNotify(rawNotify);
+  normalNotify('已为「Normal Buyer」记入并保存跟进日志');
+  assert.deepEqual(received, ['已为「Normal Buyer」记入并保存跟进日志']);
 
-    // 2. Late async follow-up receipt resolves AFTER entering presentation mode -> suppressed
-    let resolveFlush!: () => void;
-    const inFlightFlush = new Promise<void>(resolve => { resolveFlush = resolve; });
-    const pendingTask = inFlightFlush.then(() => {
-      normalNotify('已为「SECRET-TEST-CUSTOMER」记入并保存跟进日志');
-    });
-    setClientModeFlag(true);
-    assert.equal(isClientModeActive(), true);
-    resolveFlush();
-    await pendingTask;
-    assert.equal(received.length, 1);
-    assert.ok(!JSON.stringify(received).includes('SECRET-TEST-CUSTOMER'));
-
-    // 3. Late async receipt resolves AFTER component unmount even when clientMode is off -> suppressed
-    setClientModeFlag(false);
-    let mounted = true;
-    const modalNotify = guardCrmNotify(rawNotify, () => mounted);
-    let resolveUnmountFlush!: () => void;
-    const inFlightUnmount = new Promise<void>(resolve => { resolveUnmountFlush = resolve; });
-    const unmountTask = inFlightUnmount.then(() => {
-      modalNotify('已为「UNMOUNTED-CUSTOMER」记入并保存跟进日志');
-    });
-    mounted = false;
-    resolveUnmountFlush();
-    await unmountTask;
-    assert.equal(received.length, 1);
-    assert.ok(!JSON.stringify(received).includes('UNMOUNTED-CUSTOMER'));
-  } finally {
-    setClientModeFlag(false);
-  }
+  let mounted = true;
+  const modalNotify = guardCrmNotify(rawNotify, () => mounted);
+  let resolveUnmountFlush!: () => void;
+  const inFlightUnmount = new Promise<void>(resolve => { resolveUnmountFlush = resolve; });
+  const unmountTask = inFlightUnmount.then(() => {
+    modalNotify('已为「UNMOUNTED-CUSTOMER」记入并保存跟进日志');
+  });
+  mounted = false;
+  resolveUnmountFlush();
+  await unmountTask;
+  assert.equal(received.length, 1);
+  assert.ok(!JSON.stringify(received).includes('UNMOUNTED-CUSTOMER'));
 });

@@ -4,7 +4,6 @@ import {ProviderAccountsSettings} from '../bots/ProviderAccountsSettings';
 import {CompanySettings} from '../settings/CompanySettings';
 import {Members, useSession} from '../shared/Accounts';
 import {useCompany} from '../shared/current-company';
-import {usePresentationMode} from '../shared/presentation-mode';
 import {SettingsSectionScope} from '../shared/SettingsFrame';
 import {resolveSettingsSection} from './navigation';
 
@@ -12,15 +11,14 @@ export default function Settings() {
   const [searchParams] = useSearchParams();
   const {user, openAccess, standalone} = useSession();
   const {company} = useCompany();
-  const {clientMode} = usePresentationMode();
 
   if (searchParams.get('section') === 'templates') {
     return <Navigate to="/orders/templates" replace/>;
   }
 
   const isAdmin = user.role === 'admin';
-  const allowAi = !openAccess && !clientMode;
-  const section = resolveSettingsSection(searchParams.get('section'), {isAdmin, openAccess, clientMode, standalone});
+  const allowAi = !openAccess;
+  const section = resolveSettingsSection(searchParams.get('section'), {isAdmin, openAccess, standalone});
   if (!section) {
     return <Navigate to="/" replace/>;
   }

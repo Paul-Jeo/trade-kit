@@ -28,7 +28,6 @@ import {CrmProvider} from './shared/crm-store';
 import {botDesktopClient} from './shared/bot-desktop-client';
 import {botsSummaryStore} from './shared/bots-client';
 import {subscribeWorkspaceMutations} from './shared/mutation-events';
-import {PresentationModeProvider, usePresentationMode} from './shared/presentation-mode';
 import {Store, useStore} from './shared/store-context';
 import {Empty} from './shared/ui';
 import {readableError} from './shared/ui-errors';
@@ -70,25 +69,14 @@ export default function App() {
               <PublicSharePage token={shareMatch[1]}/>
             </Suspense>
           ) : (
-            <PresentationModeProvider>
-              <AccountGate>
-                <WorkspaceApp/>
-              </AccountGate>
-            </PresentationModeProvider>
+            <AccountGate>
+              <WorkspaceApp/>
+            </AccountGate>
           )}
         </ErrorBoundary>
       </div>
     </ShellChromeProvider>
   );
-}
-
-function PresentationBanner() {
-  const {clientMode, setClientMode} = usePresentationMode();
-  if (!clientMode) return null;
-  return <div className="client-mode-banner" role="status">
-    <span>对外展示模式已开启：内部备注与客户管理已隐藏</span>
-    <button type="button" className="btn" onClick={() => setClientMode(false)}>退出展示模式</button>
-  </div>;
 }
 
 function OrderTemplatesPage() {
@@ -147,21 +135,19 @@ function WorkspaceApp() {
   }, [goHome, hasUnsaved]);
   const choose = (id: string) => { saveCurrentCompany(id); setCompanyId(id); setPicking(false); setGoHome(true); };
   const switchCompany = async () => { if (await confirmDiscard()) setPicking(true); };
-  const {clientMode} = usePresentationMode();
   const [toast, setToast] = useState<ReturnType<typeof notification> | null>(null);
   const notify: Notify = message => setToast(notification(message));
-  useEffect(() => { if (clientMode) setToast(null); }, [clientMode]);
   useEffect(() => {
-    if (openAccess || clientMode) return;
+    if (openAccess) return;
     return subscribeWorkspaceMutations(
       event => {
         void syncExternalWorkspace(event.workspaceRevision);
       },
       {scopes: ['workspace', 'crm', 'settings', 'exports', 'shares']},
     );
-  }, [openAccess, clientMode, syncExternalWorkspace]);
+  }, [openAccess, syncExternalWorkspace]);
   useEffect(() => {
-    if (openAccess || clientMode) return;
+    if (openAccess) return;
     return botDesktopClient.onBotNotificationClick(payload => {
       const params = new URLSearchParams();
       if (typeof payload.botId === 'string' && /^[0-9a-f-]{36}$/i.test(payload.botId.trim())) {
@@ -173,7 +159,7 @@ function WorkspaceApp() {
       const qs = params.toString();
       navigate(qs ? `/bots?${qs}` : '/bots');
     });
-  }, [openAccess, clientMode, navigate]);
+  }, [openAccess, navigate]);
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(current => current === toast ? null : current), toast.duration);
@@ -197,7 +183,7 @@ function WorkspaceApp() {
   const showSidebar = Boolean(company && !(ready && (picking || !company)));
   useRegisterShellSidebar(showSidebar, sidebarCollapsed, toggleSidebar);
 
-  const botsAllowed = showSidebar && !openAccess && !clientMode;
+  const botsAllowed = showSidebar && !openAccess;
   const botsSummary = useSyncExternalStore(botsSummaryStore.subscribe, botsSummaryStore.getSnapshot);
   const pendingBotReviewCount = botsAllowed ? botsSummary.pendingReviewCount : 0;
   const [globalBotOpen, setGlobalBotOpen] = useState(false);
@@ -286,25 +272,24 @@ function WorkspaceApp() {
             menuTrigger={menuTrigger}
             botTrigger={mobileBotTrigger}
           />
-          <PresentationBanner/>
           <PersistenceUI store={store} canInitialize={user.role === 'admin'}/>
           {ready && <ErrorBoundary scope="route" resetKey={location.pathname} onGoHome={() => navigate('/')}>
             <Suspense fallback={<div role="status" className="page">正在打开…</div>}><Routes>
             <Route path="/" element={<OverviewPage/>}/>
             <Route path="/overview" element={<OverviewPage/>}/>
-            <Route path="/chat" element={clientMode ? <Navigate to="/" replace/> : <ChatPage/>}/>
-            <Route path="/chat/whatsapp" element={<Navigate to={clientMode ? '/' : '/chat?platform=whatsapp'} replace/>}/>
-            <Route path="/chat/zalo" element={<Navigate to={clientMode ? '/' : '/chat?platform=zalo'} replace/>}/>
-            <Route path="/chat/meta" element={<Navigate to={clientMode ? '/' : '/chat?platform=meta'} replace/>}/>
-            <Route path="/prospecting" element={openAccess || clientMode ? <Navigate to="/" replace/> : <ProspectingPage/>}/>
-            <Route path="/prospecting/*" element={openAccess || clientMode ? <Navigate to="/" replace/> : <ProspectingPage/>}/>
+            <Route path="/chat" element={<ChatPage/>}/>
+            <Route path="/chat/whatsapp" element={<Navigate to="/chat?platform=whatsapp" replace/>}/>
+            <Route path="/chat/zalo" element={<Navigate to="/chat?platform=zalo" replace/>}/>
+            <Route path="/chat/meta" element={<Navigate to="/chat?platform=meta" replace/>}/>
+            <Route path="/prospecting" element={openAccess ? <Navigate to="/" replace/> : <ProspectingPage/>}/>
+            <Route path="/prospecting/*" element={openAccess ? <Navigate to="/" replace/> : <ProspectingPage/>}/>
             <Route path="/records" element={<RecordsPage/>}/>
             {phase2.enabled && <><Route path="/library" element={<ProductLibraryPage/>}/><Route path="/glossary" element={<GlossaryPage/>}/></>}
-            <Route path="/knowledge" element={clientMode ? <Navigate to="/" replace/> : <KnowledgeBasePage/>}/>
+            <Route path="/knowledge" element={<KnowledgeBasePage/>}/>
             {phase3.enabled && <Route path="/customers" element={<CustomerLibraryPage/>}/>}
-            <Route path="/bots" element={openAccess || clientMode ? <Navigate to="/" replace/> : <BotsPage/>}/>
-            <Route path="/bots/prefill/:runId" element={openAccess || clientMode ? <Navigate to="/" replace/> : <OrderPrefillReview/>}/>
-            <Route path="/bots/*" element={openAccess || clientMode ? <Navigate to="/" replace/> : <BotsPage/>}/>
+            <Route path="/bots" element={openAccess ? <Navigate to="/" replace/> : <BotsPage/>}/>
+            <Route path="/bots/prefill/:runId" element={openAccess ? <Navigate to="/" replace/> : <OrderPrefillReview/>}/>
+            <Route path="/bots/*" element={openAccess ? <Navigate to="/" replace/> : <BotsPage/>}/>
             <Route path="/quotes" element={<Navigate to="/records" replace/>}/>
             <Route path="/quotes/*" element={<Navigate to="/records" replace/>}/>
             <Route path="/orders" element={<Navigate to="/records" replace/>}/>

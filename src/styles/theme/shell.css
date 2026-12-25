@@ -234,7 +234,6 @@
 }
 
 .workbench-shell .main-shell:has(.quote-workbench) > .app-topbar,
-.workbench-shell .main-shell:has(.quote-workbench) > .client-mode-banner,
 .workbench-shell .main-shell:has(.quote-workbench) > .persistence-panel {
   flex-shrink: 0;
 }
@@ -721,7 +720,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* ===== 侧边栏底部：展示模式 + 账号信息 ===== */
+/* ===== 侧边栏底部：账号信息 ===== */
 .sb-footer {
   flex: 0 0 auto;
   padding: 8px;
@@ -734,16 +733,6 @@
 .app-sidebar.is-collapsed .sb-footer {
   align-items: center;
   padding: 8px 6px;
-}
-
-.app-sidebar .sb-footer button.sb-present-btn.is-on {
-  background: var(--brand-soft);
-  color: var(--brand);
-  font-weight: 600;
-}
-.app-sidebar .sb-footer button.sb-present-btn.is-on:hover {
-  background: var(--brand-soft);
-  color: var(--brand-hover);
 }
 
 .sb-account {
@@ -913,29 +902,6 @@
     height: 100%;
     min-height: 0;
   }
-}
-
-/* 对外展示模式：全局隐藏内部敏感区 + 极简状态条 */
-body.client-presentation-mode .internal-only {
-  display: none !important;
-}
-.client-mode-banner {
-  background: var(--ink);
-  color: var(--surface);
-  padding: 8px 24px;
-  font-size: 12.5px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.client-mode-banner .btn {
-  min-height: 28px;
-  padding: 0 10px;
-  font-size: 12px;
-  background: var(--surface);
-  color: var(--ink);
-  border-color: transparent;
 }
 
 /* ===== 订单工具栏 & 阶段推进条 ===== */

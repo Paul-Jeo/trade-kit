@@ -11,7 +11,6 @@ import {
   CRM_BOARD_COLUMNS, CRM_TONE_HEX, computeSnapshotDashboard, type CrmSnapshotDashboard,
 } from '../shared/crm-view-model';
 import {useCompany} from '../shared/current-company';
-import {usePresentationMode} from '../shared/presentation-mode';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {useStore} from '../shared/store-context';
 import {Btn, Empty} from '../shared/ui';
@@ -37,10 +36,9 @@ export function OverviewPage() {
   const {data} = useStore();
   const {user, openAccess} = useSession();
   const {company} = useCompany();
-  const {clientMode, setClientMode} = usePresentationMode();
   const navigate = useNavigate();
   const {snapshot, loading: crmLoading, error: crmError, refresh: refreshCrm} = useCrmSnapshot();
-  const botsAllowed = !openAccess && !clientMode;
+  const botsAllowed = !openAccess;
   const botsSummary = useSyncExternalStore(botsSummaryStore.subscribe, botsSummaryStore.getSnapshot);
   useEffect(() => botsSummaryStore.retain({enabled: botsAllowed, userKey: user.id}), [botsAllowed, user.id]);
   const pendingBotReviewCount = botsAllowed ? botsSummary.pendingReviewCount : 0;
@@ -51,35 +49,6 @@ export function OverviewPage() {
   const maxCrmStage = Math.max(1, ...crm.byStage.map(s => s.count));
   const popularTags = crm.byPopularTag.slice(0, 8);
   const maxTagCount = Math.max(1, ...popularTags.map(t => t.count));
-
-  if (clientMode) {
-    return (
-      <div className="page overview-page">
-        <div className="page-heading overview-heading">
-          <div>
-            <h1>生意概览</h1>
-            <p>对外展示模式 · 内部客户与跟进数据已隐藏</p>
-          </div>
-          <div className="overview-head-actions">
-            <Link className="btn" to="/records">打开订单与单证</Link>
-            <Link className="btn" to="/library">打开产品库</Link>
-            <Btn quiet onClick={() => setClientMode(false)}>退出展示模式</Btn>
-          </div>
-        </div>
-        <div className="ov-section">
-          <div className="ov-empty-wrap">
-            <Empty title="对外展示模式已开启">
-              <p>内部客户分级、商机阶段与跟进记录已隐藏。</p>
-              <div className="row-actions">
-                <Link className="btn primary" to="/records">去查看单据</Link>
-                <Btn onClick={() => setClientMode(false)}>退出展示模式</Btn>
-              </div>
-            </Empty>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   // SVG Donut geometry for ALL active customer volume tags (sum strictly equals totalActive)
   const volRows = crm.byVolume;
@@ -232,7 +201,7 @@ export function OverviewPage() {
             </div>
           </section>
 
-          <section className="ov-section internal-only" aria-labelledby="ov-owner-heading">
+          <section className="ov-section" aria-labelledby="ov-owner-heading">
             <header className="ov-section-head">
               <h2 id="ov-owner-heading">跟进人工作量与待回</h2>
             </header>

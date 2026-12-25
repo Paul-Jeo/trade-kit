@@ -145,7 +145,14 @@ export function BotOrchestrationPanel({
     try {
       const res = await listBotPlans(chatId, signal);
       if (signal?.aborted || seq !== fetchSeqRef.current) return;
-      setPlans(res.plans ?? []);
+      const fetched = res.plans ?? [];
+      setPlans(fetched);
+      const firstActive = fetched.find(
+        p => p.status === 'running' || p.status === 'awaiting_approval' || p.status === 'approved' || p.status === 'partial_failed',
+      );
+      if (firstActive) {
+        setExpandedId(prev => prev ?? firstActive.id);
+      }
     } catch (err) {
       if (signal?.aborted || seq !== fetchSeqRef.current) return;
       setLoadError(readableError(err instanceof Error ? err.message : '', '暂时无法读取编排计划。'));
@@ -356,23 +363,40 @@ export function BotOrchestrationPanel({
   }
 
   return (
-    <section className={`bots-home-section bot-orch-section${compact ? ' is-compact' : ''}`}>
+    <section className={`bots-home-section bot-orch-section${compact ? ' is-compact' : ''}${plans.length === 0 ? ' is-idle' : ''}`}>
       <div className="bots-home-section-head">
-        <h3>编排计划</h3>
-        <div className="bot-orch-head-right">
+        <div className="bots-home-section-title-group">
+          {plans.some(p => p.status === 'running') && <span className="bots-status-dot is-brand" aria-hidden="true"/>}
+          <h3>编排计划</h3>
           {plans.length > 0 && (
             <span className="bots-home-count bot-tabular">{plans.length}</span>
           )}
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="新建编排计划"
-            title="新建编排计划"
-            disabled={specialistOptions.length === 0}
-            onClick={openCreateModal}
-          >
-            <Plus size={14} aria-hidden="true"/>
-          </button>
+        </div>
+        <div className="bot-orch-head-right">
+          {plans.length === 0 ? (
+            <button
+              type="button"
+              className="btn quiet bot-orch-trigger-btn"
+              aria-label="新建编排计划"
+              title={specialistOptions.length === 0 ? '需至少 2 个已启用 Bot 才能发起总管分派编排' : '新建编排计划'}
+              disabled={specialistOptions.length === 0}
+              onClick={openCreateModal}
+            >
+              <Plus size={12} aria-hidden="true"/>
+              <span>新建计划</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="新建编排计划"
+              title="新建编排计划"
+              disabled={specialistOptions.length === 0}
+              onClick={openCreateModal}
+            >
+              <Plus size={14} aria-hidden="true"/>
+            </button>
+          )}
         </div>
       </div>
 
@@ -386,15 +410,7 @@ export function BotOrchestrationPanel({
 
       {loading && plans.length === 0 ? (
         <p className="bot-orch-empty" role="status">正在读取编排计划…</p>
-      ) : plans.length === 0 ? (
-        <div className="bots-items-empty">
-          <p>
-            {specialistOptions.length === 0
-              ? '需至少 2 个已启用 Bot 才能发起总管分派编排'
-              : '暂无编排计划，可点击右上角 + 提交需核准的跨模块计划'}
-          </p>
-        </div>
-      ) : (
+      ) : plans.length > 0 ? (
         <div className="bot-orch-list">
           {plans.map(plan => {
             const statusMeta = BOT_PLAN_STATUS_META[plan.status];
@@ -440,7 +456,6 @@ export function BotOrchestrationPanel({
                   {plan.status === 'awaiting_approval' && (
                     <>
                       <Btn
-                        primary
                         disabled={Boolean(busyPlanId)}
                         onClick={() => void handleResolve(plan, 'approve')}
                       >
@@ -459,7 +474,6 @@ export function BotOrchestrationPanel({
                   )}
                   {(plan.status === 'approved' || plan.status === 'running') && (
                     <Btn
-                      primary
                       disabled={Boolean(busyPlanId)}
                       onClick={() => void handleExecute(plan)}
                     >
@@ -575,7 +589,7 @@ export function BotOrchestrationPanel({
             );
           })}
         </div>
-      )}
+      ) : null}
 
       {createOpen && (
         <Modal

@@ -36,7 +36,6 @@ import {
   Paperclip,
   Pause,
   Play,
-  PlayCircle,
   Plus,
   Stop,
   Trash,
@@ -2286,7 +2285,12 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     if (auto.kind === 'crm_daily') {
       if (!me || me.policy.approvedAccounts.length === 0) {
         setRightTab('settings');
-        setActionError('请先在右侧「设置 → 连接器」勾选至少一个聊天账号后再运行。');
+        const hasActiveAccount = Boolean(me?.ownAccounts.some(a => a.status === 'active'));
+        setActionError(
+          hasActiveAccount
+            ? '暂未授权 CRM 整理聊天账号，请在右侧「设置 → 工作区能力」完成聊天账号授权后再运行。'
+            : '暂无已连接的聊天账号，请先前往「聊天」页连接账号，再在右侧「设置 → 工作区能力」开启授权。',
+        );
         return;
       }
       const opId = generateBotOperationId('crm-auto');
@@ -2953,7 +2957,14 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
 
               <section className="bots-home-section">
                 <div className="bots-home-section-head">
-                  <h3>自动化</h3>
+                  <div className="bots-home-section-title-group">
+                    <h3>自动化</h3>
+                    {activeBotAutomations.length > 0 && (
+                      <span className="bots-home-meta-count bot-tabular">
+                        {activeBotAutomations.filter(a => a.enabled).length}/{activeBotAutomations.length}
+                      </span>
+                    )}
+                  </div>
                   <button
                     type="button"
                     className="icon-btn"
@@ -2967,7 +2978,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
 
                 {activeBotAutomations.length === 0 ? (
                   <div className="bots-items-empty">
-                    <p>在聊天中让 {activeBot.name} 按计划运行任务，或点击右上角 + 添加自动化</p>
+                    <p>暂无定时自动化，可在左侧聊天让 {activeBot.name} 按计划执行，或点右上角 + 新建。</p>
                   </div>
                 ) : (
                   <div className="bots-auto-list">
@@ -2976,132 +2987,138 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                       const isRunning = Boolean(auto.running);
                       const isPaused = !auto.enabled && !isRunning;
                       const menuOpen = autoMenuId === auto.id;
-                      const rightMeta = isRunning
+                      const scheduleText = describeAutomationSchedule(auto);
+                      const statusDetail = isRunning
                         ? auto.kind === 'crm_daily' && liveCrmProgress
                           ? `整理中 ${liveCrmProgress.completed}/${liveCrmProgress.total}`
-                          : '运行中…'
+                          : '正在执行…'
                         : isFailed
-                          ? '未能完成'
+                          ? `${scheduleText} · ${auto.lastStatus || '未能完成'}`
                           : isPaused
-                            ? '已暂停'
-                            : describeAutomationSchedule(auto);
+                            ? `${scheduleText} · 已暂停`
+                            : auto.lastRunAt
+                              ? `${scheduleText} · 上次 ${formatRelativeBotTime(auto.lastRunAt, nowMs)}`
+                              : scheduleText;
+                      const dotTone = isFailed ? 'is-danger' : auto.enabled ? 'is-ok' : 'is-muted';
 
                       return (
                         <div
                           key={auto.id}
                           className={`bots-auto-row${isRunning ? ' is-running' : ''}${isFailed ? ' is-failed' : ''}${isPaused ? ' is-paused' : ''}${menuOpen ? ' has-menu-open' : ''}`}
                         >
-                          <button
-                            type="button"
-                            className="bots-auto-main"
-                            title={`${auto.name} · ${rightMeta}${auto.lastRunAt ? ` · 上次 ${formatRelativeBotTime(auto.lastRunAt, nowMs)}` : ''}`}
-                            onClick={() => openEditAutomationModal(auto)}
-                          >
-                            <span className="bots-auto-state-icon" aria-hidden="true">
+                          <div className="bots-auto-top">
+                            <button
+                              type="button"
+                              className="bots-auto-main"
+                              title={auto.name}
+                              onClick={() => openEditAutomationModal(auto)}
+                            >
                               {isRunning ? (
-                                <span className="bots-spinner-ring"/>
-                              ) : isFailed ? (
-                                <WarningCircle size={14} className="bot-icon-danger"/>
-                              ) : isPaused ? (
-                                <Pause size={13}/>
+                                <span className="bots-spinner-ring" aria-hidden="true"/>
                               ) : (
-                                <Clock size={14}/>
+                                <span className={`bots-status-dot ${dotTone}`} aria-hidden="true"/>
                               )}
-                            </span>
-                            <span className="bots-auto-name">{auto.name}</span>
-                          </button>
-
-                          <span className={`bots-auto-when bot-tabular${isRunning ? ' is-running' : ''}${isFailed ? ' is-failed' : ''}`}>
-                            {rightMeta}
-                          </span>
-
-                          {isRunning && (
-                            <button
-                              type="button"
-                              className="bots-auto-cancel-btn"
-                              title={`取消运行 ${auto.name}`}
-                              aria-label={`取消运行 ${auto.name}`}
-                              disabled={Boolean(cancellingRunId)}
-                              onClick={e => {
-                                e.stopPropagation();
-                                void handleCancelRunningAutomation(auto);
-                              }}
-                            >
-                              <Stop size={11} weight="fill" aria-hidden="true"/>
-                              <span>取消</span>
+                              <span className="bots-auto-name">{auto.name}</span>
                             </button>
-                          )}
 
-                          <div className="bots-auto-hover-actions" data-auto-menu-anchor="">
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              title="立即运行"
-                              aria-label={`立即运行 ${auto.name}`}
-                              disabled={isRunning}
-                              onClick={() => void handleRunAutomationNow(auto)}
-                            >
-                              <Play size={13} aria-hidden="true"/>
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              title={auto.enabled ? '暂停' : '恢复'}
-                              aria-label={auto.enabled ? `暂停 ${auto.name}` : `恢复 ${auto.name}`}
-                              onClick={() => void handleToggleAutomationEnabled(auto)}
-                            >
-                              {auto.enabled ? <Pause size={13} aria-hidden="true"/> : <PlayCircle size={13} aria-hidden="true"/>}
-                            </button>
-                            <div className="bots-menu-anchor">
+                            {isRunning ? (
                               <button
                                 type="button"
-                                className="icon-btn"
-                                title="更多操作"
-                                aria-label={`${auto.name} 更多操作`}
-                                aria-expanded={menuOpen}
-                                onClick={() => setAutoMenuId(prev => (prev === auto.id ? null : auto.id))}
+                                className="bots-auto-cancel-btn"
+                                title={`停止运行 ${auto.name}`}
+                                aria-label={`停止运行 ${auto.name}`}
+                                disabled={Boolean(cancellingRunId)}
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  void handleCancelRunningAutomation(auto);
+                                }}
                               >
-                                <DotsThree size={14} aria-hidden="true"/>
+                                <Stop size={10} weight="fill" aria-hidden="true"/>
+                                <span>停止</span>
                               </button>
-                              {menuOpen && (
-                                <div className="bots-dropdown-menu" role="menu">
+                            ) : (
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={auto.enabled}
+                                aria-label={auto.enabled ? `暂停 ${auto.name}` : `启用 ${auto.name}`}
+                                title={auto.enabled ? '点击暂停' : '点击启用'}
+                                className={`bots-auto-switch${auto.enabled ? ' is-on' : ''}`}
+                                onClick={() => void handleToggleAutomationEnabled(auto)}
+                              />
+                            )}
+                          </div>
+
+                          <div className="bots-auto-sub">
+                            <span
+                              className={`bots-auto-when bot-tabular${isRunning ? ' is-running' : ''}${isFailed ? ' is-failed' : ''}`}
+                              title={statusDetail}
+                            >
+                              {statusDetail}
+                            </span>
+
+                            {!isRunning && (
+                              <div className="bots-auto-hover-actions" data-auto-menu-anchor="">
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  title="立即运行"
+                                  aria-label={`立即运行 ${auto.name}`}
+                                  onClick={() => void handleRunAutomationNow(auto)}
+                                >
+                                  <Play size={12} aria-hidden="true"/>
+                                </button>
+                                <div className="bots-menu-anchor">
                                   <button
                                     type="button"
-                                    role="menuitem"
-                                    disabled={isRunning}
-                                    onClick={() => void handleRunAutomationNow(auto)}
+                                    className="icon-btn"
+                                    title="更多操作"
+                                    aria-label={`${auto.name} 更多操作`}
+                                    aria-expanded={menuOpen}
+                                    onClick={() => setAutoMenuId(prev => (prev === auto.id ? null : auto.id))}
                                   >
-                                    <Play size={13} aria-hidden="true"/>
-                                    <span>立即运行</span>
+                                    <DotsThree size={14} aria-hidden="true"/>
                                   </button>
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => void handleToggleAutomationEnabled(auto)}
-                                  >
-                                    {auto.enabled ? <Pause size={13} aria-hidden="true"/> : <Play size={13} aria-hidden="true"/>}
-                                    <span>{auto.enabled ? '暂停计划' : '恢复计划'}</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => openEditAutomationModal(auto)}
-                                  >
-                                    <NotePencil size={13} aria-hidden="true"/>
-                                    <span>编辑自动化</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    className="is-danger"
-                                    onClick={() => void handleDeleteAutomation(auto)}
-                                  >
-                                    <Trash size={13} aria-hidden="true"/>
-                                    <span>删除</span>
-                                  </button>
+                                  {menuOpen && (
+                                    <div className="bots-dropdown-menu" role="menu">
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        onClick={() => void handleRunAutomationNow(auto)}
+                                      >
+                                        <Play size={13} aria-hidden="true"/>
+                                        <span>立即运行</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        onClick={() => void handleToggleAutomationEnabled(auto)}
+                                      >
+                                        {auto.enabled ? <Pause size={13} aria-hidden="true"/> : <Play size={13} aria-hidden="true"/>}
+                                        <span>{auto.enabled ? '暂停计划' : '恢复计划'}</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        onClick={() => openEditAutomationModal(auto)}
+                                      >
+                                        <NotePencil size={13} aria-hidden="true"/>
+                                        <span>编辑自动化</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        className="is-danger"
+                                        onClick={() => void handleDeleteAutomation(auto)}
+                                      >
+                                        <Trash size={13} aria-hidden="true"/>
+                                        <span>删除</span>
+                                      </button>
+                                    </div>
+                                  )}
                                 </div>
-                              )}
-                            </div>
+                              </div>
+                            )}
                           </div>
                         </div>
                       );

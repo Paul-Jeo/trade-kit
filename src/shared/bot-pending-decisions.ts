@@ -29,7 +29,6 @@ export interface PendingDecisionsControllerOptions {
   module: BotQuickModule;
   objectId?: string;
   enabled: boolean;
-  clientMode?: boolean;
   openAccess?: boolean;
   pathname?: string;
   fetchPending?: (
@@ -48,7 +47,6 @@ export interface PendingDecisionsController {
     module: BotQuickModule;
     objectId?: string;
     enabled: boolean;
-    clientMode?: boolean;
     openAccess?: boolean;
     pathname?: string;
   }): void;
@@ -70,7 +68,6 @@ export function createPendingDecisionsController(
     module: initial.module,
     objectId: initial.objectId,
     enabled: initial.enabled,
-    clientMode: initial.clientMode,
     openAccess: initial.openAccess,
     pathname: initial.pathname,
   };
@@ -87,7 +84,6 @@ export function createPendingDecisionsController(
     return (
       config.enabled &&
       isBotInternalSurfaceAllowed({
-        clientMode: config.clientMode,
         openAccess: config.openAccess,
         pathname: config.pathname,
       })
@@ -203,7 +199,6 @@ export function createPendingDecisionsController(
     module: BotQuickModule;
     objectId?: string;
     enabled: boolean;
-    clientMode?: boolean;
     openAccess?: boolean;
     pathname?: string;
   }): void {
@@ -215,7 +210,6 @@ export function createPendingDecisionsController(
       module: next.module,
       objectId: next.objectId,
       enabled: next.enabled,
-      clientMode: next.clientMode,
       openAccess: next.openAccess,
       pathname: next.pathname,
     };
@@ -268,7 +262,6 @@ export function mountPendingDecisionsController(
     module: initial.module,
     objectId: initial.objectId,
     enabled: initial.enabled,
-    clientMode: initial.clientMode,
     openAccess: initial.openAccess,
     pathname: initial.pathname,
   });

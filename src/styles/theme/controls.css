@@ -661,3 +661,67 @@ input[readonly] {
   color: var(--ink);
   text-decoration: underline;
 }
+
+.vela-mp-account-section {
+  border-top: 1px solid var(--sep);
+  background: var(--surface);
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vela-mp-account-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.vela-mp-account-summary,
+.vela-mp-account-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+  font: inherit;
+  color: var(--muted);
+}
+
+.vela-mp-account-inline-btn {
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  text-align: left;
+}
+
+.vela-mp-account-inline-btn:hover {
+  background: var(--fill);
+  color: var(--ink);
+}
+
+.vela-mp-account-inline-btn:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+
+.vela-mp-account-row .vela-mp-manage-link {
+  flex-shrink: 0;
+  color: var(--brand);
+  font-weight: 500;
+}
+
+.vela-mp-account-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-top: 4px;
+  border-top: 1px solid var(--sep);
+}

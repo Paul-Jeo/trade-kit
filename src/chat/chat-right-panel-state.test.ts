@@ -35,13 +35,12 @@ import {
   citationTierPresentation,
   clearQuickCustomerDraft,
   closeQuickCustomerForm,
-  effectiveSuggestionTargetLang,
+  dismissSuggestionSnapshot,
   finishQuickCustomerSubmitError,
   finishSuggestionGenerationError,
   finishSuggestionGenerationSuccess,
   formatBlockedLastSentAt,
   formatOrderDate,
-  formatSuggestionMetricsSummary,
   getQuickCustomerDraft,
   getSuggestionDraft,
   isDuplicateCustomerNameConflict,
@@ -56,11 +55,9 @@ import {
   resolveLinkedCustomerForThread,
   resolveOptionForeignText,
   resolveSuggestionBlocked,
-  resolveSuggestionDefaultTargetLang,
   resolveSuggestionLines,
   resolveTakeoverGenerateOptions,
-  resolveVisibleSuggestion,
-  selectSuggestionRecord,
+  restoreSuggestionSnapshot,
   shouldApplyContactCopyOutcome,
   shouldApplyCustomerContextResponse,
   shouldApplySuggestResponse,
@@ -70,7 +67,6 @@ import {
   suggestionGeneratingLabel,
   updateQuickCustomerFields,
   updateSuggestionIntent,
-  updateSuggestionTargetLang,
   upsertRecentSuggestion,
   type ContactCopyToken,
   type QuickCustomerDraftStore,
@@ -153,18 +149,18 @@ function deferred<T>() {
 test('suggestion drafts stay isolated per threadId and survive errors and cancellation', () => {
   let store: SuggestionDraftStore = {};
   store = updateSuggestionIntent(store, 'thr-a', '说交期 12 天，问数量');
-  store = updateSuggestionTargetLang(store, 'thr-a', 'vi');
 
   const startedA = startSuggestionGeneration(store, 'thr-a');
   store = startedA.store;
   assert.equal(getSuggestionDraft(store, 'thr-a').generating, true);
+  assert.equal(getSuggestionDraft(store, 'thr-a').intent, '');
+  assert.equal(getSuggestionDraft(store, 'thr-a').pendingIntent, '说交期 12 天，问数量');
 
   // Switch to thread B and edit separate intent.
   store = updateSuggestionIntent(store, 'thr-b', '问下目的港');
   assert.equal(getSuggestionDraft(store, 'thr-b').intent, '问下目的港');
-  assert.equal(effectiveSuggestionTargetLang(getSuggestionDraft(store, 'thr-b'), 'en'), 'en');
 
-  // 429 rate-limit error on thread A preserves intent and targetLang for retry.
+  // 429 rate-limit error on thread A auto-restores intent when bottom box is empty.
   store = finishSuggestionGenerationError(store, {
     threadId: 'thr-a',
     activeThreadId: 'thr-a',
@@ -175,7 +171,7 @@ test('suggestion drafts stay isolated per threadId and survive errors and cancel
   const draftA = getSuggestionDraft(store, 'thr-a');
   assert.equal(draftA.generating, false);
   assert.equal(draftA.intent, '说交期 12 天，问数量');
-  assert.equal(draftA.targetLang, 'vi');
+  assert.equal(draftA.failedIntent, '说交期 12 天，问数量');
   assert.equal(draftA.errorStatus, 429);
 
   // Retry then cancel: intent still preserved and late success for cancelled version is ignored.
@@ -192,7 +188,78 @@ test('suggestion drafts stay isolated per threadId and survive errors and cancel
     requestVersion: retryA.requestVersion,
     suggestion: lateRecord,
   });
-  assert.equal(getSuggestionDraft(afterLate, 'thr-a').selectedSuggestionId, null);
+  assert.equal(afterLate, store);
+});
+
+test('R1 BLOCKER 2 & 5: separates failed/cancelled snapshots from new bottom draft and isolates intentOverride', () => {
+  let store: SuggestionDraftStore = {};
+  store = updateSuggestionIntent(store, 'thr-a', 'FIRST_FAILED');
+  const req1 = startSuggestionGeneration(store, 'thr-a');
+  store = req1.store;
+  assert.equal(getSuggestionDraft(store, 'thr-a').intent, '');
+  assert.equal(getSuggestionDraft(store, 'thr-a').pendingIntent, 'FIRST_FAILED');
+
+  // User starts typing a new unsent draft while req1 is in flight.
+  store = updateSuggestionIntent(store, 'thr-a', 'SECOND_UNSENT');
+  assert.equal(getSuggestionDraft(store, 'thr-a').intent, 'SECOND_UNSENT');
+  assert.equal(getSuggestionDraft(store, 'thr-a').pendingIntent, 'FIRST_FAILED');
+
+  // req1 fails: bottom draft SECOND_UNSENT stays intact AND FIRST_FAILED snapshot is preserved.
+  store = finishSuggestionGenerationError(store, {
+    threadId: 'thr-a',
+    activeThreadId: 'thr-a',
+    requestVersion: req1.requestVersion,
+    error: '生成失败',
+    errorStatus: 500,
+  });
+  let draft = getSuggestionDraft(store, 'thr-a');
+  assert.equal(draft.intent, 'SECOND_UNSENT');
+  assert.equal(draft.failedIntent, 'FIRST_FAILED');
+  assert.equal(draft.error, '生成失败');
+
+  // Continuing to edit SECOND_UNSENT must not wipe the separate failed snapshot.
+  store = updateSuggestionIntent(store, 'thr-a', 'SECOND_UNSENT_2');
+  draft = getSuggestionDraft(store, 'thr-a');
+  assert.equal(draft.intent, 'SECOND_UNSENT_2');
+  assert.equal(draft.failedIntent, 'FIRST_FAILED');
+  assert.equal(draft.error, '生成失败');
+
+  // Retrying with intentOverride strictly submits FIRST_FAILED and keeps SECOND_UNSENT_2 untouched.
+  const retryReq = startSuggestionGeneration(store, 'thr-a', {
+    intentOverride: draft.failedIntent ?? '',
+  });
+  store = retryReq.store;
+  draft = getSuggestionDraft(store, 'thr-a');
+  assert.equal(draft.pendingIntent, 'FIRST_FAILED');
+  assert.equal(draft.intent, 'SECOND_UNSENT_2');
+
+  // Cancelling while bottom draft exists preserves BOTH NEXT_DRAFT and cancelledIntent.
+  store = cancelSuggestionGeneration(store, 'thr-a');
+  draft = getSuggestionDraft(store, 'thr-a');
+  assert.equal(draft.intent, 'SECOND_UNSENT_2');
+  assert.equal(draft.cancelledIntent, 'FIRST_FAILED');
+
+  // Restore action puts FIRST_FAILED back into bottom input and clears cancelledIntent.
+  const restoredStore = restoreSuggestionSnapshot(store, 'thr-a');
+  assert.equal(getSuggestionDraft(restoredStore, 'thr-a').intent, 'FIRST_FAILED');
+  assert.equal(getSuggestionDraft(restoredStore, 'thr-a').cancelledIntent, null);
+
+  // Dismiss action clears cancelledIntent while keeping bottom draft intact.
+  const dismissedStore = dismissSuggestionSnapshot(store, 'thr-a');
+  assert.equal(getSuggestionDraft(dismissedStore, 'thr-a').intent, 'SECOND_UNSENT_2');
+  assert.equal(getSuggestionDraft(dismissedStore, 'thr-a').cancelledIntent, null);
+
+  // BLOCKER 5: Deep-mode card re-draft carries card's own userIntent without clearing bottom draft.
+  store = updateSuggestionIntent(dismissedStore, 'thr-a', 'UNSENT_DRAFT');
+  const deepReq = startSuggestionGeneration(store, 'thr-a', {
+    deepMode: true,
+    intentOverride: 'OLDER_INTENT',
+  });
+  store = deepReq.store;
+  draft = getSuggestionDraft(store, 'thr-a');
+  assert.equal(draft.pendingIntent, 'OLDER_INTENT');
+  assert.equal(draft.intent, 'UNSENT_DRAFT');
+  assert.equal(draft.generatingKind, 'deep');
 });
 
 test('delayed suggest response is rejected on thread switch, refresh, customer link change, or abort', () => {
@@ -381,59 +448,60 @@ test('customer-context reconciliation prevents stale GET from overwriting newer 
   );
 });
 
-test('copy/fill/adopt action token rejects callbacks after thread switch, suggestion change, or unmount', () => {
-  const token: SuggestionActionToken = {
+test('copy/fill/adopt action token allows any displayed card in thread stream and rejects stale thread/opSeq/unmount', () => {
+  const olderToken: SuggestionActionToken = {
     threadId: 'thr-a',
     suggestionId: 'sug-1',
     index: 0,
     opSeq: 5,
   };
+  const displayed = new Set(['sug-2', 'sug-1']);
 
   assert.equal(
-    shouldApplySuggestionActionOutcome(token, {
+    shouldApplySuggestionActionOutcome(olderToken, {
       mounted: true,
       threadId: 'thr-a',
-      suggestionId: 'sug-1',
+      displayedSuggestionIds: displayed,
       latestOpSeq: 5,
     }),
     true,
   );
   // Switched thread before clipboard/fill resolved
   assert.equal(
-    shouldApplySuggestionActionOutcome(token, {
+    shouldApplySuggestionActionOutcome(olderToken, {
       mounted: true,
       threadId: 'thr-b',
-      suggestionId: 'sug-1',
+      displayedSuggestionIds: displayed,
       latestOpSeq: 5,
     }),
     false,
   );
-  // Switched to another suggestion record
+  // Suggestion no longer displayed in current thread stream
   assert.equal(
-    shouldApplySuggestionActionOutcome(token, {
+    shouldApplySuggestionActionOutcome(olderToken, {
       mounted: true,
       threadId: 'thr-a',
-      suggestionId: 'sug-2',
+      displayedSuggestionIds: new Set(['sug-2']),
       latestOpSeq: 5,
     }),
     false,
   );
   // Superseded by newer action
   assert.equal(
-    shouldApplySuggestionActionOutcome(token, {
+    shouldApplySuggestionActionOutcome(olderToken, {
       mounted: true,
       threadId: 'thr-a',
-      suggestionId: 'sug-1',
+      displayedSuggestionIds: displayed,
       latestOpSeq: 6,
     }),
     false,
   );
   // Unmounted component
   assert.equal(
-    shouldApplySuggestionActionOutcome(token, {
+    shouldApplySuggestionActionOutcome(olderToken, {
       mounted: false,
       threadId: 'thr-a',
-      suggestionId: 'sug-1',
+      displayedSuggestionIds: displayed,
       latestOpSeq: 5,
     }),
     false,
@@ -512,7 +580,7 @@ test('B6: contact copy token rejects delayed clipboard feedback after switching 
   );
 });
 
-test('adoption syncs both visible suggestion and recentSuggestions history up to limit', () => {
+test('adoption syncs recentSuggestions history up to limit', () => {
   const first = makeSuggestion({id: 'sug-1', adoptedIndex: null, createdAt: '2026-12-17T01:00:00Z'});
   const second = makeSuggestion({id: 'sug-2', adoptedIndex: null, createdAt: '2026-12-17T02:00:00Z'});
   let list = upsertRecentSuggestion([first], second);
@@ -521,12 +589,6 @@ test('adoption syncs both visible suggestion and recentSuggestions history up to
   const adoptedFirst = {...first, adoptedIndex: 1};
   list = applyAdoptedSuggestion(list, adoptedFirst);
   assert.equal(list.find(item => item.id === 'sug-1')?.adoptedIndex, 1);
-  assert.equal(resolveVisibleSuggestion(list, 'sug-1')?.adoptedIndex, 1);
-  assert.equal(resolveVisibleSuggestion(list, null)?.id, 'sug-2');
-
-  let draftStore: SuggestionDraftStore = {};
-  draftStore = selectSuggestionRecord(draftStore, first.threadId, 'sug-1');
-  assert.equal(getSuggestionDraft(draftStore, first.threadId).selectedSuggestionId, 'sug-1');
 
   for (let i = 3; i <= 8; i += 1) {
     list = upsertRecentSuggestion(
@@ -661,7 +723,7 @@ test('chat-client PR 3 methods handle AbortSignal, write versions, 409 status, a
   }
 });
 
-test('presentation helpers format stages, dates, paths, languages, and default targetLang accurately', () => {
+test('presentation helpers format stages, dates, paths, and languages accurately', () => {
   assert.deepEqual(orderStagePresentation('quote'), {label: '报价', tone: 'amber'});
   assert.deepEqual(orderStagePresentation('deal'), {label: '成交', tone: 'indigo'});
   assert.deepEqual(orderStagePresentation('shipping'), {label: '发货', tone: 'emerald'});
@@ -672,18 +734,6 @@ test('presentation helpers format stages, dates, paths, languages, and default t
   assert.deepEqual(
     QUICK_CUSTOMER_LANGUAGE_OPTIONS.map(o => o.code),
     ['zh', 'vi', 'en', 'es', 'de', 'fr'],
-  );
-  assert.equal(
-    resolveSuggestionDefaultTargetLang({detectedLang: ''}, {language: 'es'}, {language: 'fr'}),
-    'es',
-  );
-  assert.equal(
-    resolveSuggestionDefaultTargetLang({detectedLang: 'vi'}, {language: 'es'}, {language: 'fr'}),
-    'vi',
-  );
-  assert.equal(
-    resolveSuggestionDefaultTargetLang({detectedLang: 'zh'}, {language: 'zh'}, null),
-    'en',
   );
 });
 
@@ -927,7 +977,7 @@ test('B1/B2 R2: cancelSuggestionGenerationForVersion resets stale version withou
   assert.equal(getSuggestionDraft(store, 'thr-1').activeRequestVersion, second.requestVersion);
 });
 
-test('B2 R2: unlinked thread with stale vi customerContext (e.g. after 409 + 503) falls back to en while preserving manual override', () => {
+test('B2 R2: unlinked thread ignores stale customerContext while preserving suggestion intent', () => {
   const threadId = '00000000-0000-4000-8000-000000000011';
   const staleContext = makeContext({
     threadId,
@@ -949,15 +999,8 @@ test('B2 R2: unlinked thread with stale vi customerContext (e.g. after 409 + 503
   const matchedLinked = resolveLinkedCustomerForThread(staleContext, unlinkedThread);
   assert.equal(matchedLinked, null);
 
-  const defaultLang = resolveSuggestionDefaultTargetLang(unlinkedThread, matchedLinked, null);
-  assert.equal(defaultLang, 'en');
-
-  // Without manual override -> en; with manual override (fr) -> stays fr.
   let store: SuggestionDraftStore = {};
   store = updateSuggestionIntent(store, threadId, '保留意图');
-  assert.equal(effectiveSuggestionTargetLang(getSuggestionDraft(store, threadId), defaultLang), 'en');
-  store = updateSuggestionTargetLang(store, threadId, 'fr');
-  assert.equal(effectiveSuggestionTargetLang(getSuggestionDraft(store, threadId), defaultLang), 'fr');
   assert.equal(getSuggestionDraft(store, threadId).intent, '保留意图');
 });
 
@@ -1010,7 +1053,8 @@ test('deep mode and forceTakeover state tracks generatingKind, preserves retry f
   assert.equal(draft.generatingKind, null);
   assert.equal(draft.lastDeepMode, false);
   assert.equal(draft.lastForceTakeover, false);
-  assert.equal(draft.selectedSuggestionId, 'sug-ok');
+  assert.equal(draft.pendingIntent, '');
+  assert.equal(draft.failedIntent, null);
 
   // Company switch invalidates stale response while preserving backwards compatibility when omitted.
   assert.equal(
@@ -1047,7 +1091,7 @@ test('deep mode and forceTakeover state tracks generatingKind, preserves retry f
   );
 });
 
-test('KB suggestion metadata helpers format citations, blocked takeover, assets, lines, and metrics cleanly', () => {
+test('KB suggestion metadata helpers format citations, blocked takeover, assets, and lines cleanly', () => {
   assert.deepEqual(citationTierPresentation('rule'), {label: '红线', tone: 'danger'});
   assert.deepEqual(citationTierPresentation('quote'), {label: '算式', tone: 'info'});
   assert.deepEqual(citationTierPresentation('fact'), {label: '事实', tone: 'neutral'});
@@ -1078,6 +1122,7 @@ test('KB suggestion metadata helpers format citations, blocked takeover, assets,
   assert.deepEqual(resolveTakeoverGenerateOptions(blockedRecord), {
     forceTakeover: true,
     deepMode: true,
+    intentOverride: blockedRecord.userIntent,
   });
   assert.equal(formatBlockedLastSentAt('2026-12-19T06:30:00Z'), '12-19 14:30');
   assert.equal(formatBlockedLastSentAt('今天 14:20'), '今天 14:20');
@@ -1086,17 +1131,10 @@ test('KB suggestion metadata helpers format citations, blocked takeover, assets,
   const legacyRecord = makeSuggestion({metadata: undefined});
   assert.equal(isSuggestionBlocked(legacyRecord), false);
   assert.equal(canTakeoverBlockedSuggestion(legacyRecord, true), false);
-  assert.deepEqual(resolveTakeoverGenerateOptions(legacyRecord), {forceTakeover: true});
-  assert.equal(formatSuggestionMetricsSummary(legacyRecord.metadata?.metrics), '');
-
-  // Metrics summary contains zero dev jargon (no token / JSON / API words).
-  const summary = formatSuggestionMetricsSummary(blockedRecord.metadata?.metrics);
-  assert.equal(summary, '1.8 秒 · 已命中缓存 · 深度策略 · 已查阅资料库');
-  assert.equal(/token|json|api/i.test(summary), false);
-  assert.equal(
-    formatSuggestionMetricsSummary({latencyMs: 45, cachedTokens: 0, deepMode: false}),
-    '0.1 秒',
-  );
+  assert.deepEqual(resolveTakeoverGenerateOptions(legacyRecord), {
+    forceTakeover: true,
+    intentOverride: legacyRecord.userIntent,
+  });
 
   // Text lists & recommended assets normalize cleanly.
   assert.deepEqual(normalizeSuggestionTextList([' 交期需工厂复核 ', '', '   ']), ['交期需工厂复核']);
@@ -1159,14 +1197,4 @@ test('KB suggestion metadata helpers format citations, blocked takeover, assets,
   };
   assert.deepEqual(resolveSuggestionLines(legacyOption), []);
   assert.equal(resolveOptionForeignText(legacyOption), 'Hello there.');
-
-  // Provider + model summary formatting for decoupled Copilot agent providers.
-  assert.equal(
-    formatSuggestionMetricsSummary({latencyMs: 1450, cachedTokens: 200, model: 'gpt-5.4'}, 'codex'),
-    'Codex · gpt-5.4 · 1.5 秒 · 已命中缓存',
-  );
-  assert.equal(
-    formatSuggestionMetricsSummary({latencyMs: 800, deepMode: true, model: 'claude-sonnet-4-6'}, 'claude'),
-    'Claude · claude-sonnet-4-6 · 0.8 秒 · 深度策略',
-  );
 });

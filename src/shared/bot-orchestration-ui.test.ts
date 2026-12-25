@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {afterEach, describe, it} from 'node:test';
+import {describe, it} from 'node:test';
 import type {BotDecisionRecord, BotDiffPreview, BotOrchestrationPlan, BotProfile} from '../bot-types.ts';
 import {
   BOTS_INVALIDATE_EVENT,
@@ -30,7 +30,6 @@ import {
   isDiffPreviewExpired,
   pickQuickActionEligibleBots,
 } from './bot-quick-action-state.ts';
-import {setClientModeFlag} from './presentation-state.ts';
 
 function makePlan(overrides: Partial<BotOrchestrationPlan> = {}): BotOrchestrationPlan {
   return {
@@ -110,10 +109,6 @@ function makeFakeWindow(): BotsWindowLike & {fire(type: string): void} {
     },
   };
 }
-
-afterEach(() => {
-  setClientModeFlag(false);
-});
 
 describe('M3 orchestration decision routing & partial retry state', () => {
   it('routes decisions containing payload.planId strictly to resolveBotPlan and never resolveBotDecision', async () => {
@@ -419,7 +414,7 @@ describe('M3 quick-action diff evaluation & error handling', () => {
   });
 });
 
-describe('M3 pending decisions controller synchronization & presentation isolation', () => {
+describe('M3 pending decisions controller synchronization & openAccess/share isolation', () => {
   it('refreshes on BOTS_INVALIDATE_EVENT and resets on session reset', async () => {
     const win = makeFakeWindow();
     let count = 2;
@@ -455,7 +450,7 @@ describe('M3 pending decisions controller synchronization & presentation isolati
     controller.dispose();
   });
 
-  it('completely hides and fires zero requests in presentation mode, openAccess, or /share/ routes', async () => {
+  it('completely hides and fires zero requests in openAccess or /share/ routes', async () => {
     const win = makeFakeWindow();
     let calls = 0;
     const fetchPending = async () => {
@@ -463,17 +458,14 @@ describe('M3 pending decisions controller synchronization & presentation isolati
       return {count: 3, decisions: []};
     };
 
-    assert.equal(isBotInternalSurfaceAllowed({clientMode: true}), false);
     assert.equal(isBotInternalSurfaceAllowed({openAccess: true}), false);
     assert.equal(isBotInternalSurfaceAllowed({pathname: '/share/abc123'}), false);
-
-    setClientModeFlag(true);
-    assert.equal(isBotInternalSurfaceAllowed({}), false);
+    assert.equal(isBotInternalSurfaceAllowed({openAccess: false, pathname: '/orders'}), true);
 
     const controller = createPendingDecisionsController({
       module: 'orders',
       enabled: true,
-      clientMode: true,
+      openAccess: true,
       getWindow: () => win,
       fetchPending,
     });
@@ -484,14 +476,13 @@ describe('M3 pending decisions controller synchronization & presentation isolati
     assert.equal(calls, 0);
     assert.equal(controller.getSnapshot().count, 0);
 
-    // Switching from allowed to clientMode clears existing state immediately
-    setClientModeFlag(false);
-    controller.updateTarget({module: 'orders', enabled: true, clientMode: false});
+    // Switching from allowed to /share/ clears existing state immediately
+    controller.updateTarget({module: 'orders', enabled: true, openAccess: false, pathname: '/orders'});
     await new Promise(resolve => setTimeout(resolve, 10));
     assert.equal(calls, 1);
     assert.equal(controller.getSnapshot().count, 3);
 
-    controller.updateTarget({module: 'orders', enabled: true, clientMode: true});
+    controller.updateTarget({module: 'orders', enabled: true, openAccess: false, pathname: '/share/abc'});
     assert.equal(controller.getSnapshot().count, 0);
     assert.deepEqual(controller.getSnapshot().decisions, []);
 
@@ -516,7 +507,6 @@ describe('M3 pending decisions controller synchronization & presentation isolati
       module: 'crm' as const,
       objectId: 'cust-strict',
       enabled: true,
-      clientMode: false,
       openAccess: false,
       pathname: '/customers',
       getWindow: () => win,

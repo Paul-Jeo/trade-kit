@@ -13,7 +13,7 @@ import {
   suggestStageForAction,
   type CrmBoardColumnKey,
 } from '../shared/crm-view-model';
-import {guardCrmNotify} from '../shared/presentation-state';
+import {guardCrmNotify} from '../shared/ui-interactions';
 import {Btn, Modal} from '../shared/ui';
 
 type StageTarget = '' | CrmBoardColumnKey | 'paused' | 'lost';

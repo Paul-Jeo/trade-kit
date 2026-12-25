@@ -1,4 +1,4 @@
-import {useEffect, useLayoutEffect, useRef, useState, type FormEvent} from 'react';
+import {useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent} from 'react';
 import {Link, useNavigate} from 'react-router-dom';
 import {
   ArrowLeft,
@@ -29,12 +29,14 @@ import {
   type ChatThread,
 } from '../chat-types';
 import type {Language} from '../domain';
+import {useSession} from '../shared/Accounts';
+import {isBotInternalSurfaceAllowed} from '../shared/bot-orchestration-state';
+import {BotQuickActionModal} from '../shared/BotQuickActionModal';
 import {useGlobalBot} from '../shared/GlobalBotContext';
 import {buildExpandToBotsUrl} from '../shared/global-bot-state';
 import {ModulePendingBadge} from '../shared/ModulePendingBadge';
-import {usePresentationMode} from '../shared/presentation-mode';
+import {useStore} from '../shared/store-context';
 import {Btn} from '../shared/ui';
-import {clearSavedAiDrafts} from './ChatAiReviewModal';
 import {ChatBotTab} from './ChatBotTab';
 import {ChatCrmSection} from './ChatCrmSection';
 import {ChatFilingStatusBar} from './ChatFilingStatusBar';
@@ -73,7 +75,6 @@ import {
   orderStagePresentation,
   orderTargetPath,
   resolveLinkedCustomerForThread,
-  resolveVisibleSuggestion,
   shouldApplyContactCopyOutcome,
   shouldApplySuggestionActionOutcome,
   type ContactCopyToken,
@@ -140,7 +141,6 @@ export function ChatRightPanel({
   usePrimaryGenerateBtn = false,
   quickCustomerDraft,
   suggestionDraft,
-  targetLang,
   showTranslations,
   chatPrefs,
   lastTranslateMs = null,
@@ -168,8 +168,8 @@ export function ChatRightPanel({
   onQuickCustomerChange,
   onSubmitQuickCustomer,
   onIntentChange,
-  onTargetLangChange,
-  onSelectSuggestion,
+  onRestoreSuggestionSnapshot,
+  onDismissSuggestionSnapshot,
   onGenerateSuggestions,
   onCancelGenerate,
   onAdoptSuggestion,
@@ -190,7 +190,6 @@ export function ChatRightPanel({
   usePrimaryGenerateBtn?: boolean;
   quickCustomerDraft: QuickCustomerDraftState;
   suggestionDraft: SuggestionDraftState;
-  targetLang: ChatForeignLanguage;
   showTranslations: boolean;
   chatPrefs: ChatWorkbenchPrefs;
   lastTranslateMs?: number | null;
@@ -236,11 +235,11 @@ export function ChatRightPanel({
   onQuickCustomerChange: (threadId: string, patch: QuickCustomerFieldPatch, defaultPhone: string) => void;
   onSubmitQuickCustomer: (threadId: string) => void;
   onIntentChange: (threadId: string, intent: string) => void;
-  onTargetLangChange: (threadId: string, lang: ChatForeignLanguage) => void;
-  onSelectSuggestion: (threadId: string, suggestionId: string) => void;
+  onRestoreSuggestionSnapshot: (threadId: string) => void;
+  onDismissSuggestionSnapshot: (threadId: string) => void;
   onGenerateSuggestions: (
     threadId: string,
-    targetLang: ChatForeignLanguage,
+    targetLang?: ChatForeignLanguage,
     options?: SuggestionGenerateOptions,
   ) => void;
   onCancelGenerate: (threadId: string) => void;
@@ -253,10 +252,12 @@ export function ChatRightPanel({
   onNotify: (toast: {text: string; kind?: 'info' | 'success' | 'error'}) => void;
 }) {
   const platformLabel = CHAT_PLATFORMS[platform];
-  const {clientMode} = usePresentationMode();
   const navigate = useNavigate();
   const globalBot = useGlobalBot();
+  const {data} = useStore();
+  const {openAccess} = useSession();
   const [activeTab, setActiveTab] = useState<InspectorTab>('contact');
+  const [quickActionOpen, setQuickActionOpen] = useState(false);
   const [openAccordions, setOpenAccordions] = useState<Record<AccordionKey, boolean>>({
     orders: false,
     settings: false,
@@ -296,14 +297,13 @@ export function ChatRightPanel({
     ? []
     : effectiveContext?.candidates ?? thread?.customerCandidates ?? [];
   const recentSuggestions = effectiveContext?.recentSuggestions ?? [];
-  const visibleSuggestion = resolveVisibleSuggestion(
-    recentSuggestions,
-    suggestionDraft.selectedSuggestionId,
+  const displayedSuggestionIds = useMemo(
+    () => new Set(recentSuggestions.map(item => item.id)),
+    [recentSuggestions],
   );
-  const visibleSuggestionId = visibleSuggestion?.id ?? null;
 
-  const latestRef = useRef({threadId, suggestionId: visibleSuggestionId});
-  latestRef.current = {threadId, suggestionId: visibleSuggestionId};
+  const latestRef = useRef({threadId, displayedSuggestionIds});
+  latestRef.current = {threadId, displayedSuggestionIds};
 
   const desktopFillFn = canFillDesktopComposer ? getDesktopFillComposer() : null;
   const canShowFillAction = Boolean(canFillDesktopComposer && (onFillDesktopComposer || desktopFillFn));
@@ -374,7 +374,7 @@ export function ChatRightPanel({
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
-  }, [threadId, visibleSuggestionId, liveActiveKey]);
+  }, [threadId, liveActiveKey]);
 
   useEffect(() => {
     fillTaskIdRef.current += 1;
@@ -395,14 +395,10 @@ export function ChatRightPanel({
     setNoteExpanded(false);
   }, [threadId, linkedCustomerId]);
 
-  useEffect(() => {
-    if (clientMode) clearSavedAiDrafts();
-  }, [clientMode]);
-
   useLayoutEffect(() => {
     const el = noteRef.current;
-    if (!linkedNote || clientMode || !el || activeTab !== 'contact' || !openAccordions.settings) {
-      if (!linkedNote || clientMode) setNoteOverflows(false);
+    if (!linkedNote || !el || activeTab !== 'contact' || !openAccordions.settings) {
+      if (!linkedNote) setNoteOverflows(false);
       return;
     }
     const measure = () => {
@@ -415,7 +411,7 @@ export function ChatRightPanel({
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [threadId, linkedCustomerId, linkedNote, clientMode, noteExpanded, activeTab, openAccordions.settings]);
+  }, [threadId, linkedCustomerId, linkedNote, noteExpanded, activeTab, openAccordions.settings]);
 
   function toggleAccordion(key: AccordionKey) {
     setOpenAccordions(prev => ({...prev, [key]: !prev[key]}));
@@ -426,7 +422,7 @@ export function ChatRightPanel({
       shouldApplySuggestionActionOutcome(token, {
         mounted: mountedRef.current,
         threadId: latestRef.current.threadId,
-        suggestionId: latestRef.current.suggestionId,
+        displayedSuggestionIds: latestRef.current.displayedSuggestionIds,
         latestOpSeq: opSeqRef.current,
       });
   }
@@ -722,10 +718,10 @@ export function ChatRightPanel({
       ? `${linkedCustomer.recentOrders.length} 笔`
       : '暂无'
     : '暂无';
-  const settingsSummary = linkedNote && !clientMode
+  const settingsSummary = linkedNote
     ? `${translateShortSummary} · 有备注`
     : translateShortSummary;
-  const settingsSummaryTitle = linkedNote && !clientMode
+  const settingsSummaryTitle = linkedNote
     ? `${translateSummary} · 有备注`
     : translateSummary;
 
@@ -918,9 +914,9 @@ export function ChatRightPanel({
               </div>
             )}
 
-            {((linkedNote && !clientMode) || effectiveAccountDisplay || thread?.memberName || thread?.detectedLang) && (
+            {(linkedNote || effectiveAccountDisplay || thread?.memberName || thread?.detectedLang) && (
               <div className="chat-rp-session-divider">
-                {linkedNote && !clientMode && (
+                {linkedNote && (
                   <div className="chat-rp-note">
                     <span className="chat-rp-note-label">内部备注</span>
                     <p
@@ -1083,40 +1079,12 @@ export function ChatRightPanel({
       thread.peerPhone.trim() ||
       (isMetaKey(thread.peerJid) || isZaloKey(thread.peerJid) ? '' : stripJid(thread.peerJid));
 
+    const canQuickBind = Boolean(
+      thread && !thread.isGroup && globalBot.enabled && isBotInternalSurfaceAllowed({openAccess}),
+    );
+
     if (thread.customerId) {
       const linkedName = linkedCustomer?.name || thread.customer?.name || profileName;
-      if (clientMode) {
-        return (
-          <>
-            <section className="chat-rp-profile" aria-label="客户信息">
-              <div className="chat-rp-profile-top">
-                <span
-                  className={`chat-avatar is-lg is-tone-${avatarToneIndex(linkedName)}`}
-                  aria-hidden
-                >
-                  {avatarInitials(linkedName)}
-                </span>
-                <div className="chat-rp-profile-heading">
-                  <div className="chat-rp-profile-name-row">
-                    <strong className="chat-rp-customer-name" title={linkedName}>
-                      {linkedName}
-                    </strong>
-                  </div>
-                  {localTime && (
-                    <div className="chat-tz-pill" title={`当地时区：${localTime.timeZone}`}>
-                      {localTime.isDaytime ? <Sun size={13} aria-hidden/> : <Moon size={13} aria-hidden/>}
-                      <span>{localTime.fullLabel}</span>
-                    </div>
-                  )}
-                </div>
-              </div>
-              <p className="chat-rp-empty-line">对外展示模式已开启，客户管理与内部信息已隐藏。</p>
-            </section>
-            {renderContactAccordions()}
-          </>
-        );
-      }
-
       return (
         <>
           <ChatCrmSection
@@ -1138,6 +1106,7 @@ export function ChatRightPanel({
             onRetryContext={onRetryContext}
             onCopyField={(fieldKey, text, label) => void handleCopyField(fieldKey, text, label)}
             onOpenLinkModal={onOpenLinkModal}
+            onOpenQuickBind={canQuickBind ? () => setQuickActionOpen(true) : undefined}
             onUnlinkCustomer={onUnlinkCustomer}
             onNotify={onNotify}
           />
@@ -1148,7 +1117,6 @@ export function ChatRightPanel({
 
     const unlinkedFilingViewModel = deriveChatFilingViewModel({
       thread,
-      clientMode,
       runtime: filingRuntime,
       candidates,
     });
@@ -1160,19 +1128,17 @@ export function ChatRightPanel({
     return (
       <>
         <section className="chat-rp-profile" aria-label="客户信息">
-          {!clientMode && (
-            <ChatFilingStatusBar
-              viewModel={unlinkedFilingViewModel}
-              disabled={linkingCustomer || quickCustomerDraft.submitting}
-              onOneClickFile={() =>
-                onOneClickFileThread
-                  ? onOneClickFileThread(thread.id)
-                  : onOpenQuickCustomer(thread.id, thread.peerPhone)
-              }
-              onLinkExisting={() => onOpenLinkModal(thread)}
-              onResolveConflict={() => onOpenLinkModal(thread)}
-            />
-          )}
+          <ChatFilingStatusBar
+            viewModel={unlinkedFilingViewModel}
+            disabled={linkingCustomer || quickCustomerDraft.submitting}
+            onOneClickFile={() =>
+              onOneClickFileThread
+                ? onOneClickFileThread(thread.id)
+                : onOpenQuickCustomer(thread.id, thread.peerPhone)
+            }
+            onLinkExisting={() => onOpenLinkModal(thread)}
+            onResolveConflict={() => onOpenLinkModal(thread)}
+          />
 
           {contextError && (
             <div className="chat-rp-alert" role="alert">
@@ -1195,6 +1161,15 @@ export function ChatRightPanel({
                 <strong className="chat-rp-customer-name" title={profileName}>
                   {profileName}
                 </strong>
+                {canQuickBind && (
+                  <button
+                    type="button"
+                    className="chat-rp-mini-btn chat-rp-quickbind-btn"
+                    onClick={() => setQuickActionOpen(true)}
+                  >
+                    快捷改绑
+                  </button>
+                )}
               </div>
               {profileSubtitle && <span className="chat-rp-profile-sub">{profileSubtitle}</span>}
               {localTime && (
@@ -1235,51 +1210,45 @@ export function ChatRightPanel({
             </div>
           )}
 
-          {!clientMode && (
-            <div className="chat-rp-quick-actions is-three" role="group" aria-label="快捷操作">
-              <button
-                type="button"
-                className={`chat-rp-action-tile${quickCustomerDraft.open ? ' is-active' : ''}`}
-                disabled={linkingCustomer || unlinkedFilingViewModel.state === 'processing'}
-                onClick={() =>
-                  quickCustomerDraft.open
-                    ? onCloseQuickCustomer(thread.id)
-                    : onOpenQuickCustomer(thread.id, thread.peerPhone)
-                }
-              >
-                <UserPlus size={15} aria-hidden/>
-                <span>手动建档</span>
-              </button>
-              <button
-                type="button"
-                className="chat-rp-action-tile"
-                disabled={linkingCustomer || unlinkedFilingViewModel.state === 'processing'}
-                onClick={() => onOpenLinkModal(thread)}
-              >
-                <LinkSimple size={15} aria-hidden/>
-                <span>关联客户</span>
-              </button>
-              <button
-                type="button"
-                className="chat-rp-action-tile"
-                disabled={!displayPhone}
-                onClick={() => void handleCopyField('phone', displayPhone, '号码')}
-              >
-                {copiedFieldKey === 'phone' ? (
-                  <Check size={15} aria-hidden/>
-                ) : (
-                  <Copy size={15} aria-hidden/>
-                )}
-                <span>复制号码</span>
-              </button>
-            </div>
-          )}
+          <div className="chat-rp-quick-actions is-three" role="group" aria-label="快捷操作">
+            <button
+              type="button"
+              className={`chat-rp-action-tile${quickCustomerDraft.open ? ' is-active' : ''}`}
+              disabled={linkingCustomer || unlinkedFilingViewModel.state === 'processing'}
+              onClick={() =>
+                quickCustomerDraft.open
+                  ? onCloseQuickCustomer(thread.id)
+                  : onOpenQuickCustomer(thread.id, thread.peerPhone)
+              }
+            >
+              <UserPlus size={15} aria-hidden/>
+              <span>手动建档</span>
+            </button>
+            <button
+              type="button"
+              className="chat-rp-action-tile"
+              disabled={linkingCustomer || unlinkedFilingViewModel.state === 'processing'}
+              onClick={() => onOpenLinkModal(thread)}
+            >
+              <LinkSimple size={15} aria-hidden/>
+              <span>关联客户</span>
+            </button>
+            <button
+              type="button"
+              className="chat-rp-action-tile"
+              disabled={!displayPhone}
+              onClick={() => void handleCopyField('phone', displayPhone, '号码')}
+            >
+              {copiedFieldKey === 'phone' ? (
+                <Check size={15} aria-hidden/>
+              ) : (
+                <Copy size={15} aria-hidden/>
+              )}
+              <span>复制号码</span>
+            </button>
+          </div>
 
-          {clientMode && (
-            <p className="chat-rp-empty-line">对外展示模式已开启，客户建档与内部信息已隐藏。</p>
-          )}
-
-          {!clientMode && !isThreadLinked && effectiveCandidates.length > 0 && (
+          {!isThreadLinked && effectiveCandidates.length > 0 && (
             <div className="chat-rp-candidates">
               <div className="chat-rp-subhead">
                 <span>{effectiveCandidates.length > 1 ? '存在身份冲突' : '号码匹配'}</span>
@@ -1308,7 +1277,7 @@ export function ChatRightPanel({
             </div>
           )}
 
-          {!clientMode && !isThreadLinked && quickCustomerDraft.open && (
+          {!isThreadLinked && quickCustomerDraft.open && (
             <form
               className="chat-rp-quick-form"
               onSubmit={handleQuickCreateFormSubmit}
@@ -1483,7 +1452,6 @@ export function ChatRightPanel({
   const botFilingViewModel = thread
     ? deriveChatFilingViewModel({
         thread,
-        clientMode,
         runtime: filingRuntime,
         candidates,
       })
@@ -1539,7 +1507,7 @@ export function ChatRightPanel({
           </button>
         </div>
 
-        {globalBot.enabled && !clientMode && (
+        {globalBot.enabled && (
           <>
             <ModulePendingBadge
               module="chat"
@@ -1582,9 +1550,7 @@ export function ChatRightPanel({
           onLinkExisting={thread ? () => onOpenLinkModal(thread) : undefined}
           onResolveConflict={thread ? () => onOpenLinkModal(thread) : undefined}
           recentSuggestions={recentSuggestions}
-          visibleSuggestion={visibleSuggestion}
           suggestionDraft={suggestionDraft}
-          targetLang={targetLang}
           contextLoading={contextLoading}
           hasEffectiveContext={Boolean(effectiveContext)}
           refreshingBinding={refreshingBinding}
@@ -1612,11 +1578,29 @@ export function ChatRightPanel({
           onCopyOption={(r, i, t, li) => void handleCopyOption(r, i, t, li)}
           onFillOption={(r, i, t, li) => void handleFillOption(r, i, t, li)}
           onIntentChange={onIntentChange}
-          onTargetLangChange={onTargetLangChange}
-          onSelectSuggestion={onSelectSuggestion}
+          onRestoreSuggestionSnapshot={onRestoreSuggestionSnapshot}
+          onDismissSuggestionSnapshot={onDismissSuggestionSnapshot}
           onGenerateSuggestions={onGenerateSuggestions}
           onCancelGenerate={onCancelGenerate}
           onRetryBindingRefresh={onRetryBindingRefresh}
+        />
+      )}
+
+      {quickActionOpen && thread && !thread.isGroup && (
+        <BotQuickActionModal
+          targetModule="chat"
+          objectId={thread.id}
+          objectLabel={threadDisplayTitle(thread)}
+          currentValues={{customerId: thread.customer?.name ?? ''}}
+          customerOptions={(data.customers ?? [])
+            .filter(c => !c.disabled)
+            .map(c => ({id: c.id, name: c.name}))}
+          onClose={() => setQuickActionOpen(false)}
+          onApplied={() => {
+            onNotify({text: '已通过快捷动作绑定客户', kind: 'success'});
+            onRetryContext();
+            onRetryBindingRefresh?.();
+          }}
         />
       )}
     </aside>

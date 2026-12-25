@@ -34,7 +34,6 @@ import {isBotInternalSurfaceAllowed} from '../shared/bot-orchestration-state';
 import {BotQuickActionModal} from '../shared/BotQuickActionModal';
 import {useCompany} from '../shared/current-company';
 import {ModulePendingBadge} from '../shared/ModulePendingBadge';
-import {usePresentationMode} from '../shared/presentation-mode';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {useStore} from '../shared/store-context';
 import {useUnsavedChanges} from '../shared/UnsavedChanges';
@@ -179,9 +178,8 @@ async function downloadExportBundle(bundle: KbExportBundle, companyName: string)
 export function KnowledgeBasePage() {
   const {company} = useCompany();
   const {notify} = useStore();
-  const {clientMode} = usePresentationMode();
   const {openAccess, user} = useSession();
-  const canBotQuickAction = user.role === 'admin' && isBotInternalSurfaceAllowed({clientMode, openAccess});
+  const canBotQuickAction = user.role === 'admin' && isBotInternalSurfaceAllowed({openAccess});
   const [quickActionEntry, setQuickActionEntry] = useState<KbEntry | null>(null);
 
   const [workspace, setWorkspace] = useState<KbWorkspaceResponse | null>(null);
@@ -620,7 +618,7 @@ export function KnowledgeBasePage() {
         <div className="kb-heading-left">
           <h1>
             知识库
-            <HelpTip text="按当前公司独立维护业务红线、产品报价、市场问答与外发素材；对外展示模式会自动隐藏。" />
+            <HelpTip text="按当前公司独立维护业务红线、产品报价、市场问答与外发素材。" />
           </h1>
           <span className="kb-company-tag" title={`当前公司：${company.name}`}>
             {company.name}

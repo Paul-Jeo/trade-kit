@@ -56,10 +56,8 @@ export const librarySubnavItems: readonly SubnavLinkItem[] = [
   {to: '/knowledge', label: '知识库'},
 ];
 
-export function visibleLibrarySubnavItems(clientMode: boolean): SubnavLinkItem[] {
-  return clientMode
-    ? librarySubnavItems.filter(item => item.to !== '/knowledge')
-    : [...librarySubnavItems];
+export function visibleLibrarySubnavItems(): SubnavLinkItem[] {
+  return [...librarySubnavItems];
 }
 
 function normalizePath(pathname: string): string {
@@ -92,23 +90,21 @@ export function activePrimarySection(pathname: string): PrimarySection {
 export function primaryNavItems({
   phase2Enabled,
   phase3Enabled,
-  clientMode,
   openAccess = false,
   hasSettings = true,
 }: {
   phase2Enabled: boolean;
   phase3Enabled: boolean;
-  clientMode: boolean;
   openAccess?: boolean;
   hasSettings?: boolean;
 }): PrimaryNavItem[] {
   return [
     {id: 'overview', to: '/', label: '概览'},
-    ...(!clientMode ? [{id: 'chat' as const, to: '/chat', label: '聊天'}] : []),
-    ...(!openAccess && !clientMode ? [{id: 'prospecting' as const, to: '/prospecting', label: '主动获客'}] : []),
-    ...(phase3Enabled && !clientMode ? [{id: 'customers' as const, to: '/customers', label: '客户'}] : []),
+    {id: 'chat', to: '/chat', label: '聊天'},
+    ...(!openAccess ? [{id: 'prospecting' as const, to: '/prospecting', label: '主动获客'}] : []),
+    ...(phase3Enabled ? [{id: 'customers' as const, to: '/customers', label: '客户'}] : []),
     {id: 'orders', to: '/records', label: '订单'},
-    ...(!openAccess && !clientMode ? [{id: 'bots' as const, to: '/bots', label: 'Bots'}] : []),
+    ...(!openAccess ? [{id: 'bots' as const, to: '/bots', label: 'Bots'}] : []),
     ...(phase2Enabled ? [{id: 'library' as const, to: '/library', label: '资料'}] : []),
     ...(hasSettings ? [{id: 'settings' as const, to: '/settings', label: '设置'}] : []),
   ];
@@ -148,15 +144,13 @@ export function chatPlatformPath(platform: ChatPlatform): string {
 export function settingsSections({
   isAdmin,
   openAccess,
-  clientMode = false,
   standalone = false,
 }: {
   isAdmin: boolean;
   openAccess: boolean;
-  clientMode?: boolean;
   standalone?: boolean;
 }): SettingsSectionItem[] {
-  const aiSections: SettingsSectionItem[] = openAccess || clientMode
+  const aiSections: SettingsSectionItem[] = openAccess
     ? []
     : [
         {id: 'ai-accounts', label: 'AI 提供商账号'},
@@ -174,7 +168,7 @@ export function settingsSections({
 
 export function resolveSettingsSection(
   raw: string | null | undefined,
-  options: {isAdmin: boolean; openAccess: boolean; clientMode?: boolean; standalone?: boolean},
+  options: {isAdmin: boolean; openAccess: boolean; standalone?: boolean},
 ): SettingsSectionId | null {
   const allowed = settingsSections(options);
   if (!allowed.length) return null;

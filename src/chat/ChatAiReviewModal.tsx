@@ -23,7 +23,7 @@ import {
   opportunityBadge,
   type CrmProfileRow,
 } from '../shared/crm-view-model';
-import {guardCrmNotify} from '../shared/presentation-state';
+import {guardCrmNotify} from '../shared/ui-interactions';
 import {Btn, Modal} from '../shared/ui';
 
 type SuggestionDecision = 'accepted' | 'pending' | 'rejected';

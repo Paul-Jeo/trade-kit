@@ -7,7 +7,6 @@ import {
   CRM_ACTIVE_TIER_TONES, CRM_BATCH_LIMIT, CRM_EVENT_KIND_LABELS, customerSignalBadge,
   formatCrmTime, opportunityBadge, type CrmProfileRow,
 } from '../shared/crm-view-model';
-import {usePresentationMode} from '../shared/presentation-mode';
 import {Btn, Empty} from '../shared/ui';
 import type {CustomerActions} from './useCustomerActions';
 import type {CustomerDraft} from './useCustomerDraft';
@@ -202,7 +201,6 @@ export function CustomerLogs({
   openDrawer: (id: string) => void;
   openLogComposer: (id: string) => void;
 }) {
-  const {clientMode} = usePresentationMode();
   const crm = useCrmStore();
   const [kindFilter, setKindFilter] = useState<LogKindFilter>('all');
   const [events, setEvents] = useState<CrmEvent[]>([]);
@@ -243,7 +241,6 @@ export function CustomerLogs({
   }, [crm]);
 
   const loadEvents = useCallback(async (cursor?: string) => {
-    if (clientMode) return;
     const isMore = Boolean(cursor);
     const seq = isMore ? reqSeqRef.current : ++reqSeqRef.current;
 
@@ -290,26 +287,15 @@ export function CustomerLogs({
         else setLoading(false);
       }
     }
-  }, [clientMode, kindFilter, fetchOnePage]);
+  }, [kindFilter, fetchOnePage]);
 
   useEffect(() => {
-    if (clientMode) {
-      reqSeqRef.current += 1;
-      activeAbortRef.current?.abort();
-      activeAbortRef.current = null;
-      setEvents([]);
-      setNextCursor(null);
-      setError('');
-      setLoading(false);
-      setLoadingMore(false);
-      return;
-    }
     void loadEvents();
     return () => {
       reqSeqRef.current += 1;
       activeAbortRef.current?.abort();
     };
-  }, [clientMode, kindFilter, crm.eventsRevision, loadEvents]);
+  }, [kindFilter, crm.eventsRevision, loadEvents]);
 
   const displayedEvents = useMemo(() => {
     if (!hasActiveCustomerFilter) return events;
@@ -410,7 +396,7 @@ export function CustomerLogs({
                       </td>
                       <td>
                         <strong>{ev.summary}</strong>
-                        {!clientMode && ev.detail && <div className="crm-log-detail">{ev.detail}</div>}
+                        {ev.detail && <div className="crm-log-detail">{ev.detail}</div>}
                       </td>
                       <td><span className="crm-owner-text">{ev.actor || '—'}</span></td>
                     </tr>
