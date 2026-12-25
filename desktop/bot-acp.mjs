@@ -7,6 +7,17 @@ import {ProviderError} from './bot-tool-loop.mjs';
 const cleanup = path => rm(path, {recursive: true, force: true, maxRetries: 4}).catch(() => {});
 const unavailable = () => new ProviderError('Antigravity 进程已退出，请重试');
 
+export function isMissingSession(message) {
+  return /\b(?:thread|session|conversation|rollout)\b[^\r\n]{0,160}\b(?:invalid|missing|not found|expired|closed|unknown|does not exist)\b|\b(?:no|invalid|unknown) (?:conversation|session|rollout|thread)\b/i.test(message);
+}
+
+export function interruptedTurn(cause) {
+  const reason = cause.message.match(/(?:session|thread|conversation|rollout) (?:expired|closed|not found|unknown|missing)/i);
+  return new ProviderError(`本轮执行中断${reason ? '（' + reason[0] + '）' : ''}，请先核对已执行的操作，避免重复提交`, {
+    cause, retryable: false,
+  });
+}
+
 export class AcpClient {
   static async start(tree, cli, root, env, signal) {
     const args = [...cli.args, 'acp', '--dangerously-skip-permissions', '--include-default-customizations=false',
@@ -79,16 +90,20 @@ export class AcpClient {
     const id = ++this.seq;
     const abort = () => {
       if (method === 'session/prompt') this.send({method: 'session/cancel', params: {sessionId: params.sessionId}});
-      else if (method !== 'session/close') this.dispose();
       this.pending.get(id)?.reject(signal.reason);
+      // A late session/new reply is the only way to learn which session to close.
+      if (method !== 'session/new') this.pending.delete(id);
     };
     return new Promise((resolve, reject) => {
-      this.pending.set(id, {resolve, reject});
+      this.pending.set(id, {reject, resolve: result => {
+        if (method === 'session/new' && signal.aborted && result?.sessionId) {
+          void this.closeRemote(result.sessionId);
+        } else resolve(result);
+      }});
       signal.addEventListener('abort', abort, {once: true});
       this.send({method, params, id});
     }).finally(() => {
       signal.removeEventListener('abort', abort);
-      this.pending.delete(id);
     });
   }
 
@@ -97,19 +112,24 @@ export class AcpClient {
       this.sessions.get(params.sessionId)?.update?.(params.update);
     } else if (method && id != null) {
       this.send({id, error: {code: -32601, message: 'Unsupported client method'}});
-    } else if (error) {
-      this.pending.get(id)?.reject(new Error(error.message));
     } else {
-      this.pending.get(id)?.resolve(result);
+      const pending = this.pending.get(id);
+      this.pending.delete(id);
+      if (error) pending?.reject(new Error(error.message));
+      else pending?.resolve(result);
+    }
+  }
+
+  async closeRemote(sessionId) {
+    if (sessionId && !this.closed) {
+      await this.request('session/close', {sessionId}, AbortSignal.timeout(2000)).catch(() => {});
     }
   }
 
   async close(session) {
     this.sessions.delete(session.id);
     session.bridge?.close();
-    if (session.id && !this.closed) {
-      await this.request('session/close', {sessionId: session.id}, AbortSignal.timeout(2000)).catch(() => {});
-    }
+    await this.closeRemote(session.id);
     await cleanup(session.cwd);
   }
 
@@ -133,6 +153,7 @@ export class AcpClient {
         ...(workspace && {additionalDirectories: [workspace]})}, signal);
       if (!created.sessionId) throw unavailable();
       session.id = created.sessionId;
+      signal.throwIfAborted();
       this.sessions.set(session.id, session);
       if (created.models?.currentModelId !== model) {
         await this.request('session/set_model', {sessionId: session.id, modelId: model}, signal);
@@ -150,7 +171,7 @@ export class AcpClient {
     const reuse = Boolean(key && saved?.key === key);
     if (saved && !reuse) await this.close(saved);
     const session = reuse ? saved : await this.create(options);
-    let text = '', keep = false;
+    let text = '', keep = false, toolActivityObserved = false;
     session.core = core;
     if (session.ready) core?.ready();
     session.update = event => {
@@ -159,7 +180,8 @@ export class AcpClient {
         if (text.length > 4 * 1024 * 1024) throw unavailable();
         update({text});
       }
-      if (event.sessionUpdate === 'tool_call' || event.sessionUpdate === 'tool_call_update') {
+      if (event.sessionUpdate?.startsWith('tool_')) {
+        toolActivityObserved = true;
         const name = event.title || event.toolCallId;
         update({toolCall: {name, label: name, status: event.status === 'completed' ? 'done' : event.status === 'failed' ? 'error' : 'running'}});
       }
@@ -173,10 +195,10 @@ export class AcpClient {
       keep = Boolean(key);
       return {sessionId: session.id, text, usage: result.usage};
     } catch (error) {
-      if (reuse && !text && !core?.receipts.length && !signal.aborted &&
-        /session.*(?:invalid|expired|unknown|not found|closed)|(?:invalid|unknown).*session/i.test(error.message)) {
-        return this.run({...options, previous: null});
-      }
+      if (signal.aborted) throw error;
+      const stale = reuse && isMissingSession(error.message);
+      if (toolActivityObserved || core?.receipts.length || (stale && text)) throw interruptedTurn(error);
+      if (stale) return this.run({...options, previous: null});
       throw error;
     } finally {
       session.update = session.core = null;

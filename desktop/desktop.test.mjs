@@ -4043,7 +4043,7 @@ test('bot Windows job closes when the desktop parent dies', {skip: process.platf
   }
 });
 
-function fakeBot(root, mode = 'ok', extra = {}) {
+function fakeBot(root, mode = 'ok', extra = {}, sandbox) {
   const script = join(root, '模拟 CLI.cjs');
   writeFileSync(script, String.raw`
     const fs = require('node:fs');
@@ -4066,10 +4066,13 @@ function fakeBot(root, mode = 'ok', extra = {}) {
     assert.equal(command, 'exec');
     assert.equal(args.at(-1), '-');
     assert.ok(!args.includes('--ignore-user-config'));
-    for (const arg of ['--ephemeral', '--skip-git-repo-check', '--json',
-      '--dangerously-bypass-approvals-and-sandbox', 'model_reasoning_effort="high"']) assert.ok(args.includes(arg));
+    for (const arg of ['--ephemeral', '--skip-git-repo-check', '--json', 'model_reasoning_effort="high"']) assert.ok(args.includes(arg));
+    const sandbox = ${JSON.stringify(sandbox)};
+    assert.equal(args.includes('--dangerously-bypass-approvals-and-sandbox'), !sandbox);
+    assert.equal(args.includes('--sandbox'), Boolean(sandbox));
+    if (sandbox) assert.equal(args[args.indexOf('--sandbox') + 1], sandbox);
     assert.equal(args[args.indexOf('-C') + 1], process.cwd());
-    assert.ok(!args.includes('--sandbox') && !args.includes('features.shell_tool=false'));
+    assert.ok(!args.includes('features.shell_tool=false'));
     assert.ok(!args.includes('--trust') && !args.includes('resume'));
     const schema = JSON.parse(fs.readFileSync(args[args.indexOf('--output-schema') + 1], 'utf8'));
     assert.equal(schema.additionalProperties, false);
@@ -4360,6 +4363,20 @@ test('bot recovers from corrupt or undecryptable device.json via status and revo
   assert.equal(runnerTampered.getStatus().cliState, 'error');
   assert.equal(runnerTampered.getStatus().deviceBound, true);
   assert.equal(runnerTampered.revokeDevice().deviceBound, false);
+});
+
+test('Codex prefill and CRM child arguments respect explicit sandbox modes', async t => {
+  const payload = {companyCurrency: 'USD', products: [], tags: [], untrusted: [{messageId: 'mid', text: 'Widget importer'}]};
+  for (const mode of ['prefill', 'crm']) {
+    for (const [permissionMode, sandbox] of [[undefined], ['full-access'], ['plan', 'read-only'],
+      ['default', 'read-only'], ['accept-edits', 'workspace-write']]) {
+      const runner = fakeBot(temp(t), mode, {}, sandbox);
+      const task = {payload, effort: 'high', signal: AbortSignal.timeout(20000), profile: {agent: 'codex', permissionMode}};
+      if (mode === 'prefill') await runner.runOrderPrefill(task);
+      else await runner.runCrmExtraction(task);
+      runner.dispose();
+    }
+  }
 });
 
 test('CRM uses the displayed system login for both Codex login status and exec, and preserves safe failures', async t => {

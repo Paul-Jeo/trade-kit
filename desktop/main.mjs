@@ -502,7 +502,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     ctx.translationScopes.clear();
   };
   const powerBlocks = new Set();
-  if (existsSync(join(root, 'bot-runs'))) {
+  if (existsSync(join(root, 'bot-runs')) || existsSync(join(root, 'bots'))) {
     try { await cleanBotRuns(root); }
     catch { powerBlocks.add('cleanup'); }
   }

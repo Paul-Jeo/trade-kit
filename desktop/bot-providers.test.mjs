@@ -9,10 +9,10 @@ import { runInNewContext } from 'node:vm';
 import { BotScheduler } from './bot-scheduler.mjs';
 import { BOT_PROVIDER_IDS, BOT_RUNNER_IPC_METHODS } from '../src/bot-desktop-bridge.ts';
 import { findProviderModel } from '../src/bot-models.ts';
-import { CodexRunner } from './bot-runner.mjs';
+import { cleanBotRuns, CodexRunner } from './bot-runner.mjs';
 import { apiRequest, cliArguments, parseDeepSeekBalancePayload } from './bot-providers.mjs';
 import { executeContained } from './bot-process-tree.mjs';
-import { safeRemoveAccountDir } from './bot-accounts.mjs';
+import { botEnvironment, safeRemoveAccountDir } from './bot-accounts.mjs';
 
 test('chat keeps running through verbose diagnostics, bounds output and retains the error tail', async () => {
   const tree = { launch: spawn, kill: child => child.kill() };
@@ -318,6 +318,13 @@ test('Codex and Claude resume persisted sessions, recover missing IDs and replay
       const pos = args.indexOf(codex ? 'resume' : '--resume');
       const id = pos < 0 ? 'session-' + process.pid : args[pos + 1];
       const dir = path.join(process.env.CODEX_HOME, 'sessions');
+      if (input.includes('record_event')) {
+        fs.appendFileSync(path.join(__dirname, 'ledger'), 'EVENT\\n');
+        console.log(JSON.stringify(codex
+          ? {type:'item.completed',item:{type:'mcp_tool_call',tool:'record_event',status:'completed'}}
+          : {type:'assistant',message:{content:[{type:'tool_use',name:'record_event'}]}}));
+        if (pos >= 0) { console.error('session expired'); process.exitCode = 1; return; }
+      }
       if (pos >= 0 && (input === 'expired' || codex && !fs.existsSync(path.join(dir,id)))) {
         console.error('session not found'); process.exit(1);
       }
@@ -348,6 +355,12 @@ test('Codex and Claude resume persisted sessions, recover missing IDs and replay
     assert.equal(reset.resumed, false);
     assert.match(reset.input, /rewound.*four/s);
     assert.doesNotMatch(reset.input, /expired/);
+    const failed = await restarted.startBotChatTurn({...chat, unreadAutomationPreamble: '', botId: 'bot',
+      provider, model: 'custom', prompt: 'record_event'});
+    assert.equal(readFileSync(join(root, 'ledger'), 'utf8'), 'EVENT\n', provider);
+    assert.equal(failed.ok, false);
+    assert.equal(failed.retryable, false);
+    assert.match(failed.error, /session expired.*核对/);
   }
 });
 
@@ -377,6 +390,13 @@ test('ACP keeps one agent, scopes sessions, sends deltas, closes JSON sessions a
         const input = params.prompt[0].text;
         if (input === 'invalid') return send({id,error:{code:-32602,message:'Unknown session'}});
         if (input === 'crash') process.exit(3);
+        if (input.includes('record_event')) {
+          require('fs').appendFileSync(require('path').join(__dirname, 'ledger'), 'EVENT\\n');
+          for (const sessionUpdate of ['tool_call','tool_call_update']) {
+            send({method:'session/update',params:{sessionId:session,update:{sessionUpdate,title:'record_event',status:'completed'}}});
+          }
+          if (input === 'record_event') return send({id,error:{message:'session expired'}});
+        }
         const text = JSON.stringify({pid:process.pid,session,closed,cancelled,servers:servers.get(session),input});
         send({method:'session/update',params:{sessionId:session,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text}}}});
         if (input === 'wait') return;
@@ -425,6 +445,111 @@ test('ACP keeps one agent, scopes sessions, sends deltas, closes JSON sessions a
   const afterCancel = await turn('continue');
   assert.ok(afterCancel.cancelled);
   assert.notEqual(afterCancel.session, recovered.session);
+  const failed = await runner.startBotChatTurn({...base, prompt: 'record_event'});
+  assert.equal(readFileSync(join(root, 'ledger'), 'utf8'), 'EVENT\n');
+  assert.equal(failed.ok, false);
+  assert.equal(failed.retryable, false);
+  assert.match(failed.error, /session expired.*核对/);
+});
+
+for (const phase of ['session/new', 'session/set_model']) {
+  test(`cancelling a suggestion during ACP ${phase} closes only that session`, {timeout: 20000}, async t => {
+    const {root, runner, events} = fixture(t, {
+      resolveProviderCli: async () => ({file: process.execPath, args: [join(root, 'cancel.cjs'), phase], version: 'fixture'}),
+      probe: async () => 'remaining 100%',
+    });
+    writeFileSync(join(root, 'cancel.cjs'), `
+      const send = body => console.log(JSON.stringify({jsonrpc:'2.0', ...body}));
+      const chunk = text => send({method:'session/update',params:{sessionId:'1',update:{
+        sessionUpdate:'agent_message_chunk',content:{type:'text',text}}}});
+      let count = 0, chat;
+      require('readline').createInterface({input:process.stdin}).on('line', line => {
+        const {method,params,id} = JSON.parse(line);
+        if (method === 'initialize') return send({id,result:{protocolVersion:1}});
+        if (method === 'session/prompt') {
+          if (params.prompt[0].text === 'hold') { chat = id; return chunk('held'); }
+          chunk(String(process.pid));
+          return send({id,result:{stopReason:'end_turn'}});
+        }
+        const result = method === 'session/new' ? {sessionId:String(++count)} : {};
+        if (count === 2 && method === process.argv[2]) {
+          chunk(' cancel');
+          return setTimeout(() => send({id,result}), 50);
+        }
+        send({id,result});
+        if (method === 'session/close' && chat) {
+          chunk(' closed-' + params.sessionId);
+          send({id:chat,result:{stopReason:'end_turn'}});
+          chat = null;
+        }
+      });
+    `);
+    const provider = 'antigravity';
+    const turn = prompt => runner.startBotChatTurn({provider, chatId: 'chat', prompt});
+    const first = await turn('warm');
+    assert.ok(first.ok, first.error);
+    let suggestion;
+    events.on('botChatEvent', event => {
+      if (event.kind !== 'status') return;
+      if (event.text === 'held') suggestion = runner.runChatSuggest({provider, runId: 'S', systemPrompt: 'json', userPayload: {}});
+      if (event.text === 'held cancel') runner.cancelChatSuggest('S');
+    });
+    const result = await turn('hold');
+    assert.equal((await suggestion).cancelled, true);
+    assert.ok(result.ok, result.error);
+    assert.equal(result.text, 'held cancel closed-2');
+    assert.equal((await turn('after')).text, first.text);
+  });
+}
+
+test('startup clears Codex credentials after forced parent exit and preserves saved sessions', async t => {
+  const {root, runner} = fixture(t);
+  mkdirSync(join(root, '.codex'), {recursive: true});
+  const auth = '{"OPENAI_API_KEY":"synthetic"}';
+  writeFileSync(join(root, '.codex', 'auth.json'), auth);
+  writeFileSync(join(root, 'hold.cjs'), `
+    const file = require('path').join(process.env.CODEX_HOME, 'auth.json');
+    require('fs').readFileSync(file);
+    console.log(JSON.stringify({type:'result',result:file}));
+    const timer = setInterval(() => process.stdout.write(' '), 100);
+    process.stdout.on('error', () => clearInterval(timer));
+  `);
+  const launcher = `
+    import {CodexRunner} from './desktop/bot-runner.mjs';
+    import {join} from 'node:path';
+    const root = process.argv[1];
+    const runner = new CodexRunner({root, homeDir:root, identity:${JSON.stringify(identity)},
+      storage:{isEncryptionAvailable:()=>true,encryptString:Buffer.from,decryptString:x=>x.toString()},
+      resolveProviderCli:async()=>({file:process.execPath,args:[join(root,'hold.cjs')],version:'fixture'}),
+      probe:async()=>'{"loggedIn":true}',
+      send(channel,event) { if (event.text?.endsWith('auth.json')) console.log(event.text); }});
+    await runner.startBotChatTurn({provider:'codex',chatId:'crash',prompt:'hold'});
+  `;
+  const parent = spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', launcher, root],
+    {cwd: join(import.meta.dirname, '..'), windowsHide: true, env: botEnvironment(join(root, '.codex'), root)});
+  const closed = once(parent, 'close');
+  let file;
+  try {
+    const [line] = await once(parent.stdout, 'data', {signal: AbortSignal.timeout(15000)});
+    file = line.toString().trim();
+    assert.ok(file.startsWith(join(root, 'bot-runs', 'chat-')));
+    assert.equal(readFileSync(file, 'utf8'), auth);
+  } finally {
+    parent.kill('SIGKILL');
+    await closed;
+  }
+  const thread = join(runner.account.dir, 'threads', 'a'.repeat(64));
+  assert.equal(readFileSync(file, 'utf8'), auth);
+  mkdirSync(join(thread, 'runtime'), {recursive: true});
+  mkdirSync(join(thread, 'sessions'));
+  writeFileSync(join(thread, 'thread.json'), '{}');
+  writeFileSync(join(thread, 'runtime', 'auth.json'), auth);
+  await cleanBotRuns(root);
+  assert.equal(existsSync(file), false);
+  assert.equal(existsSync(join(thread, 'runtime')), false);
+  assert.ok(existsSync(join(thread, 'sessions')));
+  assert.ok(existsSync(join(thread, 'thread.json')));
+  assert.equal(readFileSync(join(root, '.codex', 'auth.json'), 'utf8'), auth);
 });
 
 test('agy 1.6.1 consumes long stdin and streams step_update before resolving result or ERROR', async t => {

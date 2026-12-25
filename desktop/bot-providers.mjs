@@ -13,7 +13,7 @@ import {
 import { ProviderStore, safeRemoveAccountDir, botEnvironment, botRunParent, interactiveEnvironment, readCodexAuthIdentity, resolveSystemCodexHome } from './bot-accounts.mjs';
 import { findProviderCli, cliPath } from './bot-cli.mjs';
 import { botDirectory, botPath } from './boundaries.mjs';
-import { AcpClient } from './bot-acp.mjs';
+import { AcpClient, interruptedTurn, isMissingSession } from './bot-acp.mjs';
 import { executeContained } from './bot-process-tree.mjs';
 
 import { ProviderError, runToolLoop } from './bot-tool-loop.mjs';
@@ -932,8 +932,8 @@ export class BotProviders {
       if (runtime.capabilities) update({effectiveCapabilities: runtime.capabilities});
       return {text: result.text, usage: tokens(result.usage, model.contextWindow), codexThreadId: null};
     } catch (error) {
-      if (limited(error.message)) throw new RateLimited();
       if (error instanceof ProviderError || signal.aborted) throw error;
+      if (limited(error.message)) throw new RateLimited();
       throw new ProviderError('Antigravity 未能完成回复，请检查账号与模型设置');
     } finally {
       await core?.close();
@@ -962,11 +962,15 @@ export class BotProviders {
     if (metadata) await rm(metadata, {force: true});
     const resume = saved?.key === runtime.key && saved?.provider === provider &&
       (!input.codexThreadId || saved.id === input.codexThreadId) && /^[a-z0-9_-]{1,128}$/i.test(saved.id) ? saved.id : null;
-    if (thread) await rm(botPath(thread, 'runtime'), {recursive: true, force: true, maxRetries: 3});
-    const tmp = thread ? botDirectory(thread, 'runtime') : botDirectory(botRunParent(this.runner.root), 'chat-' + randomUUID());
+    // Claude identifies sessions by cwd. Codex credentials must stay under startup cleanup even if cwd falls back to tmpdir.
+    const claudeThread = thread && provider === 'claude';
+    if (claudeThread) await rm(botPath(thread, 'runtime'), {recursive: true, force: true, maxRetries: 3});
+    const runName = 'chat-' + randomUUID();
+    const workRoot = claudeThread ? botDirectory(thread, 'runtime') : botDirectory(botRunParent(this.runner.root), runName);
+    const tmp = provider === 'codex' ? botDirectory(botDirectory(this.runner.root, 'bot-runs'), runName) : workRoot;
     let core;
     try {
-      const cwd = botDirectory(tmp, 'work');
+      const cwd = botDirectory(workRoot, 'work');
       const env = this.restrictedEnvironment(provider, row, tmp);
       signal.throwIfAborted();
       const skills = runtime.enabled ?? [];
@@ -1017,13 +1021,17 @@ export class BotProviders {
       }
       const parsed = parser.finish();
       if (code !== 0 || parsed.error || !parsed.text.trim()) {
-        const detail = stderr + ' ' + parsed.error + ' ' + parsed.text.slice(-4096);
+        signal.throwIfAborted();
+        const detail = stderr + ' ' + parsed.error;
+        const stale = resume && isMissingSession(detail);
+        if (parsed.toolActivityObserved || runtime.receipts?.length || (stale && parsed.text)) {
+          throw interruptedTurn(new Error(detail));
+        }
         if (limited(detail)) throw new RateLimited();
         if (/auth|login|sign in|401|unauthorized/i.test(detail)) throw new ProviderError('登录已失效，请重新登录该账号');
         if (/model.*(?:not found|invalid|unknown|unsupported)/i.test(detail)) throw new ProviderError('模型不可用，请刷新模型列表后重试');
         if (/network|timeout|connect|fetch failed/i.test(detail)) throw new ProviderError('无法连接提供商，请检查网络后重试');
-        const stale = /(?:thread|session|conversation|rollout|resume).*(?:invalid|missing|not found|expired|failed|unknown|does not exist)|no (?:conversation|session|rollout|thread)|failed to resume/i.test(detail);
-        if (resume && (stale || code !== 0 && !parsed.threadId) && !parsed.text && !runtime.receipts?.length && !signal.aborted) {
+        if (stale) {
           await core?.close();
           return await this.runCli(row, model, {...input, resetHistory: true}, messages, signal, update, runtime);
         }
@@ -1042,6 +1050,7 @@ export class BotProviders {
     } finally {
       await core?.close();
       await rm(tmp, { recursive: true, force: true, maxRetries: 2 }).catch(() => {});
+      if (workRoot !== tmp) await rm(workRoot, {recursive: true, force: true, maxRetries: 2}).catch(() => {});
     }
   }
 
@@ -1114,19 +1123,23 @@ function promptMessages(input, history) {
   return [{ role: 'system', content: system }, ...history, { role: 'user', content: user.filter(Boolean).join('\n\n') }];
 }
 
+export function codexPermissionArgs(permissionMode) {
+  const mode = normalizeBotPermissionMode(permissionMode) ?? 'full-access';
+  return mode === 'full-access' ? ['--dangerously-bypass-approvals-and-sandbox'] :
+    ['--sandbox', mode === 'accept-edits' ? 'workspace-write' : 'read-only'];
+}
+
 export function cliArguments(provider, model, input, threadId, prompt, cwd, mcpArgs = []) {
-  const mode = normalizeBotPermissionMode(input.permissionMode) ?? 'full-access';
-  const full = mode === 'full-access';
   const effort = resolveSwitchedEffort(input.effort, model);
   const level = effort ? ['--effort', effort] : [];
   if (provider === 'codex') {
     const flags = ['cli_auth_credentials_store="file"', ...(effort ? [`model_reasoning_effort="${effort}"`] : [])].flatMap(value => ['-c', value]);
-    const permission = full ? ['--dangerously-bypass-approvals-and-sandbox'] :
-      ['--sandbox', mode === 'accept-edits' ? 'workspace-write' : 'read-only'];
     const files = (input.attachments ?? []).filter(x => x.dataUrl && x.path).flatMap(x => ['-i', x.path]);
-    return ['exec', ...permission, ...mcpArgs, ...(threadId ? ['resume', threadId] : ['-C', cwd]), '--json',
+    return ['exec', ...codexPermissionArgs(input.permissionMode), ...mcpArgs, ...(threadId ? ['resume', threadId] : ['-C', cwd]), '--json',
       '--skip-git-repo-check', '-m', model.id, ...flags, ...files, '-'];
   }
+  const mode = normalizeBotPermissionMode(input.permissionMode) ?? 'full-access';
+  const full = mode === 'full-access';
   if (provider === 'workbuddy') return ['-p', ...(model.id === 'auto' ? [] : ['--model', model.id]), ...mcpArgs,
     ...(full ? ['--dangerously-skip-permissions'] : ['--permission-mode', mode === 'accept-edits' ? 'acceptEdits' : 'plan'])];
   if (provider === 'kimi') return ['--print', ...mcpArgs];
@@ -1164,11 +1177,18 @@ function cliParser(provider, contextWindow, update) {
   const decoder = new TextDecoder();
   let pending = '', threadId = null, text = '', usage = null, error = '';
   const plain = ['workbuddy', 'kimi'].includes(provider);
-  let awaitingResult = false;
+  let awaitingResult = false, toolActivityObserved = false;
+  const isToolEvent = event => /^(?:server_)?tool_|^mcp_tool_call$/.test(event?.type);
   function line(value) {
     let event;
     try { event = JSON.parse(value); } catch { return; }
     if (!event || typeof event !== 'object') return;
+    const block = event.event?.content_block ?? event.content_block;
+    const content = event.message?.content ?? event.content ?? event.text;
+    if ((event.item?.type && event.item.type !== 'agent_message') ||
+        isToolEvent(event) || isToolEvent(block) || (Array.isArray(content) && content.some(isToolEvent))) {
+      toolActivityObserved = true;
+    }
     if (provider === 'claude' && typeof event.session_id === 'string') threadId = event.session_id;
     if (event.type === 'turn.completed') error = '';
     if (event.type === 'thread.started' && typeof event.thread_id === 'string') {
@@ -1214,7 +1234,6 @@ function cliParser(provider, contextWindow, update) {
     }
     if (event.type === 'item.completed' && event.item?.type === 'agent_message' && typeof event.item.text === 'string') text = event.item.text;
     if (event.type === 'assistant' || event.type === 'message' && event.role === 'assistant') {
-      const content = event.message?.content ?? event.content ?? event.text;
       const body = Array.isArray(content) ? content.filter(x => x.type === 'text').map(x => x.text).join('') : content;
       if (typeof body === 'string' && body) text = event.delta ? text + body : body;
     }
@@ -1236,7 +1255,7 @@ function cliParser(provider, contextWindow, update) {
       pending += decoder.decode();
       if (plain) text = pending.trim();
       else if (pending) line(pending);
-      return { text, usage, threadId, error: error || (awaitingResult ? 'incomplete stream' : '') };
+      return { text, usage, threadId, toolActivityObserved, error: error || (awaitingResult ? 'incomplete stream' : '') };
     },
   };
 }

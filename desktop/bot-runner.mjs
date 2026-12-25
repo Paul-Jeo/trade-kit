@@ -13,7 +13,7 @@ import {
   BotAccount, botEnvironment, botRunParent, checkBotLogin, interactiveEnvironment,
   readCodexAuthIdentity, resolveBotCli, resolveInteractiveBotCli, resolveEffectiveCodexHome,
 } from './bot-accounts.mjs';
-import { BotProviders, ProviderError } from './bot-providers.mjs';
+import { BotProviders, codexPermissionArgs, ProviderError } from './bot-providers.mjs';
 import { conforms } from './bot-tool-loop.mjs';
 import { BotMcpStore } from './bot-mcp.mjs';
 import { BotHomes } from './bot-home.mjs';
@@ -34,8 +34,8 @@ const images = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg
 const textExt = ['.txt', '.md', '.csv', '.json', '.xml', '.yaml', '.yml', '.log', '.ts', '.tsx', '.js', '.jsx', '.py', '.sql'];
 const attachmentError = error => ({ ok: false, attachments: [], error });
 
-function execArgs(cwd, effort, outputSchema) {
-  return ['exec', '--ephemeral', '--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check',
+function execArgs(cwd, effort, outputSchema, permissionMode) {
+  return ['exec', '--ephemeral', ...codexPermissionArgs(permissionMode), '--skip-git-repo-check',
     '-C', cwd, '--json', '--output-schema', outputSchema,
     '-c', 'model_reasoning_effort="' + effort + '"', '-'];
 }
@@ -120,11 +120,24 @@ function turnFailure(error, {cancelled, timeout, receipts = []} = {}) {
 
 export async function cleanBotRuns(root) {
   const runs = botDirectory(root, 'bot-runs');
-  if (!active) {
-    for (const name of readdirSync(runs)) {
-      if (/^(?:run|chat|suggest|acp)-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(name)) {
-        await rm(botPath(runs, name), { recursive: true, force: true, maxRetries: 3 });
-      }
+  if (active) return runs;
+  const remove = path => rm(path, {recursive: true, force: true, maxRetries: 3});
+  for (const name of readdirSync(runs)) {
+    if (/^(?:run|chat|suggest|acp)-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(name)) {
+      await remove(botPath(runs, name));
+    }
+  }
+  // Older builds staged credentials beside durable thread metadata.
+  const bots = botPath(root, 'bots');
+  if (!existsSync(bots)) return runs;
+  for (const member of readdirSync(bots, {withFileTypes: true})) {
+    if (!member.isDirectory() || !/^member-[a-f0-9]{32}$/.test(member.name)) continue;
+    const threads = botPath(botPath(bots, member.name), 'threads');
+    if (!existsSync(threads)) continue;
+    for (const thread of readdirSync(threads, {withFileTypes: true})) {
+      if (!thread.isDirectory() || !/^[a-f0-9]{64}$/.test(thread.name)) continue;
+      const runtime = botPath(botPath(threads, thread.name), 'runtime');
+      if (existsSync(runtime)) await remove(runtime);
     }
   }
   return runs;
@@ -872,7 +885,7 @@ export class CodexRunner {
         progress('running');
       }, task);
       const model = task?.profile?.agent === 'codex' && task.profile.model;
-      const args = execArgs(cwd, effort, task?.outputSchema ?? schema);
+      const args = execArgs(cwd, effort, task?.outputSchema ?? schema, task?.profile?.permissionMode);
       if (model && /^[a-z0-9][a-z0-9._:/-]{0,127}$/i.test(model)) args.splice(-1, 0, '--model', model);
       const code = await executeContained(tree, {
         ...options, file: cli.file, args: [...cli.args, ...args],
