@@ -1,4 +1,4 @@
-import {useEffect, useLayoutEffect, useRef, useState, type FormEvent} from 'react';
+import {useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent} from 'react';
 import {Link, useNavigate} from 'react-router-dom';
 import {
   ArrowLeft,
@@ -75,7 +75,6 @@ import {
   orderStagePresentation,
   orderTargetPath,
   resolveLinkedCustomerForThread,
-  resolveVisibleSuggestion,
   shouldApplyContactCopyOutcome,
   shouldApplySuggestionActionOutcome,
   type ContactCopyToken,
@@ -169,6 +168,8 @@ export function ChatRightPanel({
   onQuickCustomerChange,
   onSubmitQuickCustomer,
   onIntentChange,
+  onRestoreSuggestionSnapshot,
+  onDismissSuggestionSnapshot,
   onGenerateSuggestions,
   onCancelGenerate,
   onAdoptSuggestion,
@@ -234,6 +235,8 @@ export function ChatRightPanel({
   onQuickCustomerChange: (threadId: string, patch: QuickCustomerFieldPatch, defaultPhone: string) => void;
   onSubmitQuickCustomer: (threadId: string) => void;
   onIntentChange: (threadId: string, intent: string) => void;
+  onRestoreSuggestionSnapshot: (threadId: string) => void;
+  onDismissSuggestionSnapshot: (threadId: string) => void;
   onGenerateSuggestions: (
     threadId: string,
     targetLang?: ChatForeignLanguage,
@@ -294,14 +297,13 @@ export function ChatRightPanel({
     ? []
     : effectiveContext?.candidates ?? thread?.customerCandidates ?? [];
   const recentSuggestions = effectiveContext?.recentSuggestions ?? [];
-  const visibleSuggestion = resolveVisibleSuggestion(
-    recentSuggestions,
-    suggestionDraft.selectedSuggestionId,
+  const displayedSuggestionIds = useMemo(
+    () => new Set(recentSuggestions.map(item => item.id)),
+    [recentSuggestions],
   );
-  const visibleSuggestionId = visibleSuggestion?.id ?? null;
 
-  const latestRef = useRef({threadId, suggestionId: visibleSuggestionId});
-  latestRef.current = {threadId, suggestionId: visibleSuggestionId};
+  const latestRef = useRef({threadId, displayedSuggestionIds});
+  latestRef.current = {threadId, displayedSuggestionIds};
 
   const desktopFillFn = canFillDesktopComposer ? getDesktopFillComposer() : null;
   const canShowFillAction = Boolean(canFillDesktopComposer && (onFillDesktopComposer || desktopFillFn));
@@ -372,7 +374,7 @@ export function ChatRightPanel({
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
-  }, [threadId, visibleSuggestionId, liveActiveKey]);
+  }, [threadId, liveActiveKey]);
 
   useEffect(() => {
     fillTaskIdRef.current += 1;
@@ -420,7 +422,7 @@ export function ChatRightPanel({
       shouldApplySuggestionActionOutcome(token, {
         mounted: mountedRef.current,
         threadId: latestRef.current.threadId,
-        suggestionId: latestRef.current.suggestionId,
+        displayedSuggestionIds: latestRef.current.displayedSuggestionIds,
         latestOpSeq: opSeqRef.current,
       });
   }
@@ -1576,6 +1578,8 @@ export function ChatRightPanel({
           onCopyOption={(r, i, t, li) => void handleCopyOption(r, i, t, li)}
           onFillOption={(r, i, t, li) => void handleFillOption(r, i, t, li)}
           onIntentChange={onIntentChange}
+          onRestoreSuggestionSnapshot={onRestoreSuggestionSnapshot}
+          onDismissSuggestionSnapshot={onDismissSuggestionSnapshot}
           onGenerateSuggestions={onGenerateSuggestions}
           onCancelGenerate={onCancelGenerate}
           onRetryBindingRefresh={onRetryBindingRefresh}

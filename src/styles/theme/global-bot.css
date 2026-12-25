@@ -693,7 +693,7 @@
 }
 
 .chat-rp-dock-composer {
-  padding: 8px 10px 10px;
+  padding: 8px 8px 10px;
 }
 
 .chat-bot-mode-seg {
@@ -708,7 +708,7 @@
 
 .chat-bot-mode-btn {
   height: 22px;
-  padding: 0 7px;
+  padding: 0 5px;
   border: 0;
   border-radius: 4px;
   background: transparent;

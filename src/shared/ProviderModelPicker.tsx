@@ -315,6 +315,7 @@ export function ProviderModelPicker({
   variant = 'pill',
   defaultEffortMode = 'low',
   closeOnSelect = true,
+  showEffortInTrigger = true,
   ariaLabel,
   accountSection,
   onChange,
@@ -332,6 +333,7 @@ export function ProviderModelPicker({
   variant?: 'pill' | 'ghost';
   defaultEffortMode?: 'low' | 'model-default';
   closeOnSelect?: boolean;
+  showEffortInTrigger?: boolean;
   ariaLabel?: string;
   accountSection?: {
     desktopAvailable: boolean;
@@ -378,6 +380,7 @@ export function ProviderModelPicker({
   }, [tabSummary, tabProvider, search]);
 
   const pillLabel = formatModelPillLabel(modelCap, effort, thinkingEnabled);
+  const triggerLabel = showEffortInTrigger ? pillLabel : modelCap.label;
 
   function handleSelectModel(nextProvider: BotProviderId, nextModelId: string) {
     const {preference, change} = resolvePickerModelSelection({
@@ -415,7 +418,7 @@ export function ProviderModelPicker({
         }}
       >
         <ProviderBrandIcon provider={provider} size={14}/>
-        <span className="vela-mp-trigger-label">{pillLabel}</span>
+        <span className="vela-mp-trigger-label">{triggerLabel}</span>
         <CaretDown size={11} className="vela-mp-caret" aria-hidden="true"/>
       </button>
 

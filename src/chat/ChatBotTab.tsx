@@ -87,6 +87,8 @@ export function ChatBotTab({
   onCopyOption,
   onFillOption,
   onIntentChange,
+  onRestoreSuggestionSnapshot,
+  onDismissSuggestionSnapshot,
   onGenerateSuggestions,
   onCancelGenerate,
   onRetryBindingRefresh,
@@ -130,6 +132,8 @@ export function ChatBotTab({
   onCopyOption: (record: ChatSuggestionRecord, index: number, text: string, lineIdx?: number) => void;
   onFillOption: (record: ChatSuggestionRecord, index: number, text: string, lineIdx?: number) => void;
   onIntentChange: (threadId: string, intent: string) => void;
+  onRestoreSuggestionSnapshot: (threadId: string) => void;
+  onDismissSuggestionSnapshot: (threadId: string) => void;
   onGenerateSuggestions: (
     threadId: string,
     lang?: ChatForeignLanguage,
@@ -231,8 +235,9 @@ export function ChatBotTab({
   const intentOverLimit = intentCodePoints > MAX_SUGGESTION_INTENT_CODE_POINTS;
   const intentNearLimit = !intentOverLimit && intentCodePoints >= 900;
   const bindingBlocked = refreshingBinding || Boolean(bindingRefreshError);
-  const canGenerate =
-    Boolean(threadId) && boundToThread && !suggestionDraft.generating && !intentOverLimit && !bindingBlocked;
+  const canTriggerCardAction =
+    Boolean(threadId) && boundToThread && !suggestionDraft.generating && !bindingBlocked;
+  const canGenerate = canTriggerCardAction && !intentOverLimit;
 
   function triggerGenerate(extra: SuggestionGenerateOptions = {}) {
     if (!threadId) return;
@@ -290,8 +295,8 @@ export function ChatBotTab({
   }
 
   function handleCancelCurrent() {
-    if (isEffectiveChatMode && runningTurn) {
-      void globalBot.cancelScopedTurn(runningTurn.chatId);
+    if (isEffectiveChatMode) {
+      if (runningTurn) void globalBot.cancelScopedTurn(runningTurn.chatId);
     } else if (threadId) {
       onCancelGenerate(threadId);
     }
@@ -316,6 +321,18 @@ export function ChatBotTab({
       ? '深度策略重拟：结合全部策略卡重新起草'
       : '生成双语回复建议');
   const pendingBubbleIsTrigger = !suggestionDraft.pendingIntent.trim();
+
+  const hasFailedSnapshot = Boolean(
+    suggestionDraft.failedIntent !== null &&
+    suggestionDraft.failedIntent.trim() &&
+    suggestionDraft.intent !== suggestionDraft.failedIntent,
+  );
+  const hasCancelledSnapshot = Boolean(
+    !suggestionDraft.generating &&
+    !suggestionDraft.error &&
+    suggestionDraft.cancelledIntent &&
+    suggestionDraft.cancelledIntent.trim(),
+  );
 
   const hasAnyStreamItems =
     (boundToThread && (chronologicalSuggestions.length > 0 || suggestionDraft.generating)) ||
@@ -369,19 +386,58 @@ export function ChatBotTab({
 
           {!bindingRefreshError && boundToThread && suggestionDraft.error && (
             <div className="chat-rp-alert" role="alert">
-              <span>{suggestionDraft.error}</span>
-              <Btn
-                quiet
-                disabled={!canGenerate}
-                onClick={() =>
-                  triggerGenerate({
-                    deepMode: suggestionDraft.lastDeepMode || undefined,
-                    forceTakeover: suggestionDraft.lastForceTakeover || undefined,
-                  })
-                }
-              >
-                {refreshingBinding ? '同步中…' : '重试'}
-              </Btn>
+              <div className="chat-rp-alert-copy">
+                <span>{suggestionDraft.error}</span>
+                {hasFailedSnapshot && (
+                  <span className="chat-rp-alert-quote">原意图：{suggestionDraft.failedIntent}</span>
+                )}
+              </div>
+              <div className="chat-rp-alert-actions">
+                {hasFailedSnapshot && threadId && (
+                  <Btn quiet onClick={() => onRestoreSuggestionSnapshot(threadId)}>恢复原稿</Btn>
+                )}
+                <Btn
+                  quiet
+                  disabled={!canTriggerCardAction}
+                  onClick={() =>
+                    triggerGenerate({
+                      ...(suggestionDraft.failedIntent !== null
+                        ? {intentOverride: suggestionDraft.failedIntent}
+                        : {}),
+                      deepMode: suggestionDraft.lastDeepMode || undefined,
+                      forceTakeover: suggestionDraft.lastForceTakeover || undefined,
+                    })
+                  }
+                >
+                  {refreshingBinding ? '同步中…' : '重试'}
+                </Btn>
+              </div>
+            </div>
+          )}
+
+          {!bindingRefreshError && boundToThread && hasCancelledSnapshot && threadId && (
+            <div className="chat-rp-notice" role="status">
+              <div className="chat-rp-alert-copy">
+                <span>已停止生成，底部新草稿已保留</span>
+                <span className="chat-rp-alert-quote">原意图：{suggestionDraft.cancelledIntent}</span>
+              </div>
+              <div className="chat-rp-alert-actions">
+                <Btn quiet onClick={() => onRestoreSuggestionSnapshot(threadId)}>恢复原稿</Btn>
+                <Btn
+                  quiet
+                  disabled={!canTriggerCardAction}
+                  onClick={() =>
+                    triggerGenerate({
+                      intentOverride: suggestionDraft.cancelledIntent ?? '',
+                      deepMode: suggestionDraft.lastDeepMode || undefined,
+                      forceTakeover: suggestionDraft.lastForceTakeover || undefined,
+                    })
+                  }
+                >
+                  重试
+                </Btn>
+                <Btn quiet onClick={() => onDismissSuggestionSnapshot(threadId)}>忽略</Btn>
+              </div>
             </div>
           )}
 
@@ -406,7 +462,7 @@ export function ChatBotTab({
                     </div>
                     <ChatSuggestionResultBlock
                       visibleSuggestion={record}
-                      canGenerate={canGenerate}
+                      canGenerate={canTriggerCardAction}
                       canShowFillAction={canShowFillAction}
                       canFillQuickReplyTarget={canFillQuickReplyTarget}
                       usePrimaryGenerateBtn={usePrimaryGenerateBtn}
@@ -438,7 +494,9 @@ export function ChatBotTab({
                 <button
                   type="button"
                   className="chat-rp-mini-btn"
-                  onClick={handleCancelCurrent}
+                  onClick={() => {
+                    if (threadId) onCancelGenerate(threadId);
+                  }}
                 >
                   停止
                 </button>
@@ -716,6 +774,7 @@ export function ChatBotTab({
                   storedThinkingEnabled={effectiveModel.storedThinkingEnabled}
                   disabled={isGeneratingCurrent}
                   placement="up"
+                  showEffortInTrigger={false}
                   accountSection={{
                     desktopAvailable: globalBot.desktopOnline,
                     manageHref: '/settings?section=ai-accounts',

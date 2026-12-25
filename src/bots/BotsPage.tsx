@@ -2285,7 +2285,12 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     if (auto.kind === 'crm_daily') {
       if (!me || me.policy.approvedAccounts.length === 0) {
         setRightTab('settings');
-        setActionError('请先在右侧「设置 → 连接器」勾选至少一个聊天账号后再运行。');
+        const hasActiveAccount = Boolean(me?.ownAccounts.some(a => a.status === 'active'));
+        setActionError(
+          hasActiveAccount
+            ? '暂未授权 CRM 整理聊天账号，请在右侧「设置 → 工作区能力」完成聊天账号授权后再运行。'
+            : '暂无已连接的聊天账号，请先前往「聊天」页连接账号，再在右侧「设置 → 工作区能力」开启授权。',
+        );
         return;
       }
       const opId = generateBotOperationId('crm-auto');

@@ -33,6 +33,7 @@ import {
   WarningCircle,
   Wrench,
 } from '@phosphor-icons/react';
+import {validateBotCoreGrants} from '../bot-grants';
 import {
   BOT_DEFAULT_LOCAL_TIME,
   isValidBotLocalTime,
@@ -46,7 +47,6 @@ import {
   type BotMeResponse,
   type BotNotificationSettings,
   type BotPolicy,
-  type BotPolicyPatch,
   type BotProfile,
   type BotTidyUpSetting,
   type ChatTakeoverDeliveryChannel,
@@ -80,6 +80,7 @@ import {
   listBotDocumentHistory,
   patchBotDocument,
   patchBotPolicy,
+  saveBotCoreGrants,
   saveBotTakeoverAccount,
   triggerBotTask,
   type BotProfileUpdatePatch,
@@ -88,8 +89,14 @@ import {ProviderBrandIcon} from '../shared/ProviderModelPicker';
 import {Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {
+  buildCrmApproveAccountsPatch,
+  buildCrmPolicySavePatch,
+  resolveBotAccessPresentation,
+} from './bot-access-policy';
+import {
   LOOK_AROUND_EVERY_OPTIONS,
   adoptServerBotDocument,
+  buildFullAccessUpgrade,
   computeSimpleLineDiff,
   createBotDocDraftsState,
   createBotSettingsDraft,
@@ -290,6 +297,27 @@ export function BotSettingsView({
   const [crmEnabled, setCrmEnabled] = useState(Boolean(me?.policy.enabled));
   const [crmLocalTime, setCrmLocalTime] = useState(me?.policy.localTime || BOT_DEFAULT_LOCAL_TIME);
   const [attachmentMode, setAttachmentMode] = useState<BotAttachmentMode>(me?.policy.attachmentMode ?? 'off');
+  const [crmConsentModal, setCrmConsentModal] = useState<null | 'policy' | 'approve_accounts'>(null);
+  const [savingGrants, setSavingGrants] = useState(false);
+
+  const accessPresentation = useMemo(
+    () => resolveBotAccessPresentation(bot),
+    [bot.coreGrants, bot.permissionMode],
+  );
+  const activeOwnAccounts = useMemo(
+    () => (me?.ownAccounts ?? []).filter(a => a.status === 'active'),
+    [me?.ownAccounts],
+  );
+  const approvedActiveAccountCount = useMemo(() => {
+    if (!me) return 0;
+    const approvedIds = new Set(me.policy.approvedAccounts.map(a => a.accountId));
+    return activeOwnAccounts.filter(a => approvedIds.has(a.id)).length;
+  }, [me, activeOwnAccounts]);
+  const unapprovedActiveAccounts = useMemo(() => {
+    if (!me) return [];
+    const approvedIds = new Set(me.policy.approvedAccounts.map(a => a.accountId));
+    return activeOwnAccounts.filter(a => !approvedIds.has(a.id));
+  }, [me, activeOwnAccounts]);
 
   const session = useSession();
   const isStandalone = Boolean(session?.standalone);
@@ -843,7 +871,57 @@ export function BotSettingsView({
     void runUpdate({enabledSkillIds: [...set]}, checked ? '已启用技能' : '已停用技能');
   };
 
-  const executeCrmPolicySave = async () => {
+  const handleEnableFullAccess = async () => {
+    const upgrade = buildFullAccessUpgrade();
+    const validated = validateBotCoreGrants(upgrade.coreGrants);
+    if (!validated.ok) {
+      setError(validated.error);
+      return;
+    }
+    setSavingGrants(true);
+    setError('');
+    setSavedTip('');
+    const expectedScopeVersion = bot.scopeVersion ?? 1;
+    try {
+      let savedBot: BotProfile;
+      if (desktopState.bridgePresent && !isStandalone) {
+        const res = await botDesktopClient.saveGrantsWithDevice({
+          botId: bot.id,
+          expectedScopeVersion,
+          coreGrants: validated.value,
+        });
+        if (!res.ok || !res.bot) {
+          setError(res.error || '未能开启完全访问，请确认桌面端设备状态后重试。');
+          return;
+        }
+        dispatchBotsInvalidate('bots-core-grants');
+        savedBot = res.bot as BotProfile;
+      } else {
+        const res = await saveBotCoreGrants(bot.id, {
+          expectedScopeVersion,
+          coreGrants: validated.value,
+        });
+        savedBot = res.bot;
+      }
+      onBotReplaced?.(savedBot);
+      if (savedBot.permissionMode !== 'full-access') {
+        await onUpdateBot({permissionMode: 'full-access'});
+      }
+      flashTip('已开启完全访问');
+    } catch (err) {
+      if (err instanceof BotsRequestError && err.status === 403) {
+        setError('开启完全访问需在电脑桌面端完成设备确认。');
+      } else if (err instanceof BotsRequestError && err.status === 409) {
+        setError('权限配置刚刚有更新，请刷新后再试。');
+      } else {
+        setError(readableError(err instanceof Error ? err.message : '', '开启完全访问失败，请重试。'));
+      }
+    } finally {
+      setSavingGrants(false);
+    }
+  };
+
+  const executeCrmPolicySave = async (desktopConfirmed: boolean) => {
     if (!me) return;
     if (!isValidBotLocalTime(crmLocalTime)) {
       setError('请填写有效的时间（例如 12:00）。');
@@ -853,20 +931,12 @@ export function BotSettingsView({
     setError('');
     setSavedTip('');
     try {
-      const activeAccounts = me.ownAccounts.filter(a => a.status === 'active');
-      const patch: BotPolicyPatch = {
-        kind: 'crm_daily',
-        expectedVersion: me.policy.version,
-        enabled: crmEnabled,
-        localTime: crmLocalTime,
-        attachmentMode,
-        approvedAccounts: activeAccounts.map(acc => ({
-          accountId: acc.id,
-          aclEpoch: acc.aclEpoch ?? 1,
-        })),
-        ...(desktopReady ? {desktopConfirmed: true} : {}),
-      };
-      if (desktopReady && !isStandalone) {
+      const {patch, needsDeviceForTime} = buildCrmPolicySavePatch(
+        me.policy,
+        {enabled: crmEnabled, localTime: crmLocalTime, attachmentMode},
+        {desktopConfirmed, isStandalone},
+      );
+      if (desktopConfirmed || (needsDeviceForTime && desktopReady)) {
         const res = await botDesktopClient.savePolicyWithDevice(patch as unknown as Record<string, unknown>);
         if (!res.ok) {
           setError(res.error || '未能保存整理设置，请重试。');
@@ -878,9 +948,64 @@ export function BotSettingsView({
         const saved = await patchBotPolicy(patch);
         onPolicySaved(saved);
       }
+      setCrmConsentModal(null);
       flashTip('整理设置已保存');
     } catch (err) {
       setError(readableError(err instanceof Error ? err.message : '', '保存整理设置失败，请重试。'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRequestCrmPolicySave = () => {
+    if (!me) return;
+    if (!isValidBotLocalTime(crmLocalTime)) {
+      setError('请填写有效的时间（例如 12:00）。');
+      return;
+    }
+    setError('');
+    const {needsConsent, needsDeviceForTime} = buildCrmPolicySavePatch(
+      me.policy,
+      {enabled: crmEnabled, localTime: crmLocalTime, attachmentMode},
+      {isStandalone},
+    );
+    if (needsConsent) {
+      if (!desktopReady) {
+        setError('开启每日定时整理或解析聊天附件需在电脑桌面端完成设备确认。');
+        return;
+      }
+      setCrmConsentModal('policy');
+      return;
+    }
+    if (needsDeviceForTime && !desktopReady) {
+      setError('修改每日整理时间需在电脑桌面端完成确认。');
+      return;
+    }
+    void executeCrmPolicySave(false);
+  };
+
+  const executeApproveCrmAccounts = async () => {
+    if (!me || activeOwnAccounts.length === 0) return;
+    if (!desktopReady) {
+      setError('授权聊天账号需在电脑桌面端完成设备确认。');
+      return;
+    }
+    setSaving(true);
+    setError('');
+    setSavedTip('');
+    try {
+      const patch = buildCrmApproveAccountsPatch(me.policy, activeOwnAccounts);
+      const res = await botDesktopClient.savePolicyWithDevice(patch as unknown as Record<string, unknown>);
+      if (!res.ok) {
+        setError(res.error || '未能完成聊天账号授权，请重试。');
+        return;
+      }
+      dispatchBotsInvalidate('bot-crm-policy');
+      await onReloadMe();
+      setCrmConsentModal(null);
+      flashTip('已授权聊天账号');
+    } catch (err) {
+      setError(readableError(err instanceof Error ? err.message : '', '授权聊天账号失败，请重试。'));
     } finally {
       setSaving(false);
     }
@@ -2228,13 +2353,26 @@ export function BotSettingsView({
             <div className="bot-inset-group">
               <div className="bot-inset-row">
                 <div className="bot-row-lead">
-                  <span className="bot-row-icon" aria-hidden="true"><ShieldCheck size={15}/></span>
+                  <span className="bot-row-icon" aria-hidden="true">
+                    {accessPresentation.isFullAccess ? <ShieldCheck size={15}/> : <ShieldWarning size={15}/>}
+                  </span>
                   <div className="bot-row-copy">
-                    <strong className="bot-row-title">访问权限：完全访问</strong>
-                    <span className="bot-row-desc">已默认对 Agent 开放全部工作区数据与工具</span>
+                    <strong className="bot-row-title">{accessPresentation.statusTitle}</strong>
+                    <span className="bot-row-desc">{accessPresentation.summaryDesc}</span>
                   </div>
                 </div>
-                <span className="st-status-pill is-ok">完全访问</span>
+                {accessPresentation.isFullAccess ? (
+                  <span className="st-status-pill is-ok">{accessPresentation.badgeLabel}</span>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={savingGrants}
+                    onClick={() => void handleEnableFullAccess()}
+                  >
+                    {savingGrants ? '开启中…' : '开启完全访问'}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -2310,6 +2448,38 @@ export function BotSettingsView({
                           <span className="bot-switch-track" aria-hidden="true"/>
                         </label>
                       </div>
+
+                      {activeOwnAccounts.length > 0 && (
+                        <div className="bot-inset-row">
+                          <div className="bot-row-copy">
+                            <strong className="bot-row-title">CRM 整理账号</strong>
+                            <span className="bot-row-desc">
+                              {approvedActiveAccountCount > 0
+                                ? `已授权 ${approvedActiveAccountCount}/${activeOwnAccounts.length} 个聊天账号`
+                                : '暂未授权聊天账号，需在桌面端确认'}
+                            </span>
+                          </div>
+                          {unapprovedActiveAccounts.length > 0 ? (
+                            <button
+                              type="button"
+                              className="btn"
+                              disabled={saving}
+                              onClick={() => {
+                                setError('');
+                                if (!desktopReady) {
+                                  setError('授权聊天账号需在电脑桌面端完成设备确认。');
+                                  return;
+                                }
+                                setCrmConsentModal('approve_accounts');
+                              }}
+                            >
+                              授权聊天账号
+                            </button>
+                          ) : (
+                            <span className="st-status-pill is-ok">已全部授权</span>
+                          )}
+                        </div>
+                      )}
                     </>
                   )}
                 </>
@@ -2348,11 +2518,56 @@ export function BotSettingsView({
                   type="button"
                   className="btn primary"
                   disabled={saving}
-                  onClick={() => void executeCrmPolicySave()}
+                  onClick={handleRequestCrmPolicySave}
                 >
                   {saving ? '保存中…' : '保存整理设置'}
                 </button>
               </div>
+            )}
+
+            {crmConsentModal === 'policy' && (
+              <Modal title="确认开启整理权限" onClose={() => setCrmConsentModal(null)}>
+                <p className="bots-modal-copy">
+                  开启每日定时整理或聊天附件解析将在本机桌面端按计划处理已授权账号的客户对话，结果进入「需要你」供你核对。
+                </p>
+                <div className="modal-actions">
+                  <button type="button" className="btn" onClick={() => setCrmConsentModal(null)}>取消</button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={saving}
+                    onClick={() => void executeCrmPolicySave(true)}
+                  >
+                    {saving ? '保存中…' : '确认并保存'}
+                  </button>
+                </div>
+              </Modal>
+            )}
+
+            {crmConsentModal === 'approve_accounts' && (
+              <Modal title="确认授权聊天账号" onClose={() => setCrmConsentModal(null)}>
+                <p className="bots-modal-copy">
+                  将授权 CRM 整理读取以下在线聊天账号的近期客户单聊，整理建议仅写入「需要你」等待你确认：
+                </p>
+                <ul className="bots-consent-list">
+                  {unapprovedActiveAccounts.map(acc => (
+                    <li key={acc.id}>
+                      {acc.label || acc.displayPhone}（{describeBotPlatform(acc.platform)}）
+                    </li>
+                  ))}
+                </ul>
+                <div className="modal-actions">
+                  <button type="button" className="btn" onClick={() => setCrmConsentModal(null)}>取消</button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={saving}
+                    onClick={() => void executeApproveCrmAccounts()}
+                  >
+                    {saving ? '授权中…' : '确认并授权'}
+                  </button>
+                </div>
+              </Modal>
             )}
           </div>
         );
@@ -2364,15 +2579,28 @@ export function BotSettingsView({
             <div className="bot-inset-group">
               <div className="bot-inset-row">
                 <div className="bot-row-lead">
-                  <span className="bot-row-icon" aria-hidden="true"><ShieldCheck size={15}/></span>
+                  <span className="bot-row-icon" aria-hidden="true">
+                    {accessPresentation.isFullAccess ? <ShieldCheck size={15}/> : <ShieldWarning size={15}/>}
+                  </span>
                   <div className="bot-row-copy">
                     <strong className="bot-row-title bot-mono">vela-core</strong>
                     <span className="bot-row-desc">
-                      {mcpSupport.coreMcpLabel} · 已默认开放全部工作区数据与工具
+                      {mcpSupport.coreMcpLabel} · {accessPresentation.toolsDesc}
                     </span>
                   </div>
                 </div>
-                <span className="st-status-pill is-ok">完全访问</span>
+                {accessPresentation.isFullAccess ? (
+                  <span className="st-status-pill is-ok">{accessPresentation.badgeLabel}</span>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={savingGrants}
+                    onClick={() => void handleEnableFullAccess()}
+                  >
+                    {savingGrants ? '开启中…' : '开启完全访问'}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -2700,14 +2928,25 @@ export function BotSettingsView({
               <div className="bot-inset-row">
                 <div className="bot-row-lead">
                   <span className="bot-row-icon" aria-hidden="true">
-                    <ShieldCheck size={15}/>
+                    {accessPresentation.isFullAccess ? <ShieldCheck size={15}/> : <ShieldWarning size={15}/>}
                   </span>
                   <div className="bot-row-copy">
                     <strong className="bot-row-title">访问权限</strong>
-                    <span className="bot-row-desc">已默认对 Agent 开放全部工作区数据与工具</span>
+                    <span className="bot-row-desc">{accessPresentation.summaryDesc}</span>
                   </div>
                 </div>
-                <span className="bots-row-val-text">完全访问</span>
+                {accessPresentation.isFullAccess ? (
+                  <span className="bots-row-val-text">{accessPresentation.badgeLabel}</span>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={savingGrants}
+                    onClick={() => void handleEnableFullAccess()}
+                  >
+                    {savingGrants ? '开启中…' : '开启完全访问'}
+                  </button>
+                )}
               </div>
 
               <button

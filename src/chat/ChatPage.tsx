@@ -127,6 +127,7 @@ import {
   cancelSuggestionGenerationForVersion,
   clearQuickCustomerDraft,
   closeQuickCustomerForm,
+  dismissSuggestionSnapshot,
   finishQuickCustomerSubmitError,
   finishSuggestionGenerationError,
   finishSuggestionGenerationSuccess,
@@ -137,6 +138,7 @@ import {
   reconcileContextWithThreadLink,
   reconcileCustomerContextSnapshot,
   resolveLinkedCustomerForThread,
+  restoreSuggestionSnapshot,
   shouldApplyCustomerContextResponse,
   shouldApplySuggestResponse,
   startQuickCustomerSubmit,
@@ -2641,6 +2643,14 @@ export function ChatPage() {
     commitSuggestionDraftStore(prev => updateSuggestionIntent(prev, threadId, intent));
   }
 
+  function handleRestoreSuggestionSnapshot(threadId: string) {
+    commitSuggestionDraftStore(prev => restoreSuggestionSnapshot(prev, threadId));
+  }
+
+  function handleDismissSuggestionSnapshot(threadId: string) {
+    commitSuggestionDraftStore(prev => dismissSuggestionSnapshot(prev, threadId));
+  }
+
   function handleCancelGenerateSuggestions(threadId: string) {
     abortActiveSuggestRequest();
     commitSuggestionDraftStore(prev => cancelSuggestionGeneration(prev, threadId));
@@ -2660,7 +2670,8 @@ export function ChatPage() {
     }
     const currentDraft = getSuggestionDraft(suggestionDraftStoreRef.current, threadId);
     if (currentDraft.generating) return;
-    const submittedIntent = currentDraft.intent;
+    const hasIntentOverride = options.intentOverride !== undefined;
+    const submittedIntent = hasIntentOverride ? options.intentOverride! : currentDraft.intent;
     if (countCodePoints(submittedIntent) > MAX_SUGGESTION_INTENT_CODE_POINTS) return;
 
     const epoch = contextEpochRef.current;
@@ -2675,7 +2686,11 @@ export function ChatPage() {
 
     let requestVersion = 0;
     commitSuggestionDraftStore(prev => {
-      const started = startSuggestionGeneration(prev, threadId, {deepMode, forceTakeover});
+      const started = startSuggestionGeneration(prev, threadId, {
+        deepMode,
+        forceTakeover,
+        ...(hasIntentOverride ? {intentOverride: submittedIntent} : {}),
+      });
       requestVersion = started.requestVersion;
       return started.store;
     });
@@ -4072,6 +4087,8 @@ export function ChatPage() {
               onQuickCustomerChange={handleQuickCustomerChange}
               onSubmitQuickCustomer={targetThreadId => void handleSubmitQuickCustomer(targetThreadId)}
               onIntentChange={handleSuggestionIntentChange}
+              onRestoreSuggestionSnapshot={handleRestoreSuggestionSnapshot}
+              onDismissSuggestionSnapshot={handleDismissSuggestionSnapshot}
               onGenerateSuggestions={(targetThreadId, lang, options) =>
                 void handleGenerateSuggestions(targetThreadId, lang, options)
               }

@@ -840,7 +840,8 @@ test('providerSupportsHostMcp covers CLI MCP providers, vela-core covers all 7, 
   assert.ok(botsPageSource.includes('botDesktopClient.savePolicyWithDevice'));
 
   const settingsSource = readFileSync(join(process.cwd(), 'src/bots/BotSettingsView.tsx'), 'utf8');
-  assert.ok(settingsSource.includes('已默认对 Agent 开放全部工作区数据与工具'));
+  assert.ok(settingsSource.includes('resolveBotAccessPresentation'));
+  assert.ok(settingsSource.includes('开启完全访问'));
   assert.ok(settingsSource.includes("me.policy.timeZone === 'Asia/Shanghai' ? '北京时间' : me.policy.timeZone"));
 });
 

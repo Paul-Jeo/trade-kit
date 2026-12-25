@@ -1,5 +1,4 @@
 import type {BotEffortLevel, BotProviderId} from '../bot-desktop-bridge.ts';
-import {PROVIDER_META} from '../bot-models.ts';
 import type {
   ChatCustomerContextResponse,
   ChatCustomerDetail,
@@ -8,20 +7,15 @@ import type {
   ChatSuggestionBlocked,
   ChatSuggestionCitation,
   ChatSuggestionLine,
-  ChatSuggestionMetrics,
   ChatSuggestionOption,
   ChatSuggestionRecord,
   ChatThread,
 } from '../chat-types.ts';
 import {languageNames, languages} from '../companies.ts';
-import {currencyNames, type Customer, type Language} from '../domain.ts';
+import {currencyNames, type Language} from '../domain.ts';
 import type {SuggestionWriteRecord} from './chat-client.ts';
 import type {ThreadWriteRecord} from './chat-state.ts';
-import {
-  countCodePoints,
-  toForeignChatLanguage,
-  type ChatForeignLanguage,
-} from './chat-utils.ts';
+import {countCodePoints} from './chat-utils.ts';
 
 export const MAX_SUGGESTION_INTENT_CODE_POINTS = 1000;
 export const MAX_QUICK_CUSTOMER_NAME_CODE_POINTS = 120;
@@ -39,6 +33,7 @@ export const QUICK_CUSTOMER_CURRENCY_OPTIONS: ReadonlyArray<{
 }> = Object.entries(currencyNames).map(([code, label]) => ({code, label}));
 
 export interface SuggestionGenerateOptions {
+  intentOverride?: string;
   deepMode?: boolean;
   forceTakeover?: boolean;
   provider?: BotProviderId;
@@ -58,7 +53,8 @@ export interface CitationTierPresentation {
 export interface SuggestionDraftState {
   intent: string;
   pendingIntent: string;
-  targetLang: ChatForeignLanguage | null;
+  failedIntent: string | null;
+  cancelledIntent: string | null;
   version: number;
   generating: boolean;
   generatingKind: SuggestionGeneratingKind | null;
@@ -67,7 +63,6 @@ export interface SuggestionDraftState {
   activeRequestVersion: number | null;
   error: string;
   errorStatus: number | null;
-  selectedSuggestionId: string | null;
 }
 
 export type SuggestionDraftStore = Record<string, SuggestionDraftState>;
@@ -112,7 +107,8 @@ export interface OrderStagePresentation {
 export const EMPTY_SUGGESTION_DRAFT: Readonly<SuggestionDraftState> = Object.freeze({
   intent: '',
   pendingIntent: '',
-  targetLang: null,
+  failedIntent: null,
+  cancelledIntent: null,
   version: 0,
   generating: false,
   generatingKind: null,
@@ -121,7 +117,6 @@ export const EMPTY_SUGGESTION_DRAFT: Readonly<SuggestionDraftState> = Object.fre
   activeRequestVersion: null,
   error: '',
   errorStatus: null,
-  selectedSuggestionId: null,
 });
 
 export const EMPTY_QUICK_CUSTOMER_DRAFT: Readonly<QuickCustomerDraftState> = Object.freeze({
@@ -146,75 +141,55 @@ export function getSuggestionDraft(
   return store[threadId] ?? EMPTY_SUGGESTION_DRAFT;
 }
 
-export function effectiveSuggestionTargetLang(
-  draft: Pick<SuggestionDraftState, 'targetLang'>,
-  defaultLang: ChatForeignLanguage,
-): ChatForeignLanguage {
-  return draft.targetLang ?? defaultLang;
-}
-
-export function resolveSuggestionDefaultTargetLang(
-  thread: Pick<ChatThread, 'detectedLang'> | null | undefined,
-  linkedCustomer?: Pick<ChatCustomerDetail, 'language'> | null,
-  storeCustomer?: Pick<Customer, 'language'> | null,
-): ChatForeignLanguage {
-  const fromThread = toForeignChatLanguage(thread?.detectedLang);
-  if (fromThread) return fromThread;
-  const fromLinked = toForeignChatLanguage(linkedCustomer?.language);
-  if (fromLinked) return fromLinked;
-  const fromStore = toForeignChatLanguage(storeCustomer?.language);
-  if (fromStore) return fromStore;
-  return 'en';
-}
-
 export function updateSuggestionIntent(
   store: SuggestionDraftStore,
   threadId: string,
   intent: string,
 ): SuggestionDraftStore {
   const prev = store[threadId] ?? EMPTY_SUGGESTION_DRAFT;
-  if (prev.intent === intent && !prev.error) return store;
+  // Keep a separate failed-request snapshot intact while the user edits another unsent draft.
+  const keepSeparateError = Boolean(prev.error && prev.failedIntent !== null && prev.intent !== prev.failedIntent);
+  if (prev.intent === intent && (!prev.error || keepSeparateError)) return store;
   return {
     ...store,
     [threadId]: {
       ...prev,
       intent,
-      error: '',
-      errorStatus: null,
+      ...(keepSeparateError ? {} : {error: '', errorStatus: null, failedIntent: null}),
     },
   };
 }
 
-export function updateSuggestionTargetLang(
+export function restoreSuggestionSnapshot(
   store: SuggestionDraftStore,
   threadId: string,
-  targetLang: ChatForeignLanguage,
 ): SuggestionDraftStore {
-  const prev = store[threadId] ?? EMPTY_SUGGESTION_DRAFT;
-  if (prev.targetLang === targetLang && !prev.error) return store;
+  const prev = store[threadId];
+  if (!prev) return store;
+  const snapshot = prev.failedIntent ?? prev.cancelledIntent;
+  if (snapshot === null) return store;
   return {
     ...store,
     [threadId]: {
       ...prev,
-      targetLang,
-      error: '',
-      errorStatus: null,
+      intent: snapshot,
+      cancelledIntent: null,
+      ...(prev.error ? {} : {failedIntent: null}),
     },
   };
 }
 
-export function selectSuggestionRecord(
+export function dismissSuggestionSnapshot(
   store: SuggestionDraftStore,
   threadId: string,
-  suggestionId: string | null,
 ): SuggestionDraftStore {
-  const prev = store[threadId] ?? EMPTY_SUGGESTION_DRAFT;
-  if (prev.selectedSuggestionId === suggestionId) return store;
+  const prev = store[threadId];
+  if (!prev || prev.cancelledIntent === null) return store;
   return {
     ...store,
     [threadId]: {
       ...prev,
-      selectedSuggestionId: suggestionId,
+      cancelledIntent: null,
     },
   };
 }
@@ -228,6 +203,8 @@ export function startSuggestionGeneration(
   const requestVersion = prev.version + 1;
   const deepMode = Boolean(options.deepMode);
   const forceTakeover = Boolean(options.forceTakeover);
+  const hasIntentOverride = options.intentOverride !== undefined;
+  const submittedIntent = hasIntentOverride ? options.intentOverride! : prev.intent;
   const generatingKind: SuggestionGeneratingKind = forceTakeover
     ? 'takeover'
     : deepMode
@@ -239,8 +216,10 @@ export function startSuggestionGeneration(
       ...store,
       [threadId]: {
         ...prev,
-        intent: '',
-        pendingIntent: prev.intent,
+        intent: hasIntentOverride ? prev.intent : '',
+        pendingIntent: submittedIntent,
+        failedIntent: null,
+        cancelledIntent: null,
         version: requestVersion,
         generating: true,
         generatingKind,
@@ -261,12 +240,14 @@ export function cancelSuggestionGeneration(
   if (!threadId) return store;
   const prev = store[threadId];
   if (!prev || (!prev.generating && prev.activeRequestVersion === null)) return store;
+  const hasNewDraft = Boolean(prev.intent.trim());
   return {
     ...store,
     [threadId]: {
       ...prev,
-      intent: prev.intent.trim() ? prev.intent : prev.pendingIntent,
+      intent: hasNewDraft ? prev.intent : prev.pendingIntent,
       pendingIntent: '',
+      cancelledIntent: hasNewDraft && prev.pendingIntent.trim() ? prev.pendingIntent : null,
       version: prev.version + 1,
       generating: false,
       generatingKind: null,
@@ -283,12 +264,14 @@ export function cancelSuggestionGenerationForVersion(
   if (!threadId) return store;
   const prev = store[threadId];
   if (!prev || prev.activeRequestVersion !== requestVersion) return store;
+  const hasNewDraft = Boolean(prev.intent.trim());
   return {
     ...store,
     [threadId]: {
       ...prev,
-      intent: prev.intent.trim() ? prev.intent : prev.pendingIntent,
+      intent: hasNewDraft ? prev.intent : prev.pendingIntent,
       pendingIntent: '',
+      cancelledIntent: hasNewDraft && prev.pendingIntent.trim() ? prev.pendingIntent : null,
       version: prev.version + 1,
       generating: false,
       generatingKind: null,
@@ -321,6 +304,8 @@ export function finishSuggestionGenerationSuccess(
     [threadId]: {
       ...prev,
       pendingIntent: '',
+      failedIntent: null,
+      cancelledIntent: null,
       generating: false,
       generatingKind: null,
       lastDeepMode: false,
@@ -328,7 +313,6 @@ export function finishSuggestionGenerationSuccess(
       activeRequestVersion: null,
       error: '',
       errorStatus: null,
-      selectedSuggestionId: suggestion.id,
     },
   };
 }
@@ -353,12 +337,15 @@ export function finishSuggestionGenerationError(
   ) {
     return store;
   }
+  const hasNewDraft = Boolean(prev.intent.trim());
   return {
     ...store,
     [threadId]: {
       ...prev,
-      intent: prev.intent.trim() ? prev.intent : prev.pendingIntent,
+      intent: hasNewDraft ? prev.intent : prev.pendingIntent,
       pendingIntent: '',
+      failedIntent: prev.pendingIntent,
+      cancelledIntent: null,
       generating: false,
       generatingKind: null,
       activeRequestVersion: null,
@@ -651,33 +638,24 @@ export function applyAdoptedSuggestion(
   return upsertRecentSuggestion(recentSuggestions, updatedRecord);
 }
 
-export function resolveVisibleSuggestion(
-  recentSuggestions: readonly ChatSuggestionRecord[],
-  selectedSuggestionId: string | null,
-): ChatSuggestionRecord | null {
-  if (!recentSuggestions.length) return null;
-  if (selectedSuggestionId) {
-    const matched = recentSuggestions.find(item => item.id === selectedSuggestionId);
-    if (matched) return matched;
-  }
-  return recentSuggestions[0] ?? null;
-}
-
 export function shouldApplySuggestionActionOutcome(
   token: SuggestionActionToken,
   current: {
     mounted: boolean;
     threadId: string | null;
-    suggestionId: string | null;
+    displayedSuggestionIds: ReadonlySet<string> | readonly string[];
     latestOpSeq: number;
   },
 ): boolean {
+  const hasSuggestion = Array.isArray(current.displayedSuggestionIds)
+    ? current.displayedSuggestionIds.includes(token.suggestionId)
+    : (current.displayedSuggestionIds as ReadonlySet<string>).has(token.suggestionId);
   return (
     current.mounted &&
     token.index >= 0 &&
     token.opSeq === current.latestOpSeq &&
     token.threadId === current.threadId &&
-    token.suggestionId === current.suggestionId
+    hasSuggestion
   );
 }
 
@@ -780,6 +758,7 @@ export function resolveTakeoverGenerateOptions(
   return {
     forceTakeover: true,
     ...(record?.metadata?.metrics?.deepMode ? {deepMode: true} : {}),
+    ...(record ? {intentOverride: record.userIntent} : {}),
   };
 }
 
@@ -842,41 +821,6 @@ export function resolveOptionForeignText(
     .map(line => line.foreignText.trim())
     .filter(Boolean)
     .join('\n');
-}
-
-export function formatSuggestionMetricsSummary(
-  metrics: ChatSuggestionMetrics | null | undefined,
-  provider?: string | null,
-): string {
-  const parts: string[] = [];
-  if (provider && Object.hasOwn(PROVIDER_META, provider)) {
-    const label = PROVIDER_META[provider as BotProviderId].name;
-    parts.push(metrics?.model ? `${label} · ${metrics.model}` : label);
-  } else if (metrics?.model) {
-    parts.push(metrics.model);
-  }
-  if (!metrics) return parts.join(' · ');
-  if (
-    typeof metrics.latencyMs === 'number' &&
-    Number.isFinite(metrics.latencyMs) &&
-    metrics.latencyMs >= 0
-  ) {
-    const label =
-      metrics.latencyMs < 100
-        ? '0.1 秒'
-        : `${(Math.round(metrics.latencyMs / 100) / 10).toFixed(1)} 秒`;
-    parts.push(label);
-  }
-  if (typeof metrics.cachedTokens === 'number' && metrics.cachedTokens > 0) {
-    parts.push('已命中缓存');
-  }
-  if (metrics.deepMode) {
-    parts.push('深度策略');
-  }
-  if (metrics.toolFallbackUsed) {
-    parts.push('已查阅资料库');
-  }
-  return parts.join(' · ');
 }
 
 export function suggestionGeneratingLabel(

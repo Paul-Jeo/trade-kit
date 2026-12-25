@@ -22,6 +22,11 @@ import {
   validateBotCoreGrants,
 } from '../bot-grants.ts';
 import {
+  buildCrmApproveAccountsPatch,
+  buildCrmPolicySavePatch,
+  resolveBotAccessPresentation,
+} from './bot-access-policy.ts';
+import {
   BOT_CORE_MODULE_META,
   buildFullAccessUpgrade,
   createBotSettingsDraft,
@@ -683,7 +688,8 @@ test('BotSettingsView adheres strictly to Orca wording without fabricated depth 
   }
   for (const required of [
     '访问权限',
-    '已默认对 Agent 开放全部工作区数据与工具',
+    'resolveBotAccessPresentation',
+    '开启完全访问',
     '开启自动回复',
     '防封与风控',
     '沉默客户激活',
@@ -1029,9 +1035,10 @@ test('W4: full-access grants, allowAll* mutual exclusion, and legacy non-escalat
   assert.ok(describeProviderMcpSupport('kimi', 'api_key').unavailableReason?.includes('Kimi CLI'));
 });
 
-test('W4: BotSettingsView & McpServersSettings default to full access without permission-matrix walls and keep dirty notice', () => {
+test('W4: BotSettingsView computes access honestly without permission-matrix walls and keeps dirty notice', () => {
   const settingsSource = readFileSync(join(process.cwd(), 'src/bots/BotSettingsView.tsx'), 'utf8');
-  assert.ok(settingsSource.includes('已默认对 Agent 开放全部工作区数据与工具'));
+  assert.ok(settingsSource.includes('resolveBotAccessPresentation'));
+  assert.ok(settingsSource.includes('开启完全访问'));
   assert.ok(settingsSource.includes('配置已更新，保留你的草稿'));
   assert.equal(settingsSource.includes('高级数据权限'), false);
   assert.equal(settingsSource.includes('BOT_CORE_MODULE_META'), false);
@@ -1048,6 +1055,10 @@ test('W4: BotSettingsView & McpServersSettings default to full access without pe
     'Old non-core-only skill restriction wording must be removed',
   );
 
+  const botsPageSource = readFileSync(join(process.cwd(), 'src/bots/BotsPage.tsx'), 'utf8');
+  assert.equal(botsPageSource.includes('设置 → 连接器'), false, 'Dead connectors guidance must be removed');
+  assert.ok(botsPageSource.includes('设置 → 工作区能力'));
+
   const mcpSource = readFileSync(join(process.cwd(), 'src/bots/McpServersSettings.tsx'), 'utf8');
   assert.ok(mcpSource.includes('VELA_CORE_WRITE_TOOLS'));
   assert.ok(mcpSource.includes('项直接写入'));
@@ -1056,6 +1067,72 @@ test('W4: BotSettingsView & McpServersSettings default to full access without pe
     false,
     'Old readonly+propose-only copy in McpServersSettings must be updated',
   );
+});
+
+test('R1 BLOCKER 1 & 8: CRM policy save omits unapproved accounts and access presentation reflects actual coreGrants', () => {
+  // BLOCKER 1: Disabling daily CRM sorting never attaches unapproved accounts or desktopConfirmed
+  const disabling = buildCrmPolicySavePatch(
+    {version: 3, enabled: true, localTime: '21:30', attachmentMode: 'off'},
+    {enabled: false, localTime: '21:30', attachmentMode: 'off'},
+  );
+  assert.equal(disabling.needsConsent, false);
+  assert.equal(disabling.needsDeviceForTime, false);
+  assert.equal(disabling.patch.enabled, false);
+  assert.equal(disabling.patch.expectedVersion, 3);
+  assert.equal('approvedAccounts' in disabling.patch, false);
+  assert.equal('desktopConfirmed' in disabling.patch, false);
+
+  // Expanding daily schedule requires explicit consent and does not fake desktopConfirmed
+  const enabling = buildCrmPolicySavePatch(
+    {version: 3, enabled: false, localTime: '21:30', attachmentMode: 'off'},
+    {enabled: true, localTime: '21:30', attachmentMode: 'off'},
+  );
+  assert.equal(enabling.needsConsent, true);
+  assert.equal('desktopConfirmed' in enabling.patch, false);
+  assert.equal('approvedAccounts' in enabling.patch, false);
+
+  // Explicit account approval patch only runs after consent modal
+  const approvePatch = buildCrmApproveAccountsPatch(
+    {version: 4, enabled: true, localTime: '21:30', attachmentMode: 'off'},
+    [{id: 'acc-1', aclEpoch: 4}],
+  );
+  assert.equal(approvePatch.desktopConfirmed, true);
+  assert.deepEqual(approvePatch.approvedAccounts, [{accountId: 'acc-1', aclEpoch: 4}]);
+
+  // BLOCKER 8: Access presentation strictly follows actual coreGrants
+  const fullView = resolveBotAccessPresentation({
+    permissionMode: 'full-access',
+    coreGrants: FULL_ACCESS_BOT_CORE_GRANTS,
+  });
+  assert.equal(fullView.isFullAccess, true);
+  assert.equal(fullView.badgeLabel, '完全访问');
+  assert.equal(fullView.summaryDesc, '已对 Agent 开放全部工作区数据与工具');
+
+  const disabledView = resolveBotAccessPresentation({
+    permissionMode: 'full-access',
+    coreGrants: {...FULL_ACCESS_BOT_CORE_GRANTS, enabled: false},
+  });
+  assert.equal(disabledView.isFullAccess, false);
+  assert.equal(disabledView.enabled, false);
+  assert.ok(disabledView.statusTitle.includes('受限访问（未完全开放）'));
+
+  const missingGrantsView = resolveBotAccessPresentation({
+    permissionMode: 'full-access',
+    coreGrants: undefined,
+  });
+  assert.equal(missingGrantsView.isFullAccess, false);
+  assert.equal(missingGrantsView.enabled, false);
+
+  const partialView = resolveBotAccessPresentation({
+    permissionMode: 'full-access',
+    coreGrants: {
+      ...FULL_ACCESS_BOT_CORE_GRANTS,
+      modules: {...FULL_ACCESS_BOT_CORE_GRANTS.modules, prospecting: false},
+    },
+  });
+  assert.equal(partialView.isFullAccess, false);
+  assert.equal(partialView.enabled, true);
+  assert.ok(partialView.summaryDesc.includes('受限访问（未完全开放）'));
 });
 
 test('W4: readableError strips Electron IPC wrappers, maps busy/cancelled, and hides mixed English diagnostics', () => {

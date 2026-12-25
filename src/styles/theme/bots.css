@@ -3938,7 +3938,7 @@ nav.bots-settings-crumb,
 
 .bots-auto-top {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
@@ -3948,7 +3948,7 @@ nav.bots-settings-crumb,
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 7px;
   padding: 0;
   border: 0;
@@ -3958,19 +3958,17 @@ nav.bots-settings-crumb,
   cursor: pointer;
 }
 
+.bots-auto-main .bots-status-dot,
+.bots-auto-main .bots-spinner-ring { flex-shrink: 0; margin-top: 4px; }
 .bots-auto-main:focus-visible,
-.bots-auto-switch:focus-visible {
-  outline: 2px solid var(--brand);
-  outline-offset: 2px;
-}
-
+.bots-auto-switch:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .bots-auto-name {
   font-size: 12.5px;
   font-weight: 600;
+  line-height: 1.38;
   color: var(--ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .bots-auto-switch {
@@ -3981,6 +3979,8 @@ nav.bots-settings-crumb,
   background: var(--fill-2);
   position: relative;
   flex-shrink: 0;
+  align-self: flex-start;
+  margin-top: 2px;
   padding: 0;
   cursor: pointer;
   transition: background-color 140ms ease, border-color 140ms ease;

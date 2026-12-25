@@ -335,7 +335,7 @@ export function ChatSuggestionResultBlock({
               type="button"
               className="chat-rp-foot-btn"
               disabled={!canGenerate}
-              onClick={() => onTriggerGenerate({deepMode: true})}
+              onClick={() => onTriggerGenerate({deepMode: true, intentOverride: visibleSuggestion.userIntent})}
               title="结合全部策略卡与资料库检索重新起草"
             >
               深度策略重拟

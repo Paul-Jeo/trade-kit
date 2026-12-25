@@ -5157,14 +5157,42 @@ test('M6 R2 outreach concurrency regressions (4A editBaseVersion conflict, 4B sa
   assert.equal(await page.getByRole('button', {name: '登记为已手工联系'}).isDisabled(), true);
 });
 
-test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-line automations/settings full-access, and presentation removal + openAccess', async context => {
-  const nowIso = new Date().toISOString();
+test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-line automations/settings full-access, and R1 regressions (B2-B7, N2)', async context => {
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const olderIso = new Date(nowMs - 10 * 60_000).toISOString();
   const botId = '11111111-1111-4111-8111-111111111111';
+  const bot2Id = '11111111-1111-4111-8111-111111111112';
   const homeChatId = '22222222-2222-4222-8222-222222222222';
+  const scopedChatId = '22222222-2222-4222-8222-222222222223';
   const accId = '33333333-3333-4333-8333-333333333333';
   const threadId = '44444444-4444-4444-8444-444444444444';
+  const sugOldId = '55555555-5555-4555-8555-555555555554';
   const sug1Id = '55555555-5555-4555-8555-555555555555';
-  const sug2Id = '66666666-6666-4666-8666-666666666666';
+  const fullCoreGrants = {
+    schemaVersion: 2,
+    enabled: true,
+    writeMode: 'direct',
+    modules: {
+      overview: true,
+      crm: true,
+      orders: true,
+      products: true,
+      glossary: true,
+      companies: true,
+      templates: true,
+      kb: true,
+      chat: true,
+      settings: true,
+      prospecting: true,
+    },
+    allowAllAccounts: true,
+    accountIds: [],
+    allowAllCompanies: true,
+    companyIds: [],
+    allowAllCustomers: true,
+    allowProposals: true,
+  };
   const data = qaWorkspace();
   data.customers = [
     {
@@ -5182,9 +5210,25 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
       version: 1,
       updated: nowIso,
     },
+    {
+      id: 'cust-two',
+      name: 'Saigon Sun Grid',
+      address: 'Da Nang',
+      contact: 'Tran Linh',
+      phone: '+84 90 384 9988',
+      registration: '',
+      email: 'linh@saigonsun.vn',
+      note: '二期客户',
+      language: 'en',
+      currency: 'USD',
+      disabled: false,
+      version: 1,
+      updated: nowIso,
+    },
   ];
   const snapshot = makeBrowserCrmSnapshot([
     {id: 'cust-distill', name: 'Minh Solar Trading', stage: 'S2', status: 'open', tier: 'B', owner: '测试员', mustReply: true, tags: []},
+    {id: 'cust-two', name: 'Saigon Sun Grid', stage: 'S1', status: 'open', tier: 'B', owner: '测试员', mustReply: false, tags: []},
   ]);
   const mockBot = {
     id: botId,
@@ -5198,6 +5242,7 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
     effort: 'medium',
     thinkingEnabled: false,
     permissionMode: 'full-access',
+    coreGrants: fullCoreGrants,
     autoSyncUnbound: true,
     docRevision: 1,
     profileVersion: 1,
@@ -5210,6 +5255,13 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
     createdAt: nowIso,
     updatedAt: nowIso,
   };
+  const mockBot2 = {
+    ...mockBot,
+    id: bot2Id,
+    name: '单证专员 Bot',
+    description: '专职执行单证与聊天绑定',
+  };
+  const longAutomationName = '越南市场太阳能灯每周潜客巡检与每日重点客户跟进整理';
   const automations = [
     {
       id: 'auto-1',
@@ -5233,7 +5285,7 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
       id: 'auto-2',
       botId,
       kind: 'custom_prompt',
-      name: '越南市场太阳能灯每周潜客巡检',
+      name: longAutomationName,
       prompt: '巡检潜客',
       scheduleKind: 'interval',
       localTime: '09:00',
@@ -5270,6 +5322,24 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
         metrics: {latencyMs: 85300, model: 'gpt-5.4'},
       },
     },
+    {
+      id: sugOldId,
+      threadId,
+      triggerMessageId: null,
+      userIntent: 'OLDER_INTENT',
+      targetLang: 'en',
+      adoptedIndex: null,
+      provider: 'codex',
+      createdAt: olderIso,
+      suggestions: [
+        {
+          strategy: '历史初报',
+          foreignText: 'OLDER_SAMPLE',
+          chineseMeaning: '历史旧方案中文释义',
+        },
+      ],
+      metadata: {citations: []},
+    },
   ];
   const thread = {
     id: threadId,
@@ -5293,9 +5363,22 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
   };
 
   let preparePayloads = [];
-  let releasePrepare = null;
-  let prepareStarted = null;
-  const prepareStartedPromise = new Promise(resolve => { prepareStarted = resolve; });
+  let adoptRequests = [];
+  let previewPayloads = [];
+  let applyPayloads = [];
+  let commitSeq = 0;
+  let nextPrepareAction = null;
+  const scopedMessages = [];
+  let scopedChatCreated = false;
+
+  function armNextPrepare(mode = 'hold') {
+    let startedResolve;
+    let releaseResolve;
+    const started = new Promise(resolve => { startedResolve = resolve; });
+    const gate = new Promise(resolve => { releaseResolve = resolve; });
+    nextPrepareAction = {mode, startedResolve, gate};
+    return {started, release: val => releaseResolve(val)};
+  }
 
   const page = await browser.newPage({viewport: {width: 1440, height: 900}});
   const errors = [];
@@ -5308,6 +5391,21 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
 
   await page.addInitScript(({companyId}) => {
     localStorage.setItem('trade-kit-current-company', companyId);
+    window.__copiedTexts = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async text => {
+          window.__copiedTexts.push(text);
+        },
+      },
+    });
+    let resolveChatTurn = null;
+    window.__releaseChatTurn = () => {
+      resolveChatTurn?.({ok: true, text: '并发对话已完成'});
+      resolveChatTurn = null;
+    };
+    window.__cancelledChatTurnIds = [];
     window.tradeKitDesktop = {
       bot: {
         getStatus: async () => ({
@@ -5336,7 +5434,7 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
                   id: 'gpt-5.4',
                   label: 'GPT-5.4',
                   thinkingMode: 'effort',
-                  efforts: [{value: 'low', label: '低'}, {value: 'medium', label: '中'}],
+                  efforts: [{value: 'low', label: 'Low'}, {value: 'medium', label: 'Medium'}],
                   defaultEffort: 'medium',
                 },
               ],
@@ -5344,8 +5442,34 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
                 {id: 'acc-main', kind: 'oauth', label: '主账号', email: 'main@vela.test', loggedIn: true, active: true, paused: false},
               ],
             },
+            {
+              id: 'claude',
+              activeAccountId: 'acc-claude',
+              defaultModelId: 'claude-sonnet-4-6',
+              models: [
+                {
+                  id: 'claude-sonnet-4-6',
+                  label: 'Claude Sonnet 4.6',
+                  thinkingMode: 'effort',
+                  efforts: [{value: 'medium', label: 'Medium'}, {value: 'high', label: 'High'}],
+                  defaultEffort: 'high',
+                },
+              ],
+              accounts: [
+                {id: 'acc-claude', kind: 'oauth', label: 'Claude 账号', email: 'claude@vela.test', loggedIn: true, active: true, paused: false},
+              ],
+            },
           ],
         }),
+        startBotChatTurn: async () => new Promise(resolve => {
+          resolveChatTurn = resolve;
+        }),
+        cancelBotChatTurn: async input => {
+          window.__cancelledChatTurnIds.push(input?.chatId ?? 'unknown');
+          resolveChatTurn?.({ok: false, code: 'cancelled', error: '已取消'});
+          resolveChatTurn = null;
+          return {ok: true};
+        },
         runChatSuggest: async () => ({
           ok: true,
           provider: 'codex',
@@ -5385,11 +5509,26 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
       });
     }
     if (pathname === '/api/chat/reminders') return route.fulfill({json: {reminders: []}});
+    if (pathname.startsWith('/api/chat/suggestions/') && pathname.endsWith('/adopt') && req.method() === 'POST') {
+      const sid = pathname.split('/')[4];
+      const body = JSON.parse(req.postData() || '{}');
+      adoptRequests.push({suggestionId: sid, adoptedIndex: body.adoptedIndex});
+      const target = recentSuggestions.find(s => s.id === sid);
+      if (target) target.adoptedIndex = body.adoptedIndex;
+      return route.fulfill({json: {suggestion: target ?? recentSuggestions[0]}});
+    }
     if (pathname === '/api/chat/suggest/prepare' && req.method() === 'POST') {
       const body = JSON.parse(req.postData() || '{}');
       preparePayloads.push(body);
-      prepareStarted?.();
-      await new Promise(resolve => { releasePrepare = resolve; });
+      const action = nextPrepareAction;
+      nextPrepareAction = null;
+      if (action) {
+        action.startedResolve();
+        const outcome = await action.gate;
+        if (outcome === 'error') {
+          return route.fulfill({status: 500, json: {error: '模型服务暂时不可用'}});
+        }
+      }
       return route.fulfill({
         json: {
           blocked: false,
@@ -5415,20 +5554,21 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
     }
     if (pathname === '/api/chat/suggest/commit' && req.method() === 'POST') {
       const body = JSON.parse(req.postData() || '{}');
+      commitSeq += 1;
       const created = {
-        id: sug2Id,
+        id: `66666666-6666-4666-8666-66666666666${commitSeq}`,
         threadId,
         triggerMessageId: null,
         userIntent: body.userIntent || '',
         targetLang: 'en',
         adoptedIndex: null,
         provider: 'codex',
-        createdAt: new Date(Date.now() + 1000).toISOString(),
+        createdAt: new Date(Date.now() + commitSeq * 1000).toISOString(),
         suggestions: [
           {
             strategy: '跟进样品',
-            foreignText: 'We can ship 2 pcs test sample within 3 days via DHL.',
-            chineseMeaning: '我们可以在 3 天内通过 DHL 发出 2 只测试样品。',
+            foreignText: `Sample reply #${commitSeq}: ${body.userIntent || 'auto'}`,
+            chineseMeaning: `第 ${commitSeq} 轮方案中文释义`,
           },
         ],
         metadata: {citations: [{tier: 'fact', label: '样品规则', detail: '3 天发样'}]},
@@ -5450,11 +5590,55 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
     if (pathname === '/api/bots/workspace') {
       return route.fulfill({
         json: {
-          bots: [mockBot],
-          chats: [{id: homeChatId, botId, title: '主聊天', isHome: true, contextScopeKey: null, codexThreadId: null, lastMessagePreview: '', lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso}],
+          bots: [mockBot, mockBot2],
+          chats: [
+            {id: homeChatId, botId, title: '主聊天', isHome: true, contextScopeKey: null, codexThreadId: null, lastMessagePreview: '', lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso},
+            ...(scopedChatCreated
+              ? [{id: scopedChatId, botId, title: '聊天 · Minh Solar Trading', isHome: false, contextScopeKey: `chat:${threadId}`, codexThreadId: null, lastMessagePreview: '', lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso}]
+              : []),
+          ],
           automations,
         },
       });
+    }
+    if (pathname === `/api/bots/profiles/${botId}/chats` && req.method() === 'POST') {
+      const body = JSON.parse(req.postData() || '{}');
+      scopedChatCreated = true;
+      return route.fulfill({
+        json: {
+          id: scopedChatId,
+          botId,
+          title: body.title || '聊天',
+          isHome: false,
+          contextScopeKey: body.contextScopeKey || null,
+          codexThreadId: null,
+          lastMessagePreview: '',
+          lastMessageAt: nowIso,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      });
+    }
+    if (pathname === `/api/bots/chats/${scopedChatId}/messages` && req.method() === 'POST') {
+      const body = JSON.parse(req.postData() || '{}');
+      const msg = {
+        id: `msg-${scopedMessages.length + 1}`,
+        chatId: scopedChatId,
+        role: body.role || 'user',
+        content: body.content || '',
+        status: body.status || 'done',
+        createdAt: nowIso,
+      };
+      scopedMessages.push(msg);
+      return route.fulfill({
+        json: {
+          message: msg,
+          chat: {id: scopedChatId, botId, title: '聊天 · Minh Solar Trading', isHome: false, contextScopeKey: `chat:${threadId}`, codexThreadId: null, lastMessagePreview: msg.content, lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso},
+        },
+      });
+    }
+    if (pathname === `/api/bots/chats/${scopedChatId}/messages` && req.method() === 'GET') {
+      return route.fulfill({json: {messages: scopedMessages}});
     }
     if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: [], totalPending: 0, counts: {crm: 0, prefill: 0, reply: 0, decision: 0}, nextCursor: null}});
     if (pathname === '/api/bots/decisions') return route.fulfill({json: {decisions: []}});
@@ -5494,7 +5678,13 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
       });
     }
     if (pathname === `/api/bots/chats/${homeChatId}/messages`) return route.fulfill({json: {messages: []}});
-    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname === '/api/bots/chats/by-scope') {
+      return route.fulfill({
+        json: scopedChatCreated
+          ? {chat: {id: scopedChatId, botId, title: '聊天 · Minh Solar Trading', isHome: false, contextScopeKey: `chat:${threadId}`, codexThreadId: null, lastMessagePreview: '', lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso}, messages: scopedMessages}
+          : {chat: null, messages: []},
+      });
+    }
     if (pathname.startsWith('/api/bots/automations/') && req.method() === 'PATCH') {
       const id = pathname.split('/').pop();
       const body = JSON.parse(req.postData() || '{}');
@@ -5503,48 +5693,83 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
       return route.fulfill({json: target ?? {}});
     }
     if (pathname === '/api/bots/quick-actions/preview' && req.method() === 'POST') {
+      const body = JSON.parse(req.postData() || '{}');
+      previewPayloads.push(body);
       return route.fulfill({
         json: {
-          preview: {
-            previewId: 'prev-chat-bind',
-            targetModule: 'chat',
-            objectId: threadId,
-            expiresAt: new Date(Date.now() + 60_000).toISOString(),
-            diff: [{field: 'customerId', before: 'Minh Solar Trading', after: 'Minh Solar Trading', action: 'unchanged', protectedByManual: false}],
-          },
+          previewId: 'prev-chat-bind',
+          targetModule: 'chat',
+          objectId: threadId,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          diff: [{field: 'customerId', before: 'Minh Solar Trading', after: 'Saigon Sun Grid', action: 'update', protectedByManual: false}],
+        },
+      });
+    }
+    if (pathname === '/api/bots/quick-actions/apply' && req.method() === 'POST') {
+      const body = JSON.parse(req.postData() || '{}');
+      applyPayloads.push(body);
+      return route.fulfill({
+        json: {
+          ok: true,
+          tool: 'chat.bind_customer',
+          mutatedScopes: ['chat'],
         },
       });
     }
     return route.fulfill({status: 200, json: {}});
   });
 
-  // 1. Chat 312px right pane Plan A checks
+  // 1. Chat 312px right pane Plan A + NIT 2 (real dual-Bot preview -> apply quick-bind)
   await page.goto('https://vela.test/chat?platform=whatsapp');
   await page.locator('.chat-thread-item', {hasText: 'Minh Solar Trading'}).click();
   const rightPanel = page.locator('.chat-right-panel');
   await rightPanel.getByRole('link', {name: 'Minh Solar Trading'}).waitFor();
 
-  // Persistent '已建档' bar removed; '快捷改绑' moved into 客户信息 tab & opens BotQuickActionModal
   assert.equal(await rightPanel.locator('.chat-filing-bar.is-filed').count(), 0);
   await rightPanel.getByRole('button', {name: '快捷改绑'}).click();
   const quickBindDialog = page.getByRole('dialog');
   await quickBindDialog.waitFor();
-  await page.keyboard.press('Escape');
+  await quickBindDialog.locator('.bot-qa-fields-grid select').selectOption('cust-two');
+  await quickBindDialog.getByRole('button', {name: '生成差异预览'}).click();
+  await quickBindDialog.locator('[data-diff-field="customerId"]').waitFor();
+  assert.equal(previewPayloads.length, 1);
+  assert.equal(previewPayloads[0].changes.customerId, 'cust-two');
+  assert.notEqual(previewPayloads[0].managerBotId, previewPayloads[0].specialistBotId);
+  await quickBindDialog.getByRole('button', {name: '确认写入'}).click();
   await quickBindDialog.waitFor({state: 'detached'});
+  assert.equal(applyPayloads.length, 1);
+  assert.deepEqual(applyPayloads[0], {previewId: 'prev-chat-bind', confirmed: true});
 
-  // Switch to Bot tab: verify 312px width, 0 horizontal overflow (even with adopted suggestion), visible model name, and all 4 removals
+  // 2. Switch to Bot tab: verify 312px width, 0 overflow, all 4 removals, AND BLOCKER 6 real DOM Range measurement on GPT-5.4 & Claude Sonnet 4.6
   await rightPanel.getByRole('tab', {name: 'Bot'}).click();
   await rightPanel.locator('.chat-rp-suggestion-item.is-adopted').waitFor();
+
+  async function measureModelTriggerFit() {
+    return rightPanel.evaluate(el => {
+      const label = el.querySelector('.chat-rp-dock .vela-mp-trigger-label');
+      const trigger = el.querySelector('.chat-rp-dock .vela-mp-trigger');
+      if (!label || !trigger) return null;
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      return {
+        text: label.textContent?.trim() ?? '',
+        triggerWidth: Math.round(trigger.getBoundingClientRect().width),
+        clientWidth: label.clientWidth,
+        scrollWidth: label.scrollWidth,
+        rangeWidth: range.getBoundingClientRect().width,
+        display: getComputedStyle(label).display,
+      };
+    });
+  }
+
   const chatDistillMetrics = await rightPanel.evaluate(el => {
     const scroll = el.querySelector('.chat-rp-scroll');
-    const modelLabel = el.querySelector('.chat-rp-dock .vela-mp-trigger-label');
     const textarea = el.querySelector('.chat-rp-intent-input');
     return {
       width: Math.round(el.getBoundingClientRect().width),
       panelOverflowX: el.scrollWidth - el.clientWidth,
       scrollOverflowX: scroll ? scroll.scrollWidth - scroll.clientWidth : -1,
       docOverflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-      modelLabelVisible: Boolean(modelLabel && getComputedStyle(modelLabel).display !== 'none' && modelLabel.getBoundingClientRect().width > 12),
       textareaResize: textarea ? getComputedStyle(textarea).resize : '',
       langSelectCount: el.querySelectorAll('.chat-rp-lang-select').length,
       recordMetaCount: el.querySelectorAll('.chat-rp-suggestion-record-meta').length,
@@ -5557,7 +5782,6 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
   assert.equal(chatDistillMetrics.panelOverflowX, 0);
   assert.equal(chatDistillMetrics.scrollOverflowX, 0);
   assert.equal(chatDistillMetrics.docOverflowX, 0);
-  assert.equal(chatDistillMetrics.modelLabelVisible, true);
   assert.equal(chatDistillMetrics.textareaResize, 'none');
   assert.equal(chatDistillMetrics.langSelectCount, 0);
   assert.equal(chatDistillMetrics.recordMetaCount, 0);
@@ -5565,29 +5789,113 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
   assert.equal(chatDistillMetrics.oldFooterCount, 0);
   assert.equal(chatDistillMetrics.quickBindInBotCount, 0);
 
-  // Collapsible 参考依据 + 深度策略重拟 in card footer
+  // BLOCKER 6: GPT-5.4 fits without truncation (DOM Range <= clientWidth)
+  const gptFit = await measureModelTriggerFit();
+  assert.ok(gptFit && gptFit.display !== 'none' && gptFit.text === 'GPT-5.4');
+  assert.ok(gptFit.rangeWidth <= gptFit.clientWidth + 0.5, `GPT-5.4 truncated: range=${gptFit.rangeWidth} client=${gptFit.clientWidth}`);
+  assert.ok(gptFit.scrollWidth <= gptFit.clientWidth, `GPT-5.4 scrollWidth=${gptFit.scrollWidth} > clientWidth=${gptFit.clientWidth}`);
+
+  // Switch to Claude Sonnet 4.6 and verify zero truncation via DOM Range
+  await rightPanel.locator('.chat-rp-dock .vela-mp-trigger').click();
+  await rightPanel.getByRole('tab', {name: 'Claude'}).click();
+  await rightPanel.getByRole('option', {name: 'Claude Sonnet 4.6'}).click();
+  const claudeFit = await measureModelTriggerFit();
+  assert.ok(claudeFit && claudeFit.text === 'Claude Sonnet 4.6', `Expected Claude Sonnet 4.6, got ${claudeFit?.text}`);
+  assert.ok(claudeFit.rangeWidth <= claudeFit.clientWidth + 0.5, `Claude Sonnet 4.6 truncated: range=${claudeFit.rangeWidth} client=${claudeFit.clientWidth}`);
+  assert.ok(claudeFit.scrollWidth <= claudeFit.clientWidth, `Claude Sonnet 4.6 scrollWidth=${claudeFit.scrollWidth} > clientWidth=${claudeFit.clientWidth}`);
+
+  // Switch back to GPT-5.4
+  await rightPanel.locator('.chat-rp-dock .vela-mp-trigger').click();
+  await rightPanel.getByRole('tab', {name: 'Codex'}).click();
+  await rightPanel.getByRole('option', {name: 'GPT-5.4', exact: true}).click();
+
+  // Collapsible 参考依据 + 深度策略重拟
   const citeBtn = rightPanel.getByRole('button', {name: /参考依据 \(1\)/});
   assert.equal(await citeBtn.getAttribute('aria-expanded'), 'false');
   await citeBtn.click();
   assert.equal(await citeBtn.getAttribute('aria-expanded'), 'true');
   await rightPanel.getByText('报价底线 · 18W 投光灯').waitFor();
-  assert.equal(await rightPanel.getByRole('button', {name: '深度策略重拟'}).count(), 1);
 
-  // Send reply suggestion: immediately clears input, appends user bubble + generating status block into stream, omits forced targetLang
+  // BLOCKER 4: Older suggestion card copy updates button to 已复制 AND fires /adopt for sugOldId
+  const olderTurn = rightPanel.locator('.chat-bot-turn', {hasText: 'OLDER_SAMPLE'});
+  await olderTurn.getByRole('button', {name: '复制外文'}).click();
+  await olderTurn.getByRole('button', {name: '已复制'}).waitFor();
+  await olderTurn.getByText('已采用').waitFor();
+  assert.equal(adoptRequests.some(r => r.suggestionId === sugOldId && r.adoptedIndex === 0), true);
+  assert.equal(await page.evaluate(() => window.__copiedTexts.includes('OLDER_SAMPLE')), true);
+
+  // BLOCKER 5: Clicking 深度策略重拟 on older card submits OLDER_INTENT + deepMode:true and keeps bottom UNSENT_DRAFT untouched
   const intentInput = rightPanel.locator('.chat-rp-intent-input');
-  await intentInput.fill('补充 3 天 DHL 发样政策');
-  await intentInput.press('Enter');
-  await prepareStartedPromise;
-  assert.equal(await intentInput.inputValue(), '', 'input must clear immediately on submit');
-  await rightPanel.locator('.chat-bot-turn.is-generating .chat-bot-user-bubble', {hasText: '补充 3 天 DHL 发样政策'}).waitFor();
-  await rightPanel.locator('.chat-bot-gen-block').waitFor();
-  assert.equal(preparePayloads.length, 1);
-  assert.equal(preparePayloads[0].targetLang, undefined, 'targetLang must be omitted for auto-match');
-  releasePrepare?.();
-  await rightPanel.getByText('We can ship 2 pcs test sample within 3 days via DHL.').waitFor();
-  assert.equal(await rightPanel.locator('.chat-bot-gen-block').count(), 0);
+  await intentInput.fill('UNSENT_DRAFT');
+  const deepGate = armNextPrepare('hold');
+  await olderTurn.getByRole('button', {name: '深度策略重拟'}).click();
+  await deepGate.started;
+  assert.equal(preparePayloads.at(-1).userIntent, 'OLDER_INTENT');
+  assert.equal(preparePayloads.at(-1).deepMode, true);
+  assert.equal(preparePayloads.at(-1).targetLang, undefined);
+  assert.equal(await intentInput.inputValue(), 'UNSENT_DRAFT', 'card deep-mode must never swallow or clear bottom draft');
+  deepGate.release('ok');
+  await rightPanel.getByText('Sample reply #1: OLDER_INTENT').waitFor();
+  assert.equal(await intentInput.inputValue(), 'UNSENT_DRAFT');
+  await intentInput.fill('');
 
-  // 2. Bots right pane Home Plan A + two-line automations + simplified BotSettingsView
+  // BLOCKER 2 (failure path): submit FIRST_FAILED -> type SECOND_UNSENT -> 500 -> keeps SECOND_UNSENT + shows FIRST_FAILED + retry sends FIRST_FAILED
+  const failGate = armNextPrepare('hold');
+  await intentInput.fill('FIRST_FAILED');
+  await intentInput.press('Enter');
+  await failGate.started;
+  assert.equal(await intentInput.inputValue(), '', 'input must clear immediately on submit');
+  await intentInput.fill('SECOND_UNSENT');
+  failGate.release('error');
+  const errAlert = rightPanel.locator('.chat-rp-alert', {hasText: 'FIRST_FAILED'});
+  await errAlert.waitFor();
+  assert.equal(await intentInput.inputValue(), 'SECOND_UNSENT');
+  await errAlert.getByRole('button', {name: '恢复原稿'}).waitFor();
+  const retryGate = armNextPrepare('hold');
+  await errAlert.getByRole('button', {name: '重试'}).click();
+  await retryGate.started;
+  assert.equal(preparePayloads.at(-1).userIntent, 'FIRST_FAILED', 'retry must send failed snapshot, not SECOND_UNSENT');
+  assert.equal(await intentInput.inputValue(), 'SECOND_UNSENT');
+  retryGate.release('ok');
+  await rightPanel.getByText('Sample reply #2: FIRST_FAILED').waitFor();
+  await intentInput.fill('');
+
+  // BLOCKER 2 (cancel path): submit FIRST_MESSAGE -> type NEXT_DRAFT -> cancel -> keeps NEXT_DRAFT + shows FIRST_MESSAGE + restore fills FIRST_MESSAGE
+  const cancelGate = armNextPrepare('hold');
+  await intentInput.fill('FIRST_MESSAGE');
+  await intentInput.press('Enter');
+  await cancelGate.started;
+  await intentInput.fill('NEXT_DRAFT');
+  await rightPanel.locator('.chat-bot-gen-block').getByRole('button', {name: '停止'}).click();
+  cancelGate.release('ok');
+  const cancelNotice = rightPanel.locator('.chat-rp-notice', {hasText: 'FIRST_MESSAGE'});
+  await cancelNotice.waitFor();
+  assert.equal(await intentInput.inputValue(), 'NEXT_DRAFT');
+  await cancelNotice.getByRole('button', {name: '恢复原稿'}).click();
+  assert.equal(await intentInput.inputValue(), 'FIRST_MESSAGE');
+  await intentInput.fill('');
+
+  // BLOCKER 3: In-stream suggestion 停止 cancels ONLY suggestion A, NOT concurrent Bot chat turn B
+  const concGate = armNextPrepare('hold');
+  await intentInput.fill('SUGGEST_A');
+  await intentInput.press('Enter');
+  await concGate.started;
+  await rightPanel.locator('.chat-bot-gen-block').waitFor();
+  await rightPanel.locator('.chat-bot-mode-btn', {hasText: '对话'}).click();
+  await intentInput.fill('CHAT_TURN_B');
+  await intentInput.press('Enter');
+  await rightPanel.locator('.gbot-msg.is-running').waitFor();
+  assert.equal(await rightPanel.locator('.chat-bot-gen-block').count(), 1);
+  assert.equal(await rightPanel.locator('.gbot-msg.is-running').count(), 1);
+  await rightPanel.locator('.chat-bot-gen-block').getByRole('button', {name: '停止'}).click();
+  concGate.release('ok');
+  await page.waitForFunction(() => document.querySelectorAll('.chat-bot-gen-block').length === 0);
+  assert.equal(await rightPanel.locator('.gbot-msg.is-running').count(), 1, 'concurrent Bot chat turn must stay running');
+  assert.equal(await page.evaluate(() => window.__cancelledChatTurnIds.length), 0);
+  await page.evaluate(() => window.__releaseChatTurn());
+  await rightPanel.getByText('并发对话已完成').waitFor();
+
+  // 3. Bots right pane Home Plan A + BLOCKER 7 long automation wrapping & zero hover shift + full-access BotSettingsView
   await page.goto('https://vela.test/bots');
   await page.locator('.bots-orca-home').waitFor();
   const botsHomeMetrics = await page.locator('.bots-pane-right').evaluate(el => {
@@ -5600,7 +5908,6 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
       paneOverflowX: el.scrollWidth - el.clientWidth,
       bodyOverflowX: body ? body.scrollWidth - body.clientWidth : -1,
       filterTabCount: filterTabs.length,
-      filterTabs,
       silentStripCount: el.querySelectorAll('.bots-ny-silent-bar').length,
       silentListInitiallyHidden: el.querySelectorAll('.bots-ny-silent-list').length === 0,
       idleOrchRowCount: el.querySelectorAll('.bot-orch-section.is-idle .bot-orch-trigger-btn').length,
@@ -5612,7 +5919,6 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
   assert.equal(botsHomeMetrics.width, 312);
   assert.equal(botsHomeMetrics.paneOverflowX, 0);
   assert.equal(botsHomeMetrics.bodyOverflowX, 0);
-  // Empty categories hidden: only 全部 and 客户 have items
   assert.equal(botsHomeMetrics.filterTabCount, 2);
   assert.equal(botsHomeMetrics.silentStripCount, 1);
   assert.equal(botsHomeMetrics.silentListInitiallyHidden, true);
@@ -5620,6 +5926,34 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
   assert.equal(botsHomeMetrics.autoRowCount, 2);
   assert.equal(botsHomeMetrics.switchCount, 2);
   assert.equal(botsHomeMetrics.primaryBlueButtonsInNeedsYou, 0);
+
+  // BLOCKER 7: Long automation name wraps naturally with zero ellipsis truncation and zero hover shift
+  const longAutoRow = page.locator('.bots-auto-row', {hasText: longAutomationName});
+  const longAutoName = longAutoRow.locator('.bots-auto-name');
+  const idleBox = await longAutoName.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    return {
+      x: Math.round(r.x),
+      y: Math.round(r.y),
+      width: Math.round(r.width),
+      height: Math.round(r.height),
+      clientWidth: el.clientWidth,
+      scrollWidth: el.scrollWidth,
+      textOverflow: cs.textOverflow,
+      whiteSpace: cs.whiteSpace,
+    };
+  });
+  assert.notEqual(idleBox.textOverflow, 'ellipsis');
+  assert.notEqual(idleBox.whiteSpace, 'nowrap');
+  assert.ok(idleBox.scrollWidth <= idleBox.clientWidth + 1, `Long auto name overflowed: scroll=${idleBox.scrollWidth} client=${idleBox.clientWidth}`);
+  assert.ok(idleBox.height >= 28, `Long auto name should wrap to >=2 lines, height=${idleBox.height}`);
+  await longAutoRow.hover();
+  const hoverBox = await longAutoName.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return {x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height)};
+  });
+  assert.deepEqual(hoverBox, {x: idleBox.x, y: idleBox.y, width: idleBox.width, height: idleBox.height});
 
   // Expand silent clients strip and toggle automation linear switch
   await page.locator('.bots-ny-silent-toggle').click();
@@ -5630,14 +5964,198 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
   await page.waitForFunction(() => document.querySelector('.bots-auto-switch[role="switch"][aria-label*="每日晚间聊天建档与跟进整理"]')?.getAttribute('aria-checked') === 'false');
   await page.locator('.bots-home-meta-count', {hasText: '1/2'}).waitFor();
 
-  // BotSettingsView: full access info block without permission matrix / allowlists / device bind wall
+  // BotSettingsView: full access info block for full-access Bot
   await page.locator('.bots-right-tab', {hasText: '设置'}).click();
-  await page.locator('.bots-settings-view').getByText('已默认对 Agent 开放全部工作区数据与工具').waitFor();
-  assert.equal(await page.locator('.bots-settings-view').getByText('一键开启').count(), 0);
+  await page.locator('.bots-settings-view').getByText('已对 Agent 开放全部工作区数据与工具').waitFor();
   await page.locator('.bot-inset-row-btn', {hasText: '工作区能力'}).click();
   await page.locator('.bots-settings-view').getByText('访问权限：完全访问').waitFor();
   assert.equal(await page.locator('.bots-settings-view').getByText('高级数据权限').count(), 0);
 
   // Presentation mode button completely gone
   assert.equal(await page.locator('#app-sidebar').getByRole('button', {name: /对外展示/}).count(), 0);
+});
+
+test('R1 BLOCKER 1 & 8 (Web mode): disabling CRM daily omits unapproved accounts, fixes dead guidance, and shows restricted Bot honestly with one-click full-access upgrade', async context => {
+  const nowIso = new Date().toISOString();
+  const restrictedBotId = '11111111-1111-4111-8111-111111111199';
+  const homeChatId = '22222222-2222-4222-8222-222222222299';
+  const unapprovedAccId = '33333333-3333-4333-8333-333333333399';
+  const data = qaWorkspace();
+  let botState = {
+    id: restrictedBotId,
+    name: '历史受限助手',
+    description: '尚未升级的历史 Bot',
+    avatar: 'robot',
+    presetKind: 'crm',
+    agent: 'codex',
+    model: 'gpt-5.4',
+    reasoningEffort: 'medium',
+    effort: 'medium',
+    thinkingEnabled: false,
+    permissionMode: 'full-access',
+    coreGrants: {
+      schemaVersion: 2,
+      enabled: false,
+      writeMode: 'propose',
+      modules: {
+        overview: false, crm: true, orders: true, products: true, glossary: false,
+        companies: false, templates: false, kb: true, chat: true, settings: false, prospecting: false,
+      },
+      allowAllAccounts: false,
+      accountIds: [],
+      allowAllCompanies: false,
+      companyIds: [],
+      allowAllCustomers: false,
+      allowProposals: true,
+    },
+    autoSyncUnbound: true,
+    docRevision: 1,
+    profileVersion: 1,
+    scopeVersion: 2,
+    paused: false,
+    soul: '',
+    memory: '',
+    enabledMcpIds: [],
+    capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true},
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  let policyState = {
+    enabled: true,
+    localTime: '21:30',
+    timeZone: 'Asia/Shanghai',
+    attachmentMode: 'off',
+    approvedAccounts: [],
+    version: 3,
+  };
+  const policyPatches = [];
+  const grantPatches = [];
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', err => errors.push(err.message));
+
+  await page.addInitScript(({companyId}) => {
+    localStorage.setItem('trade-kit-current-company', companyId);
+  }, {companyId: data.companies[0].id});
+
+  await page.route('**/*', async route => {
+    const req = route.request();
+    const {pathname} = new URL(req.url());
+    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/bots/me') {
+      return route.fulfill({
+        json: {
+          pendingReviewCount: 0,
+          policy: policyState,
+          ownAccounts: [
+            {id: unapprovedAccId, platform: 'whatsapp', label: '未授权主号', displayPhone: '+86 138 0000 9999', status: 'active', aclEpoch: 4},
+          ],
+          activeRun: null,
+          killSwitch: {disabled: false, reason: ''},
+        },
+      });
+    }
+    if (pathname === '/api/bots/me/policy' && req.method() === 'PATCH') {
+      const body = JSON.parse(req.postData() || '{}');
+      policyPatches.push(body);
+      if (body.approvedAccounts !== undefined || body.desktopConfirmed !== undefined) {
+        return route.fulfill({status: 403, json: {error: '需要本人有效的桌面设备授权'}});
+      }
+      policyState = {...policyState, enabled: Boolean(body.enabled), version: policyState.version + 1};
+      return route.fulfill({json: {policy: policyState}});
+    }
+    if (pathname === `/api/bots/profiles/${restrictedBotId}/grants` && req.method() === 'PATCH') {
+      const body = JSON.parse(req.postData() || '{}');
+      grantPatches.push(body);
+      botState = {...botState, coreGrants: body.coreGrants, scopeVersion: (botState.scopeVersion ?? 2) + 1};
+      return route.fulfill({json: {bot: botState, scopeVersion: botState.scopeVersion}});
+    }
+    if (pathname === '/api/bots/workspace') {
+      return route.fulfill({
+        json: {
+          bots: [botState],
+          chats: [{id: homeChatId, botId: restrictedBotId, title: '主聊天', isHome: true, contextScopeKey: null, codexThreadId: null, lastMessagePreview: '', lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso}],
+          automations: [
+            {
+              id: 'auto-crm-web',
+              botId: restrictedBotId,
+              kind: 'crm_daily',
+              name: '每日客户整理',
+              prompt: '整理今日单聊',
+              scheduleKind: 'daily',
+              localTime: '21:30',
+              daysOfWeek: [1, 2, 3, 4, 5],
+              intervalMinutes: 60,
+              timeZone: 'Asia/Shanghai',
+              enabled: true,
+              running: false,
+              lastRunAt: nowIso,
+              lastStatus: '上次已完成',
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+          ],
+        },
+      });
+    }
+    if (pathname === `/api/bots/chats/${homeChatId}/messages`) return route.fulfill({json: {messages: []}});
+    if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: [], totalPending: 0, counts: {crm: 0, prefill: 0, reply: 0, decision: 0}, nextCursor: null}});
+    if (pathname === '/api/bots/decisions') return route.fulfill({json: {decisions: []}});
+    if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
+    if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
+    if (pathname === '/api/bots/prefills') return route.fulfill({json: {proposals: []}});
+    if (pathname === '/api/bots/takeover') return route.fulfill({json: {accounts: []}});
+    if (pathname === '/api/bots/review') return route.fulfill({json: {items: [], groups: [], pendingCount: 0, nextCursor: null}});
+    if (pathname === '/api/bots/silent-followups') return route.fulfill({json: {dayKey: '2026-12-25', hints: []}});
+    return route.fulfill({status: 200, json: {}});
+  });
+
+  await page.goto('https://vela.test/bots');
+  await page.locator('.bots-orca-home').waitFor();
+
+  // BLOCKER 1 (part B): Run CRM automation with 0 approved accounts shows accurate '设置 → 工作区能力' guidance (zero dead '设置 → 连接器')
+  const autoRow = page.locator('.bots-auto-row', {hasText: '每日客户整理'});
+  await autoRow.hover();
+  await autoRow.getByRole('button', {name: /立即运行/}).click();
+  await page.getByText(/设置 → 工作区能力/).waitFor();
+  assert.equal(await page.getByText(/设置 → 连接器/).count(), 0);
+
+  // BLOCKER 8: Restricted historical Bot honestly displays 受限访问（未完全开放） and does NOT falsely claim full access
+  const settingsView = page.locator('.bots-settings-view');
+  await settingsView.waitFor();
+  await settingsView.getByText(/受限访问（未完全开放）/).waitFor();
+  assert.equal(await settingsView.getByText('已对 Agent 开放全部工作区数据与工具').count(), 0);
+
+  // BLOCKER 1 (part A): In 工作区能力, turning off 每日定时整理 and saving omits approvedAccounts & desktopConfirmed and succeeds on Web
+  await settingsView.locator('.bot-inset-row-btn', {hasText: '工作区能力'}).click();
+  await settingsView.getByText('访问权限：受限访问（未完全开放）').waitFor();
+  const dailyRow = settingsView.locator('.bot-inset-row', {hasText: '每日定时整理'});
+  await dailyRow.locator('input[type="checkbox"]').uncheck({force: true});
+  await settingsView.getByRole('button', {name: '保存整理设置'}).click();
+  await settingsView.getByText('整理设置已保存').waitFor();
+  assert.equal(policyPatches.length, 1);
+  assert.equal(policyPatches[0].enabled, false);
+  assert.equal('approvedAccounts' in policyPatches[0], false);
+  assert.equal('desktopConfirmed' in policyPatches[0], false);
+
+  // BLOCKER 8 (upgrade): Clicking 开启完全访问 writes FULL_ACCESS_BOT_CORE_GRANTS and switches UI to 完全访问
+  await settingsView.getByRole('button', {name: '开启完全访问'}).click();
+  await settingsView.getByText('访问权限：完全访问').waitFor();
+  assert.equal(grantPatches.length, 1);
+  assert.equal(grantPatches[0].expectedScopeVersion, 2);
+  assert.equal(grantPatches[0].coreGrants.enabled, true);
+  assert.equal(grantPatches[0].coreGrants.writeMode, 'direct');
+  assert.equal(grantPatches[0].coreGrants.allowAllAccounts, true);
+  assert.equal(grantPatches[0].coreGrants.allowAllCompanies, true);
+  assert.equal(grantPatches[0].coreGrants.modules.prospecting, true);
 });
