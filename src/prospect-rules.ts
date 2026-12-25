@@ -290,14 +290,20 @@ const overCommitment = [
   /免责|(?:无条件|逾期|延期).{0,8}(?:赔|退款)|(?:全部|所有|一切|全额|无限).{0,6}(?:损失|赔偿|责任)|包赔/,
   /indemnify|waive.{0,20}liability|(?:cover|compensate).{0,12}(?:all|any) (?:loss|damage)|full compensation/i,
 ];
-const nonTerminalDot = /\b(?:[a-z]\.){2,}|\b(?:inc|ltd|co|corp|no|est|vs|approx)\.|(?<=\d)\.(?=\d)/gi;
-const deniedPromise = /(?:无法|不能|不)(?:承诺|保证)|\b(?:cannot|can['’]t|do not|don['’]t|unable to|no) (?:guarantee|promise)\b/gi;
+const abbreviation = /\b(?:[a-z]\.){2,}|\b(?:inc|ltd|co|corp|no|est|vs|approx)\./gi;
+const deniedPromise = /(?:无法|不能|暂不|不)(?:承诺|保证)|\b(?:cannot|can['’]t|do not|don['’]t|unable to|no) (?:guarantee|promise)\b/gi;
+const qualityBeforeEstimate = /保证(?=(?:产品)?(?:品质|质量) *, *(?:预计|预估|参考))|\bguarantee(?= (?:product )?quality *, *(?:estimated?|approx(?:imately)?)\b)/gi;
 
 function hasOverCommitment(content: string) {
-  // Mask only the negated verb so a second promise remains visible even without punctuation.
-  const clauses = content.replace(nonTerminalDot,part => part.replaceAll('.',' '))
-    .replace(deniedPromise,',').split(/[,;.!?。\r\n]+/);
-  return clauses.some(clause => overCommitment.some(rule => rule.test(clause)));
+  // Keep commas inside promises. The last dot in "U.S." can also end a sentence.
+  const sentences = content.replace(abbreviation,(part,offset) => {
+    const continues = /^ *[a-z0-9]/.test(content.slice(offset+part.length));
+    return part.slice(0,-1).replaceAll('.',' ') + (continues ? ' ' : '.');
+  }).replace(/(?<=\d)\.(?=\d)/g,' ').split(/[;.!?。\r\n]+/);
+  return sentences.some(sentence => {
+    const text = sentence.replace(deniedPromise,' ').replace(qualityBeforeEstimate,' ');
+    return overCommitment.some(rule => rule.test(text));
+  });
 }
 
 const placeholder = /\{\{|\}\}|\[\s*(?:待|请填|填入|姓名|公司|产品|name|company|recipient|insert|your |product)|\b(?:TBD|TODO|TBC)\b/i;

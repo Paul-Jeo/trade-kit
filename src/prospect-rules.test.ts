@@ -215,6 +215,10 @@ test('M6 eight independent gates report all blockers on the editable version', (
     'We offer the lowest per-unit price.','We guarantee a 5-day lead-time.','A 7-day lead time is guaranteed.',
     'We promise delivery within five days.','We guarantee a 5‑day lead‑time.',
     'We guarantee U.S. delivery within 5 days.',
+    'We guarantee, in writing, delivery within 5 days.',
+    '我方承诺，七天内交货。','目前无法承诺具体交货日期，但我方承诺，七天内交货。',
+    '如有逾期，我方全额退款。',
+    '保证品质，预计七天内交付，但我方承诺，五天内发货。',
     'We cannot guarantee exact port clearance, but we guarantee U.S. delivery within 5 days.',
     '目前无法承诺具体交货日期，但我方承诺七天内交货。','目前无法承诺具体交货日期，但我方保证最低价。',
     'We cannot promise delivery today but we guarantee shipment tomorrow.',
@@ -232,6 +236,9 @@ test('M6 eight independent gates report all blockers on the editable version', (
     'Dear Mr. Lee, could you confirm the quantity and delivery date?','We are committed to a long-term partnership.',
     '目前无法承诺具体交货日期，请以双方确认的订单为准。','具体交期暂时无法保证。',
     'We guarantee quality. Estimated delivery in 5 days.','保证品质，预计七天内交付。',
+    'We guarantee product quality in the U.S. Delivery is estimated at 5 days.',
+    'We guarantee quality, estimated delivery in 5 days.','We guarantee quality, approx. delivery in 5 days.',
+    '保证品质，预估七天内交付。','保证产品质量，参考交期为七天。',
     'We guarantee quality\nEstimated delivery in 5 days.','保证品质！预计七天内交付。',
     '您好，参考单价为 5 元，预计七天内交货，具体交期以订单确认为准。'])
     assert.deepEqual(blocked({editedBody}),[],editedBody);
