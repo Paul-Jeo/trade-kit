@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {setClientModeFlag} from './presentation-state.ts';
-import {prospectingClient} from './prospecting-client.ts';
+import {
+  ProspectingRequestError,
+  isProspectingConflictError,
+  prospectingClient,
+} from './prospecting-client.ts';
 import {readableError} from './ui-errors.ts';
 
 test('prospectingClient parses non-JSON 502 HTML and 404 text errors into readable HTTP messages', async t => {
@@ -118,4 +122,32 @@ test('prospectingClient returns valid JSON payloads and enforces presentation mo
   } finally {
     setClientModeFlag(false);
   }
+});
+
+test('prospectingClient exposes HTTP status on ProspectingRequestError for 409 drift recovery', async t => {
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async () =>
+      new Response(JSON.stringify({error: '客户资料已变化，请重新预览并确认'}), {
+        status: 409,
+        headers: {'Content-Type': 'application/json'},
+      }),
+  );
+
+  await assert.rejects(
+    prospectingClient.convertToCrm('lead-1', {
+      opId: 'op-1',
+      crmVersionToken: 'tok-1',
+      decisions: {},
+    }),
+    err => {
+      assert.ok(err instanceof ProspectingRequestError);
+      assert.equal(err.status, 409);
+      assert.equal(isProspectingConflictError(err), true);
+      assert.equal(err.message, '客户资料已变化，请重新预览并确认');
+      return true;
+    },
+  );
+  assert.equal(isProspectingConflictError(new ProspectingRequestError(500, '服务暂不可用')), false);
 });

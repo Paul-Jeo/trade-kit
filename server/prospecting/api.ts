@@ -1,8 +1,13 @@
+import { evidenceInput } from '../../src/prospect-rules.ts';
+import { PROSPECT_CRM_FIELDS } from '../../src/prospect-types.ts';
 import { ApiError } from '../api-error.ts';
 import { defineApi, jsonReply, readSubmission, uuidPattern } from '../api-plugin.ts';
 import { openAccess, requestUser } from '../auth.ts';
 import { checkOrigin, checkWrite, perMinute, requestUrl } from '../http/guards.ts';
-import { prospect, research, reviewMaps, type Providers } from './service.ts';
+import { id as crmId, object } from '../crm/validation.ts';
+import { convertToCrm, previewCrmDiff } from './conversion.ts';
+import { dossier, listLeads, runDossier } from './dossier.ts';
+import { prospect, research, reviewMaps, validate, type Providers } from './service.ts';
 import { getBatch, listWorkspace, selectHs, writeBatch } from './store.ts';
 
 function invalid(): never { throw new ApiError(400,'请检查提交的内容'); }
@@ -26,6 +31,9 @@ export function createProspectingApi(providers: Providers = {}) {
       const path = pathname.slice('/api/prospecting/'.length);
       if (req.method === 'GET') {
         if (path === 'workspace') return reply(200,await listWorkspace(user.id));
+        if (path === 'leads') return reply(200,await listLeads(user.id));
+        const lead = /^leads\/([^/]+)\/dossier$/.exec(path);
+        if (lead) return reply(200,await dossier(user.id,uuid(lead[1])));
         const batch = /^batches\/([^/]+)$/.exec(path);
         if (batch) return reply(200,await getBatch(user.id,uuid(batch[1])));
         return next();
@@ -39,6 +47,31 @@ export function createProspectingApi(providers: Providers = {}) {
         return reply(200,await selectHs(user.id,uuid(hs[1]),body.code,body.hsVersion));
       }
       if (req.method !== 'POST') return next();
+      const lead = /^leads\/([^/]+)\/(dossier\/run|evidences|crm-diff|convert-crm|evidences\/([^/]+)\/(revoke|restore))$/.exec(path);
+      if (lead) {
+        const id = uuid(lead[1]);
+        if (lead[2] === 'dossier/run') {
+          limit(user.id);
+          return reply(200,await runDossier(user.id,id,body,providers));
+        }
+        if (lead[2] === 'evidences') {
+          const item = validate(() => evidenceInput(body));
+          return reply(201,await dossier(user.id,id,{add:[item]}));
+        }
+        if (lead[3]) {
+          const action = lead[4] === 'revoke' ? 'revoke' : 'restore';
+          const reason = action === 'revoke' ? crmId(body.reason ?? '人工撤销').trim() : undefined;
+          return reply(200,await dossier(user.id,id,{action,evidenceId:uuid(lead[3]),reason}));
+        }
+        if (process.env.QUOTE_CRM_DISABLED === '1') throw new ApiError(503,'CRM 已停用');
+        const targetCustomerId = body.targetCustomerId == null ? null : crmId(body.targetCustomerId);
+        if (lead[2] === 'crm-diff') return reply(200,await previewCrmDiff(user.id,id,{targetCustomerId}));
+        const {opId,crmVersionToken,decisions = {}} = body;
+        object(decisions,[...PROSPECT_CRM_FIELDS]);
+        if (Object.values(decisions).some(v => v !== 'use_prospect' && v !== 'keep_crm')) invalid();
+        return reply(200,await convertToCrm(user.id,id,{targetCustomerId,opId:crmId(opId),
+          crmVersionToken:crmId(crmVersionToken),decisions}));
+      }
       if (path === 'reports') return reply(201,await research(user.id,body,providers));
       if (path === 'batches') {
         const {query,sourceMode,urls} = body;

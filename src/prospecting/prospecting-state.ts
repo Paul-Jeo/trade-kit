@@ -33,8 +33,8 @@ export const PROSPECTING_TABS = [
   {
     id: 'dossier',
     label: '线索背调',
-    emptyTitle: '线索背调即将上线',
-    emptyDesc: '后续版本将在这里逐项核验企业身份、产品匹配度、直接进口证据与可联系渠道，所有结论均保留可查来源。',
+    emptyTitle: '还没有可背调的潜客',
+    emptyDesc: '先在「找潜客」生成潜客后，可在这里开展四维独立背调、管理证据撤销级联并原子转入 CRM。',
   },
   {
     id: 'outreach',

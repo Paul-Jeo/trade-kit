@@ -2,7 +2,7 @@ import { lookup } from 'node:dns/promises';
 import { get as httpGet } from 'node:http';
 import { get as httpsGet } from 'node:https';
 import { isIP } from 'node:net';
-import { cleanPublicText, publicAddress, publicWebUrl } from '../../src/prospect-rules.ts';
+import { cleanPublicText, contactEmails, publicAddress, publicWebUrl } from '../../src/prospect-rules.ts';
 import type { ProspectCandidate, ProspectQuery } from '../../src/prospect-types.ts';
 
 interface Page { body: string; location?: string }
@@ -83,7 +83,7 @@ export async function publicSearch(input: ProspectQuery, io = transport): Promis
         const page = await readPublicPage(raw, io);
         const title = cleanPublicText(page.body.match(/<title\b[^>]*>([^<]+)<\/title>/i)?.[1] ?? '').slice(0, 160);
         const domain = new URL(page.url).hostname;
-        const email = page.text.match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/i)?.[0];
+        const email = contactEmails(page.text)[0];
         return {companyName: title || domain, domain, email, url: page.url, excerpt: page.text.slice(0, 800),
           lineRef: '正文开头', reviewReason: title && page.text ? undefined : '需确认企业名称'};
       } catch (error) {

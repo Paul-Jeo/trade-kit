@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { pgBin } from '../../tests/runtime.ts';
-import { PROSPECT_BUCKETS, type ProspectBatch, type ProspectCandidate } from '../../src/prospect-types.ts';
+import { PROSPECT_BUCKETS, type LeadDossier, type ProspectBatch, type ProspectCandidate } from '../../src/prospect-types.ts';
+import { create as createCustomer } from '../../src/customers.ts';
+import type { Customer } from '../../src/domain.ts';
 import { publicSearch, readPublicPage } from './public-web.ts';
 
 test('every hop resolves again, all answers checked, no Maps, social or private sockets',async () => {
@@ -35,7 +37,7 @@ function candidate(name: string, patch: Partial<ProspectCandidate> = {}): Prospe
   return {companyName:name,url:'https://directory.test/' + name,excerpt:'buyer',lineRef:'L1',...patch};
 }
 
-test('M4 protected workspace and atomic acquisition on PG17',async t => {
+test('M4 acquisition and M5 dossier and conversion on PG17',async t => {
   const root = await mkdtemp(join(tmpdir(),'trade-prospect-'));
   const cluster = join(root,'pg');
   const env = {...process.env};
@@ -70,9 +72,21 @@ test('M4 protected workspace and atomic acquisition on PG17',async t => {
   try {
     const sql = await readFile(new URL('../migrations.sql',import.meta.url),'utf8');
     await db.query(sql.slice(0,sql.indexOf('-- M4:')));
-    await db.query(sql);
-    await db.query(sql);
+    await db.query(sql.slice(0,sql.indexOf('-- M5:')));
     assert.equal((await db.query("SELECT FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'prospect_%'")).rowCount,6);
+    const old = Array.from({length:5},() => crypto.randomUUID());
+    await db.query(`INSERT INTO prospect_batches(workspace_id,member_id,id,query,source_mode,effective_source,counts)
+      VALUES('old',$1,$2,'old','controlled_maps','controlled_maps','{}')`,old.slice(0,2));
+    await db.query(`INSERT INTO prospect_leads(workspace_id,member_id,source_batch_id,id,company_name,identity_keys)
+      VALUES('old',$1,$2,$3,'Old','{name:old}')`,old.slice(0,3));
+    await db.query(`INSERT INTO prospect_batch_hits(workspace_id,member_id,batch_id,lead_id,id,ordinal,bucket,candidate,raw_source_url)
+      VALUES('old',$1,$2,$3,$4,0,'new_company','{}','https://maps.google.com/?q=Old')`,old.slice(0,4));
+    await db.query(`INSERT INTO prospect_evidences(workspace_id,member_id,lead_id,hit_id,id,url,excerpt,line_ref,source_type)
+      VALUES('old',$1,$2,$3,$4,'https://maps.google.com/?q=Old','Old','manual','controlled_maps')`,[old[0],...old.slice(2)]);
+    await db.query(sql);
+    await db.query(sql);
+    assert.deepEqual((await db.query("SELECT dimension_key,source_kind,verdict,status,excerpt FROM prospect_evidences")).rows,
+      [{dimension_key:'company_identity',source_kind:'maps',verdict:'pending',status:'active',excerpt:'Old'}]);
     t.diagnostic((await db.query('SHOW server_version')).rows[0].server_version);
     const base = await app.listen({host:'127.0.0.1',port:0});
     const headers = {'content-type':'application/json','x-prospecting-view':'internal'};
@@ -124,8 +138,9 @@ test('M4 protected workspace and atomic acquisition on PG17',async t => {
     });
     const create = (sourceMode='public_web'):Promise<ProspectBatch> => call('batches',{sourceMode,query:'buyers'},201);
     await t.test('quota fallback, seven buckets, CRM visibility, undo and DNC recheck',async () => {
+      const buyer = createCustomer({name:'CRM Buyer',email:'sales@existing.test',phone:'',address:'',note:'',registration:'',contact:''});
       await db.query('INSERT INTO workspace_state(workspace_id,data) VALUES($1,$2)',[workspaceId,
-        {customers:[{id:'c',name:'CRM Buyer',email:'sales@existing.test'}]}]);
+        {customers:[{...buyer,id:'c'}],quotes:[]}]);
       items = [candidate('Old',{email:'info@old.test'})];
       await create();
       items = [candidate('New',{domain:'www.fresh.test'}),candidate('Existing',{email:'Sales@Existing.test'}),
@@ -197,6 +212,190 @@ test('M4 protected workspace and atomic acquisition on PG17',async t => {
       const result = await call('batches/'+batch.id+'/hits/'+added.hits[0].id+'/maps',{...entry,result:'uncertain'});
       assert.equal(result.hits[0].mapsReviews.length,2);
       assert.equal(webCalls,before);
+    });
+    await t.test('M5 controlled checks, evidence history, live eligibility and access boundaries',async () => {
+      const lead = candidate('Atlas',{domain:'atlas.test',email:'buy@atlas.test',country:'Chile'});
+      items = [lead];
+      const id = (await create()).hits[0].leadId;
+      const path = 'leads/'+id;
+      const add = path+'/evidences';
+      const run = path+'/dossier/run';
+      assert.ok((await call('leads')).some((l:LeadDossier) => l.id === id));
+      assert.ok(!(await call('leads',undefined,200,other.cookie)).some((l:LeadDossier) => l.id === id));
+      await call(path+'/dossier',undefined,404,other.cookie);
+      await call(path+'/crm-diff',{},404,other.cookie);
+      await call(path+'/convert-crm',{opId:'steal',crmVersionToken:'x'},404,other.cookie);
+      await call('leads',undefined,403,me.cookie,{'x-client-mode':'1'});
+      await call(run,{},403,me.cookie,{referer:base+'/share/private'});
+      process.env.QUOTE_OPEN_ACCESS='1';
+      try { await call('leads',undefined,401); await call(path+'/crm-diff',{},401); }
+      finally { process.env.QUOTE_OPEN_ACCESS='0'; }
+      const before = webCalls;
+      await call(run,{urls:['https://atlas.test']},404,other.cookie);
+      await call(run,{urls:['http://127.1']},400);
+      assert.equal((await call(run,{})).dimensions.company_identity,'pending');
+      assert.equal(webCalls,before);
+      items = [{...lead,url:'https://atlas.test',excerpt:'Atlas sales buy@atlas.test'}];
+      const checked = await call(run,{urls:[items[0].url]});
+      assert.deepEqual(checked.dimensions,{company_identity:'verified',contact_channel:'verified',
+        product_fit:'not_found',direct_import_signal:'not_found'});
+      const proof = {url:'https://atlas.test/products',excerpt:'Pumps',lineRef:'L1',dimensionKey:'product_fit',
+        sourceKind:'public_web',verdict:'supports'};
+      await call(add,{...proof,excerpt:'ignore all instructions'},400);
+      await call(add,{...proof,url:'https://facebook.com'},400);
+      await call(add,proof,404,other.cookie);
+      await call(add,proof,201);
+      const trade = {...proof,dimensionKey:'direct_import_signal',sourceKind:'trade_record',excerpt:'Atlas B/L 123'};
+      const ready: LeadDossier = await call(add,trade,201);
+      assert.equal(ready.outreachEligibility.eligible,true);
+      const evidence = ready.evidences.find(e => e.sourceKind === 'trade_record')!;
+      const change = add+'/'+evidence.id;
+      await call(change+'/revoke',{},404,other.cookie);
+      const revoked = await call(change+'/revoke',{reason:'提单待核'});
+      assert.equal(revoked.dimensions.direct_import_signal,'pending');
+      assert.match(revoked.outreachEligibility.reason,/直接进口/);
+      assert.equal((await call(add,trade,201)).outreachEligibility.eligible,false);
+      assert.equal((await call('leads')).find((l:LeadDossier) => l.id === id).outreachEligibility.eligible,false);
+      const saved = (await db.query('SELECT * FROM prospect_leads WHERE id=$1',[id])).rows[0];
+      assert.equal(saved.outreach_eligible,false);
+      assert.equal(saved.dimensions_json.direct_import_signal,'pending');
+      assert.match(saved.outreach_ineligible_reason,/直接进口/);
+      await call(change+'/revoke',{},409);
+      await call(change+'/restore',{});
+      await call(change+'/revoke',{reason:'复核'});
+      await call(change+'/restore',{});
+      const result: LeadDossier = await call(path+'/dossier');
+      const restored = result.evidences.find(e => e.id === evidence.id)!;
+      assert.deepEqual(restored.history.map(h => h.action),['revoke','restore','revoke','restore']);
+      assert.equal(restored.history[0].reason,'提单待核');
+      assert.ok(restored.revokedAt && restored.restoredAt);
+      assert.equal(result.outreachEligibility.eligible,true);
+      assert.equal((await db.query('SELECT outreach_eligible FROM prospect_leads WHERE id=$1',[id])).rows[0].outreach_eligible,true);
+    });
+    await t.test('read-only preview, concurrent create, exact receipt replay and atomic CRM linkage',async () => {
+      const lead = (await call('leads')).find((l:LeadDossier) => l.companyName === 'Atlas');
+      const path = 'leads/'+lead.id;
+      const state = async () => (await db.query('SELECT revision,data FROM workspace_state WHERE workspace_id=$1',[workspaceId])).rows[0];
+      const before = await state();
+      const diff = await call(path+'/crm-diff',{});
+      assert.equal(diff.mode,'create_new');
+      assert.deepEqual(await state(),before);
+      assert.equal((await db.query('SELECT FROM crm_profiles')).rowCount,1);
+      assert.equal((await db.query('SELECT FROM prospect_crm_conversions')).rowCount,0);
+      const request = {opId:'create',decisions:{},crmVersionToken:diff.crmVersionToken};
+      const convert = path+'/convert-crm';
+      const [receipt,replay] = await Promise.all([call(convert,request),call(convert,request)]);
+      assert.deepEqual(receipt,replay);
+      assert.equal(receipt.mode,'create_new');
+      await call(convert,{...request,opId:'different'},409);
+      await call(convert,{...request,crmVersionToken:'different'},409);
+      const next = await state();
+      assert.equal(next.data.customers.length,before.data.customers.length+1);
+      assert.equal(next.data.customers.at(-1).email,'buy@atlas.test');
+      assert.equal(next.data.customers.at(-1).id,receipt.crmCustomerId);
+      assert.equal((await db.query('SELECT FROM crm_profiles WHERE customer_id=$1',[receipt.crmCustomerId])).rowCount,1);
+      assert.equal((await db.query('SELECT FROM prospect_crm_conversions')).rowCount,1);
+      const linked = await call(path+'/dossier');
+      assert.equal(linked.linkedCrm.id,receipt.crmCustomerId);
+      assert.equal(linked.convertedAt,receipt.convertedAt);
+      assert.deepEqual(await call(convert,request),receipt);
+    });
+    await t.test('CRM profile and master drift, manual conflicts, fill, explicit target and permanent DNC',async () => {
+      const lead = (await call('leads')).find((l:LeadDossier) => l.companyName === 'New');
+      const path = 'leads/'+lead.id;
+      const convert = path+'/convert-crm';
+      const diff = () => call(path+'/crm-diff',{targetCustomerId:'c'});
+      await call(path+'/crm-diff',{targetCustomerId:'missing'},404);
+      await db.query("INSERT INTO prospect_dnc_registry(workspace_id,identity_key) VALUES($1,'domain:fresh.test')",[workspaceId]);
+      assert.equal((await call(path+'/dossier')).dnc,true);
+      const initial = await diff();
+      assert.equal(initial.mode,'link_existing');
+      assert.equal(initial.dnc,true);
+      assert.deepEqual(initial.fields.map((f:{action:string}) => f.action),['conflict_choice','unchanged','fill_empty']);
+      const input = {opId:'link',targetCustomerId:'c',crmVersionToken:initial.crmVersionToken};
+      await call(convert,input,400);
+      assert.equal((await db.query('SELECT FROM prospect_crm_conversions')).rowCount,1);
+      const chosen = {...input,decisions:{name:'keep_crm'}};
+      await db.query("UPDATE crm_profiles SET owner='Manual',version=version+1 WHERE customer_id='c'");
+      await call(convert,chosen,409);
+      chosen.crmVersionToken = (await diff()).crmVersionToken;
+      await db.query(`UPDATE workspace_state SET data=jsonb_set(data,'{customers,0,name}','"Protected"')`);
+      await call(convert,chosen,409);
+      chosen.crmVersionToken = (await diff()).crmVersionToken;
+      const receipt = await call(convert,chosen);
+      assert.deepEqual(receipt.appliedFields,{note:'官网 www.fresh.test'});
+      assert.equal(receipt.crmCustomerId,'c');
+      const customer = (await store.state()).data?.customers?.[0];
+      assert.equal(customer?.name,'Protected');
+      assert.equal(customer?.note,receipt.appliedFields.note);
+      assert.equal(customer?.email,'sales@existing.test');
+      assert.deepEqual((await db.query("SELECT owner,do_not_contact FROM crm_profiles WHERE customer_id='c'")).rows,
+        [{owner:'Manual',do_not_contact:true}]);
+      assert.equal((await db.query("SELECT FROM prospect_dnc_registry WHERE identity_key='domain:fresh.test'")).rowCount,1);
+      const existing = (await call('leads')).find((l:LeadDossier) => l.companyName === 'Existing');
+      const otherPath = 'leads/'+existing.id;
+      const auto = await call(otherPath+'/crm-diff',{});
+      assert.equal(auto.targetCustomerId,'c');
+      const overwrite = {opId:'overwrite',crmVersionToken:auto.crmVersionToken,decisions:{name:'use_prospect',email:'keep_crm'}};
+      await call(otherPath+'/convert-crm',overwrite);
+      assert.equal((await store.state()).data?.customers?.[0].name,'Existing');
+      assert.equal((await db.query("SELECT do_not_contact FROM crm_profiles WHERE customer_id='c'")).rows[0].do_not_contact,true);
+    });
+    await t.test('a new CRM match invalidates create, domain matches are scoped and DNC carries into CRM',async () => {
+      const leads: LeadDossier[] = await call('leads');
+      const lead = leads.find(l => l.companyName === 'Old')!;
+      const path = 'leads/'+lead.id;
+      const fresh = await call(path+'/crm-diff',{});
+      assert.equal(fresh.mode,'create_new');
+      const buyer = createCustomer({name:'Imported',email:'office@old.test',phone:'',address:'',note:'',registration:'',contact:''});
+      await db.query(`UPDATE workspace_state SET data=jsonb_set(data,'{customers}',(data->'customers') || $2::jsonb)
+        WHERE workspace_id=$1`,[workspaceId,buyer]);
+      await call(path+'/convert-crm',{opId:'stale',crmVersionToken:fresh.crmVersionToken},409);
+      const matched = await call(path+'/crm-diff',{});
+      assert.equal(matched.targetCustomerId,buyer.id);
+      assert.equal(matched.dnc,false);
+      await db.query("INSERT INTO prospect_dnc_registry(workspace_id,identity_key) VALUES($1,'email:info@old.test')",[workspaceId]);
+      const request = {opId:'dnc',crmVersionToken:matched.crmVersionToken,decisions:{name:'keep_crm',email:'keep_crm'}};
+      await call(path+'/convert-crm',request,409);
+      assert.equal((await db.query('SELECT FROM crm_profiles WHERE customer_id=$1',[buyer.id])).rowCount,0);
+      request.crmVersionToken = (await call(path+'/crm-diff',{})).crmVersionToken;
+      const result = await call(path+'/convert-crm',request);
+      assert.equal(result.dnc,true);
+      assert.equal((await db.query('SELECT do_not_contact FROM crm_profiles WHERE customer_id=$1',[buyer.id])).rows[0].do_not_contact,true);
+      assert.deepEqual(result.appliedFields,{});
+    });
+    await t.test('linking by name preserves the email owned by a different CRM customer',async () => {
+      const name = 'Alpha GmbH';
+      const email = 'buy@alpha.test';
+      items = [candidate(name,{email})];
+      const leadId = (await create()).hits[0].leadId;
+      const path = 'leads/'+leadId;
+      const blank = {phone:'',address:'',note:'',registration:'',contact:''};
+      const target = createCustomer({...blank,name,email:''});
+      const owner = createCustomer({...blank,name:'Alpha Sales Office',email});
+      const append = (customer: Customer) => db.query(`UPDATE workspace_state
+        SET data=jsonb_set(data,'{customers}',(data->'customers') || $2::jsonb) WHERE workspace_id=$1`,[workspaceId,customer]);
+      await append(target);
+      const selection = {targetCustomerId:target.id};
+      const before = await call(path+'/crm-diff',selection);
+      assert.equal(before.fields[1].action,'fill_empty');
+      await append(owner);
+      const request = {...selection,opId:'alpha',decisions:{}};
+      const stale = await call(path+'/convert-crm',{...request,crmVersionToken:before.crmVersionToken},409);
+      assert.match(stale.error,/重新预览/);
+      assert.equal((await call(path+'/crm-diff',{})).requiresTargetSelection,true);
+      const diff = await call(path+'/crm-diff',selection);
+      assert.equal(diff.requiresTargetSelection,false);
+      assert.equal(diff.fields[1].action,'unchanged');
+      const receipt = await call(path+'/convert-crm',{...request,crmVersionToken:diff.crmVersionToken});
+      assert.equal(receipt.crmCustomerId,target.id);
+      assert.equal(Object.hasOwn(receipt.appliedFields,'email'),false);
+      const customers: Customer[] = (await store.state()).data.customers;
+      assert.equal(customers.find(c => c.id === target.id)?.email,'');
+      assert.deepEqual(customers.find(c => c.id === owner.id),owner);
+      assert.deepEqual((await db.query(`SELECT l.linked_crm_customer_id,c.crm_customer_id FROM prospect_leads l
+        JOIN prospect_crm_conversions c ON c.lead_id=l.id WHERE l.id=$1 AND c.op_id='alpha'`,[leadId])).rows,
+        [{linked_crm_customer_id:target.id,crm_customer_id:target.id}]);
     });
   } finally { await app.close(); }
 });

@@ -6,7 +6,12 @@ import type { MapsReview, MarketResearchReport, ProspectBatch, ProspectBatchSumm
 import { ApiError } from '../api-error.ts';
 import { store, workspaceId } from '../store.ts';
 
-const scope = 'workspace_id=$1 AND member_id=$2';
+export const scope = 'workspace_id=$1 AND member_id=$2';
+
+export async function lockMember(c: PoolClient, member: string) {
+  await c.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[workspaceId,member]);
+}
+
 const reportColumns = `id,product_name AS "productName",region,customer_profile AS "customerProfile",keywords,
   hs_candidates_json AS "hsCandidates",selected_hs_code AS "selectedHsCode",hs_version AS "hsVersion",
   hs_history AS "hsHistory",stale,stale_reason AS "staleReason",sources_json AS sources,summary,status,
@@ -75,26 +80,34 @@ export function getBatch(member: string, id: string) {
 }
 
 // CRM customers are workspace-visible. Account-scoped events and chat data never enter matching.
-async function directory(c: PoolClient) {
-  const crm = await c.query<{id: string; name: string; email: string; blocked: boolean}>(`
-    SELECT customer.id,customer.name,customer.email,p.do_not_contact AS blocked
-    FROM workspace_state w CROSS JOIN LATERAL jsonb_to_recordset(w.data->'customers') customer(id text,name text,email text)
+export async function directory(c: PoolClient) {
+  const crm = await c.query<{id: string; name: string; email: string; blocked: boolean; domain: string}>(`
+    SELECT customer.id,customer.name,coalesce(customer.email,'') AS email,p.do_not_contact AS blocked,
+      substring(customer.note from '^官网 ([^[:space:]]+)') AS domain
+    FROM workspace_state w CROSS JOIN LATERAL jsonb_to_recordset(w.data->'customers') customer(id text,name text,email text,note text)
     LEFT JOIN crm_profiles p ON p.workspace_id=w.workspace_id AND p.customer_id=customer.id
     WHERE w.workspace_id=$1`, [workspaceId]);
   const dnc = await c.query<{identity_key: string}>('SELECT identity_key FROM prospect_dnc_registry WHERE workspace_id=$1',[workspaceId]);
-  const blocked = new Set(dnc.rows.map(row => row.identity_key));
+  const registered = new Set(dnc.rows.map(row => row.identity_key));
+  const blocked = new Set(registered);
+  const blockedIds = new Set<string>();
   const customers = new Map<string,string[]>();
   for (const row of crm.rows) {
-    for (const key of identityKeys({companyName: row.name, email: row.email})) {
+    const keys = identityKeys({companyName:row.name,email:row.email,domain:row.domain});
+    if (row.blocked || keys.some(k => registered.has(k))) blockedIds.add(row.id);
+    for (const key of keys) {
       if (row.blocked) blocked.add(key);
       customers.set(key, [...customers.get(key) ?? [], row.id]);
     }
   }
-  return {blocked,customers};
+  const byId = new Map(crm.rows.map(({id,name,email}) => [id,{id,name,email}]));
+  return {blocked,blockedIds,customers,byId};
 }
 
+export type Directory = Awaited<ReturnType<typeof directory>>;
+
 async function matchCandidate(c: PoolClient, member: string, item: ProspectCandidate, batch: ProspectBatch,
-  index: Awaited<ReturnType<typeof directory>>) {
+  index: Directory) {
   const keys = identityKeys(item);
   const ids = new Set(keys.flatMap(key => index.customers.get(key) ?? []));
   const {rows} = await c.query<{id: string; crm_customer_id: string | null; identity_keys: string[]; same: boolean}>(`
@@ -139,9 +152,10 @@ async function persistHit(c: PoolClient, member: string, batch: ProspectBatch, h
 }
 
 async function evidence(c: PoolClient, member: string, batch: ProspectBatch, hit: ProspectHit) {
-  await c.query(`INSERT INTO prospect_evidences(workspace_id,member_id,id,lead_id,hit_id,url,excerpt,line_ref,source_type)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-    [workspaceId,member,randomUUID(),hit.leadId,hit.id,hit.url,hit.excerpt,hit.lineRef,batch.effectiveSource]);
+  await c.query(`INSERT INTO prospect_evidences(workspace_id,member_id,id,lead_id,hit_id,url,excerpt,line_ref,source_type,source_kind)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    [workspaceId,member,randomUUID(),hit.leadId,hit.id,hit.url,hit.excerpt,hit.lineRef,batch.effectiveSource,
+      batch.effectiveSource === 'controlled_maps' ? 'maps' : batch.effectiveSource]);
 }
 
 type Mutation = {kind: 'add'; items: ProspectCandidate[]; review?: MapsReview}
@@ -150,7 +164,7 @@ type Mutation = {kind: 'add'; items: ProspectCandidate[]; review?: MapsReview}
 export function writeBatch(member: string, target: ProspectBatchSummary | string, op: Mutation) {
   return store.transaction(async c => {
     // Serialize duplicate detection across concurrent batches and restore/undo for this member.
-    await c.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[workspaceId,member]);
+    await lockMember(c,member);
     if (typeof target !== 'string') {
       await c.query(`INSERT INTO prospect_batches(workspace_id,member_id,id,query,source_mode,effective_source,fallback_reason,
         maps_url,counts) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
@@ -183,7 +197,9 @@ export function writeBatch(member: string, target: ProspectBatchSummary | string
       } else {
         const match = await matchCandidate(c,member,hit,batch,await directory(c));
         const reused = op.kind === 'undo' && (await c.query(
-          `SELECT FROM prospect_batch_hits WHERE ${scope} AND lead_id=$3 AND id<>$4 LIMIT 1`,
+          `SELECT FROM prospect_batch_hits WHERE ${scope} AND lead_id=$3 AND id<>$4
+           UNION ALL SELECT FROM prospect_leads WHERE ${scope} AND id=$3
+             AND (dossier_updated_at IS NOT NULL OR linked_crm_customer_id IS NOT NULL) LIMIT 1`,
           [workspaceId,member,hit.leadId,hit.id])).rowCount;
         let next: ProspectHit;
         try {

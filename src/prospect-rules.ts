@@ -1,4 +1,7 @@
-import { PROSPECT_BUCKETS, type MarketResearchReport, type ProspectBucket, type ProspectCandidate,
+import { DOSSIER_DIMENSIONS, EVIDENCE_SOURCES, PROSPECT_BUCKETS, PROSPECT_CRM_FIELDS,
+  type AppliedFields, type CrmDecisions, type CrmFieldDiff, type DossierAssessment, type DossierDimension,
+  type DossierStatus, type EvidenceInput, type ProspectCrmCustomer, type ProspectEvidence,
+  type MarketResearchReport, type ProspectBucket, type ProspectCandidate,
   type ProspectCounts, type ProspectHit, type ProspectIdentity, type ResearchInput, type RestoreAction } from './prospect-types.ts';
 
 function field(value: unknown, max: number) {
@@ -144,4 +147,93 @@ export function cleanPublicText(raw: string) {
     throw new Error('网页含有可疑指令，已拦截');
   return text.replace(/<(script|style|noscript)\b[^<>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ')
     .replace(/<[^<>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function evidenceInput(raw: EvidenceInput): EvidenceInput {
+  const {dimensionKey,sourceKind,verdict} = raw;
+  if (!DOSSIER_DIMENSIONS.includes(dimensionKey) || !EVIDENCE_SOURCES.includes(sourceKind) ||
+      !['supports','contradicts','pending'].includes(verdict)) throw new Error('请核对证据来源和结论');
+  let url = field(raw.url,2048);
+  if (sourceKind === 'maps') {
+    if (!officialMapsUrl(url)) throw new Error('请填写官方地图链接');
+  } else url = publicWebUrl(url).href;
+  const excerpt = cleanPublicText(field(raw.excerpt,1000));
+  if (!excerpt) throw new Error('请填写来源摘录');
+  return {dimensionKey,sourceKind,verdict,url,excerpt,lineRef:cleanPublicText(field(raw.lineRef ?? '',100))};
+}
+
+export function contactEmails(excerpt: string): string[] {
+  return excerpt.match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi) ?? [];
+}
+
+const dimensionNames: Record<DossierDimension,string> = {
+  company_identity:'企业主体', product_fit:'产品匹配', direct_import_signal:'直接进口', contact_channel:'联系方式',
+};
+const statusNames: Record<DossierStatus,string> = {verified:'已核',pending:'待核',conflict:'冲突',not_found:'未查到'};
+
+function dimensionStatus(key: DossierDimension, all: readonly ProspectEvidence[]): DossierStatus {
+  const records = all.filter(e => e.dimensionKey === key);
+  if (!records.length) return 'not_found';
+  const contacts = new Set<string>();
+  let verified = false;
+  for (const item of records) {
+    if (item.status !== 'active' || item.verdict === 'pending') continue;
+    if (key === 'direct_import_signal' && (item.sourceKind === 'maps' || item.sourceType === 'controlled_maps' ||
+        item.sourceKind === 'macro_trade_stats')) continue;
+    try { evidenceInput(item); } catch { continue; }
+    if (item.verdict === 'contradicts') return 'conflict';
+    if (key === 'contact_channel') {
+      for (const email of contactEmails(item.excerpt)) contacts.add(email.toLowerCase());
+      if (contacts.size > 1) return 'conflict';
+    }
+    verified = true;
+  }
+  return verified ? 'verified' : 'pending';
+}
+
+export function recomputeLeadDossier(evidences: readonly ProspectEvidence[], dnc = false): DossierAssessment {
+  const dimensions: DossierAssessment['dimensions'] = {
+    company_identity:dimensionStatus('company_identity',evidences),
+    product_fit:dimensionStatus('product_fit',evidences),
+    direct_import_signal:dimensionStatus('direct_import_signal',evidences),
+    contact_channel:dimensionStatus('contact_channel',evidences),
+  };
+  return {dimensions,outreachEligibility:outreachEligibility(dimensions,dnc)};
+}
+
+export function outreachEligibility(dimensions: DossierAssessment['dimensions'], dnc: boolean) {
+  const reasons = DOSSIER_DIMENSIONS.filter(k => dimensions[k] !== 'verified')
+    .map(k => dimensionNames[k] + statusNames[dimensions[k]]);
+  if (dnc) reasons.unshift('永久禁联');
+  return {eligible:!reasons.length,reason:reasons.join('、') || null};
+}
+
+export function crmFieldDiff(lead: ProspectIdentity, target?: ProspectCrmCustomer & {note: string},
+  emailOwnedByOtherCustomer = false) {
+  const note = [lead.domain && '官网 ' + lead.domain,lead.country && '国家/地区 ' + lead.country].filter(Boolean).join('\n');
+  const values = {name:lead.companyName,email:lead.email ?? '',note};
+  const fields = PROSPECT_CRM_FIELDS.map((field): CrmFieldDiff => {
+    const prospectValue = values[field].trim();
+    const crmValue = target?.[field] ?? '';
+    // CRM has no per-field provenance. Treat every populated value as manually maintained.
+    const protectedByManual = !!crmValue.trim();
+    if (field === 'email' && emailOwnedByOtherCustomer)
+      return {field,action:'unchanged',protectedByManual,crmValue,prospectValue,reason:'该邮箱已被其他 CRM 客户占用，保持目标客户原值'};
+    const action = !prospectValue ? 'unchanged' : !target ? 'create_new' : !protectedByManual ? 'fill_empty' :
+      crmValue.trim() !== prospectValue ? 'conflict_choice' : field === 'note' ? 'unchanged' : 'link_existing';
+    return {field,action,protectedByManual,crmValue,prospectValue};
+  });
+  return {mode:target ? 'link_existing' as const : 'create_new' as const,fields};
+}
+
+export function resolveCrmDiff(fields: readonly CrmFieldDiff[], decisions: CrmDecisions): AppliedFields {
+  const patch: AppliedFields = {};
+  for (const {field,action,prospectValue} of fields) {
+    if (action === 'conflict_choice') {
+      if (decisions[field] === 'keep_crm') continue;
+      if (decisions[field] !== 'use_prospect') throw new Error('请先逐项确认冲突内容');
+    } else if (action !== 'create_new' && action !== 'fill_empty') continue;
+    patch[field] = prospectValue;
+  }
+  return patch;
 }
