@@ -17,6 +17,7 @@ import {formatCurrencyBuckets} from '../shared/currency-metrics';
 import {orderPath, orderProducts, orderRecordView} from '../documents';
 import {money, totals, type Quote} from '../domain';
 import {usePresentationMode} from '../shared/presentation-mode';
+import {ModulePendingBadge} from '../shared/ModulePendingBadge';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {useStore} from '../shared/store-context';
 import {Btn, Empty, IconBtn, Modal} from '../shared/ui';
@@ -140,6 +141,7 @@ export function RecordsPage() {
           <h1>订单记录</h1>
         </div>
         <div className="row-actions">
+          <ModulePendingBadge module="orders" onNotify={notify}/>
           <Link className="btn primary" to="/orders/new">
             <Plus size={16} aria-hidden="true" />
             新建订单

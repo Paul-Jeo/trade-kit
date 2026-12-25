@@ -8,6 +8,7 @@ import { requestUrl } from "../http/guards.ts";
 import { actor, bad, diagnostic, fields, forbidden, guard, missing, number, operation, patch, prefillFields, uuid } from "./validation.ts";
 import { core } from "./core.ts";
 import { decisions, resolveDecision } from "./decisions.ts";
+import { orchestration } from "./orchestration.ts";
 import { inbox, markInbox } from "./inbox.ts";
 import { claimTask, taskAction, triggerTask } from "./tasks.ts";
 import { dueSends, editDraft, reportSend, reserveSend, saveTakeover, takeoverAccounts } from "../chat/takeover.ts";
@@ -50,9 +51,22 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
     const user = requestUser(req);
     if (!user) throw new ApiError(401, "请先登录");
     const a = actor(req, user);
+    const managed = /^\/(plans|quick-actions|decisions\/pending)(?:\/|$)/.test(path);
+    if (managed || path.startsWith("/decisions")) {
+      if (req.headers["x-presentation-mode"] || req.headers["x-client-mode"] ||
+          /\/share\//i.test(req.headers.referer ?? "") || managed && (req.headers["x-bot-view"] !== "internal" ||
+          a.device || req.headers["x-bot-device-token"] !== undefined)) forbidden();
+    }
     await ensureBotWorkspaceTables();
     if (req.method === "GET" && path === "/me") return reply(200, await me(a));
     guard();
+    if (managed) {
+      if (req.method === "GET") return reply(200,await orchestration(a,"GET",path,searchParams));
+      checkWrite(req);
+      if (!req.headers.origin) forbidden();
+      const input = await readJson(req,BOT_MAX_COMMIT_BODY_BYTES,"提交的数据过大",{budget:bodyBudget});
+      return reply(200,await orchestration(a,req.method ?? "",path,searchParams,input));
+    }
     const run = /^\/runs\/([^/]+)(?:\/(renew|release|cancel|extract-context|extract-context-batch|prefill-context|prefill-commit)|\/jobs\/([^/]+)\/(start|extract-commit))?$/.exec(path);
     const profileMatch = /^\/profiles(?:\/([^/]+)(?:\/(chats|automations|documents|documents\/history|grants))?)?$/.exec(path);
     const decision = /^\/decisions\/([^/]+)\/resolve$/.exec(path);

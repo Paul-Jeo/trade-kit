@@ -1136,3 +1136,6 @@ export function rankBotAutomations(automations: readonly BotAutomation[]): BotAu
     })
     .map(entry => entry.item);
 }
+
+export * from './bot-orchestration-types.ts';
+export interface BotPendingDecisions {count: number; decisions: BotDecisionRecord[]}

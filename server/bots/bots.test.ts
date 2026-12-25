@@ -84,7 +84,8 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       });
       assert.deepEqual((await db.query("SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'bot_%' ORDER BY tablename"))
         .rows.map(r => r.tablename), ["bot_automations","bot_chat_messages","bot_chats","bot_decisions","bot_doc_history",
-          "bot_item_marks","bot_policies","bot_profiles","bot_runs","bot_silent_outbox","bot_task_runs","bot_task_seen","bot_task_state","bot_tool_receipts"]);
+          "bot_item_marks","bot_orchestration_plans","bot_orchestration_steps","bot_permission_audit","bot_policies",
+          "bot_profiles","bot_quick_previews","bot_runs","bot_silent_outbox","bot_task_runs","bot_task_seen","bot_task_state","bot_tool_receipts"]);
       t.diagnostic((await db.query("SHOW server_version")).rows[0].server_version);
     });
     await t.test("standalone creates one local admin and authenticates both initial Bot requests", async () => {

@@ -5,6 +5,7 @@ import {useSession} from '../shared/Accounts';
 import {isAbortError, useCrmSnapshot} from '../shared/crm-store';
 import {usePresentationMode} from '../shared/presentation-mode';
 import {guardCrmNotify} from '../shared/presentation-state';
+import {ModulePendingBadge} from '../shared/ModulePendingBadge';
 import {useRegisterBotContext, useShellChrome} from '../shared/shell-chrome';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {useStore} from '../shared/store-context';
@@ -144,6 +145,7 @@ export function CustomerLibraryPage() {
           <Btn primary onClick={() => void openDrawer('new')}>
             <Plus size={16} aria-hidden="true" />新建客户
           </Btn>
+          <ModulePendingBadge module="crm" onNotify={crmNotify}/>
           <ShellRightPanelToggle placement="header"/>
         </div>
       </div>

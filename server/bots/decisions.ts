@@ -9,7 +9,7 @@ import { createRun } from "./store.ts";
 import { bad, conflict, expired, fields, forbidden, missing, number, operationUuid, uuid, type Actor } from "./validation.ts";
 import { ownedBot, patchDocument } from "./workspace-bots.ts";
 
-const columns = `id,bot_id AS "botId",kind,state,version::float8 AS version,reason,payload,
+export const columns = `id,bot_id AS "botId",kind,state,version::float8 AS version,reason,payload,
   source_versions AS "sourceVersions",created_at AS "createdAt",expires_at AS "expiresAt",
   decided_at AS "decidedAt",receipt_ref AS "receiptRef"`;
 
@@ -74,7 +74,7 @@ export async function lockSources(c: PoolClient, a: Actor, sources: Source[]) {
   }
 }
 
-export async function resolveDecision(c: PoolClient, a: Actor, id: string, input: unknown) {
+export async function resolveDecision(c: PoolClient, a: Actor, id: string, input: unknown, planId?: string) {
   fields(input, ["action","opId","expectedVersion"]);
   const { action } = input;
   if (action !== "approve" && action !== "reject") bad();
@@ -85,6 +85,8 @@ export async function resolveDecision(c: PoolClient, a: Actor, id: string, input
   const row = (await c.query(`SELECT ${columns},resolution_op_id,expires_at<=clock_timestamp() AS expired
     FROM bot_decisions d WHERE ${owned} AND id=$3 AND ${visibleDecision}`, key)).rows[0];
   if (!row) missing();
+  // Web-only plans use the owner session and the locked plan, never a desktop device grant.
+  if (row.payload.planId !== planId || planId && row.kind !== "decision_propose") forbidden();
   const state = action === "approve" ? "applied" : "rejected";
   if (row.state !== "pending") {
     if (row.state !== state || row.resolution_op_id !== op || row.version !== expected + 1) conflict();
@@ -112,7 +114,7 @@ export async function resolveDecision(c: PoolClient, a: Actor, id: string, input
   const bot = await ownedBot(c, a, row.botId);
   if (receipt) {
     if (bot.paused || bot.scopeVersion !== versions.scopeVersion || p.version !== versions.policyVersion ||
-      !p.allowedDevices.some(device => device.deviceId === versions.deviceId && Date.parse(device.expiresAt) > Date.now())) conflict();
+      !planId && !p.allowedDevices.some(device => device.deviceId === versions.deviceId && Date.parse(device.expiresAt) > Date.now())) conflict();
     if (row.kind === "memory_tidy") await applyMemoryTidyTx(c, a, bot, op, row.payload);
   }
   if ((await c.query(`SELECT 1 FROM bot_decisions WHERE ${owned} AND resolution_op_id=$3`, [...ownerKey(a), op])).rowCount) conflict();

@@ -895,3 +895,42 @@ CREATE TABLE IF NOT EXISTS prospect_dnc_registry (
  workspace_id text NOT NULL, identity_key text NOT NULL, reason text NOT NULL DEFAULT '永久禁联',
  created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(workspace_id,identity_key)
 );
+
+-- M3: Owner-approved, sequential specialist jobs and short-lived confirmation snapshots.
+CREATE TABLE IF NOT EXISTS bot_orchestration_plans (
+ id uuid PRIMARY KEY, workspace_id text NOT NULL, member_id uuid NOT NULL, chat_id uuid NOT NULL,
+ context_scope_key text, manager_bot_id uuid NOT NULL, decision_id uuid NOT NULL,
+ status text NOT NULL CHECK(status IN ('draft','awaiting_approval','approved','running','partial_failed','completed','rejected','cancelled')),
+ goal text NOT NULL, budget_limit integer NOT NULL CHECK(budget_limit BETWEEN 1 AND 32),
+ max_depth integer NOT NULL CHECK(max_depth=1), approved_by uuid, approved_at timestamptz,
+ created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(workspace_id,member_id,decision_id),
+ FOREIGN KEY(workspace_id,member_id,decision_id) REFERENCES bot_decisions(workspace_id,owner_member_id,id) ON DELETE CASCADE,
+ CHECK(approved_by IS NULL OR approved_by=member_id)
+);
+CREATE INDEX IF NOT EXISTS bot_plans_by_chat ON bot_orchestration_plans(workspace_id,member_id,chat_id,created_at DESC);
+
+CREATE TABLE IF NOT EXISTS bot_orchestration_steps (
+ plan_id uuid NOT NULL REFERENCES bot_orchestration_plans(id) ON DELETE CASCADE,
+ step_index integer NOT NULL CHECK(step_index>=0), specialist_bot_id uuid NOT NULL,
+ target_module text NOT NULL, action_kind text NOT NULL CHECK(action_kind IN ('inspect','preview')),
+ effective_grants_json jsonb NOT NULL DEFAULT '{}', input_json jsonb NOT NULL, output_json jsonb,
+ status text NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','running','succeeded','failed','skipped')),
+ error_message text, attempt_count integer NOT NULL DEFAULT 0, started_at timestamptz, finished_at timestamptz,
+ PRIMARY KEY(plan_id,step_index)
+);
+CREATE INDEX IF NOT EXISTS bot_steps_by_object ON bot_orchestration_steps(target_module,(input_json->>'objectId'),plan_id);
+
+CREATE TABLE IF NOT EXISTS bot_quick_previews (
+ id uuid PRIMARY KEY, workspace_id text NOT NULL, owner_member_id uuid NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+ request_json jsonb NOT NULL, snapshot_hash text NOT NULL,
+ expires_at timestamptz NOT NULL DEFAULT now()+interval '15 minutes'
+);
+CREATE INDEX IF NOT EXISTS bot_previews_by_owner ON bot_quick_previews(workspace_id,owner_member_id,expires_at);
+CREATE INDEX IF NOT EXISTS bot_quick_receipts_by_version
+ ON bot_tool_receipts(workspace_id,owner_member_id,(result_json->>'targetVersion')) WHERE tool='bot_quick_apply';
+
+CREATE TABLE IF NOT EXISTS bot_permission_audit (
+ workspace_id text NOT NULL, member_id uuid NOT NULL, operation text NOT NULL,
+ plan_id uuid, step_index integer, reason text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
+);

@@ -15,6 +15,7 @@
 @import './theme/settings.css';
 @import './theme/bots.css';
 @import './theme/global-bot.css';
+@import './theme/orchestration.css';
 @import './theme/prospecting.css';
 @import './theme/templates.css';
 @import './chat.css';

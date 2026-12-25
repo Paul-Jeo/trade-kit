@@ -1,0 +1,530 @@
+/* ==========================================================================
+   M3 · 总管编排计划、业务页待审批角标与快捷动作差异预览（纯 Token / 零硬编码 hex）
+   ========================================================================== */
+
+.bot-pending-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--sep-strong);
+  border-radius: var(--r-sm);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--t-press) linear, border-color var(--t-press) linear;
+}
+
+.bot-pending-badge:hover {
+  border-color: var(--warn);
+}
+
+.bot-pending-badge.is-compact {
+  height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
+  gap: 3px;
+}
+
+.bot-pending-modal-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 55vh;
+  overflow-y: auto;
+}
+
+.bot-pending-modal-item {
+  padding: 12px;
+  border: 1px solid var(--sep);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bot-pending-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bot-pending-modal-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.bot-pending-modal-desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.48;
+  overflow-wrap: anywhere;
+}
+
+/* 编排计划区块 */
+.bot-orch-section.is-compact {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--sep);
+  background: var(--bg);
+}
+
+.bot-orch-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bot-orch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bot-orch-card {
+  padding: 10px;
+  border: 1px solid var(--sep);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bot-orch-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bot-orch-expand-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.bot-orch-goal {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bot-orch-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.bot-orch-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.bot-orch-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--r-sm);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+
+.bot-orch-pill.is-warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.bot-orch-pill.is-info,
+.bot-orch-pill.is-brand {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.bot-orch-pill.is-ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.bot-orch-pill.is-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.bot-orch-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bot-orch-steps {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--sep);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bot-orch-step {
+  padding: 8px;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.bot-orch-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.bot-orch-step-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  min-width: 0;
+}
+
+.bot-orch-step-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.bot-orch-artifact {
+  padding-top: 4px;
+  border-top: 1px solid var(--sep);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bot-orch-artifact-line {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--ink-2);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.bot-orch-artifact-muted {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.bot-orch-preview-artifact {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.bot-orch-mini-diff {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+}
+
+.bot-orch-mini-diff li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--ink);
+}
+
+.bot-orch-step-fail {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.bot-orch-alert {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.bot-orch-alert.is-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.bot-orch-alert.is-warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.bot-orch-inline-err {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--danger);
+  line-height: 1.4;
+}
+
+.bot-orch-empty {
+  margin: 0;
+  padding: 12px 6px;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.bot-orch-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--brand);
+  text-decoration: none;
+}
+
+.bot-orch-link:hover {
+  text-decoration: underline;
+}
+
+.bot-orch-draft-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bot-orch-draft-step {
+  padding: 10px 12px;
+  border: 1px solid var(--sep);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bot-orch-draft-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+/* 快捷动作差异预览弹窗 */
+.bot-qa-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: 62vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.bot-qa-form-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bot-qa-bots-grid,
+.bot-qa-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.bot-qa-preview-trigger {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.bot-qa-diff-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--sep);
+}
+
+.bot-qa-diff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.bot-qa-empty-diff {
+  padding: 12px;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.bot-qa-diff-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bot-qa-diff-row {
+  padding: 10px 12px;
+  border: 1px solid var(--sep);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bot-qa-diff-row.is-protected {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.bot-qa-diff-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.bot-qa-diff-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bot-qa-readonly-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--warn);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.bot-qa-diff-values {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.bot-qa-diff-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bot-qa-diff-col-label {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.bot-qa-diff-val {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.bot-qa-diff-val.is-before {
+  color: var(--ink-2);
+}
+
+.chat-qa-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.chat-qa-trigger-btn:hover {
+  background: var(--fill);
+  color: var(--ink);
+}
+
+@media (max-width: 560px) {
+  .bot-qa-diff-values {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

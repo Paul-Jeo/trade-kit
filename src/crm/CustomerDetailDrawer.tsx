@@ -10,8 +10,13 @@ import {languages, languageNames} from '../companies';
 import {currencyNames, uid, type Customer, type Language} from '../domain';
 import type {CustomerInput as Draft} from '../customers';
 import {stageNames} from '../orders/OrderStage';
+import {useSession} from '../shared/Accounts';
+import {isBotInternalSurfaceAllowed} from '../shared/bot-orchestration-state';
+import {BotQuickActionModal} from '../shared/BotQuickActionModal';
 import {fetchCustomerTimeline} from '../shared/crm-client';
 import {isAbortError, useCrmStore} from '../shared/crm-store';
+import {ModulePendingBadge} from '../shared/ModulePendingBadge';
+import {useStore} from '../shared/store-context';
 import {
   CRM_ACTIVE_TIER_LABELS, CRM_EVENT_KIND_LABELS, CRM_STAGE_INDEX, CRM_STATUS_LABELS,
   CRM_TAG_DIMENSION_LABELS, formatCrmTime, opportunityBadge, type CrmProfileRow,
@@ -203,6 +208,10 @@ export function CustomerDetailDrawer({
   onToggleTag: (tagId: string, linked: boolean) => Promise<void>;
 }) {
   const crm = useCrmStore();
+  const {openAccess} = useSession();
+  const {notify} = useStore();
+  const [quickActionOpen, setQuickActionOpen] = useState(false);
+  const canBotQuickAction = isBotInternalSurfaceAllowed({clientMode, openAccess});
   const setMaster = (patch: Partial<Draft>) => setMasterDraft({...masterDraft, ...patch});
   const setCrm = (patch: Partial<CrmProfileDraft>) => setCrmDraft({...crmDraft, ...patch});
 
@@ -323,6 +332,12 @@ export function CustomerDetailDrawer({
         <div className="crm-drawer-quickbar">
           <Btn primary onClick={onNewQuote}>为他新建报价单</Btn>
           <Btn onClick={onAddLog}>+ 记跟进</Btn>
+          {canBotQuickAction && (
+            <>
+              <Btn quiet onClick={() => setQuickActionOpen(true)}>Bot 快捷更新</Btn>
+              <ModulePendingBadge module="crm" objectId={customer.id} compact onNotify={notify}/>
+            </>
+          )}
           {onResolveReply && <Btn disabled={resolving} onClick={onResolveReply}>
             {resolving ? '处理中…' : '标记无需回复'}
           </Btn>}
@@ -669,6 +684,24 @@ export function CustomerDetailDrawer({
           </Btn>
         </div>
       </footer>
+      {quickActionOpen && customer && canBotQuickAction && (
+        <BotQuickActionModal
+          targetModule="crm"
+          objectId={customer.id}
+          objectLabel={customer.name}
+          currentValues={{
+            needs: profile?.needs ?? '',
+            cityPort: profile?.cityPort ?? '',
+            cycle: profile?.cycle ?? '',
+            nextAction: profile?.nextAction ?? '',
+          }}
+          onClose={() => setQuickActionOpen(false)}
+          onApplied={async () => {
+            await crm.refresh();
+            notify({text: '已通过快捷动作更新客户画像', kind: 'success'});
+          }}
+        />
+      )}
     </form>
   );
 }

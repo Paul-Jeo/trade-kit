@@ -10,6 +10,7 @@ import type {
   BotTakeoverDraftMeta,
   ChatTakeoverDeliveryChannel,
 } from '../bot-types.ts';
+import {extractPlanIdFromPayload} from '../shared/bot-orchestration-state.ts';
 import {computeSimpleLineDiff, describeDecisionKind, describeRiskFlag, type SimpleDiffLine} from './bots-layout.ts';
 
 export type NeedsYouFilter = 'all' | 'crm' | 'reply' | 'prefill' | 'decision';
@@ -61,6 +62,7 @@ export interface DecisionView {
   id: string;
   kind: BotDecisionRecord['kind'];
   kindLabel: string;
+  planId: string | null;
   version: number;
   title: string;
   reason: string;
@@ -343,15 +345,27 @@ export function formatDecisionView(
     if (threadId) lines.push({label: '来源单聊', detail: threadId});
     if (reason) lines.push({label: '预填原因', detail: reason});
   } else {
+    const planIdFromPayload = extractPlanIdFromPayload(payload);
+    if (planIdFromPayload) {
+      const stepCount = asFiniteInt(payload.stepCount, 0);
+      const budgetLimit = asFiniteInt(payload.budgetLimit, 0);
+      if (stepCount > 0) {
+        lines.push({
+          label: '编排规模',
+          detail: `共 ${stepCount} 步${budgetLimit > 0 ? `，预算上限 ${budgetLimit} 次` : ''}`,
+        });
+      }
+    }
     const summary = asNonEmptyString(payload.summary);
     if (summary) lines.push({label: '详情', detail: summary});
   }
 
+  const planId = extractPlanIdFromPayload(payload);
   const title =
     asNonEmptyString(payload.topic) ||
     asNonEmptyString(inboxMatch?.title) ||
     asNonEmptyString(decision.reason) ||
-    describeDecisionKind(decision.kind);
+    (planId ? '总管编排计划' : describeDecisionKind(decision.kind));
 
   const evidenceQuotes = [
     ...extractEvidenceQuotes(payload.evidenceExcerpts),
@@ -369,7 +383,8 @@ export function formatDecisionView(
     key: inboxMatch?.key ?? `decision:${decision.id}`,
     id: decision.id,
     kind: decision.kind,
-    kindLabel: describeDecisionKind(decision.kind),
+    kindLabel: planId ? '编排计划' : describeDecisionKind(decision.kind),
+    planId,
     version: decision.version,
     title,
     reason: decision.reason,

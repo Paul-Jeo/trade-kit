@@ -19,15 +19,21 @@ import {CRM_STAGE_LABELS} from '../crm-domain';
 import type {
   BotDecisionRecord,
   BotInboxItem,
+  BotOrchestrationPlan,
   BotOrderPrefillProposal,
   BotReviewItem,
   BotSilentFollowupHint,
 } from '../bot-types';
 import {botDesktopClient} from '../shared/bot-desktop-client';
 import {
+  formatPlanPermissionError,
+  isBotPermissionError,
+  resolveDecisionByRoute,
+} from '../shared/bot-orchestration-state';
+import {
+  executeBotPlan,
   generateBotOperationId,
   markBotInboxItem,
-  resolveBotDecision,
   updateBotReplyDraftText,
 } from '../shared/bots-client';
 import {readableError} from '../shared/ui-errors';
@@ -73,6 +79,7 @@ export interface NeedsYouProps {
   onRefresh: () => Promise<void>;
   onLoadMoreInbox?: () => Promise<void>;
   onDecisionApproved?: (kind: BotDecisionRecord['kind']) => Promise<void> | void;
+  onPlanResolved?: (plan: BotOrchestrationPlan) => void;
   onGenerateSilentDrafts?: () => Promise<void> | void;
   onNotify?: (notice: {text: string; kind: 'info' | 'success' | 'error'}) => void;
 }
@@ -120,6 +127,7 @@ export function NeedsYou({
   onRefresh,
   onLoadMoreInbox,
   onDecisionApproved,
+  onPlanResolved,
   onGenerateSilentDrafts,
   onNotify,
 }: NeedsYouProps) {
@@ -127,6 +135,7 @@ export function NeedsYou({
   const [busyKeys, setBusyKeys] = useState<Record<string, boolean>>({});
   const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
   const [dismissedKeys, setDismissedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [approvedPlans, setApprovedPlans] = useState<BotOrchestrationPlan[]>([]);
   const [editingDrafts, setEditingDrafts] = useState<
     Record<string, {text: string; zhReference: string; saving: boolean}>
   >({});
@@ -196,6 +205,7 @@ export function NeedsYou({
     cardKey: string,
     version: number,
     action: 'approve' | 'reject',
+    planId?: string | null,
   ) => {
     if (busyKeys[cardKey]) return;
     const opKey = `dec:${decisionId}:${action}`;
@@ -208,21 +218,32 @@ export function NeedsYou({
       return next;
     });
     try {
-      await resolveBotDecision(decisionId, {
+      const outcome = await resolveDecisionByRoute(
+        {decisionId, version, planId},
         action,
-        expectedVersion: version,
         opId,
-      });
+      );
       opIdsRef.current.delete(opKey);
       setDismissedKeys(prev => {
         const next = new Set(prev);
         next.add(cardKey);
         return next;
       });
-      onNotify?.({
-        text: action === 'approve' ? '已批准并执行提案' : '已忽略该提案',
-        kind: 'success',
-      });
+      if (outcome.route === 'plan') {
+        onPlanResolved?.(outcome.plan);
+        if (outcome.plan.status === 'approved') {
+          setApprovedPlans(prev => [outcome.plan, ...prev.filter(p => p.id !== outcome.plan.id)]);
+        }
+        onNotify?.({
+          text: action === 'approve' ? '编排计划已核准，可立即执行' : '已驳回该编排计划',
+          kind: 'success',
+        });
+      } else {
+        onNotify?.({
+          text: action === 'approve' ? '已批准并执行提案' : '已忽略该提案',
+          kind: 'success',
+        });
+      }
       await onRefresh();
       if (action === 'approve') {
         await onDecisionApproved?.(kind);
@@ -230,7 +251,9 @@ export function NeedsYou({
     } catch (err) {
       setCardErrors(prev => ({
         ...prev,
-        [cardKey]: readableError(err instanceof Error ? err.message : '', '处理失败，请稍后重试。'),
+        [cardKey]: isBotPermissionError(err)
+          ? formatPlanPermissionError(err)
+          : readableError(err instanceof Error ? err.message : '', '处理失败，请稍后重试。'),
       }));
     } finally {
       setBusyKeys(prev => {
@@ -238,6 +261,27 @@ export function NeedsYou({
         delete next[cardKey];
         return next;
       });
+    }
+  };
+
+  const handleExecuteApprovedPlan = async (plan: BotOrchestrationPlan) => {
+    const cardKey = `plan:${plan.id}`;
+    if (busyKeys[cardKey]) return;
+    setBusyKeys(prev => ({...prev, [cardKey]: true}));
+    setCardErrors(prev => { if (!prev[cardKey]) return prev; const next = {...prev}; delete next[cardKey]; return next; });
+    try {
+      const updated = await executeBotPlan(plan.id);
+      onPlanResolved?.(updated);
+      setApprovedPlans(prev => prev.filter(p => p.id !== plan.id));
+      onNotify?.({
+        text: updated.status === 'completed' ? '编排计划已执行完成' : '计划执行存在待重试步骤，已在编排计划区展开',
+        kind: updated.status === 'completed' ? 'success' : 'info',
+      });
+      await onRefresh();
+    } catch (err) {
+      setCardErrors(prev => ({...prev, [cardKey]: formatPlanPermissionError(err)}));
+    } finally {
+      setBusyKeys(prev => { const next = {...prev}; delete next[cardKey]; return next; });
     }
   };
 
@@ -413,7 +457,7 @@ export function NeedsYou({
     (showCrm ? counts.crm : 0) +
     (showReply ? counts.reply : 0) +
     (showPrefill ? counts.prefill : 0) +
-    (showDecision ? counts.decision : 0);
+    (showDecision ? counts.decision + approvedPlans.length : 0);
 
   return (
     <section ref={sectionRef} className="bots-home-section bots-needs-you">
@@ -812,25 +856,54 @@ export function NeedsYou({
                         type="button"
                         className="btn primary"
                         disabled={busy}
-                        onClick={() => void handleResolveDecision(dec.id, dec.kind, dec.key, dec.version, 'approve')}
+                        onClick={() => void handleResolveDecision(dec.id, dec.kind, dec.key, dec.version, 'approve', dec.planId)}
                       >
                         <Check size={12} aria-hidden="true"/>
-                        <span>{busy ? '执行中…' : dec.kind === 'decision_propose' ? '已知悉确认' : '批准执行'}</span>
+                        <span>
+                          {busy
+                            ? '执行中…'
+                            : dec.planId
+                              ? '核准计划'
+                              : dec.kind === 'decision_propose'
+                                ? '已知悉确认'
+                                : '批准执行'}
+                        </span>
                       </button>
                     )}
                     <button
                       type="button"
                       className="btn quiet"
                       disabled={busy}
-                      onClick={() => void handleResolveDecision(dec.id, dec.kind, dec.key, dec.version, 'reject')}
+                      onClick={() => void handleResolveDecision(dec.id, dec.kind, dec.key, dec.version, 'reject', dec.planId)}
                     >
                       <X size={12} aria-hidden="true"/>
-                      <span>忽略</span>
+                      <span>{dec.planId ? '驳回' : '忽略'}</span>
                     </button>
                   </div>
                 </article>
               );
             })}
+
+          {showDecision && approvedPlans.map(plan => {
+            const cardKey = `plan:${plan.id}`;
+            const busy = Boolean(busyKeys[cardKey]);
+            const errMsg = cardErrors[cardKey];
+            return (
+              <article key={cardKey} className="bots-item-card bots-ny-card is-decision">
+                <div className="bots-item-top">
+                  <span className="bots-item-badge"><Play size={12} aria-hidden="true"/><span>计划已核准</span></span>
+                  <span className="bots-ny-meta bot-tabular">共 {plan.steps.length} 步</span>
+                </div>
+                <strong className="bots-item-title">{plan.goal}</strong>
+                {errMsg && <p className="bots-ny-card-err" role="alert"><WarningCircle size={12} aria-hidden="true"/><span>{errMsg}</span></p>}
+                <div className="bots-item-actions">
+                  <button type="button" className="btn primary" disabled={busy} onClick={() => void handleExecuteApprovedPlan(plan)}>
+                    <Play size={12} aria-hidden="true"/><span>{busy ? '执行中…' : '立即执行'}</span>
+                  </button>
+                </div>
+              </article>
+            );
+          })}
 
           {showPrefill &&
             prefills.map(proposal => {
