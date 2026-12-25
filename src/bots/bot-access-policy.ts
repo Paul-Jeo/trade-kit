@@ -7,7 +7,100 @@ import type {
   BotPolicyPatch,
   BotProfile,
 } from '../bot-types.ts';
+import type {ChatPlatform} from '../chat-types.ts';
 import {isFullAccessCoreGrants} from './bots-layout.ts';
+
+export interface CrmOwnAccountLike {
+  id: string;
+  platform?: ChatPlatform;
+  label?: string;
+  displayPhone?: string;
+  status: 'pending' | 'active' | 'disabled';
+  aclEpoch?: number;
+  approved?: boolean;
+  approvalStale?: boolean;
+}
+
+export interface CrmPendingApprovalItem {
+  accountId: string;
+  aclEpoch: number;
+  label: string;
+  platform: ChatPlatform;
+  stale: boolean;
+}
+
+export function isCrmAccountEffectivelyApproved(
+  account: CrmOwnAccountLike,
+  policyApprovedAccounts: readonly {accountId: string; aclEpoch: number}[],
+): boolean {
+  if (account.status !== 'active') return false;
+  if (account.approvalStale === true) return false;
+  if (typeof account.approved === 'boolean') {
+    return account.approved === true;
+  }
+  const epoch = account.aclEpoch ?? 1;
+  return policyApprovedAccounts.some(
+    entry => entry.accountId === account.id && entry.aclEpoch === epoch,
+  );
+}
+
+export function isCrmAccountApprovalStale(
+  account: CrmOwnAccountLike,
+  policyApprovedAccounts: readonly {accountId: string; aclEpoch: number}[],
+): boolean {
+  if (account.status !== 'active') return false;
+  if (account.approvalStale === true) return true;
+  const matched = policyApprovedAccounts.find(entry => entry.accountId === account.id);
+  if (!matched) return false;
+  return matched.aclEpoch !== (account.aclEpoch ?? 1);
+}
+
+export function classifyCrmOwnAccounts<T extends CrmOwnAccountLike>(
+  ownAccounts: readonly T[],
+  policyApprovedAccounts: readonly {accountId: string; aclEpoch: number}[],
+): {
+  activeAccounts: T[];
+  approvedAccounts: T[];
+  pendingAccounts: Array<{account: T; stale: boolean}>;
+} {
+  const activeAccounts = ownAccounts.filter(acc => acc.status === 'active');
+  const approvedAccounts: T[] = [];
+  const pendingAccounts: Array<{account: T; stale: boolean}> = [];
+  for (const acc of activeAccounts) {
+    if (isCrmAccountEffectivelyApproved(acc, policyApprovedAccounts)) {
+      approvedAccounts.push(acc);
+    } else {
+      pendingAccounts.push({
+        account: acc,
+        stale: isCrmAccountApprovalStale(acc, policyApprovedAccounts),
+      });
+    }
+  }
+  return {activeAccounts, approvedAccounts, pendingAccounts};
+}
+
+export function snapshotPendingCrmApprovals(
+  pendingAccounts: readonly {account: CrmOwnAccountLike; stale: boolean}[],
+): CrmPendingApprovalItem[] {
+  return pendingAccounts.map(({account, stale}) => ({
+    accountId: account.id,
+    aclEpoch: account.aclEpoch ?? 1,
+    label: account.label || account.displayPhone || account.id,
+    platform: account.platform ?? 'whatsapp',
+    stale,
+  }));
+}
+
+export function hasCrmPendingApprovalDrift(
+  snapshot: readonly Pick<CrmPendingApprovalItem, 'accountId' | 'aclEpoch'>[],
+  currentOwnAccounts: readonly CrmOwnAccountLike[],
+  currentApprovedAccounts: readonly {accountId: string; aclEpoch: number}[],
+): boolean {
+  const livePending = classifyCrmOwnAccounts(currentOwnAccounts, currentApprovedAccounts).pendingAccounts;
+  if (livePending.length !== snapshot.length) return true;
+  const liveKeys = new Set(livePending.map(({account}) => `${account.id}:${account.aclEpoch ?? 1}`));
+  return snapshot.some(item => !liveKeys.has(`${item.accountId}:${item.aclEpoch}`));
+}
 
 export function buildCrmPolicySavePatch(
   current: Pick<BotPolicy, 'version' | 'enabled' | 'localTime' | 'attachmentMode'>,
@@ -35,20 +128,46 @@ export function buildCrmPolicySavePatch(
 }
 
 export function buildCrmApproveAccountsPatch(
-  current: Pick<BotPolicy, 'version' | 'enabled' | 'localTime' | 'attachmentMode'>,
-  activeOwnAccounts: readonly {id: string; aclEpoch?: number}[],
-): BotPolicyPatch {
+  current: Pick<BotPolicy, 'version' | 'enabled' | 'localTime' | 'attachmentMode' | 'approvedAccounts'>,
+  currentOwnAccounts: readonly CrmOwnAccountLike[],
+  confirmedPending: readonly Pick<CrmPendingApprovalItem, 'accountId' | 'aclEpoch'>[],
+): {ok: true; patch: BotPolicyPatch} | {ok: false; message: string} {
+  if (confirmedPending.length === 0) {
+    return {ok: false, message: '暂无待确认授权的聊天账号。'};
+  }
+  const ownById = new Map(currentOwnAccounts.map(acc => [acc.id, acc]));
+  const confirmedById = new Map<string, number>();
+  const confirmedEntries: Array<{accountId: string; aclEpoch: number}> = [];
+  for (const item of confirmedPending) {
+    const own = ownById.get(item.accountId);
+    if (!own || own.status !== 'active' || (own.aclEpoch ?? 1) !== item.aclEpoch) {
+      return {ok: false, message: '待授权聊天账号或权限版本已变化，已刷新确认名单，请核对后重新确认。'};
+    }
+    if (confirmedById.has(item.accountId)) continue;
+    confirmedById.set(item.accountId, item.aclEpoch);
+    confirmedEntries.push({accountId: item.accountId, aclEpoch: item.aclEpoch});
+  }
+
+  // Keep only currently still-valid old approvals; never silently retain or upgrade expired entries.
+  const retainedValid: Array<{accountId: string; aclEpoch: number}> = [];
+  for (const entry of current.approvedAccounts) {
+    if (confirmedById.has(entry.accountId)) continue;
+    const own = ownById.get(entry.accountId);
+    if (!own || !isCrmAccountEffectivelyApproved(own, current.approvedAccounts)) continue;
+    retainedValid.push({accountId: entry.accountId, aclEpoch: entry.aclEpoch});
+  }
+
   return {
-    kind: 'crm_daily',
-    expectedVersion: current.version,
-    enabled: current.enabled,
-    localTime: current.localTime,
-    attachmentMode: current.attachmentMode,
-    approvedAccounts: activeOwnAccounts.map(acc => ({
-      accountId: acc.id,
-      aclEpoch: acc.aclEpoch ?? 1,
-    })),
-    desktopConfirmed: true,
+    ok: true,
+    patch: {
+      kind: 'crm_daily',
+      expectedVersion: current.version,
+      enabled: current.enabled,
+      localTime: current.localTime,
+      attachmentMode: current.attachmentMode,
+      approvedAccounts: [...retainedValid, ...confirmedEntries],
+      desktopConfirmed: true,
+    },
   };
 }
 

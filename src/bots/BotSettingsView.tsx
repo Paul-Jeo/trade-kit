@@ -91,7 +91,11 @@ import {readableError} from '../shared/ui-errors';
 import {
   buildCrmApproveAccountsPatch,
   buildCrmPolicySavePatch,
+  classifyCrmOwnAccounts,
+  hasCrmPendingApprovalDrift,
   resolveBotAccessPresentation,
+  snapshotPendingCrmApprovals,
+  type CrmPendingApprovalItem,
 } from './bot-access-policy';
 import {
   LOOK_AROUND_EVERY_OPTIONS,
@@ -298,26 +302,25 @@ export function BotSettingsView({
   const [crmLocalTime, setCrmLocalTime] = useState(me?.policy.localTime || BOT_DEFAULT_LOCAL_TIME);
   const [attachmentMode, setAttachmentMode] = useState<BotAttachmentMode>(me?.policy.attachmentMode ?? 'off');
   const [crmConsentModal, setCrmConsentModal] = useState<null | 'policy' | 'approve_accounts'>(null);
+  const [approvalSnapshot, setApprovalSnapshot] = useState<CrmPendingApprovalItem[]>([]);
+  const [approvalModalNotice, setApprovalModalNotice] = useState('');
   const [savingGrants, setSavingGrants] = useState(false);
 
   const accessPresentation = useMemo(
     () => resolveBotAccessPresentation(bot),
     [bot.coreGrants, bot.permissionMode],
   );
-  const activeOwnAccounts = useMemo(
-    () => (me?.ownAccounts ?? []).filter(a => a.status === 'active'),
-    [me?.ownAccounts],
+  const crmAccountStatus = useMemo(
+    () => classifyCrmOwnAccounts(me?.ownAccounts ?? [], me?.policy.approvedAccounts ?? []),
+    [me?.ownAccounts, me?.policy.approvedAccounts],
   );
-  const approvedActiveAccountCount = useMemo(() => {
-    if (!me) return 0;
-    const approvedIds = new Set(me.policy.approvedAccounts.map(a => a.accountId));
-    return activeOwnAccounts.filter(a => approvedIds.has(a.id)).length;
-  }, [me, activeOwnAccounts]);
-  const unapprovedActiveAccounts = useMemo(() => {
-    if (!me) return [];
-    const approvedIds = new Set(me.policy.approvedAccounts.map(a => a.accountId));
-    return activeOwnAccounts.filter(a => !approvedIds.has(a.id));
-  }, [me, activeOwnAccounts]);
+  const activeOwnAccounts = crmAccountStatus.activeAccounts;
+  const approvedActiveAccountCount = crmAccountStatus.approvedAccounts.length;
+  const pendingApprovalAccounts = crmAccountStatus.pendingAccounts;
+  const stalePendingCount = useMemo(
+    () => pendingApprovalAccounts.filter(item => item.stale).length,
+    [pendingApprovalAccounts],
+  );
 
   const session = useSession();
   const isStandalone = Boolean(session?.standalone);
@@ -984,25 +987,65 @@ export function BotSettingsView({
     void executeCrmPolicySave(false);
   };
 
-  const executeApproveCrmAccounts = async () => {
-    if (!me || activeOwnAccounts.length === 0) return;
+  const openApproveAccountsModal = () => {
+    setError('');
+    setApprovalModalNotice('');
     if (!desktopReady) {
       setError('授权聊天账号需在电脑桌面端完成设备确认。');
       return;
     }
+    const snapshot = snapshotPendingCrmApprovals(pendingApprovalAccounts);
+    if (snapshot.length === 0) return;
+    setApprovalSnapshot(snapshot);
+    setCrmConsentModal('approve_accounts');
+  };
+
+  const closeCrmConsentModal = () => {
+    setCrmConsentModal(null);
+    setApprovalModalNotice('');
+  };
+
+  const executeApproveCrmAccounts = async () => {
+    if (!me || approvalSnapshot.length === 0) return;
+    if (!desktopReady) {
+      setError('授权聊天账号需在电脑桌面端完成设备确认。');
+      return;
+    }
+    if (hasCrmPendingApprovalDrift(approvalSnapshot, me.ownAccounts, me.policy.approvedAccounts)) {
+      const refreshed = snapshotPendingCrmApprovals(
+        classifyCrmOwnAccounts(me.ownAccounts, me.policy.approvedAccounts).pendingAccounts,
+      );
+      if (refreshed.length === 0) {
+        closeCrmConsentModal();
+        flashTip('当前聊天账号已全部授权');
+        return;
+      }
+      setApprovalSnapshot(refreshed);
+      setApprovalModalNotice('待授权聊天账号或权限版本已变化，已刷新确认名单，请核对后重新确认。');
+      return;
+    }
+    const built = buildCrmApproveAccountsPatch(me.policy, me.ownAccounts, approvalSnapshot);
+    if (!built.ok) {
+      const refreshed = snapshotPendingCrmApprovals(
+        classifyCrmOwnAccounts(me.ownAccounts, me.policy.approvedAccounts).pendingAccounts,
+      );
+      setApprovalSnapshot(refreshed);
+      setApprovalModalNotice(built.message);
+      return;
+    }
     setSaving(true);
     setError('');
+    setApprovalModalNotice('');
     setSavedTip('');
     try {
-      const patch = buildCrmApproveAccountsPatch(me.policy, activeOwnAccounts);
-      const res = await botDesktopClient.savePolicyWithDevice(patch as unknown as Record<string, unknown>);
+      const res = await botDesktopClient.savePolicyWithDevice(built.patch as unknown as Record<string, unknown>);
       if (!res.ok) {
         setError(res.error || '未能完成聊天账号授权，请重试。');
         return;
       }
       dispatchBotsInvalidate('bot-crm-policy');
       await onReloadMe();
-      setCrmConsentModal(null);
+      closeCrmConsentModal();
       flashTip('已授权聊天账号');
     } catch (err) {
       setError(readableError(err instanceof Error ? err.message : '', '授权聊天账号失败，请重试。'));
@@ -2454,24 +2497,19 @@ export function BotSettingsView({
                           <div className="bot-row-copy">
                             <strong className="bot-row-title">CRM 整理账号</strong>
                             <span className="bot-row-desc">
-                              {approvedActiveAccountCount > 0
-                                ? `已授权 ${approvedActiveAccountCount}/${activeOwnAccounts.length} 个聊天账号`
-                                : '暂未授权聊天账号，需在桌面端确认'}
+                              {stalePendingCount > 0
+                                ? `已授权 ${approvedActiveAccountCount}/${activeOwnAccounts.length} 个聊天账号（${stalePendingCount} 个需重新授权）`
+                                : approvedActiveAccountCount > 0
+                                  ? `已授权 ${approvedActiveAccountCount}/${activeOwnAccounts.length} 个聊天账号`
+                                  : `已授权 0/${activeOwnAccounts.length} 个聊天账号，需在桌面端确认`}
                             </span>
                           </div>
-                          {unapprovedActiveAccounts.length > 0 ? (
+                          {pendingApprovalAccounts.length > 0 ? (
                             <button
                               type="button"
                               className="btn"
                               disabled={saving}
-                              onClick={() => {
-                                setError('');
-                                if (!desktopReady) {
-                                  setError('授权聊天账号需在电脑桌面端完成设备确认。');
-                                  return;
-                                }
-                                setCrmConsentModal('approve_accounts');
-                              }}
+                              onClick={openApproveAccountsModal}
                             >
                               授权聊天账号
                             </button>
@@ -2545,23 +2583,29 @@ export function BotSettingsView({
             )}
 
             {crmConsentModal === 'approve_accounts' && (
-              <Modal title="确认授权聊天账号" onClose={() => setCrmConsentModal(null)}>
+              <Modal title="确认授权聊天账号" onClose={closeCrmConsentModal}>
                 <p className="bots-modal-copy">
                   将授权 CRM 整理读取以下在线聊天账号的近期客户单聊，整理建议仅写入「需要你」等待你确认：
                 </p>
+                {approvalModalNotice && (
+                  <p className="bot-inline-alert is-danger" role="alert">
+                    <WarningCircle size={14} aria-hidden="true"/>
+                    <span>{approvalModalNotice}</span>
+                  </p>
+                )}
                 <ul className="bots-consent-list">
-                  {unapprovedActiveAccounts.map(acc => (
-                    <li key={acc.id}>
-                      {acc.label || acc.displayPhone}（{describeBotPlatform(acc.platform)}）
+                  {approvalSnapshot.map(item => (
+                    <li key={`${item.accountId}:${item.aclEpoch}`}>
+                      {item.label}（{describeBotPlatform(item.platform)}）{item.stale ? ' · 需重新授权' : ''}
                     </li>
                   ))}
                 </ul>
                 <div className="modal-actions">
-                  <button type="button" className="btn" onClick={() => setCrmConsentModal(null)}>取消</button>
+                  <button type="button" className="btn" onClick={closeCrmConsentModal}>取消</button>
                   <button
                     type="button"
                     className="btn primary"
-                    disabled={saving}
+                    disabled={saving || approvalSnapshot.length === 0}
                     onClick={() => void executeApproveCrmAccounts()}
                   >
                     {saving ? '授权中…' : '确认并授权'}
@@ -3105,7 +3149,7 @@ export function BotSettingsView({
                   <strong className="bot-row-title">工作区能力</strong>
                 </div>
                 <div className="bots-row-value-end">
-                  <span className="bots-row-val-text">完全访问</span>
+                  <span className="bots-row-val-text">{accessPresentation.badgeLabel}</span>
                   <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
                 </div>
               </button>

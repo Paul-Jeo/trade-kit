@@ -5409,12 +5409,16 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
     window.tradeKitDesktop = {
       bot: {
         getStatus: async () => ({
+          available: true,
+          generation: 1,
           cliState: 'ready',
           cliPath: 'codex',
           cliVersion: '1.0.0',
           loggedIn: true,
           running: false,
+          deviceBound: true,
           deviceFingerprintShort: 'dev-1',
+          defaultEffort: 'medium',
         }),
         checkCli: async () => ({cliState: 'ready', loggedIn: true}),
         setDefaultEffort: async () => ({ok: true}),
@@ -6158,4 +6162,218 @@ test('R1 BLOCKER 1 & 8 (Web mode): disabling CRM daily omits unapproved accounts
   assert.equal(grantPatches[0].coreGrants.allowAllAccounts, true);
   assert.equal(grantPatches[0].coreGrants.allowAllCompanies, true);
   assert.equal(grantPatches[0].coreGrants.modules.prospecting, true);
+});
+
+test('R2 BLOCKER (Desktop mode): stale ACL account shows 0/1 & re-approval button, and mixed stale+new modal strictly matches confirmed list', async context => {
+  const nowIso = new Date().toISOString();
+  const botId = '11111111-1111-4111-8111-111111111188';
+  const homeChatId = '22222222-2222-4222-8222-222222222288';
+  const accAId = '33333333-3333-4333-8333-333333333381';
+  const accBId = '33333333-3333-4333-8333-333333333382';
+  const data = qaWorkspace();
+  const fullCoreGrants = {
+    schemaVersion: 2,
+    enabled: true,
+    writeMode: 'direct',
+    modules: {
+      overview: true, crm: true, orders: true, products: true, glossary: true,
+      companies: true, templates: true, kb: true, chat: true, settings: true, prospecting: true,
+    },
+    allowAllAccounts: true,
+    accountIds: [],
+    allowAllCompanies: true,
+    companyIds: [],
+    allowAllCustomers: true,
+    allowProposals: true,
+  };
+  const mockBot = {
+    id: botId,
+    name: '外贸业务总管',
+    description: '桌面授权核验',
+    avatar: 'robot',
+    presetKind: 'crm',
+    agent: 'codex',
+    model: 'gpt-5.4',
+    reasoningEffort: 'medium',
+    effort: 'medium',
+    thinkingEnabled: false,
+    permissionMode: 'full-access',
+    coreGrants: fullCoreGrants,
+    autoSyncUnbound: true,
+    docRevision: 1,
+    profileVersion: 1,
+    scopeVersion: 1,
+    paused: false,
+    soul: '',
+    memory: '',
+    enabledMcpIds: [],
+    capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true},
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  let meState = {
+    pendingReviewCount: 0,
+    policy: {
+      enabled: true,
+      localTime: '21:30',
+      timeZone: 'Asia/Shanghai',
+      attachmentMode: 'off',
+      approvedAccounts: [{accountId: accAId, aclEpoch: 3}],
+      version: 5,
+    },
+    ownAccounts: [
+      {
+        id: accAId,
+        platform: 'whatsapp',
+        label: '过期主号 A',
+        displayPhone: '+86 138 0000 1001',
+        status: 'active',
+        aclEpoch: 4,
+        approved: false,
+        approvalStale: true,
+      },
+    ],
+    activeRun: null,
+    killSwitch: {disabled: false, reason: ''},
+  };
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', err => errors.push(err.message));
+
+  await page.addInitScript(({companyId}) => {
+    localStorage.setItem('trade-kit-current-company', companyId);
+    window.__savedDevicePolicies = [];
+    window.tradeKitDesktop = {
+      bot: {
+        getStatus: async () => ({
+          available: true,
+          generation: 1,
+          cliState: 'ready',
+          cliPath: 'codex',
+          cliVersion: '1.0.0',
+          loggedIn: true,
+          running: false,
+          deviceBound: true,
+          deviceFingerprintShort: 'dev-1',
+          defaultEffort: 'medium',
+        }),
+        checkCli: async () => ({cliState: 'ready', loggedIn: true}),
+        setDefaultEffort: async () => ({ok: true}),
+        startSmokeTest: async () => ({ok: true}),
+        cancelRun: async () => ({ok: true}),
+        revokeDevice: async () => ({ok: true}),
+        savePolicyWithDevice: async patch => {
+          window.__savedDevicePolicies.push(patch);
+          return {ok: true};
+        },
+        onStatus: () => () => {},
+        onProgress: () => () => {},
+        getProviderAccounts: async () => ({providers: []}),
+      },
+    };
+  }, {companyId: data.companies[0].id});
+
+  await page.route('**/*', async route => {
+    const req = route.request();
+    const {pathname} = new URL(req.url());
+    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: meState});
+    if (pathname === '/api/bots/workspace') {
+      return route.fulfill({
+        json: {
+          bots: [mockBot],
+          chats: [{id: homeChatId, botId, title: '主聊天', isHome: true, contextScopeKey: null, codexThreadId: null, lastMessagePreview: '', lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso}],
+          automations: [],
+        },
+      });
+    }
+    if (pathname === `/api/bots/chats/${homeChatId}/messages`) return route.fulfill({json: {messages: []}});
+    if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: [], totalPending: 0, counts: {crm: 0, prefill: 0, reply: 0, decision: 0}, nextCursor: null}});
+    if (pathname === '/api/bots/decisions') return route.fulfill({json: {decisions: []}});
+    if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
+    if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
+    if (pathname === '/api/bots/prefills') return route.fulfill({json: {proposals: []}});
+    if (pathname === '/api/bots/takeover') return route.fulfill({json: {accounts: []}});
+    if (pathname === '/api/bots/review') return route.fulfill({json: {items: [], groups: [], pendingCount: 0, nextCursor: null}});
+    if (pathname === '/api/bots/silent-followups') return route.fulfill({json: {dayKey: '2026-12-25', hints: []}});
+    return route.fulfill({status: 200, json: {}});
+  });
+
+  // Scenario A: only stale account A (policy A@3 vs ownAccounts A@4 approved:false, approvalStale:true)
+  await page.goto('https://vela.test/bots');
+  await page.locator('.bots-right-tab', {hasText: '设置'}).click();
+  const settingsView = page.locator('.bots-settings-view');
+  await settingsView.locator('.bot-inset-row-btn', {hasText: '工作区能力'}).click();
+  await settingsView.getByText(/已授权 0\/1/).waitFor();
+  assert.equal(await settingsView.getByText('已全部授权').count(), 0);
+  const approveBtn = settingsView.getByRole('button', {name: '授权聊天账号'});
+  await approveBtn.waitFor();
+  await approveBtn.click();
+  const modalA = page.getByRole('dialog');
+  await modalA.locator('.bots-consent-list li', {hasText: '过期主号 A'}).waitFor();
+  await modalA.getByText(/需重新授权/).waitFor();
+  await modalA.getByRole('button', {name: '取消'}).click();
+  await modalA.waitFor({state: 'detached'});
+
+  // Scenario B: mixed stale A@4 + new B@1 -> modal lists BOTH A and B, and confirm submits exact 1:1 list
+  meState = {
+    ...meState,
+    ownAccounts: [
+      ...meState.ownAccounts,
+      {
+        id: accBId,
+        platform: 'zalo',
+        label: '新增副号 B',
+        displayPhone: '+84 90 000 1002',
+        status: 'active',
+        aclEpoch: 1,
+        approved: false,
+        approvalStale: false,
+      },
+    ],
+  };
+  await page.reload();
+  await page.locator('.bots-right-tab', {hasText: '设置'}).click();
+  await settingsView.locator('.bot-inset-row-btn', {hasText: '工作区能力'}).click();
+  await settingsView.getByText(/已授权 0\/2/).waitFor();
+  await settingsView.getByRole('button', {name: '授权聊天账号'}).click();
+  const modalB = page.getByRole('dialog');
+  await modalB.locator('.bots-consent-list li', {hasText: '过期主号 A'}).waitFor();
+  await modalB.locator('.bots-consent-list li', {hasText: '新增副号 B'}).waitFor();
+  assert.equal(await modalB.locator('.bots-consent-list li').count(), 2);
+
+  // Confirm -> submits exact 1:1 [{accountId: A, aclEpoch: 4}, {accountId: B, aclEpoch: 1}]
+  meState = {
+    ...meState,
+    policy: {
+      ...meState.policy,
+      version: 6,
+      approvedAccounts: [
+        {accountId: accAId, aclEpoch: 4},
+        {accountId: accBId, aclEpoch: 1},
+      ],
+    },
+    ownAccounts: meState.ownAccounts.map(a => ({...a, approved: true, approvalStale: false})),
+  };
+  await modalB.getByRole('button', {name: '确认并授权'}).click();
+  await modalB.waitFor({state: 'detached'});
+  const savedPatches = await page.evaluate(() => window.__savedDevicePolicies);
+  assert.equal(savedPatches.length, 1);
+  assert.equal(savedPatches[0].desktopConfirmed, true);
+  assert.deepEqual(savedPatches[0].approvedAccounts, [
+    {accountId: accAId, aclEpoch: 4},
+    {accountId: accBId, aclEpoch: 1},
+  ]);
+  await settingsView.getByText('已全部授权').waitFor();
 });

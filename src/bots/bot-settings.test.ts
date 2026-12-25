@@ -24,7 +24,11 @@ import {
 import {
   buildCrmApproveAccountsPatch,
   buildCrmPolicySavePatch,
+  classifyCrmOwnAccounts,
+  hasCrmPendingApprovalDrift,
+  isCrmAccountEffectivelyApproved,
   resolveBotAccessPresentation,
+  snapshotPendingCrmApprovals,
 } from './bot-access-policy.ts';
 import {
   BOT_CORE_MODULE_META,
@@ -1092,12 +1096,99 @@ test('R1 BLOCKER 1 & 8: CRM policy save omits unapproved accounts and access pre
   assert.equal('approvedAccounts' in enabling.patch, false);
 
   // Explicit account approval patch only runs after consent modal
-  const approvePatch = buildCrmApproveAccountsPatch(
-    {version: 4, enabled: true, localTime: '21:30', attachmentMode: 'off'},
-    [{id: 'acc-1', aclEpoch: 4}],
+  const accA = {
+    id: 'acc-a',
+    platform: 'whatsapp' as const,
+    label: '旧版主号',
+    displayPhone: '+86 138 0000 0001',
+    status: 'active' as const,
+    aclEpoch: 4,
+    approved: false,
+    approvalStale: true,
+  };
+  const accB = {
+    id: 'acc-b',
+    platform: 'zalo' as const,
+    label: '新增副号',
+    displayPhone: '+84 90 000 0002',
+    status: 'active' as const,
+    aclEpoch: 1,
+    approved: false,
+    approvalStale: false,
+  };
+  const accC = {
+    id: 'acc-c',
+    platform: 'whatsapp' as const,
+    label: '有效老号',
+    displayPhone: '+86 138 0000 0003',
+    status: 'active' as const,
+    aclEpoch: 2,
+    approved: true,
+    approvalStale: false,
+  };
+
+  // R2 Scenario A: stale ACL account (policy A@3 vs live A@4) is NEVER treated as approved
+  assert.equal(isCrmAccountEffectivelyApproved(accA, [{accountId: 'acc-a', aclEpoch: 3}]), false);
+  assert.equal(
+    isCrmAccountEffectivelyApproved(
+      {id: 'acc-a', status: 'active', aclEpoch: 4},
+      [{accountId: 'acc-a', aclEpoch: 3}],
+    ),
+    false,
   );
-  assert.equal(approvePatch.desktopConfirmed, true);
-  assert.deepEqual(approvePatch.approvedAccounts, [{accountId: 'acc-1', aclEpoch: 4}]);
+  const scenarioA = classifyCrmOwnAccounts([accA], [{accountId: 'acc-a', aclEpoch: 3}]);
+  assert.equal(scenarioA.approvedAccounts.length, 0);
+  assert.equal(scenarioA.pendingAccounts.length, 1);
+  assert.equal(scenarioA.pendingAccounts[0]?.account.id, 'acc-a');
+  assert.equal(scenarioA.pendingAccounts[0]?.stale, true);
+
+  // R2 Scenario B: mixed stale A@4 + new B@1 + valid C@2 -> lists A and B, never silently re-approves unlisted A@4
+  const policyMixed = {
+    version: 4,
+    enabled: true,
+    localTime: '21:30',
+    attachmentMode: 'off' as const,
+    approvedAccounts: [
+      {accountId: 'acc-a', aclEpoch: 3},
+      {accountId: 'acc-c', aclEpoch: 2},
+    ],
+  };
+  const scenarioB = classifyCrmOwnAccounts([accA, accB, accC], policyMixed.approvedAccounts);
+  assert.deepEqual(scenarioB.approvedAccounts.map(a => a.id), ['acc-c']);
+  assert.deepEqual(
+    scenarioB.pendingAccounts.map(p => ({id: p.account.id, stale: p.stale})),
+    [{id: 'acc-a', stale: true}, {id: 'acc-b', stale: false}],
+  );
+  const snapshotB = snapshotPendingCrmApprovals(scenarioB.pendingAccounts);
+  const builtFull = buildCrmApproveAccountsPatch(policyMixed, [accA, accB, accC], snapshotB);
+  assert.equal(builtFull.ok, true);
+  if (builtFull.ok) {
+    assert.equal(builtFull.patch.desktopConfirmed, true);
+    assert.deepEqual(builtFull.patch.approvedAccounts, [
+      {accountId: 'acc-c', aclEpoch: 2},
+      {accountId: 'acc-a', aclEpoch: 4},
+      {accountId: 'acc-b', aclEpoch: 1},
+    ]);
+  }
+  // Confirming only explicit [B@1] keeps valid C@2 + B@1 and NEVER silently sneaks in expired A@3 or A@4
+  const builtOnlyB = buildCrmApproveAccountsPatch(
+    policyMixed,
+    [accA, accB, accC],
+    [{accountId: 'acc-b', aclEpoch: 1}],
+  );
+  assert.equal(builtOnlyB.ok, true);
+  if (builtOnlyB.ok) {
+    assert.deepEqual(builtOnlyB.patch.approvedAccounts, [
+      {accountId: 'acc-c', aclEpoch: 2},
+      {accountId: 'acc-b', aclEpoch: 1},
+    ]);
+  }
+  // Drift detection: epoch bump or new account between modal open and confirm is caught and rejected
+  assert.equal(hasCrmPendingApprovalDrift(snapshotB, [accA, accB, accC], policyMixed.approvedAccounts), false);
+  const bumpedA = {...accA, aclEpoch: 5};
+  assert.equal(hasCrmPendingApprovalDrift(snapshotB, [bumpedA, accB, accC], policyMixed.approvedAccounts), true);
+  const rejectedOnDrift = buildCrmApproveAccountsPatch(policyMixed, [bumpedA, accB, accC], snapshotB);
+  assert.equal(rejectedOnDrift.ok, false);
 
   // BLOCKER 8: Access presentation strictly follows actual coreGrants
   const fullView = resolveBotAccessPresentation({
