@@ -36,6 +36,24 @@ function extractErrorMessage(parsed: {ok: true; data: unknown} | {ok: false}, st
   return httpErrorMessage(status);
 }
 
+export class ProspectingRequestError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'ProspectingRequestError';
+    this.status = status;
+  }
+}
+
+export function isProspectingConflictError(error: unknown): boolean {
+  if (error instanceof ProspectingRequestError) return error.status === 409;
+  if (error && typeof error === 'object' && 'status' in error && (error as {status?: unknown}).status === 409) {
+    return true;
+  }
+  return error instanceof Error && /HTTP 409|已变化|请重新预览|已转入 CRM/.test(error.message);
+}
+
 async function request<T>(path: string, body?: object, signal?: AbortSignal, method = body ? 'POST' : 'GET'): Promise<T> {
   internalOnly();
   const response = await fetch('/api/prospecting/' + path, {
@@ -45,7 +63,7 @@ async function request<T>(path: string, body?: object, signal?: AbortSignal, met
   });
   const parsed = await parseJsonBody(response);
   internalOnly();
-  if (!response.ok) throw new Error(extractErrorMessage(parsed, response.status));
+  if (!response.ok) throw new ProspectingRequestError(response.status, extractErrorMessage(parsed, response.status));
   if (!parsed.ok) throw new Error('返回数据格式异常，请稍后重试');
   return parsed.data as T;
 }

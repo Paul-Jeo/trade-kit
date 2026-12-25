@@ -47,6 +47,7 @@ export function LeadsSection({
   onClearInitialQuery,
   onReloadWorkspace,
   onBatchSummaryUpsert,
+  onJumpToDossier,
 }: {
   batches: ProspectBatchSummary[];
   loadingWorkspace: boolean;
@@ -55,6 +56,7 @@ export function LeadsSection({
   onClearInitialQuery: () => void;
   onReloadWorkspace: () => void;
   onBatchSummaryUpsert: (batch: ProspectBatch) => void;
+  onJumpToDossier: (leadId: string) => void;
 }) {
   const {notify} = useStore();
   const {globalBotOpen, isCompactConcurrentViewport, rightPanel} = useShellChrome();
@@ -698,6 +700,15 @@ export function LeadsSection({
                                 >
                                   <ArrowCounterClockwise size={12} aria-hidden="true"/>
                                   撤销
+                                </Btn>
+                              )}
+                              {hit.leadId && hit.bucket !== 'error' && (
+                                <Btn
+                                  quiet
+                                  className="prospecting-sm-btn"
+                                  onClick={() => onJumpToDossier(hit.leadId!)}
+                                >
+                                  查看背调
                                 </Btn>
                               )}
                               {hit.bucket !== 'error' && (

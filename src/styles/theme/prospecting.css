@@ -244,30 +244,216 @@
 .prospecting-review-history-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .prospecting-review-history p { margin: 0; font-size: 12px; color: var(--ink-2); overflow-wrap: anywhere; }
 
+/* ===== U06 企业四维独立背调与原子转 CRM ===== */
+.prospecting-dossier-shell { display: flex; flex-direction: column; width: 100%; min-width: 0; }
+.prospecting-dossier-split {
+  display: grid; grid-template-columns: 248px minmax(0, 1fr); min-height: 440px; min-width: 0;
+}
+.prospecting-dossier-queue {
+  border-right: 1px solid var(--sep); background: var(--bg);
+  display: flex; flex-direction: column; min-width: 0;
+}
+.prospecting-queue-head-ops { display: inline-flex; align-items: center; gap: 6px; }
+.prospecting-dossier-detail {
+  display: flex; flex-direction: column; min-width: 0; background: var(--surface);
+}
+.prospecting-eligibility-note {
+  margin: 0; font-size: 12px; color: var(--warn); line-height: 1.45;
+}
+
+.prospecting-dim-matrix {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-bottom: 1px solid var(--sep); background: var(--surface);
+}
+.prospecting-dim-cell {
+  border: 0; border-right: 1px solid var(--sep); background: transparent;
+  padding: 12px 14px; text-align: left; display: flex; flex-direction: column; gap: 6px;
+  cursor: pointer; min-width: 0;
+  transition: background-color var(--t-press) linear;
+}
+.prospecting-dim-cell:last-child { border-right: 0; }
+.prospecting-dim-cell:hover { background: var(--fill); }
+.prospecting-dim-cell.is-focus { background: var(--brand-soft); }
+.prospecting-dim-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; width: 100%; }
+.prospecting-dim-k { font-size: 12px; font-weight: 600; color: var(--ink); }
+.prospecting-dim-basis {
+  font-size: 11.5px; color: var(--ink-2); line-height: 1.4;
+  overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+
+.prospecting-dossier-inline-form {
+  padding: 14px 18px; border-bottom: 1px solid var(--sep); background: var(--bg);
+}
+.prospecting-dossier-inline-form form { display: flex; flex-direction: column; gap: 10px; }
+.prospecting-dossier-inline-form h4 { margin: 0; font-size: 13px; font-weight: 600; color: var(--ink); }
+.prospecting-dossier-inline-form textarea { width: 100%; padding: 7px 10px; font-size: 12.5px; resize: vertical; }
+.prospecting-ev-form-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.prospecting-inline-form-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+
+.prospecting-ev-head-left { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.prospecting-ev-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.prospecting-ev-filter-btn {
+  height: 26px; padding: 0 8px; border: 1px solid var(--sep); border-radius: var(--r-sm);
+  background: var(--surface); color: var(--ink-2); font-size: 11.5px; font-weight: 500;
+  cursor: pointer; white-space: nowrap;
+}
+.prospecting-ev-filter-btn:hover { background: var(--fill); color: var(--ink); }
+.prospecting-ev-filter-btn.is-active {
+  border-color: var(--nav-active-border); background: var(--nav-active-surface);
+  color: var(--nav-active-ink); font-weight: 600;
+}
+
+.prospecting-ev-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.prospecting-ev-row {
+  padding: 12px 0; border-top: 1px solid var(--sep);
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+}
+.prospecting-ev-row:first-child { border-top: 0; padding-top: 4px; }
+.prospecting-ev-row.is-revoked { opacity: .68; }
+.prospecting-ev-row.is-revoked .prospecting-ev-excerpt {
+  text-decoration: line-through; color: var(--muted);
+}
+.prospecting-ev-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.prospecting-ev-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.prospecting-ev-excerpt {
+  margin: 0; font-size: 13px; color: var(--ink); line-height: 1.5; overflow-wrap: anywhere;
+}
+.prospecting-ev-meta {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+  font-size: 11.5px; color: var(--muted);
+}
+.prospecting-ev-meta .prospecting-ext-link { white-space: normal; overflow-wrap: anywhere; }
+.prospecting-ev-ops { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; }
+.prospecting-revoke-inline {
+  margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--sep);
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.prospecting-revoke-inline input {
+  flex: 1 1 220px; min-width: 0; height: 30px; padding: 0 9px; font-size: 12px;
+}
+
+/* 转入 CRM 单层四类 Diff Modal */
+.modal.prospecting-crm-modal {
+  width: 620px; max-height: min(740px, 80vh); padding: 20px 22px;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.modal.prospecting-crm-modal .modal-heading { margin-bottom: 14px; flex: 0 0 auto; }
+.prospecting-crm-modal-body {
+  display: flex; flex-direction: column; gap: 10px; min-width: 0;
+  min-height: 0; overflow-y: auto; flex: 1 1 auto;
+}
+.prospecting-crm-mode-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding-bottom: 10px; border-bottom: 1px solid var(--sep);
+}
+.prospecting-crm-mode-lead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.prospecting-crm-alert {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 9px 12px; border-radius: var(--r-sm); font-size: 12.5px;
+}
+.prospecting-crm-alert.is-danger { background: var(--danger-soft); color: var(--danger); }
+.prospecting-crm-alert.is-warn { background: var(--warn-soft); color: var(--warn); }
+
+.prospecting-crm-diff-list { display: flex; flex-direction: column; }
+.prospecting-crm-section {
+  padding: 12px 0; border-top: 1px solid var(--sep);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.prospecting-crm-section:first-child { border-top: 0; padding-top: 2px; }
+.prospecting-crm-section-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
+
+.prospecting-crm-candidates { display: flex; flex-direction: column; gap: 6px; }
+.prospecting-crm-candidate {
+  display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+  border: 1px solid var(--sep); border-radius: var(--r-sm); cursor: pointer; background: var(--surface);
+}
+.prospecting-crm-candidate:hover { background: var(--fill); }
+.prospecting-crm-candidate.is-selected {
+  border-color: var(--nav-active-border); background: var(--nav-active-surface);
+}
+.prospecting-crm-candidate-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.prospecting-crm-candidate-info strong { font-size: 13px; color: var(--ink); }
+.prospecting-crm-candidate-info span { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+
+.prospecting-crm-rows { display: flex; flex-direction: column; gap: 8px; }
+.prospecting-crm-row {
+  padding-top: 8px; border-top: 1px solid var(--sep);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.prospecting-crm-row:first-child { border-top: 0; padding-top: 0; }
+.prospecting-crm-row-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.prospecting-crm-field-name { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; }
+.prospecting-crm-val { font-size: 12.5px; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.prospecting-crm-compare {
+  display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px;
+}
+.prospecting-crm-before { color: var(--muted); }
+.prospecting-crm-after { color: var(--ink); font-weight: 500; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.prospecting-crm-conflict-box {
+  display: flex; flex-direction: column; gap: 8px; padding: 8px 10px;
+  border-radius: var(--r-sm); background: var(--bg);
+}
+.prospecting-crm-compare-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+}
+.prospecting-crm-compare-col { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.prospecting-crm-compare-k { font-size: 11px; font-weight: 600; color: var(--muted); }
+.prospecting-crm-compare-v {
+  font-size: 12.5px; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.prospecting-crm-choices { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.prospecting-crm-choice {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink); cursor: pointer;
+}
+.prospecting-crm-modal-foot {
+  margin-top: 16px; padding-top: 14px; justify-content: space-between; align-items: center; flex-wrap: wrap;
+}
+.prospecting-crm-foot-hint { min-width: 0; }
+.prospecting-crm-foot-btns { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+
 /* ===== 响应式与并发退让（1440px / 1000px / 390px 零横向溢出） ===== */
 @media (max-width: 1440px) {
   .workbench-shell.has-global-bot-open .prospecting-maps-drawer { display: none; }
+  .workbench-shell.has-global-bot-open .prospecting-dossier-split { grid-template-columns: minmax(0, 1fr); }
+  .workbench-shell.has-global-bot-open .prospecting-dossier-queue {
+    border-right: 0; border-bottom: 1px solid var(--sep);
+  }
+  .workbench-shell.has-global-bot-open .prospecting-dossier-queue .prospecting-list-scroll { max-height: 176px; }
+  .workbench-shell.has-global-bot-open .prospecting-dim-matrix { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workbench-shell.has-global-bot-open .prospecting-dim-cell { border-bottom: 1px solid var(--sep); }
+  .workbench-shell.has-global-bot-open .prospecting-dim-cell:nth-child(2n) { border-right: 0; }
+  .workbench-shell.has-global-bot-open .prospecting-dim-cell:nth-last-child(-n+2) { border-bottom: 0; }
 }
 
 @media (max-width: 1180px) {
-  .prospecting-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .prospecting-research-split { grid-template-columns: 220px minmax(0, 1fr); }
+  .prospecting-form-grid, .prospecting-ev-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .prospecting-research-split, .prospecting-dossier-split { grid-template-columns: 220px minmax(0, 1fr); }
 }
 
 @media (max-width: 1024px) {
-  .prospecting-research-split { grid-template-columns: minmax(0, 1fr); }
-  .prospecting-report-list { border-right: 0; border-bottom: 1px solid var(--sep); }
+  .prospecting-research-split, .prospecting-dossier-split { grid-template-columns: minmax(0, 1fr); }
+  .prospecting-report-list, .prospecting-dossier-queue { border-right: 0; border-bottom: 1px solid var(--sep); }
   .prospecting-list-scroll { max-height: 220px; }
   .prospecting-leads-workspace.has-maps-drawer { flex-direction: column; }
   .prospecting-maps-drawer { width: 100%; flex: 0 0 auto; border-left: 0; border-top: 1px solid var(--sep); }
 }
 
 @media (max-width: 760px) {
-  .prospecting-form-grid, .prospecting-drawer-row-2 { grid-template-columns: minmax(0, 1fr); }
+  .prospecting-form-grid, .prospecting-drawer-row-2, .prospecting-ev-form-grid,
+  .prospecting-crm-compare-grid { grid-template-columns: minmax(0, 1fr); }
+  .prospecting-dim-matrix { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .prospecting-dim-cell { border-bottom: 1px solid var(--sep); }
+  .prospecting-dim-cell:nth-child(2n) { border-right: 0; }
+  .prospecting-dim-cell:nth-last-child(-n+2) { border-bottom: 0; }
   .prospecting-research-create, .prospecting-batch-builder, .prospecting-batch-strip,
-  .prospecting-reconcile-bar, .prospecting-detail-head, .prospecting-detail-block {
+  .prospecting-reconcile-bar, .prospecting-detail-head, .prospecting-detail-block,
+  .prospecting-dossier-inline-form {
     padding-left: 12px; padding-right: 12px;
   }
+  .prospecting-ev-row { flex-direction: column; }
   .prospecting-batch-select-wrap { flex-direction: column; align-items: stretch; }
   .prospecting-batch-select-wrap select { max-width: 100%; }
 }

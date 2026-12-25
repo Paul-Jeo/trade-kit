@@ -3669,3 +3669,377 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, q
   assert.equal(await page.getByRole('button', {name: 'Bot 快捷更新'}).count(), 0);
   assert.deepEqual(internalRequestsInClientMode, []);
 });
+
+test('M5 prospecting U06 four-dimension dossier, evidence revoke/restore cascade, atomic CRM modal (target select + conflicts + 409 re-preview), and <=1440px Bot concurrency', async context => {
+  const nowIso = new Date().toISOString();
+  const data = qaWorkspace();
+  data.customers = [
+    {
+      id: 'cust-1', name: 'Saigon Solar Old', address: '', contact: 'Minh', phone: '+84 28 3841',
+      registration: '', email: 'info@saigonsolar.vn', note: '', disabled: false, version: 1, updated: nowIso,
+    },
+    {
+      id: 'cust-2', name: 'Saigon Solar HCMC', address: '', contact: 'Lan', phone: '+84 28 3842',
+      registration: '', email: 'sales@saigonsolar.vn', note: '', disabled: false, version: 1, updated: nowIso,
+    },
+  ];
+  let workspaceRevision = 1;
+  let stateGetCount = 0;
+
+  const botId = '11111111-1111-4111-8111-111111111111';
+  const homeChatId = '22222222-2222-4222-8222-222222222222';
+  const mockBot = {
+    id: botId, name: 'CRM 助手', description: '外贸助理', avatar: 'robot', presetKind: 'crm',
+    agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', effort: 'medium', thinkingEnabled: false,
+    permissionMode: 'full-access', autoSyncUnbound: true, docRevision: 1, profileVersion: 1, scopeVersion: 1,
+    paused: false, soul: '', memory: '', enabledMcpIds: [],
+    capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true},
+    createdAt: nowIso, updatedAt: nowIso,
+  };
+
+  const lead1Id = '11111111-2222-4333-8444-555555555551';
+  const lead2Id = '11111111-2222-4333-8444-555555555552';
+  const evImpId = 'eeeeeeee-1111-4111-8111-111111111113';
+
+  const dossiers = new Map([
+    [lead1Id, {
+      id: lead1Id,
+      companyName: 'Saigon Solar & Lighting Co.',
+      domain: 'saigonsolar.vn',
+      email: 'purchasing@saigonsolar.vn',
+      country: '越南',
+      sourceBatchId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      crmCustomerId: null,
+      linkedCrmCustomerId: null,
+      linkedCrm: null,
+      convertedAt: null,
+      dossierUpdatedAt: nowIso,
+      status: 'active',
+      dnc: false,
+      dimensions: {
+        company_identity: 'verified',
+        product_fit: 'verified',
+        direct_import_signal: 'verified',
+        contact_channel: 'verified',
+      },
+      outreachEligibility: {eligible: true, reason: null},
+      evidences: [
+        {
+          id: 'eeeeeeee-1111-4111-8111-111111111111', leadId: lead1Id, dimensionKey: 'company_identity',
+          sourceKind: 'company_registry', sourceType: 'public_web', verdict: 'supports',
+          url: 'https://dangkykinhdoanh.gov.vn/0314889210', excerpt: '越南企业注册核验存续，税号 0314889210',
+          lineRef: '注册页', status: 'active', createdAt: nowIso, revokedAt: null, revokedReason: null,
+          restoredAt: null, history: [],
+        },
+        {
+          id: 'eeeeeeee-1111-4111-8111-111111111112', leadId: lead1Id, dimensionKey: 'product_fit',
+          sourceKind: 'public_web', sourceType: 'public_web', verdict: 'supports',
+          url: 'https://saigonsolar.vn/products', excerpt: '主营 IP66 LED 投光灯与工商业太阳能灯具',
+          lineRef: '产品页', status: 'active', createdAt: nowIso, revokedAt: null, revokedReason: null,
+          restoredAt: null, history: [],
+        },
+        {
+          id: evImpId, leadId: lead1Id, dimensionKey: 'direct_import_signal',
+          sourceKind: 'trade_record', sourceType: 'public_web', verdict: 'supports',
+          url: 'https://trade.example.com/bl-saigon-2026', excerpt: '海关提单显示直接自中国进口 HS 940542 投光灯 2 票',
+          lineRef: 'B/L #2026', status: 'active', createdAt: nowIso, revokedAt: null, revokedReason: null,
+          restoredAt: null, history: [],
+        },
+        {
+          id: 'eeeeeeee-1111-4111-8111-111111111114', leadId: lead1Id, dimensionKey: 'contact_channel',
+          sourceKind: 'public_web', sourceType: 'public_web', verdict: 'supports',
+          url: 'https://saigonsolar.vn/contact', excerpt: '采购部联系邮箱 purchasing@saigonsolar.vn',
+          lineRef: '联系页', status: 'active', createdAt: nowIso, revokedAt: null, revokedReason: null,
+          restoredAt: null, history: [],
+        },
+      ],
+    }],
+    [lead2Id, {
+      id: lead2Id,
+      companyName: 'Bangkok Lumina Import',
+      domain: 'lumina.co.th',
+      email: 'sales@lumina.co.th',
+      country: '泰国',
+      sourceBatchId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      crmCustomerId: null,
+      linkedCrmCustomerId: null,
+      linkedCrm: null,
+      convertedAt: null,
+      dossierUpdatedAt: nowIso,
+      status: 'active',
+      dnc: true,
+      dimensions: {
+        company_identity: 'verified',
+        product_fit: 'pending',
+        direct_import_signal: 'not_found',
+        contact_channel: 'conflict',
+      },
+      outreachEligibility: {eligible: false, reason: '永久禁联、产品匹配待核、直接进口未查到、联系方式冲突'},
+      evidences: [],
+    }],
+  ]);
+
+  let diffVersionCounter = 0;
+  let currentCrmVersionToken = 'tok-v1';
+  let convertAttempts = 0;
+  const convertPayloads = [];
+
+  const toLeadSummary = d => {
+    const {evidences: _ev, ...summary} = d;
+    return summary;
+  };
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', err => errors.push(err.message));
+  await page.addInitScript(id => localStorage.setItem('trade-kit-current-company', id), data.companies[0].id);
+
+  await page.route('**/*', route => {
+    const req = route.request();
+    const {pathname} = new URL(req.url());
+    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && req.method() === 'GET') {
+      stateGetCount++;
+      return route.fulfill({json: {revision: workspaceRevision, data}});
+    }
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [mockBot], chats: [{id: homeChatId, botId, title: '主聊天', isHome: true, contextScopeKey: null, codexThreadId: null, lastMessagePreview: '', lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso}], automations: []}});
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname.startsWith('/api/bots/chats/') && pathname.endsWith('/messages')) return route.fulfill({json: {messages: []}});
+    if (pathname === '/api/crm/snapshot') return route.fulfill({json: makeBrowserCrmSnapshot(data.customers.map(c => ({id: c.id, name: c.name})))});
+
+    if (pathname === '/api/prospecting/workspace' && req.method() === 'GET') {
+      return route.fulfill({json: {permissions: {canResearch: true, canProspect: true}, reports: [], batches: []}});
+    }
+    if (pathname === '/api/prospecting/leads' && req.method() === 'GET') {
+      return route.fulfill({json: [toLeadSummary(dossiers.get(lead1Id)), toLeadSummary(dossiers.get(lead2Id))]});
+    }
+    const dossierMatch = pathname.match(/^\/api\/prospecting\/leads\/([^/]+)\/dossier$/);
+    if (dossierMatch && req.method() === 'GET') {
+      return route.fulfill({json: dossiers.get(dossierMatch[1])});
+    }
+    const revokeMatch = pathname.match(/^\/api\/prospecting\/leads\/([^/]+)\/evidences\/([^/]+)\/(revoke|restore)$/);
+    if (revokeMatch && req.method() === 'POST') {
+      const d = dossiers.get(revokeMatch[1]);
+      const evId = revokeMatch[2];
+      const action = revokeMatch[3];
+      const body = req.postDataJSON() ?? {};
+      const at = new Date().toISOString();
+      d.evidences = d.evidences.map(ev =>
+        ev.id !== evId
+          ? ev
+          : action === 'revoke'
+            ? {
+                ...ev,
+                status: 'revoked',
+                revokedAt: at,
+                revokedReason: body.reason || '人工撤销',
+                history: [...ev.history, {action: 'revoke', at, memberId: 'qa', reason: body.reason || '人工撤销'}],
+              }
+            : {
+                ...ev,
+                status: 'active',
+                restoredAt: at,
+                history: [...ev.history, {action: 'restore', at, memberId: 'qa'}],
+              },
+      );
+      const impActive = d.evidences.some(ev => ev.dimensionKey === 'direct_import_signal' && ev.status === 'active');
+      d.dimensions = {
+        ...d.dimensions,
+        direct_import_signal: impActive ? 'verified' : 'pending',
+      };
+      d.outreachEligibility = impActive
+        ? {eligible: true, reason: null}
+        : {eligible: false, reason: '直接进口待核'};
+      d.dossierUpdatedAt = at;
+      return route.fulfill({json: d});
+    }
+    const diffMatch = pathname.match(/^\/api\/prospecting\/leads\/([^/]+)\/crm-diff$/);
+    if (diffMatch && req.method() === 'POST') {
+      const body = req.postDataJSON() ?? {};
+      diffVersionCounter++;
+      currentCrmVersionToken = `tok-v${diffVersionCounter}`;
+      const candidates = [
+        {id: 'cust-1', name: 'Saigon Solar Old', email: 'info@saigonsolar.vn'},
+        {id: 'cust-2', name: 'Saigon Solar HCMC', email: 'sales@saigonsolar.vn'},
+      ];
+      if (!body.targetCustomerId) {
+        return route.fulfill({json: {
+          mode: 'link_existing',
+          targetCustomerId: 'cust-1',
+          candidates,
+          requiresTargetSelection: true,
+          dnc: false,
+          crmVersionToken: currentCrmVersionToken,
+          fields: [
+            {field: 'name', action: 'conflict_choice', protectedByManual: true, crmValue: 'Saigon Solar Old', prospectValue: 'Saigon Solar & Lighting Co.'},
+            {field: 'email', action: 'conflict_choice', protectedByManual: true, crmValue: 'info@saigonsolar.vn', prospectValue: 'purchasing@saigonsolar.vn'},
+            {field: 'note', action: 'fill_empty', protectedByManual: false, crmValue: '', prospectValue: '官网 saigonsolar.vn\n国家/地区 越南'},
+          ],
+        }});
+      }
+      const chosen = candidates.find(c => c.id === body.targetCustomerId) ?? candidates[1];
+      return route.fulfill({json: {
+        mode: 'link_existing',
+        targetCustomerId: chosen.id,
+        candidates,
+        requiresTargetSelection: false,
+        dnc: false,
+        crmVersionToken: currentCrmVersionToken,
+        fields: [
+          {field: 'name', action: 'conflict_choice', protectedByManual: true, crmValue: chosen.name, prospectValue: 'Saigon Solar & Lighting Co.'},
+          {field: 'email', action: 'conflict_choice', protectedByManual: true, crmValue: chosen.email, prospectValue: 'purchasing@saigonsolar.vn'},
+          {field: 'note', action: 'fill_empty', protectedByManual: false, crmValue: '', prospectValue: '官网 saigonsolar.vn\n国家/地区 越南'},
+        ],
+      }});
+    }
+    const convertMatch = pathname.match(/^\/api\/prospecting\/leads\/([^/]+)\/convert-crm$/);
+    if (convertMatch && req.method() === 'POST') {
+      convertAttempts++;
+      const body = req.postDataJSON();
+      convertPayloads.push(body);
+      if (convertAttempts === 1) {
+        return route.fulfill({status: 409, json: {error: '客户资料已变化，请重新预览并确认'}});
+      }
+      assert.equal(body.crmVersionToken, currentCrmVersionToken);
+      const d = dossiers.get(convertMatch[1]);
+      const at = new Date().toISOString();
+      workspaceRevision++;
+      d.linkedCrmCustomerId = body.targetCustomerId;
+      d.crmCustomerId = body.targetCustomerId;
+      d.linkedCrm = {id: body.targetCustomerId, name: 'Saigon Solar HCMC', email: 'purchasing@saigonsolar.vn'};
+      d.convertedAt = at;
+      return route.fulfill({json: {
+        opId: body.opId,
+        leadId: d.id,
+        crmCustomerId: body.targetCustomerId,
+        mode: 'link_existing',
+        appliedFields: {email: 'purchasing@saigonsolar.vn', note: '官网 saigonsolar.vn\n国家/地区 越南'},
+        convertedAt: at,
+        workspaceRevision,
+        dnc: false,
+      }});
+    }
+
+    errors.push(`unexpected route: ${req.method()} ${pathname}`);
+    return route.fulfill({status: 404, json: {error: 'unexpected'}});
+  });
+
+  // 1. Navigate to /prospecting/dossier and verify 4-cell status matrix + queue switch
+  await page.goto('https://vela.test/prospecting/dossier');
+  await page.locator('.prospecting-dossier-detail h3', {hasText: 'Saigon Solar & Lighting Co.'}).waitFor();
+  assert.equal(await page.locator('.prospecting-dim-cell').count(), 4);
+  await page.locator('.prospecting-dim-cell[data-dimension="direct_import_signal"]').getByText('已核').waitFor();
+  await page.locator('.prospecting-dossier-detail').getByText('开发信可定稿').waitFor();
+
+  // Check second lead renders 冲突 / 待核 / 未查到 + 永久禁联
+  await page.locator('.prospecting-dossier-queue button', {hasText: 'Bangkok Lumina Import'}).click();
+  await page.locator('.prospecting-dossier-detail h3', {hasText: 'Bangkok Lumina Import'}).waitFor();
+  await page.locator('.prospecting-dim-cell[data-dimension="company_identity"]').getByText('已核').waitFor();
+  await page.locator('.prospecting-dim-cell[data-dimension="product_fit"]').getByText('待核').waitFor();
+  await page.locator('.prospecting-dim-cell[data-dimension="direct_import_signal"]').getByText('未查到').waitFor();
+  await page.locator('.prospecting-dim-cell[data-dimension="contact_channel"]').getByText('冲突').waitFor();
+  await page.locator('.prospecting-banner.is-danger').getByText(/永久禁联/).waitFor();
+
+  // Switch back to Saigon Solar for revoke -> cascade -> restore verification
+  await page.locator('.prospecting-dossier-queue button', {hasText: 'Saigon Solar & Lighting Co.'}).click();
+  await page.locator('.prospecting-dossier-detail h3', {hasText: 'Saigon Solar & Lighting Co.'}).waitFor();
+
+  // 2. Revoke direct_import_signal evidence -> strikethrough '已撤销（可恢复）' + dimension falls back to 待核 + eligibility invalidated -> Restore recovers both
+  const impRow = page.locator(`.prospecting-ev-row[data-evidence-id="${evImpId}"]`);
+  await impRow.getByRole('button', {name: '撤销证据'}).click();
+  await impRow.getByLabel('撤销原因（选填）').fill('提单收货人待二次核实');
+  await impRow.getByRole('button', {name: '确认撤销'}).click();
+
+  await impRow.getByText('已撤销（可恢复）').waitFor();
+  await page.locator('.prospecting-dim-cell[data-dimension="direct_import_signal"]').getByText('待核').waitFor();
+  await page.locator('.prospecting-dossier-detail').getByText('开发信定稿受阻').waitFor();
+  await page.locator('.prospecting-banner.is-warn').getByText(/定稿资格已失效/).waitFor();
+
+  await impRow.getByRole('button', {name: '恢复证据'}).click();
+  await page.locator('.prospecting-dim-cell[data-dimension="direct_import_signal"]').getByText('已核').waitFor();
+  await page.locator('.prospecting-dossier-detail').getByText('开发信可定稿').waitFor();
+
+  // 3. Single-layer '转入 CRM' modal: requiresTargetSelection -> conflict choices gate -> 409 drift -> re-preview -> atomic write + workspace sync
+  const stateGetsBeforeConvert = stateGetCount;
+  await page.getByRole('button', {name: '转入 CRM', exact: true}).click();
+  const modal = page.getByRole('dialog', {name: /转入 CRM/});
+  await modal.waitFor();
+
+  const confirmBtn = modal.getByRole('button', {name: '确认转入 CRM'});
+  await modal.getByText('选择要关联的已有 CRM 客户', {exact: true}).waitFor();
+  assert.equal(await confirmBtn.isDisabled(), true);
+
+  // Pick second candidate -> triggers re-preview with concrete 4-category diff
+  await modal.locator('.prospecting-crm-candidate', {hasText: 'Saigon Solar HCMC'}).click();
+  await modal.locator('[data-diff-category="conflict_choice"]').waitFor();
+  await modal.locator('[data-diff-category="fill_empty"]').waitFor();
+  assert.equal(await confirmBtn.isDisabled(), true, 'Confirm must stay disabled until every conflict field is decided');
+
+  // Decide first conflict -> still disabled
+  await modal.getByRole('radiogroup', {name: '客户名称冲突拍板'}).getByLabel('保留 CRM 原值').check();
+  assert.equal(await confirmBtn.isDisabled(), true);
+
+  // Decide second conflict -> confirm enables
+  await modal.getByRole('radiogroup', {name: '联系邮箱冲突拍板'}).getByLabel('采用潜客值').check();
+  await modal.locator('button:enabled', {hasText: '确认转入 CRM'}).waitFor();
+
+  // First submit hits 409 version drift -> locks confirm and shows '重新生成预览'
+  await confirmBtn.click();
+  await modal.getByText('客户资料已变化，请重新预览并确认').waitFor();
+  assert.equal(await confirmBtn.isDisabled(), true);
+
+  // Click '重新生成预览' -> reloads fresh token, resets decisions, re-confirm succeeds
+  await modal.getByRole('button', {name: '重新生成预览'}).click();
+  await modal.getByRole('radiogroup', {name: '客户名称冲突拍板'}).waitFor();
+  assert.equal(await confirmBtn.isDisabled(), true);
+  await modal.getByRole('radiogroup', {name: '客户名称冲突拍板'}).getByLabel('保留 CRM 原值').check();
+  await modal.getByRole('radiogroup', {name: '联系邮箱冲突拍板'}).getByLabel('采用潜客值').check();
+  await modal.locator('button:enabled', {hasText: '确认转入 CRM'}).waitFor();
+  await confirmBtn.click();
+
+  await modal.waitFor({state: 'detached'});
+  await page.locator('.prospecting-dossier-detail').getByText('已关联 CRM：Saigon Solar HCMC').waitFor();
+  assert.equal(await page.getByRole('button', {name: '已转入 CRM'}).isDisabled(), true);
+  assert.equal(convertPayloads.length, 2);
+  assert.notEqual(convertPayloads[0].opId, convertPayloads[1].opId, 'Re-preview after 409 must mint a fresh opId');
+  assert.ok(stateGetCount > stateGetsBeforeConvert, 'Successful CRM conversion must emit workspaceMutationBus to refresh workspace state');
+
+  // 4. Responsive 1440px / 1000px / 390px with concurrent global 312px Bot sidebar -> 0 horizontal overflow
+  for (const viewport of [
+    {width: 1440, height: 900},
+    {width: 1000, height: 800},
+    {width: 390, height: 844},
+  ]) {
+    await page.setViewportSize(viewport);
+    await page.locator('.prospecting-dim-matrix').waitFor();
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      0,
+      `${viewport.width}px dossier view must have 0 horizontal overflow`,
+    );
+
+    await page.keyboard.press('Control+.');
+    await page.locator('.global-bot-sidebar').waitFor();
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      0,
+      `${viewport.width}px dossier + global Bot sidebar must have 0 horizontal overflow`,
+    );
+
+    if (viewport.width <= 760) {
+      await page.keyboard.press('Escape');
+    } else {
+      await page.keyboard.press('Control+.');
+    }
+    await page.locator('.global-bot-sidebar').waitFor({state: 'detached'});
+  }
+});

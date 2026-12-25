@@ -8,6 +8,7 @@ import {useRegisterBotContext} from '../shared/shell-chrome';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {Empty} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
+import {DossierSection} from './DossierSection';
 import {LeadsSection} from './LeadsSection';
 import {ResearchSection} from './ResearchSection';
 import {
@@ -43,6 +44,9 @@ export function ProspectingPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [leadPrefillQuery, setLeadPrefillQuery] = useState('');
+  const [selectedDossierLeadId, setSelectedDossierLeadId] = useState<string | null>(() =>
+    new URLSearchParams(location.search).get('lead'),
+  );
   const [reloadTick, setReloadTick] = useState(0);
   const mountedRef = useRef(true);
 
@@ -126,6 +130,25 @@ export function ProspectingPage() {
     setLeadPrefillQuery('');
   }, []);
 
+  const handleJumpToDossier = useCallback(
+    (leadId: string) => {
+      setSelectedDossierLeadId(leadId);
+      navigate(prospectingTabPath('dossier'));
+    },
+    [navigate],
+  );
+
+  const handleClearDossierLeadId = useCallback(() => {
+    setSelectedDossierLeadId(null);
+  }, []);
+
+  useEffect(() => {
+    const queryLead = new URLSearchParams(location.search).get('lead');
+    if (activeTab === 'dossier' && queryLead) {
+      setSelectedDossierLeadId(queryLead);
+    }
+  }, [activeTab, location.search]);
+
   if (blocked) return null;
 
   function selectTab(next: ProspectingTabId) {
@@ -162,7 +185,7 @@ export function ProspectingPage() {
       </div>
 
       <section
-        className={`prospecting-panel${activeTab === 'research' || activeTab === 'leads' ? ' is-workspace' : ''}`}
+        className={`prospecting-panel${activeTab === 'research' || activeTab === 'leads' || activeTab === 'dossier' ? ' is-workspace' : ''}`}
         role="tabpanel"
         aria-label={currentMeta.label}
       >
@@ -185,6 +208,13 @@ export function ProspectingPage() {
             onClearInitialQuery={handleClearPrefill}
             onReloadWorkspace={handleReload}
             onBatchSummaryUpsert={handleBatchSummaryUpsert}
+            onJumpToDossier={handleJumpToDossier}
+          />
+        ) : activeTab === 'dossier' ? (
+          <DossierSection
+            initialLeadId={selectedDossierLeadId}
+            onClearInitialLeadId={handleClearDossierLeadId}
+            onJumpToLeads={() => selectTab('leads')}
           />
         ) : (
           <Empty title={currentMeta.emptyTitle}>
