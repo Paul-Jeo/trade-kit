@@ -12,7 +12,6 @@
 }
 
 .workbench-shell .main-shell:has(.chat-workbench) > .app-topbar,
-.workbench-shell .main-shell:has(.chat-workbench) > .client-mode-banner,
 .workbench-shell .main-shell:has(.chat-workbench) > .persistence-panel {
   flex-shrink: 0;
 }
@@ -2112,6 +2111,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
 }
 
@@ -3847,18 +3847,6 @@ a.chat-rp-customer-name:hover {
 }
 
 /* ===== 融合 Bot Tab ===== */
-.chat-rp-history-select {
-  width: auto;
-  max-width: 184px;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--sep-strong);
-  border-radius: var(--r-sm);
-  background: var(--surface);
-  color: var(--ink);
-  font-size: 11px;
-}
-
 .chat-rp-suggest-composer {
   display: flex;
   flex-direction: column;
@@ -3881,17 +3869,17 @@ a.chat-rp-customer-name:hover {
 .chat-rp-intent-input {
   width: 100%;
   min-width: 0;
-  min-height: 48px;
-  max-height: 120px;
+  min-height: 44px;
+  max-height: 112px;
   padding: 2px 0;
   border: 0;
   border-radius: 0;
   background: transparent;
   color: var(--ink);
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 12.5px;
+  line-height: 1.48;
   box-shadow: none;
-  resize: vertical;
+  resize: none;
 }
 
 .chat-rp-suggest-composer .chat-rp-intent-input:focus,
@@ -3923,22 +3911,26 @@ a.chat-rp-customer-name:hover {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 5px;
   flex: 1 1 auto;
   min-width: 0;
 }
 
-.chat-rp-copilot-bar .chat-rp-lang-select {
+.chat-rp-copilot-bar-right .vela-mp-anchor {
   min-width: 0;
-  max-width: 96px;
-  height: 28px;
+  flex: 0 1 auto;
+}
+
+.chat-rp-copilot-bar-right .vela-mp-trigger {
+  height: 26px;
   padding: 0 7px;
-  font-size: 12px;
+  font-size: 11.5px;
+  max-width: 100%;
 }
 
 .chat-rp-send-btn {
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
   border: 0;
   display: inline-flex;
@@ -3955,6 +3947,17 @@ a.chat-rp-customer-name:hover {
   opacity: .88;
 }
 
+.chat-rp-send-btn:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-rp-send-btn {
+    transition: none;
+  }
+}
+
 .chat-rp-send-btn:disabled {
   opacity: .35;
   cursor: not-allowed;
@@ -3962,71 +3965,12 @@ a.chat-rp-customer-name:hover {
 
 .chat-rp-send-btn.is-stop {
   background: var(--danger);
-  color: #fff;
-}
-
-.chat-rp-copilot-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding-top: 5px;
-  border-top: 1px solid var(--sep);
-  font-size: 11px;
-  color: var(--muted);
-  min-width: 0;
-}
-
-.chat-rp-copilot-footer-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.chat-rp-deep-link {
-  border: 0;
-  background: transparent;
-  padding: 0;
-  font-size: 11px;
-  color: var(--muted);
-  text-decoration: none;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.chat-rp-deep-link:hover:not(:disabled) {
-  color: var(--brand);
-}
-
-.chat-rp-deep-link:disabled {
-  opacity: .45;
-  cursor: not-allowed;
-}
-
-@container copilot-composer (max-width: 320px) {
-  .vela-mp-trigger {
-    padding: 0 7px;
-    gap: 3px;
-  }
-
-  .vela-mp-trigger-label {
-    display: none;
-  }
-
-  .vela-mp-account-prov {
-    display: none;
-  }
+  color: var(--surface);
 }
 
 .chat-rp-copilot-bar-right .vela-mp-popover.is-right {
-  right: -34px;
+  right: -32px;
   width: min(292px, 100cqi);
-}
-
-.chat-rp-copilot-footer .vela-mp-popover.is-right {
-  right: 0;
-  width: min(236px, 100cqi);
 }
 
 .chat-rp-intent-count {
@@ -4045,47 +3989,6 @@ a.chat-rp-customer-name:hover {
   font-weight: 500;
 }
 
-.chat-rp-suggest-controls {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.chat-rp-lang-select {
-  width: auto;
-  min-width: 100px;
-  max-width: 148px;
-  height: 30px;
-  padding: 0 8px;
-  border: 1px solid var(--sep-strong);
-  border-radius: var(--r-sm);
-  background: var(--surface);
-  color: var(--ink);
-  font-size: 12px;
-}
-
-.chat-rp-suggest-btns {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-left: auto;
-}
-
-.chat-rp-suggest-btns .btn {
-  min-height: 30px;
-  padding: 4px 12px;
-  font-size: 12px;
-}
-
-.chat-rp-generating-label {
-  font-size: 12px;
-  color: var(--muted);
-}
-
 .chat-rp-suggestions-wrap {
   display: flex;
   flex-direction: column;
@@ -4093,43 +3996,74 @@ a.chat-rp-customer-name:hover {
   min-width: 0;
 }
 
-.chat-rp-suggestion-record-meta {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: 11px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.chat-rp-record-intent {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .chat-rp-suggestion-list {
   list-style: none;
   margin: 0;
   padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .chat-rp-suggestion-item {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 0;
-  border-top: 1px solid var(--border);
+  gap: 7px;
+  padding: 9px 10px;
+  border: 1px solid var(--sep);
+  border-radius: var(--r-md);
+  background: var(--surface);
   min-width: 0;
 }
 
 .chat-rp-suggestion-item.is-adopted {
   background: var(--ok-soft);
-  margin: 0 -16px;
-  padding: 12px 16px;
+  border-color: color-mix(in srgb, var(--ok) 32%, var(--sep));
+}
+
+.chat-rp-sug-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--sep);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.chat-rp-foot-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-size: 11px;
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.chat-rp-foot-btn:hover:not(:disabled) {
+  color: var(--brand);
+}
+
+.chat-rp-foot-btn:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.chat-rp-foot-btn:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
+.chat-rp-quickbind-btn {
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 .chat-rp-suggestion-top {
@@ -4577,16 +4511,6 @@ a.chat-rp-customer-name:hover {
 
 .chat-rp-asset-caution.is-restricted {
   color: var(--warn);
-}
-
-.chat-rp-metrics-footer {
-  padding-top: 8px;
-  border-top: 1px solid var(--sep);
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
 }
 
 /* ===== 响应式：中屏 ≤1100px（960×720） ===== */

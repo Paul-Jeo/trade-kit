@@ -3,11 +3,10 @@ import type { ContactEventInput, ConvertCrmInput, CrmDiffInput, DossierRunInput,
   ProspectFollowup, ProspectOutreachDraft, SaveOutreachDraftInput,
   MapsEntry, MapsReviewInput, MarketResearchReport, ProspectBatch, ProspectConversion, ProspectCrmDiff, ProspectQuery,
   ProspectWorkspace, ResearchInput, RestoreAction } from '../prospect-types.ts';
-import { isClientModeActive } from './presentation-state.ts';
 
 function internalOnly() {
-  if (isClientModeActive() || (typeof location !== 'undefined' && /^\/share(?:\/|$)/i.test(location.pathname)))
-    throw new Error('当前模式无法访问主动获客');
+  if (typeof location !== 'undefined' && /^\/share(?:\/|$)/i.test(location.pathname))
+    throw new Error('当前页面无法访问主动获客');
 }
 
 function httpErrorMessage(status: number): string {

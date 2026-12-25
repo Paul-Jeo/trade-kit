@@ -36,7 +36,6 @@ import {
 import type {Customer} from '../domain';
 import {useSession} from '../shared/Accounts';
 import {useCompany} from '../shared/current-company';
-import {usePresentationMode} from '../shared/presentation-mode';
 import {useStore} from '../shared/store-context';
 import {botDesktopClient} from '../shared/bot-desktop-client';
 import {dispatchBotsInvalidate, generateBotOperationId} from '../shared/bots-client';
@@ -128,7 +127,6 @@ import {
   cancelSuggestionGenerationForVersion,
   clearQuickCustomerDraft,
   closeQuickCustomerForm,
-  effectiveSuggestionTargetLang,
   finishQuickCustomerSubmitError,
   finishSuggestionGenerationError,
   finishSuggestionGenerationSuccess,
@@ -139,15 +137,12 @@ import {
   reconcileContextWithThreadLink,
   reconcileCustomerContextSnapshot,
   resolveLinkedCustomerForThread,
-  resolveSuggestionDefaultTargetLang,
-  selectSuggestionRecord,
   shouldApplyCustomerContextResponse,
   shouldApplySuggestResponse,
   startQuickCustomerSubmit,
   startSuggestionGeneration,
   updateQuickCustomerFields,
   updateSuggestionIntent,
-  updateSuggestionTargetLang,
   upsertRecentSuggestion,
   type QuickCustomerDraftStore,
   type QuickCustomerFieldPatch,
@@ -339,10 +334,9 @@ export function ChatPage() {
   const {user, openAccess} = useSession();
   const companyContext = useCompany();
   const companyId = companyContext?.company?.id ?? '';
-  const {clientMode} = usePresentationMode();
   const {getCustomers, syncExternalCustomer, notify} = useStore();
   const isAdmin = user.role === 'admin';
-  const blocked = openAccess || clientMode;
+  const blocked = openAccess;
   const sessionScopeKey = openAccess ? '' : `${user.id}:${user.role}`;
   const desktopBridge = getDesktopBridge();
   const hasDesktopBridge = Boolean(desktopBridge);
@@ -1759,14 +1753,6 @@ export function ChatPage() {
     activeThread && customerContext?.threadId === activeThread.id ? customerContext : null;
   const activeLinkedCustomer = resolveLinkedCustomerForThread(activeCustomerContext, activeThread);
   const activeSuggestionDraft = getSuggestionDraft(suggestionDraftStore, activeThread?.id ?? null);
-  const activeSuggestionDefaultLang = resolveConfiguredTargetLang(
-    chatPrefs.defaultSendLang,
-    resolveSuggestionDefaultTargetLang(activeThread, activeLinkedCustomer, activeCustomer),
-  );
-  const activeSuggestionTargetLang = effectiveSuggestionTargetLang(
-    activeSuggestionDraft,
-    activeSuggestionDefaultLang,
-  );
   const activeQuickCustomerDraft = getQuickCustomerDraft(
     quickCustomerDraftStore,
     activeThread?.id ?? null,
@@ -2655,14 +2641,6 @@ export function ChatPage() {
     commitSuggestionDraftStore(prev => updateSuggestionIntent(prev, threadId, intent));
   }
 
-  function handleSuggestionTargetLangChange(threadId: string, targetLang: ChatForeignLanguage) {
-    commitSuggestionDraftStore(prev => updateSuggestionTargetLang(prev, threadId, targetLang));
-  }
-
-  function handleSelectSuggestion(threadId: string, suggestionId: string) {
-    commitSuggestionDraftStore(prev => selectSuggestionRecord(prev, threadId, suggestionId));
-  }
-
   function handleCancelGenerateSuggestions(threadId: string) {
     abortActiveSuggestRequest();
     commitSuggestionDraftStore(prev => cancelSuggestionGeneration(prev, threadId));
@@ -2670,7 +2648,7 @@ export function ChatPage() {
 
   async function handleGenerateSuggestions(
     threadId: string,
-    targetLang: ChatForeignLanguage,
+    targetLang?: ChatForeignLanguage,
     options: SuggestionGenerateOptions = {},
   ) {
     if (!sessionScopeKey || selectedThreadIdRef.current !== threadId) return;
@@ -2682,7 +2660,8 @@ export function ChatPage() {
     }
     const currentDraft = getSuggestionDraft(suggestionDraftStoreRef.current, threadId);
     if (currentDraft.generating) return;
-    if (countCodePoints(currentDraft.intent) > MAX_SUGGESTION_INTENT_CODE_POINTS) return;
+    const submittedIntent = currentDraft.intent;
+    if (countCodePoints(submittedIntent) > MAX_SUGGESTION_INTENT_CODE_POINTS) return;
 
     const epoch = contextEpochRef.current;
     const requestCustomerId = activeThreadRef.current?.customerId ?? null;
@@ -2709,8 +2688,8 @@ export function ChatPage() {
       const prep = await prepareChatSuggestions(
         {
           threadId,
-          userIntent: currentDraft.intent,
-          targetLang,
+          userIntent: submittedIntent,
+          ...(targetLang ? {targetLang} : {}),
           ...(requestCompanyId ? {companyId: requestCompanyId} : {}),
           ...(deepMode ? {deepMode: true} : {}),
           ...(forceTakeover ? {forceTakeover: true} : {}),
@@ -3256,8 +3235,6 @@ export function ChatPage() {
     );
   }
 
-  if (clientMode) return null;
-
   const activeDetectedLangLabel = chatLanguageLabel(activeThread?.detectedLang);
   const canFillDesktopComposer = isLiveMode;
   const liveFillTarget = isLiveMode && !blocked ? resolveLiveFillTarget(desktopActiveChat) : null;
@@ -3282,7 +3259,6 @@ export function ChatPage() {
   const activeTranslateMs = activeDraftKey ? (translateLatencyByKey[activeDraftKey] ?? null) : null;
   const canRequestOrderPrefill = Boolean(
     !openAccess &&
-    !clientMode &&
     activeThread &&
     !activeThread.isGroup &&
     activeLinkedCustomer,
@@ -4031,7 +4007,6 @@ export function ChatPage() {
               usePrimaryGenerateBtn={isLiveMode}
               quickCustomerDraft={activeQuickCustomerDraft}
               suggestionDraft={activeSuggestionDraft}
-              targetLang={activeSuggestionTargetLang}
               showTranslations={showTranslations}
               chatPrefs={chatPrefs}
               lastTranslateMs={activeTranslateMs}
@@ -4097,8 +4072,6 @@ export function ChatPage() {
               onQuickCustomerChange={handleQuickCustomerChange}
               onSubmitQuickCustomer={targetThreadId => void handleSubmitQuickCustomer(targetThreadId)}
               onIntentChange={handleSuggestionIntentChange}
-              onTargetLangChange={handleSuggestionTargetLangChange}
-              onSelectSuggestion={handleSelectSuggestion}
               onGenerateSuggestions={(targetThreadId, lang, options) =>
                 void handleGenerateSuggestions(targetThreadId, lang, options)
               }

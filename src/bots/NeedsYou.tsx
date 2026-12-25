@@ -2,6 +2,8 @@ import {useEffect, useMemo, useRef, useState, type RefObject} from 'react';
 import {Link} from 'react-router-dom';
 import {
   ArrowSquareOut,
+  CaretDown,
+  CaretUp,
   ChatCircleText,
   Check,
   Clock,
@@ -96,10 +98,10 @@ function customerDetailUrl(customerId: string): string {
 
 const FILTER_TABS: readonly {id: NeedsYouFilter; label: string}[] = [
   {id: 'all', label: '全部'},
-  {id: 'crm', label: '客户建议'},
-  {id: 'reply', label: '回复草稿'},
-  {id: 'prefill', label: '报价预填'},
-  {id: 'decision', label: 'Bot 提案'},
+  {id: 'decision', label: '提案'},
+  {id: 'reply', label: '草稿'},
+  {id: 'crm', label: '客户'},
+  {id: 'prefill', label: '报价'},
 ];
 
 export function NeedsYou({
@@ -132,6 +134,7 @@ export function NeedsYou({
   onNotify,
 }: NeedsYouProps) {
   const [filter, setFilter] = useState<NeedsYouFilter>('all');
+  const [silentExpanded, setSilentExpanded] = useState(false);
   const [busyKeys, setBusyKeys] = useState<Record<string, boolean>>({});
   const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
   const [dismissedKeys, setDismissedKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -199,6 +202,25 @@ export function NeedsYou({
     return created;
   };
 
+  const clearCardError = (key: string) =>
+    setCardErrors(prev => {
+      if (!prev[key]) return prev;
+      const next = {...prev};
+      delete next[key];
+      return next;
+    });
+
+  const setCardBusy = (key: string, on: boolean) =>
+    setBusyKeys(prev => {
+      if (on) return {...prev, [key]: true};
+      const next = {...prev};
+      delete next[key];
+      return next;
+    });
+
+  const dismissCard = (key: string) =>
+    setDismissedKeys(prev => new Set(prev).add(key));
+
   const handleResolveDecision = async (
     decisionId: string,
     kind: BotDecisionRecord['kind'],
@@ -210,44 +232,23 @@ export function NeedsYou({
     if (busyKeys[cardKey]) return;
     const opKey = `dec:${decisionId}:${action}`;
     const opId = getStableOpId(opKey, 'dec');
-    setBusyKeys(prev => ({...prev, [cardKey]: true}));
-    setCardErrors(prev => {
-      if (!prev[cardKey]) return prev;
-      const next = {...prev};
-      delete next[cardKey];
-      return next;
-    });
+    setCardBusy(cardKey, true);
+    clearCardError(cardKey);
     try {
-      const outcome = await resolveDecisionByRoute(
-        {decisionId, version, planId},
-        action,
-        opId,
-      );
+      const outcome = await resolveDecisionByRoute({decisionId, version, planId}, action, opId);
       opIdsRef.current.delete(opKey);
-      setDismissedKeys(prev => {
-        const next = new Set(prev);
-        next.add(cardKey);
-        return next;
-      });
+      dismissCard(cardKey);
       if (outcome.route === 'plan') {
         onPlanResolved?.(outcome.plan);
         if (outcome.plan.status === 'approved') {
           setApprovedPlans(prev => [outcome.plan, ...prev.filter(p => p.id !== outcome.plan.id)]);
         }
-        onNotify?.({
-          text: action === 'approve' ? '编排计划已核准，可立即执行' : '已驳回该编排计划',
-          kind: 'success',
-        });
+        onNotify?.({text: action === 'approve' ? '编排计划已核准，可立即执行' : '已驳回该编排计划', kind: 'success'});
       } else {
-        onNotify?.({
-          text: action === 'approve' ? '已批准并执行提案' : '已忽略该提案',
-          kind: 'success',
-        });
+        onNotify?.({text: action === 'approve' ? '已批准并执行提案' : '已忽略该提案', kind: 'success'});
       }
       await onRefresh();
-      if (action === 'approve') {
-        await onDecisionApproved?.(kind);
-      }
+      if (action === 'approve') await onDecisionApproved?.(kind);
     } catch (err) {
       setCardErrors(prev => ({
         ...prev,
@@ -256,19 +257,15 @@ export function NeedsYou({
           : readableError(err instanceof Error ? err.message : '', '处理失败，请稍后重试。'),
       }));
     } finally {
-      setBusyKeys(prev => {
-        const next = {...prev};
-        delete next[cardKey];
-        return next;
-      });
+      setCardBusy(cardKey, false);
     }
   };
 
   const handleExecuteApprovedPlan = async (plan: BotOrchestrationPlan) => {
     const cardKey = `plan:${plan.id}`;
     if (busyKeys[cardKey]) return;
-    setBusyKeys(prev => ({...prev, [cardKey]: true}));
-    setCardErrors(prev => { if (!prev[cardKey]) return prev; const next = {...prev}; delete next[cardKey]; return next; });
+    setCardBusy(cardKey, true);
+    clearCardError(cardKey);
     try {
       const updated = await executeBotPlan(plan.id);
       onPlanResolved?.(updated);
@@ -281,7 +278,7 @@ export function NeedsYou({
     } catch (err) {
       setCardErrors(prev => ({...prev, [cardKey]: formatPlanPermissionError(err)}));
     } finally {
-      setBusyKeys(prev => { const next = {...prev}; delete next[cardKey]; return next; });
+      setCardBusy(cardKey, false);
     }
   };
 
@@ -293,13 +290,8 @@ export function NeedsYou({
     wasAutoSendEligible = false,
   ) => {
     if (busyKeys[cardKey]) return;
-    setBusyKeys(prev => ({...prev, [cardKey]: true}));
-    setCardErrors(prev => {
-      if (!prev[cardKey]) return prev;
-      const next = {...prev};
-      delete next[cardKey];
-      return next;
-    });
+    setCardBusy(cardKey, true);
+    clearCardError(cardKey);
     try {
       await markBotInboxItem({
         sourceKind,
@@ -308,36 +300,22 @@ export function NeedsYou({
         ...(action === 'read' ? {read: true} : {resolution: 'rejected'}),
       });
       if (action === 'reject') {
-        setDismissedKeys(prev => {
-          const next = new Set(prev);
-          next.add(cardKey);
-          return next;
-        });
+        dismissCard(cardKey);
         setEditingDrafts(prev => {
           if (!prev[cardKey]) return prev;
           const next = {...prev};
           delete next[cardKey];
           return next;
         });
-        onNotify?.({
-          text: wasAutoSendEligible ? '已取消自动发送并移出待发队列' : '已忽略该回复草稿',
-          kind: 'info',
-        });
+        onNotify?.({text: wasAutoSendEligible ? '已取消自动发送并移出待发队列' : '已忽略该回复草稿', kind: 'info'});
       }
       await onRefresh();
     } catch (err) {
       if (action === 'reject') {
-        setCardErrors(prev => ({
-          ...prev,
-          [cardKey]: readableError(err instanceof Error ? err.message : '', '未能忽略该草稿，请重试。'),
-        }));
+        setCardErrors(prev => ({...prev, [cardKey]: readableError(err instanceof Error ? err.message : '', '未能忽略该草稿，请重试。')}));
       }
     } finally {
-      setBusyKeys(prev => {
-        const next = {...prev};
-        delete next[cardKey];
-        return next;
-      });
+      setCardBusy(cardKey, false);
     }
   };
 
@@ -345,19 +323,11 @@ export function NeedsYou({
     const cardKey = draft.key;
     if (busyKeys[cardKey]) return;
     if (!draft.accountId || !draft.platform || !draft.draftText.trim()) {
-      setCardErrors(prev => ({
-        ...prev,
-        [cardKey]: '缺少账号或草稿正文，请前往聊天页核对发送。',
-      }));
+      setCardErrors(prev => ({...prev, [cardKey]: '缺少账号或草稿正文，请前往聊天页核对发送。'}));
       return;
     }
-    setBusyKeys(prev => ({...prev, [cardKey]: true}));
-    setCardErrors(prev => {
-      if (!prev[cardKey]) return prev;
-      const next = {...prev};
-      delete next[cardKey];
-      return next;
-    });
+    setCardBusy(cardKey, true);
+    clearCardError(cardKey);
     try {
       const res = await botDesktopClient.sendReplyDraftNow({
         sourceKind: draft.sourceKind,
@@ -372,18 +342,11 @@ export function NeedsYou({
         allowAutoSwitchChat: true,
       });
       if (res.ok) {
-        setDismissedKeys(prev => {
-          const next = new Set(prev);
-          next.add(cardKey);
-          return next;
-        });
+        dismissCard(cardKey);
         onNotify?.({text: '已通过浏览器原生发出回复', kind: 'success'});
         await onRefresh();
       } else {
-        setCardErrors(prev => ({
-          ...prev,
-          [cardKey]: res.error || '浏览器发送未确认完成，请前往聊天页核对。',
-        }));
+        setCardErrors(prev => ({...prev, [cardKey]: res.error || '浏览器发送未确认完成，请前往聊天页核对。'}));
         await onRefresh();
       }
     } catch (err) {
@@ -392,11 +355,7 @@ export function NeedsYou({
         [cardKey]: readableError(err instanceof Error ? err.message : '', '浏览器发送失败，请重试或前往聊天页核对。'),
       }));
     } finally {
-      setBusyKeys(prev => {
-        const next = {...prev};
-        delete next[cardKey];
-        return next;
-      });
+      setCardBusy(cardKey, false);
     }
   };
 
@@ -448,6 +407,17 @@ export function NeedsYou({
     }
   };
 
+  useEffect(() => {
+    if (filter !== 'all' && counts[filter] === 0) {
+      setFilter('all');
+    }
+  }, [filter, counts]);
+
+  const visibleTabs = useMemo(
+    () => FILTER_TABS.filter(tab => tab.id === 'all' || counts[tab.id] > 0),
+    [counts],
+  );
+
   const showCrm = filter === 'all' || filter === 'crm';
   const showReply = filter === 'all' || filter === 'reply';
   const showPrefill = filter === 'all' || filter === 'prefill';
@@ -459,10 +429,31 @@ export function NeedsYou({
     (showPrefill ? counts.prefill : 0) +
     (showDecision ? counts.decision + approvedPlans.length : 0);
 
+  const visibleActionCount =
+    (showReply ? replyDrafts.length : 0) +
+    (showDecision ? decisionViews.length + approvedPlans.length : 0) +
+    (showPrefill ? prefills.length + extraPrefillItems.length : 0) +
+    (showCrm ? reviewItems.length : 0);
+
+  // At most 1 emphasized primary action per viewport (DESIGN.md + Plan A).
+  let primarySlotUsed = false;
+  const takePrimaryClass = (): string => {
+    if (!primarySlotUsed) {
+      primarySlotUsed = true;
+      return 'btn bots-ny-ink-btn';
+    }
+    return 'btn';
+  };
+
   return (
     <section ref={sectionRef} className="bots-home-section bots-needs-you">
       <div className="bots-home-section-head">
-        <h3>需要你</h3>
+        <div className="bots-home-section-title-group">
+          <h3>需要你</h3>
+          {counts.all > 0 && (
+            <span className="bots-home-count is-warn bot-tabular">{counts.all}</span>
+          )}
+        </div>
         {showCrm && reviewItems.length > 1 && (
           <button
             type="button"
@@ -471,11 +462,8 @@ export function NeedsYou({
             title={`采纳当前显示的 ${reviewItems.length} 条客户建议`}
             onClick={() => void onDecideReview([...reviewItems], 'accepted')}
           >
-            一键全部采纳
+            批量采纳建议
           </button>
-        )}
-        {counts.all > 0 && (
-          <span className="bots-home-count bot-tabular">{counts.all}</span>
         )}
       </div>
 
@@ -501,48 +489,96 @@ export function NeedsYou({
         </div>
       )}
 
-      <div className="bots-ny-filters" role="tablist" aria-label="需要你分类筛选">
-        {FILTER_TABS.map(tab => {
-          const cnt = counts[tab.id];
-          const active = filter === tab.id;
-          return (
+      {counts.all > 0 && visibleTabs.length > 1 && (
+        <div className="bots-ny-filters" role="tablist" aria-label="需要你分类筛选">
+          {visibleTabs.map(tab => {
+            const cnt = counts[tab.id];
+            const active = filter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`bots-ny-filter-btn${active ? ' is-active' : ''}`}
+                onClick={() => setFilter(tab.id)}
+              >
+                <span>{tab.label}</span>
+                {cnt > 0 && <span className="bots-ny-filter-cnt bot-tabular">{cnt}</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {showCrm && silentHints.length > 0 && (
+        <div className="bots-ny-silent-wrap">
+          <div className="bots-ny-silent-bar">
             <button
-              key={tab.id}
               type="button"
-              role="tab"
-              aria-selected={active}
-              className={`bots-ny-filter-btn${active ? ' is-active' : ''}`}
-              onClick={() => setFilter(tab.id)}
+              className="bots-ny-silent-toggle"
+              aria-expanded={silentExpanded}
+              onClick={() => setSilentExpanded(prev => !prev)}
             >
-              <span>{tab.label}</span>
-              {cnt > 0 && <span className="bots-ny-filter-cnt bot-tabular">{cnt}</span>}
+              <span>
+                沉默客户 <span className="bot-tabular">{silentHints.length}</span> 位待激活
+              </span>
+              {silentExpanded ? <CaretUp size={12} aria-hidden="true"/> : <CaretDown size={12} aria-hidden="true"/>}
             </button>
-          );
-        })}
-      </div>
+            {browserAutomationEnabled && onGenerateSilentDrafts && (
+              <button
+                type="button"
+                className="btn bots-ny-silent-btn"
+                disabled={generatingSilentDrafts}
+                onClick={() => void onGenerateSilentDrafts()}
+              >
+                {generatingSilentDrafts ? '生成中…' : '批量生草稿'}
+              </button>
+            )}
+          </div>
+          {silentExpanded && (
+            <ul className="bots-ny-silent-list">
+              {silentHints.map(hint => (
+                <li key={hint.id} className="bots-ny-silent-item">
+                  <span className="bots-ny-silent-copy">
+                    <strong>{hint.customerName}</strong>
+                    {hint.reason && <span className="bots-ny-silent-reason"> · {hint.reason}</span>}
+                  </span>
+                  {hint.platform && hint.threadId ? (
+                    <Link className="bots-item-link" to={threadChatUrl(hint.platform, hint.threadId)}>
+                      去聊
+                    </Link>
+                  ) : (
+                    <Link className="bots-item-link" to={customerDetailUrl(hint.customerId)}>
+                      查看
+                    </Link>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       {loadError && (
         <div className="bot-inline-alert is-danger" role="alert">
           <WarningCircle size={14} aria-hidden="true"/>
           <span>{loadError}</span>
           <button type="button" className="btn quiet" onClick={() => void onRefresh()}>
-            重新加载
+            重试
           </button>
         </div>
       )}
 
       {visibleCount === 0 ? (
         <div className="bots-items-empty">
-          <strong className="bots-items-empty-title">
-            {counts.all === 0 ? '暂无待确认事项' : '当前分类暂无事项'}
-          </strong>
           <p>
             {counts.all === 0
-              ? `当 ${botName} 提炼客户建议、生成超时回复草稿或提交中台变更提案时，会在这里等你确认`
-              : '切换「全部」可查看其余待处理项'}
+              ? `暂无待确认事项，${botName} 有新建议或草稿时会第一时间汇总到这里。`
+              : '当前分类暂无事项，切换「全部」可查看其余待处理项。'}
           </p>
         </div>
-      ) : (
+      ) : visibleActionCount > 0 ? (
         <div className="bots-items-list">
           {showReply &&
             replyDrafts.map(draft => {
@@ -701,7 +737,7 @@ export function NeedsYou({
                       {canSendNow && (
                         <button
                           type="button"
-                          className="btn primary"
+                          className={takePrimaryClass()}
                           disabled={busy}
                           onClick={() => void handleSendDraftNow(draft)}
                         >
@@ -728,7 +764,7 @@ export function NeedsYou({
                         <span>编辑草稿</span>
                       </button>
                       <Link
-                        className={canSendNow ? 'btn quiet' : 'btn primary'}
+                        className={canSendNow ? 'btn quiet' : takePrimaryClass()}
                         to={chatHref}
                         onClick={() =>
                           void handleMarkReplyDraft(draft.sourceKind, draft.key, draft.sourceVersion, 'read')
@@ -854,7 +890,7 @@ export function NeedsYou({
                     ) : (
                       <button
                         type="button"
-                        className="btn primary"
+                        className={takePrimaryClass()}
                         disabled={busy}
                         onClick={() => void handleResolveDecision(dec.id, dec.kind, dec.key, dec.version, 'approve', dec.planId)}
                       >
@@ -897,7 +933,7 @@ export function NeedsYou({
                 <strong className="bots-item-title">{plan.goal}</strong>
                 {errMsg && <p className="bots-ny-card-err" role="alert"><WarningCircle size={12} aria-hidden="true"/><span>{errMsg}</span></p>}
                 <div className="bots-item-actions">
-                  <button type="button" className="btn primary" disabled={busy} onClick={() => void handleExecuteApprovedPlan(plan)}>
+                  <button type="button" className={takePrimaryClass()} disabled={busy} onClick={() => void handleExecuteApprovedPlan(plan)}>
                     <Play size={12} aria-hidden="true"/><span>{busy ? '执行中…' : '立即执行'}</span>
                   </button>
                 </div>
@@ -1013,7 +1049,7 @@ export function NeedsYou({
                   <div className="bots-item-actions">
                     <button
                       type="button"
-                      className="btn primary"
+                      className={takePrimaryClass()}
                       disabled={decidingCrm}
                       onClick={() => void onDecideReview([item], 'accepted')}
                     >
@@ -1033,41 +1069,8 @@ export function NeedsYou({
               );
             })}
 
-          {showCrm && silentHints.length > 0 && browserAutomationEnabled && onGenerateSilentDrafts && (
-            <div className="bots-ny-silent-bar">
-              <span className="bots-ny-meta bot-tabular">沉默客户待激活 {silentHints.length} 位</span>
-              <button
-                type="button"
-                className="btn quiet"
-                disabled={generatingSilentDrafts}
-                onClick={() => void onGenerateSilentDrafts()}
-              >
-                {generatingSilentDrafts ? '生成中…' : '一键批量生成激活草稿'}
-              </button>
-            </div>
-          )}
-
-          {showCrm &&
-            silentHints.map(hint => (
-              <article key={hint.id} className="bots-item-card">
-                <div className="bots-item-top">
-                  <span className="bots-item-badge">沉默跟进</span>
-                  {hint.platform && hint.threadId ? (
-                    <Link className="bots-item-link" to={threadChatUrl(hint.platform, hint.threadId)}>
-                      <span>去聊天</span>
-                    </Link>
-                  ) : (
-                    <Link className="bots-item-link" to={customerDetailUrl(hint.customerId)}>
-                      <span>查看</span>
-                    </Link>
-                  )}
-                </div>
-                <strong className="bots-item-title">{hint.customerName}</strong>
-                <p className="bots-item-desc">{hint.reason}</p>
-              </article>
-            ))}
           {hasMoreInbox && onLoadMoreInbox && (
-            <div className="bots-item-actions">
+            <div className="bots-item-actions bots-ny-more-row">
               <button
                 type="button"
                 className="btn quiet"
@@ -1079,7 +1082,7 @@ export function NeedsYou({
             </div>
           )}
         </div>
-      )}
+      ) : null}
     </section>
   );
 }

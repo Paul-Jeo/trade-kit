@@ -7,7 +7,6 @@ import {
   CRM_ACTIVE_TIER_TONES, CRM_BOARD_COLUMNS, CRM_STATUS_LABELS, customerSignalBadge,
   opportunityBoardColumn, type CrmBoardColumnKey, type CrmProfileRow,
 } from '../shared/crm-view-model';
-import {usePresentationMode} from '../shared/presentation-mode';
 import {Btn, Empty} from '../shared/ui';
 import type {CustomerActions} from './useCustomerActions';
 import type {CustomerDraft} from './useCustomerDraft';
@@ -27,7 +26,6 @@ export function CustomerBoard({
   openDrawer: CustomerDraft['openDrawer'];
 }) {
   const navigate = useNavigate();
-  const {clientMode} = usePresentationMode();
   const {
     visibleProfiles, visibleOpportunities, oppsByCustomer, tagsByCustomer,
     selectedOppIds, toggleOppSelection, noMatch, resetAllFilters,
@@ -182,7 +180,7 @@ export function CustomerBoard({
                           ))}
                           {allTags.length > 3 && <span className="crm-pill-sm is-slate">+{allTags.length - 3}</span>}
                         </div>
-                        {!clientMode && profile.needs && <p className="crm-kcard-needs">{profile.needs}</p>}
+                        {profile.needs && <p className="crm-kcard-needs">{profile.needs}</p>}
                         <div className="crm-kcard-foot">
                           <span>{[profile.owner || '未分配', profile.cityPort].filter(Boolean).join(' · ')}</span>
                           {typeof signals?.silentDays === 'number' && (

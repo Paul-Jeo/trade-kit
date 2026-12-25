@@ -8,7 +8,7 @@ import {
   filterSnapshotData, parseCrmUrlParams, primaryOpportunityOf,
   type CrmDisplayMode, type CrmProfileRow, type CrmQuickFilter, type CrmSnapshotDashboard,
 } from '../shared/crm-view-model.ts';
-import {guardCrmNotify} from '../shared/presentation-state.ts';
+import {guardCrmNotify} from '../shared/ui-interactions.ts';
 import {useStore} from '../shared/store-context.ts';
 import {summarizeCustomers} from './customer-views.ts';
 

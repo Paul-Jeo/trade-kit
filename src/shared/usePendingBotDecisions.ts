@@ -8,17 +8,15 @@ import {
   type PendingDecisionsController,
   type PendingDecisionsSnapshot,
 } from './bot-pending-decisions.ts';
-import {usePresentationMode} from './presentation-mode.tsx';
 
 export function usePendingBotDecisions(
   module: BotQuickModule,
   objectId?: string,
   enabled = true,
 ): PendingDecisionsSnapshot & {refresh: () => Promise<void>; allowed: boolean} {
-  const {clientMode} = usePresentationMode();
   const {openAccess} = useSession();
   const location = useLocation();
-  const allowed = enabled && !clientMode && !openAccess && !location.pathname.startsWith('/share/');
+  const allowed = enabled && !openAccess && !location.pathname.startsWith('/share/');
 
   const [snapshot, setSnapshot] = useState<PendingDecisionsSnapshot>(EMPTY_PENDING_DECISIONS_SNAPSHOT);
   const controllerRef = useRef<PendingDecisionsController | null>(null);
@@ -29,7 +27,6 @@ export function usePendingBotDecisions(
         module,
         objectId,
         enabled: allowed,
-        clientMode,
         openAccess,
         pathname: location.pathname,
       },
@@ -42,7 +39,7 @@ export function usePendingBotDecisions(
         controllerRef.current = null;
       }
     };
-  }, [module, objectId, allowed, clientMode, openAccess, location.pathname]);
+  }, [module, objectId, allowed, openAccess, location.pathname]);
 
   const refresh = useCallback(async () => {
     await controllerRef.current?.refresh();

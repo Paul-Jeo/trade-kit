@@ -39,7 +39,7 @@ function makeThread(overrides: Partial<ChatThread> = {}): ChatThread {
 
 test('聊天页建档状态机：状态 1 未建档提供一键建档与关联已有客户', () => {
   const thread = makeThread({customerId: null});
-  const vm = deriveChatFilingViewModel({thread, clientMode: false});
+  const vm = deriveChatFilingViewModel({thread});
   assert.equal(vm.visible, true);
   assert.equal(vm.state, 'unfiled');
   assert.equal(vm.label, '未建档');
@@ -60,7 +60,6 @@ test('聊天页建档状态机：状态 2 自动处理中切换会话不串台�
   // Thread A shows processing
   const vmA = deriveChatFilingViewModel({
     thread: threadA,
-    clientMode: false,
     runtime: getThreadFilingRuntime(store, threadA.id),
   });
   assert.equal(vmA.state, 'processing');
@@ -70,17 +69,16 @@ test('聊天页建档状态机：状态 2 自动处理中切换会话不串台�
   // Switch to Thread B: Thread B MUST stay in 'filed', never leak Thread A's processing state!
   const vmB = deriveChatFilingViewModel({
     thread: threadB,
-    clientMode: false,
     runtime: getThreadFilingRuntime(store, threadB.id),
     extractedCount: 2,
   });
   assert.equal(vmB.state, 'filed');
+  assert.equal(vmB.visible, false);
   assert.equal(vmB.label, '已建档 · 2 项');
 
   // Passing Thread A's runtime accidentally while rendering Thread B also MUST NOT leak!
   const vmBWithMismatchedRuntime = deriveChatFilingViewModel({
     thread: threadB,
-    clientMode: false,
     runtime: getThreadFilingRuntime(store, threadA.id),
   });
   assert.equal(vmBWithMismatchedRuntime.state, 'filed');
@@ -128,23 +126,22 @@ test('聊天页建档状态机：状态 2 自动处理中切换会话不串台�
   // Switching back to Thread A reflects the completed state with preserved evidence
   const vmAAfter = deriveChatFilingViewModel({
     thread: {...threadA, customerId: 'cust-a'},
-    clientMode: false,
     runtime: getThreadFilingRuntime(store, threadA.id),
     extractedCount: countExtractedFilingItems({lastResult: createdResult}),
   });
   assert.equal(vmAAfter.state, 'filed');
+  assert.equal(vmAAfter.visible, false);
   assert.equal(vmAAfter.extractedCount, 1);
   assert.equal(vmAAfter.evidenceExcerpts.length, 1);
 });
 
-test('聊天页建档状态机：状态 3 已建档展示提取项数、查看依据、重新分析、修改', () => {
+test('聊天页建档状态机：状态 3 已建档默认隐藏常驻条，保留提取项数与元动作能力', () => {
   const thread = makeThread({customerId: 'cust-1'});
   const vm = deriveChatFilingViewModel({
     thread,
-    clientMode: false,
     extractedCount: 4,
   });
-  assert.equal(vm.visible, true);
+  assert.equal(vm.visible, false);
   assert.equal(vm.state, 'filed');
   assert.equal(vm.label, '已建档 · 4 项');
   assert.equal(vm.actions.canViewEvidence, true);
@@ -161,7 +158,7 @@ test('聊天页建档状态机：状态 4 存在身份冲突提示冲突并提�
       {id: 'c2', name: 'SunPower B', phone: '+84 901111111', contact: 'B'},
     ],
   });
-  const vmFromCandidates = deriveChatFilingViewModel({thread, clientMode: false});
+  const vmFromCandidates = deriveChatFilingViewModel({thread});
   assert.equal(vmFromCandidates.state, 'conflict');
   assert.equal(vmFromCandidates.conflictCount, 2);
   assert.equal(vmFromCandidates.label, '存在身份冲突（2 位）');
@@ -196,7 +193,6 @@ test('聊天页建档状态机：状态 4 存在身份冲突提示冲突并提�
   });
   const vmFromResult = deriveChatFilingViewModel({
     thread: makeThread({id: thread.id, customerId: null}),
-    clientMode: false,
     runtime: getThreadFilingRuntime(store, thread.id),
   });
   assert.equal(vmFromResult.state, 'conflict');
@@ -206,22 +202,18 @@ test('聊天页建档状态机：状态 4 存在身份冲突提示冲突并提�
   assert.equal(getThreadFilingRuntime(store, thread.id).lastResult, null);
 });
 
-test('对外展示模式、只读分享与群聊彻底隐藏内部建档状态带与动作', () => {
+test('只读分享与群聊彻底隐藏内部建档状态带与动作', () => {
   const unfiled = makeThread({customerId: null});
   const filed = makeThread({customerId: 'cust-1'});
   const group = makeThread({isGroup: true, customerId: null});
 
   for (const thread of [unfiled, filed]) {
-    const clientVm = deriveChatFilingViewModel({thread, clientMode: true});
-    assert.equal(clientVm.visible, false);
-    assert.equal(Object.values(clientVm.actions).some(Boolean), false);
-
-    const shareVm = deriveChatFilingViewModel({thread, clientMode: false, readOnlyShare: true});
+    const shareVm = deriveChatFilingViewModel({thread, readOnlyShare: true});
     assert.equal(shareVm.visible, false);
     assert.equal(Object.values(shareVm.actions).some(Boolean), false);
   }
 
-  const groupVm = deriveChatFilingViewModel({thread: group, clientMode: false});
+  const groupVm = deriveChatFilingViewModel({thread: group});
   assert.equal(groupVm.visible, false);
 
   // Error path preserves readable message without breaking unfiled retry
@@ -234,7 +226,6 @@ test('对外展示模式、只读分享与群聊彻底隐藏内部建档状态�
   });
   const errVm = deriveChatFilingViewModel({
     thread: unfiled,
-    clientMode: false,
     runtime: getThreadFilingRuntime(store, unfiled.id),
   });
   assert.equal(errVm.state, 'unfiled');

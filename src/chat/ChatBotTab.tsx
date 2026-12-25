@@ -1,5 +1,4 @@
 import {useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent} from 'react';
-import {Link} from 'react-router-dom';
 import {
   ArrowUp,
   CaretDown,
@@ -17,19 +16,13 @@ import type {
   ChatThread,
 } from '../chat-types';
 import {BotMarkdown} from '../shared/BotMarkdown';
-import {BotQuickActionModal} from '../shared/BotQuickActionModal';
-import {useSession} from '../shared/Accounts';
 import {botDesktopClient} from '../shared/bot-desktop-client';
-import {isBotInternalSurfaceAllowed} from '../shared/bot-orchestration-state';
 import {useGlobalBot} from '../shared/GlobalBotContext';
 import {GLOBAL_BOT_OFFLINE_COPY, resolveEffectiveScopedModel} from '../shared/global-bot-state';
-import {usePresentationMode} from '../shared/presentation-mode';
 import {
-  ProviderAccountBadge,
   ProviderModelPicker,
   pickActiveAccount,
 } from '../shared/ProviderModelPicker';
-import {useStore} from '../shared/store-context';
 import {Btn, isImeComposing} from '../shared/ui';
 import {ChatFilingStatusBar} from './ChatFilingStatusBar';
 import {ChatSuggestionResultBlock} from './ChatSuggestionResultBlock';
@@ -43,13 +36,11 @@ import {
 } from './chat-prefs';
 import {
   MAX_SUGGESTION_INTENT_CODE_POINTS,
-  resolveSuggestionBlocked,
   suggestionGeneratingLabel,
   type SuggestionDraftState,
   type SuggestionGenerateOptions,
 } from './chat-right-panel-state';
 import {
-  CHAT_FOREIGN_LANGUAGE_OPTIONS,
   countCodePoints,
   threadDisplayTitle,
   type ChatForeignLanguage,
@@ -68,9 +59,7 @@ export function ChatBotTab({
   onLinkExisting,
   onResolveConflict,
   recentSuggestions,
-  visibleSuggestion,
   suggestionDraft,
-  targetLang,
   contextLoading,
   hasEffectiveContext,
   refreshingBinding,
@@ -98,8 +87,6 @@ export function ChatBotTab({
   onCopyOption,
   onFillOption,
   onIntentChange,
-  onTargetLangChange,
-  onSelectSuggestion,
   onGenerateSuggestions,
   onCancelGenerate,
   onRetryBindingRefresh,
@@ -115,9 +102,7 @@ export function ChatBotTab({
   onLinkExisting?: () => void;
   onResolveConflict?: () => void;
   recentSuggestions: readonly ChatSuggestionRecord[];
-  visibleSuggestion: ChatSuggestionRecord | null;
   suggestionDraft: SuggestionDraftState;
-  targetLang: ChatForeignLanguage;
   contextLoading: boolean;
   hasEffectiveContext: boolean;
   refreshingBinding: boolean;
@@ -145,23 +130,17 @@ export function ChatBotTab({
   onCopyOption: (record: ChatSuggestionRecord, index: number, text: string, lineIdx?: number) => void;
   onFillOption: (record: ChatSuggestionRecord, index: number, text: string, lineIdx?: number) => void;
   onIntentChange: (threadId: string, intent: string) => void;
-  onTargetLangChange: (threadId: string, lang: ChatForeignLanguage) => void;
-  onSelectSuggestion: (threadId: string, suggestionId: string) => void;
   onGenerateSuggestions: (
     threadId: string,
-    lang: ChatForeignLanguage,
+    lang?: ChatForeignLanguage,
     options?: SuggestionGenerateOptions,
   ) => void;
   onCancelGenerate: (threadId: string) => void;
   onRetryBindingRefresh?: () => void;
 }) {
   const globalBot = useGlobalBot();
-  const {data, notify} = useStore();
-  const {clientMode} = usePresentationMode();
-  const {openAccess} = useSession();
   const [mode, setMode] = useState<ChatBotInputMode>('suggest');
   const [qrOpen, setQrOpen] = useState(false);
-  const [quickActionOpen, setQuickActionOpen] = useState(false);
   const qrPopoverRef = useRef<HTMLDivElement | null>(null);
   const qrTriggerRef = useRef<HTMLButtonElement | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
@@ -191,6 +170,11 @@ export function ChatBotTab({
   const activeProviderAccount = useMemo(
     () => pickActiveAccount(providerSummary),
     [providerSummary],
+  );
+
+  const chronologicalSuggestions = useMemo(
+    () => [...recentSuggestions].reverse(),
+    [recentSuggestions],
   );
 
   useEffect(() => {
@@ -228,10 +212,20 @@ export function ChatBotTab({
   }, [qrOpen]);
 
   useEffect(() => {
-    if (activeBotMessages.length > 0 || runningTurn) {
+    if (
+      chronologicalSuggestions.length > 0 ||
+      suggestionDraft.generating ||
+      activeBotMessages.length > 0 ||
+      runningTurn
+    ) {
       feedEndRef.current?.scrollIntoView({block: 'end'});
     }
-  }, [activeBotMessages.length, runningTurn?.streamText]);
+  }, [
+    chronologicalSuggestions.length,
+    suggestionDraft.generating,
+    activeBotMessages.length,
+    runningTurn?.streamText,
+  ]);
 
   const intentCodePoints = countCodePoints(suggestionDraft.intent);
   const intentOverLimit = intentCodePoints > MAX_SUGGESTION_INTENT_CODE_POINTS;
@@ -242,7 +236,7 @@ export function ChatBotTab({
 
   function triggerGenerate(extra: SuggestionGenerateOptions = {}) {
     if (!threadId) return;
-    onGenerateSuggestions(threadId, targetLang, {
+    onGenerateSuggestions(threadId, undefined, {
       provider: effectiveModel.provider,
       model: effectiveModel.modelCap.id,
       accountId: activeProviderAccount?.id ?? null,
@@ -271,7 +265,6 @@ export function ChatBotTab({
   const isEffectiveChatMode = mode === 'chat' || !boundToThread;
   const isGeneratingCurrent = isEffectiveChatMode ? Boolean(runningTurn) : suggestionDraft.generating;
   const inputValue = isEffectiveChatMode ? chatDraft : suggestionDraft.intent;
-  const blockedInfo = resolveSuggestionBlocked(visibleSuggestion);
   const generatingLabel = suggestionGeneratingLabel(suggestionDraft.generatingKind);
 
   function handleComposerChange(val: string) {
@@ -316,6 +309,18 @@ export function ChatBotTab({
         ? '群聊暂不提供回复建议，可切换「对话」直接向 Bot 提问。'
         : '当前对话尚未入库，同步完成后自动启用回复建议。'
       : '请选择左侧会话，或直接切换「对话」向 Bot 提问。';
+
+  const pendingBubbleText =
+    suggestionDraft.pendingIntent.trim() ||
+    (suggestionDraft.generatingKind === 'deep'
+      ? '深度策略重拟：结合全部策略卡重新起草'
+      : '生成双语回复建议');
+  const pendingBubbleIsTrigger = !suggestionDraft.pendingIntent.trim();
+
+  const hasAnyStreamItems =
+    (boundToThread && (chronologicalSuggestions.length > 0 || suggestionDraft.generating)) ||
+    activeBotMessages.length > 0 ||
+    Boolean(runningTurn);
 
   return (
     <div className="chat-bot-pane" data-chat-scope-key={storageScopeKey}>
@@ -387,25 +392,58 @@ export function ChatBotTab({
             </div>
           )}
 
-          {boundToThread && visibleSuggestion && (
-            <ChatSuggestionResultBlock
-              threadId={threadId}
-              recentSuggestions={recentSuggestions}
-              visibleSuggestion={visibleSuggestion}
-              canGenerate={canGenerate}
-              canShowFillAction={canShowFillAction}
-              canFillQuickReplyTarget={canFillQuickReplyTarget}
-              usePrimaryGenerateBtn={usePrimaryGenerateBtn}
-              activeFill={activeFill}
-              copiedKey={copiedKey}
-              copiedFieldKey={copiedFieldKey}
-              usedLineKeys={usedLineKeys}
-              onSelectSuggestion={onSelectSuggestion}
-              onTriggerGenerate={triggerGenerate}
-              onCopyField={onCopyField}
-              onCopyOption={onCopyOption}
-              onFillOption={onFillOption}
-            />
+          {boundToThread && chronologicalSuggestions.length > 0 && (
+            <div className="chat-bot-turns" aria-live="polite">
+              {chronologicalSuggestions.map(record => {
+                const customIntent = record.userIntent.trim();
+                const userLabel =
+                  customIntent ||
+                  (record.metadata?.metrics?.deepMode ? '深度策略重拟' : '生成双语回复建议');
+                return (
+                  <div key={record.id} className="chat-bot-turn">
+                    <div className={`chat-bot-user-bubble${customIntent ? '' : ' is-trigger'}`}>
+                      {userLabel}
+                    </div>
+                    <ChatSuggestionResultBlock
+                      visibleSuggestion={record}
+                      canGenerate={canGenerate}
+                      canShowFillAction={canShowFillAction}
+                      canFillQuickReplyTarget={canFillQuickReplyTarget}
+                      usePrimaryGenerateBtn={usePrimaryGenerateBtn}
+                      activeFill={activeFill}
+                      copiedKey={copiedKey}
+                      copiedFieldKey={copiedFieldKey}
+                      usedLineKeys={usedLineKeys}
+                      onTriggerGenerate={triggerGenerate}
+                      onCopyField={onCopyField}
+                      onCopyOption={onCopyOption}
+                      onFillOption={onFillOption}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {boundToThread && suggestionDraft.generating && (
+            <div className="chat-bot-turn is-generating">
+              <div className={`chat-bot-user-bubble${pendingBubbleIsTrigger ? ' is-trigger' : ''}`}>
+                {pendingBubbleText}
+              </div>
+              <div className="chat-bot-gen-block" role="status" aria-live="polite">
+                <span className="chat-bot-gen-status">
+                  <span className="chat-bot-spinner" aria-hidden="true"/>
+                  <span>{generatingLabel}</span>
+                </span>
+                <button
+                  type="button"
+                  className="chat-rp-mini-btn"
+                  onClick={handleCancelCurrent}
+                >
+                  停止
+                </button>
+              </div>
+            </div>
           )}
 
           {(activeBotMessages.length > 0 || runningTurn) && (
@@ -437,25 +475,25 @@ export function ChatBotTab({
                   {runningTurn.streamText && <BotMarkdown content={runningTurn.streamText}/>}
                 </div>
               )}
-              <div ref={feedEndRef}/>
             </div>
           )}
 
-          {!visibleSuggestion && activeBotMessages.length === 0 && !runningTurn && (
+          {!hasAnyStreamItems && (
             contextLoading && !hasEffectiveContext ? (
               <p className="chat-rp-empty-line" role="status">正在读取历史建议…</p>
-            ) : !suggestionDraft.generating ? (
+            ) : (
               <div className="gbot-empty">
                 <p>
                   {!thread
                     ? noThreadHint
                     : detached
                       ? '已脱离当前聊天，直接输入问题即可通用问询。'
-                      : '输入回复意图按回车生成双语方案，或切换「对话」向 Bot 查客户历史与下单协助。'}
+                      : '输入回复意图或直接回车，按当前聊天自动匹配语种生成双语方案。'}
                 </p>
               </div>
-            ) : null
+            )
           )}
+          <div ref={feedEndRef}/>
         </div>
       </div>
 
@@ -588,42 +626,32 @@ export function ChatBotTab({
         )}
 
         <div className="chat-qr-trigger-row">
-          <div className="row-actions">
-            <button
-              ref={qrTriggerRef}
-              type="button"
-              className="chat-qr-trigger-btn"
-              aria-expanded={qrOpen}
-              onClick={() => setQrOpen(prev => !prev)}
-            >
-              <span>快捷话术 ({chatPrefs.quickReplies.length})</span>
-              {qrOpen ? <CaretDown size={11} aria-hidden/> : <CaretUp size={11} aria-hidden/>}
-            </button>
-            {thread && !thread.isGroup && globalBot.enabled && isBotInternalSurfaceAllowed({clientMode, openAccess}) && (
-              <button
-                type="button"
-                className="chat-qa-trigger-btn"
-                onClick={() => setQuickActionOpen(true)}
-              >
-                快捷绑定
-              </button>
-            )}
-          </div>
+          <button
+            ref={qrTriggerRef}
+            type="button"
+            className="chat-qr-trigger-btn"
+            aria-expanded={qrOpen}
+            onClick={() => setQrOpen(prev => !prev)}
+          >
+            <span>快捷话术 (<span className="bot-tabular">{chatPrefs.quickReplies.length}</span>)</span>
+            {qrOpen ? <CaretDown size={11} aria-hidden/> : <CaretUp size={11} aria-hidden/>}
+          </button>
 
           {threadId && (
-            <select
-              className="chat-rp-lang-select"
-              aria-label="建议目标语种"
-              value={targetLang}
-              disabled={suggestionDraft.generating}
-              onChange={e => onTargetLangChange(threadId, e.target.value as ChatForeignLanguage)}
-            >
-              {CHAT_FOREIGN_LANGUAGE_OPTIONS.map(option => (
-                <option key={option.code} value={option.code}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
+            <div className="chat-qr-bind-group">
+              <span className="chat-qr-bind-label">{boundToThread ? '本会话' : '通用'}</span>
+              <button
+                type="button"
+                className={`chat-bot-bind-btn${boundToThread ? ' is-active' : ''}`}
+                aria-pressed={boundToThread}
+                aria-label={boundToThread ? '已绑定本会话，点击脱离' : '已脱离当前聊天，点击恢复绑定'}
+                title={boundToThread ? '已绑定本会话（点击脱离为通用问询）' : '已脱离当前聊天（点击恢复绑定）'}
+                data-chat-bind-toggle="true"
+                onClick={() => globalBot.setDetached(baseScopeKey, boundToThread)}
+              >
+                {boundToThread ? <LinkSimple size={13} aria-hidden/> : <LinkBreak size={13} aria-hidden/>}
+              </button>
+            </div>
           )}
         </div>
 
@@ -640,7 +668,7 @@ export function ChatBotTab({
                   ? (!globalBot.desktopOnline
                       ? GLOBAL_BOT_OFFLINE_COPY.placeholder
                       : '向 Bot 提问、查客户历史或下达指令…（Enter 发送）')
-                  : '可选：补充回复意图，回车生成双语方案…'
+                  : '可选：说意图，回车直接发进流里生成建议…'
               }
               aria-label={isEffectiveChatMode ? '向 Bot 发送消息' : '回复意图'}
             />
@@ -675,20 +703,6 @@ export function ChatBotTab({
                     对话
                   </button>
                 </div>
-
-                {threadId && (
-                  <button
-                    type="button"
-                    className={`chat-bot-bind-btn${boundToThread ? ' is-active' : ''}`}
-                    aria-pressed={boundToThread}
-                    aria-label={boundToThread ? '已绑定本会话，点击脱离' : '已脱离当前聊天，点击恢复绑定'}
-                    title={boundToThread ? '已绑定本会话（点击脱离为通用问询）' : '已脱离当前聊天（点击恢复绑定）'}
-                    data-chat-bind-toggle="true"
-                    onClick={() => globalBot.setDetached(baseScopeKey, boundToThread)}
-                  >
-                    {boundToThread ? <LinkSimple size={13} aria-hidden/> : <LinkBreak size={13} aria-hidden/>}
-                  </button>
-                )}
               </div>
 
               <div className="chat-rp-copilot-bar-right">
@@ -702,6 +716,16 @@ export function ChatBotTab({
                   storedThinkingEnabled={effectiveModel.storedThinkingEnabled}
                   disabled={isGeneratingCurrent}
                   placement="up"
+                  accountSection={{
+                    desktopAvailable: globalBot.desktopOnline,
+                    manageHref: '/settings?section=ai-accounts',
+                    onSelectAccount: (prov, accountId) => {
+                      void botDesktopClient.selectProviderAccount({
+                        provider: prov,
+                        accountId,
+                      });
+                    },
+                  }}
                   onChange={(_pref, change) => globalBot.updateModelOverride(storageScopeKey, change)}
                 />
 
@@ -720,8 +744,8 @@ export function ChatBotTab({
                     type="button"
                     className="chat-rp-send-btn"
                     disabled={isEffectiveChatMode ? (!chatDraft.trim() || !globalBot.activeBot) : !canGenerate}
-                    title={isEffectiveChatMode ? '发送消息（Enter）' : (visibleSuggestion ? '重新生成回复方案（Enter）' : '生成回复方案（Enter）')}
-                    aria-label={isEffectiveChatMode ? '发送消息' : (visibleSuggestion ? '重新生成回复方案' : '生成回复方案')}
+                    title={isEffectiveChatMode ? '发送消息（Enter）' : '生成双语回复建议（Enter）'}
+                    aria-label={isEffectiveChatMode ? '发送消息' : '生成回复方案'}
                     onClick={handlePrimarySubmit}
                   >
                     <ArrowUp size={14} weight="bold" aria-hidden="true"/>
@@ -729,66 +753,9 @@ export function ChatBotTab({
                 )}
               </div>
             </div>
-
-            <div className="chat-rp-copilot-footer">
-              <div className="chat-rp-copilot-footer-left">
-                {suggestionDraft.generating ? (
-                  <span className="chat-rp-generating-label" role="status">
-                    {generatingLabel}
-                  </span>
-                ) : !isEffectiveChatMode && visibleSuggestion && !blockedInfo ? (
-                  <button
-                    type="button"
-                    className="chat-rp-deep-link"
-                    disabled={!canGenerate}
-                    onClick={() => triggerGenerate({deepMode: true})}
-                    title="结合全部策略卡与资料库检索重新起草"
-                  >
-                    深度策略重拟
-                  </button>
-                ) : (
-                  <Link className="chat-rp-deep-link" to="/settings?section=ai-accounts">
-                    管理模型账号
-                  </Link>
-                )}
-              </div>
-
-              <ProviderAccountBadge
-                provider={effectiveModel.provider}
-                summary={providerSummary}
-                activeAccount={activeProviderAccount}
-                desktopAvailable={globalBot.desktopOnline}
-                disabled={isGeneratingCurrent}
-                placement="up"
-                manageHref="/settings?section=ai-accounts"
-                onSelectAccount={accountId => {
-                  void botDesktopClient.selectProviderAccount({
-                    provider: effectiveModel.provider,
-                    accountId,
-                  });
-                }}
-              />
-            </div>
           </div>
         </div>
       </div>
-
-      {quickActionOpen && thread && !thread.isGroup && (
-        <BotQuickActionModal
-          targetModule="chat"
-          objectId={thread.id}
-          objectLabel={threadDisplayTitle(thread)}
-          currentValues={{customerId: thread.customer?.name ?? ''}}
-          customerOptions={(data.customers ?? [])
-            .filter(c => !c.disabled)
-            .map(c => ({id: c.id, name: c.name}))}
-          onClose={() => setQuickActionOpen(false)}
-          onApplied={() => {
-            notify({text: '已通过快捷动作绑定客户', kind: 'success'});
-            onRetryBindingRefresh?.();
-          }}
-        />
-      )}
     </div>
   );
 }

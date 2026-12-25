@@ -763,11 +763,11 @@ test('PR-B4 frontend enforces zero auto PDF/share/outbound send, zero decorative
     assert.equal(builderSrc.includes(forbidden), false, `Forbidden reference ${forbidden} in order-prefill-builder.ts`);
   }
 
-  // Route /bots/prefill/:runId must be gated by openAccess || clientMode.
+  // Route /bots/prefill/:runId must be gated by openAccess.
   const appSrc = readFileSync(join(process.cwd(), 'src/App.tsx'), 'utf8');
   assert.match(
     appSrc,
-    /path="\/bots\/prefill\/:runId"[\s\S]*openAccess\s*\|\|\s*clientMode\s*\?\s*<Navigate to="\/" replace\/>/,
+    /path="\/bots\/prefill\/:runId"[\s\S]*openAccess\s*\?\s*<Navigate to="\/" replace\/>/,
   );
 
   // #32 ReminderBar must display plain-text Chinese template reference when draftZhReference is present.

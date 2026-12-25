@@ -12,7 +12,7 @@ import {
   CRM_BATCH_LIMIT, CRM_BOARD_COLUMNS, type CrmBoardColumnKey, type CrmProfileRow,
 } from '../shared/crm-view-model.ts';
 import {useStore} from '../shared/store-context.ts';
-import {guardCrmNotify} from '../shared/presentation-state.ts';
+import {guardCrmNotify} from '../shared/ui-interactions.ts';
 import {mergeDrawerDraftChanges} from './drafts.ts';
 import {
   cleanMasterDraft, EMPTY_CRM_BASE, toMasterDraft, type CrmProfileDraft, type CustomerDraft,

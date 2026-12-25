@@ -2,7 +2,6 @@ import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {useLocation, useNavigate} from 'react-router-dom';
 import type {MarketResearchReport, ProspectBatch, ProspectBatchSummary} from '../prospect-types';
 import {useSession} from '../shared/Accounts';
-import {usePresentationMode} from '../shared/presentation-mode';
 import {prospectingClient} from '../shared/prospecting-client';
 import {useRegisterBotContext} from '../shared/shell-chrome';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
@@ -31,8 +30,7 @@ export function ProspectingPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const {openAccess} = useSession();
-  const {clientMode} = usePresentationMode();
-  const blocked = openAccess || clientMode;
+  const blocked = openAccess;
 
   const activeTab = resolveProspectingRouteTab(location.pathname, location.search);
   const currentMeta = useMemo(

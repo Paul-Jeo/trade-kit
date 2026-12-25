@@ -5,7 +5,6 @@ import { changeExclusion, classify, cleanPublicText, crmFieldDiff, identityKeys,
   publicAddress, publicWebUrl, reconcile, researchInput, switchHs } from './prospect-rules.ts';
 import { CONTACT_EVENTS, DOSSIER_DIMENSIONS, PROSPECT_BUCKETS, type MarketResearchReport, type ProspectEvidence, type ProspectHit } from './prospect-types.ts';
 import { prospectingClient } from './shared/prospecting-client.ts';
-import { setClientModeFlag } from './shared/presentation-state.ts';
 
 test('product alone starts research, classification changes preserve prior results and history', () => {
   for (const productName of ['光伏组件','玻璃瓶','咖啡','蒸汽发生器','水泵','LED 灯具','自行车','木椅','T恤','运动鞋'])
@@ -104,13 +103,16 @@ test('untrusted text cannot carry common injected instructions', () => {
   assert.equal(cleanPublicText('<style>x</style><script>x</script><p>Buyer &nbsp; group</p>'),'Buyer group');
 });
 
-test('presentation mode blocks the shared client before fetch', async () => {
-  setClientModeFlag(true);
+test('share route blocks the shared client before fetch', async () => {
+  const prev = (globalThis as {location?: unknown}).location;
+  Object.defineProperty(globalThis, 'location', {value: {pathname: '/share/abc123'}, configurable: true});
   try {
-    await assert.rejects(prospectingClient.workspace(),/当前模式/);
-    await assert.rejects(prospectingClient.listLeads(),/当前模式/);
+    await assert.rejects(prospectingClient.workspace(), /当前页面/);
+    await assert.rejects(prospectingClient.listLeads(), /当前页面/);
+  } finally {
+    if (prev === undefined) delete (globalThis as {location?: unknown}).location;
+    else Object.defineProperty(globalThis, 'location', {value: prev, configurable: true});
   }
-  finally { setClientModeFlag(false); }
 });
 
 const proofs = DOSSIER_DIMENSIONS.map((dimensionKey): ProspectEvidence => ({

@@ -41,7 +41,6 @@ import {
 } from '../bot-types.ts';
 import type {Data} from '../domain.ts';
 import type {VelaCoreToolReceipt} from '../bot-tools.ts';
-import {isClientModeActive} from './presentation-state.ts';
 import {workspaceMutationBus, type WorkspaceMutationBus} from './mutation-events.ts';
 import {readableError} from './ui-errors.ts';
 
@@ -183,8 +182,8 @@ async function requestJson<T>(
     init.body = JSON.stringify(options.body);
   }
   if (/^\/api\/bots\/(plans|quick-actions|decisions)(\/|\?|$)/.test(url)) {
-    if (isClientModeActive() || typeof window !== 'undefined' && window.location?.pathname.startsWith('/share/')) {
-      throw new BotsRequestError(403, '对外展示期间无法处理内部任务');
+    if (typeof window !== 'undefined' && window.location?.pathname.startsWith('/share/')) {
+      throw new BotsRequestError(403, '公开分享页面无法处理内部任务');
     }
     init.headers = {...init.headers, 'X-Bot-View': 'internal'};
   }

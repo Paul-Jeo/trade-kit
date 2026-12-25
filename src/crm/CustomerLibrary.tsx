@@ -1,10 +1,9 @@
 import {useEffect, useState} from 'react';
-import {Link, useNavigate} from 'react-router-dom';
+import {useNavigate} from 'react-router-dom';
 import {Plus, Tag} from '@phosphor-icons/react';
 import {useSession} from '../shared/Accounts';
 import {isAbortError, useCrmSnapshot} from '../shared/crm-store';
-import {usePresentationMode} from '../shared/presentation-mode';
-import {guardCrmNotify} from '../shared/presentation-state';
+import {guardCrmNotify} from '../shared/ui-interactions';
 import {ModulePendingBadge} from '../shared/ModulePendingBadge';
 import {useRegisterBotContext, useShellChrome} from '../shared/shell-chrome';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
@@ -25,7 +24,6 @@ export function CustomerLibraryPage() {
   const {user} = useSession();
   const crmNotify = guardCrmNotify(notify);
   const navigate = useNavigate();
-  const {clientMode, setClientMode} = usePresentationMode();
   const crm = useCrmSnapshot();
   const {snapshot, loading, error, refresh, migrate} = crm;
 
@@ -37,9 +35,9 @@ export function CustomerLibraryPage() {
     duplicate, setDuplicate, current, currentProfile, dirty, openDrawer, reset,
   } = editor;
   const filters = useCustomerFilters(data, snapshot);
-  const {summaryMap, visibleProfiles, displayMode, tagsByCustomer, oppsByCustomer, clearUrlParams} = filters;
+  const {summaryMap, visibleProfiles, displayMode, tagsByCustomer, oppsByCustomer} = filters;
   const followup = useFollowupDrafts();
-  const {pausedId, select: openLogComposer, clearAll: clearFollowups} = followup;
+  const {pausedId, select: openLogComposer} = followup;
   const logOpen = followup.customerId !== null;
   const actions = useCustomerActions(editor, filters);
   const {
@@ -52,7 +50,7 @@ export function CustomerLibraryPage() {
   const {globalBotOpen, isCompactConcurrentViewport} = useShellChrome();
 
   useRegisterBotContext(
-    !clientMode && current
+    current
       ? {
           scopeKey: `customer:${current.id}`,
           label: `当前客户 · ${current.name}`,
@@ -69,15 +67,6 @@ export function CustomerLibraryPage() {
     }
   }, [globalBotOpen, isCompactConcurrentViewport, drawerId, dirty, reset]);
 
-  // Entering clientMode immediately clears all CRM modals, drawers, drafts, and internal URL params.
-  useEffect(() => {
-    if (!clientMode) return;
-    reset(null);
-    clearFollowups();
-    setTagManagerOpen(false);
-    if (window.location.search) clearUrlParams();
-  }, [clientMode]);
-
   async function handleRunMigration() {
     if (migrating) return;
     setMigrating(true);
@@ -93,34 +82,6 @@ export function CustomerLibraryPage() {
     } finally {
       setMigrating(false);
     }
-  }
-
-  if (clientMode) {
-    return (
-      <div className="page crm-page">
-        <div className="page-heading crm-heading">
-          <div>
-            <h1>客户管理（已隐藏）</h1>
-            <p>对外展示模式已开启，内部客户与跟进记录已隐藏。</p>
-          </div>
-          <div className="crm-head-actions">
-            <Link className="btn" to="/records">查看订单与单证</Link>
-            <Btn primary onClick={() => setClientMode(false)}>退出对外展示模式</Btn>
-          </div>
-        </div>
-        <div className="ov-section">
-          <div className="ov-empty-wrap">
-            <Empty title="内部客户资料与跟进记录已保护">
-              <p>退出展示模式后可恢复查看。</p>
-              <div className="row-actions">
-                <Link className="btn" to="/records">去查看单据</Link>
-                <Btn primary onClick={() => setClientMode(false)}>退出对外展示模式</Btn>
-              </div>
-            </Empty>
-          </div>
-        </div>
-      </div>
-    );
   }
 
   const isAdmin = user.role === 'admin';
@@ -228,7 +189,6 @@ export function CustomerLibraryPage() {
               summary={current ? summaryMap.get(current.id) : undefined}
               dirty={dirty}
               saving={actions.drawerSaving}
-              clientMode={clientMode}
               onClose={() => void closeDrawer()}
               onSave={() => void saveDrawer()}
               onRevert={actions.revertDrawer}

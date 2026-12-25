@@ -8,7 +8,6 @@ import {useConfirmDiscard, useUnsavedChanges} from '../shared/UnsavedChanges';
 import {AssetThumb, UploadImages} from '../shared/library-images';
 import {Badge, Btn, Empty, HelpTip, IconBtn, Modal, preventImeSubmit} from '../shared/ui';
 import {PriceEstimator} from './PriceEstimator';
-import {usePresentationMode} from '../shared/presentation-mode';
 import {useRegisterBotContext} from '../shared/shell-chrome';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 
@@ -28,7 +27,6 @@ export function parseParams(text: string): ParamRow[] {
 
 export function ProductLibraryPage() {
   const {data, setData, notify} = useStore();
-  const {clientMode} = usePresentationMode();
   const library = data.productLibrary ?? [];
   const [query, setQuery] = useState(''), [showDisabled, setShowDisabled] = useState(false);
   const first = library.find(product => !product.disabled);
@@ -36,7 +34,7 @@ export function ProductLibraryPage() {
   const [draft, setDraft] = useState<Draft | null>(() => first ? toDraft(first) : library.length ? null : emptyDraft());
   const current = selected && selected !== 'new' ? library.find(p => p.id === selected) : undefined;
   useRegisterBotContext(
-    !clientMode && current
+    current
       ? {
           scopeKey: `product:${current.id}`,
           label: `当前产品 · ${current.name || '未命名产品'}`,
@@ -79,7 +77,7 @@ export function ProductLibraryPage() {
     <div className="page-heading library-heading">
       <div><h1>产品库</h1></div>
       <div className="row-actions">
-        {!clientMode && <PriceEstimator/>}
+        <PriceEstimator/>
         {selected !== 'new' && <Btn primary onClick={() => open('new')}><Plus size={16}/>新建产品</Btn>}
         <ShellRightPanelToggle placement="header"/>
       </div>

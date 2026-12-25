@@ -682,10 +682,10 @@ test('BotSettingsView adheres strictly to Orca wording without fabricated depth 
     );
   }
   for (const required of [
-    '高级数据权限',
+    '访问权限',
+    '已默认对 Agent 开放全部工作区数据与工具',
     '开启自动回复',
     '防封与风控',
-    '浏览器聊天发信',
     '沉默客户激活',
     '含 Vela 内置浏览器',
     '本机扩展技能',
@@ -694,7 +694,6 @@ test('BotSettingsView adheres strictly to Orca wording without fabricated depth 
     '定期巡视',
     '运行位置',
     'patchBotDocument',
-    'saveBotCoreGrants',
     'saveBotTakeoverAccount',
     'allowChatBrowserReply',
     'setAutoSendPaused',
@@ -1030,15 +1029,14 @@ test('W4: full-access grants, allowAll* mutual exclusion, and legacy non-escalat
   assert.ok(describeProviderMcpSupport('kimi', 'api_key').unavailableReason?.includes('Kimi CLI'));
 });
 
-test('W4: BotSettingsView & McpServersSettings wire module permissions, full-access button, dirty notice, and drop misleading exclusion copy', () => {
+test('W4: BotSettingsView & McpServersSettings default to full access without permission-matrix walls and keep dirty notice', () => {
   const settingsSource = readFileSync(join(process.cwd(), 'src/bots/BotSettingsView.tsx'), 'utf8');
-  assert.ok(settingsSource.includes('一键全开所有权限'));
+  assert.ok(settingsSource.includes('已默认对 Agent 开放全部工作区数据与工具'));
   assert.ok(settingsSource.includes('配置已更新，保留你的草稿'));
-  assert.ok(settingsSource.includes('BOT_CORE_MODULE_META'));
-  assert.ok(settingsSource.includes('validateBotCoreGrants'));
-  assert.ok(settingsSource.includes('直接编辑写入'));
-  assert.ok(settingsSource.includes('提案审批模式'));
-  assert.ok(settingsSource.includes('全部自动包含'));
+  assert.equal(settingsSource.includes('高级数据权限'), false);
+  assert.equal(settingsSource.includes('BOT_CORE_MODULE_META'), false);
+  assert.equal(settingsSource.includes('一键全开所有权限'), false);
+  assert.equal(settingsSource.includes('绑定当前电脑'), false);
   assert.equal(
     settingsSource.includes('系统会在中台分析轮次自动隔离外部写命令与浏览器登录态'),
     false,

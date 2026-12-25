@@ -9,7 +9,6 @@ import {useSession} from '../shared/Accounts';
 import {isBotInternalSurfaceAllowed} from '../shared/bot-orchestration-state';
 import {BotQuickActionModal} from '../shared/BotQuickActionModal';
 import {ModulePendingBadge} from '../shared/ModulePendingBadge';
-import {usePresentationMode} from '../shared/presentation-mode';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {publicShareIssues} from '../share-view';
 import {useStore} from '../shared/store-context';
@@ -23,10 +22,9 @@ export function OrderHeader({q, children}: {q: Quote; children?: ReactNode}) {
   const {saveState, flush, notify, syncExternalWorkspace} = useStore();
   const {openAccess} = useSession();
   const {reorder, editDoc, locate} = useOrderActions(q);
-  const {clientMode} = usePresentationMode();
   const [sharing, setSharing] = useState(false);
   const [quickActionOpen, setQuickActionOpen] = useState(false);
-  const canBotQuickAction = isBotInternalSurfaceAllowed({clientMode, openAccess});
+  const canBotQuickAction = isBotInternalSurfaceAllowed({openAccess});
   const activeOrderIdRef = useRef(q.id), shareSeqRef = useRef(0), shareAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -99,7 +97,7 @@ export function OrderHeader({q, children}: {q: Quote; children?: ReactNode}) {
         {q.customer && <span className="order-customer" title={q.customer}>{q.customer}</span>}
         <span className={saveState === '已保存' ? 'saved-label' : 'pending-label'} role="status">{saveState}</span>
       </div>
-      {!clientMode && <input className="order-label internal-only" aria-label="订单备注名" placeholder="内部备注（仅自己可见）" maxLength={200} value={q.doc?.label ?? ''} onChange={e => editDoc(d => { d.label = e.target.value; })}/>}
+      <input className="order-label" aria-label="订单备注名" placeholder="内部备注（仅自己可见）" maxLength={200} value={q.doc?.label ?? ''} onChange={e => editDoc(d => { d.label = e.target.value; })}/>
     </div>
     <div className="row-actions">
       {children}

@@ -324,7 +324,7 @@ test('consent confirmation and Web narrowing policy rules enforce desktop confir
   );
 });
 
-test('botsSummaryStore never fetches in openAccess/clientMode, zeroes on session switch, and refreshes on invalidate', async () => {
+test('botsSummaryStore never fetches in openAccess, zeroes on session switch, and refreshes on invalidate', async () => {
   const mockWin = new EventMockWindow();
   let fetchCalls = 0;
   let currentCount = 4;
@@ -633,8 +633,8 @@ test('Orca-aligned Bots workbench role/privacy gates, cross-page invalidation, u
 
   // Route, Settings, Sidebar, Overview, and CRM invalidation wiring checks.
   const appSource = readFileSync(join(process.cwd(), 'src/App.tsx'), 'utf8');
-  assert.match(appSource, /path="\/bots"[\s\S]*openAccess\s*\|\|\s*clientMode\s*\?\s*<Navigate to="\/" replace\/>/);
-  assert.match(appSource, /path="\/bots\/\*"[\s\S]*openAccess\s*\|\|\s*clientMode\s*\?\s*<Navigate to="\/" replace\/>/);
+  assert.match(appSource, /path="\/bots"[\s\S]*openAccess\s*\?\s*<Navigate to="\/" replace\/>/);
+  assert.match(appSource, /path="\/bots\/\*"[\s\S]*openAccess\s*\?\s*<Navigate to="\/" replace\/>/);
 
   const settingsSource = readFileSync(join(process.cwd(), 'src/app/Settings.tsx'), 'utf8');
   assert.match(settingsSource, /\{allowAi\s*&&[\s\S]*<ProviderAccountsSettings[\s\S]*<McpServersSettings/);
@@ -840,7 +840,7 @@ test('providerSupportsHostMcp covers CLI MCP providers, vela-core covers all 7, 
   assert.ok(botsPageSource.includes('botDesktopClient.savePolicyWithDevice'));
 
   const settingsSource = readFileSync(join(process.cwd(), 'src/bots/BotSettingsView.tsx'), 'utf8');
-  assert.ok(settingsSource.includes('desktopConfirmed || (!isStandalone && timeChanged && desktopReady)'));
+  assert.ok(settingsSource.includes('已默认对 Agent 开放全部工作区数据与工具'));
   assert.ok(settingsSource.includes("me.policy.timeZone === 'Asia/Shanghai' ? '北京时间' : me.policy.timeZone"));
 });
 
@@ -1752,7 +1752,7 @@ test('Browser Bot Stage 3: mergeNeedsYouItems merges silent_outbox & reply_remin
     '取消自动发',
     '沉默激活',
     '超时未回',
-    '一键批量生成激活草稿',
+    '批量生草稿',
   ]) {
     assert.ok(needsYouSource.includes(token), `NeedsYou.tsx missing expected Stage 3 token: ${token}`);
   }

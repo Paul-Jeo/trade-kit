@@ -158,6 +158,8 @@ test('suggestion drafts stay isolated per threadId and survive errors and cancel
   const startedA = startSuggestionGeneration(store, 'thr-a');
   store = startedA.store;
   assert.equal(getSuggestionDraft(store, 'thr-a').generating, true);
+  assert.equal(getSuggestionDraft(store, 'thr-a').intent, '');
+  assert.equal(getSuggestionDraft(store, 'thr-a').pendingIntent, '说交期 12 天，问数量');
 
   // Switch to thread B and edit separate intent.
   store = updateSuggestionIntent(store, 'thr-b', '问下目的港');

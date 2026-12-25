@@ -163,7 +163,6 @@ export function CustomerDetailDrawer({
   summary,
   dirty,
   saving,
-  clientMode,
   onClose,
   onSave,
   onRevert,
@@ -192,7 +191,6 @@ export function CustomerDetailDrawer({
   summary?: CustomerSummary;
   dirty: boolean;
   saving: boolean;
-  clientMode: boolean;
   onClose: () => void;
   onSave: () => void;
   onRevert: () => void;
@@ -211,7 +209,7 @@ export function CustomerDetailDrawer({
   const {openAccess} = useSession();
   const {notify} = useStore();
   const [quickActionOpen, setQuickActionOpen] = useState(false);
-  const canBotQuickAction = isBotInternalSurfaceAllowed({clientMode, openAccess});
+  const canBotQuickAction = isBotInternalSurfaceAllowed({openAccess});
   const setMaster = (patch: Partial<Draft>) => setMasterDraft({...masterDraft, ...patch});
   const setCrm = (patch: Partial<CrmProfileDraft>) => setCrmDraft({...crmDraft, ...patch});
 
@@ -233,7 +231,7 @@ export function CustomerDetailDrawer({
 
   const customerId = customer?.id;
   const loadTimeline = useCallback(async (cursor?: string) => {
-    if (!customerId || clientMode) return;
+    if (!customerId) return;
     setTimelineLoading(true);
     setTimelineError('');
     try {
@@ -246,16 +244,16 @@ export function CustomerDetailDrawer({
     } finally {
       setTimelineLoading(false);
     }
-  }, [customerId, clientMode, crm]);
+  }, [customerId, crm]);
 
   useEffect(() => {
-    if (!customerId || clientMode) {
+    if (!customerId) {
       setTimeline([]);
       setTimelineCursor(null);
       return;
     }
     void loadTimeline();
-  }, [customerId, clientMode, crm.eventsRevision, loadTimeline]);
+  }, [customerId, crm.eventsRevision, loadTimeline]);
 
   const sortedOpps = useMemo(
     () => [...opportunities].sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary) || a.id.localeCompare(b.id)),
@@ -472,29 +470,25 @@ export function CustomerDetailDrawer({
                 onChange={e => setCrm({needs: e.target.value})}
               />
             </label>
-            {!clientMode && (
-              <>
-                <label className="form-field crm-span-2">
-                  <span>建议下一步</span>
-                  <input
-                    maxLength={2000}
-                    value={crmDraft.nextAction}
-                    onChange={e => setCrm({nextAction: e.target.value})}
-                    placeholder="例如：确认规格、首批数量和交货地"
-                  />
-                </label>
-                <label className="form-field crm-span-2">
-                  <span>最新沟通摘要（仅内部可见）</span>
-                  <textarea
-                    maxLength={4000}
-                    className="paste-area"
-                    rows={2}
-                    value={crmDraft.latestSummary}
-                    onChange={e => setCrm({latestSummary: e.target.value})}
-                  />
-                </label>
-              </>
-            )}
+            <label className="form-field crm-span-2">
+              <span>建议下一步</span>
+              <input
+                maxLength={2000}
+                value={crmDraft.nextAction}
+                onChange={e => setCrm({nextAction: e.target.value})}
+                placeholder="例如：确认规格、首批数量和交货地"
+              />
+            </label>
+            <label className="form-field crm-span-2">
+              <span>最新沟通摘要（仅内部可见）</span>
+              <textarea
+                maxLength={4000}
+                className="paste-area"
+                rows={2}
+                value={crmDraft.latestSummary}
+                onChange={e => setCrm({latestSummary: e.target.value})}
+              />
+            </label>
           </div>
 
           {!isNew && customer && (
@@ -594,18 +588,16 @@ export function CustomerDetailDrawer({
                 {Object.entries(currencyNames).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
               </select>
             </label>
-            {!clientMode && (
-              <label className="form-field crm-span-2">
-                <span>内部备注</span>
-                <textarea
-                  className="paste-area"
-                  rows={2}
-                  value={masterDraft.note}
-                  onChange={e => setMaster({note: e.target.value})}
-                  placeholder="底价区间、特殊付款习惯等，绝不印在单据上"
-                />
-              </label>
-            )}
+            <label className="form-field crm-span-2">
+              <span>内部备注</span>
+              <textarea
+                className="paste-area"
+                rows={2}
+                value={masterDraft.note}
+                onChange={e => setMaster({note: e.target.value})}
+                placeholder="底价区间、特殊付款习惯等，绝不印在单据上"
+              />
+            </label>
           </div>
         </section>
 
@@ -650,7 +642,7 @@ export function CustomerDetailDrawer({
                         {ev.actor ? ` · ${ev.actor}` : ''}
                       </div>
                       <strong>{ev.summary}</strong>
-                      {!clientMode && ev.detail && <p>{ev.detail}</p>}
+                      {ev.detail && <p>{ev.detail}</p>}
                     </li>
                   ))}
                 </ul>

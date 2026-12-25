@@ -179,7 +179,6 @@ export function countExtractedFilingItems(input: {
 
 export function deriveChatFilingViewModel(params: {
   thread: Pick<ChatThread, 'id' | 'isGroup' | 'customerId' | 'customerCandidates'> | null;
-  clientMode: boolean;
   readOnlyShare?: boolean;
   runtime?: ThreadFilingRuntime | null;
   extracting?: boolean;
@@ -189,7 +188,6 @@ export function deriveChatFilingViewModel(params: {
 }): ChatFilingViewModel {
   const {
     thread,
-    clientMode,
     readOnlyShare = false,
     runtime = null,
     extracting = false,
@@ -221,7 +219,7 @@ export function deriveChatFilingViewModel(params: {
     },
   };
 
-  if (!thread || thread.isGroup || clientMode || readOnlyShare) {
+  if (!thread || thread.isGroup || readOnlyShare) {
     return hidden;
   }
 
@@ -277,7 +275,7 @@ export function deriveChatFilingViewModel(params: {
           ? `最新结果：${statusSuffix}`
           : '已关联当前单聊';
     return {
-      visible: true,
+      visible: false,
       state: 'filed',
       label,
       detail,

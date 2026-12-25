@@ -57,6 +57,7 @@ export interface CitationTierPresentation {
 
 export interface SuggestionDraftState {
   intent: string;
+  pendingIntent: string;
   targetLang: ChatForeignLanguage | null;
   version: number;
   generating: boolean;
@@ -110,6 +111,7 @@ export interface OrderStagePresentation {
 
 export const EMPTY_SUGGESTION_DRAFT: Readonly<SuggestionDraftState> = Object.freeze({
   intent: '',
+  pendingIntent: '',
   targetLang: null,
   version: 0,
   generating: false,
@@ -237,6 +239,8 @@ export function startSuggestionGeneration(
       ...store,
       [threadId]: {
         ...prev,
+        intent: '',
+        pendingIntent: prev.intent,
         version: requestVersion,
         generating: true,
         generatingKind,
@@ -261,6 +265,8 @@ export function cancelSuggestionGeneration(
     ...store,
     [threadId]: {
       ...prev,
+      intent: prev.intent.trim() ? prev.intent : prev.pendingIntent,
+      pendingIntent: '',
       version: prev.version + 1,
       generating: false,
       generatingKind: null,
@@ -281,6 +287,8 @@ export function cancelSuggestionGenerationForVersion(
     ...store,
     [threadId]: {
       ...prev,
+      intent: prev.intent.trim() ? prev.intent : prev.pendingIntent,
+      pendingIntent: '',
       version: prev.version + 1,
       generating: false,
       generatingKind: null,
@@ -312,6 +320,7 @@ export function finishSuggestionGenerationSuccess(
     ...store,
     [threadId]: {
       ...prev,
+      pendingIntent: '',
       generating: false,
       generatingKind: null,
       lastDeepMode: false,
@@ -348,6 +357,8 @@ export function finishSuggestionGenerationError(
     ...store,
     [threadId]: {
       ...prev,
+      intent: prev.intent.trim() ? prev.intent : prev.pendingIntent,
+      pendingIntent: '',
       generating: false,
       generatingKind: null,
       activeRequestVersion: null,

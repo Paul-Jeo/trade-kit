@@ -42,7 +42,7 @@ export function PriceEstimator() {
       if (version === copyVersion.current) setFeedback('未能复制，请手动选择合计金额');
     }
   };
-  return <div className="internal-only">
+  return <div>
     <Btn onClick={() => setOpen(true)}><Calculator size={16} aria-hidden/>价格试算</Btn>
     {open && <Modal title="价格试算" subtitle="按成本加价，不自动计入运费、保险或税费。结果不会写入产品或订单。" onClose={() => { invalidateCopy(); setOpen(false); }}>
       <div className="estimate-fields">

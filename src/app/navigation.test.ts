@@ -64,8 +64,8 @@ test('activePrimarySection maps workspace routes to top-level sections', () => {
   assert.equal(activePrimarySection('/unknown'), 'overview');
 });
 
-test('primaryNavItems respects converged M2 order, feature flags, openAccess, and clientMode hiding', () => {
-  const normal = primaryNavItems({phase2Enabled: true, phase3Enabled: true, clientMode: false});
+test('primaryNavItems respects converged M2 order, feature flags, and openAccess hiding', () => {
+  const normal = primaryNavItems({phase2Enabled: true, phase3Enabled: true});
   assert.deepEqual(
     normal.map(item => item.id),
     ['overview', 'chat', 'prospecting', 'customers', 'orders', 'bots', 'library', 'settings'],
@@ -76,17 +76,14 @@ test('primaryNavItems respects converged M2 order, feature flags, openAccess, an
   assert.deepEqual(normal[4], {id: 'orders', to: '/records', label: '订单'});
   assert.deepEqual(normal[5], {id: 'bots', to: '/bots', label: 'Bots'});
 
-  const open = primaryNavItems({phase2Enabled: true, phase3Enabled: true, clientMode: false, openAccess: true});
+  const open = primaryNavItems({phase2Enabled: true, phase3Enabled: true, openAccess: true});
   assert.deepEqual(open.map(item => item.id), ['overview', 'chat', 'customers', 'orders', 'library', 'settings']);
 
-  const presenting = primaryNavItems({phase2Enabled: true, phase3Enabled: true, clientMode: true});
-  assert.deepEqual(presenting.map(item => item.id), ['overview', 'orders', 'library', 'settings']);
-
-  const minimal = primaryNavItems({phase2Enabled: false, phase3Enabled: false, clientMode: false});
+  const minimal = primaryNavItems({phase2Enabled: false, phase3Enabled: false});
   assert.deepEqual(minimal.map(item => item.id), ['overview', 'chat', 'prospecting', 'orders', 'bots', 'settings']);
 
-  const noSettings = primaryNavItems({phase2Enabled: true, phase3Enabled: true, clientMode: true, hasSettings: false});
-  assert.deepEqual(noSettings.map(item => item.id), ['overview', 'orders', 'library']);
+  const noSettings = primaryNavItems({phase2Enabled: true, phase3Enabled: true, hasSettings: false});
+  assert.deepEqual(noSettings.map(item => item.id), ['overview', 'chat', 'prospecting', 'customers', 'orders', 'bots', 'library']);
 });
 
 test('expandable groups and subnav item maps cover chat, orders, library, and settings', () => {
@@ -107,8 +104,7 @@ test('expandable groups and subnav item maps cover chat, orders, library, and se
   assert.deepEqual(orderSubnavItems.map(item => item.to), ['/records', '/orders/new', '/orders/templates']);
   assert.deepEqual(orderSubnavItems.map(item => item.label), ['全部订单', '新建订单', '模板管理']);
   assert.deepEqual(librarySubnavItems.map(item => item.to), ['/library', '/glossary', '/knowledge']);
-  assert.deepEqual(visibleLibrarySubnavItems(false).map(item => item.to), ['/library', '/glossary', '/knowledge']);
-  assert.deepEqual(visibleLibrarySubnavItems(true).map(item => item.to), ['/library', '/glossary']);
+  assert.deepEqual(visibleLibrarySubnavItems().map(item => item.to), ['/library', '/glossary', '/knowledge']);
 
   assert.equal(resolveChatPlatform(null), 'whatsapp');
   assert.equal(resolveChatPlatform(undefined), 'whatsapp');
@@ -180,7 +176,7 @@ test('isOrderLinkedSectionActive highlights buyer for bare order URLs and case-i
   assert.equal(orderSection('QUOTATION'), 'quotation');
 });
 
-test('settingsSections and resolveSettingsSection enforce role, open-access, and clientMode boundaries', () => {
+test('settingsSections and resolveSettingsSection enforce role and open-access boundaries', () => {
   const adminLocked = settingsSections({isAdmin: true, openAccess: false});
   assert.deepEqual(
     adminLocked.map(item => item.id),
@@ -213,16 +209,6 @@ test('settingsSections and resolveSettingsSection enforce role, open-access, and
   assert.deepEqual(memberOpen.map(item => item.id), []);
   assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: false, openAccess: true}), null);
   assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: false, openAccess: true}), null);
-
-  const adminPresenting = settingsSections({isAdmin: true, openAccess: false, clientMode: true});
-  assert.deepEqual(adminPresenting.map(item => item.id), ['companies', 'members']);
-  assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: true, openAccess: false, clientMode: true}), 'companies');
-  assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: true, openAccess: false, clientMode: true}), 'companies');
-
-  const memberPresenting = settingsSections({isAdmin: false, openAccess: false, clientMode: true});
-  assert.deepEqual(memberPresenting.map(item => item.id), []);
-  assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: false, openAccess: false, clientMode: true}), null);
-  assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: false, openAccess: false, clientMode: true}), null);
 
   const adminStandalone = settingsSections({isAdmin: true, openAccess: false, standalone: true});
   assert.deepEqual(adminStandalone.map(item => item.id), ['companies', 'ai-accounts', 'ai-mcp']);

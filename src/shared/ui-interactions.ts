@@ -12,6 +12,13 @@ export function notification(message: string | Notification) {
   return {text, kind, action, duration: action ? 5200 : 4200};
 }
 
+export function guardCrmNotify(notify: Notify, isAllowed: () => boolean = () => true): Notify {
+  return (message) => {
+    if (!isAllowed()) return;
+    notify(message);
+  };
+}
+
 export function isImeComposing(e: {nativeEvent?: {isComposing?: boolean}; keyCode?: number}) {
   return !!e.nativeEvent?.isComposing || e.keyCode === 229;
 }

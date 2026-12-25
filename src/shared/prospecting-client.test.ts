@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {setClientModeFlag} from './presentation-state.ts';
 import {
   ProspectingRequestError,
   isProspectingConflictError,
@@ -96,7 +95,7 @@ test('prospectingClient preserves JSON error messages and rejects non-JSON 200 p
   });
 });
 
-test('prospectingClient returns valid JSON payloads and enforces presentation mode after fetch', async t => {
+test('prospectingClient returns valid JSON payloads and enforces share route isolation', async t => {
   const payload = {
     permissions: {canResearch: true, canProspect: true},
     reports: [],
@@ -113,14 +112,13 @@ test('prospectingClient returns valid JSON payloads and enforces presentation mo
   );
   assert.deepEqual(await prospectingClient.workspace(), payload);
 
-  t.mock.method(globalThis, 'fetch', async () => {
-    setClientModeFlag(true);
-    return new Response(JSON.stringify(payload), {status: 200});
-  });
+  const prev = (globalThis as {location?: unknown}).location;
+  Object.defineProperty(globalThis, 'location', {value: {pathname: '/share/abc123'}, configurable: true});
   try {
-    await assert.rejects(prospectingClient.workspace(), /当前模式/);
+    await assert.rejects(prospectingClient.workspace(), /当前页面/);
   } finally {
-    setClientModeFlag(false);
+    if (prev === undefined) delete (globalThis as {location?: unknown}).location;
+    else Object.defineProperty(globalThis, 'location', {value: prev, configurable: true});
   }
 });
 

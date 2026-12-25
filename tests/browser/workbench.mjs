@@ -247,7 +247,7 @@ test('failed CRM saves preserve draft, keep-draft action, and retry with identic
   assert.equal(workspaceWrites, 0);
 });
 
-test('Overview and CRM share identical snapshot counts on drilldown, reject invalid URL filters, and enforce clientMode isolation', async context => {
+test('Overview and CRM share identical snapshot counts on drilldown, reject invalid URL filters, and remove presentation toggle', async context => {
   const data = qaWorkspace();
   const rawCustomers = [
     {id: 'c1', name: 'Manila Grid', stage: 'S3', status: 'open', tier: 'A', owner: '彭鑫宇', mustReply: true, dueFollowup: true, silentDays: 1, tags: ['volume:large', 'interest:sample']},
@@ -337,24 +337,11 @@ test('Overview and CRM share identical snapshot counts on drilldown, reject inva
   await page.getByRole('heading', {name: '商机阶段分布'}).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
 
-  // clientMode guard: clears modal + URL internal params and blocks all /api/crm/* requests
+  // Presentation mode toggle is permanently removed from sidebar
   await page.setViewportSize({width: 1280, height: 800});
   await page.goto('https://trade-kit.test/customers?owner=%E5%BD%AD%E9%91%AB%E5%AE%87&filter=must_reply');
   await page.getByText('Manila Grid').waitFor();
-  await page.getByRole('button', {name: /记一笔跟进/}).first().click();
-  await page.getByRole('dialog').waitFor();
-
-  inClientModePhase = true;
-  await page.locator('#app-sidebar').getByRole('button', {name: '开启对外展示模式'}).evaluate(el => el.click());
-  await page.getByRole('heading', {name: '客户管理（已隐藏）'}).waitFor();
-  assert.equal(await page.getByRole('dialog').count(), 0);
-  assert.equal(await page.evaluate(() => window.location.search), '');
-  assert.equal(await page.getByText('Manila Grid').count(), 0);
-
-  // Navigating to Overview while in clientMode must fire ZERO /api/crm/* requests
-  await page.locator('#app-sidebar').getByRole('link', {name: '概览'}).click();
-  await page.getByText('对外展示模式已开启').first().waitFor();
-  assert.deepEqual(crmRequests.filter(r => r.inClientModePhase), []);
+  assert.equal(await page.locator('#app-sidebar').getByRole('button', {name: /对外展示/}).count(), 0);
 });
 
 test('new customer dual-fault retries keep fixed ID and preserve CRM edits without duplicating (BLOCKER 1)', async context => {
@@ -1043,7 +1030,7 @@ test('company settings keep validation alerts above the fold and wrap long bank 
   assert.ok(metrics.btnRight > 0 && metrics.btnRight <= 390, `stop button right: ${metrics.btnRight}`);
 });
 
-test('PR 4 chat 312px right panel, AI review modal, archive modal, Copilot quick replies, and clientMode isolation', async context => {
+test('PR 4 chat 312px right panel, AI review modal, archive modal, Copilot quick replies, and Plan A distillation', async context => {
   const data = qaWorkspace();
   data.customers = [
     {
@@ -1608,17 +1595,11 @@ test('PR 4 chat 312px right panel, AI review modal, archive modal, Copilot quick
   assert.equal(await rightPanel.locator('.chat-rp-quick-actions .chat-rp-action-tile').count(), 3);
   await rightPanel.getByText('号码匹配').waitFor();
 
-  // 6. clientMode ironclad isolation: leaves chat / hides all CRM internal data and fires zero /api/crm/* calls
-  const mountSnapshot = page.waitForResponse(res => new URL(res.url()).pathname === '/api/crm/snapshot');
+  // 6. Plan A distillation invariants: persistent filed bar hidden, language/metrics/history removed, presentation mode removed
   await page.locator('.chat-thread-item', {hasText: 'Manila Solar Trading'}).click();
   await rightPanel.getByRole('link', {name: 'Manila Solar Trading'}).waitFor();
-  await mountSnapshot;
-  inClientModePhase = true;
-  await page.locator('#app-sidebar').getByRole('button', {name: '开启对外展示模式'}).evaluate(el => el.click());
-  await page.getByText('对外展示模式已开启').first().waitFor();
-  await page.waitForTimeout(150);
-  assert.equal(await page.locator('.chat-crm-panel').count(), 0);
-  assert.deepEqual(crmRequestsAfterClientMode, []);
+  assert.equal(await rightPanel.locator('.chat-filing-bar.is-filed').count(), 0);
+  assert.equal(await page.locator('#app-sidebar').getByRole('button', {name: /对外展示/}).count(), 0);
 });
 
 test('PR 4 R1 regressions: conflict refresh failure, GET/extract race, missing/late snapshot freeze, text-only account_scoped evidence, lost reasons, and AI prefill', async context => {
@@ -2611,7 +2592,7 @@ test('Bots & Copilot Orca geometry guard: 44px headers, single focus rings, 28/3
     await page.locator('.vela-mp-trigger').click();
   }
 
-  // 5. Desktop 1440x900 /chat fused Bot bar heights (28px), 44px tab bar, single focus ring, valid settings href
+  // 5. Desktop 1440x900 /chat fused Bot bar (Plan A): 44px tab bar, 0 overflow, visible model name at 312px, language dropdown removed, account link inside model popover
   await page.setViewportSize({width: 1440, height: 900});
   await page.goto('https://vela.test/chat?platform=whatsapp');
   await page.locator('.chat-thread-item').first().click();
@@ -2620,22 +2601,29 @@ test('Bots & Copilot Orca geometry guard: 44px headers, single focus rings, 28/3
   await assertSingleFocusRing('.chat-rp-intent-input', '.chat-rp-suggest-composer');
   const copilot = await page.evaluate(() => {
     const h = sel => Math.round(document.querySelector(sel)?.getBoundingClientRect().height ?? 0);
+    const label = document.querySelector('.chat-rp-dock .vela-mp-trigger-label');
     return {
       overflowX: document.documentElement.scrollWidth > window.innerWidth,
       tabsH: h('.chat-rp-tabs-bar'),
-      langH: h('.chat-rp-lang-select'),
+      langCount: document.querySelectorAll('.chat-rp-lang-select').length,
+      footerCount: document.querySelectorAll('.chat-rp-copilot-footer').length,
       triggerH: h('.chat-rp-dock .vela-mp-trigger'),
       sendH: h('.chat-rp-send-btn'),
-      manageHref: document.querySelector('.chat-rp-deep-link')?.getAttribute('href'),
+      modelLabelVisible: Boolean(label && getComputedStyle(label).display !== 'none' && label.getBoundingClientRect().width > 12),
     };
   });
   assert.equal(copilot.overflowX, false);
   assert.equal(copilot.tabsH, 44);
-  assert.deepEqual([copilot.langH, copilot.triggerH, copilot.sendH], [28, 28, 28]);
-  assert.equal(copilot.manageHref, '/settings?section=ai-accounts');
+  assert.equal(copilot.langCount, 0);
+  assert.equal(copilot.footerCount, 0);
+  assert.deepEqual([copilot.triggerH, copilot.sendH], [26, 26]);
+  assert.equal(copilot.modelLabelVisible, true);
+  await page.locator('.chat-rp-dock .vela-mp-trigger').click();
+  await page.locator('.vela-mp-account-section').waitFor();
+  assert.equal(await page.locator('.vela-mp-account-section a.vela-mp-manage-link').getAttribute('href'), '/settings?section=ai-accounts');
 });
 
-test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel, presentation hiding, and <=1440px concurrent yield', async context => {
+test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel, openAccess isolation, and <=1440px concurrent yield', async context => {
   const nowIso = new Date().toISOString();
   const botId = '11111111-1111-4111-8111-111111111111';
   const homeChatId = '22222222-2222-4222-8222-222222222222';
@@ -2691,7 +2679,7 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
     lastPreview: 'PI received', needsReply: false, messageCount: 1,
   };
 
-  async function setupM2Page(viewport, {electron = false} = {}) {
+  async function setupM2Page(viewport, {electron = false, openAccess = false} = {}) {
     const page = await browser.newPage({viewport});
     const errors = [];
     context.after(async () => {
@@ -2713,7 +2701,7 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
       if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
       if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
       if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
-      if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+      if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
       if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
       if (pathname === '/api/crm/snapshot') return route.fulfill({json: snapshot});
       if (pathname.endsWith('/timeline')) return route.fulfill({json: {events: [], nextCursor: null}});
@@ -2876,15 +2864,17 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   await page.locator('.chat-thread-item', {hasText: 'Minh Solar Trading'}).click();
   assert.equal(await rightPanel.locator('.chat-rp-intent-input').inputValue(), 'Thread A private draft');
 
-  // 3. Presentation mode completely hides 主动获客, Bots, global Bot sidebar, all toggles, and disables Ctrl+.
-  await page.goto('https://vela.test/customers');
-  await page.locator('#app-sidebar').getByRole('button', {name: '开启对外展示模式'}).evaluate(el => el.click());
-  await page.getByText('对外展示模式已开启').first().waitFor();
-  assert.equal(await page.locator('#app-sidebar').getByRole('link', {name: '主动获客'}).count(), 0);
-  assert.equal(await page.locator('#app-sidebar').getByRole('link', {name: 'Bots'}).count(), 0);
-  assert.equal(await countVisibleRightToggles(page), 0);
-  await page.keyboard.press('Control+.');
-  assert.equal(await page.locator('.global-bot-sidebar').count(), 0);
+  // 3. Presentation mode is removed; openAccess still completely hides 主动获客, Bots, global Bot sidebar, all toggles, and disables Ctrl+.
+  assert.equal(await page.locator('#app-sidebar').getByRole('button', {name: /对外展示/}).count(), 0);
+  const openAccessPage = await setupM2Page({width: 1440, height: 900}, {openAccess: true});
+  await openAccessPage.goto('https://vela.test/records');
+  await openAccessPage.locator('#app-sidebar').waitFor();
+  assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('button', {name: /对外展示/}).count(), 0);
+  assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('link', {name: '主动获客'}).count(), 0);
+  assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('link', {name: 'Bots'}).count(), 0);
+  assert.equal(await countVisibleRightToggles(openAccessPage), 0);
+  await openAccessPage.keyboard.press('Control+.');
+  assert.equal(await openAccessPage.locator('.global-bot-sidebar').count(), 0);
 
   // 4. Mobile 390px single entry in AppTopbar + overlay + Escape restores focus + 0 overflowX
   const mobilePage = await setupM2Page({width: 390, height: 844});
@@ -2915,7 +2905,7 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   assert.equal(await electronPage.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
 });
 
-test('M4 prospecting U04 market research, U05 7-bucket reconciliation, restore/undo, controlled Maps <=1440px yield, and presentation hiding', async context => {
+test('M4 prospecting U04 market research, U05 7-bucket reconciliation, restore/undo, and controlled Maps <=1440px yield', async context => {
   const nowIso = '2026-12-25T10:00:00.000Z';
   const data = qaWorkspace();
   const botId = '11111111-1111-4111-8111-111111111111';
@@ -3264,19 +3254,12 @@ test('M4 prospecting U04 market research, U05 7-bucket reconciliation, restore/u
     );
   }
 
-  // 4. Presentation mode completely hides /prospecting and fires zero /api/prospecting/* requests
+  // 4. Presentation mode toggle is removed from sidebar
   await page.setViewportSize({width: 1440, height: 900});
-  inClientModePhase = true;
-  await page.locator('#app-sidebar').getByRole('button', {name: '开启对外展示模式'}).evaluate(el => el.click());
-  await page.getByText('对外展示模式已开启').first().waitFor();
-  assert.equal(await page.locator('#app-sidebar').getByRole('link', {name: '主动获客'}).count(), 0);
-  await page.goto('https://vela.test/prospecting/leads');
-  await page.getByText('对外展示模式已开启').first().waitFor();
-  assert.equal(await page.locator('.prospecting-page').count(), 0);
-  assert.deepEqual(prospectingRequests.filter(r => r.inClientModePhase), []);
+  assert.equal(await page.locator('#app-sidebar').getByRole('button', {name: /对外展示/}).count(), 0);
 });
 
-test('M3 orchestration plan approval/partial retry, module pending badge sync, quick-action diff/409/protection, and clientMode hiding', async context => {
+test('M3 orchestration plan approval/partial retry, module pending badge sync, and quick-action diff/409/protection', async context => {
   const nowIso = new Date().toISOString();
   const futureExpiresAt = () => new Date(Date.now() + 15 * 60_000).toISOString();
   const expiredPreviewAt = new Date(Date.now() - 15 * 60_000).toISOString();
@@ -3663,13 +3646,8 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, q
   assert.deepEqual(appliedPreviewIds, [previewPlanStaleId, previewPlanFreshId, previewStaleId, previewFreshId]);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
 
-  // 3. Presentation mode completely hides M3 badges & quick actions and fires zero internal requests
-  inClientModePhase = true;
-  await page.locator('#app-sidebar').getByRole('button', {name: '开启对外展示模式'}).evaluate(el => el.click());
-  await page.getByText('对外展示模式已开启').first().waitFor();
-  assert.equal(await page.locator('[data-pending-module]').count(), 0);
-  assert.equal(await page.getByRole('button', {name: 'Bot 快捷更新'}).count(), 0);
-  assert.deepEqual(internalRequestsInClientMode, []);
+  // 3. Presentation mode toggle is removed from sidebar
+  assert.equal(await page.locator('#app-sidebar').getByRole('button', {name: /对外展示/}).count(), 0);
 });
 
 test('M5 prospecting U06 four-dimension dossier, evidence revoke/restore cascade, atomic CRM modal (target select + conflicts + 409 re-preview), and <=1440px Bot concurrency', async context => {
@@ -5177,4 +5155,489 @@ test('M6 R2 outreach concurrency regressions (4A editBaseVersion conflict, 4B sa
   await page.locator('.prospecting-outreach-bar').getByText(/版本 v3/).waitFor();
   assert.equal(await page.locator('.prospecting-outreach-bar').getByText('已定稿 · 待手工发送').count(), 0);
   assert.equal(await page.getByRole('button', {name: '登记为已手工联系'}).isDisabled(), true);
+});
+
+test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-line automations/settings full-access, and presentation removal + openAccess', async context => {
+  const nowIso = new Date().toISOString();
+  const botId = '11111111-1111-4111-8111-111111111111';
+  const homeChatId = '22222222-2222-4222-8222-222222222222';
+  const accId = '33333333-3333-4333-8333-333333333333';
+  const threadId = '44444444-4444-4444-8444-444444444444';
+  const sug1Id = '55555555-5555-4555-8555-555555555555';
+  const sug2Id = '66666666-6666-4666-8666-666666666666';
+  const data = qaWorkspace();
+  data.customers = [
+    {
+      id: 'cust-distill',
+      name: 'Minh Solar Trading',
+      address: 'Ho Chi Minh City',
+      contact: 'Nguyen Minh',
+      phone: '+84 90 384 1120',
+      registration: '',
+      email: 'minh@solar.vn',
+      note: '高意向客户',
+      language: 'en',
+      currency: 'USD',
+      disabled: false,
+      version: 1,
+      updated: nowIso,
+    },
+  ];
+  const snapshot = makeBrowserCrmSnapshot([
+    {id: 'cust-distill', name: 'Minh Solar Trading', stage: 'S2', status: 'open', tier: 'B', owner: '测试员', mustReply: true, tags: []},
+  ]);
+  const mockBot = {
+    id: botId,
+    name: '外贸业务总管',
+    description: '全权处理外贸工作区任务',
+    avatar: 'robot',
+    presetKind: 'crm',
+    agent: 'codex',
+    model: 'gpt-5.4',
+    reasoningEffort: 'medium',
+    effort: 'medium',
+    thinkingEnabled: false,
+    permissionMode: 'full-access',
+    autoSyncUnbound: true,
+    docRevision: 1,
+    profileVersion: 1,
+    scopeVersion: 1,
+    paused: false,
+    soul: '',
+    memory: '',
+    enabledMcpIds: [],
+    capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true},
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  const automations = [
+    {
+      id: 'auto-1',
+      botId,
+      kind: 'crm_daily',
+      name: '每日晚间聊天建档与跟进整理',
+      prompt: '整理今日单聊',
+      scheduleKind: 'daily',
+      localTime: '21:30',
+      daysOfWeek: [1, 2, 3, 4, 5],
+      intervalMinutes: 60,
+      timeZone: 'Asia/Shanghai',
+      enabled: true,
+      running: false,
+      lastRunAt: nowIso,
+      lastStatus: '上次已完成',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      id: 'auto-2',
+      botId,
+      kind: 'custom_prompt',
+      name: '越南市场太阳能灯每周潜客巡检',
+      prompt: '巡检潜客',
+      scheduleKind: 'interval',
+      localTime: '09:00',
+      daysOfWeek: [1],
+      intervalMinutes: 60,
+      timeZone: 'Asia/Shanghai',
+      enabled: true,
+      running: false,
+      lastRunAt: nowIso,
+      lastStatus: '未能完成 · 公开源超时',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+  ];
+  const recentSuggestions = [
+    {
+      id: sug1Id,
+      threadId,
+      triggerMessageId: null,
+      userIntent: '报 12 天交期，FOB 报 USD 7.40/pc',
+      targetLang: 'en',
+      adoptedIndex: 0,
+      provider: 'codex',
+      createdAt: nowIso,
+      suggestions: [
+        {
+          strategy: '直接报价 + 交期承诺',
+          foreignText: 'For 500 pcs of 18W IP66 floodlight, we can confirm 12-day lead time. Best FOB price is USD 7.40/pc.',
+          chineseMeaning: '500 只 18W IP66 投光灯可确认 12 天交期，FOB 优惠价 USD 7.40/只。',
+        },
+      ],
+      metadata: {
+        citations: [{tier: 'quote', label: '报价底线 · 18W 投光灯', detail: '首报 USD 7.40 / 底价 USD 6.80'}],
+        metrics: {latencyMs: 85300, model: 'gpt-5.4'},
+      },
+    },
+  ];
+  const thread = {
+    id: threadId,
+    waAccountId: accId,
+    memberId: 'qa',
+    memberName: '测试员',
+    platform: 'whatsapp',
+    peerJid: '84903841120@s.whatsapp.net',
+    peerPhone: '+84 90 384 1120',
+    peerName: 'Nguyen Minh',
+    isGroup: false,
+    customerId: 'cust-distill',
+    customer: {id: 'cust-distill', name: 'Minh Solar Trading', phone: '+84 90 384 1120', contact: 'Nguyen Minh'},
+    customerCandidates: [],
+    detectedLang: 'en',
+    lastMsgAt: nowIso,
+    lastDirection: 'in',
+    lastPreview: '500 pcs 18W floodlight lead time?',
+    needsReply: true,
+    messageCount: 1,
+  };
+
+  let preparePayloads = [];
+  let releasePrepare = null;
+  let prepareStarted = null;
+  const prepareStartedPromise = new Promise(resolve => { prepareStarted = resolve; });
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', err => errors.push(err.message));
+
+  await page.addInitScript(({companyId}) => {
+    localStorage.setItem('trade-kit-current-company', companyId);
+    window.tradeKitDesktop = {
+      bot: {
+        getStatus: async () => ({
+          cliState: 'ready',
+          cliPath: 'codex',
+          cliVersion: '1.0.0',
+          loggedIn: true,
+          running: false,
+          deviceFingerprintShort: 'dev-1',
+        }),
+        checkCli: async () => ({cliState: 'ready', loggedIn: true}),
+        setDefaultEffort: async () => ({ok: true}),
+        startSmokeTest: async () => ({ok: true}),
+        cancelRun: async () => ({ok: true}),
+        revokeDevice: async () => ({ok: true}),
+        onStatus: () => () => {},
+        onProgress: () => () => {},
+        getProviderAccounts: async () => ({
+          providers: [
+            {
+              id: 'codex',
+              activeAccountId: 'acc-main',
+              defaultModelId: 'gpt-5.4',
+              models: [
+                {
+                  id: 'gpt-5.4',
+                  label: 'GPT-5.4',
+                  thinkingMode: 'effort',
+                  efforts: [{value: 'low', label: '低'}, {value: 'medium', label: '中'}],
+                  defaultEffort: 'medium',
+                },
+              ],
+              accounts: [
+                {id: 'acc-main', kind: 'oauth', label: '主账号', email: 'main@vela.test', loggedIn: true, active: true, paused: false},
+              ],
+            },
+          ],
+        }),
+        runChatSuggest: async () => ({
+          ok: true,
+          provider: 'codex',
+          model: 'gpt-5.4',
+          latencyMs: 920,
+          rawReply: JSON.stringify({suggestions: []}),
+        }),
+        cancelChatSuggest: async () => ({ok: true}),
+        selectProviderAccount: async () => ({ok: true}),
+      },
+    };
+  }, {companyId: data.companies[0].id});
+
+  await page.route('**/*', async route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const {pathname} = url;
+    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/crm/snapshot') return route.fulfill({json: snapshot});
+    if (pathname.endsWith('/timeline')) return route.fulfill({json: {events: [], nextCursor: null}});
+    if (pathname.endsWith('/suggestions')) return route.fulfill({json: {customerId: 'cust-distill', suggestions: [], latestJob: null, documents: []}});
+    if (pathname === '/api/chat/accounts') return route.fulfill({json: {accounts: [{id: accId, memberId: 'qa', memberName: '测试员', platform: 'whatsapp', waJid: '8613800008801@s.whatsapp.net', displayPhone: '+86 138 0000 8801', label: '主号', status: 'active', lastSyncAt: nowIso, createdAt: nowIso}]}});
+    if (pathname === '/api/chat/threads') return route.fulfill({json: {threads: [thread], hasMore: false}});
+    if (pathname === `/api/chat/threads/${threadId}/messages`) return route.fulfill({json: {thread, messages: [], hasMore: false}});
+    if (pathname === `/api/chat/threads/${threadId}/customer-context`) {
+      return route.fulfill({
+        json: {
+          threadId,
+          linkedCustomer: {...data.customers[0], recentOrders: []},
+          candidates: [],
+          recentSuggestions,
+        },
+      });
+    }
+    if (pathname === '/api/chat/reminders') return route.fulfill({json: {reminders: []}});
+    if (pathname === '/api/chat/suggest/prepare' && req.method() === 'POST') {
+      const body = JSON.parse(req.postData() || '{}');
+      preparePayloads.push(body);
+      prepareStarted?.();
+      await new Promise(resolve => { releasePrepare = resolve; });
+      return route.fulfill({
+        json: {
+          blocked: false,
+          prepared: {
+            threadId,
+            waAccountId: accId,
+            customerId: 'cust-distill',
+            targetLang: 'en',
+            userIntent: body.userIntent || '',
+            companyId: data.companies[0].id,
+            deepMode: Boolean(body.deepMode),
+            forceTakeover: false,
+            triggerMessage: null,
+            systemPrompt: 'sys',
+            userPayload: {},
+            schema: {},
+            prefixMode: 'inline',
+            rulesTruncated: false,
+            shortened: false,
+          },
+        },
+      });
+    }
+    if (pathname === '/api/chat/suggest/commit' && req.method() === 'POST') {
+      const body = JSON.parse(req.postData() || '{}');
+      const created = {
+        id: sug2Id,
+        threadId,
+        triggerMessageId: null,
+        userIntent: body.userIntent || '',
+        targetLang: 'en',
+        adoptedIndex: null,
+        provider: 'codex',
+        createdAt: new Date(Date.now() + 1000).toISOString(),
+        suggestions: [
+          {
+            strategy: '跟进样品',
+            foreignText: 'We can ship 2 pcs test sample within 3 days via DHL.',
+            chineseMeaning: '我们可以在 3 天内通过 DHL 发出 2 只测试样品。',
+          },
+        ],
+        metadata: {citations: [{tier: 'fact', label: '样品规则', detail: '3 天发样'}]},
+      };
+      recentSuggestions.unshift(created);
+      return route.fulfill({json: {suggestion: created}});
+    }
+    if (pathname === '/api/bots/me') {
+      return route.fulfill({
+        json: {
+          pendingReviewCount: 1,
+          policy: {enabled: true, localTime: '21:30', timeZone: 'Asia/Shanghai', attachmentMode: 'off', approvedAccounts: [], version: 1},
+          ownAccounts: [],
+          activeRun: null,
+          killSwitch: {disabled: false, reason: ''},
+        },
+      });
+    }
+    if (pathname === '/api/bots/workspace') {
+      return route.fulfill({
+        json: {
+          bots: [mockBot],
+          chats: [{id: homeChatId, botId, title: '主聊天', isHome: true, contextScopeKey: null, codexThreadId: null, lastMessagePreview: '', lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso}],
+          automations,
+        },
+      });
+    }
+    if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: [], totalPending: 0, counts: {crm: 0, prefill: 0, reply: 0, decision: 0}, nextCursor: null}});
+    if (pathname === '/api/bots/decisions') return route.fulfill({json: {decisions: []}});
+    if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
+    if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
+    if (pathname === '/api/bots/prefills') return route.fulfill({json: {proposals: []}});
+    if (pathname === '/api/bots/takeover') return route.fulfill({json: {accounts: []}});
+    if (pathname === '/api/bots/review') {
+      return route.fulfill({
+        json: {
+          items: [
+            {
+              id: 'rev-1',
+              kind: 'stage_hint',
+              customerId: 'cust-distill',
+              customerName: 'Minh Solar Trading',
+              peerName: 'Nguyen Minh',
+              stageHint: 'S3',
+              createdAt: nowIso,
+            },
+          ],
+          groups: [],
+          pendingCount: 1,
+          nextCursor: null,
+        },
+      });
+    }
+    if (pathname === '/api/bots/silent-followups') {
+      return route.fulfill({
+        json: {
+          dayKey: '2026-12-25',
+          hints: [
+            {id: 'sil-1', customerId: 'cust-distill', customerName: 'Manila Green Grid', reason: '沉默 14 天 · 曾问 50W 样品'},
+            {id: 'sil-2', customerId: 'cust-distill', customerName: 'Jakarta Sunpower', reason: '沉默 19 天 · 报价后未复'},
+          ],
+        },
+      });
+    }
+    if (pathname === `/api/bots/chats/${homeChatId}/messages`) return route.fulfill({json: {messages: []}});
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname.startsWith('/api/bots/automations/') && req.method() === 'PATCH') {
+      const id = pathname.split('/').pop();
+      const body = JSON.parse(req.postData() || '{}');
+      const target = automations.find(a => a.id === id);
+      if (target && typeof body.enabled === 'boolean') target.enabled = body.enabled;
+      return route.fulfill({json: target ?? {}});
+    }
+    if (pathname === '/api/bots/quick-actions/preview' && req.method() === 'POST') {
+      return route.fulfill({
+        json: {
+          preview: {
+            previewId: 'prev-chat-bind',
+            targetModule: 'chat',
+            objectId: threadId,
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            diff: [{field: 'customerId', before: 'Minh Solar Trading', after: 'Minh Solar Trading', action: 'unchanged', protectedByManual: false}],
+          },
+        },
+      });
+    }
+    return route.fulfill({status: 200, json: {}});
+  });
+
+  // 1. Chat 312px right pane Plan A checks
+  await page.goto('https://vela.test/chat?platform=whatsapp');
+  await page.locator('.chat-thread-item', {hasText: 'Minh Solar Trading'}).click();
+  const rightPanel = page.locator('.chat-right-panel');
+  await rightPanel.getByRole('link', {name: 'Minh Solar Trading'}).waitFor();
+
+  // Persistent '已建档' bar removed; '快捷改绑' moved into 客户信息 tab & opens BotQuickActionModal
+  assert.equal(await rightPanel.locator('.chat-filing-bar.is-filed').count(), 0);
+  await rightPanel.getByRole('button', {name: '快捷改绑'}).click();
+  const quickBindDialog = page.getByRole('dialog');
+  await quickBindDialog.waitFor();
+  await page.keyboard.press('Escape');
+  await quickBindDialog.waitFor({state: 'detached'});
+
+  // Switch to Bot tab: verify 312px width, 0 horizontal overflow (even with adopted suggestion), visible model name, and all 4 removals
+  await rightPanel.getByRole('tab', {name: 'Bot'}).click();
+  await rightPanel.locator('.chat-rp-suggestion-item.is-adopted').waitFor();
+  const chatDistillMetrics = await rightPanel.evaluate(el => {
+    const scroll = el.querySelector('.chat-rp-scroll');
+    const modelLabel = el.querySelector('.chat-rp-dock .vela-mp-trigger-label');
+    const textarea = el.querySelector('.chat-rp-intent-input');
+    return {
+      width: Math.round(el.getBoundingClientRect().width),
+      panelOverflowX: el.scrollWidth - el.clientWidth,
+      scrollOverflowX: scroll ? scroll.scrollWidth - scroll.clientWidth : -1,
+      docOverflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      modelLabelVisible: Boolean(modelLabel && getComputedStyle(modelLabel).display !== 'none' && modelLabel.getBoundingClientRect().width > 12),
+      textareaResize: textarea ? getComputedStyle(textarea).resize : '',
+      langSelectCount: el.querySelectorAll('.chat-rp-lang-select').length,
+      recordMetaCount: el.querySelectorAll('.chat-rp-suggestion-record-meta').length,
+      metricsFooterCount: el.querySelectorAll('.chat-rp-metrics-footer').length,
+      oldFooterCount: el.querySelectorAll('.chat-rp-copilot-footer').length,
+      quickBindInBotCount: Array.from(el.querySelectorAll('button')).filter(b => b.textContent?.includes('快捷绑定')).length,
+    };
+  });
+  assert.ok(chatDistillMetrics.width >= 308 && chatDistillMetrics.width <= 316);
+  assert.equal(chatDistillMetrics.panelOverflowX, 0);
+  assert.equal(chatDistillMetrics.scrollOverflowX, 0);
+  assert.equal(chatDistillMetrics.docOverflowX, 0);
+  assert.equal(chatDistillMetrics.modelLabelVisible, true);
+  assert.equal(chatDistillMetrics.textareaResize, 'none');
+  assert.equal(chatDistillMetrics.langSelectCount, 0);
+  assert.equal(chatDistillMetrics.recordMetaCount, 0);
+  assert.equal(chatDistillMetrics.metricsFooterCount, 0);
+  assert.equal(chatDistillMetrics.oldFooterCount, 0);
+  assert.equal(chatDistillMetrics.quickBindInBotCount, 0);
+
+  // Collapsible 参考依据 + 深度策略重拟 in card footer
+  const citeBtn = rightPanel.getByRole('button', {name: /参考依据 \(1\)/});
+  assert.equal(await citeBtn.getAttribute('aria-expanded'), 'false');
+  await citeBtn.click();
+  assert.equal(await citeBtn.getAttribute('aria-expanded'), 'true');
+  await rightPanel.getByText('报价底线 · 18W 投光灯').waitFor();
+  assert.equal(await rightPanel.getByRole('button', {name: '深度策略重拟'}).count(), 1);
+
+  // Send reply suggestion: immediately clears input, appends user bubble + generating status block into stream, omits forced targetLang
+  const intentInput = rightPanel.locator('.chat-rp-intent-input');
+  await intentInput.fill('补充 3 天 DHL 发样政策');
+  await intentInput.press('Enter');
+  await prepareStartedPromise;
+  assert.equal(await intentInput.inputValue(), '', 'input must clear immediately on submit');
+  await rightPanel.locator('.chat-bot-turn.is-generating .chat-bot-user-bubble', {hasText: '补充 3 天 DHL 发样政策'}).waitFor();
+  await rightPanel.locator('.chat-bot-gen-block').waitFor();
+  assert.equal(preparePayloads.length, 1);
+  assert.equal(preparePayloads[0].targetLang, undefined, 'targetLang must be omitted for auto-match');
+  releasePrepare?.();
+  await rightPanel.getByText('We can ship 2 pcs test sample within 3 days via DHL.').waitFor();
+  assert.equal(await rightPanel.locator('.chat-bot-gen-block').count(), 0);
+
+  // 2. Bots right pane Home Plan A + two-line automations + simplified BotSettingsView
+  await page.goto('https://vela.test/bots');
+  await page.locator('.bots-orca-home').waitFor();
+  const botsHomeMetrics = await page.locator('.bots-pane-right').evaluate(el => {
+    const body = el.querySelector('.bots-orca-right-body');
+    const filterTabs = Array.from(el.querySelectorAll('.bots-ny-filter-btn')).map(b => b.textContent?.trim() ?? '');
+    const autoRows = Array.from(el.querySelectorAll('.bots-auto-row'));
+    const switches = el.querySelectorAll('.bots-auto-switch[role="switch"]');
+    return {
+      width: Math.round(el.getBoundingClientRect().width),
+      paneOverflowX: el.scrollWidth - el.clientWidth,
+      bodyOverflowX: body ? body.scrollWidth - body.clientWidth : -1,
+      filterTabCount: filterTabs.length,
+      filterTabs,
+      silentStripCount: el.querySelectorAll('.bots-ny-silent-bar').length,
+      silentListInitiallyHidden: el.querySelectorAll('.bots-ny-silent-list').length === 0,
+      idleOrchRowCount: el.querySelectorAll('.bot-orch-section.is-idle .bot-orch-trigger-btn').length,
+      autoRowCount: autoRows.length,
+      switchCount: switches.length,
+      primaryBlueButtonsInNeedsYou: el.querySelectorAll('.bots-needs-you .btn.primary').length,
+    };
+  });
+  assert.equal(botsHomeMetrics.width, 312);
+  assert.equal(botsHomeMetrics.paneOverflowX, 0);
+  assert.equal(botsHomeMetrics.bodyOverflowX, 0);
+  // Empty categories hidden: only 全部 and 客户 have items
+  assert.equal(botsHomeMetrics.filterTabCount, 2);
+  assert.equal(botsHomeMetrics.silentStripCount, 1);
+  assert.equal(botsHomeMetrics.silentListInitiallyHidden, true);
+  assert.equal(botsHomeMetrics.idleOrchRowCount, 1);
+  assert.equal(botsHomeMetrics.autoRowCount, 2);
+  assert.equal(botsHomeMetrics.switchCount, 2);
+  assert.equal(botsHomeMetrics.primaryBlueButtonsInNeedsYou, 0);
+
+  // Expand silent clients strip and toggle automation linear switch
+  await page.locator('.bots-ny-silent-toggle').click();
+  await page.locator('.bots-ny-silent-list').getByText('Manila Green Grid').waitFor();
+  const crmAutoSwitch = page.locator('.bots-auto-switch[role="switch"][aria-label*="每日晚间聊天建档与跟进整理"]');
+  assert.equal(await crmAutoSwitch.getAttribute('aria-checked'), 'true');
+  await crmAutoSwitch.click();
+  await page.waitForFunction(() => document.querySelector('.bots-auto-switch[role="switch"][aria-label*="每日晚间聊天建档与跟进整理"]')?.getAttribute('aria-checked') === 'false');
+  await page.locator('.bots-home-meta-count', {hasText: '1/2'}).waitFor();
+
+  // BotSettingsView: full access info block without permission matrix / allowlists / device bind wall
+  await page.locator('.bots-right-tab', {hasText: '设置'}).click();
+  await page.locator('.bots-settings-view').getByText('已默认对 Agent 开放全部工作区数据与工具').waitFor();
+  assert.equal(await page.locator('.bots-settings-view').getByText('一键开启').count(), 0);
+  await page.locator('.bot-inset-row-btn', {hasText: '工作区能力'}).click();
+  await page.locator('.bots-settings-view').getByText('访问权限：完全访问').waitFor();
+  assert.equal(await page.locator('.bots-settings-view').getByText('高级数据权限').count(), 0);
+
+  // Presentation mode button completely gone
+  assert.equal(await page.locator('#app-sidebar').getByRole('button', {name: /对外展示/}).count(), 0);
 });
