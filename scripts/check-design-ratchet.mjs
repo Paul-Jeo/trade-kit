@@ -421,9 +421,24 @@ export function auditDesignAntiPatterns(overrides = new Map()) {
   return violations.sort();
 }
 
+function auditBrowserExpiry(overrides) {
+  const files = new Set(globSync('tests/browser/*.mjs').map(file => file.replaceAll('\\', '/')));
+  for (const file of overrides.keys()) {
+    if (/^tests\/browser\/[^/]+\.mjs$/.test(file)) files.add(file);
+  }
+  const violations = [];
+  for (const file of files) {
+    if (/(?:\bexpiresAt\b|"expiresAt"|'expiresAt')\s*:\s*['"`]20\d{2}-\d{2}-\d{2}T/.test(readFile(file, overrides))) {
+      violations.push(`Hardcoded expiresAt in ${file} (use a relative time such as new Date(Date.now() + 60000).toISOString())`);
+    }
+  }
+  return violations.sort();
+}
+
 export function auditDesignRatchet(overrides = new Map()) {
   return [
     ...auditAgentsDocSize(overrides),
+    ...auditBrowserExpiry(overrides),
     ...auditUndefinedCssVars(overrides),
     ...auditDecorativeEmojis(overrides),
     ...auditDesignAntiPatterns(overrides),

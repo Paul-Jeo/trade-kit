@@ -1,6 +1,6 @@
 # DESIGN.md — 外贸成交与单证中枢（Vela）视觉宪法
 
-> 本文件与 `AGENTS.md`、`PRODUCT.md` 并列，是项目前端视觉与信息架构的**唯一真源**。所有前端改动开工前必读，重大界面改动按 [docs/styleguide/ux-review-rubric.md](docs/styleguide/ux-review-rubric.md) 与 `calm-ui` 核对（本机已安装 `impeccable` 技能时可辅助执行反模式扫描）。
+> 本文件与 `AGENTS.md`、`PRODUCT.md` 并列，是项目前端视觉与信息架构的**唯一真源**。所有前端改动开工前必读，重大界面改动须按 [docs/styleguide/ux-review-rubric.md](docs/styleguide/ux-review-rubric.md)、`calm-ui`、`impeccable`（`Operate` 模式）与 `web-design-guidelines` 完成自查。
 
 ---
 
@@ -124,7 +124,7 @@
 
 ## 8. 验收闭环（DESIGN.md × UX 审查打分卡 × calm-ui）
 
-- **第一关（机械防漂移棘轮与 UX 审查）**：运行 `npm run check:design`（已接入 `npm run check:changed` 与 `npm run lint`），自动拦截未定义 CSS Token、非色板文件新增硬编码 hex、死 CSS 类增量、超大文件膨胀与装饰性 Emoji；重大 UI 改动另按 [docs/styleguide/ux-review-rubric.md](docs/styleguide/ux-review-rubric.md) 的 5 段格式自查（本机已安装 `impeccable` 技能时可辅助扫描）。
+- **第一关（机械防漂移棘轮与 UX 审查）**：运行 `npm run check:design`（已接入 `npm run check:changed` 与 `npm run lint`），自动拦截未定义 CSS Token、非色板文件新增硬编码 hex、死 CSS 类增量、超大文件膨胀与装饰性 Emoji；重大界面改动须按 [docs/styleguide/ux-review-rubric.md](docs/styleguide/ux-review-rubric.md)、`calm-ui`、`impeccable`（`Operate` 模式）与 `web-design-guidelines` 完成自查，按打分卡的 5 段格式记录结果。
 - **第二关（工程与交互体验）**：`npm run lint`、`npm run build`、`LC_ALL=en_US.UTF-8 npm run verify` 全绿；满足 `calm-ui` 实时联动、草稿防丢、失败可重试与零横向溢出。
 - **第三关（真实浏览器几何与多端核验）**：运行 `npm run test:browser`（CI 自动执行，含 Bots/Copilot 44px 顶栏对齐、单焦点环、390/420 浮层不裁切与 0 横向溢出校验），重大改版另核对 1440px、54px 折叠态、390px、深浅色与对外展示模式。
   - 增补回归项：全局 Bot 侧栏每屏严格单入口；对外展示模式彻底隐藏「主动获客」与 Bot 入口；聊天页 312px 融合右栏无双抽屉/双输入框；双栏业务页与 312px 右侧 Bot 侧栏并发时零横向溢出。
