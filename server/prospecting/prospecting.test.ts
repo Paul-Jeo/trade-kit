@@ -490,6 +490,9 @@ test('M4–M6 acquisition through manual follow-up on PG17',async t => {
         ['unit-price','We guarantee the lowest possible unit price.','over_commitment'],
         ['lead-time','We guarantee a 5-day lead-time.','over_commitment'],
         ['us-delivery','We guarantee U.S. delivery within 5 days.','over_commitment'],
+        ['us-title-case','We guarantee U.S. Delivery within 5 days.','over_commitment'],
+        ['us-uppercase','WE GUARANTEE U.S. DELIVERY WITHIN 5 DAYS.','over_commitment'],
+        ['estimate-promise','保证品质，我们预计七天内交付，但我方承诺五天内交货。','over_commitment'],
         ['written-delivery','We guarantee, in writing, delivery within 5 days.','over_commitment'],
         ['comma-delivery','我方承诺，七天内交货。','over_commitment'],
         ['mixed-comma','目前无法承诺具体交货日期，但我方承诺，七天内交货。','over_commitment'],
@@ -515,6 +518,7 @@ test('M4–M6 acquisition through manual follow-up on PG17',async t => {
       for (const [kind,editedBody] of [
         ['no-promise','目前无法承诺具体交货日期，请以双方确认的订单为准。'],
         ['quality-estimate','保证品质，预计七天内交付。'],
+        ['subject-estimate','保证品质，我们预计七天内交付。'],
         ['us-estimate','We guarantee product quality in the U.S. Delivery is estimated at 5 days.'],
         ['estimate-zh','您好，参考单价为 5 元，预计七天内交货，具体交期以订单确认为准。'],
         ['estimate-en','Dear Jane, our unit price is USD 5. Estimated lead-time is 7 days.'],

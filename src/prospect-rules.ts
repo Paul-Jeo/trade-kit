@@ -292,16 +292,21 @@ const overCommitment = [
 ];
 const abbreviation = /\b(?:[a-z]\.){2,}|\b(?:inc|ltd|co|corp|no|est|vs|approx)\./gi;
 const deniedPromise = /(?:无法|不能|暂不|不)(?:承诺|保证)|\b(?:cannot|can['’]t|do not|don['’]t|unable to|no) (?:guarantee|promise)\b/gi;
-const qualityBeforeEstimate = /保证(?=(?:产品)?(?:品质|质量) *, *(?:预计|预估|参考))|\bguarantee(?= (?:product )?quality *, *(?:estimated?|approx(?:imately)?)\b)/gi;
+const englishEstimate = /\b(?:delivery|shipment|lead[ -]time|shipping) (?:is|are|will be) (?:estimated|approx(?:imately)?)\b[^,]*|(?:^|,) *(?:estimated?|approx(?:imately)?) +(?:delivery|shipment|lead[ -]time|shipping)\b[^,]*/gi;
+const chineseEstimate = /(?:^|,) *(?:我们|我司|我方|目前|通常|一般)?(?:预计|预估|大约|大概|参考)[^,]*?(?:交货|交付|交期|发货|送达)[^,]*/g;
+
+function maskEstimate(fragment: string) {
+  if (/保证|担保|承诺|确保|包|退款|赔|最低|guarantee|promise|commit|refund|lowest/i.test(fragment)) return fragment;
+  return overCommitment.some(rule => rule.test(fragment)) ? fragment : ' ';
+}
 
 function hasOverCommitment(content: string) {
-  // Keep commas inside promises. The last dot in "U.S." can also end a sentence.
-  const sentences = content.replace(abbreviation,(part,offset) => {
-    const continues = /^ *[a-z0-9]/.test(content.slice(offset+part.length));
-    return part.slice(0,-1).replaceAll('.',' ') + (continues ? ' ' : '.');
-  }).replace(/(?<=\d)\.(?=\d)/g,' ').split(/[;.!?。\r\n]+/);
+  // Capitalization after an abbreviation cannot distinguish a new sentence from "U.S. DELIVERY".
+  const sentences = content.replace(abbreviation,part => part.replaceAll('.',' '))
+    .replace(/(?<=\d)\.(?=\d)/g,' ').split(/[;.!?。\r\n]+/);
   return sentences.some(sentence => {
-    const text = sentence.replace(deniedPromise,' ').replace(qualityBeforeEstimate,' ');
+    const text = sentence.replace(deniedPromise,' ')
+      .replace(englishEstimate,maskEstimate).replace(chineseEstimate,maskEstimate);
     return overCommitment.some(rule => rule.test(text));
   });
 }
