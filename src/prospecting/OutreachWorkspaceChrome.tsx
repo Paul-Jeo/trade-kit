@@ -19,12 +19,14 @@ export function OutreachLeadQueue({
   items,
   selectedLeadId,
   listLoading,
+  refreshDisabled = false,
   onRefresh,
   onSelectLead,
 }: {
   items: readonly OutreachSidebarItem[];
   selectedLeadId: string | null;
   listLoading: boolean;
+  refreshDisabled?: boolean;
   onRefresh: () => void;
   onSelectLead: (leadId: string) => void;
 }) {
@@ -37,7 +39,7 @@ export function OutreachLeadQueue({
           <Btn
             quiet
             className="prospecting-sm-btn"
-            disabled={listLoading}
+            disabled={listLoading || refreshDisabled}
             onClick={onRefresh}
           >
             刷新
@@ -175,7 +177,14 @@ export function OutreachDraftBanners({
             <span>
               <strong>保存冲突：</strong>
               远端已更新至 <span className="prospecting-num">v{conflictState.remoteVersion}</span>
-              （{conflictState.remoteStatusLabel}），你的本地未保存内容已保留。
+              （{conflictState.remoteStatusLabel}）
+              {conflictState.baseVersion !== null &&
+              conflictState.baseVersion < conflictState.remoteVersion ? (
+                <>
+                  ，当前编辑仍基于 <span className="prospecting-num">v{conflictState.baseVersion}</span>
+                </>
+              ) : null}
+              ，你的本地未保存内容已保留。
               {!conflictState.canRetryWithLocalEdits &&
                 ' 当前草稿已登记联系或已禁联，无法继续覆盖保存。'}
             </span>

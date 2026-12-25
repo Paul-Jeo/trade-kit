@@ -201,6 +201,176 @@ export function isCurrentOutreachResponse({
   return activeLeadId === leadId && seq === latestSeq;
 }
 
+export function isCurrentOutreachWriteResponse({
+  leadId,
+  activeLeadId,
+  writeSeq,
+  latestWriteSeq,
+}: {
+  leadId: string;
+  activeLeadId: string | null;
+  writeSeq: number;
+  latestWriteSeq: number;
+}): boolean {
+  return activeLeadId === leadId && writeSeq === latestWriteSeq;
+}
+
+export function applyLeadDncToDraft(
+  draft: ProspectOutreachDraft,
+  lead: LeadSummary | undefined,
+): ProspectOutreachDraft {
+  if (!lead || lead.id !== draft.leadId) return draft;
+  if (!lead.dnc || draft.lead.dnc) return draft;
+  const nextLead: LeadSummary = {...draft.lead, ...lead, dnc: true};
+  const nextStatus = draft.status === 'manually_sent' ? 'manually_sent' : 'invalidated';
+  const nextGates = draft.gates.map(gate =>
+    gate.code === 'dnc'
+      ? {...gate, status: 'blocked' as const, reason: '已永久禁联，不能继续联系'}
+      : gate,
+  );
+  return {
+    ...draft,
+    lead: nextLead,
+    status: nextStatus,
+    invalidatedReason: draft.invalidatedReason || '已永久禁联',
+    gates: nextGates,
+  };
+}
+
+export function mergeMonotonicLeadSummary(
+  current: LeadSummary | undefined,
+  incoming: LeadSummary,
+): LeadSummary {
+  if (!current || current.id !== incoming.id) return incoming;
+  if (current.dnc && !incoming.dnc) {
+    return {
+      ...incoming,
+      dnc: true,
+      outreachEligibility: {
+        eligible: false,
+        reason: current.outreachEligibility.reason || '已永久禁联，不能继续联系',
+      },
+    };
+  }
+  return incoming;
+}
+
+export function mergeMonotonicLeadSummaries(
+  knownById: ReadonlyMap<string, LeadSummary>,
+  incomingLeads: readonly LeadSummary[],
+): LeadSummary[] {
+  return incomingLeads.map(incoming =>
+    mergeMonotonicLeadSummary(knownById.get(incoming.id), incoming),
+  );
+}
+
+export function mergeMonotonicOutreachDraft(
+  current: ProspectOutreachDraft | null | undefined,
+  incoming: ProspectOutreachDraft | null | undefined,
+): ProspectOutreachDraft | null {
+  if (!current) return incoming ?? null;
+  if (!incoming) return current;
+  if (current.leadId !== incoming.leadId) return incoming;
+
+  if (incoming.version < current.version) {
+    return incoming.lead.dnc && !current.lead.dnc
+      ? applyLeadDncToDraft(current, incoming.lead)
+      : current;
+  }
+
+  if (incoming.version > current.version) {
+    return current.lead.dnc && !incoming.lead.dnc
+      ? applyLeadDncToDraft(incoming, current.lead)
+      : incoming;
+  }
+
+  if (current.lead.dnc && !incoming.lead.dnc) return current;
+  if (!current.lead.dnc && incoming.lead.dnc) return incoming;
+  if (current.status === 'invalidated' && incoming.status !== 'invalidated') return current;
+  if (incoming.status === 'invalidated' && current.status !== 'invalidated') return incoming;
+  if (current.status === 'manually_sent' && incoming.status !== 'manually_sent') return current;
+  if (incoming.status === 'manually_sent' && current.status !== 'manually_sent') return incoming;
+  if (incoming.updatedAt < current.updatedAt) return current;
+  return incoming;
+}
+
+export function mergeMonotonicOutreachDraftList(
+  knownByLead: ReadonlyMap<string, ProspectOutreachDraft>,
+  incomingDrafts: readonly ProspectOutreachDraft[],
+  mergedLeads: readonly LeadSummary[],
+): ProspectOutreachDraft[] {
+  const leadById = new Map<string, LeadSummary>();
+  for (const lead of mergedLeads) leadById.set(lead.id, lead);
+
+  const seenLeadIds = new Set<string>();
+  const result: ProspectOutreachDraft[] = [];
+
+  for (const incoming of incomingDrafts) {
+    const known = knownByLead.get(incoming.leadId);
+    const merged = mergeMonotonicOutreachDraft(known, incoming) ?? incoming;
+    const normalized = applyLeadDncToDraft(merged, leadById.get(merged.leadId));
+    seenLeadIds.add(normalized.leadId);
+    result.push(normalized);
+  }
+
+  for (const [leadId, known] of knownByLead.entries()) {
+    if (seenLeadIds.has(leadId)) continue;
+    const lead = leadById.get(leadId);
+    if (!lead) continue;
+    result.push(applyLeadDncToDraft(known, lead));
+  }
+
+  return result;
+}
+
+export function shouldProjectRemoteDraftUpdate(
+  current: ProspectOutreachDraft | null,
+  incoming: ProspectOutreachDraft | null,
+): boolean {
+  if (!incoming) return false;
+  if (!current) return true;
+  if (current.leadId !== incoming.leadId) return false;
+  if (incoming.version > current.version) return true;
+  if (incoming.lead.dnc && !current.lead.dnc) return true;
+  if (incoming.status === 'invalidated' && current.status !== 'invalidated') return true;
+  if (incoming.status === 'manually_sent' && current.status !== 'manually_sent') return true;
+  return incoming.version === current.version && incoming.updatedAt > current.updatedAt;
+}
+
+export function resolveOutreachDetailRetryOptions({
+  selectedLeadId,
+  loadedLeadId,
+  dirty,
+  conflictState,
+}: {
+  selectedLeadId: string | null;
+  loadedLeadId: string | null;
+  dirty: boolean;
+  conflictState: OutreachConflictState | null;
+}): {preserveForm: boolean; preserveAlert: boolean} {
+  const sameLoadedLead = Boolean(selectedLeadId) && loadedLeadId === selectedLeadId;
+  const hasConflict = Boolean(conflictState && conflictState.leadId === selectedLeadId);
+  return {
+    preserveForm: sameLoadedLead && (dirty || hasConflict),
+    preserveAlert: sameLoadedLead && hasConflict,
+  };
+}
+
+export function resolveOutreachSaveVersion({
+  editBaseVersion,
+  remoteDraftVersion,
+  useRemoteVersion,
+}: {
+  editBaseVersion: number | null;
+  remoteDraftVersion: number;
+  useRemoteVersion: boolean;
+}): number {
+  if (useRemoteVersion) {
+    return remoteDraftVersion;
+  }
+  return editBaseVersion ?? remoteDraftVersion;
+}
+
 export function resolveOutreachSelectedLeadId({
   listLoaded,
   sidebarItems,
@@ -232,34 +402,71 @@ export function applyRemoteOutreachRefresh({
   currentForm,
   remoteDraft,
   fallbackCompanyId,
+  editBaseVersion,
+  editBaseForm,
+  hasExistingConflict = false,
 }: {
   currentDraft: ProspectOutreachDraft | null;
   currentForm: OutreachEditorForm;
   remoteDraft: ProspectOutreachDraft | null;
   fallbackCompanyId: string;
+  editBaseVersion?: number | null;
+  editBaseForm?: OutreachEditorForm | null;
+  hasExistingConflict?: boolean;
 }): {
   draft: ProspectOutreachDraft | null;
   form: OutreachEditorForm;
+  editBaseVersion: number | null;
+  editBaseForm: OutreachEditorForm | null;
   preservedLocalEdits: boolean;
+  versionConflict: boolean;
 } {
-  if (!remoteDraft) {
+  const mergedRemote = mergeMonotonicOutreachDraft(currentDraft, remoteDraft);
+  if (!mergedRemote) {
     return {
       draft: null,
       form: emptyOutreachEditorForm(fallbackCompanyId),
+      editBaseVersion: null,
+      editBaseForm: null,
       preservedLocalEdits: false,
+      versionConflict: false,
     };
   }
-  if (isOutreachFormDirty(currentDraft, currentForm)) {
+
+  const baseVersion =
+    editBaseVersion !== undefined ? editBaseVersion : (currentDraft?.version ?? null);
+  const baseForm =
+    editBaseForm !== undefined
+      ? editBaseForm
+      : currentDraft
+        ? draftToEditorForm(currentDraft, fallbackCompanyId)
+        : null;
+
+  const localDirty =
+    isOutreachEditorFormDirty(baseForm, currentForm) ||
+    isOutreachFormDirty(currentDraft, currentForm);
+
+  if (localDirty || hasExistingConflict) {
+    const versionConflict =
+      (baseVersion !== null && mergedRemote.version > baseVersion) || hasExistingConflict;
     return {
-      draft: remoteDraft,
+      draft: mergedRemote,
       form: currentForm,
+      editBaseVersion: baseVersion,
+      editBaseForm: baseForm,
       preservedLocalEdits: true,
+      versionConflict,
     };
   }
+
+  const nextForm = draftToEditorForm(mergedRemote, fallbackCompanyId);
   return {
-    draft: remoteDraft,
-    form: draftToEditorForm(remoteDraft, fallbackCompanyId),
+    draft: mergedRemote,
+    form: nextForm,
+    editBaseVersion: mergedRemote.version,
+    editBaseForm: nextForm,
     preservedLocalEdits: false,
+    versionConflict: false,
   };
 }
 
@@ -273,6 +480,7 @@ export function buildCreateInitialDraftInput(currentCompanyId: string): SaveOutr
 
 export interface OutreachConflictState {
   leadId: string;
+  baseVersion: number | null;
   remoteVersion: number;
   remoteStatus: ProspectOutreachDraft['status'];
   remoteStatusLabel: string;
@@ -282,16 +490,32 @@ export interface OutreachConflictState {
 
 export function buildOutreachConflictState(
   remoteDraft: ProspectOutreachDraft,
+  baseVersion: number | null = null,
 ): OutreachConflictState {
   const statusMeta = outreachStatusMeta(remoteDraft.status, remoteDraft.gates);
   return {
     leadId: remoteDraft.leadId,
+    baseVersion,
     remoteVersion: remoteDraft.version,
     remoteStatus: remoteDraft.status,
     remoteStatusLabel: statusMeta.label,
     remoteUpdatedAt: remoteDraft.updatedAt,
     canRetryWithLocalEdits: remoteDraft.status !== 'manually_sent' && !remoteDraft.lead.dnc,
   };
+}
+
+export function isOutreachEditorFormDirty(
+  baseForm: OutreachEditorForm | null,
+  form: OutreachEditorForm,
+): boolean {
+  if (!baseForm) return false;
+  return (
+    form.senderCompanyId !== baseForm.senderCompanyId ||
+    form.recipientName !== baseForm.recipientName ||
+    form.recipientEmail.trim().toLowerCase() !== baseForm.recipientEmail.trim().toLowerCase() ||
+    form.editedSubject !== baseForm.editedSubject ||
+    form.editedBody !== baseForm.editedBody
+  );
 }
 
 export function isOutreachFormDirty(
@@ -339,6 +563,7 @@ export function canFinalizeOutreachDraft({
   gates,
   dirty,
   busy,
+  refreshing = false,
   ready = true,
   selectedLeadId,
 }: {
@@ -347,10 +572,11 @@ export function canFinalizeOutreachDraft({
   gates: readonly OutreachGate[];
   dirty: boolean;
   busy: boolean;
+  refreshing?: boolean;
   ready?: boolean;
   selectedLeadId?: string | null;
 }): boolean {
-  if (!ready || !draft || busy || dirty) return false;
+  if (!ready || !draft || busy || refreshing || dirty) return false;
   if (selectedLeadId !== undefined && draft.leadId !== selectedLeadId) return false;
   if (draft.status !== 'internal_draft') return false;
   if (draft.lead.dnc) return false;
@@ -364,6 +590,7 @@ export function canMarkOutreachSent({
   gates,
   dirty,
   busy,
+  refreshing = false,
   ready = true,
   selectedLeadId,
 }: {
@@ -372,10 +599,11 @@ export function canMarkOutreachSent({
   gates: readonly OutreachGate[];
   dirty: boolean;
   busy: boolean;
+  refreshing?: boolean;
   ready?: boolean;
   selectedLeadId?: string | null;
 }): boolean {
-  if (!ready || !draft || busy || dirty) return false;
+  if (!ready || !draft || busy || refreshing || dirty) return false;
   if (selectedLeadId !== undefined && draft.leadId !== selectedLeadId) return false;
   if (draft.status !== 'ready_for_manual_send') return false;
   if (draft.lead.dnc) return false;
@@ -387,15 +615,25 @@ export function outreachActionBlockHint({
   draft,
   gates,
   dirty,
+  hasConflict = false,
+  refreshing = false,
 }: {
   draft: ProspectOutreachDraft | null;
   gates: readonly OutreachGate[];
   dirty: boolean;
+  hasConflict?: boolean;
+  refreshing?: boolean;
 }): string | null {
   if (!draft) return null;
   if (draft.status === 'manually_sent') return '已登记手工联系，请前往「回信与跟进」查看 +3/+7 队列';
   if (draft.status === 'invalidated') {
     return draft.invalidatedReason ? `草稿已失效：${draft.invalidatedReason}` : '草稿已失效，请先修复阻断项';
+  }
+  if (hasConflict) {
+    return '远端草稿已更新，请先在上方冲突提示中选择基于最新版重试保存或载入最新版';
+  }
+  if (refreshing) {
+    return '正在刷新草稿与门禁状态，完成后恢复定稿与登记操作';
   }
   const summary = summarizeOutreachGates(gates);
   if (dirty) return '当前有未保存修改，请先「保存内部草稿」刷新门禁后再定稿';

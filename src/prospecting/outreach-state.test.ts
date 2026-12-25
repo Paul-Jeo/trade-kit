@@ -4,6 +4,7 @@ import {evaluateOutreachGates} from '../prospect-rules.ts';
 import type {LeadSummary, OutreachGate, ProspectOutreachDraft} from '../prospect-types.ts';
 import {ProspectingRequestError} from '../shared/prospecting-client.ts';
 import {
+  applyLeadDncToDraft,
   applyLiveCompanyAndContactOverlay,
   applyRemoteOutreachRefresh,
   buildCreateInitialDraftInput,
@@ -18,12 +19,20 @@ import {
   draftToEditorForm,
   extractOutreachErrorGates,
   isCurrentOutreachResponse,
+  isCurrentOutreachWriteResponse,
+  isOutreachEditorFormDirty,
   isOutreachFormDirty,
   isOutreachLeadReady,
+  mergeMonotonicLeadSummaries,
+  mergeMonotonicOutreachDraft,
+  mergeMonotonicOutreachDraftList,
   outreachGateLabel,
   outreachStatusMeta,
+  resolveOutreachDetailRetryOptions,
   resolveOutreachGateLayout,
+  resolveOutreachSaveVersion,
   resolveOutreachSelectedLeadId,
+  shouldProjectRemoteDraftUpdate,
   summarizeOutreachGates,
 } from './outreach-state.ts';
 
@@ -445,4 +454,320 @@ test('U07 initial dual-draft creation payload explicitly passes createOnly: true
     currentCompanyId: 'company-qa',
     createOnly: true,
   });
+});
+
+test('U07 4A: refresh while dirty keeps editBaseVersion, flags versionConflict, and normal save never silently sends remote version', () => {
+  const v1 = makeDraft({
+    version: 1,
+    status: 'internal_draft',
+    editedSubject: 'Local Subject v1',
+    editedBody: 'Original body v1',
+  });
+  const baseForm = draftToEditorForm(v1, 'company-qa');
+  const dirtyForm = {
+    ...baseForm,
+    editedBody: 'LOCAL_UNSAVED_DO_NOT_LOSE',
+  };
+  assert.equal(isOutreachEditorFormDirty(baseForm, dirtyForm), true);
+
+  // Refresh with unchanged remote v1 keeps edits without false conflict
+  const sameVersionRefresh = applyRemoteOutreachRefresh({
+    currentDraft: v1,
+    currentForm: dirtyForm,
+    remoteDraft: v1,
+    fallbackCompanyId: 'company-qa',
+    editBaseVersion: 1,
+    editBaseForm: baseForm,
+  });
+  assert.equal(sameVersionRefresh.preservedLocalEdits, true);
+  assert.equal(sameVersionRefresh.versionConflict, false);
+  assert.equal(sameVersionRefresh.editBaseVersion, 1);
+
+  // Remote client updates both subject and body to v2 -> refresh MUST NOT advance editBaseVersion
+  const v2 = makeDraft({
+    version: 2,
+    status: 'internal_draft',
+    editedSubject: 'REMOTE_SUBJECT',
+    editedBody: 'REMOTE_CHANGED',
+  });
+  const upgradedRefresh = applyRemoteOutreachRefresh({
+    currentDraft: v1,
+    currentForm: dirtyForm,
+    remoteDraft: v2,
+    fallbackCompanyId: 'company-qa',
+    editBaseVersion: 1,
+    editBaseForm: baseForm,
+  });
+  assert.equal(upgradedRefresh.preservedLocalEdits, true);
+  assert.equal(upgradedRefresh.versionConflict, true);
+  assert.equal(upgradedRefresh.draft?.version, 2);
+  assert.equal(upgradedRefresh.editBaseVersion, 1);
+  assert.equal(upgradedRefresh.form.editedSubject, 'Local Subject v1');
+  assert.equal(upgradedRefresh.form.editedBody, 'LOCAL_UNSAVED_DO_NOT_LOSE');
+
+  const conflict = buildOutreachConflictState(upgradedRefresh.draft!, upgradedRefresh.editBaseVersion);
+  assert.equal(conflict.baseVersion, 1);
+  assert.equal(conflict.remoteVersion, 2);
+  assert.equal(conflict.canRetryWithLocalEdits, true);
+
+  // Normal save MUST send editBaseVersion (1), while explicit conflict retry sends remote version (2)
+  assert.equal(
+    resolveOutreachSaveVersion({
+      editBaseVersion: upgradedRefresh.editBaseVersion,
+      remoteDraftVersion: upgradedRefresh.draft!.version,
+      useRemoteVersion: false,
+    }),
+    1,
+  );
+  assert.equal(
+    resolveOutreachSaveVersion({
+      editBaseVersion: upgradedRefresh.editBaseVersion,
+      remoteDraftVersion: upgradedRefresh.draft!.version,
+      useRemoteVersion: true,
+    }),
+    2,
+  );
+
+  // Clean refresh with no local edits cleanly advances editBaseVersion and form to remote v2
+  const cleanRefresh = applyRemoteOutreachRefresh({
+    currentDraft: v1,
+    currentForm: baseForm,
+    remoteDraft: v2,
+    fallbackCompanyId: 'company-qa',
+    editBaseVersion: 1,
+    editBaseForm: baseForm,
+  });
+  assert.equal(cleanRefresh.preservedLocalEdits, false);
+  assert.equal(cleanRefresh.versionConflict, false);
+  assert.equal(cleanRefresh.editBaseVersion, 2);
+  assert.equal(cleanRefresh.form.editedSubject, 'REMOTE_SUBJECT');
+  assert.equal(cleanRefresh.form.editedBody, 'REMOTE_CHANGED');
+});
+
+test('U07 4B: read sequence and write sequence are decoupled so reads never drop in-flight writes', () => {
+  // Read sequence advances (1 -> 2 -> 3) while writeSeq remains 1 on same lead
+  assert.equal(
+    isCurrentOutreachResponse({
+      leadId: 'lead-bravo',
+      activeLeadId: 'lead-bravo',
+      seq: 1,
+      latestSeq: 3,
+    }),
+    false,
+  );
+  assert.equal(
+    isCurrentOutreachWriteResponse({
+      leadId: 'lead-bravo',
+      activeLeadId: 'lead-bravo',
+      writeSeq: 1,
+      latestWriteSeq: 1,
+    }),
+    true,
+  );
+
+  // Switching lead or starting a newer write invalidates the older write
+  assert.equal(
+    isCurrentOutreachWriteResponse({
+      leadId: 'lead-bravo',
+      activeLeadId: 'lead-charlie',
+      writeSeq: 1,
+      latestWriteSeq: 1,
+    }),
+    false,
+  );
+  assert.equal(
+    isCurrentOutreachWriteResponse({
+      leadId: 'lead-bravo',
+      activeLeadId: 'lead-bravo',
+      writeSeq: 1,
+      latestWriteSeq: 2,
+    }),
+    false,
+  );
+});
+
+test('U07 4C: detail error retry preserves local unsaved form and conflict alert on same lead only', () => {
+  const v2 = makeDraft({
+    leadId: 'lead-bravo',
+    lead: makeLead({id: 'lead-bravo'}),
+    version: 2,
+    editedBody: 'REMOTE_CHANGED',
+  });
+  const conflict = buildOutreachConflictState(v2, 1);
+
+  assert.deepEqual(
+    resolveOutreachDetailRetryOptions({
+      selectedLeadId: 'lead-bravo',
+      loadedLeadId: 'lead-bravo',
+      dirty: true,
+      conflictState: conflict,
+    }),
+    {preserveForm: true, preserveAlert: true},
+  );
+
+  assert.deepEqual(
+    resolveOutreachDetailRetryOptions({
+      selectedLeadId: 'lead-bravo',
+      loadedLeadId: 'lead-bravo',
+      dirty: true,
+      conflictState: null,
+    }),
+    {preserveForm: true, preserveAlert: false},
+  );
+
+  assert.deepEqual(
+    resolveOutreachDetailRetryOptions({
+      selectedLeadId: 'lead-bravo',
+      loadedLeadId: 'lead-bravo',
+      dirty: false,
+      conflictState: null,
+    }),
+    {preserveForm: false, preserveAlert: false},
+  );
+
+  assert.deepEqual(
+    resolveOutreachDetailRetryOptions({
+      selectedLeadId: 'lead-charlie',
+      loadedLeadId: 'lead-bravo',
+      dirty: true,
+      conflictState: conflict,
+    }),
+    {preserveForm: false, preserveAlert: false},
+  );
+
+  // Retrying detail GET after 409 refresh failure retains local body, editBaseVersion, and conflict
+  const baseForm = draftToEditorForm(makeDraft({leadId: 'lead-bravo', version: 1}), 'company-qa');
+  const localForm = {...baseForm, editedBody: 'LOCAL_UNSAVED_DO_NOT_LOSE'};
+  const retried = applyRemoteOutreachRefresh({
+    currentDraft: v2,
+    currentForm: localForm,
+    remoteDraft: v2,
+    fallbackCompanyId: 'company-qa',
+    editBaseVersion: 1,
+    editBaseForm: baseForm,
+    hasExistingConflict: true,
+  });
+  assert.equal(retried.preservedLocalEdits, true);
+  assert.equal(retried.versionConflict, true);
+  assert.equal(retried.editBaseVersion, 1);
+  assert.equal(retried.form.editedBody, 'LOCAL_UNSAVED_DO_NOT_LOSE');
+});
+
+test('U07 5A: monotonic merge blocks low-version or non-DNC regressions and pauses actions while refreshing', () => {
+  const lead = makeLead({id: 'lead-split', companyName: 'Split Solar'});
+  const readyV2 = makeDraft({
+    id: 'draft-split',
+    leadId: lead.id,
+    lead,
+    status: 'ready_for_manual_send',
+    version: 2,
+    updatedAt: '2026-12-25T10:00:00Z',
+  });
+  const dncLead = makeLead({id: 'lead-split', companyName: 'Split Solar', dnc: true});
+  const invalidatedV3 = makeDraft({
+    id: 'draft-split',
+    leadId: lead.id,
+    lead: dncLead,
+    status: 'invalidated',
+    invalidatedReason: '已拒联',
+    version: 3,
+    updatedAt: '2026-12-25T10:01:00Z',
+  });
+
+  // Late v2 detail NEVER overwrites known v3 invalidated/DNC
+  const mergedLateV2 = mergeMonotonicOutreachDraft(invalidatedV3, readyV2);
+  assert.equal(mergedLateV2?.version, 3);
+  assert.equal(mergedLateV2?.status, 'invalidated');
+  assert.equal(mergedLateV2?.lead.dnc, true);
+  assert.equal(mergedLateV2?.invalidatedReason, '已拒联');
+
+  // Same-version invalidated / DNC never regresses back to ready_for_manual_send
+  const invalidatedV2 = makeDraft({
+    id: 'draft-split',
+    leadId: lead.id,
+    lead,
+    status: 'invalidated',
+    invalidatedReason: '关键证据已撤销',
+    version: 2,
+  });
+  assert.equal(mergeMonotonicOutreachDraft(invalidatedV2, readyV2)?.status, 'invalidated');
+
+  // Non-DNC evidence restoration creating v3 legitimately advances invalidated v2
+  const restoredV3 = makeDraft({
+    id: 'draft-split',
+    leadId: lead.id,
+    lead,
+    status: 'internal_draft',
+    version: 3,
+  });
+  assert.equal(mergeMonotonicOutreachDraft(invalidatedV2, restoredV3)?.version, 3);
+  assert.equal(mergeMonotonicOutreachDraft(invalidatedV2, restoredV3)?.status, 'internal_draft');
+
+  // List merge preserves known v3 against stale v2 and projects DNC from lead summary
+  const knownLeads = new Map([[dncLead.id, dncLead]]);
+  const mergedLeads = mergeMonotonicLeadSummaries(knownLeads, [lead]);
+  assert.equal(mergedLeads[0].dnc, true);
+
+  const knownDrafts = new Map([[invalidatedV3.leadId, invalidatedV3]]);
+  const mergedList = mergeMonotonicOutreachDraftList(knownDrafts, [readyV2], mergedLeads);
+  assert.equal(mergedList.length, 1);
+  assert.equal(mergedList[0].version, 3);
+  assert.equal(mergedList[0].status, 'invalidated');
+  assert.equal(mergedList[0].lead.dnc, true);
+
+  const dncProjected = applyLeadDncToDraft(readyV2, dncLead);
+  assert.equal(dncProjected.lead.dnc, true);
+  assert.equal(dncProjected.status, 'invalidated');
+  assert.equal(shouldProjectRemoteDraftUpdate(readyV2, invalidatedV3), true);
+  assert.equal(shouldProjectRemoteDraftUpdate(invalidatedV3, invalidatedV3), false);
+
+  // Refreshing pauses both finalize and mark-sent until the refresh settles
+  const internalV1 = makeDraft({status: 'internal_draft', version: 1});
+  const internalForm = draftToEditorForm(internalV1, 'company-qa');
+  assert.equal(
+    canFinalizeOutreachDraft({
+      draft: internalV1,
+      form: internalForm,
+      gates: internalV1.gates,
+      dirty: false,
+      busy: false,
+      refreshing: true,
+    }),
+    false,
+  );
+  assert.equal(
+    canFinalizeOutreachDraft({
+      draft: internalV1,
+      form: internalForm,
+      gates: internalV1.gates,
+      dirty: false,
+      busy: false,
+      refreshing: false,
+    }),
+    true,
+  );
+
+  const readyForm = draftToEditorForm(readyV2, 'company-qa');
+  assert.equal(
+    canMarkOutreachSent({
+      draft: readyV2,
+      form: readyForm,
+      gates: readyV2.gates,
+      dirty: false,
+      busy: false,
+      refreshing: true,
+    }),
+    false,
+  );
+  assert.equal(
+    canMarkOutreachSent({
+      draft: readyV2,
+      form: readyForm,
+      gates: readyV2.gates,
+      dirty: false,
+      busy: false,
+      refreshing: false,
+    }),
+    true,
+  );
 });

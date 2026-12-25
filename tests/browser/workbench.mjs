@@ -4811,3 +4811,370 @@ test('M6 multi-lead regressions: target lead routing, createOnly 409, delayed-GE
   assert.equal(alpha.dnc, false);
   assert.equal(bravo.dnc, true);
 });
+
+test('M6 R2 outreach concurrency regressions (4A editBaseVersion conflict, 4B save-refresh recovery, 4C retry retention, 5A monotonic DNC merge)', async context => {
+  const nowIso = new Date().toISOString();
+  const data = qaWorkspace();
+  const companyId = data.companies[0].id;
+  const botId = '11111111-1111-4111-8111-111111111113';
+  const homeChatId = '22222222-2222-4222-8222-222222222224';
+  const mockBot = {
+    id: botId, name: 'CRM 助手', description: '外贸助理', avatar: 'robot', presetKind: 'crm',
+    agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', effort: 'medium', thinkingEnabled: false,
+    permissionMode: 'full-access', autoSyncUnbound: true, docRevision: 1, profileVersion: 1, scopeVersion: 1,
+    paused: false, soul: '', memory: '', enabledMcpIds: [],
+    capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true},
+    createdAt: nowIso, updatedAt: nowIso,
+  };
+
+  const dirtyLeadId = '33333333-4444-4555-8666-777777777901';
+  const splitLeadId = '33333333-4444-4555-8666-777777777902';
+  const dirtyDraftId = '44444444-4444-4555-8666-777777777901';
+  const splitDraftId = '44444444-4444-4555-8666-777777777902';
+
+  const makeLead = (id, companyName, domain, email) => ({
+    id,
+    companyName,
+    domain,
+    email,
+    country: '越南',
+    sourceBatchId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaac',
+    crmCustomerId: null,
+    linkedCrmCustomerId: null,
+    linkedCrm: null,
+    convertedAt: null,
+    dossierUpdatedAt: nowIso,
+    status: 'active',
+    dnc: false,
+    dimensions: {
+      company_identity: 'verified',
+      product_fit: 'verified',
+      direct_import_signal: 'verified',
+      contact_channel: 'verified',
+    },
+    outreachEligibility: {eligible: true, reason: null},
+  });
+
+  const dirtyLead = makeLead(dirtyLeadId, 'Dirty Delta Co.', 'dirty.test', 'buy@dirty.test');
+  const splitLead = makeLead(splitLeadId, 'Split Order Corp.', 'split.test', 'buy@split.test');
+  const leads = [dirtyLead, splitLead];
+
+  function buildGatesForLead(targetLead, draftFields) {
+    const hasContact =
+      Boolean(draftFields.recipientName.trim()) &&
+      draftFields.recipientEmail.trim().toLowerCase() === targetLead.email;
+    return [
+      {code: 'dnc', status: targetLead.dnc ? 'blocked' : 'passed', reason: targetLead.dnc ? '已永久禁联，不能继续联系' : '未命中禁联名单'},
+      {code: 'historical_bounce', status: 'passed', reason: '无硬退信记录'},
+      {code: 'unsubscribed_or_refused', status: targetLead.dnc ? 'blocked' : 'passed', reason: targetLead.dnc ? '对方已退订或明确拒绝联系' : '无退订或拒联记录'},
+      {code: 'sender_company_mismatch', status: draftFields.senderCompanyId === companyId ? 'passed' : 'blocked', reason: draftFields.senderCompanyId === companyId ? '发件公司有效且一致' : '发件公司不一致'},
+      {code: 'dossier_not_eligible', status: targetLead.dnc ? 'blocked' : 'passed', reason: targetLead.dnc ? '永久禁联' : '背调四维均已核实'},
+      {code: 'over_commitment', status: 'passed', reason: '未发现越权承诺'},
+      {code: 'unresolved_placeholder', status: 'passed', reason: '主题与正文齐备'},
+      {code: 'missing_recipient_or_email', status: hasContact ? 'passed' : 'blocked', reason: hasContact ? '收件人和邮箱已核对' : '请填写收件人和已核实的联系邮箱，目前只能保存内部草稿'},
+    ];
+  }
+
+  function makeDraftRecord(id, targetLead, overrides = {}) {
+    const base = {
+      id,
+      leadId: targetLead.id,
+      modelSubject: `Purchasing enquiries for ${targetLead.companyName}`,
+      modelBody: `Hello,\n\nStandard lead time is 15 days for ${targetLead.companyName}.\n\nBest regards`,
+      senderCompanyId: companyId,
+      recipientName: 'Mr. Buyer',
+      recipientEmail: targetLead.email,
+      editedSubject: `Purchasing enquiries for ${targetLead.companyName}`,
+      editedBody: `Hello Mr. Buyer,\n\nStandard lead time is 15 days for ${targetLead.companyName}.\n\nBest regards`,
+      status: 'internal_draft',
+      invalidatedReason: null,
+      version: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      lead: {...targetLead},
+      gates: [],
+      ...overrides,
+    };
+    base.gates = buildGatesForLead(targetLead, base);
+    return base;
+  }
+
+  const draftsByLead = new Map([
+    [dirtyLeadId, makeDraftRecord(dirtyDraftId, dirtyLead, {version: 1, status: 'internal_draft'})],
+    [splitLeadId, makeDraftRecord(splitDraftId, splitLead, {version: 2, status: 'ready_for_manual_send'})],
+  ]);
+
+  const saveRequests = [];
+  let failDirtyGetOnce = false;
+  let holdSavePost = false;
+  let releaseSavePost = null;
+  let savePostHeldResolve = null;
+  let savePostHeld = new Promise(resolve => {
+    savePostHeldResolve = resolve;
+  });
+
+  let holdSplitDetailV2 = false;
+  let releaseSplitDetailV2 = null;
+  let splitDetailHeldResolve = null;
+  let splitDetailHeld = new Promise(resolve => {
+    splitDetailHeldResolve = resolve;
+  });
+  let splitDetailSettledResolve = null;
+  let splitDetailSettled = new Promise(resolve => {
+    splitDetailSettledResolve = resolve;
+  });
+
+  let holdListUntilReleased = false;
+  let releaseListGet = null;
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    if (releaseSavePost) releaseSavePost();
+    if (releaseSplitDetailV2) releaseSplitDetailV2();
+    if (releaseListGet) releaseListGet();
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', err => errors.push(err.message));
+  await page.addInitScript(id => {
+    localStorage.setItem('trade-kit-current-company', id);
+  }, companyId);
+
+  await page.route('**/*', async route => {
+    const req = route.request();
+    const {pathname} = new URL(req.url());
+    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [mockBot], chats: [{id: homeChatId, botId, title: '主聊天', isHome: true, contextScopeKey: null, codexThreadId: null, lastMessagePreview: '', lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso}], automations: []}});
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname.startsWith('/api/bots/chats/') && pathname.endsWith('/messages')) return route.fulfill({json: {messages: []}});
+    if (pathname === '/api/crm/snapshot') return route.fulfill({json: makeBrowserCrmSnapshot([])});
+    if (pathname === '/api/prospecting/workspace' && req.method() === 'GET') {
+      return route.fulfill({json: {permissions: {canResearch: true, canProspect: true}, reports: [], batches: []}});
+    }
+    if (pathname === '/api/prospecting/leads' && req.method() === 'GET') {
+      if (holdListUntilReleased) {
+        await new Promise(resolve => {
+          const prev = releaseListGet;
+          releaseListGet = () => {
+            if (prev) prev();
+            resolve();
+          };
+        });
+      }
+      return route.fulfill({json: leads.map(item => ({...item}))});
+    }
+    if (pathname === '/api/prospecting/outreach' && req.method() === 'GET') {
+      if (holdListUntilReleased) {
+        await new Promise(resolve => {
+          const prev = releaseListGet;
+          releaseListGet = () => {
+            if (prev) prev();
+            resolve();
+          };
+        });
+      }
+      return route.fulfill({json: [...draftsByLead.values()]});
+    }
+    if (pathname === `/api/prospecting/leads/${dirtyLeadId}/outreach` && req.method() === 'GET') {
+      if (failDirtyGetOnce) {
+        failDirtyGetOnce = false;
+        return route.abort('failed');
+      }
+      return route.fulfill({json: draftsByLead.get(dirtyLeadId) ?? null});
+    }
+    if (pathname === `/api/prospecting/leads/${splitLeadId}/outreach` && req.method() === 'GET') {
+      if (holdSplitDetailV2) {
+        const snapshotV2 = structuredClone(draftsByLead.get(splitLeadId));
+        holdSplitDetailV2 = false;
+        splitDetailHeldResolve();
+        await new Promise(resolve => {
+          releaseSplitDetailV2 = resolve;
+        });
+        await route.fulfill({json: snapshotV2});
+        splitDetailSettledResolve();
+        return;
+      }
+      return route.fulfill({json: draftsByLead.get(splitLeadId) ?? null});
+    }
+    if (pathname === `/api/prospecting/leads/${dirtyLeadId}/outreach/draft` && req.method() === 'POST') {
+      const body = req.postDataJSON() ?? {};
+      const current = draftsByLead.get(dirtyLeadId);
+      if (holdSavePost) {
+        holdSavePost = false;
+        savePostHeldResolve();
+        await new Promise(resolve => {
+          releaseSavePost = resolve;
+        });
+      }
+      if (current && body.version !== current.version) {
+        saveRequests.push({version: body.version, status: 409, body});
+        return route.fulfill({status: 409, json: {error: '开发信草稿已更新，请刷新后重试'}});
+      }
+      const next = makeDraftRecord(dirtyDraftId, dirtyLead, {
+        ...current,
+        senderCompanyId: body.senderCompanyId ?? current.senderCompanyId,
+        recipientName: body.recipientName ?? current.recipientName,
+        recipientEmail: (body.recipientEmail ?? current.recipientEmail).trim().toLowerCase(),
+        editedSubject: body.editedSubject ?? current.editedSubject,
+        editedBody: body.editedBody ?? current.editedBody,
+        status: 'internal_draft',
+        version: current.version + 1,
+        updatedAt: new Date().toISOString(),
+      });
+      draftsByLead.set(dirtyLeadId, next);
+      saveRequests.push({version: body.version, status: 200, body});
+      return route.fulfill({json: next});
+    }
+    errors.push(`unexpected route: ${req.method()} ${pathname}`);
+    return route.fulfill({status: 404, json: {error: 'unexpected'}});
+  });
+
+  // --- 4A: Edit body on v1 -> remote upgrades subject & body to v2 -> refresh surfaces conflict & normal save still sends v1 (409) ---
+  await page.goto(`https://vela.test/prospecting/outreach?lead=${dirtyLeadId}`);
+  await page.locator('.prospecting-outreach-bar h2', {hasText: 'Dirty Delta Co.'}).waitFor();
+  await page.locator('.prospecting-outreach-bar').getByText(/版本 v1/).waitFor();
+
+  await page.getByLabel('邮件正文').fill('LOCAL_UNSAVED_DO_NOT_LOSE');
+
+  // Another client updates subject + body to v2
+  draftsByLead.set(
+    dirtyLeadId,
+    makeDraftRecord(dirtyDraftId, dirtyLead, {
+      version: 2,
+      editedSubject: 'REMOTE_SUBJECT',
+      editedBody: 'REMOTE_CHANGED',
+    }),
+  );
+
+  // Click queue Refresh -> conflict alert appears immediately, local edits preserved
+  await page.locator('.prospecting-outreach-queue button:has-text("刷新"):enabled').click();
+  const conflictBanner = page.locator('[data-outreach-conflict="true"][role="alert"]');
+  await conflictBanner.waitFor();
+  await conflictBanner.getByText(/v2/).waitFor();
+  assert.equal(await page.getByLabel('邮件正文').inputValue(), 'LOCAL_UNSAVED_DO_NOT_LOSE');
+
+  // Clicking normal 「保存内部草稿」 MUST send editBaseVersion=1 (409), NOT silently send version=2
+  const normalSaveResp = page.waitForResponse(
+    res =>
+      res.url().includes(`/api/prospecting/leads/${dirtyLeadId}/outreach/draft`) &&
+      res.request().method() === 'POST',
+  );
+  await page.locator('button:has-text("保存内部草稿"):enabled').click();
+  await normalSaveResp;
+  await page.locator('.prospecting-outreach-foot button:has-text("保存内部草稿"):enabled').waitFor();
+  await conflictBanner.waitFor();
+  assert.equal(saveRequests.length, 1);
+  assert.equal(saveRequests[0].version, 1);
+  assert.equal(saveRequests[0].status, 409);
+  assert.equal(draftsByLead.get(dirtyLeadId).version, 2);
+  assert.equal(draftsByLead.get(dirtyLeadId).editedSubject, 'REMOTE_SUBJECT');
+  assert.equal(await page.getByLabel('邮件正文').inputValue(), 'LOCAL_UNSAVED_DO_NOT_LOSE');
+
+  // --- 4C: Under 409 conflict, Refresh fails on detail GET -> click main error bar 「重试」 -> local body & conflict alert preserved ---
+  failDirtyGetOnce = true;
+  await page.locator('.prospecting-outreach-queue button:has-text("刷新"):enabled').click();
+  const detailErrBanner = page.locator(
+    '.prospecting-outreach-main > .prospecting-banner.is-danger[role="alert"]:not([data-outreach-conflict="true"])',
+  );
+  await detailErrBanner.waitFor();
+  await detailErrBanner.getByRole('button', {name: '重试'}).click();
+  await detailErrBanner.waitFor({state: 'detached'});
+
+  await conflictBanner.waitFor();
+  assert.equal(await page.getByLabel('邮件正文').inputValue(), 'LOCAL_UNSAVED_DO_NOT_LOSE');
+
+  // --- 4B: Explicit retry save with held POST disables Refresh during write and recovers cleanly afterwards ---
+  holdSavePost = true;
+  await conflictBanner.locator('button:has-text("保留我的本地编辑，基于最新版重试保存"):enabled').click();
+  await savePostHeld;
+
+  assert.equal(
+    await page.locator('.prospecting-outreach-queue button:has-text("刷新")').isDisabled(),
+    true,
+    'Refresh button must be disabled while save POST is in flight',
+  );
+  assert.equal(
+    await page.locator('.prospecting-outreach-foot button:has-text("正在保存…")').isDisabled(),
+    true,
+  );
+
+  releaseSavePost();
+  releaseSavePost = null;
+  await conflictBanner.waitFor({state: 'detached'});
+  await page.locator('.prospecting-outreach-bar').getByText(/版本 v3/).waitFor();
+  await page.locator('.prospecting-outreach-foot button:has-text("保存内部草稿"):enabled').waitFor();
+  await page.locator('.prospecting-outreach-queue button:has-text("刷新"):enabled').waitFor();
+  assert.equal(saveRequests.at(-1)?.version, 2);
+  assert.equal(saveRequests.at(-1)?.status, 200);
+
+  // Follow-up edit + save works without sticking in 正在保存…
+  await page.getByLabel('邮件正文').fill('SAVE NEXT');
+  await page.locator('.prospecting-outreach-foot button:has-text("保存内部草稿"):enabled').click();
+  await page.locator('.prospecting-outreach-bar').getByText(/版本 v4/).waitFor();
+  await page.locator('.prospecting-outreach-foot button:has-text("保存内部草稿"):enabled').waitFor();
+  assert.equal(await page.getByLabel('邮件正文').inputValue(), 'SAVE NEXT');
+
+  // --- 5A: Out-of-order refresh where list gets refused invalidated v3 BEFORE delayed ready_for_manual_send v2 detail arrives ---
+  await page.locator('.prospecting-outreach-queue button', {hasText: 'Split Order Corp.'}).click();
+  await page.locator('.prospecting-outreach-bar h2', {hasText: 'Split Order Corp.'}).waitFor();
+  await page.locator('.prospecting-outreach-bar').getByText('已定稿 · 待手工发送').waitFor();
+  await page.locator('button:has-text("登记为已手工联系"):enabled').waitFor();
+
+  // Trigger refresh: detail GET captures v2 and pauses; list GET waits until refused v3 is committed
+  holdSplitDetailV2 = true;
+  holdListUntilReleased = true;
+  await page.locator('.prospecting-outreach-queue button:has-text("刷新"):enabled').click();
+  await splitDetailHeld;
+
+  // While refreshing, mark-sent MUST already be disabled
+  assert.equal(
+    await page.getByRole('button', {name: '登记为已手工联系'}).isDisabled(),
+    true,
+    'Mark-sent must be disabled while refresh is in progress',
+  );
+
+  // Another client records refused -> DB becomes invalidated v3 + dnc=true
+  splitLead.dnc = true;
+  draftsByLead.set(
+    splitLeadId,
+    makeDraftRecord(splitDraftId, splitLead, {
+      version: 3,
+      status: 'invalidated',
+      invalidatedReason: '已拒联',
+    }),
+  );
+
+  // Release list GET first -> v3 invalidated/DNC immediately projects to sidebar AND main panel
+  holdListUntilReleased = false;
+  if (releaseListGet) {
+    releaseListGet();
+    releaseListGet = null;
+  }
+  await page.locator('.prospecting-outreach-bar').getByText('草稿已失效').waitFor();
+  await page.locator('.prospecting-outreach-bar').getByText('永久禁联').waitFor();
+  await page.locator('.prospecting-outreach-bar').getByText(/版本 v3/).waitFor();
+  assert.equal(await page.locator('.prospecting-outreach-bar').getByText('已定稿 · 待手工发送').count(), 0);
+  assert.equal(await page.getByRole('button', {name: '登记为已手工联系'}).isDisabled(), true);
+
+  // Now release the stale v2 detail GET and let it settle
+  releaseSplitDetailV2();
+  releaseSplitDetailV2 = null;
+  await splitDetailSettled;
+  await page.locator('.prospecting-outreach-queue button:has-text("刷新"):enabled').waitFor();
+
+  // Both sidebar row AND main panel MUST remain invalidated v3 + DNC, and mark-sent MUST remain disabled
+  const splitRow = page.locator('.prospecting-outreach-queue button', {hasText: 'Split Order Corp.'});
+  await splitRow.getByText('禁联').waitFor();
+  await splitRow.getByText('v3').waitFor();
+  await page.locator('.prospecting-outreach-bar').getByText('草稿已失效').waitFor();
+  await page.locator('.prospecting-outreach-bar').getByText(/版本 v3/).waitFor();
+  assert.equal(await page.locator('.prospecting-outreach-bar').getByText('已定稿 · 待手工发送').count(), 0);
+  assert.equal(await page.getByRole('button', {name: '登记为已手工联系'}).isDisabled(), true);
+});
