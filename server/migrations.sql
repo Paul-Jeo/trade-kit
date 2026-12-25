@@ -934,3 +934,38 @@ CREATE TABLE IF NOT EXISTS bot_permission_audit (
  workspace_id text NOT NULL, member_id uuid NOT NULL, operation text NOT NULL,
  plan_id uuid, step_index integer, reason text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- M5: existing acquisition hits are leads to check, never verified claims.
+ALTER TABLE prospect_leads
+ ADD COLUMN IF NOT EXISTS dimensions_json jsonb NOT NULL DEFAULT
+  '{"company_identity":"pending","product_fit":"not_found","direct_import_signal":"not_found","contact_channel":"not_found"}',
+ ADD COLUMN IF NOT EXISTS linked_crm_customer_id text,
+ ADD COLUMN IF NOT EXISTS converted_at timestamptz,
+ ADD COLUMN IF NOT EXISTS outreach_eligible boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS outreach_ineligible_reason text,
+ ADD COLUMN IF NOT EXISTS dossier_updated_at timestamptz;
+CREATE INDEX IF NOT EXISTS prospect_queue ON prospect_leads(workspace_id,member_id,created_at DESC) WHERE status='active';
+
+ALTER TABLE prospect_evidences
+ ALTER COLUMN hit_id DROP NOT NULL,
+ ADD COLUMN IF NOT EXISTS dimension_key text NOT NULL DEFAULT 'company_identity'
+   CHECK(dimension_key IN ('company_identity','product_fit','direct_import_signal','contact_channel')),
+ ADD COLUMN IF NOT EXISTS source_kind text CHECK(source_kind IN
+   ('public_web','maps','macro_trade_stats','company_registry','trade_record','optional_api')),
+ ADD COLUMN IF NOT EXISTS verdict text NOT NULL DEFAULT 'pending' CHECK(verdict IN ('supports','contradicts','pending')),
+ ADD COLUMN IF NOT EXISTS revoked_at timestamptz,
+ ADD COLUMN IF NOT EXISTS revoked_reason text,
+ ADD COLUMN IF NOT EXISTS restored_at timestamptz,
+ ADD COLUMN IF NOT EXISTS history jsonb NOT NULL DEFAULT '[]';
+UPDATE prospect_evidences SET source_kind=CASE WHEN source_type='controlled_maps' THEN 'maps' ELSE source_type END
+ WHERE source_kind IS NULL;
+
+CREATE TABLE IF NOT EXISTS prospect_crm_conversions (
+ workspace_id text NOT NULL, member_id uuid NOT NULL, lead_id uuid NOT NULL, crm_customer_id text NOT NULL,
+ op_id text NOT NULL, mode text NOT NULL CHECK(mode IN ('create_new','link_existing')),
+ decisions_json jsonb NOT NULL, applied_fields_json jsonb NOT NULL, request_hash text NOT NULL,
+ workspace_revision bigint NOT NULL, dnc boolean NOT NULL, created_at timestamptz NOT NULL,
+ PRIMARY KEY(workspace_id,member_id,op_id), UNIQUE(workspace_id,member_id,lead_id),
+ FOREIGN KEY(workspace_id,member_id,lead_id) REFERENCES prospect_leads(workspace_id,member_id,id),
+ FOREIGN KEY(workspace_id,crm_customer_id) REFERENCES crm_profiles(workspace_id,customer_id)
+);

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { changeExclusion, classify, cleanPublicText, identityKeys, mapsSearch, officialMapsUrl,
+import { changeExclusion, classify, cleanPublicText, crmFieldDiff, identityKeys, mapsSearch, officialMapsUrl,
+  recomputeLeadDossier, resolveCrmDiff,
   publicAddress, publicWebUrl, reconcile, researchInput, switchHs } from './prospect-rules.ts';
-import { PROSPECT_BUCKETS, type MarketResearchReport, type ProspectHit } from './prospect-types.ts';
+import { DOSSIER_DIMENSIONS, PROSPECT_BUCKETS, type MarketResearchReport, type ProspectEvidence, type ProspectHit } from './prospect-types.ts';
 import { prospectingClient } from './shared/prospecting-client.ts';
 import { setClientModeFlag } from './shared/presentation-state.ts';
 
@@ -105,6 +106,70 @@ test('untrusted text cannot carry common injected instructions', () => {
 
 test('presentation mode blocks the shared client before fetch', async () => {
   setClientModeFlag(true);
-  try { await assert.rejects(prospectingClient.workspace(),/当前模式/); }
+  try {
+    await assert.rejects(prospectingClient.workspace(),/当前模式/);
+    await assert.rejects(prospectingClient.listLeads(),/当前模式/);
+  }
   finally { setClientModeFlag(false); }
+});
+
+const proofs = DOSSIER_DIMENSIONS.map((dimensionKey): ProspectEvidence => ({
+  id:dimensionKey,leadId:'a',dimensionKey,sourceType:'public_web',sourceKind:'public_web',status:'active',
+  url:'https://buyer.test',excerpt:'buyer@buyer.test',lineRef:'L1',verdict:'supports',
+  createdAt:'now',revokedAt:null,revokedReason:null,restoredAt:null,history:[],
+}));
+
+test('each of four dimensions independently admits all four states, with reversible eligibility', () => {
+  const ready = recomputeLeadDossier(proofs);
+  assert.deepEqual(ready.outreachEligibility,{eligible:true,reason:null});
+  assert.match(recomputeLeadDossier(proofs,true).outreachEligibility.reason ?? '',/禁联/);
+  for (const proof of proofs) {
+    const rest = proofs.filter(p => p !== proof);
+    const revoked: ProspectEvidence = {...proof,status:'revoked',revokedAt:'then'};
+    const opposed: ProspectEvidence = {...proof,id:'opposed',verdict:'contradicts'};
+    for (const [expected,records] of [
+      ['not_found',rest],['pending',[...rest,revoked]],['conflict',[...proofs,opposed]],
+      ['verified',[...rest,{...revoked,status:'active',restoredAt:'now'}]],
+      ['verified',[...proofs,{...opposed,status:'revoked'}]],
+    ] as const) {
+      const result = recomputeLeadDossier(records);
+      assert.deepEqual(result.dimensions,{...ready.dimensions,[proof.dimensionKey]:expected});
+      assert.equal(result.outreachEligibility.eligible,expected === 'verified');
+      assert.equal(!!result.outreachEligibility.reason,expected !== 'verified');
+    }
+  }
+});
+
+test('no direct import inference from maps or statistics, contacts require consistent traceable sources', () => {
+  const [, ,trade,contact] = proofs;
+  for (const sourceKind of ['maps','macro_trade_stats'] as const) {
+    const weak = {...trade,sourceKind,url:sourceKind === 'maps' ? mapsSearch('A') : trade.url};
+    assert.equal(recomputeLeadDossier([weak]).dimensions.direct_import_signal,'pending');
+    assert.equal(recomputeLeadDossier([weak,trade]).dimensions.direct_import_signal,'verified');
+  }
+  for (const invalid of [{excerpt:' '},{url:''},{url:'file:///tmp'},{url:'http://127.1'},{excerpt:'<i></i>'}])
+    assert.equal(recomputeLeadDossier([{...contact,...invalid}]).dimensions.contact_channel,'pending');
+  const other = {...contact,id:'other',excerpt:'sales@buyer.test'};
+  assert.equal(recomputeLeadDossier([...proofs,other]).dimensions.contact_channel,'conflict');
+  assert.equal(recomputeLeadDossier([...proofs,{...other,status:'revoked'}]).outreachEligibility.eligible,true);
+});
+
+test('CRM diff only applies explicit conflict choices and never clears existing values', () => {
+  const lead = {companyName:'Buyer',email:'new@buyer.test',country:'越南'};
+  const fresh = crmFieldDiff(lead);
+  assert.equal(fresh.mode,'create_new');
+  assert.ok(fresh.fields.every(f => f.action === 'create_new'));
+  const target = {id:'1',name:'Buyer',email:'manual@buyer.test',note:''};
+  const existing = crmFieldDiff(lead,target);
+  assert.equal(existing.mode,'link_existing');
+  assert.deepEqual(existing.fields.map(f => f.action),['link_existing','conflict_choice','fill_empty']);
+  assert.equal(existing.fields[1].protectedByManual,true);
+  assert.throws(() => resolveCrmDiff(existing.fields,{}),/确认/);
+  assert.deepEqual(resolveCrmDiff(existing.fields,{email:'keep_crm'}),{note:'国家/地区 越南'});
+  assert.deepEqual(resolveCrmDiff(existing.fields,{email:'use_prospect'}),{note:'国家/地区 越南',email:lead.email});
+  const multi = crmFieldDiff(lead,{...target,name:'Other',note:'manual'});
+  assert.throws(() => resolveCrmDiff(multi.fields,{email:'keep_crm',note:'use_prospect'}),/确认/);
+  const empty = crmFieldDiff({companyName:'Buyer'},target);
+  assert.equal(empty.fields[1].action,'unchanged');
+  assert.deepEqual(resolveCrmDiff(empty.fields,{email:'use_prospect'}),{});
 });

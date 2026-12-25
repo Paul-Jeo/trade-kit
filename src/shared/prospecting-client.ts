@@ -1,4 +1,5 @@
-import type { MapsEntry, MapsReviewInput, MarketResearchReport, ProspectBatch, ProspectQuery,
+import type { ConvertCrmInput, CrmDiffInput, DossierRunInput, EvidenceInput, LeadDossier, LeadSummary,
+  MapsEntry, MapsReviewInput, MarketResearchReport, ProspectBatch, ProspectConversion, ProspectCrmDiff, ProspectQuery,
   ProspectWorkspace, ResearchInput, RestoreAction } from '../prospect-types.ts';
 import { isClientModeActive } from './presentation-state.ts';
 
@@ -51,8 +52,22 @@ async function request<T>(path: string, body?: object, signal?: AbortSignal, met
 
 const batchPath = (id: string) => 'batches/' + encodeURIComponent(id);
 const hitPath = (id: string, hitId: string) => batchPath(id) + '/hits/' + encodeURIComponent(hitId);
+const leadPath = (id: string) => 'leads/' + encodeURIComponent(id);
+const evidencePath = (id: string, evidenceId: string) => leadPath(id) + '/evidences/' + encodeURIComponent(evidenceId);
 
 export const prospectingClient = {
+  listLeads: (signal?: AbortSignal) => request<LeadSummary[]>('leads',undefined,signal),
+  getDossier: (id: string, signal?: AbortSignal) => request<LeadDossier>(leadPath(id) + '/dossier',undefined,signal),
+  runDossier: (id: string, input: DossierRunInput = {}, signal?: AbortSignal) =>
+    request<LeadDossier>(leadPath(id) + '/dossier/run',input,signal),
+  addEvidence: (id: string, input: EvidenceInput) => request<LeadDossier>(leadPath(id) + '/evidences',input),
+  revokeEvidence: (id: string, evidenceId: string, reason?: string) =>
+    request<LeadDossier>(evidencePath(id,evidenceId) + '/revoke',{reason}),
+  restoreEvidence: (id: string, evidenceId: string) =>
+    request<LeadDossier>(evidencePath(id,evidenceId) + '/restore',{}),
+  previewCrmDiff: (id: string, input: CrmDiffInput = {}, signal?: AbortSignal) =>
+    request<ProspectCrmDiff>(leadPath(id) + '/crm-diff',input,signal),
+  convertToCrm: (id: string, input: ConvertCrmInput) => request<ProspectConversion>(leadPath(id) + '/convert-crm',input),
   workspace: (signal?: AbortSignal) => request<ProspectWorkspace>('workspace',undefined,signal),
   createReport: (input: ResearchInput, signal?: AbortSignal) => request<MarketResearchReport>('reports',input,signal),
   selectHs: (id: string, code: string, hsVersion: number) =>
