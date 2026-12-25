@@ -1,69 +1,135 @@
-import {useMemo} from 'react';
-import {useSearchParams} from 'react-router-dom';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {useLocation, useNavigate} from 'react-router-dom';
+import type {MarketResearchReport, ProspectBatch, ProspectBatchSummary} from '../prospect-types';
+import {useSession} from '../shared/Accounts';
+import {usePresentationMode} from '../shared/presentation-mode';
+import {prospectingClient} from '../shared/prospecting-client';
 import {useRegisterBotContext} from '../shared/shell-chrome';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {Empty} from '../shared/ui';
+import {readableError} from '../shared/ui-errors';
+import {LeadsSection} from './LeadsSection';
+import {ResearchSection} from './ResearchSection';
+import {
+  PROSPECTING_TABS,
+  prospectingTabPath,
+  resolveProspectingRouteTab,
+  resolveProspectingTab,
+  type ProspectingTabId,
+} from './prospecting-state';
 
-export const PROSPECTING_TABS = [
-  {
-    id: 'research',
-    label: '市场研究',
-    emptyTitle: '还没有市场研究任务',
-    emptyDesc: '这里将用于整理目标国家需求、渠道结构与产品切入点，沉淀可复用的开发方向。',
-  },
-  {
-    id: 'leads',
-    label: '找潜客',
-    emptyTitle: '还没有潜客清单',
-    emptyDesc: '这里将按国家与品类筛选潜在采购商，并把候选名单分桶核对后再推进背调。',
-  },
-  {
-    id: 'dossier',
-    label: '线索背调',
-    emptyTitle: '还没有待背调的企业线索',
-    emptyDesc: '这里将逐项核验企业身份、产品匹配度、直接进口记录与可联系渠道，所有结论均保留可查证据。',
-  },
-  {
-    id: 'outreach',
-    label: '首封开发信',
-    emptyTitle: '还没有首封开发信草稿',
-    emptyDesc: '这里仅保存内部草稿与人工发信前检查，供你复制或用本地邮箱手工发送，不会自动外发邮件。',
-  },
-  {
-    id: 'followups',
-    label: '回信与跟进',
-    emptyTitle: '还没有待跟进的回信记录',
-    emptyDesc: '手工发出开发信并登记状态后，这里将持续提醒跟进节点与客户回信进展。',
-  },
-] as const;
+export {PROSPECTING_TABS, resolveProspectingTab, type ProspectingTabId};
 
-export type ProspectingTabId = (typeof PROSPECTING_TABS)[number]['id'];
-
-export function resolveProspectingTab(raw: string | null | undefined): ProspectingTabId {
-  const clean = (raw ?? '').trim().toLowerCase();
-  return PROSPECTING_TABS.find(t => t.id === clean)?.id ?? 'research';
+function toBatchSummary(batch: ProspectBatch): ProspectBatchSummary {
+  const {hits: _hits, ...summary} = batch;
+  return summary;
 }
 
 export function ProspectingPage() {
-  const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab = resolveProspectingTab(searchParams.get('tab'));
+  const location = useLocation();
+  const navigate = useNavigate();
+  const {openAccess} = useSession();
+  const {clientMode} = usePresentationMode();
+  const blocked = openAccess || clientMode;
+
+  const activeTab = resolveProspectingRouteTab(location.pathname, location.search);
   const currentMeta = useMemo(
     () => PROSPECTING_TABS.find(t => t.id === activeTab) ?? PROSPECTING_TABS[0],
     [activeTab],
   );
 
-  useRegisterBotContext({
-    scopeKey: `prospecting:${activeTab}`,
-    label: `主动获客 · ${currentMeta.label}`,
-    kindLabel: '主动获客',
-    summary: `当前位于主动获客「${currentMeta.label}」分栏。`,
-  });
+  const [reports, setReports] = useState<MarketResearchReport[]>([]);
+  const [batches, setBatches] = useState<ProspectBatchSummary[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [leadPrefillQuery, setLeadPrefillQuery] = useState('');
+  const [reloadTick, setReloadTick] = useState(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (blocked) {
+      setReports([]);
+      setBatches([]);
+      setError('');
+      setLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    setError('');
+    void prospectingClient
+      .workspace(controller.signal)
+      .then(data => {
+        if (!mountedRef.current || controller.signal.aborted) return;
+        setReports(data.reports);
+        setBatches(data.batches);
+      })
+      .catch(err => {
+        if (!mountedRef.current || controller.signal.aborted) return;
+        setError(readableError(err instanceof Error ? err.message : '', '读取主动获客数据失败，请重试'));
+      })
+      .finally(() => {
+        if (mountedRef.current && !controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [blocked, reloadTick]);
+
+  useRegisterBotContext(
+    blocked
+      ? null
+      : {
+          scopeKey: `prospecting:${activeTab}`,
+          label: `主动获客 · ${currentMeta.label}`,
+          kindLabel: '主动获客',
+          summary: `当前位于主动获客「${currentMeta.label}」分栏，已有 ${reports.length} 份研究、${batches.length} 个找客批次。`,
+        },
+  );
+
+  const handleReload = useCallback(() => {
+    setReloadTick(prev => prev + 1);
+  }, []);
+
+  const handleReportCreated = useCallback((report: MarketResearchReport) => {
+    setReports(prev => [report, ...prev.filter(item => item.id !== report.id)]);
+  }, []);
+
+  const handleReportUpdated = useCallback((report: MarketResearchReport) => {
+    setReports(prev => prev.map(item => (item.id === report.id ? report : item)));
+  }, []);
+
+  const handleBatchSummaryUpsert = useCallback((batch: ProspectBatch) => {
+    const summary = toBatchSummary(batch);
+    setBatches(prev => {
+      const exists = prev.some(item => item.id === summary.id);
+      return exists
+        ? prev.map(item => (item.id === summary.id ? summary : item))
+        : [summary, ...prev];
+    });
+  }, []);
+
+  const handleJumpToLeads = useCallback(
+    (prefillQuery: string) => {
+      setLeadPrefillQuery(prefillQuery);
+      navigate(prospectingTabPath('leads'));
+    },
+    [navigate],
+  );
+
+  const handleClearPrefill = useCallback(() => {
+    setLeadPrefillQuery('');
+  }, []);
+
+  if (blocked) return null;
 
   function selectTab(next: ProspectingTabId) {
-    const params = new URLSearchParams(searchParams);
-    if (next === 'research') params.delete('tab');
-    else params.set('tab', next);
-    setSearchParams(params, {replace: true});
+    navigate(prospectingTabPath(next), {replace: true});
   }
 
   return (
@@ -95,10 +161,36 @@ export function ProspectingPage() {
         })}
       </div>
 
-      <section className="prospecting-panel" role="tabpanel" aria-label={currentMeta.label}>
-        <Empty title={currentMeta.emptyTitle}>
-          <p>{currentMeta.emptyDesc}</p>
-        </Empty>
+      <section
+        className={`prospecting-panel${activeTab === 'research' || activeTab === 'leads' ? ' is-workspace' : ''}`}
+        role="tabpanel"
+        aria-label={currentMeta.label}
+      >
+        {activeTab === 'research' ? (
+          <ResearchSection
+            reports={reports}
+            loading={loading}
+            error={error}
+            onReload={handleReload}
+            onReportCreated={handleReportCreated}
+            onReportUpdated={handleReportUpdated}
+            onJumpToLeads={handleJumpToLeads}
+          />
+        ) : activeTab === 'leads' ? (
+          <LeadsSection
+            batches={batches}
+            loadingWorkspace={loading}
+            workspaceError={error}
+            initialQuery={leadPrefillQuery}
+            onClearInitialQuery={handleClearPrefill}
+            onReloadWorkspace={handleReload}
+            onBatchSummaryUpsert={handleBatchSummaryUpsert}
+          />
+        ) : (
+          <Empty title={currentMeta.emptyTitle}>
+            <p>{currentMeta.emptyDesc}</p>
+          </Empty>
+        )}
       </section>
     </div>
   );

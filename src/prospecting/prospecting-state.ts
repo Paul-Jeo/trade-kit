@@ -1,0 +1,358 @@
+import {
+  changeExclusion,
+  identityKeys,
+  officialMapsUrl,
+  publicWebUrl,
+  reconcile,
+  researchInput,
+} from '../prospect-rules.ts';
+import type {
+  MapsEntry,
+  MapsReviewInput,
+  ProspectBucket,
+  ProspectCounts,
+  ProspectHit,
+  ProspectSource,
+  ResearchInput,
+  RestoreAction,
+} from '../prospect-types.ts';
+
+export const PROSPECTING_TABS = [
+  {
+    id: 'research',
+    label: '市场研究',
+    emptyTitle: '还没有市场研究报告',
+    emptyDesc: '只需填写产品名称即可启动研究，系统会列出候选 HS 编码与核验方向，供你切换口径与留存版本。',
+  },
+  {
+    id: 'leads',
+    label: '找潜客',
+    emptyTitle: '还没有找客批次',
+    emptyDesc: '支持无 Key 公开网页检索、专用 API 与受控 Google Maps 人工核对，并按 7 个互斥分桶对账。',
+  },
+  {
+    id: 'dossier',
+    label: '线索背调',
+    emptyTitle: '线索背调即将上线',
+    emptyDesc: '后续版本将在这里逐项核验企业身份、产品匹配度、直接进口证据与可联系渠道，所有结论均保留可查来源。',
+  },
+  {
+    id: 'outreach',
+    label: '首封开发信',
+    emptyTitle: '首封开发信即将上线',
+    emptyDesc: '后续版本将仅保存内部草稿与人工发信前检查，供你复制或用本地邮箱手工发送，不会自动外发邮件。',
+  },
+  {
+    id: 'followups',
+    label: '回信与跟进',
+    emptyTitle: '回信与跟进即将上线',
+    emptyDesc: '手工发出开发信并登记状态后，后续版本将在这里持续提醒跟进节点与客户回信进展。',
+  },
+] as const;
+
+export type ProspectingTabId = (typeof PROSPECTING_TABS)[number]['id'];
+
+export function resolveProspectingTab(raw: string | null | undefined): ProspectingTabId {
+  const clean = (raw ?? '').trim().toLowerCase();
+  return PROSPECTING_TABS.find(t => t.id === clean)?.id ?? 'research';
+}
+
+export function resolveProspectingRouteTab(pathname: string, search = ''): ProspectingTabId {
+  const clean = pathname.split(/[?#]/)[0].replace(/\/+$/, '').toLowerCase();
+  if (clean.startsWith('/prospecting/')) {
+    const segment = clean.slice('/prospecting/'.length).split('/')[0];
+    if (segment) return resolveProspectingTab(segment);
+  }
+  return resolveProspectingTab(new URLSearchParams(search).get('tab'));
+}
+
+export function prospectingTabPath(tab: ProspectingTabId): string {
+  return `/prospecting/${tab}`;
+}
+
+export interface ResearchDraft {
+  productName: string;
+  region: string;
+  customerProfile: string;
+  keywordsText: string;
+}
+
+export function parseKeywordsText(raw: string): string[] {
+  const parts = raw
+    .split(/[\n,，;；]+/)
+    .map(item => item.trim())
+    .filter(Boolean);
+  return [...new Set(parts)];
+}
+
+export function validateResearchDraft(
+  draft: ResearchDraft,
+): {ok: true; input: ResearchInput} | {ok: false; error: string} {
+  try {
+    const input = researchInput({
+      productName: draft.productName,
+      region: draft.region,
+      customerProfile: draft.customerProfile,
+      keywords: parseKeywordsText(draft.keywordsText),
+    });
+    return {ok: true, input};
+  } catch (err) {
+    return {ok: false, error: err instanceof Error ? err.message : '请检查输入内容'};
+  }
+}
+
+export const SOURCE_MODE_OPTIONS: readonly {
+  id: ProspectSource;
+  label: string;
+  shortLabel: string;
+  submitLabel: string;
+}[] = [
+  {id: 'public_web', label: '公开网页（无 Key）', shortLabel: '公开网页', submitLabel: '开始公开检索'},
+  {id: 'optional_api', label: '专用 API', shortLabel: '专用 API', submitLabel: '开始检索'},
+  {id: 'controlled_maps', label: '受控 Maps 人工核对', shortLabel: '受控 Maps', submitLabel: '新建 Maps 核对批次'},
+];
+
+export function sourceModeLabel(mode: ProspectSource): string {
+  return SOURCE_MODE_OPTIONS.find(item => item.id === mode)?.shortLabel ?? mode;
+}
+
+export function parsePublicUrlsText(
+  raw: string,
+): {ok: true; urls: string[]} | {ok: false; error: string} {
+  const lines = raw
+    .split(/[\r\n]+/)
+    .map(line => line.trim())
+    .filter(Boolean);
+  if (lines.length > 12) {
+    return {ok: false, error: '公开网页链接最多填写 12 条'};
+  }
+  const normalized: string[] = [];
+  for (const line of lines) {
+    try {
+      const parsed = publicWebUrl(line);
+      normalized.push(parsed.href);
+    } catch (err) {
+      return {ok: false, error: err instanceof Error ? err.message : '仅支持公开网页链接'};
+    }
+  }
+  return {ok: true, urls: [...new Set(normalized)]};
+}
+
+export type BucketTone = 'ok' | 'info' | 'warn' | 'danger' | 'muted';
+
+export interface BucketMeta {
+  id: ProspectBucket;
+  label: string;
+  shortLabel: string;
+  tone: BucketTone;
+  secondary: boolean;
+}
+
+export const PROSPECT_BUCKET_META: readonly BucketMeta[] = [
+  {id: 'new_company', label: '新增企业', shortLabel: '新增', tone: 'ok', secondary: false},
+  {id: 'known_new_evidence', label: '已知企业新证据', shortLabel: '新证据', tone: 'info', secondary: false},
+  {id: 'pending_review', label: '待核', shortLabel: '待核', tone: 'warn', secondary: false},
+  {id: 'excluded', label: '排除', shortLabel: '排除', tone: 'danger', secondary: false},
+  {id: 'unchanged', label: '无变化', shortLabel: '无变化', tone: 'muted', secondary: true},
+  {id: 'duplicate', label: '重复', shortLabel: '重复', tone: 'muted', secondary: true},
+  {id: 'error', label: '错误', shortLabel: '错误', tone: 'danger', secondary: true},
+];
+
+export const EQUATION_BUCKET_ORDER: readonly ProspectBucket[] = [
+  'new_company',
+  'known_new_evidence',
+  'unchanged',
+  'duplicate',
+  'excluded',
+  'pending_review',
+  'error',
+];
+
+export type ProspectBucketFilter = 'all' | ProspectBucket;
+
+export interface BucketPillItem {
+  id: ProspectBucketFilter;
+  label: string;
+  count: number;
+  isTotal: boolean;
+  tone?: BucketTone;
+}
+
+export function bucketMetaById(bucket: ProspectBucket): BucketMeta {
+  return PROSPECT_BUCKET_META.find(item => item.id === bucket) ?? PROSPECT_BUCKET_META[0];
+}
+
+export function getVisibleBucketPills(
+  counts: ProspectCounts,
+  rawHitCount: number,
+  expanded: boolean,
+): BucketPillItem[] {
+  const pills: BucketPillItem[] = [
+    {id: 'all', label: '原始命中', count: rawHitCount, isTotal: true},
+  ];
+  for (const meta of PROSPECT_BUCKET_META) {
+    if (!expanded && meta.secondary) continue;
+    pills.push({
+      id: meta.id,
+      label: meta.label,
+      count: counts[meta.id] ?? 0,
+      isTotal: false,
+      tone: meta.tone,
+    });
+  }
+  return pills;
+}
+
+export function computeBucketReconciliation(counts: ProspectCounts, rawHitCount: number): {
+  sum: number;
+  balanced: boolean;
+  terms: {id: ProspectBucket; label: string; count: number}[];
+} {
+  const terms = EQUATION_BUCKET_ORDER.map(id => ({
+    id,
+    label: bucketMetaById(id).label,
+    count: counts[id] ?? 0,
+  }));
+  const sum = terms.reduce((acc, item) => acc + item.count, 0);
+  return {sum, balanced: sum === rawHitCount, terms};
+}
+
+export function filterHitsByBucket(
+  hits: readonly ProspectHit[],
+  filter: ProspectBucketFilter,
+): ProspectHit[] {
+  if (filter === 'all') return [...hits];
+  return hits.filter(hit => hit.bucket === filter);
+}
+
+export function collapseSecondaryBucketFilter(
+  activeFilter: ProspectBucketFilter,
+): ProspectBucketFilter {
+  if (activeFilter === 'all') return 'all';
+  return bucketMetaById(activeFilter).secondary ? 'all' : activeFilter;
+}
+
+export function canRestoreExcludedHit(hit: ProspectHit): boolean {
+  return hit.bucket === 'excluded' && !hit.hardExcluded && !hit.error && identityKeys(hit).length > 0;
+}
+
+export function canUndoRestoredHit(hit: ProspectHit): boolean {
+  return hit.bucket === 'new_company' && hit.restoredFromExcluded;
+}
+
+export function transitionHitExclusion(
+  hits: readonly ProspectHit[],
+  hitId: string,
+  action: RestoreAction,
+  memberId: string,
+  at: string,
+  flags: {blocked?: boolean; conflict?: boolean} = {},
+): {hits: ProspectHit[]; counts: ProspectCounts; updated: ProspectHit} {
+  const index = hits.findIndex(item => item.id === hitId);
+  if (index < 0) throw new Error('未找到该条命中记录');
+  const updated = changeExclusion(
+    hits[index],
+    action,
+    memberId,
+    at,
+    Boolean(flags.blocked),
+    Boolean(flags.conflict),
+  );
+  const nextHits = hits.map((item, idx) => (idx === index ? updated : item));
+  const counts = reconcile(nextHits.length, nextHits);
+  return {hits: nextHits, counts, updated};
+}
+
+export function resolveMapsDrawerConcurrency({
+  drawerRequested,
+  globalBotOpen,
+  isCompactConcurrentViewport,
+}: {
+  drawerRequested: boolean;
+  globalBotOpen: boolean;
+  isCompactConcurrentViewport: boolean;
+}): {
+  drawerVisible: boolean;
+  yieldedByBot: boolean;
+} {
+  const yieldedByBot = drawerRequested && globalBotOpen && isCompactConcurrentViewport;
+  return {
+    drawerVisible: drawerRequested && !yieldedByBot,
+    yieldedByBot,
+  };
+}
+
+export function shouldCloseGlobalBotForMapsDrawer({
+  globalBotOpen,
+  isCompactConcurrentViewport,
+}: {
+  globalBotOpen: boolean;
+  isCompactConcurrentViewport: boolean;
+}): boolean {
+  return globalBotOpen && isCompactConcurrentViewport;
+}
+
+export const MAPS_RESULT_OPTIONS: readonly {
+  value: MapsReviewInput['result'];
+  label: string;
+}[] = [
+  {value: 'verified', label: '核对在营（可纳入潜客）'},
+  {value: 'uncertain', label: '信息待确认（转待核）'},
+  {value: 'mismatch', label: '不匹配 / 停业 / 纯零售（归入排除）'},
+];
+
+export function mapsResultLabel(result: MapsReviewInput['result']): string {
+  if (result === 'verified') return '核对在营';
+  if (result === 'mismatch') return '不匹配排除';
+  return '待核查';
+}
+
+export interface MapsEntryDraft {
+  companyName: string;
+  domain: string;
+  email: string;
+  country: string;
+  url: string;
+  result: MapsReviewInput['result'];
+  note: string;
+}
+
+export function validateMapsEntryDraft(
+  draft: MapsEntryDraft,
+): {ok: true; entry: MapsEntry} | {ok: false; error: string} {
+  const companyName = draft.companyName.trim();
+  if (!companyName) return {ok: false, error: '请填写企业名称'};
+  const reviewCheck = validateMapsReviewDraft(draft);
+  if (!reviewCheck.ok) return reviewCheck;
+  return {
+    ok: true,
+    entry: {
+      companyName,
+      domain: draft.domain.trim(),
+      email: draft.email.trim(),
+      country: draft.country.trim(),
+      ...reviewCheck.review,
+    },
+  };
+}
+
+export function validateMapsReviewDraft(
+  draft: Pick<MapsReviewInput, 'url' | 'result' | 'note'>,
+): {ok: true; review: MapsReviewInput} | {ok: false; error: string} {
+  const url = draft.url.trim();
+  if (!officialMapsUrl(url)) {
+    return {ok: false, error: '请使用官方 Google Maps 链接（https://www.google.com/maps/... 或 https://maps.google.com/?q=...）'};
+  }
+  const note = draft.note.trim();
+  if (!note) return {ok: false, error: '请填写人工核对备注'};
+  if (note.length > 800) return {ok: false, error: '备注请控制在 800 字以内'};
+  return {
+    ok: true,
+    review: {url, result: draft.result, note},
+  };
+}
+
+export function formatShortTimestamp(iso: string): string {
+  if (!iso) return '';
+  return iso.replace('T', ' ').slice(0, 16);
+}

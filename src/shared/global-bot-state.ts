@@ -283,7 +283,10 @@ export function deriveRouteBotContext(pathname: string, search = ''): RouteBotCo
     return {scopeKey: 'page:overview', label: '当前页 · 生意概览', kindLabel: '页面'};
   }
   if (clean === '/prospecting' || clean.startsWith('/prospecting/')) {
-    const tab = new URLSearchParams(search).get('tab')?.toLowerCase() || 'research';
+    const segment = clean.startsWith('/prospecting/')
+      ? clean.slice('/prospecting/'.length).split('/')[0] ?? ''
+      : '';
+    const tab = segment || new URLSearchParams(search).get('tab')?.toLowerCase() || 'research';
     const labels: Record<string, string> = {
       research: '市场研究',
       leads: '找潜客',

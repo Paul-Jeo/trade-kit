@@ -2714,6 +2714,7 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
       if (pathname === `/api/chat/threads/${threadBId}/customer-context`) return route.fulfill({json: {threadId: threadBId, linkedCustomer: {id: 'cust-b', name: 'Somsak Lighting Co.', contact: 'Somsak', phone: '+66 812345678', email: '', address: '', language: 'en', currency: 'USD', note: '', recentOrders: []}, candidates: [], recentSuggestions: []}});
       if (pathname.endsWith('/activity')) return route.fulfill({json: {activityEpoch: 1}});
       if (pathname === '/api/chat/reminders') return route.fulfill({json: {reminders: []}});
+      if (pathname === '/api/prospecting/workspace') return route.fulfill({json: {permissions: {canResearch: true, canProspect: true}, reports: [], batches: []}});
       errors.push(`unexpected route: ${req.method()} ${pathname}`);
       return route.fulfill({status: 404, json: {error: 'unexpected'}});
     });
@@ -2881,4 +2882,363 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   await electronPage.locator('[data-shell-right-toggle="electron"]').click();
   await electronPage.locator('.global-bot-sidebar').waitFor();
   assert.equal(await electronPage.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
+});
+
+test('M4 prospecting U04 market research, U05 7-bucket reconciliation, restore/undo, controlled Maps <=1440px yield, and presentation hiding', async context => {
+  const nowIso = '2026-12-25T10:00:00.000Z';
+  const data = qaWorkspace();
+  const botId = '11111111-1111-4111-8111-111111111111';
+  const homeChatId = '22222222-2222-4222-8222-222222222222';
+  const mockBot = {
+    id: botId, name: 'CRM 助手', description: '外贸助理', avatar: 'robot', presetKind: 'crm',
+    agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', effort: 'medium', thinkingEnabled: false,
+    permissionMode: 'full-access', autoSyncUnbound: true, docRevision: 1, profileVersion: 1, scopeVersion: 1,
+    paused: false, soul: '', memory: '', enabledMcpIds: [],
+    capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true},
+    createdAt: nowIso, updatedAt: nowIso,
+  };
+
+  const reports = [];
+  const batchesById = new Map();
+  const batchOrder = [];
+  const prospectingRequests = [];
+  let inClientModePhase = false;
+
+  const recalcCounts = hits => {
+    const counts = {
+      new_company: 0, known_new_evidence: 0, unchanged: 0,
+      duplicate: 0, excluded: 0, pending_review: 0, error: 0,
+    };
+    for (const h of hits) counts[h.bucket] += 1;
+    return counts;
+  };
+
+  const seedBatchId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const seedBatch = {
+    id: seedBatchId,
+    query: 'LED floodlight Vietnam',
+    sourceMode: 'optional_api',
+    effectiveSource: 'public_web',
+    fallbackReason: '未配置专用服务，改用公开网页',
+    rawHitCount: 7,
+    mapsUrl: null,
+    createdAt: nowIso,
+    hits: [
+      {
+        id: 'h-new', companyName: 'Saigon Solar & Lighting Co.', domain: 'saigonsolar.vn', email: 'buy@saigonsolar.vn',
+        country: '越南', url: 'https://saigonsolar.vn', excerpt: 'Commercial LED floodlights', lineRef: '官网目录',
+        bucket: 'new_company', leadId: 'l-1', crmCustomerId: null, duplicateOf: null, restoredFromExcluded: false,
+        audit: [], mapsReviews: [], mapsUrl: 'https://www.google.com/maps/search/?api=1&query=Saigon+Solar',
+      },
+      {
+        id: 'h-ev', companyName: 'Bangkok Lumina Import', domain: 'lumina.co.th', email: 'sales@lumina.co.th',
+        country: '泰国', url: 'https://lumina.co.th', excerpt: 'New warehouse catalog', lineRef: '港口名录',
+        bucket: 'known_new_evidence', leadId: 'l-2', crmCustomerId: null, duplicateOf: null, restoredFromExcluded: false,
+        audit: [], mapsReviews: [], mapsUrl: 'https://www.google.com/maps/search/?api=1&query=Bangkok+Lumina',
+      },
+      {
+        id: 'h-un', companyName: 'Jakarta Sunpower', domain: 'sunpower.co.id', email: '',
+        country: '印尼', url: 'https://sunpower.co.id', excerpt: 'Same catalog page', lineRef: '公开目录',
+        bucket: 'unchanged', leadId: 'l-3', crmCustomerId: null, duplicateOf: null, restoredFromExcluded: false,
+        audit: [], mapsReviews: [], mapsUrl: 'https://www.google.com/maps/search/?api=1&query=Jakarta+Sunpower',
+      },
+      {
+        id: 'h-dup', companyName: 'Siam Solar Duplicate', domain: 'lumina.co.th', email: '',
+        country: '泰国', url: 'https://lumina.co.th/branch', excerpt: 'Branch listing', lineRef: '公开目录',
+        bucket: 'duplicate', leadId: null, crmCustomerId: null, duplicateOf: 'h-ev', restoredFromExcluded: false,
+        audit: [], mapsReviews: [], mapsUrl: 'https://www.google.com/maps/search/?api=1&query=Siam+Solar',
+      },
+      {
+        id: 'h-ex-soft', companyName: 'Hanoi Bright Lighting', domain: 'hanoibright.vn', email: 'info@hanoibright.vn',
+        country: '越南', url: 'https://hanoibright.vn', excerpt: 'Lighting store & engineering', lineRef: '公开搜索',
+        bucket: 'excluded', exclusionReason: '规则初筛排除：疑似零售门店', hardExcluded: false,
+        leadId: null, crmCustomerId: null, duplicateOf: null, restoredFromExcluded: false,
+        audit: [], mapsReviews: [], mapsUrl: 'https://www.google.com/maps/search/?api=1&query=Hanoi+Bright',
+      },
+      {
+        id: 'h-ex-dnc', companyName: 'DoNotContact Lighting', domain: 'dnc.vn', email: 'stop@dnc.vn',
+        country: '越南', url: 'https://dnc.vn', excerpt: 'Unsubscribed buyer', lineRef: '公开搜索',
+        bucket: 'excluded', exclusionReason: '永久禁联', hardExcluded: true,
+        leadId: null, crmCustomerId: null, duplicateOf: null, restoredFromExcluded: false,
+        audit: [], mapsReviews: [], mapsUrl: 'https://www.google.com/maps/search/?api=1&query=DoNotContact',
+      },
+      {
+        id: 'h-err', companyName: '', domain: '', email: '',
+        country: '', url: '', excerpt: '', lineRef: '公开网页',
+        bucket: 'error', error: '目标站点响应超时',
+        leadId: null, crmCustomerId: null, duplicateOf: null, restoredFromExcluded: false,
+        audit: [], mapsReviews: [], mapsUrl: null,
+      },
+    ],
+  };
+  seedBatch.counts = recalcCounts(seedBatch.hits);
+  batchesById.set(seedBatchId, seedBatch);
+  batchOrder.push(seedBatchId);
+
+  const toSummary = b => {
+    const {hits: _hits, ...summary} = b;
+    return summary;
+  };
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', err => errors.push(err.message));
+  await page.addInitScript(id => localStorage.setItem('trade-kit-current-company', id), data.companies[0].id);
+
+  await page.route('**/*', route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const {pathname} = url;
+    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [mockBot], chats: [{id: homeChatId, botId, title: '主聊天', isHome: true, contextScopeKey: null, codexThreadId: null, lastMessagePreview: '', lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso}], automations: []}});
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname.startsWith('/api/bots/chats/') && pathname.endsWith('/messages')) return route.fulfill({json: {messages: []}});
+    if (pathname === '/api/crm/snapshot') return route.fulfill({json: makeBrowserCrmSnapshot([])});
+
+    if (pathname.startsWith('/api/prospecting/')) {
+      prospectingRequests.push({method: req.method(), pathname, inClientModePhase});
+      if (pathname === '/api/prospecting/workspace' && req.method() === 'GET') {
+        return route.fulfill({json: {
+          permissions: {canResearch: true, canProspect: true},
+          reports,
+          batches: batchOrder.map(id => toSummary(batchesById.get(id))),
+        }});
+      }
+      if (pathname === '/api/prospecting/reports' && req.method() === 'POST') {
+        const body = req.postDataJSON();
+        const created = {
+          id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          productName: body.productName,
+          region: body.region ?? '',
+          customerProfile: body.customerProfile ?? '',
+          keywords: body.keywords ?? [],
+          hsCandidates: [
+            {code: '940511', label: '专用 LED 顶灯或壁灯'},
+            {code: '940542', label: '其他专用 LED 电灯具'},
+          ],
+          selectedHsCode: '940511',
+          hsVersion: 1,
+          hsHistory: [{code: '940511', version: 1, changedAt: nowIso}],
+          stale: false,
+          staleReason: null,
+          status: 'needs_review',
+          summary: `${body.productName} · 建议先核对目标市场的工程照明经销商。`,
+          sources: [{url: 'https://www.wcoomd.org/en/topics/nomenclature.aspx', lineRef: 'HS 2022', excerpt: '940511 / 940542'}],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        reports.unshift(created);
+        return route.fulfill({status: 201, json: created});
+      }
+      const hsMatch = pathname.match(/^\/api\/prospecting\/reports\/([^/]+)\/hs$/);
+      if (hsMatch && req.method() === 'PATCH') {
+        const body = req.postDataJSON();
+        const idx = reports.findIndex(r => r.id === hsMatch[1]);
+        const cur = reports[idx];
+        const next = {
+          ...cur,
+          selectedHsCode: body.code,
+          hsVersion: cur.hsVersion + 1,
+          stale: true,
+          staleReason: 'HS 编码已调整，原报告待重算',
+          hsHistory: [...cur.hsHistory, {code: body.code, version: cur.hsVersion + 1, changedAt: '2026-12-25T10:05:00.000Z'}],
+          updatedAt: '2026-12-25T10:05:00.000Z',
+        };
+        reports[idx] = next;
+        return route.fulfill({json: next});
+      }
+      if (pathname === '/api/prospecting/batches' && req.method() === 'POST') {
+        const body = req.postDataJSON();
+        const newId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+        const created = {
+          id: newId,
+          query: body.query,
+          sourceMode: body.sourceMode,
+          effectiveSource: body.sourceMode,
+          fallbackReason: null,
+          rawHitCount: 0,
+          counts: recalcCounts([]),
+          mapsUrl: body.sourceMode === 'controlled_maps'
+            ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(body.query)
+            : null,
+          createdAt: '2026-12-25T10:10:00.000Z',
+          hits: [],
+        };
+        batchesById.set(newId, created);
+        batchOrder.unshift(newId);
+        return route.fulfill({status: 201, json: created});
+      }
+      const batchMatch = pathname.match(/^\/api\/prospecting\/batches\/([^/]+)$/);
+      if (batchMatch && req.method() === 'GET') {
+        return route.fulfill({json: batchesById.get(batchMatch[1])});
+      }
+      const addMapsMatch = pathname.match(/^\/api\/prospecting\/batches\/([^/]+)\/maps$/);
+      if (addMapsMatch && req.method() === 'POST') {
+        const b = batchesById.get(addMapsMatch[1]);
+        const entry = req.postDataJSON();
+        const hit = {
+          id: 'h-maps-added',
+          companyName: entry.companyName,
+          domain: entry.domain ?? '',
+          email: entry.email ?? '',
+          country: entry.country ?? '',
+          url: entry.url,
+          excerpt: entry.note,
+          lineRef: '人工核对',
+          bucket: entry.result === 'mismatch' ? 'excluded' : entry.result === 'uncertain' ? 'pending_review' : 'new_company',
+          exclusionReason: entry.result === 'mismatch' ? entry.note : undefined,
+          hardExcluded: false,
+          leadId: entry.result === 'verified' ? 'l-maps-1' : null,
+          crmCustomerId: null,
+          duplicateOf: null,
+          restoredFromExcluded: false,
+          audit: [],
+          mapsReviews: [{url: entry.url, result: entry.result, note: entry.note, memberId: 'qa', reviewedAt: nowIso}],
+          mapsUrl: entry.url,
+        };
+        b.hits = [...b.hits, hit];
+        b.rawHitCount = b.hits.length;
+        b.counts = recalcCounts(b.hits);
+        return route.fulfill({json: b});
+      }
+      const actionMatch = pathname.match(/^\/api\/prospecting\/batches\/([^/]+)\/hits\/([^/]+)\/(restore|undo)$/);
+      if (actionMatch && req.method() === 'POST') {
+        const b = batchesById.get(actionMatch[1]);
+        const hitId = actionMatch[2];
+        const action = actionMatch[3];
+        b.hits = b.hits.map(h =>
+          h.id !== hitId
+            ? h
+            : {
+                ...h,
+                bucket: action === 'restore' ? 'new_company' : 'excluded',
+                restoredFromExcluded: action === 'restore',
+                audit: [...h.audit, {action, memberId: 'qa', at: nowIso}],
+              },
+        );
+        b.counts = recalcCounts(b.hits);
+        return route.fulfill({json: b});
+      }
+    }
+
+    errors.push(`unexpected route: ${req.method()} ${pathname}`);
+    return route.fulfill({status: 404, json: {error: 'unexpected'}});
+  });
+
+  // 1. U04 /prospecting/research: productName-only submit, separated HS candidates, switch HS -> stale banner + preserved history
+  await page.goto('https://vela.test/prospecting/research');
+  await page.getByLabel(/产品名称/).fill('LED 投光灯');
+  await page.getByRole('button', {name: '开始市场研究'}).click();
+  await page.locator('.prospecting-report-detail').getByText('940511').first().waitFor();
+  await page.locator('.prospecting-report-detail').getByText('940542').first().waitFor();
+  await page.getByRole('button', {name: '切换为此编码'}).click();
+  await page.locator('.prospecting-banner.is-warn').getByText(/旧口径待重算/).waitFor();
+  await page.locator('.prospecting-history-list').getByText('v2').waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
+
+  // 2. U05 /prospecting/leads: fallback transparency, 7-bucket expand/filter, exclusion restore + undo toast
+  await page.getByRole('tab', {name: '找潜客'}).click();
+  await page.waitForURL(/\/prospecting\/leads/);
+  await page.getByText(/未配置专用服务，改用公开网页/).waitFor();
+
+  // Default collapsed bar shows 原始命中 + 4 core buckets (5 buttons)
+  assert.equal(await page.locator('.prospecting-bucket-btn').count(), 5);
+  await page.getByRole('button', {name: /展开全部 7 分桶/}).click();
+  assert.equal(await page.locator('.prospecting-bucket-btn').count(), 8);
+  await page.locator('.prospecting-equation-line').getByText(/原始命中 7/).waitFor();
+
+  // Filter to excluded bucket -> verify hardExcluded cannot be restored, soft excluded restores + undo via Toast
+  await page.locator('.prospecting-bucket-btn[data-bucket="excluded"]').click();
+  await page.getByText('规则初筛排除：疑似零售门店').waitFor();
+  await page.getByText('不可捞回').waitFor();
+  assert.equal(await page.getByRole('button', {name: '移回新增'}).count(), 1);
+
+  await page.getByRole('button', {name: '移回新增'}).click();
+  const toast = page.locator('.toast');
+  await toast.getByText(/已将「Hanoi Bright Lighting」移回新增企业/).waitFor();
+  assert.equal(await page.locator('.prospecting-bucket-btn[data-bucket="excluded"] strong').textContent(), '1');
+  assert.equal(await page.locator('.prospecting-bucket-btn[data-bucket="new_company"] strong').textContent(), '2');
+
+  await toast.getByRole('button', {name: '撤销'}).click();
+  await page.locator('.toast').getByText(/退回排除分桶/).waitFor();
+  assert.equal(await page.locator('.prospecting-bucket-btn[data-bucket="excluded"] strong').textContent(), '2');
+  assert.equal(await page.locator('.prospecting-bucket-btn[data-bucket="new_company"] strong').textContent(), '1');
+
+  // 3. Controlled Maps batch creation & manual entry + <=1440px concurrent yield across 1440 / 1000 / 390px
+  await page.getByRole('radio', {name: '受控 Maps 人工核对'}).click();
+  await page.getByLabel('找客关键词').fill('LED wholesale HCMC');
+  await page.getByRole('button', {name: '新建 Maps 核对批次'}).click();
+  await page.locator('.prospecting-maps-drawer').waitFor();
+
+  await page.locator('.prospecting-maps-drawer').getByLabel(/企业名称/).fill('Mekong Lighting Corp');
+  await page.locator('.prospecting-maps-drawer').getByLabel(/人工核对备注/).fill('人工核对 Maps 门店在营');
+  await page.locator('.prospecting-maps-drawer').getByRole('button', {name: '确认核对结果'}).click();
+  await page.locator('.prospecting-table').getByText('Mekong Lighting Corp').waitFor();
+
+  for (const viewport of [
+    {width: 1440, height: 900},
+    {width: 1000, height: 800},
+    {width: 390, height: 844},
+  ]) {
+    await page.setViewportSize(viewport);
+    await page.waitForTimeout(100);
+    // Maps drawer open -> 0 overflowX
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      0,
+      `${viewport.width}px with Maps drawer open must have 0 overflowX`,
+    );
+
+    // Opening global Bot sidebar at <=1440px must automatically yield Maps drawer -> 0 overflowX
+    await page.keyboard.press('Control+.');
+    await page.locator('.global-bot-sidebar').waitFor();
+    await page.locator('.prospecting-maps-drawer').waitFor({state: 'detached'});
+    assert.equal(
+      await page.locator('.prospecting-maps-drawer').count(),
+      0,
+      `${viewport.width}px Maps drawer must yield when global Bot sidebar opens`,
+    );
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      0,
+      `${viewport.width}px with global Bot open must have 0 overflowX`,
+    );
+
+    // Re-opening Maps drawer while global Bot is open at <=1440px must auto-collapse global Bot sidebar
+    if (viewport.width <= 760) {
+      await page.keyboard.press('Escape');
+      await page.locator('.global-bot-sidebar').waitFor({state: 'detached'});
+      await page.getByRole('button', {name: '登记 Maps 人工核对'}).click();
+    } else {
+      await page.getByRole('button', {name: '登记 Maps 人工核对'}).click();
+      await page.locator('.global-bot-sidebar').waitFor({state: 'detached'});
+    }
+    await page.locator('.prospecting-maps-drawer').waitFor();
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      0,
+      `${viewport.width}px after re-opening Maps drawer must have 0 overflowX`,
+    );
+  }
+
+  // 4. Presentation mode completely hides /prospecting and fires zero /api/prospecting/* requests
+  await page.setViewportSize({width: 1440, height: 900});
+  inClientModePhase = true;
+  await page.locator('#app-sidebar').getByRole('button', {name: '开启对外展示模式'}).evaluate(el => el.click());
+  await page.getByText('对外展示模式已开启').first().waitFor();
+  assert.equal(await page.locator('#app-sidebar').getByRole('link', {name: '主动获客'}).count(), 0);
+  await page.goto('https://vela.test/prospecting/leads');
+  await page.getByText('对外展示模式已开启').first().waitFor();
+  assert.equal(await page.locator('.prospecting-page').count(), 0);
+  assert.deepEqual(prospectingRequests.filter(r => r.inClientModePhase), []);
 });
