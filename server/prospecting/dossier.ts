@@ -8,8 +8,8 @@ import { publicSearch } from './public-web.ts';
 import { validate, type Providers } from './service.ts';
 import { directory, lockMember, scope, type Directory } from './store.ts';
 
-type LeadRow = Omit<LeadSummary,'linkedCrm' | 'outreachEligibility' | 'dnc'> & {keys: string[]};
-const leadColumns = `id,company_name AS "companyName",coalesce(domain,'') AS domain,coalesce(email,'') AS email,
+export type LeadRow = Omit<LeadSummary,'linkedCrm' | 'outreachEligibility' | 'dnc'> & {keys: string[]};
+export const leadColumns = `id,company_name AS "companyName",coalesce(domain,'') AS domain,coalesce(email,'') AS email,
   coalesce(country,'') AS country,identity_keys AS keys,
   source_batch_id AS "sourceBatchId",crm_customer_id AS "crmCustomerId",status,dimensions_json AS dimensions,
   linked_crm_customer_id AS "linkedCrmCustomerId",converted_at AS "convertedAt",dossier_updated_at AS "dossierUpdatedAt"`;
@@ -26,7 +26,7 @@ export function isBlocked(lead: LeadRow, index: Directory, targetId?: string) {
     [targetId,lead.linkedCrmCustomerId,lead.crmCustomerId].some(id => id && index.blockedIds.has(id));
 }
 
-function summary(row: LeadRow, index: Directory): LeadSummary {
+export function summary(row: LeadRow, index: Directory): LeadSummary {
   const {keys:_,...lead} = row;
   const dnc = isBlocked(row,index);
   return {...lead,dnc,linkedCrm:index.byId.get(lead.linkedCrmCustomerId ?? '') ?? null,
@@ -74,16 +74,21 @@ async function mutate(c: PoolClient, member: string, id: string, op: Mutation) {
   }
 }
 
+export async function readEvidence(c: PoolClient, member: string, ids: string[]) {
+  const {rows} = await c.query<ProspectEvidence>(`SELECT id,lead_id AS "leadId",url,excerpt,line_ref AS "lineRef",
+      source_type AS "sourceType",dimension_key AS "dimensionKey",source_kind AS "sourceKind",verdict,status,
+      created_at AS "createdAt",revoked_at AS "revokedAt",revoked_reason AS "revokedReason",restored_at AS "restoredAt",history
+      FROM prospect_evidences WHERE ${scope} AND lead_id=ANY($3) ORDER BY created_at,id`,[workspaceId,member,ids]);
+  return rows;
+}
+
 export function dossier(member: string, id: string, op?: Mutation): Promise<LeadDossier> {
   return store.transaction(async c => {
     if (op) await lockMember(c,member);
     else await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     const lead = await readLead(c,member,id,!!op);
     if (op) await mutate(c,member,id,op);
-    const {rows:evidences} = await c.query<ProspectEvidence>(`SELECT id,lead_id AS "leadId",url,excerpt,line_ref AS "lineRef",
-      source_type AS "sourceType",dimension_key AS "dimensionKey",source_kind AS "sourceKind",verdict,status,
-      created_at AS "createdAt",revoked_at AS "revokedAt",revoked_reason AS "revokedReason",restored_at AS "restoredAt",history
-      FROM prospect_evidences WHERE ${scope} AND lead_id=$3 ORDER BY created_at,id`,[workspaceId,member,id]);
+    const evidences = await readEvidence(c,member,[id]);
     const result = summary(lead,await directory(c));
     const assessment = recomputeLeadDossier(evidences,result.dnc);
     if (op) {
@@ -91,6 +96,9 @@ export function dossier(member: string, id: string, op?: Mutation): Promise<Lead
       const {dimensions,outreachEligibility:{eligible,reason}} = assessment;
       await c.query(`UPDATE prospect_leads SET dimensions_json=$4,outreach_eligible=$5,outreach_ineligible_reason=$6,
         dossier_updated_at=$7 WHERE ${scope} AND id=$3`,[workspaceId,member,id,dimensions,eligible,reason,result.dossierUpdatedAt]);
+      if (!eligible) await c.query(`UPDATE prospect_outreach_drafts SET status='invalidated',invalidated_reason=$4,
+        updated_at=now(),version=version+1 WHERE ${scope} AND lead_id=$3 AND status='ready_for_manual_send'`,
+        [workspaceId,member,id,'action' in op && op.action === 'revoke' ? '关键证据已撤销，' + reason : reason]);
     }
     return {...result,...assessment,evidences};
   });

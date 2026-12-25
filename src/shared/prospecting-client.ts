@@ -1,4 +1,6 @@
-import type { ConvertCrmInput, CrmDiffInput, DossierRunInput, EvidenceInput, LeadDossier, LeadSummary,
+import type { ContactEventInput, ConvertCrmInput, CrmDiffInput, DossierRunInput, EvidenceInput, FollowupAction,
+  FollowupQueue, LeadDossier, LeadSummary, MarkSentInput, OutreachGate, OutreachReviewInput, ProspectContactLog,
+  ProspectFollowup, ProspectOutreachDraft, SaveOutreachInput,
   MapsEntry, MapsReviewInput, MarketResearchReport, ProspectBatch, ProspectConversion, ProspectCrmDiff, ProspectQuery,
   ProspectWorkspace, ResearchInput, RestoreAction } from '../prospect-types.ts';
 import { isClientModeActive } from './presentation-state.ts';
@@ -39,10 +41,13 @@ function extractErrorMessage(parsed: {ok: true; data: unknown} | {ok: false}, st
 export class ProspectingRequestError extends Error {
   readonly status: number;
 
-  constructor(status: number, message: string) {
+  readonly gates?: OutreachGate[];
+
+  constructor(status: number, message: string, gates?: OutreachGate[]) {
     super(message);
     this.name = 'ProspectingRequestError';
     this.status = status;
+    this.gates = gates;
   }
 }
 
@@ -63,7 +68,11 @@ async function request<T>(path: string, body?: object, signal?: AbortSignal, met
   });
   const parsed = await parseJsonBody(response);
   internalOnly();
-  if (!response.ok) throw new ProspectingRequestError(response.status, extractErrorMessage(parsed, response.status));
+  if (!response.ok) {
+    const gates = parsed.ok && parsed.data && typeof parsed.data === 'object' && 'gates' in parsed.data
+      && Array.isArray(parsed.data.gates) ? parsed.data.gates : undefined;
+    throw new ProspectingRequestError(response.status,extractErrorMessage(parsed,response.status),gates);
+  }
   if (!parsed.ok) throw new Error('返回数据格式异常，请稍后重试');
   return parsed.data as T;
 }
@@ -74,6 +83,20 @@ const leadPath = (id: string) => 'leads/' + encodeURIComponent(id);
 const evidencePath = (id: string, evidenceId: string) => leadPath(id) + '/evidences/' + encodeURIComponent(evidenceId);
 
 export const prospectingClient = {
+  listOutreachDrafts: (signal?: AbortSignal) => request<ProspectOutreachDraft[]>('outreach',undefined,signal),
+  getLeadOutreach: (id: string, signal?: AbortSignal) =>
+    request<ProspectOutreachDraft | null>(leadPath(id) + '/outreach',undefined,signal),
+  saveOutreachDraft: (id: string, input: SaveOutreachInput = {}) =>
+    request<ProspectOutreachDraft>(leadPath(id) + '/outreach/draft',input),
+  finalizeOutreachDraft: (id: string, input: OutreachReviewInput = {}) =>
+    request<ProspectOutreachDraft>('outreach/' + encodeURIComponent(id) + '/finalize',input),
+  markOutreachSent: (id: string, input: MarkSentInput) =>
+    request<ProspectContactLog>('outreach/' + encodeURIComponent(id) + '/mark-sent',input),
+  listFollowups: (signal?: AbortSignal) => request<FollowupQueue>('followups',undefined,signal),
+  recordContactEvent: (id: string, input: ContactEventInput) =>
+    request<ProspectContactLog>(leadPath(id) + '/contact-events',input),
+  resolveFollowup: (id: string, action: FollowupAction) =>
+    request<ProspectFollowup>('followups/' + encodeURIComponent(id) + '/resolve',{action}),
   listLeads: (signal?: AbortSignal) => request<LeadSummary[]>('leads',undefined,signal),
   getDossier: (id: string, signal?: AbortSignal) => request<LeadDossier>(leadPath(id) + '/dossier',undefined,signal),
   runDossier: (id: string, input: DossierRunInput = {}, signal?: AbortSignal) =>

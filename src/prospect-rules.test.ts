@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { changeExclusion, classify, cleanPublicText, crmFieldDiff, identityKeys, mapsSearch, officialMapsUrl,
-  recomputeLeadDossier, resolveCrmDiff,
+  computeFollowupSchedule, evaluateOutreachGates, followupStop, recomputeLeadDossier, resolveCrmDiff,
   publicAddress, publicWebUrl, reconcile, researchInput, switchHs } from './prospect-rules.ts';
-import { DOSSIER_DIMENSIONS, PROSPECT_BUCKETS, type MarketResearchReport, type ProspectEvidence, type ProspectHit } from './prospect-types.ts';
+import { CONTACT_EVENTS, DOSSIER_DIMENSIONS, PROSPECT_BUCKETS, type MarketResearchReport, type ProspectEvidence, type ProspectHit } from './prospect-types.ts';
 import { prospectingClient } from './shared/prospecting-client.ts';
 import { setClientModeFlag } from './shared/presentation-state.ts';
 
@@ -186,4 +186,45 @@ test('an email owned by another CRM customer cannot fill or replace the target e
     assert.deepEqual(resolveCrmDiff(fields,{}),{});
     assert.deepEqual(resolveCrmDiff(fields,{email:'use_prospect'}),{});
   }
+});
+
+test('M6 eight independent gates report all blockers on the editable version', () => {
+  const draft = {senderCompanyId:'a',editedSubject:'Supply',editedBody:'Interested?',recipientName:'Purchasing',
+    recipientEmail:'Buyer@buyer.test'};
+  const context = {history:[],activeCompanyIds:['a','b'],dnc:false,dossier:recomputeLeadDossier(proofs),
+    evidenceRevoked:false,verifiedEmails:['buyer@buyer.test']};
+  const pass = evaluateOutreachGates(draft,context);
+  assert.equal(pass.length,8);
+  assert.ok(pass.every(g => g.status === 'passed' && g.reason));
+  const all = evaluateOutreachGates({...draft,editedBody:'保证最低价',editedSubject:'',recipientEmail:''},
+    {...context,dnc:true,history:['bounced','refused'],currentCompanyId:'b',evidenceRevoked:true});
+  assert.ok(all.every(g => g.status === 'blocked' && g.reason));
+  assert.deepEqual(all.map(g => g.code),['dnc','historical_bounce','unsubscribed_or_refused','sender_company_mismatch',
+    'evidence_revoked','over_commitment','unresolved_placeholder','missing_recipient_or_email']);
+  const blocked = (fields: Partial<typeof draft>) =>
+    evaluateOutreachGates({...draft,...fields},context).filter(g => g.status === 'blocked').map(g => g.code);
+  for (const fields of [{recipientEmail:''},{recipientName:' '},{recipientEmail:'fake@buyer.test'},{recipientEmail:'a@b'}])
+    assert.deepEqual(blocked(fields),['missing_recipient_or_email']);
+  for (const editedSubject of ['{{Price}}','[待填交期]','TODO','tbd',' ','[Name]','x\r\nbcc:bad'])
+    assert.deepEqual(blocked({editedSubject}),['unresolved_placeholder']);
+  for (const editedBody of ['The lowest price','无条件保证交货','保证 7 天交付','承担全部损失','免责','We guarantee delivery',
+    'We indemnify you','We cover all losses'])
+    assert.deepEqual(blocked({editedBody}),['over_commitment']);
+  assert.deepEqual(blocked({senderCompanyId:''}),['sender_company_mismatch']);
+  assert.deepEqual(blocked({senderCompanyId:'disabled'}),['sender_company_mismatch']);
+  const failed = evaluateOutreachGates(draft,{...context,dossier:recomputeLeadDossier(proofs.slice(1))});
+  assert.ok(failed.some(g => g.code === 'dossier_not_eligible' && g.status === 'blocked'));
+});
+
+test('Shanghai workdays preserve the hour over month, year and UTC weekday boundaries', () => {
+  assert.deepEqual(computeFollowupSchedule('2026-01-30T00:15:00+08:00'),[
+    {stepKind:'day_3',dueAt:'2026-02-03T16:15:00.000Z'},{stepKind:'day_7',dueAt:'2026-02-09T16:15:00.000Z'},
+  ]);
+  assert.deepEqual(computeFollowupSchedule('2026-12-27T16:30:00Z').map(s => s.dueAt),
+    ['2026-12-30T16:30:00.000Z','2027-01-05T16:30:00.000Z']);
+  assert.throws(() => computeFollowupSchedule('bad'));
+  assert.equal(followupStop(false),null);
+  assert.equal(followupStop(true)?.status,'blocked_dnc');
+  for (const event of CONTACT_EVENTS) assert.equal(followupStop(false,event)?.status,
+    ['refused','unsubscribed'].includes(event) ? 'blocked_dnc' : 'cancelled');
 });

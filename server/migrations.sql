@@ -969,3 +969,45 @@ CREATE TABLE IF NOT EXISTS prospect_crm_conversions (
  FOREIGN KEY(workspace_id,member_id,lead_id) REFERENCES prospect_leads(workspace_id,member_id,id),
  FOREIGN KEY(workspace_id,crm_customer_id) REFERENCES crm_profiles(workspace_id,customer_id)
 );
+
+-- M6: first-touch drafts, manual contact receipts and workday reminders.
+ALTER TABLE crm_profiles
+ ADD COLUMN IF NOT EXISTS do_not_contact boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS dnc_reason text,
+ ADD COLUMN IF NOT EXISTS dnc_at timestamptz CHECK (dnc_at IS NULL OR do_not_contact);
+
+CREATE TABLE IF NOT EXISTS prospect_outreach_drafts (
+ workspace_id text NOT NULL, member_id uuid NOT NULL, id uuid NOT NULL, lead_id uuid NOT NULL,
+ model_subject text NOT NULL, model_body text NOT NULL, edited_subject text NOT NULL, edited_body text NOT NULL,
+ sender_company_id text NOT NULL, recipient_name text NOT NULL, recipient_email text NOT NULL, recipient_keys text[] NOT NULL,
+ status text NOT NULL CHECK(status IN ('internal_draft','ready_for_manual_send','manually_sent','invalidated')),
+ invalidated_reason text, gates_snapshot_json jsonb NOT NULL, version integer NOT NULL DEFAULT 1 CHECK(version>0),
+ created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(workspace_id,member_id,id), UNIQUE(workspace_id,member_id,lead_id),
+ FOREIGN KEY(workspace_id,member_id,lead_id) REFERENCES prospect_leads(workspace_id,member_id,id)
+);
+
+CREATE TABLE IF NOT EXISTS prospect_contact_logs (
+ workspace_id text NOT NULL, member_id uuid NOT NULL, id uuid NOT NULL, lead_id uuid NOT NULL, draft_id uuid,
+ event_kind text NOT NULL CHECK(event_kind IN ('manual_first_touch','replied','bounced','out_of_office','unsubscribed','refused')),
+ op_id text NOT NULL, request_hash text NOT NULL, contact_email text NOT NULL, note text NOT NULL,
+ occurred_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(workspace_id,member_id,id), UNIQUE(workspace_id,member_id,op_id),
+ FOREIGN KEY(workspace_id,member_id,lead_id) REFERENCES prospect_leads(workspace_id,member_id,id),
+ FOREIGN KEY(workspace_id,member_id,draft_id) REFERENCES prospect_outreach_drafts(workspace_id,member_id,id)
+);
+CREATE INDEX IF NOT EXISTS prospect_contacts_lead ON prospect_contact_logs(workspace_id,member_id,lead_id);
+CREATE INDEX IF NOT EXISTS prospect_contacts_email ON prospect_contact_logs(workspace_id,contact_email) WHERE contact_email<>'';
+
+CREATE TABLE IF NOT EXISTS prospect_followups (
+ workspace_id text NOT NULL, member_id uuid NOT NULL, id uuid NOT NULL, lead_id uuid NOT NULL, draft_id uuid NOT NULL,
+ contact_log_id uuid NOT NULL, step_kind text NOT NULL CHECK(step_kind IN ('day_3','day_7')), due_at timestamptz NOT NULL,
+ status text NOT NULL DEFAULT 'scheduled' CHECK(status IN ('scheduled','completed','cancelled','blocked_dnc')),
+ cancel_reason text, resolved_at timestamptz,
+ created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(workspace_id,member_id,id), UNIQUE(workspace_id,member_id,lead_id,step_kind),
+ FOREIGN KEY(workspace_id,member_id,lead_id) REFERENCES prospect_leads(workspace_id,member_id,id),
+ FOREIGN KEY(workspace_id,member_id,draft_id) REFERENCES prospect_outreach_drafts(workspace_id,member_id,id),
+ FOREIGN KEY(workspace_id,member_id,contact_log_id) REFERENCES prospect_contact_logs(workspace_id,member_id,id)
+);
+CREATE INDEX IF NOT EXISTS prospect_followups_due ON prospect_followups(workspace_id,member_id,due_at);
