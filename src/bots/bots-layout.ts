@@ -467,6 +467,7 @@ export const BOT_CORE_MODULE_META: readonly BotCoreModuleMeta[] = [
   {key: 'kb', label: '外贸知识库', desc: '业务事实、报价表、话术规则、导入与参考材料管理'},
   {key: 'chat', label: '聊天记录', desc: '已授权账号单聊查询、绑定客户、标记处理与回复草稿'},
   {key: 'settings', label: '系统设置', desc: '翻译服务配置与工作区系统设置', adminWriteOnly: true},
+  {key: 'prospecting', label: '主动获客', desc: '市场研究与潜客清单（预留权限）'},
 ];
 
 const CORE_MODULE_LABEL_MAP = new Map<BotCoreModuleKey, string>(

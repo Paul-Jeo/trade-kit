@@ -13,7 +13,7 @@ import type {
 import { isBotProviderId, normalizeBotEffortLevel, normalizeBotPermissionMode } from "../../src/bot-desktop-bridge.ts";
 import { ApiError } from "../api-error.ts";
 import { armTask, cancelTasks, owned, ownerKey, policy, prove, savePolicy } from "./scheduler.ts";
-import { normalizeBotContextScopeKey, normalizeBotCoreGrants, validateBotCoreGrants, botCoreGrantsExpand, FULL_ACCESS_BOT_CORE_GRANTS, isLegacyCoreGrantsRecord, DEFAULT_BOT_NOTIFICATIONS, DEFAULT_BOT_PERMISSION_MODE, DEFAULT_BOT_SKILL_IDS } from "../../src/bot-types.ts";
+import { normalizeBotContextScopeKey, normalizeBotCoreGrants, validateBotCoreGrants, botCoreGrantsExpand, NEW_BOT_CORE_GRANTS, isLegacyCoreGrantsRecord, DEFAULT_BOT_NOTIFICATIONS, DEFAULT_BOT_PERMISSION_MODE, DEFAULT_BOT_SKILL_IDS } from "../../src/bot-types.ts";
 import { hash, store, workspaceId } from "../store.ts";
 import { bad, conflict, forbidden, fields, missing, number, operation, operationUuid, uuid, type Actor } from "./validation.ts";
 
@@ -298,7 +298,7 @@ async function ensureSeeded(c: PoolClient, a: Actor): Promise<void> {
         "CRM 助手",
         "示例 Bot：整理客户需求、跟进记录与报价预填，也可以直接在这里聊天交办任务。",
         "你是外贸业务员的 CRM 与单证助手。帮助整理客户沟通要点、跟进待办、报价草稿和客户复盘。所有建议简洁清晰、用白话表达，关键信息注明依据。",
-        JSON.stringify({ crmSync: true, orderPrefill: true, browserAutomation: true }), FULL_ACCESS_BOT_CORE_GRANTS,
+        JSON.stringify({ crmSync: true, orderPrefill: true, browserAutomation: true }), NEW_BOT_CORE_GRANTS,
       ],
     );
     await c.query(
@@ -385,7 +385,7 @@ export async function createBotProfile(c: PoolClient, a: Actor, body: unknown): 
   const botRes = await c.query(
     `INSERT INTO bot_profiles(id,workspace_id,owner_member_id,name,description,avatar,preset_kind,soul,capabilities,memory,core_grants)
      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
-    [botId, workspaceId, a.owner, name, description, avatar, presetKind, soul, JSON.stringify(capabilities), memory, FULL_ACCESS_BOT_CORE_GRANTS],
+    [botId, workspaceId, a.owner, name, description, avatar, presetKind, soul, JSON.stringify(capabilities), memory, NEW_BOT_CORE_GRANTS],
   );
   const chatRes = await c.query(
     `INSERT INTO bot_chats(id,workspace_id,owner_member_id,bot_id,title,is_home)

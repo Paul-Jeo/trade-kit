@@ -672,8 +672,11 @@ export type BotCoreGrants = BotCoreGrantsInput;
 /** Historical non-escalated default for empty/legacy rows. */
 export const DEFAULT_BOT_CORE_GRANTS: Readonly<BotCoreGrantsV2> = LEGACY_DEFAULT_BOT_CORE_GRANTS;
 
-/** Default full-access grants for newly created Bots and presets. */
-export const NEW_BOT_CORE_GRANTS: Readonly<BotCoreGrantsV2> = FULL_ACCESS_BOT_CORE_GRANTS;
+/** Preserve the existing modules for new Bots and keep prospecting opt-in. */
+export const NEW_BOT_CORE_GRANTS: Readonly<BotCoreGrantsV2> = {
+  ...FULL_ACCESS_BOT_CORE_GRANTS,
+  modules: {...FULL_ACCESS_BOT_CORE_GRANTS.modules, prospecting: false},
+};
 
 export interface BotProfile {
   id: string;

@@ -113,6 +113,9 @@ test('deriveRouteBotContext returns null for /chat and /bots and explicit scopes
 
   assert.equal(deriveRouteBotContext('/')?.scopeKey, 'page:overview');
   assert.equal(deriveRouteBotContext('/prospecting')?.scopeKey, 'prospecting:research');
+  assert.equal(deriveRouteBotContext('/prospecting/leads')?.scopeKey, 'prospecting:leads');
+  assert.equal(deriveRouteBotContext('/prospecting/research')?.scopeKey, 'prospecting:research');
+  assert.equal(deriveRouteBotContext('/prospecting/invalid')?.scopeKey, 'prospecting:research');
   assert.equal(deriveRouteBotContext('/prospecting', '?tab=outreach')?.scopeKey, 'prospecting:outreach');
   assert.equal(deriveRouteBotContext('/prospecting', '?tab=invalid')?.scopeKey, 'prospecting:research');
   assert.equal(deriveRouteBotContext('/customers')?.scopeKey, 'page:customers');

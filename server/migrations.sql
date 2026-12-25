@@ -834,3 +834,64 @@ ALTER TABLE bot_chats
 CREATE UNIQUE INDEX IF NOT EXISTS bot_chats_context_scope_idx
  ON bot_chats(workspace_id, owner_member_id, bot_id, context_scope_key)
  WHERE context_scope_key IS NOT NULL;
+
+-- M4: member-private research, acquisition and evidence. No CRM writes.
+CREATE TABLE IF NOT EXISTS prospect_research_reports (
+ workspace_id text NOT NULL, member_id uuid NOT NULL, id uuid NOT NULL,
+ product_name text NOT NULL, region text NOT NULL, customer_profile text NOT NULL, keywords jsonb NOT NULL,
+ hs_candidates_json jsonb NOT NULL, selected_hs_code text, hs_version integer NOT NULL,
+ hs_history jsonb NOT NULL, stale boolean NOT NULL DEFAULT false, stale_reason text,
+ sources_json jsonb NOT NULL, summary text NOT NULL, status text NOT NULL CHECK(status IN ('needs_review','ready')),
+ created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(workspace_id,member_id,id)
+);
+CREATE INDEX IF NOT EXISTS prospect_reports_recent ON prospect_research_reports(workspace_id,member_id,created_at DESC);
+
+CREATE TABLE IF NOT EXISTS prospect_batches (
+ workspace_id text NOT NULL, member_id uuid NOT NULL, id uuid NOT NULL,
+ query text NOT NULL, source_mode text NOT NULL CHECK(source_mode IN ('public_web','controlled_maps','optional_api')),
+ effective_source text NOT NULL CHECK(effective_source IN ('public_web','controlled_maps','optional_api')),
+ fallback_reason text, maps_url text, raw_hit_count integer NOT NULL DEFAULT 0, counts jsonb NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(workspace_id,member_id,id),
+ CHECK(raw_hit_count = (counts->>'new_company')::int + (counts->>'known_new_evidence')::int +
+   (counts->>'unchanged')::int + (counts->>'duplicate')::int + (counts->>'excluded')::int +
+   (counts->>'pending_review')::int + (counts->>'error')::int)
+);
+CREATE INDEX IF NOT EXISTS prospect_batches_recent ON prospect_batches(workspace_id,member_id,created_at DESC);
+
+CREATE TABLE IF NOT EXISTS prospect_leads (
+ workspace_id text NOT NULL, member_id uuid NOT NULL, id uuid NOT NULL, source_batch_id uuid NOT NULL,
+ company_name text NOT NULL, domain text, email text, country text, identity_keys text[] NOT NULL,
+ crm_customer_id text, status text NOT NULL DEFAULT 'active' CHECK(status IN ('active','withdrawn')),
+ created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(workspace_id,member_id,id),
+ FOREIGN KEY(workspace_id,member_id,source_batch_id) REFERENCES prospect_batches(workspace_id,member_id,id)
+);
+CREATE INDEX IF NOT EXISTS prospect_leads_identity ON prospect_leads USING gin(identity_keys) WHERE status='active';
+
+CREATE TABLE IF NOT EXISTS prospect_batch_hits (
+ workspace_id text NOT NULL, member_id uuid NOT NULL, id uuid NOT NULL, batch_id uuid NOT NULL, ordinal integer NOT NULL,
+ bucket text NOT NULL CHECK(bucket IN ('new_company','known_new_evidence','unchanged','duplicate','excluded','pending_review','error')),
+ candidate jsonb NOT NULL, raw_source_url text NOT NULL, exclusion_reason text, hard_excluded boolean NOT NULL DEFAULT false,
+ lead_id uuid, crm_customer_id text, duplicate_of uuid, restored_from_excluded boolean NOT NULL DEFAULT false,
+ audit jsonb NOT NULL DEFAULT '[]', maps_url text, maps_reviews jsonb NOT NULL DEFAULT '[]',
+ PRIMARY KEY(workspace_id,member_id,id), UNIQUE(workspace_id,member_id,batch_id,ordinal),
+ FOREIGN KEY(workspace_id,member_id,batch_id) REFERENCES prospect_batches(workspace_id,member_id,id),
+ FOREIGN KEY(workspace_id,member_id,lead_id) REFERENCES prospect_leads(workspace_id,member_id,id)
+);
+CREATE INDEX IF NOT EXISTS prospect_hits_lead ON prospect_batch_hits(workspace_id,member_id,lead_id);
+
+CREATE TABLE IF NOT EXISTS prospect_evidences (
+ workspace_id text NOT NULL, member_id uuid NOT NULL, id uuid NOT NULL, lead_id uuid NOT NULL, hit_id uuid NOT NULL,
+ url text NOT NULL, excerpt text NOT NULL, line_ref text NOT NULL,
+ source_type text NOT NULL CHECK(source_type IN ('public_web','controlled_maps','optional_api')),
+ status text NOT NULL DEFAULT 'active' CHECK(status IN ('active','revoked')),
+ created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(workspace_id,member_id,id),
+ FOREIGN KEY(workspace_id,member_id,lead_id) REFERENCES prospect_leads(workspace_id,member_id,id),
+ FOREIGN KEY(workspace_id,member_id,hit_id) REFERENCES prospect_batch_hits(workspace_id,member_id,id)
+);
+CREATE INDEX IF NOT EXISTS prospect_evidence_lead ON prospect_evidences(workspace_id,member_id,lead_id,status);
+
+CREATE TABLE IF NOT EXISTS prospect_dnc_registry (
+ workspace_id text NOT NULL, identity_key text NOT NULL, reason text NOT NULL DEFAULT '永久禁联',
+ created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(workspace_id,identity_key)
+);
