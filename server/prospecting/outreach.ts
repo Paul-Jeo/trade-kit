@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { contactEmails, evaluateOutreachGates, identityKeys, recomputeLeadDossier } from '../../src/prospect-rules.ts';
-import type { ContactEvent, OutreachGate, OutreachReviewInput, ProspectEvidence, ProspectOutreachDraft, SaveOutreachInput } from '../../src/prospect-types.ts';
+import type { ContactEvent, OutreachGate, OutreachReviewInput, ProspectEvidence, ProspectOutreachDraft, SaveOutreachDraftInput } from '../../src/prospect-types.ts';
 import { ApiError } from '../api-error.ts';
 import { catalogState } from '../crm/sidecar.ts';
 import { lockWorkspaceTx, store, workspaceId } from '../store.ts';
@@ -87,13 +87,15 @@ function checkVersion(draft: Draft | undefined, version?: number) {
   if (draft?.status === 'manually_sent') throw new ApiError(409,'已登记手工联系，不能重复操作');
 }
 
-export function saveOutreachDraft(member: string, id: string, input: SaveOutreachInput) {
+export function saveOutreachDraft(member: string, id: string, input: SaveOutreachDraftInput) {
   return store.transaction(async c => {
     await lockMember(c,member);
     const lead = await readLead(c,member,id,true);
     const args = [workspaceId,member,id];
     const {rows:[old]} = await c.query<Draft>(`SELECT ${columns} FROM prospect_outreach_drafts
       WHERE ${scope} AND lead_id=$3 FOR UPDATE`,args);
+    if (old && input.createOnly) throw new ApiError(409,'该企业已存在开发信草稿，请刷新查看最新版本');
+    if (old && input.version === undefined) throw new ApiError(409,'缺少开发信版本，请刷新后再保存');
     checkVersion(old,input.version);
     const modelSubject = old?.modelSubject ?? 'Purchasing enquiries for ' + lead.companyName;
     const modelBody = old?.modelBody ?? `Hello,\n\nCould you let me know who handles supplier enquiries at ${lead.companyName}? I would be happy to share product details if useful.\n\nBest regards`;

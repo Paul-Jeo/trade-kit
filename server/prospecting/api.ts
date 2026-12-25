@@ -1,6 +1,6 @@
 import { isCrmInstant } from '../../src/crm-domain.ts';
 import { evidenceInput } from '../../src/prospect-rules.ts';
-import { CONTACT_EVENTS, PROSPECT_CRM_FIELDS, type ContactInput, type OutreachReviewInput, type SaveOutreachInput } from '../../src/prospect-types.ts';
+import { CONTACT_EVENTS, PROSPECT_CRM_FIELDS, type ContactInput, type OutreachReviewInput, type SaveOutreachDraftInput } from '../../src/prospect-types.ts';
 import { ApiError } from '../api-error.ts';
 import { defineApi, jsonReply, readSubmission, uuidPattern } from '../api-plugin.ts';
 import { openAccess, requestUser } from '../auth.ts';
@@ -29,8 +29,10 @@ function reviewInput(body: Record<string,unknown>): OutreachReviewInput {
   return {version,currentCompanyId:optionalText(body.currentCompanyId,512)};
 }
 
-function draftInput(body: Record<string,unknown>): SaveOutreachInput {
-  return {...reviewInput(body),senderCompanyId:optionalText(body.senderCompanyId,512),
+function draftInput(body: Record<string,unknown>): SaveOutreachDraftInput {
+  const {createOnly} = body;
+  if (createOnly !== undefined && typeof createOnly !== 'boolean') invalid();
+  return {...reviewInput(body),createOnly,senderCompanyId:optionalText(body.senderCompanyId,512),
     recipientName:optionalText(body.recipientName,256),recipientEmail:optionalText(body.recipientEmail,320),
     editedSubject:optionalText(body.editedSubject,500),editedBody:optionalText(body.editedBody,16000)};
 }

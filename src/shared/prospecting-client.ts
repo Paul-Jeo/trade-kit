@@ -1,6 +1,6 @@
 import type { ContactEventInput, ConvertCrmInput, CrmDiffInput, DossierRunInput, EvidenceInput, FollowupAction,
   FollowupQueue, LeadDossier, LeadSummary, MarkSentInput, OutreachGate, OutreachReviewInput, ProspectContactLog,
-  ProspectFollowup, ProspectOutreachDraft, SaveOutreachInput,
+  ProspectFollowup, ProspectOutreachDraft, SaveOutreachDraftInput,
   MapsEntry, MapsReviewInput, MarketResearchReport, ProspectBatch, ProspectConversion, ProspectCrmDiff, ProspectQuery,
   ProspectWorkspace, ResearchInput, RestoreAction } from '../prospect-types.ts';
 import { isClientModeActive } from './presentation-state.ts';
@@ -86,7 +86,7 @@ export const prospectingClient = {
   listOutreachDrafts: (signal?: AbortSignal) => request<ProspectOutreachDraft[]>('outreach',undefined,signal),
   getLeadOutreach: (id: string, signal?: AbortSignal) =>
     request<ProspectOutreachDraft | null>(leadPath(id) + '/outreach',undefined,signal),
-  saveOutreachDraft: (id: string, input: SaveOutreachInput = {}) =>
+  saveOutreachDraft: (id: string, input: SaveOutreachDraftInput = {}) =>
     request<ProspectOutreachDraft>(leadPath(id) + '/outreach/draft',input),
   finalizeOutreachDraft: (id: string, input: OutreachReviewInput = {}) =>
     request<ProspectOutreachDraft>('outreach/' + encodeURIComponent(id) + '/finalize',input),

@@ -207,9 +207,20 @@ test('M6 eight independent gates report all blockers on the editable version', (
     assert.deepEqual(blocked(fields),['missing_recipient_or_email']);
   for (const editedSubject of ['{{Price}}','[待填交期]','TODO','tbd',' ','[Name]','x\r\nbcc:bad'])
     assert.deepEqual(blocked({editedSubject}),['unresolved_placeholder']);
+  for (const editedBody of ['Dear [First Name], we supply [PRICE].','[First Name]','[Last Name]','[Name]','[Company]',
+    '[PRICE]','[Product]','[Quantity]','[Date]','[Lead Time]','[公司名]','[价格]','[数量]','[交期]','[日期]','[ first_name ]'])
+    assert.deepEqual(blocked({editedBody}),['unresolved_placeholder'],editedBody);
   for (const editedBody of ['The lowest price','无条件保证交货','保证 7 天交付','承担全部损失','免责','We guarantee delivery',
-    'We indemnify you','We cover all losses'])
-    assert.deepEqual(blocked({editedBody}),['over_commitment']);
+    'We indemnify you','We cover all losses','We guarantee the lowest possible unit price.',
+    'We offer the lowest per-unit price.','We guarantee a 5-day lead-time.','A 7-day lead time is guaranteed.',
+    'We promise delivery within five days.','We guarantee a 5‑day lead‑time.',
+    '我方承诺七天内交货，逾期全额退款。','承诺十个工作日内交付。',
+    '我方承诺最低单价。','逾期全额退款','逾期赔偿'])
+    assert.deepEqual(blocked({editedBody}),['over_commitment'],editedBody);
+  for (const editedBody of ['Dear Jane, our unit price is USD 5. Estimated lead-time is 7 days.',
+    'Dear Mr. Lee, could you confirm the quantity and delivery date?','We are committed to a long-term partnership.',
+    '您好，参考单价为 5 元，预计七天内交货，具体交期以订单确认为准。'])
+    assert.deepEqual(blocked({editedBody}),[],editedBody);
   assert.deepEqual(blocked({senderCompanyId:''}),['sender_company_mismatch']);
   assert.deepEqual(blocked({senderCompanyId:'disabled'}),['sender_company_mismatch']);
   const failed = evaluateOutreachGates(draft,{...context,dossier:recomputeLeadDossier(proofs.slice(1))});

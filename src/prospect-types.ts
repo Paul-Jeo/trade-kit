@@ -188,7 +188,7 @@ export interface OutreachFields {
   editedBody: string;
 }
 export interface OutreachReviewInput { version?: number; currentCompanyId?: string }
-export type SaveOutreachInput = Partial<OutreachFields> & OutreachReviewInput;
+export type SaveOutreachDraftInput = Partial<OutreachFields> & OutreachReviewInput & {createOnly?: boolean};
 export interface ProspectOutreachDraft extends OutreachFields {
   id: string;
   leadId: string;

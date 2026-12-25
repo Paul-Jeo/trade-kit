@@ -413,7 +413,7 @@ test('M4–M6 acquisition through manual follow-up on PG17',async t => {
       const missing = await call(finalize,{},422);
       assert.deepEqual(missing.blockers.map((g:OutreachGate) => g.code),['missing_recipient_or_email']);
       await call(mark,{opId:'not-ready'},422);
-      const unsafe = await call(save,{editedSubject:'{{subject}}',editedBody:'保证最低价',modelBody:'spoof',senderCompanyId:'gone'});
+      const unsafe = await call(save,{version:first.version,editedSubject:'{{subject}}',editedBody:'保证最低价',modelBody:'spoof',senderCompanyId:'gone'});
       assert.equal(unsafe.modelBody,first.modelBody);
       assert.equal((await call(finalize,{},422)).blockers.length,4);
       await call(save,{version:first.version},409);
@@ -475,15 +475,57 @@ test('M4–M6 acquisition through manual follow-up on PG17',async t => {
         WHERE identity_key=ANY($1)`,[['name:atlas','domain:atlas.test','email:buy@atlas.test']])).rowCount,3);
       assert.ok((await call(detail)).gates.some((g:OutreachGate) => g.code === 'unsubscribed_or_refused' && g.status === 'blocked'));
     });
+    async function verifiedLead(kind: string) {
+      const email = 'buy@'+kind.replaceAll('_','-')+'.test';
+      const row = candidate(kind,{email,excerpt:kind+' '+email});
+      const batch = await prospect(me.id,{query:kind,sourceMode:'public_web'},{publicWeb:async () => [row]});
+      const id = batch.hits[0].leadId;
+      const path = 'leads/'+id;
+      for (const dimensionKey of DOSSIER_DIMENSIONS) await call(path+'/evidences',{
+        dimensionKey,sourceKind:'public_web',verdict:'supports',url:row.url,lineRef:'L1',excerpt:row.excerpt},201);
+      return {id,path,row};
+    }
+    await t.test('M6 unsafe drafts block both finalize and manual contact without receipts or follow-ups',async t => {
+      for (const [kind,editedBody,code] of [
+        ['unit-price','We guarantee the lowest possible unit price.','over_commitment'],
+        ['lead-time','We guarantee a 5-day lead-time.','over_commitment'],
+        ['refund','我方承诺七天内交货，逾期全额退款。','over_commitment'],
+        ['template','Dear [First Name], we supply [PRICE].','unresolved_placeholder'],
+      ]) await t.test(kind,async () => {
+        const {id,path} = await verifiedLead(kind);
+        const draft = await call(path+'/outreach/draft',{senderCompanyId:'seller',recipientName:'Purchasing',editedBody});
+        const review = {version:draft.version,currentCompanyId:'seller'};
+        const url = 'outreach/'+draft.id;
+        for (const result of [await call(url+'/finalize',review,422),
+          await call(url+'/mark-sent',{...review,opId:'blocked-'+kind},422)]) {
+          assert.deepEqual(result.gates.filter((g:OutreachGate) => g.status === 'blocked').map((g:OutreachGate) => g.code),[code]);
+        }
+        assert.equal((await db.query('SELECT FROM prospect_contact_logs WHERE lead_id=$1',[id])).rowCount,0);
+        assert.equal((await db.query('SELECT FROM prospect_followups WHERE lead_id=$1',[id])).rowCount,0);
+      });
+    });
+    await t.test('M6 stale creation and unversioned edits cannot replace a finalized draft',async () => {
+      const {path} = await verifiedLead('two-tabs');
+      const detail = path+'/outreach';
+      const save = detail+'/draft';
+      assert.equal(await call(detail),null);
+      const draft = await call(save,{createOnly:true,senderCompanyId:'seller',recipientName:'Purchasing'});
+      const ready = await call('outreach/'+draft.id+'/finalize',{version:draft.version,currentCompanyId:'seller'});
+      assert.equal(ready.status,'ready_for_manual_send');
+      assert.equal(ready.version,2);
+      const snapshot = async () => (await db.query('SELECT * FROM prospect_outreach_drafts WHERE id=$1',[draft.id])).rows[0];
+      const before = await snapshot();
+      assert.match((await call(save,{createOnly:true,editedBody:'Stale tab'},409)).error,/已存在/);
+      await call(save,{createOnly:true,version:ready.version},409);
+      await call(save,{editedBody:'Missing version'},409);
+      await call(save,{version:draft.version},409);
+      await call(save,{createOnly:'true',version:ready.version},400);
+      assert.deepEqual(await snapshot(),before);
+      assert.deepEqual(await call(detail),ready);
+    });
     await t.test('M6 replies, hard bounces, vacations and manual resolution stop the correct steps',async () => {
       for (const kind of ['replied','bounced','out_of_office','manual','crm']) {
-        const email = 'buy@'+kind.replaceAll('_','-')+'.test';
-        const row = candidate(kind,{email,excerpt:kind+' '+email});
-        const batch = await prospect(me.id,{query:kind,sourceMode:'public_web'},{publicWeb:async () => [row]});
-        const id = batch.hits[0].leadId;
-        const path = 'leads/'+id;
-        for (const dimensionKey of DOSSIER_DIMENSIONS) await call(path+'/evidences',{
-          dimensionKey,sourceKind:'public_web',verdict:'supports',url:row.url,lineRef:'L1',excerpt:row.excerpt},201);
+        const {id,path,row} = await verifiedLead(kind);
         const draft = await call(path+'/outreach/draft',{senderCompanyId:'seller',recipientName:'Purchasing'});
         await call('outreach/'+draft.id+'/finalize',{});
         await call('outreach/'+draft.id+'/mark-sent',{opId:'sent-'+kind});

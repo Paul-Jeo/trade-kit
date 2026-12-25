@@ -167,6 +167,10 @@ export function contactEmails(excerpt: string): string[] {
   return excerpt.match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi) ?? [];
 }
 
+export function isValidOutreachEmail(email: string) {
+  return /^[\w+-]+(?:\.[\w+-]+)*@(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}$/i.test(email.trim());
+}
+
 export function rankProspects(query: string, items: ProspectCandidate[]) {
   const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]+/gu))];
   return items.map(item => {
@@ -278,13 +282,16 @@ export function computeFollowupSchedule(contactedAtIso: string): FollowupStep[] 
 }
 
 const overCommitment = [
-  /最低价|价格最低|保证.{0,8}低于|(?:lowest|cheapest|unbeatable)[ -]+(?:possible\s+)?price|beat any (?:price|quote)/i,
-  /(?:保证|担保|确保|无条件|百分之百|100%).{0,20}(?:交货|交付|交期|到货|发货)|包交期|(?:交期|交货).{0,10}(?:保证|无条件|绝不延误)/,
-  /(?:guarantee\w*|unconditional\w*|100%).{0,40}(?:deliver\w*|ship\w*|lead time)|(?:delivery|shipment).{0,15}guaranteed/i,
-  /免责|无条件.{0,8}(?:赔|退款)|(?:全部|所有|一切|全额|无限).{0,6}(?:损失|赔偿|责任)|包赔/,
+  /最低单?价|(?:价格|单价)最低|保证.{0,8}低于|beat any (?:price|quote)/i,
+  /\b(?:lowest|cheapest|unbeatable)[ -]+(?:(?:possible|available|market|wholesale|factory|per[ -]unit|unit)[ -]+){0,3}price/i,
+  /(?:保证|担保|确保|承诺|无条件|百分之百|100%)[^。！？]{0,20}(?:交货|交付|交期|到货|发货)|包交期|(?:交期|交货).{0,10}(?:保证|承诺|无条件|绝不延误)/,
+  /\b(?:guarantee\w*|promise[ds]?|commit(?:ted)? to|unconditional\w*|100%)[^.!?]{0,40}\b(?:deliver|ship|lead[ -]time)/i,
+  /\b(?:delivery|shipment|lead[ -]time)[^.!?]{0,15}guaranteed/i,
+  /免责|(?:无条件|逾期|延期).{0,8}(?:赔|退款)|(?:全部|所有|一切|全额|无限).{0,6}(?:损失|赔偿|责任)|包赔/,
   /indemnify|waive.{0,20}liability|(?:cover|compensate).{0,12}(?:all|any) (?:loss|damage)|full compensation/i,
 ];
 const placeholder = /\{\{|\}\}|\[\s*(?:待|请填|填入|姓名|公司|产品|name|company|recipient|insert|your |product)|\b(?:TBD|TODO|TBC)\b/i;
+const templateField = /\[\s*(?:(?:first|last|full)[ _-]?name|(?:unit[ _-]?)?price|quantity|qty|date|lead[ _-]?time|联系人|收件人|价格|单价|数量|日期|交期|交货期)\s*\]/i;
 
 export function evaluateOutreachGates(draft: OutreachFields, context: {
   dnc: boolean;
@@ -297,9 +304,10 @@ export function evaluateOutreachGates(draft: OutreachFields, context: {
 }): OutreachGate[] {
   const {dnc,history,activeCompanyIds,currentCompanyId,dossier,evidenceRevoked,verifiedEmails} = context;
   const {senderCompanyId,recipientEmail,recipientName,editedSubject,editedBody} = draft;
-  const content = (editedSubject + '\n' + editedBody).normalize('NFKC').replace(/\p{Cf}/gu,'').replace(/\s+/g,' ');
+  const content = (editedSubject + '\n' + editedBody).normalize('NFKC').replace(/\p{Cf}/gu,'')
+    .replace(/\p{Pd}/gu,'-').replace(/\s+/g,' ');
   const email = recipientEmail.trim().toLowerCase();
-  const validEmail = /^[\w+-]+(?:\.[\w+-]+)*@(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}$/i.test(email);
+  const fields = content + ' ' + recipientName;
   const gate = (code: OutreachGate['code'], ok: boolean, pass: string, block: string): OutreachGate =>
     ({code,status:ok ? 'passed' : 'blocked',reason:ok ? pass : block});
   return [
@@ -314,8 +322,8 @@ export function evaluateOutreachGates(draft: OutreachFields, context: {
       '背调四维均已核实',evidenceRevoked ? '关键证据已撤销，请重新核实' : dossier.outreachEligibility.reason || '背调四维尚未核实'),
     gate('over_commitment',!overCommitment.some(rule => rule.test(content)),'未发现越权承诺','请移除最低价、交期保证或免责赔偿承诺'),
     gate('unresolved_placeholder',!!editedSubject.trim() && !!editedBody.trim() && !/[\r\n]/.test(editedSubject) &&
-      !placeholder.test(content + ' ' + recipientName),'主题与正文齐备','请补全主题、正文并替换占位符'),
-    gate('missing_recipient_or_email',!!recipientName.trim() && validEmail &&
+      !placeholder.test(fields) && !templateField.test(fields),'主题与正文齐备','请补全主题、正文并替换占位符'),
+    gate('missing_recipient_or_email',!!recipientName.trim() && isValidOutreachEmail(email) &&
       verifiedEmails.some(address => address.trim().toLowerCase() === email),
       '收件人和邮箱已核对','请填写收件人和已核实的联系邮箱，目前只能保存内部草稿'),
   ];
