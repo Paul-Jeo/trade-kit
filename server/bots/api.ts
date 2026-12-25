@@ -168,9 +168,10 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
       return reply(200, await transaction(a, c => register(c, a, fingerprintShort, label)));
     }
     if (path === "/runs") {
-      fields(body, ["kind","operationId","threadId","companyId","automationId","autoSyncUnbound"]);
+      fields(body, ["kind","operationId","threadId","threadIds","accountIds","scopeMode","companyId","automationId","autoSyncUnbound"]);
       if (body.kind === "order_prefill") {
-        if (body.automationId !== undefined || body.autoSyncUnbound !== undefined) bad();
+        if (body.automationId !== undefined || body.autoSyncUnbound !== undefined ||
+            body.threadIds !== undefined || body.accountIds !== undefined || body.scopeMode !== undefined) bad();
         const { companyId } = body;
         if (typeof companyId !== "string" || !companyId.trim() || companyId.includes("\0") || !body.threadId) bad();
         const thread = uuid(body.threadId), id = operation(body.operationId);
@@ -181,7 +182,11 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
       const id = operation(body.operationId), thread = body.threadId === undefined ? undefined : uuid(body.threadId);
       const automationId = body.automationId === undefined ? undefined : uuid(body.automationId);
       if (body.autoSyncUnbound !== undefined && typeof body.autoSyncUnbound !== "boolean") bad();
-      return reply(200, await transaction(a, c => createRun(c, a, id, thread, undefined, body.autoSyncUnbound === true, automationId)));
+      const scopeOptions =
+        body.scopeMode !== undefined || body.threadIds !== undefined || body.accountIds !== undefined
+          ? { scopeMode: body.scopeMode, threadIds: body.threadIds, accountIds: body.accountIds }
+          : undefined;
+      return reply(200, await transaction(a, c => createRun(c, a, id, thread, undefined, body.autoSyncUnbound === true, automationId, scopeOptions)));
     }
     if (path === "/claim" || path === "/dispatch/claim") {
       fields(body, ["autoSyncUnbound"]);

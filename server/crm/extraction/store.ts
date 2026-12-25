@@ -44,15 +44,17 @@ async function binding(c: PoolClient, user: User, threadId: string, lock = false
   enabled();
   if (lock) await c.query(`SELECT id FROM wa_accounts WHERE workspace_id=$1 AND id=(
     SELECT wa_account_id FROM chat_threads WHERE workspace_id=$1 AND id=$2) FOR SHARE`, [workspaceId, threadId]);
-  const { rows } = await c.query<Binding & { group: boolean }>(`SELECT t.id AS "threadId",t.customer_id AS "customerId",
-    a.id AS "accountId",t.is_group AS "group",CASE WHEN a.wa_jid LIKE 'zalo:%' THEN 'zalo'
+  const { rows } = await c.query<Binding & { group: boolean; peerJid: string }>(`SELECT t.id AS "threadId",t.customer_id AS "customerId",
+    a.id AS "accountId",t.is_group AS "group",t.peer_jid AS "peerJid",CASE WHEN a.wa_jid LIKE 'zalo:%' THEN 'zalo'
     WHEN a.wa_jid LIKE 'meta:%' THEN 'meta' ELSE 'whatsapp' END AS platform
     FROM wa_accounts a JOIN chat_threads t ON t.workspace_id=a.workspace_id AND t.wa_account_id=a.id
     WHERE a.workspace_id=$1 AND t.id=$2 AND a.status='active' AND ($3::uuid IS NULL OR a.member_id=$3)
     ${lock ? "FOR UPDATE OF t" : ""}`, [workspaceId, threadId, user.role === "admin" ? null : user.id]);
   const row = rows[0];
   if (!row) denied();
-  if (row.group || !row.customerId) invalid("请先选择已关联客户的单聊");
+  if (row.group) invalid("群聊不支持自动建档，请仅选择单聊会话");
+  if (row.peerJid.endsWith("@broadcast")) invalid("广播会话不支持自动建档");
+  if (!row.customerId) invalid("请先选择已关联客户的单聊");
   return row;
 }
 

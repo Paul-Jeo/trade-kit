@@ -40,6 +40,7 @@ import {usePresentationMode} from '../shared/presentation-mode';
 import {useStore} from '../shared/store-context';
 import {botDesktopClient} from '../shared/bot-desktop-client';
 import {dispatchBotsInvalidate, generateBotOperationId} from '../shared/bots-client';
+import {runCrmFiling} from '../shared/crm-client';
 import {useRegisterShellRightPanel} from '../shared/shell-chrome';
 import {Btn, Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
@@ -48,6 +49,15 @@ import {ChatMessageItem} from './ChatMessageItem';
 import {ChatRightPanel} from './ChatRightPanel';
 import {ChatTranslateBar} from './ChatTranslateBar';
 import {CustomerLinkModal} from './CustomerLinkModal';
+import {
+  clearThreadFilingConflict,
+  finishThreadFilingError,
+  finishThreadFilingSuccess,
+  getThreadFilingRuntime,
+  shouldApplyThreadFilingOutcome,
+  startThreadFiling,
+  type ThreadFilingStore,
+} from './chat-filing-state';
 import {
   ChatApiError,
   MAX_CHAT_SEARCH_LENGTH,
@@ -479,6 +489,9 @@ export function ChatPage() {
     kind: 'info' | 'ok' | 'error';
   } | null>(null);
   const [quickCustomerDraftStore, setQuickCustomerDraftStore] = useState<QuickCustomerDraftStore>({});
+  const [threadFilingStore, setThreadFilingStore] = useState<ThreadFilingStore>({});
+  const threadFilingStoreRef = useRef<ThreadFilingStore>({});
+  threadFilingStoreRef.current = threadFilingStore;
   const [bindingRefresh, setBindingRefresh] = useState<{
     threadId: string;
     status: 'loading' | 'failed';
@@ -2221,6 +2234,11 @@ export function ChatPage() {
       const updated = await linkThreadCustomer(targetThreadId, customerId, sessionScopeKey);
       notify(customerLinkToast(updated));
       if (!mountedRef.current) return;
+      setThreadFilingStore(prev => {
+        const next = clearThreadFilingConflict(prev, updated.id);
+        threadFilingStoreRef.current = next;
+        return next;
+      });
       setThreads(prev => prev.map(item => (item.id === updated.id ? updated : item)));
       setLiveMatchedThread(prev => (prev?.id === updated.id ? updated : prev));
       if (selectedThreadIdRef.current === updated.id) {
@@ -2475,6 +2493,70 @@ export function ChatPage() {
       }
     }
     setNarrowPanelActive(openPanel);
+  }
+
+  async function handleOneClickFileThread(targetThreadId: string) {
+    if (!sessionScopeKey) return;
+    const currentRuntime = getThreadFilingRuntime(threadFilingStoreRef.current, targetThreadId);
+    if (currentRuntime.phase === 'processing') return;
+    const started = startThreadFiling(threadFilingStoreRef.current, targetThreadId);
+    threadFilingStoreRef.current = started.store;
+    setThreadFilingStore(started.store);
+    try {
+      const response = await runCrmFiling({
+        scopeMode: 'single_thread',
+        threadId: targetThreadId,
+      });
+      const item = response.results[0];
+      if (!item || !shouldApplyThreadFilingOutcome({
+        mounted: mountedRef.current,
+        threadId: targetThreadId,
+        requestSeq: started.requestSeq,
+        store: threadFilingStoreRef.current,
+      })) return;
+      const nextStore = finishThreadFilingSuccess(threadFilingStoreRef.current, {
+        threadId: targetThreadId,
+        requestSeq: started.requestSeq,
+        result: item,
+      });
+      threadFilingStoreRef.current = nextStore;
+      setThreadFilingStore(nextStore);
+      if (item.status === 'needs_review') {
+        notify({text: `匹配到 ${item.conflictCandidates.length} 位已有客户，请人工核对后关联。`, kind: 'info'});
+        return;
+      }
+      if (item.customerId) {
+        void syncExternalCustomer?.();
+        setRefreshTick(t => t + 1);
+        setCustomerContextTick(t => t + 1);
+        notify({text: `建档完成：${item.statusLabel}`, kind: 'success'});
+        return;
+      }
+      notify({text: item.reason || '当前会话缺少可识别信息，可手动建档或关联已有客户。', kind: 'info'});
+      const active = activeThreadRef.current;
+      if (active && active.id === targetThreadId) {
+        handleOpenQuickCustomer(targetThreadId, active.peerPhone);
+      }
+    } catch (error) {
+      if (!shouldApplyThreadFilingOutcome({
+        mounted: mountedRef.current,
+        threadId: targetThreadId,
+        requestSeq: started.requestSeq,
+        store: threadFilingStoreRef.current,
+      })) return;
+      const message = readableError(
+        error instanceof Error ? error.message : '',
+        '单聊建档失败，请稍后重试。',
+      );
+      const nextStore = finishThreadFilingError(threadFilingStoreRef.current, {
+        threadId: targetThreadId,
+        requestSeq: started.requestSeq,
+        error: message,
+      });
+      threadFilingStoreRef.current = nextStore;
+      setThreadFilingStore(nextStore);
+      notify({text: message, kind: 'error'});
+    }
   }
 
   function handleOpenQuickCustomer(threadId: string, defaultPhone: string) {
@@ -3945,6 +4027,7 @@ export function ChatPage() {
               contextLoading={customerContextLoading}
               contextError={customerContextError}
               linkingCustomer={linkingCustomer}
+              filingRuntime={getThreadFilingRuntime(threadFilingStore, activeThread?.id)}
               canFillDesktopComposer={canFillDesktopComposer}
               hasDesktopFillTarget={Boolean(liveFillTarget)}
               usePrimaryGenerateBtn={isLiveMode}
@@ -4009,6 +4092,7 @@ export function ChatPage() {
               onQuickLinkCandidate={(targetThreadId, customerId) =>
                 void handleLinkCustomer(targetThreadId, customerId, false)
               }
+              onOneClickFileThread={targetThreadId => void handleOneClickFileThread(targetThreadId)}
               onUnlinkCustomer={targetThreadId => void handleLinkCustomer(targetThreadId, null, false)}
               onOpenQuickCustomer={handleOpenQuickCustomer}
               onCloseQuickCustomer={handleCloseQuickCustomer}

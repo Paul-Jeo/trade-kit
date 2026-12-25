@@ -4,6 +4,7 @@ import { defineApi, jsonReply, readJson } from "../api-plugin.ts";
 import { checkWrite, requestUser } from "../auth.ts";
 import { executeCrmActions, getCrmEvents, getCrmSnapshot, getCustomerTimeline, migrateWorkspaceToSidecar } from "./store.ts";
 import { extractThread, getCustomerSuggestions } from "./extraction/store.ts";
+import { runCrmFiling } from "./filing-engine.ts";
 import { denied, id, invalid, object, parseFilter, uuid } from "./validation.ts";
 
 export const crmApi = defineApi("crm-api", () => async (req, res, next) => {
@@ -16,7 +17,7 @@ export const crmApi = defineApi("crm-api", () => async (req, res, next) => {
   try {
     const match = pathname.match(/^\/api\/crm\/customers\/([^/]+)\/(actions|timeline|suggestions)$/);
     const extract = pathname.match(/^\/api\/crm\/threads\/([^/]+)\/extract$/);
-    if (!match && !extract && !["/api/crm/snapshot", "/api/crm/events", "/api/crm/actions", "/api/crm/migrate"].includes(pathname)) return next();
+    if (!match && !extract && !["/api/crm/snapshot", "/api/crm/events", "/api/crm/actions", "/api/crm/migrate", "/api/crm/filing"].includes(pathname)) return next();
     const customerId = match && id(decodeURIComponent(match[1]));
     if (req.method === "GET" && customerId && match?.[2] === "suggestions") {
       const threadId = searchParams.has("threadId") ? uuid(searchParams.get("threadId")) : undefined;
@@ -43,6 +44,10 @@ export const crmApi = defineApi("crm-api", () => async (req, res, next) => {
         object(body, ["force"]);
         if (body.force !== undefined && typeof body.force !== "boolean") invalid();
         return reply(200, await extractThread(user, uuid(decodeURIComponent(extract[1])), body.force === true));
+      }
+      if (pathname === "/api/crm/filing") {
+        const body: unknown = await readJson(req, 256 * 1024, "建档请求超过 256 KiB");
+        return reply(200, await runCrmFiling(user, body));
       }
       if (pathname === "/api/crm/migrate") {
         if (user.role !== "admin") denied();

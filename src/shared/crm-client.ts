@@ -1,5 +1,6 @@
 import type {
-  CrmActionReceipt, CrmActionRequest, CrmActiveTier, CrmAiSuggestion, CrmEvent, CrmEvidenceRef, CrmOpportunity, CrmOpportunityStage,
+  CrmActionReceipt, CrmActionRequest, CrmActiveTier, CrmAiSuggestion, CrmEvent, CrmEvidenceRef,
+  CrmFilingRequest, CrmFilingResponse, CrmOpportunity, CrmOpportunityStage,
   CrmProfile, CrmQueryFilter, CrmSnapshotSummary, CrmTagDefinition, CrmTagLink, CrmThreadSignal,
 } from "../crm-domain.ts";
 
@@ -132,6 +133,10 @@ export function runCrmMigration(options: { dryRun: boolean }, signal?: AbortSign
 
 export function extractThreadCrm(threadId: string, options: { force?: boolean } = {}, signal?: AbortSignal) {
   return request<CrmExtractionResult>("/threads/" + encodeURIComponent(threadId) + "/extract", signal, options);
+}
+
+export function runCrmFiling(input: CrmFilingRequest, signal?: AbortSignal) {
+  return request<CrmFilingResponse>("/filing", signal, input);
 }
 
 export function fetchCustomerSuggestions(customerId: string, options: { threadId?: string } = {}, signal?: AbortSignal) {
