@@ -19,7 +19,8 @@ async function preview(c: PoolClient, member: string, id: string, input: CrmDiff
   }
   const index = await directory(c);
   const ids = new Set(lead.keys.flatMap(key => index.customers.get(key) ?? []));
-  const candidates = [...index.byId.values()].filter(customer => ids.has(customer.id));
+  const customers = [...index.byId.values()];
+  const candidates = customers.filter(customer => ids.has(customer.id));
   const requiresTargetSelection = !input.targetCustomerId && candidates.length > 1;
   const targetCustomerId = input.targetCustomerId ?? candidates[0]?.id ?? null;
   const target = targetCustomerId ? index.byId.get(targetCustomerId) : undefined;
@@ -34,8 +35,11 @@ async function preview(c: PoolClient, member: string, id: string, input: CrmDiff
     snapshot = {master:master.item,profile:profile?.data};
   }
   const dnc = isBlocked(lead,index,target?.id);
-  const diff = crmFieldDiff(lead,target && {...target,note:snapshot?.master.note ?? ''});
-  const crmVersionToken = hash({workspaceId,member,lead,snapshot,dnc,requiresTargetSelection});
+  const email = lead.email?.trim().toLowerCase();
+  const emailOwnedByOtherCustomer = !!email && customers.some(customer =>
+    customer.id !== targetCustomerId && customer.email.trim().toLowerCase() === email);
+  const diff = crmFieldDiff(lead,target && {...target,note:snapshot?.master.note ?? ''},emailOwnedByOtherCustomer);
+  const crmVersionToken = hash({workspaceId,member,lead,snapshot,dnc,requiresTargetSelection,emailOwnedByOtherCustomer});
   return {...diff,targetCustomerId,candidates,requiresTargetSelection,dnc,crmVersionToken};
 }
 

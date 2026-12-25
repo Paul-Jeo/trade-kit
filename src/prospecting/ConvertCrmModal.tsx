@@ -390,7 +390,8 @@ export function ConvertCrmModal({
                     <div className="prospecting-crm-section-head">
                       <span className="prospecting-chip is-muted">无需变更</span>
                       <span className="prospecting-muted-note">
-                        {grouped.unchanged.map(item => CRM_FIELD_LABELS[item.field]).join('、')}
+                        {grouped.unchanged.map(({field, reason}) =>
+                          CRM_FIELD_LABELS[field] + (reason ? `（${reason}）` : '')).join('、')}
                       </span>
                     </div>
                   </section>

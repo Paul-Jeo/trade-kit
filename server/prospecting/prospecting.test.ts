@@ -8,6 +8,7 @@ import test from 'node:test';
 import { pgBin } from '../../tests/runtime.ts';
 import { PROSPECT_BUCKETS, type LeadDossier, type ProspectBatch, type ProspectCandidate } from '../../src/prospect-types.ts';
 import { create as createCustomer } from '../../src/customers.ts';
+import type { Customer } from '../../src/domain.ts';
 import { publicSearch, readPublicPage } from './public-web.ts';
 
 test('every hop resolves again, all answers checked, no Maps, social or private sockets',async () => {
@@ -362,6 +363,39 @@ test('M4 acquisition and M5 dossier and conversion on PG17',async t => {
       assert.equal(result.dnc,true);
       assert.equal((await db.query('SELECT do_not_contact FROM crm_profiles WHERE customer_id=$1',[buyer.id])).rows[0].do_not_contact,true);
       assert.deepEqual(result.appliedFields,{});
+    });
+    await t.test('linking by name preserves the email owned by a different CRM customer',async () => {
+      const name = 'Alpha GmbH';
+      const email = 'buy@alpha.test';
+      items = [candidate(name,{email})];
+      const leadId = (await create()).hits[0].leadId;
+      const path = 'leads/'+leadId;
+      const blank = {phone:'',address:'',note:'',registration:'',contact:''};
+      const target = createCustomer({...blank,name,email:''});
+      const owner = createCustomer({...blank,name:'Alpha Sales Office',email});
+      const append = (customer: Customer) => db.query(`UPDATE workspace_state
+        SET data=jsonb_set(data,'{customers}',(data->'customers') || $2::jsonb) WHERE workspace_id=$1`,[workspaceId,customer]);
+      await append(target);
+      const selection = {targetCustomerId:target.id};
+      const before = await call(path+'/crm-diff',selection);
+      assert.equal(before.fields[1].action,'fill_empty');
+      await append(owner);
+      const request = {...selection,opId:'alpha',decisions:{}};
+      const stale = await call(path+'/convert-crm',{...request,crmVersionToken:before.crmVersionToken},409);
+      assert.match(stale.error,/重新预览/);
+      assert.equal((await call(path+'/crm-diff',{})).requiresTargetSelection,true);
+      const diff = await call(path+'/crm-diff',selection);
+      assert.equal(diff.requiresTargetSelection,false);
+      assert.equal(diff.fields[1].action,'unchanged');
+      const receipt = await call(path+'/convert-crm',{...request,crmVersionToken:diff.crmVersionToken});
+      assert.equal(receipt.crmCustomerId,target.id);
+      assert.equal(Object.hasOwn(receipt.appliedFields,'email'),false);
+      const customers: Customer[] = (await store.state()).data.customers;
+      assert.equal(customers.find(c => c.id === target.id)?.email,'');
+      assert.deepEqual(customers.find(c => c.id === owner.id),owner);
+      assert.deepEqual((await db.query(`SELECT l.linked_crm_customer_id,c.crm_customer_id FROM prospect_leads l
+        JOIN prospect_crm_conversions c ON c.lead_id=l.id WHERE l.id=$1 AND c.op_id='alpha'`,[leadId])).rows,
+        [{linked_crm_customer_id:target.id,crm_customer_id:target.id}]);
     });
   } finally { await app.close(); }
 });

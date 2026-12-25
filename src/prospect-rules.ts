@@ -208,7 +208,8 @@ export function outreachEligibility(dimensions: DossierAssessment['dimensions'],
   return {eligible:!reasons.length,reason:reasons.join('、') || null};
 }
 
-export function crmFieldDiff(lead: ProspectIdentity, target?: ProspectCrmCustomer & {note: string}) {
+export function crmFieldDiff(lead: ProspectIdentity, target?: ProspectCrmCustomer & {note: string},
+  emailOwnedByOtherCustomer = false) {
   const note = [lead.domain && '官网 ' + lead.domain,lead.country && '国家/地区 ' + lead.country].filter(Boolean).join('\n');
   const values = {name:lead.companyName,email:lead.email ?? '',note};
   const fields = PROSPECT_CRM_FIELDS.map((field): CrmFieldDiff => {
@@ -216,6 +217,8 @@ export function crmFieldDiff(lead: ProspectIdentity, target?: ProspectCrmCustome
     const crmValue = target?.[field] ?? '';
     // CRM has no per-field provenance. Treat every populated value as manually maintained.
     const protectedByManual = !!crmValue.trim();
+    if (field === 'email' && emailOwnedByOtherCustomer)
+      return {field,action:'unchanged',protectedByManual,crmValue,prospectValue,reason:'该邮箱已被其他 CRM 客户占用，保持目标客户原值'};
     const action = !prospectValue ? 'unchanged' : !target ? 'create_new' : !protectedByManual ? 'fill_empty' :
       crmValue.trim() !== prospectValue ? 'conflict_choice' : field === 'note' ? 'unchanged' : 'link_existing';
     return {field,action,protectedByManual,crmValue,prospectValue};

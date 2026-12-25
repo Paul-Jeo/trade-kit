@@ -173,3 +173,17 @@ test('CRM diff only applies explicit conflict choices and never clears existing 
   assert.equal(empty.fields[1].action,'unchanged');
   assert.deepEqual(resolveCrmDiff(empty.fields,{email:'use_prospect'}),{});
 });
+
+test('an email owned by another CRM customer cannot fill or replace the target email', () => {
+  const lead = {companyName:'Alpha GmbH',email:'buy@alpha.test'};
+  for (const email of ['', 'manual@alpha.test']) {
+    const target = {id:'A',name:lead.companyName,email,note:''};
+    const {fields} = crmFieldDiff(lead,target,true);
+    const field = fields.find(f => f.field === 'email');
+    assert.equal(field?.action,'unchanged');
+    assert.equal(field.crmValue,email);
+    assert.match(field.reason ?? '',/其他 CRM 客户占用/);
+    assert.deepEqual(resolveCrmDiff(fields,{}),{});
+    assert.deepEqual(resolveCrmDiff(fields,{email:'use_prospect'}),{});
+  }
+});

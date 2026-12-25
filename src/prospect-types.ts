@@ -95,6 +95,7 @@ export type AppliedFields = Partial<Record<ProspectCrmField,string>>;
 export interface CrmFieldDiff {
   field: ProspectCrmField;
   action: ConversionMode | 'fill_empty' | 'conflict_choice' | 'unchanged';
+  reason?: string;
   protectedByManual: boolean;
   crmValue: string;
   prospectValue: string;
