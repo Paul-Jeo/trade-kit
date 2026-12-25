@@ -1,0 +1,387 @@
+import {useEffect, useMemo, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefObject} from 'react';
+import {useLocation, useNavigate} from 'react-router-dom';
+import {
+  ArrowSquareOut,
+  ArrowUp,
+  Plus,
+  Robot,
+  Stop,
+  X,
+} from '@phosphor-icons/react';
+import {BotMarkdown} from '../shared/BotMarkdown';
+import {useGlobalBot} from '../shared/GlobalBotContext';
+import {
+  GLOBAL_BOT_OFFLINE_COPY,
+  buildExpandToBotsUrl,
+  deriveRouteBotContext,
+  resolveEffectiveScopedModel,
+} from '../shared/global-bot-state';
+import {ProviderModelPicker} from '../shared/ProviderModelPicker';
+import {useShellChrome} from '../shared/shell-chrome';
+import {Btn, isImeComposing} from '../shared/ui';
+
+const MOBILE_QUERY = '(max-width: 760px)';
+
+export function GlobalBotSidebar({
+  open,
+  onClose,
+  mobileTriggerRef,
+}: {
+  open: boolean;
+  onClose: () => void;
+  mobileTriggerRef: RefObject<HTMLButtonElement | null>;
+}) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const {botContext, hasPageRightPanel} = useShellChrome();
+  const {
+    enabled,
+    bots,
+    activeBot,
+    selectBot,
+    messagesByChat,
+    workspaceLoaded,
+    workspaceLoading,
+    workspaceError,
+    ensureWorkspaceLoaded,
+    desktopOnline,
+    providers,
+    getDraft,
+    updateDraft,
+    isDetached,
+    setDetached,
+    getModelOverride,
+    updateModelOverride,
+    resolveChatForScope,
+    loadScopedChat,
+    loadingScopeKey,
+    scopeErrorByKey,
+    runningTurnsByChat,
+    sendScopedMessage,
+    cancelScopedTurn,
+  } = useGlobalBot();
+
+  const panelRef = useRef<HTMLElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const feedEndRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const visible = enabled && open && !hasPageRightPanel;
+
+  const fallbackContext = useMemo(
+    () => deriveRouteBotContext(location.pathname, location.search),
+    [location.pathname, location.search],
+  );
+  const effectiveContext = botContext ?? fallbackContext;
+  const baseScopeKey = effectiveContext?.scopeKey ?? 'page:overview';
+  const detached = isDetached(baseScopeKey);
+  const activeScopeKey = detached ? null : baseScopeKey;
+  const storageScopeKey = detached ? '__detached__' : baseScopeKey;
+
+  const activeChat = resolveChatForScope(activeScopeKey);
+  const activeMessages = activeChat ? (messagesByChat[activeChat.id] ?? []) : [];
+  const runningTurn = activeChat ? (runningTurnsByChat[activeChat.id] ?? null) : null;
+  const otherRunningCount = Object.values(runningTurnsByChat).filter(t => t.chatId !== activeChat?.id).length;
+
+  const draft = getDraft(storageScopeKey);
+  const scopeError = scopeErrorByKey[storageScopeKey] ?? '';
+  const isLoadingScope = loadingScopeKey === (activeScopeKey ?? '__home__');
+
+  const modelOverride = getModelOverride(storageScopeKey);
+  const effectiveModel = useMemo(
+    () => resolveEffectiveScopedModel(activeBot, providers, modelOverride),
+    [activeBot, providers, modelOverride],
+  );
+
+  useEffect(() => {
+    if (!visible) return;
+    if (!workspaceLoaded && !workspaceLoading) {
+      void ensureWorkspaceLoaded();
+    }
+  }, [visible, workspaceLoaded, workspaceLoading, ensureWorkspaceLoaded]);
+
+  useEffect(() => {
+    if (!visible || !workspaceLoaded || !activeBot) return;
+    void loadScopedChat(activeScopeKey);
+  }, [visible, workspaceLoaded, activeBot?.id, activeScopeKey, loadScopedChat]);
+
+  useEffect(() => {
+    if (!visible) return;
+    feedEndRef.current?.scrollIntoView({block: 'end'});
+  }, [visible, activeMessages.length, runningTurn?.streamText]);
+
+  // Mobile overlay Escape key & focus restoration on close.
+  useEffect(() => {
+    if (!visible) return;
+    const isMobile = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia(MOBILE_QUERY).matches
+      : false;
+    if (!isMobile) return;
+    const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const rafId = requestAnimationFrame(() => composerRef.current?.focus({preventScroll: true}));
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || document.querySelector('[aria-modal="true"]')) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onCloseRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('keydown', onKeyDown);
+      if (mobileTriggerRef.current) {
+        mobileTriggerRef.current.focus({preventScroll: true});
+      } else if (prevFocused && document.contains(prevFocused)) {
+        prevFocused.focus({preventScroll: true});
+      }
+    };
+  }, [visible, mobileTriggerRef]);
+
+  if (!visible) return null;
+
+  const handleSend = () => {
+    const trimmed = draft.trim();
+    if (!trimmed || runningTurn) return;
+    void sendScopedMessage({
+      scopeKey: activeScopeKey,
+      storageScopeKey,
+      chatTitle: effectiveContext?.label ?? '全局对话',
+      prompt: trimmed,
+      contextSummary: !detached && effectiveContext
+        ? [effectiveContext.label, effectiveContext.summary].filter(Boolean).join('；')
+        : undefined,
+    });
+  };
+
+  const handleComposerKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (isImeComposing(event)) return;
+    if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
+      event.preventDefault();
+      handleSend();
+    }
+  };
+
+  const handleExpandToBots = () => {
+    navigate(buildExpandToBotsUrl(activeBot?.id, activeChat?.id));
+  };
+
+  return (
+    <>
+      <div className="global-bot-scrim" aria-hidden="true" onClick={onClose}/>
+      <aside
+        ref={panelRef}
+        className="global-bot-sidebar"
+        aria-label="全局 Bot 侧栏"
+        data-scope-key={storageScopeKey}
+      >
+        <header className="gbot-head">
+          <div className="gbot-head-title">
+            <Robot size={15} className="gbot-head-icon" aria-hidden="true"/>
+            {bots.length > 1 ? (
+              <select
+                className="gbot-bot-select"
+                aria-label="切换 Bot"
+                value={activeBot?.id ?? ''}
+                onChange={e => selectBot(e.target.value)}
+              >
+                {bots.map(b => (
+                  <option key={b.id} value={b.id}>{b.name}</option>
+                ))}
+              </select>
+            ) : (
+              <span className="gbot-bot-name">{activeBot?.name ?? 'Vela Bot'}</span>
+            )}
+          </div>
+
+          <div className="gbot-head-actions">
+            <button
+              type="button"
+              className="icon-btn gbot-head-btn"
+              title="展开到 Bots 完整工作台"
+              aria-label="展开到 Bots 工作台"
+              onClick={handleExpandToBots}
+            >
+              <ArrowSquareOut size={15} aria-hidden="true"/>
+            </button>
+            <button
+              type="button"
+              className="icon-btn gbot-head-btn"
+              title="收起 Bot 侧栏"
+              aria-label="收起 Bot 侧栏"
+              onClick={onClose}
+            >
+              <X size={15} aria-hidden="true"/>
+            </button>
+          </div>
+        </header>
+
+        {effectiveContext && (
+          <div className="gbot-ctx-bar">
+            {!detached ? (
+              <span className="gbot-ctx-tag">
+                <span className="gbot-ctx-tag-text" title={effectiveContext.label}>
+                  {effectiveContext.label}
+                </span>
+                <button
+                  type="button"
+                  className="gbot-ctx-remove"
+                  aria-label="移除当前对象上下文"
+                  title="移除当前对象上下文（切换为通用对话）"
+                  onClick={() => setDetached(baseScopeKey, true)}
+                >
+                  <X size={11} aria-hidden="true"/>
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="gbot-ctx-restore"
+                onClick={() => setDetached(baseScopeKey, false)}
+              >
+                <Plus size={12} aria-hidden="true"/>
+                <span>带入当前对象</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {!desktopOnline && (
+          <div className="gbot-offline-bar" role="status">
+            <span>{GLOBAL_BOT_OFFLINE_COPY.banner}</span>
+            <strong>{GLOBAL_BOT_OFFLINE_COPY.badge}</strong>
+          </div>
+        )}
+
+        {otherRunningCount > 0 && (
+          <div className="gbot-bg-bar" role="status">
+            <span>后台有 {otherRunningCount} 个对话仍在运行中</span>
+          </div>
+        )}
+
+        <div className="gbot-scroll">
+          {workspaceError ? (
+            <div className="gbot-alert" role="alert">
+              <span>{workspaceError}</span>
+              <Btn quiet onClick={() => void ensureWorkspaceLoaded()}>重试</Btn>
+            </div>
+          ) : workspaceLoading && !workspaceLoaded ? (
+            <div className="gbot-empty" role="status">正在连接 Bot…</div>
+          ) : scopeError ? (
+            <div className="gbot-alert" role="alert">
+              <span>{scopeError}</span>
+              <Btn quiet onClick={() => void loadScopedChat(activeScopeKey)}>重试</Btn>
+            </div>
+          ) : isLoadingScope && activeMessages.length === 0 ? (
+            <div className="gbot-empty" role="status">正在读取对话…</div>
+          ) : activeMessages.length === 0 && !runningTurn ? (
+            <div className="gbot-empty">
+              <p>
+                {detached
+                  ? '已切换为通用对话，可直接提问或交办任务。'
+                  : `已绑定「${effectiveContext?.label ?? '当前页'}」，切到其他对象时对话自动隔离。`}
+              </p>
+            </div>
+          ) : (
+            <div className="gbot-feed">
+              {activeMessages.map(msg => (
+                <div
+                  key={msg.id}
+                  className={`gbot-msg is-${msg.role}${msg.status === 'error' ? ' is-error' : ''}`}
+                >
+                  {msg.role === 'user' ? (
+                    <div className="gbot-msg-user pre-wrap">{msg.content}</div>
+                  ) : (
+                    <div className="gbot-msg-assistant">
+                      <div className="gbot-msg-head">
+                        <span>{activeBot?.name ?? 'Vela Bot'}</span>
+                        <time className="bot-tabular">
+                          {msg.createdAt.slice(11, 16)}
+                        </time>
+                      </div>
+                      <BotMarkdown content={msg.content}/>
+                    </div>
+                  )}
+                </div>
+              ))}
+              {runningTurn && (
+                <div className="gbot-msg is-assistant is-running" role="status">
+                  <div className="gbot-msg-head">
+                    <span>{activeBot?.name ?? 'Vela Bot'}</span>
+                    <span>{runningTurn.status}</span>
+                  </div>
+                  {runningTurn.streamText && <BotMarkdown content={runningTurn.streamText}/>}
+                </div>
+              )}
+              <div ref={feedEndRef}/>
+            </div>
+          )}
+        </div>
+
+        <div className="gbot-dock">
+          <div className="gbot-composer-box">
+            <textarea
+              ref={composerRef}
+              className="gbot-composer-input"
+              rows={2}
+              value={draft}
+              onChange={e => updateDraft(storageScopeKey, e.target.value)}
+              onKeyDown={handleComposerKeyDown}
+              placeholder={
+                !desktopOnline
+                  ? GLOBAL_BOT_OFFLINE_COPY.placeholder
+                  : '向 Bot 提问、查客户历史或下达指令…（Enter 发送）'
+              }
+              aria-label="向 Bot 发送消息"
+            />
+            <div className="gbot-composer-bar">
+              <div className="gbot-composer-bar-left">
+                <span className="gbot-scope-hint">
+                  {detached ? '通用会话' : '上下文已隔离'}
+                </span>
+              </div>
+              <div className="gbot-composer-bar-right">
+                <ProviderModelPicker
+                  providers={providers}
+                  provider={effectiveModel.provider}
+                  modelCap={effectiveModel.modelCap}
+                  effort={effectiveModel.effort}
+                  storedEffort={effectiveModel.storedEffort}
+                  thinkingEnabled={effectiveModel.thinkingEnabled}
+                  storedThinkingEnabled={effectiveModel.storedThinkingEnabled}
+                  disabled={Boolean(runningTurn)}
+                  placement="up"
+                  align="right"
+                  onChange={(_pref, change) => updateModelOverride(storageScopeKey, change)}
+                />
+                {runningTurn ? (
+                  <button
+                    type="button"
+                    className="gbot-send-btn is-stop"
+                    title="停止生成"
+                    aria-label="停止生成"
+                    onClick={() => void cancelScopedTurn(runningTurn.chatId)}
+                  >
+                    <Stop size={12} weight="fill" aria-hidden="true"/>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="gbot-send-btn"
+                    disabled={!draft.trim() || !activeBot}
+                    title="发送（Enter）"
+                    aria-label="发送消息"
+                    onClick={handleSend}
+                  >
+                    <ArrowUp size={14} weight="bold" aria-hidden="true"/>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </>
+  );
+}

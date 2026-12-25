@@ -1,6 +1,7 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {Link, useLocation, useNavigate, useParams, useSearchParams} from 'react-router-dom';
 import {useSession} from '../shared/Accounts';
+import {useRegisterBotContext} from '../shared/shell-chrome';
 import {SplitWorkspace} from './LiveQuotePreview';
 import {RequiredFields, RequiredHint} from '../shared/RequiredFields';
 import {useHasUnsavedChanges} from '../shared/UnsavedChanges';
@@ -86,6 +87,16 @@ export function OrderRoute() {
     return () => { cancelAnimationFrame(frame); cancelAnimationFrame(focusFrame); };
   }, [location.key]);
   useEffect(() => { if (q) rememberOrder(q.id); }, [q?.id]);
+  useRegisterBotContext(
+    q
+      ? {
+          scopeKey: `order:${q.id}`,
+          label: `当前订单 · ${q.number || q.id}`,
+          kindLabel: '订单',
+          summary: [q.customer, q.currency].filter(Boolean).join(' · ') || undefined,
+        }
+      : null,
+  );
   if (!q) return <div className="page"><Empty title="没有找到这张订单"><Link className="btn primary" to="/records">打开订单记录</Link></Empty></div>;
   return documentSections.some(([key]) => key === section)
     ? <DocumentPage key={`${q.id}:${section}`} q={q} doc={section as DocType}/>

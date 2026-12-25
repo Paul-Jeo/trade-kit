@@ -1,7 +1,7 @@
 import {normalizeChatPlatform, type ChatPlatform} from '../chat-types.ts';
 import {documentSections, orderSection} from '../orders/disclosure.ts';
 
-export type PrimarySection = 'overview' | 'chat' | 'orders' | 'customers' | 'bots' | 'library' | 'settings';
+export type PrimarySection = 'overview' | 'chat' | 'prospecting' | 'customers' | 'orders' | 'bots' | 'library' | 'settings';
 export type ExpandableGroupId = 'chat' | 'orders' | 'library' | 'settings';
 export type SettingsSectionId =
   | 'companies'
@@ -80,8 +80,9 @@ export function activePrimarySection(pathname: string): PrimarySection {
   const path = normalizePath(pathname);
   if (path === '/' || matchesPrefix(path, '/overview')) return 'overview';
   if (matchesPrefix(path, '/chat')) return 'chat';
-  if (matchesPrefix(path, '/records') || matchesPrefix(path, '/orders')) return 'orders';
+  if (matchesPrefix(path, '/prospecting')) return 'prospecting';
   if (matchesPrefix(path, '/customers')) return 'customers';
+  if (matchesPrefix(path, '/records') || matchesPrefix(path, '/orders')) return 'orders';
   if (matchesPrefix(path, '/bots')) return 'bots';
   if (matchesPrefix(path, '/library') || matchesPrefix(path, '/glossary') || matchesPrefix(path, '/knowledge')) return 'library';
   if (matchesPrefix(path, '/settings')) return 'settings';
@@ -104,8 +105,9 @@ export function primaryNavItems({
   return [
     {id: 'overview', to: '/', label: '概览'},
     ...(!clientMode ? [{id: 'chat' as const, to: '/chat', label: '聊天'}] : []),
-    {id: 'orders', to: '/records', label: '订单'},
+    ...(!openAccess && !clientMode ? [{id: 'prospecting' as const, to: '/prospecting', label: '主动获客'}] : []),
     ...(phase3Enabled && !clientMode ? [{id: 'customers' as const, to: '/customers', label: '客户'}] : []),
+    {id: 'orders', to: '/records', label: '订单'},
     ...(!openAccess && !clientMode ? [{id: 'bots' as const, to: '/bots', label: 'Bots'}] : []),
     ...(phase2Enabled ? [{id: 'library' as const, to: '/library', label: '资料'}] : []),
     ...(hasSettings ? [{id: 'settings' as const, to: '/settings', label: '设置'}] : []),

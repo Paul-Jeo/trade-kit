@@ -22,6 +22,10 @@ export const JUNK_DRAWER_FILENAMES = new Set([
 // Decorative AI emojis prohibited in product UI sources per DESIGN.md section 5.
 export const DECORATIVE_EMOJI_RE = /[✦✨🚀🤖🔥💡🎉⚡🎯📌🛠🧠💪👏🙌🌟⭐🔮🎨🥳]/gu;
 
+// Narrow sidebar fixed intent pills & fake auto-outreach patterns prohibited per DESIGN.md section 5 items 8 & 9.
+export const FORBIDDEN_NARROW_PILL_RE = /\b(?:COPILOT_QUICK_INTENTS|chat-rp-intent-pills?)\b/;
+export const FORBIDDEN_AUTO_OUTREACH_RE = /一键自动发信|自动发送开发信|批量自动群发|自动群发开发信/;
+
 // Legacy per-file ceilings (ratchet: only decrease over time, never increase; unlisted/new files default to 0).
 export const LEGACY_CSS_HEX_CEILING = {
   'src/styles/base.css': 400,
@@ -402,11 +406,27 @@ export function auditFileHealthRatchet(overrides = new Map()) {
   return violations.sort();
 }
 
+export function auditDesignAntiPatterns(overrides = new Map()) {
+  const srcFiles = listSrcCodeFiles(overrides);
+  const violations = [];
+  for (const file of srcFiles) {
+    const content = readFile(file, overrides);
+    if ((file.startsWith('src/chat/') || file.startsWith('src/bots/') || file.startsWith('src/shared/')) && FORBIDDEN_NARROW_PILL_RE.test(content)) {
+      violations.push(`Forbidden narrow-sidebar fixed intent pills in ${file} (DESIGN.md section 5 item 8)`);
+    }
+    if (file.startsWith('src/prospecting/') && FORBIDDEN_AUTO_OUTREACH_RE.test(content)) {
+      violations.push(`Forbidden fake auto-outreach action copy in ${file} (DESIGN.md section 5 item 9)`);
+    }
+  }
+  return violations.sort();
+}
+
 export function auditDesignRatchet(overrides = new Map()) {
   return [
     ...auditAgentsDocSize(overrides),
     ...auditUndefinedCssVars(overrides),
     ...auditDecorativeEmojis(overrides),
+    ...auditDesignAntiPatterns(overrides),
     ...auditCssHexRatchet(overrides),
     ...auditUnusedCssClasses(overrides),
     ...auditFileHealthRatchet(overrides),

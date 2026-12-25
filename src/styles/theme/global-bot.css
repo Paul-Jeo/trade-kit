@@ -1,0 +1,678 @@
+/* ==========================================================================
+   全局共享右侧停靠 Bot 侧栏（312px 桌面并排让宽 / 移动端覆盖层 / 零硬编码色值）
+   ========================================================================== */
+
+/* 统一右栏入口图标钮（桌面 Web 页头最右 & 移动端 AppTopbar 右侧） */
+.shell-rp-toggle {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--t-press) linear, color var(--t-press) linear;
+}
+
+.shell-rp-toggle:hover {
+  background: var(--fill);
+  color: var(--ink);
+}
+
+.shell-rp-toggle.is-active {
+  background: var(--nav-active-surface);
+  color: var(--nav-active-ink);
+}
+
+.shell-rp-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--warn);
+  box-shadow: 0 0 0 1.5px var(--surface);
+  pointer-events: none;
+}
+
+.desktop-titlebar-pane-btn {
+  position: relative;
+}
+
+.desktop-titlebar-pane-btn .shell-rp-dot {
+  box-shadow: 0 0 0 1.5px var(--side-bg);
+}
+
+/* 桌面端：主内容让宽 312px，零全屏灰色遮罩 */
+.workbench-shell.has-global-bot-open .main-shell {
+  margin-right: 312px;
+}
+
+.global-bot-scrim {
+  display: none;
+}
+
+.global-bot-sidebar {
+  position: fixed;
+  top: var(--desktop-titlebar-height, 0px);
+  right: 0;
+  bottom: 0;
+  width: 312px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-left: 1px solid var(--sep);
+  color: var(--ink);
+  min-width: 0;
+}
+
+.gbot-head {
+  height: 44px;
+  flex: 0 0 44px;
+  padding: 0 10px 0 12px;
+  border-bottom: 1px solid var(--sep);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gbot-head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.gbot-head-icon {
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.gbot-bot-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gbot-bot-select {
+  height: 28px;
+  min-width: 0;
+  max-width: 180px;
+  padding: 0 6px;
+  border: 1px solid var(--sep-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.gbot-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.gbot-head-btn {
+  width: 28px;
+  height: 28px;
+  color: var(--ink-2);
+}
+
+.gbot-ctx-bar {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--sep);
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.gbot-ctx-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 6px 0 8px;
+  border: 1px solid var(--sep-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11.5px;
+}
+
+.gbot-ctx-tag-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gbot-ctx-remove {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.gbot-ctx-remove:hover {
+  background: var(--fill);
+  color: var(--ink);
+}
+
+.gbot-ctx-restore {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px dashed var(--sep-strong);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.gbot-ctx-restore:hover {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.gbot-offline-bar {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--sep);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gbot-bg-bar {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--sep);
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: 11.5px;
+}
+
+.gbot-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px 10px;
+}
+
+.gbot-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.gbot-empty {
+  padding: 28px 12px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.gbot-empty p {
+  margin: 0;
+}
+
+.gbot-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gbot-msg {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.gbot-msg-user {
+  align-self: flex-end;
+  max-width: 92%;
+  padding: 7px 10px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.48;
+  overflow-wrap: anywhere;
+}
+
+.gbot-msg-assistant {
+  padding-top: 8px;
+  border-top: 1px solid var(--sep);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.gbot-msg:first-child .gbot-msg-assistant {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.gbot-msg.is-error .gbot-msg-assistant {
+  color: var(--danger);
+}
+
+.gbot-msg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.gbot-dock {
+  flex: 0 0 auto;
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--sep);
+  background: var(--surface);
+}
+
+.gbot-composer-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--sep-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+
+.gbot-composer-box:focus-within {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-ring);
+}
+
+.gbot-composer-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  max-height: 120px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.48;
+  resize: none;
+  box-shadow: none;
+  outline: none;
+}
+
+.gbot-composer-input:focus {
+  box-shadow: none;
+  outline: none;
+}
+
+.gbot-composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 28px;
+}
+
+.gbot-composer-bar-left,
+.gbot-composer-bar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.gbot-scope-hint {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.gbot-send-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--brand-btn-bg);
+  color: var(--surface);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.gbot-send-btn:hover:not(:disabled) {
+  background: var(--brand-hover);
+}
+
+.gbot-send-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.gbot-send-btn.is-stop {
+  background: var(--danger);
+}
+
+/* ===== 并发退让规则（DESIGN.md 第 4 节）：≤1440px 下双栏业务页与 312px 全局 Bot 侧栏并存时自动退让 ===== */
+@media (max-width: 1440px) {
+  .workbench-shell.has-global-bot-open .split-workspace {
+    display: flex;
+    flex-direction: column;
+    height: auto;
+    overflow: visible;
+  }
+
+  .workbench-shell.has-global-bot-open .split-workspace > .split-handle {
+    display: none;
+  }
+
+  .workbench-shell.has-global-bot-open .library-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .workbench-shell.has-global-bot-open .library-list {
+    position: static;
+    max-height: 240px;
+  }
+}
+
+@media (min-width: 1441px) {
+  .workbench-shell.has-global-bot-open .crm-drawer {
+    right: 312px;
+  }
+}
+
+/* ===== 移动端（≤760px）：隐藏页头重复钮，由 AppTopbar 右侧唯一入口控制覆盖层 ===== */
+@media (max-width: 760px) {
+  .shell-rp-toggle.is-header {
+    display: none;
+  }
+
+  .workbench-shell.has-global-bot-open .main-shell {
+    margin-right: 0;
+  }
+
+  .global-bot-scrim {
+    display: block;
+    position: fixed;
+    inset: var(--desktop-titlebar-height, 0px) 0 0 0;
+    z-index: 44;
+    background: var(--scrim);
+  }
+
+  .global-bot-sidebar {
+    width: min(332px, 92vw);
+    z-index: 45;
+    box-shadow: var(--shadow-pop);
+  }
+}
+
+/* ==========================================================================
+   聊天页 312px 融合右栏（客户信息 | Bot：垂直三明治单流 + 快捷话术上弹条）
+   ========================================================================== */
+.chat-rp-expand-btn {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  color: var(--ink-2);
+}
+
+.chat-bot-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+
+.chat-bot-filing-wrap {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--sep);
+}
+
+.chat-bot-detached-bar {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--sep);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chat-bot-restore-btn {
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--sep-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.chat-bot-restore-btn:hover {
+  background: var(--fill);
+}
+
+.chat-bot-stream {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 10px 12px;
+}
+
+.chat-bot-messages {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--sep);
+}
+
+.chat-bot-messages:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.chat-rp-dock {
+  flex: 0 0 auto;
+  border-top: 1px solid var(--sep);
+  background: var(--surface);
+  position: relative;
+}
+
+.chat-qr-trigger-row {
+  height: 32px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--sep);
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chat-qr-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.chat-qr-trigger-btn:hover {
+  background: var(--fill);
+  color: var(--ink);
+}
+
+.chat-qr-trigger-row .chat-rp-lang-select {
+  height: 28px;
+  min-width: 0;
+  max-width: 96px;
+  padding: 0 7px;
+  border: 1px solid var(--sep-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.chat-qr-popover {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: calc(100% + 4px);
+  max-height: 300px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--sep-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  z-index: 20;
+}
+
+.chat-qr-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--ink);
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--sep);
+}
+
+.chat-qr-popover-list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chat-rp-dock-composer {
+  padding: 8px 10px 10px;
+}
+
+.chat-bot-mode-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--sep);
+  gap: 1px;
+}
+
+.chat-bot-mode-btn {
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.chat-bot-mode-btn:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.chat-bot-mode-btn.is-active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.chat-bot-mode-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.chat-bot-bind-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.chat-bot-bind-btn:hover {
+  background: var(--fill);
+  color: var(--ink);
+}
+
+.chat-bot-bind-btn.is-active {
+  background: var(--nav-active-surface);
+  color: var(--nav-active-ink);
+}

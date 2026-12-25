@@ -38,7 +38,6 @@ import {
   Play,
   PlayCircle,
   Plus,
-  SlidersHorizontal,
   Stop,
   Trash,
   UploadSimple,
@@ -129,6 +128,7 @@ import {useCrmStore} from '../shared/crm-store';
 import {ProviderAccountBadge, ProviderModelPicker} from '../shared/ProviderModelPicker';
 import {createSerialQueue, resolveQueuedBotModelPatch} from '../shared/provider-model-picker-state';
 import {useRegisterShellRightPanel} from '../shared/shell-chrome';
+import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {useStore} from '../shared/store-context';
 import {Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
@@ -938,19 +938,28 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
   }, []);
 
   const notifBotParam = searchParams.get('bot')?.trim() || null;
+  const notifChatParam = searchParams.get('chat')?.trim() || null;
   const notifItemParam = searchParams.get('item')?.trim() || null;
+  const pendingChatParamRef = useRef<string | null>(notifChatParam);
   useEffect(() => {
-    if (!notifBotParam && !notifItemParam) return;
+    if (!notifBotParam && !notifChatParam && !notifItemParam) return;
     if (notifBotParam) setActiveBotId(notifBotParam);
-    setRightTab('home');
-    if (layoutMode !== 'three-pane') setDrawer('right');
-    if (notifItemParam) setHighlightedItemKey(notifItemParam);
+    if (notifChatParam) {
+      pendingChatParamRef.current = notifChatParam;
+      setActiveChatId(notifChatParam);
+    }
+    if (notifItemParam) {
+      setRightTab('home');
+      if (layoutMode !== 'three-pane') setDrawer('right');
+      setHighlightedItemKey(notifItemParam);
+    }
     void loadWorkspace(undefined, true, notifBotParam);
     const next = new URLSearchParams(searchParams);
     next.delete('bot');
+    next.delete('chat');
     next.delete('item');
     setSearchParams(next, {replace: true});
-  }, [notifBotParam, notifItemParam, layoutMode, loadWorkspace, searchParams, setSearchParams]);
+  }, [notifBotParam, notifChatParam, notifItemParam, layoutMode, loadWorkspace, searchParams, setSearchParams]);
 
   const lastFetchedBotIdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -1011,10 +1020,20 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
       setActiveChatId(null);
       return;
     }
+    const pendingChatId = pendingChatParamRef.current;
+    if (pendingChatId) {
+      if (activeBotChats.some(c => c.id === pendingChatId)) {
+        pendingChatParamRef.current = null;
+        setActiveChatId(pendingChatId);
+        return;
+      }
+      if (loading) return;
+      pendingChatParamRef.current = null;
+    }
     if (activeChatId && activeBotChats.some(c => c.id === activeChatId)) return;
     const home = activeBotChats.find(c => c.isHome) ?? activeBotChats[0] ?? null;
     setActiveChatId(home?.id ?? null);
-  }, [activeBot?.id, activeBotChats, activeChatId]);
+  }, [activeBot?.id, activeBotChats, activeChatId, loading]);
 
   const activeChat = useMemo(
     () => activeBotChats.find(c => c.id === activeChatId) ?? activeBotChats[0] ?? null,
@@ -3217,17 +3236,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
                 <GearSix size={16} aria-hidden="true"/>
               </button>
             )}
-            {layoutMode !== 'three-pane' && !desktopState.bridgePresent && (
-              <button
-                ref={rightDrawerBtnRef}
-                type="button"
-                className="icon-btn"
-                aria-label="展开右侧面板"
-                onClick={() => setDrawer(prev => (prev === 'right' ? 'none' : 'right'))}
-              >
-                <SlidersHorizontal size={16} aria-hidden="true"/>
-              </button>
-            )}
+            <ShellRightPanelToggle placement="header" triggerRef={rightDrawerBtnRef}/>
           </div>
         </header>
 

@@ -13,7 +13,7 @@ import type {
 import { isBotProviderId, normalizeBotEffortLevel, normalizeBotPermissionMode } from "../../src/bot-desktop-bridge.ts";
 import { ApiError } from "../api-error.ts";
 import { armTask, cancelTasks, owned, ownerKey, policy, prove, savePolicy } from "./scheduler.ts";
-import { normalizeBotCoreGrants, validateBotCoreGrants, botCoreGrantsExpand, FULL_ACCESS_BOT_CORE_GRANTS, isLegacyCoreGrantsRecord, DEFAULT_BOT_NOTIFICATIONS, DEFAULT_BOT_PERMISSION_MODE, DEFAULT_BOT_SKILL_IDS } from "../../src/bot-types.ts";
+import { normalizeBotContextScopeKey, normalizeBotCoreGrants, validateBotCoreGrants, botCoreGrantsExpand, FULL_ACCESS_BOT_CORE_GRANTS, isLegacyCoreGrantsRecord, DEFAULT_BOT_NOTIFICATIONS, DEFAULT_BOT_PERMISSION_MODE, DEFAULT_BOT_SKILL_IDS } from "../../src/bot-types.ts";
 import { hash, store, workspaceId } from "../store.ts";
 import { bad, conflict, forbidden, fields, missing, number, operation, operationUuid, uuid, type Actor } from "./validation.ts";
 
@@ -220,6 +220,7 @@ function mapChat(row: any): BotChatThread {
     botId: row.bot_id,
     title: row.title,
     isHome: Boolean(row.is_home),
+    contextScopeKey: typeof row.context_scope_key === "string" ? row.context_scope_key : null,
     codexThreadId: row.codex_thread_id ?? null,
     lastMessagePreview: row.last_message_preview ?? "",
     lastMessageAt: row.last_message_at ? new Date(row.last_message_at).toISOString() : null,
@@ -489,13 +490,53 @@ export async function createBotChat(c: PoolClient, a: Actor, botIdRaw: string, b
   const title = data.title !== undefined && typeof data.title === "string" && data.title.trim()
     ? cleanText(data.title, 80, true)
     : "新会话";
+  const hasScope = data.contextScopeKey !== undefined && data.contextScopeKey !== null;
+  const contextScopeKey = hasScope ? (normalizeBotContextScopeKey(data.contextScopeKey) ?? bad()) : null;
   const chatId = randomUUID();
+  if (contextScopeKey) {
+    const res = await c.query(
+      `INSERT INTO bot_chats(id,workspace_id,owner_member_id,bot_id,title,is_home,context_scope_key)
+       VALUES($1,$2,$3,$4,$5,false,$6)
+       ON CONFLICT (workspace_id, owner_member_id, bot_id, context_scope_key)
+       WHERE context_scope_key IS NOT NULL
+       DO UPDATE SET updated_at = bot_chats.updated_at
+       RETURNING *`,
+      [chatId, workspaceId, a.owner, botId, title, contextScopeKey],
+    );
+    return mapChat(res.rows[0]);
+  }
   const res = await c.query(
     `INSERT INTO bot_chats(id,workspace_id,owner_member_id,bot_id,title,is_home)
      VALUES($1,$2,$3,$4,$5,false) RETURNING *`,
     [chatId, workspaceId, a.owner, botId, title],
   );
   return mapChat(res.rows[0]);
+}
+
+export async function findBotChatByScope(
+  c: PoolClient,
+  a: Actor,
+  botIdRaw: string,
+  scopeRaw: string | null,
+): Promise<{ chat: BotChatThread | null; messages: BotChatMessage[] }> {
+  const botId = uuid(botIdRaw);
+  const contextScopeKey = normalizeBotContextScopeKey(scopeRaw) ?? bad();
+  await ownedBot(c, a, botId, false);
+  const chatRes = await c.query(
+    `SELECT * FROM bot_chats
+     WHERE workspace_id=$1 AND owner_member_id=$2 AND bot_id=$3 AND context_scope_key=$4`,
+    [workspaceId, a.owner, botId, contextScopeKey],
+  );
+  if (!chatRes.rowCount) {
+    return { chat: null, messages: [] };
+  }
+  const chat = mapChat(chatRes.rows[0]);
+  const msgRes = await c.query(
+    `SELECT * FROM bot_chat_messages WHERE workspace_id=$1 AND owner_member_id=$2 AND chat_id=$3
+     ORDER BY created_at DESC, id DESC LIMIT 200`,
+    [workspaceId, a.owner, chat.id],
+  );
+  return { chat, messages: msgRes.rows.reverse().map(mapMessage) };
 }
 
 export async function updateBotChat(c: PoolClient, a: Actor, chatIdRaw: string, body: unknown): Promise<BotChatThread> {

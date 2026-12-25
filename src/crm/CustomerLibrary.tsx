@@ -5,6 +5,8 @@ import {useSession} from '../shared/Accounts';
 import {isAbortError, useCrmSnapshot} from '../shared/crm-store';
 import {usePresentationMode} from '../shared/presentation-mode';
 import {guardCrmNotify} from '../shared/presentation-state';
+import {useRegisterBotContext, useShellChrome} from '../shared/shell-chrome';
+import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {useStore} from '../shared/store-context';
 import {Btn, Empty, Modal} from '../shared/ui';
 import {CustomerBoard} from './CustomerBoard';
@@ -46,6 +48,25 @@ export function CustomerLibraryPage() {
 
   const [tagManagerOpen, setTagManagerOpen] = useState(false);
   const [migrating, setMigrating] = useState(false);
+  const {globalBotOpen, isCompactConcurrentViewport} = useShellChrome();
+
+  useRegisterBotContext(
+    !clientMode && current
+      ? {
+          scopeKey: `customer:${current.id}`,
+          label: `当前客户 · ${current.name}`,
+          kindLabel: '客户',
+          summary: [currentProfile?.cityPort, currentProfile?.needs].filter(Boolean).join('；') || undefined,
+        }
+      : null,
+  );
+
+  // Concurrent yield rule (DESIGN.md section 4): auto-collapse clean CRM drawer when global 312px Bot opens at <=1440px.
+  useEffect(() => {
+    if (globalBotOpen && isCompactConcurrentViewport && drawerId && !dirty) {
+      reset(null);
+    }
+  }, [globalBotOpen, isCompactConcurrentViewport, drawerId, dirty, reset]);
 
   // Entering clientMode immediately clears all CRM modals, drawers, drafts, and internal URL params.
   useEffect(() => {
@@ -123,6 +144,7 @@ export function CustomerLibraryPage() {
           <Btn primary onClick={() => void openDrawer('new')}>
             <Plus size={16} aria-hidden="true" />新建客户
           </Btn>
+          <ShellRightPanelToggle placement="header"/>
         </div>
       </div>
 

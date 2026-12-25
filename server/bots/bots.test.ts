@@ -72,7 +72,10 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         await c.query("SELECT settings_json FROM bot_profiles LIMIT 0");
         await c.query("SELECT meta_json FROM bot_chat_messages LIMIT 0");
         await c.query("SELECT automation_id,intake_stats,reported_state,scope_mode,target_thread_ids,target_account_ids,skipped_thread_ids FROM bot_runs LIMIT 0");
+        await c.query("SELECT context_scope_key FROM bot_chats LIMIT 0");
         await c.query("SELECT receipt_kind,scope_key,request_hash FROM crm_filing_receipts LIMIT 0");
+        const scopeIdx = await c.query(`SELECT 1 FROM pg_indexes WHERE schemaname='prior' AND indexname='bot_chats_context_scope_idx'`);
+        assert.equal(scopeIdx.rowCount, 1);
         const checks = await c.query(`SELECT conname FROM pg_constraint WHERE conrelid='bot_chat_messages'::regclass
           AND conname IN ('bot_message_role_v4','bot_message_status_v4')`);
         assert.equal(checks.rowCount, 2);
@@ -1700,6 +1703,56 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         const finalRun = (await call("/bots/runs/" + batchRun.id, web)).data;
         assert.equal(finalRun.state, "completed");
         assert.equal(finalRun.completedCount, 2);
+      });
+
+      await t.test("object-scoped bot chats enforce A/B isolation, idempotent upsert, and cross-member access denial", async () => {
+        const createdBot = (await call("/bots/profiles", web, { name: "Scope Isolation Bot" })).data;
+        const botA = createdBot.bot;
+        assert.ok(botA?.id);
+
+        // Create scoped chat for customer:cust-a, append message, and verify re-create is idempotent.
+        const chatA1 = (await call(`/bots/profiles/${botA.id}/chats`, web, {
+          title: "当前客户 · A",
+          contextScopeKey: "customer:cust-a",
+        })).data;
+        assert.equal(chatA1.contextScopeKey, "customer:cust-a");
+        const chatA2 = (await call(`/bots/profiles/${botA.id}/chats`, web, {
+          title: "当前客户 · A 重复",
+          contextScopeKey: "customer:cust-a",
+        })).data;
+        assert.equal(chatA2.id, chatA1.id);
+
+        await call(`/bots/chats/${chatA1.id}/messages`, web, { role: "user", content: "Secret for customer A" });
+
+        // Create distinct scoped chat for customer:cust-b and verify strict A/B isolation.
+        const chatB = (await call(`/bots/profiles/${botA.id}/chats`, web, {
+          title: "当前客户 · B",
+          contextScopeKey: "customer:cust-b",
+        })).data;
+        assert.notEqual(chatB.id, chatA1.id);
+        await call(`/bots/chats/${chatB.id}/messages`, web, { role: "user", content: "Secret for customer B" });
+
+        const lookupA = (await call(`/bots/chats/by-scope?botId=${botA.id}&contextScopeKey=customer:cust-a`, web)).data;
+        assert.equal(lookupA.chat.id, chatA1.id);
+        assert.deepEqual(lookupA.messages.map((m: { content: string }) => m.content), ["Secret for customer A"]);
+
+        const lookupB = (await call(`/bots/chats/by-scope?botId=${botA.id}&contextScopeKey=customer:cust-b`, web)).data;
+        assert.equal(lookupB.chat.id, chatB.id);
+        assert.deepEqual(lookupB.messages.map((m: { content: string }) => m.content), ["Secret for customer B"]);
+
+        const lookupMissing = (await call(`/bots/chats/by-scope?botId=${botA.id}&contextScopeKey=customer:nonexistent`, web)).data;
+        assert.equal(lookupMissing.chat, null);
+        assert.deepEqual(lookupMissing.messages, []);
+
+        // Malformed contextScopeKey is rejected with 400.
+        await call(`/bots/profiles/${botA.id}/chats`, web, { contextScopeKey: "invalid-prefix:123" }, 400);
+        await call(`/bots/chats/by-scope?botId=${botA.id}&contextScopeKey=customer:bad%20space`, web, undefined, 400);
+
+        // Another member (admin) cannot read, bind, or append into member user's scoped Bot chats.
+        await call(`/bots/chats/by-scope?botId=${botA.id}&contextScopeKey=customer:cust-a`, privileged, undefined, 403);
+        await call(`/bots/chats/${chatA1.id}/messages`, privileged, undefined, 404);
+        await call(`/bots/chats/${chatA1.id}/messages`, privileged, { role: "user", content: "hijack" }, 404);
+        await call(`/bots/profiles/${botA.id}/chats`, privileged, { contextScopeKey: "customer:cust-a" }, 404);
       });
     });
   } finally {

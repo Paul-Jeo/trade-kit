@@ -541,16 +541,39 @@ export function deleteBotProfile(
 
 export function createBotChat(
   botId: string,
-  title?: string,
+  titleOrOptions?: string | {title?: string; contextScopeKey?: string},
   signal?: AbortSignal,
   fetchImpl?: BotsFetchLike,
 ): Promise<BotChatThread> {
+  const body = typeof titleOrOptions === 'string'
+    ? (titleOrOptions ? {title: titleOrOptions} : {})
+    : {
+        ...(titleOrOptions?.title ? {title: titleOrOptions.title} : {}),
+        ...(titleOrOptions?.contextScopeKey ? {contextScopeKey: titleOrOptions.contextScopeKey} : {}),
+      };
   return botRequest<BotChatThread>(`/profiles/${encodeURIComponent(botId)}/chats`, {
     method: 'POST',
-    body: title ? {title} : {},
+    body,
     signal,
     fetchImpl,
   });
+}
+
+export function fetchBotChatByScope(
+  botId: string,
+  contextScopeKey: string,
+  signal?: AbortSignal,
+  fetchImpl?: BotsFetchLike,
+): Promise<{chat: BotChatThread | null; messages: BotChatMessage[]}> {
+  const params = new URLSearchParams({botId, contextScopeKey});
+  return botRequest<{chat: BotChatThread | null; messages: BotChatMessage[]}>(
+    `/chats/by-scope?${params.toString()}`,
+    {
+      method: 'GET',
+      signal,
+      fetchImpl,
+    },
+  );
 }
 
 export function updateBotChat(

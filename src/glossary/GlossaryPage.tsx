@@ -4,6 +4,7 @@ import type {Language} from '../domain';
 import {edit, historyPage, restore, upsert, type GlossaryEntry} from '../glossary';
 import {languageNames} from '../companies';
 import {useStore} from '../shared/store-context';
+import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {phase3} from '../features';
 import {readableError} from '../shared/ui-errors';
 import {Badge, Btn, Empty, HelpTip, Modal, coarsePointer, isImeComposing, preventImeSubmit} from '../shared/ui';
@@ -42,7 +43,10 @@ export function GlossaryPage() {
   return <div className="page glossary-page">
     <div className="page-heading library-heading">
       <div><h1>术语和译法<HelpTip text="修改后用于后续新出单，已下载 PDF 不变；每次修改均留有历史记录可恢复。"/></h1></div>
-      <Btn primary onClick={() => setAdding(true)}><Plus size={16} aria-hidden="true"/>新增术语</Btn>
+      <div className="row-actions">
+        <Btn primary onClick={() => setAdding(true)}><Plus size={16} aria-hidden="true"/>新增术语</Btn>
+        <ShellRightPanelToggle placement="header"/>
+      </div>
     </div>
     <section className="glossary-panel">
       <div className="glossary-filters">

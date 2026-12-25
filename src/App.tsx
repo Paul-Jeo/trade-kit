@@ -1,16 +1,19 @@
-import {lazy, Suspense, useEffect, useState, type CSSProperties} from 'react';
+import {lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties} from 'react';
 import {Link, Navigate, Route, Routes, useLocation, useNavigate, useParams} from 'react-router-dom';
 import {ArrowLeft, CheckCircle, Info, WarningCircle} from '@phosphor-icons/react';
 import {AccountGate, useSession} from './shared/Accounts';
 import {DesktopTitlebar} from './shared/DesktopTitlebar';
 import {isDesktopApp} from './shared/desktop-titlebar';
-import {ShellChromeProvider, useRegisterShellSidebar} from './shared/shell-chrome';
+import {GlobalBotProvider} from './shared/GlobalBotContext';
+import {ShellChromeProvider, useRegisterGlobalRightPanel, useRegisterShellSidebar, useShellChrome} from './shared/shell-chrome';
+import {shouldTriggerBotSidebarShortcut} from './shared/ShellRightPanelToggle';
 import {ErrorBoundary} from './shared/ErrorBoundary';
 import {CompanyPicker} from './settings/CompanySettings';
 import {PdfHistory} from './orders/PdfHistory';
 import {PersistenceUI, usePersistence} from './app/PersistenceUI';
 import {useConfirmDiscard, useHasUnsavedChanges} from './shared/UnsavedChanges';
 import {AppTopbar} from './app/AppTopbar';
+import {GlobalBotSidebar} from './app/GlobalBotSidebar';
 import {OrderSidebar, useMobileMenu} from './app/OrderSidebar';
 import {readSidebarCollapsed, saveSidebarCollapsed, shellOffsetPx} from './app/navigation';
 import {upgradeCompanyWorkspace} from './companies';
@@ -23,6 +26,7 @@ import {editQuote} from './orders/interactions';
 import {setPdfLayout} from './shared/pdf-client';
 import {CrmProvider} from './shared/crm-store';
 import {botDesktopClient} from './shared/bot-desktop-client';
+import {botsSummaryStore} from './shared/bots-client';
 import {subscribeWorkspaceMutations} from './shared/mutation-events';
 import {PresentationModeProvider, usePresentationMode} from './shared/presentation-mode';
 import {Store, useStore} from './shared/store-context';
@@ -33,6 +37,7 @@ import {hasScrollTarget, notification, shouldTriggerUndoShortcut, type Notify} f
 const PublicSharePage = lazy(() => import('./share/PublicSharePage').then(m => ({default: m.PublicSharePage})));
 const OverviewPage = lazy(() => import('./overview/OverviewPage').then(m => ({default: m.OverviewPage})));
 const ChatPage = lazy(() => import('./chat/ChatPage').then(m => ({default: m.ChatPage})));
+const ProspectingPage = lazy(() => import('./prospecting/ProspectingPage').then(m => ({default: m.ProspectingPage})));
 const RecordsPage = lazy(() => import('./orders/RecordsPage').then(m => ({default: m.RecordsPage})));
 const ProductLibraryPage = lazy(() => import('./products/ProductLibrary').then(m => ({default: m.ProductLibraryPage})));
 const GlossaryPage = lazy(() => import('./glossary/GlossaryPage').then(m => ({default: m.GlossaryPage})));
@@ -182,6 +187,7 @@ function WorkspaceApp() {
     return () => { clearTimeout(timer); window.removeEventListener('keydown', onKeyDown); };
   }, [toast]);
   const {mobileMenuOpen, setMobileMenuOpen, menuTrigger} = useMobileMenu(picking);
+  const mobileBotTrigger = useRef<HTMLButtonElement>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
   const toggleSidebar = () => setSidebarCollapsed(prev => {
     const next = !prev;
@@ -190,6 +196,40 @@ function WorkspaceApp() {
   });
   const showSidebar = Boolean(company && !(ready && (picking || !company)));
   useRegisterShellSidebar(showSidebar, sidebarCollapsed, toggleSidebar);
+
+  const botsAllowed = showSidebar && !openAccess && !clientMode;
+  const botsSummary = useSyncExternalStore(botsSummaryStore.subscribe, botsSummaryStore.getSnapshot);
+  const pendingBotReviewCount = botsAllowed ? botsSummary.pendingReviewCount : 0;
+  const [globalBotOpen, setGlobalBotOpen] = useState(false);
+  const toggleGlobalBot = useCallback(() => setGlobalBotOpen(prev => !prev), []);
+  const closeGlobalBot = useCallback(() => setGlobalBotOpen(false), []);
+  useEffect(() => {
+    if (!botsAllowed) setGlobalBotOpen(false);
+  }, [botsAllowed]);
+  useRegisterGlobalRightPanel(
+    botsAllowed,
+    globalBotOpen,
+    globalBotOpen ? '收起 Bot 侧栏' : '展开 Bot 侧栏',
+    toggleGlobalBot,
+    pendingBotReviewCount,
+  );
+  const {rightPanel, hasPageRightPanel} = useShellChrome();
+  const rightPanelRef = useRef(rightPanel);
+  rightPanelRef.current = rightPanel;
+  useEffect(() => {
+    if (!botsAllowed) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (document.querySelector('[aria-modal="true"]')) return;
+      if (!shouldTriggerBotSidebarShortcut(event)) return;
+      if (!rightPanelRef.current) return;
+      event.preventDefault();
+      rightPanelRef.current.toggle();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [botsAllowed]);
+  const showGlobalBotSidebar = botsAllowed && globalBotOpen && !hasPageRightPanel;
+  const botSessionKey = `${user.id}:${company?.id ?? ''}`;
   const handleSignOut = async () => {
     if (!(await confirmDiscard())) return;
     if (await flush()) {
@@ -223,9 +263,10 @@ function WorkspaceApp() {
 
   return <Store.Provider value={{...value, orderView}}>
     <CrmProvider ready={ready}>
+    <GlobalBotProvider enabled={botsAllowed} sessionKey={botSessionKey}>
     <ScrollReset/>
     <div
-      className={`app-shell workbench-shell${sidebarCollapsed ? ' is-sidebar-collapsed' : ' is-sidebar-expanded'}`}
+      className={`app-shell workbench-shell${sidebarCollapsed ? ' is-sidebar-collapsed' : ' is-sidebar-expanded'}${showGlobalBotSidebar ? ' has-global-bot-open' : ''}`}
       style={{'--shell-offset-desktop': `${shellOffset}px`} as CSSProperties}
     >
       {!mobileMenuOpen && <a className="skip-link" href="#main-content">跳到主要内容</a>}
@@ -243,6 +284,7 @@ function WorkspaceApp() {
             mobileMenuOpen={mobileMenuOpen}
             onOpenMobileMenu={() => setMobileMenuOpen(true)}
             menuTrigger={menuTrigger}
+            botTrigger={mobileBotTrigger}
           />
           <PresentationBanner/>
           <PersistenceUI store={store} canInitialize={user.role === 'admin'}/>
@@ -254,6 +296,8 @@ function WorkspaceApp() {
             <Route path="/chat/whatsapp" element={<Navigate to={clientMode ? '/' : '/chat?platform=whatsapp'} replace/>}/>
             <Route path="/chat/zalo" element={<Navigate to={clientMode ? '/' : '/chat?platform=zalo'} replace/>}/>
             <Route path="/chat/meta" element={<Navigate to={clientMode ? '/' : '/chat?platform=meta'} replace/>}/>
+            <Route path="/prospecting" element={openAccess || clientMode ? <Navigate to="/" replace/> : <ProspectingPage/>}/>
+            <Route path="/prospecting/*" element={openAccess || clientMode ? <Navigate to="/" replace/> : <ProspectingPage/>}/>
             <Route path="/records" element={<RecordsPage/>}/>
             {phase2.enabled && <><Route path="/library" element={<ProductLibraryPage/>}/><Route path="/glossary" element={<GlossaryPage/>}/></>}
             <Route path="/knowledge" element={clientMode ? <Navigate to="/" replace/> : <KnowledgeBasePage/>}/>
@@ -274,11 +318,17 @@ function WorkspaceApp() {
           </Routes></Suspense>
           </ErrorBoundary>}
         </main>
+        <GlobalBotSidebar
+          open={globalBotOpen}
+          onClose={closeGlobalBot}
+          mobileTriggerRef={mobileBotTrigger}
+        />
       </CompanyContext.Provider> : <main className="main-shell" id="main-content">
         <PersistenceUI store={store} canInitialize={user.role === 'admin'}/>{fallbackAccountBar}
       </main>}
       {toastNode}
     </div>
+    </GlobalBotProvider>
     </CrmProvider>
   </Store.Provider>;
 }

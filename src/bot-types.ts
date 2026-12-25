@@ -973,11 +973,40 @@ export interface BotSilentOutboxItem {
   createdAt: string;
 }
 
+export const BOT_CONTEXT_SCOPE_KINDS = [
+  'chat',
+  'customer',
+  'order',
+  'product',
+  'prospecting',
+  'page',
+  'glossary',
+  'kb',
+  'settings',
+] as const;
+
+export type BotContextScopeKind = (typeof BOT_CONTEXT_SCOPE_KINDS)[number];
+
+const BOT_CONTEXT_SCOPE_RE =
+  /^(chat|customer|order|product|prospecting|page|glossary|kb|settings):[A-Za-z0-9._:/-]{1,160}$/;
+
+export function normalizeBotContextScopeKey(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.includes('\0')) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 180 || !BOT_CONTEXT_SCOPE_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+export function isValidBotContextScopeKey(raw: unknown): raw is string {
+  return normalizeBotContextScopeKey(raw) !== null;
+}
+
 export interface BotChatThread {
   id: string;
   botId: string;
   title: string;
   isHome: boolean;
+  contextScopeKey?: string | null;
   codexThreadId: string | null;
   lastMessagePreview: string;
   lastMessageAt: string | null;

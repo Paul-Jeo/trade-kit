@@ -12,6 +12,7 @@ import {
   auditAgentsDocSize,
   auditCssHexRatchet,
   auditDecorativeEmojis,
+  auditDesignAntiPatterns,
   auditDesignRatchet,
   auditFileHealthRatchet,
   auditUndefinedCssVars,
@@ -229,5 +230,27 @@ test('design & redundancy ratchet enforces AGENTS <= 4KB, CSS tokens, zero emoji
       ['src/styles/review-under.css', '.review-probe { display: none; }\n'],
     ])).some(v => v.includes('.review-probe')),
     'underscore-prefixed token must not mask dead CSS class',
+  );
+
+  // M2 probes: DESIGN.md section 5 items 8 & 9 (narrow-sidebar fixed intent pills & fake auto-outreach).
+  assert.deepEqual(auditDesignAntiPatterns(), []);
+  assert.ok(
+    auditDesignAntiPatterns(new Map([
+      ['src/chat/ProbePanel.tsx', 'const COPILOT_QUICK_INTENTS = ["a"];\n'],
+    ])).some(v => v.includes('narrow-sidebar fixed intent pills')),
+    'expected narrow-sidebar fixed intent pills violation',
+  );
+  assert.ok(
+    auditDesignAntiPatterns(new Map([
+      ['src/prospecting/ProbeOutreach.tsx', 'export const label = "一键自动发信";\n'],
+    ])).some(v => v.includes('fake auto-outreach')),
+    'expected fake auto-outreach violation',
+  );
+  assert.deepEqual(
+    auditDesignAntiPatterns(new Map([
+      ['src/prospecting/CleanOutreach.tsx', 'export const label = "保存内部草稿 · 登记为已手工联系";\n'],
+    ])),
+    [],
+    'clean manual outreach copy must pass anti-pattern audit',
   );
 });

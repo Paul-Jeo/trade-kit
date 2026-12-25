@@ -1777,8 +1777,13 @@ test('Orca dedupe: BotsPage reuses shared ProviderModelPicker & ProviderAccountB
   assert.equal(botsPageSource.includes('bots-account-popover'), false, 'BotsPage must not duplicate account popover');
 
   const chatRightSource = readFileSync(join(process.cwd(), 'src/chat/ChatRightPanel.tsx'), 'utf8');
+  const chatBotTabSource = readFileSync(join(process.cwd(), 'src/chat/ChatBotTab.tsx'), 'utf8');
+  const globalBotSidebarSource = readFileSync(join(process.cwd(), 'src/app/GlobalBotSidebar.tsx'), 'utf8');
   assert.equal(chatRightSource.includes('/settings/providers'), false, 'Broken /settings/providers link must stay removed');
-  assert.ok(chatRightSource.includes('/settings?section=ai-accounts'));
+  assert.equal(chatBotTabSource.includes('/settings/providers'), false, 'Broken /settings/providers link must stay removed in ChatBotTab');
+  assert.ok(chatBotTabSource.includes('/settings?section=ai-accounts'));
+  assert.ok(chatBotTabSource.includes('<ProviderModelPicker'));
+  assert.ok(globalBotSidebarSource.includes('<ProviderModelPicker'));
 
   const botsCss = readFileSync(join(process.cwd(), 'src/styles/theme/bots.css'), 'utf8');
   assert.equal(botsCss.includes('var(--text)'), false, 'bots.css must not use undefined var(--text) token');

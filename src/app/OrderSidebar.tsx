@@ -22,6 +22,7 @@ import {
   SidebarSimple,
   SignOut,
   SquaresFour,
+  Target,
   Translate,
   UserGear,
   Users,
@@ -132,8 +133,9 @@ function primaryIcon(id: PrimarySection, active: boolean) {
   const weight = active ? 'fill' : 'regular';
   if (id === 'overview') return <SquaresFour size={16} weight={weight} aria-hidden="true"/>;
   if (id === 'chat') return <ChatCircleText size={16} weight={weight} aria-hidden="true"/>;
-  if (id === 'orders') return <Receipt size={16} weight={weight} aria-hidden="true"/>;
+  if (id === 'prospecting') return <Target size={16} weight={weight} aria-hidden="true"/>;
   if (id === 'customers') return <AddressBook size={16} weight={weight} aria-hidden="true"/>;
+  if (id === 'orders') return <Receipt size={16} weight={weight} aria-hidden="true"/>;
   if (id === 'bots') return <Robot size={16} weight={weight} aria-hidden="true"/>;
   if (id === 'library') return <Books size={16} weight={weight} aria-hidden="true"/>;
   return <GearSix size={16} weight={weight} aria-hidden="true"/>;
@@ -235,7 +237,7 @@ export function OrderSidebar({
     orderId: currentOrderId,
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const prevRoute = prevRouteRef.current;
     const nextRoute = {activePrimary, orderId: currentOrderId};
     prevRouteRef.current = nextRoute;

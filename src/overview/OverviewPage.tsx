@@ -12,6 +12,7 @@ import {
 } from '../shared/crm-view-model';
 import {useCompany} from '../shared/current-company';
 import {usePresentationMode} from '../shared/presentation-mode';
+import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {useStore} from '../shared/store-context';
 import {Btn, Empty} from '../shared/ui';
 import {computeOverviewMetrics} from './overview-metrics';
@@ -118,6 +119,7 @@ export function OverviewPage() {
           <Link className="btn" to="/customers?view=kanban">商机看板</Link>
           <Link className="btn" to="/records">全部订单</Link>
           <Link className="btn primary" to="/orders/new"><Plus size={16} aria-hidden="true" />新建订单</Link>
+          <ShellRightPanelToggle placement="header"/>
         </div>
       </div>
 
