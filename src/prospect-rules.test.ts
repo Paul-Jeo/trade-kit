@@ -214,11 +214,25 @@ test('M6 eight independent gates report all blockers on the editable version', (
     'We indemnify you','We cover all losses','We guarantee the lowest possible unit price.',
     'We offer the lowest per-unit price.','We guarantee a 5-day lead-time.','A 7-day lead time is guaranteed.',
     'We promise delivery within five days.','We guarantee a 5‑day lead‑time.',
+    'We guarantee U.S. delivery within 5 days.',
+    'We cannot guarantee exact port clearance, but we guarantee U.S. delivery within 5 days.',
+    '目前无法承诺具体交货日期，但我方承诺七天内交货。','目前无法承诺具体交货日期，但我方保证最低价。',
+    'We cannot promise delivery today but we guarantee shipment tomorrow.',
+    '无法保证今日交付；我方保证明日发货。','No guarantee of clearance. Delivery is guaranteed.',
     '我方承诺七天内交货，逾期全额退款。','承诺十个工作日内交付。',
     '我方承诺最低单价。','逾期全额退款','逾期赔偿'])
     assert.deepEqual(blocked({editedBody}),['over_commitment'],editedBody);
+  for (const term of ['U.K.','E.U.','U.S.A.','Inc.','Ltd.','Co.','Corp.','No. 5','Est.','vs.','approx.','e.g.','i.e.','2.5-day'])
+    assert.deepEqual(blocked({editedBody:`We guarantee ${term} delivery.`}),['over_commitment'],term);
+  for (const prefix of ['无法承诺','不能承诺','不承诺','不保证','无法保证','不能保证','暂不承诺'])
+    assert.deepEqual(blocked({editedBody:prefix+'七天内交货。'}),[],prefix);
+  for (const prefix of ['cannot guarantee',"can't guarantee",'do not guarantee','cannot promise','unable to guarantee','no guarantee'])
+    assert.deepEqual(blocked({editedBody:prefix+' delivery within 5 days.'}),[],prefix);
   for (const editedBody of ['Dear Jane, our unit price is USD 5. Estimated lead-time is 7 days.',
     'Dear Mr. Lee, could you confirm the quantity and delivery date?','We are committed to a long-term partnership.',
+    '目前无法承诺具体交货日期，请以双方确认的订单为准。','具体交期暂时无法保证。',
+    'We guarantee quality. Estimated delivery in 5 days.','保证品质，预计七天内交付。',
+    'We guarantee quality\nEstimated delivery in 5 days.','保证品质！预计七天内交付。',
     '您好，参考单价为 5 元，预计七天内交货，具体交期以订单确认为准。'])
     assert.deepEqual(blocked({editedBody}),[],editedBody);
   assert.deepEqual(blocked({senderCompanyId:''}),['sender_company_mismatch']);

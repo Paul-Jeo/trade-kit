@@ -489,6 +489,9 @@ test('M4–M6 acquisition through manual follow-up on PG17',async t => {
       for (const [kind,editedBody,code] of [
         ['unit-price','We guarantee the lowest possible unit price.','over_commitment'],
         ['lead-time','We guarantee a 5-day lead-time.','over_commitment'],
+        ['us-delivery','We guarantee U.S. delivery within 5 days.','over_commitment'],
+        ['mixed-zh','目前无法承诺具体交货日期，但我方承诺七天内交货。','over_commitment'],
+        ['mixed-en','We cannot guarantee exact port clearance, but we guarantee U.S. delivery within 5 days.','over_commitment'],
         ['refund','我方承诺七天内交货，逾期全额退款。','over_commitment'],
         ['template','Dear [First Name], we supply [PRICE].','unresolved_placeholder'],
       ]) await t.test(kind,async () => {
@@ -502,6 +505,22 @@ test('M4–M6 acquisition through manual follow-up on PG17',async t => {
         }
         assert.equal((await db.query('SELECT FROM prospect_contact_logs WHERE lead_id=$1',[id])).rowCount,0);
         assert.equal((await db.query('SELECT FROM prospect_followups WHERE lead_id=$1',[id])).rowCount,0);
+      });
+    });
+    await t.test('M6 disclaimers and estimates allow finalization and manual contact',async t => {
+      for (const [kind,editedBody] of [
+        ['no-promise','目前无法承诺具体交货日期，请以双方确认的订单为准。'],
+        ['estimate-zh','您好，参考单价为 5 元，预计七天内交货，具体交期以订单确认为准。'],
+        ['estimate-en','Dear Jane, our unit price is USD 5. Estimated lead-time is 7 days.'],
+      ]) await t.test(kind,async () => {
+        const {id,path} = await verifiedLead(kind);
+        const draft = await call(path+'/outreach/draft',{senderCompanyId:'seller',recipientName:'Purchasing',editedBody});
+        const url = 'outreach/'+draft.id;
+        const ready = await call(url+'/finalize',{version:draft.version,currentCompanyId:'seller'});
+        assert.equal(ready.status,'ready_for_manual_send');
+        await call(url+'/mark-sent',{version:ready.version,currentCompanyId:'seller',opId:'sent-'+kind});
+        assert.equal((await db.query('SELECT FROM prospect_contact_logs WHERE lead_id=$1',[id])).rowCount,1);
+        assert.equal((await db.query('SELECT FROM prospect_followups WHERE lead_id=$1',[id])).rowCount,2);
       });
     });
     await t.test('M6 stale creation and unversioned edits cannot replace a finalized draft',async () => {
