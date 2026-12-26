@@ -972,6 +972,8 @@ test('sidebar tree auto-expands on order entry, bounds collapsed popovers on sho
   await page.waitForURL(new RegExp(`/orders/${order.id}`));
   assert.equal(await orderGroupBtn.getAttribute('aria-expanded'), 'true');
   await sidebar.getByRole('link', {name: /买方信息/}).waitFor();
+  await page.locator('.order-heading').getByRole('button', {name: '再次下单'}).waitFor();
+  assert.equal(await page.locator('.order-heading').getByRole('button', {name: /快捷更新/}).count(), 0);
   const docsBranchBtn = sidebar.getByRole('button', {name: /单据视图/});
   assert.equal(await docsBranchBtn.getAttribute('aria-expanded'), 'false');
   assert.equal(await page.locator('[data-order-area="seller"]').evaluate(el => el.open), false);
@@ -1593,6 +1595,7 @@ test('PR 4 chat 312px right panel, AI review modal, archive modal, Copilot quick
   await page.locator('.chat-thread-item', {hasText: 'New Prospect'}).click();
   await rightPanel.getByRole('button', {name: '一键建档'}).waitFor();
   assert.equal(await rightPanel.locator('.chat-rp-quick-actions .chat-rp-action-tile').count(), 3);
+  assert.equal(await rightPanel.getByRole('button', {name: /快捷改绑|快捷更新/}).count(), 0);
   await rightPanel.getByText('号码匹配').waitFor();
 
   // 6. Plan A distillation invariants: persistent filed bar hidden, language/metrics/history removed, presentation mode removed
@@ -2265,7 +2268,7 @@ test('Bots & Copilot Orca geometry guard: 44px headers, single focus rings, 28/3
       modules: {overview: true, crm: true, orders: true, products: true, glossary: true, companies: true, templates: true, kb: true, chat: true, settings: true},
       allowAllAccounts: true, accountIds: [], allowAllCompanies: true, companyIds: [], allowAllCustomers: true, allowProposals: true,
     },
-    enabledSkillIds: [], workspacePath: null, docRevision: 1, profileVersion: 1, scopeVersion: 1,
+    enabledSkillIds: ['vela-builtin-vela-quote-assistant'], workspacePath: null, docRevision: 1, profileVersion: 1, scopeVersion: 1,
     paused: false, soul: 'SOUL', memory: 'MEMORY', enabledMcpIds: [],
     capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true},
     createdAt: nowIso, updatedAt: nowIso,
@@ -2377,7 +2380,13 @@ test('Bots & Copilot Orca geometry guard: 44px headers, single focus rings, 28/3
         refreshProviderAccounts: async () => ({available: true, autoSwitchEnabled: true, error: '', providers: []}),
         selectProviderAccount: async () => ({available: true, autoSwitchEnabled: true, error: '', providers: []}),
         listMcpServers: async () => ({available: true, servers: [], discovered: [], error: ''}),
-        listBotSkills: async () => ({available: true, skills: [], lastScannedAt: null, error: ''}),
+        listBotSkills: async () => ({
+          available: true, lastScannedAt: new Date().toISOString(), error: '',
+          skills: ['vela-quote-assistant', 'vela-crm-analyst', 'vela-followup-strategist', 'vela-browser'].map(name => ({
+            id: 'vela-builtin-' + name, name, source: 'builtin', sourceAgent: 'Vela', description: '技能说明',
+            ready: name !== 'vela-browser', path: '/test/builtin-skills/' + name + '/SKILL.md',
+          })),
+        }),
         getAutoSendStatus: async () => ({available: true, paused: false, idleSeconds: 12, lastError: ''}),
         getBotHome: async () => ({botId, homeDir: '/tmp/vela', workDir: '/tmp/vela/work', customWorkDir: null, soulPath: '', memoryPath: '', docRevision: 1, localDrift: {soul: false, memory: false}}),
         syncBotHome: async () => ({botId, homeDir: '/tmp/vela', workDir: '/tmp/vela/work', customWorkDir: null, soulPath: '', memoryPath: '', docRevision: 1, localDrift: {soul: false, memory: false}}),
@@ -2536,6 +2545,22 @@ test('Bots & Copilot Orca geometry guard: 44px headers, single focus rings, 28/3
   await page.locator('.vela-mp-trigger').click();
 
   // 3. Auto-reply settings: 32px time inputs without clipping + equal-width segmented control
+  await page.locator('.bots-right-tab', {hasText: '设置'}).click();
+  await page.locator('.bot-inset-row-btn', {hasText: '工作流与技能'}).click();
+  const workflows = page.getByRole('region', {name: /内建外贸工作流/});
+  await workflows.getByText('聊天一键出单证').waitFor();
+  for (const name of ['每日 CRM 整理与跟进', '沉默客户激活', '回复策略与话术建议']) {
+    assert.equal(await workflows.getByText(name, {exact: true}).count(), 1);
+  }
+  assert.equal(await workflows.getByRole('link', {name: '生成单证预填'}).getAttribute('href'), '/chat');
+  assert.equal(await workflows.getByRole('link', {name: '客户档案'}).getAttribute('href'), '/customers');
+  await workflows.getByText('vela-quote-assistant · 已启用').waitFor();
+  await workflows.getByText('vela-browser · 未就绪').waitFor();
+  await workflows.getByText('vela-crm-analyst · 未启用').waitFor();
+  await page.getByText('/test/builtin-skills/vela-followup-strategist/SKILL.md').waitFor();
+  assert.equal(await workflows.evaluate(el => el.scrollWidth > el.clientWidth), false);
+  await workflows.getByRole('button', {name: '需要你'}).click();
+  await page.locator('.bots-needs-you').waitFor();
   await page.locator('.bots-right-tab', {hasText: '设置'}).click();
   await page.locator('.bot-inset-row-btn', {hasText: '自动回复'}).click();
   await page.locator('.bots-time-input').first().waitFor();
@@ -3259,7 +3284,7 @@ test('M4 prospecting U04 market research, U05 7-bucket reconciliation, restore/u
   assert.equal(await page.locator('#app-sidebar').getByRole('button', {name: /对外展示/}).count(), 0);
 });
 
-test('M3 orchestration plan approval/partial retry, module pending badge sync, and quick-action diff/409/protection', async context => {
+test('M3 plan approval, partial retry, diff refresh after 409, pending badges and removal of business quick actions', async context => {
   const nowIso = new Date().toISOString();
   const futureExpiresAt = () => new Date(Date.now() + 15 * 60_000).toISOString();
   const expiredPreviewAt = new Date(Date.now() - 15 * 60_000).toISOString();
@@ -3268,10 +3293,6 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, a
   const homeChatId = '33333333-3333-4333-8333-333333333333';
   const planId = '44444444-4444-4444-8444-444444444444';
   const decisionId = '55555555-5555-4555-8555-555555555555';
-  const previewConflictId = '66666666-6666-4666-8666-666666666666';
-  const previewEmptyId = '77777777-7777-4777-8777-777777777777';
-  const previewStaleId = '88888888-8888-4888-8888-888888888888';
-  const previewFreshId = '99999999-9999-4999-8999-999999999999';
   const previewPlanExpiredId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const previewPlanStaleId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
   const previewPlanFreshId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
@@ -3340,8 +3361,6 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, a
   let planRetryCalls = 0;
   let planDetailFetches = 0;
   let planPreviewCalls = 0;
-  let drawerPreviewCalls = 0;
-  let inPlanArtifactPhase = true;
   let sessionRole = 'admin';
   const previewRequestBodies = [];
   const appliedPreviewIds = [];
@@ -3490,30 +3509,8 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, a
       if (inClientModePhase) internalRequestsInClientMode.push(pathname);
       const body = req.postDataJSON();
       previewRequestBodies.push(body);
-      if (body.changes?.needs) {
-        return route.fulfill({json: {
-          previewId: previewConflictId, expiresAt: futureExpiresAt(),
-          targetModule: 'crm', objectId: 'cust-m3',
-          diff: [{field: 'needs', before: '已有人工需求', after: body.changes.needs, action: 'conflict', protectedByManual: true}],
-        }});
-      }
-      if (body.changes?.cityPort === '马尼拉港') {
-        return route.fulfill({json: {
-          previewId: previewEmptyId, expiresAt: futureExpiresAt(),
-          targetModule: 'crm', objectId: 'cust-m3', diff: [],
-        }});
-      }
-      if (inPlanArtifactPhase) {
-        planPreviewCalls += 1;
-        const nextId = planPreviewCalls === 1 ? previewPlanStaleId : previewPlanFreshId;
-        return route.fulfill({json: {
-          previewId: nextId, expiresAt: futureExpiresAt(),
-          targetModule: 'crm', objectId: 'cust-m3',
-          diff: [{field: 'cycle', before: null, after: body.changes.cycle, action: 'add', protectedByManual: false}],
-        }});
-      }
-      drawerPreviewCalls += 1;
-      const nextId = drawerPreviewCalls === 1 ? previewStaleId : previewFreshId;
+      planPreviewCalls += 1;
+      const nextId = planPreviewCalls === 1 ? previewPlanStaleId : previewPlanFreshId;
       return route.fulfill({json: {
         previewId: nextId, expiresAt: futureExpiresAt(),
         targetModule: 'crm', objectId: 'cust-m3',
@@ -3524,7 +3521,7 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, a
       const body = req.postDataJSON();
       assert.equal(body.confirmed, true);
       appliedPreviewIds.push(body.previewId);
-      if (body.previewId === previewPlanStaleId || body.previewId === previewStaleId) {
+      if (body.previewId === previewPlanStaleId) {
         return route.fulfill({status: 409, json: {error: '版本已变更，请重新预览'}});
       }
       return route.fulfill({json: {opId: body.previewId, tool: 'bot_quick_apply', status: 'committed', ids: ['cust-m3'], mutatedScopes: ['crm']}});
@@ -3594,56 +3591,24 @@ test('M3 orchestration plan approval/partial retry, module pending badge sync, a
   await planConfirmBtn.click();
   await planModal.waitFor({state: 'detached'});
   assert.deepEqual(appliedPreviewIds, [previewPlanStaleId, previewPlanFreshId]);
-  inPlanArtifactPhase = false;
 
-  // 1c. Knowledge base quick-action button is visible only to admin and hidden for member
+  // Knowledge base entries no longer expose the dual-Bot action for either role.
   await page.goto('https://vela.test/knowledge');
   await page.getByText('最低起订量红线').waitFor();
-  assert.equal(await page.getByRole('button', {name: '快捷更新'}).count(), 1);
+  assert.equal(await page.getByRole('button', {name: '快捷更新'}).count(), 0);
   sessionRole = 'member';
   await page.reload();
   await page.getByText('最低起订量红线').waitFor();
   assert.equal(await page.getByRole('button', {name: '快捷更新'}).count(), 0);
   sessionRole = 'admin';
 
-  // 2. CRM pending badge is now 0 (disappeared), and quick-action modal validates protected manual field, empty diff, 409 re-preview, and confirm apply
+  // The CRM badge still clears after the plan is resolved.
   await page.goto('https://vela.test/customers');
   await page.getByText('Manila Power Co').first().click();
   const drawer = page.locator('.crm-drawer');
   await drawer.waitFor();
   assert.equal(await page.locator('[data-pending-module="crm"]').count(), 0);
-
-  await drawer.getByRole('button', {name: 'Bot 快捷更新'}).click();
-  const modal = page.getByRole('dialog');
-  await modal.getByLabel('客户需求').fill('Bot 覆盖尝试');
-  await modal.getByRole('button', {name: '生成差异预览'}).click();
-  await modal.getByText('只读不可覆盖', {exact: true}).waitFor();
-  assert.equal(await modal.getByRole('button', {name: '确认写入'}).isDisabled(), true);
-
-  // Empty diff disables confirm
-  await modal.getByLabel('客户需求').fill('');
-  await modal.getByLabel('地区 / 港口').fill('马尼拉港');
-  await modal.getByRole('button', {name: /重新生成预览|生成差异预览/}).click();
-  await modal.getByText(/没有需要写入的改动/).waitFor();
-  assert.equal(await modal.getByRole('button', {name: '确认写入'}).isDisabled(), true);
-
-  // Clean diff -> 409 conflict triggers re-preview -> re-preview + confirm succeeds
-  await modal.getByLabel('地区 / 港口').fill('');
-  await modal.getByLabel('采购周期').fill('月度补货');
-  await modal.getByRole('button', {name: /重新生成预览|生成差异预览/}).click();
-  const confirmBtn = modal.getByRole('button', {name: '确认写入'});
-  await modal.locator('button:has-text("确认写入"):enabled').waitFor({timeout: 5000});
-  assert.equal(await confirmBtn.isDisabled(), false);
-  await confirmBtn.click();
-  await modal.getByRole('alert').getByText(/底层记录刚刚发生变化/).waitFor();
-  assert.equal(await confirmBtn.isDisabled(), true);
-
-  await modal.getByRole('alert').getByRole('button', {name: '重新生成预览'}).click();
-  await modal.locator('button:has-text("确认写入"):enabled').waitFor({timeout: 5000});
-  await modal.getByRole('alert').waitFor({state: 'detached'});
-  await confirmBtn.click();
-  await modal.waitFor({state: 'detached'});
-  assert.deepEqual(appliedPreviewIds, [previewPlanStaleId, previewPlanFreshId, previewStaleId, previewFreshId]);
+  assert.equal(await drawer.getByRole('button', {name: /快捷更新/}).count(), 0);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
 
   // 3. Presentation mode toggle is removed from sidebar
@@ -5157,12 +5122,11 @@ test('M6 R2 outreach concurrency regressions (4A editBaseVersion conflict, 4B sa
   assert.equal(await page.getByRole('button', {name: '登记为已手工联系'}).isDisabled(), true);
 });
 
-test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-line automations/settings full-access, and R1 regressions (B2-B7, N2)', async context => {
+test('UI Distill Plan A: chat 312px stream without dual-Bot binding, Bots Home automations/settings and R1 regressions', async context => {
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const olderIso = new Date(nowMs - 10 * 60_000).toISOString();
   const botId = '11111111-1111-4111-8111-111111111111';
-  const bot2Id = '11111111-1111-4111-8111-111111111112';
   const homeChatId = '22222222-2222-4222-8222-222222222222';
   const scopedChatId = '22222222-2222-4222-8222-222222222223';
   const accId = '33333333-3333-4333-8333-333333333333';
@@ -5210,25 +5174,9 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
       version: 1,
       updated: nowIso,
     },
-    {
-      id: 'cust-two',
-      name: 'Saigon Sun Grid',
-      address: 'Da Nang',
-      contact: 'Tran Linh',
-      phone: '+84 90 384 9988',
-      registration: '',
-      email: 'linh@saigonsun.vn',
-      note: '二期客户',
-      language: 'en',
-      currency: 'USD',
-      disabled: false,
-      version: 1,
-      updated: nowIso,
-    },
   ];
   const snapshot = makeBrowserCrmSnapshot([
     {id: 'cust-distill', name: 'Minh Solar Trading', stage: 'S2', status: 'open', tier: 'B', owner: '测试员', mustReply: true, tags: []},
-    {id: 'cust-two', name: 'Saigon Sun Grid', stage: 'S1', status: 'open', tier: 'B', owner: '测试员', mustReply: false, tags: []},
   ]);
   const mockBot = {
     id: botId,
@@ -5254,12 +5202,6 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
     capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true},
     createdAt: nowIso,
     updatedAt: nowIso,
-  };
-  const mockBot2 = {
-    ...mockBot,
-    id: bot2Id,
-    name: '单证专员 Bot',
-    description: '专职执行单证与聊天绑定',
   };
   const longAutomationName = '越南市场太阳能灯每周潜客巡检与每日重点客户跟进整理';
   const automations = [
@@ -5364,8 +5306,6 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
 
   let preparePayloads = [];
   let adoptRequests = [];
-  let previewPayloads = [];
-  let applyPayloads = [];
   let commitSeq = 0;
   let nextPrepareAction = null;
   const scopedMessages = [];
@@ -5594,7 +5534,7 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
     if (pathname === '/api/bots/workspace') {
       return route.fulfill({
         json: {
-          bots: [mockBot, mockBot2],
+          bots: [mockBot],
           chats: [
             {id: homeChatId, botId, title: '主聊天', isHome: true, contextScopeKey: null, codexThreadId: null, lastMessagePreview: '', lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso},
             ...(scopedChatCreated
@@ -5696,53 +5636,17 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
       if (target && typeof body.enabled === 'boolean') target.enabled = body.enabled;
       return route.fulfill({json: target ?? {}});
     }
-    if (pathname === '/api/bots/quick-actions/preview' && req.method() === 'POST') {
-      const body = JSON.parse(req.postData() || '{}');
-      previewPayloads.push(body);
-      return route.fulfill({
-        json: {
-          previewId: 'prev-chat-bind',
-          targetModule: 'chat',
-          objectId: threadId,
-          expiresAt: new Date(Date.now() + 60_000).toISOString(),
-          diff: [{field: 'customerId', before: 'Minh Solar Trading', after: 'Saigon Sun Grid', action: 'update', protectedByManual: false}],
-        },
-      });
-    }
-    if (pathname === '/api/bots/quick-actions/apply' && req.method() === 'POST') {
-      const body = JSON.parse(req.postData() || '{}');
-      applyPayloads.push(body);
-      return route.fulfill({
-        json: {
-          ok: true,
-          tool: 'chat.bind_customer',
-          mutatedScopes: ['chat'],
-        },
-      });
-    }
     return route.fulfill({status: 200, json: {}});
   });
 
-  // 1. Chat 312px right pane Plan A + NIT 2 (real dual-Bot preview -> apply quick-bind)
+  // Linked contacts use the regular customer controls.
   await page.goto('https://vela.test/chat?platform=whatsapp');
   await page.locator('.chat-thread-item', {hasText: 'Minh Solar Trading'}).click();
   const rightPanel = page.locator('.chat-right-panel');
   await rightPanel.getByRole('link', {name: 'Minh Solar Trading'}).waitFor();
 
   assert.equal(await rightPanel.locator('.chat-filing-bar.is-filed').count(), 0);
-  await rightPanel.getByRole('button', {name: '快捷改绑'}).click();
-  const quickBindDialog = page.getByRole('dialog');
-  await quickBindDialog.waitFor();
-  await quickBindDialog.locator('.bot-qa-fields-grid select').selectOption('cust-two');
-  await quickBindDialog.getByRole('button', {name: '生成差异预览'}).click();
-  await quickBindDialog.locator('[data-diff-field="customerId"]').waitFor();
-  assert.equal(previewPayloads.length, 1);
-  assert.equal(previewPayloads[0].changes.customerId, 'cust-two');
-  assert.notEqual(previewPayloads[0].managerBotId, previewPayloads[0].specialistBotId);
-  await quickBindDialog.getByRole('button', {name: '确认写入'}).click();
-  await quickBindDialog.waitFor({state: 'detached'});
-  assert.equal(applyPayloads.length, 1);
-  assert.deepEqual(applyPayloads[0], {previewId: 'prev-chat-bind', confirmed: true});
+  assert.equal(await rightPanel.getByRole('button', {name: /快捷改绑|快捷更新/}).count(), 0);
 
   // 2. Switch to Bot tab: verify 312px width, 0 overflow, all 4 removals, AND BLOCKER 6 real DOM Range measurement on GPT-5.4 & Claude Sonnet 4.6
   await rightPanel.getByRole('tab', {name: 'Bot'}).click();
@@ -5779,7 +5683,6 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
       recordMetaCount: el.querySelectorAll('.chat-rp-suggestion-record-meta').length,
       metricsFooterCount: el.querySelectorAll('.chat-rp-metrics-footer').length,
       oldFooterCount: el.querySelectorAll('.chat-rp-copilot-footer').length,
-      quickBindInBotCount: Array.from(el.querySelectorAll('button')).filter(b => b.textContent?.includes('快捷绑定')).length,
     };
   });
   assert.ok(chatDistillMetrics.width >= 308 && chatDistillMetrics.width <= 316);
@@ -5791,7 +5694,6 @@ test('UI Distill Plan A: chat 312px stream/quick-bind/4-removals, Bots Home two-
   assert.equal(chatDistillMetrics.recordMetaCount, 0);
   assert.equal(chatDistillMetrics.metricsFooterCount, 0);
   assert.equal(chatDistillMetrics.oldFooterCount, 0);
-  assert.equal(chatDistillMetrics.quickBindInBotCount, 0);
 
   // BLOCKER 6: GPT-5.4 fits without truncation (DOM Range <= clientWidth)
   const gptFit = await measureModelTriggerFit();
@@ -6192,6 +6094,9 @@ test('remove-policy-gates (Bots Web mode): direct CRM run without approvedAccoun
   const settingsView = page.locator('.bots-settings-view');
   await settingsView.waitFor();
   await settingsView.getByText(/受限访问（未完全开放）/).waitFor();
+  await settingsView.locator('.bot-inset-row-btn', {hasText: '工作流与技能'}).click();
+  await settingsView.getByText('vela-quote-assistant · 需桌面端').waitFor();
+  await settingsView.getByRole('button', {name: '返回设置'}).click();
   await settingsView.locator('.bot-inset-row-btn', {hasText: '工作区能力'}).click();
   await settingsView.getByText('访问权限：受限访问（未完全开放）').waitFor();
   assert.equal(await settingsView.getByRole('button', {name: '授权聊天账号'}).count(), 0);

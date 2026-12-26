@@ -4105,11 +4105,6 @@ a.chat-rp-customer-name:hover {
   cursor: not-allowed;
 }
 
-.chat-rp-quickbind-btn {
-  margin-left: auto;
-  flex-shrink: 0;
-}
-
 .chat-rp-suggestion-top {
   display: flex;
   align-items: center;

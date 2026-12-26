@@ -30,6 +30,7 @@ import type {
   BotProviderAccountInfo,
   BotProviderAccountUsage,
   BotProviderId,
+  BotSkillsState,
 } from '../bot-desktop-bridge.ts';
 import type {BotPriorMessage} from '../shared/bot-desktop-client.ts';
 import type {ChatPlatform} from '../chat-types.ts';
@@ -974,4 +975,18 @@ export function adoptServerBotDocument(
       : {memoryDraft: serverBody, memoryBase: serverBody}),
     baseRevision: Math.max(prev.baseRevision, serverRevision),
   };
+}
+
+export function workflowSkillStatus(
+  name: string,
+  scan: BotSkillsState | null,
+  enabledIds: readonly string[],
+): string {
+  if (!scan) return '需桌面端';
+  if (scan.error) return '扫描失败';
+  if (!scan.available) return '待扫描';
+  const skill = scan.skills.find(item => item.source === 'builtin' && item.id === 'vela-builtin-' + name);
+  if (!skill) return '未检测到';
+  if (!skill.ready) return '未就绪';
+  return enabledIds.includes(skill.id) ? '已启用' : '未启用';
 }

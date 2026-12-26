@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
-import type {BotDecisionRecord, BotDiffPreview, BotOrchestrationPlan, BotProfile} from '../bot-types.ts';
+import type {BotDecisionRecord, BotDiffPreview, BotOrchestrationPlan} from '../bot-types.ts';
 import {
   BOTS_INVALIDATE_EVENT,
   BOTS_SESSION_RESET_EVENTS,
@@ -28,7 +28,6 @@ import {
   classifyQuickActionError,
   evaluateDiffPreview,
   isDiffPreviewExpired,
-  pickQuickActionEligibleBots,
 } from './bot-quick-action-state.ts';
 
 function makePlan(overrides: Partial<BotOrchestrationPlan> = {}): BotOrchestrationPlan {
@@ -368,7 +367,7 @@ describe('M3 quick-action diff evaluation & error handling', () => {
     assert.equal(refreshedEval.canConfirm, true);
   });
 
-  it('classifies 409 version conflict as needing re-preview and filters eligible bots and allowed fields', () => {
+  it('classifies conflicts and permission errors and filters allowed fields for re-preview', () => {
     const conflict = classifyQuickActionError(new BotsRequestError(409, 'conflict'));
     assert.equal(conflict.kind, 'conflict');
     assert.equal(conflict.needsRePreview, true);
@@ -384,33 +383,6 @@ describe('M3 quick-action diff evaluation & error handling', () => {
       ignoredField: 'hack',
     });
     assert.deepEqual(payload, {condition: 'FOB Ningbo'});
-
-    const bots: BotProfile[] = [
-      {
-        id: 'b1', name: '总管', description: '', avatar: 'robot', presetKind: 'crm',
-        agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false,
-        soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true},
-        coreGrants: {
-          schemaVersion: 2, enabled: true, writeMode: 'direct',
-          modules: {overview: true, crm: true, orders: true, products: false, glossary: false, companies: false, templates: false, kb: false, chat: true, settings: false},
-          allowAllAccounts: true, accountIds: [], allowAllCompanies: true, companyIds: [], allowAllCustomers: true, allowProposals: true,
-        },
-        createdAt: '', updatedAt: '',
-      },
-      {
-        id: 'b2', name: '暂停Bot', description: '', avatar: 'robot', presetKind: 'custom',
-        agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: true,
-        soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: false},
-        coreGrants: {
-          schemaVersion: 2, enabled: true, writeMode: 'direct',
-          modules: {overview: true, crm: true, orders: true, products: false, glossary: false, companies: false, templates: false, kb: true, chat: true, settings: false},
-          allowAllAccounts: true, accountIds: [], allowAllCompanies: true, companyIds: [], allowAllCustomers: true, allowProposals: true,
-        },
-        createdAt: '', updatedAt: '',
-      },
-    ];
-    assert.deepEqual(pickQuickActionEligibleBots(bots, 'orders').map(b => b.id), ['b1']);
-    assert.deepEqual(pickQuickActionEligibleBots(bots, 'kb').map(b => b.id), []);
   });
 });
 

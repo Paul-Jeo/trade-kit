@@ -87,6 +87,7 @@ import {
 import {ProviderBrandIcon} from '../shared/ProviderModelPicker';
 import {Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
+import {BotWorkflowsSection} from './BotWorkflowsSection';
 import {
   buildCrmSchedulePolicyPatch,
   resolveBotAccessPresentation,
@@ -161,7 +162,7 @@ const SUBPAGE_TITLES: Readonly<Record<Exclude<SettingsSubpageId, null>, string>>
   notifications: '桌面通知',
   connectors: '工作区能力',
   tools: '工具',
-  skills: '技能',
+  skills: '工作流与技能',
 };
 
 interface DocConflictState {
@@ -211,6 +212,7 @@ export interface BotSettingsViewProps {
   onPolicySaved: (policy: BotPolicy) => void;
   onReloadMe: () => Promise<void>;
   onExit?: () => void;
+  onShowNeedsYou: () => void;
   onTidyMemoryNow?: () => Promise<void> | void;
 }
 
@@ -224,6 +226,7 @@ export function BotSettingsView({
   onPolicySaved,
   onReloadMe,
   onExit,
+  onShowNeedsYou,
   onTidyMemoryNow,
 }: BotSettingsViewProps) {
   const [page, setPage] = useState<SettingsSubpageId>(null);
@@ -2486,45 +2489,11 @@ export function BotSettingsView({
         const skillsBusy = desktopState.busyAction === 'skills';
         return (
           <div className="bots-settings-subbody">
-            <div className="bots-settings-section-title">内置业务能力</div>
-            <div className="bot-inset-group">
-              <div className="bot-inset-row">
-                <div className="bot-row-lead">
-                  <span className="bot-row-icon" aria-hidden="true"><BookOpen size={15}/></span>
-                  <div className="bot-row-copy">
-                    <strong className="bot-row-title">外贸 CRM 提炼</strong>
-                    <span className="bot-row-desc">从多渠道客户单聊中提取标签、商机阶段、需求画像与跟进草稿</span>
-                  </div>
-                </div>
-                <span className={`st-status-pill ${bot.capabilities.crmSync ? 'is-ok' : 'is-muted'}`}>
-                  {bot.capabilities.crmSync ? '已启用' : '未启用'}
-                </span>
-              </div>
-              <div className="bot-inset-row">
-                <div className="bot-row-lead">
-                  <span className="bot-row-icon" aria-hidden="true"><FileText size={15}/></span>
-                  <div className="bot-row-copy">
-                    <strong className="bot-row-title">报价单证预填</strong>
-                    <span className="bot-row-desc">匹配产品库 SKU 与固定术语，生成待人工确认的报价单草稿</span>
-                  </div>
-                </div>
-                <span className={`st-status-pill ${bot.capabilities.orderPrefill ? 'is-ok' : 'is-muted'}`}>
-                  {bot.capabilities.orderPrefill ? '已启用' : '未启用'}
-                </span>
-              </div>
-              <div className="bot-inset-row">
-                <div className="bot-row-lead">
-                  <span className="bot-row-icon" aria-hidden="true"><Globe size={15}/></span>
-                  <div className="bot-row-copy">
-                    <strong className="bot-row-title">浏览器自动化</strong>
-                    <span className="bot-row-desc">支持 10 分钟未回复受控自动发送与沉默客户批量激活</span>
-                  </div>
-                </div>
-                <span className={`st-status-pill ${browserAutomationEnabled ? 'is-ok' : 'is-muted'}`}>
-                  {browserAutomationEnabled ? '已启用' : '未启用'}
-                </span>
-              </div>
-            </div>
+            <BotWorkflowsSection
+              bot={bot}
+              scan={desktopState.bridgePresent ? desktopState.skills : null}
+              onShowNeedsYou={onShowNeedsYou}
+            />
 
             <div className="bots-skills-bar">
               <div className="bots-settings-section-title">内置外贸技能</div>
@@ -2564,25 +2533,27 @@ export function BotSettingsView({
                     builtinSkills.map(skill => {
                       const checked = enabledSkillIds.includes(skill.id);
                       return (
-                        <label key={skill.id} className="bot-inset-row bot-check-row-item">
+                        <div key={skill.id} className="bot-inset-row bot-check-row-item">
                           <input
                             type="checkbox"
+                            id={skill.id}
                             checked={checked}
                             onChange={e => handleToggleSkill(skill.id, e.target.checked)}
                           />
                           <div className="bot-row-copy">
                             <div className="bot-row-title-line">
-                              <strong className="bot-row-title">{skill.name}</strong>
+                              <label className="bot-row-title" htmlFor={skill.id} translate="no">{skill.name}</label>
                               <span className={`st-status-pill ${skill.ready ? 'is-ok' : 'is-warn'}`}>
                                 {skill.ready ? '已就绪' : '未就绪'}
                               </span>
                             </div>
                             <span className="bot-row-desc">{skill.description}</span>
+                            {skill.path && <span className="bot-row-desc" translate="no">{skill.path}</span>}
                             {skill.dependencyHint && (
                               <span className="bot-row-warn">{skill.dependencyHint}</span>
                             )}
                           </div>
-                        </label>
+                        </div>
                       );
                     })
                   )}
@@ -2644,12 +2615,6 @@ export function BotSettingsView({
         return null;
     }
   };
-
-  const activeSkillCount =
-    (bot.capabilities.crmSync ? 1 : 0) +
-    (bot.capabilities.orderPrefill ? 1 : 0) +
-    (browserAutomationEnabled ? 1 : 0) +
-    enabledSkillIds.length;
 
   return (
     <div ref={rootRef} className="bots-settings-view">
@@ -2962,10 +2927,10 @@ export function BotSettingsView({
               >
                 <div className="bot-row-lead">
                   <span className="bot-row-icon" aria-hidden="true"><BookOpen size={15}/></span>
-                  <strong className="bot-row-title">技能</strong>
+                  <strong className="bot-row-title">工作流与技能</strong>
                 </div>
                 <div className="bots-row-value-end">
-                  <span className="bots-row-val-text bot-tabular">{activeSkillCount} 项</span>
+                  <span className="bots-row-val-text bot-tabular">已选 {enabledSkillIds.length} 个技能</span>
                   <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
                 </div>
               </button>

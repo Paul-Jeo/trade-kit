@@ -5,9 +5,6 @@ import {orderCompany} from '../companies';
 import {companyTemplatesFor} from '../company-templates';
 import {documentTemplate, orderPath, refreshOrderTemplates, setOrderTemplate} from '../documents';
 import type {DocType, Quote} from '../domain';
-import {useSession} from '../shared/Accounts';
-import {isBotInternalSurfaceAllowed} from '../shared/bot-orchestration-state';
-import {BotQuickActionModal} from '../shared/BotQuickActionModal';
 import {ModulePendingBadge} from '../shared/ModulePendingBadge';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {publicShareIssues} from '../share-view';
@@ -19,12 +16,9 @@ let shareClipboardChain: Promise<void> = Promise.resolve();
 let latestShareOp = 0;
 
 export function OrderHeader({q, children}: {q: Quote; children?: ReactNode}) {
-  const {saveState, flush, notify, syncExternalWorkspace} = useStore();
-  const {openAccess} = useSession();
+  const {saveState, flush, notify} = useStore();
   const {reorder, editDoc, locate} = useOrderActions(q);
   const [sharing, setSharing] = useState(false);
-  const [quickActionOpen, setQuickActionOpen] = useState(false);
-  const canBotQuickAction = isBotInternalSurfaceAllowed({openAccess});
   const activeOrderIdRef = useRef(q.id), shareSeqRef = useRef(0), shareAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -101,33 +95,12 @@ export function OrderHeader({q, children}: {q: Quote; children?: ReactNode}) {
     </div>
     <div className="row-actions">
       {children}
-      {canBotQuickAction && (
-        <>
-          <ModulePendingBadge module="orders" objectId={q.id} compact onNotify={notify}/>
-          <Btn quiet onClick={() => setQuickActionOpen(true)}>Bot 快捷更新</Btn>
-        </>
-      )}
+      <ModulePendingBadge module="orders" objectId={q.id} compact onNotify={notify}/>
       <Btn quiet disabled={sharing} onClick={() => void sharePublicLink()}><LinkSimple size={16} aria-hidden="true"/>{sharing ? '生成中…' : '分享给客户'}</Btn>
       <Btn quiet onClick={reorder}><Copy size={16} aria-hidden="true"/>再次下单</Btn>
       <Link className="btn quiet" to={`${orderPath(q)}/history`}>历史 PDF</Link>
       <ShellRightPanelToggle placement="header"/>
     </div>
-    {quickActionOpen && canBotQuickAction && (
-      <BotQuickActionModal
-        targetModule="orders"
-        objectId={q.id}
-        objectLabel={q.number || q.id}
-        currentValues={{
-          condition: q.schemes[0]?.condition ?? '',
-          terms: q.schemes[0]?.terms ?? '',
-        }}
-        onClose={() => setQuickActionOpen(false)}
-        onApplied={async receipt => {
-          await syncExternalWorkspace?.(receipt.workspaceRevision);
-          notify({text: '已通过快捷动作更新订单条款', kind: 'success'});
-        }}
-      />
-    )}
   </div>;
 }
 

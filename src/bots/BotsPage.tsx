@@ -2762,6 +2762,12 @@ function BotsWorkspace({userKey}: {userKey: string}) {
     }
   };
 
+  function showNeedsYou() {
+    setRightTab('home');
+    if (layoutMode !== 'three-pane') setDrawer('right');
+    requestAnimationFrame(() => itemsSectionRef.current?.scrollIntoView({behavior: 'smooth', block: 'start'}));
+  }
+
   const rightPaneContent = activeBot ? (
     <div className="bots-orca-right">
       {rightTab === 'settings' ? (
@@ -2780,6 +2786,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
             await loadWorkspace(undefined, true);
           }}
           onExit={() => setRightTab('home')}
+          onShowNeedsYou={showNeedsYou}
           onTidyMemoryNow={handleTidyMemoryNow}
         />
       ) : (
@@ -3995,11 +4002,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
                 className="btn"
                 onClick={() => {
                   setInspectingResult(null);
-                  setRightTab('home');
-                  if (layoutMode !== 'three-pane') setDrawer('right');
-                  requestAnimationFrame(() =>
-                    itemsSectionRef.current?.scrollIntoView({behavior: 'smooth', block: 'start'}),
-                  );
+                  showNeedsYou();
                 }}
               >
                 定位到右侧事项

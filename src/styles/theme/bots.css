@@ -511,6 +511,12 @@
   padding: 3px 0;
 }
 
+button.bots-text-link {
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
 .bots-text-link:hover {
   text-decoration: underline;
 }
