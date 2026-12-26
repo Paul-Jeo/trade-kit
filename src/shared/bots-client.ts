@@ -279,6 +279,7 @@ export async function patchBotPolicy(
   patch: BotPolicyPatch,
   signal?: AbortSignal,
   fetchImpl?: BotsFetchLike,
+  options?: {invalidate?: boolean},
 ): Promise<BotPolicy> {
   const raw = await botRequest<{policy?: BotPolicy} | BotPolicy>('/me/policy', {
     method: 'PATCH',
@@ -289,7 +290,9 @@ export async function patchBotPolicy(
   const policy = raw && typeof raw === 'object' && 'policy' in raw && raw.policy
     ? raw.policy
     : (raw as BotPolicy);
-  dispatchBotsInvalidate('bots-policy');
+  if (options?.invalidate !== false) {
+    dispatchBotsInvalidate('bots-policy');
+  }
   return policy;
 }
 

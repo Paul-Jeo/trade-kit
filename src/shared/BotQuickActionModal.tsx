@@ -188,7 +188,7 @@ export function BotQuickActionModal({
               <div className="bot-orch-alert is-warn" role="status">
                 <WarningCircle size={15} aria-hidden="true"/>
                 <span>
-                  快捷更新需要至少 2 个已开启「{moduleLabel}」授权且未暂停的 Bot（分别担任总管与专职执行）。请先到 Bots 设置开启授权。
+                  快捷更新需要至少 2 个未暂停且可用「{moduleLabel}」能力的 Bot（分别担任总管与专职执行）。请先在 Bots 页新建或启用 Bot。
                 </span>
               </div>
             ) : (

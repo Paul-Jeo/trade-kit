@@ -1084,12 +1084,12 @@ export function createBotDesktopClient(options?: {
       if (epoch !== sessionEpoch) return {ok: false, error: '登录状态已变更，请重试。'};
       setState({
         busyAction: 'none',
-        error: res.ok ? '' : readableError(res.error, '未能保存授权与计划设置，请重试。'),
+        error: res.ok ? '' : readableError(res.error, '未能保存定时整理设置，请重试。'),
       });
-      return res.ok ? res : {...res, error: readableError(res.error, '未能保存授权与计划设置，请重试。')};
+      return res.ok ? res : {...res, error: readableError(res.error, '未能保存定时整理设置，请重试。')};
     } catch (err) {
       if (epoch !== sessionEpoch) return {ok: false, error: '登录状态已变更，请重试。'};
-      const message = readableError(err instanceof Error ? err.message : '', '未能保存授权与计划设置，请重试。');
+      const message = readableError(err instanceof Error ? err.message : '', '未能保存定时整理设置，请重试。');
       setState({busyAction: 'none', error: message});
       return {ok: false, error: message};
     }

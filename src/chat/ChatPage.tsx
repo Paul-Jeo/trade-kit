@@ -4117,18 +4117,20 @@ export function ChatPage() {
                     role={activePrefillNotice.kind === 'error' ? 'alert' : 'status'}
                   >
                     <span>{activePrefillNotice.message}</span>
-                    <div className="chat-prefill-feedback-links">
-                      {activePrefillNotice.runId ? (
-                        <Link
-                          className="bots-text-link"
-                          to={`/bots/prefill/${encodeURIComponent(activePrefillNotice.runId)}`}
-                        >
-                          打开核对页
-                        </Link>
-                      ) : (
-                        <Link className="bots-text-link" to="/bots">前往 Bots 查看</Link>
-                      )}
-                    </div>
+                    {(activePrefillNotice.runId || activePrefillNotice.kind === 'info') && (
+                      <div className="chat-prefill-feedback-links">
+                        {activePrefillNotice.runId ? (
+                          <Link
+                            className="bots-text-link"
+                            to={`/bots/prefill/${encodeURIComponent(activePrefillNotice.runId)}`}
+                          >
+                            打开核对页
+                          </Link>
+                        ) : (
+                          <Link className="bots-text-link" to="/bots">前往 Bots 查看</Link>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

@@ -96,15 +96,11 @@ import {
   estimateBotsViewportLayout,
   extractProfileHintEntries,
   filterReviewGroups,
-  filterVisibleApprovedAccountIds,
   formatPrepaidBalanceLabel,
-  isPolicyNarrowingOnly,
-  listNewlyApprovedAccountIds,
   providerSupportsCoreMcp,
   providerSupportsHostMcp,
   reconcileBotDocDrafts,
   removeQueuedBotTurn,
-  requiresConsentConfirmation,
   resolveActiveDrawerForLayout,
   resolveBotsLayoutMode,
   resolveUsageHealthTone,
@@ -244,84 +240,6 @@ test('estimateBotsViewportLayout matches B7 width budgets across 1440, 1366, 128
   assert.equal(resolveActiveDrawerForLayout('two-pane-drawer', 'left'), 'none');
   assert.equal(resolveActiveDrawerForLayout('two-pane-drawer', 'right'), 'right');
   assert.equal(resolveActiveDrawerForLayout('single-column', 'left'), 'left');
-});
-
-test('consent confirmation and Web narrowing policy rules enforce desktop confirmation for scope expansion', () => {
-  const base = makePolicy({
-    enabled: false,
-    localTime: '12:00',
-    approvedAccounts: [{accountId: 'acc-1', aclEpoch: 2}],
-    attachmentMode: 'off',
-  });
-
-  // First-time enabling schedule requires informed consent.
-  assert.equal(
-    requiresConsentConfirmation(base, {enabled: true, accountIds: ['acc-1'], attachmentMode: 'off'}),
-    true,
-  );
-  // Adding a new account requires informed consent.
-  assert.equal(
-    requiresConsentConfirmation(base, {enabled: false, accountIds: ['acc-1', 'acc-2'], attachmentMode: 'off'}),
-    true,
-  );
-  assert.deepEqual(listNewlyApprovedAccountIds(base, ['acc-1', 'acc-2']), ['acc-2']);
-
-  // Enabling attachment parsing requires informed consent.
-  assert.equal(
-    requiresConsentConfirmation(base, {enabled: false, accountIds: ['acc-1'], attachmentMode: 'authorized'}),
-    true,
-  );
-
-  // Removing an account or pausing schedule is narrowing-only (allowed on Web without re-consent).
-  const activePolicy = makePolicy({
-    enabled: true,
-    localTime: '12:00',
-    approvedAccounts: [
-      {accountId: 'acc-1', aclEpoch: 2},
-      {accountId: 'acc-2', aclEpoch: 1},
-    ],
-    attachmentMode: 'authorized',
-  });
-  assert.equal(
-    requiresConsentConfirmation(activePolicy, {enabled: false, accountIds: ['acc-1'], attachmentMode: 'off'}),
-    false,
-  );
-  assert.equal(
-    isPolicyNarrowingOnly(activePolicy, {
-      enabled: false,
-      localTime: '12:00',
-      accountIds: ['acc-1'],
-      attachmentMode: 'off',
-    }),
-    true,
-  );
-  // Changing schedule time is never pure narrowing (server requires desktop device proof).
-  assert.equal(
-    isPolicyNarrowingOnly(activePolicy, {
-      enabled: true,
-      localTime: '14:30',
-      accountIds: ['acc-1', 'acc-2'],
-      attachmentMode: 'authorized',
-    }),
-    false,
-  );
-  assert.equal(
-    isPolicyNarrowingOnly(base, {
-      enabled: false,
-      localTime: '14:30',
-      accountIds: ['acc-1'],
-      attachmentMode: 'off',
-    }),
-    false,
-  );
-  // Ghost approved accounts (transferred away and missing from ownAccounts) are stripped before submit.
-  assert.deepEqual(
-    filterVisibleApprovedAccountIds(
-      [{accountId: 'acc-1'}, {accountId: 'acc-transferred-away'}],
-      [{id: 'acc-1'}, {id: 'acc-3'}],
-    ),
-    ['acc-1'],
-  );
 });
 
 test('botsSummaryStore never fetches in openAccess, zeroes on session switch, and refreshes on invalidate', async () => {
@@ -836,8 +754,9 @@ test('providerSupportsHostMcp covers CLI MCP providers, vela-core covers all 7, 
   assert.ok(botsPageSource.includes('<NeedsYou'));
   assert.ok(botsPageSource.includes('onBotNotificationClick'));
   assert.ok(botsPageSource.includes('value="interval"'));
-  assert.ok(botsPageSource.includes('syncCrmPolicyWithDeviceIfNeeded'));
-  assert.ok(botsPageSource.includes('botDesktopClient.savePolicyWithDevice'));
+  assert.ok(botsPageSource.includes('syncCrmPolicySchedule'));
+  assert.ok(botsPageSource.includes('buildCrmSchedulePolicyPatch'));
+  assert.equal(botsPageSource.includes('desktopConfirmed'), false);
 
   const settingsSource = readFileSync(join(process.cwd(), 'src/bots/BotSettingsView.tsx'), 'utf8');
   assert.ok(settingsSource.includes('resolveBotAccessPresentation'));
