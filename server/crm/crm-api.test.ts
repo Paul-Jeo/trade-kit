@@ -385,7 +385,7 @@ test("CRM sidecar with isolated PostgreSQL and HTTP sessions", async t => {
         hintsByThread: { [tidA]: { tagIds: ["volume:large"], followupDraft: { summary: "forged", detail: "bad" } } },
       });
 
-      // BLOCKER 1: Zalo image-only thread under attachmentMode='off' (default) MUST NOT create/bind or leak filename
+      // Only the owner can file an image-only conversation and read its attachment evidence.
       const accZalo = randomUUID();
       const tidZaloImg = randomUUID();
       const msgZaloImg = randomUUID();
@@ -409,11 +409,16 @@ test("CRM sidecar with isolated PostgreSQL and HTTP sessions", async t => {
          VALUES($1,$2,$3,$4,$5,'image/png','secret-spec.png',128,'uploaded')`,
         [randomUUID(), workspaceId, accZalo, msgZaloImg, "b".repeat(64)],
       );
-      const zaloOff = await expect(200, "/crm/filing", member, { scopeMode: "single_thread", threadId: tidZaloImg });
-      assert.equal(zaloOff.results[0].status, "unchanged");
-      assert.equal(zaloOff.results[0].customerId, null);
-      assert.deepEqual(zaloOff.results[0].evidenceRefs, []);
-      assert.deepEqual(zaloOff.results[0].evidenceExcerpts, []);
+      const imageRequest = { scopeMode: "single_thread", threadId: tidZaloImg };
+      await expect(403, "/crm/filing", admin, imageRequest);
+      const image = await expect(200, "/crm/filing", member, imageRequest);
+      assert.equal(image.results[0].status, "created");
+      assert.ok(image.results[0].customerId);
+      assert.equal(image.results[0].evidenceRefs[0].kind, "attachment");
+      assert.equal(image.results[0].evidenceRefs[0].messageId, msgZaloImg);
+      assert.equal(image.results[0].evidenceExcerpts[0].quote, "secret-spec.png");
+      const denied = await expect(403, "/crm/filing", admin, imageRequest);
+      assert.doesNotMatch(JSON.stringify(denied), /secret-spec/);
     });
   } finally {
     await app.close();

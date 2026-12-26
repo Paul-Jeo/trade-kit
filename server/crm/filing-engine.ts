@@ -42,8 +42,6 @@ export interface FilingActor {
   memberId: string;
   memberName: string;
   role: User["role"];
-  approvedAccounts?: readonly { accountId: string; aclEpoch: number }[];
-  attachmentMode?: "off" | "authorized";
   allowAdminAllAccounts?: boolean;
 }
 
@@ -96,9 +94,9 @@ export interface FilingRepository {
   readOpReceipt(actorMemberId: string, opId: string): Promise<FilingReceiptRecord | null>;
   saveOpReceipt(actorMemberId: string, opId: string, requestHash: string, response: CrmFilingResponse): Promise<void>;
   listAccounts(): Promise<FilingAccountRecord[]>;
-  lockAccounts(accountIds: readonly string[]): Promise<void>;
-  loadThreadsByIds(threadIds: readonly string[], attachmentEnabled: boolean): Promise<FilingThreadRecord[]>;
-  loadThreadsByAccounts(accountIds: readonly string[], attachmentEnabled: boolean): Promise<FilingThreadRecord[]>;
+  lockAccounts(accounts: readonly Pick<FilingAccountRecord, "accountId" | "memberId" | "aclEpoch">[]): Promise<void>;
+  loadThreadsByIds(threadIds: readonly string[]): Promise<FilingThreadRecord[]>;
+  loadThreadsByAccounts(accountIds: readonly string[]): Promise<FilingThreadRecord[]>;
   lockThreadKeys(threadIds: readonly string[]): Promise<void>;
   readBatchReceipt(threadId: string, batchDigest: string): Promise<FilingReceiptRecord | null>;
   saveBatchReceipt(threadId: string, batchDigest: string, customerId: string | null, item: CrmFilingItemResult): Promise<void>;
@@ -144,7 +142,7 @@ export function parseCrmFilingRequest(
   }
   const scopeMode = CRM_FILING_SCOPE_MODES.find(mode => mode === raw.scopeMode);
   if (!scopeMode) {
-    invalid("请明确指定建档作用域（单聊、选中会话、事件自动或授权账号）");
+    invalid("请明确指定建档作用域（单聊、选中会话、事件自动或已连接账号）");
   }
   let opId: string | undefined;
   if (raw.opId !== undefined) {
@@ -179,14 +177,14 @@ export function parseCrmFilingRequest(
     threadIds = [...new Set(raw.threadIds.map(item => uuid(item)))];
   } else {
     if (raw.threadId !== undefined || raw.threadIds !== undefined) {
-      invalid("授权账号全量作用域不支持同时传入单聊或选集参数");
+      invalid("按账号全量建档不支持同时传入单聊或选集参数");
     }
     if (raw.accountIds !== undefined) {
       if (!Array.isArray(raw.accountIds) || raw.accountIds.length === 0) {
-        invalid("请至少选择一个已授权账号，不允许空账号列表触发全量扫描");
+        invalid("请至少选择一个已连接账号，不允许空账号列表触发全量扫描");
       }
       if (raw.accountIds.length > MAX_ACCOUNT_IDS) {
-        invalid(`单次最多指定 ${MAX_ACCOUNT_IDS} 个授权账号`);
+        invalid(`单次最多指定 ${MAX_ACCOUNT_IDS} 个聊天账号`);
       }
       accountIds = [...new Set(raw.accountIds.map(item => uuid(item)))];
     }
@@ -483,14 +481,10 @@ export function planEmptyFieldFill(input: {
 function buildThreadEvidence(
   thread: FilingThreadRecord,
   hints: CrmFilingHintsInput | undefined,
-  attachmentEnabled: boolean,
 ): { evidenceRefs: CrmFilingEvidenceRef[]; evidenceExcerpts: CrmFilingEvidenceExcerpt[] } {
   if (hints?.evidenceRefs?.length) {
-    const allowedRefs = attachmentEnabled
-      ? hints.evidenceRefs
-      : hints.evidenceRefs.filter(ref => ref.kind !== "attachment");
     return {
-      evidenceRefs: allowedRefs.slice(0, 10),
+      evidenceRefs: hints.evidenceRefs.slice(0, 10),
       evidenceExcerpts: (hints.evidenceExcerpts ?? []).slice(0, 10),
     };
   }
@@ -510,7 +504,7 @@ function buildThreadEvidence(
       location: msg.direction === "in" ? "客户发来" : "我方发送",
     });
   }
-  if (attachmentEnabled && !refs.length && thread.media.length > 0) {
+  if (!refs.length && thread.media.length > 0) {
     const file = thread.media[0];
     refs.push({
       kind: "attachment",
@@ -531,29 +525,22 @@ function buildThreadEvidence(
 export function computeThreadBatchDigest(
   thread: FilingThreadRecord,
   hints?: CrmFilingHintsInput,
-  attachmentEnabled = false,
 ): string {
   return hash({
     accountId: thread.accountId,
     threadId: thread.id,
     peerPhone: thread.peerPhone,
     peerName: thread.peerName,
-    attachmentEnabled,
+    attachmentEnabled: true,
     needsCardRepair: Boolean(thread.needsCardRepair),
     messages: thread.messages.slice(0, 80).map(m => [m.id, m.editedAt, m.bodyHash ?? hash(m.body)]),
-    media: attachmentEnabled ? thread.media.slice(0, 6).map(d => [d.mediaId, d.sha256]) : [],
+    media: thread.media.slice(0, 6).map(d => [d.mediaId, d.sha256]),
     hints: hints ?? null,
   });
 }
 
 function isAccountAuthorized(account: FilingAccountRecord, actor: FilingActor): boolean {
   if (account.status !== "active") return false;
-  if (actor.approvedAccounts) {
-    return (
-      account.memberId === actor.memberId &&
-      actor.approvedAccounts.some(a => a.accountId === account.accountId && a.aclEpoch === account.aclEpoch)
-    );
-  }
   if (actor.allowAdminAllAccounts && actor.role === "admin") return true;
   return account.memberId === actor.memberId;
 }
@@ -586,7 +573,6 @@ async function resolveValidatedFilingScope(
   repo: FilingRepository,
   actor: FilingActor,
   request: CrmFilingRequest,
-  attachmentEnabled: boolean,
 ): Promise<{
   selectedAccounts: FilingAccountRecord[];
   targetThreads: FilingThreadRecord[];
@@ -611,18 +597,15 @@ async function resolveValidatedFilingScope(
       selectedAccounts = authorizedAll;
     }
     if (!selectedAccounts.length) {
-      throw new ApiError(403, "当前没有可用的已授权聊天账号，无法执行全量扫描");
+      throw new ApiError(403, "当前没有可用的已连接聊天账号，请先在「聊天」页连接账号");
     }
     // Canonical lock order: wa_accounts (sorted) -> per-thread advisory locks (sorted) -> workspace_state.
-    await repo.lockAccounts(selectedAccounts.map(a => a.accountId));
-    targetThreads = await repo.loadThreadsByAccounts(
-      selectedAccounts.map(a => a.accountId),
-      attachmentEnabled,
-    );
+    await repo.lockAccounts(selectedAccounts);
+    targetThreads = await repo.loadThreadsByAccounts(selectedAccounts.map(a => a.accountId));
     if (targetThreads.length > 0) {
       const sortedIds = targetThreads.map(t => t.id).sort();
       await repo.lockThreadKeys(sortedIds);
-      targetThreads = await repo.loadThreadsByIds(sortedIds, attachmentEnabled);
+      targetThreads = await repo.loadThreadsByIds(sortedIds);
     }
   } else {
     const requestedIds = request.scopeMode === "selected_threads"
@@ -631,7 +614,7 @@ async function resolveValidatedFilingScope(
     const sortedRequestedIds = [...requestedIds].sort();
     // Peek threads to identify touched accounts, then acquire locks in canonical order:
     // wa_accounts (sorted) -> per-thread advisory locks (sorted) -> re-read & validate under lock.
-    const peeked = await repo.loadThreadsByIds(sortedRequestedIds, attachmentEnabled);
+    const peeked = await repo.loadThreadsByIds(sortedRequestedIds);
     const peekedById = new Map(peeked.map(t => [t.id, t]));
     const touchedAccountIds = new Set<string>();
 
@@ -647,14 +630,14 @@ async function resolveValidatedFilingScope(
         throw new ApiError(400, "广播会话不支持自动建档");
       }
       if (!authorizedById.has(thread.accountId)) {
-        throw new ApiError(403, "无权操作该会话所属账号，或账号未启用/未授权");
+        throw new ApiError(403, "无权操作该会话所属账号，或账号未启用");
       }
       touchedAccountIds.add(thread.accountId);
     }
     selectedAccounts = [...touchedAccountIds].sort().map(id => authorizedById.get(id)!);
-    await repo.lockAccounts(selectedAccounts.map(a => a.accountId));
+    await repo.lockAccounts(selectedAccounts);
     await repo.lockThreadKeys(sortedRequestedIds);
-    targetThreads = await repo.loadThreadsByIds(sortedRequestedIds, attachmentEnabled);
+    targetThreads = await repo.loadThreadsByIds(sortedRequestedIds);
     const lockedById = new Map(targetThreads.map(t => [t.id, t]));
     for (const tid of sortedRequestedIds) {
       const thread = lockedById.get(tid);
@@ -662,7 +645,7 @@ async function resolveValidatedFilingScope(
       if (thread.isGroup) throw new ApiError(400, "群聊不支持自动建档，请仅选择单聊会话");
       if (thread.peerJid.endsWith("@broadcast")) throw new ApiError(400, "广播会话不支持自动建档");
       if (!authorizedById.has(thread.accountId)) {
-        throw new ApiError(403, "无权操作该会话所属账号，或账号未启用/未授权");
+        throw new ApiError(403, "无权操作该会话所属账号，或账号未启用");
       }
     }
   }
@@ -709,17 +692,12 @@ export async function executeUnifiedFiling(
         throw new ApiError(409, "相同操作编号不能提交不同请求");
       }
       const cached = existingOp.result as CrmFilingResponse;
+      await repo.lockAccounts(cached.authorizedAccounts.map(({ accountId, aclEpoch }) => ({ accountId, aclEpoch, memberId: actor.memberId })));
       return { ...cached, deduplicated: true };
     }
   }
 
-  const attachmentEnabled = actor.attachmentMode === "authorized";
-  const { targetThreads, authorizedAccounts, coverageScope } = await resolveValidatedFilingScope(
-    repo,
-    actor,
-    request,
-    attachmentEnabled,
-  );
+  const { targetThreads, authorizedAccounts, coverageScope } = await resolveValidatedFilingScope(repo, actor, request);
 
   if (!targetThreads.length) {
     const emptyResponse: CrmFilingResponse = {
@@ -760,17 +738,10 @@ export async function executeUnifiedFiling(
   let workspaceCustomersDirty = false;
   let allDeduplicated = true;
 
-  for (const rawThread of targetThreads) {
-    const thread: FilingThreadRecord = attachmentEnabled
-      ? rawThread
-      : {
-          ...rawThread,
-          media: [],
-          hasExtractable: rawThread.hasExtractable && (rawThread.messages.some(m => m.body.trim().length > 0) || rawThread.media.length === 0),
-        };
+  for (const thread of targetThreads) {
     const hints = request.hintsByThread?.[thread.id];
-    const batchDigest = computeThreadBatchDigest(thread, hints, attachmentEnabled);
-    const evidence = buildThreadEvidence(thread, hints, attachmentEnabled);
+    const batchDigest = computeThreadBatchDigest(thread, hints);
+    const evidence = buildThreadEvidence(thread, hints);
 
     // Check cross-entry-point batch idempotency receipt.
     const existingBatch = await repo.readBatchReceipt(thread.id, batchDigest);
@@ -1110,7 +1081,6 @@ export async function executeUnifiedFiling(
 export function createPgFilingRepository(c: PoolClient): FilingRepository {
   async function loadMessagesAndMedia(
     threads: Omit<FilingThreadRecord, "messages" | "media">[],
-    attachmentEnabled: boolean,
   ): Promise<FilingThreadRecord[]> {
     if (!threads.length) return [];
     const threadIds = threads.map(t => t.id);
@@ -1142,33 +1112,31 @@ export function createPgFilingRepository(c: PoolClient): FilingRepository {
       msgsByThread.set(row.threadId, list);
     }
     const mediaByThread = new Map<string, FilingMediaRecord[]>();
-    if (attachmentEnabled) {
-      const mediaRes = await c.query<{
-        threadId: string;
-        mediaId: string;
-        messageId: string;
-        filename: string;
-        sha256: string;
-      }>(
-        `SELECT m.thread_id AS "threadId", d.id AS "mediaId", d.message_id AS "messageId",
-          d.filename, d.sha256
-         FROM chat_media d JOIN chat_messages m ON m.id=d.message_id AND m.workspace_id=d.workspace_id
-         WHERE d.workspace_id=$1 AND m.thread_id=ANY($2::uuid[]) AND d.status='uploaded' AND m.deleted_at IS NULL
-         ORDER BY d.created_at DESC, d.id DESC LIMIT 120`,
-        [workspaceId, threadIds],
-      );
-      for (const row of mediaRes.rows) {
-        const list = mediaByThread.get(row.threadId) ?? [];
-        if (list.length < 6) {
-          list.push({ mediaId: row.mediaId, messageId: row.messageId, filename: row.filename, sha256: row.sha256 });
-          mediaByThread.set(row.threadId, list);
-        }
+    const mediaRes = await c.query<{
+      threadId: string;
+      mediaId: string;
+      messageId: string;
+      filename: string;
+      sha256: string;
+    }>(
+      `SELECT m.thread_id AS "threadId", d.id AS "mediaId", d.message_id AS "messageId",
+        d.filename, d.sha256
+       FROM chat_media d JOIN chat_messages m ON m.id=d.message_id AND m.workspace_id=d.workspace_id AND m.wa_account_id=d.wa_account_id
+       WHERE d.workspace_id=$1 AND m.thread_id=ANY($2::uuid[]) AND d.status='uploaded' AND m.deleted_at IS NULL
+       ORDER BY d.created_at DESC, d.id DESC LIMIT 120`,
+      [workspaceId, threadIds],
+    );
+    for (const row of mediaRes.rows) {
+      const list = mediaByThread.get(row.threadId) ?? [];
+      if (list.length < 6) {
+        list.push({ mediaId: row.mediaId, messageId: row.messageId, filename: row.filename, sha256: row.sha256 });
+        mediaByThread.set(row.threadId, list);
       }
     }
     return threads.map(t => ({
       ...t,
       messages: msgsByThread.get(t.id) ?? [],
-      media: attachmentEnabled ? (mediaByThread.get(t.id) ?? []) : [],
+      media: mediaByThread.get(t.id) ?? [],
     }));
   }
 
@@ -1203,12 +1171,15 @@ export function createPgFilingRepository(c: PoolClient): FilingRepository {
       );
       return rows;
     },
-    async lockAccounts(accountIds) {
-      if (!accountIds.length) return;
-      await c.query(
-        `SELECT id FROM wa_accounts WHERE workspace_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR SHARE`,
-        [workspaceId, [...accountIds].sort()],
+    async lockAccounts(accounts) {
+      const locked = await c.query(
+        `SELECT w.id FROM wa_accounts w JOIN jsonb_to_recordset($2::jsonb)
+           AS a("accountId" uuid, "memberId" uuid, "aclEpoch" bigint)
+           ON w.id=a."accountId" AND w.member_id=a."memberId" AND w.acl_epoch=a."aclEpoch"
+         WHERE w.workspace_id=$1 AND w.status='active' ORDER BY w.id FOR SHARE OF w`,
+        [workspaceId, JSON.stringify(accounts)],
       );
+      if (locked.rowCount !== accounts.length) throw new ApiError(409, "聊天账号已变化，请刷新后重试");
     },
     async lockThreadKeys(threadIds) {
       for (const tid of [...threadIds].sort()) {
@@ -1217,7 +1188,7 @@ export function createPgFilingRepository(c: PoolClient): FilingRepository {
         ]);
       }
     },
-    async loadThreadsByIds(threadIds, attachmentEnabled) {
+    async loadThreadsByIds(threadIds) {
       if (!threadIds.length) return [];
       const { rows } = await c.query<Omit<FilingThreadRecord, "messages" | "media">>(
         `SELECT t.id, t.wa_account_id AS "accountId", ${platformSql} AS platform,
@@ -1231,19 +1202,19 @@ export function createPgFilingRepository(c: PoolClient): FilingRepository {
             ORDER BY m.updated_at DESC LIMIT 1) AS "autoApplied",
           (EXISTS(SELECT 1 FROM chat_messages cm WHERE cm.workspace_id=t.workspace_id AND cm.thread_id=t.id
               AND cm.deleted_at IS NULL AND btrim(cm.body_text)<>'')
-            OR ($3::boolean AND EXISTS(SELECT 1 FROM chat_messages cm JOIN chat_media md ON md.message_id=cm.id AND md.workspace_id=cm.workspace_id
-              WHERE cm.workspace_id=t.workspace_id AND cm.thread_id=t.id AND cm.deleted_at IS NULL AND md.status='uploaded'))) AS "hasExtractable",
+            OR EXISTS(SELECT 1 FROM chat_messages cm JOIN chat_media md ON md.message_id=cm.id AND md.workspace_id=cm.workspace_id AND md.wa_account_id=cm.wa_account_id
+              WHERE cm.workspace_id=t.workspace_id AND cm.thread_id=t.id AND cm.deleted_at IS NULL AND md.status='uploaded')) AS "hasExtractable",
           (t.customer_id IS NOT NULL AND (
             NOT EXISTS(SELECT 1 FROM crm_profiles cp WHERE cp.workspace_id=t.workspace_id AND cp.customer_id=t.customer_id AND nullif(btrim(cp.owner),'') IS NOT NULL)
             OR NOT EXISTS(SELECT 1 FROM crm_opportunities co WHERE co.workspace_id=t.workspace_id AND co.customer_id=t.customer_id AND co.is_primary)
           )) AS "needsCardRepair"
          FROM chat_threads t JOIN wa_accounts w ON w.id=t.wa_account_id AND w.workspace_id=t.workspace_id
          WHERE t.workspace_id=$1 AND t.id=ANY($2::uuid[]) ORDER BY t.id FOR UPDATE OF t`,
-        [workspaceId, [...threadIds].sort(), attachmentEnabled],
+        [workspaceId, [...threadIds].sort()],
       );
-      return loadMessagesAndMedia(rows, attachmentEnabled);
+      return loadMessagesAndMedia(rows);
     },
-    async loadThreadsByAccounts(accountIds, attachmentEnabled) {
+    async loadThreadsByAccounts(accountIds) {
       if (!accountIds.length) return [];
       const { rows } = await c.query<Omit<FilingThreadRecord, "messages" | "media">>(
         `SELECT t.id, t.wa_account_id AS "accountId", ${platformSql} AS platform,
@@ -1257,8 +1228,8 @@ export function createPgFilingRepository(c: PoolClient): FilingRepository {
             ORDER BY m.updated_at DESC LIMIT 1) AS "autoApplied",
           (EXISTS(SELECT 1 FROM chat_messages cm WHERE cm.workspace_id=t.workspace_id AND cm.thread_id=t.id
               AND cm.deleted_at IS NULL AND btrim(cm.body_text)<>'')
-            OR ($3::boolean AND EXISTS(SELECT 1 FROM chat_messages cm JOIN chat_media md ON md.message_id=cm.id AND md.workspace_id=cm.workspace_id
-              WHERE cm.workspace_id=t.workspace_id AND cm.thread_id=t.id AND cm.deleted_at IS NULL AND md.status='uploaded'))) AS "hasExtractable",
+            OR EXISTS(SELECT 1 FROM chat_messages cm JOIN chat_media md ON md.message_id=cm.id AND md.workspace_id=cm.workspace_id AND md.wa_account_id=cm.wa_account_id
+              WHERE cm.workspace_id=t.workspace_id AND cm.thread_id=t.id AND cm.deleted_at IS NULL AND md.status='uploaded')) AS "hasExtractable",
           (t.customer_id IS NOT NULL AND (
             NOT EXISTS(SELECT 1 FROM crm_profiles cp WHERE cp.workspace_id=t.workspace_id AND cp.customer_id=t.customer_id AND nullif(btrim(cp.owner),'') IS NOT NULL)
             OR NOT EXISTS(SELECT 1 FROM crm_opportunities co WHERE co.workspace_id=t.workspace_id AND co.customer_id=t.customer_id AND co.is_primary)
@@ -1267,9 +1238,9 @@ export function createPgFilingRepository(c: PoolClient): FilingRepository {
          WHERE t.workspace_id=$1 AND t.wa_account_id=ANY($2::uuid[])
            AND NOT t.is_group AND t.peer_jid NOT LIKE '%@broadcast' AND t.message_count>0
          ORDER BY t.id FOR UPDATE OF t`,
-        [workspaceId, [...accountIds].sort(), attachmentEnabled],
+        [workspaceId, [...accountIds].sort()],
       );
-      return loadMessagesAndMedia(rows, attachmentEnabled);
+      return loadMessagesAndMedia(rows);
     },
     async readBatchReceipt(threadId, batchDigest) {
       const row = (await c.query<{ request_hash: string; customer_id: string | null; result_json: unknown }>(
@@ -1412,7 +1383,6 @@ export async function validateCrmFilingScopeTx(
     createPgFilingRepository(c),
     actor,
     parsed,
-    actor.attachmentMode === "authorized",
   );
   return { authorizedAccounts, coverageScope };
 }
@@ -1433,18 +1403,13 @@ export async function runCrmFiling(user: User, rawRequest: unknown): Promise<Crm
   // External HTTP callers must never forge server-trusted hints (AI confirmed tags or assistant events).
   const parsed = parseCrmFilingRequest(rawRequest, { allowHints: false });
   return store.transaction(async c => {
-    const policyRow = (await c.query<{ attachment_mode: "off" | "authorized" }>(
-      `SELECT attachment_mode FROM bot_policies WHERE workspace_id=$1 AND owner_member_id=$2 AND kind='crm_daily'`,
-      [workspaceId, user.id],
-    )).rows[0];
     return executeUnifiedFiling(
       createPgFilingRepository(c),
       {
         memberId: user.id,
         memberName: user.name,
         role: user.role,
-        attachmentMode: policyRow?.attachment_mode === "authorized" ? "authorized" : "off",
-        allowAdminAllAccounts: true,
+        allowAdminAllAccounts: false,
       },
       parsed,
     );

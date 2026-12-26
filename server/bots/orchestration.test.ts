@@ -227,7 +227,16 @@ test("Orchestration and quick actions on isolated PostgreSQL", async t => {
       await apply(snap.previewId,409);
       await db.query("UPDATE bot_profiles SET core_grants='{}' WHERE id=$1",[manager.bot.id]);
       assert.equal((await preview({cycle:"Weekly"})).diff.length,1);
-      await db.query(`UPDATE bot_profiles SET core_grants='{"enabled":false}' WHERE id=$1`,[manager.bot.id]);
+      await db.query(`UPDATE bot_profiles SET core_grants='{"enabled":true,"modules":{"crm":true}}' WHERE id=$1`,[manager.bot.id]);
+      const plan = () => ({...draft,opId:randomUUID()});
+      assert.equal((await api("/plans",plan())).status,"awaiting_approval");
+      await apply((await preview({cycle:"Weekly"})).previewId);
+      assert.equal((await profile()).cycle,"Weekly");
+      await db.query("UPDATE bot_profiles SET paused=true WHERE id=$1",[manager.bot.id]);
+      await api("/plans",plan(),403);
+      await api("/quick-actions/preview",{...ids,...target,changes:{cycle:"Daily"}},403);
+      await db.query(`UPDATE bot_profiles SET paused=false,core_grants='{"enabled":false}' WHERE id=$1`,[manager.bot.id]);
+      await api("/plans",plan(),403);
       await api("/quick-actions/preview",{...ids,...target,changes:{cycle:"Weekly"}},403);
       process.env.QUOTE_OPEN_ACCESS="1";
       try {

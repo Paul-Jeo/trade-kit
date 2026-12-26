@@ -187,13 +187,13 @@ function createMemoryHarness() {
       async listAccounts() {
         return state.accounts.map(a => ({ ...a }));
       },
-      async lockAccounts(accountIds) {
-        for (const id of [...accountIds].sort()) await acquireLock(`acc:${id}`);
+      async lockAccounts(accounts) {
+        for (const id of accounts.map(a => a.accountId).sort()) await acquireLock(`acc:${id}`);
       },
       async lockThreadKeys(threadIds) {
         for (const id of [...threadIds].sort()) await acquireLock(`thread:${id}`);
       },
-      async loadThreadsByIds(threadIds, attachmentEnabled) {
+      async loadThreadsByIds(threadIds) {
         return threadIds
           .map(id => state.threads.get(id))
           .filter((t): t is FilingThreadRecord => Boolean(t))
@@ -201,12 +201,11 @@ function createMemoryHarness() {
             const copy = structuredClone(t);
             const hasText = copy.messages.some(m => m.body.trim().length > 0);
             const hasMedia = copy.media.length > 0;
-            copy.hasExtractable = hasText || (attachmentEnabled && hasMedia);
-            if (!attachmentEnabled) copy.media = [];
+            copy.hasExtractable = hasText || hasMedia;
             return copy;
           });
       },
-      async loadThreadsByAccounts(accountIds, attachmentEnabled) {
+      async loadThreadsByAccounts(accountIds) {
         const set = new Set(accountIds);
         return [...state.threads.values()]
           .filter(t => set.has(t.accountId) && !t.isGroup && !t.peerJid.endsWith("@broadcast") && t.messageCount > 0)
@@ -215,8 +214,7 @@ function createMemoryHarness() {
             const copy = structuredClone(t);
             const hasText = copy.messages.some(m => m.body.trim().length > 0);
             const hasMedia = copy.media.length > 0;
-            copy.hasExtractable = hasText || (attachmentEnabled && hasMedia);
-            if (!attachmentEnabled) copy.media = [];
+            copy.hasExtractable = hasText || hasMedia;
             return copy;
           });
       },
@@ -356,7 +354,7 @@ function createMemoryHarness() {
     memberId: memberA,
     memberName: "张三",
     role: "member",
-    approvedAccounts: [{ accountId: accA, aclEpoch: 1 }],
+    allowAdminAllAccounts: false,
   };
 
   return { state, actorA, memberA, memberB, accA, accB, accDisabled, addThread, runTx };
@@ -729,8 +727,8 @@ test("纯函数身份匹配与空字段补全边界检查", () => {
   assert.equal(plan.profilePatch.tier, "A");
 });
 
-test("BLOCKER 1 & NIT(c): 附件门禁关闭时不建档/不泄露附件名，且外部 HTTP 请求禁止传入 hintsByThread", async () => {
-  const { state, actorA, accA, addThread, runTx } = createMemoryHarness();
+test("本人活跃账号的纯附件会话默认建档，外部请求不能伪造提炼字段", async () => {
+  const { state, actorA, addThread, runTx } = createMemoryHarness();
   const zaloAcc = randomUUID();
   state.accounts.push({
     accountId: zaloAcc,
@@ -741,11 +739,6 @@ test("BLOCKER 1 & NIT(c): 附件门禁关闭时不建档/不泄露附件名，�
     displayPhone: "",
     aclEpoch: 1,
   });
-  const actorOff: FilingActor = {
-    ...actorA,
-    approvedAccounts: [{ accountId: accA, aclEpoch: 1 }, { accountId: zaloAcc, aclEpoch: 1 }],
-    attachmentMode: "off",
-  };
   const imgMsgId = randomUUID();
   const mediaId = randomUUID();
   const zaloImgThread = addThread({
@@ -758,25 +751,14 @@ test("BLOCKER 1 & NIT(c): 附件门禁关闭时不建档/不泄露附件名，�
     media: [{ mediaId, messageId: imgMsgId, filename: "confidential-pricelist.pdf", sha256: "a".repeat(64) }],
   });
 
-  // attachmentMode='off' -> single_thread & authorized_accounts MUST NOT create/bind or leak filename
-  const singleOff = await runTx(actorOff, { scopeMode: "single_thread", threadId: zaloImgThread.id });
-  assert.equal(singleOff.results[0].status, "unchanged");
-  assert.equal(singleOff.results[0].customerId, null);
-  assert.deepEqual(singleOff.results[0].evidenceRefs, []);
-  assert.deepEqual(singleOff.results[0].evidenceExcerpts, []);
-
-  const fullOff = await runTx(actorOff, { scopeMode: "authorized_accounts" });
-  assert.equal(fullOff.summary.created, 0);
-  assert.equal(state.threads.get(zaloImgThread.id)?.customerId, null);
-  assert.deepEqual(fullOff.results[0].evidenceExcerpts, []);
-
-  // attachmentMode='authorized' -> creates & binds normally and includes attachment excerpt
-  const actorOn: FilingActor = { ...actorOff, attachmentMode: "authorized" };
-  const singleOn = await runTx(actorOn, { scopeMode: "single_thread", threadId: zaloImgThread.id });
-  assert.equal(singleOn.results[0].status, "created");
-  assert.ok(singleOn.results[0].customerId);
-  assert.equal(singleOn.results[0].evidenceRefs[0]?.kind, "attachment");
-  assert.equal(singleOn.results[0].evidenceExcerpts[0]?.quote, "confidential-pricelist.pdf");
+  const single = await runTx(actorA, { scopeMode: "single_thread", threadId: zaloImgThread.id });
+  assert.equal(single.results[0].status, "created");
+  assert.ok(single.results[0].customerId);
+  assert.equal(single.results[0].evidenceRefs[0]?.kind, "attachment");
+  assert.equal(single.results[0].evidenceExcerpts[0]?.quote, "confidential-pricelist.pdf");
+  const full = await runTx(actorA, { scopeMode: "authorized_accounts" });
+  assert.equal(full.summary.created, 0);
+  assert.equal(full.results[0].customerId, single.results[0].customerId);
 
   // NIT (c): external HTTP parser rejects hintsByThread with 400
   assert.throws(

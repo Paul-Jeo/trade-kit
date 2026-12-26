@@ -59,7 +59,7 @@ export function parseStep(raw: unknown): BotOrchestrationStepInput {
 async function botScope(c: PoolClient, a: Actor, botId: string) {
   const bot = await ownedBot(c,a,botId);
   const g = bot.coreGrants;
-  if (bot.paused || bot.legacyGrants || !g?.enabled || !bot.scopeVersion) return;
+  if (bot.paused || !g?.enabled || !bot.scopeVersion) return;
   return { ...g, writeMode: bot.permissionMode === "plan" ? "propose" as const : g.writeMode,
     scopeVersion: bot.scopeVersion, allowAllCompanies: false, allowAllAccounts: false,
     companyIds: await companyScope(c,g), accountIds: await accountScope(c,a,g,true) };

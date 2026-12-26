@@ -464,8 +464,7 @@ print(tracemalloc.get_traced_memory()[1])
       const registration = await bot("/devices", { fingerprintShort: "001122334455" });
       headers["X-Bot-Device-Id"] = registration.device.deviceId;
       headers["X-Bot-Device-Token"] = registration.deviceToken;
-      await bot("/me/policy", { expectedVersion: registration.policyVersion, attachmentMode: "authorized",
-        approvedAccounts: [{ accountId: dual.accountId, aclEpoch: 1 }], desktopConfirmed: true }, "PATCH");
+      await db.query("UPDATE bot_policies SET attachment_mode='off',approved_accounts='[]'");
       await bot("/runs", { kind: "crm_daily", operationId: randomUUID(), threadId: dual.threadId });
       const claim = await bot("/claim", {});
       headers["X-Bot-Generation"] = String(claim.generation);

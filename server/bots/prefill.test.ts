@@ -117,29 +117,19 @@ test("Order prefill and silent followups on isolated PostgreSQL", async t => {
     const message = "Widget W123 10 EUR 13" + "🤝".repeat(1500);
     await edit(message);
     const messageId = (await db.query("SELECT id FROM chat_messages WHERE thread_id=$1", [threadId])).rows[0].id;
-    const getMe = async () => (await call("/bots/me", web)).data;
     const proof = async (fingerprintShort: string) => {
       const { data } = await call("/bots/devices", web, { fingerprintShort });
       return { cookie: web.cookie, "X-Bot-Device-Id": data.device.deviceId, "X-Bot-Device-Token": data.deviceToken };
     };
     const A = await proof("abcdef123456");
-    async function allow() {
-      const me = await getMe();
-      const approvedAccounts = [{ accountId, aclEpoch: me.ownAccounts[0].aclEpoch }];
-      await call("/bots/me/policy", A, { expectedVersion: me.policy.version, approvedAccounts, desktopConfirmed: true }, 200, "PATCH");
-    }
+    await db.query("UPDATE bot_policies SET approved_accounts='[]',attachment_mode='off' WHERE owner_member_id=$1", [user.id]);
     const manual = () => ({ operationId: randomUUID(), kind: "order_prefill", threadId, companyId });
     const request = manual();
-    await call("/bots/runs", web, request, 403);
-    await allow();
     await call("/bots/runs", web, { ...request, companyId: "" }, 400);
     await call("/bots/runs", web, { ...request, companyId: "absent" }, 409);
     await call("/bots/runs", web, { ...request, threadId: undefined }, 400);
     await call("/bots/prefills", {}, undefined, 401);
     await call("/bots/runs", privileged, request, 404);
-    await db.query("UPDATE wa_accounts SET acl_epoch=acl_epoch+1 WHERE id=$1", [accountId]);
-    await call("/bots/runs", web, request, 403);
-    await allow();
     const start = async (body = manual()) => {
       const { run } = (await call("/bots/runs", web, body)).data;
       assert.equal(run.kind, "order_prefill");
@@ -306,7 +296,18 @@ test("Order prefill and silent followups on isolated PostgreSQL", async t => {
       await third.submit(valid, 409);
       await call(third.root + "/release", third.h, { reason: "cancelled" });
     });
-    await t.test("only authorized attachment evidence can be submitted and two SQL transactions share one receipt", async () => {
+    await t.test("inactive, transferred and reactivated accounts invalidate the previous prefill lease", async () => {
+      const stale = await start();
+      await db.query("UPDATE wa_accounts SET status='disabled',acl_epoch=acl_epoch+1 WHERE id=$1", [accountId]);
+      await stale.submit(valid, 404);
+      await call("/bots/runs", web, manual(), 404);
+      await db.query("UPDATE wa_accounts SET status='active',member_id=$2,acl_epoch=acl_epoch+1 WHERE id=$1", [accountId, admin.data.user.id]);
+      await stale.submit(valid, 404);
+      await db.query("UPDATE wa_accounts SET member_id=$2,acl_epoch=acl_epoch+1 WHERE id=$1", [accountId, user.id]);
+      await stale.submit(valid, 409);
+      await call(stale.root + "/release", stale.h, { reason: "cancelled" });
+    });
+    await t.test("legacy off policy includes attachment evidence without a policy patch and shares one receipt", async () => {
       const { writeMediaStream } = await import("../chat/media-store.ts");
       const { templatePython } = await import("../templates/engine.ts");
       execFileSync(templatePython, ["-c", `from reportlab.pdfgen.canvas import Canvas
@@ -320,13 +321,8 @@ pdf.save()`], { cwd: root });
       await db.query(`INSERT INTO chat_media(id,workspace_id,wa_account_id,message_id,sha256,detected_mime,filename,size_bytes,status)
         VALUES($1,$2,$3,$4,$5,$6,'sample.pdf',$7,'uploaded')`, [mediaId, workspaceId, accountId, messageId, sha256, mime, sizeBytes]);
       const result = { currency: "USD", items: [{ name: "Widget", mediaId, quote: "Widget attachment" }], missingInfo: [] };
-      const off = await start();
-      assert.ok(!off.ctx.payload.untrusted.some(src => "mediaId" in src));
-      await off.submit(result, 422);
-      await call(off.root + "/release", off.h, { reason: "cancelled" });
-      await call("/bots/me/policy", A, { expectedVersion: (await getMe()).policy.version, attachmentMode: "authorized",
-        desktopConfirmed: true }, 200, "PATCH");
       const on = await start();
+      assert.ok(on.ctx.payload.untrusted.some(src => "mediaId" in src && src.mediaId === mediaId));
       const { reservedQuoteId } = (await on.submit(result)).data;
       const detail = (await call("/bots/prefills/" + on.id, web)).data;
       assert.equal(detail.payload.items[0].evidenceRefs[0].mediaId, mediaId);

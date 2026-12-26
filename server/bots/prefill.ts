@@ -13,7 +13,7 @@ import { localSnapshot, type LocalSnapshot } from "../crm/extraction/store.ts";
 import { parseLocalDocuments, parserVersion } from "../crm/extraction/documents.ts";
 import { modelInput } from "../crm/extraction/extractor.ts";
 import { expirePrefills, leased, owned, ownerKey, policy, prove, transaction } from "./scheduler.ts";
-import { authorized, prefillCurrency, preparation, submissions } from "./store.ts";
+import { prefillCurrency, preparation, submissions } from "./store.ts";
 import { conflict, expired, guard, invalidPrefill, matches, missing, prefillFields, type Actor } from "./validation.ts";
 
 type Payload = BotOrderPrefillContextResponse["payload"];
@@ -49,7 +49,7 @@ async function lockedSource(c: PoolClient, a: Actor, id: string, snapshot?: Loca
   const companyId = locator.prefill_company_id;
   const companyCurrency = await prefillCurrency(c, companyId, s.customerId);
   const { run, p } = await leased(c, a, id);
-  if (run.kind !== "order_prefill" || !authorized(p, s)) conflict();
+  if (run.kind !== "order_prefill") conflict();
   return { s, run, p, companyId, companyCurrency };
 }
 
@@ -59,7 +59,7 @@ async function build(c: PoolClient, state: Source, manifest: Manifest) {
   const { s, run, companyCurrency, companyId, p } = state;
   const excerpts: string[] = [];
   for (const i of manifest.cached) {
-    if (!s.media[i] || p.attachmentMode !== "authorized") conflict();
+    if (!s.media[i]) conflict();
     const cache = await c.query(`SELECT excerpt FROM crm_document_parse_cache WHERE workspace_id=$1
       AND account_id=$2 AND sha256=$3 AND parser_version=$4 AND status<>'failed' FOR SHARE`,
       [workspaceId, s.accountId, s.media[i].sha256, parserVersion]);
@@ -97,6 +97,7 @@ async function restore(c: PoolClient, state: Source, op: string): Promise<BotOrd
   const { s, run } = state;
   const manifest: Manifest = run.prefill_manifest;
   if (!manifest || manifest.operationId !== op || manifest.generation !== run.lease_generation ||
+      manifest.accountId !== s.accountId || manifest.aclEpoch !== s.aclEpoch || manifest.bindingEpoch !== s.bindingEpoch ||
       manifest.sourceRev !== s.sourceRev || run.prefill_source_digest !== s.contentDigest) conflict();
   const { payload, contextDigest } = await build(c, state, manifest);
   if (contextDigest !== run.prefill_context_digest) conflict();
@@ -120,12 +121,11 @@ export function prefillContext(a: Actor, id: string, operationId: string) {
         if (!state.run.prefill_valid) expired();
         return { response: await restore(c, state, operationId) };
       }
-      return { s: state.s, parse: state.p.attachmentMode === "authorized" };
+      return { s: state.s };
     });
     if (first.response) return first.response;
     const { s } = first;
-    const { cached, notes } = first.parse ? await parseLocalDocuments(a.user, s.customerId, s.media) :
-      { cached: [], notes: s.media.length ? ["附件解析未开启"] : [] };
+    const { cached, notes } = await parseLocalDocuments(a.user, s.customerId, s.media);
     return transaction(a, async c => {
       const state = await lockedSource(c, a, id);
       if (state.run.prefill_manifest?.generation === a.generation) {

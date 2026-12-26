@@ -327,7 +327,7 @@ export class BotScheduler {
       return {ok: true, runId: run.id, deduplicated, ...(intakeStats ? {intakeStats} : {})};
     } catch (error) {
       this.manual = false;
-      return {ok: false, error: error.serverError || (kind === 'order_prefill' ? '未能启动单证预填，请检查聊天账号授权' : '未能启动整理，请检查账号授权')};
+      return {ok: false, error: error.serverError || (kind === 'order_prefill' ? '未能启动单证预填，请检查网络连接与当前聊天状态' : '未能启动整理，请检查网络连接与聊天账号连接状态')};
     }
   }
 
