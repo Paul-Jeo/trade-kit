@@ -105,30 +105,34 @@ jobs:
       - run: node --experimental-strip-types --test --test-concurrency=2 "server/*/**/*.test.{ts,mjs}"
       - run: npm run test:ops
 
-  verify-pdf-browser:
+  verify-pdf-seal:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 20
     env: *server-env
     steps:
-      - uses: actions/checkout@v6
+      - &pdf-checkout
+        uses: actions/checkout@v6
         with:
           # PDF tests compare with renderers from earlier commits.
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - &pdf-node
+        uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
-      - uses: actions/setup-python@v6
+      - &pdf-python
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: server/pdf/requirements.txt
-      - name: Install database and document tools
+      - &pdf-tools
+        name: Install PostgreSQL, fonts and Python document libraries
         run: |
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends acl postgresql-17 libreoffice-calc libreoffice-writer fonts-wqy-zenhei fonts-liberation
+          sudo apt-get install -y --no-install-recommends acl postgresql-17 fonts-wqy-zenhei fonts-liberation
           # Ubuntu's pg_ctl creates socket locks here, even when tests connect over loopback.
           sudo setfacl -m "u:$(id -un):wx" /run/postgresql
           python -m pip install -r server/pdf/requirements.txt
@@ -139,7 +143,47 @@ jobs:
           echo "QUOTE_FONT_LATIN_BOLD=$(fc-match -f '%{file}' 'Liberation Sans:style=Bold')" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm run build
-      - run: node --experimental-strip-types --test --test-concurrency=2 "server/*.test.{ts,mjs}"
+      - run: node --experimental-strip-types --test --test-concurrency=2 server/seal-pdf.test.ts server/seal-pdf-freeze.test.ts
+
+  verify-pdf-core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: *server-env
+    steps:
+      - *pdf-checkout
+      - *pdf-node
+      - *pdf-python
+      - *pdf-tools
+      - run: sudo apt-get install -y --no-install-recommends libreoffice-calc libreoffice-writer
+      - run: npm ci
+      - run: npm run build
+      - name: Run all root server tests except the seal suite
+        run: |
+          node --input-type=module <<'NODE' > "$RUNNER_TEMP/pdf-core.txt"
+          import assert from 'node:assert/strict';
+          import {globSync} from 'node:fs';
+          const files = globSync('server/*.test.{ts,mjs}').map(f => f.replaceAll('\\', '/')).sort();
+          const seal = ['server/seal-pdf.test.ts', 'server/seal-pdf-freeze.test.ts'];
+          for (const file of seal) assert.ok(files.includes(file), `Missing seal test: ${file}`);
+          const core = files.filter(file => !seal.includes(file));
+          assert.ok(core.length, 'No PDF core tests found');
+          console.log(core.join('\n'));
+          NODE
+          mapfile -t tests < "$RUNNER_TEMP/pdf-core.txt"
+          node --experimental-strip-types --test --test-concurrency=2 "${tests[@]}"
+
+  verify-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      LC_ALL: en_US.UTF-8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - *pdf-node
+      - run: npm ci
+      - run: npm run build
       - name: Check document previews in Chrome
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright-core@1.62.1
@@ -163,7 +207,7 @@ jobs:
 
   auto-merge:
     name: Auto-merge PR when CI passes
-    needs: [container-build, verify-fast, verify-server-domains, verify-pdf-browser, desktop-test]
+    needs: [container-build, verify-fast, verify-server-domains, verify-pdf-core, verify-pdf-seal, verify-browser, desktop-test]
     if: >-
       github.event_name == 'pull_request' &&
       !github.event.pull_request.draft &&

@@ -1,0 +1,3 @@
+scripts:
+  setup: node scripts/orca-setup.mjs
+  archive: node scripts/orca-setup.mjs --archive
