@@ -10,6 +10,7 @@ import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {isArrayBuffer} from 'node:util/types';
 import {runInNewContext} from 'node:vm';
+import {createWorkspaceMutationBus} from '../src/shared/mutation-events.ts';
 import {
   allowedMetaRequest, allowedPlatformRequest, allowedWhatsAppRequest, allowedZaloRequest, botDirectory, botPartitionKey, botPath,
   guardPage, guardSession, isAllowedMetaLoginPopupUrl, isMetaInPlaceUrl, isMetaMainFrameUrl, isMetaRememberableUrl,
@@ -4497,6 +4498,7 @@ test('scheduler pause, failed renewal and disposal abort work and never submit l
 });
 
 test('order_prefill scheduler uses only prefill endpoints, retries the same commit and discards late output', async t => {
+  const committedAt = new Date().toISOString();
   for (const abort of [false, true]) {
     const runner = fakeBot(temp(t), 'prefill');
     runner.account.bind();
@@ -4528,7 +4530,7 @@ test('order_prefill scheduler uses only prefill endpoints, retries the same comm
       if (path === 'prefill-commit') {
         commits.push(body);
         if (commits.length === 1) throw new Error('network lost');
-        return Response.json({runId: 'run', appliedQuoteId: 'order', workspaceRevision: 9});
+        return Response.json({runId: 'run', appliedQuoteId: 'order', workspaceRevision: 9, committedAt});
       }
       return Response.json({});
     }};
@@ -4547,7 +4549,7 @@ test('order_prefill scheduler uses only prefill endpoints, retries the same comm
     await running;
     scheduler.dispose();
     assert.equal(commits.length, abort ? 0 : 2);
-    assert.deepEqual(mutations, abort ? [] : [{mutatedScopes: ['workspace', 'bots'], workspaceRevision: 9}]);
+    assert.equal(mutations.length, abort ? 0 : 1);
     assert.ok(!requests.some(p => p.includes('extract') || p === 'start'));
     if (abort) assert.ok(requests.includes('release'));
     else {
@@ -4555,6 +4557,14 @@ test('order_prefill scheduler uses only prefill endpoints, retries the same comm
       assert.deepEqual(commits[0], commits[1]);
       assert.equal(commits[0].result.items[0].name, 'Widget');
       assert.equal(commits[0].contextDigest, 'digest');
+      const bus = createWorkspaceMutationBus({desktopClient: null});
+      t.after(() => bus.dispose());
+      const received = [];
+      bus.subscribe(event => received.push(event));
+      assert.equal(bus.emit(mutations[0]), true);
+      assert.deepEqual(received, [{
+        opId: commits[0].operationId, at: committedAt, mutatedScopes: ['workspace', 'bots'], workspaceRevision: 9,
+      }]);
     }
     assert.doesNotMatch(JSON.stringify(events), /LEASE_SECRET|COOKIE_SECRET|Widget/);
   }

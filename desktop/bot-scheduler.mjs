@@ -496,6 +496,7 @@ export class BotScheduler {
         const receipt = await retry('/prefill-commit', {operationId, result, contextDigest: ctx.contextDigest, schemaVersion: ctx.schemaVersion});
         if (receipt?.runId !== lease.runId) throw new Error('预填回执无效');
         if (receipt.appliedQuoteId) this.onWorkspaceMutated?.({
+          opId: operationId, at: receipt.committedAt || new Date().toISOString(),
           mutatedScopes: ['workspace', 'bots'], workspaceRevision: receipt.workspaceRevision,
         });
         this.lease = null;

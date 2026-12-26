@@ -19,7 +19,7 @@ await checkPreview(true, async (page, state, pdf) => {
     const url = `/synthetic/quotation-${code}-${revision}.pdf`;
     const image = page.getByRole('img', {name: `${label}报价单 PDF 第 1 页`});
     await page.getByRole('button', {name: `下载${label} PDF`}).waitFor();
-    await image.waitFor();
+    await image.and(page.locator(`img[src="${url}.svg"]`)).waitFor();
     assert.equal(await image.getAttribute('src'), url + '.svg');
     assert.equal(await open.getAttribute('href'), url);
     assert.equal(await page.locator('.live-paper-scroll img').count(), 1);
@@ -59,9 +59,14 @@ await checkPreview(true, async (page, state, pdf) => {
     assert.equal(pdf.calls.length, 3);
     assert.ok(await page.getByRole('button', {name: '下载中文 PDF'}).isEnabled());
     await page.getByRole('button', {name: '更新预览'}).click();
+    const updating = page.locator('.preview-stale').getByRole('button', {name: '正在更新…'});
+    await updating.waitFor();
+    assert.ok(await updating.isDisabled());
+    assert.equal(await open.count(), 0);
   } finally {
     pending.resolve();
   }
+  await page.locator('.preview-stale').waitFor({state: 'detached'});
   await expectDocument('zh', updated.revision);
   const latest = `quotation-zh-${updated.revision}`;
   await download('中文', latest);
