@@ -42,6 +42,7 @@ import {
   setCoreGrantsAllowAllAccounts,
   setCoreGrantsAllowAllCompanies,
   setCoreGrantsCompanyIds,
+  workflowSkillStatus,
 } from './bots-layout.ts';
 import {readableError} from '../shared/ui-errors.ts';
 import {
@@ -674,6 +675,20 @@ test('bot-desktop-client manages multi-provider accounts, degrades on Web, and c
 
   unsub();
   client.dispose();
+});
+
+test('workflow skills require a ready built-in with the stable ID and selection on this Bot', () => {
+  const name = 'vela-quote-assistant';
+  const id = 'vela-builtin-' + name;
+  const skill = {id, name, description: '', source: 'builtin', sourceAgent: 'Vela', path: '', digest: '', ready: true} as const;
+  const scan = {available: true, skills: [skill], lastScannedAt: null, error: ''};
+  assert.equal(workflowSkillStatus(name, null, [id]), '需桌面端');
+  assert.equal(workflowSkillStatus(name, {...scan, error: 'failed'}, [id]), '扫描失败');
+  assert.equal(workflowSkillStatus(name, {...scan, available: false}, [id]), '待扫描');
+  assert.equal(workflowSkillStatus(name, {...scan, skills: [{...skill, source: 'host'}]}, [id]), '未检测到');
+  assert.equal(workflowSkillStatus(name, {...scan, skills: [{...skill, ready: false}]}, [id]), '未就绪');
+  assert.equal(workflowSkillStatus(name, scan, []), '未启用');
+  assert.equal(workflowSkillStatus(name, scan, [id]), '已启用');
 });
 
 test('BotSettingsView adheres strictly to Orca wording without fabricated depth labels or decorative Emoji and wires real Wave 2 panels', () => {

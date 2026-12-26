@@ -391,22 +391,10 @@
   padding-right: 2px;
 }
 
-.bot-qa-form-section {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.bot-qa-bots-grid,
-.bot-qa-fields-grid {
+.bot-qa-bots-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: 10px;
-}
-
-.bot-qa-preview-trigger {
-  display: flex;
-  justify-content: flex-start;
 }
 
 .bot-qa-diff-section {

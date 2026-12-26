@@ -29,13 +29,9 @@ import {
   type ChatThread,
 } from '../chat-types';
 import type {Language} from '../domain';
-import {useSession} from '../shared/Accounts';
-import {isBotInternalSurfaceAllowed} from '../shared/bot-orchestration-state';
-import {BotQuickActionModal} from '../shared/BotQuickActionModal';
 import {useGlobalBot} from '../shared/GlobalBotContext';
 import {buildExpandToBotsUrl} from '../shared/global-bot-state';
 import {ModulePendingBadge} from '../shared/ModulePendingBadge';
-import {useStore} from '../shared/store-context';
 import {Btn} from '../shared/ui';
 import {ChatBotTab} from './ChatBotTab';
 import {ChatCrmSection} from './ChatCrmSection';
@@ -254,10 +250,7 @@ export function ChatRightPanel({
   const platformLabel = CHAT_PLATFORMS[platform];
   const navigate = useNavigate();
   const globalBot = useGlobalBot();
-  const {data} = useStore();
-  const {openAccess} = useSession();
   const [activeTab, setActiveTab] = useState<InspectorTab>('contact');
-  const [quickActionOpen, setQuickActionOpen] = useState(false);
   const [openAccordions, setOpenAccordions] = useState<Record<AccordionKey, boolean>>({
     orders: false,
     settings: false,
@@ -1079,10 +1072,6 @@ export function ChatRightPanel({
       thread.peerPhone.trim() ||
       (isMetaKey(thread.peerJid) || isZaloKey(thread.peerJid) ? '' : stripJid(thread.peerJid));
 
-    const canQuickBind = Boolean(
-      thread && !thread.isGroup && globalBot.enabled && isBotInternalSurfaceAllowed({openAccess}),
-    );
-
     if (thread.customerId) {
       const linkedName = linkedCustomer?.name || thread.customer?.name || profileName;
       return (
@@ -1106,7 +1095,6 @@ export function ChatRightPanel({
             onRetryContext={onRetryContext}
             onCopyField={(fieldKey, text, label) => void handleCopyField(fieldKey, text, label)}
             onOpenLinkModal={onOpenLinkModal}
-            onOpenQuickBind={canQuickBind ? () => setQuickActionOpen(true) : undefined}
             onUnlinkCustomer={onUnlinkCustomer}
             onNotify={onNotify}
           />
@@ -1161,15 +1149,6 @@ export function ChatRightPanel({
                 <strong className="chat-rp-customer-name" title={profileName}>
                   {profileName}
                 </strong>
-                {canQuickBind && (
-                  <button
-                    type="button"
-                    className="chat-rp-mini-btn chat-rp-quickbind-btn"
-                    onClick={() => setQuickActionOpen(true)}
-                  >
-                    快捷改绑
-                  </button>
-                )}
               </div>
               {profileSubtitle && <span className="chat-rp-profile-sub">{profileSubtitle}</span>}
               {localTime && (
@@ -1583,24 +1562,6 @@ export function ChatRightPanel({
           onGenerateSuggestions={onGenerateSuggestions}
           onCancelGenerate={onCancelGenerate}
           onRetryBindingRefresh={onRetryBindingRefresh}
-        />
-      )}
-
-      {quickActionOpen && thread && !thread.isGroup && (
-        <BotQuickActionModal
-          targetModule="chat"
-          objectId={thread.id}
-          objectLabel={threadDisplayTitle(thread)}
-          currentValues={{customerId: thread.customer?.name ?? ''}}
-          customerOptions={(data.customers ?? [])
-            .filter(c => !c.disabled)
-            .map(c => ({id: c.id, name: c.name}))}
-          onClose={() => setQuickActionOpen(false)}
-          onApplied={() => {
-            onNotify({text: '已通过快捷动作绑定客户', kind: 'success'});
-            onRetryContext();
-            onRetryBindingRefresh?.();
-          }}
         />
       )}
     </aside>

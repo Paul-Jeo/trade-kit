@@ -1,98 +1,14 @@
 import {
   BOT_QUICK_FIELDS,
-  normalizeBotCoreGrants,
   type BotDiffPreview,
   type BotOrchestrationPlan,
   type BotOrchestrationStep,
-  type BotProfile,
   type BotQuickActionRequest,
   type BotQuickModule,
 } from '../bot-types.ts';
 import {isStepDiffPreviewOutput} from './bot-orchestration-state.ts';
 import {BotsRequestError} from './bots-client.ts';
 import {readableError} from './ui-errors.ts';
-
-export interface QuickActionFieldSpec {
-  field: string;
-  label: string;
-  multiline?: boolean;
-  placeholder: string;
-  maxLength: number;
-}
-
-const FIELD_SPEC_MAP: Readonly<Record<string, Omit<QuickActionFieldSpec, 'field'>>> = {
-  customerId: {
-    label: '关联客户',
-    placeholder: '请选择或输入要绑定的客户编号',
-    maxLength: 200,
-  },
-  needs: {
-    label: '客户需求',
-    multiline: true,
-    placeholder: '如：550W 双面组件 2 柜，需提供 CE 认证',
-    maxLength: 200,
-  },
-  cityPort: {
-    label: '地区 / 港口',
-    placeholder: '如：马尼拉北港 / 胡志明市',
-    maxLength: 200,
-  },
-  cycle: {
-    label: '采购周期',
-    placeholder: '如：月度补货 / 季度采购',
-    maxLength: 200,
-  },
-  nextAction: {
-    label: '下一步计划',
-    placeholder: '如：周三前发送 CIF 正式报价单',
-    maxLength: 200,
-  },
-  condition: {
-    label: '价格条款',
-    placeholder: '如：FOB Ningbo / CIF Manila',
-    maxLength: 200,
-  },
-  terms: {
-    label: '商务条款',
-    multiline: true,
-    placeholder: '如：30% T/T deposit, 70% before shipment. Lead time 15 days.',
-    maxLength: 2000,
-  },
-  topic: {
-    label: '知识主题',
-    placeholder: '如：报价红线 / 物流交期',
-    maxLength: 200,
-  },
-  searchAliases: {
-    label: '检索关键词',
-    placeholder: '多个关键词用逗号分隔，如：MOQ, 交期, 起订量',
-    maxLength: 200,
-  },
-};
-
-export function getQuickActionFieldSpecs(module: BotQuickModule): QuickActionFieldSpec[] {
-  return BOT_QUICK_FIELDS[module].map(field => ({
-    field,
-    ...(FIELD_SPEC_MAP[field] ?? {
-      label: field,
-      placeholder: '请输入拟写入内容',
-      maxLength: 200,
-    }),
-  }));
-}
-
-export function pickQuickActionEligibleBots(
-  bots: readonly BotProfile[],
-  module: BotQuickModule,
-): BotProfile[] {
-  return bots.filter(bot => {
-    if (bot.paused) return false;
-    if (!bot.coreGrants || !bot.coreGrants.enabled) return false;
-    const normalized = normalizeBotCoreGrants(bot.coreGrants);
-    if (!normalized.enabled) return false;
-    return Boolean(normalized.modules[module]);
-  });
-}
 
 export interface DiffPreviewEvaluation {
   totalCount: number;

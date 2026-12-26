@@ -29,9 +29,6 @@ import {
   type KbStockStatus,
   type KbWorkspaceResponse,
 } from '../kb-types';
-import {useSession} from '../shared/Accounts';
-import {isBotInternalSurfaceAllowed} from '../shared/bot-orchestration-state';
-import {BotQuickActionModal} from '../shared/BotQuickActionModal';
 import {useCompany} from '../shared/current-company';
 import {ModulePendingBadge} from '../shared/ModulePendingBadge';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
@@ -178,9 +175,6 @@ async function downloadExportBundle(bundle: KbExportBundle, companyName: string)
 export function KnowledgeBasePage() {
   const {company} = useCompany();
   const {notify} = useStore();
-  const {openAccess, user} = useSession();
-  const canBotQuickAction = user.role === 'admin' && isBotInternalSurfaceAllowed({openAccess});
-  const [quickActionEntry, setQuickActionEntry] = useState<KbEntry | null>(null);
 
   const [workspace, setWorkspace] = useState<KbWorkspaceResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -893,7 +887,6 @@ export function KnowledgeBasePage() {
                       entry={entry}
                       toggling={togglingEntryId === entry.id}
                       onEdit={() => setEditorTarget({type: 'entry', kind: 'rule', existing: entry})}
-                      onQuickAction={canBotQuickAction && entry.status === 'active' ? () => setQuickActionEntry(entry) : undefined}
                       onToggleStatus={() => void handleToggleEntryStatus(entry)}
                       onDelete={() => {
                         setDeleteError('');
@@ -1133,7 +1126,6 @@ export function KnowledgeBasePage() {
                             hideTopic
                             toggling={togglingEntryId === entry.id}
                             onEdit={() => setEditorTarget({type: 'entry', kind: 'fact', existing: entry})}
-                            onQuickAction={canBotQuickAction && entry.status === 'active' ? () => setQuickActionEntry(entry) : undefined}
                             onToggleStatus={() => void handleToggleEntryStatus(entry)}
                             onDelete={() => {
                               setDeleteError('');
@@ -1312,24 +1304,6 @@ export function KnowledgeBasePage() {
         />
       )}
 
-      {quickActionEntry && canBotQuickAction && (
-        <BotQuickActionModal
-          targetModule="kb"
-          objectId={quickActionEntry.id}
-          objectLabel={quickActionEntry.title}
-          companyId={company.id}
-          currentValues={{
-            topic: quickActionEntry.topic ?? '',
-            searchAliases: quickActionEntry.searchAliases ?? '',
-          }}
-          onClose={() => setQuickActionEntry(null)}
-          onApplied={async () => {
-            await loadWorkspace(company.id);
-            notify('已通过快捷动作更新知识条目');
-          }}
-        />
-      )}
-
       {deleteTarget && (
         <Modal
           title="确认删除"
@@ -1373,7 +1347,6 @@ function EntryRow({
   hideTopic = false,
   toggling,
   onEdit,
-  onQuickAction,
   onToggleStatus,
   onDelete,
 }: {
@@ -1381,7 +1354,6 @@ function EntryRow({
   hideTopic?: boolean;
   toggling: boolean;
   onEdit: () => void;
-  onQuickAction?: () => void;
   onToggleStatus: () => void;
   onDelete: () => void;
 }) {
@@ -1407,11 +1379,6 @@ function EntryRow({
       </div>
 
       <div className="kb-entry-actions">
-        {onQuickAction && (
-          <Btn quiet onClick={onQuickAction}>
-            快捷更新
-          </Btn>
-        )}
         <Btn quiet onClick={onEdit}>
           编辑
         </Btn>

@@ -821,13 +821,9 @@ export function BotOrchestrationPanel({
 
       {previewModalData && (
         <BotQuickActionModal
-          targetModule={previewModalData.preview.targetModule}
-          objectId={previewModalData.preview.objectId}
           objectLabel={previewModalData.objectLabel}
-          companyId={previewModalData.preview.companyId ?? previewModalData.rePreviewRequest?.companyId}
           initialPreview={previewModalData.preview}
           rePreviewRequest={previewModalData.rePreviewRequest}
-          botsOverride={bots}
           onClose={() => setPreviewModalData(null)}
           onApplied={() => {
             onNotify?.({text: '差异预览已确认并写入', kind: 'success'});
