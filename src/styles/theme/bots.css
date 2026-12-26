@@ -1021,20 +1021,10 @@
   overflow-wrap: anywhere;
 }
 
-.chat-prefill-feedback.is-ok {
-  border-color: color-mix(in srgb, var(--ok) 32%, var(--sep));
-}
-
 .chat-prefill-feedback.is-error {
   background: var(--danger-soft);
   border-color: color-mix(in srgb, var(--danger) 30%, var(--sep));
   color: var(--ink);
-}
-
-.chat-prefill-feedback-links {
-  display: flex;
-  align-items: center;
-  gap: 10px;
 }
 
 @media (max-width: 1100px) {

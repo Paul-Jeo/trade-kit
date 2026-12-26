@@ -61,7 +61,6 @@ export function OrderPrefillReview() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
 
-  // All rows default to quoteOnly=true (unchecked) until explicitly selected for PI.
   const [confirmedIds, setConfirmedIds] = useState<Set<string>>(() => new Set());
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
   const [applying, setApplying] = useState(false);
@@ -93,7 +92,7 @@ export function OrderPrefillReview() {
         if (signal?.aborted) return;
         setProposal(next);
         if (!preserveDraft) {
-          setConfirmedIds(new Set());
+          setConfirmedIds(new Set(next.payload?.items.map(item => item.id)));
           setApplyError('');
           setVersionConflict(false);
           setConflictAppliedQuoteId(null);
@@ -110,11 +109,36 @@ export function OrderPrefillReview() {
     [runId],
   );
 
+  const [refresh, setRefresh] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     void loadProposal(controller.signal, false);
     return () => controller.abort();
-  }, [loadProposal, user.id]);
+  }, [loadProposal, user.id, refresh]);
+
+  const pending = proposal?.runId === runId && ['queued', 'leased', 'waiting_device', 'retry_wait'].includes(proposal.state);
+  useEffect(() => {
+    if (!pending || loading || loadError) return;
+    const timer = setTimeout(() => setRefresh(n => n + 1), 2500);
+    return () => clearTimeout(timer);
+  }, [pending, loading, loadError]);
+
+  const appliedId = proposal?.runId === runId ? proposal.appliedQuoteId : null;
+  useEffect(() => {
+    if (!appliedId) return;
+    let active = true;
+    setLoadError('');
+    void (async () => {
+      const synced = await syncExternalCustomer?.();
+      if (!active) return;
+      if (!synced && !data.quotes.some(q => q.id === appliedId)) {
+        setLoadError('订单已生成，请保存当前修改后重试打开。');
+        return;
+      }
+      navigate(`/orders/${encodeURIComponent(appliedId)}/preview`, {replace: true});
+    })().catch(() => { if (active) setLoadError('暂时无法打开订单，请重试。'); });
+    return () => { active = false; };
+  }, [appliedId, proposal]);
 
   const upgradedData = useMemo(() => upgradeCompanyWorkspace(data), [data]);
   const targetCompanyId = proposal?.companyId ?? '';
@@ -180,7 +204,7 @@ export function OrderPrefillReview() {
       if (!data.quotes.some(q => q.id === orderId && q.docType === 'order')) {
         await syncExternalCustomer?.();
       }
-      navigate(`/orders/${encodeURIComponent(orderId)}/buyer`);
+      navigate(`/orders/${encodeURIComponent(orderId)}/preview`);
     } finally {
       setOpeningOrder(false);
     }
@@ -235,7 +259,7 @@ export function OrderPrefillReview() {
         setConflictAppliedQuoteId(alreadyCreated.id);
         await syncExternalCustomer?.();
         notify({text: '该预填提案已生成订单，已为你打开原订单', kind: 'info'});
-        navigate(`/orders/${encodeURIComponent(alreadyCreated.id)}/buyer`);
+        navigate(`/orders/${encodeURIComponent(alreadyCreated.id)}/preview`);
         return;
       }
 
@@ -265,7 +289,7 @@ export function OrderPrefillReview() {
 
       await syncExternalCustomer?.();
       notify({text: '已创建新订单草稿，请在订单页继续核对与补充', kind: 'success'});
-      navigate(`/orders/${encodeURIComponent(built.order.id)}/buyer`);
+      navigate(`/orders/${encodeURIComponent(built.order.id)}/preview`);
     } catch (err) {
       if (err instanceof BotsRequestError && err.status === 409) {
         if (err.appliedQuoteId) {
@@ -306,6 +330,14 @@ export function OrderPrefillReview() {
       (proposal.state !== 'completed' && proposal.state !== 'needs_review')),
   );
 
+  if (pending || appliedId) return <div className="page prefill-review-page">
+    <section className="panel prefill-guard-card">
+      <h1 role="status">{appliedId ? '正在打开订单…' : '正在生成单证…'}</h1>
+      {loadError && <p role="alert">{loadError}</p>}
+      <Btn disabled={loading} onClick={() => setRefresh(n => n + 1)}>刷新状态</Btn>
+    </section>
+  </div>;
+
   return (
     <div className="page prefill-review-page">
       <header className="prefill-review-head">
@@ -315,9 +347,9 @@ export function OrderPrefillReview() {
             <span>返回 Bots</span>
           </Link>
           <div className="prefill-review-badges">
-            {proposal && (
+            {proposal?.state === 'completed' && !ttl.isExpired && (
               <span className="st-status-pill is-ok">
-                {proposal.sourceLabel || '本机提交，待核对'}
+                {proposal.sourceLabel || '已完成'}
               </span>
             )}
             {existingOrderId ? (
@@ -338,7 +370,7 @@ export function OrderPrefillReview() {
           <div className="prefill-review-titles">
             <h1>单证预填核对</h1>
             <p>
-              仅作只读核对，确认后才按选定模板新建草稿订单；默认全部商品仅进入报价单，勾选后才纳入形式发票（PI）。
+              确认后按所选模板新建草稿订单，默认包含全部商品。
             </p>
           </div>
           {proposal?.threadId && (
@@ -465,7 +497,7 @@ export function OrderPrefillReview() {
                   <div>
                     <h2>商品明细核对</h2>
                     <p>
-                      默认所有行仅进入报价单（仅报价）。只有你明确勾选「纳入成交单（PI）」的商品行才会进入形式发票。
+                      默认全部商品进入五联单。取消勾选的商品只在报价单展示。
                     </p>
                   </div>
                   <div className="prefill-count-chips bot-tabular">

@@ -2,6 +2,43 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "create",
+        "update"
+      ]
+    },
+    "targetOrderId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "updateSummary": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "buyerName": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "buyerAddress": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "buyerContact": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "currency": {
       "type": [
         "string",
@@ -28,7 +65,7 @@
     },
     "items": {
       "type": "array",
-      "minItems": 1,
+      "minItems": 0,
       "maxItems": 20,
       "items": {
         "type": "object",
@@ -122,6 +159,12 @@
     }
   },
   "required": [
+    "action",
+    "targetOrderId",
+    "updateSummary",
+    "buyerName",
+    "buyerAddress",
+    "buyerContact",
     "currency",
     "incoterm",
     "payment",

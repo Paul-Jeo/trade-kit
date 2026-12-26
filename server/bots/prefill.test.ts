@@ -11,7 +11,7 @@ import { test } from "node:test";
 import { initialWorkspace } from "../../src/domain.ts";
 import { createOrder } from "../../src/documents.ts";
 import { newCompany, saveCompany, upgradeCompanyWorkspace } from "../../src/companies.ts";
-import { create, pickIntoOrder } from "../../src/customers.ts";
+import { create } from "../../src/customers.ts";
 import type { BotClaimResponse, BotOrderPrefillContextResponse } from "../../src/bot-types.ts";
 
 test("Order prefill and silent followups on isolated PostgreSQL", async t => {
@@ -169,6 +169,8 @@ test("Order prefill and silent followups on isolated PostgreSQL", async t => {
       JOIN quote_revisions r USING(workspace_id,quote_id) WHERE h.quote_id=$1 ORDER BY r.revision`, [old.id])).rows;
     const before = await history(), original = await state();
     const first = await start(request);
+    assert.deepEqual(first.ctx.payload.existingOrders, []);
+    assert.equal((await call("/bots/prefills/" + first.id, web)).data.sourceLabel, "");
     await t.test("closed proposal rejects fabricated references, extra fields, invalid decimals and oversize payloads", async () => {
       const reject = (diff: object) => first.submit({ ...valid, items: [{ ...item, ...diff }] }, 422);
       for (const key of ["bank","account","seal","stamp","template","formalNumber","total","totalOverride","owner","status","quoteOnly"]) {
@@ -179,6 +181,7 @@ test("Order prefill and silent followups on isolated PostgreSQL", async t => {
         await reject({ quantity });
         await reject({ unitPrice: quantity });
       }
+      await first.submit({ ...valid, action: "delete" }, 422);
       await reject({ name: " " });
       await reject({ quote: "invented" });
       await reject({ quote: "" });
@@ -196,16 +199,19 @@ test("Order prefill and silent followups on isolated PostgreSQL", async t => {
     });
     const [committed, concurrent] = await Promise.all([first.submit(valid), first.submit(valid)]);
     const receipt = committed.data;
+    assert.equal(receipt.appliedAction, "created");
+    assert.equal(receipt.appliedQuoteId, receipt.reservedQuoteId);
+    assert.equal(receipt.workspaceRevision, original.revision + 1);
     assert.deepEqual(concurrent.data, receipt);
     const detail = "/bots/prefills/" + first.id;
     const proposal = (await call(detail, web)).data;
-    await t.test("receipt retry, ownership, defaults, conflicts and no writes before approval", async () => {
+    await t.test("receipt retry, ownership, defaults and atomic order creation", async () => {
       assert.deepEqual((await first.submit(valid)).data, receipt);
       await first.submit({ ...valid, notes: "changed" }, 409);
       await call(first.root + "/renew", first.h, { stage: "committing" }, 409);
       assert.equal(proposal.reservedQuoteId, receipt.reservedQuoteId);
       assert.equal(proposal.payload.items.length, 2);
-      assert.ok(proposal.payload.items.every((v: { quoteOnly: boolean }) => v.quoteOnly === true));
+      assert.ok(proposal.payload.items.every((v: { quoteOnly: boolean }) => v.quoteOnly === false));
       assert.match(proposal.payload.items[0].priceConflict, /12\.00/);
       assert.match(proposal.payload.currencyConflict, /USD/);
       assert.equal(proposal.payload.freight, "");
@@ -215,12 +221,20 @@ test("Order prefill and silent followups on isolated PostgreSQL", async t => {
       const summary = (await call("/bots/prefills", web)).data.proposals[0];
       assert.equal(summary.payload, null);
       assert.equal(summary.reservedQuoteId, receipt.reservedQuoteId);
-      assert.equal(summary.appliedQuoteId, null);
+      assert.equal(summary.appliedQuoteId, receipt.appliedQuoteId);
+      assert.equal(summary.sourceLabel, "已完成");
+      assert.equal(proposal.payload.appliedAction, "created");
+      assert.equal(proposal.appliedAt, receipt.committedAt);
       await call(detail, privileged, undefined, 404);
       assert.deepEqual((await call("/bots/prefills", privileged)).data.proposals, []);
-      assert.deepEqual(await state(), original);
+      const created = (await state()).data.quotes[0];
+      assert.equal(created.number, receipt.appliedOrderNumber);
+      assert.equal(created.doc.customerPick.customerId, customer.id);
+      assert.equal(created.currency, "EUR");
+      assert.equal(created.schemes[0].products[0].price, "13");
+      assert.equal(created.schemes[0].products[1].price, "");
       assert.deepEqual(await history(), before);
-      assert.equal((await db.query("SELECT * FROM quote_heads")).rowCount, 1);
+      assert.equal((await db.query("SELECT * FROM quote_heads")).rowCount, 2);
       for (const table of ["crm_extraction_watermarks","crm_extraction_jobs","crm_ai_suggestions"]) {
         assert.equal((await db.query("SELECT * FROM " + table)).rowCount, 0);
       }
@@ -230,63 +244,76 @@ test("Order prefill and silent followups on isolated PostgreSQL", async t => {
         await call("/state", web, { ...original, baseRevision: 1, revision: undefined, prefillRunId: first.id }, 403, "PUT");
       } finally { process.env.QUOTE_OPEN_ACCESS = "0"; }
     });
-    const apply = { baseRevision: original.revision, data: structuredClone(data), prefillRunId: first.id };
-    const order = pickIntoOrder(createOrder(data.templates[0], data, companyId), customer).order;
-    order.id = receipt.reservedQuoteId;
-    apply.data.quotes.unshift(order);
-    await t.test("409 retains proposal, incorrect additions cannot mutate previous heads, two devices apply only once", async () => {
-      await call("/state", privileged, apply, 404, "PUT");
-      await call("/state", web, { ...apply, prefillRunId: "invalid" }, 400, "PUT");
-      const wrong = structuredClone(apply);
-      wrong.data.quotes[0].id = randomUUID();
-      await call("/state", web, wrong, 409, "PUT");
-      const wrongBuyer = structuredClone(apply);
-      wrongBuyer.data.quotes[0].doc!.customerPick!.customerId = randomUUID();
-      await call("/state", web, wrongBuyer, 409, "PUT");
-      const changed = structuredClone(apply);
-      changed.data.quotes[1].revision++;
-      await call("/state", web, changed, 409, "PUT");
-      const revised = { ...old, title: "saved separately", revision: old.revision + 1 };
-      await call("/quotes/" + old.id, web, { baseRevision: old.revision, quote: revised }, 200, "PATCH");
-      const updatedHistory = await history();
-      const stale = await call("/state", web, apply, 409, "PUT");
-      assert.equal(stale.data.revision, original.revision + 1);
-      assert.equal((await call(detail, web)).data.appliedQuoteId, null);
-      const fresh = await state();
-      apply.baseRevision = fresh.revision;
-      await call("/state", web, apply, 409, "PUT");
-      apply.data.quotes = [order, ...fresh.data.quotes];
-      const otherDevice = await call("/login", {}, { name: "user", password });
-      const results = await Promise.all([web, { ...web, cookie: otherDevice.cookie }].map(async headers => {
-        const response = await fetch(base + "/api/state", { method: "PUT", headers: { ...headers, "Content-Type": "application/json" },
-          body: JSON.stringify(apply) });
-        return { status: response.status, value: await response.json() };
-      }));
-      assert.deepEqual(results.map(r => r.status).sort(), [200,409]);
-      for (const r of results) {
-        assert.equal(r.value.appliedQuoteId, order.id);
-        assert.equal(r.value.revision, apply.baseRevision + 1);
-      }
-      assert.equal((await call("/state", web, apply, 409, "PUT")).data.appliedQuoteId, order.id);
-      assert.equal((await call(detail, web)).data.appliedQuoteId, order.id);
-      assert.equal((await db.query("SELECT * FROM quote_heads")).rowCount, 2);
-      assert.equal((await state()).data.quotes.length, 2);
-      assert.deepEqual(await history(), updatedHistory);
+    await t.test("update only the linked draft, preserve the latest manual revision and replay once", async () => {
+      const next = await start();
+      const draft = (await state()).data.quotes[0];
+      assert.deepEqual(next.ctx.payload.existingOrders.map(o => o.id), [draft.id]);
+      const manualRevision = { ...draft, doc: { ...draft.doc, supplement: "keep me" }, revision: draft.revision + 1 };
+      await call("/quotes/" + draft.id, web, { baseRevision: draft.revision, quote: manualRevision }, 200, "PATCH");
+      const patch = { action: "update", targetOrderId: draft.id, buyerName: "Buyer Co", buyerAddress: "New City",
+        buyerContact: "Alice", payment: "T/T", notes: "New note", items: [{ ...item, quantity: "20", unitPrice: null }], missingInfo: [] };
+      const result = (await next.submit(patch)).data;
+      assert.deepEqual((await next.submit(patch)).data, result);
+      assert.equal(result.appliedAction, "updated");
+      assert.equal(result.appliedQuoteId, draft.id);
+      assert.match(result.updateSummary, /付款方式/);
+      const latest = await state();
+      assert.equal(latest.revision, receipt.workspaceRevision + 2);
+      assert.equal(latest.data.quotes.length, 2);
+      const updated = latest.data.quotes[0];
+      assert.equal(updated.number, draft.number);
+      assert.equal(updated.revision, manualRevision.revision + 1);
+      assert.equal(updated.customer, "Buyer Co");
+      assert.equal(updated.customerContact, "Alice");
+      assert.equal(updated.doc.buyerAddress, "New City");
+      assert.equal(updated.doc.payment, "T/T");
+      assert.equal(updated.doc.supplement, "keep me");
+      assert.equal(updated.doc.label, "New note");
+      assert.deepEqual(updated.doc.docs.quotation.terms, draft.doc.docs.quotation.terms);
+      assert.equal(updated.schemes[0].products[0].price, "13");
+      assert.equal(updated.schemes[0].products[0].quantity, "20");
+      assert.deepEqual(updated.schemes[0].products[1], draft.schemes[0].products[1]);
+      assert.deepEqual(await history(), before);
+      assert.equal((await call(detail, web)).data.appliedQuoteId, draft.id);
+      const duplicate = await call("/state", web, { baseRevision: latest.revision, data: latest.data, prefillRunId: next.id }, 409, "PUT");
+      assert.equal(duplicate.data.appliedQuoteId, draft.id);
       for (const table of ["pdf_jobs","public_shares","localizations","crm_extraction_watermarks","crm_ai_suggestions"]) {
         assert.equal((await db.query("SELECT * FROM " + table)).rowCount, 0);
       }
       assert.equal((await db.query("SELECT * FROM chat_messages WHERE direction='out'")).rowCount, 0);
     });
-    await t.test("expired proposal is cleared and stale source cannot commit", async () => {
+    await t.test("unrelated target falls back to create, reference price is not imported, applied payload survives TTL", async () => {
+      const other = await start();
+      const fallback = (await other.submit({ ...valid, action: "update", targetOrderId: old.id,
+        items: [{ ...item, unitPrice: "12.00" }] })).data;
+      assert.equal(fallback.appliedAction, "created");
+      assert.equal(fallback.appliedQuoteId, fallback.reservedQuoteId);
+      assert.equal((await state()).data.quotes[0].schemes[0].products[0].price, "");
+      assert.deepEqual(await history(), before);
+      await db.query("UPDATE bot_runs SET prefill_expires_at=now()-interval '1 second' WHERE id=$1", [other.id]);
+      assert.equal((await call("/bots/prefills/" + other.id, web)).data.payload.appliedAction, "created");
+    });
+    await t.test("an order leaving the draft stage while the model runs cannot be overwritten", async () => {
+      const next = await start();
+      const target = (await state()).data.quotes[0];
+      assert.ok(next.ctx.payload.existingOrders.some(q => q.id === target.id));
+      const revised = { ...target, doc: { ...target.doc, stage: "shipping" }, revision: target.revision + 1 };
+      await call("/quotes/" + target.id, web, { baseRevision: target.revision, quote: revised }, 200, "PATCH");
+      const result = (await next.submit({ ...valid, action: "update", targetOrderId: target.id })).data;
+      assert.equal(result.appliedAction, "created");
+      assert.equal(result.appliedQuoteId, result.reservedQuoteId);
+      assert.equal((await state()).data.quotes[1].doc.stage, "shipping");
+    });
+    await t.test("legacy expired proposal is cleared and stale source cannot commit", async () => {
       const second = await start();
-      await second.submit(valid);
+      await db.query("UPDATE bot_runs SET state='completed',prefill_payload='{}' WHERE id=$1", [second.id]);
       await db.query("UPDATE bot_runs SET prefill_expires_at=now()-interval '1 second' WHERE id=$1", [second.id]);
       const expired = (await call("/bots/prefills/" + second.id, web)).data;
       assert.equal(expired.expired, true);
       assert.equal(expired.payload, null);
       assert.deepEqual((await db.query("SELECT state,prefill_payload FROM bot_runs WHERE id=$1", [second.id])).rows[0],
         { state: "expired", prefill_payload: null });
-      await call("/state", web, { ...apply, prefillRunId: second.id }, 410, "PUT");
+      await call("/state", web, { data, baseRevision: original.revision, prefillRunId: second.id }, 410, "PUT");
       const timedOut = await start();
       await db.query("UPDATE bot_runs SET prefill_expires_at=clock_timestamp() WHERE id=$1", [timedOut.id]);
       await timedOut.submit(valid, 410);
@@ -327,16 +354,10 @@ pdf.save()`], { cwd: root });
       const detail = (await call("/bots/prefills/" + on.id, web)).data;
       assert.equal(detail.payload.items[0].evidenceRefs[0].mediaId, mediaId);
       const fresh = await state();
-      const next = pickIntoOrder(createOrder(data.templates[0], fresh.data, companyId), customer).order;
-      next.id = reservedQuoteId;
-      fresh.data.quotes.unshift(next);
-      const save = () => store.save(fresh.revision, fresh.data, user.role, { runId: on.id, ownerMemberId: user.id });
-      const results = await Promise.allSettled([save(), save()]);
-      assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
-      const duplicate = results.find(r => r.status === "rejected");
-      assert.equal(duplicate?.reason.status, 409);
-      assert.equal(duplicate?.reason.appliedQuoteId, reservedQuoteId);
-      assert.equal((await state()).data.quotes.length, 3);
+      assert.equal(fresh.data.quotes[0].id, reservedQuoteId);
+      assert.equal(fresh.data.quotes.length, 5);
+      assert.equal((await on.submit(result)).data.appliedQuoteId, reservedQuoteId);
+      assert.equal((await state()).revision, fresh.revision);
     });
     await t.test("silent followups are owner-scoped, exclude inactive customers and deduplicate across threads", async () => {
       await thread("second");

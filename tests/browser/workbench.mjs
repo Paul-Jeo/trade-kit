@@ -6230,12 +6230,15 @@ test('remove-policy-gates (Bots Web mode): direct CRM run without approvedAccoun
   assert.equal(runPosts.length, 1);
 });
 
-test('remove-policy-gates (Chat prefill feedback): error hides Bots link, info keeps Bots link, success shows review link', async context => {
+test('Chat prefill retries in place, syncs the workspace and opens the order directly', async context => {
   const nowIso = new Date().toISOString();
   const accId = '33333333-3333-4333-8333-333333333371';
   const threadId = '44444444-4444-4444-8444-444444444471';
   const custId = 'cust-prefill-1';
   const data = qaWorkspace();
+  const order = createOrder(data.templates[0], data, data.companies[0].id);
+  let polls = 0, revision = 1;
+  let failed = true;
   data.customers = [{
     id: custId,
     name: '胡志明太阳能源',
@@ -6302,7 +6305,14 @@ test('remove-policy-gates (Chat prefill feedback): error hides Bots link, info k
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
-    if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision, data}});
+    if (pathname === '/api/bots/prefills/run-prefill-42') {
+      if (failed) return route.fulfill({json: {state: 'failed'}});
+      if (++polls === 1) return route.fulfill({json: {runId: 'run-prefill-42', state: 'leased'}});
+      if (revision === 1) { data.quotes.unshift(order); revision++; }
+      return route.fulfill({json: {runId: 'run-prefill-42', state: 'completed', appliedQuoteId: order.id,
+        payload: {appliedAction: 'updated', appliedOrderNumber: order.number, updateSummary: '已修改数量'}}});
+    }
     if (pathname === '/api/crm/snapshot') return route.fulfill({json: makeBrowserCrmSnapshot(data.customers)});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false, localTime: '12:00', timeZone: 'Asia/Shanghai', attachmentMode: 'authorized', approvedAccounts: [], version: 1}, ownAccounts: [], activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [], chats: [], automations: []}});
@@ -6334,30 +6344,39 @@ test('remove-policy-gates (Chat prefill feedback): error hides Bots link, info k
   await prefillBar.waitFor();
 
   // 1. Error state: shows error alert, does NOT render '前往 Bots 查看' or '打开核对页'
-  await prefillBar.getByRole('button', {name: '生成单证预填'}).click();
+  await prefillBar.getByRole('button', {name: '生成单证'}).click();
   const errFeedback = prefillBar.locator('.chat-prefill-feedback.is-error[role="alert"]');
   await errFeedback.waitFor();
   assert.equal(await errFeedback.getByRole('link', {name: '前往 Bots 查看'}).count(), 0);
   assert.equal(await errFeedback.getByRole('link', {name: '打开核对页'}).count(), 0);
 
-  // 2. Success state with runId: renders '打开核对页' link to /bots/prefill/<runId>
   await page.evaluate(() => {
     window.__prefillNextResult = {ok: true, runId: 'run-prefill-42', deduplicated: false};
   });
-  await prefillBar.getByRole('button', {name: '生成单证预填'}).click();
-  const okFeedback = prefillBar.locator('.chat-prefill-feedback.is-ok[role="status"]');
-  await okFeedback.waitFor();
-  const reviewLink = okFeedback.getByRole('link', {name: '打开核对页'});
-  await reviewLink.waitFor();
-  assert.equal(await reviewLink.getAttribute('href'), '/bots/prefill/run-prefill-42');
-  assert.equal(await okFeedback.getByRole('link', {name: '前往 Bots 查看'}).count(), 0);
+  await prefillBar.getByRole('button', {name: '生成单证'}).click();
+  await errFeedback.getByText(/单证未生成/).waitFor();
+  failed = false;
+  await prefillBar.getByRole('button', {name: '生成单证'}).click();
+  await prefillBar.getByRole('button', {name: '正在生成单证…'}).waitFor();
+  await page.waitForURL(`**/orders/${order.id}/preview`);
+  const notice = page.locator('.ai-order-notice');
+  await notice.getByText(`已更新已有草稿单 ${order.number}：已修改数量`).waitFor();
+  await notice.getByRole('button', {name: '关闭'}).click();
+  await notice.waitFor({state: 'hidden'});
+  assert.equal(polls, 2);
+  polls = 0;
+  await page.goto('https://vela.test/bots/prefill/run-prefill-42');
+  await page.getByRole('button', {name: '刷新状态'}).waitFor();
+  assert.equal(await page.locator('.bot-icon-danger, .prefill-review-badges').count(), 0);
+  await page.waitForURL(`**/orders/${order.id}/preview`);
+  assert.equal(polls, 2);
 
   // 3. Web non-desktop info state: keeps '前往 Bots 查看' link
   await page.evaluate(() => localStorage.setItem('test-prefill-web-mode', '1'));
-  await page.reload();
+  await page.goto('https://vela.test/chat?platform=whatsapp');
   await page.locator('.chat-thread-item', {hasText: '胡志明太阳能源'}).click();
   await prefillBar.waitFor();
-  await prefillBar.getByRole('button', {name: '生成单证预填'}).click();
+  await prefillBar.getByRole('button', {name: '生成单证'}).click();
   const infoFeedback = prefillBar.locator('.chat-prefill-feedback.is-info[role="status"]');
   await infoFeedback.waitFor();
   const botsLink = infoFeedback.getByRole('link', {name: '前往 Bots 查看'});

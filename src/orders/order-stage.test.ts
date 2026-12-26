@@ -123,19 +123,19 @@ test('deal selection limits proforma rows and totals while quotation retains all
   assert.equal(totals(quotation, q.currency).total.toString(), '80');
 });
 
-test('manual, duplicated and library rows default to quote-only after the deal', () => {
+test('manual, duplicated and library rows enter all documents regardless of stage', () => {
   const q = order();
   const [first] = q.schemes[0].products;
   const deal = advanceToDeal(q, [first.id]);
   const libraryItem = createLibraryProduct({name: 'C', model: '', unit: '瓶', price: '3', images: [], params: []});
   const rows = [orderProduct(), {...deal.schemes[0].products[0], id: 'duplicate'}, ...pickProducts(libraryItem)];
   for (const row of rows) {
-    assert.deepEqual(stageNewRow(q, row), row);
-    assert.deepEqual(stageNewRow(deal, row), {...row, quoteOnly: true});
-    assert.deepEqual(stageNewRow(advanceToShipping(deal), row), {...row, quoteOnly: true});
+    assert.deepEqual(stageNewRow(q, row), {...row, quoteOnly: false});
+    assert.deepEqual(stageNewRow(deal, row), {...row, quoteOnly: false});
+    assert.deepEqual(stageNewRow(advanceToShipping(deal), row), {...row, quoteOnly: false});
   }
   deal.schemes[0].products.push(...rows.map(row => stageNewRow(deal, row)));
-  assert.deepEqual(documentView(deal, 'proforma').schemes[0].products.map(p => p.id), [first.id]);
+  assert.deepEqual(documentView(deal, 'proforma').schemes[0].products.map(p => p.id), [first.id, ...rows.map(p => p.id)]);
   assert.deepEqual(documentView(deal, 'quotation').schemes[0].products.map(p => p.id), [first.id, ...rows.map(p => p.id)]);
 });
 

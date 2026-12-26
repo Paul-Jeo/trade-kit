@@ -66,13 +66,10 @@ export async function checkPreview(quoteOnly, check) {
       errors.push(`${req.method()} ${pathname}`);
       return route.fulfill({status: 500, json: {error: 'Unexpected request'}});
     });
-    let received = 0;
-    await Promise.all([
-      page.waitForResponse(r => r.url().endsWith('/api/pdf') && r.ok() && ++received === (quoteOnly ? 2 : 9)),
-      page.goto('https://trade-kit.test/orders/preview-order/preview'),
-    ]);
-    await page.getByRole('button', {name: '下载中文 PDF'}).waitFor();
-    await page.locator('.preview-preparing').first().waitFor({state: 'hidden'});
+    await page.goto('https://trade-kit.test/orders/preview-order/preview');
+    await page.getByRole('button', {name: '生成报价单预览'}).waitFor();
+    await delay(2300);
+    assert.deepEqual(pdf.calls, [], 'opening an order must not generate PDFs');
     await check(page, state, pdf);
     assert.deepEqual(errors, []);
   } catch (error) {

@@ -144,8 +144,7 @@
   .toast {
     animation: calmFadeIn var(--t-base) linear both;
   }
-  .paper-skeleton i,
-  .preview-preparing {
+  .paper-skeleton i {
     animation: none !important;
   }
   .ov-funnel-bar {

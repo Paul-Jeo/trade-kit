@@ -49,9 +49,8 @@ export function backTo(q: Quote, stage: Stage): Quote {
   return {...q, doc: {...q.doc!, stage}};
 }
 
-export function stageNewRow(q: Quote, row: Product): Product {
-  const stage = orderStage(q);
-  return stage === 'deal' || stage === 'shipping' ? {...row, quoteOnly: true} : row;
+export function stageNewRow(_q: Quote, row: Product): Product {
+  return {...row, quoteOnly: false};
 }
 
 export function stageProblems(q: Quote, issues?: ReturnType<typeof allDocumentIssues>): Map<Section, number> {

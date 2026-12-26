@@ -2,7 +2,7 @@ import {quoteIssues, type Data, type Quote, type DocType, type Language} from '.
 import {orderDocumentTypes, documentView} from '../documents.ts';
 import type {Localization, TranslationLanguage} from '../localization.ts';
 import {phase5} from '../features.ts';
-import {cachedPdf, effectivePdfLayout, generatePdf, pdfKey} from '../shared/pdf-client.ts';
+import {effectivePdfLayout, pdfKey} from '../shared/pdf-client.ts';
 
 export function previewLanguage(languages: readonly Language[], selected?: Language, template?: Language, company?: Language, preferred?: Language): Language {
  if (selected === undefined && preferred !== undefined && languages.includes(preferred)) return preferred;
@@ -24,30 +24,17 @@ export function contractLanguage(q:Quote,language:Language):TranslationLanguage{
 }
 
 // Other documents have a Chinese PDF and a translated PDF. A contract is bilingual.
-export function previewJobs(q:Quote,loc:Localization|null,sealHash?:string,issues?:readonly {view:DocType}[]){
+export function previewJobs(q:Quote,loc:Localization|null,sealHash?:string,issues?:readonly {view:DocType}[], selected?:{view:DocType;language:Language}){
  const language=loc?.language??'vi';
  const localization=loc?.status==='succeeded'&&loc.revision===q.revision?{id:loc.id,version:loc.version,...(loc.language?{language:loc.language}:{})}:undefined;
  return orderDocumentTypes(q).flatMap(view=>{
+  if(selected && selected.view!==view)return [];
   if(issues?issues.some(i=>i.view===view):documentIssues(q,view).length)return [];
   const versions:(typeof localization)[]=view==='contract'?[]:[undefined];
   if(localization&&supportsDocumentTranslation(q,view,language))versions.push(localization);
-  return versions.map(localization=>({view,localization,sealHash,key:pdfKey(q,localization,view,sealHash)}));
+  return versions.filter(loc=>!selected||(loc?language:'zh')===selected.language).map(localization=>({view,localization,sealHash,key:pdfKey(q,localization,view,sealHash)}));
  });
 }
-// Workers stop taking queued work after the saved order changes.
-export async function preparePreviews(q:Quote,jobs:ReturnType<typeof previewJobs>,current:()=>boolean,changed:(key:string,error?:boolean)=>void){
- let index=0;
- await Promise.all(Array.from({length:Math.min(3,jobs.length)},async()=>{
-  while(current()&&index<jobs.length){
-   const job=jobs[index++];
-   const cached=cachedPdf(q,job.localization,job.view,job.sealHash);
-   if(cached&&!cached.usesGlossary)continue;
-   try{await generatePdf(q,undefined,job.localization,job.view,{sealHash:job.sealHash});if(current())changed(job.key);}
-   catch{if(current())changed(job.key,true);}
-  }
- }));
-}
-
 // A render can finish after the user edited the order, or even removed it.
 export function markOrderPreviewed(data: Data, id: string, revision: number): Data {
   const index = data.quotes.findIndex(q => q.id === id && q.revision === revision);

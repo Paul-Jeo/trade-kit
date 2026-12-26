@@ -25,7 +25,11 @@ await checkPreview(true, async (page, state, pdf) => {
     assert.equal(await page.locator('.live-paper-scroll img').count(), 1);
   }
 
+  await page.getByRole('button', {name: '生成报价单预览'}).click();
   await expectDocument('zh', 1);
+  await language.selectOption('vi');
+  await page.getByRole('button', {name: '生成报价单预览'}).click();
+  await expectDocument('vi', 1);
   pdf.offline = true;
   for (let i = 0; i < 3; i++) {
     await language.selectOption('vi');
@@ -50,7 +54,11 @@ await checkPreview(true, async (page, state, pdf) => {
     await page.getByRole('link', {name: /预览与导出/}).click();
     await page.locator('.preview-stale').waitFor();
     assert.equal(await open.count(), 0);
-    assert.ok(await page.getByRole('button', {name: '正在准备预览…'}).isDisabled());
+    await page.getByText(/订单内容已更新/).waitFor();
+    await page.waitForTimeout(2300);
+    assert.equal(pdf.calls.length, 3);
+    assert.ok(await page.getByRole('button', {name: '下载中文 PDF'}).isEnabled());
+    await page.getByRole('button', {name: '更新预览'}).click();
   } finally {
     pending.resolve();
   }

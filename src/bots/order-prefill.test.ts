@@ -213,7 +213,7 @@ function makeProposal(overrides?: Partial<BotOrderPrefillProposal>): BotOrderPre
   };
 }
 
-test('default prefill marks all items quoteOnly=true so PI excludes inquiry rows', () => {
+test('default prefill includes all items across all five documents', () => {
   const fx = makeWorkspaceFixture();
   const proposal = makeProposal({customerId: fx.customerId});
 
@@ -227,16 +227,14 @@ test('default prefill marks all items quoteOnly=true so PI excludes inquiry rows
   assert.equal(result.ok, true);
   assert.ok(result.order);
   assert.equal(result.order.id, proposal.reservedQuoteId);
-  assert.equal(result.confirmedCount, 0);
-  assert.equal(result.quoteOnlyCount, 2);
-  assert.equal(result.order.schemes[0].products.every(p => p.quoteOnly === true), true);
-
-  // Only quotation document exists when no deal row is confirmed.
-  assert.deepEqual(orderDocumentTypes(result.order), ['quotation']);
-  assert.equal(result.proformaTotals, null);
+  assert.equal(result.confirmedCount, 2);
+  assert.equal(result.quoteOnlyCount, 0);
+  assert.ok(result.order.schemes[0].products.every(p => p.quoteOnly === false));
+  assert.equal(orderDocumentTypes(result.order).length, 5);
+  assert.equal(result.proformaTotals?.total, '2,000.00');
   assert.equal(result.quotationTotals?.total, '2,000.00');
   assert.equal(result.quotationTotals?.invalid, false);
-  assert.equal(documentView(result.order, 'proforma').schemes[0].products.length, 0);
+  assert.equal(documentView(result.order, 'proforma').schemes[0].products.length, 2);
   // Unknown freight/discount stay empty (never fabricated).
   assert.equal(result.order.schemes[0].freight, '');
   assert.equal(result.order.schemes[0].discount, '');
@@ -774,6 +772,6 @@ test('PR-B4 frontend enforces zero auto PDF/share/outbound send, zero decorative
   const chatSrc = readFileSync(join(process.cwd(), 'src/chat/ChatPage.tsx'), 'utf8');
   assert.ok(chatSrc.includes('className="chat-reminder-zh-ref"'));
   assert.ok(chatSrc.includes('中文对照（模板原文）：{item.draftZhReference}'));
-  assert.ok(chatSrc.includes('生成单证预填'));
+  assert.ok(chatSrc.includes('正在生成单证…'));
   assert.ok(chatSrc.includes("kind: 'order_prefill'"));
 });
