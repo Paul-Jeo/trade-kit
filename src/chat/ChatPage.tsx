@@ -1,5 +1,5 @@
 import {useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent} from 'react';
-import {Link, useSearchParams} from 'react-router-dom';
+import {Link, useNavigate, useSearchParams} from 'react-router-dom';
 import {
   ArrowClockwise,
   ArrowLeft,
@@ -38,7 +38,7 @@ import {useSession} from '../shared/Accounts';
 import {useCompany} from '../shared/current-company';
 import {useStore} from '../shared/store-context';
 import {botDesktopClient} from '../shared/bot-desktop-client';
-import {dispatchBotsInvalidate, generateBotOperationId} from '../shared/bots-client';
+import {dispatchBotsInvalidate, fetchBotPrefill, generateBotOperationId} from '../shared/bots-client';
 import {runCrmFiling} from '../shared/crm-client';
 import {useRegisterShellRightPanel} from '../shared/shell-chrome';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
@@ -327,6 +327,102 @@ function ReminderBar({hasEnabledAccount, platform, refresh, nowMs, focusedRemind
   );
 }
 
+function ChatOrderAction({companyId, threadId}: {companyId: string; threadId: string}) {
+  const navigate = useNavigate();
+  const {data, syncExternalCustomer} = useStore();
+  const latest = useRef(data);
+  latest.current = data;
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [runId, setRunId] = useState('');
+  const request = useRef<AbortController | null>(null);
+  const desktop = botDesktopClient.isDesktopAvailable() && botDesktopClient.hasSchedulerSupport();
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function generate() {
+    if (!companyId) return setMessage('请先选择卖方公司。');
+    if (!desktop) return setMessage('请在电脑桌面端生成单证。');
+    if (busy) return;
+    setBusy(true);
+    setMessage('');
+    const controller = new AbortController();
+    request.current = controller;
+    const {signal} = controller;
+    let timer: number;
+    const deadline = window.setTimeout(() => {
+      controller.abort();
+      setBusy(false);
+      setMessage('等待时间较长，请重试查看生成进度。');
+    }, 5 * 60_000);
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer);
+      clearTimeout(deadline);
+    }, {once: true});
+    let id = runId;
+    async function poll() {
+      try {
+        const task = await fetchBotPrefill(id, signal);
+        if (signal.aborted) return;
+        if (task.state === 'completed' && task.appliedQuoteId) {
+          const synced = await syncExternalCustomer?.();
+          if (signal.aborted) return;
+          if (!synced && !latest.current.quotes.some(q => q.id === task.appliedQuoteId)) {
+            setMessage('订单已生成，请保存当前修改后重试打开。');
+          } else {
+            navigate(`/orders/${encodeURIComponent(task.appliedQuoteId)}/preview`, {state: {aiOrderNotice: {
+              action: task.payload?.appliedAction, orderNumber: task.payload?.appliedOrderNumber,
+              updateSummary: task.payload?.updateSummary,
+            }}});
+          }
+        } else if (['queued', 'leased', 'waiting_device', 'retry_wait'].includes(task.state)) {
+          timer = window.setTimeout(() => void poll(), 2000);
+          return;
+        } else {
+          setRunId('');
+          setMessage(task.state === 'cancelled' ? '生成已取消，可以重新生成。' :
+            task.state === 'expired' ? '生成任务已过期，请重新生成。' :
+            '单证未生成，请检查桌面端连接和聊天内容后重试。');
+        }
+      } catch {
+        if (signal.aborted) return;
+        setMessage('暂时读不到生成进度，请检查网络后重试。');
+      }
+      clearTimeout(deadline);
+      setBusy(false);
+    }
+    if (!id) {
+      try {
+        const res = await botDesktopClient.triggerOwnRun({
+          operationId: generateBotOperationId('prefill'), kind: 'order_prefill', threadId, companyId,
+        });
+        if (signal.aborted) return;
+        if (!res.ok || !res.runId) throw new Error(res.error || '未能启动生成，请重试。');
+        id = res.runId;
+        setRunId(id);
+        dispatchBotsInvalidate('chat-order-prefill');
+      } catch (err) {
+        if (signal.aborted) return;
+        clearTimeout(deadline);
+        setBusy(false);
+        setMessage(readableError(err instanceof Error ? err.message : '', '未能生成单证，请稍后重试。'));
+        return;
+      }
+    }
+    await poll();
+  }
+
+  return <div className="chat-prefill-bar" aria-label="生成单证">
+    <Btn className="chat-prefill-btn" disabled={busy} onClick={() => void generate()}>
+      <FileText size={14} weight="regular" aria-hidden="true"/>
+      <span aria-live="polite">{busy ? '正在生成单证…' : runId ? '重试查看订单' : '生成单证'}</span>
+    </Btn>
+    {message && <div className={`chat-prefill-feedback is-${desktop ? 'error' : 'info'}`} role={desktop ? 'alert' : 'status'}>
+      <span>{message}</span>
+      {!desktop && <Link className="bots-text-link" to="/bots">前往 Bots 查看</Link>}
+    </div>}
+  </div>;
+}
+
 export function ChatPage() {
   const [searchParams] = useSearchParams();
   const platform: ChatPlatform = normalizeChatPlatform(searchParams.get('platform'));
@@ -481,13 +577,6 @@ export function ChatPage() {
   const [customerContextTick, setCustomerContextTick] = useState(0);
   const [quickCreatedCustomers, setQuickCreatedCustomers] = useState<Customer[]>([]);
   const [suggestionDraftStore, setSuggestionDraftStore] = useState<SuggestionDraftStore>({});
-  const [prefillBusyThreadId, setPrefillBusyThreadId] = useState<string | null>(null);
-  const [prefillNotice, setPrefillNotice] = useState<{
-    threadId: string;
-    message: string;
-    runId?: string;
-    kind: 'info' | 'ok' | 'error';
-  } | null>(null);
   const [quickCustomerDraftStore, setQuickCustomerDraftStore] = useState<QuickCustomerDraftStore>({});
   const [threadFilingStore, setThreadFilingStore] = useState<ThreadFilingStore>({});
   const threadFilingStoreRef = useRef<ThreadFilingStore>({});
@@ -796,8 +885,6 @@ export function ChatPage() {
     translateRateLimitedUntilRef.current = 0;
     lastTranslate429NoticeUntilRef.current = 0;
     lastStaleContextRetryVersionRef.current = 0;
-    setPrefillBusyThreadId(null);
-    setPrefillNotice(null);
   }, [sessionScopeKey]);
 
   function notifyLayoutCommitWaiters(event: {epoch: number; visible: boolean; ok: boolean}) {
@@ -3278,53 +3365,6 @@ export function ChatPage() {
     !activeThread.isGroup &&
     activeLinkedCustomer,
   );
-  const activePrefillNotice =
-    activeThread && prefillNotice?.threadId === activeThread.id ? prefillNotice : null;
-
-  async function handleTriggerOrderPrefill() {
-    if (!canRequestOrderPrefill || !activeThread || prefillBusyThreadId) return;
-    if (!companyId) {
-      const msg = '请先选择当前公司后再发起单证预填。';
-      setPrefillNotice({threadId: activeThread.id, message: msg, kind: 'error'});
-      notify({text: msg, kind: 'error'});
-      return;
-    }
-    if (!botDesktopClient.isDesktopAvailable() || !botDesktopClient.hasSchedulerSupport()) {
-      const msg = '需电脑桌面端在线生成，可在 Bots 页查看已有预填。';
-      setPrefillNotice({threadId: activeThread.id, message: msg, kind: 'info'});
-      notify({text: msg, kind: 'info'});
-      return;
-    }
-    const targetThreadId = activeThread.id;
-    setPrefillBusyThreadId(targetThreadId);
-    setPrefillNotice(null);
-    try {
-      const res = await botDesktopClient.triggerOwnRun({
-        operationId: generateBotOperationId('prefill'),
-        kind: 'order_prefill',
-        threadId: targetThreadId,
-        companyId,
-      });
-      if (!res.ok) {
-        const msg = res.error || '未能发起单证预填，请稍后重试。';
-        setPrefillNotice({threadId: targetThreadId, message: msg, kind: 'error'});
-        notify({text: msg, kind: 'error'});
-        return;
-      }
-      dispatchBotsInvalidate('chat-order-prefill');
-      const msg = res.deduplicated
-        ? '该单聊已有单证预填任务，可在 Bots 页查看核对。'
-        : '已发起单证预填，生成后请前往核对页确认建单。';
-      setPrefillNotice({threadId: targetThreadId, message: msg, runId: res.runId, kind: 'ok'});
-      notify({text: msg, kind: 'success'});
-    } catch (err) {
-      const msg = readableError(err instanceof Error ? err.message : '', '未能发起单证预填，请稍后重试。');
-      setPrefillNotice({threadId: targetThreadId, message: msg, kind: 'error'});
-      notify({text: msg, kind: 'error'});
-    } finally {
-      setPrefillBusyThreadId(prev => (prev === targetThreadId ? null : prev));
-    }
-  }
 
   return (
     <section
@@ -4100,40 +4140,8 @@ export function ChatPage() {
               onNotify={notify}
             />
             {canRequestOrderPrefill && activeThread && (
-              <div className="chat-prefill-bar" aria-label="单证预填快捷操作">
-                <Btn
-                  className="chat-prefill-btn"
-                  disabled={prefillBusyThreadId === activeThread.id}
-                  onClick={() => void handleTriggerOrderPrefill()}
-                >
-                  <FileText size={14} weight="regular" aria-hidden="true"/>
-                  <span>
-                    {prefillBusyThreadId === activeThread.id ? '正在发起预填…' : '生成单证预填'}
-                  </span>
-                </Btn>
-                {activePrefillNotice && (
-                  <div
-                    className={`chat-prefill-feedback is-${activePrefillNotice.kind}`}
-                    role={activePrefillNotice.kind === 'error' ? 'alert' : 'status'}
-                  >
-                    <span>{activePrefillNotice.message}</span>
-                    {(activePrefillNotice.runId || activePrefillNotice.kind === 'info') && (
-                      <div className="chat-prefill-feedback-links">
-                        {activePrefillNotice.runId ? (
-                          <Link
-                            className="bots-text-link"
-                            to={`/bots/prefill/${encodeURIComponent(activePrefillNotice.runId)}`}
-                          >
-                            打开核对页
-                          </Link>
-                        ) : (
-                          <Link className="bots-text-link" to="/bots">前往 Bots 查看</Link>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
+              <ChatOrderAction key={`${sessionScopeKey}:${companyId}:${activeThread.id}:${activeThread.customerId}`}
+                companyId={companyId} threadId={activeThread.id}/>
             )}
           </div>
         </div>

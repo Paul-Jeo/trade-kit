@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {seed} from '../seed.fixture.ts';
 import {createOrder} from '../documents.ts';
-import {documentIssues,previewJobs,preparePreviews} from './preview.ts';
+import {documentIssues,previewJobs} from './preview.ts';
 import {cachedPdf,pdfKey,generatePdf,setPdfLayout} from '../shared/pdf-client.ts';
 import type {Localization} from '../localization.ts';
 function order(){const data=seed(),q=createOrder(data.templates[0],data);q.customer='Buyer';Object.assign(q.schemes[0].products[0],{name:'Bottle',quantity:'10',price:'2'});Object.assign(q.doc!,{place:'天津',latePolicy:'协商',law:'中国法律',forum:'天津法院',prepayment:'30',inspectionDays:'7'});return q;}
@@ -13,46 +13,38 @@ test('four Chinese documents and five translated documents; missing fields and s
  q.doc!.law='';assert.equal(documentIssues(q,'contract').length,1);assert.ok(previewJobs(q,loc(q.revision)).every(j=>j.view!=='contract'));
  q.customer='';assert.equal(previewJobs(q,loc(q.revision)).length,0);
 });
-test('batch prepares all versions, shares results, limits concurrent jobs and only refreshes affected documents',async t=>{
- const q=order();let active=0,max=0,calls=0;
- t.mock.method(globalThis,'fetch',async()=>{calls++;active++;max=Math.max(max,active);await new Promise(r=>setTimeout(r,5));active--;return new Response(JSON.stringify({id:`pdf-${calls}`,pages:[],pageCount:1}));});
- const jobs=previewJobs(q,loc(q.revision));
- await Promise.all([preparePreviews(q,jobs,()=>true,()=>{}),generatePdf(q,undefined,undefined,'quotation')]);
- assert.equal(calls,9);assert.ok(max<=3);assert.ok(cachedPdf(q,undefined,'quotation'));
- await preparePreviews(q,jobs,()=>true,()=>{});assert.equal(calls,9);
- const next=structuredClone(q);next.revision++;next.updated='later';next.doc!.law='其他法律';
+test('choosing one preview shares only that render and downloads always recheck the server',async t=>{
+ const {downloadPdf}=await import('../shared/pdf-client.ts');
+ const q=order();const calls:string[]=[];
+ t.mock.method(globalThis,'fetch',async(_url:string,init:RequestInit)=>{
+  const {view,language}=JSON.parse(init.body as string);
+  calls.push(view+'-'+(language??'zh'));
+  return new Response(JSON.stringify({id:'pdf',pages:[],pageCount:1}));
+ });
+ const jobs=previewJobs(q,loc(q.revision),'',[],{view:'quotation',language:'zh'});
+ assert.equal(jobs.length,1);
+ const [job]=jobs;
+ assert.equal(job.view,'quotation');
+ assert.equal(job.localization,undefined);
+ assert.deepEqual(calls,[]);
+ const preview=()=>generatePdf(q,undefined,job.localization,job.view);
+ await Promise.all([preview(),preview()]);
+ assert.ok(cachedPdf(q,undefined,'quotation'));
+ await downloadPdf(q,undefined,undefined,'proforma');
+ assert.deepEqual(calls,['quotation-zh','proforma-zh']);
+ const next=structuredClone(q);next.revision++;next.doc!.law='其他法律';
  assert.equal(pdfKey(next,undefined,'quotation'),pdfKey(q,undefined,'quotation'));
- assert.notEqual(pdfKey(next,loc(next.revision),'contract'),pdfKey(q,loc(q.revision),'contract'));
- await preparePreviews(next,previewJobs(next,null),()=>true,()=>{});assert.equal(calls,9);
- next.companyTemplate!.accent='#123456';await preparePreviews(next,previewJobs(next,null),()=>true,()=>{});assert.equal(calls,13);
- assert.notEqual(pdfKey(q,{id:'a',version:1},'quotation'),pdfKey(q,{id:'a',version:2},'quotation'));
-});
-test('cancelled batches stop taking work and failed documents can retry',async t=>{
- const q=order();let current=true,calls=0,failures=0;
- t.mock.method(globalThis,'fetch',async()=>{calls++;current=false;return new Response(JSON.stringify({error:'failed'}),{status:500});});
- await preparePreviews(q,previewJobs(q,null),()=>current,(_key,error)=>{if(error)failures++;});
- assert.equal(calls,1);assert.equal(failures,0);
- current=true;
- await preparePreviews(q,previewJobs(q,null),()=>true,(_key,error)=>{if(error)failures++;});
- assert.equal(failures,4);
+ next.customer='Another buyer';
+ assert.equal(cachedPdf(next,undefined,'quotation'),undefined);
+ assert.equal(calls.length,2);
 });
 
-test('preparing a translated PDF with glossary references checks for a new server result',async t=>{
- const q=order();q.schemes[0].products[0].quoteOnly=true;
- let version=1;const posts:string[]=[];
- t.mock.method(globalThis,'fetch',async(_url:string,init:RequestInit)=>{
-  const {localizationId}=JSON.parse(init.body as string);
-  const language=localizationId?'vi':'zh';posts.push(language);
-  return new Response(JSON.stringify({id:`${language}-${version}`,pages:[],pageCount:1,...(localizationId?{usesGlossary:true}:{})}));
- });
- const jobs=previewJobs(q,loc(q.revision));
- await preparePreviews(q,jobs,()=>true,()=>{});
- const old=cachedPdf(q,jobs[1].localization,'quotation');
- version=2;
- await preparePreviews(q,jobs,()=>true,()=>{});
- assert.deepEqual(posts,['zh','vi','vi']);
- assert.equal(old?.id,'vi-1');
- assert.equal(cachedPdf(q,jobs[1].localization,'quotation')?.id,'vi-2');
+test('an explicitly requested translated preview rechecks glossary references',async t=>{
+ const q=order();let count=0;
+ t.mock.method(globalThis,'fetch',async()=>new Response(JSON.stringify({id:String(++count),pages:[],pageCount:1,usesGlossary:true})));
+ const preview=()=>generatePdf(q,undefined,loc(q.revision),'quotation');
+ assert.equal((await preview()).id,'1');
+ assert.equal((await preview()).id,'2');
 });
 
 test('retry resumes a failed job and preserves the previous preview until replacement succeeds',async t=>{

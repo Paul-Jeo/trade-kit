@@ -9,15 +9,13 @@ import {useCompany} from '../shared/current-company';
 import {pickIntoOrder} from '../customers';
 import {createOrder, docTypes, fillOrderZalo, orderPath} from '../documents';
 import {docTypeNames, type DocType, type Quote, type QuoteIssue} from '../domain';
-import {phase4} from '../features';
 import {useStore} from '../shared/store-context';
 import {useOrderIssues} from './useOrderIssues';
 import {Btn, Empty, Select} from '../shared/ui';
 import {OrderDisclosure, useOrderActions, useOrderPreview} from './OrderForm';
 import {OrderHeader, OrderTemplatePicker} from './OrderHeader';
-import {OrderStageBar, StageDocHint} from './OrderStage';
 import {BuyerStep, SellerStep} from './Parties';
-import {DownloadPdfButton, PreviewStep} from './PreviewStep';
+import {PreviewStep} from './PreviewStep';
 import {ProductStep} from './ProductStep';
 import {DocumentFields, TermsStep} from './TermsStep';
 import {documentSections, findOrderControl, linkedSections, orderSection, revealOrderControl, sellerDefaultOpen, type Section} from './disclosure';
@@ -44,6 +42,7 @@ export function NewOrderRoute() {
     if (started.current || hasUnsaved || !template || !selected) return;
     started.current = true;
     let q = createOrder(template, data, company.id, selected.id);
+    q.schemes[0].products[0].quoteOnly = false;
     if (presetCustomer) q = pickIntoOrder(q, presetCustomer).order;
     setData(d => ({...d, quotes: [q, ...d.quotes]}));
     rememberOrder(q.id);
@@ -103,8 +102,22 @@ export function OrderRoute() {
     : <OrderWorkspace key={q.id} q={q} section={section} legacySeller={raw?.toLowerCase() === 'seller'}/>;
 }
 
+function AiOrderNotice() {
+  const {state, pathname, search} = useLocation();
+  const navigate = useNavigate();
+  const notice = state?.aiOrderNotice;
+  if (!notice) return null;
+  const updated = notice.action === 'updated';
+  return <div className={`ai-order-notice${updated ? ' is-updated' : ''}`} role="status">
+    <span>{updated
+      ? `已更新已有草稿单 ${notice.orderNumber}：${notice.updateSummary || '请核对订单内容'}`
+      : '已从聊天记录生成草稿订单（含五联单），下方已标出待补项'}</span>
+    <Btn quiet onClick={() => navigate({pathname, search}, {replace: true, state: {...state, aiOrderNotice: null}})}>关闭</Btn>
+  </div>;
+}
+
 function OrderWorkspace({q, section, legacySeller}: {q: Quote; section: Section; legacySeller: boolean}) {
-  const {ready, setReady, saved} = useOrderPreview(q);
+  const {setReady, saved} = useOrderPreview(q);
   const docIssues = useOrderIssues(q);
   const activeIssues = useMemo(() => stageScopedIssues(q, docIssues), [q, docIssues]);
   const navigate = useNavigate();
@@ -117,7 +130,7 @@ function OrderWorkspace({q, section, legacySeller}: {q: Quote; section: Section;
   const go = (i: number) => navigate(`${orderPath(q)}/${linkedSections[i][0]}`);
   return <div className="page order-page">
     <OrderHeader q={q}/>
-    {phase4.enabled && <OrderStageBar q={q}/>}
+    <AiOrderNotice/>
     <OrderTemplatePicker q={q}/>
     <h2 className="order-section-title"><span className="step-number">{index + 1}</span>{linkedSections[index][1]}</h2>
     <div className="order-body">
@@ -131,7 +144,7 @@ function OrderWorkspace({q, section, legacySeller}: {q: Quote; section: Section;
         </>}
         {section === 'products' && <ProductStep q={q} edit={edit} editDoc={editDoc}/>}
         {section === 'terms' && <TermsStep q={q} edit={edit} editDoc={editDoc}/>}
-        {section === 'preview' && <PreviewStep q={q} doc={doc} pick={kind => { if (kind === doc) return; setReady(null); setParams({doc: kind}, {replace: true}); }} saved={saved} ready={ready} onReady={setReady} onLocate={locate}/>}
+        {section === 'preview' && <PreviewStep q={q} doc={doc} pick={kind => { if (kind === doc) return; setReady(null); setParams({doc: kind}, {replace: true}); }} saved={saved} onReady={setReady} onLocate={locate}/>}
       </RequiredFields.Provider>
     </div>
     <div className="order-footer">
@@ -144,17 +157,15 @@ function OrderWorkspace({q, section, legacySeller}: {q: Quote; section: Section;
 // A single document: its own fields on the left, its live preview on the right.
 function DocumentPage({q, doc}: {q: Quote; doc: DocType}) {
   const {edit, editDoc, locate} = useOrderActions(q);
-  const {ready, setReady, saved, current} = useOrderPreview(q);
+  const {setReady, saved} = useOrderPreview(q);
   const requirements = useMemo(() => orderRequirements(q, doc), [q, doc]);
   return <div className="quote-workbench order-document">
     <div className="workbench-heading">
-      <OrderHeader q={q}><DownloadPdfButton q={q} doc={doc} current={current}/></OrderHeader>
+      <OrderHeader q={q}/>
     </div>
     <SplitWorkspace
       editor={<div className="order-body">
-        {phase4.enabled && <OrderStageBar q={q}/>}
         <h2 className="order-section-title">{docTypeNames[doc]}</h2>
-        {phase4.enabled && <StageDocHint q={q} doc={doc}/>}
         <OrderTemplatePicker q={q} doc={doc}/>
         <RequiredFields.Provider value={requirements}>
           <RequiredHint/>
@@ -162,7 +173,7 @@ function DocumentPage({q, doc}: {q: Quote; doc: DocType}) {
         </RequiredFields.Provider>
       </div>}
       preview={<div className="order-document-preview">
-        <PreviewStep q={q} doc={doc} pick={() => {}} saved={saved} ready={ready} onReady={setReady} onLocate={locate} single/>
+        <PreviewStep q={q} doc={doc} pick={() => {}} saved={saved} onReady={setReady} onLocate={locate} single/>
       </div>}
     />
   </div>;

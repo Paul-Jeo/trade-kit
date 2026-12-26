@@ -914,32 +914,22 @@
 .saved-label { color: var(--ok); font-weight: 500; }
 .pending-label { color: var(--warn); font-weight: 500; }
 
-.order-stage-bar {
-  background: var(--surface);
-  border: 1px solid var(--sep);
-  box-shadow: none;
-  border-radius: var(--r-md);
-  padding: 10px 16px;
-  gap: 10px 18px;
+.ai-order-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  color: var(--ink-2);
+  background: var(--surface-2);
+  border-radius: var(--r-sm);
+  overflow-wrap: anywhere;
 }
-.order-stages li {
-  border-right-color: var(--sep);
-  color: var(--muted);
-}
-.order-stage-mark {
-  background: var(--fill);
-  color: var(--muted);
-  transition: background-color var(--t-quick) linear, color var(--t-quick) linear;
-}
-.order-stages li.is-done { color: var(--ink-2); }
-.order-stages li.is-done .order-stage-mark {
-  background: var(--ok-soft);
-  color: var(--ok);
-}
-.order-stages li.is-current { color: var(--ink); }
-.order-stages li.is-current .order-stage-mark {
-  background: var(--brand);
-  color: #ffffff;
+.ai-order-notice.is-updated {
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-weight: 600;
 }
 
 /* ===== 精密双平面容器（1px 细线，无叠加投影，无套娃） ===== */
@@ -1139,13 +1129,6 @@
   background: var(--surface-2);
   font-size: 12.5px;
 }
-.stage-doc-hint {
-  background: var(--surface-2);
-  border: 1px solid var(--sep);
-  border-radius: var(--r-sm);
-  color: var(--ink-2);
-}
-
 .workbench-form {
   background: var(--bg);
   padding: 20px 24px 40px;
@@ -1231,7 +1214,6 @@
 .order-record-amount,
 .product-amount output,
 .product-card-summary strong,
-.bought-amount,
 .entry-table output,
 .workbench-group-footer strong,
 .glossary-count,
@@ -1426,7 +1408,6 @@ input[inputmode="numeric"] {
 .order-source,
 .panel-title-note,
 .company-list li small,
-.bought-off,
 .library-search,
 .asset-thumb,
 .field-drag,

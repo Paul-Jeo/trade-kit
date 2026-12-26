@@ -495,6 +495,10 @@ export class BotScheduler {
         this.publish({state: 'committing'});
         const receipt = await retry('/prefill-commit', {operationId, result, contextDigest: ctx.contextDigest, schemaVersion: ctx.schemaVersion});
         if (receipt?.runId !== lease.runId) throw new Error('预填回执无效');
+        if (receipt.appliedQuoteId) this.onWorkspaceMutated?.({
+          opId: operationId, at: receipt.committedAt || new Date().toISOString(),
+          mutatedScopes: ['workspace', 'bots'], workspaceRevision: receipt.workspaceRevision,
+        });
         this.lease = null;
         await this.engine.afterCommit(profile, lease, false, signal);
         next = 1000;

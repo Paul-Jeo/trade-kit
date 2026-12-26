@@ -41,12 +41,10 @@ export function ProductStep({q, edit, editDoc}: StepProps) {
   const [adding, setAdding] = useState(false), [removing, setRemoving] = useState<ProductColumn | null>(null);
   const [added, setAdded] = useState<Set<string>>(new Set());
   const issues = stageScopedIssues(q, useOrderIssues(q));
-  // After the deal, a new row stays on the quotation until marked as bought.
   const addRow = (p: Product, index: number) => {
     setAdded(previous => new Set(previous).add(p.id));
-    edit(x => x.schemes[0].products.splice(index, 0, phase4.enabled ? stageNewRow(x, p) : p));
+    edit(x => x.schemes[0].products.splice(index, 0, stageNewRow(x, p)));
   };
-  const stage = phase4.enabled ? orderStage(q) : undefined;
   const s = q.schemes[0];
   const bought = boughtProducts(s.products);
   const boughtScheme = {...s, products: bought};
@@ -85,11 +83,11 @@ export function ProductStep({q, edit, editDoc}: StepProps) {
       <Btn onClick={() => addRow(orderProduct(), s.products.length)}><Plus size={16}/>添加产品</Btn>
       {phase2.enabled && <LibraryPickerButton onInsert={rows => {
         setAdded(previous => new Set([...previous, ...rows.map(r => r.id)]));
-        edit(x => { x.schemes[0].products.push(...rows.map(r => (phase4.enabled ? stageNewRow(x, r) : r))); });
+        edit(x => { x.schemes[0].products.push(...rows.map(r => stageNewRow(x, r))); });
       }}/>}
     </div>
     <section className="panel order-panel order-summary">
-      <h2>报价单合计<HelpTip text={stage ? '报价单金额和数量包含全部产品；箱数、重量和体积只计算“客户买了”的产品。' : '报价单金额和数量包含全部产品；箱数、重量和体积只计算未勾选“仅报价”的产品。'}/></h2>
+      <h2>报价单合计<HelpTip text="报价单包含全部产品。箱数、重量和体积按装箱单中的产品计算。"/></h2>
       <dl className="order-facts">
         <dt>金额</dt><dd>{amount(priced)}</dd>
         <dt>数量</dt><dd>{quantity || '—'}</dd>
@@ -139,12 +137,7 @@ function ProductCard({q, p, index, issues, added, editRow, editScheme, onRemoveF
         {onRemove && <IconBtn label={`删除产品 ${n}`} onClick={e => { e.stopPropagation(); e.preventDefault(); onRemove(); }}><Trash size={15}/></IconBtn>}
       </span>
     </>}>
-      {!phase4.enabled
-        ? <label className="check-field inline"><input type="checkbox" checked={!!p.quoteOnly} onChange={e => editRow(p.id, x => (x.quoteOnly = e.target.checked))}/>仅报价</label>
-        : orderStage(q) !== 'quote' && <label className="check-field inline bought-toggle">
-            <input type="checkbox" checked={!p.quoteOnly} onChange={e => editRow(p.id, x => (x.quoteOnly = !e.target.checked))}/>
-            客户买了{p.quoteOnly && <span className="bought-off">（只在报价单上）</span>}
-          </label>}
+      {p.quoteOnly && <Btn quiet onClick={() => editRow(p.id, x => (x.quoteOnly = false))}>纳入全部单据</Btn>}
       <div className="product-card-body product-card-rows">
         <OrderProductFields scheme={q.schemes[0]} product={p} edit={editScheme} editRow={fn => editRow(p.id, fn)} onRemove={onRemoveField}
           renderFields={fields => <>

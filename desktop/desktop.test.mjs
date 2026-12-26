@@ -10,6 +10,7 @@ import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {isArrayBuffer} from 'node:util/types';
 import {runInNewContext} from 'node:vm';
+import {createWorkspaceMutationBus} from '../src/shared/mutation-events.ts';
 import {
   allowedMetaRequest, allowedPlatformRequest, allowedWhatsAppRequest, allowedZaloRequest, botDirectory, botPartitionKey, botPath,
   guardPage, guardSession, isAllowedMetaLoginPopupUrl, isMetaInPlaceUrl, isMetaMainFrameUrl, isMetaRememberableUrl,
@@ -4110,7 +4111,7 @@ function fakeBot(root, mode = 'ok', extra = {}, sandbox) {
     if (mode === 'invalidUtf8') process.stdout.write(Buffer.from([255]));
     const output = mode === 'crm' ? {tagSuggestions:[],profileHints:{needs:null,cityPort:null,cycle:null,nextAction:null,nextFollowup:null},
       stageHint:null,followupDraft:null,tierHint:null,customerNameHint:null}
-      : mode === 'prefill' ? {currency:null,incoterm:null,payment:null,leadTime:null,notes:null,items:[{name:'Widget',quote:'Widget',
+      : mode === 'prefill' ? {action:'create',targetOrderId:null,updateSummary:null,buyerName:null,buyerAddress:null,buyerContact:null,currency:null,incoterm:null,payment:null,leadTime:null,notes:null,items:[{name:'Widget',quote:'Widget',
         messageId:'mid',mediaId:null,productRef:null,skuOrModel:null,spec:null,quantity:null,unit:null,unitPrice:null}],missingInfo:[]}
       : {ok:true,summary:'自检通过',proposedStage:null,riskCount:0};
     if (mode === 'invalid') output.extra = 'SYNTHETIC_SECRET';
@@ -4497,12 +4498,13 @@ test('scheduler pause, failed renewal and disposal abort work and never submit l
 });
 
 test('order_prefill scheduler uses only prefill endpoints, retries the same commit and discards late output', async t => {
+  const committedAt = new Date().toISOString();
   for (const abort of [false, true]) {
     const runner = fakeBot(temp(t), 'prefill');
     runner.account.bind();
     runner.account.save('high');
     runner.account.saveServerDevice('20000000-0000-4000-8000-000000000000', 'b'.repeat(64));
-    const requests = [], commits = [], events = [];
+    const requests = [], commits = [], events = [], mutations = [];
     const input = {operationId: 'operation', kind: 'order_prefill', companyId: 'seller', threadId: 'thread'};
     const started = Promise.withResolvers();
     if (abort) runner.runOrderPrefill = async ({signal}) => {
@@ -4528,12 +4530,12 @@ test('order_prefill scheduler uses only prefill endpoints, retries the same comm
       if (path === 'prefill-commit') {
         commits.push(body);
         if (commits.length === 1) throw new Error('network lost');
-        return Response.json({runId: 'run'});
+        return Response.json({runId: 'run', appliedQuoteId: 'order', workspaceRevision: 9, committedAt});
       }
       return Response.json({});
     }};
     const scheduler = new BotScheduler({runner, origin, session, renewMs: 25, verify: async () => {},
-      send: (_, v) => events.push(v)});
+      onWorkspaceMutated: event => mutations.push(event), send: (_, v) => events.push(v)});
     t.after(() => scheduler.dispose());
     assert.equal((await scheduler.triggerOwnRun({...input, kind: 'unknown'})).ok, false);
     assert.equal((await scheduler.triggerOwnRun(input)).error, '当前聊天账号未授权');
@@ -4547,6 +4549,7 @@ test('order_prefill scheduler uses only prefill endpoints, retries the same comm
     await running;
     scheduler.dispose();
     assert.equal(commits.length, abort ? 0 : 2);
+    assert.equal(mutations.length, abort ? 0 : 1);
     assert.ok(!requests.some(p => p.includes('extract') || p === 'start'));
     if (abort) assert.ok(requests.includes('release'));
     else {
@@ -4554,6 +4557,14 @@ test('order_prefill scheduler uses only prefill endpoints, retries the same comm
       assert.deepEqual(commits[0], commits[1]);
       assert.equal(commits[0].result.items[0].name, 'Widget');
       assert.equal(commits[0].contextDigest, 'digest');
+      const bus = createWorkspaceMutationBus({desktopClient: null});
+      t.after(() => bus.dispose());
+      const received = [];
+      bus.subscribe(event => received.push(event));
+      assert.equal(bus.emit(mutations[0]), true);
+      assert.deepEqual(received, [{
+        opId: commits[0].operationId, at: committedAt, mutatedScopes: ['workspace', 'bots'], workspaceRevision: 9,
+      }]);
     }
     assert.doesNotMatch(JSON.stringify(events), /LEASE_SECRET|COOKIE_SECRET|Widget/);
   }

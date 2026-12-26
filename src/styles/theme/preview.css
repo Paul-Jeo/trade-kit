@@ -25,6 +25,16 @@
   backdrop-filter: saturate(180%) blur(18px);
   border-bottom: .5px solid var(--sep);
 }
+.live-preview .preview-placeholder {
+  color: var(--ink-2);
+}
+.preview-stale {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .live-pdf-status {
   color: var(--muted);
   padding-top: 8px;
@@ -99,10 +109,6 @@
   background: var(--fill-2);
   border-radius: 4px;
   animation: calmBreath 1.5s ease-in-out infinite;
-}
-.preview-preparing {
-  color: var(--warn);
-  animation: calmBreath 1.3s ease-in-out infinite;
 }
 @keyframes calmBreath {
   0%, 100% { opacity: 1; }

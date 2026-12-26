@@ -462,6 +462,10 @@ export interface BotOrderPrefillContextResponse {
   payload: {
     companyCurrency: string;
     products: BotOrderPrefillCatalogProduct[];
+    customer: {name: string; address: string; contact: string};
+    existingOrders: Array<{
+      id: string; number: string; customer: string; updated: string; currency: string; itemSummary: string;
+    }>;
     untrusted: BotContextSource[];
   };
   uncoveredScope: string[];
@@ -480,7 +484,16 @@ export interface BotOrderPrefillLocalItemInput {
   mediaId?: string | null;
 }
 
-export interface BotOrderPrefillLocalOutput {
+interface PrefillFields {
+  action?: 'create' | 'update';
+  targetOrderId?: string | null;
+  updateSummary?: string | null;
+  buyerName?: string | null;
+  buyerAddress?: string | null;
+  buyerContact?: string | null;
+}
+
+export interface BotOrderPrefillLocalOutput extends PrefillFields {
   currency?: string | null;
   incoterm?: string | null;
   payment?: string | null;
@@ -499,13 +512,15 @@ export interface BotOrderPrefillItem {
   quantity: string;
   unit: string;
   unitPrice: string;
-  quoteOnly: true;
+  quoteOnly: boolean;
   priceConflict: string | null;
   quote: string;
   evidenceRefs: BotChatEvidence[];
 }
 
-export interface BotOrderPrefillPayload {
+export interface BotOrderPrefillPayload extends PrefillFields {
+  appliedAction?: 'created' | 'updated';
+  appliedOrderNumber?: string;
   currency: string;
   currencyConflict: string | null;
   incoterm: string;
@@ -550,6 +565,11 @@ export interface BotOrderPrefillCommitRequest {
 }
 
 export interface BotOrderPrefillCommitResponse {
+  appliedQuoteId: string;
+  appliedAction: 'created' | 'updated';
+  appliedOrderNumber: string;
+  updateSummary: string | null;
+  workspaceRevision: number;
   runId: string;
   reservedQuoteId: string;
   itemCount: number;

@@ -19,13 +19,17 @@ await checkPreview(true, async (page, state, pdf) => {
     const url = `/synthetic/quotation-${code}-${revision}.pdf`;
     const image = page.getByRole('img', {name: `${label}报价单 PDF 第 1 页`});
     await page.getByRole('button', {name: `下载${label} PDF`}).waitFor();
-    await image.waitFor();
+    await image.and(page.locator(`img[src="${url}.svg"]`)).waitFor();
     assert.equal(await image.getAttribute('src'), url + '.svg');
     assert.equal(await open.getAttribute('href'), url);
     assert.equal(await page.locator('.live-paper-scroll img').count(), 1);
   }
 
+  await page.getByRole('button', {name: '生成报价单预览'}).click();
   await expectDocument('zh', 1);
+  await language.selectOption('vi');
+  await page.getByRole('button', {name: '生成报价单预览'}).click();
+  await expectDocument('vi', 1);
   pdf.offline = true;
   for (let i = 0; i < 3; i++) {
     await language.selectOption('vi');
@@ -50,10 +54,19 @@ await checkPreview(true, async (page, state, pdf) => {
     await page.getByRole('link', {name: /预览与导出/}).click();
     await page.locator('.preview-stale').waitFor();
     assert.equal(await open.count(), 0);
-    assert.ok(await page.getByRole('button', {name: '正在准备预览…'}).isDisabled());
+    await page.getByText(/订单内容已更新/).waitFor();
+    await page.waitForTimeout(2300);
+    assert.equal(pdf.calls.length, 3);
+    assert.ok(await page.getByRole('button', {name: '下载中文 PDF'}).isEnabled());
+    await page.getByRole('button', {name: '更新预览'}).click();
+    const updating = page.locator('.preview-stale').getByRole('button', {name: '正在更新…'});
+    await updating.waitFor();
+    assert.ok(await updating.isDisabled());
+    assert.equal(await open.count(), 0);
   } finally {
     pending.resolve();
   }
+  await page.locator('.preview-stale').waitFor({state: 'detached'});
   await expectDocument('zh', updated.revision);
   const latest = `quotation-zh-${updated.revision}`;
   await download('中文', latest);

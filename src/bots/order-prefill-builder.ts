@@ -1,4 +1,4 @@
-import type {BotOrderPrefillProposal} from '../bot-types.ts';
+import type {BotOrderPrefillItem, BotOrderPrefillPayload, BotOrderPrefillProposal} from '../bot-types.ts';
 import {findCompany, upgradeCompanyWorkspace} from '../companies.ts';
 import {companyTemplatesFor} from '../company-templates.ts';
 import {pickIntoOrder} from '../customers.ts';
@@ -12,6 +12,7 @@ import {
   type CompanyTemplate,
   type Data,
   type DocType,
+  type Product,
   type Quote,
   type QuoteIssue,
   type Template,
@@ -53,7 +54,8 @@ export interface PrefillPriceConflict {
 }
 
 export interface BuildOrderFromPrefillInput {
-  proposal: BotOrderPrefillProposal;
+  proposal: Pick<BotOrderPrefillProposal, 'reservedQuoteId' | 'appliedQuoteId' | 'expired' | 'state' |
+    'payload' | 'terminalReason' | 'companyId' | 'customerId' | 'customerName'>;
   workspaceData: Data;
   companyId?: string;
   templateId?: string;
@@ -214,11 +216,49 @@ function blockedResult(
   };
 }
 
-function normalizeConfirmedSet(
-  confirmedItemIds?: readonly string[] | ReadonlySet<string>,
-): ReadonlySet<string> {
-  if (!confirmedItemIds) return new Set<string>();
-  return confirmedItemIds instanceof Set ? confirmedItemIds : new Set(confirmedItemIds);
+function prefillProduct(item: BotOrderPrefillItem, previous?: Product): Product {
+  const row = previous ?? orderProduct();
+  return {
+    ...row, name: item.name.trim() || row.name, model: item.skuOrModel.trim() || row.model,
+    spec: item.spec.trim() || row.spec, quantity: item.quantity.trim() || row.quantity,
+    unit: item.unit.trim() || previous?.unit || '', price: item.unitPrice.trim() || row.price, quoteOnly: false,
+  };
+}
+
+function fillPrefillFields(order: Quote, payload: BotOrderPrefillPayload) {
+  const doc = order.doc!;
+  if (payload.buyerName) order.customer = payload.buyerName;
+  if (payload.buyerContact) order.customerContact = payload.buyerContact;
+  if (payload.buyerAddress) doc.buyerAddress = payload.buyerAddress;
+  if (payload.currency) order.currency = payload.currency.trim().toUpperCase();
+  if (payload.incoterm) doc.incoterm = payload.incoterm;
+  if (payload.payment) doc.payment = payload.payment;
+  if (payload.leadTime) doc.leadTime = payload.leadTime;
+  const note = payload.notes.trim();
+  if (note) doc.label = note.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
+}
+
+export function updateOrderFromPrefill(existing: Quote, payload: BotOrderPrefillPayload) {
+  const order = structuredClone(existing);
+  fillPrefillFields(order, payload);
+  const {products} = order.schemes[0];
+  const remaining = new Set(products);
+  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  for (const item of payload.items) {
+    const rows = [...remaining];
+    const byModel = item.skuOrModel ? rows.filter(p => same(p.model, item.skuOrModel)) : [];
+    const matches = byModel.length ? byModel : rows.filter(p => same(p.name, item.name)
+      && (!item.skuOrModel || !p.model) && (!p.spec || !item.spec || same(p.spec, item.spec)));
+    const empty = rows.length === 1 && !rows[0].name && !rows[0].model && !rows[0].spec;
+    const match = matches.length === 1 ? matches[0] : empty ? rows[0] : undefined;
+    if (match) {
+      remaining.delete(match);
+      products[products.indexOf(match)] = prefillProduct(item, match);
+    } else products.push(prefillProduct(item));
+  }
+  order.revision++;
+  order.updated = new Date().toISOString();
+  return order;
 }
 
 export function buildOrderFromPrefill({
@@ -281,7 +321,7 @@ export function buildOrderFromPrefill({
     );
   }
 
-  if (payload.items.length === 0) {
+  if (payload.items.length === 0 && !payload.action) {
     return blockedResult('no_items', '该预填提案没有可导入的商品明细，无法创建订单。', {
       currency,
     });
@@ -308,10 +348,10 @@ export function buildOrderFromPrefill({
   }
 
   const companyTemplates = companyTemplatesFor(upgraded, companyProfile.id);
-  const resolvedTemplateId = templateId !== undefined ? templateId : companyProfile.defaultTemplateId;
-  const chosenTemplate = resolvedTemplateId
-    ? companyTemplates.find(t => t.id === resolvedTemplateId)
-    : undefined;
+  const chosenTemplate = templateId !== undefined
+    ? companyTemplates.find(t => t.id === templateId)
+    : companyTemplates.find(t => t.id === companyProfile.defaultTemplateId && !t.disabled)
+      ?? (role === 'admin' ? companyTemplates.find(t => !t.disabled) : undefined);
 
   if (!chosenTemplate) {
     return blockedResult(
@@ -353,35 +393,23 @@ export function buildOrderFromPrefill({
     );
   }
 
-  // Create the order via the canonical order factory so seller snapshot, bank account,
-  // contract defaults, and confirmed Vietnamese fixed-text snapshots stay intact.
   let order = createOrder(baseTemplate, upgraded, companyProfile.id, chosenTemplate.id);
   order.id = proposal.reservedQuoteId;
-  order.currency = currency;
 
   if (customer) {
     order = pickIntoOrder(order, customer, {keepCurrency: true}).order;
-    order.currency = currency;
   } else if (proposal.customerName.trim()) {
     order.customer = proposal.customerName.trim();
   }
 
-  const confirmedSet = normalizeConfirmedSet(confirmedItemIds);
-  const products = payload.items.map(item => {
-    const confirmed = confirmedSet.has(item.id);
-    const row = orderProduct();
-    row.name = item.name.trim();
-    row.model = item.skuOrModel.trim();
-    row.spec = item.spec.trim();
-    row.quantity = item.quantity.trim();
-    row.unit = item.unit.trim();
-    row.price = item.unitPrice.trim();
-    row.quoteOnly = !confirmed;
-    return row;
-  });
-
+  fillPrefillFields(order, payload);
+  const confirmedSet = confirmedItemIds && new Set(confirmedItemIds);
+  const products = payload.items.map(item => ({
+    ...prefillProduct(item), quoteOnly: confirmedSet ? !confirmedSet.has(item.id) : false,
+  }));
   const scheme0 = order.schemes[0];
-  scheme0.products = products;
+  if (products.length) scheme0.products = products;
+  else scheme0.products[0].quoteOnly = false;
 
   const unconfirmedFields: string[] = [];
 
@@ -407,26 +435,9 @@ export function buildOrderFromPrefill({
     unconfirmedFields.push(`折扣（${rawDiscount}）非标准金额，暂留空待人工核算`);
   }
 
-  const incoterm = payload.incoterm.trim();
-  if (incoterm) {
-    order.doc!.incoterm = incoterm;
-  } else {
-    unconfirmedFields.push('贸易术语未在对话明确，当前沿用模板默认设置');
-  }
-
-  const payment = payload.payment.trim();
-  if (payment) {
-    order.doc!.payment = payment;
-  } else {
-    unconfirmedFields.push('付款方式未在对话明确，当前沿用模板默认设置');
-  }
-
-  const leadTime = payload.leadTime.trim();
-  if (leadTime) {
-    order.doc!.leadTime = leadTime;
-  } else {
-    unconfirmedFields.push('交期未在对话明确，当前沿用模板默认设置');
-  }
+  if (!payload.incoterm) unconfirmedFields.push('贸易术语未在对话明确，当前沿用模板默认设置');
+  if (!payload.payment) unconfirmedFields.push('付款方式未在对话明确，当前沿用模板默认设置');
+  if (!payload.leadTime) unconfirmedFields.push('交期未在对话明确，当前沿用模板默认设置');
 
   if (products.some(p => !p.unit)) {
     unconfirmedFields.push('部分商品未明确单位，暂留空待补充');
