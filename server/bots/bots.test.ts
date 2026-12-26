@@ -676,6 +676,48 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       await call("/bots/devices/" + D["X-Bot-Device-Id"], web, {}, 200, "DELETE");
     });
 
+    await t.test("CRM automation respects its Bot's account list, disabled modules and pause", async () => {
+      const { bots, automations } = (await call("/bots/workspace", web)).data;
+      const bot = bots[0], automationId = automations[0].id, other = randomUUID();
+      await db.query("INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,status) VALUES($1,$2,$3,'crm-other','active')",
+        [other, workspaceId, user.id]);
+      const scoped = { ...bot.coreGrants, allowAllAccounts: false, accountIds: [other] };
+      const configure = (grants: object, paused = false) =>
+        db.query("UPDATE bot_profiles SET core_grants=$2,paused=$3 WHERE id=$1", [bot.id, grants, paused]);
+      const launch = (status = 200, extra = {}) => call("/bots/runs", web,
+        { ...manual(), automationId, autoSyncUnbound: true, ...extra }, status);
+      await edit("CRM scope check");
+      try {
+        await configure(scoped);
+        const limited = (await launch()).data;
+        assert.equal(limited.intakeStats.totalThreads, 0);
+        await finish(lease(await claim(B), B), 0);
+        await launch(403, { threadId });
+        await launch(403, { scopeMode: "authorized_accounts", accountIds: [accountId] });
+        await launch(403, { scopeMode: "selected_threads", threadIds: [threadId] });
+        await configure({ ...bot.coreGrants, enabled: false });
+        await launch(403);
+        await configure({ ...bot.coreGrants, modules: { ...bot.coreGrants.modules, crm: false } });
+        await launch(403);
+        await configure(bot.coreGrants, true);
+        await launch(403);
+        await launch(403, { automationId: undefined });
+        await configure(bot.coreGrants);
+        await launch();
+        const queued = lease(await claim(B), B);
+        await configure(scoped);
+        assert.deepEqual((await call(queued.root + "/extract-context-batch", queued.h, { ...queued.step(), maxItems: 8 })).data, { status: "done" });
+        await configure(bot.coreGrants);
+        await launch();
+        const full = lease(await claim(B), B);
+        assert.equal((await full.context()).accountId, accountId);
+        await full.release();
+      } finally {
+        await configure(bot.coreGrants);
+        await changeStatus(admin.data.user, other, "disabled", user.id);
+      }
+    });
+
     await t.test("WhatsApp intake, binding epochs, home result card, owner-scoped read receipt and retry", async () => {
       const E = await proof("abcdef12345a");
       const aid = randomUUID();
@@ -840,7 +882,10 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       await call(profile, web, { autoSyncUnbound: false }, 200, "PATCH");
       await finish(await schedule(), 0);
       assert.equal(await bound(), null);
-      await call(profile, web, { autoSyncUnbound: true }, 200, "PATCH");
+      await call(profile, web, { autoSyncUnbound: true, paused: true }, 200, "PATCH");
+      await finish(await schedule(), 0);
+      assert.equal(await bound(), null);
+      await call(profile, web, { paused: false }, 200, "PATCH");
       const blocker = await db.connect();
       await blocker.query("BEGIN");
       const held = (await blocker.query(`SELECT pg_backend_pid() AS pid FROM chat_threads
@@ -1508,6 +1553,21 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         assert.equal(item.meta.overdueMinutes,-10);
         assert.equal(Date.parse(item.meta.scheduledSendAt),Date.parse(item.meta.dueAt));
         assert.deepEqual(await getDue(),[]);
+        await db.query("UPDATE chat_reply_reminders SET due_at=now() WHERE id=$1",[item.sourceId]);
+        assert.equal((await getDue()).length,1);
+        const policyPath = "/bots/me/policy";
+        const current = (await call("/bots/me",page)).data.policy;
+        const removed = await patch(policyPath,{expectedVersion:current.version,approvedAccounts:[]},200,page);
+        assert.deepEqual(await getDue(),[]);
+        const restore = {expectedVersion:removed.version,approvedAccounts:[{accountId:aid,aclEpoch:1}]};
+        await patch(policyPath,restore,403,page);
+        await patch(policyPath,{...restore,desktopConfirmed:true},403,page);
+        await patch(policyPath,restore,403,first);
+        assert.deepEqual(await getDue(),[]);
+        await patch(profile+"/grants",{expectedScopeVersion:4,coreGrants:ws.bots[0].coreGrants},403,page);
+        assert.deepEqual(await getDue(),[]);
+        await patch(policyPath,{...restore,desktopConfirmed:true});
+        assert.equal((await getDue()).length,1);
         const editPath = "/bots/takeover/drafts/"+item.sourceId;
         const edit = {sourceKind:"reply_reminder",expectedVersion:1,draftText:"USD 10"};
         await patch(editPath,edit,200,page);

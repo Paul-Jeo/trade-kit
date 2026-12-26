@@ -144,6 +144,9 @@ export async function savePolicy(c: PoolClient, a: Actor, patch: Partial<BotPoli
     if (!account) missing();
     if (account.aclEpoch !== item.aclEpoch) conflict();
   }
+  const expands = requested?.some(item => !p.approvedAccounts.some(previous =>
+    previous.accountId === item.accountId && previous.aclEpoch === item.aclEpoch));
+  if (expands && (!a.device || !patch.desktopConfirmed)) forbidden();
   const enabled = patch.enabled ?? p.enabled, localTime = patch.localTime ?? p.localTime;
   const devices = p.allowedDevices.filter(d => d.deviceId !== patch.revokeDeviceId);
   if (patch.revokeDeviceId && devices.length === p.allowedDevices.length) missing();

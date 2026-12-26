@@ -13,7 +13,7 @@ import type {
 import { isBotProviderId, normalizeBotEffortLevel, normalizeBotPermissionMode } from "../../src/bot-desktop-bridge.ts";
 import { ApiError } from "../api-error.ts";
 import { armTask, cancelTasks, owned, ownerKey, policy, prove, savePolicy } from "./scheduler.ts";
-import { normalizeBotContextScopeKey, normalizeBotCoreGrants, validateBotCoreGrants, NEW_BOT_CORE_GRANTS, DEFAULT_BOT_NOTIFICATIONS, DEFAULT_BOT_PERMISSION_MODE, DEFAULT_BOT_SKILL_IDS } from "../../src/bot-types.ts";
+import { normalizeBotContextScopeKey, normalizeBotCoreGrants, validateBotCoreGrants, botCoreGrantsExpand, NEW_BOT_CORE_GRANTS, DEFAULT_BOT_NOTIFICATIONS, DEFAULT_BOT_PERMISSION_MODE, DEFAULT_BOT_SKILL_IDS } from "../../src/bot-types.ts";
 import { hash, store, workspaceId } from "../store.ts";
 import { bad, conflict, forbidden, fields, missing, number, operation, operationUuid, uuid, type Actor } from "./validation.ts";
 
@@ -118,8 +118,10 @@ export async function saveGrants(c: PoolClient, a: Actor, id: string, input: unk
   const p = await policy(c, a);
   const bot = await ownedBot(c, a, id);
   if (number(input.expectedScopeVersion) !== bot.scopeVersion) conflict();
-  if (a.device) prove(p, a);
   if (accounts.length !== grants.accountIds.length) forbidden();
+  if (a.device || (botCoreGrantsExpand(bot.coreGrants, grants) && (await c.query(
+    `SELECT 1 FROM wa_accounts WHERE workspace_id=$1 AND member_id=$2 AND takeover_bot_id=$3 AND takeover_mode<>'off' LIMIT 1`,
+    [...ownerKey(a), id])).rowCount)) prove(p, a);
   const result = await c.query(`UPDATE bot_profiles SET core_grants=$4,scope_version=scope_version+1,
     profile_version=profile_version+1,updated_at=now() WHERE ${owned} AND id=$3 RETURNING *`, [...ownerKey(a), id, grants]);
   await cancelTasks(c, a, id);
@@ -837,13 +839,21 @@ export async function markAutomationRead(c: PoolClient, a: Actor, chatIdRaw: str
   return { ok: true };
 }
 
-export async function crmAutomation(c: PoolClient, a: Actor, id?: string) {
-  await ensureSeeded(c, a);
-  const result = await c.query<{ id: string }>(`SELECT b.id FROM bot_automations b
+export async function findCrmAutomation(c: PoolClient, a: Actor, id?: string) {
+  const result = await c.query<{ id: string; paused: boolean; core_grants: unknown; auto_sync: boolean }>(`
+    SELECT b.id,p.paused,p.core_grants,p.settings_json->'autoSyncUnbound' IS DISTINCT FROM 'false'::jsonb AS auto_sync
+    FROM bot_automations b JOIN bot_profiles p ON p.id=b.bot_id AND p.workspace_id=b.workspace_id AND p.owner_member_id=b.owner_member_id
     WHERE b.workspace_id=$1 AND b.owner_member_id=$2 AND b.kind='crm_daily' AND ($3::uuid IS NULL OR b.id=$3)
-    ORDER BY b.enabled DESC,(b.schedule_kind='daily') DESC,b.created_at,b.id LIMIT 1`, [workspaceId, a.owner, id]);
-  if (id && !result.rowCount) missing();
+    ORDER BY b.enabled DESC,(b.schedule_kind='daily') DESC,b.created_at,b.id LIMIT 1`, [...ownerKey(a), id]);
   return result.rows[0];
+}
+
+export async function crmAutomation(c: PoolClient, a: Actor, id?: string) {
+  const automation = await findCrmAutomation(c, a, id);
+  if (automation) return automation;
+  if (id) missing();
+  await ensureSeeded(c, a);
+  return findCrmAutomation(c, a);
 }
 
 // Runs and their cards change within the same transaction. A run id is also its stable message id.

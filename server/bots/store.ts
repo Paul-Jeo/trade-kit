@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { BOT_LOCAL_EXTRACTOR_VERSION, BOT_MAX_BATCH_CANDIDATES, BOT_MAX_CONTEXT_ENVELOPE_UTF8_BYTES, BOT_SCHEMA_VERSION,
-  formatBotOriginLabel, type BotCrmIntakeStats, type BotExtractContextResponse, type BotMeResponse, type BotReviewItem,
+  formatBotOriginLabel, normalizeBotCoreGrants, type BotCrmIntakeStats, type BotExtractContextResponse, type BotMeResponse, type BotReviewItem,
   type BotReviewResponse, type BotReviewThreadGroup, type BotRunSummary } from "../../src/bot-types.ts";
 import { update as updateCustomer } from "../../src/customers.ts";
 import { CRM_TAG_CARDINALITY, type CrmFilingRequest, type CrmFilingResponse, type CrmTagDimension } from "../../src/crm-domain.ts";
 import { catalogState, readEntities, saveOpportunity, saveProfile } from "../crm/sidecar.ts";
 import type { Customer, Data } from "../../src/domain.ts";
-import { crmAutomation, syncAutomationCards } from "./workspace-bots.ts";
+import { accountScope } from "./core.ts";
+import { crmAutomation, findCrmAutomation, syncAutomationCards } from "./workspace-bots.ts";
 import { ApiError } from "../api-error.ts";
 import { ConcurrencyGate } from "../http/budget.ts";
 import { hash, workspaceId } from "../store.ts";
@@ -123,6 +124,13 @@ export async function syncUnboundDirectThreadsToCrm(
   return { ...statsFromFiling(filing), filing };
 }
 
+async function crmAccountIds(c: PoolClient, a: Actor, automation: Awaited<ReturnType<typeof findCrmAutomation>> | undefined) {
+  if (!automation) return;
+  const grants = normalizeBotCoreGrants(automation.core_grants);
+  if (automation.paused || !grants.enabled || !grants.modules.crm) return [];
+  if (!grants.allowAllAccounts) return accountScope(c, a, grants);
+}
+
 async function scan(
   c: PoolClient,
   a: Actor,
@@ -149,8 +157,9 @@ async function scan(
   const threadIds = filingScope?.threadIds;
   const count = await c.query(`SELECT count(*)::int n ${intakeScope}
     AND ($3::uuid IS NULL OR t.id=$3)
-    AND ($4::uuid[] IS NULL OR t.id=ANY($4::uuid[]))`,
-    [...ownerKey(a), threadId ?? null, threadIds ?? null]);
+    AND ($4::uuid[] IS NULL OR t.id=ANY($4::uuid[]))
+    AND ($5::uuid[] IS NULL OR w.id=ANY($5::uuid[]))`,
+    [...ownerKey(a), threadId ?? null, threadIds ?? null, filingScope?.accountIds ?? null]);
   return { totalThreads: count.rows[0].n, createdCustomers: 0, matchedCustomers: 0 };
 }
 
@@ -165,22 +174,23 @@ async function linkScheduledRuns(c: PoolClient, a: Actor) {
 export async function onClaim(c: PoolClient, a: Actor, scheduledId: string | undefined, autoSync: boolean) {
   if (scheduledId) {
     const key = [...ownerKey(a), scheduledId];
-    const row = (await c.query(`SELECT coalesce(automation_id,(SELECT id FROM bot_automations WHERE ${owned} AND kind='crm_daily'
-      ORDER BY enabled DESC,(schedule_kind='daily') DESC,created_at,id LIMIT 1)) automation_id FROM bot_runs
-      WHERE ${owned} AND id=$3 AND intake_stats IS NULL`, key)).rows[0];
+    const row = (await c.query(`SELECT automation_id FROM bot_runs WHERE ${owned} AND id=$3 AND intake_stats IS NULL`, key)).rows[0];
     if (row) {
-      const automation = (await c.query(`SELECT p.settings_json FROM bot_automations b JOIN bot_profiles p ON p.id=b.bot_id
-        WHERE b.workspace_id=$1 AND b.owner_member_id=$2 AND b.id=$3`, [...ownerKey(a), row.automation_id])).rows[0];
-      const autoSyncUnbound = autoSync && !!automation && automation.settings_json.autoSyncUnbound !== false;
-      const scanned = await scan(c, a, autoSyncUnbound, { scopeMode: "authorized_accounts" });
+      const automation = await findCrmAutomation(c, a, row.automation_id);
+      const accountIds = row.automation_id && !automation ? [] : await crmAccountIds(c, a, automation);
+      const autoSyncUnbound = autoSync && !!automation?.auto_sync;
+      const scanned = accountIds?.length === 0
+        ? { totalThreads: 0, matchedCustomers: 0, createdCustomers: 0 }
+        : await scan(c, a, autoSyncUnbound, { scopeMode: "authorized_accounts", accountIds });
       const stats: BotCrmIntakeStats = {
         totalThreads: scanned.totalThreads,
         matchedCustomers: scanned.matchedCustomers,
         createdCustomers: scanned.createdCustomers,
       };
       await leased(c, a, scheduledId);
-      if (!(await c.query(`UPDATE bot_runs SET intake_stats=$4 WHERE ${owned} AND id=$3 AND intake_stats IS NULL`,
-        [...key, { ...stats, autoSyncUnbound }])).rowCount) conflict();
+      if (!(await c.query(`UPDATE bot_runs SET intake_stats=$4,automation_id=coalesce(automation_id,$5),target_account_ids=$6
+        WHERE ${owned} AND id=$3 AND intake_stats IS NULL`,
+        [...key, { ...stats, autoSyncUnbound }, automation?.id, accountIds && JSON.stringify(accountIds)])).rowCount) conflict();
     }
   }
   await policy(c, a);
@@ -209,7 +219,15 @@ export async function createRun(c: PoolClient, a: Actor, operationId: string, th
       : undefined;
   const effectiveThreadId = parsedScope?.threadId ?? threadId;
   const effectiveThreadIds = parsedScope?.threadIds;
-  const effectiveAccountIds = parsedScope?.accountIds;
+  const automation = !companyId ? await crmAutomation(c, a, automationId) : undefined;
+  const allowed = await crmAccountIds(c, a, automation);
+  if (allowed && parsedScope) {
+    if (!allowed.length || parsedScope.accountIds?.some(id => !allowed.includes(id))) forbidden();
+    if (parsedScope.scopeMode !== "authorized_accounts" && (await c.query(`SELECT 1 FROM chat_threads
+      WHERE workspace_id=$1 AND id=ANY($2::uuid[])
+      AND NOT (wa_account_id=ANY($3::uuid[])) LIMIT 1`, [workspaceId, effectiveThreadIds ?? [effectiveThreadId], allowed])).rowCount) forbidden();
+  }
+  const effectiveAccountIds = parsedScope?.accountIds ?? (parsedScope?.scopeMode === "authorized_accounts" ? allowed : undefined);
   const prechecked = effectiveThreadId && !autoSyncUnbound && !hasExplicitScope ? await localSnapshot(c, a.owner, effectiveThreadId) : undefined;
   if (companyId && prechecked) await prefillCurrency(c, companyId, prechecked.customerId);
   const p = await policy(c, a, !autoSyncUnbound && !hasExplicitScope);
@@ -232,7 +250,7 @@ export async function createRun(c: PoolClient, a: Actor, operationId: string, th
   const old = (await c.query(`SELECT id,request_hash,intake_stats-'autoSyncUnbound' AS intake_stats FROM bot_runs WHERE ${owned} AND slot_key=$3`, [...ownerKey(a), slot])).rows[0];
   if (old && old.request_hash !== requestHash) conflict();
   const scanned = !old && !companyId
-    ? await scan(c, a, autoSyncUnbound, parsedScope, hasExplicitScope)
+    ? await scan(c, a, autoSyncUnbound, { ...parsedScope, accountIds: effectiveAccountIds }, hasExplicitScope)
     : undefined;
   const stats: BotCrmIntakeStats | undefined = scanned
     ? { totalThreads: scanned.totalThreads, matchedCustomers: scanned.matchedCustomers, createdCustomers: scanned.createdCustomers }
@@ -244,7 +262,6 @@ export async function createRun(c: PoolClient, a: Actor, operationId: string, th
   if (effectiveThreadId && autoSyncUnbound && !hasExplicitScope) await localSnapshot(c, a.owner, effectiveThreadId);
   if ((autoSyncUnbound || hasExplicitScope) && (await policy(c, a)).version !== p.version) conflict();
   await expirePrefills(c, a);
-  const automation = !companyId && !old ? await crmAutomation(c, a, automationId) : undefined;
   const intake = autoSyncUnbound ? { intakeStats: stats } : {};
   const scopeMeta = hasExplicitScope && resolvedScopeMeta ? resolvedScopeMeta : {};
   if (old) return { run: await getRun(c, a, old.id), deduplicated: true, ...intake };
@@ -341,12 +358,17 @@ async function clearDirty(c: PoolClient, s: LocalSnapshot) {
   await c.query(`UPDATE chat_threads SET dirty_since=NULL,retry_at=NULL WHERE workspace_id=$1
     AND id=$2 AND wa_account_id=$3 AND source_rev=$4`, [workspaceId, s.threadId, s.accountId, s.sourceRev]);
 }
-async function candidates(c: PoolClient, a: Actor, id: string) {
+async function candidates(c: PoolClient, a: Actor, id: string, automationId: string | null) {
+  const automation = await findCrmAutomation(c, a, automationId ?? undefined);
+  if (automationId && !automation) return [];
+  const allowed = await crmAccountIds(c, a, automation);
+  if (allowed?.length === 0) return [];
   const result = await c.query<{id:string}>(`SELECT t.id FROM bot_runs r
     JOIN wa_accounts w ON w.workspace_id=r.workspace_id AND w.member_id=r.owner_member_id AND w.status='active'
     JOIN chat_threads t ON t.workspace_id=r.workspace_id AND t.wa_account_id=w.id
     WHERE r.workspace_id=$1 AND r.owner_member_id=$2 AND r.id=$3 AND NOT t.is_group AND t.customer_id IS NOT NULL
     AND t.peer_jid NOT LIKE '%@broadcast'
+    AND ($5::uuid[] IS NULL OR w.id=ANY($5::uuid[]))
     AND (r.target_account_ids IS NULL OR w.id=ANY(ARRAY(SELECT jsonb_array_elements_text(r.target_account_ids)::uuid)))
     AND EXISTS (
       SELECT 1 FROM workspace_state ws,
@@ -364,13 +386,13 @@ async function candidates(c: PoolClient, a: Actor, id: string) {
       AND NOT EXISTS (SELECT 1 FROM crm_extraction_jobs j WHERE j.workspace_id=$1 AND j.owner_member_id=$2
         AND j.thread_id=t.id AND j.status='failed' AND j.reason='unknown_execution' AND j.source_rev=t.source_rev
         AND r.trigger='scheduled')))
-    ORDER BY t.dirty_since,t.id LIMIT $4`, [...ownerKey(a), id, BOT_MAX_BATCH_CANDIDATES + 1]);
+    ORDER BY t.dirty_since,t.id LIMIT $4`, [...ownerKey(a), id, BOT_MAX_BATCH_CANDIDATES + 1, allowed ?? null]);
   return result.rows;
 }
 
 async function reserveStep(c: PoolClient, a: Actor, id: string, operationId: string, expectedStep: number) {
   const key = [...ownerKey(a), id];
-  const before = (await c.query(`SELECT kind,step_seq,last_step_receipt,target_thread_id,completed_count,skipped_count,terminal_reason FROM bot_runs WHERE ${owned} AND id=$3`, key)).rows[0];
+  const before = (await c.query(`SELECT kind,automation_id,step_seq,last_step_receipt,target_thread_id,completed_count,skipped_count,terminal_reason FROM bot_runs WHERE ${owned} AND id=$3`, key)).rows[0];
   if (!before || before.kind !== "crm_daily") missing();
   const requestHash = hash({ id, expectedStep, generation: a.generation });
   if (before.step_seq !== expectedStep) {
@@ -387,7 +409,7 @@ async function reserveStep(c: PoolClient, a: Actor, id: string, operationId: str
     if (state.job.status !== "prepared" || state.run.last_step_receipt?.requestHash !== requestHash) conflict();
     return { response: await restore(c, state) };
   }
-  const available = await candidates(c, a, id);
+  const available = await candidates(c, a, id, before.automation_id);
   const thread = available[0]?.id;
   const handled = before.completed_count + before.skipped_count;
   const source = thread && before.terminal_reason !== "quota_exhausted" && handled < BOT_MAX_BATCH_CANDIDATES &&
@@ -487,7 +509,7 @@ const BATCH_MAX_BYTES = 64000;
 
 async function reserveBatch(c: PoolClient, a: Actor, id: string, operationId: string, expectedStep: number, maxItems: number) {
   const key = [...ownerKey(a), id];
-  const before = (await c.query(`SELECT kind,step_seq,last_step_receipt,target_thread_id,completed_count,skipped_count,terminal_reason FROM bot_runs WHERE ${owned} AND id=$3`, key)).rows[0];
+  const before = (await c.query(`SELECT kind,automation_id,step_seq,last_step_receipt,target_thread_id,completed_count,skipped_count,terminal_reason FROM bot_runs WHERE ${owned} AND id=$3`, key)).rows[0];
   if (!before || before.kind !== "crm_daily") missing();
   const requestHash = hash({ id, expectedStep, generation: a.generation, batch: true, maxItems });
   if (before.step_seq !== expectedStep) {
@@ -499,7 +521,7 @@ async function reserveBatch(c: PoolClient, a: Actor, id: string, operationId: st
     }
     conflict();
   }
-  const available = await candidates(c, a, id);
+  const available = await candidates(c, a, id, before.automation_id);
   const { run, p } = await leased(c, a, id);
   if (run.step_seq !== expectedStep || run.last_step_receipt?.operationId === operationId) conflict();
   if ((await c.query(`SELECT 1 FROM crm_extraction_jobs WHERE workspace_id=$1 AND actor_id=$2::uuid::text
