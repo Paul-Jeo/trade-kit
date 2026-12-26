@@ -38,7 +38,6 @@ import {
   BOT_DEFAULT_LOCAL_TIME,
   isValidBotLocalTime,
   type BotAccountTakeoverConfig,
-  type BotAttachmentMode,
   type BotAvatarKey,
   type BotDocHistoryEntry,
   type BotDocKind,
@@ -89,13 +88,8 @@ import {ProviderBrandIcon} from '../shared/ProviderModelPicker';
 import {Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {
-  buildCrmApproveAccountsPatch,
-  buildCrmPolicySavePatch,
-  classifyCrmOwnAccounts,
-  hasCrmPendingApprovalDrift,
+  buildCrmSchedulePolicyPatch,
   resolveBotAccessPresentation,
-  snapshotPendingCrmApprovals,
-  type CrmPendingApprovalItem,
 } from './bot-access-policy';
 import {
   LOOK_AROUND_EVERY_OPTIONS,
@@ -300,26 +294,11 @@ export function BotSettingsView({
 
   const [crmEnabled, setCrmEnabled] = useState(Boolean(me?.policy.enabled));
   const [crmLocalTime, setCrmLocalTime] = useState(me?.policy.localTime || BOT_DEFAULT_LOCAL_TIME);
-  const [attachmentMode, setAttachmentMode] = useState<BotAttachmentMode>(me?.policy.attachmentMode ?? 'off');
-  const [crmConsentModal, setCrmConsentModal] = useState<null | 'policy' | 'approve_accounts'>(null);
-  const [approvalSnapshot, setApprovalSnapshot] = useState<CrmPendingApprovalItem[]>([]);
-  const [approvalModalNotice, setApprovalModalNotice] = useState('');
   const [savingGrants, setSavingGrants] = useState(false);
 
   const accessPresentation = useMemo(
     () => resolveBotAccessPresentation(bot),
     [bot.coreGrants, bot.permissionMode],
-  );
-  const crmAccountStatus = useMemo(
-    () => classifyCrmOwnAccounts(me?.ownAccounts ?? [], me?.policy.approvedAccounts ?? []),
-    [me?.ownAccounts, me?.policy.approvedAccounts],
-  );
-  const activeOwnAccounts = crmAccountStatus.activeAccounts;
-  const approvedActiveAccountCount = crmAccountStatus.approvedAccounts.length;
-  const pendingApprovalAccounts = crmAccountStatus.pendingAccounts;
-  const stalePendingCount = useMemo(
-    () => pendingApprovalAccounts.filter(item => item.stale).length,
-    [pendingApprovalAccounts],
   );
 
   const session = useSession();
@@ -428,7 +407,6 @@ export function BotSettingsView({
     if (!me) return;
     setCrmEnabled(me.policy.enabled);
     setCrmLocalTime(me.policy.localTime || BOT_DEFAULT_LOCAL_TIME);
-    setAttachmentMode(me.policy.attachmentMode);
   }, [me?.policy.version]);
 
   useEffect(() => {
@@ -924,7 +902,7 @@ export function BotSettingsView({
     }
   };
 
-  const executeCrmPolicySave = async (desktopConfirmed: boolean) => {
+  const handleSaveCrmPolicy = async () => {
     if (!me) return;
     if (!isValidBotLocalTime(crmLocalTime)) {
       setError('请填写有效的时间（例如 12:00）。');
@@ -934,121 +912,15 @@ export function BotSettingsView({
     setError('');
     setSavedTip('');
     try {
-      const {patch, needsDeviceForTime} = buildCrmPolicySavePatch(
-        me.policy,
-        {enabled: crmEnabled, localTime: crmLocalTime, attachmentMode},
-        {desktopConfirmed, isStandalone},
-      );
-      if (desktopConfirmed || (needsDeviceForTime && desktopReady)) {
-        const res = await botDesktopClient.savePolicyWithDevice(patch as unknown as Record<string, unknown>);
-        if (!res.ok) {
-          setError(res.error || '未能保存整理设置，请重试。');
-          return;
-        }
-        dispatchBotsInvalidate('bot-crm-policy');
-        await onReloadMe();
-      } else {
-        const saved = await patchBotPolicy(patch);
-        onPolicySaved(saved);
-      }
-      setCrmConsentModal(null);
+      const patch = buildCrmSchedulePolicyPatch(me.policy, {
+        enabled: crmEnabled,
+        localTime: crmLocalTime,
+      });
+      const saved = await patchBotPolicy(patch);
+      onPolicySaved(saved);
       flashTip('整理设置已保存');
     } catch (err) {
       setError(readableError(err instanceof Error ? err.message : '', '保存整理设置失败，请重试。'));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleRequestCrmPolicySave = () => {
-    if (!me) return;
-    if (!isValidBotLocalTime(crmLocalTime)) {
-      setError('请填写有效的时间（例如 12:00）。');
-      return;
-    }
-    setError('');
-    const {needsConsent, needsDeviceForTime} = buildCrmPolicySavePatch(
-      me.policy,
-      {enabled: crmEnabled, localTime: crmLocalTime, attachmentMode},
-      {isStandalone},
-    );
-    if (needsConsent) {
-      if (!desktopReady) {
-        setError('开启每日定时整理或解析聊天附件需在电脑桌面端完成设备确认。');
-        return;
-      }
-      setCrmConsentModal('policy');
-      return;
-    }
-    if (needsDeviceForTime && !desktopReady) {
-      setError('修改每日整理时间需在电脑桌面端完成确认。');
-      return;
-    }
-    void executeCrmPolicySave(false);
-  };
-
-  const openApproveAccountsModal = () => {
-    setError('');
-    setApprovalModalNotice('');
-    if (!desktopReady) {
-      setError('授权聊天账号需在电脑桌面端完成设备确认。');
-      return;
-    }
-    const snapshot = snapshotPendingCrmApprovals(pendingApprovalAccounts);
-    if (snapshot.length === 0) return;
-    setApprovalSnapshot(snapshot);
-    setCrmConsentModal('approve_accounts');
-  };
-
-  const closeCrmConsentModal = () => {
-    setCrmConsentModal(null);
-    setApprovalModalNotice('');
-  };
-
-  const executeApproveCrmAccounts = async () => {
-    if (!me || approvalSnapshot.length === 0) return;
-    if (!desktopReady) {
-      setError('授权聊天账号需在电脑桌面端完成设备确认。');
-      return;
-    }
-    if (hasCrmPendingApprovalDrift(approvalSnapshot, me.ownAccounts, me.policy.approvedAccounts)) {
-      const refreshed = snapshotPendingCrmApprovals(
-        classifyCrmOwnAccounts(me.ownAccounts, me.policy.approvedAccounts).pendingAccounts,
-      );
-      if (refreshed.length === 0) {
-        closeCrmConsentModal();
-        flashTip('当前聊天账号已全部授权');
-        return;
-      }
-      setApprovalSnapshot(refreshed);
-      setApprovalModalNotice('待授权聊天账号或权限版本已变化，已刷新确认名单，请核对后重新确认。');
-      return;
-    }
-    const built = buildCrmApproveAccountsPatch(me.policy, me.ownAccounts, approvalSnapshot);
-    if (!built.ok) {
-      const refreshed = snapshotPendingCrmApprovals(
-        classifyCrmOwnAccounts(me.ownAccounts, me.policy.approvedAccounts).pendingAccounts,
-      );
-      setApprovalSnapshot(refreshed);
-      setApprovalModalNotice(built.message);
-      return;
-    }
-    setSaving(true);
-    setError('');
-    setApprovalModalNotice('');
-    setSavedTip('');
-    try {
-      const res = await botDesktopClient.savePolicyWithDevice(built.patch as unknown as Record<string, unknown>);
-      if (!res.ok) {
-        setError(res.error || '未能完成聊天账号授权，请重试。');
-        return;
-      }
-      dispatchBotsInvalidate('bot-crm-policy');
-      await onReloadMe();
-      closeCrmConsentModal();
-      flashTip('已授权聊天账号');
-    } catch (err) {
-      setError(readableError(err instanceof Error ? err.message : '', '授权聊天账号失败，请重试。'));
     } finally {
       setSaving(false);
     }
@@ -2426,6 +2298,7 @@ export function BotSettingsView({
                 <label className="bot-switch">
                   <input
                     type="checkbox"
+                    aria-label="CRM 客户整理"
                     checked={bot.capabilities.crmSync}
                     onChange={e => void runUpdate({capabilities: {...bot.capabilities, crmSync: e.target.checked}})}
                   />
@@ -2440,6 +2313,7 @@ export function BotSettingsView({
                     <label className="bot-switch">
                       <input
                         type="checkbox"
+                        aria-label="未建档单聊自动建客户"
                         checked={bot.autoSyncUnbound !== false}
                         onChange={e => void runUpdate({autoSyncUnbound: e.target.checked})}
                       />
@@ -2454,6 +2328,7 @@ export function BotSettingsView({
                         <label className="bot-switch">
                           <input
                             type="checkbox"
+                            aria-label="每日定时整理"
                             checked={crmEnabled}
                             onChange={e => {
                               setError('');
@@ -2472,52 +2347,11 @@ export function BotSettingsView({
                         <input
                           type="time"
                           className="bots-time-input"
+                          aria-label="整理时间"
                           value={crmLocalTime}
                           onChange={e => setCrmLocalTime(e.target.value)}
                         />
                       </div>
-
-                      <div className="bot-inset-row">
-                        <strong className="bot-row-title">解析聊天附件</strong>
-                        <label className="bot-switch">
-                          <input
-                            type="checkbox"
-                            checked={attachmentMode === 'authorized'}
-                            onChange={e => {
-                              setError('');
-                              setAttachmentMode(e.target.checked ? 'authorized' : 'off');
-                            }}
-                          />
-                          <span className="bot-switch-track" aria-hidden="true"/>
-                        </label>
-                      </div>
-
-                      {activeOwnAccounts.length > 0 && (
-                        <div className="bot-inset-row">
-                          <div className="bot-row-copy">
-                            <strong className="bot-row-title">CRM 整理账号</strong>
-                            <span className="bot-row-desc">
-                              {stalePendingCount > 0
-                                ? `已授权 ${approvedActiveAccountCount}/${activeOwnAccounts.length} 个聊天账号（${stalePendingCount} 个需重新授权）`
-                                : approvedActiveAccountCount > 0
-                                  ? `已授权 ${approvedActiveAccountCount}/${activeOwnAccounts.length} 个聊天账号`
-                                  : `已授权 0/${activeOwnAccounts.length} 个聊天账号，需在桌面端确认`}
-                            </span>
-                          </div>
-                          {pendingApprovalAccounts.length > 0 ? (
-                            <button
-                              type="button"
-                              className="btn"
-                              disabled={saving}
-                              onClick={openApproveAccountsModal}
-                            >
-                              授权聊天账号
-                            </button>
-                          ) : (
-                            <span className="st-status-pill is-ok">已全部授权</span>
-                          )}
-                        </div>
-                      )}
                     </>
                   )}
                 </>
@@ -2528,6 +2362,7 @@ export function BotSettingsView({
                 <label className="bot-switch">
                   <input
                     type="checkbox"
+                    aria-label="报价单预填"
                     checked={bot.capabilities.orderPrefill}
                     onChange={e => void runUpdate({capabilities: {...bot.capabilities, orderPrefill: e.target.checked}})}
                   />
@@ -2556,62 +2391,11 @@ export function BotSettingsView({
                   type="button"
                   className="btn primary"
                   disabled={saving}
-                  onClick={handleRequestCrmPolicySave}
+                  onClick={() => void handleSaveCrmPolicy()}
                 >
                   {saving ? '保存中…' : '保存整理设置'}
                 </button>
               </div>
-            )}
-
-            {crmConsentModal === 'policy' && (
-              <Modal title="确认开启整理权限" onClose={() => setCrmConsentModal(null)}>
-                <p className="bots-modal-copy">
-                  开启每日定时整理或聊天附件解析将在本机桌面端按计划处理已授权账号的客户对话，结果进入「需要你」供你核对。
-                </p>
-                <div className="modal-actions">
-                  <button type="button" className="btn" onClick={() => setCrmConsentModal(null)}>取消</button>
-                  <button
-                    type="button"
-                    className="btn primary"
-                    disabled={saving}
-                    onClick={() => void executeCrmPolicySave(true)}
-                  >
-                    {saving ? '保存中…' : '确认并保存'}
-                  </button>
-                </div>
-              </Modal>
-            )}
-
-            {crmConsentModal === 'approve_accounts' && (
-              <Modal title="确认授权聊天账号" onClose={closeCrmConsentModal}>
-                <p className="bots-modal-copy">
-                  将授权 CRM 整理读取以下在线聊天账号的近期客户单聊，整理建议仅写入「需要你」等待你确认：
-                </p>
-                {approvalModalNotice && (
-                  <p className="bot-inline-alert is-danger" role="alert">
-                    <WarningCircle size={14} aria-hidden="true"/>
-                    <span>{approvalModalNotice}</span>
-                  </p>
-                )}
-                <ul className="bots-consent-list">
-                  {approvalSnapshot.map(item => (
-                    <li key={`${item.accountId}:${item.aclEpoch}`}>
-                      {item.label}（{describeBotPlatform(item.platform)}）{item.stale ? ' · 需重新授权' : ''}
-                    </li>
-                  ))}
-                </ul>
-                <div className="modal-actions">
-                  <button type="button" className="btn" onClick={closeCrmConsentModal}>取消</button>
-                  <button
-                    type="button"
-                    className="btn primary"
-                    disabled={saving || approvalSnapshot.length === 0}
-                    onClick={() => void executeApproveCrmAccounts()}
-                  >
-                    {saving ? '授权中…' : '确认并授权'}
-                  </button>
-                </div>
-              </Modal>
             )}
           </div>
         );

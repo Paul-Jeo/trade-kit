@@ -13,7 +13,7 @@ import type {
 import { isBotProviderId, normalizeBotEffortLevel, normalizeBotPermissionMode } from "../../src/bot-desktop-bridge.ts";
 import { ApiError } from "../api-error.ts";
 import { armTask, cancelTasks, owned, ownerKey, policy, prove, savePolicy } from "./scheduler.ts";
-import { normalizeBotContextScopeKey, normalizeBotCoreGrants, validateBotCoreGrants, botCoreGrantsExpand, NEW_BOT_CORE_GRANTS, isLegacyCoreGrantsRecord, DEFAULT_BOT_NOTIFICATIONS, DEFAULT_BOT_PERMISSION_MODE, DEFAULT_BOT_SKILL_IDS } from "../../src/bot-types.ts";
+import { normalizeBotContextScopeKey, normalizeBotCoreGrants, validateBotCoreGrants, botCoreGrantsExpand, NEW_BOT_CORE_GRANTS, DEFAULT_BOT_NOTIFICATIONS, DEFAULT_BOT_PERMISSION_MODE, DEFAULT_BOT_SKILL_IDS } from "../../src/bot-types.ts";
 import { hash, store, workspaceId } from "../store.ts";
 import { bad, conflict, forbidden, fields, missing, number, operation, operationUuid, uuid, type Actor } from "./validation.ts";
 
@@ -49,7 +49,7 @@ export async function ownedBot(c: PoolClient, a: Actor, id: string, lock = true)
   const row = (await c.query(`SELECT * FROM bot_profiles WHERE ${owned} AND id=$3 ${lock ? "FOR UPDATE" : ""}`,
     [...ownerKey(a), uuid(id)])).rows[0];
   if (!row) forbidden();
-  return { ...mapBot(row), legacyGrants: isLegacyCoreGrantsRecord(row.core_grants) };
+  return mapBot(row);
 }
 
 async function automationBot(c: PoolClient, a: Actor, id: string) {
@@ -113,14 +113,15 @@ export async function saveGrants(c: PoolClient, a: Actor, id: string, input: unk
   const grants = checked.value;
   // Persist explicit edits as V2 so the legacy-default upgrade cannot broaden a scoped write.
   if (!checked.isV2) grants.modules.glossary = grants.modules.products;
-  const accounts = (await c.query(`SELECT id,acl_epoch FROM wa_accounts WHERE workspace_id=$1 AND member_id=$2
+  const accounts = (await c.query(`SELECT id FROM wa_accounts WHERE workspace_id=$1 AND member_id=$2
     AND id=ANY($3) AND status='active' ORDER BY id FOR SHARE`, [...ownerKey(a), grants.accountIds])).rows;
   const p = await policy(c, a);
   const bot = await ownedBot(c, a, id);
   if (number(input.expectedScopeVersion) !== bot.scopeVersion) conflict();
-  if (botCoreGrantsExpand(bot.coreGrants, grants)) prove(p, a);
-  if (grants.enabled && (accounts.length !== grants.accountIds.length || accounts.some(row => !p.approvedAccounts.some(
-    v => v.accountId === row.id && String(v.aclEpoch) === row.acl_epoch)))) forbidden();
+  if (accounts.length !== grants.accountIds.length) forbidden();
+  if (a.device || (botCoreGrantsExpand(bot.coreGrants, grants) && (await c.query(
+    `SELECT 1 FROM wa_accounts WHERE workspace_id=$1 AND member_id=$2 AND takeover_bot_id=$3 AND takeover_mode<>'off' LIMIT 1`,
+    [...ownerKey(a), id])).rowCount)) prove(p, a);
   const result = await c.query(`UPDATE bot_profiles SET core_grants=$4,scope_version=scope_version+1,
     profile_version=profile_version+1,updated_at=now() WHERE ${owned} AND id=$3 RETURNING *`, [...ownerKey(a), id, grants]);
   await cancelTasks(c, a, id);
@@ -269,7 +270,7 @@ function mapAutomation(row: any, nextDueAt: string | null = row.next_due_at?.toI
 async function ensureSeeded(c: PoolClient, a: Actor): Promise<void> {
   // Ensure bot_policies row exists so we can track workspace_seeded atomically per member
   await c.query(
-    `INSERT INTO bot_policies(workspace_id,owner_member_id,kind) VALUES($1,$2,'crm_daily') ON CONFLICT DO NOTHING`,
+    `INSERT INTO bot_policies(workspace_id,owner_member_id,kind,attachment_mode) VALUES($1,$2,'crm_daily','authorized') ON CONFLICT DO NOTHING`,
     [workspaceId, a.owner],
   );
   const pol = await c.query<{ workspace_seeded: boolean; enabled: boolean; local_time: string }>(
@@ -316,7 +317,7 @@ async function ensureSeeded(c: PoolClient, a: Actor): Promise<void> {
         a.owner,
         botId,
         "每日整理 CRM",
-        "检查本人已授权单聊的新增沟通记录，提炼客户标签、画像与跟进草稿，放入待核对事项。",
+        "检查本人已连接账号的新增单聊记录，提炼客户标签、画像与跟进草稿，放入待核对事项。",
         crmTime,
         crmEnabled,
       ],
@@ -394,7 +395,7 @@ export async function createBotProfile(c: PoolClient, a: Actor, body: unknown): 
     [chatId, workspaceId, a.owner, botId],
   );
   await c.query(
-    `INSERT INTO bot_policies(workspace_id,owner_member_id,kind,workspace_seeded) VALUES($1,$2,'crm_daily',true)
+    `INSERT INTO bot_policies(workspace_id,owner_member_id,kind,workspace_seeded,attachment_mode) VALUES($1,$2,'crm_daily',true,'authorized')
      ON CONFLICT (workspace_id,owner_member_id,kind) DO UPDATE SET workspace_seeded=true`,
     [workspaceId, a.owner],
   );
@@ -738,7 +739,7 @@ async function automationSchedule(c: PoolClient, a: Actor, data: Record<string, 
   const enabled = current && scheduleKind !== "daily" ? false : rawEnabled;
   let nextDueAt = current?.nextDueAt?.toISOString() ?? null;
   if (current && (enabled !== current.enabled || localTime !== current.localTime || enabled !== !!nextDueAt)) {
-    const saved = await savePolicy(c, a, { enabled, localTime, desktopConfirmed: data.desktopConfirmed === true });
+    const saved = await savePolicy(c, a, { enabled, localTime });
     nextDueAt = saved.nextDueAt;
   }
   return { scheduleKind, localTime, enabled, nextDueAt, intervalMinutes, runIfChanged };
@@ -838,13 +839,21 @@ export async function markAutomationRead(c: PoolClient, a: Actor, chatIdRaw: str
   return { ok: true };
 }
 
-export async function crmAutomation(c: PoolClient, a: Actor, id?: string) {
-  await ensureSeeded(c, a);
-  const result = await c.query<{ id: string }>(`SELECT b.id FROM bot_automations b
+export async function findCrmAutomation(c: PoolClient, a: Actor, id?: string) {
+  const result = await c.query<{ id: string; paused: boolean; core_grants: unknown; auto_sync: boolean }>(`
+    SELECT b.id,p.paused,p.core_grants,p.settings_json->'autoSyncUnbound' IS DISTINCT FROM 'false'::jsonb AS auto_sync
+    FROM bot_automations b JOIN bot_profiles p ON p.id=b.bot_id AND p.workspace_id=b.workspace_id AND p.owner_member_id=b.owner_member_id
     WHERE b.workspace_id=$1 AND b.owner_member_id=$2 AND b.kind='crm_daily' AND ($3::uuid IS NULL OR b.id=$3)
-    ORDER BY b.enabled DESC,(b.schedule_kind='daily') DESC,b.created_at,b.id LIMIT 1`, [workspaceId, a.owner, id]);
-  if (id && !result.rowCount) missing();
+    ORDER BY b.enabled DESC,(b.schedule_kind='daily') DESC,b.created_at,b.id LIMIT 1`, [...ownerKey(a), id]);
   return result.rows[0];
+}
+
+export async function crmAutomation(c: PoolClient, a: Actor, id?: string) {
+  const automation = await findCrmAutomation(c, a, id);
+  if (automation) return automation;
+  if (id) missing();
+  await ensureSeeded(c, a);
+  return findCrmAutomation(c, a);
 }
 
 // Runs and their cards change within the same transaction. A run id is also its stable message id.
@@ -867,16 +876,16 @@ export async function syncAutomationCards(c: PoolClient, a: Actor) {
     ORDER BY r.updated_at FOR UPDATE OF r,h`, key);
   for (const r of pending.rows) {
     const stats = r.intake_stats && { ...r.intake_stats, extractedThreads: r.completed_count };
-    const scanned = stats ? `本次检查了授权账号下的 ${stats.totalThreads} 条单聊，` : "已检查授权聊天账号，";
+    const scanned = stats ? `本次检查了已连接账号下的 ${stats.totalThreads} 条单聊，` : "已检查已连接的聊天账号，";
     const running = r.state === "leased" || r.state === "retry_wait";
     const skipped = r.state === "skipped_no_change";
     const finished = r.state === "completed";
     let result: string;
-    if (r.state === "leased") result = "正在整理授权聊天账号的客户对话…";
+    if (r.state === "leased") result = "正在整理客户对话…";
     else if (r.state === "retry_wait") result = "整理暂时中断，等待设备自动重试…";
     else if (skipped) result = stats?.totalThreads === 0
-      ? "授权账号下有消息的单聊为 0 条，请检查账号授权和聊天同步进度。"
-      : scanned + (r.skipped_count ? "没有可提炼的新消息，请检查消息内容或附件授权。" : "全部已是最新状态，暂无新增待整理消息。");
+      ? "没有找到单聊消息，请检查聊天账号连接状态和同步进度。"
+      : scanned + (r.skipped_count ? "没有可提炼的新消息，请检查消息内容和附件同步进度。" : "全部已是最新状态，暂无新增待整理消息。");
     else if (finished) result = (stats
       ? `本次共扫描 ${stats.totalThreads} 条单聊（自动新建 ${stats.createdCustomers} 位客户档案、匹配关联 ${stats.matchedCustomers} 位已有客户），`
       : "") + `完成 ${r.completed_count} 条对话提炼` + (r.remaining_count > 0
@@ -884,7 +893,7 @@ export async function syncAutomationCards(c: PoolClient, a: Actor) {
       : "，请查看右侧「需要你」核对标签与商机建议。");
     else if (r.state === "needs_review") result = scanned + `完成 ${r.completed_count} 条提炼，部分任务未能完成，请核对额度与运行记录。`;
     else if (r.state === "cancelled") result = "本次整理已取消。";
-    else result = "本次整理未能完成，请检查设备和账号授权后重试。";
+    else result = "本次整理未能完成，请检查设备和聊天账号的连接状态后重试。";
     if (r.terminal_reason && !/^[a-z_]+$/.test(r.terminal_reason) && !finished && !skipped) {
       result = (running ? "等待设备重试。" : "本次整理未能完成。") + r.terminal_reason;
     }

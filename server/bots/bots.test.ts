@@ -2,7 +2,8 @@ import { VELA_CORE_MAX_TURN_CALLS } from "../../src/bot-tools.ts";
 import { existsSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -220,11 +221,6 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
     const silent = { tagSuggestions: [], profileHints: {}, stageHint: null, followupDraft: null };
     const tag = { tagId: "role:importer", quote: "importer", reason: "客户自述", messageId };
     const valid = { ...silent, tagSuggestions: [tag] };
-    async function allow() {
-      const me = await getMe();
-      const approvedAccounts = [{ accountId, aclEpoch: me.ownAccounts[0].aclEpoch }];
-      await call("/bots/me/policy", A, { expectedVersion: me.policy.version, approvedAccounts, desktopConfirmed: true }, 200, "PATCH");
-    }
     const manual = (target?: string, operationId = randomUUID()) => ({ operationId, kind: "crm_daily", threadId: target });
     const claim = async (headers = A, status = 200): Promise<BotClaimResponse> => (await call("/bots/claim", headers, {}, status)).data;
     function lease(claim: BotClaimResponse, headers = A) {
@@ -248,7 +244,7 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
           { operationId: op.operationId, schemaVersion: ctx.schemaVersion, contextDigest: ctx.contextDigest, result }, status)).data;
         return { ctx, commit };
       }
-      return { step, h, root, context, job, release };
+      return { step, h, root, context, job, release, runId: claim.runId };
     }
     async function run(target?: string) {
       const input = manual(target);
@@ -269,19 +265,34 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       await call("/bots/me", web, undefined, 403);
       process.env.QUOTE_OPEN_ACCESS = "0";
       await call("/bots/runs", privileged, manual(threadId), 404);
+      await call("/crm/filing", privileged, { scopeMode: "single_thread", threadId }, 403);
+      const empty = await call("/bots/runs", privileged, manual(), 403);
+      assert.equal(empty.data.error, "当前没有可用的已连接聊天账号，请先在「聊天」页连接账号");
       await call("/bots/claim", web, {}, 403);
       const invalidDevice = await call("/bots/claim", { ...A, "X-Bot-Device-Token": "wrong" }, {}, 403);
       assert.equal(invalidDevice.data.code,"DEVICE_REQUIRED");
       await call("/bots/devices", { cookie: web.cookie }, {}, 403);
+      await db.query("UPDATE bot_policies SET attachment_mode='off',approved_accounts='[]' WHERE owner_member_id=$1", [user.id]);
+      const daily = (await call("/bots/runs", web, { ...manual(), autoSyncUnbound: true })).data;
+      assert.equal(daily.intakeStats.totalThreads, 1);
+      await call("/bots/runs/" + daily.run.id + "/cancel", web, {});
       const mine = await getMe();
+      assert.equal(mine.policy.attachmentMode, "authorized");
+      assert.equal(mine.ownAccounts[0].approved, true);
+      assert.deepEqual(mine.policy.approvedAccounts, [{ accountId, aclEpoch: 1 }]);
       assert.ok(!JSON.stringify(mine).includes(A["X-Bot-Device-Token"]));
       assert.ok(!JSON.stringify(mine).includes("tokenHash"));
       const expectedVersion = mine.policy.version;
-      const update = { expectedVersion, approvedAccounts: [{ accountId, aclEpoch: 1 }], desktopConfirmed: true };
-      await call("/bots/me/policy", web, update, 403, "PATCH");
-      await call("/bots/me/policy", privileged, { ...update, expectedVersion: 1 }, 404, "PATCH");
-      await call("/bots/me/policy", A, { ...update, desktopConfirmed: false }, 403, "PATCH");
-      await allow();
+      const update = { expectedVersion, enabled: true, dailyCap: 160, localTime: "15:45" };
+      await call("/bots/me/policy", privileged, { expectedVersion: 1, approvedAccounts: [{ accountId, aclEpoch: 1 }] }, 404, "PATCH");
+      const forged = await call("/bots/me/policy", { ...A, "X-Bot-Device-Token": "wrong" }, update, 403, "PATCH");
+      assert.equal(forged.data.code, "DEVICE_REQUIRED");
+      const saved = (await call("/bots/me/policy", web, update, 200, "PATCH")).data;
+      assert.equal(saved.enabled, true);
+      assert.equal(saved.dailyCap, update.dailyCap);
+      assert.equal(saved.localTime, update.localTime);
+      assert.deepEqual((await db.query("SELECT approved_accounts FROM bot_policies WHERE owner_member_id=$1", [user.id])).rows[0].approved_accounts, []);
+      await call("/bots/me/policy", web, { expectedVersion: saved.version, enabled: false }, 200, "PATCH");
       await call("/bots/me/policy", A, update, 409, "PATCH");
       await call("/bots/runs", A, { ...manual(), owner: user.id }, 400);
       await call("/bots/claim", A, { input: "长".repeat(800) }, 413);
@@ -325,7 +336,7 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       assert.equal(receipt.actionableCount, 1);
       for (const replay of await Promise.all(Array.from({ length: 10 }, () => commit(valid)))) assert.deepEqual(replay, receipt);
       await commit(silent, 409);
-      assert.equal((await db.query("SELECT completed_count FROM bot_runs")).rows[0].completed_count, 1);
+      assert.equal((await db.query("SELECT completed_count FROM bot_runs WHERE id=$1", [r.runId])).rows[0].completed_count, 1);
       const review = (await call("/bots/review?limit=1", web)).data;
       assert.equal(review.pendingCount, 2);
       assert.equal(review.groups[0].pendingCount, 2);
@@ -371,20 +382,22 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       const moved = await run(threadId), transfer = await moved.job();
       await changeStatus(admin.data.user, accountId, "active", admin.data.user.id);
       await changeStatus(admin.data.user, accountId, "active", user.id);
-      assert.equal((await getMe()).ownAccounts[0].approvalStale, true);
+      assert.equal((await getMe()).ownAccounts[0].approvalStale, false);
       await transfer.commit(silent, 409);
       await moved.release();
-      await allow();
       const late = await run(threadId), attachment = await late.job();
       const media = randomUUID(), rev = (await dirty()).source_rev;
+      const { writeMediaStream } = await import("../chat/media-store.ts");
+      const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+      const file = await writeMediaStream(Readable.from([png]), { expectedSha256: createHash("sha256").update(png).digest("hex") });
       await db.query(`INSERT INTO chat_media(id,workspace_id,wa_account_id,message_id,filename,size_bytes,status)
-        VALUES($1,$2,$3,$4,'file.pdf',4,'pending')`, [media, workspaceId, accountId, messageId]);
+        VALUES($1,$2,$3,$4,'file.png',$5,'pending')`, [media, workspaceId, accountId, messageId, file.sizeBytes]);
       const blocker = await db.connect();
       let upload: Promise<unknown> | undefined;
       try {
         await blocker.query("BEGIN");
         await blocker.query("SELECT id FROM chat_threads WHERE id=$1 FOR UPDATE", [threadId]);
-        upload = saveMedia(user, media, hash("test"), { mime: "application/pdf", sizeBytes: 4 });
+        upload = saveMedia(user, media, file.sha256, file);
         const waiting = async () => (await db.query(`SELECT 1 FROM pg_stat_activity
           WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%FOR UPDATE OF t%'`)).rowCount;
         const timeout = Date.now() + 1500;
@@ -430,7 +443,6 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       const p = (await getMe()).policy;
       await call("/bots/me/policy", web, { expectedVersion: p.version, approvedAccounts: [] }, 200, "PATCH");
       await call(manualRun.root + "/jobs/" + context.jobId + "/start", manualRun.h, {}, 409);
-      await allow();
     });
     await t.test("two devices, lease expiry, generation fencing and reservation takeover", async () => {
       await edit("importer takeover");
@@ -520,9 +532,7 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
     });
     await t.test("first enable is future-only, scheduled claims share one daily cap and revoke stops renewal", async () => {
       const p = (await getMe()).policy;
-      await call("/bots/me/policy", web, { expectedVersion: p.version, enabled: true }, 403, "PATCH");
-      const { data } = await call("/bots/me/policy", A, { expectedVersion: p.version, enabled: true,
-        desktopConfirmed: true, dailyCap: 1 }, 200, "PATCH");
+      const { data } = await call("/bots/me/policy", web, { expectedVersion: p.version, enabled: true, dailyCap: 1 }, 200, "PATCH");
       assert.ok(Date.parse(data.nextDueAt) > Date.now());
       await claim(A, 204);
       await edit("scheduled-1", "peer1");
@@ -545,50 +555,46 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       assert.equal((await call(active.root, web)).data.state, "cancelled");
       await claim(A, 403);
     });
-    await t.test("transferred approved accounts do not block Web narrowing or desktop expansion (BLOCKER-1)", async () => {
+    await t.test("policy compatibility fields reflect active accounts and reject transferred or foreign IDs", async () => {
       const C = await proof("abcdef123458");
       const acc1 = randomUUID(), acc2 = randomUUID(), foreign = randomUUID();
       await db.query(`INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,status) VALUES
         ($1,$4,$5,'wa-ghost-1','active'),($2,$4,$5,'wa-ghost-2','active'),($3,$4,$6,'wa-foreign','active')`,
         [acc1, acc2, foreign, workspaceId, user.id, admin.data.user.id]);
+      const { createPgFilingRepository } = await import("../crm/filing-engine.ts");
       const me0 = await getMe();
       const acc0Epoch = me0.ownAccounts.find((a: { id: string; aclEpoch: number }) => a.id === accountId).aclEpoch;
-      // Approve accountId + acc1 on desktop.
       await call("/bots/me/policy", C, {
         expectedVersion: me0.policy.version,
         approvedAccounts: [{ accountId, aclEpoch: acc0Epoch }, { accountId: acc1, aclEpoch: 1 }],
         desktopConfirmed: true,
       }, 200, "PATCH");
-      // Admin transfers acc1 away to admin.
-      await changeStatus(admin.data.user, acc1, "active", admin.data.user.id);
+      const request = { scopeMode: "authorized_accounts", accountIds: [acc1], opId: randomUUID() };
+      await call("/crm/filing", web, request);
+      await store.transaction(async c => {
+        const repo = createPgFilingRepository(c);
+        const selected = (await repo.listAccounts()).filter(row => row.accountId === acc1);
+        await changeStatus(admin.data.user, acc1, "active", admin.data.user.id);
+        await assert.rejects(repo.lockAccounts(selected), { status: 409 });
+      });
+      await call("/crm/filing", web, request, 409);
       const meAfterTransfer = await getMe();
       assert.equal(meAfterTransfer.ownAccounts.some((a: { id: string }) => a.id === acc1), false);
-      // Brand-new foreign account still rejected with 404.
       await call("/bots/me/policy", C, {
         expectedVersion: meAfterTransfer.policy.version,
         approvedAccounts: [{ accountId, aclEpoch: acc0Epoch }, { accountId: foreign, aclEpoch: 1 }],
         desktopConfirmed: true,
       }, 404, "PATCH");
-      // Desktop adding acc2 succeeds even if stale ghost acc1 is still included, and drops ghost acc1.
-      const expanded = (await call("/bots/me/policy", C, {
-        expectedVersion: meAfterTransfer.policy.version,
-        approvedAccounts: [{ accountId, aclEpoch: acc0Epoch }, { accountId: acc1, aclEpoch: 1 }, { accountId: acc2, aclEpoch: 1 }],
-        desktopConfirmed: true,
-      }, 200, "PATCH")).data;
-      assert.deepEqual(expanded.approvedAccounts.map((a: { accountId: string }) => a.accountId).sort(), [accountId, acc2].sort());
-      // Transfer acc2 away too, then Web narrowing succeeds (both with and without ghost acc2) and drops ghost.
-      await changeStatus(admin.data.user, acc2, "active", admin.data.user.id);
-      const narrowed = (await call("/bots/me/policy", web, {
-        expectedVersion: expanded.version,
-        approvedAccounts: [{ accountId: acc2, aclEpoch: 1 }],
-      }, 200, "PATCH")).data;
-      assert.deepEqual(narrowed.approvedAccounts, []);
-      // Restore approval of accountId for subsequent tests.
       await call("/bots/me/policy", C, {
-        expectedVersion: narrowed.version,
-        approvedAccounts: [{ accountId, aclEpoch: acc0Epoch }],
-        desktopConfirmed: true,
-      }, 200, "PATCH");
+        expectedVersion: meAfterTransfer.policy.version,
+        approvedAccounts: [{ accountId: acc1, aclEpoch: 1 }],
+      }, 404, "PATCH");
+      assert.deepEqual(meAfterTransfer.policy.approvedAccounts.map((a: { accountId: string }) => a.accountId).sort(), [accountId, acc2].sort());
+      await changeStatus(admin.data.user, acc2, "active", admin.data.user.id);
+      const saved = (await call("/bots/me/policy", web, {
+        expectedVersion: meAfterTransfer.policy.version, approvedAccounts: [],
+      }, 200, "PATCH")).data;
+      assert.deepEqual(saved.approvedAccounts, [{ accountId, aclEpoch: acc0Epoch }]);
       await call("/bots/devices/" + C["X-Bot-Device-Id"], web, {}, 200, "DELETE");
     });
     await t.test("disabled customer thread and failed preparation back off without poisoning later valid threads (BLOCKER-2)", async () => {
@@ -640,12 +646,6 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       await db.query(`INSERT INTO chat_media(id,workspace_id,wa_account_id,message_id,sha256,detected_mime,filename,size_bytes,status)
         VALUES($1,$2,$3,$4,$5,'application/pdf','missing.pdf',128,'uploaded')`,
         [randomUUID(), workspaceId, accountId, failMsgId, "a".repeat(64)]);
-      const meBeforeAttach = await getMe();
-      await call("/bots/me/policy", D, {
-        expectedVersion: meBeforeAttach.policy.version,
-        attachmentMode: "authorized",
-        desktopConfirmed: true,
-      }, 200, "PATCH");
       await call("/bots/runs", D, manual());
       const c2 = await claim(D);
       const r2 = lease(c2, D);
@@ -671,8 +671,51 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       await r3.context(r3.step(2), 204);
       assert.equal((await call(r3.root, web)).data.state, "completed");
       assert.equal((await call(r3.root, web)).data.completedCount, 1);
-      await call("/bots/me/policy", web, { expectedVersion: (await getMe()).policy.version, attachmentMode: "off" }, 200, "PATCH");
+      const legacy = await call("/bots/me/policy", web, { expectedVersion: (await getMe()).policy.version, attachmentMode: "off" }, 200, "PATCH");
+      assert.equal(legacy.data.attachmentMode, "authorized");
       await call("/bots/devices/" + D["X-Bot-Device-Id"], web, {}, 200, "DELETE");
+    });
+
+    await t.test("CRM automation respects its Bot's account list, disabled modules and pause", async () => {
+      const { bots, automations } = (await call("/bots/workspace", web)).data;
+      const bot = bots[0], automationId = automations[0].id, other = randomUUID();
+      await db.query("INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,status) VALUES($1,$2,$3,'crm-other','active')",
+        [other, workspaceId, user.id]);
+      const scoped = { ...bot.coreGrants, allowAllAccounts: false, accountIds: [other] };
+      const configure = (grants: object, paused = false) =>
+        db.query("UPDATE bot_profiles SET core_grants=$2,paused=$3 WHERE id=$1", [bot.id, grants, paused]);
+      const launch = (status = 200, extra = {}) => call("/bots/runs", web,
+        { ...manual(), automationId, autoSyncUnbound: true, ...extra }, status);
+      await edit("CRM scope check");
+      try {
+        await configure(scoped);
+        const limited = (await launch()).data;
+        assert.equal(limited.intakeStats.totalThreads, 0);
+        await finish(lease(await claim(B), B), 0);
+        await launch(403, { threadId });
+        await launch(403, { scopeMode: "authorized_accounts", accountIds: [accountId] });
+        await launch(403, { scopeMode: "selected_threads", threadIds: [threadId] });
+        await configure({ ...bot.coreGrants, enabled: false });
+        await launch(403);
+        await configure({ ...bot.coreGrants, modules: { ...bot.coreGrants.modules, crm: false } });
+        await launch(403);
+        await configure(bot.coreGrants, true);
+        await launch(403);
+        await launch(403, { automationId: undefined });
+        await configure(bot.coreGrants);
+        await launch();
+        const queued = lease(await claim(B), B);
+        await configure(scoped);
+        assert.deepEqual((await call(queued.root + "/extract-context-batch", queued.h, { ...queued.step(), maxItems: 8 })).data, { status: "done" });
+        await configure(bot.coreGrants);
+        await launch();
+        const full = lease(await claim(B), B);
+        assert.equal((await full.context()).accountId, accountId);
+        await full.release();
+      } finally {
+        await configure(bot.coreGrants);
+        await changeStatus(admin.data.user, other, "disabled", user.id);
+      }
     });
 
     await t.test("WhatsApp intake, binding epochs, home result card, owner-scoped read receipt and retry", async () => {
@@ -680,8 +723,10 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       const aid = randomUUID();
       await db.query("INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,status) VALUES($1,$2,$3,'wa-intake','active')",
         [aid, workspaceId, user.id]);
-      await call("/bots/me/policy", E, { expectedVersion: (await getMe()).policy.version,
-        approvedAccounts: [{ accountId: aid, aclEpoch: 1 }], desktopConfirmed: true }, 200, "PATCH");
+      await changeStatus(admin.data.user, accountId, "disabled", user.id);
+      const inactive = (await getMe()).ownAccounts.find((row: { id: string }) => row.id === accountId);
+      assert.equal(inactive.approved, false);
+      assert.equal(inactive.approvalStale, false);
       const ws = async () => (await call("/bots/workspace", web)).data;
       const { bots, chats, automations } = await ws();
       const automationId = automations[0].id;
@@ -837,7 +882,10 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       await call(profile, web, { autoSyncUnbound: false }, 200, "PATCH");
       await finish(await schedule(), 0);
       assert.equal(await bound(), null);
-      await call(profile, web, { autoSyncUnbound: true }, 200, "PATCH");
+      await call(profile, web, { autoSyncUnbound: true, paused: true }, 200, "PATCH");
+      await finish(await schedule(), 0);
+      assert.equal(await bound(), null);
+      await call(profile, web, { paused: false }, 200, "PATCH");
       const blocker = await db.connect();
       await blocker.query("BEGIN");
       const held = (await blocker.query(`SELECT pg_backend_pid() AS pid FROM chat_threads
@@ -880,8 +928,6 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       const zaloId = randomUUID();
       await db.query("INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,status) VALUES($1,$2,$3,'zalo:acc-1','active')",
         [zaloId, workspaceId, user.id]);
-      await call("/bots/me/policy", E, { expectedVersion: (await getMe()).policy.version,
-        approvedAccounts: [{ accountId: aid, aclEpoch: 1 }, { accountId: zaloId, aclEpoch: 1 }], desktopConfirmed: true }, 200, "PATCH");
       await sync(user, { waAccountId: zaloId, messages: [{ peerJid: "zalo:peer-1", dir: "in",
         externalMsgId: "zalo-msg-1", bodyText: "hello zalo", sentAt: "2026-01-01T00:00:00Z" }] });
       await db.query("UPDATE chat_threads SET peer_phone='+84 901234567',peer_name='Zalo Buyer' WHERE wa_account_id=$1", [zaloId]);
@@ -966,8 +1012,7 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       assert.equal(isoAfter.get("iso-b"), null);
       await call("/bots/runs/" + isoRun.run.id + "/cancel", web, {});
 
-      // BLOCKER 1 (PG): attachmentMode='off' blocks image-only Zalo filing & filename leakage across authorized_accounts and single_thread;
-      // attachmentMode='authorized' allows filing cleanly.
+      await db.query("UPDATE bot_policies SET attachment_mode='off',approved_accounts='[]' WHERE owner_member_id=$1", [user.id]);
       await sync(user, { waAccountId: zaloId, messages: [{ peerJid: "zalo:img-only", dir: "in",
         externalMsgId: "m-zalo-img", bodyText: "", sentAt: "2026-01-01T00:00:00Z" }] });
       await db.query("UPDATE chat_threads SET peer_name='Zalo Photo Only',dirty_since=NULL WHERE wa_account_id=$1 AND peer_jid='zalo:img-only'", [zaloId]);
@@ -976,31 +1021,7 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       await db.query(`INSERT INTO chat_media(id,workspace_id,wa_account_id,message_id,sha256,detected_mime,filename,size_bytes,status)
         VALUES($1,$2,$3,$4,$5,'image/png','private-drawing.png',512,'uploaded')`,
         [randomUUID(), workspaceId, zaloId, zaloImgRow.mid, "c".repeat(64)]);
-      assert.equal((await getMe()).policy.attachmentMode, "off");
-      const imgSingleOff = (await call("/bots/runs", E, {
-        ...manual(zaloImgRow.tid), scopeMode: "single_thread", autoSyncUnbound: true,
-      })).data;
-      assert.equal(imgSingleOff.intakeStats.createdCustomers, 0);
-      assert.equal(imgSingleOff.filingResults[0].status, "unchanged");
-      assert.equal(imgSingleOff.filingResults[0].customerId, null);
-      assert.deepEqual(imgSingleOff.filingResults[0].evidenceExcerpts, []);
-      await call("/bots/runs/" + imgSingleOff.run.id + "/cancel", web, {});
-      const imgFullOff = (await call("/bots/runs", E, {
-        ...manual(), scopeMode: "authorized_accounts", accountIds: [zaloId], autoSyncUnbound: true,
-      })).data;
-      const imgFullItem = imgFullOff.filingResults.find((r: { threadId: string }) => r.threadId === zaloImgRow.tid);
-      assert.equal(imgFullItem.status, "unchanged");
-      assert.equal(imgFullItem.customerId, null);
-      assert.deepEqual(imgFullItem.evidenceExcerpts, []);
-      assert.equal((await db.query("SELECT customer_id FROM chat_threads WHERE id=$1", [zaloImgRow.tid])).rows[0].customer_id, null);
-      await call("/bots/runs/" + imgFullOff.run.id + "/cancel", web, {});
-
-      // Enable attachmentMode='authorized' -> single_thread now creates & binds and exposes attachment excerpt.
-      await call("/bots/me/policy", E, {
-        expectedVersion: (await getMe()).policy.version,
-        attachmentMode: "authorized",
-        desktopConfirmed: true,
-      }, 200, "PATCH");
+      assert.equal((await getMe()).policy.attachmentMode, "authorized");
       const imgSingleOn = (await call("/bots/runs", E, {
         ...manual(zaloImgRow.tid), scopeMode: "single_thread", autoSyncUnbound: true,
       })).data;
@@ -1009,12 +1030,14 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       assert.ok(imgSingleOn.filingResults[0].customerId);
       assert.equal(imgSingleOn.filingResults[0].evidenceExcerpts[0]?.quote, "private-drawing.png");
       await call("/bots/runs/" + imgSingleOn.run.id + "/cancel", web, {});
-      await call("/bots/me/policy", E, {
-        expectedVersion: (await getMe()).policy.version,
-        attachmentMode: "off",
-      }, 200, "PATCH");
+      const imgFull = (await call("/bots/runs", E, {
+        ...manual(), scopeMode: "authorized_accounts", accountIds: [zaloId], autoSyncUnbound: true,
+      })).data;
+      const img = imgFull.filingResults.find((r: { threadId: string }) => r.threadId === zaloImgRow.tid);
+      assert.equal(img.customerId, imgSingleOn.filingResults[0].customerId);
+      await call("/bots/runs/" + imgFull.run.id + "/cancel", web, {});
 
-      // BLOCKER 2 (PG): scopeMode='authorized_accounts' + accountIds=[aid] MUST NOT expand candidates() to approved sibling account zaloId.
+      // Explicit account scope must not include the other active account.
       await db.query("UPDATE chat_threads SET dirty_since=NULL WHERE wa_account_id IN ($1,$2)", [aid, zaloId]);
       const isoAThreadId = isoRows.get("iso-a")!;
       await db.query("UPDATE chat_threads SET dirty_since=now()-interval '1 minute' WHERE id=ANY($1::uuid[])",
@@ -1058,17 +1081,16 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       await call("/bots/devices/" + E["X-Bot-Device-Id"], web, {}, 200, "DELETE");
     });
 
-    await t.test("CRM daily card and policy share time, switch, pending runs and device authorization", async () => {
+    await t.test("CRM daily card and policy share time, switch and pending runs across Web and desktop", async () => {
       const device = await proof("123456abcd99");
       const card = async () => (await call("/bots/workspace", web)).data.automations[0];
       const path = "/bots/automations/" + (await card()).id;
       const change = (body: object, status = 200, headers: Headers = device) => call(path, headers, body, status, "PATCH");
       await db.query("UPDATE bot_policies SET time_zone='Asia/Ho_Chi_Minh' WHERE owner_member_id=$1", [user.id]);
       await change({ enabled: false }, 200, web);
-      await change({ enabled: true }, 403, web);
       assert.equal((await card()).enabled, false);
       assert.equal((await getMe()).policy.nextDueAt, null);
-      await change({ enabled: true, dailyTime: "09:45", desktopConfirmed: true });
+      await change({ enabled: true, dailyTime: "09:45" }, 200, web);
       const p = (await getMe()).policy;
       assert.equal(p.enabled, true);
       assert.equal(p.localTime, "09:45");
@@ -1261,7 +1283,6 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
           sentAt:new Date(Date.now()+500).toISOString(),externalMsgId:randomUUID(),bodyText:"inquiry " + "测".repeat(1800) }] });
       };
       await incoming();
-      await patch("/bots/me/policy",{ expectedVersion:1, approvedAccounts:[{accountId:aid,aclEpoch:1}],desktopConfirmed:true });
       const g = { enabled:true, modules:{ chat:true,crm:true,orders:true,kb:true,products:true },allowAllCustomers:false,
         allowProposals:true,accountIds:[aid],companyIds:["test-co"] };
       const open = async () => (await call("/bots/core/open",first,{ botId,purpose:"chat",chatId:home })).data.grantToken;
@@ -1292,7 +1313,8 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         await patch(profile,{ lookAround:{ on:false,every:"10m",weekdaysOnly:false,focus:"需求",timeZone:"UTC" },
           tidyUp:{ on:false,every:"night",at:"20:00",autoApplyLowRisk:false }, enabledSkillIds:["crm"],workspacePath:"" });
         await patch(profile,{enabledSkillIds:Array(65).fill("crm")},400);
-        await patch(profile+"/grants",{expectedScopeVersion:1,coreGrants:g},403,page);
+        const forged = await patch(profile+"/grants",{expectedScopeVersion:1,coreGrants:g},403,{...first,"X-Bot-Device-Token":"wrong"});
+        assert.equal(forged.code,"DEVICE_REQUIRED");
         await patch(profile+"/grants",{expectedScopeVersion:1,coreGrants:{...g,accountIds:[accountId]}},403);
         assert.equal((await patch(profile+"/grants",{expectedScopeVersion:1,coreGrants:g})).scopeVersion,2);
         await patch(profile+"/grants",{expectedScopeVersion:1,coreGrants:g},409);
@@ -1437,6 +1459,8 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         assert.equal((await db.query("SELECT 1 FROM bot_chat_messages WHERE id=$1",[cancelled.runId])).rowCount,0);
       });
 
+      // External takeover still requires its own explicit account approval.
+      await patch("/bots/me/policy",{ expectedVersion:1, approvedAccounts:[{accountId:aid,aclEpoch:1}],desktopConfirmed:true });
       await t.test("ten-minute drafts are never sent, overwritten or committed after handover",async () => {
         const path = "/bots/takeover/"+aid;
         const body = {expectedVersion:1,takeoverMode:"draft_only",takeoverBotId:botId};
@@ -1489,7 +1513,7 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         await patch(path,{expectedVersion:2,takeoverMode:"off"},200,page);
         await patch(profile+"/grants",{expectedScopeVersion:2,coreGrants:{...g,allowProposals:false}},200,page);
         await tool(token,"vela_chat_list_accounts",{},403);
-        await patch(profile+"/grants",{expectedScopeVersion:3,coreGrants:g},403,page);
+        await patch(profile+"/grants",{expectedScopeVersion:3,coreGrants:g},200,page);
         assert.equal((await db.query("SELECT 1 FROM chat_messages WHERE thread_id=$1 AND direction='out'",[tid])).rowCount,0);
       });
 
@@ -1529,6 +1553,21 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         assert.equal(item.meta.overdueMinutes,-10);
         assert.equal(Date.parse(item.meta.scheduledSendAt),Date.parse(item.meta.dueAt));
         assert.deepEqual(await getDue(),[]);
+        await db.query("UPDATE chat_reply_reminders SET due_at=now() WHERE id=$1",[item.sourceId]);
+        assert.equal((await getDue()).length,1);
+        const policyPath = "/bots/me/policy";
+        const current = (await call("/bots/me",page)).data.policy;
+        const removed = await patch(policyPath,{expectedVersion:current.version,approvedAccounts:[]},200,page);
+        assert.deepEqual(await getDue(),[]);
+        const restore = {expectedVersion:removed.version,approvedAccounts:[{accountId:aid,aclEpoch:1}]};
+        await patch(policyPath,restore,403,page);
+        await patch(policyPath,{...restore,desktopConfirmed:true},403,page);
+        await patch(policyPath,restore,403,first);
+        assert.deepEqual(await getDue(),[]);
+        await patch(profile+"/grants",{expectedScopeVersion:4,coreGrants:ws.bots[0].coreGrants},403,page);
+        assert.deepEqual(await getDue(),[]);
+        await patch(policyPath,{...restore,desktopConfirmed:true});
+        assert.equal((await getDue()).length,1);
         const editPath = "/bots/takeover/drafts/"+item.sourceId;
         const edit = {sourceKind:"reply_reminder",expectedVersion:1,draftText:"USD 10"};
         await patch(editPath,edit,200,page);
@@ -1687,7 +1726,7 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         assert.equal(cancelled.state, "cancelled");
         assert.equal(cancelled.terminalReason, "cancelled");
 
-        // Sync fresh messages on two bound threads under user's approved active account and batch-extract them together.
+        // Batch-extract two bound threads from the same active account.
         const meNow = await getMe();
         const activeAcc = meNow.ownAccounts.find((x: { approved: boolean; status: string }) => x.approved && x.status === "active");
         assert.ok(activeAcc);

@@ -507,7 +507,7 @@ export function McpServersSettings() {
                       </span>
                     </div>
                     <span className="bot-row-desc">
-                      可在每个 Bot 的「设置 → 连接器与中台授权」按模块开启概览、CRM、订单、产品、术语、公司、模板、知识库、聊天与设置权限，并按需选择直接编辑写入或提案审批。
+                      已默认面向所有 Bot 开放概览、CRM、订单、产品、术语、公司、模板、知识库、聊天与设置 10 个内部业务模块，可在 Bot 的「设置 → 工作区能力」或「设置 → 工具」查看访问状态。
                     </span>
                     <div className="bot-inline-meta">
                       <span className="bot-meta-chip">原生 MCP：Codex / Claude CLI / Antigravity / WorkBuddy CLI / Kimi CLI</span>

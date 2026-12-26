@@ -644,7 +644,7 @@ export function ChatCrmSection({
         } else if (err.status === 503) {
           setExtractError(err.message || '聊天要点整理暂未开启，可手工记录');
         } else if (err.status === 403) {
-          setExtractError(err.message || '当前账号暂无权限整理此会话');
+          setExtractError(err.message || '暂时无法整理此会话，请确认该聊天账号已连接并属于当前成员');
         } else {
           setExtractError(err.message || '暂时无法整理聊天要点，请稍后重试');
         }

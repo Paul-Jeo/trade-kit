@@ -2,8 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { BotAutomation, BotProfile, BotTaskKind, ChatTakeoverPolicy } from "../../src/bot-types.ts";
 import { BOT_TIME_ZONE, BOT_LEASE_SECONDS, BOT_MAX_ALLOWED_DEVICES, BOT_MAX_BATCH_HOLD_MS, type BotAllowedDevice,
-  type BotPolicy, type BotPolicyPatch, type BotRunSummary, type BotReleaseReason } from "../../src/bot-types.ts";
-import { standaloneMode } from "../auth.ts";
+  type BotOwnAccount, type BotPolicy, type BotPolicyPatch, type BotRunSummary, type BotReleaseReason } from "../../src/bot-types.ts";
 import { ApiError } from "../api-error.ts";
 import { hash, store, workspaceId } from "../store.ts";
 import { conflict, deviceRequired, forbidden, guard, matches, missing, type Actor } from "./validation.ts";
@@ -19,7 +18,7 @@ export const runFields = `id,kind,trigger,slot_key AS "slotKey",policy_version A
   target_thread_id AS "targetThreadId"`;
 export const owned = "workspace_id=$1 AND owner_member_id=$2";
 const policyFields = `kind,enabled,local_time AS "localTime",time_zone AS "timeZone",next_due_at AS "nextDueAt",version,
-  approved_accounts AS "approvedAccounts",attachment_mode AS "attachmentMode",allowed_devices AS "allowedDevices",
+  approved_accounts AS "approvedAccounts",'authorized' AS "attachmentMode",allowed_devices AS "allowedDevices",
   daily_cap AS "dailyCap",updated_at AS "updatedAt"`;
 const interval = `interval '${BOT_LEASE_SECONDS} seconds'`;
 const deadline = `cutoff_at + interval '${BOT_MAX_BATCH_HOLD_MS} milliseconds'`;
@@ -37,16 +36,19 @@ export function transaction<T>(a: Actor, work: (c: PoolClient) => Promise<T>, re
   }, { lockMs: 2500, statementMs: 8000 });
 }
 
-export async function policy(c: PoolClient, a: Actor, lock = true) {
-  if (lock) await c.query(`INSERT INTO bot_policies(workspace_id,owner_member_id,kind)
-    VALUES($1,$2,'crm_daily') ON CONFLICT DO NOTHING`, ownerKey(a));
+export async function policy(c: PoolClient, a: Actor, lock = true): Promise<Policy> {
+  if (lock) await c.query(`INSERT INTO bot_policies(workspace_id,owner_member_id,kind,attachment_mode)
+    VALUES($1,$2,'crm_daily','authorized') ON CONFLICT DO NOTHING`, ownerKey(a));
   const p = (await c.query<Policy>(`SELECT ${policyFields} FROM bot_policies WHERE ${owned} AND kind='crm_daily'
     ${lock ? "FOR UPDATE" : ""}`, ownerKey(a))).rows[0];
+  if (!p && !lock) return policy(c, a);
   if (!p) forbidden();
   return p;
 }
-export function publicPolicy(p: Policy): BotPolicy {
-  return { ...p, nextDueAt: p.nextDueAt?.toISOString() ?? null,
+// Only the external takeover policy uses the persisted account list.
+export function publicPolicy(p: Policy, accounts: Pick<BotOwnAccount, "id" | "status" | "aclEpoch">[]): BotPolicy {
+  const approvedAccounts = accounts.filter(row => row.status === "active").map(({ id, aclEpoch }) => ({ accountId: id, aclEpoch }));
+  return { ...p, approvedAccounts, nextDueAt: p.nextDueAt?.toISOString() ?? null,
     allowedDevices: p.allowedDevices.map(({ tokenHash: _, ...d }) => d) };
 }
 export function prove(p: Policy, a: Actor) {
@@ -131,39 +133,20 @@ async function cancelObsolete(c: PoolClient, a: Actor) {
 }
 export async function savePolicy(c: PoolClient, a: Actor, patch: Partial<BotPolicyPatch>) {
   const requested = patch.approvedAccounts;
-  const accounts = requested && (await c.query(`SELECT id,acl_epoch FROM wa_accounts WHERE workspace_id=$1
-    AND member_id=$2 AND id=ANY($3) AND status='active' ORDER BY id FOR SHARE`,
-    [...ownerKey(a), requested.map(v => v.accountId)])).rows;
+  const accounts = (await c.query<Pick<BotOwnAccount, "id" | "status" | "aclEpoch">>(`SELECT id,status,acl_epoch::float8 AS "aclEpoch" FROM wa_accounts
+    WHERE workspace_id=$1 AND member_id=$2 AND status='active' ORDER BY id ${requested?.length ? "FOR SHARE" : ""}`,
+    ownerKey(a))).rows;
   const p = await policy(c, a);
   if (patch.expectedVersion !== undefined && p.version !== patch.expectedVersion) conflict();
   if (a.device) prove(p, a);
-  let approved = p.approvedAccounts;
-  if (requested && accounts) {
-    const kept: typeof p.approvedAccounts = [];
-    for (const item of requested) {
-      const account = accounts.find(row => row.id === item.accountId);
-      const previous = p.approvedAccounts.find(old => old.accountId === item.accountId);
-      if (!account) {
-        if (previous) continue;
-        missing();
-      }
-      if (Number(account.acl_epoch) !== item.aclEpoch) {
-        if (previous && previous.aclEpoch === item.aclEpoch && !patch.desktopConfirmed) {
-          kept.push(item);
-          continue;
-        }
-        conflict();
-      }
-      kept.push(item);
-    }
-    approved = kept;
+  for (const item of requested ?? []) {
+    const account = accounts.find(row => row.id === item.accountId);
+    if (!account) missing();
+    if (account.aclEpoch !== item.aclEpoch) conflict();
   }
-  const enableSchedule = patch.enabled && !p.enabled && !standaloneMode();
-  const expands = enableSchedule || patch.attachmentMode === "authorized" && p.attachmentMode === "off" ||
-    Boolean(requested && approved.some(v => !p.approvedAccounts.some(old => v.accountId === old.accountId && old.aclEpoch === v.aclEpoch))) ||
-    patch.dailyCap !== undefined && patch.dailyCap > p.dailyCap;
+  const expands = requested?.some(item => !p.approvedAccounts.some(previous =>
+    previous.accountId === item.accountId && previous.aclEpoch === item.aclEpoch));
   if (expands && (!a.device || !patch.desktopConfirmed)) forbidden();
-  if (!standaloneMode() && !a.device && patch.localTime !== undefined && patch.localTime !== p.localTime) forbidden();
   const enabled = patch.enabled ?? p.enabled, localTime = patch.localTime ?? p.localTime;
   const devices = p.allowedDevices.filter(d => d.deviceId !== patch.revokeDeviceId);
   if (patch.revokeDeviceId && devices.length === p.allowedDevices.length) missing();
@@ -173,11 +156,11 @@ export async function savePolicy(c: PoolClient, a: Actor, patch: Partial<BotPoli
   const result = await c.query<Policy>(`UPDATE bot_policies SET enabled=$3,local_time=$4,next_due_at=$5,approved_accounts=$6,
     attachment_mode=$7,allowed_devices=$8,daily_cap=$9,version=version+1,updated_at=now()
     WHERE ${owned} AND kind='crm_daily' AND version=$10 RETURNING ${policyFields}`, [...ownerKey(a), enabled, localTime, due,
-    JSON.stringify(approved), patch.attachmentMode ?? p.attachmentMode,
+    JSON.stringify(requested ?? p.approvedAccounts), "authorized",
     JSON.stringify(devices), patch.dailyCap ?? p.dailyCap, p.version]);
   if (!result.rowCount) conflict();
   await cancelObsolete(c, a);
-  return publicPolicy(result.rows[0]);
+  return publicPolicy(result.rows[0], accounts);
 }
 
 async function failInactive(c: PoolClient, a: Actor) {

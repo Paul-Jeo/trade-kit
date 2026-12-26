@@ -301,7 +301,7 @@ test("V103 core tools on isolated PostgreSQL", async t => {
       await tool("vela_order_get",{orderId:order.orderId},403);
       await call("/bots/core/close",headers,{grantToken});
     });
-    await t.test("old grants, mutual exclusion, no expansion without device, stale scope",async () => {
+    await t.test("old grants, mutual exclusion, Web grant expansion, stale scope",async () => {
       const save = (coreGrants:object,status:number,page:Headers=headers,expectedScopeVersion=1) =>
         call("/bots/profiles/"+bot.id+"/grants",page,{coreGrants,expectedScopeVersion},status,"PATCH");
       await save({...bot.coreGrants,accountIds:[accounts[0]]},400);
@@ -314,7 +314,6 @@ test("V103 core tools on isolated PostgreSQL", async t => {
       await call("/bots/core/close",headers,{grantToken:upgraded.grantToken});
       await db.query(`UPDATE bot_profiles SET core_grants='{"enabled":false}' WHERE id=$1`,[bot.id]);
       await open(403);
-      await save(bot.coreGrants,403,privileged);
       const legacy = {enabled:true,modules:{orders:true,kb:true,crm:true,products:true,chat:true},
         accountIds:[],companyIds:[companyId],allowProposals:true,allowAllCustomers:true};
       await save(legacy,200);
@@ -325,8 +324,7 @@ test("V103 core tools on isolated PostgreSQL", async t => {
       for (const name of ["vela_overview_get","vela_companies_list","vela_templates_list","vela_settings_get","vela_order_create"])
         assert.ok(!old.tools.includes(name));
       await run("vela_order_create",{companyId},403,randomUUID(),old.grantToken);
-      await save(bot.coreGrants,403,privileged,2);
-      await save(bot.coreGrants,200,headers,2);
+      await save(bot.coreGrants,200,privileged,2);
       await run("vela_chat_list_accounts",{},403,randomUUID(),old.grantToken);
     });
   } finally {

@@ -9,13 +9,11 @@ import {
 import {
   BOT_TIME_ZONE,
   isValidBotLocalTime,
-  type BotAttachmentMode,
   type BotAutomation,
   type BotChatMessage,
   type BotDecisionKind,
   type BotJobStatus,
   type BotLookAroundEvery,
-  type BotPolicy,
   type BotReviewItem,
   type BotReviewProfileHints,
   type BotReviewThreadGroup,
@@ -269,51 +267,6 @@ export function formatShanghaiDateTime(iso: string | null | undefined): string {
   }
 }
 
-export interface BotPolicyDraftInput {
-  enabled: boolean;
-  localTime: string;
-  accountIds: readonly string[];
-  attachmentMode: BotAttachmentMode;
-}
-
-export function requiresConsentConfirmation(
-  current: Pick<BotPolicy, 'enabled' | 'approvedAccounts' | 'attachmentMode'>,
-  draft: Pick<BotPolicyDraftInput, 'enabled' | 'accountIds' | 'attachmentMode'>,
-): boolean {
-  if (!current.enabled && draft.enabled) return true;
-  if (current.attachmentMode !== 'authorized' && draft.attachmentMode === 'authorized') return true;
-  const currentSet = new Set(current.approvedAccounts.map(acc => acc.accountId));
-  for (const id of draft.accountIds) {
-    if (!currentSet.has(id)) return true;
-  }
-  return false;
-}
-
-export function isPolicyNarrowingOnly(
-  current: Pick<BotPolicy, 'enabled' | 'localTime' | 'approvedAccounts' | 'attachmentMode'>,
-  draft: BotPolicyDraftInput,
-): boolean {
-  if (requiresConsentConfirmation(current, draft)) return false;
-  if (draft.localTime !== current.localTime) return false;
-  return true;
-}
-
-export function listNewlyApprovedAccountIds(
-  current: Pick<BotPolicy, 'approvedAccounts'>,
-  draftAccountIds: readonly string[],
-): string[] {
-  const currentSet = new Set(current.approvedAccounts.map(acc => acc.accountId));
-  return draftAccountIds.filter(id => !currentSet.has(id));
-}
-
-export function filterVisibleApprovedAccountIds(
-  approvedAccounts: readonly {accountId: string}[],
-  ownAccounts: readonly {id: string}[],
-): string[] {
-  const ownSet = new Set(ownAccounts.map(acc => acc.id));
-  return approvedAccounts.map(acc => acc.accountId).filter(id => ownSet.has(id));
-}
-
 export function formatRelativeBotTime(iso: string | null | undefined, nowMs = Date.now()): string {
   if (!iso) return '';
   const ts = Date.parse(iso);
@@ -465,7 +418,7 @@ export const BOT_CORE_MODULE_META: readonly BotCoreModuleMeta[] = [
   {key: 'companies', label: '公司资料', desc: '多公司卖方抬头、收款银行与印章配置', adminWriteOnly: true},
   {key: 'templates', label: '单据模板', desc: '报价与单证版式模板新建、编辑、发布与停用', adminWriteOnly: true},
   {key: 'kb', label: '外贸知识库', desc: '业务事实、报价表、话术规则、导入与参考材料管理'},
-  {key: 'chat', label: '聊天记录', desc: '已授权账号单聊查询、绑定客户、标记处理与回复草稿'},
+  {key: 'chat', label: '聊天记录', desc: '已连接账号单聊查询、绑定客户、标记处理与回复草稿'},
   {key: 'settings', label: '系统设置', desc: '翻译服务配置与工作区系统设置', adminWriteOnly: true},
   {key: 'prospecting', label: '主动获客', desc: '市场研究与潜客清单（预留权限）'},
 ];
@@ -593,7 +546,7 @@ export function describeCoreGrantsDelta(
     if (!prev.allowAllCustomers && next.allowAllCustomers) {
       delta.push('客户范围扩展为「全部客户自动包含」');
     } else if (prev.allowAllCustomers && !next.allowAllCustomers) {
-      delta.push('客户范围收紧为仅已授权账号关联客户');
+      delta.push('客户范围收紧为仅指定账号关联客户');
     }
     if (!prev.allowProposals && next.allowProposals) {
       delta.push('开启「需要你」审批提案通道');

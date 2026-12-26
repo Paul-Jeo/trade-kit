@@ -116,6 +116,7 @@ import {
   listBotDecisions,
   markBotAutomationResultsRead,
   markBotInboxItem,
+  patchBotPolicy,
   rewindBotChatMessages,
   triggerBotTask,
   updateBotAutomation,
@@ -133,6 +134,7 @@ import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {useStore} from '../shared/store-context';
 import {Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
+import {buildCrmSchedulePolicyPatch} from './bot-access-policy';
 import {
   buildBotPriorMessages,
   clampIntervalMinutes,
@@ -442,11 +444,11 @@ function ContextUsageRing({usage}: {usage: BotContextUsageSummary}) {
 }
 
 export function BotsPage() {
-  const {user, standalone} = useSession();
-  return <BotsWorkspace key={user.id} userKey={user.id} standalone={Boolean(standalone)}/>;
+  const {user} = useSession();
+  return <BotsWorkspace key={user.id} userKey={user.id}/>;
 }
 
-function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalone?: boolean}) {
+function BotsWorkspace({userKey}: {userKey: string}) {
   const [searchParams, setSearchParams] = useSearchParams();
   const [generation] = useState(() => sessionGeneration);
   const [cached] = useState(() => botsWorkspaceCache?.userKey === userKey ? botsWorkspaceCache : null);
@@ -2091,35 +2093,35 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     setAutoModalOpen(true);
   };
 
-  const syncCrmPolicyWithDeviceIfNeeded = async (
+  const syncCrmPolicySchedule = async (
     nextSchedule: 'daily' | 'manual' | 'interval',
     nextEnabled: boolean,
     nextTime: string,
   ): Promise<boolean> => {
     const targetEnabled = nextSchedule === 'daily' && nextEnabled;
     const currentMe = me ?? (await fetchBotMe());
-    const enabling = targetEnabled && !currentMe.policy.enabled;
+    const enabledChanged = targetEnabled !== currentMe.policy.enabled;
     const timeChanged = nextTime !== currentMe.policy.localTime;
-    if (standalone || (!enabling && !timeChanged)) return true;
-    if (!desktopReady) {
-      setActionError('开启每日定时或修改执行时间需在电脑桌面端完成确认。');
+    if (!enabledChanged && !timeChanged) return true;
+    try {
+      // Defer BOTS_INVALIDATE_EVENT until after updateBotAutomation finishes so loadWorkspace cannot race ahead with stale automation state.
+      const saved = await patchBotPolicy(
+        buildCrmSchedulePolicyPatch(currentMe.policy, {
+          enabled: targetEnabled,
+          localTime: nextTime,
+        }),
+        undefined,
+        undefined,
+        {invalidate: false},
+      );
+      if (saved && typeof saved.version === 'number') {
+        setMe(prev => (prev ? {...prev, policy: saved} : {...currentMe, policy: saved}));
+      }
+      return true;
+    } catch (err) {
+      setActionError(readableError(err instanceof Error ? err.message : '', '未能保存定时计划，请重试。'));
       return false;
     }
-    const res = await botDesktopClient.savePolicyWithDevice({
-      kind: 'crm_daily',
-      expectedVersion: currentMe.policy.version,
-      enabled: targetEnabled,
-      localTime: nextTime,
-      ...(enabling ? {desktopConfirmed: true} : {}),
-    });
-    if (!res.ok) {
-      setActionError(res.error || '未能保存设备定时授权，请重试。');
-      return false;
-    }
-    const refreshed = await fetchBotMe();
-    setMe(refreshed);
-    dispatchBotsInvalidate('bot-crm-policy');
-    return true;
   };
 
   const handleSaveAutomation = async () => {
@@ -2133,7 +2135,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     try {
       if (editingAuto) {
         if (editingAuto.kind === 'crm_daily') {
-          const ok = await syncCrmPolicyWithDeviceIfNeeded(effectiveSchedule, autoEnabled, autoTime);
+          const ok = await syncCrmPolicySchedule(effectiveSchedule, autoEnabled, autoTime);
           if (!ok) return;
         }
         const updated = await updateBotAutomation(editingAuto.id, {
@@ -2146,6 +2148,9 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
           enabled: autoEnabled,
         });
         setAutomations(prev => prev.map(a => (a.id === updated.id ? updated : a)));
+        if (editingAuto.kind === 'crm_daily') {
+          dispatchBotsInvalidate('bots-policy');
+        }
       } else {
         const created = await createBotAutomation(activeBot.id, {
           name: autoName.trim(),
@@ -2192,7 +2197,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
       const nextEnabled = !auto.enabled;
       const nextSchedule = auto.kind === 'crm_daily' && nextEnabled ? 'daily' : auto.scheduleKind;
       if (auto.kind === 'crm_daily') {
-        const ok = await syncCrmPolicyWithDeviceIfNeeded(nextSchedule, nextEnabled, auto.localTime);
+        const ok = await syncCrmPolicySchedule(nextSchedule, nextEnabled, auto.localTime);
         if (!ok) return;
       }
       const updated = await updateBotAutomation(auto.id, {
@@ -2201,6 +2206,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
       });
       setAutomations(prev => prev.map(a => (a.id === updated.id ? updated : a)));
       if (auto.kind === 'crm_daily') {
+        dispatchBotsInvalidate('bots-policy');
         fetchBotMe().then(setMe).catch(() => {});
       }
     } catch (err) {
@@ -2283,14 +2289,8 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
     setActionError('');
 
     if (auto.kind === 'crm_daily') {
-      if (!me || me.policy.approvedAccounts.length === 0) {
-        setRightTab('settings');
-        const hasActiveAccount = Boolean(me?.ownAccounts.some(a => a.status === 'active'));
-        setActionError(
-          hasActiveAccount
-            ? '暂未授权 CRM 整理聊天账号，请在右侧「设置 → 工作区能力」完成聊天账号授权后再运行。'
-            : '暂无已连接的聊天账号，请先前往「聊天」页连接账号，再在右侧「设置 → 工作区能力」开启授权。',
-        );
+      if (!me?.ownAccounts.some(a => a.status === 'active')) {
+        setActionError('暂无已连接的聊天账号，请先在「聊天」页连接 WhatsApp、Zalo 或 Meta 账号后再运行。');
         return;
       }
       const opId = generateBotOperationId('crm-auto');
@@ -2321,7 +2321,7 @@ function BotsWorkspace({userKey, standalone = false}: {userKey: string; standalo
             automationId: auto.id,
           });
         }
-        setAutomations(prev => prev.map(a => (a.id === auto.id ? {...a, running: true, lastStatus: '正在整理授权聊天账号的客户对话…'} : a)));
+        setAutomations(prev => prev.map(a => (a.id === auto.id ? {...a, running: true, lastStatus: '正在整理聊天账号的客户对话…'} : a)));
         notify({text: `已启动「${auto.name}」，结果将同步写入主聊天与右侧事项`, kind: 'info'});
         dispatchBotsInvalidate('bots-automation-run');
         if (activeHomeChat) {

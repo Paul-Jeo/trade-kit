@@ -43,10 +43,8 @@ type Args = Record<string, unknown>;
 
 export async function accountScope(c: PoolClient, a: Actor, g: BotCoreGrants, lock = false) {
   if (!g.enabled || !g.allowAllAccounts && !g.accountIds.length) return [];
-  const { rows } = await c.query<{ id: string }>(`SELECT a.id FROM wa_accounts a LEFT JOIN bot_policies p
-    ON p.workspace_id=a.workspace_id AND p.owner_member_id=a.member_id AND p.kind='crm_daily'
-    WHERE a.workspace_id=$1 AND a.member_id=$2 AND a.status='active' AND ($4 OR (a.id=ANY($3)
-    AND p.approved_accounts @> jsonb_build_array(jsonb_build_object('accountId',a.id,'aclEpoch',a.acl_epoch))))
+  const { rows } = await c.query<{ id: string }>(`SELECT a.id FROM wa_accounts a
+    WHERE a.workspace_id=$1 AND a.member_id=$2 AND a.status='active' AND ($4 OR a.id=ANY($3))
     ORDER BY a.id ${lock ? "FOR SHARE OF a" : ""}`, [...ownerKey(a), g.accountIds, !!g.allowAllAccounts]);
   return rows.map(x => x.id);
 }
