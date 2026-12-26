@@ -10,8 +10,8 @@
 ## 精确命令
 
 - 开发：`npm run dev`（专用本地库，[安装](README.md)）。
-- 快测：`npm run check:changed`（按差异查设计、边界、类型与单测）；专检：`npm run check:boundaries`、`npm run check:design`、`npm run lint`。
-- 构建与全量：`npm run build`；`LC_ALL=en_US.UTF-8 npm run verify`（PowerShell 先设 `$env:LC_ALL='en_US.UTF-8'`；单跑 `npm test` 亦须先构建并设 `LC_ALL`）。
+- 本机开发与交审默认跑 `npm run check:changed`、改动相关的定向单测、`npm run build` 和 `npm run lint`。**严禁本机盲跑全仓 `npm test`**，全仓与跨平台回归交给云端并行 CI。
+- 专检：`npm run check:boundaries`、`npm run check:design`。全量入口保留 `LC_ALL=en_US.UTF-8 npm run verify`（PowerShell 先设 `$env:LC_ALL='en_US.UTF-8'`）。
 - 专项与桌面端：`npm run test:browser`、`npm run test:ops`、`npm run desktop:test`、`npm run desktop:build`。
 
 ## 红线
