@@ -2,7 +2,8 @@ import {createContext, useCallback, useContext, useEffect, useMemo, useRef, useS
 import type {CrmActionReceipt} from '../crm-domain';
 import {useSession} from './Accounts';
 import {BOTS_INVALIDATE_EVENT, dispatchBotsInvalidate} from './bots-client';
-import {subscribeWorkspaceMutations} from './mutation-events';
+import {botDesktopClient} from './bot-desktop-client';
+import {subscribeWorkspaceMutations, workspaceMutationBus} from './mutation-events';
 import {
   CrmRequestError, executeCrmActions, fetchCrmSnapshot, runCrmMigration,
   type CrmClientActionRequest, type CrmMigrationResult, type CrmSnapshot,
@@ -48,7 +49,7 @@ function customerSyncSignature(
 }
 
 export function CrmProvider({children, ready}: {children: ReactNode; ready: boolean}) {
-  const {user} = useSession();
+  const {user, openAccess} = useSession();
   const {data, saveState} = useStore();
   const [snapshot, setSnapshot] = useState<CrmSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
@@ -122,9 +123,9 @@ export function CrmProvider({children, ready}: {children: ReactNode; ready: bool
       return null;
     } finally {
       controllersRef.current.delete(controller);
-      if (snapshotAbortRef.current === controller) snapshotAbortRef.current = null;
-      if (mountedRef.current && generation === genRef.current) {
-        setLoading(false);
+      if (snapshotAbortRef.current === controller) {
+        snapshotAbortRef.current = null;
+        if (mountedRef.current && generation === genRef.current) setLoading(false);
       }
     }
   }, [ready]);
@@ -163,28 +164,42 @@ export function CrmProvider({children, ready}: {children: ReactNode; ready: bool
   }, []);
 
   useEffect(() => {
-    return subscribeWorkspaceMutations(
-      () => {
-        needsRevalidateRef.current = true;
-        setMutationSeq(s => s + 1);
-      },
-      {scopes: ['crm']},
-    );
-  }, []);
+    if (openAccess || !botDesktopClient.isDesktopAvailable()) return;
+    // Scheduled runs also finish when desktop notifications are muted.
+    let active = botDesktopClient.getSnapshot().scheduler.activeRunId;
+    return botDesktopClient.subscribe(() => {
+      const scheduler = botDesktopClient.getSnapshot().scheduler;
+      const previous = active;
+      active = scheduler.activeRunId;
+      if (previous && !active && scheduler.state === 'idle') {
+        workspaceMutationBus.emit({
+          opId: `scheduler:${previous}`, mutatedScopes: ['crm', 'bots'], at: new Date().toISOString(),
+        });
+      }
+    });
+  }, [openAccess, user.id]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    let timer: number;
+    const scheduleRefresh = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        needsRevalidateRef.current = true;
+        setMutationSeq(s => s + 1);
+      }, 150);
+    };
+    const unsubscribe = subscribeWorkspaceMutations(scheduleRefresh, {scopes: ['crm', 'chat', 'bots']});
     const onBotsInvalidate = (event: Event) => {
-      const detail = event instanceof CustomEvent ? (event.detail as {source?: string} | null) : null;
-      if (detail?.source === 'crm-store') return;
-      needsRevalidateRef.current = true;
-      if (consumersCountRef.current > 0 && ready) {
-        void refresh();
-      }
+      if (event instanceof CustomEvent && event.detail?.source === 'crm-store') return;
+      scheduleRefresh();
     };
     window.addEventListener(BOTS_INVALIDATE_EVENT, onBotsInvalidate);
-    return () => window.removeEventListener(BOTS_INVALIDATE_EVENT, onBotsInvalidate);
-  }, [ready, refresh]);
+    return () => {
+      unsubscribe();
+      window.clearTimeout(timer);
+      window.removeEventListener(BOTS_INVALIDATE_EVENT, onBotsInvalidate);
+    };
+  }, []);
 
   const execute = useCallback(async (request: CrmClientActionRequest, customerId?: string): Promise<CrmActionReceipt> => {
     const receipt = await trackRequest(signal => executeCrmActions(request, customerId, signal));

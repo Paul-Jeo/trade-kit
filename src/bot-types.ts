@@ -414,6 +414,17 @@ export interface BotReviewThreadGroup {
   items: BotReviewItem[];
 }
 
+export interface BotCrmUpdate {
+  jobId: string;
+  customerId: string;
+  customerName: string;
+  appliedFields: string[];
+  summary: string;
+  appliedAt: string;
+  canUndo: boolean;
+  undoneAt: string | null;
+}
+
 export interface BotReviewResponse {
   items: BotReviewItem[];
   groups: BotReviewThreadGroup[];

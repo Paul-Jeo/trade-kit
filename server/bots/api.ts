@@ -16,7 +16,7 @@ import { hash } from "../store.ts";
 import { cancelRun, claim, getRun, policy, prove, register, release, renew, savePolicy, transaction } from "./scheduler.ts";
 import { prefillContext, prefillCommit, proposals } from "./prefill.ts";
 import { silentFollowups } from "./silent.ts";
-import { commit, context, contextBatch, createRun, me, onClaim, review, start } from "./store.ts";
+import { commit, context, contextBatch, createRun, crmUpdates, me, onClaim, review, start, undoCrmUpdate } from "./store.ts";
 import {
   appendBotChatMessage,
   createBotAutomation,
@@ -52,7 +52,7 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
     if (!user) throw new ApiError(401, "请先登录");
     const a = actor(req, user);
     const managed = /^\/(plans|quick-actions|decisions\/pending)(?:\/|$)/.test(path);
-    if (managed || path.startsWith("/decisions")) {
+    if (managed || path.startsWith("/decisions") || path.startsWith("/crm-updates")) {
       if (req.headers["x-presentation-mode"] || req.headers["x-client-mode"] ||
           /\/share\//i.test(req.headers.referer ?? "") || managed && (req.headers["x-bot-view"] !== "internal" ||
           a.device || req.headers["x-bot-device-token"] !== undefined)) forbidden();
@@ -83,6 +83,8 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
       if (path === "/decisions") return reply(200, await transaction(a, c => decisions(c,a,searchParams.get("status") ?? "pending",searchParams.get("botId"))));
       if (path === "/takeover") return reply(200, await transaction(a, c => takeoverAccounts(c,a,undefined,searchParams.get("botId"))));
       if (path === "/takeover/due-sends") return reply(200, await transaction(a, c => dueSends(c,a)));
+      if (path === "/crm-updates") return reply(200, await transaction(a, c => crmUpdates(c, a,
+        searchParams.get("customerId"), number(Number(searchParams.get("limit") ?? 10), 1, 50))));
       if (path === "/inbox") return reply(200, await transaction(a, c => inbox(c,a,searchParams)));
       if (path === "/workspace") return reply(200, await transaction(a, c => getBotWorkspace(c, a)));
       if (path === "/chats/by-scope") {
@@ -125,6 +127,11 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
     if (takeover && req.method === "PATCH") return reply(200, await transaction(a, c => saveTakeover(c,a,takeover[1],body)));
     if (req.method === "POST") {
       if (corePath) return reply(200, await core(a,corePath[1],body));
+      const undo = /^\/crm-updates\/([^/]+)\/undo$/.exec(path);
+      if (undo) {
+        if (!req.headers.origin || a.device) forbidden();
+        return reply(200, await transaction(a, c => undoCrmUpdate(c, a, uuid(undo[1]))));
+      }
       if (decision) {
         if (!req.headers.origin || a.device) forbidden();
         return reply(200, await transaction(a, c => resolveDecision(c,a,decision[1],body)));

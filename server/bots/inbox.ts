@@ -51,7 +51,16 @@ const projection = `${reviewQuery}, sources AS (
     FROM bot_silent_outbox o JOIN wa_accounts a ON a.workspace_id=o.workspace_id AND a.id=o.account_id
     JOIN chat_threads t ON t.workspace_id=o.workspace_id AND t.id=o.thread_id AND t.wa_account_id=a.id
     WHERE o.workspace_id=$1 AND o.owner_member_id=$2 AND a.member_id=$2 AND a.status='active' AND ${direct}
-      AND o.status IN ('draft_ready','needs_review')
+      AND o.status IN ('draft_ready','needs_review') AND o.customer_id=t.customer_id
+      AND (o.audit_meta->>'manualDraft'='true' OR o.activity_epoch=t.activity_epoch)
+      AND o.audit_meta->>'bindingEpoch'=t.binding_epoch::text
+      AND o.audit_meta->>'aclEpoch'=a.acl_epoch::text
+      AND (o.audit_meta->>'manualDraft' IS DISTINCT FROM 'true' OR (
+        o.audit_meta->>'sourceRev'=t.source_rev::text AND NOT t.needs_reply AND t.last_message_at<=o.created_at
+        AND EXISTS (SELECT 1 FROM workspace_state ws WHERE ws.workspace_id=o.workspace_id
+          AND ws.data->'customers' @> jsonb_build_array(jsonb_build_object('id',t.customer_id,'disabled',false)))
+        AND NOT EXISTS (SELECT 1 FROM crm_profiles p WHERE p.workspace_id=o.workspace_id AND p.customer_id=o.customer_id
+          AND (p.do_not_contact OR p.archived_at IS NOT NULL))))
   UNION ALL
   SELECT 'decision',d.id::text,d.kind,d.version::text,d.bot_id,20,coalesce(left(d.payload->>'topic',100),left(d.reason,100)),
     left(d.reason,400),d.created_at,d.expires_at,jsonb_build_object('severity',d.payload->>'severity','version',d.version)
@@ -66,9 +75,10 @@ export async function inbox(c: PoolClient, a: Actor, params: URLSearchParams): P
   const limit = number(Number(params.get("limit") ?? 30),1,100);
   const cursor = params.get("cursor");
   if (cursor && !/^\d{1,8}$/.test(cursor)) bad();
+  const thread = params.get("silentThreadId");
   const rawBotId = params.get("botId");
   const botFilter = rawBotId ? uuid(rawBotId) : null;
-  await refreshReminders(c,a.owner,null);
+  if (!thread) await refreshReminders(c,a.owner,null);
   const offset = Number(cursor ?? 0);
   const { rows } = await c.query<BotInboxItem & { total: number; crm: number; prefill: number; reply: number; decision: number }>(
     projection + ` SELECT source||':'||id AS key,source AS "sourceKind",id AS "sourceId",kind AS "subKind",version AS "sourceVersion",
@@ -79,7 +89,9 @@ export async function inbox(c: PoolClient, a: Actor, params: URLSearchParams): P
       (count(*) FILTER(WHERE priority=30) OVER())::int AS prefill,(count(*) FILTER(WHERE priority IN (10,12)) OVER())::int AS reply,
       (count(*) FILTER(WHERE priority=20) OVER())::int AS decision
       FROM pending WHERE ($5::uuid IS NULL OR bot IS NULL OR bot=$5)
-      ORDER BY priority,occurred DESC,source,id LIMIT $3 OFFSET $4`, [...ownerKey(a),limit,offset,botFilter]);
+        AND ($6::text IS NULL OR (source='silent_outbox' AND meta->>'threadId'=$6
+          AND meta->>'autoSendStatus' IS NULL AND meta->>'autoSendEligible'='false'))
+      ORDER BY priority,occurred DESC,source,id LIMIT $3 OFFSET $4`, [...ownerKey(a),limit,offset,botFilter,thread]);
   const { total=0, crm=0, prefill=0, reply=0, decision=0 } = rows[0] ?? {};
   return { items: rows.map(({ total:_t, crm:_c, prefill:_p, reply:_r, decision:_d, ...item }) => item),
     totalPending:total, counts:{ crm,prefill,reply,decision }, nextCursor: offset+limit<total ? String(offset+limit) : null };

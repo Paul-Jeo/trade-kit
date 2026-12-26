@@ -443,7 +443,7 @@ print(tracemalloc.get_traced_memory()[1])
       assert.equal((await extract()).upToDate, true);
       await request(mine.path, cookie, { force: true }, 429);
     });
-    await t.test("real server and desktop jobs keep separate watermarks and share an attachment decision", async () => {
+    await t.test("server and desktop share attachment evidence but keep separate watermarks and decisions", async () => {
       process.env.QUOTE_CRM_EXTRACTION_DAILY_LIMIT = "200";
       process.env.QUOTE_BOTS_DISABLED = "0";
       const dual = await thread(user.id);
@@ -454,9 +454,14 @@ print(tracemalloc.get_traced_memory()[1])
       output = { tagSuggestions: [candidate] };
       const first: CrmExtractionResult = (await request(dual.path, cookie, {})).data;
       assert.equal(first.suggestions.length, 1);
-      const headers: Record<string, string> = { cookie, origin: base, "content-type": "application/json" };
-      async function bot(route: string, body: unknown, method = "POST") {
-        const res = await fetch(base + "/api/bots" + route, { method, headers, body: JSON.stringify(body) });
+      const parsed = async () => (await db.query(`SELECT parsed_at FROM crm_document_parse_cache
+        WHERE workspace_id=$1 AND account_id=$2 AND sha256=$3 AND status='parsed'`, [workspaceId, dual.accountId, doc.sha256])).rows;
+      const cached = await parsed();
+      assert.equal(cached.length, 1);
+      const web = { cookie, origin: base, "content-type": "application/json" };
+      const headers: Record<string, string> = { ...web };
+      async function bot(route: string, body: unknown, auth = headers) {
+        const res = await fetch(base + "/api/bots" + route, { method: "POST", headers: auth, body: JSON.stringify(body) });
         const response = await res.json();
         assert.equal(res.status, 200, route + " " + JSON.stringify(response));
         return response;
@@ -479,18 +484,43 @@ print(tracemalloc.get_traced_memory()[1])
       const evidence = { mediaId: doc.mediaId, quote: candidate.quote };
       const receipt = await bot(job + "/extract-commit", { operationId, contextDigest: ctx.contextDigest,
         schemaVersion: ctx.schemaVersion, result: { tagSuggestions: [candidate], stageHint: { ...evidence, stage: "S2" },
-          profileHints: { needs: { ...evidence, value: "sample" } },
+          profileHints: { needs: { ...evidence, value: "sample" }, nextAction: { ...evidence, value: "寄样" } },
           followupDraft: { summary: "sample", detail: "sample request", evidence: [evidence] } } });
-      assert.equal(receipt.actionableCount, 4);
+      assert.equal(receipt.actionableCount, 0);
       assert.equal(first.evidenceVersion, receipt.resultVersion);
-      assert.equal((await db.query("SELECT * FROM crm_extraction_watermarks WHERE thread_id=$1", [dual.threadId])).rowCount, 2);
-      const pending = (await read(list + "?threadId=" + dual.threadId)).suggestions;
-      assert.equal(pending.length, 2);
+      assert.deepEqual(await parsed(), cached);
+      const watermarks = await db.query("SELECT last_job_id FROM crm_extraction_watermarks WHERE thread_id=$1", [dual.threadId]);
+      assert.deepEqual(watermarks.rows.map(row => row.last_job_id).sort(), [first.jobId, ctx.jobId].sort());
+      const [local] = (await db.query(`SELECT id,status,evidence_refs,payload FROM crm_ai_suggestions
+        WHERE workspace_id=$1 AND source_job_id=$2 AND tag_id=$3`, [workspaceId, ctx.jobId, candidate.tagId])).rows;
+      assert.equal(local.status, "accepted");
+      assert.equal(local.payload.autoApplied, true);
+      assert.deepEqual(local.evidence_refs, first.suggestions[0].evidenceRefs);
+      assert.deepEqual((await read(list + "?threadId=" + dual.threadId)).suggestions, []);
       assert.equal(await statusOf(first.suggestions[0].id), "pending");
-      const local = pending.find(item => item.id !== first.suggestions[0].id)!;
-      assert.deepEqual(local.evidenceRefs, first.suggestions[0].evidenceRefs);
       await request(path + "/actions", cookie, actions(decide(first.suggestions[0], "rejected")));
-      assert.equal(await statusOf(local.id), "invalidated");
+      assert.equal(await statusOf(first.suggestions[0].id), "rejected");
+      assert.equal(await statusOf(local.id), "accepted");
+
+      const [jobRow] = (await db.query("SELECT manifest FROM crm_extraction_jobs WHERE workspace_id=$1 AND id=$2",
+        [workspaceId, ctx.jobId])).rows;
+      const undo = jobRow.manifest.aiUndo;
+      assert.deepEqual(undo.addedTagIds, [candidate.tagId]);
+      assert.equal(undo.undoneAt, null);
+      const card = async () => (await db.query(`SELECT p.needs,p.next_action,p.latest_summary,o.stage,
+        l.source,l.acceptance,e.summary,e.detail FROM crm_profiles p
+        JOIN crm_opportunities o USING(workspace_id,customer_id)
+        LEFT JOIN crm_tag_links l ON l.workspace_id=p.workspace_id AND l.entity_type='customer'
+          AND l.entity_id=p.customer_id AND l.tag_id=$3
+        LEFT JOIN crm_events e ON e.workspace_id=p.workspace_id AND e.customer_id=p.customer_id
+          AND e.id=$4 AND e.kind='chat_summary' AND e.op_id=$5
+        WHERE p.workspace_id=$1 AND p.customer_id=$2 AND o.is_primary`,
+        [workspaceId, customerId, candidate.tagId, undo.summaryEventId, ctx.jobId])).rows[0];
+      assert.deepEqual(await card(), { needs: "samples", next_action: "寄样", latest_summary: "sample", stage: "S2",
+        source: "ai", acceptance: "confirmed", summary: "sample", detail: "sample request" });
+      await bot("/crm-updates/" + ctx.jobId + "/undo", {}, web);
+      assert.deepEqual(await card(), { needs: "samples", next_action: null, latest_summary: null, stage: "S1",
+        source: null, acceptance: null, summary: null, detail: null });
     });
   } finally {
     await app.close();

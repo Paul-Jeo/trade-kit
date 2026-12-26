@@ -1,11 +1,12 @@
-import {useEffect, useMemo, useSyncExternalStore} from 'react';
+import {useEffect, useEffectEvent, useMemo, useState} from 'react';
 import {Link, useNavigate} from 'react-router-dom';
 import {
-  ArrowRight, ChatCircleDots, ClockCountdown, CrownSimple, CurrencyDollar, MoonStars, Plus, Robot,
+  ArrowRight, ChatCircleDots, ClockCountdown, CrownSimple, CurrencyDollar, MoonStars, Plus,
 } from '@phosphor-icons/react';
 import {stageNames} from '../orders/OrderStage';
 import {useSession} from '../shared/Accounts';
-import {botsSummaryStore} from '../shared/bots-client';
+import {botDesktopClient} from '../shared/bot-desktop-client';
+import {startOverviewSync} from './overview-sync';
 import {useCrmSnapshot} from '../shared/crm-store';
 import {
   CRM_BOARD_COLUMNS, CRM_TONE_HEX, computeSnapshotDashboard, type CrmSnapshotDashboard,
@@ -33,15 +34,44 @@ const EMPTY_CRM: CrmSnapshotDashboard = {
 };
 
 export function OverviewPage() {
-  const {data} = useStore();
-  const {user, openAccess} = useSession();
+  const {data, notify, syncExternalCustomer} = useStore();
+  const {openAccess} = useSession();
   const {company} = useCompany();
   const navigate = useNavigate();
   const {snapshot, loading: crmLoading, error: crmError, refresh: refreshCrm} = useCrmSnapshot();
-  const botsAllowed = !openAccess;
-  const botsSummary = useSyncExternalStore(botsSummaryStore.subscribe, botsSummaryStore.getSnapshot);
-  useEffect(() => botsSummaryStore.retain({enabled: botsAllowed, userKey: user.id}), [botsAllowed, user.id]);
-  const pendingBotReviewCount = botsAllowed ? botsSummary.pendingReviewCount : 0;
+  const [syncing, setSyncing] = useState(false);
+  const refreshWorkspace = useEffectEvent((focused: boolean) => {
+    if (syncing) return;
+    void syncExternalCustomer?.();
+    // useCrmSnapshot already refreshes on entry.
+    if (focused) void refreshCrm();
+  });
+
+  useEffect(() => {
+    let timer = window.setTimeout(() => refreshWorkspace(false), 0);
+    const onFocus = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => refreshWorkspace(true), 200);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, []);
+
+  async function syncOverview() {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      const message = await startOverviewSync(openAccess ? null : botDesktopClient);
+      await syncExternalCustomer?.();
+      const latest = await refreshCrm();
+      notify(latest ? {text: message, kind: 'info'} : {text: '客户统计未能刷新，请重试', kind: 'error'});
+    } finally {
+      setSyncing(false);
+    }
+  }
 
   const metrics = useMemo(() => computeOverviewMetrics(data, company.id), [data, company.id]);
   const crm = useMemo(() => (snapshot ? computeSnapshotDashboard(snapshot) : EMPTY_CRM), [snapshot]);
@@ -85,6 +115,7 @@ export function OverviewPage() {
           <h1>生意概览</h1>
         </div>
         <div className="overview-head-actions">
+          <Btn disabled={syncing} onClick={() => void syncOverview()}>{syncing ? '同步中…' : '同步刷新'}</Btn>
           <Link className="btn" to="/customers?view=kanban">商机看板</Link>
           <Link className="btn" to="/records">全部订单</Link>
           <Link className="btn primary" to="/orders/new"><Plus size={16} aria-hidden="true" />新建订单</Link>
@@ -96,21 +127,6 @@ export function OverviewPage() {
         <div className="ov-crm-notice" role="alert">
           <span>客户统计暂时无法加载：{crmError}</span>
           <Btn quiet onClick={() => void refreshCrm()}>重试</Btn>
-        </div>
-      )}
-
-      {botsAllowed && pendingBotReviewCount > 0 && (
-        <div className="ov-bot-banner" role="status">
-          <span className="ov-bot-banner-main">
-            <Robot size={16} aria-hidden="true" />
-            <span>
-              智能体整理了 <strong className="bot-tabular">{pendingBotReviewCount}</strong> 条待核对建议
-            </span>
-          </span>
-          <Link className="ov-bot-banner-link" to="/bots">
-            <span>前往核对</span>
-            <ArrowRight size={14} aria-hidden="true" />
-          </Link>
         </div>
       )}
 

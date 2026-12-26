@@ -33,6 +33,7 @@ import {useGlobalBot} from '../shared/GlobalBotContext';
 import {buildExpandToBotsUrl} from '../shared/global-bot-state';
 import {ModulePendingBadge} from '../shared/ModulePendingBadge';
 import {Btn} from '../shared/ui';
+import {SilentDraft} from './SilentDraft';
 import {ChatBotTab} from './ChatBotTab';
 import {ChatCrmSection} from './ChatCrmSection';
 import {ChatFilingStatusBar} from './ChatFilingStatusBar';
@@ -599,7 +600,7 @@ export function ChatRightPanel({
     }
   }
 
-  async function handleFillReply(reply: ChatQuickReply) {
+  async function handleFillReply(reply: Pick<ChatQuickReply, 'id' | 'content'>) {
     if (!canFillQuickReplyTarget || activeFillRef.current) return;
     const targetPeerJid = liveFillTarget?.peerJid ?? '';
     if (!targetPeerJid) {
@@ -1507,6 +1508,10 @@ export function ChatRightPanel({
         )}
       </div>
 
+      {isLiveMode && thread && !thread.isGroup && liveFillTarget?.peerJid === thread.peerJid && (
+        <SilentDraft key={thread.id} threadId={thread.id} disabled={!canFillQuickReplyTarget || !!activeFill}
+          onLoad={(content, id) => void handleFillReply({id, content})}/>
+      )}
       {activeTab === 'contact' ? (
         <div className="chat-rp-scroll">{renderContactTab()}</div>
       ) : (

@@ -63,6 +63,7 @@ import {
   type BotProfile,
   BOT_REVIEW_PAGE_LIMIT,
   type BotReviewItem,
+  type BotCrmUpdate,
   type BotReviewResponse,
   type BotSilentFollowupsResponse,
 } from '../bot-types';
@@ -105,6 +106,7 @@ import {
   deleteBotProfile,
   dispatchBotsInvalidate,
   fetchBotChatMessages,
+  fetchBotCrmUpdates,
   fetchBotInbox,
   fetchBotMe,
   fetchBotPrefills,
@@ -573,6 +575,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
 
   const [me, setMe] = useState<BotMeResponse | null>(cached?.me ?? null);
   const [review, setReview] = useState<BotReviewResponse | null>(cached?.review ?? null);
+  const [crmUpdates, setCrmUpdates] = useState<BotCrmUpdate[]>([]);
   const [prefills, setPrefills] = useState<BotOrderPrefillProposal[]>(cached?.prefills ?? []);
   const [silentFollowups, setSilentFollowups] = useState<BotSilentFollowupsResponse | null>(cached?.silentFollowups ?? null);
   const [inboxItems, setInboxItems] = useState<BotInboxItem[]>(cached?.inboxItems ?? []);
@@ -791,7 +794,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
         (activeBotIdRef.current && wsRes.bots.some(b => b.id === activeBotIdRef.current) ? activeBotIdRef.current : null) ??
         wsRes.bots[0]?.id ??
         undefined;
-      const [meRes, reviewRes, prefillsRes, silentRes, takeoverRes, inboxResult, decisionsResult] = await Promise.all([
+      const [meRes, reviewRes, prefillsRes, silentRes, takeoverRes, inboxResult, decisionsResult, updates] = await Promise.all([
         fetchBotMe(signal).catch(() => null),
         pendingReview(handledRef.current, signal).catch(() => null),
         fetchBotPrefills(signal).catch(() => null),
@@ -805,8 +808,10 @@ function BotsWorkspace({userKey}: {userKey: string}) {
           data => ({ok: true as const, data}),
           err => ({ok: false as const, err}),
         ),
+        fetchBotCrmUpdates(undefined, signal).catch(() => null),
       ]);
       if (signal?.aborted || generation !== sessionGeneration || requestId !== workspaceRequest.current) return;
+      setCrmUpdates(updates?.items ?? []);
       setLoadError('');
       setBots(wsRes.bots);
       setChats(wsRes.chats);
@@ -1332,7 +1337,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
       notify({
         text: res.deduplicated
           ? '已有沉默客户激活草稿任务在运行中'
-          : '已启动批量生成沉默客户激活草稿，完成后会进入「需要你」待发队列',
+          : '已启动批量生成沉默客户激活草稿，完成后可在客户聊天中查看',
         kind: 'success',
       });
       await loadWorkspace(undefined, true, activeBot.id);
@@ -2913,6 +2918,8 @@ function BotsWorkspace({userKey}: {userKey: string}) {
                 botName={activeBot.name}
                 botMemory={activeBot.memory}
                 companies={activeCompanies}
+                crmUpdates={activeBot.capabilities.crmSync ? crmUpdates : []}
+                appliedPrefills={activeBot.capabilities.orderPrefill ? prefills.filter(p => p.appliedQuoteId).slice(0, 3) : []}
                 reviewItems={activePendingReviewItems}
                 silentHints={activeSilentHints}
                 prefills={activePendingPrefills}

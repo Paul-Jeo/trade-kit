@@ -317,7 +317,7 @@ async function ensureSeeded(c: PoolClient, a: Actor): Promise<void> {
         a.owner,
         botId,
         "每日整理 CRM",
-        "检查本人已连接账号的新增单聊记录，提炼客户标签、画像与跟进草稿，放入待核对事项。",
+        "检查本人已连接账号的新增单聊记录，将客户标签、画像和跟进建议整理到客户档案。",
         crmTime,
         crmEnabled,
       ],
@@ -890,7 +890,7 @@ export async function syncAutomationCards(c: PoolClient, a: Actor) {
       ? `本次共扫描 ${stats.totalThreads} 条单聊（自动新建 ${stats.createdCustomers} 位客户档案、匹配关联 ${stats.matchedCustomers} 位已有客户），`
       : "") + `完成 ${r.completed_count} 条对话提炼` + (r.remaining_count > 0
       ? `，剩余 ${r.remaining_count} 条将自动继续整理。`
-      : "，请查看右侧「需要你」核对标签与商机建议。");
+      : "，可在客户档案查看更新。");
     else if (r.state === "needs_review") result = scanned + `完成 ${r.completed_count} 条提炼，部分任务未能完成，请核对额度与运行记录。`;
     else if (r.state === "cancelled") result = "本次整理已取消。";
     else result = "本次整理未能完成，请检查设备和聊天账号的连接状态后重试。";

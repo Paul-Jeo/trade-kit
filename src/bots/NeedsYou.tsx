@@ -17,8 +17,10 @@ import {
   WarningCircle,
   X,
 } from '@phosphor-icons/react';
+import {RecentAutomation, customerDetailUrl, threadChatUrl} from './RecentAutomation';
 import {CRM_STAGE_LABELS} from '../crm-domain';
 import type {
+  BotCrmUpdate,
   BotDecisionRecord,
   BotInboxItem,
   BotOrchestrationPlan,
@@ -62,6 +64,8 @@ export interface NeedsYouProps {
   botName: string;
   botMemory?: string;
   companies?: readonly {id: string; name: string}[];
+  crmUpdates: readonly BotCrmUpdate[];
+  appliedPrefills: readonly BotOrderPrefillProposal[];
   reviewItems: readonly BotReviewItem[];
   silentHints: readonly BotSilentFollowupHint[];
   prefills: readonly BotOrderPrefillProposal[];
@@ -86,16 +90,6 @@ export interface NeedsYouProps {
   onNotify?: (notice: {text: string; kind: 'info' | 'success' | 'error'}) => void;
 }
 
-function threadChatUrl(platform: string, threadId: string, reminderId?: string): string {
-  const params = new URLSearchParams({platform, thread: threadId});
-  if (reminderId) params.set('reminder', reminderId);
-  return `/chat?${params.toString()}`;
-}
-
-function customerDetailUrl(customerId: string): string {
-  return `/customers?customer=${encodeURIComponent(customerId)}`;
-}
-
 const FILTER_TABS: readonly {id: NeedsYouFilter; label: string}[] = [
   {id: 'all', label: '全部'},
   {id: 'decision', label: '提案'},
@@ -110,6 +104,8 @@ export function NeedsYou({
   botName,
   botMemory,
   companies,
+  crmUpdates,
+  appliedPrefills,
   reviewItems,
   silentHints,
   prefills,
@@ -153,7 +149,7 @@ export function NeedsYou({
     return map;
   }, [companies]);
 
-  const {replyDrafts, decisionViews, extraPrefillItems} = useMemo(
+  const {replyDrafts: allDrafts, decisionViews, extraPrefillItems} = useMemo(
     () =>
       mergeNeedsYouItems({
         botId,
@@ -167,6 +163,11 @@ export function NeedsYou({
     [botId, botMemory, companiesById, inboxItems, decisions, prefills, dismissedKeys],
   );
 
+  const {replyDrafts, activationDrafts} = useMemo(() => {
+    const activationDrafts = allDrafts.filter(d => d.sourceKind === 'silent_outbox' && d.platform && d.threadId &&
+      !d.autoSendEligible && !d.riskLabels.length && !d.autoSendStatus);
+    return {activationDrafts, replyDrafts: allDrafts.filter(d => !activationDrafts.includes(d))};
+  }, [allDrafts]);
   const counts = useMemo(
     () =>
       computeNeedsYouCounts({
@@ -445,7 +446,11 @@ export function NeedsYou({
     return 'btn';
   };
 
+  const summary = <RecentAutomation crmUpdates={crmUpdates} activationDrafts={activationDrafts} appliedPrefills={appliedPrefills}/>;
+  if (!counts.all && !approvedPlans.length && !autoSendControl && !loadError && !hasMoreInbox) return summary;
+
   return (
+    <>{summary}
     <section ref={sectionRef} className="bots-home-section bots-needs-you">
       <div className="bots-home-section-head">
         <div className="bots-home-section-title-group">
@@ -570,15 +575,15 @@ export function NeedsYou({
         </div>
       )}
 
-      {visibleCount === 0 ? (
+      {visibleCount === 0 && !hasMoreInbox ? (
         <div className="bots-items-empty">
           <p>
             {counts.all === 0
-              ? `暂无待确认事项，${botName} 有新建议或草稿时会第一时间汇总到这里。`
+              ? `${botName} 暂无待确认事项`
               : '当前分类暂无事项，切换「全部」可查看其余待处理项。'}
           </p>
         </div>
-      ) : visibleActionCount > 0 ? (
+      ) : visibleActionCount > 0 || hasMoreInbox ? (
         <div className="bots-items-list">
           {showReply &&
             replyDrafts.map(draft => {
@@ -1084,5 +1089,6 @@ export function NeedsYou({
         </div>
       ) : null}
     </section>
+    </>
   );
 }

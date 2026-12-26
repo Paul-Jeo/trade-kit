@@ -562,8 +562,8 @@ test('Orca-aligned Bots workbench role/privacy gates, cross-page invalidation, u
   assert.ok(crmStoreSource.includes('dispatchBotsInvalidate'));
 
   const overviewSource = readFileSync(join(process.cwd(), 'src/overview/OverviewPage.tsx'), 'utf8');
-  assert.match(overviewSource, /botsAllowed\s*&&\s*pendingBotReviewCount\s*>\s*0/);
-  assert.ok(overviewSource.includes('to="/bots"'));
+  assert.doesNotMatch(overviewSource, /ov-bot-banner|前往核对/);
+  assert.match(overviewSource, /同步刷新/);
 });
 
 test('buildAutomationResultsPreamble sorts oldest-first, skips running/read, and enforces per-result & total caps', () => {
@@ -1664,6 +1664,8 @@ test('Browser Bot Stage 3: mergeNeedsYouItems merges silent_outbox & reply_remin
     'botDesktopClient.sendReplyDraftNow',
     'updateBotReplyDraftText',
     'formatAutoSendCountdown',
+    'RecentAutomation',
+    'activationDrafts',
     'dispatched_unconfirmed',
     'blocked_risk',
     '已派发按键但未确认发出，请前往聊天核对（已停止自动重试）',
