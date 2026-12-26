@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {fetchBotCrmUpdates, undoBotCrmUpdate} from '../shared/bots-client.ts';
 import {type Customer} from '../domain.ts';
 import {seed} from '../seed.fixture.ts';
 import {create as createCustomer} from '../customers.ts';
@@ -323,4 +324,15 @@ test('guardCrmNotify suppresses late async receipts after unmount while emitting
   await unmountTask;
   assert.equal(received.length, 1);
   assert.ok(!JSON.stringify(received).includes('UNMOUNTED-CUSTOMER'));
+});
+
+test('customer AI history and undo target the selected customer and exact job', async () => {
+  const calls: string[] = [];
+  const request: typeof fetch = async (url, init) => {
+    calls.push(`${init?.method} ${url}`);
+    return Response.json(init?.method === 'POST' ? {version: 3} : {items: [{jobId: 'job-2'}]});
+  };
+  const {items} = await fetchBotCrmUpdates('a&b', undefined, request);
+  assert.equal((await undoBotCrmUpdate(items[0].jobId, undefined, request)).version, 3);
+  assert.deepEqual(calls, ['GET /api/bots/crm-updates?limit=10&customerId=a%26b', 'POST /api/bots/crm-updates/job-2/undo']);
 });

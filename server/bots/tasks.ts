@@ -110,7 +110,8 @@ async function silentCustomers(c: PoolClient,a: Actor,bot: BotProfile,row: Plan 
         AND newer.customer_id=t.customer_id AND NOT newer.is_group AND
         (newer.last_message_at,newer.id)>(t.last_message_at,t.id))
       AND NOT EXISTS (SELECT FROM bot_silent_outbox o WHERE o.workspace_id=$1 AND o.customer_id=t.customer_id
-        AND (o.status IN ('draft_ready','needs_review') OR o.created_at>t.last_message_at))
+        AND (o.status='draft_ready' OR (o.status='needs_review' AND o.audit_meta->>'manualDraft' IS DISTINCT FROM 'true')
+          OR o.created_at>t.last_message_at))
     ORDER BY t.last_message_at,t.id LIMIT 5 ${lock ? "FOR SHARE OF a FOR UPDATE OF t" : ""}`,
     [...ownerKey(a),accounts.map(v => v.id),cutoff,row.trigger === "manual"])).rows;
 }
@@ -128,13 +129,15 @@ async function writeSilent(c: PoolClient,a: Actor,bot: BotProfile,customers: Awa
     const {text,language,zhReference,riskFlags,confidence} = validateDraft(draft);
     if (!zhReference.trim()) bad();
     const meta = deliveryMeta(ctx.mode,ctx.policy,ctx.platform,text,riskFlags);
+    // Manual drafts are independent of takeover and must never enter the send queue.
+    const manualDraft = !meta.autoSendStatus;
     await c.query(`INSERT INTO bot_silent_outbox(id,workspace_id,owner_member_id,bot_id,account_id,thread_id,customer_id,
-      peer_jid,peer_name,platform,draft_text,zh_reference,language,risk_flags,scheduled_send_at,activity_epoch,audit_meta)
-      VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,now()+make_interval(mins=>$14),$15,$16)`,
+      peer_jid,peer_name,platform,draft_text,zh_reference,language,risk_flags,scheduled_send_at,activity_epoch,audit_meta,status)
+      VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,now()+make_interval(mins=>$14),$15,$16,$17)`,
       [...ownerKey(a),bot.id,ctx.accountId,threadId,customerId,ctx.peerJid,ctx.peerName,ctx.platform,text,zhReference,language,
         JSON.stringify(meta.riskFlags),ctx.policy.silentActivation?.autoSendAfterMinutes ?? 10,ctx.activityEpoch,
-        {...meta,confidence,sourceRev:ctx.sourceRev,aclEpoch:ctx.aclEpoch,bindingEpoch:ctx.bindingEpoch,
-          policyVersion:Number(ctx.policyVersion)}]);
+        {...meta,manualDraft,confidence,sourceRev:ctx.sourceRev,aclEpoch:ctx.aclEpoch,bindingEpoch:ctx.bindingEpoch,
+          policyVersion:Number(ctx.policyVersion)},manualDraft ? "needs_review" : "draft_ready"]);
   }
 }
 

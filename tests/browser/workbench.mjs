@@ -109,6 +109,7 @@ async function openPage(context, path, viewport) {
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: 'CRM 助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z'}], chats: [], automations: []}});
     if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
@@ -204,6 +205,7 @@ test('failed CRM saves preserve draft, keep-draft action, and retry with identic
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: 'CRM 助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z'}], chats: [], automations: []}});
     if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
@@ -270,7 +272,27 @@ test('Overview and CRM share identical snapshot counts on drilldown, reject inva
   });
   page.setDefaultTimeout(5000);
   page.on('pageerror', error => errors.push(error.message));
-  await page.addInitScript(id => localStorage.setItem('trade-kit-current-company', id), data.companies[0].id);
+  await page.addInitScript(id => {
+    localStorage.setItem('trade-kit-current-company', id);
+    const noop = () => {};
+    window.tradeKitDesktop = {bot: {
+      getStatus: async () => ({available: true, deviceBound: true, generation: 1}),
+      checkCli: noop, setDefaultEffort: noop, startSmokeTest: noop, cancelRun: noop, revokeDevice: noop,
+      onStatus: () => noop, onProgress: () => noop,
+      onSchedulerStatus: callback => {
+        window.__scheduler = callback;
+        return noop;
+      },
+      getSchedulerStatus: async () => ({available: true, serverBound: true, paused: false, state: 'idle'}),
+      triggerOwnRun: async input => {
+        window.__syncRun = input;
+        return {ok: true};
+      },
+    }};
+  }, data.companies[0].id);
+  let undone = false;
+  let syncRequested = false;
+  let stateReads = 0;
   await page.route('**/*', route => {
     const request = route.request();
     const {pathname} = new URL(request.url());
@@ -278,15 +300,31 @@ test('Overview and CRM share identical snapshot counts on drilldown, reject inva
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
-    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 2, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: 'CRM 助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z'}], chats: [], automations: []}});
     if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
     if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
     if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
-    if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/state' && request.method() === 'GET') {
+      stateReads++;
+      return route.fulfill({json: {revision: 1, data}});
+    }
+    if (pathname === '/api/bots/crm-updates') {
+      assert.equal(new URL(request.url()).searchParams.get('customerId'), 'c2');
+      return route.fulfill({json: {items: [{jobId: 'job-2', customerId: 'c2', customerName: 'Cebu Home',
+        appliedFields: ['客户档位'], canUndo: !undone, appliedAt: new Date().toISOString()}]}});
+    }
+    if (pathname === '/api/bots/crm-updates/job-2/undo' && request.method() === 'POST') {
+      undone = true;
+      return route.fulfill({json: {jobId: 'job-2', customerId: 'c2', version: 3, summary: '已撤销 AI 更新'}});
+    }
+    if (pathname === '/api/crm/customers/c2/timeline') return route.fulfill({json: {events: [], nextCursor: null}});
     if (pathname.startsWith('/api/crm/')) {
       crmRequests.push({pathname, inClientModePhase});
-      if (pathname === '/api/crm/snapshot') return route.fulfill({json: snapshot});
+      if (pathname === '/api/crm/snapshot') {
+        snapshot.profiles[1].tier = syncRequested && !undone ? 'A' : 'B';
+        return route.fulfill({json: snapshot});
+      }
       if (pathname === '/api/crm/events') return route.fulfill({json: {events: [], nextCursor: null}});
     }
     errors.push(`${request.method()} ${pathname}`);
@@ -296,6 +334,36 @@ test('Overview and CRM share identical snapshot counts on drilldown, reject inva
   await page.goto('https://trade-kit.test/');
   await page.getByRole('heading', {name: '商机阶段分布'}).waitFor();
 
+  const tierA = page.locator('.ov-kpi-cell[href*="tier_a"] .ov-kpi-value');
+  await tierA.filter({hasText: /^1$/}).waitFor();
+  assert.equal(await page.locator('.ov-bot-banner').count(), 0);
+  const beforeRefresh = stateReads;
+  syncRequested = true;
+  await page.getByRole('button', {name: '同步刷新'}).click();
+  await tierA.filter({hasText: /^2$/}).waitFor();
+  assert.ok(stateReads > beforeRefresh);
+  const sync = await page.evaluate(() => window.__syncRun);
+  assert.equal(sync.kind, 'crm_daily');
+  assert.equal(sync.autoSyncUnbound, true);
+  assert.ok(sync.operationId);
+  syncRequested = false;
+  await page.evaluate(() => {
+    window.__scheduler({state: 'committing', activeRunId: 'scheduled-1'});
+    window.__scheduler({state: 'idle', activeRunId: null});
+  });
+  await tierA.filter({hasText: /^1$/}).waitFor();
+  syncRequested = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await tierA.filter({hasText: /^2$/}).waitFor();
+  await page.goto('https://trade-kit.test/customers?customer=c2');
+  const drawer = page.locator('.crm-drawer');
+  await drawer.getByText(/AI 刚更新了客户档位/).waitFor();
+  await drawer.locator('.crm-drawer-title small', {hasText: 'A 档'}).waitFor();
+  await drawer.getByRole('button', {name: '一键撤销'}).click();
+  await drawer.locator('.crm-drawer-title small', {hasText: 'B 档'}).waitFor();
+  assert.equal(await drawer.getByText(/AI 刚更新/).count(), 0);
+  assert.equal(undone, true);
+  await page.goto('https://trade-kit.test/');
   // Drill down from Overview stage funnel S3 -> opens Kanban view with 1 matching opportunity card (BLOCKER 6)
   await page.getByRole('button', {name: /S3 方案已发.*1 个商机/}).click();
   await page.waitForURL(/\/customers\?view=kanban&stage=S3/);
@@ -369,6 +437,7 @@ test('new customer dual-fault retries keep fixed ID and preserve CRM edits witho
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: 'CRM 助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z'}], chats: [], automations: []}});
     if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
@@ -462,6 +531,7 @@ test('master save awaits flush, disable updates active list after PUT, and drawe
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: 'CRM 助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z'}], chats: [], automations: []}});
     if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
@@ -558,6 +628,7 @@ test('frozen followup replays verbatim after snapshot refresh and paused draft d
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: 'CRM 助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z'}], chats: [], automations: []}});
     if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
@@ -658,6 +729,7 @@ test('multi-opp Kanban batch moves exact opp, logs paginate & guard races, and s
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: 'CRM 助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z'}], chats: [], automations: []}});
     if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
@@ -781,6 +853,7 @@ test('CRM R2 regressions: delayed snapshot freeze, collision refresh failure, sl
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: 'CRM 助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z'}], chats: [], automations: []}});
     if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
@@ -1195,6 +1268,7 @@ test('PR 4 chat 312px right panel, AI review modal, archive modal, Copilot quick
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: []}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: 'CRM 助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z'}], chats: [], automations: []}});
     if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
@@ -1708,6 +1782,7 @@ test('PR 4 R1 regressions: conflict refresh failure, GET/extract race, missing/l
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: []}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: 'CRM 助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z'}], chats: [], automations: []}});
     if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
@@ -2022,6 +2097,7 @@ test('PR 4 R2 regressions: job-version conflict guard, atomic partial refresh, e
     if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
     if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
     if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: []}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: 'CRM 助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z'}], chats: [], automations: []}});
     if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
@@ -2446,6 +2522,7 @@ test('Bots & Copilot Orca geometry guard: 44px headers, single focus rings, 28/3
         killSwitch: {disabled: false, reason: ''}, missedSlotNotice: null, serverNow: nowIso, schemaVersion: 'crm-local-v2',
       }});
     }
+    if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
     if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: [], totalPending: 0, counts: {crm: 0, prefill: 0, reply: 0, decision: 0}, nextCursor: null}});
     if (pathname === '/api/bots/decisions') return route.fulfill({json: {decisions: []}});
     if (pathname === '/api/bots/review') return route.fulfill({json: {items: [], groups: [], pendingCount: 0, nextCursor: null}});
@@ -2733,6 +2810,7 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
       if (pathname.endsWith('/suggestions')) return route.fulfill({json: {customerId: 'cust-a', suggestions: [], latestJob: null, documents: []}});
       if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 2, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
       if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [mockBot], chats, automations: []}});
+      if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
       if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: [], totalPending: 0, counts: {crm: 0, prefill: 0, reply: 0, decision: 0}, nextCursor: null}});
       if (pathname === '/api/bots/decisions') return route.fulfill({json: {decisions: []}});
       if (pathname === '/api/bots/review') return route.fulfill({json: {items: [], groups: [], pendingCount: 0, nextCursor: null}});
@@ -3426,6 +3504,7 @@ test('M3 plan approval, partial retry, diff refresh after 409, pending badges an
         automations: [],
       }});
     }
+    if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
     if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: [], totalPending: 0, counts: {crm: 0, prefill: 0, reply: 0, decision: decisionPending ? 1 : 0}, nextCursor: null}});
     if (pathname === '/api/bots/decisions') {
       return route.fulfill({json: {
@@ -5584,11 +5663,19 @@ test('UI Distill Plan A: chat 312px stream without dual-Bot binding, Bots Home a
     if (pathname === `/api/bots/chats/${scopedChatId}/messages` && req.method() === 'GET') {
       return route.fulfill({json: {messages: scopedMessages}});
     }
-    if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: [], totalPending: 0, counts: {crm: 0, prefill: 0, reply: 0, decision: 0}, nextCursor: null}});
+    if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: [
+      {jobId: 'job-1', customerId: 'cust-distill', customerName: 'Minh Solar Trading', appliedFields: ['客户画像'], appliedAt: nowIso, canUndo: true},
+    ]}});
+    if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: [
+      {key: 'silent_outbox:d1', sourceId: 'd1', sourceKind: 'silent_outbox', sourceVersion: '1', title: 'Minh Solar Trading',
+        meta: {threadId, platform: 'whatsapp', draftText: 'Would you like a sample?', autoSendEligible: false}},
+    ], totalPending: 1, counts: {crm: 0, prefill: 0, reply: 1, decision: 0}, nextCursor: null}});
     if (pathname === '/api/bots/decisions') return route.fulfill({json: {decisions: []}});
     if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
     if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
-    if (pathname === '/api/bots/prefills') return route.fulfill({json: {proposals: []}});
+    if (pathname === '/api/bots/prefills') return route.fulfill({json: {proposals: [
+      {runId: 'p1', customerName: 'Minh Solar Trading', appliedQuoteId: 'order-1'},
+    ]}});
     if (pathname === '/api/bots/takeover') return route.fulfill({json: {accounts: []}});
     if (pathname === '/api/bots/review') {
       return route.fulfill({
@@ -5644,6 +5731,10 @@ test('UI Distill Plan A: chat 312px stream without dual-Bot binding, Bots Home a
   await page.locator('.chat-thread-item', {hasText: 'Minh Solar Trading'}).click();
   const rightPanel = page.locator('.chat-right-panel');
   await rightPanel.getByRole('link', {name: 'Minh Solar Trading'}).waitFor();
+  const activation = page.getByRole('button', {name: '载入激活草稿'});
+  await activation.click();
+  assert.equal(await page.locator('.chat-translate-input').inputValue(), 'Would you like a sample?');
+  assert.equal(await activation.isDisabled(), true);
 
   assert.equal(await rightPanel.locator('.chat-filing-bar.is-filed').count(), 0);
   assert.equal(await rightPanel.getByRole('button', {name: /快捷改绑|快捷更新/}).count(), 0);
@@ -5804,6 +5895,11 @@ test('UI Distill Plan A: chat 312px stream without dual-Bot binding, Bots Home a
   // 3. Bots right pane Home Plan A + BLOCKER 7 long automation wrapping & zero hover shift + full-access BotSettingsView
   await page.goto('https://vela.test/bots');
   await page.locator('.bots-orca-home').waitFor();
+  const recent = page.getByRole('region', {name: '最近自动整理'});
+  await recent.getByText(/客户画像/).waitFor();
+  assert.equal(await recent.getByRole('link', {name: '查看客户'}).getAttribute('href'), '/customers?customer=cust-distill');
+  assert.equal(await recent.getByRole('link', {name: '查看聊天'}).getAttribute('href'), '/chat?platform=whatsapp&thread=' + threadId);
+  assert.equal(await recent.getByRole('link', {name: '查看订单'}).getAttribute('href'), '/orders/order-1/preview');
   const botsHomeMetrics = await page.locator('.bots-pane-right').evaluate(el => {
     const body = el.querySelector('.bots-orca-right-body');
     const filterTabs = Array.from(el.querySelectorAll('.bots-ny-filter-btn')).map(b => b.textContent?.trim() ?? '');
@@ -6056,6 +6152,7 @@ test('remove-policy-gates (Bots Web mode): direct CRM run without approvedAccoun
       });
     }
     if (pathname === `/api/bots/chats/${homeChatId}/messages`) return route.fulfill({json: {messages: []}});
+    if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
     if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: [], totalPending: 0, counts: {crm: 0, prefill: 0, reply: 0, decision: 0}, nextCursor: null}});
     if (pathname === '/api/bots/decisions') return route.fulfill({json: {decisions: []}});
     if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
@@ -6209,6 +6306,7 @@ test('remove-policy-gates (Chat prefill feedback): error hides Bots link, info k
     if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
     if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
     if (pathname === '/api/crm/snapshot') return route.fulfill({json: makeBrowserCrmSnapshot(data.customers)});
+    if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: []}});
     if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false, localTime: '12:00', timeZone: 'Asia/Shanghai', attachmentMode: 'authorized', approvedAccounts: [], version: 1}, ownAccounts: [], activeRun: null, killSwitch: {disabled: false, reason: ''}}});
     if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [], chats: [], automations: []}});
     if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});

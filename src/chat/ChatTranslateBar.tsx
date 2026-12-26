@@ -3,6 +3,7 @@ import {ArrowSquareIn, CaretDown, CaretUp, Check, Copy, Translate} from '@phosph
 import type {DesktopFillComposerResult} from '../chat-desktop-bridge';
 import {CHAT_PLATFORMS, DEFAULT_CHAT_PLATFORM, type ChatPlatform} from '../chat-types';
 import {Btn, isImeComposing} from '../shared/ui';
+import {SilentDraft} from './SilentDraft';
 import {evaluateFillComposerResult, getDesktopFillComposer} from './chat-desktop-state';
 import {
   shouldApplyCopyOutcome,
@@ -271,6 +272,7 @@ export function ChatTranslateBar({
       className={`chat-translate-bar${compact ? ' is-compact' : ' is-card-mode'}`}
       aria-label="发件翻译草稿"
     >
+      <SilentDraft key={threadId} threadId={threadId} disabled={!!draft.text || draft.translating} onLoad={onTextChange}/>
       <div className="chat-composer-card">
         {showPreviewBand && (
           <div className="chat-translate-result" aria-live="polite">

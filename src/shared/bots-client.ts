@@ -8,6 +8,7 @@ import {
   type BotChatMessage,
   type BotChatThread,
   type BotCoreGrants,
+  type BotCrmUpdate,
   type BotCreateRunRequest,
   type BotCreateRunResponse,
   type BotCreatePlanRequest, type BotOrchestrationPlan, type BotPendingDecisions,
@@ -345,6 +346,18 @@ export async function fetchBotRun(
     run: raw as BotRunSummary,
     jobs: [],
   };
+}
+
+export function fetchBotCrmUpdates(customerId?: string, signal?: AbortSignal, fetchImpl?: BotsFetchLike) {
+  const params = new URLSearchParams({limit: '10'});
+  if (customerId) params.set('customerId', customerId);
+  return botRequest<{items: BotCrmUpdate[]}>(`/crm-updates?${params}`, {signal, fetchImpl});
+}
+
+export function undoBotCrmUpdate(jobId: string, signal?: AbortSignal, fetchImpl?: BotsFetchLike) {
+  return botRequest<{jobId: string; customerId: string; version: number; summary: string; undoneAt: string}>(
+    `/crm-updates/${encodeURIComponent(jobId)}/undo`, {method: 'POST', body: {}, signal, fetchImpl},
+  );
 }
 
 export function fetchBotReview(
@@ -833,7 +846,7 @@ export async function resolveBotDecision(
 }
 
 export function fetchBotInbox(
-  params?: {limit?: number; cursor?: string; botId?: string},
+  params?: {limit?: number; cursor?: string; botId?: string; silentThreadId?: string},
   signal?: AbortSignal,
   fetchImpl?: BotsFetchLike,
 ): Promise<BotInboxResponse> {
@@ -841,6 +854,7 @@ export function fetchBotInbox(
   if (params?.limit !== undefined) search.set('limit', String(params.limit));
   if (params?.cursor) search.set('cursor', params.cursor);
   if (params?.botId) search.set('botId', params.botId);
+  if (params?.silentThreadId) search.set('silentThreadId', params.silentThreadId);
   const qs = search.toString();
   return botRequest<BotInboxResponse>(qs ? `/inbox?${qs}` : '/inbox', {
     method: 'GET',

@@ -752,7 +752,7 @@ export function BotSettingsView({
       flashTip(
         res.deduplicated
           ? '已有沉默客户激活任务在队列中'
-          : '已启动批量生成沉默客户激活草稿，完成后会进入「需要你」',
+          : '已启动批量生成沉默客户激活草稿，完成后可在客户聊天中查看',
       );
     } catch (err) {
       setError(readableError(err instanceof Error ? err.message : '', '未能启动沉默客户激活草稿生成，请稍后重试。'));

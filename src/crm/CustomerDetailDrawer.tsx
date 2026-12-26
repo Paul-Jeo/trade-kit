@@ -11,6 +11,9 @@ import {currencyNames, uid, type Customer, type Language} from '../domain';
 import type {CustomerInput as Draft} from '../customers';
 import {stageNames} from '../orders/OrderStage';
 import {fetchCustomerTimeline} from '../shared/crm-client';
+import type {BotCrmUpdate} from '../bot-types';
+import {useSession} from '../shared/Accounts';
+import {dispatchBotsInvalidate, fetchBotCrmUpdates, undoBotCrmUpdate} from '../shared/bots-client';
 import {isAbortError, useCrmStore} from '../shared/crm-store';
 import {ModulePendingBadge} from '../shared/ModulePendingBadge';
 import {useStore} from '../shared/store-context';
@@ -203,7 +206,8 @@ export function CustomerDetailDrawer({
   onToggleTag: (tagId: string, linked: boolean) => Promise<void>;
 }) {
   const crm = useCrmStore();
-  const {notify} = useStore();
+  const {notify, syncExternalCustomer} = useStore();
+  const {openAccess} = useSession();
   const setMaster = (patch: Partial<Draft>) => setMasterDraft({...masterDraft, ...patch});
   const setCrm = (patch: Partial<CrmProfileDraft>) => setCrmDraft({...crmDraft, ...patch});
 
@@ -224,6 +228,37 @@ export function CustomerDetailDrawer({
   const [timelineError, setTimelineError] = useState('');
 
   const customerId = customer?.id;
+  const [aiUpdate, setAiUpdate] = useState<BotCrmUpdate>();
+  const [undoing, setUndoing] = useState(false);
+  useEffect(() => {
+    setAiUpdate(undefined);
+    if (!customerId || openAccess) return;
+    const controller = new AbortController();
+    void fetchBotCrmUpdates(customerId, controller.signal).then(({items}) => {
+      if (!controller.signal.aborted) setAiUpdate(items.find(item => item.canUndo && item.customerId === customerId));
+    }).catch(() => {
+      if (!controller.signal.aborted) setAiUpdate(undefined);
+    });
+    return () => controller.abort();
+  }, [customerId, openAccess, crm.snapshot]);
+
+  async function undoUpdate(update: BotCrmUpdate) {
+    if (undoing) return;
+    setUndoing(true);
+    try {
+      const result = await crm.trackRequest(signal => undoBotCrmUpdate(update.jobId, signal));
+      setAiUpdate(current => current?.jobId === result.jobId ? undefined : current);
+      dispatchBotsInvalidate('crm-store');
+      await syncExternalCustomer?.();
+      const refreshed = await crm.refresh();
+      notify(refreshed ? {text: result.summary, kind: 'success'} : {text: '已撤销，请刷新客户档案', kind: 'info'});
+    } catch (error) {
+      if (!isAbortError(error)) notify({text: '暂时无法撤销，请刷新后重试', kind: 'error'});
+    } finally {
+      setUndoing(false);
+    }
+  }
+
   const loadTimeline = useCallback(async (cursor?: string) => {
     if (!customerId) return;
     setTimelineLoading(true);
@@ -320,6 +355,14 @@ export function CustomerDetailDrawer({
         </button>
       </header>
 
+      {aiUpdate && aiUpdate.customerId === customerId && (
+        <div className="crm-drawer-quickbar" role="status">
+          <small>AI 刚更新了{aiUpdate.appliedFields.join('、')}（{formatCrmTime(aiUpdate.appliedAt)}）</small>
+          <Btn quiet disabled={undoing || saving || dirty} title={dirty ? '请先保存或撤销手动修改' : undefined} onClick={() => void undoUpdate(aiUpdate)}>
+            {undoing ? '撤销中…' : '一键撤销'}
+          </Btn>
+        </div>
+      )}
       {!isNew && customer && (
         <div className="crm-drawer-quickbar">
           <Btn primary onClick={onNewQuote}>为他新建报价单</Btn>

@@ -1,5 +1,5 @@
 import {useEffect, useState} from 'react';
-import {useNavigate} from 'react-router-dom';
+import {useNavigate, useSearchParams} from 'react-router-dom';
 import {Plus, Tag} from '@phosphor-icons/react';
 import {useSession} from '../shared/Accounts';
 import {isAbortError, useCrmSnapshot} from '../shared/crm-store';
@@ -24,6 +24,7 @@ export function CustomerLibraryPage() {
   const {user} = useSession();
   const crmNotify = guardCrmNotify(notify);
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
   const crm = useCrmSnapshot();
   const {snapshot, loading, error, refresh, migrate} = crm;
 
@@ -59,6 +60,15 @@ export function CustomerLibraryPage() {
         }
       : null,
   );
+
+  useEffect(() => {
+    const target = params.get('customer');
+    if (!target || dirty || !customers.some(c => c.id === target)) return;
+    reset(target);
+    const next = new URLSearchParams(params);
+    next.delete('customer');
+    setParams(next, {replace: true});
+  }, [params, setParams, customers, dirty, reset]);
 
   // Concurrent yield rule (DESIGN.md section 4): auto-collapse clean CRM drawer when global 312px Bot opens at <=1440px.
   useEffect(() => {

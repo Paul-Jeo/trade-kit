@@ -366,49 +366,6 @@
   pointer-events: none;
 }
 
-.ov-bot-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 9px 14px;
-  margin-bottom: 14px;
-  border-radius: var(--r-md);
-  background: var(--surface);
-  border: 1px solid var(--sep);
-  font-size: 13px;
-  color: var(--ink);
-  min-width: 0;
-}
-
-.ov-bot-banner-main {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  color: var(--ink-2);
-}
-
-.ov-bot-banner-main strong {
-  color: var(--ink);
-  font-weight: 600;
-}
-
-.ov-bot-banner-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--nav-active-ink);
-  text-decoration: none;
-}
-
-.ov-bot-banner-link:hover {
-  text-decoration: underline;
-}
-
 .bot-inset-row.is-compact {
   padding: 10px 12px;
   gap: 10px 12px;
@@ -519,13 +476,6 @@ button.bots-text-link {
 
 .bots-text-link:hover {
   text-decoration: underline;
-}
-
-@media (max-width: 760px) {
-  .ov-bot-banner {
-    flex-wrap: wrap;
-    padding: 10px 12px;
-  }
 }
 
 /* ===== 独立单证预填核对页（/bots/prefill/:runId） ===== */
@@ -5547,6 +5497,18 @@ nav.bots-settings-crumb,
   border-top: 1px dashed var(--sep);
   font-size: 11.5px;
   min-width: 0;
+}
+
+.bots-home-section > .bots-ny-silent-item {
+  margin-inline: 14px;
+  border-top-style: solid;
+  font-size: 12px;
+}
+
+.bots-home-section > .bots-ny-silent-item .bots-ny-silent-reason {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .bots-ny-silent-copy {

@@ -3,9 +3,10 @@ import type { PoolClient } from "pg";
 import { BOT_LOCAL_EXTRACTOR_VERSION, BOT_MAX_BATCH_CANDIDATES, BOT_MAX_CONTEXT_ENVELOPE_UTF8_BYTES, BOT_SCHEMA_VERSION,
   formatBotOriginLabel, normalizeBotCoreGrants, type BotCrmIntakeStats, type BotExtractContextResponse, type BotMeResponse, type BotReviewItem,
   type BotReviewResponse, type BotReviewThreadGroup, type BotRunSummary } from "../../src/bot-types.ts";
+import { migrateLegacyCrm } from "../../src/crm-migration.ts";
 import { update as updateCustomer } from "../../src/customers.ts";
-import { CRM_TAG_CARDINALITY, type CrmFilingRequest, type CrmFilingResponse, type CrmTagDimension } from "../../src/crm-domain.ts";
-import { catalogState, readEntities, saveOpportunity, saveProfile } from "../crm/sidecar.ts";
+import { CRM_TAG_CARDINALITY, type CrmFilingRequest, type CrmFilingResponse, type CrmProfile, type CrmOpportunity, type CrmTagDimension } from "../../src/crm-domain.ts";
+import { catalogState, initialize, readEntities, saveOpportunity, saveProfile } from "../crm/sidecar.ts";
 import type { Customer, Data } from "../../src/domain.ts";
 import { accountScope } from "./core.ts";
 import { crmAutomation, findCrmAutomation, syncAutomationCards } from "./workspace-bots.ts";
@@ -82,9 +83,7 @@ async function ensureCards(c: PoolClient, a: Actor, customers: Customer[]) {
   const cards = JSON.stringify(customers.map(({ id, name }) => ({ id, name })));
   await c.query(`INSERT INTO crm_profiles(workspace_id,customer_id,owner)
     SELECT $1,id,$3 FROM jsonb_to_recordset($2) AS b(id text) ORDER BY id
-    ON CONFLICT (workspace_id,customer_id) DO UPDATE SET owner=excluded.owner,
-      version=crm_profiles.version+1,updated_at=now()
-    WHERE nullif(btrim(crm_profiles.owner),'') IS NULL`, [workspaceId, cards, owner]);
+    ON CONFLICT (workspace_id,customer_id) DO NOTHING`, [workspaceId, cards, owner]);
   await c.query(`INSERT INTO crm_opportunities(workspace_id,id,customer_id,title,is_primary,stage,status,version)
     SELECT $1,'opp:'||id,id,name,true,'S1','open',1 FROM jsonb_to_recordset($2) AS b(id text,name text)
     ORDER BY id ON CONFLICT DO NOTHING`, [workspaceId, cards]);
@@ -694,12 +693,13 @@ export async function start(a: Actor, id: string, jobId: string) {
   });
 }
 
-async function acceptInitialTags(c: PoolClient, a: Actor, jobId: string, s: LocalSnapshot) {
+async function acceptCrmTags(c: PoolClient, a: Actor, jobId: string, s: LocalSnapshot) {
   const pending = await c.query<{ id: string; tag_id: string; dimension: CrmTagDimension }>(`SELECT x.id,x.tag_id,t.dimension
     FROM crm_ai_suggestions x JOIN crm_tag_catalog t ON t.workspace_id=x.workspace_id AND t.id=x.tag_id
     WHERE x.workspace_id=$1 AND x.entity_type='customer' AND x.entity_id=$2 AND x.source_job_id=$3
       AND x.status='pending' AND NOT t.disabled ORDER BY x.tag_id FOR UPDATE OF x`, [workspaceId, s.customerId, jobId]);
   const accepted: string[] = [];
+  const addedTagIds: string[] = [];
   for (const tag of pending.rows) {
     const link = await c.query(`INSERT INTO crm_tag_links(workspace_id,entity_type,entity_id,tag_id,source,acceptance,evidence_version)
       SELECT $1,'customer',$2,$3,'ai','confirmed',$4 WHERE $5::boolean OR NOT EXISTS (
@@ -709,29 +709,62 @@ async function acceptInitialTags(c: PoolClient, a: Actor, jobId: string, s: Loca
         SET acceptance='confirmed',evidence_version=excluded.evidence_version
         WHERE crm_tag_links.source='ai' AND crm_tag_links.acceptance='suggested'`,
       [workspaceId, s.customerId, tag.tag_id, s.evidenceVersion, CRM_TAG_CARDINALITY[tag.dimension] === "multi", tag.dimension]);
-    if (link.rowCount) accepted.push(tag.id);
+    if (link.rowCount) {
+      accepted.push(tag.id);
+      addedTagIds.push(tag.tag_id);
+    }
   }
-  if (accepted.length) await c.query(`UPDATE crm_ai_suggestions SET status='accepted',decided_at=now(),decided_by=$3
+  if (accepted.length) await c.query(`UPDATE crm_ai_suggestions SET status='accepted',decided_at=now(),decided_by=$3,
+    payload=payload || '{"autoApplied":true}'::jsonb
     WHERE workspace_id=$1 AND id=ANY($2) AND status='pending'`, [workspaceId, accepted, a.owner]);
-  return accepted.length;
+  return addedTagIds;
 }
 
-async function applyInitialCrm(c: PoolClient, a: Actor, customer: Customer, jobId: string, s: LocalSnapshot,
+async function renameCustomer(c: PoolClient, data: Data, customerId: string, name: string) {
+  const validated = validateData({ ...data, customers: data.customers?.map(item => item.id === customerId ?
+    updateCustomer(item, { name }) : item) });
+  await c.query("UPDATE workspace_state SET revision=revision+1,data=data||$2::jsonb WHERE workspace_id=$1",
+    [workspaceId, { customers: validated.customers }]);
+}
+
+const profileKeys = ["cityPort","needs","cycle","nextAction","nextFollowup","tier","latestSummary"] as const;
+type ProfileKey = typeof profileKeys[number];
+type AiUndo = {
+  beforeProfilePatch: Partial<Record<ProfileKey, string | null>>;
+  profilePatch: Partial<CrmProfile>;
+  opportunityId?: string;
+  opportunityVersion?: number;
+  profileVersion: number;
+  beforeStage: CrmOpportunity["stage"] | null;
+  nextStage: CrmOpportunity["stage"] | null;
+  beforeOpportunityTitle: string | null;
+  beforeCustomerName: string | null;
+  nextCustomerName: string | null;
+  addedTagIds: string[];
+  summaryEventId: string | null;
+  appliedFields: string[];
+  appliedAt: string;
+  undoneAt: string | null;
+};
+
+async function applyCrm(c: PoolClient, a: Actor, customer: Customer, jobId: string, s: LocalSnapshot,
   result: ReturnType<typeof normalizeResult>) {
   const { customerId, evidenceVersion } = s;
   const { profileHints, tierHint, customerNameHint, stageHint, followupDraft } = result;
+  const data = await customerData(c, false);
+  const { catalog: tagCatalog } = await catalogState(c, " FOR SHARE");
   if (customer.crm && !(await c.query("SELECT 1 FROM crm_profiles WHERE workspace_id=$1 AND customer_id=$2",
-    [workspaceId, customerId])).rowCount) return null;
-  await ensureCards(c, a, [customer]);
+    [workspaceId, customerId])).rowCount) {
+    await initialize(c, migrateLegacyCrm(data, { catalog: tagCatalog }), new Set([customerId]));
+  } else {
+    await ensureCards(c, a, [customer]);
+  }
   const { profiles: [profile], opportunities } = await readEntities(c, new Set([customerId]));
   const primary = opportunities.find(o => o.isPrimary);
   const edited = Boolean(customer.crm?.localCrmEdited) || Boolean((await c.query(`SELECT 1 FROM crm_events
     WHERE workspace_id=$1 AND customer_id=$2 AND actor IS NOT NULL AND kind IN ('followup','stage_change','tier_change')
     LIMIT 1`, [workspaceId, customerId])).rowCount);
-  const accepted = await acceptInitialTags(c, a, jobId, s);
-  const data = await customerData(c, false);
-  const customers = data.customers ?? [];
-  const { catalog: tagCatalog } = await catalogState(c, " FOR SHARE");
+  const addedTagIds = await acceptCrmTags(c, a, jobId, s);
   const plan = planEmptyFieldFill({
     customer,
     profile,
@@ -740,18 +773,50 @@ async function applyInitialCrm(c: PoolClient, a: Actor, customer: Customer, jobI
     catalog: tagCatalog,
     humanEdited: edited,
     hints: { profileHints, tierHint, customerNameHint, stageHint, followupDraft },
-    allCustomers: customers,
+    allCustomers: data.customers ?? [],
   });
 
-  if (accepted > 0 || Object.keys(plan.profilePatch).length > 0) {
-    await saveProfile(c, { ...profile, ...plan.profilePatch, version: profile.version + 1 });
+  // Only replace a nonempty value when it is still the last value written by AI.
+  const prior = await c.query<{ key: ProfileKey; value: string }>(`SELECT DISTINCT ON (p.key) p.key,p.value
+    FROM crm_extraction_jobs j, LATERAL jsonb_each_text(j.manifest#>'{aiUndo,profilePatch}') p
+    WHERE j.workspace_id=$1 AND j.customer_id=$2 AND j.manifest#>>'{aiUndo,undoneAt}' IS NULL
+    ORDER BY p.key,j.completed_at DESC`, [workspaceId, customerId]);
+  const hints = { ...profileHints, tier: tierHint, latestSummary: followupDraft?.summary };
+  for (const { key, value } of prior.rows) {
+    if (profile[key] === value && hints[key] && hints[key] !== value) {
+      Object.assign(plan.profilePatch, { [key]: hints[key] });
+    }
+  }
+  if (!edited && !plan.nextStage && primary?.status === "open" && stageHint && stageHint > primary.stage) {
+    const previous = (await c.query<{ undo: AiUndo }>(`SELECT manifest->'aiUndo' AS undo FROM crm_extraction_jobs
+      WHERE workspace_id=$1 AND customer_id=$2 AND manifest#>>'{aiUndo,undoneAt}' IS NULL
+        AND manifest#>>'{aiUndo,nextStage}' IS NOT NULL ORDER BY completed_at DESC LIMIT 1`,
+      [workspaceId, customerId])).rows[0]?.undo;
+    if (previous?.opportunityId === primary.id && previous.opportunityVersion === primary.version &&
+        previous.profileVersion === profile.version && previous.nextStage === primary.stage) plan.nextStage = stageHint;
+  }
+  const changed = profileKeys.filter(key => plan.profilePatch[key] !== undefined);
+  const undo: AiUndo = {
+    beforeProfilePatch: Object.fromEntries(changed.map(key => [key, profile[key] ?? null])),
+    profilePatch: plan.profilePatch, profileVersion: profile.version + Number(addedTagIds.length + changed.length > 0),
+    opportunityId: primary?.id, opportunityVersion: primary && primary.version + 1,
+    beforeStage: plan.nextStage && primary ? primary.stage : null, nextStage: plan.nextStage,
+    beforeOpportunityTitle: plan.nextOpportunityTitle && primary ? primary.title : null,
+    beforeCustomerName: plan.nextCustomerName ? customer.name : null, nextCustomerName: plan.nextCustomerName,
+    addedTagIds, summaryEventId: null, appliedFields: [], appliedAt: new Date().toISOString(), undoneAt: null,
+  };
+  if (addedTagIds.length) undo.appliedFields.push("意向标签");
+  if (changed.some(key => ["cityPort","cycle","needs"].includes(key))) undo.appliedFields.push("客户画像");
+  if (plan.profilePatch.nextAction || plan.profilePatch.nextFollowup) undo.appliedFields.push("跟进计划");
+  if (plan.profilePatch.tier) undo.appliedFields.push("客户档位");
+  if (plan.nextStage) undo.appliedFields.push("商机阶段");
+  if (undo.profileVersion !== profile.version) {
+    await saveProfile(c, { ...profile, ...plan.profilePatch, version: undo.profileVersion });
   }
 
   if (plan.nextCustomerName) {
-    const validated = validateData({ ...data, customers: customers.map(item => item.id === customerId ?
-      updateCustomer(item, { name: plan.nextCustomerName! }) : item) });
-    await c.query("UPDATE workspace_state SET revision=revision+1,data=data||$2::jsonb WHERE workspace_id=$1",
-      [workspaceId, { customers: validated.customers }]);
+    await renameCustomer(c, data, customerId, plan.nextCustomerName);
+    undo.appliedFields.push("客户名称");
   }
   if (primary && (plan.nextStage || plan.nextOpportunityTitle)) {
     await saveOpportunity(c, {
@@ -762,17 +827,21 @@ async function applyInitialCrm(c: PoolClient, a: Actor, customer: Customer, jobI
     });
   }
   // The shared timeline contains the summary only. Source references stay in the account-scoped job.
-  if (plan.summaryEvent) await c.query(`INSERT INTO crm_events(workspace_id,id,customer_id,kind,actor,occurred_at,
+  if (plan.summaryEvent) {
+    const event = await c.query(`INSERT INTO crm_events(workspace_id,id,customer_id,kind,actor,occurred_at,
     op_id,visibility,summary,detail) VALUES ($1,$2,$3,'chat_summary','CRM 助手',now(),$4,'workspace_shared',$5,$6)
-    ON CONFLICT DO NOTHING`, [workspaceId, "bot-summary:" + customerId + ":" + evidenceVersion, customerId, jobId,
-    plan.summaryEvent.summary, plan.summaryEvent.detail]);
-  return accepted;
+    ON CONFLICT DO NOTHING RETURNING id`, [workspaceId, "bot-summary:" + customerId + ":" + evidenceVersion, customerId, jobId,
+      plan.summaryEvent.summary, plan.summaryEvent.detail]);
+    undo.summaryEventId = event.rows[0]?.id ?? null;
+  }
+  if (undo.summaryEventId || plan.profilePatch.latestSummary) undo.appliedFields.push("聊天摘要");
+  return undo;
 }
 
 export async function commit(a: Actor, id: string, jobId: string, op: string, digest: string, raw: unknown) {
   return submissions.run(() => transaction(a, async c => {
     const state = await jobState(c, a, id, jobId, true);
-    const { s, job, key, tags, customer, run } = state;
+    const { s, job, key, tags, customer } = state;
     if (job.operation_id !== op || job.context_digest !== digest) conflict();
     if (!raw || typeof raw !== "object") throw new ApiError(422, "提炼内容无效");
     const stack = [{ value: raw, depth: 1 }];
@@ -788,19 +857,18 @@ export async function commit(a: Actor, id: string, jobId: string, op: string, di
     const normalized = normalizeResult(s, payload, raw, "strict");
     const count = await persist(c, s, jobId, payload, { ...normalized, modelName: BOT_LOCAL_EXTRACTOR_VERSION },
       { snapshot: s, owner: a.owner, tags });
-    const accepted = customer && (customer.note === autoNote || run.intake_stats?.autoSyncUnbound)
-      ? await applyInitialCrm(c, a, customer, jobId, s, normalized) : null;
-    const actionableCount = accepted !== null ? count - accepted : count + Number(!!normalized.stageHint) + Number(!!normalized.followupDraft) +
-      Number(Object.keys(normalized.profileHints).length > 0);
+    if (!customer || customer.disabled) conflict();
+    const undo = await applyCrm(c, a, customer, jobId, s, normalized);
+    const actionableCount = count - undo.addedTagIds.length;
     const receipt = { jobId, resultVersion: s.evidenceVersion, actionableCount, committedAt: new Date().toISOString() };
     const written = await c.query(`UPDATE crm_extraction_jobs j SET result_hash=$5,receipt=$6,
-      manifest=manifest || jsonb_build_object('evidence',$7::jsonb,'autoApplied',$13::boolean)
+      manifest=manifest || jsonb_build_object('evidence',$7::jsonb,'autoApplied',true) || $13::jsonb
       WHERE ${jobScope} AND status='completed' AND result_hash IS NULL AND run_generation=$8 AND context_digest=$9
       AND account_id=$10 AND thread_id=$11 AND expires_at>clock_timestamp() AND EXISTS (
         SELECT 1 FROM bot_runs r WHERE r.workspace_id=$1 AND r.owner_member_id=$2 AND r.id=$3 AND r.state='leased'
         AND r.lease_generation=$8 AND r.lease_hash=$12 AND r.lease_until>clock_timestamp())`,
       [...key, resultHash, receipt, JSON.stringify(normalized.evidence), a.generation, digest, s.accountId, s.threadId, a.lease,
-        accepted !== null]);
+        undo.appliedFields.length ? { aiUndo: undo } : {}]);
     if (!written.rowCount) conflict();
     await clearDirty(c, s);
     guard();
@@ -810,6 +878,78 @@ export async function commit(a: Actor, id: string, jobId: string, op: string, di
     if (!updated.rowCount) conflict();
     return receipt;
   }));
+}
+
+const visibleUpdates = `FROM crm_extraction_jobs j
+  JOIN wa_accounts a ON a.workspace_id=j.workspace_id AND a.id=j.account_id AND a.member_id=$2
+  JOIN chat_threads t ON t.workspace_id=j.workspace_id AND t.wa_account_id=a.id AND t.id=j.thread_id
+  JOIN workspace_state w ON w.workspace_id=j.workspace_id
+  JOIN LATERAL jsonb_array_elements(w.data->'customers') customer ON customer->>'id'=j.customer_id
+  WHERE j.workspace_id=$1 AND j.owner_member_id=$2 AND j.status='completed' AND j.manifest ? 'aiUndo'
+    AND a.status='active' AND j.acl_epoch=a.acl_epoch AND j.binding_epoch=t.binding_epoch
+    AND t.customer_id=j.customer_id AND NOT t.is_group AND customer->>'disabled' IS DISTINCT FROM 'true'`;
+
+// Undo overlapping writes newest first so undoing a later job cannot resurrect an earlier undo.
+const canUndo = `j.manifest#>>'{aiUndo,undoneAt}' IS NULL AND NOT EXISTS (
+  SELECT 1 FROM crm_extraction_jobs newer WHERE newer.workspace_id=j.workspace_id
+    AND newer.customer_id=j.customer_id AND newer.completed_at>j.completed_at
+    AND newer.manifest ? 'aiUndo' AND newer.manifest#>>'{aiUndo,undoneAt}' IS NULL AND (
+      newer.manifest#>'{aiUndo,profilePatch}' ?| ARRAY(SELECT jsonb_object_keys(j.manifest#>'{aiUndo,profilePatch}'))
+      OR (j.manifest#>>'{aiUndo,nextStage}' IS NOT NULL AND newer.manifest#>>'{aiUndo,nextStage}' IS NOT NULL)
+    ))`;
+
+export async function crmUpdates(c: PoolClient, a: Actor, customerId: string | null, limit: number) {
+  const { rows } = await c.query(`SELECT j.id AS "jobId",j.customer_id AS "customerId",customer->>'name' AS "customerName",
+    j.manifest#>'{aiUndo,appliedFields}' AS "appliedFields",coalesce(j.summary_draft->>'summary','') AS summary,
+    j.manifest#>>'{aiUndo,appliedAt}' AS "appliedAt",j.manifest#>>'{aiUndo,undoneAt}' AS "undoneAt",
+    ${canUndo} AS "canUndo"
+    ${visibleUpdates} AND ($3::text IS NULL OR j.customer_id=$3)
+    ORDER BY j.completed_at DESC,j.id LIMIT $4`, [...ownerKey(a), customerId, limit]);
+  return { items: rows };
+}
+
+export async function undoCrmUpdate(c: PoolClient, a: Actor, jobId: string) {
+  const args = [...ownerKey(a), jobId];
+  if (!(await c.query(`SELECT 1 ${visibleUpdates} AND j.id=$3 FOR SHARE OF a,t`, args)).rowCount) forbidden();
+  const data = await customerData(c, true);
+  const row = (await c.query<{ customer_id: string; undo: AiUndo; evidence: string; allowed: boolean }>(`SELECT j.customer_id,
+    ${canUndo} AS allowed,
+    j.manifest->'aiUndo' AS undo,j.manifest->>'evidenceVersion' AS evidence
+    ${visibleUpdates} AND j.id=$3 FOR UPDATE OF j`, args)).rows[0];
+  if (!row) forbidden();
+  const { customer_id: customerId, undo } = row;
+  const { profiles: [profile], opportunities } = await readEntities(c, new Set([customerId]));
+  if (!profile) conflict();
+  if (!undo.undoneAt) {
+    if (!row.allowed) conflict();
+    // Preserve edits made after this job, even when only one field changed.
+    for (const key of profileKeys) {
+      if (key in undo.beforeProfilePatch && profile[key] === undo.profilePatch[key]) {
+        Object.assign(profile, { [key]: undo.beforeProfilePatch[key] ?? undefined });
+      }
+    }
+    const primary = opportunities.find(o => o.id === undo.opportunityId && o.isPrimary);
+    if (primary) {
+      const stage = primary.status === "open" && primary.stage === undo.nextStage ? undo.beforeStage : null;
+      const title = primary.title === undo.nextCustomerName ? undo.beforeOpportunityTitle : null;
+      if (stage || title) await saveOpportunity(c, { ...primary, stage: stage ?? primary.stage,
+        title: title ?? primary.title, version: primary.version + 1 });
+    }
+    const customer = data.customers?.find(item => item.id === customerId);
+    if (undo.beforeCustomerName && customer?.name === undo.nextCustomerName) {
+      await renameCustomer(c, data, customerId, undo.beforeCustomerName);
+    }
+    await c.query(`DELETE FROM crm_tag_links WHERE workspace_id=$1 AND entity_type='customer' AND entity_id=$2
+      AND tag_id=ANY($3) AND source='ai' AND evidence_version=$4`, [workspaceId, customerId, undo.addedTagIds, row.evidence]);
+    if (undo.summaryEventId) await c.query(`DELETE FROM crm_events WHERE workspace_id=$1 AND customer_id=$2
+      AND id=$3 AND op_id=$4 AND kind='chat_summary'`, [workspaceId, customerId, undo.summaryEventId, jobId]);
+    profile.version++;
+    await saveProfile(c, profile);
+    undo.undoneAt = new Date().toISOString();
+    await c.query(`UPDATE crm_extraction_jobs SET manifest=jsonb_set(manifest,'{aiUndo,undoneAt}',to_jsonb($4::text))
+      WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3`, [...args, undo.undoneAt]);
+  }
+  return { jobId, customerId, version: profile.version, summary: "已撤销 AI 更新，保留了后续修改", undoneAt: undo.undoneAt };
 }
 
 export const reviewQuery = `WITH eligible AS (

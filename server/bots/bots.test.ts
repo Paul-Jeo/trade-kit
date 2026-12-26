@@ -304,6 +304,10 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       }
     });
     await t.test("one reservation under 20 requests, strict 422, commit retry and shared human decision", async () => {
+      await call("/crm/actions", web, { opId: randomUUID(), expectedVersions: {}, commands: [
+        { kind: "link_tag", link: { entityType: "customer", entityId: customer.id, tagId: "volume:small",
+          source: "manual", acceptance: "confirmed", evidenceVersion: "manual" } },
+      ] });
       const r = await run(threadId);
       await call(r.root, privileged, undefined, 404);
       const input = r.step();
@@ -329,14 +333,39 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       const serverId = randomUUID();
       const legacy = async (version: string) => db.query(`INSERT INTO crm_ai_suggestions(workspace_id,id,entity_type,entity_id,
         tag_id,dedupe_key,evidence_version,evidence_refs,account_id) VALUES($1,$2,'customer',$3,$4,$5,$6,$7,$8)`,
-        [workspaceId, serverId, customer.id, tag.tagId, "tag:" + tag.tagId, version,
+        [workspaceId, serverId, customer.id, "volume:medium", "tag:volume:medium", version,
           JSON.stringify([{ kind: "message", accountId, threadId, messageId, platform: "whatsapp" }]), accountId]);
-      const receipt = await commit(valid);
+      const source = { messageId, quote: "importer" };
+      const direct = { ...valid, tagSuggestions: [tag, { ...tag, tagId: "volume:medium" }],
+        profileHints: { needs: { ...source, value: "进口" }, cityPort: { ...source, value: "马尼拉" } },
+        tierHint: { ...source, tier: "A" }, stageHint: { ...source, stage: "S3" },
+        followupDraft: { summary: "进口商", detail: "回访", evidence: [source] } };
+      const receipt = await commit(direct);
       await legacy(receipt.resultVersion);
       assert.equal(receipt.actionableCount, 1);
-      for (const replay of await Promise.all(Array.from({ length: 10 }, () => commit(valid)))) assert.deepEqual(replay, receipt);
+      for (const replay of await Promise.all(Array.from({ length: 10 }, () => commit(direct)))) assert.deepEqual(replay, receipt);
       await commit(silent, 409);
       assert.equal((await db.query("SELECT completed_count FROM bot_runs WHERE id=$1", [r.runId])).rows[0].completed_count, 1);
+      const updates = "/bots/crm-updates?customerId=" + customer.id + "&limit=10";
+      const undo = "/bots/crm-updates/" + ctx.jobId + "/undo";
+      const profile = async () => (await db.query("SELECT * FROM crm_profiles WHERE customer_id=$1", [customer.id])).rows[0];
+      const primary = async () => (await db.query("SELECT stage FROM crm_opportunities WHERE customer_id=$1 AND is_primary", [customer.id])).rows[0];
+      const { manifest } = (await db.query("SELECT manifest FROM crm_extraction_jobs WHERE id=$1", [ctx.jobId])).rows[0];
+      assert.equal(manifest.autoApplied, true);
+      assert.deepEqual(manifest.aiUndo.addedTagIds, [tag.tagId]);
+      assert.equal(manifest.aiUndo.beforeProfilePatch.needs, null);
+      assert.equal(manifest.aiUndo.beforeStage, "S1");
+      assert.equal((await primary()).stage, "S3");
+      assert.equal((await profile()).tier, "A");
+      assert.equal((await profile()).needs, "进口");
+      assert.equal((await db.query("SELECT status FROM crm_ai_suggestions WHERE source_job_id=$1 AND tag_id=$2",
+        [ctx.jobId, tag.tagId])).rows[0].status, "accepted");
+      const [update] = (await call(updates, web)).data.items;
+      assert.equal(update.jobId, ctx.jobId);
+      assert.equal(update.canUndo, true);
+      assert.equal(update.summary, "进口商");
+      assert.deepEqual((await call(updates, privileged)).data.items, []);
+      await call(undo, privileged, {}, 403);
       const review = (await call("/bots/review?limit=1", web)).data;
       assert.equal(review.pendingCount, 2);
       assert.equal(review.groups[0].pendingCount, 2);
@@ -346,9 +375,22 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       assert.notEqual(page.items[0].id, review.items[0].id);
       assert.equal(page.nextCursor, null);
       await call("/bots/review?cursor=invalid", web, undefined, 400);
-      const local = (await db.query("SELECT id FROM crm_ai_suggestions WHERE source_job_id IS NOT NULL")).rows[0];
+      const local = (await db.query("SELECT id FROM crm_ai_suggestions WHERE source_job_id IS NOT NULL AND status='pending'")).rows[0];
       await decide(local.id, receipt.resultVersion, 200);
       assert.equal((await db.query("SELECT status FROM crm_ai_suggestions WHERE id=$1", [serverId])).rows[0].status, "invalidated");
+      await call("/crm/actions", web, { opId: randomUUID(), expectedVersions: {}, commands: [
+        { kind: "update_profile", customerId: customer.id, patch: { needs: "人工备注" } },
+      ] });
+      const versions = (await profile()).version;
+      const [firstUndo, retry] = await Promise.all([call(undo, web, {}), call(undo, web, {})]);
+      assert.deepEqual(firstUndo.data, retry.data);
+      assert.equal(firstUndo.data.version, versions + 1);
+      const restored = await profile();
+      assert.deepEqual([restored.tier, restored.city_port, restored.needs, restored.latest_summary], [null, null, "人工备注", null]);
+      assert.equal((await primary()).stage, "S1");
+      assert.equal((await db.query("SELECT 1 FROM crm_events WHERE id=$1", [manifest.aiUndo.summaryEventId])).rowCount, 0);
+      assert.deepEqual((await db.query("SELECT tag_id FROM crm_tag_links WHERE entity_id=$1", [customer.id])).rows, [{ tag_id: "volume:small" }]);
+      assert.equal((await call(updates, web)).data.items[0].canUndo, false);
       await finish(r);
       const empty = await run();
       const last = empty.step(0);
@@ -362,7 +404,7 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       await edit("importer next");
       const r = await run(threadId);
       const first = await r.job();
-      const receipt = await first.commit(valid);
+      const receipt = await first.commit({ ...valid, tagSuggestions: [{ ...tag, tagId: "volume:medium" }] });
       await finish(r);
       await edit("importer changed");
       const pending = (await db.query("SELECT id FROM crm_ai_suggestions WHERE status='pending'")).rows[0];
@@ -848,7 +890,8 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       const { ctx, commit } = await again.job();
       const proofRef = { messageId: ctx.payload.untrusted[0].messageId, quote: "Manila" };
       const receipt = await commit({ ...silent, tagSuggestions: [{ ...tag, ...proofRef, tagId: "volume:medium" }],
-        tierHint: { ...proofRef, tier: "C" }, profileHints: { cityPort: { ...proofRef, value: "Manila" } },
+        tierHint: { ...proofRef, tier: "C" }, profileHints: { cityPort: { ...proofRef, value: "Manila" },
+          cycle: { ...proofRef, value: "每周" } },
         stageHint: { ...proofRef, stage: "S5" } });
       assert.equal(receipt.actionableCount, 1);
       await finish(again);
@@ -857,6 +900,19 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       assert.equal((await db.query("SELECT source FROM crm_tag_links WHERE entity_id=$1 AND tag_id='volume:small'",
         [buyer.id])).rows[0].source, "manual");
       assert.deepEqual((await reviewItems()).map((v: {kind: string}) => v.kind), ["tag_suggestion"]);
+      assert.equal(preserved.cycle, "每周");
+      const [mostRecent, initialUpdate] = (await call("/bots/crm-updates?customerId=" + buyer.id, web)).data.items;
+      assert.equal(initialUpdate.canUndo, false);
+      await call("/bots/crm-updates/" + initialUpdate.jobId + "/undo", web, {}, 409);
+      await call("/bots/crm-updates/" + mostRecent.jobId + "/undo", web, {});
+      assert.equal((await profileOf()).cycle, "每月");
+      await call("/bots/crm-updates/" + initialUpdate.jobId + "/undo", web, {});
+      const reverted = await profileOf();
+      assert.deepEqual([reverted.owner, reverted.tier, reverted.city_port, reverted.cycle], ["Alice", "B", "Cebu", null]);
+      assert.equal((await primary()).title, buyer.name);
+      assert.equal((await call("/state", web)).data.data.customers.at(-1).name, buyer.name);
+      assert.deepEqual((await db.query("SELECT tag_id FROM crm_tag_links WHERE entity_id=$1", [buyer.id])).rows,
+        [{ tag_id: "volume:small" }]);
 
       await sync(user, { waAccountId: aid, messages: [{ peerJid: "scheduled-intake", dir: "in",
         externalMsgId: "scheduled-intake", bodyText: "importer", sentAt: "2026-01-01T00:00:00Z" }] });
@@ -1672,8 +1728,19 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         assert.deepEqual(task.payload.customers.map((v:{threadId:string})=>v.threadId),[threadId]);
         const items = [{threadId,customerId:buyer.id,text:"Hello",language:"en",zhReference:"你好",confidence:"high",riskFlags:[]}];
         await call("/bots/tasks/"+task.runId+"/commit",holder(task),{operationId:randomUUID(),result:{items}});
-        const draft = (await db.query("SELECT audit_meta FROM bot_silent_outbox WHERE account_id=$1",[id])).rows[0];
+        const draft = (await db.query("SELECT status,audit_meta FROM bot_silent_outbox WHERE account_id=$1",[id])).rows[0];
+        assert.equal(draft.status,"needs_review");
         assert.equal(draft.audit_meta.autoSendEligible,false);
+        const forThread = "/bots/inbox?silentThreadId=" + threadId;
+        const scoped = (await call(forThread,page)).data.items;
+        assert.equal(scoped.length,1);
+        assert.equal(scoped[0].meta.draftText,"Hello");
+        assert.deepEqual((await call(forThread,privileged)).data.items,[]);
+        // Opening the chat advances activity_epoch, but only a message change makes a manual draft stale.
+        await db.query("UPDATE chat_threads SET activity_epoch=activity_epoch+1 WHERE id=$1",[threadId]);
+        assert.equal((await call(forThread,page)).data.items.length,1);
+        await db.query("UPDATE chat_threads SET source_rev=source_rev+1 WHERE id=$1",[threadId]);
+        assert.deepEqual((await call(forThread,page)).data.items,[]);
       });
 
       await t.test("B08 & B09: 6000-CJK memory tidy approval succeeds and botId filtering isolates >50 items", async () => {
