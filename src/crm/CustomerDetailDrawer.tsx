@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Link} from 'react-router-dom';
 import {ArrowSquareOut, Plus, Receipt, X} from '@phosphor-icons/react';
 import {
@@ -226,6 +226,8 @@ export function CustomerDetailDrawer({
   const [timelineCursor, setTimelineCursor] = useState<string | null>(null);
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [timelineError, setTimelineError] = useState('');
+  const [timelineRevision, setTimelineRevision] = useState(0);
+  const timelineRequest = useRef(0);
 
   const customerId = customer?.id;
   const [aiUpdate, setAiUpdate] = useState<BotCrmUpdate>();
@@ -248,6 +250,7 @@ export function CustomerDetailDrawer({
     try {
       const result = await crm.trackRequest(signal => undoBotCrmUpdate(update.jobId, signal));
       setAiUpdate(current => current?.jobId === result.jobId ? undefined : current);
+      setTimelineRevision(value => value + 1);
       dispatchBotsInvalidate('crm-store');
       await syncExternalCustomer?.();
       const refreshed = await crm.refresh();
@@ -261,19 +264,21 @@ export function CustomerDetailDrawer({
 
   const loadTimeline = useCallback(async (cursor?: string) => {
     if (!customerId) return;
+    const request = ++timelineRequest.current;
     setTimelineLoading(true);
     setTimelineError('');
     try {
       const page = await crm.trackRequest(signal => fetchCustomerTimeline(customerId, {limit: 20, cursor}, signal));
+      if (request !== timelineRequest.current) return;
       setTimeline(prev => (cursor ? [...prev, ...page.events] : page.events));
       setTimelineCursor(page.nextCursor);
     } catch (err) {
-      if (isAbortError(err)) return;
+      if (request !== timelineRequest.current || isAbortError(err)) return;
       setTimelineError(err instanceof Error && err.message ? err.message : '跟进时间线暂时无法读取');
     } finally {
-      setTimelineLoading(false);
+      if (request === timelineRequest.current) setTimelineLoading(false);
     }
-  }, [customerId, crm]);
+  }, [customerId, crm.trackRequest]);
 
   useEffect(() => {
     if (!customerId) {
@@ -282,7 +287,8 @@ export function CustomerDetailDrawer({
       return;
     }
     void loadTimeline();
-  }, [customerId, crm.eventsRevision, loadTimeline]);
+    return () => { timelineRequest.current++; };
+  }, [customerId, crm.eventsRevision, timelineRevision, loadTimeline]);
 
   const sortedOpps = useMemo(
     () => [...opportunities].sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary) || a.id.localeCompare(b.id)),
