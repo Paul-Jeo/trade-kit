@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import {existsSync, globSync, readFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {dirname, join, normalize} from 'node:path';
 import {test} from 'node:test';
 import {
@@ -8,6 +10,7 @@ import {
   auditRegisteredSrcDirs,
   localImports,
 } from '../scripts/check-boundaries.mjs';
+import {CORE_FILE_TEST_GLOBS, findRelatedTests, SHARED_CORE_FILES} from '../scripts/check-changed.mjs';
 import {
   auditAgentsDocSize,
   auditCssHexRatchet,
@@ -19,9 +22,102 @@ import {
   auditUnusedCssClasses,
 } from '../scripts/check-design-ratchet.mjs';
 import {validatePrBody} from '../scripts/check-pr-body.mjs';
+import {runOrcaSetup} from '../scripts/orca-setup.mjs';
 import {renderSources} from '../server/render-service.ts';
 
 const read = file => readFileSync(file, 'utf8');
+const testPaths = pattern => globSync(pattern).map(path => path.replaceAll('\\', '/')).sort();
+
+test('check:changed maps shared contracts to local tests and leaves full regression to CI', () => {
+  const source = read('scripts/check-changed.mjs');
+  assert.doesNotMatch(source, /npm run verify/);
+  assert.equal(source.match(/NOTICE: .*npm run build.*npm run lint.*parallel CI/g)?.length, 2);
+  for (const [file, pattern] of [
+    ['src/bot-types.ts', 'src/bots/**/*.test.{ts,mjs}'],
+    ['desktop/boundaries.mjs', 'desktop/*.test.mjs'],
+  ]) {
+    const expected = testPaths(pattern);
+    assert.ok(expected.length);
+    assert.deepEqual(findRelatedTests([file]), expected);
+  }
+  assert.ok(findRelatedTests(['src/prospect-rules.ts']).includes('src/prospect-rules.test.ts'));
+  const contracts = Object.keys(CORE_FILE_TEST_GLOBS);
+  assert.ok(contracts.every(file => SHARED_CORE_FILES.has(file)));
+  assert.deepEqual(findRelatedTests(contracts).filter(file => file.startsWith('server/')), []);
+});
+
+test('Orca hooks reuse matching packages, protect the primary checkout and unlink safely', t => {
+  assert.equal(read('orca.yaml').trim(), [
+    'scripts:', '  setup: node scripts/orca-setup.mjs', '  archive: node scripts/orca-setup.mjs --archive',
+  ].join('\n'));
+  const dir = mkdtempSync(join(tmpdir(), 'orca-setup-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const primary = join(dir, 'primary');
+  const cwd = join(dir, 'wt');
+  const env = {ORCA_ROOT_PATH: primary};
+  const installs = [];
+  const options = {cwd, env, execute: (cmd, args, opts) => installs.push([cmd, ...args, opts.cwd])};
+  for (const base of [primary, cwd]) {
+    mkdirSync(join(base, 'desktop'), {recursive: true});
+    execFileSync('git', ['init', '-q'], {cwd: base});
+    writeFileSync(join(base, 'package-lock.json'), '{}');
+    writeFileSync(join(base, 'desktop/package.json'), '{}');
+    mkdirSync(join(base, 'tmp'));
+  }
+  runOrcaSetup({...options, cwd: primary});
+  runOrcaSetup({...options, cwd: primary, archive: true});
+  assert.ok(existsSync(join(primary, 'tmp')));
+  mkdirSync(join(cwd, '.local/tmp'), {recursive: true});
+  mkdirSync(join(cwd, '.local/pr-summaries'));
+  const modules = ['node_modules', 'desktop/node_modules'];
+  for (const path of modules) {
+    mkdirSync(join(primary, path));
+    writeFileSync(join(primary, path, 'sentinel'), path);
+  }
+  runOrcaSetup(options);
+  runOrcaSetup(options);
+  assert.deepEqual(installs, []);
+  for (const path of modules) {
+    assert.ok(lstatSync(join(cwd, path)).isSymbolicLink());
+    assert.equal(read(join(cwd, path, 'sentinel')), path);
+  }
+  execFileSync(process.execPath, [join(process.cwd(), 'scripts/orca-setup.mjs'), '--archive'], {
+    cwd, env: {...process.env, ...env},
+  });
+  for (const path of modules) {
+    assert.equal(lstatSync(join(cwd, path), {throwIfNoEntry: false}), undefined);
+    assert.equal(read(join(primary, path, 'sentinel')), path);
+  }
+  assert.ok(!existsSync(join(cwd, 'tmp')) && !existsSync(join(cwd, '.local/tmp')));
+  assert.ok(existsSync(join(cwd, '.local/pr-summaries')));
+  writeFileSync(join(cwd, 'package-lock.json'), '{"changed":true}');
+  writeFileSync(join(cwd, 'desktop/package-lock.json'), '{}');
+  runOrcaSetup(options);
+  assert.deepEqual(installs, [['npm', 'ci', '--prefer-offline', '--no-audit', '--no-fund', cwd]]);
+  for (const path of modules) assert.ok(!existsSync(join(cwd, path)));
+
+  mkdirSync(join(cwd, 'node_modules'));
+  mkdirSync(join(cwd, 'tmp'));
+  writeFileSync(join(cwd, 'tmp/keep'), 'tracked');
+  execFileSync('git', ['add', '-f', '--', 'tmp/keep'], {cwd});
+  runOrcaSetup({...options, archive: true});
+  assert.equal(read(join(cwd, 'tmp/keep')), 'tracked');
+  assert.ok(existsSync(join(cwd, 'node_modules')));
+});
+
+test('CI gates auto-merge on seven jobs and assigns every root server test exactly once', () => {
+  const workflow = read('.github/workflows/ci.yml');
+  const jobs = ['container-build', 'verify-fast', 'verify-server-domains', 'verify-pdf-core', 'verify-pdf-seal', 'verify-browser', 'desktop-test'];
+  const needs = workflow.split('\n  auto-merge:')[1].match(/needs: \[([^\]]+)\]/)[1].split(/,\s*/);
+  assert.deepEqual(needs.sort(), jobs.sort());
+  for (const job of jobs) assert.ok(workflow.includes(`\n  ${job}:\n`));
+  const seal = workflow.split('\n  verify-pdf-seal:')[1].split('\n\n')[0].match(/--test-concurrency=2 (.*)/)[1].split(' ');
+  assert.deepEqual(seal, ['server/seal-pdf.test.ts', 'server/seal-pdf-freeze.test.ts']);
+  const core = workflow.split('\n  verify-pdf-core:')[1].split('\n\n')[0];
+  const input = core.match(/<<'NODE'.*\n([\s\S]*?)\n +NODE/)[1];
+  const files = execFileSync(process.execPath, ['--input-type=module'], {input, encoding: 'utf8'}).trim().split('\n');
+  assert.deepEqual([...files, ...seal].sort(), testPaths('server/*.test.{ts,mjs}'));
+});
 
 test('documentation links resolve across root, docs, specs, tests, and local AGENTS.md', () => {
   const missing = [];
