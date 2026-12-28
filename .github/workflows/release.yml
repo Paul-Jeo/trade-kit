@@ -18,8 +18,37 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+
 jobs:
+  prepare-release:
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Create draft unless the release already exists
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$TAG" -R "$GH_REPO" >/dev/null; then
+            exit 0
+          fi
+          PRERELEASE_FLAG=()
+          case "$TAG" in
+            *-alpha*|*-beta*|*-rc*) PRERELEASE_FLAG=(--prerelease) ;;
+          esac
+          gh release create "$TAG" --draft --target "${{ github.sha }}" --title "Vela $TAG" --generate-notes "${PRERELEASE_FLAG[@]}" -R "$GH_REPO"
+
   build-installers:
+    needs: [prepare-release]
+    if: always() && (needs.prepare-release.result == 'success' || needs.prepare-release.result == 'skipped')
+    permissions:
+      contents: write
     name: Build Vela (${{ matrix.os }}-${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -55,18 +84,8 @@ jobs:
 
       - name: Sync desktop package version from tag
         shell: bash
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
-          REF_TYPE: ${{ github.ref_type }}
         run: |
-          RAW_TAG=""
-          if [ "$REF_TYPE" = "tag" ]; then
-            RAW_TAG="$REF_NAME"
-          elif [ -n "$INPUT_TAG" ]; then
-            RAW_TAG="$INPUT_TAG"
-          fi
-          VERSION="${RAW_TAG#v}"
+          VERSION="${TAG#v}"
           if [ -n "$VERSION" ]; then
             node -e '
               const fs = require("node:fs");
@@ -112,7 +131,17 @@ jobs:
         run: |
           node desktop/build.mjs
           if [ "$TARGET_OS" = "mac" ]; then
-            (cd desktop && npx --no-install electron-builder --config electron-builder.yml --mac --"$TARGET_ARCH" --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false)
+            for attempt in 1 2 3; do
+              if (cd desktop && npx --no-install electron-builder --config electron-builder.yml --mac --"$TARGET_ARCH" --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false); then
+                break
+              fi
+              if [ "$attempt" = 3 ]; then exit 1; fi
+              sleep 5
+              for vol in /Volumes/Vela*; do
+                [ -e "$vol" ] && hdiutil detach -force "$vol" || true
+              done
+              rm -f desktop/release/*.dmg* desktop/release/*.zip*
+            done
           else
             (cd desktop && CSC_IDENTITY_AUTO_DISCOVERY=false npx --no-install electron-builder --config electron-builder.yml --win --"$TARGET_ARCH" --publish never)
           fi
@@ -144,62 +173,65 @@ jobs:
             fs.writeFileSync(path.join(outDir, `SHA256SUMS-${tag}.txt`), sums.join("\n") + "\n");
           '
 
+      - name: Upload installers and platform checksums directly to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" desktop/release/out/* --clobber -R "$GH_REPO"; then
+              exit 0
+            fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 5
+          done
+
       - uses: actions/upload-artifact@v7
+        if: needs.prepare-release.result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.tag == ''
         with:
           name: vela-${{ matrix.os }}-${{ matrix.arch }}
           path: desktop/release/out/*
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-installers]
+    needs: [prepare-release, build-installers]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - uses: actions/download-artifact@v8
-        with:
-          path: release-assets
-          pattern: vela-*
-          merge-multiple: true
-
-      - name: Verify Win & Mac installers and publish GitHub Release
+      - name: Verify installers and publish combined checksums
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
-          REF_TYPE: ${{ github.ref_type }}
         run: |
-          TAG="$INPUT_TAG"
-          if [ "$REF_TYPE" = "tag" ]; then
-            TAG="$REF_NAME"
-          fi
-          ls -lh release-assets
-          test -n "$(find release-assets -maxdepth 1 -name 'Vela-*-win-x64.exe' -print -quit)"
-          test -n "$(find release-assets -maxdepth 1 -name 'Vela-*-mac-arm64.dmg' -print -quit)"
-          test -n "$(find release-assets -maxdepth 1 -name 'Vela-*-mac-x64.dmg' -print -quit)"
-          cat release-assets/SHA256SUMS-*.txt | sort -k2 > release-assets/SHA256SUMS.txt
-          rm -f release-assets/SHA256SUMS-*.txt
+          gh release download "$TAG" --pattern 'SHA256SUMS-*.txt' --dir release-sums --clobber -R "$GH_REPO"
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name' -R "$GH_REPO")
+          sums=(SHA256SUMS-win-x64.txt SHA256SUMS-mac-arm64.txt SHA256SUMS-mac-x64.txt)
+          for pattern in 'Vela-*-win-x64.exe' 'Vela-*-mac-arm64.dmg' 'Vela-*-mac-x64.dmg' "${sums[@]}"; do
+            while IFS= read -r asset; do
+              if [[ "$asset" == $pattern ]]; then continue 2; fi
+            done <<< "$assets"
+            echo "::error::Missing release asset $pattern"
+            exit 1
+          done
 
-          PRERELEASE_FLAG=()
-          case "$TAG" in
-            *-alpha*|*-beta*|*-rc*) PRERELEASE_FLAG=(--prerelease) ;;
-          esac
+          LC_ALL=C sort -k2 release-sums/SHA256SUMS-*.txt > release-sums/SHA256SUMS.txt
+          while read -r hash file; do
+            if ! grep -Fxq -- "$file" <<< "$assets"; then
+              echo "::error::Missing checksummed asset $file"
+              exit 1
+            fi
+          done < release-sums/SHA256SUMS.txt
 
-          if gh release view "$TAG" -R "$GH_REPO" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber -R "$GH_REPO"
-          else
-            gh release create "$TAG" release-assets/* \
-              --title "Vela $TAG" \
-              --generate-notes \
-              "${PRERELEASE_FLAG[@]}" \
-              -R "$GH_REPO"
-          fi
+          gh release upload "$TAG" release-sums/SHA256SUMS.txt --clobber -R "$GH_REPO"
+          for f in "${sums[@]}"; do
+            gh release delete-asset "$TAG" "$f" --yes -R "$GH_REPO"
+          done
+          gh release edit "$TAG" --draft=false -R "$GH_REPO"
