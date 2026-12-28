@@ -1,5 +1,5 @@
 <h1 align="center">
-  <a href="https://github.com/Paul-Jeo/trade-kit"><img src="./desktop/assets/icon.svg" alt="Vela" width="60" valign="middle" /></a>&nbsp; Vela (trade-kit)
+  <a href="https://github.com/Paul-Jeo/Vela"><img src="./desktop/assets/icon.svg" alt="Vela" width="60" valign="middle" /></a>&nbsp; Vela
 </h1>
 
 <p align="center">
@@ -8,22 +8,32 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Paul-Jeo/Vela/releases/latest"><img src="https://img.shields.io/github/v/release/Paul-Jeo/Vela?style=flat&amp;color=2563eb&amp;label=Vela%20Release" alt="Latest release" /></a>
+  <a href="https://github.com/Paul-Jeo/Vela"><img src="https://img.shields.io/github/stars/Paul-Jeo/Vela?style=flat&amp;label=%E2%98%85&amp;color=0f172a" alt="GitHub stars" /></a>
+  <a href="https://github.com/Paul-Jeo/Vela/releases/latest"><img src="https://img.shields.io/github/v/release/Paul-Jeo/Vela?style=flat&amp;color=2563eb" alt="Latest release" /></a>
+  <a href="https://github.com/Paul-Jeo/Vela/releases"><img src="https://img.shields.io/github/downloads/Paul-Jeo/Vela/total?style=flat&amp;color=16a34a" alt="Downloads" /></a>
   <img src="https://img.shields.io/badge/Category-ACRM%20(Agent--Driven%20CRM)-7c3aed?style=flat" alt="Category: ACRM" />
   <img src="https://img.shields.io/badge/Foundation-AI--Native-0ea5e9?style=flat" alt="Foundation: AI-Native" />
-  <img src="https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Web-334155?style=flat" alt="macOS | Windows | Web" />
+  <img src="https://img.shields.io/badge/macOS%20%7C%20Windows-334155?style=flat" alt="macOS | Windows" />
 </p>
 
 <p align="center">
-  <a href="https://github.com/Paul-Jeo/Vela/releases/latest"><ins>下载桌面安装包</ins></a>
+  <sub><strong>中文</strong> · <a href="https://github.com/Paul-Jeo/Vela/blob/main/docs/readme/README.en.md">English</a></sub>
+</p>
+
+<h3 align="center">
+  <a href="https://github.com/Paul-Jeo/Vela/releases/latest"><ins>下载桌面端体验</ins></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/Paul-Jeo/Vela"><ins>开放 Skills 与发行仓 →</ins></a>
+  <a href="https://github.com/Paul-Jeo/Vela/blob/main/docs/what-is-acrm.md"><ins>什么是 ACRM →</ins></a>
   &nbsp;·&nbsp;
-  <a href="SPEC.md"><ins>一页规格</ins></a>
+  <a href="#0--1--100-端到端外贸全流程蓝图"><ins>全流程蓝图</ins></a>
   &nbsp;·&nbsp;
-  <a href="docs/README.md"><ins>模块导航</ins></a>
+  <a href="#演进路线图roadmap"><ins>演进路线图</ins></a>
   &nbsp;·&nbsp;
-  <a href="docs/DEVELOPMENT.md"><ins>开发手册</ins></a>
+  <a href="#面向开发者与-ai-native-构建者"><ins>开放 Skills 生态</ins></a>
+</h3>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Paul-Jeo/Vela/main/assets/vela-acrm-hero.png" alt="Vela · ACRM — AI-Native End-to-End Foreign Trade OS" width="100%" />
 </p>
 
 ---
@@ -56,7 +66,7 @@
        └──────────────────────── ↻ 真实高意向客户画像 & 成单数据反向喂给前端选题与投流 ─────────────────────────────────────────┘
 ```
 
-本仓库为 **Vela 核心源码仓**（React + TypeScript + Vite 前端、Fastify + PostgreSQL 17 后端、Electron 桌面端与独立 PDF/翻译工作进程）。以下清晰区分 **已上线（Live）** 与 **规划演进（Roadmap）**：
+我们坚持 **「规划透明、落地诚实」**，以下清晰区分 **已上线（Live）** 与 **规划演进（Roadmap）**：
 
 ### 00 · 内容洞察与爆款选题 `Roadmap`
 - **海外社媒趋势巡检**：借助 Vela Browser 自动化追踪 Facebook / TikTok / YouTube / LinkedIn 行业标杆账号与高互动评论区，提取买家真实痛点。
@@ -101,22 +111,48 @@
 
 ---
 
-## 快速体验与相关文档
+## 面向外贸团队：立即体验已落地的 0→1 闭环
 
-- **终端用户直接下载桌面安装包（Windows / macOS）**：前往 [Paul-Jeo/Vela Releases](https://github.com/Paul-Jeo/Vela/releases/latest)（内嵌本地数据库与浏览器环境，开箱即用）。
-- **核心规范与文档**：[一页规格](SPEC.md) · [现行需求](docs/REQUIREMENTS.md) · [使用说明](docs/USER-GUIDE.md) · [模块导航](docs/README.md) · [部署与恢复](docs/SERVER-DEPLOYMENT.md)
+前往 [GitHub Releases](https://github.com/Paul-Jeo/Vela/releases/latest) 下载开箱即用的桌面安装包（内嵌本地数据库与浏览器环境，无需配环境）：
+
+| 平台 | 架构 | 安装包 |
+| :--- | :--- | :--- |
+| **Windows** | `x64`（Windows 10 / 11） | `Vela-1.1.0-win-x64.exe` |
+| **macOS** | Apple Silicon（M1 / M2 / M3 / M4） | `Vela-1.1.0-mac-arm64.dmg` |
+| **macOS** | Intel `x64` | `Vela-1.1.0-mac-x64.dmg` |
+
+> 每次发布附带 `SHA256SUMS.txt` 校验文件。安装与首次接入模型见 [快速上手指南](https://github.com/Paul-Jeo/Vela/blob/main/docs/getting-started.md)。
 
 ---
 
-## 面向开发者与贡献者
+## 面向开发者与 AI-Native 构建者
 
-### 开始一项改动
+Vela 不仅是一款外贸桌面软件，也是一套 **面向真实商业闭环的本地优先 Agent 宿主架构**：
 
-先读根目录 [SPEC.md](SPEC.md) 锁定范围、状态归属与不变量，再按 [AGENTS.md](AGENTS.md) 与本机 `orca-flow` 执行。[开发手册](docs/DEVELOPMENT.md)列出目录边界、保护测试与实跑步骤。
+- **原生多 Agent 运行时（BYOA）**：直接复用本机 **Antigravity、Codex、Claude Code**（常驻 ACP / CLI 会话复用）与 **DeepSeek、GLM、Kimi、WorkBuddy**，多账号自动轮换、配额感知，不赚模型差价。
+- **Vela Browser 智能体浏览器内核**：持久登录态 + 增量 DOM/ARIA 快照 + 批量页面动作 + 防误发护栏——这是 Vela 能够从聊天框自然延伸到 **投流后台分析、社媒选题巡检、跨站查价查船期** 的底层基石。
+- **开放 Skills + MCP + Schemas 生态**：`SKILL.md`（外贸 SOP）、`SOUL.md`（岗位人格）、`MEMORY.md`（持久记忆）全部明文文件化，配 MCP 核心宿主与幂等工具回执；新增外贸环节只需封装 Skill，无需重写系统。
+- **本地优先，数据自主**：Electron 安全沙箱 + 内嵌 PostgreSQL 17 + 独立 PDF 渲染引擎，客户与底价数据留在本机，同时支持团队私有化部署。
 
-### 本地运行
+### 开放生态目录
 
-准备 Node.js 24、PostgreSQL 17、Python 3 和中英文字体。模板预览还需要 Chrome 或 Chromium，处理 Excel 和 Word 需要 LibreOffice。配置见 [PDF 说明](docs/PDF.md)。
+```text
+Vela/
+├── skills/                        # 官方外贸与浏览器标准 Agent Skills（持续扩展投流/选题 Skill）
+│   ├── vela-browser/              # 内置浏览器空间、批量页面动作与安全防误发护栏
+│   ├── vela-crm-analyst/          # 客户需求提炼、商机判断与原话证据核对规范
+│   ├── vela-followup-strategist/  # 超时未回复与沉默客户分级跟进策略
+│   └── vela-quote-assistant/      # 产品库/术语表对齐与五联单预填清单
+├── schemas/                       # ACRM 结构化输出 JSON Schemas
+├── examples/                      # 外贸岗位灵魂模板（SOUL）、自动化编排与多语术语表
+└── docs/                          # ACRM 理念白皮书、快速上手与自定义 Skill 指南
+```
+
+### 源码仓文档与本地开发
+
+本仓库为 Vela 核心源码仓（[一页规格](SPEC.md) · [现行需求](docs/REQUIREMENTS.md) · [使用说明](docs/USER-GUIDE.md) · [模块导航](docs/README.md) · [开发手册](docs/DEVELOPMENT.md) · [部署与恢复](docs/SERVER-DEPLOYMENT.md)）。
+
+准备 Node.js 24、PostgreSQL 17、Python 3 与中英文字体（PDF/模板配置见 [PDF 说明](docs/PDF.md)，账号模式见 [账号模式说明](docs/TEAM-API.md)）：
 
 ```sh
 npm ci
@@ -127,24 +163,12 @@ export QUOTE_PG_BIN="$(pg_config --bindir)"
 node --env-file-if-exists=.env ops/local.mjs
 ```
 
-以上命令在有 POSIX shell 的环境下使用。默认数据库由本地脚本在 `127.0.0.1:55432` 启动。已有专用开发库时，设置 `DATABASE_URL` 后运行 `npm run dev`。打开终端显示的本机地址，默认是 <http://127.0.0.1:5173/>。
+日常开发与检查遵循 [AGENTS.md](AGENTS.md) 与 [GitHub Actions](.github/workflows/ci.yml)（PR 提交按 [PR 模板](.github/pull_request_template.md) 填写）：本机优先跑 `npm run check:changed`、`npm run lint` 与 `npm run build`，全量验证跑 `LC_ALL=en_US.UTF-8 npm run verify`。
 
-默认免登录，首次打开先选公司。只有设置 `QUOTE_OPEN_ACCESS=0` 启用账号模式时，才需要在本机建立首位管理员，详见 [账号模式说明](docs/TEAM-API.md)。
+---
 
-### 开发与检查
+## 社区与共建
 
-- 组件用 `PascalCase.tsx`，Hook 用 `useXxx.ts`，其他业务模块用 `kebab-case.ts`。按业务归入对应目录，测试用 `*.test.ts`。
-- 使用 UTF-8、LF 和两空格缩进，Python 用四空格。新增 TypeScript 代码用单引号和分号。类型使用 `import type` 或内联 `type`，直接导入实现模块。Node 加载的相对路径带文件扩展名。
-- `npm run lint` 检查文档链接、导入边界和 PDF 缓存依赖。`npm run typecheck` 检查应用类型。本机日常开发优先使用 `npm run check:changed` 做变更定向快检，全量回归由云端并行 CI 执行；显式全量检查使用 `npm run verify`。
-
-```sh
-LC_ALL=en_US.UTF-8 npm run verify
-```
-
-PowerShell 中先执行 `$env:LC_ALL = 'en_US.UTF-8'`，再执行 `npm run verify`。运维测试在 Linux 上单独运行 `npm run test:ops`，浏览器回归运行 `npm run test:browser`。
-
-### 代码审查与发布
-
-[GitHub Actions](.github/workflows/ci.yml) 对 PR、主分支推送与手动触发运行 7 路并行门禁。提交者在 [PR 模板](.github/pull_request_template.md) 写明对应需求、验证结果、跳过项与回退方式。
-
-服务器更新脚本跟踪 `main`。涉及数据库或容器配置时按 [部署说明](docs/SERVER-DEPLOYMENT.md) 处理。
+- 欢迎在 [GitHub Issues](https://github.com/Paul-Jeo/Vela/issues) 提出你最希望优先落地的全流程 Skill（如 Meta/Google 投流分析、社媒选题、特定行业报价、物流追踪等）。
+- 欢迎通过 Pull Request 共建行业 Skill、外贸灵魂模板或术语表规范，详见 [CONTRIBUTING.md](https://github.com/Paul-Jeo/Vela/blob/main/CONTRIBUTING.md)。
+- 详见 [更新日志](https://github.com/Paul-Jeo/Vela/blob/main/CHANGELOG.md) 与 [LICENSE](https://github.com/Paul-Jeo/Vela/blob/main/LICENSE)。
