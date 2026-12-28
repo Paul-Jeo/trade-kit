@@ -7,6 +7,28 @@ import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 
+test('desktop releases upload directly to a draft and verify all platforms before publishing', async () => {
+  const workflow = await readFile('.github/workflows/release.yml', 'utf8');
+  const [prepare, build, publish] = ['prepare-release', 'build-installers', 'publish-release'].map(job =>
+    workflow.split('\n  ' + job + ':')[1]?.split(/\n  \S/)[0] ?? '');
+  assert.match(prepare, /gh release create "\$TAG" --draft/);
+  assert.match(build, /if: startsWith\(github.ref, 'refs\/tags\/v'\).*inputs.tag != ''[\s\S]*gh release upload "\$TAG" desktop\/release\/out\/\* --clobber/);
+  assert.match(build, /for attempt in 1 2 3; do[\s\S]*electron-builder .*--mac[\s\S]*hdiutil detach -force/);
+  assert.equal(workflow.match(/actions\/upload-artifact/g)?.length, 1);
+  const artifact = build.split(/\n      - /).find(step => step.includes('actions/upload-artifact'));
+  assert.match(artifact, /if: needs\.prepare-release\.result == 'skipped' && github\.event_name == 'workflow_dispatch' && inputs\.tag == ''\s*$/m);
+  assert.match(artifact, /retention-days: 3\s*$/m);
+  assert.doesNotMatch(workflow, /actions\/download-artifact/);
+  const [verify, after] = publish.split('gh release edit "$TAG" --draft=false');
+  assert.ok(after !== undefined);
+  assert.match(verify, /gh release view "\$TAG" --json assets/);
+  for (const platform of ['win-x64', 'mac-arm64', 'mac-x64']) {
+    assert.ok(verify.includes('Vela-*-' + platform + (platform === 'win-x64' ? '.exe' : '.dmg')));
+    assert.ok(verify.includes('SHA256SUMS-' + platform + '.txt'));
+  }
+  assert.match(verify, /gh release upload "\$TAG" release-sums\/SHA256SUMS.txt/);
+});
+
 test('API and translation worker share a writable config volume with a read-only root', async () => {
   const compose = await readFile('compose.yaml', 'utf8');
   assert.match(compose, /QUOTE_TRANSLATION_API_CONFIG: \/app\/config\/translation-api-config.json/);
