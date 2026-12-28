@@ -6042,6 +6042,24 @@ test('remove-policy-gates (Bots Web mode): direct CRM run without approvedAccoun
       approvalStale: false,
     },
   ];
+  let crmAutomation = {
+    id: 'auto-crm-web',
+    botId: restrictedBotId,
+    kind: 'crm_daily',
+    name: '每日客户整理',
+    prompt: '整理今日单聊',
+    scheduleKind: 'daily',
+    localTime: '21:30',
+    daysOfWeek: [1, 2, 3, 4, 5],
+    intervalMinutes: 60,
+    timeZone: 'Asia/Shanghai',
+    enabled: false,
+    running: false,
+    lastRunAt: nowIso,
+    lastStatus: '上次已完成',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
   const policyPatches = [];
   const grantPatches = [];
   const runPosts = [];
@@ -6105,51 +6123,14 @@ test('remove-policy-gates (Bots Web mode): direct CRM run without approvedAccoun
         json: {
           bots: [botState],
           chats: [{id: homeChatId, botId: restrictedBotId, title: '主聊天', isHome: true, contextScopeKey: null, codexThreadId: null, lastMessagePreview: '', lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso}],
-          automations: [
-            {
-              id: 'auto-crm-web',
-              botId: restrictedBotId,
-              kind: 'crm_daily',
-              name: '每日客户整理',
-              prompt: '整理今日单聊',
-              scheduleKind: 'daily',
-              localTime: '21:30',
-              daysOfWeek: [1, 2, 3, 4, 5],
-              intervalMinutes: 60,
-              timeZone: 'Asia/Shanghai',
-              enabled: false,
-              running: false,
-              lastRunAt: nowIso,
-              lastStatus: '上次已完成',
-              createdAt: nowIso,
-              updatedAt: nowIso,
-            },
-          ],
+          automations: [crmAutomation],
         },
       });
     }
     if (pathname === '/api/bots/automations/auto-crm-web' && req.method() === 'PATCH') {
       const body = JSON.parse(req.postData() || '{}');
-      return route.fulfill({
-        json: {
-          id: 'auto-crm-web',
-          botId: restrictedBotId,
-          kind: 'crm_daily',
-          name: '每日客户整理',
-          prompt: '整理今日单聊',
-          scheduleKind: body.scheduleKind ?? 'daily',
-          localTime: body.localTime ?? '21:30',
-          daysOfWeek: [1, 2, 3, 4, 5],
-          intervalMinutes: 60,
-          timeZone: 'Asia/Shanghai',
-          enabled: Boolean(body.enabled),
-          running: false,
-          lastRunAt: nowIso,
-          lastStatus: '上次已完成',
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        },
-      });
+      crmAutomation = {...crmAutomation, ...body};
+      return route.fulfill({json: crmAutomation});
     }
     if (pathname === `/api/bots/chats/${homeChatId}/messages`) return route.fulfill({json: {messages: []}});
     if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
