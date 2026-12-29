@@ -1,7 +1,7 @@
 import {execFile, execFileSync, spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {createReadStream, existsSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync} from 'node:fs';
-import {isAbsolute, join} from 'node:path';
+import {basename, isAbsolute, join} from 'node:path';
 import {promisify} from 'node:util';
 import {botDirectory, botPath} from './boundaries.mjs';
 
@@ -199,6 +199,25 @@ function verifiedLaunch(launch, signal) {
   };
 }
 
+// A detached Node subprocess otherwise creates a second process group before
+// its parent can exit. Keep Node's asynchronous spawns in this launch's group.
+// This is lifecycle management, not a sandbox for untrusted native code.
+const keepNodeGroup = `
+  import {ChildProcess} from 'node:child_process';
+  const spawn = ChildProcess.prototype.spawn;
+  ChildProcess.prototype.spawn = function(options) {
+    return spawn.call(this, options?.detached ? {...options, detached: false} : options);
+  };
+`;
+const nodeGroupImport = '--import=data:text/javascript;base64,' + Buffer.from(keepNodeGroup).toString('base64');
+
+function launchPosix(file, args, options) {
+  const node = basename(file) === 'node' || basename(file) === 'nodejs' ||
+    (file === process.execPath && options.env?.ELECTRON_RUN_AS_NODE === '1');
+  return spawn(file, node ? [nodeGroupImport, ...args] : args,
+    {...options, detached: true, shell: false, windowsHide: true});
+}
+
 export async function processTree(root, {platform = process.platform, signal} = {}) {
   if (platform === 'win32' && process.platform === 'win32') {
     try {
@@ -224,7 +243,7 @@ export async function processTree(root, {platform = process.platform, signal} = 
   if (['linux', 'darwin', 'freebsd'].includes(platform)) {
     return {
       mode: 'posix_process_group',
-      launch: verifiedLaunch((file, args, options) => spawn(file, args, {...options, detached: true, shell: false, windowsHide: true}), signal),
+      launch: verifiedLaunch(launchPosix, signal),
       kill(child) {
         if (!child.pid) return;
         try { process.kill(-child.pid, 'SIGKILL'); } catch (error) {
@@ -251,7 +270,13 @@ export function executeContained(tree, {file, args, cwd, env, signal, input = ''
       const stop = () => {
         if (failed) return;
         failed = true;
-        tree.kill(child);
+        try {
+          tree.kill(child);
+        } catch (error) {
+          // On macOS killpg can return EPERM while a just-exited CLI is
+          // being reaped. Retry the group on exit and fail this run closed.
+          try { child.kill('SIGKILL'); } catch { reject(error); }
+        }
       };
       signal.addEventListener('abort', stop, {once: true});
       child.once('error', stop);
@@ -272,7 +297,9 @@ export function executeContained(tree, {file, args, cwd, env, signal, input = ''
         if (onStderr) tail = Buffer.concat([tail, chunk.subarray(-4096)]).subarray(-4096);
       });
       child.once('exit', () => {
-        if (tree.mode === 'posix_process_group' && !failed) tree.kill(child);
+        if (tree.mode === 'posix_process_group') {
+          try { tree.kill(child); } catch { failed = true; }
+        }
       });
       child.once('close', code => {
         signal.removeEventListener('abort', stop);

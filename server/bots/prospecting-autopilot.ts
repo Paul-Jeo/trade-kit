@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { isProspectSource, isValidOutreachEmail, researchInput } from "../../src/prospect-rules.ts";
 import type {
   BatchGenerateOutreachInput,
@@ -16,8 +15,9 @@ import type {
 import { ApiError } from "../api-error.ts";
 import { listLeads } from "../prospecting/dossier.ts";
 import { mailProviders } from "../prospecting/mail-providers.ts";
-import { batchGenerateOutreachDrafts, batchSendOutreachDrafts } from "../prospecting/outreach.ts";
-import { prospect, research, type Providers } from "../prospecting/service.ts";
+import { batchSendOutreachDrafts } from "../prospecting/outreach.ts";
+import { type Providers } from "../prospecting/service.ts";
+import { prospectSkills } from "../prospecting/skills.ts";
 import { store, workspaceId } from "../store.ts";
 import { ownerKey, transaction } from "./scheduler.ts";
 import { bad, fields, number, operation, uuid, type Actor } from "./validation.ts";
@@ -74,38 +74,14 @@ function cleanStringArray(value: unknown, maxItems: number, maxLen: number): str
   return out;
 }
 
-// Dynamically bridges to PAUL-8's server/prospecting/skills.ts when present while preserving fallback signatures.
-let cachedExternalSkills: Partial<ProspectAutopilotSkills> | null | undefined;
-async function loadExternalProspectSkills(): Promise<Partial<ProspectAutopilotSkills>> {
-  if (cachedExternalSkills !== undefined) return cachedExternalSkills ?? {};
-  const skillsUrl = new URL("../prospecting/skills.ts", import.meta.url);
-  if (!existsSync(skillsUrl)) {
-    cachedExternalSkills = null;
-    return {};
-  }
-  try {
-    const mod = (await import(skillsUrl.href)) as { prospectSkills?: Partial<ProspectAutopilotSkills> };
-    const bag = mod?.prospectSkills;
-    cachedExternalSkills = bag && typeof bag === "object" ? bag : null;
-    return cachedExternalSkills ?? {};
-  } catch {
-    cachedExternalSkills = null;
-    return {};
-  }
-}
-
 export async function resolveProspectSkills(
   override?: Partial<ProspectAutopilotSkills>,
 ): Promise<ProspectAutopilotSkills> {
-  const external = await loadExternalProspectSkills();
   return {
-    prospect_research: override?.prospect_research ?? external.prospect_research ?? research,
-    prospect_find: override?.prospect_find ?? external.prospect_find ?? prospect,
-    prospect_draft:
-      override?.prospect_draft ??
-      external.prospect_draft ??
-      ((member, input) => batchGenerateOutreachDrafts(member, input)),
-    prospect_send: override?.prospect_send ?? external.prospect_send ?? batchSendOutreachDrafts,
+    prospect_research: override?.prospect_research ?? prospectSkills.prospect_research,
+    prospect_find: override?.prospect_find ?? prospectSkills.prospect_find,
+    prospect_draft: override?.prospect_draft ?? prospectSkills.prospect_draft,
+    prospect_send: override?.prospect_send ?? batchSendOutreachDrafts,
   };
 }
 

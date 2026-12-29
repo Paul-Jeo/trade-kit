@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawn } from 'node:child_process';
-import { existsSync, lstatSync, mkdtempSync, symlinkSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdtempSync, symlinkSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { EventEmitter, once } from 'node:events';
@@ -10,7 +10,7 @@ import { BotScheduler } from './bot-scheduler.mjs';
 import { BOT_PROVIDER_IDS, BOT_RUNNER_IPC_METHODS } from '../src/bot-desktop-bridge.ts';
 import { findProviderModel } from '../src/bot-models.ts';
 import { cleanBotRuns, CodexRunner } from './bot-runner.mjs';
-import { apiRequest, cliArguments, parseDeepSeekBalancePayload } from './bot-providers.mjs';
+import { apiRequest, cliArguments, findProviderCli, parseDeepSeekBalancePayload } from './bot-providers.mjs';
 import { executeContained } from './bot-process-tree.mjs';
 import { botEnvironment, safeRemoveAccountDir } from './bot-accounts.mjs';
 
@@ -1103,4 +1103,64 @@ test('WorkBuddy login cancellation, failure and timeout clean only the managed h
     assert.equal(readFileSync(join(target, 'sentinel'), 'utf8'), 'intact');
     if (action === 'timeout') assert.match(runner.providers.errors.get(provider), /超时/);
   }
+});
+
+test('desktop CLI discovery checks ~/.local/lib/nodejs, Claude enables partial streams, and incomplete/permission/exit-code errors surface safely', async t => {
+  const { runner, root } = fixture(t);
+  if (process.platform !== 'win32') {
+    const fakeHome = join(root, 'fake-home');
+    const bin = join(fakeHome, '.local', 'lib', 'nodejs', 'node-lts', 'bin');
+    mkdirSync(bin, { recursive: true });
+    const fakeCodex = join(bin, 'codex');
+    writeFileSync(fakeCodex, '#!/bin/sh\necho 0.180.0\n');
+    chmodSync(fakeCodex, 0o755);
+    const found = findProviderCli('codex', fakeHome, { HOME: fakeHome, PATH: '/usr/bin:/bin' });
+    assert.equal(found?.file, fakeCodex);
+  }
+  const claudeArgs = cliArguments('claude', findProviderModel('claude'), { permissionMode: 'plan' }, null, 'hi', root);
+  assert.ok(claudeArgs.includes('--include-partial-messages'));
+
+  const script = join(root, 'edge.cjs');
+  writeFileSync(script, `
+    const provider = process.argv[2];
+    if (process.argv.includes('acp')) process.exit(2);
+    const stdin = require('fs').readFileSync(0, 'utf8');
+    if (stdin.includes('MODE_INCOMPLETE')) {
+      if (provider === 'codex') {
+        console.log(JSON.stringify({type:'thread.started',thread_id:'t-1'}));
+        console.log(JSON.stringify({type:'turn.started'}));
+        console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'half'}}));
+      } else {
+        console.log(JSON.stringify({type:'stream_event',event:{delta:{type:'text_delta',text:'half'}}}));
+      }
+      process.exit(0);
+    }
+    if (stdin.includes('MODE_PERM')) {
+      console.error('EACCES: permission denied /private/secret');
+      process.exit(1);
+    }
+    console.error('internal stack /Users/secret');
+    process.exit(17);
+  `);
+  mkdirSync(join(root, '.codex'), { recursive: true });
+  writeFileSync(join(root, '.codex', 'auth.json'), JSON.stringify({ OPENAI_API_KEY: 'fake' }));
+  mkdirSync(join(root, '.claude'), { recursive: true });
+  writeFileSync(join(root, '.claude', '.credentials.json'), '{}');
+
+  runner.providers.resolve = async p => ({ file: process.execPath, args: [script, p], version: 'test' });
+  runner.providers.probe = async () => '{"loggedIn":true}';
+  for (const provider of ['codex', 'claude']) {
+    const out = await runner.startBotChatTurn({ ...chat, chatId: 'inc-' + provider, provider, prompt: 'MODE_INCOMPLETE' });
+    assert.equal(out.ok, false);
+    assert.match(out.error, /回复不完整/);
+  }
+  const perm = await runner.startBotChatTurn({ ...chat, chatId: 'perm', provider: 'claude', prompt: 'MODE_PERM' });
+  assert.equal(perm.ok, false);
+  assert.match(perm.error, /权限不足/);
+  assert.doesNotMatch(perm.error, /secret/);
+
+  const failed = await runner.startBotChatTurn({ ...chat, chatId: 'exit17', provider: 'codex', prompt: 'MODE_EXIT17' });
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /退出码 17/);
+  assert.doesNotMatch(failed.error, /secret/);
 });

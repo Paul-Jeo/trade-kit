@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {realpathSync} from 'node:fs';
 import {rm} from 'node:fs/promises';
 import {botDirectory} from './boundaries.mjs';
 import {listenCore} from './vela-core-host.mjs';
@@ -81,7 +82,12 @@ export class AcpClient {
   }
 
   send(message) {
-    this.child.stdin.write(JSON.stringify({jsonrpc: '2.0', ...message}) + '\n');
+    if (this.closed || this.child.stdin.destroyed || this.child.stdin.writableEnded) return;
+    try {
+      this.child.stdin.write(JSON.stringify({jsonrpc: '2.0', ...message}) + '\n');
+    } catch {
+      this.dispose();
+    }
   }
 
   request(method, params, signal) {
@@ -134,7 +140,9 @@ export class AcpClient {
   }
 
   async create({key, model, workspace, prepare, servers, core, signal}) {
-    const session = {key, cwd: botDirectory(this.root, 'session-' + randomUUID()), core};
+    const dir = botDirectory(this.root, 'session-' + randomUUID());
+    const cwd = process.platform === 'darwin' ? realpathSync.native(dir) : dir;
+    const session = {key, cwd, core};
     try {
       const {index} = prepare(session.cwd);
       session.index = index;
