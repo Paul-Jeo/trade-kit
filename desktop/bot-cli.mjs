@@ -22,7 +22,7 @@ export function velaToolsBinDir(home = homedir()) {
 
 export function cliDirectories(home = homedir(), env = process.env, platform = process.platform) {
   const sep = platform === 'win32' ? ';' : ':';
-  const isAbs = platform === 'win32' ? win32.isAbsolute : posix.isAbsolute;
+  const isAbs = d => posix.isAbsolute(d) || win32.isAbsolute(d);
   const rawPathDirs = (env.PATH ?? env.Path ?? '').split(sep).map(d => d.trim().replace(/^"|"$/g, ''));
   const dirs = [velaToolsBinDir(home), velaToolsDir(home), ...rawPathDirs];
   if (platform === 'win32') {
