@@ -1,6 +1,6 @@
 import { spawn, execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { open, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -273,7 +273,9 @@ export class BotProviders {
       return { loggedIn: Boolean(record.signedIn || existsSync(join(home, '.codebuddy')) ||
         id === 'system' && process.env.CODEBUDDY_API_KEY) };
     }
-    return { loggedIn: Boolean(record.signedIn || existsSync(join(home, '.gemini', 'antigravity-cli'))) };
+    return { loggedIn: Boolean(record.signedIn || existsSync(join(home, '.gemini', 'antigravity-cli'))
+      || existsSync(join(home, '.gemini', 'oauth_creds.json'))
+      || id === 'system' && (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY)) };
   }
 
   loadCodexModels(homeDir) {
@@ -768,7 +770,7 @@ export class BotProviders {
 
   async run(input, signal, emit, runtime = {}) {
     const provider = validateProvider(input.provider ?? 'codex');
-    if (hasCli(provider) && !this.clis.has(provider)) await this.ensureCli(provider, signal);
+    if (hasCli(provider) && !this.clis.get(provider)) await this.ensureCli(provider, signal);
     signal.throwIfAborted();
     const summary = this.summary(provider);
     let row = summary.accounts.find(x => x.id === (input.accountId ?? summary.activeAccountId));
@@ -972,7 +974,8 @@ export class BotProviders {
     const tmp = provider === 'codex' ? botDirectory(botDirectory(this.runner.root, 'bot-runs'), runName) : workRoot;
     let core;
     try {
-      const cwd = botDirectory(workRoot, 'work');
+      const work = botDirectory(workRoot, 'work');
+      const cwd = process.platform === 'darwin' ? realpathSync.native(work) : work;
       const env = this.restrictedEnvironment(provider, row, tmp);
       signal.throwIfAborted();
       const skills = runtime.enabled ?? [];
@@ -1030,6 +1033,9 @@ export class BotProviders {
           throw interruptedTurn(new Error(detail));
         }
         if (limited(detail)) throw new RateLimited();
+        if (/permission denied|operation not permitted|EACCES|EPERM/i.test(detail)) {
+          throw new ProviderError('本机 CLI 权限不足，请检查运行权限后重试');
+        }
         if (/auth|login|sign in|401|unauthorized/i.test(detail)) throw new ProviderError('登录已失效，请重新登录该账号');
         if (/model.*(?:not found|invalid|unknown|unsupported)/i.test(detail)) throw new ProviderError('模型不可用，请刷新模型列表后重试');
         if (/network|timeout|connect|fetch failed/i.test(detail)) throw new ProviderError('无法连接提供商，请检查网络后重试');
@@ -1037,7 +1043,8 @@ export class BotProviders {
           await core?.close();
           return await this.runCli(row, model, {...input, resetHistory: true}, messages, signal, update, runtime);
         }
-        throw new ProviderError(`${PROVIDER_META[provider].name} 未能完成回复，请检查账号与模型设置`);
+        const exit = code === null ? '进程中断' : code ? `退出码 ${code}` : '回复不完整';
+        throw new ProviderError(`${PROVIDER_META[provider].name} 未能完成回复（${exit}），请检查账号与模型设置`);
       }
       if (core && !core.connected) throw new ProviderError('提供商没有连接中台工具，请检查 CLI 版本或更换 API 账号');
       const id = parsed.threadId ?? resume;
@@ -1150,7 +1157,7 @@ export function cliArguments(provider, model, input, threadId, prompt, cwd, mcpA
     return ['--input-format', 'text', '--output-format', 'stream-json', '--model', resolveAntigravityCliModelId(model, model.id, effort),
       ...(model.variantSeparator ? [] : level), ...(full ? skip : mode === 'default' ? [] : ['--mode', mode]), ...mcpArgs];
   }
-  return ['-p', ...(threadId ? ['--resume', threadId] : []), '--output-format', 'stream-json', '--verbose', '--model', model.id, ...level, ...mcpArgs,
+  return ['-p', ...(threadId ? ['--resume', threadId] : []), '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--model', model.id, ...level, ...mcpArgs,
     ...(full ? skip : ['--permission-mode', mode === 'accept-edits' ? 'acceptEdits' : mode])];
 }
 
@@ -1192,7 +1199,10 @@ function cliParser(provider, contextWindow, update) {
       toolActivityObserved = true;
     }
     if (provider === 'claude' && typeof event.session_id === 'string') threadId = event.session_id;
+    if (provider === 'codex' && event.type === 'turn.started') awaitingResult = true;
+    if (provider === 'claude' && (event.type === 'assistant' || event.type === 'stream_event')) awaitingResult = true;
     if (event.type === 'turn.completed') error = '';
+    if (event.type === 'turn.completed' || event.type === 'result') awaitingResult = false;
     if (event.type === 'thread.started' && typeof event.thread_id === 'string') {
       threadId = event.thread_id;
       update({ codexThreadId: threadId, text: '正在思考…' });
