@@ -2,6 +2,7 @@ import {evidenceInput} from '../prospect-rules.ts';
 import {
   DOSSIER_DIMENSIONS,
   EVIDENCE_SOURCES,
+  type BatchGenerateOutreachResult,
   type CrmDecisions,
   type CrmFieldDiff,
   type DossierDimension,
@@ -239,7 +240,7 @@ export function mergeDossierIntoLeads(leads: readonly LeadSummary[], dossier: Le
   const {evidences: _evidences, ...summary} = dossier;
   const exists = leads.some(item => item.id === summary.id);
   if (!exists) return [summary, ...leads];
-  return leads.map(item => (item.id === summary.id ? summary : item));
+  return leads.map(item => (item.id === summary.id ? {...item,...summary} : item));
 }
 
 export const CRM_FIELD_LABELS: Record<ProspectCrmField, string> = {
@@ -383,3 +384,23 @@ export function convertConfirmBlockReason(state: ConvertCrmModalState): string |
   }
   return null;
 }
+
+export const SCREENING_STATUS_LABELS = {
+  none:'未生成',internal_draft:'草稿',ready_for_manual_send:'待手工发送',ready_to_send:'待发送',
+  sending:'发送中',sent:'已发送',manually_sent:'已手工发送',send_failed:'发送失败',invalidated:'已失效',
+} satisfies Record<NonNullable<LeadSummary['outreachStatus']> | 'none',string>;
+
+export function summarizeGeneration(result: BatchGenerateOutreachResult, leads: readonly LeadSummary[]) {
+  const names = new Map(leads.map(l => [l.id,l.companyName]));
+  const ready = result.items.filter(i => i.ok && i.draft?.leadId === i.leadId);
+  const failed = result.items.filter(i => !ready.includes(i)).map(i => ({
+    leadId:i.leadId, name:names.get(i.leadId) ?? '未知企业', reason:i.error || '未生成草稿',
+  }));
+  const retained = ready.filter(i => i.generation === 'existing').length;
+  const templates = ready.filter(i => i.generation === 'template').length;
+  const summary = [`新生成 ${ready.length-retained} 封`,templates && `其中模板草稿 ${templates} 封`,
+    retained && `保留原稿 ${retained} 封`,failed.length && `失败 ${failed.length} 家`].filter(Boolean).join(' · ');
+  return {firstLeadId:ready[0]?.leadId,summary,failed};
+}
+
+export type GenerationSummary = ReturnType<typeof summarizeGeneration>;

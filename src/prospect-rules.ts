@@ -1,5 +1,5 @@
 import { DOSSIER_DIMENSIONS, EVIDENCE_SOURCES, PROSPECT_BUCKETS, PROSPECT_CRM_FIELDS, PROSPECT_SOURCES,
-  type ProspectOutreachDraft, type ProspectSource, type RegionMarketMetric,
+  type LeadSummary, type ProspectLeadFilters, type ProspectOutreachDraft, type ProspectSource, type RegionMarketMetric,
   type AppliedFields, type CrmDecisions, type CrmFieldDiff, type DossierAssessment, type DossierDimension,
   type DossierStatus, type EvidenceInput, type ProspectCrmCustomer, type ProspectEvidence,
   type ContactEvent, type FollowupStep, type OutreachFields, type OutreachGate,
@@ -188,6 +188,20 @@ export function contactEmails(excerpt: string): string[] {
 
 export function isValidOutreachEmail(email: string) {
   return /^[\w+-]+(?:\.[\w+-]+)*@(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}$/i.test(email.trim());
+}
+
+export function filterProspectLeads(leads: readonly LeadSummary[], filters: ProspectLeadFilters) {
+  return leads.filter(lead => lead.status === 'active' &&
+    (!filters.country || lead.country === filters.country) &&
+    (!filters.source || lead.sourceTypes?.includes(filters.source)) &&
+    (filters.hasEmail === undefined || filters.hasEmail === isValidOutreachEmail(lead.email ?? '')) &&
+    (!filters.productFit || lead.dimensions.product_fit === filters.productFit) &&
+    (!filters.outreachStatus || (lead.outreachStatus ?? 'none') === filters.outreachStatus));
+}
+
+export function canDraftProspect(lead: LeadSummary) {
+  return lead.status === 'active' && !lead.dnc &&
+    !['sent','manually_sent','sending'].includes(lead.outreachStatus ?? '');
 }
 
 export function rankProspects(query: string, items: ProspectCandidate[]) {

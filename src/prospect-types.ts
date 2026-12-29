@@ -40,6 +40,7 @@ export type ProspectCounts = Record<ProspectBucket, number>;
 export const PROSPECT_SOURCES = ['public_web','controlled_maps','optional_api','agent_web','google_maps',
   'customs_public','manual_import'] as const;
 export type ProspectSource = typeof PROSPECT_SOURCES[number];
+export const DISCOVERY_SOURCES = ['agent_web','customs_public','google_maps'] as const satisfies readonly ProspectSource[];
 export const PROSPECT_WORKFLOW_KEYS = ['prospect_research','prospect_find','prospect_draft','prospect_send',
   'prospect_sync_replies','prospecting_autopilot'] as const;
 export type ProspectWorkflowKey = typeof PROSPECT_WORKFLOW_KEYS[number];
@@ -90,12 +91,23 @@ export interface DossierAssessment {
 }
 export interface ProspectCrmCustomer { id: string; name: string; email: string }
 export interface LeadSummary extends ProspectLead, DossierAssessment {
+  /** Present on the screening list. Existing clients and dossier snapshots can omit these projections. */
+  sourceTypes?: ProspectSource[];
+  outreachStatus?: ProspectOutreachDraft['status'] | null;
   linkedCrmCustomerId: string | null;
   linkedCrm: ProspectCrmCustomer | null;
   convertedAt: string | null;
   dossierUpdatedAt: string | null;
   dnc: boolean;
 }
+export interface ProspectLeadFilters {
+  country?: string;
+  source?: ProspectSource;
+  hasEmail?: boolean;
+  productFit?: DossierStatus;
+  outreachStatus?: ProspectOutreachDraft['status'] | 'none';
+}
+
 export interface LeadDossier extends LeadSummary {
   evidences: ProspectEvidence[];
 }
@@ -231,6 +243,8 @@ export interface BatchGenerateOutreachInput {
 }
 export interface BatchGenerateOutreachItem {
   leadId: string;
+  /** Existing versions must never be treated as new automation output. */
+  generation?: 'existing' | 'model' | 'template';
   ok: boolean;
   draft?: ProspectOutreachDraft;
   error?: string;
