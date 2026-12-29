@@ -2919,7 +2919,7 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   await page.waitForURL(/\/prospecting/);
   await page.locator('.prospecting-subtab').first().waitFor();
   const prospectingTabs = await page.locator('.prospecting-subtab').allTextContents();
-  assert.deepEqual(prospectingTabs, ['市场研究', '找潜客', '线索背调', '首封开发信', '回信与跟进']);
+  assert.deepEqual(prospectingTabs, ['市场调研', '客户寻找', '客户筛选', '首封开发信', '回信与跟进']);
   await page.getByRole('tab', {name: '首封开发信'}).click();
   await page.getByText('不会自动外发邮件').waitFor();
   assert.equal(await countVisibleRightToggles(page), 1);
@@ -3203,6 +3203,7 @@ test('M4 prospecting U04 market research, U05 7-bucket reconciliation, restore/u
             {code: '940511', label: '专用 LED 顶灯或壁灯'},
             {code: '940542', label: '其他专用 LED 电灯具'},
           ],
+          regionMetrics: [{region:'越南',estimatedVolume:'1,020 台',note:'2025 年进口'}],
           selectedHsCode: '940511',
           hsVersion: 1,
           hsHistory: [{code: '940511', version: 1, changedAt: nowIso}],
@@ -3236,7 +3237,8 @@ test('M4 prospecting U04 market research, U05 7-bucket reconciliation, restore/u
       }
       if (pathname === '/api/prospecting/batches' && req.method() === 'POST') {
         const body = req.postDataJSON();
-        const newId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+        if (body.sourceMode === 'customs_public') return route.fulfill({status:502,json:{error:'海关资料暂不可用'}});
+        const newId = 'cccccccc-cccc-4ccc-8ccc-' + String(batchOrder.length).padStart(12,'0');
         const created = {
           id: newId,
           query: body.query,
@@ -3315,7 +3317,8 @@ test('M4 prospecting U04 market research, U05 7-bucket reconciliation, restore/u
   // 1. U04 /prospecting/research: productName-only submit, separated HS candidates, switch HS -> stale banner + preserved history
   await page.goto('https://vela.test/prospecting/research');
   await page.getByLabel(/产品名称/).fill('LED 投光灯');
-  await page.getByRole('button', {name: '开始市场研究'}).click();
+  await page.getByRole('button', {name: '一键调研'}).click();
+  await page.getByRole('table',{name:'地区行情'}).getByText('1,020 台').waitFor();
   await page.locator('.prospecting-report-detail').getByText('940511').first().waitFor();
   await page.locator('.prospecting-report-detail').getByText('940542').first().waitFor();
   await page.getByRole('button', {name: '切换为此编码'}).click();
@@ -3324,7 +3327,7 @@ test('M4 prospecting U04 market research, U05 7-bucket reconciliation, restore/u
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
 
   // 2. U05 /prospecting/leads: fallback transparency, 7-bucket expand/filter, exclusion restore + undo toast
-  await page.getByRole('tab', {name: '找潜客'}).click();
+  await page.getByRole('tab', {name: '客户寻找'}).click();
   await page.waitForURL(/\/prospecting\/leads/);
   await page.getByText(/未配置专用服务，改用公开网页/).waitFor();
 
@@ -3350,6 +3353,12 @@ test('M4 prospecting U04 market research, U05 7-bucket reconciliation, restore/u
   await page.locator('.toast').getByText(/退回排除分桶/).waitFor();
   assert.equal(await page.locator('.prospecting-bucket-btn[data-bucket="excluded"] strong').textContent(), '2');
   assert.equal(await page.locator('.prospecting-bucket-btn[data-bucket="new_company"] strong').textContent(), '1');
+
+  await page.getByLabel('找客关键词').fill('LED wholesale HCMC');
+  await page.getByRole('button',{name:'一键找客'}).click();
+  await page.getByText(/海关公开资料检索失败/).waitFor();
+  await page.getByText(/互联网 新增 0 家.*Google Maps 新增 0 家/).waitFor();
+  assert.equal(await page.getByLabel('找客关键词').inputValue(),'LED wholesale HCMC');
 
   // 3. Controlled Maps batch creation & manual entry + <=1440px concurrent yield across 1440 / 1000 / 390px
   await page.getByRole('radio', {name: '受控 Maps 人工核对'}).click();
@@ -4010,6 +4019,7 @@ test('M5 prospecting U06 four-dimension dossier, evidence revoke/restore cascade
 
   // 1. Navigate to /prospecting/dossier and verify 4-cell status matrix + queue switch
   await page.goto('https://vela.test/prospecting/dossier');
+  await page.locator('.prospecting-dossier-queue button', {hasText: 'Saigon Solar & Lighting Co.'}).click();
   await page.locator('.prospecting-dossier-detail h3', {hasText: 'Saigon Solar & Lighting Co.'}).waitFor();
   assert.equal(await page.locator('.prospecting-dim-cell').count(), 4);
   await page.locator('.prospecting-dim-cell[data-dimension="direct_import_signal"]').getByText('已核').waitFor();
@@ -4590,6 +4600,7 @@ test('M6 multi-lead regressions: target lead routing, createOnly 409, delayed-GE
     bravoGetHeldResolve = resolve;
   });
 
+  const batchPayloads = [];
   const savePayloads = [];
   let markSentCalls = 0;
   let simulateBravoConflictOnce = true;
@@ -4657,7 +4668,14 @@ test('M6 multi-lead regressions: target lead routing, createOnly 409, delayed-GE
       return route.fulfill({json: {permissions: {canResearch: true, canProspect: true}, reports: [], batches: []}});
     }
     if (pathname === '/api/prospecting/leads' && req.method() === 'GET') {
-      return route.fulfill({json: leads.map(item => ({...item}))});
+      return route.fulfill({json: leads.map(item => ({...item,sourceTypes:['customs_public'],
+        outreachStatus:draftsByLead.get(item.id)?.status ?? null}))});
+    }
+    if (pathname === '/api/prospecting/outreach/batch-generate' && req.method() === 'POST') {
+      const input = req.postDataJSON();
+      batchPayloads.push(input);
+      return route.fulfill({json:{items:input.leadIds.map(leadId => leadId === bravoId ?
+        {leadId,ok:true,generation:'existing',draft:draftsByLead.get(bravoId)} : {leadId,ok:false,error:'暂未生成'})}});
     }
     if (pathname === `/api/prospecting/leads/${alphaId}/dossier` && req.method() === 'GET') {
       return route.fulfill({json: {...alpha, evidences: []}});
@@ -4764,6 +4782,30 @@ test('M6 multi-lead regressions: target lead routing, createOnly 409, delayed-GE
     errors.push(`unexpected route: ${req.method()} ${pathname}`);
     return route.fulfill({status: 404, json: {error: 'unexpected'}});
   });
+
+  // PAUL-8: filters intersect, partial success lands on the retained draft, retry only failed rows.
+  await page.goto('https://vela.test/prospecting/dossier');
+  await page.getByRole('combobox',{name:'国家或地区'}).selectOption('越南');
+  await page.getByRole('combobox',{name:'来源'}).selectOption('customs_public');
+  await page.getByRole('combobox',{name:'邮箱'}).selectOption('true');
+  await page.getByRole('combobox',{name:'产品匹配度'}).selectOption('verified');
+  await page.getByRole('combobox',{name:'发信状态'}).selectOption('none');
+  assert.equal(await page.locator('.prospecting-screen-table tbody tr').count(),1);
+  await page.getByLabel('全选当前可生成的客户').check();
+  await page.getByRole('button',{name:'重置'}).click();
+  const generate = page.getByRole('button',{name:'一键生成对应开发信'});
+  assert.equal(await generate.isDisabled(),true);
+  await page.getByLabel('选择 Alpha Industrial Co.').check();
+  await page.getByLabel('选择 Bravo Solar Ltd.').check();
+  await generate.click();
+  await page.waitForURL('https://vela.test/prospecting/outreach?lead='+bravoId);
+  await page.locator('.prospecting-outreach-bar h2',{hasText:'Bravo Solar Ltd.'}).waitFor();
+  assert.deepEqual(batchPayloads[0],{leadIds:[alphaId,bravoId],currentCompanyId:companyId,senderCompanyId:companyId});
+  await page.getByRole('button',{name:'查看失败客户'}).click();
+  await generate.click();
+  await page.getByText('本次未生成开发信，请核对后重试').waitFor();
+  assert.deepEqual(batchPayloads[1].leadIds,[alphaId]);
+  assert.equal(await page.getByLabel('选择 Alpha Industrial Co.').isChecked(),true);
 
   // 1. BLOCKER 6: U06 dossier for draftless alpha -> click 「首封开发信」 -> lands strictly on alpha (NOT bravo/charlie)
   await page.goto(`https://vela.test/prospecting/dossier?lead=${alphaId}`);
