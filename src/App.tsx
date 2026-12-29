@@ -48,6 +48,7 @@ const ProductLibraryPage = lazy(() => import('./products/ProductLibrary').then(m
 const GlossaryPage = lazy(() => import('./glossary/GlossaryPage').then(m => ({default: m.GlossaryPage})));
 const KnowledgeBasePage = lazy(() => import('./kb/KnowledgeBasePage').then(m => ({default: m.KnowledgeBasePage})));
 const CustomerLibraryPage = lazy(() => import('./crm/CustomerLibrary').then(m => ({default: m.CustomerLibraryPage})));
+const ItineraryPage = lazy(() => import('./itineraries/ItineraryPage').then(m => ({default: m.ItineraryPage})));
 const BotsPage = lazy(() => import('./bots/BotsPage').then(m => ({default: m.BotsPage})));
 const OrderPrefillReview = lazy(() => import('./bots/OrderPrefillReview').then(m => ({default: m.OrderPrefillReview})));
 const NewOrderRoute = lazy(() => import('./orders/OrderWizard').then(m => ({default: m.NewOrderRoute})));
@@ -314,6 +315,8 @@ function WorkspaceApp() {
             {phase2.enabled && <><Route path="/library" element={<ProductLibraryPage/>}/><Route path="/glossary" element={<GlossaryPage/>}/></>}
             <Route path="/knowledge" element={<KnowledgeBasePage/>}/>
             {phase3.enabled && <Route path="/customers" element={<CustomerLibraryPage/>}/>}
+            {phase3.enabled && <Route path="/itineraries" element={<ItineraryPage/>}/>}
+            {phase3.enabled && <Route path="/itineraries/*" element={<ItineraryPage/>}/>}
             <Route path="/bots" element={openAccess ? <Navigate to="/" replace/> : <BotsPage/>}/>
             <Route path="/bots/prefill/:runId" element={openAccess ? <Navigate to="/" replace/> : <OrderPrefillReview/>}/>
             <Route path="/bots/*" element={openAccess ? <Navigate to="/" replace/> : <BotsPage/>}/>

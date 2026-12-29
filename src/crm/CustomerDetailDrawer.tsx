@@ -23,6 +23,7 @@ import {
 } from '../shared/crm-view-model';
 import {Btn, preventImeSubmit} from '../shared/ui';
 import type {CustomerSummary} from './customer-views';
+import {CustomerItinerarySection} from './CustomerItinerarySection';
 import {isSafeExternalUrl} from './model';
 import type {CrmProfileDraft} from './useCustomerDraft';
 
@@ -638,6 +639,17 @@ export function CustomerDetailDrawer({
             </label>
           </div>
         </section>
+
+        {/* Section 3.5: Linked Itineraries & Offline Meeting Minutes */}
+        {!isNew && customer && (
+          <CustomerItinerarySection
+            customer={customer}
+            onSyncedToTimeline={() => {
+              setTimelineRevision(value => value + 1);
+              void crm.refresh();
+            }}
+          />
+        )}
 
         {/* Section 4: Linked Orders & On-Demand Unified Timeline */}
         {!isNew && customer && (

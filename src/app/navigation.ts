@@ -1,7 +1,7 @@
 import {normalizeChatPlatform, type ChatPlatform} from '../chat-types.ts';
 import {documentSections, orderSection} from '../orders/disclosure.ts';
 
-export type PrimarySection = 'overview' | 'chat' | 'prospecting' | 'customers' | 'orders' | 'bots' | 'library' | 'settings';
+export type PrimarySection = 'overview' | 'chat' | 'prospecting' | 'customers' | 'itineraries' | 'orders' | 'bots' | 'library' | 'settings';
 export type ExpandableGroupId = 'chat' | 'orders' | 'library' | 'settings';
 export type SettingsSectionId =
   | 'companies'
@@ -80,6 +80,7 @@ export function activePrimarySection(pathname: string): PrimarySection {
   if (matchesPrefix(path, '/chat')) return 'chat';
   if (matchesPrefix(path, '/prospecting')) return 'prospecting';
   if (matchesPrefix(path, '/customers')) return 'customers';
+  if (matchesPrefix(path, '/itineraries')) return 'itineraries';
   if (matchesPrefix(path, '/records') || matchesPrefix(path, '/orders')) return 'orders';
   if (matchesPrefix(path, '/bots')) return 'bots';
   if (matchesPrefix(path, '/library') || matchesPrefix(path, '/glossary') || matchesPrefix(path, '/knowledge')) return 'library';
@@ -103,6 +104,7 @@ export function primaryNavItems({
     {id: 'chat', to: '/chat', label: '聊天'},
     ...(!openAccess ? [{id: 'prospecting' as const, to: '/prospecting', label: '主动获客'}] : []),
     ...(phase3Enabled ? [{id: 'customers' as const, to: '/customers', label: '客户'}] : []),
+    ...(phase3Enabled ? [{id: 'itineraries' as const, to: '/itineraries', label: '行程与纪要'}] : []),
     {id: 'orders', to: '/records', label: '订单'},
     ...(!openAccess ? [{id: 'bots' as const, to: '/bots', label: 'Bots'}] : []),
     ...(phase2Enabled ? [{id: 'library' as const, to: '/library', label: '资料'}] : []),
