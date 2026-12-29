@@ -4,10 +4,13 @@ import {
   ArrowSquareOut,
   CaretDown,
   CaretUp,
+  EnvelopeSimple,
   Info,
   MapPin,
+  Phone,
   Plus,
   Warning,
+  WhatsappLogo,
 } from '@phosphor-icons/react';
 import type {
   ProspectBatch,
@@ -35,6 +38,7 @@ import {
   getVisibleBucketPills,
   parsePublicUrlsText,
   resolveMapsDrawerConcurrency,
+  searchProviderLabel,
   shouldCloseGlobalBotForMapsDrawer,
   sourceModeLabel,
   type ProspectBucketFilter,
@@ -242,7 +246,7 @@ export function LeadsSection({
       setBucketFilter('all');
       if (created.sourceMode === 'controlled_maps') {
         openMapsDrawer({mode: 'add'});
-        notify({text: '已创建受控 Maps 核对空批次，请在右侧抽屉逐条登记核对结论', kind: 'info'});
+        notify({text: '已建立地图核对批次，请在右侧登记企业核对结果', kind: 'info'});
       } else if (sources.length > 1) {
         setExpandBuckets(batches.some(b => b.counts.error > 0));
       } else if (created.counts.error || !created.rawHitCount) {
@@ -251,7 +255,7 @@ export function LeadsSection({
       } else if (created.fallbackReason) {
         notify({text: `检索完成（${created.fallbackReason}）`, kind: 'info'});
       } else {
-        notify({text: `已完成检索，共对账 ${created.rawHitCount} 条原始命中`, kind: 'success'});
+        notify({text: `检索完成，共获取 ${created.rawHitCount} 条企业记录`, kind: 'success'});
       }
     } catch (err) {
       if (!mountedRef.current) return;
@@ -491,8 +495,13 @@ export function LeadsSection({
           {activeBatch && (
             <div className="prospecting-batch-actions">
               <span className="prospecting-chip is-muted">
-                来源：{sourceModeLabel(activeBatch.effectiveSource)}
+                {sourceModeLabel(activeBatch.effectiveSource)}
               </span>
+              {activeBatch.searchProvider && (
+                <span className="prospecting-chip is-info">
+                  {searchProviderLabel(activeBatch.searchProvider)}
+                </span>
+              )}
               {activeBatch.mapsUrl && (
                 <a
                   href={activeBatch.mapsUrl}
@@ -674,8 +683,30 @@ export function LeadsSection({
                             <div className="prospecting-cell-company">
                               <strong>{hit.companyName || '（未识别企业名）'}</strong>
                               <span className="prospecting-cell-sub">
-                                {[hit.domain, hit.email].filter(Boolean).join(' · ') || '—'}
+                                {[hit.domain, hit.contactPerson].filter(Boolean).join(' · ') || '—'}
                               </span>
+                              {(hit.email || hit.phone || hit.whatsapp) && (
+                                <div className="prospecting-cw-hit-contacts">
+                                  {hit.email && (
+                                    <span className="prospecting-cw-hit-contact">
+                                      <EnvelopeSimple size={11} aria-hidden="true"/>
+                                      {hit.email}
+                                    </span>
+                                  )}
+                                  {hit.phone && (
+                                    <span className="prospecting-cw-hit-contact">
+                                      <Phone size={11} aria-hidden="true"/>
+                                      {hit.phone}
+                                    </span>
+                                  )}
+                                  {hit.whatsapp && (
+                                    <span className="prospecting-cw-hit-contact">
+                                      <WhatsappLogo size={11} aria-hidden="true"/>
+                                      {hit.whatsapp}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           </td>
                           <td>{hit.country || '—'}</td>
