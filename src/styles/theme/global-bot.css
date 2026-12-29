@@ -52,12 +52,12 @@
 /* 桌面端：按当前宽度与停靠方向并排让宽，零全屏灰色遮罩 */
 .workbench-shell.has-global-bot-open .main-shell,
 .workbench-shell.has-global-bot-open.is-global-bot-right .main-shell {
-  margin-right: var(--global-bot-w, 320px);
+  margin-right: var(--global-bot-w, 312px);
 }
 
 .workbench-shell.has-global-bot-open.is-global-bot-left .main-shell {
   margin-right: 0;
-  margin-left: calc(var(--shell-offset, var(--sidebar-w)) + var(--global-bot-w, 320px));
+  margin-left: calc(var(--shell-offset, var(--sidebar-w)) + var(--global-bot-w, 312px));
 }
 
 .workbench-shell.is-global-bot-resizing,
@@ -76,7 +76,7 @@
   top: var(--desktop-titlebar-height, 0px);
   right: 0;
   bottom: 0;
-  width: var(--global-bot-w, 320px);
+  width: var(--global-bot-w, 312px);
   z-index: 30;
   display: flex;
   flex-direction: column;
@@ -620,7 +620,7 @@
 
 @media (min-width: 1441px) {
   .workbench-shell.has-global-bot-open.is-global-bot-right .crm-drawer {
-    right: var(--global-bot-w, 320px);
+    right: var(--global-bot-w, 312px);
   }
 }
 

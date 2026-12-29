@@ -286,7 +286,7 @@ export function GlobalBotSidebar({
           aria-valuemin={GLOBAL_BOT_MIN_WIDTH}
           aria-valuemax={GLOBAL_BOT_MAX_WIDTH}
           aria-valuenow={width}
-          title="拖动调整宽度，双击恢复默认（320px）"
+          title="拖动调整宽度，双击恢复默认（312px）"
           onPointerDown={handleStartResize}
           onDoubleClick={() => onChangeWidth(GLOBAL_BOT_DEFAULT_WIDTH, true)}
           onKeyDown={handleSplitterKeyDown}

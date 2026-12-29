@@ -53,6 +53,18 @@ function sanitizeLine(raw) {
     .slice(0, 240);
 }
 
+function buildInstallEnv(env, home, platform) {
+  const next = {...env};
+  if (platform === 'win32') {
+    for (const key of Object.keys(next)) {
+      if (key.toLowerCase() === 'path') delete next[key];
+    }
+  }
+  next.PATH = cliPath(env, home, platform);
+  next.npm_config_update_notifier = 'false';
+  return next;
+}
+
 export async function installProviderCli({
   provider,
   home = homedir(),
@@ -142,7 +154,7 @@ export async function installProviderCli({
     try {
       child = spawnFn(npm.file, installArgs, {
         cwd: toolsDir,
-        env: {...env, PATH: cliPath(env), npm_config_update_notifier: 'false'},
+        env: buildInstallEnv(env, home, platform),
         shell: false,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],

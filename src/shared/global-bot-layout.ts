@@ -1,6 +1,6 @@
 export const GLOBAL_BOT_MIN_WIDTH = 260;
 export const GLOBAL_BOT_MAX_WIDTH = 520;
-export const GLOBAL_BOT_DEFAULT_WIDTH = 320;
+export const GLOBAL_BOT_DEFAULT_WIDTH = 312;
 export const GLOBAL_BOT_LAYOUT_STORAGE_KEY = 'vela-global-bot-layout-v1';
 
 export type GlobalBotDock = 'right' | 'left';

@@ -12,29 +12,30 @@ import {
   saveGlobalBotLayout,
 } from './global-bot-layout.ts';
 
-test('clampGlobalBotWidth enforces 260-520px bounds and defaults to 320px', () => {
+test('clampGlobalBotWidth enforces 260-520px bounds and defaults to 312px', () => {
   assert.equal(clampGlobalBotWidth(100), GLOBAL_BOT_MIN_WIDTH);
   assert.equal(clampGlobalBotWidth(800), GLOBAL_BOT_MAX_WIDTH);
   assert.equal(clampGlobalBotWidth(365.4), 365);
   assert.equal(clampGlobalBotWidth(Number.NaN), GLOBAL_BOT_DEFAULT_WIDTH);
   assert.equal(clampGlobalBotWidth('invalid'), GLOBAL_BOT_DEFAULT_WIDTH);
+  assert.equal(GLOBAL_BOT_DEFAULT_WIDTH, 312);
 });
 
 test('computeResizedGlobalBotWidth handles both right-dock and left-dock drag directions', () => {
   assert.equal(
-    computeResizedGlobalBotWidth({dock: 'right', startWidth: 320, startX: 1000, currentX: 920}),
-    400,
+    computeResizedGlobalBotWidth({dock: 'right', startWidth: 312, startX: 1000, currentX: 920}),
+    392,
   );
   assert.equal(
-    computeResizedGlobalBotWidth({dock: 'right', startWidth: 320, startX: 1000, currentX: 1200}),
+    computeResizedGlobalBotWidth({dock: 'right', startWidth: 312, startX: 1000, currentX: 1200}),
     GLOBAL_BOT_MIN_WIDTH,
   );
   assert.equal(
-    computeResizedGlobalBotWidth({dock: 'left', startWidth: 320, startX: 500, currentX: 600}),
-    420,
+    computeResizedGlobalBotWidth({dock: 'left', startWidth: 312, startX: 500, currentX: 600}),
+    412,
   );
   assert.equal(
-    computeResizedGlobalBotWidth({dock: 'left', startWidth: 320, startX: 500, currentX: 900}),
+    computeResizedGlobalBotWidth({dock: 'left', startWidth: 312, startX: 500, currentX: 900}),
     GLOBAL_BOT_MAX_WIDTH,
   );
 });
@@ -45,13 +46,13 @@ test('loadGlobalBotLayout / saveGlobalBotLayout persist width and dock position 
     getItem: (k: string) => store.get(k) ?? null,
     setItem: (k: string, v: string) => { store.set(k, v); },
   };
-  assert.deepEqual(loadGlobalBotLayout(storage), {width: 320, dock: 'right'});
+  assert.deepEqual(loadGlobalBotLayout(storage), {width: 312, dock: 'right'});
 
   saveGlobalBotLayout({width: 440, dock: 'left'}, storage);
   assert.deepEqual(loadGlobalBotLayout(storage), {width: 440, dock: 'left'});
 
   store.set(GLOBAL_BOT_LAYOUT_STORAGE_KEY, '{bad-json');
-  assert.deepEqual(loadGlobalBotLayout(storage), {width: 320, dock: 'right'});
+  assert.deepEqual(loadGlobalBotLayout(storage), {width: 312, dock: 'right'});
   assert.equal(normalizeGlobalBotDock('unknown'), 'right');
   assert.equal(normalizeGlobalBotDock('left'), 'left');
 });

@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {runInNewContext} from 'node:vm';
-import {cliDirectories, findProviderCli, velaToolsBinDir, velaToolsDir} from './bot-cli.mjs';
+import {cliDirectories, cliPath, findNpmCli, findProviderCli, velaToolsBinDir, velaToolsDir} from './bot-cli.mjs';
 import {
   CLI_INSTALL_SPECS,
   NODE_DOWNLOAD_GUIDE_URL,
@@ -88,9 +88,26 @@ test('CLI installer returns structured npm_missing guide when local npm is unava
 
 test('CLI installer installs isolated into ~/.vela/tools, prepends scan paths and auto-refreshes BotProviders', async t => {
   const home = makeTempDir(t, 'paul12-cli-iso-');
-  const dirs = cliDirectories(home, {PATH: '/usr/bin'}, 'darwin');
+  const isWin = process.platform === 'win32';
+  const dirs = cliDirectories(home, {PATH: isWin ? 'C:\\Windows\\System32' : '/usr/bin'}, process.platform);
   assert.equal(dirs[0], velaToolsBinDir(home));
   assert.equal(dirs[1], velaToolsDir(home));
+
+  const materializeFakeClaude = () => {
+    const binDir = velaToolsBinDir(home);
+    const pkgDir = join(velaToolsDir(home), 'node_modules', '@anthropic-ai', 'claude-code');
+    mkdirSync(binDir, {recursive: true});
+    mkdirSync(pkgDir, {recursive: true});
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({name: '@anthropic-ai/claude-code', bin: {claude: 'cli.js'}}));
+    writeFileSync(join(pkgDir, 'cli.js'), 'console.log("1.2.3");\n');
+    writeFileSync(
+      join(binDir, 'claude.cmd'),
+      '@ECHO off\r\n"%dp0%\\..\\@anthropic-ai\\claude-code\\cli.js" %*\r\n',
+    );
+    const posixBin = join(binDir, 'claude');
+    writeFileSync(posixBin, '#!/bin/sh\necho "1.2.3"\n');
+    if (!isWin) chmodSync(posixBin, 0o755);
+  };
 
   const spawnCalls = [];
   const fakeSpawn = (file, args, opts) => {
@@ -100,23 +117,22 @@ test('CLI installer installs isolated into ~/.vela/tools, prepends scan paths an
     child.stderr = new EventEmitter();
     child.kill = () => {};
     queueMicrotask(() => {
-      const binDir = velaToolsBinDir(home);
-      mkdirSync(binDir, {recursive: true});
-      const binFile = join(binDir, 'claude');
-      writeFileSync(binFile, '#!/bin/sh\necho "1.2.3"\n');
-      chmodSync(binFile, 0o755);
+      materializeFakeClaude();
       child.stdout.emit('data', Buffer.from('added 12 packages in 2s\n'));
       child.emit('close', 0);
     });
     return child;
   };
 
+  const fakeNpm = isWin
+    ? {file: 'C:\\Program Files\\nodejs\\node.exe', args: ['C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js']}
+    : {file: '/opt/homebrew/bin/npm', args: []};
   const progress = [];
   const result = await installProviderCli({
     provider: 'claude',
     home,
-    platform: 'darwin',
-    findNpm: () => ({file: '/opt/homebrew/bin/npm', args: []}),
+    platform: process.platform,
+    findNpm: () => fakeNpm,
     spawnFn: fakeSpawn,
     onProgress: ev => progress.push(ev),
   });
@@ -124,14 +140,20 @@ test('CLI installer installs isolated into ~/.vela/tools, prepends scan paths an
   assert.equal(result.ok, true);
   assert.equal(result.code, 'installed');
   assert.equal(spawnCalls.length, 1);
-  assert.equal(spawnCalls[0].file, '/opt/homebrew/bin/npm');
-  assert.deepEqual(spawnCalls[0].args, ['install', '--prefix', velaToolsDir(home), '--no-audit', '--no-fund', '@anthropic-ai/claude-code']);
+  assert.equal(spawnCalls[0].file, fakeNpm.file);
+  assert.deepEqual(spawnCalls[0].args, [...fakeNpm.args, 'install', '--prefix', velaToolsDir(home), '--no-audit', '--no-fund', '@anthropic-ai/claude-code']);
   assert.equal(spawnCalls[0].opts.shell, false);
   assert.ok(progress.some(p => p.phase === 'installing'));
   assert.ok(progress.some(p => p.phase === 'verifying'));
 
-  const found = findProviderCli('claude', home, {PATH: ''}, 'darwin');
-  assert.equal(found?.file, join(velaToolsBinDir(home), 'claude'));
+  const found = findProviderCli('claude', home, process.env, process.platform);
+  assert.ok(found, 'installed claude CLI should be discoverable from ~/.vela/tools');
+  if (isWin) {
+    assert.ok(found.file.toLowerCase().endsWith('node.exe'));
+    assert.equal(found.args[0], realpathSync.native(join(velaToolsDir(home), 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js')));
+  } else {
+    assert.equal(found.file, join(velaToolsBinDir(home), 'claude'));
+  }
 
   // Verify BotProviders.installCli refreshes availability immediately after install.
   const root = makeTempDir(t, 'paul12-cli-runner-');
@@ -152,12 +174,48 @@ test('CLI installer installs isolated into ~/.vela/tools, prepends scan paths an
   t.after(() => runner.dispose());
   const installed = await runner.providers.installCli(
     {provider: 'claude'},
-    {findNpm: () => ({file: '/opt/homebrew/bin/npm', args: []}), spawnFn: fakeSpawn, platform: 'darwin'},
+    {findNpm: () => fakeNpm, spawnFn: fakeSpawn, platform: process.platform},
   );
   assert.equal(installed.ok, true);
   assert.equal(installed.cliInstalled, true);
   assert.equal(installed.cliVersion, '1.2.3');
   assert.ok(sent.some(([ch, ev]) => ch === 'providerCliInstallProgress' && ev.phase === 'done'));
+});
+
+test('Windows CLI scanner handles ; PATH delimiter, npm.cmd -> npm-cli.js, and isolated ~/.vela/tools .cmd shims', t => {
+  const home = makeTempDir(t, 'paul12-win-cli-');
+  const nodeDir = makeTempDir(t, 'paul12-win-node-');
+  const extraDir = makeTempDir(t, 'paul12-win-extra-');
+
+  const nodeExe = join(nodeDir, 'node.exe');
+  const npmCliJs = join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  mkdirSync(join(nodeDir, 'node_modules', 'npm', 'bin'), {recursive: true});
+  writeFileSync(nodeExe, '');
+  if (process.platform !== 'win32') chmodSync(nodeExe, 0o755);
+  writeFileSync(npmCliJs, '// fake npm-cli.js\n');
+  writeFileSync(join(nodeDir, 'npm.cmd'), '@ECHO off\r\n"%~dp0\\node.exe" "%~dp0\\node_modules\\npm\\bin\\npm-cli.js" %*\r\n');
+
+  const winEnv = {Path: `${nodeDir};${extraDir}`};
+  const winDirs = cliDirectories(home, winEnv, 'win32');
+  assert.equal(winDirs[0], velaToolsBinDir(home));
+  assert.equal(winDirs[1], velaToolsDir(home));
+  assert.ok(winDirs.includes(nodeDir));
+  assert.ok(winDirs.includes(extraDir));
+  assert.ok(cliPath(winEnv, home, 'win32').includes(';'));
+
+  const npm = findNpmCli(home, winEnv, 'win32');
+  assert.deepEqual(npm, {file: nodeExe, args: [npmCliJs]});
+
+  const binDir = velaToolsBinDir(home);
+  const pkgDir = join(velaToolsDir(home), 'node_modules', '@anthropic-ai', 'claude-code');
+  mkdirSync(binDir, {recursive: true});
+  mkdirSync(pkgDir, {recursive: true});
+  writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({name: '@anthropic-ai/claude-code', bin: {claude: 'cli.js'}}));
+  writeFileSync(join(pkgDir, 'cli.js'), 'console.log("1.2.3");\n');
+  writeFileSync(join(binDir, 'claude.cmd'), '@ECHO off\r\n"%dp0%\\..\\@anthropic-ai\\claude-code\\cli.js" %*\r\n');
+
+  const found = findProviderCli('claude', home, winEnv, 'win32');
+  assert.deepEqual(found, {file: nodeExe, args: [realpathSync.native(join(pkgDir, 'cli.js'))]});
 });
 
 // ===== 2. Multi-Account removeSlot / resetSlot & Deadlock Recovery =====
