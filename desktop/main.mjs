@@ -21,6 +21,7 @@ import {BotScheduler} from './bot-scheduler.mjs';
 import {BotBusyError, cleanBotRuns, CodexRunner} from './bot-runner.mjs';
 import {TranslationScheduler} from './translation-queue.mjs';
 import {VelaBrowserManager} from './vela-browser.mjs';
+import {SlotRecoveryError, cleanupSlotStorage, removeSlotFromStore, trackSlotQueueDir} from './slot-manager.mjs';
 
 function runPlatform(ctx, action, data) {
   if (ctx.platform === 'meta') return runMeta(ctx.page, action, data);
@@ -63,9 +64,9 @@ function incomingMessages(peerJid, snapshot) {
 function bubbleEntry({peerJid, dir, externalMsgId, bodyText}, text) {
   if (isMetaKey(peerJid)) return dir === 'out' ? {externalMsgId, dir: 'out', bodyText, text} : {externalMsgId, bodyText, text};
   const prefix = dir === 'out' ? 'true_' : 'false_';
-  return dir === 'out'
-    ? {dataId: prefix + peerJid + '_' + externalMsgId, dir: 'out', externalMsgId, text}
-    : {dataId: prefix + peerJid + '_' + externalMsgId, externalMsgId, text};
+  const base = {dataId: prefix + peerJid + '_' + externalMsgId, externalMsgId, text};
+  if (isZaloKey(peerJid)) return {...base, dir, bodyText};
+  return dir === 'out' ? {...base, dir: 'out'} : base;
 }
 
 export function cachedBubbleEntries(queue, peerJid, snapshot) {
@@ -364,7 +365,7 @@ function emptyStatus(slot, slots, platform) {
   return {
     slot, slots, platform, accountName: '', pageId: '', canGoBack: false, canGoForward: false,
     waState: 'loading', waJid: '', accountStatus: 'unregistered',
-    pendingQueue: 0, pendingMedia: 0, lastSyncAt: null, lastError: '',
+    pendingQueue: 0, pendingMedia: 0, lastSyncAt: null, lastError: '', slotRecovery: null,
   };
 }
 
@@ -577,6 +578,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
   });
   guardPage(shell, config.tradeKitOrigin, () => win.isVisible());
   let current;
+  let blockedStatus = null;
   let suspended = false;
   let layout;
   let shellLayout = null;
@@ -618,6 +620,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     switching = Promise.resolve();
     for (const ctx of viewsByKey.values()) void dispose(ctx);
     activePlatform = DEFAULT_CHAT_PLATFORM;
+    blockedStatus = null;
     metaUrls = {};
     slotFiles = metaUrlFile = null;
     for (const platform of Object.keys(slotsByPlatform)) {
@@ -857,8 +860,17 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
         checkView(ctx);
         return result;
       } catch (error) {
-        if (ctx.identity === identity && !signal.aborted && (error.status === 401 || error.status === 403
-          || (args[0] === 'accounts/register' && error.status === 409))) resetSession();
+        if (ctx.identity === identity && !signal.aborted) {
+          if (error.status === 401 || error.status === 403) resetSession();
+          else if (args[0] === 'accounts/register' && error.status === 409) {
+            throw new SlotRecoveryError(
+              'conflict_409',
+              ctx.platform,
+              ctx.status.slot,
+              error.message || '该账号已绑定到其他成员，请解除绑定并重新登录',
+            );
+          }
+        }
         throw error;
       }
     };
@@ -870,8 +882,12 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     checkView(ctx);
     if (ctx.owner !== account.waJid) throw new Error('聊天账号已切换');
     if (account.memberId !== ctx.identity.memberId || !['active', 'pending'].includes(account.status)) {
-      resetSession();
-      throw new Error('账号已停用或已转派，请联系管理员');
+      throw new SlotRecoveryError(
+        'account_disabled',
+        ctx.platform,
+        ctx.status.slot,
+        '该账号已停用或已转派，请解除绑定并重新登录',
+      );
     }
     if (ctx.boundAccount !== account.id) {
       writeFileSync(ctx.bindingFile, account.id);
@@ -885,7 +901,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     ctx.account = account;
     const lastError = account.status === 'pending' ? '待管理员审批' : '';
     if (ctx === current && lastError && ctx.status.accountStatus !== account.status) broadcast('syncNotice', lastError);
-    update(ctx, {accountStatus: account.status, lastError});
+    update(ctx, {accountStatus: account.status, lastError, slotRecovery: null});
     return account;
   }
 
@@ -1011,7 +1027,10 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     }
     const account = await verifyAccount(ctx, snapshot, !force && !forceMsgIds.size);
     if (!selected() || account.status !== 'active' || ctx.owner !== waJid) return;
-    ctx.queue ??= new LocalQueue(root, ctx.identity, status.slot, waJid, platform);
+    if (!ctx.queue) {
+      ctx.queue = new LocalQueue(root, ctx.identity, status.slot, waJid, platform);
+      trackSlotQueueDir(root, ctx.identity, platform, status.slot, ctx.queue.dir);
+    }
     await renderCached(ctx, snapshot);
     if (!selected() || ctx.owner !== waJid) return;
     const visible = startedVisible && foreground(ctx);
@@ -1028,15 +1047,36 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     if (!selected() || ctx.owner !== waJid) return;
     const lastError = ctx.queue.hasQuarantined() ? '部分消息或附件未同步，点击“立即同步”重试' : '';
     update(ctx, {lastSyncAt: new Date().toISOString(), lastError});
-    if (!activeChat || activeChat.isGroup) return;
+    const logZaloSkip = (reason, detail = {}) => {
+      if (platform !== 'zalo') return;
+      const sig = `${reason}:${activeChat?.peerJid ?? ''}`;
+      if (ctx.lastZaloSkipSig === sig) return;
+      ctx.lastZaloSkipSig = sig;
+      console.info('[zalo-translate] skip', {reason, slot: status.slot, ...detail});
+    };
+    if (!activeChat) {
+      logZaloSkip('no_active_chat');
+      return;
+    }
+    if (activeChat.isGroup) {
+      logZaloSkip('group_chat');
+      return;
+    }
     const active = () => selected() && ctx.owner === waJid && ctx.chat?.peerJid === activeChat.peerJid;
     if (!active()) return;
     if (!ctx.chat.threadId) {
       const thread = await findThread(request, account.id, activeChat.peerJid, ctx.threadsByPeer);
-      if (!thread || !active()) return;
+      if (!thread || !active()) {
+        if (!thread) logZaloSkip('thread_not_found');
+        return;
+      }
       setChat(ctx, {...activeChat, threadId: thread.id, detectedLang: thread.detectedLang || ctx.chat.detectedLang});
     }
-    if (!autoTranslate) return;
+    if (!autoTranslate) {
+      logZaloSkip('auto_translate_disabled');
+      return;
+    }
+    ctx.lastZaloSkipSig = null;
     const enabled = () => autoTranslate && active();
     if (requestedChat?.waJid !== waJid || requestedChat.peerJid !== activeChat.peerJid) forceMsgIds.clear();
     const scopeKey = translationScope(ctx, activeChat.peerJid);
@@ -1060,7 +1100,17 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     if (ctx.chat?.threadId && active()) {
       ctx.threadsByPeer.set(activeChat.peerJid, {id: ctx.chat.threadId, detectedLang: ctx.chat.detectedLang || ''});
     }
-    if (enabled()) await runPlatform(ctx, 'render', {waJid, peerJid: activeChat.peerJid, args: [entries]});
+    if (enabled()) {
+      const renderStats = await runPlatform(ctx, 'render', {waJid, peerJid: activeChat.peerJid, args: [entries]});
+      if (platform === 'zalo' && entries.length > 0 && renderStats && renderStats.matchedById + renderStats.matchedByText === 0) {
+        console.warn('[zalo-translate] render_unmatched', {
+          slot: status.slot,
+          entries: entries.length,
+          totalBubbles: renderStats.totalBubbles,
+          unmatched: renderStats.unmatched,
+        });
+      }
+    }
   }
 
   async function refresh(force = false) {
@@ -1080,6 +1130,10 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
       const seq = ctx.status.switchSeq;
       ctx.running = poll(ctx, force || ctx.refreshVerify).catch(error => {
         if (!isCurrent(ctx) || seq !== ctx.status.switchSeq) return;
+        if (error instanceof SlotRecoveryError) {
+          enterSlotRecovery(error.platform, error.slot, error, ctx);
+          return;
+        }
         if (error.status === 429) {
           notifyRateLimited();
           return;
@@ -1101,7 +1155,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     }
     await ctx.running;
     if (waited && current === ctx && ctx.running) await ctx.running;
-    return current?.status;
+    return current?.status ?? blockedStatus;
   }
 
   async function clearNativeAndSubmit(ctx, req) {
@@ -1306,6 +1360,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
       if (old.platform === 'zalo') void runPlatform(old, 'backgroundHidden', true).catch(() => {});
     }
     current = ctx;
+    blockedStatus = null;
     ctx.activated = true;
     ctx.lastActivatedAt = Date.now();
     activePlatform = ctx.platform;
@@ -1336,6 +1391,53 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     }
   }
 
+  function enterSlotRecovery(platform, slot, error, existingCtx = null, foregroundSwitch = true) {
+    const recovery = {
+      reason: error.code,
+      message: error.message || '账号绑定异常，请解除绑定并重新登录',
+      slot,
+      platform,
+    };
+    const ctx = existingCtx ?? viewsByKey.get(viewKey(platform, slot)) ?? null;
+    const accountStatus = error.code === 'account_disabled' || error.code === 'binding_mismatch' ? 'disabled' : 'unknown';
+    const shouldReplaceCurrent = foregroundSwitch || !current || current === ctx
+      || (activePlatform === platform && activeSlotByPlatform[platform] === slot);
+    if (ctx && viewsByKey.get(ctx.key) === ctx) {
+      void dispose(ctx);
+    }
+    if (!shouldReplaceCurrent && current) {
+      update(current, {});
+      return current.status;
+    }
+    if (current) {
+      pause(current);
+      if (current.observation) current.observation.visible = false;
+      current.visible = false;
+      current.view.setVisible(false);
+      for (const child of current.childWindows) if (!child.isDestroyed()) child.destroy();
+      current = null;
+    }
+    activePlatform = platform;
+    activeSlotByPlatform[platform] = slot;
+    const slots = [...(slotsByPlatform[platform] ?? [slot])];
+    blockedStatus = {
+      ...emptyStatus(slot, slots, platform),
+      waState: 'error',
+      accountStatus,
+      lastError: recovery.message,
+      slotRecovery: recovery,
+      generation,
+      switchSeq: ++switchSeq,
+      revision: 1,
+      activeChat: null,
+      liveViews: liveViews(),
+    };
+    broadcast('activeChat', null);
+    broadcast('status', blockedStatus);
+    broadcast('syncNotice', recovery.message);
+    return blockedStatus;
+  }
+
   function revalidate(ctx) {
     if (ctx.rechecking) return;
     const {boundAccount, owner} = ctx;
@@ -1349,6 +1451,10 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
       ctx.bindingVerifiedAt = Date.now();
     }).catch(error => {
       if (viewsByKey.get(ctx.key) !== ctx) return;
+      if (error instanceof SlotRecoveryError) {
+        enterSlotRecovery(error.platform, error.slot, error, ctx, ctx === current);
+        return;
+      }
       if ([401, 403].includes(error.status)) return resetSession();
       if (boundAccount !== ctx.boundAccount || owner !== ctx.owner) return;
       ctx.account = null;
@@ -1375,7 +1481,14 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
       const stale = !target.activated || target.bindingVerifiedAt === undefined || Date.now() - target.bindingVerifiedAt >= 30000;
       // A hidden page still navigating has no usable content. Recheck before its first exposure.
       if (!target.activated && !target.loaded && target.boundAccount) {
-        await verifyBinding(target.identity, platform, target.boundAccount, false, target);
+        try {
+          await verifyBinding(target.identity, platform, target.boundAccount, false, target);
+        } catch (error) {
+          if (error instanceof SlotRecoveryError) {
+            return enterSlotRecovery(error.platform, error.slot, error, target);
+          }
+          throw error;
+        }
         target.bindingVerifiedAt = Date.now();
         if (request !== switchRequest) return current?.status;
         return activate(target);
@@ -1384,7 +1497,16 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
       if (stale) revalidate(target);
       return status;
     }
-    const ctx = await createHidden(platform, slot, add);
+    let ctx;
+    try {
+      ctx = await createHidden(platform, slot, add);
+    } catch (error) {
+      if (error instanceof SlotRecoveryError) {
+        if (request !== switchRequest) return current?.status ?? blockedStatus ?? idleStatus();
+        return enterSlotRecovery(error.platform, error.slot, error);
+      }
+      throw error;
+    }
     checkView(ctx);
     if (request !== switchRequest) {
       update(ctx, {});
@@ -1404,7 +1526,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     return task;
   }
 
-  async function verifyBinding(owner, platform, boundAccount, prewarm = false, ctx) {
+  async function verifyBinding(owner, platform, boundAccount, prewarm = false, ctx, slotHint = null) {
     const request = chatClient(tradeKitSession, owner.origin, sessionController.signal);
     const {accounts} = await request('accounts?platform=' + platform);
     checkGeneration(owner.generation);
@@ -1414,8 +1536,9 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     }
     const account = accounts.find(a => a.id === boundAccount && a.memberId === owner.memberId);
     if (account?.status === 'active' || (!prewarm && account?.status === 'pending')) return;
-    if (!prewarm) resetSession();
-    throw new Error('账号已停用或已转派，请联系管理员');
+    const slot = ctx?.status.slot ?? slotHint ?? activeSlotByPlatform[platform] ?? 'primary';
+    if (prewarm) throw new Error('账号已停用或已转派，请联系管理员');
+    throw new SlotRecoveryError('binding_mismatch', platform, slot, '该分区绑定的账号已停用或已转派，请解除绑定并重新登录');
   }
 
   async function buildView(platform, slot, add, prewarm) {
@@ -1429,7 +1552,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     const boundAccount = existsSync(bindingFile) ? readFileSync(bindingFile, 'utf8') : null;
     const key = viewKey(platform, slot);
     if (prewarm && (!boundAccount || viewsByKey.has(key))) throw new Error('没有可预热的账号');
-    if (boundAccount !== null) await verifyBinding(owner, platform, boundAccount, prewarm);
+    if (boundAccount !== null) await verifyBinding(owner, platform, boundAccount, prewarm, null, slot);
     const ses = session.fromPartition(partition);
     await guardSession(ses, {platform});
     checkGeneration(owner.generation);
@@ -1531,7 +1654,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
       void tick(ctx);
     });
     void page.loadURL(meta ? metaUrls[slot] ?? metaEntryUrl : zalo ? zaloOrigin : waOrigin).catch(error => {
-      if (!meta || error?.code !== 'ERR_ABORTED') failed();
+      if (error?.code !== 'ERR_ABORTED') failed();
     });
     return ctx;
   }
@@ -1802,6 +1925,79 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     }));
   }
 
+  function parseSlotInput(raw, allowEmptySlot = false) {
+    const platform = raw && typeof raw === 'object' && raw.platform !== undefined
+      ? normalizeDesktopPlatform(raw.platform)
+      : activePlatform;
+    if (!platform) throw new Error('平台无效');
+    const rawSlot = typeof raw === 'string' ? raw : raw?.slot;
+    const slot = typeof rawSlot === 'string' && rawSlot.trim()
+      ? rawSlot.trim()
+      : (allowEmptySlot ? (activeSlotByPlatform[platform] ?? 'primary') : '');
+    if (!slot) throw new Error('请选择已有账号分区');
+    return {platform, slot};
+  }
+
+  function removeSlotAction(raw) {
+    const request = ++switchRequest;
+    return serializeSwitch(() => authenticated(async () => {
+      const {platform, slot} = parseSlotInput(raw, false);
+      const owner = identity;
+      const slots = slotsByPlatform[platform];
+      if (!Array.isArray(slots) || !slots.includes(slot)) throw new Error('未找到该账号分区');
+      if (slot === 'primary') throw new Error('主账号不可删除，请使用退出并清空本机登录态');
+      const key = viewKey(platform, slot);
+      const existing = viewsByKey.get(key);
+      if (existing && existing.status.waState === 'ready' && existing.owner && await hasOutgoing(existing)) {
+        throw new Error('还有消息待处理，请先完成发送或删除失败记录');
+      }
+      const wasActive = (current && current.key === key)
+        || (blockedStatus && blockedStatus.platform === platform && blockedStatus.slot === slot)
+        || (activePlatform === platform && activeSlotByPlatform[platform] === slot);
+      const activeQueueDir = existing?.queue?.dir;
+      if (existing) await dispose(existing);
+      await cleanupSlotStorage({
+        root, owner, platform, slot, session, metaUrls, metaUrlFile, activeQueueDir,
+      });
+      const remaining = removeSlotFromStore({slotsByPlatform, slotFiles, platform, slot});
+      for (const ctx of viewsByKey.values()) {
+        if (ctx.platform === platform) ctx.status = {...ctx.status, slots: [...remaining]};
+      }
+      if (blockedStatus && blockedStatus.platform === platform && blockedStatus.slot === slot) {
+        blockedStatus = null;
+      }
+      if (wasActive) {
+        activeSlotByPlatform[platform] = remaining[0];
+        return switchSlot(remaining[0], false, platform, request);
+      }
+      if (current && current.platform === platform) {
+        update(current, {slots: [...remaining]});
+      }
+      return current?.status ?? blockedStatus ?? idleStatus();
+    }));
+  }
+
+  function resetSlotAction(raw) {
+    const request = ++switchRequest;
+    return serializeSwitch(() => authenticated(async () => {
+      const {platform, slot} = parseSlotInput(raw, true);
+      const owner = identity;
+      const slots = slotsByPlatform[platform];
+      if (!Array.isArray(slots) || !slots.includes(slot)) throw new Error('未找到该账号分区');
+      const key = viewKey(platform, slot);
+      const existing = viewsByKey.get(key);
+      const activeQueueDir = existing?.queue?.dir;
+      if (existing) await dispose(existing);
+      if (blockedStatus && blockedStatus.platform === platform && blockedStatus.slot === slot) {
+        blockedStatus = null;
+      }
+      await cleanupSlotStorage({
+        root, owner, platform, slot, session, metaUrls, metaUrlFile, activeQueueDir,
+      });
+      return switchSlot(slot, false, platform, request);
+    }));
+  }
+
   const handlers = {
     setWindowTheme,
     getAppInfo: () => ({name: 'Vela', platform: process.platform, standalone: Boolean(config.standalone),
@@ -1809,7 +2005,9 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     switchPlatform: raw => requestView(normalizeDesktopPlatform(raw)),
     switchSlot: slot => requestView(activePlatform, slot ?? null),
     addSlot: () => requestView(activePlatform, randomUUID(), true),
-    getStatus: () => current?.status ?? idleStatus(),
+    removeSlot: raw => removeSlotAction(raw),
+    resetSlot: raw => resetSlotAction(raw),
+    getStatus: () => current?.status ?? blockedStatus ?? idleStatus(),
     resetSession: () => {
       shellLayout = null;
       resetSession();

@@ -43,12 +43,45 @@ export const PERMISSION_MODE_META = [
   },
 ] as const;
 
+export type BotCliInstallCode =
+  | 'installed'
+  | 'npm_missing'
+  | 'guide_only'
+  | 'unsupported_provider'
+  | 'install_failed'
+  | 'cancelled';
+
+export interface BotCliInstallProgressEvent {
+  provider: BotProviderId;
+  phase: 'installing' | 'verifying' | 'done' | 'npm_missing' | 'guide' | 'error' | 'cancelled';
+  message: string;
+  line?: string;
+  updatedAt: string;
+}
+
+export interface BotCliInstallResult {
+  ok: boolean;
+  code: BotCliInstallCode;
+  provider: string;
+  message: string;
+  guideUrl?: string;
+  packageName?: string;
+  toolsDir?: string;
+  binDir?: string;
+  exitCode?: number;
+  stderrTail?: string;
+  cliInstalled?: boolean;
+  cliVersion?: string | null;
+}
+
 export const PROVIDER_META: Readonly<Record<BotProviderId, {
   name: string;
   kind: 'cli' | 'api' | 'hybrid';
   defaultBaseUrl: string | null;
   consoleUrl: string;
   cliHint?: string;
+  cliInstallKind?: 'npm' | 'guide';
+  cliGuideUrl?: string;
 }>> = {
   codex: {
     name: 'Codex',
@@ -56,6 +89,7 @@ export const PROVIDER_META: Readonly<Record<BotProviderId, {
     defaultBaseUrl: null,
     consoleUrl: 'https://chatgpt.com',
     cliHint: 'npm i -g @openai/codex',
+    cliInstallKind: 'npm',
   },
   antigravity: {
     name: 'Antigravity',
@@ -63,6 +97,8 @@ export const PROVIDER_META: Readonly<Record<BotProviderId, {
     defaultBaseUrl: null,
     consoleUrl: 'https://antigravity.google',
     cliHint: 'agy login',
+    cliInstallKind: 'guide',
+    cliGuideUrl: 'https://antigravity.google/download',
   },
   claude: {
     name: 'Claude',
@@ -70,6 +106,7 @@ export const PROVIDER_META: Readonly<Record<BotProviderId, {
     defaultBaseUrl: 'https://api.anthropic.com/v1',
     consoleUrl: 'https://claude.ai',
     cliHint: 'claude auth login',
+    cliInstallKind: 'npm',
   },
   deepseek: {
     name: 'DeepSeek',
@@ -83,6 +120,7 @@ export const PROVIDER_META: Readonly<Record<BotProviderId, {
     defaultBaseUrl: 'https://tokenhub-intl.tencentcloudmaas.com/v1',
     consoleUrl: 'https://www.codebuddy.cn',
     cliHint: 'npm i -g @tencent-ai/codebuddy-code',
+    cliInstallKind: 'npm',
   },
   glm: {
     name: 'GLM (智谱)',
@@ -96,6 +134,8 @@ export const PROVIDER_META: Readonly<Record<BotProviderId, {
     defaultBaseUrl: 'https://api.moonshot.cn/v1',
     consoleUrl: 'https://platform.moonshot.cn/console/api-keys',
     cliHint: 'kimi login',
+    cliInstallKind: 'guide',
+    cliGuideUrl: 'https://www.kimi.com/coding/docs/en/kimi-cli.html',
   },
 };
 

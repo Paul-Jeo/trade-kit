@@ -45,6 +45,7 @@ import {
 } from './bots-layout';
 
 import {ProviderBrandIcon} from '../shared/ProviderModelPicker';
+import {ProviderCliInstallBanner} from './ProviderCliInstallBanner';
 export {ProviderBrandIcon};
 
 function buildFallbackProviders(): BotProviderSummary[] {
@@ -677,6 +678,11 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
 
                 {isOpen && (
                   <div className="bot-provider-body">
+                    <ProviderCliInstallBanner
+                      provider={provider}
+                      desktopSupported={desktopSupported}
+                      installState={desktopState.cliInstallByProvider[provider.id] ?? null}
+                    />
                     {provider.loginInProgress && (
                       <div className="bot-login-pending" role="status">
                         <div className="bot-login-pending-copy">

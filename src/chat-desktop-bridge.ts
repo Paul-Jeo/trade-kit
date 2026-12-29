@@ -62,6 +62,12 @@ export type DesktopLiveViewSummary = {
   waJid?: string;
   accountName?: string;
 };
+export type DesktopSlotRecovery = {
+  reason: 'conflict_409' | 'binding_mismatch' | 'account_disabled';
+  message: string;
+  slot: string;
+  platform: ChatPlatform;
+};
 export type DesktopSyncStatus = DesktopVersion & {
   activeChat?: DesktopActiveChat | null;
   waState: 'idle' | 'loading' | 'qr' | 'login' | 'ready' | 'error' | 'unsupported';
@@ -75,6 +81,7 @@ export type DesktopSyncStatus = DesktopVersion & {
   pendingMedia: number;
   lastSyncAt: string | null;
   lastError: string;
+  slotRecovery?: DesktopSlotRecovery | null;
   slot: string;
   slots: string[];
   liveViews?: DesktopLiveViewSummary[];
@@ -102,6 +109,8 @@ export interface TradeKitDesktopBridge {
   switchPlatform?(platform: ChatPlatform): Promise<DesktopSyncStatus>;
   switchSlot(slot: string): Promise<DesktopSyncStatus>;
   addSlot(): Promise<DesktopSyncStatus>;
+  removeSlot?(input: string | {slot: string; platform?: ChatPlatform}): Promise<DesktopSyncStatus>;
+  resetSlot?(input?: string | {slot?: string; platform?: ChatPlatform}): Promise<DesktopSyncStatus>;
   navigateHistory?(direction: 'back' | 'forward'): Promise<void>;
   fillComposer(input: DesktopFillComposerInput): Promise<DesktopFillComposerResult>;
   setAutoTranslate(enabled: boolean): Promise<void>;

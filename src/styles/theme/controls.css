@@ -725,3 +725,49 @@ input[readonly] {
   padding-top: 4px;
   border-top: 1px solid var(--sep);
 }
+
+.vela-mp-cli-install {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--sep);
+  background: var(--bg);
+  font-size: 11px;
+  color: var(--ink-2);
+}
+
+.vela-mp-cli-install-copy {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vela-mp-cli-install-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--sep-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.vela-mp-cli-install-btn:hover:not(:disabled) {
+  background: var(--fill);
+}
+
+.vela-mp-cli-install-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
