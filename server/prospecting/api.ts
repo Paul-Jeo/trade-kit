@@ -112,7 +112,7 @@ export function createProspectingApi(providers: Providers = {}) {
         return reply(200,await syncProspectReplies(user.id,{...mailInput(body),since},await mailProviders(user.id,providers)));
       }
       if (path === 'outreach/batch-generate') {
-        skillLimit(user.id);
+        skillLimit('draft:' + user.id);
         return reply(200,await prospectSkills.prospect_draft(user.id,{
           leadIds:batchIds(body.leadIds),senderCompanyId:optionalText(body.senderCompanyId,512),
           currentCompanyId:optionalText(body.currentCompanyId,512)},providers));
@@ -180,7 +180,7 @@ export function createProspectingApi(providers: Providers = {}) {
           crmVersionToken:crmId(crmVersionToken),decisions}));
       }
       if (path === 'reports') {
-        skillLimit(user.id);
+        skillLimit('reports:' + user.id);
         return reply(201,await prospectSkills.prospect_research(user.id,body,providers));
       }
       if (path === 'batches') {
