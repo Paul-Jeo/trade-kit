@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { cleanPublicText, isProspectSource, mapsSearch, officialMapsUrl, publicWebUrl, rankProspects, reconcile, regionMetrics, researchInput } from '../../src/prospect-rules.ts';
 import type { ContactEvent, HsCandidate, MapsReview, MarketResearchReport, ProspectCandidate, ProspectMailbox, ProspectQuery, ResearchInput } from '../../src/prospect-types.ts';
 import { ApiError } from '../api-error.ts';
-import { analyzeMarket, configuredModel, findCandidates, safeCandidate, type Completion, type DraftContext, type DraftText } from './agent.ts';
-import { publicSearch } from './public-web.ts';
+import { analyzeMarket, findCandidates, resolveConfiguredModel, safeCandidate, type Completion, type DraftContext, type DraftText } from './agent.ts';
+import { configuredSearchProviderName, publicSearchWithMeta } from './public-web.ts';
 import { productHeadings, saveResearch, writeBatch } from './store.ts';
 
 export type ResearchResult = Pick<MarketResearchReport,'hsCandidates' | 'sources' | 'summary' | 'status' | 'regionMetrics'>;
@@ -74,7 +74,7 @@ export function validate<T>(fn: () => T): T {
 
 export async function research(member: string, raw: ResearchInput, providers: Providers = {}) {
   const input = validate(() => researchInput(raw));
-  const model = providers.complete ?? configuredModel();
+  const model = providers.complete ?? (await resolveConfiguredModel());
   const result = providers.research ? await providers.research(input,member) :
     model ? await analyzeMarket(input,model,providers.publicWeb) : offlineResearch(input);
   const catalog = await productHeadings(input.productName);
@@ -106,26 +106,42 @@ export async function prospect(member: string, input: ProspectQuery, providers: 
   input = {query:query.trim(),sourceMode,urls};
   let effectiveSource = input.sourceMode;
   let fallbackReason: string | null = null;
+  let searchProvider: string | null = null;
   let items: ProspectCandidate[] = [];
   if (input.sourceMode === 'optional_api') {
     const result = await providers.optionalApi?.(input).catch(error => {
       if (error?.status === 429 || error?.statusCode === 429) return 'quota_exceeded';
       throw error;
     });
-    if (Array.isArray(result)) items = result;
-    else {
+    if (Array.isArray(result)) {
+      items = result;
+      searchProvider = 'optional_api';
+    } else {
       effectiveSource = 'public_web';
       fallbackReason = result === 'quota_exceeded' ? '专用服务配额已用完，改用公开网页' : '未配置专用服务，改用公开网页';
     }
   }
-  if (effectiveSource === 'public_web') items = await (providers.publicWeb ?? publicSearch)({...input,sourceMode:effectiveSource});
-  else if (effectiveSource !== 'controlled_maps' && effectiveSource !== 'optional_api') {
+  if (effectiveSource === 'public_web') {
+    if (providers.publicWeb) {
+      items = await providers.publicWeb({...input,sourceMode:effectiveSource});
+      searchProvider = input.urls?.length ? 'direct_url' : 'public_web';
+    } else {
+      const res = await publicSearchWithMeta({...input,sourceMode:effectiveSource});
+      items = res.hits;
+      searchProvider = res.searchProvider;
+    }
+  } else if (effectiveSource === 'controlled_maps') {
+    searchProvider = 'manual_maps';
+  } else if (effectiveSource !== 'optional_api') {
     const workflow = providers.workflow ?? (request => findCandidates(request,providers));
     items = await workflow(input,member);
+    searchProvider = effectiveSource === 'manual_import' ? 'direct_url'
+      : effectiveSource === 'google_maps' ? 'bing_rss'
+      : configuredSearchProviderName();
   }
   const candidates = items.map(item => safeCandidate(item,effectiveSource === 'google_maps'));
   return writeBatch(member,{id:randomUUID(),query:input.query,sourceMode:input.sourceMode,effectiveSource,fallbackReason,
-    mapsUrl:effectiveSource === 'controlled_maps' ? mapsSearch(input.query) : null,
+    searchProvider,mapsUrl:effectiveSource === 'controlled_maps' ? mapsSearch(input.query) : null,
     counts:reconcile(0,[]),rawHitCount:0,createdAt:new Date().toISOString()},
     {kind:'add',items:input.urls?.length ? candidates : rankProspects(input.query,candidates)});
 }

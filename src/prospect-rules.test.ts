@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { changeExclusion, classify, cleanPublicText, crmFieldDiff, identityKeys, mapsSearch, officialMapsUrl,
+import { canDraftProspect, changeExclusion, classify, cleanPublicText, crmFieldDiff, deriveLeadStage,
+  extractContactsFromHtml, filterProspectLeads, identityKeys, mapsSearch, officialMapsUrl,
   canSendOutreach, computeFollowupSchedule, evaluateOutreachGates, followupStop, isProspectSource, recomputeLeadDossier, resolveCrmDiff,
   publicAddress, publicWebUrl, reconcile, researchInput, switchHs } from './prospect-rules.ts';
-import { CONTACT_EVENTS, DOSSIER_DIMENSIONS, PROSPECT_BUCKETS, type MarketResearchReport, type ProspectEvidence, type ProspectHit } from './prospect-types.ts';
+import { CONTACT_EVENTS, DOSSIER_DIMENSIONS, PROSPECT_BUCKETS, type LeadSummary, type MarketResearchReport, type ProspectEvidence, type ProspectHit } from './prospect-types.ts';
 import { prospectingClient } from './shared/prospecting-client.ts';
 
 test('workflow sources, region metrics and sendable review states', () => {
@@ -285,4 +286,70 @@ test('Shanghai workdays preserve the hour over month, year and UTC weekday bound
   assert.equal(followupStop(true)?.status,'blocked_dnc');
   for (const event of CONTACT_EVENTS) assert.equal(followupStop(false,event)?.status,
     ['refused','unsubscribed'].includes(event) ? 'blocked_dnc' : 'cancelled');
+});
+
+test('extractContactsFromHtml extracts mailto, tel, WhatsApp, socials, JSON-LD and contact links before stripping HTML', () => {
+  const html = `
+    <html>
+      <head>
+        <script type="application/ld+json">
+          {"@type":"Organization","email":"hello@saigonsolar.vn","telephone":"+84 28 3812 3456","address":{"addressCountry":"Vietnam"}}
+        </script>
+      </head>
+      <body>
+        <a href="mailto:Sales@SaigonSolar.vn?subject=Quote">Contact</a>
+        <a href="mailto:xxx@xxx.xxx">Fake</a>
+        <a href="tel:+84-909-123-456">Call us</a>
+        <a href="https://wa.me/84909123456?text=Hi">WhatsApp</a>
+        <a href="https://www.linkedin.com/company/saigon-solar/">LinkedIn</a>
+        <a href="https://facebook.com/sharer/sharer.php?u=x">Share</a>
+        <a href="https://facebook.com/saigonsolarvn">FB</a>
+        <a href="/contact-us">Contact Us</a>
+        <a href="https://other.test/contact">External Contact</a>
+        <p>Contact Person: Nguyen Van Minh</p>
+        <img src="logo@2x.png" />
+      </body>
+    </html>
+  `;
+  const extracted = extractContactsFromHtml(html, 'https://saigonsolar.vn/');
+  assert.deepEqual(extracted.emails, ['sales@saigonsolar.vn', 'hello@saigonsolar.vn']);
+  assert.ok(extracted.phones.includes('+84909123456'));
+  assert.deepEqual(extracted.whatsapps, ['+84909123456']);
+  assert.equal(extracted.socialLinks.linkedin, 'https://www.linkedin.com/company/saigon-solar');
+  assert.equal(extracted.socialLinks.facebook, 'https://facebook.com/saigonsolarvn');
+  assert.equal(extracted.contactPerson, 'Nguyen Van Minh');
+  assert.equal(extracted.country, 'Vietnam');
+  assert.deepEqual(extracted.contactPageUrls, ['https://saigonsolar.vn/contact-us']);
+});
+
+test('deriveLeadStage and filterProspectLeads support stage buckets, phone filter, and text query', () => {
+  const base: LeadSummary = {
+    id: 'l1', sourceBatchId: 'b1', crmCustomerId: null, status: 'active',
+    companyName: 'Saigon Solar', domain: 'saigonsolar.vn', email: 'buy@saigonsolar.vn',
+    phone: '+84909123456', country: 'Vietnam',
+    dimensions: {company_identity:'verified', product_fit:'verified', direct_import_signal:'pending', contact_channel:'verified'},
+    outreachEligibility: {eligible: false, reason: '直接进口待核'},
+    linkedCrmCustomerId: null, linkedCrm: null, convertedAt: null, dossierUpdatedAt: null, dnc: false,
+  };
+  const leads: LeadSummary[] = [
+    base,
+    {...base, id: 'l2', companyName: 'Hanoi LED', phone: '', whatsapp: '+84988777666', hasContacted: true},
+    {...base, id: 'l3', companyName: 'Danang Tech', phone: '', hasReplied: true},
+    {...base, id: 'l4', companyName: 'Hue Power', linkedCrmCustomerId: 'c1'},
+    {...base, id: 'l5', companyName: 'Old Retail', ignored: true},
+  ];
+  assert.equal(deriveLeadStage(leads[0]), 'pending_review');
+  assert.equal(deriveLeadStage(leads[1]), 'contacted');
+  assert.equal(deriveLeadStage(leads[2]), 'replied');
+  assert.equal(deriveLeadStage(leads[3]), 'converted');
+  assert.equal(deriveLeadStage(leads[4]), 'ignored');
+  assert.deepEqual(filterProspectLeads(leads, {stage: 'replied'}).map(l => l.id), ['l3']);
+  assert.deepEqual(filterProspectLeads(leads, {hasPhone: true}).map(l => l.id), ['l1', 'l2', 'l4', 'l5']);
+  assert.deepEqual(filterProspectLeads(leads, {query: 'hanoi'}).map(l => l.id), ['l2']);
+  assert.equal(canDraftProspect(leads[0]), true);
+  const diff = crmFieldDiff({companyName: 'Saigon Solar', domain: 'saigonsolar.vn', phone: '+84909123456', whatsapp: '+84909123456', contactPerson: 'Minh'});
+  const noteField = diff.fields.find(f => f.field === 'note');
+  assert.match(noteField?.prospectValue ?? '', /电话 \+84909123456/);
+  assert.match(noteField?.prospectValue ?? '', /WhatsApp \+84909123456/);
+  assert.match(noteField?.prospectValue ?? '', /联系人 Minh/);
 });

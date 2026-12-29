@@ -5,6 +5,12 @@ import {AccountGate, useSession} from './shared/Accounts';
 import {DesktopTitlebar} from './shared/DesktopTitlebar';
 import {isDesktopApp} from './shared/desktop-titlebar';
 import {GlobalBotProvider} from './shared/GlobalBotContext';
+import {
+  clampGlobalBotWidth,
+  loadGlobalBotLayout,
+  saveGlobalBotLayout,
+  type GlobalBotLayoutPrefs,
+} from './shared/global-bot-layout';
 import {ShellChromeProvider, useRegisterGlobalRightPanel, useRegisterShellSidebar, useShellChrome} from './shared/shell-chrome';
 import {shouldTriggerBotSidebarShortcut} from './shared/ShellRightPanelToggle';
 import {ErrorBoundary} from './shared/ErrorBoundary';
@@ -188,8 +194,24 @@ function WorkspaceApp() {
   const botsSummary = useSyncExternalStore(botsSummaryStore.subscribe, botsSummaryStore.getSnapshot);
   const pendingBotReviewCount = botsAllowed ? botsSummary.pendingReviewCount : 0;
   const [globalBotOpen, setGlobalBotOpen] = useState(false);
+  const [globalBotLayout, setGlobalBotLayout] = useState<GlobalBotLayoutPrefs>(() => loadGlobalBotLayout());
+  const [globalBotResizing, setGlobalBotResizing] = useState(false);
   const toggleGlobalBot = useCallback(() => setGlobalBotOpen(prev => !prev), []);
   const closeGlobalBot = useCallback(() => setGlobalBotOpen(false), []);
+  const handleGlobalBotWidthChange = useCallback((width: number, persist = false) => {
+    setGlobalBotLayout(prev => {
+      const next: GlobalBotLayoutPrefs = {...prev, width: clampGlobalBotWidth(width)};
+      if (persist) saveGlobalBotLayout(next);
+      return next;
+    });
+  }, []);
+  const handleToggleGlobalBotDock = useCallback(() => {
+    setGlobalBotLayout(prev => {
+      const next: GlobalBotLayoutPrefs = {...prev, dock: prev.dock === 'right' ? 'left' : 'right'};
+      saveGlobalBotLayout(next);
+      return next;
+    });
+  }, []);
   useEffect(() => {
     if (!botsAllowed) setGlobalBotOpen(false);
   }, [botsAllowed]);
@@ -255,8 +277,11 @@ function WorkspaceApp() {
     <GlobalBotProvider enabled={botsAllowed} sessionKey={botSessionKey}>
     <ScrollReset/>
     <div
-      className={`app-shell workbench-shell${sidebarCollapsed ? ' is-sidebar-collapsed' : ' is-sidebar-expanded'}${showGlobalBotSidebar ? ' has-global-bot-open' : ''}`}
-      style={{'--shell-offset-desktop': `${shellOffset}px`} as CSSProperties}
+      className={`app-shell workbench-shell${sidebarCollapsed ? ' is-sidebar-collapsed' : ' is-sidebar-expanded'}${showGlobalBotSidebar ? ` has-global-bot-open is-global-bot-${globalBotLayout.dock}` : ''}${globalBotResizing ? ' is-global-bot-resizing' : ''}`}
+      style={{
+        '--shell-offset-desktop': `${shellOffset}px`,
+        '--global-bot-w': `${globalBotLayout.width}px`,
+      } as CSSProperties}
     >
       {!mobileMenuOpen && <a className="skip-link" href="#main-content">跳到主要内容</a>}
       {company ? <CompanyContext.Provider value={{company, switchCompany: () => void switchCompany()}}>
@@ -310,6 +335,12 @@ function WorkspaceApp() {
         </main>
         <GlobalBotSidebar
           open={globalBotOpen}
+          width={globalBotLayout.width}
+          dock={globalBotLayout.dock}
+          resizing={globalBotResizing}
+          onChangeWidth={handleGlobalBotWidthChange}
+          onResizingChange={setGlobalBotResizing}
+          onToggleDock={handleToggleGlobalBotDock}
           onClose={closeGlobalBot}
           mobileTriggerRef={mobileBotTrigger}
         />

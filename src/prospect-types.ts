@@ -51,11 +51,26 @@ export interface ProspectQuery {
   urls?: string[];
 }
 
+export type LeadEnrichmentStatus = 'pending' | 'enriched' | 'partial' | 'failed';
+export type ProspectLeadStage = 'pending_review' | 'contacted' | 'replied' | 'converted' | 'ignored';
+
+export interface ProspectSocialLinks {
+  linkedin?: string;
+  facebook?: string;
+  instagram?: string;
+  twitter?: string;
+}
+
 export interface ProspectIdentity {
   companyName: string;
   domain?: string;
   email?: string;
   country?: string;
+  phone?: string;
+  whatsapp?: string;
+  contactPerson?: string;
+  socialLinks?: ProspectSocialLinks;
+  sourceUrl?: string;
 }
 
 export interface ProspectLead extends ProspectIdentity {
@@ -63,6 +78,10 @@ export interface ProspectLead extends ProspectIdentity {
   sourceBatchId: string;
   crmCustomerId: string | null;
   status: 'active' | 'withdrawn';
+  enrichmentStatus?: LeadEnrichmentStatus;
+  summary?: string;
+  ignored?: boolean;
+  notes?: string;
 }
 
 export const DOSSIER_DIMENSIONS = ['company_identity','product_fit','direct_import_signal','contact_channel'] as const;
@@ -94,6 +113,8 @@ export interface LeadSummary extends ProspectLead, DossierAssessment {
   /** Present on the screening list. Existing clients and dossier snapshots can omit these projections. */
   sourceTypes?: ProspectSource[];
   outreachStatus?: ProspectOutreachDraft['status'] | null;
+  hasReplied?: boolean;
+  hasContacted?: boolean;
   linkedCrmCustomerId: string | null;
   linkedCrm: ProspectCrmCustomer | null;
   convertedAt: string | null;
@@ -104,8 +125,21 @@ export interface ProspectLeadFilters {
   country?: string;
   source?: ProspectSource;
   hasEmail?: boolean;
+  hasPhone?: boolean;
   productFit?: DossierStatus;
   outreachStatus?: ProspectOutreachDraft['status'] | 'none';
+  stage?: 'all' | ProspectLeadStage;
+  query?: string;
+}
+
+export interface LeadUpdateInput {
+  ignored?: boolean;
+  notes?: string;
+  email?: string;
+  phone?: string;
+  whatsapp?: string;
+  contactPerson?: string;
+  country?: string;
 }
 
 export interface LeadDossier extends LeadSummary {
@@ -161,6 +195,7 @@ export interface MapsReview extends MapsReviewInput { reviewedAt: string; member
 export interface MapsEntry extends ProspectIdentity, MapsReviewInput {}
 
 export interface ProspectCandidate extends ProspectIdentity, SourceExcerpt {
+  enrichmentStatus?: LeadEnrichmentStatus;
   exclusionReason?: string;
   hardExcluded?: boolean;
   reviewReason?: string;
@@ -186,6 +221,7 @@ export interface ProspectBatchSummary {
   sourceMode: ProspectSource;
   effectiveSource: ProspectSource;
   fallbackReason: string | null;
+  searchProvider?: string | null;
   rawHitCount: number;
   counts: ProspectCounts;
   mapsUrl: string | null;

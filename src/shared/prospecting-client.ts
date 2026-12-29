@@ -1,7 +1,7 @@
 import type { BatchGenerateOutreachInput, BatchGenerateOutreachResult, BatchSendOutreachInput, BatchSendOutreachResult,
   ProspectAnalyticsSummary, ProspectMailbox, SendOutreachInput, SendOutreachResult, SyncRepliesInput, SyncRepliesResult,
   ContactEventInput, ConvertCrmInput, CrmDiffInput, DossierRunInput, EvidenceInput, FollowupAction,
-  FollowupQueue, LeadDossier, LeadSummary, MarkSentInput, OutreachGate, OutreachReviewInput, ProspectContactLog,
+  FollowupQueue, LeadDossier, LeadSummary, LeadUpdateInput, MarkSentInput, OutreachGate, OutreachReviewInput, ProspectContactLog,
   ProspectFollowup, ProspectOutreachDraft, SaveOutreachDraftInput,
   MapsEntry, MapsReviewInput, MarketResearchReport, ProspectBatch, ProspectConversion, ProspectCrmDiff, ProspectQuery,
   ProspectWorkspace, ResearchInput, RestoreAction } from '../prospect-types.ts';
@@ -108,6 +108,10 @@ export const prospectingClient = {
   resolveFollowup: (id: string, action: FollowupAction) =>
     request<ProspectFollowup>('followups/' + encodeURIComponent(id) + '/resolve',{action}),
   listLeads: (signal?: AbortSignal) => request<LeadSummary[]>('leads',undefined,signal),
+  updateLead: (id: string, input: LeadUpdateInput) =>
+    request<LeadDossier>(leadPath(id),input,undefined,'PATCH'),
+  enrichLead: (id: string, signal?: AbortSignal) =>
+    request<LeadDossier>(leadPath(id) + '/enrich',{},signal),
   getDossier: (id: string, signal?: AbortSignal) => request<LeadDossier>(leadPath(id) + '/dossier',undefined,signal),
   runDossier: (id: string, input: DossierRunInput = {}, signal?: AbortSignal) =>
     request<LeadDossier>(leadPath(id) + '/dossier/run',input,signal),

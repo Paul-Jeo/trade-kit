@@ -4830,17 +4830,17 @@ test('M6 multi-lead regressions: target lead routing, createOnly 409, delayed-GE
     return route.fulfill({status: 404, json: {error: 'unexpected'}});
   });
 
-  // PAUL-8: filters intersect, partial success lands on the retained draft, retry only failed rows.
+  // PAUL-8 / PAUL-12: Chatwoot 3-pane filters intersect, partial success lands on the retained draft, retry only failed rows.
   await page.goto('https://vela.test/prospecting/dossier');
   await page.getByRole('combobox',{name:'国家或地区'}).selectOption('越南');
   await page.getByRole('combobox',{name:'来源'}).selectOption('customs_public');
-  await page.getByRole('combobox',{name:'邮箱'}).selectOption('true');
+  await page.getByRole('button',{name:'有邮箱'}).click();
   await page.getByRole('combobox',{name:'产品匹配度'}).selectOption('verified');
   await page.getByRole('combobox',{name:'发信状态'}).selectOption('none');
-  assert.equal(await page.locator('.prospecting-screen-table tbody tr').count(),1);
+  assert.equal(await page.locator('.prospecting-cw-lead-row').count(),1);
   await page.getByLabel('全选当前可生成的客户').check();
   await page.getByRole('button',{name:'重置'}).click();
-  const generate = page.getByRole('button',{name:'一键生成对应开发信'});
+  const generate = page.getByRole('button',{name:/^生成开发信/});
   assert.equal(await generate.isDisabled(),true);
   await page.getByLabel('选择 Alpha Industrial Co.').check();
   await page.getByLabel('选择 Bravo Solar Ltd.').check();
@@ -4854,10 +4854,10 @@ test('M6 multi-lead regressions: target lead routing, createOnly 409, delayed-GE
   assert.deepEqual(batchPayloads[1].leadIds,[alphaId]);
   assert.equal(await page.getByLabel('选择 Alpha Industrial Co.').isChecked(),true);
 
-  // 1. BLOCKER 6: U06 dossier for draftless alpha -> click 「首封开发信」 -> lands strictly on alpha (NOT bravo/charlie)
+  // 1. BLOCKER 6: U06 dossier for draftless alpha -> click 「写开发信」 -> lands strictly on alpha (NOT bravo/charlie)
   await page.goto(`https://vela.test/prospecting/dossier?lead=${alphaId}`);
   await page.locator('.prospecting-dossier-detail h3', {hasText: 'Alpha Industrial Co.'}).waitFor();
-  await page.locator('.prospecting-dossier-detail button:has-text("首封开发信"):enabled').click();
+  await page.locator('.prospecting-dossier-detail button:has-text("写开发信"):enabled').click();
   await page.waitForURL(/\/prospecting\/outreach/);
   await page.locator('.prospecting-outreach-bar h2', {hasText: 'Alpha Industrial Co.'}).waitFor();
   await page.getByText('尚未为「Alpha Industrial Co.」生成首封开发信').waitFor();

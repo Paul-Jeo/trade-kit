@@ -1,16 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { contactEmails, evidenceInput, identityKeys, outreachEligibility, publicWebUrl, recomputeLeadDossier } from '../../src/prospect-rules.ts';
-import type { DossierRunInput, EvidenceInput, LeadDossier, LeadSummary, ProspectEvidence } from '../../src/prospect-types.ts';
+import { cleanPublicText, contactEmails, evidenceInput, identityKeys, isValidOutreachEmail, outreachEligibility, publicWebUrl, recomputeLeadDossier } from '../../src/prospect-rules.ts';
+import type { DossierRunInput, EvidenceInput, LeadDossier, LeadSummary, LeadUpdateInput, ProspectEvidence } from '../../src/prospect-types.ts';
 import { ApiError } from '../api-error.ts';
 import { store, workspaceId } from '../store.ts';
-import { publicSearch } from './public-web.ts';
+import { enrichLeadWebsite, publicSearch } from './public-web.ts';
 import { validate, type Providers } from './service.ts';
 import { directory, lockMember, scope, type Directory } from './store.ts';
 
 export type LeadRow = Omit<LeadSummary,'linkedCrm' | 'outreachEligibility' | 'dnc'> & {keys: string[]};
 export const leadColumns = `id,company_name AS "companyName",coalesce(domain,'') AS domain,coalesce(email,'') AS email,
-  coalesce(country,'') AS country,identity_keys AS keys,
+  coalesce(country,'') AS country,coalesce(phone,'') AS phone,coalesce(whatsapp,'') AS whatsapp,
+  coalesce(contact_person,'') AS "contactPerson",coalesce(social_links_json,'{}'::jsonb) AS "socialLinks",
+  coalesce(source_url,'') AS "sourceUrl",enrichment_status AS "enrichmentStatus",
+  coalesce(summary,'') AS summary,ignored,coalesce(notes,'') AS notes,identity_keys AS keys,
   source_batch_id AS "sourceBatchId",crm_customer_id AS "crmCustomerId",status,dimensions_json AS dimensions,
   linked_crm_customer_id AS "linkedCrmCustomerId",converted_at AS "convertedAt",dossier_updated_at AS "dossierUpdatedAt"`;
 
@@ -39,7 +42,9 @@ export function listLeads(member: string) {
     const {rows} = await c.query<LeadRow>(`SELECT ${leadColumns},
       ARRAY(SELECT DISTINCT e.source_type FROM prospect_evidences e WHERE ${scope}
         AND e.lead_id=l.id AND e.hit_id IS NOT NULL AND e.status='active' ORDER BY e.source_type) AS "sourceTypes",
-      (SELECT d.status FROM prospect_outreach_drafts d WHERE ${scope} AND d.lead_id=l.id) AS "outreachStatus"
+      (SELECT d.status FROM prospect_outreach_drafts d WHERE ${scope} AND d.lead_id=l.id) AS "outreachStatus",
+      EXISTS(SELECT 1 FROM prospect_contact_logs cl WHERE ${scope} AND cl.lead_id=l.id AND cl.event_kind='replied') AS "hasReplied",
+      EXISTS(SELECT 1 FROM prospect_contact_logs cl WHERE ${scope} AND cl.lead_id=l.id AND cl.event_kind IN ('manual_first_touch','auto_sent')) AS "hasContacted"
       FROM prospect_leads l WHERE ${scope} AND status='active' ORDER BY created_at DESC,id`,[workspaceId,member]);
     const index = await directory(c);
     return rows.map(row => summary(row,index));
@@ -128,4 +133,81 @@ export async function runDossier(member: string, id: string, input: DossierRunIn
       add.push({...item,dimensionKey:'contact_channel',verdict:'supports'});
   }
   return dossier(member,id,{add});
+}
+
+export async function updateLead(member: string, id: string, input: LeadUpdateInput): Promise<LeadDossier> {
+  await store.transaction(async c => {
+    await lockMember(c,member);
+    const lead = await readLead(c,member,id,true);
+    const nextEmail = input.email !== undefined ? input.email.trim().toLowerCase() : (lead.email ?? '');
+    if (input.email !== undefined && nextEmail && !isValidOutreachEmail(nextEmail)) {
+      throw new ApiError(400,'请输入有效的邮箱地址');
+    }
+    const nextPhone = input.phone !== undefined ? cleanPublicText(input.phone).slice(0,64) : (lead.phone ?? '');
+    const nextWhatsapp = input.whatsapp !== undefined ? cleanPublicText(input.whatsapp).slice(0,64) : (lead.whatsapp ?? '');
+    const nextContact = input.contactPerson !== undefined ? cleanPublicText(input.contactPerson).slice(0,120) : (lead.contactPerson ?? '');
+    const nextCountry = input.country !== undefined ? cleanPublicText(input.country).slice(0,160) : (lead.country ?? '');
+    const nextNotes = input.notes !== undefined ? input.notes.trim().slice(0,4000) : (lead.notes ?? '');
+    const nextIgnored = input.ignored !== undefined ? Boolean(input.ignored) : Boolean(lead.ignored);
+    const nextKeys = [...new Set([...lead.keys,...identityKeys({companyName:lead.companyName,domain:lead.domain,email:nextEmail})])];
+    await c.query(`UPDATE prospect_leads SET email=$4,phone=$5,whatsapp=$6,contact_person=$7,country=$8,
+      notes=$9,ignored=$10,identity_keys=$11 WHERE ${scope} AND id=$3`,
+      [workspaceId,member,id,nextEmail,nextPhone,nextWhatsapp,nextContact,nextCountry,nextNotes,nextIgnored,nextKeys]);
+  });
+  return dossier(member,id);
+}
+
+export async function enrichLead(member: string, id: string, providers: Providers = {}): Promise<LeadDossier> {
+  const lead = await store.transaction(c => readLead(c,member,id));
+  const rawTarget = lead.sourceUrl?.trim() || (lead.domain?.trim() ? (lead.domain.includes('://') ? lead.domain : 'https://' + lead.domain) : '');
+  if (!rawTarget) throw new ApiError(400,'该线索缺少官网链接，无法自动补全联系方式');
+  const safeUrl = validate(() => publicWebUrl(rawTarget).href);
+  let enriched;
+  try {
+    if (providers.publicWeb) {
+      const pages = await providers.publicWeb({query:lead.companyName,sourceMode:'public_web',urls:[safeUrl]});
+      enriched = pages[0];
+    } else {
+      enriched = await enrichLeadWebsite(safeUrl);
+    }
+  } catch (error) {
+    await store.pool.query(`UPDATE prospect_leads SET enrichment_status='failed' WHERE ${scope} AND id=$3`,[workspaceId,member,id]);
+    throw new ApiError(422,error instanceof Error && /^(禁止|仅支持|网页|域名)/.test(error.message) ? error.message : '读取企业官网失败，请稍后重试');
+  }
+  if (!enriched || enriched.error) {
+    await store.pool.query(`UPDATE prospect_leads SET enrichment_status='failed' WHERE ${scope} AND id=$3`,[workspaceId,member,id]);
+    throw new ApiError(422,enriched?.error || '读取企业官网失败，请稍后重试');
+  }
+  const add: EvidenceInput[] = [];
+  await store.transaction(async c => {
+    await lockMember(c,member);
+    const fresh = await readLead(c,member,id,true);
+    const nextEmail = fresh.email || enriched.email || '';
+    const nextPhone = fresh.phone || enriched.phone || '';
+    const nextWhatsapp = fresh.whatsapp || enriched.whatsapp || '';
+    const nextContact = fresh.contactPerson || enriched.contactPerson || '';
+    const nextCountry = fresh.country || enriched.country || '';
+    const nextSummary = fresh.summary || (enriched.excerpt || '').slice(0,600);
+    const nextSocial = {...(fresh.socialLinks ?? {}),...(enriched.socialLinks ?? {})};
+    const nextStatus = (nextEmail || nextPhone || nextWhatsapp) ? 'enriched' : 'partial';
+    const nextKeys = [...new Set([...fresh.keys,...identityKeys({companyName:fresh.companyName,domain:fresh.domain || enriched.domain,email:nextEmail})])];
+    await c.query(`UPDATE prospect_leads SET email=$4,phone=$5,whatsapp=$6,contact_person=$7,country=$8,
+      social_links_json=$9::jsonb,source_url=coalesce(nullif(source_url,''),$10),enrichment_status=$11,
+      summary=$12,identity_keys=$13 WHERE ${scope} AND id=$3`,
+      [workspaceId,member,id,nextEmail,nextPhone,nextWhatsapp,nextContact,nextCountry,JSON.stringify(nextSocial),
+        enriched.sourceUrl || safeUrl,nextStatus,nextSummary,nextKeys]);
+  });
+  if (enriched.excerpt && (enriched.email || enriched.phone || enriched.whatsapp)) {
+    try {
+      add.push(evidenceInput({
+        url: enriched.url || safeUrl,
+        excerpt: enriched.excerpt,
+        lineRef: enriched.lineRef || '官网与联系页',
+        dimensionKey: 'contact_channel',
+        sourceKind: 'public_web',
+        verdict: enriched.email ? 'supports' : 'pending',
+      }));
+    } catch { /* skip if excerpt fails strict check */ }
+  }
+  return add.length ? dossier(member,id,{add}) : dossier(member,id);
 }

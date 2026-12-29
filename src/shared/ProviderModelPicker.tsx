@@ -1,9 +1,12 @@
-import {useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject} from 'react';
+import {useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject} from 'react';
 import {Link} from 'react-router-dom';
 import {
+  ArrowSquareOut,
   CaretDown,
   Check,
+  DownloadSimple,
   MagnifyingGlass,
+  SpinnerGap,
   UserSwitch,
 } from '@phosphor-icons/react';
 import {
@@ -23,6 +26,7 @@ import {
   findProviderModel,
   resolveSwitchedEffort,
 } from '../bot-models';
+import {botDesktopClient} from './bot-desktop-client';
 import {
   computePopoverHorizontalLayout,
   resolvePickerModelSelection,
@@ -348,6 +352,10 @@ export function ProviderModelPicker({
   const [accountListOpen, setAccountListOpen] = useState(false);
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const desktopSnap = useSyncExternalStore(
+    botDesktopClient.subscribe,
+    botDesktopClient.getSnapshot,
+  );
 
   usePopoverClamp(open, anchorRef, popoverRef, align);
 
@@ -371,6 +379,16 @@ export function ProviderModelPicker({
   const tabSummary = useMemo(
     () => providers.find(p => p.id === tabProvider) ?? null,
     [providers, tabProvider],
+  );
+  const tabCliInstall = desktopSnap.cliInstallByProvider[tabProvider] ?? null;
+  const tabMeta = PROVIDER_META[tabProvider];
+  const showInlineCliInstall = Boolean(
+    desktopSnap.bridgePresent &&
+    tabSummary &&
+    (tabSummary.kind === 'cli' || tabSummary.kind === 'hybrid') &&
+    !tabSummary.cliInstalled &&
+    tabMeta.cliInstallKind &&
+    !tabSummary.accounts.some(a => a.kind === 'api_key' && isAccountReady(a)),
   );
   const tabModels = useMemo(() => {
     const base = tabSummary?.models?.length ? tabSummary.models : DEFAULT_PROVIDER_MODELS[tabProvider];
@@ -462,6 +480,45 @@ export function ProviderModelPicker({
               onChange={e => setSearch(e.target.value)}
             />
           </div>
+
+          {showInlineCliInstall && (() => {
+            const installing = tabCliInstall?.phase === 'installing' || tabCliInstall?.phase === 'verifying';
+            const npmMissing = tabCliInstall?.phase === 'npm_missing';
+            const guideUrl = tabCliInstall?.guideUrl || (npmMissing ? 'https://nodejs.org/en/download' : tabMeta.cliGuideUrl);
+            return (
+              <div className="vela-mp-cli-install" role="status">
+                <span className="vela-mp-cli-install-copy">
+                  {installing
+                    ? (tabCliInstall?.message || `正在安装 ${tabMeta.name} CLI…`)
+                    : npmMissing
+                      ? '未检测到 Node.js / npm'
+                      : tabCliInstall?.phase === 'error'
+                        ? tabCliInstall.message
+                        : `未检测到本机 ${tabMeta.name} CLI`}
+                </span>
+                {tabMeta.cliInstallKind === 'npm' && !npmMissing ? (
+                  <button
+                    type="button"
+                    className="vela-mp-cli-install-btn"
+                    disabled={installing}
+                    onClick={() => void botDesktopClient.installProviderCli(tabProvider)}
+                  >
+                    {installing ? <SpinnerGap size={12} className="bots-spin" aria-hidden="true"/> : <DownloadSimple size={12} aria-hidden="true"/>}
+                    <span>{installing ? '安装中…' : '一键安装'}</span>
+                  </button>
+                ) : guideUrl ? (
+                  <button
+                    type="button"
+                    className="vela-mp-cli-install-btn"
+                    onClick={() => void botDesktopClient.openExternalUrl(guideUrl)}
+                  >
+                    <ArrowSquareOut size={12} aria-hidden="true"/>
+                    <span>{npmMissing ? '下载 Node.js' : '安装指南'}</span>
+                  </button>
+                ) : null}
+              </div>
+            );
+          })()}
 
           <div className="vela-mp-list" role="listbox" aria-label="模型列表">
             {tabModels.length === 0 ? (

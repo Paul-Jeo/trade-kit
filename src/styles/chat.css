@@ -297,8 +297,30 @@
   gap: 4px;
 }
 
+.chat-slot-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chat-slot-item-wrap {
+  display: flex;
+  align-items: center;
+  border-radius: var(--r-sm);
+  transition: background var(--t-quick) var(--e-in);
+}
+
+.chat-slot-item-wrap:hover {
+  background: var(--surface-2);
+}
+
+.chat-slot-item-wrap.is-active {
+  background: var(--brand-soft);
+}
+
 .chat-slot-item {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -312,11 +334,99 @@
 }
 
 .chat-slot-item:hover:not(:disabled) {
-  background: var(--surface-2);
+  background: transparent;
 }
 
 .chat-slot-item.is-active {
-  background: var(--brand-soft);
+  background: transparent;
+}
+
+.chat-slot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 4px;
+  opacity: 0;
+  transition: opacity var(--t-quick) linear;
+}
+
+.chat-slot-item-wrap:hover .chat-slot-actions,
+.chat-slot-item-wrap:focus-within .chat-slot-actions,
+.chat-slot-item-wrap.is-active .chat-slot-actions {
+  opacity: 1;
+}
+
+.chat-slot-action-btn {
+  width: 24px;
+  height: 24px;
+  color: var(--muted);
+}
+
+.chat-slot-action-btn:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.chat-slot-action-btn.is-danger:hover:not(:disabled) {
+  color: var(--danger);
+}
+
+.chat-slot-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--sep);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  font-size: 11px;
+  color: var(--ink-2);
+}
+
+.chat-slot-confirm-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chat-slot-confirm-btn {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--sep-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.chat-slot-confirm-btn.is-danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.chat-slot-recovery-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--sep);
+  border-radius: var(--r-sm);
+  background: var(--danger-soft);
+}
+
+.chat-slot-recovery-text {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--danger);
+}
+
+.chat-slot-recovery-btn {
+  width: 100%;
+  justify-content: center;
 }
 
 .chat-slot-dot {

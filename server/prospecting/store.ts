@@ -50,7 +50,7 @@ const reportColumns = `id,product_name AS "productName",region,customer_profile 
   hs_history AS "hsHistory",stale,stale_reason AS "staleReason",sources_json AS sources,summary,status,region_metrics_json AS "regionMetrics",
   created_at AS "createdAt",updated_at AS "updatedAt"`;
 const batchColumns = `id,query,source_mode AS "sourceMode",effective_source AS "effectiveSource",
-  fallback_reason AS "fallbackReason",raw_hit_count AS "rawHitCount",counts,maps_url AS "mapsUrl",created_at AS "createdAt"`;
+  fallback_reason AS "fallbackReason",search_provider AS "searchProvider",raw_hit_count AS "rawHitCount",counts,maps_url AS "mapsUrl",created_at AS "createdAt"`;
 
 export async function listWorkspace(member: string): Promise<ProspectWorkspace> {
   const params = [workspaceId, member];
@@ -64,7 +64,9 @@ export async function listWorkspace(member: string): Promise<ProspectWorkspace> 
 // Match only the seller's named product. No price, customer data or whole catalogue enters the model.
 export async function productHeadings(productName: string) {
   const {rows} = await store.pool.query<{code:string}>(`SELECT DISTINCT regexp_replace(p."hsCode",'[. ]','','g') AS code
-    FROM workspace_state w, jsonb_to_recordset(w.data->'productLibrary') p(name text, "hsCode" text, disabled boolean)
+    FROM workspace_state w,
+      jsonb_to_recordset(CASE WHEN jsonb_typeof(w.data->'productLibrary')='array' THEN w.data->'productLibrary' ELSE '[]'::jsonb END)
+        p(name text, "hsCode" text, disabled boolean)
     WHERE w.workspace_id=$1 AND p.disabled IS NOT TRUE AND lower(trim(p.name))=lower($2)
       AND regexp_replace(p."hsCode",'[. ]','','g') ~ '^[0-9]{4,10}$' ORDER BY code LIMIT 8`,[workspaceId,productName]);
   return rows.map(({code}) => ({code,label:productName+'（产品库已登记）'}));
@@ -127,7 +129,9 @@ export async function directory(c: PoolClient) {
   const crm = await c.query<{id: string; name: string; email: string; blocked: boolean; domain: string}>(`
     SELECT customer.id,customer.name,coalesce(customer.email,'') AS email,p.do_not_contact AS blocked,
       substring(customer.note from '^官网 ([^[:space:]]+)') AS domain
-    FROM workspace_state w CROSS JOIN LATERAL jsonb_to_recordset(w.data->'customers') customer(id text,name text,email text,note text)
+    FROM workspace_state w CROSS JOIN LATERAL
+      jsonb_to_recordset(CASE WHEN jsonb_typeof(w.data->'customers')='array' THEN w.data->'customers' ELSE '[]'::jsonb END)
+        customer(id text,name text,email text,note text)
     LEFT JOIN crm_profiles p ON p.workspace_id=w.workspace_id AND p.customer_id=customer.id
     WHERE w.workspace_id=$1`, [workspaceId]);
   const dnc = await c.query<{identity_key: string}>('SELECT identity_key FROM prospect_dnc_registry WHERE workspace_id=$1',[workspaceId]);
@@ -171,15 +175,29 @@ async function matchCandidate(c: PoolClient, member: string, item: ProspectCandi
 }
 
 async function attachLead(c: PoolClient, member: string, batch: ProspectBatch, hit: ProspectHit, keys: string[]) {
+  const socialJson = JSON.stringify(hit.socialLinks ?? {});
+  const enrichment = hit.enrichmentStatus ?? ((hit.email || hit.phone || hit.whatsapp) ? 'enriched' : 'pending');
+  const sourceUrl = hit.sourceUrl || hit.url || '';
+  const summary = (hit.excerpt || '').slice(0, 600);
   if (hit.leadId) {
     await c.query(`UPDATE prospect_leads SET identity_keys=$4,crm_customer_id=$5,
-      email=coalesce(nullif(email,''),$6),country=coalesce(nullif(country,''),$7),domain=coalesce(nullif(domain,''),$8)
-      WHERE ${scope} AND id=$3`,[workspaceId,member,hit.leadId,keys,hit.crmCustomerId,hit.email,hit.country,hit.domain]);
+      email=coalesce(nullif(email,''),$6),country=coalesce(nullif(country,''),$7),domain=coalesce(nullif(domain,''),$8),
+      phone=coalesce(nullif(phone,''),coalesce($9,'')),whatsapp=coalesce(nullif(whatsapp,''),coalesce($10,'')),
+      contact_person=coalesce(nullif(contact_person,''),coalesce($11,'')),
+      social_links_json=CASE WHEN social_links_json='{}'::jsonb THEN $12::jsonb ELSE social_links_json || $12::jsonb END,
+      source_url=coalesce(nullif(source_url,''),$13),
+      enrichment_status=CASE WHEN enrichment_status='enriched' THEN 'enriched' ELSE $14 END,
+      summary=coalesce(nullif(summary,''),$15)
+      WHERE ${scope} AND id=$3`,
+      [workspaceId,member,hit.leadId,keys,hit.crmCustomerId,hit.email ?? '',hit.country ?? '',hit.domain ?? '',
+        hit.phone ?? '',hit.whatsapp ?? '',hit.contactPerson ?? '',socialJson,sourceUrl,enrichment,summary]);
   } else {
     hit.leadId = randomUUID();
     await c.query(`INSERT INTO prospect_leads(workspace_id,member_id,id,source_batch_id,company_name,domain,email,country,
-      identity_keys,crm_customer_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-      [workspaceId,member,hit.leadId,batch.id,hit.companyName,hit.domain,hit.email,hit.country,keys,hit.crmCustomerId]);
+      identity_keys,crm_customer_id,phone,whatsapp,contact_person,social_links_json,source_url,enrichment_status,summary)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16,$17)`,
+      [workspaceId,member,hit.leadId,batch.id,hit.companyName,hit.domain ?? '',hit.email ?? '',hit.country ?? '',
+        keys,hit.crmCustomerId,hit.phone ?? '',hit.whatsapp ?? '',hit.contactPerson ?? '',socialJson,sourceUrl,enrichment,summary]);
   }
 }
 
@@ -215,8 +233,9 @@ export function writeBatch(member: string, target: ProspectBatchSummary | string
     await lockMember(c,member);
     if (typeof target !== 'string') {
       await c.query(`INSERT INTO prospect_batches(workspace_id,member_id,id,query,source_mode,effective_source,fallback_reason,
-        maps_url,counts) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [workspaceId,member,target.id,target.query,target.sourceMode,target.effectiveSource,target.fallbackReason,target.mapsUrl,target.counts]);
+        search_provider,maps_url,counts) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [workspaceId,member,target.id,target.query,target.sourceMode,target.effectiveSource,target.fallbackReason,
+          target.searchProvider ?? null,target.mapsUrl,target.counts]);
     }
     const batch = await readBatch(c,member,typeof target === 'string' ? target : target.id);
     if (op.kind === 'add') {
