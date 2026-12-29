@@ -24,6 +24,10 @@ CREATE TABLE IF NOT EXISTS members (
  id uuid PRIMARY KEY, workspace_id text NOT NULL, name text NOT NULL, role text NOT NULL CHECK(role IN ('admin','member')),
  password_hash text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(workspace_id,name)
 );
+-- Legacy accounts and standalone automatic administrators may have no phone.
+ALTER TABLE members ADD COLUMN IF NOT EXISTS phone text;
+CREATE UNIQUE INDEX IF NOT EXISTS members_workspace_phone_idx
+ ON members(workspace_id, phone) WHERE phone IS NOT NULL;
 CREATE TABLE IF NOT EXISTS sessions (
  token_hash text PRIMARY KEY, member_id uuid NOT NULL REFERENCES members(id), expires_at timestamptz NOT NULL
 );
