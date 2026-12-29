@@ -1,6 +1,11 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {useLocation, useNavigate} from 'react-router-dom';
-import type {MarketResearchReport, ProspectBatch, ProspectBatchSummary} from '../prospect-types';
+import type {
+  MarketResearchReport,
+  ProspectBatch,
+  ProspectBatchSummary,
+  ProspectMailbox,
+} from '../prospect-types';
 import {useSession} from '../shared/Accounts';
 import {prospectingClient} from '../shared/prospecting-client';
 import {useRegisterBotContext} from '../shared/shell-chrome';
@@ -42,6 +47,8 @@ export function ProspectingPage() {
 
   const [reports, setReports] = useState<MarketResearchReport[]>([]);
   const [batches, setBatches] = useState<ProspectBatchSummary[]>([]);
+  const [mailbox, setMailbox] = useState<ProspectMailbox | null>(null);
+  const [mailboxError, setMailboxError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [leadPrefillQuery, setLeadPrefillQuery] = useState('');
@@ -82,6 +89,8 @@ export function ProspectingPage() {
     if (blocked) {
       setReports([]);
       setBatches([]);
+      setMailbox(null);
+      setMailboxError(null);
       setError('');
       setLoading(false);
       return;
@@ -95,6 +104,8 @@ export function ProspectingPage() {
         if (!mountedRef.current || controller.signal.aborted) return;
         setReports(data.reports);
         setBatches(data.batches);
+        setMailbox(data.mailbox ?? null);
+        setMailboxError(data.mailboxError ?? null);
       })
       .catch(err => {
         if (!mountedRef.current || controller.signal.aborted) return;
@@ -295,6 +306,8 @@ export function ProspectingPage() {
           />
         ) : activeTab === 'outreach' ? (
           <OutreachSection
+            mailbox={mailbox}
+            mailboxError={mailboxError}
             initialLeadId={selectedOutreachLeadId}
             onClearInitialLeadId={handleClearOutreachLeadId}
             onJumpToDossier={handleJumpToDossier}
@@ -303,6 +316,8 @@ export function ProspectingPage() {
           />
         ) : (
           <FollowupsSection
+            mailbox={mailbox}
+            mailboxError={mailboxError}
             initialLeadId={selectedFollowupLeadId}
             onClearInitialLeadId={handleClearFollowupLeadId}
             onJumpToOutreach={handleJumpToOutreach}

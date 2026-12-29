@@ -246,10 +246,14 @@ function RecordContactEventModal({
 }
 
 export function FollowupsSection({
+  mailbox: _mailbox = null,
+  mailboxError: _mailboxError = null,
   initialLeadId,
   onClearInitialLeadId,
   onJumpToOutreach,
 }: {
+  mailbox?: import('../prospect-types').ProspectMailbox | null;
+  mailboxError?: string | null;
   initialLeadId: string | null;
   onClearInitialLeadId: () => void;
   onJumpToOutreach: (leadId?: string) => void;
