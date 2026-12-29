@@ -4330,6 +4330,24 @@ test('M6 prospecting U07 dual-draft + 8 gates + zero auto-send, U08 +3/+7 follow
     if (pathname === '/api/prospecting/followups' && req.method() === 'GET') {
       return route.fulfill({json: {followups, logs}});
     }
+    if (pathname === '/api/prospecting/analytics' && req.method() === 'GET') {
+      const sentCount = logs.some(l => l.eventKind === 'manual_first_touch' || l.eventKind === 'auto_sent') ? 1 : 0;
+      return route.fulfill({
+        json: {
+          totalLeads: 1,
+          draftCount: draft ? 1 : 0,
+          sentCount,
+          unbouncedCount: sentCount,
+          repliedCount: 0,
+          bouncedCount: 0,
+          unsubscribedCount: logs.some(l => l.eventKind === 'unsubscribed') ? 1 : 0,
+          replyRate: 0,
+          repliedLeads: [],
+          bouncedLeads: [],
+          recentLogs: logs,
+        },
+      });
+    }
     if (pathname === `/api/prospecting/followups/${fu3Id}/resolve` && req.method() === 'POST') {
       resolveCalls++;
       if (resolveCalls === 1) {
@@ -4777,6 +4795,23 @@ test('M6 multi-lead regressions: target lead routing, createOnly 409, delayed-GE
     }
     if (pathname === '/api/prospecting/followups' && req.method() === 'GET') {
       return route.fulfill({json: {followups, logs}});
+    }
+    if (pathname === '/api/prospecting/analytics' && req.method() === 'GET') {
+      return route.fulfill({
+        json: {
+          totalLeads: 3,
+          draftCount: 2,
+          sentCount: 0,
+          unbouncedCount: 0,
+          repliedCount: 0,
+          bouncedCount: 0,
+          unsubscribedCount: 0,
+          replyRate: 0,
+          repliedLeads: [],
+          bouncedLeads: [],
+          recentLogs: logs,
+        },
+      });
     }
 
     errors.push(`unexpected route: ${req.method()} ${pathname}`);
@@ -6459,4 +6494,280 @@ test('Chat prefill retries in place, syncs the workspace and opens the order dir
   const botsLink = infoFeedback.getByRole('link', {name: '前往 Bots 查看'});
   await botsLink.waitFor();
   assert.equal(await botsLink.getAttribute('href'), '/bots');
+});
+
+test('PAUL-9 bound Gmail/MCP single & batch send, lookup recovery, analytics reply sync, and right-sidebar prospecting_autopilot', async context => {
+  const data = qaWorkspace();
+  const companyId = data.companies[0].id;
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', err => errors.push(err.message));
+
+  const nowIso = new Date().toISOString();
+  const botId = '99999999-9999-4999-8999-999999999991';
+  const homeChatId = '99999999-9999-4999-8999-999999999992';
+  const mailbox = {senderEmail: 'sales@example.test', mailChannel: 'gmail_mcp', companyId};
+
+  const leadA = {
+    id: '99999999-9999-4999-8999-999999999001',
+    companyName: 'Hanoi Energy Co.',
+    domain: 'hanoienergy.test',
+    email: 'buyer@hanoienergy.test',
+    country: '越南',
+    sourceBatchId: 'batch-p9',
+    crmCustomerId: null,
+    linkedCrmCustomerId: null,
+    linkedCrm: null,
+    convertedAt: null,
+    dossierUpdatedAt: nowIso,
+    status: 'active',
+    dnc: false,
+    dimensions: {
+      company_identity: 'verified',
+      product_fit: 'verified',
+      direct_import_signal: 'verified',
+      contact_channel: 'verified',
+    },
+    outreachEligibility: {eligible: true, reason: null},
+  };
+  const leadB = {
+    ...leadA,
+    id: '99999999-9999-4999-8999-999999999002',
+    companyName: 'Danang Solar Co.',
+    domain: 'danangsolar.test',
+    email: 'trade@danangsolar.test',
+  };
+  const passedGates = [
+    {code: 'dnc', status: 'passed', reason: '未命中禁联名单'},
+    {code: 'historical_bounce', status: 'passed', reason: '无硬退信记录'},
+    {code: 'unsubscribed_or_refused', status: 'passed', reason: '无退订或拒联记录'},
+    {code: 'sender_company_mismatch', status: 'passed', reason: '发件公司有效且一致'},
+    {code: 'dossier_not_eligible', status: 'passed', reason: '背调四维均已核实'},
+    {code: 'over_commitment', status: 'passed', reason: '未发现越权承诺'},
+    {code: 'unresolved_placeholder', status: 'passed', reason: '主题与正文齐备'},
+    {code: 'missing_recipient_or_email', status: 'passed', reason: '收件人和邮箱已核对'},
+  ];
+
+  let draftA = {
+    id: '99999999-9999-4999-8999-999999998001',
+    leadId: leadA.id,
+    modelSubject: 'Solar panels supply for Hanoi Energy Co.',
+    modelBody: 'Hello,\n\nSharing our solar panel catalog for your review.\n\nBest regards',
+    editedSubject: 'Solar panels supply for Hanoi Energy Co.',
+    editedBody: 'Hello,\n\nSharing our solar panel catalog for your review.\n\nBest regards',
+    senderCompanyId: companyId,
+    recipientName: 'Mr. Tuan',
+    recipientEmail: leadA.email,
+    status: 'internal_draft',
+    senderEmail: '',
+    mailChannel: '',
+    providerMessageId: null,
+    providerThreadId: null,
+    sentAt: null,
+    sendError: null,
+    pendingSendOpId: null,
+    invalidatedReason: null,
+    version: 1,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    lead: leadA,
+    gates: passedGates,
+  };
+  let draftB = {
+    ...draftA,
+    id: '99999999-9999-4999-8999-999999998002',
+    leadId: leadB.id,
+    recipientName: 'Ms. Lan',
+    recipientEmail: leadB.email,
+    lead: leadB,
+  };
+
+  let singleSendAttempts = 0;
+  let syncedReplies = false;
+  let autopilotCalled = 0;
+
+  await page.addInitScript(id => localStorage.setItem('trade-kit-current-company', id), companyId);
+  await page.route('**/*', route => {
+    const req = route.request();
+    const {pathname} = new URL(req.url());
+    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/workspace') {
+      return route.fulfill({
+        json: {
+          bots: [{
+            id: botId, name: '外贸开发 Bot', description: '', avatar: 'robot', presetKind: 'crm',
+            agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '',
+            enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true},
+            createdAt: nowIso, updatedAt: nowIso,
+          }],
+          chats: [{id: homeChatId, botId, title: '主聊天', isHome: true, contextScopeKey: null, codexThreadId: null, lastMessagePreview: '', lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso}],
+          automations: [],
+        },
+      });
+    }
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
+    if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
+    if (pathname === '/api/bots/workflows/prospecting_autopilot/run' && req.method() === 'POST') {
+      autopilotCalled += 1;
+      const body = req.postDataJSON();
+      assert.equal(body.productName, '光伏组件');
+      assert.equal(body.region, '越南');
+      return route.fulfill({
+        json: {
+          workflowKey: 'prospecting_autopilot',
+          opId: body.opId,
+          status: 'completed',
+          summary: '一键开发客户已完成',
+          analyticsUrl: '/prospecting/followups',
+          outreachUrl: '/prospecting/outreach',
+          stages: {
+            research: {status: 'succeeded', reportId: 'r-1', selectedHsCode: '854143', hsCandidateCount: 2},
+            find: {status: 'succeeded', batchId: 'b-1', effectiveSource: 'public_web', rawHitCount: 3, newCompanyCount: 2, fallbackReason: null},
+            screen: {status: 'succeeded', candidateCount: 2, selectedLeadIds: [leadA.id, leadB.id], skippedDncCount: 0, skippedNoEmailCount: 0},
+            draft: {status: 'succeeded', attemptedCount: 2, createdCount: 1, reusedExistingCount: 1, failedCount: 0, draftIds: [draftA.id, draftB.id], failedItems: []},
+            send: {status: 'succeeded', attemptedCount: 2, sentCount: 2, failedCount: 0, failedItems: []},
+          },
+        },
+      });
+    }
+    if (pathname === '/api/prospecting/workspace') {
+      return route.fulfill({json: {permissions: {canResearch: true, canProspect: true}, reports: [], batches: [], mailbox, mailboxError: null}});
+    }
+    if (pathname === '/api/prospecting/leads') return route.fulfill({json: [leadA, leadB]});
+    if (pathname === '/api/prospecting/outreach') return route.fulfill({json: [draftA, draftB]});
+    if (pathname === `/api/prospecting/leads/${leadA.id}/outreach`) return route.fulfill({json: draftA});
+    if (pathname === `/api/prospecting/leads/${leadB.id}/outreach`) return route.fulfill({json: draftB});
+    if (pathname === `/api/prospecting/outreach/${draftA.id}/send` && req.method() === 'POST') {
+      const body = req.postDataJSON();
+      singleSendAttempts += 1;
+      if (singleSendAttempts === 1) {
+        draftA = {
+          ...draftA,
+          status: 'send_failed',
+          sendError: '发送结果未确认，请使用原操作编号查询回执',
+          pendingSendOpId: body.opId,
+          version: draftA.version + 1,
+          updatedAt: new Date().toISOString(),
+        };
+        return route.fulfill({status: 502, json: {error: draftA.sendError}});
+      }
+      assert.equal(body.lookupOnly, true);
+      draftA = {
+        ...draftA,
+        status: 'sent',
+        senderEmail: mailbox.senderEmail,
+        mailChannel: mailbox.mailChannel,
+        providerMessageId: 'mcp-msg-001',
+        providerThreadId: 'mcp-thr-001',
+        sentAt: nowIso,
+        sendError: null,
+        pendingSendOpId: null,
+        version: draftA.version + 1,
+        updatedAt: new Date().toISOString(),
+      };
+      return route.fulfill({
+        json: {
+          draft: draftA,
+          log: {id: 'log-a', leadId: leadA.id, draftId: draftA.id, opId: body.opId, eventKind: 'auto_sent', contactEmail: leadA.email, occurredAt: nowIso, createdAt: nowIso, mailChannel: 'gmail_mcp', providerThreadId: 'mcp-thr-001'},
+        },
+      });
+    }
+    if (pathname === '/api/prospecting/outreach/batch-send' && req.method() === 'POST') {
+      draftB = {
+        ...draftB,
+        status: 'sent',
+        senderEmail: mailbox.senderEmail,
+        mailChannel: mailbox.mailChannel,
+        providerMessageId: 'mcp-msg-002',
+        providerThreadId: 'mcp-thr-002',
+        sentAt: nowIso,
+        version: draftB.version + 1,
+        updatedAt: new Date().toISOString(),
+      };
+      return route.fulfill({json: {items: [{draftId: draftB.id, ok: true, draft: draftB}]}});
+    }
+    if (pathname === '/api/prospecting/followups') {
+      return route.fulfill({
+        json: {
+          followups: [],
+          logs: [
+            {id: 'log-a', leadId: leadA.id, draftId: draftA.id, opId: 'm1', eventKind: 'auto_sent', contactEmail: leadA.email, mailChannel: 'gmail_mcp', providerThreadId: 'mcp-thr-001', occurredAt: nowIso, createdAt: nowIso},
+            ...(syncedReplies ? [{id: 'log-r1', leadId: leadA.id, draftId: draftA.id, opId: 's1', eventKind: 'replied', contactEmail: leadA.email, mailChannel: 'gmail_mcp', providerThreadId: 'mcp-thr-001', occurredAt: nowIso, createdAt: nowIso}] : []),
+          ],
+        },
+      });
+    }
+    if (pathname === '/api/prospecting/analytics') {
+      return route.fulfill({
+        json: {
+          totalLeads: 2,
+          draftCount: 2,
+          sentCount: 2,
+          unbouncedCount: 2,
+          repliedCount: syncedReplies ? 1 : 0,
+          bouncedCount: 0,
+          unsubscribedCount: 0,
+          replyRate: syncedReplies ? 0.5 : 0,
+          repliedLeads: syncedReplies ? [{leadId: leadA.id, companyName: leadA.companyName, contactEmail: leadA.email, repliedAt: nowIso}] : [],
+          bouncedLeads: [],
+          recentLogs: [],
+        },
+      });
+    }
+    if (pathname === '/api/prospecting/analytics/sync-replies' && req.method() === 'POST') {
+      syncedReplies = true;
+      return route.fulfill({json: {syncedCount: 1, repliedCount: 1, bouncedCount: 0, skippedCount: 0, logs: []}});
+    }
+    errors.push(`unexpected route: ${req.method()} ${pathname}`);
+    return route.fulfill({status: 404, json: {error: 'unexpected'}});
+  });
+
+  // 1. Tab 4: bound mailbox pill, single send timeout -> lookup-only receipt recovery -> sent receipt + batch send
+  await page.goto('https://vela.test/prospecting/outreach');
+  await page.locator('.prospecting-mailbox-pill', {hasText: 'sales@example.test'}).waitFor();
+  await page.getByRole('button', {name: '一键发送'}).click();
+  await page.locator('[data-pending-send="true"]').waitFor();
+  await page.locator('[data-pending-send="true"]').getByRole('button', {name: '核实发送回执'}).click();
+  await page.locator('[data-outreach-receipt="true"]').getByText('mcp-msg-001').waitFor();
+
+  await page.getByLabel('选择 Danang Solar Co. 加入批量发送').check();
+  await page.getByRole('button', {name: /批量发送 \(1\)/}).click();
+  await page.locator('[data-batch-send-summary="true"]').getByText(/成功 1 封/).waitFor();
+
+  // 2. Right-hand Bot sidebar: type 一键开发客户 光伏组件 越南 -> runs workflow & jumps directly to Tab 5
+  await page.keyboard.press('Control+.');
+  await page.locator('.global-bot-sidebar').waitFor();
+  await page.getByLabel('向 Bot 发送消息').fill('一键开发客户 光伏组件 越南');
+  await page.getByLabel('向 Bot 发送消息').press('Enter');
+  await page.locator('[data-autopilot-status="completed"]').waitFor();
+  assert.equal(autopilotCalled, 1);
+  await page.locator('.gbot-autopilot-links').getByRole('button', {name: '前往触达分析'}).click();
+  await page.waitForURL(/\/prospecting\/followups/);
+
+  // 3. Tab 5: analytics metrics & one-click reply sync updates replied leads table
+  await page.locator('[data-analytics-metrics="true"]').waitFor();
+  await page.getByRole('button', {name: '同步回信与退信'}).click();
+  await page.locator('[data-sync-replies-notice="true"]').getByText(/新增 1 条事件/).waitFor();
+  await page.locator(`tr[data-replied-lead-id="${leadA.id}"]`).getByText('Hanoi Energy Co.').waitFor();
+
+  // 4. Zero horizontal overflow at 1440 / 1000 / 390px with Bot sidebar open & closed
+  for (const viewport of [{width: 1440, height: 900}, {width: 1000, height: 800}, {width: 390, height: 844}]) {
+    await page.setViewportSize(viewport);
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      0,
+      `${viewport.width}px PAUL-9 view must have 0 horizontal overflow`,
+    );
+  }
 });
