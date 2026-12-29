@@ -247,10 +247,9 @@ export interface BatchGenerateOutreachInput {
 export type ProspectDraftGeneration = 'existing' | 'model' | 'template';
 export interface BatchGenerateOutreachItem {
   leadId: string;
-  /** Existing versions must never be treated as new automation output. */
-  generation?: 'existing' | 'model' | 'template';
   ok: boolean;
   draft?: ProspectOutreachDraft;
+  /** Existing versions must never be treated as new automation output. */
   generation?: ProspectDraftGeneration;
   error?: string;
 }
