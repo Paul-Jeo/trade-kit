@@ -233,7 +233,9 @@ function WorkspaceApp() {
   if (ready && (picking || !company)) {
     return <Store.Provider value={value}>
       <PersistenceUI store={store} canInitialize={user.role === 'admin'}/>
-      <CompanyPicker notice={picking ? '' : notice} onChoose={choose} onCancel={picking && company ? () => setPicking(false) : undefined}/>
+      <CompanyPicker notice={picking ? '' : notice} onChoose={choose}
+        onCancel={picking && company ? () => setPicking(false) : undefined}
+        onSignOut={!openAccess && !standalone && !picking ? () => void handleSignOut() : undefined}/>
       {toastNode}
     </Store.Provider>;
   }
