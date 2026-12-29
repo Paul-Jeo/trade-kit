@@ -90,6 +90,9 @@ export interface DossierAssessment {
 }
 export interface ProspectCrmCustomer { id: string; name: string; email: string }
 export interface LeadSummary extends ProspectLead, DossierAssessment {
+  /** Present on the screening list. Existing clients and dossier snapshots can omit these projections. */
+  sourceTypes?: ProspectSource[];
+  outreachStatus?: ProspectOutreachDraft['status'] | null;
   linkedCrmCustomerId: string | null;
   linkedCrm: ProspectCrmCustomer | null;
   convertedAt: string | null;
@@ -231,6 +234,8 @@ export interface BatchGenerateOutreachInput {
 }
 export interface BatchGenerateOutreachItem {
   leadId: string;
+  /** Existing versions must never be treated as new automation output. */
+  generation?: 'existing' | 'model' | 'template';
   ok: boolean;
   draft?: ProspectOutreachDraft;
   error?: string;

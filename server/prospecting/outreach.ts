@@ -8,6 +8,7 @@ import { ApiError } from '../api-error.ts';
 import { uuidPattern } from '../api-plugin.ts';
 import { catalogState } from '../crm/sidecar.ts';
 import { hash, lockWorkspaceTx, store, workspaceId } from '../store.ts';
+import { configuredModel, draftText, writeDraft, type DraftContext, type DraftText } from './agent.ts';
 import { leadColumns, readEvidence, readLead, summary, type LeadRow } from './dossier.ts';
 import { ProspectMailRejected, type Providers, type ProspectMailReceipt } from './service.ts';
 import { directory, lockMember, priorContact, scope, writeContact } from './store.ts';
@@ -95,37 +96,38 @@ function checkVersion(draft: Draft | undefined, version?: number) {
 }
 
 export function saveOutreachDraft(member: string, id: string, input: SaveOutreachDraftInput) {
-  return saveDraft(member,id,input,false);
+  return saveDraft(member,id,input).then(({draft}) => draft);
 }
 
-function saveDraft(member: string, id: string, input: SaveOutreachDraftInput, generate: boolean) {
+function saveDraft(member: string, id: string, input: SaveOutreachDraftInput, generated?: DraftText | null) {
   return store.transaction(async c => {
     await lockMember(c,member);
     const lead = await readLead(c,member,id,true);
     const args = [workspaceId,member,id];
     const {rows:[old]} = await c.query<Draft>(`SELECT ${columns} FROM prospect_outreach_drafts
       WHERE ${scope} AND lead_id=$3 FOR UPDATE`,args);
-    if (generate && old) {
+    if (generated !== undefined && old) {
+      // A concurrent editor may have saved while the model was running. Always keep their version.
       checkVersion(old);
-      if (old.status !== 'internal_draft' || old.senderCompanyId || !input.senderCompanyId)
-        return (await review(c,member,[old],[lead],input.currentCompanyId))[0];
-      input = {...input,version:old.version};
+      return {draft:(await review(c,member,[old],[lead],input.currentCompanyId))[0],existing:true};
     }
+    if (generated === null) throw new ApiError(409,'草稿已变化，请刷新后重试');
     if (old && input.createOnly) throw new ApiError(409,'该企业已存在开发信草稿，请刷新查看最新版本');
     if (old && input.version === undefined) throw new ApiError(409,'缺少开发信版本，请刷新后再保存');
     checkVersion(old,input.version);
-    const modelSubject = old?.modelSubject ?? 'Purchasing enquiries for ' + lead.companyName;
-    const modelBody = old?.modelBody ?? `Hello,\n\nCould you let me know who handles supplier enquiries at ${lead.companyName}? I would be happy to share product details if useful.\n\nBest regards`;
+    const modelSubject = old?.modelSubject ?? generated?.subject ?? 'Purchasing enquiries for ' + lead.companyName;
+    const modelBody = old?.modelBody ?? generated?.body ?? `Hello,\n\nCould you let me know who handles supplier enquiries at ${lead.companyName}? I would be happy to share product details if useful.\n\nBest regards`;
     const now = new Date().toISOString();
     const draft: Draft = {id:old?.id ?? randomUUID(),leadId:id,modelSubject,modelBody,
       senderCompanyId:input.senderCompanyId ?? old?.senderCompanyId ?? '',
-      recipientName:input.recipientName ?? old?.recipientName ?? (generate ? lead.companyName : ''),
+      recipientName:input.recipientName ?? old?.recipientName ?? (generated ? lead.companyName : ''),
       recipientEmail:(input.recipientEmail ?? old?.recipientEmail ?? lead.email ?? '').trim().toLowerCase(),
       editedSubject:input.editedSubject ?? old?.editedSubject ?? modelSubject,
       editedBody:input.editedBody ?? old?.editedBody ?? modelBody,
       senderEmail:'',mailChannel:'',providerMessageId:null,providerThreadId:null,sentAt:null,sendError:null,
       status:'internal_draft',invalidatedReason:null,version:(old?.version ?? 0)+1,createdAt:old?.createdAt ?? now,updatedAt:now};
     const [result] = await review(c,member,[draft],[lead],input.currentCompanyId);
+    if (generated && result.lead.dnc) throw new ApiError(409,'该企业已禁联');
     if (result.lead.dnc) {
       result.status = 'invalidated';
       result.invalidatedReason = '永久禁联';
@@ -138,7 +140,7 @@ function saveDraft(member: string, id: string, input: SaveOutreachDraftInput, ge
         invalidated_reason=$13,gates_snapshot_json=$14,updated_at=$15,recipient_keys=$16,version=prospect_outreach_drafts.version+1`,
       [...args,draft.id,modelSubject,modelBody,draft.senderCompanyId,draft.recipientName,draft.recipientEmail,
         draft.editedSubject,draft.editedBody,result.status,result.invalidatedReason,JSON.stringify(result.gates),now,recipientKeys(draft.recipientEmail)]);
-    return result;
+    return {draft:result,existing:false};
   });
 }
 
@@ -180,18 +182,50 @@ export function finalizeOutreachDraft(member: string, id: string, input: Outreac
   });
 }
 
-export async function batchGenerateOutreachDrafts(member: string, input: BatchGenerateOutreachInput): Promise<BatchGenerateOutreachResult> {
+async function prepareDraft(member: string, leadId: string, companyId?: string): Promise<DraftContext | null> {
+  return store.transaction(async c => {
+    const lead = await readLead(c,member,leadId);
+    if (summary(lead,await directory(c)).dnc) throw new ApiError(409,'该企业已禁联');
+    const existing = await c.query(`SELECT 1 FROM prospect_outreach_drafts WHERE ${scope} AND lead_id=$3`,
+      [workspaceId,member,leadId]);
+    if (existing.rowCount) return null;
+    const {rows:[row]} = await c.query<{query:string; sender:string}>(`SELECT b.query,coalesce((
+      SELECT coalesce(nullif(s."nameEn",''),s.name) FROM workspace_state w,
+        jsonb_to_recordset(w.data->'companies') s(id text,name text,"nameEn" text,disabled boolean)
+      WHERE w.workspace_id=$1 AND s.id=$4 AND s.disabled IS NOT TRUE LIMIT 1),'') AS sender
+      FROM prospect_batches b WHERE ${scope} AND b.id=$3`,[workspaceId,member,lead.sourceBatchId,companyId]);
+    const evidence = (await readEvidence(c,member,[leadId])).filter(e => e.status === 'active' && e.verdict !== 'contradicts')
+      .slice(-4).map(e => e.excerpt.slice(0,500));
+    return {companyName:lead.companyName,country:lead.country ?? '',query:row.query,sender:row.sender,evidence};
+  });
+}
+
+export async function batchGenerateOutreachDrafts(member: string, input: BatchGenerateOutreachInput,
+  providers: Providers = {}): Promise<BatchGenerateOutreachResult> {
+  if (!Array.isArray(input.leadIds) || !input.leadIds.length || input.leadIds.length > 100)
+    throw new ApiError(400,'每次请选择 1 至 100 家企业');
   const items: BatchGenerateOutreachResult['items'] = [];
   const company = input.senderCompanyId ?? input.currentCompanyId;
-  for (const leadId of input.leadIds) {
+  const attempted = new Set<string>();
+  const model = providers.complete ?? configuredModel();
+  const generate = providers.draft ?? (context => writeDraft(context,model));
+  async function processLead(leadId: string, index: number) {
     try {
-      if (!uuidPattern.test(leadId)) throw new ApiError(400,'潜客编号无效');
-      const draft = await saveDraft(member,leadId,{senderCompanyId:company,currentCompanyId:input.currentCompanyId},true);
-      items.push({leadId,ok:true,draft});
+      if (typeof leadId !== 'string' || !uuidPattern.test(leadId)) throw new ApiError(400,'潜客编号无效');
+      const id = leadId.toLowerCase();
+      if (attempted.has(id)) throw new ApiError(409,'该企业已在本批次中处理');
+      attempted.add(id);
+      const context = await prepareDraft(member,id,company);
+      // No database connection or member lock is held during model execution.
+      const generated = context ? draftText(await generate(context,member)) : null;
+      const {draft,existing} = await saveDraft(member,id,{senderCompanyId:company,currentCompanyId:input.currentCompanyId},generated);
+      items[index] = {leadId,ok:true,draft,generation:existing ? 'existing' : providers.draft || model ? 'model' : 'template'};
     } catch (error) {
-      items.push({leadId,ok:false,error:error instanceof ApiError ? error.message : '生成失败，请重试'});
+      items[index] = {leadId,ok:false,error:error instanceof ApiError ? error.message : '生成失败，请重试'};
     }
   }
+  for (let i=0; i<input.leadIds.length; i+=3)
+    await Promise.all(input.leadIds.slice(i,i+3).map((id,j) => processLead(id,i+j)));
   return {items};
 }
 

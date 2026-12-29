@@ -61,6 +61,15 @@ export async function listWorkspace(member: string): Promise<ProspectWorkspace> 
   return {permissions: {canResearch: true, canProspect: true}, reports: reports.rows, batches: batches.rows};
 }
 
+// Match only the seller's named product. No price, customer data or whole catalogue enters the model.
+export async function productHeadings(productName: string) {
+  const {rows} = await store.pool.query<{code:string}>(`SELECT DISTINCT regexp_replace(p."hsCode",'[. ]','','g') AS code
+    FROM workspace_state w, jsonb_to_recordset(w.data->'productLibrary') p(name text, "hsCode" text, disabled boolean)
+    WHERE w.workspace_id=$1 AND p.disabled IS NOT TRUE AND lower(trim(p.name))=lower($2)
+      AND regexp_replace(p."hsCode",'[. ]','','g') ~ '^[0-9]{4,10}$' ORDER BY code LIMIT 8`,[workspaceId,productName]);
+  return rows.map(({code}) => ({code,label:productName+'（产品库已登记）'}));
+}
+
 export async function saveResearch(member: string, r: MarketResearchReport) {
   await store.pool.query(`INSERT INTO prospect_research_reports(workspace_id,member_id,id,product_name,region,customer_profile,
     keywords,hs_candidates_json,selected_hs_code,hs_version,hs_history,sources_json,summary,status,created_at,updated_at,region_metrics_json)
@@ -163,8 +172,9 @@ async function matchCandidate(c: PoolClient, member: string, item: ProspectCandi
 
 async function attachLead(c: PoolClient, member: string, batch: ProspectBatch, hit: ProspectHit, keys: string[]) {
   if (hit.leadId) {
-    await c.query(`UPDATE prospect_leads SET identity_keys=$4,crm_customer_id=$5 WHERE ${scope} AND id=$3`,
-      [workspaceId,member,hit.leadId,keys,hit.crmCustomerId]);
+    await c.query(`UPDATE prospect_leads SET identity_keys=$4,crm_customer_id=$5,
+      email=coalesce(nullif(email,''),$6),country=coalesce(nullif(country,''),$7),domain=coalesce(nullif(domain,''),$8)
+      WHERE ${scope} AND id=$3`,[workspaceId,member,hit.leadId,keys,hit.crmCustomerId,hit.email,hit.country,hit.domain]);
   } else {
     hit.leadId = randomUUID();
     await c.query(`INSERT INTO prospect_leads(workspace_id,member_id,id,source_batch_id,company_name,domain,email,country,

@@ -1,5 +1,5 @@
 import { isCrmInstant } from '../../src/crm-domain.ts';
-import { evidenceInput, isProspectSource, isValidOutreachEmail } from '../../src/prospect-rules.ts';
+import { evidenceInput, isValidOutreachEmail } from '../../src/prospect-rules.ts';
 import { CONTACT_EVENTS, PROSPECT_CRM_FIELDS, type ContactInput, type OutreachReviewInput, type SaveOutreachDraftInput } from '../../src/prospect-types.ts';
 import { ApiError } from '../api-error.ts';
 import { defineApi, jsonReply, readSubmission, uuidPattern } from '../api-plugin.ts';
@@ -9,13 +9,15 @@ import { id as crmId, object } from '../crm/validation.ts';
 import { convertToCrm, previewCrmDiff } from './conversion.ts';
 import { dossier, listLeads, runDossier } from './dossier.ts';
 import { contact, getProspectAnalytics, listFollowups, resolveFollowup, syncProspectReplies } from './followups.ts';
-import { batchGenerateOutreachDrafts, batchSendOutreachDrafts, finalizeOutreachDraft, GateError, listOutreachDrafts,
+import { batchSendOutreachDrafts, finalizeOutreachDraft, GateError, listOutreachDrafts,
   saveOutreachDraft, sendOutreachDraft } from './outreach.ts';
-import { prospect, research, reviewMaps, validate, type Providers } from './service.ts';
+import { prospectSkills } from './skills.ts';
+import { reviewMaps, validate, type Providers } from './service.ts';
 import { getBatch, listWorkspace, selectHs, writeBatch } from './store.ts';
 
 function invalid(): never { throw new ApiError(400,'请检查提交的内容'); }
 function uuid(value: string) { return uuidPattern.test(value) ? value : invalid(); }
+const skillLimit = perMinute(12,'执行次数较多，请稍后再试');
 const limit = perMinute(12,'检索次数较多，请稍后再试');
 
 function optionalText(value: unknown, max: number) {
@@ -100,9 +102,12 @@ export function createProspectingApi(providers: Providers = {}) {
         if (since !== undefined && !isCrmInstant(since)) invalid();
         return reply(200,await syncProspectReplies(user.id,{...mailInput(body),since},providers));
       }
-      if (path === 'outreach/batch-generate') return reply(200,await batchGenerateOutreachDrafts(user.id,{
-        leadIds:batchIds(body.leadIds),senderCompanyId:optionalText(body.senderCompanyId,512),
-        currentCompanyId:optionalText(body.currentCompanyId,512)}));
+      if (path === 'outreach/batch-generate') {
+        skillLimit(user.id);
+        return reply(200,await prospectSkills.prospect_draft(user.id,{
+          leadIds:batchIds(body.leadIds),senderCompanyId:optionalText(body.senderCompanyId,512),
+          currentCompanyId:optionalText(body.currentCompanyId,512)},providers));
+      }
       const send = /^outreach\/([^/]+)\/send$/.exec(path);
       if (send || path === 'outreach/send' || path === 'outreach/batch-send') {
         const senderEmail = optionalText(body.senderEmail,320)?.trim();
@@ -158,15 +163,13 @@ export function createProspectingApi(providers: Providers = {}) {
         return reply(200,await convertToCrm(user.id,id,{targetCustomerId,opId:crmId(opId),
           crmVersionToken:crmId(crmVersionToken),decisions}));
       }
-      if (path === 'reports') return reply(201,await research(user.id,body,providers));
+      if (path === 'reports') {
+        skillLimit(user.id);
+        return reply(201,await prospectSkills.prospect_research(user.id,body,providers));
+      }
       if (path === 'batches') {
-        const {query,sourceMode,urls} = body;
-        if (typeof query !== 'string' || !query.trim() || query.length > 200 || /[\0\ud800-\udfff]/u.test(query)
-          || !isProspectSource(sourceMode)
-          || (urls !== undefined && (!Array.isArray(urls) || urls.length > 12 || sourceMode === 'controlled_maps' ||
-            urls.some(u => typeof u !== 'string' || u.length > 2048 || /[\0\ud800-\udfff]/u.test(u))))) invalid();
         limit(user.id);
-        return reply(201,await prospect(user.id,{query:query.trim(),sourceMode,urls},providers));
+        return reply(201,await prospectSkills.prospect_find(user.id,body,providers));
       }
       const action = /^batches\/([^/]+)(?:\/hits\/([^/]+))?\/(maps|restore|undo)$/.exec(path);
       if (!action) return next();
