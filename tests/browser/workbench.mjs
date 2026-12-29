@@ -2276,6 +2276,57 @@ test('PR 4 R2 regressions: job-version conflict guard, atomic partial refresh, e
   assert.equal(finalOpp?.lostFromStage, 'S3');
 });
 
+test('team account form keeps drafts, verifies registration once and keeps members out of admin setup', async context => {
+  const page = await browser.newPage({viewport: {width: 360, height: 720}, colorScheme: 'dark'});
+  context.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  const member = {id: 'new-member', name: '小林', role: 'member'};
+  const posts = [];
+  let sessionReads = 0;
+  await page.route('**/*', route => {
+    const request = route.request();
+    const {pathname} = new URL(request.url());
+    if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/api/session') {
+      if (posts.length && ++sessionReads === 1) return route.abort();
+      return route.fulfill({json: {configured: true, allowRegistration: true, user: posts.length ? member : null}});
+    }
+    if (pathname === '/api/register') {
+      posts.push(request.postDataJSON());
+      return route.fulfill({json: {user: member}});
+    }
+    if (pathname === '/api/state') return route.fulfill({json: {revision: 1, data: initialWorkspace()}});
+    return route.fulfill({status: 404, json: {error: 'not found'}});
+  });
+  await page.goto('https://vela.test/');
+  const input = name => page.locator(`input[name="${name}"]`);
+  const login = page.getByRole('tab', {name: '登录'});
+  await input('identifier').fill('已有账号');
+  await input('password').fill('old-login');
+  await login.press('ArrowRight');
+  await input('phone').fill('+84 901-234-567');
+  assert.equal(await input('password').inputValue(), '');
+  await input('phone').press('Escape');
+  assert.equal(await input('identifier').inputValue(), '已有账号');
+  await login.press('End');
+  assert.equal(await input('phone').inputValue(), '+84 901-234-567');
+  await input('name').fill('小林');
+  await input('password').fill('pass1234');
+  await input('confirm').fill('password');
+  await input('confirm').press('Enter');
+  await page.getByText('两次密码不一致').waitFor();
+  assert.equal(posts.length, 0);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.ok(await input('phone').evaluate(el => parseFloat(getComputedStyle(el).fontSize) >= 16));
+  await input('confirm').fill('pass1234');
+  await input('confirm').press('Enter');
+  await page.getByRole('button', {name: '重新确认登录'}).click();
+  await page.getByRole('button', {name: '刷新公司列表'}).waitFor();
+  assert.equal(await page.getByText('新建公司资料').count(), 0);
+  assert.deepEqual(posts, [{name: '小林', phone: '+84901234567', password: 'pass1234'}]);
+});
+
 test('first-time admin on an empty database lands directly on the create-company wizard', async context => {
   let state = {revision: 0, data: null};
   const page = await browser.newPage({viewport: {width: 1280, height: 800}});

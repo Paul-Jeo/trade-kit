@@ -187,6 +187,8 @@ test('workbench request guards invalidate synchronously and ignore a previous lo
   hooks.error(request);
   headers({...request, statusCode: 401});
   assert.equal(generation, 2);
+  before({...request, id: 4, method: 'POST', url: origin + '/api/register'});
+  assert.equal(generation, 3);
 });
 
 test('preload exposes exactly the bridge, never forwards events and every invocation checks the main frame', async () => {

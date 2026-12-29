@@ -6,6 +6,7 @@ import {emptyBank} from '../documents';
 import {useUnsavedChanges} from '../shared/UnsavedChanges';
 import {useStore} from '../shared/store-context';
 import {BrandMark} from '../shared/BrandMark';
+import {useSession} from '../shared/Accounts';
 import {SettingsBand, SettingsHeader} from '../shared/SettingsFrame';
 import {Badge, Btn, Input} from '../shared/ui';
 import {SealPicker} from '../shared/SealPicker';
@@ -188,9 +189,12 @@ export function CompanySettings({currentId}: {currentId: string}) {
 }
 
 // Shown before anything else when this browser has no company in use.
-export function CompanyPicker({notice, onChoose, onCancel}: {notice: string; onChoose: (id: string) => void; onCancel?: () => void}) {
+export function CompanyPicker({notice, onChoose, onCancel, onSignOut}: {
+  notice: string; onChoose: (id: string) => void; onCancel?: () => void; onSignOut?: () => void;
+}) {
+  const canCreate = useSession().user.role === 'admin';
   const {data, setData, flush} = useStore();
-  const [creating, setCreating] = useState<CompanyProfile | null>(() => !companiesOf(data).length && !onCancel ? newCompany() : null);
+  const [creating, setCreating] = useState<CompanyProfile | null>(() => canCreate && !companiesOf(data).length && !onCancel ? newCompany() : null);
   if (creating) return <main className="main-shell company-picker-page"><div className="page"><CompanyEditor title="新建公司资料" initial={creating} onCancel={() => setCreating(null)}
     onSave={async p => { setData(d => saveCompany(d, p)); const ok = await flush(); if (ok) onChoose(p.id); return ok; }}/></div></main>;
   const list = activeCompanies(data);
@@ -198,8 +202,14 @@ export function CompanyPicker({notice, onChoose, onCancel}: {notice: string; onC
     <h1>选择公司</h1>
     {notice && <p className="validation" role="status">{notice}</p>}
     <ul className="company-choices">{list.map(c => <li key={c.id}><button type="button" className="btn full-width" onClick={() => onChoose(c.id)}><strong>{c.name || '未填写名称'}</strong>{c.nameEn && <small>{c.nameEn}</small>}</button></li>)}</ul>
-    {!list.length && <p>还没有可用的公司，请先新建一份公司资料。</p>}
-    <button type="button" className="btn primary full-width" onClick={() => setCreating(newCompany())}><Plus size={16} aria-hidden="true"/>新建公司资料</button>
+    {canCreate ? <>
+      {!list.length && <p>还没有可用的公司，请先新建一份公司资料。</p>}
+      <Btn primary className="full-width" onClick={() => setCreating(newCompany())}><Plus size={16} aria-hidden="true"/>新建公司资料</Btn>
+    </> : !list.length && <>
+      <p>暂无可选公司。请联系管理员添加公司后刷新。</p>
+      <Btn primary className="full-width" onClick={() => window.location.reload()}>刷新公司列表</Btn>
+    </>}
+    {onSignOut && <Btn quiet className="full-width" onClick={onSignOut}>退出登录</Btn>}
     {onCancel && <button type="button" className="btn quiet full-width" onClick={onCancel}>返回</button>}
   </section></main>;
 }
