@@ -11,6 +11,7 @@ import { dossier, listLeads, runDossier } from './dossier.ts';
 import { contact, getProspectAnalytics, listFollowups, resolveFollowup, syncProspectReplies } from './followups.ts';
 import { batchSendOutreachDrafts, finalizeOutreachDraft, GateError, listOutreachDrafts,
   saveOutreachDraft, sendOutreachDraft } from './outreach.ts';
+import { mailProviders } from './mail-providers.ts';
 import { prospectSkills } from './skills.ts';
 import { reviewMaps, validate, type Providers } from './service.ts';
 import { getBatch, listWorkspace, selectHs, writeBatch } from './store.ts';
@@ -75,10 +76,18 @@ export function createProspectingApi(providers: Providers = {}) {
       }
       const path = pathname.slice('/api/prospecting/'.length);
       if (req.method === 'GET') {
-        if (path === 'workspace') return reply(200,await listWorkspace(user.id));
+        if (path === 'workspace') {
+          const workspace = await listWorkspace(user.id);
+          try {
+            return reply(200,{...workspace,mailbox:(await mailProviders(user.id,providers)).mailbox ?? null,mailboxError:null});
+          } catch (error) {
+            return reply(200,{...workspace,mailbox:null,mailboxError:error instanceof ApiError ? error.message : '邮箱配置不可用'});
+          }
+        }
         if (path === 'leads') return reply(200,await listLeads(user.id));
         if (path === 'outreach') return reply(200,await listOutreachDrafts(user.id));
         if (path === 'followups') return reply(200,await listFollowups(user.id));
+        if (path === 'mailbox') return reply(200,(await mailProviders(user.id,providers)).mailbox ?? null);
         if (path === 'analytics') return reply(200,await getProspectAnalytics(user.id));
         const outreach = /^leads\/([^/]+)\/outreach$/.exec(path);
         if (outreach) return reply(200,(await listOutreachDrafts(user.id,uuid(outreach[1])))[0] ?? null);
@@ -100,10 +109,10 @@ export function createProspectingApi(providers: Providers = {}) {
       if (path === 'analytics/sync-replies') {
         const since = optionalText(body.since,50);
         if (since !== undefined && !isCrmInstant(since)) invalid();
-        return reply(200,await syncProspectReplies(user.id,{...mailInput(body),since},providers));
+        return reply(200,await syncProspectReplies(user.id,{...mailInput(body),since},await mailProviders(user.id,providers)));
       }
       if (path === 'outreach/batch-generate') {
-        skillLimit(user.id);
+        skillLimit('draft:' + user.id);
         return reply(200,await prospectSkills.prospect_draft(user.id,{
           leadIds:batchIds(body.leadIds),senderCompanyId:optionalText(body.senderCompanyId,512),
           currentCompanyId:optionalText(body.currentCompanyId,512)},providers));
@@ -112,12 +121,19 @@ export function createProspectingApi(providers: Providers = {}) {
       if (send || path === 'outreach/send' || path === 'outreach/batch-send') {
         const senderEmail = optionalText(body.senderEmail,320)?.trim();
         if (senderEmail !== undefined && !isValidOutreachEmail(senderEmail)) invalid();
-        const options = {...mailInput(body),senderEmail,...reviewInput(body)};
-        if (path === 'outreach/batch-send') return reply(200,await batchSendOutreachDrafts(user.id,
-          {...options,draftIds:batchIds(body.draftIds)},providers));
+        const mail = await mailProviders(user.id,providers);
+        const options = {...mailInput(body),senderEmail,...reviewInput(body),finalizeAndSend:body.finalizeAndSend === true,
+          lookupOnly:body.lookupOnly === true};
+        if (path === 'outreach/batch-send') {
+          const draftIds = batchIds(body.draftIds);
+          const versions = body.versions;
+          if (versions !== undefined && (!versions || typeof versions !== 'object' || Array.isArray(versions) ||
+              Object.values(versions).some(n => typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1))) invalid();
+          return reply(200,await batchSendOutreachDrafts(user.id,{...options,draftIds,versions},mail));
+        }
         const draftId = uuid(send ? send[1] : crmId(body.draftId));
         if (body.draftId !== undefined && body.draftId !== draftId) invalid();
-        return reply(200,await sendOutreachDraft(user.id,draftId,{...options,draftId},providers));
+        return reply(200,await sendOutreachDraft(user.id,draftId,{...options,draftId},mail));
       }
       const outreach = /^outreach\/([^/]+)\/(finalize|mark-sent)$/.exec(path);
       if (outreach) {
@@ -164,7 +180,7 @@ export function createProspectingApi(providers: Providers = {}) {
           crmVersionToken:crmId(crmVersionToken),decisions}));
       }
       if (path === 'reports') {
-        skillLimit(user.id);
+        skillLimit('reports:' + user.id);
         return reply(201,await prospectSkills.prospect_research(user.id,body,providers));
       }
       if (path === 'batches') {

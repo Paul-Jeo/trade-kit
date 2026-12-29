@@ -7,7 +7,14 @@ import {
   Warning,
   X,
 } from '@phosphor-icons/react';
-import type {ContactEvent, FollowupAction, LeadSummary, ProspectContactLog} from '../prospect-types';
+import type {
+  ContactEvent,
+  FollowupAction,
+  LeadSummary,
+  ProspectAnalyticsSummary,
+  ProspectContactLog,
+  ProspectMailbox,
+} from '../prospect-types';
 import {workspaceMutationBus} from '../shared/mutation-events';
 import {isProspectingConflictError, prospectingClient} from '../shared/prospecting-client';
 import {useStore} from '../shared/store-context';
@@ -25,6 +32,7 @@ import {
   followupStatusMeta,
   followupStepLabel,
   formatShanghaiDateTime,
+  formatSyncRepliesFeedback,
   isPermanentDncConfirmed,
   isPermanentDncEvent,
   permanentDncConfirmationKey,
@@ -32,6 +40,11 @@ import {
   type FollowupFilter,
   type FollowupQueueItem,
 } from './followups-state';
+import {
+  OutreachAnalyticsPanel,
+  type SyncRepliesNotice,
+} from './OutreachAnalyticsPanel';
+import {mailChannelLabel} from './outreach-send-state';
 import {createOutreachOpId} from './outreach-state';
 
 function RecordContactEventModal({
@@ -246,10 +259,14 @@ function RecordContactEventModal({
 }
 
 export function FollowupsSection({
+  mailbox = null,
+  mailboxError = null,
   initialLeadId,
   onClearInitialLeadId,
   onJumpToOutreach,
 }: {
+  mailbox?: ProspectMailbox | null;
+  mailboxError?: string | null;
   initialLeadId: string | null;
   onClearInitialLeadId: () => void;
   onJumpToOutreach: (leadId?: string) => void;
@@ -259,6 +276,11 @@ export function FollowupsSection({
   const [followups, setFollowups] = useState<FollowupQueueItem[]>([]);
   const [logs, setLogs] = useState<ProspectContactLog[]>([]);
   const [leads, setLeads] = useState<LeadSummary[]>([]);
+  const [analytics, setAnalytics] = useState<ProspectAnalyticsSummary | null>(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(true);
+  const [analyticsError, setAnalyticsError] = useState('');
+  const [syncing, setSyncing] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<SyncRepliesNotice | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -279,27 +301,75 @@ export function FollowupsSection({
     };
   }, []);
 
-  const loadData = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true);
-    setError('');
+  const loadAnalytics = useCallback(async (signal?: AbortSignal) => {
+    setAnalyticsLoading(true);
+    setAnalyticsError('');
     try {
-      const [queue, allLeads] = await Promise.all([
-        prospectingClient.listFollowups(signal),
-        prospectingClient.listLeads(signal),
-      ]);
+      const summaryData = await prospectingClient.getProspectAnalytics(signal);
       if (!mountedRef.current || signal?.aborted) return;
-      setFollowups(queue.followups);
-      setLogs(queue.logs);
-      setLeads(allLeads);
+      setAnalytics(summaryData);
     } catch (err) {
       if (!mountedRef.current || signal?.aborted) return;
-      setError(
-        readableError(err instanceof Error ? err.message : '', '读取跟进队列与联系日志失败，请重试'),
+      setAnalyticsError(
+        readableError(err instanceof Error ? err.message : '', '读取触达分析统计失败，请重试'),
       );
     } finally {
-      if (mountedRef.current && !signal?.aborted) setLoading(false);
+      if (mountedRef.current && !signal?.aborted) setAnalyticsLoading(false);
     }
   }, []);
+
+  const loadData = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setError('');
+      const analyticsPromise = loadAnalytics(signal);
+      try {
+        const [queue, allLeads] = await Promise.all([
+          prospectingClient.listFollowups(signal),
+          prospectingClient.listLeads(signal),
+        ]);
+        if (!mountedRef.current || signal?.aborted) return;
+        setFollowups(queue.followups);
+        setLogs(queue.logs);
+        setLeads(allLeads);
+      } catch (err) {
+        if (!mountedRef.current || signal?.aborted) return;
+        setError(
+          readableError(err instanceof Error ? err.message : '', '读取跟进队列与联系日志失败，请重试'),
+        );
+      } finally {
+        if (mountedRef.current && !signal?.aborted) setLoading(false);
+      }
+      await analyticsPromise;
+    },
+    [loadAnalytics],
+  );
+
+  async function handleSyncReplies() {
+    if (!mailbox || syncing) return;
+    setSyncing(true);
+    setSyncNotice(null);
+    try {
+      const result = await prospectingClient.syncProspectReplies({
+        opId: createOutreachOpId('sync-replies'),
+        mailChannel: mailbox.mailChannel,
+      });
+      if (!mountedRef.current) return;
+      const text = formatSyncRepliesFeedback(result);
+      setSyncNotice({kind: result.syncedCount > 0 ? 'success' : 'info', text});
+      notify({text, kind: result.syncedCount > 0 ? 'success' : 'info'});
+      await loadData();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      const text = readableError(
+        err instanceof Error ? err.message : '',
+        '同步回信与退信失败，请检查绑定邮箱状态后重试',
+      );
+      setSyncNotice({kind: 'danger', text});
+    } finally {
+      if (mountedRef.current) setSyncing(false);
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -405,6 +475,21 @@ export function FollowupsSection({
 
   return (
     <div className="prospecting-followups-shell">
+      <OutreachAnalyticsPanel
+        analytics={analytics}
+        analyticsLoading={analyticsLoading}
+        analyticsError={analyticsError}
+        mailbox={mailbox}
+        mailboxError={mailboxError}
+        syncing={syncing}
+        syncNotice={syncNotice}
+        onSyncReplies={() => void handleSyncReplies()}
+        onRetryAnalytics={() => void loadAnalytics()}
+        onDismissSyncNotice={() => setSyncNotice(null)}
+        onJumpToOutreach={leadId => onJumpToOutreach(leadId)}
+        onRecordEventForLead={leadId => openEventModal(leadId)}
+      />
+
       <div className="prospecting-followups-bar">
         <div className="prospecting-bucket-row" role="group" aria-label="按跟进状态筛选">
           {(
@@ -672,6 +757,16 @@ export function FollowupsSection({
                       {log.contactEmail && (
                         <span className="prospecting-mono prospecting-muted-note">
                           {log.contactEmail}
+                        </span>
+                      )}
+                      {log.mailChannel && (
+                        <span className="prospecting-chip is-muted">
+                          {mailChannelLabel(log.mailChannel)}
+                        </span>
+                      )}
+                      {log.providerThreadId && (
+                        <span className="prospecting-mono prospecting-muted-note">
+                          会话 {log.providerThreadId}
                         </span>
                       )}
                     </div>

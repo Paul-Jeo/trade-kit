@@ -197,6 +197,8 @@ export interface ProspectWorkspace {
   permissions: ProspectPermissions;
   reports: MarketResearchReport[];
   batches: ProspectBatchSummary[];
+  mailbox?: ProspectMailbox | null;
+  mailboxError?: string | null;
 }
 
 export type OutreachGateCode = 'dnc' | 'historical_bounce' | 'unsubscribed_or_refused' | 'sender_company_mismatch'
@@ -228,6 +230,7 @@ export interface ProspectOutreachDraft extends OutreachFields {
   providerThreadId: string | null;
   sentAt: string | null;
   sendError: string | null;
+  pendingSendOpId?: string | null;
   invalidatedReason: string | null;
   version: number;
   createdAt: string;
@@ -241,16 +244,24 @@ export interface BatchGenerateOutreachInput {
   senderCompanyId?: string;
   currentCompanyId?: string;
 }
+export type ProspectDraftGeneration = 'existing' | 'model' | 'template';
 export interface BatchGenerateOutreachItem {
   leadId: string;
-  /** Existing versions must never be treated as new automation output. */
-  generation?: 'existing' | 'model' | 'template';
   ok: boolean;
   draft?: ProspectOutreachDraft;
+  /** Existing versions must never be treated as new automation output. */
+  generation?: ProspectDraftGeneration;
   error?: string;
 }
 export interface BatchGenerateOutreachResult { items: BatchGenerateOutreachItem[] }
+export interface ProspectMailbox {
+  senderEmail: string;
+  mailChannel: 'gmail' | 'gmail_mcp';
+  companyId: string;
+}
 export interface SendOutreachInput extends OutreachReviewInput {
+  finalizeAndSend?: boolean;
+  lookupOnly?: boolean;
   draftId: string;
   opId: string;
   mailChannel?: string;
@@ -259,6 +270,7 @@ export interface SendOutreachInput extends OutreachReviewInput {
 export interface SendOutreachResult { draft: ProspectOutreachDraft; log: ProspectContactLog }
 export interface BatchSendOutreachInput extends Omit<SendOutreachInput,'draftId' | 'version'> {
   draftIds: string[];
+  versions?: Record<string,number>;
 }
 export interface BatchSendOutreachItem extends Partial<SendOutreachResult> {
   draftId: string;
@@ -295,6 +307,8 @@ export interface ProspectAnalyticsSummary {
   totalLeads: number;
   draftCount: number;
   sentCount: number;
+  unbouncedCount: number;
+  bouncedLeads: {leadId:string; companyName:string; contactEmail:string; bouncedAt:string}[];
   repliedCount: number;
   bouncedCount: number;
   unsubscribedCount: number;
@@ -327,4 +341,82 @@ export interface ProspectFollowup extends FollowupStep {
 export interface FollowupQueue {
   followups: (ProspectFollowup & {lead: LeadSummary; stopped: boolean})[];
   logs: ProspectContactLog[];
+}
+
+export interface ProspectAutopilotRequest {
+  opId: string;
+  botId: string;
+  chatId?: string;
+  productName: string;
+  region?: string;
+  customerProfile?: string;
+  keywords?: string[];
+  sourceMode?: ProspectSource;
+  query?: string;
+  urls?: string[];
+  currentCompanyId: string;
+  maxLeads?: number;
+  autoSend?: boolean;
+}
+
+export type ProspectAutopilotStageStatus = 'succeeded' | 'partial' | 'blocked' | 'skipped' | 'failed';
+
+export interface ProspectAutopilotResult {
+  workflowKey: 'prospecting_autopilot';
+  opId: string;
+  status: 'completed' | 'partial' | 'blocked';
+  summary: string;
+  analyticsUrl: '/prospecting/followups';
+  outreachUrl: '/prospecting/outreach';
+  stages: {
+    research: {
+      status: ProspectAutopilotStageStatus;
+      reportId: string | null;
+      selectedHsCode: string | null;
+      hsCandidateCount: number;
+      error?: string;
+    };
+    find: {
+      status: ProspectAutopilotStageStatus;
+      batchId: string | null;
+      effectiveSource: ProspectSource;
+      rawHitCount: number;
+      newCompanyCount: number;
+      fallbackReason: string | null;
+      error?: string;
+    };
+    screen: {
+      status: ProspectAutopilotStageStatus;
+      candidateCount: number;
+      selectedLeadIds: string[];
+      skippedDncCount: number;
+      skippedNoEmailCount: number;
+    };
+    draft: {
+      status: ProspectAutopilotStageStatus;
+      attemptedCount: number;
+      createdCount: number;
+      reusedExistingCount: number;
+      failedCount: number;
+      draftIds: string[];
+      failedItems: {leadId: string; error: string}[];
+    };
+    send: {
+      status: ProspectAutopilotStageStatus;
+      attemptedCount: number;
+      sentCount: number;
+      failedCount: number;
+      blockedReason?: string;
+      failedItems: {draftId: string; error: string}[];
+    };
+  };
+}
+
+export interface BotWorkflowDescriptor {
+  key: ProspectWorkflowKey;
+  title: string;
+  description: string;
+  steps: ProspectWorkflowKey[];
+  requiresNeedsYouApproval: boolean;
+  resultUrl: string;
 }

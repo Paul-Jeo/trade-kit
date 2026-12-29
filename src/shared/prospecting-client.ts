@@ -1,5 +1,5 @@
 import type { BatchGenerateOutreachInput, BatchGenerateOutreachResult, BatchSendOutreachInput, BatchSendOutreachResult,
-  ProspectAnalyticsSummary, SendOutreachInput, SendOutreachResult, SyncRepliesInput, SyncRepliesResult,
+  ProspectAnalyticsSummary, ProspectMailbox, SendOutreachInput, SendOutreachResult, SyncRepliesInput, SyncRepliesResult,
   ContactEventInput, ConvertCrmInput, CrmDiffInput, DossierRunInput, EvidenceInput, FollowupAction,
   FollowupQueue, LeadDossier, LeadSummary, MarkSentInput, OutreachGate, OutreachReviewInput, ProspectContactLog,
   ProspectFollowup, ProspectOutreachDraft, SaveOutreachDraftInput,
@@ -84,6 +84,7 @@ const leadPath = (id: string) => 'leads/' + encodeURIComponent(id);
 const evidencePath = (id: string, evidenceId: string) => leadPath(id) + '/evidences/' + encodeURIComponent(evidenceId);
 
 export const prospectingClient = {
+  getMailbox: (signal?: AbortSignal) => request<ProspectMailbox | null>('mailbox',undefined,signal),
   batchGenerateOutreachDrafts: (input: BatchGenerateOutreachInput) =>
     request<BatchGenerateOutreachResult>('outreach/batch-generate',input),
   sendOutreachDraft: (input: SendOutreachInput) =>

@@ -43,6 +43,7 @@ import {
   type OutreachConflictState,
   type OutreachEditorForm,
 } from './outreach-state.ts';
+import {isOutreachDraftReadOnly} from './outreach-send-state.ts';
 
 const NARROW_OUTREACH_QUERY = '(max-width: 1024px)';
 
@@ -611,11 +612,7 @@ export function useOutreachWorkspace({
 
   const companyMismatch = Boolean(matchedDraft) && form.senderCompanyId !== currentCompanyId;
   const draftMeta = matchedDraft ? outreachStatusMeta(matchedDraft.status, effectiveGates) : null;
-  const isReadOnly =
-    !isLeadReady ||
-    !matchedDraft ||
-    matchedDraft.status === 'manually_sent' ||
-    Boolean(matchedDraft.lead.dnc);
+  const isReadOnly = isOutreachDraftReadOnly(matchedDraft, isLeadReady);
   const hasEdits = matchedDraft ? hasManualDraftEdits(matchedDraft, form) : false;
 
   function getStableMarkSentOpId(targetDraft: ProspectOutreachDraft): string {
@@ -719,9 +716,11 @@ export function useOutreachWorkspace({
     }
   }
 
-  async function handleSaveInternalDraft(options?: {useRemoteVersion?: boolean}) {
+  async function handleSaveInternalDraft(options?: {
+    useRemoteVersion?: boolean;
+  }): Promise<ProspectOutreachDraft | null> {
     if (!matchedDraft || !selectedLeadId || !saveEnabled || matchedDraft.leadId !== selectedLeadId) {
-      return;
+      return null;
     }
     const targetLeadId = matchedDraft.leadId;
     const writeSeq = ++writeSeqRef.current;
@@ -743,7 +742,7 @@ export function useOutreachWorkspace({
         version: versionToSend,
         currentCompanyId,
       });
-      if (!isCurrentWriteResponse(targetLeadId, writeSeq)) return;
+      if (!isCurrentWriteResponse(targetLeadId, writeSeq)) return null;
       commitDraftAndForm(targetLeadId, updated);
       const nextSummary = summarizeOutreachGates(updated.gates);
       notify({
@@ -754,8 +753,9 @@ export function useOutreachWorkspace({
             : `内部草稿已保存（仍有 ${nextSummary.blocked} 项门禁待处理）`,
         kind: nextSummary.allPassed ? 'success' : 'info',
       });
+      return updated;
     } catch (err) {
-      if (!isCurrentWriteResponse(targetLeadId, writeSeq)) return;
+      if (!isCurrentWriteResponse(targetLeadId, writeSeq)) return null;
       const errGates = extractOutreachErrorGates(err);
       if (errGates) setServerGatesOverride(errGates);
       const msg = readableError(
@@ -766,7 +766,7 @@ export function useOutreachWorkspace({
         const remote = await syncRemoteAfterWriteConflict(targetLeadId, writeSeq, {
           keepLocalForm: true,
         });
-        if (!isCurrentWriteResponse(targetLeadId, writeSeq)) return;
+        if (!isCurrentWriteResponse(targetLeadId, writeSeq)) return null;
         if (remote) {
           const nextConflict = buildOutreachConflictState(remote, editBaseVersionRef.current);
           setConflictState(nextConflict);
@@ -778,6 +778,7 @@ export function useOutreachWorkspace({
       } else {
         setActionError(msg);
       }
+      return null;
     } finally {
       if (mountedRef.current && writeSeq === writeSeqRef.current) setSaving(false);
     }
@@ -895,10 +896,19 @@ export function useOutreachWorkspace({
     }
   }
 
+  const applySentDraft = useCallback(
+    (sentDraft: ProspectOutreachDraft) => {
+      commitDraftAndForm(sentDraft.leadId, sentDraft);
+      setSentDoneLeadId(sentDraft.leadId);
+    },
+    [commitDraftAndForm],
+  );
+
   return {
     company,
     companies,
     currentCompanyId,
+    drafts,
     sidebarItems,
     selectedLeadId,
     activeLead,
@@ -907,6 +917,9 @@ export function useOutreachWorkspace({
     isLeadReady,
     isReadOnly,
     hasEdits,
+    dirty,
+    hasActiveConflict,
+    refreshing,
     listLoading,
     listLoaded,
     listError,
@@ -917,6 +930,8 @@ export function useOutreachWorkspace({
     effectiveGates,
     gateSummary,
     actionError,
+    setActionError,
+    setServerGatesOverride,
     conflictState,
     createConflictNotice,
     copyFeedback,
@@ -941,7 +956,10 @@ export function useOutreachWorkspace({
     mailtoUrl,
     senderCompanyName,
     companyMismatch,
+    notify,
     loadList,
+    loadLeadDraft,
+    applySentDraft,
     selectLead,
     updateForm,
     handleRefreshList,

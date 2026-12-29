@@ -706,6 +706,8 @@ test('M4–M6 acquisition through manual follow-up on PG17',async t => {
       assert.deepEqual([stats.totalLeads,stats.draftCount,stats.sentCount,stats.repliedCount,stats.bouncedCount,
         stats.unsubscribedCount,stats.replyRate],[4,4,2,1,1,0,0.5]);
       assert.equal(stats.repliedLeads[0].leadId,a.leadId);
+      assert.equal(stats.unbouncedCount,1);
+      assert.equal(stats.bouncedLeads[0].leadId,b.leadId);
       assert.equal(stats.recentLogs.length,5);
       assert.equal((await call('analytics',undefined,200,other.cookie)).sentCount,0);
       providers.mailSender = {send:async () => {
@@ -883,6 +885,39 @@ test('M4–M6 acquisition through manual follow-up on PG17',async t => {
       const result = await db.query('SELECT status,cancel_reason,resolved_at FROM prospect_followups WHERE draft_id=$1',[draftId]);
       assert.equal(result.rowCount,2);
       assert.ok(result.rows.every(r => r.status === 'cancelled' && r.cancel_reason === '已回信' && r.resolved_at));
+    });
+    await t.test('bound one-click sending requires matching account and snapshot, and survives a page reload',async () => {
+      const lead = await verifiedLead('bound');
+      const second = await verifiedLead('changed');
+      const {items} = await call('outreach/batch-generate',{leadIds:[lead.id,second.id],currentCompanyId:'seller'});
+      const [one,two] = items.map((i:{draft:ProspectOutreachDraft}) => i.draft);
+      const mailbox = {senderEmail:receipt.senderEmail,mailChannel:'gmail' as const,companyId:'seller'};
+      providers.mailbox = mailbox;
+      const sent = {...receipt,mailChannel:'gmail'};
+      let sends = 0;
+      providers.mailSender = {send:async () => { sends++; throw new Error('timeout'); },lookup:async () => sent};
+      assert.deepEqual(await call('mailbox'),mailbox);
+      assert.deepEqual((await call('workspace')).mailbox,mailbox);
+      const op = {opId:'one-click',draftId:one.id,finalizeAndSend:true,version:one.version};
+      await call('outreach/send',{...op,senderEmail:'alias@test.org'},403);
+      await call('outreach/send',{...op,currentCompanyId:'other'},403);
+      await call('outreach/send',{...op,lookupOnly:true},409);
+      await call(second.path+'/outreach/draft',{version:two.version,editedBody:'New local copy'});
+      const batch = await call('outreach/batch-send',{opId:op.opId,finalizeAndSend:true,draftIds:[one.id,two.id],
+        versions:{[one.id]:one.version,[two.id]:two.version}});
+      assert.deepEqual(batch.items.map((i:{ok:boolean}) => i.ok),[false,false]);
+      const pending = await call(lead.path+'/outreach');
+      assert.equal(pending.pendingSendOpId,op.opId);
+      const recovered = await call('outreach/send',{draftId:one.id,lookupOnly:true,opId:pending.pendingSendOpId});
+      assert.equal(recovered.draft.status,'sent');
+      assert.equal(recovered.draft.pendingSendOpId,null);
+      assert.equal(sends,1);
+      let reads = 0;
+      providers.mailSync = {fetchEvents:async () => { reads++; return []; }};
+      providers.mailbox = {...mailbox,senderEmail:'replacement@test.org'};
+      await call('analytics/sync-replies',{opId:'account-switch'});
+      assert.equal(reads,0);
+      delete providers.mailbox;
     });
   } finally { await app.close(); }
 });

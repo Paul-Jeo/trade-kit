@@ -162,27 +162,37 @@ export function getProspectAnalytics(member: string): Promise<ProspectAnalyticsS
       FROM prospect_contact_logs WHERE ${scope} GROUP BY lead_id)
       SELECT (SELECT count(*)::int FROM prospect_leads WHERE ${scope} AND status='active') AS "totalLeads",
         (SELECT count(*)::int FROM prospect_outreach_drafts WHERE ${scope}) AS "draftCount",
-        count(*) FILTER (WHERE sent)::int AS "sentCount",count(*) FILTER (WHERE replied)::int AS "repliedCount",
-        count(*) FILTER (WHERE bounced)::int AS "bouncedCount",count(*) FILTER (WHERE unsubscribed)::int AS "unsubscribedCount",
-        count(*) FILTER (WHERE sent AND replied)::int AS answered FROM contacts`,args);
-    const {rows:repliedLeads} = await c.query<ProspectAnalyticsRepliedLead>(`SELECT * FROM (
-      SELECT DISTINCT ON (lead_id) lead_id AS "leadId",company_name AS "companyName",contact_email AS "contactEmail",
-        occurred_at AS "repliedAt" FROM prospect_contact_logs l JOIN prospect_leads p USING(workspace_id,member_id)
-      WHERE ${scope} AND p.id=l.lead_id AND event_kind='replied' ORDER BY lead_id,occurred_at DESC,l.id
+        count(*) FILTER (WHERE sent)::int AS "sentCount",count(*) FILTER (WHERE sent AND replied)::int AS "repliedCount",
+        count(*) FILTER (WHERE sent AND NOT bounced)::int AS "unbouncedCount",
+        count(*) FILTER (WHERE sent AND bounced)::int AS "bouncedCount",count(*) FILTER (WHERE unsubscribed)::int AS "unsubscribedCount" FROM contacts`,args);
+    const {rows:responses} = await c.query<ProspectAnalyticsRepliedLead & {kind:string}>(`SELECT * FROM (
+      SELECT DISTINCT ON (lead_id,event_kind) lead_id AS "leadId",company_name AS "companyName",contact_email AS "contactEmail",
+        occurred_at AS "repliedAt",event_kind AS kind FROM prospect_contact_logs l JOIN prospect_leads p USING(workspace_id,member_id)
+      WHERE ${scope} AND p.id=l.lead_id AND event_kind IN ('replied','bounced')
+        AND EXISTS (SELECT FROM prospect_contact_logs s WHERE s.workspace_id=$1 AND s.member_id=$2 AND s.lead_id=l.lead_id
+          AND s.event_kind IN ('auto_sent','manual_first_touch'))
+      ORDER BY lead_id,event_kind,occurred_at DESC,l.id
     ) replies ORDER BY "repliedAt" DESC,"leadId"`,args);
+    const repliedLeads = responses.flatMap(({kind,...row}) => kind === 'replied' ? [row] : []);
+    const bouncedLeads = responses.flatMap(({kind,repliedAt,...row}) => kind === 'bounced' ? [{...row,bouncedAt:repliedAt}] : []);
     const {rows:recentLogs} = await c.query<ProspectContactLog>(`SELECT ${logColumns} FROM prospect_contact_logs
       WHERE ${scope} ORDER BY occurred_at DESC,id LIMIT 50`,args);
-    const {answered,...summary} = counts;
-    return {...summary,replyRate:counts.sentCount ? answered/counts.sentCount : 0,repliedLeads,recentLogs};
+    return {...counts,replyRate:counts.sentCount ? counts.repliedCount/counts.sentCount : 0,repliedLeads,bouncedLeads,recentLogs};
   });
 }
 
 export async function syncProspectReplies(member: string, input: SyncRepliesInput, providers: Providers): Promise<SyncRepliesResult> {
   if (!providers.mailSync) throw new ApiError(503,'MAIL_CHANNEL_NOT_CONFIGURED');
-  const {mailChannel,since} = input;
+  const box = providers.mailbox;
+  if (box && input.mailChannel && box.mailChannel !== input.mailChannel) throw new ApiError(403,'邮箱与当前绑定不一致');
+  const mailChannel = box?.mailChannel ?? input.mailChannel;
   const {rows} = await store.pool.query<ProspectContactLog>(`SELECT ${logColumns} FROM prospect_contact_logs
-    WHERE ${scope} AND event_kind IN ('auto_sent','manual_first_touch') AND ($3::text IS NULL OR mail_channel=$3)`,
-    [workspaceId,member,mailChannel]);
+    WHERE ${scope} AND event_kind IN ('auto_sent','manual_first_touch') AND ($3::text IS NULL OR mail_channel=$3)
+      AND ($4::text IS NULL OR draft_id IN (SELECT id FROM prospect_outreach_drafts WHERE ${scope}
+        AND sender_email=$4 AND sender_company_id=$5))`,
+    [workspaceId,member,mailChannel,box?.senderEmail,box?.companyId]);
+  const since = input.since ?? (rows.length ? new Date(rows.reduce((time,row) =>
+    Math.min(time,new Date(row.occurredAt).getTime()),Infinity)).toISOString() : undefined);
   const trackedEmails = [...new Set(rows.map(r => r.contactEmail))];
   const trackedThreads = [...new Set(rows.flatMap(r => r.providerThreadId ? [r.providerThreadId] : []))];
   const events = rows.length ? await providers.mailSync.fetchEvents({trackedThreads,trackedEmails,since,mailChannel},member) : [];

@@ -480,6 +480,41 @@
 .prospecting-outreach-bar-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .prospecting-outreach-bar-left h2 { margin: 0; font-size: 14.5px; font-weight: 650; text-wrap: balance; }
 .prospecting-outreach-bar-right { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.prospecting-mailbox-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px;
+  border: 1px solid var(--sep-strong); border-radius: var(--r-sm); background: var(--surface);
+  font-size: 11.5px; color: var(--ink-2); max-width: 100%;
+}
+.prospecting-mailbox-pill.is-warn { border-color: var(--warn); color: var(--warn); background: var(--warn-soft); }
+
+.prospecting-batch-send-bar {
+  padding: 8px 12px; border-bottom: 1px solid var(--sep); background: var(--surface-2);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.prospecting-batch-check {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); cursor: pointer;
+}
+.prospecting-queue-item-row {
+  display: flex; align-items: stretch; border-bottom: 1px solid var(--sep); min-width: 0;
+}
+.prospecting-queue-item-row .prospecting-report-item { flex: 1 1 auto; border-bottom: 0; }
+.prospecting-queue-checkbox {
+  margin: 12px 0 12px 10px; flex-shrink: 0; align-self: flex-start; cursor: pointer;
+}
+.prospecting-batch-summary-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1 1 auto; }
+.prospecting-batch-fail-list {
+  margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 2px;
+  font-size: 12px; color: var(--ink-2);
+}
+.prospecting-receipt-strip {
+  padding: 10px 16px; border-bottom: 1px solid var(--sep); background: var(--ok-soft); color: var(--ok);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.prospecting-receipt-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.prospecting-receipt-ids {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  font-size: 11.5px; color: var(--ink-2); overflow-wrap: anywhere;
+}
 
 .prospecting-outreach-fields {
   padding: 12px 16px; border-bottom: 1px solid var(--sep);
@@ -583,6 +618,45 @@
 
 /* ===== U08 回信与 +3/+7 跟进及永久禁联 ===== */
 .prospecting-followups-shell { display: flex; flex-direction: column; width: 100%; min-width: 0; }
+.prospecting-analytics-grid {
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+  border-bottom: 1px solid var(--sep); background: var(--surface);
+}
+.prospecting-analytics-cell {
+  padding: 16px; border-right: 1px solid var(--sep);
+  display: flex; flex-direction: column; gap: 4px; min-width: 0;
+}
+.prospecting-analytics-cell:last-child { border-right: 0; }
+.prospecting-analytics-label { font-size: 12px; color: var(--muted); }
+.prospecting-analytics-value { font-size: 22px; font-weight: 650; line-height: 1.2; color: var(--ink); letter-spacing: -0.02em; }
+.prospecting-analytics-value.is-ok { color: var(--ok); }
+.prospecting-analytics-value.is-danger { color: var(--danger); }
+.prospecting-analytics-sub { font-size: 11.5px; color: var(--muted); }
+
+.prospecting-funnel-wrap {
+  padding: 12px 16px; border-bottom: 1px solid var(--sep); background: var(--surface);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.prospecting-funnel-track {
+  height: 8px; border-radius: 4px; background: var(--surface-2); overflow: hidden; display: flex;
+}
+.prospecting-funnel-seg { height: 100%; min-width: 4px; }
+.prospecting-funnel-seg.is-replied { background: var(--ok); }
+.prospecting-funnel-seg.is-pending { background: var(--brand); }
+.prospecting-funnel-seg.is-bounced { background: var(--danger); }
+.prospecting-funnel-legend {
+  display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--ink-2);
+}
+.prospecting-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.prospecting-legend-item::before { content: ""; width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; }
+.prospecting-legend-item.is-replied::before { background: var(--ok); }
+.prospecting-legend-item.is-pending::before { background: var(--brand); }
+.prospecting-legend-item.is-bounced::before { background: var(--danger); }
+
+.prospecting-analytics-lists { display: flex; flex-direction: column; min-width: 0; }
+.prospecting-analytics-list-bar {
+  padding: 8px 16px; border-bottom: 1px solid var(--sep); background: var(--bg);
+}
 .prospecting-followups-bar {
   padding: 10px 16px; border-bottom: 1px solid var(--sep); background: var(--bg);
   display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
@@ -641,9 +715,13 @@
   .workbench-shell.has-global-bot-open .prospecting-dim-cell { border-bottom: 1px solid var(--sep); }
   .workbench-shell.has-global-bot-open .prospecting-dim-cell:nth-child(2n) { border-right: 0; }
   .workbench-shell.has-global-bot-open .prospecting-dim-cell:nth-last-child(-n+2) { border-bottom: 0; }
+  .workbench-shell.has-global-bot-open .prospecting-analytics-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .workbench-shell.has-global-bot-open .prospecting-analytics-cell { border-bottom: 1px solid var(--sep); }
 }
 
 @media (max-width: 1180px) {
+  .prospecting-analytics-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .prospecting-analytics-cell { border-bottom: 1px solid var(--sep); }
   .prospecting-form-grid, .prospecting-ev-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .prospecting-research-split, .prospecting-outreach-layout {
     grid-template-columns: 212px minmax(0, 1fr);
@@ -664,6 +742,8 @@
 }
 
 @media (max-width: 760px) {
+  .prospecting-analytics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .prospecting-analytics-cell { padding: 12px; }
   .prospecting-form-grid, .prospecting-drawer-row-2, .prospecting-ev-form-grid,
   .prospecting-crm-compare-grid, .prospecting-outreach-fields { grid-template-columns: minmax(0, 1fr); }
   .prospecting-dim-matrix { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -116,6 +116,15 @@ export function outreachStatusMeta(
   status: ProspectOutreachDraft['status'],
   gates: readonly OutreachGate[],
 ): {label: string; tone: BucketTone} {
+  if (status === 'sent') {
+    return {label: '已发送', tone: 'ok'};
+  }
+  if (status === 'sending') {
+    return {label: '发送中', tone: 'info'};
+  }
+  if (status === 'send_failed') {
+    return {label: '发送失败', tone: 'danger'};
+  }
   if (status === 'manually_sent') {
     return {label: '已登记手工联系', tone: 'info'};
   }
@@ -123,9 +132,9 @@ export function outreachStatusMeta(
     return {label: '草稿已失效', tone: 'danger'};
   }
   const summary = summarizeOutreachGates(gates);
-  if (status === 'ready_for_manual_send') {
+  if (status === 'ready_for_manual_send' || status === 'ready_to_send') {
     return summary.allPassed
-      ? {label: '已定稿 · 待手工发送', tone: 'ok'}
+      ? {label: status === 'ready_to_send' ? '已定稿 · 待发送' : '已定稿 · 待手工发送', tone: 'ok'}
       : {label: `门禁有变动（${summary.blocked} 项阻断）`, tone: 'danger'};
   }
   if (summary.allPassed) {
@@ -222,7 +231,10 @@ export function applyLeadDncToDraft(
   if (!lead || lead.id !== draft.leadId) return draft;
   if (!lead.dnc || draft.lead.dnc) return draft;
   const nextLead: LeadSummary = {...draft.lead, ...lead, dnc: true};
-  const nextStatus = draft.status === 'manually_sent' ? 'manually_sent' : 'invalidated';
+  const nextStatus =
+    draft.status === 'manually_sent' || draft.status === 'sent' || draft.status === 'sending'
+      ? draft.status
+      : 'invalidated';
   const nextGates = draft.gates.map(gate =>
     gate.code === 'dnc'
       ? {...gate, status: 'blocked' as const, reason: '已永久禁联，不能继续联系'}
@@ -288,6 +300,8 @@ export function mergeMonotonicOutreachDraft(
   if (!current.lead.dnc && incoming.lead.dnc) return incoming;
   if (current.status === 'invalidated' && incoming.status !== 'invalidated') return current;
   if (incoming.status === 'invalidated' && current.status !== 'invalidated') return incoming;
+  if (current.status === 'sent' && incoming.status !== 'sent') return current;
+  if (incoming.status === 'sent' && current.status !== 'sent') return incoming;
   if (current.status === 'manually_sent' && incoming.status !== 'manually_sent') return current;
   if (incoming.status === 'manually_sent' && current.status !== 'manually_sent') return incoming;
   if (incoming.updatedAt < current.updatedAt) return current;
@@ -333,7 +347,9 @@ export function shouldProjectRemoteDraftUpdate(
   if (incoming.version > current.version) return true;
   if (incoming.lead.dnc && !current.lead.dnc) return true;
   if (incoming.status === 'invalidated' && current.status !== 'invalidated') return true;
+  if (incoming.status === 'sent' && current.status !== 'sent') return true;
   if (incoming.status === 'manually_sent' && current.status !== 'manually_sent') return true;
+  if (incoming.pendingSendOpId !== current.pendingSendOpId) return true;
   return incoming.version === current.version && incoming.updatedAt > current.updatedAt;
 }
 
@@ -500,7 +516,12 @@ export function buildOutreachConflictState(
     remoteStatus: remoteDraft.status,
     remoteStatusLabel: statusMeta.label,
     remoteUpdatedAt: remoteDraft.updatedAt,
-    canRetryWithLocalEdits: remoteDraft.status !== 'manually_sent' && !remoteDraft.lead.dnc,
+    canRetryWithLocalEdits:
+      remoteDraft.status !== 'manually_sent' &&
+      remoteDraft.status !== 'sent' &&
+      remoteDraft.status !== 'sending' &&
+      !remoteDraft.pendingSendOpId &&
+      !remoteDraft.lead.dnc,
   };
 }
 
@@ -552,7 +573,8 @@ export function canSaveOutreachDraft({
 }): boolean {
   if (!ready || !draft || busy) return false;
   if (selectedLeadId !== undefined && draft.leadId !== selectedLeadId) return false;
-  if (draft.status === 'manually_sent') return false;
+  if (draft.status === 'manually_sent' || draft.status === 'sent' || draft.status === 'sending') return false;
+  if (draft.pendingSendOpId) return false;
   if (draft.lead.dnc) return false;
   return true;
 }
@@ -578,7 +600,8 @@ export function canFinalizeOutreachDraft({
 }): boolean {
   if (!ready || !draft || busy || refreshing || dirty) return false;
   if (selectedLeadId !== undefined && draft.leadId !== selectedLeadId) return false;
-  if (draft.status !== 'internal_draft') return false;
+  if (draft.status !== 'internal_draft' && draft.status !== 'send_failed') return false;
+  if (draft.pendingSendOpId) return false;
   if (draft.lead.dnc) return false;
   if (!form.recipientName.trim() || !form.recipientEmail.trim()) return false;
   return summarizeOutreachGates(gates).allPassed;
@@ -606,6 +629,7 @@ export function canMarkOutreachSent({
   if (!ready || !draft || busy || refreshing || dirty) return false;
   if (selectedLeadId !== undefined && draft.leadId !== selectedLeadId) return false;
   if (draft.status !== 'ready_for_manual_send') return false;
+  if (draft.pendingSendOpId) return false;
   if (draft.lead.dnc) return false;
   if (!form.recipientName.trim() || !form.recipientEmail.trim()) return false;
   return summarizeOutreachGates(gates).allPassed;
@@ -625,6 +649,9 @@ export function outreachActionBlockHint({
   refreshing?: boolean;
 }): string | null {
   if (!draft) return null;
+  if (draft.status === 'sent') return '已通过绑定邮箱发出，请前往「触达分析与跟进」查看回信与 +3/+7 队列';
+  if (draft.status === 'sending') return '正在通过绑定邮箱发送，请稍候';
+  if (draft.pendingSendOpId) return '上次发送结果尚未确认，请先核实发送回执，禁止重复发送';
   if (draft.status === 'manually_sent') return '已登记手工联系，请前往「回信与跟进」查看 +3/+7 队列';
   if (draft.status === 'invalidated') {
     return draft.invalidatedReason ? `草稿已失效：${draft.invalidatedReason}` : '草稿已失效，请先修复阻断项';
@@ -771,7 +798,9 @@ export function resolveOutreachGateLayout({
   return {gatePlacement, diffLayout, yieldedByBot};
 }
 
-export function createOutreachOpId(prefix: 'manual-send' | 'contact-event'): string {
+export function createOutreachOpId(
+  prefix: 'manual-send' | 'contact-event' | 'one-click-send' | 'batch-send' | 'sync-replies',
+): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `${prefix}-${crypto.randomUUID()}`;
   }
