@@ -1011,3 +1011,64 @@ CREATE TABLE IF NOT EXISTS prospect_followups (
  FOREIGN KEY(workspace_id,member_id,contact_log_id) REFERENCES prospect_contact_logs(workspace_id,member_id,id)
 );
 CREATE INDEX IF NOT EXISTS prospect_followups_due ON prospect_followups(workspace_id,member_id,due_at);
+
+-- Customer itinerary planning, scheduling and offline meeting minutes bound to customers.
+CREATE TABLE IF NOT EXISTS customer_itineraries (
+ id uuid NOT NULL,
+ workspace_id text NOT NULL,
+ customer_id text,
+ title text NOT NULL,
+ visit_type text NOT NULL CHECK(visit_type IN ('visit','exhibition','dinner','factory_tour','follow_up','other')),
+ status text NOT NULL DEFAULT 'planned' CHECK(status IN ('planned','confirmed','completed','cancelled')),
+ start_at timestamptz NOT NULL,
+ end_at timestamptz NOT NULL,
+ location text NOT NULL DEFAULT '',
+ owner_name text NOT NULL DEFAULT '',
+ attendees jsonb NOT NULL DEFAULT '[]',
+ objective text NOT NULL DEFAULT '',
+ travel_notes text NOT NULL DEFAULT '',
+ created_by text NOT NULL,
+ created_by_name text NOT NULL DEFAULT '',
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(workspace_id, id),
+ CHECK(end_at > start_at)
+);
+CREATE INDEX IF NOT EXISTS customer_itineraries_time_idx
+ ON customer_itineraries(workspace_id, start_at, end_at);
+CREATE INDEX IF NOT EXISTS customer_itineraries_customer_idx
+ ON customer_itineraries(workspace_id, customer_id, start_at DESC)
+ WHERE customer_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS customer_itineraries_owner_time_idx
+ ON customer_itineraries(workspace_id, owner_name, start_at, end_at)
+ WHERE status <> 'cancelled';
+
+CREATE TABLE IF NOT EXISTS meeting_minutes (
+ id uuid NOT NULL,
+ workspace_id text NOT NULL,
+ customer_id text NOT NULL,
+ itinerary_id uuid,
+ title text NOT NULL,
+ met_at timestamptz NOT NULL,
+ location text NOT NULL DEFAULT '',
+ attendees jsonb NOT NULL DEFAULT '[]',
+ summary text NOT NULL DEFAULT '',
+ customer_needs text NOT NULL DEFAULT '',
+ commercial_signals text NOT NULL DEFAULT '',
+ action_items jsonb NOT NULL DEFAULT '[]',
+ next_follow_up_at text,
+ synced_crm_event_id text,
+ created_by text NOT NULL,
+ created_by_name text NOT NULL DEFAULT '',
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(workspace_id, id),
+ FOREIGN KEY(workspace_id, itinerary_id) REFERENCES customer_itineraries(workspace_id, id) ON DELETE SET NULL (itinerary_id)
+);
+CREATE INDEX IF NOT EXISTS meeting_minutes_customer_idx
+ ON meeting_minutes(workspace_id, customer_id, met_at DESC);
+CREATE INDEX IF NOT EXISTS meeting_minutes_itinerary_idx
+ ON meeting_minutes(workspace_id, itinerary_id, met_at DESC)
+ WHERE itinerary_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS meeting_minutes_met_at_idx
+ ON meeting_minutes(workspace_id, met_at DESC);

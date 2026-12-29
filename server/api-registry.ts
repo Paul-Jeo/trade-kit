@@ -1,6 +1,7 @@
 import { botsApi } from "./bots/api.ts";
 import { authApi } from "./auth.ts";
 import { crmApi } from "./crm/api.ts";
+import { itinerariesApi } from "./itineraries/api.ts";
 import { prospectingApi } from "./prospecting/api.ts";
 import { chatApi } from "./chat/api.ts";
 import { kbApi } from "./kb/api.ts";
@@ -16,6 +17,6 @@ import { pdfApi } from "./pdf-api.ts";
 
 // Keep authentication first, before any handler that reads the current user.
 export const apiModules = [
-  authApi, botsApi, crmApi, prospectingApi, chatApi, kbApi, assetsApi, localizationApi, templateLabelsApi, templatePreviewApi, templateImportApi,
+  authApi, botsApi, crmApi, itinerariesApi, prospectingApi, chatApi, kbApi, assetsApi, localizationApi, templateLabelsApi, templatePreviewApi, templateImportApi,
   jobsApi, stateApi, shareApi, pdfApi,
 ] as const;

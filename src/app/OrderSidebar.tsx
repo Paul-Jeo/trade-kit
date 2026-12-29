@@ -5,6 +5,7 @@ import {
   BookOpenText,
   Books,
   Buildings,
+  CalendarBlank,
   CaretRight,
   CaretUpDown,
   ChatCircleText,
@@ -132,6 +133,7 @@ function primaryIcon(id: PrimarySection, active: boolean) {
   if (id === 'chat') return <ChatCircleText size={16} weight={weight} aria-hidden="true"/>;
   if (id === 'prospecting') return <Target size={16} weight={weight} aria-hidden="true"/>;
   if (id === 'customers') return <AddressBook size={16} weight={weight} aria-hidden="true"/>;
+  if (id === 'itineraries') return <CalendarBlank size={16} weight={weight} aria-hidden="true"/>;
   if (id === 'orders') return <Receipt size={16} weight={weight} aria-hidden="true"/>;
   if (id === 'bots') return <Robot size={16} weight={weight} aria-hidden="true"/>;
   if (id === 'library') return <Books size={16} weight={weight} aria-hidden="true"/>;

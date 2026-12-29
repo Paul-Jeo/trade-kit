@@ -15,6 +15,7 @@ export const CORE_FILE_TEST_GLOBS = {
   'src/company-templates.ts': orders,
   'src/localization.ts': orders,
   'src/crm-domain.ts': 'src/crm/**/*.test.{ts,mjs}',
+  'src/itinerary-types.ts': 'src/itineraries/**/*.test.{ts,mjs}',
   'src/overview-domain.ts': 'src/overview/**/*.test.{ts,mjs}',
   'src/bot-types.ts': bots,
   'src/bot-grants.ts': bots,
