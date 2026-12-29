@@ -522,3 +522,54 @@ test('debounced backup surfaces quota errors via backupError and notifies listen
  assert.ok(p.backupError.length>0);
  assert.ok(emits>emitsAfterEdit);
 });
+
+test('manual refresh distinguishes an unchanged workspace from stale, failed and blocked reads', async () => {
+  const data = seed();
+  let read = () => response({revision: 3, data});
+  const p = new Persistence(memory(), () => {}, async () => read());
+  await p.load();
+  assert.equal(await p.syncExternalWorkspace(), 'noop');
+  for (read of [
+    () => response({}, 503),
+    () => { throw new Error('offline'); },
+    () => response({revision: 4, data: null}),
+    () => response({revision: 2, data}),
+    () => response({revision: 4, data: {}}),
+  ]) {
+    assert.equal(await p.syncExternalWorkspace(), 'failed');
+    assert.equal(p.state.revision, 3);
+  }
+  const draft = structuredClone(data);
+  draft.quotes[0].customer = 'local';
+  p.edit(draft);
+  read = () => response({revision: 4, data: {...data, quotes: []}});
+  assert.equal(await p.syncExternalWorkspace(), 'dirty_blocked');
+  assert.equal(p.state.data!.quotes[0].customer, 'local');
+  p.endSession();
+});
+
+test('a follow-up read failure is not hidden by an earlier success in the same refresh', async () => {
+  let reads = 0;
+  const p = new Persistence(memory(), () => {}, async () =>
+    ++reads <= 2 ? response({revision: reads, data: seed()}) : response({}, 502));
+  await p.load();
+  const first = p.syncExternalWorkspace();
+  const second = p.syncExternalWorkspace();
+  assert.equal(await second, 'failed');
+  assert.equal(await first, 'failed');
+  assert.equal(p.state.revision, 2);
+});
+
+test('prefill only opens the requested order after confirming the latest workspace', async () => {
+  const data = seed();
+  const order = data.quotes[0];
+  order.docType = 'order';
+  let ok = true;
+  const p = new Persistence(memory(), () => {}, async () => ok ? response({revision: 1, data}) : response({}, 503));
+  await p.load();
+  ok = false;
+  assert.equal(await p.syncAppliedOrder(order.id), 'failed');
+  ok = true;
+  assert.equal(await p.syncAppliedOrder('missing'), 'failed');
+  assert.equal(await p.syncAppliedOrder(order.id), 'noop');
+});

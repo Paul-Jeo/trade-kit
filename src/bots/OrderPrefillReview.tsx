@@ -55,7 +55,7 @@ export function OrderPrefillReview() {
   const {runId = ''} = useParams();
   const navigate = useNavigate();
   const {user} = useSession();
-  const {data, saveState, flush, syncExternalCustomer, notify} = useStore();
+  const {data, saveState, flush, syncAppliedOrder, syncExternalWorkspace, notify} = useStore();
 
   const [proposal, setProposal] = useState<BotOrderPrefillProposal | null>(null);
   const [loading, setLoading] = useState(true);
@@ -97,6 +97,7 @@ export function OrderPrefillReview() {
           setVersionConflict(false);
           setConflictAppliedQuoteId(null);
         }
+        return true;
       } catch (err) {
         if (signal?.aborted) return;
         setLoadError(
@@ -129,9 +130,13 @@ export function OrderPrefillReview() {
     let active = true;
     setLoadError('');
     void (async () => {
-      const synced = await syncExternalCustomer?.();
+      const outcome = await syncAppliedOrder(appliedId);
       if (!active) return;
-      if (!synced && !data.quotes.some(q => q.id === appliedId)) {
+      if (outcome === 'failed') {
+        setLoadError('订单已生成，暂时读不到最新内容，请刷新状态重试。');
+        return;
+      }
+      if (outcome === 'dirty_blocked') {
         setLoadError('订单已生成，请保存当前修改后重试打开。');
         return;
       }
@@ -200,9 +205,12 @@ export function OrderPrefillReview() {
   const handleOpenExistingOrder = async (orderId: string) => {
     if (openingOrder) return;
     setOpeningOrder(true);
+    setApplyError('');
     try {
-      if (!data.quotes.some(q => q.id === orderId && q.docType === 'order')) {
-        await syncExternalCustomer?.();
+      const outcome = await syncAppliedOrder(orderId);
+      if (outcome === 'failed' || outcome === 'dirty_blocked') {
+        setApplyError(outcome === 'failed' ? '暂时读不到最新订单，请重试打开。' : '请保存当前修改后重试打开。');
+        return;
       }
       navigate(`/orders/${encodeURIComponent(orderId)}/preview`);
     } finally {
@@ -214,8 +222,12 @@ export function OrderPrefillReview() {
     if (refreshingState) return;
     setRefreshingState(true);
     try {
-      await syncExternalCustomer?.();
-      await loadProposal(undefined, true);
+      const outcome = await syncExternalWorkspace();
+      if (outcome === 'failed' || outcome === 'dirty_blocked') {
+        setApplyError(outcome === 'failed' ? '未能刷新最新状态，请重试。' : '请保存当前修改后重试刷新。');
+        return;
+      }
+      if (!await loadProposal(undefined, true)) return;
       setVersionConflict(false);
       setApplyError('');
       notify({text: '已同步最新工作区状态，你的勾选和模板选择已保留', kind: 'info'});
@@ -257,9 +269,7 @@ export function OrderPrefillReview() {
       );
       if (alreadyCreated) {
         setConflictAppliedQuoteId(alreadyCreated.id);
-        await syncExternalCustomer?.();
-        notify({text: '该预填提案已生成订单，已为你打开原订单', kind: 'info'});
-        navigate(`/orders/${encodeURIComponent(alreadyCreated.id)}/preview`);
+        await handleOpenExistingOrder(alreadyCreated.id);
         return;
       }
 
@@ -287,9 +297,8 @@ export function OrderPrefillReview() {
         prefillRunId: proposal.runId,
       });
 
-      await syncExternalCustomer?.();
-      notify({text: '已创建新订单草稿，请在订单页继续核对与补充', kind: 'success'});
-      navigate(`/orders/${encodeURIComponent(built.order.id)}/preview`);
+      setConflictAppliedQuoteId(built.order.id);
+      await handleOpenExistingOrder(built.order.id);
     } catch (err) {
       if (err instanceof BotsRequestError && err.status === 409) {
         if (err.appliedQuoteId) {
@@ -389,7 +398,7 @@ export function OrderPrefillReview() {
           <div className="bot-alert" role="alert">
             <WarningCircle size={16} weight="regular" className="bot-icon-danger" aria-hidden="true"/>
             <span>{loadError}</span>
-            <Btn onClick={() => void loadProposal(undefined, false)}>
+            <Btn onClick={() => void loadProposal(undefined, proposal?.runId === runId)}>
               <ArrowsClockwise size={14} weight="regular" aria-hidden="true"/>
               <span>重试</span>
             </Btn>
@@ -438,6 +447,7 @@ export function OrderPrefillReview() {
                   </p>
                 </div>
               </div>
+              {applyError && <p role="alert">{applyError}</p>}
               <div className="prefill-guard-actions">
                 <Btn
                   primary

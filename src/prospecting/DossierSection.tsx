@@ -8,6 +8,7 @@ import {
   Plus,
   Prohibit,
   Warning,
+  X,
 } from '@phosphor-icons/react';
 import type {
   DossierDimension,
@@ -18,8 +19,9 @@ import type {
 } from '../prospect-types';
 import {isProspectingConflictError, prospectingClient} from '../shared/prospecting-client';
 import {useStore} from '../shared/store-context';
-import {Btn, Empty} from '../shared/ui';
+import {Btn, Empty, IconBtn, isImeComposing} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
+import {ScreeningTable} from './ScreeningTable';
 import {ConvertCrmModal} from './ConvertCrmModal';
 import {DossierAddEvidenceForm, DossierRunForm} from './DossierEvidenceForms';
 import {
@@ -32,7 +34,7 @@ import {
   evidenceSourceLabel,
   evidenceVerdictMeta,
   mergeDossierIntoLeads,
-  summarizeLeadDimensions,
+  type GenerationSummary,
   type EvidenceCascadeNotice,
 } from './dossier-state';
 import {formatShortTimestamp} from './prospecting-state';
@@ -42,7 +44,11 @@ export function DossierSection({
   onClearInitialLeadId,
   onJumpToLeads,
   onJumpToOutreach,
+  onBatchReady,
+  initialFailures,
 }: {
+  onBatchReady: (summary:GenerationSummary) => void;
+  initialFailures: GenerationSummary['failed'];
   initialLeadId: string | null;
   onClearInitialLeadId: () => void;
   onJumpToLeads: () => void;
@@ -55,7 +61,6 @@ export function DossierSection({
   const [leadsLoaded, setLeadsLoaded] = useState(false);
   const [leadsError, setLeadsError] = useState('');
 
-  const [requestedLeadId, setRequestedLeadId] = useState<string | null>(initialLeadId);
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(initialLeadId);
   const [dossier, setDossier] = useState<LeadDossier | null>(null);
   const [dossierLoading, setDossierLoading] = useState(false);
@@ -75,6 +80,9 @@ export function DossierSection({
   const [crmModalOpen, setCrmModalOpen] = useState(false);
 
   const mountedRef = useRef(true);
+  const drawerRef = useRef<HTMLElement>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const currentLead = useRef(selectedLeadId);
   const dossierAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -111,29 +119,21 @@ export function DossierSection({
 
   useEffect(() => {
     if (!initialLeadId) return;
-    setRequestedLeadId(initialLeadId);
     setSelectedLeadId(initialLeadId);
     onClearInitialLeadId();
   }, [initialLeadId, onClearInitialLeadId]);
 
   useEffect(() => {
-    if (!leadsLoaded) return;
-    if (!leads.length) {
-      setRequestedLeadId(null);
+    if (leadsLoaded && selectedLeadId && !leads.some(l => l.id === selectedLeadId)) {
       setSelectedLeadId(null);
-      setDossier(null);
-      return;
+      notify({text:'客户不在当前列表，请重新选择',kind:'info'});
     }
-    if (requestedLeadId && leads.some(item => item.id === requestedLeadId)) {
-      if (selectedLeadId !== requestedLeadId) setSelectedLeadId(requestedLeadId);
-      setRequestedLeadId(null);
-      return;
-    }
-    if (requestedLeadId) setRequestedLeadId(null);
-    if (!selectedLeadId || !leads.some(item => item.id === selectedLeadId)) {
-      setSelectedLeadId(leads[0].id);
-    }
-  }, [leadsLoaded, leads, selectedLeadId, requestedLeadId]);
+  }, [leadsLoaded, leads, selectedLeadId, notify]);
+
+  function closeDossier() {
+    setSelectedLeadId(null);
+    requestAnimationFrame(() => triggerRef.current?.focus({preventScroll:true}));
+  }
 
   const loadDossier = useCallback(async (leadId: string) => {
     dossierAbortRef.current?.abort();
@@ -159,7 +159,11 @@ export function DossierSection({
   }, []);
 
   useEffect(() => {
+    currentLead.current = selectedLeadId;
+    setDossier(null);
+    dossierAbortRef.current?.abort();
     if (!selectedLeadId) return;
+    drawerRef.current?.focus({preventScroll:true});
     setDimensionFilter('all');
     setCascadeNotice(null);
     setRevokingId(null);
@@ -172,8 +176,9 @@ export function DossierSection({
   }, [selectedLeadId, loadDossier]);
 
   function syncDossierResult(next: LeadDossier) {
-    setDossier(next);
+    if (currentLead.current === next.id) setDossier(next);
     setLeads(prev => mergeDossierIntoLeads(prev, next));
+    void loadLeads();
   }
 
   async function handleConfirmRevoke(item: ProspectEvidence) {
@@ -184,7 +189,7 @@ export function DossierSection({
     setEvidenceActionError('');
     try {
       const updated = await prospectingClient.revokeEvidence(dossier.id, item.id, reason);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || currentLead.current !== updated.id) return;
       syncDossierResult(updated);
       const notice = describeEvidenceCascade(before, updated, 'revoke', item.id, item.dimensionKey);
       setCascadeNotice(notice);
@@ -192,7 +197,7 @@ export function DossierSection({
       setRevokeReason('');
       notify({text: notice.message, kind: 'info'});
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || currentLead.current !== dossier.id) return;
       const msg = readableError(
         err instanceof Error ? err.message : '',
         '撤销证据失败，请刷新后重试',
@@ -213,13 +218,13 @@ export function DossierSection({
     setEvidenceActionError('');
     try {
       const updated = await prospectingClient.restoreEvidence(dossier.id, item.id);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || currentLead.current !== updated.id) return;
       syncDossierResult(updated);
       const notice = describeEvidenceCascade(before, updated, 'restore', item.id, item.dimensionKey);
       setCascadeNotice(notice);
       notify({text: notice.message, kind: 'success'});
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || currentLead.current !== dossier.id) return;
       const msg = readableError(
         err instanceof Error ? err.message : '',
         '恢复证据失败，请刷新后重试',
@@ -240,7 +245,7 @@ export function DossierSection({
     notify({
       text:
         receipt.mode === 'create_new'
-          ? '已原子新建 CRM 客户并完成关联'
+          ? '已新建 CRM 客户并完成关联'
           : '已关联至现有 CRM 客户并按确认结果更新',
       kind: 'success',
     });
@@ -293,10 +298,10 @@ export function DossierSection({
     return (
       <div className="prospecting-state-box">
         <Empty title="还没有可背调的潜客">
-          <p>请先在「找潜客」页发起公开检索或登记受控 Maps 人工核对，生成潜客后再进入四维独立背调与转入 CRM。</p>
+          <p>在「客户寻找」添加客户后，即可筛选、背调和生成开发信。</p>
           <div className="prospecting-empty-actions">
             <Btn primary onClick={onJumpToLeads}>
-              前往找潜客
+              前往客户寻找
             </Btn>
           </div>
         </Empty>
@@ -317,59 +322,31 @@ export function DossierSection({
         </div>
       )}
 
-      <div className="prospecting-dossier-split">
-        <aside className="prospecting-dossier-queue" aria-label="潜客背调队列">
-          <div className="prospecting-list-head">
-            <span>背调队列</span>
-            <div className="prospecting-queue-head-ops">
-              <span className="prospecting-num">{leads.length} 家</span>
-              <Btn
-                quiet
-                className="prospecting-sm-btn"
-                disabled={leadsLoading}
-                onClick={() => void loadLeads()}
-              >
-                刷新
-              </Btn>
-            </div>
-          </div>
+      <div className={`prospecting-dossier-split${selectedLeadId ? ' has-detail' : ''}`}>
+        <ScreeningTable leads={leads} loading={leadsLoading} activeId={selectedLeadId}
+          onOpen={id => {
+            triggerRef.current = document.activeElement as HTMLElement;
+            setSelectedLeadId(id);
+          }}
+          onReload={() => void loadLeads()} onReady={onBatchReady} initialFailures={initialFailures}/>
 
-          <div className="prospecting-list-scroll">
-            {leads.map(lead => {
-              const selected = selectedLeadId === lead.id;
-              const summary = summarizeLeadDimensions(lead.dimensions);
-              return (
-                <button
-                  key={lead.id}
-                  type="button"
-                  className={`prospecting-report-item${selected ? ' is-active' : ''}`}
-                  aria-current={selected ? 'true' : undefined}
-                  onClick={() => setSelectedLeadId(lead.id)}
-                >
-                  <div className="prospecting-report-item-top">
-                    <strong>{lead.companyName}</strong>
-                    {lead.dnc ? (
-                      <span className="prospecting-chip is-danger">禁联</span>
-                    ) : lead.linkedCrmCustomerId ? (
-                      <span className="prospecting-chip is-ok">已转 CRM</span>
-                    ) : summary.conflict > 0 ? (
-                      <span className="prospecting-chip is-danger">有冲突</span>
-                    ) : null}
-                  </div>
-                  <div className="prospecting-report-item-meta">
-                    <span>{lead.country || lead.domain || '未填地区'}</span>
-                    <span className="prospecting-num">{summary.label}</span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </aside>
-
-        <article
+        {selectedLeadId && <article
+          ref={drawerRef}
+          tabIndex={-1}
+          key={selectedLeadId}
+          onKeyDown={e => {
+            if (e.key === 'Escape' && !crmModalOpen && !e.defaultPrevented && !isImeComposing(e)) {
+              e.preventDefault();
+              closeDossier();
+            }
+          }}
           className="prospecting-dossier-detail"
-          aria-label={dossier ? `企业背调详情：${dossier.companyName}` : '企业背调详情'}
+          aria-label="企业背调详情"
         >
+          <div className="prospecting-drawer-head">
+            <span className="prospecting-drawer-title">企业背调</span>
+            <IconBtn label="关闭背调" onClick={closeDossier}><X size={16}/></IconBtn>
+          </div>
           {dossierError && !dossier ? (
             <div className="prospecting-banner is-danger" role="alert">
               <span>{dossierError}</span>
@@ -383,7 +360,7 @@ export function DossierSection({
             <div className="prospecting-state-box" role="status">
               正在读取企业背调详情…
             </div>
-          ) : dossier ? (
+          ) : dossier && dossier.id === selectedLeadId ? (
             <>
               <header className="prospecting-detail-head">
                 <div className="prospecting-detail-title">
@@ -468,10 +445,9 @@ export function DossierSection({
                     </Btn>
                   )}
                   <Btn
-                    primary
                     className="prospecting-sm-btn"
                     disabled={isLinked}
-                    title={isLinked ? '该潜客已关联 CRM 客户' : '预览差异并原子转入 CRM'}
+                    title={isLinked ? '该潜客已关联 CRM 客户' : '预览差异并转入 CRM'}
                     onClick={() => setCrmModalOpen(true)}
                   >
                     {isLinked ? '已转入 CRM' : '转入 CRM'}
@@ -654,7 +630,7 @@ export function DossierSection({
                                 {dossierDimensionLabel(item.dimensionKey)}
                               </span>
                               <span className="prospecting-chip is-muted">
-                                {evidenceSourceLabel(item.sourceKind)}
+                                {item.sourceType === 'google_maps' ? 'Google Maps 公开摘要' : evidenceSourceLabel(item.sourceKind)}
                               </span>
                               {isRevoked ? (
                                 <span className="prospecting-chip is-muted">已撤销（可恢复）</span>
@@ -757,10 +733,10 @@ export function DossierSection({
               </section>
             </>
           ) : null}
-        </article>
+        </article>}
       </div>
 
-      {crmModalOpen && dossier && (
+      {crmModalOpen && dossier && selectedLeadId === dossier.id && (
         <ConvertCrmModal
           lead={dossier}
           onClose={() => setCrmModalOpen(false)}

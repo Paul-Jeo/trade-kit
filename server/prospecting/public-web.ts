@@ -2,7 +2,7 @@ import { lookup } from 'node:dns/promises';
 import { get as httpGet } from 'node:http';
 import { get as httpsGet } from 'node:https';
 import { isIP } from 'node:net';
-import { cleanPublicText, contactEmails, publicAddress, publicWebUrl } from '../../src/prospect-rules.ts';
+import { cleanPublicText, contactEmails, officialMapsUrl, publicAddress, publicWebUrl } from '../../src/prospect-rules.ts';
 import type { ProspectCandidate, ProspectQuery } from '../../src/prospect-types.ts';
 
 interface Page { body: string; location?: string }
@@ -70,7 +70,16 @@ export async function publicSearch(input: ProspectQuery, io = transport): Promis
     try {
       const result = await readPublicPage(search, io);
       if (!/<rss\b/i.test(result.body)) throw new Error();
-      urls = result.body.split(/<item>/i).slice(1,9).map(item =>
+      const items = result.body.split(/<item>/i).slice(1,9);
+      // Only consume public search snippets. Never follow a Maps result, even via redirect.
+      if (input.sourceMode === 'google_maps') return items.flatMap((item): ProspectCandidate[] => {
+        const url = item.match(/<link>([^<]+)<\/link>/i)?.[1].replaceAll('&amp;', '&') ?? '';
+        if (!officialMapsUrl(url)) return [];
+        const companyName = cleanPublicText(item.match(/<title>([^<]+)<\/title>/i)?.[1] ?? '').replace(/\s*[-–] Google Maps$/i,'');
+        const excerpt = cleanPublicText(item.match(/<description>([\s\S]*?)<\/description>/i)?.[1] ?? '');
+        return companyName && excerpt ? [{url,companyName,excerpt,lineRef:'公开搜索摘要'}] : [];
+      });
+      urls = items.map(item =>
         item.match(/<link>([^<]+)<\/link>/i)?.[1].replaceAll('&amp;', '&') ?? '');
     } catch {
       return [failedHit(search, '公开检索暂不可用，可指定企业网页重试')];

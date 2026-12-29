@@ -24,6 +24,10 @@ CREATE TABLE IF NOT EXISTS members (
  id uuid PRIMARY KEY, workspace_id text NOT NULL, name text NOT NULL, role text NOT NULL CHECK(role IN ('admin','member')),
  password_hash text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(workspace_id,name)
 );
+-- Legacy accounts and standalone automatic administrators may have no phone.
+ALTER TABLE members ADD COLUMN IF NOT EXISTS phone text;
+CREATE UNIQUE INDEX IF NOT EXISTS members_workspace_phone_idx
+ ON members(workspace_id, phone) WHERE phone IS NOT NULL;
 CREATE TABLE IF NOT EXISTS sessions (
  token_hash text PRIMARY KEY, member_id uuid NOT NULL REFERENCES members(id), expires_at timestamptz NOT NULL
 );
@@ -1011,6 +1015,53 @@ CREATE TABLE IF NOT EXISTS prospect_followups (
  FOREIGN KEY(workspace_id,member_id,contact_log_id) REFERENCES prospect_contact_logs(workspace_id,member_id,id)
 );
 CREATE INDEX IF NOT EXISTS prospect_followups_due ON prospect_followups(workspace_id,member_id,due_at);
+
+-- PAUL-7: workflow provenance and provider receipts.
+ALTER TABLE prospect_research_reports ADD COLUMN IF NOT EXISTS region_metrics_json jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE prospect_outreach_drafts
+ ADD COLUMN IF NOT EXISTS sender_email text NOT NULL DEFAULT '',
+ ADD COLUMN IF NOT EXISTS mail_channel text NOT NULL DEFAULT '',
+ ADD COLUMN IF NOT EXISTS provider_message_id text,
+ ADD COLUMN IF NOT EXISTS provider_thread_id text,
+ ADD COLUMN IF NOT EXISTS sent_at timestamptz,
+ ADD COLUMN IF NOT EXISTS send_op_id text,
+ ADD COLUMN IF NOT EXISTS send_payload_hash text,
+ ADD COLUMN IF NOT EXISTS send_claimed_at timestamptz,
+ ADD COLUMN IF NOT EXISTS send_rejected boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS send_error text;
+ALTER TABLE prospect_contact_logs
+ ADD COLUMN IF NOT EXISTS provider_message_id text,
+ ADD COLUMN IF NOT EXISTS provider_thread_id text,
+ ADD COLUMN IF NOT EXISTS mail_channel text NOT NULL DEFAULT '';
+
+DO $$
+DECLARE
+ old_check record;
+BEGIN
+ FOR old_check IN
+  SELECT c.conrelid::regclass AS relation,c.conname
+  FROM pg_constraint c
+  WHERE c.contype='c' AND (c.conrelid,c.conname) IN (
+   ('prospect_batches'::regclass,'prospect_batches_source_mode_check'),
+   ('prospect_batches'::regclass,'prospect_batches_effective_source_check'),
+   ('prospect_evidences'::regclass,'prospect_evidences_source_type_check'),
+   ('prospect_outreach_drafts'::regclass,'prospect_outreach_drafts_status_check'),
+   ('prospect_contact_logs'::regclass,'prospect_contact_logs_event_kind_check'))
+ LOOP
+  EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I',old_check.relation,old_check.conname);
+ END LOOP;
+ ALTER TABLE prospect_batches
+  ADD CONSTRAINT prospect_batches_source_mode_check CHECK(source_mode IN
+   ('public_web','controlled_maps','optional_api','agent_web','google_maps','customs_public','manual_import')),
+  ADD CONSTRAINT prospect_batches_effective_source_check CHECK(effective_source IN
+   ('public_web','controlled_maps','optional_api','agent_web','google_maps','customs_public','manual_import'));
+ ALTER TABLE prospect_evidences ADD CONSTRAINT prospect_evidences_source_type_check CHECK(source_type IN
+  ('public_web','controlled_maps','optional_api','agent_web','google_maps','customs_public','manual_import'));
+ ALTER TABLE prospect_outreach_drafts ADD CONSTRAINT prospect_outreach_drafts_status_check CHECK(status IN
+  ('internal_draft','ready_for_manual_send','ready_to_send','sending','sent','send_failed','manually_sent','invalidated'));
+ ALTER TABLE prospect_contact_logs ADD CONSTRAINT prospect_contact_logs_event_kind_check CHECK(event_kind IN
+  ('manual_first_touch','auto_sent','replied','bounced','out_of_office','unsubscribed','refused'));
+END $$;
 
 -- Customer itinerary planning, scheduling and offline meeting minutes bound to customers.
 CREATE TABLE IF NOT EXISTS customer_itineraries (

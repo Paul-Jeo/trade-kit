@@ -5,11 +5,14 @@ import {
   PERMANENT_DNC_WARNING,
   canResolveFollowupItem,
   canSubmitContactEvent,
+  computeAnalyticsBreakdown,
   contactLogKindMeta,
   filterFollowupItems,
   followupStatusMeta,
   followupStepLabel,
+  formatReplyRate,
   formatShanghaiDateTime,
+  formatSyncRepliesFeedback,
   isPermanentDncConfirmed,
   isPermanentDncEvent,
   permanentDncConfirmationKey,
@@ -172,5 +175,42 @@ test('U08 permanent DNC events bind secondary confirmation strictly to leadId + 
       submitting: false,
     }),
     false,
+  );
+});
+
+test('PAUL-9 Tab 5: outreach analytics reply rate, funnel breakdown, auto_sent log label, and sync feedback', () => {
+  assert.equal(formatReplyRate(0, 0), '—');
+  assert.equal(formatReplyRate(0.5, 4), '50%');
+  assert.equal(formatReplyRate(1 / 3, 3), '33.3%');
+
+  assert.deepEqual(
+    computeAnalyticsBreakdown({sentCount: 0, repliedCount: 0, bouncedCount: 0, unbouncedCount: 0}),
+    {repliedPct: 0, bouncedPct: 0, pendingPct: 0},
+  );
+  assert.deepEqual(
+    computeAnalyticsBreakdown({sentCount: 4, repliedCount: 1, bouncedCount: 1, unbouncedCount: 3}),
+    {repliedPct: 25, bouncedPct: 25, pendingPct: 50},
+  );
+
+  assert.deepEqual(contactLogKindMeta('auto_sent'), {label: '邮件已发送', tone: 'info'});
+  assert.match(
+    formatSyncRepliesFeedback({
+      syncedCount: 2,
+      repliedCount: 1,
+      bouncedCount: 1,
+      skippedCount: 3,
+      logs: [],
+    }),
+    /新增 2 条事件.*回信 1 条.*退信 1 条.*忽略 3 条/,
+  );
+  assert.match(
+    formatSyncRepliesFeedback({
+      syncedCount: 0,
+      repliedCount: 0,
+      bouncedCount: 0,
+      skippedCount: 0,
+      logs: [],
+    }),
+    /暂未发现新的回信或退信事件/,
   );
 });

@@ -1,11 +1,18 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {useLocation, useNavigate} from 'react-router-dom';
-import type {MarketResearchReport, ProspectBatch, ProspectBatchSummary} from '../prospect-types';
+import type {
+  MarketResearchReport,
+  ProspectBatch,
+  ProspectBatchSummary,
+  ProspectMailbox,
+} from '../prospect-types';
 import {useSession} from '../shared/Accounts';
 import {prospectingClient} from '../shared/prospecting-client';
 import {useRegisterBotContext} from '../shared/shell-chrome';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {readableError} from '../shared/ui-errors';
+import {Btn} from '../shared/ui';
+import type {GenerationSummary} from './dossier-state';
 import {DossierSection} from './DossierSection';
 import {FollowupsSection} from './FollowupsSection';
 import {LeadsSection} from './LeadsSection';
@@ -40,6 +47,8 @@ export function ProspectingPage() {
 
   const [reports, setReports] = useState<MarketResearchReport[]>([]);
   const [batches, setBatches] = useState<ProspectBatchSummary[]>([]);
+  const [mailbox, setMailbox] = useState<ProspectMailbox | null>(null);
+  const [mailboxError, setMailboxError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [leadPrefillQuery, setLeadPrefillQuery] = useState('');
@@ -58,6 +67,8 @@ export function ProspectingPage() {
       ? new URLSearchParams(location.search).get('lead')
       : null,
   );
+  const [generation,setGeneration] = useState<GenerationSummary | null>(null);
+  const [retryFailures,setRetryFailures] = useState<GenerationSummary['failed']>([]);
   const [reloadTick, setReloadTick] = useState(0);
   const mountedRef = useRef(true);
   const lastQueryLeadKeyRef = useRef<string>(
@@ -78,6 +89,8 @@ export function ProspectingPage() {
     if (blocked) {
       setReports([]);
       setBatches([]);
+      setMailbox(null);
+      setMailboxError(null);
       setError('');
       setLoading(false);
       return;
@@ -91,6 +104,8 @@ export function ProspectingPage() {
         if (!mountedRef.current || controller.signal.aborted) return;
         setReports(data.reports);
         setBatches(data.batches);
+        setMailbox(data.mailbox ?? null);
+        setMailboxError(data.mailboxError ?? null);
       })
       .catch(err => {
         if (!mountedRef.current || controller.signal.aborted) return;
@@ -161,8 +176,9 @@ export function ProspectingPage() {
 
   const handleJumpToOutreach = useCallback(
     (leadId?: string) => {
+      setGeneration(null);
       if (leadId) setSelectedOutreachLeadId(leadId);
-      navigate(prospectingTabPath('outreach'));
+      navigate(prospectingTabPath('outreach') + (leadId ? '?lead=' + encodeURIComponent(leadId) : ''));
     },
     [navigate],
   );
@@ -241,6 +257,19 @@ export function ProspectingPage() {
         role="tabpanel"
         aria-label={currentMeta.label}
       >
+        {activeTab === 'outreach' && generation && (
+          <div role="status" className={`prospecting-banner ${generation.failed.length ? 'is-warn' : 'is-info'}`}>
+            <span>{generation.summary}</span>
+            <div className="prospecting-banner-actions">
+              {!!generation.failed.length && <Btn quiet onClick={() => {
+                setRetryFailures(generation.failed);
+                setGeneration(null);
+                selectTab('dossier');
+              }}>查看失败客户</Btn>}
+              <Btn quiet onClick={() => setGeneration(null)}>关闭</Btn>
+            </div>
+          </div>
+        )}
         {activeTab === 'research' ? (
           <ResearchSection
             reports={reports}
@@ -264,6 +293,12 @@ export function ProspectingPage() {
           />
         ) : activeTab === 'dossier' ? (
           <DossierSection
+            initialFailures={retryFailures}
+            onBatchReady={summary => {
+              handleJumpToOutreach(summary.firstLeadId);
+              setGeneration(summary);
+              setRetryFailures([]);
+            }}
             initialLeadId={selectedDossierLeadId}
             onClearInitialLeadId={handleClearDossierLeadId}
             onJumpToLeads={() => selectTab('leads')}
@@ -271,6 +306,8 @@ export function ProspectingPage() {
           />
         ) : activeTab === 'outreach' ? (
           <OutreachSection
+            mailbox={mailbox}
+            mailboxError={mailboxError}
             initialLeadId={selectedOutreachLeadId}
             onClearInitialLeadId={handleClearOutreachLeadId}
             onJumpToDossier={handleJumpToDossier}
@@ -279,6 +316,8 @@ export function ProspectingPage() {
           />
         ) : (
           <FollowupsSection
+            mailbox={mailbox}
+            mailboxError={mailboxError}
             initialLeadId={selectedFollowupLeadId}
             onClearInitialLeadId={handleClearFollowupLeadId}
             onJumpToOutreach={handleJumpToOutreach}

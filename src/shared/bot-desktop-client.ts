@@ -40,6 +40,11 @@ import {
   type McpServersState,
 } from '../bot-desktop-bridge.ts';
 import {readableError} from './ui-errors.ts';
+import {
+  createLocalHttpBotBridge,
+  isLoopbackBrowserWindow,
+  probeLocalBotBridge,
+} from './local-bot-bridge-adapter.ts';
 
 export const BOT_SESSION_RESET_EVENTS = [
   'trade-kit-session-expired',
@@ -51,6 +56,7 @@ export const LEGACY_SHELL_UNAVAILABLE_MESSAGE = '当前电脑桌面端暂不支�
 
 export interface BotWindowLike {
   tradeKitDesktop?: {bot?: unknown};
+  location?: {hostname?: string};
   addEventListener?: (type: string, listener: () => void) => void;
   removeEventListener?: (type: string, listener: () => void) => void;
 }
@@ -565,13 +571,18 @@ function normalizeReceipts(
 
 export function createBotDesktopClient(options?: {
   getWindow?: () => BotWindowLike | null | undefined;
+  localBridgeProbe?: 'auto' | 'always' | 'never';
+  fetcher?: typeof fetch;
 }): BotDesktopClient {
   const resolveWindow = options?.getWindow ?? defaultGetWindow;
+  const localBridgeProbeMode = options?.localBridgeProbe ?? 'auto';
   const listeners = new Set<() => void>();
 
   let sessionEpoch = 0;
   let windowBound = false;
   let smokeInFlight = false;
+  let localHttpBridge: BotDesktopBridge | null = null;
+  let localSession = new AbortController();
   let unsubStatus: (() => void) | null = null;
   let unsubProgress: (() => void) | null = null;
   let unsubScheduler: (() => void) | null = null;
@@ -643,8 +654,58 @@ export function createBotDesktopClient(options?: {
     safeCallUnsub(prevNotif);
   }
 
+  function resolveBridge(): BotDesktopBridge | null {
+    return probeBotDesktopBridge(resolveWindow()) ?? localHttpBridge;
+  }
+
+  function shouldProbeLocalBridge(): boolean {
+    if (probeBotDesktopBridge(resolveWindow())) return false;
+    if (localBridgeProbeMode === 'never') return false;
+    if (localBridgeProbeMode === 'always') return true;
+    return isLoopbackBrowserWindow(resolveWindow());
+  }
+
+  function triggerLocalBridgeProbe(): void {
+    if (!shouldProbeLocalBridge()) return;
+    const epoch = sessionEpoch;
+    void probeLocalBotBridge(options?.fetcher).then(payload => {
+      if (epoch !== sessionEpoch || !payload || probeBotDesktopBridge(resolveWindow())) return;
+      const nextBridge = createLocalHttpBotBridge(payload, {fetcher: options?.fetcher, session: localSession.signal});
+      localHttpBridge = nextBridge;
+      if (
+        listeners.size > 0 ||
+        botChatListeners.size > 0 ||
+        workspaceMutatedListeners.size > 0 ||
+        notificationClickListeners.size > 0
+      ) {
+        attachBridgeSubscriptions();
+      }
+      setState({
+        bridgePresent: true,
+        schedulerSupported: hasWave2SchedulerBridge(nextBridge),
+        codexAccountsSupported: hasCodexAccountsBridge(nextBridge),
+        providerAccountsSupported: hasProviderAccountsBridge(nextBridge),
+        mcpSupported: hasMcpBridge(nextBridge),
+        botChatSupported: hasBotChatBridge(nextBridge),
+        skillsSupported: hasBotSkillsBridge(nextBridge),
+        homeSupported: hasBotHomeBridge(nextBridge),
+        initialized: true,
+        status: payload.desktopStatus ?? {
+          ...idleBotDesktopStatus(1),
+          available: true,
+          cliState: 'ready',
+          cliPathVerified: true,
+          isolatedHomeReady: true,
+          lastCheckedAt: new Date().toISOString(),
+        },
+        error: '',
+      });
+      void getProviderAccounts();
+    });
+  }
+
   function attachBridgeSubscriptions(): BotDesktopBridge | null {
-    const bridge = probeBotDesktopBridge(resolveWindow());
+    const bridge = resolveBridge();
     if (!bridge) {
       detachBridgeSubscriptions();
       return null;
@@ -764,6 +825,9 @@ export function createBotDesktopClient(options?: {
   function resetForSessionChange(): void {
     sessionEpoch += 1;
     smokeInFlight = false;
+    localSession.abort();
+    localSession = new AbortController();
+    localHttpBridge = null;
     detachBridgeSubscriptions();
     const bridge = probeBotDesktopBridge(resolveWindow());
     const hasBridge = bridge !== null;
@@ -789,10 +853,11 @@ export function createBotDesktopClient(options?: {
       error: '',
     };
     emit();
+    triggerLocalBridgeProbe();
   }
 
   function ensureBridge(): BotDesktopBridge | null {
-    const bridge = probeBotDesktopBridge(resolveWindow());
+    const bridge = resolveBridge();
     if (!bridge) {
       detachBridgeSubscriptions();
       if (
@@ -1546,8 +1611,12 @@ export function createBotDesktopClient(options?: {
     if (typeof bridge.startBotChatTurn !== 'function') {
       return {ok: false, runId: '', chatId: input.chatId, codexThreadId: input.codexThreadId ?? null, text: '', code: 'error', error: LEGACY_SHELL_UNAVAILABLE_MESSAGE};
     }
+    const epoch = sessionEpoch;
+    const expired = (): BotChatTurnResult => ({ok: false, runId: '', chatId: input.chatId, codexThreadId: null,
+      text: '', code: 'cancelled', error: '登录状态已变更，请重试。'});
     try {
       const raw = await bridge.startBotChatTurn(input);
+      if (epoch !== sessionEpoch) return expired();
       const receipts = normalizeReceipts(raw?.receipts);
       if (raw && raw.ok) {
         return {
@@ -1572,6 +1641,7 @@ export function createBotDesktopClient(options?: {
         error: normalizeBotChatTurnError(code, raw?.error),
       };
     } catch (err) {
+      if (epoch !== sessionEpoch) return expired();
       const errObj = err && typeof err === 'object' ? (err as Record<string, unknown>) : null;
       const rawMessage = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
       const code = normalizeBotChatTurnCode(errObj?.code, rawMessage);
@@ -1865,7 +1935,7 @@ export function createBotDesktopClient(options?: {
   }
 
   async function runChatSuggest(input: BotChatSuggestInput): Promise<BotChatSuggestResult> {
-    const bridge = probeBotDesktopBridge(resolveWindow());
+    const bridge = resolveBridge();
     if (!bridge) {
       return {
         ok: false,
@@ -1916,7 +1986,7 @@ export function createBotDesktopClient(options?: {
   }
 
   async function cancelChatSuggest(runId?: string): Promise<{ok: boolean; cancelled: boolean}> {
-    const bridge = probeBotDesktopBridge(resolveWindow());
+    const bridge = resolveBridge();
     if (!bridge || typeof bridge.cancelChatSuggest !== 'function') {
       return {ok: false, cancelled: false};
     }
@@ -1949,6 +2019,7 @@ export function createBotDesktopClient(options?: {
   // Keep session-reset listeners attached from client creation until dispose()
   // so member switches on other pages still wipe cached desktop status/smoke results.
   attachWindowListeners();
+  triggerLocalBridgeProbe();
 
   function subscribe(listener: () => void): () => void {
     listeners.add(listener);
@@ -1970,6 +2041,9 @@ export function createBotDesktopClient(options?: {
   }
 
   function dispose(): void {
+    sessionEpoch += 1;
+    localSession.abort();
+    localHttpBridge = null;
     listeners.clear();
     botChatListeners.clear();
     workspaceMutatedListeners.clear();
@@ -1979,8 +2053,8 @@ export function createBotDesktopClient(options?: {
   }
 
   return {
-    isDesktopAvailable: () => probeBotDesktopBridge(resolveWindow()) !== null,
-    hasSchedulerSupport: () => hasWave2SchedulerBridge(probeBotDesktopBridge(resolveWindow())),
+    isDesktopAvailable: () => resolveBridge() !== null,
+    hasSchedulerSupport: () => hasWave2SchedulerBridge(resolveBridge()),
     getSnapshot: () => state,
     subscribe,
     refreshStatus,
@@ -2028,7 +2102,7 @@ export function createBotDesktopClient(options?: {
     cancelBotChatTurn,
     runChatSuggest,
     cancelChatSuggest,
-    hasChatSuggestSupport: () => typeof probeBotDesktopBridge(resolveWindow())?.runChatSuggest === 'function',
+    hasChatSuggestSupport: () => typeof resolveBridge()?.runChatSuggest === 'function',
     subscribeBotChatEvents,
     subscribeWorkspaceMutated,
     listBotSkills,

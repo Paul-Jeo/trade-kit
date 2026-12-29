@@ -1,4 +1,5 @@
-import { DOSSIER_DIMENSIONS, EVIDENCE_SOURCES, PROSPECT_BUCKETS, PROSPECT_CRM_FIELDS,
+import { DOSSIER_DIMENSIONS, EVIDENCE_SOURCES, PROSPECT_BUCKETS, PROSPECT_CRM_FIELDS, PROSPECT_SOURCES,
+  type LeadSummary, type ProspectLeadFilters, type ProspectOutreachDraft, type ProspectSource, type RegionMarketMetric,
   type AppliedFields, type CrmDecisions, type CrmFieldDiff, type DossierAssessment, type DossierDimension,
   type DossierStatus, type EvidenceInput, type ProspectCrmCustomer, type ProspectEvidence,
   type ContactEvent, type FollowupStep, type OutreachFields, type OutreachGate,
@@ -10,13 +11,31 @@ function field(value: unknown, max: number) {
   return value.trim();
 }
 
+export function isProspectSource(value: unknown): value is ProspectSource {
+  return PROSPECT_SOURCES.some(source => source === value);
+}
+
+export function regionMetrics(items: RegionMarketMetric[] = []): RegionMarketMetric[] {
+  if (!Array.isArray(items) || items.length > 100) throw new Error('请检查地区指标，最多填写 100 项');
+  return items.map(item => {
+    const region = cleanPublicText(field(item?.region,100));
+    if (!region) throw new Error('请填写地区名称');
+    const metric: RegionMarketMetric = {region,note:cleanPublicText(field(item.note,1000))};
+    for (const key of ['demandLevel','estimatedVolume','priceRange'] as const) {
+      if (item[key] !== undefined) metric[key] = cleanPublicText(field(item[key],160));
+    }
+    return metric;
+  });
+}
+
 export function researchInput(raw: ResearchInput): ResearchInput {
   const productName = field(raw.productName, 160);
   if (!productName) throw new Error('请填写产品名称');
   const keywords = raw.keywords ?? [];
   if (!Array.isArray(keywords) || keywords.length > 20) throw new Error('关键词最多填写 20 个');
   return { productName, region: field(raw.region ?? '', 100), customerProfile: field(raw.customerProfile ?? '', 300),
-    keywords: keywords.map(k => field(k, 80)).filter(Boolean) };
+    keywords: keywords.map(k => field(k, 80)).filter(Boolean),
+    ...(raw.regionMetrics === undefined ? {} : {regionMetrics:regionMetrics(raw.regionMetrics)}) };
 }
 
 export function switchHs(report: MarketResearchReport, code: string, at: string): MarketResearchReport {
@@ -171,6 +190,20 @@ export function isValidOutreachEmail(email: string) {
   return /^[\w+-]+(?:\.[\w+-]+)*@(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}$/i.test(email.trim());
 }
 
+export function filterProspectLeads(leads: readonly LeadSummary[], filters: ProspectLeadFilters) {
+  return leads.filter(lead => lead.status === 'active' &&
+    (!filters.country || lead.country === filters.country) &&
+    (!filters.source || lead.sourceTypes?.includes(filters.source)) &&
+    (filters.hasEmail === undefined || filters.hasEmail === isValidOutreachEmail(lead.email ?? '')) &&
+    (!filters.productFit || lead.dimensions.product_fit === filters.productFit) &&
+    (!filters.outreachStatus || (lead.outreachStatus ?? 'none') === filters.outreachStatus));
+}
+
+export function canDraftProspect(lead: LeadSummary) {
+  return lead.status === 'active' && !lead.dnc &&
+    !['sent','manually_sent','sending'].includes(lead.outreachStatus ?? '');
+}
+
 export function rankProspects(query: string, items: ProspectCandidate[]) {
   const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]+/gu))];
   return items.map(item => {
@@ -191,7 +224,7 @@ function dimensionStatus(key: DossierDimension, all: readonly ProspectEvidence[]
   let verified = false;
   for (const item of records) {
     if (item.status !== 'active' || item.verdict === 'pending') continue;
-    if (key === 'direct_import_signal' && (item.sourceKind === 'maps' || item.sourceType === 'controlled_maps' ||
+    if (key === 'direct_import_signal' && (item.sourceKind === 'maps' || item.sourceType === 'controlled_maps' || item.sourceType === 'google_maps' ||
         item.sourceKind === 'macro_trade_stats')) continue;
     try { evidenceInput(item); } catch { continue; }
     if (item.verdict === 'contradicts') return 'conflict';
@@ -314,6 +347,10 @@ function hasOverCommitment(content: string) {
 const placeholder = /\{\{|\}\}|\[\s*(?:待|请填|填入|姓名|公司|产品|name|company|recipient|insert|your |product)|\b(?:TBD|TODO|TBC)\b/i;
 const templateField = /\[\s*(?:(?:first|last|full)[ _-]?name|(?:unit[ _-]?)?price|quantity|qty|date|lead[ _-]?time|联系人|收件人|价格|单价|数量|日期|交期|交货期)\s*\]/i;
 
+export function canSendOutreach(status: ProspectOutreachDraft['status']) {
+  return status === 'ready_for_manual_send' || status === 'ready_to_send' || status === 'send_failed';
+}
+
 export function evaluateOutreachGates(draft: OutreachFields, context: {
   dnc: boolean;
   history: readonly ContactEvent[];
@@ -344,7 +381,7 @@ export function evaluateOutreachGates(draft: OutreachFields, context: {
     gate('over_commitment',!hasOverCommitment(content),'未发现越权承诺','请移除最低价、交期保证或免责赔偿承诺'),
     gate('unresolved_placeholder',!!editedSubject.trim() && !!editedBody.trim() && !/[\r\n]/.test(editedSubject) &&
       !placeholder.test(fields) && !templateField.test(fields),'主题与正文齐备','请补全主题、正文并替换占位符'),
-    gate('missing_recipient_or_email',!!recipientName.trim() && isValidOutreachEmail(email) &&
+    gate('missing_recipient_or_email',!!recipientName.trim() && !/[\r\n]/.test(recipientName) && isValidOutreachEmail(email) &&
       verifiedEmails.some(address => address.trim().toLowerCase() === email),
       '收件人和邮箱已核对','请填写收件人和已核实的联系邮箱，目前只能保存内部草稿'),
   ];

@@ -20,21 +20,21 @@ import type {
 export const PROSPECTING_TABS = [
   {
     id: 'research',
-    label: '市场研究',
+    label: '市场调研',
     emptyTitle: '还没有市场研究报告',
     emptyDesc: '只需填写产品名称即可启动研究，系统会列出候选 HS 编码与核验方向，供你切换口径与留存版本。',
   },
   {
     id: 'leads',
-    label: '找潜客',
+    label: '客户寻找',
     emptyTitle: '还没有找客批次',
-    emptyDesc: '支持无 Key 公开网页检索、专用 API 与受控 Google Maps 人工核对，并按 7 个互斥分桶对账。',
+    emptyDesc: '可检索公开网页、海关公开资料与 Google Maps 的公开摘要。',
   },
   {
     id: 'dossier',
-    label: '线索背调',
+    label: '客户筛选',
     emptyTitle: '还没有可背调的潜客',
-    emptyDesc: '先在「找潜客」生成潜客后，可在这里开展四维独立背调、管理证据撤销级联并原子转入 CRM。',
+    emptyDesc: '在「客户寻找」添加企业后，可按地区和来源筛选、核对证据或转入 CRM。',
   },
   {
     id: 'outreach',
@@ -107,8 +107,12 @@ export const SOURCE_MODE_OPTIONS: readonly {
   shortLabel: string;
   submitLabel: string;
 }[] = [
-  {id: 'public_web', label: '公开网页（无 Key）', shortLabel: '公开网页', submitLabel: '开始公开检索'},
-  {id: 'optional_api', label: '专用 API', shortLabel: '专用 API', submitLabel: '开始检索'},
+  {id: 'agent_web', label: '互联网检索', shortLabel: '互联网', submitLabel: '一键找客'},
+  {id: 'customs_public', label: '海关公开资料', shortLabel: '海关公开资料', submitLabel: '一键找客'},
+  {id: 'google_maps', label: 'Google Maps 摘要', shortLabel: 'Google Maps', submitLabel: '一键找客'},
+  {id: 'manual_import', label: '网址导入', shortLabel: '网址导入', submitLabel: '导入企业网页'},
+  {id: 'public_web', label: '公开网页', shortLabel: '公开网页', submitLabel: '开始公开检索'},
+  {id: 'optional_api', label: '专用服务', shortLabel: '专用服务', submitLabel: '开始检索'},
   {id: 'controlled_maps', label: '受控 Maps 人工核对', shortLabel: '受控 Maps', submitLabel: '新建 Maps 核对批次'},
 ];
 

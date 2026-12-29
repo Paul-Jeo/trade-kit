@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {BOT_CHAT_TURN_TIMEOUT_MS} from '../src/bot-types.ts';
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { lstat, open, rm } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -863,7 +863,9 @@ export class CodexRunner {
       runs = botRunParent(this.root);
       runName = 'run-' + id;
       const dir = botDirectory(runs, runName);
-      const cwd = botDirectory(dir, 'work');
+      // macOS exposes TMPDIR through /var, but the CLI sees /private/var.
+      const work = botDirectory(dir, 'work');
+      const cwd = process.platform === 'darwin' ? realpathSync.native(work) : work;
       let codexHome = resolveEffectiveCodexHome(this.account, this.providers.systemCodex);
       if (task) {
         const {accounts} = this.providers.summary('codex');

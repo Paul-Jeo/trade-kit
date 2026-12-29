@@ -8,6 +8,7 @@ import { DOSSIER_DIMENSIONS, PROSPECT_BUCKETS, type FollowupQueue, type LeadDoss
 import { create as createCustomer } from '../../src/customers.ts';
 import type { Customer } from '../../src/domain.ts';
 import { publicSearch, readPublicPage } from './public-web.ts';
+import type { Providers } from './service.ts';
 
 test('every hop resolves again, all answers checked, no Maps, social or private sockets',async () => {
   const calls: string[] = [];
@@ -40,11 +41,12 @@ test('M4–M6 acquisition through manual follow-up on PG17',async t => {
   const {createApi} = await import('../api.ts');
   const {store,workspaceId} = await import('../store.ts');
   const {prospectingApi,createProspectingApi} = await import('./api.ts');
-  const {prospect,research} = await import('./service.ts');
+  const {prospect,research,ProspectMailRejected} = await import('./service.ts');
   const db = store.pool;
   let webCalls = 0;
   let items: ProspectCandidate[] = [];
-  const plugin = createProspectingApi({publicWeb: async () => { webCalls++; return items; },optionalApi:async () => 'quota_exceeded'});
+  const providers: Providers = {publicWeb: async () => { webCalls++; return items; },optionalApi:async () => 'quota_exceeded'};
+  const plugin = createProspectingApi(providers);
   t.mock.method(prospectingApi,'middleware',plugin.middleware);
   const app = await createApi();
   try {
@@ -81,7 +83,7 @@ test('M4–M6 acquisition through manual follow-up on PG17',async t => {
     await auth('members','colleague',me.cookie);
     const other = await auth('login','colleague');
     async function call(path:string, body?:unknown, status=200, cookie=me.cookie, extra:Record<string,string>={}) {
-      const res = await fetch(base + '/api/prospecting/' + path,{headers:{...headers,cookie,...extra},
+      const res = await fetch(base + '/api/prospecting/' + path,{headers:{...headers,cookie,...extra},signal:AbortSignal.timeout(10000),
         method:body ? (path.endsWith('/hs') ? 'PATCH' : 'POST') : 'GET',body:JSON.stringify(body)});
       const data = await res.json();
       assert.equal(res.status,status,path + ' ' + JSON.stringify(data));
@@ -475,14 +477,14 @@ test('M4–M6 acquisition through manual follow-up on PG17',async t => {
         WHERE identity_key=ANY($1)`,[['name:atlas','domain:atlas.test','email:buy@atlas.test']])).rowCount,3);
       assert.ok((await call(detail)).gates.some((g:OutreachGate) => g.code === 'unsubscribed_or_refused' && g.status === 'blocked'));
     });
-    async function verifiedLead(kind: string) {
+    async function verifiedLead(kind: string, member = me) {
       const email = 'buy@'+kind.replaceAll('_','-')+'.test';
       const row = candidate(kind,{email,excerpt:kind+' '+email});
-      const batch = await prospect(me.id,{query:kind,sourceMode:'public_web'},{publicWeb:async () => [row]});
+      const batch = await prospect(member.id,{query:kind,sourceMode:'public_web'},{publicWeb:async () => [row]});
       const id = batch.hits[0].leadId;
       const path = 'leads/'+id;
       for (const dimensionKey of DOSSIER_DIMENSIONS) await call(path+'/evidences',{
-        dimensionKey,sourceKind:'public_web',verdict:'supports',url:row.url,lineRef:'L1',excerpt:row.excerpt},201);
+        dimensionKey,sourceKind:'public_web',verdict:'supports',url:row.url,lineRef:'L1',excerpt:row.excerpt},201,member.cookie);
       return {id,path,row};
     }
     await t.test('M6 unsafe drafts block both finalize and manual contact without receipts or follow-ups',async t => {
@@ -586,6 +588,336 @@ test('M4–M6 acquisition through manual follow-up on PG17',async t => {
         }
         await call(a,{action:'complete'},409);
       }
+    });
+    await t.test('workflow batches and metrics survive migration replay with legacy rows',async () => {
+      const regionMetrics = [{region:'West',estimatedVolume:'200',priceRange:'10–12',note:'public estimate'}];
+      await call('reports',{productName:'Pump',regionMetrics},201,other.cookie);
+      assert.deepEqual((await call('workspace',undefined,200,other.cookie)).reports[0].regionMetrics,regionMetrics);
+      assert.deepEqual((await call('workspace')).reports[0].regionMetrics,[]);
+      await call('reports',{productName:'Pump',regionMetrics:{}},400);
+      providers.workflow = async ({sourceMode}) => [candidate(sourceMode,sourceMode === 'google_maps'
+        ? {url:'https://www.google.com/maps/place/Buyer'} : {})];
+      for (const sourceMode of ['agent_web','google_maps','customs_public','manual_import']) {
+        const batch = await call('batches',{query:'pump',sourceMode},201,other.cookie);
+        assert.equal(batch.effectiveSource,sourceMode);
+        assert.equal(batch.counts.new_company,1);
+        const lead = await call('leads/'+batch.hits[0].leadId+'/dossier',undefined,200,other.cookie);
+        assert.equal(lead.evidences[0].sourceType,sourceMode);
+        assert.equal(lead.evidences[0].verdict,'pending');
+      }
+      await db.query(sql);
+      await db.query(sql);
+      for (const [table,column] of [['batches','source_mode'],['batches','effective_source'],
+        ['outreach_drafts','status'],['contact_logs','event_kind'],['evidences','source_type']])
+        await assert.rejects(db.query(`UPDATE prospect_${table} SET ${column}='invalid'`),{code:'23514'});
+      const legacy = (await call('outreach'))[0];
+      assert.equal(legacy.senderEmail,'');
+      assert.equal(legacy.providerMessageId,null);
+    });
+    await t.test('reviewed sends, receipts, failure, replay, scoped analytics and idempotent reply sync',async () => {
+      await auth('members','mailer',me.cookie);
+      const member = await auth('login','mailer');
+      const request = (path:string,body?:unknown,status=200) => call(path,body,status,member.cookie);
+      const sync = 'analytics/sync-replies';
+      for (const path of ['analytics',sync,'outreach/batch-send','outreach/batch-generate','outreach/'+crypto.randomUUID()+'/send']) {
+        const body = path === 'analytics' ? undefined : {};
+        await call(path,body,401,'');
+        await call(path,body,403,me.cookie,{referer:base+'/share/demo'});
+        await call(path,body,403,me.cookie,{'x-prospecting-view':''});
+        process.env.QUOTE_OPEN_ACCESS='1';
+        try { await call(path,body,401); } finally { process.env.QUOTE_OPEN_ACCESS='0'; }
+      }
+      const leads: Awaited<ReturnType<typeof verifiedLead>>[] = [];
+      for (const kind of ['send-a','send-b','send-fail','send-stop']) leads.push(await verifiedLead(kind,member));
+      const generate = {leadIds:[leads[0].id,'bad',crypto.randomUUID(),...leads.slice(1).map(l => l.id)],senderCompanyId:'seller'};
+      const batch = await request('outreach/batch-generate',generate);
+      assert.deepEqual(batch.items.map((i:{ok:boolean}) => i.ok),[true,false,false,true,true,true]);
+      const [a,b,fail,stop]: ProspectOutreachDraft[] = batch.items.filter((i:{ok:boolean}) => i.ok).map((i:{draft:ProspectOutreachDraft}) => i.draft);
+      const route = (draft:ProspectOutreachDraft) => 'outreach/'+draft.id;
+      const send = route(a)+'/send';
+      const detail = leads[0].path+'/outreach';
+      const op = {opId:'send-a',currentCompanyId:'seller',mailChannel:'gmail',senderEmail:'user@test.org'};
+      assert.match((await request(send,op,503)).error,/MAIL_CHANNEL_NOT_CONFIGURED/);
+      assert.equal((await request(detail)).version,a.version);
+      await request(sync,{opId:'no-sync'},503);
+      const calls:string[] = [];
+      const at = '2026-01-01T00:00:00.000Z';
+      providers.mailSender = {send:async message => {
+        calls.push(message.to);
+        if (message.to === fail.recipientEmail) throw new ProspectMailRejected('private provider detail');
+        assert.ok(message.idempotencyKey);
+        assert.equal(message.senderEmail,op.senderEmail);
+        if (message.to === a.recipientEmail) {
+          const pending = await request(detail);
+          assert.equal(pending.status,'sending');
+          assert.equal(message.body,pending.editedBody);
+          await request(send,{...op,opId:'concurrent'},409);
+          await request(detail+'/draft',{version:pending.version,editedBody:'changed'},409);
+        }
+        return {providerMessageId:'msg-'+message.to,providerThreadId:'thread-'+message.to,
+          senderEmail:op.senderEmail,mailChannel:'gmail',sentAt:at};
+      }};
+      await call(send,op,404,other.cookie);
+      await request(send,op,409);
+      const bad = await request(detail+'/draft',{version:a.version,editedBody:'Hi {{name}}',recipientEmail:''});
+      const blocked = await request(send,op,422);
+      assert.deepEqual(blocked.blockers.map((g:OutreachGate) => g.code),['unresolved_placeholder','missing_recipient_or_email']);
+      await request(detail+'/draft',{version:bad.version,editedBody:'Hello!',recipientEmail:a.recipientEmail});
+      for (const draft of [a,b,fail,stop]) await request(route(draft)+'/finalize',{});
+      await request(leads[3].path+'/contact-events',{opId:'no',eventKind:'refused'});
+      assert.equal((await request(route(stop)+'/send',op,422)).blockers[0].code,'dnc');
+      await request(send,{...op,currentCompanyId:'other'},422);
+      await request(send,{...op,version:a.version},409);
+      assert.deepEqual(calls,[]);
+      const sent = await request(send,op);
+      assert.equal(sent.draft.status,'sent');
+      assert.equal(sent.draft.sentAt,at);
+      assert.equal(sent.log.eventKind,'auto_sent');
+      assert.equal(sent.log.providerMessageId,'msg-'+a.recipientEmail);
+      assert.equal(sent.log.providerThreadId,sent.draft.providerThreadId);
+      assert.equal((await request('outreach/send',{...op,draftId:a.id})).log.id,sent.log.id);
+      await request(send,{...op,senderEmail:'else@test.org'},409);
+      await request(send,{...op,opId:'duplicate'},409);
+      const result = await request('outreach/batch-send',{...op,opId:'batch',draftIds:[fail.id,b.id,stop.id,fail.id]});
+      assert.deepEqual(result.items.map((i:{ok:boolean}) => i.ok),[false,true,false,false]);
+      assert.deepEqual(calls,[a.recipientEmail,fail.recipientEmail,b.recipientEmail]);
+      const failed = await request(leads[2].path+'/outreach');
+      assert.equal(failed.status,'send_failed');
+      assert.ok(failed.sendError && !failed.sendError.includes('private provider detail'));
+      const queue: FollowupQueue = await request('followups');
+      assert.equal(queue.followups.length,4);
+      assert.ok(queue.followups.every(f => !f.stopped && f.status === 'scheduled'));
+      providers.mailSync = {fetchEvents:async ({trackedEmails,trackedThreads}) => {
+        assert.deepEqual(trackedEmails.sort(),[a.recipientEmail,b.recipientEmail]);
+        assert.ok(trackedThreads.includes(sent.draft.providerThreadId));
+        return [
+          {eventKind:'replied',contactEmail:a.recipientEmail,providerThreadId:sent.draft.providerThreadId,providerMessageId:'r1',occurredAt:at},
+          {eventKind:'bounced',contactEmail:b.recipientEmail,draftId:b.id,providerMessageId:'b1',occurredAt:at},
+          {eventKind:'refused',contactEmail:a.recipientEmail,leadId:b.leadId,occurredAt:at},
+        ];
+      }};
+      const first = await request(sync,{opId:'sync',mailChannel:'gmail'});
+      assert.deepEqual([first.syncedCount,first.repliedCount,first.bouncedCount,first.skippedCount],[2,1,1,1]);
+      assert.equal(first.logs[0].providerMessageId,'r1');
+      const again = await request(sync,{opId:'new-sync',mailChannel:'gmail'});
+      assert.deepEqual([again.syncedCount,again.skippedCount],[0,3]);
+      assert.ok(((await request('followups')) as FollowupQueue).followups.every(f => f.status === 'cancelled'));
+      const stats = await request('analytics');
+      assert.deepEqual([stats.totalLeads,stats.draftCount,stats.sentCount,stats.repliedCount,stats.bouncedCount,
+        stats.unsubscribedCount,stats.replyRate],[4,4,2,1,1,0,0.5]);
+      assert.equal(stats.repliedLeads[0].leadId,a.leadId);
+      assert.equal(stats.unbouncedCount,1);
+      assert.equal(stats.bouncedLeads[0].leadId,b.leadId);
+      assert.equal(stats.recentLogs.length,5);
+      assert.equal((await call('analytics',undefined,200,other.cookie)).sentCount,0);
+      providers.mailSender = {send:async () => {
+        await request(leads[2].path+'/contact-events',{opId:'during-send',eventKind:'unsubscribed'});
+        return {providerMessageId:'sent-before-stop',providerThreadId:null,senderEmail:op.senderEmail,mailChannel:'gmail'};
+      }};
+      const retry = await request(route(fail)+'/send',{...op,opId:'retry',version:failed.version});
+      assert.equal(retry.draft.status,'sent');
+      assert.equal(retry.draft.sendError,null);
+      assert.equal(retry.draft.lead.dnc,true);
+      const stopped = ((await request('followups')) as FollowupQueue).followups.filter(f => f.draftId === fail.id);
+      assert.equal(stopped.length,2);
+      assert.ok(stopped.every(f => f.stopped && f.status === 'blocked_dnc'));
+      assert.equal((await request('analytics')).unsubscribedCount,1);
+    });
+    await t.test('migration replay preserves unrelated single-column checks',async () => {
+      await db.query("ALTER TABLE prospect_outreach_drafts ADD CONSTRAINT keep_local_no_auto CHECK(status <> 'sending')");
+      try {
+        await db.query(sql);
+        await db.query(sql);
+        await assert.rejects(db.query("UPDATE prospect_outreach_drafts SET status='sending'"),
+          {code:'23514',constraint:'keep_local_no_auto'});
+      } finally {
+        await db.query('ALTER TABLE prospect_outreach_drafts DROP CONSTRAINT IF EXISTS keep_local_no_auto');
+      }
+    });
+    const sentAt = '2026-01-01T00:00:00.000Z';
+    const receipt = {providerMessageId:'delivered',providerThreadId:'thread',senderEmail:'sales@example.test',mailChannel:'test',sentAt};
+    async function readyMail(name: string) {
+      const {path} = await verifiedLead(name);
+      const draft: ProspectOutreachDraft = await call(path+'/outreach/draft',{recipientName:'Buyer',senderCompanyId:'seller'});
+      const route = 'outreach/'+draft.id;
+      const {version} = await call(route+'/finalize',{});
+      const op = {opId:name,mailChannel:'test',version};
+      return {path,draftId:draft.id,email:draft.recipientEmail,route,op,send:route+'/send'};
+    }
+    await t.test('ambiguous timeout binds operation and payload, recovery only looks up the original delivery',async () => {
+      const {op,send,path} = await readyMail('timeout');
+      const deliveries:string[] = [];
+      providers.mailSender = {
+        send:async message => { deliveries.push(message.idempotencyKey); throw new Error('timeout after acceptance'); },
+        lookup:async key => { assert.equal(key,deliveries[0]); return receipt; },
+      };
+      await call(send,op,502);
+      const failed = await call(path+'/outreach');
+      assert.equal(failed.status,'send_failed');
+      await call(send,{...op,version:failed.version,opId:'fresh'},409);
+      await call(send,{...op,version:failed.version,senderEmail:'different@example.test'},409);
+      const result = await call(send,op);
+      assert.equal(result.draft.status,'sent');
+      assert.equal((await call(send,op)).log.id,result.log.id);
+      assert.equal(deliveries.length,1);
+    });
+    await t.test('undated recovery keeps the original claim time and accepts an intervening unsubscribe',async t => {
+      const {op,send,path,email,draftId} = await readyMail('delayed-receipt');
+      t.mock.timers.enable({apis:['Date'],now:Date.now()});
+      const claimedAt = new Date().toISOString();
+      providers.mailSender = {
+        send:async () => { throw new Error('timeout after acceptance'); },
+        lookup:async () => ({...receipt,sentAt:undefined}),
+      };
+      await call(send,op,502);
+      t.mock.timers.tick(60_000);
+      const occurredAt = new Date().toISOString();
+      providers.mailSync = {fetchEvents:async () => [{eventKind:'unsubscribed',contactEmail:email,occurredAt}]};
+      t.mock.timers.tick(60_000);
+      const recovered = await call(send,op);
+      const synced = await call('analytics/sync-replies',op);
+      assert.deepEqual([synced.syncedCount,synced.skippedCount],[1,0]);
+      assert.equal(recovered.draft.sentAt,claimedAt);
+      assert.equal(recovered.log.occurredAt,claimedAt);
+      assert.equal((await call(path+'/dossier')).dnc,true);
+      const reminders = await db.query('SELECT status FROM prospect_followups WHERE draft_id=$1',[draftId]);
+      assert.deepEqual(reminders.rows.map(r => r.status),['blocked_dnc','blocked_dnc']);
+    });
+    await t.test('edited content cannot consume an old delivery receipt after timeout',async () => {
+      const {op,send,path,route} = await readyMail('drift');
+      let sends = 0;
+      providers.mailSender = {
+        send:async () => { if (++sends === 1) throw new Error('timeout'); return receipt; },
+        lookup:async () => receipt,
+      };
+      await call(send,op,502);
+      const failed = await call(path+'/outreach');
+      await call(path+'/outreach/draft',{version:failed.version,editedSubject:'Changed',editedBody:'New body'});
+      const ready = await call(route+'/finalize',{});
+      await call(send,{...op,version:ready.version},409);
+      await call(send,{...op,version:ready.version,opId:'drift-new'},409);
+      assert.equal((await call(path+'/outreach')).status,'ready_for_manual_send');
+      assert.equal(sends,1);
+    });
+    await t.test('manual contact and mark-sent cannot claim reserved mail or sync operations',async () => {
+      const {path,route} = await readyMail('reserved');
+      for (const opId of ['mail:reserved','sync:reserved']) {
+        await call(path+'/contact-events',{opId,eventKind:'replied'},400);
+        await call(route+'/mark-sent',{opId},400);
+      }
+    });
+    await t.test('rolled-back delivery receipt recovers once without a second external send',async () => {
+      const {op,send,path,draftId} = await readyMail('db-recovery');
+      const keys:string[] = [];
+      providers.mailSender = {send:async msg => { keys.push(msg.idempotencyKey); return receipt; }};
+      await db.query("ALTER TABLE prospect_contact_logs ADD CONSTRAINT reject_receipt CHECK(event_kind <> 'auto_sent') NOT VALID");
+      try { await call(send,op,503); }
+      finally { await db.query('ALTER TABLE prospect_contact_logs DROP CONSTRAINT reject_receipt'); }
+      assert.equal((await call(path+'/outreach')).status,'sending');
+      await call(send,op,409);
+      await call(send,{...op,opId:'other'},409);
+      providers.mailSender.lookup = async () => null;
+      await call(send,op,409);
+      providers.mailSender.lookup = async key => { assert.equal(key,keys[0]); return receipt; };
+      const [a,b] = await Promise.all([call(send,op),call(send,op)]);
+      assert.equal(a.log.id,b.log.id);
+      assert.equal(a.draft.status,'sent');
+      assert.equal(keys.length,1);
+      assert.equal((await db.query('SELECT FROM prospect_contact_logs WHERE draft_id=$1',[draftId])).rowCount,1);
+      assert.equal((await db.query('SELECT FROM prospect_followups WHERE draft_id=$1',[draftId])).rowCount,2);
+    });
+    await t.test('sync discards events before the first touch or the requested lower bound',async () => {
+      const {op,send,email,draftId} = await readyMail('historical');
+      providers.mailSender = {send:async () => receipt};
+      await call(send,op);
+      const events = (['replied','bounced','out_of_office','unsubscribed','refused'] as const)
+        .map(eventKind => ({eventKind,contactEmail:email,occurredAt:'2025-12-30T00:00:00Z'}));
+      providers.mailSync = {fetchEvents:async () => events};
+      const sync = 'analytics/sync-replies';
+      const before = await call('analytics');
+      const old = await call(sync,op);
+      assert.deepEqual([old.syncedCount,old.skippedCount],[0,5]);
+      for (const event of events) event.occurredAt = sentAt;
+      const late = await call(sync,{...op,since:'2026-01-02T00:00:00Z'});
+      assert.deepEqual([late.syncedCount,late.skippedCount],[0,5]);
+      assert.equal((await call('analytics')).replyRate,before.replyRate);
+      assert.equal((await db.query("SELECT FROM prospect_followups WHERE draft_id=$1 AND status='scheduled'",[draftId])).rowCount,2);
+    });
+    await t.test('late provider ids enrich one existing event across concurrent syncs',async () => {
+      const {op,send,email,draftId} = await readyMail('backfill');
+      providers.mailSender = {send:async () => ({...receipt,providerThreadId:null})};
+      await call(send,op);
+      const event = {eventKind:'replied' as const,contactEmail:email,occurredAt:'2026-01-01T08:00:00+08:00'};
+      providers.mailSync = {fetchEvents:async () => [event]};
+      const sync = () => call('analytics/sync-replies',op);
+      const first = await sync();
+      assert.equal(first.syncedCount,1);
+      providers.mailSync = {fetchEvents:async () => [{...event,occurredAt:sentAt,providerMessageId:'late',providerThreadId:'thread-late'}]};
+      for (const result of await Promise.all([sync(),sync()])) assert.deepEqual([result.syncedCount,result.skippedCount],[0,1]);
+      const rows = await db.query(`SELECT id,provider_message_id,provider_thread_id,mail_channel FROM prospect_contact_logs
+        WHERE draft_id=$1 AND event_kind='replied'`,[draftId]);
+      assert.deepEqual(rows.rows,[{id:first.logs[0].id,provider_message_id:'late',provider_thread_id:'thread-late',mail_channel:'test'}]);
+    });
+    await t.test('a backfilled message id still deduplicates a replay 123 ms later',async () => {
+      const {op,send,email,draftId} = await readyMail('replay-drift');
+      providers.mailSender = {send:async () => receipt};
+      await call(send,op);
+      const sync = (occurredAt:string,providerMessageId?:string) => {
+        providers.mailSync = {fetchEvents:async () => [{eventKind:'replied',contactEmail:email,occurredAt,providerMessageId}]};
+        return call('analytics/sync-replies',op);
+      };
+      const first = await sync(sentAt);
+      assert.equal(first.syncedCount,1);
+      assert.equal((await sync(sentAt,'fixed-id')).skippedCount,1);
+      const replay = await sync(new Date(Date.parse(sentAt)+123).toISOString(),'fixed-id');
+      assert.deepEqual([replay.syncedCount,replay.skippedCount],[0,1]);
+      const result = await db.query(`SELECT id,provider_message_id FROM prospect_contact_logs
+        WHERE draft_id=$1 AND event_kind='replied'`,[draftId]);
+      assert.deepEqual(result.rows,[{id:first.logs[0].id,provider_message_id:'fixed-id'}]);
+    });
+    await t.test('a reply arriving during delivery persists cancelled reminders immediately',async () => {
+      const {path,op,send,draftId} = await readyMail('during-reply');
+      providers.mailSender = {send:async () => {
+        await call(path+'/contact-events',{opId:'reply-in-flight',eventKind:'replied'});
+        return receipt;
+      }};
+      await call(send,op);
+      const result = await db.query('SELECT status,cancel_reason,resolved_at FROM prospect_followups WHERE draft_id=$1',[draftId]);
+      assert.equal(result.rowCount,2);
+      assert.ok(result.rows.every(r => r.status === 'cancelled' && r.cancel_reason === '已回信' && r.resolved_at));
+    });
+    await t.test('bound one-click sending requires matching account and snapshot, and survives a page reload',async () => {
+      const lead = await verifiedLead('bound');
+      const second = await verifiedLead('changed');
+      const {items} = await call('outreach/batch-generate',{leadIds:[lead.id,second.id],currentCompanyId:'seller'});
+      const [one,two] = items.map((i:{draft:ProspectOutreachDraft}) => i.draft);
+      const mailbox = {senderEmail:receipt.senderEmail,mailChannel:'gmail' as const,companyId:'seller'};
+      providers.mailbox = mailbox;
+      const sent = {...receipt,mailChannel:'gmail'};
+      let sends = 0;
+      providers.mailSender = {send:async () => { sends++; throw new Error('timeout'); },lookup:async () => sent};
+      assert.deepEqual(await call('mailbox'),mailbox);
+      assert.deepEqual((await call('workspace')).mailbox,mailbox);
+      const op = {opId:'one-click',draftId:one.id,finalizeAndSend:true,version:one.version};
+      await call('outreach/send',{...op,senderEmail:'alias@test.org'},403);
+      await call('outreach/send',{...op,currentCompanyId:'other'},403);
+      await call('outreach/send',{...op,lookupOnly:true},409);
+      await call(second.path+'/outreach/draft',{version:two.version,editedBody:'New local copy'});
+      const batch = await call('outreach/batch-send',{opId:op.opId,finalizeAndSend:true,draftIds:[one.id,two.id],
+        versions:{[one.id]:one.version,[two.id]:two.version}});
+      assert.deepEqual(batch.items.map((i:{ok:boolean}) => i.ok),[false,false]);
+      const pending = await call(lead.path+'/outreach');
+      assert.equal(pending.pendingSendOpId,op.opId);
+      const recovered = await call('outreach/send',{draftId:one.id,lookupOnly:true,opId:pending.pendingSendOpId});
+      assert.equal(recovered.draft.status,'sent');
+      assert.equal(recovered.draft.pendingSendOpId,null);
+      assert.equal(sends,1);
+      let reads = 0;
+      providers.mailSync = {fetchEvents:async () => { reads++; return []; }};
+      providers.mailbox = {...mailbox,senderEmail:'replacement@test.org'};
+      await call('analytics/sync-replies',{opId:'account-switch'});
+      assert.equal(reads,0);
+      delete providers.mailbox;
     });
   } finally { await app.close(); }
 });

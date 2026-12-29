@@ -1,5 +1,5 @@
 import { isCrmInstant } from '../../src/crm-domain.ts';
-import { evidenceInput } from '../../src/prospect-rules.ts';
+import { evidenceInput, isValidOutreachEmail } from '../../src/prospect-rules.ts';
 import { CONTACT_EVENTS, PROSPECT_CRM_FIELDS, type ContactInput, type OutreachReviewInput, type SaveOutreachDraftInput } from '../../src/prospect-types.ts';
 import { ApiError } from '../api-error.ts';
 import { defineApi, jsonReply, readSubmission, uuidPattern } from '../api-plugin.ts';
@@ -8,13 +8,17 @@ import { checkOrigin, checkWrite, perMinute, requestUrl } from '../http/guards.t
 import { id as crmId, object } from '../crm/validation.ts';
 import { convertToCrm, previewCrmDiff } from './conversion.ts';
 import { dossier, listLeads, runDossier } from './dossier.ts';
-import { contact, listFollowups, resolveFollowup } from './followups.ts';
-import { finalizeOutreachDraft, GateError, listOutreachDrafts, saveOutreachDraft } from './outreach.ts';
-import { prospect, research, reviewMaps, validate, type Providers } from './service.ts';
+import { contact, getProspectAnalytics, listFollowups, resolveFollowup, syncProspectReplies } from './followups.ts';
+import { batchSendOutreachDrafts, finalizeOutreachDraft, GateError, listOutreachDrafts,
+  saveOutreachDraft, sendOutreachDraft } from './outreach.ts';
+import { mailProviders } from './mail-providers.ts';
+import { prospectSkills } from './skills.ts';
+import { reviewMaps, validate, type Providers } from './service.ts';
 import { getBatch, listWorkspace, selectHs, writeBatch } from './store.ts';
 
 function invalid(): never { throw new ApiError(400,'请检查提交的内容'); }
 function uuid(value: string) { return uuidPattern.test(value) ? value : invalid(); }
+const skillLimit = perMinute(12,'执行次数较多，请稍后再试');
 const limit = perMinute(12,'检索次数较多，请稍后再试');
 
 function optionalText(value: unknown, max: number) {
@@ -40,7 +44,20 @@ function draftInput(body: Record<string,unknown>): SaveOutreachDraftInput {
 function contactInput(body: Record<string,unknown>): ContactInput {
   const occurredAt = optionalText(body.occurredAt,50);
   if (occurredAt !== undefined && !isCrmInstant(occurredAt)) invalid();
-  return {opId:crmId(body.opId),occurredAt,note:optionalText(body.note,4000)};
+  const opId = crmId(body.opId);
+  if (/^(mail|sync):/.test(opId)) invalid();
+  return {opId,occurredAt,note:optionalText(body.note,4000)};
+}
+
+function batchIds(value: unknown): string[] {
+  if (!Array.isArray(value) || !value.length || value.length > 100 || value.some(id => typeof id !== 'string')) invalid();
+  return value;
+}
+
+function mailInput(body: Record<string,unknown>) {
+  const mailChannel = optionalText(body.mailChannel,128)?.trim();
+  if (mailChannel !== undefined && (!mailChannel || /[\r\n]/.test(mailChannel))) invalid();
+  return {opId:crmId(body.opId),mailChannel};
 }
 
 export function createProspectingApi(providers: Providers = {}) {
@@ -59,10 +76,19 @@ export function createProspectingApi(providers: Providers = {}) {
       }
       const path = pathname.slice('/api/prospecting/'.length);
       if (req.method === 'GET') {
-        if (path === 'workspace') return reply(200,await listWorkspace(user.id));
+        if (path === 'workspace') {
+          const workspace = await listWorkspace(user.id);
+          try {
+            return reply(200,{...workspace,mailbox:(await mailProviders(user.id,providers)).mailbox ?? null,mailboxError:null});
+          } catch (error) {
+            return reply(200,{...workspace,mailbox:null,mailboxError:error instanceof ApiError ? error.message : '邮箱配置不可用'});
+          }
+        }
         if (path === 'leads') return reply(200,await listLeads(user.id));
         if (path === 'outreach') return reply(200,await listOutreachDrafts(user.id));
         if (path === 'followups') return reply(200,await listFollowups(user.id));
+        if (path === 'mailbox') return reply(200,(await mailProviders(user.id,providers)).mailbox ?? null);
+        if (path === 'analytics') return reply(200,await getProspectAnalytics(user.id));
         const outreach = /^leads\/([^/]+)\/outreach$/.exec(path);
         if (outreach) return reply(200,(await listOutreachDrafts(user.id,uuid(outreach[1])))[0] ?? null);
         const lead = /^leads\/([^/]+)\/dossier$/.exec(path);
@@ -80,6 +106,35 @@ export function createProspectingApi(providers: Providers = {}) {
         return reply(200,await selectHs(user.id,uuid(hs[1]),body.code,body.hsVersion));
       }
       if (req.method !== 'POST') return next();
+      if (path === 'analytics/sync-replies') {
+        const since = optionalText(body.since,50);
+        if (since !== undefined && !isCrmInstant(since)) invalid();
+        return reply(200,await syncProspectReplies(user.id,{...mailInput(body),since},await mailProviders(user.id,providers)));
+      }
+      if (path === 'outreach/batch-generate') {
+        skillLimit('draft:' + user.id);
+        return reply(200,await prospectSkills.prospect_draft(user.id,{
+          leadIds:batchIds(body.leadIds),senderCompanyId:optionalText(body.senderCompanyId,512),
+          currentCompanyId:optionalText(body.currentCompanyId,512)},providers));
+      }
+      const send = /^outreach\/([^/]+)\/send$/.exec(path);
+      if (send || path === 'outreach/send' || path === 'outreach/batch-send') {
+        const senderEmail = optionalText(body.senderEmail,320)?.trim();
+        if (senderEmail !== undefined && !isValidOutreachEmail(senderEmail)) invalid();
+        const mail = await mailProviders(user.id,providers);
+        const options = {...mailInput(body),senderEmail,...reviewInput(body),finalizeAndSend:body.finalizeAndSend === true,
+          lookupOnly:body.lookupOnly === true};
+        if (path === 'outreach/batch-send') {
+          const draftIds = batchIds(body.draftIds);
+          const versions = body.versions;
+          if (versions !== undefined && (!versions || typeof versions !== 'object' || Array.isArray(versions) ||
+              Object.values(versions).some(n => typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1))) invalid();
+          return reply(200,await batchSendOutreachDrafts(user.id,{...options,draftIds,versions},mail));
+        }
+        const draftId = uuid(send ? send[1] : crmId(body.draftId));
+        if (body.draftId !== undefined && body.draftId !== draftId) invalid();
+        return reply(200,await sendOutreachDraft(user.id,draftId,{...options,draftId},mail));
+      }
       const outreach = /^outreach\/([^/]+)\/(finalize|mark-sent)$/.exec(path);
       if (outreach) {
         const id = uuid(outreach[1]);
@@ -124,15 +179,13 @@ export function createProspectingApi(providers: Providers = {}) {
         return reply(200,await convertToCrm(user.id,id,{targetCustomerId,opId:crmId(opId),
           crmVersionToken:crmId(crmVersionToken),decisions}));
       }
-      if (path === 'reports') return reply(201,await research(user.id,body,providers));
+      if (path === 'reports') {
+        skillLimit('reports:' + user.id);
+        return reply(201,await prospectSkills.prospect_research(user.id,body,providers));
+      }
       if (path === 'batches') {
-        const {query,sourceMode,urls} = body;
-        if (typeof query !== 'string' || !query.trim() || query.length > 200 || /[\0\ud800-\udfff]/u.test(query)
-          || !['public_web','optional_api','controlled_maps'].includes(sourceMode)
-          || (urls !== undefined && (!Array.isArray(urls) || urls.length > 12 || sourceMode === 'controlled_maps' ||
-            urls.some(u => typeof u !== 'string' || u.length > 2048 || /[\0\ud800-\udfff]/u.test(u))))) invalid();
         limit(user.id);
-        return reply(201,await prospect(user.id,{query:query.trim(),sourceMode,urls},providers));
+        return reply(201,await prospectSkills.prospect_find(user.id,body,providers));
       }
       const action = /^batches\/([^/]+)(?:\/hits\/([^/]+))?\/(maps|restore|undo)$/.exec(path);
       if (!action) return next();

@@ -1,4 +1,6 @@
-import type { ContactEventInput, ConvertCrmInput, CrmDiffInput, DossierRunInput, EvidenceInput, FollowupAction,
+import type { BatchGenerateOutreachInput, BatchGenerateOutreachResult, BatchSendOutreachInput, BatchSendOutreachResult,
+  ProspectAnalyticsSummary, ProspectMailbox, SendOutreachInput, SendOutreachResult, SyncRepliesInput, SyncRepliesResult,
+  ContactEventInput, ConvertCrmInput, CrmDiffInput, DossierRunInput, EvidenceInput, FollowupAction,
   FollowupQueue, LeadDossier, LeadSummary, MarkSentInput, OutreachGate, OutreachReviewInput, ProspectContactLog,
   ProspectFollowup, ProspectOutreachDraft, SaveOutreachDraftInput,
   MapsEntry, MapsReviewInput, MarketResearchReport, ProspectBatch, ProspectConversion, ProspectCrmDiff, ProspectQuery,
@@ -82,6 +84,15 @@ const leadPath = (id: string) => 'leads/' + encodeURIComponent(id);
 const evidencePath = (id: string, evidenceId: string) => leadPath(id) + '/evidences/' + encodeURIComponent(evidenceId);
 
 export const prospectingClient = {
+  getMailbox: (signal?: AbortSignal) => request<ProspectMailbox | null>('mailbox',undefined,signal),
+  batchGenerateOutreachDrafts: (input: BatchGenerateOutreachInput) =>
+    request<BatchGenerateOutreachResult>('outreach/batch-generate',input),
+  sendOutreachDraft: (input: SendOutreachInput) =>
+    request<SendOutreachResult>('outreach/' + encodeURIComponent(input.draftId) + '/send',input),
+  batchSendOutreachDrafts: (input: BatchSendOutreachInput) =>
+    request<BatchSendOutreachResult>('outreach/batch-send',input),
+  getProspectAnalytics: (signal?: AbortSignal) => request<ProspectAnalyticsSummary>('analytics',undefined,signal),
+  syncProspectReplies: (input: SyncRepliesInput) => request<SyncRepliesResult>('analytics/sync-replies',input),
   listOutreachDrafts: (signal?: AbortSignal) => request<ProspectOutreachDraft[]>('outreach',undefined,signal),
   getLeadOutreach: (id: string, signal?: AbortSignal) =>
     request<ProspectOutreachDraft | null>(leadPath(id) + '/outreach',undefined,signal),

@@ -5,6 +5,7 @@
 @import './theme/controls.css';
 @import './theme/shell.css';
 @import './theme/preview.css';
+@import './theme/auth.css';
 @import './theme/overview.css';
 @import './theme/crm.css';
 @import './theme/itineraries.css';

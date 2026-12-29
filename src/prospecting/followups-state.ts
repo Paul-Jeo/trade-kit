@@ -3,8 +3,10 @@ import type {
   ContactEvent,
   FollowupQueue,
   LeadSummary,
+  ProspectAnalyticsSummary,
   ProspectContactLog,
   ProspectFollowup,
+  SyncRepliesResult,
 } from '../prospect-types.ts';
 import type {BucketTone} from './prospecting-state.ts';
 
@@ -74,6 +76,7 @@ export function contactLogKindMeta(kind: ProspectContactLog['eventKind']): {
   if (kind === 'manual_first_touch') {
     return {label: '已手工联系', tone: 'info'};
   }
+  if (kind === 'auto_sent') return {label: '邮件已发送', tone: 'info'};
   const meta = contactEventMeta(kind);
   return {label: meta.label, tone: meta.tone};
 }
@@ -219,4 +222,43 @@ export function buildFollowupLeadOptions(
     }
   }
   return [...byId.values()];
+}
+
+export function formatReplyRate(rate: number, sentCount: number): string {
+  if (sentCount <= 0 || !Number.isFinite(rate) || rate < 0) return '—';
+  const pct = Math.min(100, Math.max(0, rate * 100));
+  const rounded = Math.round(pct * 10) / 10;
+  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`;
+}
+
+export interface AnalyticsBreakdown {
+  repliedPct: number;
+  bouncedPct: number;
+  pendingPct: number;
+}
+
+export function computeAnalyticsBreakdown(
+  analytics: Pick<ProspectAnalyticsSummary, 'sentCount' | 'repliedCount' | 'bouncedCount' | 'unbouncedCount'>,
+): AnalyticsBreakdown {
+  const sent = analytics.sentCount;
+  if (sent <= 0) return {repliedPct: 0, bouncedPct: 0, pendingPct: 0};
+  const replied = Math.min(sent, Math.max(0, analytics.repliedCount));
+  const bounced = Math.min(sent - replied, Math.max(0, analytics.bouncedCount));
+  const pending = Math.max(0, sent - replied - bounced);
+  return {
+    repliedPct: (replied / sent) * 100,
+    bouncedPct: (bounced / sent) * 100,
+    pendingPct: (pending / sent) * 100,
+  };
+}
+
+export function formatSyncRepliesFeedback(result: SyncRepliesResult): string {
+  if (result.syncedCount === 0) {
+    return result.skippedCount > 0
+      ? `回信同步完成：暂未发现新的回信或退信事件（已忽略 ${result.skippedCount} 条重复或无关记录）`
+      : '回信同步完成：暂未发现新的回信或退信事件';
+  }
+  const parts = [`回信 ${result.repliedCount} 条`, `退信 ${result.bouncedCount} 条`];
+  if (result.skippedCount > 0) parts.push(`忽略 ${result.skippedCount} 条`);
+  return `回信同步完成：新增 ${result.syncedCount} 条事件（${parts.join('，')}）`;
 }

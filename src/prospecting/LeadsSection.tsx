@@ -15,6 +15,7 @@ import type {
   ProspectHit,
   ProspectSource,
 } from '../prospect-types';
+import {DISCOVERY_SOURCES} from '../prospect-types';
 import {prospectingClient} from '../shared/prospecting-client';
 import {useShellChrome} from '../shared/shell-chrome';
 import {useStore} from '../shared/store-context';
@@ -61,7 +62,9 @@ export function LeadsSection({
   const {notify} = useStore();
   const {globalBotOpen, isCompactConcurrentViewport, rightPanel} = useShellChrome();
 
-  const [sourceMode, setSourceMode] = useState<ProspectSource>('public_web');
+  const [sourceMode, setSourceMode] = useState<ProspectSource | 'combined'>('combined');
+  const allowUrls = !['combined','google_maps','controlled_maps'].includes(sourceMode);
+  const [searchSummary,setSearchSummary] = useState('');
   const [query, setQuery] = useState(initialQuery);
   const [urlsText, setUrlsText] = useState('');
   const [showUrlsInput, setShowUrlsInput] = useState(false);
@@ -202,7 +205,7 @@ export function LeadsSection({
     }
 
     let urls: string[] | undefined;
-    if (sourceMode !== 'controlled_maps' && urlsText.trim()) {
+    if (allowUrls && (showUrlsInput || sourceMode === 'manual_import') && urlsText.trim()) {
       const parsed = parsePublicUrlsText(urlsText);
       if (!parsed.ok) {
         setCreateError(parsed.error);
@@ -212,20 +215,39 @@ export function LeadsSection({
     }
 
     setCreateError('');
+    if (sourceMode === 'manual_import' && !urls?.length) {
+      setCreateError('请填写要导入的企业网页');
+      return;
+    }
+    setSearchSummary('');
     setCreating(true);
     try {
-      const created = await prospectingClient.createBatch({
-        query: trimmed,
-        sourceMode,
-        ...(urls ? {urls} : {}),
-      });
+      const sources = sourceMode === 'combined' ? DISCOVERY_SOURCES : [sourceMode];
+      const results = await Promise.allSettled(sources.map(source => prospectingClient.createBatch({
+        query:trimmed,sourceMode:source,urls,
+      })));
       if (!mountedRef.current) return;
-      applyUpdatedBatch(created);
+      const batches = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+      if (results.length === 1 && results[0].status === 'rejected') throw results[0].reason;
+      const failed = sources.filter((_,i) => results[i].status === 'rejected').map(sourceModeLabel);
+      if (failed.length) setCreateError(failed.join('、') + '检索失败，请单独选择来源重试');
+      if (!batches.length) return;
+      for (const batch of batches) applyUpdatedBatch(batch);
+      if (sources.length > 1) setSearchSummary(batches.map(batch =>
+        sourceModeLabel(batch.sourceMode) + ' 新增 ' + batch.counts.new_company + ' 家，读取失败 ' + batch.counts.error + ' 条',
+      ).join(' · '));
+      const created = batches.find(b => b.counts.new_company) ?? batches.find(b => b.rawHitCount) ?? batches[0];
+      setMapsDrawer(null);
       setActiveBatchId(created.id);
       setBucketFilter('all');
       if (created.sourceMode === 'controlled_maps') {
         openMapsDrawer({mode: 'add'});
         notify({text: '已创建受控 Maps 核对空批次，请在右侧抽屉逐条登记核对结论', kind: 'info'});
+      } else if (sources.length > 1) {
+        setExpandBuckets(batches.some(b => b.counts.error > 0));
+      } else if (created.counts.error || !created.rawHitCount) {
+        setExpandBuckets(created.counts.error > 0);
+        notify({text:created.counts.error ? `${created.counts.error} 条来源读取失败，请核对后重试` : '没有找到匹配的企业',kind:'info'});
       } else if (created.fallbackReason) {
         notify({text: `检索完成（${created.fallbackReason}）`, kind: 'info'});
       } else {
@@ -346,6 +368,11 @@ export function LeadsSection({
       <div className="prospecting-batch-builder">
         <div className="prospecting-builder-head">
           <div className="prospecting-mode-seg" role="radiogroup" aria-label="找客来源模式">
+            <button type="button" role="radio" aria-checked={sourceMode === 'combined'} disabled={creating}
+              className={`prospecting-mode-btn${sourceMode === 'combined' ? ' is-active' : ''}`}
+              onClick={() => { setSourceMode('combined'); setCreateError(''); setSearchSummary(''); }}>
+              多源找客
+            </button>
             {SOURCE_MODE_OPTIONS.map(opt => {
               const active = sourceMode === opt.id;
               return (
@@ -354,9 +381,11 @@ export function LeadsSection({
                   type="button"
                   role="radio"
                   aria-checked={active}
+                  disabled={creating}
                   className={`prospecting-mode-btn${active ? ' is-active' : ''}`}
                   onClick={() => {
                     setSourceMode(opt.id);
+                    setSearchSummary('');
                     setCreateError('');
                   }}
                 >
@@ -367,7 +396,7 @@ export function LeadsSection({
           </div>
           <HelpTip
             label="来源模式说明"
-            text="仅支持公开网页、专用 API（未配置或超额自动回退公开网页）和受控 Maps 人工核对；不自动抓取 Maps，也不接入社媒渠道。"
+            text="多源找客会分别检索互联网、海关公开资料和 Google Maps 公开摘要。每个来源保留一个批次，重复企业合并到同一客户。"
           />
         </div>
 
@@ -380,6 +409,7 @@ export function LeadsSection({
               value={query}
               onChange={e => {
                 setQuery(e.target.value);
+                setSearchSummary('');
                 if (createError) setCreateError('');
               }}
               placeholder={
@@ -388,7 +418,7 @@ export function LeadsSection({
                   : '输入产品、地区或采购商类型（如：LED floodlight distributor Vietnam）'
               }
             />
-            {sourceMode !== 'controlled_maps' && (
+            {allowUrls && sourceMode !== 'manual_import' && (
               <Btn
                 quiet
                 className="prospecting-sm-btn"
@@ -398,14 +428,14 @@ export function LeadsSection({
               </Btn>
             )}
             <Btn type="submit" primary disabled={creating}>
-              {creating ? '正在处理…' : currentModeMeta.submitLabel}
+              {creating ? '正在检索并核对企业…' : sourceMode === 'combined' ? '一键找客' : currentModeMeta.submitLabel}
             </Btn>
           </div>
 
-          {sourceMode !== 'controlled_maps' && showUrlsInput && (
+          {allowUrls && (showUrlsInput || sourceMode === 'manual_import') && (
             <div className="prospecting-urls-box">
               <label className="form-field">
-                <span>公开网页 URL（选填，每行 1 条，最多 12 条，禁止 Maps 与社媒地址）</span>
+                <span>企业网页（每行 1 条，最多 12 条）</span>
                 <textarea
                   rows={2}
                   value={urlsText}
@@ -422,6 +452,7 @@ export function LeadsSection({
             </p>
           )}
 
+          {searchSummary && <div className="prospecting-form-hint" role="status">{searchSummary}</div>}
           {createError && (
             <p className="prospecting-inline-error" role="alert">{createError}</p>
           )}
@@ -580,7 +611,7 @@ export function LeadsSection({
       ) : batches.length === 0 ? (
         <div className="prospecting-state-box">
           <Empty title="还没有找客批次">
-            <p>在上方选择「公开网页」「专用 API」或「受控 Maps 人工核对」启动首批潜客检索与 7 桶对账。</p>
+            <p>输入产品和目标地区，查找可能的采购商。</p>
           </Empty>
         </div>
       ) : batchError && !activeBatch ? (

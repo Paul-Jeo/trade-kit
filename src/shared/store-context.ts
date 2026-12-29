@@ -1,5 +1,6 @@
 import {createContext, useContext} from 'react';
 import type {Customer, Data, DocType, Quote, QuoteIssue} from '../domain.ts';
+import type {Persistence} from '../persistence.ts';
 import type {Notify} from './ui-interactions.ts';
 
 export type OrderDocumentIssue = {view: DocType; issue: QuoteIssue};
@@ -13,7 +14,8 @@ export type Context = {
   saveState: string;
   flush: () => Promise<boolean>;
   syncExternalCustomer?: () => Promise<boolean>;
-  syncExternalWorkspace?: (expectedRevision?: number) => Promise<'synced' | 'dirty_blocked' | 'noop'>;
+  syncExternalWorkspace: Persistence['syncExternalWorkspace'];
+  syncAppliedOrder: Persistence['syncAppliedOrder'];
   notify: Notify;
 };
 

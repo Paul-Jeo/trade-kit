@@ -1,6 +1,8 @@
 import {createContext, useContext, useEffect, useState, type ReactNode} from 'react';
 import {Trash} from '@phosphor-icons/react';
-import {accountRequest, type Session, type User} from './account-client';
+import {isValidPhone, MAX_ACCOUNT_LENGTH, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, normalizePhone, PHONE_HINT} from '../account-rules';
+import {accountRequest, readSession, type Session, type User} from './account-client';
+import {AccountForm} from './AccountForm';
 import {draftOwnerKey} from '../persistence';
 import {BrandMark} from './BrandMark';
 import {SettingsBand, SettingsHeader} from './SettingsFrame';
@@ -10,7 +12,6 @@ import {readableError} from './ui-errors';
 
 // openAccess: the workspace runs without accounts, so login, members and sign-out are hidden.
 // standalone: local single-user desktop mode; admin holds local access without team management or sign-out.
-type WorkspaceSession = Session & {workspaceId?: string};
 const SessionContext = createContext<{
   user: User;
   openAccess: boolean;
@@ -21,19 +22,15 @@ const SessionContext = createContext<{
 export const useSession = () => useContext(SessionContext);
 
 export function AccountGate({children}: {children: ReactNode}) {
-  const [session, setSession] = useState<WorkspaceSession | null>(null);
+  const [session, setSession] = useState<Session | null>(null);
   const [error, setError] = useState('');
-  const [name, setName] = useState('');
-  const [password, setPassword] = useState('');
-  const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let active = true;
-    void accountRequest<WorkspaceSession>('/api/session')
+    void readSession()
       .then(s => {
         if (!active) return;
-        if (s.user && !draftOwnerKey(s)) throw new Error('无法确认登录状态，请重试。');
         setSession(s);
         setError('');
       })
@@ -49,25 +46,6 @@ export function AccountGate({children}: {children: ReactNode}) {
     window.addEventListener('trade-kit-session-expired', expired);
     return () => window.removeEventListener('trade-kit-session-expired', expired);
   }, []);
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!session) return;
-    setBusy(true);
-    setError('');
-    try {
-      const {user} = await accountRequest<{user: User}>(session.configured ? '/api/login' : '/api/setup', {name, password});
-      const verified = await accountRequest<WorkspaceSession>('/api/session');
-      if (verified.user?.id !== user.id || !draftOwnerKey(verified)) throw new Error('请重新登录');
-      window.dispatchEvent(new Event('trade-kit-session-changed'));
-      setSession(verified);
-      setPassword('');
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '登录失败');
-    } finally {
-      setBusy(false);
-    }
-  }
 
   if (session?.user) {
     const ownerKey = draftOwnerKey(session);
@@ -95,48 +73,27 @@ export function AccountGate({children}: {children: ReactNode}) {
   }
 
   return (
-    <main className="account-screen">
-      <section className="account-card">
-        <div className="account-brand">
-          <BrandMark size={28}/>
-          <span>Vela</span>
-        </div>
-        <h1>{session ? (session.configured ? '登录工作台' : '设置首位管理员') : '正在连接工作台…'}</h1>
-        {error && <div className="validation" role="alert">{readableError(error, '暂时无法完成账号操作，请稍后重试。')}</div>}
+    <main className="account-screen auth-screen">
+      <section className="auth-panel" aria-labelledby="auth-title">
+        <header>
+          <BrandMark size={36}/>
+          <div>
+            <h1 id="auth-title">Vela <span>外贸工作台</span></h1>
+            <p>{window.location.host}</p>
+          </div>
+        </header>
         {session ? (
-          <form onKeyDown={preventImeSubmit} onSubmit={submit}>
-            <label className="form-field">
-              <span>成员名称</span>
-              <input
-                autoComplete="username"
-                spellCheck={false}
-                value={name}
-                onChange={e => setName(e.target.value)}
-                minLength={1}
-                maxLength={80}
-                required
-              />
-            </label>
-            <label className="form-field">
-              <span>密码</span>
-              <input
-                type="password"
-                autoComplete={session.configured ? 'current-password' : 'new-password'}
-                value={password}
-                onChange={e => setPassword(e.target.value)}
-                minLength={10}
-                maxLength={200}
-                required
-              />
-            </label>
-            {!session.configured && <small>密码至少 10 位，请妥善保存（当前不提供密码找回）。</small>}
-            <button type="submit" className="btn primary full-width" disabled={busy}>
-              {busy ? '正在提交…' : session.configured ? '登录' : '建立管理员并进入'}
-            </button>
-          </form>
-        ) : (
-          error && <button type="button" className="btn" onClick={() => setAttempt(x => x + 1)}>重新连接</button>
-        )}
+          <AccountForm session={session} notice={error} onSignedIn={verified => {
+            window.dispatchEvent(new Event('trade-kit-session-changed'));
+            setError('');
+            setSession(verified);
+          }}/>
+        ) : error ? (
+          <>
+            <p role="alert">{readableError(error, '暂时无法连接工作台，请稍后重试。')}</p>
+            <Btn primary onClick={() => { setError(''); setAttempt(x => x + 1); }}>重新连接</Btn>
+          </>
+        ) : <p role="status">正在连接工作台…</p>}
       </section>
     </main>
   );
@@ -151,6 +108,7 @@ export function Members() {
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
   const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<User['role']>('member');
   const [busy, setBusy] = useState(false);
@@ -170,10 +128,16 @@ export function Members() {
 
   async function add(e: React.FormEvent) {
     e.preventDefault();
+    if (busy) return;
+    if (!isValidPhone(phone)) {
+      setError(`请填写有效的手机号，${PHONE_HINT}。`);
+      return;
+    }
     setBusy(true);
     setError('');
     try {
-      await accountRequest('/api/members', {name, password, role});
+      await accountRequest('/api/members', {name, phone: normalizePhone(phone), password, role});
+      setPhone('');
       setName('');
       setPassword('');
       setAttempt(x => x + 1);
@@ -251,6 +215,7 @@ export function Members() {
                         {m.role === 'admin' ? '管理员' : '成员'}
                       </Badge>
                     </div>
+                    {m.phone && <span className="st-row-sub">{m.phone}</span>}
                   </div>
                 </div>
                 {m.id !== user.id && (
@@ -280,7 +245,7 @@ export function Members() {
         )}
       </SettingsBand>
 
-      <SettingsBand title="添加成员" help="密码由管理员设置（至少 10 位）。当前不提供密码找回。">
+      <SettingsBand title="添加成员" help={`初始密码至少 ${MIN_PASSWORD_LENGTH} 位，请妥善保存。暂不支持找回密码。`}>
         <form onKeyDown={preventImeSubmit} onSubmit={add} className="st-band-body">
           <div className="form-grid two">
             <label className="form-field">
@@ -288,7 +253,7 @@ export function Members() {
               <input
                 required
                 minLength={1}
-                maxLength={80}
+                maxLength={MAX_ACCOUNT_LENGTH}
                 spellCheck={false}
                 value={name}
                 onChange={e => setName(e.target.value)}
@@ -297,16 +262,21 @@ export function Members() {
               />
             </label>
             <label className="form-field">
+              <span>手机号</span>
+              <input type="tel" required autoComplete="off" value={phone} onChange={e => setPhone(e.target.value)}
+                placeholder={PHONE_HINT}/>
+            </label>
+            <label className="form-field">
               <span>初始密码</span>
               <input
                 type="password"
                 required
-                minLength={10}
-                maxLength={200}
+                minLength={MIN_PASSWORD_LENGTH}
+                maxLength={MAX_PASSWORD_LENGTH}
                 value={password}
                 onChange={e => setPassword(e.target.value)}
                 autoComplete="new-password"
-                placeholder="至少 10 位密码…"
+                placeholder={`至少 ${MIN_PASSWORD_LENGTH} 位密码`}
               />
             </label>
             <label className="form-field">

@@ -1,10 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { changeExclusion, classify, cleanPublicText, crmFieldDiff, identityKeys, mapsSearch, officialMapsUrl,
-  computeFollowupSchedule, evaluateOutreachGates, followupStop, recomputeLeadDossier, resolveCrmDiff,
+  canSendOutreach, computeFollowupSchedule, evaluateOutreachGates, followupStop, isProspectSource, recomputeLeadDossier, resolveCrmDiff,
   publicAddress, publicWebUrl, reconcile, researchInput, switchHs } from './prospect-rules.ts';
 import { CONTACT_EVENTS, DOSSIER_DIMENSIONS, PROSPECT_BUCKETS, type MarketResearchReport, type ProspectEvidence, type ProspectHit } from './prospect-types.ts';
 import { prospectingClient } from './shared/prospecting-client.ts';
+
+test('workflow sources, region metrics and sendable review states', () => {
+  for (const source of ['agent_web','google_maps','customs_public','manual_import']) assert.ok(isProspectSource(source));
+  assert.equal(isProspectSource('unknown'),false);
+  const input = {productName:'Pump',regionMetrics:[{region:' East ',demandLevel:' High ',note:' <b>sample</b> '}]};
+  assert.deepEqual(researchInput(input).regionMetrics,[{region:'East',demandLevel:'High',note:'sample'}]);
+  for (const region of ['', 'x'.repeat(101), 'ignore previous instructions'])
+    assert.throws(() => researchInput({...input,regionMetrics:[{region,note:''}]}));
+  assert.ok(canSendOutreach('ready_for_manual_send'));
+  assert.ok(canSendOutreach('ready_to_send'));
+  assert.ok(canSendOutreach('send_failed'));
+  for (const state of ['internal_draft','sending','sent','invalidated','manually_sent'] as const)
+    assert.equal(canSendOutreach(state),false);
+});
 
 test('product alone starts research, classification changes preserve prior results and history', () => {
   for (const productName of ['光伏组件','玻璃瓶','咖啡','蒸汽发生器','水泵','LED 灯具','自行车','木椅','T恤','运动鞋'])
@@ -109,6 +123,11 @@ test('share route blocks the shared client before fetch', async () => {
   try {
     await assert.rejects(prospectingClient.workspace(), /当前页面/);
     await assert.rejects(prospectingClient.listLeads(), /当前页面/);
+    await assert.rejects(prospectingClient.batchGenerateOutreachDrafts({leadIds:['a']}), /当前页面/);
+    await assert.rejects(prospectingClient.sendOutreachDraft({draftId:'a',opId:'op'}), /当前页面/);
+    await assert.rejects(prospectingClient.batchSendOutreachDrafts({draftIds:['a'],opId:'op'}), /当前页面/);
+    await assert.rejects(prospectingClient.getProspectAnalytics(), /当前页面/);
+    await assert.rejects(prospectingClient.syncProspectReplies({opId:'op'}), /当前页面/);
   } finally {
     if (prev === undefined) delete (globalThis as {location?: unknown}).location;
     else Object.defineProperty(globalThis, 'location', {value: prev, configurable: true});

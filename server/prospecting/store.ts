@@ -1,12 +1,42 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { changeExclusion, classify, identityKeys, mapsSearch, reconcile, switchHs } from '../../src/prospect-rules.ts';
+import { changeExclusion, classify, computeFollowupSchedule, type followupStop, identityKeys, mapsSearch, reconcile, switchHs } from '../../src/prospect-rules.ts';
 import type { MapsReview, MarketResearchReport, ProspectBatch, ProspectBatchSummary, ProspectCandidate,
-  ProspectHit, ProspectWorkspace, RestoreAction } from '../../src/prospect-types.ts';
+  ProspectContactLog, ProspectHit, ProspectWorkspace, RestoreAction } from '../../src/prospect-types.ts';
 import { ApiError } from '../api-error.ts';
 import { store, workspaceId } from '../store.ts';
 
 export const scope = 'workspace_id=$1 AND member_id=$2';
+
+export const logColumns = `id,lead_id AS "leadId",draft_id AS "draftId",event_kind AS "eventKind",op_id AS "opId",
+  provider_message_id AS "providerMessageId",provider_thread_id AS "providerThreadId",mail_channel AS "mailChannel",
+  contact_email AS "contactEmail",note,occurred_at AS "occurredAt",created_at AS "createdAt"`;
+
+export async function priorContact(c: PoolClient, member: string, opId: string, digest: string) {
+  const {rows:[prior]} = await c.query<ProspectContactLog & {digest:string}>(`SELECT ${logColumns},request_hash AS digest
+    FROM prospect_contact_logs WHERE ${scope} AND op_id=$3`,[workspaceId,member,opId]);
+  if (!prior) return null;
+  const {digest:previous,...receipt} = prior;
+  if (previous !== digest) throw new ApiError(409,'操作编号已用于其他请求');
+  return receipt;
+}
+
+export async function writeContact(c: PoolClient, member: string, digest: string,
+  input: Omit<ProspectContactLog,'id' | 'createdAt'>, stop: ReturnType<typeof followupStop> = null) {
+  const {leadId,draftId,eventKind,occurredAt} = input;
+  const {rows:[log]} = await c.query<ProspectContactLog>(`INSERT INTO prospect_contact_logs(workspace_id,member_id,op_id,
+    request_hash,id,lead_id,draft_id,event_kind,contact_email,note,occurred_at,provider_message_id,provider_thread_id,mail_channel)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING ${logColumns}`,
+    [workspaceId,member,input.opId,digest,randomUUID(),leadId,draftId,eventKind,input.contactEmail,input.note ?? '',
+      occurredAt,input.providerMessageId,input.providerThreadId,input.mailChannel ?? '']);
+  if (eventKind === 'manual_first_touch' || eventKind === 'auto_sent') {
+    for (const step of computeFollowupSchedule(occurredAt)) await c.query(`INSERT INTO prospect_followups(
+      workspace_id,member_id,id,lead_id,draft_id,contact_log_id,step_kind,due_at,status,cancel_reason,resolved_at)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,CASE WHEN $9<>'scheduled' THEN now() END)`,
+      [workspaceId,member,randomUUID(),leadId,draftId,log.id,step.stepKind,step.dueAt,stop?.status ?? 'scheduled',stop?.cancelReason]);
+  }
+  return log;
+}
 
 export async function lockMember(c: PoolClient, member: string, crossMemberWrite = false) {
   // DNC and hard bounces affect other members. Lock the workspace before any member or lead.
@@ -17,7 +47,7 @@ export async function lockMember(c: PoolClient, member: string, crossMemberWrite
 
 const reportColumns = `id,product_name AS "productName",region,customer_profile AS "customerProfile",keywords,
   hs_candidates_json AS "hsCandidates",selected_hs_code AS "selectedHsCode",hs_version AS "hsVersion",
-  hs_history AS "hsHistory",stale,stale_reason AS "staleReason",sources_json AS sources,summary,status,
+  hs_history AS "hsHistory",stale,stale_reason AS "staleReason",sources_json AS sources,summary,status,region_metrics_json AS "regionMetrics",
   created_at AS "createdAt",updated_at AS "updatedAt"`;
 const batchColumns = `id,query,source_mode AS "sourceMode",effective_source AS "effectiveSource",
   fallback_reason AS "fallbackReason",raw_hit_count AS "rawHitCount",counts,maps_url AS "mapsUrl",created_at AS "createdAt"`;
@@ -31,12 +61,22 @@ export async function listWorkspace(member: string): Promise<ProspectWorkspace> 
   return {permissions: {canResearch: true, canProspect: true}, reports: reports.rows, batches: batches.rows};
 }
 
+// Match only the seller's named product. No price, customer data or whole catalogue enters the model.
+export async function productHeadings(productName: string) {
+  const {rows} = await store.pool.query<{code:string}>(`SELECT DISTINCT regexp_replace(p."hsCode",'[. ]','','g') AS code
+    FROM workspace_state w, jsonb_to_recordset(w.data->'productLibrary') p(name text, "hsCode" text, disabled boolean)
+    WHERE w.workspace_id=$1 AND p.disabled IS NOT TRUE AND lower(trim(p.name))=lower($2)
+      AND regexp_replace(p."hsCode",'[. ]','','g') ~ '^[0-9]{4,10}$' ORDER BY code LIMIT 8`,[workspaceId,productName]);
+  return rows.map(({code}) => ({code,label:productName+'（产品库已登记）'}));
+}
+
 export async function saveResearch(member: string, r: MarketResearchReport) {
   await store.pool.query(`INSERT INTO prospect_research_reports(workspace_id,member_id,id,product_name,region,customer_profile,
-    keywords,hs_candidates_json,selected_hs_code,hs_version,hs_history,sources_json,summary,status,created_at,updated_at)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15)`,
+    keywords,hs_candidates_json,selected_hs_code,hs_version,hs_history,sources_json,summary,status,created_at,updated_at,region_metrics_json)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15,$16)`,
     [workspaceId,member,r.id,r.productName,r.region,r.customerProfile,JSON.stringify(r.keywords),JSON.stringify(r.hsCandidates),
-      r.selectedHsCode,r.hsVersion,JSON.stringify(r.hsHistory),JSON.stringify(r.sources),r.summary,r.status,r.createdAt]);
+      r.selectedHsCode,r.hsVersion,JSON.stringify(r.hsHistory),JSON.stringify(r.sources),r.summary,r.status,r.createdAt,
+      JSON.stringify(r.regionMetrics ?? [])]);
   return r;
 }
 
@@ -132,8 +172,9 @@ async function matchCandidate(c: PoolClient, member: string, item: ProspectCandi
 
 async function attachLead(c: PoolClient, member: string, batch: ProspectBatch, hit: ProspectHit, keys: string[]) {
   if (hit.leadId) {
-    await c.query(`UPDATE prospect_leads SET identity_keys=$4,crm_customer_id=$5 WHERE ${scope} AND id=$3`,
-      [workspaceId,member,hit.leadId,keys,hit.crmCustomerId]);
+    await c.query(`UPDATE prospect_leads SET identity_keys=$4,crm_customer_id=$5,
+      email=coalesce(nullif(email,''),$6),country=coalesce(nullif(country,''),$7),domain=coalesce(nullif(domain,''),$8)
+      WHERE ${scope} AND id=$3`,[workspaceId,member,hit.leadId,keys,hit.crmCustomerId,hit.email,hit.country,hit.domain]);
   } else {
     hit.leadId = randomUUID();
     await c.query(`INSERT INTO prospect_leads(workspace_id,member_id,id,source_batch_id,company_name,domain,email,country,
@@ -156,10 +197,13 @@ async function persistHit(c: PoolClient, member: string, batch: ProspectBatch, h
 }
 
 async function evidence(c: PoolClient, member: string, batch: ProspectBatch, hit: ProspectHit) {
+  const source = batch.effectiveSource;
+  const kind = source === 'controlled_maps' || source === 'google_maps' ? 'maps' :
+    source === 'customs_public' ? 'trade_record' : source === 'optional_api' ? 'optional_api' : 'public_web';
   await c.query(`INSERT INTO prospect_evidences(workspace_id,member_id,id,lead_id,hit_id,url,excerpt,line_ref,source_type,source_kind)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
     [workspaceId,member,randomUUID(),hit.leadId,hit.id,hit.url,hit.excerpt,hit.lineRef,batch.effectiveSource,
-      batch.effectiveSource === 'controlled_maps' ? 'maps' : batch.effectiveSource]);
+      kind]);
 }
 
 type Mutation = {kind: 'add'; items: ProspectCandidate[]; review?: MapsReview}

@@ -36,8 +36,11 @@ export function summary(row: LeadRow, index: Directory): LeadSummary {
 export function listLeads(member: string) {
   return store.transaction(async c => {
     await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    const {rows} = await c.query<LeadRow>(`SELECT ${leadColumns} FROM prospect_leads
-      WHERE ${scope} AND status='active' ORDER BY created_at DESC,id`,[workspaceId,member]);
+    const {rows} = await c.query<LeadRow>(`SELECT ${leadColumns},
+      ARRAY(SELECT DISTINCT e.source_type FROM prospect_evidences e WHERE ${scope}
+        AND e.lead_id=l.id AND e.hit_id IS NOT NULL AND e.status='active' ORDER BY e.source_type) AS "sourceTypes",
+      (SELECT d.status FROM prospect_outreach_drafts d WHERE ${scope} AND d.lead_id=l.id) AS "outreachStatus"
+      FROM prospect_leads l WHERE ${scope} AND status='active' ORDER BY created_at DESC,id`,[workspaceId,member]);
     const index = await directory(c);
     return rows.map(row => summary(row,index));
   });

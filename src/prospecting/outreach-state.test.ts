@@ -35,6 +35,15 @@ import {
   shouldProjectRemoteDraftUpdate,
   summarizeOutreachGates,
 } from './outreach-state.ts';
+import {
+  buildBatchSendPayload,
+  canOneClickSendDraft,
+  canRecoverPendingSend,
+  isDraftBatchSendable,
+  isOutreachDraftReadOnly,
+  mailChannelLabel,
+  summarizeBatchSendResult,
+} from './outreach-send-state.ts';
 
 function makeLead(overrides: Partial<LeadSummary> = {}): LeadSummary {
   return {
@@ -84,6 +93,7 @@ function makeDraft(overrides: Partial<ProspectOutreachDraft> = {}): ProspectOutr
     });
   return {
     id: 'draft-1',
+    senderEmail: '', mailChannel: '', providerMessageId: null, providerThreadId: null, sentAt: null, sendError: null,
     leadId: lead.id,
     modelSubject: 'Purchasing enquiries for Saigon Solar & Lighting Co.',
     modelBody: 'Hello Mr. Minh,\n\nStandard lead time is 15 days.',
@@ -770,4 +780,148 @@ test('U07 5A: monotonic merge blocks low-version or non-DNC regressions and paus
     }),
     true,
   );
+});
+
+test('PAUL-9 Tab 4: bound mailbox one-click send, pending receipt lock, company isolation, and truthful batch summary', () => {
+  const mailbox = {
+    senderEmail: 'sales@example.test',
+    mailChannel: 'gmail_mcp' as const,
+    companyId: 'company-qa',
+  };
+  assert.equal(mailChannelLabel('gmail'), 'Gmail');
+  assert.equal(mailChannelLabel('gmail_mcp'), 'Gmail MCP');
+
+  const draft = makeDraft({id: 'd-1', leadId: 'lead-1', status: 'internal_draft', version: 2});
+  const form = draftToEditorForm(draft, 'company-qa');
+
+  // Allowed when mailbox company matches and all 8 gates pass
+  assert.equal(
+    canOneClickSendDraft({
+      draft,
+      mailbox,
+      currentCompanyId: 'company-qa',
+      form,
+      gates: draft.gates,
+      busy: false,
+      refreshing: false,
+      hasConflict: false,
+      ready: true,
+      selectedLeadId: 'lead-1',
+    }),
+    true,
+  );
+
+  // Blocked when mailbox company mismatches current company
+  assert.equal(
+    canOneClickSendDraft({
+      draft,
+      mailbox,
+      currentCompanyId: 'company-other',
+      form,
+      gates: draft.gates,
+      busy: false,
+      refreshing: false,
+      hasConflict: false,
+      ready: true,
+      selectedLeadId: 'lead-1',
+    }),
+    false,
+  );
+
+  // Pending unknown receipt locks edits & fresh resend, enabling lookup-only recovery
+  const pendingDraft = makeDraft({
+    id: 'd-1',
+    leadId: 'lead-1',
+    status: 'send_failed',
+    pendingSendOpId: 'op-timeout-1',
+    sendError: '发送结果未确认',
+    version: 3,
+  });
+  assert.equal(isOutreachDraftReadOnly(pendingDraft, true), true);
+  assert.equal(canSaveOutreachDraft({draft: pendingDraft, busy: false, ready: true}), false);
+  assert.equal(
+    canOneClickSendDraft({
+      draft: pendingDraft,
+      mailbox,
+      currentCompanyId: 'company-qa',
+      form,
+      gates: pendingDraft.gates,
+      busy: false,
+      refreshing: false,
+      hasConflict: false,
+      ready: true,
+      selectedLeadId: 'lead-1',
+    }),
+    false,
+  );
+  assert.equal(
+    canRecoverPendingSend({
+      draft: pendingDraft,
+      mailbox,
+      currentCompanyId: 'company-qa',
+      busy: false,
+      ready: true,
+      selectedLeadId: 'lead-1',
+    }),
+    true,
+  );
+
+  // Sent status is terminal and wins monotonic merge
+  const sentDraft = makeDraft({
+    id: 'd-1',
+    leadId: 'lead-1',
+    status: 'sent',
+    senderEmail: mailbox.senderEmail,
+    mailChannel: 'gmail_mcp',
+    providerMessageId: 'msg-1',
+    providerThreadId: 'thr-1',
+    sentAt: '2026-12-29T04:00:00Z',
+    pendingSendOpId: null,
+    version: 4,
+  });
+  assert.equal(outreachStatusMeta('sent', sentDraft.gates).label, '已发送');
+  assert.equal(isOutreachDraftReadOnly(sentDraft, true), true);
+  assert.equal(mergeMonotonicOutreachDraft(sentDraft, pendingDraft)?.status, 'sent');
+
+  // Batch payload filters out non-sendable drafts and attaches exact versions
+  const dncLead = makeLead({id: 'lead-2', companyName: 'Blocked Co.', dnc: true});
+  const blockedDraft = makeDraft({
+    id: 'd-2',
+    leadId: dncLead.id,
+    lead: dncLead,
+    status: 'invalidated',
+    version: 1,
+  });
+  assert.equal(isDraftBatchSendable(draft, mailbox, 'company-qa'), true);
+  assert.equal(isDraftBatchSendable(blockedDraft, mailbox, 'company-qa'), false);
+  const payload = buildBatchSendPayload({
+    selectedDraftIds: [draft.id, blockedDraft.id, draft.id],
+    drafts: [draft, blockedDraft],
+    mailbox,
+    currentCompanyId: 'company-qa',
+    opId: 'batch-1',
+  });
+  assert.deepEqual(payload, {
+    opId: 'batch-1',
+    draftIds: [draft.id],
+    versions: {[draft.id]: draft.version},
+    finalizeAndSend: true,
+    currentCompanyId: 'company-qa',
+    senderEmail: mailbox.senderEmail,
+    mailChannel: mailbox.mailChannel,
+  });
+
+  const batchSummary = summarizeBatchSendResult(
+    {
+      items: [
+        {draftId: draft.id, ok: true, draft: sentDraft},
+        {draftId: blockedDraft.id, ok: false, error: '已永久禁联'},
+      ],
+    },
+    [draft, blockedDraft],
+  );
+  assert.equal(batchSummary.succeeded, 1);
+  assert.equal(batchSummary.failed, 1);
+  assert.equal(batchSummary.failedItems[0].companyName, 'Blocked Co.');
+  assert.equal(batchSummary.failedItems[0].error, '已永久禁联');
 });
