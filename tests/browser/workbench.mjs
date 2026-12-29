@@ -2920,7 +2920,7 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   const navOrder = await page.evaluate(() =>
     Array.from(document.querySelectorAll('#app-sidebar .sb-nav .sb-row .sb-row-label')).map(el => el.textContent?.trim()),
   );
-  assert.deepEqual(navOrder, ['概览', '聊天', '主动获客', '客户', '订单', 'Bots', '资料', '设置']);
+  assert.deepEqual(navOrder, ['概览', '聊天', '主动获客', '客户', '行程与纪要', '订单', 'Bots', '资料', '设置']);
   await page.locator('[data-shell-right-toggle="header"]').waitFor({state: 'visible'});
   assert.equal(await countVisibleRightToggles(page), 1);
 
