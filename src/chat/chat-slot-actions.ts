@@ -1,0 +1,146 @@
+import type {DesktopSyncStatus, TradeKitDesktopBridge} from '../chat-desktop-bridge.ts';
+import type {ChatPlatform} from '../chat-types.ts';
+import {readableError} from '../shared/ui-errors.ts';
+
+export type DesktopSlotBusyAction = 'refresh' | 'slot' | 'add' | 'remove' | 'reset' | null;
+
+export interface SlotActionEnv {
+  bridge: TradeKitDesktopBridge | null;
+  busyAction: DesktopSlotBusyAction;
+  liveActionsDisabled: boolean;
+  targetPlatform: ChatPlatform;
+  reqSeq: number;
+  isCurrent: (platform: ChatPlatform, reqSeq: number) => boolean;
+  setBusy: (action: DesktopSlotBusyAction) => void;
+  syncStatus: (status: DesktopSyncStatus) => boolean;
+  onSlotResetOrAdded: () => void;
+  onRefresh: () => void;
+  onNotify: (msg: {text: string; kind: 'success' | 'error'}) => void;
+}
+
+export async function runRefreshDesktopSync(env: SlotActionEnv): Promise<void> {
+  if (!env.bridge || env.busyAction || env.liveActionsDisabled) return;
+  env.setBusy('refresh');
+  try {
+    const nextStatus = await env.bridge.refreshSync();
+    if (env.isCurrent(env.targetPlatform, env.reqSeq)) {
+      if (!nextStatus || !env.syncStatus(nextStatus)) return;
+      env.onSlotResetOrAdded();
+      env.onRefresh();
+    }
+  } catch (error) {
+    env.onNotify({
+      text: readableError(error instanceof Error ? error.message : '', '立即同步失败，请稍后重试。'),
+      kind: 'error',
+    });
+  } finally {
+    env.setBusy(null);
+  }
+}
+
+export async function runSwitchDesktopSlot(
+  env: SlotActionEnv,
+  nextSlot: string,
+  currentSlot: string | undefined,
+  warm: boolean,
+  onCloseNarrowRail: () => void,
+): Promise<void> {
+  if (!env.bridge || env.busyAction || env.liveActionsDisabled || !nextSlot || nextSlot === currentSlot) return;
+  if (warm) onCloseNarrowRail();
+  else env.setBusy('slot');
+  try {
+    const nextStatus = await env.bridge.switchSlot(nextSlot);
+    if (env.isCurrent(env.targetPlatform, env.reqSeq)) {
+      if (!nextStatus || !env.syncStatus(nextStatus)) return;
+      onCloseNarrowRail();
+      env.onRefresh();
+    }
+  } catch (error) {
+    env.onNotify({
+      text: readableError(error instanceof Error ? error.message : '', '切换账号失败，请重试。'),
+      kind: 'error',
+    });
+  } finally {
+    if (!warm) env.setBusy(null);
+  }
+}
+
+export async function runAddDesktopSlot(env: SlotActionEnv): Promise<void> {
+  if (!env.bridge || env.busyAction || env.liveActionsDisabled) return;
+  env.setBusy('add');
+  try {
+    const nextStatus = await env.bridge.addSlot();
+    if (env.isCurrent(env.targetPlatform, env.reqSeq)) {
+      if (!nextStatus || !env.syncStatus(nextStatus)) return;
+      env.onSlotResetOrAdded();
+    }
+    env.onNotify({
+      text: env.targetPlatform === 'meta' ? '已新增账号，请在页面内登录 Meta Business' : '已新增账号，请扫码登录',
+      kind: 'success',
+    });
+  } catch (error) {
+    env.onNotify({
+      text: readableError(error instanceof Error ? error.message : '', '新增账号失败，请重试。'),
+      kind: 'error',
+    });
+  } finally {
+    env.setBusy(null);
+  }
+}
+
+export async function runRemoveDesktopSlot(env: SlotActionEnv, slot: string): Promise<void> {
+  if (!env.bridge || env.busyAction || env.liveActionsDisabled || !slot || slot === 'primary') return;
+  if (typeof env.bridge.removeSlot !== 'function') {
+    env.onNotify({text: '当前桌面端暂不支持删除账号分区，请升级客户端。', kind: 'error'});
+    return;
+  }
+  env.setBusy('remove');
+  try {
+    const nextStatus = await env.bridge.removeSlot({slot, platform: env.targetPlatform});
+    if (env.isCurrent(env.targetPlatform, env.reqSeq)) {
+      if (nextStatus && env.syncStatus(nextStatus)) {
+        env.onSlotResetOrAdded();
+        env.onRefresh();
+      }
+      env.onNotify({text: '已删除该账号分区并清空本机登录态。', kind: 'success'});
+    }
+  } catch (error) {
+    env.onNotify({
+      text: readableError(error instanceof Error ? error.message : '', '删除账号分区失败，请重试。'),
+      kind: 'error',
+    });
+  } finally {
+    env.setBusy(null);
+  }
+}
+
+export async function runResetDesktopSlot(env: SlotActionEnv, slot: string): Promise<void> {
+  if (!env.bridge || env.busyAction || !slot) return;
+  if (typeof env.bridge.resetSlot !== 'function') {
+    env.onNotify({text: '当前桌面端暂不支持重置账号登录态，请升级客户端。', kind: 'error'});
+    return;
+  }
+  env.setBusy('reset');
+  try {
+    const nextStatus = await env.bridge.resetSlot({slot, platform: env.targetPlatform});
+    if (env.isCurrent(env.targetPlatform, env.reqSeq)) {
+      if (nextStatus && env.syncStatus(nextStatus)) {
+        env.onSlotResetOrAdded();
+        env.onRefresh();
+      }
+      env.onNotify({
+        text: env.targetPlatform === 'meta'
+          ? '已清空本机登录态，请在页面内重新登录 Meta Business。'
+          : '已清空本机登录态，请重新扫码登录。',
+        kind: 'success',
+      });
+    }
+  } catch (error) {
+    env.onNotify({
+      text: readableError(error instanceof Error ? error.message : '', '退出并重置账号失败，请重试。'),
+      kind: 'error',
+    });
+  } finally {
+    env.setBusy(null);
+  }
+}

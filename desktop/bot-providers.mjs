@@ -12,6 +12,7 @@ import {
 } from '../src/bot-models.ts';
 import { ProviderStore, safeRemoveAccountDir, botEnvironment, botRunParent, interactiveEnvironment, readCodexAuthIdentity, resolveSystemCodexHome } from './bot-accounts.mjs';
 import { findProviderCli, cliPath } from './bot-cli.mjs';
+import { installProviderCli } from './bot-cli-installer.mjs';
 import { botDirectory, botPath } from './boundaries.mjs';
 import { AcpClient, interruptedTurn, isMissingSession } from './bot-acp.mjs';
 import { executeContained } from './bot-process-tree.mjs';
@@ -190,6 +191,7 @@ export class BotProviders {
     this.identities = new Map();
     this.probeCheckedAt = new Map();
     this.errors = new Map();
+    this.installing = new Map();
     this.history = new Map();
     this.acp = new Map();
     this.life = new AbortController();
@@ -553,6 +555,52 @@ export class BotProviders {
       await login.done;
     }
     if (!this.life.signal.aborted) return this.publish();
+  }
+
+  async installCli(input, options = {}) {
+    const provider = typeof input?.provider === 'string' ? input.provider.trim() : '';
+    if (!isBotProviderId(provider)) {
+      return { ok: false, code: 'unsupported_provider', provider, message: '该 AI 提供商不支持一键安装 CLI。' };
+    }
+    if (this.installing.has(provider)) {
+      return this.installing.get(provider);
+    }
+    const task = (async () => {
+      const result = await installProviderCli({
+        provider,
+        home: this.home,
+        signal: this.life.signal,
+        onProgress: event => {
+          if (!this.life.signal.aborted) this.runner.send('providerCliInstallProgress', event);
+        },
+        ...options,
+      });
+      if (result.ok && !this.life.signal.aborted) {
+        this.clis.delete(provider);
+        this.errors.delete(provider);
+        await this.refresh({ provider }, false);
+        const summary = this.summary(provider);
+        this.runner.send('providerCliInstallProgress', {
+          provider,
+          phase: 'done',
+          message: summary.cliInstalled
+            ? `${summary.name} CLI 已就绪${summary.cliVersion ? ` (${summary.cliVersion})` : ''}`
+            : `${summary.name} 已安装到 ~/.vela/tools，如未自动识别请点击刷新`,
+          line: '',
+          updatedAt: nowIso(),
+        });
+        return {
+          ...result,
+          cliInstalled: summary.cliInstalled,
+          cliVersion: summary.cliVersion,
+        };
+      }
+      return result;
+    })().finally(() => {
+      this.installing.delete(provider);
+    });
+    this.installing.set(provider, task);
+    return task;
   }
 
   async startLogin(input) {

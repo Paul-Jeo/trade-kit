@@ -1,5 +1,4 @@
 import {
-  BOT_BUILTIN_MCPS,
   idleBotDesktopStatus,
   idleBotSchedulerStatus,
   idleCodexAccountsState,
@@ -7,17 +6,14 @@ import {
   idleProviderAccountsState,
   normalizeBotEffort,
   type BotAutoSendRuntimeStatus,
-  type BotBuiltinMcpDescriptor,
   type BotChatAttachmentInput,
   type BotChatSuggestInput,
   type BotChatSuggestResult,
   type BotChatTurnEvent,
   type BotChatTurnInput,
   type BotChatTurnResult,
-  type BotCliState,
   type BotCodexAccountMode,
   type BotCodexAccountsState,
-  type BotContainmentMode,
   type BotDesktopBridge,
   type BotDesktopSchedulerStatus,
   type BotDesktopStatus,
@@ -28,7 +24,6 @@ import {
   type BotProviderAccountsState,
   type BotProviderId,
   type BotReasoningEffort,
-  type BotRunPhase,
   type BotSaveProviderApiAccountInput,
   type BotSendReplyDraftInput,
   type BotSendReplyDraftResult,
@@ -39,6 +34,23 @@ import {
   type McpServerInput,
   type McpServersState,
 } from '../bot-desktop-bridge.ts';
+import type {BotCliInstallProgressEvent, BotCliInstallResult} from '../bot-models.ts';
+import {
+  BOT_EFFORT_OPTIONS,
+  LEGACY_SHELL_UNAVAILABLE_MESSAGE,
+  WEB_UNAVAILABLE_MESSAGE,
+  describeBotCliState,
+  describeBotContainment,
+  describeBotRunPhase,
+  describeBotSchedulerState,
+  formatBotDuration,
+  formatMcpPayloadLimit,
+  isBotRunActive,
+  resolveBuiltinMcp,
+  type BotCliStateMeta,
+  type BotEffortOption,
+  type BotStatusTone,
+} from './bot-desktop-copy.ts';
 import {readableError} from './ui-errors.ts';
 import {
   createLocalHttpBotBridge,
@@ -46,145 +58,33 @@ import {
   probeLocalBotBridge,
 } from './local-bot-bridge-adapter.ts';
 
+export {
+  BOT_EFFORT_OPTIONS,
+  LEGACY_SHELL_UNAVAILABLE_MESSAGE,
+  WEB_UNAVAILABLE_MESSAGE,
+  describeBotCliState,
+  describeBotContainment,
+  describeBotRunPhase,
+  describeBotSchedulerState,
+  formatBotDuration,
+  formatMcpPayloadLimit,
+  isBotRunActive,
+  resolveBuiltinMcp,
+  type BotCliStateMeta,
+  type BotEffortOption,
+  type BotStatusTone,
+};
+
 export const BOT_SESSION_RESET_EVENTS = [
   'trade-kit-session-expired',
   'trade-kit-session-changed',
 ] as const;
-
-export const WEB_UNAVAILABLE_MESSAGE = '当前在浏览器打开，本机智能体仅在电脑桌面端可用。';
-export const LEGACY_SHELL_UNAVAILABLE_MESSAGE = '当前电脑桌面端暂不支持此能力，请更新桌面端后重试。';
 
 export interface BotWindowLike {
   tradeKitDesktop?: {bot?: unknown};
   location?: {hostname?: string};
   addEventListener?: (type: string, listener: () => void) => void;
   removeEventListener?: (type: string, listener: () => void) => void;
-}
-
-export interface BotEffortOption {
-  value: BotReasoningEffort;
-  label: string;
-  hint: string;
-}
-
-export const BOT_EFFORT_OPTIONS: readonly BotEffortOption[] = [
-  {value: 'low', label: '快速低档', hint: '响应更快，适合日常简短对话整理'},
-  {value: 'medium', label: '均衡中档', hint: '默认推荐，速度与细致度均衡'},
-  {value: 'high', label: '深度高档', hint: '分析更细致，适合较长对话与复杂跟进'},
-];
-
-export type BotStatusTone = 'ok' | 'warn' | 'danger' | 'muted';
-
-export interface BotCliStateMeta {
-  label: string;
-  tone: BotStatusTone;
-  detail: string;
-}
-
-export function describeBotCliState(state: BotCliState, available: boolean): BotCliStateMeta {
-  if (!available) {
-    return {
-      label: '仅电脑桌面端可用',
-      tone: 'muted',
-      detail: WEB_UNAVAILABLE_MESSAGE,
-    };
-  }
-  switch (state) {
-    case 'ready':
-      return {
-        label: '已就绪',
-        tone: 'ok',
-        detail: '本机 Codex 运行环境正常，可执行合成样本自检。',
-      };
-    case 'unverified':
-      return {
-        label: '待检查',
-        tone: 'muted',
-        detail: '尚未完成本机环境检查，可点击右侧按钮立即核对。',
-      };
-    case 'missing_cli':
-      return {
-        label: '未检测到 Codex',
-        tone: 'warn',
-        detail: '当前电脑尚未检测到官方 Codex 工具，请安装后再重新检查。',
-      };
-    case 'unauthenticated':
-      return {
-        label: '尚未登录',
-        tone: 'warn',
-        detail: '请在独立隔离目录完成官方 Codex 登录后重新检查。',
-      };
-    case 'blocked_shared_host':
-      return {
-        label: '共享电脑已停用',
-        tone: 'danger',
-        detail: '当前系统为多人共享环境，为防止成员间串号，本机智能体已自动停用。',
-      };
-    case 'containment_unavailable':
-      return {
-        label: '进程隔离不可用',
-        tone: 'danger',
-        detail: '当前电脑未能开启安全进程保护，暂不允许运行本机智能体。',
-      };
-    case 'error':
-      return {
-        label: '检查未通过',
-        tone: 'danger',
-        detail: '本机运行环境检查未通过，请查看下方提示后重试。',
-      };
-  }
-}
-
-export function describeBotContainment(mode: BotContainmentMode): string {
-  if (mode === 'windows_job_object') return 'Windows 进程隔离保护';
-  if (mode === 'posix_process_group') return '系统进程组保护';
-  return '暂未启用';
-}
-
-export function describeBotRunPhase(phase: BotRunPhase): string {
-  switch (phase) {
-    case 'idle':
-      return '空闲';
-    case 'checking':
-      return '正在检查本机运行环境…';
-    case 'starting':
-      return '正在启动隔离运行环境…';
-    case 'running':
-      return '正在运行合成样本自检…';
-    case 'validating':
-      return '正在核对自检结果…';
-    case 'completed':
-      return '自检已完成';
-    case 'cancelled':
-      return '已取消自检';
-    case 'failed':
-      return '自检未完成';
-  }
-}
-
-export function isBotRunActive(phase: BotRunPhase): boolean {
-  return phase === 'checking' || phase === 'starting' || phase === 'running' || phase === 'validating';
-}
-
-export function describeBotSchedulerState(
-  state: BotDesktopSchedulerStatus['state'],
-  paused: boolean,
-): {label: string; tone: BotStatusTone} {
-  if (paused) return {label: '队列已暂停', tone: 'warn'};
-  switch (state) {
-    case 'idle':
-      return {label: '空闲待命', tone: 'ok'};
-    case 'claiming':
-      return {label: '正在检查任务', tone: 'muted'};
-    case 'preparing':
-      return {label: '正在准备对话摘要', tone: 'muted'};
-    case 'running':
-      return {label: '正在整理对话', tone: 'warn'};
-    case 'committing':
-      return {label: '正在提交核对结果', tone: 'muted'};
-    case 'error':
-      return {label: '本机队列异常', tone: 'danger'};
-  }
 }
 
 function hasWave2SchedulerBridge(bridge: BotDesktopBridge | null): boolean {
@@ -264,23 +164,6 @@ export interface BotNotificationClickPayload {
   sourceKind?: string | null;
 }
 
-export function formatBotDuration(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return '0 ms';
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  return `${(ms / 1000).toFixed(2)} 秒`;
-}
-
-export function resolveBuiltinMcp(rawId: string | null | undefined): BotBuiltinMcpDescriptor | null {
-  if (!rawId) return null;
-  const trimmed = rawId.trim();
-  return BOT_BUILTIN_MCPS.find(item => item.id === trimmed) ?? null;
-}
-
-export function formatMcpPayloadLimit(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '受限只读';
-  return `≤ ${Math.floor(bytes).toLocaleString('en-US')} UTF-8 字节`;
-}
-
 function isBotDesktopBridge(raw: unknown): raw is BotDesktopBridge {
   if (!raw || typeof raw !== 'object') return false;
   const candidate = raw as Record<string, unknown>;
@@ -346,6 +229,7 @@ export interface BotDesktopClientState {
   providerAccounts: BotProviderAccountsState;
   mcpServers: McpServersState;
   skills: BotSkillsState;
+  cliInstallByProvider: Partial<Record<BotProviderId, BotCliInstallProgressEvent & {guideUrl?: string}>>;
   progress: BotProgressEvent | null;
   lastSmokeResult: BotSmokeTestResult | null;
   error: string;
@@ -420,6 +304,7 @@ export interface BotDesktopClient {
   togglePauseProviderAccount(input: {provider: BotProviderId; accountId: string; paused: boolean}): Promise<BotProviderAccountsState>;
   startProviderCliLogin(input: {provider: BotProviderId; accountId?: string; createNew?: boolean; label?: string}): Promise<BotProviderAccountsState>;
   cancelProviderCliLogin(input?: {provider?: BotProviderId}): Promise<BotProviderAccountsState>;
+  installProviderCli(provider: BotProviderId): Promise<BotCliInstallResult>;
   saveProviderApiAccount(input: BotSaveProviderApiAccountInput): Promise<BotProviderAccountsState>;
   removeProviderAccount(input: {provider: BotProviderId; accountId: string}): Promise<BotProviderAccountsState>;
   renameProviderAccount(input: {provider: BotProviderId; accountId: string; label: string}): Promise<BotProviderAccountsState>;
@@ -588,6 +473,7 @@ export function createBotDesktopClient(options?: {
   let unsubScheduler: (() => void) | null = null;
   let unsubCodexAccounts: (() => void) | null = null;
   let unsubProviderAccounts: (() => void) | null = null;
+  let unsubCliInstall: (() => void) | null = null;
   let unsubBotChat: (() => void) | null = null;
   let unsubWorkspaceMutated: (() => void) | null = null;
   let unsubNotificationClick: (() => void) | null = null;
@@ -613,6 +499,7 @@ export function createBotDesktopClient(options?: {
     providerAccounts: idleProviderAccountsState(),
     mcpServers: idleMcpServersState(),
     skills: idleBotSkillsState(),
+    cliInstallByProvider: {},
     progress: null,
     lastSmokeResult: null,
     error: '',
@@ -633,6 +520,7 @@ export function createBotDesktopClient(options?: {
     const prevScheduler = unsubScheduler;
     const prevCodex = unsubCodexAccounts;
     const prevProviders = unsubProviderAccounts;
+    const prevCliInstall = unsubCliInstall;
     const prevBotChat = unsubBotChat;
     const prevWorkspaceMutated = unsubWorkspaceMutated;
     const prevNotif = unsubNotificationClick;
@@ -641,6 +529,7 @@ export function createBotDesktopClient(options?: {
     unsubScheduler = null;
     unsubCodexAccounts = null;
     unsubProviderAccounts = null;
+    unsubCliInstall = null;
     unsubBotChat = null;
     unsubWorkspaceMutated = null;
     unsubNotificationClick = null;
@@ -649,6 +538,7 @@ export function createBotDesktopClient(options?: {
     safeCallUnsub(prevScheduler);
     safeCallUnsub(prevCodex);
     safeCallUnsub(prevProviders);
+    safeCallUnsub(prevCliInstall);
     safeCallUnsub(prevBotChat);
     safeCallUnsub(prevWorkspaceMutated);
     safeCallUnsub(prevNotif);
@@ -772,6 +662,17 @@ export function createBotDesktopClient(options?: {
           });
         });
       }
+      if (typeof bridge.onProviderCliInstallProgress === 'function') {
+        unsubCliInstall = bridge.onProviderCliInstallProgress(event => {
+          if (boundEpoch !== sessionEpoch) return;
+          setState({
+            cliInstallByProvider: {
+              ...state.cliInstallByProvider,
+              [event.provider]: event as BotCliInstallProgressEvent,
+            },
+          });
+        });
+      }
       if (typeof bridge.onBotChatEvent === 'function') {
         unsubBotChat = bridge.onBotChatEvent(event => {
           if (boundEpoch !== sessionEpoch) return;
@@ -848,6 +749,7 @@ export function createBotDesktopClient(options?: {
       providerAccounts: idleProviderAccountsState(),
       mcpServers: idleMcpServersState(),
       skills: idleBotSkillsState(),
+      cliInstallByProvider: {},
       progress: null,
       lastSmokeResult: null,
       error: '',
@@ -1396,6 +1298,61 @@ export function createBotDesktopClient(options?: {
       '未能取消当前登录，请重试。',
       false,
     );
+
+  const installProviderCli = async (provider: BotProviderId): Promise<BotCliInstallResult> => {
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge) {
+      return {ok: false, code: 'unsupported_provider', provider, message: WEB_UNAVAILABLE_MESSAGE};
+    }
+    if (typeof bridge.installProviderCli !== 'function') {
+      return {ok: false, code: 'unsupported_provider', provider, message: LEGACY_SHELL_UNAVAILABLE_MESSAGE};
+    }
+    setState({
+      cliInstallByProvider: {
+        ...state.cliInstallByProvider,
+        [provider]: {provider, phase: 'installing', message: '正在准备安装…', updatedAt: new Date().toISOString()},
+      },
+    });
+    try {
+      const res = (await bridge.installProviderCli({provider})) as BotCliInstallResult;
+      if (epoch !== sessionEpoch) return res;
+      const phase: BotCliInstallProgressEvent['phase'] = res.ok
+        ? 'done'
+        : res.code === 'npm_missing'
+          ? 'npm_missing'
+          : res.code === 'guide_only'
+            ? 'guide'
+            : res.code === 'cancelled'
+              ? 'cancelled'
+              : 'error';
+      setState({
+        cliInstallByProvider: {
+          ...state.cliInstallByProvider,
+          [provider]: {
+            provider,
+            phase,
+            message: res.message,
+            ...(res.guideUrl ? {guideUrl: res.guideUrl} : {}),
+            updatedAt: new Date().toISOString(),
+          },
+        },
+      });
+      if (res.ok) void getProviderAccounts();
+      return res;
+    } catch (err) {
+      const message = readableError(err instanceof Error ? err.message : '', '安装 CLI 失败，请重试。');
+      if (epoch === sessionEpoch) {
+        setState({
+          cliInstallByProvider: {
+            ...state.cliInstallByProvider,
+            [provider]: {provider, phase: 'error', message, updatedAt: new Date().toISOString()},
+          },
+        });
+      }
+      return {ok: false, code: 'install_failed', provider, message};
+    }
+  };
 
   const saveProviderApiAccount = async (input: BotSaveProviderApiAccountInput) => {
     const saved = await runProviderAccountsCall(
@@ -2078,6 +2035,7 @@ export function createBotDesktopClient(options?: {
     togglePauseProviderAccount,
     startProviderCliLogin,
     cancelProviderCliLogin,
+    installProviderCli,
     saveProviderApiAccount,
     removeProviderAccount,
     renameProviderAccount,

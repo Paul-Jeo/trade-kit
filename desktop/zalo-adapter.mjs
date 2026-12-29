@@ -210,6 +210,11 @@ async function downloadZaloImage(ctx, url, maxBytes) {
   }
 }
 
+function isZaloSystemMsgId(externalMsgId, row) {
+  if (row?.isSystem === true) return true;
+  return /^(?:sys|system|event|noti|notification|action)_/i.test(externalMsgId);
+}
+
 export async function readZalo(source, activeOnly = false) {
   applyZaloStartupRemediations();
   const ctx = zaloContext();
@@ -243,7 +248,7 @@ export async function readZalo(source, activeOnly = false) {
     if (owner() !== waJid) return source ? null : {waState: 'loading'};
     for (const m of rows.slice().reverse()) {
       const externalMsgId = String(m?.msgId ?? '');
-      if (!/^[\w.:-]{1,180}$/.test(externalMsgId) || externalMsgId.includes('_') || externalMsgId.startsWith('.')) continue;
+      if (!/^[\w.:-]{1,180}$/.test(externalMsgId) || externalMsgId.startsWith('.') || isZaloSystemMsgId(externalMsgId, m)) continue;
       const out = String(m.fromUid) === '0' || String(m.fromUid) === uid;
       const dir = out ? 'out' : 'in';
       const type = Number(m.msgType);
@@ -305,19 +310,77 @@ function preserveZaloScroll(change) {
   if (pinned) scroll.scrollTop = scroll.scrollHeight;
 }
 
+export function normalizeZaloBubbleText(raw) {
+  return String(raw ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u200b\ufeff]/g, '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function readZaloBubbleOriginalText(el, translationNode) {
+  let text = String(el?.textContent ?? '');
+  if (translationNode?.textContent && el.contains?.(translationNode) && text.endsWith(translationNode.textContent)) {
+    text = text.slice(0, -translationNode.textContent.length);
+  }
+  return normalizeZaloBubbleText(text);
+}
+
+export function isZaloOutgoingBubble(el) {
+  if (!el) return false;
+  if (el.closest?.('.me')) return true;
+  if (el.closest?.('.is-me, [data-me="true"], [data-is-me="true"], [data-id="div_SentMsg_Text"], .card--text.me, .message-view__blur__overlay--me')) {
+    return true;
+  }
+  if (el.closest?.('[data-id="div_ReceivedMsg_Text"]')) {
+    return false;
+  }
+  const item = el.closest?.('.chat-item, .chat-message, [data-component="chat-item"]');
+  if (item) {
+    if (item.classList?.contains?.('me') || item.classList?.contains?.('is-me')) return true;
+    const itemStyle = window.getComputedStyle?.(item);
+    if (itemStyle?.flexDirection === 'row-reverse') return true;
+    return false;
+  }
+  // Never treat generic column + align-items: flex-end wrappers as outgoing; only explicit row-reverse or .me markers indicate outgoing.
+  for (let p = el.parentElement, depth = 0; p && p.id !== 'messageViewContainer' && depth < 6; p = p.parentElement, depth++) {
+    if (p.classList?.contains?.('me') || p.classList?.contains?.('is-me')) return true;
+    const style = window.getComputedStyle?.(p);
+    if (style?.flexDirection === 'row-reverse') return true;
+  }
+  return false;
+}
+
 export function renderZaloBubbleTranslations(entries, enabled = true) {
   const byInId = new Map();
   const byOutId = new Map();
+  const byInText = new Map();
+  const byOutText = new Map();
   for (const entry of entries || []) {
     if (!entry || !entry.text) continue;
-    const id = entry.externalMsgId || entry.dataId?.split('_').at(-1);
-    if (!id) continue;
+    const id = entry.externalMsgId
+      || (typeof entry.dataId === 'string' ? entry.dataId.replace(/^(?:true|false)_[^_]+_/, '') : '');
+    const normBody = normalizeZaloBubbleText(entry.bodyText);
+    if (!id && !normBody) continue;
+    const record = {externalMsgId: id, text: entry.text};
     const isOut = entry.dir === 'out' || (typeof entry.dataId === 'string' && entry.dataId.startsWith('true_'));
-    if (entry.dir === 'out' || isOut) byOutId.set(id, entry.text);
-    else if (entry.dir === 'in' || (typeof entry.dataId === 'string' && entry.dataId.startsWith('false_'))) byInId.set(id, entry.text);
-    else {
-      byInId.set(id, entry.text);
-      byOutId.set(id, entry.text);
+    const isIn = entry.dir === 'in' || (typeof entry.dataId === 'string' && entry.dataId.startsWith('false_'));
+    if (isOut) {
+      if (id) byOutId.set(id, record);
+      if (normBody) byOutText.set(normBody, record);
+    } else if (isIn) {
+      if (id) byInId.set(id, record);
+      if (normBody) byInText.set(normBody, record);
+    } else {
+      if (id) {
+        byInId.set(id, record);
+        byOutId.set(id, record);
+      }
+      if (normBody) {
+        byInText.set(normBody, record);
+        byOutText.set(normBody, record);
+      }
     }
   }
   const peerJid = zaloContext().activeChat?.peerJid;
@@ -329,22 +392,42 @@ export function renderZaloBubbleTranslations(entries, enabled = true) {
     + 'background-repeat:no-repeat;background-size:100% 1px;background-position:left top;'
     + 'color:' + color + ';font-size:13px;line-height:1.45;font-weight:400;'
     + 'white-space:pre-wrap;overflow-wrap:anywhere';
-  const outgoing = el => {
-    if (el.closest('.me')) return true;
-    for (let p = el.parentElement; p && p.id !== 'messageViewContainer'; p = p.parentElement) {
-      const style = window.getComputedStyle(p);
-      if (style.flexDirection === 'row-reverse' || (style.flexDirection === 'column' && style.alignItems === 'flex-end')) return true;
-    }
-    return false;
-  };
+  const stats = {totalBubbles: 0, matchedById: 0, matchedByText: 0, unmatched: 0};
   preserveZaloScroll(() => {
     const stale = new Set(document.querySelectorAll('#messageViewContainer .tk-inline-tr'));
     if (enabled) {
-      for (const el of document.querySelectorAll('#messageViewContainer [data-component="message-text-content"]')) {
-        const id = el.querySelector('span[id^="mtc-"]')?.id.slice(4) || (el.id?.startsWith('mtc-') && el.id.slice(4));
-        const isOut = outgoing(el);
-        const text = (isOut ? byOutId : byInId).get(id);
-        if (!text) continue;
+      const candidates = [...document.querySelectorAll('#messageViewContainer [data-component="message-text-content"]')];
+      const candidateSet = new Set(candidates);
+      for (const fallbackEl of document.querySelectorAll('#messageViewContainer [data-id="div_ReceivedMsg_Text"] .text, #messageViewContainer [data-id="div_SentMsg_Text"] .text') || []) {
+        if (!candidateSet.has(fallbackEl) && !fallbackEl.closest?.('[data-component="message-text-content"]')) {
+          candidates.push(fallbackEl);
+          candidateSet.add(fallbackEl);
+        }
+      }
+      stats.totalBubbles = candidates.length;
+      for (const el of candidates) {
+        const domId = el.querySelector?.('span[id^="mtc-"]')?.id?.slice(4)
+          || (el.id?.startsWith('mtc-') ? el.id.slice(4) : '')
+          || el.closest?.('[data-msg-id]')?.getAttribute?.('data-msg-id')
+          || '';
+        const isOut = isZaloOutgoingBubble(el);
+        let matched = domId ? (isOut ? byOutId : byInId).get(domId) : null;
+        if (matched) {
+          stats.matchedById++;
+        } else {
+          const existingTr = el.nextElementSibling?.className === 'tk-inline-tr' ? el.nextElementSibling : null;
+          const origText = readZaloBubbleOriginalText(el, existingTr);
+          if (origText) {
+            matched = (isOut ? byOutText : byInText).get(origText) || null;
+            if (matched) stats.matchedByText++;
+          }
+        }
+        if (!matched?.text) {
+          stats.unmatched++;
+          continue;
+        }
+        const id = matched.externalMsgId || domId;
+        const text = matched.text;
         let node = el.nextElementSibling;
         if (node?.className !== 'tk-inline-tr') {
           node = document.createElement('div');
@@ -394,6 +477,7 @@ export function renderZaloBubbleTranslations(entries, enabled = true) {
       node.style.display = 'none';
     }
   });
+  return stats;
 }
 
 function isRichFormat() {
@@ -996,8 +1080,9 @@ async function zaloAction(action, input) {
 
 const watchInstalled = new WeakSet();
 const helpers = [visibleZaloElement, applyZaloStartupRemediations, setZaloBackgroundHidden, discoverZaloModules, zaloContext,
-  zaloConnectionState, zaloImage, downloadZaloImage, readZalo, zaloDark, zaloScroll, preserveZaloScroll,
-  renderZaloBubbleTranslations, isRichFormat, readComposerText, sameZaloChat, mentionsOf, writeComposer, verifyFillComposer, fillActiveZaloComposer,
+  zaloConnectionState, zaloImage, downloadZaloImage, isZaloSystemMsgId, readZalo, zaloDark, zaloScroll, preserveZaloScroll,
+  normalizeZaloBubbleText, readZaloBubbleOriginalText, isZaloOutgoingBubble, renderZaloBubbleTranslations,
+  isRichFormat, readComposerText, sameZaloChat, mentionsOf, writeComposer, verifyFillComposer, fillActiveZaloComposer,
   candidateSelected, canSendDirect, splitZaloText, sendZaloChunk, createZaloDock, watchZalo, zaloAction].join('\n');
 
 export async function runZalo(page, action, data) {

@@ -1,6 +1,16 @@
-import {useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject} from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type RefObject,
+} from 'react';
 import {useLocation, useNavigate} from 'react-router-dom';
 import {
+  ArrowLineLeft,
+  ArrowLineRight,
   ArrowSquareOut,
   ArrowUp,
   Play,
@@ -13,6 +23,13 @@ import {BotMarkdown} from '../shared/BotMarkdown';
 import {BotOrchestrationPanel} from '../shared/BotOrchestrationPanel';
 import {useCompany} from '../shared/current-company';
 import {useGlobalBot} from '../shared/GlobalBotContext';
+import {
+  GLOBAL_BOT_DEFAULT_WIDTH,
+  GLOBAL_BOT_MAX_WIDTH,
+  GLOBAL_BOT_MIN_WIDTH,
+  computeResizedGlobalBotWidth,
+  type GlobalBotDock,
+} from '../shared/global-bot-layout';
 import {
   GLOBAL_BOT_OFFLINE_COPY,
   buildExpandToBotsUrl,
@@ -32,10 +49,22 @@ const MOBILE_QUERY = '(max-width: 760px)';
 
 export function GlobalBotSidebar({
   open,
+  width,
+  dock,
+  resizing,
+  onChangeWidth,
+  onResizingChange,
+  onToggleDock,
   onClose,
   mobileTriggerRef,
 }: {
   open: boolean;
+  width: number;
+  dock: GlobalBotDock;
+  resizing: boolean;
+  onChangeWidth: (width: number, persist?: boolean) => void;
+  onResizingChange: (resizing: boolean) => void;
+  onToggleDock: () => void;
   onClose: () => void;
   mobileTriggerRef: RefObject<HTMLButtonElement | null>;
 }) {
@@ -77,6 +106,8 @@ export function GlobalBotSidebar({
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const widthRef = useRef(width);
+  widthRef.current = width;
 
   const visible = enabled && open && !hasPageRightPanel;
 
@@ -154,6 +185,48 @@ export function GlobalBotSidebar({
 
   const isProspectingRoute = location.pathname.startsWith('/prospecting');
 
+  const handleStartResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = widthRef.current;
+    onResizingChange(true);
+    const onMove = (moveEvent: PointerEvent) => {
+      const next = computeResizedGlobalBotWidth({
+        dock,
+        startWidth,
+        startX,
+        currentX: moveEvent.clientX,
+      });
+      widthRef.current = next;
+      onChangeWidth(next, false);
+    };
+    const onUp = () => {
+      onResizingChange(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      onChangeWidth(widthRef.current, true);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const handleSplitterKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 32 : 16;
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      onChangeWidth(width + (dock === 'right' ? step : -step), true);
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      onChangeWidth(width + (dock === 'right' ? -step : step), true);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      onChangeWidth(GLOBAL_BOT_DEFAULT_WIDTH, true);
+    }
+  };
+
   const handleSend = () => {
     const trimmed = draft.trim();
     if (!trimmed || runningTurn) return;
@@ -192,15 +265,33 @@ export function GlobalBotSidebar({
     navigate(buildExpandToBotsUrl(activeBot?.id, activeChat?.id));
   };
 
+  const dockToggleLabel = dock === 'right' ? '停靠到左侧' : '停靠到右侧';
+
   return (
     <>
       <div className="global-bot-scrim" aria-hidden="true" onClick={onClose}/>
       <aside
         ref={panelRef}
-        className="global-bot-sidebar"
+        className={`global-bot-sidebar is-dock-${dock}${resizing ? ' is-resizing' : ''}`}
         aria-label="全局 Bot 侧栏"
         data-scope-key={storageScopeKey}
+        data-dock={dock}
       >
+        <div
+          className={`gbot-pane-splitter${resizing ? ' is-dragging' : ''}`}
+          role="separator"
+          tabIndex={0}
+          aria-orientation="vertical"
+          aria-label="拖动调整 Bot 侧栏宽度"
+          aria-valuemin={GLOBAL_BOT_MIN_WIDTH}
+          aria-valuemax={GLOBAL_BOT_MAX_WIDTH}
+          aria-valuenow={width}
+          title="拖动调整宽度，双击恢复默认（312px）"
+          onPointerDown={handleStartResize}
+          onDoubleClick={() => onChangeWidth(GLOBAL_BOT_DEFAULT_WIDTH, true)}
+          onKeyDown={handleSplitterKeyDown}
+        />
+
         <header className="gbot-head">
           <div className="gbot-head-title">
             <Robot size={15} className="gbot-head-icon" aria-hidden="true"/>
@@ -221,6 +312,17 @@ export function GlobalBotSidebar({
           </div>
 
           <div className="gbot-head-actions">
+            <button
+              type="button"
+              className="icon-btn gbot-head-btn gbot-dock-toggle"
+              title={dockToggleLabel}
+              aria-label={dockToggleLabel}
+              onClick={onToggleDock}
+            >
+              {dock === 'right'
+                ? <ArrowLineLeft size={15} aria-hidden="true"/>
+                : <ArrowLineRight size={15} aria-hidden="true"/>}
+            </button>
             <button
               type="button"
               className="icon-btn gbot-head-btn"
@@ -412,7 +514,7 @@ export function GlobalBotSidebar({
                   storedThinkingEnabled={effectiveModel.storedThinkingEnabled}
                   disabled={Boolean(runningTurn)}
                   placement="up"
-                  align="right"
+                  align={dock === 'left' ? 'left' : 'right'}
                   onChange={(_pref, change) => updateModelOverride(storageScopeKey, change)}
                 />
                 {runningTurn ? (
