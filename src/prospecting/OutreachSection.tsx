@@ -1,4 +1,5 @@
-import {GitDiff} from '@phosphor-icons/react';
+import {EnvelopeSimple, GitDiff} from '@phosphor-icons/react';
+import type {ProspectMailbox} from '../prospect-types';
 import {Btn, Empty, preventImeSubmit} from '../shared/ui';
 import {OutreachEditorPane} from './OutreachEditorPane';
 import {OutreachGateColumn, OutreachGateTopStrip} from './OutreachGatePanel';
@@ -7,16 +8,22 @@ import {
   OutreachDraftBanners,
   OutreachLeadQueue,
 } from './OutreachWorkspaceChrome';
+import {mailChannelLabel} from './outreach-send-state';
 import {formatShortTimestamp} from './prospecting-state';
+import {useOutreachSend} from './use-outreach-send';
 import {useOutreachWorkspace} from './use-outreach-workspace';
 
 export function OutreachSection({
+  mailbox = null,
+  mailboxError = null,
   initialLeadId,
   onClearInitialLeadId,
   onJumpToDossier,
   onJumpToFollowups,
   onJumpToLeads,
 }: {
+  mailbox?: ProspectMailbox | null;
+  mailboxError?: string | null;
   initialLeadId: string | null;
   onClearInitialLeadId: () => void;
   onJumpToDossier: (leadId: string) => void;
@@ -24,7 +31,29 @@ export function OutreachSection({
   onJumpToLeads: () => void;
 }) {
   const state = useOutreachWorkspace({initialLeadId, onClearInitialLeadId});
+  const send = useOutreachSend({
+    mailbox,
+    currentCompanyId: state.currentCompanyId,
+    selectedLeadId: state.selectedLeadId,
+    matchedDraft: state.matchedDraft,
+    drafts: state.drafts,
+    form: state.form,
+    effectiveGates: state.effectiveGates,
+    dirty: state.dirty,
+    hasActiveConflict: state.hasActiveConflict,
+    refreshing: state.refreshing,
+    isLeadReady: state.isLeadReady,
+    workspaceBusy: state.busy,
+    saveDraftForSend: () => state.handleSaveInternalDraft({useRemoteVersion: false}),
+    applySentDraft: state.applySentDraft,
+    reloadActiveLead: leadId => state.loadLeadDraft(leadId, {preserveAlert: true}),
+    reloadList: () => state.loadList(),
+    setServerGatesOverride: state.setServerGatesOverride,
+    setActionError: state.setActionError,
+    notify: state.notify,
+  });
   const {activeLead, matchedDraft} = state;
+  const anyBusy = state.busy || send.sendBusy;
 
   if (state.listError && state.sidebarItems.length === 0) {
     return (
@@ -78,7 +107,15 @@ export function OutreachSection({
           items={state.sidebarItems}
           selectedLeadId={state.selectedLeadId}
           listLoading={state.listLoading}
-          refreshDisabled={state.busy || state.detailRefreshing}
+          refreshDisabled={anyBusy || state.detailRefreshing}
+          mailbox={mailbox}
+          sendableDraftIds={send.sendableDraftIds}
+          selectedBatchDraftIds={send.selectedBatchDraftIds}
+          batchSending={send.batchSending}
+          batchDisabled={anyBusy || state.refreshing || send.mailboxCompanyMismatch}
+          onToggleBatchDraft={send.toggleBatchDraft}
+          onToggleSelectAllSendable={send.toggleSelectAllSendable}
+          onBatchSend={() => void send.handleBatchSend()}
           onRefresh={() => void state.handleRefreshList()}
           onSelectLead={leadId => state.selectLead(leadId)}
         />
@@ -105,6 +142,16 @@ export function OutreachSection({
               </div>
 
               <div className="prospecting-outreach-bar-right">
+                {mailbox && (
+                  <span
+                    className={`prospecting-mailbox-pill${send.mailboxCompanyMismatch ? ' is-warn' : ''}`}
+                    title={`发件渠道：${mailChannelLabel(mailbox.mailChannel)}`}
+                  >
+                    <EnvelopeSimple size={13} aria-hidden="true"/>
+                    <span>{mailChannelLabel(mailbox.mailChannel)}</span>
+                    <span className="prospecting-mono">{mailbox.senderEmail}</span>
+                  </span>
+                )}
                 <span className="prospecting-muted-note">
                   当前发件公司：<strong>{state.company.name}</strong>
                 </span>
@@ -185,6 +232,10 @@ export function OutreachSection({
               <>
                 <OutreachDraftBanners
                   draft={matchedDraft}
+                  mailbox={mailbox}
+                  mailboxError={mailboxError}
+                  mailboxCompanyMismatch={send.mailboxCompanyMismatch}
+                  batchSummary={send.batchSummary}
                   createConflictNotice={state.createConflictNotice}
                   conflictState={state.conflictState}
                   sentDoneLeadId={state.sentDoneLeadId}
@@ -194,8 +245,10 @@ export function OutreachSection({
                   currentCompanyName={state.company.name}
                   isReadOnly={state.isReadOnly}
                   saving={state.saving}
-                  busy={state.busy}
-                  saveEnabled={state.saveEnabled}
+                  recovering={send.recovering}
+                  recoverPendingEnabled={send.recoverPendingEnabled}
+                  busy={anyBusy}
+                  saveEnabled={state.saveEnabled && !send.sendBusy}
                   onJumpToDossier={onJumpToDossier}
                   onJumpToFollowups={onJumpToFollowups}
                   onRetrySaveWithLocalEdits={() =>
@@ -205,6 +258,8 @@ export function OutreachSection({
                   onUseCurrentCompany={() =>
                     state.updateForm(prev => ({...prev, senderCompanyId: state.currentCompanyId}))
                   }
+                  onRecoverPendingSend={() => void send.handleRecoverPendingSend()}
+                  onDismissBatchSummary={send.dismissBatchSummary}
                 />
 
                 {state.layout.gatePlacement === 'top_strip' && (
@@ -297,13 +352,18 @@ export function OutreachSection({
 
                 <OutreachActionFooter
                   draft={matchedDraft}
-                  saveEnabled={state.saveEnabled}
+                  mailbox={mailbox}
+                  saveEnabled={state.saveEnabled && !send.sendBusy}
                   copyEnabled={state.copyEnabled}
-                  finalizeEnabled={state.finalizeEnabled}
-                  markSentEnabled={state.markSentEnabled}
+                  finalizeEnabled={state.finalizeEnabled && !send.sendBusy}
+                  markSentEnabled={state.markSentEnabled && !send.sendBusy}
+                  oneClickSendEnabled={send.oneClickSendEnabled}
+                  recoverPendingEnabled={send.recoverPendingEnabled}
                   saving={state.saving}
                   finalizing={state.finalizing}
                   markingSent={state.markingSent}
+                  sending={send.sending}
+                  recovering={send.recovering}
                   mailtoUrl={state.mailtoUrl}
                   copyFeedback={state.copyFeedback}
                   blockHint={state.blockHint}
@@ -311,6 +371,8 @@ export function OutreachSection({
                   onCopy={() => void state.handleCopyDraft()}
                   onFinalize={() => void state.handleFinalizeDraft()}
                   onMarkSent={() => void state.handleMarkManuallySent()}
+                  onOneClickSend={() => void send.handleOneClickSend()}
+                  onRecoverPendingSend={() => void send.handleRecoverPendingSend()}
                   onJumpToFollowups={onJumpToFollowups}
                 />
               </>

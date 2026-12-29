@@ -9,7 +9,9 @@ import {
 import { promisify } from "node:util";
 import { isIP } from "node:net";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { PoolClient } from "pg";
 import type {Connect} from "vite";
+import { accountNameError, isValidPhone, normalizePhone, passwordError, PHONE_HINT } from "../src/account-rules.ts";
 import { store, workspaceId } from "./store.ts";
 import { ApiError } from "./api-error.ts";
 import { checkOrigin, checkWrite, isLoopback, perMinute, requestUrl } from "./http/guards.ts";
@@ -18,7 +20,7 @@ export { checkOrigin, checkWrite, perMinute };
 
 const scrypt = promisify(scryptCallback);
 const tokenHash = (s: string) => createHash("sha256").update(s).digest("hex");
-export type User = { id: string; name: string; role: "admin" | "member" };
+export type User = { id: string; name: string; phone?: string | null; role: "admin" | "member" };
 const users = new WeakMap<IncomingMessage, User>();
 export const requestUser = (req: IncomingMessage) => users.get(req);
 export async function encodePassword(password: string) {
@@ -50,25 +52,28 @@ export const openAccess = () =>
   !standaloneMode() && [undefined, "", "1"].includes(process.env.QUOTE_OPEN_ACCESS);
 export const openUser: User = { id: "open-access", name: "Vela", role: "admin" };
 export const noLoginNeeded = "当前不需要登录，打开网址就能直接使用。";
+function memberUser(row: { id: string; name: string; role: "admin" | "member"; phone?: string | null }): User {
+  return row.phone ? { id: row.id, name: row.name, phone: row.phone, role: row.role }
+    : { id: row.id, name: row.name, role: row.role };
+}
 export async function session(req: IncomingMessage) {
   if (openAccess()) return openUser;
   await store.migrate();
   const token = readToken(req);
   if (!/^[a-f0-9]{64}$/.test(token)) return null;
   const result = await store.pool.query(
-    "SELECT m.id,m.name,m.role FROM sessions s JOIN members m ON m.id=s.member_id WHERE s.token_hash=$1 AND s.expires_at>now() AND m.workspace_id=$2 AND NOT m.disabled",
+    "SELECT m.id,m.name,m.role,m.phone FROM sessions s JOIN members m ON m.id=s.member_id WHERE s.token_hash=$1 AND s.expires_at>now() AND m.workspace_id=$2 AND NOT m.disabled",
     [tokenHash(token), workspaceId],
   );
-  return (result.rows[0] as User) || null;
+  return result.rows[0] ? memberUser(result.rows[0]) : null;
 }
-async function issue(res: ServerResponse, user: User) {
+async function createSession(user: User, db: PoolClient | typeof store.pool = store.pool) {
   const token = randomBytes(32).toString("hex");
-  await store.pool.query(
+  await db.query(
     "INSERT INTO sessions VALUES($1,$2,now()+interval '7 days')",
     [tokenHash(token), user.id],
   );
-  res.setHeader("Set-Cookie", cookie(token, 7 * 86400));
-  return user;
+  return token;
 }
 async function standaloneSession(req: IncomingMessage, res: ServerResponse) {
   const token = randomBytes(32).toString("hex");
@@ -115,17 +120,61 @@ async function body(req: IncomingMessage) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new ApiError(400, "JSON 格式错误");
   return value;
 }
-function credentials(b: any) {
-  if (
-    typeof b.name !== "string" ||
-    !b.name.trim() ||
-    b.name.length > 80 ||
-    typeof b.password !== "string" ||
-    b.password.length < 10 ||
-    b.password.length > 200
-  )
-    throw new ApiError(400, "名称应为1到80字，密码应为10到200字");
-  return { name: b.name.trim(), password: b.password };
+// A new member can read the team's shared workspace. Keep existing deployments private.
+const registrationEnabled = () => process.env.QUOTE_ALLOW_REGISTRATION === "1" && !standaloneMode() && !openAccess();
+
+function credentials(name: unknown, password: unknown, login = false) {
+  if (typeof name !== "string" || typeof password !== "string") throw new ApiError(400, "请填写账号和密码");
+  const error = accountNameError(name, login) || passwordError(password);
+  if (error) throw new ApiError(400, error);
+  return { name: name.trim(), password };
+}
+
+async function createAccount(res: ServerResponse, b: Record<string, unknown>, mode: "setup" | "register" | "managed") {
+  const allowed = mode === "managed" ? ["name", "phone", "password", "role"] : ["name", "phone", "password"];
+  if (Object.keys(b).some(k => !allowed.includes(k))) throw new ApiError(400, "账号信息无效");
+  const role = mode === "managed" ? b.role : mode === "setup" ? "admin" : "member";
+  if (role !== "admin" && role !== "member") throw new ApiError(400, "角色无效");
+  const { name, password } = credentials(b.name, b.password);
+  // Pre-distribution clients omit phone on loopback setup and administrator-created accounts.
+  const legacy = mode !== "register" && !registrationEnabled() && b.phone === undefined;
+  if (!legacy && (typeof b.phone !== "string" || !isValidPhone(b.phone)))
+    throw new ApiError(400, `请填写有效的手机号，${PHONE_HINT}`);
+  const phone = typeof b.phone === "string" ? normalizePhone(b.phone) : null;
+  const user: User = memberUser({ id: randomUUID(), name, phone, role });
+  const encoded = await encodePassword(password);
+  const conflict = () => new ApiError(409, "手机号或成员名称已被使用，请登录或换一个再试。");
+  try {
+    const token = await store.transaction(async c => {
+      await c.query("SELECT pg_advisory_xact_lock(74319322)");
+      if (mode === "setup") {
+        const existing = await c.query("SELECT 1 FROM members WHERE workspace_id=$1 LIMIT 1", [workspaceId]);
+        if (existing.rowCount) throw new ApiError(409, "管理员已配置，请登录");
+      } else if (mode === "register") {
+        const admin = await c.query(
+          "SELECT 1 FROM members WHERE workspace_id=$1 AND role='admin' AND NOT disabled LIMIT 1", [workspaceId],
+        );
+        if (!admin.rowCount) throw new ApiError(409, "请先在安装工作台的电脑上设置管理员。");
+      }
+      // Keep either identifier usable, including legacy names that happen to be phone numbers.
+      const collision = await c.query(
+        `SELECT 1 FROM members WHERE workspace_id=$1 AND NOT disabled
+         AND (phone=$2 OR regexp_replace(name, '[[:space:]-]+', '', 'g')=$3) LIMIT 1`,
+        [workspaceId, normalizePhone(name), phone],
+      );
+      if (collision.rowCount) throw conflict();
+      await c.query(
+        "INSERT INTO members(id,workspace_id,name,phone,role,password_hash) VALUES($1,$2,$3,$4,$5,$6)",
+        [user.id, workspaceId, name, phone, role, encoded],
+      );
+      return mode === "managed" ? null : createSession(user, c);
+    });
+    if (token) res.setHeader("Set-Cookie", cookie(token, 7 * 86400));
+    return { user };
+  } catch (error) {
+    if ((error as {code?: string}).code === "23505") throw conflict();
+    throw error;
+  }
 }
 const limit = perMinute(15, "请求过多，请一分钟后重试");
 
@@ -154,6 +203,7 @@ export function authMiddleware(): Connect.NextHandleFunction {
             req.headers.forwarded || req.headers["x-forwarded-for"] || req.headers["x-real-ip"])
           throw new ApiError(403, "单机模式只允许本机访问");
         checkOrigin(req, "单机模式只允许本机访问");
+        if (url.pathname === "/api/register") throw new ApiError(409, "单机模式无需注册。");
       }
       const user = await session(req) ?? (standaloneMode() ? await standaloneSession(req, res) : null);
       if (user) users.set(req, user);
@@ -162,7 +212,7 @@ export function authMiddleware(): Connect.NextHandleFunction {
           return reply(200, { configured: true, user, openAccess: true, workspaceId });
         // Account endpoints create neither accounts nor sessions.
         if (
-          ["/api/setup", "/api/login", "/api/logout"].includes(url.pathname) ||
+          ["/api/setup", "/api/login", "/api/register", "/api/logout"].includes(url.pathname) ||
           url.pathname === "/api/members" ||
           url.pathname.startsWith("/api/members/")
         ) {
@@ -173,22 +223,20 @@ export function authMiddleware(): Connect.NextHandleFunction {
       }
       if (url.pathname === "/api/session" && req.method === "GET") {
         if (standaloneMode()) return reply(200, { configured: true, user, openAccess: false, standalone: true, workspaceId });
-        if (user) return reply(200, { configured: true, user, workspaceId });
+        const options = registrationEnabled() ? { allowRegistration: true } : {};
+        if (user) return reply(200, { configured: true, user, workspaceId, ...options });
         const r = await store.pool.query(
           "SELECT EXISTS(SELECT 1 FROM members WHERE workspace_id=$1 AND NOT disabled) AS configured",
           [workspaceId],
         );
-        return reply(200, { configured: r.rows[0].configured, user });
+        return reply(200, { configured: r.rows[0].configured, user, ...options });
       }
       if (
-        ["/api/setup", "/api/login"].includes(url.pathname) &&
+        ["/api/setup", "/api/login", "/api/register"].includes(url.pathname) &&
         req.method === "POST"
       ) {
         limit(loginRateKey(req));
         const b = await body(req);
-        if (Object.keys(b).some((k) => !["name", "password"].includes(k)))
-          throw new ApiError(400, "账号字段无效");
-        const input = credentials(b);
         if (url.pathname === "/api/setup") {
           let setupHost = "";
           try {
@@ -198,45 +246,32 @@ export function authMiddleware(): Connect.NextHandleFunction {
             throw new ApiError(403, "首次配置需要本机 Host");
           if (!isLoopback(req))
             throw new ApiError(403, "首次配置只允许本机访问");
-          const created = await store.transaction(async (c) => {
-            await c.query("SELECT pg_advisory_xact_lock(74319322)");
-            const r = await c.query(
-              "SELECT 1 FROM members WHERE workspace_id=$1 LIMIT 1",
-              [workspaceId],
-            );
-            if (r.rowCount) throw new ApiError(409, "管理员已配置，请登录");
-            const u: User = {
-              id: randomUUID(),
-              name: input.name,
-              role: "admin",
-            };
-            await c.query(
-              "INSERT INTO members(id,workspace_id,name,role,password_hash) VALUES($1,$2,$3,$4,$5)",
-              [
-                u.id,
-                workspaceId,
-                u.name,
-                u.role,
-                await encodePassword(input.password),
-              ],
-            );
-            return u;
-          });
-          return reply(200, { user: await issue(res, created) });
         }
+        if (url.pathname !== "/api/login") {
+          if (url.pathname === "/api/register" && !registrationEnabled())
+            throw new ApiError(403, "此工作台暂未开放注册，请联系管理员。");
+          return reply(200, await createAccount(res, b, url.pathname === "/api/setup" ? "setup" : "register"));
+        }
+        const keys = Object.keys(b).filter(key => key !== "password");
+        if (keys.length !== 1 || !["identifier", "name", "phone"].includes(keys[0]))
+          throw new ApiError(400, "请填写手机号或成员名称");
+        const input = credentials(b[keys[0]], b.password, true);
         const r = await store.pool.query(
-          "SELECT id,name,role,password_hash,disabled FROM members WHERE workspace_id=$1 AND name=$2",
-          [workspaceId, input.name],
+          `SELECT id,name,phone,role,password_hash,disabled FROM members
+           WHERE workspace_id=$1 AND (name=$2 OR phone=$3)
+           ORDER BY (name=$2) DESC LIMIT 1`,
+          [workspaceId, input.name, normalizePhone(input.name)],
         );
         const row = r.rows[0];
         if (!row || row.disabled) {
           await encodePassword(input.password);
-          throw new ApiError(401, "名称或密码错误");
+          throw new ApiError(401, "手机号、成员名称或密码不正确，请重试。");
         }
         if (!(await verifyPassword(input.password, row.password_hash)))
-          throw new ApiError(401, "名称或密码错误");
-        const u: User = { id: row.id, name: row.name, role: row.role };
-        return reply(200, { user: await issue(res, u) });
+          throw new ApiError(401, "手机号、成员名称或密码不正确，请重试。");
+        const u: User = memberUser({ id: row.id, name: row.name, phone: row.phone, role: row.role });
+        res.setHeader("Set-Cookie", cookie(await createSession(u), 7 * 86400));
+        return reply(200, { user: u });
       }
       if (!user) throw new ApiError(401, "请先登录");
       if (url.pathname === "/api/logout" && req.method === "POST") {
@@ -252,7 +287,7 @@ export function authMiddleware(): Connect.NextHandleFunction {
           throw new ApiError(403, "只有管理员可以维护成员");
         if (req.method === "GET") {
           const r = await store.pool.query(
-            `SELECT m.id,m.name,m.role,m.created_at AS "createdAt",
+            `SELECT m.id,m.name,m.phone,m.role,m.created_at AS "createdAt",
               (${businessData}) AS "hasBusinessData"
              FROM members m
              WHERE m.workspace_id=$1 AND NOT m.disabled
@@ -262,34 +297,7 @@ export function authMiddleware(): Connect.NextHandleFunction {
           return reply(200, { members: r.rows });
         }
         if (req.method === "POST") {
-          const b = await body(req);
-          if (
-            Object.keys(b).some(
-              (k) => !["name", "password", "role"].includes(k),
-            )
-          )
-            throw new ApiError(400, "成员字段无效");
-          const input = credentials(b);
-          if (!["admin", "member"].includes(b.role))
-            throw new ApiError(400, "角色无效");
-          const u: User = { id: randomUUID(), name: input.name, role: b.role };
-          try {
-            await store.pool.query(
-              "INSERT INTO members(id,workspace_id,name,role,password_hash) VALUES($1,$2,$3,$4,$5)",
-              [
-                u.id,
-                workspaceId,
-                u.name,
-                u.role,
-                await encodePassword(input.password),
-              ],
-            );
-          } catch (e) {
-            if ((e as { code?: string }).code === "23505")
-              throw new ApiError(409, "成员名称已存在");
-            throw e;
-          }
-          return reply(200, { user: u });
+          return reply(200, await createAccount(res, await body(req), "managed"));
         }
         throw new ApiError(405, "不支持的请求");
       }
@@ -313,7 +321,7 @@ export function authMiddleware(): Connect.NextHandleFunction {
           if (!actorRow.rows[0] || actorRow.rows[0].disabled || actorRow.rows[0].role !== "admin") {
             throw new ApiError(403, "当前账号已无管理员权限");
           }
-          const targetRow = await c.query<{ id: string; name: string; role: "admin" | "member"; disabled: boolean }>(
+          const targetRow = await c.query<{ id: string; name: string; phone?: string | null; role: "admin" | "member"; disabled: boolean }>(
             "SELECT id,name,role,disabled FROM members WHERE workspace_id=$1 AND id=$2 FOR UPDATE",
             [workspaceId, targetId],
           );
@@ -361,7 +369,7 @@ export function authMiddleware(): Connect.NextHandleFunction {
           const disabledName = `${target.name}#disabled-${target.id.slice(0, 6)}`;
           const scrambled = await encodePassword(randomBytes(32).toString("hex"));
           await c.query(
-            "UPDATE members SET disabled=true, name=$3, password_hash=$4 WHERE workspace_id=$1 AND id=$2",
+            "UPDATE members SET disabled=true, name=$3, phone=NULL, password_hash=$4 WHERE workspace_id=$1 AND id=$2",
             [workspaceId, target.id, disabledName, scrambled],
           );
           return { ok: true, mode: "deactivated" as const, transferredAccounts: transferred.rowCount ?? 0 };

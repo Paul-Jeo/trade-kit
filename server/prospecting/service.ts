@@ -1,15 +1,42 @@
 import { randomUUID } from 'node:crypto';
-import { cleanPublicText, mapsSearch, officialMapsUrl, publicWebUrl, rankProspects, reconcile, researchInput } from '../../src/prospect-rules.ts';
-import type { HsCandidate, MapsReview, MarketResearchReport, ProspectCandidate, ProspectQuery, ResearchInput } from '../../src/prospect-types.ts';
+import { cleanPublicText, isProspectSource, mapsSearch, officialMapsUrl, publicWebUrl, rankProspects, reconcile, regionMetrics, researchInput } from '../../src/prospect-rules.ts';
+import type { ContactEvent, HsCandidate, MapsReview, MarketResearchReport, ProspectCandidate, ProspectMailbox, ProspectQuery, ResearchInput } from '../../src/prospect-types.ts';
 import { ApiError } from '../api-error.ts';
-import { failedHit, publicSearch } from './public-web.ts';
-import { saveResearch, writeBatch } from './store.ts';
+import { analyzeMarket, configuredModel, findCandidates, safeCandidate, type Completion, type DraftContext, type DraftText } from './agent.ts';
+import { publicSearch } from './public-web.ts';
+import { productHeadings, saveResearch, writeBatch } from './store.ts';
 
-type ResearchResult = Pick<MarketResearchReport,'hsCandidates' | 'sources' | 'summary' | 'status'>;
+export type ResearchResult = Pick<MarketResearchReport,'hsCandidates' | 'sources' | 'summary' | 'status' | 'regionMetrics'>;
+export interface ProspectMailReceipt {
+  providerMessageId: string;
+  providerThreadId: string | null;
+  senderEmail: string;
+  mailChannel: string;
+  sentAt?: string;
+}
+// Only an explicit rejection before acceptance can release a send attempt for a fresh retry.
+export class ProspectMailRejected extends Error {}
+export interface ProspectMailSender {
+  send(input: {to:string; recipientName:string; subject:string; body:string; senderEmail?:string; mailChannel?:string;
+    idempotencyKey:string}, memberId:string): Promise<ProspectMailReceipt>;
+  // A missing receipt cannot prove that the original delivery failed.
+  lookup?(idempotencyKey:string, memberId:string): Promise<ProspectMailReceipt | null>;
+}
+export interface ProspectMailReplySyncer {
+  fetchEvents(input: {trackedThreads:string[]; trackedEmails:string[]; since?:string; mailChannel?:string},
+    memberId:string): Promise<Array<{leadId?:string; draftId?:string; contactEmail:string; eventKind:ContactEvent;
+      providerMessageId?:string; providerThreadId?:string; occurredAt:string; note?:string}>>;
+}
 export interface Providers {
-  research?: (input: ResearchInput) => Promise<ResearchResult>;
+  complete?: Completion;
+  draft?: (input: DraftContext, memberId:string) => Promise<DraftText>;
+  research?: (input: ResearchInput, memberId:string) => Promise<ResearchResult>;
   publicWeb?: (query: ProspectQuery) => Promise<ProspectCandidate[]>;
   optionalApi?: (query: ProspectQuery) => Promise<ProspectCandidate[] | 'quota_exceeded'>;
+  workflow?: (query: ProspectQuery, memberId:string) => Promise<ProspectCandidate[]>;
+  mailbox?: ProspectMailbox;
+  mailSender?: ProspectMailSender;
+  mailSync?: ProspectMailReplySyncer;
 }
 
 // HS 2022 headings are alternatives to check against specifications, not customs rulings.
@@ -47,13 +74,19 @@ export function validate<T>(fn: () => T): T {
 
 export async function research(member: string, raw: ResearchInput, providers: Providers = {}) {
   const input = validate(() => researchInput(raw));
-  const result = await (providers.research ?? offlineResearch)(input);
+  const model = providers.complete ?? configuredModel();
+  const result = providers.research ? await providers.research(input,member) :
+    model ? await analyzeMarket(input,model,providers.publicWeb) : offlineResearch(input);
+  const catalog = await productHeadings(input.productName);
+  const headings = [...catalog,...result.hsCandidates].filter(({code},i,rows) => rows.findIndex(h => h.code === code) === i);
   const now = new Date().toISOString();
-  const selectedHsCode = result.hsCandidates[0]?.code ?? null;
+  const selectedHsCode = headings[0]?.code ?? null;
   const content = validate(() => ({
-    summary: cleanPublicText(result.summary), status: result.status,
-    hsCandidates: result.hsCandidates.map(({code,label}) => {
-      if (!/^\d{4,10}$/.test(code)) throw new Error('来源中的 HS 编码无效');
+    regionMetrics:result.regionMetrics === undefined ? input.regionMetrics ?? [] : regionMetrics(result.regionMetrics),
+    summary: cleanPublicText(result.summary), status: result.status === 'ready' && selectedHsCode && result.sources.length
+      ? 'ready' as const : 'needs_review' as const,
+    hsCandidates: headings.map(({code,label}) => {
+      if (typeof code !== 'string' || !/^\d{4,10}$/.test(code)) throw new Error('来源中的 HS 编码无效');
       return {code,label:cleanPublicText(label)};
     }),
     sources: result.sources.map(s => ({url:publicWebUrl(s.url).href,excerpt:cleanPublicText(s.excerpt),lineRef:cleanPublicText(s.lineRef)})),
@@ -63,21 +96,14 @@ export async function research(member: string, raw: ResearchInput, providers: Pr
     createdAt:now,updatedAt:now});
 }
 
-function safeCandidate(item: ProspectCandidate): ProspectCandidate {
-  try {
-    const url = publicWebUrl(item.url).href;
-    if (item.error) return failedHit(url,cleanPublicText(item.error).slice(0,160));
-    return {url,companyName: cleanPublicText(item.companyName).slice(0,160),domain: cleanPublicText(item.domain ?? ''),
-      email: cleanPublicText(item.email ?? ''), country: cleanPublicText(item.country ?? ''),
-      excerpt: cleanPublicText(item.excerpt).slice(0,1000),lineRef: cleanPublicText(item.lineRef).slice(0,100),
-      exclusionReason: cleanPublicText(item.exclusionReason ?? ''),hardExcluded: !!item.hardExcluded,
-      reviewReason: cleanPublicText(item.reviewReason ?? '')};
-  } catch {
-    return failedHit(item.url.slice(0,2048),'来源地址或内容不安全，已拦截');
-  }
-}
-
 export async function prospect(member: string, input: ProspectQuery, providers: Providers = {}) {
+  const {query,sourceMode,urls} = input;
+  if (typeof query !== 'string' || !query.trim() || query.length > 200 || /[\0\ud800-\udfff]/u.test(query)
+    || !isProspectSource(sourceMode)
+    || (urls !== undefined && (!Array.isArray(urls) || urls.length > 12 || sourceMode === 'controlled_maps' ||
+      sourceMode === 'google_maps' || urls.some(u => typeof u !== 'string' || u.length > 2048 || /[\0\ud800-\udfff]/u.test(u)))))
+    throw new ApiError(400,'请检查找客条件和来源链接');
+  input = {query:query.trim(),sourceMode,urls};
   let effectiveSource = input.sourceMode;
   let fallbackReason: string | null = null;
   let items: ProspectCandidate[] = [];
@@ -93,7 +119,11 @@ export async function prospect(member: string, input: ProspectQuery, providers: 
     }
   }
   if (effectiveSource === 'public_web') items = await (providers.publicWeb ?? publicSearch)({...input,sourceMode:effectiveSource});
-  const candidates = items.map(safeCandidate);
+  else if (effectiveSource !== 'controlled_maps' && effectiveSource !== 'optional_api') {
+    const workflow = providers.workflow ?? (request => findCandidates(request,providers));
+    items = await workflow(input,member);
+  }
+  const candidates = items.map(item => safeCandidate(item,effectiveSource === 'google_maps'));
   return writeBatch(member,{id:randomUUID(),query:input.query,sourceMode:input.sourceMode,effectiveSource,fallbackReason,
     mapsUrl:effectiveSource === 'controlled_maps' ? mapsSearch(input.query) : null,
     counts:reconcile(0,[]),rawHitCount:0,createdAt:new Date().toISOString()},

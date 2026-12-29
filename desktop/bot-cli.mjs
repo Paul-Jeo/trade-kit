@@ -36,7 +36,15 @@ export function cliDirectories(home = homedir(), env = process.env, platform = p
     dirs.push(join(system, 'System32'), system);
   } else {
     dirs.push('/opt/homebrew/bin', '/usr/local/bin', join(home, '.local', 'bin'),
+      join(home, '.local', 'lib', 'nodejs', 'node-lts', 'bin'),
       join(home, '.volta', 'bin'), join(home, '.npm-global', 'bin'));
+    const localNode = join(home, '.local', 'lib', 'nodejs');
+    if (existsSync(localNode)) {
+      try {
+        for (const v of readdirSync(localNode).filter(v => /^[\w.-]+$/.test(v))
+          .sort((a, b) => b.localeCompare(a, 'en', {numeric: true}))) dirs.push(join(localNode, v, 'bin'));
+      } catch { /* An unreadable local nodejs directory is optional. */ }
+    }
     const versions = join(env.NVM_DIR || join(home, '.nvm'), 'versions', 'node');
     if (existsSync(versions)) {
       try {
@@ -67,9 +75,7 @@ function npmEntry(dir, provider, name) {
     const st = statSync(shim, {throwIfNoEntry: false});
     if (!st?.isFile() || st.size > 65536) return;
     const match = readFileSync(shim, 'utf8').match(/node_modules[\\/]((?:@[\w.-]+[\\/])?[\w.-]+)[\\/]/i);
-    if (match && !match[1].split(/[\\/]/).some(part => part.startsWith('.'))) {
-      candidates.add(match[1].replaceAll('\\', '/'));
-    }
+    if (match && !match[1].split(/[\\/]/).some(part => part.startsWith('.'))) candidates.add(join(...match[1].split(/[\\/]/)));
   }
   const moduleBases = [join(dir, 'node_modules')];
   if (/[\\/]node_modules[\\/]\.bin$/i.test(dir)) moduleBases.push(join(dir, '..'));

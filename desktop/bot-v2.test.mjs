@@ -86,6 +86,7 @@ test('Skill scans ignore junctions, oversized files, and superseded host ego-bro
   writeFileSync(join(dir, 'too-large/SKILL.md'), text + 'x'.repeat(32768));
   const current = scanHostSkills({home});
   assert.deepEqual(current.skills.filter(x => x.source === 'builtin').map(x => x.id), [
+    'vela-builtin-prospect_draft', 'vela-builtin-prospect_find', 'vela-builtin-prospect_research',
     'vela-builtin-vela-browser', 'vela-builtin-vela-crm-analyst',
     'vela-builtin-vela-followup-strategist', 'vela-builtin-vela-quote-assistant',
   ]);

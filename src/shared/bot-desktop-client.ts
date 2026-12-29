@@ -1,5 +1,4 @@
 import {
-  BOT_BUILTIN_MCPS,
   idleBotDesktopStatus,
   idleBotSchedulerStatus,
   idleCodexAccountsState,
@@ -7,17 +6,14 @@ import {
   idleProviderAccountsState,
   normalizeBotEffort,
   type BotAutoSendRuntimeStatus,
-  type BotBuiltinMcpDescriptor,
   type BotChatAttachmentInput,
   type BotChatSuggestInput,
   type BotChatSuggestResult,
   type BotChatTurnEvent,
   type BotChatTurnInput,
   type BotChatTurnResult,
-  type BotCliState,
   type BotCodexAccountMode,
   type BotCodexAccountsState,
-  type BotContainmentMode,
   type BotDesktopBridge,
   type BotDesktopSchedulerStatus,
   type BotDesktopStatus,
@@ -28,7 +24,6 @@ import {
   type BotProviderAccountsState,
   type BotProviderId,
   type BotReasoningEffort,
-  type BotRunPhase,
   type BotSaveProviderApiAccountInput,
   type BotSendReplyDraftInput,
   type BotSendReplyDraftResult,
@@ -40,146 +35,56 @@ import {
   type McpServersState,
 } from '../bot-desktop-bridge.ts';
 import type {BotCliInstallProgressEvent, BotCliInstallResult} from '../bot-models.ts';
+import {
+  BOT_EFFORT_OPTIONS,
+  LEGACY_SHELL_UNAVAILABLE_MESSAGE,
+  WEB_UNAVAILABLE_MESSAGE,
+  describeBotCliState,
+  describeBotContainment,
+  describeBotRunPhase,
+  describeBotSchedulerState,
+  formatBotDuration,
+  formatMcpPayloadLimit,
+  isBotRunActive,
+  resolveBuiltinMcp,
+  type BotCliStateMeta,
+  type BotEffortOption,
+  type BotStatusTone,
+} from './bot-desktop-copy.ts';
 import {readableError} from './ui-errors.ts';
+import {
+  createLocalHttpBotBridge,
+  isLoopbackBrowserWindow,
+  probeLocalBotBridge,
+} from './local-bot-bridge-adapter.ts';
+
+export {
+  BOT_EFFORT_OPTIONS,
+  LEGACY_SHELL_UNAVAILABLE_MESSAGE,
+  WEB_UNAVAILABLE_MESSAGE,
+  describeBotCliState,
+  describeBotContainment,
+  describeBotRunPhase,
+  describeBotSchedulerState,
+  formatBotDuration,
+  formatMcpPayloadLimit,
+  isBotRunActive,
+  resolveBuiltinMcp,
+  type BotCliStateMeta,
+  type BotEffortOption,
+  type BotStatusTone,
+};
 
 export const BOT_SESSION_RESET_EVENTS = [
   'trade-kit-session-expired',
   'trade-kit-session-changed',
 ] as const;
 
-export const WEB_UNAVAILABLE_MESSAGE = '当前在浏览器打开，本机智能体仅在电脑桌面端可用。';
-export const LEGACY_SHELL_UNAVAILABLE_MESSAGE = '当前电脑桌面端暂不支持此能力，请更新桌面端后重试。';
-
 export interface BotWindowLike {
   tradeKitDesktop?: {bot?: unknown};
+  location?: {hostname?: string};
   addEventListener?: (type: string, listener: () => void) => void;
   removeEventListener?: (type: string, listener: () => void) => void;
-}
-
-export interface BotEffortOption {
-  value: BotReasoningEffort;
-  label: string;
-  hint: string;
-}
-
-export const BOT_EFFORT_OPTIONS: readonly BotEffortOption[] = [
-  {value: 'low', label: '快速低档', hint: '响应更快，适合日常简短对话整理'},
-  {value: 'medium', label: '均衡中档', hint: '默认推荐，速度与细致度均衡'},
-  {value: 'high', label: '深度高档', hint: '分析更细致，适合较长对话与复杂跟进'},
-];
-
-export type BotStatusTone = 'ok' | 'warn' | 'danger' | 'muted';
-
-export interface BotCliStateMeta {
-  label: string;
-  tone: BotStatusTone;
-  detail: string;
-}
-
-export function describeBotCliState(state: BotCliState, available: boolean): BotCliStateMeta {
-  if (!available) {
-    return {
-      label: '仅电脑桌面端可用',
-      tone: 'muted',
-      detail: WEB_UNAVAILABLE_MESSAGE,
-    };
-  }
-  switch (state) {
-    case 'ready':
-      return {
-        label: '已就绪',
-        tone: 'ok',
-        detail: '本机 Codex 运行环境正常，可执行合成样本自检。',
-      };
-    case 'unverified':
-      return {
-        label: '待检查',
-        tone: 'muted',
-        detail: '尚未完成本机环境检查，可点击右侧按钮立即核对。',
-      };
-    case 'missing_cli':
-      return {
-        label: '未检测到 Codex',
-        tone: 'warn',
-        detail: '当前电脑尚未检测到官方 Codex 工具，请安装后再重新检查。',
-      };
-    case 'unauthenticated':
-      return {
-        label: '尚未登录',
-        tone: 'warn',
-        detail: '请在独立隔离目录完成官方 Codex 登录后重新检查。',
-      };
-    case 'blocked_shared_host':
-      return {
-        label: '共享电脑已停用',
-        tone: 'danger',
-        detail: '当前系统为多人共享环境，为防止成员间串号，本机智能体已自动停用。',
-      };
-    case 'containment_unavailable':
-      return {
-        label: '进程隔离不可用',
-        tone: 'danger',
-        detail: '当前电脑未能开启安全进程保护，暂不允许运行本机智能体。',
-      };
-    case 'error':
-      return {
-        label: '检查未通过',
-        tone: 'danger',
-        detail: '本机运行环境检查未通过，请查看下方提示后重试。',
-      };
-  }
-}
-
-export function describeBotContainment(mode: BotContainmentMode): string {
-  if (mode === 'windows_job_object') return 'Windows 进程隔离保护';
-  if (mode === 'posix_process_group') return '系统进程组保护';
-  return '暂未启用';
-}
-
-export function describeBotRunPhase(phase: BotRunPhase): string {
-  switch (phase) {
-    case 'idle':
-      return '空闲';
-    case 'checking':
-      return '正在检查本机运行环境…';
-    case 'starting':
-      return '正在启动隔离运行环境…';
-    case 'running':
-      return '正在运行合成样本自检…';
-    case 'validating':
-      return '正在核对自检结果…';
-    case 'completed':
-      return '自检已完成';
-    case 'cancelled':
-      return '已取消自检';
-    case 'failed':
-      return '自检未完成';
-  }
-}
-
-export function isBotRunActive(phase: BotRunPhase): boolean {
-  return phase === 'checking' || phase === 'starting' || phase === 'running' || phase === 'validating';
-}
-
-export function describeBotSchedulerState(
-  state: BotDesktopSchedulerStatus['state'],
-  paused: boolean,
-): {label: string; tone: BotStatusTone} {
-  if (paused) return {label: '队列已暂停', tone: 'warn'};
-  switch (state) {
-    case 'idle':
-      return {label: '空闲待命', tone: 'ok'};
-    case 'claiming':
-      return {label: '正在检查任务', tone: 'muted'};
-    case 'preparing':
-      return {label: '正在准备对话摘要', tone: 'muted'};
-    case 'running':
-      return {label: '正在整理对话', tone: 'warn'};
-    case 'committing':
-      return {label: '正在提交核对结果', tone: 'muted'};
-    case 'error':
-      return {label: '本机队列异常', tone: 'danger'};
-  }
 }
 
 function hasWave2SchedulerBridge(bridge: BotDesktopBridge | null): boolean {
@@ -257,23 +162,6 @@ export interface BotNotificationClickPayload {
   botId?: string | null;
   itemKey?: string | null;
   sourceKind?: string | null;
-}
-
-export function formatBotDuration(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return '0 ms';
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  return `${(ms / 1000).toFixed(2)} 秒`;
-}
-
-export function resolveBuiltinMcp(rawId: string | null | undefined): BotBuiltinMcpDescriptor | null {
-  if (!rawId) return null;
-  const trimmed = rawId.trim();
-  return BOT_BUILTIN_MCPS.find(item => item.id === trimmed) ?? null;
-}
-
-export function formatMcpPayloadLimit(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '受限只读';
-  return `≤ ${Math.floor(bytes).toLocaleString('en-US')} UTF-8 字节`;
 }
 
 function isBotDesktopBridge(raw: unknown): raw is BotDesktopBridge {
@@ -568,13 +456,18 @@ function normalizeReceipts(
 
 export function createBotDesktopClient(options?: {
   getWindow?: () => BotWindowLike | null | undefined;
+  localBridgeProbe?: 'auto' | 'always' | 'never';
+  fetcher?: typeof fetch;
 }): BotDesktopClient {
   const resolveWindow = options?.getWindow ?? defaultGetWindow;
+  const localBridgeProbeMode = options?.localBridgeProbe ?? 'auto';
   const listeners = new Set<() => void>();
 
   let sessionEpoch = 0;
   let windowBound = false;
   let smokeInFlight = false;
+  let localHttpBridge: BotDesktopBridge | null = null;
+  let localSession = new AbortController();
   let unsubStatus: (() => void) | null = null;
   let unsubProgress: (() => void) | null = null;
   let unsubScheduler: (() => void) | null = null;
@@ -651,8 +544,58 @@ export function createBotDesktopClient(options?: {
     safeCallUnsub(prevNotif);
   }
 
+  function resolveBridge(): BotDesktopBridge | null {
+    return probeBotDesktopBridge(resolveWindow()) ?? localHttpBridge;
+  }
+
+  function shouldProbeLocalBridge(): boolean {
+    if (probeBotDesktopBridge(resolveWindow())) return false;
+    if (localBridgeProbeMode === 'never') return false;
+    if (localBridgeProbeMode === 'always') return true;
+    return isLoopbackBrowserWindow(resolveWindow());
+  }
+
+  function triggerLocalBridgeProbe(): void {
+    if (!shouldProbeLocalBridge()) return;
+    const epoch = sessionEpoch;
+    void probeLocalBotBridge(options?.fetcher).then(payload => {
+      if (epoch !== sessionEpoch || !payload || probeBotDesktopBridge(resolveWindow())) return;
+      const nextBridge = createLocalHttpBotBridge(payload, {fetcher: options?.fetcher, session: localSession.signal});
+      localHttpBridge = nextBridge;
+      if (
+        listeners.size > 0 ||
+        botChatListeners.size > 0 ||
+        workspaceMutatedListeners.size > 0 ||
+        notificationClickListeners.size > 0
+      ) {
+        attachBridgeSubscriptions();
+      }
+      setState({
+        bridgePresent: true,
+        schedulerSupported: hasWave2SchedulerBridge(nextBridge),
+        codexAccountsSupported: hasCodexAccountsBridge(nextBridge),
+        providerAccountsSupported: hasProviderAccountsBridge(nextBridge),
+        mcpSupported: hasMcpBridge(nextBridge),
+        botChatSupported: hasBotChatBridge(nextBridge),
+        skillsSupported: hasBotSkillsBridge(nextBridge),
+        homeSupported: hasBotHomeBridge(nextBridge),
+        initialized: true,
+        status: payload.desktopStatus ?? {
+          ...idleBotDesktopStatus(1),
+          available: true,
+          cliState: 'ready',
+          cliPathVerified: true,
+          isolatedHomeReady: true,
+          lastCheckedAt: new Date().toISOString(),
+        },
+        error: '',
+      });
+      void getProviderAccounts();
+    });
+  }
+
   function attachBridgeSubscriptions(): BotDesktopBridge | null {
-    const bridge = probeBotDesktopBridge(resolveWindow());
+    const bridge = resolveBridge();
     if (!bridge) {
       detachBridgeSubscriptions();
       return null;
@@ -783,6 +726,9 @@ export function createBotDesktopClient(options?: {
   function resetForSessionChange(): void {
     sessionEpoch += 1;
     smokeInFlight = false;
+    localSession.abort();
+    localSession = new AbortController();
+    localHttpBridge = null;
     detachBridgeSubscriptions();
     const bridge = probeBotDesktopBridge(resolveWindow());
     const hasBridge = bridge !== null;
@@ -809,10 +755,11 @@ export function createBotDesktopClient(options?: {
       error: '',
     };
     emit();
+    triggerLocalBridgeProbe();
   }
 
   function ensureBridge(): BotDesktopBridge | null {
-    const bridge = probeBotDesktopBridge(resolveWindow());
+    const bridge = resolveBridge();
     if (!bridge) {
       detachBridgeSubscriptions();
       if (
@@ -1621,8 +1568,12 @@ export function createBotDesktopClient(options?: {
     if (typeof bridge.startBotChatTurn !== 'function') {
       return {ok: false, runId: '', chatId: input.chatId, codexThreadId: input.codexThreadId ?? null, text: '', code: 'error', error: LEGACY_SHELL_UNAVAILABLE_MESSAGE};
     }
+    const epoch = sessionEpoch;
+    const expired = (): BotChatTurnResult => ({ok: false, runId: '', chatId: input.chatId, codexThreadId: null,
+      text: '', code: 'cancelled', error: '登录状态已变更，请重试。'});
     try {
       const raw = await bridge.startBotChatTurn(input);
+      if (epoch !== sessionEpoch) return expired();
       const receipts = normalizeReceipts(raw?.receipts);
       if (raw && raw.ok) {
         return {
@@ -1647,6 +1598,7 @@ export function createBotDesktopClient(options?: {
         error: normalizeBotChatTurnError(code, raw?.error),
       };
     } catch (err) {
+      if (epoch !== sessionEpoch) return expired();
       const errObj = err && typeof err === 'object' ? (err as Record<string, unknown>) : null;
       const rawMessage = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
       const code = normalizeBotChatTurnCode(errObj?.code, rawMessage);
@@ -1940,7 +1892,7 @@ export function createBotDesktopClient(options?: {
   }
 
   async function runChatSuggest(input: BotChatSuggestInput): Promise<BotChatSuggestResult> {
-    const bridge = probeBotDesktopBridge(resolveWindow());
+    const bridge = resolveBridge();
     if (!bridge) {
       return {
         ok: false,
@@ -1991,7 +1943,7 @@ export function createBotDesktopClient(options?: {
   }
 
   async function cancelChatSuggest(runId?: string): Promise<{ok: boolean; cancelled: boolean}> {
-    const bridge = probeBotDesktopBridge(resolveWindow());
+    const bridge = resolveBridge();
     if (!bridge || typeof bridge.cancelChatSuggest !== 'function') {
       return {ok: false, cancelled: false};
     }
@@ -2024,6 +1976,7 @@ export function createBotDesktopClient(options?: {
   // Keep session-reset listeners attached from client creation until dispose()
   // so member switches on other pages still wipe cached desktop status/smoke results.
   attachWindowListeners();
+  triggerLocalBridgeProbe();
 
   function subscribe(listener: () => void): () => void {
     listeners.add(listener);
@@ -2045,6 +1998,9 @@ export function createBotDesktopClient(options?: {
   }
 
   function dispose(): void {
+    sessionEpoch += 1;
+    localSession.abort();
+    localHttpBridge = null;
     listeners.clear();
     botChatListeners.clear();
     workspaceMutatedListeners.clear();
@@ -2054,8 +2010,8 @@ export function createBotDesktopClient(options?: {
   }
 
   return {
-    isDesktopAvailable: () => probeBotDesktopBridge(resolveWindow()) !== null,
-    hasSchedulerSupport: () => hasWave2SchedulerBridge(probeBotDesktopBridge(resolveWindow())),
+    isDesktopAvailable: () => resolveBridge() !== null,
+    hasSchedulerSupport: () => hasWave2SchedulerBridge(resolveBridge()),
     getSnapshot: () => state,
     subscribe,
     refreshStatus,
@@ -2104,7 +2060,7 @@ export function createBotDesktopClient(options?: {
     cancelBotChatTurn,
     runChatSuggest,
     cancelChatSuggest,
-    hasChatSuggestSupport: () => typeof probeBotDesktopBridge(resolveWindow())?.runChatSuggest === 'function',
+    hasChatSuggestSupport: () => typeof resolveBridge()?.runChatSuggest === 'function',
     subscribeBotChatEvents,
     subscribeWorkspaceMutated,
     listBotSkills,

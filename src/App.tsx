@@ -116,7 +116,7 @@ function HistoryRoute() {
 function WorkspaceApp() {
   const {user, openAccess, standalone, ownerKey, logout} = useSession();
   const confirmDiscard = useConfirmDiscard();
-  const {store, data: savedData, setData: editData, saveState, flush, syncExternalCustomer, syncExternalWorkspace} = usePersistence(ownerKey);
+  const {store, data: savedData, setData: editData, saveState, flush, syncExternalCustomer, syncAppliedOrder, syncExternalWorkspace} = usePersistence(ownerKey);
   store.quotesOnly = user.role === 'member';
   useEffect(() => {
     if (store.phase === 'empty' && user.role === 'admin') {
@@ -251,11 +251,13 @@ function WorkspaceApp() {
     <span role={toast.kind === 'error' ? 'alert' : 'status'}><ToastIcon size={19} weight="fill" aria-hidden="true"/>{toast.text}</span>
     {toast.action && <button type="button" className="btn quiet" onClick={() => { setToast(null); toast.action?.run(); }}>{toast.action.label}</button>}
   </div>;
-  const value = {data, getCustomers: () => store.state.data?.customers ?? [], setData, updateQuote, saveState, flush, syncExternalCustomer, syncExternalWorkspace, notify};
+  const value = {data, getCustomers: () => store.state.data?.customers ?? [], setData, updateQuote, saveState, flush, syncExternalCustomer, syncAppliedOrder, syncExternalWorkspace, notify};
   if (ready && (picking || !company)) {
     return <Store.Provider value={value}>
       <PersistenceUI store={store} canInitialize={user.role === 'admin'}/>
-      <CompanyPicker notice={picking ? '' : notice} onChoose={choose} onCancel={picking && company ? () => setPicking(false) : undefined}/>
+      <CompanyPicker notice={picking ? '' : notice} onChoose={choose}
+        onCancel={picking && company ? () => setPicking(false) : undefined}
+        onSignOut={!openAccess && !standalone && !picking ? () => void handleSignOut() : undefined}/>
       {toastNode}
     </Store.Provider>;
   }

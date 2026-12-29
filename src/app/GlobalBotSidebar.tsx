@@ -2,6 +2,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
@@ -12,6 +13,7 @@ import {
   ArrowLineRight,
   ArrowSquareOut,
   ArrowUp,
+  Play,
   Plus,
   Robot,
   Stop,
@@ -19,6 +21,7 @@ import {
 } from '@phosphor-icons/react';
 import {BotMarkdown} from '../shared/BotMarkdown';
 import {BotOrchestrationPanel} from '../shared/BotOrchestrationPanel';
+import {useCompany} from '../shared/current-company';
 import {useGlobalBot} from '../shared/GlobalBotContext';
 import {
   GLOBAL_BOT_DEFAULT_WIDTH,
@@ -33,6 +36,11 @@ import {
   deriveRouteBotContext,
   resolveEffectiveScopedModel,
 } from '../shared/global-bot-state';
+import {parseAutopilotChatCommand} from '../shared/prospect-autopilot-client';
+import {
+  ProspectAutopilotCard,
+  type AutopilotLaunchPreset,
+} from '../shared/ProspectAutopilotCard';
 import {ProviderModelPicker} from '../shared/ProviderModelPicker';
 import {useShellChrome} from '../shared/shell-chrome';
 import {Btn, isImeComposing} from '../shared/ui';
@@ -62,7 +70,10 @@ export function GlobalBotSidebar({
 }) {
   const location = useLocation();
   const navigate = useNavigate();
+  const {company} = useCompany();
   const {botContext, hasPageRightPanel} = useShellChrome();
+  const [autopilotOpen, setAutopilotOpen] = useState(false);
+  const [autopilotPreset, setAutopilotPreset] = useState<AutopilotLaunchPreset | null>(null);
   const {
     enabled,
     bots,
@@ -172,6 +183,8 @@ export function GlobalBotSidebar({
 
   if (!visible) return null;
 
+  const isProspectingRoute = location.pathname.startsWith('/prospecting');
+
   const handleStartResize = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
@@ -217,6 +230,18 @@ export function GlobalBotSidebar({
   const handleSend = () => {
     const trimmed = draft.trim();
     if (!trimmed || runningTurn) return;
+    const parsedAutopilot = parseAutopilotChatCommand(trimmed);
+    if (parsedAutopilot.matched && activeBot) {
+      updateDraft(storageScopeKey, '');
+      setAutopilotOpen(true);
+      setAutopilotPreset({
+        productName: parsedAutopilot.productName,
+        region: parsedAutopilot.region,
+        autoRun: Boolean(parsedAutopilot.productName),
+        nonce: Date.now(),
+      });
+      return;
+    }
     void sendScopedMessage({
       scopeKey: activeScopeKey,
       storageScopeKey,
@@ -346,7 +371,32 @@ export function GlobalBotSidebar({
                 <span>带入当前对象</span>
               </button>
             )}
+            {isProspectingRoute && activeBot && (
+              <button
+                type="button"
+                className={`gbot-autopilot-trigger${autopilotOpen ? ' is-active' : ''}`}
+                aria-expanded={autopilotOpen}
+                onClick={() => setAutopilotOpen(prev => !prev)}
+              >
+                <Play size={11} weight="fill" aria-hidden="true"/>
+                <span>一键开发客户</span>
+              </button>
+            )}
           </div>
+        )}
+
+        {autopilotOpen && activeBot && (
+          <ProspectAutopilotCard
+            botId={activeBot.id}
+            chatId={activeChat?.id ?? null}
+            companyId={company.id}
+            preset={autopilotPreset}
+            onClose={() => setAutopilotOpen(false)}
+            onCompleted={() => {
+              if (activeChat) void loadScopedChat(activeScopeKey);
+            }}
+            onNavigate={path => navigate(path)}
+          />
         )}
 
         {!desktopOnline && (

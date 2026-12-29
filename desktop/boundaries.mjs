@@ -236,7 +236,7 @@ export async function guardSession(ses, config = {}) {
     ses.webRequest.onBeforeRequest(({resourceType, url, method, id, webContentsId}, answer) => {
       if (isSameOriginUrl(url, tradeKitOrigin)) {
         const path = new URL(url).pathname;
-        if (method === 'POST' && ['/api/login', '/api/setup', '/api/logout'].includes(path)) config.onSessionChange?.();
+        if (method === 'POST' && ['/api/login', '/api/setup', '/api/register', '/api/logout'].includes(path)) config.onSessionChange?.();
         if (webContentsId != null && path.startsWith('/api/') && config.sessionGeneration) {
           pending.set(id, config.sessionGeneration());
         }

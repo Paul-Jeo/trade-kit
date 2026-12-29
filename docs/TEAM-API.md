@@ -2,16 +2,21 @@
 
 以下账号流程适用于设置 `QUOTE_OPEN_ACCESS=0` 的工作空间。默认免登录，服务端使用内置管理员身份，账号管理入口关闭。访问规则见 [auth.ts](../server/auth.ts)。
 
-- `GET /api/session` → `{configured:boolean,user:{id,name,role:'admin'|'member'}|null}`。
-- `POST /api/setup` JSON `{name,password}`：只允许空成员库、loopback socket 与本机 Host（localhost、127.0.0.1、[::1]）建立首个管理员，返回 `{user}` 并设置 cookie。
-- `POST /api/login` JSON `{name,password}` → `{user}` 并设置 cookie。
-- `POST /api/logout` → `{ok:true}`，删除服务端会话并清 cookie。
-- 管理员 `GET /api/members` → `{members:[{id,name,role,createdAt}]}`。
-- 管理员 `POST /api/members` JSON `{name,password,role:'admin'|'member'}` → `{user}`。
+**分发给可信团队**时，可在账号模式的 API 进程显式设置 `QUOTE_ALLOW_REGISTRATION=1` 开放成员自助注册。默认关闭。开启后能访问本站的人均可加入当前共享工作区、读取团队业务数据，手机号只做格式校验，不验证归属。请先限制访问范围，公开站点请保持关闭。免登录和单机模式不开放注册。
 
-名称 1–80 字；密码 10–200 字。没有默认账号或密码。密码采用 scrypt；数据库保存会话令牌哈希。cookie 为 HttpOnly、SameSite=Strict，7 天有效。生产 HTTPS 可通过 `QUOTE_SECURE_COOKIE=1` 启用 Secure；本机开发不启用。
+- `GET /api/session` 返回 `{configured:boolean,user:{id,name,phone?,role:'admin'|'member'}|null}`，开放注册时带 `allowRegistration:true`。未配置管理员时页面只提供首次设置。
+- `POST /api/setup` 接收 `{name,phone,password}`，只允许空成员库、loopback socket 与本机 Host（localhost、127.0.0.1、[::1]）建立首个管理员。
+- `POST /api/register` 接收 `{name,phone,password}`，需已配置管理员并开放注册。只能注册普通成员，不接受客户端指定角色。
+- `POST /api/login` 接收 `{identifier,password}`，identifier 为手机号或成员名称。也兼容仅以 `name` 或 `phone` 代替 `identifier`。设置、注册和登录成功均返回 `{user}` 并设置 cookie。
+- `POST /api/logout` 删除服务端会话并清 cookie，返回 `{ok:true}`。
+- 管理员 `GET /api/members` 返回 `{members:[{id,name,phone,role,createdAt}]}`。
+- 管理员 `POST /api/members` 接收 `{name,phone,password,role:'admin'|'member'}`，返回 `{user}`，保留管理员自己的会话。
 
-无会话返回 401；角色不足返回 403；重名或重复首次配置返回 409；登录失败返回 401；超出限流返回 429。错误为 `{error}`。写入请求限制同源、JSON 类型及请求大小。登录与首次配置按来源地址限流，不相信客户端提交的角色。
+名称 1–80 字，密码 8–200 位。手机号去掉空白和连字符后需为 11 位中国大陆手机号或带 + 国家码的国际号码（7–15 位数字），在工作区内唯一，移除成员后释放。旧账号可继续用成员名称登录。新表单必填手机号，关闭自助注册时仅保留老客户端在本机初始化和管理员添加成员时省略手机号的兼容性。
+
+没有默认账号或密码。密码采用 scrypt，数据库保存会话令牌哈希。cookie 为 HttpOnly、SameSite=Strict，7 天有效。生产 HTTPS 可通过 `QUOTE_SECURE_COOKIE=1` 启用 Secure，本机开发不启用。
+
+无会话或登录失败返回 401，角色不足或未开放注册返回 403，重名、手机号重复或重复首次配置返回 409，超出限流返回 429。错误为 `{error}`。写入请求限制同源、JSON 类型及请求大小。登录、注册与首次配置共用来源地址限流。
 
 ## 工作区与模板
 
@@ -29,7 +34,7 @@
 
 ## 当前限制
 
-本批不提供公众注册、跨工作空间切换、邮件找回、成员删除、正式任务队列或公网部署。账号测试使用临时数据库和独立测试密码。SQLite、JSON 文件与浏览器存储不作为身份数据库。
+账号流程不提供跨工作空间切换或邮件找回。账号测试使用临时数据库和独立测试密码。SQLite、JSON 文件与浏览器存储不作为身份数据库。
 
 ## 报价级并发接口
 

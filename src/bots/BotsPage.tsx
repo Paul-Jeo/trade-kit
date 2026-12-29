@@ -2294,14 +2294,19 @@ function BotsWorkspace({userKey}: {userKey: string}) {
     setActionError('');
 
     if (auto.kind === 'crm_daily') {
-      if (!me?.ownAccounts.some(a => a.status === 'active')) {
-        setActionError('暂无已连接的聊天账号，请先在「聊天」页连接 WhatsApp、Zalo 或 Meta 账号后再运行。');
+      const hasActiveAccounts = Boolean(me?.ownAccounts?.some(a => a.status === 'active'));
+      if (!hasActiveAccounts) {
+        const msg = desktopState.schedulerSupported
+          ? '暂无已连接的聊天账号，请先在「聊天」页连接 WhatsApp、Zalo 或 Meta 账号后再运行。'
+          : '暂无已连接的聊天账号，请先在「聊天」页连接 WhatsApp、Zalo 或 Meta 账号后再运行。当前浏览器模式未连接桌面端定时调度器，如需直接使用本机 CLI 请运行自定义提示词自动化。';
+        setActionError(msg);
         return;
       }
       const opId = generateBotOperationId('crm-auto');
       const autoSyncUnbound = activeBot.autoSyncUnbound !== false;
       setLocalRunningAutoIds(prev => ({...prev, [auto.id]: true}));
       try {
+        let waitingDevice = false;
         if (desktopReady && desktopState.schedulerSupported) {
           const res = await botDesktopClient.triggerOwnRun({
             operationId: opId,
@@ -2319,15 +2324,27 @@ function BotsWorkspace({userKey}: {userKey: string}) {
             return;
           }
         } else {
-          await createBotRun({
+          const created = await createBotRun({
             operationId: opId,
             kind: 'crm_daily',
             autoSyncUnbound,
             automationId: auto.id,
           });
+          waitingDevice = created.run?.state === 'waiting_device';
         }
-        setAutomations(prev => prev.map(a => (a.id === auto.id ? {...a, running: true, lastStatus: '正在整理聊天账号的客户对话…'} : a)));
-        notify({text: `已启动「${auto.name}」，结果将同步写入主聊天与右侧事项`, kind: 'info'});
+        setAutomations(prev => prev.map(a => (a.id === auto.id ? {
+          ...a,
+          running: true,
+          lastStatus: waitingDevice
+            ? '已排队等待桌面端认领（打开 Vela 桌面端后自动开始整理）'
+            : '正在整理聊天账号的客户对话…',
+        } : a)));
+        notify({
+          text: waitingDevice
+            ? `「${auto.name}」已排队等待桌面端认领，请打开 Vela 桌面端执行`
+            : `已启动「${auto.name}」，结果将同步写入主聊天与右侧事项`,
+          kind: 'info',
+        });
         dispatchBotsInvalidate('bots-automation-run');
         if (activeHomeChat) {
           setActiveChatId(activeHomeChat.id);

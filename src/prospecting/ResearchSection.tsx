@@ -35,7 +35,8 @@ export function ResearchSection({
   onReportUpdated: (report: MarketResearchReport) => void;
   onJumpToLeads: (prefillQuery: string) => void;
 }) {
-  const {notify} = useStore();
+  const {notify,data} = useStore();
+  const productNames = [...new Set(data.productLibrary?.filter(p => !p.disabled).map(p => p.name.trim()).filter(Boolean))];
   const [draft, setDraft] = useState<ResearchDraft>(EMPTY_DRAFT);
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -72,8 +73,9 @@ export function ResearchSection({
       const created = await prospectingClient.createReport(checked.input);
       onReportCreated(created);
       setSelectedId(created.id);
-      setDraft(EMPTY_DRAFT);
-      notify({text: `已生成「${created.productName}」市场研究报告`, kind: 'success'});
+      if (created.status === 'ready') setDraft(prev => prev === draft ? EMPTY_DRAFT : prev);
+      notify({text: created.status === 'ready' ? '调研报告已保存' : '已保存初步结果，仍有资料待核对',
+        kind: created.status === 'ready' ? 'success' : 'info'});
     } catch (err) {
       setFormError(readableError(err instanceof Error ? err.message : '', '创建研究报告失败，草稿已保留，请重试'));
     } finally {
@@ -101,7 +103,7 @@ export function ResearchSection({
       <div className="prospecting-research-create">
         <div className="prospecting-section-bar">
           <div className="prospecting-section-title">
-            <h2>新建市场研究</h2>
+            <h2>市场调研</h2>
             <HelpTip
               label="市场研究说明"
               text="只填产品名称即可发起；地区、客户画像和关键词均为选填。系统会列出多条候选 HS 编码供你对比切换。"
@@ -142,13 +144,20 @@ export function ResearchSection({
           </div>
 
           <div className="prospecting-form-foot">
-            {formError ? (
-              <p className="prospecting-inline-error" role="alert">{formError}</p>
-            ) : (
-              <span className="prospecting-form-hint">仅「产品名称」必填，其余项可留空直接启动。</span>
+            {formError && <p className="prospecting-inline-error" role="alert">{formError}</p>}
+            {productNames.length > 0 && (
+                <select aria-label="从产品库选择" value={productNames.includes(draft.productName) ? draft.productName : ''}
+                  onChange={e => {
+                    const productName = e.target.value;
+                    setDraft(prev => ({...prev,productName}));
+                    setFormError('');
+                  }}>
+                  <option value="">从产品库选择</option>
+                  {productNames.map(name => <option key={name}>{name}</option>)}
+                </select>
             )}
             <Btn type="submit" primary disabled={submitting}>
-              {submitting ? '正在生成研究…' : '开始市场研究'}
+              {submitting ? '正在核对编码和行情…' : '一键调研'}
             </Btn>
           </div>
         </form>
@@ -248,11 +257,12 @@ export function ResearchSection({
                     quiet
                     onClick={() =>
                       onJumpToLeads(
-                        [activeReport.productName, activeReport.region].filter(Boolean).join(' '),
+                        [activeReport.productName, activeReport.region, activeReport.selectedHsCode,
+                          activeReport.customerProfile, ...activeReport.keywords ?? []].filter(Boolean).join(' ').slice(0,200),
                       )
                     }
                   >
-                    按此方向找潜客
+                    按此方向找客
                   </Btn>
                 </div>
               </header>
@@ -276,7 +286,7 @@ export function ResearchSection({
 
               <section className="prospecting-detail-block">
                 <div className="prospecting-block-head">
-                  <h4>候选 HS 编码（分离列示，点击切换口径）</h4>
+                  <h4>候选 HS 编码</h4>
                   <span className="prospecting-muted-note">
                     {activeReport.selectedHsCode
                       ? `当前选中：${activeReport.selectedHsCode}`
@@ -334,15 +344,35 @@ export function ResearchSection({
               </section>
 
               <section className="prospecting-detail-block">
+                <h4>区域销售与进口行情</h4>
+                {activeReport.regionMetrics?.length ? (
+                  <div className="prospecting-table-wrap">
+                    <table className="prospecting-table prospecting-market-table" aria-label="地区行情">
+                      <thead><tr>
+                        <th>地区</th><th>需求</th><th>销售或进口量</th><th>价格区间</th><th>统计口径与备注</th>
+                      </tr></thead>
+                      <tbody>{activeReport.regionMetrics.map((metric,index) => (
+                        <tr key={index}>
+                          <td>{metric.region}</td><td>{metric.demandLevel || '—'}</td>
+                          <td>{metric.estimatedVolume || '—'}</td><td>{metric.priceRange || '—'}</td>
+                          <td>{metric.note || '—'}</td>
+                        </tr>
+                      ))}</tbody>
+                    </table>
+                  </div>
+                ) : <p className="prospecting-muted-note">暂无可核对的地区行情，可补充目标地区或关键词后重新调研。</p>}
+              </section>
+
+              <section className="prospecting-detail-block">
                 <h4>可追溯来源</h4>
                 {activeReport.sources.length === 0 ? (
-                  <p className="prospecting-muted-note">当前为离线初筛，暂未关联外部公开网页来源。</p>
+                  <p className="prospecting-muted-note">暂无可引用的公开资料。</p>
                 ) : (
                   <ul className="prospecting-source-list">
                     {activeReport.sources.map((src, idx) => (
                       <li key={`${src.url}-${idx}`} className="prospecting-source-row">
                         <div className="prospecting-source-main">
-                          <span className="prospecting-chip is-muted">{src.lineRef || '公开来源'}</span>
+                          <span className="prospecting-chip is-muted">来源 {idx+1} · {src.lineRef || '公开资料'}</span>
                           <p>{src.excerpt}</p>
                         </div>
                         <a

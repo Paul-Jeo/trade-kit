@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {recomputeLeadDossier} from '../prospect-rules.ts';
+import {canDraftProspect, filterProspectLeads, recomputeLeadDossier} from '../prospect-rules.ts';
 import type {LeadDossier, LeadSummary, ProspectCrmDiff, ProspectEvidence} from '../prospect-types.ts';
 import {
   CRM_DIFF_CATEGORIES,
@@ -19,6 +19,7 @@ import {
   groupCrmDiffFields,
   hasUnresolvedConflicts,
   mergeDossierIntoLeads,
+  summarizeGeneration,
   summarizeLeadDimensions,
   validateEvidenceDraft,
 } from './dossier-state.ts';
@@ -272,4 +273,27 @@ test('U06 CRM conversion gate enforces explicit conflict choices, requiresTarget
 
   state = applyDecisionSelection(state, 'name', 'keep_crm');
   assert.equal(canConfirmCrmConversion({state, loading: false, submitting: false}), true);
+});
+
+test('screening intersects five dimensions, keeps projections after back-checks and blocks sent or DNC rows', () => {
+  const a: LeadSummary = {...makeDossier([]),sourceTypes:['agent_web','google_maps'],outreachStatus:'internal_draft'};
+  const b: LeadSummary = {...a,id:'b',country:'Chile',sourceTypes:['manual_import'],email:'invalid',outreachStatus:null};
+  const filters = {country:'越南',source:'google_maps',productFit:'not_found',hasEmail:true,outreachStatus:'internal_draft'} as const;
+  assert.deepEqual(filterProspectLeads([a,b],filters),[a]);
+  assert.deepEqual(filterProspectLeads([a,b],{hasEmail:false,outreachStatus:'none'}),[b]);
+  assert.deepEqual(filterProspectLeads([a,b],{...filters,productFit:'verified'}),[]);
+  assert.deepEqual(filterProspectLeads([a,b],{...filters,source:'manual_import'}),[]);
+  assert.deepEqual(filterProspectLeads([a,b],{...filters,country:'Chile'}),[]);
+  assert.equal(canDraftProspect(b),true);
+  assert.equal(canDraftProspect({...a,dnc:true}),false);
+  for (const status of ['sent','sending','manually_sent'] as const) assert.equal(canDraftProspect({...a,outreachStatus:status}),false);
+  assert.deepEqual(mergeDossierIntoLeads([a],makeDossier([]))[0],a);
+});
+
+test('a failed batch never navigates to an unrelated customer', () => {
+  const lead = makeDossier([]);
+  const result = summarizeGeneration({items:[{leadId:lead.id,ok:false,error:'请重试'}]},[lead]);
+  assert.equal(result.firstLeadId,undefined);
+  assert.equal(result.failed[0].name,lead.companyName);
+  assert.match(result.summary,/失败 1 家/);
 });

@@ -337,9 +337,7 @@ function ReminderBar({hasEnabledAccount, platform, refresh, nowMs, focusedRemind
 
 function ChatOrderAction({companyId, threadId}: {companyId: string; threadId: string}) {
   const navigate = useNavigate();
-  const {data, syncExternalCustomer} = useStore();
-  const latest = useRef(data);
-  latest.current = data;
+  const {syncAppliedOrder} = useStore();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [runId, setRunId] = useState('');
@@ -372,9 +370,11 @@ function ChatOrderAction({companyId, threadId}: {companyId: string; threadId: st
         const task = await fetchBotPrefill(id, signal);
         if (signal.aborted) return;
         if (task.state === 'completed' && task.appliedQuoteId) {
-          const synced = await syncExternalCustomer?.();
+          const outcome = await syncAppliedOrder(task.appliedQuoteId);
           if (signal.aborted) return;
-          if (!synced && !latest.current.quotes.some(q => q.id === task.appliedQuoteId)) {
+          if (outcome === 'failed') {
+            setMessage('订单已生成，暂时读不到最新内容，请重试查看订单。');
+          } else if (outcome === 'dirty_blocked') {
             setMessage('订单已生成，请保存当前修改后重试打开。');
           } else {
             navigate(`/orders/${encodeURIComponent(task.appliedQuoteId)}/preview`, {state: {aiOrderNotice: {
