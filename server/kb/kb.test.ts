@@ -88,13 +88,13 @@ test("knowledge API uses a private cluster, authenticated writes and atomic revi
     const state = "workspace" + scope;
     await api(state, "GET", undefined, 401);
     const setup = await fetch(base + "setup", { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: "kb-admin", password: "local-test-password" }) });
+      body: JSON.stringify({ name: "kb-admin", phone: "13800000001", password: "local-test-password" }) });
     assert.equal(setup.status, 200);
     cookie = setup.headers.get("set-cookie")!.split(";")[0];
     const credentials = { name: "kb-reader", password: "local-reader-password" };
     const headers = { cookie, "content-type": "application/json" };
     assert.equal((await fetch(base + "members", { method: "POST", headers,
-      body: JSON.stringify({ ...credentials, role: "member" }) })).status, 200);
+      body: JSON.stringify({ ...credentials, phone: "13800000002", role: "member" }) })).status, 200);
     const login = await fetch(base + "login", { method: "POST", headers, body: JSON.stringify(credentials) });
     const reader = { cookie: login.headers.get("set-cookie")!.split(";")[0] };
     await api(state, "GET", undefined, 200, reader);

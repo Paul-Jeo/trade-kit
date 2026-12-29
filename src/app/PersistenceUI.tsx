@@ -32,6 +32,7 @@ export function usePersistence(ownerKey: string) {
     setData: (fn: (data: Data) => Data) => { if (store.state.data) store.edit(fn(store.state.data)); },
     flush: () => store.flush(),
     syncExternalCustomer: () => store.syncExternalCustomer(),
+    syncAppliedOrder: (orderId: string) => store.syncAppliedOrder(orderId),
     syncExternalWorkspace: (expectedRevision?: number) => store.syncExternalWorkspace(expectedRevision),
   };
 }

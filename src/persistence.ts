@@ -2,6 +2,7 @@ import type { Data } from './domain.ts';
 import {encodeBackup, decodeBackup} from './backup-codec.ts';
 export const LEGACY_KEY = 'trade-kit-flow-prototype-v1';
 export const BACKUP_KEY = 'trade-kit-pending-v1';
+export type SyncOutcome = 'synced' | 'dirty_blocked' | 'noop' | 'failed';
 export type State = { revision: number; data: Data | null };
 export type Backup = State & { data: Data };
 export type Phase = 'loading' | 'empty' | 'saved' | 'saving' | 'pending' | 'failed' | 'conflict' | 'load-failed';
@@ -105,7 +106,7 @@ export class Persistence {
   private generation = 0;
   private baseline: State = {revision:0,data:null};
   private loading: Promise<void> | null = null;
-  private syncing: Promise<'synced' | 'dirty_blocked' | 'noop'> | null = null;
+  private syncing: Promise<SyncOutcome> | null = null;
   private pendingExternalSync = false;
   private pendingExternalNotifyDirty = false;
   private savingRequestInFlight = false;
@@ -360,7 +361,7 @@ export class Persistence {
   syncExternalCustomer(): Promise<boolean> {
     return this.runExternalSync(false).then(outcome => outcome === 'synced');
   }
-  syncExternalWorkspace(expectedRevision?: number): Promise<'synced' | 'dirty_blocked' | 'noop'> {
+  syncExternalWorkspace(expectedRevision?: number): Promise<SyncOutcome> {
     if (
       typeof expectedRevision === 'number' &&
       Number.isSafeInteger(expectedRevision) &&
@@ -372,7 +373,12 @@ export class Persistence {
     }
     return this.runExternalSync(true);
   }
-  private runExternalSync(notifyDirty: boolean): Promise<'synced' | 'dirty_blocked' | 'noop'> {
+  async syncAppliedOrder(orderId: string): Promise<SyncOutcome> {
+    const outcome = await this.syncExternalWorkspace();
+    if (outcome === 'dirty_blocked' || outcome === 'failed') return outcome;
+    return this.state.data?.quotes.some(q => q.id === orderId && q.docType === 'order') ? outcome : 'failed';
+  }
+  private runExternalSync(notifyDirty: boolean): Promise<SyncOutcome> {
     if(this.syncing) {
       this.pendingExternalSync = true;
       if (notifyDirty) this.pendingExternalNotifyDirty = true;
@@ -391,8 +397,8 @@ export class Persistence {
   private canSyncExternal(): boolean {
     return !this.savingRequestInFlight && !this.recovering && this.phase !== 'loading' && this.phase !== 'load-failed' && this.phase !== 'conflict';
   }
-  private async syncExternalLoop(initialNotifyDirty: boolean): Promise<'synced' | 'dirty_blocked' | 'noop'> {
-    let outcome: 'synced' | 'dirty_blocked' | 'noop' = 'noop';
+  private async syncExternalLoop(initialNotifyDirty: boolean): Promise<SyncOutcome> {
+    let outcome: SyncOutcome = 'noop';
     let notifyDirty = initialNotifyDirty;
     do {
       this.pendingExternalSync = false;
@@ -401,23 +407,22 @@ export class Persistence {
         this.pendingExternalNotifyDirty = false;
       }
       const stepOutcome = await this.syncExternalStep(notifyDirty);
-      if (stepOutcome === 'synced') outcome = 'synced';
-      else if (stepOutcome === 'dirty_blocked' && outcome !== 'synced') outcome = 'dirty_blocked';
+      if (stepOutcome !== 'noop' || outcome !== 'synced') outcome = stepOutcome;
     } while (this.pendingExternalSync && this.canSyncExternal());
     return outcome;
   }
-  private async syncExternalStep(notifyDirty: boolean): Promise<'synced' | 'dirty_blocked' | 'noop'> {
+  private async syncExternalStep(notifyDirty: boolean): Promise<SyncOutcome> {
     try {
       if(this.loading) await this.loading;
-      if(!this.canSyncExternal()) return 'noop';
+      if(!this.canSyncExternal()) return this.dirty ? 'dirty_blocked' : 'failed';
       const r=await this.request('/api/state');
-      if(!r.ok) return 'noop';
+      if(!r.ok) return 'failed';
       const remote=await this.read(r) as State;
-      if(!Number.isSafeInteger(remote.revision) || remote.revision < 0) return 'noop';
-      const initialEmptyFilled = this.phase === 'empty' && !this.baseline.data && Boolean(remote.data);
-      if(!initialEmptyFilled && (!remote.data || remote.revision<=this.baseline.revision)) return 'noop';
-      if(remote.data) parseData(JSON.stringify(remote.data));
-      if(!this.canSyncExternal()) return 'noop';
+      if(!Number.isSafeInteger(remote.revision) || remote.revision < this.baseline.revision) return 'failed';
+      if(!remote.data) return remote.data === null && this.phase === 'empty' ? 'noop' : 'failed';
+      if(this.phase !== 'empty' && remote.revision === this.baseline.revision) return 'noop';
+      parseData(JSON.stringify(remote.data));
+      if(!this.canSyncExternal()) return this.dirty ? 'dirty_blocked' : 'failed';
       if(!this.dirty && (this.phase==='saved' || this.phase==='empty')) {
         this.baseline=structuredClone(remote);
         this.state=structuredClone(remote);
@@ -441,7 +446,7 @@ export class Persistence {
         return 'dirty_blocked';
       }
       return 'noop';
-    } catch { return 'noop'; }
+    } catch { return 'failed'; }
   }
   async resolveConflict(keepCopies: boolean) {
     if (this.recovering || this.running) return false;

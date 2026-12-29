@@ -6771,3 +6771,51 @@ test('PAUL-9 bound Gmail/MCP single & batch send, lookup recovery, analytics rep
     );
   }
 });
+
+test('a failed workspace refresh cannot be reported as a fresh overview; knowledge writes are admin only', async context => {
+  const data = qaWorkspace();
+  const snapshot = makeBrowserCrmSnapshot([]);
+  const page = await browser.newPage();
+  context.after(() => page.close());
+  page.setDefaultTimeout(10000);
+  let role = 'member';
+  let offline = false;
+  const {DEFAULT_KB_PRICING_CONFIG: pricingConfig, DEFAULT_KB_GUARD_CONFIG: guardConfig} = await import('../../src/kb-types.ts');
+  await page.addInitScript(id => localStorage.setItem('trade-kit-current-company', id), data.companies[0].id);
+  await page.route('**/*', route => {
+    const request = route.request();
+    const {pathname} = new URL(request.url());
+    if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    const json = value => route.fulfill({json: value});
+    if (pathname === '/api/session') return json({openAccess: false, user: {id: role, role, name: role}});
+    if (pathname === '/api/state') return offline ? route.fulfill({status: 503, json: {error: 'offline'}}) : json({revision: 1, data});
+    if (pathname === '/api/crm/snapshot') return json(snapshot);
+    if (pathname === '/api/kb/workspace') return json({
+      company: {pricingConfig, guardConfig}, skill: {}, quotes: [], assets: [],
+      entries: [{id: 'rule', kind: 'rule', topic: '', status: 'active', title: '条款', content: '按合同执行', priority: 1}],
+    });
+    return route.fulfill({status: 404, json: {}});
+  });
+  await page.goto('https://trade-kit.test/');
+  const refresh = page.getByRole('button', {name: '同步刷新'});
+  await refresh.waitFor();
+  offline = true;
+  await refresh.click();
+  await page.locator('.toast[data-kind="error"]', {hasText: '未能完整刷新'}).waitFor();
+  offline = false;
+  await refresh.click();
+  await page.locator('.toast[data-kind="info"]', {hasText: '已刷新最新数据'}).waitFor();
+
+  await page.goto('https://trade-kit.test/knowledge');
+  const kb = page.locator('.kb-page');
+  await kb.getByText('按合同执行').waitFor();
+  await kb.getByRole('button', {name: /报价公式与防撞单设置/}).click();
+  assert.equal(await kb.getByLabel('参考汇率', {exact: false}).isEditable(), false);
+  assert.equal(await kb.getByRole('button', {name: /新增|导入|编辑|删除|废弃|保存/}).count(), 0);
+  assert.equal(await kb.getByRole('button', {name: '导出资料'}).isEnabled(), true);
+  role = 'admin';
+  await page.reload();
+  await kb.getByRole('button', {name: '编辑'}).waitFor();
+  assert.equal(await kb.getByRole('button', {name: '导入本地文件夹'}).isEnabled(), true);
+});
