@@ -34,7 +34,7 @@ const EMPTY_CRM: CrmSnapshotDashboard = {
 };
 
 export function OverviewPage() {
-  const {data, notify, syncExternalCustomer} = useStore();
+  const {data, notify, syncExternalCustomer, syncExternalWorkspace} = useStore();
   const {openAccess} = useSession();
   const {company} = useCompany();
   const navigate = useNavigate();
@@ -65,9 +65,15 @@ export function OverviewPage() {
     setSyncing(true);
     try {
       const message = await startOverviewSync(openAccess ? null : botDesktopClient);
-      await syncExternalCustomer?.();
+      const workspace = await syncExternalWorkspace();
       const latest = await refreshCrm();
-      notify(latest ? {text: message, kind: 'info'} : {text: '客户统计未能刷新，请重试', kind: 'error'});
+      if (workspace === 'dirty_blocked') {
+        notify({text: '已保留本地修改，请先保存再刷新概览', kind: 'error'});
+      } else if (workspace === 'failed' || !latest) {
+        notify({text: workspace === 'failed' ? '概览未能完整刷新，请重试' : '客户统计未能刷新，请重试', kind: 'error'});
+      } else {
+        notify({text: message, kind: 'info'});
+      }
     } finally {
       setSyncing(false);
     }

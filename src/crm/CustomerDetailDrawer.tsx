@@ -206,7 +206,7 @@ export function CustomerDetailDrawer({
   onToggleTag: (tagId: string, linked: boolean) => Promise<void>;
 }) {
   const crm = useCrmStore();
-  const {notify, syncExternalCustomer} = useStore();
+  const {notify, syncExternalWorkspace} = useStore();
   const {openAccess} = useSession();
   const setMaster = (patch: Partial<Draft>) => setMasterDraft({...masterDraft, ...patch});
   const setCrm = (patch: Partial<CrmProfileDraft>) => setCrmDraft({...crmDraft, ...patch});
@@ -252,9 +252,9 @@ export function CustomerDetailDrawer({
       setAiUpdate(current => current?.jobId === result.jobId ? undefined : current);
       setTimelineRevision(value => value + 1);
       dispatchBotsInvalidate('crm-store');
-      await syncExternalCustomer?.();
+      const workspace = await syncExternalWorkspace();
       const refreshed = await crm.refresh();
-      notify(refreshed ? {text: result.summary, kind: 'success'} : {text: '已撤销，请刷新客户档案', kind: 'info'});
+      notify(refreshed && (workspace === 'synced' || workspace === 'noop') ? {text: result.summary, kind: 'success'} : {text: '已撤销，请刷新客户档案', kind: 'info'});
     } catch (error) {
       if (!isAbortError(error)) notify({text: '暂时无法撤销，请刷新后重试', kind: 'error'});
     } finally {

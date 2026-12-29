@@ -29,6 +29,7 @@ import {
   type KbStockStatus,
   type KbWorkspaceResponse,
 } from '../kb-types';
+import {useSession} from '../shared/Accounts';
 import {useCompany} from '../shared/current-company';
 import {ModulePendingBadge} from '../shared/ModulePendingBadge';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
@@ -174,6 +175,7 @@ async function downloadExportBundle(bundle: KbExportBundle, companyName: string)
 
 export function KnowledgeBasePage() {
   const {company} = useCompany();
+  const canEdit = useSession().user.role === 'admin';
   const {notify} = useStore();
 
   const [workspace, setWorkspace] = useState<KbWorkspaceResponse | null>(null);
@@ -371,7 +373,7 @@ export function KnowledgeBasePage() {
   }, [assets, assetQuery, assetPolicyFilter]);
 
   const handleSaveConfig = async () => {
-    if (!configDraft || !workspace) return;
+    if (!canEdit || !configDraft || !workspace || savingConfig) return;
     const fxRate = Number(configDraft.fxRate.trim());
     const markupPercent = Number(configDraft.markupPercent.trim());
     const decimalPlaces = Number(configDraft.decimalPlaces.trim());
@@ -635,8 +637,9 @@ export function KnowledgeBasePage() {
               <DownloadSimple size={15} aria-hidden="true" />
               {exporting ? '导出中…' : '导出资料'}
             </Btn>
-            {tab !== 'assets' && (
-              <Btn primary disabled={loading} onClick={() => setImportOpen(true)}>
+            {!canEdit && <span className="muted">仅管理员可修改</span>}
+            {canEdit && tab !== 'assets' && (
+              <Btn primary disabled={loading || !workspace} onClick={() => setImportOpen(true)}>
                 <FolderOpen size={15} aria-hidden="true" />
                 导入本地文件夹
               </Btn>
@@ -748,6 +751,7 @@ export function KnowledgeBasePage() {
                         <input
                           type="text"
                           inputMode="decimal"
+                          readOnly={!canEdit || savingConfig}
                           value={configDraft.fxRate}
                           onChange={e => setConfigDraft({...configDraft, fxRate: e.target.value})}
                         />
@@ -757,6 +761,7 @@ export function KnowledgeBasePage() {
                         <input
                           type="text"
                           inputMode="decimal"
+                          readOnly={!canEdit || savingConfig}
                           value={configDraft.markupPercent}
                           onChange={e => setConfigDraft({...configDraft, markupPercent: e.target.value})}
                         />
@@ -768,6 +773,7 @@ export function KnowledgeBasePage() {
                           min={0}
                           max={6}
                           inputMode="numeric"
+                          readOnly={!canEdit || savingConfig}
                           value={configDraft.decimalPlaces}
                           onChange={e => setConfigDraft({...configDraft, decimalPlaces: e.target.value})}
                         />
@@ -775,6 +781,7 @@ export function KnowledgeBasePage() {
                       <label className="form-field">
                         <span>默认贸易条款</span>
                         <input
+                          readOnly={!canEdit || savingConfig}
                           value={configDraft.defaultIncoterms}
                           onChange={e => setConfigDraft({...configDraft, defaultIncoterms: e.target.value})}
                           placeholder="FOB China"
@@ -787,6 +794,7 @@ export function KnowledgeBasePage() {
                           min={0}
                           max={720}
                           inputMode="numeric"
+                          readOnly={!canEdit || savingConfig}
                           value={configDraft.colleagueWindowHours}
                           onChange={e => setConfigDraft({...configDraft, colleagueWindowHours: e.target.value})}
                         />
@@ -794,6 +802,7 @@ export function KnowledgeBasePage() {
                       <label className="form-field kb-settings-wide">
                         <span>同事姓名列表（逗号分隔）</span>
                         <input
+                          readOnly={!canEdit || savingConfig}
                           value={configDraft.colleagueNames}
                           onChange={e => setConfigDraft({...configDraft, colleagueNames: e.target.value})}
                           placeholder="例如：张伟, 李敏"
@@ -802,6 +811,7 @@ export function KnowledgeBasePage() {
                       <label className="form-field kb-settings-wide">
                         <span>对外禁用词（逗号分隔）</span>
                         <input
+                          readOnly={!canEdit || savingConfig}
                           value={configDraft.banTerms}
                           onChange={e => setConfigDraft({...configDraft, banTerms: e.target.value})}
                           placeholder="例如：成本底价, 内部出厂价"
@@ -809,7 +819,7 @@ export function KnowledgeBasePage() {
                       </label>
                     </div>
 
-                    <div className="kb-settings-actions">
+                    {canEdit && <div className="kb-settings-actions">
                       {configDirty && savedConfigDraft && (
                         <Btn
                           quiet
@@ -825,7 +835,7 @@ export function KnowledgeBasePage() {
                       <Btn type="submit" disabled={savingConfig || !configDirty}>
                         {savingConfig ? '保存中…' : '保存规则设置'}
                       </Btn>
-                    </div>
+                    </div>}
                   </form>
                 )}
               </div>
@@ -853,20 +863,20 @@ export function KnowledgeBasePage() {
                 </div>
                 <div className="kb-toolbar-right">
                   <span className="kb-count-pill kb-num">{filteredRules.length} 条</span>
-                  <Btn onClick={() => setEditorTarget({type: 'entry', kind: 'rule'})}>
+                  {canEdit && <Btn onClick={() => setEditorTarget({type: 'entry', kind: 'rule'})}>
                     <Plus size={15} aria-hidden="true" />
                     新增红线
-                  </Btn>
+                  </Btn>}
                 </div>
               </div>
 
               {!rules.length ? (
                 <Empty title="还没有录入业务红线">
                   <p>把报价底线、禁发规定和同事防撞单要求记在这里，或直接导入本地资料文件夹。</p>
-                  <div className="row-actions kb-empty-actions">
+                  {canEdit && <div className="row-actions kb-empty-actions">
                     <Btn onClick={() => setEditorTarget({type: 'entry', kind: 'rule'})}>新增红线</Btn>
                     <Btn onClick={() => setImportOpen(true)}>导入本地文件夹</Btn>
-                  </div>
+                  </div>}
                 </Empty>
               ) : !filteredRules.length ? (
                 <Empty title="没有符合条件的业务红线">
@@ -933,20 +943,20 @@ export function KnowledgeBasePage() {
                 </div>
                 <div className="kb-toolbar-right">
                   <span className="kb-count-pill kb-num">{filteredQuotes.length} 条</span>
-                  <Btn onClick={() => setEditorTarget({type: 'quote'})}>
+                  {canEdit && <Btn onClick={() => setEditorTarget({type: 'quote'})}>
                     <Plus size={15} aria-hidden="true" />
                     新增报价
-                  </Btn>
+                  </Btn>}
                 </div>
               </div>
 
               {!quotes.length ? (
                 <Empty title="还没有产品报价表">
                   <p>可以直接导入本地 Excel / CSV 报价表，也可以先手动添加常推型号。</p>
-                  <div className="row-actions kb-empty-actions">
+                  {canEdit && <div className="row-actions kb-empty-actions">
                     <Btn onClick={() => setEditorTarget({type: 'quote'})}>新增报价</Btn>
                     <Btn onClick={() => setImportOpen(true)}>导入本地文件夹</Btn>
-                  </div>
+                  </div>}
                 </Empty>
               ) : !filteredQuotes.length ? (
                 <Empty title="没有匹配的产品报价">
@@ -974,9 +984,9 @@ export function KnowledgeBasePage() {
                           参考美元价（{pricingConfig.defaultIncoterms || 'FOB'}）
                         </th>
                         <th scope="col">状态</th>
-                        <th scope="col" className="kb-col-ops">
+                        {canEdit && <th scope="col" className="kb-col-ops">
                           <span className="visually-hidden">操作</span>
-                        </th>
+                        </th>}
                       </tr>
                     </thead>
                     <tbody>
@@ -1016,7 +1026,7 @@ export function KnowledgeBasePage() {
                             <td>
                               <span className={`kb-pill ${stock.tone}`}>{stock.label}</span>
                             </td>
-                            <td className="kb-col-ops">
+                            {canEdit && <td className="kb-col-ops">
                               <span className="row-actions">
                                 <IconBtn
                                   label={`编辑 ${row.brand} ${row.model}`}
@@ -1034,7 +1044,7 @@ export function KnowledgeBasePage() {
                                   <Trash size={15} aria-hidden="true" />
                                 </IconBtn>
                               </span>
-                            </td>
+                            </td>}
                           </tr>
                         );
                       })}
@@ -1083,20 +1093,20 @@ export function KnowledgeBasePage() {
                 </div>
                 <div className="kb-toolbar-right">
                   <span className="kb-count-pill kb-num">{filteredFacts.length} 条</span>
-                  <Btn onClick={() => setEditorTarget({type: 'entry', kind: 'fact'})}>
+                  {canEdit && <Btn onClick={() => setEditorTarget({type: 'entry', kind: 'fact'})}>
                     <Plus size={15} aria-hidden="true" />
                     新增问答
-                  </Btn>
+                  </Btn>}
                 </div>
               </div>
 
               {!facts.length ? (
                 <Empty title="还没有市场与常见问答">
                   <p>按主题整理清关要求、认证口径、付款方式和客户常见疑问，团队随时可查。</p>
-                  <div className="row-actions kb-empty-actions">
+                  {canEdit && <div className="row-actions kb-empty-actions">
                     <Btn onClick={() => setEditorTarget({type: 'entry', kind: 'fact'})}>新增问答</Btn>
                     <Btn onClick={() => setImportOpen(true)}>导入本地文件夹</Btn>
-                  </div>
+                  </div>}
                 </Empty>
               ) : !filteredFacts.length ? (
                 <Empty title="没有符合条件的市场与问答">
@@ -1168,7 +1178,7 @@ export function KnowledgeBasePage() {
                 </div>
                 <div className="kb-toolbar-right">
                   <span className="kb-count-pill kb-num">{filteredAssets.length} 份</span>
-                  {assets.length > 0 && (
+                  {canEdit && assets.length > 0 && (
                     <Btn primary onClick={() => setEditorTarget({type: 'asset'})}>
                       <Plus size={15} aria-hidden="true" />
                       登记素材
@@ -1180,12 +1190,12 @@ export function KnowledgeBasePage() {
               {!assets.length ? (
                 <Empty title="还没有登记素材">
                   <p>支持拖入单个文件、整个文件夹或填写本地路径，按“允许外发 / 禁止外发”管理聊天可发素材。</p>
-                  <div className="row-actions kb-empty-actions">
+                  {canEdit && <div className="row-actions kb-empty-actions">
                     <Btn primary onClick={() => setEditorTarget({type: 'asset'})}>
                       <Plus size={15} aria-hidden="true" />
                       登记素材
                     </Btn>
-                  </div>
+                  </div>}
                 </Empty>
               ) : !filteredAssets.length ? (
                 <Empty title="没有匹配的素材记录">
@@ -1207,9 +1217,9 @@ export function KnowledgeBasePage() {
                         <th scope="col">用途说明</th>
                         <th scope="col">外发权限</th>
                         <th scope="col">备注</th>
-                        <th scope="col" className="kb-col-ops">
+                        {canEdit && <th scope="col" className="kb-col-ops">
                           <span className="visually-hidden">操作</span>
-                        </th>
+                        </th>}
                       </tr>
                     </thead>
                     <tbody>
@@ -1229,9 +1239,9 @@ export function KnowledgeBasePage() {
                             <td>
                               <button
                                 type="button"
-                                disabled={togglingAssetId === asset.id}
+                                disabled={!canEdit || togglingAssetId === asset.id}
                                 className={`kb-pill kb-pill-toggle ${policy.tone}`}
-                                title="点击切换允许 / 禁止外发"
+                                title={canEdit ? "点击切换允许 / 禁止外发" : policy.label}
                                 onClick={() => void handleToggleAssetPolicy(asset)}
                               >
                                 {asset.sendPolicy === 'forbidden' && <Prohibit size={12} aria-hidden="true" />}
@@ -1247,7 +1257,7 @@ export function KnowledgeBasePage() {
                                 <span className="muted">—</span>
                               )}
                             </td>
-                            <td className="kb-col-ops">
+                            {canEdit && <td className="kb-col-ops">
                               <span className="row-actions">
                                 <IconBtn
                                   label={`编辑 ${asset.filename}`}
@@ -1265,7 +1275,7 @@ export function KnowledgeBasePage() {
                                   <Trash size={15} aria-hidden="true" />
                                 </IconBtn>
                               </span>
-                            </td>
+                            </td>}
                           </tr>
                         );
                       })}
@@ -1357,6 +1367,7 @@ function EntryRow({
   onToggleStatus: () => void;
   onDelete: () => void;
 }) {
+  const canEdit = useSession().user.role === 'admin';
   const isDeprecated = entry.status === 'deprecated';
   return (
     <li className={`kb-entry-row${isDeprecated ? ' is-deprecated' : ''}`}>
@@ -1378,7 +1389,7 @@ function EntryRow({
         )}
       </div>
 
-      <div className="kb-entry-actions">
+      {canEdit && <div className="kb-entry-actions">
         <Btn quiet onClick={onEdit}>
           编辑
         </Btn>
@@ -1395,7 +1406,7 @@ function EntryRow({
         <IconBtn label={`删除 ${entry.title}`} onClick={onDelete}>
           <Trash size={15} aria-hidden="true" />
         </IconBtn>
-      </div>
+      </div>}
     </li>
   );
 }
