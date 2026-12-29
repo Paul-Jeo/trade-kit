@@ -7,7 +7,7 @@ import { openAccess, requestUser } from '../auth.ts';
 import { checkOrigin, checkWrite, perMinute, requestUrl } from '../http/guards.ts';
 import { id as crmId, object } from '../crm/validation.ts';
 import { convertToCrm, previewCrmDiff } from './conversion.ts';
-import { dossier, listLeads, runDossier } from './dossier.ts';
+import { dossier, enrichLead, listLeads, runDossier, updateLead } from './dossier.ts';
 import { contact, getProspectAnalytics, listFollowups, resolveFollowup, syncProspectReplies } from './followups.ts';
 import { batchSendOutreachDrafts, finalizeOutreachDraft, GateError, listOutreachDrafts,
   saveOutreachDraft, sendOutreachDraft } from './outreach.ts';
@@ -105,6 +105,19 @@ export function createProspectingApi(providers: Providers = {}) {
         if (typeof body.code !== 'string' || !Number.isSafeInteger(body.hsVersion)) invalid();
         return reply(200,await selectHs(user.id,uuid(hs[1]),body.code,body.hsVersion));
       }
+      const leadPatch = /^leads\/([^/]+)$/.exec(path);
+      if (req.method === 'PATCH' && leadPatch) {
+        if (body.ignored !== undefined && typeof body.ignored !== 'boolean') invalid();
+        return reply(200,await updateLead(user.id,uuid(leadPatch[1]),{
+          ignored: body.ignored,
+          notes: optionalText(body.notes,4000),
+          email: optionalText(body.email,320),
+          phone: optionalText(body.phone,64),
+          whatsapp: optionalText(body.whatsapp,64),
+          contactPerson: optionalText(body.contactPerson,120),
+          country: optionalText(body.country,160),
+        }));
+      }
       if (req.method !== 'POST') return next();
       if (path === 'analytics/sync-replies') {
         const since = optionalText(body.since,50);
@@ -154,9 +167,13 @@ export function createProspectingApi(providers: Providers = {}) {
         const eventKind = CONTACT_EVENTS.find(kind => kind === body.eventKind) ?? invalid();
         return reply(200,await contact(user.id,id,{...contactInput(body),eventKind}));
       }
-      const lead = /^leads\/([^/]+)\/(dossier\/run|evidences|crm-diff|convert-crm|evidences\/([^/]+)\/(revoke|restore))$/.exec(path);
+      const lead = /^leads\/([^/]+)\/(enrich|dossier\/run|evidences|crm-diff|convert-crm|evidences\/([^/]+)\/(revoke|restore))$/.exec(path);
       if (lead) {
         const id = uuid(lead[1]);
+        if (lead[2] === 'enrich') {
+          limit(user.id);
+          return reply(200,await enrichLead(user.id,id,providers));
+        }
         if (lead[2] === 'dossier/run') {
           limit(user.id);
           return reply(200,await runDossier(user.id,id,body,providers));
@@ -199,6 +216,7 @@ export function createProspectingApi(providers: Providers = {}) {
       if (error instanceof GateError) return reply(error.status,{error:error.message,gates:error.gates,
         blockers:error.gates.filter(g => g.status === 'blocked')});
       if (error instanceof ApiError) return reply(error.status,{error:error.message});
+      console.error('[prospecting-api]', error);
       return reply(503,{error:'主动获客暂不可用，请稍后重试'});
     }
   });

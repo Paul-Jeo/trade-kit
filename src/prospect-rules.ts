@@ -1,5 +1,6 @@
 import { DOSSIER_DIMENSIONS, EVIDENCE_SOURCES, PROSPECT_BUCKETS, PROSPECT_CRM_FIELDS, PROSPECT_SOURCES,
-  type LeadSummary, type ProspectLeadFilters, type ProspectOutreachDraft, type ProspectSource, type RegionMarketMetric,
+  type LeadSummary, type ProspectLeadFilters, type ProspectLeadStage, type ProspectOutreachDraft, type ProspectSocialLinks,
+  type ProspectSource, type RegionMarketMetric,
   type AppliedFields, type CrmDecisions, type CrmFieldDiff, type DossierAssessment, type DossierDimension,
   type DossierStatus, type EvidenceInput, type ProspectCrmCustomer, type ProspectEvidence,
   type ContactEvent, type FollowupStep, type OutreachFields, type OutreachGate,
@@ -182,21 +183,219 @@ export function evidenceInput(raw: EvidenceInput): EvidenceInput {
   return {dimensionKey,sourceKind,verdict,url,excerpt,lineRef:cleanPublicText(field(raw.lineRef ?? '',100))};
 }
 
+const IGNORED_EMAIL_DOMAINS = /(?:example\.(?:com|org|net)|sentry\.io|wixpress\.com|w3\.org|schema\.org|wordpress\.org|gravatar\.com|googleusercontent\.com|domain\.com|email\.com|xxx\.xxx)$/i;
+const IGNORED_EMAIL_LOCAL = /^(?:xxx+|your[-_.]?email|name|user|test|noreply|no-reply|donotreply)$/i;
+const IGNORED_EMAIL_EXTENSIONS = /\.(?:png|jpe?g|gif|svg|webp|ico|css|js|woff2?|ttf|eot|pdf)$/i;
+
 export function contactEmails(excerpt: string): string[] {
-  return excerpt.match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi) ?? [];
+  const matches = excerpt.match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi) ?? [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of matches) {
+    const email = raw.trim().toLowerCase();
+    const [local, domain] = email.split('@');
+    if (!isValidOutreachEmail(email) || !local || !domain) continue;
+    if (IGNORED_EMAIL_DOMAINS.test(domain) || IGNORED_EMAIL_EXTENSIONS.test(email)) continue;
+    if (IGNORED_EMAIL_LOCAL.test(local) && /^(?:test|xxx+|domain|example)\./i.test(domain)) continue;
+    if (/^(?:xxx+|your[-_.]?email)$/i.test(local)) continue;
+    if (!seen.has(email)) {
+      seen.add(email);
+      out.push(email);
+    }
+  }
+  return out;
 }
 
 export function isValidOutreachEmail(email: string) {
   return /^[\w+-]+(?:\.[\w+-]+)*@(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}$/i.test(email.trim());
 }
 
+function normalizePhoneCandidate(raw: string): string | null {
+  const cleaned = raw.replace(/[^\d+()\s.-]/g, '').replace(/\s+/g, ' ').trim();
+  const digits = cleaned.replace(/\D/g, '');
+  if (digits.length < 7 || digits.length > 16) return null;
+  if (/^(?:19|20)\d{6}$/.test(digits)) return null;
+  if (/^(\d)\1{6,}$/.test(digits)) return null;
+  return cleaned.startsWith('+') ? '+' + digits.replace(/^0+/, '') : cleaned;
+}
+
+function normalizeWhatsappNumber(raw: string): string | null {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length < 7 || digits.length > 16) return null;
+  return '+' + digits;
+}
+
+const CCTLD_COUNTRIES: Record<string, string> = {
+  vn: 'Vietnam', th: 'Thailand', id: 'Indonesia', my: 'Malaysia', sg: 'Singapore', ph: 'Philippines',
+  de: 'Germany', fr: 'France', es: 'Spain', it: 'Italy', nl: 'Netherlands', pl: 'Poland', uk: 'UK',
+  jp: 'Japan', kr: 'South Korea', au: 'Australia', nz: 'New Zealand', ca: 'Canada', mx: 'Mexico',
+  br: 'Brazil', ae: 'UAE', sa: 'Saudi Arabia', in: 'India', za: 'South Africa', tr: 'Turkey',
+};
+
+export interface ExtractedHtmlContacts {
+  emails: string[];
+  phones: string[];
+  whatsapps: string[];
+  contactPerson?: string;
+  socialLinks: ProspectSocialLinks;
+  country?: string;
+  contactPageUrls: string[];
+}
+
+export function extractContactsFromHtml(html: string, baseUrl?: string): ExtractedHtmlContacts {
+  const emails = new Set<string>();
+  const phones = new Set<string>();
+  const whatsapps = new Set<string>();
+  const socialLinks: ProspectSocialLinks = {};
+  const contactPageUrls = new Set<string>();
+  let contactPerson: string | undefined;
+  let country: string | undefined;
+
+  const decoded = html.replace(/&amp;/gi, '&');
+  const base = baseUrl ? URL.parse(baseUrl) : null;
+
+  // 1. Parse mailto:, tel:, wa.me, api.whatsapp.com, social links, and same-origin contact/about links from raw HTML before stripping tags.
+  for (const match of decoded.matchAll(/href\s*=\s*(?:"([^"]{1,1000})"|'([^']{1,1000})')/gi)) {
+    const rawHref = (match[1] ?? match[2] ?? '').trim();
+    if (!rawHref || rawHref.startsWith('#') || /^javascript:/i.test(rawHref)) continue;
+    if (/^mailto:/i.test(rawHref)) {
+      let body = rawHref.slice(7).split('?')[0];
+      try { body = decodeURIComponent(body); } catch { /* keep raw */ }
+      for (const e of contactEmails(body)) emails.add(e);
+      continue;
+    }
+    if (/^tel:/i.test(rawHref)) {
+      let body = rawHref.slice(4).split(/[?;]/)[0];
+      try { body = decodeURIComponent(body); } catch { /* keep raw */ }
+      const p = normalizePhoneCandidate(body);
+      if (p) phones.add(p);
+      continue;
+    }
+    const waDirect = /^(?:https?:\/\/)?(?:www\.)?wa\.me\/(\+?\d{7,16})/i.exec(rawHref);
+    if (waDirect) {
+      const wa = normalizeWhatsappNumber(waDirect[1]);
+      if (wa) whatsapps.add(wa);
+      continue;
+    }
+    const waApi = /^(?:https?:\/\/)?(?:api\.whatsapp\.com|web\.whatsapp\.com)\/send\?[^#]*phone=(\+?\d{7,16})/i.exec(rawHref)
+      ?? /^whatsapp:\/\/send\?[^#]*phone=(\+?\d{7,16})/i.exec(rawHref);
+    if (waApi) {
+      const wa = normalizeWhatsappNumber(waApi[1]);
+      if (wa) whatsapps.add(wa);
+      continue;
+    }
+    const parsed = base ? URL.parse(rawHref, base) : URL.parse(rawHref);
+    if (!parsed || !/^https?:$/.test(parsed.protocol)) continue;
+    const host = parsed.hostname.toLowerCase();
+    const hrefClean = parsed.origin + parsed.pathname.replace(/\/+$/, '');
+    if (!socialLinks.linkedin && /(?:^|\.)linkedin\.com$/.test(host) && /^\/(?:company|in)\/[^/]+/i.test(parsed.pathname)) {
+      socialLinks.linkedin = hrefClean;
+    } else if (!socialLinks.facebook && /(?:^|\.)facebook\.com$/.test(host) && !/\/sharer/i.test(parsed.pathname) && parsed.pathname.length > 2) {
+      socialLinks.facebook = hrefClean;
+    } else if (!socialLinks.instagram && /(?:^|\.)instagram\.com$/.test(host) && parsed.pathname.length > 2) {
+      socialLinks.instagram = hrefClean;
+    } else if (!socialLinks.twitter && /(?:^|\.)(?:twitter\.com|x\.com)$/.test(host) && !/\/intent\//i.test(parsed.pathname) && parsed.pathname.length > 2) {
+      socialLinks.twitter = hrefClean;
+    } else if (base && parsed.origin === base.origin &&
+      /\/(?:contact(?:-us)?|about(?:-us)?|imprint|impressum|company|reach-us|get-in-touch|inquiry|enquir)(?:\/|$|\.)/i.test(parsed.pathname)) {
+      contactPageUrls.add(parsed.origin + parsed.pathname);
+    }
+  }
+
+  // 2. Parse inline WhatsApp URLs appearing in text or attributes outside href.
+  for (const match of decoded.matchAll(/(?:https?:\/\/)?(?:wa\.me\/|api\.whatsapp\.com\/send\?[^"'\s<>]*phone=)(\+?\d{7,16})/gi)) {
+    const wa = normalizeWhatsappNumber(match[1]);
+    if (wa) whatsapps.add(wa);
+  }
+
+  // 3. Parse JSON-LD structured contact info safely.
+  for (const match of decoded.matchAll(/<script[^>]+type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]{1,100000}?)<\/script>/gi)) {
+    try {
+      const json = JSON.parse(match[1]) as unknown;
+      const queue: unknown[] = [json];
+      let visited = 0;
+      while (queue.length && visited < 80) {
+        visited++;
+        const node = queue.shift();
+        if (!node || typeof node !== 'object') continue;
+        if (Array.isArray(node)) { queue.push(...node); continue; }
+        const rec = node as Record<string, unknown>;
+        if (typeof rec.email === 'string') {
+          for (const e of contactEmails(rec.email.replace(/^mailto:/i, ''))) emails.add(e);
+        }
+        if (typeof rec.telephone === 'string') {
+          const p = normalizePhoneCandidate(rec.telephone);
+          if (p) phones.add(p);
+        }
+        if (!contactPerson && rec['@type'] === 'Person' && typeof rec.name === 'string' && rec.name.trim().length <= 80) {
+          contactPerson = rec.name.trim();
+        }
+        if (!country && typeof rec.addressCountry === 'string' && rec.addressCountry.trim().length <= 60) {
+          country = rec.addressCountry.trim();
+        }
+        for (const val of Object.values(rec)) {
+          if (val && typeof val === 'object') queue.push(val);
+        }
+      }
+    } catch { /* ignore malformed JSON-LD */ }
+  }
+
+  // 4. Parse emails & international phones from visible text (after stripping script/style).
+  const stripped = decoded
+    .replace(/<(script|style|noscript)\b[^<>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ')
+    .replace(/<[^<>]*>/g, ' ')
+    .replace(/\s+/g, ' ');
+  for (const e of contactEmails(stripped)) emails.add(e);
+  for (const match of stripped.matchAll(/(?:^|[\s,:;|(])(\+\d{1,3}[\s.-]?(?:\(?\d{1,4}\)?[\s.-]?){2,4}\d{2,4})(?=$|[\s,;|)])/g)) {
+    const p = normalizePhoneCandidate(match[1]);
+    if (p) phones.add(p);
+  }
+  if (!contactPerson) {
+    const personMatch = /(?:contact\s*person|attn|sales\s*manager)\s*[:：]\s*([A-Za-z][A-Za-z .'-]{1,48})/i.exec(stripped);
+    if (personMatch?.[1]) contactPerson = personMatch[1].trim();
+  }
+  if (!country && base) {
+    const tld = base.hostname.split('.').pop()?.toLowerCase() ?? '';
+    if (CCTLD_COUNTRIES[tld]) country = CCTLD_COUNTRIES[tld];
+  }
+
+  return {
+    emails: [...emails].slice(0, 8),
+    phones: [...phones].slice(0, 6),
+    whatsapps: [...whatsapps].slice(0, 4),
+    contactPerson,
+    socialLinks,
+    country,
+    contactPageUrls: [...contactPageUrls].slice(0, 6),
+  };
+}
+
+export function deriveLeadStage(lead: LeadSummary): ProspectLeadStage {
+  if (lead.ignored) return 'ignored';
+  if (lead.linkedCrmCustomerId) return 'converted';
+  if (lead.hasReplied) return 'replied';
+  if (lead.hasContacted || lead.outreachStatus === 'sent' || lead.outreachStatus === 'manually_sent') return 'contacted';
+  return 'pending_review';
+}
+
 export function filterProspectLeads(leads: readonly LeadSummary[], filters: ProspectLeadFilters) {
-  return leads.filter(lead => lead.status === 'active' &&
-    (!filters.country || lead.country === filters.country) &&
-    (!filters.source || lead.sourceTypes?.includes(filters.source)) &&
-    (filters.hasEmail === undefined || filters.hasEmail === isValidOutreachEmail(lead.email ?? '')) &&
-    (!filters.productFit || lead.dimensions.product_fit === filters.productFit) &&
-    (!filters.outreachStatus || (lead.outreachStatus ?? 'none') === filters.outreachStatus));
+  const q = filters.query?.trim().toLowerCase() ?? '';
+  return leads.filter(lead => {
+    if (lead.status !== 'active') return false;
+    if (filters.stage && filters.stage !== 'all' && deriveLeadStage(lead) !== filters.stage) return false;
+    if (filters.country && lead.country !== filters.country) return false;
+    if (filters.source && !lead.sourceTypes?.includes(filters.source)) return false;
+    if (filters.hasEmail !== undefined && filters.hasEmail !== isValidOutreachEmail(lead.email ?? '')) return false;
+    if (filters.hasPhone !== undefined && filters.hasPhone !== Boolean(lead.phone?.trim() || lead.whatsapp?.trim())) return false;
+    if (filters.productFit && lead.dimensions.product_fit !== filters.productFit) return false;
+    if (filters.outreachStatus && (lead.outreachStatus ?? 'none') !== filters.outreachStatus) return false;
+    if (q) {
+      const hay = [lead.companyName, lead.domain, lead.email, lead.phone, lead.whatsapp, lead.contactPerson, lead.country]
+        .filter(Boolean).join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
 }
 
 export function canDraftProspect(lead: LeadSummary) {
@@ -256,7 +455,13 @@ export function outreachEligibility(dimensions: DossierAssessment['dimensions'],
 
 export function crmFieldDiff(lead: ProspectIdentity, target?: ProspectCrmCustomer & {note: string},
   emailOwnedByOtherCustomer = false) {
-  const note = [lead.domain && '官网 ' + lead.domain,lead.country && '国家/地区 ' + lead.country].filter(Boolean).join('\n');
+  const note = [
+    lead.domain && '官网 ' + lead.domain,
+    lead.country && '国家/地区 ' + lead.country,
+    lead.phone && '电话 ' + lead.phone,
+    lead.whatsapp && 'WhatsApp ' + lead.whatsapp,
+    lead.contactPerson && '联系人 ' + lead.contactPerson,
+  ].filter(Boolean).join('\n');
   const values = {name:lead.companyName,email:lead.email ?? '',note};
   const fields = PROSPECT_CRM_FIELDS.map((field): CrmFieldDiff => {
     const prospectValue = values[field].trim();

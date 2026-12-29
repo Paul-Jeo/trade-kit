@@ -8,7 +8,7 @@ import { ApiError } from '../api-error.ts';
 import { uuidPattern } from '../api-plugin.ts';
 import { catalogState } from '../crm/sidecar.ts';
 import { hash, lockWorkspaceTx, store, workspaceId } from '../store.ts';
-import { configuredModel, draftText, writeDraft, type DraftContext, type DraftText } from './agent.ts';
+import { draftText, resolveConfiguredModel, writeDraft, type DraftContext, type DraftText } from './agent.ts';
 import { leadColumns, readEvidence, readLead, summary, type LeadRow } from './dossier.ts';
 import { ProspectMailRejected, type Providers, type ProspectMailReceipt } from './service.ts';
 import { directory, lockMember, priorContact, scope, writeContact } from './store.ts';
@@ -55,7 +55,8 @@ async function review(c: PoolClient, member: string, drafts: Draft[], leads: Lea
     byLead.set(proof.leadId,group);
   }
   const companies = await c.query<{id:string}>(`SELECT company.id FROM workspace_state w,
-    jsonb_to_recordset(w.data->'companies') company(id text, disabled boolean)
+    jsonb_to_recordset(CASE WHEN jsonb_typeof(w.data->'companies')='array' THEN w.data->'companies' ELSE '[]'::jsonb END)
+      company(id text, disabled boolean)
     WHERE w.workspace_id=$1 AND company.disabled IS NOT TRUE`,[workspaceId]);
   const activeCompanyIds = companies.rows.map(row => row.id);
   const history = await c.query<{lead_id:string; contact_email:string; event_kind:ContactEvent}>(`
@@ -192,12 +193,13 @@ async function prepareDraft(member: string, leadId: string, companyId?: string):
     if (existing.rowCount) return null;
     const {rows:[row]} = await c.query<{query:string; sender:string}>(`SELECT b.query,coalesce((
       SELECT coalesce(nullif(s."nameEn",''),s.name) FROM workspace_state w,
-        jsonb_to_recordset(w.data->'companies') s(id text,name text,"nameEn" text,disabled boolean)
+        jsonb_to_recordset(CASE WHEN jsonb_typeof(w.data->'companies')='array' THEN w.data->'companies' ELSE '[]'::jsonb END)
+          s(id text,name text,"nameEn" text,disabled boolean)
       WHERE w.workspace_id=$1 AND s.id=$4 AND s.disabled IS NOT TRUE LIMIT 1),'') AS sender
       FROM prospect_batches b WHERE ${scope} AND b.id=$3`,[workspaceId,member,lead.sourceBatchId,companyId]);
     const evidence = (await readEvidence(c,member,[leadId])).filter(e => e.status === 'active' && e.verdict !== 'contradicts')
       .slice(-4).map(e => e.excerpt.slice(0,500));
-    return {companyName:lead.companyName,country:lead.country ?? '',query:row.query,sender:row.sender,evidence};
+    return {companyName:lead.companyName,country:lead.country ?? '',query:row?.query ?? '',sender:row?.sender ?? '',evidence};
   });
 }
 
@@ -208,7 +210,7 @@ export async function batchGenerateOutreachDrafts(member: string, input: BatchGe
   const items: BatchGenerateOutreachResult['items'] = [];
   const company = input.senderCompanyId ?? input.currentCompanyId;
   const attempted = new Set<string>();
-  const model = providers.complete ?? configuredModel();
+  const model = providers.complete ?? (await resolveConfiguredModel());
   const generate = providers.draft ?? (context => writeDraft(context,model));
   async function processLead(leadId: string, index: number) {
     try {

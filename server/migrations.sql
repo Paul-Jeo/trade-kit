@@ -1062,3 +1062,19 @@ BEGIN
  ALTER TABLE prospect_contact_logs ADD CONSTRAINT prospect_contact_logs_event_kind_check CHECK(event_kind IN
   ('manual_first_touch','auto_sent','replied','bounced','out_of_office','unsubscribed','refused'));
 END $$;
+
+-- PAUL-12: rich contact fields, enrichment status, lead notes/ignore, and search provider provenance.
+ALTER TABLE prospect_leads
+ ADD COLUMN IF NOT EXISTS phone text NOT NULL DEFAULT '',
+ ADD COLUMN IF NOT EXISTS whatsapp text NOT NULL DEFAULT '',
+ ADD COLUMN IF NOT EXISTS contact_person text NOT NULL DEFAULT '',
+ ADD COLUMN IF NOT EXISTS social_links_json jsonb NOT NULL DEFAULT '{}'::jsonb,
+ ADD COLUMN IF NOT EXISTS source_url text NOT NULL DEFAULT '',
+ ADD COLUMN IF NOT EXISTS enrichment_status text NOT NULL DEFAULT 'pending'
+  CHECK(enrichment_status IN ('pending','enriched','partial','failed')),
+ ADD COLUMN IF NOT EXISTS summary text NOT NULL DEFAULT '',
+ ADD COLUMN IF NOT EXISTS ignored boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS notes text NOT NULL DEFAULT '';
+
+ALTER TABLE prospect_batches
+ ADD COLUMN IF NOT EXISTS search_provider text;

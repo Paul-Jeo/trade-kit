@@ -116,6 +116,23 @@ export const SOURCE_MODE_OPTIONS: readonly {
   {id: 'controlled_maps', label: '受控 Maps 人工核对', shortLabel: '受控 Maps', submitLabel: '新建 Maps 核对批次'},
 ];
 
+export function searchProviderLabel(provider?: string | null): string {
+  if (!provider) return '';
+  const labels: Record<string, string> = {
+    tavily: 'Tavily 海外搜索',
+    serper: 'Serper Google 搜索',
+    brave: 'Brave 搜索',
+    mcp: 'MCP 扩展检索',
+    duckduckgo: 'DuckDuckGo 海外搜索',
+    bing_rss: 'Bing 公开检索',
+    direct_url: '指定官网直连',
+    manual_maps: '人工地图核对',
+    optional_api: '专用检索接口',
+    public_web: '公开网页',
+  };
+  return labels[provider] ?? provider;
+}
+
 export function sourceModeLabel(mode: ProspectSource): string {
   return SOURCE_MODE_OPTIONS.find(item => item.id === mode)?.shortLabel ?? mode;
 }
