@@ -2,7 +2,9 @@ import {Navigate, useSearchParams} from 'react-router-dom';
 import {McpServersSettings} from '../bots/McpServersSettings';
 import {ProviderAccountsSettings} from '../bots/ProviderAccountsSettings';
 import {CompanySettings} from '../settings/CompanySettings';
+import {DesktopSettings} from '../settings/DesktopSettings';
 import {Members, useSession} from '../shared/Accounts';
+import {isDesktopApp} from '../shared/desktop-titlebar';
 import {useCompany} from '../shared/current-company';
 import {SettingsSectionScope} from '../shared/SettingsFrame';
 import {resolveSettingsSection} from './navigation';
@@ -18,7 +20,8 @@ export default function Settings() {
 
   const isAdmin = user.role === 'admin';
   const allowAi = !openAccess;
-  const section = resolveSettingsSection(searchParams.get('section'), {isAdmin, openAccess, standalone});
+  const desktop = isDesktopApp();
+  const section = resolveSettingsSection(searchParams.get('section'), {isAdmin, openAccess, standalone, desktop});
   if (!section) {
     return <Navigate to="/" replace/>;
   }
@@ -53,6 +56,13 @@ export default function Settings() {
                 <McpServersSettings/>
               </SettingsSectionScope>
             </div>
+            {desktop && (
+              <div hidden={section !== 'desktop'}>
+                <SettingsSectionScope active={section === 'desktop'}>
+                  <DesktopSettings/>
+                </SettingsSectionScope>
+              </div>
+            )}
           </>
         )}
       </div>

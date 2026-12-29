@@ -9,6 +9,7 @@ import {
   CaretRight,
   CaretUpDown,
   ChatCircleText,
+  Desktop,
   FileText,
   FolderSimple,
   GearSix,
@@ -144,6 +145,7 @@ function settingIcon(id: SettingsSectionId) {
   if (id === 'companies') return <Buildings size={14} aria-hidden="true"/>;
   if (id === 'members') return <Users size={14} aria-hidden="true"/>;
   if (id === 'ai-accounts') return <UserGear size={14} aria-hidden="true"/>;
+  if (id === 'desktop') return <Desktop size={14} aria-hidden="true"/>;
   return <PlugsConnected size={14} aria-hidden="true"/>;
 }
 
@@ -194,8 +196,9 @@ export function OrderSidebar({
   const [searchParams] = useSearchParams();
 
   const isAdmin = user.role === 'admin';
-  const settingItems = settingsSections({isAdmin, openAccess, standalone});
-  const activeSetting = resolveSettingsSection(searchParams.get('section'), {isAdmin, openAccess, standalone});
+  const desktop = isDesktopApp();
+  const settingItems = settingsSections({isAdmin, openAccess, standalone, desktop});
+  const activeSetting = resolveSettingsSection(searchParams.get('section'), {isAdmin, openAccess, standalone, desktop});
   const activePrimary = activePrimarySection(location.pathname);
   const items = primaryNavItems({
     phase2Enabled: phase2.enabled,
@@ -208,7 +211,6 @@ export function OrderSidebar({
   useEffect(() => botsSummaryStore.retain({enabled: botsAllowed, userKey: user.id}), [botsAllowed, user.id]);
   const pendingBotReviewCount = botsAllowed ? botsSummary.pendingReviewCount : 0;
   const isMobile = useIsMobile();
-  const desktop = isDesktopApp();
   const collapsed = sidebarCollapsed && !isMobile;
   const drawerHidden = isMobile && !mobileOpen;
 

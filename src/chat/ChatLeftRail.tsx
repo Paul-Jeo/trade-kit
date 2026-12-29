@@ -1,12 +1,13 @@
-import {useState} from 'react';
+import {useCallback, useMemo, useRef, useState, type DragEvent, type KeyboardEvent} from 'react';
 import {
   ArrowClockwise,
+  ArrowDown,
   ChatsCircle,
+  DotsThree,
+  FunnelSimple,
   MagnifyingGlass,
   Plus,
   SidebarSimple,
-  SignOut,
-  Trash,
   Tray,
   WarningCircle,
   X,
@@ -16,9 +17,31 @@ import {CHAT_PLATFORMS, isMetaKey, type ChatPlatform, type WaAccount} from '../c
 import {Btn} from '../shared/ui';
 import {MAX_CHAT_SEARCH_LENGTH} from './chat-client';
 import type {ChatViewMode, DesktopStatusPresentation} from './chat-desktop-state';
-import {avatarToneIndex} from './chat-prefs';
+import {
+  PLATFORM_SHORT_LABEL,
+  buildOrbitSlotItems,
+  filterOrbitSlotsForUnread,
+  findNextUnreadSlot,
+  resolveNextRailFocusIndex,
+  shouldHandleRailKeyboardEvent,
+  slotCompositeKey,
+  type OrbitRailPrefs,
+  type OrbitSlotItem,
+} from './chat-orbit-rail';
+import {avatarInitials, avatarToneIndex} from './chat-prefs';
 import type {DesktopSlotBusyAction} from './chat-slot-actions';
-import {formatAccountIdentifier, formatAccountOptionLabel, stripJid} from './chat-utils';
+import {
+  ChatSlotContextMenu,
+  ChatSlotRenameModal,
+  type SlotContextMenuState,
+} from './ChatSlotContextMenu';
+import {formatAccountIdentifier, formatAccountOptionLabel} from './chat-utils';
+
+function slotAvatarLabel(item: OrbitSlotItem): string {
+  if (item.alias) return avatarInitials(item.alias);
+  if (item.displayName !== item.defaultTitle) return avatarInitials(item.displayName);
+  return item.isPrimary ? '主' : String(item.platformIndex + 1);
+}
 
 export function ChatLeftRail({
   platform,
@@ -27,10 +50,16 @@ export function ChatLeftRail({
   onSwitchChatMode,
   onCollapseRail,
   desktopStatus,
+  latestStatus,
   desktopStatusView,
   desktopBusyAction,
   liveActionsDisabled = false,
-  onSwitchSlot,
+  orbitPrefs,
+  onToggleOrbitCompact,
+  onToggleUnreadOnly,
+  onReorderSlots,
+  onRenameSlot,
+  onSelectOrbitSlot,
   onAddSlot,
   onRemoveSlot,
   onResetSlot,
@@ -60,13 +89,19 @@ export function ChatLeftRail({
   onSwitchChatMode: (mode: ChatViewMode) => void;
   onCollapseRail: () => void;
   desktopStatus: DesktopSyncStatus | null;
+  latestStatus: DesktopSyncStatus | null;
   desktopStatusView: DesktopStatusPresentation | null;
   desktopBusyAction: DesktopSlotBusyAction;
   liveActionsDisabled?: boolean;
-  onSwitchSlot: (slot: string) => void;
+  orbitPrefs: OrbitRailPrefs;
+  onToggleOrbitCompact: () => void;
+  onToggleUnreadOnly: () => void;
+  onReorderSlots: (allKeys: readonly string[], fromKey: string, toKey: string) => void;
+  onRenameSlot: (key: string, alias: string) => void;
+  onSelectOrbitSlot: (platform: ChatPlatform, slot: string) => void;
   onAddSlot: () => void;
-  onRemoveSlot?: (slot: string) => void;
-  onResetSlot?: (slot: string) => void;
+  onRemoveSlot?: (slot: string, platform?: ChatPlatform) => void;
+  onResetSlot?: (slot: string, platform?: ChatPlatform) => void;
   onRefreshLiveSync: () => void;
   searchInput: string;
   onSearchChange: (value: string) => void;
@@ -88,46 +123,177 @@ export function ChatLeftRail({
   onRefreshArchive: () => void;
 }) {
   const platformLabel = CHAT_PLATFORMS[platform];
-  const pendingTotal =
-    (desktopStatus?.pendingQueue ?? 0) + (desktopStatus?.pendingMedia ?? 0);
-  const [confirmSlotAction, setConfirmSlotAction] = useState<{slot: string; kind: 'remove' | 'reset'} | null>(null);
-  const slotRecovery = desktopStatus?.slotRecovery && desktopStatus.slotRecovery.platform === platform
-    ? desktopStatus.slotRecovery
-    : null;
+  const [confirmSlotAction, setConfirmSlotAction] = useState<{
+    key: string;
+    platform: ChatPlatform;
+    slot: string;
+    kind: 'remove' | 'reset';
+  } | null>(null);
+  const [contextMenu, setContextMenu] = useState<SlotContextMenuState | null>(null);
+  const [renameTarget, setRenameTarget] = useState<OrbitSlotItem | null>(null);
+  const [draggedKey, setDraggedKey] = useState<string | null>(null);
+  const [dragOverKey, setDragOverKey] = useState<string | null>(null);
+  const slotButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+
+  const slotRecovery =
+    desktopStatus?.slotRecovery && desktopStatus.slotRecovery.platform === platform
+      ? desktopStatus.slotRecovery
+      : null;
+
+  const isCompact = isLiveMode && orbitPrefs.compact;
+
+  const allOrbitItems = useMemo(
+    () =>
+      isLiveMode && desktopStatusView
+        ? buildOrbitSlotItems({
+            activePlatform: platform,
+            desktopStatus,
+            desktopStatusView,
+            latestStatus,
+            prefs: orbitPrefs,
+          })
+        : [],
+    [isLiveMode, desktopStatusView, platform, desktopStatus, latestStatus, orbitPrefs],
+  );
+
+  const unreadFilter = useMemo(
+    () => filterOrbitSlotsForUnread(allOrbitItems, orbitPrefs.unreadOnly),
+    [allOrbitItems, orbitPrefs.unreadOnly],
+  );
+
+  const activeSlotKey = slotCompositeKey(
+    platform,
+    desktopStatusView?.slot ?? desktopStatus?.slot ?? 'primary',
+  );
+
+  const nextUnreadTarget = useMemo(
+    () => findNextUnreadSlot(allOrbitItems, activeSlotKey),
+    [allOrbitItems, activeSlotKey],
+  );
+
+  const handleJumpNextUnread = useCallback(() => {
+    if (!nextUnreadTarget) return;
+    setConfirmSlotAction(null);
+    onSelectOrbitSlot(nextUnreadTarget.platform, nextUnreadTarget.slot);
+    slotButtonRefs.current.get(nextUnreadTarget.key)?.focus();
+  }, [nextUnreadTarget, onSelectOrbitSlot]);
+
+  const handleListKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLUListElement>) => {
+      if (!shouldHandleRailKeyboardEvent(event.target as HTMLElement | null)) return;
+      const items = unreadFilter.visibleItems;
+      if (items.length === 0) return;
+      const activeEl = document.activeElement;
+      const currentIndex = items.findIndex(
+        item => slotButtonRefs.current.get(item.key) === activeEl,
+      );
+
+      if (event.key === 'Enter') {
+        if (currentIndex >= 0) {
+          event.preventDefault();
+          const target = items[currentIndex];
+          setConfirmSlotAction(null);
+          onSelectOrbitSlot(target.platform, target.slot);
+        }
+        return;
+      }
+
+      if ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu') {
+        if (currentIndex >= 0) {
+          event.preventDefault();
+          const target = items[currentIndex];
+          const rect = slotButtonRefs.current.get(target.key)?.getBoundingClientRect();
+          setContextMenu({
+            item: target,
+            x: rect ? rect.right - 8 : 80,
+            y: rect ? rect.top + 8 : 120,
+          });
+        }
+        return;
+      }
+
+      const nextIndex = resolveNextRailFocusIndex(event.key, currentIndex, items.length);
+      if (nextIndex !== null) {
+        event.preventDefault();
+        slotButtonRefs.current.get(items[nextIndex].key)?.focus();
+      }
+    },
+    [unreadFilter.visibleItems, onSelectOrbitSlot],
+  );
+
+  const handleDragStart = (event: DragEvent<HTMLLIElement>, key: string) => {
+    if (desktopBusyAction !== null) {
+      event.preventDefault();
+      return;
+    }
+    setDraggedKey(key);
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', key);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLLIElement>, key: string) => {
+    if (!draggedKey || draggedKey === key) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    if (dragOverKey !== key) setDragOverKey(key);
+  };
+
+  const handleDrop = (event: DragEvent<HTMLLIElement>, targetKey: string) => {
+    event.preventDefault();
+    const sourceKey = draggedKey || event.dataTransfer.getData('text/plain');
+    setDraggedKey(null);
+    setDragOverKey(null);
+    if (!sourceKey || sourceKey === targetKey) return;
+    onReorderSlots(
+      allOrbitItems.map(item => item.key),
+      sourceKey,
+      targetKey,
+    );
+  };
+
+  const handleDragEnd = () => {
+    setDraggedKey(null);
+    setDragOverKey(null);
+  };
+
+  const railClassName = `chat-left-rail${isLiveMode ? ' is-orbit' : ''}${
+    isCompact ? ' is-compact' : isLiveMode ? ' is-expanded' : ''
+  }`;
 
   return (
-    <aside className="chat-left-rail" aria-label={isLiveMode ? '账号槽位栏' : '会话导航与筛选'}>
+    <aside className={railClassName} aria-label={isLiveMode ? '账号槽位栏' : '会话导航与筛选'}>
       <div className="chat-rail-head">
-        {hasDesktopBridge ? (
-          <div className="chat-mode-segmented" role="tablist" aria-label="聊天模式切换">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={isLiveMode}
-              className={`chat-mode-tab${isLiveMode ? ' is-active' : ''}`}
-              onClick={() => onSwitchChatMode('live')}
-            >
-              实时聊天
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={!isLiveMode}
-              className={`chat-mode-tab${!isLiveMode ? ' is-active' : ''}`}
-              onClick={() => onSwitchChatMode('archive')}
-            >
-              云端留存
-            </button>
-          </div>
-        ) : (
-          <span className="chat-rail-heading">{platformLabel}</span>
-        )}
+        {!isCompact &&
+          (hasDesktopBridge ? (
+            <div className="chat-mode-segmented" role="tablist" aria-label="聊天模式切换">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isLiveMode}
+                className={`chat-mode-tab${isLiveMode ? ' is-active' : ''}`}
+                onClick={() => onSwitchChatMode('live')}
+              >
+                实时聊天
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!isLiveMode}
+                className={`chat-mode-tab${!isLiveMode ? ' is-active' : ''}`}
+                onClick={() => onSwitchChatMode('archive')}
+              >
+                云端留存
+              </button>
+            </div>
+          ) : (
+            <span className="chat-rail-heading">{platformLabel}</span>
+          ))}
         <button
           type="button"
           className="icon-btn chat-rail-collapse-btn"
-          aria-label="收起左侧栏"
-          title="收起左侧栏"
-          onClick={onCollapseRail}
+          aria-label={isLiveMode ? (isCompact ? '展开账号轨' : '收起为紧凑图标轨') : '收起左侧栏'}
+          title={isLiveMode ? (isCompact ? '展开账号轨' : '收起为紧凑图标轨') : '收起左侧栏'}
+          onClick={isLiveMode ? onToggleOrbitCompact : onCollapseRail}
         >
           <SidebarSimple size={15} aria-hidden/>
         </button>
@@ -135,111 +301,178 @@ export function ChatLeftRail({
 
       {isLiveMode && desktopStatusView ? (
         <>
-          <div className="chat-rail-scroll">
-            <div className="chat-rail-section-head">
-              <span className="chat-rail-section-title">{platformLabel}</span>
-              <button
-                type="button"
-                className="icon-btn chat-rail-add-btn"
-                aria-label={`新增 ${platformLabel} 账号`}
-                title="新增账号"
-                disabled={desktopBusyAction !== null || liveActionsDisabled}
-                onClick={onAddSlot}
-              >
-                <Plus size={14} aria-hidden/>
-              </button>
-            </div>
+          <div className="chat-orbit-toolbar">
+            <button
+              type="button"
+              className={`chat-orbit-tool-btn${orbitPrefs.unreadOnly ? ' is-active' : ''}`}
+              aria-pressed={orbitPrefs.unreadOnly}
+              aria-label="只看未读"
+              title={orbitPrefs.unreadOnly ? '显示全部账号' : '只看未读'}
+              onClick={onToggleUnreadOnly}
+            >
+              <FunnelSimple size={14} aria-hidden/>
+              {!isCompact && <span>只看未读</span>}
+              {unreadFilter.unreadAccountCount > 0 && (
+                <span className="chat-orbit-tool-count">{unreadFilter.unreadAccountCount}</span>
+              )}
+            </button>
 
-            <ul className="chat-slot-list">
-              {desktopStatusView.slots.map((slot, index) => {
-                const isActive = slot === desktopStatusView.slot;
-                const isPrimary = slot === 'primary';
-                const slotTitle = isPrimary ? '主账号' : `账号 ${index + 1}`;
-                const slotInitial = isPrimary ? '主' : String(index + 1);
-                const accountName = isActive ? desktopStatus?.accountName?.trim() || '' : '';
-                const slotIdText =
-                  isActive && desktopStatus?.waJid ? stripJid(desktopStatus.waJid) : '';
-                const slotSubText = accountName || slotIdText;
-                const slotSubIsMono = !accountName && Boolean(slotIdText);
-                const dotTone = isActive ? desktopStatusView.waTone : 'neutral';
-                const confirming = confirmSlotAction?.slot === slot ? confirmSlotAction.kind : null;
+            <button
+              type="button"
+              className="chat-orbit-tool-btn"
+              aria-label="下一个未读"
+              title={
+                nextUnreadTarget
+                  ? `下一个未读：${nextUnreadTarget.displayName} (${nextUnreadTarget.unreadCount})`
+                  : '暂无未读消息'
+              }
+              disabled={!nextUnreadTarget || desktopBusyAction !== null}
+              onClick={handleJumpNextUnread}
+            >
+              <ArrowDown size={14} aria-hidden/>
+              {!isCompact && <span>下一个</span>}
+            </button>
+
+            <button
+              type="button"
+              className="icon-btn chat-rail-add-btn"
+              aria-label={`新增 ${platformLabel} 账号`}
+              title={`新增 ${platformLabel} 账号`}
+              disabled={desktopBusyAction !== null || liveActionsDisabled}
+              onClick={onAddSlot}
+            >
+              <Plus size={14} aria-hidden/>
+            </button>
+          </div>
+
+          <div className="chat-rail-scroll">
+            <ul
+              className="chat-slot-list"
+              role="listbox"
+              aria-label="账号列表"
+              onKeyDown={handleListKeyDown}
+            >
+              {unreadFilter.visibleItems.map(item => {
+                const confirming =
+                  confirmSlotAction?.key === item.key ? confirmSlotAction.kind : null;
+                const isDragging = draggedKey === item.key;
+                const isDragOver = dragOverKey === item.key;
+                const tooltip = [
+                  item.displayName,
+                  CHAT_PLATFORMS[item.platform],
+                  item.unreadCount > 0 ? `${item.unreadCount} 条未读` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+
                 return (
-                  <li key={slot} className="chat-slot-row">
-                    <div className={`chat-slot-item-wrap${isActive ? ' is-active' : ''}`}>
+                  <li
+                    key={item.key}
+                    className={`chat-slot-row${isDragging ? ' is-dragging' : ''}${
+                      isDragOver ? ' is-drag-over' : ''
+                    }`}
+                    draggable={desktopBusyAction === null}
+                    onDragStart={event => handleDragStart(event, item.key)}
+                    onDragOver={event => handleDragOver(event, item.key)}
+                    onDragLeave={() => {
+                      if (dragOverKey === item.key) setDragOverKey(null);
+                    }}
+                    onDrop={event => handleDrop(event, item.key)}
+                    onDragEnd={handleDragEnd}
+                    onContextMenu={event => {
+                      event.preventDefault();
+                      setConfirmSlotAction(null);
+                      setContextMenu({item, x: event.clientX, y: event.clientY});
+                    }}
+                  >
+                    <div className={`chat-slot-item-wrap${item.isActive ? ' is-active' : ''}`}>
                       <button
+                        ref={el => {
+                          if (el) slotButtonRefs.current.set(item.key, el);
+                          else slotButtonRefs.current.delete(item.key);
+                        }}
                         type="button"
-                        className={`chat-slot-item${isActive ? ' is-active' : ''}`}
-                        aria-current={isActive ? 'true' : undefined}
-                        disabled={desktopBusyAction !== null || liveActionsDisabled}
+                        role="option"
+                        aria-selected={item.isActive}
+                        aria-current={item.isActive ? 'true' : undefined}
+                        className={`chat-slot-item${item.isActive ? ' is-active' : ''}`}
+                        title={tooltip}
+                        disabled={desktopBusyAction !== null}
                         onClick={() => {
                           setConfirmSlotAction(null);
-                          onSwitchSlot(slot);
+                          onSelectOrbitSlot(item.platform, item.slot);
                         }}
                       >
                         <span
-                          className={`chat-avatar is-sm is-tone-${avatarToneIndex(slot)}`}
+                          className={`chat-avatar is-sm is-tone-${avatarToneIndex(item.key)}`}
                           aria-hidden
                         >
-                          {slotInitial}
-                          <span className={`chat-slot-dot is-${dotTone}`}/>
-                        </span>
-                        <span className="chat-slot-info">
-                          <strong className="chat-slot-name">{slotTitle}</strong>
-                          {slotSubText && (
-                            <span
-                              className={`chat-slot-phone${slotSubIsMono ? ' mono' : ''}`}
-                              title={slotSubText}
-                            >
-                              {slotSubText}
+                          {slotAvatarLabel(item)}
+                          <span className={`chat-slot-dot is-${item.dotTone}`}/>
+                          {isCompact && item.unreadBadge && (
+                            <span className="chat-orbit-compact-badge">{item.unreadBadge}</span>
+                          )}
+                          {isCompact && (
+                            <span className="chat-orbit-platform-chip">
+                              {PLATFORM_SHORT_LABEL[item.platform].slice(0, 1)}
                             </span>
                           )}
                         </span>
-                        {isActive && pendingTotal > 0 && (
-                          <span className="chat-slot-badge" title={desktopStatusView.queueLabel}>
-                            {pendingTotal}
-                          </span>
+
+                        {!isCompact && (
+                          <>
+                            <span className="chat-slot-info">
+                              <strong className="chat-slot-name">{item.displayName}</strong>
+                              <span
+                                className={`chat-slot-phone${item.subIsMono ? ' mono' : ''}`}
+                                title={item.subText}
+                              >
+                                {item.subText}
+                              </span>
+                            </span>
+                            {item.unreadBadge ? (
+                              <span
+                                className="chat-slot-unread-badge"
+                                aria-label={`${item.unreadCount} 条未读`}
+                              >
+                                {item.unreadBadge}
+                              </span>
+                            ) : (
+                              item.pendingCount > 0 && (
+                                <span
+                                  className="chat-slot-badge"
+                                  title={desktopStatusView.queueLabel}
+                                >
+                                  {item.pendingCount}
+                                </span>
+                              )
+                            )}
+                          </>
                         )}
                       </button>
 
-                      <div className="chat-slot-actions">
-                        {onResetSlot && (
+                      {!isCompact && (
+                        <div className="chat-slot-actions">
                           <button
                             type="button"
                             className="icon-btn chat-slot-action-btn"
-                            title="退出并清空本机登录态"
-                            aria-label={`${slotTitle} 退出并清空本机登录态`}
+                            title="更多操作"
+                            aria-label={`${item.displayName} 更多操作`}
                             disabled={desktopBusyAction !== null}
-                            onClick={e => {
-                              e.stopPropagation();
-                              setConfirmSlotAction(prev =>
-                                prev?.slot === slot && prev.kind === 'reset' ? null : {slot, kind: 'reset'},
-                              );
+                            onClick={event => {
+                              event.stopPropagation();
+                              const rect = event.currentTarget.getBoundingClientRect();
+                              setConfirmSlotAction(null);
+                              setContextMenu({item, x: rect.left, y: rect.bottom + 4});
                             }}
                           >
-                            <SignOut size={13} aria-hidden/>
+                            <DotsThree size={15} weight="bold" aria-hidden/>
                           </button>
-                        )}
-                        {!isPrimary && onRemoveSlot && (
-                          <button
-                            type="button"
-                            className="icon-btn chat-slot-action-btn is-danger"
-                            title="删除此账号分区"
-                            aria-label={`删除 ${slotTitle}`}
-                            disabled={desktopBusyAction !== null || liveActionsDisabled}
-                            onClick={e => {
-                              e.stopPropagation();
-                              setConfirmSlotAction(prev =>
-                                prev?.slot === slot && prev.kind === 'remove' ? null : {slot, kind: 'remove'},
-                              );
-                            }}
-                          >
-                            <Trash size={13} aria-hidden/>
-                          </button>
-                        )}
-                      </div>
+                        </div>
+                      )}
                     </div>
 
-                    {confirming && (
+                    {confirming && !isCompact && (
                       <div className="chat-slot-confirm" role="alert">
                         <span>
                           {confirming === 'remove' ? '删除并清空登录态？' : '退出并清空登录态？'}
@@ -250,9 +483,14 @@ export function ChatLeftRail({
                             className="chat-slot-confirm-btn is-danger"
                             disabled={desktopBusyAction !== null}
                             onClick={() => {
+                              const target = confirmSlotAction;
                               setConfirmSlotAction(null);
-                              if (confirming === 'remove') onRemoveSlot?.(slot);
-                              else onResetSlot?.(slot);
+                              if (!target) return;
+                              if (target.kind === 'remove') {
+                                onRemoveSlot?.(target.slot, target.platform);
+                              } else {
+                                onResetSlot?.(target.slot, target.platform);
+                              }
                             }}
                           >
                             {confirming === 'remove' ? '确认删除' : '确认退出'}
@@ -271,44 +509,120 @@ export function ChatLeftRail({
                 );
               })}
             </ul>
+
+            {orbitPrefs.unreadOnly && !unreadFilter.hasAnyUnread && (
+              <div className="chat-orbit-empty" role="status">
+                <span>{isCompact ? '0 未读' : '暂无未读消息'}</span>
+                {!isCompact && (
+                  <button
+                    type="button"
+                    className="chat-orbit-empty-btn"
+                    onClick={onToggleUnreadOnly}
+                  >
+                    查看全部
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="chat-rail-footer is-live">
-            <div className={`chat-desktop-wa-state is-${desktopStatusView.waTone}`}>
-              <span className="chat-desktop-dot" aria-hidden/>
-              <span className="chat-rail-status-text">{desktopStatusView.waLabel}</span>
-            </div>
-            {slotRecovery && onResetSlot ? (
-              <div className="chat-slot-recovery-box" role="alert">
-                <p className="chat-slot-recovery-text">
-                  <WarningCircle size={13} aria-hidden/>
-                  <span>{slotRecovery.message}</span>
-                </p>
-                <Btn
-                  className="chat-slot-recovery-btn"
-                  disabled={desktopBusyAction !== null}
-                  onClick={() => onResetSlot(slotRecovery.slot)}
+            {isCompact ? (
+              <div className="chat-orbit-compact-footer">
+                <span
+                  className={`chat-desktop-wa-state is-${desktopStatusView.waTone}`}
+                  title={desktopStatusView.waLabel}
                 >
-                  {desktopBusyAction === 'reset' ? '正在解除绑定…' : '解除绑定并重新登录'}
-                </Btn>
+                  <span className="chat-desktop-dot" aria-hidden/>
+                </span>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="立即同步"
+                  title="立即同步"
+                  disabled={desktopBusyAction !== null || liveActionsDisabled}
+                  onClick={onRefreshLiveSync}
+                >
+                  <ArrowClockwise size={14} aria-hidden/>
+                </button>
               </div>
             ) : (
-              desktopStatusView.errorLabel && (
-                <p className="chat-rail-sync-error" role="status" title={desktopStatusView.errorLabel}>
-                  {desktopStatusView.errorLabel}
-                </p>
-              )
+              <>
+                <div className={`chat-desktop-wa-state is-${desktopStatusView.waTone}`}>
+                  <span className="chat-desktop-dot" aria-hidden/>
+                  <span className="chat-rail-status-text">{desktopStatusView.waLabel}</span>
+                </div>
+                {slotRecovery && onResetSlot ? (
+                  <div className="chat-slot-recovery-box" role="alert">
+                    <p className="chat-slot-recovery-text">
+                      <WarningCircle size={13} aria-hidden/>
+                      <span>{slotRecovery.message}</span>
+                    </p>
+                    <Btn
+                      className="chat-slot-recovery-btn"
+                      disabled={desktopBusyAction !== null}
+                      onClick={() => onResetSlot(slotRecovery.slot, slotRecovery.platform)}
+                    >
+                      {desktopBusyAction === 'reset' ? '正在解除绑定…' : '解除绑定并重新登录'}
+                    </Btn>
+                  </div>
+                ) : (
+                  desktopStatusView.errorLabel && (
+                    <p
+                      className="chat-rail-sync-error"
+                      role="status"
+                      title={desktopStatusView.errorLabel}
+                    >
+                      {desktopStatusView.errorLabel}
+                    </p>
+                  )
+                )}
+                <Btn
+                  quiet
+                  className="chat-rail-sync-btn"
+                  disabled={desktopBusyAction !== null || liveActionsDisabled}
+                  onClick={onRefreshLiveSync}
+                >
+                  <ArrowClockwise size={13} aria-hidden/>
+                  {desktopBusyAction === 'refresh' ? '同步中…' : '立即同步'}
+                </Btn>
+              </>
             )}
-            <Btn
-              quiet
-              className="chat-rail-sync-btn"
-              disabled={desktopBusyAction !== null || liveActionsDisabled}
-              onClick={onRefreshLiveSync}
-            >
-              <ArrowClockwise size={13} aria-hidden/>
-              {desktopBusyAction === 'refresh' ? '同步中…' : '立即同步'}
-            </Btn>
           </div>
+
+          <ChatSlotContextMenu
+            menu={contextMenu}
+            busy={desktopBusyAction !== null}
+            liveActionsDisabled={liveActionsDisabled}
+            canReset={Boolean(onResetSlot)}
+            canRemove={Boolean(onRemoveSlot)}
+            onClose={() => setContextMenu(null)}
+            onStartRename={item => setRenameTarget(item)}
+            onRequestReset={item => {
+              if (isCompact) onToggleOrbitCompact();
+              setConfirmSlotAction({
+                key: item.key,
+                platform: item.platform,
+                slot: item.slot,
+                kind: 'reset',
+              });
+            }}
+            onRequestRemove={item => {
+              if (isCompact) onToggleOrbitCompact();
+              setConfirmSlotAction({
+                key: item.key,
+                platform: item.platform,
+                slot: item.slot,
+                kind: 'remove',
+              });
+            }}
+          />
+
+          <ChatSlotRenameModal
+            target={renameTarget}
+            onSave={onRenameSlot}
+            onClose={() => setRenameTarget(null)}
+          />
         </>
       ) : (
         <>
@@ -392,7 +706,11 @@ export function ChatLeftRail({
                     <label htmlFor="chat-rail-account-select">账号</label>
                     <select
                       id="chat-rail-account-select"
-                      className={platform === 'meta' ? 'chat-filter-select' : 'chat-filter-select chat-account-select'}
+                      className={
+                        platform === 'meta'
+                          ? 'chat-filter-select'
+                          : 'chat-filter-select chat-account-select'
+                      }
                       aria-label="按账号筛选"
                       value={selectedAccountId}
                       onChange={e => onSelectAccount(e.target.value)}
@@ -406,14 +724,16 @@ export function ChatLeftRail({
                         </option>
                       ))}
                     </select>
-                    {selectedAccount && (!isMetaKey(selectedAccount.waJid) || !selectedAccount.label.trim()) && (() => {
-                      const accountIdent = formatAccountIdentifier(selectedAccount.waJid);
-                      return accountIdent ? (
-                        <code className="chat-selected-jid" title={accountIdent}>
-                          {accountIdent}
-                        </code>
-                      ) : null;
-                    })()}
+                    {selectedAccount &&
+                      (!isMetaKey(selectedAccount.waJid) || !selectedAccount.label.trim()) &&
+                      (() => {
+                        const accountIdent = formatAccountIdentifier(selectedAccount.waJid);
+                        return accountIdent ? (
+                          <code className="chat-selected-jid" title={accountIdent}>
+                            {accountIdent}
+                          </code>
+                        ) : null;
+                      })()}
                   </div>
                 )}
               </div>

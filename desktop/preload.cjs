@@ -17,6 +17,9 @@ if (process.isMainFrame) {
     platform: process.platform,
     setWindowTheme: theme => ipcRenderer.invoke('tk:setWindowTheme', theme),
     getAppInfo: () => ipcRenderer.invoke('tk:getAppInfo'),
+    getDesktopPrefs: () => ipcRenderer.invoke('tk:getDesktopPrefs'),
+    saveDesktopPrefs: patch => ipcRenderer.invoke('tk:saveDesktopPrefs', patch),
+    syncSlotMetadata: input => ipcRenderer.invoke('tk:syncSlotMetadata', input),
     setWhatsAppLayout: layout => ipcRenderer.invoke('tk:setWhatsAppLayout', layout),
     getStatus: () => ipcRenderer.invoke('tk:getStatus'),
     refreshSync: () => ipcRenderer.invoke('tk:refreshSync'),
@@ -33,6 +36,7 @@ if (process.isMainFrame) {
     onStatus: callback => listen('tk:status', callback),
     onActiveChat: callback => listen('tk:activeChat', callback),
     onSyncNotice: callback => listen('tk:syncNotice', callback),
+    onTrayNavigateSlot: callback => listen('tk:trayNavigateSlot', callback),
     bot: {
       getStatus: () => ipcRenderer.invoke('tk:botGetStatus'),
       checkCli: () => ipcRenderer.invoke('tk:botCheckCli'),
