@@ -1,8 +1,17 @@
+export interface RegionMarketMetric {
+  region: string;
+  demandLevel?: string;
+  estimatedVolume?: string;
+  priceRange?: string;
+  note: string;
+}
+
 export interface ResearchInput {
   productName: string;
   region?: string;
   customerProfile?: string;
   keywords?: string[];
+  regionMetrics?: RegionMarketMetric[];
 }
 
 export interface HsCandidate { code: string; label: string }
@@ -28,7 +37,12 @@ export const PROSPECT_BUCKETS = [
 ] as const;
 export type ProspectBucket = typeof PROSPECT_BUCKETS[number];
 export type ProspectCounts = Record<ProspectBucket, number>;
-export type ProspectSource = 'public_web' | 'controlled_maps' | 'optional_api';
+export const PROSPECT_SOURCES = ['public_web','controlled_maps','optional_api','agent_web','google_maps',
+  'customs_public','manual_import'] as const;
+export type ProspectSource = typeof PROSPECT_SOURCES[number];
+export const PROSPECT_WORKFLOW_KEYS = ['prospect_research','prospect_find','prospect_draft','prospect_send',
+  'prospect_sync_replies','prospecting_autopilot'] as const;
+export type ProspectWorkflowKey = typeof PROSPECT_WORKFLOW_KEYS[number];
 
 export interface ProspectQuery {
   query: string;
@@ -194,7 +208,14 @@ export interface ProspectOutreachDraft extends OutreachFields {
   leadId: string;
   modelSubject: string;
   modelBody: string;
-  status: 'internal_draft' | 'ready_for_manual_send' | 'manually_sent' | 'invalidated';
+  status: 'internal_draft' | 'ready_for_manual_send' | 'ready_to_send' | 'sending' | 'sent' | 'send_failed'
+    | 'manually_sent' | 'invalidated';
+  senderEmail: string;
+  mailChannel: string;
+  providerMessageId: string | null;
+  providerThreadId: string | null;
+  sentAt: string | null;
+  sendError: string | null;
   invalidatedReason: string | null;
   version: number;
   createdAt: string;
@@ -202,6 +223,36 @@ export interface ProspectOutreachDraft extends OutreachFields {
   lead: LeadSummary;
   gates: OutreachGate[];
 }
+
+export interface BatchGenerateOutreachInput {
+  leadIds: string[];
+  senderCompanyId?: string;
+  currentCompanyId?: string;
+}
+export interface BatchGenerateOutreachItem {
+  leadId: string;
+  ok: boolean;
+  draft?: ProspectOutreachDraft;
+  error?: string;
+}
+export interface BatchGenerateOutreachResult { items: BatchGenerateOutreachItem[] }
+export interface SendOutreachInput extends OutreachReviewInput {
+  draftId: string;
+  opId: string;
+  mailChannel?: string;
+  senderEmail?: string;
+}
+export interface SendOutreachResult { draft: ProspectOutreachDraft; log: ProspectContactLog }
+export interface BatchSendOutreachInput extends Omit<SendOutreachInput,'draftId' | 'version'> {
+  draftIds: string[];
+}
+export interface BatchSendOutreachItem extends Partial<SendOutreachResult> {
+  draftId: string;
+  ok: boolean;
+  error?: string;
+  gates?: OutreachGate[];
+}
+export interface BatchSendOutreachResult { items: BatchSendOutreachItem[] }
 
 export const CONTACT_EVENTS = ['replied','bounced','out_of_office','unsubscribed','refused'] as const;
 export type ContactEvent = typeof CONTACT_EVENTS[number];
@@ -212,10 +263,39 @@ export interface ProspectContactLog extends ContactInput {
   id: string;
   leadId: string;
   draftId: string | null;
-  eventKind: ContactEvent | 'manual_first_touch';
+  eventKind: ContactEvent | 'manual_first_touch' | 'auto_sent';
+  providerMessageId?: string | null;
+  providerThreadId?: string | null;
+  mailChannel?: string;
   contactEmail: string;
   occurredAt: string;
   createdAt: string;
+}
+export interface ProspectAnalyticsRepliedLead {
+  leadId: string;
+  companyName: string;
+  contactEmail: string;
+  repliedAt: string;
+}
+export interface ProspectAnalyticsSummary {
+  totalLeads: number;
+  draftCount: number;
+  sentCount: number;
+  repliedCount: number;
+  bouncedCount: number;
+  unsubscribedCount: number;
+  /** Fraction of contacted leads who replied, from 0 to 1. */
+  replyRate: number;
+  repliedLeads: ProspectAnalyticsRepliedLead[];
+  recentLogs: ProspectContactLog[];
+}
+export interface SyncRepliesInput { opId: string; mailChannel?: string; since?: string }
+export interface SyncRepliesResult {
+  syncedCount: number;
+  repliedCount: number;
+  bouncedCount: number;
+  skippedCount: number;
+  logs: ProspectContactLog[];
 }
 export interface FollowupStep { stepKind: 'day_3' | 'day_7'; dueAt: string }
 export type FollowupAction = 'complete' | 'dismiss';
