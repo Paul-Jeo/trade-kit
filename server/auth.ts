@@ -52,6 +52,10 @@ export const openAccess = () =>
   !standaloneMode() && [undefined, "", "1"].includes(process.env.QUOTE_OPEN_ACCESS);
 export const openUser: User = { id: "open-access", name: "Vela", role: "admin" };
 export const noLoginNeeded = "当前不需要登录，打开网址就能直接使用。";
+function memberUser(row: { id: string; name: string; role: "admin" | "member"; phone?: string | null }): User {
+  return row.phone ? { id: row.id, name: row.name, phone: row.phone, role: row.role }
+    : { id: row.id, name: row.name, role: row.role };
+}
 export async function session(req: IncomingMessage) {
   if (openAccess()) return openUser;
   await store.migrate();
@@ -61,7 +65,7 @@ export async function session(req: IncomingMessage) {
     "SELECT m.id,m.name,m.role,m.phone FROM sessions s JOIN members m ON m.id=s.member_id WHERE s.token_hash=$1 AND s.expires_at>now() AND m.workspace_id=$2 AND NOT m.disabled",
     [tokenHash(token), workspaceId],
   );
-  return (result.rows[0] as User) || null;
+  return result.rows[0] ? memberUser(result.rows[0]) : null;
 }
 async function createSession(user: User, db: PoolClient | typeof store.pool = store.pool) {
   const token = randomBytes(32).toString("hex");
@@ -137,7 +141,7 @@ async function createAccount(res: ServerResponse, b: Record<string, unknown>, mo
   if (!legacy && (typeof b.phone !== "string" || !isValidPhone(b.phone)))
     throw new ApiError(400, `请填写有效的手机号，${PHONE_HINT}`);
   const phone = typeof b.phone === "string" ? normalizePhone(b.phone) : null;
-  const user: User = { id: randomUUID(), name, phone, role };
+  const user: User = memberUser({ id: randomUUID(), name, phone, role });
   const encoded = await encodePassword(password);
   const conflict = () => new ApiError(409, "手机号或成员名称已被使用，请登录或换一个再试。");
   try {
@@ -265,7 +269,7 @@ export function authMiddleware(): Connect.NextHandleFunction {
         }
         if (!(await verifyPassword(input.password, row.password_hash)))
           throw new ApiError(401, "手机号、成员名称或密码不正确，请重试。");
-        const u: User = { id: row.id, name: row.name, phone: row.phone, role: row.role };
+        const u: User = memberUser({ id: row.id, name: row.name, phone: row.phone, role: row.role });
         res.setHeader("Set-Cookie", cookie(await createSession(u), 7 * 86400));
         return reply(200, { user: u });
       }
