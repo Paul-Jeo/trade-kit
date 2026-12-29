@@ -110,6 +110,14 @@ import {
 } from './chat-desktop-state';
 import {resolveCustomerLocalTimeForChat} from './chat-phone-tz';
 import {
+  runAddDesktopSlot,
+  runRefreshDesktopSync,
+  runRemoveDesktopSlot,
+  runResetDesktopSlot,
+  runSwitchDesktopSlot,
+  type DesktopSlotBusyAction,
+} from './chat-slot-actions';
+import {
   applyDesktopSendTranslateConfig,
   applyDesktopWhatsAppZoom,
   avatarInitials,
@@ -462,7 +470,7 @@ export function ChatPage() {
     ?? residentViews?.find(view => view.slot === 'primary') ?? residentViews?.[0];
   const warmPlatform = Boolean(targetView?.warm && targetView.waState !== 'error');
   const [desktopActiveChat, setDesktopActiveChat] = useState<DesktopActiveChat | null>(null);
-  const [desktopBusyAction, setDesktopBusyAction] = useState<'refresh' | 'slot' | 'add' | null>(null);
+  const [desktopBusyAction, setDesktopBusyAction] = useState<DesktopSlotBusyAction>(null);
   const [livePlatformReady, setLivePlatformReady] = useState<ChatPlatform | null>(() =>
     desktopBridge && typeof desktopBridge.switchPlatform !== 'function' ? 'whatsapp' : null,
   );
@@ -3230,98 +3238,38 @@ export function ChatPage() {
     }
   }
 
-  async function handleRefreshDesktopSync() {
-    const bridge = getDesktopBridge();
-    if (!bridge || desktopBusyAction || liveActionsDisabled) return;
-    const targetPlatform = platformRef.current;
-    const reqSeq = platformSwitchSeqRef.current;
-    setDesktopBusyAction('refresh');
-    try {
-      const nextStatus = await bridge.refreshSync();
-      if (
-        mountedRef.current &&
-        platformRef.current === targetPlatform &&
-        platformSwitchSeqRef.current === reqSeq
-      ) {
-        if (!nextStatus || !syncDesktopStatus(nextStatus)) return;
-        liveLookupRef.current.completedToken = null;
-        liveLookupRef.current.completedWithoutAccount = false;
-        setLiveLookupRetryTick(tick => tick + 1);
-        setRefreshTick(tick => tick + 1);
-      }
-    } catch (error) {
-      notify({
-        text: readableError(error instanceof Error ? error.message : '', '立即同步失败，请稍后重试。'),
-        kind: 'error',
-      });
-    } finally {
-      if (mountedRef.current) setDesktopBusyAction(null);
-    }
-  }
+  const slotActionEnv = () => ({
+    bridge: getDesktopBridge(),
+    busyAction: desktopBusyAction,
+    liveActionsDisabled,
+    targetPlatform: platformRef.current,
+    reqSeq: platformSwitchSeqRef.current,
+    isCurrent: (targetPlatform: ChatPlatform, reqSeq: number) =>
+      mountedRef.current && platformRef.current === targetPlatform && platformSwitchSeqRef.current === reqSeq,
+    setBusy: (action: DesktopSlotBusyAction) => {
+      if (mountedRef.current) setDesktopBusyAction(action);
+    },
+    syncStatus: syncDesktopStatus,
+    onSlotResetOrAdded: () => {
+      setLiveMatchedThread(null);
+      liveLookupRef.current.completedToken = null;
+      liveLookupRef.current.completedWithoutAccount = false;
+      setLiveLookupRetryTick(tick => tick + 1);
+    },
+    onRefresh: () => setRefreshTick(tick => tick + 1),
+    onNotify: notify,
+  });
 
-  async function handleSwitchDesktopSlot(nextSlot: string) {
-    const bridge = getDesktopBridge();
-    if (!bridge || desktopBusyAction || liveActionsDisabled || !nextSlot || nextSlot === desktopStatus?.slot) return;
-    const targetPlatform = platformRef.current;
-    const reqSeq = platformSwitchSeqRef.current;
-    const warm = residentViews?.some(view => view.slot === nextSlot && view.warm && view.waState !== 'error');
-    if (warm) setNarrowRailOpen(false);
-    else setDesktopBusyAction('slot');
-    try {
-      const nextStatus = await bridge.switchSlot(nextSlot);
-      if (
-        mountedRef.current &&
-        platformRef.current === targetPlatform &&
-        platformSwitchSeqRef.current === reqSeq
-      ) {
-        if (!nextStatus || !syncDesktopStatus(nextStatus)) return;
-        setNarrowRailOpen(false);
-        setRefreshTick(tick => tick + 1);
-      }
-    } catch (error) {
-      notify({
-        text: readableError(error instanceof Error ? error.message : '', '切换账号失败，请重试。'),
-        kind: 'error',
-      });
-    } finally {
-      if (!warm && mountedRef.current) setDesktopBusyAction(null);
-    }
-  }
-
-  async function handleAddDesktopSlot() {
-    const bridge = getDesktopBridge();
-    if (!bridge || desktopBusyAction || liveActionsDisabled) return;
-    const targetPlatform = platformRef.current;
-    const reqSeq = platformSwitchSeqRef.current;
-    setDesktopBusyAction('add');
-    try {
-      const nextStatus = await bridge.addSlot();
-      if (
-        mountedRef.current &&
-        platformRef.current === targetPlatform &&
-        platformSwitchSeqRef.current === reqSeq
-      ) {
-        if (!nextStatus || !syncDesktopStatus(nextStatus)) return;
-        setLiveMatchedThread(null);
-        liveLookupRef.current.completedToken = null;
-        liveLookupRef.current.completedWithoutAccount = false;
-      }
-      notify({
-        text:
-          targetPlatform === 'meta'
-            ? '已新增账号，请在页面内登录 Meta Business'
-            : '已新增账号，请扫码登录',
-        kind: 'success',
-      });
-    } catch (error) {
-      notify({
-        text: readableError(error instanceof Error ? error.message : '', '新增账号失败，请重试。'),
-        kind: 'error',
-      });
-    } finally {
-      if (mountedRef.current) setDesktopBusyAction(null);
-    }
-  }
+  const handleRefreshDesktopSync = () => runRefreshDesktopSync(slotActionEnv());
+  const handleSwitchDesktopSlot = (nextSlot: string) =>
+    runSwitchDesktopSlot(
+      slotActionEnv(),
+      nextSlot,
+      desktopStatus?.slot,
+      Boolean(residentViews?.some(view => view.slot === nextSlot && view.warm && view.waState !== 'error')),
+      () => setNarrowRailOpen(false),
+    );
+  const handleAddDesktopSlot = () => runAddDesktopSlot(slotActionEnv());
 
   if (openAccess) {
     return (
@@ -3385,6 +3333,8 @@ export function ChatPage() {
           liveActionsDisabled={liveActionsDisabled}
           onSwitchSlot={slot => void handleSwitchDesktopSlot(slot)}
           onAddSlot={() => void handleAddDesktopSlot()}
+          onRemoveSlot={slot => void runRemoveDesktopSlot(slotActionEnv(), slot)}
+          onResetSlot={slot => void runResetDesktopSlot(slotActionEnv(), slot)}
           onRefreshLiveSync={() => void handleRefreshDesktopSync()}
           searchInput={searchInput}
           onSearchChange={setSearchInput}
@@ -3616,6 +3566,17 @@ export function ChatPage() {
                   <ChatCircleText size={28} aria-hidden/>
                   <p>{platformSwitchError}</p>
                   <Btn onClick={() => setPlatformSwitchRetryTick(tick => tick + 1)}>重试切换</Btn>
+                </div>
+              ) : desktopStatus?.slotRecovery ? (
+                <div className="chat-pane-state" role="alert">
+                  <ChatCircleText size={28} aria-hidden/>
+                  <p>{desktopStatus.slotRecovery.message}</p>
+                  <Btn
+                    disabled={desktopBusyAction !== null}
+                    onClick={() => void runResetDesktopSlot(slotActionEnv(), desktopStatus.slotRecovery!.slot)}
+                  >
+                    {desktopBusyAction === 'reset' ? '正在解除绑定…' : '解除绑定并重新登录'}
+                  </Btn>
                 </div>
               ) : (
                 <div ref={waHostRef} className="chat-wa-host" aria-label={`${platformLabel} 原生视图区域`}/>

@@ -12,8 +12,17 @@ const packages = {
   antigravity: ['@google/antigravity-cli', 'antigravity-cli'], kimi: ['@moonshot-ai/kimi-cli', 'kimi-cli'],
 };
 
+export function velaToolsDir(home = homedir()) {
+  return join(home, '.vela', 'tools');
+}
+
+export function velaToolsBinDir(home = homedir()) {
+  return join(velaToolsDir(home), 'node_modules', '.bin');
+}
+
 export function cliDirectories(home = homedir(), env = process.env, platform = process.platform) {
-  const dirs = (env.PATH ?? env.Path ?? '').split(delimiter).map(d => d.trim().replace(/^"|"$/g, ''));
+  const rawPathDirs = (env.PATH ?? env.Path ?? '').split(delimiter).map(d => d.trim().replace(/^"|"$/g, ''));
+  const dirs = [velaToolsBinDir(home), velaToolsDir(home), ...rawPathDirs];
   if (platform === 'win32') {
     const programs = join(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'Programs');
     dirs.push(join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'npm'),
@@ -58,19 +67,53 @@ function npmEntry(dir, provider, name) {
     const st = statSync(shim, {throwIfNoEntry: false});
     if (!st?.isFile() || st.size > 65536) return;
     const match = readFileSync(shim, 'utf8').match(/node_modules[\\/]((?:@[\w.-]+[\\/])?[\w.-]+)[\\/]/i);
-    if (match && !match[1].split(/[\\/]/).some(part => part.startsWith('.'))) candidates.add(match[1]);
+    if (match && !match[1].split(/[\\/]/).some(part => part.startsWith('.'))) {
+      candidates.add(match[1].replaceAll('\\', '/'));
+    }
   }
-  for (const pkg of candidates) {
-    const root = join(dir, 'node_modules', pkg);
-    try {
-      const {bin} = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-      const entry = typeof bin === 'string' ? bin : bin?.[name] ?? bin?.[names[provider][0]];
-      if (typeof entry !== 'string' || !/\.[cm]?js$/i.test(entry) || isAbsolute(entry)) continue;
-      const path = realpathSync.native(join(root, entry));
-      const rel = relative(realpathSync.native(root), path);
-      if (!rel.startsWith('..') && !isAbsolute(rel) && statSync(path).isFile()) return path;
-    } catch { /* Skip incomplete npm installs. */ }
+  const moduleBases = [join(dir, 'node_modules')];
+  if (/[\\/]node_modules[\\/]\.bin$/i.test(dir)) moduleBases.push(join(dir, '..'));
+  for (const base of moduleBases) {
+    for (const pkg of candidates) {
+      const root = join(base, pkg);
+      try {
+        const {bin} = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+        const entry = typeof bin === 'string' ? bin : bin?.[name] ?? bin?.[names[provider][0]];
+        if (typeof entry !== 'string' || !/\.[cm]?js$/i.test(entry) || isAbsolute(entry)) continue;
+        const path = realpathSync.native(join(root, entry));
+        const rel = relative(realpathSync.native(root), path);
+        if (!rel.startsWith('..') && !isAbsolute(rel) && statSync(path).isFile()) return path;
+      } catch { /* Skip incomplete npm installs. */ }
+    }
   }
+}
+
+export function findNpmCli(home = homedir(), env = process.env, platform = process.platform) {
+  const dirs = cliDirectories(home, env, platform);
+  const windows = platform === 'win32';
+  if (!windows) {
+    for (const dir of dirs) {
+      const file = join(dir, 'npm');
+      if (executable(file)) return {file, args: []};
+    }
+    return null;
+  }
+  const node = dirs.map(d => join(d, 'node.exe')).find(executable);
+  for (const dir of dirs) {
+    const exe = join(dir, 'npm.exe');
+    if (executable(exe)) return {file: exe, args: []};
+    if (node) {
+      for (const candidate of [
+        join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+        join(dir, '..', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+      ]) {
+        if (existsSync(candidate) && statSync(candidate, {throwIfNoEntry: false})?.isFile()) {
+          return {file: node, args: [candidate]};
+        }
+      }
+    }
+  }
+  return null;
 }
 
 export function* cliCandidates(provider, home = homedir(), env = process.env, platform = process.platform, arch = process.arch) {

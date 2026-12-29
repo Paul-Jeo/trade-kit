@@ -575,11 +575,18 @@ export interface BotDesktopBridge {
   togglePauseProviderAccount?(input: {provider: BotProviderId; accountId: string; paused: boolean}): Promise<BotProviderAccountsState>;
   startProviderCliLogin?(input: {provider: BotProviderId; accountId?: string; createNew?: boolean; label?: string}): Promise<BotProviderAccountsState>;
   cancelProviderCliLogin?(input?: {provider?: BotProviderId}): Promise<BotProviderAccountsState>;
+  installProviderCli?(input: {provider: BotProviderId}): Promise<{
+    ok: boolean; code: string; provider: string; message: string; guideUrl?: string;
+    exitCode?: number; stderrTail?: string; cliInstalled?: boolean; cliVersion?: string | null;
+  }>;
   saveProviderApiAccount?(input: BotSaveProviderApiAccountInput): Promise<BotProviderAccountsState>;
   removeProviderAccount?(input: {provider: BotProviderId; accountId: string}): Promise<BotProviderAccountsState>;
   renameProviderAccount?(input: {provider: BotProviderId; accountId: string; label: string}): Promise<BotProviderAccountsState>;
   updateProviderConfig?(input: {provider: BotProviderId; site?: 'bigmodel' | 'zai' | 'cn' | 'intl' | 'custom'; baseUrl?: string; defaultModelId?: string}): Promise<BotProviderAccountsState>;
   onProviderAccounts?(cb: (state: BotProviderAccountsState) => void): () => void;
+  onProviderCliInstallProgress?(cb: (event: {
+    provider: BotProviderId; phase: string; message: string; line?: string; updatedAt: string;
+  }) => void): () => void;
   pickChatAttachments?(): Promise<{ok: boolean; attachments: BotChatAttachmentInput[]; error?: string}>;
   readChatAttachments?(paths: string[]): Promise<{ok: boolean; attachments: BotChatAttachmentInput[]; error?: string}>;
   getPathForFile?(file: File): string;
@@ -640,7 +647,7 @@ export const BOT_RUNNER_IPC_METHODS = [
   'logoutCodexAccount', 'selectCodexAccountMode', 'openExternalUrl',
   'getProviderAccounts', 'refreshProviderAccounts', 'setAutoSwitchEnabled',
   'selectProviderAccount', 'reorderProviderAccounts', 'togglePauseProviderAccount',
-  'startProviderCliLogin', 'cancelProviderCliLogin', 'saveProviderApiAccount',
+  'startProviderCliLogin', 'cancelProviderCliLogin', 'installProviderCli', 'saveProviderApiAccount',
   'removeProviderAccount', 'renameProviderAccount', 'updateProviderConfig',
   'pickChatAttachments', 'readChatAttachments',
   'listMcpServers', 'scanHostMcpServers', 'saveMcpServer', 'deleteMcpServer',
@@ -655,7 +662,7 @@ export const BOT_RUNNER_IPC_METHODS = [
 export const BOT_PASSTHROUGH_ERROR_METHODS = new Set<string>([
   'saveMcpServer', 'toggleMcpServer', 'importHostMcpServer',
   'startBotChatTurn', 'runChatSuggest', 'startCodexLogin',
-  'startProviderCliLogin', 'saveProviderApiAccount', 'removeProviderAccount',
+  'startProviderCliLogin', 'installProviderCli', 'saveProviderApiAccount', 'removeProviderAccount',
   'renameProviderAccount', 'updateProviderConfig', 'selectProviderAccount',
   'reorderProviderAccounts', 'togglePauseProviderAccount', 'setAutoSwitchEnabled',
   'pickChatAttachments', 'readChatAttachments',

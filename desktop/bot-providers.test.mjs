@@ -735,7 +735,7 @@ test('preload matches all locked runner methods, scheduler methods, and provider
     'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused', 'runBotTidyUpNow',
     'sendReplyDraftNow', 'getAutoSendStatus', 'setAutoSendPaused',
   ];
-  const events = ['onStatus', 'onSchedulerStatus', 'onProgress', 'onProviderAccounts', 'onCodexAccounts', 'onBotChatEvent', 'onWorkspaceMutated', 'onBotNotificationClick'];
+  const events = ['onStatus', 'onSchedulerStatus', 'onProgress', 'onProviderAccounts', 'onProviderCliInstallProgress', 'onCodexAccounts', 'onBotChatEvent', 'onWorkspaceMutated', 'onBotNotificationClick'];
   assert.deepEqual(Object.keys(bridge.bot).sort(), [...BOT_RUNNER_IPC_METHODS, ...scheduler, ...events, 'getPathForFile'].sort());
   for (const method of [...BOT_RUNNER_IPC_METHODS, ...scheduler]) {
     assert.equal(typeof (scheduler.includes(method) ? BotScheduler : CodexRunner).prototype[method], 'function');

@@ -575,6 +575,7 @@ export class CodexRunner {
   togglePauseProviderAccount(input) { return this.providers.change('pause', input); }
   startProviderCliLogin(input) { return this.providers.startLogin(input); }
   cancelProviderCliLogin(input) { return this.providers.cancelLogin(input); }
+  installProviderCli(input) { return this.providers.installCli(input); }
   saveProviderApiAccount(input) { return this.providers.change('save', input); }
   removeProviderAccount(input) { return this.providers.change('remove', input); }
   renameProviderAccount(input) { return this.providers.change('rename', input); }

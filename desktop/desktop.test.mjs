@@ -194,7 +194,7 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
   const frame = {url: origin + '/chat'};
   const shell = {mainFrame: frame, isDestroyed: () => false};
   const event = {sender: shell, senderFrame: frame};
-  const names = ['setWindowTheme', 'getAppInfo', 'setWhatsAppLayout', 'getStatus', 'refreshSync', 'switchPlatform', 'switchSlot', 'addSlot', 'fillComposer', 'setAutoTranslate',
+  const names = ['setWindowTheme', 'getAppInfo', 'setWhatsAppLayout', 'getStatus', 'refreshSync', 'switchPlatform', 'switchSlot', 'addSlot', 'removeSlot', 'resetSlot', 'fillComposer', 'setAutoTranslate',
     'setWhatsAppZoom', 'setSendTranslateConfig', 'navigateHistory'];
   registerHandlers({handle: (key, fn) => handlers[key] = fn}, shell, origin,
     Object.fromEntries(names.map(name => [name, () => name])));
@@ -208,7 +208,7 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
   const botMethods = ['getStatus', 'checkCli', 'setDefaultEffort', 'startSmokeTest', 'cancelRun', 'revokeDevice',
     'bindServerDevice', 'savePolicyWithDevice', 'saveGrantsWithDevice', 'saveTakeoverWithDevice', 'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused',
     'getProviderAccounts', 'refreshProviderAccounts', 'setAutoSwitchEnabled', 'selectProviderAccount',
-    'reorderProviderAccounts', 'togglePauseProviderAccount', 'startProviderCliLogin', 'cancelProviderCliLogin',
+    'reorderProviderAccounts', 'togglePauseProviderAccount', 'startProviderCliLogin', 'cancelProviderCliLogin', 'installProviderCli',
     'saveProviderApiAccount', 'removeProviderAccount', 'renameProviderAccount', 'updateProviderConfig',
     'pickChatAttachments', 'readChatAttachments', 'getPathForFile',
     'getCodexAccounts', 'refreshCodexAccounts', 'startCodexLogin', 'cancelCodexLogin', 'logoutCodexAccount',
@@ -219,7 +219,7 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
     'sendReplyDraftNow', 'getAutoSendStatus', 'setAutoSendPaused'];
   assert.equal(bridge.bot.getPathForFile({}), '');
   assert.deepEqual(Object.keys(bridge.bot), [...botMethods, 'onStatus', 'onSchedulerStatus', 'onProgress', 'onProviderAccounts',
-    'onCodexAccounts', 'onBotChatEvent', 'onWorkspaceMutated', 'onBotNotificationClick']);
+    'onProviderCliInstallProgress', 'onCodexAccounts', 'onBotChatEvent', 'onWorkspaceMutated', 'onBotNotificationClick']);
   for (const method of botMethods) {
     if (method === 'getPathForFile') continue;
     const name = 'bot' + method[0].toUpperCase() + method.slice(1);
@@ -1521,7 +1521,7 @@ test('Zalo archive selects direct conversations, filters local rows and represen
     ...row, msgId: String(msgType), msgType, message: msgType === 2 ? {title: 'pic', params: '{"hd":"https://img.zdn.vn/p"}'}
       : msgType === 19 ? {title: 'invoice.pdf'} : {description: 'Card'},
   })), {...row, msgId: 'ack', src: 5, status: 1, fromUid: '0'}, {...row, msgId: 'own', fromUid: f.uid},
-  ...['', '.tmp', 'a_b', 'a b', 'a'.repeat(181)].map(msgId => ({...row, msgId})),
+  ...['', '.tmp', 'sys_evt', 'a b', 'a'.repeat(181)].map(msgId => ({...row, msgId})),
   ...[{msgType: -1}, {status: -1}, {src: 5}, {message: ''}, {msgType: 25, message: {action: 'show.profile'}},
     {serverTime: Infinity}].map((extra, i) => ({...row, msgId: 'bad' + i, ...extra}))];
   const state = await f.run('read');
@@ -1968,14 +1968,19 @@ test('desktop blocks unauthenticated IPC and detaches every old view before anot
   sessionData = signedIn;
   for (const revoked of [{...account, status: 'disabled'}, {...account, memberId: 'member-b'}]) {
     accountData = account;
+    await ipc('resetSlot', {slot: 'primary', platform: 'whatsapp'});
     await show();
+    await ipc('refreshSync');
     accountData = revoked;
-    await assert.rejects(ipc('refreshSync'));
+    const failedSync = await ipc('refreshSync');
+    assert.equal(failedSync.waState, 'error');
+    assert.equal(failedSync.slotRecovery?.reason, 'account_disabled');
     assert.equal(views.at(-1).visible, false);
     assert.equal(views.at(-1).webContents.closed, true);
     const count = views.length;
-    await assert.rejects(show(), /停用或已转派/);
+    await show();
     assert.equal(views.length, count);
+    assert.equal(ipc('getStatus').slotRecovery?.reason, 'binding_mismatch');
   }
 });
 
@@ -2250,9 +2255,10 @@ test('resident platform switch does not wait for session or account I/O and rech
   gate.resolve(Response.json(signedIn));
   await flushMeta();
   assert.ok(requests.some(url => url.endsWith('accounts?platform=whatsapp')));
-  assert.equal(ipc('getStatus').waState, 'idle');
-  assert.deepEqual(ipc('getStatus').liveViews, []);
-  assert.ok(views.every(v => v.webContents.closed));
+  assert.equal(ipc('getStatus').waState, 'error');
+  assert.equal(ipc('getStatus').slotRecovery?.reason, 'binding_mismatch');
+  assert.equal(views[0].webContents.closed, true);
+  assert.equal(views[0].visible, false);
 });
 
 test('LRU skips pending sends and evicts the oldest idle background slot', async t => {
@@ -3848,9 +3854,11 @@ test('a revoked binding between hidden prewarm and activation cannot expose its 
   await flushMeta();
   assert.equal(views.length, 2);
   memberId = 'other';
-  await assert.rejects(ipc('switchPlatform', 'zalo'), /已转派/);
+  const blocked = await ipc('switchPlatform', 'zalo');
+  assert.equal(blocked.waState, 'error');
+  assert.equal(blocked.slotRecovery?.reason, 'binding_mismatch');
   assert.ok(!views[1].visibility.includes(true));
-  assert.equal(ipc('getStatus').waState, 'idle');
+  assert.equal(views[1].webContents.closed, true);
 });
 
 test('legacy queue migration preserves pending payloads and quarantines missing media until explicit retry', async t => {

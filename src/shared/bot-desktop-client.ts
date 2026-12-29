@@ -39,6 +39,7 @@ import {
   type McpServerInput,
   type McpServersState,
 } from '../bot-desktop-bridge.ts';
+import type {BotCliInstallProgressEvent, BotCliInstallResult} from '../bot-models.ts';
 import {readableError} from './ui-errors.ts';
 
 export const BOT_SESSION_RESET_EVENTS = [
@@ -340,6 +341,7 @@ export interface BotDesktopClientState {
   providerAccounts: BotProviderAccountsState;
   mcpServers: McpServersState;
   skills: BotSkillsState;
+  cliInstallByProvider: Partial<Record<BotProviderId, BotCliInstallProgressEvent & {guideUrl?: string}>>;
   progress: BotProgressEvent | null;
   lastSmokeResult: BotSmokeTestResult | null;
   error: string;
@@ -414,6 +416,7 @@ export interface BotDesktopClient {
   togglePauseProviderAccount(input: {provider: BotProviderId; accountId: string; paused: boolean}): Promise<BotProviderAccountsState>;
   startProviderCliLogin(input: {provider: BotProviderId; accountId?: string; createNew?: boolean; label?: string}): Promise<BotProviderAccountsState>;
   cancelProviderCliLogin(input?: {provider?: BotProviderId}): Promise<BotProviderAccountsState>;
+  installProviderCli(provider: BotProviderId): Promise<BotCliInstallResult>;
   saveProviderApiAccount(input: BotSaveProviderApiAccountInput): Promise<BotProviderAccountsState>;
   removeProviderAccount(input: {provider: BotProviderId; accountId: string}): Promise<BotProviderAccountsState>;
   renameProviderAccount(input: {provider: BotProviderId; accountId: string; label: string}): Promise<BotProviderAccountsState>;
@@ -577,6 +580,7 @@ export function createBotDesktopClient(options?: {
   let unsubScheduler: (() => void) | null = null;
   let unsubCodexAccounts: (() => void) | null = null;
   let unsubProviderAccounts: (() => void) | null = null;
+  let unsubCliInstall: (() => void) | null = null;
   let unsubBotChat: (() => void) | null = null;
   let unsubWorkspaceMutated: (() => void) | null = null;
   let unsubNotificationClick: (() => void) | null = null;
@@ -602,6 +606,7 @@ export function createBotDesktopClient(options?: {
     providerAccounts: idleProviderAccountsState(),
     mcpServers: idleMcpServersState(),
     skills: idleBotSkillsState(),
+    cliInstallByProvider: {},
     progress: null,
     lastSmokeResult: null,
     error: '',
@@ -622,6 +627,7 @@ export function createBotDesktopClient(options?: {
     const prevScheduler = unsubScheduler;
     const prevCodex = unsubCodexAccounts;
     const prevProviders = unsubProviderAccounts;
+    const prevCliInstall = unsubCliInstall;
     const prevBotChat = unsubBotChat;
     const prevWorkspaceMutated = unsubWorkspaceMutated;
     const prevNotif = unsubNotificationClick;
@@ -630,6 +636,7 @@ export function createBotDesktopClient(options?: {
     unsubScheduler = null;
     unsubCodexAccounts = null;
     unsubProviderAccounts = null;
+    unsubCliInstall = null;
     unsubBotChat = null;
     unsubWorkspaceMutated = null;
     unsubNotificationClick = null;
@@ -638,6 +645,7 @@ export function createBotDesktopClient(options?: {
     safeCallUnsub(prevScheduler);
     safeCallUnsub(prevCodex);
     safeCallUnsub(prevProviders);
+    safeCallUnsub(prevCliInstall);
     safeCallUnsub(prevBotChat);
     safeCallUnsub(prevWorkspaceMutated);
     safeCallUnsub(prevNotif);
@@ -708,6 +716,17 @@ export function createBotDesktopClient(options?: {
           setState({
             providerAccountsSupported: hasProviderAccountsBridge(bridge),
             providerAccounts: nextProviders,
+          });
+        });
+      }
+      if (typeof bridge.onProviderCliInstallProgress === 'function') {
+        unsubCliInstall = bridge.onProviderCliInstallProgress(event => {
+          if (boundEpoch !== sessionEpoch) return;
+          setState({
+            cliInstallByProvider: {
+              ...state.cliInstallByProvider,
+              [event.provider]: event as BotCliInstallProgressEvent,
+            },
           });
         });
       }
@@ -784,6 +803,7 @@ export function createBotDesktopClient(options?: {
       providerAccounts: idleProviderAccountsState(),
       mcpServers: idleMcpServersState(),
       skills: idleBotSkillsState(),
+      cliInstallByProvider: {},
       progress: null,
       lastSmokeResult: null,
       error: '',
@@ -1331,6 +1351,61 @@ export function createBotDesktopClient(options?: {
       '未能取消当前登录，请重试。',
       false,
     );
+
+  const installProviderCli = async (provider: BotProviderId): Promise<BotCliInstallResult> => {
+    const epoch = sessionEpoch;
+    const bridge = ensureBridge();
+    if (!bridge) {
+      return {ok: false, code: 'unsupported_provider', provider, message: WEB_UNAVAILABLE_MESSAGE};
+    }
+    if (typeof bridge.installProviderCli !== 'function') {
+      return {ok: false, code: 'unsupported_provider', provider, message: LEGACY_SHELL_UNAVAILABLE_MESSAGE};
+    }
+    setState({
+      cliInstallByProvider: {
+        ...state.cliInstallByProvider,
+        [provider]: {provider, phase: 'installing', message: '正在准备安装…', updatedAt: new Date().toISOString()},
+      },
+    });
+    try {
+      const res = (await bridge.installProviderCli({provider})) as BotCliInstallResult;
+      if (epoch !== sessionEpoch) return res;
+      const phase: BotCliInstallProgressEvent['phase'] = res.ok
+        ? 'done'
+        : res.code === 'npm_missing'
+          ? 'npm_missing'
+          : res.code === 'guide_only'
+            ? 'guide'
+            : res.code === 'cancelled'
+              ? 'cancelled'
+              : 'error';
+      setState({
+        cliInstallByProvider: {
+          ...state.cliInstallByProvider,
+          [provider]: {
+            provider,
+            phase,
+            message: res.message,
+            ...(res.guideUrl ? {guideUrl: res.guideUrl} : {}),
+            updatedAt: new Date().toISOString(),
+          },
+        },
+      });
+      if (res.ok) void getProviderAccounts();
+      return res;
+    } catch (err) {
+      const message = readableError(err instanceof Error ? err.message : '', '安装 CLI 失败，请重试。');
+      if (epoch === sessionEpoch) {
+        setState({
+          cliInstallByProvider: {
+            ...state.cliInstallByProvider,
+            [provider]: {provider, phase: 'error', message, updatedAt: new Date().toISOString()},
+          },
+        });
+      }
+      return {ok: false, code: 'install_failed', provider, message};
+    }
+  };
 
   const saveProviderApiAccount = async (input: BotSaveProviderApiAccountInput) => {
     const saved = await runProviderAccountsCall(
@@ -2004,6 +2079,7 @@ export function createBotDesktopClient(options?: {
     togglePauseProviderAccount,
     startProviderCliLogin,
     cancelProviderCliLogin,
+    installProviderCli,
     saveProviderApiAccount,
     removeProviderAccount,
     renameProviderAccount,
