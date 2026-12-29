@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { cleanPublicText, isProspectSource, mapsSearch, officialMapsUrl, publicWebUrl, rankProspects, reconcile, regionMetrics, researchInput } from '../../src/prospect-rules.ts';
-import type { ContactEvent, HsCandidate, MapsReview, MarketResearchReport, ProspectCandidate, ProspectQuery, ResearchInput } from '../../src/prospect-types.ts';
+import type { ContactEvent, HsCandidate, MapsReview, MarketResearchReport, ProspectCandidate, ProspectMailbox, ProspectQuery, ResearchInput } from '../../src/prospect-types.ts';
 import { ApiError } from '../api-error.ts';
 import { analyzeMarket, configuredModel, findCandidates, safeCandidate, type Completion, type DraftContext, type DraftText } from './agent.ts';
 import { publicSearch } from './public-web.ts';
@@ -34,6 +34,7 @@ export interface Providers {
   publicWeb?: (query: ProspectQuery) => Promise<ProspectCandidate[]>;
   optionalApi?: (query: ProspectQuery) => Promise<ProspectCandidate[] | 'quota_exceeded'>;
   workflow?: (query: ProspectQuery, memberId:string) => Promise<ProspectCandidate[]>;
+  mailbox?: ProspectMailbox;
   mailSender?: ProspectMailSender;
   mailSync?: ProspectMailReplySyncer;
 }

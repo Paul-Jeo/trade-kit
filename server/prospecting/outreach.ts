@@ -18,6 +18,7 @@ const columns = `id,lead_id AS "leadId",model_subject AS "modelSubject",model_bo
   edited_subject AS "editedSubject",edited_body AS "editedBody",sender_company_id AS "senderCompanyId",
   recipient_name AS "recipientName",recipient_email AS "recipientEmail",status,invalidated_reason AS "invalidatedReason",
   sender_email AS "senderEmail",mail_channel AS "mailChannel",provider_message_id AS "providerMessageId",
+  CASE WHEN status <> 'sent' AND NOT send_rejected THEN send_op_id END AS "pendingSendOpId",
   provider_thread_id AS "providerThreadId",sent_at AS "sentAt",send_error AS "sendError",
   version,created_at AS "createdAt",updated_at AS "updatedAt"`;
 
@@ -161,7 +162,7 @@ export async function advanceDraft(c: PoolClient, member: string, id: string, in
 }
 
 async function advanceLocked(c: PoolClient, member: string, draft: Draft, input: OutreachReviewInput,
-  status: 'ready_for_manual_send' | 'manually_sent' | 'sending') {
+  status: 'ready_for_manual_send' | 'ready_to_send' | 'manually_sent' | 'sending') {
   checkVersion(draft,input.version);
   const lead = await readLead(c,member,draft.leadId,true);
   await lockContactDirectory(c);
@@ -237,6 +238,14 @@ function mailSender(providers: Providers) {
 export async function sendOutreachDraft(member: string, id: string, input: SendOutreachInput,
   providers: Providers): Promise<SendOutreachResult> {
   const sender = mailSender(providers);
+  const box = providers.mailbox;
+  if (box) {
+    if ((input.senderEmail && input.senderEmail !== box.senderEmail) ||
+        (input.mailChannel && input.mailChannel !== box.mailChannel) ||
+        (input.currentCompanyId && input.currentCompanyId !== box.companyId))
+      throw new ApiError(403,'发件邮箱与当前绑定不一致');
+    input = {...input,senderEmail:box.senderEmail,mailChannel:box.mailChannel,currentCompanyId:box.companyId};
+  }
   const opId = 'mail:'+hash([id,input.opId]);
   const idempotencyKey = hash([workspaceId,member,opId]);
   const digest = hash([id,input.opId,input.currentCompanyId,input.senderEmail,input.mailChannel]);
@@ -255,9 +264,16 @@ export async function sendOutreachDraft(member: string, id: string, input: SendO
       if (attempt.opId !== input.opId) throw new ApiError(409,'原发送结果尚未确认，请使用原操作编号查询回执');
       return {draft,message,payloadHash,recover:true};
     }
-    const sending = await advanceLocked(c,member,draft,input,'sending');
-    await c.query(`UPDATE prospect_outreach_drafts SET send_op_id=$4,send_payload_hash=$5,send_claimed_at=$6,send_rejected=false
-      WHERE ${scope} AND id=$3`,[workspaceId,member,id,input.opId,payloadHash,new Date().toISOString()]);
+    if (input.lookupOnly) throw new ApiError(409,'没有待核实的发件记录');
+    let ready = draft;
+    if (input.finalizeAndSend && draft.status === 'internal_draft') {
+      if (!input.version) throw new ApiError(409,'请刷新后核对开发信版本');
+      ready = await advanceLocked(c,member,draft,input,'ready_to_send');
+    }
+    const sending = await advanceLocked(c,member,ready,ready === draft ? input : {...input,version:ready.version},'sending');
+    await c.query(`UPDATE prospect_outreach_drafts SET send_op_id=$4,send_payload_hash=$5,send_claimed_at=$6,send_rejected=false,
+      sender_email=coalesce($7,''),mail_channel=coalesce($8,'')
+      WHERE ${scope} AND id=$3`,[workspaceId,member,id,input.opId,payloadHash,new Date().toISOString(),input.senderEmail,input.mailChannel]);
     return {draft:sending,message,payloadHash,recover:false};
   });
   if (claim.log) return {log:claim.log,draft:(await listOutreachDrafts(member,claim.log.leadId))[0]};
@@ -312,7 +328,7 @@ export async function sendOutreachDraft(member: string, id: string, input: SendO
 export async function batchSendOutreachDrafts(member: string, input: BatchSendOutreachInput,
   providers: Providers): Promise<BatchSendOutreachResult> {
   mailSender(providers);
-  const {draftIds,...options} = input;
+  const {draftIds,versions,...options} = input;
   const items: BatchSendOutreachResult['items'] = [];
   const attempted = new Set<string>();
   for (const draftId of draftIds) {
@@ -320,7 +336,9 @@ export async function batchSendOutreachDrafts(member: string, input: BatchSendOu
       if (!uuidPattern.test(draftId)) throw new ApiError(400,'开发信编号无效');
       if (attempted.has(draftId)) throw new ApiError(409,'该开发信已在本批次中处理');
       attempted.add(draftId);
-      const sent = await sendOutreachDraft(member,draftId,{...options,draftId},providers);
+      const version = versions?.[draftId];
+      if (versions && !version) throw new ApiError(409,'缺少开发信版本，请刷新');
+      const sent = await sendOutreachDraft(member,draftId,{...options,draftId,version},providers);
       items.push({draftId,ok:true,...sent});
     } catch (error) {
       items.push({draftId,ok:false,error:error instanceof ApiError ? error.message : '请核对发送状态',

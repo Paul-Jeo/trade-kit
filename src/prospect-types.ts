@@ -197,6 +197,8 @@ export interface ProspectWorkspace {
   permissions: ProspectPermissions;
   reports: MarketResearchReport[];
   batches: ProspectBatchSummary[];
+  mailbox?: ProspectMailbox | null;
+  mailboxError?: string | null;
 }
 
 export type OutreachGateCode = 'dnc' | 'historical_bounce' | 'unsubscribed_or_refused' | 'sender_company_mismatch'
@@ -228,6 +230,7 @@ export interface ProspectOutreachDraft extends OutreachFields {
   providerThreadId: string | null;
   sentAt: string | null;
   sendError: string | null;
+  pendingSendOpId?: string | null;
   invalidatedReason: string | null;
   version: number;
   createdAt: string;
@@ -250,7 +253,14 @@ export interface BatchGenerateOutreachItem {
   error?: string;
 }
 export interface BatchGenerateOutreachResult { items: BatchGenerateOutreachItem[] }
+export interface ProspectMailbox {
+  senderEmail: string;
+  mailChannel: 'gmail' | 'gmail_mcp';
+  companyId: string;
+}
 export interface SendOutreachInput extends OutreachReviewInput {
+  finalizeAndSend?: boolean;
+  lookupOnly?: boolean;
   draftId: string;
   opId: string;
   mailChannel?: string;
@@ -259,6 +269,7 @@ export interface SendOutreachInput extends OutreachReviewInput {
 export interface SendOutreachResult { draft: ProspectOutreachDraft; log: ProspectContactLog }
 export interface BatchSendOutreachInput extends Omit<SendOutreachInput,'draftId' | 'version'> {
   draftIds: string[];
+  versions?: Record<string,number>;
 }
 export interface BatchSendOutreachItem extends Partial<SendOutreachResult> {
   draftId: string;
@@ -295,6 +306,8 @@ export interface ProspectAnalyticsSummary {
   totalLeads: number;
   draftCount: number;
   sentCount: number;
+  unbouncedCount: number;
+  bouncedLeads: {leadId:string; companyName:string; contactEmail:string; bouncedAt:string}[];
   repliedCount: number;
   bouncedCount: number;
   unsubscribedCount: number;
