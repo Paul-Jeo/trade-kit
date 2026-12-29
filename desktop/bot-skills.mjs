@@ -39,7 +39,8 @@ function scanReferences(folder) {
   return refs;
 }
 
-const builtinNames = new Set(['vela-browser', 'vela-crm-analyst', 'vela-followup-strategist', 'vela-quote-assistant']);
+const builtinNames = new Set(['prospect_research', 'prospect_find', 'prospect_draft',
+  'vela-browser', 'vela-crm-analyst', 'vela-followup-strategist', 'vela-quote-assistant']);
 
 export function selectedSkill(skill, ids) {
   return ids.has(skill.id) || skill.source === 'builtin' && skill.legacyIds?.some(id => ids.has(id));
