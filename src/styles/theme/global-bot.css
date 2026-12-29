@@ -201,6 +201,143 @@
   color: var(--ink);
 }
 
+.gbot-autopilot-trigger {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--sep-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.gbot-autopilot-trigger:hover,
+.gbot-autopilot-trigger.is-active {
+  border-color: var(--brand);
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.gbot-autopilot-panel {
+  flex: 0 0 auto;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--sep);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 56vh;
+  overflow-y: auto;
+}
+
+.gbot-autopilot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.gbot-autopilot-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gbot-autopilot-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.gbot-autopilot-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+  min-width: 0;
+}
+
+.gbot-autopilot-field input,
+.gbot-autopilot-field select {
+  height: 30px;
+  width: 100%;
+  padding: 0 8px;
+  border: 1px solid var(--sep-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.gbot-autopilot-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.gbot-autopilot-check input {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.gbot-autopilot-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.gbot-autopilot-result {
+  padding: 8px 10px;
+  border: 1px solid var(--sep);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.gbot-autopilot-result.is-completed .gbot-autopilot-result-head { color: var(--ok); }
+.gbot-autopilot-result.is-partial .gbot-autopilot-result-head { color: var(--warn); }
+.gbot-autopilot-result.is-blocked .gbot-autopilot-result-head { color: var(--danger); }
+
+.gbot-autopilot-result-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.gbot-autopilot-steps {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+  line-height: 1.45;
+}
+
+.gbot-autopilot-links {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .gbot-offline-bar {
   flex: 0 0 auto;
   padding: 6px 10px;

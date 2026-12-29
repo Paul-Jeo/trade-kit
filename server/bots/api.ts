@@ -9,6 +9,11 @@ import { actor, bad, diagnostic, fields, deviceRequired, forbidden, guard, missi
 import { core } from "./core.ts";
 import { decisions, resolveDecision } from "./decisions.ts";
 import { orchestration } from "./orchestration.ts";
+import {
+  BUILT_IN_BOT_WORKFLOWS,
+  runProspectingAutopilot,
+  type ProspectingAutopilotOptions,
+} from "./prospecting-autopilot.ts";
 import { inbox, markInbox } from "./inbox.ts";
 import { claimTask, taskAction, triggerTask } from "./tasks.ts";
 import { dueSends, editDraft, reportSend, reserveSend, saveTakeover, takeoverAccounts } from "../chat/takeover.ts";
@@ -41,7 +46,8 @@ import {
   updateBotProfile,
 } from "./workspace-bots.ts";
 
-export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
+export function createBotsApi(options: ProspectingAutopilotOptions = {}) {
+  return defineApi("bots-api", () => async (req, res, next) => {
   if (!/^\/api\/bots(?:\/|$)/.test(req.url ?? "")) return next();
   const reply = jsonReply(res, "private, no-store");
   try {
@@ -51,7 +57,7 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
     const user = requestUser(req);
     if (!user) throw new ApiError(401, "请先登录");
     const a = actor(req, user);
-    const managed = /^\/(plans|quick-actions|decisions\/pending)(?:\/|$)/.test(path);
+    const managed = /^\/(plans|quick-actions|decisions\/pending|workflows)(?:\/|$)/.test(path);
     if (managed || path.startsWith("/decisions") || path.startsWith("/crm-updates")) {
       if (req.headers["x-presentation-mode"] || req.headers["x-client-mode"] ||
           /\/share\//i.test(req.headers.referer ?? "") || managed && (req.headers["x-bot-view"] !== "internal" ||
@@ -60,6 +66,15 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
     await ensureBotWorkspaceTables();
     if (req.method === "GET" && path === "/me") return reply(200, await me(a));
     guard();
+    if (path === "/workflows" && req.method === "GET") {
+      return reply(200, { workflows: BUILT_IN_BOT_WORKFLOWS });
+    }
+    if (path === "/workflows/prospecting_autopilot/run" && req.method === "POST") {
+      checkWrite(req);
+      if (!req.headers.origin) forbidden();
+      const input = await readJson(req, BOT_MAX_COMMIT_BODY_BYTES, "提交的数据过大", { budget: bodyBudget });
+      return reply(200, await runProspectingAutopilot(a, input, options));
+    }
     if (managed) {
       if (req.method === "GET") return reply(200,await orchestration(a,"GET",path,searchParams));
       checkWrite(req);
@@ -301,4 +316,7 @@ export const botsApi = defineApi("bots-api", () => async (req, res, next) => {
       versions: details && "versions" in details ? details.versions : undefined,
       ...(error instanceof DocumentConflict ? { currentDocRevision: error.currentDocRevision, currentBody: error.currentBody } : {}) });
   }
-});
+  });
+}
+
+export const botsApi = createBotsApi();

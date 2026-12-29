@@ -37,6 +37,12 @@ export function BotWorkflowsSection({bot, scan, onShowNeedsYou}: BotWorkflowsSec
       route: <><Link className="bots-text-link" to="/chat">聊天</Link> → Bot → 回复建议 → 填入输入框。</>,
       skills: ['vela-followup-strategist'],
     },
+    {
+      title: '一键开发客户（主动获客全自动串联）',
+      enabled: bot.coreGrants?.modules.prospecting !== false && bot.coreGrants?.writeMode === 'direct',
+      route: <>右侧 Bot 侧栏输入「一键开发客户」，自动串联调研、找客、筛选、拟信并经绑定邮箱发送，完成后直达 <Link className="bots-text-link" to="/prospecting/followups">触达分析</Link>。</>,
+      skills: ['prospecting_autopilot'],
+    },
   ];
 
   return (
