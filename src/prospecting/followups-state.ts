@@ -74,6 +74,7 @@ export function contactLogKindMeta(kind: ProspectContactLog['eventKind']): {
   if (kind === 'manual_first_touch') {
     return {label: '已手工联系', tone: 'info'};
   }
+  if (kind === 'auto_sent') return {label: '邮件已发送', tone: 'info'};
   const meta = contactEventMeta(kind);
   return {label: meta.label, tone: meta.tone};
 }

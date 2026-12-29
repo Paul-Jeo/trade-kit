@@ -1,17 +1,23 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { contactEmails, evaluateOutreachGates, identityKeys, recomputeLeadDossier } from '../../src/prospect-rules.ts';
-import type { ContactEvent, OutreachGate, OutreachReviewInput, ProspectEvidence, ProspectOutreachDraft, SaveOutreachDraftInput } from '../../src/prospect-types.ts';
+import { canSendOutreach, contactEmails, evaluateOutreachGates, followupStop, identityKeys, recomputeLeadDossier } from '../../src/prospect-rules.ts';
+import type { BatchGenerateOutreachInput, BatchGenerateOutreachResult, BatchSendOutreachInput, BatchSendOutreachResult,
+  ContactEvent, OutreachGate, OutreachReviewInput, ProspectEvidence, ProspectOutreachDraft, SaveOutreachDraftInput,
+  SendOutreachInput, SendOutreachResult } from '../../src/prospect-types.ts';
 import { ApiError } from '../api-error.ts';
+import { uuidPattern } from '../api-plugin.ts';
 import { catalogState } from '../crm/sidecar.ts';
-import { lockWorkspaceTx, store, workspaceId } from '../store.ts';
+import { hash, lockWorkspaceTx, store, workspaceId } from '../store.ts';
 import { leadColumns, readEvidence, readLead, summary, type LeadRow } from './dossier.ts';
-import { directory, lockMember, scope } from './store.ts';
+import { ProspectMailRejected, type Providers, type ProspectMailReceipt } from './service.ts';
+import { directory, lockMember, priorContact, scope, writeContact } from './store.ts';
 
 type Draft = Omit<ProspectOutreachDraft,'lead' | 'gates'>;
 const columns = `id,lead_id AS "leadId",model_subject AS "modelSubject",model_body AS "modelBody",
   edited_subject AS "editedSubject",edited_body AS "editedBody",sender_company_id AS "senderCompanyId",
   recipient_name AS "recipientName",recipient_email AS "recipientEmail",status,invalidated_reason AS "invalidatedReason",
+  sender_email AS "senderEmail",mail_channel AS "mailChannel",provider_message_id AS "providerMessageId",
+  provider_thread_id AS "providerThreadId",sent_at AS "sentAt",send_error AS "sendError",
   version,created_at AS "createdAt",updated_at AS "updatedAt"`;
 
 export class GateError extends ApiError {
@@ -51,7 +57,7 @@ async function review(c: PoolClient, member: string, drafts: Draft[], leads: Lea
     WHERE w.workspace_id=$1 AND company.disabled IS NOT TRUE`,[workspaceId]);
   const activeCompanyIds = companies.rows.map(row => row.id);
   const history = await c.query<{lead_id:string; contact_email:string; event_kind:ContactEvent}>(`
-    SELECT lead_id,contact_email,event_kind FROM prospect_contact_logs WHERE workspace_id=$1 AND event_kind<>'manual_first_touch'
+    SELECT lead_id,contact_email,event_kind FROM prospect_contact_logs WHERE workspace_id=$1 AND event_kind NOT IN ('manual_first_touch','auto_sent')
       AND ((member_id=$2 AND lead_id=ANY($3)) OR (contact_email<>'' AND contact_email=ANY($4)
         AND event_kind IN ('bounced','unsubscribed','refused')))`,[workspaceId,member,ids,drafts.map(d => d.recipientEmail)]);
   const byId = new Map(leads.map(l => [l.id,l]));
@@ -85,15 +91,26 @@ export function listOutreachDrafts(member: string, leadId?: string) {
 function checkVersion(draft: Draft | undefined, version?: number) {
   if (version !== undefined && draft?.version !== version) throw new ApiError(409,'开发信已更新，请刷新后再核对');
   if (draft?.status === 'manually_sent') throw new ApiError(409,'已登记手工联系，不能重复操作');
+  if (draft?.status === 'sending' || draft?.status === 'sent') throw new ApiError(409,'开发信正在发送或已发送，不能重复操作');
 }
 
 export function saveOutreachDraft(member: string, id: string, input: SaveOutreachDraftInput) {
+  return saveDraft(member,id,input,false);
+}
+
+function saveDraft(member: string, id: string, input: SaveOutreachDraftInput, generate: boolean) {
   return store.transaction(async c => {
     await lockMember(c,member);
     const lead = await readLead(c,member,id,true);
     const args = [workspaceId,member,id];
     const {rows:[old]} = await c.query<Draft>(`SELECT ${columns} FROM prospect_outreach_drafts
       WHERE ${scope} AND lead_id=$3 FOR UPDATE`,args);
+    if (generate && old) {
+      checkVersion(old);
+      if (old.status !== 'internal_draft' || old.senderCompanyId || !input.senderCompanyId)
+        return (await review(c,member,[old],[lead],input.currentCompanyId))[0];
+      input = {...input,version:old.version};
+    }
     if (old && input.createOnly) throw new ApiError(409,'该企业已存在开发信草稿，请刷新查看最新版本');
     if (old && input.version === undefined) throw new ApiError(409,'缺少开发信版本，请刷新后再保存');
     checkVersion(old,input.version);
@@ -102,10 +119,11 @@ export function saveOutreachDraft(member: string, id: string, input: SaveOutreac
     const now = new Date().toISOString();
     const draft: Draft = {id:old?.id ?? randomUUID(),leadId:id,modelSubject,modelBody,
       senderCompanyId:input.senderCompanyId ?? old?.senderCompanyId ?? '',
-      recipientName:input.recipientName ?? old?.recipientName ?? '',
+      recipientName:input.recipientName ?? old?.recipientName ?? (generate ? lead.companyName : ''),
       recipientEmail:(input.recipientEmail ?? old?.recipientEmail ?? lead.email ?? '').trim().toLowerCase(),
       editedSubject:input.editedSubject ?? old?.editedSubject ?? modelSubject,
       editedBody:input.editedBody ?? old?.editedBody ?? modelBody,
+      senderEmail:'',mailChannel:'',providerMessageId:null,providerThreadId:null,sentAt:null,sendError:null,
       status:'internal_draft',invalidatedReason:null,version:(old?.version ?? 0)+1,createdAt:old?.createdAt ?? now,updatedAt:now};
     const [result] = await review(c,member,[draft],[lead],input.currentCompanyId);
     if (result.lead.dnc) {
@@ -116,7 +134,7 @@ export function saveOutreachDraft(member: string, id: string, input: SaveOutreac
         sender_company_id,recipient_name,recipient_email,edited_subject,edited_body,status,invalidated_reason,gates_snapshot_json,updated_at,recipient_keys)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
       ON CONFLICT(workspace_id,member_id,lead_id) DO UPDATE SET
-        sender_company_id=$7,recipient_name=$8,recipient_email=$9,edited_subject=$10,edited_body=$11,status=$12,
+        sender_company_id=$7,recipient_name=$8,recipient_email=$9,edited_subject=$10,edited_body=$11,status=$12,send_error=NULL,
         invalidated_reason=$13,gates_snapshot_json=$14,updated_at=$15,recipient_keys=$16,version=prospect_outreach_drafts.version+1`,
       [...args,draft.id,modelSubject,modelBody,draft.senderCompanyId,draft.recipientName,draft.recipientEmail,
         draft.editedSubject,draft.editedBody,result.status,result.invalidatedReason,JSON.stringify(result.gates),now,recipientKeys(draft.recipientEmail)]);
@@ -124,21 +142,34 @@ export function saveOutreachDraft(member: string, id: string, input: SaveOutreac
   });
 }
 
+async function lockDraft(c: PoolClient, member: string, id: string) {
+  const {rows:[row]} = await c.query<Draft & {send_op_id:string | null; send_payload_hash:string | null; send_rejected:boolean}>(
+    `SELECT ${columns},send_op_id,send_payload_hash,send_rejected FROM prospect_outreach_drafts
+      WHERE ${scope} AND id=$3 FOR UPDATE`,[workspaceId,member,id]);
+  if (!row) throw new ApiError(404,'未找到开发信');
+  const {send_op_id:opId,send_payload_hash:payloadHash,send_rejected:rejected,...draft} = row;
+  return {draft,opId,payloadHash,rejected};
+}
+
 export async function advanceDraft(c: PoolClient, member: string, id: string, input: OutreachReviewInput,
   status: 'ready_for_manual_send' | 'manually_sent') {
-  const args = [workspaceId,member,id];
-  const {rows:[draft]} = await c.query<Draft>(`SELECT ${columns} FROM prospect_outreach_drafts
-    WHERE ${scope} AND id=$3 FOR UPDATE`,args);
-  if (!draft) throw new ApiError(404,'未找到开发信');
+  const {draft,opId,rejected} = await lockDraft(c,member,id);
+  if (status === 'manually_sent' && opId && !rejected) throw new ApiError(409,'请先核实原邮件的发送结果');
+  return advanceLocked(c,member,draft,input,status);
+}
+
+async function advanceLocked(c: PoolClient, member: string, draft: Draft, input: OutreachReviewInput,
+  status: 'ready_for_manual_send' | 'manually_sent' | 'sending') {
   checkVersion(draft,input.version);
   const lead = await readLead(c,member,draft.leadId,true);
   await lockContactDirectory(c);
   const [result] = await review(c,member,[draft],[lead],input.currentCompanyId);
   if (result.gates.some(g => g.status === 'blocked')) throw new GateError(result.gates);
+  if (status === 'sending' && !canSendOutreach(draft.status)) throw new ApiError(409,'请先核对并定稿');
   if (status === 'manually_sent' && draft.status !== 'ready_for_manual_send') throw new ApiError(409,'请先核对并定稿');
-  const {rows:[updated]} = await c.query<Draft>(`UPDATE prospect_outreach_drafts SET status=$4,invalidated_reason=NULL,
+  const {rows:[updated]} = await c.query<Draft>(`UPDATE prospect_outreach_drafts SET status=$4,invalidated_reason=NULL,send_error=NULL,
     gates_snapshot_json=$5,version=version+1,updated_at=now() WHERE ${scope} AND id=$3 RETURNING ${columns}`,
-    [...args,status,JSON.stringify(result.gates)]);
+    [workspaceId,member,draft.id,status,JSON.stringify(result.gates)]);
   return {...result,...updated};
 }
 
@@ -147,4 +178,120 @@ export function finalizeOutreachDraft(member: string, id: string, input: Outreac
     await lockMember(c,member);
     return advanceDraft(c,member,id,input,'ready_for_manual_send');
   });
+}
+
+export async function batchGenerateOutreachDrafts(member: string, input: BatchGenerateOutreachInput): Promise<BatchGenerateOutreachResult> {
+  const items: BatchGenerateOutreachResult['items'] = [];
+  const company = input.senderCompanyId ?? input.currentCompanyId;
+  for (const leadId of input.leadIds) {
+    try {
+      if (!uuidPattern.test(leadId)) throw new ApiError(400,'潜客编号无效');
+      const draft = await saveDraft(member,leadId,{senderCompanyId:company,currentCompanyId:input.currentCompanyId},true);
+      items.push({leadId,ok:true,draft});
+    } catch (error) {
+      items.push({leadId,ok:false,error:error instanceof ApiError ? error.message : '生成失败，请重试'});
+    }
+  }
+  return {items};
+}
+
+function mailSender(providers: Providers) {
+  if (!providers.mailSender) throw new ApiError(503,'MAIL_CHANNEL_NOT_CONFIGURED');
+  return providers.mailSender;
+}
+
+export async function sendOutreachDraft(member: string, id: string, input: SendOutreachInput,
+  providers: Providers): Promise<SendOutreachResult> {
+  const sender = mailSender(providers);
+  const opId = 'mail:'+hash([id,input.opId]);
+  const idempotencyKey = hash([workspaceId,member,opId]);
+  const digest = hash([id,input.opId,input.currentCompanyId,input.senderEmail,input.mailChannel]);
+  const claim = await store.transaction(async c => {
+    await lockMember(c,member);
+    const log = await priorContact(c,member,opId,digest);
+    if (log) return {log};
+    const attempt = await lockDraft(c,member,id);
+    const {draft} = attempt;
+    const message = {to:draft.recipientEmail,recipientName:draft.recipientName,subject:draft.editedSubject,
+      body:draft.editedBody,senderEmail:input.senderEmail,mailChannel:input.mailChannel,idempotencyKey};
+    const payloadHash = hash([draft.senderCompanyId,message]);
+    if (attempt.opId === input.opId && attempt.payloadHash !== payloadHash)
+      throw new ApiError(409,'邮件内容或发件账号已变更，不能沿用原发送编号');
+    if (attempt.opId && !attempt.rejected) {
+      if (attempt.opId !== input.opId) throw new ApiError(409,'原发送结果尚未确认，请使用原操作编号查询回执');
+      return {draft,message,payloadHash,recover:true};
+    }
+    const sending = await advanceLocked(c,member,draft,input,'sending');
+    await c.query(`UPDATE prospect_outreach_drafts SET send_op_id=$4,send_payload_hash=$5,send_claimed_at=$6,send_rejected=false
+      WHERE ${scope} AND id=$3`,[workspaceId,member,id,input.opId,payloadHash,new Date().toISOString()]);
+    return {draft:sending,message,payloadHash,recover:false};
+  });
+  if (claim.log) return {log:claim.log,draft:(await listOutreachDrafts(member,claim.log.leadId))[0]};
+  const {draft} = claim;
+  const args = [workspaceId,member,id,draft.version];
+  let receipt: ProspectMailReceipt;
+  if (claim.recover) {
+    const found = await sender.lookup?.(idempotencyKey,member);
+    if (!found) throw new ApiError(409,'尚未查到原发送回执，请稍后再次核实');
+    receipt = found;
+  } else {
+    try {
+      receipt = await sender.send(claim.message,member);
+    } catch (error) {
+      const rejected = error instanceof ProspectMailRejected;
+      const message = rejected ? '邮件服务拒绝发送，请检查后重试' : '发送结果未确认，请使用原操作编号查询回执';
+      await store.pool.query(`UPDATE prospect_outreach_drafts SET status='send_failed',send_error=$5,send_rejected=$6,
+        version=version+1,updated_at=now() WHERE ${scope} AND id=$3 AND version=$4 AND status='sending'`,[...args,message,rejected]);
+      throw new ApiError(502,message);
+    }
+  }
+  const {providerMessageId,providerThreadId,senderEmail,mailChannel,sentAt} = receipt;
+  return store.transaction(async c => {
+    await lockMember(c,member);
+    const prior = await priorContact(c,member,opId,digest);
+    if (prior) {
+      const {draft:sent} = await lockDraft(c,member,id);
+      const [updated] = await review(c,member,[sent],[await readLead(c,member,sent.leadId)]);
+      return {draft:updated,log:prior};
+    }
+    const {rows:[sent]} = await c.query<Draft>(`UPDATE prospect_outreach_drafts SET status='sent',provider_message_id=$5,
+      provider_thread_id=$6,sender_email=$7,mail_channel=$8,sent_at=coalesce($9,send_claimed_at),send_error=NULL,invalidated_reason=NULL,
+      version=version+1,updated_at=now() WHERE ${scope} AND id=$3 AND version=$4 AND send_op_id=$10
+      AND send_payload_hash=$11 AND NOT send_rejected RETURNING ${columns}`,
+      [...args,providerMessageId,providerThreadId,senderEmail,mailChannel,sentAt,input.opId,claim.payloadHash]);
+    if (!sent) throw new ApiError(409,'发送状态已变化，请核对发件箱');
+    if (!sent.sentAt) throw new ApiError(409,'缺少原发送时间，请核对发件箱');
+    const [updated] = await review(c,member,[sent],[await readLead(c,member,sent.leadId)]);
+    // A stop may have arrived while the provider was sending.
+    const {rows:[last]} = await c.query<{event_kind:ContactEvent}>(`SELECT event_kind FROM prospect_contact_logs
+      WHERE ${scope} AND lead_id=$3 AND event_kind NOT IN ('manual_first_touch','auto_sent')
+      ORDER BY created_at DESC,id LIMIT 1`,[workspaceId,member,sent.leadId]);
+    const blocked = updated.gates.find(g => g.status === 'blocked');
+    const stop = followupStop(updated.lead.dnc,last?.event_kind) ??
+      (blocked ? {status:'cancelled' as const,cancelReason:blocked.reason} : null);
+    const log = await writeContact(c,member,digest,{opId,leadId:draft.leadId,draftId:id,eventKind:'auto_sent',
+      contactEmail:draft.recipientEmail,occurredAt:new Date(sent.sentAt).toISOString(),providerMessageId,providerThreadId,mailChannel},stop);
+    return {draft:updated,log};
+  });
+}
+
+export async function batchSendOutreachDrafts(member: string, input: BatchSendOutreachInput,
+  providers: Providers): Promise<BatchSendOutreachResult> {
+  mailSender(providers);
+  const {draftIds,...options} = input;
+  const items: BatchSendOutreachResult['items'] = [];
+  const attempted = new Set<string>();
+  for (const draftId of draftIds) {
+    try {
+      if (!uuidPattern.test(draftId)) throw new ApiError(400,'开发信编号无效');
+      if (attempted.has(draftId)) throw new ApiError(409,'该开发信已在本批次中处理');
+      attempted.add(draftId);
+      const sent = await sendOutreachDraft(member,draftId,{...options,draftId},providers);
+      items.push({draftId,ok:true,...sent});
+    } catch (error) {
+      items.push({draftId,ok:false,error:error instanceof ApiError ? error.message : '请核对发送状态',
+        gates:error instanceof GateError ? error.gates : undefined});
+    }
+  }
+  return {items};
 }

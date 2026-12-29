@@ -84,6 +84,7 @@ function makeDraft(overrides: Partial<ProspectOutreachDraft> = {}): ProspectOutr
     });
   return {
     id: 'draft-1',
+    senderEmail: '', mailChannel: '', providerMessageId: null, providerThreadId: null, sentAt: null, sendError: null,
     leadId: lead.id,
     modelSubject: 'Purchasing enquiries for Saigon Solar & Lighting Co.',
     modelBody: 'Hello Mr. Minh,\n\nStandard lead time is 15 days.',
