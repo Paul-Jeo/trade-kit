@@ -1,4 +1,4 @@
-import type { IncomingMessage } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Connect } from "vite";
 import type {
   BotChatSuggestInput,
@@ -10,7 +10,7 @@ import type {
 } from "../../src/bot-desktop-bridge.ts";
 import { ApiError } from "../api-error.ts";
 import { defineApi, jsonReply, readJson, uuidPattern } from "../api-plugin.ts";
-import { checkOrigin, checkWrite, requestUser, type User } from "../auth.ts";
+import { checkOrigin, checkWrite, openUser, requestUser, type User } from "../auth.ts";
 import { bodyBudget } from "../http/budget.ts";
 import { isLoopback, requestUrl } from "../http/guards.ts";
 import { store, workspaceId } from "../store.ts";
@@ -129,6 +129,16 @@ async function defaultPersistRunReply(params: {
   });
 }
 
+// IncomingMessage closes when the POST body is consumed. Track the response instead.
+function responseSignal(res: ServerResponse): AbortSignal {
+  const controller = new AbortController();
+  if (res.destroyed) controller.abort();
+  else res.once("close", () => {
+    if (!res.writableEnded) controller.abort();
+  });
+  return controller.signal;
+}
+
 export interface LocalCliApiDeps {
   bridge?: LocalCliBridge;
   env?: NodeJS.ProcessEnv;
@@ -159,6 +169,7 @@ export function createLocalCliApiMiddleware(deps: LocalCliApiDeps = {}): Connect
       assertLocalCliBridgeAllowed(req, env);
 
       const user = resolveUser(req);
+      if (user && (user.id === openUser.id || user.role !== "admin")) throw new ApiError(403, "请使用本机管理员账号访问本机模型");
       if (!user) throw new ApiError(401, "请先登录");
 
       const { pathname, searchParams } = requestUrl(req);
@@ -230,7 +241,8 @@ export function createLocalCliApiMiddleware(deps: LocalCliApiDeps = {}): Connect
         const body = (await readJson(req, 8_192, "请求过大", { empty: true, budget: bodyBudget })) as {
           runId?: string;
         };
-        return reply(200, bridge.cancelRun(typeof body?.runId === "string" ? body.runId : undefined, user.id));
+        if (typeof body?.runId !== "string" || !body.runId.trim()) throw new ApiError(400, "请选择要停止的任务");
+        return reply(200, bridge.cancelRun(body.runId.trim(), user.id));
       }
 
       if (subPath === "/suggest") {
@@ -238,11 +250,7 @@ export function createLocalCliApiMiddleware(deps: LocalCliApiDeps = {}): Connect
         if (!body || typeof body !== "object" || typeof body.systemPrompt !== "string") {
           throw new ApiError(400, "缺少 systemPrompt");
         }
-        const abort = new AbortController();
-        req.once("close", () => {
-          if (!res.writableEnded) abort.abort();
-        });
-        const result = await bridge.runChatSuggest(body, { userId: user.id, signal: abort.signal });
+        const result = await bridge.runChatSuggest(body, { userId: user.id, signal: responseSignal(res) });
         return reply(200, result);
       }
 
@@ -264,10 +272,7 @@ export function createLocalCliApiMiddleware(deps: LocalCliApiDeps = {}): Connect
         const workspaceContext =
           body.includeWorkspaceContext === false ? "" : await loadWorkspaceContext(user, body.companyId);
 
-        const reqAbort = new AbortController();
-        req.once("close", () => {
-          if (!res.writableEnded) reqAbort.abort();
-        });
+        const signal = responseSignal(res);
 
         const shouldPersist =
           body.persistReply === true ||
@@ -287,12 +292,12 @@ export function createLocalCliApiMiddleware(deps: LocalCliApiDeps = {}): Connect
 
           const result = await bridge.runTurn(body, {
             userId: user.id,
-            signal: reqAbort.signal,
+            signal,
             workspaceContext,
             onEvent: (ev: BotChatTurnEvent) => sendSse("turn", ev),
           });
 
-          if (shouldPersist && !reqAbort.signal.aborted) {
+          if (shouldPersist && !signal.aborted) {
             await persistRunReply({
               req,
               user,
@@ -309,11 +314,11 @@ export function createLocalCliApiMiddleware(deps: LocalCliApiDeps = {}): Connect
 
         const result = await bridge.runTurn(body, {
           userId: user.id,
-          signal: reqAbort.signal,
+          signal,
           workspaceContext,
         });
 
-        if (shouldPersist && !reqAbort.signal.aborted) {
+        if (shouldPersist && !signal.aborted) {
           await persistRunReply({
             req,
             user,

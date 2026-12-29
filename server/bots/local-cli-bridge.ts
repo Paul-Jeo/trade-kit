@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   accessSync,
   constants,
@@ -210,6 +210,18 @@ export function localCliDirectories(
       join(home, ".volta", "bin"),
       join(home, ".npm-global", "bin"),
     );
+    const localNode = join(home, ".local", "lib", "nodejs");
+    if (existsSync(localNode)) {
+      try {
+        for (const v of readdirSync(localNode)
+          .filter((entry) => /^[\w.-]+$/.test(entry))
+          .sort((a, b) => b.localeCompare(a, "en", { numeric: true }))) {
+          dirs.push(join(localNode, v, "bin"));
+        }
+      } catch {
+        /* ignore unreadable local nodejs directory */
+      }
+    }
     const versions = join(env.NVM_DIR || join(home, ".nvm"), "versions", "node");
     if (existsSync(versions)) {
       try {
@@ -488,9 +500,9 @@ function buildPromptMessages(
     mode === "plan" || mode === "default" ? "本机文件仅分析，不修改文件或执行危险命令。" : "",
   ].filter(Boolean);
 
-  const history = Array.isArray(input.priorMessages)
+  const history = !input.resetHistory && Array.isArray(input.priorMessages)
     ? input.priorMessages
-        .filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+        .filter((m) => (m?.role === "user" || m?.role === "assistant") && typeof m.content === "string")
         .slice(-16)
         .map((m) => ({ role: m.role, content: m.content.slice(0, 12000) }))
     : [];
@@ -524,6 +536,7 @@ function buildCliArgs(
   cwd: string,
   schema?: string,
   schemaFile?: string,
+  resume?: string,
 ): string[] {
   const effort = resolveSwitchedEffort(input.effort, model);
   const level = effort ? ["--effort", effort] : [];
@@ -538,7 +551,7 @@ function buildCliArgs(
       'cli_auth_credentials_store="file"',
       ...(effort ? [`model_reasoning_effort="${effort}"`] : []),
     ].flatMap((v) => ["-c", v]);
-    const args = ["exec", ...perm, "-C", cwd, "--json", "--skip-git-repo-check", "-m", model.id, ...flags];
+    const args = ["exec", ...perm, ...(resume ? ["resume", resume] : ["-C", cwd]), "--json", "--skip-git-repo-check", "-m", model.id, ...flags];
     if (schemaFile) args.push("--output-schema", schemaFile);
     args.push("-");
     return args;
@@ -554,7 +567,7 @@ function buildCliArgs(
       "--model",
       cliModel,
       ...(model.variantSeparator ? [] : level),
-      ...(full ? ["--dangerously-skip-permissions"] : mode === "default" ? [] : ["--mode", mode]),
+      ...(full ? ["--dangerously-skip-permissions"] : ["--sandbox", "--disable-slash-commands", ...(mode === "default" ? [] : ["--mode", mode])]),
     ];
     if (schemaFile) args.push("--json-schema", schemaFile);
     return args;
@@ -566,6 +579,7 @@ function buildCliArgs(
       "--output-format",
       "stream-json",
       "--verbose",
+      "--include-partial-messages",
       "--model",
       model.id,
       ...level,
@@ -614,7 +628,10 @@ function createCliStreamParser(
     }
 
     if (provider === "claude" && typeof event.session_id === "string") threadId = event.session_id;
+    if (provider === "codex" && event.type === "turn.started") awaitingResult = true;
+    if (provider === "claude" && (event.type === "assistant" || event.type === "stream_event")) awaitingResult = true;
     if (event.type === "turn.completed") error = "";
+    if (event.type === "turn.completed" || event.type === "result") awaitingResult = false;
     if (event.type === "thread.started" && typeof event.thread_id === "string") {
       threadId = event.thread_id;
       onPatch({ codexThreadId: threadId, text: "正在思考…" });
@@ -658,6 +675,11 @@ function createCliStreamParser(
     }
 
     const item = event.item as Record<string, unknown> | undefined;
+    if (item && ["command_execution", "mcp_tool_call", "web_search", "file_change"].includes(String(item.type)) &&
+        (event.type === "item.started" || event.type === "item.completed")) {
+      const name = String(item.tool || item.name || item.type);
+      onPatch({toolCall: {name, label: name, status: event.type === "item.started" ? "running" : item.status === "failed" ? "error" : "done"}});
+    }
     if (event.type === "item.completed" && item?.type === "agent_message" && typeof item.text === "string") {
       text = item.text;
     }
@@ -702,6 +724,24 @@ function createCliStreamParser(
   };
 }
 
+function cliEnvironment(provider: BotProviderId, source: NodeJS.ProcessEnv, home: string) {
+  const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, PATH: localCliPath(source) };
+  const credentials: Partial<Record<BotProviderId, string[]>> = {
+    codex: ["CODEX_HOME", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY"],
+    claude: ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+      "ANTHROPIC_BASE_URL", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],
+    antigravity: ["ANTIGRAVITY_CLI_HOME", "GEMINI_API_KEY", "GOOGLE_API_KEY"],
+    workbuddy: ["CODEBUDDY_API_KEY", "CODEBUDDY_CONFIG_DIR"],
+    kimi: ["KIMI_CLI_HOME"],
+  };
+  for (const name of ["SystemRoot", "WINDIR", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "LANG", "LC_ALL",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+    ...(credentials[provider] ?? [])]) {
+    if (source[name]) env[name] = source[name];
+  }
+  return env;
+}
+
 function defaultSpawnCli(params: {
   cli: CliBinaryInfo;
   args: string[];
@@ -718,6 +758,7 @@ function defaultSpawnCli(params: {
     try {
       child = spawn(params.cli.file, [...params.cli.args, ...params.args], {
         cwd: params.cwd,
+        detached: process.platform !== "win32",
         env: params.env,
         shell: false,
         windowsHide: true,
@@ -729,69 +770,44 @@ function defaultSpawnCli(params: {
     }
 
     let stdoutBytes = 0;
-    let stderrBytes = 0;
-    let settled = false;
-    let killTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const killChild = () => {
-      if (child.killed || child.exitCode !== null) return;
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        /* ignore */
-      }
-      killTimer = setTimeout(() => {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          /* ignore */
-        }
-      }, 1500);
-      killTimer.unref();
-    };
-
-    const cleanup = () => {
-      params.signal.removeEventListener("abort", onAbort);
-      if (killTimer) clearTimeout(killTimer);
-    };
-
-    const onAbort = () => {
-      killChild();
-      if (!settled) {
-        settled = true;
-        cleanup();
-        reject(params.signal.reason ?? new DOMException("Aborted", "AbortError"));
+    let failure: Error | undefined;
+    const stop = (reason: Error) => {
+      if (failure) return;
+      failure = reason;
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+      if (process.platform === "win32") {
+        const taskkill = join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
+        execFile(taskkill, ["/PID", String(child.pid), "/T", "/F"], {windowsHide: true, timeout: 2500}, err => {
+          if (err) child.kill("SIGKILL");
+        });
+      } else {
+        try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); }
       }
     };
-
+    const onAbort = () => stop(params.signal.reason);
     params.signal.addEventListener("abort", onAbort, { once: true });
-
     child.stdout?.on("data", (chunk: Buffer) => {
+      if (failure) return;
       stdoutBytes += chunk.length;
-      if (stdoutBytes > MAX_STDOUT_BYTES) {
-        killChild();
-        return;
-      }
-      params.onStdout(chunk);
+      if (stdoutBytes > MAX_STDOUT_BYTES) return stop(new LocalCliError("回复过长，请缩短问题"));
+      try { params.onStdout(chunk); } catch { stop(new LocalCliError("本地回复已中断，请重试")); }
     });
-
     child.stderr?.on("data", (chunk: Buffer) => {
-      stderrBytes += chunk.length;
-      if (stderrBytes <= MAX_STDERR_BYTES) params.onStderr(chunk);
+      if (!failure) params.onStderr(chunk.subarray(-MAX_STDERR_BYTES));
     });
-
-    child.once("error", (err) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err);
+    child.once("error", () => stop(new LocalCliError("无法启动本机 CLI，请检查安装路径和运行权限")));
+    child.stdout?.on("error", stop);
+    child.stderr?.on("error", stop);
+    child.once("exit", () => {
+      // Wrappers can exit before their children release inherited stdout.
+      if (process.platform !== "win32" && child.pid) {
+        try { process.kill(-child.pid, "SIGKILL"); } catch { /* group already exited */ }
+      }
     });
-
     child.once("close", (code) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolveExit(code);
+      params.signal.removeEventListener("abort", onAbort);
+      if (failure) reject(failure);
+      else resolveExit(code);
     });
 
     child.stdin?.on("error", () => {
@@ -812,6 +828,7 @@ async function defaultProbeCli(
     shell: false,
     windowsHide: true,
     timeout: 10_000,
+    killSignal: "SIGKILL",
     maxBuffer: 256 * 1024,
     signal,
   });
@@ -836,6 +853,7 @@ export class LocalCliBridge {
   private usage = new Map<string, BotProviderAccountUsage>();
   private errors = new Map<BotProviderId, string>();
   private lastCheckedAt: string | null = null;
+  private readonly threads = new Map<string, {scope: string; id: string}>();
   private activeRuns = new Map<string, { controller: AbortController; userId: string }>();
 
   constructor(options: LocalCliBridgeOptions = {}) {
@@ -939,8 +957,8 @@ export class LocalCliBridge {
 
   private systemIdentity(provider: BotProviderId): { loggedIn: boolean; email?: string | null; plan?: string | null } {
     const cached = this.identities.get(`${provider}:system`);
-    if (cached) return cached;
     if (provider === "codex") return readCodexAuthIdentity(this.systemCodexHome());
+    if (cached) return cached;
     if (provider === "claude") {
       const dir = this.env.CLAUDE_CONFIG_DIR || join(this.homeDir, ".claude");
       const hasFile = existsSync(join(dir, ".credentials.json")) || existsSync(join(dir, "credentials.json"));
@@ -951,7 +969,7 @@ export class LocalCliBridge {
       const hasDir =
         existsSync(join(this.homeDir, ".gemini", "antigravity-cli")) ||
         existsSync(join(this.homeDir, ".gemini", "oauth_creds.json"));
-      return { loggedIn: hasDir || Boolean(this.clis.get("antigravity")) };
+      return { loggedIn: hasDir || Boolean(this.env.GEMINI_API_KEY || this.env.GOOGLE_API_KEY) };
     }
     if (provider === "workbuddy") {
       return { loggedIn: existsSync(join(this.homeDir, ".codebuddy")) || Boolean(this.env.CODEBUDDY_API_KEY) };
@@ -960,6 +978,12 @@ export class LocalCliBridge {
       return { loggedIn: Boolean(readKimiCredential(this.homeDir)) };
     }
     return { loggedIn: false };
+  }
+
+  private environment(provider: BotProviderId) {
+    const env = cliEnvironment(provider, this.env, this.homeDir);
+    if (provider === "codex") env.CODEX_HOME = this.systemCodexHome();
+    return env;
   }
 
   private async detectCli(provider: BotProviderId, signal?: AbortSignal): Promise<CliBinaryInfo | null> {
@@ -971,7 +995,7 @@ export class LocalCliBridge {
     }
     const cli: CliBinaryInfo = { file: found.file, args: [...found.args], version: found.version ?? null };
     if (!cli.version) {
-      const raw = await this.probeCliFn(cli, ["--version"], this.env, signal).catch(() => "");
+      const raw = await this.probeCliFn(cli, ["--version"], this.environment(provider), signal).catch(() => "");
       cli.version = stripAnsi(raw).match(/\b\d+\.\d+(?:\.\d+)?\b/)?.[0] ?? null;
     }
     this.clis.set(provider, cli);
@@ -1017,7 +1041,7 @@ export class LocalCliBridge {
         email: null,
         plan: rec.kind === "api_key" ? "API Key" : null,
         maskedKey: rec.maskedKey ?? null,
-        baseUrl: rec.baseUrl || baseUrl,
+        baseUrl: rec.baseUrl || (rec.apiKey ? siteDefaultUrl(provider, rec.site) : baseUrl),
         site: rec.site ?? site,
         loggedIn: rec.kind === "api_key" ? Boolean(rec.apiKey) : Boolean(rec.signedIn && cli),
         active: false,
@@ -1087,11 +1111,11 @@ export class LocalCliBridge {
     return {
       available: true,
       generation: 1,
-      cliState: anyAccountReady || anyCli ? "ready" : "missing_cli",
+      cliState: anyAccountReady ? "ready" : anyCli ? "unauthenticated" : "missing_cli",
       cliVersion: codexCli?.version ?? this.clis.get("antigravity")?.version ?? this.clis.get("claude")?.version ?? null,
       cliPathVerified: anyCli,
-      containmentMode: process.platform === "win32" ? "windows_job_object" : "posix_process_group",
-      isolatedHomeReady: true,
+      containmentMode: process.platform === "win32" ? "unavailable" : "posix_process_group",
+      isolatedHomeReady: false,
       deviceBound: false,
       deviceFingerprintShort: null,
       defaultEffort: "medium",
@@ -1142,10 +1166,10 @@ export class LocalCliBridge {
         this.errors.delete(provider);
         const cli = await this.detectCli(provider, signal).catch(() => null);
         if (provider === "antigravity" && cli) {
-          const modelsOut = await this.probeCliFn(cli, ["models"], this.env, signal).catch(() => "");
+          const modelsOut = await this.probeCliFn(cli, ["models"], this.environment(provider), signal).catch(() => "");
           const parsedModels = parseAntigravityModelsOutput(stripAnsi(modelsOut));
           if (parsedModels.length) this.models.set("antigravity", parsedModels);
-          const usageOut = await this.probeCliFn(cli, ["usage"], this.env, signal).catch(() => "");
+          const usageOut = await this.probeCliFn(cli, ["usage"], this.environment(provider), signal).catch(() => "");
           const cleanUsage = stripAnsi(usageOut);
           if (/not logged in|please (?:sign|log) in|unauthenticated/i.test(cleanUsage)) {
             this.identities.set("antigravity:system", { loggedIn: false });
@@ -1169,7 +1193,7 @@ export class LocalCliBridge {
           this.loadCodexModelsCache();
           this.identities.set("codex:system", readCodexAuthIdentity(this.systemCodexHome()));
         } else if ((provider === "claude" || provider === "workbuddy") && cli) {
-          const raw = await this.probeCliFn(cli, ["auth", "status", "--json"], this.env, signal).catch(() => "");
+          const raw = await this.probeCliFn(cli, ["auth", "status", "--json"], this.environment(provider), signal).catch(() => "");
           if (raw) {
             try {
               const st = JSON.parse(raw) as { loggedIn?: unknown; email?: unknown; subscriptionType?: unknown };
@@ -1272,6 +1296,9 @@ export class LocalCliBridge {
           ? siteDefaultUrl(provider, input.site) ?? undefined
           : prev?.baseUrl ?? cfg.baseUrl ?? siteDefaultUrl(provider, cfg.site) ?? undefined;
 
+      if (prev?.apiKey && !secret && resolvedUrl !== prev.baseUrl) {
+        throw new LocalCliError("更换服务地址时请重新填写 API Key", { status: 400 });
+      }
       const record: StoredAccountRecord = prev ?? {
         id: randomUUID(),
         kind,
@@ -1417,14 +1444,12 @@ export class LocalCliBridge {
       const entry = this.activeRuns.get(runId);
       if (!entry || (userId && entry.userId !== userId)) return { ok: true, cancelled: false };
       entry.controller.abort(new LocalCliError("已停止生成。", { code: "cancelled" }));
-      this.activeRuns.delete(runId);
       return { ok: true, cancelled: true };
     }
     let cancelled = false;
-    for (const [id, entry] of [...this.activeRuns.entries()]) {
+    for (const entry of this.activeRuns.values()) {
       if (userId && entry.userId !== userId) continue;
       entry.controller.abort(new LocalCliError("已停止生成。", { code: "cancelled" }));
-      this.activeRuns.delete(id);
       cancelled = true;
     }
     return { ok: true, cancelled };
@@ -1439,11 +1464,7 @@ export class LocalCliBridge {
       await this.detectCli(provider, signal).catch(() => null);
     }
     const summary = this.buildSummary(provider);
-    const chosen =
-      (requestedAccountId ? summary.accounts.find((a) => a.id === requestedAccountId) : null) ??
-      summary.accounts.find((a) => a.active) ??
-      summary.accounts.find((a) => a.loggedIn && !a.paused) ??
-      null;
+    const chosen = summary.accounts.find((a) => a.id === (requestedAccountId || summary.activeAccountId));
     if (!chosen || !chosen.loggedIn || chosen.paused) {
       throw new LocalCliError(
         `请先在本机登录 ${PROVIDER_META[provider].name} CLI 或配置可用的 API Key 账号`,
@@ -1461,12 +1482,17 @@ export class LocalCliBridge {
       onEvent?: (event: BotChatTurnEvent) => void;
       workspaceContext?: string;
       timeoutMs?: number;
+      schema?: string;
     },
   ): Promise<BotChatTurnResult> {
     const provider = this.validateProvider(input.provider ?? "codex");
-    const runId = input.runId?.trim() || `local-${randomUUID()}`;
+    const runId = (typeof input.runId === "string" && input.runId.trim()) || `local-${randomUUID()}`;
     const chatId = input.chatId || `local-chat-${randomUUID()}`;
     const userId = options?.userId ?? "local";
+    if (this.activeRuns.has(runId)) {
+      return {ok: false, runId, chatId, provider, code: "busy", retryable: true, text: "",
+        codexThreadId: null, error: "该任务正在运行，请稍后重试"};
+    }
     const controller = new AbortController();
     const timeoutMs = options?.timeoutMs ?? this.timeoutMs;
 
@@ -1478,11 +1504,13 @@ export class LocalCliBridge {
     const onOuterAbort = () => {
       controller.abort(new LocalCliError("已停止生成。", { code: "cancelled" }));
     };
-    options?.signal?.addEventListener("abort", onOuterAbort, { once: true });
+    if (options?.signal?.aborted) onOuterAbort();
+    else options?.signal?.addEventListener("abort", onOuterAbort, { once: true });
 
     this.activeRuns.set(runId, { controller, userId });
 
     const emit = (kind: BotChatTurnEvent["kind"], patch: Partial<BotChatTurnEvent> = {}) => {
+      if (kind === "status" && controller.signal.aborted) return;
       options?.onEvent?.({
         generation: 1,
         runId,
@@ -1495,7 +1523,9 @@ export class LocalCliBridge {
     };
 
     try {
+      controller.signal.throwIfAborted();
       const { summary, account } = await this.resolveProviderAccount(provider, input.accountId, controller.signal);
+      controller.signal.throwIfAborted();
       const modelId = input.model?.trim() || summary.defaultModelId || summary.models[0]?.id || "";
       if (!SAFE_MODEL_RE.test(modelId)) {
         throw new LocalCliError("模型 ID 无效", { code: "error" });
@@ -1505,6 +1535,13 @@ export class LocalCliBridge {
 
       emit("started", { accountId: account.id, text: "正在思考…" });
 
+      // A browser-supplied thread ID is never authority to resume an unrelated local session.
+      const key = JSON.stringify([userId, input.botId, chatId]);
+      const scope = createHash("sha256").update(JSON.stringify([provider, account.id, account.email, model.id,
+        input.permissionMode, input.expectedScopeVersion, input.expectedProfileVersion, messages[0].content])).digest("hex");
+      const saved = this.threads.get(key);
+      this.threads.delete(key);
+      const resume = !input.resetHistory && saved?.scope === scope && saved.id === input.codexThreadId ? saved.id : undefined;
       const result =
         account.kind === "api_key"
           ? await this.executeApiRequest(provider, account, model, input, messages, controller.signal, (patch) =>
@@ -1512,8 +1549,14 @@ export class LocalCliBridge {
             )
           : await this.executeCliRequest(provider, model, input, messages, controller.signal, (patch) =>
               emit("status", { accountId: account.id, ...patch }),
+              options?.schema, resume,
             );
 
+      controller.signal.throwIfAborted();
+      if (provider === "codex" && !options?.schema && result.codexThreadId && /^[a-z0-9_-]{1,128}$/i.test(result.codexThreadId)) {
+        this.threads.set(key, {scope, id: result.codexThreadId});
+        if (this.threads.size > 64) this.threads.delete(this.threads.keys().next().value!);
+      }
       emit("completed", {
         accountId: account.id,
         codexThreadId: result.codexThreadId,
@@ -1570,7 +1613,7 @@ export class LocalCliBridge {
   ): Promise<BotChatSuggestResult> {
     const startedAt = performance.now();
     const provider = this.validateProvider(input.provider ?? "codex");
-    const runId = input.runId?.trim() || `local-suggest-${randomUUID()}`;
+    const runId = (typeof input.runId === "string" && input.runId.trim()) || `local-suggest-${randomUUID()}`;
     const schemaStr = input.schema ? JSON.stringify(input.schema) : "";
     const systemPrompt = [
       String(input.systemPrompt || ""),
@@ -1598,7 +1641,8 @@ export class LocalCliBridge {
       {
         userId: options?.userId,
         signal: options?.signal,
-        timeoutMs: input.timeoutMs ?? 90_000,
+        timeoutMs: Math.min(180_000, Math.max(1000, Number(input.timeoutMs) || 90_000)),
+        schema: schemaStr || undefined,
       },
     );
 
@@ -1652,6 +1696,7 @@ export class LocalCliBridge {
     signal: AbortSignal,
     onPatch: (patch: Partial<BotChatTurnEvent>) => void,
     schema?: string,
+    resume?: string,
   ): Promise<{ text: string; usage: BotTurnTokenUsage | null; codexThreadId: string | null }> {
     const cli = this.clis.get(provider) ?? (await this.detectCli(provider, signal));
     if (!cli) {
@@ -1660,18 +1705,13 @@ export class LocalCliBridge {
 
     const runDir = join(tmpdir(), `vela-local-cli-${randomUUID()}`);
     mkdirSync(runDir, { recursive: true, mode: 0o700 });
-    let schemaFile: string | undefined;
-    if (schema) {
-      schemaFile = join(runDir, "schema.json");
-      writeFileSync(schemaFile, schema, { mode: 0o600 });
-    }
-
     try {
-      const args = buildCliArgs(provider, model, input, runDir, schema, schemaFile);
-      const fullPrompt = formatCliPrompt(messages);
+      const schemaFile = schema ? join(runDir, "schema.json") : undefined;
+      if (schemaFile && schema) writeFileSync(schemaFile, schema, { mode: 0o600 });
+      const args = buildCliArgs(provider, model, input, runDir, schema, schemaFile, resume);
+      const fullPrompt = formatCliPrompt(resume ? messages.slice(-1) : messages);
       const env: NodeJS.ProcessEnv = {
-        ...this.env,
-        PATH: localCliPath(this.env),
+        ...this.environment(provider),
         TMPDIR: runDir,
         TEMP: runDir,
         TMP: runDir,
@@ -1702,13 +1742,20 @@ export class LocalCliBridge {
         if (RATE_LIMIT_RE.test(detail)) {
           throw new LocalCliError("账号额度不足或触发限流，请稍后重试", { code: "limit" });
         }
+        if (/permission denied|operation not permitted|EACCES|EPERM/i.test(detail)) {
+          throw new LocalCliError("本机 CLI 权限不足，请检查运行权限后重试");
+        }
         if (/auth|login|sign in|401|unauthorized/i.test(detail)) {
           throw new LocalCliError(`${PROVIDER_META[provider].name} 登录已失效，请重新登录`, { code: "auth" });
         }
         if (/model.*(?:not found|invalid|unknown|unsupported)/i.test(detail)) {
           throw new LocalCliError("模型不可用，请刷新模型列表后重试", { code: "error" });
         }
-        throw new LocalCliError(`${PROVIDER_META[provider].name} 未能完成回复，请检查本机 CLI 登录与模型设置`, {
+        if (resume && /(?:thread|session|rollout).{0,80}(?:missing|not found|expired)/i.test(detail)) {
+          throw new LocalCliError("本机会话已失效，请核对已执行的操作后重试，将使用聊天记录继续");
+        }
+        const exit = code === null ? "进程中断" : code ? `退出码 ${code}` : "回复不完整";
+        throw new LocalCliError(`${PROVIDER_META[provider].name} 未能完成回复（${exit}），请检查本机 CLI 登录与模型设置`, {
           code: "error",
         });
       }
@@ -1716,7 +1763,7 @@ export class LocalCliBridge {
       return {
         text: parsed.text,
         usage: parsed.usage,
-        codexThreadId: parsed.threadId,
+        codexThreadId: parsed.threadId ?? resume ?? null,
       };
     } finally {
       await rm(runDir, { recursive: true, force: true, maxRetries: 2 }).catch(() => {});
@@ -1809,17 +1856,20 @@ export class LocalCliBridge {
     let pending = "";
     let text = "";
     let usageRaw: Record<string, unknown> = {};
+    let complete = false;
     let totalBytes = 0;
 
     const parseSseLine = (rawLine: string) => {
       const data = rawLine.trim().replace(/^data:\s*/, "");
-      if (!data || data === "[DONE]" || !data.startsWith("{")) return;
+      if (!isClaude && data === "[DONE]") complete = true;
+      if (!data.startsWith("{")) return;
       let ev: Record<string, unknown>;
       try {
         ev = JSON.parse(data) as Record<string, unknown>;
       } catch {
         return;
       }
+      if (isClaude && ev.type === "message_stop") complete = true;
       if (ev.error || ev.type === "error") {
         throw new LocalCliError("API 提供商返回错误，请检查模型配置", { code: "error" });
       }
@@ -1848,7 +1898,7 @@ export class LocalCliBridge {
       parseSseLine(pending + decoder.decode());
     }
 
-    if (!text.trim()) throw new LocalCliError("API 未返回完整回复，请重试", { code: "error" });
+    if (!complete || !text.trim()) throw new LocalCliError("API 未返回完整回复，请重试", { code: "error" });
     return { text, usage: parseTokens(usageRaw, model.contextWindow), codexThreadId: null };
   }
 }

@@ -582,6 +582,7 @@ export function createBotDesktopClient(options?: {
   let windowBound = false;
   let smokeInFlight = false;
   let localHttpBridge: BotDesktopBridge | null = null;
+  let localSession = new AbortController();
   let unsubStatus: (() => void) | null = null;
   let unsubProgress: (() => void) | null = null;
   let unsubScheduler: (() => void) | null = null;
@@ -669,7 +670,7 @@ export function createBotDesktopClient(options?: {
     const epoch = sessionEpoch;
     void probeLocalBotBridge(options?.fetcher).then(payload => {
       if (epoch !== sessionEpoch || !payload || probeBotDesktopBridge(resolveWindow())) return;
-      const nextBridge = createLocalHttpBotBridge(payload, {fetcher: options?.fetcher});
+      const nextBridge = createLocalHttpBotBridge(payload, {fetcher: options?.fetcher, session: localSession.signal});
       localHttpBridge = nextBridge;
       if (
         listeners.size > 0 ||
@@ -824,6 +825,8 @@ export function createBotDesktopClient(options?: {
   function resetForSessionChange(): void {
     sessionEpoch += 1;
     smokeInFlight = false;
+    localSession.abort();
+    localSession = new AbortController();
     localHttpBridge = null;
     detachBridgeSubscriptions();
     const bridge = probeBotDesktopBridge(resolveWindow());
@@ -1608,8 +1611,12 @@ export function createBotDesktopClient(options?: {
     if (typeof bridge.startBotChatTurn !== 'function') {
       return {ok: false, runId: '', chatId: input.chatId, codexThreadId: input.codexThreadId ?? null, text: '', code: 'error', error: LEGACY_SHELL_UNAVAILABLE_MESSAGE};
     }
+    const epoch = sessionEpoch;
+    const expired = (): BotChatTurnResult => ({ok: false, runId: '', chatId: input.chatId, codexThreadId: null,
+      text: '', code: 'cancelled', error: '登录状态已变更，请重试。'});
     try {
       const raw = await bridge.startBotChatTurn(input);
+      if (epoch !== sessionEpoch) return expired();
       const receipts = normalizeReceipts(raw?.receipts);
       if (raw && raw.ok) {
         return {
@@ -1634,6 +1641,7 @@ export function createBotDesktopClient(options?: {
         error: normalizeBotChatTurnError(code, raw?.error),
       };
     } catch (err) {
+      if (epoch !== sessionEpoch) return expired();
       const errObj = err && typeof err === 'object' ? (err as Record<string, unknown>) : null;
       const rawMessage = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
       const code = normalizeBotChatTurnCode(errObj?.code, rawMessage);
@@ -2034,6 +2042,7 @@ export function createBotDesktopClient(options?: {
 
   function dispose(): void {
     sessionEpoch += 1;
+    localSession.abort();
     localHttpBridge = null;
     listeners.clear();
     botChatListeners.clear();

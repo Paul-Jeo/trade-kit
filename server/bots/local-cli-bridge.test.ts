@@ -250,7 +250,7 @@ test("CLI detection, agy effort-family collapsing, codex/claude metadata, and ma
     t,
     createLocalCliApiMiddleware({
       bridge,
-      getUser: () => ({ id: "11111111-1111-4111-8111-111111111111", name: "Member", role: "member" }),
+      getUser: () => ({ id: "11111111-1111-4111-8111-111111111111", name: "Admin", role: "admin" }),
       env: {},
     }),
   );
@@ -308,6 +308,13 @@ test("CLI detection, agy effort-family collapsing, codex/claude metadata, and ma
   const dsAcc = afterAdd.providers.find((p) => p.id === "deepseek")!.accounts[0];
   assert.equal(dsAcc.maskedKey, "••••9876");
   assert.equal(dsAcc.loggedIn, true);
+  const moved = await fetch(`${baseUrl}/api/local-bot-bridge/providers/account`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ provider: "deepseek", id: dsAcc.id, baseUrl: "https://other.example/v1" }),
+  });
+  assert.equal(moved.status, 400);
+  assert.match(await moved.text(), /重新填写/);
 
   if (process.platform !== "win32") {
     assert.equal(statSync(storeFile).mode & 0o777, 0o600);
@@ -609,4 +616,157 @@ test("botDesktopClient stays in web_degraded on 404 or non-loopback host, and ac
   assert.ok(events.some((e) => e.kind === "started"));
   assert.ok(events.some((e) => e.kind === "completed"));
   liveClient.dispose();
+});
+
+test("open access cannot reach local models or accounts through its synthetic admin", async t => {
+  const {storeFile, homeDir} = makeTempEnv(t);
+  const handler = createLocalCliApiMiddleware({
+    bridge: new LocalCliBridge({storeFile, homeDir, resolveCli: () => null}),
+    getUser: () => ({id: "open-access", name: "Vela", role: "admin"}),
+  });
+  assert.equal((await invokeMiddleware(handler, {url: "/api/local-bot-bridge/status"})).status, 403);
+});
+
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (err: Error) => void;
+  const promise = new Promise<void>((ok, fail) => { resolve = ok; reject = fail; });
+  return {promise, resolve, reject};
+}
+
+const turn = {provider: "antigravity", botName: "QA", prompt: "hello", chatId: "chat-1"} as const;
+const agyCli = {file: "/fixture/agy", args: [], version: "1.6.5"};
+
+test("a duplicate ID, early stop or stale account cannot launch a second CLI or replace the live owner", async t => {
+  const {storeFile, homeDir} = makeTempEnv(t);
+  let launches = 0;
+  const started = deferred();
+  const finish = deferred();
+  const bridge = new LocalCliBridge({storeFile, homeDir, resolveCli: () => agyCli,
+    executeCli: async ({onStdout}) => {
+      launches++;
+      started.resolve();
+      if (launches === 1) await finish.promise;
+      onStdout(Buffer.from('{"event":"result","result":{"response":"late"}}\n'));
+      return 0;
+    },
+  });
+  const input = {...turn, runId: "fixed"};
+  const first = bridge.runTurn(input, {userId: "owner"});
+  await started.promise;
+  const second = await bridge.runTurn(input, {userId: "other"});
+  const otherStop = bridge.cancelRun("fixed", "other");
+  const ownerStop = bridge.cancelRun("fixed", "owner");
+  finish.resolve();
+  assert.equal((await first).code, "cancelled");
+  assert.equal(second.code, "busy");
+  assert.equal(otherStop.cancelled, false);
+  assert.equal(ownerStop.cancelled, true);
+  assert.equal((await bridge.runTurn(input, {signal: AbortSignal.abort()})).code, "cancelled");
+  assert.equal((await bridge.runTurn({...turn, accountId: "removed"})).code, "auth");
+  assert.equal(launches, 1);
+  assert.equal((await bridge.runTurn(input)).text, "late");
+});
+
+test("HTTP disconnect aborts only the corresponding live CLI, not the completed request body", async t => {
+  const {storeFile, homeDir} = makeTempEnv(t);
+  const stopped = deferred();
+  const bridge = new LocalCliBridge({storeFile, homeDir, resolveCli: () => agyCli, timeoutMs: 2500,
+    executeCli: async ({signal}) => {
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => {
+        stopped.resolve();
+        resolve();
+      }, {once: true}));
+      return 0;
+    },
+  });
+  const url = await startMiddlewareServer(t, createLocalCliApiMiddleware({bridge,
+    getUser: () => ({id: "qa", name: "QA", role: "admin"}), loadWorkspaceContext: async () => "",
+  }));
+  const response = await fetch(url + "/api/local-bot-bridge/run", {
+    method: "POST", headers: {"content-type": "application/json"},
+    body: JSON.stringify({...turn, stream: true, runId: "stream"}),
+  });
+  const reader = response.body!.getReader();
+  assert.match(new TextDecoder().decode((await reader.read()).value), /"started"/);
+  assert.equal(bridge.getDesktopStatus().activeRunId, "stream");
+  await reader.cancel();
+  const timer = setTimeout(() => stopped.reject(new Error("disconnected CLI still running")), 1000);
+  try { await stopped.promise; } finally { clearTimeout(timer); }
+});
+
+test("CLI only receives provider credentials, resets context and refuses incomplete output", async t => {
+  const {storeFile, homeDir} = makeTempEnv(t);
+  writeFileSync(join(homeDir, ".codex/auth.json"), '{"OPENAI_API_KEY":"fake"}');
+  const calls: Array<{env: NodeJS.ProcessEnv; input: string; args: string[]}> = [];
+  const bridge = new LocalCliBridge({storeFile, homeDir, resolveCli: () => agyCli,
+    env: {HOME: homeDir, DATABASE_URL: "private", ANTHROPIC_API_KEY: "claude", QUOTE_TRANSLATION_API_KEY: "secret"},
+    executeCli: async p => {
+      calls.push(p);
+      const events = p.provider === "claude"
+        ? [{type: "stream_event", event: {delta: {type: "text_delta", text: "partial"}}}]
+        : [{type: "turn.started"}, {type: "item.completed", item: {type: "agent_message", text: "partial"}}];
+      for (const ev of events) p.onStdout(Buffer.from(JSON.stringify(ev) + "\n"));
+      return 0;
+    },
+  });
+  for (const provider of ["codex", "claude"] as const) {
+    const out = await bridge.runTurn({...turn, provider, resetHistory: true, priorMessages: [{role: "user", content: "old"}]});
+    assert.equal(out.ok, false);
+    const {env, input, args} = calls.at(-1)!;
+    assert.doesNotMatch(input, /old/);
+    assert.equal(env.DATABASE_URL, undefined);
+    assert.equal(env.QUOTE_TRANSLATION_API_KEY, undefined);
+    assert.equal(env.ANTHROPIC_API_KEY, provider === "claude" ? "claude" : undefined);
+    if (provider === "claude") assert.ok(args.includes("--include-partial-messages"));
+  }
+});
+
+test("Codex resumes only a thread returned for this user, chat and permission scope", async t => {
+  const {storeFile, homeDir} = makeTempEnv(t);
+  writeFileSync(join(homeDir, ".codex/auth.json"), '{"OPENAI_API_KEY":"fake"}');
+  const bridge = new LocalCliBridge({storeFile, homeDir, resolveCli: () => agyCli, executeCli: async p => {
+    p.onStdout(Buffer.from('{"type":"thread.started","thread_id":"owned"}\n{"type":"turn.started"}\n'));
+    const text = JSON.stringify([p.args.includes("resume"), p.input.includes("prior")]);
+    p.onStdout(Buffer.from(JSON.stringify({type: "item.completed", item: {type: "agent_message", text}}) + '\n{"type":"turn.completed"}'));
+    return 0;
+  }});
+  const request = {...turn, provider: "codex", codexThreadId: "owned",
+    priorMessages: [{role: "user", content: "prior"}]} as const;
+  const ask = async (userId: string, permissionMode: "plan" | "default" = "plan", resetHistory = false) =>
+    JSON.parse((await bridge.runTurn({...request, priorMessages: [...request.priorMessages], permissionMode, resetHistory}, {userId})).text);
+  assert.deepEqual(await ask("a"), [false, true]);
+  assert.deepEqual(await ask("a"), [true, false]);
+  assert.deepEqual(await ask("b"), [false, true]);
+  assert.deepEqual(await ask("a", "default"), [false, true]);
+  assert.deepEqual(await ask("a", "default", true), [false, false]);
+});
+
+test("local process timeout reaps a stubborn CLI and does not poison the next turn", async t => {
+  const {storeFile, homeDir, dir} = makeTempEnv(t);
+  const file = join(dir, "process.cjs");
+  writeFileSync(file, `
+    const input = require("fs").readFileSync(0, "utf8");
+    if (input.includes("hang")) {
+      process.on("SIGTERM", () => {});
+      console.log(JSON.stringify({event: "step_update", step_update: {step_type: "agent_response", text_delta: String(process.pid)}}));
+      setTimeout(() => process.exit(1), 5000);
+    } else if (input.includes("fail")) {
+      console.error("private trace"); process.exitCode = 17;
+    } else console.log(JSON.stringify({event: "result", result: {response: "done"}}));
+  `);
+  const bridge = new LocalCliBridge({storeFile, homeDir,
+    resolveCli: () => ({file: process.execPath, args: [file], version: "1.0.0"}),
+  });
+  let pid = 0;
+  const result = await bridge.runTurn({...turn, prompt: "hang"}, {timeoutMs: 1000, onEvent: ev => {
+    if (ev.kind === "status" && ev.text) pid = Number(ev.text);
+  }});
+  assert.match(result.error, /超时/);
+  assert.ok(pid > 0);
+  assert.throws(() => process.kill(pid, 0), {code: "ESRCH"});
+  const failed = await bridge.runTurn({...turn, prompt: "fail"});
+  assert.match(failed.error, /退出码 17/);
+  assert.doesNotMatch(failed.error, /private/);
+  assert.equal((await bridge.runTurn(turn)).text, "done");
 });

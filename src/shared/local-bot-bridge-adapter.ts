@@ -91,9 +91,10 @@ async function readApiJson<T>(res: Response, fallbackMessage: string): Promise<T
 
 export function createLocalHttpBotBridge(
   initialPayload: LocalBridgeStatusPayload,
-  options?: {fetcher?: typeof fetch},
+  options?: {fetcher?: typeof fetch; session?: AbortSignal},
 ): BotDesktopBridge {
   const fetcher = options?.fetcher ?? globalThis.fetch;
+  const turns = new Map<string, AbortController>();
   const statusListeners = new Set<(status: BotDesktopStatus) => void>();
   const progressListeners = new Set<(event: BotProgressEvent) => void>();
   const providerListeners = new Set<(state: BotProviderAccountsState) => void>();
@@ -125,6 +126,7 @@ export function createLocalHttpBotBridge(
     const res = await fetcher(`${BASE_PATH}${path}`, {
       method: 'POST',
       credentials: 'same-origin',
+      signal: options?.session,
       headers: {'Content-Type': 'application/json', Accept: 'application/json'},
       body: JSON.stringify(body ?? {}),
     });
@@ -142,7 +144,7 @@ export function createLocalHttpBotBridge(
       emitStatus(next);
       return next;
     }
-    return cachedStatus;
+    throw new Error('本机 CLI 桥接已断开，请刷新后重试。');
   }
 
   async function getProviderAccounts(): Promise<BotProviderAccountsState> {
@@ -188,7 +190,24 @@ export function createLocalHttpBotBridge(
   }
 
   async function startBotChatTurn(input: BotChatTurnInput): Promise<BotChatTurnResult> {
+    const runId = crypto.randomUUID();
+    const controller = new AbortController();
+    turns.set(runId, controller);
+    const signal = options?.session ? AbortSignal.any([options.session, controller.signal]) : controller.signal;
+    try {
+      return await readTurn(input, runId, signal);
+    } catch (error) {
+      if (!signal.aborted) throw error;
+      return {ok: false, runId, chatId: input.chatId, codexThreadId: input.codexThreadId ?? null,
+        text: '', code: 'cancelled', error: '已停止生成。'};
+    } finally {
+      turns.delete(runId);
+    }
+  }
+
+  async function readTurn(input: BotChatTurnInput, runId: string, signal: AbortSignal): Promise<BotChatTurnResult> {
     const res = await fetcher(`${BASE_PATH}/run`, {
+      signal,
       method: 'POST',
       credentials: 'same-origin',
       headers: {
@@ -196,7 +215,7 @@ export function createLocalHttpBotBridge(
         Accept: 'text/event-stream, application/json',
       },
       // BotsPage & GlobalBotContext persist assistant messages via appendBotChatMessage themselves.
-      body: JSON.stringify({...input, stream: true, persistReply: false}),
+      body: JSON.stringify({...input, runId, stream: true, persistReply: false}),
     });
 
     if (!res.ok) {
@@ -246,7 +265,7 @@ export function createLocalHttpBotBridge(
       for (;;) {
         const {done, value} = await reader.read();
         if (done) break;
-        buffer += decoder.decode(value, {stream: true}).replace(/\r\n/g, '\n');
+        buffer = (buffer + decoder.decode(value, {stream: true})).replace(/\r\n/g, '\n');
         let idx = buffer.indexOf('\n\n');
         while (idx >= 0) {
           dispatchBlock(buffer.slice(0, idx));
@@ -274,8 +293,15 @@ export function createLocalHttpBotBridge(
   }
 
   async function cancelRun(runId?: string): Promise<{ok: boolean; cancelled: boolean}> {
+    const target = runId ?? (turns.size === 1 ? turns.keys().next().value : undefined);
+    if (!target) return {ok: true, cancelled: false};
+    const local = turns.get(target);
+    if (local) {
+      local.abort();
+      return {ok: true, cancelled: true};
+    }
     try {
-      return await postJson<{ok: boolean; cancelled: boolean}>('/cancel', runId ? {runId} : {}, '取消失败');
+      return await postJson<{ok: boolean; cancelled: boolean}>('/cancel', {runId: target}, '取消失败');
     } catch {
       return {ok: false, cancelled: false};
     }
@@ -348,6 +374,6 @@ export function createLocalHttpBotBridge(
       return () => chatEventListeners.delete(cb);
     },
     runChatSuggest,
-    cancelChatSuggest: cancelRun,
+    cancelChatSuggest: id => id ? cancelRun(id) : Promise.resolve({ok: true, cancelled: false}),
   };
 }
