@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {existsSync, readFileSync} from 'node:fs';
+import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import test from 'node:test';
 import {
@@ -29,7 +29,42 @@ import {
   splitHighlightSegments,
 } from './markdown.ts';
 
-test('manifest contract defines 4 exclusive sections, valid starter-demo sales doc, and real markdown file on disk', () => {
+const FORBIDDEN_PUBLIC_TERMS: readonly {label: string; pattern: RegExp}[] = [
+  {label: 'kcnmzttt7itr', pattern: /kcnmzttt7itr/i},
+  {label: 'feishu.cn/file', pattern: /feishu\.cn\/file/i},
+  {label: '苏州市', pattern: /苏州市/},
+  {label: 'Suzhou', pattern: /Suzhou/i},
+  {label: '太仓', pattern: /太仓/},
+  {label: 'Taicang', pattern: /Taicang/i},
+  {label: '8000㎡', pattern: /8,?000\s*㎡/},
+  {label: '8,000 sqm', pattern: /8,?000\s*(?:sqm|m²|m2)/i},
+  {label: '晶科', pattern: /晶科/},
+  {label: 'Jinko', pattern: /Jinko/i},
+  {label: '水晶牌', pattern: /水晶牌/},
+  {label: '河北仓库', pattern: /河北仓库/},
+  {label: '蒸汽发生器', pattern: /蒸汽发生器/},
+];
+
+const RESIDUAL_FEISHU_XML_RE = /<\/?(?:title|callout|grid|column|whiteboard)\b/i;
+
+const SCRIPT_REQUIRED_SALES_SLUGS = new Set([
+  'chat-sop-overview',
+  'step-1-research-icebreak',
+  'step-2-give-first-discovery',
+  'step-3-verify-sample',
+  'step-4-value-quote-terms',
+  'step-5-bargain-objections',
+  'step-6-ghosting-revival',
+  'step-7-closing-payment',
+  'step-8-delivery-complaints',
+  'tool-ammo-and-hooks',
+  'full-dialogue-demo',
+  'special-call-video-expo',
+  'prospecting-opener-three-touches',
+  'prospecting-cold-calling',
+]);
+
+test('manifest contract defines 4 non-empty sections, 23 Feishu SOP docs, 21 localized images, and zero forbidden terms', () => {
   assert.deepEqual(validateTradeGuideManifest(), []);
   assert.deepEqual(
     TRADE_GUIDE_SECTIONS.map(s => ({id: s.id, label: s.label})),
@@ -47,36 +82,87 @@ test('manifest contract defines 4 exclusive sections, valid starter-demo sales d
   assert.equal(resolveTradeGuideSection('sales'), 'sales');
   assert.equal(resolveTradeGuideSection('nonexistent'), 'sales');
 
-  // intro / workflow / marketing have planned roadmaps without filler articles
-  for (const id of ['intro', 'workflow', 'marketing'] as const) {
-    assert.equal(tradeGuideSectionHasArticles(id), false);
-    assert.equal(getArticlesBySection(id).length, 0);
-    assert.ok(getTradeGuideSection(id).roadmap.length >= 3);
-    assert.equal(resolveTradeGuideArticle(id), null);
+  // All 4 sections are populated with exact article counts (4 + 2 + 1 + 16 = 23)
+  assert.equal(TRADE_GUIDE_ARTICLES.length, 23);
+  const expectedCounts = {intro: 4, workflow: 2, marketing: 1, sales: 16} as const;
+  for (const [id, count] of Object.entries(expectedCounts) as Array<[keyof typeof expectedCounts, number]>) {
+    assert.equal(tradeGuideSectionHasArticles(id), true, `Section ${id} must have articles`);
+    assert.equal(getArticlesBySection(id).length, count, `Section ${id} must have ${count} articles`);
+    assert.ok(resolveTradeGuideArticle(id), `Section ${id} must resolve a default article`);
   }
 
-  // sales mounts starter-demo playbook backed by real markdown & local diagram on disk
-  assert.equal(tradeGuideSectionHasArticles('sales'), true);
+  // sales default article is chat-sop-overview (客户聊天 SOP)
   const salesArticles = getArticlesBySection('sales');
-  assert.equal(salesArticles.length, 1);
-  const starter = salesArticles[0];
-  assert.equal(starter.source, 'starter-demo');
-  assert.equal(tradeGuidePath('sales', starter.slug), `/trade-guide/sales/${starter.slug}`);
-  assert.equal(resolveTradeGuideArticle('sales', starter.slug)?.slug, starter.slug);
-  assert.equal(resolveTradeGuideArticle('sales', 'unknown-slug')?.slug, starter.slug);
+  const defaultSales = salesArticles[0];
+  assert.equal(defaultSales.slug, 'chat-sop-overview');
+  assert.equal(defaultSales.title, '客户聊天 SOP');
+  assert.equal(defaultSales.source, 'feishu-sync');
+  assert.equal(tradeGuidePath('sales', defaultSales.slug), '/trade-guide/sales/chat-sop-overview');
+  assert.equal(resolveTradeGuideArticle('sales', defaultSales.slug)?.slug, 'chat-sop-overview');
+  assert.equal(resolveTradeGuideArticle('sales', 'unknown-slug')?.slug, 'chat-sop-overview');
 
-  const mdPath = join('src/trade-guide', starter.contentFile);
-  assert.equal(existsSync(mdPath), true, `Expected markdown file to exist: ${mdPath}`);
-  const raw = readFileSync(mdPath, 'utf8');
-  const parsed = parseTradeGuideMarkdown(raw);
-  assert.ok(parsed.toc.length >= 7, 'Expected multi-level H2/H3 TOC entries');
-  assert.ok(parsed.toc.some(item => item.level === 2));
-  assert.ok(parsed.toc.some(item => item.level === 3));
-  assert.equal(extractScriptBlocks(parsed).length, 4);
-  assert.ok(parsed.blocks.some(block => block.type === 'table'));
-  assert.ok(parsed.blocks.some(block => block.type === 'callout' && block.tone === 'info'));
-  assert.ok(parsed.blocks.some(block => block.type === 'callout' && block.tone === 'warn'));
-  assert.ok(parsed.blocks.some(block => block.type === 'figure' && block.src === './fb-funnel-diagram.svg'));
+  // Build disk asset map matching Vite import.meta.glob keys
+  const diskAssetMap: Record<string, string> = {};
+  for (const section of TRADE_GUIDE_SECTIONS) {
+    const imgDir = join('src/trade-guide/content', section.id, 'images');
+    if (!existsSync(imgDir)) continue;
+    for (const file of readdirSync(imgDir)) {
+      if (/\.(?:png|jpe?g|webp|gif|svg)$/i.test(file)) {
+        diskAssetMap[`./content/${section.id}/images/${file}`] = `/assets/${file}`;
+      }
+    }
+  }
+  assert.equal(Object.keys(diskAssetMap).length, 21, 'Expected exactly 21 localized images on disk');
+
+  const referencedAssets = new Set<string>();
+  for (const article of TRADE_GUIDE_ARTICLES) {
+    const mdPath = join('src/trade-guide', article.contentFile);
+    assert.equal(existsSync(mdPath), true, `Missing markdown file on disk: ${mdPath}`);
+    const raw = readFileSync(mdPath, 'utf8');
+    assert.ok(raw.trim().length > 100, `Markdown file appears empty: ${mdPath}`);
+
+    // Zero residual Feishu XML tags
+    assert.equal(RESIDUAL_FEISHU_XML_RE.test(raw), false, `Residual Feishu XML tag in ${article.contentFile}`);
+
+    // Zero public-repo forbidden terms
+    for (const {label, pattern} of FORBIDDEN_PUBLIC_TERMS) {
+      assert.equal(pattern.test(raw), false, `Forbidden term "${label}" found in ${article.contentFile}`);
+    }
+
+    const parsed = parseTradeGuideMarkdown(raw);
+    // Unique TOC anchors matching heading blocks
+    const tocIds = parsed.toc.map(item => item.id);
+    assert.equal(new Set(tocIds).size, tocIds.length, `Duplicate TOC anchors in ${article.contentFile}`);
+
+    // Zero unparsed single-dash Feishu table dividers leaked into paragraph blocks
+    for (const block of parsed.blocks) {
+      if (block.type === 'paragraph') {
+        const text = inlineToPlainText(block.children);
+        assert.equal(/\|-\|-\|/.test(text), false, `Unparsed Feishu table divider in ${article.contentFile}`);
+      }
+    }
+
+    // Every relative image resolves via resolveTradeGuideAssetUrlFromMap and exists on disk
+    for (const block of parsed.blocks) {
+      if (block.type !== 'figure') continue;
+      const resolvedUrl = resolveTradeGuideAssetUrlFromMap(block.src, article.contentFile, diskAssetMap);
+      assert.ok(resolvedUrl, `Unresolved image "${block.src}" in ${article.contentFile}`);
+      referencedAssets.add(resolvedUrl);
+    }
+
+    // All practical sales SOP docs parse copyable script blocks
+    if (article.section === 'sales' && SCRIPT_REQUIRED_SALES_SLUGS.has(article.slug)) {
+      assert.ok(
+        extractScriptBlocks(parsed).length > 0,
+        `Expected copyable script blocks in sales SOP doc: ${article.slug}`,
+      );
+    }
+    if (article.slug === 'chat-sop-overview') {
+      assert.ok(parsed.blocks.filter(b => b.type === 'table').length >= 3, 'chat-sop-overview must parse GFM tables');
+    }
+  }
+
+  assert.equal(referencedAssets.size, 21, 'All 21 localized images must be referenced across the 23 docs');
 });
 
 test('validateTradeGuideManifest catches duplicate slugs, unknown sections, and malformed metadata', () => {
@@ -192,10 +278,10 @@ test('markdown parser deduplicates heading anchors, parses scripts/tables/callou
   const index = buildTradeGuideSearchIndex(TRADE_GUIDE_SECTIONS, TRADE_GUIDE_ARTICLES, file =>
     readFileSync(join('src/trade-guide', file), 'utf8'),
   );
-  const moqHits = searchTradeGuide(index, 'MOQ 500');
-  assert.equal(moqHits.length, 1);
-  assert.equal(moqHits[0].article.slug, 'facebook-chat-playbook');
-  assert.match(moqHits[0].snippet, /MOQ|500/i);
+  const moqHits = searchTradeGuide(index, 'MOQ');
+  assert.ok(moqHits.length >= 1, 'Expected cross-section hits for MOQ');
+  assert.ok(moqHits.some(hit => hit.article.slug === 'step-2-give-first-discovery'));
+  assert.match(moqHits[0].snippet, /MOQ/i);
 
   const emptyHits = searchTradeGuide(index, '不存在的冷门术语XYZ');
   assert.equal(emptyHits.length, 0);
@@ -242,16 +328,16 @@ test('R1 B1 regression: relative image paths resolve per article directory and r
 
 test('R1 B3 regression: mixed-case section route (/trade-guide/SaLeS) keeps section, label, and article aligned on sales', () => {
   assert.equal(getTradeGuideSection('SaLeS').id, 'sales');
-  assert.equal(getArticlesBySection('SaLeS').length, 1);
+  assert.equal(getArticlesBySection('SaLeS').length, 16);
 
   const resolved = resolveTradeGuideRoute('SaLeS');
   assert.equal(resolved.sectionId, 'sales');
   assert.equal(resolved.section.label, '外贸销售');
-  assert.equal(resolved.article?.slug, 'facebook-chat-playbook');
-  assert.equal(resolved.canonicalPath, '/trade-guide/sales/facebook-chat-playbook');
+  assert.equal(resolved.article?.slug, 'chat-sop-overview');
+  assert.equal(resolved.canonicalPath, '/trade-guide/sales/chat-sop-overview');
   assert.equal(resolved.needsRedirect, true);
 
-  const canonical = resolveTradeGuideRoute('sales', 'facebook-chat-playbook');
+  const canonical = resolveTradeGuideRoute('sales', 'chat-sop-overview');
   assert.equal(canonical.sectionId, 'sales');
   assert.equal(canonical.needsRedirect, false);
 });

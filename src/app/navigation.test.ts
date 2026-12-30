@@ -60,14 +60,14 @@ test('activePrimarySection maps workspace routes to top-level sections', () => {
   assert.equal(activePrimarySection('/Knowledge'), 'library');
   assert.equal(activePrimarySection('/knowledge/quotes'), 'library');
   assert.equal(activePrimarySection('/trade-guide'), 'trade-guide');
-  assert.equal(activePrimarySection('/Trade-Guide/sales/facebook-chat-playbook'), 'trade-guide');
+  assert.equal(activePrimarySection('/Trade-Guide/sales/chat-sop-overview'), 'trade-guide');
   assert.equal(activePrimarySection('/settings'), 'settings');
   assert.equal(activeTradeGuideSection('/knowledge'), null);
   assert.equal(activeTradeGuideSection('/trade-guide'), 'sales');
   assert.equal(activeTradeGuideSection('/trade-guide/intro'), 'intro');
   assert.equal(activeTradeGuideSection('/trade-guide/workflow'), 'workflow');
   assert.equal(activeTradeGuideSection('/trade-guide/marketing'), 'marketing');
-  assert.equal(activeTradeGuideSection('/trade-guide/sales/facebook-chat-playbook'), 'sales');
+  assert.equal(activeTradeGuideSection('/trade-guide/sales/chat-sop-overview'), 'sales');
   assert.equal(activeTradeGuideSection('/trade-guide/unknown'), 'sales');
   assert.equal(activePrimarySection('/settings/'), 'settings');
   assert.equal(activePrimarySection('/Settings'), 'settings');
@@ -131,12 +131,12 @@ test('expandable groups and subnav item maps cover chat, customers, orders, libr
   assert.deepEqual(librarySubnavItems.map(item => item.label), ['产品库', '术语和译法', '企业知识库']);
   assert.deepEqual(visibleLibrarySubnavItems().map(item => item.to), ['/library', '/glossary', '/knowledge']);
   assert.deepEqual(
-    tradeGuideSubnavItems.map(item => ({id: item.id, to: item.to, label: item.label})),
+    tradeGuideSubnavItems.map(item => ({id: item.id, to: item.to, label: item.label, hasArticles: item.hasArticles})),
     [
-      {id: 'intro', to: '/trade-guide/intro', label: '外贸入门'},
-      {id: 'workflow', to: '/trade-guide/workflow', label: '外贸流程'},
-      {id: 'marketing', to: '/trade-guide/marketing', label: '外贸营销'},
-      {id: 'sales', to: '/trade-guide/sales', label: '外贸销售'},
+      {id: 'intro', to: '/trade-guide/intro', label: '外贸入门', hasArticles: true},
+      {id: 'workflow', to: '/trade-guide/workflow', label: '外贸流程', hasArticles: true},
+      {id: 'marketing', to: '/trade-guide/marketing', label: '外贸营销', hasArticles: true},
+      {id: 'sales', to: '/trade-guide/sales', label: '外贸销售', hasArticles: true},
     ],
   );
 
