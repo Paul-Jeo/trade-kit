@@ -1,4 +1,3 @@
-import sharp from "sharp";
 import type { PoolClient } from "pg";
 import {
   KB_FORBIDDEN_PATH_PATTERN,
@@ -11,7 +10,7 @@ import {
 } from "../../src/kb-types.ts";
 import { ApiError } from "../api-error.ts";
 import { persistImage, readAssetMetadata, savePreview } from "../asset-store.ts";
-import { byteHash, IMAGE_LIMIT, imageId, normalizeImage, PREVIEW_VERSION } from "../images.ts";
+import { IMAGE_LIMIT, imageId, normalizeAssetPreview } from "../images.ts";
 import { store, workspaceId } from "../store.ts";
 import { batchUpsertAssetsTx } from "./store.ts";
 
@@ -44,48 +43,6 @@ export function parseKbRasterImage(dataUrl: unknown): { mime: string; bytes: Buf
   return { mime, bytes };
 }
 
-async function normalizeKbImage(mime: string, bytes: Buffer) {
-  if (mime !== "image/gif") return normalizeImage(mime, bytes);
-  try {
-    const pipeline = sharp(bytes, {
-      limitInputPixels: 40_000_000,
-      failOn: "error",
-      pages: 1,
-    });
-    const metadata = await pipeline.metadata();
-    if (metadata.format !== "gif") throw new ApiError(400, "图片内容与类型不一致");
-    if (!metadata.width || !metadata.height || metadata.width * metadata.height > 40_000_000) {
-      throw new ApiError(413, "图片超过4000万像素");
-    }
-    const preview = await pipeline
-      .resize({ width: 1600, height: 1600, fit: "inside", withoutEnlargement: true })
-      .png()
-      .timeout({ seconds: 15 })
-      .toBuffer({ resolveWithObject: true });
-    return {
-      original: {
-        mime,
-        size: bytes.length,
-        sha256: byteHash(bytes),
-        width: metadata.width,
-        height: metadata.height,
-      },
-      preview: {
-        mime: "image/png",
-        width: preview.info.width,
-        height: preview.info.height,
-        size: preview.data.length,
-        sha256: byteHash(preview.data),
-        version: PREVIEW_VERSION,
-      },
-      bytes: preview.data,
-    };
-  } catch (err) {
-    if (err instanceof ApiError) throw err;
-    throw new ApiError(400, "图片无法解码或已损坏");
-  }
-}
-
 async function persistKbBinaryImageTx(c: PoolClient, dataUrl: string, parsed: { mime: string; bytes: Buffer }) {
   if (parsed.mime !== "image/gif" && parsed.bytes.length <= IMAGE_LIMIT) {
     const asset = await persistImage(c, workspaceId, dataUrl);
@@ -94,7 +51,7 @@ async function persistKbBinaryImageTx(c: PoolClient, dataUrl: string, parsed: { 
   const id = imageId(dataUrl);
   const existing = await readAssetMetadata(c, workspaceId, id);
   if (existing) return existing.id;
-  const normalized = await normalizeKbImage(parsed.mime, parsed.bytes);
+  const normalized = await normalizeAssetPreview(parsed.mime, parsed.bytes);
   await c.query(
     "INSERT INTO assets(workspace_id,hash,mime,bytes) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
     [workspaceId, id, parsed.mime, parsed.bytes],

@@ -8041,6 +8041,7 @@ test('PAUL-32 Wave 1B: 2-Tab KB drag-drop auto-classification, 1-click policy to
     {name: '2026内部底价表.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7 test')},
   ]);
   await kb.getByText('ja-590w-photo.png').first().waitFor();
+  await kb.getByText('已完成 2 份文件自动分级（1 份可外发，1 份归入内部禁发）').waitFor();
   assert.equal(uploadCalls, 1);
 
   // Verify thumbnail image loads for allow raster asset

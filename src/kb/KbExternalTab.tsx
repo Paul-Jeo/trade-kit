@@ -28,6 +28,7 @@ import {extractFilesFromDataTransfer, type FileLikeInput} from './kb-folder-scan
 type RecentDropItem = {
   assetId: string;
   filename: string;
+  sendPolicy: KbAsset['sendPolicy'];
   reason: string;
   storedBinary: boolean;
   lockedForbidden: boolean;
@@ -190,6 +191,7 @@ export function KbExternalTab({
           uploaded.push({
             assetId: saved.id,
             filename: saved.filename,
+            sendPolicy: saved.sendPolicy,
             reason: info.reason,
             storedBinary: true,
             lockedForbidden: info.lockedForbidden,
@@ -204,6 +206,7 @@ export function KbExternalTab({
           uploaded.push({
             assetId: saved.id,
             filename: saved.filename,
+            sendPolicy: saved.sendPolicy,
             reason: info.reason,
             storedBinary: false,
             lockedForbidden: info.lockedForbidden,
@@ -216,10 +219,7 @@ export function KbExternalTab({
 
     if (uploaded.length) {
       setRecentDrops(prev => [...uploaded, ...prev].slice(0, 6));
-      const externalCount = uploaded.filter(u => {
-        const current = allAssets.find(a => a.id === u.assetId);
-        return (current?.sendPolicy ?? 'allow') === 'allow';
-      }).length;
+      const externalCount = uploaded.filter(u => u.sendPolicy === 'allow').length;
       setDropNotice(
         `已完成 ${uploaded.length} 份文件自动分级（${externalCount} 份可外发，${uploaded.length - externalCount} 份归入内部禁发）`,
       );

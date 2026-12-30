@@ -25,6 +25,24 @@ async function makeGifDataUrl() {
   return `data:image/gif;base64,${buf.toString("base64")}`;
 }
 
+async function makeAnimatedGifDataUrl() {
+  const frameSize = 12 * 12 * 4;
+  const raw = Buffer.alloc(frameSize * 2);
+  for (let i = 0; i < 12 * 12; i++) {
+    raw[i * 4] = 37; raw[i * 4 + 1] = 99; raw[i * 4 + 2] = 235; raw[i * 4 + 3] = 255;
+    const j = frameSize + i * 4;
+    raw[j] = 21; raw[j + 1] = 128; raw[j + 2] = 61; raw[j + 3] = 255;
+  }
+  const buf = await sharp(raw, {
+    raw: { width: 12, height: 24, channels: 4, pageHeight: 12 },
+  })
+    .gif({ delay: [100, 100] })
+    .toBuffer();
+  const meta = await sharp(buf, { animated: true }).metadata();
+  assert.equal(meta.pages, 2);
+  return `data:image/gif;base64,${buf.toString("base64")}`;
+}
+
 test("libraryProduct validation allows optional companyId while keeping legacy products valid", () => {
   const base = {
     id: "prod-1",
@@ -174,6 +192,35 @@ test("Wave 1B: kb_assets real image FK + 14MiB/non-image guard, idempotent compa
     const toggledAllow = await kbReq(`assets/${uploadedGif.asset.id}?companyId=factory-a`, "PATCH", { sendPolicy: "allow" });
     assert.equal(toggledAllow.asset.sendPolicy, "allow");
     assert.equal(toggledAllow.asset.previewUrl, `/api/assets/${uploadedGif.asset.assetHash}/preview`);
+
+    // Animated multi-frame GIF cache-miss fallback in assets-api buildPreview extracts frame 1 safely
+    const animatedGifDataUrl = await makeAnimatedGifDataUrl();
+    const uploadedAnimGif = await kbReq("assets/upload?companyId=factory-a", "POST", {
+      filename: "factory-tour-demo.gif",
+      dataUrl: animatedGifDataUrl,
+    });
+    assert.equal(uploadedAnimGif.asset.sendPolicy, "allow");
+    await store.pool.query(
+      "DELETE FROM asset_previews WHERE workspace_id=$1 AND asset_hash=$2",
+      [wsId, uploadedAnimGif.asset.assetHash],
+    );
+    const rebuiltPreview = await fetch(base + `assets/${uploadedAnimGif.asset.assetHash}/preview`, {
+      headers: { cookie: adminCookie },
+    });
+    assert.equal(rebuiltPreview.status, 200);
+    assert.equal(rebuiltPreview.headers.get("content-type"), "image/png");
+    const rebuiltBytes = Buffer.from(await rebuiltPreview.arrayBuffer());
+    const rebuiltMeta = await sharp(rebuiltBytes).metadata();
+    assert.equal(rebuiltMeta.format, "png");
+    assert.equal(rebuiltMeta.width, 12);
+    assert.equal(rebuiltMeta.height, 12);
+    const rebuiltInfoRes = await fetch(base + `assets/${uploadedAnimGif.asset.assetHash}`, {
+      headers: { cookie: adminCookie },
+    });
+    assert.equal(rebuiltInfoRes.status, 200);
+    const rebuiltInfo = await rebuiltInfoRes.json();
+    assert.equal(rebuiltInfo.asset.width, 12);
+    assert.equal(rebuiltInfo.asset.height, 12);
 
     // Reject non-image binary (PDF/video) and >14MiB images with ZERO writes to assets
     const beforeCount = Number((await store.pool.query("SELECT count(*) FROM assets WHERE workspace_id=$1", [wsId])).rows[0].count);
