@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type {DesktopActiveChat, DesktopSyncStatus} from '../chat-desktop-bridge.ts';
+import {
+  DEFAULT_META_LAYOUT_PREFS,
+  clampMetaListWidth,
+  mergeMetaLayoutPrefs,
+  normalizeMetaLayoutPrefs,
+  type DesktopActiveChat,
+  type DesktopSyncStatus,
+} from '../chat-desktop-bridge.ts';
 import type {ChatThread, WaAccount} from '../chat-types.ts';
 import {
   acceptsDesktopChat,
@@ -841,4 +848,25 @@ test('cross-platform resetSlot and removeSlot preserve active platform live thre
   const activeResetOk = await runResetDesktopSlot(makeEnv(), 'primary', 'whatsapp');
   assert.equal(activeResetOk, true);
   assert.equal(resetOrAddedCalls, 1);
+});
+
+test('Meta layout bridge contract defaults, clamps and merges preferences safely', () => {
+  assert.deepEqual(DEFAULT_META_LAYOUT_PREFS, {hideRightSidebar: true, listWidthPx: null});
+  assert.equal(clampMetaListWidth(150, 900), 200);
+  assert.equal(clampMetaListWidth(500, 900), 460);
+  assert.equal(clampMetaListWidth(350, 500), 220);
+  assert.equal(clampMetaListWidth(200, 320), null);
+  assert.deepEqual(normalizeMetaLayoutPrefs({hideRightSidebar: false, listWidthPx: 275.6}), {
+    hideRightSidebar: false,
+    listWidthPx: 276,
+  });
+  assert.deepEqual(
+    mergeMetaLayoutPrefs({hideRightSidebar: true, listWidthPx: null}, {listWidthPx: 240}),
+    {hideRightSidebar: true, listWidthPx: 240},
+  );
+  assert.deepEqual(
+    mergeMetaLayoutPrefs({hideRightSidebar: false, listWidthPx: 240}, {listWidthPx: null}),
+    {hideRightSidebar: false, listWidthPx: null},
+  );
+  assert.equal(mergeMetaLayoutPrefs(DEFAULT_META_LAYOUT_PREFS, {listWidthPx: 0}), null);
 });

@@ -11,7 +11,22 @@ import {
 export const DEFAULT_WHATSAPP_ZOOM = 0.85;
 export const MIN_WHATSAPP_ZOOM = 0.7;
 export const MAX_WHATSAPP_ZOOM = 1.2;
+export const META_LIST_MIN_WIDTH = 200;
+export const META_LIST_MAX_WIDTH = 460;
+export const META_CHAT_MIN_WIDTH = 280;
 export type DesktopSendTranslateConfig = {enabled: boolean; targetLang: string; tone: ChatTranslateTone};
+
+export type DesktopMetaLayoutPrefs = {
+  hideRightSidebar: boolean;
+  listWidthPx: number | null;
+};
+
+export type DesktopMetaLayoutPatch = Partial<DesktopMetaLayoutPrefs>;
+
+export const DEFAULT_META_LAYOUT_PREFS: Readonly<DesktopMetaLayoutPrefs> = Object.freeze({
+  hideRightSidebar: true,
+  listWidthPx: null,
+});
 
 export type DesktopShellPrefs = {
   minimizeToTrayOnClose: boolean;
@@ -217,6 +232,59 @@ export function normalizeWhatsAppZoom(raw: unknown): number | null {
   return Math.round(raw * 100) / 100;
 }
 
+export function clampMetaListWidth(rawWidth: unknown, containerWidth?: number): number | null {
+  if (typeof rawWidth !== 'number' || !Number.isFinite(rawWidth)) return null;
+  const rounded = Math.round(rawWidth);
+  if (typeof containerWidth === 'number' && Number.isFinite(containerWidth) && containerWidth > 0) {
+    const maxAllowed = Math.min(META_LIST_MAX_WIDTH, Math.floor(containerWidth - META_CHAT_MIN_WIDTH));
+    if (maxAllowed < 120) return null;
+    const minAllowed = Math.min(META_LIST_MIN_WIDTH, maxAllowed);
+    return Math.min(maxAllowed, Math.max(minAllowed, rounded));
+  }
+  return Math.min(META_LIST_MAX_WIDTH, Math.max(META_LIST_MIN_WIDTH, rounded));
+}
+
+export function normalizeMetaLayoutPrefs(raw: unknown): DesktopMetaLayoutPrefs {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {...DEFAULT_META_LAYOUT_PREFS};
+  }
+  const obj = raw as Record<string, unknown>;
+  const hideRightSidebar = typeof obj.hideRightSidebar === 'boolean'
+    ? obj.hideRightSidebar
+    : DEFAULT_META_LAYOUT_PREFS.hideRightSidebar;
+  const listWidthPx = obj.listWidthPx === null || obj.listWidthPx === undefined
+    ? null
+    : clampMetaListWidth(obj.listWidthPx);
+  return {hideRightSidebar, listWidthPx};
+}
+
+export function mergeMetaLayoutPrefs(
+  current: DesktopMetaLayoutPrefs,
+  patch: unknown,
+): DesktopMetaLayoutPrefs | null {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return null;
+  const obj = patch as Record<string, unknown>;
+  const hasHide = Object.prototype.hasOwnProperty.call(obj, 'hideRightSidebar');
+  const hasWidth = Object.prototype.hasOwnProperty.call(obj, 'listWidthPx');
+  if (!hasHide && !hasWidth) return null;
+  let hideRightSidebar = current.hideRightSidebar;
+  if (hasHide) {
+    if (typeof obj.hideRightSidebar !== 'boolean') return null;
+    hideRightSidebar = obj.hideRightSidebar;
+  }
+  let listWidthPx = current.listWidthPx;
+  if (hasWidth) {
+    if (obj.listWidthPx === null) {
+      listWidthPx = null;
+    } else if (typeof obj.listWidthPx === 'number' && Number.isFinite(obj.listWidthPx) && obj.listWidthPx > 0) {
+      listWidthPx = clampMetaListWidth(obj.listWidthPx);
+    } else {
+      return null;
+    }
+  }
+  return {hideRightSidebar, listWidthPx};
+}
+
 function isOption<T extends object>(options: T, key: unknown): key is keyof T {
   return typeof key === 'string' && Object.prototype.hasOwnProperty.call(options, key);
 }
@@ -319,10 +387,13 @@ export interface TradeKitDesktopBridge {
   setAutoTranslate(enabled: boolean): Promise<void>;
   setWhatsAppZoom?(zoom: number): Promise<void>;
   setSendTranslateConfig?(config: DesktopSendTranslateConfig): Promise<void>;
+  getMetaLayoutPrefs?(): Promise<DesktopMetaLayoutPrefs>;
+  setMetaLayoutPrefs?(patch: DesktopMetaLayoutPatch): Promise<DesktopMetaLayoutPrefs>;
   onStatus(cb: (status: DesktopSyncStatus) => void): () => void;
   onActiveChat(cb: (chat: DesktopActiveChat | null) => void): () => void;
   onSyncNotice(cb: (message: string) => void): () => void;
   onTrayNavigateSlot?(cb: (payload: DesktopTrayNavigatePayload) => void): () => void;
+  onMetaLayoutPrefs?(cb: (prefs: DesktopMetaLayoutPrefs) => void): () => void;
 }
 
 declare global {
