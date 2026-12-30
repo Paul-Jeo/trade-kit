@@ -1,12 +1,13 @@
 import { ApiError } from "../api-error.ts";
 import { defineApi, jsonReply } from "../api-plugin.ts";
-import { requestUser } from "../auth.ts";
+import { openAccess, requestUser } from "../auth.ts";
 import { getOverviewPriorityQueue } from "./priority-queue.ts";
 
 export const overviewApi = defineApi("overview-api", () => async (req, res, next) => {
   const { pathname, searchParams } = new URL(req.url || "/", "http://localhost");
   if (!/^\/api\/overview(?:\/|$)/.test(pathname)) return next();
   const reply = jsonReply(res, "private, no-store");
+  if (openAccess()) return reply(403, { error: "免登录模式下未启用 AI 优先行动队列" });
   const user = requestUser(req);
   if (!user) return reply(401, { error: "请先登录" });
   try {

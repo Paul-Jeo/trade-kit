@@ -64,6 +64,13 @@ export function OverviewPage() {
 
   const refreshPriorityQueue = useCallback(async () => {
     priorityAbortRef.current?.abort();
+    if (openAccess) {
+      priorityAbortRef.current = null;
+      setPriorityQueue(null);
+      setPriorityError('');
+      setPriorityLoading(false);
+      return null;
+    }
     const controller = new AbortController();
     priorityAbortRef.current = controller;
     setPriorityLoading(true);
@@ -80,7 +87,7 @@ export function OverviewPage() {
     } finally {
       if (!controller.signal.aborted) setPriorityLoading(false);
     }
-  }, [company.id]);
+  }, [company.id, openAccess]);
 
   useEffect(() => {
     void refreshPriorityQueue();
@@ -249,12 +256,14 @@ export function OverviewPage() {
           </div>
         )}
 
-        <OverviewPriorityQueueSection
-          queue={priorityQueue}
-          loading={priorityLoading}
-          error={priorityError}
-          onRetry={() => void refreshPriorityQueue()}
-        />
+        {!openAccess && (
+          <OverviewPriorityQueueSection
+            queue={priorityQueue}
+            loading={priorityLoading}
+            error={priorityError}
+            onRetry={() => void refreshPriorityQueue()}
+          />
+        )}
 
         <div className="ov-grid">
           <div className="ov-main-stack">

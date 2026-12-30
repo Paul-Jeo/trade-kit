@@ -1390,6 +1390,13 @@ test('PR 4 chat 312px right panel, AI review modal, archive modal, Copilot quick
     if (pathname.startsWith('/api/crm/')) {
       if (inClientModePhase) crmRequestsAfterClientMode.push(pathname);
       if (pathname === '/api/crm/snapshot') return route.fulfill({json: snapshot});
+      if (pathname === '/api/overview/priority-queue') {
+        if (openAccess) {
+          errors.push(`unexpected openAccess route: ${req.method()} ${pathname}`);
+          return route.fulfill({status: 403, json: {error: 'forbidden'}});
+        }
+        return route.fulfill({json: {dayKey: '2026-12-25', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
+      }
       if (pathname === '/api/crm/customers/cust-1/suggestions') {
         return route.fulfill({
           json: {
@@ -2372,6 +2379,9 @@ test('first-time admin on an empty database lands directly on the create-company
     if (pathname === '/api/crm/snapshot') {
       return route.fulfill({json: makeBrowserCrmSnapshot([])});
     }
+    if (pathname === '/api/overview/priority-queue') {
+      return route.fulfill({json: {dayKey: '2026-12-25', counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
+    }
     if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: state});
     if (pathname === '/api/state' && req.method() === 'PUT') {
       const body = req.postDataJSON();
@@ -2878,6 +2888,13 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
       if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
       if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
       if (pathname === '/api/crm/snapshot') return route.fulfill({json: snapshot});
+      if (pathname === '/api/overview/priority-queue') {
+        if (openAccess) {
+          errors.push(`unexpected openAccess route: ${req.method()} ${pathname}`);
+          return route.fulfill({status: 403, json: {error: 'forbidden'}});
+        }
+        return route.fulfill({json: {dayKey: '2026-12-25', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
+      }
       if (pathname.endsWith('/timeline')) return route.fulfill({json: {events: [], nextCursor: null}});
       if (pathname.endsWith('/suggestions')) return route.fulfill({json: {customerId: 'cust-a', suggestions: [], latestJob: null, documents: []}});
       if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 2, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
@@ -3081,6 +3098,8 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   assert.equal(await countVisibleRightToggles(openAccessPage), 0);
   await openAccessPage.goto('https://vela.test/trade-guide');
   await openAccessPage.waitForURL(/^https:\/\/vela\.test\/$/);
+  await openAccessPage.getByRole('heading', {name: '商机阶段分布'}).waitFor();
+  assert.equal(await openAccessPage.locator('[data-testid="overview-priority-queue"]').count(), 0);
   await openAccessPage.keyboard.press('Control+.');
   assert.equal(await openAccessPage.locator('.global-bot-sidebar').count(), 0);
 
