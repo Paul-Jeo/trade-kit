@@ -8,6 +8,7 @@ import {
   SIDEBAR_GROUPS_KEY,
   SIDEBAR_WIDTH,
   activePrimarySection,
+  activeTradeGuideSection,
   chatPlatformItems,
   chatPlatformPath,
   clampPopoverLayout,
@@ -30,6 +31,7 @@ import {
   shouldAutoExpandOrderDocs,
   syncExpandedGroupsOnRouteChange,
   toggleExpandedGroup,
+  tradeGuideSubnavItems,
   visibleLibrarySubnavItems,
 } from './navigation.ts';
 
@@ -57,7 +59,16 @@ test('activePrimarySection maps workspace routes to top-level sections', () => {
   assert.equal(activePrimarySection('/knowledge'), 'library');
   assert.equal(activePrimarySection('/Knowledge'), 'library');
   assert.equal(activePrimarySection('/knowledge/quotes'), 'library');
+  assert.equal(activePrimarySection('/trade-guide'), 'trade-guide');
+  assert.equal(activePrimarySection('/Trade-Guide/sales/facebook-chat-playbook'), 'trade-guide');
   assert.equal(activePrimarySection('/settings'), 'settings');
+  assert.equal(activeTradeGuideSection('/knowledge'), null);
+  assert.equal(activeTradeGuideSection('/trade-guide'), 'sales');
+  assert.equal(activeTradeGuideSection('/trade-guide/intro'), 'intro');
+  assert.equal(activeTradeGuideSection('/trade-guide/workflow'), 'workflow');
+  assert.equal(activeTradeGuideSection('/trade-guide/marketing'), 'marketing');
+  assert.equal(activeTradeGuideSection('/trade-guide/sales/facebook-chat-playbook'), 'sales');
+  assert.equal(activeTradeGuideSection('/trade-guide/unknown'), 'sales');
   assert.equal(activePrimarySection('/settings/'), 'settings');
   assert.equal(activePrimarySection('/Settings'), 'settings');
   assert.equal(activePrimarySection('/Library'), 'library');
@@ -67,15 +78,15 @@ test('activePrimarySection maps workspace routes to top-level sections', () => {
   assert.equal(activePrimarySection('/unknown'), 'overview');
 });
 
-test('primaryNavItems respects converged 5+2 Linear order, zones, feature flags, and openAccess hiding', () => {
+test('primaryNavItems respects converged 5+3 Linear order, zones, feature flags, and openAccess hiding', () => {
   const normal = primaryNavItems({phase2Enabled: true, phase3Enabled: true});
   assert.deepEqual(
     normal.map(item => item.id),
-    ['overview', 'chat', 'prospecting', 'customers', 'orders', 'bots', 'library'],
+    ['overview', 'chat', 'prospecting', 'customers', 'orders', 'bots', 'library', 'trade-guide'],
   );
   assert.deepEqual(
     normal.map(item => item.zone),
-    ['primary', 'primary', 'primary', 'primary', 'primary', 'tools', 'tools'],
+    ['primary', 'primary', 'primary', 'primary', 'primary', 'tools', 'tools', 'tools'],
   );
   assert.deepEqual(normal[0], {id: 'overview', to: '/', label: '概览', zone: 'primary'});
   assert.deepEqual(normal[1], {id: 'chat', to: '/chat', label: '聊天', zone: 'primary'});
@@ -84,15 +95,17 @@ test('primaryNavItems respects converged 5+2 Linear order, zones, feature flags,
   assert.deepEqual(normal[4], {id: 'orders', to: '/records', label: '订单', zone: 'primary'});
   assert.deepEqual(normal[5], {id: 'bots', to: '/bots', label: 'Bots', zone: 'tools'});
   assert.deepEqual(normal[6], {id: 'library', to: '/library', label: '资料库', zone: 'tools'});
+  assert.deepEqual(normal[7], {id: 'trade-guide', to: '/trade-guide', label: '外贸知识库', zone: 'tools'});
 
   const open = primaryNavItems({phase2Enabled: true, phase3Enabled: true, openAccess: true});
   assert.deepEqual(open.map(item => item.id), ['overview', 'chat', 'customers', 'orders', 'library']);
+  assert.equal(open.some(item => item.id === 'trade-guide'), false);
 
   const minimal = primaryNavItems({phase2Enabled: false, phase3Enabled: false});
-  assert.deepEqual(minimal.map(item => item.id), ['overview', 'chat', 'prospecting', 'orders', 'bots']);
+  assert.deepEqual(minimal.map(item => item.id), ['overview', 'chat', 'prospecting', 'orders', 'bots', 'trade-guide']);
 });
 
-test('expandable groups and subnav item maps cover chat, customers, orders, library, and settings', () => {
+test('expandable groups and subnav item maps cover chat, customers, orders, library, trade-guide, and settings', () => {
   assert.equal(isExpandableGroup('overview'), false);
   assert.equal(isExpandableGroup('prospecting'), false);
   assert.equal(isExpandableGroup('bots'), false);
@@ -100,6 +113,7 @@ test('expandable groups and subnav item maps cover chat, customers, orders, libr
   assert.equal(isExpandableGroup('customers'), true);
   assert.equal(isExpandableGroup('orders'), true);
   assert.equal(isExpandableGroup('library'), true);
+  assert.equal(isExpandableGroup('trade-guide'), true);
   assert.equal(isExpandableGroup('settings'), true);
 
   assert.deepEqual(chatPlatformItems, [
@@ -114,7 +128,17 @@ test('expandable groups and subnav item maps cover chat, customers, orders, libr
   assert.deepEqual(orderSubnavItems.map(item => item.to), ['/records', '/orders/new', '/orders/templates']);
   assert.deepEqual(orderSubnavItems.map(item => item.label), ['全部订单', '新建订单', '模板管理']);
   assert.deepEqual(librarySubnavItems.map(item => item.to), ['/library', '/glossary', '/knowledge']);
+  assert.deepEqual(librarySubnavItems.map(item => item.label), ['产品库', '术语和译法', '企业知识库']);
   assert.deepEqual(visibleLibrarySubnavItems().map(item => item.to), ['/library', '/glossary', '/knowledge']);
+  assert.deepEqual(
+    tradeGuideSubnavItems.map(item => ({id: item.id, to: item.to, label: item.label})),
+    [
+      {id: 'intro', to: '/trade-guide/intro', label: '外贸入门'},
+      {id: 'workflow', to: '/trade-guide/workflow', label: '外贸流程'},
+      {id: 'marketing', to: '/trade-guide/marketing', label: '外贸营销'},
+      {id: 'sales', to: '/trade-guide/sales', label: '外贸销售'},
+    ],
+  );
 
   assert.equal(resolveChatPlatform(null), 'whatsapp');
   assert.equal(resolveChatPlatform(undefined), 'whatsapp');

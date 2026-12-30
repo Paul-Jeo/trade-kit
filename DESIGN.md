@@ -70,7 +70,7 @@
 
 1. **统一 `1.5px` 线性 SVG 图标系统（[src/shared/LinearIcons.tsx](src/shared/LinearIcons.tsx)）**：
    - 全套图标基于 `24×24` 视口、`stroke="currentColor"`、`strokeWidth="1.5"`、`strokeLinecap="round"`、`strokeLinejoin="round"`，深浅色自动反相。
-   - **一级导航图标（`16×16`）**：概览网格、多渠道对话、雷达获客、客户群体、行程坐标日历、会议纪要本、五联单证、AI 节点、资料库书籍、设置齿轮。
+   - **一级导航图标（`16×16`）**：概览网格、多渠道对话、雷达获客、客户群体、行程坐标日历、会议纪要本、五联单证、AI 节点、资料库书籍、外贸知识库指南针、设置齿轮。
    - **二级渠道与工具栏微图标（`14×14` / `16×16`）**：邮件、电话、WhatsApp、Zalo、Meta、双语翻译、左/右停靠、停靠切换、6 点竖向拖拽手柄（`10×16`）、搜索、复制、保存、关闭、展开。
    - **三级空态 / 错误态线稿徽章（`56×56`）**：收件托盘（`EmptyTrayEmblem`）、行程路线日历（`EmptyCalendarEmblem`）、极简告警圆环（`ErrorEmblem`），仅在关键锚点点缀 1 枚单色圆点，统一接入 [src/shared/ui.tsx](src/shared/ui.tsx) 的 `Empty` 与 [src/shared/ErrorBoundary.tsx](src/shared/ErrorBoundary.tsx)。
 2. **双平面上限与阴影纪律**：
@@ -98,7 +98,7 @@
 
 ---
 
-## 6. 核心导航骨架定型（收口 `5 主线 + 2 工具 + 底部实用栏`）
+## 6. 核心导航骨架定型（收口 `5 主线 + 3 工具 + 底部实用栏`）
 
 1. **全局导航壳层（`216px` 展开 / `54px` 图标轨 / `390px` 移动抽屉）**：
    - 桌面端无独立全局顶栏，公司切换器与侧栏折叠钮内聚在侧栏顶部 `48px` 区；移动端（`≤760px`）保留紧凑 `AppTopbar` 触发条与滑出抽屉；Electron 桌面端使用 `36px` 无边框标题栏（[src/shared/DesktopTitlebar.tsx](src/shared/DesktopTitlebar.tsx)）。
@@ -109,14 +109,15 @@
      - `客户 ⌄`（`/customers`）：展开收编 `客户列表`（`/customers`）与 `行程与纪要`（`/itineraries`），保留 `/itineraries` 全部深链零断链
      - `订单 ⌄`（`/records`）：展开为 `全部订单`（`/records`）、`新建订单`（`/orders/new`）、`模板管理`（`/orders/templates`）；进入活动订单 `/orders/:id/...` 时自动挂载可折叠多级订单与五联单据分支
    - **细线分隔（`1px solid var(--sep)`）**
-   - **工具与扩展区（2）**：
+   - **工具与扩展区（3）**：
      - `Bots`（`/bots`）：单入口直达，含待核对计数，`openAccess` 模式下隐藏
-     - `资料库 ⌄`（`/library`）：展开为 `产品库`（`/library`）、`术语和译法`（`/glossary`）、`知识库`（`/knowledge`），为后续外贸指南类能力预留收口位置而不新增一级入口
+     - `资料库 ⌄`（`/library`）：展开为 `产品库`（`/library`）、`术语和译法`（`/glossary`）、`企业知识库`（`/knowledge`，保持原路由与业务逻辑零改动，仅与通用外贸手册文案区分）
+     - `外贸知识库 ⌄`（`/trade-guide/:section/:slug?`）：位于 `资料库` 下方，使用 `1.5px` 线性指南针图标（`LinearCompassIcon`），展开 4 个互斥板块 `外贸入门`（`intro`）、`外贸流程`（`workflow`）、`外贸营销`（`marketing`）、`外贸销售`（`sales`），`openAccess` 模式下隐藏且路由重定向回 `/`；页内采用三栏文档工作台（`48px` 顶栏含「仅看话术 (N)」开关与全局 Bot 唯一入口、`228px` 检索与文档列、`68ch` 居中正文、`198px` 滚动高亮 TOC），`≤1440px` 并发展开 `312px` Bot 侧栏时自动收起 TOC 为顶栏「大纲」下拉，继续变窄再折文档列为「目录」下拉，全场景零横向溢出
    - **底部实用栏（单行紧凑底栏）**：
      - 左侧：单色首字母头像 + 当前账号名；
      - 右侧：紧凑线性图标按钮——`设置`（点击在桌面端弹出 `position: fixed` 设置浮层菜单，移动端直达 `/settings`；同时 `/settings` 页内提供清晰分段标签切换 `公司资料 / 成员 / AI 提供商账号 / MCP 服务器 / 桌面与托盘`）与退出登录（非独立/免登录模式显示）。
    - **折叠态（`54px` 图标轨）**：点击分组图标弹出 `position: fixed` 悬浮子菜单（`.sb-popover`），视口自动钳制不裁切，且在桌面端自动避让聊天子视图。
-   - **向后兼容**：`/overview`、`/chat`、`/prospecting`、`/customers`、`/itineraries`、`/records`、`/orders/*`、`/bots`、`/library`、`/glossary`、`/knowledge`、`/settings`、`/share/:token` 全部直达不断链。
+   - **向后兼容**：`/overview`、`/chat`、`/prospecting`、`/customers`、`/itineraries`、`/records`、`/orders/*`、`/bots`、`/library`、`/glossary`、`/knowledge`、`/trade-guide/*`、`/settings`、`/share/:token` 全部直达不断链。
 2. **全局停靠 Bot 侧栏（全站唯一入口）**：
    - Electron 放 36px 顶栏最右端，Web 桌面端放页头最右端，移动端放 `AppTopbar` 右侧；默认宽 `312px`、支持左/右停靠切换与 6 点拖拽手柄调宽（双击复位 `312px`）；`openAccess` 与 `/share/:token` 彻底隐藏。
 

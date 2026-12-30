@@ -116,6 +116,35 @@ export function LinearBookIcon({size = 16, ...props}: LinearIconProps) {
   );
 }
 
+export function LinearCompassIcon({size = 16, ...props}: LinearIconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <circle cx="12" cy="12" r="8.5"/>
+      <polygon points="15.2 8.8 13.4 13.4 8.8 15.2 10.6 10.6 15.2 8.8"/>
+    </svg>
+  );
+}
+
+export function LinearWorkflowIcon({size = 14, ...props}: LinearIconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <rect x="3.5" y="4.5" width="5.5" height="5" rx="1"/>
+      <rect x="15" y="4.5" width="5.5" height="5" rx="1"/>
+      <rect x="9.25" y="14.5" width="5.5" height="5" rx="1"/>
+      <path d="M9 7h6M12 7v7.5"/>
+    </svg>
+  );
+}
+
+export function LinearMegaphoneIcon({size = 14, ...props}: LinearIconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <path d="M4 10.5v3a1.5 1.5 0 0 0 1.5 1.5H8l7.5 4V5L8 9H5.5A1.5 1.5 0 0 0 4 10.5Z"/>
+      <path d="M18.5 9.5a3.5 3.5 0 0 1 0 5"/>
+    </svg>
+  );
+}
+
 export function LinearGearIcon({size = 16, ...props}: LinearIconProps) {
   return (
     <svg {...baseProps(size, props)}>
