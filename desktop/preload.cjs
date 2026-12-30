@@ -98,6 +98,7 @@ if (process.isMainFrame) {
       deleteMcpServer: id => ipcRenderer.invoke('tk:botDeleteMcpServer', id),
       toggleMcpServer: input => ipcRenderer.invoke('tk:botToggleMcpServer', input),
       importHostMcpServer: name => ipcRenderer.invoke('tk:botImportHostMcpServer', name),
+      reconnectCore: input => ipcRenderer.invoke('tk:botReconnectCore', input),
       startBotChatTurn: input => ipcRenderer.invoke('tk:botStartBotChatTurn', input),
       cancelBotChatTurn: runId => ipcRenderer.invoke('tk:botCancelBotChatTurn', runId),
       runChatSuggest: input => ipcRenderer.invoke('tk:botRunChatSuggest', input),

@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {createReadStream, existsSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync} from 'node:fs';
 import {basename, isAbsolute, join} from 'node:path';
 import {promisify} from 'node:util';
+import {chatCliInput, isMissingSession} from './bot-cli.mjs';
 import {botDirectory, botPath} from './boundaries.mjs';
 
 // Real Win32 Job Object supervisor (AnyCPU: native 64-bit on both x64 and ARM64).
@@ -258,6 +259,8 @@ export async function processTree(root, {platform = process.platform, signal} = 
 export function executeContained(tree, {file, args, cwd, env, signal, input = '', onData, digest,
   maxStderrBytes = 32 * 1024, maxStdoutBytes = 512 * 1024, onStderr}) {
   if (!tree.launch || !isAbsolute(file) || signal.aborted) throw new Error('本机运行不可用');
+  const resuming = args.includes('resume') || args.includes('--resume');
+  input = chatCliInput(signal, args, input);
   const launched = tree.launch(file, args, {cwd, env, stdio: 'pipe'}, digest);
   if (launched instanceof Promise) return launched.then(child => child ? supervise(child) : 125);
   return supervise(launched);
@@ -267,6 +270,13 @@ export function executeContained(tree, {file, args, cwd, env, signal, input = ''
       let failed = false, stdout = 0, stderr = 0;
       const interactive = maxStderrBytes > 32 * 1024 || maxStdoutBytes > 512 * 1024;
       let tail = Buffer.alloc(0);
+      let stale = false;
+      // Some CLIs keep the pipe open after rejecting resume. Preserve the diagnostic for the provider's replay guard.
+      const endStaleResume = detail => {
+        if (!resuming || stale || !isMissingSession(detail)) return;
+        stale = true;
+        try { tree.kill(child); } catch { stop(); }
+      };
       const stop = () => {
         if (failed) return;
         failed = true;
@@ -288,13 +298,23 @@ export function executeContained(tree, {file, args, cwd, env, signal, input = ''
         stdout += chunk.length;
         if (!interactive && stdout > maxStdoutBytes) return stop();
         if (!failed && remaining > 0) {
-          try { onData?.(chunk.subarray(0, remaining)); } catch { stop(); }
+          try {
+            onData?.(chunk.subarray(0, remaining));
+            if (resuming) {
+              for (const line of chunk.toString().split('\n')) {
+                if (/^\s*\{\s*"type"\s*:\s*"(?:error|turn.failed)"/.test(line)) endStaleResume(line);
+              }
+            }
+          } catch { stop(); }
         }
       });
       child.stderr.on('data', chunk => {
         stderr += chunk.length;
         if (stderr > maxStderrBytes && !interactive) return stop();
-        if (onStderr) tail = Buffer.concat([tail, chunk.subarray(-4096)]).subarray(-4096);
+        if (onStderr && !stale) {
+          tail = Buffer.concat([tail, chunk.subarray(-4096)]).subarray(-4096);
+          if (resuming) endStaleResume(tail.toString());
+        }
       });
       child.once('exit', () => {
         if (tree.mode === 'posix_process_group') {
@@ -304,9 +324,9 @@ export function executeContained(tree, {file, args, cwd, env, signal, input = ''
       child.once('close', code => {
         signal.removeEventListener('abort', stop);
         try { onStderr?.(tail); } catch { failed = true; }
-        if (failed || !child.stdout.readableEnded || !child.stderr.readableEnded || code === null) {
+        if (failed || !child.stdout.readableEnded || !child.stderr.readableEnded || (code === null && !stale)) {
           reject(new Error('本机进程已中止'));
-        } else resolve(code);
+        } else resolve(stale ? 1 : code);
       });
       if (signal.aborted) stop();
       else child.stdin.end(input);

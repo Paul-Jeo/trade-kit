@@ -10,6 +10,7 @@ import {
 import {useLocation, useNavigate} from 'react-router-dom';
 import {
   ArrowUp,
+  Paperclip,
   Play,
   Stop,
 } from '@phosphor-icons/react';
@@ -21,6 +22,8 @@ import {
   LinearGrip6Icon,
   LinearPlusIcon,
 } from '../shared/LinearIcons';
+import {BotAttachments, clipboardFiles, readBrowserFileAttachment} from '../shared/BotAttachments';
+import {readableError} from '../shared/ui-errors';
 import {BotMarkdown} from '../shared/BotMarkdown';
 import {BotOrchestrationPanel} from '../shared/BotOrchestrationPanel';
 import {useCompany} from '../shared/current-company';
@@ -78,6 +81,7 @@ export function GlobalBotSidebar({
   const [autopilotPreset, setAutopilotPreset] = useState<AutopilotLaunchPreset | null>(null);
   const {
     enabled,
+    sessionKey,
     bots,
     activeBot,
     selectBot,
@@ -89,6 +93,8 @@ export function GlobalBotSidebar({
     desktopOnline,
     providers,
     getDraft,
+    getAttachments,
+    updateAttachments,
     updateDraft,
     isDetached,
     setDetached,
@@ -129,6 +135,27 @@ export function GlobalBotSidebar({
   const otherRunningCount = Object.values(runningTurnsByChat).filter(t => t.chatId !== activeChat?.id).length;
 
   const draft = getDraft(storageScopeKey);
+  const attachmentKey = JSON.stringify([sessionKey, activeBot?.id, storageScopeKey]);
+  const attachments = getAttachments(attachmentKey);
+  const picker = useRef<HTMLInputElement>(null);
+  const [reading, setReading] = useState(false);
+  const [notice, setNotice] = useState('');
+  useEffect(() => { setNotice(''); }, [attachmentKey, runningTurn?.turnGen, otherRunningCount]);
+  const addImages = async (files: File[]) => {
+    if (!files.length || reading) return;
+    setNotice('');
+    setReading(true);
+    try {
+      if (files.length + attachments.length > 6) throw new Error('每条消息最多添加 6 张图片。');
+      if (files.some(file => !/^image\/(png|jpeg|webp)$/.test(file.type))) throw new Error('请选择 PNG、JPG 或 WebP 图片。');
+      const incoming = await Promise.all(files.map(readBrowserFileAttachment));
+      updateAttachments(attachmentKey, [...attachments, ...incoming]);
+    } catch (err) {
+      setNotice(readableError(err instanceof Error ? err.message : '', '读取图片失败，请重试。'));
+    } finally {
+      setReading(false);
+    }
+  };
   const scopeError = scopeErrorByKey[storageScopeKey] ?? '';
   const isLoadingScope = loadingScopeKey === (activeScopeKey ?? '__home__');
 
@@ -148,7 +175,7 @@ export function GlobalBotSidebar({
   useEffect(() => {
     if (!visible || !workspaceLoaded || !activeBot) return;
     void loadScopedChat(activeScopeKey);
-  }, [visible, workspaceLoaded, activeBot?.id, activeScopeKey, loadScopedChat]);
+  }, [visible, workspaceLoaded, activeBot?.id, activeScopeKey, loadScopedChat, runningTurn?.turnGen]);
 
   useEffect(() => {
     if (!visible) return;
@@ -231,9 +258,14 @@ export function GlobalBotSidebar({
 
   const handleSend = () => {
     const trimmed = draft.trim();
-    if (!trimmed || runningTurn) return;
+    if ((!trimmed && !attachments.length) || reading) return;
+    if (runningTurn || otherRunningCount) {
+      setNotice('上一条还在处理，消息已保留。');
+      return;
+    }
+    setNotice('');
     const parsedAutopilot = parseAutopilotChatCommand(trimmed);
-    if (parsedAutopilot.matched && activeBot) {
+    if (!attachments.length && parsedAutopilot.matched && activeBot) {
       updateDraft(storageScopeKey, '');
       setAutopilotOpen(true);
       setAutopilotPreset({
@@ -247,6 +279,7 @@ export function GlobalBotSidebar({
     void sendScopedMessage({
       scopeKey: activeScopeKey,
       storageScopeKey,
+      attachmentKey,
       chatTitle: effectiveContext?.label ?? '全局对话',
       prompt: trimmed,
       contextSummary: !detached && effectiveContext
@@ -453,7 +486,10 @@ export function GlobalBotSidebar({
                   className={`gbot-msg is-${msg.role}${msg.status === 'error' ? ' is-error' : ''}`}
                 >
                   {msg.role === 'user' ? (
-                    <div className="gbot-msg-user pre-wrap">{msg.content}</div>
+                    <div className="gbot-msg-user pre-wrap">
+                      {msg.attachments?.map((item, index) => <div key={index}>{item.name}</div>)}
+                      {msg.content}
+                    </div>
                   ) : (
                     <div className="gbot-msg-assistant">
                       <div className="gbot-msg-head">
@@ -482,7 +518,14 @@ export function GlobalBotSidebar({
         </div>
 
         <div className="gbot-dock">
+          {notice && <div className="gbot-alert" role="status">{notice}</div>}
           <div className="gbot-composer-box">
+            <input type="file" hidden multiple aria-label="选择图片" accept="image/png,image/jpeg,image/webp" ref={picker}
+              onChange={e => {
+                void addImages(Array.from(e.target.files ?? []));
+                e.target.value = '';
+              }}/>
+            <BotAttachments items={attachments} onChange={items => updateAttachments(attachmentKey, items)}/>
             <textarea
               ref={composerRef}
               className="gbot-composer-input"
@@ -490,6 +533,12 @@ export function GlobalBotSidebar({
               value={draft}
               onChange={e => updateDraft(storageScopeKey, e.target.value)}
               onKeyDown={handleComposerKeyDown}
+              onPaste={e => {
+                const files = clipboardFiles(e.clipboardData);
+                if (!files.length) return;
+                e.preventDefault();
+                void addImages(files);
+              }}
               placeholder={
                 !desktopOnline
                   ? GLOBAL_BOT_OFFLINE_COPY.placeholder
@@ -499,6 +548,10 @@ export function GlobalBotSidebar({
             />
             <div className="gbot-composer-bar">
               <div className="gbot-composer-bar-left">
+                <button type="button" className="icon-btn" aria-label="添加图片" title="添加图片"
+                  disabled={reading} onClick={() => picker.current?.click()}>
+                  <Paperclip size={14} aria-hidden="true"/>
+                </button>
                 <span className="gbot-scope-hint">
                   {detached ? '通用会话' : '上下文已隔离'}
                 </span>
@@ -531,7 +584,7 @@ export function GlobalBotSidebar({
                   <button
                     type="button"
                     className="gbot-send-btn"
-                    disabled={!draft.trim() || !activeBot}
+                    disabled={reading || (!draft.trim() && !attachments.length) || !activeBot}
                     title="发送（Enter）"
                     aria-label="发送消息"
                     onClick={handleSend}

@@ -32,6 +32,50 @@ test('chat keeps running through verbose diagnostics, bounds output and retains 
   await assert.rejects(executeContained(tree, options), /中止/);
 });
 
+const screenshot = {
+  name: 'paste.png', mimeType: 'image/png', size: 68,
+  dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
+};
+
+test('pasted images reach native CLI inputs, expire after the turn and reject forged bytes', async t => {
+  const {runner} = fixture(t);
+  let captured;
+  runner.providers.run = async input => {
+    const [image] = input.attachments;
+    captured = {image, prompt:input.prompt, bytes: image.path && readFileSync(image.path)};
+    return {text:'ok'};
+  };
+  const turn = item => runner.startBotChatTurn({...chat, attachments:[item]});
+  assert.ok((await turn(screenshot)).ok);
+  assert.ok(captured.bytes);
+  assert.equal(captured.bytes.toString('base64'), screenshot.dataUrl.split(',')[1]);
+  assert.ok(!captured.prompt.includes(captured.image.path));
+  assert.ok(cliArguments('codex', {id:'test'}, {attachments:[captured.image]}, null, '', '').includes(captured.image.path));
+  assert.equal(existsSync(captured.image.path), false);
+  for (const patch of [{mimeType:'image/jpeg'}, {size: 4194305}, {name:'../escape.png'},
+    {size:3,dataUrl:'data:image/png;base64,AQID'}, {dataUrl:screenshot.dataUrl + '!'}]) {
+    assert.equal((await turn({...screenshot,...patch})).ok, false);
+  }
+});
+
+test('core reconnect verifies a fresh grant and closes it without executing tools', async t => {
+  let online = false;
+  const calls = [];
+  const {runner} = fixture(t, {coreSession:{origin: identity.origin, session:{fetch:async url => {
+    calls.push(url.split('/').at(-1));
+    if (!online) throw new Error('offline');
+    return Response.json({grantToken:'test', tools:['vela_crm_list_customers']});
+  }}}});
+  runner.account.serverProof = () => ({});
+  const input = {botId:'bot',chatId:'chat'};
+  assert.equal((await runner.reconnectCore(input)).ok, false);
+  assert.equal(runner.getStatus().coreConnected, false);
+  online = true;
+  assert.ok((await runner.reconnectCore(input)).ok);
+  assert.equal(runner.getStatus().coreConnected, true);
+  assert.deepEqual(calls, ['open','open','close']);
+});
+
 const storage = {
   isEncryptionAvailable: () => true,
   encryptString: value => Buffer.from([...value].reverse().join('')),
@@ -325,6 +369,14 @@ test('Codex and Claude resume persisted sessions, recover missing IDs and replay
           : {type:'assistant',message:{content:[{type:'tool_use',name:'record_event'}]}}));
         if (pos >= 0) { console.error('session expired'); process.exitCode = 1; return; }
       }
+      if (pos >= 0 && input === 'stuck') {
+        console.error('Failed to resume session');
+        setTimeout(() => {
+          fs.writeFileSync(path.join(__dirname, 'resume-timed-out'), 'stuck');
+          process.exit(1);
+        }, 7000);
+        return;
+      }
       if (pos >= 0 && (input === 'expired' || codex && !fs.existsSync(path.join(dir,id)))) {
         console.error('session not found'); process.exit(1);
       }
@@ -348,6 +400,15 @@ test('Codex and Claude resume persisted sessions, recover missing IDs and replay
     const expired = await turn(restarted, 'expired');
     assert.equal(expired.resumed, false);
     assert.match(expired.input, /two.*expired/s);
+    const fresh = await turn(restarted, 'stuck', {codexThreadId: expired.id});
+    assert.equal(fresh.resumed, false);
+    assert.equal(existsSync(join(root, 'resume-timed-out')), false);
+    const imageTurn = await turn(restarted, 'picture', {attachments: [screenshot]});
+    assert.match(imageTurn.input, /请读取本轮图片.*\.png/s);
+    if (provider === 'claude') {
+      const blocks = JSON.parse(imageTurn.input).message.content;
+      assert.equal(blocks[1].source.data, screenshot.dataUrl.split(',')[1]);
+    }
     const changed = await turn(restarted, 'three', {model: 'custom'});
     assert.equal(changed.resumed, false);
     assert.match(changed.input, /expired.*three/s);
@@ -431,7 +492,7 @@ test('ACP keeps one agent, scopes sessions, sends deltas, closes JSON sessions a
     require('readline').createInterface({input:process.stdin}).on('line', line => {
       const {id,method,params} = JSON.parse(line);
       const session = params.sessionId;
-      if (method === 'initialize') return send({id,result:{protocolVersion:1}});
+      if (method === 'initialize') return send({id,result:{protocolVersion:1,agentCapabilities:{promptCapabilities:{image:true}}}});
       if (method === 'session/new') {
         servers.set(String(++count),params.mcpServers.map(s=>s.name));
         return send({id,result:{sessionId:String(count)}});
@@ -449,7 +510,7 @@ test('ACP keeps one agent, scopes sessions, sends deltas, closes JSON sessions a
           }
           if (input === 'record_event') return send({id,error:{message:'session expired'}});
         }
-        const text = JSON.stringify({pid:process.pid,session,closed,cancelled,servers:servers.get(session),input});
+        const text = JSON.stringify({pid:process.pid,session,closed,cancelled,servers:servers.get(session),input,image:params.prompt[1]});
         send({method:'session/update',params:{sessionId:session,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text}}}});
         if (input === 'wait') return;
         return send({id,result:{stopReason:'end_turn'}});
@@ -470,6 +531,9 @@ test('ACP keeps one agent, scopes sessions, sends deltas, closes JSON sessions a
   const next = await turn('delta');
   assert.equal(next.input, 'delta');
   assert.equal(next.session, first.session);
+  const picture = await turn('picture', {attachments: [screenshot]});
+  assert.match(picture.input, /请读取本轮图片.*\.png/s);
+  assert.deepEqual(picture.image, {type:'image',mimeType:'image/png',data:screenshot.dataUrl.split(',')[1]});
   const other = await turn('other', {botId: 'other'});
   assert.notEqual(other.session, first.session);
   const json = await runner.runChatSuggest({provider: base.provider, systemPrompt: 'json', userPayload: {test: true}});
@@ -517,7 +581,7 @@ for (const phase of ['session/new', 'session/set_model']) {
       let count = 0, chat;
       require('readline').createInterface({input:process.stdin}).on('line', line => {
         const {method,params,id} = JSON.parse(line);
-        if (method === 'initialize') return send({id,result:{protocolVersion:1}});
+        if (method === 'initialize') return send({id,result:{protocolVersion:1,agentCapabilities:{promptCapabilities:{image:true}}}});
         if (method === 'session/prompt') {
           if (params.prompt[0].text === 'hold') { chat = id; return chunk('held'); }
           chunk(String(process.pid));
@@ -705,15 +769,17 @@ test('attachment picker bounds text, images, count and denies unpicked local pat
   const { runner, root } = fixture(t);
   const file = join(root, 'a.md'), png = join(root, 'a.png');
   writeFileSync(file, 'x'.repeat(32000));
-  writeFileSync(png, Buffer.from([1, 2, 3]));
+  writeFileSync(png, Buffer.from(screenshot.dataUrl.split(',')[1], 'base64'));
   runner.openFileDialog = async () => ({ filePaths: [file, png] });
   const result = await runner.pickChatAttachments();
   assert.equal(result.attachments[0].textExcerpt.length, 16384);
-  assert.equal(result.attachments[1].dataUrl, 'data:image/png;base64,AQID');
+  assert.equal(result.attachments[1].dataUrl, screenshot.dataUrl);
   assert.equal(result.attachments[1].path, png);
   const body = apiRequest({ provider: 'glm' }, findProviderModel('glm', 'glm-4.7'), result, [{ role: 'user', content: '图' }]);
   assert.equal(body.messages[0].content[1].image_url.url, result.attachments[1].dataUrl);
   await assert.rejects(runner.startBotChatTurn({ ...chat, attachments: [{ ...result.attachments[1], path: 'unknown' }] }), /重新选择/);
+  writeFileSync(png, Buffer.from([1, 2, 3]));
+  assert.equal((await runner.pickChatAttachments()).ok, false);
   writeFileSync(png, Buffer.alloc(4 * 1024 * 1024 + 1));
   assert.equal((await runner.pickChatAttachments()).ok, false);
   runner.openFileDialog = async () => ({ filePaths: Array(7).fill(file) });

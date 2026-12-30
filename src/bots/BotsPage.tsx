@@ -70,12 +70,12 @@ import {
 import {
   type BotAutoSendRuntimeStatus,
   type BotChatAttachmentInput,
-  type BotChatTurnEvent,
   type BotEffortLevel,
   type BotPermissionMode,
   type BotProviderId,
 } from '../bot-desktop-bridge';
-import {formatVelaToolLabel} from '../bot-tools';
+import {botTurns} from '../shared/bot-turns';
+import {BotAttachments, clipboardFiles, readBrowserFileAttachment} from '../shared/BotAttachments';
 import {
   PERMISSION_MODE_META,
   PROVIDER_META,
@@ -130,7 +130,8 @@ import type {CrmClientActionRequest, CrmSnapshot} from '../shared/crm-client';
 import {useCrmStore} from '../shared/crm-store';
 import {BotOrchestrationPanel} from '../shared/BotOrchestrationPanel';
 import {ProviderAccountBadge, ProviderModelPicker} from '../shared/ProviderModelPicker';
-import {createSerialQueue, resolveQueuedBotModelPatch} from '../shared/provider-model-picker-state';
+import {useGlobalBot} from '../shared/GlobalBotContext';
+import {resolveQueuedBotModelPatch} from '../shared/provider-model-picker-state';
 import {useRegisterShellRightPanel} from '../shared/shell-chrome';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {useStore} from '../shared/store-context';
@@ -161,6 +162,7 @@ import {
   BotSettingsView,
   PermissionModeIcon,
 } from './BotSettingsView';
+import {scopeSummary} from './BotScope';
 import {NeedsYou} from './NeedsYou';
 import {crmReviewCardKey, mergeInboxPages} from './needs-you-helpers';
 import {formatPrefillRemainingTtl, resolveExistingPrefillOrderId} from './order-prefill-builder';
@@ -172,7 +174,6 @@ const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 const HOVER_OPEN_DELAY_MS = 150;
 const HOVER_CLOSE_DELAY_MS = 100;
 const MAX_CHAT_ATTACHMENTS = 6;
-const MAX_TEXT_ATTACHMENT_CHARS = 16_384;
 
 type BotsWorkspaceCache = {
   userKey: string;
@@ -182,6 +183,7 @@ type BotsWorkspaceCache = {
   activeBotId: string | null;
   activeChatId: string | null;
   messagesByChat: Record<string, BotChatMessage[]>;
+  queuedTurnsByChat: Record<string, QueuedBotTurn[]>;
   me: BotMeResponse | null;
   review: BotReviewResponse | null;
   prefills: BotOrderPrefillProposal[];
@@ -277,34 +279,6 @@ function WorkspaceSkeleton() {
       <span/><span/><span/>
     </div>
   );
-}
-
-function formatFileSizeShort(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1).replace(/\.0$/, '')} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, '')} MB`;
-}
-
-async function readBrowserFileAttachment(file: File): Promise<BotChatAttachmentInput> {
-  if (file.size > 4 * 1024 * 1024) throw new Error('每个附件不能超过 4 MB。');
-  const mimeType = file.type || 'application/octet-stream';
-  const image = /^image\/(png|jpeg|webp)$/i.test(mimeType);
-  if (!image && !mimeType.startsWith('text/') &&
-    !/\.(txt|md|csv|json|xml|ya?ml|log|ts|tsx|js|jsx|py|sql)$/i.test(file.name)) {
-    throw new Error('仅支持 PNG、JPG、WebP 和文本文档。');
-  }
-  const content = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = reader.onabort = () => reject(new Error('附件读取失败，请重新选择。'));
-    if (image) reader.readAsDataURL(file);
-    else reader.readAsText(file.slice(0, MAX_TEXT_ATTACHMENT_CHARS * 4));
-  });
-  return {
-    name: file.name || 'clipboard-image.png', mimeType, size: file.size,
-    ...(image ? {dataUrl: content} : {textExcerpt: content.slice(0, MAX_TEXT_ATTACHMENT_CHARS)}),
-  };
 }
 
 function automationOutcomeLabel(outcome: BotAutomationResultNote['outcome']): string {
@@ -481,7 +455,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
     typeof window !== 'undefined' ? resolveBotsLayoutMode(window.innerWidth - 224) : 'three-pane',
   );
   const [drawer, setDrawer] = useState<BotsDrawerSide>('none');
-  const [rightTab, setRightTab] = useState<'home' | 'settings'>('home');
+  const [rightTab, setRightTab] = useState<'home' | 'settings' | 'scope'>('home');
   const [rightPaneOpen, setRightPaneOpen] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('vela-bots-right-open-v1') !== '0';
@@ -612,46 +586,23 @@ function BotsWorkspace({userKey}: {userKey: string}) {
   const [dragging, setDragging] = useState(false);
   const readingAttachments = useRef(false);
   const sendingRef = useRef(false);
-  const turnGenRef = useRef(0);
-  const activeTurnRef = useRef<{
-    turnGen: number;
-    chatId: string;
-    runId: string | null;
-    bridgeGeneration: number | null;
-  } | null>(null);
-  const mountedRef = useRef(true);
   const botsRef = useRef(bots);
   botsRef.current = bots;
-  const chatsRef = useRef(chats);
-  chatsRef.current = chats;
   const messagesByChatRef = useRef(messagesByChat);
   messagesByChatRef.current = messagesByChat;
-  const [queuedTurnsByChat, setQueuedTurnsByChat] = useState<Record<string, QueuedBotTurn[]>>({});
-  const queuedTurnsRef = useRef<Record<string, QueuedBotTurn[]>>({});
-  const updateQueuedTurns = useCallback(
-    (updater: (prev: Record<string, QueuedBotTurn[]>) => Record<string, QueuedBotTurn[]>) => {
-      const next = updater(queuedTurnsRef.current);
-      queuedTurnsRef.current = next;
-      setQueuedTurnsByChat(next);
-    },
-    [],
-  );
-  const [runningChatId, setRunningChatId] = useState<string | null>(null);
-  const [runningRunId, setRunningRunId] = useState<string | null>(null);
-  const [runningStatus, setRunningStatus] = useState('');
-  const [runningStreamText, setRunningStreamText] = useState('');
-  const [runningToolCalls, setRunningToolCalls] = useState<NonNullable<BotChatTurnEvent['toolCall']>[]>([]);
+  const [queuedTurnsByChat, setQueuedTurnsByChat] = useState<Record<string, QueuedBotTurn[]>>(cached?.queuedTurnsByChat ?? {});
+  const turns = useSyncExternalStore(botTurns.subscribe, botTurns.snapshot);
+  const running = Object.values(turns)[0];
+  const runningChatId = running?.chatId ?? null;
+  const runningRunId = running?.runId;
+  const runningStreamText = running?.streamText;
+  const runningStatus = running?.status;
+  const runningToolCalls = running?.toolCalls ?? [];
+  const [reconnecting, setReconnecting] = useState(false);
   const [reportedTokensByChat, setReportedTokensByChat] = useState<Record<string, number>>({});
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [replyingTo, setReplyingTo] = useState<{id: string; role: 'user' | 'assistant'; excerpt: string} | null>(null);
   const [editingMsg, setEditingMsg] = useState<{id: string; originalContent: string} | null>(null);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
 
   const [permPopoverOpen, setPermPopoverOpen] = useState(false);
 
@@ -685,12 +636,12 @@ function BotsWorkspace({userKey}: {userKey: string}) {
     if (botsWorkspaceCache?.userKey !== userKey) botsWorkspaceCache = null;
     if (!loading && !loadError) {
       botsWorkspaceCache = {
-        userKey, bots, chats, automations, activeBotId, activeChatId, messagesByChat,
+        userKey, bots, chats, automations, activeBotId, activeChatId, messagesByChat, queuedTurnsByChat,
         me, review, prefills, silentFollowups, inboxItems, decisions, handled,
       };
     }
   }, [generation, userKey, loading, loadError, bots, chats, automations, activeBotId, activeChatId,
-    messagesByChat, me, review, prefills, silentFollowups, inboxItems, decisions, handled]);
+    messagesByChat, queuedTurnsByChat, me, review, prefills, silentFollowups, inboxItems, decisions, handled]);
 
   const surfaceMode = resolveBotSurfaceMode(desktopState);
   const desktopReady = surfaceMode === 'desktop_ready';
@@ -779,6 +730,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [drawer, closeDrawer]);
 
+  const {profileQueue} = useGlobalBot();
   const workspaceRequest = useRef(0);
   const loadWorkspace = useCallback(async (signal?: AbortSignal, silent = false, targetBotId?: string | null) => {
     const requestId = ++workspaceRequest.current;
@@ -787,6 +739,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
       setLoadError('');
     }
     try {
+      const applyProfiles = profileQueue.captureRead();
       const wsRes = await fetchBotWorkspace(signal);
       if (signal?.aborted || generation !== sessionGeneration || requestId !== workspaceRequest.current) return;
       const resolvedBotId =
@@ -813,7 +766,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
       if (signal?.aborted || generation !== sessionGeneration || requestId !== workspaceRequest.current) return;
       setCrmUpdates(updates?.items ?? []);
       setLoadError('');
-      setBots(wsRes.bots);
+      setBots(current => applyProfiles(current, wsRes.bots));
       setChats(wsRes.chats);
       setAutomations(wsRes.automations);
       if (meRes) {
@@ -854,7 +807,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
     } finally {
       if (!signal?.aborted && requestId === workspaceRequest.current) setLoading(false);
     }
-  }, [generation]);
+  }, [generation, profileQueue]);
 
   const handleLoadMoreInbox = useCallback(async () => {
     if (!inboxNextCursor || loadingMoreInbox) return;
@@ -906,45 +859,6 @@ function BotsWorkspace({userKey}: {userKey: string}) {
     window.addEventListener(BOTS_INVALIDATE_EVENT, onInvalidate);
     return () => window.removeEventListener(BOTS_INVALIDATE_EVENT, onInvalidate);
   }, [loadWorkspace]);
-
-  useEffect(() => {
-    return botDesktopClient.subscribeBotChatEvents(event => {
-      const active = activeTurnRef.current;
-      if (!active || event.chatId !== active.chatId) return;
-      if (active.bridgeGeneration !== null && event.generation < active.bridgeGeneration) return;
-      if (active.runId && event.runId && event.runId !== active.runId) return;
-      if (event.runId && !active.runId) active.runId = event.runId;
-      active.bridgeGeneration = event.generation;
-
-      if (event.kind === 'started' || event.kind === 'status') {
-        setRunningRunId(event.runId);
-        if (event.toolCall) {
-          const tc = event.toolCall;
-          const displayLabel = tc.label || formatVelaToolLabel(tc.name);
-          setRunningStatus(tc.status === 'running' ? `正在${displayLabel}…` : `${displayLabel}${tc.status === 'error' ? '（失败）' : '完成'}`);
-          setRunningToolCalls(prev => {
-            const idx = prev.findIndex(item => item.name === tc.name && item.status === 'running');
-            const normalized = {...tc, label: displayLabel};
-            if (idx >= 0) {
-              const copy = [...prev];
-              copy[idx] = normalized;
-              return copy;
-            }
-            return [...prev.slice(-5), normalized];
-          });
-        } else if (event.text) {
-          if (event.text === '正在思考…') {
-            setRunningStatus(event.text);
-          } else {
-            setRunningStreamText(event.text);
-          }
-        }
-      }
-      if (event.usage && event.usage.inputTokens > 0) {
-        setReportedTokensByChat(prev => ({...prev, [event.chatId]: event.usage!.inputTokens}));
-      }
-    });
-  }, []);
 
   const notifBotParam = searchParams.get('bot')?.trim() || null;
   const notifChatParam = searchParams.get('chat')?.trim() || null;
@@ -1073,7 +987,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
       if (!controller.signal.aborted) setLoadingMessages(false);
     });
     return () => controller.abort();
-  }, [activeChat?.id, reloadChatMessages]);
+  }, [activeChat?.id, reloadChatMessages, runningChatId]);
 
   const pendingAttachments = activeChat ? attachmentsByChat[activeChat.id] ?? [] : [];
   const activeMessages = activeChat ? (messagesByChat[activeChat.id] ?? []) : [];
@@ -1362,8 +1276,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
     setRenamingBotId(null);
     if (!trimmed || trimmed === bot.name) return;
     try {
-      const updated = await updateBotProfile(bot.id, {name: trimmed});
-      setBots(prev => prev.map(b => (b.id === updated.id ? updated : b)));
+      await handleUpdateActiveBot({name: trimmed}, bot.id);
     } catch (err) {
       setActionError(readableError(err instanceof Error ? err.message : '', '重命名失败，请重试。'));
     }
@@ -1401,44 +1314,28 @@ function BotsWorkspace({userKey}: {userKey: string}) {
     }
   };
 
-  const enqueueBotUpdateRef = useRef(createSerialQueue());
-  const queuedBotSnapshotRef = useRef<Map<string, BotProfile>>(new Map());
-  const queuedBotPendingRef = useRef<Map<string, number>>(new Map());
   const providerSummariesRef = useRef(providerSummaries);
   providerSummariesRef.current = providerSummaries;
 
   const handleUpdateActiveBot = (
     patchOrBuilder: BotProfileUpdatePatch | ((latestBot: BotProfile) => BotProfileUpdatePatch | null),
+    targetBotId = activeBot?.id,
   ): Promise<void> => {
-    if (!activeBot) return Promise.resolve();
-    const targetBotId = activeBot.id;
-    queuedBotPendingRef.current.set(targetBotId, (queuedBotPendingRef.current.get(targetBotId) ?? 0) + 1);
-    return enqueueBotUpdateRef.current(async () => {
-      try {
-        const latestBot =
-          queuedBotSnapshotRef.current.get(targetBotId) ??
-          botsRef.current.find(b => b.id === targetBotId);
-        if (!latestBot) return;
-        const patch = typeof patchOrBuilder === 'function' ? patchOrBuilder(latestBot) : patchOrBuilder;
-        if (!patch) return;
-        const updated = await updateBotProfile(targetBotId, patch);
-        queuedBotSnapshotRef.current.set(updated.id, updated);
-        botsRef.current = botsRef.current.map(b => (b.id === updated.id ? updated : b));
-        setBots(prev => prev.map(b => (b.id === updated.id ? updated : b)));
-      } finally {
-        const remaining = (queuedBotPendingRef.current.get(targetBotId) ?? 1) - 1;
-        if (remaining <= 0) {
-          queuedBotPendingRef.current.delete(targetBotId);
-          queuedBotSnapshotRef.current.delete(targetBotId);
-        } else {
-          queuedBotPendingRef.current.set(targetBotId, remaining);
-        }
-      }
+    if (!targetBotId) return Promise.resolve();
+    return profileQueue.update(targetBotId, async queuedBot => {
+      const latestBot = queuedBot ?? botsRef.current.find(b => b.id === targetBotId);
+      if (!latestBot) return;
+      const patch = typeof patchOrBuilder === 'function' ? patchOrBuilder(latestBot) : patchOrBuilder;
+      if (!patch) return;
+      const updated = await updateBotProfile(targetBotId, patch);
+      botsRef.current = botsRef.current.map(b => (b.id === updated.id ? updated : b));
+      setBots(prev => prev.map(b => (b.id === updated.id ? updated : b)));
+      return updated;
     });
   };
 
   const handleDeleteActiveBot = async () => {
-    if (!activeBot) return;
+    if (!activeBot || activeBot.presetKind === 'crm') return;
     const removedId = activeBot.id;
     await deleteBotProfile(removedId);
     setBots(prev => {
@@ -1563,21 +1460,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
   };
 
   const handleComposerPaste = (e: ReactClipboardEvent<HTMLTextAreaElement>) => {
-    const pastedFiles: File[] = [];
-    const seen = new Set<string>();
-    const pushFile = (file: File | null) => {
-      if (!file) return;
-      const key = `${file.name}:${file.size}:${file.type}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      pastedFiles.push(file);
-    };
-    for (const file of Array.from(e.clipboardData.files ?? [])) {
-      pushFile(file);
-    }
-    for (const item of Array.from(e.clipboardData.items ?? [])) {
-      if (item.kind === 'file') pushFile(item.getAsFile());
-    }
+    const pastedFiles = clipboardFiles(e.clipboardData);
     if (pastedFiles.length) {
       e.preventDefault();
       void addAttachments(pastedFiles);
@@ -1646,13 +1529,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
 
     // Acquire synchronous lock BEFORE the first await (covers double-click, Enter, edit-rewind & regenerate)
     sendingRef.current = true;
-    const myTurnGen = ++turnGenRef.current;
-    activeTurnRef.current = {
-      turnGen: myTurnGen,
-      chatId: chat.id,
-      runId: null,
-      bridgeGeneration: null,
-    };
+    const turn = botTurns.begin(chat.id, 'workbench', `正在调用 ${PROVIDER_META[bot.agent || 'codex'].name}…`);
 
     const restoreComposerDraft = () => {
       const backup = options?.restoreDraftOnFailure;
@@ -1671,13 +1548,10 @@ function BotsWorkspace({userKey}: {userKey: string}) {
       }
     };
 
-    let observedRunId = '';
-    let hitBusy = false;
     setActionError('');
 
     try {
-      const contentToSave =
-        trimmed || `（已发送 ${attachments.length} 份附件：${attachments.map(a => a.name).join('、')}）`;
+      const contentToSave = trimmed || '请查看附件。';
 
       const chatMsgs = options?.overrideMessages ?? (messagesByChatRef.current[chat.id] ?? []);
       const unreadMsgs = chatMsgs.filter(
@@ -1710,6 +1584,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
                 }
               : {}),
           });
+          if (generation !== sessionGeneration) return;
           currentChat = savedUser.chat;
           userMsgId = savedUser.message.id;
           setChats(prev => prev.map(c => (c.id === currentChat.id ? currentChat : c)));
@@ -1782,12 +1657,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
       const priorMessages = buildBotPriorMessages(chatMsgs, 16);
       const allowBrowserTools = bot.capabilities.browserAutomation !== false;
 
-      setRunningChatId(chat.id);
-      setRunningRunId(null);
-      setRunningToolCalls([]);
-      setRunningStreamText('');
-      setRunningStatus(`正在调用 ${PROVIDER_META[provider].name}…`);
-
+      if (generation !== sessionGeneration) return;
       const result = await botDesktopClient.startBotChatTurn({
         botId: bot.id,
         chatId: chat.id,
@@ -1815,7 +1685,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
         ...(typeof bot.scopeVersion === 'number' ? {expectedScopeVersion: bot.scopeVersion} : {}),
         ...(typeof bot.profileVersion === 'number' ? {expectedProfileVersion: bot.profileVersion} : {}),
       });
-      observedRunId = result.runId || '';
+      if (generation !== sessionGeneration) return;
 
       if (result.usage && result.usage.inputTokens > 0) {
         setReportedTokensByChat(prev => ({...prev, [chat.id]: result.usage!.inputTokens}));
@@ -1837,7 +1707,6 @@ function BotsWorkspace({userKey}: {userKey: string}) {
       }
 
       if (!result.ok && result.code === 'busy') {
-        hitBusy = true;
         restoreComposerDraft();
         setActionError('上一条还在处理，消息已保留');
         return;
@@ -1858,7 +1727,8 @@ function BotsWorkspace({userKey}: {userKey: string}) {
         role: 'assistant',
         content: assistantContent,
         status,
-        ...(result.codexThreadId ? {codexThreadId: result.codexThreadId} : {}),
+        codexThreadId: result.codexThreadId,
+        expectedProfileVersion: bot.profileVersion,
       });
       setChats(prev => prev.map(c => (c.id === savedReply.chat.id ? savedReply.chat : c)));
       setMessagesByChat(prev => ({
@@ -1871,46 +1741,24 @@ function BotsWorkspace({userKey}: {userKey: string}) {
     } catch (err) {
       setActionError(readableError(err instanceof Error ? err.message : '', '对话执行失败，请重试。'));
     } finally {
-      const active = activeTurnRef.current;
-      const isMatchingTurn =
-        active !== null &&
-        active.turnGen === myTurnGen &&
-        active.chatId === chat.id &&
-        (!observedRunId || !active.runId || active.runId === observedRunId);
-
-      if (isMatchingTurn) {
-        activeTurnRef.current = null;
-        sendingRef.current = false;
-        setRunningChatId(null);
-        setRunningRunId(null);
-        setRunningToolCalls([]);
-        setRunningStreamText('');
-        setRunningStatus('');
-
-        // Drain only the head of this chat's follow-up queue after the current turn settles
-        if (!hitBusy && mountedRef.current && generation === sessionGeneration) {
-          const {head, rest} = shiftQueuedBotTurn(queuedTurnsRef.current, chat.id);
-          if (head) {
-            queuedTurnsRef.current = rest;
-            setQueuedTurnsByChat(rest);
-            const latestBot = botsRef.current.find(b => b.id === head.botId) ?? bot;
-            const latestChat = chatsRef.current.find(c => c.id === head.chatId) ?? chat;
-            if (latestBot && latestChat && !latestBot.paused) {
-              queueMicrotask(() => {
-                if (!mountedRef.current || generation !== sessionGeneration) return;
-                void runTurnInChat(latestBot, latestChat, head.prompt, head.attachments, {
-                  restoreDraftOnFailure: {
-                    rawText: head.rawText,
-                    attachments: head.attachments,
-                  },
-                });
-              });
-            }
-          }
-        }
-      }
+      sendingRef.current = false;
+      botTurns.finish(turn);
     }
   };
+
+  useEffect(() => {
+    if (runningChatId || sendingRef.current || loading || generation !== sessionGeneration) return;
+    const chatId = Object.keys(queuedTurnsByChat)[0];
+    if (!chatId) return;
+    const {head, rest} = shiftQueuedBotTurn(queuedTurnsByChat, chatId);
+    const bot = bots.find(b => b.id === head?.botId);
+    const chat = chats.find(c => c.id === chatId);
+    if (!head || !bot || bot.paused || !chat) return;
+    setQueuedTurnsByChat(rest);
+    void runTurnInChat(bot, chat, head.prompt, head.attachments, {
+      restoreDraftOnFailure: {rawText: head.rawText, attachments: head.attachments},
+    });
+  }, [runningChatId, loading, queuedTurnsByChat]);
 
   const handleCopyMessage = (msg: BotChatMessage) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -2028,8 +1876,8 @@ function BotsWorkspace({userKey}: {userKey: string}) {
 
     // While a turn is running in this chat, enqueue follow-up into the Orca queue strip
     if (sendingRef.current || runningChatId) {
-      if (runningChatId && runningChatId !== activeChat.id) {
-        setActionError('另一条会话正在生成中，消息已保留，请稍候再发。');
+      if (runningChatId !== activeChat.id || running?.scopeKey !== 'workbench') {
+        setActionError('上一条还在处理，消息已保留，请稍候再发。');
         return;
       }
       const queuedTurn: QueuedBotTurn = {
@@ -2041,7 +1889,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
         attachments: atts,
         createdAt: new Date().toISOString(),
       };
-      updateQueuedTurns(prev => enqueueBotTurn(prev, queuedTurn));
+      setQueuedTurnsByChat(prev => enqueueBotTurn(prev, queuedTurn));
       setDraft('');
       setPendingAttachments([]);
       setReplyingTo(null);
@@ -2651,7 +2499,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
                       {isRenaming ? (
                         <input
                           type="text"
-                          className="bots-inline-rename-input"
+                          className="bots-inline-rename-input" aria-label="Bot 名称"
                           value={renameDraft}
                           maxLength={60}
                           autoFocus
@@ -2659,9 +2507,9 @@ function BotsWorkspace({userKey}: {userKey: string}) {
                           onChange={e => setRenameDraft(e.target.value)}
                           onBlur={() => void commitRenameBot(bot)}
                           onKeyDown={e => {
-                            if (e.key === 'Enter') {
+                            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                               e.preventDefault();
-                              void commitRenameBot(bot);
+                              e.currentTarget.blur();
                             } else if (e.key === 'Escape') {
                               setRenamingBotId(null);
                             }
@@ -2792,9 +2640,10 @@ function BotsWorkspace({userKey}: {userKey: string}) {
 
   const rightPaneContent = activeBot ? (
     <div className="bots-orca-right">
-      {rightTab === 'settings' ? (
+      {rightTab !== 'home' ? (
         <BotSettingsView
           bot={activeBot}
+          showScope={rightTab === 'scope'}
           me={me}
           companies={activeCompanies}
           desktopState={desktopState}
@@ -2846,16 +2695,16 @@ function BotsWorkspace({userKey}: {userKey: string}) {
                   {renamingBotId === activeBot.id ? (
                     <input
                       type="text"
-                      className="bots-inline-rename-input"
+                      className="bots-inline-rename-input" aria-label="Bot 名称"
                       value={renameDraft}
                       maxLength={60}
                       autoFocus
                       onChange={e => setRenameDraft(e.target.value)}
                       onBlur={() => void commitRenameBot(activeBot)}
                       onKeyDown={e => {
-                        if (e.key === 'Enter') {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                           e.preventDefault();
-                          void commitRenameBot(activeBot);
+                          e.currentTarget.blur();
                         } else if (e.key === 'Escape') {
                           setRenamingBotId(null);
                         }
@@ -2921,13 +2770,18 @@ function BotsWorkspace({userKey}: {userKey: string}) {
                           }}
                         >
                           <GearSix size={13} aria-hidden="true"/>
-                          <span>管理 / 删除 Bot</span>
+                          <span>{activeBot.presetKind === 'crm' ? '管理 Bot' : '管理 / 删除 Bot'}</span>
                         </button>
                       </div>
                     )}
                   </div>
                 </div>
               </div>
+
+              <button className="bots-scope-link" type="button" onClick={() => setRightTab('scope')}
+                title="公司与社交账号授权范围" aria-label="编辑公司与社交账号授权范围">
+                {scopeSummary({bot: activeBot, companies: activeCompanies, accounts: takeoverAccounts})}
+              </button>
 
               <NeedsYou
                 sectionRef={itemsSectionRef}
@@ -3279,7 +3133,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
             {activeBot && (
               <button
                 type="button"
-                className={`icon-btn${rightTab === 'settings' && isRightPaneVisible ? ' is-active' : ''}`}
+                className={`icon-btn${rightTab !== 'home' && isRightPaneVisible ? ' is-active' : ''}`}
                 aria-label="Bot 设置"
                 title="Bot 设置"
                 onClick={() => {
@@ -3288,10 +3142,10 @@ function BotsWorkspace({userKey}: {userKey: string}) {
                       setRightPaneOpen(true);
                       setRightTab('settings');
                     } else {
-                      setRightTab(prev => (prev === 'settings' ? 'home' : 'settings'));
+                      setRightTab(prev => (prev !== 'home' ? 'home' : 'settings'));
                     }
                   } else {
-                    setRightTab(prev => (prev === 'settings' ? 'home' : 'settings'));
+                    setRightTab(prev => (prev !== 'home' ? 'home' : 'settings'));
                     setDrawer('right');
                   }
                 }}
@@ -3314,6 +3168,21 @@ function BotsWorkspace({userKey}: {userKey: string}) {
           </div>
         )}
 
+        {desktopState.status.coreConnected === false && activeBot?.coreGrants?.enabled && activeChat && (
+          <div className="bots-center-banner" role="status">
+            <WarningCircle size={15} aria-hidden="true"/>
+            <span>业务工具已断开，暂时无法读取或更新业务数据。</span>
+            <button type="button" className="btn quiet" disabled={reconnecting || Boolean(runningChatId)}
+              onClick={async () => {
+                setReconnecting(true);
+                const result = await botDesktopClient.reconnectCore({botId: activeBot.id, chatId: activeChat.id});
+                setActionError(result.ok ? '' : readableError(result.error, '未能连接，请重试。'));
+                setReconnecting(false);
+              }}>
+              {reconnecting ? '连接中…' : '重新连接'}
+            </button>
+          </div>
+        )}
         {actionError && (
           <div className="bots-center-banner is-danger" role="alert">
             <WarningCircle size={15} aria-hidden="true"/>
@@ -3344,7 +3213,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
                 <span>新建 Bot</span>
               </button>
             </div>
-          ) : loadingMessages && activeMessages.length === 0 ? (
+          ) : loadingMessages && activeMessages.length === 0 && runningChatId !== activeChat?.id ? (
             <WorkspaceSkeleton/>
           ) : activeMessages.length === 0 && runningChatId !== activeChat?.id ? (
             <div className="bots-chat-empty">
@@ -3665,6 +3534,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
           <div className="bots-composer-area">
             <input
               ref={fileInputRef}
+              aria-label="选择附件"
               type="file"
               multiple
               hidden
@@ -3707,7 +3577,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
                         aria-label={`取消排队消息 ${idx + 1}`}
                         title="取消此条排队消息"
                         onClick={() =>
-                          updateQueuedTurns(prev => removeQueuedBotTurn(prev, activeChat.id, item.id))
+                          setQueuedTurnsByChat(prev => removeQueuedBotTurn(prev, activeChat.id, item.id))
                         }
                       >
                         <X size={12} aria-hidden="true"/>
@@ -3757,33 +3627,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
                 </div>
               )}
 
-              {pendingAttachments.length > 0 && (
-                <div className="bots-composer-attachments" aria-label="待发送附件">
-                  {pendingAttachments.map((att, idx) => (
-                    <span key={`${att.name}-${idx}`} className="bots-att-chip">
-                      {att.dataUrl ? (
-                        <img src={att.dataUrl} alt={att.name} className="bots-att-thumb"/>
-                      ) : (
-                        <Paperclip size={12} aria-hidden="true"/>
-                      )}
-                      <span className="bots-att-name">{att.name}</span>
-                      {att.size > 0 && (
-                        <span className="bots-att-size bot-tabular">{formatFileSizeShort(att.size)}</span>
-                      )}
-                      <button
-                        type="button"
-                        className="bots-att-remove"
-                        aria-label={`移除 ${att.name}`}
-                        onClick={() =>
-                          setPendingAttachments(pendingAttachments.filter((_, i) => i !== idx))
-                        }
-                      >
-                        <X size={11} aria-hidden="true"/>
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
+              <BotAttachments items={pendingAttachments} onChange={setPendingAttachments}/>
 
               <textarea
                 ref={composerRef}
@@ -3893,7 +3737,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
 
                   <ContextUsageRing usage={contextUsage}/>
 
-                  {runningChatId === activeChat.id && !hasDraftOrAttachments ? (
+                  {runningChatId === activeChat.id && (!hasDraftOrAttachments || running?.scopeKey !== 'workbench') ? (
                     <button
                       type="button"
                       className="bots-send-btn is-stop"

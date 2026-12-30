@@ -33,7 +33,8 @@ import {
   WarningCircle,
   Wrench,
 } from '@phosphor-icons/react';
-import {validateBotCoreGrants} from '../bot-grants';
+import {BotScope} from './BotScope';
+import {validateBotCoreGrants, type BotCoreGrantsV2} from '../bot-grants';
 import {
   BOT_DEFAULT_LOCAL_TIME,
   isValidBotLocalTime,
@@ -204,6 +205,7 @@ function normalizeNotifications(raw?: BotNotificationSettings): BotNotificationS
 export interface BotSettingsViewProps {
   bot: BotProfile;
   me: BotMeResponse | null;
+  showScope?: boolean;
   companies?: readonly {id: string; name: string}[];
   desktopState: BotDesktopClientState;
   onUpdateBot: (patch: BotProfileUpdatePatch) => Promise<void>;
@@ -219,6 +221,8 @@ export interface BotSettingsViewProps {
 export function BotSettingsView({
   bot,
   me,
+  companies = [],
+  showScope = false,
   desktopState,
   onUpdateBot,
   onBotReplaced,
@@ -257,7 +261,9 @@ export function BotSettingsView({
   const [botHome, setBotHome] = useState<BotHomeInfo | null>(null);
 
   const [takeoverAccounts, setTakeoverAccounts] = useState<BotAccountTakeoverConfig[]>([]);
-  const [takeoverLoading, setTakeoverLoading] = useState(false);
+  const [takeoverLoading, setTakeoverLoading] = useState(true);
+  const [accountsUnavailable, setAccountsUnavailable] = useState(false);
+  const [accountRetry, setAccountRetry] = useState(0);
   const [savingTakeoverId, setSavingTakeoverId] = useState<string | null>(null);
   const [takeoverDrafts, setTakeoverDrafts] = useState<
     Record<string, {mode: ChatTakeoverMode; policy: NormalizedTakeoverPolicy}>
@@ -449,17 +455,20 @@ export function BotSettingsView({
   useEffect(() => {
     if (page !== 'auto-reply' && page !== 'connectors' && page !== 'computer' && page !== null) return;
     let cancelled = false;
-    if (page === 'auto-reply') setTakeoverLoading(true);
+    setTakeoverLoading(true);
+    setAccountsUnavailable(false);
     void fetchBotTakeoverAccounts()
       .then(res => {
         if (cancelled) return;
         setTakeoverAccounts(res.accounts ?? []);
       })
       .catch(() => {
-        if (!cancelled && page === 'auto-reply') setTakeoverAccounts([]);
+        if (cancelled) return;
+        setAccountsUnavailable(true);
+        if (page === 'auto-reply') setTakeoverAccounts([]);
       })
       .finally(() => {
-        if (!cancelled && page === 'auto-reply') setTakeoverLoading(false);
+        if (!cancelled) setTakeoverLoading(false);
       });
     if (page === 'auto-reply' && desktopState.bridgePresent) {
       void botDesktopClient.getAutoSendStatus().then(st => {
@@ -469,7 +478,7 @@ export function BotSettingsView({
     return () => {
       cancelled = true;
     };
-  }, [page, bot.id, desktopState.bridgePresent]);
+  }, [page, bot.id, desktopState.bridgePresent, accountRetry]);
 
   const loadDocHistory = useCallback(
     async (kind: BotDocKind) => {
@@ -855,17 +864,17 @@ export function BotSettingsView({
     void runUpdate({enabledSkillIds: [...set]}, checked ? '已启用技能' : '已停用技能');
   };
 
-  const handleEnableFullAccess = async () => {
-    const upgrade = buildFullAccessUpgrade();
-    const validated = validateBotCoreGrants(upgrade.coreGrants);
+  const handleEnableFullAccess = () => saveAccess(buildFullAccessUpgrade().coreGrants, bot.scopeVersion ?? 1, true);
+
+  const saveAccess = async (grants: BotCoreGrantsV2, expectedScopeVersion: number, full = false) => {
+    const validated = validateBotCoreGrants(grants);
     if (!validated.ok) {
       setError(validated.error);
-      return;
+      return false;
     }
     setSavingGrants(true);
     setError('');
     setSavedTip('');
-    const expectedScopeVersion = bot.scopeVersion ?? 1;
     try {
       let savedBot: BotProfile;
       if (desktopState.bridgePresent && !isStandalone) {
@@ -875,8 +884,8 @@ export function BotSettingsView({
           coreGrants: validated.value,
         });
         if (!res.ok || !res.bot) {
-          setError(res.error || '未能开启完全访问，请确认桌面端设备状态后重试。');
-          return;
+          setError(res.error || '未能保存授权，请确认桌面端设备状态后重试。');
+          return false;
         }
         dispatchBotsInvalidate('bots-core-grants');
         savedBot = res.bot as BotProfile;
@@ -888,18 +897,20 @@ export function BotSettingsView({
         savedBot = res.bot;
       }
       onBotReplaced?.(savedBot);
-      if (savedBot.permissionMode !== 'full-access') {
+      if (full && savedBot.permissionMode !== 'full-access') {
         await onUpdateBot({permissionMode: 'full-access'});
       }
-      flashTip('已开启完全访问');
+      flashTip(full ? '已开启完全访问' : '已保存授权范围');
+      return true;
     } catch (err) {
       if (err instanceof BotsRequestError && err.status === 403) {
-        setError('开启完全访问需在电脑桌面端完成设备确认。');
+        setError('保存授权需在电脑桌面端完成设备确认。');
       } else if (err instanceof BotsRequestError && err.status === 409) {
         setError('权限配置刚刚有更新，请刷新后再试。');
       } else {
-        setError(readableError(err instanceof Error ? err.message : '', '开启完全访问失败，请重试。'));
+        setError(readableError(err instanceof Error ? err.message : '', '保存授权失败，请重试。'));
       }
+      return false;
     } finally {
       setSavingGrants(false);
     }
@@ -2651,7 +2662,7 @@ export function BotSettingsView({
                       onKeyDown={e => {
                         if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                           e.preventDefault();
-                          commitInlineName();
+                          e.currentTarget.blur();
                         } else if (e.key === 'Escape') {
                           e.stopPropagation();
                           setNameDraft(bot.name);
@@ -2698,6 +2709,10 @@ export function BotSettingsView({
                 </div>
               )}
             </div>
+
+            <BotScope key={bot.id} bot={bot} companies={companies} expanded={showScope}
+              accounts={takeoverAccounts} saving={savingGrants} save={saveAccess}
+              loading={takeoverLoading} unavailable={accountsUnavailable} retry={() => setAccountRetry(n => n + 1)}/>
 
             <div className="bots-settings-section-title">智能体</div>
             <div className="bot-inset-group">
@@ -2936,16 +2951,14 @@ export function BotSettingsView({
               </button>
             </div>
 
-            <div className="bots-danger-zone">
-              <button
-                type="button"
-                className="btn quiet is-danger-text"
-                onClick={() => setDeleteConfirmOpen(true)}
-              >
-                <Trash size={14} aria-hidden="true"/>
-                <span>删除 Bot…</span>
-              </button>
-            </div>
+            {bot.presetKind !== 'crm' && (
+              <div className="bots-danger-zone">
+                <button type="button" className="btn quiet is-danger-text" onClick={() => setDeleteConfirmOpen(true)}>
+                  <Trash size={14} aria-hidden="true"/>
+                  <span>删除 Bot…</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -2958,7 +2971,7 @@ export function BotSettingsView({
         {savedTip && <p className="bots-saved-tip" role="status">{savedTip}</p>}
       </div>
 
-      {deleteConfirmOpen && (
+      {deleteConfirmOpen && bot.presetKind !== 'crm' && (
         <Modal title={`删除 ${bot.name}`} onClose={() => setDeleteConfirmOpen(false)}>
           <p className="bots-modal-copy">
             删除后，这个 Bot 的对话记录和自动化任务都会一并移除，无法恢复。

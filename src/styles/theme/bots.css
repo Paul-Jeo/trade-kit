@@ -3543,7 +3543,7 @@ nav.bots-settings-crumb,
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 220px;
+  max-width: min(100%, 220px);
   padding: 3px 6px 3px 8px;
   border-radius: var(--r-sm);
   border: 1px solid var(--sep);
