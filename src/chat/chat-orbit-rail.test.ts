@@ -11,10 +11,12 @@ import {
   createDefaultOrbitRailPrefs,
   filterOrbitSlotsForUnread,
   findNextUnreadSlot,
+  formatOrbitMicroAlias,
   loadOrbitRailPrefs,
   removeSlotMetadata,
   reorderOrbitSlotKeys,
   resolveNextRailFocusIndex,
+  resolveOrbitSlotMicroBadge,
   sanitizeOrbitRailPrefs,
   saveOrbitRailPrefs,
   setSlotAlias,
@@ -260,4 +262,57 @@ test('hasBlockingOverlay detects floating slot context menu so WebContentsView y
     querySelector: (selector: string) => (selector === '.chat-slot-context-menu' ? {} : null),
   };
   assert.equal(hasBlockingOverlay(docWithMenu, null), true);
+});
+
+test('Scheme A Orbit micro-badge omits default 主 on single slots and shows index or short alias only when needed', () => {
+  assert.equal(formatOrbitMicroAlias(''), '');
+  assert.equal(formatOrbitMicroAlias('ih'), 'IH');
+  assert.equal(formatOrbitMicroAlias('越南大客'), '越');
+  assert.equal(formatOrbitMicroAlias('Indonesia Hub'), 'IH');
+
+  // Single default slot -> clean brand logo with zero micro-badge (never '主')
+  assert.equal(resolveOrbitSlotMicroBadge({alias: '', platformIndex: 0, platformSlotCount: 1}), '');
+  // Single slot with explicit custom alias -> short alias micro-badge
+  assert.equal(resolveOrbitSlotMicroBadge({alias: 'IH', platformIndex: 0, platformSlotCount: 1}), 'IH');
+  // Multi-slot platform without alias -> numeric slot index 1, 2, ...
+  assert.equal(resolveOrbitSlotMicroBadge({alias: '', platformIndex: 0, platformSlotCount: 2}), '1');
+  assert.equal(resolveOrbitSlotMicroBadge({alias: '', platformIndex: 1, platformSlotCount: 2}), '2');
+  // Multi-slot platform with custom alias -> short alias takes precedence over numeric index
+  assert.equal(resolveOrbitSlotMicroBadge({alias: 'IH', platformIndex: 2, platformSlotCount: 3}), 'IH');
+
+  const status = makeStatus({
+    slots: ['primary', 'slot-2', 'slot-3'],
+    slotsByPlatform: {
+      whatsapp: ['primary', 'slot-2', 'slot-3'],
+      zalo: ['primary'],
+      meta: ['primary'],
+    },
+    liveViews: [
+      {platform: 'whatsapp', slot: 'primary', waState: 'ready', warm: true, active: true, accountName: 'WA 主号', unreadCount: 4},
+      {platform: 'whatsapp', slot: 'slot-2', waState: 'ready', warm: true, active: false, accountName: 'WA 售后', unreadCount: 0},
+      {platform: 'whatsapp', slot: 'slot-3', waState: 'qr', warm: true, active: false, accountName: 'WA 印尼', unreadCount: 1},
+      {platform: 'zalo', slot: 'primary', waState: 'ready', warm: true, active: false, accountName: 'Zalo 业务', unreadCount: 2},
+      {platform: 'meta', slot: 'primary', waState: 'ready', warm: true, active: false, accountName: 'Meta 询盘', unreadCount: 1},
+    ],
+  });
+  const prefs = {
+    ...createDefaultOrbitRailPrefs(),
+    aliases: {'whatsapp:slot-3': 'IH'},
+  };
+  const items = buildOrbitSlotItems({
+    activePlatform: 'whatsapp',
+    desktopStatus: status,
+    desktopStatusView: describeDesktopStatus(status, 'whatsapp'),
+    latestStatus: status,
+    prefs,
+  });
+  const byKey = new Map(items.map(i => [i.key, i]));
+  assert.equal(byKey.get('whatsapp:primary')?.microBadge, '1');
+  assert.equal(byKey.get('whatsapp:slot-2')?.microBadge, '2');
+  assert.equal(byKey.get('whatsapp:slot-3')?.microBadge, 'IH');
+  assert.equal(byKey.get('zalo:primary')?.microBadge, '');
+  assert.equal(byKey.get('meta:primary')?.microBadge, '');
+  for (const item of items) {
+    assert.notEqual(item.microBadge, '主');
+  }
 });
