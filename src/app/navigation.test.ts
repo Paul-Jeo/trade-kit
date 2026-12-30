@@ -93,7 +93,7 @@ test('primaryNavItems respects converged 5+3 Linear order, zones, feature flags,
   assert.deepEqual(normal[2], {id: 'prospecting', to: '/prospecting', label: '获客', zone: 'primary'});
   assert.deepEqual(normal[3], {id: 'customers', to: '/customers', label: '客户', zone: 'primary'});
   assert.deepEqual(normal[4], {id: 'orders', to: '/records', label: '订单', zone: 'primary'});
-  assert.deepEqual(normal[5], {id: 'bots', to: '/bots', label: 'Bots', zone: 'tools'});
+  assert.deepEqual(normal[5], {id: 'bots', to: '/bots', label: '数字员工', zone: 'tools'});
   assert.deepEqual(normal[6], {id: 'library', to: '/library', label: '资料库', zone: 'tools'});
   assert.deepEqual(normal[7], {id: 'trade-guide', to: '/trade-guide', label: '外贸知识库', zone: 'tools'});
 

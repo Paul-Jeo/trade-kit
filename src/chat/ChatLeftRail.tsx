@@ -1,4 +1,4 @@
-import {useCallback, useMemo, useRef, useState, type DragEvent, type KeyboardEvent} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent} from 'react';
 import {
   DotsThree,
   WarningCircle,
@@ -17,8 +17,11 @@ import {
 import {PlatformBrandLogo} from '../shared/PlatformBrandLogos';
 import type {DesktopSyncStatus} from '../chat-desktop-bridge';
 import {CHAT_PLATFORMS, isMetaKey, type ChatPlatform, type WaAccount} from '../chat-types';
+import {useCompany} from '../shared/current-company';
+import {useStore} from '../shared/store-context';
 import {Btn} from '../shared/ui';
-import {MAX_CHAT_SEARCH_LENGTH} from './chat-client';
+import {readableError} from '../shared/ui-errors';
+import {MAX_CHAT_SEARCH_LENGTH, patchChatAccount} from './chat-client';
 import type {ChatViewMode, DesktopStatusPresentation} from './chat-desktop-state';
 import {
   buildOrbitSlotItems,
@@ -31,6 +34,7 @@ import {
   type OrbitSlotItem,
 } from './chat-orbit-rail';
 import type {DesktopSlotBusyAction} from './chat-slot-actions';
+import {ChatAccountOnboardingModal} from './ChatAccountOnboardingModal';
 import {
   ChatSlotContextMenu,
   ChatSlotRenameModal,
@@ -54,11 +58,16 @@ export function ChatLeftRail({
   onToggleUnreadOnly,
   onReorderSlots,
   onRenameSlot,
+  onReconcileAccounts,
   onSelectOrbitSlot,
   onAddSlot,
   onRemoveSlot,
   onResetSlot,
   onRefreshLiveSync,
+  accounts = [],
+  sessionScopeKey = 'default',
+  onAccountPatched,
+  onNotify,
   searchInput,
   onSearchChange,
   onClearSearch,
@@ -92,12 +101,22 @@ export function ChatLeftRail({
   onToggleOrbitCompact: () => void;
   onToggleUnreadOnly: () => void;
   onReorderSlots: (allKeys: readonly string[], fromKey: string, toKey: string) => void;
-  onRenameSlot: (key: string, alias: string) => void;
+  onRenameSlot: (key: string, alias: string, companyId?: string | null) => void;
+  onReconcileAccounts?: (input: {
+    accounts: readonly WaAccount[];
+    liveViews?: DesktopSyncStatus['liveViews'];
+    activePlatform: ChatPlatform;
+    desktopStatus: DesktopSyncStatus | null;
+  }) => void;
   onSelectOrbitSlot: (platform: ChatPlatform, slot: string) => void;
-  onAddSlot: () => void;
+  onAddSlot: (meta?: {label: string; companyId: string | null}) => void;
   onRemoveSlot?: (slot: string, platform?: ChatPlatform) => void;
   onResetSlot?: (slot: string, platform?: ChatPlatform) => void;
   onRefreshLiveSync: () => void;
+  accounts?: readonly WaAccount[];
+  sessionScopeKey?: string;
+  onAccountPatched?: (account: WaAccount) => void;
+  onNotify?: (msg: {text: string; kind: 'info' | 'success' | 'error'}) => void;
   searchInput: string;
   onSearchChange: (value: string) => void;
   onClearSearch: () => void;
@@ -118,6 +137,12 @@ export function ChatLeftRail({
   onRefreshArchive: () => void;
 }) {
   const platformLabel = CHAT_PLATFORMS[platform];
+  const {data} = useStore();
+  const {company} = useCompany();
+  const activeCompanies = useMemo(
+    () => (data.companies ?? []).filter(c => !c.disabled).map(c => ({id: c.id, name: c.name})),
+    [data.companies],
+  );
   const [confirmSlotAction, setConfirmSlotAction] = useState<{
     key: string;
     platform: ChatPlatform;
@@ -126,9 +151,43 @@ export function ChatLeftRail({
   } | null>(null);
   const [contextMenu, setContextMenu] = useState<SlotContextMenuState | null>(null);
   const [renameTarget, setRenameTarget] = useState<OrbitSlotItem | null>(null);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [draggedKey, setDraggedKey] = useState<string | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
   const slotButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+
+  useEffect(() => {
+    if (!isLiveMode || !accounts.length || !onReconcileAccounts) return;
+    onReconcileAccounts({
+      accounts,
+      liveViews: latestStatus?.liveViews ?? desktopStatus?.liveViews,
+      activePlatform: platform,
+      desktopStatus,
+    });
+  }, [isLiveMode, accounts, latestStatus?.liveViews, desktopStatus, platform, onReconcileAccounts]);
+
+  const handleSaveSlotMeta = useCallback(
+    (key: string, alias: string, companyId?: string | null, accountId?: string | null) => {
+      onRenameSlot(key, alias, companyId);
+      if (!accountId) return;
+      const patch = {
+        label: alias.trim(),
+        ...(companyId !== undefined ? {companyId} : {}),
+      };
+      void patchChatAccount(accountId, patch, sessionScopeKey)
+        .then(updated => {
+          onAccountPatched?.(updated);
+          onNotify?.({text: '账号备注与归属已同步', kind: 'success'});
+        })
+        .catch(err => {
+          onNotify?.({
+            text: readableError(err instanceof Error ? err.message : '', '已保存本机备注，云端同步稍后重试。'),
+            kind: 'error',
+          });
+        });
+    },
+    [onRenameSlot, sessionScopeKey, onAccountPatched, onNotify],
+  );
 
   const slotRecovery =
     desktopStatus?.slotRecovery && desktopStatus.slotRecovery.platform === platform
@@ -146,9 +205,11 @@ export function ChatLeftRail({
             desktopStatusView,
             latestStatus,
             prefs: orbitPrefs,
+            accounts,
+            companies: activeCompanies,
           })
         : [],
-    [isLiveMode, desktopStatusView, platform, desktopStatus, latestStatus, orbitPrefs],
+    [isLiveMode, desktopStatusView, platform, desktopStatus, latestStatus, orbitPrefs, accounts, activeCompanies],
   );
 
   const unreadFilter = useMemo(
@@ -334,7 +395,7 @@ export function ChatLeftRail({
               aria-label={`新增 ${platformLabel} 账号`}
               title={`新增 ${platformLabel} 账号`}
               disabled={desktopBusyAction !== null || liveActionsDisabled}
-              onClick={onAddSlot}
+              onClick={() => setOnboardingOpen(true)}
             >
               <LinearPlusIcon size={14}/>
             </button>
@@ -608,8 +669,22 @@ export function ChatLeftRail({
 
           <ChatSlotRenameModal
             target={renameTarget}
-            onSave={onRenameSlot}
+            companies={activeCompanies}
+            onSave={handleSaveSlotMeta}
             onClose={() => setRenameTarget(null)}
+          />
+
+          <ChatAccountOnboardingModal
+            open={onboardingOpen}
+            platform={platform}
+            companies={activeCompanies}
+            defaultCompanyId={company?.id ?? ''}
+            busy={desktopBusyAction === 'add'}
+            onConfirm={meta => {
+              setOnboardingOpen(false);
+              onAddSlot(meta);
+            }}
+            onClose={() => setOnboardingOpen(false)}
           />
         </>
       ) : (

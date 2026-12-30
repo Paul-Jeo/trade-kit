@@ -518,6 +518,86 @@ test("archive API with isolated PostgreSQL, sessions and media", async t => {
           for (const value of ["foo", "", "toString", "zalo&platform=whatsapp"]) await status(400, path + "?platform=" + value, admin);
         }
       });
+      await t.test("PATCH /api/chat/accounts/:id syncs label, companyId and draftAssistEnabled across WA, Zalo and Meta including pending slots", async () => {
+        const patch = async (id: string, cookie: string, body: unknown, expectedStatus = 200) => {
+          const r = await fetch(base + "/api/chat/accounts/" + id, {
+            method: "PATCH",
+            headers: { cookie, "content-type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          const data = await r.json();
+          assert.equal(r.status, expectedStatus, JSON.stringify(data));
+          return data;
+        };
+
+        // Pending (inactive) WhatsApp slot registered with companyId can be renamed & updated by its owner
+        const pendingWa: WaAccount = (await ok("/accounts/register", a, {
+          waJid: "pending-wa@wa",
+          displayPhone: "+8613800138000",
+          label: "初始号",
+          companyId: "factory-a",
+        })).account;
+        assert.equal(pendingWa.status, "pending");
+        assert.equal(pendingWa.companyId, "factory-a");
+        assert.equal(pendingWa.draftAssistEnabled, false);
+
+        const patchedPending: WaAccount = (await patch(pendingWa.id, a, {
+          label: "华妍-WA主号",
+          companyId: "factory-b",
+          draftAssistEnabled: true,
+        })).account;
+        assert.equal(patchedPending.label, "华妍-WA主号");
+        assert.equal(patchedPending.companyId, "factory-b");
+        assert.equal(patchedPending.draftAssistEnabled, true);
+
+        // Zalo and Meta slots also sync label, companyId=null clear, and draftAssistEnabled
+        const pendingZalo: WaAccount = (await ok("/accounts/register", a, {
+          waJid: "zalo:pending_slot_99",
+          displayPhone: "",
+          label: "",
+        })).account;
+        const patchedZalo: WaAccount = (await patch(pendingZalo.id, a, {
+          label: "越南-Zalo",
+          companyId: "factory-vn",
+        })).account;
+        assert.equal(patchedZalo.label, "越南-Zalo");
+        assert.equal(patchedZalo.companyId, "factory-vn");
+
+        const clearedZalo: WaAccount = (await patch(pendingZalo.id, a, {
+          companyId: null,
+          draftAssistEnabled: false,
+        })).account;
+        assert.equal(clearedZalo.companyId, null);
+        assert.equal(clearedZalo.draftAssistEnabled, false);
+
+        const metaAcc: WaAccount = (await ok("/accounts/register", a, {
+          waJid: "meta:20000999999",
+          displayPhone: "",
+          label: "Page Old",
+          companyId: "factory-m1",
+        })).account;
+        const patchedMeta: WaAccount = (await patch(metaAcc.id, a, {
+          label: "中东-Meta",
+          companyId: "factory-m2",
+          draftAssistEnabled: true,
+        })).account;
+        assert.equal(patchedMeta.label, "中东-Meta");
+        assert.equal(patchedMeta.companyId, "factory-m2");
+        assert.equal(patchedMeta.draftAssistEnabled, true);
+
+        // Access control & validation checks
+        await patch(pendingWa.id, b, { label: "偷改" }, 403);
+        await patch(pendingWa.id, a, {}, 400);
+        await patch(pendingWa.id, a, { unknownField: 1 }, 400);
+        await patch(pendingWa.id, a, { draftAssistEnabled: "yes" }, 400);
+        await patch("00000000-0000-4000-8000-000000000099", admin, { label: "missing" }, 404);
+
+        // Admin can patch any workspace account, and disabled accounts block non-admin edits
+        await ok("/accounts/" + pendingWa.id + "/status", admin, { status: "disabled" });
+        await patch(pendingWa.id, a, { label: "已停用改名" }, 403);
+        const adminPatched: WaAccount = (await patch(pendingWa.id, admin, { label: "管理员修正" })).account;
+        assert.equal(adminPatched.label, "管理员修正");
+      });
       await t.test("sync limits and byte pagination preserve complete messages and progress", async () => {
         const peerJid = "large@wa";
         const message = { ...incoming, peerJid };

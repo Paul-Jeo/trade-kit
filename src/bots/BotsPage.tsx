@@ -41,7 +41,6 @@ import {
   Trash,
   UploadSimple,
   WarningCircle,
-  Wrench,
   X,
 } from '@phosphor-icons/react';
 import {
@@ -51,7 +50,6 @@ import {
   type BotAccountTakeoverConfig,
   type BotAutomation,
   type BotAutomationResultNote,
-  type BotAvatarKey,
   type BotChatMessage,
   type BotChatThread,
   type BotDecisionRecord,
@@ -74,7 +72,9 @@ import {
   type BotPermissionMode,
   type BotProviderId,
 } from '../bot-desktop-bridge';
-import {botTurns} from '../shared/bot-turns';
+import {botTurns, buildTurnTrace} from '../shared/bot-turns';
+import {BotExecutionTraceBar} from '../shared/BotExecutionTraceBar';
+import {BotStarterCards, resolveStarterCards} from '../shared/BotStarterCards';
 import {BotAttachments, clipboardFiles, readBrowserFileAttachment} from '../shared/BotAttachments';
 import {
   PERMISSION_MODE_META,
@@ -157,11 +157,11 @@ import {
 } from './bots-layout';
 import {BotMarkdown} from './BotMarkdown';
 import {
-  BOT_AVATAR_OPTIONS,
   BotAvatarIcon,
   BotSettingsView,
   PermissionModeIcon,
 } from './BotSettingsView';
+import {RoleTemplateModal, type RoleTemplateCreatePayload} from './RoleTemplateModal';
 import {scopeSummary} from './BotScope';
 import {NeedsYou} from './NeedsYou';
 import {crmReviewCardKey, mergeInboxPages} from './needs-you-helpers';
@@ -421,10 +421,10 @@ function ContextUsageRing({usage}: {usage: BotContextUsageSummary}) {
 
 export function BotsPage() {
   const {user} = useSession();
-  return <BotsWorkspace key={user.id} userKey={user.id}/>;
+  return <BotsWorkspace key={user.id} userKey={user.id} isAdmin={user.role === 'admin'}/>;
 }
 
-function BotsWorkspace({userKey}: {userKey: string}) {
+function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) {
   const [searchParams, setSearchParams] = useSearchParams();
   const [generation] = useState(() => sessionGeneration);
   const [cached] = useState(() => botsWorkspaceCache?.userKey === userKey ? botsWorkspaceCache : null);
@@ -612,11 +612,8 @@ function BotsWorkspace({userKey}: {userKey: string}) {
   const [inspectingResult, setInspectingResult] = useState<BotAutomationResultNote | null>(null);
 
   const [newBotOpen, setNewBotOpen] = useState(false);
-  const [newBotName, setNewBotName] = useState('');
-  const [newBotDesc, setNewBotDesc] = useState('');
-  const [newBotAvatar, setNewBotAvatar] = useState<BotAvatarKey>('robot');
-  const [newBotSoul, setNewBotSoul] = useState('');
   const [creatingBot, setCreatingBot] = useState(false);
+  const [createBotError, setCreateBotError] = useState('');
 
   const [autoModalOpen, setAutoModalOpen] = useState(false);
   const [editingAuto, setEditingAuto] = useState<BotAutomation | null>(null);
@@ -1282,19 +1279,25 @@ function BotsWorkspace({userKey}: {userKey: string}) {
     }
   };
 
-  const handleCreateBot = async () => {
-    const name = newBotName.trim();
-    if (!name || creatingBot) return;
+  const handleCreateFromTemplate = async (payload: RoleTemplateCreatePayload) => {
+    if (creatingBot) return;
     setCreatingBot(true);
+    setCreateBotError('');
     setActionError('');
     try {
-      const res = await createBotProfile({
-        name,
-        description: newBotDesc.trim(),
-        avatar: newBotAvatar,
-        soul: newBotSoul.trim(),
-        presetKind: 'custom',
-      });
+      const res = payload.mode === 'custom'
+        ? await createBotProfile({
+            name: payload.name,
+            description: payload.description,
+            avatar: payload.avatar,
+            presetKind: 'custom',
+          })
+        : await createBotProfile({
+            rolePresetId: payload.rolePresetId,
+            ...(payload.accountIds?.length ? {accountIds: payload.accountIds} : {}),
+            ...(payload.companyId ? {companyId: payload.companyId} : {}),
+            ...(payload.materialTags?.length ? {materialTags: payload.materialTags} : {}),
+          });
       setBots(prev => [...prev, res.bot]);
       setChats(prev => [...prev, res.homeChat]);
       setMessagesByChat(prev => ({...prev, [res.homeChat.id]: []}));
@@ -1302,13 +1305,9 @@ function BotsWorkspace({userKey}: {userKey: string}) {
       setActiveChatId(res.homeChat.id);
       setRightTab('home');
       setNewBotOpen(false);
-      setNewBotName('');
-      setNewBotDesc('');
-      setNewBotAvatar('robot');
-      setNewBotSoul('');
       if (layoutMode === 'single-column') closeDrawer(false);
     } catch (err) {
-      setActionError(readableError(err instanceof Error ? err.message : '', '创建 Bot 失败，请重试。'));
+      setCreateBotError(readableError(err instanceof Error ? err.message : '', '启用数字员工失败，请重试。'));
     } finally {
       setCreatingBot(false);
     }
@@ -1723,12 +1722,15 @@ function BotsWorkspace({userKey}: {userKey: string}) {
         : (diagnosticError || `未能获得回复，请检查「AI 账户」中的 ${PROVIDER_META[provider].name} 登录或密钥状态后重试。`);
       const status = result.ok ? 'done' : 'error';
 
+      const latestTurn = botTurns.snapshot()[chat.id] ?? turn;
+      const trace = buildTurnTrace(latestTurn, result.usage);
       const savedReply = await appendBotChatMessage(chat.id, {
         role: 'assistant',
         content: assistantContent,
         status,
         codexThreadId: result.codexThreadId,
         expectedProfileVersion: bot.profileVersion,
+        ...(trace ? {trace} : {}),
       });
       setChats(prev => prev.map(c => (c.id === savedReply.chat.id ? savedReply.chat : c)));
       setMessagesByChat(prev => ({
@@ -2416,12 +2418,12 @@ function BotsWorkspace({userKey}: {userKey: string}) {
   const leftPaneContent = (
     <div className="bots-orca-left">
       <div className="bots-orca-left-head">
-        <span className="bots-orca-left-title">Bots</span>
+        <span className="bots-orca-left-title">数字员工</span>
         <div className="bots-orca-left-actions">
           <button
             type="button"
             className={`icon-btn${searchOpen ? ' is-active' : ''}`}
-            aria-label="搜索 Bots"
+            aria-label="搜索数字员工"
             title="搜索"
             onClick={() => {
               setSearchOpen(prev => {
@@ -2435,9 +2437,12 @@ function BotsWorkspace({userKey}: {userKey: string}) {
           <button
             type="button"
             className="icon-btn"
-            aria-label="新建 Bot"
-            title="新建 Bot"
-            onClick={() => setNewBotOpen(true)}
+            aria-label="从岗位模板启用数字员工"
+            title="从岗位模板启用"
+            onClick={() => {
+              setCreateBotError('');
+              setNewBotOpen(true);
+            }}
           >
             <Plus size={15} aria-hidden="true"/>
           </button>
@@ -2450,7 +2455,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
             type="search"
             value={searchQuery}
             onChange={e => setSearchQuery(e.target.value)}
-            placeholder="搜索 Bot 或会话…"
+            placeholder="搜索数字员工或会话…"
             autoFocus
           />
         </div>
@@ -2461,11 +2466,11 @@ function BotsWorkspace({userKey}: {userKey: string}) {
           <WorkspaceSkeleton/>
         ) : loadError && !bots.length ? null : filteredBots.length === 0 ? (
           <div className="bots-orca-empty-left">
-            <p>{searchQuery ? '没有匹配的 Bot' : '还没有 Bot'}</p>
+            <p>{searchQuery ? '没有匹配的数字员工' : '还没有数字员工'}</p>
             {!searchQuery && (
               <button type="button" className="btn primary" onClick={() => setNewBotOpen(true)}>
                 <Plus size={14} aria-hidden="true"/>
-                <span>新建 Bot</span>
+                <span>从岗位模板启用</span>
               </button>
             )}
           </div>
@@ -3134,8 +3139,8 @@ function BotsWorkspace({userKey}: {userKey: string}) {
               <button
                 type="button"
                 className={`icon-btn${rightTab !== 'home' && isRightPaneVisible ? ' is-active' : ''}`}
-                aria-label="Bot 设置"
-                title="Bot 设置"
+                aria-label="数字员工设置"
+                title="数字员工设置"
                 onClick={() => {
                   if (layoutMode === 'three-pane') {
                     if (!rightPaneOpen) {
@@ -3198,6 +3203,37 @@ function BotsWorkspace({userKey}: {userKey: string}) {
           </div>
         )}
 
+        {runningChatId && runningChatId !== activeChat?.id && (() => {
+          const runningChatObj = chats.find(c => c.id === runningChatId) ?? null;
+          const runningBotObj = runningChatObj ? (bots.find(b => b.id === runningChatObj.botId) ?? null) : null;
+          return (
+            <div className="bots-center-banner bot-bg-capsule" role="status" data-bg-running-capsule="true">
+              <button
+                type="button"
+                className="bot-bg-capsule-jump"
+                onClick={() => {
+                  if (runningBotObj) setActiveBotId(runningBotObj.id);
+                  setActiveChatId(runningChatId);
+                }}
+              >
+                <span className="bot-bg-capsule-dot" aria-hidden="true"/>
+                <span>
+                  {runningBotObj ? `${runningBotObj.name} · ` : ''}
+                  {runningChatObj?.title || '另一个会话'} 正在后台运行 · 点击切回
+                </span>
+              </button>
+              <button
+                type="button"
+                className="bot-bg-capsule-stop"
+                aria-label="停止后台运行"
+                onClick={() => void handleCancelTurn()}
+              >
+                停止
+              </button>
+            </div>
+          );
+        })()}
+
         <div className="bots-chat-scroll">
           {loading ? (
             <WorkspaceSkeleton/>
@@ -3206,11 +3242,11 @@ function BotsWorkspace({userKey}: {userKey: string}) {
               <div className="bots-chat-empty-icon">
                 <BotAvatarIcon avatar="robot" size={28}/>
               </div>
-              <h2>还没有 Bot</h2>
-              <p>新建一个 Bot，自定义灵魂、定时自动化与 MCP 工具，直接在聊天中交办任务。</p>
+              <h2>还没有数字员工</h2>
+              <p>从 5 个外贸专业岗位模板中一键启用，直接委派获客、核价、交期与单证任务。</p>
               <button type="button" className="btn primary" onClick={() => setNewBotOpen(true)}>
                 <Plus size={15} aria-hidden="true"/>
-                <span>新建 Bot</span>
+                <span>从岗位模板启用</span>
               </button>
             </div>
           ) : loadingMessages && activeMessages.length === 0 && runningChatId !== activeChat?.id ? (
@@ -3220,8 +3256,17 @@ function BotsWorkspace({userKey}: {userKey: string}) {
               <div className="bots-chat-empty-icon">
                 <BotAvatarIcon avatar={activeBot.avatar} size={30}/>
               </div>
-              <h2>开始与 {activeBot.name} 聊天</h2>
-              <p>{activeBot.description || '发送消息开始对话，或使用右侧自动化按计划执行任务'}</p>
+              <h2>开始与 {activeBot.name} 协作</h2>
+              <p>{activeBot.description || '发送消息开始对话，或从下方场景快速发起任务'}</p>
+              <BotStarterCards
+                cards={resolveStarterCards({surface: 'workbench', bot: activeBot})}
+                disabled={Boolean(runningChatId)}
+                onSelect={prompt => {
+                  if (activeBot && activeChat) {
+                    void runTurnInChat(activeBot, activeChat, prompt, []);
+                  }
+                }}
+              />
             </div>
           ) : (
             <div className="bots-messages">
@@ -3408,6 +3453,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
                           <span>执行诊断详情</span>
                         </div>
                       )}
+                      {msg.role === 'assistant' && <BotExecutionTraceBar trace={msg.trace}/>}
                       <div className="bots-msg-content">
                         {msg.role === 'assistant' ? (
                           <BotMarkdown content={msg.content}/>
@@ -3486,26 +3532,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
                     <BotAvatarIcon avatar={activeBot.avatar} size={15}/>
                   </span>
                   <div className="bots-msg-bubble">
-                    {runningToolCalls.length > 0 && (
-                      <div className="bots-toolcall-strip" aria-label="工具调用进度">
-                        {runningToolCalls.map((tc, idx) => (
-                          <span
-                            key={`${tc.name}-${idx}`}
-                            className={`bots-toolcall-pill is-${tc.status}`}
-                          >
-                            {tc.status === 'running' ? (
-                              <span className="bots-spinner-ring is-xs" aria-hidden="true"/>
-                            ) : tc.status === 'error' ? (
-                              <WarningCircle size={12} className="bot-icon-danger" aria-hidden="true"/>
-                            ) : (
-                              <Check size={12} className="bot-icon-ok" aria-hidden="true"/>
-                            )}
-                            <Wrench size={11} aria-hidden="true"/>
-                            <span>{tc.label}</span>
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                    <BotExecutionTraceBar liveSteps={runningToolCalls} liveStatus={runningStatus}/>
                     {runningStreamText ? (
                       <>
                         <div className="bots-msg-content">
@@ -3887,73 +3914,16 @@ function BotsWorkspace({userKey}: {userKey: string}) {
         </Modal>
       )}
 
-      {newBotOpen && (
-        <Modal title="新建 Bot" onClose={() => setNewBotOpen(false)}>
-          <div className="bot-api-form">
-            <div className="bots-avatar-picker" role="radiogroup" aria-label="选择图标">
-              {BOT_AVATAR_OPTIONS.map(opt => (
-                <button
-                  key={opt.key}
-                  type="button"
-                  role="radio"
-                  aria-checked={newBotAvatar === opt.key}
-                  aria-label={opt.label}
-                  title={opt.label}
-                  className={`bots-avatar-opt${newBotAvatar === opt.key ? ' is-active' : ''}`}
-                  onClick={() => setNewBotAvatar(opt.key)}
-                >
-                  <BotAvatarIcon avatar={opt.key} size={16}/>
-                </button>
-              ))}
-            </div>
-
-            <label className="form-field">
-              <span>名称</span>
-              <input
-                type="text"
-                maxLength={60}
-                value={newBotName}
-                onChange={e => setNewBotName(e.target.value)}
-                placeholder="例如：跟单助手 / 英语报价顾问"
-                autoFocus
-              />
-            </label>
-
-            <label className="form-field">
-              <span>一句话说明（可选）</span>
-              <input
-                type="text"
-                maxLength={240}
-                value={newBotDesc}
-                onChange={e => setNewBotDesc(e.target.value)}
-                placeholder="这个 Bot 擅长做什么"
-              />
-            </label>
-
-            <label className="form-field">
-              <span>灵魂设定（SOUL.md，可选）</span>
-              <textarea
-                rows={4}
-                value={newBotSoul}
-                onChange={e => setNewBotSoul(e.target.value)}
-                placeholder="例如：你是一位资深外贸跟单专家，回答简洁实用，遇到价格与交期会提醒核对成本…"
-              />
-            </label>
-
-            <div className="modal-actions">
-              <button type="button" className="btn" onClick={() => setNewBotOpen(false)}>取消</button>
-              <button
-                type="button"
-                className="btn primary"
-                disabled={creatingBot || !newBotName.trim()}
-                onClick={() => void handleCreateBot()}
-              >
-                {creatingBot ? '创建中…' : '创建 Bot'}
-              </button>
-            </div>
-          </div>
-        </Modal>
-      )}
+      <RoleTemplateModal
+        open={newBotOpen}
+        isAdmin={isAdmin}
+        companies={activeCompanies}
+        accounts={takeoverAccounts}
+        creating={creatingBot}
+        error={createBotError}
+        onSubmit={handleCreateFromTemplate}
+        onClose={() => setNewBotOpen(false)}
+      />
 
       {autoModalOpen && (
         <Modal

@@ -15,7 +15,9 @@ import type {
   ChatSuggestionRecord,
   ChatThread,
 } from '../chat-types';
+import {BotExecutionTraceBar} from '../shared/BotExecutionTraceBar';
 import {BotMarkdown} from '../shared/BotMarkdown';
+import {BotStarterCards, resolveStarterCards} from '../shared/BotStarterCards';
 import {botDesktopClient} from '../shared/bot-desktop-client';
 import {useGlobalBot} from '../shared/GlobalBotContext';
 import {GLOBAL_BOT_OFFLINE_COPY, resolveEffectiveScopedModel} from '../shared/global-bot-state';
@@ -180,6 +182,15 @@ export function ChatBotTab({
     () => [...recentSuggestions].reverse(),
     [recentSuggestions],
   );
+  const starterCards = useMemo(
+    () =>
+      resolveStarterCards({
+        surface: 'chat',
+        bot: globalBot.activeBot,
+        threadTitle: thread ? threadDisplayTitle(thread) : undefined,
+      }),
+    [globalBot.activeBot, thread],
+  );
 
   useEffect(() => {
     if (!globalBot.enabled) return;
@@ -251,9 +262,12 @@ export function ChatBotTab({
     });
   }
 
-  function triggerBotChatSend() {
-    const trimmed = chatDraft.trim();
+  function triggerBotChatSend(overridePrompt?: string) {
+    const trimmed = (overridePrompt ?? chatDraft).trim();
     if (!trimmed || runningTurn) return;
+    if (overridePrompt !== undefined) {
+      globalBot.updateDraft(storageScopeKey, overridePrompt);
+    }
     const title = boundToThread && thread ? `聊天 · ${threadDisplayTitle(thread)}` : '聊天通用问询';
     const summary = boundToThread && thread
       ? `当前聊天对象：${threadDisplayTitle(thread)}（${platformLabel}${thread.peerPhone ? ` · ${thread.peerPhone}` : ''}）`
@@ -265,6 +279,11 @@ export function ChatBotTab({
       prompt: trimmed,
       contextSummary: summary,
     });
+  }
+
+  function handleStarterSelect(prompt: string) {
+    setMode('chat');
+    triggerBotChatSend(prompt);
   }
 
   const isEffectiveChatMode = mode === 'chat' || !boundToThread;
@@ -311,9 +330,9 @@ export function ChatBotTab({
   const noThreadHint =
     isLiveMode && liveActiveChat
       ? liveActiveChat.isGroup
-        ? '群聊暂不提供回复建议，可切换「对话」直接向 Bot 提问。'
+        ? '群聊暂不提供回复建议，可切换「对话」直接向数字员工提问。'
         : '当前对话尚未入库，同步完成后自动启用回复建议。'
-      : '请选择左侧会话，或直接切换「对话」向 Bot 提问。';
+      : '请选择左侧会话，或直接切换「对话」向数字员工提问。';
 
   const pendingBubbleText =
     suggestionDraft.pendingIntent.trim() ||
@@ -516,9 +535,10 @@ export function ChatBotTab({
                   ) : (
                     <div className="gbot-msg-assistant">
                       <div className="gbot-msg-head">
-                        <span>{globalBot.activeBot?.name ?? 'Vela Bot'}</span>
+                        <span>{globalBot.activeBot?.name ?? '数字员工'}</span>
                         <time className="bot-tabular">{msg.createdAt.slice(11, 16)}</time>
                       </div>
+                      <BotExecutionTraceBar trace={msg.trace}/>
                       <BotMarkdown content={msg.content}/>
                     </div>
                   )}
@@ -527,9 +547,10 @@ export function ChatBotTab({
               {runningTurn && (
                 <div className="gbot-msg is-assistant is-running" role="status">
                   <div className="gbot-msg-head">
-                    <span>{globalBot.activeBot?.name ?? 'Vela Bot'}</span>
+                    <span>{globalBot.activeBot?.name ?? '数字员工'}</span>
                     <span>{runningTurn.status}</span>
                   </div>
+                  <BotExecutionTraceBar liveSteps={runningTurn.toolCalls} liveStatus={runningTurn.status}/>
                   {runningTurn.streamText && <BotMarkdown content={runningTurn.streamText}/>}
                 </div>
               )}
@@ -540,7 +561,7 @@ export function ChatBotTab({
             contextLoading && !hasEffectiveContext ? (
               <p className="chat-rp-empty-line" role="status">正在读取历史建议…</p>
             ) : (
-              <div className="gbot-empty">
+              <div className="gbot-empty is-starter">
                 <p>
                   {!thread
                     ? noThreadHint
@@ -548,6 +569,12 @@ export function ChatBotTab({
                       ? '已脱离当前聊天，直接输入问题即可通用问询。'
                       : '输入回复意图或直接回车，按当前聊天自动匹配语种生成双语方案。'}
                 </p>
+                <BotStarterCards
+                  compact
+                  cards={starterCards}
+                  disabled={Boolean(runningTurn)}
+                  onSelect={handleStarterSelect}
+                />
               </div>
             )
           )}
@@ -725,10 +752,10 @@ export function ChatBotTab({
                 isEffectiveChatMode
                   ? (!globalBot.desktopOnline
                       ? GLOBAL_BOT_OFFLINE_COPY.placeholder
-                      : '向 Bot 提问、查客户历史或下达指令…（Enter 发送）')
+                      : '向数字员工提问、查客户历史或下达指令…（Enter 发送）')
                   : '可选：说意图，回车直接发进流里生成建议…'
               }
-              aria-label={isEffectiveChatMode ? '向 Bot 发送消息' : '回复意图'}
+              aria-label={isEffectiveChatMode ? '向数字员工发送消息' : '回复意图'}
             />
 
             {!isEffectiveChatMode && intentCodePoints > 0 && (

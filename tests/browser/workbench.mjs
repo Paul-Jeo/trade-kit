@@ -1635,7 +1635,7 @@ test('PR 4 chat 312px right panel, AI review modal, archive modal, Copilot quick
   assert.equal(workspaceWrites, 0);
 
   // BLOCKER #5: After saving followup draft (leaving stageHint unchecked), reopening review modal (even after tab switch) must NOT re-check or re-submit the saved draft
-  await rightPanel.getByRole('tab', {name: 'Bot'}).click();
+  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
   await rightPanel.getByRole('tab', {name: '客户信息'}).click();
   await rightPanel.getByRole('button', {name: /刚聊的内容有 1 项新信息/}).click();
   await dialog.getByText('核对聊天提炼要点').waitFor();
@@ -1663,7 +1663,7 @@ test('PR 4 chat 312px right panel, AI review modal, archive modal, Copilot quick
   await dialog.waitFor({state: 'detached'});
 
   // 4. Bot tab contains upward quick-replies popover with add & render
-  await rightPanel.getByRole('tab', {name: 'Bot'}).click();
+  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
   const qrTrigger = rightPanel.getByRole('button', {name: /快捷话术/});
   await qrTrigger.click();
   await rightPanel.getByRole('button', {name: '新增话术'}).click();
@@ -2758,7 +2758,7 @@ test('Bots & Copilot Orca geometry guard: 44px headers, single focus rings, 28/3
   await page.setViewportSize({width: 1440, height: 900});
   await page.goto('https://vela.test/chat?platform=whatsapp');
   await page.locator('.chat-thread-item').first().click();
-  await page.locator('.chat-rp-tab', {hasText: 'Bot'}).click();
+  await page.locator('.chat-rp-tab', {hasText: '数字员工'}).click();
   await page.locator('.chat-rp-dock .vela-mp-trigger').waitFor();
   await assertSingleFocusRing('.chat-rp-intent-input', '.chat-rp-suggest-composer');
   const copilot = await page.evaluate(() => {
@@ -2922,7 +2922,7 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   const navOrder = await page.evaluate(() =>
     Array.from(document.querySelectorAll('#app-sidebar .sb-nav .sb-row .sb-row-label')).map(el => el.textContent?.trim()),
   );
-  assert.deepEqual(navOrder, ['概览', '聊天', '获客', '客户', '订单', 'Bots', '资料库', '外贸知识库']);
+  assert.deepEqual(navOrder, ['概览', '聊天', '获客', '客户', '订单', '数字员工', '资料库', '外贸知识库']);
   assert.equal(await page.locator('#app-sidebar .sb-nav .sb-sep').count(), 1);
   await page.locator('#app-sidebar .sb-footer').getByRole('button', {name: '设置'}).waitFor({state: 'visible'});
   await page.locator('[data-shell-right-toggle="header"]').waitFor({state: 'visible'});
@@ -3011,20 +3011,20 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   await page.keyboard.press('Escape');
 
   // Expand to /bots seamlessly carries active bot + scoped chat
-  await page.locator('.global-bot-sidebar').getByRole('button', {name: '展开到 Bots 工作台'}).click();
+  await page.locator('.global-bot-sidebar').getByRole('button', {name: '展开到数字员工工作台'}).click();
   await page.waitForURL(/\/bots/);
   await page.locator('.bots-orca-shell').waitFor();
   assert.equal(await page.locator('.global-bot-sidebar').count(), 0);
   assert.equal(await countVisibleRightToggles(page), 1);
 
-  // 2. Fused /chat 312px 客户信息 | Bot panel: zero double drawers, single textarea, zero fixed intent pills, no top grey bar, bind toggle & A/B draft isolation
+  // 2. Fused /chat 312px 客户信息 | 数字员工 panel: zero double drawers, single textarea, zero fixed intent pills, no top grey bar, bind toggle & A/B draft isolation
   await page.goto('https://vela.test/chat?platform=whatsapp');
   await page.locator('.chat-thread-item', {hasText: 'Minh Solar Trading'}).click();
   assert.equal(await countVisibleRightToggles(page), 1);
   assert.equal(await page.locator('.global-bot-sidebar').count(), 0);
 
   const rightPanel = page.locator('.chat-right-panel');
-  await rightPanel.getByRole('tab', {name: 'Bot'}).click();
+  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
   await rightPanel.locator('.chat-bot-pane').waitFor();
   const chatBotMetrics = await rightPanel.evaluate(el => {
     const text = el.textContent ?? '';
@@ -3064,7 +3064,7 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   await openAccessPage.locator('#app-sidebar').waitFor();
   assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('button', {name: /对外展示/}).count(), 0);
   assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('link', {name: '获客'}).count(), 0);
-  assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('link', {name: 'Bots'}).count(), 0);
+  assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('link', {name: '数字员工'}).count(), 0);
   assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('button', {name: '外贸知识库'}).count(), 0);
   assert.equal(await countVisibleRightToggles(openAccessPage), 0);
   await openAccessPage.goto('https://vela.test/trade-guide');
@@ -5921,7 +5921,7 @@ test('UI Distill Plan A: chat 312px stream without dual-Bot binding, Bots Home a
   assert.equal(await rightPanel.getByRole('button', {name: /快捷改绑|快捷更新/}).count(), 0);
 
   // 2. Switch to Bot tab: verify 312px width, 0 overflow, all 4 removals, AND BLOCKER 6 real DOM Range measurement on GPT-5.4 & Claude Sonnet 4.6
-  await rightPanel.getByRole('tab', {name: 'Bot'}).click();
+  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
   await rightPanel.locator('.chat-rp-suggestion-item.is-adopted').waitFor();
 
   async function measureModelTriggerFit() {
@@ -6147,10 +6147,11 @@ test('UI Distill Plan A: chat 312px stream without dual-Bot binding, Bots Home a
   await page.waitForFunction(() => document.querySelector('.bots-auto-switch[role="switch"][aria-label*="每日晚间聊天建档与跟进整理"]')?.getAttribute('aria-checked') === 'false');
   await page.locator('.bots-home-meta-count', {hasText: '1/2'}).waitFor();
 
-  // BotSettingsView: full access info block for full-access Bot
+  // BotSettingsView: full access info block for full-access Bot (technical controls moved inside Admin 高级定制 drawer)
   await page.locator('.bots-right-tab', {hasText: '设置'}).click();
   await page.locator('.bots-settings-view').getByText('已对 Agent 开放全部工作区数据与工具').waitFor();
-  await page.locator('.bot-inset-row-btn', {hasText: '工作区能力'}).click();
+  await page.locator('[data-open-advanced-drawer="true"]').click();
+  await page.locator('[data-admin-advanced-drawer="true"] .bot-inset-row-btn', {hasText: '模块读写边界'}).click();
   await page.locator('.bots-settings-view').getByText('访问权限：完全访问').waitFor();
   assert.equal(await page.locator('.bots-settings-view').getByText('高级数据权限').count(), 0);
 
@@ -6357,7 +6358,8 @@ test('remove-policy-gates (Bots Web mode): direct CRM run without approvedAccoun
   await settingsView.locator('.bot-inset-row-btn', {hasText: '工作流与技能'}).click();
   await settingsView.getByText('vela-quote-assistant · 需桌面端').waitFor();
   await settingsView.getByRole('button', {name: '返回设置'}).click();
-  await settingsView.locator('.bot-inset-row-btn', {hasText: '工作区能力'}).click();
+  await settingsView.locator('[data-open-advanced-drawer="true"]').click();
+  await page.locator('[data-admin-advanced-drawer="true"] .bot-inset-row-btn', {hasText: '模块读写边界'}).click();
   await settingsView.getByText('访问权限：受限访问（未完全开放）').waitFor();
   assert.equal(await settingsView.getByRole('button', {name: '授权聊天账号'}).count(), 0);
   assert.equal(await settingsView.getByText('解析聊天附件').count(), 0);
@@ -6545,7 +6547,7 @@ test('Chat prefill retries in place, syncs the workspace and opens the order dir
   await prefillBar.getByRole('button', {name: '生成单证'}).click();
   const infoFeedback = prefillBar.locator('.chat-prefill-feedback.is-info[role="status"]');
   await infoFeedback.waitFor();
-  const botsLink = infoFeedback.getByRole('link', {name: '前往 Bots 查看'});
+  const botsLink = infoFeedback.getByRole('link', {name: '前往数字员工查看'});
   await botsLink.waitFor();
   assert.equal(await botsLink.getAttribute('href'), '/bots');
 });
@@ -6802,8 +6804,8 @@ test('PAUL-9 bound Gmail/MCP single & batch send, lookup recovery, analytics rep
   // 2. Right-hand Bot sidebar: type 一键开发客户 光伏组件 越南 -> runs workflow & jumps directly to Tab 5
   await page.keyboard.press('Control+.');
   await page.locator('.global-bot-sidebar').waitFor();
-  await page.getByLabel('向 Bot 发送消息').fill('一键开发客户 光伏组件 越南');
-  await page.getByLabel('向 Bot 发送消息').press('Enter');
+  await page.getByLabel('向数字员工发送消息').fill('一键开发客户 光伏组件 越南');
+  await page.getByLabel('向数字员工发送消息').press('Enter');
   await page.locator('[data-autopilot-status="completed"]').waitFor();
   assert.equal(autopilotCalled, 1);
   await page.locator('.gbot-autopilot-links').getByRole('button', {name: '前往触达分析'}).click();
@@ -7082,7 +7084,7 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   const navOrder = await page.evaluate(() =>
     Array.from(document.querySelectorAll('#app-sidebar .sb-nav .sb-row .sb-row-label')).map(el => el.textContent?.trim()),
   );
-  assert.deepEqual(navOrder, ['概览', '聊天', '获客', '客户', '订单', 'Bots', '资料库', '外贸知识库']);
+  assert.deepEqual(navOrder, ['概览', '聊天', '获客', '客户', '订单', '数字员工', '资料库', '外贸知识库']);
 
   // Expand 资料库 and verify 企业知识库 keeps /knowledge route
   await sidebar.getByRole('button', {name: '资料库'}).click();
@@ -8115,4 +8117,315 @@ test('PAUL-32 Wave 1B: 2-Tab KB drag-drop auto-classification, 1-click policy to
   assert.equal(await recallPanel.getByText(/内部核算：/).count(), 0);
   await kb.getByRole('tab', {name: /内部报价底线与风控红线/}).click();
   assert.equal(await kb.getByRole('button', {name: /从产品库同步|新增|导入|编辑|删除|废弃|保存|登记/}).count(), 0);
+});
+
+test('PAUL-34 Digital Employees UI: 1+5 role templates, admin-only advanced drawer & boss_distiller guard, 3 starter cards, 1-line trace bar, draft-assist toggle & simplified onboarding', async context => {
+  const nowIso = new Date().toISOString();
+  const masterId = '11111111-1111-4111-8111-111111111111';
+  const masterHomeChatId = '22222222-2222-4222-8222-222222222222';
+  const traceChatId = '33333333-3333-4333-8333-333333333333';
+  const accId = '44444444-4444-4444-8444-444444444444';
+  const threadId = '55555555-5555-4555-8555-555555555555';
+
+  const makeWorkspace = twoCompanies => {
+    let data = qaWorkspace();
+    if (twoCompanies) {
+      data = saveCompany(data, {
+        ...newCompany(),
+        id: 'company-b',
+        name: '二号工厂有限公司',
+        address: '测试路 2 号',
+        contact: '李厂长',
+        phone: '+00 0000 1111',
+        email: 'factory2@example.test',
+      });
+    }
+    return data;
+  };
+
+  async function openPaul34Page({role = 'admin', twoCompanies = false, withTrace = false} = {}) {
+    const data = makeWorkspace(twoCompanies);
+    const bots = [
+      {
+        id: masterId,
+        name: 'CRM 助手',
+        description: '默认主力数字员工',
+        avatar: 'robot',
+        presetKind: 'crm',
+        agent: 'codex',
+        model: 'gpt-5.4',
+        reasoningEffort: 'medium',
+        effort: 'medium',
+        thinkingEnabled: false,
+        permissionMode: 'full-access',
+        docRevision: 1,
+        profileVersion: 1,
+        scopeVersion: 1,
+        paused: false,
+        soul: 'SOUL BODY',
+        memory: '',
+        enabledMcpIds: [],
+        capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true},
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+    const chats = [
+      {
+        id: masterHomeChatId,
+        botId: masterId,
+        title: '主聊天',
+        isHome: true,
+        contextScopeKey: null,
+        codexThreadId: null,
+        lastMessagePreview: '',
+        lastMessageAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      ...(withTrace ? [{
+        id: traceChatId,
+        botId: masterId,
+        title: '执行记录会话',
+        isHome: false,
+        contextScopeKey: null,
+        codexThreadId: null,
+        lastMessagePreview: '已核对知识库与客户档案',
+        lastMessageAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      }] : []),
+    ];
+    const messagesByChat = {
+      [masterHomeChatId]: [],
+      ...(withTrace ? {
+        [traceChatId]: [
+          {
+            id: 'msg-u-1',
+            botId: masterId,
+            chatId: traceChatId,
+            role: 'user',
+            content: '帮我查一下客户报价规则',
+            status: 'done',
+            createdAt: nowIso,
+          },
+          {
+            id: 'msg-a-1',
+            botId: masterId,
+            chatId: traceChatId,
+            role: 'assistant',
+            content: '已为您核对企业知识库与客户档案。',
+            status: 'done',
+            trace: {
+              runId: 'run-p34-1',
+              steps: [
+                {name: 'kb_search', label: '检索企业知识库', status: 'done', startedAt: '2026-12-30T10:00:00.000Z', finishedAt: '2026-12-30T10:00:00.600Z'},
+                {name: 'crm_get_customer', label: '读取客户档案', status: 'done', startedAt: '2026-12-30T10:00:00.600Z', finishedAt: '2026-12-30T10:00:01.400Z'},
+              ],
+              usage: {inputTokens: 960, outputTokens: 210},
+            },
+            createdAt: nowIso,
+          },
+        ],
+      } : {}),
+    };
+    let account = {
+      id: accId,
+      companyId: data.companies[0].id,
+      draftAssistEnabled: false,
+      memberId: 'qa',
+      memberName: '测试员',
+      waJid: '8613800001111@s.whatsapp.net',
+      displayPhone: '+86 138 0000 1111',
+      label: '华妍主号',
+      status: 'active',
+      lastCursor: 0,
+      lastSeenAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const thread = {
+      id: threadId,
+      waAccountId: accId,
+      memberId: 'qa',
+      memberName: '测试员',
+      peerJid: '84901234567@s.whatsapp.net',
+      peerPhone: '+84 901234567',
+      peerName: 'Nguyen Minh',
+      isGroup: false,
+      customerId: null,
+      customer: null,
+      customerCandidates: [],
+      detectedLang: 'en',
+      lastMessageAt: nowIso,
+      lastDirection: 'in',
+      lastPreview: 'Need quotation',
+      needsReply: true,
+      messageCount: 1,
+    };
+    const accountPatches = [];
+    const createdProfiles = [];
+
+    const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+    const errors = [];
+    context.after(async () => {
+      await page.close();
+      assert.deepEqual(errors, []);
+    });
+    page.setDefaultTimeout(6000);
+    page.on('pageerror', err => errors.push(err.message));
+    await page.addInitScript(companyId => {
+      localStorage.setItem('trade-kit-current-company', companyId);
+    }, data.companies[0].id);
+
+    await page.route('**/*', route => {
+      const req = route.request();
+      const {pathname} = new URL(req.url());
+      if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+      if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+      if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+      if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role, name: '测试员'}}});
+      if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+      if (pathname === '/api/crm/snapshot') return route.fulfill({json: makeBrowserCrmSnapshot([])});
+      if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+      if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots, chats, automations: []}});
+      if (pathname === '/api/bots/profiles' && req.method() === 'POST') {
+        const body = req.postDataJSON();
+        createdProfiles.push(body);
+        const newBot = {
+          ...bots[0],
+          id: '99999999-9999-4999-8999-999999999999',
+          name: body.rolePresetId === 'quote_desk' ? '智能核价与单证专员' : '经营参谋与销冠蒸馏官',
+          presetKind: 'custom',
+          roleTemplate: {id: body.rolePresetId, presetId: body.rolePresetId, name: body.rolePresetId, bindings: []},
+        };
+        const homeChat = {
+          id: '88888888-8888-4888-8888-888888888888',
+          botId: newBot.id,
+          title: '主聊天',
+          isHome: true,
+          contextScopeKey: null,
+          codexThreadId: null,
+          lastMessagePreview: '',
+          lastMessageAt: nowIso,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        bots.push(newBot);
+        chats.push(homeChat);
+        messagesByChat[homeChat.id] = [];
+        return route.fulfill({json: {bot: newBot, homeChat}});
+      }
+      if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+      const msgMatch = pathname.match(/^\/api\/bots\/chats\/([^/]+)\/messages$/);
+      if (msgMatch) return route.fulfill({json: {messages: messagesByChat[msgMatch[1]] ?? []}});
+      if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: [], totalPending: 0, counts: {crm: 0, prefill: 0, reply: 0, decision: 0}, nextCursor: null}});
+      if (pathname === '/api/bots/decisions') return route.fulfill({json: {decisions: []}});
+      if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
+      if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
+      if (pathname === '/api/bots/review') return route.fulfill({json: {items: [], groups: [], pendingCount: 0, nextCursor: null}});
+      if (pathname === '/api/bots/prefills') return route.fulfill({json: {proposals: []}});
+      if (pathname === '/api/bots/silent-followups') return route.fulfill({json: {dayKey: '2026-12-30', hints: []}});
+      if (pathname === '/api/bots/takeover') return route.fulfill({json: {accounts: []}});
+      if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
+      if (pathname === '/api/chat/accounts') return route.fulfill({json: {accounts: [account]}});
+      if (pathname === `/api/chat/accounts/${accId}` && req.method() === 'PATCH') {
+        const body = req.postDataJSON();
+        accountPatches.push(body);
+        account = {...account, ...body, updatedAt: nowIso};
+        return route.fulfill({json: {account}});
+      }
+      if (pathname === '/api/chat/threads') return route.fulfill({json: {threads: [thread], hasMore: false}});
+      if (pathname === `/api/chat/threads/${threadId}/messages`) return route.fulfill({json: {thread, messages: [], hasMore: false}});
+      if (pathname === `/api/chat/threads/${threadId}/customer-context`) return route.fulfill({json: {threadId, linkedCustomer: null, candidates: [], recentSuggestions: []}});
+      if (pathname === '/api/chat/reminders') return route.fulfill({json: {reminders: []}});
+      if (pathname.endsWith('/activity')) return route.fulfill({json: {activityEpoch: 1}});
+      errors.push(`unexpected route: ${req.method()} ${pathname}`);
+      return route.fulfill({status: 404, json: {error: 'unexpected'}});
+    });
+
+    return {page, accountPatches, createdProfiles};
+  }
+
+  // 1. Admin on /bots: 3 starter cards, 1-line collapsed trace bar -> expands on click, 1+5 template modal (all 5 incl. boss_distiller), Admin 高级定制 drawer
+  const adminSession = await openPaul34Page({role: 'admin', twoCompanies: true, withTrace: true});
+  await adminSession.page.goto('https://vela.test/bots');
+  await adminSession.page.locator('.bots-orca-shell').waitFor();
+  assert.equal(await adminSession.page.locator('.bots-orca-left-title').textContent(), '数字员工');
+  assert.equal(await adminSession.page.locator('[data-starter-card="true"]').count(), 3);
+
+  // Switch to trace chat: verify default-collapsed 1-line trace bar expands on click
+  await adminSession.page.getByRole('button', {name: /执行记录会话/}).first().click();
+  const traceToggle = adminSession.page.locator('[data-execution-trace="true"] .bot-trace-toggle');
+  await traceToggle.waitFor();
+  assert.equal(await traceToggle.getAttribute('aria-expanded'), 'false');
+  assert.match(await traceToggle.textContent(), /已执行 2 步.*查知识库 1 次/);
+  await traceToggle.click();
+  assert.equal(await traceToggle.getAttribute('aria-expanded'), 'true');
+  await adminSession.page.locator('.bot-trace-steps').getByText('检索企业知识库').waitFor();
+
+  // Open RoleTemplateModal as Admin: sees all 5 specialist templates including boss_distiller
+  await adminSession.page.getByRole('button', {name: '从岗位模板启用数字员工'}).click();
+  assert.equal(await adminSession.page.locator('[data-role-template]').count(), 5);
+  await adminSession.page.locator('[data-role-template="boss_distiller"]').waitFor();
+  await adminSession.page.locator('[data-role-template="quote_desk"]').click();
+  await adminSession.page.getByRole('button', {name: '一键启用'}).click();
+  assert.equal(adminSession.createdProfiles.length, 1);
+  assert.equal(adminSession.createdProfiles[0].rolePresetId, 'quote_desk');
+
+  // Admin Settings shows 高级定制 drawer button containing SOUL.md / MCP / BotScope
+  await adminSession.page.locator('.bots-right-tab', {hasText: '设置'}).click();
+  await adminSession.page.locator('[data-open-advanced-drawer="true"]').click();
+  const advDrawer = adminSession.page.locator('[data-admin-advanced-drawer="true"]');
+  await advDrawer.waitFor();
+  await advDrawer.getByText('SOUL.md').waitFor();
+  await advDrawer.getByText('MCP 工具服务').waitFor();
+  await advDrawer.getByRole('button', {name: '关闭高级定制'}).click();
+
+  // 2. GlobalBotSidebar & ChatBotTab empty states: strictly 3 starter cards + Chat topbar 1-click AI draft-assist toggle
+  await adminSession.page.goto('https://vela.test/');
+  await adminSession.page.locator('[data-shell-right-toggle="header"]').click();
+  await adminSession.page.locator('.global-bot-sidebar').waitFor();
+  assert.equal(await adminSession.page.locator('.global-bot-sidebar [data-starter-card="true"]').count(), 3);
+
+  await adminSession.page.goto('https://vela.test/chat?platform=whatsapp');
+  await adminSession.page.locator('.chat-thread-item').first().click();
+  const draftAssistBtn = adminSession.page.locator('[data-draft-assist-toggle="true"]').first();
+  await draftAssistBtn.waitFor();
+  assert.equal(await draftAssistBtn.getAttribute('aria-pressed'), 'false');
+  await draftAssistBtn.click();
+  await adminSession.page.waitForFunction(() => document.querySelector('[data-draft-assist-toggle="true"]')?.getAttribute('aria-pressed') === 'true');
+  assert.deepEqual(adminSession.accountPatches.at(-1), {draftAssistEnabled: true});
+
+  await adminSession.page.locator('.chat-rp-tab', {hasText: '数字员工'}).click();
+  assert.equal(await adminSession.page.locator('.chat-bot-pane [data-starter-card="true"]').count(), 3);
+
+  // Light & dark zero overflow across 1440px, 1280px+312px, and 390px mobile
+  for (const scheme of ['light', 'dark']) {
+    await adminSession.page.emulateMedia({colorScheme: scheme});
+    for (const vp of [{width: 1440, height: 900}, {width: 1280, height: 800}, {width: 390, height: 844}]) {
+      await adminSession.page.setViewportSize(vp);
+      await adminSession.page.goto('https://vela.test/bots');
+      await adminSession.page.locator('.bots-orca-shell').waitFor();
+      assert.equal(
+        await adminSession.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+        0,
+        `/bots ${vp.width}px (${scheme}) must have 0 overflow`,
+      );
+    }
+  }
+  await adminSession.page.emulateMedia({colorScheme: 'light'});
+
+  // 3. Non-admin member: hides boss_distiller in template modal AND hides 高级定制 / SOUL.md in Settings
+  const memberSession = await openPaul34Page({role: 'member', twoCompanies: false, withTrace: false});
+  await memberSession.page.goto('https://vela.test/bots');
+  await memberSession.page.locator('.bots-orca-shell').waitFor();
+  await memberSession.page.getByRole('button', {name: '从岗位模板启用数字员工'}).click();
+  assert.equal(await memberSession.page.locator('[data-role-template]').count(), 4);
+  assert.equal(await memberSession.page.locator('[data-role-template="boss_distiller"]').count(), 0);
+  await memberSession.page.keyboard.press('Escape');
+
+  await memberSession.page.locator('.bots-right-tab', {hasText: '设置'}).click();
+  assert.equal(await memberSession.page.locator('[data-open-advanced-drawer="true"]').count(), 0);
+  assert.equal(await memberSession.page.getByText('SOUL.md').count(), 0);
 });

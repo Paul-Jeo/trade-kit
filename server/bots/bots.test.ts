@@ -1911,6 +1911,77 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         await call(`/bots/chats/${chatA1.id}/messages`, privileged, { role: "user", content: "hijack" }, 404);
         await call(`/bots/profiles/${botA.id}/chats`, privileged, { contextScopeKey: "customer:cust-a" }, 404);
       });
+
+      await t.test("PAUL-34 role templates enforce zero-DDL presets, boss_distiller admin-only read-only guard, and meta_json.trace persistence", async () => {
+        // Non-admin can create specialist templates (outbound_hunter / quote_desk) with minimal propose grants
+        const hunterRes = (await call("/bots/profiles", web, {
+          rolePresetId: "outbound_hunter",
+          companyId: "factory-led",
+          materialTags: ["LED", "东南亚"],
+        })).data;
+        assert.equal(hunterRes.bot.presetKind, "custom");
+        assert.equal(hunterRes.bot.name, "海外主动获客专员");
+        assert.equal(hunterRes.bot.roleTemplate?.presetId, "outbound_hunter");
+        assert.equal(hunterRes.bot.roleTemplate?.companyId, "factory-led");
+        assert.deepEqual(hunterRes.bot.roleTemplate?.materialTags, ["LED", "东南亚"]);
+        assert.equal(hunterRes.bot.coreGrants?.writeMode, "propose");
+        assert.equal(hunterRes.bot.coreGrants?.allowProposals, true);
+        assert.equal(hunterRes.bot.coreGrants?.modules.prospecting, true);
+        assert.equal(hunterRes.bot.coreGrants?.modules.orders, false);
+        assert.equal(hunterRes.bot.coreGrants?.allowAllCompanies, false);
+        assert.deepEqual(hunterRes.bot.coreGrants?.companyIds, ["factory-led"]);
+
+        // Non-admin attempting boss_distiller MUST receive 403
+        await call("/bots/profiles", web, { rolePresetId: "boss_distiller" }, 403);
+        await call("/bots/profiles", web, {
+          name: "Sneaky Boss",
+          roleTemplate: { id: "boss_distiller", presetId: "boss_distiller" },
+        }, 403);
+
+        // Admin creating boss_distiller succeeds with strict read-only grants (propose + allowProposals: false)
+        const bossRes = (await call("/bots/profiles", privileged, {
+          rolePresetId: "boss_distiller",
+        })).data;
+        assert.equal(bossRes.bot.presetKind, "custom");
+        assert.equal(bossRes.bot.name, "经营参谋与销冠蒸馏官");
+        assert.equal(bossRes.bot.roleTemplate?.presetId, "boss_distiller");
+        assert.equal(bossRes.bot.coreGrants?.writeMode, "propose");
+        assert.equal(bossRes.bot.coreGrants?.allowProposals, false);
+
+        // Even admin cannot widen boss_distiller grants to direct write or allowProposals=true
+        const badGrants = {
+          ...bossRes.bot.coreGrants,
+          writeMode: "direct",
+          allowProposals: true,
+        };
+        await call(`/bots/profiles/${bossRes.bot.id}/grants`, privileged, {
+          expectedScopeVersion: bossRes.bot.scopeVersion,
+          coreGrants: badGrants,
+        }, 400, "PATCH");
+
+        // Persisted meta_json.trace round-trips on assistant messages
+        const tracePayload = {
+          runId: "run-trace-1",
+          steps: [
+            {
+              name: "kb_search",
+              label: "检索企业知识库",
+              status: "done",
+              startedAt: "2026-12-30T10:00:00.000Z",
+              finishedAt: "2026-12-30T10:00:00.900Z",
+            },
+          ],
+          usage: { inputTokens: 840, outputTokens: 190 },
+        };
+        const savedMsg = (await call(`/bots/chats/${hunterRes.homeChat.id}/messages`, web, {
+          role: "assistant",
+          content: "已完成潜客初筛。",
+          trace: tracePayload,
+        })).data;
+        assert.deepEqual(savedMsg.message.trace, tracePayload);
+        const listed = (await call(`/bots/chats/${hunterRes.homeChat.id}/messages`, web)).data;
+        assert.deepEqual(listed.messages.at(-1).trace, tracePayload);
+      });
     });
   } finally {
     await app.close();

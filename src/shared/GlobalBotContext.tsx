@@ -51,7 +51,7 @@ import {
   type ProviderModelPickerChange,
 } from './provider-model-picker-state.ts';
 import {readableError} from './ui-errors.ts';
-import {botTurns, type ScopedRunningTurn} from './bot-turns.ts';
+import {botTurns, buildTurnTrace, type ScopedRunningTurn} from './bot-turns.ts';
 
 export interface GlobalBotContextValue {
   enabled: boolean;
@@ -382,11 +382,11 @@ export function GlobalBotProvider({
       if (!trimmed || !enabledRef.current) return null;
       const bot = activeBotRef.current;
       if (!bot) {
-        setScopeErrorByKey(prev => ({...prev, [storageScopeKey]: '未找到可用 Bot，请先前往 Bots 页面确认。'}));
+        setScopeErrorByKey(prev => ({...prev, [storageScopeKey]: '未找到可用数字员工，请先前往数字员工工作台确认。'}));
         return null;
       }
       if (bot.paused) {
-        setScopeErrorByKey(prev => ({...prev, [storageScopeKey]: `「${bot.name}」当前已暂停，请先在 Bots 设置中启用。`}));
+        setScopeErrorByKey(prev => ({...prev, [storageScopeKey]: `「${bot.name}」当前已暂停，请先在数字员工设置中启用。`}));
         return null;
       }
 
@@ -536,12 +536,15 @@ export function GlobalBotProvider({
           const replyText = result.ok
             ? (result.text || '（已完成，无文本回复）')
             : readableError(result.error, `未能获得回复，请检查 ${PROVIDER_META[effective.provider].name} 账号状态后重试。`);
+          const latestTurn = botTurns.snapshot()[currentChat.id] ?? turn;
+          const trace = buildTurnTrace(latestTurn, result.usage);
           const savedReply = await appendBotChatMessage(currentChat.id, {
             role: 'assistant',
             content: replyText,
             status: result.ok ? 'done' : 'error',
             codexThreadId: result.codexThreadId,
             expectedProfileVersion: bot.profileVersion,
+            ...(trace ? {trace} : {}),
           });
           if (shouldPersistScopedTurnReply({turnSessionKey, currentSessionKey: sessionKeyRef.current})) {
             setChats(prev => prev.map(c => (c.id === savedReply.chat.id ? savedReply.chat : c)));

@@ -2,8 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { isAutomatedGreetingMergeable, isMetaKey, normalizePhone, sanitizeDownloadFilename } from "../../src/chat-types.ts";
 import type {
-  ChatActivity, ChatCustomer, ChatMediaCheckResult, ChatMediaItem, ChatMessage, ChatPlatform, ChatSyncMessage,
-  ChatSyncPayload, ChatSyncResult, ChatSyncThread, ChatThread, WaAccount,
+  ChatAccountPatchRequest, ChatActivity, ChatCustomer, ChatMediaCheckResult, ChatMediaItem, ChatMessage, ChatPlatform,
+  ChatSyncMessage, ChatSyncPayload, ChatSyncResult, ChatSyncThread, ChatThread, WaAccount,
 } from "../../src/chat-types.ts";
 import type { User } from "../auth.ts";
 import { ApiError } from "../api-error.ts";
@@ -48,7 +48,9 @@ function accountByJid(waJid: string) {
 }
 
 export const accountOwner = (user: User) => user.role === "admin" ? null : user.id;
-const accountSelect = `SELECT a.id,a.member_id AS "memberId",m.name AS "memberName",a.wa_jid AS "waJid",
+const accountSelect = `SELECT a.id,a.company_id AS "companyId",
+  COALESCE((a.takeover_policy->>'draftAssistEnabled')::boolean, a.takeover_mode<>'off') AS "draftAssistEnabled",
+  a.member_id AS "memberId",m.name AS "memberName",a.wa_jid AS "waJid",
   a.display_phone AS "displayPhone",a.label,a.status,a.last_cursor::float8 AS "lastCursor",
   a.reminder_enabled_at AS "reminderEnabledAt",a.reminder_delay_seconds AS "reminderDelaySeconds",
   a.last_seen_at AS "lastSeenAt",a.created_at AS "createdAt",a.updated_at AS "updatedAt"
@@ -69,15 +71,26 @@ export async function accounts(user: User, platform?: ChatPlatform) {
   return rows;
 }
 
-export async function registerAccount(user: User, waJid: string, phone: string, label: string) {
+export async function registerAccount(
+  user: User,
+  waJid: string,
+  phone: string,
+  label: string,
+  companyId: string | null = null,
+) {
   const meta = isMetaKey(waJid);
   if (meta) label = label.trim();
+  const cleanCompanyId = companyId ? companyId.trim() || null : null;
   return accountTransaction(await accountByJid(waJid) ?? "register:" + waJid, async c => {
-    await c.query(`INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,display_phone,label,status)
-      VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace_id,wa_jid) DO UPDATE SET label=excluded.label,updated_at=now()
-      WHERE wa_accounts.member_id=excluded.member_id AND wa_accounts.wa_jid LIKE 'zalo:%'
-        AND wa_accounts.status<>'disabled' AND wa_accounts.label='' AND btrim(excluded.label)<>''`,
-      [randomUUID(), workspaceId, user.id, waJid, meta ? "" : phone, label, user.role === "admin" ? "active" : "pending"]);
+    await c.query(`INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,display_phone,label,status,company_id)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(workspace_id,wa_jid) DO UPDATE SET
+        label=CASE WHEN wa_accounts.wa_jid LIKE 'zalo:%' AND wa_accounts.label='' AND btrim(excluded.label)<>'' THEN excluded.label ELSE wa_accounts.label END,
+        company_id=COALESCE(wa_accounts.company_id, excluded.company_id),
+        updated_at=now()
+      WHERE wa_accounts.member_id=excluded.member_id AND wa_accounts.status<>'disabled'
+        AND ((wa_accounts.wa_jid LIKE 'zalo:%' AND wa_accounts.label='' AND btrim(excluded.label)<>'')
+          OR (wa_accounts.company_id IS NULL AND excluded.company_id IS NOT NULL))`,
+      [randomUUID(), workspaceId, user.id, waJid, meta ? "" : phone, label, user.role === "admin" ? "active" : "pending", cleanCompanyId]);
     const { rows } = await c.query<WaAccount>(accountSelect + " AND a.wa_jid=$2" + (meta ? " FOR UPDATE OF a" : ""), [workspaceId, waJid]);
     if (rows[0].memberId !== user.id) throw new ApiError(409, "该账号已被占用，请联系管理员");
     if (meta && rows[0].status !== "disabled" && label && label !== rows[0].label) {
@@ -86,6 +99,39 @@ export async function registerAccount(user: User, waJid: string, phone: string, 
       return { ...rows[0], label, updatedAt: updated.rows[0].updatedAt };
     }
     return rows[0];
+  });
+}
+
+export async function patchAccount(user: User, id: string, patch: ChatAccountPatchRequest): Promise<WaAccount> {
+  return accountTransaction(id, async c => {
+    const cur = await c.query<{ member_id: string; status: string }>(
+      "SELECT member_id,status FROM wa_accounts WHERE workspace_id=$1 AND id=$2 FOR UPDATE",
+      [workspaceId, id],
+    );
+    if (!cur.rowCount) throw new ApiError(404, "找不到账号");
+    const row = cur.rows[0];
+    if (user.role !== "admin" && (row.member_id !== user.id || row.status === "disabled")) {
+      throw denied();
+    }
+    const sets: string[] = [];
+    const params: unknown[] = [workspaceId, id];
+    if (patch.label !== undefined) {
+      params.push(patch.label);
+      sets.push(`label=$${params.length}`);
+    }
+    if (patch.companyId !== undefined) {
+      params.push(patch.companyId);
+      sets.push(`company_id=$${params.length}`);
+    }
+    if (patch.draftAssistEnabled !== undefined) {
+      params.push(patch.draftAssistEnabled);
+      sets.push(`takeover_policy=jsonb_set(COALESCE(takeover_policy,'{}'::jsonb),'{draftAssistEnabled}',to_jsonb($${params.length}::boolean),true)`);
+    }
+    if (sets.length > 0) {
+      sets.push("updated_at=now()");
+      await c.query(`UPDATE wa_accounts SET ${sets.join(",")} WHERE workspace_id=$1 AND id=$2`, params);
+    }
+    return (await c.query<WaAccount>(accountSelect + " AND a.id=$2", [workspaceId, id])).rows[0];
   });
 }
 

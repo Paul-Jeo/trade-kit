@@ -64,7 +64,7 @@ export type WaAccount = {
 };
 
 /** PATCH /api/chat/accounts/:id. Omit companyId to keep the binding, or send null to clear it. */
-export type ChatAccountPatchRequest = Pick<WaAccount, "companyId" | "draftAssistEnabled">;
+export type ChatAccountPatchRequest = Partial<Pick<WaAccount, "label" | "companyId" | "draftAssistEnabled">>;
 export type ChatAccountPatchResponse = { account: WaAccount };
 
 export type ChatCustomer = { id: string; name: string; phone: string; contact: string };

@@ -330,17 +330,24 @@ export class DraftTranslateController {
   }
 }
 
-async function registerAccount(snapshot, request, cachedAccount, slotAlias = '') {
+async function registerAccount(snapshot, request, cachedAccount, slotAlias = '', slotCompanyId = '') {
   const {waJid} = snapshot;
   const meta = isMetaKey(waJid);
   const label = resolveSlotAccountLabel({alias: slotAlias, accountName: snapshot.accountName});
   const displayPhone = meta || isZaloKey(waJid) || waJid.endsWith('@lid') ? '' : waJid.split('@')[0];
+  const cleanCompanyId = typeof slotCompanyId === 'string' ? slotCompanyId.trim() : '';
+  const needsCompanySync = Boolean(cleanCompanyId && (!cachedAccount || cachedAccount.companyId !== cleanCompanyId));
   const needsLabelSync = shouldSyncAccountLabel({cachedAccount, label, isMeta: meta});
   let account = cachedAccount && cachedAccount.waJid === waJid && cachedAccount.status === 'active' && cachedAccount.id
-    && !needsLabelSync
+    && !needsLabelSync && !needsCompanySync
     ? cachedAccount : null;
   if (!account) {
-    ({account} = await request('accounts/register', {waJid, displayPhone, ...(meta || label ? {label} : {})}));
+    ({account} = await request('accounts/register', {
+      waJid,
+      displayPhone,
+      ...(meta || label ? {label} : {}),
+      ...(cleanCompanyId ? {companyId: cleanCompanyId} : {}),
+    }));
   }
   if (account.waJid !== waJid || typeof account.id !== 'string' || !account.id) throw new Error('账号不匹配');
   return account;
@@ -492,9 +499,11 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
   const slotsByPlatform = {};
   const activeSlotByPlatform = {};
   let slotAliases = {};
+  let slotCompanyIds = {};
   const viewsByKey = new Map();
   const viewKey = (platform, slot) => platform + ':' + slot;
   const slotAliasFor = (platform, slot) => slotAliases[viewKey(platform, slot)] || '';
+  const slotCompanyIdFor = (platform, slot) => slotCompanyIds[viewKey(platform, slot)] || '';
   const maxLiveViews = Math.max(1, config.maxLiveViews ?? 10);
   const maxPrewarmViews = config.maxPrewarmViews ?? 4;
   const autoPrewarm = config.autoPrewarmBoundSlots ?? (config.prewarmPlatforms === undefined);
@@ -955,7 +964,13 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
 
   async function verifyAccount(ctx, snapshot, reuse = false) {
     const cached = reuse && Date.now() - ctx.accountVerifiedAt < 10000 ? ctx.account : null;
-    const account = await registerAccount(snapshot, ctx.request, cached, slotAliasFor(ctx.platform, ctx.status.slot));
+    const account = await registerAccount(
+      snapshot,
+      ctx.request,
+      cached,
+      slotAliasFor(ctx.platform, ctx.status.slot),
+      slotCompanyIdFor(ctx.platform, ctx.status.slot),
+    );
     checkView(ctx);
     if (ctx.owner !== account.waJid) throw new Error('聊天账号已切换');
     if (account.memberId !== ctx.identity.memberId || !['active', 'pending'].includes(account.status)) {
@@ -2377,18 +2392,22 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
     setMetaLayoutPrefs: patch => updateMetaLayoutPrefs(patch),
     syncSlotMetadata: input => {
       trayController.updateSlotMetadata(input);
-      const {aliases} = sanitizeSlotMetadata(input);
+      const {aliases, companyIds} = sanitizeSlotMetadata(input);
       slotAliases = aliases;
+      slotCompanyIds = companyIds;
       let changedAny = false;
       for (const ctx of viewsByKey.values()) {
         if (ctx.page.isDestroyed()) continue;
         const nextAlias = slotAliasFor(ctx.platform, ctx.status.slot);
+        const nextCompanyId = slotCompanyIdFor(ctx.platform, ctx.status.slot);
         if ((ctx.status.alias || '') !== nextAlias) {
           ctx.status = {...ctx.status, alias: nextAlias || undefined};
           changedAny = true;
         }
-        if (nextAlias && ctx.status.waState === 'ready' && ctx.account
-          && shouldSyncAccountLabel({cachedAccount: ctx.account, label: nextAlias, isMeta: ctx.platform === 'meta'})) {
+        const labelNeedsSync = nextAlias && ctx.status.waState === 'ready' && ctx.account
+          && shouldSyncAccountLabel({cachedAccount: ctx.account, label: nextAlias, isMeta: ctx.platform === 'meta'});
+        const companyNeedsSync = Boolean(nextCompanyId && ctx.status.waState === 'ready' && ctx.account && ctx.account.companyId !== nextCompanyId);
+        if (labelNeedsSync || companyNeedsSync) {
           ctx.accountVerifiedAt = 0;
           if (ctx === current) void refresh(true);
         }
