@@ -8,7 +8,7 @@ import {docTypeNames, isDocType, quoteErrors, type CompanyTemplate, type DocType
 import {isTranslationLanguage, type Localization, type TranslationLanguage} from '../src/localization.ts';
 import {buildCustomTemplateContext} from '../src/template-context.ts';
 import {ApiError} from './api-error.ts';
-import {defineApi, jsonReply, readSubmission} from './api-plugin.ts';
+import {jsonReply, readSubmission} from './api-plugin.ts';
 import {checkWrite, requestUser} from './auth.ts';
 import {ConcurrencyGate, requestAbort} from './http/budget.ts';
 import {requestUrl} from './http/guards.ts';
@@ -214,5 +214,3 @@ export function xlsxExportMiddleware(): Connect.NextHandleFunction {
     }
   };
 }
-
-export const xlsxExportApi = defineApi('xlsx-export-api', xlsxExportMiddleware);

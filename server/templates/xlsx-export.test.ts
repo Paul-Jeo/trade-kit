@@ -12,8 +12,9 @@ import {createOrder} from '../../src/documents.ts';
 import {addProductColumn, setProductField} from '../../src/domain.ts';
 import {seed} from '../../src/seed.fixture.ts';
 import {authMiddleware} from '../auth.ts';
+import {pdfMiddleware} from '../pdf-api.ts';
 import {store} from '../store.ts';
-import {buildSafeXlsxPayload, generateOrderXlsx, xlsxExportMiddleware} from '../xlsx-export-api.ts';
+import {buildSafeXlsxPayload, generateOrderXlsx} from '../xlsx-export-api.ts';
 import {runTemplateProgram, templatePython} from './engine.ts';
 
 const signal = () => new AbortController().signal;
@@ -200,7 +201,7 @@ test('POST /api/orders/:id/export-xlsx enforces auth, CSRF, docType, revision ch
   });
 
   const auth = authMiddleware();
-  const handler = xlsxExportMiddleware();
+  const handler = pdfMiddleware();
   const server = createServer((req, res) => {
     auth(req, res, () => {
       handler(req, res, () => {

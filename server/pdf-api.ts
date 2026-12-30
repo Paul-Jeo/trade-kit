@@ -29,6 +29,7 @@ import { chinesePdfFilename, pdfRoot, resolvedLayout } from "./render-service.ts
 export { chinesePdfFilename };
 import { validateQuote } from "./quote-validation.ts";
 import { documentView } from "../src/documents.ts";
+import { xlsxExportMiddleware } from "./xlsx-export-api.ts";
 export { validateQuote } from "./quote-validation.ts";
 
 const ROOT = pdfRoot;
@@ -91,8 +92,12 @@ function ensureFile(id: string, file: string) {
 }
 
 export function pdfMiddleware(): Connect.NextHandleFunction {
+  const handleXlsx = xlsxExportMiddleware();
   return async (req, res, next) => {
     const url = new URL(req.url || "/", "http://localhost");
+    if (/^\/api\/orders\/[^/]+\/export-xlsx$/.test(url.pathname)) {
+      return handleXlsx(req, res, next);
+    }
     if (!url.pathname.startsWith("/api/pdf")) return next();
     const cacheControl = "private, no-store";
     res.setHeader("Cache-Control", cacheControl);

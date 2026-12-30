@@ -315,7 +315,7 @@ export function buildOrderFromPrefill({
     return blockedResult(
       'unsupported_currency',
       currency
-        ? `提取到的币种「${currency}」暂不支持，请确认使用美元（USD）、人民币（CNY）、越南盾（VND）或欧元（EUR）。`
+        ? `提取到的币种「${currency}」暂不支持，请确认使用系统支持的结算币种（如 USD、EUR、GBP、CNY、JPY、VND 等）。`
         : '未能从对话中确认明确币种，请补充核对后重新预填。',
       {currency, priceConflicts},
     );
