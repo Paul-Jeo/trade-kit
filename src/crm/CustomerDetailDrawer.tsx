@@ -1,6 +1,9 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Link} from 'react-router-dom';
-import {ArrowSquareOut, Plus, Receipt, X} from '@phosphor-icons/react';
+import {
+  LinearCloseIcon, LinearDocsIcon, LinearExpandOutIcon, LinearMailIcon,
+  LinearPhoneIcon, LinearPlusIcon, LinearWhatsAppIcon,
+} from '../shared/LinearIcons';
 import {
   CRM_ACTIVE_TIERS, CRM_OPPORTUNITY_STAGES, CRM_OPPORTUNITY_STATUSES, CRM_STAGE_LABELS,
   type CrmActiveTier, type CrmEvent, type CrmOpportunity, type CrmOpportunityStage,
@@ -357,9 +360,24 @@ export function CustomerDetailDrawer({
             </small>
           )}
         </div>
-        <button type="button" className="icon-btn" aria-label="关闭客户详情" onClick={onClose}>
-          <X size={18} aria-hidden="true" />
-        </button>
+        <div className="crm-drawer-head-right">
+          {!isNew && customer && (
+            <span className="crm-chan-icons" aria-label="联系方式">
+              <span className={customer.email?.trim() ? '' : 'is-dim'} title={customer.email?.trim() ? `邮箱：${customer.email}` : '未填邮箱'}>
+                <LinearMailIcon size={14} />
+              </span>
+              <span className={customer.phone?.trim() ? '' : 'is-dim'} title={customer.phone?.trim() ? `电话：${customer.phone}` : '未填电话'}>
+                <LinearPhoneIcon size={14} />
+              </span>
+              <span className={legacyCrm?.whatsappUrl ? '' : 'is-dim'} title={legacyCrm?.whatsappUrl ? 'WhatsApp' : '未关联 WhatsApp'}>
+                <LinearWhatsAppIcon size={14} />
+              </span>
+            </span>
+          )}
+          <button type="button" className="icon-btn" aria-label="关闭客户详情" onClick={onClose}>
+            <LinearCloseIcon size={16} />
+          </button>
+        </div>
       </header>
 
       {aiUpdate && aiUpdate.customerId === customerId && (
@@ -372,20 +390,20 @@ export function CustomerDetailDrawer({
       )}
       {!isNew && customer && (
         <div className="crm-drawer-quickbar">
-          <Btn primary onClick={onNewQuote}>为他新建报价单</Btn>
-          <Btn onClick={onAddLog}>+ 记跟进</Btn>
+          <Btn onClick={onNewQuote}>为他新建报价单</Btn>
+          <Btn onClick={onAddLog}>记跟进</Btn>
           <ModulePendingBadge module="crm" objectId={customer.id} compact onNotify={notify}/>
           {onResolveReply && <Btn disabled={resolving} onClick={onResolveReply}>
             {resolving ? '处理中…' : '标记无需回复'}
           </Btn>}
           {isSafeExternalUrl(legacyCrm?.whatsappUrl) && (
             <a className="btn" href={legacyCrm?.whatsappUrl} target="_blank" rel="noopener noreferrer">
-              WhatsApp <ArrowSquareOut size={14} aria-hidden="true" />
+              <LinearWhatsAppIcon size={14} />WhatsApp<LinearExpandOutIcon size={13} />
             </a>
           )}
           {isSafeExternalUrl(legacyCrm?.metaUrl) && (
             <a className="btn" href={legacyCrm?.metaUrl} target="_blank" rel="noopener noreferrer">
-              Meta 会话 <ArrowSquareOut size={14} aria-hidden="true" />
+              Meta 会话<LinearExpandOutIcon size={13} />
             </a>
           )}
           {archived
@@ -405,7 +423,7 @@ export function CustomerDetailDrawer({
                 className="btn quiet crm-op-btn"
                 onClick={() => setAddingOpp(v => !v)}
               >
-                <Plus size={13} aria-hidden="true" />新建商机
+                <LinearPlusIcon size={13} />新建商机
               </button>
             </div>
 
@@ -563,7 +581,7 @@ export function CustomerDetailDrawer({
                     onClick={() => void onToggleTag(tag.id, true)}
                   >
                     <span>{tag.label}</span>
-                    <X size={11} aria-hidden="true" />
+                    <LinearCloseIcon size={11} />
                   </button>
                 ))}
                 {customerTags.filter(t => t.dimension !== 'loss_reason').length === 0 && (
@@ -660,7 +678,7 @@ export function CustomerDetailDrawer({
                 {orders.map(o => (
                   <li key={o.id}>
                     <Link to={`/orders/${o.id}/buyer`}>
-                      <Receipt size={16} aria-hidden="true" />
+                      <LinearDocsIcon size={16} />
                       <span className="cust-tl-main">
                         <strong>{o.number}</strong>
                         <small>{o.date || '未设日期'} · {stageNames[o.stage]}{o.companyName ? ` · ${o.companyName}` : ''}</small>

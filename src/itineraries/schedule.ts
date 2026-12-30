@@ -194,3 +194,14 @@ export function formatMinuteMarkdown(minute: MeetingMinute): string {
 export function itinerarySummaryLine(item: ItineraryItem): string {
   return `${ITINERARY_VISIT_TYPE_LABELS[item.visitType]} · ${ITINERARY_STATUS_LABELS[item.status]}`;
 }
+
+export function formatMonogram(name: string | null | undefined): string {
+  const clean = (name ?? '').trim();
+  if (!clean) return '—';
+  const asciiWords = clean.match(/[A-Za-z0-9]+/g);
+  if (asciiWords && asciiWords.length >= 2 && /^[A-Za-z0-9]/.test(clean)) {
+    return `${asciiWords[0][0]}${asciiWords[1][0]}`.toUpperCase();
+  }
+  const chars = Array.from(clean.replace(/\s+/g, ''));
+  return chars.slice(0, 2).join('').toUpperCase();
+}

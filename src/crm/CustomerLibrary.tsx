@@ -1,14 +1,17 @@
 import {useEffect, useState} from 'react';
 import {useNavigate, useSearchParams} from 'react-router-dom';
-import {Plus, Tag} from '@phosphor-icons/react';
+import {Tag} from '@phosphor-icons/react';
 import {useSession} from '../shared/Accounts';
 import {isAbortError, useCrmSnapshot} from '../shared/crm-store';
 import {guardCrmNotify} from '../shared/ui-interactions';
+import {
+  LinearNotebookIcon, LinearPlusIcon, LinearUsersIcon,
+} from '../shared/LinearIcons';
 import {ModulePendingBadge} from '../shared/ModulePendingBadge';
 import {useRegisterBotContext, useShellChrome} from '../shared/shell-chrome';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {useStore} from '../shared/store-context';
-import {Btn, Empty, Modal} from '../shared/ui';
+import {Btn, Empty, IconBtn, Modal} from '../shared/ui';
 import {CustomerBoard} from './CustomerBoard';
 import {CustomerDetailDrawer} from './CustomerDetailDrawer';
 import {ArchivedCustomers, CustomerList, CustomerLogs} from './CustomerTables';
@@ -17,7 +20,7 @@ import {FollowupModal, useFollowupDrafts} from './FollowupModal';
 import {TagManagerModal} from './TagManagerModal';
 import {useCustomerActions} from './useCustomerActions';
 import {useCustomerDraft} from './useCustomerDraft';
-import {useCustomerFilters} from './useCustomerFilters';
+import {modes, useCustomerFilters} from './useCustomerFilters';
 
 export function CustomerLibraryPage() {
   const {data, notify} = useStore();
@@ -36,7 +39,7 @@ export function CustomerLibraryPage() {
     duplicate, setDuplicate, current, currentProfile, dirty, openDrawer, reset,
   } = editor;
   const filters = useCustomerFilters(data, snapshot);
-  const {summaryMap, visibleProfiles, displayMode, tagsByCustomer, oppsByCustomer} = filters;
+  const {summaryMap, visibleProfiles, displayMode, tagsByCustomer, oppsByCustomer, stats, changeMode} = filters;
   const followup = useFollowupDrafts();
   const {pausedId, select: openLogComposer} = followup;
   const logOpen = followup.customerId !== null;
@@ -97,29 +100,58 @@ export function CustomerLibraryPage() {
   const isAdmin = user.role === 'admin';
   const showMigrationHint = Boolean(snapshot && snapshot.migrated === false && isAdmin && customers.length > 0);
   const defaultFollowupCustomerId = pausedId ?? current?.id ?? visibleProfiles[0]?.customerId ?? '';
+  const tabCounts = {
+    list: stats.totalActive,
+    kanban: stats.boardOpportunities,
+    logs: null,
+    archived: stats.archived,
+  };
 
   return (
     <div className="page crm-page">
-      <div className="page-heading crm-heading">
-        <div>
-          <h1>客户管理</h1>
+      <header className="page-heading crm-heading">
+        <div className="crm-head-left">
+          <div className="crm-head-title">
+            <LinearUsersIcon size={16} />
+            <h1>客户管理</h1>
+          </div>
+          <div className="cust-view-bar" role="tablist" aria-label="客户管理视图">
+            {modes.map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={displayMode === key}
+                className={displayMode === key ? 'is-active' : ''}
+                onClick={() => changeMode(key)}
+              >
+                {label}
+                {tabCounts[key] !== null && <span className="cust-tab-count">{tabCounts[key]}</span>}
+              </button>
+            ))}
+          </div>
         </div>
         <div className="crm-head-actions">
           {isAdmin && (
-            <Btn quiet onClick={() => setTagManagerOpen(true)}>
-              <Tag size={15} aria-hidden="true" />标签管理
-            </Btn>
+            <IconBtn compact label="标签管理" onClick={() => setTagManagerOpen(true)}>
+              <Tag size={15} aria-hidden="true" />
+            </IconBtn>
           )}
-          <Btn onClick={() => openLogComposer(defaultFollowupCustomerId)}>
-            {pausedId ? '继续提交暂存跟进' : '+ 记一笔跟进'}
-          </Btn>
+          <IconBtn
+            compact
+            active={Boolean(pausedId)}
+            label={pausedId ? '继续提交暂存跟进' : '记一笔跟进'}
+            onClick={() => openLogComposer(defaultFollowupCustomerId)}
+          >
+            <LinearNotebookIcon size={15} />
+          </IconBtn>
           <Btn primary onClick={() => void openDrawer('new')}>
-            <Plus size={16} aria-hidden="true" />新建客户
+            <LinearPlusIcon size={14} />新建客户
           </Btn>
           <ModulePendingBadge module="crm" onNotify={crmNotify}/>
           <ShellRightPanelToggle placement="header"/>
         </div>
-      </div>
+      </header>
 
       <CustomerToolbar
         filters={filters}
@@ -132,7 +164,7 @@ export function CustomerLibraryPage() {
       {error && !snapshot ? (
         <div className="crm-table-shell">
           <div className="ov-empty-wrap">
-            <Empty title="客户数据暂时无法加载">
+            <Empty variant="error" title="客户数据暂时无法加载">
               <p>{error}</p>
               <Btn primary onClick={() => void refresh()}>重新加载</Btn>
             </Empty>
