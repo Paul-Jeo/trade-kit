@@ -1,103 +1,148 @@
 /* ==========================================================================
-   方案 B（Linear 极简克制）语义圆点与中性色板
-   97% 黑白灰单色中性 + 6px 语义圆点（--brand / --ok / --warn / --danger / --muted）
-   保留 --tone-* 兼容变量供知识库等相邻模块无缝读取，深浅色成对维护
+   场景分层 9 色语义柔彩调色板（飞书风低饱和高对比 · 深浅色成对维护）
+   供商机看板（轨道底 + 阶段胶囊 + 标签）、CRM 表格与聊天右栏客户区同源复用
    ========================================================================== */
 :root,
 [data-theme="light"] {
-  --tone-sky-bg: #e0f2fe;     --tone-sky-ink: #0369a1;     --tone-sky-bar: #0284c7;
-  --tone-indigo-bg: #e0e7ff;  --tone-indigo-ink: #3730a3;  --tone-indigo-bar: #4f46e5;
-  --tone-amber-bg: #fef3c7;   --tone-amber-ink: #92400e;   --tone-amber-bar: #d97706;
-  --tone-orange-bg: #ffedd5;  --tone-orange-ink: #9a3412;  --tone-orange-bar: #ea580c;
-  --tone-rose-bg: #ffe4e6;    --tone-rose-ink: #be123c;    --tone-rose-bar: #e11d48;
-  --tone-emerald-bg: #d1fae5; --tone-emerald-ink: #065f46; --tone-emerald-bar: #059669;
-  --tone-violet-bg: #ede9fe;  --tone-violet-ink: #5b21b6;  --tone-violet-bar: #7c3aed;
-  --tone-teal-bg: #ccfbf1;    --tone-teal-ink: #115e59;    --tone-teal-bar: #0d9488;
-  --tone-slate-bg: #eef2f6;   --tone-slate-ink: #475569;   --tone-slate-bar: #64748b;
+  --tone-sky-bg: #e0f2fe;     --tone-sky-ink: #0369a1;     --tone-sky-bar: #0284c7;     --tone-sky-track: #f2f9fe;     --tone-sky-border: rgba(2, 132, 199, .18);
+  --tone-indigo-bg: #e0e7ff;  --tone-indigo-ink: #3730a3;  --tone-indigo-bar: #4f46e5;  --tone-indigo-track: #f4f6fe;  --tone-indigo-border: rgba(79, 70, 229, .18);
+  --tone-amber-bg: #fef3c7;   --tone-amber-ink: #92400e;   --tone-amber-bar: #d97706;   --tone-amber-track: #fefaf0;   --tone-amber-border: rgba(217, 119, 6, .20);
+  --tone-orange-bg: #ffedd5;  --tone-orange-ink: #9a3412;  --tone-orange-bar: #ea580c;  --tone-orange-track: #fff7ed;  --tone-orange-border: rgba(234, 88, 12, .18);
+  --tone-rose-bg: #ffe4e6;    --tone-rose-ink: #be123c;    --tone-rose-bar: #e11d48;    --tone-rose-track: #fff5f6;    --tone-rose-border: rgba(225, 29, 72, .20);
+  --tone-emerald-bg: #d1fae5; --tone-emerald-ink: #065f46; --tone-emerald-bar: #059669; --tone-emerald-track: #f2fbf7; --tone-emerald-border: rgba(5, 150, 105, .18);
+  --tone-violet-bg: #ede9fe;  --tone-violet-ink: #5b21b6;  --tone-violet-bar: #7c3aed;  --tone-violet-track: #f7f5fe;  --tone-violet-border: rgba(124, 58, 237, .18);
+  --tone-teal-bg: #ccfbf1;    --tone-teal-ink: #115e59;    --tone-teal-bar: #0d9488;    --tone-teal-track: #f2fcf9;    --tone-teal-border: rgba(13, 148, 136, .18);
+  --tone-slate-bg: #eef2f6;   --tone-slate-ink: #475569;   --tone-slate-bar: #64748b;   --tone-slate-track: #f6f8fa;   --tone-slate-border: rgba(100, 116, 139, .18);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --tone-sky-bg: rgba(14, 165, 233, .18);     --tone-sky-ink: #7dd3fc;     --tone-sky-bar: #38bdf8;
-    --tone-indigo-bg: rgba(99, 102, 241, .2);   --tone-indigo-ink: #c7d2fe;  --tone-indigo-bar: #818cf8;
-    --tone-amber-bg: rgba(245, 158, 11, .18);   --tone-amber-ink: #fcd34d;   --tone-amber-bar: #fbbf24;
-    --tone-orange-bg: rgba(249, 115, 22, .18);  --tone-orange-ink: #fdba74;  --tone-orange-bar: #fb923c;
-    --tone-rose-bg: rgba(244, 63, 94, .2);      --tone-rose-ink: #fda4af;    --tone-rose-bar: #fb7185;
-    --tone-emerald-bg: rgba(16, 185, 129, .18); --tone-emerald-ink: #6ee7b7; --tone-emerald-bar: #34d399;
-    --tone-violet-bg: rgba(139, 92, 246, .2);   --tone-violet-ink: #ddd6fe;  --tone-violet-bar: #a78bfa;
-    --tone-teal-bg: rgba(20, 184, 166, .18);    --tone-teal-ink: #5eead4;    --tone-teal-bar: #2dd4bf;
-    --tone-slate-bg: rgba(148, 163, 184, .16);  --tone-slate-ink: #cbd5e1;   --tone-slate-bar: #94a3b8;
+    --tone-sky-bg: rgba(14, 165, 233, .18);     --tone-sky-ink: #7dd3fc;     --tone-sky-bar: #38bdf8;     --tone-sky-track: rgba(14, 165, 233, .06);     --tone-sky-border: rgba(56, 189, 248, .22);
+    --tone-indigo-bg: rgba(99, 102, 241, .20);  --tone-indigo-ink: #c7d2fe;  --tone-indigo-bar: #818cf8;  --tone-indigo-track: rgba(99, 102, 241, .07);  --tone-indigo-border: rgba(129, 140, 248, .24);
+    --tone-amber-bg: rgba(245, 158, 11, .18);   --tone-amber-ink: #fcd34d;   --tone-amber-bar: #fbbf24;   --tone-amber-track: rgba(245, 158, 11, .06);   --tone-amber-border: rgba(251, 191, 36, .22);
+    --tone-orange-bg: rgba(249, 115, 22, .18);  --tone-orange-ink: #fdba74;  --tone-orange-bar: #fb923c;  --tone-orange-track: rgba(249, 115, 22, .06);  --tone-orange-border: rgba(251, 146, 60, .22);
+    --tone-rose-bg: rgba(244, 63, 94, .20);     --tone-rose-ink: #fda4af;    --tone-rose-bar: #fb7185;    --tone-rose-track: rgba(244, 63, 94, .06);     --tone-rose-border: rgba(251, 113, 133, .24);
+    --tone-emerald-bg: rgba(16, 185, 129, .18); --tone-emerald-ink: #6ee7b7; --tone-emerald-bar: #34d399; --tone-emerald-track: rgba(16, 185, 129, .06); --tone-emerald-border: rgba(52, 211, 153, .22);
+    --tone-violet-bg: rgba(139, 92, 246, .20);  --tone-violet-ink: #ddd6fe;  --tone-violet-bar: #a78bfa;  --tone-violet-track: rgba(139, 92, 246, .06);  --tone-violet-border: rgba(167, 139, 250, .24);
+    --tone-teal-bg: rgba(20, 184, 166, .18);    --tone-teal-ink: #5eead4;    --tone-teal-bar: #2dd4bf;    --tone-teal-track: rgba(20, 184, 166, .06);    --tone-teal-border: rgba(45, 212, 191, .22);
+    --tone-slate-bg: rgba(148, 163, 184, .16);  --tone-slate-ink: #cbd5e1;   --tone-slate-bar: #94a3b8;   --tone-slate-track: rgba(148, 163, 184, .06);  --tone-slate-border: rgba(148, 163, 184, .22);
   }
 }
 
 [data-theme="dark"] {
-  --tone-sky-bg: rgba(14, 165, 233, .18);     --tone-sky-ink: #7dd3fc;     --tone-sky-bar: #38bdf8;
-  --tone-indigo-bg: rgba(99, 102, 241, .2);   --tone-indigo-ink: #c7d2fe;  --tone-indigo-bar: #818cf8;
-  --tone-amber-bg: rgba(245, 158, 11, .18);   --tone-amber-ink: #fcd34d;   --tone-amber-bar: #fbbf24;
-  --tone-orange-bg: rgba(249, 115, 22, .18);  --tone-orange-ink: #fdba74;  --tone-orange-bar: #fb923c;
-  --tone-rose-bg: rgba(244, 63, 94, .2);      --tone-rose-ink: #fda4af;    --tone-rose-bar: #fb7185;
-  --tone-emerald-bg: rgba(16, 185, 129, .18); --tone-emerald-ink: #6ee7b7; --tone-emerald-bar: #34d399;
-  --tone-violet-bg: rgba(139, 92, 246, .2);   --tone-violet-ink: #ddd6fe;  --tone-violet-bar: #a78bfa;
-  --tone-teal-bg: rgba(20, 184, 166, .18);    --tone-teal-ink: #5eead4;    --tone-teal-bar: #2dd4bf;
-  --tone-slate-bg: rgba(148, 163, 184, .16);  --tone-slate-ink: #cbd5e1;   --tone-slate-bar: #94a3b8;
+  --tone-sky-bg: rgba(14, 165, 233, .18);     --tone-sky-ink: #7dd3fc;     --tone-sky-bar: #38bdf8;     --tone-sky-track: rgba(14, 165, 233, .06);     --tone-sky-border: rgba(56, 189, 248, .22);
+  --tone-indigo-bg: rgba(99, 102, 241, .20);  --tone-indigo-ink: #c7d2fe;  --tone-indigo-bar: #818cf8;  --tone-indigo-track: rgba(99, 102, 241, .07);  --tone-indigo-border: rgba(129, 140, 248, .24);
+  --tone-amber-bg: rgba(245, 158, 11, .18);   --tone-amber-ink: #fcd34d;   --tone-amber-bar: #fbbf24;   --tone-amber-track: rgba(245, 158, 11, .06);   --tone-amber-border: rgba(251, 191, 36, .22);
+  --tone-orange-bg: rgba(249, 115, 22, .18);  --tone-orange-ink: #fdba74;  --tone-orange-bar: #fb923c;  --tone-orange-track: rgba(249, 115, 22, .06);  --tone-orange-border: rgba(251, 146, 60, .22);
+  --tone-rose-bg: rgba(244, 63, 94, .20);     --tone-rose-ink: #fda4af;    --tone-rose-bar: #fb7185;    --tone-rose-track: rgba(244, 63, 94, .06);     --tone-rose-border: rgba(251, 113, 133, .24);
+  --tone-emerald-bg: rgba(16, 185, 129, .18); --tone-emerald-ink: #6ee7b7; --tone-emerald-bar: #34d399; --tone-emerald-track: rgba(16, 185, 129, .06); --tone-emerald-border: rgba(52, 211, 153, .22);
+  --tone-violet-bg: rgba(139, 92, 246, .20);  --tone-violet-ink: #ddd6fe;  --tone-violet-bar: #a78bfa;  --tone-violet-track: rgba(139, 92, 246, .06);  --tone-violet-border: rgba(167, 139, 250, .24);
+  --tone-teal-bg: rgba(20, 184, 166, .18);    --tone-teal-ink: #5eead4;    --tone-teal-bar: #2dd4bf;    --tone-teal-track: rgba(20, 184, 166, .06);    --tone-teal-border: rgba(45, 212, 191, .22);
+  --tone-slate-bg: rgba(148, 163, 184, .16);  --tone-slate-ink: #cbd5e1;   --tone-slate-bar: #94a3b8;   --tone-slate-track: rgba(148, 163, 184, .06);  --tone-slate-border: rgba(148, 163, 184, .22);
 }
 
-/* 6px 语义圆点 + 克制中性文字（取代彩色大底胶囊） */
+/* 飞书风 9 色低饱和柔彩胶囊（跨看板 · CRM 表格 · 聊天右栏同源） */
 .crm-pill,
 .crm-pill-sm {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--ink-2);
+  gap: 5px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--tone-slate-border);
+  border-radius: 5px;
+  background: var(--tone-slate-bg);
+  color: var(--tone-slate-ink);
   font-size: var(--fs-12);
   font-weight: 500;
-  line-height: 1.35;
+  line-height: 1;
   white-space: nowrap;
 }
+.crm-pill-sm {
+  height: 21px;
+  padding: 0 7px;
+}
 .crm-pill::before,
-.crm-pill-sm::before {
+.crm-pill-sm.is-dot::before {
   content: "";
   width: 6px;
   height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
-  background: var(--muted);
+  background: var(--tone-slate-bar);
+}
+.crm-pill.is-plain::before {
+  display: none;
 }
 
-.crm-pill.is-sky::before, .crm-pill-sm.is-sky::before,
-.crm-pill.is-indigo::before, .crm-pill-sm.is-indigo::before,
-.crm-pill.is-teal::before, .crm-pill-sm.is-teal::before {
-  background: var(--brand);
+.crm-pill.is-sky, .crm-pill-sm.is-sky {
+  background: var(--tone-sky-bg);
+  color: var(--tone-sky-ink);
+  border-color: var(--tone-sky-border);
 }
-.crm-pill.is-emerald::before, .crm-pill-sm.is-emerald::before {
-  background: var(--ok);
-}
-.crm-pill.is-amber::before, .crm-pill-sm.is-amber::before,
-.crm-pill.is-orange::before, .crm-pill-sm.is-orange::before {
-  background: var(--warn);
-}
-.crm-pill.is-rose::before, .crm-pill-sm.is-rose::before {
-  background: var(--danger);
-}
-.crm-pill.is-violet::before, .crm-pill-sm.is-violet::before,
-.crm-pill.is-slate::before, .crm-pill-sm.is-slate::before {
-  background: var(--muted);
-}
+.crm-pill.is-sky::before, .crm-pill-sm.is-dot.is-sky::before { background: var(--tone-sky-bar); }
 
-.crm-pill.is-rose,
-.crm-pill-sm.is-rose {
-  color: var(--ink);
+.crm-pill.is-indigo, .crm-pill-sm.is-indigo {
+  background: var(--tone-indigo-bg);
+  color: var(--tone-indigo-ink);
+  border-color: var(--tone-indigo-border);
+}
+.crm-pill.is-indigo::before, .crm-pill-sm.is-dot.is-indigo::before { background: var(--tone-indigo-bar); }
+
+.crm-pill.is-amber, .crm-pill-sm.is-amber {
+  background: var(--tone-amber-bg);
+  color: var(--tone-amber-ink);
+  border-color: var(--tone-amber-border);
+}
+.crm-pill.is-amber::before, .crm-pill-sm.is-dot.is-amber::before { background: var(--tone-amber-bar); }
+
+.crm-pill.is-orange, .crm-pill-sm.is-orange {
+  background: var(--tone-orange-bg);
+  color: var(--tone-orange-ink);
+  border-color: var(--tone-orange-border);
+}
+.crm-pill.is-orange::before, .crm-pill-sm.is-dot.is-orange::before { background: var(--tone-orange-bar); }
+
+.crm-pill.is-rose, .crm-pill-sm.is-rose {
+  background: var(--tone-rose-bg);
+  color: var(--tone-rose-ink);
+  border-color: var(--tone-rose-border);
   font-weight: 600;
 }
+.crm-pill.is-rose::before, .crm-pill-sm.is-dot.is-rose::before { background: var(--tone-rose-bar); }
+
+.crm-pill.is-emerald, .crm-pill-sm.is-emerald {
+  background: var(--tone-emerald-bg);
+  color: var(--tone-emerald-ink);
+  border-color: var(--tone-emerald-border);
+}
+.crm-pill.is-emerald::before, .crm-pill-sm.is-dot.is-emerald::before { background: var(--tone-emerald-bar); }
+
+.crm-pill.is-violet, .crm-pill-sm.is-violet {
+  background: var(--tone-violet-bg);
+  color: var(--tone-violet-ink);
+  border-color: var(--tone-violet-border);
+}
+.crm-pill.is-violet::before, .crm-pill-sm.is-dot.is-violet::before { background: var(--tone-violet-bar); }
+
+.crm-pill.is-teal, .crm-pill-sm.is-teal {
+  background: var(--tone-teal-bg);
+  color: var(--tone-teal-ink);
+  border-color: var(--tone-teal-border);
+}
+.crm-pill.is-teal::before, .crm-pill-sm.is-dot.is-teal::before { background: var(--tone-teal-bar); }
+
+.crm-pill.is-slate, .crm-pill-sm.is-slate {
+  background: var(--tone-slate-bg);
+  color: var(--tone-slate-ink);
+  border-color: var(--tone-slate-border);
+}
+.crm-pill.is-slate::before, .crm-pill-sm.is-dot.is-slate::before { background: var(--tone-slate-bar); }
 
 .crm-pill-group {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--sp-1);
+  gap: 5px;
   align-items: center;
 }
 .crm-muted-dash {
@@ -111,24 +156,24 @@
   white-space: nowrap;
 }
 
-/* 独立 6px 语义圆点 */
+/* 独立 6px 语义圆点（9 色同步） */
 .crm-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   display: inline-block;
   flex-shrink: 0;
-  background: var(--muted);
+  background: var(--tone-slate-bar);
 }
-.crm-dot.is-sky,
-.crm-dot.is-indigo,
-.crm-dot.is-teal { background: var(--brand); }
-.crm-dot.is-emerald { background: var(--ok); }
-.crm-dot.is-amber,
-.crm-dot.is-orange { background: var(--warn); }
-.crm-dot.is-rose { background: var(--danger); }
-.crm-dot.is-violet,
-.crm-dot.is-slate { background: var(--muted); }
+.crm-dot.is-sky { background: var(--tone-sky-bar); }
+.crm-dot.is-indigo { background: var(--tone-indigo-bar); }
+.crm-dot.is-amber { background: var(--tone-amber-bar); }
+.crm-dot.is-orange { background: var(--tone-orange-bar); }
+.crm-dot.is-rose { background: var(--tone-rose-bar); }
+.crm-dot.is-emerald { background: var(--tone-emerald-bar); }
+.crm-dot.is-violet { background: var(--tone-violet-bar); }
+.crm-dot.is-teal { background: var(--tone-teal-bar); }
+.crm-dot.is-slate { background: var(--tone-slate-bar); }
 
 .ov-kpi-label {
   display: inline-flex;
@@ -317,15 +362,11 @@
 .crm-pill-removable {
   height: 24px;
   padding: 0 var(--sp-1);
-  border: 1px solid var(--sep-strong);
-  border-radius: var(--r-sm);
-  background: var(--surface);
-  color: var(--ink);
   cursor: pointer;
 }
 .crm-pill-removable:hover {
-  background: var(--surface-hover);
-  border-color: var(--muted);
+  filter: brightness(0.97);
+  border-color: var(--sep-strong);
 }
 
 @media (max-width: 760px) {

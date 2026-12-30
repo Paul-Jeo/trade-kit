@@ -3,8 +3,9 @@ import {test} from 'node:test';
 import {DEFAULT_CRM_TAG_CATALOG, type CrmOpportunity, type CrmTagLink} from '../crm-domain.ts';
 import type {CrmSnapshot} from './crm-client.ts';
 import {
-  applyBatchSelectionLimit, computeSnapshotDashboard, CRM_BATCH_LIMIT, customerPickerRow, customerSignalBadge,
-  filterSnapshotData, opportunityBadge, parseCrmUrlParams, suggestStageForAction,
+  applyBatchSelectionLimit, computeSnapshotDashboard, confirmedTagsByCustomer, CRM_ACTIVE_TIER_TONES,
+  CRM_BATCH_LIMIT, CRM_BOARD_COLUMNS, CRM_STAGE_TONES, CRM_TAG_TONES, customerPickerRow, customerSignalBadge,
+  filterSnapshotData, opportunityBadge, parseCrmUrlParams, resolveSemanticTagTone, suggestStageForAction,
 } from './crm-view-model.ts';
 
 test('old pending threads stay actionable without counting as recent replies', () => {
@@ -300,4 +301,70 @@ test('batch selection enforces atomic CRM_BATCH_LIMIT cap cleanly (BLOCKER 11)',
   assert.equal(over.count, CRM_BATCH_LIMIT);
   assert.equal(over.truncated, true);
   assert.equal(over.next.c101, undefined);
+});
+
+test('shared semantic tag tone resolver keeps CRM Kanban and Chat Right Panel 100% same-tag-same-color', () => {
+  // 1. Urgency signals
+  assert.equal(resolveSemanticTagTone('必回'), 'rose');
+  assert.equal(resolveSemanticTagTone('必回 · 2'), 'rose');
+  assert.equal(resolveSemanticTagTone('今日到期'), 'amber');
+  assert.equal(resolveSemanticTagTone('今日到期 / 超期'), 'amber');
+  assert.equal(resolveSemanticTagTone('超期 2 天'), 'amber');
+  assert.equal(resolveSemanticTagTone('沉默'), 'violet');
+  assert.equal(resolveSemanticTagTone('沉默 6 天'), 'violet');
+  assert.equal(resolveSemanticTagTone('待激活'), 'violet');
+
+  // 2. Customer grades
+  assert.equal(resolveSemanticTagTone('A 档'), 'amber');
+  assert.equal(resolveSemanticTagTone('B 档'), 'sky');
+  assert.equal(resolveSemanticTagTone('C 档'), 'emerald');
+  assert.equal(CRM_ACTIVE_TIER_TONES.A, 'amber');
+  assert.equal(CRM_ACTIVE_TIER_TONES.B, 'sky');
+  assert.equal(CRM_ACTIVE_TIER_TONES.C, 'emerald');
+
+  // 3. Channels
+  assert.equal(resolveSemanticTagTone({id: 'channel:whatsapp', label: 'WhatsApp', tone: 'slate'}), 'emerald');
+  assert.equal(resolveSemanticTagTone({id: 'channel:meta', label: 'Meta', tone: 'indigo'}), 'sky');
+  assert.equal(resolveSemanticTagTone({id: 'channel:zalo', label: 'Zalo', tone: 'sky'}), 'teal');
+
+  // 4. Deal size, buyer role & business attributes
+  assert.equal(resolveSemanticTagTone({id: 'volume:large', label: '大单', tone: 'emerald'}), 'orange');
+  assert.equal(resolveSemanticTagTone({id: 'volume:medium', label: '中单', tone: 'sky'}), 'amber');
+  assert.equal(resolveSemanticTagTone({id: 'role:distributor', label: '经销商', tone: 'slate'}), 'indigo');
+  assert.equal(resolveSemanticTagTone({id: 'role:retailer', label: '零售商', tone: 'slate'}), 'violet');
+  assert.equal(resolveSemanticTagTone({id: 'interest:customization', label: '定制', tone: 'orange'}), 'teal');
+  assert.equal(resolveSemanticTagTone({id: 'interest:sample', label: '样品', tone: 'teal'}), 'sky');
+  assert.equal(resolveSemanticTagTone('交期敏感'), 'slate');
+
+  // 5. Custom tags consume tag.tone cleanly and deterministically fall back when missing
+  assert.equal(resolveSemanticTagTone({id: 'custom:brand:ja', label: 'JA Solar', tone: 'emerald'}), 'emerald');
+  assert.equal(resolveSemanticTagTone({id: 'custom:note:vip', label: 'VIP 渠道', tone: 'rose'}), 'rose');
+  assert.equal(resolveSemanticTagTone(''), 'slate');
+  const hashA = resolveSemanticTagTone('未知自定义标签');
+  const hashB = resolveSemanticTagTone('未知自定义标签');
+  assert.equal(hashA, hashB);
+  assert.ok(CRM_TAG_TONES.includes(hashA));
+
+  // 6. Stage column tracks & stage tones match 1:1 (S1 sky, S2 indigo, S3 violet, S4 orange, S5 rose, won emerald)
+  assert.deepEqual(
+    CRM_BOARD_COLUMNS.map(c => [c.key, c.tone]),
+    [['S1', 'sky'], ['S2', 'indigo'], ['S3', 'violet'], ['S4', 'orange'], ['S5', 'rose'], ['won', 'emerald']],
+  );
+  assert.equal(CRM_STAGE_TONES.S3, 'violet');
+  assert.equal(opportunityBadge({stage: 'S3', status: 'open'}).tone, 'violet');
+
+  // 7. confirmedTagsByCustomer normalizes legacy catalog tones identically for both CRM and Chat consumers
+  const snap = makeSnapshot();
+  snap.tagLinks.push(
+    {entityType: 'customer', entityId: 'c1', tagId: 'channel:meta', source: 'manual', acceptance: 'confirmed', evidenceVersion: 'v1'},
+    {entityType: 'customer', entityId: 'c1', tagId: 'channel:zalo', source: 'manual', acceptance: 'confirmed', evidenceVersion: 'v1'},
+    {entityType: 'customer', entityId: 'c1', tagId: 'role:distributor', source: 'manual', acceptance: 'confirmed', evidenceVersion: 'v1'},
+  );
+  const c1Tags = confirmedTagsByCustomer(snap).get('c1') ?? [];
+  const byId = new Map(c1Tags.map(t => [t.id, t.tone]));
+  assert.equal(byId.get('volume:large'), 'orange');
+  assert.equal(byId.get('channel:meta'), 'sky');
+  assert.equal(byId.get('channel:zalo'), 'teal');
+  assert.equal(byId.get('role:distributor'), 'indigo');
+  assert.equal(byId.get('custom:brand:ja'), 'emerald');
 });

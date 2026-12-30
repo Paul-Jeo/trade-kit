@@ -15,6 +15,114 @@ import {
 
 export type CrmBoardColumnKey = CrmOpportunityStage | 'won';
 
+export const CRM_TAG_TONES: readonly CrmTagTone[] = [
+  'sky', 'indigo', 'amber', 'orange', 'rose', 'emerald', 'violet', 'teal', 'slate',
+];
+
+const CRM_TAG_TONE_SET = new Set<string>(CRM_TAG_TONES);
+
+export function isCrmTagTone(value: unknown): value is CrmTagTone {
+  return typeof value === 'string' && CRM_TAG_TONE_SET.has(value);
+}
+
+const CANONICAL_TAG_ID_TONES: Readonly<Record<string, CrmTagTone>> = {
+  'channel:whatsapp': 'emerald',
+  'channel:meta': 'sky',
+  'channel:zalo': 'teal',
+  'volume:large': 'orange',
+  'volume:medium': 'amber',
+  'volume:small': 'sky',
+  'volume:unclassified': 'slate',
+  'role:distributor': 'indigo',
+  'role:retailer': 'violet',
+  'role:importer': 'sky',
+  'interest:customization': 'teal',
+  'interest:sample': 'sky',
+  'concern:delivery': 'slate',
+  'concern:price': 'amber',
+  'loss_reason:price': 'rose',
+  'loss_reason:cancelled': 'slate',
+};
+
+const CANONICAL_LABEL_TONES: Readonly<Record<string, CrmTagTone>> = {
+  '必回': 'rose',
+  '今日到期': 'amber',
+  '超期': 'amber',
+  '今日到期 / 超期': 'amber',
+  '沉默': 'violet',
+  '静默': 'violet',
+  '待激活': 'violet',
+  'a': 'amber',
+  'a档': 'amber',
+  'a 档': 'amber',
+  'b': 'sky',
+  'b档': 'sky',
+  'b 档': 'sky',
+  'c': 'emerald',
+  'c档': 'emerald',
+  'c 档': 'emerald',
+  'whatsapp': 'emerald',
+  'wa': 'emerald',
+  'meta': 'sky',
+  'meta messenger': 'sky',
+  'messenger': 'sky',
+  'zalo': 'teal',
+  '大单': 'orange',
+  '中单': 'amber',
+  '小单': 'sky',
+  '未分级': 'slate',
+  '未填': 'slate',
+  '经销商': 'indigo',
+  '零售商': 'violet',
+  '进口商': 'sky',
+  '定制': 'teal',
+  '样品': 'sky',
+  '样品申请': 'sky',
+  '交期': 'slate',
+  '交期敏感': 'slate',
+};
+
+const FALLBACK_HASH_TONES: readonly CrmTagTone[] = [
+  'sky', 'indigo', 'teal', 'violet', 'emerald', 'amber', 'slate',
+];
+
+function deterministicFallbackTone(seed: string): CrmTagTone {
+  const clean = seed.trim().toLowerCase();
+  if (!clean) return 'slate';
+  let hash = 0;
+  for (let i = 0; i < clean.length; i += 1) {
+    hash = (hash * 31 + clean.charCodeAt(i)) >>> 0;
+  }
+  return FALLBACK_HASH_TONES[hash % FALLBACK_HASH_TONES.length];
+}
+
+export type SemanticTagToneInput =
+  | string
+  | (Pick<CrmTagDefinition, 'label'> & Partial<Pick<CrmTagDefinition, 'id' | 'dimension' | 'tone' | 'system'>>);
+
+/**
+ * Single shared semantic tone resolver used by CRM Kanban, CRM Tables, Overview,
+ * and Chat Right Panel so the exact same tag always renders with the exact same
+ * pastel palette across modules in both light and dark modes.
+ */
+export function resolveSemanticTagTone(input: SemanticTagToneInput): CrmTagTone {
+  const id = typeof input === 'string' ? '' : (input.id ?? '').trim().toLowerCase();
+  if (id && CANONICAL_TAG_ID_TONES[id]) return CANONICAL_TAG_ID_TONES[id];
+
+  const rawLabel = typeof input === 'string' ? input : input.label;
+  const label = rawLabel.trim().toLowerCase();
+  const compactLabel = label.replace(/\s+/g, '');
+
+  if (CANONICAL_LABEL_TONES[label]) return CANONICAL_LABEL_TONES[label];
+  if (CANONICAL_LABEL_TONES[compactLabel]) return CANONICAL_LABEL_TONES[compactLabel];
+  if (label.startsWith('必回')) return 'rose';
+  if (label.includes('到期') || label.includes('超期')) return 'amber';
+  if (label.startsWith('沉默') || label.startsWith('静默')) return 'violet';
+
+  if (typeof input !== 'string' && isCrmTagTone(input.tone)) return input.tone;
+  return deterministicFallbackTone(label || id);
+}
+
 export const CRM_BOARD_COLUMNS: readonly {
   key: CrmBoardColumnKey;
   label: string;
@@ -23,7 +131,7 @@ export const CRM_BOARD_COLUMNS: readonly {
 }[] = [
   { key: 'S1', label: 'S1 线索', shortLabel: 'S1 线索', tone: 'sky' },
   { key: 'S2', label: 'S2 需求已核实', shortLabel: 'S2 需求核实', tone: 'indigo' },
-  { key: 'S3', label: 'S3 方案已发', shortLabel: 'S3 方案已发', tone: 'amber' },
+  { key: 'S3', label: 'S3 方案已发', shortLabel: 'S3 方案已发', tone: 'violet' },
   { key: 'S4', label: 'S4 商务谈判', shortLabel: 'S4 商务谈判', tone: 'orange' },
   { key: 'S5', label: 'S5 待确认订单', shortLabel: 'S5 待确认', tone: 'rose' },
   { key: 'won', label: '已成交', shortLabel: '已成交', tone: 'emerald' },
@@ -105,7 +213,8 @@ export function confirmedTagsByCustomer(
     if (ids.has(tag.id)) continue;
     ids.add(tag.id);
     const list = byCustomer.get(customerId) ?? [];
-    list.push(tag);
+    const resolvedTone = resolveSemanticTagTone(tag);
+    list.push(tag.tone === resolvedTone ? tag : { ...tag, tone: resolvedTone });
     byCustomer.set(customerId, list);
   }
   return byCustomer;
@@ -162,15 +271,16 @@ export function computeSnapshotDashboard(snapshot: CrmDashboardSnapshotInput): C
 
     const customerTags = tagsMap.get(profile.customerId) ?? [];
     const vol = volumeTagForCustomer(customerTags, snapshot.catalog);
+    const volTone = resolveSemanticTagTone(vol);
     const volBucket = volumeMap.get(vol.id);
     if (volBucket) volBucket.count++;
-    else volumeMap.set(vol.id, { tagId: vol.id, label: vol.label, tone: vol.tone, count: 1 });
+    else volumeMap.set(vol.id, { tagId: vol.id, label: vol.label, tone: volTone, count: 1 });
 
     for (const tag of customerTags) {
       if (tag.dimension !== 'interest' && tag.dimension !== 'concern') continue;
       const bucket = popularTagMap.get(tag.id);
       if (bucket) bucket.count++;
-      else popularTagMap.set(tag.id, { tagId: tag.id, label: tag.label, dimension: tag.dimension, tone: tag.tone, count: 1 });
+      else popularTagMap.set(tag.id, { tagId: tag.id, label: tag.label, dimension: tag.dimension, tone: resolveSemanticTagTone(tag), count: 1 });
     }
 
     const owners = splitOwnerNames(profile.owner);
