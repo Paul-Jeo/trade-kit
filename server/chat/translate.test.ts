@@ -358,6 +358,41 @@ test("chat translation uses isolated PostgreSQL and local mock providers only", 
       assert.equal((await store.pool.query("SELECT * FROM translation_budgets")).rowCount, 0);
     });
 
+    await t.test("history priority bucket isolates backfill 429s from live and omitted-priority translations", async () => {
+      const { CHAT_TRANSLATE_LIMITS, clearChatTranslationCacheForTest } = await import("./translate.ts");
+      const { cookie: histAdmin } = await login("HistAdmin", admin, "admin");
+      const callsBefore = prompts.length;
+      for (const badPriority of ["urgent", "", null, 123, ["history"]]) {
+        await translate(histAdmin, { ...message, priority: badPriority }, 400);
+      }
+      assert.equal(prompts.length, callsBefore);
+
+      answer = { translatedText: "Xin báo giá", sourceLang: "en", backTranslation: "" };
+      for (let i = 0; i < CHAT_TRANSLATE_LIMITS.history; i++) {
+        clearChatTranslationCacheForTest();
+        const res = await translate(histAdmin, { ...message, targetLang: "vi", trigger: "auto", priority: "history" });
+        assert.equal(res.cached, false);
+      }
+      clearChatTranslationCacheForTest();
+      const histLimited = await post("chat/translate", histAdmin, {
+        ...message, targetLang: "vi", trigger: "auto", priority: "history",
+      });
+      assert.equal(histLimited.status, 429);
+      const retry = Number(histLimited.headers.get("Retry-After"));
+      assert.ok(retry > 0 && retry <= 60);
+
+      // Live explicit priority, auto-live omitting priority, and manual omitting priority ALL still succeed (200).
+      clearChatTranslationCacheForTest();
+      assert.equal((await translate(histAdmin, { ...message, targetLang: "vi", trigger: "auto", priority: "live" })).cached, false);
+      clearChatTranslationCacheForTest();
+      assert.equal((await translate(histAdmin, { ...message, targetLang: "vi", trigger: "auto" })).cached, false);
+      clearChatTranslationCacheForTest();
+      assert.equal((await translate(histAdmin, { ...message, targetLang: "vi" })).cached, false);
+      clearChatTranslationCacheForTest();
+      answer = { translatedText: "Please quote for accessories", sourceLang: "zh", backTranslation: "请报配件价格" };
+      await translate(histAdmin, draft, 200);
+    });
+
     await t.test("disabled accounts reject cached and late translations and contextual drafts", async () => {
       const { cookie: supervisor } = await login("supervisor", admin, "admin");
       const before = await records();

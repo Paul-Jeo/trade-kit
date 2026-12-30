@@ -739,14 +739,16 @@
   height: 28px;
 }
 
-.chat-meta-layout-controls {
+.chat-meta-layout-controls,
+.chat-zalo-recovery-controls {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
 }
 
-.chat-meta-layout-btn {
+.chat-meta-layout-btn,
+.chat-topbar-action-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -763,7 +765,8 @@
   cursor: pointer;
 }
 
-.chat-meta-layout-btn:hover:not(:disabled) {
+.chat-meta-layout-btn:hover:not(:disabled),
+.chat-topbar-action-btn:hover:not(:disabled) {
   background: var(--surface-2);
   color: var(--ink);
   border-color: var(--sep-strong);
@@ -775,7 +778,8 @@
   border-color: var(--brand);
 }
 
-.chat-meta-layout-btn:disabled {
+.chat-meta-layout-btn:disabled,
+.chat-topbar-action-btn:disabled {
   opacity: 0.55;
   cursor: default;
 }
@@ -2492,15 +2496,16 @@ a.chat-rp-customer-name:hover {
 .chat-crm-must-reply {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  border: 1px solid var(--sep);
-  color: var(--ink-2);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.4;
+  gap: 5px;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: var(--tone-rose-bg);
+  border: 1px solid var(--tone-rose-border);
+  color: var(--tone-rose-ink);
+  font-size: var(--fs-12);
+  font-weight: 600;
+  line-height: 1;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -2509,7 +2514,7 @@ a.chat-rp-customer-name:hover {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--danger);
+  background: var(--tone-rose-bar);
   flex-shrink: 0;
 }
 
@@ -2547,7 +2552,7 @@ a.chat-rp-customer-name:hover {
   opacity: .6;
 }
 
-/* 素雅浅灰标签（最多 3 个 + 溢出 + 轻量选单） */
+/* 与 CRM 看板/表格同源的 9 色语义柔彩胶囊（最多 3 个 + 溢出 + 轻量选单） */
 .chat-crm-tags-wrap {
   position: relative;
   min-width: 0;
@@ -2557,25 +2562,14 @@ a.chat-rp-customer-name:hover {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
 }
 
 .chat-crm-tag-pill {
-  display: inline-flex;
-  align-items: center;
-  max-width: 108px;
-  padding: 2px 7px;
-  border-radius: var(--r-sm);
-  background: var(--surface-2);
-  border: 1px solid var(--sep);
-  color: var(--ink-2);
-  font-size: var(--fs-12);
-  font-weight: 500;
-  line-height: 1.4;
+  max-width: 116px;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .chat-crm-tag-more {

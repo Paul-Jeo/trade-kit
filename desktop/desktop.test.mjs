@@ -196,7 +196,7 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
   const frame = {url: origin + '/chat'};
   const shell = {mainFrame: frame, isDestroyed: () => false};
   const event = {sender: shell, senderFrame: frame};
-  const names = ['setWindowTheme', 'getAppInfo', 'getDesktopPrefs', 'saveDesktopPrefs', 'syncSlotMetadata', 'setWhatsAppLayout', 'getStatus', 'refreshSync', 'switchPlatform', 'switchSlot', 'addSlot', 'removeSlot', 'resetSlot', 'fillComposer', 'setAutoTranslate',
+  const names = ['setWindowTheme', 'getAppInfo', 'getDesktopPrefs', 'saveDesktopPrefs', 'syncSlotMetadata', 'setWhatsAppLayout', 'getStatus', 'refreshSync', 'switchPlatform', 'switchSlot', 'addSlot', 'removeSlot', 'resetSlot', 'reloadSlot', 'fillComposer', 'setAutoTranslate',
     'setWhatsAppZoom', 'setSendTranslateConfig', 'navigateHistory', 'getMetaLayoutPrefs', 'setMetaLayoutPrefs'];
   registerHandlers({handle: (key, fn) => handlers[key] = fn}, shell, origin,
     Object.fromEntries(names.map(name => [name, () => name])));

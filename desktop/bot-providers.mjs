@@ -1,9 +1,9 @@
 import { spawn, execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, symlinkSync, unlinkSync } from 'node:fs';
 import { open, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { BOT_PROVIDER_IDS, isBotProviderId, normalizeBotPermissionMode } from '../src/bot-desktop-bridge.ts';
 import {
@@ -24,7 +24,69 @@ import { materializeSkillsForRun } from './bot-skills.mjs';
 export { ProviderError };
 
 const exec = promisify(execFile);
+const REAL_OS_HOME = homedir();
 export { findProviderCli };
+
+function canonicalPath(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+/**
+ * Ensures an isolated HOME directory on macOS symlinks `Library/Keychains` to the
+ * real user's `~/Library/Keychains` so Security.framework does not prompt with
+ * missing-keychain dialogs (e.g. `antigravity-unified`).
+ * No-op on non-macOS, when `isolatedHome === realHome`, or when real Keychains is absent.
+ */
+export function ensureMacKeychainsLink(isolatedHome, options = {}) {
+  const {
+    platform = process.platform,
+    realHome = REAL_OS_HOME,
+  } = options;
+  if (platform !== 'darwin') return { linked: false, reason: 'non_darwin' };
+  if (typeof isolatedHome !== 'string' || !isolatedHome.trim() || typeof realHome !== 'string' || !realHome.trim()) {
+    return { linked: false, reason: 'invalid_path' };
+  }
+  try {
+    const resolvedIsolated = resolve(isolatedHome);
+    const resolvedReal = resolve(realHome);
+    if (resolvedIsolated === resolvedReal || canonicalPath(resolvedIsolated) === canonicalPath(resolvedReal)) {
+      return { linked: false, reason: 'same_home' };
+    }
+    const realKeychains = join(resolvedReal, 'Library', 'Keychains');
+    if (!statSync(realKeychains, { throwIfNoEntry: false })?.isDirectory()) {
+      return { linked: false, reason: 'missing_real_keychains' };
+    }
+    const targetLibrary = join(resolvedIsolated, 'Library');
+    mkdirSync(targetLibrary, { recursive: true });
+    const targetKeychains = join(targetLibrary, 'Keychains');
+    const existing = lstatSync(targetKeychains, { throwIfNoEntry: false });
+    if (existing) {
+      if (existing.isSymbolicLink()) {
+        let currentTarget = '';
+        try {
+          currentTarget = resolve(dirname(targetKeychains), readlinkSync(targetKeychains));
+        } catch {
+          currentTarget = '';
+        }
+        if (currentTarget && (currentTarget === realKeychains || canonicalPath(currentTarget) === canonicalPath(realKeychains))) {
+          return { linked: true, created: false, reason: 'already_linked' };
+        }
+        unlinkSync(targetKeychains);
+        symlinkSync(realKeychains, targetKeychains, 'dir');
+        return { linked: true, created: true, replaced: true, reason: 'replaced_stale_link' };
+      }
+      return { linked: false, reason: 'existing_entry' };
+    }
+    symlinkSync(realKeychains, targetKeychains, 'dir');
+    return { linked: true, created: true, reason: 'created' };
+  } catch {
+    return { linked: false, reason: 'error' };
+  }
+}
 const nowIso = () => new Date().toISOString();
 const unavailable = () => ({ status: 'unavailable', updatedAt: nowIso() });
 const cliOnly = provider => PROVIDER_META[provider].kind === 'cli';
@@ -174,10 +236,11 @@ async function fetchUsage(provider, row, key, fetcher, signal) {
 }
 
 export class BotProviders {
-  constructor(runner, { homeDir, fetcher = globalThis.fetch, resolveProviderCli, probe = probeCli, loginTimeoutMs = 180000 } = {}) {
+  constructor(runner, { homeDir, realHome, fetcher = globalThis.fetch, resolveProviderCli, probe = probeCli, loginTimeoutMs = 180000 } = {}) {
     this.loginTimeoutMs = loginTimeoutMs;
     this.runner = runner;
-    this.home = homeDir ?? homedir();
+    this.home = homeDir ?? REAL_OS_HOME;
+    this.realHome = realHome ?? this.home;
     this.systemCodex = homeDir ? join(homeDir, '.codex') : resolveSystemCodexHome();
     this.store = new ProviderStore(runner.account);
     this.fetcher = fetcher;
@@ -220,11 +283,13 @@ export class BotProviders {
     return botDirectory(this.runner.account.dir, provider + '-' + id);
   }
 
-  environment(provider, id, tmp, restricted = false) {
+  environment(provider, id, tmp, restricted = false, options = {}) {
+    const platform = options.platform ?? process.platform;
+    const realHome = options.realHome ?? this.realHome;
     const home = this.directory(provider, id);
     const codex = provider === 'codex' ? home : tmp;
     const env = restricted ? botEnvironment(codex, tmp) : interactiveEnvironment(codex, tmp);
-    if (process.platform === 'darwin') env.HOME = this.home;
+    if (platform === 'darwin') env.HOME = options.isolatedHome ?? this.home;
     if (id === 'system' && provider === 'workbuddy' && process.env.CODEBUDDY_API_KEY) env.CODEBUDDY_API_KEY = process.env.CODEBUDDY_API_KEY;
     if (id !== 'system') {
       for (const name of ['OPENAI_API_KEY', 'CODEX_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN',
@@ -232,12 +297,15 @@ export class BotProviders {
     }
     if (provider === 'claude') env.CLAUDE_CONFIG_DIR = id === 'system' ? process.env.CLAUDE_CONFIG_DIR || join(home, '.claude') : home;
     if (provider === 'antigravity' || provider === 'workbuddy' || provider === 'kimi') {
-      if (process.platform !== 'darwin') env.HOME = env.USERPROFILE = home;
+      if (platform !== 'darwin') env.HOME = env.USERPROFILE = home;
       if (id !== 'system') {
         Object.assign(env, {APPDATA: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home});
         if (provider === 'antigravity') env.ANTIGRAVITY_CLI_HOME = home;
         if (provider === 'workbuddy') env.CODEBUDDY_CONFIG_DIR = join(home, '.codebuddy');
       }
+    }
+    if (platform === 'darwin' && env.HOME && resolve(env.HOME) !== resolve(realHome)) {
+      ensureMacKeychainsLink(env.HOME, { platform, realHome });
     }
     return env;
   }
@@ -1111,8 +1179,8 @@ export class BotProviders {
     }
   }
 
-  restrictedEnvironment(provider, row, tmp) {
-    return this.environment(provider, row.id, tmp, true);
+  restrictedEnvironment(provider, row, tmp, options) {
+    return this.environment(provider, row.id, tmp, true, options);
   }
 }
 

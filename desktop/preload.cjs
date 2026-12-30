@@ -28,6 +28,7 @@ if (process.isMainFrame) {
     addSlot: () => ipcRenderer.invoke('tk:addSlot'),
     removeSlot: input => ipcRenderer.invoke('tk:removeSlot', input),
     resetSlot: input => ipcRenderer.invoke('tk:resetSlot', input),
+    reloadSlot: input => ipcRenderer.invoke('tk:reloadSlot', input),
     fillComposer: input => ipcRenderer.invoke('tk:fillComposer', input),
     setAutoTranslate: enabled => ipcRenderer.invoke('tk:setAutoTranslate', enabled),
     setWhatsAppZoom: zoom => ipcRenderer.invoke('tk:setWhatsAppZoom', zoom),

@@ -44,11 +44,15 @@
 | 预警琥珀 | `--warn` | `#b45309` | `#fbbf24` | 仅限待处理/到期提醒、缺项核对 |
 | 达标绿 | `--ok` | `#15803d` | `#4ade80` | 仅限已成交、已核实、已连接、已保存状态 |
 
+**按场景分层色彩策略**：
+- **报价单证 / 设置 / 全局导航骨架**：维持 97% Linear 单色黑白灰 + 唯一蓝主强调色，零无意义装饰色块；
+- **商机看板 / CRM 表格 / 聊天右栏客户区**：针对高频多维业务扫描，统一复用 [src/styles/theme/semantic-palette.css](src/styles/theme/semantic-palette.css) 的 9 套深浅成对低饱和语义柔彩胶囊（`--tone-*-bg` / `--tone-*-ink` / `--tone-*-bar` / `--tone-*-track` / `--tone-*-border`）与唯一语义解析器 `resolveSemanticTagTone`，保证跨页**同标签同色**（急办：必回 `rose` / 今日到期与超期 `amber` / 沉默 `violet`；档位：A `amber` / B `sky` / C `emerald`；渠道：WhatsApp `emerald` / Meta `sky` / Zalo `teal`；体量与角色：大单 `orange` / 中单 `amber` / 经销商 `indigo` / 零售商 `violet`；6 阶段轨道：S1 `sky` / S2 `indigo` / S3 `violet` / S4 `orange` / S5 `rose` / 已成交 `emerald`）。
+
 **全局色彩禁令**：
 - 禁止渐变背景或渐变文字 Logo；
-- 禁止卡片套卡片与无意义彩色大底胶囊（优先压缩为 `6px` 语义圆点 + 文字）；
-- 禁止在非色板 CSS 文件中硬编码新 hex 色值，所有色值必须走 [src/styles/theme/tokens.css](src/styles/theme/tokens.css)（深浅色成对维护）；
-- 禁止 `✦ / ✨ / 🚀` 等装饰性 Emoji，图标统一采用 `1.5px` 线性 SVG 系统。
+- 禁止卡片套卡片与无业务语义的装饰性色块；
+- 禁止在非色板 CSS 文件中硬编码新 hex 色值，所有色值必须走 [src/styles/theme/tokens.css](src/styles/theme/tokens.css) 与 [src/styles/theme/semantic-palette.css](src/styles/theme/semantic-palette.css)（深浅色成对维护）；
+- 禁止 `✦ / ✨ / 🚀` 等装饰性 Emoji，内部功能图标统一采用 `1.5px` 线性 SVG 系统。
 
 ---
 
@@ -73,6 +77,7 @@
    - **一级导航图标（`16×16`）**：概览网格、多渠道对话、雷达获客、客户群体、行程坐标日历、会议纪要本、五联单证、AI 节点、资料库书籍、外贸知识库指南针、设置齿轮。
    - **二级渠道与工具栏微图标（`14×14` / `16×16`）**：邮件、电话、WhatsApp、Zalo、Meta、双语翻译、左/右停靠、停靠切换、6 点竖向拖拽手柄（`10×16`）、搜索、复制、保存、关闭、展开。
    - **三级空态 / 错误态线稿徽章（`56×56`）**：收件托盘（`EmptyTrayEmblem`）、行程路线日历（`EmptyCalendarEmblem`）、极简告警圆环（`ErrorEmblem`），仅在关键锚点点缀 1 枚单色圆点，统一接入 [src/shared/ui.tsx](src/shared/ui.tsx) 的 `Empty` 与 [src/shared/ErrorBoundary.tsx](src/shared/ErrorBoundary.tsx)。
+   - **外部第三方渠道品牌 Logo 白名单（[src/shared/PlatformBrandLogos.tsx](src/shared/PlatformBrandLogos.tsx)）**：仅限聊天左侧 Orbit 账号轨与渠道授权入口允许渲染官方品牌彩色 SVG 标识——WhatsApp（`#25D366`）、Zalo（`#0068FF`）、Meta（`#0081FB`），单默认主账号居中裸标呈现（不加 `主` 字角标），多账号或自定义别名仅在右下角展示 1–2 字微角标，与右上未读角标、左下在线状态点四角零重叠；站内其余所有功能图标严格保持 `1.5px` 单色线性。
 2. **双平面上限与阴影纪律**：
    - 全站最多 **2 层平面**（`--bg` / `--side-bg` 画布底 + `--surface` 主工作面）。严禁卡片套卡片；同平面内用 `1px solid var(--sep)` 分割线与 `16–24px` 留白分组。
    - 阴影仅留给弹窗、悬浮菜单（`--shadow-pop`）与正式纸张预览（`--shadow-paper`）。

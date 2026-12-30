@@ -9,7 +9,7 @@ import {
   type ChatPlatform,
 } from '../chat-types.ts';
 import type {DesktopStatusPresentation, DesktopStatusTone} from './chat-desktop-state.ts';
-import type {StorageLike} from './chat-prefs.ts';
+import {avatarInitials, type StorageLike} from './chat-prefs.ts';
 import {stripJid} from './chat-utils.ts';
 
 export const ORBIT_RAIL_STORAGE_KEY = 'trade_kit_chat_orbit_rail_v1';
@@ -37,9 +37,11 @@ export interface OrbitSlotItem {
   platform: ChatPlatform;
   slot: string;
   platformIndex: number;
+  platformSlotCount: number;
   isPrimary: boolean;
   isActive: boolean;
   alias: string;
+  microBadge: string;
   defaultTitle: string;
   displayName: string;
   subText: string;
@@ -50,6 +52,26 @@ export interface OrbitSlotItem {
   waState: DesktopLiveViewSummary['waState'];
   dotTone: DesktopStatusTone;
   warm: boolean;
+}
+
+export function formatOrbitMicroAlias(rawAlias: string): string {
+  const trimmed = rawAlias.trim();
+  if (!trimmed) return '';
+  const chars = Array.from(trimmed);
+  if (chars.length <= 2) return trimmed.toUpperCase();
+  const initials = avatarInitials(trimmed);
+  return initials === '?' ? chars.slice(0, 2).join('').toUpperCase() : initials;
+}
+
+export function resolveOrbitSlotMicroBadge(input: {
+  alias: string;
+  platformIndex: number;
+  platformSlotCount: number;
+}): string {
+  const shortAlias = formatOrbitMicroAlias(input.alias);
+  if (shortAlias) return shortAlias;
+  if (input.platformSlotCount > 1) return String(input.platformIndex + 1);
+  return '';
 }
 
 export interface OrbitUnreadFilterResult {
@@ -287,7 +309,11 @@ export function buildOrbitSlotItems(input: {
       const isPrimary = slot === 'primary';
       const isActive = plat === activePlatform && slot === activeSlot;
       const defaultTitle = isPrimary ? '主账号' : `账号 ${index + 1}`;
-      const alias = prefs.aliases[key]?.trim() || '';
+      const alias =
+        prefs.aliases[key]?.trim() ||
+        (isActive ? desktopStatus?.alias?.trim() : '') ||
+        view?.alias?.trim() ||
+        '';
       const accountName =
         (isActive ? desktopStatus?.accountName?.trim() : '') ||
         view?.accountName?.trim() ||
@@ -321,14 +347,22 @@ export function buildOrbitSlotItems(input: {
         ? desktopStatusView.waTone
         : toneForView(waState, warm);
 
+      const microBadge = resolveOrbitSlotMicroBadge({
+        alias,
+        platformIndex: index,
+        platformSlotCount: slots.length,
+      });
+
       rawByKey.set(key, {
         key,
         platform: plat,
         slot,
         platformIndex: index,
+        platformSlotCount: slots.length,
         isPrimary,
         isActive,
         alias,
+        microBadge,
         defaultTitle,
         displayName,
         subText,
