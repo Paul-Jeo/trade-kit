@@ -516,6 +516,9 @@ test('Orca-aligned Bots workbench role/privacy gates, cross-page invalidation, a
   // Untrusted text guard: never use dangerouslySetInnerHTML in Bots UI.
   for (const relPath of [
     'src/bots/NeedsYou.tsx',
+    'src/bots/NeedsYouReplyDraftCard.tsx',
+    'src/bots/NeedsYouDecisionCard.tsx',
+    'src/bots/NeedsYouCrmPrefillCards.tsx',
     'src/bots/BotsPage.tsx',
     'src/bots/BotSettingsView.tsx',
     'src/bots/ProviderAccountsSettings.tsx',
@@ -1633,7 +1636,13 @@ test('Browser Bot Stage 3: mergeNeedsYouItems merges silent_outbox & reply_remin
   assert.deepEqual(blocked.riskLabels, ['涉及折扣让利', '涉及收款或账期']);
 
   // Verify NeedsYou & BotsPage wiring for immediate send, inline edit, countdown, silent activation & auto-send control
-  const needsYouSource = readFileSync(join(process.cwd(), 'src/bots/NeedsYou.tsx'), 'utf8');
+  const needsYouSource = [
+    'src/bots/NeedsYou.tsx',
+    'src/bots/NeedsYouReplyDraftCard.tsx',
+    'src/bots/NeedsYouCrmPrefillCards.tsx',
+  ]
+    .map(relPath => readFileSync(join(process.cwd(), relPath), 'utf8'))
+    .join('\n');
   for (const token of [
     'botDesktopClient.sendReplyDraftNow',
     'updateBotReplyDraftText',
