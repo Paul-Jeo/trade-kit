@@ -1,29 +1,32 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CompositionEvent as ReactCompositionEvent,
 } from 'react';
-import {useNavigate, useParams} from 'react-router-dom';
+import {Link, useNavigate, useParams} from 'react-router-dom';
 import {
+  ArrowLeft,
+  ArrowRight,
   Compass,
-  FileText,
+  List,
   ListBullets,
   MagnifyingGlass,
   Quotes,
   X,
 } from '@phosphor-icons/react';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
-import {useRegisterBotContext, useShellChrome} from '../shared/shell-chrome';
+import {useRegisterBotContext} from '../shared/shell-chrome';
 import {Btn, IconBtn} from '../shared/ui';
 import {getTradeGuideMarkdown} from './content-bundle';
 import {
   TRADE_GUIDE_ARTICLES,
   TRADE_GUIDE_SECTIONS,
+  getAdjacentTradeGuideArticles,
   getArticlesBySection,
+  getGroupedTradeGuideArticles,
   resolveTradeGuideRoute,
   tradeGuidePath,
   tradeGuideSourceLabel,
@@ -38,16 +41,6 @@ import {
 } from './markdown';
 import {TradeGuideReader} from './TradeGuideReader';
 
-const MOBILE_QUERY = '(max-width: 760px)';
-const TOC_RETREAT_WIDTH = 960;
-const DOC_LIST_RETREAT_WIDTH = 680;
-
-function readIsMobileViewport(): boolean {
-  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-    ? window.matchMedia(MOBILE_QUERY).matches
-    : false;
-}
-
 function HighlightedText({text, query}: {text: string; query: string}) {
   const segments = splitHighlightSegments(text, query);
   return (
@@ -61,7 +54,7 @@ function HighlightedText({text, query}: {text: string; query: string}) {
   );
 }
 
-function TocNavList({
+function TocLinkList({
   items,
   activeId,
   onSelect,
@@ -77,7 +70,7 @@ function TocNavList({
         <li key={item.id}>
           <button
             type="button"
-            className={`tg-toc-btn${item.level === 3 ? ' is-h3' : ''}${activeId === item.id ? ' is-active' : ''}`}
+            className={`tg-toc-link${item.level === 3 ? ' is-h3' : ''}${activeId === item.id ? ' is-active' : ''}`}
             aria-current={activeId === item.id ? 'location' : undefined}
             onClick={() => onSelect(item.id)}
           >
@@ -92,7 +85,6 @@ function TocNavList({
 export function TradeGuidePage() {
   const params = useParams<{section?: string; slug?: string}>();
   const navigate = useNavigate();
-  const {globalBotOpen, isCompactConcurrentViewport} = useShellChrome();
 
   const routeState = useMemo(
     () => resolveTradeGuideRoute(params.section, params.slug),
@@ -107,7 +99,6 @@ export function TradeGuidePage() {
     needsRedirect,
   } = routeState;
 
-  // Normalize bare /trade-guide, mixed-case /trade-guide/SaLeS, or unknown section/slug to canonical URL.
   useEffect(() => {
     if (needsRedirect) {
       navigate(canonicalPath, {replace: true});
@@ -133,49 +124,36 @@ export function TradeGuidePage() {
     return map;
   }, []);
 
-  // IME-safe search state: draftText mirrors input value immediately; committedQuery updates outside composition.
+  // Build ordered drawer groups: active section groups first, followed by the remaining sections (all 23 docs).
+  const drawerGroups = useMemo(() => {
+    const activeGroups = getGroupedTradeGuideArticles(activeSectionId);
+    const otherGroups = TRADE_GUIDE_SECTIONS
+      .filter(sec => sec.id !== activeSectionId)
+      .flatMap(sec => getGroupedTradeGuideArticles(sec.id));
+    return [...activeGroups, ...otherGroups];
+  }, [activeSectionId]);
+
+  const adjacent = useMemo(
+    () => getAdjacentTradeGuideArticles(activeSectionId, activeArticle?.slug),
+    [activeSectionId, activeArticle?.slug],
+  );
+
+  // IME-safe search state: draftQuery mirrors input value immediately; committedQuery updates outside composition.
   const [draftQuery, setDraftQuery] = useState('');
   const [committedQuery, setCommittedQuery] = useState('');
   const composingRef = useRef(false);
 
   const [scriptOnly, setScriptOnly] = useState(false);
   const [activeTocId, setActiveTocId] = useState('');
-  const [openDropdown, setOpenDropdown] = useState<'toc' | 'docs' | null>(null);
-  const [isMobile, setIsMobile] = useState(readIsMobileViewport);
-  const [workbenchWidth, setWorkbenchWidth] = useState(0);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [tocPinned, setTocPinned] = useState(false);
 
-  const workbenchRef = useRef<HTMLDivElement>(null);
   const readerScrollRef = useRef<HTMLDivElement>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
   const drawerSearchInputRef = useRef<HTMLInputElement>(null);
-  const dropdownRef = useRef<HTMLDivElement>(null);
+  const drawerTriggerRef = useRef<HTMLButtonElement>(null);
   const tocTriggerRef = useRef<HTMLButtonElement>(null);
-  const docsTriggerRef = useRef<HTMLButtonElement>(null);
+  const tocRegionRef = useRef<HTMLElement>(null);
 
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const media = window.matchMedia(MOBILE_QUERY);
-    const sync = () => setIsMobile(media.matches);
-    sync();
-    media.addEventListener('change', sync);
-    return () => media.removeEventListener('change', sync);
-  }, []);
-
-  useLayoutEffect(() => {
-    const el = workbenchRef.current;
-    if (!el) return;
-    const update = () => setWorkbenchWidth(Math.round(el.getBoundingClientRect().width));
-    update();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(entries => {
-      const width = entries[0]?.contentRect.width;
-      if (typeof width === 'number' && width > 0) setWorkbenchWidth(Math.round(width));
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-
-  // Register reading context for Global Bot sidebar.
   useRegisterBotContext(
     useMemo(() => {
       if (activeArticle) {
@@ -198,67 +176,88 @@ export function TradeGuidePage() {
   // Reset article-local UI state when switching section or article.
   useEffect(() => {
     setScriptOnly(false);
-    setOpenDropdown(null);
+    setDrawerOpen(false);
+    setTocPinned(false);
     setActiveTocId(parsedDoc?.toc[0]?.id ?? '');
     if (readerScrollRef.current) readerScrollRef.current.scrollTop = 0;
   }, [activeSectionId, activeArticle?.slug, parsedDoc]);
 
-  // Close floating dropdowns on outside pointerdown or Escape, and handle Ctrl/Cmd+K search focus.
+  const closeDrawer = useCallback((restoreFocus = true) => {
+    setDrawerOpen(false);
+    if (restoreFocus) {
+      requestAnimationFrame(() => drawerTriggerRef.current?.focus({preventScroll: true}));
+    }
+  }, []);
+
+  const closeToc = useCallback((restoreFocus = true) => {
+    setTocPinned(false);
+    if (restoreFocus) {
+      requestAnimationFrame(() => tocTriggerRef.current?.focus({preventScroll: true}));
+    }
+  }, []);
+
+  // Keyboard shortcuts: Ctrl/Cmd+K opens drawer & focuses search; Escape closes drawer or pinned TOC.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        if (searchInputRef.current && searchInputRef.current.offsetParent !== null) {
-          searchInputRef.current.focus();
-          searchInputRef.current.select();
-        } else {
-          setOpenDropdown('docs');
-          requestAnimationFrame(() => drawerSearchInputRef.current?.focus());
-        }
+        setTocPinned(false);
+        setDrawerOpen(true);
+        requestAnimationFrame(() => {
+          drawerSearchInputRef.current?.focus();
+          drawerSearchInputRef.current?.select();
+        });
         return;
       }
-      if (event.key === 'Escape' && openDropdown && !document.querySelector('[aria-modal="true"]')) {
-        event.preventDefault();
-        const trigger = openDropdown === 'toc' ? tocTriggerRef.current : docsTriggerRef.current;
-        setOpenDropdown(null);
-        trigger?.focus({preventScroll: true});
+      if (event.key === 'Escape' && !document.querySelector('[data-tg-lightbox="true"]')) {
+        if (drawerOpen) {
+          event.preventDefault();
+          closeDrawer(true);
+        } else if (tocPinned) {
+          event.preventDefault();
+          closeToc(true);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [openDropdown]);
+  }, [drawerOpen, tocPinned, closeDrawer, closeToc]);
 
   useEffect(() => {
-    if (!openDropdown) return;
-    if (openDropdown === 'docs') {
-      drawerSearchInputRef.current?.focus({preventScroll: true});
-    } else {
-      dropdownRef.current?.querySelector<HTMLElement>('button:enabled')?.focus({preventScroll: true});
-    }
-  }, [openDropdown]);
+    if (!drawerOpen) return;
+    requestAnimationFrame(() => drawerSearchInputRef.current?.focus({preventScroll: true}));
+  }, [drawerOpen]);
 
   useEffect(() => {
-    if (!openDropdown) return;
+    if (!tocPinned) return;
+    requestAnimationFrame(() => {
+      tocRegionRef.current?.querySelector<HTMLElement>('.tg-toc-link')?.focus({preventScroll: true});
+    });
+  }, [tocPinned]);
+
+  // Close pinned TOC on outside pointerdown.
+  useEffect(() => {
+    if (!tocPinned) return;
     const onPointerDown = (event: PointerEvent) => {
       if (
         event.target instanceof Node &&
-        !dropdownRef.current?.contains(event.target) &&
-        !(event.target instanceof Element && event.target.closest('[data-tg-dropdown-trigger]'))
+        !tocRegionRef.current?.contains(event.target) &&
+        !(event.target instanceof Element && event.target.closest('[data-tg-dropdown-trigger="toc"]'))
       ) {
-        setOpenDropdown(null);
+        setTocPinned(false);
       }
     };
     window.addEventListener('pointerdown', onPointerDown);
     return () => window.removeEventListener('pointerdown', onPointerDown);
-  }, [openDropdown]);
+  }, [tocPinned]);
 
-  // Scroll-spy for active heading highlight in TOC.
+  // Scroll-spy for active heading highlight in floating progress-bar TOC.
   useEffect(() => {
     const container = readerScrollRef.current;
     if (!container || !parsedDoc?.toc.length || scriptOnly) return;
     const onScroll = () => {
-      const topRef = container.getBoundingClientRect().top + 56;
+      const topRef = container.getBoundingClientRect().top + 72;
       let current = parsedDoc.toc[0].id;
       for (const item of parsedDoc.toc) {
         const heading = document.getElementById(item.id);
@@ -277,22 +276,11 @@ export function TradeGuidePage() {
     [searchIndex, committedQuery],
   );
   const hasSearchQuery = committedQuery.trim().length > 0;
-  const showSearchEmpty = hasSearchQuery && searchHits.length === 0;
   const isUpcoming = !activeArticle;
   const scriptCount = parsedDoc?.scripts.length ?? 0;
-
-  // Concurrent retreat policy (1:1 aligned with DESIGN.md section 4 & PAUL-15 final HTML).
-  const tocRetreated =
-    isMobile ||
-    (globalBotOpen && isCompactConcurrentViewport) ||
-    (workbenchWidth > 0 && workbenchWidth < TOC_RETREAT_WIDTH);
-  const docListRetreated =
-    isMobile || (workbenchWidth > 0 && workbenchWidth < DOC_LIST_RETREAT_WIDTH);
-
-  useEffect(() => {
-    if (!tocRetreated && openDropdown === 'toc') setOpenDropdown(null);
-    if (!docListRetreated && openDropdown === 'docs') setOpenDropdown(null);
-  }, [tocRetreated, docListRetreated, openDropdown]);
+  const showTocControls = Boolean(parsedDoc && parsedDoc.toc.length > 0 && !isUpcoming && !scriptOnly);
+  const showScriptButton = Boolean(activeArticle && scriptCount > 0 && !isUpcoming);
+  const showSopRoadmap = activeSectionId === 'sales' && activeArticle?.slug === 'chat-sop-overview';
 
   const handleSearchChange = useCallback((value: string) => {
     setDraftQuery(value);
@@ -326,7 +314,7 @@ export function TradeGuidePage() {
 
   const selectArticle = useCallback(
     (targetSection: TradeGuideSectionId, slug: string) => {
-      setOpenDropdown(null);
+      setDrawerOpen(false);
       navigate(tradeGuidePath(targetSection, slug));
     },
     [navigate],
@@ -334,7 +322,7 @@ export function TradeGuidePage() {
 
   const selectSection = useCallback(
     (targetSection: TradeGuideSectionId) => {
-      setOpenDropdown(null);
+      setDrawerOpen(false);
       resetSearch();
       const first = getArticlesBySection(targetSection)[0];
       navigate(tradeGuidePath(targetSection, first?.slug));
@@ -344,124 +332,53 @@ export function TradeGuidePage() {
 
   const scrollToHeading = useCallback((headingId: string) => {
     setActiveTocId(headingId);
-    setOpenDropdown(null);
+    setTocPinned(false);
     const reader = readerScrollRef.current;
     const heading = document.getElementById(headingId);
     if (!reader || !heading) return;
     const offset =
-      heading.getBoundingClientRect().top - reader.getBoundingClientRect().top + reader.scrollTop - 16;
+      heading.getBoundingClientRect().top - reader.getBoundingClientRect().top + reader.scrollTop - 20;
     const reduced =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     reader.scrollTo({top: Math.max(0, offset), behavior: reduced ? 'auto' : 'smooth'});
   }, []);
 
-  const showRightToc = Boolean(parsedDoc && parsedDoc.toc.length > 0 && !isUpcoming && !showSearchEmpty && !scriptOnly && !tocRetreated);
-  const showTocButton = Boolean(parsedDoc && parsedDoc.toc.length > 0 && !isUpcoming && !showSearchEmpty && !scriptOnly && tocRetreated);
-  const showScriptButton = Boolean(activeArticle && scriptCount > 0 && !isUpcoming && !showSearchEmpty);
-
-  const renderArticleListItems = () => {
-    if (hasSearchQuery) {
-      if (!searchHits.length) {
-        return <div className="tg-search-hit-count">无匹配文档</div>;
-      }
-      return (
-        <>
-          <div className="tg-search-hit-count tg-tabular">跨板块找到 {searchHits.length} 篇匹配文档</div>
-          {searchHits.map(hit => {
-            const active = activeArticle?.slug === hit.article.slug && activeSectionId === hit.section.id;
-            return (
-              <button
-                key={`${hit.section.id}/${hit.article.slug}`}
-                type="button"
-                className={`tg-doc-item${active ? ' is-active' : ''}`}
-                aria-current={active ? 'page' : undefined}
-                onClick={() => selectArticle(hit.section.id, hit.article.slug)}
-              >
-                <span className="tg-doc-item-title">
-                  <HighlightedText text={hit.article.title} query={committedQuery}/>
-                </span>
-                <span className="tg-doc-item-meta">
-                  <span>{hit.section.label}</span>
-                  <span>·</span>
-                  <span>
-                    <HighlightedText text={hit.snippet} query={committedQuery}/>
-                  </span>
-                </span>
-              </button>
-            );
-          })}
-        </>
-      );
-    }
-
-    return (
-      <>
-        <div className="tg-list-group-head">
-          <span>{section.label}</span>
-          <span className="tg-tabular">{sectionArticles.length} 篇</span>
-        </div>
-        {sectionArticles.length > 0 ? (
-          sectionArticles.map(article => {
-            const active = activeArticle?.slug === article.slug;
-            const docScriptCount = scriptCountByArticleKey.get(`${article.section}/${article.slug}`) ?? 0;
-            return (
-              <button
-                key={article.slug}
-                type="button"
-                className={`tg-doc-item${active ? ' is-active' : ''}`}
-                aria-current={active ? 'page' : undefined}
-                onClick={() => selectArticle(article.section, article.slug)}
-              >
-                <span className="tg-doc-item-title">{article.title}</span>
-                <span className="tg-doc-item-meta tg-tabular">
-                  <span>{article.readMinutes} 分钟</span>
-                  {docScriptCount > 0 && <span>· {docScriptCount} 条话术</span>}
-                </span>
-              </button>
-            );
-          })
-        ) : (
-          <p className="tg-list-empty-note">当前板块整理中，可检索或切换「外贸销售」阅读已上线手册。</p>
-        )}
-      </>
-    );
-  };
-
   return (
-    <div
-      ref={workbenchRef}
-      className={`tg-workbench${tocRetreated ? ' is-toc-retreated' : ''}${docListRetreated ? ' is-doc-list-retreated' : ''}`}
-      data-tg-section={activeSectionId}
-    >
+    <div className="tg-workbench" data-tg-section={activeSectionId}>
       <header className="tg-topbar">
-        <div className="tg-crumbs">
-          <span>外贸知识库</span>
-          <span aria-hidden="true">/</span>
-          <span className="tg-crumbs-cur">{section.label}</span>
-          {activeArticle && !isUpcoming && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="tg-tabular tg-crumbs-time">{activeArticle.readMinutes} 分钟阅读</span>
-            </>
-          )}
+        <div className="tg-topbar-left">
+          <button
+            ref={drawerTriggerRef}
+            type="button"
+            data-tg-dropdown-trigger="docs"
+            className={`tg-btn${drawerOpen ? ' is-active' : ''}`}
+            aria-expanded={drawerOpen}
+            aria-controls="tg-directory-drawer"
+            onClick={() => {
+              setTocPinned(false);
+              setDrawerOpen(prev => !prev);
+            }}
+          >
+            <List size={14} aria-hidden="true"/>
+            <span>目录</span>
+            <span className="tg-btn-count tg-tabular">{sectionArticles.length}</span>
+          </button>
+
+          <div className="tg-crumbs">
+            <span className="tg-crumbs-root">外贸知识库</span>
+            <span className="tg-crumbs-root" aria-hidden="true">/</span>
+            <span className="tg-crumbs-sec">{section.label}</span>
+            {activeArticle && !isUpcoming && (
+              <>
+                <span className="tg-crumbs-sec" aria-hidden="true">/</span>
+                <span className="tg-crumbs-cur">{activeArticle.shortTitle ?? activeArticle.title}</span>
+              </>
+            )}
+          </div>
         </div>
 
         <div className="tg-topbar-right">
-          {docListRetreated && (
-            <button
-              ref={docsTriggerRef}
-              type="button"
-              data-tg-dropdown-trigger="docs"
-              className={`tg-btn quiet${openDropdown === 'docs' ? ' is-active' : ''}`}
-              aria-expanded={openDropdown === 'docs'}
-              onClick={() => setOpenDropdown(prev => (prev === 'docs' ? null : 'docs'))}
-            >
-              <FileText size={14} aria-hidden="true"/>
-              <span>目录</span>
-            </button>
-          )}
-
           {showScriptButton && (
             <button
               type="button"
@@ -470,7 +387,7 @@ export function TradeGuidePage() {
               data-tg-script-only-toggle="true"
               onClick={() => {
                 setScriptOnly(prev => !prev);
-                setOpenDropdown(null);
+                setTocPinned(false);
               }}
             >
               <Quotes size={14} aria-hidden="true"/>
@@ -479,17 +396,22 @@ export function TradeGuidePage() {
             </button>
           )}
 
-          {showTocButton && (
+          {showTocControls && (
             <button
               ref={tocTriggerRef}
               type="button"
               data-tg-dropdown-trigger="toc"
-              className={`tg-btn quiet${openDropdown === 'toc' ? ' is-active' : ''}`}
-              aria-expanded={openDropdown === 'toc'}
-              onClick={() => setOpenDropdown(prev => (prev === 'toc' ? null : 'toc'))}
+              className={`tg-btn quiet${tocPinned ? ' is-active' : ''}`}
+              aria-label="本页大纲"
+              aria-expanded={tocPinned}
+              aria-controls="tg-toc-popover"
+              onClick={() => {
+                setDrawerOpen(false);
+                setTocPinned(prev => !prev);
+              }}
             >
               <ListBullets size={14} aria-hidden="true"/>
-              <span>大纲</span>
+              <span className="tg-toc-trigger-label">大纲</span>
             </button>
           )}
 
@@ -498,151 +420,51 @@ export function TradeGuidePage() {
       </header>
 
       <div className="tg-workspace">
-        {!docListRetreated && (
-          <aside className="tg-doc-list-col" aria-label="文档目录与站内检索">
-            <div className="tg-search-box">
-              <div className="tg-search-input-wrap">
-                <MagnifyingGlass size={14} className="tg-search-ic" aria-hidden="true"/>
-                <input
-                  ref={searchInputRef}
-                  type="text"
-                  name="trade-guide-search"
-                  autoComplete="off"
-                  className="tg-search-input"
-                  value={draftQuery}
-                  onChange={e => handleSearchChange(e.target.value)}
-                  onCompositionStart={handleCompositionStart}
-                  onCompositionEnd={handleCompositionEnd}
-                  onKeyDown={e => {
-                    if (e.key === 'Escape' && !composingRef.current && draftQuery) {
-                      e.preventDefault();
-                      resetSearch();
-                    }
-                  }}
-                  placeholder="搜索四板块文章或话术…"
-                  aria-label="搜索外贸知识库"
-                />
-                {draftQuery && (
-                  <button
-                    type="button"
-                    className="tg-search-clear"
-                    aria-label="清空搜索"
-                    onClick={resetSearch}
-                  >
-                    <X size={13} aria-hidden="true"/>
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="tg-list-scroll">{renderArticleListItems()}</div>
-          </aside>
+        {drawerOpen && (
+          <div
+            className="tg-drawer-backdrop"
+            aria-hidden="true"
+            onClick={() => closeDrawer(true)}
+          />
         )}
 
-        <div ref={readerScrollRef} className="tg-reader-scroll">
-          {showSearchEmpty ? (
-            <section className="tg-empty-panel" aria-label="无匹配结果">
-              <div className="tg-empty-ic" aria-hidden="true">
-                <MagnifyingGlass size={18}/>
-              </div>
-              <h2>未找到包含“{committedQuery.trim()}”的文档</h2>
-              <p>
-                可换用更短的业务关键词（例如 <strong>MOQ</strong>、<strong>破冰</strong>、
-                <strong>WhatsApp</strong>），或清空搜索查看当前板块全部手册。
-              </p>
-              <div className="tg-empty-actions">
-                <Btn onClick={resetSearch}>清空搜索词</Btn>
-                <Btn quiet onClick={() => applyQuickQuery('MOQ')}>试搜“MOQ”</Btn>
-                <Btn quiet onClick={() => applyQuickQuery('破冰')}>试搜“破冰”</Btn>
-              </div>
-            </section>
-          ) : isUpcoming ? (
-            <section className="tg-empty-panel" aria-label={`${section.label}待补充规划`}>
-              <div className="tg-empty-ic" aria-hidden="true">
-                <Compass size={18}/>
-              </div>
-              <h2>「{section.label}」板块内容整理中</h2>
-              <p>{section.description} 本板块静态文档正在校对排版，即将随版本内置上线。</p>
-              {section.roadmap.length > 0 && (
-                <div className="tg-roadmap-list">
-                  {section.roadmap.map(item => (
-                    <div key={item.title} className="tg-roadmap-row">
-                      <strong>{item.title}</strong>
-                      <span className="tg-roadmap-tag">{item.tag}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-              <div className="tg-empty-actions">
-                <Btn onClick={() => selectSection('sales')}>先看已上线的「外贸销售」实战手册</Btn>
-              </div>
-            </section>
-          ) : activeArticle && parsedDoc ? (
-            <article className="tg-article">
-              <header className="tg-art-head">
-                <h1>{activeArticle.title}</h1>
-                <div className="tg-art-meta-row tg-tabular">
-                  <span className="tg-meta-chip">{section.label}</span>
-                  <span className="tg-meta-chip">{tradeGuideSourceLabel(activeArticle.source)}</span>
-                  <span>预计阅读 {activeArticle.readMinutes} 分钟</span>
-                  {scriptCount > 0 && <span>含 {scriptCount} 段可复制话术</span>}
-                  <span>最后修订 {activeArticle.updatedAt}</span>
-                </div>
-              </header>
-              <TradeGuideReader
-                doc={parsedDoc}
-                contentFile={activeArticle.contentFile}
-                scriptOnly={scriptOnly}
-                onExitScriptOnly={() => setScriptOnly(false)}
-              />
-            </article>
-          ) : null}
-        </div>
-
-        {showRightToc && parsedDoc && (
-          <aside className="tg-toc-col" aria-label="本页大纲">
-            <div className="tg-toc-title">
-              <span>本页大纲</span>
-              <span className="tg-tabular">{parsedDoc.toc.length} 节</span>
+        <aside
+          id="tg-directory-drawer"
+          className={`tg-drawer${drawerOpen ? ' is-open' : ''}`}
+          role="dialog"
+          aria-label="外贸知识库目录"
+          aria-hidden={!drawerOpen}
+          inert={!drawerOpen ? true : undefined}
+        >
+          <div className="tg-drawer-head">
+            <div className="tg-drawer-title-row">
+              <strong className="tg-drawer-title">
+                外贸知识库 · 全部 <span className="tg-tabular">{TRADE_GUIDE_ARTICLES.length}</span> 篇
+              </strong>
+              <IconBtn label="关闭目录" compact onClick={() => closeDrawer(true)}>
+                <X size={14} aria-hidden="true"/>
+              </IconBtn>
             </div>
-            <TocNavList items={parsedDoc.toc} activeId={activeTocId} onSelect={scrollToHeading}/>
-          </aside>
-        )}
-      </div>
-
-      {openDropdown === 'toc' && parsedDoc && (
-        <div ref={dropdownRef} className="tg-dropdown-pop" role="dialog" aria-label="本页大纲">
-          <div className="tg-dropdown-head">
-            <span>本页大纲</span>
-            <IconBtn label="关闭大纲" onClick={() => setOpenDropdown(null)}>
-              <X size={14} aria-hidden="true"/>
-            </IconBtn>
-          </div>
-          <TocNavList items={parsedDoc.toc} activeId={activeTocId} onSelect={scrollToHeading}/>
-        </div>
-      )}
-
-      {openDropdown === 'docs' && (
-        <div ref={dropdownRef} className="tg-dropdown-pop" role="dialog" aria-label="板块文档目录">
-          <div className="tg-dropdown-head">
-            <span>{section.label} · 文档目录</span>
-            <IconBtn label="关闭目录" onClick={() => setOpenDropdown(null)}>
-              <X size={14} aria-hidden="true"/>
-            </IconBtn>
-          </div>
-          <div className="tg-dropdown-search">
             <div className="tg-search-input-wrap">
               <MagnifyingGlass size={14} className="tg-search-ic" aria-hidden="true"/>
               <input
                 ref={drawerSearchInputRef}
                 type="text"
-                name="trade-guide-drawer-search"
+                name="trade-guide-search"
                 autoComplete="off"
                 className="tg-search-input"
                 value={draftQuery}
                 onChange={e => handleSearchChange(e.target.value)}
                 onCompositionStart={handleCompositionStart}
                 onCompositionEnd={handleCompositionEnd}
-                placeholder="搜索四板块文章或话术…"
+                onKeyDown={e => {
+                  if (e.key === 'Escape' && !composingRef.current && draftQuery) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    resetSearch();
+                  }
+                }}
+                placeholder="跨四板块快搜标题或关键词…"
                 aria-label="搜索外贸知识库"
               />
               {draftQuery && (
@@ -657,9 +479,222 @@ export function TradeGuidePage() {
               )}
             </div>
           </div>
-          <div className="tg-dropdown-list">{renderArticleListItems()}</div>
+
+          <div className="tg-drawer-scroll" data-tg-drawer-list="true">
+            {hasSearchQuery ? (
+              searchHits.length > 0 ? (
+                <>
+                  <div className="tg-search-hit-count tg-tabular">
+                    跨板块找到 {searchHits.length} 篇匹配文档
+                  </div>
+                  {searchHits.map(hit => {
+                    const active =
+                      activeArticle?.slug === hit.article.slug &&
+                      activeSectionId === hit.section.id;
+                    return (
+                      <button
+                        key={`${hit.section.id}/${hit.article.slug}`}
+                        type="button"
+                        className={`tg-doc-btn tg-doc-hit${active ? ' is-active' : ''}`}
+                        aria-current={active ? 'page' : undefined}
+                        onClick={() => selectArticle(hit.section.id, hit.article.slug)}
+                      >
+                        <span className="tg-doc-hit-title">
+                          <HighlightedText text={hit.article.title} query={committedQuery}/>
+                        </span>
+                        <span className="tg-doc-hit-meta">
+                          <span>{hit.section.label}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            <HighlightedText text={hit.snippet} query={committedQuery}/>
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </>
+              ) : (
+                <div className="tg-drawer-empty" role="status">
+                  <p className="tg-drawer-empty-title">未找到包含“{committedQuery.trim()}”的文档</p>
+                  <p className="tg-drawer-empty-desc">
+                    可换用业务关键词（如 MOQ、破冰、WhatsApp），或清空搜索查看全部篇目。
+                  </p>
+                  <div className="tg-drawer-empty-actions">
+                    <Btn onClick={resetSearch}>清空搜索词</Btn>
+                    <Btn quiet onClick={() => applyQuickQuery('MOQ')}>试搜“MOQ”</Btn>
+                    <Btn quiet onClick={() => applyQuickQuery('破冰')}>试搜“破冰”</Btn>
+                  </div>
+                </div>
+              )
+            ) : (
+              drawerGroups.map(group => (
+                <div key={group.id} className="tg-drawer-group">
+                  <div className="tg-group-title">
+                    <span>{group.label}</span>
+                    <span className="tg-tabular">{group.items.length} 篇</span>
+                  </div>
+                  <div className="tg-group-items">
+                    {group.items.map(article => {
+                      const active =
+                        activeSectionId === article.section &&
+                        activeArticle?.slug === article.slug;
+                      const docScriptCount =
+                        scriptCountByArticleKey.get(`${article.section}/${article.slug}`) ?? 0;
+                      return (
+                        <button
+                          key={`${article.section}/${article.slug}`}
+                          type="button"
+                          className={`tg-doc-btn${active ? ' is-active' : ''}`}
+                          aria-current={active ? 'page' : undefined}
+                          data-tg-doc-slug={article.slug}
+                          onClick={() => selectArticle(article.section, article.slug)}
+                        >
+                          {article.navIndex && (
+                            <span className="tg-doc-idx tg-tabular">{article.navIndex}</span>
+                          )}
+                          <span className="tg-doc-btn-main">
+                            <span className="tg-doc-btn-title">
+                              {article.shortTitle ?? article.title}
+                            </span>
+                            <span className="tg-doc-btn-sub tg-tabular">
+                              {article.readMinutes} 分钟
+                              {docScriptCount > 0 ? ` · ${docScriptCount} 话术` : ''}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </aside>
+
+        <div ref={readerScrollRef} className="tg-reader-scroll">
+          {isUpcoming ? (
+            <section className="tg-empty-panel" aria-label={`${section.label}待补充规划`}>
+              <div className="tg-empty-ic" aria-hidden="true">
+                <Compass size={18}/>
+              </div>
+              <h2>「{section.label}」板块内容整理中</h2>
+              <p>{section.description} 本板块静态文档正在校对排版，即将随版本内置上线。</p>
+              <div className="tg-empty-actions">
+                <Btn onClick={() => selectSection('sales')}>先看已上线的「外贸销售」实战手册</Btn>
+              </div>
+            </section>
+          ) : activeArticle && parsedDoc ? (
+            <article className="tg-article">
+              <div className="tg-prose-wrap">
+                <header className="tg-art-head">
+                  <h1>{activeArticle.title}</h1>
+                  <div className="tg-art-meta-row tg-tabular">
+                    <span className="tg-meta-chip is-section">{section.label}</span>
+                    <span className="tg-meta-chip">{tradeGuideSourceLabel(activeArticle.source)}</span>
+                    <span>约 {activeArticle.readMinutes} 分钟</span>
+                    {scriptCount > 0 && <span>含 {scriptCount} 段可复制话术</span>}
+                    <span>{activeArticle.updatedAt}</span>
+                  </div>
+                </header>
+              </div>
+
+              <TradeGuideReader
+                doc={parsedDoc}
+                contentFile={activeArticle.contentFile}
+                scriptOnly={scriptOnly}
+                showSopRoadmap={showSopRoadmap}
+                activeSlug={activeArticle.slug}
+                onExitScriptOnly={() => setScriptOnly(false)}
+              />
+
+              {!scriptOnly && (adjacent.prev || adjacent.next) && (
+                <div className="tg-prose-wrap">
+                  <nav className="tg-pager" aria-label="顺序学习导航">
+                    {adjacent.prev ? (
+                      <Link
+                        to={tradeGuidePath(adjacent.prev.section, adjacent.prev.slug)}
+                        className="tg-page-btn"
+                        data-tg-pager="prev"
+                      >
+                        <span className="tg-page-dir">
+                          <ArrowLeft size={13} aria-hidden="true"/>
+                          <span>上一篇</span>
+                        </span>
+                        <strong className="tg-page-title">
+                          {adjacent.prev.shortTitle ?? adjacent.prev.title}
+                        </strong>
+                      </Link>
+                    ) : (
+                      <div aria-hidden="true"/>
+                    )}
+
+                    {adjacent.next ? (
+                      <Link
+                        to={tradeGuidePath(adjacent.next.section, adjacent.next.slug)}
+                        className="tg-page-btn is-next"
+                        data-tg-pager="next"
+                      >
+                        <span className="tg-page-dir">
+                          <span>下一篇</span>
+                          <ArrowRight size={13} aria-hidden="true"/>
+                        </span>
+                        <strong className="tg-page-title">
+                          {adjacent.next.shortTitle ?? adjacent.next.title}
+                        </strong>
+                      </Link>
+                    ) : (
+                      <div aria-hidden="true"/>
+                    )}
+                  </nav>
+                </div>
+              )}
+            </article>
+          ) : null}
         </div>
-      )}
+
+        {showTocControls && parsedDoc && (
+          <nav
+            ref={tocRegionRef}
+            className={`tg-progress-toc${tocPinned ? ' is-pinned' : ''}`}
+            aria-label="本页大纲"
+            data-tg-progress-toc="true"
+          >
+            <button
+              type="button"
+              className="tg-ticks"
+              aria-label="展开本页大纲"
+              aria-expanded={tocPinned}
+              onClick={() => setTocPinned(prev => !prev)}
+            >
+              {parsedDoc.toc.map(item => (
+                <span
+                  key={item.id}
+                  className={`tg-tick${item.level === 3 ? ' is-h3' : ' is-h2'}${activeTocId === item.id ? ' is-active' : ''}`}
+                />
+              ))}
+            </button>
+
+            <div
+              id="tg-toc-popover"
+              className="tg-toc-popover"
+              role={tocPinned ? 'dialog' : undefined}
+              aria-label="本页大纲"
+            >
+              <div className="tg-toc-pop-head">
+                <span>
+                  本页大纲 · <span className="tg-tabular">{parsedDoc.toc.length}</span> 节
+                </span>
+                {tocPinned && (
+                  <IconBtn label="关闭大纲" compact onClick={() => closeToc(true)}>
+                    <X size={13} aria-hidden="true"/>
+                  </IconBtn>
+                )}
+              </div>
+              <TocLinkList items={parsedDoc.toc} activeId={activeTocId} onSelect={scrollToHeading}/>
+            </div>
+          </nav>
+        )}
+      </div>
     </div>
   );
 }
