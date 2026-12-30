@@ -1,5 +1,5 @@
 import {useRef, useState} from 'react';
-import {ArrowLeft, Buildings, Plus} from '@phosphor-icons/react';
+import {LinearBuildingIcon, LinearChevronLeftIcon, LinearPlusIcon} from '../shared/LinearIcons';
 import {activeCompanies, companiesOf, companyProblems, newCompany, saveCompany} from '../companies';
 import {uid, type BankInfo, type CompanyProfile} from '../domain';
 import {emptyBank} from '../documents';
@@ -52,7 +52,7 @@ export function CompanyEditor({initial, onSave, onCancel, title}: {initial: Comp
         help={editNotice}
         actions={
           <>
-            <Btn quiet onClick={onCancel}><ArrowLeft size={15} aria-hidden="true"/>{dirty ? '放弃修改' : '返回列表'}</Btn>
+            <Btn quiet onClick={onCancel}><LinearChevronLeftIcon size={14}/>{dirty ? '放弃修改' : '返回列表'}</Btn>
             <Btn primary disabled={busy || !dirty} onClick={() => void save()}>{busy ? '正在保存…' : '保存公司资料'}</Btn>
           </>
         }
@@ -77,7 +77,7 @@ export function CompanyEditor({initial, onSave, onCancel, title}: {initial: Comp
         action={
           <Btn onClick={() => edit(p => {
             (p.banks ??= []).push({...emptyBank(), id: uid(), name: '', disabled: false});
-          })}><Plus size={15} aria-hidden="true"/>添加收款账号</Btn>
+          })}><LinearPlusIcon size={14}/>添加收款账号</Btn>
         }
       >
         {draft.banks?.length ? draft.banks.map((bank, index) => (
@@ -113,10 +113,7 @@ export function CompanyEditor({initial, onSave, onCancel, title}: {initial: Comp
         >
           <div className="seal-field">
             <SealPicker value={draft.seal ?? ''} onChange={v => edit(p => { p.seal = v; })}/>
-            <ul className="seal-cautions">
-              <li>这只是一张印章图片，不是法律意义上的电子签名。</li>
-              <li>网站不用登录，拿到网址的人都能下载盖了章的单据。</li>
-            </ul>
+            <p className="seal-cautions">仅印章图片，非法律电子签名。</p>
           </div>
         </SettingsBand>
       )}
@@ -157,14 +154,14 @@ export function CompanySettings({currentId}: {currentId: string}) {
       <SettingsHeader
         title="公司资料"
         help="每家公司独立维护抬头、联系方式与收款账号；修改资料仅影响新订单（换章后重下已有单据生效），停用后仍保留历史订单并可随时恢复。"
-        actions={<Btn primary onClick={() => setEditing(newCompany())}><Plus size={15} aria-hidden="true"/>新建公司资料</Btn>}
+        actions={<Btn primary onClick={() => setEditing(newCompany())}><LinearPlusIcon size={14}/>新建公司资料</Btn>}
       />
       <ul className="st-list">
         {companies.map(c => (
           <li key={c.id} className={`st-list-row${c.disabled ? ' is-disabled' : ''}`}>
             <div className="st-list-main">
               <span className={`st-row-icon${c.id === currentId ? ' is-active' : ''}`} aria-hidden="true">
-                <Buildings size={16}/>
+                <LinearBuildingIcon size={15}/>
               </span>
               <div className="st-row-info">
                 <div className="st-row-title">
@@ -204,7 +201,7 @@ export function CompanyPicker({notice, onChoose, onCancel, onSignOut}: {
     <ul className="company-choices">{list.map(c => <li key={c.id}><button type="button" className="btn full-width" onClick={() => onChoose(c.id)}><strong>{c.name || '未填写名称'}</strong>{c.nameEn && <small>{c.nameEn}</small>}</button></li>)}</ul>
     {canCreate ? <>
       {!list.length && <p>还没有可用的公司，请先新建一份公司资料。</p>}
-      <Btn primary className="full-width" onClick={() => setCreating(newCompany())}><Plus size={16} aria-hidden="true"/>新建公司资料</Btn>
+      <Btn primary className="full-width" onClick={() => setCreating(newCompany())}><LinearPlusIcon size={14}/>新建公司资料</Btn>
     </> : !list.length && <>
       <p>暂无可选公司。请联系管理员添加公司后刷新。</p>
       <Btn primary className="full-width" onClick={() => window.location.reload()}>刷新公司列表</Btn>

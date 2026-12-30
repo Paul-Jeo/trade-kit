@@ -186,9 +186,16 @@ export function LiveQuotePreview({quote,saved,onReady,onLocate,title='报价预�
 
 export function SplitWorkspace({editor,preview}: {editor:ReactNode;preview:ReactNode}) {
   const [ratio,setRatio]=useState(53);
+  const [paneMode,setPaneMode]=useState<'editor'|'preview'>('editor');
   const host=useRef<HTMLDivElement>(null);
   const resize=(clientX:number)=>{const rect=host.current?.getBoundingClientRect();if(rect)setRatio(Math.max(38,Math.min(65,(clientX-rect.left)/rect.width*100)));};
-  return <div className="split-workspace" ref={host} style={{'--editor-width':`${ratio}%`} as React.CSSProperties}>
+  return <div className={`split-workspace ${paneMode==='preview'?'is-pane-preview':'is-pane-editor'}`} ref={host} style={{'--editor-width':`${ratio}%`} as React.CSSProperties}>
+    <div className="order-pane-toggle-bar">
+      <div className="order-pane-toggle" role="tablist" aria-label="切换编辑或预览纸张">
+        <button type="button" role="tab" aria-selected={paneMode==='editor'} className={paneMode==='editor'?'is-active':''} onClick={()=>setPaneMode('editor')}>编辑</button>
+        <button type="button" role="tab" aria-selected={paneMode==='preview'} className={paneMode==='preview'?'is-active':''} onClick={()=>setPaneMode('preview')}>预览纸张</button>
+      </div>
+    </div>
     <div className="workbench-form">{editor}</div>
     <div className="split-handle" role="separator" tabIndex={0} aria-label="调整填写区和预览区宽度" aria-orientation="vertical" aria-valuenow={Math.round(ratio)} aria-valuemin={38} aria-valuemax={65}
       onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);resize(e.clientX);}}

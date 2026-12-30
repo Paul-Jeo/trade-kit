@@ -127,9 +127,9 @@ function ProductCard({q, p, index, issues, added, editRow, editScheme, onRemoveF
         <strong>{n}</strong>
         {p.image ? <img src={p.image} alt=""/> : <ImageSquare size={24}/>}
         <span className="product-summary-name">{[p.name, p.model].filter(Boolean).join(' ') || '未填写品名'}</span>
-        <span>{productQuantity(p.quantity)} {p.unit}</span>
-        <span>单价 {validDecimal(p.price) ? p.price : '—'} {q.currency}</span>
-        <strong>金额 {money(lineAmount(p, q.currency), q.currency)} {q.currency}</strong>
+        <span className="product-summary-num">{productQuantity(p.quantity)} {p.unit}</span>
+        <span className="product-summary-num">单价 {validDecimal(p.price) ? p.price : '—'} {q.currency}</span>
+        <strong className="product-summary-num">{money(lineAmount(p, q.currency), q.currency)} {q.currency}</strong>
         {p.quoteOnly && <Badge>{phase4.enabled ? '只在报价单' : '仅报价'}</Badge>}
       </span>
       <span className="row-actions">
@@ -174,13 +174,12 @@ function ProductCard({q, p, index, issues, added, editRow, editScheme, onRemoveF
             ))}</div>
           </Field>
         </div>
-        <p className="packing-result">{results.length ? results.join(' · ') : '填写每箱数量、重量和纸箱尺寸后，自动算出箱数、重量和体积。'}</p>
+        <p className="packing-result">{results.length ? results.join(' · ') : '—'}</p>
         <details className="packing-override">
           <summary>手动调整箱数、重量或体积</summary>
           <div className="product-grid">{measures.map(([key, l]) => (
             <Field key={key} label={l} field={key}><input aria-label={label(l)} placeholder={formatMeasure(row.auto[key], key) || '自动计算'} {...decimalInput(k[key], v => editRow(p.id, x => (x.packing![key] = v)))}/></Field>
           ))}</div>
-          <small>留空就按自动计算的结果。</small>
         </details>
       </OrderDisclosure>}
     </OrderDisclosure>

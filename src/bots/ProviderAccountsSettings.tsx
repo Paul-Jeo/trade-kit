@@ -1284,9 +1284,7 @@ export function ProviderAccountsSettings({isAdmin}: {isAdmin: boolean}) {
             </span>
             <div className="bot-row-copy">
               <strong className="bot-row-title">外贸翻译 API</strong>
-              <span className="bot-row-desc">
-                单据多语言翻译与客户聊天翻译统一使用此 OpenAI 兼容接口。
-              </span>
+              <span className="bot-row-desc">单据与聊天多语言翻译接口</span>
             </div>
           </div>
           <div className="bot-translation-card-end">

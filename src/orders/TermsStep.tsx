@@ -95,7 +95,7 @@ export function TermsStep({q, edit, editDoc}: StepProps) {
               >
                 <div className="order-charge-head">
                   <label htmlFor={inputId}>{`${title}${key === 'discount' ? '金额' : ''}（${q.currency}）`}</label>
-                  {key !== 'discount' && <span className="order-charge-hint">不填就不印</span>}
+                  {key !== 'discount' && <span className="sr-only order-charge-hint">留空则不显示在单据上</span>}
                 </div>
                 <div className="order-charge-control">
                   <input

@@ -1,5 +1,6 @@
 import {useMemo, useState} from 'react';
-import {ClockCounterClockwise, MagnifyingGlass, Plus} from '@phosphor-icons/react';
+import {ClockCounterClockwise} from '@phosphor-icons/react';
+import {LinearPlusIcon, LinearSearchIcon, LinearTranslateIcon} from '../shared/LinearIcons';
 import type {Language} from '../domain';
 import {edit, historyPage, restore, upsert, type GlossaryEntry} from '../glossary';
 import {languageNames} from '../companies';
@@ -7,7 +8,7 @@ import {useStore} from '../shared/store-context';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {phase3} from '../features';
 import {readableError} from '../shared/ui-errors';
-import {Badge, Btn, Empty, HelpTip, Modal, coarsePointer, isImeComposing, preventImeSubmit} from '../shared/ui';
+import {Btn, Empty, HelpTip, Modal, coarsePointer, isImeComposing, preventImeSubmit} from '../shared/ui';
 
 const languages = ['en', 'es', 'de', 'fr', 'vi'] as const satisfies readonly Language[];
 const originNames: Record<GlossaryEntry['origin'], string> = {openai: '自动翻译', gemini: '自动翻译', deepseek: '自动翻译', manual: '人工修改'};
@@ -42,9 +43,9 @@ export function GlossaryPage() {
 
   return <div className="page glossary-page">
     <div className="page-heading library-heading">
-      <div><h1>术语和译法<HelpTip text="修改后用于后续新出单，已下载 PDF 不变；每次修改均留有历史记录可恢复。"/></h1></div>
+      <div className="library-heading-title"><LinearTranslateIcon size={16}/><h1>术语和译法<HelpTip text="修改后用于后续新出单，已下载 PDF 不变；每次修改均留有历史记录可恢复。"/></h1></div>
       <div className="row-actions">
-        <Btn primary onClick={() => setAdding(true)}><Plus size={16} aria-hidden="true"/>新增术语</Btn>
+        <Btn primary onClick={() => setAdding(true)}><LinearPlusIcon size={14}/>新增术语</Btn>
         <ShellRightPanelToggle placement="header"/>
       </div>
     </div>
@@ -55,11 +56,11 @@ export function GlossaryPage() {
           <label className="form-field inline"><span>范围</span><select value={scope} onChange={e => { setScope(e.target.value); setPage(1); }}><option value="all">全部</option><option value="term">通用术语</option>{phase3.enabled && entries.some(e => e.scope === 'customer') && <option value="customer">客户地址</option>}{usedProducts.map(id => <option key={id} value={id}>产品：{products.get(id) ?? '已不在产品库'}</option>)}</select></label>
         </div>
         <div className="glossary-filters-right">
-          <label className="library-search"><MagnifyingGlass size={15} aria-hidden="true"/><input type="search" placeholder="搜中文或外文…" value={query} onChange={e => { setQuery(e.target.value); setPage(1); }} aria-label="搜索术语"/></label>
+          <label className="library-search"><LinearSearchIcon size={14}/><input type="search" placeholder="中文或外文" value={query} onChange={e => { setQuery(e.target.value); setPage(1); }} aria-label="搜索术语"/></label>
           <span className="glossary-count">{filtered.length} 条</span>
         </div>
       </div>
-      {!entries.length ? <Empty title="还没有记住的译法"><p>出单翻译产品参数后会自动记在这里；也可以先手动加常用术语。</p><Btn primary onClick={() => setAdding(true)}>新增术语</Btn></Empty>
+      {!entries.length ? <Empty title="还没有记住的译法"><Btn primary onClick={() => setAdding(true)}>新增术语</Btn></Empty>
         : !filtered.length ? <Empty title="没有符合条件的译法"><Btn onClick={() => { setQuery(''); setLanguage('all'); setScope('all'); setPage(1); }}>重置筛选</Btn></Empty>
         : <div className="workbench-table-scroll glossary-table-wrap"><table className="records glossary-table">
           <thead><tr><th scope="col">中文</th><th scope="col">语言</th><th scope="col">译法</th><th scope="col">范围</th><th scope="col">来源</th><th scope="col">更新</th><th scope="col"><span className="visually-hidden">操作</span></th></tr></thead>
@@ -73,7 +74,7 @@ export function GlossaryPage() {
                 </form>
               : <button type="button" className="glossary-text-button" onClick={() => setEditing({id: e.id, text: e.text})} title="修改译法">{e.text}</button>}</td>
             <td>{e.scope === 'term' ? '通用' : e.scope === 'customer' ? `客户：${customers.get(e.customerId!) ?? '已不在客户资料'}` : products.get(e.productId!) ?? '已不在产品库'}</td>
-            <td><Badge color={e.origin === 'manual' ? 'green' : ''}>{originNames[e.origin]}</Badge></td>
+            <td><span className="glossary-origin-dot"><span className={`glossary-dot${e.origin === 'manual' ? ' green' : ''}`} aria-hidden="true"/>{originNames[e.origin]}</span></td>
             <td className="glossary-time">{time(e.updated)}</td>
             <td>{e.history.length ? <Btn quiet onClick={() => setHistory(e.id)}><ClockCounterClockwise size={15} aria-hidden="true"/>记录 {e.history.length}</Btn> : '—'}</td>
           </tr>)}</tbody>
