@@ -2,16 +2,14 @@ import {useMemo, useState} from 'react';
 import {Link, useNavigate} from 'react-router-dom';
 import {
   ArrowsDownUp,
-  CurrencyDollar,
-  FileText,
-  Handshake,
-  MagnifyingGlass,
-  Package,
-  Plus,
-  Receipt,
   Trash,
-  X,
 } from '@phosphor-icons/react';
+import {
+  LinearCloseIcon,
+  LinearDocsIcon,
+  LinearPlusIcon,
+  LinearSearchIcon,
+} from '../shared/LinearIcons';
 import {useCompany} from '../shared/current-company';
 import {formatCurrencyBuckets} from '../shared/currency-metrics';
 import {orderPath, orderProducts, orderRecordView} from '../documents';
@@ -39,11 +37,6 @@ const orderTotal = (q: Quote) => {
   return t.invalid ? '' : `${money(t.total, q.currency)} ${q.currency}`;
 };
 const periods = {today: '今天', week: '本周', month: '本月', all: '全部'} as const;
-const stageToneMap: Record<Stage, 'amber' | 'indigo' | 'emerald'> = {
-  quote: 'amber',
-  deal: 'indigo',
-  shipping: 'emerald',
-};
 
 export function RecordsPage() {
   const {data, setData, notify} = useStore();
@@ -86,38 +79,34 @@ export function RecordsPage() {
     notify(`已删除订单 ${q.number}`);
   }
 
-  const stageCards = [
+  const stageCards: {key: RecordStageFilter; label: string; dot: Stage | null; value: number; rate: string | null}[] = [
     {
-      key: 'all' as const,
+      key: 'all',
       label: '全部订单',
-      tone: 'brand',
-      Icon: Receipt,
+      dot: null,
       value: scopeSummary.total,
       rate: null,
     },
     {
-      key: 'quote' as const,
+      key: 'quote',
       label: '报价阶段',
-      tone: 'amber',
-      Icon: FileText,
+      dot: 'quote',
       value: scopeSummary.byStage.quote.count,
-      rate: `占比 ${scopeSummary.byStage.quote.pct}%`,
+      rate: `${scopeSummary.byStage.quote.pct}%`,
     },
     {
-      key: 'deal' as const,
+      key: 'deal',
       label: '成交阶段',
-      tone: 'indigo',
-      Icon: Handshake,
+      dot: 'deal',
       value: scopeSummary.byStage.deal.count,
-      rate: `占比 ${scopeSummary.byStage.deal.pct}%`,
+      rate: `${scopeSummary.byStage.deal.pct}%`,
     },
     {
-      key: 'shipping' as const,
+      key: 'shipping',
       label: '发货阶段',
-      tone: 'emerald',
-      Icon: Package,
+      dot: 'shipping',
       value: scopeSummary.byStage.shipping.count,
-      rate: `占比 ${scopeSummary.byStage.shipping.pct}%`,
+      rate: `${scopeSummary.byStage.shipping.pct}%`,
     },
   ];
 
@@ -135,13 +124,14 @@ export function RecordsPage() {
   return (
     <div className="page records-page">
       <div className="page-heading records-heading">
-        <div>
+        <div className="rec-heading-title">
+          <LinearDocsIcon size={16} />
           <h1>订单记录</h1>
         </div>
         <div className="row-actions">
           <ModulePendingBadge module="orders" onNotify={notify}/>
           <Link className="btn primary" to="/orders/new">
-            <Plus size={16} aria-hidden="true" />
+            <LinearPlusIcon size={14} />
             新建订单
           </Link>
           <ShellRightPanelToggle placement="header"/>
@@ -186,7 +176,7 @@ export function RecordsPage() {
                 title="清除日期范围"
                 onClick={() => changeDates({...dates, period: 'all', from: '', to: ''})}
               >
-                <X size={13} aria-hidden="true" />
+                <LinearCloseIcon size={12} />
               </button>
             )}
           </div>
@@ -198,13 +188,13 @@ export function RecordsPage() {
             {oldest ? '旧的在前' : '新的在前'}
           </button>
           <label className="rec-search">
-            <MagnifyingGlass size={15} aria-hidden="true" />
+            <LinearSearchIcon size={14} />
             <input
               type="search"
               aria-label="搜索订单"
               value={search}
               onChange={e => setSearch(e.target.value)}
-              placeholder="搜索订单号、客户、产品或备注名…"
+              placeholder="订单号、客户或产品"
             />
             {search && (
               <button
@@ -214,7 +204,7 @@ export function RecordsPage() {
                 title="清除搜索"
                 onClick={() => setSearch('')}
               >
-                <X size={13} aria-hidden="true" />
+                <LinearCloseIcon size={12} />
               </button>
             )}
           </label>
@@ -229,7 +219,7 @@ export function RecordsPage() {
       )}
 
       <section className="rec-kpi-strip" aria-label="订单阶段与金额概览">
-        {stageCards.map(({key, label, tone, Icon, value, rate}) => (
+        {stageCards.map(({key, label, dot, value, rate}) => (
           <button
             key={key}
             type="button"
@@ -237,25 +227,26 @@ export function RecordsPage() {
             aria-pressed={stageFilter === key}
             onClick={() => setStageFilter(key)}
           >
-            <span className={`kpi-icon-badge is-${tone}`}>
-              <Icon size={18} aria-hidden="true" />
-            </span>
             <span className="rec-kpi-body">
-              <span className="rec-kpi-label">{label}</span>
+              <span className="rec-kpi-top">
+                <span className="rec-kpi-label">
+                  {dot && <span className={`rec-dot is-${dot}`} aria-hidden="true" />}
+                  {label}
+                </span>
+                {rate && <span className="rec-kpi-rate">{rate}</span>}
+              </span>
               <span className="rec-kpi-val-row">
                 <strong className="rec-kpi-value">{value}</strong>
-                {rate && <span className="rec-kpi-rate">{rate}</span>}
               </span>
             </span>
           </button>
         ))}
 
         <div className="rec-kpi-card is-summary">
-          <span className="kpi-icon-badge is-sky">
-            <CurrencyDollar size={18} aria-hidden="true" />
-          </span>
           <span className="rec-kpi-body">
-            <span className="rec-kpi-label">当前筛选总额</span>
+            <span className="rec-kpi-top">
+              <span className="rec-kpi-label">筛选总额</span>
+            </span>
             <strong className="rec-kpi-value rec-kpi-money">
               {visibleSummary.totals.length
                 ? visibleSummary.totals.map((b, i) => (
@@ -319,7 +310,10 @@ export function RecordsPage() {
                         </span>
                       </td>
                       <td>
-                        <span className={`crm-pill is-${stageToneMap[stage]}`}>{stageNames[stage]}</span>
+                        <span className="rec-stage-dot">
+                          <span className={`rec-dot is-${stage}`} aria-hidden="true" />
+                          {stageNames[stage]}
+                        </span>
                       </td>
                       <td>
                         <span className="rec-products" title={products || ''}>
@@ -351,7 +345,7 @@ export function RecordsPage() {
           <Empty title={emptyTitle}>
             <div className="row-actions">
               <Btn primary onClick={() => navigate('/orders/new')}>
-                <Plus size={16} aria-hidden="true" />
+                <LinearPlusIcon size={14} />
                 新建订单
               </Btn>
               {stageFilter !== 'all' && (

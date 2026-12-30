@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {Link} from 'react-router-dom';
-import {Copy, LinkSimple} from '@phosphor-icons/react';
+import {LinkSimple} from '@phosphor-icons/react';
+import {LinearCopyIcon, LinearDocsIcon} from '../shared/LinearIcons';
 import {orderCompany} from '../companies';
 import {companyTemplatesFor} from '../company-templates';
 import {documentTemplate, orderPath, refreshOrderTemplates, setOrderTemplate} from '../documents';
@@ -87,6 +88,7 @@ export function OrderHeader({q, children}: {q: Quote; children?: ReactNode}) {
   return <div className="order-heading">
     <div className="order-heading-info">
       <div className="workbench-title">
+        <LinearDocsIcon size={16} />
         <h1>{q.number}</h1>
         {q.customer && <span className="order-customer" title={q.customer}>{q.customer}</span>}
         <span className={saveState === '已保存' ? 'saved-label' : 'pending-label'} role="status">{saveState}</span>
@@ -96,8 +98,8 @@ export function OrderHeader({q, children}: {q: Quote; children?: ReactNode}) {
     <div className="row-actions">
       {children}
       <ModulePendingBadge module="orders" objectId={q.id} compact onNotify={notify}/>
-      <Btn quiet disabled={sharing} onClick={() => void sharePublicLink()}><LinkSimple size={16} aria-hidden="true"/>{sharing ? '生成中…' : '分享给客户'}</Btn>
-      <Btn quiet onClick={reorder}><Copy size={16} aria-hidden="true"/>再次下单</Btn>
+      <Btn quiet disabled={sharing} onClick={() => void sharePublicLink()}><LinkSimple size={15} aria-hidden="true"/>{sharing ? '生成中…' : '分享给客户'}</Btn>
+      <Btn quiet onClick={reorder}><LinearCopyIcon size={14}/>再次下单</Btn>
       <Link className="btn quiet" to={`${orderPath(q)}/history`}>历史 PDF</Link>
       <ShellRightPanelToggle placement="header"/>
     </div>
@@ -135,17 +137,17 @@ export function OrderTemplatePicker({q, doc}: {q: Quote; doc?: DocType}) {
         {active.map(t => <option key={t.id} value={t.id}>{shown?.id === t.id ? saved!.name : t.name}</option>)}
       </Select>
       <div className="row-actions">
-        <Link className="btn quiet" to="/orders/templates">管理 / 添加更多模板</Link>
+        <Link className="btn quiet" to="/orders/templates">管理模板</Link>
       </div>
     </> : <div className="row-actions">
       <span className="muted">
-        {doc ? '当前单据模板：' : '当前订单模板：'}
+        {doc ? '单据模板：' : '订单模板：'}
         <strong>{saved?.name ?? '原来的样子'}</strong>
         {doc && !override && saved ? '（沿用整套）' : ''}
       </span>
-      {canSwitch && onlyTemplate && <Btn quiet onClick={() => choose(onlyTemplate.id)}>使用{onlyTemplate.name}模板</Btn>}
-      {canClearOverride && <Btn quiet onClick={() => choose('')}>沿用整套模板</Btn>}
-      <Link className="btn quiet" to="/orders/templates">去模板管理添加/切换更多模板</Link>
+      {canSwitch && onlyTemplate && <Btn quiet onClick={() => choose(onlyTemplate.id)}>使用{onlyTemplate.name}</Btn>}
+      {canClearOverride && <Btn quiet onClick={() => choose('')}>沿用整套</Btn>}
+      <Link className="btn quiet" to="/orders/templates">管理模板</Link>
     </div>}
     {canRefresh && <div className="row-actions">
       <Badge>模板有更新</Badge>

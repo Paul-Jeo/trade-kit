@@ -1,9 +1,10 @@
 import {useEffect, useRef, useState} from 'react';
-import {ArrowCounterClockwise, CheckCircle, CopySimple, Eye, FileArrowUp, MagnifyingGlassPlus, PencilSimple, Prohibit} from '@phosphor-icons/react';
+import {ArrowCounterClockwise, CheckCircle, FileArrowUp, MagnifyingGlassPlus, PencilSimple, Prohibit} from '@phosphor-icons/react';
+import {LinearCopyIcon, LinearEyeIcon, LinearLayoutIcon} from '../shared/LinearIcons';
 import {useSession} from '../shared/Accounts';
 import {useConfirmDiscard} from '../shared/UnsavedChanges';
 import {languageNames} from '../companies';
-import {companyTemplateProblems, companyTemplatesFor, copyCompanyTemplate, factoryTemplates, presetCompanyTemplates, saveCompanyTemplate, setCompanyTemplateDisabled, setDefaultCompanyTemplate} from '../company-templates';
+import {companyTemplateProblems, companyTemplatesFor, copyCompanyTemplate, presetCompanyTemplates, saveCompanyTemplate, setCompanyTemplateDisabled, setDefaultCompanyTemplate} from '../company-templates';
 import {useCompany} from '../shared/current-company';
 import type {CompanyTemplate, Data} from '../domain';
 import {useStore} from '../shared/store-context';
@@ -158,8 +159,6 @@ export function TemplateSettings({onCompanyDetails}: {onCompanyDetails?: () => v
   function renderCard(t: CompanyTemplate, preset: boolean) {
     const isDefault = !preset && t.id === company.defaultTemplateId;
     const custom = t.customTemplate;
-    const factory = custom?.builtinId ? factoryTemplates[custom.builtinId as keyof typeof factoryTemplates] : undefined;
-    const presetDesc = preset ? (factory?.description ?? (t.layout === 'dongming' ? '双栏抬头与经典网格，适合中越玻璃外贸单据' : '通用外贸正式单据版式，覆盖全套五份单据')) : undefined;
     return <article key={t.id} className={`tpl-card${isDefault ? ' is-default' : ''}${t.disabled ? ' is-disabled' : ''}`}>
       <button type="button" className="tpl-card-stage" onClick={() => setPreviewing({template: t, preset})} aria-label={`查看「${t.name}」高清样张`}>
         <div className="tpl-card-badges">
@@ -177,7 +176,6 @@ export function TemplateSettings({onCompanyDetails}: {onCompanyDetails?: () => v
           <h4 title={t.name}>{t.name}</h4>
           {templateAccentApplicable(t) && <span className="tpl-accent-dot" style={{backgroundColor: t.accent}} title={`主色 ${t.accent}`} aria-hidden/>}
         </div>
-        {presetDesc && <p className="tpl-card-desc">{presetDesc}</p>}
         <p className="tpl-card-meta">
           <span>{templateDocSummary(t)}</span>
           {!preset && <span>· {languageNames[t.language] ?? t.language}</span>}
@@ -187,19 +185,19 @@ export function TemplateSettings({onCompanyDetails}: {onCompanyDetails?: () => v
       <div className="tpl-card-actions">
         {preset ? <>
           <div className="tpl-card-actions-main">
-            <Btn quiet onClick={() => setPreviewing({template: t, preset})}><Eye size={15} aria-hidden/>看样张</Btn>
+            <Btn quiet onClick={() => setPreviewing({template: t, preset})}><LinearEyeIcon size={14}/>看样张</Btn>
             {admin && <Btn primary disabled={busy} onClick={() => enablePresetAsDefault(t)}><CheckCircle size={15} aria-hidden/>启用并设为默认</Btn>}
           </div>
           {admin && <div className="tpl-card-actions-sub">
-            <Btn quiet disabled={busy} onClick={() => copy(t, true)}><CopySimple size={15} aria-hidden/>复制到本公司</Btn>
+            <Btn quiet disabled={busy} onClick={() => copy(t, true)}><LinearCopyIcon size={14}/>复制到本公司</Btn>
           </div>}
         </> : <>
           <div className="tpl-card-actions-main">
-            <Btn onClick={() => openEditor(t, false)}>{admin ? <PencilSimple size={15} aria-hidden/> : <Eye size={15} aria-hidden/>}{admin ? '修改' : '查看'}</Btn>
+            <Btn onClick={() => openEditor(t, false)}>{admin ? <PencilSimple size={15} aria-hidden/> : <LinearEyeIcon size={14}/>}{admin ? '修改' : '查看'}</Btn>
             {admin && !isDefault && !t.disabled && <Btn quiet disabled={busy} onClick={() => void save(d => setDefaultCompanyTemplate(d, company.id, t.id), `已将「${t.name}」设为默认模板。`)}><CheckCircle size={15} aria-hidden/>设为默认</Btn>}
           </div>
           {admin && <div className="tpl-card-actions-sub">
-            <Btn quiet disabled={busy} onClick={() => copy(t, false)} title="复制一份再改"><CopySimple size={15} aria-hidden/>复制</Btn>
+            <Btn quiet disabled={busy} onClick={() => copy(t, false)} title="复制一份再改"><LinearCopyIcon size={14}/>复制</Btn>
             {!isDefault && <Btn quiet disabled={busy} onClick={() => void save(d => setCompanyTemplateDisabled(d, t, !t.disabled), t.disabled ? `已恢复「${t.name}」。` : `已停用「${t.name}」。`)} title={t.disabled ? '恢复使用此模板' : '停用此模板'}>
               {t.disabled ? <ArrowCounterClockwise size={15} aria-hidden/> : <Prohibit size={15} aria-hidden/>}{t.disabled ? '恢复' : '停用'}
             </Btn>}
@@ -214,6 +212,7 @@ export function TemplateSettings({onCompanyDetails}: {onCompanyDetails?: () => v
   return <section className="panel template-management tpl-gallery-panel">
     <header className="tpl-header">
       <div className="tpl-header-text">
+        <LinearLayoutIcon size={16} />
         <h2>模板管理</h2>
       </div>
       <div className="row-actions">

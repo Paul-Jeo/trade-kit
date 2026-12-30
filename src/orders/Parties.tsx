@@ -49,7 +49,7 @@ export function SellerStep({q, edit, editDoc}: StepProps) {
     <>
       {bankMissingAtDeal && (
         <p className="order-inline-notice" role="status">
-          {activeBanks.length > 0 ? '请从下方选用公司收款账号，或直接手动填写。' : '当前公司尚未配置常用收款账号，请直接手动填写。'}
+          {activeBanks.length > 0 ? '请选择常用收款账号或手动填写。' : '请填写收款账号信息。'}
         </p>
       )}
       <div className="form-grid two">

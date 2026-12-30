@@ -1,5 +1,6 @@
 import {useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction} from 'react';
-import {ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ClipboardText, Copy, MagnifyingGlass, Plus, Trash} from '@phosphor-icons/react';
+import {ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ClipboardText, Trash} from '@phosphor-icons/react';
+import {LinearBookIcon, LinearCopyIcon, LinearPlusIcon, LinearSearchIcon} from '../shared/LinearIcons';
 import {uid, type LibraryProduct, type ParamRow, type Variant} from '../domain';
 import {create, disable, duplicate, restore, update} from '../product-library';
 import {restoreAt} from '../orders/interactions';
@@ -75,16 +76,16 @@ export function ProductLibraryPage() {
 
   return <div className="page library-page">
     <div className="page-heading library-heading">
-      <div><h1>产品库</h1></div>
+      <div className="library-heading-title"><LinearBookIcon size={16}/><h1>产品库</h1></div>
       <div className="row-actions">
         <PriceEstimator/>
-        {selected !== 'new' && <Btn primary onClick={() => open('new')}><Plus size={16}/>新建产品</Btn>}
+        {selected !== 'new' && <Btn primary onClick={() => open('new')}><LinearPlusIcon size={14}/>新建产品</Btn>}
         <ShellRightPanelToggle placement="header"/>
       </div>
     </div>
     <div className="library-layout">
       {library.length > 0 && <aside className="library-list" aria-label="产品列表">
-        <label className="library-search"><MagnifyingGlass size={16} aria-hidden/><input type="search" placeholder="搜品名、型号、参数" value={query} onChange={e => setQuery(e.target.value)} aria-label="搜索产品"/></label>
+        <label className="library-search"><LinearSearchIcon size={14}/><input type="search" placeholder="品名、型号、参数" value={query} onChange={e => setQuery(e.target.value)} aria-label="搜索产品"/></label>
         <label className="check-field library-toggle"><input type="checkbox" checked={showDisabled} onChange={e => setShowDisabled(e.target.checked)}/>显示已停用</label>
         {!list.length ? <div className="library-empty"><p>{query.trim() ? '没有匹配的产品' : '暂无启用的产品'}</p>{query.trim()
           ? <Btn onClick={() => setQuery('')}>清除搜索</Btn>
@@ -121,7 +122,7 @@ function ProductEditor({draft, setDraft, isNew, product, dirty, onSave, onRevert
     <header className="library-form-head">
       <div><h2>{isNew ? '新建产品' : draft.name || '未命名产品'}</h2>{product && <small>{product.disabled ? '已停用 · ' : ''}最后保存 {new Date(product.updated).toLocaleString('zh-CN', {hour12: false})}</small>}</div>
       <div className="row-actions">
-        {onDuplicate && <Btn quiet onClick={onDuplicate}><Copy size={15}/>复制一份</Btn>}
+        {onDuplicate && <Btn quiet onClick={onDuplicate}><LinearCopyIcon size={14}/>复制一份</Btn>}
         {onToggle && <Btn quiet onClick={onToggle}>{product?.disabled ? '恢复使用' : '停用'}</Btn>}
         {dirty && !isNew && <Btn onClick={onRevert}>撤销修改</Btn>}
         <Btn primary type="submit" disabled={!dirty}>保存</Btn>
@@ -176,7 +177,7 @@ function ProductEditor({draft, setDraft, isNew, product, dirty, onSave, onRevert
           </span></td>
         </tr>)}</tbody>
       </table></div>
-      <button type="button" className="text-add" onClick={() => set({params: [...draft.params, {id: uid(), name: '', value: ''}]})}><Plus size={14}/>加一行参数</button>
+      <button type="button" className="text-add" onClick={() => set({params: [...draft.params, {id: uid(), name: '', value: ''}]})}><LinearPlusIcon size={13}/>加一行参数</button>
     </section>
 
     <section className="library-block" aria-labelledby="lib-variants">
@@ -202,7 +203,7 @@ function ProductEditor({draft, setDraft, isNew, product, dirty, onSave, onRevert
           })}</tr>)}
         </tbody>
       </table></div>}
-      <button type="button" className="text-add" onClick={() => set({variants: [...variants, {id: uid(), label: '', price: ''}]})}><Plus size={14}/>加一个规格</button>
+      <button type="button" className="text-add" onClick={() => set({variants: [...variants, {id: uid(), label: '', price: ''}]})}><LinearPlusIcon size={13}/>加一个规格</button>
     </section>
 
     {pasting && <Modal title="粘贴多行参数" subtitle="每行一项，参数名和数值用冒号或 Tab 隔开。会加在现有参数后面。" onClose={() => setPasting(false)}>

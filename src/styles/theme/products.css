@@ -1,8 +1,12 @@
 .library-page { container: library / inline-size; }
-.library-page .library-heading { flex-flow: row wrap; align-items: center; gap: 10px; }
+.library-heading-title { display: inline-flex; align-items: center; gap: var(--sp-1); color: var(--ink); }
+.library-page .library-heading { flex-flow: row wrap; align-items: center; gap: var(--sp-1) var(--sp-2); }
 .library-page .library-heading .row-actions { margin-left: auto; }
 .library-page .library-form-head { flex-wrap: wrap; gap: 10px; overflow-wrap: anywhere; }
 .library-page .library-form-head .row-actions { flex-wrap: wrap; }
+.glossary-origin-dot { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-12); color: var(--ink-2); white-space: nowrap; }
+.glossary-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+.glossary-dot.green { background: var(--ok); }
 .estimate-fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -59,6 +63,7 @@
 
 /* 术语库统一卡片面板（顶部筛选条 + 紧贴表头） */
 .glossary-panel {
+  position: relative;
   background: var(--surface);
   border: 1px solid var(--sep);
   border-radius: var(--r-md);
