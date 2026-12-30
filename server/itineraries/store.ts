@@ -11,12 +11,13 @@ import type {
   MeetingMinute,
   MeetingMinuteListFilter,
   MeetingMinutePatchInput,
+  MeetingMinuteSyncSkipped,
 } from "../../src/itinerary-types.ts";
 import { ApiError } from "../api-error.ts";
 import type { User } from "../auth.ts";
-import { executeCrmActions } from "../crm/store.ts";
+import { executeCrmActionsIn } from "../crm/store.ts";
 import { store, workspaceId } from "../store.ts";
-import { parseItineraryCreate, parseItineraryPatch, parseMinuteCreate, parseMinutePatch } from "./validation.ts";
+import { isStaleVersion, parseItineraryCreate, parseItineraryPatch, parseMinuteCreate, parseMinutePatch } from "./validation.ts";
 
 interface ItineraryRow {
   id: string;
@@ -63,6 +64,12 @@ interface MinuteRow {
 
 function iso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function assertCurrentVersion(expected: string | undefined, savedAt: Date | string): void {
+  if (isStaleVersion(expected, iso(savedAt))) {
+    throw new ApiError(409, "这条记录已被别人更新，请刷新后对照最新内容再保存");
+  }
 }
 
 async function customerMap(): Promise<Map<string, { id: string; name: string; disabled: boolean }>> {
@@ -356,6 +363,7 @@ export async function updateItinerary(id: string, body: unknown): Promise<{
     );
     if (!current.rows.length) throw new ApiError(404, "找不到这条行程");
     const row = current.rows[0];
+    assertCurrentVersion(patch.expectedUpdatedAt, row.updated_at);
     const nextStart = patch.startAt ?? iso(row.start_at);
     const nextEnd = patch.endAt ?? iso(row.end_at);
     if (Date.parse(nextEnd) <= Date.parse(nextStart)) {
@@ -541,12 +549,16 @@ async function assertItineraryMatchesCustomer(c: PoolClient, itineraryId: string
 export async function createMeetingMinute(user: User, body: unknown): Promise<{
   item: MeetingMinute;
   syncedEventId?: string;
+  syncSkipped?: MeetingMinuteSyncSkipped;
 }> {
   await store.migrate();
   const input = parseMinuteCreate(body);
   const customers = await assertCustomerExists(input.customerId);
   const id = randomUUID();
-  const created = await store.transaction(async c => {
+  // The minute, its CRM follow-up and the "synced" marker commit together: a failed sync leaves
+  // no minute behind, so saving again cannot create a second one.
+  const crmDisabled = process.env.QUOTE_CRM_DISABLED === "1";
+  return store.transaction(async c => {
     const itineraryTitle = input.itineraryId
       ? await assertItineraryMatchesCustomer(c, input.itineraryId, input.customerId)
       : null;
@@ -575,14 +587,12 @@ export async function createMeetingMinute(user: User, body: unknown): Promise<{
         user.name,
       ],
     );
-    return mapMinute({ ...rows[0], itinerary_title: itineraryTitle }, customers);
+    const created = mapMinute({ ...rows[0], itinerary_title: itineraryTitle }, customers);
+    if (!input.syncToCrm) return { item: created };
+    if (crmDisabled) return { item: created, syncSkipped: "crm_disabled" as const };
+    const eventId = await syncMinuteCrmTx(c, user, created);
+    return { item: await markMinuteSynced(c, created.id, eventId, customers), syncedEventId: eventId };
   });
-
-  if (input.syncToCrm) {
-    const synced = await syncMeetingMinuteToCrm(user, created.id);
-    return { item: synced.item, syncedEventId: synced.eventId };
-  }
-  return { item: created };
 }
 
 export async function updateMeetingMinute(id: string, body: unknown): Promise<{ item: MeetingMinute }> {
@@ -596,6 +606,7 @@ export async function updateMeetingMinute(id: string, body: unknown): Promise<{ 
     );
     if (!current.rows.length) throw new ApiError(404, "找不到这条会议纪要");
     const row = current.rows[0];
+    assertCurrentVersion(patch.expectedUpdatedAt, row.updated_at);
     const nextCustomerId = patch.customerId ?? row.customer_id;
     const nextItineraryId = "itineraryId" in patch ? (patch.itineraryId ?? null) : row.itinerary_id;
     const itineraryTitle = nextItineraryId
@@ -692,10 +703,29 @@ export async function syncMeetingMinuteToCrm(user: User, minuteId: string): Prom
     throw new ApiError(503, "CRM 已停用，无法同步跟进记录");
   }
   await store.migrate();
-  const { item } = await getMeetingMinute(minuteId);
-  if (item.syncedCrmEventId) {
-    return { item, eventId: item.syncedCrmEventId, alreadySynced: true };
-  }
+  const customers = await customerMap();
+  // The CRM event, its receipt and the marker on the minute commit together.
+  return store.transaction(async c => {
+    const current = await c.query<MinuteRow>(
+      `SELECT m.*, i.title AS itinerary_title
+       FROM meeting_minutes m
+       LEFT JOIN customer_itineraries i ON i.workspace_id=m.workspace_id AND i.id=m.itinerary_id
+       WHERE m.workspace_id=$1 AND m.id=$2
+       FOR UPDATE OF m`,
+      [workspaceId, minuteId],
+    );
+    if (!current.rows.length) throw new ApiError(404, "找不到这条会议纪要");
+    const item = mapMinute(current.rows[0], customers);
+    if (item.syncedCrmEventId) {
+      return { item, eventId: item.syncedCrmEventId, alreadySynced: true };
+    }
+    const eventId = await syncMinuteCrmTx(c, user, item);
+    return { item: await markMinuteSynced(c, item.id, eventId, customers), eventId, alreadySynced: false };
+  });
+}
+
+// Runs inside the caller's transaction, so the follow-up lands exactly when the minute does.
+async function syncMinuteCrmTx(c: PoolClient, user: User, item: MeetingMinute): Promise<string> {
   const eventId = `minute-followup:${item.id}`;
   const detail = buildMinuteFollowupDetail(item);
   const commands: unknown[] = [
@@ -721,26 +751,29 @@ export async function syncMeetingMinuteToCrm(user: User, minuteId: string): Prom
       patch: { nextFollowup: item.nextFollowUpAt },
     });
   }
-  await executeCrmActions(user, {
+  await executeCrmActionsIn(c, user, {
     opId: `minute-sync:${item.id}`,
     expectedVersions: {},
     commands,
   }, item.customerId);
+  return eventId;
+}
 
-  const customers = await customerMap();
-  const updated = await store.pool.query<MinuteRow>(
+async function markMinuteSynced(
+  c: PoolClient,
+  minuteId: string,
+  eventId: string,
+  customers: Map<string, { id: string; name: string; disabled: boolean }>,
+): Promise<MeetingMinute> {
+  const updated = await c.query<MinuteRow>(
     `UPDATE meeting_minutes m
      SET synced_crm_event_id=$3, updated_at=now()
      WHERE m.workspace_id=$1 AND m.id=$2
      RETURNING m.*,
        (SELECT title FROM customer_itineraries i WHERE i.workspace_id=m.workspace_id AND i.id=m.itinerary_id) AS itinerary_title`,
-    [workspaceId, item.id, eventId],
+    [workspaceId, minuteId, eventId],
   );
-  return {
-    item: mapMinute(updated.rows[0], customers),
-    eventId,
-    alreadySynced: false,
-  };
+  return mapMinute(updated.rows[0], customers);
 }
 
 export async function deleteMeetingMinute(id: string): Promise<{ ok: true; id: string }> {
