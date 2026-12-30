@@ -2,19 +2,10 @@ import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ArrowCounterClockwise,
   ArrowSquareOut,
-  ArrowsClockwise,
-  CheckCircle,
-  EnvelopeSimple,
-  Eye,
   EyeSlash,
-  LinkSimple,
-  Plus,
   Prohibit,
-  Robot,
-  Sparkle,
   UserPlus,
   Warning,
-  X,
 } from '@phosphor-icons/react';
 import type {
   DossierDimension,
@@ -24,6 +15,14 @@ import type {
   ProspectEvidence,
   ProspectLeadFilters,
 } from '../prospect-types';
+import {
+  LinearAiNodeIcon,
+  LinearCloseIcon,
+  LinearEyeIcon,
+  LinearMailIcon,
+  LinearPlusIcon,
+  LinearSyncIcon,
+} from '../shared/LinearIcons';
 import {isProspectingConflictError, prospectingClient} from '../shared/prospecting-client';
 import {useShellChrome} from '../shared/shell-chrome';
 import {useStore} from '../shared/store-context';
@@ -378,8 +377,7 @@ export function DossierSection({
   if (leads.length === 0) {
     return (
       <div className="prospecting-state-box">
-        <Empty title="还没有潜客线索">
-          <p>前往「客户寻找」搜索或导入企业官网后，即可在此统一管理联系方式、核验背调并转入客户库。</p>
+        <Empty title="暂无潜客线索">
           <div className="prospecting-empty-actions">
             <Btn primary onClick={onJumpToLeads}>
               发现新客户
@@ -444,9 +442,7 @@ export function DossierSection({
         >
           {!selectedLeadId ? (
             <div className="prospecting-cw-detail-empty">
-              <Empty title="选择一条线索查看详情">
-                <p>查看完整联系方式、一键补全官网邮箱与电话、起草开发信或转入客户库。</p>
-              </Empty>
+              <Empty title="选择一条线索查看详情"/>
             </div>
           ) : dossierError && !dossier ? (
             <div className="prospecting-banner is-danger" role="alert">
@@ -466,16 +462,10 @@ export function DossierSection({
                   <div className="prospecting-detail-title-row">
                     <h3>{dossier.companyName}</h3>
                     {dossier.dnc && (
-                      <span className="prospecting-chip is-danger">
-                        <Prohibit size={11} aria-hidden="true"/>
-                        永久禁联
-                      </span>
+                      <span className="prospecting-chip is-danger">永久禁联</span>
                     )}
                     {dossier.outreachEligibility.eligible ? (
-                      <span className="prospecting-chip is-ok">
-                        <CheckCircle size={12} weight="fill" aria-hidden="true"/>
-                        开发信可定稿
-                      </span>
+                      <span className="prospecting-chip is-ok">开发信可定稿</span>
                     ) : (
                       <span className={`prospecting-chip ${dossier.dnc ? 'is-danger' : 'is-warn'}`}>
                         开发信定稿受阻
@@ -483,7 +473,6 @@ export function DossierSection({
                     )}
                     {dossier.linkedCrm ? (
                       <span className="prospecting-chip is-info">
-                        <LinkSimple size={11} aria-hidden="true"/>
                         已关联 CRM：{dossier.linkedCrm.name}
                       </span>
                     ) : dossier.linkedCrmCustomerId ? (
@@ -497,59 +486,54 @@ export function DossierSection({
                   )}
                 </div>
 
-                <IconBtn label="关闭背调" onClick={closeDossier}>
-                  <X size={16}/>
-                </IconBtn>
+                <div className="prospecting-cw-head-ops">
+                  {onJumpToOutreach && (
+                    <Btn
+                      primary
+                      className="prospecting-sm-btn"
+                      disabled={dossier.id !== selectedLeadId || dossier.dnc}
+                      onClick={() => onJumpToOutreach(dossier.id)}
+                    >
+                      <LinearMailIcon size={14}/>
+                      写开发信
+                    </Btn>
+                  )}
+                  <IconBtn
+                    compact
+                    label={isLinked ? '已转入 CRM' : '转入 CRM'}
+                    disabled={isLinked}
+                    onClick={() => setCrmModalOpen(true)}
+                  >
+                    <UserPlus size={15} aria-hidden="true"/>
+                  </IconBtn>
+                  {canEnrich && (
+                    <IconBtn
+                      compact
+                      label={enriching ? '正在补全联系方式' : '补全联系方式'}
+                      disabled={enriching}
+                      onClick={() => void handleEnrichLead()}
+                    >
+                      <LinearSyncIcon size={15}/>
+                    </IconBtn>
+                  )}
+                  {rightPanel && (
+                    <IconBtn compact label="打开 Bot" onClick={handleOpenBot}>
+                      <LinearAiNodeIcon size={15}/>
+                    </IconBtn>
+                  )}
+                  <IconBtn
+                    compact
+                    label={dossier.ignored ? '恢复线索' : '忽略'}
+                    disabled={togglingIgnore}
+                    onClick={() => void handleToggleIgnore()}
+                  >
+                    {dossier.ignored ? <LinearEyeIcon size={15}/> : <EyeSlash size={15} aria-hidden="true"/>}
+                  </IconBtn>
+                  <IconBtn compact label="关闭背调" onClick={closeDossier}>
+                    <LinearCloseIcon size={15}/>
+                  </IconBtn>
+                </div>
               </header>
-
-              <div className="prospecting-cw-action-bar">
-                {onJumpToOutreach && (
-                  <Btn
-                    primary
-                    className="prospecting-sm-btn"
-                    disabled={dossier.id !== selectedLeadId || dossier.dnc}
-                    onClick={() => onJumpToOutreach(dossier.id)}
-                  >
-                    <EnvelopeSimple size={13} aria-hidden="true"/>
-                    写开发信
-                  </Btn>
-                )}
-                <Btn
-                  className="prospecting-sm-btn"
-                  disabled={isLinked}
-                  title={isLinked ? '该潜客已关联 CRM 客户' : '预览差异并转入 CRM'}
-                  onClick={() => setCrmModalOpen(true)}
-                >
-                  <UserPlus size={13} aria-hidden="true"/>
-                  {isLinked ? '已转入 CRM' : '转入 CRM'}
-                </Btn>
-                {canEnrich && (
-                  <Btn
-                    quiet
-                    className="prospecting-sm-btn"
-                    disabled={enriching}
-                    onClick={() => void handleEnrichLead()}
-                  >
-                    <Sparkle size={13} aria-hidden="true"/>
-                    {enriching ? '正在抓取官网…' : '补全联系方式'}
-                  </Btn>
-                )}
-                {rightPanel && (
-                  <Btn quiet className="prospecting-sm-btn" onClick={handleOpenBot}>
-                    <Robot size={13} aria-hidden="true"/>
-                    打开 Bot
-                  </Btn>
-                )}
-                <Btn
-                  quiet
-                  className="prospecting-sm-btn"
-                  disabled={togglingIgnore}
-                  onClick={() => void handleToggleIgnore()}
-                >
-                  {dossier.ignored ? <Eye size={13} aria-hidden="true"/> : <EyeSlash size={13} aria-hidden="true"/>}
-                  {dossier.ignored ? '恢复线索' : '忽略'}
-                </Btn>
-              </div>
 
               {dossierError && (
                 <div className="prospecting-banner is-danger" role="alert">
@@ -675,7 +659,7 @@ export function DossierSection({
                       className="prospecting-sm-btn"
                       onClick={() => setShowRunForm(prev => !prev)}
                     >
-                      <ArrowsClockwise size={13} aria-hidden="true"/>
+                      <LinearSyncIcon size={13}/>
                       {showRunForm ? '收起' : '运行背调'}
                     </Btn>
                     <Btn
@@ -683,7 +667,7 @@ export function DossierSection({
                       className="prospecting-sm-btn"
                       onClick={() => setShowAddEvidence(prev => !prev)}
                     >
-                      <Plus size={13} aria-hidden="true"/>
+                      <LinearPlusIcon size={13}/>
                       {showAddEvidence ? '收起' : '补充证据'}
                     </Btn>
                   </div>

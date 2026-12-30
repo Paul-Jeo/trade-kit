@@ -2,17 +2,19 @@ import {useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent} f
 import {Link, useNavigate} from 'react-router-dom';
 import {
   ArrowLeft,
-  ArrowSquareOut,
   Check,
-  Copy,
   LinkSimple,
   Minus,
   Moon,
-  Phone,
-  Plus,
   Sun,
   UserPlus,
 } from '@phosphor-icons/react';
+import {
+  LinearCopyIcon,
+  LinearExpandOutIcon,
+  LinearPhoneIcon,
+  LinearPlusIcon,
+} from '../shared/LinearIcons';
 import type {
   DesktopActiveChat,
   DesktopFillComposerResult,
@@ -750,7 +752,7 @@ export function ChatRightPanel({
           <span className="chat-accordion-title">近期订单</span>
           <span className="chat-accordion-summary">{ordersSummary}</span>
           <span className="chat-accordion-icon" aria-hidden>
-            {openAccordions.orders ? <Minus size={14}/> : <Plus size={14}/>}
+            {openAccordions.orders ? <Minus size={14}/> : <LinearPlusIcon size={14}/>}
           </span>
         </button>
         {openAccordions.orders && (
@@ -807,7 +809,7 @@ export function ChatRightPanel({
             {settingsSummary}
           </span>
           <span className="chat-accordion-icon" aria-hidden>
-            {openAccordions.settings ? <Minus size={14}/> : <Plus size={14}/>}
+            {openAccordions.settings ? <Minus size={14}/> : <LinearPlusIcon size={14}/>}
           </span>
         </button>
         {openAccordions.settings && (
@@ -1012,7 +1014,7 @@ export function ChatRightPanel({
               {peerPhone && (
                 <div className="chat-rp-contact-rows">
                   <div className="chat-rp-contact-row">
-                    <Phone size={14} className="chat-rp-contact-icon" aria-hidden/>
+                    <LinearPhoneIcon size={14} className="chat-rp-contact-icon"/>
                     <span className="chat-rp-contact-val mono">{peerPhone}</span>
                     <button
                       type="button"
@@ -1023,7 +1025,7 @@ export function ChatRightPanel({
                       {copiedFieldKey === 'phone' ? (
                         <Check size={13} aria-hidden/>
                       ) : (
-                        <Copy size={13} aria-hidden/>
+                        <LinearCopyIcon size={13}/>
                       )}
                     </button>
                   </div>
@@ -1170,7 +1172,7 @@ export function ChatRightPanel({
           {displayPhone && (
             <div className="chat-rp-contact-rows">
               <div className="chat-rp-contact-row">
-                <Phone size={14} className="chat-rp-contact-icon" aria-hidden/>
+                <LinearPhoneIcon size={14} className="chat-rp-contact-icon"/>
                 <span className="chat-rp-contact-val mono" title={displayPhone}>
                   {displayPhone}
                 </span>
@@ -1183,7 +1185,7 @@ export function ChatRightPanel({
                   {copiedFieldKey === 'phone' ? (
                     <Check size={13} aria-hidden/>
                   ) : (
-                    <Copy size={13} aria-hidden/>
+                    <LinearCopyIcon size={13}/>
                   )}
                 </button>
               </div>
@@ -1222,7 +1224,7 @@ export function ChatRightPanel({
               {copiedFieldKey === 'phone' ? (
                 <Check size={15} aria-hidden/>
               ) : (
-                <Copy size={15} aria-hidden/>
+                <LinearCopyIcon size={15}/>
               )}
               <span>复制号码</span>
             </button>
@@ -1502,7 +1504,7 @@ export function ChatRightPanel({
               aria-label="展开到 Bots 工作台"
               onClick={handleExpandToBots}
             >
-              <ArrowSquareOut size={14} aria-hidden/>
+              <LinearExpandOutIcon size={14}/>
             </button>
           </>
         )}

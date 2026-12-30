@@ -4,14 +4,16 @@ import {
   ArrowSquareOut,
   CaretDown,
   CaretUp,
-  EnvelopeSimple,
   Info,
   MapPin,
-  Phone,
-  Plus,
   Warning,
-  WhatsappLogo,
 } from '@phosphor-icons/react';
+import {
+  LinearMailIcon,
+  LinearPhoneIcon,
+  LinearPlusIcon,
+  LinearWhatsAppIcon,
+} from '../shared/LinearIcons';
 import type {
   ProspectBatch,
   ProspectBatchSummary,
@@ -523,7 +525,7 @@ export function LeadsSection({
                   className="prospecting-sm-btn"
                   onClick={() => openMapsDrawer({mode: 'add'})}
                 >
-                  <Plus size={13} aria-hidden="true"/>
+                  <LinearPlusIcon size={13}/>
                   登记 Maps 人工核对
                 </Btn>
               )}
@@ -713,19 +715,19 @@ export function LeadsSection({
                                 <div className="prospecting-cw-hit-contacts">
                                   {hit.email && (
                                     <span className="prospecting-cw-hit-contact">
-                                      <EnvelopeSimple size={11} aria-hidden="true"/>
+                                      <LinearMailIcon size={12}/>
                                       {hit.email}
                                     </span>
                                   )}
                                   {hit.phone && (
                                     <span className="prospecting-cw-hit-contact">
-                                      <Phone size={11} aria-hidden="true"/>
+                                      <LinearPhoneIcon size={12}/>
                                       {hit.phone}
                                     </span>
                                   )}
                                   {hit.whatsapp && (
                                     <span className="prospecting-cw-hit-contact">
-                                      <WhatsappLogo size={11} aria-hidden="true"/>
+                                      <LinearWhatsAppIcon size={12}/>
                                       {hit.whatsapp}
                                     </span>
                                   )}

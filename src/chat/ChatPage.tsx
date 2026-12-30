@@ -1,20 +1,10 @@
 import {useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent} from 'react';
 import {Link, useNavigate, useSearchParams} from 'react-router-dom';
+import {ArrowLeft, ArrowRight, DownloadSimple, FileText, LinkSimple, Moon, Sun} from '@phosphor-icons/react';
 import {
-  ArrowClockwise,
-  ArrowLeft,
-  ArrowRight,
-  ChatCircleText,
-  DownloadSimple,
-  FileText,
-  LinkSimple,
-  MagnifyingGlass,
-  Moon,
-  SidebarSimple,
-  Sun,
-  Users,
-  X,
-} from '@phosphor-icons/react';
+  LinearChatsIcon, LinearCloseIcon, LinearDockLeftIcon, LinearMetaIcon, LinearSearchIcon,
+  LinearSyncIcon, LinearTranslateIcon, LinearUsersIcon, LinearWhatsAppIcon, LinearZaloIcon,
+} from '../shared/LinearIcons';
 import type {
   DesktopActiveChat,
   DesktopFillComposerResult,
@@ -42,7 +32,7 @@ import {dispatchBotsInvalidate, fetchBotPrefill, generateBotOperationId} from '.
 import {runCrmFiling} from '../shared/crm-client';
 import {useRegisterShellRightPanel} from '../shared/shell-chrome';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
-import {Btn, Modal} from '../shared/ui';
+import {Btn, Empty, IconBtn, Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {ChatLeftRail} from './ChatLeftRail';
 import {slotCompositeKey} from './chat-orbit-rail';
@@ -3303,7 +3293,7 @@ export function ChatPage() {
           <h1>聊天</h1>
         </div>
         <section className="panel chat-gate-panel">
-          <ChatCircleText size={32} className="chat-gate-icon" aria-hidden/>
+          <LinearChatsIcon size={32} className="chat-gate-icon"/>
           <h2>聊天留存需开启账号登录后使用</h2>
         </section>
       </div>
@@ -3409,7 +3399,7 @@ export function ChatPage() {
                   title="展开左侧栏"
                   onClick={toggleLeftRail}
                 >
-                  <SidebarSimple size={16} aria-hidden/>
+                  <LinearDockLeftIcon size={16}/>
                 </button>
               )}
 
@@ -3598,25 +3588,24 @@ export function ChatPage() {
             <section className="chat-live-pane" aria-label={`${platformLabel} 实时对话`}>
               {platformUnsupportedInLive ? (
                 <div className="chat-pane-state" role="status">
-                  <ChatCircleText size={28} aria-hidden/>
-                  <p>{unsupportedPlatformNotice}</p>
+                  <Empty variant="tray" title={unsupportedPlatformNotice}/>
                 </div>
               ) : platformSwitchError ? (
                 <div className="chat-pane-state" role="alert">
-                  <ChatCircleText size={28} aria-hidden/>
-                  <p>{platformSwitchError}</p>
-                  <Btn onClick={() => setPlatformSwitchRetryTick(tick => tick + 1)}>重试切换</Btn>
+                  <Empty variant="error" title={platformSwitchError}>
+                    <Btn onClick={() => setPlatformSwitchRetryTick(tick => tick + 1)}>重试切换</Btn>
+                  </Empty>
                 </div>
               ) : desktopStatus?.slotRecovery ? (
                 <div className="chat-pane-state" role="alert">
-                  <ChatCircleText size={28} aria-hidden/>
-                  <p>{desktopStatus.slotRecovery.message}</p>
-                  <Btn
-                    disabled={desktopBusyAction !== null}
-                    onClick={() => void runResetDesktopSlot(slotActionEnv(), desktopStatus.slotRecovery!.slot, desktopStatus.slotRecovery!.platform)}
-                  >
-                    {desktopBusyAction === 'reset' ? '正在解除绑定…' : '解除绑定并重新登录'}
-                  </Btn>
+                  <Empty variant="error" title={desktopStatus.slotRecovery.message}>
+                    <Btn
+                      disabled={desktopBusyAction !== null}
+                      onClick={() => void runResetDesktopSlot(slotActionEnv(), desktopStatus.slotRecovery!.slot, desktopStatus.slotRecovery!.platform)}
+                    >
+                      {desktopBusyAction === 'reset' ? '正在解除绑定…' : '解除绑定并重新登录'}
+                    </Btn>
+                  </Empty>
                 </div>
               ) : (
                 <div ref={waHostRef} className="chat-wa-host" aria-label={`${platformLabel} 原生视图区域`}/>
@@ -3635,7 +3624,7 @@ export function ChatPage() {
                         title="展开左侧栏"
                         onClick={toggleLeftRail}
                       >
-                        <SidebarSimple size={15} aria-hidden/>
+                        <LinearDockLeftIcon size={15}/>
                       </button>
                     )}
                     <h2 className="chat-thread-heading">会话</h2>
@@ -3651,7 +3640,7 @@ export function ChatPage() {
                       title="刷新"
                       onClick={() => setRefreshTick(tick => tick + 1)}
                     >
-                      <ArrowClockwise size={15} aria-hidden/>
+                      <LinearSyncIcon size={15}/>
                     </button>
                     {!activeThread && !isNarrowViewport && (
                       <ShellRightPanelToggle placement="header"/>
@@ -3689,7 +3678,7 @@ export function ChatPage() {
                 {!leftRailVisible && (
                   <div className="chat-thread-inline-filters">
                     <div className="chat-search">
-                      <MagnifyingGlass size={14} aria-hidden/>
+                      <LinearSearchIcon size={14}/>
                       <input
                         type="search"
                         maxLength={MAX_CHAT_SEARCH_LENGTH}
@@ -3709,7 +3698,7 @@ export function ChatPage() {
                             setDebouncedQuery('');
                           }}
                         >
-                          <X size={13} aria-hidden/>
+                          <LinearCloseIcon size={13}/>
                         </button>
                       )}
                     </div>
@@ -3774,9 +3763,9 @@ export function ChatPage() {
                   </div>
                 ) : threads.length === 0 ? (
                   <div className="chat-pane-state">
-                    <ChatCircleText size={28} aria-hidden/>
-                    <p>{hasActiveFilters ? '没有符合条件的会话' : '暂无留存会话'}</p>
-                    {hasActiveFilters && <Btn onClick={clearFilters}>清除筛选</Btn>}
+                    <Empty variant="tray" title={hasActiveFilters ? '没有符合条件的会话' : '暂无留存会话'}>
+                      {hasActiveFilters && <Btn onClick={clearFilters}>清除筛选</Btn>}
+                    </Empty>
                   </div>
                 ) : (
                   <div className="chat-thread-scroll">
@@ -3785,6 +3774,7 @@ export function ChatPage() {
                         const selected = thread.id === selectedThreadId;
                         const title = threadDisplayTitle(thread);
                         const timeText = formatThreadTime(thread.lastMessageAt);
+                        const chanIcon = platform === 'zalo' ? <LinearZaloIcon size={14}/> : platform === 'meta' ? <LinearMetaIcon size={14}/> : <LinearWhatsAppIcon size={14}/>;
                         return (
                           <li key={thread.id}>
                             <button
@@ -3801,28 +3791,20 @@ export function ChatPage() {
                                 setNarrowPanelActive(false);
                               }}
                             >
-                              <span
-                                className={`chat-avatar is-tone-${avatarToneIndex(title)}`}
-                                aria-hidden
-                              >
-                                {thread.isGroup ? <Users size={15}/> : avatarInitials(title)}
+                              <span className="chat-thread-left" aria-hidden>
+                                <span className={`chat-thread-dot${thread.needsReply ? ' is-on' : ''}`}/>
+                                <span className={`chat-avatar is-tone-${avatarToneIndex(title)}`}>
+                                  {thread.isGroup ? <LinearUsersIcon size={14}/> : avatarInitials(title)}
+                                </span>
                               </span>
 
                               <span className="chat-thread-content">
-                                <span className="chat-thread-row-top">
-                                  <span className="chat-thread-title" title={title}>
-                                    <span>{title}</span>
-                                  </span>
-                                  {timeText && <time className="chat-thread-time">{timeText}</time>}
+                                <span className="chat-thread-title" title={title}>
+                                  <span>{title}</span>
                                 </span>
-
-                                <span className="chat-thread-row-mid">
-                                  <span className="chat-thread-preview">
-                                    {messagePreviewText(thread)}
-                                  </span>
-                                  <span className="chat-thread-count">{thread.messageCount}</span>
+                                <span className="chat-thread-preview">
+                                  {messagePreviewText(thread)}
                                 </span>
-
                                 <span className="chat-thread-row-meta">
                                   {thread.needsReply && <span className="chat-tag is-warn">待回复</span>}
                                   {!thread.customer && thread.customerCandidates.length > 0 && (
@@ -3835,6 +3817,11 @@ export function ChatPage() {
                                     <span className="chat-thread-owner mono">{thread.peerPhone}</span>
                                   )}
                                 </span>
+                              </span>
+
+                              <span className="chat-thread-right">
+                                {timeText && <time className="chat-thread-time">{timeText}</time>}
+                                <span className="chat-thread-chan" aria-hidden>{chanIcon}</span>
                               </span>
                             </button>
                           </li>
@@ -3859,14 +3846,7 @@ export function ChatPage() {
               <section className="chat-convo-pane" aria-label="对话内容">
                 {!activeThread ? (
                   <div className="chat-pane-state">
-                    <ChatCircleText size={32} aria-hidden/>
-                    <p>
-                      {threadsLoading
-                        ? '正在读取会话…'
-                        : threads.length === 0
-                          ? '暂无会话'
-                          : '未选择会话'}
-                    </p>
+                    <Empty variant="tray" title={threadsLoading ? '正在读取会话…' : threads.length === 0 ? '暂无会话' : '未选择会话'}/>
                   </div>
                 ) : (
                   <>
@@ -3887,11 +3867,14 @@ export function ChatPage() {
                           className={`chat-avatar is-tone-${avatarToneIndex(activeTitle)}`}
                           aria-hidden
                         >
-                          {activeThread.isGroup ? <Users size={15}/> : avatarInitials(activeTitle)}
+                          {activeThread.isGroup ? <LinearUsersIcon size={14}/> : avatarInitials(activeTitle)}
                         </span>
                         <div className="chat-convo-peer-text">
                           <div className="chat-convo-title-row">
                             <h1 title={activeTitle}>{activeTitle}</h1>
+                            <span className="chat-convo-chan" aria-hidden>
+                              {platform === 'zalo' ? <LinearZaloIcon size={14}/> : platform === 'meta' ? <LinearMetaIcon size={14}/> : <LinearWhatsAppIcon size={14}/>}
+                            </span>
                             {activeThread.needsReply && <span className="chat-tag is-warn">待回复</span>}
                           </div>
                           <div className="chat-convo-sub">
@@ -3937,6 +3920,14 @@ export function ChatPage() {
                             关联客户
                           </Btn>
                         )}
+                        <IconBtn
+                          compact
+                          active={showTranslations}
+                          label={showTranslations ? '隐藏双语译文' : '显示双语译文'}
+                          onClick={() => setShowTranslations(prev => !prev)}
+                        >
+                          <LinearTranslateIcon size={16}/>
+                        </IconBtn>
 
                         {isNarrowViewport ? (
                           <div className="chat-narrow-segmented" role="tablist" aria-label="视图切换">
@@ -3989,7 +3980,7 @@ export function ChatPage() {
                         </div>
                       ) : messages.length === 0 ? (
                         <div className="chat-pane-state">
-                          <p>暂无留存消息</p>
+                          <Empty variant="tray" title="暂无留存消息"/>
                         </div>
                       ) : (
                         <ol className="chat-msg-list">

@@ -1,15 +1,14 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
-import {
-  ArrowsClockwise,
-  EnvelopeSimple,
-  Globe,
-  MagnifyingGlass,
-  Phone,
-  WhatsappLogo,
-} from '@phosphor-icons/react';
 import {canDraftProspect, deriveLeadStage, filterProspectLeads} from '../prospect-rules';
 import type {LeadSummary, ProspectLeadFilters} from '../prospect-types';
 import {useCompany} from '../shared/current-company';
+import {
+  LinearMailIcon,
+  LinearPhoneIcon,
+  LinearSearchIcon,
+  LinearSyncIcon,
+  LinearWhatsAppIcon,
+} from '../shared/LinearIcons';
 import {prospectingClient} from '../shared/prospecting-client';
 import {Btn, IconBtn} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
@@ -105,18 +104,18 @@ export function ScreeningTable({
     <section className="prospecting-dossier-queue" aria-label="客户筛选">
       <div className="prospecting-cw-list-search">
         <div className="prospecting-cw-search-box">
-          <MagnifyingGlass size={14} aria-hidden="true"/>
+          <LinearSearchIcon size={14}/>
           <input
             type="search"
             aria-label="搜索线索"
             disabled={busy}
             value={filters.query ?? ''}
             onChange={e => onChangeFilters({...filters, query: e.target.value || undefined})}
-            placeholder="搜索公司、域名、邮箱、电话…"
+            placeholder="公司、域名、邮箱或电话"
           />
         </div>
-        <IconBtn label="刷新线索" disabled={busy || loading} onClick={onReload}>
-          <ArrowsClockwise size={15}/>
+        <IconBtn compact label="刷新线索" disabled={busy || loading} onClick={onReload}>
+          <LinearSyncIcon size={15}/>
         </IconBtn>
       </div>
 
@@ -169,7 +168,6 @@ export function ScreeningTable({
               const hasEmail = Boolean(lead.email?.trim());
               const hasPhone = Boolean(lead.phone?.trim());
               const hasWhatsapp = Boolean(lead.whatsapp?.trim());
-              const hasDomain = Boolean(lead.domain?.trim());
 
               return (
                 <li
@@ -197,55 +195,48 @@ export function ScreeningTable({
                     aria-expanded={isSelected}
                     onClick={() => onOpen(lead.id)}
                   >
-                    <span className="prospecting-cw-avatar" aria-hidden="true">
-                      {leadInitial(lead.companyName)}
+                    <span className="prospecting-cw-row-left" aria-hidden="true">
+                      <span
+                        className={`prospecting-cw-match-dot is-${fitTone}`}
+                        title={`产品匹配：${lead.dimensions.product_fit}`}
+                      />
+                      <span className="prospecting-cw-avatar">
+                        {leadInitial(lead.companyName)}
+                      </span>
                     </span>
 
-                    <div className="prospecting-cw-row-body">
-                      <div className="prospecting-cw-row-top">
-                        <strong className="prospecting-cw-row-name">{lead.companyName}</strong>
+                    <span className="prospecting-cw-row-body">
+                      <strong className="prospecting-cw-row-name">{lead.companyName}</strong>
+                      <span className="prospecting-cw-row-sub">
+                        {[lead.country, lead.domain || lead.contactPerson].filter(Boolean).join(' · ') || '—'}
+                      </span>
+                    </span>
+
+                    <span className="prospecting-cw-row-right">
+                      <span className={`prospecting-chip is-${lead.dnc ? 'danger' : leadStageTone(stage)}`}>
+                        {lead.dnc ? '禁联' : leadStageLabel(stage)}
+                      </span>
+                      <span className="prospecting-cw-row-channels">
                         <span
-                          className={`prospecting-cw-match-dot is-${fitTone}`}
-                          title={`产品匹配：${lead.dimensions.product_fit}`}
-                          aria-hidden="true"
-                        />
-                      </div>
-
-                      <div className="prospecting-cw-row-mid">
-                        <span className="prospecting-cw-row-sub">
-                          {lead.country || lead.domain || '—'}
+                          className={`prospecting-cw-chan${hasEmail ? ' is-present' : ' is-dim'}`}
+                          title={hasEmail ? lead.email : '无邮箱'}
+                        >
+                          <LinearMailIcon size={14}/>
                         </span>
-                        <span className={`prospecting-chip is-${lead.dnc ? 'danger' : leadStageTone(stage)}`}>
-                          {lead.dnc ? '禁联' : leadStageLabel(stage)}
+                        <span
+                          className={`prospecting-cw-chan${hasPhone ? ' is-present' : ' is-dim'}`}
+                          title={hasPhone ? lead.phone : '无电话'}
+                        >
+                          <LinearPhoneIcon size={14}/>
                         </span>
-                      </div>
-
-                      <div className="prospecting-cw-row-channels">
-                        {hasEmail && (
-                          <span className="prospecting-cw-chan is-present" title={lead.email}>
-                            <EnvelopeSimple size={12} aria-hidden="true"/>
-                          </span>
-                        )}
-                        {hasPhone && (
-                          <span className="prospecting-cw-chan is-present" title={lead.phone}>
-                            <Phone size={12} aria-hidden="true"/>
-                          </span>
-                        )}
-                        {hasWhatsapp && (
-                          <span className="prospecting-cw-chan is-present" title={`WhatsApp ${lead.whatsapp}`}>
-                            <WhatsappLogo size={12} aria-hidden="true"/>
-                          </span>
-                        )}
-                        {hasDomain && !hasEmail && !hasPhone && !hasWhatsapp && (
-                          <span className="prospecting-cw-chan" title={lead.domain}>
-                            <Globe size={12} aria-hidden="true"/>
-                          </span>
-                        )}
-                        <span className="prospecting-cw-row-contact-preview">
-                          {lead.email || lead.phone || lead.whatsapp || lead.domain || '待补全联系方式'}
+                        <span
+                          className={`prospecting-cw-chan${hasWhatsapp ? ' is-present' : ' is-dim'}`}
+                          title={hasWhatsapp ? `WhatsApp ${lead.whatsapp}` : '无 WhatsApp'}
+                        >
+                          <LinearWhatsAppIcon size={14}/>
                         </span>
-                      </div>
-                    </div>
+                      </span>
+                    </span>
                   </button>
                 </li>
               );
