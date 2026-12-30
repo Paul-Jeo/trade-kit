@@ -42,7 +42,12 @@ export function buildRenderInput(q: Quote, layout: Quote['template']['layout'], 
       ...row, printImages: showImages === false || sharesPreviousBlock(row, rows[i - 1])
         ? [] : row.printImages?.slice(0, 3).flatMap(id => images.get(id) ?? []),
     }));
-    return {...shown, ...(localization ? {_language: language, _companyZh: q.company} : {})};
+    const contractZh = view === 'contract' && localization ? documentView(q, 'contract').doc : undefined;
+    return {
+      ...shown,
+      ...(localization ? {_language: language, _companyZh: q.company} : {}),
+      ...(contractZh ? {_contractZh: contractZh} : {}),
+    };
   }
   if (view === 'quotation' && shown.template.layout === 'paramSheet') {
     const rows = shown.schemes[0].products;

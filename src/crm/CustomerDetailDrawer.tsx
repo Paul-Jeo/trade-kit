@@ -642,7 +642,7 @@ export function CustomerDetailDrawer({
                 onChange={e => setMaster({currency: e.target.value || undefined})}
               >
                 <option value="">不指定</option>
-                {Object.entries(currencyNames).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+                {(['USD', 'CNY', 'VND', 'EUR'] as const).map(code => <option key={code} value={code}>{currencyNames[code]}</option>)}
               </select>
             </label>
             <label className="form-field crm-span-2">

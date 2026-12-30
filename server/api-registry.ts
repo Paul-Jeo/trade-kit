@@ -15,9 +15,10 @@ import { jobsApi } from "./jobs-api.ts";
 import { stateApi } from "./state-api.ts";
 import { shareApi } from "./share-api.ts";
 import { pdfApi } from "./pdf-api.ts";
+import { xlsxExportApi } from "./xlsx-export-api.ts";
 
 // Keep authentication first, before any handler that reads the current user.
 export const apiModules = [
   authApi, botsApi, localCliApi, crmApi, itinerariesApi, prospectingApi, chatApi, kbApi, assetsApi, localizationApi, templateLabelsApi, templatePreviewApi, templateImportApi,
-  jobsApi, stateApi, shareApi, pdfApi,
+  jobsApi, stateApi, shareApi, pdfApi, xlsxExportApi,
 ] as const;

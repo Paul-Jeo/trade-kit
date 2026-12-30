@@ -847,3 +847,38 @@ test('PAUL-29: repairPreview preserves explicit manual docType and refreshes sta
   assert.match(joinedWarnings, /Repaired Boilerplate Motto/);
   assert.doesNotMatch(joinedWarnings, /Draft One Stale Boilerplate/);
 });
+
+test('PAUL-29 Batch 2: all 5 modern commercial layouts render real A4 PDFs across all 5 document types', async t => {
+  const dir = await testDir(t);
+  const cases: readonly [string, DocType, RegExp][] = [
+    ['preset-modern-linear', 'quotation', /QUOTATION/],
+    ['preset-modern-sidebar', 'proforma', /PROFORMA INVOICE/],
+    ['preset-modern-bold-header', 'contract', /SALES CONTRACT|销售合同/],
+    ['preset-modern-catalog', 'commercial', /COMMERCIAL INVOICE/],
+    ['preset-modern-bordered', 'packing', /PACKING LIST/],
+  ];
+  for (const [presetId, view, expectedHeading] of cases) {
+    const template = presets.find(item => item.id === presetId)!;
+    assert.ok(template, `missing ${presetId}`);
+    const order = await sampleOrder(template, {richPreview: true, docType: view});
+    order.company.name = 'Modern Trade Co., Ltd.';
+    order.company.whatsapp = '+86-138-0000-9999';
+    order.doc!.buyerEmail = 'buyer@modern.example';
+    order.doc!.prepayment = '30';
+    order.doc!.inspectionDays = '7';
+    order.doc!.place = 'Shanghai';
+    order.doc!.latePolicy = 'Mutual consultation';
+    order.doc!.law = 'PRC Law';
+    order.doc!.forum = 'CIETAC';
+    const input = {...buildRenderInput(order, template.layout, undefined, view, undefined, true)};
+    const file = join(dir, `${presetId}-${view}.pdf`);
+    const result = await renderCustomTemplate(input, view, template, file, signal(), '1');
+    assert.ok(result.pageCount >= 1);
+    assert.equal((await readFile(file)).subarray(0, 5).toString(), '%PDF-');
+    const content = (await extract(file)).replace(/\s+/g, ' ');
+    assert.match(content, expectedHeading, `${presetId} ${view} missing heading`);
+    assert.doesNotMatch(content, /\{\{/, `${presetId} ${view} leaked mustache token`);
+    assert.ok(content.includes('buyer@modern.example'), `${presetId} ${view} missing buyerEmail`);
+    assert.ok(content.includes('+86-138-0000-9999'), `${presetId} ${view} missing whatsapp`);
+  }
+});

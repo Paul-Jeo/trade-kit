@@ -1,4 +1,4 @@
-import {customTemplateFor, docTypes, factoryTemplates, isPresetTemplateId} from '../company-templates.ts';
+import {customTemplateFor, docTypes, factoryTemplates, isModernTemplateId, isPresetTemplateId} from '../company-templates.ts';
 import {layoutLanguages} from '../companies.ts';
 import {companyDocumentLayout} from '../documents.ts';
 import type {CompanyTemplate, DocType, Language} from '../domain.ts';
@@ -37,6 +37,7 @@ export function templateKindLabel(template: CompanyTemplate): string {
     if (custom.sourceKind === 'imported-docx') return 'Word 导入';
     if (custom.sourceKind === 'imported-pdf') return 'PDF 导入';
     if (custom.sourceKind === 'imported-image') return '图片导入';
+    if (isModernTemplateId(custom.builtinId)) return '现代商业版式';
     if (custom.builtinId && Object.hasOwn(factoryTemplates, custom.builtinId)) return '工厂模板';
   }
   return template.layout === 'dongming' ? '经典双栏' : '正式标准';

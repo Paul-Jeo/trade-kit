@@ -158,6 +158,12 @@ async function checkVisualPreview(file: string, context: ReturnType<typeof build
   const compact = (value: string) => value.normalize('NFKC').replace(/\s/g, '');
   const present = (value: string) => compact(value) && compact(text).includes(compact(value));
   const numbers = new Set(text.match(/(?<![\d.])-?\d+(?:,\d{3})*(?:\.\d+)?(?![\d.])/g));
+  if (context.doc.isContract) {
+    if (!present(context.doc.title) || !present(context.buyer.name)) {
+      throw new Error('预览缺少合同资料。');
+    }
+    return;
+  }
   const items = context.items.every(item => present(item.name) || present(item.model));
   const priced = context.items.every(item => numbers.has(item.price) && numbers.has(item.amount)) &&
     numbers.has(context.totals.total);

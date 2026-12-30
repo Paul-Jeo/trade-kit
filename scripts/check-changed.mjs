@@ -5,6 +5,7 @@ import {pathToFileURL} from 'node:url';
 import {spawnSync} from 'node:child_process';
 
 const orders = 'src/orders/**/*.test.{ts,mjs}';
+const templates = 'src/templates/**/*.test.{ts,mjs}';
 const bots = 'src/bots/**/*.test.{ts,mjs}';
 const prospecting = 'src/prospecting/**/*.test.{ts,mjs}';
 
@@ -13,6 +14,13 @@ export const CORE_FILE_TEST_GLOBS = {
   'src/documents.ts': orders,
   'src/companies.ts': orders,
   'src/company-templates.ts': orders,
+  'src/template-validation.ts': templates,
+  'src/template-contract-clauses.ts': templates,
+  'src/template-modern-builtins.ts': templates,
+  'src/template-builtins.ts': templates,
+  'src/template-context.ts': templates,
+  'src/template-engine.ts': templates,
+  'src/template-browser-preview.ts': templates,
   'src/localization.ts': orders,
   'src/crm-domain.ts': 'src/crm/**/*.test.{ts,mjs}',
   'src/itinerary-types.ts': 'src/itineraries/**/*.test.{ts,mjs}',

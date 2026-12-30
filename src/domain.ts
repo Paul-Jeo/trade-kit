@@ -60,6 +60,17 @@ export type TemplateColumn = { key: string; label: string; visible: boolean };
 export type DocTemplate = { title: string; columns: TemplateColumn[]; terms: string[]; declaration?: string };
 export type TemplateLabels = Record<string, Partial<Record<Exclude<Language, 'zh'>, { text: string; manual: boolean }>>>;
 export type TemplateFieldMapping = { originalText: string; placeholder: string; label: string; location?: string };
+export type TemplateDensity = 'compact' | 'standard' | 'comfortable';
+export type TemplateThemeConfig = {
+  accent?: string;
+  density?: TemplateDensity;
+  fontSize?: 'compact' | 'standard' | 'large';
+  showLogo?: boolean;
+  showSeal?: boolean;
+  showBank?: boolean;
+  showDeclaration?: boolean;
+  highlightWarningTerms?: boolean;
+};
 export type CustomTemplateConfig = {
   engine: 'html' | 'xlsx';
   sourceKind: 'builtin' | 'imported-xlsx' | 'imported-docx' | 'imported-pdf' | 'imported-image';
@@ -82,6 +93,7 @@ export type CompanyTemplate = {
   trade: Omit<CompanyDefaults, 'quotationTerms'>; contract: ContractDefaults;
   docs: Record<DocType, DocTemplate> & {quotation: DocTemplate & {layout?: 'paramSheet'}}; labels: TemplateLabels;
   customTemplate?: CustomTemplateConfig;
+  themeConfig?: TemplateThemeConfig;
 };
 export type DocumentSettings = { layout?: 'formal' | 'dongming'; accent?: string; seller: SellerKey; profiles: Record<SellerKey, SellerProfile>; partner?: { name: string; address: string }; contract?: ContractDefaults };
 export const CRM_TIERS = ['A', 'B', 'C', 'D'] as const;
@@ -155,8 +167,37 @@ export const today = (now = new Date(), timeZone?: string) => new Intl.DateTimeF
 export const company: Company = {
   name: '', address: '', contact: '', phone: '', zalo: '', email: '', partner: '', partnerAddress: '',
 };
-export const currencyNames: Record<string, string> = { USD: '美元 USD', CNY: '人民币 CNY', VND: '越南盾 VND', EUR: '欧元 EUR' };
-export const digits = (currency: string) => currency === 'VND' ? 0 : 2;
+export type CurrencyMeta = {
+  code: string;
+  name: string;
+  symbol: string;
+  decimals: number;
+  wordsName: string;
+};
+export const CURRENCY_CATALOG: readonly CurrencyMeta[] = [
+  { code: 'USD', name: '美元 USD', symbol: '$', decimals: 2, wordsName: 'US DOLLARS' },
+  { code: 'EUR', name: '欧元 EUR', symbol: '€', decimals: 2, wordsName: 'EUROS' },
+  { code: 'GBP', name: '英镑 GBP', symbol: '£', decimals: 2, wordsName: 'BRITISH POUNDS' },
+  { code: 'CNY', name: '人民币 CNY', symbol: '¥', decimals: 2, wordsName: 'CHINESE YUAN' },
+  { code: 'JPY', name: '日元 JPY', symbol: '¥', decimals: 0, wordsName: 'JAPANESE YEN' },
+  { code: 'VND', name: '越南盾 VND', symbol: '₫', decimals: 0, wordsName: 'VIETNAMESE DONG' },
+  { code: 'AED', name: '阿联酋迪拉姆 AED', symbol: 'AED ', decimals: 2, wordsName: 'UAE DIRHAMS' },
+  { code: 'SAR', name: '沙特里亚尔 SAR', symbol: 'SAR ', decimals: 2, wordsName: 'SAUDI RIYALS' },
+  { code: 'BRL', name: '巴西雷亚尔 BRL', symbol: 'R$', decimals: 2, wordsName: 'BRAZILIAN REAIS' },
+  { code: 'MXN', name: '墨西哥比索 MXN', symbol: 'MX$', decimals: 2, wordsName: 'MEXICAN PESOS' },
+  { code: 'AUD', name: '澳元 AUD', symbol: 'A$', decimals: 2, wordsName: 'AUSTRALIAN DOLLARS' },
+  { code: 'CAD', name: '加元 CAD', symbol: 'C$', decimals: 2, wordsName: 'CANADIAN DOLLARS' },
+  { code: 'THB', name: '泰铢 THB', symbol: '฿', decimals: 2, wordsName: 'THAI BAHT' },
+];
+const currencyByCode = new Map(CURRENCY_CATALOG.map(entry => [entry.code, entry]));
+export const currencyInfo = (currency: string): CurrencyMeta | undefined =>
+  currencyByCode.get(currency.trim().toUpperCase());
+export const currencySymbol = (currency: string): string =>
+  currencyInfo(currency)?.symbol ?? `${currency.trim().toUpperCase()} `;
+export const currencyNames: Record<string, string> = Object.fromEntries(
+  CURRENCY_CATALOG.map(entry => [entry.code, entry.name]),
+);
+export const digits = (currency: string) => currencyInfo(currency)?.decimals ?? (currency === 'VND' || currency === 'JPY' ? 0 : 2);
 export function decimal(value: string, positive = false) {
   if (!/^\d+(\.\d+)?$/.test(value)) return null;
   const n = new Decimal(value);

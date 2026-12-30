@@ -148,7 +148,10 @@ export function documentView(order: Quote, type: DocType): DocumentView {
     ...(d.buyerEmail !== undefined ? { buyerEmail: d.buyerEmail } : {}),
     refs: { pi: d.docs!.proforma.number, sc: d.docs!.contract.number, ci: d.docs!.commercial.number } };
   const template = documentTemplate(v, type);
-  const showBankOnQuotation = type === 'quotation' && Boolean(customTemplateFor(template, type)?.showBankOnQuotation);
+  const showBankOnQuotation = type === 'quotation' && (
+    template?.themeConfig?.showBank === true ||
+    Boolean(customTemplateFor(template, type)?.showBankOnQuotation)
+  );
   const optionalDoc = <K extends 'declaration' | 'paymentMethods'>(keys: readonly K[]) =>
     Object.fromEntries(keys.flatMap(k => d[k] !== undefined ? [[k, d[k]]] : [])) as Partial<Pick<TradeDocument, K>>;
   const view: Record<DocType, () => TradeDocument> = {
