@@ -47,6 +47,8 @@ export type WaAccountStatus = "pending" | "active" | "disabled";
 
 export type WaAccount = {
   id: string;
+  companyId?: string | null;
+  draftAssistEnabled?: boolean;
   memberId: string;
   memberName: string;
   waJid: string;
@@ -60,6 +62,10 @@ export type WaAccount = {
   createdAt: string;
   updatedAt: string;
 };
+
+/** PATCH /api/chat/accounts/:id. Omit companyId to keep the binding, or send null to clear it. */
+export type ChatAccountPatchRequest = Pick<WaAccount, "companyId" | "draftAssistEnabled">;
+export type ChatAccountPatchResponse = { account: WaAccount };
 
 export type ChatCustomer = { id: string; name: string; phone: string; contact: string };
 export type ChatDirection = "in" | "out";

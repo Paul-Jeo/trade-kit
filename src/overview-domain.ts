@@ -25,6 +25,24 @@ const tradeFields = ['币种', '贸易术语', '贸易术语与地点', '自填�
 
 export type OverviewSection = 'buyer' | 'products' | 'terms' | 'preview' | DocType;
 
+export type OverviewPriorityAction = {
+  id: string;
+  kind: 'reply' | 'followup' | 'stalled_opportunity' | 'repurchase';
+  priority: number;
+  reason: string;
+  nextAction: string;
+  customerId: string;
+  customerName: string;
+  opportunityId?: string;
+  accountId?: string;
+  threadId?: string;
+};
+
+export type OverviewPriorityQueue = {
+  dayKey: string;
+  items: OverviewPriorityAction[];
+};
+
 export type StageSummary = {
   stage: OverviewStage;
   count: number;

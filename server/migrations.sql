@@ -1140,3 +1140,56 @@ CREATE INDEX IF NOT EXISTS meeting_minutes_itinerary_idx
  WHERE itinerary_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS meeting_minutes_met_at_idx
  ON meeting_minutes(workspace_id, met_at DESC);
+
+CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
+CREATE INDEX IF NOT EXISTS kb_entries_search_trgm_idx ON kb_entries USING gin (
+ (coalesce(data->>'topic','') || ' ' || coalesce(data->>'title','') || ' ' ||
+  coalesce(data->>'searchAliases','') || ' ' || coalesce(data->>'content','')) public.gin_trgm_ops
+);
+CREATE INDEX IF NOT EXISTS kb_entries_search_fts_idx ON kb_entries USING gin (
+ to_tsvector('simple', coalesce(data->>'topic','') || ' ' || coalesce(data->>'title','') || ' ' ||
+  coalesce(data->>'searchAliases','') || ' ' || coalesce(data->>'content',''))
+);
+CREATE INDEX IF NOT EXISTS kb_quote_rows_search_trgm_idx ON kb_quote_rows USING gin (
+ (coalesce(data->>'brand','') || ' ' || coalesce(data->>'model','') || ' ' ||
+  coalesce(data->>'spec','') || ' ' || coalesce(data->>'category','') || ' ' ||
+  coalesce(data->>'restrictions','') || ' ' || coalesce(data->>'searchAliases','')) public.gin_trgm_ops
+);
+CREATE INDEX IF NOT EXISTS kb_quote_rows_search_fts_idx ON kb_quote_rows USING gin (
+ to_tsvector('simple', coalesce(data->>'brand','') || ' ' || coalesce(data->>'model','') || ' ' ||
+  coalesce(data->>'spec','') || ' ' || coalesce(data->>'category','') || ' ' ||
+  coalesce(data->>'restrictions','') || ' ' || coalesce(data->>'searchAliases',''))
+);
+
+ALTER TABLE wa_accounts ADD COLUMN IF NOT EXISTS company_id text;
+CREATE INDEX IF NOT EXISTS wa_accounts_company_idx ON wa_accounts(workspace_id,company_id) WHERE company_id IS NOT NULL;
+ALTER TABLE bot_silent_outbox ADD COLUMN IF NOT EXISTS attachment_asset_ids jsonb NOT NULL DEFAULT '[]'::jsonb;
+
+ALTER TABLE kb_assets ADD COLUMN IF NOT EXISTS asset_hash text;
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='kb_assets'::regclass AND conname='kb_assets_asset_fk') THEN
+  ALTER TABLE kb_assets ADD CONSTRAINT kb_assets_asset_fk FOREIGN KEY(workspace_id,asset_hash)
+   REFERENCES assets(workspace_id,hash) ON DELETE SET NULL (asset_hash);
+ END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS kb_assets_hash_idx ON kb_assets(workspace_id,asset_hash) WHERE asset_hash IS NOT NULL;
+
+ALTER TABLE crm_opportunities
+ ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now(),
+ ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now(),
+ ADD COLUMN IF NOT EXISTS stage_entered_at timestamptz;
+CREATE INDEX IF NOT EXISTS crm_events_stage_change_idx ON crm_events(workspace_id,opportunity_id)
+ WHERE kind='stage_change';
+UPDATE crm_opportunities o SET stage_entered_at=coalesce(
+ (SELECT max(coalesce(e.occurred_at,e.recorded_at)) FROM crm_events e
+  WHERE e.workspace_id=o.workspace_id AND e.opportunity_id=o.id AND e.kind='stage_change'),
+ o.updated_at,o.created_at)
+ WHERE o.stage_entered_at IS NULL;
+ALTER TABLE crm_opportunities ALTER COLUMN stage_entered_at SET DEFAULT now();
+
+ALTER TABLE crm_profiles ADD COLUMN IF NOT EXISTS cycle_days integer;
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='crm_profiles'::regclass AND conname='crm_profiles_cycle_days_check') THEN
+  ALTER TABLE crm_profiles ADD CONSTRAINT crm_profiles_cycle_days_check CHECK (cycle_days IS NULL OR cycle_days > 0);
+ END IF;
+END $$;
