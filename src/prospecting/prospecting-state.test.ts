@@ -19,6 +19,7 @@ import {
   prospectingTabPath,
   resolveMapsDrawerConcurrency,
   resolveProspectingRouteTab,
+  searchProviderLabel,
   shouldCloseGlobalBotForMapsDrawer,
   transitionHitExclusion,
   validateMapsEntryDraft,
@@ -326,4 +327,10 @@ test('U05 controlled Maps drawer strictly yields to global 312px Bot sidebar at 
     }),
     false,
   );
+});
+
+test('searchProviderLabel formats degraded and unavailable zero-key states cleanly', () => {
+  assert.equal(searchProviderLabel('degraded'), '免费搜索受限');
+  assert.equal(searchProviderLabel('unavailable'), '检索不可用');
+  assert.equal(searchProviderLabel('tavily'), 'Tavily 海外搜索');
 });

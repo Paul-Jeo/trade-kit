@@ -50,7 +50,7 @@ const reportColumns = `id,product_name AS "productName",region,customer_profile 
   hs_history AS "hsHistory",stale,stale_reason AS "staleReason",sources_json AS sources,summary,status,region_metrics_json AS "regionMetrics",
   created_at AS "createdAt",updated_at AS "updatedAt"`;
 const batchColumns = `id,query,source_mode AS "sourceMode",effective_source AS "effectiveSource",
-  fallback_reason AS "fallbackReason",search_provider AS "searchProvider",raw_hit_count AS "rawHitCount",counts,maps_url AS "mapsUrl",created_at AS "createdAt"`;
+  fallback_reason AS "fallbackReason",search_provider AS "searchProvider",search_degraded AS "searchDegraded",raw_hit_count AS "rawHitCount",counts,maps_url AS "mapsUrl",created_at AS "createdAt"`;
 
 export async function listWorkspace(member: string): Promise<ProspectWorkspace> {
   const params = [workspaceId, member];
@@ -233,9 +233,9 @@ export function writeBatch(member: string, target: ProspectBatchSummary | string
     await lockMember(c,member);
     if (typeof target !== 'string') {
       await c.query(`INSERT INTO prospect_batches(workspace_id,member_id,id,query,source_mode,effective_source,fallback_reason,
-        search_provider,maps_url,counts) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        search_provider,search_degraded,maps_url,counts) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
         [workspaceId,member,target.id,target.query,target.sourceMode,target.effectiveSource,target.fallbackReason,
-          target.searchProvider ?? null,target.mapsUrl,target.counts]);
+          target.searchProvider ?? null,Boolean(target.searchDegraded),target.mapsUrl,target.counts]);
     }
     const batch = await readBatch(c,member,typeof target === 'string' ? target : target.id);
     if (op.kind === 'add') {

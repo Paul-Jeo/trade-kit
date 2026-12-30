@@ -11,7 +11,7 @@ import type {
 } from '../../src/prospect-types.ts';
 import { ApiError } from '../api-error.ts';
 import { readUnifiedTranslationConfig } from '../translation-config.ts';
-import { failedHit, publicSearch } from './public-web.ts';
+import { configuredSearchProviderName, failedHit, publicSearch, publicSearchWithMeta, type PublicSearchMetaResult } from './public-web.ts';
 import type { Providers, ResearchResult } from './service.ts';
 
 export type AcquisitionSkill = Extract<ProspectWorkflowKey, 'prospect_research' | 'prospect_find' | 'prospect_draft'>;
@@ -241,22 +241,42 @@ export async function analyzeMarket(input: ResearchInput, model: Completion, sea
   };
 }
 
-export async function findCandidates(input: ProspectQuery, providers: Providers): Promise<ProspectCandidate[]> {
-  const search = providers.publicWeb ?? publicSearch;
+export async function findCandidatesWithMeta(input: ProspectQuery, providers: Providers): Promise<PublicSearchMetaResult> {
   const maps = input.sourceMode === 'google_maps';
   const customs = input.sourceMode === 'customs_public';
   if (input.sourceMode === 'manual_import') {
     if (!input.urls?.length) throw new ApiError(400, '请填写要导入的企业网页');
-    return search({ ...input, sourceMode: 'public_web' });
+    if (providers.publicWeb) {
+      return {
+        hits: await providers.publicWeb({ ...input, sourceMode: 'public_web' }),
+        searchProvider: 'direct_url',
+        searchDegraded: false,
+        degradedReason: null,
+      };
+    }
+    return publicSearchWithMeta({ ...input, sourceMode: 'public_web' });
   }
   const query = maps ? input.query + ' site:google.com/maps/place' :
     customs ? input.query + ' customs importer consignee shipment records' : input.query;
-  const hits = (await search({ ...input, query })).map(hit => safeCandidate(hit, maps));
+  const searchMeta: PublicSearchMetaResult = providers.publicWeb
+    ? {
+      hits: await providers.publicWeb({ ...input, query }),
+      searchProvider: maps ? 'bing_rss' : configuredSearchProviderName(),
+      searchDegraded: false,
+      degradedReason: null,
+    }
+    : await publicSearchWithMeta({ ...input, query });
+  const hits = searchMeta.hits.map(hit => safeCandidate(hit, maps));
   const model = providers.complete ?? (await resolveConfiguredModel());
-  if (!model) return customs ? hits.map(hit => ({ ...hit, reviewReason: '请核对公开记录中的实际进口企业' })) : hits;
+  if (!model) {
+    return {
+      ...searchMeta,
+      hits: customs ? hits.map(hit => ({ ...hit, reviewReason: '请核对公开记录中的实际进口企业' })) : hits,
+    };
+  }
   const pages = hits.filter(hit => !hit.error && hit.excerpt);
   const errors = hits.filter(hit => hit.error);
-  if (!pages.length) return errors;
+  if (!pages.length) return { ...searchMeta, hits: errors };
   const data = record(await model('prospect_find',
     'Extract likely buyer companies from the supplied search results. Return {candidates:[{index,companyName,country?,email?}]}. Use zero-based index, copy names and emails verbatim, omit unsupported fields. For customs_public only extract named consignees/importers, never directories. Return [] when none.',
     { query: input.query, source: input.sourceMode, pages: excerptData(pages) }));
@@ -291,7 +311,12 @@ export async function findCandidates(input: ProspectQuery, providers: Providers)
       };
     } catch { return failedHit('', '企业名称或联系方式缺少来源依据'); }
   });
-  return [...candidates, ...errors];
+  return { ...searchMeta, hits: [...candidates, ...errors] };
+}
+
+export async function findCandidates(input: ProspectQuery, providers: Providers): Promise<ProspectCandidate[]> {
+  const { hits } = await findCandidatesWithMeta(input, providers);
+  return hits;
 }
 
 export async function writeDraft(context: DraftContext, model?: Completion): Promise<DraftText> {

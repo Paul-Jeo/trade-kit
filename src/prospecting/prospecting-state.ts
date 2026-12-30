@@ -129,6 +129,8 @@ export function searchProviderLabel(provider?: string | null): string {
     manual_maps: '人工地图核对',
     optional_api: '专用检索接口',
     public_web: '公开网页',
+    degraded: '免费搜索受限',
+    unavailable: '检索不可用',
   };
   return labels[provider] ?? provider;
 }

@@ -1938,6 +1938,7 @@ export function ChatPage() {
               accountTone: null,
               queueLabel: '',
               errorLabel: '',
+              translateHint: '',
               slot: 'primary',
               slots: ['primary'],
             }
@@ -3451,6 +3452,9 @@ export function ChatPage() {
                 </span>
               )}
 
+              {showTranslations && desktopStatusView.translateHint && (
+                <span className="chat-tag is-neutral" role="status" title={desktopStatusView.translateHint}>{desktopStatusView.translateHint}</span>
+              )}
               {desktopStatusView.queueLabel && (
                 <span className="chat-desktop-queue" title={desktopStatusView.queueLabel}>
                   {desktopStatusView.queueLabel}
@@ -3609,7 +3613,7 @@ export function ChatPage() {
                   <p>{desktopStatus.slotRecovery.message}</p>
                   <Btn
                     disabled={desktopBusyAction !== null}
-                    onClick={() => void runResetDesktopSlot(slotActionEnv(), desktopStatus.slotRecovery!.slot)}
+                    onClick={() => void runResetDesktopSlot(slotActionEnv(), desktopStatus.slotRecovery!.slot, desktopStatus.slotRecovery!.platform)}
                   >
                     {desktopBusyAction === 'reset' ? '正在解除绑定…' : '解除绑定并重新登录'}
                   </Btn>

@@ -222,6 +222,7 @@ export interface ProspectBatchSummary {
   effectiveSource: ProspectSource;
   fallbackReason: string | null;
   searchProvider?: string | null;
+  searchDegraded?: boolean;
   rawHitCount: number;
   counts: ProspectCounts;
   mapsUrl: string | null;
