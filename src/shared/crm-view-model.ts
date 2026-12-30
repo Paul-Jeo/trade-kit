@@ -11,29 +11,37 @@ import type {CrmCustomerSignals, CrmSnapshot} from './crm-client.ts';
 
 import {
   CRM_BOARD_COLUMNS,
+  CRM_TAG_TONES,
   computeSnapshotDashboard,
   confirmedTagsByCustomer,
   findUnclassifiedVolumeTag,
+  isCrmTagTone,
   isRecentReplySignal as recentReply,
   isSilentCustomer,
   opportunityBoardColumn,
+  resolveSemanticTagTone,
   splitOwnerNames,
   volumeTagForCustomer,
   type CrmBoardColumnKey,
   type CrmSnapshotDashboard,
+  type SemanticTagToneInput,
 } from '../crm-dashboard.ts';
 
 export {
   CRM_BOARD_COLUMNS,
+  CRM_TAG_TONES,
   computeSnapshotDashboard,
   confirmedTagsByCustomer,
   findUnclassifiedVolumeTag,
+  isCrmTagTone,
   isSilentCustomer,
   opportunityBoardColumn,
+  resolveSemanticTagTone,
   splitOwnerNames,
   volumeTagForCustomer,
   type CrmBoardColumnKey,
   type CrmSnapshotDashboard,
+  type SemanticTagToneInput,
 };
 
 export type CrmDisplayMode = 'list' | 'kanban' | 'logs' | 'archived';
@@ -55,7 +63,7 @@ export const CRM_TONE_HEX: Record<CrmTagTone, string> = {
 export const CRM_STAGE_TONES: Record<CrmOpportunityStage, CrmTagTone> = {
   S1: 'sky',
   S2: 'indigo',
-  S3: 'amber',
+  S3: 'violet',
   S4: 'orange',
   S5: 'rose',
 };

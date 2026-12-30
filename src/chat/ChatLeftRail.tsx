@@ -8,22 +8,19 @@ import {
   LinearCloseIcon,
   LinearDockLeftIcon,
   LinearListIcon,
-  LinearMetaIcon,
   LinearNextIcon,
   LinearPlusIcon,
   LinearSearchIcon,
   LinearSyncIcon,
   LinearUnreadIcon,
-  LinearWhatsAppIcon,
-  LinearZaloIcon,
 } from '../shared/LinearIcons';
+import {PlatformBrandLogo} from '../shared/PlatformBrandLogos';
 import type {DesktopSyncStatus} from '../chat-desktop-bridge';
 import {CHAT_PLATFORMS, isMetaKey, type ChatPlatform, type WaAccount} from '../chat-types';
 import {Btn} from '../shared/ui';
 import {MAX_CHAT_SEARCH_LENGTH} from './chat-client';
 import type {ChatViewMode, DesktopStatusPresentation} from './chat-desktop-state';
 import {
-  PLATFORM_SHORT_LABEL,
   buildOrbitSlotItems,
   filterOrbitSlotsForUnread,
   findNextUnreadSlot,
@@ -33,7 +30,6 @@ import {
   type OrbitRailPrefs,
   type OrbitSlotItem,
 } from './chat-orbit-rail';
-import {avatarInitials, avatarToneIndex} from './chat-prefs';
 import type {DesktopSlotBusyAction} from './chat-slot-actions';
 import {
   ChatSlotContextMenu,
@@ -41,18 +37,6 @@ import {
   type SlotContextMenuState,
 } from './ChatSlotContextMenu';
 import {formatAccountIdentifier, formatAccountOptionLabel} from './chat-utils';
-
-function slotAvatarLabel(item: OrbitSlotItem): string {
-  if (item.alias) return avatarInitials(item.alias);
-  if (item.displayName !== item.defaultTitle) return avatarInitials(item.displayName);
-  return item.isPrimary ? '主' : String(item.platformIndex + 1);
-}
-
-function OrbitPlatformIcon({platform}: {platform: ChatPlatform}) {
-  if (platform === 'zalo') return <LinearZaloIcon size={12}/>;
-  if (platform === 'meta') return <LinearMetaIcon size={12}/>;
-  return <LinearWhatsAppIcon size={12}/>;
-}
 
 export function ChatLeftRail({
   platform,
@@ -414,18 +398,20 @@ export function ChatLeftRail({
                           onSelectOrbitSlot(item.platform, item.slot);
                         }}
                       >
-                        <span
-                          className={`chat-avatar is-sm is-tone-${avatarToneIndex(item.key)}`}
-                          aria-hidden
-                        >
-                          {slotAvatarLabel(item)}
-                          <span className={`chat-slot-dot is-${item.dotTone}`}/>
-                          {isCompact && item.unreadBadge && (
-                            <span className="chat-orbit-compact-badge">{item.unreadBadge}</span>
+                        <span className="chat-orbit-logo-box">
+                          <PlatformBrandLogo platform={item.platform} size={22}/>
+                          {item.unreadBadge && (
+                            <span
+                              className="chat-orbit-unread-badge"
+                              aria-label={`${item.unreadCount} 条未读`}
+                            >
+                              {item.unreadBadge}
+                            </span>
                           )}
-                          {isCompact && (
-                            <span className="chat-orbit-platform-chip" title={PLATFORM_SHORT_LABEL[item.platform]}>
-                              <OrbitPlatformIcon platform={item.platform}/>
+                          <span className={`chat-slot-dot is-${item.dotTone}`} aria-hidden/>
+                          {item.microBadge && (
+                            <span className="chat-orbit-alias-badge" aria-hidden>
+                              {item.microBadge}
                             </span>
                           )}
                         </span>
@@ -441,22 +427,13 @@ export function ChatLeftRail({
                                 {item.subText}
                               </span>
                             </span>
-                            {item.unreadBadge ? (
+                            {!item.unreadBadge && item.pendingCount > 0 && (
                               <span
-                                className="chat-slot-unread-badge"
-                                aria-label={`${item.unreadCount} 条未读`}
+                                className="chat-slot-badge"
+                                title={desktopStatusView.queueLabel}
                               >
-                                {item.unreadBadge}
+                                {item.pendingCount}
                               </span>
-                            ) : (
-                              item.pendingCount > 0 && (
-                                <span
-                                  className="chat-slot-badge"
-                                  title={desktopStatusView.queueLabel}
-                                >
-                                  {item.pendingCount}
-                                </span>
-                              )
                             )}
                           </>
                         )}
