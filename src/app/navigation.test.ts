@@ -221,6 +221,16 @@ test('settingsSections and resolveSettingsSection enforce role and open-access b
 
   assert.equal(settingsPath('ai-accounts'), '/settings?section=ai-accounts');
   assert.equal(settingsPath('ai-mcp'), '/settings?section=ai-mcp');
+  assert.equal(settingsPath('desktop'), '/settings?section=desktop');
+
+  const adminDesktop = settingsSections({isAdmin: true, openAccess: false, desktop: true});
+  assert.deepEqual(
+    adminDesktop.map(item => item.id),
+    ['companies', 'members', 'ai-accounts', 'ai-mcp', 'desktop'],
+  );
+  assert.equal(resolveSettingsSection('desktop', {isAdmin: true, openAccess: false, desktop: true}), 'desktop');
+  assert.equal(resolveSettingsSection('desktop', {isAdmin: false, openAccess: false, desktop: true}), 'desktop');
+  assert.equal(resolveSettingsSection('desktop', {isAdmin: true, openAccess: true, desktop: true}), 'companies');
 });
 
 test('sidebar collapse state persists safely and shellOffsetPx computes exact widths', () => {

@@ -168,6 +168,15 @@ function WorkspaceApp() {
     });
   }, [openAccess, navigate]);
   useEffect(() => {
+    if (openAccess) return;
+    const bridge = typeof window !== 'undefined' ? window.tradeKitDesktop : undefined;
+    if (!bridge || typeof bridge.onTrayNavigateSlot !== 'function') return;
+    return bridge.onTrayNavigateSlot(payload => {
+      if (!payload || typeof payload.platform !== 'string' || typeof payload.slot !== 'string') return;
+      navigate(`/chat?platform=${encodeURIComponent(payload.platform)}&slot=${encodeURIComponent(payload.slot)}`);
+    });
+  }, [openAccess, navigate]);
+  useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(current => current === toast ? null : current), toast.duration);
     const onKeyDown = (event: KeyboardEvent) => {

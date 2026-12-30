@@ -22,6 +22,7 @@ import {BotBusyError, cleanBotRuns, CodexRunner} from './bot-runner.mjs';
 import {TranslationScheduler} from './translation-queue.mjs';
 import {VelaBrowserManager} from './vela-browser.mjs';
 import {SlotRecoveryError, cleanupSlotStorage, removeSlotFromStore, trackSlotQueueDir} from './slot-manager.mjs';
+import {createTrayHotkeyController, parseUnreadCountFromTitle} from './tray-hotkey.mjs';
 
 function runPlatform(ctx, action, data) {
   if (ctx.platform === 'meta') return runMeta(ctx.page, action, data);
@@ -365,7 +366,7 @@ function emptyStatus(slot, slots, platform) {
   return {
     slot, slots, platform, accountName: '', pageId: '', canGoBack: false, canGoForward: false,
     waState: 'loading', waJid: '', accountStatus: 'unregistered',
-    pendingQueue: 0, pendingMedia: 0, lastSyncAt: null, lastError: '', slotRecovery: null,
+    pendingQueue: 0, pendingMedia: 0, unreadCount: 0, lastSyncAt: null, lastError: '', slotRecovery: null,
   };
 }
 
@@ -451,7 +452,7 @@ export async function start(electron, config = {...loadConfig(), autoPrewarmBoun
   }
 }
 
-async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, ipcMain, dialog, powerMonitor, safeStorage, Notification, shell: electronShell},
+async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage, globalShortcut, WebContentsView, ipcMain, dialog, powerMonitor, safeStorage, Notification, shell: electronShell},
   config, createRunner, root, quit, onWindow) {
   const prefsFile = join(root, 'ui-prefs.json');
   let waZoom = config.waZoom;
@@ -475,11 +476,19 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     return [...viewsByKey.values()].find(ctx => ctx.platform === platform && !ctx.page.isDestroyed());
   }
 
+  function slotsSnapshot() {
+    const out = {};
+    for (const [platform, list] of Object.entries(slotsByPlatform)) {
+      if (Array.isArray(list) && list.length > 0) out[platform] = [...list];
+    }
+    return out;
+  }
+
   function liveViews() {
     return [...viewsByKey.values()].filter(ctx => !ctx.page.isDestroyed()).map(ctx => {
-      const {platform, slot, waState, waJid, accountName} = ctx.status;
+      const {platform, slot, waState, waJid, accountName, unreadCount} = ctx.status;
       return {platform, slot, waState, warm: Boolean(ctx.loaded || ['ready', 'qr', 'login'].includes(waState)),
-        active: ctx === current, waJid, accountName};
+        active: ctx === current, waJid, accountName, ...(unreadCount ? {unreadCount} : {})};
     });
   }
   let activePlatform = DEFAULT_CHAT_PLATFORM;
@@ -559,6 +568,40 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
   });
   onWindow?.(win);
   const setWindowTheme = setupWindow(app, win, Menu, process.platform);
+  let forceQuit = false;
+  const markForceQuit = () => { forceQuit = true; };
+  app.on?.('before-quit', markForceQuit);
+  const trayController = createTrayHotkeyController({
+    app,
+    win,
+    Tray,
+    Menu,
+    nativeImage,
+    globalShortcut,
+    platform: process.platform,
+    prefsFile,
+    iconPath: join(import.meta.dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
+    onNavigateSlot: payload => broadcast('trayNavigateSlot', payload),
+    onQuit: () => {
+      forceQuit = true;
+      if (!win.isDestroyed()) win.close();
+      else void quit();
+    },
+  });
+  win.on?.('show', () => trayController.refreshMenu());
+  win.on?.('hide', () => trayController.refreshMenu());
+  function refreshTrayUnread() {
+    const entries = [...viewsByKey.values()]
+      .filter(ctx => !ctx.page.isDestroyed())
+      .map(ctx => ({
+        platform: ctx.platform,
+        slot: ctx.status.slot,
+        unreadCount: ctx.status.waState === 'ready' ? (ctx.status.unreadCount ?? 0) : 0,
+        accountName: ctx.status.accountName || '',
+        waJid: ctx.status.waJid || '',
+      }));
+    trayController.updateUnread(entries);
+  }
   const shell = win.webContents;
   tradeKitSession.webRequest.onCompleted?.(({statusCode, url}) => {
     if (statusCode === 401 && isSameOriginUrl(url, config.tradeKitOrigin) && new URL(url).pathname.startsWith('/api/')) {
@@ -931,10 +974,22 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
   }
 
   function update(ctx, fields) {
-    ctx.status = {...ctx.status, ...ctx.queue?.counts(), ...fields, revision: (ctx.status.revision ?? 0) + 1};
+    const prevUnread = ctx.status.unreadCount ?? 0;
+    const prevState = ctx.status.waState;
+    const prevName = ctx.status.accountName ?? '';
+    const nextState = fields.waState ?? ctx.status.waState;
+    const clearUnread = nextState !== 'ready' && fields.unreadCount === undefined ? {unreadCount: 0} : {};
+    ctx.status = {...ctx.status, ...ctx.queue?.counts(), ...fields, ...clearUnread, revision: (ctx.status.revision ?? 0) + 1};
+    if (
+      (ctx.status.unreadCount ?? 0) !== prevUnread ||
+      ctx.status.waState !== prevState ||
+      (ctx.status.accountName ?? '') !== prevName
+    ) {
+      refreshTrayUnread();
+    }
     if (!current || viewsByKey.get(ctx.key) !== ctx) return;
     const revision = current.status.revision + (ctx === current ? 0 : 1);
-    current.status = {...current.status, revision, liveViews: liveViews()};
+    current.status = {...current.status, revision, liveViews: liveViews(), slotsByPlatform: slotsSnapshot()};
     broadcast('status', current.status);
   }
 
@@ -1318,6 +1373,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
 
   async function dispose(ctx) {
     if (viewsByKey.get(ctx.key) === ctx) viewsByKey.delete(ctx.key);
+    refreshTrayUnread();
     if (current === ctx) current = null;
     pause(ctx);
     cancelCtxTranslations(ctx);
@@ -1431,6 +1487,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
       revision: 1,
       activeChat: null,
       liveViews: liveViews(),
+      slotsByPlatform: slotsSnapshot(),
     };
     broadcast('activeChat', null);
     broadcast('status', blockedStatus);
@@ -1641,10 +1698,19 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
         wakeSoon(ctx, 12);
       }
     });
+    const syncTitleUnread = title => {
+      if (viewsByKey.get(key) !== ctx) return;
+      const unreadCount = parseUnreadCountFromTitle(title);
+      if ((ctx.status.unreadCount ?? 0) !== unreadCount) {
+        update(ctx, {unreadCount});
+      }
+    };
+    page.on('page-title-updated', (_event, title) => syncTitleUnread(title));
     page.on('did-finish-load', () => {
       ctx.observation = null;
       if (viewsByKey.get(key) !== ctx) return;
       ctx.loaded = true;
+      syncTitleUnread(page.getTitle?.());
       update(ctx, {});
       if (zalo && !foreground(ctx)) void runZalo(page, 'backgroundHidden', true).catch(() => {});
       if (!isCurrent(ctx)) return;
@@ -2002,8 +2068,17 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     setWindowTheme,
     getAppInfo: () => ({name: 'Vela', platform: process.platform, standalone: Boolean(config.standalone),
       serverOrigin: config.tradeKitOrigin}),
+    getDesktopPrefs: () => trayController.getPrefs(),
+    saveDesktopPrefs: patch => trayController.savePrefs(patch),
+    syncSlotMetadata: input => trayController.updateSlotMetadata(input),
     switchPlatform: raw => requestView(normalizeDesktopPlatform(raw)),
-    switchSlot: slot => requestView(activePlatform, slot ?? null),
+    switchSlot: raw => {
+      if (raw && typeof raw === 'object') {
+        const {platform, slot} = parseSlotInput(raw, false);
+        return requestView(platform, slot);
+      }
+      return requestView(activePlatform, raw ?? null);
+    },
     addSlot: () => requestView(activePlatform, randomUUID(), true),
     removeSlot: raw => removeSlotAction(raw),
     resetSlot: raw => resetSlotAction(raw),
@@ -2011,6 +2086,7 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     resetSession: () => {
       shellLayout = null;
       resetSession();
+      refreshTrayUnread();
     },
   };
   const schedulerMethods = [
@@ -2076,6 +2152,12 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
   let canClose = false;
   win.on('close', async event => {
     if (canClose) return;
+    if (trayController.shouldMinimizeOnClose(forceQuit)) {
+      event.preventDefault();
+      win.hide();
+      trayController.refreshMenu();
+      return;
+    }
     event.preventDefault();
     if (checkingClose) return;
     checkingClose = true;
@@ -2095,6 +2177,8 @@ async function openWindow({app, session, BrowserWindow, Menu, WebContentsView, i
     }
   });
   win.once('closed', () => {
+    app.removeListener?.('before-quit', markForceQuit);
+    trayController.dispose();
     for (const [event, listener] of powerListeners) powerMonitor?.removeListener(event, listener);
     tradeKitSession.webRequest.onCompleted?.(null);
     tradeKitSession.cookies?.removeListener('changed', cookieChanged);

@@ -88,15 +88,20 @@ export async function runAddDesktopSlot(env: SlotActionEnv): Promise<void> {
   }
 }
 
-export async function runRemoveDesktopSlot(env: SlotActionEnv, slot: string): Promise<void> {
-  if (!env.bridge || env.busyAction || env.liveActionsDisabled || !slot || slot === 'primary') return;
+export async function runRemoveDesktopSlot(
+  env: SlotActionEnv,
+  slot: string,
+  platformOverride?: ChatPlatform,
+): Promise<boolean> {
+  if (!env.bridge || env.busyAction || env.liveActionsDisabled || !slot || slot === 'primary') return false;
   if (typeof env.bridge.removeSlot !== 'function') {
     env.onNotify({text: '当前桌面端暂不支持删除账号分区，请升级客户端。', kind: 'error'});
-    return;
+    return false;
   }
+  const platform = platformOverride ?? env.targetPlatform;
   env.setBusy('remove');
   try {
-    const nextStatus = await env.bridge.removeSlot({slot, platform: env.targetPlatform});
+    const nextStatus = await env.bridge.removeSlot({slot, platform});
     if (env.isCurrent(env.targetPlatform, env.reqSeq)) {
       if (nextStatus && env.syncStatus(nextStatus)) {
         env.onSlotResetOrAdded();
@@ -104,42 +109,51 @@ export async function runRemoveDesktopSlot(env: SlotActionEnv, slot: string): Pr
       }
       env.onNotify({text: '已删除该账号分区并清空本机登录态。', kind: 'success'});
     }
+    return true;
   } catch (error) {
     env.onNotify({
       text: readableError(error instanceof Error ? error.message : '', '删除账号分区失败，请重试。'),
       kind: 'error',
     });
+    return false;
   } finally {
     env.setBusy(null);
   }
 }
 
-export async function runResetDesktopSlot(env: SlotActionEnv, slot: string): Promise<void> {
-  if (!env.bridge || env.busyAction || !slot) return;
+export async function runResetDesktopSlot(
+  env: SlotActionEnv,
+  slot: string,
+  platformOverride?: ChatPlatform,
+): Promise<boolean> {
+  if (!env.bridge || env.busyAction || !slot) return false;
   if (typeof env.bridge.resetSlot !== 'function') {
     env.onNotify({text: '当前桌面端暂不支持重置账号登录态，请升级客户端。', kind: 'error'});
-    return;
+    return false;
   }
+  const platform = platformOverride ?? env.targetPlatform;
   env.setBusy('reset');
   try {
-    const nextStatus = await env.bridge.resetSlot({slot, platform: env.targetPlatform});
+    const nextStatus = await env.bridge.resetSlot({slot, platform});
     if (env.isCurrent(env.targetPlatform, env.reqSeq)) {
       if (nextStatus && env.syncStatus(nextStatus)) {
         env.onSlotResetOrAdded();
         env.onRefresh();
       }
       env.onNotify({
-        text: env.targetPlatform === 'meta'
+        text: platform === 'meta'
           ? '已清空本机登录态，请在页面内重新登录 Meta Business。'
           : '已清空本机登录态，请重新扫码登录。',
         kind: 'success',
       });
     }
+    return true;
   } catch (error) {
     env.onNotify({
       text: readableError(error instanceof Error ? error.message : '', '退出并重置账号失败，请重试。'),
       kind: 'error',
     });
+    return false;
   } finally {
     env.setBusy(null);
   }

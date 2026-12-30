@@ -1,0 +1,401 @@
+/* ==========================================================================
+   Orbit 可折叠账号轨 & 桌面托盘/快捷键设置（严格遵守 DESIGN.md 与 8px 栅格）
+   零硬编码 hex、零渐变、零卡片嵌套、阴影仅用于右键浮层菜单
+   ========================================================================== */
+
+.chat-left-rail.is-orbit.is-expanded {
+  width: 208px;
+}
+
+.chat-left-rail.is-orbit.is-compact {
+  width: 64px;
+}
+
+.chat-left-rail.is-orbit.is-compact .chat-rail-head {
+  justify-content: center;
+  padding: 0 8px;
+}
+
+.chat-orbit-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border-bottom: 1px solid var(--sep);
+  flex-shrink: 0;
+}
+
+.chat-left-rail.is-orbit.is-compact .chat-orbit-toolbar {
+  flex-direction: column;
+  padding: 8px;
+}
+
+.chat-orbit-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--sep);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--t-quick) var(--e-in), color var(--t-quick) var(--e-in), border-color var(--t-quick) var(--e-in);
+}
+
+.chat-orbit-tool-btn:hover:not(:disabled) {
+  background: var(--fill);
+  color: var(--ink);
+  border-color: var(--sep-strong);
+}
+
+.chat-orbit-tool-btn.is-active {
+  background: var(--nav-active-surface);
+  color: var(--nav-active-ink);
+  border-color: var(--nav-active-border);
+}
+
+.chat-orbit-tool-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.chat-left-rail.is-orbit.is-compact .chat-orbit-tool-btn {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+
+.chat-orbit-tool-count {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--brand);
+  color: var(--brand-btn-fg);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-left-rail.is-orbit.is-compact .chat-orbit-tool-count {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 14px;
+  height: 14px;
+  line-height: 14px;
+  padding: 0 3px;
+}
+
+.chat-left-rail.is-orbit .chat-rail-add-btn {
+  margin-left: auto;
+  width: 28px;
+  height: 28px;
+}
+
+.chat-left-rail.is-orbit.is-compact .chat-rail-add-btn {
+  margin-left: 0;
+  width: 32px;
+  height: 32px;
+}
+
+.chat-left-rail.is-orbit.is-compact .chat-rail-scroll {
+  padding: 8px;
+  gap: 8px;
+}
+
+.chat-left-rail.is-orbit .chat-slot-list {
+  gap: 8px;
+}
+
+.chat-left-rail.is-orbit.is-compact .chat-slot-item {
+  justify-content: center;
+  padding: 8px 0;
+}
+
+.chat-left-rail.is-orbit.is-compact .chat-slot-item .chat-avatar.is-sm {
+  width: 36px;
+  height: 36px;
+  font-size: 12px;
+}
+
+.chat-slot-row.is-dragging {
+  opacity: 0.45;
+}
+
+.chat-slot-row.is-drag-over {
+  box-shadow: inset 0 2px 0 0 var(--brand);
+  border-radius: var(--r-sm);
+}
+
+.chat-slot-unread-badge {
+  flex-shrink: 0;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--brand);
+  color: var(--brand-btn-fg);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-orbit-compact-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--brand);
+  color: var(--brand-btn-fg);
+  border: 1.5px solid var(--side-bg);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-orbit-platform-chip {
+  position: absolute;
+  left: -2px;
+  bottom: -2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--ink-2);
+  border: 1px solid var(--sep-strong);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.chat-orbit-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.chat-orbit-empty-btn {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--sep-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.chat-orbit-empty-btn:hover {
+  background: var(--fill);
+}
+
+.chat-orbit-compact-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 右键浮层菜单（仅浮层使用阴影） */
+.chat-slot-context-menu {
+  position: fixed;
+  z-index: 1200;
+  width: 184px;
+  padding: 8px;
+  border: 1px solid var(--sep);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chat-slot-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-slot-menu-item:hover:not(:disabled) {
+  background: var(--fill);
+}
+
+.chat-slot-menu-item.is-danger {
+  color: var(--danger);
+}
+
+.chat-slot-menu-item.is-danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+}
+
+.chat-slot-menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 修改备注弹窗表单 */
+.chat-slot-rename-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.chat-slot-rename-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.chat-slot-rename-field input {
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--sep-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13.5px;
+}
+
+.chat-slot-rename-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chat-slot-rename-spacer {
+  flex: 1;
+}
+
+/* 桌面端与托盘设置页 */
+.desktop-pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 0;
+}
+
+.desktop-pref-label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.desktop-pref-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.desktop-switch {
+  position: relative;
+  width: 40px;
+  height: 24px;
+  padding: 2px;
+  border: 1px solid var(--sep-strong);
+  border-radius: 999px;
+  background: var(--surface-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--t-quick) var(--e-in), border-color var(--t-quick) var(--e-in);
+}
+
+.desktop-switch.is-on {
+  background: var(--brand);
+  border-color: var(--brand);
+}
+
+.desktop-switch-thumb {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--surface);
+  transition: transform var(--t-quick) var(--e-in);
+}
+
+.desktop-switch.is-on .desktop-switch-thumb {
+  transform: translateX(16px);
+}
+
+.desktop-hotkey-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.desktop-hotkey-input {
+  flex: 1;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--sep-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12.5px;
+}
+
+.desktop-hotkey-input.is-recording {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.desktop-pref-alert {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--sep);
+  border-radius: var(--r-sm);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.desktop-pref-status {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--ok);
+}

@@ -426,7 +426,9 @@ export function hasBlockingOverlay(
   if (
     root &&
     typeof root.querySelector === 'function' &&
-    (Boolean(root.querySelector('.sidebar-scrim')) || Boolean(root.querySelector('.sb-popover')))
+    (Boolean(root.querySelector('.sidebar-scrim')) ||
+      Boolean(root.querySelector('.sb-popover')) ||
+      Boolean(root.querySelector('.chat-slot-context-menu')))
   ) {
     return true;
   }

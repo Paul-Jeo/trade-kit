@@ -7,7 +7,8 @@ export type SettingsSectionId =
   | 'companies'
   | 'members'
   | 'ai-accounts'
-  | 'ai-mcp';
+  | 'ai-mcp'
+  | 'desktop';
 
 export interface ChatPlatformItem {
   id: ChatPlatform;
@@ -147,16 +148,19 @@ export function settingsSections({
   isAdmin,
   openAccess,
   standalone = false,
+  desktop = false,
 }: {
   isAdmin: boolean;
   openAccess: boolean;
   standalone?: boolean;
+  desktop?: boolean;
 }): SettingsSectionItem[] {
   const aiSections: SettingsSectionItem[] = openAccess
     ? []
     : [
         {id: 'ai-accounts', label: 'AI 提供商账号'},
         {id: 'ai-mcp', label: 'MCP 服务器'},
+        ...(desktop ? [{id: 'desktop' as const, label: '桌面与托盘'}] : []),
       ];
   if (!isAdmin) {
     return aiSections;
@@ -170,7 +174,7 @@ export function settingsSections({
 
 export function resolveSettingsSection(
   raw: string | null | undefined,
-  options: {isAdmin: boolean; openAccess: boolean; standalone?: boolean},
+  options: {isAdmin: boolean; openAccess: boolean; standalone?: boolean; desktop?: boolean},
 ): SettingsSectionId | null {
   const allowed = settingsSections(options);
   if (!allowed.length) return null;

@@ -45,6 +45,8 @@ import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {Btn, Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {ChatLeftRail} from './ChatLeftRail';
+import {slotCompositeKey} from './chat-orbit-rail';
+import {useOrbitRailState} from './useOrbitRailState';
 import {ChatMessageItem} from './ChatMessageItem';
 import {ChatRightPanel} from './ChatRightPanel';
 import {ChatTranslateBar} from './ChatTranslateBar';
@@ -432,8 +434,9 @@ function ChatOrderAction({companyId, threadId}: {companyId: string; threadId: st
 }
 
 export function ChatPage() {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const platform: ChatPlatform = normalizeChatPlatform(searchParams.get('platform'));
+  const targetSlotParam = searchParams.get('slot')?.trim() || null;
   const targetThreadParam = searchParams.get('thread')?.trim() || null;
   const targetReminderParam = searchParams.get('reminder')?.trim() || null;
   const platformLabel = CHAT_PLATFORMS[platform];
@@ -446,6 +449,8 @@ export function ChatPage() {
   const sessionScopeKey = openAccess ? '' : `${user.id}:${user.role}`;
   const desktopBridge = getDesktopBridge();
   const hasDesktopBridge = Boolean(desktopBridge);
+  const orbitRail = useOrbitRailState(desktopBridge);
+  const pendingTargetSlotRef = useRef<{platform: ChatPlatform; slot: string} | null>(null);
 
   const [chatPrefs, setChatPrefs] = useState<ChatWorkbenchPrefs>(() => loadChatPrefs());
   const [narrowRailOpen, setNarrowRailOpen] = useState(false);
@@ -1941,18 +1946,11 @@ export function ChatPage() {
     [hasDesktopBridge, platformUnsupportedInLive, platformLabel, desktopStatus, platform, livePlatformPending, platformSwitchError],
   );
 
-  const slotStyles = desktopStatus?.slots.map((slot, index) => {
-    const view = residentViews?.find(item => item.slot === slot);
-    if (!view || view.active) return '';
-    const [tone, label] = view.waState === 'ready' ? ['ok', '在线']
-      : view.waState === 'error' ? ['danger', '加载失败']
-      : view.warm ? ['muted', '已加载'] : ['warn', '加载中'];
-    const row = `.chat-workbench.is-live-mode .chat-slot-list > li:nth-child(${index + 1})`;
-    return `${row} .chat-slot-dot { background: var(--${tone}); }
-      ${row} .chat-slot-info::after { content: "${label}"; color: var(--muted); font-size: 11px; }`;
-  }).join('\n');
-
-  const leftRailVisible = isNarrowViewport ? narrowRailOpen : !chatPrefs.leftRailCollapsed;
+  const leftRailVisible = isNarrowViewport
+    ? narrowRailOpen
+    : isLiveMode
+      ? true
+      : !chatPrefs.leftRailCollapsed;
 
   useEffect(() => {
     const bridge = getDesktopBridge();
@@ -2086,6 +2084,7 @@ export function ChatPage() {
     narrowPanelActive,
     desktopRightOpen,
     leftRailVisible,
+    orbitRail.orbitPrefs.compact,
     pendingAccountList.length,
     isPendingCollapsed,
     accountsError,
@@ -3270,6 +3269,31 @@ export function ChatPage() {
       () => setNarrowRailOpen(false),
     );
   const handleAddDesktopSlot = () => runAddDesktopSlot(slotActionEnv());
+  const handleSelectOrbitSlot = (targetPlatform: ChatPlatform, targetSlot: string) => {
+    if (targetPlatform === platform) {
+      void handleSwitchDesktopSlot(targetSlot);
+      return;
+    }
+    lastSlotByPlatform.current[targetPlatform] = targetSlot;
+    pendingTargetSlotRef.current = {platform: targetPlatform, slot: targetSlot};
+    setSearchParams({platform: targetPlatform, slot: targetSlot});
+  };
+  useEffect(() => {
+    if (!targetSlotParam || !hasDesktopBridge) return;
+    pendingTargetSlotRef.current = {platform, slot: targetSlotParam};
+    setChatMode('live');
+    const next = new URLSearchParams(searchParams);
+    next.delete('slot');
+    setSearchParams(next, {replace: true});
+  }, [targetSlotParam, platform, hasDesktopBridge, searchParams, setSearchParams]);
+  useEffect(() => {
+    const target = pendingTargetSlotRef.current;
+    if (!target || target.platform !== platform || !isLiveMode || liveActionsDisabled) return;
+    pendingTargetSlotRef.current = null;
+    if (desktopStatusRef.current?.slot !== target.slot) {
+      void handleSwitchDesktopSlot(target.slot);
+    }
+  }, [platform, isLiveMode, liveActionsDisabled, latestStatus]);
 
   if (openAccess) {
     return (
@@ -3319,7 +3343,6 @@ export function ChatPage() {
       className={`chat-workbench${isLiveMode ? ' is-live-mode' : ''}${leftRailVisible ? ' has-left-rail' : ''}${!isLiveMode && mobileThreadOpen && selectedThreadId ? ' is-mobile-convo' : ''}${narrowPanelActive && showNarrowPanelSwitch ? ' is-narrow-panel' : ''}`}
       aria-label={isLiveMode ? '实时聊天工作台' : '聊天记录'}
     >
-      {isLiveMode && leftRailVisible && slotStyles && <style>{slotStyles}</style>}
       {leftRailVisible && (
         <ChatLeftRail
           platform={platform}
@@ -3328,13 +3351,26 @@ export function ChatPage() {
           onSwitchChatMode={handleSwitchChatMode}
           onCollapseRail={toggleLeftRail}
           desktopStatus={desktopStatus}
+          latestStatus={latestStatus}
           desktopStatusView={desktopStatusView}
           desktopBusyAction={desktopBusyAction}
           liveActionsDisabled={liveActionsDisabled}
-          onSwitchSlot={slot => void handleSwitchDesktopSlot(slot)}
+          orbitPrefs={orbitRail.orbitPrefs}
+          onToggleOrbitCompact={orbitRail.toggleCompact}
+          onToggleUnreadOnly={orbitRail.toggleUnreadOnly}
+          onReorderSlots={orbitRail.reorderSlots}
+          onRenameSlot={orbitRail.renameSlot}
+          onSelectOrbitSlot={handleSelectOrbitSlot}
           onAddSlot={() => void handleAddDesktopSlot()}
-          onRemoveSlot={slot => void runRemoveDesktopSlot(slotActionEnv(), slot)}
-          onResetSlot={slot => void runResetDesktopSlot(slotActionEnv(), slot)}
+          onRemoveSlot={(slot, slotPlatform) => {
+            const targetPlatform = slotPlatform ?? platform;
+            void runRemoveDesktopSlot(slotActionEnv(), slot, targetPlatform).then(ok => {
+              if (ok) orbitRail.cleanupSlot(slotCompositeKey(targetPlatform, slot));
+            });
+          }}
+          onResetSlot={(slot, slotPlatform) =>
+            void runResetDesktopSlot(slotActionEnv(), slot, slotPlatform ?? platform)
+          }
           onRefreshLiveSync={() => void handleRefreshDesktopSync()}
           searchInput={searchInput}
           onSearchChange={setSearchInput}
