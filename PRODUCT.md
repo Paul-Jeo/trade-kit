@@ -10,30 +10,30 @@ web
 
 ## Users
 
-- **Primary users:** Yuri (彭鑫宇) and foreign-trade colleagues managing B2B export business (solar PV for the Philippines, float glass and glass bottles for Vietnam, and steam generators). They use the site daily on desktop and occasionally on mobile to track leads, draft quotations, switch multi-company headers/seals, translate trade documents, and export formal PDFs.
-- **Secondary users:** Overseas B2B buyers receiving read-only quotation share links (`/share/:token`) or viewing the screen together with sales reps during meetings/calls (via "Client Presentation Mode").
+- **Primary users:** Export sales reps who manage conversations, follow up with buyers and prepare multilingual documents for multiple export entities. They work mainly on desktop and check customer details on mobile during visits.
+- **Secondary users:** Overseas B2B buyers who receive read-only quotation links (`/share/:token`).
 
 ## Product Purpose
 
-Trade Kit (外贸全流程工作台) helps export teams track leads, log follow-ups, check PV FOB pricing, create orders, translate documents, generate PDFs and share quotations with customers.
+Vela (Trade Kit) helps export teams find prospects, manage conversations across platforms and turn customer requirements into orders and trade documents.
 
 Success means:
-- One standalone workspace unifies full CRM tracking and multilingual quotation/document workflows without relying on external CRM tools.
+- Reps can review customer history, visit notes and follow-ups in the CRM before drafting a reply or quotation.
 - Every quotation, PI, contract, commercial invoice, and packing list stays accurate to the cent and consistent across internal records and customer-facing share links.
 - External customers never see internal notes, cost calculators, or internal CRM statuses.
 
 ## Positioning
 
-Small export teams use the workspace to track seven sales stages, prioritize customers by tier, issue multilingual documents for several companies and send read-only quotation links.
+Small export teams use Vela to coordinate outreach, customer visits and sales across multiple export entities. Each entity uses its own document templates and seals.
 
 ## Operating Context
 
 - **Core workflows:**
   1. Business overview dashboard (KPIs, 7-stage sales funnel, attention orders, owner workload, brand & volume breakdown).
-  2. Full CRM workspace (List + quick priority filters + batch actions, 7-stage Kanban, Follow-up Logs, Archived D-tier with restore, unified customer drawer with 1-click "create quotation").
-  3. Multi-company 5-in-1 document workflow (Quotation, PI, Sales Contract, Commercial Invoice, Packing List), template/column/module ordering, bilingual/Vietnamese (`gemini-vi-v3`) translation & glossary, product library with internal PV FOB `$0.090/W` redline calculator, electronic seals, historical PDF archive, and member accounts.
-  4. External sharing & client demos: read-only `/share/:token` links (sanitized snapshot, print/PDF ready) and site-wide Client Presentation Mode hiding internal notes and cost tools.
-- **Explicitly out of scope:** Live social/Meta inbox messaging and AI auto-reply remain outside this web app (intentionally cut per user decision so the site runs cleanly on any public server without local browser-bridge dependencies).
+  2. Find prospects, manage conversations across platforms, draft replies with Copilot and run authorized Bot workflows.
+  3. Track customers through seven CRM stages, plan itineraries, record meeting minutes and schedule follow-ups.
+  4. Consult the trade guide and knowledge base, look up products and use the glossary when translating documents.
+  5. Generate a quotation, pro forma invoice, sales contract, commercial invoice and packing list from one order using the selected entity's templates and seal. Archive formal PDFs and share a sanitized quotation snapshot via `/share/:token`.
 
 ## Capabilities and Constraints
 
@@ -44,8 +44,8 @@ Small export teams use the workspace to track seven sales stages, prioritize cus
 
 ## Brand Commitments
 
-- **Multi-company neutral host:** The workspace serves multiple export entities (e.g., Jiangsu Hongyi PV, glass export entities) and must feel like an authoritative, calm financial/trade ledger rather than a single flashy consumer brand.
-- **Approved Visual Constitution:** `DESIGN.md` (Stripe financial precision × Vercel neutral surface discipline + `calm-ui` interaction and motion standards).
+- **Multi-company neutral host:** Keep workspace branding neutral. Use the selected export entity's identity on its documents.
+- **Approved Visual Constitution:** Follow [DESIGN.md](DESIGN.md) (Scheme B, Linear) and `calm-ui` for layout, interaction and motion.
 
 ## Evidence on Hand
 

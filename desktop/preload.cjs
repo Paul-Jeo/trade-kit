@@ -33,10 +33,13 @@ if (process.isMainFrame) {
     setWhatsAppZoom: zoom => ipcRenderer.invoke('tk:setWhatsAppZoom', zoom),
     setSendTranslateConfig: config => ipcRenderer.invoke('tk:setSendTranslateConfig', config),
     navigateHistory: direction => ipcRenderer.invoke('tk:navigateHistory', direction),
+    getMetaLayoutPrefs: () => ipcRenderer.invoke('tk:getMetaLayoutPrefs'),
+    setMetaLayoutPrefs: patch => ipcRenderer.invoke('tk:setMetaLayoutPrefs', patch),
     onStatus: callback => listen('tk:status', callback),
     onActiveChat: callback => listen('tk:activeChat', callback),
     onSyncNotice: callback => listen('tk:syncNotice', callback),
     onTrayNavigateSlot: callback => listen('tk:trayNavigateSlot', callback),
+    onMetaLayoutPrefs: callback => listen('tk:metaLayoutPrefs', callback),
     bot: {
       getStatus: () => ipcRenderer.invoke('tk:botGetStatus'),
       checkCli: () => ipcRenderer.invoke('tk:botCheckCli'),

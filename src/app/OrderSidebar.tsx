@@ -36,6 +36,7 @@ import {
   LinearPlugIcon,
   LinearPlusIcon,
   LinearRadarIcon,
+  LinearRobotIcon,
   LinearSignOutIcon,
   LinearTranslateIcon,
   LinearUsersIcon,
@@ -142,7 +143,7 @@ function primaryIcon(id: PrimarySection) {
   if (id === 'prospecting') return <LinearRadarIcon size={16}/>;
   if (id === 'customers') return <LinearUsersIcon size={16}/>;
   if (id === 'orders') return <LinearDocsIcon size={16}/>;
-  if (id === 'bots') return <LinearAiNodeIcon size={16}/>;
+  if (id === 'bots') return <LinearRobotIcon size={16}/>;
   if (id === 'library') return <LinearBookIcon size={16}/>;
   if (id === 'trade-guide') return <LinearCompassIcon size={16}/>;
   return <LinearGearIcon size={16}/>;

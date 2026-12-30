@@ -35,6 +35,7 @@ import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {Btn, Empty, IconBtn, Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {ChatLeftRail} from './ChatLeftRail';
+import {ChatMetaLayoutControls} from './ChatMetaLayoutControls';
 import {slotCompositeKey} from './chat-orbit-rail';
 import {useOrbitRailState} from './useOrbitRailState';
 import {ChatMessageItem} from './ChatMessageItem';
@@ -3458,28 +3459,33 @@ export function ChatPage() {
               )}
             </div>
 
-            {isNarrowViewport && (
+            {(isNarrowViewport || (platform === 'meta' && !platformUnsupportedInLive && typeof desktopBridge?.setMetaLayoutPrefs === 'function')) && (
               <div className="chat-live-topbar-right">
-                <div className="chat-narrow-segmented" role="tablist" aria-label="视图切换">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={!narrowPanelActive}
-                    className={`chat-narrow-tab${!narrowPanelActive ? ' is-active' : ''}`}
-                    onClick={() => switchNarrowPanel(false)}
-                  >
-                    实时聊天
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={narrowPanelActive}
-                    className={`chat-narrow-tab${narrowPanelActive ? ' is-active' : ''}`}
-                    onClick={() => switchNarrowPanel(true)}
-                  >
-                    客户与助手
-                  </button>
-                </div>
+                {platform === 'meta' && !platformUnsupportedInLive && (
+                  <ChatMetaLayoutControls bridge={desktopBridge}/>
+                )}
+                {isNarrowViewport && (
+                  <div className="chat-narrow-segmented" role="tablist" aria-label="视图切换">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={!narrowPanelActive}
+                      className={`chat-narrow-tab${!narrowPanelActive ? ' is-active' : ''}`}
+                      onClick={() => switchNarrowPanel(false)}
+                    >
+                      实时聊天
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={narrowPanelActive}
+                      className={`chat-narrow-tab${narrowPanelActive ? ' is-active' : ''}`}
+                      onClick={() => switchNarrowPanel(true)}
+                    >
+                      客户与助手
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </header>

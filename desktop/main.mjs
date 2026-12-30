@@ -3,7 +3,7 @@ import {existsSync, mkdirSync, readFileSync, renameSync, rm, writeFileSync} from
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {
-  normalizeDesktopBounds, normalizeDesktopPlatform, isSameOriginUrl, normalizeSendTranslateConfig, normalizeWhatsAppZoom,
+  mergeMetaLayoutPrefs, normalizeDesktopBounds, normalizeDesktopPlatform, isSameOriginUrl, normalizeSendTranslateConfig, normalizeWhatsAppZoom,
 } from '../src/chat-desktop-bridge.ts';
 import {BOT_PASSTHROUGH_ERROR_METHODS, BOT_RUNNER_IPC_METHODS} from '../src/bot-desktop-bridge.ts';
 import {CHAT_TARGET_LANGUAGES, DEFAULT_CHAT_PLATFORM, isMetaKey, isZaloKey} from '../src/chat-types.ts';
@@ -17,6 +17,7 @@ import {LocalQueue, chatClient, readSession} from './local-queue.mjs';
 import {runWhatsApp} from './wa-adapter.mjs';
 import {runZalo} from './zalo-adapter.mjs';
 import {runMeta} from './meta-adapter.mjs';
+import {readMetaLayoutPrefs, writeMetaLayoutPrefs} from './meta-layout.mjs';
 import {BotScheduler} from './bot-scheduler.mjs';
 import {BotBusyError, cleanBotRuns, CodexRunner} from './bot-runner.mjs';
 import {TranslationScheduler} from './translation-queue.mjs';
@@ -462,6 +463,7 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
   } catch {
     // Missing or damaged preferences use the startup zoom.
   }
+  let metaLayoutPrefs = readMetaLayoutPrefs(prefsFile);
   let sendTranslateConfig = {enabled: config.sendTranslate, targetLang: 'follow', tone: 'standard'};
   let slotFiles, metaUrlFile;
   const slotsByPlatform = {};
@@ -1303,8 +1305,20 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
       targetLangLabel: CHAT_TARGET_LANGUAGES[lang], resolvedLang: lang,
       waJid: ctx.owner, peerJid: ctx.chat?.peerJid, threadId: ctx.chat?.threadId};
     const nativeCommit = typeof ctx.page.selectAll === 'function';
-    const peek = await runPlatform(ctx, 'peek', {sendConfig, nativeCommit, ...ctx.transport});
+    const peek = await runPlatform(ctx, 'peek', {
+      sendConfig,
+      nativeCommit,
+      ...ctx.transport,
+      ...(ctx.platform === 'meta' ? {metaLayout: metaLayoutPrefs} : {}),
+    });
     if (!peek || !foreground(ctx) || ctx.nativeReply || seq !== ctx.status.switchSeq) return;
+    if (ctx.platform === 'meta' && peek.metaLayoutUpdate && typeof peek.metaLayoutUpdate === 'object') {
+      try {
+        updateMetaLayoutPrefs(peek.metaLayoutUpdate, {sourceCtx: ctx});
+      } catch {
+        // Ignore malformed layout update from Meta page.
+      }
+    }
     const approved = ctx.account?.status === 'active' && ctx.account.waJid === peek.waJid;
     for (const job of approved ? peek.outgoing || [] : []) {
       if (job.waJid === peek.waJid) void translateOutgoing(ctx, job);
@@ -1722,7 +1736,11 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
       if (zalo) void runZalo(page, 'boot').catch(() => {});
       if (meta) {
         void page.insertCSS?.(META_DARK_CSS, {cssOrigin: 'user'})?.catch(() => {});
-        void runMeta(page, 'boot', {sendConfig: sendTranslateConfig, background: !foreground(ctx)}).catch(() => {});
+        void runMeta(page, 'boot', {
+          sendConfig: sendTranslateConfig,
+          background: !foreground(ctx),
+          metaLayout: metaLayoutPrefs,
+        }).catch(() => {});
       }
     });
     if (meta) {
@@ -1988,9 +2006,18 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
       if (zoom === null) throw new Error('缩放比例无效');
       waZoom = zoom;
       for (const ctx of viewsByKey.values()) applyZoom(ctx.page);
+      let existing = {};
+      if (existsSync(prefsFile)) {
+        try {
+          const parsed = JSON.parse(readFileSync(prefsFile, 'utf8'));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) existing = parsed;
+        } catch {
+          existing = {};
+        }
+      }
       const tempFile = prefsFile + '.' + randomUUID() + '.tmp';
       try {
-        writeFileSync(tempFile, JSON.stringify({waZoom}), {flag: 'wx'});
+        writeFileSync(tempFile, JSON.stringify({...existing, waZoom}), {flag: 'wx'});
         renameSync(tempFile, prefsFile);
       } catch {
         rm(tempFile, {force: true}, () => {});
@@ -2158,12 +2185,39 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
     }));
   }
 
+  function pushMetaLayoutToViews(excludeCtx = null) {
+    for (const ctx of viewsByKey.values()) {
+      if (ctx === excludeCtx || ctx.platform !== 'meta' || ctx.page.isDestroyed()) continue;
+      void runMeta(ctx.page, 'setMetaLayout', metaLayoutPrefs).catch(() => {});
+    }
+  }
+
+  function updateMetaLayoutPrefs(patch, {sourceCtx = null} = {}) {
+    const next = mergeMetaLayoutPrefs(metaLayoutPrefs, patch);
+    if (!next) throw new Error('Meta 布局设置无效');
+    const changed = next.hideRightSidebar !== metaLayoutPrefs.hideRightSidebar
+      || next.listWidthPx !== metaLayoutPrefs.listWidthPx;
+    metaLayoutPrefs = next;
+    if (changed) {
+      try {
+        writeMetaLayoutPrefs(prefsFile, metaLayoutPrefs);
+      } catch {
+        broadcast('syncNotice', 'Meta 布局已生效，未能保存到本机');
+      }
+      broadcast('metaLayoutPrefs', {...metaLayoutPrefs});
+    }
+    if (changed || !sourceCtx) pushMetaLayoutToViews(sourceCtx);
+    return {...metaLayoutPrefs};
+  }
+
   const handlers = {
     setWindowTheme,
     getAppInfo: () => ({name: 'Vela', platform: process.platform, standalone: Boolean(config.standalone),
       serverOrigin: config.tradeKitOrigin}),
     getDesktopPrefs: () => trayController.getPrefs(),
     saveDesktopPrefs: patch => trayController.savePrefs(patch),
+    getMetaLayoutPrefs: () => ({...metaLayoutPrefs}),
+    setMetaLayoutPrefs: patch => updateMetaLayoutPrefs(patch),
     syncSlotMetadata: input => trayController.updateSlotMetadata(input),
     switchPlatform: raw => requestView(normalizeDesktopPlatform(raw)),
     switchSlot: raw => {

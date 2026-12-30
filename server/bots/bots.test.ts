@@ -14,6 +14,7 @@ import { create, pickIntoOrder } from "../../src/customers.ts";
 import { createOrder } from "../../src/documents.ts";
 import { newCompany, saveCompany, upgradeCompanyWorkspace } from "../../src/companies.ts";
 import type { BotClaimResponse } from "../../src/bot-types.ts";
+import { deleteBotAutomation, deleteBotChat, deleteBotProfile } from "../../src/shared/bots-client.ts";
 
 test("Bots API and CRM on isolated PostgreSQL", async t => {
   const root = await mkdtemp(join(tmpdir(), "trade-bots-"));
@@ -1202,7 +1203,7 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       }, 200, "POST");
     });
 
-    await t.test("Orca-aligned custom Bots workspace: seed example, CRUD, multi-chats, messages, automations and member isolation", async () => {
+    await t.test("Orca-aligned custom Bots workspace: seed example, CRUD, multi-chats, messages, automations and member isolation", async t => {
       // First load auto-seeds 1 editable example Bot (CRM 助手) + homeChat + 1 daily automation
       const ws1 = (await call("/bots/workspace", web)).data;
       assert.equal(ws1.bots.length, 1);
@@ -1301,11 +1302,19 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       await call(`/bots/chats/${secondChat.id}/messages`, privileged, undefined, 404, "GET");
       await call(`/bots/automations/${auto.id}`, privileged, {}, 404, "DELETE");
 
-      // Delete non-home chat, clear home chat, delete custom bot
-      await call(`/bots/chats/${secondChat.id}`, web, {}, 200, "DELETE");
+      const webFetch: typeof fetch = (url, init) => fetch(new URL(String(url), base), {
+        ...init, headers: { ...init?.headers, ...web },
+      });
+      await t.test("client deletes a chat", async () => {
+        assert.deepEqual(await deleteBotChat(secondChat.id, undefined, webFetch), { ok: true });
+      });
       await call(`/bots/chats/${created.homeChat.id}`, web, {}, 200, "DELETE");
-      await call(`/bots/automations/${auto.id}`, web, {}, 200, "DELETE");
-      await call(`/bots/profiles/${created.bot.id}`, web, {}, 200, "DELETE");
+      await t.test("client deletes an automation", async () => {
+        assert.deepEqual(await deleteBotAutomation(auto.id, undefined, webFetch), { ok: true });
+      });
+      await t.test("client deletes a Bot profile", async () => {
+        assert.deepEqual(await deleteBotProfile(created.bot.id, undefined, webFetch), { ok: true });
+      });
 
       // Deleting the last bot must NOT re-seed on next /workspace call
       await call(`/bots/profiles/${ws1.bots[0].id}`, web, {}, 200, "DELETE");

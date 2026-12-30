@@ -178,9 +178,9 @@ async function requestJson<T>(
     signal: options.signal,
     cache: 'no-store',
   };
-  if (options.body !== undefined) {
+  if (method !== 'GET') {
     init.headers = {'Content-Type': 'application/json'};
-    init.body = JSON.stringify(options.body);
+    init.body = options.body === undefined ? '{}' : JSON.stringify(options.body);
   }
   if (/^\/api\/bots\/(plans|quick-actions|decisions)(\/|\?|$)/.test(url)) {
     if (typeof window !== 'undefined' && window.location?.pathname.startsWith('/share/')) {
