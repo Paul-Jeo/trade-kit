@@ -1077,7 +1077,8 @@ ALTER TABLE prospect_leads
  ADD COLUMN IF NOT EXISTS notes text NOT NULL DEFAULT '';
 
 ALTER TABLE prospect_batches
- ADD COLUMN IF NOT EXISTS search_provider text;
+ ADD COLUMN IF NOT EXISTS search_provider text,
+ ADD COLUMN IF NOT EXISTS search_degraded boolean NOT NULL DEFAULT false;
 
 -- Customer itinerary planning, scheduling and offline meeting minutes bound to customers.
 CREATE TABLE IF NOT EXISTS customer_itineraries (

@@ -367,6 +367,7 @@ function emptyStatus(slot, slots, platform) {
     slot, slots, platform, accountName: '', pageId: '', canGoBack: false, canGoForward: false,
     waState: 'loading', waJid: '', accountStatus: 'unregistered',
     pendingQueue: 0, pendingMedia: 0, unreadCount: 0, lastSyncAt: null, lastError: '', slotRecovery: null,
+    autoTranslateSkipReason: null,
   };
 }
 
@@ -471,9 +472,14 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
   const maxPrewarmViews = config.maxPrewarmViews ?? 4;
   const autoPrewarm = config.autoPrewarmBoundSlots ?? (config.prewarmPlatforms === undefined);
   function activeViewForPlatform(platform) {
-    const selected = viewsByKey.get(viewKey(platform, activeSlotByPlatform[platform]));
+    const slots = slotsByPlatform[platform];
+    const selectedSlot = activeSlotByPlatform[platform];
+    const selected = (!slots || slots.includes(selectedSlot))
+      ? viewsByKey.get(viewKey(platform, selectedSlot))
+      : undefined;
     if (selected && !selected.page.isDestroyed()) return selected;
-    return [...viewsByKey.values()].find(ctx => ctx.platform === platform && !ctx.page.isDestroyed());
+    return [...viewsByKey.values()].find(ctx => ctx.platform === platform && !ctx.page.isDestroyed()
+      && (!slots || slots.includes(ctx.status.slot)));
   }
 
   function slotsSnapshot() {
@@ -1010,12 +1016,29 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
     if (page && !page.isDestroyed()) page.setZoomFactor(waZoom);
   }
 
+  function syncSkipReason(ctx, reason) {
+    const next = autoTranslate ? (reason ?? null) : null;
+    if ((ctx.status.autoTranslateSkipReason ?? null) !== next) {
+      update(ctx, {autoTranslateSkipReason: next});
+    }
+  }
+
   function observeChat(ctx, snapshot) {
     const {activeChat, waJid = ''} = snapshot;
+    const immediateSkip = ctx.platform === 'zalo'
+      ? (activeChat?.isGroup
+        ? 'group_chat'
+        : (!activeChat && snapshot.activeChatSkipReason === 'unsupported_chat')
+          ? 'unsupported_chat'
+          : !activeChat
+            ? null
+            : undefined)
+      : undefined;
     if (ctx.chat?.waJid === activeChat?.waJid && ctx.chat?.peerJid === activeChat?.peerJid && ctx.owner === waJid) {
       if (ctx.platform === 'meta' && activeChat?.peerName && ctx.chat.peerName !== activeChat.peerName) {
         setChat(ctx, {...ctx.chat, peerName: activeChat.peerName});
       }
+      if (immediateSkip !== undefined) syncSkipReason(ctx, immediateSkip);
       return false;
     }
     if (ctx.owner !== waJid) {
@@ -1029,6 +1052,8 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
     ctx.forceTranslateIds.clear();
     const cached = activeChat && !activeChat.isGroup ? ctx.threadsByPeer.get(activeChat.peerJid) : null;
     setChat(ctx, cached ? {...activeChat, threadId: cached.id, detectedLang: cached.detectedLang} : activeChat ?? null);
+    if (immediateSkip !== undefined) syncSkipReason(ctx, immediateSkip);
+    else if (ctx.status.autoTranslateSkipReason) syncSkipReason(ctx, null);
     return true;
   }
 
@@ -1110,10 +1135,15 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
       console.info('[zalo-translate] skip', {reason, slot: status.slot, ...detail});
     };
     if (!activeChat) {
-      logZaloSkip('no_active_chat');
+      const skip = platform === 'zalo' && snapshot.activeChatSkipReason === 'unsupported_chat'
+        ? 'unsupported_chat'
+        : null;
+      syncSkipReason(ctx, skip);
+      logZaloSkip(skip ?? 'no_active_chat');
       return;
     }
     if (activeChat.isGroup) {
+      if (platform === 'zalo') syncSkipReason(ctx, 'group_chat');
       logZaloSkip('group_chat');
       return;
     }
@@ -1122,15 +1152,20 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
     if (!ctx.chat.threadId) {
       const thread = await findThread(request, account.id, activeChat.peerJid, ctx.threadsByPeer);
       if (!thread || !active()) {
-        if (!thread) logZaloSkip('thread_not_found');
+        if (!thread) {
+          if (platform === 'zalo') syncSkipReason(ctx, 'syncing_thread');
+          logZaloSkip('thread_not_found');
+        }
         return;
       }
       setChat(ctx, {...activeChat, threadId: thread.id, detectedLang: thread.detectedLang || ctx.chat.detectedLang});
     }
     if (!autoTranslate) {
+      syncSkipReason(ctx, null);
       logZaloSkip('auto_translate_disabled');
       return;
     }
+    syncSkipReason(ctx, null);
     ctx.lastZaloSkipSig = null;
     const enabled = () => autoTranslate && active();
     if (requestedChat?.waJid !== waJid || requestedChat.peerJid !== activeChat.peerJid) forceMsgIds.clear();
@@ -1527,8 +1562,12 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
   function switchPlatform(raw, request = switchRequest) {
     const platform = normalizeDesktopPlatform(raw);
     if (!platform) throw new Error('平台无效');
+    const slots = slotsByPlatform[platform] ?? ['primary'];
     const target = activeViewForPlatform(platform);
-    return switchSlot(target?.status.slot ?? activeSlotByPlatform[platform], false, platform, request);
+    const candidate = target?.status.slot ?? activeSlotByPlatform[platform];
+    const slot = slots.includes(candidate) ? candidate : (slots[0] ?? 'primary');
+    if (activeSlotByPlatform[platform] !== slot) activeSlotByPlatform[platform] = slot;
+    return switchSlot(slot, false, platform, request);
   }
 
   async function switchSlot(slot, add = false, platform = activePlatform, request = switchRequest) {
@@ -1854,7 +1893,15 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
       if (revision !== layoutRevision || !current) return;
       if (!current.visible && current.status.waState === 'ready') {
         const target = current;
-        await verifyAccount(target, target.status);
+        try {
+          await verifyAccount(target, target.status);
+        } catch (error) {
+          if (error instanceof SlotRecoveryError) {
+            enterSlotRecovery(error.platform, error.slot, error, target, revision === layoutRevision && current === target);
+            return;
+          }
+          throw error;
+        }
         if (revision !== layoutRevision || current !== target) return;
       }
       layout = value;
@@ -1957,6 +2004,7 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
         await Promise.all([...viewsByKey.values()].map(async ctx => {
           cancelCtxTranslations(ctx);
           ctx.forceTranslateIds.clear();
+          if (ctx.status.autoTranslateSkipReason) update(ctx, {autoTranslateSkipReason: null});
           if (ctx.status.waState === 'ready') await runPlatform(ctx, 'render', {args: [[], false]});
         }));
       }
@@ -2032,13 +2080,25 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
       if (blockedStatus && blockedStatus.platform === platform && blockedStatus.slot === slot) {
         blockedStatus = null;
       }
-      if (wasActive) {
+      if (activeSlotByPlatform[platform] === slot || !remaining.includes(activeSlotByPlatform[platform])) {
         activeSlotByPlatform[platform] = remaining[0];
+      }
+      if (wasActive) {
         return switchSlot(remaining[0], false, platform, request);
       }
-      if (current && current.platform === platform) {
-        update(current, {slots: [...remaining]});
+      if (current) {
+        update(current, current.platform === platform ? {slots: [...remaining]} : {});
+      } else if (blockedStatus) {
+        blockedStatus = {
+          ...blockedStatus,
+          ...(blockedStatus.platform === platform ? {slots: [...remaining]} : {}),
+          revision: (blockedStatus.revision ?? 0) + 1,
+          liveViews: liveViews(),
+          slotsByPlatform: slotsSnapshot(),
+        };
+        broadcast('status', blockedStatus);
       }
+      refreshTrayUnread();
       return current?.status ?? blockedStatus ?? idleStatus();
     }));
   }
@@ -2060,7 +2120,22 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
       await cleanupSlotStorage({
         root, owner, platform, slot, session, metaUrls, metaUrlFile, activeQueueDir,
       });
-      return switchSlot(slot, false, platform, request);
+      if (platform === activePlatform) {
+        return switchSlot(slot, false, platform, request);
+      }
+      if (current) {
+        update(current, {});
+      } else if (blockedStatus) {
+        blockedStatus = {
+          ...blockedStatus,
+          revision: (blockedStatus.revision ?? 0) + 1,
+          liveViews: liveViews(),
+          slotsByPlatform: slotsSnapshot(),
+        };
+        broadcast('status', blockedStatus);
+      }
+      refreshTrayUnread();
+      return current?.status ?? blockedStatus ?? idleStatus();
     }));
   }
 

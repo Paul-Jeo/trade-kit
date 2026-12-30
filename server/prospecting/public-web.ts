@@ -15,10 +15,16 @@ import {
 } from '../../src/prospect-rules.ts';
 import type { LeadEnrichmentStatus, ProspectCandidate, ProspectQuery, ProspectSocialLinks } from '../../src/prospect-types.ts';
 
-export interface Page { body: string; location?: string }
+export interface Page { body: string; location?: string; statusCode?: number }
 export interface Transport {
   resolve: (host: string) => Promise<string[]>;
   read: (url: URL, address: string, signal: AbortSignal) => Promise<Page>;
+}
+export interface PublicSearchMetaResult {
+  hits: ProspectCandidate[];
+  searchProvider: string;
+  searchDegraded: boolean;
+  degradedReason: string | null;
 }
 
 const BROWSER_UA =
@@ -67,7 +73,7 @@ function collectResponse(res: import('node:http').IncomingMessage, resolve: (p: 
   }
   const contentType = res.headers['content-type'] ?? '';
   if (status !== 200 || (contentType && !/^(text\/(html|plain|xml)|application\/(rss\+xml|xml|xhtml\+xml))(;|$)/i.test(contentType))) {
-    reject(new Error('网页不可用'));
+    reject(Object.assign(new Error('网页不可用'), { statusCode: status }));
     res.destroy();
     return;
   }
@@ -196,6 +202,9 @@ export async function readPublicPage(raw: string, io = transport, options?: { ti
     }
     signal.throwIfAborted();
     const page = await io.read(url, address, signal);
+    if (typeof page.statusCode === 'number' && page.statusCode !== 200) {
+      throw Object.assign(new Error('网页不可用'), { statusCode: page.statusCode });
+    }
     if (!page.location) return { url: url.href, text: cleanPublicText(page.body), body: page.body };
     url = publicWebUrl(page.location, url);
   }
@@ -206,12 +215,40 @@ export function failedHit(url: string, reason: string): ProspectCandidate {
   return { companyName: '', url, excerpt: '', lineRef: '', enrichmentStatus: 'failed', error: reason };
 }
 
-function isLowSignalDirectoryUrl(raw: string): boolean {
+const NOISE_PROSPECT_HOST_RE = /(?:^|\.)(baike\.baidu\.com|zhidao\.baidu\.com|baidu\.com|iciba\.com|youdao\.com|bing\.com|bing\.net|duckduckgo\.com|wikipedia\.org|wikimedia\.org|wiktionary\.org|zhihu\.com|etsy\.com|britannica\.com|merriam-webster\.com|dictionary\.com|cambridge\.org|collinsdictionary\.com|oxfordlearnersdictionaries\.com|amazon\.(?:com|co\.uk|de|fr|es|it|ca|cn|in|jp|co\.jp|com\.au)|youtube\.com|youtu\.be|reddit\.com|quora\.com|pinterest\.com|ebay\.com|aliexpress\.com|alibaba\.com|1688\.com|taobao\.com|tmall\.com|jd\.com|temu\.com|shein\.com|walmart\.com|target\.com|tiktok\.com|instagram\.com|facebook\.com|linkedin\.com|twitter\.com|x\.com|weibo\.com|bilibili\.com|douban\.com|csdn\.net|jianshu\.com|sogou\.com|so\.com|360\.cn|msn\.com|yahoo\.com|google\.com|apple\.com|microsoft\.com)$/i;
+
+export function isNoiseProspectDomain(raw: string): boolean {
   const parsed = URL.parse(raw);
   if (!parsed) return true;
-  return /(?:^|\.)(baike\.baidu\.com|zhidao\.baidu\.com|baidu\.com|iciba\.com|youdao\.com|bing\.com|duckduckgo\.com|wikipedia\.org|zhihu\.com)$/i.test(
-    parsed.hostname,
+  return NOISE_PROSPECT_HOST_RE.test(parsed.hostname);
+}
+
+export function isDdgChallengeResponse(body: string, statusCode?: number): boolean {
+  if (statusCode === 202 || statusCode === 403 || statusCode === 429) return true;
+  if (!body) return false;
+  return /anomaly-modal|Unfortunately,\s*bots\s+use\s+DuckDuckGo|Please\s+complete\s+the\s+following\s+challenge|duckduckgo\.com\/anomaly|cc=botnet|class="[^"]*challenge-form[^"]*"|cf-challenge|g-recaptcha/i.test(
+    body,
   );
+}
+
+export function isCnBingRedirect(finalUrl: string, body = ''): boolean {
+  const parsed = URL.parse(finalUrl);
+  if (parsed && /(?:^|\.)cn\.bing\.com$/i.test(parsed.hostname)) return true;
+  const header = body.split(/<item>/i)[0] ?? '';
+  const channelLink = header.match(/<link>([^<]+)<\/link>/i)?.[1] ?? '';
+  const parsedChannel = URL.parse(channelLink.replaceAll('&amp;', '&'));
+  if (parsedChannel && /(?:^|\.)cn\.bing\.com$/i.test(parsedChannel.hostname)) return true;
+  return false;
+}
+
+function buildDegradedReason(flags: { ddgChallenged: boolean; cnBingRedirected: boolean; filteredAllNoise: boolean }): string {
+  if (flags.ddgChallenged || flags.cnBingRedirected) {
+    return '免费海外公开搜索当前受限（触发人机验证或被跳转至国内搜索），未导入无关网页。请配置海外搜索服务密钥（Tavily / Serper / Brave / Search MCP），或直接粘贴目标企业官网链接获取联系信息。';
+  }
+  if (flags.filteredAllNoise) {
+    return '免费公开搜索仅返回百科、词典或综合零售站等非目标网页，已自动过滤。请配置海外搜索服务密钥（Tavily / Serper / Brave / Search MCP），或直接粘贴目标企业官网链接获取联系信息。';
+  }
+  return '免费公开搜索暂未找到有效的海外采购商官网。请配置海外搜索服务密钥（Tavily / Serper / Brave / Search MCP），或直接粘贴目标企业官网链接获取联系信息。';
 }
 
 function decodeDdgLink(rawHref: string): string | null {
@@ -277,16 +314,40 @@ async function searchWithMcpHook(query: string, endpoint: string): Promise<strin
   return [...fromUrls, ...fromResults].filter(Boolean).slice(0, 8);
 }
 
-async function searchWithDuckDuckGo(query: string, io: Transport): Promise<string[]> {
+async function searchWithDuckDuckGo(
+  query: string,
+  io: Transport,
+): Promise<{ urls: string[]; challenged: boolean; filteredAllNoise: boolean }> {
   const searchUrl = 'https://html.duckduckgo.com/html/?' + new URLSearchParams({ q: query });
-  const result = await readPublicPage(searchUrl, io, { timeoutMs: 10000 });
+  let result: Awaited<ReturnType<typeof readPublicPage>>;
+  try {
+    result = await readPublicPage(searchUrl, io, { timeoutMs: 10000 });
+  } catch (error) {
+    const statusCode = typeof (error as { statusCode?: unknown })?.statusCode === 'number'
+      ? (error as { statusCode: number }).statusCode
+      : undefined;
+    if (isDdgChallengeResponse('', statusCode)) {
+      return { urls: [], challenged: true, filteredAllNoise: false };
+    }
+    throw error;
+  }
+  if (isDdgChallengeResponse(result.body)) {
+    return { urls: [], challenged: true, filteredAllNoise: false };
+  }
   const urls: string[] = [];
   const seen = new Set<string>();
+  let rawLinks = 0;
+  let noiseLinks = 0;
   for (const m of result.body.matchAll(/<a\b[^>]*class="[^"]*result__a[^"]*"[^>]*>/gi)) {
     const hrefMatch = /href="([^"]+)"/i.exec(m[0]);
     if (!hrefMatch) continue;
     const target = decodeDdgLink(hrefMatch[1]);
-    if (!target || seen.has(target) || isLowSignalDirectoryUrl(target)) continue;
+    if (!target || seen.has(target)) continue;
+    rawLinks++;
+    if (isNoiseProspectDomain(target)) {
+      noiseLinks++;
+      continue;
+    }
     try {
       publicWebUrl(target);
       seen.add(target);
@@ -296,15 +357,26 @@ async function searchWithDuckDuckGo(query: string, io: Transport): Promise<strin
       // Skip social/maps/unsafe results safely.
     }
   }
-  return urls;
+  return { urls, challenged: false, filteredAllNoise: rawLinks > 0 && urls.length === 0 && noiseLinks > 0 };
 }
 
-async function searchWithBingRss(input: ProspectQuery, io: Transport): Promise<{ urls: string[]; mapsHits?: ProspectCandidate[] }> {
+async function searchWithBingRss(
+  input: ProspectQuery,
+  io: Transport,
+): Promise<{ urls: string[]; mapsHits?: ProspectCandidate[]; cnBingRedirected: boolean; filteredAllNoise: boolean }> {
   const params = io === transport
     ? new URLSearchParams({ format: 'rss', ensearch: '1', setlang: 'en-US', q: input.query })
     : new URLSearchParams({ format: 'rss', q: input.query });
   const search = 'https://www.bing.com/search?' + params;
   const result = await readPublicPage(search, io);
+  if (isCnBingRedirect(result.url, result.body)) {
+    return {
+      urls: [],
+      ...(input.sourceMode === 'google_maps' ? { mapsHits: [] } : {}),
+      cnBingRedirected: true,
+      filteredAllNoise: false,
+    };
+  }
   if (!/<rss\b/i.test(result.body)) throw new Error('Bing RSS unavailable');
   const items = result.body.split(/<item>/i).slice(1, 9);
   if (input.sourceMode === 'google_maps') {
@@ -317,12 +389,17 @@ async function searchWithBingRss(input: ProspectQuery, io: Transport): Promise<{
         ? [{ url, sourceUrl: url, companyName, excerpt, lineRef: '公开搜索摘要', enrichmentStatus: 'partial' }]
         : [];
     });
-    return { urls: [], mapsHits };
+    return { urls: [], mapsHits, cnBingRedirected: false, filteredAllNoise: false };
   }
-  const urls = items
+  const rawLinks = items
     .map(item => item.match(/<link>([^<]+)<\/link>/i)?.[1].replaceAll('&amp;', '&') ?? '')
-    .filter(u => u && (io !== transport || !isLowSignalDirectoryUrl(u)));
-  return { urls };
+    .filter(Boolean);
+  const urls = rawLinks.filter(u => !isNoiseProspectDomain(u));
+  return {
+    urls,
+    cnBingRedirected: false,
+    filteredAllNoise: rawLinks.length > 0 && urls.length === 0,
+  };
 }
 
 function mergeContacts(base: ExtractedHtmlContacts, next: ExtractedHtmlContacts): ExtractedHtmlContacts {
@@ -467,52 +544,68 @@ export function configuredSearchProviderName(): string {
 export async function publicSearchWithMeta(
   input: ProspectQuery,
   io = transport,
-): Promise<{ hits: ProspectCandidate[]; searchProvider: string }> {
+): Promise<PublicSearchMetaResult> {
+  const isDirectUrl = Boolean(input.urls?.length);
   let urls = input.urls ?? [];
-  let searchProvider = urls.length ? 'direct_url' : 'bing_rss';
+  let searchProvider = isDirectUrl ? 'direct_url' : 'bing_rss';
+  let usedPaidProvider = false;
+  let ddgChallenged = false;
+  let cnBingRedirected = false;
+  let filteredAllNoise = false;
 
   if (!urls.length) {
     const isCustomIo = io !== transport;
-    if (!isCustomIo && input.sourceMode !== 'google_maps') {
-      const tavilyKey = process.env.TAVILY_API_KEY?.trim();
-      const serperKey = process.env.SERPER_API_KEY?.trim();
-      const braveKey = process.env.BRAVE_SEARCH_API_KEY?.trim();
-      const mcpUrl = process.env.PROSPECT_SEARCH_MCP_URL?.trim();
+    if (input.sourceMode !== 'google_maps') {
+      if (!isCustomIo) {
+        const tavilyKey = process.env.TAVILY_API_KEY?.trim();
+        const serperKey = process.env.SERPER_API_KEY?.trim();
+        const braveKey = process.env.BRAVE_SEARCH_API_KEY?.trim();
+        const mcpUrl = process.env.PROSPECT_SEARCH_MCP_URL?.trim();
 
-      if (tavilyKey) {
-        try {
-          urls = await searchWithTavily(input.query, tavilyKey);
-          searchProvider = 'tavily';
-        } catch {
-          // Fall through to zero-key fallback cleanly.
-        }
-      } else if (serperKey) {
-        try {
-          urls = await searchWithSerper(input.query, serperKey);
-          searchProvider = 'serper';
-        } catch {
-          // Fall through to zero-key fallback cleanly.
-        }
-      } else if (braveKey) {
-        try {
-          urls = await searchWithBrave(input.query, braveKey);
-          searchProvider = 'brave';
-        } catch {
-          // Fall through to zero-key fallback cleanly.
-        }
-      } else if (mcpUrl) {
-        try {
-          urls = await searchWithMcpHook(input.query, mcpUrl);
-          searchProvider = 'mcp';
-        } catch {
-          // Fall through to zero-key fallback cleanly.
+        if (tavilyKey) {
+          try {
+            urls = (await searchWithTavily(input.query, tavilyKey)).filter(u => !isNoiseProspectDomain(u));
+            searchProvider = 'tavily';
+            usedPaidProvider = urls.length > 0;
+          } catch {
+            // Fall through to zero-key fallback cleanly.
+          }
+        } else if (serperKey) {
+          try {
+            urls = (await searchWithSerper(input.query, serperKey)).filter(u => !isNoiseProspectDomain(u));
+            searchProvider = 'serper';
+            usedPaidProvider = urls.length > 0;
+          } catch {
+            // Fall through to zero-key fallback cleanly.
+          }
+        } else if (braveKey) {
+          try {
+            urls = (await searchWithBrave(input.query, braveKey)).filter(u => !isNoiseProspectDomain(u));
+            searchProvider = 'brave';
+            usedPaidProvider = urls.length > 0;
+          } catch {
+            // Fall through to zero-key fallback cleanly.
+          }
+        } else if (mcpUrl) {
+          try {
+            urls = (await searchWithMcpHook(input.query, mcpUrl)).filter(u => !isNoiseProspectDomain(u));
+            searchProvider = 'mcp';
+            usedPaidProvider = urls.length > 0;
+          } catch {
+            // Fall through to zero-key fallback cleanly.
+          }
         }
       }
 
       if (!urls.length) {
         try {
-          urls = await searchWithDuckDuckGo(input.query, io);
-          searchProvider = 'duckduckgo';
+          const ddg = await searchWithDuckDuckGo(input.query, io);
+          ddgChallenged = ddg.challenged;
+          filteredAllNoise = filteredAllNoise || ddg.filteredAllNoise;
+          if (ddg.urls.length) {
+            urls = ddg.urls;
+            searchProvider = 'duckduckgo';
+          }
         } catch {
           // Fall back to Bing RSS below.
         }
@@ -520,40 +613,76 @@ export async function publicSearchWithMeta(
     }
 
     if (!urls.length) {
-      const fallbackUrl = 'https://www.bing.com/search?' + new URLSearchParams({ format: 'rss', q: input.query });
       try {
         const bing = await searchWithBingRss(input, io);
+        cnBingRedirected = bing.cnBingRedirected;
+        filteredAllNoise = filteredAllNoise || bing.filteredAllNoise;
+        if (bing.cnBingRedirected) {
+          return {
+            hits: [],
+            searchProvider: 'degraded',
+            searchDegraded: true,
+            degradedReason: buildDegradedReason({ ddgChallenged, cnBingRedirected, filteredAllNoise }),
+          };
+        }
         searchProvider = 'bing_rss';
-        if (bing.mapsHits) return { hits: bing.mapsHits, searchProvider };
+        if (bing.mapsHits) {
+          return { hits: bing.mapsHits, searchProvider, searchDegraded: false, degradedReason: null };
+        }
         urls = bing.urls;
       } catch {
         return {
-          hits: [failedHit(fallbackUrl, '公开检索暂不可用，可指定企业网页重试')],
-          searchProvider: searchProvider || 'unavailable',
+          hits: [],
+          searchProvider: 'degraded',
+          searchDegraded: true,
+          degradedReason: buildDegradedReason({ ddgChallenged, cnBingRedirected, filteredAllNoise }),
         };
       }
+    }
+
+    if (!urls.length && !usedPaidProvider) {
+      return {
+        hits: [],
+        searchProvider: 'degraded',
+        searchDegraded: true,
+        degradedReason: buildDegradedReason({ ddgChallenged, cnBingRedirected, filteredAllNoise }),
+      };
     }
   }
 
   const hits: ProspectCandidate[] = [];
   for (let i = 0; i < urls.length; i += 3) {
-    hits.push(
-      ...(await Promise.all(
-        urls.slice(i, i + 3).map(async raw => {
-          try {
-            return await enrichLeadWebsite(raw, io, { probeSubpages: io === transport });
-          } catch (error) {
-            const reason =
-              error instanceof Error && /^(禁止|仅支持|网页|域名)/.test(error.message)
-                ? error.message
-                : '读取失败，请重试';
-            return failedHit(raw, reason);
+    const batch = await Promise.all(
+      urls.slice(i, i + 3).map(async raw => {
+        try {
+          const enriched = await enrichLeadWebsite(raw, io, { probeSubpages: io === transport });
+          if (!isDirectUrl && isNoiseProspectDomain(enriched.url)) {
+            filteredAllNoise = true;
+            return null;
           }
-        }),
-      )),
+          return enriched;
+        } catch (error) {
+          const reason =
+            error instanceof Error && /^(禁止|仅支持|网页|域名)/.test(error.message)
+              ? error.message
+              : '读取失败，请重试';
+          return failedHit(raw, reason);
+        }
+      }),
     );
+    for (const item of batch) {
+      if (item) hits.push(item);
+    }
   }
-  return { hits, searchProvider };
+  if (!isDirectUrl && !usedPaidProvider && hits.length === 0) {
+    return {
+      hits: [],
+      searchProvider: 'degraded',
+      searchDegraded: true,
+      degradedReason: buildDegradedReason({ ddgChallenged, cnBingRedirected, filteredAllNoise }),
+    };
+  }
+  return { hits, searchProvider, searchDegraded: false, degradedReason: null };
 }
 
 export async function publicSearch(input: ProspectQuery, io = transport): Promise<ProspectCandidate[]> {

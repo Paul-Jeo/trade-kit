@@ -104,7 +104,7 @@ export async function runRemoveDesktopSlot(
     const nextStatus = await env.bridge.removeSlot({slot, platform});
     if (env.isCurrent(env.targetPlatform, env.reqSeq)) {
       if (nextStatus && env.syncStatus(nextStatus)) {
-        env.onSlotResetOrAdded();
+        if (platform === env.targetPlatform) env.onSlotResetOrAdded();
         env.onRefresh();
       }
       env.onNotify({text: '已删除该账号分区并清空本机登录态。', kind: 'success'});
@@ -137,13 +137,15 @@ export async function runResetDesktopSlot(
     const nextStatus = await env.bridge.resetSlot({slot, platform});
     if (env.isCurrent(env.targetPlatform, env.reqSeq)) {
       if (nextStatus && env.syncStatus(nextStatus)) {
-        env.onSlotResetOrAdded();
+        if (platform === env.targetPlatform) env.onSlotResetOrAdded();
         env.onRefresh();
       }
       env.onNotify({
-        text: platform === 'meta'
-          ? '已清空本机登录态，请在页面内重新登录 Meta Business。'
-          : '已清空本机登录态，请重新扫码登录。',
+        text: platform !== env.targetPlatform
+          ? '已清空该账号本机登录态，切换至该平台后可重新登录。'
+          : platform === 'meta'
+            ? '已清空本机登录态，请在页面内重新登录 Meta Business。'
+            : '已清空本机登录态，请重新扫码登录。',
         kind: 'success',
       });
     }
