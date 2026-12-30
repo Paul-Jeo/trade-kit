@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { cleanPublicText, isProspectSource, mapsSearch, officialMapsUrl, publicWebUrl, rankProspects, reconcile, regionMetrics, researchInput } from '../../src/prospect-rules.ts';
 import type { ContactEvent, HsCandidate, MapsReview, MarketResearchReport, ProspectCandidate, ProspectMailbox, ProspectQuery, ResearchInput } from '../../src/prospect-types.ts';
 import { ApiError } from '../api-error.ts';
-import { analyzeMarket, findCandidates, resolveConfiguredModel, safeCandidate, type Completion, type DraftContext, type DraftText } from './agent.ts';
-import { configuredSearchProviderName, publicSearchWithMeta } from './public-web.ts';
+import { analyzeMarket, findCandidatesWithMeta, resolveConfiguredModel, safeCandidate, type Completion, type DraftContext, type DraftText } from './agent.ts';
+import { configuredSearchProviderName, publicSearchWithMeta, type PublicSearchMetaResult } from './public-web.ts';
 import { productHeadings, saveResearch, writeBatch } from './store.ts';
 
 export type ResearchResult = Pick<MarketResearchReport,'hsCandidates' | 'sources' | 'summary' | 'status' | 'regionMetrics'>;
@@ -107,7 +107,18 @@ export async function prospect(member: string, input: ProspectQuery, providers: 
   let effectiveSource = input.sourceMode;
   let fallbackReason: string | null = null;
   let searchProvider: string | null = null;
+  let searchDegraded = false;
   let items: ProspectCandidate[] = [];
+  const applySearchMeta = (res: PublicSearchMetaResult) => {
+    items = res.hits;
+    searchProvider = res.searchProvider;
+    if (res.searchDegraded) {
+      searchDegraded = true;
+      if (res.degradedReason) {
+        fallbackReason = fallbackReason ? `${fallbackReason}；${res.degradedReason}` : res.degradedReason;
+      }
+    }
+  };
   if (input.sourceMode === 'optional_api') {
     const result = await providers.optionalApi?.(input).catch(error => {
       if (error?.status === 429 || error?.statusCode === 429) return 'quota_exceeded';
@@ -126,22 +137,23 @@ export async function prospect(member: string, input: ProspectQuery, providers: 
       items = await providers.publicWeb({...input,sourceMode:effectiveSource});
       searchProvider = input.urls?.length ? 'direct_url' : 'public_web';
     } else {
-      const res = await publicSearchWithMeta({...input,sourceMode:effectiveSource});
-      items = res.hits;
-      searchProvider = res.searchProvider;
+      applySearchMeta(await publicSearchWithMeta({...input,sourceMode:effectiveSource}));
     }
   } else if (effectiveSource === 'controlled_maps') {
     searchProvider = 'manual_maps';
   } else if (effectiveSource !== 'optional_api') {
-    const workflow = providers.workflow ?? (request => findCandidates(request,providers));
-    items = await workflow(input,member);
-    searchProvider = effectiveSource === 'manual_import' ? 'direct_url'
-      : effectiveSource === 'google_maps' ? 'bing_rss'
-      : configuredSearchProviderName();
+    if (providers.workflow) {
+      items = await providers.workflow(input,member);
+      searchProvider = effectiveSource === 'manual_import' ? 'direct_url'
+        : effectiveSource === 'google_maps' ? 'bing_rss'
+        : configuredSearchProviderName();
+    } else {
+      applySearchMeta(await findCandidatesWithMeta(input,providers));
+    }
   }
   const candidates = items.map(item => safeCandidate(item,effectiveSource === 'google_maps'));
   return writeBatch(member,{id:randomUUID(),query:input.query,sourceMode:input.sourceMode,effectiveSource,fallbackReason,
-    searchProvider,mapsUrl:effectiveSource === 'controlled_maps' ? mapsSearch(input.query) : null,
+    searchProvider,searchDegraded,mapsUrl:effectiveSource === 'controlled_maps' ? mapsSearch(input.query) : null,
     counts:reconcile(0,[]),rawHitCount:0,createdAt:new Date().toISOString()},
     {kind:'add',items:input.urls?.length ? candidates : rankProspects(input.query,candidates)});
 }

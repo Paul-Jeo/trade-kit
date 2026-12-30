@@ -33,7 +33,8 @@ export function isAllowedMetaLoginPopupUrl(url) {
 
 export const metaMainHosts = Object.freeze(['business.facebook.com', 'www.facebook.com', 'm.facebook.com', 'facebook.com',
   'login.facebook.com', 'web.facebook.com',
-  'www.messenger.com', 'messenger.com', 'accountscenter.facebook.com', 'auth.meta.com']);
+  'www.messenger.com', 'messenger.com', 'accountscenter.facebook.com',
+  'auth.meta.com', 'accountscenter.meta.com', 'accounts.meta.com', 'business.meta.com', 'www.meta.com']);
 
 export function isMetaMainFrameUrl(url) {
   return metaMainHosts.includes(secureHost(url));
@@ -45,7 +46,7 @@ export function isMetaInPlaceUrl(url) {
 
 export function isMetaRememberableUrl(url) {
   return isSameOriginUrl(url, metaOrigin)
-    && !/^\/(business\/login|login|logout|checkpoint|two_step_verification)/.test(new URL(url).pathname);
+    && !/^\/(business\/login|login|logout|checkpoint|two_step_verification|recover(?:\/|$)|security(?:\/|$))/.test(new URL(url).pathname);
 }
 
 export function cleanChromeUserAgent(rawUa) {

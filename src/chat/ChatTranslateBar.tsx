@@ -58,6 +58,7 @@ export function ChatTranslateBar({
   onFillDesktopComposer,
   compact = false,
   collapsed = false,
+  statusHint = '',
   onToggleCollapse,
   onTextChange,
   onTargetLangChange,
@@ -78,6 +79,7 @@ export function ChatTranslateBar({
   }) => Promise<DesktopFillComposerResult | null>;
   compact?: boolean;
   collapsed?: boolean;
+  statusHint?: string;
   onToggleCollapse?: () => void;
   onTextChange: (text: string) => void;
   onTargetLangChange: (lang: ChatForeignLanguage) => void;
@@ -361,6 +363,12 @@ export function ChatTranslateBar({
                   {overLimit
                     ? `${codePoints} / ${MAX_DRAFT_CODE_POINTS}，已超出上限`
                     : `${codePoints} / ${MAX_DRAFT_CODE_POINTS}`}
+                </span>
+              )}
+
+              {statusHint && (
+                <span className="chat-translate-count" role="status">
+                  {statusHint}
                 </span>
               )}
             </div>

@@ -2,6 +2,7 @@ import {
   normalizeDesktopBounds,
   shouldHideNativeOverlay,
   type DesktopActiveChat,
+  type DesktopAutoTranslateSkipReason,
   type DesktopFillComposerInput,
   type DesktopRect,
   type DesktopSyncStatus,
@@ -30,8 +31,22 @@ export interface DesktopStatusPresentation {
   accountTone: DesktopStatusTone | null;
   queueLabel: string;
   errorLabel: string;
+  translateHint: string;
   slot: string;
   slots: string[];
+}
+
+export function formatAutoTranslateSkipHint(reason?: DesktopAutoTranslateSkipReason | null): string {
+  switch (reason) {
+    case 'group_chat':
+      return '群聊暂不自动翻译';
+    case 'unsupported_chat':
+      return '此类型会话暂不自动翻译';
+    case 'syncing_thread':
+      return '等待会话同步';
+    default:
+      return '';
+  }
 }
 
 export interface HostRectLike {
@@ -142,6 +157,7 @@ export function describeDesktopStatus(
       accountTone: null,
       queueLabel: '',
       errorLabel: '',
+      translateHint: '',
       slot: 'primary',
       slots: ['primary'],
     };
@@ -230,6 +246,10 @@ export function describeDesktopStatus(
   const slots = Array.isArray(status.slots) && status.slots.length > 0 ? status.slots : [status.slot || 'primary'];
   const slot = status.slot || slots[0] || 'primary';
 
+  const translateHint = status.waState === 'ready'
+    ? formatAutoTranslateSkipHint(status.autoTranslateSkipReason)
+    : '';
+
   return {
     waLabel,
     waTone,
@@ -237,6 +257,7 @@ export function describeDesktopStatus(
     accountTone,
     queueLabel,
     errorLabel,
+    translateHint,
     slot,
     slots,
   };

@@ -116,9 +116,10 @@ export function zaloContext() {
   const currConvId = String(sidebarController?.getCurrMainConvId?.() ?? '');
   const ctrl = currConvId && popupChatboxManager?.getChatBoxControllerByWindowId?.('1');
   const controller = currConvId && ctrl && String(ctrl.convId) === currConvId ? ctrl : null;
+  const isNumericUid = id => /^[0-9]{6,32}$/.test(id) && !/^0+$/.test(id);
   const readUid = () => {
     const id = String(friendService?.getUidMe?.() ?? '').trim();
-    return /^[0-9]{6,32}$/.test(id) && !/^0+$/.test(id) ? id : '';
+    return isNumericUid(id) ? id : '';
   };
   const uid = readUid();
   const waJid = uid ? 'zalo:' + uid : '';
@@ -127,9 +128,9 @@ export function zaloContext() {
     return id ? 'zalo:' + id : '';
   };
   const accountName = uid ? String(friendService.getDName?.(uid) || friendService.getZaloName(uid) || '').replaceAll('\0', '').slice(0, 120) : '';
-  const isDirectConv = id => /^[0-9]{10,}$/.test(id) && id !== uid && id !== String(pageConfig?.sendToMeId ?? '')
+  const isDirectConv = id => isNumericUid(id) && id !== uid && id !== String(pageConfig?.sendToMeId ?? '')
     && !friendService?.isOA?.(id) && !friendService?.isZaloBot?.(id);
-  const isGroupConv = id => /^g[0-9]{10,}$/.test(id);
+  const isGroupConv = id => /^g[0-9]{6,32}$/.test(id);
   const describe = id => {
     const isGroup = isGroupConv(id);
     const name = isGroup ? groupService?.getDName?.(id) : friendService?.getDName?.(id);
@@ -137,7 +138,14 @@ export function zaloContext() {
   };
   const activeChat = uid && (isDirectConv(currConvId) || isGroupConv(currConvId))
     ? {platform: 'zalo', waJid, ...describe(currConvId)} : null;
-  return {...modules, uid, owner, waJid, accountName, activeChat, describe, isDirectConv, isGroupConv, currConvId,
+  const activeChatSkipReason = !uid || !currConvId
+    ? null
+    : isDirectConv(currConvId)
+      ? null
+      : isGroupConv(currConvId)
+        ? 'group_chat'
+        : 'unsupported_chat';
+  return {...modules, uid, owner, waJid, accountName, activeChat, activeChatSkipReason, describe, isDirectConv, isGroupConv, currConvId,
     sidebarController, popupChatboxManager, controller, ref: controller?.chatboxInputRef ?? controller?._getInputboxRef?.(),
     convListController: resolve('conv-list-controller'), convInfoManager: resolve('conv-info-manager'),
     previewManager: resolve('preview-manager'), inputPreviewUiController: resolve('input-preview-ui-controller'),
@@ -220,8 +228,8 @@ export async function readZalo(source, activeOnly = false) {
   const ctx = zaloContext();
   const waState = zaloConnectionState(ctx);
   if (waState !== 'ready') return {waState};
-  const {uid, owner, waJid, accountName, activeChat, currConvId, isDirectConv, convListController, dataFacade} = ctx;
-  if (activeOnly) return {waJid, accountName, activeChat};
+  const {uid, owner, waJid, accountName, activeChat, activeChatSkipReason, currConvId, isDirectConv, convListController, dataFacade} = ctx;
+  if (activeOnly) return {waJid, accountName, activeChat, activeChatSkipReason};
   const maxBytes = 50 * 1024 * 1024;
   const load = convId => dataFacade.getInstance().Core.Message.getAll({
     from: [convId, '', ''], to: [convId, '9999999999999999', '9223372036854775808'], excludeFrom: false, excludeTo: false,
@@ -283,7 +291,7 @@ export async function readZalo(source, activeOnly = false) {
       messages.push(msg);
     }
   }
-  return source ? null : {waState, waJid, accountName, activeChat, threads, messages};
+  return source ? null : {waState, waJid, accountName, activeChat, activeChatSkipReason, threads, messages};
 }
 
 function zaloDark() {
@@ -1038,6 +1046,7 @@ export function watchZalo() {
     }
     const waiting = jobs.some(job => !job.direct && job.peerJid === peer && !job.error);
     return {waState, waJid: ctx.waJid, accountName: ctx.accountName, activeChat: ctx.activeChat,
+      activeChatSkipReason: ctx.activeChatSkipReason,
       revision: syncRevision, syncRevision, draftRevision, composerText: waiting || [...draft].length > 4000 ? '' : draft,
       isComposing: composing, outgoing: drain(), inputAge: lastInput ? Date.now() - lastInput : 0,
       bypassed: Boolean(draft && draft === bypassedText), retryNonce, retranslateRequests: retranslateQueue.splice(0), clearRequest: null};
