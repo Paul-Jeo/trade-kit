@@ -739,6 +739,47 @@
   height: 28px;
 }
 
+.chat-meta-layout-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.chat-meta-layout-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--sep);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--fs-12);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.chat-meta-layout-btn:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--ink);
+  border-color: var(--sep-strong);
+}
+
+.chat-meta-layout-btn.is-active {
+  background: var(--brand-soft);
+  color: var(--brand);
+  border-color: var(--brand);
+}
+
+.chat-meta-layout-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .chat-desktop-wa-state {
   display: inline-flex;
   align-items: center;
