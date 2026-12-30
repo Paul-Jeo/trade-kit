@@ -61,12 +61,12 @@
   --fill: rgba(17, 17, 19, .04);
   --fill-2: rgba(17, 17, 19, .075);
 
-  /* 单色中性导航激活态（零彩底，仅激活图标点亮 --brand） */
+  /* 导航激活态 */
   --nav-active-bg: #efefef;
-  --nav-active-surface: #efefef;
-  --nav-active-parent-surface: rgba(17, 17, 19, .035);
-  --nav-active-ink: #111113;
-  --nav-active-border: #d4d4d8;
+  --nav-active-surface: #e8f0ff;
+  --nav-active-parent-surface: #eff4fd;
+  --nav-active-ink: #1d4ed8;
+  --nav-active-border: #6889c0;
   --nav-active-line: #a1a1aa;
 
   /* 唯一主强调色（浅色 #2563eb，按钮白字对比度 ≥ 5.1:1） */
@@ -133,10 +133,10 @@
     --fill-2: rgba(255, 255, 255, .09);
 
     --nav-active-bg: #1e2330;
-    --nav-active-surface: #1e2330;
-    --nav-active-parent-surface: rgba(255, 255, 255, .04);
-    --nav-active-ink: #f4f5f7;
-    --nav-active-border: #343c4d;
+    --nav-active-surface: #192c4a;
+    --nav-active-parent-surface: #152237;
+    --nav-active-ink: #b6d4ff;
+    --nav-active-border: #6889c0;
     --nav-active-line: #4b5568;
 
     --brand: #60a5fa;
@@ -196,10 +196,10 @@
   --fill-2: rgba(255, 255, 255, .09);
 
   --nav-active-bg: #1e2330;
-  --nav-active-surface: #1e2330;
-  --nav-active-parent-surface: rgba(255, 255, 255, .04);
-  --nav-active-ink: #f4f5f7;
-  --nav-active-border: #343c4d;
+  --nav-active-surface: #192c4a;
+  --nav-active-parent-surface: #152237;
+  --nav-active-ink: #b6d4ff;
+  --nav-active-border: #6889c0;
   --nav-active-line: #4b5568;
 
   --brand: #60a5fa;
