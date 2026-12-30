@@ -761,6 +761,52 @@ test('M4–M6 acquisition through manual follow-up on PG17',async t => {
       assert.equal((await call(send,op)).log.id,result.log.id);
       assert.equal(deliveries.length,1);
     });
+    await t.test('a send the mailbox never accepted can be unlocked, but only once the mailbox had time to index it',async t => {
+      const {SEND_RECEIPT_GRACE_MS} = await import('../../src/prospect-rules.ts');
+      const {op,send,path} = await readyMail('never-accepted');
+      const attempts:string[] = [];
+      providers.mailSender = {send:async message => { attempts.push(message.idempotencyKey); throw new Error('connection dropped before the mailbox answered'); },
+        lookup:async () => null};
+      const unlock = {lookupOnly:true,releaseIfMissing:true};
+      await call(send,op,502);
+      const failed = await call(path+'/outreach');
+      assert.equal(failed.status,'send_failed');
+      assert.ok(failed.sendClaimedAt);
+      // Plain recovery keeps reporting the missing receipt, and a new operation id stays refused.
+      await call(send,op,409);
+      await call(send,{...op,version:failed.version,opId:'fresh'},409);
+      t.mock.timers.enable({apis:['Date'],now:Date.now()});
+      // "Not found" this early proves nothing: unlocking is refused and nothing changes.
+      await call(send,{...op,...unlock},409);
+      assert.equal((await call(path+'/outreach')).pendingSendOpId,op.opId);
+      t.mock.timers.tick(SEND_RECEIPT_GRACE_MS);
+      const released = await call(send,{...op,...unlock});
+      assert.equal(released.released,true);
+      assert.equal(released.draft.pendingSendOpId,null);
+      assert.equal(released.draft.status,'send_failed');
+      assert.equal(released.draft.sendClaimedAt,null);
+      assert.match(released.draft.sendError,/没有发出/);
+      assert.equal(attempts.length,1,'unlocking never sends anything');
+      // The draft can be sent again, under a new operation id and a new idempotency key.
+      providers.mailSender = {send:async message => { attempts.push(message.idempotencyKey); return receipt; },lookup:async () => receipt};
+      const resent = await call(send,{...op,version:released.draft.version,opId:'second-try'});
+      assert.equal(resent.draft.status,'sent');
+      assert.equal(attempts.length,2);
+      assert.notEqual(attempts[1],attempts[0]);
+      // Nothing is locked any more, so the same unlock request is refused.
+      await call(send,{...op,...unlock},409);
+      // A receipt that shows up still wins over unlocking, whenever the user gets around to it.
+      const other = await readyMail('late-receipt');
+      let found = false;
+      providers.mailSender = {send:async () => { throw new Error('timeout'); },lookup:async () => found ? receipt : null};
+      await call(other.send,other.op,502);
+      await call(other.send,{...other.op,...unlock},409);
+      t.mock.timers.tick(SEND_RECEIPT_GRACE_MS);
+      found = true;
+      const recovered = await call(other.send,{...other.op,...unlock});
+      assert.equal(recovered.draft.status,'sent');
+      assert.equal(recovered.released,undefined);
+    });
     await t.test('undated recovery keeps the original claim time and accepts an intervening unsubscribe',async t => {
       const {op,send,path,email,draftId} = await readyMail('delayed-receipt');
       t.mock.timers.enable({apis:['Date'],now:Date.now()});

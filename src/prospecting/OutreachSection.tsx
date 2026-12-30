@@ -248,6 +248,7 @@ export function OutreachSection({
                   saving={state.saving}
                   recovering={send.recovering}
                   recoverPendingEnabled={send.recoverPendingEnabled}
+                  releasePendingEnabled={send.releasePendingEnabled}
                   busy={anyBusy}
                   saveEnabled={state.saveEnabled && !send.sendBusy}
                   onJumpToDossier={onJumpToDossier}
@@ -260,6 +261,7 @@ export function OutreachSection({
                     state.updateForm(prev => ({...prev, senderCompanyId: state.currentCompanyId}))
                   }
                   onRecoverPendingSend={() => void send.handleRecoverPendingSend()}
+                  onReleasePendingSend={() => void send.handleReleasePendingSend()}
                   onDismissBatchSummary={send.dismissBatchSummary}
                 />
 

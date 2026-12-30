@@ -136,7 +136,7 @@ export function createProspectingApi(providers: Providers = {}) {
         if (senderEmail !== undefined && !isValidOutreachEmail(senderEmail)) invalid();
         const mail = await mailProviders(user.id,providers);
         const options = {...mailInput(body),senderEmail,...reviewInput(body),finalizeAndSend:body.finalizeAndSend === true,
-          lookupOnly:body.lookupOnly === true};
+          lookupOnly:body.lookupOnly === true,releaseIfMissing:body.releaseIfMissing === true};
         if (path === 'outreach/batch-send') {
           const draftIds = batchIds(body.draftIds);
           const versions = body.versions;
