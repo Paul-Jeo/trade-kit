@@ -36,7 +36,7 @@ import {
   reminderFillInput,
   canApplyLiveFillTarget,
 } from './chat-desktop-state.ts';
-import {runRemoveDesktopSlot, runResetDesktopSlot, type SlotActionEnv} from './chat-slot-actions.ts';
+import {runReloadDesktopSlot, runRemoveDesktopSlot, runResetDesktopSlot, type SlotActionEnv} from './chat-slot-actions.ts';
 import {
   clearDraftText,
   startDraftTranslation,
@@ -869,6 +869,99 @@ test('Meta layout bridge contract defaults, clamps and merges preferences safely
     {hideRightSidebar: false, listWidthPx: null},
   );
   assert.equal(mergeMetaLayoutPrefs(DEFAULT_META_LAYOUT_PREFS, {listWidthPx: 0}), null);
+});
+
+test('formatDesktopSlotLabel projects custom aliases from map, active status, and liveViews', () => {
+  assert.equal(
+    formatDesktopSlotLabel(
+      'primary',
+      0,
+      {slot: 'primary', platform: 'zalo', waJid: 'zalo:9876543210', accountName: 'Lan'},
+      {'zalo:primary': '华妍-Zalo'},
+    ),
+    '华妍-Zalo',
+  );
+  assert.equal(
+    formatDesktopSlotLabel(
+      'primary',
+      0,
+      {slot: 'primary', platform: 'zalo', waJid: 'zalo:9876543210', accountName: 'Lan', alias: '光伏-Zalo'},
+    ),
+    '光伏-Zalo',
+  );
+  assert.equal(
+    formatDesktopSlotLabel(
+      'slot-2',
+      1,
+      {
+        slot: 'primary',
+        platform: 'zalo',
+        waJid: 'zalo:9876543210',
+        liveViews: [
+          {platform: 'zalo', slot: 'slot-2', waState: 'ready', warm: true, active: false, alias: '外贸二部-Zalo'},
+        ],
+      },
+    ),
+    '外贸二部-Zalo',
+  );
+});
+
+test('runReloadDesktopSlot invokes bridge.reloadSlot without wiping session and handles unsupported bridge cleanly', async () => {
+  const reloaded: Array<unknown> = [];
+  const notifications: Array<{text: string; kind: 'info' | 'success' | 'error'}> = [];
+  const busyTrace: Array<string | null> = [];
+  let refreshCount = 0;
+
+  const env: SlotActionEnv = {
+    bridge: {
+      setWhatsAppLayout: async () => {},
+      getStatus: async () => makeStatus({platform: 'zalo'}),
+      refreshSync: async () => makeStatus({platform: 'zalo'}),
+      switchSlot: async () => makeStatus({platform: 'zalo'}),
+      addSlot: async () => makeStatus({platform: 'zalo'}),
+      reloadSlot: async input => {
+        reloaded.push(input);
+        return makeStatus({platform: 'zalo', waState: 'loading'});
+      },
+      fillComposer: async () => ({ok: true}),
+      setAutoTranslate: async () => {},
+      onStatus: () => () => {},
+      onActiveChat: () => () => {},
+      onSyncNotice: () => () => {},
+    },
+    busyAction: null,
+    liveActionsDisabled: false,
+    targetPlatform: 'zalo',
+    reqSeq: 1,
+    isCurrent: () => true,
+    setBusy: action => { busyTrace.push(action); },
+    syncStatus: () => true,
+    onSlotResetOrAdded: () => {},
+    onRefresh: () => { refreshCount += 1; },
+    onNotify: msg => { notifications.push(msg); },
+  };
+
+  const ok = await runReloadDesktopSlot(env, 'primary', 'zalo');
+  assert.equal(ok, true);
+  assert.deepEqual(reloaded, [{slot: 'primary', platform: 'zalo'}]);
+  assert.deepEqual(busyTrace, ['reload', null]);
+  assert.equal(refreshCount, 1);
+  assert.equal(notifications[0]?.kind, 'success');
+  assert.match(notifications[0]?.text ?? '', /保留当前登录态/);
+
+  // Bridge without reloadSlot fails cleanly with guidance
+  const legacyNotifications: Array<{text: string; kind: 'info' | 'success' | 'error'}> = [];
+  const legacyOk = await runReloadDesktopSlot(
+    {
+      ...env,
+      bridge: {...env.bridge!, reloadSlot: undefined},
+      onNotify: msg => { legacyNotifications.push(msg); },
+    },
+    'primary',
+    'zalo',
+  );
+  assert.equal(legacyOk, false);
+  assert.equal(legacyNotifications[0]?.kind, 'error');
 });
 
 test('declining the unsynced-data warning is reported as a plain cancellation, not as a failure', async () => {

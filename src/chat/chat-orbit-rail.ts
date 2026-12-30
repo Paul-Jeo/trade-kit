@@ -309,7 +309,11 @@ export function buildOrbitSlotItems(input: {
       const isPrimary = slot === 'primary';
       const isActive = plat === activePlatform && slot === activeSlot;
       const defaultTitle = isPrimary ? '主账号' : `账号 ${index + 1}`;
-      const alias = prefs.aliases[key]?.trim() || '';
+      const alias =
+        prefs.aliases[key]?.trim() ||
+        (isActive ? desktopStatus?.alias?.trim() : '') ||
+        view?.alias?.trim() ||
+        '';
       const accountName =
         (isActive ? desktopStatus?.accountName?.trim() : '') ||
         view?.accountName?.trim() ||

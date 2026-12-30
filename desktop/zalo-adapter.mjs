@@ -160,6 +160,37 @@ export function zaloConnectionState(ctx) {
   return ctx.uid && ctx.dataFacade && ctx.sidebarController ? 'ready' : 'loading';
 }
 
+export function inspectZaloPageHealth() {
+  const origin = location.origin;
+  const readyState = document.readyState || '';
+  const body = document.body;
+  const rawText = String(body?.innerText ?? body?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  const visibleTextLength = rawText.length;
+  const qrEl = document.querySelector('.qr-container svg, .qr-container canvas, .qrcode-expired, [class*="qr"] canvas, [class*="qr"] svg');
+  const hasQr = Boolean(qrEl && visibleZaloElement(qrEl));
+  const loginFormEl = document.querySelector('form input, input[type="password"], input[type="tel"], .zcard-body, .login-container, .form-signin');
+  const hasLoginForm = Boolean(loginFormEl && visibleZaloElement(loginFormEl));
+  const chatUiEl = document.querySelector('#messageViewContainer, #chatInput, #conversationListId, .conv-item, [data-id="div_Main_TabMsg"]');
+  const hasChatUi = Boolean(chatUiEl && visibleZaloElement(chatUiEl));
+  const loadingEl = document.querySelector('.loading-screen, .spinner, [class*="loading"], [class*="Splash"], #app-loading');
+  const hasLoadingIndicator = Boolean(loadingEl && visibleZaloElement(loadingEl));
+  const rootEl = document.getElementById('app') || document.getElementById('root') || body;
+  const rootChildCount = rootEl ? rootEl.children?.length ?? 0 : 0;
+  const kickedPattern = /(?:logged\s+out|another\s+(?:device|browser|computer|session|tab)|signed\s+out|session\s+expired|đăng\s+nhập\s+ở\s+nơi\s+khác|tài\s+khoản\s+đã\s+đăng\s+xuất|đăng\s+xuất\s+khỏi|phien\s+dang\s+nhap|phiên\s+đăng\s+nhập|已在其他|其他设备登录|已退出登录|会话已过期)/i;
+  const hasKickedNotice = !hasChatUi && !hasQr && visibleTextLength > 0 && visibleTextLength <= 600 && kickedPattern.test(rawText);
+  return {
+    origin,
+    readyState,
+    visibleTextLength,
+    rootChildCount,
+    hasQr,
+    hasLoginForm,
+    hasChatUi,
+    hasLoadingIndicator,
+    hasKickedNotice,
+  };
+}
+
 function zaloImage(message) {
   const parse = value => {
     if (typeof value !== 'string') return value || {};
@@ -227,7 +258,7 @@ export async function readZalo(source, activeOnly = false) {
   applyZaloStartupRemediations();
   const ctx = zaloContext();
   const waState = zaloConnectionState(ctx);
-  if (waState !== 'ready') return {waState};
+  if (waState !== 'ready') return {waState, pageHealth: inspectZaloPageHealth()};
   const {uid, owner, waJid, accountName, activeChat, activeChatSkipReason, currConvId, isDirectConv, convListController, dataFacade} = ctx;
   if (activeOnly) return {waJid, accountName, activeChat, activeChatSkipReason};
   const maxBytes = 50 * 1024 * 1024;
@@ -1045,7 +1076,8 @@ export function watchZalo() {
       for (const job of jobs) if (!job.error && !job.sending) fail(job, '翻译已关闭，未发送');
     }
     const waiting = jobs.some(job => !job.direct && job.peerJid === peer && !job.error);
-    return {waState, waJid: ctx.waJid, accountName: ctx.accountName, activeChat: ctx.activeChat,
+    return {waState, pageHealth: waState === 'ready' ? null : inspectZaloPageHealth(),
+      waJid: ctx.waJid, accountName: ctx.accountName, activeChat: ctx.activeChat,
       activeChatSkipReason: ctx.activeChatSkipReason,
       revision: syncRevision, syncRevision, draftRevision, composerText: waiting || [...draft].length > 4000 ? '' : draft,
       isComposing: composing, outgoing: drain(), inputAge: lastInput ? Date.now() - lastInput : 0,
@@ -1089,7 +1121,7 @@ async function zaloAction(action, input) {
 
 const watchInstalled = new WeakSet();
 const helpers = [visibleZaloElement, applyZaloStartupRemediations, setZaloBackgroundHidden, discoverZaloModules, zaloContext,
-  zaloConnectionState, zaloImage, downloadZaloImage, isZaloSystemMsgId, readZalo, zaloDark, zaloScroll, preserveZaloScroll,
+  zaloConnectionState, inspectZaloPageHealth, zaloImage, downloadZaloImage, isZaloSystemMsgId, readZalo, zaloDark, zaloScroll, preserveZaloScroll,
   normalizeZaloBubbleText, readZaloBubbleOriginalText, isZaloOutgoingBubble, renderZaloBubbleTranslations,
   isRichFormat, readComposerText, sameZaloChat, mentionsOf, writeComposer, verifyFillComposer, fillActiveZaloComposer,
   candidateSelected, canSendDirect, splitZaloText, sendZaloChunk, createZaloDock, watchZalo, zaloAction].join('\n');

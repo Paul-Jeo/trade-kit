@@ -324,6 +324,7 @@ export type DesktopLiveViewSummary = {
   active: boolean;
   waJid?: string;
   accountName?: string;
+  alias?: string;
   unreadCount?: number;
 };
 export type DesktopAutoTranslateSkipReason = 'group_chat' | 'unsupported_chat' | 'syncing_thread';
@@ -338,6 +339,7 @@ export type DesktopSyncStatus = DesktopVersion & {
   waState: 'idle' | 'loading' | 'qr' | 'login' | 'ready' | 'error' | 'unsupported';
   waJid: string;
   accountName?: string;
+  alias?: string;
   pageId?: string;
   canGoBack?: boolean;
   canGoForward?: boolean;
@@ -382,6 +384,7 @@ export interface TradeKitDesktopBridge {
   addSlot(): Promise<DesktopSyncStatus>;
   removeSlot?(input: string | {slot: string; platform?: ChatPlatform}): Promise<DesktopSyncStatus>;
   resetSlot?(input?: string | {slot?: string; platform?: ChatPlatform}): Promise<DesktopSyncStatus>;
+  reloadSlot?(input?: string | {slot?: string; platform?: ChatPlatform}): Promise<DesktopSyncStatus>;
   navigateHistory?(direction: 'back' | 'forward'): Promise<void>;
   fillComposer(input: DesktopFillComposerInput): Promise<DesktopFillComposerResult>;
   setAutoTranslate(enabled: boolean): Promise<void>;
