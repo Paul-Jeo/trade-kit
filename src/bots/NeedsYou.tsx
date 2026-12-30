@@ -163,11 +163,12 @@ export function NeedsYou({
     [botId, botMemory, companiesById, inboxItems, decisions, prefills, dismissedKeys],
   );
 
-  const {replyDrafts, activationDrafts} = useMemo(() => {
+  const {replyDrafts, activationDrafts, proactiveKeys} = useMemo(() => {
+    const proactiveKeys = new Set(inboxItems.filter(i => i.sourceKind === 'silent_outbox' && i.meta.proactive === true).map(i => i.key));
     const activationDrafts = allDrafts.filter(d => d.sourceKind === 'silent_outbox' && d.platform && d.threadId &&
-      !d.autoSendEligible && !d.riskLabels.length && !d.autoSendStatus);
-    return {activationDrafts, replyDrafts: allDrafts.filter(d => !activationDrafts.includes(d))};
-  }, [allDrafts]);
+      !proactiveKeys.has(d.key) && !d.autoSendEligible && !d.riskLabels.length && !d.autoSendStatus);
+    return {proactiveKeys, activationDrafts, replyDrafts: allDrafts.filter(d => !activationDrafts.includes(d))};
+  }, [allDrafts, inboxItems]);
   const counts = useMemo(
     () =>
       computeNeedsYouCounts({
@@ -600,6 +601,7 @@ export function NeedsYou({
                     )
                   : '/chat';
               const isSilentOutbox = draft.sourceKind === 'silent_outbox';
+              const proactive = proactiveKeys.has(draft.key);
               const isUnconfirmed =
                 draft.autoSendStatus === 'dispatched_unconfirmed' || draft.autoSendStatus === 'unknown';
               const isBlockedRisk = draft.autoSendStatus === 'blocked_risk';
@@ -609,6 +611,7 @@ export function NeedsYou({
                   ? formatAutoSendCountdown(countdownTarget, nowMs)
                   : null;
               const canSendNow = Boolean(
+                !proactive &&
                 desktopAvailable &&
                 draft.platform === 'whatsapp' &&
                 draft.accountId &&
@@ -625,7 +628,7 @@ export function NeedsYou({
                   <div className="bots-item-top">
                     <span className={`bots-item-badge${isSilentOutbox ? '' : ' is-warn'}`}>
                       <ChatCircleText size={12} aria-hidden="true"/>
-                      <span>{isSilentOutbox ? '沉默激活' : '超时未回'}</span>
+                      <span>{proactive ? '主动跟进' : isSilentOutbox ? '沉默激活' : '超时未回'}</span>
                     </span>
                     {countdownText ? (
                       <span className="bots-ny-countdown bot-tabular">
@@ -633,7 +636,7 @@ export function NeedsYou({
                         <span>{countdownText}</span>
                       </span>
                     ) : (
-                      <span className="bots-ny-meta bot-tabular">{draft.overdueLabel}</span>
+                      <span className="bots-ny-meta bot-tabular">{proactive ? '待确认' : draft.overdueLabel}</span>
                     )}
                   </div>
 
@@ -750,7 +753,7 @@ export function NeedsYou({
                           <span>{busy ? '发送中…' : '立即发送'}</span>
                         </button>
                       )}
-                      <button
+                      {!proactive && <button
                         type="button"
                         className="btn"
                         disabled={busy}
@@ -767,7 +770,7 @@ export function NeedsYou({
                       >
                         <NotePencil size={12} aria-hidden="true"/>
                         <span>编辑草稿</span>
-                      </button>
+                      </button>}
                       <Link
                         className={canSendNow ? 'btn quiet' : takePrimaryClass()}
                         to={chatHref}
