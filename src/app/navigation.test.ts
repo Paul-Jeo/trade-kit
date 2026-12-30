@@ -12,6 +12,7 @@ import {
   chatPlatformItems,
   chatPlatformPath,
   clampPopoverLayout,
+  customerSubnavItems,
   ensureGroupExpanded,
   isExpandableGroup,
   isOrderLinkedSectionActive,
@@ -48,8 +49,8 @@ test('activePrimarySection maps workspace routes to top-level sections', () => {
   assert.equal(activePrimarySection('/Orders/Templates'), 'orders');
   assert.equal(activePrimarySection('/orders/ord-1/contract'), 'orders');
   assert.equal(activePrimarySection('/customers'), 'customers');
-  assert.equal(activePrimarySection('/itineraries'), 'itineraries');
-  assert.equal(activePrimarySection('/Itineraries/minutes'), 'itineraries');
+  assert.equal(activePrimarySection('/itineraries'), 'customers');
+  assert.equal(activePrimarySection('/Itineraries/minutes'), 'customers');
   assert.equal(activePrimarySection('/bots'), 'bots');
   assert.equal(activePrimarySection('/Bots'), 'bots');
   assert.equal(activePrimarySection('/bots/run-1'), 'bots');
@@ -77,38 +78,39 @@ test('activePrimarySection maps workspace routes to top-level sections', () => {
   assert.equal(activePrimarySection('/unknown'), 'overview');
 });
 
-test('primaryNavItems respects converged M2 order, feature flags, and openAccess hiding', () => {
+test('primaryNavItems respects converged 5+3 Linear order, zones, feature flags, and openAccess hiding', () => {
   const normal = primaryNavItems({phase2Enabled: true, phase3Enabled: true});
   assert.deepEqual(
     normal.map(item => item.id),
-    ['overview', 'chat', 'prospecting', 'customers', 'itineraries', 'orders', 'bots', 'library', 'trade-guide', 'settings'],
+    ['overview', 'chat', 'prospecting', 'customers', 'orders', 'bots', 'library', 'trade-guide'],
   );
-  assert.deepEqual(normal[1], {id: 'chat', to: '/chat', label: '聊天'});
-  assert.deepEqual(normal[2], {id: 'prospecting', to: '/prospecting', label: '主动获客'});
-  assert.deepEqual(normal[3], {id: 'customers', to: '/customers', label: '客户'});
-  assert.deepEqual(normal[4], {id: 'itineraries', to: '/itineraries', label: '行程与纪要'});
-  assert.deepEqual(normal[5], {id: 'orders', to: '/records', label: '订单'});
-  assert.deepEqual(normal[6], {id: 'bots', to: '/bots', label: 'Bots'});
-  assert.deepEqual(normal[8], {id: 'trade-guide', to: '/trade-guide', label: '外贸知识库'});
+  assert.deepEqual(
+    normal.map(item => item.zone),
+    ['primary', 'primary', 'primary', 'primary', 'primary', 'tools', 'tools', 'tools'],
+  );
+  assert.deepEqual(normal[0], {id: 'overview', to: '/', label: '概览', zone: 'primary'});
+  assert.deepEqual(normal[1], {id: 'chat', to: '/chat', label: '聊天', zone: 'primary'});
+  assert.deepEqual(normal[2], {id: 'prospecting', to: '/prospecting', label: '获客', zone: 'primary'});
+  assert.deepEqual(normal[3], {id: 'customers', to: '/customers', label: '客户', zone: 'primary'});
+  assert.deepEqual(normal[4], {id: 'orders', to: '/records', label: '订单', zone: 'primary'});
+  assert.deepEqual(normal[5], {id: 'bots', to: '/bots', label: 'Bots', zone: 'tools'});
+  assert.deepEqual(normal[6], {id: 'library', to: '/library', label: '资料库', zone: 'tools'});
+  assert.deepEqual(normal[7], {id: 'trade-guide', to: '/trade-guide', label: '外贸知识库', zone: 'tools'});
 
   const open = primaryNavItems({phase2Enabled: true, phase3Enabled: true, openAccess: true});
-  assert.deepEqual(open.map(item => item.id), ['overview', 'chat', 'customers', 'itineraries', 'orders', 'library', 'settings']);
+  assert.deepEqual(open.map(item => item.id), ['overview', 'chat', 'customers', 'orders', 'library']);
   assert.equal(open.some(item => item.id === 'trade-guide'), false);
 
   const minimal = primaryNavItems({phase2Enabled: false, phase3Enabled: false});
-  assert.deepEqual(minimal.map(item => item.id), ['overview', 'chat', 'prospecting', 'orders', 'bots', 'trade-guide', 'settings']);
-
-  const noSettings = primaryNavItems({phase2Enabled: true, phase3Enabled: true, hasSettings: false});
-  assert.deepEqual(noSettings.map(item => item.id), ['overview', 'chat', 'prospecting', 'customers', 'itineraries', 'orders', 'bots', 'library', 'trade-guide']);
+  assert.deepEqual(minimal.map(item => item.id), ['overview', 'chat', 'prospecting', 'orders', 'bots', 'trade-guide']);
 });
 
-test('expandable groups and subnav item maps cover chat, orders, library, trade-guide, and settings', () => {
+test('expandable groups and subnav item maps cover chat, customers, orders, library, trade-guide, and settings', () => {
   assert.equal(isExpandableGroup('overview'), false);
   assert.equal(isExpandableGroup('prospecting'), false);
-  assert.equal(isExpandableGroup('customers'), false);
-  assert.equal(isExpandableGroup('itineraries'), false);
   assert.equal(isExpandableGroup('bots'), false);
   assert.equal(isExpandableGroup('chat'), true);
+  assert.equal(isExpandableGroup('customers'), true);
   assert.equal(isExpandableGroup('orders'), true);
   assert.equal(isExpandableGroup('library'), true);
   assert.equal(isExpandableGroup('trade-guide'), true);
@@ -118,6 +120,10 @@ test('expandable groups and subnav item maps cover chat, orders, library, trade-
     {id: 'whatsapp', label: 'WhatsApp'},
     {id: 'zalo', label: 'Zalo'},
     {id: 'meta', label: 'Meta Business'},
+  ]);
+  assert.deepEqual(customerSubnavItems, [
+    {to: '/customers', label: '客户列表'},
+    {to: '/itineraries', label: '行程与纪要'},
   ]);
   assert.deepEqual(orderSubnavItems.map(item => item.to), ['/records', '/orders/new', '/orders/templates']);
   assert.deepEqual(orderSubnavItems.map(item => item.label), ['全部订单', '新建订单', '模板管理']);
@@ -169,7 +175,8 @@ test('multi-open group expansion persists safely and preserves active group visi
   assert.deepEqual(readExpandedGroups('library', mockStorage), ['chat', 'orders', 'library', 'settings']);
 
   assert.deepEqual(ensureGroupExpanded(['chat'], 'settings'), ['chat', 'settings']);
-  assert.deepEqual(ensureGroupExpanded(['chat'], 'customers'), ['chat']);
+  assert.deepEqual(ensureGroupExpanded(['chat'], 'customers'), ['chat', 'customers']);
+  assert.deepEqual(ensureGroupExpanded(['chat'], 'bots'), ['chat']);
 
   store.set(SIDEBAR_GROUPS_KEY, '{bad-json');
   assert.deepEqual(readExpandedGroups('orders', mockStorage), ['orders']);
@@ -277,10 +284,10 @@ test('sidebar collapse state persists safely and shellOffsetPx computes exact wi
   assert.equal(readSidebarCollapsed(throwingStorage), false);
   assert.doesNotThrow(() => saveSidebarCollapsed(true, throwingStorage));
 
-  assert.equal(SIDEBAR_WIDTH, 224);
+  assert.equal(SIDEBAR_WIDTH, 216);
   assert.equal(SIDEBAR_COLLAPSED_WIDTH, 54);
   assert.equal(shellOffsetPx({hasSidebar: false, sidebarCollapsed: false}), 0);
-  assert.equal(shellOffsetPx({hasSidebar: true, sidebarCollapsed: false}), 224);
+  assert.equal(shellOffsetPx({hasSidebar: true, sidebarCollapsed: false}), 216);
   assert.equal(shellOffsetPx({hasSidebar: true, sidebarCollapsed: true}), 54);
 });
 

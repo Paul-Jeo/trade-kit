@@ -60,10 +60,10 @@
   border: 0;
 }
 
-/* ===== 44px 工作台顶栏（对齐 Bots 44px 基准线） ===== */
+/* ===== 48px 工作台顶栏（对齐 Scheme B --head-h 基准线） ===== */
 .tg-topbar {
-  height: 44px;
-  flex: 0 0 44px;
+  height: var(--head-h);
+  flex: 0 0 var(--head-h);
   padding: 0 16px;
   border-bottom: 1px solid var(--sep);
   background: var(--surface);
@@ -661,7 +661,7 @@
 /* 顶栏按需浮层（大纲下拉 / 目录抽屉） */
 .tg-dropdown-pop {
   position: absolute;
-  top: 48px;
+  top: calc(var(--head-h) + 4px);
   right: 16px;
   width: 268px;
   max-height: min(440px, calc(100% - 64px));

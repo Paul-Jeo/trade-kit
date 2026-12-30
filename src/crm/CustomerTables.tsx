@@ -7,10 +7,33 @@ import {
   CRM_ACTIVE_TIER_TONES, CRM_BATCH_LIMIT, CRM_EVENT_KIND_LABELS, customerSignalBadge,
   formatCrmTime, opportunityBadge, type CrmProfileRow,
 } from '../shared/crm-view-model';
+import {
+  LinearMailIcon, LinearPhoneIcon, LinearWhatsAppIcon,
+} from '../shared/LinearIcons';
+import {useStore} from '../shared/store-context';
 import {Btn, Empty} from '../shared/ui';
 import type {CustomerActions} from './useCustomerActions';
 import type {CustomerDraft} from './useCustomerDraft';
 import type {CustomerFilters} from './useCustomerFilters';
+
+function ChannelMicroIcons({email, phone, whatsapp}: {email?: string; phone?: string; whatsapp?: string}) {
+  const hasMail = Boolean(email?.trim());
+  const hasPhone = Boolean(phone?.trim());
+  const hasWa = Boolean(whatsapp?.trim());
+  return (
+    <span className="crm-chan-icons" aria-label="已登记联系方式">
+      <span className={hasMail ? '' : 'is-dim'} title={hasMail ? `邮箱：${email}` : '未填邮箱'}>
+        <LinearMailIcon size={14} />
+      </span>
+      <span className={hasPhone ? '' : 'is-dim'} title={hasPhone ? `电话：${phone}` : '未填电话'}>
+        <LinearPhoneIcon size={14} />
+      </span>
+      <span className={hasWa ? '' : 'is-dim'} title={hasWa ? 'WhatsApp' : '未关联 WhatsApp'}>
+        <LinearWhatsAppIcon size={14} />
+      </span>
+    </span>
+  );
+}
 
 export function CustomerList({
   filters,
@@ -26,12 +49,17 @@ export function CustomerList({
   openLogComposer: (id: string) => void;
 }) {
   const navigate = useNavigate();
+  const {data} = useStore();
   const {
     selectedIds, toggleSelection, summaryMap, tagsByCustomer, oppsByCustomer,
     primaryOppByCustomer, matchedOppsByCustomer, visibleProfiles, pickedIds,
     stage, status, resetAllFilters, noMatch,
   } = filters;
   const {drawerId, openDrawer} = editor;
+  const customerById = useMemo(
+    () => new Map((data.customers ?? []).map(c => [c.id, c])),
+    [data.customers],
+  );
   const allVisibleIds = visibleProfiles.map(p => p.customerId);
   const cappedTargetCount = Math.min(visibleProfiles.length, CRM_BATCH_LIMIT);
   const allCappedSelected = cappedTargetCount > 0 && pickedIds.length >= cappedTargetCount;
@@ -41,7 +69,7 @@ export function CustomerList({
     <div className="crm-table-shell">
       {!visibleProfiles.length ? (
         <div className="ov-empty-wrap">
-          <Empty title={noMatch ? '筛选条件无效或没有匹配的客户' : '当前筛选条件下没有客户'}>
+          <Empty variant="tray" title={noMatch ? '筛选条件无效或没有匹配的客户' : '当前筛选条件下没有客户'}>
             <Btn onClick={resetAllFilters}>重置筛选条件</Btn>
           </Empty>
         </div>
@@ -57,20 +85,22 @@ export function CustomerList({
                   onChange={() => toggleSelection(allVisibleIds, true)}
                 />
               </th>
-              <th>客户 / 角色与港口</th>
-              <th>商机阶段与状态</th>
+              <th>客户</th>
+              <th>阶段</th>
               <th>档位</th>
-              <th>待回 / 静默与到期</th>
-              <th>客户标签</th>
+              <th>跟进状态</th>
+              <th>渠道</th>
+              <th>标签</th>
               <th>跟进人</th>
               <th className="ov-num">关联单证</th>
-              <th>快捷操作</th>
+              <th>操作</th>
             </tr>
           </thead>
           <tbody>
             {visibleProfiles.map(profile => {
               const id = profile.customerId;
               const sum = summaryMap.get(id);
+              const master = customerById.get(id);
               const signals = snapshot.signalsByCustomer[id];
               const signalBadge = customerSignalBadge(profile, signals);
               const allOpps = oppsByCustomer.get(id) ?? [];
@@ -100,11 +130,11 @@ export function CustomerList({
                     <strong>{profile.name}</strong>
                     <small>
                       {subLine || '—'}
-                      {showMatchedOppTitle ? ` · 商机：${displayOpp!.title}` : ''}
+                      {showMatchedOppTitle ? ` · ${displayOpp!.title}` : ''}
                       {stageFiltered && matchedOpps.length > 1
-                        ? ` · ${matchedOpps.length} 个匹配商机`
+                        ? ` · ${matchedOpps.length} 商机`
                         : !stageFiltered && allOpps.length > 1
-                          ? ` · ${allOpps.length} 个商机`
+                          ? ` · ${allOpps.length} 商机`
                           : ''}
                     </small>
                   </td>
@@ -116,7 +146,7 @@ export function CustomerList({
                   <td onClick={() => void openDrawer(id)}>
                     {profile.tier ? (
                       <span className={`crm-pill is-${CRM_ACTIVE_TIER_TONES[profile.tier]}`}>{profile.tier} 档</span>
-                    ) : <span className="crm-muted-dash">未分档</span>}
+                    ) : <span className="crm-muted-dash">—</span>}
                   </td>
                   <td onClick={e => { if (signals?.pendingThreads.length) { e.stopPropagation(); return; } void openDrawer(id); }}>
                     {signals?.pendingThreads.length ? (
@@ -130,12 +160,19 @@ export function CustomerList({
                       <span className={`crm-pill is-${signalBadge.tone}`} title={signalBadge.title}>{signalBadge.label}</span>
                     )}
                   </td>
+                  <td onClick={() => void openDrawer(id)}>
+                    <ChannelMicroIcons
+                      email={master?.email}
+                      phone={master?.phone}
+                      whatsapp={master?.crm?.whatsappUrl}
+                    />
+                  </td>
                   <td className="crm-cell-brands" onClick={() => void openDrawer(id)}>
                     <div className="crm-pill-group">
-                      {shownTags.slice(0, 3).map(tag => (
+                      {shownTags.slice(0, 2).map(tag => (
                         <span key={tag.id} className={`crm-pill-sm is-${tag.tone}`}>{tag.label}</span>
                       ))}
-                      {shownTags.length > 3 && <span className="crm-pill-sm is-slate">+{shownTags.length - 3}</span>}
+                      {shownTags.length > 2 && <span className="crm-muted-dash">+{shownTags.length - 2}</span>}
                       {!shownTags.length && <span className="crm-muted-dash">—</span>}
                     </div>
                   </td>
@@ -322,7 +359,7 @@ export function CustomerLogs({
         </div>
         {hasActiveCustomerFilter && (
           <div className="crm-logs-scope">
-            <span>已按当前筛选的 <strong className="crm-num">{visibleProfiles.length}</strong> 位客户过滤</span>
+            <span>当前筛选 <strong className="crm-num">{visibleProfiles.length}</strong> 位客户</span>
             <button type="button" className="btn quiet crm-op-btn" onClick={resetAllFilters}>查看全部客户</button>
           </div>
         )}
@@ -331,7 +368,7 @@ export function CustomerLogs({
       <div className="crm-table-shell">
         {error ? (
           <div className="ov-empty-wrap">
-            <Empty title="日志读取失败">
+            <Empty variant="error" title="日志读取失败">
               <p>{error}</p>
               <Btn onClick={() => void loadEvents()}>重试</Btn>
             </Empty>
@@ -343,6 +380,7 @@ export function CustomerLogs({
         ) : !displayedEvents.length ? (
           <div className="ov-empty-wrap">
             <Empty
+              variant="tray"
               title={
                 hasActiveCustomerFilter && nextCursor
                   ? `已检查前 ${events.length} 条记录，暂未命中当前筛选客户`
@@ -358,7 +396,7 @@ export function CustomerLogs({
                   </Btn>
                 )}
                 {hasActiveCustomerFilter && <Btn onClick={resetAllFilters}>重置筛选</Btn>}
-                <Btn primary onClick={() => openLogComposer(firstActiveId)}>+ 记下第一笔跟进</Btn>
+                <Btn primary onClick={() => openLogComposer(firstActiveId)}>记下第一笔跟进</Btn>
               </div>
             </Empty>
           </div>
@@ -370,7 +408,7 @@ export function CustomerLogs({
                   <th>时间</th>
                   <th>关联客户</th>
                   <th>类型 / 渠道</th>
-                  <th>跟进摘要与详情</th>
+                  <th>摘要</th>
                   <th>记录人</th>
                 </tr>
               </thead>
@@ -391,7 +429,7 @@ export function CustomerLogs({
                       <td>
                         <div className="crm-pill-group">
                           <span className={`crm-pill-sm is-${kindTone}`}>{CRM_EVENT_KIND_LABELS[ev.kind]}</span>
-                          {ev.channel && <span className="crm-pill-sm is-slate">{ev.channel}</span>}
+                          {ev.channel && <span className="crm-muted-dash">{ev.channel}</span>}
                         </div>
                       </td>
                       <td>
@@ -433,6 +471,7 @@ export function ArchivedCustomers({
       {!visibleProfiles.length ? (
         <div className="ov-empty-wrap">
           <Empty
+            variant="tray"
             title={
               noMatch
                 ? '筛选条件无效或包含冲突参数'
@@ -448,10 +487,10 @@ export function ArchivedCustomers({
         <table className="crm-table">
           <thead>
             <tr>
-              <th>客户名</th>
+              <th>客户</th>
               <th>原档位</th>
               <th>归档时间</th>
-              <th>商机阶段</th>
+              <th>阶段</th>
               <th>标签 / 需求</th>
               <th>跟进人</th>
               <th>操作</th>
@@ -469,7 +508,7 @@ export function ArchivedCustomers({
                     <strong>{profile.name}</strong>
                     <small>{profile.cityPort || '—'}</small>
                   </td>
-                  <td>{profile.tier ? `${profile.tier} 档` : '未分档（恢复为 B 档）'}</td>
+                  <td>{profile.tier ? `${profile.tier} 档` : '未分档'}</td>
                   <td className="crm-mono">{profile.archivedAt && profile.archivedAt !== 'unknown' ? formatCrmTime(profile.archivedAt) : '—'}</td>
                   <td>
                     {badge ? <span className={`crm-pill is-${badge.tone}`}>{badge.label}</span> : '—'}

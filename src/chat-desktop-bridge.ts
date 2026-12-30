@@ -258,6 +258,7 @@ export type DesktopLiveViewSummary = {
   accountName?: string;
   unreadCount?: number;
 };
+export type DesktopAutoTranslateSkipReason = 'group_chat' | 'unsupported_chat' | 'syncing_thread';
 export type DesktopSlotRecovery = {
   reason: 'conflict_409' | 'binding_mismatch' | 'account_disabled';
   message: string;
@@ -279,6 +280,7 @@ export type DesktopSyncStatus = DesktopVersion & {
   lastSyncAt: string | null;
   lastError: string;
   slotRecovery?: DesktopSlotRecovery | null;
+  autoTranslateSkipReason?: DesktopAutoTranslateSkipReason | null;
   slot: string;
   slots: string[];
   slotsByPlatform?: Partial<Record<ChatPlatform, string[]>>;

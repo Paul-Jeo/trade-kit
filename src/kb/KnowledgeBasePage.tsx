@@ -3,16 +3,19 @@ import {
   ArrowCounterClockwise,
   CaretDown,
   CaretRight,
-  DownloadSimple,
-  FolderOpen,
   LockSimple,
-  MagnifyingGlass,
   PencilSimple,
-  Plus,
   Prohibit,
   Trash,
   WarningCircle,
 } from '@phosphor-icons/react';
+import {
+  LinearBookIcon,
+  LinearExportIcon,
+  LinearFolderIcon,
+  LinearPlusIcon,
+  LinearSearchIcon,
+} from '../shared/LinearIcons';
 import {
   DEFAULT_KB_GUARD_CONFIG,
   DEFAULT_KB_PRICING_CONFIG,
@@ -612,6 +615,7 @@ export function KnowledgeBasePage() {
     <div className="page kb-page">
       <header className="page-heading kb-heading">
         <div className="kb-heading-left">
+          <LinearBookIcon size={16} />
           <h1>
             知识库
             <HelpTip text="按当前公司独立维护业务红线、产品报价、市场问答与外发素材。" />
@@ -624,23 +628,23 @@ export function KnowledgeBasePage() {
         <div className="kb-heading-right">
           {workspace && (
             <div className="kb-status-summary" aria-label="知识库缓存状态">
-              <span className="kb-status-item">缓存模式：{prefixModeLabel}</span>
+              <span className="kb-status-item">{prefixModeLabel}</span>
               <span className="kb-muted-dot" aria-hidden="true">·</span>
               <span className={`kb-status-item kb-num${budgetRatio >= 0.9 ? ' is-warn' : ''}`}>
-                约 {estimatedChars.toLocaleString('zh-CN')} / {budgetChars.toLocaleString('zh-CN')} 字
+                {estimatedChars.toLocaleString('zh-CN')} / {budgetChars.toLocaleString('zh-CN')} 字
               </span>
             </div>
           )}
           <div className="row-actions">
             <ModulePendingBadge module="kb" onNotify={notify}/>
             <Btn disabled={loading || exporting || !workspace} onClick={() => void handleExport()}>
-              <DownloadSimple size={15} aria-hidden="true" />
+              <LinearExportIcon size={14} />
               {exporting ? '导出中…' : '导出资料'}
             </Btn>
             {!canEdit && <span className="muted">仅管理员可修改</span>}
             {canEdit && tab !== 'assets' && (
               <Btn primary disabled={loading || !workspace} onClick={() => setImportOpen(true)}>
-                <FolderOpen size={15} aria-hidden="true" />
+                <LinearFolderIcon size={14} />
                 导入本地文件夹
               </Btn>
             )}
@@ -843,12 +847,12 @@ export function KnowledgeBasePage() {
               <div className="kb-toolbar">
                 <div className="kb-toolbar-left">
                   <label className="library-search kb-search">
-                    <MagnifyingGlass size={15} aria-hidden="true" />
+                    <LinearSearchIcon size={14} />
                     <input
                       type="search"
                       value={ruleQuery}
                       onChange={e => setRuleQuery(e.target.value)}
-                      placeholder="搜红线标题、主题或正文…"
+                      placeholder="红线标题、主题或正文"
                       aria-label="搜索业务红线"
                     />
                   </label>
@@ -864,7 +868,7 @@ export function KnowledgeBasePage() {
                 <div className="kb-toolbar-right">
                   <span className="kb-count-pill kb-num">{filteredRules.length} 条</span>
                   {canEdit && <Btn onClick={() => setEditorTarget({type: 'entry', kind: 'rule'})}>
-                    <Plus size={15} aria-hidden="true" />
+                    <LinearPlusIcon size={14} />
                     新增红线
                   </Btn>}
                 </div>
@@ -872,7 +876,6 @@ export function KnowledgeBasePage() {
 
               {!rules.length ? (
                 <Empty title="还没有录入业务红线">
-                  <p>把报价底线、禁发规定和同事防撞单要求记在这里，或直接导入本地资料文件夹。</p>
                   {canEdit && <div className="row-actions kb-empty-actions">
                     <Btn onClick={() => setEditorTarget({type: 'entry', kind: 'rule'})}>新增红线</Btn>
                     <Btn onClick={() => setImportOpen(true)}>导入本地文件夹</Btn>
@@ -919,12 +922,12 @@ export function KnowledgeBasePage() {
               <div className="kb-toolbar">
                 <div className="kb-toolbar-left">
                   <label className="library-search kb-search">
-                    <MagnifyingGlass size={15} aria-hidden="true" />
+                    <LinearSearchIcon size={14} />
                     <input
                       type="search"
                       value={quoteQuery}
                       onChange={e => setQuoteQuery(e.target.value)}
-                      placeholder="搜品牌、型号、规格或别名…"
+                      placeholder="品牌、型号或规格"
                       aria-label="搜索产品与报价"
                     />
                   </label>
@@ -944,7 +947,7 @@ export function KnowledgeBasePage() {
                 <div className="kb-toolbar-right">
                   <span className="kb-count-pill kb-num">{filteredQuotes.length} 条</span>
                   {canEdit && <Btn onClick={() => setEditorTarget({type: 'quote'})}>
-                    <Plus size={15} aria-hidden="true" />
+                    <LinearPlusIcon size={14} />
                     新增报价
                   </Btn>}
                 </div>
@@ -952,7 +955,6 @@ export function KnowledgeBasePage() {
 
               {!quotes.length ? (
                 <Empty title="还没有产品报价表">
-                  <p>可以直接导入本地 Excel / CSV 报价表，也可以先手动添加常推型号。</p>
                   {canEdit && <div className="row-actions kb-empty-actions">
                     <Btn onClick={() => setEditorTarget({type: 'quote'})}>新增报价</Btn>
                     <Btn onClick={() => setImportOpen(true)}>导入本地文件夹</Btn>
@@ -1073,12 +1075,12 @@ export function KnowledgeBasePage() {
                     ))}
                   </select>
                   <label className="library-search kb-search">
-                    <MagnifyingGlass size={15} aria-hidden="true" />
+                    <LinearSearchIcon size={14} />
                     <input
                       type="search"
                       value={factQuery}
                       onChange={e => setFactQuery(e.target.value)}
-                      placeholder="搜问答标题、正文或同义词…"
+                      placeholder="问答标题、正文或关键词"
                       aria-label="搜索市场与问答"
                     />
                   </label>
@@ -1094,7 +1096,7 @@ export function KnowledgeBasePage() {
                 <div className="kb-toolbar-right">
                   <span className="kb-count-pill kb-num">{filteredFacts.length} 条</span>
                   {canEdit && <Btn onClick={() => setEditorTarget({type: 'entry', kind: 'fact'})}>
-                    <Plus size={15} aria-hidden="true" />
+                    <LinearPlusIcon size={14} />
                     新增问答
                   </Btn>}
                 </div>
@@ -1102,7 +1104,6 @@ export function KnowledgeBasePage() {
 
               {!facts.length ? (
                 <Empty title="还没有市场与常见问答">
-                  <p>按主题整理清关要求、认证口径、付款方式和客户常见疑问，团队随时可查。</p>
                   {canEdit && <div className="row-actions kb-empty-actions">
                     <Btn onClick={() => setEditorTarget({type: 'entry', kind: 'fact'})}>新增问答</Btn>
                     <Btn onClick={() => setImportOpen(true)}>导入本地文件夹</Btn>
@@ -1166,12 +1167,12 @@ export function KnowledgeBasePage() {
                     <option value="forbidden">禁止外发</option>
                   </select>
                   <label className="library-search kb-search">
-                    <MagnifyingGlass size={15} aria-hidden="true" />
+                    <LinearSearchIcon size={14} />
                     <input
                       type="search"
                       value={assetQuery}
                       onChange={e => setAssetQuery(e.target.value)}
-                      placeholder="搜文件名、路径、用途或备注…"
+                      placeholder="文件名、路径或用途"
                       aria-label="搜索素材"
                     />
                   </label>
@@ -1180,7 +1181,7 @@ export function KnowledgeBasePage() {
                   <span className="kb-count-pill kb-num">{filteredAssets.length} 份</span>
                   {canEdit && assets.length > 0 && (
                     <Btn primary onClick={() => setEditorTarget({type: 'asset'})}>
-                      <Plus size={15} aria-hidden="true" />
+                      <LinearPlusIcon size={14} />
                       登记素材
                     </Btn>
                   )}
@@ -1189,10 +1190,9 @@ export function KnowledgeBasePage() {
 
               {!assets.length ? (
                 <Empty title="还没有登记素材">
-                  <p>支持拖入单个文件、整个文件夹或填写本地路径，按“允许外发 / 禁止外发”管理聊天可发素材。</p>
                   {canEdit && <div className="row-actions kb-empty-actions">
                     <Btn primary onClick={() => setEditorTarget({type: 'asset'})}>
-                      <Plus size={15} aria-hidden="true" />
+                      <LinearPlusIcon size={14} />
                       登记素材
                     </Btn>
                   </div>}

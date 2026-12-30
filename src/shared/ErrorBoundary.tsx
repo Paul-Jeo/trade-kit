@@ -1,5 +1,5 @@
 import {Component, type ErrorInfo, type ReactNode} from 'react';
-import {WarningCircle} from '@phosphor-icons/react';
+import {ErrorEmblem} from './LinearIcons.tsx';
 import {
   ERROR_BOUNDARY_COPY,
   errorBoundaryStateFromError,
@@ -55,7 +55,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     const scope = this.props.scope ?? 'route';
     const content = (
       <section className="panel error-boundary-panel" role="alert">
-        <WarningCircle size={28} className="error-boundary-icon" aria-hidden="true"/>
+        <ErrorEmblem size={56} className="error-boundary-icon"/>
         {scope === 'app' ? <h1>{ERROR_BOUNDARY_COPY.title}</h1> : <h2>{ERROR_BOUNDARY_COPY.title}</h2>}
         <p>{ERROR_BOUNDARY_COPY.description}</p>
         <div className="error-boundary-actions">

@@ -2506,7 +2506,7 @@ button.bots-text-link {
 }
 
 .bot-accounts-card {
-  border-radius: var(--r-lg);
+  border-radius: var(--r-md);
   border: 1px solid var(--sep);
   background: var(--surface);
 }
@@ -2680,9 +2680,9 @@ button.bots-text-link {
   margin: 0;
 }
 
-/* Unified 7-Provider Rounded Accordion */
+/* Unified 7-Provider Hairline Accordion */
 .bot-provider-accordion {
-  border-radius: var(--r-lg);
+  border-radius: var(--r-md);
   border: 1px solid var(--sep);
   background: var(--surface);
   overflow: visible;

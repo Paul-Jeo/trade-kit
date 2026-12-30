@@ -4,14 +4,16 @@ import {
   ArrowSquareOut,
   CaretDown,
   CaretUp,
-  EnvelopeSimple,
   Info,
   MapPin,
-  Phone,
-  Plus,
   Warning,
-  WhatsappLogo,
 } from '@phosphor-icons/react';
+import {
+  LinearMailIcon,
+  LinearPhoneIcon,
+  LinearPlusIcon,
+  LinearWhatsAppIcon,
+} from '../shared/LinearIcons';
 import type {
   ProspectBatch,
   ProspectBatchSummary,
@@ -249,6 +251,11 @@ export function LeadsSection({
         notify({text: '已建立地图核对批次，请在右侧登记企业核对结果', kind: 'info'});
       } else if (sources.length > 1) {
         setExpandBuckets(batches.some(b => b.counts.error > 0));
+        if (batches.every(b => b.searchDegraded)) {
+          notify({text: '免费海外公开搜索受限，未导入无关网页，可配置搜索服务密钥或直接粘贴官网链接', kind: 'info'});
+        }
+      } else if (created.searchDegraded) {
+        notify({text: created.fallbackReason || '免费海外公开搜索受限，请配置搜索服务密钥或直接粘贴官网链接', kind: 'info'});
       } else if (created.counts.error || !created.rawHitCount) {
         setExpandBuckets(created.counts.error > 0);
         notify({text:created.counts.error ? `${created.counts.error} 条来源读取失败，请核对后重试` : '没有找到匹配的企业',kind:'info'});
@@ -498,7 +505,7 @@ export function LeadsSection({
                 {sourceModeLabel(activeBatch.effectiveSource)}
               </span>
               {activeBatch.searchProvider && (
-                <span className="prospecting-chip is-info">
+                <span className={`prospecting-chip ${activeBatch.searchDegraded ? 'is-warn' : 'is-info'}`}>
                   {searchProviderLabel(activeBatch.searchProvider)}
                 </span>
               )}
@@ -518,7 +525,7 @@ export function LeadsSection({
                   className="prospecting-sm-btn"
                   onClick={() => openMapsDrawer({mode: 'add'})}
                 >
-                  <Plus size={13} aria-hidden="true"/>
+                  <LinearPlusIcon size={13}/>
                   登记 Maps 人工核对
                 </Btn>
               )}
@@ -527,7 +534,26 @@ export function LeadsSection({
         </div>
       )}
 
-      {activeBatch?.fallbackReason && (
+      {activeBatch?.searchDegraded ? (
+        <div className="prospecting-banner is-warn" role="status">
+          <div className="prospecting-banner-lead">
+            <Warning size={16} weight="fill" aria-hidden="true"/>
+            <span>
+              {activeBatch.fallbackReason || '免费海外公开搜索当前受限，未导入无关网页。请配置海外搜索服务密钥（Tavily / Serper / Brave / Search MCP），或直接粘贴目标企业官网链接获取联系信息。'}
+            </span>
+          </div>
+          <Btn
+            quiet
+            className="prospecting-sm-btn"
+            onClick={() => {
+              setSourceMode('manual_import');
+              setShowUrlsInput(true);
+            }}
+          >
+            粘贴企业官网链接
+          </Btn>
+        </div>
+      ) : activeBatch?.fallbackReason ? (
         <div className="prospecting-banner is-warn" role="status">
           <div className="prospecting-banner-lead">
             <Info size={16} weight="fill" aria-hidden="true"/>
@@ -537,7 +563,7 @@ export function LeadsSection({
             </span>
           </div>
         </div>
-      )}
+      ) : null}
 
       {yieldedNotice && globalBotOpen && isCompactConcurrentViewport && (
         <div className="prospecting-banner is-info" role="status">
@@ -689,19 +715,19 @@ export function LeadsSection({
                                 <div className="prospecting-cw-hit-contacts">
                                   {hit.email && (
                                     <span className="prospecting-cw-hit-contact">
-                                      <EnvelopeSimple size={11} aria-hidden="true"/>
+                                      <LinearMailIcon size={12}/>
                                       {hit.email}
                                     </span>
                                   )}
                                   {hit.phone && (
                                     <span className="prospecting-cw-hit-contact">
-                                      <Phone size={11} aria-hidden="true"/>
+                                      <LinearPhoneIcon size={12}/>
                                       {hit.phone}
                                     </span>
                                   )}
                                   {hit.whatsapp && (
                                     <span className="prospecting-cw-hit-contact">
-                                      <WhatsappLogo size={11} aria-hidden="true"/>
+                                      <LinearWhatsAppIcon size={12}/>
                                       {hit.whatsapp}
                                     </span>
                                   )}

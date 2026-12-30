@@ -1,5 +1,6 @@
 import {useEffect, useRef, useState, type KeyboardEvent} from 'react';
-import {ArrowSquareIn, CaretDown, CaretUp, Check, Copy, Translate} from '@phosphor-icons/react';
+import {ArrowSquareIn, CaretDown, CaretUp, Check} from '@phosphor-icons/react';
+import {LinearCopyIcon, LinearTranslateIcon} from '../shared/LinearIcons';
 import type {DesktopFillComposerResult} from '../chat-desktop-bridge';
 import {CHAT_PLATFORMS, DEFAULT_CHAT_PLATFORM, type ChatPlatform} from '../chat-types';
 import {Btn, isImeComposing} from '../shared/ui';
@@ -58,6 +59,7 @@ export function ChatTranslateBar({
   onFillDesktopComposer,
   compact = false,
   collapsed = false,
+  statusHint = '',
   onToggleCollapse,
   onTextChange,
   onTargetLangChange,
@@ -78,6 +80,7 @@ export function ChatTranslateBar({
   }) => Promise<DesktopFillComposerResult | null>;
   compact?: boolean;
   collapsed?: boolean;
+  statusHint?: string;
   onToggleCollapse?: () => void;
   onTextChange: (text: string) => void;
   onTargetLangChange: (lang: ChatForeignLanguage) => void;
@@ -249,7 +252,7 @@ export function ChatTranslateBar({
     return (
       <section className="chat-translate-bar is-compact is-collapsed" aria-label="发件翻译草稿">
         <div className="chat-translate-collapsed-strip">
-          <Translate size={14} className="chat-translate-collapsed-icon" aria-hidden/>
+          <LinearTranslateIcon size={14} className="chat-translate-collapsed-icon"/>
           <span className="chat-translate-collapsed-title">
             中文草稿译外语 · {targetLangLabel}
           </span>
@@ -285,7 +288,7 @@ export function ChatTranslateBar({
               {activeResult && !draft.translating && (
                 <div className="chat-translate-result-actions">
                   <Btn quiet onClick={() => void handleCopy()}>
-                    {copied ? <Check size={14} aria-hidden/> : <Copy size={14} aria-hidden/>}
+                    {copied ? <Check size={14} aria-hidden/> : <LinearCopyIcon size={14}/>}
                     {copied ? '已复制' : '复制外语'}
                   </Btn>
                   {desktopFillFn && (
@@ -361,6 +364,12 @@ export function ChatTranslateBar({
                   {overLimit
                     ? `${codePoints} / ${MAX_DRAFT_CODE_POINTS}，已超出上限`
                     : `${codePoints} / ${MAX_DRAFT_CODE_POINTS}`}
+                </span>
+              )}
+
+              {statusHint && (
+                <span className="chat-translate-count" role="status">
+                  {statusHint}
                 </span>
               )}
             </div>

@@ -1,39 +1,5 @@
 import {useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent} from 'react';
 import {Link, NavLink, useLocation, useSearchParams} from 'react-router-dom';
-import {
-  AddressBook,
-  BookOpen,
-  BookOpenText,
-  Books,
-  Buildings,
-  CalendarBlank,
-  CaretRight,
-  CaretUpDown,
-  ChatCircleText,
-  ChatTeardropText,
-  Compass,
-  Desktop,
-  FileText,
-  FlowArrow,
-  FolderSimple,
-  GearSix,
-  Layout,
-  Megaphone,
-  MetaLogo,
-  PlugsConnected,
-  Plus,
-  Receipt,
-  Robot,
-  SidebarSimple,
-  SignOut,
-  SquaresFour,
-  Target,
-  Translate,
-  UserGear,
-  Users,
-  WhatsappLogo,
-  X,
-} from '@phosphor-icons/react';
 import type {ChatPlatform} from '../chat-types';
 import type {TradeGuideSectionId} from '../trade-guide/manifest';
 import {phase2, phase3, phase4} from '../features';
@@ -45,6 +11,38 @@ import {botsSummaryStore} from '../shared/bots-client';
 import {BrandMark} from '../shared/BrandMark';
 import {DESKTOP_TITLEBAR_HEIGHT, isDesktopApp} from '../shared/desktop-titlebar';
 import {useCompany} from '../shared/current-company';
+import {
+  LinearAiNodeIcon,
+  LinearBookIcon,
+  LinearBuildingIcon,
+  LinearCalPinIcon,
+  LinearChatsIcon,
+  LinearChevronDownIcon,
+  LinearChevronLeftIcon,
+  LinearChevronRightIcon,
+  LinearCloseIcon,
+  LinearCompassIcon,
+  LinearDesktopIcon,
+  LinearDockLeftIcon,
+  LinearDocsIcon,
+  LinearFolderIcon,
+  LinearGearIcon,
+  LinearGridIcon,
+  LinearLayoutIcon,
+  LinearListIcon,
+  LinearMegaphoneIcon,
+  LinearMetaIcon,
+  LinearNotebookIcon,
+  LinearPlugIcon,
+  LinearPlusIcon,
+  LinearRadarIcon,
+  LinearSignOutIcon,
+  LinearTranslateIcon,
+  LinearUsersIcon,
+  LinearWhatsAppIcon,
+  LinearWorkflowIcon,
+  LinearZaloIcon,
+} from '../shared/LinearIcons';
 import {useStore} from '../shared/store-context';
 import {
   POPOVER_VIEWPORT_MARGIN,
@@ -53,6 +51,7 @@ import {
   chatPlatformItems,
   chatPlatformPath,
   clampPopoverLayout,
+  customerSubnavItems,
   isExpandableGroup,
   isOrderLinkedSectionActive,
   orderSubnavItems,
@@ -69,6 +68,7 @@ import {
   tradeGuideSubnavItems,
   visibleLibrarySubnavItems,
   type ExpandableGroupId,
+  type PrimaryNavItem,
   type PrimarySection,
   type SettingsSectionId,
 } from './navigation';
@@ -136,55 +136,37 @@ export function useMobileMenu(picking: boolean) {
   return {mobileMenuOpen, setMobileMenuOpen, menuTrigger};
 }
 
-function primaryIcon(id: PrimarySection, active: boolean) {
-  const weight = active ? 'fill' : 'regular';
-  if (id === 'overview') return <SquaresFour size={16} weight={weight} aria-hidden="true"/>;
-  if (id === 'chat') return <ChatCircleText size={16} weight={weight} aria-hidden="true"/>;
-  if (id === 'prospecting') return <Target size={16} weight={weight} aria-hidden="true"/>;
-  if (id === 'customers') return <AddressBook size={16} weight={weight} aria-hidden="true"/>;
-  if (id === 'itineraries') return <CalendarBlank size={16} weight={weight} aria-hidden="true"/>;
-  if (id === 'orders') return <Receipt size={16} weight={weight} aria-hidden="true"/>;
-  if (id === 'bots') return <Robot size={16} weight={weight} aria-hidden="true"/>;
-  if (id === 'library') return <Books size={16} weight={weight} aria-hidden="true"/>;
-  if (id === 'trade-guide') return <Compass size={16} weight={weight} aria-hidden="true"/>;
-  return <GearSix size={16} weight={weight} aria-hidden="true"/>;
+function primaryIcon(id: PrimarySection) {
+  if (id === 'overview') return <LinearGridIcon size={16}/>;
+  if (id === 'chat') return <LinearChatsIcon size={16}/>;
+  if (id === 'prospecting') return <LinearRadarIcon size={16}/>;
+  if (id === 'customers') return <LinearUsersIcon size={16}/>;
+  if (id === 'orders') return <LinearDocsIcon size={16}/>;
+  if (id === 'bots') return <LinearAiNodeIcon size={16}/>;
+  if (id === 'library') return <LinearBookIcon size={16}/>;
+  if (id === 'trade-guide') return <LinearCompassIcon size={16}/>;
+  return <LinearGearIcon size={16}/>;
 }
 
 function tradeGuideSectionIcon(id: TradeGuideSectionId) {
-  if (id === 'intro') return <BookOpen size={14} aria-hidden="true"/>;
-  if (id === 'workflow') return <FlowArrow size={14} aria-hidden="true"/>;
-  if (id === 'marketing') return <Megaphone size={14} aria-hidden="true"/>;
-  return <ChatTeardropText size={14} aria-hidden="true"/>;
+  if (id === 'intro') return <LinearBookIcon size={14}/>;
+  if (id === 'workflow') return <LinearWorkflowIcon size={14}/>;
+  if (id === 'marketing') return <LinearMegaphoneIcon size={14}/>;
+  return <LinearChatsIcon size={14}/>;
 }
 
 function settingIcon(id: SettingsSectionId) {
-  if (id === 'companies') return <Buildings size={14} aria-hidden="true"/>;
-  if (id === 'members') return <Users size={14} aria-hidden="true"/>;
-  if (id === 'ai-accounts') return <UserGear size={14} aria-hidden="true"/>;
-  if (id === 'desktop') return <Desktop size={14} aria-hidden="true"/>;
-  return <PlugsConnected size={14} aria-hidden="true"/>;
+  if (id === 'companies') return <LinearBuildingIcon size={14}/>;
+  if (id === 'members') return <LinearUsersIcon size={14}/>;
+  if (id === 'ai-accounts') return <LinearAiNodeIcon size={14}/>;
+  if (id === 'desktop') return <LinearDesktopIcon size={14}/>;
+  return <LinearPlugIcon size={14}/>;
 }
 
 function chatPlatformIcon(id: ChatPlatform) {
-  if (id === 'whatsapp') return <WhatsappLogo size={14} aria-hidden="true"/>;
-  if (id === 'meta') return <MetaLogo size={14} aria-hidden="true"/>;
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M4.5 11.75C4.5 7.46979 7.85786 4 12 4C16.1421 4 19.5 7.46979 19.5 11.75C19.5 16.0302 16.1421 19.5 12 19.5C10.67 19.5 9.42 19.14 8.33 18.51L4.75 19.5L5.74 16.05C4.95 14.8 4.5 13.33 4.5 11.75Z"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M9.2 9.2H14.8L9.2 14.8H14.8"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
+  if (id === 'whatsapp') return <LinearWhatsAppIcon size={14}/>;
+  if (id === 'meta') return <LinearMetaIcon size={14}/>;
+  return <LinearZaloIcon size={14}/>;
 }
 
 function userInitial(name: string): string {
@@ -220,8 +202,9 @@ export function OrderSidebar({
     phase2Enabled: phase2.enabled,
     phase3Enabled: phase3.enabled,
     openAccess,
-    hasSettings: settingItems.length > 0,
   });
+  const primaryZoneItems = items.filter(item => item.zone === 'primary');
+  const toolZoneItems = items.filter(item => item.zone === 'tools');
   const botsAllowed = !openAccess;
   const botsSummary = useSyncExternalStore(botsSummaryStore.subscribe, botsSummaryStore.getSnapshot);
   useEffect(() => botsSummaryStore.retain({enabled: botsAllowed, userKey: user.id}), [botsAllowed, user.id]);
@@ -280,7 +263,7 @@ export function OrderSidebar({
   }, [location.key, collapsed, mobileOpen]);
 
   useLayoutEffect(() => {
-    if (!collapsed || !popoverGroup) return;
+    if (isMobile || !popoverGroup) return;
     const syncLayout = () => {
       const el = popoverRef.current;
       const trigger = popoverTriggerRef.current;
@@ -310,7 +293,7 @@ export function OrderSidebar({
       resizeObserver?.disconnect();
       window.removeEventListener('resize', syncLayout);
     };
-  }, [collapsed, popoverGroup, currentOrderId, orderBranchState, orderDocsState]);
+  }, [isMobile, collapsed, popoverGroup, currentOrderId, orderBranchState, orderDocsState]);
 
   useEffect(() => {
     if (!popoverGroup) return;
@@ -346,7 +329,7 @@ export function OrderSidebar({
     });
   };
 
-  const openCollapsedPopover = (id: ExpandableGroupId, event: ReactMouseEvent<HTMLButtonElement>) => {
+  const openPopover = (id: ExpandableGroupId, event: ReactMouseEvent<HTMLButtonElement>) => {
     if (popover?.group === id) {
       setPopover(null);
       return;
@@ -386,6 +369,8 @@ export function OrderSidebar({
   const lowerPath = location.pathname.toLowerCase();
   const pathPlatformHint = lowerPath === '/chat/zalo' ? 'zalo' : lowerPath === '/chat/meta' ? 'meta' : null;
   const activeChatPlatform = resolveChatPlatform(searchParams.get('platform') ?? pathPlatformHint);
+  const inCustomersList = lowerPath === '/customers' || lowerPath.startsWith('/customers/');
+  const inItineraries = lowerPath === '/itineraries' || lowerPath.startsWith('/itineraries/');
   const inOrdersList = lowerPath === '/records' || lowerPath === '/orders' || lowerPath === '/quotes';
   const inNewOrder = lowerPath === '/orders/new';
   const inOrderTemplates = lowerPath === '/orders/templates' || lowerPath.startsWith('/orders/templates/');
@@ -469,6 +454,32 @@ export function OrderSidebar({
       );
     }
 
+    if (groupId === 'customers') {
+      return (
+        <ul className={listClass}>
+          {customerSubnavItems.map(item => {
+            const active = item.to === '/itineraries' ? inItineraries : inCustomersList;
+            return (
+              <li key={item.to} className="sb-tree-item">
+                <Link
+                  to={item.to}
+                  className={`sb-leaf${active ? ' is-active' : ''}`}
+                  aria-current={active ? 'page' : undefined}
+                >
+                  {item.to === '/itineraries' ? (
+                    <LinearCalPinIcon size={14}/>
+                  ) : (
+                    <LinearListIcon size={14}/>
+                  )}
+                  <span>{item.label}</span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      );
+    }
+
     if (groupId === 'orders') {
       const orderBranchOpen = inPopover || (currentOrderId ? (orderBranchState[currentOrderId] ?? true) : false);
       const docsOpen = inPopover || (currentOrderId ? (orderDocsState[currentOrderId] ?? autoExpandDocs) : false);
@@ -490,11 +501,11 @@ export function OrderSidebar({
                   aria-current={active ? 'page' : undefined}
                 >
                   {item.to === '/orders/new' ? (
-                    <Plus size={14} aria-hidden="true"/>
+                    <LinearPlusIcon size={14}/>
                   ) : item.to === '/orders/templates' ? (
-                    <Layout size={14} aria-hidden="true"/>
+                    <LinearLayoutIcon size={14}/>
                   ) : (
-                    <Receipt size={14} aria-hidden="true"/>
+                    <LinearDocsIcon size={14}/>
                   )}
                   <span>{item.label}</span>
                 </Link>
@@ -514,9 +525,9 @@ export function OrderSidebar({
                   setOrderBranchState(prev => ({...prev, [currentOrderId]: !orderBranchOpen}));
                 }}
               >
-                <FileText size={13} aria-hidden="true"/>
+                <LinearDocsIcon size={13}/>
                 <span className="sb-order-code">{currentOrder.number || '未填写编号'}</span>
-                {!inPopover && <CaretRight size={12} className="sb-caret" aria-hidden="true"/>}
+                {!inPopover && <LinearChevronRightIcon size={12} className="sb-caret"/>}
               </button>
 
               {orderBranchOpen && (
@@ -548,14 +559,14 @@ export function OrderSidebar({
                         setOrderDocsState(prev => ({...prev, [currentOrderId]: !docsOpen}));
                       }}
                     >
-                      <FolderSimple size={13} aria-hidden="true"/>
+                      <LinearFolderIcon size={13}/>
                       <span className="sb-row-label">单据视图</span>
                       {!docsOpen && totalVisibleDocMissing > 0 && (
                         <span className="sb-badge" title={`当前阶段单据还有 ${totalVisibleDocMissing} 项要填`}>
                           {totalVisibleDocMissing}
                         </span>
                       )}
-                      {!inPopover && <CaretRight size={12} className="sb-caret" aria-hidden="true"/>}
+                      {!inPopover && <LinearChevronRightIcon size={12} className="sb-caret"/>}
                     </button>
                     {docsOpen && renderDocTree(inPopover)}
                   </li>
@@ -578,11 +589,11 @@ export function OrderSidebar({
                 className={({isActive}) => `sb-leaf${isActive ? ' is-active' : ''}`}
               >
                 {item.to === '/library' ? (
-                  <Books size={14} aria-hidden="true"/>
+                  <LinearBookIcon size={14}/>
                 ) : item.to === '/knowledge' ? (
-                  <BookOpenText size={14} aria-hidden="true"/>
+                  <LinearNotebookIcon size={14}/>
                 ) : (
-                  <Translate size={14} aria-hidden="true"/>
+                  <LinearTranslateIcon size={14}/>
                 )}
                 <span>{item.label}</span>
               </NavLink>
@@ -637,13 +648,84 @@ export function OrderSidebar({
     );
   };
 
+  const renderNavItem = (item: PrimaryNavItem) => {
+    const isCurrentSection = activePrimary === item.id;
+    if (!isExpandableGroup(item.id)) {
+      const showBotsBadge = item.id === 'bots' && pendingBotReviewCount > 0;
+      const badgeText = pendingBotReviewCount > 99 ? '99+' : String(pendingBotReviewCount);
+      return (
+        <Link
+          key={item.id}
+          to={item.to}
+          className={`sb-row${isCurrentSection ? ' is-active' : ''}${showBotsBadge ? ' has-sb-count' : ''}`}
+          aria-current={isCurrentSection ? 'page' : undefined}
+          title={collapsed ? (showBotsBadge ? `${item.label}（${pendingBotReviewCount} 条待核对）` : item.label) : undefined}
+          aria-label={collapsed ? (showBotsBadge ? `${item.label}，${pendingBotReviewCount} 条待核对` : item.label) : undefined}
+        >
+          {primaryIcon(item.id)}
+          {!collapsed && <span className="sb-row-label">{item.label}</span>}
+          {showBotsBadge && (
+            <span
+              className={`sb-badge nav-count bot-tabular${collapsed ? ' is-rail' : ''}`}
+              title={`有 ${pendingBotReviewCount} 条待核对建议`}
+            >
+              {badgeText}
+            </span>
+          )}
+        </Link>
+      );
+    }
+
+    const groupId = item.id;
+    const expanded = expandedGroups.includes(groupId);
+
+    if (collapsed) {
+      const popoverOpen = popover?.group === groupId;
+      return (
+        <div key={groupId} className="sb-group">
+          <button
+            type="button"
+            data-sb-group-trigger={groupId}
+            className={`sb-row sb-group-btn${isCurrentSection ? ' is-active' : ''}${popoverOpen ? ' is-popover-open' : ''}`}
+            aria-expanded={popoverOpen}
+            aria-label={item.label}
+            title={item.label}
+            onClick={event => openPopover(groupId, event)}
+          >
+            {primaryIcon(groupId)}
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <div key={groupId} className={`sb-group${expanded ? ' is-expanded' : ''}`}>
+        <button
+          type="button"
+          className={`sb-row sb-group-btn${isCurrentSection ? ' has-active-child' : ''}`}
+          aria-expanded={expanded}
+          onClick={() => toggleGroup(groupId)}
+        >
+          {primaryIcon(groupId)}
+          <span className="sb-row-label">{item.label}</span>
+          <LinearChevronRightIcon size={13} className="sb-caret"/>
+        </button>
+        {expanded && renderGroupChildren(groupId)}
+      </div>
+    );
+  };
+
   const sidebarClasses = [
     'app-sidebar',
     collapsed ? 'is-collapsed' : '',
     mobileOpen ? 'is-open' : '',
   ].filter(Boolean).join(' ');
 
-  const popoverGroupItem = popover ? items.find(i => i.id === popover.group) : undefined;
+  const popoverTitle = popover
+    ? popover.group === 'settings'
+      ? '设置'
+      : items.find(i => i.id === popover.group)?.label
+    : undefined;
 
   return (
     <aside
@@ -664,12 +746,12 @@ export function OrderSidebar({
             title={`当前公司：${company.name}（点击切换）`}
             aria-label={`当前公司 ${company.name}，点击切换`}
           >
-            {(!desktop || isMobile) && <BrandMark size={24} className="sb-brand-mark"/>}
-            {desktop && !isMobile && <Buildings size={15} className="sb-workspace-caret" aria-hidden="true"/>}
+            {(!desktop || isMobile) && <BrandMark size={18} className="sb-brand-mark"/>}
+            {desktop && !isMobile && <LinearBuildingIcon size={15} className="sb-workspace-caret"/>}
             {!collapsed && (
               <>
                 <span className="sb-company-name">{company.name}</span>
-                <CaretUpDown size={13} className="sb-workspace-caret" aria-hidden="true"/>
+                <LinearChevronDownIcon size={13} className="sb-workspace-caret"/>
               </>
             )}
           </button>
@@ -681,7 +763,7 @@ export function OrderSidebar({
               aria-label="关闭菜单"
               onClick={onClose}
             >
-              <X size={16} aria-hidden="true"/>
+              <LinearCloseIcon size={16}/>
             </button>
           ) : !collapsed && !desktop ? (
             <button
@@ -691,7 +773,7 @@ export function OrderSidebar({
               title="收起侧边栏"
               onClick={onToggleSidebar}
             >
-              <SidebarSimple size={16} aria-hidden="true"/>
+              <LinearChevronLeftIcon size={14}/>
             </button>
           ) : null}
         </div>
@@ -706,78 +788,15 @@ export function OrderSidebar({
             title="展开侧边栏"
             onClick={onToggleSidebar}
           >
-            <SidebarSimple size={16} aria-hidden="true"/>
+            <LinearDockLeftIcon size={16}/>
           </button>
         </div>
       )}
 
       <nav className="sb-nav" aria-label="主导航">
-        {items.map(item => {
-          const isCurrentSection = activePrimary === item.id;
-          if (!isExpandableGroup(item.id)) {
-            const showBotsBadge = item.id === 'bots' && pendingBotReviewCount > 0;
-            const badgeText = pendingBotReviewCount > 99 ? '99+' : String(pendingBotReviewCount);
-            return (
-              <Link
-                key={item.id}
-                to={item.to}
-                className={`sb-row${isCurrentSection ? ' is-active' : ''}${showBotsBadge ? ' has-sb-count' : ''}`}
-                aria-current={isCurrentSection ? 'page' : undefined}
-                title={collapsed ? (showBotsBadge ? `${item.label}（${pendingBotReviewCount} 条待核对）` : item.label) : undefined}
-                aria-label={collapsed ? (showBotsBadge ? `${item.label}，${pendingBotReviewCount} 条待核对` : item.label) : undefined}
-              >
-                {primaryIcon(item.id, isCurrentSection)}
-                {!collapsed && <span className="sb-row-label">{item.label}</span>}
-                {showBotsBadge && (
-                  <span
-                    className={`sb-badge nav-count bot-tabular${collapsed ? ' is-rail' : ''}`}
-                    title={`有 ${pendingBotReviewCount} 条待核对建议`}
-                  >
-                    {badgeText}
-                  </span>
-                )}
-              </Link>
-            );
-          }
-
-          const groupId = item.id;
-          const expanded = expandedGroups.includes(groupId);
-
-          if (collapsed) {
-            const popoverOpen = popover?.group === groupId;
-            return (
-              <div key={groupId} className="sb-group">
-                <button
-                  type="button"
-                  data-sb-group-trigger={groupId}
-                  className={`sb-row sb-group-btn${isCurrentSection ? ' is-active' : ''}${popoverOpen ? ' is-popover-open' : ''}`}
-                  aria-expanded={popoverOpen}
-                  aria-label={item.label}
-                  title={item.label}
-                  onClick={event => openCollapsedPopover(groupId, event)}
-                >
-                  {primaryIcon(groupId, isCurrentSection)}
-                </button>
-              </div>
-            );
-          }
-
-          return (
-            <div key={groupId} className={`sb-group${expanded ? ' is-expanded' : ''}`}>
-              <button
-                type="button"
-                className={`sb-row sb-group-btn${isCurrentSection ? ' has-active-child' : ''}`}
-                aria-expanded={expanded}
-                onClick={() => toggleGroup(groupId)}
-              >
-                {primaryIcon(groupId, isCurrentSection)}
-                <span className="sb-row-label">{item.label}</span>
-                <CaretRight size={13} className="sb-caret" aria-hidden="true"/>
-              </button>
-              {expanded && renderGroupChildren(groupId)}
-            </div>
-          );
-        })}
+        {primaryZoneItems.map(renderNavItem)}
+        {toolZoneItems.length > 0 && <div className="sb-sep" aria-hidden="true"/>}
+        {toolZoneItems.map(renderNavItem)}
       </nav>
 
       <div className="sb-footer">
@@ -789,38 +808,67 @@ export function OrderSidebar({
             title={`当前公司：${company.name}（点击切换）`}
             aria-label={`当前公司 ${company.name}，点击切换`}
           >
-            <Buildings size={16} aria-hidden="true"/>
+            <LinearBuildingIcon size={16}/>
           </button>
         )}
 
         {!openAccess && (
-          <div className="sb-account">
-            <span className="sb-avatar" aria-hidden="true" title={user.name}>{userInitial(user.name)}</span>
-            {!collapsed && <span className="sb-user-name" title={user.name}>{user.name}</span>}
-            {!standalone && (
-              <button
-                type="button"
-                className="icon-btn sb-logout-btn"
-                aria-label="退出登录"
-                title="退出登录"
-                onClick={onSignOut}
-              >
-                <SignOut size={15} aria-hidden="true"/>
-              </button>
-            )}
+          <div className="sb-account" title={user.name}>
+            <span className="sb-avatar" aria-hidden="true">{userInitial(user.name)}</span>
+            {!collapsed && <span className="sb-user-name">{user.name}</span>}
           </div>
         )}
+
+        <div className="sb-footer-actions">
+          {settingItems.length > 0 && (
+            isMobile ? (
+              <Link
+                to={settingsPath(activeSetting ?? settingItems[0].id)}
+                className={`icon-btn sb-footer-btn${activePrimary === 'settings' ? ' is-active' : ''}`}
+                aria-label="设置"
+                title="设置"
+                aria-current={activePrimary === 'settings' ? 'page' : undefined}
+              >
+                <LinearGearIcon size={16}/>
+              </Link>
+            ) : (
+              <button
+                type="button"
+                data-sb-group-trigger="settings"
+                className={`icon-btn sb-footer-btn${activePrimary === 'settings' || popover?.group === 'settings' ? ' is-active' : ''}`}
+                aria-expanded={popover?.group === 'settings'}
+                aria-label="设置"
+                title="设置"
+                onClick={event => openPopover('settings', event)}
+              >
+                <LinearGearIcon size={16}/>
+              </button>
+            )
+          )}
+
+          {!openAccess && !standalone && (
+            <button
+              type="button"
+              className="icon-btn sb-logout-btn"
+              aria-label="退出登录"
+              title="退出登录"
+              onClick={onSignOut}
+            >
+              <LinearSignOutIcon size={15}/>
+            </button>
+          )}
+        </div>
       </div>
 
-      {collapsed && popover && popoverGroupItem && (
+      {!isMobile && popover && popoverTitle && (
         <div
           ref={popoverRef}
-          className="sb-popover"
+          className={`sb-popover${collapsed ? '' : ' is-from-expanded'}`}
           style={{top: `${popover.top}px`, maxHeight: `${popover.maxHeight}px`}}
           role="dialog"
-          aria-label={popoverGroupItem.label}
+          aria-label={popoverTitle}
         >
-          <div className="sb-popover-title">{popoverGroupItem.label}</div>
+          <div className="sb-popover-title">{popoverTitle}</div>
           {renderGroupChildren(popover.group, true)}
         </div>
       )}

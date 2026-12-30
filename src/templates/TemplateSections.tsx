@@ -56,7 +56,7 @@ export function TemplateBranding({draft, edit, locked, busy, company, onCompanyD
       </div>
       {controls.bilingual && <label className="tpl-toggle-row">
         <input type="checkbox" checked={!!custom?.bilingualLabels} onChange={e => { const value = e.target.checked; edit(t => { if (t.customTemplate) t.customTemplate.bilingualLabels = value; }); }}/>
-        <span><strong>中外文双语标签</strong><small>表头与栏目自动显示英文 / 中文对照</small></span>
+        <span><strong>中外文双语标签</strong></span>
       </label>}
       {templateAccentApplicable(draft) && <AccentPicker draft={draft} edit={edit}/>}
       <div className="tpl-logo-block">
@@ -88,7 +88,7 @@ export function TemplateDefaults({draft, edit, locked, busy, doc, setDoc}: Templ
         </button>
       ))}
     </div>
-    {custom && !customDocument && <p className="tpl-inline-hint">「{docTypeNames[doc]}」不在导入/工厂专属版式范围内，开单时自动沿用通用的{draft.layout === 'dongming' ? '经典双栏' : '正式'}版式。</p>}
+    {custom && !customDocument && <p className="tpl-inline-hint">「{docTypeNames[doc]}」沿用{draft.layout === 'dongming' ? '经典双栏' : '正式'}通用版式。</p>}
     <fieldset className="tpl-form-stack tpl-fieldset-bare" disabled={locked || busy}>
       <Input label="单据标题" placeholder={`默认：${templateDefaultTitles[doc]}`} value={entry.title} onChange={v => editDoc(d => { d.title = v; })}/>
       {doc === 'quotation' && <div className="form-grid two">

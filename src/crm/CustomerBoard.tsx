@@ -83,7 +83,7 @@ export function CustomerBoard({
     return (
       <div className="crm-table-shell">
         <div className="ov-empty-wrap">
-          <Empty title="筛选条件无效或没有匹配的商机">
+          <Empty variant="tray" title="筛选条件无效或没有匹配的商机">
             <Btn onClick={resetAllFilters}>重置筛选条件</Btn>
           </Empty>
         </div>
@@ -112,7 +112,7 @@ export function CustomerBoard({
                 <div className="crm-kanban-head-left">
                   <i className={`crm-dot is-${colDef.tone}`} aria-hidden="true" />
                   <strong>{colDef.label}</strong>
-                  <span className={`crm-pill-sm is-${colDef.tone} crm-num`}>{cards.length}</span>
+                  <span className="crm-kanban-cnt crm-num">{cards.length}</span>
                 </div>
                 {oppIdsInCol.length > 0 && (
                   <button
@@ -128,7 +128,7 @@ export function CustomerBoard({
 
               <div className="crm-kanban-list">
                 {!cards.length ? (
-                  <div className="crm-kanban-empty">{isOver ? '松手移入本列' : '暂无商机'}</div>
+                  <div className="crm-kanban-empty">{isOver ? '松手移入本列' : '—'}</div>
                 ) : cards.map(opp => {
                   const profile = profileById.get(opp.customerId);
                   if (!profile) return null;
@@ -166,20 +166,22 @@ export function CustomerBoard({
                           {showOppTitle && <span className="crm-kcard-opp-title">{opp.title}</span>}
                         </button>
                         {profile.tier && (
-                          <span className={`crm-pill-sm is-${CRM_ACTIVE_TIER_TONES[profile.tier]}`}>{profile.tier} 档</span>
+                          <span className={`crm-pill-sm is-${CRM_ACTIVE_TIER_TONES[profile.tier]}`}>{profile.tier}</span>
                         )}
                       </div>
 
                       <button type="button" className="crm-kcard-body" onClick={() => void openDrawer(profile.customerId)}>
-                        <div className="crm-pill-group">
-                          {signalBadge.label !== '正常' && (
-                            <span className={`crm-pill-sm is-${signalBadge.tone}`}>{signalBadge.label}</span>
-                          )}
-                          {allTags.slice(0, 3).map(tag => (
-                            <span key={tag.id} className={`crm-pill-sm is-${tag.tone}`}>{tag.label}</span>
-                          ))}
-                          {allTags.length > 3 && <span className="crm-pill-sm is-slate">+{allTags.length - 3}</span>}
-                        </div>
+                        {(signalBadge.label !== '正常' || allTags.length > 0) && (
+                          <div className="crm-pill-group">
+                            {signalBadge.label !== '正常' && (
+                              <span className={`crm-pill-sm is-${signalBadge.tone}`}>{signalBadge.label}</span>
+                            )}
+                            {allTags.slice(0, 2).map(tag => (
+                              <span key={tag.id} className={`crm-pill-sm is-${tag.tone}`}>{tag.label}</span>
+                            ))}
+                            {allTags.length > 2 && <span className="crm-muted-dash">+{allTags.length - 2}</span>}
+                          </div>
+                        )}
                         {profile.needs && <p className="crm-kcard-needs">{profile.needs}</p>}
                         <div className="crm-kcard-foot">
                           <span>{[profile.owner || '未分配', profile.cityPort].filter(Boolean).join(' · ')}</span>
@@ -223,7 +225,7 @@ export function CustomerBoard({
       {offBoardOpps.length > 0 && (
         <div className="crm-offboard-strip" role="region" aria-label="暂缓与输单商机">
           <span className="crm-offboard-label">
-            其他状态商机（<strong className="crm-num">{offBoardOpps.length}</strong>）
+            其他状态（<strong className="crm-num">{offBoardOpps.length}</strong>）
           </span>
           <div className="crm-pill-group">
             {offBoardOpps.slice(0, 12).map(opp => {
@@ -241,7 +243,7 @@ export function CustomerBoard({
               );
             })}
             {offBoardOpps.length > 12 && (
-              <span className="crm-pill-sm is-slate">+{offBoardOpps.length - 12}</span>
+              <span className="crm-muted-dash">+{offBoardOpps.length - 12}</span>
             )}
           </div>
         </div>
@@ -257,21 +259,21 @@ export function CustomerBoard({
           className={`crm-drop-action${dragOver === 'paused' ? ' is-over is-warn' : ''}`}
           {...dropZone('paused')}
         >
-          <PauseCircle size={16} aria-hidden="true" />
+          <PauseCircle size={15} aria-hidden="true" />
           <span>{dragOver === 'paused' ? '松手标记暂缓' : '拖入标记暂缓'}</span>
         </div>
         <div
           className={`crm-drop-action${dragOver === 'lost' ? ' is-over is-danger' : ''}`}
           {...dropZone('lost')}
         >
-          <XCircle size={16} aria-hidden="true" />
+          <XCircle size={15} aria-hidden="true" />
           <span>{dragOver === 'lost' ? '松手标记输单' : '拖入标记输单'}</span>
         </div>
         <div
           className={`crm-drop-action${dragOver === 'archive' ? ' is-over is-danger' : ''}`}
           {...dropZone('archive')}
         >
-          <Archive size={16} aria-hidden="true" />
+          <Archive size={15} aria-hidden="true" />
           <span>{dragOver === 'archive' ? '松手移入归档池' : '拖入归档池'}</span>
         </div>
       </div>

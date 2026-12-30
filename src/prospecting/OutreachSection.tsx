@@ -1,5 +1,6 @@
-import {EnvelopeSimple, GitDiff} from '@phosphor-icons/react';
+import {GitDiff} from '@phosphor-icons/react';
 import type {ProspectMailbox} from '../prospect-types';
+import {LinearMailIcon} from '../shared/LinearIcons';
 import {Btn, Empty, preventImeSubmit} from '../shared/ui';
 import {OutreachEditorPane} from './OutreachEditorPane';
 import {OutreachGateColumn, OutreachGateTopStrip} from './OutreachGatePanel';
@@ -147,7 +148,7 @@ export function OutreachSection({
                     className={`prospecting-mailbox-pill${send.mailboxCompanyMismatch ? ' is-warn' : ''}`}
                     title={`发件渠道：${mailChannelLabel(mailbox.mailChannel)}`}
                   >
-                    <EnvelopeSimple size={13} aria-hidden="true"/>
+                    <LinearMailIcon size={13}/>
                     <span>{mailChannelLabel(mailbox.mailChannel)}</span>
                     <span className="prospecting-mono">{mailbox.senderEmail}</span>
                   </span>

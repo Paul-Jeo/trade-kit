@@ -11,6 +11,7 @@ import {
   desktopActiveChatDisplayTitle,
   desktopActiveChatKey,
   evaluateFillComposerResult,
+  formatAutoTranslateSkipHint,
   formatDesktopSlotLabel,
   getDesktopBridge,
   getDesktopFillComposer,
@@ -28,6 +29,7 @@ import {
   reminderFillInput,
   canApplyLiveFillTarget,
 } from './chat-desktop-state.ts';
+import {runRemoveDesktopSlot, runResetDesktopSlot, type SlotActionEnv} from './chat-slot-actions.ts';
 import {
   clearDraftText,
   startDraftTranslation,
@@ -757,4 +759,86 @@ test('reminder fill requires the active account, platform, page, slot, peer, thr
     assert.equal(reminderFillInput(reminder, account, status, {...chat, ...patch}), null);
   }
   assert.equal(reminderFillInput(reminder, {...account, status: 'disabled'}, status, chat), null);
+});
+
+test('describeDesktopStatus surfaces concise Zalo auto-translate skip hints only when ready', () => {
+  assert.equal(formatAutoTranslateSkipHint('group_chat'), '群聊暂不自动翻译');
+  assert.equal(formatAutoTranslateSkipHint('unsupported_chat'), '此类型会话暂不自动翻译');
+  assert.equal(formatAutoTranslateSkipHint('syncing_thread'), '等待会话同步');
+  assert.equal(formatAutoTranslateSkipHint(null), '');
+
+  const groupView = describeDesktopStatus(makeStatus({
+    platform: 'zalo',
+    waState: 'ready',
+    autoTranslateSkipReason: 'group_chat',
+  }), 'zalo');
+  assert.equal(groupView.translateHint, '群聊暂不自动翻译');
+
+  const syncingView = describeDesktopStatus(makeStatus({
+    platform: 'zalo',
+    waState: 'ready',
+    autoTranslateSkipReason: 'syncing_thread',
+  }), 'zalo');
+  assert.equal(syncingView.translateHint, '等待会话同步');
+
+  const loadingView = describeDesktopStatus(makeStatus({
+    platform: 'zalo',
+    waState: 'loading',
+    autoTranslateSkipReason: 'group_chat',
+  }), 'zalo');
+  assert.equal(loadingView.translateHint, '');
+});
+
+test('cross-platform resetSlot and removeSlot preserve active platform live thread while syncing updated status', async () => {
+  const notifications: Array<{text: string; kind: 'success' | 'error'}> = [];
+  let resetOrAddedCalls = 0;
+  let refreshCalls = 0;
+  const syncedStatuses: DesktopSyncStatus[] = [];
+  const waStatus = makeStatus({platform: 'whatsapp', slot: 'primary', revision: 5});
+
+  const makeEnv = (): SlotActionEnv => ({
+    bridge: {
+      setWhatsAppLayout: async () => {},
+      getStatus: async () => waStatus,
+      refreshSync: async () => waStatus,
+      switchSlot: async () => waStatus,
+      addSlot: async () => waStatus,
+      resetSlot: async () => waStatus,
+      removeSlot: async () => waStatus,
+      fillComposer: async () => ({ok: true}),
+      setAutoTranslate: async () => {},
+      onStatus: () => () => {},
+      onActiveChat: () => () => {},
+      onSyncNotice: () => () => {},
+    },
+    busyAction: null,
+    liveActionsDisabled: false,
+    targetPlatform: 'whatsapp',
+    reqSeq: 1,
+    isCurrent: (p, seq) => p === 'whatsapp' && seq === 1,
+    setBusy: () => {},
+    syncStatus: s => { syncedStatuses.push(s); return true; },
+    onSlotResetOrAdded: () => { resetOrAddedCalls++; },
+    onRefresh: () => { refreshCalls++; },
+    onNotify: msg => { notifications.push(msg); },
+  });
+
+  // Resetting a Zalo slot while on WhatsApp must sync status without wiping WhatsApp's active thread.
+  const resetOk = await runResetDesktopSlot(makeEnv(), 'primary', 'zalo');
+  assert.equal(resetOk, true);
+  assert.equal(syncedStatuses.at(-1)?.platform, 'whatsapp');
+  assert.equal(resetOrAddedCalls, 0);
+  assert.equal(refreshCalls, 1);
+  assert.match(notifications[0]?.text ?? '', /切换至该平台后可重新登录/);
+
+  // Removing a Zalo secondary slot while on WhatsApp also preserves active WhatsApp state.
+  const removeOk = await runRemoveDesktopSlot(makeEnv(), 'slot-2', 'zalo');
+  assert.equal(removeOk, true);
+  assert.equal(resetOrAddedCalls, 0);
+  assert.equal(refreshCalls, 2);
+
+  // Resetting the currently active platform DOES call onSlotResetOrAdded.
+  const activeResetOk = await runResetDesktopSlot(makeEnv(), 'primary', 'whatsapp');
+  assert.equal(activeResetOk, true);
+  assert.equal(resetOrAddedCalls, 1);
 });
