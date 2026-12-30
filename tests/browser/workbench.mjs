@@ -7321,3 +7321,403 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   await page.keyboard.press('Escape');
   await page.locator('[data-tg-lightbox="true"]').waitFor({state: 'detached'});
 });
+
+test('PAUL-17 Group B1: Orbit brand logos (#2), Feishu-style CRM Kanban (#4) & Chat right-panel semantic pastel tags (#7) across light/dark and 1440/1280(+Bot)/390px', async context => {
+  const data = qaWorkspace();
+  const rawCustomers = [
+    {
+      id: 'c1',
+      name: 'Mekong Sun Energy',
+      stage: 'S4',
+      status: 'open',
+      tier: 'A',
+      owner: '陈经理',
+      cityPort: 'Cat Lai',
+      mustReply: true,
+      dueFollowup: false,
+      silentDays: 1,
+      tags: ['volume:large', 'channel:meta', 'role:distributor', 'channel:zalo'],
+    },
+    {
+      id: 'c2',
+      name: 'An Phu Grid JSC',
+      stage: 'S3',
+      status: 'open',
+      tier: 'B',
+      owner: 'Lin Wei',
+      cityPort: 'Hai Phong',
+      mustReply: false,
+      dueFollowup: true,
+      silentDays: 3,
+      tags: ['channel:zalo', 'interest:customization'],
+    },
+    {
+      id: 'c3',
+      name: 'Pacific Roof Solar',
+      stage: 'S5',
+      status: 'won',
+      tier: 'C',
+      owner: 'Lin Wei',
+      cityPort: 'Ho Chi Minh',
+      mustReply: false,
+      dueFollowup: false,
+      silentDays: 0,
+      tags: ['channel:whatsapp', 'interest:sample'],
+    },
+  ];
+  data.customers = rawCustomers.map(c => ({
+    id: c.id,
+    name: c.name,
+    address: '',
+    contact: 'Nguyen Minh',
+    phone: '+84 901234567',
+    registration: '',
+    email: '',
+    note: '',
+    disabled: false,
+    version: 1,
+    updated: '2026-12-30T00:00:00Z',
+  }));
+  const snapshot = makeBrowserCrmSnapshot(rawCustomers);
+  snapshot.profiles[0].needs = '2×40HQ 580W N 型双玻组件，CIF 凯莱港。';
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(5000);
+  page.on('pageerror', error => errors.push(error.message));
+
+  await page.addInitScript(companyId => {
+    localStorage.setItem('trade-kit-current-company', companyId);
+    localStorage.setItem(
+      'trade_kit_chat_orbit_rail_v1',
+      JSON.stringify({compact: true, unreadOnly: false, slotOrder: [], aliases: {'whatsapp:slot-3': 'IH'}}),
+    );
+    const liveViews = [
+      {platform: 'whatsapp', slot: 'primary', waState: 'ready', warm: true, active: true, accountName: 'WA 越南主号', unreadCount: 4},
+      {platform: 'whatsapp', slot: 'slot-2', waState: 'ready', warm: true, active: false, accountName: 'WA 售后号', unreadCount: 0},
+      {platform: 'whatsapp', slot: 'slot-3', waState: 'qr', warm: true, active: false, accountName: 'WA 印尼大客', unreadCount: 1},
+      {platform: 'zalo', slot: 'primary', waState: 'ready', warm: true, active: false, accountName: 'Zalo 业务号', unreadCount: 2},
+      {platform: 'meta', slot: 'primary', waState: 'ready', warm: true, active: false, accountName: 'Meta 询盘主页', unreadCount: 1},
+    ];
+    let current = {
+      platform: 'whatsapp',
+      slot: 'primary',
+      slots: ['primary', 'slot-2', 'slot-3'],
+      slotsByPlatform: {
+        whatsapp: ['primary', 'slot-2', 'slot-3'],
+        zalo: ['primary'],
+        meta: ['primary'],
+      },
+      waState: 'ready',
+      waJid: '84901234567@s.whatsapp.net',
+      accountName: 'WA 越南主号',
+      accountStatus: 'active',
+      pendingQueue: 0,
+      pendingMedia: 0,
+      unreadCount: 4,
+      lastSyncAt: '2026-12-30T08:00:00Z',
+      lastError: '',
+      liveViews,
+    };
+    window.tradeKitDesktop = {
+      setWhatsAppLayout: async () => {},
+      getStatus: async () => current,
+      refreshSync: async () => current,
+      switchPlatform: async platform => {
+        const platSlots = current.slotsByPlatform[platform] || ['primary'];
+        current = {...current, platform, slot: platSlots[0], slots: platSlots};
+        return current;
+      },
+      switchSlot: async (slot, platform) => {
+        const nextPlat = platform || current.platform;
+        const platSlots = current.slotsByPlatform[nextPlat] || ['primary'];
+        current = {...current, platform: nextPlat, slot, slots: platSlots};
+        return current;
+      },
+      addSlot: async () => current,
+      fillComposer: async () => ({ok: true}),
+      setAutoTranslate: async () => {},
+      onStatus: () => () => {},
+      onActiveChat: () => () => {},
+    };
+  }, data.companies[0].id);
+
+  await page.route('**/*', route => {
+    const request = route.request();
+    const {pathname} = new URL(request.url());
+    if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: 'CRM 助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z'}], chats: [], automations: []}});
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
+    if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
+    if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
+    if (pathname.startsWith('/api/itineraries/customer/')) return route.fulfill({json: {customerId: decodeURIComponent(pathname.split('/').pop() || ''), itineraries: [], minutes: []}});
+    if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/crm/snapshot') return route.fulfill({json: snapshot});
+    if (pathname === '/api/crm/customers/c1/timeline') return route.fulfill({json: {events: [], nextCursor: null}});
+    if (pathname === '/api/crm/customers/c1/suggestions') return route.fulfill({json: {customerId: 'c1', suggestions: [], latestJob: null, documents: []}});
+    if (pathname === '/api/members') return route.fulfill({json: {members: [{id: 'qa', name: '测试员', role: 'admin', createdAt: '2026-10-01T00:00:00Z'}]}});
+    if (pathname === '/api/translation-status') return route.fulfill({json: {available: true, budget: null}});
+    if (pathname === '/api/translation-config') return route.fulfill({json: {configured: false, baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen3.7-flash'}});
+    const linkedThread = {
+      id: 'th-c1',
+      waAccountId: 'acc-wa',
+      accountWaJid: '84901234567@s.whatsapp.net',
+      accountLabel: 'WA 越南主号',
+      memberId: 'qa',
+      memberName: '测试员',
+      platform: 'whatsapp',
+      peerJid: '84909998888@s.whatsapp.net',
+      peerPhone: '+84 909 998 888',
+      peerName: 'Nguyen Minh',
+      isGroup: false,
+      customerId: 'c1',
+      customer: {id: 'c1', name: 'Mekong Sun Energy', contact: 'Nguyen Minh', phone: '+84 901234567'},
+      customerCandidates: [],
+      detectedLang: 'en',
+      lastMsgAt: '2026-12-30T08:00:00Z',
+      lastDirection: 'in',
+      lastPreview: 'Can you hold $0.118/W?',
+      needsReply: true,
+      messageCount: 1,
+    };
+    if (pathname === '/api/chat/accounts') {
+      return route.fulfill({json: {accounts: [{
+        id: 'acc-wa',
+        memberId: 'qa',
+        memberName: '测试员',
+        platform: 'whatsapp',
+        waJid: '84901234567@s.whatsapp.net',
+        displayPhone: '+84 901 234 567',
+        label: 'WA 越南主号',
+        status: 'active',
+        lastSyncAt: '2026-12-30T08:00:00Z',
+        createdAt: '2026-12-01T00:00:00Z',
+      }]}});
+    }
+    if (pathname === '/api/chat/threads') {
+      return route.fulfill({json: {threads: [linkedThread], hasMore: false}});
+    }
+    if (pathname === '/api/chat/threads/th-c1/messages') {
+      return route.fulfill({json: {thread: linkedThread, messages: [], hasMore: false}});
+    }
+    if (pathname === '/api/chat/threads/th-c1/customer-context') {
+      return route.fulfill({json: {
+        threadId: 'th-c1',
+        linkedCustomer: {
+          id: 'c1',
+          name: 'Mekong Sun Energy',
+          contact: 'Nguyen Minh',
+          phone: '+84 901234567',
+          address: '',
+          email: '',
+          language: 'en',
+          currency: 'USD',
+          note: '',
+          recentOrders: [],
+        },
+        candidates: [],
+        recentSuggestions: [],
+      }});
+    }
+    return route.fulfill({status: 200, json: {}});
+  });
+
+  // 1. #4 Feishu-style CRM Kanban (Light & Dark + tag tone capture for parity with Chat)
+  await page.goto('https://trade-kit.test/customers?view=kanban');
+  await page.locator('.crm-kcard').getByText('Mekong Sun Energy').waitFor();
+
+  const kanbanStylesByTheme = {};
+  for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({colorScheme: scheme});
+    const metrics = await page.evaluate(() => {
+      const board = document.querySelector('.crm-kanban');
+      const cols = [...document.querySelectorAll('.crm-kanban-col')];
+      const card = [...document.querySelectorAll('.crm-kcard')].find(el => el.textContent?.includes('Mekong Sun Energy'));
+      const cardList = card?.closest('.crm-kanban-list');
+      const tagMap = {};
+      for (const pill of card?.querySelectorAll('.crm-pill-sm[data-tone]') ?? []) {
+        const label = pill.textContent?.trim() ?? '';
+        const cs = getComputedStyle(pill);
+        tagMap[label] = {
+          tone: pill.getAttribute('data-tone'),
+          bg: cs.backgroundColor,
+          color: cs.color,
+        };
+      }
+      return {
+        overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        boardGap: getComputedStyle(board).columnGap,
+        listGap: getComputedStyle(cardList).rowGap,
+        colCount: cols.length,
+        colTracks: cols.map(c => [...c.classList].find(cls => cls.startsWith('is-track-'))),
+        s3Bg: getComputedStyle(cols[2]).backgroundColor,
+        cardBg: getComputedStyle(card).backgroundColor,
+        cardRadius: getComputedStyle(card).borderRadius,
+        tagMap,
+      };
+    });
+    assert.equal(metrics.overflowX, 0, `${scheme} Kanban must have 0 horizontal overflow`);
+    assert.equal(metrics.boardGap, '12px');
+    assert.equal(metrics.listGap, '8px');
+    assert.equal(metrics.colCount, 6);
+    assert.deepEqual(metrics.colTracks, [
+      'is-track-sky', 'is-track-indigo', 'is-track-violet', 'is-track-orange', 'is-track-rose', 'is-track-emerald',
+    ]);
+    assert.notEqual(metrics.cardBg, metrics.s3Bg, `${scheme} white/surface card must stand out against tinted track`);
+    assert.equal(metrics.tagMap['大单']?.tone, 'orange');
+    assert.equal(metrics.tagMap['Meta']?.tone, 'sky');
+    assert.equal(metrics.tagMap['经销商']?.tone, 'indigo');
+    assert.notEqual(metrics.tagMap['大单']?.bg, 'rgba(0, 0, 0, 0)');
+    kanbanStylesByTheme[scheme] = metrics.tagMap;
+  }
+  assert.notEqual(kanbanStylesByTheme.light['大单'].bg, kanbanStylesByTheme.dark['大单'].bg, 'pastel pills must adapt between light and dark');
+
+  // Keyboard focus on card footer reveals quick actions; clicking card opens detail drawer
+  await page.emulateMedia({colorScheme: 'light'});
+  const firstCard = page.locator('.crm-kcard', {hasText: 'Mekong Sun Energy'});
+  const stageSelect = firstCard.getByLabel('修改 Mekong Sun Energy 商机阶段');
+  await stageSelect.focus();
+  const actionsOpacity = await firstCard.locator('.crm-kcard-actions').evaluate(el => getComputedStyle(el).opacity);
+  assert.equal(actionsOpacity, '1', 'focus-within must reveal decluttered footer quick actions');
+  await firstCard.locator('.crm-kcard-name-btn').click();
+  await page.locator('.crm-drawer').waitFor();
+  await page.locator('.crm-drawer').getByRole('button', {name: '关闭客户详情'}).click();
+  await page.locator('.crm-drawer').waitFor({state: 'detached'});
+
+  // Kanban 1280px + 312px Global Bot sidebar & 390px mobile zero overflow
+  await page.keyboard.press('Control+.');
+  await page.locator('.global-bot-sidebar').waitFor();
+  for (const vp of [{width: 1440, height: 900}, {width: 1280, height: 800}, {width: 390, height: 844}]) {
+    await page.setViewportSize(vp);
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      0,
+      `Kanban ${vp.width}px (+312px Bot) must have 0 horizontal overflow`,
+    );
+  }
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.keyboard.press('Control+.');
+  await page.locator('.global-bot-sidebar').waitFor({state: 'detached'});
+
+  // 2. #2 Orbit Platform Brand Logos (Live mode) + #7 Chat Right-Panel Semantic Pastel Tags (Archive mode)
+  await page.goto('https://trade-kit.test/chat?platform=whatsapp');
+  await page.locator('.chat-left-rail.is-orbit').waitFor();
+
+  const orbitCheck = await page.evaluate(() => {
+    const rail = document.querySelector('.chat-left-rail.is-orbit');
+    const buttons = [...rail.querySelectorAll('.chat-slot-item')];
+    const items = buttons.map(btn => {
+      const box = btn.querySelector('.chat-orbit-logo-box');
+      const svg = box?.querySelector('svg[data-brand-logo]');
+      const unread = box?.querySelector('.chat-orbit-unread-badge');
+      const dot = box?.querySelector('.chat-slot-dot');
+      const alias = box?.querySelector('.chat-orbit-alias-badge');
+      const rect = el => (el ? el.getBoundingClientRect() : null);
+      const overlaps = (a, b) => Boolean(a && b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top);
+      const uR = rect(unread), dR = rect(dot), aR = rect(alias);
+      return {
+        brand: svg?.getAttribute('data-brand-logo') ?? '',
+        svgFill: svg?.querySelector('path,rect')?.getAttribute('fill') ?? '',
+        unread: unread?.textContent?.trim() ?? '',
+        alias: alias?.textContent?.trim() ?? '',
+        boxText: box?.textContent?.trim() ?? '',
+        cornerOverlap: overlaps(uR, dR) || overlaps(uR, aR) || overlaps(dR, aR),
+      };
+    });
+    return {
+      compactWidth: Math.round(rail.getBoundingClientRect().width),
+      items,
+    };
+  });
+  assert.equal(orbitCheck.compactWidth, 64, 'compact Orbit rail must be 64px at 1440px');
+  assert.equal(orbitCheck.items.length, 5);
+  assert.deepEqual(
+    orbitCheck.items.map(i => [i.brand, i.svgFill, i.alias]),
+    [
+      ['whatsapp', '#25D366', '1'],
+      ['whatsapp', '#25D366', '2'],
+      ['whatsapp', '#25D366', 'IH'],
+      ['zalo', '#0068FF', ''],
+      ['meta', '#0081FB', ''],
+    ],
+  );
+  for (const item of orbitCheck.items) {
+    assert.equal(item.boxText.includes('主'), false, 'Orbit logo box must never render default 主');
+    assert.equal(item.cornerOverlap, false, `Orbit corner badges must never overlap for ${item.brand}`);
+  }
+
+  // Expand Orbit rail (64px -> 208px) & test unread-only + next-unread + 1280px overlay retreat
+  await page.getByRole('button', {name: '展开账号轨'}).click();
+  assert.equal(
+    await page.locator('.chat-left-rail.is-orbit').evaluate(el => Math.round(el.getBoundingClientRect().width)),
+    208,
+  );
+  await page.getByRole('button', {name: '只看未读'}).click();
+  assert.equal(await page.locator('.chat-left-rail.is-orbit .chat-slot-item').count(), 4);
+  await page.getByRole('button', {name: '只看未读'}).click();
+  await page.getByRole('button', {name: '下一个未读'}).click();
+  await page.setViewportSize({width: 1280, height: 800});
+  assert.equal(
+    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+    0,
+    '1280px expanded Orbit overlay must have 0 horizontal overflow',
+  );
+  await page.setViewportSize({width: 1440, height: 900});
+
+  // Switch back to WhatsApp slot, wait for platform switch to settle, then enter archive mode to inspect #7 Chat Right Panel customer tags and verify 100% parity with CRM Kanban!
+  await page.locator('.chat-left-rail.is-orbit .chat-slot-item').first().click();
+  await page.waitForURL(/platform=whatsapp/);
+  await page.getByRole('tab', {name: '云端留存'}).click();
+  const rightPanel = page.locator('.chat-right-panel');
+  await rightPanel.getByRole('link', {name: 'Mekong Sun Energy'}).waitFor();
+  await rightPanel.locator('.chat-crm-tag-pill').first().waitFor();
+
+  for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({colorScheme: scheme});
+    const chatTagMap = await rightPanel.evaluate(el => {
+      const map = {};
+      for (const pill of el.querySelectorAll('.chat-crm-tag-pill')) {
+        const cs = getComputedStyle(pill);
+        map[pill.textContent?.trim() ?? ''] = {
+          tone: pill.getAttribute('data-tone'),
+          bg: cs.backgroundColor,
+          color: cs.color,
+        };
+      }
+      return {
+        map,
+        mustReplyBg: getComputedStyle(el.querySelector('.chat-crm-must-reply')).backgroundColor,
+        overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    });
+    assert.equal(chatTagMap.overflowX, 0, `${scheme} Chat workbench must have 0 horizontal overflow`);
+    for (const label of ['大单', 'Meta', '经销商']) {
+      assert.deepEqual(
+        chatTagMap.map[label],
+        kanbanStylesByTheme[scheme][label],
+        `${scheme} tag "${label}" must render identically across CRM Kanban and Chat Right Panel`,
+      );
+    }
+    assert.notEqual(chatTagMap.mustReplyBg, 'rgba(0, 0, 0, 0)');
+  }
+
+  // Chat 1280px + 390px zero horizontal overflow
+  await page.emulateMedia({colorScheme: 'light'});
+  for (const vp of [{width: 1280, height: 800}, {width: 390, height: 844}]) {
+    await page.setViewportSize(vp);
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      0,
+      `Chat ${vp.width}px must have 0 horizontal overflow`,
+    );
+  }
+});

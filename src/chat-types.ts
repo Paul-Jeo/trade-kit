@@ -216,12 +216,15 @@ export type ChatTargetLanguage = keyof typeof CHAT_TARGET_LANGUAGES;
 export const CHAT_TRANSLATE_TONES = { standard: "标准", formal: "商务正式", friendly: "友好简洁" } as const;
 export type ChatTranslateTone = keyof typeof CHAT_TRANSLATE_TONES;
 
+export type ChatTranslatePriority = "live" | "history";
+
 export type ChatTranslateInboundRequest = {
   mode: "message";
   messageId: string;
   targetLang?: string;
   force?: boolean;
   trigger?: "auto" | "manual";
+  priority?: ChatTranslatePriority;
 };
 
 export type ChatTranslateOutboundRequest = {
