@@ -29,6 +29,7 @@ import {
   CRM_BOARD_COLUMNS,
   confirmedTagsByCustomer,
   primaryOpportunityOf,
+  resolveSemanticTagTone,
 } from '../shared/crm-view-model';
 import {guardCrmNotify} from '../shared/ui-interactions';
 import {Btn, Modal} from '../shared/ui';
@@ -772,15 +773,23 @@ export function ChatCrmSection({
           )}
         </div>
 
-        {/* 第 2 块：3 秒提词区（≤3 素雅灰标签 + 2–3 行极简提词 + 1 行 AI 轻提示） */}
+        {/* 第 2 块：3 秒提词区（≤3 语义柔彩胶囊 + 2–3 行极简提词 + 1 行 AI 轻提示） */}
         <div className="chat-crm-block">
           <div className="chat-crm-tags-wrap" ref={tagMenuRef}>
             <div className="chat-crm-tags-row">
-              {visibleTags.map(tag => (
-                <span key={tag.id} className="chat-crm-tag-pill" title={tag.label}>
-                  {tag.label}
-                </span>
-              ))}
+              {visibleTags.map(tag => {
+                const tone = resolveSemanticTagTone(tag);
+                return (
+                  <span
+                    key={tag.id}
+                    className={`chat-crm-tag-pill crm-pill-sm is-${tone}`}
+                    data-tone={tone}
+                    title={tag.label}
+                  >
+                    {tag.label}
+                  </span>
+                );
+              })}
               {overflowTags.length > 0 && (
                 <span
                   className="chat-crm-tag-more"
@@ -807,6 +816,7 @@ export function ChatCrmSection({
                   {catalogTags.map(tag => {
                     const active = confirmedTagIds.has(tag.id);
                     const busy = savingTagId === tag.id;
+                    const tone = resolveSemanticTagTone(tag);
                     return (
                       <button
                         key={tag.id}
@@ -816,6 +826,7 @@ export function ChatCrmSection({
                         disabled={Boolean(savingTagId)}
                         onClick={() => void handleToggleTag(tag.id)}
                       >
+                        <span className={`crm-dot is-${tone}`} aria-hidden/>
                         <span>{tag.label}</span>
                         {active && <Check size={12} aria-hidden/>}
                         {busy && <span className="chat-crm-tag-busy">…</span>}

@@ -11,10 +11,10 @@
   width: 64px;
 }
 
-/* 1280px 多栏并发退让：Orbit 轨收窄至 52px，展开态悬浮覆层，绝不挤压会话列与对话流 */
+/* 1280px 多栏并发退让：Orbit 轨收窄至 56px，展开态悬浮覆层，绝不挤压会话列与对话流 */
 @media (max-width: 1280px) and (min-width: 901px) {
   .chat-left-rail.is-orbit.is-compact {
-    width: 52px;
+    width: 56px;
   }
 
   .chat-left-rail.is-orbit.is-expanded {
@@ -134,25 +134,97 @@
 }
 
 .chat-left-rail.is-orbit .chat-slot-list {
-  gap: 4px;
+  gap: 8px;
+}
+
+.chat-left-rail.is-orbit .chat-slot-item-wrap {
+  border: 1px solid transparent;
+  border-radius: var(--r-lg);
+}
+
+.chat-left-rail.is-orbit .chat-slot-item-wrap.is-active {
+  background: var(--nav-active-surface);
+  border-color: var(--nav-active-border);
+}
+
+.chat-left-rail.is-orbit .chat-slot-item {
+  min-height: 44px;
+  padding: 4px 8px;
+  gap: 10px;
 }
 
 .chat-left-rail.is-orbit.is-compact .chat-slot-item {
   justify-content: center;
-  padding: 6px 0;
+  padding: 4px 0;
 }
 
-.chat-left-rail.is-orbit.is-compact .chat-slot-item .chat-avatar.is-sm {
-  width: 28px;
-  height: 28px;
-  font-size: var(--fs-12);
+.chat-orbit-logo-box {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--r-lg);
   background: var(--surface);
-  border: 1px solid var(--sep-strong);
+  border: 1px solid var(--sep);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
-.chat-left-rail.is-orbit .chat-slot-item.is-active .chat-avatar.is-sm {
-  border-color: var(--brand);
-  color: var(--brand);
+.chat-left-rail.is-orbit .chat-slot-item.is-active .chat-orbit-logo-box {
+  border-color: var(--nav-active-border);
+}
+
+/* Corner 1 (Top-Right): Unread Count Badge */
+.chat-orbit-unread-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: var(--brand-btn-fg);
+  border: 1.5px solid var(--side-bg);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Corner 2 (Bottom-Left): Connection Status Dot */
+.chat-left-rail.is-orbit .chat-orbit-logo-box .chat-slot-dot {
+  left: -2px;
+  right: auto;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid var(--side-bg);
+}
+
+/* Corner 3 (Bottom-Right): Multi-slot Index / Custom Short Alias Micro-Badge */
+.chat-orbit-alias-badge {
+  position: absolute;
+  bottom: -4px;
+  right: -5px;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: var(--r-sm);
+  background: var(--ink);
+  color: var(--surface);
+  border: 1.5px solid var(--side-bg);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .chat-slot-row.is-dragging {
@@ -162,52 +234,6 @@
 .chat-slot-row.is-drag-over {
   box-shadow: inset 0 2px 0 0 var(--brand);
   border-radius: var(--r-sm);
-}
-
-.chat-slot-unread-badge {
-  flex-shrink: 0;
-  font-size: var(--fs-12);
-  font-weight: 600;
-  color: var(--ink);
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  font-variant-numeric: tabular-nums;
-}
-
-.chat-orbit-compact-badge {
-  position: absolute;
-  top: -3px;
-  right: -3px;
-  min-width: 14px;
-  height: 14px;
-  padding: 0 3px;
-  border-radius: 999px;
-  background: var(--brand);
-  color: var(--brand-btn-fg);
-  border: 1.5px solid var(--side-bg);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 11px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-variant-numeric: tabular-nums;
-}
-
-.chat-orbit-platform-chip {
-  position: absolute;
-  left: -4px;
-  bottom: -4px;
-  width: 16px;
-  height: 16px;
-  border-radius: var(--r-sm);
-  background: var(--surface);
-  color: var(--ink-2);
-  border: 1px solid var(--sep);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .chat-orbit-empty {

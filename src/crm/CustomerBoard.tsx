@@ -5,7 +5,7 @@ import type {CrmOpportunity} from '../crm-domain';
 import type {CrmSnapshot} from '../shared/crm-client';
 import {
   CRM_ACTIVE_TIER_TONES, CRM_BOARD_COLUMNS, CRM_STATUS_LABELS, customerSignalBadge,
-  opportunityBoardColumn, type CrmBoardColumnKey, type CrmProfileRow,
+  opportunityBoardColumn, resolveSemanticTagTone, type CrmBoardColumnKey, type CrmProfileRow,
 } from '../shared/crm-view-model';
 import {Btn, Empty} from '../shared/ui';
 import type {CustomerActions} from './useCustomerActions';
@@ -103,15 +103,16 @@ export function CustomerBoard({
 
           return (
             <section
-              className={`crm-kanban-col${isOver ? ' is-drop-over' : ''}`}
+              className={`crm-kanban-col is-track-${colDef.tone}${isOver ? ' is-drop-over' : ''}`}
               key={colDef.key}
               aria-label={colDef.label}
               {...dropZone(colDef.key)}
             >
               <header className="crm-kanban-head">
                 <div className="crm-kanban-head-left">
-                  <i className={`crm-dot is-${colDef.tone}`} aria-hidden="true" />
-                  <strong>{colDef.label}</strong>
+                  <span className={`crm-pill is-${colDef.tone}`}>
+                    <strong>{colDef.label}</strong>
+                  </span>
                   <span className="crm-kanban-cnt crm-num">{cards.length}</span>
                 </div>
                 {oppIdsInCol.length > 0 && (
@@ -140,6 +141,12 @@ export function CustomerBoard({
                   const picked = Boolean(selectedOppIds[opp.id]);
                   const isDragging = draggingOppId === opp.id;
                   const selectValue = opp.status === 'won' ? 'won' : opp.stage;
+                  const hasPills = signalBadge.label !== '正常' || Boolean(profile.tier) || allTags.length > 0;
+                  const metaRight = typeof signals?.silentDays === 'number'
+                    ? `静默 ${signals.silentDays} 天`
+                    : profile.nextFollowup
+                      ? profile.nextFollowup.slice(5)
+                      : '';
 
                   return (
                     <article
@@ -165,53 +172,67 @@ export function CustomerBoard({
                           <strong>{profile.name}</strong>
                           {showOppTitle && <span className="crm-kcard-opp-title">{opp.title}</span>}
                         </button>
-                        {profile.tier && (
-                          <span className={`crm-pill-sm is-${CRM_ACTIVE_TIER_TONES[profile.tier]}`}>{profile.tier}</span>
-                        )}
                       </div>
 
                       <button type="button" className="crm-kcard-body" onClick={() => void openDrawer(profile.customerId)}>
-                        {(signalBadge.label !== '正常' || allTags.length > 0) && (
+                        {hasPills && (
                           <div className="crm-pill-group">
                             {signalBadge.label !== '正常' && (
-                              <span className={`crm-pill-sm is-${signalBadge.tone}`}>{signalBadge.label}</span>
+                              <span className={`crm-pill-sm is-dot is-${signalBadge.tone}`} data-tone={signalBadge.tone}>
+                                {signalBadge.label}
+                              </span>
                             )}
-                            {allTags.slice(0, 2).map(tag => (
-                              <span key={tag.id} className={`crm-pill-sm is-${tag.tone}`}>{tag.label}</span>
-                            ))}
-                            {allTags.length > 2 && <span className="crm-muted-dash">+{allTags.length - 2}</span>}
+                            {profile.tier && (
+                              <span
+                                className={`crm-pill-sm is-${CRM_ACTIVE_TIER_TONES[profile.tier]}`}
+                                data-tone={CRM_ACTIVE_TIER_TONES[profile.tier]}
+                              >
+                                {profile.tier} 档
+                              </span>
+                            )}
+                            {allTags.slice(0, 3).map(tag => {
+                              const tone = resolveSemanticTagTone(tag);
+                              return (
+                                <span key={tag.id} className={`crm-pill-sm is-${tone}`} data-tone={tone}>
+                                  {tag.label}
+                                </span>
+                              );
+                            })}
+                            {allTags.length > 3 && <span className="crm-muted-dash">+{allTags.length - 3}</span>}
                           </div>
                         )}
                         {profile.needs && <p className="crm-kcard-needs">{profile.needs}</p>}
-                        <div className="crm-kcard-foot">
-                          <span>{[profile.owner || '未分配', profile.cityPort].filter(Boolean).join(' · ')}</span>
-                          {typeof signals?.silentDays === 'number' && (
-                            <span className="crm-num">静默 {signals.silentDays} 天</span>
-                          )}
-                        </div>
                       </button>
 
-                      <div className="crm-kcard-actions">
-                        <select
-                          aria-label={`修改 ${profile.name} 商机阶段`}
-                          value={selectValue}
-                          onChange={e => void moveOpportunityWithUndo(
-                            opp,
-                            profile.name,
-                            e.target.value as CrmBoardColumnKey | 'paused' | 'lost',
-                          )}
-                        >
-                          {CRM_BOARD_COLUMNS.map(c => <option key={c.key} value={c.key}>{c.shortLabel}</option>)}
-                          <option value="paused">标记暂缓</option>
-                          <option value="lost">标记输单</option>
-                        </select>
-                        <button
-                          type="button"
-                          className="btn quiet crm-op-btn"
-                          onClick={() => navigate(`/orders/new?customerId=${encodeURIComponent(profile.customerId)}`)}
-                        >
-                          报价
-                        </button>
+                      <div className="crm-kcard-footer">
+                        <div className="crm-kcard-foot">
+                          <span className="crm-kcard-foot-owner">
+                            {[profile.owner || '未分配', profile.cityPort].filter(Boolean).join(' · ')}
+                          </span>
+                          {metaRight && <span className="crm-num">{metaRight}</span>}
+                        </div>
+                        <div className="crm-kcard-actions">
+                          <select
+                            aria-label={`修改 ${profile.name} 商机阶段`}
+                            value={selectValue}
+                            onChange={e => void moveOpportunityWithUndo(
+                              opp,
+                              profile.name,
+                              e.target.value as CrmBoardColumnKey | 'paused' | 'lost',
+                            )}
+                          >
+                            {CRM_BOARD_COLUMNS.map(c => <option key={c.key} value={c.key}>{c.shortLabel}</option>)}
+                            <option value="paused">标记暂缓</option>
+                            <option value="lost">标记输单</option>
+                          </select>
+                          <button
+                            type="button"
+                            className="crm-kcard-mini-btn"
+                            onClick={() => navigate(`/orders/new?customerId=${encodeURIComponent(profile.customerId)}`)}
+                          >
+                            去报价
+                          </button>
+                        </div>
                       </div>
                     </article>
                   );
