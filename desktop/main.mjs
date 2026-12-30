@@ -411,9 +411,25 @@ export function setupWindow(app, win, Menu, platform) {
   };
 }
 
+/**
+ * Disables HTTP/3 QUIC (UDP:443) before Chromium initializes networking so mobile
+ * hotspots and local TUN proxies that drop UDP:443 fall back cleanly to TCP instead
+ * of stalling embedded webviews (Meta / WhatsApp / Zalo).
+ * Set `VELA_ALLOW_QUIC=1` to explicitly opt out and re-enable QUIC.
+ */
+export function applyDesktopNetworkSwitches(appLike, env = process.env) {
+  const allowQuic = /^(?:1|true|yes|on)$/i.test(String(env?.VELA_ALLOW_QUIC ?? '').trim());
+  if (allowQuic) return {quicDisabled: false};
+  if (!appLike?.commandLine?.hasSwitch?.('disable-quic')) {
+    appLike?.commandLine?.appendSwitch?.('disable-quic');
+  }
+  return {quicDisabled: true};
+}
+
 export async function start(electron, config = {...loadConfig(), autoPrewarmBoundSlots: true},
   createRunner = options => new CodexRunner(options), launch = startLocalServer) {
   const {app, dialog} = electron;
+  applyDesktopNetworkSwitches(app);
   await app.whenReady();
   const root = app.getPath('userData');
   if (!config.standalone) return openWindow(electron, config, createRunner, root, () => app.quit());
@@ -2339,6 +2355,7 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
 
 if (process.versions.electron) {
   const electron = await import('electron');
+  applyDesktopNetworkSwitches(electron.app);
   if (electron.app.requestSingleInstanceLock()) void start(electron).catch(error => {
     electron.dialog.showErrorBox('Vela 启动失败', error.message);
     electron.app.quit();
