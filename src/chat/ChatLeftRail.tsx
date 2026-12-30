@@ -1,17 +1,22 @@
 import {useCallback, useMemo, useRef, useState, type DragEvent, type KeyboardEvent} from 'react';
 import {
-  ArrowClockwise,
-  ArrowDown,
-  ChatsCircle,
   DotsThree,
-  FunnelSimple,
-  MagnifyingGlass,
-  Plus,
-  SidebarSimple,
-  Tray,
   WarningCircle,
-  X,
 } from '@phosphor-icons/react';
+import {
+  LinearChatsIcon,
+  LinearCloseIcon,
+  LinearDockLeftIcon,
+  LinearListIcon,
+  LinearMetaIcon,
+  LinearNextIcon,
+  LinearPlusIcon,
+  LinearSearchIcon,
+  LinearSyncIcon,
+  LinearUnreadIcon,
+  LinearWhatsAppIcon,
+  LinearZaloIcon,
+} from '../shared/LinearIcons';
 import type {DesktopSyncStatus} from '../chat-desktop-bridge';
 import {CHAT_PLATFORMS, isMetaKey, type ChatPlatform, type WaAccount} from '../chat-types';
 import {Btn} from '../shared/ui';
@@ -41,6 +46,12 @@ function slotAvatarLabel(item: OrbitSlotItem): string {
   if (item.alias) return avatarInitials(item.alias);
   if (item.displayName !== item.defaultTitle) return avatarInitials(item.displayName);
   return item.isPrimary ? '主' : String(item.platformIndex + 1);
+}
+
+function OrbitPlatformIcon({platform}: {platform: ChatPlatform}) {
+  if (platform === 'zalo') return <LinearZaloIcon size={12}/>;
+  if (platform === 'meta') return <LinearMetaIcon size={12}/>;
+  return <LinearWhatsAppIcon size={12}/>;
 }
 
 export function ChatLeftRail({
@@ -295,7 +306,7 @@ export function ChatLeftRail({
           title={isLiveMode ? (isCompact ? '展开账号轨' : '收起为紧凑图标轨') : '收起左侧栏'}
           onClick={isLiveMode ? onToggleOrbitCompact : onCollapseRail}
         >
-          <SidebarSimple size={15} aria-hidden/>
+          {isLiveMode ? <LinearListIcon size={16}/> : <LinearDockLeftIcon size={16}/>}
         </button>
       </div>
 
@@ -310,7 +321,7 @@ export function ChatLeftRail({
               title={orbitPrefs.unreadOnly ? '显示全部账号' : '只看未读'}
               onClick={onToggleUnreadOnly}
             >
-              <FunnelSimple size={14} aria-hidden/>
+              <LinearUnreadIcon size={15}/>
               {!isCompact && <span>只看未读</span>}
               {unreadFilter.unreadAccountCount > 0 && (
                 <span className="chat-orbit-tool-count">{unreadFilter.unreadAccountCount}</span>
@@ -329,7 +340,7 @@ export function ChatLeftRail({
               disabled={!nextUnreadTarget || desktopBusyAction !== null}
               onClick={handleJumpNextUnread}
             >
-              <ArrowDown size={14} aria-hidden/>
+              <LinearNextIcon size={15}/>
               {!isCompact && <span>下一个</span>}
             </button>
 
@@ -341,7 +352,7 @@ export function ChatLeftRail({
               disabled={desktopBusyAction !== null || liveActionsDisabled}
               onClick={onAddSlot}
             >
-              <Plus size={14} aria-hidden/>
+              <LinearPlusIcon size={14}/>
             </button>
           </div>
 
@@ -413,8 +424,8 @@ export function ChatLeftRail({
                             <span className="chat-orbit-compact-badge">{item.unreadBadge}</span>
                           )}
                           {isCompact && (
-                            <span className="chat-orbit-platform-chip">
-                              {PLATFORM_SHORT_LABEL[item.platform].slice(0, 1)}
+                            <span className="chat-orbit-platform-chip" title={PLATFORM_SHORT_LABEL[item.platform]}>
+                              <OrbitPlatformIcon platform={item.platform}/>
                             </span>
                           )}
                         </span>
@@ -543,7 +554,7 @@ export function ChatLeftRail({
                   disabled={desktopBusyAction !== null || liveActionsDisabled}
                   onClick={onRefreshLiveSync}
                 >
-                  <ArrowClockwise size={14} aria-hidden/>
+                  <LinearSyncIcon size={14}/>
                 </button>
               </div>
             ) : (
@@ -583,7 +594,7 @@ export function ChatLeftRail({
                   disabled={desktopBusyAction !== null || liveActionsDisabled}
                   onClick={onRefreshLiveSync}
                 >
-                  <ArrowClockwise size={13} aria-hidden/>
+                  <LinearSyncIcon size={13}/>
                   {desktopBusyAction === 'refresh' ? '同步中…' : '立即同步'}
                 </Btn>
               </>
@@ -629,7 +640,7 @@ export function ChatLeftRail({
           <div className="chat-rail-scroll">
             <div className="chat-rail-search-wrap">
               <div className="chat-search">
-                <MagnifyingGlass size={14} aria-hidden/>
+                <LinearSearchIcon size={14}/>
                 <input
                   type="search"
                   maxLength={MAX_CHAT_SEARCH_LENGTH}
@@ -646,7 +657,7 @@ export function ChatLeftRail({
                     aria-label="清空搜索"
                     onClick={onClearSearch}
                   >
-                    <X size={13} aria-hidden/>
+                    <LinearCloseIcon size={13}/>
                   </button>
                 )}
               </div>
@@ -659,7 +670,7 @@ export function ChatLeftRail({
                 aria-current={!needsReplyOnly ? 'page' : undefined}
                 onClick={() => onChangeNeedsReply(false)}
               >
-                <ChatsCircle size={15} aria-hidden/>
+                <LinearChatsIcon size={15}/>
                 <span>全部会话</span>
                 {!needsReplyOnly && allCountLabel && (
                   <span className="chat-rail-nav-count">{allCountLabel}</span>
@@ -671,7 +682,7 @@ export function ChatLeftRail({
                 aria-current={needsReplyOnly ? 'page' : undefined}
                 onClick={() => onChangeNeedsReply(true)}
               >
-                <Tray size={15} aria-hidden/>
+                <LinearUnreadIcon size={15}/>
                 <span>待回复</span>
                 {needsReplyCount !== null && needsReplyCount > 0 && (
                   <span className="chat-rail-nav-count is-warn">{needsReplyCount}</span>
@@ -751,7 +762,7 @@ export function ChatLeftRail({
               title="刷新"
               onClick={onRefreshArchive}
             >
-              <ArrowClockwise size={15} aria-hidden/>
+              <LinearSyncIcon size={15}/>
             </button>
           </div>
         </>

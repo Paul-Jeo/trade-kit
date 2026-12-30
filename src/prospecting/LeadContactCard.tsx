@@ -2,16 +2,18 @@ import {useEffect, useState} from 'react';
 import {
   ArrowSquareOut,
   Check,
-  Copy,
-  EnvelopeSimple,
   Globe,
   LinkSimple,
   MapPin,
-  Phone,
   User,
-  WhatsappLogo,
 } from '@phosphor-icons/react';
 import type {LeadDossier, LeadEnrichmentStatus} from '../prospect-types';
+import {
+  LinearCopyIcon,
+  LinearMailIcon,
+  LinearPhoneIcon,
+  LinearWhatsAppIcon,
+} from '../shared/LinearIcons';
 import {Btn} from '../shared/ui';
 
 function enrichmentBadge(status?: LeadEnrichmentStatus): {label: string; tone: 'ok' | 'warn' | 'danger' | 'muted'} {
@@ -95,7 +97,7 @@ export function LeadContactCard({
 
         <div className="prospecting-cw-contact-item">
           <span className="prospecting-cw-contact-k">
-            <EnvelopeSimple size={13} aria-hidden="true"/>
+            <LinearMailIcon size={13}/>
             邮箱
           </span>
           <div className="prospecting-cw-contact-v">
@@ -108,7 +110,7 @@ export function LeadContactCard({
                   aria-label="复制邮箱"
                   onClick={() => void handleCopy('email', lead.email!)}
                 >
-                  {copiedKey === 'email' ? <Check size={12}/> : <Copy size={12}/>}
+                  {copiedKey === 'email' ? <Check size={12}/> : <LinearCopyIcon size={12}/>}
                 </button>
               </>
             ) : (
@@ -119,7 +121,7 @@ export function LeadContactCard({
 
         <div className="prospecting-cw-contact-item">
           <span className="prospecting-cw-contact-k">
-            <Phone size={13} aria-hidden="true"/>
+            <LinearPhoneIcon size={13}/>
             电话
           </span>
           <div className="prospecting-cw-contact-v">
@@ -134,7 +136,7 @@ export function LeadContactCard({
                   aria-label="复制电话"
                   onClick={() => void handleCopy('phone', lead.phone!)}
                 >
-                  {copiedKey === 'phone' ? <Check size={12}/> : <Copy size={12}/>}
+                  {copiedKey === 'phone' ? <Check size={12}/> : <LinearCopyIcon size={12}/>}
                 </button>
               </>
             ) : (
@@ -145,7 +147,7 @@ export function LeadContactCard({
 
         <div className="prospecting-cw-contact-item">
           <span className="prospecting-cw-contact-k">
-            <WhatsappLogo size={13} aria-hidden="true"/>
+            <LinearWhatsAppIcon size={13}/>
             WhatsApp
           </span>
           <div className="prospecting-cw-contact-v">
@@ -165,7 +167,7 @@ export function LeadContactCard({
                   aria-label="复制 WhatsApp"
                   onClick={() => void handleCopy('whatsapp', lead.whatsapp!)}
                 >
-                  {copiedKey === 'whatsapp' ? <Check size={12}/> : <Copy size={12}/>}
+                  {copiedKey === 'whatsapp' ? <Check size={12}/> : <LinearCopyIcon size={12}/>}
                 </button>
               </>
             ) : (

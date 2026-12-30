@@ -1,34 +1,22 @@
-/* 紧凑单行建档语义状态带（32–36px，1px 底线，零嵌套卡片，仅既有 Token） */
+/* 紧凑单行建档语义状态带（36px 扁平单色细线 + 6px 语义色点，零彩底胶囊） */
 .chat-filing-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 34px;
-  padding: 4px 12px;
+  min-height: 36px;
+  padding: 4px 16px;
   border-bottom: 1px solid var(--sep);
-  background: var(--surface-2);
-  color: var(--ink);
-  font-size: 12px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--fs-12);
   line-height: 1.35;
   min-width: 0;
 }
 
 .chat-rp-profile > .chat-filing-bar {
-  margin: -14px -16px 0;
+  margin: -16px -16px 0;
   padding: 4px 16px;
-}
-
-.chat-filing-bar.is-processing {
-  background: var(--brand-soft);
-}
-
-.chat-filing-bar.is-filed {
-  background: var(--ok-soft);
-}
-
-.chat-filing-bar.is-conflict {
-  background: var(--warn-soft);
 }
 
 .chat-filing-main {
@@ -42,7 +30,17 @@
 .chat-filing-icon {
   display: inline-flex;
   align-items: center;
-  color: var(--ink-2);
+  justify-content: center;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.chat-filing-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+  display: inline-block;
   flex-shrink: 0;
 }
 
@@ -50,12 +48,12 @@
   color: var(--brand);
 }
 
-.chat-filing-bar.is-filed .chat-filing-icon {
-  color: var(--ok);
+.chat-filing-bar.is-filed .chat-filing-dot {
+  background: var(--ok);
 }
 
-.chat-filing-bar.is-conflict .chat-filing-icon {
-  color: var(--warn);
+.chat-filing-bar.is-conflict .chat-filing-dot {
+  background: var(--warn);
 }
 
 .chat-filing-spin {
@@ -69,7 +67,7 @@
 
 .chat-filing-label {
   font-weight: 500;
-  color: var(--ink);
+  color: var(--ink-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -78,18 +76,18 @@
 .chat-filing-actions {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-shrink: 0;
 }
 
 .chat-filing-act {
   height: 24px;
-  padding: 0 6px;
+  padding: 0 4px;
   border: 0;
   border-radius: var(--r-sm);
   background: transparent;
   color: var(--ink-2);
-  font-size: 11px;
+  font-size: var(--fs-12);
   font-weight: 500;
   white-space: nowrap;
   transition: background var(--t-quick) var(--e-in), color var(--t-quick) var(--e-in);
@@ -113,11 +111,11 @@
 }
 
 .chat-filing-error {
-  padding: 6px 12px;
+  padding: 6px 16px;
   border-bottom: 1px solid var(--sep);
   background: var(--danger-soft);
   color: var(--danger);
-  font-size: 11px;
+  font-size: var(--fs-12);
   line-height: 1.4;
 }
 

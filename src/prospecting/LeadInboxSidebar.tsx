@@ -1,16 +1,6 @@
-import {
-  AddressBook,
-  ChatCircleText,
-  Clock,
-  EnvelopeSimple,
-  EyeSlash,
-  MagnifyingGlassPlus,
-  PaperPlaneTilt,
-  Phone,
-  UsersThree,
-} from '@phosphor-icons/react';
 import {deriveLeadStage} from '../prospect-rules';
 import type {LeadSummary, ProspectLeadFilters, ProspectLeadStage} from '../prospect-types';
+import {LinearMailIcon, LinearPhoneIcon, LinearPlusIcon} from '../shared/LinearIcons';
 import {Btn} from '../shared/ui';
 import {DOSSIER_STATUS_META, SCREENING_STATUS_LABELS} from './dossier-state';
 import {SOURCE_MODE_OPTIONS} from './prospecting-state';
@@ -40,13 +30,11 @@ export function leadStageTone(stage: ProspectLeadStage): 'ok' | 'info' | 'warn' 
   return 'muted';
 }
 
-function stageIcon(id: LeadStageFilter) {
-  if (id === 'all') return <UsersThree size={15} aria-hidden="true"/>;
-  if (id === 'pending_review') return <Clock size={15} aria-hidden="true"/>;
-  if (id === 'contacted') return <PaperPlaneTilt size={15} aria-hidden="true"/>;
-  if (id === 'replied') return <ChatCircleText size={15} aria-hidden="true"/>;
-  if (id === 'converted') return <AddressBook size={15} aria-hidden="true"/>;
-  return <EyeSlash size={15} aria-hidden="true"/>;
+function stageDotTone(id: LeadStageFilter): 'ok' | 'info' | 'warn' | 'muted' {
+  if (id === 'replied' || id === 'converted') return 'ok';
+  if (id === 'contacted') return 'info';
+  if (id === 'pending_review') return 'warn';
+  return 'muted';
 }
 
 export function countLeadsByStage(leads: readonly LeadSummary[]): Record<LeadStageFilter, number> {
@@ -93,7 +81,7 @@ export function LeadInboxSidebar({
     <aside className="prospecting-cw-sidebar" aria-label="线索分组与筛选">
       <div className="prospecting-cw-sidebar-top">
         <Btn className="prospecting-cw-discover-btn" onClick={onDiscover}>
-          <MagnifyingGlassPlus size={15} aria-hidden="true"/>
+          <LinearPlusIcon size={14}/>
           发现新客户
         </Btn>
       </div>
@@ -111,7 +99,9 @@ export function LeadInboxSidebar({
               onClick={() => onChangeFilters({...filters, stage: bucket.id === 'all' ? undefined : bucket.id})}
             >
               <span className="prospecting-cw-stage-label">
-                {stageIcon(bucket.id)}
+                {bucket.id !== 'all' && (
+                  <span className={`prospecting-dot is-${stageDotTone(bucket.id)}`} aria-hidden="true"/>
+                )}
                 <span>{bucket.label}</span>
               </span>
               <span className="prospecting-cw-stage-count prospecting-num">{counts[bucket.id]}</span>
@@ -122,7 +112,7 @@ export function LeadInboxSidebar({
 
       <div className="prospecting-cw-filters">
         <div className="prospecting-cw-filter-head">
-          <span>快捷筛选</span>
+          <span>筛选</span>
           {hasSecondaryFilter && (
             <button
               type="button"
@@ -143,7 +133,7 @@ export function LeadInboxSidebar({
             className={`prospecting-cw-toggle-btn${filters.hasEmail === true ? ' is-active' : ''}`}
             onClick={() => onChangeFilters({...filters, hasEmail: filters.hasEmail === true ? undefined : true})}
           >
-            <EnvelopeSimple size={13} aria-hidden="true"/>
+            <LinearMailIcon size={13}/>
             有邮箱
           </button>
           <button
@@ -153,7 +143,7 @@ export function LeadInboxSidebar({
             className={`prospecting-cw-toggle-btn${filters.hasPhone === true ? ' is-active' : ''}`}
             onClick={() => onChangeFilters({...filters, hasPhone: filters.hasPhone === true ? undefined : true})}
           >
-            <Phone size={13} aria-hidden="true"/>
+            <LinearPhoneIcon size={13}/>
             有电话
           </button>
         </div>
