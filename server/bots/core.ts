@@ -27,6 +27,7 @@ import { ConcurrencyGate } from "../http/budget.ts";
 import { hash, lockWorkspaceTx, store, workspaceId } from "../store.ts";
 import { lockSources, propose, type Source } from "./decisions.ts";
 import { owned, ownerKey, policy, prove, transaction } from "./scheduler.ts";
+import { proposeFollowupTx } from "./silent.ts";
 import { ownedBot, patchDocument } from "./workspace-bots.ts";
 import { bad, conflict, fields, forbidden, operation, uuid, validate, object, type Actor } from "./validation.ts";
 
@@ -126,6 +127,7 @@ export function core(a: Actor, action: string, input: unknown) {
       def.access === "read" ? VELA_CORE_MAX_ARGS_BYTES : VELA_CORE_MAX_PROPOSE_BYTES;
     if (bytes(args) > max) throw new ApiError(413, "工具参数过大");
     validate(def.inputSchema, args);
+    if (tool === "vela_reply_propose" && args.reminderId && (args.threadId || args.customerId || args.accountId || args.companyId)) bad();
     const bot = await ownedBot(c, a, grant.botId, false);
     const raw = bot.coreGrants;
     if (!raw?.enabled || bot.paused || !allowed(a, raw, grant.purpose).includes(tool) ||
@@ -135,7 +137,9 @@ export function core(a: Actor, action: string, input: unknown) {
     if (tool === "vela_share_create" && args.confirmed !== true) forbidden();
     await checkTask(c, a, grant);
     let scopedCustomers: Set<string> | undefined;
-    if (def.access === "write") {
+    // Proactive drafts use proposal permissions and budgets, but need a durable write receipt.
+    const dispatch = tool === "vela_reply_propose" && args.reminderId === undefined ? "write" : def.access;
+    if (dispatch === "write") {
       const opId = operation(input.opId);
       await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
         [JSON.stringify([...ownerKey(a),tool,opId])]);
@@ -149,7 +153,7 @@ export function core(a: Actor, action: string, input: unknown) {
     let response: { result: unknown; receipt?: VelaCoreToolReceipt; mutatedScopes?: VelaCoreMutationScope[];
       workspaceRevision?: number; versions?: Record<string, number>; deduplicated?: boolean };
     let advanced = false;
-    switch (def.access) {
+    switch (dispatch) {
       case "read":
         response = { result: await read(c, a, grant, g, accounts, tool, args) };
         break;
@@ -204,6 +208,8 @@ export type WriteResult = Omit<VelaCoreToolReceipt, "opId" | "tool" | "mutatedSc
 async function writeTx(c: PoolClient, a: Actor, grant: Grant, bot: BotProfile, g: BotCoreGrants, accounts: string[],
   tool: VelaCoreToolName, args: Args, opId: string, scopedCustomers?: Set<string>): Promise<WriteResult> {
   switch (tool) {
+    case "vela_reply_propose":
+      return proposeFollowupTx(c,a,bot.id,g,accounts,args,evidence(grant,args.evidence));
     case "vela_bot_update_memory":
     case "vela_bot_update_soul": {
       prove(await policy(c,a),a);
