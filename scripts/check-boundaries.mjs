@@ -6,10 +6,10 @@ import {parseSync, transformWithOxc} from 'vite';
 
 const read = file => readFileSync(file, 'utf8');
 export const assetExtensions = new Set([
-  '.css', '.json', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.ico', '.woff', '.woff2', '.ttf', '.pdf',
+  '.css', '.json', '.md', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.ico', '.woff', '.woff2', '.ttf', '.pdf',
 ]);
 export const frontendFeatures = new Set([
-  'orders', 'crm', 'itineraries', 'templates', 'overview', 'products', 'glossary', 'settings', 'share', 'chat', 'bots', 'kb', 'prospecting',
+  'orders', 'crm', 'itineraries', 'templates', 'overview', 'products', 'glossary', 'settings', 'share', 'chat', 'bots', 'kb', 'prospecting', 'trade-guide',
 ]);
 export const knownSrcDirs = new Set(['app', 'shared', 'styles', 'fixtures', ...frontendFeatures]);
 const layerRank = {core: 0, shared: 1, feature: 2, app: 3};

@@ -2,6 +2,7 @@ import {useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type
 import {Link, NavLink, useLocation, useSearchParams} from 'react-router-dom';
 import {
   AddressBook,
+  BookOpen,
   BookOpenText,
   Books,
   Buildings,
@@ -9,11 +10,15 @@ import {
   CaretRight,
   CaretUpDown,
   ChatCircleText,
+  ChatTeardropText,
+  Compass,
   Desktop,
   FileText,
+  FlowArrow,
   FolderSimple,
   GearSix,
   Layout,
+  Megaphone,
   MetaLogo,
   PlugsConnected,
   Plus,
@@ -30,6 +35,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 import type {ChatPlatform} from '../chat-types';
+import type {TradeGuideSectionId} from '../trade-guide/manifest';
 import {phase2, phase3, phase4} from '../features';
 import {stageNames} from '../orders/OrderStage';
 import {documentSections, linkedSections, orderProblems, type Section} from '../orders/disclosure';
@@ -43,6 +49,7 @@ import {useStore} from '../shared/store-context';
 import {
   POPOVER_VIEWPORT_MARGIN,
   activePrimarySection,
+  activeTradeGuideSection,
   chatPlatformItems,
   chatPlatformPath,
   clampPopoverLayout,
@@ -59,6 +66,7 @@ import {
   shouldAutoExpandOrderDocs,
   syncExpandedGroupsOnRouteChange,
   toggleExpandedGroup,
+  tradeGuideSubnavItems,
   visibleLibrarySubnavItems,
   type ExpandableGroupId,
   type PrimarySection,
@@ -138,7 +146,15 @@ function primaryIcon(id: PrimarySection, active: boolean) {
   if (id === 'orders') return <Receipt size={16} weight={weight} aria-hidden="true"/>;
   if (id === 'bots') return <Robot size={16} weight={weight} aria-hidden="true"/>;
   if (id === 'library') return <Books size={16} weight={weight} aria-hidden="true"/>;
+  if (id === 'trade-guide') return <Compass size={16} weight={weight} aria-hidden="true"/>;
   return <GearSix size={16} weight={weight} aria-hidden="true"/>;
+}
+
+function tradeGuideSectionIcon(id: TradeGuideSectionId) {
+  if (id === 'intro') return <BookOpen size={14} aria-hidden="true"/>;
+  if (id === 'workflow') return <FlowArrow size={14} aria-hidden="true"/>;
+  if (id === 'marketing') return <Megaphone size={14} aria-hidden="true"/>;
+  return <ChatTeardropText size={14} aria-hidden="true"/>;
 }
 
 function settingIcon(id: SettingsSectionId) {
@@ -572,6 +588,30 @@ export function OrderSidebar({
               </NavLink>
             </li>
           ))}
+        </ul>
+      );
+    }
+
+    if (groupId === 'trade-guide') {
+      const activeSection = activeTradeGuideSection(location.pathname);
+      return (
+        <ul className={listClass}>
+          {tradeGuideSubnavItems.map(item => {
+            const active = activePrimary === 'trade-guide' && activeSection === item.id;
+            return (
+              <li key={item.id} className="sb-tree-item">
+                <Link
+                  to={item.to}
+                  className={`sb-leaf${active ? ' is-active' : ''}`}
+                  aria-current={active ? 'page' : undefined}
+                >
+                  {tradeGuideSectionIcon(item.id)}
+                  <span>{item.label}</span>
+                  {!item.hasArticles && <span className="sb-leaf-tag">待补</span>}
+                </Link>
+              </li>
+            );
+          })}
         </ul>
       );
     }

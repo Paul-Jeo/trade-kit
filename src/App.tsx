@@ -47,6 +47,7 @@ const RecordsPage = lazy(() => import('./orders/RecordsPage').then(m => ({defaul
 const ProductLibraryPage = lazy(() => import('./products/ProductLibrary').then(m => ({default: m.ProductLibraryPage})));
 const GlossaryPage = lazy(() => import('./glossary/GlossaryPage').then(m => ({default: m.GlossaryPage})));
 const KnowledgeBasePage = lazy(() => import('./kb/KnowledgeBasePage').then(m => ({default: m.KnowledgeBasePage})));
+const TradeGuidePage = lazy(() => import('./trade-guide/TradeGuidePage').then(m => ({default: m.TradeGuidePage})));
 const CustomerLibraryPage = lazy(() => import('./crm/CustomerLibrary').then(m => ({default: m.CustomerLibraryPage})));
 const ItineraryPage = lazy(() => import('./itineraries/ItineraryPage').then(m => ({default: m.ItineraryPage})));
 const BotsPage = lazy(() => import('./bots/BotsPage').then(m => ({default: m.BotsPage})));
@@ -323,6 +324,9 @@ function WorkspaceApp() {
             <Route path="/records" element={<RecordsPage/>}/>
             {phase2.enabled && <><Route path="/library" element={<ProductLibraryPage/>}/><Route path="/glossary" element={<GlossaryPage/>}/></>}
             <Route path="/knowledge" element={<KnowledgeBasePage/>}/>
+            <Route path="/trade-guide" element={<TradeGuidePage/>}/>
+            <Route path="/trade-guide/:section" element={<TradeGuidePage/>}/>
+            <Route path="/trade-guide/:section/:slug" element={<TradeGuidePage/>}/>
             {phase3.enabled && <Route path="/customers" element={<CustomerLibraryPage/>}/>}
             {phase3.enabled && <Route path="/itineraries" element={<ItineraryPage/>}/>}
             {phase3.enabled && <Route path="/itineraries/*" element={<ItineraryPage/>}/>}

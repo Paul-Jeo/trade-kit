@@ -2920,7 +2920,7 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   const navOrder = await page.evaluate(() =>
     Array.from(document.querySelectorAll('#app-sidebar .sb-nav .sb-row .sb-row-label')).map(el => el.textContent?.trim()),
   );
-  assert.deepEqual(navOrder, ['概览', '聊天', '主动获客', '客户', '行程与纪要', '订单', 'Bots', '资料', '设置']);
+  assert.deepEqual(navOrder, ['概览', '聊天', '主动获客', '客户', '行程与纪要', '订单', 'Bots', '资料', '外贸知识库', '设置']);
   await page.locator('[data-shell-right-toggle="header"]').waitFor({state: 'visible'});
   assert.equal(await countVisibleRightToggles(page), 1);
 
@@ -6964,4 +6964,184 @@ test('customer itinerary planning, overlap warning, meeting minutes, and custome
   await page.getByRole('heading', {name: /行程与会议纪要/}).waitFor();
   await page.locator('.crm-drawer').getByText('胡志明展位面谈').waitFor();
   await page.locator('.crm-drawer').getByText('展位面谈纪要').waitFor();
+});
+
+test('TradeGuide static docs workbench: sidebar tree, copy script, script-only mode, lightbox, Bot concurrent retreat, 54px rail, 390px mobile, and dark/light modes', async context => {
+  const data = qaWorkspace();
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', err => errors.push(err.message));
+
+  await page.addInitScript(id => {
+    localStorage.setItem('trade-kit-current-company', id);
+    window.__tgCopied = [];
+    window.__tgCopyShouldFail = false;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async text => {
+          if (window.__tgCopyShouldFail) throw new Error('clipboard denied');
+          window.__tgCopied.push(text);
+        },
+      },
+    });
+  }, data.companies[0].id);
+
+  await page.route('**/*', route => {
+    const req = route.request();
+    const {pathname} = new URL(req.url());
+    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: '外贸助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-30T00:00:00Z', updatedAt: '2026-12-30T00:00:00Z'}], chats: [], automations: []}});
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
+    if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
+    if (pathname === '/api/crm/snapshot') return route.fulfill({json: makeBrowserCrmSnapshot([])});
+    errors.push(`unexpected route: ${req.method()} ${pathname}`);
+    return route.fulfill({status: 404, json: {error: 'unexpected'}});
+  });
+
+  // 1. Verify updated sidebar order, '企业知识库' label under 资料, and 4 exclusive sections under 外贸知识库
+  await page.goto('https://trade-kit.test/trade-guide');
+  await page.waitForURL(/\/trade-guide\/sales\/facebook-chat-playbook/);
+  const sidebar = page.locator('#app-sidebar');
+  await sidebar.locator('.sb-nav').waitFor();
+
+  const navOrder = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('#app-sidebar .sb-nav .sb-row .sb-row-label')).map(el => el.textContent?.trim()),
+  );
+  assert.deepEqual(navOrder, ['概览', '聊天', '主动获客', '客户', '行程与纪要', '订单', 'Bots', '资料', '外贸知识库', '设置']);
+
+  // Expand 资料 and verify 企业知识库 keeps /knowledge route
+  await sidebar.getByRole('button', {name: '资料'}).click();
+  const enterpriseKbLink = sidebar.getByRole('link', {name: '企业知识库'});
+  await enterpriseKbLink.waitFor();
+  assert.equal(await enterpriseKbLink.getAttribute('href'), '/knowledge');
+
+  // Verify 4 exclusive sections under 外贸知识库
+  for (const label of ['外贸入门', '外贸流程', '外贸营销', '外贸销售']) {
+    await sidebar.getByRole('link', {name: new RegExp(label)}).waitFor();
+  }
+  await sidebar.getByRole('link', {name: /外贸入门/}).click();
+  await page.waitForURL(/\/trade-guide\/intro/);
+  await page.getByRole('heading', {name: '「外贸入门」板块内容整理中'}).waitFor();
+
+  await sidebar.getByRole('link', {name: /外贸流程/}).click();
+  await page.waitForURL(/\/trade-guide\/workflow/);
+  await page.getByRole('heading', {name: '「外贸流程」板块内容整理中'}).waitFor();
+
+  await sidebar.getByRole('link', {name: /外贸营销/}).click();
+  await page.waitForURL(/\/trade-guide\/marketing/);
+  await page.getByRole('heading', {name: '「外贸营销」板块内容整理中'}).waitFor();
+
+  await page.getByRole('button', {name: /先看已上线的「外贸销售」实战手册/}).click();
+  await page.waitForURL(/\/trade-guide\/sales\/facebook-chat-playbook/);
+  await page.getByRole('heading', {name: /Facebook 外贸聊天用户培训知识库/}).waitFor();
+
+  // 2. Verify script copy (success & honest failure), script-only filter, lightbox, and search empty state
+  const firstCopyBtn = page.locator('[data-tg-copy-script]').first();
+  await firstCopyBtn.click();
+  await firstCopyBtn.locator('text=已复制').waitFor();
+  assert.equal(await firstCopyBtn.evaluate(el => el.classList.contains('is-copied')), true);
+  assert.equal(await page.evaluate(() => window.__tgCopied.length), 1);
+
+  await page.evaluate(() => { window.__tgCopyShouldFail = true; });
+  const secondCopyBtn = page.locator('[data-tg-copy-script]').nth(1);
+  await secondCopyBtn.click();
+  await page.locator('.toast[data-kind="error"]').waitFor();
+  assert.equal(await secondCopyBtn.evaluate(el => el.classList.contains('is-copied')), false);
+  await page.evaluate(() => { window.__tgCopyShouldFail = false; });
+
+  // Script-only mode hides TOC and shows only script cards + return banner
+  assert.equal(await page.locator('.tg-toc-col').count(), 1);
+  await page.locator('[data-tg-script-only-toggle="true"]').click();
+  await page.locator('[data-tg-script-banner="true"]').waitFor();
+  assert.equal(await page.locator('.tg-toc-col').count(), 0);
+  assert.equal(await page.locator('.tg-script-card').count(), 4);
+  assert.equal(await page.locator('.tg-table-wrap').count(), 0);
+  await page.getByRole('button', {name: '返回全文阅读'}).click();
+  await page.locator('.tg-toc-col').waitFor();
+  assert.equal(await page.locator('.tg-table-wrap').count(), 1);
+
+  // Lightbox opens on figure click and closes on Escape
+  await page.locator('[data-tg-open-lightbox="true"]').click();
+  await page.getByRole('dialog').waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog').waitFor({state: 'detached'});
+
+  // Full-text search: empty state + quick search recovery
+  const searchInput = page.getByLabel('搜索外贸知识库');
+  await searchInput.fill('不存在的测试检索词');
+  await page.getByRole('heading', {name: /未找到包含“不存在的测试检索词”的文档/}).waitFor();
+  await page.getByRole('button', {name: '试搜“MOQ”'}).click();
+  await page.locator('.tg-doc-list-col .tg-hl', {hasText: /MOQ/i}).first().waitFor();
+  await page.getByRole('button', {name: '清空搜索'}).click();
+
+  // 3. 1440px + 312px Global Bot sidebar concurrent retreat -> TOC yields to topbar 大纲 dropdown + 0 horizontal overflow
+  await page.keyboard.press('Control+.');
+  await page.locator('.global-bot-sidebar').waitFor();
+  assert.equal(await page.locator('.tg-toc-col').count(), 0, 'TOC must yield at <=1440px when global 312px Bot sidebar opens');
+  await page.locator('[data-tg-dropdown-trigger="toc"]').click();
+  await page.getByRole('dialog', {name: '本页大纲'}).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog', {name: '本页大纲'}).waitFor({state: 'detached'});
+  assert.equal(
+    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+    0,
+    '1440px TradeGuide + 312px Bot sidebar must have 0 horizontal overflow',
+  );
+
+  // 4. 54px collapsed rail popover for 外贸知识库
+  await sidebar.getByRole('button', {name: '收起侧边栏'}).click();
+  await sidebar.locator('[data-sb-group-trigger="trade-guide"]').click();
+  const railPopover = sidebar.locator('.sb-popover');
+  await railPopover.waitFor();
+  await railPopover.getByRole('link', {name: /外贸入门/}).click();
+  await page.waitForURL(/\/trade-guide\/intro/);
+  await sidebar.getByRole('button', {name: '展开侧边栏'}).click();
+  await page.keyboard.press('Control+.');
+  await page.locator('.global-bot-sidebar').waitFor({state: 'detached'});
+
+  // Return to sales doc for dark/light & mobile geometry verification
+  await page.goto('https://trade-kit.test/trade-guide/sales/facebook-chat-playbook');
+  await page.getByRole('heading', {name: /Facebook 外贸聊天用户培训知识库/}).waitFor();
+
+  // 5. Dark & Light mode check
+  for (const scheme of ['dark', 'light']) {
+    await page.emulateMedia({colorScheme: scheme});
+    const metrics = await page.evaluate(() => ({
+      overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      readerOverflowX: Math.max(
+        0,
+        (document.querySelector('.tg-reader-scroll')?.scrollWidth ?? 0) -
+          (document.querySelector('.tg-reader-scroll')?.clientWidth ?? 0),
+      ),
+      surfaceBg: getComputedStyle(document.querySelector('.tg-reader-scroll')).backgroundColor,
+      inkColor: getComputedStyle(document.querySelector('.tg-art-head h1')).color,
+    }));
+    assert.equal(metrics.overflowX, 0, `${scheme} mode must have 0 document overflow`);
+    assert.equal(metrics.readerOverflowX, 0, `${scheme} mode reader must have 0 horizontal overflow`);
+    assert.notEqual(metrics.surfaceBg, metrics.inkColor, `${scheme} mode text must contrast against surface`);
+  }
+
+  // 6. 390px mobile viewport: 0 horizontal overflow + topbar 目录/大纲 dropdowns
+  await page.setViewportSize({width: 390, height: 844});
+  await page.locator('[data-tg-dropdown-trigger="docs"]').waitFor();
+  assert.equal(
+    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+    0,
+    '390px mobile TradeGuide must have 0 horizontal overflow',
+  );
+  await page.locator('[data-tg-dropdown-trigger="docs"]').click();
+  await page.getByRole('dialog', {name: '板块文档目录'}).waitFor();
+  await page.keyboard.press('Escape');
 });
