@@ -142,6 +142,9 @@ freight、insurance、validUntil、origin、terms、bank、beneficiary、account
 type Visual = {images?: string[]; hints?: unknown; paragraphs?: string[]; tables?: string[][][]; file?: string; orientation?: string};
 const isVisionUnsupported = (error: unknown) =>
   error instanceof Error && /image|vision|multimodal|HTTP (400|415|422)/i.test(error.message);
+const staticTextWarningPrefix = '模板保留了固定文案（请在预览中核对）：';
+const formatStaticTextWarning = (segments: string[]) =>
+  segments.length ? `${staticTextWarningPrefix}${segments.slice(0, 4).join(' / ')}` : undefined;
 
 function normalizeImportedHtml(source: string) {
   const unfenced = source.trim().replace(/^```(?:html)?\s*/i, '').replace(/\s*```$/i, '')
@@ -328,9 +331,8 @@ export async function prepareCompanyTemplateImport(body: unknown, signal: AbortS
             detectedDocType = parsed.detectedDocType;
             resolvedDocType = parsed.detectedDocType;
           }
-          if (parsed.staticTextWarnings.length) {
-            warnings.push(`模板保留了固定文案（请在预览中核对）：${parsed.staticTextWarnings.slice(0, 4).join(' / ')}`);
-          }
+          const initialStaticWarning = formatStaticTextWarning(parsed.staticTextWarnings);
+          if (initialStaticWarning) warnings.push(initialStaticWarning);
           fieldMappings = visualMappings(html);
           if (!repaired) {
             const draftForPreview = html;
@@ -371,7 +373,7 @@ export async function prepareCompanyTemplateImport(body: unknown, signal: AbortS
     custom.fieldMappings = fieldMappings.map(({location: _location, ...mapping}) => ({...mapping, originalText: ''}));
     const template = {...newCompanyTemplate(input.companyId, input.name), customTemplate: custom,
       paper: orientation === 'landscape' ? 'landscape' as const : 'portrait' as const};
-    return {template, docType: resolvedDocType, detectedDocType, fieldMappings, warnings, fallbackBuiltin, repairPreview};
+    return {template, docType: resolvedDocType, autoDocType: input.docType === 'auto', detectedDocType, fieldMappings, warnings, fallbackBuiltin, repairPreview};
   } finally {
     await rm(dir, {recursive: true, force: true});
   }
@@ -381,7 +383,7 @@ export async function importCompanyTemplate(body: unknown, signal: AbortSignal, 
   db?: Pick<Store, 'migrate' | 'transaction'>): Promise<TemplateImportResult> {
   const prepared = await prepareCompanyTemplateImport(body, signal, mockGenerate);
   let {template, fieldMappings, docType, detectedDocType} = prepared;
-  const {warnings, fallbackBuiltin, repairPreview} = prepared;
+  const {warnings, fallbackBuiltin, repairPreview, autoDocType} = prepared;
   const preview = (targetTemplate = template, targetDocType = docType, verifyVisual = false) =>
     renderTemplateExample({template: targetTemplate, docType: targetDocType, language: targetTemplate.language}, signal, 'images', verifyVisual);
   let previewPages;
@@ -396,7 +398,7 @@ export async function importCompanyTemplate(body: unknown, signal: AbortSignal, 
     if (repairPreview) {
       try {
         const fixed = await repairPreview(finalReason || '预览缺少商品资料。');
-        const nextDocType = fixed.detectedDocType ?? docType;
+        const nextDocType = autoDocType ? (fixed.detectedDocType ?? docType) : docType;
         const nextTemplate = {
           ...template,
           customTemplate: {
@@ -410,7 +412,12 @@ export async function importCompanyTemplate(body: unknown, signal: AbortSignal, 
         template = nextTemplate;
         fieldMappings = fixed.fieldMappings;
         docType = nextDocType;
-        if (fixed.detectedDocType) detectedDocType = fixed.detectedDocType;
+        if (autoDocType && fixed.detectedDocType) detectedDocType = fixed.detectedDocType;
+        for (let i = warnings.length - 1; i >= 0; i--) {
+          if (warnings[i].startsWith(staticTextWarningPrefix)) warnings.splice(i, 1);
+        }
+        const nextStaticWarning = formatStaticTextWarning(fixed.staticTextWarnings);
+        if (nextStaticWarning) warnings.push(nextStaticWarning);
         recovered = true;
       } catch (repairError) {
         signal.throwIfAborted();
@@ -420,6 +427,9 @@ export async function importCompanyTemplate(body: unknown, signal: AbortSignal, 
     if (!recovered) {
       template = {...template, customTemplate: {...customTemplate, builtinId: fallbackBuiltin, fieldMappings: []}};
       fieldMappings = [];
+      for (let i = warnings.length - 1; i >= 0; i--) {
+        if (warnings[i].startsWith(staticTextWarningPrefix)) warnings.splice(i, 1);
+      }
       const detail = finalReason.trim() ? `（${finalReason.trim().slice(0, 120)}）` : '';
       warnings.push(`原样式的预览没能显示完整商品资料${detail}，已换用工厂模板。请先看预览。`);
       previewPages = await preview(template, docType, false);

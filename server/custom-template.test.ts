@@ -822,3 +822,28 @@ test('PAUL-29: 1-step self-repair recovers when initial preview hides amounts fr
   assert.ok(imported.template.customTemplate?.html);
   assert.equal(imported.template.customTemplate?.builtinId, undefined);
 });
+
+test('PAUL-29: repairPreview preserves explicit manual docType and refreshes static-text warnings', async () => {
+  const data = {
+    filename: 'manual-quote.png',
+    mimeType: 'image/png',
+    docType: 'quotation',
+    dataBase64: (await readFile('server/pdf/template-preview-product.png')).toString('base64'),
+  };
+  let calls = 0;
+  const imported = await importCompanyTemplate(data, signal(), async () => {
+    calls++;
+    if (calls === 1) {
+      return '<style>.hide{display:none}</style><h1>{{doc.title}}</h1><p>Draft One Stale Boilerplate</p>{{#each items}}<p>{{item.name}} <span class="hide">{{item.price}} {{item.amount}}</span></p>{{/each}}<p class="hide">{{totals.total}}</p>';
+    }
+    return '<!-- docType: proforma --><h1>{{doc.title}}</h1><p>Repaired Boilerplate Motto</p>{{#each items}}<p>{{item.name}} {{item.price}} {{item.amount}}</p>{{/each}}<p>{{totals.total}}</p>';
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(imported.template.customTemplate?.docTypes, ['quotation']);
+  assert.equal(imported.detectedDocType, undefined);
+  assert.ok(imported.template.customTemplate?.html);
+  assert.equal(imported.template.customTemplate?.builtinId, undefined);
+  const joinedWarnings = imported.warnings.join('\n');
+  assert.match(joinedWarnings, /Repaired Boilerplate Motto/);
+  assert.doesNotMatch(joinedWarnings, /Draft One Stale Boilerplate/);
+});
