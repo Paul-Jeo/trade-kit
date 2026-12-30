@@ -1,18 +1,11 @@
 import {useCallback, useEffect, useState} from 'react';
 import {Link} from 'react-router-dom';
-import {
-  ArrowsClockwise,
-  CalendarBlank,
-  Check,
-  CheckCircle,
-  Copy,
-  NotePencil,
-  Plus,
-} from '@phosphor-icons/react';
+import {Check} from '@phosphor-icons/react';
 import type {Customer} from '../domain';
 import {
   ITINERARY_STATUS_LABELS,
   type ItineraryItem,
+  type ItineraryStatus,
   type MeetingMinute,
 } from '../itinerary-types';
 import {ItineraryModal} from '../itineraries/ItineraryModal';
@@ -28,7 +21,20 @@ import {
   syncMeetingMinuteToCrm,
   toggleMinuteActionItem,
 } from '../shared/itinerary-client';
+import {
+  LinearCalPinIcon,
+  LinearCopyIcon,
+  LinearNotebookIcon,
+  LinearPlusIcon,
+  LinearSyncIcon,
+} from '../shared/LinearIcons';
 import {useStore} from '../shared/store-context';
+
+function drawerStatusDot(status: ItineraryStatus): string {
+  if (status === 'confirmed') return 'is-ok';
+  if (status === 'planned') return 'is-warn';
+  return 'is-muted';
+}
 
 export function CustomerItinerarySection({
   customer,
@@ -128,7 +134,7 @@ export function CustomerItinerarySection({
               setItineraryModalOpen(true);
             }}
           >
-            <Plus size={13} aria-hidden="true"/>安排行程
+            <LinearPlusIcon size={13} />安排行程
           </button>
           <button
             type="button"
@@ -139,7 +145,7 @@ export function CustomerItinerarySection({
               setMinuteModalOpen(true);
             }}
           >
-            <NotePencil size={13} aria-hidden="true"/>记会议纪要
+            <LinearNotebookIcon size={13} />记会议纪要
           </button>
         </div>
       </div>
@@ -152,14 +158,14 @@ export function CustomerItinerarySection({
       ) : loading && !itineraries.length && !minutes.length ? (
         <p className="ov-muted-empty" role="status">正在加载行程与会议纪要…</p>
       ) : !itineraries.length && !minutes.length ? (
-        <p className="ov-muted-empty">暂无拜访行程或线下会议纪要。</p>
+        <p className="ov-muted-empty">—</p>
       ) : (
         <div className="itin-drawer-list">
           {itineraries.slice(0, 4).map(item => (
             <div key={item.id} className="itin-drawer-row">
               <div className="itin-drawer-row-main">
                 <div className="itin-drawer-row-title">
-                  <CalendarBlank size={13} aria-hidden="true"/>
+                  <LinearCalPinIcon size={13} />
                   <button
                     type="button"
                     className="itin-row-title-btn"
@@ -170,8 +176,9 @@ export function CustomerItinerarySection({
                   >
                     {item.title}
                   </button>
-                  <span className={`itin-status-tag is-${item.status}`}>
-                    {ITINERARY_STATUS_LABELS[item.status]}
+                  <span className="itin-status-dot-label">
+                    <span className={`itin-dot ${drawerStatusDot(item.status)}`} aria-hidden="true" />
+                    <span>{ITINERARY_STATUS_LABELS[item.status]}</span>
                   </span>
                 </div>
                 <div className="itin-drawer-row-meta itin-tabular">
@@ -188,7 +195,7 @@ export function CustomerItinerarySection({
                   setMinuteModalOpen(true);
                 }}
               >
-                <NotePencil size={13} aria-hidden="true"/>记纪要
+                <LinearNotebookIcon size={13} />记纪要
               </button>
             </div>
           ))}
@@ -200,7 +207,7 @@ export function CustomerItinerarySection({
                 <div className="itin-drawer-row">
                   <div className="itin-drawer-row-main">
                     <div className="itin-drawer-row-title">
-                      <NotePencil size={13} aria-hidden="true"/>
+                      <LinearNotebookIcon size={13} />
                       <button
                         type="button"
                         className="itin-row-title-btn"
@@ -213,7 +220,10 @@ export function CustomerItinerarySection({
                         {minute.title}
                       </button>
                       {minute.syncedCrmEventId && (
-                        <span className="itin-meta-tag is-synced">已同步</span>
+                        <span className="itin-status-dot-label">
+                          <span className="itin-dot is-ok" aria-hidden="true" />
+                          <span>已同步</span>
+                        </span>
                       )}
                     </div>
                     <div className="itin-drawer-row-meta itin-tabular">
@@ -228,22 +238,18 @@ export function CustomerItinerarySection({
                       className="itin-link-btn"
                       onClick={() => void handleCopy(minute)}
                     >
-                      {copiedId === minute.id ? <Check size={12} aria-hidden="true"/> : <Copy size={12} aria-hidden="true"/>}
+                      {copiedId === minute.id ? <Check size={12} aria-hidden="true"/> : <LinearCopyIcon size={12} />}
                       复制
                     </button>
-                    {!minute.syncedCrmEventId ? (
+                    {!minute.syncedCrmEventId && (
                       <button
                         type="button"
                         className="itin-link-btn"
                         disabled={syncingId === minute.id}
                         onClick={() => void handleSync(minute)}
                       >
-                        <ArrowsClockwise size={12} aria-hidden="true"/>同步跟进
+                        <LinearSyncIcon size={12} />同步
                       </button>
-                    ) : (
-                      <span className="itin-drawer-synced-icon" title="已同步至客户跟进记录">
-                        <CheckCircle size={13} aria-hidden="true"/>
-                      </span>
                     )}
                   </div>
                 </div>
@@ -270,7 +276,7 @@ export function CustomerItinerarySection({
 
           <div className="itin-drawer-more">
             <Link to={`/itineraries?customerId=${encodeURIComponent(customer.id)}`}>
-              在行程与纪要中查看全部
+              查看全部行程与纪要
             </Link>
           </div>
         </div>

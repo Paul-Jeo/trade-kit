@@ -1,5 +1,5 @@
 import {useMemo, useState} from 'react';
-import {MagnifyingGlass, X} from '@phosphor-icons/react';
+import {LinearCloseIcon, LinearSearchIcon} from '../shared/LinearIcons';
 import type {Customer} from '../domain';
 
 export function CustomerPicker({
@@ -73,7 +73,7 @@ export function CustomerPicker({
                   aria-label="清除绑定客户"
                   onClick={() => onChange('')}
                 >
-                  <X size={14} aria-hidden="true"/>
+                  <LinearCloseIcon size={14} />
                 </button>
               )}
             </div>
@@ -82,7 +82,7 @@ export function CustomerPicker({
       ) : (
         <div className="itin-picker-box">
           <div className="itin-picker-input-wrap">
-            <MagnifyingGlass size={14} aria-hidden="true"/>
+            <LinearSearchIcon size={14} />
             <input
               type="text"
               disabled={disabled}
@@ -102,7 +102,7 @@ export function CustomerPicker({
                 aria-label="收起客户列表"
                 onClick={() => setOpen(false)}
               >
-                <X size={14} aria-hidden="true"/>
+                <LinearCloseIcon size={14} />
               </button>
             )}
           </div>

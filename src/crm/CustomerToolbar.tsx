@@ -1,5 +1,4 @@
 import {useMemo, useState} from 'react';
-import {MagnifyingGlass, X} from '@phosphor-icons/react';
 import {
   CRM_ACTIVE_TIERS, CRM_STAGE_LABELS, type CrmActiveTier, type CrmTagDimension,
 } from '../crm-domain';
@@ -7,9 +6,10 @@ import {
   CRM_ACTIVE_TIER_LABELS, CRM_BATCH_LIMIT, CRM_BOARD_COLUMNS, CRM_STAGE_TONES, CRM_STATUS_LABELS,
   CRM_TAG_DIMENSION_LABELS, type CrmBoardColumnKey,
 } from '../shared/crm-view-model';
+import {LinearCloseIcon, LinearSearchIcon} from '../shared/LinearIcons';
 import {Btn} from '../shared/ui';
 import type {CustomerActions} from './useCustomerActions';
-import {modes, priorities, type CustomerFilters} from './useCustomerFilters';
+import {priorities, type CustomerFilters} from './useCustomerFilters';
 
 const FILTERABLE_TAG_DIMENSIONS: readonly CrmTagDimension[] = [
   'interest', 'concern', 'role', 'channel', 'volume', 'first_source', 'custom',
@@ -40,12 +40,6 @@ export function CustomerToolbar({
   const [batchStage, setBatchStage] = useState<CrmBoardColumnKey>('S3');
   const [batchTier, setBatchTier] = useState<CrmActiveTier>('A');
 
-  const counts = {
-    list: stats.totalActive,
-    kanban: stats.boardOpportunities,
-    logs: null,
-    archived: stats.archived,
-  };
   const activeView = displayMode === 'list' || displayMode === 'kanban';
   const batchCount = displayMode === 'kanban' ? pickedOppIds.length : pickedIds.length;
   const batchUnit = displayMode === 'kanban' ? '个商机' : '位客户';
@@ -76,22 +70,28 @@ export function CustomerToolbar({
       )}
 
       <div className="crm-toolbar">
-        <div className="cust-view-bar" role="tablist" aria-label="客户管理视图">
-          {modes.map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              aria-selected={displayMode === key}
-              className={displayMode === key ? 'is-active' : ''}
-              onClick={() => changeMode(key)}
-            >
-              {label} {counts[key] !== null && <span className="cust-tab-count">{counts[key]}</span>}
-            </button>
-          ))}
-        </div>
-
         <div className="crm-filter-controls">
+          <label className="crm-search-box">
+            <LinearSearchIcon size={14} />
+            <input
+              type="search"
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+              placeholder="搜客户、城市、标签、需求…"
+              aria-label="搜索客户"
+            />
+            {query && (
+              <button
+                type="button"
+                className="crm-search-clear"
+                aria-label="清除搜索"
+                title="清除搜索"
+                onClick={() => setQuery('')}
+              >
+                <LinearCloseIcon size={12} />
+              </button>
+            )}
+          </label>
           <select aria-label="按跟进人筛选" value={owner} onChange={e => changeDrillFilter('owner', e.target.value)}>
             <option value="">全部跟进人</option>
             {owners.map(o => <option key={o} value={o}>{o}</option>)}
@@ -121,62 +121,42 @@ export function CustomerToolbar({
               </optgroup>
             ))}
           </select>
-          <label className="crm-search-box">
-            <MagnifyingGlass size={15} aria-hidden="true" />
-            <input
-              type="search"
-              value={query}
-              onChange={e => setQuery(e.target.value)}
-              placeholder="搜客户、城市、标签、需求…"
-              aria-label="搜索客户"
-            />
-            {query && (
+        </div>
+
+        {activeView && (
+          <div className="crm-quick-bar" role="group" aria-label="跟进优先级快筛">
+            {priorities.map(([key, label, metric]) => (
               <button
+                key={key}
                 type="button"
-                className="crm-search-clear"
-                aria-label="清除搜索"
-                title="清除搜索"
-                onClick={() => setQuery('')}
+                className={`crm-chip${!showDisabledOnly && quickFilter === key ? ' is-active' : ''}${key === 'must_reply' && stats[metric] > 0 ? ' is-urgent' : ''}`}
+                aria-pressed={!showDisabledOnly && quickFilter === key}
+                onClick={() => changeMode(displayMode, key)}
               >
-                <X size={13} aria-hidden="true" />
+                {key === 'must_reply' && stats[metric] > 0 && <span className="crm-dot is-rose" aria-hidden="true" />}
+                <span>{label}</span>
+                <span className="crm-chip-cnt">{stats[metric]}</span>
+              </button>
+            ))}
+            {(disabledCount > 0 || showDisabledOnly) && (
+              <button
+                key="disabled"
+                type="button"
+                className={`crm-chip${showDisabledOnly ? ' is-active' : ''}`}
+                aria-pressed={showDisabledOnly}
+                onClick={() => changeMode('list', quickFilter, !showDisabledOnly)}
+              >
+                <span>已停用</span>
+                <span className="crm-chip-cnt">{disabledCount}</span>
               </button>
             )}
-          </label>
-        </div>
+          </div>
+        )}
       </div>
-
-      {activeView && (
-        <div className="crm-quick-bar" role="group" aria-label="跟进优先级快筛">
-          {priorities.map(([key, label, metric]) => (
-            <button
-              key={key}
-              type="button"
-              className={`crm-chip${!showDisabledOnly && quickFilter === key ? ' is-active' : ''}${key === 'must_reply' && stats[metric] > 0 ? ' is-urgent' : ''}`}
-              aria-pressed={!showDisabledOnly && quickFilter === key}
-              onClick={() => changeMode(displayMode, key)}
-            >
-              <span>{label}</span>
-              <span className="crm-chip-cnt">{stats[metric]}</span>
-            </button>
-          ))}
-          {(disabledCount > 0 || showDisabledOnly) && (
-            <button
-              key="disabled"
-              type="button"
-              className={`crm-chip${showDisabledOnly ? ' is-active' : ''}`}
-              aria-pressed={showDisabledOnly}
-              onClick={() => changeMode('list', quickFilter, !showDisabledOnly)}
-            >
-              <span>已停用</span>
-              <span className="crm-chip-cnt">{disabledCount}</span>
-            </button>
-          )}
-        </div>
-      )}
 
       {hasDrillPills && (
         <div className="crm-active-filters" role="region" aria-label="当前生效的筛选条件">
-          <span className="crm-active-label">当前筛选：</span>
+          <span className="crm-active-label">筛选</span>
           {noMatch && (
             <span className="crm-pill is-rose">筛选条件无效或包含冲突参数</span>
           )}
@@ -186,8 +166,8 @@ export function CustomerToolbar({
               className={`crm-pill is-${CRM_STAGE_TONES[stage]} crm-pill-removable`}
               onClick={() => changeDrillFilter('stage')}
             >
-              <span>阶段：{stage} {CRM_STAGE_LABELS[stage]}</span>
-              <X size={12} aria-hidden="true" />
+              <span>{stage} {CRM_STAGE_LABELS[stage]}</span>
+              <LinearCloseIcon size={11} />
             </button>
           )}
           {status && (status !== 'open' || !stage) && (
@@ -196,8 +176,8 @@ export function CustomerToolbar({
               className={`crm-pill is-${status === 'won' ? 'emerald' : status === 'lost' ? 'rose' : 'slate'} crm-pill-removable`}
               onClick={() => changeDrillFilter('status')}
             >
-              <span>状态：{CRM_STATUS_LABELS[status]}</span>
-              <X size={12} aria-hidden="true" />
+              <span>{CRM_STATUS_LABELS[status]}</span>
+              <LinearCloseIcon size={11} />
             </button>
           )}
           {parsed.legacySilentActivate && (
@@ -207,7 +187,7 @@ export function CustomerToolbar({
               onClick={resetAllFilters}
             >
               <span>历史沉默待激活</span>
-              <X size={12} aria-hidden="true" />
+              <LinearCloseIcon size={11} />
             </button>
           )}
           {activeTagIds.map(tagId => {
@@ -222,7 +202,7 @@ export function CustomerToolbar({
                 onClick={() => removeTagFilter(tagId)}
               >
                 <span>{dimLabel}：{def?.label ?? tagId}</span>
-                <X size={12} aria-hidden="true" />
+                <LinearCloseIcon size={11} />
               </button>
             );
           })}
@@ -234,7 +214,7 @@ export function CustomerToolbar({
         <div className="crm-batch-bar" role="region" aria-label="批量操作">
           <span>
             已选 <strong className="crm-num">{batchCount}</strong> {batchUnit}
-            {batchCount >= CRM_BATCH_LIMIT && `（单次上限 ${CRM_BATCH_LIMIT} 项）`}
+            {batchCount >= CRM_BATCH_LIMIT && `（上限 ${CRM_BATCH_LIMIT}）`}
           </span>
           <div className="crm-batch-actions">
             {pendingReplyIds.length > 0 && (

@@ -352,7 +352,6 @@ export function FollowupModal({
   return (
     <Modal
       title="记一笔跟进日志"
-      subtitle="记录沟通渠道、关键报价与推进动作，可顺手更新商机阶段、标签和下次跟进日期。"
       onClose={() => { if (!saving) close(); }}
     >
       <div className="crm-log-form">
