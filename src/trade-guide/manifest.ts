@@ -102,19 +102,25 @@ export function isTradeGuideSectionId(raw: string | null | undefined): raw is Tr
   return SECTION_ID_SET.has(raw.trim().toLowerCase());
 }
 
-export function resolveTradeGuideSection(raw: string | null | undefined): TradeGuideSectionId {
+export function normalizeTradeGuideSectionParam(raw: string | null | undefined): TradeGuideSectionId | null {
   const normalized = raw?.trim().toLowerCase() ?? '';
-  if (isTradeGuideSectionId(normalized)) return normalized;
-  return DEFAULT_TRADE_GUIDE_SECTION;
+  if (!SECTION_ID_SET.has(normalized)) return null;
+  return normalized as TradeGuideSectionId;
 }
 
-export function getTradeGuideSection(id: TradeGuideSectionId): TradeGuideSectionMeta {
-  return TRADE_GUIDE_SECTIONS.find(section => section.id === id) ?? TRADE_GUIDE_SECTIONS[0];
+export function resolveTradeGuideSection(raw: string | null | undefined): TradeGuideSectionId {
+  return normalizeTradeGuideSectionParam(raw) ?? DEFAULT_TRADE_GUIDE_SECTION;
 }
 
-export function getArticlesBySection(id: TradeGuideSectionId): TradeGuideArticleMeta[] {
+export function getTradeGuideSection(id: TradeGuideSectionId | string): TradeGuideSectionMeta {
+  const normalized = resolveTradeGuideSection(id);
+  return TRADE_GUIDE_SECTIONS.find(section => section.id === normalized) ?? TRADE_GUIDE_SECTIONS[0];
+}
+
+export function getArticlesBySection(id: TradeGuideSectionId | string): TradeGuideArticleMeta[] {
+  const normalized = resolveTradeGuideSection(id);
   return TRADE_GUIDE_ARTICLES
-    .filter(article => article.section === id)
+    .filter(article => article.section === normalized)
     .sort((a, b) => a.order - b.order || a.slug.localeCompare(b.slug));
 }
 
@@ -123,7 +129,7 @@ export function tradeGuideSectionHasArticles(id: TradeGuideSectionId): boolean {
 }
 
 export function resolveTradeGuideArticle(
-  section: TradeGuideSectionId,
+  section: TradeGuideSectionId | string,
   slug?: string | null,
 ): TradeGuideArticleMeta | null {
   const list = getArticlesBySection(section);
@@ -134,6 +140,67 @@ export function resolveTradeGuideArticle(
     if (matched) return matched;
   }
   return list[0];
+}
+
+export function resolveTradeGuideRoute(
+  sectionParam?: string | null,
+  slugParam?: string | null,
+): {
+  sectionId: TradeGuideSectionId;
+  section: TradeGuideSectionMeta;
+  articles: TradeGuideArticleMeta[];
+  article: TradeGuideArticleMeta | null;
+  canonicalPath: string;
+  needsRedirect: boolean;
+} {
+  const parsedSection = normalizeTradeGuideSectionParam(sectionParam);
+  const sectionId: TradeGuideSectionId = parsedSection ?? DEFAULT_TRADE_GUIDE_SECTION;
+  const section = getTradeGuideSection(sectionId);
+  const articles = getArticlesBySection(sectionId);
+  const article = resolveTradeGuideArticle(sectionId, slugParam);
+  const canonicalPath = tradeGuidePath(sectionId, article?.slug);
+  const needsRedirect =
+    !parsedSection ||
+    sectionParam !== sectionId ||
+    Boolean(slugParam && (!article || slugParam !== article.slug));
+  return {sectionId, section, articles, article, canonicalPath, needsRedirect};
+}
+
+/**
+ * Pure relative asset resolver anchored to an article's `contentFile` directory.
+ * Prevents path traversal outside `content/` and returns only URLs present in `assetMap`.
+ */
+export function resolveTradeGuideAssetUrlFromMap(
+  sanitizedSrc: string,
+  contentFile: string,
+  assetMap: Readonly<Record<string, string>>,
+): string | null {
+  const src = sanitizedSrc.trim();
+  if (!src) return null;
+  if (/^https:\/\//i.test(src)) return src;
+  if (src.includes('\\') || src.includes(':') || src.startsWith('/')) return null;
+
+  const cleanDoc = contentFile.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  const docSegments = cleanDoc.split('/').filter(Boolean);
+  if (docSegments.length < 2 || docSegments[0] !== 'content') return null;
+
+  const stack = docSegments.slice(0, -1);
+  for (const part of src.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (stack.length <= 1) return null;
+      stack.pop();
+      continue;
+    }
+    stack.push(part);
+  }
+  if (stack.length < 2 || stack[0] !== 'content') return null;
+
+  const relKey = stack.join('/');
+  const dotKey = `./${relKey}`;
+  if (Object.hasOwn(assetMap, dotKey)) return assetMap[dotKey];
+  if (Object.hasOwn(assetMap, relKey)) return assetMap[relKey];
+  return null;
 }
 
 export function tradeGuidePath(section: TradeGuideSectionId, slug?: string | null): string {

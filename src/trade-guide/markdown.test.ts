@@ -9,11 +9,14 @@ import {
   getArticlesBySection,
   getTradeGuideSection,
   resolveTradeGuideArticle,
+  resolveTradeGuideAssetUrlFromMap,
+  resolveTradeGuideRoute,
   resolveTradeGuideSection,
   tradeGuidePath,
   tradeGuideSectionHasArticles,
   validateTradeGuideManifest,
 } from './manifest.ts';
+import {getTradeGuideMarkdown, resolveTradeGuideAssetUrl} from './content-bundle.ts';
 import {
   buildTradeGuideSearchIndex,
   extractScriptBlocks,
@@ -203,4 +206,98 @@ test('markdown parser deduplicates heading anchors, parses scripts/tables/callou
     {text: 'MOQ', matched: true},
     {text: ' 异议话术', matched: false},
   ]);
+});
+
+test('R1 B1 regression: relative image paths resolve per article directory and reject traversal or unknown assets', () => {
+  const mockAssets: Record<string, string> = {
+    './content/sales/images/cover.png': '/assets/sales-cover-111.png',
+    './content/marketing/images/cover.png': '/assets/marketing-cover-222.png',
+    './content/sales/fb-funnel-diagram.svg': '/assets/fb-funnel-333.svg',
+  };
+
+  // Same relative path resolves to distinct bundled URLs per article directory
+  const salesCover = resolveTradeGuideAssetUrlFromMap('./images/cover.png', 'content/sales/doc.md', mockAssets);
+  const marketingCover = resolveTradeGuideAssetUrlFromMap('./images/cover.png', 'content/marketing/doc.md', mockAssets);
+  assert.equal(salesCover, '/assets/sales-cover-111.png');
+  assert.equal(marketingCover, '/assets/marketing-cover-222.png');
+  assert.notEqual(salesCover, marketingCover);
+
+  // Bare relative paths without ./ prefix also sanitize & resolve cleanly
+  assert.equal(sanitizeImageSrc('images/cover.png'), './images/cover.png');
+  assert.equal(resolveTradeGuideAssetUrlFromMap('images/cover.png', 'content/sales/doc.md', mockAssets), '/assets/sales-cover-111.png');
+
+  // Traversal outside content/, unknown files, backslashes, and unsafe schemes return null
+  assert.equal(resolveTradeGuideAssetUrlFromMap('../../secret.png', 'content/sales/doc.md', mockAssets), null);
+  assert.equal(resolveTradeGuideAssetUrlFromMap('../../../etc/passwd.png', 'content/sales/doc.md', mockAssets), null);
+  assert.equal(resolveTradeGuideAssetUrlFromMap('./images/missing.png', 'content/sales/doc.md', mockAssets), null);
+  assert.equal(resolveTradeGuideAssetUrlFromMap('.\\images\\cover.png', 'content/sales/doc.md', mockAssets), null);
+  assert.equal(resolveTradeGuideAssetUrlFromMap('javascript:alert(1)', 'content/sales/doc.md', mockAssets), null);
+  assert.equal(resolveTradeGuideAssetUrlFromMap('https://cdn.example.com/ok.png', 'content/sales/doc.md', mockAssets), 'https://cdn.example.com/ok.png');
+
+  // Node native test import of content-bundle.ts does not throw (import.meta.glob guarded)
+  assert.equal(typeof getTradeGuideMarkdown, 'function');
+  assert.equal(typeof resolveTradeGuideAssetUrl, 'function');
+  assert.equal(resolveTradeGuideAssetUrl('./images/missing.png', 'content/sales/doc.md'), null);
+});
+
+test('R1 B3 regression: mixed-case section route (/trade-guide/SaLeS) keeps section, label, and article aligned on sales', () => {
+  assert.equal(getTradeGuideSection('SaLeS').id, 'sales');
+  assert.equal(getArticlesBySection('SaLeS').length, 1);
+
+  const resolved = resolveTradeGuideRoute('SaLeS');
+  assert.equal(resolved.sectionId, 'sales');
+  assert.equal(resolved.section.label, '外贸销售');
+  assert.equal(resolved.article?.slug, 'facebook-chat-playbook');
+  assert.equal(resolved.canonicalPath, '/trade-guide/sales/facebook-chat-playbook');
+  assert.equal(resolved.needsRedirect, true);
+
+  const canonical = resolveTradeGuideRoute('sales', 'facebook-chat-playbook');
+  assert.equal(canonical.sectionId, 'sales');
+  assert.equal(canonical.needsRedirect, false);
+});
+
+test('R1 B4 regression: backslash root-relative links are rejected and downgraded to plain text', () => {
+  assert.equal(sanitizeLinkUrl('/\\other.invalid'), null);
+  assert.equal(sanitizeLinkUrl('/\\evil.com/x'), null);
+  assert.equal(sanitizeLinkUrl('//other.invalid'), null);
+  assert.equal(sanitizeLinkUrl('/trade-guide\\..\\evil'), null);
+
+  const linkDoc = parseTradeGuideMarkdown('Bad [a](/\\other.invalid) [b](//other.invalid) [c](/\\evil.com/x) and [ok](/trade-guide/sales)');
+  const parsedLinks: string[] = [];
+  for (const block of linkDoc.blocks) {
+    if (block.type === 'paragraph') {
+      for (const node of block.children) {
+        if (node.type === 'link') parsedLinks.push(node.href);
+      }
+    }
+  }
+  assert.deepEqual(parsedLinks, ['/trade-guide/sales']);
+});
+
+test('R1 B5 regression: CRLF headings with colliding prefix/suffix (A!, A?, A-2) get unique anchor IDs matching TOC', () => {
+  const collisionMd = '## A!\r\n\r\n## A?\r\n\r\n## A-2\r\n';
+  const collisionDoc = parseTradeGuideMarkdown(collisionMd);
+  const ids = collisionDoc.toc.map(t => t.id);
+  assert.equal(ids.length, 3);
+  assert.equal(new Set(ids).size, 3, `Expected 3 unique anchor IDs, got: ${ids.join(', ')}`);
+  const headingIds = collisionDoc.blocks
+    .filter(b => b.type === 'heading')
+    .map(b => b.id);
+  assert.deepEqual(headingIds, ids);
+});
+
+test('R1 B6 regression: blank and whitespace-only script fences are skipped with scriptCount === 0', () => {
+  const blankScriptMd = [
+    '```script label="空白话术" lang="EN"',
+    '   ',
+    '\t',
+    '```',
+    '',
+    '```script label="空行话术"',
+    '```',
+  ].join('\n');
+  const blankDoc = parseTradeGuideMarkdown(blankScriptMd);
+  assert.equal(blankDoc.scripts.length, 0);
+  assert.equal(extractScriptBlocks(blankDoc).length, 0);
+  assert.equal(blankDoc.blocks.some(b => b.type === 'script'), false);
 });

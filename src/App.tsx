@@ -324,9 +324,9 @@ function WorkspaceApp() {
             <Route path="/records" element={<RecordsPage/>}/>
             {phase2.enabled && <><Route path="/library" element={<ProductLibraryPage/>}/><Route path="/glossary" element={<GlossaryPage/>}/></>}
             <Route path="/knowledge" element={<KnowledgeBasePage/>}/>
-            <Route path="/trade-guide" element={<TradeGuidePage/>}/>
-            <Route path="/trade-guide/:section" element={<TradeGuidePage/>}/>
-            <Route path="/trade-guide/:section/:slug" element={<TradeGuidePage/>}/>
+            <Route path="/trade-guide" element={openAccess ? <Navigate to="/" replace/> : <TradeGuidePage/>}/>
+            <Route path="/trade-guide/:section" element={openAccess ? <Navigate to="/" replace/> : <TradeGuidePage/>}/>
+            <Route path="/trade-guide/:section/:slug" element={openAccess ? <Navigate to="/" replace/> : <TradeGuidePage/>}/>
             {phase3.enabled && <Route path="/customers" element={<CustomerLibraryPage/>}/>}
             {phase3.enabled && <Route path="/itineraries" element={<ItineraryPage/>}/>}
             {phase3.enabled && <Route path="/itineraries/*" element={<ItineraryPage/>}/>}

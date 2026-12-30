@@ -55,10 +55,11 @@ export interface TradeGuideSearchHit {
 }
 
 const SAFE_LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
+const SAME_ORIGIN_CHECK_BASE = 'https://vela.invalid';
 
 /**
  * Strictly sanitizes link URLs against javascript:, data:, vbscript:, control-char
- * smuggling, and protocol-relative open redirects.
+ * smuggling, backslash authority confusion, and protocol-relative open redirects.
  */
 export function sanitizeLinkUrl(rawUrl: string): {href: string; external: boolean} | null {
   const cleaned = rawUrl.replace(/[\u0000-\u001f\u007f]+/g, '').trim();
@@ -67,9 +68,16 @@ export function sanitizeLinkUrl(rawUrl: string): {href: string; external: boolea
     return /^#[A-Za-z0-9_:-]+$/.test(cleaned) ? {href: cleaned, external: false} : null;
   }
   if (cleaned.startsWith('/')) {
-    if (cleaned.startsWith('//')) return null;
-    return {href: cleaned, external: false};
+    if (cleaned.startsWith('//') || cleaned.includes('\\')) return null;
+    try {
+      const resolved = new URL(cleaned, SAME_ORIGIN_CHECK_BASE);
+      if (resolved.origin !== SAME_ORIGIN_CHECK_BASE) return null;
+      return {href: `${resolved.pathname}${resolved.search}${resolved.hash}`, external: false};
+    } catch {
+      return null;
+    }
   }
+  if (cleaned.includes('\\')) return null;
   // Reject relative paths containing colons before the first slash that could be treated as schemes.
   const firstSlash = cleaned.indexOf('/');
   const schemePart = firstSlash >= 0 ? cleaned.slice(0, firstSlash) : cleaned;
@@ -87,7 +95,7 @@ export function sanitizeLinkUrl(rawUrl: string): {href: string; external: boolea
 
 /**
  * Strictly sanitizes image sources. Blocks javascript:, data:, vbscript:, and path traversal.
- * Allows safe relative asset paths (e.g. `./fb-funnel-diagram.svg`) or explicit https URLs.
+ * Allows safe relative asset paths (e.g. `./images/a.png`, `images/a.png`) or explicit https URLs.
  */
 export function sanitizeImageSrc(rawSrc: string): string | null {
   const cleaned = rawSrc.replace(/[\u0000-\u001f\u007f]+/g, '').trim();
@@ -96,6 +104,11 @@ export function sanitizeImageSrc(rawSrc: string): string | null {
     if (cleaned.includes('..') || /[\\<>'"]/.test(cleaned)) return null;
     if (!/\.(?:svg|png|jpe?g|webp|gif)$/i.test(cleaned)) return null;
     return cleaned;
+  }
+  if (!cleaned.startsWith('/') && !cleaned.includes(':')) {
+    if (cleaned.includes('..') || /[\\<>'"]/.test(cleaned)) return null;
+    if (!/\.(?:svg|png|jpe?g|webp|gif)$/i.test(cleaned)) return null;
+    return `./${cleaned}`;
   }
   try {
     const parsed = new URL(cleaned);
@@ -106,16 +119,21 @@ export function sanitizeImageSrc(rawSrc: string): string | null {
   }
 }
 
-function createAnchorId(text: string, used: Map<string, number>): string {
+function createAnchorId(text: string, assignedIds: Set<string>): string {
   const base = text
     .toLowerCase()
     .replace(/[`*_~[\]()]/g, '')
     .replace(/[^a-z0-9\u4e00-\u9fff]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 48) || 'section';
-  const count = used.get(base) ?? 0;
-  used.set(base, count + 1);
-  return count === 0 ? `tg-${base}` : `tg-${base}-${count + 1}`;
+  let candidate = `tg-${base}`;
+  let suffix = 2;
+  while (assignedIds.has(candidate)) {
+    candidate = `tg-${base}-${suffix}`;
+    suffix++;
+  }
+  assignedIds.add(candidate);
+  return candidate;
 }
 
 export function inlineToPlainText(nodes: readonly InlineNode[]): string {
@@ -264,7 +282,7 @@ export function parseTradeGuideMarkdown(rawMarkdown: string): ParsedMarkdownDoc 
   const toc: MarkdownTocItem[] = [];
   const scripts: MarkdownScriptBlock[] = [];
   const plainParts: string[] = [];
-  const usedAnchors = new Map<string, number>();
+  const assignedAnchors = new Set<string>();
 
   let i = 0;
   while (i < lines.length) {
@@ -297,6 +315,7 @@ export function parseTradeGuideMarkdown(rawMarkdown: string): ParsedMarkdownDoc 
       if (i < lines.length) i++;
       const body = contentLines.join('\n').trim();
       if (lang === 'script') {
+        if (!body) continue;
         const attrs = parseFenceAttributes(rest);
         const scriptBlock: MarkdownScriptBlock = {
           type: 'script',
@@ -322,7 +341,7 @@ export function parseTradeGuideMarkdown(rawMarkdown: string): ParsedMarkdownDoc 
       const level = headingMatch[1].length as 1 | 2 | 3 | 4;
       const children = parseInlineMarkdown(headingMatch[2]);
       const text = inlineToPlainText(children).trim();
-      const id = createAnchorId(text, usedAnchors);
+      const id = createAnchorId(text, assignedAnchors);
       blocks.push({type: 'heading', level, id, text, children});
       if (level === 2 || level === 3) {
         toc.push({id, level, text});

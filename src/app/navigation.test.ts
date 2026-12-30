@@ -92,7 +92,8 @@ test('primaryNavItems respects converged M2 order, feature flags, and openAccess
   assert.deepEqual(normal[8], {id: 'trade-guide', to: '/trade-guide', label: '外贸知识库'});
 
   const open = primaryNavItems({phase2Enabled: true, phase3Enabled: true, openAccess: true});
-  assert.deepEqual(open.map(item => item.id), ['overview', 'chat', 'customers', 'itineraries', 'orders', 'library', 'trade-guide', 'settings']);
+  assert.deepEqual(open.map(item => item.id), ['overview', 'chat', 'customers', 'itineraries', 'orders', 'library', 'settings']);
+  assert.equal(open.some(item => item.id === 'trade-guide'), false);
 
   const minimal = primaryNavItems({phase2Enabled: false, phase3Enabled: false});
   assert.deepEqual(minimal.map(item => item.id), ['overview', 'chat', 'prospecting', 'orders', 'bots', 'trade-guide', 'settings']);

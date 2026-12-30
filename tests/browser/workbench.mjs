@@ -3036,7 +3036,10 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('button', {name: /对外展示/}).count(), 0);
   assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('link', {name: '主动获客'}).count(), 0);
   assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('link', {name: 'Bots'}).count(), 0);
+  assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('button', {name: '外贸知识库'}).count(), 0);
   assert.equal(await countVisibleRightToggles(openAccessPage), 0);
+  await openAccessPage.goto('https://vela.test/trade-guide');
+  await openAccessPage.waitForURL(/^https:\/\/vela\.test\/$/);
   await openAccessPage.keyboard.press('Control+.');
   assert.equal(await openAccessPage.locator('.global-bot-sidebar').count(), 0);
 
@@ -7010,11 +7013,22 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
     return route.fulfill({status: 404, json: {error: 'unexpected'}});
   });
 
-  // 1. Verify updated sidebar order, '企业知识库' label under 资料, and 4 exclusive sections under 外贸知识库
-  await page.goto('https://trade-kit.test/trade-guide');
+  // 1. Verify mixed-case /trade-guide/SaLeS canonicalizes cleanly and loads bundled image asset
+  await page.goto('https://trade-kit.test/trade-guide/SaLeS');
   await page.waitForURL(/\/trade-guide\/sales\/facebook-chat-playbook/);
   const sidebar = page.locator('#app-sidebar');
   await sidebar.locator('.sb-nav').waitFor();
+
+  const figureImgLoaded = await page.locator('.tg-figure-img').evaluate(async img => {
+    if (!img.complete) {
+      await new Promise(resolve => {
+        img.addEventListener('load', resolve, {once: true});
+        img.addEventListener('error', resolve, {once: true});
+      });
+    }
+    return img.complete && img.naturalWidth > 0;
+  });
+  assert.equal(figureImgLoaded, true, 'Bundled local diagram asset must load via Vite glob');
 
   const navOrder = await page.evaluate(() =>
     Array.from(document.querySelectorAll('#app-sidebar .sb-nav .sb-row .sb-row-label')).map(el => el.textContent?.trim()),
@@ -7072,11 +7086,16 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   await page.locator('.tg-toc-col').waitFor();
   assert.equal(await page.locator('.tg-table-wrap').count(), 1);
 
-  // Lightbox opens on figure click and closes on Escape
-  await page.locator('[data-tg-open-lightbox="true"]').click();
+  // Lightbox opens on figure click, closes on Escape, and restores focus to the trigger button
+  const lightboxTrigger = page.locator('[data-tg-open-lightbox="true"]');
+  await lightboxTrigger.click();
   await page.getByRole('dialog').waitFor();
   await page.keyboard.press('Escape');
   await page.getByRole('dialog').waitFor({state: 'detached'});
+  const focusRestoredToFigure = await page.evaluate(
+    () => document.activeElement === document.querySelector('[data-tg-open-lightbox="true"]'),
+  );
+  assert.equal(focusRestoredToFigure, true, 'Closing lightbox with Escape must restore focus to image trigger');
 
   // Full-text search: empty state + quick search recovery
   const searchInput = page.getByLabel('搜索外贸知识库');
@@ -7089,6 +7108,7 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   // 3. 1440px + 312px Global Bot sidebar concurrent retreat -> TOC yields to topbar 大纲 dropdown + 0 horizontal overflow
   await page.keyboard.press('Control+.');
   await page.locator('.global-bot-sidebar').waitFor();
+  await page.locator('.tg-toc-col').waitFor({state: 'detached'});
   assert.equal(await page.locator('.tg-toc-col').count(), 0, 'TOC must yield at <=1440px when global 312px Bot sidebar opens');
   await page.locator('[data-tg-dropdown-trigger="toc"]').click();
   await page.getByRole('dialog', {name: '本页大纲'}).waitFor();
@@ -7115,7 +7135,8 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   await page.goto('https://trade-kit.test/trade-guide/sales/facebook-chat-playbook');
   await page.getByRole('heading', {name: /Facebook 外贸聊天用户培训知识库/}).waitFor();
 
-  // 5. Dark & Light mode check
+  // 5. Dark & Light mode check (verify real theme token & root color-scheme flip across modes)
+  const themeMetrics = {};
   for (const scheme of ['dark', 'light']) {
     await page.emulateMedia({colorScheme: scheme});
     const metrics = await page.evaluate(() => ({
@@ -7125,23 +7146,32 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
         (document.querySelector('.tg-reader-scroll')?.scrollWidth ?? 0) -
           (document.querySelector('.tg-reader-scroll')?.clientWidth ?? 0),
       ),
+      rootColorScheme: getComputedStyle(document.documentElement).colorScheme,
       surfaceBg: getComputedStyle(document.querySelector('.tg-reader-scroll')).backgroundColor,
       inkColor: getComputedStyle(document.querySelector('.tg-art-head h1')).color,
     }));
     assert.equal(metrics.overflowX, 0, `${scheme} mode must have 0 document overflow`);
     assert.equal(metrics.readerOverflowX, 0, `${scheme} mode reader must have 0 horizontal overflow`);
+    assert.equal(metrics.rootColorScheme, scheme, `root color-scheme must switch to ${scheme}`);
     assert.notEqual(metrics.surfaceBg, metrics.inkColor, `${scheme} mode text must contrast against surface`);
+    themeMetrics[scheme] = metrics;
   }
+  assert.notEqual(themeMetrics.dark.surfaceBg, themeMetrics.light.surfaceBg, 'dark and light surface backgrounds must differ');
+  assert.notEqual(themeMetrics.dark.inkColor, themeMetrics.light.inkColor, 'dark and light ink colors must differ');
 
-  // 6. 390px mobile viewport: 0 horizontal overflow + topbar 目录/大纲 dropdowns
+  // 6. 390px mobile viewport: 0 horizontal overflow + topbar 目录 dropdown closes cleanly on Escape
   await page.setViewportSize({width: 390, height: 844});
-  await page.locator('[data-tg-dropdown-trigger="docs"]').waitFor();
+  const docsTrigger = page.locator('[data-tg-dropdown-trigger="docs"]');
+  await docsTrigger.waitFor();
   assert.equal(
     await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
     0,
     '390px mobile TradeGuide must have 0 horizontal overflow',
   );
-  await page.locator('[data-tg-dropdown-trigger="docs"]').click();
-  await page.getByRole('dialog', {name: '板块文档目录'}).waitFor();
+  await docsTrigger.click();
+  const docsDialog = page.getByRole('dialog', {name: '板块文档目录'});
+  await docsDialog.waitFor();
   await page.keyboard.press('Escape');
+  await docsDialog.waitFor({state: 'detached'});
+  assert.equal(await docsTrigger.getAttribute('aria-expanded'), 'false');
 });

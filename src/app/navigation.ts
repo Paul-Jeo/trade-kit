@@ -138,7 +138,7 @@ export function primaryNavItems({
     {id: 'orders', to: '/records', label: '订单'},
     ...(!openAccess ? [{id: 'bots' as const, to: '/bots', label: 'Bots'}] : []),
     ...(phase2Enabled ? [{id: 'library' as const, to: '/library', label: '资料'}] : []),
-    {id: 'trade-guide', to: '/trade-guide', label: '外贸知识库'},
+    ...(!openAccess ? [{id: 'trade-guide' as const, to: '/trade-guide', label: '外贸知识库'}] : []),
     ...(hasSettings ? [{id: 'settings' as const, to: '/settings', label: '设置'}] : []),
   ];
 }

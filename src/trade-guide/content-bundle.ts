@@ -1,25 +1,30 @@
-import facebookChatPlaybookMd from './content/sales/facebook-chat-playbook.md?raw';
-import fbFunnelDiagramUrl from './content/sales/fb-funnel-diagram.svg';
+import {resolveTradeGuideAssetUrlFromMap} from './manifest.ts';
 
-const MARKDOWN_BY_FILE: Record<string, string> = {
-  'content/sales/facebook-chat-playbook.md': facebookChatPlaybookMd,
-};
+const RAW_MARKDOWN_BY_PATH: Record<string, string> =
+  import.meta.env
+    ? import.meta.glob<string>('./content/**/*.md', {
+        eager: true,
+        query: '?raw',
+        import: 'default',
+      })
+    : {};
 
-const ASSET_URL_BY_REF: Record<string, string> = {
-  './fb-funnel-diagram.svg': fbFunnelDiagramUrl,
-  'fb-funnel-diagram.svg': fbFunnelDiagramUrl,
-};
+const BUNDLED_ASSETS_BY_PATH: Record<string, string> =
+  import.meta.env
+    ? import.meta.glob<string>('./content/**/*.{png,jpg,jpeg,webp,gif,svg}', {
+        eager: true,
+        import: 'default',
+      })
+    : {};
 
 export function getTradeGuideMarkdown(contentFile: string): string {
-  return MARKDOWN_BY_FILE[contentFile] ?? '';
+  const normalized = contentFile.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  const dotKey = `./${normalized}`;
+  if (Object.hasOwn(RAW_MARKDOWN_BY_PATH, dotKey)) return RAW_MARKDOWN_BY_PATH[dotKey];
+  if (Object.hasOwn(RAW_MARKDOWN_BY_PATH, normalized)) return RAW_MARKDOWN_BY_PATH[normalized];
+  return '';
 }
 
-export function resolveTradeGuideAssetUrl(sanitizedSrc: string): string | null {
-  if (Object.hasOwn(ASSET_URL_BY_REF, sanitizedSrc)) {
-    return ASSET_URL_BY_REF[sanitizedSrc];
-  }
-  if (/^https:\/\//i.test(sanitizedSrc)) {
-    return sanitizedSrc;
-  }
-  return null;
+export function resolveTradeGuideAssetUrl(sanitizedSrc: string, contentFile: string): string | null {
+  return resolveTradeGuideAssetUrlFromMap(sanitizedSrc, contentFile, BUNDLED_ASSETS_BY_PATH);
 }

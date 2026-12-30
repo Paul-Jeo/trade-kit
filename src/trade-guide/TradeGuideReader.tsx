@@ -69,10 +69,12 @@ function ScriptCard({
 
 export function TradeGuideReader({
   doc,
+  contentFile,
   scriptOnly,
   onExitScriptOnly,
 }: {
   doc: ParsedMarkdownDoc;
+  contentFile: string;
   scriptOnly: boolean;
   onExitScriptOnly: () => void;
 }) {
@@ -94,6 +96,7 @@ export function TradeGuideReader({
   }, []);
 
   const handleCopyScript = useCallback(async (block: MarkdownScriptBlock) => {
+    if (!block.text.trim()) return;
     const seq = ++copySeqRef.current;
     try {
       if (!navigator.clipboard?.writeText) {
@@ -215,7 +218,7 @@ export function TradeGuideReader({
           );
         }
         if (block.type === 'figure') {
-          const resolvedUrl = resolveTradeGuideAssetUrl(block.src);
+          const resolvedUrl = resolveTradeGuideAssetUrl(block.src, contentFile);
           if (!resolvedUrl) return null;
           const caption = block.caption || block.alt;
           return (

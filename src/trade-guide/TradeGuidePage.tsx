@@ -21,13 +21,10 @@ import {useRegisterBotContext, useShellChrome} from '../shared/shell-chrome';
 import {Btn, IconBtn} from '../shared/ui';
 import {getTradeGuideMarkdown} from './content-bundle';
 import {
-  DEFAULT_TRADE_GUIDE_SECTION,
   TRADE_GUIDE_ARTICLES,
   TRADE_GUIDE_SECTIONS,
   getArticlesBySection,
-  getTradeGuideSection,
-  isTradeGuideSectionId,
-  resolveTradeGuideArticle,
+  resolveTradeGuideRoute,
   tradeGuidePath,
   tradeGuideSourceLabel,
   type TradeGuideSectionId,
@@ -97,25 +94,25 @@ export function TradeGuidePage() {
   const navigate = useNavigate();
   const {globalBotOpen, isCompactConcurrentViewport} = useShellChrome();
 
-  const validParamSection = isTradeGuideSectionId(params.section) ? params.section : null;
-  const activeSectionId: TradeGuideSectionId = validParamSection ?? DEFAULT_TRADE_GUIDE_SECTION;
-  const section = useMemo(() => getTradeGuideSection(activeSectionId), [activeSectionId]);
-  const sectionArticles = useMemo(() => getArticlesBySection(activeSectionId), [activeSectionId]);
-  const activeArticle = useMemo(
-    () => resolveTradeGuideArticle(activeSectionId, params.slug),
-    [activeSectionId, params.slug],
+  const routeState = useMemo(
+    () => resolveTradeGuideRoute(params.section, params.slug),
+    [params.section, params.slug],
   );
+  const {
+    sectionId: activeSectionId,
+    section,
+    articles: sectionArticles,
+    article: activeArticle,
+    canonicalPath,
+    needsRedirect,
+  } = routeState;
 
-  // Normalize bare /trade-guide or unknown section slugs to canonical URL.
+  // Normalize bare /trade-guide, mixed-case /trade-guide/SaLeS, or unknown section/slug to canonical URL.
   useEffect(() => {
-    if (!validParamSection) {
-      navigate(tradeGuidePath(activeSectionId, activeArticle?.slug), {replace: true});
-      return;
+    if (needsRedirect) {
+      navigate(canonicalPath, {replace: true});
     }
-    if (params.slug && activeArticle && params.slug.toLowerCase() !== activeArticle.slug.toLowerCase()) {
-      navigate(tradeGuidePath(activeSectionId, activeArticle.slug), {replace: true});
-    }
-  }, [validParamSection, params.slug, activeSectionId, activeArticle, navigate]);
+  }, [needsRedirect, canonicalPath, navigate]);
 
   const parsedDoc = useMemo(() => {
     if (!activeArticle) return null;
@@ -593,6 +590,7 @@ export function TradeGuidePage() {
               </header>
               <TradeGuideReader
                 doc={parsedDoc}
+                contentFile={activeArticle.contentFile}
                 scriptOnly={scriptOnly}
                 onExitScriptOnly={() => setScriptOnly(false)}
               />
