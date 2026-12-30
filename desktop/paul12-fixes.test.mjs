@@ -15,6 +15,7 @@ import {
 import {CodexRunner} from './bot-runner.mjs';
 import {isMetaRememberableUrl, memberNamespace, scopedPartitionForSlot, zaloOrigin} from './boundaries.mjs';
 import {loadConfig} from './config.mjs';
+import {LocalQueue} from './local-queue.mjs';
 import {start} from './main.mjs';
 import {
   SlotRecoveryError,
@@ -340,11 +341,12 @@ test('verifyBinding mismatch and 409 conflict enter recoverable slotRecovery sta
 
   let abortNextZaloLoad = false;
   let mockWaReadSnapshot = null;
+  let messageBoxResponse = 1;
   await start({
     app: {async whenReady() {}, getPath: () => root, quit() {}},
     session: {fromPartition: getSession},
     BrowserWindow: function () { return win; },
-    dialog: {async showMessageBox() { return {response: 1}; }},
+    dialog: {async showMessageBox() { return {response: messageBoxResponse}; }},
     WebContentsView: function ({webPreferences}) {
       const page = Object.assign(new EventEmitter(), {
         session: webPreferences.session,
@@ -386,11 +388,26 @@ test('verifyBinding mismatch and 409 conflict enter recoverable slotRecovery sta
   assert.equal(statusBeforeReset.slotRecovery?.slot, 'primary');
   assert.equal(views.length, 0, 'disabled bound account must not open view before reset');
 
+  // Messages read in an earlier session but never uploaded still sit in this slot's local queue.
+  const queued = new LocalQueue(root, owner, 'primary', '123@c.us', 'whatsapp');
+  queued.db.prepare("INSERT INTO queued_sync_batches(wa_jid,payload_json) VALUES ('123@c.us','[]')").run();
+  queued.close();
+  trackSlotQueueDir(root, owner, 'whatsapp', 'primary', queued.dir);
+
+  // Declining the warning leaves the slot untouched, in recovery, with its messages intact.
+  messageBoxResponse = 0;
+  await assert.rejects(ipc('resetSlot', {slot: 'primary', platform: 'whatsapp'}), /已取消清除本机数据/);
+  assert.equal(existsSync(queued.dir), true, 'declining must keep the unsynced messages');
+  assert.equal(existsSync(primaryBinding), true, 'declining must keep the binding');
+  assert.equal((await ipc('getStatus')).slotRecovery?.reason, 'binding_mismatch');
+
   // Calling resetSlot clears partition + binding file and creates a clean login view.
+  messageBoxResponse = 1;
   const recovered = await ipc('resetSlot', {slot: 'primary', platform: 'whatsapp'});
   assert.equal(recovered.waState, 'loading');
   assert.equal(recovered.slotRecovery, null);
   assert.equal(existsSync(primaryBinding), false);
+  assert.equal(existsSync(queued.dir), false, 'confirming clears the queue together with the slot');
   assert.ok(clearedPartitions.includes(scopedPartitionForSlot(owner, 'primary', 'whatsapp')));
   assert.equal(views.length, 1);
 
@@ -412,6 +429,16 @@ test('verifyBinding mismatch and 409 conflict enter recoverable slotRecovery sta
   assert.equal(added.slots.length, 2);
   const secondary = added.slot;
   assert.notEqual(secondary, 'primary');
+  // A partition that still holds unsynced messages is not deleted.
+  const queuedSecondary = new LocalQueue(root, owner, secondary, '123@c.us', 'whatsapp');
+  queuedSecondary.db.prepare("INSERT INTO queued_media(wa_jid,source_json) VALUES ('123@c.us','{}')").run();
+  queuedSecondary.close();
+  trackSlotQueueDir(root, owner, 'whatsapp', secondary, queuedSecondary.dir);
+  await assert.rejects(ipc('removeSlot', {slot: secondary, platform: 'whatsapp'}), /没同步到服务器/);
+  assert.equal(existsSync(queuedSecondary.dir), true, 'refused removal must keep the messages');
+  const drained = new LocalQueue(root, owner, secondary, '123@c.us', 'whatsapp');
+  drained.db.exec('DELETE FROM queued_sync_batches; DELETE FROM queued_media');
+  drained.close();
   const afterRemove = await ipc('removeSlot', {slot: secondary, platform: 'whatsapp'});
   assert.deepEqual(afterRemove.slots, ['primary']);
   assert.equal(afterRemove.slot, 'primary');

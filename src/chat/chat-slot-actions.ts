@@ -15,7 +15,7 @@ export interface SlotActionEnv {
   syncStatus: (status: DesktopSyncStatus) => boolean;
   onSlotResetOrAdded: () => void;
   onRefresh: () => void;
-  onNotify: (msg: {text: string; kind: 'success' | 'error'}) => void;
+  onNotify: (msg: {text: string; kind: 'info' | 'success' | 'error'}) => void;
 }
 
 export async function runRefreshDesktopSync(env: SlotActionEnv): Promise<void> {
@@ -151,6 +151,11 @@ export async function runResetDesktopSlot(
     }
     return true;
   } catch (error) {
+    // The desktop process asks before deleting messages that were never synced; the user declined.
+    if (slotResetCancelled(error)) {
+      env.onNotify({text: '已取消，该账号的本机数据没有改动。', kind: 'info'});
+      return false;
+    }
     env.onNotify({
       text: readableError(error instanceof Error ? error.message : '', '退出并重置账号失败，请重试。'),
       kind: 'error',
@@ -159,4 +164,8 @@ export async function runResetDesktopSlot(
   } finally {
     env.setBusy(null);
   }
+}
+
+function slotResetCancelled(error: unknown): boolean {
+  return error instanceof Error && error.message.includes('已取消清除本机数据');
 }

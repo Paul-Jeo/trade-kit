@@ -790,7 +790,7 @@ test('describeDesktopStatus surfaces concise Zalo auto-translate skip hints only
 });
 
 test('cross-platform resetSlot and removeSlot preserve active platform live thread while syncing updated status', async () => {
-  const notifications: Array<{text: string; kind: 'success' | 'error'}> = [];
+  const notifications: Array<{text: string; kind: 'info' | 'success' | 'error'}> = [];
   let resetOrAddedCalls = 0;
   let refreshCalls = 0;
   const syncedStatuses: DesktopSyncStatus[] = [];
@@ -841,4 +841,44 @@ test('cross-platform resetSlot and removeSlot preserve active platform live thre
   const activeResetOk = await runResetDesktopSlot(makeEnv(), 'primary', 'whatsapp');
   assert.equal(activeResetOk, true);
   assert.equal(resetOrAddedCalls, 1);
+});
+
+test('declining the unsynced-data warning is reported as a plain cancellation, not as a failure', async () => {
+  const notifications: Array<{text: string; kind: string}> = [];
+  let resetCalls = 0;
+  const waStatus = makeStatus({platform: 'whatsapp', slot: 'primary', revision: 5});
+  const env: SlotActionEnv = {
+    bridge: {
+      setWhatsAppLayout: async () => {},
+      getStatus: async () => waStatus,
+      refreshSync: async () => waStatus,
+      switchSlot: async () => waStatus,
+      addSlot: async () => waStatus,
+      // Electron keeps only the message of an error thrown by the desktop process.
+      resetSlot: async () => {
+        resetCalls++;
+        throw new Error("Error invoking remote method 'tk:resetSlot': Error: 已取消清除本机数据");
+      },
+      removeSlot: async () => waStatus,
+      fillComposer: async () => ({ok: true}),
+      setAutoTranslate: async () => {},
+      onStatus: () => () => {},
+      onActiveChat: () => () => {},
+      onSyncNotice: () => () => {},
+    },
+    busyAction: null,
+    liveActionsDisabled: false,
+    targetPlatform: 'whatsapp',
+    reqSeq: 1,
+    isCurrent: () => true,
+    setBusy: () => {},
+    syncStatus: () => true,
+    onSlotResetOrAdded: () => {},
+    onRefresh: () => {},
+    onNotify: msg => { notifications.push(msg); },
+  };
+
+  assert.equal(await runResetDesktopSlot(env, 'primary', 'whatsapp'), false);
+  assert.equal(resetCalls, 1);
+  assert.deepEqual(notifications, [{text: '已取消，该账号的本机数据没有改动。', kind: 'info'}]);
 });
