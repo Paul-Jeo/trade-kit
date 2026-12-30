@@ -7180,6 +7180,10 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
     scrollWidth: el.scrollWidth,
   }));
   assert.equal(lbUnclipped.scrollWidth, lbUnclipped.clientWidth, 'lightbox diagram container must not clip intrinsic image width');
+  // R1 Blocker 2 regression: clicking directly on the image inside Lightbox must keep it open; clicking empty backdrop closes it
+  await page.locator('[data-tg-lightbox="true"] .tg-lb-img').click();
+  assert.equal(await page.locator('[data-tg-lightbox="true"]').count(), 1, 'Clicking Lightbox image must not close it');
+
   await page.locator('[data-tg-lb-zoom="1.5"]').click();
   assert.equal(await page.locator('[data-tg-lb-pct="true"]').textContent(), '150%');
   await page.locator('[data-tg-lb-zoom="2"]').click();
@@ -7198,6 +7202,14 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
     () => document.activeElement === document.querySelector('[data-tg-open-lightbox="true"]'),
   );
   assert.equal(focusRestoredToFigure, true, 'Closing lightbox with Escape must restore focus to image trigger');
+
+  // Reopen Lightbox and verify clicking pure backdrop area outside the image closes it cleanly
+  await lightboxTrigger.click();
+  await page.locator('[data-tg-lightbox="true"][data-tg-lb-ready="true"]').waitFor();
+  const stageCorner = await page.locator('[data-tg-lb-stage="true"]').boundingBox();
+  assert.ok(stageCorner, 'lightbox stage must be visible for backdrop close test');
+  await page.mouse.click(stageCorner.x + 8, stageCorner.y + 8);
+  await page.locator('[data-tg-lightbox="true"]').waitFor({state: 'detached'});
 
   // Floating grouped drawer: verify 3 sales groups + full-text search empty state + quick search recovery
   await page.locator('[data-tg-dropdown-trigger="docs"]').click();
@@ -7284,4 +7296,28 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   await page.keyboard.press('Escape');
   await page.locator('#tg-directory-drawer.is-open').waitFor({state: 'detached'});
   assert.equal(await docsTrigger.getAttribute('aria-expanded'), 'false');
+
+  // R1 Blocker 1 regression: at 390px mobile (fitScale < 0.4 for 2288px diagram), zoom-out button & wheel-down must never jump up to 40%
+  await page.locator('[data-tg-open-lightbox="true"]').first().click();
+  await page.locator('[data-tg-lightbox="true"]').waitFor();
+  const parseLbPct = async () => Number.parseInt((await page.locator('[data-tg-lb-pct="true"]').textContent()) ?? '0', 10);
+  const mobileFitPct = await parseLbPct();
+  assert.ok(mobileFitPct > 0 && mobileFitPct < 40, `Expected 390px fitScale < 40%, got ${mobileFitPct}%`);
+  await page.locator('[data-tg-lb-zoom="out"]').click();
+  const afterZoomOutBtnPct = await parseLbPct();
+  assert.ok(
+    afterZoomOutBtnPct <= mobileFitPct,
+    `Zoom-out button at fitScale must not zoom in: ${afterZoomOutBtnPct}% > ${mobileFitPct}%`,
+  );
+  const mobileStageBox = await page.locator('[data-tg-lb-stage="true"]').boundingBox();
+  assert.ok(mobileStageBox, 'mobile lightbox stage must be visible');
+  await page.mouse.move(mobileStageBox.x + mobileStageBox.width / 2, mobileStageBox.y + mobileStageBox.height / 2);
+  await page.mouse.wheel(0, 120);
+  const afterWheelDownPct = await parseLbPct();
+  assert.ok(
+    afterWheelDownPct <= mobileFitPct,
+    `Wheel-down at fitScale must not zoom in: ${afterWheelDownPct}% > ${mobileFitPct}%`,
+  );
+  await page.keyboard.press('Escape');
+  await page.locator('[data-tg-lightbox="true"]').waitFor({state: 'detached'});
 });

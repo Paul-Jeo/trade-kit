@@ -477,11 +477,10 @@
 .tg-lb-stage.is-panning { cursor: grabbing; }
 .tg-lb-content {
   flex: 0 0 auto; border-radius: var(--r-lg); overflow: hidden; background: var(--surface);
-  box-shadow: var(--shadow-pop); transform-origin: center center;
-  transition: transform 80ms ease-out; will-change: transform;
+  box-shadow: var(--shadow-pop); transform-origin: center center; will-change: transform;
 }
-.tg-lb-stage.is-panning .tg-lb-content { transition: none; }
-.tg-lb-img { display: block; max-width: none; pointer-events: none; }
+.tg-lb-content.is-animated { transition: transform 80ms ease-out; }
+.tg-lb-img { display: block; max-width: none; }
 
 /* 空态占位 */
 .tg-empty-panel {
@@ -516,8 +515,11 @@
   .tg-progress-toc { top: 8px; right: 12px; }
   .tg-progress-toc.is-pinned .tg-toc-popover { display: flex; width: min(280px, calc(100vw - 24px)); }
   .tg-pager { grid-template-columns: 1fr; }
-  .tg-lb-bar { padding: 0 10px; gap: 8px; }
-  .tg-lb-controls { width: 100%; justify-content: flex-end; overflow-x: auto; }
+  .tg-lb-bar { padding: 0 8px; gap: 4px; }
+  .tg-lb-controls { width: 100%; justify-content: flex-start; gap: 4px; overflow-x: auto; }
+  .tg-lb-btn { padding: 0 7px; }
+  .tg-lb-pct { min-width: 34px; }
+  .tg-lb-close { margin-left: auto; }
 }
 @media (prefers-reduced-motion: reduce) {
   .tg-btn, .tg-drawer, .tg-doc-btn, .tg-copy-btn, .tg-rm-step, .tg-figure,

@@ -42,6 +42,7 @@ export function TradeGuideLightbox({
   const [naturalSize, setNaturalSize] = useState<{width: number; height: number} | null>(null);
   const [pan, setPan] = useState({x: 0, y: 0});
   const [isPanning, setIsPanning] = useState(false);
+  const [zoomAnimated, setZoomAnimated] = useState(false);
 
   const panStateRef = useRef<{
     pointerId: number;
@@ -50,6 +51,7 @@ export function TradeGuideLightbox({
     originX: number;
     originY: number;
     moved: boolean;
+    startedOnBackdrop: boolean;
   } | null>(null);
 
   const computeFitScale = useCallback((natW: number, natH: number) => {
@@ -65,6 +67,7 @@ export function TradeGuideLightbox({
       const nextFit = computeFitScale(natW, natH);
       setFitScale(nextFit);
       if (resetToFit) {
+        setZoomAnimated(false);
         setPreset('fit');
         setScale(nextFit);
         setPan({x: 0, y: 0});
@@ -75,6 +78,7 @@ export function TradeGuideLightbox({
 
   const applyPreset = useCallback(
     (next: ZoomPreset) => {
+      setZoomAnimated(true);
       setPreset(next);
       setPan({x: 0, y: 0});
       if (next === 'fit') {
@@ -86,14 +90,21 @@ export function TradeGuideLightbox({
     [fitScale],
   );
 
-  const adjustScale = useCallback((delta: number) => {
-    setPreset(null);
-    setScale(prev => {
-      const next = Math.max(MIN_SCALE, Math.min(MAX_SCALE, +(prev + delta).toFixed(2)));
-      if (next <= 0.5) setPan({x: 0, y: 0});
-      return next;
-    });
-  }, []);
+  const adjustScale = useCallback(
+    (delta: number) => {
+      setZoomAnimated(true);
+      setPreset(null);
+      const minScale = Math.min(MIN_SCALE, fitScale);
+      setScale(prev => {
+        const candidate = delta < 0 ? Math.min(prev, prev + delta) : prev + delta;
+        const clamped = Math.max(minScale, Math.min(MAX_SCALE, candidate));
+        const next = clamped === minScale ? minScale : Math.round(clamped * 1000) / 1000;
+        if (next <= fitScale) setPan({x: 0, y: 0});
+        return next;
+      });
+    },
+    [fitScale],
+  );
 
   const clearPan = useCallback(() => {
     panStateRef.current = null;
@@ -216,6 +227,7 @@ export function TradeGuideLightbox({
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     if (panStateRef.current) return;
+    const startedOnBackdrop = event.target === event.currentTarget;
     event.currentTarget.setPointerCapture(event.pointerId);
     panStateRef.current = {
       pointerId: event.pointerId,
@@ -224,6 +236,7 @@ export function TradeGuideLightbox({
       originX: pan.x,
       originY: pan.y,
       moved: false,
+      startedOnBackdrop,
     };
     setIsPanning(true);
   };
@@ -244,7 +257,7 @@ export function TradeGuideLightbox({
   const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
     const active = panStateRef.current;
     if (!active || active.pointerId !== event.pointerId) return;
-    const wasBackdropClick = !active.moved && event.target === stageRef.current;
+    const wasBackdropClick = !active.moved && active.startedOnBackdrop;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
@@ -266,6 +279,7 @@ export function TradeGuideLightbox({
       aria-label={title}
       tabIndex={-1}
       data-tg-lightbox="true"
+      data-tg-lb-ready={naturalSize ? 'true' : 'false'}
     >
       <div className="tg-lb-bar">
         <strong className="tg-lb-title">{title}</strong>
@@ -347,7 +361,7 @@ export function TradeGuideLightbox({
         onLostPointerCapture={clearPan}
       >
         <div
-          className="tg-lb-content"
+          className={`tg-lb-content${zoomAnimated && !isPanning ? ' is-animated' : ''}`}
           data-tg-lb-content="true"
           style={{
             transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${scale})`,
@@ -358,6 +372,7 @@ export function TradeGuideLightbox({
             src={image.src}
             alt={image.alt}
             draggable={false}
+            onDragStart={event => event.preventDefault()}
             className="tg-lb-img"
             style={
               naturalSize
