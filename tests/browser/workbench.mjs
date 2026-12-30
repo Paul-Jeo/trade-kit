@@ -2871,6 +2871,8 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
       if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 2, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
       if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [mockBot], chats, automations: []}});
       if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
+      if (pathname === '/api/itineraries' && req.method() === 'GET') return route.fulfill({json: {items: [], owners: ['测试员']}});
+      if (pathname === '/api/meeting-minutes' && req.method() === 'GET') return route.fulfill({json: {items: []}});
       if (pathname.startsWith('/api/itineraries/customer/')) return route.fulfill({json: {customerId: decodeURIComponent(pathname.split('/').pop() || ''), itineraries: [], minutes: []}});
       if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: [], totalPending: 0, counts: {crm: 0, prefill: 0, reply: 0, decision: 0}, nextCursor: null}});
       if (pathname === '/api/bots/decisions') return route.fulfill({json: {decisions: []}});
@@ -2920,12 +2922,14 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   const navOrder = await page.evaluate(() =>
     Array.from(document.querySelectorAll('#app-sidebar .sb-nav .sb-row .sb-row-label')).map(el => el.textContent?.trim()),
   );
-  assert.deepEqual(navOrder, ['概览', '聊天', '主动获客', '客户', '行程与纪要', '订单', 'Bots', '资料', '设置']);
+  assert.deepEqual(navOrder, ['概览', '聊天', '获客', '客户', '订单', 'Bots', '资料库']);
+  assert.equal(await page.locator('#app-sidebar .sb-nav .sb-sep').count(), 1);
+  await page.locator('#app-sidebar .sb-footer').getByRole('button', {name: '设置'}).waitFor({state: 'visible'});
   await page.locator('[data-shell-right-toggle="header"]').waitFor({state: 'visible'});
   assert.equal(await countVisibleRightToggles(page), 1);
 
   // Navigate to /prospecting and verify 5 tabs + clean empty states + zero fake auto-send button
-  await page.locator('#app-sidebar').getByRole('link', {name: '主动获客'}).click();
+  await page.locator('#app-sidebar').getByRole('link', {name: '获客'}).click();
   await page.waitForURL(/\/prospecting/);
   await page.locator('.prospecting-subtab').first().waitFor();
   const prospectingTabs = await page.locator('.prospecting-subtab').allTextContents();
@@ -2934,14 +2938,22 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   await page.getByText('不会自动外发邮件').waitFor();
   assert.equal(await countVisibleRightToggles(page), 1);
 
+  // Expand 客户 group -> navigate to 行程与纪要 (/itineraries) and then 客户列表 (/customers)
+  await page.locator('#app-sidebar').getByRole('button', {name: '客户', exact: true}).click();
+  await page.locator('#app-sidebar').getByRole('link', {name: '行程与纪要'}).click();
+  await page.waitForURL(/\/itineraries/);
+  await page.getByRole('heading', {name: '行程与纪要'}).waitFor();
+
   // CRM page at 1440px: open CRM drawer -> open global 312px Bot sidebar via shortcut -> CRM drawer yields automatically + 0 overflowX + zero desktop scrim
-  await page.locator('#app-sidebar').getByRole('link', {name: '客户'}).click();
+  await page.locator('#app-sidebar').getByRole('link', {name: '客户列表'}).click();
+  await page.waitForURL(/\/customers/);
   await page.getByText('Minh Solar Trading').first().click();
   await page.locator('.crm-drawer').waitFor();
   assert.equal(await countVisibleRightToggles(page), 1);
 
   await page.keyboard.press('Control+.');
   await page.locator('.global-bot-sidebar').waitFor();
+  await page.locator('.global-bot-sidebar .gbot-grip-dots').waitFor({state: 'visible'});
   await page.getByText('客户页历史上下文记录').waitFor();
   assert.equal(await page.locator('.crm-drawer').count(), 0, 'CRM drawer must yield at <=1440px when global 312px Bot sidebar opens');
 
@@ -2977,9 +2989,26 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   await page.locator('.global-bot-sidebar').waitFor();
   assert.equal(await page.locator('.gbot-composer-input').inputValue(), '帮我查这家交期');
 
-  // 54px collapsed left rail + 312px global Bot sidebar -> 0 horizontal overflow
+  // 54px collapsed left rail + 312px global Bot sidebar -> 0 horizontal overflow across 1440px and 1280px (light & dark)
   await page.locator('#app-sidebar').getByRole('button', {name: '收起侧边栏'}).click();
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
+  for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({colorScheme: scheme});
+    for (const width of [1440, 1280]) {
+      await page.setViewportSize({width, height: 900});
+      assert.equal(
+        await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+        0,
+        `expected 0 overflow at ${width}px (${scheme})`,
+      );
+    }
+  }
+  await page.emulateMedia({colorScheme: 'light'});
+  await page.setViewportSize({width: 1440, height: 900});
+
+  // Collapsed 54px rail popover for 客户 reveals 客户列表 & 行程与纪要 without clipping
+  await page.locator('#app-sidebar').getByRole('button', {name: '客户'}).click();
+  await page.locator('#app-sidebar .sb-popover').getByRole('link', {name: '行程与纪要'}).waitFor();
+  await page.keyboard.press('Escape');
 
   // Expand to /bots seamlessly carries active bot + scoped chat
   await page.locator('.global-bot-sidebar').getByRole('button', {name: '展开到 Bots 工作台'}).click();
@@ -3034,7 +3063,7 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   await openAccessPage.goto('https://vela.test/records');
   await openAccessPage.locator('#app-sidebar').waitFor();
   assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('button', {name: /对外展示/}).count(), 0);
-  assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('link', {name: '主动获客'}).count(), 0);
+  assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('link', {name: '获客'}).count(), 0);
   assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('link', {name: 'Bots'}).count(), 0);
   assert.equal(await countVisibleRightToggles(openAccessPage), 0);
   await openAccessPage.keyboard.press('Control+.');
@@ -3048,7 +3077,15 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   assert.equal(await mobilePage.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
   await mobilePage.locator('[data-shell-right-toggle="topbar"]').click();
   await mobilePage.locator('.global-bot-sidebar').waitFor();
-  assert.equal(await mobilePage.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
+  for (const scheme of ['light', 'dark']) {
+    await mobilePage.emulateMedia({colorScheme: scheme});
+    assert.equal(
+      await mobilePage.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      0,
+      `expected 0 mobile overflow (${scheme})`,
+    );
+  }
+  await mobilePage.emulateMedia({colorScheme: 'light'});
   await mobilePage.keyboard.press('Escape');
   await mobilePage.locator('.global-bot-sidebar').waitFor({state: 'detached'});
   const focusRestored = await mobilePage.evaluate(

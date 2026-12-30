@@ -1,8 +1,9 @@
 import {normalizeChatPlatform, type ChatPlatform} from '../chat-types.ts';
 import {documentSections, orderSection} from '../orders/disclosure.ts';
 
-export type PrimarySection = 'overview' | 'chat' | 'prospecting' | 'customers' | 'itineraries' | 'orders' | 'bots' | 'library' | 'settings';
-export type ExpandableGroupId = 'chat' | 'orders' | 'library' | 'settings';
+export type PrimarySection = 'overview' | 'chat' | 'prospecting' | 'customers' | 'orders' | 'bots' | 'library' | 'settings';
+export type ExpandableGroupId = 'chat' | 'customers' | 'orders' | 'library' | 'settings';
+export type NavSectionZone = 'primary' | 'tools';
 export type SettingsSectionId =
   | 'companies'
   | 'members'
@@ -19,6 +20,7 @@ export interface PrimaryNavItem {
   id: PrimarySection;
   to: string;
   label: string;
+  zone: NavSectionZone;
 }
 
 export interface SettingsSectionItem {
@@ -31,18 +33,23 @@ export interface SubnavLinkItem {
   label: string;
 }
 
-export const SIDEBAR_WIDTH = 224;
+export const SIDEBAR_WIDTH = 216;
 export const SIDEBAR_COLLAPSED_WIDTH = 54;
 export const POPOVER_VIEWPORT_MARGIN = 12;
 export const SIDEBAR_COLLAPSED_KEY = 'trade-kit-sidebar-collapsed-v1';
 export const SIDEBAR_GROUPS_KEY = 'trade-kit-sidebar-groups-v1';
 
-export const expandableGroupIds: readonly ExpandableGroupId[] = ['chat', 'orders', 'library', 'settings'];
+export const expandableGroupIds: readonly ExpandableGroupId[] = ['chat', 'customers', 'orders', 'library', 'settings'];
 
 export const chatPlatformItems: readonly ChatPlatformItem[] = [
   {id: 'whatsapp', label: 'WhatsApp'},
   {id: 'zalo', label: 'Zalo'},
   {id: 'meta', label: 'Meta Business'},
+];
+
+export const customerSubnavItems: readonly SubnavLinkItem[] = [
+  {to: '/customers', label: '客户列表'},
+  {to: '/itineraries', label: '行程与纪要'},
 ];
 
 export const orderSubnavItems: readonly SubnavLinkItem[] = [
@@ -80,8 +87,7 @@ export function activePrimarySection(pathname: string): PrimarySection {
   if (path === '/' || matchesPrefix(path, '/overview')) return 'overview';
   if (matchesPrefix(path, '/chat')) return 'chat';
   if (matchesPrefix(path, '/prospecting')) return 'prospecting';
-  if (matchesPrefix(path, '/customers')) return 'customers';
-  if (matchesPrefix(path, '/itineraries')) return 'itineraries';
+  if (matchesPrefix(path, '/customers') || matchesPrefix(path, '/itineraries')) return 'customers';
   if (matchesPrefix(path, '/records') || matchesPrefix(path, '/orders')) return 'orders';
   if (matchesPrefix(path, '/bots')) return 'bots';
   if (matchesPrefix(path, '/library') || matchesPrefix(path, '/glossary') || matchesPrefix(path, '/knowledge')) return 'library';
@@ -93,7 +99,6 @@ export function primaryNavItems({
   phase2Enabled,
   phase3Enabled,
   openAccess = false,
-  hasSettings = true,
 }: {
   phase2Enabled: boolean;
   phase3Enabled: boolean;
@@ -101,15 +106,13 @@ export function primaryNavItems({
   hasSettings?: boolean;
 }): PrimaryNavItem[] {
   return [
-    {id: 'overview', to: '/', label: '概览'},
-    {id: 'chat', to: '/chat', label: '聊天'},
-    ...(!openAccess ? [{id: 'prospecting' as const, to: '/prospecting', label: '主动获客'}] : []),
-    ...(phase3Enabled ? [{id: 'customers' as const, to: '/customers', label: '客户'}] : []),
-    ...(phase3Enabled ? [{id: 'itineraries' as const, to: '/itineraries', label: '行程与纪要'}] : []),
-    {id: 'orders', to: '/records', label: '订单'},
-    ...(!openAccess ? [{id: 'bots' as const, to: '/bots', label: 'Bots'}] : []),
-    ...(phase2Enabled ? [{id: 'library' as const, to: '/library', label: '资料'}] : []),
-    ...(hasSettings ? [{id: 'settings' as const, to: '/settings', label: '设置'}] : []),
+    {id: 'overview', to: '/', label: '概览', zone: 'primary'},
+    {id: 'chat', to: '/chat', label: '聊天', zone: 'primary'},
+    ...(!openAccess ? [{id: 'prospecting' as const, to: '/prospecting', label: '获客', zone: 'primary' as const}] : []),
+    ...(phase3Enabled ? [{id: 'customers' as const, to: '/customers', label: '客户', zone: 'primary' as const}] : []),
+    {id: 'orders', to: '/records', label: '订单', zone: 'primary'},
+    ...(!openAccess ? [{id: 'bots' as const, to: '/bots', label: 'Bots', zone: 'tools' as const}] : []),
+    ...(phase2Enabled ? [{id: 'library' as const, to: '/library', label: '资料库', zone: 'tools' as const}] : []),
   ];
 }
 

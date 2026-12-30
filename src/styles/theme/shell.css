@@ -114,39 +114,39 @@
 
 /* ===== 页面与全局 ErrorBoundary 恢复面板 ===== */
 .error-boundary-panel {
-  max-width: 460px;
+  max-width: 420px;
   margin: 48px auto;
-  padding: 28px 24px;
+  padding: var(--sp-4) var(--sp-3);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: var(--sp-2);
   text-align: center;
 }
 
 .error-boundary-icon {
-  color: var(--warn);
+  color: var(--ink-2);
 }
 
 .error-boundary-panel h1,
 .error-boundary-panel h2 {
-  font-size: 18px;
-  font-weight: 650;
+  font-size: var(--fs-16);
+  font-weight: 600;
   color: var(--ink);
 }
 
 .error-boundary-panel p {
-  font-size: 13px;
+  font-size: var(--fs-12);
   color: var(--muted);
-  line-height: 1.55;
+  line-height: 1.5;
 }
 
 .error-boundary-actions {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  margin-top: 8px;
+  gap: var(--sp-1);
+  margin-top: var(--sp-1);
 }
 
 .persistence-panel.is-warn {
@@ -238,50 +238,50 @@
   flex-shrink: 0;
 }
 
-/* 统一全站内容页留白与页头节奏（贴齐左侧边栏，桌面顶无冗余全局条） */
+/* 统一全站内容页留白与 48px 页头节奏（8px 网格） */
 .workbench-shell .page {
   max-width: none;
   margin: 0;
-  padding: 22px 28px 36px;
+  padding: var(--sp-3) var(--sp-4) var(--sp-4);
 }
 .workbench-shell .order-page {
   max-width: 1200px;
   margin: 0;
 }
 .workbench-shell .page-heading {
-  margin-bottom: 18px;
-  gap: 16px;
+  margin-bottom: var(--sp-2);
+  gap: var(--sp-2);
   align-items: center;
-  min-height: 36px;
+  min-height: var(--head-h);
 }
 .workbench-shell .page-heading h1 {
-  font-size: 20px;
-  font-weight: 650;
+  font-size: var(--fs-20);
+  font-weight: 600;
   line-height: 1.3;
   letter-spacing: -0.02em;
   text-wrap: balance;
 }
 .workbench-shell .page-heading p {
-  margin-top: 3px;
-  font-size: 12.5px;
+  margin-top: 4px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 
-/* ===== 侧边栏顶部：TK 几何标志 + 公司切换 + 折叠按钮 ===== */
+/* ===== 侧边栏顶部：Vela 标志 + 公司切换 + 折叠按钮（48px 基准） ===== */
 .sb-head {
   height: var(--head-h);
   flex: 0 0 var(--head-h);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 0 10px;
+  gap: var(--sp-1);
+  padding: 0 var(--sp-1) 0 12px;
   border-bottom: 1px solid var(--sep);
 }
 
 .app-sidebar.is-collapsed .sb-head {
   justify-content: center;
-  padding: 0 8px;
+  padding: 0;
 }
 
 .sb-workspace-btn {
@@ -289,14 +289,14 @@
   min-width: 0;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  height: 34px;
-  padding: 0 6px 0 4px;
+  gap: var(--sp-1);
+  height: var(--ctrl-h);
+  padding: 0 6px;
   border: 0;
-  border-radius: var(--r-md);
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--ink);
-  font-size: 13.5px;
+  font-size: var(--fs-14);
   font-weight: 600;
   text-align: left;
 }
@@ -307,8 +307,8 @@
   flex: 0 0 auto;
   justify-content: center;
   padding: 0;
-  width: 34px;
-  height: 34px;
+  width: var(--ctrl-h);
+  height: var(--ctrl-h);
 }
 
 .sb-company-name {
@@ -345,7 +345,7 @@
   color: var(--muted);
 }
 
-/* ===== 主导航树 ===== */
+/* ===== 主导航树（5 主线 + 细线分隔 + 2 工具） ===== */
 .sb-nav {
   flex: 1 1 auto;
   min-height: 0;
@@ -355,17 +355,29 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 10px 8px 14px;
+  padding: var(--sp-1);
   scrollbar-width: thin;
 }
 
 .app-sidebar.is-collapsed .sb-nav {
   align-items: center;
-  padding: 8px 6px 14px;
+  padding: var(--sp-1) 6px;
 }
 
 .sb-nav > * {
   flex-shrink: 0;
+}
+
+.sb-sep {
+  height: 1px;
+  background: var(--sep);
+  margin: var(--sp-1) 4px;
+  flex-shrink: 0;
+}
+
+.app-sidebar.is-collapsed .sb-sep {
+  width: 24px;
+  margin: var(--sp-1) auto;
 }
 
 .sb-group {
@@ -380,16 +392,16 @@
 .app-sidebar .sb-footer button.sb-row {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   width: 100%;
-  height: 33px;
+  height: var(--ctrl-h);
   flex-shrink: 0;
-  padding: 0 8px;
+  padding: 0 var(--sp-1);
   border: 0;
-  border-radius: var(--r-md);
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--ink-2);
-  font-size: 13.5px;
+  font-size: var(--fs-14);
   font-weight: 450;
   line-height: 1.25;
   text-decoration: none;
@@ -406,10 +418,9 @@
 
 .app-sidebar .sb-nav a.sb-row.is-active,
 .app-sidebar .sb-nav button.sb-row.is-active {
-  background: var(--nav-active-surface);
+  background: var(--nav-active-bg);
   color: var(--nav-active-ink);
   font-weight: 600;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--nav-active-border) 32%, transparent);
 }
 .app-sidebar .sb-nav a.sb-row.is-active > svg,
 .app-sidebar .sb-nav button.sb-row.is-active > svg {
@@ -430,7 +441,7 @@
   color: var(--brand);
 }
 .app-sidebar .sb-nav button.sb-row.has-active-child:hover {
-  background: var(--nav-active-surface);
+  background: var(--nav-active-bg);
   color: var(--nav-active-ink);
 }
 
@@ -511,12 +522,12 @@
 .app-sidebar a.sb-leaf {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 31px;
-  padding: 0 8px;
-  border-radius: var(--r-md);
+  gap: var(--sp-1);
+  height: 28px;
+  padding: 0 var(--sp-1);
+  border-radius: var(--r-sm);
   color: var(--ink-2);
-  font-size: 13px;
+  font-size: var(--fs-12);
   font-weight: 450;
   text-decoration: none;
   min-width: 0;
@@ -700,7 +711,7 @@
 }
 .app-sidebar a.sb-leaf.is-active .sb-step {
   background: var(--brand);
-  color: #ffffff;
+  color: var(--brand-btn-fg);
 }
 
 .sb-badge {
@@ -713,73 +724,92 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--warn-soft);
-  color: var(--warn);
-  font-size: 11px;
-  font-weight: 600;
+  background: var(--fill);
+  color: var(--muted);
+  font-size: var(--fs-12);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 
-/* ===== 侧边栏底部：账号信息 ===== */
+/* ===== 侧边栏底部实用栏：账号 + 设置 + 退出（单行紧凑零冗余） ===== */
 .sb-footer {
   flex: 0 0 auto;
-  padding: 8px;
+  padding: var(--sp-1);
   border-top: 1px solid var(--sep);
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
   gap: 6px;
 }
 
 .app-sidebar.is-collapsed .sb-footer {
+  flex-direction: column;
   align-items: center;
-  padding: 8px 6px;
+  padding: var(--sp-1) 6px;
+  gap: 4px;
 }
 
 .sb-account {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 4px 2px;
+  gap: var(--sp-1);
+  flex: 1 1 auto;
   min-width: 0;
+  height: var(--ctrl-h);
+  padding: 0 4px;
 }
 
 .app-sidebar.is-collapsed .sb-account {
-  flex-direction: column;
-  gap: 4px;
-  padding: 2px 0;
+  flex: 0 0 auto;
+  justify-content: center;
+  padding: 0;
+  width: var(--ctrl-h);
 }
 
 .sb-avatar {
-  flex: 0 0 26px;
-  width: 26px;
-  height: 26px;
-  border-radius: 999px;
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-sm);
   display: inline-grid;
   place-items: center;
-  background: var(--surface-muted);
+  background: var(--surface-2);
+  border: 1px solid var(--sep-strong);
   color: var(--ink);
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   font-weight: 600;
 }
 
 .sb-user-name {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: var(--fs-12);
   font-weight: 500;
-  color: var(--ink-2);
+  color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.sb-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.app-sidebar.is-collapsed .sb-footer-actions {
+  flex-direction: column;
+}
+
+.sb-footer-btn,
 .sb-logout-btn {
   flex-shrink: 0;
   width: 28px;
   height: 28px;
 }
 
-/* ===== 折叠窄轨悬浮子菜单（position: fixed 避免被侧栏裁切） ===== */
+/* ===== 折叠窄轨与底栏设置悬浮子菜单（position: fixed 避免裁切） ===== */
 .sb-popover {
   position: fixed;
   left: calc(var(--sidebar-collapsed-w) + 6px);
@@ -788,16 +818,20 @@
   max-height: calc(100dvh - var(--desktop-titlebar-height, 0px) - 24px);
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 8px;
-  border-radius: var(--r-lg);
-  border: 1px solid var(--sep);
+  padding: 6px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--sep-strong);
   background: var(--surface);
   box-shadow: var(--shadow-pop);
 }
 
+.sb-popover.is-from-expanded {
+  left: calc(var(--sidebar-w) + 6px);
+}
+
 .sb-popover-title {
-  padding: 4px 8px 6px;
-  font-size: 11.5px;
+  padding: 4px var(--sp-1) 6px;
+  font-size: var(--fs-12);
   font-weight: 600;
   color: var(--muted);
   border-bottom: 1px solid var(--sep);
