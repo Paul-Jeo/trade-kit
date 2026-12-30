@@ -2,7 +2,7 @@ import type {DesktopSyncStatus, TradeKitDesktopBridge} from '../chat-desktop-bri
 import type {ChatPlatform} from '../chat-types.ts';
 import {readableError} from '../shared/ui-errors.ts';
 
-export type DesktopSlotBusyAction = 'refresh' | 'slot' | 'add' | 'remove' | 'reset' | null;
+export type DesktopSlotBusyAction = 'refresh' | 'slot' | 'add' | 'remove' | 'reset' | 'reload' | null;
 
 export interface SlotActionEnv {
   bridge: TradeKitDesktopBridge | null;
@@ -113,6 +113,41 @@ export async function runRemoveDesktopSlot(
   } catch (error) {
     env.onNotify({
       text: readableError(error instanceof Error ? error.message : '', '删除账号分区失败，请重试。'),
+      kind: 'error',
+    });
+    return false;
+  } finally {
+    env.setBusy(null);
+  }
+}
+
+export async function runReloadDesktopSlot(
+  env: SlotActionEnv,
+  slot?: string,
+  platformOverride?: ChatPlatform,
+): Promise<boolean> {
+  if (!env.bridge || env.busyAction) return false;
+  if (typeof env.bridge.reloadSlot !== 'function') {
+    env.onNotify({text: '当前桌面端暂不支持刷新页面，请升级客户端。', kind: 'error'});
+    return false;
+  }
+  const platform = platformOverride ?? env.targetPlatform;
+  env.setBusy('reload');
+  try {
+    const nextStatus = await env.bridge.reloadSlot({slot, platform});
+    if (env.isCurrent(env.targetPlatform, env.reqSeq)) {
+      if (nextStatus && env.syncStatus(nextStatus)) {
+        env.onRefresh();
+      }
+      env.onNotify({
+        text: '正在刷新页面，已保留当前登录态。',
+        kind: 'success',
+      });
+    }
+    return true;
+  } catch (error) {
+    env.onNotify({
+      text: readableError(error instanceof Error ? error.message : '', '刷新页面失败，请重试。'),
       kind: 'error',
     });
     return false;
